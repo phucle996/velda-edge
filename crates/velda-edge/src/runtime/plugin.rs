@@ -352,7 +352,7 @@ mod tests {
                 pbww: 5,
             })),
             LoadedPlugin::Background(Arc::new(MockBackgroundPlugin {
-                id: "acme_cert_rotator".into(),
+                id: "mock_rotator_worker".into(),
                 pbww: 10,
             })),
             LoadedPlugin::PostResponse(Arc::new(MockHotPathPostPlugin {

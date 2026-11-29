@@ -21,7 +21,7 @@
 //!         |   - Pre-Route: ip_filter, cors_preflight, resource_limit... |
 //!         |   - Pre-Upstream: api_key, jwt_auth, rate_limit, csrf...    |
 //!         |   - Post-Response: cors, security_headers, compression...   |
-//!         |   - Background: prometheus, health_probe, acme_cert_rotator |
+//!         |   - Background: health_probe, telemetry exporters           |
 //!         +-------------------------------------------------------------+
 //!                                        |
 //!                                        v
@@ -300,11 +300,6 @@ pub fn validate_plugin_config(plugin: &mut PluginConfig) -> Result<(), PluginErr
                     &plugin.id,
                     &plugin.config,
                 )?;
-            plugin.config =
-                serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
-        }
-        "acme_cert_rotator" => {
-            let normalized = crate::background::acme_cert_rotator::validation::validate_acme_cert_rotator_config(&plugin.id, &plugin.config)?;
             plugin.config =
                 serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
         }

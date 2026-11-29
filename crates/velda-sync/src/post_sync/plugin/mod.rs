@@ -26,7 +26,6 @@ pub use velda_plugin::{
 };
 
 // Re-export plugin configuration validation types compiled by velda-plugin
-pub use velda_plugin::background::acme_cert_rotator::validation::*;
 pub use velda_plugin::background::health_probe::validation::*;
 pub use velda_plugin::background::log_exporter::validation::*;
 pub use velda_plugin::background::metrics_exporter::validation::*;

@@ -3,7 +3,6 @@
 //! ```text
 //!   Plugins (Shadow Workers, SCHED_IDLE):
 //!   ├── health_probe        ──► local liveness / readiness HTTP endpoint
-//!   ├── acme_cert_rotator   ──► ACME / TLS certificate lifecycle automation
 //!   ├── log_exporter        ──► local streams + ETP log targets (ClickHouse/ES/Loki/S3/Kafka/OTLP)
 //!   ├── metrics_exporter    ──► Prometheus pull scrape + ETP push targets (OTLP/StatsD)
 //!   └── trace_exporter      ──► ETP distributed span targets (OTLP)
@@ -23,14 +22,12 @@ use tokio::sync::watch;
 use crate::capability::{Direction, PluginCapability, SupportedProtocols};
 use crate::error::PluginError;
 
-pub mod acme_cert_rotator;
 pub mod health_probe;
 pub mod log_exporter;
 pub mod metrics_exporter;
 pub mod trace_exporter;
 
 pub use crate::config::OutboundTlsConfig;
-pub use acme_cert_rotator::{AcmeCertRotatorConfig, AcmeCertRotatorPlugin};
 pub use health_probe::{HealthProbeConfig, HealthProbePlugin, HealthState};
 pub use log_exporter::{LogExporterConfig, LogExporterPlugin};
 pub use metrics_exporter::{MetricsExporterConfig, MetricsExporterPlugin};
@@ -89,11 +86,7 @@ pub trait BackgroundPlugin: Send + Sync {
 pub fn owns_id(id: &str) -> bool {
     matches!(
         id,
-        "health_probe"
-            | "acme_cert_rotator"
-            | "log_exporter"
-            | "metrics_exporter"
-            | "trace_exporter"
+        "health_probe" | "log_exporter" | "metrics_exporter" | "trace_exporter"
     )
 }
 
@@ -106,10 +99,6 @@ pub fn instantiate(
             let probe = HealthProbePlugin::from_config(config)?;
             probe.state.set_ready(true);
             Ok(Arc::new(probe))
-        }
-        "acme_cert_rotator" => {
-            let rotator = AcmeCertRotatorPlugin::from_config(config)?;
-            Ok(Arc::new(rotator))
         }
         "log_exporter" => {
             let exporter = LogExporterPlugin::from_config(config)?;

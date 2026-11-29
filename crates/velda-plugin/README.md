@@ -129,7 +129,6 @@ To allow protocol-independent short-circuiting without leaking internal headers:
 ### `background`
 | Plugin | PBWW | Description |
 | :--- | :---: | :--- |
-| [`acme_cert_rotator`](src/background/acme_cert_rotator/) | `10` | Automated ACME HTTP-01 TLS certificate issuance & SNI hot-swap. |
 | [`health_probe`](src/background/health_probe/) | `1` | Sequential inline `/livez` and `/readyz` Kubernetes probe listener. |
 | [`log_exporter`](src/background/log_exporter/) | `80` | Consolidated access log exporter supporting local streams and ETP sinks (ClickHouse, ES, Loki, Kafka, S3, OTLP). |
 | [`metrics_exporter`](src/background/metrics_exporter/) | `40` | Hybrid Prometheus OpenMetrics pull endpoint + ETP push exporter (OTLP HTTP/Proto, HTTP/JSON, gRPC, StatsD, DogStatsD) with `status_mask` bitmask scanning. |

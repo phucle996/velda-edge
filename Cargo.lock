@@ -2490,7 +2490,6 @@ dependencies = [
  "velda-sock",
  "velda-tls",
  "velda-upstream",
- "x509-parser",
  "zstd",
 ]
 
