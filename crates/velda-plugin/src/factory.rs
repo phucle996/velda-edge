@@ -78,6 +78,14 @@ impl LoadedPlugin {
             Self::Background(p) => Some(Arc::clone(p).run(shutdown)),
         }
     }
+
+    /// Returns the shared [`crate::background::HealthState`] if this plugin is a health probe.
+    pub fn health_state(&self) -> Option<&crate::background::HealthState> {
+        match self {
+            Self::Background(p) => p.health_state(),
+            _ => None,
+        }
+    }
 }
 
 /// Instantiates a concrete plugin instance by delegating to the stage module that owns

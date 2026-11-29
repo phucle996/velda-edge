@@ -79,6 +79,12 @@ pub trait BackgroundPlugin: Send + Sync {
     fn attach_etp(&self, _instance: &velda_etp::EtpInstance) -> Result<(), PluginError> {
         Ok(())
     }
+
+    /// Returns the shared [`HealthState`] handle when this plugin owns liveness/readiness reporting.
+    #[inline(always)]
+    fn health_state(&self) -> Option<&HealthState> {
+        None
+    }
 }
 
 /// Compile-time registry check for plugins owned by the `background` stage.
@@ -97,7 +103,6 @@ pub fn instantiate(
     match config.id.as_str() {
         "health_probe" => {
             let probe = HealthProbePlugin::from_config(config)?;
-            probe.state.set_ready(true);
             Ok(Arc::new(probe))
         }
         "log_exporter" => {

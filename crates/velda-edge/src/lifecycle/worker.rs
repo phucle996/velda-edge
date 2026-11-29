@@ -194,13 +194,16 @@ impl RunningWorkerPool {
     }
 }
 
-struct WithTrafficHandle {
+struct WithTrafficHandle<F> {
     shutdown: watch::Receiver<bool>,
     handle: tokio::runtime::Handle,
-    inner: ShadowTask,
+    inner: F,
 }
 
-impl std::future::Future for WithTrafficHandle {
+impl<F> std::future::Future for WithTrafficHandle<F>
+where
+    F: std::future::Future<Output = ()> + Unpin,
+{
     type Output = ();
 
     fn poll(
@@ -211,11 +214,13 @@ impl std::future::Future for WithTrafficHandle {
             return std::task::Poll::Ready(());
         }
 
+        // Enter the Traffic Worker runtime synchronously only for this poll call;
+        // never hold an EnterGuard across an `.await` boundary on the shadow runtime.
         let handle = self.handle.clone();
         let inner = &mut self.inner;
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _guard = handle.enter();
-            inner.as_mut().poll(cx)
+            std::pin::Pin::new(inner).poll(cx)
         }));
         match res {
             Ok(poll_res) => poll_res,
@@ -328,8 +333,12 @@ pub fn spawn_shadow_worker(
                     upstreams.check_active_health(worker_id, seed, heal_sock.as_ref()).await;
                     if !*shutdown.borrow() {
                         if let Some(ref th) = traffic_handle {
-                            let _guard = th.enter();
-                            upstreams.prewarm_lane(worker_id).await;
+                            WithTrafficHandle {
+                                shutdown: shutdown.clone(),
+                                handle: th.clone(),
+                                inner: std::pin::pin!(upstreams.prewarm_lane(worker_id)),
+                            }
+                            .await;
                         } else {
                             upstreams.prewarm_lane(worker_id).await;
                         }
@@ -374,8 +383,12 @@ pub fn spawn_shadow_worker(
                             upstreams.check_active_health(worker_id, seed, heal_sock.as_ref()).await;
                             if !*shutdown.borrow() {
                                 if let Some(ref th) = traffic_handle {
-                                    let _guard = th.enter();
-                                    upstreams.prewarm_lane(worker_id).await;
+                                    WithTrafficHandle {
+                                        shutdown: shutdown.clone(),
+                                        handle: th.clone(),
+                                        inner: std::pin::pin!(upstreams.prewarm_lane(worker_id)),
+                                    }
+                                    .await;
                                 } else {
                                     upstreams.prewarm_lane(worker_id).await;
                                 }
@@ -449,8 +462,12 @@ pub fn spawn_shadow_worker(
                                 upstreams.check_active_health(worker_id, seed, heal_sock.as_ref()).await;
                                 if !*shutdown.borrow() {
                                     if let Some(ref th) = traffic_handle {
-                                        let _guard = th.enter();
-                                        upstreams.prewarm_lane(worker_id).await;
+                                        WithTrafficHandle {
+                                            shutdown: shutdown.clone(),
+                                            handle: th.clone(),
+                                            inner: std::pin::pin!(upstreams.prewarm_lane(worker_id)),
+                                        }
+                                        .await;
                                     } else {
                                         upstreams.prewarm_lane(worker_id).await;
                                     }
@@ -471,8 +488,15 @@ pub fn spawn_shadow_worker(
                     16,
                 );
 
-                // Gracefully cancel and flush all active tasks in both sets
+                // Allow background plugins (e.g. health_probe 503 drain, telemetry final flush) a brief
+                // bounded window to finish cleanly before force-aborting remaining tasks.
                 shadow_tasks.shutdown().await;
+                if !bg_tasks.is_empty() {
+                    let _ = tokio::time::timeout(std::time::Duration::from_millis(650), async {
+                        while bg_tasks.join_next().await.is_some() {}
+                    })
+                    .await;
+                }
                 bg_tasks.shutdown().await;
                 velda_sock::socket::global_socket_manager()
                     .release_shadow_udp(&format!("shadow_probe_worker_{worker_id}"));

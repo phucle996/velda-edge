@@ -94,6 +94,13 @@ pub async fn run_gateway(
         shutdown.clone(),
     )?;
 
+    // Mark Data Plane readiness after ingress bindings & worker pool spawn complete
+    for plugin in &shared_runtime.load().plugins.background_plugins {
+        if let Some(health) = plugin.health_state() {
+            health.set_ready(true);
+        }
+    }
+
     // 5. Await worker pool shutdown and join
     worker_pool.shutdown_and_join().await?;
 

@@ -22,7 +22,7 @@ flowchart TD
     end
 
     subgraph ShadowWorker["Shadow Logistics Worker (Assigned Core i, SCHED_IDLE)"]
-        ShadowInit --> HealthLoop["HealthProbePlugin::run()\n(Sequential Inline Accept Loop)"]
+        ShadowInit --> HealthLoop["HealthProbePlugin::run()\n(Bounded JoinSet Accept Loop, max 32)"]
         
         HealthLoop --> Accept{"listener.accept()"}
         Accept -->|Probe Connected| TimeoutGuard["tokio::time::timeout(timeout_ms)"]
@@ -37,7 +37,7 @@ flowchart TD
         BranchlessALU -->|index 2| Resp404["RESP_404 (404 Not Found, 64B)"]
         
         Resp200 & Resp503 & Resp404 --> FastWrite["stream.write_all(static_bytes)\nfrom WIRE_RESPONSES (195B L1D block)"]
-        FastWrite --> LoopNext["Next Probe (Zero Spawn, Zero Heap Allocation)"]
+        FastWrite --> LoopNext["Task Completes / Slot Reclaimed\n(Zero Payload Heap Allocation)"]
     end
 
     subgraph Orchestrator["Cluster Orchestrator (Out-of-Band)"]
@@ -59,9 +59,9 @@ flowchart TD
      $$\text{ManagementPort} \cap \text{TrafficPorts} = \emptyset$$
    - A catastrophic traffic spike, connection flood, or L7 DDoS attack on ingress ports (80/443) cannot saturate or delay orchestrator probes. Kubelet receives responses without false-positive container evictions or restarts.
 
-3. **Flat Sequential Inline Execution (Zero Task Spawn)**:
-   - Eliminates per-probe `tokio::spawn` allocations and task scheduling overhead.
-   - Incoming connections are processed sequentially inline on the Shadow Worker. Because streaming static memory frames involves no dynamic string serialization, sequential inline execution operates with **zero heap allocations on the serving path** and eliminates task queue scheduling contention.
+3. **Bounded Concurrent Accept (`JoinSet`, max 32 in-flight)**:
+   - Eliminates unbounded `tokio::spawn` queue growth under slowloris or probe storms by capping `inflight: JoinSet<()>` at `MAX_INFLIGHT_PROBES = 32`.
+   - Each accepted connection is bounded by `timeout_ms` on a 512B stack read buffer and emits static `.rodata` slices (`WIRE_RESPONSES`), so response formatting performs zero heap allocation (while each active connection occupies a small Tokio task allocation in the `JoinSet`).
 
 4. **Hard Timeout Protection (`timeout_ms`)**:
    - Every connection read and write is strictly bounded by `tokio::time::timeout(Duration::from_millis(config.timeout_ms), ...)`.
@@ -199,69 +199,49 @@ stateDiagram-v2
 
 ## 4. Empirical Assembly Proof: Adaptive SWAR & Branchless ALU Selection
 
-### 4.1 Ground-Truth Assembly Extraction (`eval_swar_64`)
+### 4.1 Ground-Truth Assembly Extraction (SWAR evaluator inlined into `handle_connection`)
 
-The assembly below was compiled with `rustc 1.98-nightly` (`opt-level = 3`, LTO enabled) on x86_64:
+`eval_swar_64` is `#[inline(always)]`, so it has no standalone symbol in the release build. The listing below is the evaluator region inside the `handle_connection` future, copied from `RUSTFLAGS="-C target-cpu=x86-64-v3" cargo rustc -p velda-plugin --release --lib -- --emit=asm` (`rustc 1.98.0`). `224(%rbx)` is the start of the 512-byte stack buffer, `%rax` points at the `HealthProbeTokens`, and `(%r8)` is the shared `HealthState` `Arc`.
 
 ```assembly
-_RNvNtNtNtCs1c9pon4n1RG_12velda_plugin10background12health_probe8response12eval_swar_64:
-.cfi_startproc
-    # [1] Pre-load default 404 response pointer (offset 131 in WIRE_RESPONSES)
-    movl    $131, %eax
-    addq    WIRE_RESPONSES@GOTPCREL(%rip), %rax
-    movl    $64, %r8d                          # length = 64 bytes
-
-    # [2] Validate buffer minimum length >= 12 bytes
-    cmpq    $12, %rsi
-    jb      .LBB_EXIT
-
-    # [3] Verify method prefix "GET " using single 32-bit scalar comparison
-    # 0x20544547 is little-endian representation of *b"GET "
-    cmpl    $542393671, (%rdi)
-    jne     .LBB_EXIT
-
-    # [4] Register SWAR: Load 8 bytes of URI path from buf[4..12] into single 64-bit register %rax
-    movq    4(%rdi), %rax
-
-    # [5] Match liveness token: (word ^ token) & mask == 0
-    movq    (%rcx), %r8                        # %r8 = tokens.live.val_u64
-    xorq    %rax, %r8                          # %r8 = word ^ token
-    andq    8(%rcx), %r8                       # %r8 = (word ^ token) & mask
-    testq   %r8, %r8
-    sete    %r11b                              # %r11b = (diff == 0) as u32 (Branchless!)
-
-    # [6] Match readiness token: (word ^ token) & mask == 0
-    xorq    40(%rcx), %rax                     # %rax = word ^ tokens.ready.val_u64
-    andq    48(%rcx), %rax                     # %rax = (word ^ token) & mask
-    testq   %rax, %rax
-    sete    %al                                # %al = (diff == 0) as u32 (Branchless!)
-
-    # [7] Merge match flags with atomic health state loads
-    orb     %cl, %al                           # probe_match = m_live | m_ready
-    andb    %r8b, %sil                         # m_live & live_ok
-    andb    %cl, %dl                           # m_ready & ready_ok
-    orb     %sil, %dl                          # probe_ok = (m_live & live_ok) | (m_ready & ready_ok)
-
-    # [8] Branchless ALU Response Index Calculation:
-    # index = 2 - (probe_match + probe_ok)
-    movzbl  %al, %eax                          # %eax = probe_match (0 or 1)
-    movzbl  %dl, %edx                          # %edx = probe_ok (0 or 1)
-    movl    $2, %ecx
-    subl    %eax, %ecx                         # %ecx = 2 - probe_match
-    subl    %edx, %ecx                         # %ecx = 2 - probe_match - probe_ok (0, 1, or 2)
-
-    # [9] Constant-time L1D wire response array slice resolution
-    movzbl  OFFSETS(%rcx), %eax
-    addq    WIRE_RESPONSES@GOTPCREL(%rip), %rax
-    movzbl  LENGTHS(%rcx), %r8d
-.LBB_EXIT:
-    retq
-.cfi_endproc
+    movzbl  72(%rax), %ecx
+    andl    $15, %ecx                  # ready.trail_offset & 15 (index provably < 16)
+    movq    228(%rbx), %rsi            # word = buf[4..12]  (fixed offset, one 64-bit load)
+    movq    40(%rax), %rdi
+    xorq    %rsi, %rdi                 # word ^ ready.val_u64
+    cmpl    $542393671, 224(%rbx)      # method == "GET "   (one 32-bit compare)
+    sete    %dl                        # method_ok
+    xorq    (%rax), %rsi               # word ^ live.val_u64
+    testq   %rsi, 8(%rax)              # & live.mask_u64 == 0 ?
+    sete    %sil
+    movzbl  32(%rax), %r8d
+    andl    $15, %r8d
+    movzbl  224(%rbx,%r8), %r8d        # trailing byte: indexed load, no bounds-check branch
+    xorb    $32, %r8b
+    testb   %r8b, 33(%rax)             # & live.trail_mask == 0 ?
+    ...                                # same for the readiness token, then AND with method_ok
+    movq    (%r8), %rcx                # HealthState Arc -> AtomicU8
+    movzbl  16(%rcx), %ecx             # ONE load of all three flags
+    ...                                # shr/not/and: live_ok, ready_ok & !draining
+    addl    %eax, %edi                 # probe_match + probe_ok
+    movl    $2, %eax
+    subq    %rdi, %rax                 # index = 2 - probe_match - probe_ok
+    movzbl  (%rax,%rcx), %r15d         # OFFSETS[index]
+    movzbl  (%rax,%rcx), %r13d         # LENGTHS[index]
+    leaq    (%r15,%r13), %rsi
+    cmpq    $196, %rsi                 # slice-end bounds check on WIRE_RESPONSES.raw
+    jae     .Lpanic
 ```
 
-### 4.2 Branchless ALU Mechanics
+Observed in this build:
+- No `memcpy` call anywhere in the `handle_connection` future (`0` occurrences), and no short-request copy path.
+- No conditional jump between the `GET ` compare and the response lookup other than the final slice-end bounds check below.
+- `HealthState` costs two dependent loads (the `Arc` pointer, then the flag byte) instead of one pointer-chased load per flag.
+- The `"GET "` check is folded into the match flags (`method_ok`) instead of an early return.
 
-Response selection is executed purely through integer subtraction without conditional jump instructions (`jmp`, `jne`, `je`):
+### 4.2 Branch-Free Selection Mechanics
+
+Response selection is integer arithmetic with no conditional jump:
 
 $$\text{index} = 2 - \text{probe\_match} - \text{probe\_ok}$$
 
@@ -271,7 +251,9 @@ $$\text{index} = 2 - \text{probe\_match} - \text{probe\_ok}$$
 | **Valid Probe & Unhealthy** | `1` | `0` | $2 - 1 - 0$ | **1** | `RESP_503` |
 | **Valid Probe & Healthy** | `1` | `1` | $2 - 1 - 1$ | **0** | `RESP_200` |
 
-Because there are no conditional branches in steps 4–9, branch misprediction penalties on this path are structurally eliminated.
+The one remaining conditional branch is the bounds check `cmpq $196, %rsi; jae` on `&WIRE_RESPONSES.raw[start..end]`. It is never taken for indices `0..=2`.
+
+Zero-padded head invariant: the evaluator reads a fixed 16-byte head from the zero-initialised stack buffer. `0x00` never equals the `' '` delimiter every token requires, so a request truncated before the delimiter cannot match. This is covered by `test_swar_short_minimal_request` and `test_swar_8_byte_path_trailing_space`.
 
 ---
 
@@ -297,8 +279,10 @@ The architectural designs described above represent empirical structural propert
 - On the request serving path, `health_probe` incurs **zero heap allocations** (`0 B / req`).
 - However, during daemon initialization and configuration reload, initial heap allocations occur for `Arc<AtomicBool>` instances and Tokio socket abstractions.
 
-### 5. Sequential Inline Execution vs Slowloris Concurrency Trade-off
-- To eliminate unbounded `tokio::spawn` task allocations and green-thread queue synchronization overhead under probe storms, `health_probe` processes incoming connections sequentially inline within the shadow worker loop.
-- *Trade-off*: Sequential inline execution means each active connection monopolizes the daemon loop until completion or until `timeout_ms` triggers. If slowloris clients trickle bytes right below the timeout threshold (e.g. 200ms per connection), subsequent legitimate probes queued in the kernel TCP accept backlog experience cumulative latency:
-  $$T_{\text{wait}} \approx \sum_{i=1}^{k} t_{\text{slowloris}, i}$$
+### 5. Bounded Concurrency vs Slowloris Trade-off
+- Probe connections run concurrently in a `JoinSet` capped at 32 in-flight handlers, each bounded by `timeout_ms`. A single stalled client therefore no longer blocks later probes.
+- *Residual trade-off*: if 32 stalled connections are open simultaneously, the accept loop waits for one to finish (at most `timeout_ms`) before accepting the next, so a deliberate flood can still delay probes by up to `timeout_ms`.
 - *Operational Requirement*: SREs operating in hostile or multi-tenant network topologies must keep `timeout_ms` tightly bounded (e.g. 250ms) and restrict network access to port 9091 exclusively to cluster orchestrator CIDRs (Kubelet / internal LB) via firewall/security groups.
+
+### 6. Shutdown Drain Window
+- On shutdown the probe sets `is_draining = true`, then keeps accepting probes for `min(check_interval_ms, 500)` ms so `/readyz` answers `503` instead of connection refused, then releases the shadow socket via an RAII guard.

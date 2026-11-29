@@ -62,11 +62,10 @@
 //!
 //! # Technical Decision Records (ADRs) & Core Invariants
 //!
-//! - **ADR-1: Zero-Spawn & Sequential Inline Execution**:
-//!   Eliminates arbitrary `tokio::spawn` task allocation overhead per probe. Because evaluating
-//!   static memory paths involves no dynamic formatting or heap allocation, sequential inline
-//!   execution operates with zero heap allocations on the serving path and avoids green-thread
-//!   task queue overhead.
+//! - **ADR-1: Bounded Concurrent Accept (`JoinSet`, Cap 32)**:
+//!   Avoids unbounded per-request `tokio::spawn` while capping concurrent probe handlers at
+//!   32 in-flight connections (`JoinSet`). A single stalled or slowloris TCP client cannot
+//!   head-of-line block subsequent orchestrator `/livez` or `/readyz` probes.
 //!
 //! - **ADR-2: Bootstrap Zero-MPSC Direct Handoff**:
 //!   Background plugins are compiled into `RuntimeSnapshot` at bootstrap and mounted directly
@@ -86,12 +85,14 @@
 //!   Every probe connection is bounded by `tokio::time::timeout(timeout_duration, ...)`.
 //!   Slowloris probes or stalled TCP connections are dropped immediately after `timeout_ms`.
 //!
-//! - **ADR-6: Workload-Adaptive Register SWAR & Bootstrap Function Pointer Resolution**:
-//!   Supports path token inspection via either a single 64-bit general-purpose register (`u64`)
-//!   or dual 32-bit registers (`u32_lo`, `u32_hi`) for 32-bit CPU architectures (ARMv7, i686)
-//!   or 64-bit register pressure. The function pointer (`eval_fn: ProbeEvalFn`) is resolved once
-//!   at daemon bootstrap, eliminating dynamic CPU feature sniffing and condition branches on
-//!   the request serving hot path.
+//! - **ADR-6: Compile-Time Register SWAR over a Zero-Padded Head**:
+//!   Path token inspection uses either a single 64-bit register (`u64`) or dual 32-bit registers
+//!   (`u32_lo`, `u32_hi`), selected by `cfg!(target_pointer_width)` at compile time with no
+//!   function pointer or CPU feature sniffing. The evaluator reads a fixed 16-byte head
+//!   (`RequestHead`) taken from the zero-initialised 512-byte stack buffer, so every load is a
+//!   constant offset: no bounds-check branches, no length-dependent copy, and zero padding can
+//!   never satisfy the `' '` delimiter, so truncated requests cannot false-match.
+//!   Liveness/readiness flags live in one `AtomicU8`, read with a single load per evaluation.
 //!
 //! - **ADR-7: Contiguous L1D Cache-Resident Wire Responses**:
 //!   All response payloads are packed into a single 64-byte aligned 195-byte contiguous memory
@@ -107,11 +108,27 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
+use tokio::task::JoinSet;
 
-use super::response::{HealthProbeTokens, eval_probe_request, evaluate_path};
+use super::response::{
+    HealthProbeTokens, RequestHead, eval_fallback, eval_probe_request, eval_swar, evaluate_path,
+};
 use super::state::HealthState;
 use crate::background::BackgroundPlugin;
 use crate::error::PluginError;
+
+const MAX_INFLIGHT_PROBES: usize = 32;
+
+/// RAII guard releasing the reserved shadow TCP socket even if the task is aborted on reload.
+struct ShadowTcpGuard {
+    bg_id: String,
+}
+
+impl Drop for ShadowTcpGuard {
+    fn drop(&mut self) {
+        velda_sock::socket::global_socket_manager().release_shadow_tcp(&self.bg_id);
+    }
+}
 
 /// Declarative configuration for [`HealthProbePlugin`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,11 +252,10 @@ impl HealthProbePlugin {
         eval_probe_request(req_buf, &self.state, &self.tokens, &self.config)
     }
 
-    /// Handles a single incoming probe connection using a stack-allocated buffer.
+    /// Handles a single incoming probe connection using a 512B stack-allocated buffer.
     ///
-    /// # Zero-Allocation & Early-Exit Invariants
-    /// - If the peer connects and closes without sending bytes (`n == 0`), returns immediately.
-    /// - Dispatches buffer directly without indirect function pointer calls.
+    /// Loops reads until the HTTP request line terminator (`\n`) arrives, EOF, or the
+    /// stack buffer fills so TCP-fragmented request lines are evaluated accurately.
     pub async fn handle_connection(
         config: &HealthProbeConfig,
         state: &HealthState,
@@ -247,12 +263,33 @@ impl HealthProbePlugin {
         mut stream: tokio::net::TcpStream,
     ) {
         let mut buf = [0u8; 512];
-        let n = stream.read(&mut buf).await.unwrap_or(0);
-        if n == 0 {
-            return;
+        let mut filled = 0usize;
+        loop {
+            match stream.read(&mut buf[filled..]).await {
+                Ok(0) => {
+                    if filled == 0 {
+                        return;
+                    }
+                    break;
+                }
+                Ok(n) => {
+                    filled += n;
+                    if buf[..filled].contains(&b'\n') || filled == buf.len() {
+                        break;
+                    }
+                }
+                Err(_) => return,
+            }
         }
 
-        let response = eval_probe_request(&buf[..n], state, tokens, config);
+        // `buf` is zero-initialised and `read` only writes `buf[..filled]`, so bytes past
+        // `filled` are 0x00 and the fixed 16-byte head needs no length-dependent copy.
+        let response = if tokens.can_use_swar {
+            let head: &RequestHead = buf.first_chunk::<16>().expect("512-byte buffer");
+            eval_swar(head, state, tokens)
+        } else {
+            eval_fallback(&buf[..filled], state, config)
+        };
         let _ = stream.write_all(response).await;
     }
 }
@@ -266,6 +303,11 @@ impl BackgroundPlugin for HealthProbePlugin {
     #[inline(always)]
     fn pbww(&self) -> u32 {
         1
+    }
+
+    #[inline(always)]
+    fn health_state(&self) -> Option<&HealthState> {
+        Some(&self.state)
     }
 
     fn run(
@@ -283,6 +325,7 @@ impl BackgroundPlugin for HealthProbePlugin {
                         self.config.listen_addr
                     ))
                 })?;
+            let _socket_guard = ShadowTcpGuard { bg_id };
             std_listener.set_nonblocking(true).map_err(|e| {
                 PluginError::Config(format!("Failed to set nonblocking on socket: {e}"))
             })?;
@@ -298,6 +341,7 @@ impl BackgroundPlugin for HealthProbePlugin {
             );
 
             let timeout_duration = Duration::from_millis(self.config.timeout_ms);
+            let mut inflight: JoinSet<()> = JoinSet::new();
 
             loop {
                 tokio::select! {
@@ -310,19 +354,24 @@ impl BackgroundPlugin for HealthProbePlugin {
                             }
                         };
 
-                        // Flat Sequential Inline Execution on Shadow Worker:
-                        // Zero tokio::spawn, zero heap allocations, zero mpsc channel messaging.
-                        // Strictly bounded by timeout_duration to prevent slowloris stalling.
-                        let _ = tokio::time::timeout(
-                            timeout_duration,
-                            Self::handle_connection(
-                                &self.config,
-                                &self.state,
-                                &self.tokens,
-                                stream,
-                            ),
-                        ).await;
+                        if inflight.len() >= MAX_INFLIGHT_PROBES {
+                            let _ = inflight.join_next().await;
+                        }
+                        let plugin = Arc::clone(&self);
+                        inflight.spawn(async move {
+                            let _ = tokio::time::timeout(
+                                timeout_duration,
+                                Self::handle_connection(
+                                    &plugin.config,
+                                    &plugin.state,
+                                    &plugin.tokens,
+                                    stream,
+                                ),
+                            )
+                            .await;
+                        });
                     }
+                    Some(_) = inflight.join_next(), if !inflight.is_empty() => {}
                     _ = shutdown.changed() => {
                         if *shutdown.borrow() {
                             tracing::info!("Health probe received shutdown signal; entering draining state");
@@ -333,8 +382,52 @@ impl BackgroundPlugin for HealthProbePlugin {
                 }
             }
 
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            velda_sock::socket::global_socket_manager().release_shadow_tcp(&bg_id);
+            // Active drain window: keep accepting probes so /readyz returns 503 Service Unavailable
+            // instead of immediate connection refused before workers stop.
+            let drain_sleep = tokio::time::sleep(Duration::from_millis(
+                self.config.check_interval_ms.min(500),
+            ));
+            tokio::pin!(drain_sleep);
+            loop {
+                tokio::select! {
+                    _ = &mut drain_sleep => break,
+                    res = listener.accept() => {
+                        match res {
+                            Ok((stream, _)) => {
+                                if inflight.len() >= MAX_INFLIGHT_PROBES {
+                                    let _ = inflight.join_next().await;
+                                }
+                                let plugin = Arc::clone(&self);
+                                inflight.spawn(async move {
+                                    let _ = tokio::time::timeout(
+                                        timeout_duration,
+                                        Self::handle_connection(
+                                            &plugin.config,
+                                            &plugin.state,
+                                            &plugin.tokens,
+                                            stream,
+                                        ),
+                                    )
+                                    .await;
+                                });
+                            }
+                            Err(e) if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::ConnectionAborted
+                                    | std::io::ErrorKind::ConnectionReset
+                                    | std::io::ErrorKind::Interrupted
+                            ) => continue,
+                            Err(e) => {
+                                tracing::warn!(error = %e, "Health probe drain accept error; ending drain loop");
+                                break;
+                            }
+                        }
+                    }
+                    Some(_) = inflight.join_next(), if !inflight.is_empty() => {}
+                }
+            }
+
+            inflight.shutdown().await;
             Ok(())
         })
     }
@@ -406,5 +499,66 @@ mod tests {
 
         let req_unknown = b"GET /metrics HTTP/1.1\r\n\r\n";
         assert_eq!(plugin.evaluate_request(req_unknown), RESP_404);
+    }
+
+    #[tokio::test]
+    async fn test_fragmented_probe_slowloris_isolation_and_drain_503() {
+        // Bind ephemeral OS port first to guarantee collision-free test port.
+        let probe_sock = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = probe_sock.local_addr().unwrap();
+        drop(probe_sock);
+
+        let cfg = HealthProbeConfig {
+            listen_addr: addr,
+            liveness_path: "/livez".into(),
+            readiness_path: "/readyz".into(),
+            check_interval_ms: 250,
+            timeout_ms: 200,
+        };
+        let plugin = Arc::new(HealthProbePlugin::with_state(
+            "hp_async_test",
+            cfg,
+            HealthState::live_and_ready(),
+        ));
+        let (tx, rx) = watch::channel(false);
+        let task = tokio::spawn(Arc::clone(&plugin).run(rx));
+
+        // Wait briefly for listener bind
+        let mut stream_res = None;
+        for _ in 0..40 {
+            if let Ok(s) = tokio::net::TcpStream::connect(addr).await {
+                stream_res = Some(s);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Hold a silent slowloris socket open without sending any bytes
+        let _slowloris = stream_res.expect("probe listener did not bind in time");
+
+        // Send a TCP-fragmented probe while slowloris is still stalling; must succeed immediately (< 200ms)
+        let mut frag = tokio::net::TcpStream::connect(addr).await.unwrap();
+        frag.write_all(b"GET ").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        frag.write_all(b"/livez HTTP/1.1\r\n\r\n").await.unwrap();
+
+        let mut resp = Vec::new();
+        frag.read_to_end(&mut resp).await.unwrap();
+        assert!(String::from_utf8_lossy(&resp).starts_with("HTTP/1.1 200 OK"));
+
+        // Signal shutdown and verify /readyz returns 503 during active drain window
+        let _ = tx.send(true);
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        let mut drain_probe = tokio::net::TcpStream::connect(addr).await.unwrap();
+        drain_probe
+            .write_all(b"GET /readyz HTTP/1.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut drain_resp = Vec::new();
+        drain_probe.read_to_end(&mut drain_resp).await.unwrap();
+        assert!(
+            String::from_utf8_lossy(&drain_resp).starts_with("HTTP/1.1 503 Service Unavailable")
+        );
+
+        let _ = task.await;
     }
 }

@@ -6,8 +6,8 @@
 //!
 //! # Architecture & Microarchitectural Invariants
 //! - **Contiguous L1D Cache-Resident Wire Responses**: All 3 response payloads (200, 503, 404)
-//!   are packed contiguously into a single 193-byte struct (`#[repr(C, align(64))]`), spanning
-//!   exactly 4 cache lines ($\approx 0.5\%$ of 32KB L1D).
+//!   are packed contiguously into a single 195-byte struct (`#[repr(C, align(64))]`), spanning
+//!   exactly 4 cache lines ($\approx 0.6\%$ of 32KB L1D).
 //! - **Adaptive Register SWAR Matching**: Evaluates path tokens using either a single 64-bit
 //!   general-purpose register (`u64`) or dual 32-bit registers (`u32_lo`, `u32_hi`) for legacy/embedded
 //!   targets or 64-bit register pressure scenarios.
@@ -236,130 +236,111 @@ impl HealthProbeTokens {
 }
 
 // ============================================================================
-// Evaluator Function Pointer & Implementations
+// Evaluators
 // ============================================================================
 
-/// Function pointer signature for probe evaluation.
-pub type ProbeEvalFn = fn(
-    req_buf: &[u8],
-    state: &HealthState,
-    tokens: &HealthProbeTokens,
-    config: &HealthProbeConfig,
-) -> &'static [u8];
+/// Zero-padded 16-byte view of the request head (`"GET "` + up to 8 path bytes + trailing byte).
+pub type RequestHead = [u8; 16];
 
-/// High-performance 64-bit register SWAR evaluator.
+/// `u32::from_le_bytes(*b"GET ")`.
+const GET_METHOD: u32 = 0x2054_4547;
+
+/// Copies up to 16 leading bytes of `req_buf` into a zero-padded [`RequestHead`].
 ///
-/// Uses a single 64-bit general-purpose register to inspect 8 bytes of the request path
-/// simultaneously using scalar bitwise operations. Computes response index branchlessly
-/// via ALU arithmetic: `index = 2 - probe_match - probe_ok`.
+/// Bytes past the end of the request are `0x00`, which can never equal the `' '` delimiter
+/// that every SWAR token requires, so a truncated request cannot produce a false match.
+#[inline]
+pub fn pad_head(req_buf: &[u8]) -> RequestHead {
+    let mut head = [0u8; 16];
+    let n = req_buf.len().min(16);
+    head[..n].copy_from_slice(&req_buf[..n]);
+    head
+}
+
+/// Splits the packed health flags into `(live_ok, ready_ok)` from a single atomic load.
+#[inline(always)]
+fn health_flags(state: &HealthState) -> (u32, u32) {
+    let bits = state.bits() as u32;
+    let live_ok = bits & 1;
+    let ready_ok = (bits >> 1) & !(bits >> 2) & 1;
+    (live_ok, ready_ok)
+}
+
+/// 64-bit register SWAR evaluator over a zero-padded [`RequestHead`].
+///
+/// All reads are fixed offsets into a `[u8; 16]`, so there are no bounds-check branches and no
+/// length-dependent copy. Response selection is `index = 2 - probe_match - probe_ok`.
 #[inline(always)]
 pub fn eval_swar_64(
-    req_buf: &[u8],
+    head: &RequestHead,
     state: &HealthState,
     tokens: &HealthProbeTokens,
-    _config: &HealthProbeConfig,
 ) -> &'static [u8] {
-    if req_buf.len() < 12 {
-        return get_wire_response(2);
-    }
-    // Check "GET " method prefix in 1 32-bit register (0x20544547 is u32::from_le_bytes(*b"GET "))
-    let method = u32::from_le_bytes([req_buf[0], req_buf[1], req_buf[2], req_buf[3]]);
-    if method != 0x20544547 {
-        return get_wire_response(2);
-    }
-
+    let method_ok = (u32::from_le_bytes([head[0], head[1], head[2], head[3]]) == GET_METHOD) as u32;
     let word = u64::from_le_bytes([
-        req_buf[4],
-        req_buf[5],
-        req_buf[6],
-        req_buf[7],
-        req_buf[8],
-        req_buf[9],
-        req_buf[10],
-        req_buf[11],
+        head[4], head[5], head[6], head[7], head[8], head[9], head[10], head[11],
     ]);
 
     let diff_live = (word ^ tokens.live.val_u64) & tokens.live.mask_u64;
-    let trail_live = (req_buf
-        .get(tokens.live.trail_offset as usize)
-        .copied()
-        .unwrap_or(0)
-        ^ b' ')
-        & tokens.live.trail_mask;
-    let m_live = ((diff_live == 0) as u32) & ((trail_live == 0) as u32);
+    let trail_live =
+        (head[(tokens.live.trail_offset & 15) as usize] ^ b' ') & tokens.live.trail_mask;
+    let m_live = ((diff_live == 0) as u32) & ((trail_live == 0) as u32) & method_ok;
 
     let diff_ready = (word ^ tokens.ready.val_u64) & tokens.ready.mask_u64;
-    let trail_ready = (req_buf
-        .get(tokens.ready.trail_offset as usize)
-        .copied()
-        .unwrap_or(0)
-        ^ b' ')
-        & tokens.ready.trail_mask;
-    let m_ready = ((diff_ready == 0) as u32) & ((trail_ready == 0) as u32);
+    let trail_ready =
+        (head[(tokens.ready.trail_offset & 15) as usize] ^ b' ') & tokens.ready.trail_mask;
+    let m_ready = ((diff_ready == 0) as u32) & ((trail_ready == 0) as u32) & method_ok;
 
     let probe_match = m_live | m_ready;
-    let live_ok = state.is_live() as u32;
-    let ready_ok = (state.is_ready() & !state.is_draining()) as u32;
+    let (live_ok, ready_ok) = health_flags(state);
     let probe_ok = (m_live & live_ok) | (m_ready & ready_ok);
 
-    // Branchless index calculation:
-    // probe_match == 0 -> index = 2 (404)
-    // probe_match == 1, probe_ok == 0 -> index = 1 (503)
-    // probe_match == 1, probe_ok == 1 -> index = 0 (200)
-    let index = (2 - probe_match - probe_ok) as usize;
-    get_wire_response(index)
+    // probe_match == 0 -> 2 (404); match && !ok -> 1 (503); match && ok -> 0 (200)
+    get_wire_response((2 - probe_match - probe_ok) as usize)
 }
 
-/// High-performance dual 32-bit register SWAR evaluator.
-///
-/// Designed for 32-bit hardware architectures (ARMv7, i686, RISC-V 32) or systems under
-/// 64-bit register pressure. Evaluates path tokens using two 32-bit GP registers (`u32_lo` and `u32_hi`)
-/// without requiring native 64-bit register support. Computes response index branchlessly.
+/// Dual 32-bit register SWAR evaluator for 32-bit targets.
 #[inline(always)]
 pub fn eval_swar_32x2(
-    req_buf: &[u8],
+    head: &RequestHead,
     state: &HealthState,
     tokens: &HealthProbeTokens,
-    _config: &HealthProbeConfig,
 ) -> &'static [u8] {
-    if req_buf.len() < 12 {
-        return get_wire_response(2);
-    }
-    let method = u32::from_le_bytes([req_buf[0], req_buf[1], req_buf[2], req_buf[3]]);
-    if method != 0x20544547 {
-        return get_wire_response(2);
-    }
-
-    let lo = u32::from_le_bytes([req_buf[4], req_buf[5], req_buf[6], req_buf[7]]);
-    let hi = u32::from_le_bytes([req_buf[8], req_buf[9], req_buf[10], req_buf[11]]);
+    let method_ok = (u32::from_le_bytes([head[0], head[1], head[2], head[3]]) == GET_METHOD) as u32;
+    let lo = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+    let hi = u32::from_le_bytes([head[8], head[9], head[10], head[11]]);
 
     let diff_live = ((lo ^ tokens.live.lo) & tokens.live.mask_lo)
         | ((hi ^ tokens.live.hi) & tokens.live.mask_hi);
-    let trail_live = (req_buf
-        .get(tokens.live.trail_offset as usize)
-        .copied()
-        .unwrap_or(0)
-        ^ b' ')
-        & tokens.live.trail_mask;
-    let m_live = ((diff_live == 0) as u32) & ((trail_live == 0) as u32);
+    let trail_live =
+        (head[(tokens.live.trail_offset & 15) as usize] ^ b' ') & tokens.live.trail_mask;
+    let m_live = ((diff_live == 0) as u32) & ((trail_live == 0) as u32) & method_ok;
 
     let diff_ready = ((lo ^ tokens.ready.lo) & tokens.ready.mask_lo)
         | ((hi ^ tokens.ready.hi) & tokens.ready.mask_hi);
-    let trail_ready = (req_buf
-        .get(tokens.ready.trail_offset as usize)
-        .copied()
-        .unwrap_or(0)
-        ^ b' ')
-        & tokens.ready.trail_mask;
-    let m_ready = ((diff_ready == 0) as u32) & ((trail_ready == 0) as u32);
+    let trail_ready =
+        (head[(tokens.ready.trail_offset & 15) as usize] ^ b' ') & tokens.ready.trail_mask;
+    let m_ready = ((diff_ready == 0) as u32) & ((trail_ready == 0) as u32) & method_ok;
 
     let probe_match = m_live | m_ready;
-    let live_ok = state.is_live() as u32;
-    let ready_ok = (state.is_ready() & !state.is_draining()) as u32;
+    let (live_ok, ready_ok) = health_flags(state);
     let probe_ok = (m_live & live_ok) | (m_ready & ready_ok);
 
-    let index = (2 - probe_match - probe_ok) as usize;
-    get_wire_response(index)
+    get_wire_response((2 - probe_match - probe_ok) as usize)
+}
+
+/// Selects the SWAR evaluator matching the target pointer width at compile time.
+#[inline(always)]
+pub fn eval_swar(
+    head: &RequestHead,
+    state: &HealthState,
+    tokens: &HealthProbeTokens,
+) -> &'static [u8] {
+    if cfg!(target_pointer_width = "64") {
+        eval_swar_64(head, state, tokens)
+    } else {
+        eval_swar_32x2(head, state, tokens)
+    }
 }
 
 /// Fallback evaluator for custom paths exceeding 8 bytes or non-standard token lengths.
@@ -367,7 +348,6 @@ pub fn eval_swar_32x2(
 pub fn eval_fallback(
     req_buf: &[u8],
     state: &HealthState,
-    _tokens: &HealthProbeTokens,
     config: &HealthProbeConfig,
 ) -> &'static [u8] {
     let req_str = std::str::from_utf8(req_buf).unwrap_or("");
@@ -381,34 +361,21 @@ pub fn eval_fallback(
     evaluate_path(config, state, path)
 }
 
-/// Evaluates incoming probe request buffer directly using SWAR or fallback,
-/// without indirect function pointer dispatch overhead.
-#[inline(always)]
+/// Evaluates an arbitrary request slice (pads the head, then SWAR or fallback).
+///
+/// The connection handler does not use this: it passes its zero-initialised stack buffer head
+/// straight to [`eval_swar`] and avoids the length-dependent copy done by [`pad_head`].
+#[inline]
 pub fn eval_probe_request(
     req_buf: &[u8],
     state: &HealthState,
     tokens: &HealthProbeTokens,
     config: &HealthProbeConfig,
 ) -> &'static [u8] {
-    if !tokens.can_use_swar {
-        eval_fallback(req_buf, state, tokens, config)
-    } else if cfg!(target_pointer_width = "64") {
-        eval_swar_64(req_buf, state, tokens, config)
+    if tokens.can_use_swar {
+        eval_swar(&pad_head(req_buf), state, tokens)
     } else {
-        eval_swar_32x2(req_buf, state, tokens, config)
-    }
-}
-
-/// Resolves the optimal probe evaluation function pointer at bootstrap / initialization.
-///
-/// Ensures zero dynamic hardware checking or CPU feature sniffing on the request hot path.
-pub fn resolve_eval_fn(tokens: &HealthProbeTokens) -> ProbeEvalFn {
-    if !tokens.can_use_swar {
-        eval_fallback
-    } else if cfg!(target_pointer_width = "64") {
-        eval_swar_64
-    } else {
-        eval_swar_32x2
+        eval_fallback(req_buf, state, config)
     }
 }
 
@@ -437,6 +404,25 @@ pub fn evaluate_path(config: &HealthProbeConfig, state: &HealthState, path: &str
 mod tests {
     use super::*;
 
+    fn tokens_for(live: &str, ready: &str) -> (HealthProbeConfig, HealthProbeTokens) {
+        let config = HealthProbeConfig {
+            liveness_path: live.into(),
+            readiness_path: ready.into(),
+            ..Default::default()
+        };
+        let tokens = HealthProbeTokens::from_paths(live, ready);
+        (config, tokens)
+    }
+
+    /// Evaluates `req` through both SWAR evaluators and asserts they agree.
+    fn eval_both(req: &[u8], state: &HealthState, tokens: &HealthProbeTokens) -> &'static [u8] {
+        let head = pad_head(req);
+        let a = eval_swar_64(&head, state, tokens);
+        let b = eval_swar_32x2(&head, state, tokens);
+        assert_eq!(a, b, "64-bit and 32x2 evaluators must agree");
+        a
+    }
+
     #[test]
     fn test_wire_responses_exact_lengths_and_offsets() {
         assert_eq!(WIRE_RESPONSES.raw.len(), 195);
@@ -460,123 +446,83 @@ mod tests {
 
     #[test]
     fn test_swar_64_and_32x2_exact_matches() {
-        let config = HealthProbeConfig {
-            liveness_path: "/livez".into(),
-            readiness_path: "/readyz".into(),
-            ..Default::default()
-        };
-        let tokens = HealthProbeTokens::from_paths(&config.liveness_path, &config.readiness_path);
+        let (_, tokens) = tokens_for("/livez", "/readyz");
         assert!(tokens.can_use_swar);
-
         let state = HealthState::new();
 
-        // 1. /livez: default is live -> 200
         let req_live = b"GET /livez HTTP/1.1\r\nHost: localhost\r\n\r\n";
-        assert_eq!(eval_swar_64(req_live, &state, &tokens, &config), RESP_200);
-        assert_eq!(eval_swar_32x2(req_live, &state, &tokens, &config), RESP_200);
+        assert_eq!(eval_both(req_live, &state, &tokens), RESP_200);
 
         state.set_live(false);
-        assert_eq!(eval_swar_64(req_live, &state, &tokens, &config), RESP_503);
-        assert_eq!(eval_swar_32x2(req_live, &state, &tokens, &config), RESP_503);
+        assert_eq!(eval_both(req_live, &state, &tokens), RESP_503);
 
-        // 2. /readyz: default is not ready -> 503
         let req_ready = b"GET /readyz HTTP/1.1\r\nHost: localhost\r\n\r\n";
-        assert_eq!(eval_swar_64(req_ready, &state, &tokens, &config), RESP_503);
-        assert_eq!(
-            eval_swar_32x2(req_ready, &state, &tokens, &config),
-            RESP_503
-        );
+        assert_eq!(eval_both(req_ready, &state, &tokens), RESP_503);
 
         state.set_ready(true);
-        assert_eq!(eval_swar_64(req_ready, &state, &tokens, &config), RESP_200);
-        assert_eq!(
-            eval_swar_32x2(req_ready, &state, &tokens, &config),
-            RESP_200
-        );
+        assert_eq!(eval_both(req_ready, &state, &tokens), RESP_200);
 
-        // Draining readiness flips to 503
         state.set_draining(true);
-        assert_eq!(eval_swar_64(req_ready, &state, &tokens, &config), RESP_503);
-        assert_eq!(
-            eval_swar_32x2(req_ready, &state, &tokens, &config),
-            RESP_503
-        );
+        assert_eq!(eval_both(req_ready, &state, &tokens), RESP_503);
 
-        // 3. Unknown path -> 404
         let req_unknown = b"GET /unknown HTTP/1.1\r\nHost: localhost\r\n\r\n";
-        assert_eq!(
-            eval_swar_64(req_unknown, &state, &tokens, &config),
-            RESP_404
-        );
-        assert_eq!(
-            eval_swar_32x2(req_unknown, &state, &tokens, &config),
-            RESP_404
-        );
+        assert_eq!(eval_both(req_unknown, &state, &tokens), RESP_404);
 
-        // 4. Invalid method or short request -> 404
         assert_eq!(
-            eval_swar_64(b"POST /livez HTTP/1.1", &state, &tokens, &config),
+            eval_both(b"POST /livez HTTP/1.1", &state, &tokens),
             RESP_404
         );
-        assert_eq!(eval_swar_64(b"GET /", &state, &tokens, &config), RESP_404);
-        assert_eq!(
-            eval_swar_32x2(b"POST /livez HTTP/1.1", &state, &tokens, &config),
-            RESP_404
-        );
+        assert_eq!(eval_both(b"GET /", &state, &tokens), RESP_404);
+        assert_eq!(eval_both(b"", &state, &tokens), RESP_404);
     }
 
     #[test]
     fn test_swar_8_byte_path_trailing_space() {
-        let config = HealthProbeConfig {
-            liveness_path: "/healthz".into(),
-            readiness_path: "/readyz".into(),
-            ..Default::default()
-        };
-        let tokens = HealthProbeTokens::from_paths(&config.liveness_path, &config.readiness_path);
+        let (_, tokens) = tokens_for("/healthz", "/readyz");
         assert!(tokens.can_use_swar);
         assert_eq!(tokens.live.trail_offset, 12);
         assert_eq!(tokens.live.trail_mask, 0xFF);
 
         let state = HealthState::new();
-        let req_healthz = b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n";
-        assert_eq!(
-            eval_swar_64(req_healthz, &state, &tokens, &config),
-            RESP_200
-        );
-        assert_eq!(
-            eval_swar_32x2(req_healthz, &state, &tokens, &config),
-            RESP_200
-        );
+        let req = b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        assert_eq!(eval_both(req, &state, &tokens), RESP_200);
 
-        // Path with extra suffix should NOT match /healthz
-        let req_healthz_sub = b"GET /healthz/sub HTTP/1.1\r\n";
+        // Extra suffix must not match; request truncated before the delimiter must not match.
         assert_eq!(
-            eval_swar_64(req_healthz_sub, &state, &tokens, &config),
+            eval_both(b"GET /healthz/sub HTTP/1.1\r\n", &state, &tokens),
             RESP_404
         );
-        assert_eq!(
-            eval_swar_32x2(req_healthz_sub, &state, &tokens, &config),
-            RESP_404
-        );
+        assert_eq!(eval_both(b"GET /healthz", &state, &tokens), RESP_404);
+    }
+
+    #[test]
+    fn test_swar_short_minimal_request() {
+        let (_, tokens) = tokens_for("/ok", "/rdy");
+        let state = HealthState::live_and_ready();
+
+        // Requests shorter than 12 bytes still resolve accurately via the zero-padded head.
+        assert_eq!(eval_both(b"GET /ok \r\n", &state, &tokens), RESP_200);
+        assert_eq!(eval_both(b"GET /rdy \n", &state, &tokens), RESP_200);
+        // Zero padding never satisfies the ' ' delimiter.
+        assert_eq!(eval_both(b"GET /ok", &state, &tokens), RESP_404);
     }
 
     #[test]
     fn test_fallback_evaluator() {
-        let config = HealthProbeConfig {
-            liveness_path: "/custom/very/long/liveness/path".into(),
-            readiness_path: "/custom/very/long/readiness/path".into(),
-            ..Default::default()
-        };
-        let tokens = HealthProbeTokens::from_paths(&config.liveness_path, &config.readiness_path);
+        let (config, tokens) = tokens_for(
+            "/custom/very/long/liveness/path",
+            "/custom/very/long/readiness/path",
+        );
         assert!(!tokens.can_use_swar);
-
-        let eval_fn = resolve_eval_fn(&tokens);
         let state = HealthState::new();
 
         let req = b"GET /custom/very/long/liveness/path HTTP/1.1\r\n\r\n";
-        assert_eq!(eval_fn(req, &state, &tokens, &config), RESP_200);
+        assert_eq!(eval_probe_request(req, &state, &tokens, &config), RESP_200);
 
         let req_unknown = b"GET /other HTTP/1.1\r\n\r\n";
-        assert_eq!(eval_fn(req_unknown, &state, &tokens, &config), RESP_404);
+        assert_eq!(
+            eval_probe_request(req_unknown, &state, &tokens, &config),
+            RESP_404
+        );
     }
 }

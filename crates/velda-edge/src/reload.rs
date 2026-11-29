@@ -388,6 +388,13 @@ pub async fn apply_reload(
             .map_err(EdgeError::Ingress)?;
     }
 
+    // Propagate active Data Plane readiness into reloaded background health probes before swap
+    for plugin in &candidate.plugins.background_plugins {
+        if let Some(health) = plugin.health_state() {
+            health.set_ready(true);
+        }
+    }
+
     // Lock-free atomic swap of active runtime snapshot
     shared_runtime.store(Arc::new(candidate));
     notify_reload(new_revision);
