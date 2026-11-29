@@ -9,9 +9,9 @@
           └─► keep == true ─► TelemetryRecord (256B, 4 Cache Lines, 0 heap ptrs)
                 │               └─ non-temporal store (_mm256_stream) -> SpscTelemetryRing (2MB HugePage/core)
                 ▼
-  TelemetryBatchPool (64 Slots × 256 Records = 64KB Contiguous Pages, Multi-Buffer Rotation)
+  TelemetryBatchPool -> SubPool[0..N-1] (64 × 512-Record Slots/Core, 64B Bitmap & BatchSummary)
                 │
-                ▼ wait-free fan-out (leases = K subscribers, zero-copy borrow across targets)
+                ▼ wait-free fan-out (leases = K subscribers, wake at flush_interval_ms or >= 32 batches)
   Shadow Logistics Worker (velda-shadow-{i}, SCHED_IDLE, pbww = 80):
   ┌────────────────────────────────────────────────────────────────────────────────────────┐
   │ LogExporterPlugin::run(shutdown) ──► JoinSet per LogTargetConfig:                      │

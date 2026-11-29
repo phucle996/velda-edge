@@ -25,7 +25,7 @@ Every ETP target requires `etp_id` referencing an entry in `etp.json`. Supported
 | `flush_interval_ms` | All `etp` | `1000` *(S3: `10_000`)* | CH/Loki/Kafka/OTLP: `100..=60_000`; ES: `10..=60_000`; S3: `100..=600_000` | Export interval on Shadow Worker. |
 | `request_timeout_ms` | All `etp` | `5000` *(S3: `10_000`)* | CH/Kafka/Loki/OTLP: `100..=60_000`; ES/S3: `100..=120_000` | End-to-end export timeout. |
 | `max_batch_size` | CH, Loki, Kafka, OTLP | CH/Kafka: `8000`; Loki/OTLP: `1000` | CH/Kafka: `1..=50_000`; Loki/OTLP: `1..=10_000` | Max records packed per batch payload. |
-| `max_drain_batches` | Elasticsearch, S3 | ES: `64`; S3: `256` | `1..=4096` | Max pooled `256`-record batches drained per cycle. |
+| `max_drain_batches` | Elasticsearch, S3 | ES: `64`; S3: `256` | `1..=4096` | Max pooled `512`-record batches drained per cycle (`32`-batch threshold wakeups). |
 | `database` | ClickHouse | ETP `database` (`"default"`) | String | Destination ClickHouse DB for `velda_access_logs`. |
 | `format` | ClickHouse \| Kafka | CH: `"row_binary"`; Kafka: `"json"` | CH: `"row_binary"` \| `"json"`; Kafka: `"json"` \| `"text"` \| `"binary"` | Wire encoding format. |
 | `compression` | ES \| Kafka \| S3 | ES: `"gzip"`; Kafka/S3: `"zstd"` | ES: `"gzip"` \| `"none"`; Kafka/S3: `"zstd"` \| `"gzip"` \| `"none"` | Payload wire/object compression codec. |
@@ -123,7 +123,7 @@ Every ETP target requires `etp_id` referencing an entry in `etp.json`. Supported
 ## 3. Backoff, Cool-Down Guard & Operational Tuning
 
 - **Circuit Breaker (`plugin.rs`)**: Up to `10` consecutive export errors apply exponential backoff (`min(100ms << (attempt - 1), 2000ms)`), then enter a **30-second cool-down** where the failing task drains and discards batches cleanly (`"Log provider in 30s cool-down; discarded batches to protect memory"`) so other targets in the same `JoinSet` never stall.
-- **High-RPS 100% Logging vs Sampling**: Use `observability.sampling` in `listeners.json` (`default: 0.1` or `default: 0.01` + `statuses: {"internal_error": 1.0}`) for high-throughput WAN clusters (`>40k RPS`). Each backend at `10%` handles `~5,000` records/s cleanly with `flush_interval_ms = 100–200 ms` and `0` dropped batches.
+- **High-RPS 100% Single-Sink vs Multi-Sink Fan-Out**: With sharded per-core `SubPool`s (`64 × 512` slots/core) and `32`-batch dual triggers, individual sinks (`Local`, `ClickHouse RowBinary`, `Kafka Zstd`, `OTLP Proto`) ingest **`100%` losslessly at `~48k–51k RPS` (`~400k` logs/8s)**. For **`7`-sink concurrent fan-out (`All-7`)**, enable `observability.sampling` (`default: 0.1` or `default: 0.01` + `statuses: {"internal_error": 1.0}`) to keep JSON/HTTP sinks (`Elasticsearch`, `Loki`) `100%` lossless at `~5k rec/s`.
 
 ---
 

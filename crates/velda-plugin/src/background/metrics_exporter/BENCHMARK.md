@@ -156,6 +156,28 @@ Tested **Velda Full (`6 Targets`)** under dual saturation: **Frontline proxy (`w
 
 ---
 
+### SC04: Real Collector Stack Verification (`prom/prometheus`, `otelcol-contrib`, `prom/statsd-exporter` × 2)
+
+To validate wire interoperability without custom collector stubs, `velda-exporter` (`Full 6 Targets` and isolated providers) was additionally benchmarked under the exact 4-band `tc netem` setup against **4 official containerized collector engines** on `velda-obs`:
+- **`prom/prometheus:latest`** (`1s` scrape interval targeting `192.168.122.10:9090/metrics`)
+- **`otel/opentelemetry-collector-contrib:latest`** (`otlp` receiver `:4317` gRPC & `:4318` HTTP Protobuf/JSON $\to$ `batch` $\to$ `nop`)
+- **Two `prom/statsd-exporter:latest` instances** (`:8125` DogStatsD tags & `:8126` Standard StatsD dot-keys $\to$ `:9102` / `:9103`)
+
+| Configuration | Clean RPS (`c=512`) | P50 / P99 (ms) | RSS (MB) | `schedstat` Shadow CPU (ms) | Real Container Collector Verification |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **`Velda Raw` (`0 targets`)** | 51,063.08 | 9.67 / 34.95 | 72.43 | 20.46 ms | Baseline (`insns/req = 76,523`, `futex = 2`). |
+| **`Velda Pull + Real Prometheus`** | **51,812.20** | 9.62 / 16.38 | 73.84 | 19.59 ms | `prometheus` target **`up`** (`lastScrape = 40.56 ms`), TSDB indexed all `velda_*` gauges/counters/histograms. |
+| **`Velda Full (6 Real Collectors)`** | **51,924.01** | **9.62 / 15.92** | **78.82** | **19.93 ms** | **`otelcol`**: `4,628` HTTP + `2,328` gRPC points (`0` refused); **`statsd-dog`**: `7,966` events (`417,672` `velda_requests_total`); **`statsd-std`**: `7,966` events; **`prometheus`**: `up` (`36.83 ms`, `insns/req = 75,928`, `futex = 0`). |
+| **`pull-prometheus` (SC02 isolated)** | 51,529.66 | 9.66 / 16.40 | 74.09 | 25.28 ms | Target `up`, 8 scrapes (`122.55 KB`, `lastScrape = 43.75 ms`). |
+| **`push-otlp-proto-delta` (SC02)** | **52,102.07** | 9.58 / 15.93 | 74.34 | **18.39 ms** | `otelcol` HTTP accepted **`2,122` metric points** (`0` refused). |
+| **`push-otlp-json-delta` (SC02)** | **52,190.53** | **9.56 / 15.93** | 74.50 | 22.01 ms | `otelcol` HTTP accepted **`2,122` metric points** (`0` refused). |
+| **`push-otlp-grpc-cumulative` (SC02)** | 51,878.36 | 9.61 / 16.52 | 74.59 | 21.30 ms | `otelcol` gRPC accepted **`2,134` metric points** (`0` refused). |
+| **`push-statsd-dogstatsd` (SC02)** | **52,266.32** | **9.53 / 16.21** | 74.14 | 20.28 ms | `statsd-exporter` parsed `7,303` events (`421,057` `velda_requests_total`). |
+| **`push-statsd-standard` (SC02)** | 51,470.80 | 9.68 / 16.32 | 73.99 | 19.53 ms | `statsd-exporter` parsed `7,303` events (`1,578,728` cumulative `velda_requests_http_1_1_http_1_1_buffered_completed`). |
+| **Scrape Storm (`SC03`, `wrk -t2 -c16 :9090`)** | **47,987.60** | 10.35 / 18.07 | — | **14.12 ms** | **`450.95 scrapes/s`** (`3,611` full OpenMetrics dumps in `8.01s`, `0` errors). |
+
+---
+
 ## 4. Verified Release Assembly (`x86-64-v3`) & Live KVM `perf record` Audit
 
 ### 4.1 Live KVM Hot-Spot Check (`perf record -F 997`, `6s` Full-6-Target Load, `15,419` Cycles Samples)

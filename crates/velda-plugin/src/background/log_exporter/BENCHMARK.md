@@ -47,14 +47,14 @@ Comprehensive empirical evaluation, **Mathematical Invariant Proofs**, **Linux `
 ## 2. Mathematical Invariants & Wire Compression Proofs
 
 ### 2.1 Zero-Copy Multi-Sink Fan-Out Memory Scaling ($K$ Backends)
-Given $S_{\text{pool}} = 64$ contiguous `64 KiB` pool slots (`4 MiB` total) and $W = 4$ core-local `SpscTelemetryRing`s ($8,192 \times 256\text{ B} = 8\text{ MiB}$):
-$$M_{\text{shared}} = 4\text{ MiB} + W \cdot 2\text{ MiB} = 12\text{ MiB} \quad (\text{invariant to fan-out count } K)$$
-Fanning out across **$K = 7$ concurrent log backends** allocates zero duplicate `TelemetryRecord` rings; each subscriber holds only a lightweight reference-leased pointer (`leases.store(K)`).
+Given $W = 4$ core-local `SpscTelemetryRing`s ($8,192 \times 256\text{ B} = 2\text{ MiB/core}$) and sharded `SubPool`s ($64 \times 512\text{ records} = 8\text{ MiB/core}$ for $W \ge 2$, indexed by one 64B `AtomicU64` bitmap):
+$$M_{\text{shared}} = W \cdot (2\text{ MiB} + 8\text{ MiB}) = 40\text{ MiB} \quad (W = 4,\ \text{invariant to fan-out count } K)$$
+Fanning out across **$K = 7$ concurrent log backends** allocates zero duplicate `TelemetryRecord` rings; each subscriber holds only a lightweight reference-leased pointer (`leases.store(K)`) and wakes immediately at `>= 32` queued batches (`wait_for_batch_threshold()`).
 
 ### 2.2 Direct Pointer Stamping Reservation Bound & Compression Factor
 For a drained batch of $B$ records (`total_recs`):
 - **ClickHouse `RowBinary`**: Reserves `total_recs * 256` + `MAX_ROW_BYTES = 512` per-row guard, writing fixed-width numeric fields via unaligned 64-bit stores and enum fields via 1-byte length + core ASCII slices without formatting engines (`355` release instructions total).
-- **S3 `Zstd` Compaction Efficiency (Observed `SC02`)**: Serializing `40,877` `~290 B` NDJSON records (~`11.8 MB` uncompressed) with `S3Compression::Zstd` emitted **`9` `.jsonl.zst` objects totaling `821,166 B` (~`20.1 B/record` on the wire $\implies \sim 14.4\times$ compression ratio)**.
+- **S3 `Zstd` Compaction Efficiency (Observed `SC02`)**: Serializing `40,619` `~290 B` NDJSON records (~`11.8 MB` uncompressed) with `S3Compression::Zstd` emitted **`16` `.jsonl.zst` objects totaling `985,051 B` (~`24.2 B/record` on the wire $\implies \sim 12.0\times$ compression ratio)**.
 - **SigV4 Daily Key Reuse (`sigv4.rs`)**: Caches `kSigning` per UTC `YYYYMMDD` date so same-day uploads execute only **1** terminal `HMAC_SHA256(StringToSign)` instead of the full 4-step AWS4 derivation chain.
 
 ---
@@ -63,43 +63,45 @@ For a drained batch of $B$ records (`total_recs`):
 
 ### SC01: Cross-Gateway Comparison + Synchronized 5-Tier PMU Telemetry (`100%` Logging, `c = 512`)
 
+> *Post-`SubPool` (`d2f729d`) release binary verified on `velda-gw` $\leftrightarrow$ `velda-obs` under the identical 4-band `tc netem` profile + 6 real storage containers; Nginx/APISIX/Kong/Envoy columns report baseline captures from the same testbed.*
+
 | Metric Tier | **Velda Raw (`0%`)** | **Velda `Local JSON`** | **Velda `ClickHouse`** | **Velda `Kafka Zstd`** | **Velda `OTLP Proto`** | **Velda `All-7 Sinks`** | **Nginx `1.24` (`buf=64k`)** | **APISIX `3.11` (`Kafka`)** | **Kong `3.9` (`file-log`)** | **Envoy `v1.32` (`OTel`)** |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **--- 1. Macro Serving (Clean `8s` Pass) ---** | | | | | | | | | | |
-| Total Requests (`8.02–8.04s`) | 404,594 | 412,272 | 406,522 | 409,514 | 407,426 | 327,126 | **414,991** | 277,190 | 189,580 | 218,190 |
-| Clean Throughput (`req/s`) | 50,400.83 | **51,313.91** | **50,652.07** | **50,997.31** | **50,722.04** | **40,691.98** *(7 sinks)* | **51,720.45** | 34,484.09 | 23,604.48 | 27,189.36 |
-| P50 / P90 (ms) | 9.85 / 13.00 | 9.70 / 12.71 | 9.82 / 12.92 | 9.76 / 12.84 | 9.80 / 12.92 | 11.66 / 17.36 | **9.66 / 12.63** | 14.10 / 19.88 | 20.44 / 27.82 | 18.73 / 22.26 |
-| P99 Latency (ms) | 17.71 | **16.55** | 16.83 | 16.78 | 16.69 | 30.76 | **15.99** | 27.80 | 53.47 | 25.51 |
+| Total Requests (`8.02–8.05s`) | **415,392** | 410,470 | 398,881 | 400,169 | 386,307 | 282,944 | 414,991 | 277,190 | 189,580 | 218,190 |
+| Clean Throughput (`req/s`) | **51,708.69** | **51,107.04** | **49,657.89** | **49,870.15** | **48,135.91** | **35,163.22** *(7 sinks)* | **51,720.45** | 34,484.09 | 23,604.48 | 27,189.36 |
+| P50 / P90 (ms) | **9.62 / 12.63** | 9.75 / 12.78 | 10.00 / 13.18 | 9.98 / 13.12 | 10.28 / 13.73 | 13.33 / 21.02 | 9.66 / **12.63** | 14.10 / 19.88 | 20.44 / 27.82 | 18.73 / 22.26 |
+| P99 Latency (ms) | 16.86 | **16.48** | 17.63 | 17.56 | 18.68 | 34.14 | **15.99** | 27.80 | 53.47 | 25.51 |
 | **--- 2. Footprint & Verified Sink Output ---** | | | | | | | | | | |
-| Clean / Perf RSS (`MB`) | 72.27 / 72.93 | 74.82 / 75.54 | 73.99 / 75.12 | 74.89 / 75.94 | 77.07 / 78.28 | 91.82 / 98.46 | **50.99 / 51.21** | 409.19 / 516.61 | **586.69 / 585.93** | 71.27 / 72.23 |
-| Real Storage Ingest (`Clean 8s`) | `0` | `126,099` lines | `99,645` CH rows | `103,472` Kafka msgs | `104,589` OTLP logs | **104.6k CH + 106.4k ES + 110.7k Kafka + 111.7k OTLP + 113.4k Loki + 11 S3 `.zst` (`2.20 MB`) + 129.5k local** | `432,140` lines | `3` batched msgs *(Lua wrapper)* | `206,229` lines | `218,696` OTLP gRPC logs |
-| `schedstat` Shadow CPU (`ms`) | 13.57 | 56.04 | 48.26 | 105.00 | 61.25 | 21.48 *(yielded under load)* | — | — | — | — |
+| Clean / Perf RSS (`MB`) | 72.55 / 73.21 | 82.10 / 82.90 | 76.38 / 81.31 | 78.57 / 79.66 | 93.53 / 136.13 | 148.91 / 168.12 | **50.99 / 51.21** | 409.19 / 516.61 | **586.69 / 585.93** | 71.27 / 72.23 |
+| Real Storage Ingest (`Clean 8s`) | `0` | **`428,316`** lines (`100%`) | **`399,811`** CH rows (`100%`) | **`401,023`** Kafka msgs (`100%`) | **`387,305`** OTLP logs (`100%`) | **`283,680` CH = `283,680` Kafka = `283,680` OTLP + `299.5k` local + `25` S3 `.zst` (`7.05 MB`) + `137.5k` ES + `136.8k` Loki** | `432,140` lines | `3` batched msgs *(Lua wrapper)* | `206,229` lines | `218,696` OTLP gRPC logs |
+| `schedstat` Shadow CPU (`ms`) | 13.87 | 160.68 | 80.71 | 392.34 | 161.86 | 45.70 *(yielded under host load)* | — | — | — | — |
 | **--- 3. Kernel & OS (`perf stat`) ---** | | | | | | | | | | |
-| `syscalls / req` | 4.11 | **4.08** | **4.08** | 4.09 | 4.09 | 4.11 | 5.01 | 4.87 | 5.83 | 5.84 |
-| `context-switches / req` | 0.1146 | 0.1181 | 0.1211 | 0.1222 | 0.1206 | 0.1344 | 0.1143 | 0.0185 | **0.0110** | 0.0133 |
-| `futex` Syscalls (`%` total) | **6 (`0.0004%`)** | 396 (`0.0301%`) | 21 (`0.0016%`) | 31 (`0.0023%`) | 70 (`0.0052%`) | 134 (`0.0112%`) | **0** | **0** | **0** | 67 (`0.0063%`) |
+| `syscalls / req` | 4.11 | 4.09 | **4.07** | **4.06** | 4.08 | 4.17 | 5.01 | 4.87 | 5.83 | 5.84 |
+| `context-switches / req` | 0.1199 | 0.1223 | 0.1129 | 0.1088 | 0.1120 | 0.1477 | 0.1143 | 0.0185 | **0.0110** | 0.0133 |
+| `futex` Syscalls (`%` total) | **2 (`0.0001%`)** | 404 (`0.0313%`) | **4 (`0.0003%`)** | 11 (`0.0009%`) | 6 (`0.0005%`) | 217 (`0.0221%`) | **0** | **0** | **0** | 67 (`0.0063%`) |
 | **--- 4. CPU Microarchitecture PMU (`perf stat`) ---** | | | | | | | | | | |
-| `cycles / req` | 159,092 | 163,031 | 158,198 | **157,808** | 158,736 | 169,621 | 160,300 | 366,385 | 545,177 | 500,846 |
-| `instructions / req` | 75,915 | 76,177 | **75,200** | 76,351 | 75,686 | 80,732 | 77,986 | 202,588 | 332,965 | 218,872 |
-| `IPC` (`insn / cycle`) | 0.48 | 0.47 | 0.48 | 0.48 | 0.48 | 0.48 | 0.49 | 0.55 | **0.61** | 0.44 |
-| `branches / req` | 13,543 | 13,599 | **13,393** | 13,554 | 13,469 | 14,297 | 14,999 | 40,116 | 63,813 | 39,185 |
-| `branch-miss %` | 1.20% | **1.18%** | **1.18%** | **1.18%** | **1.18%** | 1.23% | 1.25% | 1.67% | 1.71% | 3.54% |
-| `L1-dcache-load-misses %` | 11.46% | 11.45% | 11.51% | 11.43% | 11.61% | 11.52% | 10.67% | 11.47% | **9.90%** | 10.32% |
-| `cache-misses %` (LLC) | 38.16% | 40.09% | 38.79% | **38.18%** | 38.26% | 40.92% | 34.65% | 29.87% | **22.39%** | 33.46% |
+| `cycles / req` | **156,502** | 157,159 | **156,196** | 161,432 | 158,339 | 177,799 | 160,300 | 366,385 | 545,177 | 500,846 |
+| `instructions / req` | **76,226** | 78,405 | **76,500** | 80,199 | 77,072 | 93,252 | 77,986 | 202,588 | 332,965 | 218,872 |
+| `IPC` (`insn / cycle`) | 0.49 | 0.50 | 0.49 | 0.50 | 0.49 | 0.52 | 0.49 | 0.55 | **0.61** | 0.44 |
+| `branches / req` | **13,597** | 13,965 | **13,635** | 14,113 | 13,720 | 16,247 | 14,999 | 40,116 | 63,813 | 39,185 |
+| `branch-miss %` | 1.20% | **1.17%** | 1.18% | 1.28% | 1.18% | 1.30% | 1.25% | 1.67% | 1.71% | 3.54% |
+| `L1-dcache-load-misses %` | 11.51% | 11.50% | 11.56% | 11.41% | 11.67% | 11.53% | 10.67% | 11.47% | **9.90%** | 10.32% |
+| `cache-misses %` (LLC) | **36.60%** | 38.30% | 37.71% | 38.56% | 37.77% | 40.66% | 34.65% | 29.87% | **22.39%** | 33.46% |
 
 ```mermaid
 xychart-beta
     title "Access Logging Throughput under WAN tc netem + Real Backends (c=512, Higher RPS Better)"
-    x-axis ["Velda Local", "Velda Kafka", "Velda ClickHouse", "Velda All-7", "Nginx buf=64k", "APISIX Kafka", "Envoy OTel", "Kong File"]
+    x-axis ["Velda Local", "Velda Kafka", "Velda ClickHouse", "Velda OTLP", "Velda All-7", "Nginx buf=64k", "APISIX Kafka", "Envoy OTel", "Kong File"]
     y-axis "Requests / sec" 0 --> 56000
-    bar [51314, 50997, 50652, 40692, 51720, 34484, 27189, 23604]
+    bar [51107, 49870, 49658, 48136, 35163, 51720, 34484, 27189, 23604]
 ```
 
 - **Throughput & Efficiency vs Peer Gateways**:
-  - **Velda Local JSON (`51.3k RPS`)** matches C `Nginx access_log` (`51.7k RPS`) with fewer `syscalls/req` (`4.08` vs `5.01`) and runs **`2.17×` faster than Kong `file-log` (`23.6k RPS`, `586.7 MB` RSS, `4.37×` CPU insns/req)**.
-  - **Velda Kafka Zstd (`51.0k RPS`)** beats **APISIX `kafka-logger` (`34.5k RPS`) by `+47.9%`**, consuming **`2.65×` fewer CPU instructions/req** and **`5.46×` less RAM** (`74.9 MB` vs `409.2 MB`, peaking at `516.6 MB`).
-  - **Velda OTLP Logs (`50.7k RPS`)** beats **Envoy `open_telemetry` Logs (`27.2k RPS`) by `+86.6%`** (`2.89×` fewer CPU instructions/req, `-35%` lower P99 latency).
-  - Even fanning out **7 concurrent targets simultaneously (`40,692 RPS`, `91.8 MB` RSS)** outperforms APISIX (1 Kafka sink), Envoy (1 OTLP sink), and Kong (1 local file sink).
+  - **Velda Local JSON (`51.1k RPS`, `428.3k` lines = `100%`)** matches C `Nginx access_log` (`51.7k RPS`) with fewer `syscalls/req` (`4.09` vs `5.01`) and runs **`2.17×` faster than Kong `file-log` (`23.6k RPS`, `586.7 MB` RSS, `4.25×` CPU insns/req)**.
+  - **Velda Kafka Zstd (`49.9k RPS`, `401.0k` offsets = `100%`)** beats **APISIX `kafka-logger` (`34.5k RPS`) by `+44.6%`**, consuming **`2.53×` fewer CPU instructions/req** and **`5.21×` less RAM** (`78.6 MB` vs `409.2 MB`, peaking at `516.6 MB`).
+  - **Velda OTLP Logs (`48.1k RPS`, `387.3k` logs = `100%`)** beats **Envoy `open_telemetry` Logs (`27.2k RPS`) by `+77.0%`** (`2.84×` fewer CPU instructions/req, `-26.8%` lower P99 latency).
+  - Even fanning out **7 concurrent targets simultaneously (`35,163 RPS`, exact `283,680` lossless sync across ClickHouse + Kafka + OTLP + S3 + Local, while slow HTTP JSON ES/Loki shed cleanly at `137k` via bounded queue)** still outperforms APISIX (1 Kafka sink), Envoy (1 OTLP sink), and Kong (1 local file sink).
 
 ---
 
@@ -109,13 +111,13 @@ Under `listeners.json` `observability.sampling.default: 0.1` (`wrk -t4 -c512 -d8
 
 | Isolated Real Backend | Clean RPS | P50 / P99 (ms) | Reqs Served | Real Backend Verified Ingest | Accuracy vs 10% Gate | RSS (MB) | `schedstat` Shadow CPU (ms) |
 | :--- | :---: | :---: | :---: | :--- | :---: | :---: | :---: |
-| **`local-json-10pct`** | **51,587.77** | 9.64 / 17.03 | 414,073 | **`43,158`** local JSON lines (`wc -l`) | ~10.4% *(includes curl drain)* | 74.62 | 34.67 ms |
-| **`clickhouse-rowbinary-10pct`** | 48,883.47 | 10.13 / 18.29 | 392,546 | **`39,344`** rows (`SELECT count()`) | **10.023% (100% lossless!)** | **73.52** | **32.77 ms** |
-| **`elasticsearch-bulk-gzip-10pct`** | 49,364.55 | 10.01 / 18.69 | 396,981 | **`39,793`** indexed docs (`_count`) | **10.024% (100% lossless!)** | 75.18 | 73.08 ms |
-| **`loki-http-json-10pct`** | 50,260.37 | 9.84 / 20.52 | 403,686 | **`40,471`** ingested lines (`LogQL`) | **10.025% (100% lossless!)** | 75.11 | 51.46 ms |
-| **`s3-sigv4-zstd-10pct`** | **50,938.62** | 9.78 / **16.70** | 408,769 | **`9` `.jsonl.zst` objects (`821,166 B`)** | **100% uploaded** (`~20.1 B/rec`) | 78.70 | 68.00 ms |
-| **`kafka-zstd-10pct`** | 50,054.20 | 9.91 / 17.60 | 401,987 | **`40,297`** Kafka offsets (`rpk`) | **10.024% (100% lossless!)** | 74.48 | 66.13 ms |
-| **`otlp-http-proto-10pct`** | 50,780.22 | 9.79 / 17.21 | 408,091 | **`40,907`** logs (`otelcol` metrics) | **10.024% (100% lossless!)** | 75.05 | 38.31 ms |
+| **`local-json-10pct`** | 49,786.40 | 9.98 / 17.25 | 399,450 | **`41,712`** local JSON lines (`wc -l`) | ~10.4% *(includes curl drain)* | 74.45 | **35.23 ms** |
+| **`clickhouse-rowbinary-10pct`** | 49,838.63 | 9.98 / 17.09 | 400,381 | **`40,128`** rows (`SELECT count()`) | **10.022% (100% lossless!)** | **74.10** | 37.21 ms |
+| **`elasticsearch-bulk-gzip-10pct`** | 47,402.72 | 10.39 / 19.58 | 380,620 | **`38,166`** indexed docs (`_count`) | **10.027% (100% lossless!)** | 75.14 | 78.39 ms |
+| **`loki-http-json-10pct`** | **50,820.99** | **9.81 / 16.59** | 407,828 | **`40,862`** ingested lines (`LogQL`) | **10.019% (100% lossless!)** | 75.61 | 46.98 ms |
+| **`s3-sigv4-zstd-10pct`** | **50,559.94** | 9.85 / **16.55** | 406,187 | **`16` `.jsonl.zst` objects (`985,051 B`)** | **100% uploaded** (`~24.2 B/rec`) | 78.71 | 67.34 ms |
+| **`kafka-zstd-10pct`** | 50,206.97 | 9.90 / 17.14 | 403,330 | **`40,431`** Kafka offsets (`rpk`) | **10.024% (100% lossless!)** | 74.46 | 68.65 ms |
+| **`otlp-http-proto-10pct`** | 50,357.44 | 9.90 / 16.67 | 404,307 | **`40,524`** logs (`otelcol` metrics) | **10.023% (100% lossless!)** | 75.76 | 42.27 ms |
 
 ---
 
@@ -125,9 +127,9 @@ Simulated total ClickHouse unavailability while **All-7 `log_exporter` targets**
 
 | Subsystem | Observed Measurement During ClickHouse Outage | Invariant Check |
 | :--- | :---: | :--- |
-| **Frontline Proxy (`:8080/ping`)** | **48,327.13 RPS** (`389,179` reqs, P50 `10.15 ms`, P99 `19.56 ms`, `0` errors) | Unimpaired (`0` dropped HTTP client responses). |
-| **Failing Target (`clickhouse`)** | `12` consecutive warnings logged $\to$ entered `30s` cool-down discard guard; `RSS = 83.79 MB` | Memory strictly bounded cleanly inside pool. |
-| **Surviving Targets (ES, Kafka, OTLP, Loki, S3, Local)** | **ES: `39,010` \| Kafka: `39,010` \| OTLP: `39,010` \| Loki: `39,010` \| S3: `9` `.zst` (`793,827 B`) \| Local: `40,703`** | **EXACT `39,010 == 39,010 == 39,010 == 39,010` record conservation across 4 distinct network sinks!** |
+| **Frontline Proxy (`:8080/ping`)** | **48,082.21 RPS** (`386,015` reqs, P50 `10.25 ms`, P99 `18.92 ms`, `0` errors) | Unimpaired (`0` dropped HTTP client responses). |
+| **Failing Target (`clickhouse`)** | `12` consecutive warnings logged $\to$ entered `30s` cool-down discard guard; `RSS = 82.86 MB` | Memory strictly bounded cleanly inside pool. |
+| **Surviving Targets (ES, Kafka, OTLP, Loki, S3, Local)** | **ES: `38,689` \| Kafka: `38,689` \| OTLP: `38,689` \| Loki: `38,689` \| S3: `16` `.zst` (`936,045 B`) \| Local: `40,328`** | **EXACT `38,689 == 38,689 == 38,689 == 38,689` record conservation across 4 distinct network sinks!** |
 
 ---
 
@@ -155,6 +157,6 @@ Audited from `RUSTFLAGS="-C target-cpu=x86-64-v3" cargo rustc -p velda-plugin --
 | **Language & Runtime** | Rust 2024 (`x86-64-v3`, `SCHED_IDLE`) | C file buffer (`64 KB`) | OpenResty LuaJIT 2.1 | OpenResty LuaJIT 2.1 | C++20 EventLoop + gRPC |
 | **Supported Native Sinks** | **Local + CH + ES + Loki + S3 + Kafka + OTLP** | Local file / syslog | External Lua plugins | External Lua plugins | File + OTel gRPC |
 | **Hot-Path Contention** | **Wait-free SPSC HugePage (`_mm256_stream`)** | Mutex per shared log buffer | Per-request Lua table capture | Heavy Lua PDK table copy + file lock | Synchronous logger callback |
-| **Network Sink Throughput (`SC01`)** | **`51.0k RPS` (Kafka) / `50.7k` (CH, OTLP)** | `51.7k RPS` *(local file only)* | `34.5k RPS` (`-32%` vs Velda) | `23.6k RPS` (`file-log`, `-54%`) | `27.2k RPS` (`-46%` vs Velda) |
-| **CPU Cost (`insns/req`)** | **`75,200 – 76,351`** (`80,732` on All-7) | `77,986` | `202,588` (`2.65×`) | `332,965` (`4.36×`) | `218,872` (`2.89×`) |
-| **RAM Footprint (`RSS`)** | **`73.9 – 77.1 MB`** (`91.8 MB` All-7) | **`51.0 MB`** | `409.2 – 516.6 MB` | `586.7 MB` | `71.3 MB` |
+| **Network Sink Throughput (`SC01`)** | **`49.9k RPS` (Kafka, `100%`) / `49.7k` (CH, `100%`) / `48.1k` (OTLP, `100%`)** | `51.7k RPS` *(local file only)* | `34.5k RPS` (`-31%` vs Velda) | `23.6k RPS` (`file-log`, `-54%`) | `27.2k RPS` (`-43%` vs Velda) |
+| **CPU Cost (`insns/req`)** | **`76,500 – 80,199`** (`93,252` on All-7) | `77,986` | `202,588` (`2.65×`) | `332,965` (`4.35×`) | `218,872` (`2.86×`) |
+| **RAM Footprint (`RSS`)** | **`76.4 – 93.5 MB`** (`148.9 MB` All-7) | **`51.0 MB`** | `409.2 – 516.6 MB` | `586.7 MB` | `71.3 MB` |

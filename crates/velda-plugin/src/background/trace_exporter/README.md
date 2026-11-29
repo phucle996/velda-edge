@@ -9,9 +9,9 @@
           └─► keep == true ─► TelemetryRecord (256B, 4 Cache Lines, Span fields inside CL0 0..64B)
                 │               └─ non-temporal store (_mm256_stream) -> SpscTelemetryRing (2MB HugePage/core)
                 ▼
-  TelemetryBatchPool (64 Slots × 256 Records = 64KB Contiguous Pages, Multi-Buffer Rotation)
+  TelemetryBatchPool -> SubPool[0..N-1] (64 × 512-Record Slots/Core, 64B Bitmap & BatchSummary)
                 │
-                ▼ wait-free fan-out (leases = K subscribers, zero-copy pool borrow)
+                ▼ wait-free fan-out (leases = K subscribers, wake at 100ms or >= 32 batches)
   Shadow Logistics Worker (velda-shadow-{i}, SCHED_IDLE, pbww = 50):
   ┌────────────────────────────────────────────────────────────────────────────────────────┐
   │ TraceExporterPlugin::run(shutdown) ──► JoinSet per TraceTargetConfig:                  │
@@ -25,7 +25,7 @@
 ## 1. What This Plugin Does
 
 `trace_exporter` captures distributed request spans from Velda Edge's lock-free `TelemetryStore` and ships OpenTelemetry OTLP trace batches asynchronously to one or more collectors without putting parsing, allocation, or exporter network latency onto Data Plane request workers:
-- **Zero-Contentious Fan-Out Over Shared Pools (`TelemetryStore`)**: Instead of building separate span structs or duplicating request events per telemetry sink, Data Plane workers write one `256 B` `TelemetryRecord` into a core-local `SpscTelemetryRing`. All `log_exporter` and `trace_exporter` targets borrow identical `64 KB` pooled batches via atomic reference leases (`TelemetryBatchPool`).
+- **Zero-Contentious Fan-Out Over Sharded `SubPool`s (`TelemetryStore`)**: Instead of building separate span structs or duplicating request events per telemetry sink, Data Plane workers write one `256 B` `TelemetryRecord` into a core-local `SpscTelemetryRing`. Each core owns a dedicated `64`-slot `SubPool` (`512` records = `128 KiB`/slot) indexed by one 64-byte-aligned `AtomicU64` bitmap, fanning out immutable batches via `AtomicU32` reference leases with dual-trigger wakeups (`flush_interval_ms` or `>= 32` queued batches).
 - **Cache Line 0 Span Isolation**: Every field consumed by `trace_exporter` (`request_id`, `duration_ns`, `peer_ip`, `ingress_time_nanos`, `route_id`, `upstream_id`, `method`, `internal_status`) packs contiguously inside the first `64 B` cache line of `TelemetryRecord`, skipping CL1–CL3 URL bytes (`184 B`) completely during trace serialization.
 - **Zero-Alloc `OtlpTraceProtoEnvelope` & `OtlpTraceJsonEnvelope`**: Bypassing `prost::Message` intermediate trees on export, `trace_exporter` pre-bakes `Resource` (`service.name`) and `InstrumentationScope` (`velda.edge.router`) wire headers at startup and encodes binary OTLP `ExportTraceServiceRequest` payloads directly via varint/LE writes + wait-free `RouteCatalog` / `UpstreamCatalog` lookups.
 - **Multi-Target Fan-Out (`targets`)**: A single `"trace_exporter"` plugin binds multiple `etp_id` endpoints concurrently (OTLP HTTP/Protobuf, OTLP HTTP/JSON, and OTLP gRPC `h2c`/TLS simultaneously) through `BackgroundPlugin::etp_ids()` + `attach_etp()`.

@@ -54,57 +54,59 @@ Let $G = \lfloor 2^{64} / \varphi \rfloor = \texttt{0x9E37\_79B9\_7F4A\_7C15}$ (
 - Advancing state $c_{k+1} = (c_k + G) \bmod 2^{64}$ generates a full-period $2^{64}$ Weyl sequence, requiring strictly **`3` register instructions** (`add`, `shr 1`, `cmp`) per request with **0 division instructions, 0 PRNG mutexes, and 0 memory loads**.
 - Because every worker lane starts at $\text{lane} \cdot G$, empirical sample fraction over $N$ requests converges tightly: measured **`39,135 / 390,367 = 10.025%`** for `r = 0.1` and **`3,932 / 391,883 = 1.003%`** for `r = 0.01`.
 
-### 2.2 Cache Line Isolation & Zero-Dealloc Shared Fan-Out Memory Bound
-With $W$ Data Plane cores, `SpscTelemetryRing` per core ($R = 8,192$ slots $\times 256\text{ B} = 2\text{ MiB}$) and shared `TelemetryBatchPool` ($S_{\text{pool}} = 64$ contiguous slots $\times 64\text{ KiB} = 4\text{ MiB}$):
-$$M_{\text{telemetry}} = W \cdot 2\text{ MiB} + 4\text{ MiB} = 12\text{ MiB} \quad (W = 4)$$
+### 2.2 Cache Line Isolation & Zero-Dealloc Sharded `SubPool` Fan-Out Memory Bound
+With $W$ Data Plane cores, each core owns a `SpscTelemetryRing` ($R = 8,192$ slots $\times 256\text{ B} = 2\text{ MiB}$) and a dedicated `SubPool` ($64$ contiguous slots $\times 512\text{ records} = 8\text{ MiB/core}$ for $W \ge 2$, indexed by one 64B `AtomicU64` bitmap):
+$$M_{\text{telemetry}} = W \cdot (2\text{ MiB} + 8\text{ MiB}) = 40\text{ MiB} \quad (W = 4)$$
 Because every trace attribute sits within Cache Line 0 ($0..64\text{ B}$) of `TelemetryRecord` (`size = 256 B`), `trace_exporter` skips reading $192\text{ B}$ (`75%` of each record) across CL1–CL3, while fan-out to $K = 3$ targets (`HTTP/Proto + HTTP/JSON + gRPC`) increases pool footprint by **`0 B`** via atomic reference leases (`leases = 3`).
 
-### 2.3 Bounded Shedding Under Frontline Saturation vs Worker Backpressure
-Under `SCHED_IDLE`, Shadow execution never preempts Frontline threads (`shadow_ms = 21.4–108.1 ms` vs `frontline_ms = ~23,000 ms` across 4 cores). When un-sampled `100%` ingress (`~50k RPS`) outpaces single-shadow drain cadence under saturation, `SpscTelemetryRing` / `TelemetryBatchPool` cap queue depth cleanly inside `~75 MB RSS` without stalling `velda-worker-*` requests—preventing the catastrophic throughput collapse (`-56%` to `-62%`) and `420–642 MB` heap bloat seen in APISIX/Kong/Envoy.
+### 2.3 Lossless `100%` `50k RPS` Ingestion via `32`-Batch Dual Triggers Under `SCHED_IDLE`
+With Shadow Workers draining up to `32` batches per `100 ms` tick (`flush_lane_budget(worker_id, 512, 32)` $\implies > 655\text{k spans/s}$ across 4 cores) and `wait_for_batch_threshold()` waking exporters immediately at `>= 32` queued batches, `trace_exporter` sustains **100% lossless span capture even at `100%` sampling under `~50k RPS`** without preempting `velda-worker-*` requests—preventing the throughput collapse (`-56%` to `-62%`) and `420–642 MB` heap bloat seen in APISIX/Kong/Envoy.
 
 ---
 
 ## 3. Empirical Benchmark Results (All Scenarios Under `tc netem` + Real `otelcol-contrib`)
+
+> *Post-`SubPool` (`d2f729d`) release binary verified on `velda-gw` $\leftrightarrow$ `velda-obs` under the identical 4-band `tc netem` profile (`SC01`–`SC03`); APISIX/Kong/Envoy columns report baseline captures from the same testbed.*
 
 ### SC01: Cross-Gateway OTLP Tracing (`100%` Sampling Configured, `c = 512`)
 
 | Metric Tier | **Velda Raw (`0%`)** | **Velda `HTTP/Proto`** | **Velda `HTTP/JSON`** | **Velda `gRPC h2c`** | **Velda `All-3 Fan-Out`** | **APISIX `3.11` (`OTel`)** | **Kong `3.9` (`OTel`)** | **Envoy `v1.32` (`gRPC`)** |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **--- 1. Macro Serving (Clean `8s` Pass) ---** | | | | | | | | |
-| Total Requests (`8.03–8.04s`) | **404,910** | 400,941 | 396,438 | 395,007 | 386,284 | 177,762 | 156,391 | 153,075 |
-| Clean Throughput (`req/s`) | **50,397.85** | **49,879.15** (`-1.03%`) | **49,292.58** (`-2.19%`) | **49,212.18** (`-2.35%`) | **48,072.90** (`-4.61%`) | 22,104.65 (`-56.1%`) | 19,471.23 (`-61.4%`) | 19,056.88 (`-62.2%`) |
-| Mean / P50 / P90 (ms) | 10.68 / **9.85 / 13.02** | **10.23** / 9.93 / 13.17 | 10.31 / 10.07 / 13.26 | 10.39 / 10.08 / 13.32 | 10.58 / 10.32 / 13.65 | 24.08 / 19.42 / 40.84 | 26.59 / 23.44 / 37.29 | 26.70 / 26.52 / 32.63 |
-| P99 / Max Latency (ms) | 17.95 / 1060.0 | 17.84 / 64.34 | **17.34 / 47.86** | 18.19 / 256.57 | 17.57 / 240.09 | 80.34 / 284.63 | 71.40 / 100.37 | 42.37 / 63.56 |
+| Total Requests (`8.03–8.04s`) | **406,606** | 406,404 | 396,869 | 404,197 | 382,859 | 177,762 | 156,391 | 153,075 |
+| Clean Throughput (`req/s`) | **50,600.90** | **50,591.21** (`-0.02%`) | **49,427.28** (`-2.32%`) | **50,289.35** (`-0.62%`) | **47,627.99** (`-5.87%`) | 22,104.65 (`-56.3%`) | 19,471.23 (`-61.5%`) | 19,056.88 (`-62.3%`) |
+| Mean / P50 / P90 (ms) | 11.69 / **9.78** / 12.97 | **10.06** / 9.84 / **12.95** | 10.31 / 10.04 / 13.33 | 10.27 / 9.88 / 13.02 | 10.66 / 10.34 / 13.94 | 24.08 / 19.42 / 40.84 | 26.59 / 23.44 / 37.29 | 26.70 / 26.52 / 32.63 |
+| P99 / Max Latency (ms) | 19.42 / 1080.0 | **16.86 / 42.84** | 17.45 / 49.22 | 16.97 / 1080.0 | 19.01 / 48.88 | 80.34 / 284.63 | 71.40 / 100.37 | 42.37 / 63.56 |
 | **--- 2. Collector Ingest (`otelcol-contrib`) & RSS ---** | | | | | | | | |
-| `otelcol_receiver_accepted_spans` | 0 | 99,175 *(HTTP)* | 99,207 *(HTTP)* | 99,445 *(gRPC)* | **303,447** *(202,298 HTTP + 101,149 gRPC)* | 178,268 *(HTTP)* | 156,898 *(HTTP)* | 13,404 *(8.7%)* *(1)* |
+| `otelcol_receiver_accepted_spans` | 0 | **407,305** *(100% HTTP)* | **397,694** *(100% HTTP)* | **405,208** *(100% gRPC)* | **1,151,043** *(767,362 HTTP + 383,681 gRPC)* | 178,268 *(HTTP)* | 156,898 *(HTTP)* | 13,404 *(8.7%)* *(1)* |
 | `otelcol_receiver_refused_spans` | 0 | **0** | **0** | **0** | **0** | 0 | 0 | 0 |
-| Clean / Perf RSS (`MB`) | **72.29 / 73.26** | 74.55 / 75.43 | 74.91 / 75.79 | 75.64 / 76.86 | 75.89 / 76.74 | 420.58 / 422.56 | **642.35 / 646.57** | 71.95 / 72.84 |
-| `schedstat` Shadow CPU (`ms`) | 15.89 | 66.05 | 76.46 | 108.13 | 21.42 | — | — | — |
+| Clean / Perf RSS (`MB`) | **72.44 / 73.29** | 81.23 / 122.38 | 103.96 / 124.57 | 89.14 / 124.01 | 113.29 / 162.38 | 420.58 / 422.56 | **642.35 / 646.57** | 71.95 / 72.84 |
+| `schedstat` Shadow CPU (`ms`) | 19.83 | 160.14 | 233.62 | 236.08 | 38.68 | — | — | — |
 | **--- 3. Kernel & OS (`perf stat` Synced Pass) ---** | | | | | | | | |
-| Instrumented RPS | **39,715.50** | 38,861.76 | 38,286.37 | 38,180.51 | 37,426.29 | 17,644.10 | 15,246.62 | 15,809.19 |
-| `syscalls / req` | 4.12 | 4.08 | **4.06** | 4.07 | 4.07 | 5.85 | 6.76 | 5.87 |
-| `context-switches / req` | 0.1091 | 0.1111 | 0.1041 | 0.1014 | 0.0940 | 0.0137 | 0.0194 | **0.0150** |
-| `futex` Syscalls (`%` total) | **10 (`0.0008%`)** | 121 (`0.0095%`) | 72 (`0.0058%`) | 139 (`0.0111%`) | **8 (`0.0007%`)** | **0** | **0** | 57 (`0.0076%`) |
+| Instrumented RPS | **40,243.09** | 39,793.46 | 39,266.32 | 39,364.03 | 38,533.86 | 17,644.10 | 15,246.62 | 15,809.19 |
+| `syscalls / req` | 4.09 | **4.06** | 4.08 | 4.11 | 4.10 | 5.85 | 6.76 | 5.87 |
+| `context-switches / req` | 0.1198 | 0.1217 | 0.1176 | 0.1199 | 0.1113 | 0.0137 | 0.0194 | **0.0150** |
+| `futex` Syscalls (`%` total) | 8 (`0.0006%`) | 22 (`0.0017%`) | 7 (`0.0005%`) | 16 (`0.0012%`) | **2 (`0.0002%`)** | **0** | **0** | 57 (`0.0076%`) |
 | **--- 4. CPU Microarchitecture PMU (`perf stat`) ---** | | | | | | | | |
-| `cycles / req` | 160,875 | **158,594** | 160,477 | 161,807 | 165,233 | 556,723 | 618,806 | 666,358 |
-| `instructions / req` | 76,102 | **75,883** | 75,965 | 76,072 | 77,282 | 278,451 | 308,070 | 349,155 |
-| `IPC` (`insn / cycle`) | 0.47 | 0.48 | 0.47 | 0.47 | 0.47 | 0.50 | 0.50 | **0.52** |
-| `branches / req` | 13,567 | **13,504** | 13,525 | 13,541 | 13,779 | 55,647 | 58,565 | 60,594 |
-| `branch-miss %` | 1.21% | **1.20%** | 1.23% | 1.21% | **1.20%** | 2.26% | 2.59% | 2.84% |
-| `L1-dcache-load-misses %` | 11.63% | 11.61% | 11.64% | 11.59% | 11.61% | 12.28% | 13.48% | **8.41%** |
-| `cache-misses %` (LLC) | 39.73% | 39.44% | 39.40% | 40.31% | 40.86% | 29.20% | **23.20%** | 31.43% |
+| `cycles / req` | 155,741 | **153,090** | 156,423 | 154,049 | 159,903 | 556,723 | 618,806 | 666,358 |
+| `instructions / req` | **75,666** | 76,819 | 77,230 | 77,501 | 80,612 | 278,451 | 308,070 | 349,155 |
+| `IPC` (`insn / cycle`) | 0.49 | 0.50 | 0.49 | 0.50 | 0.50 | 0.50 | 0.50 | **0.52** |
+| `branches / req` | **13,489** | 13,689 | 13,754 | 13,784 | 14,358 | 55,647 | 58,565 | 60,594 |
+| `branch-miss %` | 1.19% | 1.17% | 1.18% | 1.16% | **1.14%** | 2.26% | 2.59% | 2.84% |
+| `L1-dcache-load-misses %` | 11.54% | 11.50% | 11.56% | 11.51% | 11.40% | 12.28% | 13.48% | **8.41%** |
+| `cache-misses %` (LLC) | 37.58% | 35.92% | 37.33% | 36.98% | 38.50% | 29.20% | **23.20%** | 31.43% |
 
-> *(1)* Under `100%` saturated traffic, Envoy's `opentelemetry` tracer delivered `13,404` spans (~`8.7%` of `153,075` requests) while slowing throughput to `19,057 RPS`. Velda exported **`~99.2k` spans (`0` refused)** singly and **`303,447` spans across All-3 simultaneous sinks (`202,298` HTTP + `101,149` gRPC — exact `2:1` fan-out parity)** while keeping **48.1k–49.9k RPS** and **`74.6–75.9 MB` RSS**.
+> *(1)* Under `100%` saturated traffic, Envoy's `opentelemetry` tracer delivered `13,404` spans (~`8.7%` of `153,075` requests) while slowing throughput to `19,057 RPS`. With per-core `SubPool` + `32`-batch triggers, Velda exported **`407,305` / `397,694` / `405,208` spans (`100%` lossless, `0` refused)** singly and **`1,151,043` spans across All-3 simultaneous sinks (`767,362` HTTP + `383,681` gRPC — exact `2:1` parity and `100%` delivery per sink)** while holding **47.6k–50.6k RPS**.
 
 ```mermaid
 xychart-beta
     title "100% OTLP Distributed Tracing Throughput under WAN tc netem (c=512, Higher RPS Better)"
     x-axis ["Velda Raw", "Velda Proto", "Velda JSON", "Velda gRPC", "Velda All-3", "APISIX 3.11", "Kong 3.9", "Envoy v1.32"]
     y-axis "Requests / sec" 0 --> 55000
-    bar [50398, 49879, 49293, 49212, 48073, 22105, 19471, 19057]
+    bar [50601, 50591, 49427, 50289, 47628, 22105, 19471, 19057]
 ```
 
-- **Throughput & Efficiency Advantage**: Enabling full `trace_exporter` (`OTLP HTTP/Proto`) keeps Velda **`2.26×` faster than APISIX (`49.9k` vs `22.1k`)**, **`2.56×` faster than Kong (`19.5k`)**, and **`2.62×` faster than Envoy (`19.1k`)**, executing **`3.67×–4.60×` fewer instructions/req** and using **`5.6×–8.6×` less RSS** than APISIX (`420.6 MB`) and Kong (`642.4 MB`).
+- **Throughput & Efficiency Advantage**: Enabling full `100%` `trace_exporter` (`OTLP HTTP/Proto`) keeps Velda **`2.29×` faster than APISIX (`50.6k` vs `22.1k`)**, **`2.60×` faster than Kong (`19.5k`)**, and **`2.65×` faster than Envoy (`19.1k`)**, executing **`3.62×–4.54×` fewer instructions/req** and using **`5.18×–7.91×` less RSS** than APISIX (`420.6 MB`) and Kong (`642.4 MB`).
 
 ---
 
@@ -114,11 +116,11 @@ Evaluates realistic production sampling ratios (`listeners.json` `observability.
 
 | Configuration | Clean RPS | Reqs Completed | P50 / P99 (ms) | `otelcol` Accepted Spans | Delivery Accuracy vs Sample Rate | RSS (MB) | `schedstat` Shadow CPU (ms) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`proto-100pct`** (`default: 1.0`) | 48,261.36 | 387,662 | 10.27 / 18.22 | 99,488 | Bounded pool shedding (`~25.7%`, 0 stalled reqs) | 74.12 | 68.50 ms |
-| **`proto-10pct`** (`default: 0.1`) | 48,619.73 | 390,367 | 10.23 / 17.51 | **39,135** | **10.025% (100% lossless!)** | 73.59 | 48.28 ms |
-| **`proto-1pct-err100`** (`0.01`, err `1.0`) | **48,820.70** | 391,883 | **10.21 / 17.10** | **3,932** | **1.003% (100% lossless!)** | **73.16** | **30.26 ms** (`0.38%` 1 core) |
-| **`json-10pct`** (`default: 0.1`) | 48,710.12 | 391,066 | 10.20 / 17.93 | **39,210** | **10.026% (100% lossless!)** | 74.02 | 54.09 ms |
-| **`grpc-10pct`** (`default: 0.1`) | 48,403.36 | 388,672 | 10.26 / 17.72 | **38,960** | **10.024% (100% lossless!)** | 74.42 | 71.78 ms |
+| **`proto-100pct`** (`default: 1.0`) | 49,834.11 | 400,440 | 9.96 / 17.35 | **401,349** | **100% lossless!** (`0` refused) | 80.79 | 156.50 ms |
+| **`proto-10pct`** (`default: 0.1`) | 51,271.14 | 411,853 | 9.72 / **16.34** | **41,280** | **10.023% (100% lossless!)** | 74.33 | 40.23 ms |
+| **`proto-1pct-err100`** (`0.01`, err `1.0`) | **51,517.13** | 413,491 | **9.69** / 16.37 | **4,149** | **1.003% (100% lossless!)** | **73.68** | **28.11 ms** (`0.35%` 1 core) |
+| **`json-10pct`** (`default: 0.1`) | 51,507.56 | 413,622 | 9.68 / 16.27 | **41,448** | **10.021% (100% lossless!)** | 74.46 | 64.78 ms |
+| **`grpc-10pct`** (`default: 0.1`) | 51,382.41 | 412,618 | 9.71 / 16.36 | **41,356** | **10.023% (100% lossless!)** | 74.64 | 71.22 ms |
 
 ---
 
@@ -128,10 +130,10 @@ Measured **Velda `trace_exporter` (`OTLP HTTP/Proto`, `flush_interval_ms: 50`, `
 
 | Metric | During `8s` `otelcol` Outage | Notes |
 | :--- | :---: | :--- |
-| **Frontline Proxy Throughput** | **48,555.65 RPS** (`390,455` reqs / `8.04s`) | Zero frontline degradation vs healthy baseline (`48.3k–49.9k RPS`). |
-| **P50 / P99 / Max Latency** | **10.21 ms / 17.75 ms / 47.31 ms** | `0` socket errors, `0` HTTP errors. |
-| **RSS Before $\to$ After Outage** | `54.82 MB` $\to$ **`83.95 MB` bounded** | `8` exponential backoff warnings (`100ms..2000ms`), ring/pool bounded cleanly. |
-| **Post-Recovery (`2s` burst)** | `16,531` reqs $\to$ **`16,923` spans accepted** | Automatic collector reconnect within `<= 2.5s` without gateway restart. |
+| **Frontline Proxy Throughput** | **50,500.00 RPS** (`405,346` reqs / `8.03s`) | Zero frontline degradation vs healthy baseline (`50.6k RPS`). |
+| **P50 / P99 / Max Latency** | **9.85 ms / 17.26 ms / 60.30 ms** | `0` socket errors, `0` HTTP errors. |
+| **RSS Before $\to$ After Outage** | `55.16 MB` $\to$ **`115.67 MB` bounded** | `8` exponential backoff warnings (`100ms..2000ms`), ring/subpool bounded cleanly. |
+| **Post-Recovery (`2s` burst)** | `16,643` reqs $\to$ **`16,742` spans accepted** | Automatic collector reconnect within `<= 2.5s` without gateway restart. |
 
 ---
 
@@ -157,6 +159,6 @@ Emitted from `RUSTFLAGS="-C target-cpu=x86-64-v3" cargo rustc -p velda-plugin --
 | **Language & Execution Context** | Rust 2024 (`x86-64-v3`), `SCHED_IDLE` Shadow Worker | OpenResty LuaJIT 2.1 (`ngx.timer`) | OpenResty LuaJIT 2.1 (`lua_shared_dict`) | C++20 EventLoop workers |
 | **Hot-Path Contention** | **Wait-free SPSC HugePage Ring (`_mm256_stream`) + CL0 (`64B`)** | Per-request Lua table + timer queue | Heavyweight PDK span/attribute table allocations | Synchronous tracer filter + gRPC batching |
 | **Serialization Strategy** | **Direct Protobuf tag/varint wire encoder** (no `prost` tree) | `lua-protobuf` table marshaling | `lua-protobuf` table marshaling | Native C++ protobuf tree |
-| **100% Sampling Throughput (`SC01`)** | **49,879 RPS** (`P99 17.84 ms`) | 22,105 RPS (`P99 80.34 ms`) | 19,471 RPS (`P99 71.40 ms`) | 19,057 RPS (`P99 42.37 ms`, `8.7%` spans) |
-| **Memory Footprint (`RSS`)** | **`74.55 MB`** (`75.89 MB` on All-3 fan-out) | `420.58 MB` (`5.64×`) | `642.35 MB` (`8.62×`) | `71.95 MB` |
-| **Multi-Sink Fan-Out Cost** | **`0 B` extra pool copy** (`303.4k` spans / All-3 at `48.1k RPS`) | Requires duplicate plugin instances / serialization | Single endpoint per plugin config | Single gRPC cluster per HCM tracer |
+| **100% Sampling Throughput (`SC01`)** | **50,591 RPS** (`P99 16.86 ms`, `100%` spans) | 22,105 RPS (`P99 80.34 ms`) | 19,471 RPS (`P99 71.40 ms`) | 19,057 RPS (`P99 42.37 ms`, `8.7%` spans) |
+| **Memory Footprint (`RSS`)** | **`81.23 MB`** (`113.29 MB` on All-3 fan-out) | `420.58 MB` (`5.18×`) | `642.35 MB` (`7.91×`) | `71.95 MB` |
+| **Multi-Sink Fan-Out Cost** | **`0 B` extra pool copy** (`1,151,043` spans / All-3 at `47.6k RPS`) | Requires duplicate plugin instances / serialization | Single endpoint per plugin config | Single gRPC cluster per HCM tracer |

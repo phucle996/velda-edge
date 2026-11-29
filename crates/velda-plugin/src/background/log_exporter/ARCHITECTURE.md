@@ -10,11 +10,11 @@
     └─► SpscTelemetryRing[core] (ContiguousArena 2MB HugePage, 8,192 × 256B):
           └─ _mm256_stream non-temporal write -> bypasses L1d cache -> WC buffer -> RAM
           │
-          ▼ flush_lane(worker_id, 512) -> TelemetryBatchPool (64 × 64KB Slots, leases=AtomicUsize)
+          ▼ flush_lane_budget(worker_id, 512, 32) -> SubPool[core_id] (64 × 128KB Slots, 64B Bitmap)
   Shadow Worker (velda-shadow-{i}, SCHED_IDLE)
-    └─► JoinSet (independent target loop per configured sink):
+    └─► JoinSet (independent target loop waking on interval OR >= 32 batches):
           subscriber.drain_batches(max_drain_batches) -> Provider serialize + compress -> ETP/File push
-            └─ drop(batches) -> leases.fetch_sub(1) -> slot returned to pool at 0 (0 OS free)
+            └─ drop(batches) -> leases.fetch_sub(1) -> bitmap bit 1->0 at 0 (0 OS free)
 ```
 
 ## 2. Full `256 B` Cacheline Layout & Zero-Copy Multi-Sink Fan-Out
@@ -23,7 +23,7 @@ Unlike `trace_exporter` (which restricts reads to Cache Line 0), `log_exporter` 
 - **Cache Line 0 (`0..64 B`)**: `request_id`, `duration_ns`, `peer_ip` (`16 B`), `ingress_time_nanos`, `bytes_rx/tx`, `upstream_ip/port`, `route_id`, `upstream_id`, `method`, `pipe`, `internal_status`.
 - **Cache Lines 1–3 (`64..256 B`)**: `ua_major_version`, `rpc_msgs_or_flags`, `ua_family`, `ua_os`, `url_len`, and `url_bytes: [u8; 184]` (`scheme + host + path_and_query`).
 - **L2 Non-Polluting Prefetch (`_MM_HINT_T1`)**: High-throughput serializers such as ClickHouse `format_row_binary` prefetch `(rec + 4)` across all 4 cache lines (`+0/+64/+128/+192`) into L2 while scanning sequential records without thrashing L1d.
-- **Zero-Copy Pool Reference Counting**: Enabling all `7` targets simultaneously creates `7` subscribers against the same `TelemetryBatchPool` (`64 × 64 KiB = 4 MiB` total). Records are never cloned across targets; dropping each `TelemetryBatch` decrements `leases: AtomicUsize` atomically until the last consumer clears `records.len = 0`.
+- **Strict Core-Local `SubPool` Reference Counting**: Each core owns a dedicated `64`-slot `SubPool` (`512` records = `128 KiB`/slot on `2+` cores, `1024`-record floor on 1 core; bounded by `RAM / 16`) with its own 64B-aligned `AtomicU64` occupancy bitmap and 64-byte `TelemetryBatchSlot` headers carrying pre-extracted `TelemetryBatchSummary` byte hints. Enabling all `7` targets simultaneously fans out shared leases (`leases = K`) across targets without duplicating `TelemetryRecord` rings.
 
 ## 3. Pure Provider Dispatch Boundary & Protocol Formats (`providers/`)
 

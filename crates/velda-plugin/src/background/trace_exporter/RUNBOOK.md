@@ -27,14 +27,12 @@ Non-OTLP ETP kinds (e.g., `statsd`, `kafka`, `redis`) are rejected during `attac
 
 ---
 
-## 3. High-Throughput `flush_interval_ms` & Sampling Sizing
+## 3. High-Throughput Drain Cadence & Dual-Trigger Sizing
 
-Each `trace_exporter` subscriber drains up to **`64` batches × `256` records = `16,384` spans per tick** (`TelemetryBatchPool` holds `64` total slots of `64 KB`). Size `flush_interval_ms` against your sampled span rate $\Lambda_{\text{spans/s}} = \text{RPS} \times r_{\text{sample}}$:
+Each Shadow Worker runs `flush_lane_budget(worker_id, 512, 32)` per `100 ms` tick—draining up to **`32` batches × `512` records = `16,384` spans per core per tick (`>655k` spans/s across `4` cores)** into sharded core-local `SubPool`s (`64` slots/core). Meanwhile, `trace_exporter` wakes via `wait_for_batch_threshold()` immediately when `>= 32` batches queue up **or** on `flush_interval_ms`:
 
-$$\Lambda_{\text{spans/s}} \cdot \frac{\text{flush\_interval\_ms}}{1000} \le 16,384 \text{ spans/tick}$$
-
-- **1%–10% Production Sampling (`listeners.json` `observability.sampling`)**: Default `flush_interval_ms: 1000` drains ~500–5,000 spans/tick comfortably under `50k RPS` with zero dropped batches.
-- **Un-sampled `100%` Capture at High RPS (`> 20k RPS`)**: Lower `flush_interval_ms` to **`50–100 ms`** and pair with `OtlpProtocol::HttpProtobuf` or `Grpc` to match collector ingest rate while keeping RSS bounded.
+- **1%–10% Production Sampling (`listeners.json` `observability.sampling`)**: Default `flush_interval_ms: 1000` (or `200`) drains ~500–5,000 spans/tick effortlessly with `0` dropped batches.
+- **Un-sampled `100%` Capture at High RPS (`>= 50k RPS`)**: Lower `flush_interval_ms` to **`50–100 ms`** (`max_batch_size: 1000`) and pair with `OtlpProtocol::HttpProtobuf` or `Grpc` to match collector ingest rate at **`100%` lossless delivery** across `1–3` simultaneous OTLP targets.
 
 ---
 
