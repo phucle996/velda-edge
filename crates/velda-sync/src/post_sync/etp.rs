@@ -257,6 +257,20 @@ fn allowed_etp_kinds_for_plugin(plugin_id: &str) -> Option<&'static [EtpKind]> {
             EtpKind::Cognito,
             EtpKind::Oidc,
         ]),
+        "api_key_auth" => Some(&[
+            EtpKind::Redis,
+            EtpKind::Valkey,
+            EtpKind::Dragonfly,
+            EtpKind::AwsElastiCache,
+            EtpKind::GcpMemorystore,
+            EtpKind::Upstash,
+            EtpKind::DynamoDb,
+            EtpKind::Postgres,
+            EtpKind::MySql,
+            EtpKind::Vault,
+            EtpKind::AwsSecretsManager,
+            EtpKind::S3,
+        ]),
         _ => None,
     }
 }
@@ -992,6 +1006,57 @@ mod tests {
                     config: serde_json::json!({ "etp_id": "delta-kafka" }),
                 }],
                 &sot_etps,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn test_api_key_auth_accepts_storage_etps_and_rejects_kafka() {
+        let etps = vec![
+            EtpSyncConfig {
+                id: "kv-redis".into(),
+                kind: "redis".into(),
+                security: EtpTransportSecurity::Plain,
+                pool: EtpPoolSettings::default(),
+                tls: None,
+                settings: serde_json::json!({ "host": "127.0.0.1" }),
+            },
+            EtpSyncConfig {
+                id: "kv-vault".into(),
+                kind: "vault".into(),
+                security: EtpTransportSecurity::Plain,
+                pool: EtpPoolSettings::default(),
+                tls: None,
+                settings: serde_json::json!({ "host": "127.0.0.1" }),
+            },
+            EtpSyncConfig {
+                id: "bad-kafka".into(),
+                kind: "kafka".into(),
+                security: EtpTransportSecurity::Plain,
+                pool: EtpPoolSettings::default(),
+                tls: None,
+                settings: serde_json::json!({ "brokers": ["127.0.0.1:9092"] }),
+            },
+        ];
+
+        for ok_id in ["kv-redis", "kv-vault"] {
+            validate_plugin_etp_references(
+                &[PluginConfig {
+                    id: "api_key_auth".into(),
+                    config: serde_json::json!({ "mode": "external", "etp_id": ok_id }),
+                }],
+                &etps,
+            )
+            .unwrap();
+        }
+        assert!(
+            validate_plugin_etp_references(
+                &[PluginConfig {
+                    id: "api_key_auth".into(),
+                    config: serde_json::json!({ "mode": "external", "etp_id": "bad-kafka" }),
+                }],
+                &etps,
             )
             .is_err()
         );
