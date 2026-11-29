@@ -5,13 +5,14 @@
 //! |                   Hot-Reload & Make-Before-Break Swap                       |
 //! +-----------------------------------------------------------------------------+
 //! |                                                                             |
-//! |  SyncNotification (UDS) ──► apply_reload()                                  |
-//! |    ├─► Unpack changed *.bin (listeners, routes, upstreams, plugins, tls, etp)
-//! |    ├─► If etp changed ──► current.etp_table.reconcile_make_before_break()   |
-//! |    │                        ├─ unchanged fingerprint => Arc::clone reuse    |
-//! |    │                        └─ modified => build + prewarm BEFORE swap      |
-//! |    ├─► Reconcile IngressEngine bindings if listeners changed                |
-//! |    └─► ArcSwap::store(Arc::new(candidate))  [Old EtpLease drains safely]    |
+//! |  SyncNotification (UDS on velda-supervisor) ──► apply_reload()              |
+//! |    ├─► Stage 1 [spawn_blocking]: load *.bin + compile TLS/Router/Upstreams  |
+//! |    ├─► Stage 2 [.await async]  : current.etp_table.reconcile_make_before_break
+//! |    ├─► Stage 3 [spawn_blocking]: build_plugin_table + H3/gRPC init + bindings
+//! |    └─► Stage 4 [non-blocking]  : IngressEngine::reconcile + ArcSwap::store  |
+//! |                                                                             |
+//! |  Offloading CPU-heavy compilation to `spawn_blocking` keeps `velda-supervisor`
+//! |  free to answer `:9091` health_probe pings sub-millisecond during reloads.  |
 //! +-----------------------------------------------------------------------------+
 //! ```
 
@@ -209,99 +210,132 @@ pub async fn apply_reload(
 ) -> Result<ReloadOutcome, EdgeError> {
     let current = shared_runtime.load();
     let new_revision = notif.manifest_revision.unwrap_or(current.revision + 1);
+    let changed_domains = notif.changed_domains.clone();
+    let rdir_stage1 = runtime_dir.to_path_buf();
+    let cur_stage1 = Arc::clone(&current);
 
-    let mut config = current.config.clone();
-    let mut tls_server = current.tls_server.clone();
+    // Stage 1: Offload synchronous disk reads, TLS parsing, router compilation, and upstream
+    // assembly to a blocking thread so `velda-supervisor` remains responsive for health probes.
+    let (
+        config,
+        router,
+        pipelines,
+        tls_server,
+        tls_client,
+        upstreams,
+        listeners_changed,
+        routes_changed,
+        upstreams_changed,
+        plugins_changed,
+        etps_changed,
+        profile,
+    ) = tokio::task::spawn_blocking(move || {
+        let mut config = cur_stage1.config.clone();
+        let mut tls_server = cur_stage1.tls_server.clone();
 
-    let mut listeners_changed = false;
-    let mut routes_changed = false;
-    let mut upstreams_changed = false;
-    let mut plugins_changed = false;
-    let mut etps_changed = false;
+        let mut listeners_changed = false;
+        let mut routes_changed = false;
+        let mut upstreams_changed = false;
+        let mut plugins_changed = false;
+        let mut etps_changed = false;
 
-    let hw = velda_core::hardware::global_hardware_topology();
-    let profile = crate::profile::resolve_runtime_profile(runtime_dir, hw);
+        let hw = velda_core::hardware::global_hardware_topology();
+        let profile = crate::profile::resolve_runtime_profile(&rdir_stage1, hw);
 
-    for domain in &notif.changed_domains {
-        match domain.as_str() {
-            "listeners" => {
-                config.listeners = load_listeners(runtime_dir)?;
-                listeners_changed = true;
-            }
-            "routes" => {
-                config.routes = load_routes(runtime_dir)?;
-                routes_changed = true;
-            }
-            "upstreams" => {
-                config.upstreams = load_upstreams(runtime_dir)?;
-                upstreams_changed = true;
-            }
-            "plugins" => {
-                config.plugins = load_plugins(runtime_dir)?;
-                plugins_changed = true;
-            }
-            "tls" => {
-                config.tls = load_tls(runtime_dir)?;
-                tls_server = compile_tls_server(&config.tls, &profile.to_tls_server_params())?;
-            }
-            "etp" | "etp.bin" => {
-                config.etps = load_etps(runtime_dir)?;
-                etps_changed = true;
-            }
-            other => {
-                tracing::warn!(domain = %other, "Unknown domain in reload notification; skipping");
+        for domain in &changed_domains {
+            match domain.as_str() {
+                "listeners" => {
+                    config.listeners = load_listeners(&rdir_stage1)?;
+                    listeners_changed = true;
+                }
+                "routes" => {
+                    config.routes = load_routes(&rdir_stage1)?;
+                    routes_changed = true;
+                }
+                "upstreams" => {
+                    config.upstreams = load_upstreams(&rdir_stage1)?;
+                    upstreams_changed = true;
+                }
+                "plugins" => {
+                    config.plugins = load_plugins(&rdir_stage1)?;
+                    plugins_changed = true;
+                }
+                "tls" => {
+                    config.tls = load_tls(&rdir_stage1)?;
+                    tls_server =
+                        compile_tls_server(&config.tls, &profile.to_tls_server_params())?;
+                }
+                "etp" | "etp.bin" => {
+                    config.etps = load_etps(&rdir_stage1)?;
+                    etps_changed = true;
+                }
+                other => {
+                    tracing::warn!(domain = %other, "Unknown domain in reload notification; skipping");
+                }
             }
         }
-    }
 
-    // Validate cross-domain streaming policy if routes, upstreams, or listeners changed
-    if routes_changed || upstreams_changed || listeners_changed {
-        velda_sync::post_sync::validate_streaming_policy(
-            &config.listeners,
-            &config.routes,
-            &config.upstreams,
-        )
-        .map_err(|e| EdgeError::InvalidConfig {
-            detail: e.to_string(),
-        })?;
-    }
+        if routes_changed || upstreams_changed || listeners_changed {
+            velda_sync::post_sync::validate_streaming_policy(
+                &config.listeners,
+                &config.routes,
+                &config.upstreams,
+            )
+            .map_err(|e| EdgeError::InvalidConfig {
+                detail: e.to_string(),
+            })?;
+        }
 
-    // Recompile Router if routes, upstreams, or listeners changed
-    let router = if routes_changed || upstreams_changed || listeners_changed {
-        build_router(&config.routes, &config.upstreams, &config.listeners)?
-    } else {
-        current.router.clone()
-    };
+        let router = if routes_changed || upstreams_changed || listeners_changed {
+            build_router(&config.routes, &config.upstreams, &config.listeners)?
+        } else {
+            cur_stage1.router.clone()
+        };
 
-    // Recompile PipelineTable if listeners changed
-    let pipelines = if listeners_changed {
-        let topo = velda_core::hardware::global_hardware_topology();
-        crate::runtime::pipeline::PipelineTable::build_with_hardware(
-            &config.listeners,
-            topo.available_cores,
-            topo.memory_bytes,
-        )?
-    } else {
-        current.pipelines.clone()
-    };
+        let pipelines = if listeners_changed {
+            let topo = velda_core::hardware::global_hardware_topology();
+            crate::runtime::pipeline::PipelineTable::build_with_hardware(
+                &config.listeners,
+                topo.available_cores,
+                topo.memory_bytes,
+            )?
+        } else {
+            cur_stage1.pipelines.clone()
+        };
 
-    // Recompile TlsClientEngine if upstreams changed
-    let tls_client = if upstreams_changed {
-        crate::runtime::tls::compile_tls_client(&config.upstreams)?
-    } else {
-        current.tls_client.clone()
-    };
+        let tls_client = if upstreams_changed {
+            crate::runtime::tls::compile_tls_client(&config.upstreams)?
+        } else {
+            cur_stage1.tls_client.clone()
+        };
 
-    // Recompile UpstreamTable if upstreams changed
-    let upstreams = if upstreams_changed {
-        let dns_config = profile.to_dns_resolver_config();
-        crate::upstream::build_upstreams(&config.upstreams, tls_client.as_ref(), &dns_config)
-    } else {
-        current.upstreams.clone()
-    };
+        let upstreams = if upstreams_changed {
+            let dns_config = profile.to_dns_resolver_config();
+            crate::upstream::build_upstreams(&config.upstreams, tls_client.as_ref(), &dns_config)
+        } else {
+            cur_stage1.upstreams.clone()
+        };
 
-    // Reconcile EtpRegistry via Make-Before-Break BEFORE building PluginTable so
-    // background plugins wire against the newly reconciled EtpInstances.
+        Ok::<_, EdgeError>((
+            config,
+            router,
+            pipelines,
+            tls_server,
+            tls_client,
+            upstreams,
+            listeners_changed,
+            routes_changed,
+            upstreams_changed,
+            plugins_changed,
+            etps_changed,
+            profile,
+        ))
+    })
+    .await
+    .map_err(|e| EdgeError::Internal(format!("Reload stage-1 task panicked: {e}")))??;
+
+    // Stage 2: Reconcile EtpRegistry asynchronously via Make-Before-Break BEFORE building PluginTable
+    // so background plugins wire against the newly reconciled EtpInstances.
     let etp_table = if etps_changed {
         let etp_entries: Vec<velda_etp::EtpEntryConfig> = config
             .etps
@@ -322,63 +356,65 @@ pub async fn apply_reload(
         current.etp_table.clone()
     };
 
-    // Recompile PluginTable if plugins, routes, upstreams, listeners, or ETPs changed
-    let plugins = if plugins_changed
-        || routes_changed
-        || upstreams_changed
-        || listeners_changed
-        || etps_changed
-    {
-        Arc::new(crate::runtime::build_plugin_table(
-            &config.plugins,
-            &config.routes,
-            &config.upstreams,
-            &config.listeners,
-            &etp_table,
-        )?)
-    } else {
-        current.plugins.clone()
-    };
+    // Stage 3: Offload plugin compilation (Aho-Corasick / WAF / rate-limit arenas), protocol engine
+    // registration, LUT rebuilds, and IngressBinding pre-validation to a blocking thread.
+    let cur_stage3 = shared_runtime.load();
+    let rebuild_plugins =
+        plugins_changed || routes_changed || upstreams_changed || listeners_changed || etps_changed;
+    let (candidate, bindings) = tokio::task::spawn_blocking(move || {
+        let plugins = if rebuild_plugins {
+            Arc::new(crate::runtime::build_plugin_table(
+                &config.plugins,
+                &config.routes,
+                &config.upstreams,
+                &config.listeners,
+                &etp_table,
+            )?)
+        } else {
+            cur_stage3.plugins.clone()
+        };
 
-    // If listeners or TLS changed, ensure HTTP/3 pipeline engines are registered for any new listeners
-    // (existing engines and their active QUIC connections are preserved without disruption!)
-    if let Some(tls) = tls_server.as_ref() {
-        for listener in &config.listeners {
-            if listener.transport.protocol.eq_ignore_ascii_case("udp") {
-                if listener.application.protocol.eq_ignore_ascii_case("http3") {
-                    let _ = crate::pipeline::http3::init_h3_engine(&listener.id, tls);
-                } else if listener.application.protocol.eq_ignore_ascii_case("grpc") {
-                    let _ = crate::pipeline::grpc::udp::init_grpc_udp_engine(&listener.id, tls);
+        if let Some(tls) = tls_server.as_ref() {
+            for listener in &config.listeners {
+                if listener.transport.protocol.eq_ignore_ascii_case("udp") {
+                    if listener.application.protocol.eq_ignore_ascii_case("http3") {
+                        let _ = crate::pipeline::http3::init_h3_engine(&listener.id, tls);
+                    } else if listener.application.protocol.eq_ignore_ascii_case("grpc") {
+                        let _ = crate::pipeline::grpc::udp::init_grpc_udp_engine(&listener.id, tls);
+                    }
                 }
             }
         }
-    }
 
-    let current_rt = shared_runtime.load();
-    let overload = current_rt.overload.clone();
-    let buffer_pool = current_rt.buffer_pool.clone();
-    let route_to_upstream = crate::runtime::build_runtime_luts(&config.routes, &config.upstreams);
-    let candidate = Runtime {
-        revision: new_revision,
-        config,
-        router,
-        pipelines,
-        upstreams,
-        route_to_upstream,
-        tls_server,
-        tls_client,
-        plugins,
-        overload,
-        buffer_pool,
-        etp_table,
-    };
+        let overload = cur_stage3.overload.clone();
+        let buffer_pool = cur_stage3.buffer_pool.clone();
+        let route_to_upstream =
+            crate::runtime::build_runtime_luts(&config.routes, &config.upstreams);
+        let candidate = Runtime {
+            revision: new_revision,
+            config,
+            router,
+            pipelines,
+            upstreams,
+            route_to_upstream,
+            tls_server,
+            tls_client,
+            plugins,
+            overload,
+            buffer_pool,
+            etp_table,
+        };
 
-    // Pre-validate that all declared listener addresses parse cleanly into IngressBindings
-    let tcp_cfg = profile.to_tcp_listener_config();
-    let udp_cfg = profile.to_udp_socket_config();
-    let bindings = candidate
-        .config
-        .active_bindings_with_configs(Some(&tcp_cfg), Some(&udp_cfg))?;
+        let tcp_cfg = profile.to_tcp_listener_config();
+        let udp_cfg = profile.to_udp_socket_config();
+        let bindings = candidate
+            .config
+            .active_bindings_with_configs(Some(&tcp_cfg), Some(&udp_cfg))?;
+
+        Ok::<_, EdgeError>((candidate, bindings))
+    })
+    .await
+    .map_err(|e| EdgeError::Internal(format!("Reload stage-3 task panicked: {e}")))??;
 
     // If listeners changed, notify TrafficEngine to reconcile ports dynamically
     if let (true, Some(engine)) = (listeners_changed, engine_handle) {
@@ -386,13 +422,6 @@ pub async fn apply_reload(
             .reconcile(bindings)
             .await
             .map_err(EdgeError::Ingress)?;
-    }
-
-    // Propagate active Data Plane readiness into reloaded background health probes before swap
-    for plugin in &candidate.plugins.background_plugins {
-        if let Some(health) = plugin.health_state() {
-            health.set_ready(true);
-        }
     }
 
     // Lock-free atomic swap of active runtime snapshot

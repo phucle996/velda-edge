@@ -236,6 +236,7 @@ pub async fn connect(
     server_name: &str,
     config: &Http3Config,
     mut client_cfg: ClientConfig,
+    driver_runtime: Option<&tokio::runtime::Handle>,
 ) -> Result<Http3Client, Http3Outcome> {
     let is_v4 = velda_core::lut::ip::is_v4_u128(target_ip);
     let target: std::net::SocketAddr = if is_v4 {
@@ -368,9 +369,9 @@ pub async fn connect(
         }
     }
 
-    // 5. Spawn background connection driver task
+    // 5. Spawn background connection driver task on `driver_runtime` (or current runtime)
     let (command_tx, command_rx) = mpsc::channel(4096);
-    tokio::spawn(run_client_driver(
+    let driver = run_client_driver(
         socket,
         endpoint,
         conn,
@@ -378,7 +379,12 @@ pub async fn connect(
         command_rx,
         command_tx.clone(),
         config.max_body_size,
-    ));
+    );
+    if let Some(rt) = driver_runtime {
+        rt.spawn(driver);
+    } else {
+        tokio::spawn(driver);
+    }
 
     Ok(Http3Client {
         command_tx,

@@ -1,39 +1,55 @@
-//! Unix Domain Socket (UDS) IPC listener.
+//! Unix Domain Socket (UDS) IPC listener (`velda_edge::ipc`).
+//!
+//! ```text
+//!   velda-sync ──(velda.sock JSON line)──► run_ipc_server() [task on SupervisorHandle]
+//!                                            └─► dispatch Task("hot_reload") onto SupervisorHandle
+//!                                                  └─► apply_reload() + reconcile_plugin_tasks()
+//! ```
 //!
 //! Listens on a dedicated local socket (e.g. `velda.sock`) to receive
-//! [`SyncNotification`] messages broadcasted by `velda-sync` whenever updated
-//! binary artifacts (*.bin) have been published to LKG.
+//! [`SyncNotification`] messages from `velda-sync`, offloading each reload cycle
+//! as an independent task onto `SupervisorHandle` so accept latency stays non-blocking.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::UnixListener;
-use tokio::sync::watch;
+use tokio::sync::{Mutex, watch};
 
 use velda_ingress::IngressHandle;
+use velda_plugin::{PluginTaskState, Task, TaskHandle, reconcile_plugin_tasks, spawn_task};
 use velda_sync::ipc::SyncNotification;
 
 use crate::error::EdgeError;
 use crate::reload::apply_reload;
 use crate::runtime::SharedRuntime;
 
+/// Runtime context passed into `hot_reload` tasks dispatched by [`run_ipc_server`].
+#[derive(Clone)]
+pub struct IpcReloadTarget {
+    pub runtime_dir: PathBuf,
+    pub shared_runtime: SharedRuntime,
+    pub engine_handle: Option<IngressHandle>,
+    pub supervisor: TaskHandle,
+    pub shadow: Vec<TaskHandle>,
+    pub coordinator: Option<Arc<Mutex<PluginTaskState>>>,
+    pub reload_lock: Arc<Mutex<()>>,
+}
+
 /// Starts the Unix Domain Socket IPC server loop.
 ///
-/// Runs continuously until `shutdown` is signaled. Unlinks stale socket files
-/// on start and performs clean unlinking upon termination.
+/// Runs continuously until `shutdown` is signaled. Dispatches incoming notifications as
+/// concrete `hot_reload` tasks onto `target.supervisor` and unlinks stale socket files cleanly.
 pub async fn run_ipc_server(
     socket_path: PathBuf,
-    runtime_dir: PathBuf,
-    shared_runtime: SharedRuntime,
-    engine_handle: Option<IngressHandle>,
+    target: IpcReloadTarget,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<(), EdgeError> {
-    // Ensure parent directory exists
     if let Some(parent) = socket_path.parent() {
         fs::create_dir_all(parent)?;
     }
 
-    // Clean up any stale socket file from previous abnormal termination
     if socket_path.exists() {
         let _ = fs::remove_file(&socket_path);
     }
@@ -52,11 +68,9 @@ pub async fn run_ipc_server(
             accept_res = listener.accept() => {
                 match accept_res {
                     Ok((stream, _addr)) => {
-                        let shared = shared_runtime.clone();
-                        let rdir = runtime_dir.clone();
-                        let engine = engine_handle.clone();
+                        let target_clone = target.clone();
                         tokio::spawn(async move {
-                            if let Err(e) = handle_ipc_client(stream, &shared, &rdir, engine.as_ref()).await {
+                            if let Err(e) = handle_ipc_client(stream, &target_clone).await {
                                 tracing::error!(error = %e, "Failed to process IPC client connection");
                             }
                         });
@@ -69,7 +83,6 @@ pub async fn run_ipc_server(
         }
     }
 
-    // Clean up socket file on graceful shutdown
     if socket_path.exists() {
         let _ = fs::remove_file(&socket_path);
     }
@@ -79,9 +92,7 @@ pub async fn run_ipc_server(
 
 async fn handle_ipc_client(
     stream: tokio::net::UnixStream,
-    shared_runtime: &SharedRuntime,
-    runtime_dir: &Path,
-    engine_handle: Option<&IngressHandle>,
+    target: &IpcReloadTarget,
 ) -> Result<(), EdgeError> {
     let reader = BufReader::new(stream);
     let mut lines = reader.lines();
@@ -95,11 +106,48 @@ async fn handle_ipc_client(
         match serde_json::from_str::<SyncNotification>(trimmed) {
             Ok(notif) => {
                 tracing::debug!(changed = ?notif.changed_domains, "Received IPC sync notification");
-                if let Err(e) =
-                    apply_reload(shared_runtime, runtime_dir, &notif, engine_handle).await
-                {
-                    tracing::error!(error = %e, "Failed to apply runtime reload from IPC notification");
-                }
+                let job = target.clone();
+                let join = spawn_task(
+                    &target.supervisor,
+                    Task {
+                        name: "hot_reload",
+                        task_weight: 1,
+                        fut: async move {
+                            let _guard = job.reload_lock.lock().await;
+                            match apply_reload(
+                                &job.shared_runtime,
+                                &job.runtime_dir,
+                                &notif,
+                                job.engine_handle.as_ref(),
+                            )
+                            .await
+                            {
+                                Ok(_) => {
+                                    if let Some(ref coord) = job.coordinator {
+                                        let plugins = job
+                                            .shared_runtime
+                                            .load()
+                                            .plugins
+                                            .background_plugins
+                                            .clone();
+                                        let mut guard = coord.lock().await;
+                                        reconcile_plugin_tasks(
+                                            &mut guard,
+                                            &plugins,
+                                            &job.supervisor,
+                                            &job.shadow,
+                                        )
+                                        .await;
+                                    }
+                                }
+                                Err(e) => {
+                                    tracing::error!(error = %e, "Failed to apply runtime reload from IPC notification");
+                                }
+                            }
+                        },
+                    },
+                );
+                let _ = join.await;
             }
             Err(e) => {
                 tracing::warn!(error = %e, raw = %trimmed, "Malformed IPC notification payload");
@@ -130,7 +178,6 @@ mod tests {
         let runtime_dir = tmp.path().join("runtime");
         fs::create_dir_all(&runtime_dir).unwrap();
 
-        // Write a compiled listeners.bin
         let listeners = vec![ListenerConfig {
             id: "ipc-test".into(),
             address: "127.0.0.1:9099".into(),
@@ -158,18 +205,21 @@ mod tests {
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
+        let target = IpcReloadTarget {
+            runtime_dir: runtime_dir.clone(),
+            shared_runtime: shared.clone(),
+            engine_handle: None,
+            supervisor: velda_plugin::current_task_handle(),
+            shadow: Vec::new(),
+            coordinator: None,
+            reload_lock: Arc::new(Mutex::new(())),
+        };
         let s_path = socket_path.clone();
-        let r_dir = runtime_dir.clone();
-        let s_runtime = shared.clone();
+        let server_task =
+            tokio::spawn(async move { run_ipc_server(s_path, target, shutdown_rx).await });
 
-        let server_task = tokio::spawn(async move {
-            run_ipc_server(s_path, r_dir, s_runtime, None, shutdown_rx).await
-        });
-
-        // Give UDS server a moment to bind
         tokio::time::sleep(Duration::from_millis(50)).await;
 
-        // Send notification via velda-sync client
         let notif = SyncNotification {
             manifest_revision: Some(77),
             bin_path: "runtime/listeners.bin".into(),
@@ -179,19 +229,14 @@ mod tests {
         };
 
         send_notification(&socket_path, &notif).await.unwrap();
-
-        // Give a brief tick to process reload
         tokio::time::sleep(Duration::from_millis(50)).await;
 
         assert_eq!(shared.load().revision, 77);
         assert_eq!(shared.load().config.listeners.len(), 1);
         assert_eq!(shared.load().config.listeners[0].id, "ipc-test");
 
-        // Shut down IPC server
         shutdown_tx.send(true).unwrap();
         let _ = server_task.await;
-
-        // Socket file should be cleaned up
         assert!(!socket_path.exists());
     }
 }

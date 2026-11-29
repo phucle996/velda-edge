@@ -20,7 +20,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let client_cfg = default_client_config()
         .map_err(|e| std::io::Error::other(format!("QUIC client config failure: {e}")))?;
-    let client = connect(t_ip, t_port_be, "backend.local", &config, client_cfg)
+    let client = connect(t_ip, t_port_be, "backend.local", &config, client_cfg, None)
         .await
         .map_err(|o| std::io::Error::other(o.to_string()))?;
     println!("QUIC handshake completed in {:.2?}", start.elapsed());

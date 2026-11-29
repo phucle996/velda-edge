@@ -56,26 +56,35 @@ impl LoadedPlugin {
         }
     }
 
-    /// Returns the Plugin Background Workload Weight (`0` = hot-path only, `1..=100` = shadow daemon).
-    pub fn pbww(&self) -> u32 {
+    /// Returns the explicit `u8` scheduling weight (`0` = hot-path only, `1..=100` = weighted task).
+    pub fn task_weight(&self) -> u8 {
         match self {
-            Self::PreRoute(p) => p.pbww(),
-            Self::PreUpstream(p) => p.pbww(),
-            Self::PostResponse(p) => p.pbww(),
-            Self::Background(p) => p.pbww(),
+            Self::PreRoute(p) => p.task_weight(),
+            Self::PreUpstream(p) => p.task_weight(),
+            Self::PostResponse(p) => p.task_weight(),
+            Self::Background(p) => p.task_weight(),
         }
     }
 
-    /// Starts the background workload future for this plugin on its assigned Shadow Worker (`pbww() > 0`).
-    pub fn run_background(
-        &self,
+    /// Spawns the concrete, monomorphized background task directly onto `handle`.
+    pub fn spawn_task(
+        self,
+        handle: &crate::task::TaskHandle,
         shutdown: tokio::sync::watch::Receiver<bool>,
-    ) -> Option<crate::BackgroundTaskFuture> {
+    ) -> Option<tokio::task::JoinHandle<()>> {
         match self {
-            Self::PreRoute(p) => Arc::clone(p).run_background(shutdown),
-            Self::PreUpstream(p) => Arc::clone(p).run_background(shutdown),
-            Self::PostResponse(p) => Arc::clone(p).run_background(shutdown),
-            Self::Background(p) => Some(Arc::clone(p).run(shutdown)),
+            Self::PreRoute(p) => p.spawn_task(handle, shutdown),
+            Self::PreUpstream(p) => p.spawn_task(handle, shutdown),
+            Self::PostResponse(p) => p.spawn_task(handle, shutdown),
+            Self::Background(p) => p.spawn_task(handle, shutdown),
+        }
+    }
+
+    /// Returns the host execution plane for background workloads (`Shadow` vs `Management`).
+    pub fn background_plane(&self) -> crate::background::BackgroundPlane {
+        match self {
+            Self::Background(p) => p.plane(),
+            _ => crate::background::BackgroundPlane::Shadow,
         }
     }
 
@@ -84,6 +93,21 @@ impl LoadedPlugin {
         match self {
             Self::Background(p) => p.health_state(),
             _ => None,
+        }
+    }
+
+    /// Attaches traffic-worker watchdog heartbeats to background management plugins.
+    pub fn attach_worker_heartbeats(&self, heartbeats: Arc<velda_core::WorkerHeartbeats>) {
+        if let Self::Background(p) = self {
+            p.attach_worker_heartbeats(heartbeats);
+        }
+    }
+
+    /// Returns a configuration fingerprint for management-plane reload diffing.
+    pub fn mgmt_config_fingerprint(&self) -> u64 {
+        match self {
+            Self::Background(p) => p.mgmt_config_fingerprint(),
+            _ => 0,
         }
     }
 }

@@ -65,7 +65,7 @@ pub struct QuotaSyncParams {
     pub micro_quota_batch: u64,
     pub batch_users: usize,
     pub sync_interval_ms: u64,
-    pub pbww: u32,
+    pub task_weight: u32,
 }
 
 /// Validates and maps an [`EtpInstance`] onto one of the 9 supported atomic/durable SoT
@@ -110,7 +110,7 @@ pub async fn run_sync_loop(
                 params.micro_quota_batch,
                 params.batch_users,
                 params.sync_interval_ms,
-                params.pbww,
+                params.task_weight,
                 shutdown,
             )
             .await
@@ -125,7 +125,7 @@ pub async fn run_sync_loop(
                 params.micro_quota_batch,
                 params.batch_users,
                 params.sync_interval_ms,
-                params.pbww,
+                params.task_weight,
                 shutdown,
             )
             .await
@@ -140,7 +140,7 @@ pub async fn run_sync_loop(
                 params.micro_quota_batch,
                 params.batch_users,
                 params.sync_interval_ms,
-                params.pbww,
+                params.task_weight,
                 shutdown,
             )
             .await
@@ -155,7 +155,7 @@ pub async fn run_sync_loop(
                 params.micro_quota_batch,
                 params.batch_users,
                 params.sync_interval_ms,
-                params.pbww,
+                params.task_weight,
                 shutdown,
             )
             .await
@@ -170,7 +170,7 @@ pub async fn run_sync_loop(
                 params.micro_quota_batch,
                 params.batch_users,
                 params.sync_interval_ms,
-                params.pbww,
+                params.task_weight,
                 shutdown,
             )
             .await
@@ -185,7 +185,7 @@ pub async fn run_sync_loop(
                 params.micro_quota_batch,
                 params.batch_users,
                 params.sync_interval_ms,
-                params.pbww,
+                params.task_weight,
                 shutdown,
             )
             .await
@@ -200,7 +200,7 @@ pub async fn run_sync_loop(
                 params.micro_quota_batch,
                 params.batch_users,
                 params.sync_interval_ms,
-                params.pbww,
+                params.task_weight,
                 shutdown,
             )
             .await
@@ -215,7 +215,7 @@ pub async fn run_sync_loop(
                 params.micro_quota_batch,
                 params.batch_users,
                 params.sync_interval_ms,
-                params.pbww,
+                params.task_weight,
                 shutdown,
             )
             .await
@@ -230,7 +230,7 @@ pub async fn run_sync_loop(
                 params.micro_quota_batch,
                 params.batch_users,
                 params.sync_interval_ms,
-                params.pbww,
+                params.task_weight,
                 shutdown,
             )
             .await

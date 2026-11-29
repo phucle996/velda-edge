@@ -61,8 +61,8 @@ pub trait PostResponsePlugin: Send + Sync {
         Direction::Response
     }
 
-    /// Plugin Background Workload Weight (`0` = hot-path only, `1..=100` = shadow daemon weight).
-    fn pbww(&self) -> u32;
+    /// Explicit scalar `u8` scheduling weight (`0` = hot-path only, `1..=100` = weighted daemon).
+    fn task_weight(&self) -> u8;
 
     /// Optional `etp_id` referencing an external third-party pool in `EtpRegistry`.
     #[inline(always)]
@@ -71,7 +71,7 @@ pub trait PostResponsePlugin: Send + Sync {
     }
 
     /// Attaches the resolved [`velda_etp::EtpInstance`] from `EtpRegistry` before
-    /// `run_background()` starts.
+    /// `spawn_task()` runs.
     fn attach_etp(
         &self,
         _instance: &velda_etp::EtpInstance,
@@ -79,12 +79,13 @@ pub trait PostResponsePlugin: Send + Sync {
         Ok(())
     }
 
-    /// Starts optional background workload daemon on the assigned Shadow Worker (`pbww() > 0`).
+    /// Spawns optional background workload directly onto `handle` (`task_weight() > 0`).
     #[inline]
-    fn run_background(
+    fn spawn_task(
         self: Arc<Self>,
+        _handle: &crate::task::TaskHandle,
         _shutdown: tokio::sync::watch::Receiver<bool>,
-    ) -> Option<crate::BackgroundTaskFuture> {
+    ) -> Option<tokio::task::JoinHandle<()>> {
         None
     }
 }

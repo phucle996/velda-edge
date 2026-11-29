@@ -23,7 +23,6 @@ use http::header::HeaderValue;
 use velda_core::{Action, HeaderKey, InternalStatus, L7Request};
 use velda_etp::EtpInstance;
 
-use crate::BackgroundTaskFuture;
 use crate::capability::{AccessLevel, Direction, PluginCapability, SupportedProtocols};
 use crate::config::PluginConfig;
 use crate::error::PluginError;
@@ -75,7 +74,7 @@ impl RateLimitPlugin {
             rate_per_second: rate,
             burst_capacity: rate,
             overdraft_percent: 0,
-            pbww: 0,
+            task_weight: 0,
             ..RateLimitConfig::default()
         };
         Self::with_config(id, config)
@@ -84,7 +83,7 @@ impl RateLimitPlugin {
     /// Constructs a [`RateLimitPlugin`] from an already-validated [`RateLimitConfig`].
     pub fn with_config(id: impl Into<String>, mut config: RateLimitConfig) -> Self {
         if config.etp_id.is_none() {
-            config.pbww = 0;
+            config.task_weight = 0;
         }
         let extractor = CompiledKeyExtractor::new(config.key_strategy, &config.key_headers);
         let arena = Arc::new(RateLimitArena::new(&config));
@@ -179,8 +178,12 @@ impl PreUpstreamPlugin for RateLimitPlugin {
     }
 
     #[inline(always)]
-    fn pbww(&self) -> u32 {
-        self.config.pbww
+    fn task_weight(&self) -> u8 {
+        if self.config.etp_id.is_some() {
+            self.config.task_weight.min(100) as u8
+        } else {
+            0
+        }
     }
 
     #[inline]
@@ -194,17 +197,26 @@ impl PreUpstreamPlugin for RateLimitPlugin {
         Ok(())
     }
 
-    fn run_background(
+    fn spawn_task(
         self: Arc<Self>,
+        handle: &crate::task::TaskHandle,
         shutdown: tokio::sync::watch::Receiver<bool>,
-    ) -> Option<BackgroundTaskFuture> {
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let weight = self.task_weight();
+        if weight == 0 {
+            return None;
+        }
         let provider = self.sot_provider.get()?.clone();
         let arena = Arc::clone(&self.arena);
         let config = self.config.clone();
-        Some(Box::pin(async move {
-            run_sync_loop(provider, arena, config, shutdown).await;
-            Ok(())
-        }))
+        Some(crate::task::spawn_task(
+            handle,
+            crate::task::Task {
+                name: "rate_limit_sync",
+                task_weight: weight,
+                fut: run_sync_loop(provider, arena, config, shutdown),
+            },
+        ))
     }
 }
 
@@ -261,7 +273,7 @@ mod tests {
             }),
         };
         let plugin = RateLimitPlugin::from_config(&clean).unwrap();
-        assert_eq!(plugin.pbww(), 0);
+        assert_eq!(plugin.task_weight(), 0);
         assert_eq!(plugin.etp_id(), None);
         assert_eq!(plugin.config.overdraft_percent, 10);
     }
@@ -395,7 +407,7 @@ mod tests {
             key_strategy: KeyStrategy::ClientIp,
             fallback_behavior: FallbackBehavior::Memory,
             sync_interval_ms: 25,
-            pbww: 20,
+            task_weight: 20,
             ..RateLimitConfig::default()
         };
         let plugin = Arc::new(RateLimitPlugin::with_config("rate_limit", cfg));
@@ -414,8 +426,9 @@ mod tests {
         assert!(plugin.attach_etp(&kafka_inst).is_err());
 
         let (tx, rx) = tokio::sync::watch::channel(false);
-        let bg = Arc::clone(&plugin).run_background(rx).unwrap();
-        let bg_handle = tokio::spawn(bg);
+        let bg_handle = Arc::clone(&plugin)
+            .spawn_task(&crate::task::current_task_handle(), rx)
+            .unwrap();
 
         // First local request passes (used=1 <= 10)
         let mut req1 = make_req(&[("x-forwarded-for", "198.51.100.7")], "/");
@@ -425,15 +438,21 @@ mod tests {
             Action::Continue
         ));
 
-        // Wait briefly for Shadow sync tick -> Redis reports cluster total = 50 -> peer_used = 49
-        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-
-        let mut req2 = make_req(&[("x-forwarded-for", "198.51.100.7")], "/");
-        assert!(
-            matches!(
-                plugin.on_upstream_request(&mut req2, &mut upstream),
+        // Wait for Shadow sync tick -> Redis reports cluster total = 50 -> blocks subsequent requests
+        let mut blocked = false;
+        for _ in 0..10 {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            let mut probe = make_req(&[("x-forwarded-for", "198.51.100.7")], "/");
+            if matches!(
+                plugin.on_upstream_request(&mut probe, &mut upstream),
                 Action::Status(InternalStatus::RateLimited)
-            ),
+            ) {
+                blocked = true;
+                break;
+            }
+        }
+        assert!(
+            blocked,
             "peer cluster_total=50 from Redis SoT must block subsequent local requests"
         );
 

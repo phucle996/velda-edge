@@ -146,7 +146,7 @@ impl PreUpstreamPlugin for HeaderMutationPlugin {
     }
 
     #[inline(always)]
-    fn pbww(&self) -> u32 {
+    fn task_weight(&self) -> u8 {
         0
     }
 

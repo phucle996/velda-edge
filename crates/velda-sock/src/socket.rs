@@ -217,20 +217,40 @@ impl SocketManager {
         port_be: u16,
         shadow_id: impl Into<String>,
     ) -> Result<std::net::TcpListener, SocketError> {
-        let shadow_id = shadow_id.into();
+        self.acquire_tcp_for_role(ip, port_be, shadow_id, SocketRole::Shadow)
+    }
+
+    /// Atomically validates conflicts, performs OS `bind()`, and records a management TCP listener.
+    pub fn acquire_management_tcp(
+        &self,
+        ip: u128,
+        port_be: u16,
+        management_id: impl Into<String>,
+    ) -> Result<std::net::TcpListener, SocketError> {
+        self.acquire_tcp_for_role(ip, port_be, management_id, SocketRole::Management)
+    }
+
+    fn acquire_tcp_for_role(
+        &self,
+        ip: u128,
+        port_be: u16,
+        owner_id: impl Into<String>,
+        role: SocketRole,
+    ) -> Result<std::net::TcpListener, SocketError> {
+        let owner_id = owner_id.into();
         let mut claims = self.claims.write().unwrap();
 
         // Check for conflicts with existing claims
         for existing in claims.iter() {
             if existing.protocol == SocketProtocol::Tcp
                 && existing.addr == Some((ip, port_be))
-                && existing.owner_id != shadow_id
+                && existing.owner_id != owner_id
             {
                 return Err(SocketError::Conflict {
                     existing_owner: existing.owner_id.clone(),
                     existing_role: existing.role,
-                    conflicting_owner: shadow_id,
-                    conflicting_role: SocketRole::Shadow,
+                    conflicting_owner: owner_id,
+                    conflicting_role: role,
                     binding: format_raw_addr(ip, port_be),
                 });
             }
@@ -266,29 +286,36 @@ impl SocketManager {
         if let Some(pos) = claims.iter().position(|c| {
             c.protocol == SocketProtocol::Tcp
                 && c.addr == Some((ip, port_be))
-                && c.owner_id == shadow_id
+                && c.owner_id == owner_id
         }) {
-            claims[pos].role = SocketRole::Shadow;
+            claims[pos].role = role;
         } else {
             claims.push(SocketClaim {
                 protocol: SocketProtocol::Tcp,
                 addr: Some((ip, port_be)),
                 path: None,
-                role: SocketRole::Shadow,
-                owner_id: shadow_id,
+                role,
+                owner_id,
             });
         }
 
         Ok(listener)
     }
 
-    /// Releases a shadow socket reservation by identifier.
+    /// Releases a shadow TCP socket reservation by identifier.
     pub fn release_shadow_tcp(&self, shadow_id: &str) {
+        self.release_tcp_for_role(shadow_id, SocketRole::Shadow);
+    }
+
+    /// Releases a management TCP socket reservation by identifier.
+    pub fn release_management_tcp(&self, management_id: &str) {
+        self.release_tcp_for_role(management_id, SocketRole::Management);
+    }
+
+    fn release_tcp_for_role(&self, owner_id: &str, role: SocketRole) {
         if let Ok(mut claims) = self.claims.write() {
             claims.retain(|c| {
-                !(c.role == SocketRole::Shadow
-                    && c.owner_id == shadow_id
-                    && c.protocol == SocketProtocol::Tcp)
+                !(c.role == role && c.owner_id == owner_id && c.protocol == SocketProtocol::Tcp)
             });
         }
     }

@@ -53,7 +53,7 @@ async fn bench_multiplexed_concurrency(concurrency: usize, requests_per_worker: 
     });
 
     let client_task = tokio::spawn(async move {
-        let client = GrpcUpstreamConnector::handshake_stream(client_io, &TEST_CONFIG, None)
+        let client = GrpcUpstreamConnector::handshake_stream(client_io, &TEST_CONFIG, None, None)
             .await
             .unwrap();
 

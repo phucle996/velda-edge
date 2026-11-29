@@ -34,19 +34,99 @@ impl EdgeSupervisor {
         bootstrap(config)
     }
 
-    /// Runs the edge gateway until `shutdown` is signaled.
+    /// Starts the gateway worker substrate, reconciles initial plugin tasks via `velda_plugin`,
+    /// wires IPC and overload tasks onto Supervisor, and awaits clean shutdown.
     #[inline]
-    pub async fn run(self, shutdown: watch::Receiver<bool>) -> Result<(), EdgeError> {
-        crate::lifecycle::run_gateway(
+    pub async fn run(self, mut shutdown: watch::Receiver<bool>) -> Result<(), EdgeError> {
+        let worker_count = self.runtime_profile.transport.io_workers.max(1);
+        let cpu_pinning = self.runtime_profile.transport.cpu_pinning;
+        let gw = crate::gateway::start_gateway(
             self.engine,
-            self.shared_runtime,
-            self.config,
-            self.hardware,
-            self.runtime_profile,
-            self.metrics,
-            shutdown,
-        )
-        .await
+            self.shared_runtime.clone(),
+            worker_count,
+            cpu_pinning,
+            shutdown.clone(),
+        )?;
+
+        velda_plugin::register_traffic_runtime_handles(gw.traffic_handles.clone());
+
+        let coordinator = Arc::new(tokio::sync::Mutex::new(
+            velda_plugin::create_plugin_task_state(),
+        ));
+        {
+            let plugins = self
+                .shared_runtime
+                .load()
+                .plugins
+                .background_plugins
+                .clone();
+            let mut guard = coordinator.lock().await;
+            velda_plugin::reconcile_plugin_tasks(&mut guard, &plugins, &gw.supervisor, &gw.shadow)
+                .await;
+        }
+
+        let socket_path = self.config.socket_path.clone();
+        let runtime_dir = self.config.runtime_dir();
+        if let Err(e) = velda_sock::socket::global_socket_manager()
+            .register_management_uds(socket_path.to_string_lossy().to_string(), "gateway_ipc")
+        {
+            tracing::warn!(error = %e, "Gateway IPC UDS socket claim collision");
+        }
+
+        let reload_target = crate::ipc::IpcReloadTarget {
+            runtime_dir,
+            shared_runtime: self.shared_runtime.clone(),
+            engine_handle: Some(gw.engine_handle.clone()),
+            supervisor: gw.supervisor.clone(),
+            shadow: gw.shadow.clone(),
+            coordinator: Some(Arc::clone(&coordinator)),
+            reload_lock: Arc::new(tokio::sync::Mutex::new(())),
+        };
+        let ipc_shutdown = shutdown.clone();
+        drop(velda_plugin::spawn_task(
+            &gw.supervisor,
+            velda_plugin::Task {
+                name: "ipc_server",
+                task_weight: 1,
+                fut: async move {
+                    if let Err(e) =
+                        crate::ipc::run_ipc_server(socket_path, reload_target, ipc_shutdown).await
+                    {
+                        tracing::error!(error = %e, "IPC server task exited with error");
+                    }
+                },
+            },
+        ));
+
+        let overload_tracker = self.shared_runtime.load().overload.clone();
+        let overload_shutdown = shutdown.clone();
+        drop(velda_plugin::spawn_task(
+            &gw.supervisor,
+            velda_plugin::Task {
+                name: "overload_monitor",
+                task_weight: 1,
+                fut: crate::overload::run_overload_monitor(
+                    overload_tracker,
+                    crate::overload::DEFAULT_OVERLOAD_SAMPLE_INTERVAL,
+                    overload_shutdown,
+                ),
+            },
+        ));
+
+        if !*shutdown.borrow() {
+            loop {
+                match shutdown.changed().await {
+                    Ok(()) if *shutdown.borrow() => break,
+                    Err(_) => break,
+                    Ok(()) => {}
+                }
+            }
+        }
+        {
+            let mut guard = coordinator.lock().await;
+            velda_plugin::shutdown_plugin_tasks(&mut guard).await;
+        }
+        gw.shutdown_and_join().await
     }
 
     /// Returns the hardware topology probed during cold-start bootstrap.

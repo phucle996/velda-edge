@@ -1,31 +1,48 @@
-//! Core-Local Per-Request Shadow Dispatch Hook (`velda-plugin::hook`).
+//! Core-Local Task Dispatch Hooks (`velda-plugin::hook`).
 //!
 //! ```text
 //!   velda-worker-{i} (SCHED_OTHER Hot Path)
-//!     └─► try_dispatch_shadow(task)  [non-blocking try_send into thread-local channel]
-//!           │
-//!           ├─ Ok(())  ──► mpsc(1024) ──► velda-shadow-{i} (SCHED_IDLE on same CPU core)
-//!           └─ Err(task) ─► Channel full or uninitialized (drops cleanly without blocking)
+//!     └─► try_dispatch_shadow(Task { name, task_weight, fut })
+//!           └─► velda_core::try_register_task_weight + rt_handle.spawn(fut)
 //! ```
 //!
-//! Strictly reserved for sporadic per-request fire-and-forget offloads (`request_mirror`,
-//! `oauth2_introspection`). Long-running background daemons are scheduled statically across
-//! cores via PBWW (`pbww() > 0` + `run_background()`), not via this hook.
+//! Stores thread-local [`TaskHandle`] slots so sporadic offloads dispatch via
+//! `try_spawn_task` cleanly without `Box::pin(dyn Future)` or SPSC intermediate pumps.
 
 use std::cell::Cell;
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tokio::sync::mpsc;
+use std::sync::{Arc, OnceLock, RwLock};
 
-/// Boxed thread-safe future representation of a sporadic task offloaded to the local Shadow Worker.
-pub type ShadowTask = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
+use crate::task::{Task, TaskHandle, try_spawn_task};
 
+/// Thread-safe runtime handle slot populated when a Traffic Worker boots.
+pub type TrafficHandleSlot = Arc<OnceLock<tokio::runtime::Handle>>;
+
+static TRAFFIC_RUNTIME_HANDLES: OnceLock<RwLock<Vec<TrafficHandleSlot>>> = OnceLock::new();
 static NEXT_WORKER_LANE: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
-    static LOCAL_SHADOW_SENDER: std::cell::RefCell<Option<mpsc::Sender<ShadowTask>>> = const { std::cell::RefCell::new(None) };
+    static LOCAL_SHADOW_HANDLE: std::cell::RefCell<Option<TaskHandle>> = const { std::cell::RefCell::new(None) };
+    static LOCAL_SUPERVISOR_HANDLE: std::cell::RefCell<Option<TaskHandle>> = const { std::cell::RefCell::new(None) };
     static LOCAL_WORKER_LANE: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// Registers the active Data Plane traffic worker runtime handles so `health_probe` can probe
+/// event-loop responsiveness directly when active.
+pub fn register_traffic_runtime_handles(handles: Vec<TrafficHandleSlot>) {
+    let lock = TRAFFIC_RUNTIME_HANDLES.get_or_init(|| RwLock::new(Vec::new()));
+    if let Ok(mut guard) = lock.write() {
+        *guard = handles;
+    }
+}
+
+/// Returns a snapshot of the registered Data Plane traffic worker runtime handles.
+pub fn traffic_runtime_handles() -> Vec<TrafficHandleSlot> {
+    TRAFFIC_RUNTIME_HANDLES
+        .get()
+        .and_then(|lock| lock.read().ok().map(|g| g.clone()))
+        .unwrap_or_default()
 }
 
 /// Sets the explicit zero-based traffic worker lane ID for the calling OS worker thread.
@@ -47,47 +64,74 @@ pub fn current_worker_lane() -> usize {
     })
 }
 
-/// Sets the core-local Shadow Worker task hook sender for the calling Traffic Worker thread.
-pub fn set_core_shadow_sender(tx: mpsc::Sender<ShadowTask>) {
-    LOCAL_SHADOW_SENDER.with(|cell| {
-        *cell.borrow_mut() = Some(tx);
+/// Installs the paired Shadow Worker [`TaskHandle`] into the calling Traffic Worker thread.
+pub fn set_core_shadow_handle(handle: TaskHandle) {
+    LOCAL_SHADOW_HANDLE.with(|cell| {
+        *cell.borrow_mut() = Some(handle);
     });
 }
 
-/// Attempts to dispatch a one-shot task to this core's paired Shadow Worker via non-blocking `try_send`.
-///
-/// Returns `Ok(())` on success, or `Err(task)` if the core-local channel is full or uninitialized.
-pub fn try_dispatch_shadow(task: ShadowTask) -> Result<(), ShadowTask> {
-    if let Some(tx) = LOCAL_SHADOW_SENDER.with(|c| c.borrow().clone()) {
-        return tx.try_send(task).map_err(|e| match e {
-            mpsc::error::TrySendError::Full(t) | mpsc::error::TrySendError::Closed(t) => t,
-        });
-    }
-    Err(task)
+/// Dispatches a concrete, unboxed `Task<F>` onto this core's paired Shadow Worker.
+#[inline(always)]
+pub fn try_dispatch_shadow<F>(task: Task<F>) -> Result<(), Task<F>>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    LOCAL_SHADOW_HANDLE.with(|c| {
+        let borrow = c.borrow();
+        match borrow.as_ref() {
+            Some(handle) => try_spawn_task(handle, task).map(|_| ()),
+            None => Err(task),
+        }
+    })
+}
+
+/// Installs the `velda-supervisor` [`TaskHandle`] into the calling control-plane thread.
+pub fn set_supervisor_handle(handle: TaskHandle) {
+    LOCAL_SUPERVISOR_HANDLE.with(|cell| {
+        *cell.borrow_mut() = Some(handle);
+    });
+}
+
+/// Dispatches a concrete control-plane `Task<F>` onto `velda-supervisor` (`SCHED_OTHER`).
+#[inline(always)]
+pub fn try_dispatch_supervisor<F>(task: Task<F>) -> Result<(), Task<F>>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    LOCAL_SUPERVISOR_HANDLE.with(|c| {
+        let borrow = c.borrow();
+        match borrow.as_ref() {
+            Some(handle) => try_spawn_task(handle, task).map(|_| ()),
+            None => Err(task),
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::task::create_task_handle;
 
     #[tokio::test]
     async fn test_shadow_hook_dispatch() {
-        let (tx, mut rx) = mpsc::channel(16);
-        set_core_shadow_sender(tx);
+        let handle = create_task_handle(tokio::runtime::Handle::current(), 16);
+        set_core_shadow_handle(handle);
 
-        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag_clone = flag.clone();
+        assert!(
+            try_dispatch_shadow(Task {
+                name: "test_hook",
+                task_weight: 1,
+                fut: async move {
+                    flag_clone.store(true, Ordering::Release);
+                },
+            })
+            .is_ok()
+        );
 
-        let task = Box::pin(async move {
-            flag_clone.store(true, std::sync::atomic::Ordering::Release);
-        });
-
-        assert!(try_dispatch_shadow(task).is_ok());
-
-        if let Some(received_task) = rx.recv().await {
-            received_task.await;
-        }
-
-        assert!(flag.load(std::sync::atomic::Ordering::Acquire));
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(flag.load(Ordering::Acquire));
     }
 }

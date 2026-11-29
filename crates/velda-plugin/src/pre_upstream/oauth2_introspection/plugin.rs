@@ -305,19 +305,23 @@ impl Oauth2IntrospectionPlugin {
         let required_scopes = Arc::clone(&self.required_scopes);
         let token_owned = token.to_string();
 
-        let task = Box::pin(async move {
-            revalidate_on_shadow(
-                &etp,
-                &params,
-                &cache,
-                &claims_to_headers,
-                &required_scopes,
-                &token_owned,
-                fp,
-                origin_lane,
-            )
-            .await;
-        });
+        let task = crate::Task {
+            name: "oauth2_revalidate",
+            task_weight: 1,
+            fut: async move {
+                revalidate_on_shadow(
+                    &etp,
+                    &params,
+                    &cache,
+                    &claims_to_headers,
+                    &required_scopes,
+                    &token_owned,
+                    fp,
+                    origin_lane,
+                )
+                .await;
+            },
+        };
 
         if crate::hook::try_dispatch_shadow(task).is_err() {
             self.cache.finish_revalidation_on_lane(origin_lane, fp);
@@ -332,7 +336,7 @@ impl PreUpstreamPlugin for Oauth2IntrospectionPlugin {
     }
 
     #[inline(always)]
-    fn pbww(&self) -> u32 {
+    fn task_weight(&self) -> u8 {
         0
     }
 

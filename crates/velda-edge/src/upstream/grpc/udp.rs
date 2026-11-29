@@ -133,6 +133,7 @@ impl GrpcUdpUpstream {
                         server_name,
                         config,
                         (*quic_tls).clone(),
+                        None,
                     )
                     .await
                     .map_err(|e| e.to_string())?;
@@ -174,6 +175,7 @@ impl GrpcUdpUpstream {
                         server_name,
                         config,
                         (*quic_tls).clone(),
+                        None,
                     )
                     .await
                     .map_err(|e| e.to_string())?;
@@ -197,7 +199,12 @@ impl GrpcUdpUpstream {
     ///
     /// Executed autonomously by the core-local Shadow Worker (`SCHED_IDLE`) whenever
     /// lane capacity drops below available headroom.
-    pub async fn prewarm_lane(&self, lane: usize, config: &velda_grpc::config::GrpcConfig) {
+    pub async fn prewarm_lane(
+        &self,
+        lane: usize,
+        config: &velda_grpc::config::GrpcConfig,
+        driver_runtime: Option<&tokio::runtime::Handle>,
+    ) {
         let endpoints = self.inner.current_endpoints();
         let all_eps = endpoints.all_endpoints();
         if all_eps.is_empty() {
@@ -223,6 +230,7 @@ impl GrpcUdpUpstream {
                     &sni,
                     config,
                     (*quic_tls).clone(),
+                    driver_runtime,
                 )
                 .await
                 {
@@ -293,6 +301,7 @@ impl GrpcUdpUpstream {
                         &sni,
                         &config,
                         (*quic_tls).clone(),
+                        None,
                     ),
                 )
                 .await

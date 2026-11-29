@@ -227,8 +227,8 @@ pub struct ApiMeteringConfig {
     pub sync_interval_ms: u64,
     /// Namespace prefix applied to Redis keys when `etp_id` is set (default: `"velda"`).
     pub key_prefix: String,
-    /// Plugin Background Workload Weight (`0` when local-only, `1..=100` when `etp_id` is set).
-    pub pbww: u32,
+    /// Scheduling weight (`0` when local-only, `1..=100` when `etp_id` is set).
+    pub task_weight: u32,
 }
 
 impl Default for ApiMeteringConfig {
@@ -296,7 +296,7 @@ impl Default for ApiMeteringConfig {
             etp_id: None,
             sync_interval_ms: 1000,
             key_prefix: "velda".to_string(),
-            pbww: 0,
+            task_weight: 0,
         }
     }
 }
@@ -480,11 +480,10 @@ pub(crate) fn parse_metering_config(
         .unwrap_or("velda")
         .to_string();
 
-    let pbww = if etp_id.is_some() {
+    let task_weight = if etp_id.is_some() {
         config
             .config
-            .get("pbww")
-            .or_else(|| config.config.get("shadow_weight"))
+            .get("task_weight")
             .and_then(|v| v.as_u64())
             .map(|w| (w as u32).clamp(1, 100))
             .unwrap_or(35)
@@ -501,6 +500,6 @@ pub(crate) fn parse_metering_config(
         etp_id,
         sync_interval_ms,
         key_prefix,
-        pbww,
+        task_weight,
     })
 }

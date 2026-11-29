@@ -80,3 +80,7 @@ pub use lifecycle::{Action, HookPhase, Phase};
 
 pub use endpoint::Endpoint;
 pub use provenance::Provenance;
+pub use worker::{
+    LaneTaskLoad, WorkerHeartbeats, create_lane_task_load, register_task_weight,
+    select_lightest_lane, try_register_task_weight, unregister_task_weight,
+};

@@ -35,7 +35,6 @@ use super::crypto::{JwtAlgorithm, JwtValidationPolicy, JwtVerifyError, VerifierK
 use super::providers::fetch_etp_key_table;
 use super::store::{JwksKeyTable, JwksStore, KeyEntrySpec};
 use super::validation::{MODE_EXTERNAL, MODE_INTERNAL};
-use crate::BackgroundTaskFuture;
 use crate::capability::{AccessLevel, Direction, PluginCapability, SupportedProtocols};
 use crate::config::PluginConfig;
 use crate::error::PluginError;
@@ -81,7 +80,7 @@ pub struct JwtAuthPlugin {
     pub preserve_static_key: bool,
     pub validate_exp: bool,
     pub default_alg: Option<JwtAlgorithm>,
-    pub pbww_weight: u32,
+    pub task_weight: u32,
     pub clock_skew_secs: u64,
     pub refresh_interval_secs: u64,
     pub request_timeout_secs: u64,
@@ -223,8 +222,8 @@ impl JwtAuthPlugin {
             preserve_static_key: cfg.preserve_static_key,
             validate_exp: cfg.validate_exp,
             default_alg,
-            pbww_weight: if mode_bit == MODE_EXTERNAL {
-                cfg.pbww
+            task_weight: if mode_bit == MODE_EXTERNAL {
+                cfg.task_weight
             } else {
                 0
             },
@@ -251,7 +250,7 @@ impl JwtAuthPlugin {
     /// unrecognized `kid` arrives in `external` mode, using 0 blocking I/O on the Frontline thread.
     #[inline]
     fn maybe_trigger_unknown_kid_sync(&self, now_sec: u64) {
-        if self.mode_bit != MODE_EXTERNAL || self.pbww_weight == 0 {
+        if self.mode_bit != MODE_EXTERNAL || self.task_weight == 0 {
             return;
         }
         let prev = self.last_demand_sync_sec.load(Ordering::Relaxed);
@@ -384,9 +383,9 @@ impl PreUpstreamPlugin for JwtAuthPlugin {
     }
 
     #[inline(always)]
-    fn pbww(&self) -> u32 {
+    fn task_weight(&self) -> u8 {
         if self.mode_bit == MODE_EXTERNAL {
-            self.pbww_weight
+            self.task_weight.min(100) as u8
         } else {
             0
         }
@@ -422,73 +421,82 @@ impl PreUpstreamPlugin for JwtAuthPlugin {
         Ok(())
     }
 
-    fn run_background(
+    fn spawn_task(
         self: Arc<Self>,
+        handle: &crate::task::TaskHandle,
         mut shutdown: watch::Receiver<bool>,
-    ) -> Option<BackgroundTaskFuture> {
-        if self.mode_bit != MODE_EXTERNAL || self.pbww_weight == 0 {
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let weight = self.task_weight();
+        if self.mode_bit != MODE_EXTERNAL || weight == 0 {
             return None;
         }
-        Some(Box::pin(async move {
-            tracing::info!(
-                plugin_id = %self.id,
-                etp_id = %self.etp_id.as_deref().unwrap_or(""),
-                refresh_interval_secs = self.refresh_interval_secs,
-                "Starting unified jwt_auth Shadow key rotation daemon (coarse_sec)"
-            );
+        Some(crate::task::spawn_task(
+            handle,
+            crate::task::Task {
+                name: "jwt_auth_key_rotation",
+                task_weight: weight,
+                fut: async move {
+                    tracing::info!(
+                        plugin_id = %self.id,
+                        etp_id = %self.etp_id.as_deref().unwrap_or(""),
+                        refresh_interval_secs = self.refresh_interval_secs,
+                        "Starting unified jwt_auth Shadow key rotation daemon (coarse_sec)"
+                    );
 
-            if let Err(err) = self.sync_keys_once().await {
-                tracing::warn!(
-                    plugin_id = %self.id,
-                    error = %err,
-                    "Initial jwt_auth ETP key fetch failed; retaining fallback/LKG"
-                );
-            }
-
-            let mut next_sync_sec =
-                velda_core::clock::coarse_sec().saturating_add(self.refresh_interval_secs);
-
-            loop {
-                tokio::select! {
-                    biased;
-                    changed = shutdown.changed() => {
-                        if changed.is_err() || *shutdown.borrow() {
-                            tracing::info!(plugin_id = %self.id, "Shutting down jwt_auth key rotation loop");
-                            return Ok(());
-                        }
-                    }
-                    _ = self.unknown_kid_notify.notified() => {
-                        tracing::info!(
+                    if let Err(err) = self.sync_keys_once().await {
+                        tracing::warn!(
                             plugin_id = %self.id,
-                            "Waking jwt_auth Shadow key rotation daemon on UnknownKid signal"
+                            error = %err,
+                            "Initial jwt_auth ETP key fetch failed; retaining fallback/LKG"
                         );
-                        if let Err(err) = self.sync_keys_once().await {
-                            tracing::warn!(
-                                plugin_id = %self.id,
-                                error = %err,
-                                "On-demand jwt_auth ETP key sync failed; retaining LKG JwksStore"
-                            );
-                        }
-                        next_sync_sec = velda_core::clock::coarse_sec()
-                            .saturating_add(self.refresh_interval_secs);
                     }
-                    _ = tokio::time::sleep(Duration::from_millis(250)) => {
-                        let now_sec = velda_core::clock::coarse_sec();
-                        if now_sec >= next_sync_sec {
-                            if let Err(err) = self.sync_keys_once().await {
-                                tracing::warn!(
-                                    plugin_id = %self.id,
-                                    error = %err,
-                                    "Periodic jwt_auth ETP key rotation failed; retaining LKG JwksStore"
-                                );
+
+                    let mut next_sync_sec =
+                        velda_core::clock::coarse_sec().saturating_add(self.refresh_interval_secs);
+
+                    loop {
+                        tokio::select! {
+                            biased;
+                            changed = shutdown.changed() => {
+                                if changed.is_err() || *shutdown.borrow() {
+                                    tracing::info!(plugin_id = %self.id, "Shutting down jwt_auth key rotation loop");
+                                    return;
+                                }
                             }
-                            next_sync_sec = velda_core::clock::coarse_sec()
-                                .saturating_add(self.refresh_interval_secs);
+                            _ = self.unknown_kid_notify.notified() => {
+                                tracing::info!(
+                                    plugin_id = %self.id,
+                                    "Waking jwt_auth Shadow key rotation daemon on UnknownKid signal"
+                                );
+                                if let Err(err) = self.sync_keys_once().await {
+                                    tracing::warn!(
+                                        plugin_id = %self.id,
+                                        error = %err,
+                                        "On-demand jwt_auth ETP key sync failed; retaining LKG JwksStore"
+                                    );
+                                }
+                                next_sync_sec = velda_core::clock::coarse_sec()
+                                    .saturating_add(self.refresh_interval_secs);
+                            }
+                            _ = tokio::time::sleep(Duration::from_millis(250)) => {
+                                let now_sec = velda_core::clock::coarse_sec();
+                                if now_sec >= next_sync_sec {
+                                    if let Err(err) = self.sync_keys_once().await {
+                                        tracing::warn!(
+                                            plugin_id = %self.id,
+                                            error = %err,
+                                            "Periodic jwt_auth ETP key rotation failed; retaining LKG JwksStore"
+                                        );
+                                    }
+                                    next_sync_sec = velda_core::clock::coarse_sec()
+                                        .saturating_add(self.refresh_interval_secs);
+                                }
+                            }
                         }
                     }
-                }
-            }
-        }))
+                },
+            },
+        ))
     }
 
     fn on_upstream_request(&self, req: &mut L7Request, _targets: &mut u32) -> Action {
@@ -684,7 +692,7 @@ mod tests {
         };
         let plugin = JwtAuthPlugin::from_config(&config).unwrap();
         assert_eq!(plugin.mode_bit, MODE_INTERNAL);
-        assert_eq!(plugin.pbww(), 0);
+        assert_eq!(plugin.task_weight(), 0);
         assert!(plugin.etp_id().is_none());
 
         let mut req_missing = L7Request::new(
@@ -797,7 +805,7 @@ mod tests {
         };
         let plugin = JwtAuthPlugin::from_config(&cfg).unwrap();
         assert_eq!(plugin.mode_bit, MODE_EXTERNAL);
-        assert!(plugin.pbww() > 0);
+        assert!(plugin.task_weight() > 0);
         assert_eq!(plugin.etp_id(), Some("vault-jwt"));
 
         plugin
@@ -921,8 +929,10 @@ mod tests {
             .unwrap();
 
         let (tx, rx) = watch::channel(false);
-        let bg = plugin.clone().run_background(rx).unwrap();
-        let bg_handle = tokio::spawn(bg);
+        let bg_handle = plugin
+            .clone()
+            .spawn_task(&crate::task::current_task_handle(), rx)
+            .unwrap();
 
         // Wait for initial sync (fetch #1 -> kid v1)
         for _ in 0..40 {

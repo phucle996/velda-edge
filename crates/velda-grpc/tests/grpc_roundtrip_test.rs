@@ -49,6 +49,7 @@ async fn test_grpc_unary_roundtrip() {
         None,
         &test_config,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -117,6 +118,7 @@ async fn test_grpc_server_trailers_only_response() {
         server_addr.port().to_be(),
         None,
         &test_config,
+        None,
         None,
     )
     .await
@@ -194,6 +196,7 @@ async fn test_grpc_server_streaming_roundtrip() {
         server_addr.port().to_be(),
         None,
         &test_config,
+        None,
         None,
     )
     .await
@@ -276,6 +279,7 @@ async fn test_grpc_client_streaming_roundtrip() {
         server_addr.port().to_be(),
         None,
         &test_config,
+        None,
         None,
     )
     .await
@@ -372,6 +376,7 @@ async fn test_grpc_bidirectional_streaming_roundtrip() {
         None,
         &test_config,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -466,6 +471,7 @@ async fn test_grpc_server_payload_too_large() {
         server_addr.port().to_be(),
         None,
         &restricted_config,
+        None,
         None,
     )
     .await

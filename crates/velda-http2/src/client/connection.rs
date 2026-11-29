@@ -90,8 +90,13 @@ pub struct Http2Client {
 }
 
 impl Http2Client {
-    /// Performs the HTTP/2 client preface + SETTINGS exchange and spawns the connection driver task.
-    pub async fn handshake<IO>(stream: IO, config: &Http2Config) -> Result<Self, Http2Outcome>
+    /// Performs the HTTP/2 client preface + SETTINGS exchange and spawns the connection driver task
+    /// onto `driver_runtime` (or the current Tokio runtime when `None`).
+    pub async fn handshake<IO>(
+        stream: IO,
+        config: &Http2Config,
+        driver_runtime: Option<&tokio::runtime::Handle>,
+    ) -> Result<Self, Http2Outcome>
     where
         IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
@@ -111,7 +116,7 @@ impl Http2Client {
         let max_send_buffer_size = config.max_send_buffer_size.max(64 * 1024);
         let default_max_body_size = config.max_body_size;
 
-        tokio::spawn(async move {
+        let driver = async move {
             run_client_driver(
                 conn,
                 rd,
@@ -122,7 +127,12 @@ impl Http2Client {
                 max_send_buffer_size,
             )
             .await;
-        });
+        };
+        if let Some(rt) = driver_runtime {
+            rt.spawn(driver);
+        } else {
+            tokio::spawn(driver);
+        }
 
         Ok(Self {
             cmd_tx,

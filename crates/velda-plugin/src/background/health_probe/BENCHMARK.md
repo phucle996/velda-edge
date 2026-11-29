@@ -193,6 +193,59 @@ Measures frontline `:8080 -> :8081` proxy performance (`wrk -t4 -c256 -d10s` ove
 
 ---
 
+### 2.8 Verified `x86-64-v3` Release Assembly & Emit Listing
+
+Build & audit command:
+```bash
+RUSTFLAGS="-C target-cpu=x86-64-v3" cargo rustc -p velda-plugin --lib --release -- --emit=asm
+python3 .agent/skills/velda-benchmark/scripts/audit_asm.py \
+  target/release/deps/velda_plugin-435d52d5c98ba3f1.s \
+  --symbol "HealthProbePlugin.*evaluate_request" --markdown
+```
+
+**`audit_asm.py` Micro-Architectural Verdict (`HealthProbePlugin::evaluate_request`):**
+
+| Metric | Observed Count | Status |
+| :--- | :--- | :--- |
+| Heap Allocation Escapes (`alloc::*`) | `0 calls` | PASS |
+| Register Spills to Stack (`%rsp`) | `0 W / 0 R` | PASS |
+| Vector Stores | `0 Aligned / 0 Unaligned` | PASS |
+| Indirect Jump Table Traps (`jmpq *%reg`) | `0 jumps` | OPTIMAL |
+| Atomic Bus Fences (`lock *`) | `0 instructions` | PASS |
+
+**Verified `eval_swar_64` Release Assembly Listing (`x86-64-v3`, from `ARCHITECTURE.md`):**
+```assembly
+    movzbl  72(%rax), %ecx
+    andl    $15, %ecx                  # ready.trail_offset & 15 (index provably < 16)
+    movq    228(%rbx), %rsi            # word = buf[4..12]  (fixed offset, one 64-bit load)
+    movq    40(%rax), %rdi
+    xorq    %rsi, %rdi                 # word ^ ready.val_u64
+    cmpl    $542393671, 224(%rbx)      # method == "GET "   (one 32-bit compare)
+    sete    %dl                        # method_ok
+    xorq    (%rax), %rsi               # word ^ live.val_u64
+    testq   %rsi, 8(%rax)              # & live.mask_u64 == 0 ?
+    sete    %sil
+    movzbl  32(%rax), %r8d
+    andl    $15, %r8d
+    movzbl  224(%rbx,%r8), %r8d        # trailing byte: indexed load, no bounds-check branch
+    xorb    $32, %r8b
+    testb   %r8b, 33(%rax)             # & live.trail_mask == 0 ?
+    ...
+    movq    (%r8), %rcx                # HealthState Arc -> AtomicU8
+    movzbl  16(%rcx), %ecx             # ONE load of all three flags
+    ...
+    addl    %eax, %edi                 # probe_match + probe_ok
+    movl    $2, %eax
+    subq    %rdi, %rax                 # index = 2 - probe_match - probe_ok
+    movzbl  (%rax,%rcx), %r15d         # OFFSETS[index]
+    movzbl  (%rax,%rcx), %r13d         # LENGTHS[index]
+    leaq    (%r15,%r13), %rsi
+    cmpq    $196, %rsi                 # slice-end bounds check on WIRE_RESPONSES.raw
+    jae     .Lpanic
+```
+
+---
+
 ## 3. Architectural Comparison & SRE Guidance
 
 | Dimension | **Velda Edge (`health_probe`)** | **HAProxy 2.8** | **Nginx 1.24 / APISIX 3.11** | **Envoy v1.32** | **Kong 3.9** |

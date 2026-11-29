@@ -198,7 +198,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let client_cfg = default_client_config()
             .map_err(|e| std::io::Error::other(format!("QUIC client config failure: {e}")))?;
-        let client = connect(p_ip, p_port_be, &effective_host, &config, client_cfg)
+        let client = connect(p_ip, p_port_be, &effective_host, &config, client_cfg, None)
             .await
             .map_err(|o| std::io::Error::other(o.to_string()))?;
         clients.push(client);

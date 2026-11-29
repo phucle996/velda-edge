@@ -1,64 +1,82 @@
 # URL Rewrite Plugin (`url_rewrite`)
 
-Literal HTTP URI (`path` + `query`) transformation plugin evaluated during the `pre_upstream` phase using a single Aho-Corasick + SIMD execution path.
+High-speed literal HTTP URI (`path` + `query`) transformation plugin executing in the `pre_upstream` phase on Frontline Traffic Workers (`velda-worker-{i}`) via compiled Aho-Corasick automata and multi-target SIMD byte scanning.
 
 ```text
-  Sync / Compile Time
+  Control / Sync Compile Path (`velda-sync` / `UrlRewritePlugin::new`)
     UrlRewriteConfig (#[serde(deny_unknown_fields)])
-      ├─► path_rules[]  ──► 1 Aho-Corasick (LeftmostLongest) literal matcher
-      └─► remove_params ──► 1 Aho-Corasick (DFA + Anchored::Yes) exact key filter
+      ├─► path_rules[]  ──► AhoCorasick (MatchKind::LeftmostLongest) + literal replacements[]
+      └─► remove_params ──► AhoCorasick (DFA, StartKind::Both, LeftmostLongest) + key lens[]
 
-  Frontline Hot Path (PreUpstreamPlugin)
+  Frontline Worker Hot Path (`PreUpstreamPlugin`, SupportedProtocols::ALL_HTTP)
     on_upstream_request(req, _targets)
-      ├─► 1. Path  : AhoCorasick::find_iter(path) [literal find -> replace, zero magic]
-      ├─► 2. Query : keep (AC key filter + SIMD '&'/'=' scan + query_append) | drop | replace
-      ├─► 3. Bypass: unchanged -> Action::Continue (zero heap allocation)
-      └─► 4. Build : 1 BytesMut + simd_copy_nonoverlapping -> PathAndQuery -> Uri
-                     (invalid URI output -> Action::Reject(RejectReason::BadRequest))
+      ├─► 1. Path Pass  : pe.ac.find_iter(path_bytes) -> stack [PathMatchSpan; 8] -> exact new_path_len
+      ├─► 2. Query Pass : Keep (unanchored is_match bypass -> SIMD '&'/'=' scan -> Anchored::Yes key check)
+      │                 | Drop
+      │                 | Replace(literal)
+      ├─► 3. Fast Bypass: (!path_changed && !query_changed) -> Action::Continue  [0 B heap alloc]
+      └─► 4. URI Rebuild: BytesMut::with_capacity(exact_len) + simd_copy_nonoverlapping
+                          -> PathAndQuery -> starts_with('/') check -> Uri::from_parts
+                          (invalid URI or empty path -> Action::Status(InternalStatus::BadRequest))
 ```
 
 ---
 
-## 1. Specifications
+## 1. What This Plugin Does
+
+- **Literal Multi-Rule Path Rewriting**: Matches and substitutes literal substrings inside `req.uri.path()` in a single `LeftmostLongest` Aho-Corasick pass with zero regex backtracking (`O(N)` worst-case linear time regardless of rule count).
+- **Three-Policy Query Transformation**:
+  - `keep`: Preserves incoming query parameters while optionally stripping exact keys (`remove_params`) and/or appending a static suffix (`query_append`).
+  - `drop`: Strips the entire query string (`? ...`) from the URI.
+  - `replace`: Replaces the entire query string verbatim with a configured literal (`query_replace`).
+- **Zero-Allocation Fast Bypass**: Requests whose path matches no changing rule and whose query requires no mutation return `Action::Continue` immediately without allocating `BytesMut` or cloning `Uri`.
+- **No-Magic Strict Literal Semantics**: Replacements never implicitly inject or strip `/` characters. If rewriting strips a path down to an empty string (`""`) or a value without a leading `/`, `url_rewrite` fails closed with HTTP `400 Bad Request` (`InternalStatus::BadRequest`).
+
+---
+
+## 2. Where It Sits in Velda Edge
 
 | Property | Value |
 | :--- | :--- |
 | **Plugin ID** | `url_rewrite` |
-| **Lifecycle Phase** | `PreUpstreamPlugin` (`pbww() == 0`) |
-| **Supported Protocols** | HTTP only (`SupportedProtocols::ALL_HTTP`: `http/1.1`, `http/2`, `http/3`) |
-| **Capability** | `PluginCapability::new(AccessLevel::Write, AccessLevel::None)` |
-| **Scope Boundary** | Mutates `req.uri` (`path` + `query`) only. `Host` / `:authority` belongs to `header_mutation`; path traversal normalization belongs to Ingress (`normalize_path`) and `waf_lite`. |
+| **Execution Phase** | `PreUpstreamPlugin` (`pbww() == 0`), inline on Frontline Workers (`velda-worker-{i}`) |
+| **Timing Relative to Routing** | Evaluates **after** route matching (`velda-router`) and **before** upstream header encoding (`pre_upstream`) |
+| **Supported Protocols** | `SupportedProtocols::ALL_HTTP` (`http/1.1`, `http/2`, `http/3`; HTTP routes only) |
+| **Capability Declaration** | `PluginCapability::new(AccessLevel::Write, AccessLevel::None)` |
+| **Boundary Separation** | Mutates `req.uri` (`PathAndQuery`) only. `Host` / `:authority` rewrites belong to `header_mutation`; path traversal dot-segment normalization belongs to Ingress (`normalize_path`) and `waf_lite`. |
 
 ---
 
-## 2. Configuration Schema (`#[serde(deny_unknown_fields)]`)
+## 3. Requirements & Prerequisites
 
-| Field | Type | Required | Constraints |
-| :--- | :--- | :--- | :--- |
-| `path_rules` | `array<{find, replace}>` | **Yes** | Literal substrings replaced verbatim (`LeftmostLongest`). `find` must be non-empty and unique; no `?`, `#`, `\`, or control chars. |
-| `query_mode` | `string` | **Yes** | `"keep"`, `"drop"`, or `"replace"`. |
-| `query_replace` | `string \| null` | **Yes** | Required non-empty query string (without `?` or `#`) when `query_mode == "replace"`; `null` otherwise. |
-| `remove_params` | `array<string>` | **Yes** | Exact query parameter keys stripped when `query_mode == "keep"`; must be `[]` otherwise. |
-| `query_append` | `string \| null` | **Yes** | Static suffix appended when `query_mode == "keep"` (no leading/trailing `&`, no `?` or `#`); `null` otherwise. |
-
-- No hidden slash trimming or fallback `/` insertion is applied: `find` matches literally and `replace` substitutes literally. If rewriting leaves a path without a leading `/`, the request fails cleanly with `400 Bad Request`.
+- **Explicit Complete Config**: `UrlRewriteConfig` enforces `#[serde(deny_unknown_fields)]` and validates at least one effective transformation (`path_rules`, `query_mode: "drop" | "replace"`, `remove_params`, or `query_append`). All five schema fields must be supplied explicitly in `plugins.json`.
+- **Target Attachment**: Referenced by ID (e.g. `"url_rewrite"`) inside `route.plugins.pre_upstream[]` on an `http` listener route.
 
 ---
 
-## 3. Example
+## 4. Quick Start Configuration
 
 ```json
 {
   "id": "url_rewrite",
   "config": {
     "path_rules": [
-      { "find": "/api/v1/", "replace": "/" },
-      { "find": "/legacy/", "replace": "/v2/" }
+      { "find": "/api/v1/legacy", "replace": "/modern" },
+      { "find": "/api/v1", "replace": "/v2" }
     ],
     "query_mode": "keep",
     "query_replace": null,
-    "remove_params": ["utm_source", "internal_token"],
+    "remove_params": ["utm_source", "token"],
     "query_append": "edge=velda"
   }
 }
 ```
+
+---
+
+## 5. Documentation Directory
+
+- [**RUNBOOK.md**](./RUNBOOK.md) — Parameter constraints, production presets, wire vs internal signals, and troubleshooting playbook.
+- [**ARCHITECTURE.md**](./ARCHITECTURE.md) — Memory layout, multi-target SIMD (`AVX2` / `SSE2` / `NEON` / 64-bit `SWAR`), stack span planning, and fail-closed proofs.
+- [**BENCHMARK.md**](./BENCHMARK.md) — Isolated KVM native-proxy benchmarks, formal mathematical models, and `x86-64-v3` release ASM audit.
+- [**TEST.md**](./TEST.md) — Verified unit and integration test suite coverage.

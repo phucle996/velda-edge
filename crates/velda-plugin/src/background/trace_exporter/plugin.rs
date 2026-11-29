@@ -12,8 +12,6 @@
 //!                     └─ drain_batches(64) -> TraceProvider::flush_batches()
 //! ```
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -90,7 +88,7 @@ impl BackgroundPlugin for TraceExporterPlugin {
     }
 
     #[inline(always)]
-    fn pbww(&self) -> u32 {
+    fn task_weight(&self) -> u8 {
         50
     }
 
@@ -135,52 +133,74 @@ impl BackgroundPlugin for TraceExporterPlugin {
         Ok(())
     }
 
-    fn run(
+    fn spawn_task(
+        self: Arc<Self>,
+        handle: &crate::task::TaskHandle,
+        shutdown: watch::Receiver<bool>,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let weight = self.task_weight();
+        let id = self.id.clone();
+        Some(crate::task::spawn_task(
+            handle,
+            crate::task::Task {
+                name: "trace_exporter",
+                task_weight: weight,
+                fut: async move {
+                    if let Err(e) = Arc::clone(&self).execute(shutdown).await {
+                        tracing::error!(plugin = %id, error = %e, "Trace exporter exited with error");
+                    }
+                },
+            },
+        ))
+    }
+}
+
+impl TraceExporterPlugin {
+    /// Concrete monomorphized trace export service loop.
+    pub async fn execute(
         self: Arc<Self>,
         shutdown: watch::Receiver<bool>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), PluginError>> + Send>> {
-        Box::pin(async move {
-            let mut providers = Vec::with_capacity(self.slots.len());
-            for slot in &self.slots {
-                let attached = slot.attachment.get().ok_or_else(|| {
-                    PluginError::Config(format!(
-                        "Trace exporter plugin '{}' has no attached ETP for etp_id '{}'",
-                        self.id, slot.config.etp_id
-                    ))
-                })?;
-                providers.push(TraceProvider::from_attachment(attached)?);
-            }
+    ) -> Result<(), PluginError> {
+        let mut providers = Vec::with_capacity(self.slots.len());
+        for slot in &self.slots {
+            let attached = slot.attachment.get().ok_or_else(|| {
+                PluginError::Config(format!(
+                    "Trace exporter plugin '{}' has no attached ETP for etp_id '{}'",
+                    self.id, slot.config.etp_id
+                ))
+            })?;
+            providers.push(TraceProvider::from_attachment(attached)?);
+        }
 
-            if providers.len() == 1 {
-                let provider = providers.into_iter().next().unwrap();
-                return run_trace_loop(
-                    self.id.clone(),
-                    provider,
-                    Arc::clone(&self.telemetry_store),
-                    Arc::clone(&self.shipped_spans),
-                    Arc::clone(&self.failed_spans),
-                    shutdown,
-                )
-                .await;
-            }
+        if providers.len() == 1 {
+            let provider = providers.into_iter().next().unwrap();
+            return run_trace_loop(
+                self.id.clone(),
+                provider,
+                Arc::clone(&self.telemetry_store),
+                Arc::clone(&self.shipped_spans),
+                Arc::clone(&self.failed_spans),
+                shutdown,
+            )
+            .await;
+        }
 
-            let mut set = JoinSet::new();
-            for provider in providers {
-                let plugin_id = self.id.clone();
-                let store = Arc::clone(&self.telemetry_store);
-                let shipped = Arc::clone(&self.shipped_spans);
-                let failed = Arc::clone(&self.failed_spans);
-                let rx = shutdown.clone();
-                set.spawn(async move {
-                    run_trace_loop(plugin_id, provider, store, shipped, failed, rx).await
-                });
-            }
+        let mut set = JoinSet::new();
+        for provider in providers {
+            let plugin_id = self.id.clone();
+            let store = Arc::clone(&self.telemetry_store);
+            let shipped = Arc::clone(&self.shipped_spans);
+            let failed = Arc::clone(&self.failed_spans);
+            let rx = shutdown.clone();
+            set.spawn(async move {
+                run_trace_loop(plugin_id, provider, store, shipped, failed, rx).await
+            });
+        }
 
-            while let Some(res) = set.join_next().await {
-                res.map_err(|e| PluginError::Config(format!("Trace target task panicked: {e}")))??;
-            }
-            Ok(())
-        })
+        while let Some(res) = set.join_next().await {
+            res.map_err(|e| PluginError::Config(format!("Trace target task panicked: {e}")))??;
+        }
+        Ok(())
     }
 }
 

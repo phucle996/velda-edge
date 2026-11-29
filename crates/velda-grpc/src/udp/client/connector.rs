@@ -78,6 +78,7 @@ pub async fn connect(
     server_name: &str,
     config: &GrpcConfig,
     client_cfg: ClientConfig,
+    driver_runtime: Option<&tokio::runtime::Handle>,
 ) -> Result<GrpcUdpClient, GrpcOutcome> {
     let is_v4 = velda_core::lut::ip::is_v4_u128(target_ip);
     let target = if is_v4 {
@@ -174,16 +175,21 @@ pub async fn connect(
         transmit_buf.clear();
     }
 
-    // 5. Spawn background connection driver task
+    // 5. Spawn background connection driver task on `driver_runtime` (or current runtime)
     let (command_tx, command_rx) = mpsc::channel(256);
-    tokio::spawn(run_client_driver(
+    let driver = run_client_driver(
         socket,
         endpoint,
         conn,
         handle,
         command_rx,
         config.max_message_size,
-    ));
+    );
+    if let Some(rt) = driver_runtime {
+        rt.spawn(driver);
+    } else {
+        tokio::spawn(driver);
+    }
 
     Ok(GrpcUdpClient {
         command_tx,

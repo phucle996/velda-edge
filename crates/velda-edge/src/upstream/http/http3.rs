@@ -169,6 +169,7 @@ impl Http3Upstream {
                         &sni,
                         config,
                         (*quic_tls).clone(),
+                        None,
                     )
                     .await
                     .map_err(|e| e.to_string())?;
@@ -220,6 +221,7 @@ impl Http3Upstream {
                         &sni,
                         config,
                         (*quic_tls).clone(),
+                        None,
                     )
                     .await
                     .map_err(|e| e.to_string())?;
@@ -242,7 +244,12 @@ impl Http3Upstream {
     ///
     /// Executed autonomously by the core-local Shadow Worker (`SCHED_IDLE`) whenever
     /// lane capacity drops below available headroom.
-    pub async fn prewarm_lane(&self, lane: usize, config: &Http3Config) {
+    pub async fn prewarm_lane(
+        &self,
+        lane: usize,
+        config: &Http3Config,
+        driver_runtime: Option<&tokio::runtime::Handle>,
+    ) {
         let endpoints = self.inner.current_endpoints();
         let all_eps = endpoints.all_endpoints();
         if all_eps.is_empty() {
@@ -268,6 +275,7 @@ impl Http3Upstream {
                     &sni,
                     config,
                     (*quic_tls).clone(),
+                    driver_runtime,
                 )
                 .await
                 {
@@ -336,6 +344,7 @@ impl Http3Upstream {
                         &sni,
                         &self.config,
                         (*quic_tls).clone(),
+                        None,
                     ),
                 )
                 .await

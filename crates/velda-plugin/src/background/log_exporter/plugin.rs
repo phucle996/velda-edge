@@ -17,8 +17,6 @@
 //!                                 └─ Err(e) ──► ++failed_pushes -> 30s cooldown (> 10)
 //! ```
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -101,7 +99,7 @@ impl BackgroundPlugin for LogExporterPlugin {
     }
 
     #[inline(always)]
-    fn pbww(&self) -> u32 {
+    fn task_weight(&self) -> u8 {
         80
     }
 
@@ -150,58 +148,80 @@ impl BackgroundPlugin for LogExporterPlugin {
         Ok(())
     }
 
-    fn run(
+    fn spawn_task(
+        self: Arc<Self>,
+        handle: &crate::task::TaskHandle,
+        shutdown: watch::Receiver<bool>,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let weight = self.task_weight();
+        let id = self.id.clone();
+        Some(crate::task::spawn_task(
+            handle,
+            crate::task::Task {
+                name: "log_exporter",
+                task_weight: weight,
+                fut: async move {
+                    if let Err(e) = Arc::clone(&self).execute(shutdown).await {
+                        tracing::error!(plugin = %id, error = %e, "Log exporter exited with error");
+                    }
+                },
+            },
+        ))
+    }
+}
+
+impl LogExporterPlugin {
+    /// Concrete monomorphized log export service loop.
+    pub async fn execute(
         self: Arc<Self>,
         shutdown: watch::Receiver<bool>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), PluginError>> + Send>> {
-        Box::pin(async move {
-            let mut providers = Vec::with_capacity(self.slots.len());
-            for slot in &self.slots {
-                let provider = match slot {
-                    TargetSlot::Local(cfg) => LogProvider::from_local(cfg.clone()),
-                    TargetSlot::Etp { config, attachment } => {
-                        let attached = attachment.get().ok_or_else(|| {
-                            PluginError::Config(format!(
-                                "Log exporter plugin '{}' has no attached ETP for etp_id '{}'",
-                                self.id, config.etp_id
-                            ))
-                        })?;
-                        LogProvider::from_attachment(attached)?
-                    }
-                };
-                providers.push(provider);
-            }
+    ) -> Result<(), PluginError> {
+        let mut providers = Vec::with_capacity(self.slots.len());
+        for slot in &self.slots {
+            let provider = match slot {
+                TargetSlot::Local(cfg) => LogProvider::from_local(cfg.clone()),
+                TargetSlot::Etp { config, attachment } => {
+                    let attached = attachment.get().ok_or_else(|| {
+                        PluginError::Config(format!(
+                            "Log exporter plugin '{}' has no attached ETP for etp_id '{}'",
+                            self.id, config.etp_id
+                        ))
+                    })?;
+                    LogProvider::from_attachment(attached)?
+                }
+            };
+            providers.push(provider);
+        }
 
-            if providers.len() == 1 {
-                let provider = providers.into_iter().next().unwrap();
-                return run_target_loop(
-                    self.id.clone(),
-                    provider,
-                    Arc::clone(&self.telemetry_store),
-                    Arc::clone(&self.shipped_records),
-                    Arc::clone(&self.failed_pushes),
-                    shutdown,
-                )
-                .await;
-            }
+        if providers.len() == 1 {
+            let provider = providers.into_iter().next().unwrap();
+            return run_target_loop(
+                self.id.clone(),
+                provider,
+                Arc::clone(&self.telemetry_store),
+                Arc::clone(&self.shipped_records),
+                Arc::clone(&self.failed_pushes),
+                shutdown,
+            )
+            .await;
+        }
 
-            let mut set = JoinSet::new();
-            for provider in providers {
-                let plugin_id = self.id.clone();
-                let store = Arc::clone(&self.telemetry_store);
-                let shipped = Arc::clone(&self.shipped_records);
-                let failed = Arc::clone(&self.failed_pushes);
-                let rx = shutdown.clone();
-                set.spawn(async move {
-                    run_target_loop(plugin_id, provider, store, shipped, failed, rx).await
-                });
-            }
+        let mut set = JoinSet::new();
+        for provider in providers {
+            let plugin_id = self.id.clone();
+            let store = Arc::clone(&self.telemetry_store);
+            let shipped = Arc::clone(&self.shipped_records);
+            let failed = Arc::clone(&self.failed_pushes);
+            let rx = shutdown.clone();
+            set.spawn(async move {
+                run_target_loop(plugin_id, provider, store, shipped, failed, rx).await
+            });
+        }
 
-            while let Some(res) = set.join_next().await {
-                res.map_err(|e| PluginError::Config(format!("Log target task panicked: {e}")))??;
-            }
-            Ok(())
-        })
+        while let Some(res) = set.join_next().await {
+            res.map_err(|e| PluginError::Config(format!("Log target task panicked: {e}")))??;
+        }
+        Ok(())
     }
 }
 

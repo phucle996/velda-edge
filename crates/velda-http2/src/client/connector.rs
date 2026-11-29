@@ -21,6 +21,7 @@ pub async fn connect(
     tls: Option<(&TlsClientEngine, &str)>,
     config: &Http2Config,
     timeout: Option<std::time::Duration>,
+    driver_runtime: Option<&tokio::runtime::Handle>,
 ) -> Result<Http2Client, Http2Outcome> {
     let connect_timeout = timeout.unwrap_or(std::time::Duration::from_secs(10));
     let stream = velda_sock::connect::connect_tcp_u128(target_ip, target_port_be, connect_timeout)
@@ -28,7 +29,7 @@ pub async fn connect(
         .map_err(Http2Outcome::Io)?;
 
     let Some((engine, sni)) = tls else {
-        let h2_fut = connect_stream(stream, config);
+        let h2_fut = connect_stream(stream, config, driver_runtime);
         return if let Some(to) = timeout {
             tokio::time::timeout(to, h2_fut).await.map_err(|_| {
                 Http2Outcome::Io(std::io::Error::new(
@@ -66,7 +67,7 @@ pub async fn connect(
         )));
     }
 
-    let h2_fut = connect_stream(tls_stream, config);
+    let h2_fut = connect_stream(tls_stream, config, driver_runtime);
     if let Some(to) = timeout {
         tokio::time::timeout(to, h2_fut).await.map_err(|_| {
             Http2Outcome::Io(std::io::Error::new(
@@ -81,13 +82,14 @@ pub async fn connect(
 
 /// Performs the HTTP/2 client handshake over an arbitrary asynchronous I/O stream (e.g. TLS or TCP).
 ///
-/// Spawns the H2 connection driver onto a background Tokio task.
+/// Spawns the H2 connection driver onto `driver_runtime` (or the current Tokio runtime when `None`).
 pub async fn connect_stream<IO>(
     stream: IO,
     config: &Http2Config,
+    driver_runtime: Option<&tokio::runtime::Handle>,
 ) -> Result<Http2Client, Http2Outcome>
 where
     IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    Http2Client::handshake(stream, config).await
+    Http2Client::handshake(stream, config, driver_runtime).await
 }

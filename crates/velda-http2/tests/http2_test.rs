@@ -187,7 +187,7 @@ async fn test_http2_upstream_connector() {
         ),
         std::net::SocketAddr::V6(v6) => (v6.ip().to_bits(), v6.port().to_be()),
     };
-    let client = connector::connect(ip, port_be, None, &config, None)
+    let client = connector::connect(ip, port_be, None, &config, None, None)
         .await
         .unwrap();
     let (resp_fut, _) = client

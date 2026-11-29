@@ -47,15 +47,16 @@ pub trait PreRoutePlugin: Send + Sync {
         Direction::Request
     }
 
-    /// Plugin Background Workload Weight (`0` = hot-path only, `1..=100` = shadow daemon weight).
-    fn pbww(&self) -> u32;
+    /// Explicit scalar `u8` scheduling weight (`0` = hot-path only, `1..=100` = weighted daemon).
+    fn task_weight(&self) -> u8;
 
-    /// Starts optional background workload daemon on the assigned Shadow Worker (`pbww() > 0`).
+    /// Spawns optional background workload directly onto `handle` (`task_weight() > 0`).
     #[inline]
-    fn run_background(
+    fn spawn_task(
         self: Arc<Self>,
+        _handle: &crate::task::TaskHandle,
         _shutdown: tokio::sync::watch::Receiver<bool>,
-    ) -> Option<crate::BackgroundTaskFuture> {
+    ) -> Option<tokio::task::JoinHandle<()>> {
         None
     }
 }

@@ -12,8 +12,6 @@
 //!               └─► Statsd ──► interval tick -> delta_since -> status_mask -> StatsdEtp
 //! ```
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -98,7 +96,7 @@ impl BackgroundPlugin for MetricsExporterPlugin {
     }
 
     #[inline(always)]
-    fn pbww(&self) -> u32 {
+    fn task_weight(&self) -> u8 {
         40
     }
 
@@ -147,62 +145,82 @@ impl BackgroundPlugin for MetricsExporterPlugin {
         Ok(())
     }
 
-    fn run(
+    fn spawn_task(
+        self: Arc<Self>,
+        handle: &crate::task::TaskHandle,
+        shutdown: watch::Receiver<bool>,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let weight = self.task_weight();
+        let id = self.id.clone();
+        Some(crate::task::spawn_task(
+            handle,
+            crate::task::Task {
+                name: "metrics_exporter",
+                task_weight: weight,
+                fut: async move {
+                    if let Err(e) = Arc::clone(&self).execute(shutdown).await {
+                        tracing::error!(plugin = %id, error = %e, "Metrics exporter exited with error");
+                    }
+                },
+            },
+        ))
+    }
+}
+
+impl MetricsExporterPlugin {
+    /// Concrete monomorphized metrics export service loop.
+    pub async fn execute(
         self: Arc<Self>,
         shutdown: watch::Receiver<bool>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), PluginError>> + Send>> {
-        Box::pin(async move {
-            let mut providers = Vec::with_capacity(self.slots.len());
-            for slot in &self.slots {
-                let provider = match slot {
-                    TargetSlot::Pull(cfg) => {
-                        MetricsProvider::from_pull(cfg.clone(), Arc::clone(&self.metrics_store))?
-                    }
-                    TargetSlot::Push { config, attachment } => {
-                        let attached = attachment.get().ok_or_else(|| {
-                            PluginError::Config(format!(
-                                "Metrics exporter plugin '{}' has no attached ETP for etp_id '{}'",
-                                self.id, config.etp_id
-                            ))
-                        })?;
-                        MetricsProvider::from_attachment(attached)?
-                    }
-                };
-                providers.push(provider);
-            }
+    ) -> Result<(), PluginError> {
+        let mut providers = Vec::with_capacity(self.slots.len());
+        for slot in &self.slots {
+            let provider = match slot {
+                TargetSlot::Pull(cfg) => {
+                    MetricsProvider::from_pull(cfg.clone(), Arc::clone(&self.metrics_store))?
+                }
+                TargetSlot::Push { config, attachment } => {
+                    let attached = attachment.get().ok_or_else(|| {
+                        PluginError::Config(format!(
+                            "Metrics exporter plugin '{}' has no attached ETP for etp_id '{}'",
+                            self.id, config.etp_id
+                        ))
+                    })?;
+                    MetricsProvider::from_attachment(attached)?
+                }
+            };
+            providers.push(provider);
+        }
 
-            if providers.len() == 1 {
-                let provider = providers.into_iter().next().unwrap();
-                return run_metrics_target(
-                    self.id.clone(),
-                    provider,
-                    Arc::clone(&self.metrics_store),
-                    Arc::clone(&self.flushed_count),
-                    Arc::clone(&self.failed_count),
-                    shutdown,
-                )
-                .await;
-            }
+        if providers.len() == 1 {
+            let provider = providers.into_iter().next().unwrap();
+            return run_metrics_target(
+                self.id.clone(),
+                provider,
+                Arc::clone(&self.metrics_store),
+                Arc::clone(&self.flushed_count),
+                Arc::clone(&self.failed_count),
+                shutdown,
+            )
+            .await;
+        }
 
-            let mut set = JoinSet::new();
-            for provider in providers {
-                let plugin_id = self.id.clone();
-                let store = Arc::clone(&self.metrics_store);
-                let flushed = Arc::clone(&self.flushed_count);
-                let failed = Arc::clone(&self.failed_count);
-                let rx = shutdown.clone();
-                set.spawn(async move {
-                    run_metrics_target(plugin_id, provider, store, flushed, failed, rx).await
-                });
-            }
+        let mut set = JoinSet::new();
+        for provider in providers {
+            let plugin_id = self.id.clone();
+            let store = Arc::clone(&self.metrics_store);
+            let flushed = Arc::clone(&self.flushed_count);
+            let failed = Arc::clone(&self.failed_count);
+            let rx = shutdown.clone();
+            set.spawn(async move {
+                run_metrics_target(plugin_id, provider, store, flushed, failed, rx).await
+            });
+        }
 
-            while let Some(res) = set.join_next().await {
-                res.map_err(|e| {
-                    PluginError::Config(format!("Metrics target task panicked: {e}"))
-                })??;
-            }
-            Ok(())
-        })
+        while let Some(res) = set.join_next().await {
+            res.map_err(|e| PluginError::Config(format!("Metrics target task panicked: {e}")))??;
+        }
+        Ok(())
     }
 }
 

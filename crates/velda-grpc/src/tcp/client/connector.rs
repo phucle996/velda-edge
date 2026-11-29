@@ -62,6 +62,7 @@ impl GrpcUpstreamConnector {
         tls: Option<(&TlsClientEngine, &str)>,
         config: &GrpcConfig,
         timeout: Option<Duration>,
+        driver_runtime: Option<&tokio::runtime::Handle>,
     ) -> Result<Self, GrpcOutcome> {
         let connect_timeout = timeout.unwrap_or(Duration::from_secs(10));
         let stream =
@@ -94,7 +95,7 @@ impl GrpcUpstreamConnector {
                 )));
             }
 
-            let h2_fut = Http2Client::handshake(tls_stream, &h2_cfg);
+            let h2_fut = Http2Client::handshake(tls_stream, &h2_cfg, driver_runtime);
             if let Some(to) = timeout {
                 tokio::time::timeout(to, h2_fut)
                     .await
@@ -109,7 +110,7 @@ impl GrpcUpstreamConnector {
                 h2_fut.await.map_err(GrpcOutcome::from_http2)?
             }
         } else {
-            let h2_fut = Http2Client::handshake(stream, &h2_cfg);
+            let h2_fut = Http2Client::handshake(stream, &h2_cfg, driver_runtime);
             if let Some(to) = timeout {
                 tokio::time::timeout(to, h2_fut)
                     .await
@@ -136,12 +137,13 @@ impl GrpcUpstreamConnector {
         stream: S,
         config: &GrpcConfig,
         timeout: Option<Duration>,
+        driver_runtime: Option<&tokio::runtime::Handle>,
     ) -> Result<Self, GrpcOutcome>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
         let h2_cfg = config.to_http2_config();
-        let h2_fut = Http2Client::handshake(stream, &h2_cfg);
+        let h2_fut = Http2Client::handshake(stream, &h2_cfg, driver_runtime);
         let client = if let Some(to) = timeout {
             tokio::time::timeout(to, h2_fut)
                 .await

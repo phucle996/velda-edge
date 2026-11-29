@@ -51,9 +51,10 @@ async fn bench_heap_leak_detection(iterations: u64) {
     });
 
     let client_task = tokio::spawn(async move {
-        let mut client = GrpcUpstreamConnector::handshake_stream(client_io, &TEST_CONFIG, None)
-            .await
-            .unwrap();
+        let mut client =
+            GrpcUpstreamConnector::handshake_stream(client_io, &TEST_CONFIG, None, None)
+                .await
+                .unwrap();
 
         // 1. Warmup phase (50 requests) to stabilize initial H2 connection allocations
         let mut warmup_body = BytesMut::new();

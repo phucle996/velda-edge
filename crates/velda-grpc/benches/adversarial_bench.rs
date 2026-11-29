@@ -60,7 +60,7 @@ async fn bench_oversized_payload_rejection() {
     });
 
     let client_task = tokio::spawn(async move {
-        let mut client = GrpcUpstreamConnector::handshake_stream(client_io, &config, None)
+        let mut client = GrpcUpstreamConnector::handshake_stream(client_io, &config, None, None)
             .await
             .unwrap();
 

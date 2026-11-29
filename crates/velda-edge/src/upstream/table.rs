@@ -280,17 +280,17 @@ impl UpstreamTable {
     ///
     /// Invoked periodically and on bootstrap/reload by the core-local Shadow Worker (`SCHED_IDLE`)
     /// to maintain warm connection pools in RAM without hot-path coordination overhead.
-    pub async fn prewarm_lane(&self, lane: usize) {
+    pub async fn prewarm_lane(&self, lane: usize, driver_runtime: Option<&tokio::runtime::Handle>) {
         for http_up in self.http.values() {
             match http_up.as_ref() {
                 HttpUpstream::Http1(u) => {
                     u.prewarm_lane(lane, 1).await;
                 }
                 HttpUpstream::Http2(u) => {
-                    u.prewarm_lane(lane, &u.config).await;
+                    u.prewarm_lane(lane, &u.config, driver_runtime).await;
                 }
                 HttpUpstream::Http3(u) => {
-                    u.prewarm_lane(lane, &u.config).await;
+                    u.prewarm_lane(lane, &u.config, driver_runtime).await;
                 }
             }
         }
@@ -298,15 +298,15 @@ impl UpstreamTable {
             match grpc_up.as_ref() {
                 GrpcUpstream::Tcp(u) => {
                     let cfg = velda_grpc::config::GrpcConfig::default();
-                    u.prewarm_lane(lane, &cfg).await;
+                    u.prewarm_lane(lane, &cfg, driver_runtime).await;
                 }
                 GrpcUpstream::Udp(u) => {
                     let cfg = velda_grpc::config::GrpcConfig::default();
-                    u.prewarm_lane(lane, &cfg).await;
+                    u.prewarm_lane(lane, &cfg, driver_runtime).await;
                 }
                 GrpcUpstream::Rdma(u) => {
                     let cfg = velda_grpc::config::GrpcConfig::default();
-                    u.prewarm_lane(lane, &cfg).await;
+                    u.prewarm_lane(lane, &cfg, driver_runtime).await;
                 }
             }
         }

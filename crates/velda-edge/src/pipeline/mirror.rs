@@ -42,7 +42,8 @@ use velda_http1::wire::send_chunked_end;
 use velda_http2::server::request::{Http2ServerRequestHead, Http2StreamReceiver, StreamTeeEvent};
 
 use crate::upstream::{
-    GrpcUpstream, Http1Upstream, Http2Upstream, Http3Upstream, HttpUpstream, LeaseGuard,
+    GrpcTcpUpstream, GrpcUdpUpstream, GrpcUpstream, Http1Upstream, Http2Upstream, Http3Upstream,
+    HttpUpstream, LeaseGuard,
 };
 
 /// Bounded per-operation timeout for shadow upstream I/O (`1000 ms`).
@@ -87,6 +88,37 @@ impl TeeRx {
     }
 }
 
+#[inline]
+fn dispatch_http_stream_mirror(
+    upstream: &Arc<HttpUpstream>,
+    name: &'static str,
+    method: Method,
+    uri: Uri,
+    headers: HeaderWorkspace,
+    rx: TeeRx,
+) -> bool {
+    match upstream.as_ref() {
+        HttpUpstream::Http1(u) => velda_plugin::try_dispatch_shadow(velda_plugin::Task {
+            name,
+            task_weight: 1,
+            fut: stream_h1_mirror(Arc::clone(u), method, uri, headers, rx),
+        })
+        .is_ok(),
+        HttpUpstream::Http2(u) => velda_plugin::try_dispatch_shadow(velda_plugin::Task {
+            name,
+            task_weight: 1,
+            fut: stream_h2_mirror(Arc::clone(u), method, uri, headers, rx),
+        })
+        .is_ok(),
+        HttpUpstream::Http3(u) => velda_plugin::try_dispatch_shadow(velda_plugin::Task {
+            name,
+            task_weight: 1,
+            fut: stream_h3_mirror(Arc::clone(u), method, uri, headers, rx),
+        })
+        .is_ok(),
+    }
+}
+
 /// Cold Phase-5 helper attaching verbatim HTTP/1.1 body/chunk mirroring at downstream ingress.
 #[cold]
 #[inline(never)]
@@ -109,15 +141,14 @@ pub fn attach_h1_mirror<IO: AsyncRead + AsyncWrite + Unpin>(
     }
 
     let (tx, rx) = mpsc::channel(MIRROR_STREAM_QUEUE_CAP);
-    let task = Box::pin(stream_http_mirror(
-        Arc::clone(upstream),
+    if dispatch_http_stream_mirror(
+        upstream,
+        "mirror_h1_stream",
         req_head.method.clone(),
         req_head.uri.clone(),
-        req_head.version,
         req_head.headers.clone(),
         TeeRx::Http1(rx),
-    ));
-    if velda_plugin::try_dispatch_shadow(task).is_ok() {
+    ) {
         conn.attach_body_tee(tx);
     }
 }
@@ -143,15 +174,14 @@ pub fn attach_h2_mirror(
     }
 
     let (tx, rx) = mpsc::channel(MIRROR_STREAM_QUEUE_CAP);
-    let task = Box::pin(stream_http_mirror(
-        Arc::clone(upstream),
+    if dispatch_http_stream_mirror(
+        upstream,
+        "mirror_h2_stream",
         req_head.method.clone(),
         req_head.uri.clone(),
-        Version::HTTP_2,
         req_head.headers.clone(),
         TeeRx::Http2(rx),
-    ));
-    if velda_plugin::try_dispatch_shadow(task).is_ok() {
+    ) {
         receiver.attach_tee(tx);
     }
 }
@@ -177,15 +207,34 @@ pub fn attach_grpc_tcp_mirror(
     }
 
     let (tx, rx) = mpsc::channel(MIRROR_STREAM_QUEUE_CAP);
-    let task = Box::pin(stream_grpc_mirror(
-        Arc::clone(upstream),
-        req_head.method.clone(),
-        req_head.uri.clone(),
-        Version::HTTP_2,
-        req_head.headers.clone(),
-        TeeRx::Http2(rx),
-    ));
-    if velda_plugin::try_dispatch_shadow(task).is_ok() {
+    let dispatched = match upstream.as_ref() {
+        GrpcUpstream::Tcp(u) => velda_plugin::try_dispatch_shadow(velda_plugin::Task {
+            name: "mirror_grpc_stream",
+            task_weight: 1,
+            fut: stream_grpc_tcp_mirror(
+                Arc::clone(u),
+                req_head.method.clone(),
+                req_head.uri.clone(),
+                req_head.headers.clone(),
+                TeeRx::Http2(rx),
+            ),
+        })
+        .is_ok(),
+        GrpcUpstream::Udp(u) => velda_plugin::try_dispatch_shadow(velda_plugin::Task {
+            name: "mirror_grpc_stream",
+            task_weight: 1,
+            fut: stream_grpc_udp_mirror(
+                Arc::clone(u),
+                req_head.method.clone(),
+                req_head.uri.clone(),
+                req_head.headers.clone(),
+                TeeRx::Http2(rx),
+            ),
+        })
+        .is_ok(),
+        GrpcUpstream::Rdma(_) => false,
+    };
+    if dispatched {
         receiver.attach_tee(tx);
     }
 }
@@ -197,18 +246,54 @@ pub fn dispatch_http_mirror(
     upstream: Arc<HttpUpstream>,
     method: Method,
     uri: Uri,
-    version: Version,
+    _version: Version,
     headers: HeaderWorkspace,
     body: Body,
 ) {
-    let task = Box::pin(async move {
-        let _ = tokio::time::timeout(
-            MIRROR_TIMEOUT,
-            send_http_mirror(upstream, method, uri, version, headers, body),
-        )
-        .await;
-    });
-    let _ = velda_plugin::try_dispatch_shadow(task);
+    match upstream.as_ref() {
+        HttpUpstream::Http1(u) => {
+            let u = Arc::clone(u);
+            let _ = velda_plugin::try_dispatch_shadow(velda_plugin::Task {
+                name: "mirror_http1_buffered",
+                task_weight: 1,
+                fut: async move {
+                    let _ = tokio::time::timeout(
+                        MIRROR_TIMEOUT,
+                        send_h1_mirror(u, method, uri, headers, body),
+                    )
+                    .await;
+                },
+            });
+        }
+        HttpUpstream::Http2(u) => {
+            let u = Arc::clone(u);
+            let _ = velda_plugin::try_dispatch_shadow(velda_plugin::Task {
+                name: "mirror_http2_buffered",
+                task_weight: 1,
+                fut: async move {
+                    let _ = tokio::time::timeout(
+                        MIRROR_TIMEOUT,
+                        send_h2_mirror(u, method, uri, headers, body),
+                    )
+                    .await;
+                },
+            });
+        }
+        HttpUpstream::Http3(u) => {
+            let u = Arc::clone(u);
+            let _ = velda_plugin::try_dispatch_shadow(velda_plugin::Task {
+                name: "mirror_http3_buffered",
+                task_weight: 1,
+                fut: async move {
+                    let _ = tokio::time::timeout(
+                        MIRROR_TIMEOUT,
+                        send_h3_mirror(u, method, uri, headers, body),
+                    )
+                    .await;
+                },
+            });
+        }
+    }
 }
 
 /// Cold Phase-5 helper offloading a buffered verbatim L7 gRPC mirror request onto `velda-shadow-{i}`.
@@ -218,18 +303,41 @@ pub fn dispatch_grpc_mirror(
     upstream: Arc<GrpcUpstream>,
     method: Method,
     uri: Uri,
-    version: Version,
+    _version: Version,
     headers: HeaderWorkspace,
     body: Body,
 ) {
-    let task = Box::pin(async move {
-        let _ = tokio::time::timeout(
-            MIRROR_TIMEOUT,
-            send_grpc_mirror(upstream, method, uri, version, headers, body),
-        )
-        .await;
-    });
-    let _ = velda_plugin::try_dispatch_shadow(task);
+    match upstream.as_ref() {
+        GrpcUpstream::Tcp(u) => {
+            let u = Arc::clone(u);
+            let _ = velda_plugin::try_dispatch_shadow(velda_plugin::Task {
+                name: "mirror_grpc_tcp_buffered",
+                task_weight: 1,
+                fut: async move {
+                    let _ = tokio::time::timeout(
+                        MIRROR_TIMEOUT,
+                        send_grpc_tcp_mirror(u, method, uri, headers, body),
+                    )
+                    .await;
+                },
+            });
+        }
+        GrpcUpstream::Udp(u) => {
+            let u = Arc::clone(u);
+            let _ = velda_plugin::try_dispatch_shadow(velda_plugin::Task {
+                name: "mirror_grpc_udp_buffered",
+                task_weight: 1,
+                fut: async move {
+                    let _ = tokio::time::timeout(
+                        MIRROR_TIMEOUT,
+                        send_grpc_udp_mirror(u, method, uri, headers, body),
+                    )
+                    .await;
+                },
+            });
+        }
+        GrpcUpstream::Rdma(_) => {}
+    }
 }
 
 #[inline]
@@ -294,23 +402,8 @@ async fn drain_h1_response_body(
     drained && keep_alive
 }
 
-async fn send_http_mirror(
-    upstream: Arc<HttpUpstream>,
-    method: Method,
-    uri: Uri,
-    _version: Version,
-    headers: HeaderWorkspace,
-    body: Body,
-) {
-    match upstream.as_ref() {
-        HttpUpstream::Http1(u) => send_h1_mirror(u, method, uri, headers, body).await,
-        HttpUpstream::Http2(u) => send_h2_mirror(u, method, uri, headers, body).await,
-        HttpUpstream::Http3(u) => send_h3_mirror(u, method, uri, headers, body).await,
-    }
-}
-
 async fn send_h1_mirror(
-    upstream: &Arc<Http1Upstream>,
+    upstream: Arc<Http1Upstream>,
     method: Method,
     uri: Uri,
     mut headers: HeaderWorkspace,
@@ -377,13 +470,13 @@ async fn send_h1_mirror(
 }
 
 async fn send_h2_mirror(
-    upstream: &Arc<Http2Upstream>,
+    upstream: Arc<Http2Upstream>,
     method: Method,
     uri: Uri,
     headers: HeaderWorkspace,
     body: Body,
 ) {
-    let built_uri = build_h2_uri(upstream, &headers, uri);
+    let built_uri = build_h2_uri(&upstream, &headers, uri);
 
     let cfg = &upstream.config;
     let Ok((client, lease)) = upstream.acquire(cfg).await else {
@@ -429,7 +522,7 @@ async fn send_h2_mirror(
 }
 
 async fn send_h3_mirror(
-    upstream: &Arc<Http3Upstream>,
+    upstream: Arc<Http3Upstream>,
     method: Method,
     uri: Uri,
     mut headers: HeaderWorkspace,
@@ -443,62 +536,48 @@ async fn send_h3_mirror(
     let _ = client.send_request(l7_req).await;
 }
 
-async fn send_grpc_mirror(
-    upstream: Arc<GrpcUpstream>,
+async fn send_grpc_tcp_mirror(
+    u: Arc<GrpcTcpUpstream>,
     method: Method,
     uri: Uri,
-    _version: Version,
     headers: HeaderWorkspace,
     body: Body,
 ) {
-    match upstream.as_ref() {
-        GrpcUpstream::Tcp(u) => {
-            let cfg = GrpcConfig::auto();
-            let Ok(connector) = u.acquire(&cfg).await else {
-                return;
-            };
-            let has_body = !body.is_empty();
-            if let Ok((resp_fut, mut send_stream)) =
-                connector.open_stream(method, uri, headers, !has_body).await
-            {
-                if has_body {
-                    let _ = send_stream.send_chunk(body.to_bytes(), true).await;
-                }
-                if let Ok(mut resp) = resp_fut.await {
-                    while let Ok(Some(_)) = resp.body.recv_chunk().await {}
-                    let _ = resp.body.trailers().await;
-                }
-            }
+    let cfg = GrpcConfig::auto();
+    let Ok(connector) = u.acquire(&cfg).await else {
+        return;
+    };
+    let has_body = !body.is_empty();
+    if let Ok((resp_fut, mut send_stream)) =
+        connector.open_stream(method, uri, headers, !has_body).await
+    {
+        if has_body {
+            let _ = send_stream.send_chunk(body.to_bytes(), true).await;
         }
-        GrpcUpstream::Udp(u) => {
-            let cfg = GrpcConfig::auto();
-            let Ok(client) = u.acquire(&cfg).await else {
-                return;
-            };
-            let l7_req = L7Request::new(method, uri, Version::HTTP_3, headers, body);
-            let _ = client.send_request(l7_req).await;
+        if let Ok(mut resp) = resp_fut.await {
+            while let Ok(Some(_)) = resp.body.recv_chunk().await {}
+            let _ = resp.body.trailers().await;
         }
-        GrpcUpstream::Rdma(_) => {}
     }
 }
 
-async fn stream_http_mirror(
-    upstream: Arc<HttpUpstream>,
+async fn send_grpc_udp_mirror(
+    u: Arc<GrpcUdpUpstream>,
     method: Method,
     uri: Uri,
-    _version: Version,
     headers: HeaderWorkspace,
-    rx: TeeRx,
+    body: Body,
 ) {
-    match upstream.as_ref() {
-        HttpUpstream::Http1(u) => stream_h1_mirror(u, method, uri, headers, rx).await,
-        HttpUpstream::Http2(u) => stream_h2_mirror(u, method, uri, headers, rx).await,
-        HttpUpstream::Http3(u) => stream_h3_mirror(u, method, uri, headers, rx).await,
-    }
+    let cfg = GrpcConfig::auto();
+    let Ok(client) = u.acquire(&cfg).await else {
+        return;
+    };
+    let l7_req = L7Request::new(method, uri, Version::HTTP_3, headers, body);
+    let _ = client.send_request(l7_req).await;
 }
 
 async fn stream_h1_mirror(
-    upstream: &Arc<Http1Upstream>,
+    upstream: Arc<Http1Upstream>,
     method: Method,
     uri: Uri,
     mut headers: HeaderWorkspace,
@@ -592,13 +671,13 @@ async fn stream_h1_mirror(
 }
 
 async fn stream_h2_mirror(
-    upstream: &Arc<Http2Upstream>,
+    upstream: Arc<Http2Upstream>,
     method: Method,
     uri: Uri,
     headers: HeaderWorkspace,
     mut rx: TeeRx,
 ) {
-    let built_uri = build_h2_uri(upstream, &headers, uri);
+    let built_uri = build_h2_uri(&upstream, &headers, uri);
     let cfg = &upstream.config;
     let Ok(Ok((client, lease))) = tokio::time::timeout(MIRROR_TIMEOUT, upstream.acquire(cfg)).await
     else {
@@ -672,7 +751,7 @@ async fn stream_h2_mirror(
 }
 
 async fn stream_h3_mirror(
-    upstream: &Arc<Http3Upstream>,
+    upstream: Arc<Http3Upstream>,
     method: Method,
     uri: Uri,
     mut headers: HeaderWorkspace,
@@ -754,107 +833,104 @@ async fn stream_h3_mirror(
     }
 }
 
-async fn stream_grpc_mirror(
-    upstream: Arc<GrpcUpstream>,
+async fn stream_grpc_tcp_mirror(
+    u: Arc<GrpcTcpUpstream>,
     method: Method,
     uri: Uri,
-    _version: Version,
     headers: HeaderWorkspace,
     mut rx: TeeRx,
 ) {
-    match upstream.as_ref() {
-        GrpcUpstream::Tcp(u) => {
-            let cfg = GrpcConfig::auto();
-            let Ok(Ok(connector)) = tokio::time::timeout(MIRROR_TIMEOUT, u.acquire(&cfg)).await
-            else {
-                return;
-            };
-            let Ok(Ok((resp_fut, mut send_stream))) = tokio::time::timeout(
-                MIRROR_TIMEOUT,
-                connector.open_stream(method, uri, headers, false),
-            )
-            .await
-            else {
-                return;
-            };
+    let cfg = GrpcConfig::auto();
+    let Ok(Ok(connector)) = tokio::time::timeout(MIRROR_TIMEOUT, u.acquire(&cfg)).await else {
+        return;
+    };
+    let Ok(Ok((resp_fut, mut send_stream))) = tokio::time::timeout(
+        MIRROR_TIMEOUT,
+        connector.open_stream(method, uri, headers, false),
+    )
+    .await
+    else {
+        return;
+    };
 
-            let mut clean_eof = false;
-            while let Some(msg) = rx.recv().await {
-                match msg {
-                    TeeMsg::Data(chunk) => {
-                        if !chunk.is_empty()
-                            && !matches!(
-                                tokio::time::timeout(
-                                    MIRROR_TIMEOUT,
-                                    send_stream.send_chunk(chunk, false),
-                                )
-                                .await,
-                                Ok(Ok(()))
-                            )
-                        {
-                            return;
-                        }
-                    }
-                    TeeMsg::Trailers(trailers) => {
-                        clean_eof = send_stream.send_trailers(trailers).is_ok();
-                        break;
-                    }
-                    TeeMsg::End => {
-                        clean_eof = matches!(
-                            tokio::time::timeout(
-                                MIRROR_TIMEOUT,
-                                send_stream.send_chunk(Bytes::new(), true),
-                            )
+    let mut clean_eof = false;
+    while let Some(msg) = rx.recv().await {
+        match msg {
+            TeeMsg::Data(chunk) => {
+                if !chunk.is_empty()
+                    && !matches!(
+                        tokio::time::timeout(MIRROR_TIMEOUT, send_stream.send_chunk(chunk, false),)
                             .await,
-                            Ok(Ok(()))
-                        );
-                        break;
-                    }
+                        Ok(Ok(()))
+                    )
+                {
+                    return;
                 }
             }
-
-            if !clean_eof {
-                return;
+            TeeMsg::Trailers(trailers) => {
+                clean_eof = send_stream.send_trailers(trailers).is_ok();
+                break;
             }
-
-            if let Ok(Ok(mut resp)) = tokio::time::timeout(MIRROR_TIMEOUT, resp_fut).await {
-                let _ = tokio::time::timeout(MIRROR_TIMEOUT, async {
-                    while let Ok(Some(_)) = resp.body.recv_chunk().await {}
-                    let _ = resp.body.trailers().await;
-                })
-                .await;
+            TeeMsg::End => {
+                clean_eof = matches!(
+                    tokio::time::timeout(
+                        MIRROR_TIMEOUT,
+                        send_stream.send_chunk(Bytes::new(), true),
+                    )
+                    .await,
+                    Ok(Ok(()))
+                );
+                break;
             }
         }
-        GrpcUpstream::Udp(u) => {
-            let mut acc = BytesMut::new();
-            let mut clean_eof = false;
-            while let Some(msg) = rx.recv().await {
-                match msg {
-                    TeeMsg::Data(chunk) => acc.extend_from_slice(&chunk),
-                    TeeMsg::End | TeeMsg::Trailers(_) => {
-                        clean_eof = true;
-                        break;
-                    }
-                }
-            }
-            if !clean_eof {
-                return;
-            }
-            let cfg = GrpcConfig::auto();
-            let Ok(Ok(client)) = tokio::time::timeout(MIRROR_TIMEOUT, u.acquire(&cfg)).await else {
-                return;
-            };
-            let l7_req = L7Request::new(
-                method,
-                uri,
-                Version::HTTP_3,
-                headers,
-                Body::Bytes(acc.freeze()),
-            );
-            let _ = tokio::time::timeout(MIRROR_TIMEOUT, client.send_request(l7_req)).await;
-        }
-        GrpcUpstream::Rdma(_) => {}
     }
+
+    if !clean_eof {
+        return;
+    }
+
+    if let Ok(Ok(mut resp)) = tokio::time::timeout(MIRROR_TIMEOUT, resp_fut).await {
+        let _ = tokio::time::timeout(MIRROR_TIMEOUT, async {
+            while let Ok(Some(_)) = resp.body.recv_chunk().await {}
+            let _ = resp.body.trailers().await;
+        })
+        .await;
+    }
+}
+
+async fn stream_grpc_udp_mirror(
+    u: Arc<GrpcUdpUpstream>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderWorkspace,
+    mut rx: TeeRx,
+) {
+    let mut acc = BytesMut::new();
+    let mut clean_eof = false;
+    while let Some(msg) = rx.recv().await {
+        match msg {
+            TeeMsg::Data(chunk) => acc.extend_from_slice(&chunk),
+            TeeMsg::End | TeeMsg::Trailers(_) => {
+                clean_eof = true;
+                break;
+            }
+        }
+    }
+    if !clean_eof {
+        return;
+    }
+    let cfg = GrpcConfig::auto();
+    let Ok(Ok(client)) = tokio::time::timeout(MIRROR_TIMEOUT, u.acquire(&cfg)).await else {
+        return;
+    };
+    let l7_req = L7Request::new(
+        method,
+        uri,
+        Version::HTTP_3,
+        headers,
+        Body::Bytes(acc.freeze()),
+    );
+    let _ = tokio::time::timeout(MIRROR_TIMEOUT, client.send_request(l7_req)).await;
 }
 
 #[cfg(test)]
@@ -863,7 +939,7 @@ mod tests {
     use bytes::Bytes;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
-    use tokio::sync::{mpsc, oneshot};
+    use tokio::sync::oneshot;
     use tokio::task::JoinHandle;
     use velda_sync::post_sync::upstream::{
         EndpointConfig, LoadBalancerConfig, UpstreamConfig, UpstreamProtocolConfig,
@@ -932,13 +1008,11 @@ mod tests {
         let table = crate::upstream::build_upstreams_default(&[up_cfg], None);
         let mirror_up = table.get_http(0).unwrap().clone();
 
-        let (tx, mut rx) = mpsc::channel(8);
-        velda_plugin::set_core_shadow_sender(tx);
-        let shadow_runner = tokio::spawn(async move {
-            if let Some(task) = rx.recv().await {
-                task.await;
-            }
-        });
+        velda_plugin::set_core_shadow_handle(velda_plugin::create_task_handle(
+            tokio::runtime::Handle::current(),
+            64,
+        ));
+        let shadow_runner = tokio::spawn(std::future::pending::<()>());
 
         (mirror_up, done_rx, shadow_runner, srv)
     }

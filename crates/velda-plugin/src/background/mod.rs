@@ -1,11 +1,13 @@
 //! Background Execution Stage Plugins (`BackgroundPlugin`).
 //!
 //! ```text
-//!   Plugins (Shadow Workers, SCHED_IDLE):
-//!   ├── health_probe        ──► local liveness / readiness HTTP endpoint
-//!   ├── log_exporter        ──► local streams + ETP log targets (ClickHouse/ES/Loki/S3/Kafka/OTLP)
-//!   ├── metrics_exporter    ──► Prometheus pull scrape + ETP push targets (OTLP/StatsD)
-//!   └── trace_exporter      ──► ETP distributed span targets (OTLP)
+//!   Scheduling Planes:
+//!   ├── BackgroundPlane::Shadow      ──► velda-shadow-{i} (SCHED_IDLE)
+//!   │     ├── log_exporter           ──► local streams + ETP log targets
+//!   │     ├── metrics_exporter       ──► Prometheus pull scrape + ETP push targets
+//!   │     └── trace_exporter         ──► ETP distributed span targets (OTLP)
+//!   └── BackgroundPlane::Management  ──► velda-supervisor (SCHED_OTHER, unpinned)
+//!         └── health_probe           ──► local liveness / readiness HTTP endpoint + watchdog
 //! ```
 //!
 //! # Strict Architectural Invariants
@@ -14,13 +16,12 @@
 //!   (`MetricsStore::snapshot`) and SPSC record rings (`TelemetryStore`), guaranteeing zero write
 //!   contention on Data Plane worker hot paths.
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::watch;
 
 use crate::capability::{Direction, PluginCapability, SupportedProtocols};
 use crate::error::PluginError;
+use crate::task::TaskHandle;
 
 pub mod health_probe;
 pub mod log_exporter;
@@ -33,16 +34,33 @@ pub use log_exporter::{LogExporterConfig, LogExporterPlugin};
 pub use metrics_exporter::{MetricsExporterConfig, MetricsExporterPlugin};
 pub use trace_exporter::{TraceExporterConfig, TraceExporterPlugin};
 
-/// Boxed future returned by any plugin's background workload loop (`pbww() > 0`).
-pub type BackgroundTaskFuture = Pin<Box<dyn Future<Output = Result<(), PluginError>> + Send>>;
+/// Host execution plane assigned to a background plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BackgroundPlane {
+    /// Core-sharded shadow worker pool (`velda-shadow-{i}`, `SCHED_IDLE`).
+    #[default]
+    Shadow,
+    /// Dedicated process-level control/supervisor runtime (`velda-supervisor`, `SCHED_OTHER`).
+    Management,
+}
 
-/// Contract for plugins operating as background logistics services.
+/// Contract for plugins operating as background logistics or management services.
 pub trait BackgroundPlugin: Send + Sync {
     /// Unique identifier of this background plugin instance.
     fn id(&self) -> &str;
 
-    /// Runs the background service loop until shutdown is signaled.
-    fn run(self: Arc<Self>, shutdown: watch::Receiver<bool>) -> BackgroundTaskFuture;
+    /// Spawns the monomorphized concrete service loop directly onto `handle`.
+    fn spawn_task(
+        self: Arc<Self>,
+        handle: &TaskHandle,
+        shutdown: watch::Receiver<bool>,
+    ) -> Option<tokio::task::JoinHandle<()>>;
+
+    /// Execution plane hosting this plugin (`Shadow` by default).
+    #[inline(always)]
+    fn plane(&self) -> BackgroundPlane {
+        BackgroundPlane::Shadow
+    }
 
     /// Declares the reverse-permission capabilities (always default None for background services).
     #[inline(always)]
@@ -62,9 +80,8 @@ pub trait BackgroundPlugin: Send + Sync {
         Direction::Background
     }
 
-    /// Plugin Background Workload Weight (`0..=100`, where `0` = none, `1..=100` = shadow daemon weight)
-    /// representing compute intensity, memory footprint, and cadence for static multi-core LPT bin-packing.
-    fn pbww(&self) -> u32;
+    /// Explicit scalar `u8` scheduling weight (`0` = disabled, `1..=100` = weighted daemon).
+    fn task_weight(&self) -> u8;
 
     /// Returns all External Third-Party (`velda-etp`) pool identifiers referenced by this
     /// background plugin (empty for local/pull-only background services).
@@ -84,6 +101,16 @@ pub trait BackgroundPlugin: Send + Sync {
     #[inline(always)]
     fn health_state(&self) -> Option<&HealthState> {
         None
+    }
+
+    /// Attaches the process-wide traffic-worker watchdog heartbeats when supported by the plugin.
+    #[inline(always)]
+    fn attach_worker_heartbeats(&self, _heartbeats: Arc<velda_core::WorkerHeartbeats>) {}
+
+    /// Stable configuration fingerprint used by management supervisors to detect changes cleanly.
+    #[inline(always)]
+    fn mgmt_config_fingerprint(&self) -> u64 {
+        0
     }
 }
 

@@ -315,7 +315,7 @@ async fn bench_proxy_pipe_turnaround() {
 
     // 2. Velda Edge Gateway Task
     let gateway_task = tokio::spawn(async move {
-        let upstream_client = Http2Client::handshake(gateway_client_io, &TEST_CONFIG)
+        let upstream_client = Http2Client::handshake(gateway_client_io, &TEST_CONFIG, None)
             .await
             .unwrap();
 

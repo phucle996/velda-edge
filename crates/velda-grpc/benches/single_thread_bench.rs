@@ -109,9 +109,10 @@ async fn bench_unary_roundtrip_turnaround() {
         });
 
         let client_task = tokio::spawn(async move {
-            let mut client = GrpcUpstreamConnector::handshake_stream(client_io, &TEST_CONFIG, None)
-                .await
-                .unwrap();
+            let mut client =
+                GrpcUpstreamConnector::handshake_stream(client_io, &TEST_CONFIG, None, None)
+                    .await
+                    .unwrap();
             let uri = Uri::from_static("http://localhost/test.Bench/Echo");
 
             // Warmup
@@ -215,9 +216,10 @@ async fn bench_streaming_response_turnaround() {
     });
 
     let client_task = tokio::spawn(async move {
-        let mut client = GrpcUpstreamConnector::handshake_stream(client_io, &TEST_CONFIG, None)
-            .await
-            .unwrap();
+        let mut client =
+            GrpcUpstreamConnector::handshake_stream(client_io, &TEST_CONFIG, None, None)
+                .await
+                .unwrap();
         let uri = Uri::from_static("http://localhost/test.Stream/Events");
 
         let start = Instant::now();

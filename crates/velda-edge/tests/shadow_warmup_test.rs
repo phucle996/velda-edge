@@ -176,7 +176,7 @@ async fn test_http2_shadow_worker_warmup_end_to_end() {
     );
 
     // 3. Shadow Worker (Logistics) pre-warms multiplexed connection for Lane 0
-    h2_upstream.prewarm_lane(0, &config).await;
+    h2_upstream.prewarm_lane(0, &config, None).await;
     assert_eq!(
         h2_upstream.connection_count_for_lane(&velda_sock::socket_addr_to_raw(backend_addr), 0),
         1

@@ -194,6 +194,7 @@ async fn test_http3_roundtrip_requests() {
         "localhost",
         &config,
         velda_http3::client::connector::default_client_config().unwrap(),
+        None,
     )
     .await
     .expect("Client failed to connect to HTTP/3 server");
@@ -310,6 +311,7 @@ async fn test_http3_payload_limit_enforced() {
         "localhost",
         &client_cfg,
         velda_http3::client::connector::default_client_config().unwrap(),
+        None,
     )
     .await
     .expect("Client failed to connect to HTTP/3 server");
