@@ -13,7 +13,7 @@ use velda_core::buffer::header::{
     DEFAULT_HEADER_CAPACITY, HeaderWorkspace, MAX_WIRE_HEADERS, X_REQUEST_ID, header_key,
 };
 
-use crate::error::GrpcError;
+use crate::outcome::GrpcOutcome;
 
 /// RFC 9204 Appendix A Static Table entries relevant for gRPC and HTTP/3.
 #[rustfmt::skip]
@@ -286,7 +286,7 @@ pub enum UdpFrame {
 }
 
 /// Decodes the next HTTP/3 frame from the buffer.
-pub fn decode_udp_frame(buf: &mut BytesMut) -> Result<Option<UdpFrame>, GrpcError> {
+pub fn decode_udp_frame(buf: &mut BytesMut) -> Result<Option<UdpFrame>, GrpcOutcome> {
     if buf.is_empty() {
         return Ok(None);
     }
@@ -301,12 +301,12 @@ pub fn decode_udp_frame(buf: &mut BytesMut) -> Result<Option<UdpFrame>, GrpcErro
     };
     let header_len = buf.len() - peek.len();
     let Ok(payload_len) = usize::try_from(length) else {
-        return Err(GrpcError::Protocol(
+        return Err(GrpcOutcome::Protocol(
             "HTTP/3 gRPC frame payload length exceeds address space".into(),
         ));
     };
     let Some(total_len) = header_len.checked_add(payload_len) else {
-        return Err(GrpcError::Protocol(
+        return Err(GrpcOutcome::Protocol(
             "HTTP/3 gRPC frame total length overflows address space".into(),
         ));
     };
@@ -378,6 +378,17 @@ const STATIC_TABLE_KEYS: [u64; 99] = {
     keys
 };
 
+/// Compile-time gRPC well-known header presence bits for all 99 QPACK static table entries.
+const STATIC_TABLE_BITS: [u32; 99] = {
+    let mut bits = [0u32; 99];
+    let mut i = 0;
+    while i < 99 {
+        bits[i] = crate::wire::grpc_bit_for_name_bytes(STATIC_TABLE[i].0.as_bytes());
+        i += 1;
+    }
+    bits
+};
+
 const KEY_X_REQUEST_ID: u64 = header_key(b"x-request-id");
 const KEY_HOST: u64 = header_key(b"host");
 const KEY_X_REAL_IP: u64 = header_key(b"x-real-ip");
@@ -424,6 +435,8 @@ pub struct DecodedHeaders {
     pub uri: Option<Uri>,
     pub status: Option<StatusCode>,
     pub headers: HeaderWorkspace,
+    /// Lossless 5-bit pseudo-header order code.
+    pub pseudo_order: u8,
 }
 
 impl Default for DecodedHeaders {
@@ -434,12 +447,13 @@ impl Default for DecodedHeaders {
             uri: None,
             status: None,
             headers: HeaderWorkspace::empty(DEFAULT_HEADER_CAPACITY),
+            pseudo_order: 0,
         }
     }
 }
 
 /// Decodes QPACK encoded headers directly into [`HeaderWorkspace`].
-pub fn decode_qpack(slice: &[u8]) -> Result<DecodedHeaders, GrpcError> {
+pub fn decode_qpack(slice: &[u8]) -> Result<DecodedHeaders, GrpcOutcome> {
     decode_qpack_internal(slice, None)
 }
 
@@ -449,26 +463,26 @@ pub fn decode_qpack(slice: &[u8]) -> Result<DecodedHeaders, GrpcError> {
 pub fn decode_qpack_ingress(
     slice: &[u8],
     enrich: GrpcUdpIngressEnrich,
-) -> Result<DecodedHeaders, GrpcError> {
+) -> Result<DecodedHeaders, GrpcOutcome> {
     decode_qpack_internal(slice, Some(enrich))
 }
 
 fn decode_qpack_internal(
     mut slice: &[u8],
     enrich: Option<GrpcUdpIngressEnrich>,
-) -> Result<DecodedHeaders, GrpcError> {
+) -> Result<DecodedHeaders, GrpcOutcome> {
     if slice.len() < 2 {
-        return Err(GrpcError::Internal(
+        return Err(GrpcOutcome::Internal(
             "QPACK field section too short for prefix".into(),
         ));
     }
     // 1. Skip Required Insert Count (RIC) & Base
     let (_ric, ric_consumed) = decode_prefixed_int(slice, 8)
-        .ok_or_else(|| GrpcError::Internal("malformed QPACK RIC".into()))?;
+        .ok_or_else(|| GrpcOutcome::Internal("malformed QPACK RIC".into()))?;
     slice = &slice[ric_consumed..];
 
     let (_base, base_consumed) = decode_prefixed_int(slice, 7)
-        .ok_or_else(|| GrpcError::Internal("malformed QPACK Base".into()))?;
+        .ok_or_else(|| GrpcOutcome::Internal("malformed QPACK Base".into()))?;
     slice = &slice[base_consumed..];
 
     let mut decoded = DecodedHeaders::default();
@@ -479,8 +493,10 @@ fn decode_qpack_internal(
 
     let mut peer_ip_buf = [0u8; 48];
     let mut peer_ip_len = 0usize;
+    let mut grpc_mask: u32 = crate::wire::GRPC_BIT_INDEXED;
 
     if let Some(meta) = enrich {
+        grpc_mask |= crate::wire::GRPC_BIT_X_REQUEST_ID;
         decoded
             .headers
             .push_prehashed_bypass(KEY_X_REQUEST_ID, X_REQUEST_ID, meta.request_id);
@@ -518,6 +534,8 @@ fn decode_qpack_internal(
     let mut raw_path: Option<String> = None;
     let mut raw_authority: Option<String> = None;
     let mut raw_scheme: Option<String> = None;
+    let mut pseudo_seq = [0u8; 4];
+    let mut pseudo_seq_len = 0usize;
 
     // 2. Process field lines
     while !slice.is_empty() {
@@ -526,7 +544,7 @@ fn decode_qpack_internal(
             // Indexed Field Line (RFC 9204 §4.5.2)
             let is_static = (first & 0x40) != 0;
             let (idx, consumed) = decode_prefixed_int(slice, 6)
-                .ok_or_else(|| GrpcError::Internal("malformed QPACK index".into()))?;
+                .ok_or_else(|| GrpcOutcome::Internal("malformed QPACK index".into()))?;
             slice = &slice[consumed..];
 
             if is_static
@@ -540,6 +558,9 @@ fn decode_qpack_internal(
                     true,
                     is_ingress,
                     has_forwarding,
+                    &mut pseudo_seq,
+                    &mut pseudo_seq_len,
+                    &mut grpc_mask,
                     &mut rem_slots,
                     &mut decoded,
                     &mut raw_path,
@@ -551,11 +572,11 @@ fn decode_qpack_internal(
             // Literal Field Line with Name Reference (RFC 9204 §4.5.4)
             let is_static = (first & 0x10) != 0;
             let (name_idx, consumed) = decode_prefixed_int(slice, 4)
-                .ok_or_else(|| GrpcError::Internal("malformed QPACK name index".into()))?;
+                .ok_or_else(|| GrpcOutcome::Internal("malformed QPACK name index".into()))?;
             slice = &slice[consumed..];
 
             let (val, val_consumed) = decode_string_literal_bytes(slice, 7)
-                .ok_or_else(|| GrpcError::Internal("malformed QPACK value string".into()))?;
+                .ok_or_else(|| GrpcOutcome::Internal("malformed QPACK value string".into()))?;
             slice = &slice[val_consumed..];
 
             if is_static
@@ -569,6 +590,9 @@ fn decode_qpack_internal(
                     false,
                     is_ingress,
                     has_forwarding,
+                    &mut pseudo_seq,
+                    &mut pseudo_seq_len,
+                    &mut grpc_mask,
                     &mut rem_slots,
                     &mut decoded,
                     &mut raw_path,
@@ -579,11 +603,11 @@ fn decode_qpack_internal(
         } else if (first & 0x20) != 0 {
             // Literal Field Line with Literal Name (RFC 9204 §4.5.6)
             let (name, name_consumed) = decode_string_literal_bytes(slice, 3)
-                .ok_or_else(|| GrpcError::Internal("malformed QPACK literal name".into()))?;
+                .ok_or_else(|| GrpcOutcome::Internal("malformed QPACK literal name".into()))?;
             slice = &slice[name_consumed..];
 
             let (val, val_consumed) = decode_string_literal_bytes(slice, 7)
-                .ok_or_else(|| GrpcError::Internal("malformed QPACK literal value".into()))?;
+                .ok_or_else(|| GrpcOutcome::Internal("malformed QPACK literal value".into()))?;
             slice = &slice[val_consumed..];
 
             apply_header_pair_bytes(
@@ -593,6 +617,9 @@ fn decode_qpack_internal(
                 false,
                 is_ingress,
                 has_forwarding,
+                &mut pseudo_seq,
+                &mut pseudo_seq_len,
+                &mut grpc_mask,
                 &mut rem_slots,
                 &mut decoded,
                 &mut raw_path,
@@ -604,6 +631,10 @@ fn decode_qpack_internal(
             break;
         }
     }
+
+    decoded.pseudo_order = velda_core::bitfield::encode_pseudo_order(
+        &pseudo_seq[..pseudo_seq_len.min(pseudo_seq.len())],
+    );
 
     if let Some(path) = raw_path {
         let uri_str = if let (Some(scheme), Some(auth)) = (raw_scheme, raw_authority) {
@@ -624,7 +655,14 @@ fn decode_qpack_internal(
     }
 
     if let Some(fwd) = forwarding {
-        let auth_hdr = decoded.headers.get(http::header::HOST).cloned();
+        let auth_hdr = if (grpc_mask & crate::wire::GRPC_BIT_HOST) != 0 {
+            decoded
+                .headers
+                .get_prehashed(&crate::wire::GRPC_KEY_HOST)
+                .cloned()
+        } else {
+            None
+        };
         let auth_str = auth_hdr.as_ref().and_then(|v| v.to_str().ok()).or_else(|| {
             decoded
                 .uri
@@ -690,6 +728,7 @@ fn decode_qpack_internal(
         }
     }
 
+    decoded.headers.set_proto_mask(grpc_mask);
     Ok(decoded)
 }
 
@@ -702,41 +741,61 @@ fn apply_header_pair_bytes(
     is_static_val: bool,
     is_ingress: bool,
     has_forwarding: bool,
+    pseudo_seq: &mut [u8; 4],
+    pseudo_seq_len: &mut usize,
+    grpc_mask: &mut u32,
     rem_slots: &mut usize,
     decoded: &mut DecodedHeaders,
     raw_path: &mut Option<String>,
     raw_authority: &mut Option<String>,
     raw_scheme: &mut Option<String>,
-) -> Result<(), GrpcError> {
+) -> Result<(), GrpcOutcome> {
     if name.starts_with(b":") {
         match name {
             b":method" => {
+                if *pseudo_seq_len < 4 {
+                    pseudo_seq[*pseudo_seq_len] = velda_core::bitfield::PSEUDO_METHOD;
+                    *pseudo_seq_len += 1;
+                }
                 if let Ok(m) = Method::from_bytes(val) {
                     decoded.method = Some(m);
                 }
             }
             b":path" => {
+                if *pseudo_seq_len < 4 {
+                    pseudo_seq[*pseudo_seq_len] = velda_core::bitfield::PSEUDO_PATH;
+                    *pseudo_seq_len += 1;
+                }
                 if let Ok(s) = std::str::from_utf8(val) {
                     *raw_path = Some(s.to_owned());
                 }
             }
             b":authority" => {
+                if *pseudo_seq_len < 4 {
+                    pseudo_seq[*pseudo_seq_len] = velda_core::bitfield::PSEUDO_AUTHORITY;
+                    *pseudo_seq_len += 1;
+                }
                 if let Ok(s) = std::str::from_utf8(val) {
                     *raw_authority = Some(s.to_owned());
                 }
                 if let Ok(v) = HeaderValue::from_bytes(val)
-                    && !decoded.headers.contains_key(http::header::HOST)
+                    && (*grpc_mask & crate::wire::GRPC_BIT_HOST) == 0
                 {
                     let Some(next) = rem_slots.checked_sub(1) else {
-                        return Err(GrpcError::Protocol("header count exceeds limit".into()));
+                        return Err(GrpcOutcome::Protocol("header count exceeds limit".into()));
                     };
                     *rem_slots = next;
+                    *grpc_mask |= crate::wire::GRPC_BIT_HOST;
                     decoded
                         .headers
                         .push_prehashed(KEY_HOST, http::header::HOST, v);
                 }
             }
             b":scheme" => {
+                if *pseudo_seq_len < 4 {
+                    pseudo_seq[*pseudo_seq_len] = velda_core::bitfield::PSEUDO_SCHEME;
+                    *pseudo_seq_len += 1;
+                }
                 if let Ok(s) = std::str::from_utf8(val) {
                     *raw_scheme = Some(s.to_owned());
                 }
@@ -755,16 +814,25 @@ fn apply_header_pair_bytes(
     }
 
     let Some(next) = rem_slots.checked_sub(1) else {
-        return Err(GrpcError::Protocol("header count exceeds limit".into()));
+        return Err(GrpcOutcome::Protocol("header count exceeds limit".into()));
     };
     *rem_slots = next;
 
-    let (key_hash, hname) = if let Some(idx) = static_idx
+    let (key_hash, grpc_bit, hname) = if let Some(idx) = static_idx
         && let Some(Some(static_hname)) = STATIC_HEADER_NAMES.get(idx)
     {
-        (STATIC_TABLE_KEYS[idx], static_hname.clone())
+        (
+            STATIC_TABLE_KEYS[idx],
+            STATIC_TABLE_BITS[idx],
+            static_hname.clone(),
+        )
     } else if let Ok(parsed) = HeaderName::from_bytes(name) {
-        (header_key(parsed.as_str().as_bytes()), parsed)
+        let name_bytes = parsed.as_str().as_bytes();
+        (
+            header_key(name_bytes),
+            crate::wire::grpc_bit_for_name_bytes(name_bytes),
+            parsed,
+        )
     } else {
         return Ok(());
     };
@@ -812,6 +880,7 @@ fn apply_header_pair_bytes(
         return Ok(());
     }
 
+    *grpc_mask |= grpc_bit;
     decoded.headers.push_prehashed(key_hash, hname, hval);
     Ok(())
 }
@@ -889,12 +958,15 @@ pub fn encode_qpack_request(
     }
 
     // 5. :authority
+    let mask = headers.proto_mask();
+    let check_host = crate::wire::grpc_has_bit(mask, crate::wire::GRPC_BIT_HOST);
     if let Some(auth) = uri.authority() {
         encode_prefixed_int(0, 4, 0x50, dst);
         encode_string_literal(auth.as_str().as_bytes(), dst);
-    } else if let Some(host) = headers
-        .get(http::header::HOST)
-        .and_then(|h| h.to_str().ok())
+    } else if check_host
+        && let Some(host) = headers
+            .get_prehashed(&crate::wire::GRPC_KEY_HOST)
+            .and_then(|h| h.to_str().ok())
     {
         encode_prefixed_int(0, 4, 0x50, dst);
         encode_string_literal(host.as_bytes(), dst);
@@ -902,7 +974,7 @@ pub fn encode_qpack_request(
 
     // 6. Additional headers (content-type, te, grpc-timeout, etc.)
     for (name, val) in headers.iter() {
-        if name == http::header::HOST {
+        if check_host && name == http::header::HOST {
             continue;
         }
         let name_str = name.as_str();

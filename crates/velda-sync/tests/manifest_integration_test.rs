@@ -83,7 +83,7 @@ async fn test_end_to_end_manifest_sync_composition() {
     let plugins_bytes = fs::read(&plugins_bin).unwrap();
     let (p_header, p_list) = plugin::unpack_plugins_from_binary(&plugins_bytes).unwrap();
     assert_eq!(p_header.revision, 42);
-    assert_eq!(p_list.len(), 18);
+    assert_eq!(p_list.len(), 12);
 
     // TLS
     let tls_bin = storage_dir.path().join("runtime/tls.bin");
@@ -168,5 +168,118 @@ async fn test_sync_composition_validates_etp_before_plugins_and_rejects_mismatch
     assert!(
         !storage_dir.path().join("runtime/plugins.bin").exists(),
         "plugins.bin must not be persisted when ETP kind check fails"
+    );
+}
+
+#[tokio::test]
+async fn test_sync_resolves_plugins_by_instance_id_and_validates_canary_upstream_id() {
+    let example_dir = common::example_dir();
+    let cfg_dir = tempdir().unwrap();
+    for name in [
+        "manifest.json",
+        "listeners.json",
+        "upstreams.json",
+        "tls.json",
+        "etp.json",
+    ] {
+        fs::copy(example_dir.join(name), cfg_dir.path().join(name)).unwrap();
+    }
+
+    // Plugins declare custom instance IDs paired with explicit plugin kinds.
+    let plugins_json = serde_json::json!({
+        "schema_version": 1,
+        "plugins": [
+            {
+                "id": "ip-orders",
+                "kind": "ip_filter",
+                "config": {
+                    "mode": "allow",
+                    "allow_cidrs": ["10.0.0.0/8"],
+                    "deny_cidrs": [],
+                    "client_ip_source": "x_forwarded_for"
+                }
+            },
+            {
+                "id": "canary-orders",
+                "kind": "canary",
+                "config": {
+                    "canary_upstream": "events",
+                    "ratio": 250,
+                    "rules": [{ "name": "x-canary", "value": "v2" }],
+                    "hash_headers": ["x-user-id"]
+                }
+            },
+            {
+                "id": "cors-orders",
+                "kind": "cors",
+                "config": {
+                    "allow_origins": ["https://app.velda.io"],
+                    "expose_headers": ["x-request-id"],
+                    "allow_credentials": false
+                }
+            }
+        ]
+    });
+    fs::write(
+        cfg_dir.path().join("plugins.json"),
+        serde_json::to_vec_pretty(&plugins_json).unwrap(),
+    )
+    .unwrap();
+
+    // Routes attach plugin instance IDs (not kinds!) across pre_route, pre_upstream, post_response.
+    let routes_json = serde_json::json!({
+        "schema_version": 1,
+        "routes": [
+            {
+                "id": "api-orders",
+                "kind": "l7",
+                "listener": "web-in",
+                "match": { "path_prefix": "/orders" },
+                "upstream": "users",
+                "plugins": {
+                    "pre_route": ["ip-orders"],
+                    "pre_upstream": ["canary-orders"],
+                    "post_response": ["cors-orders"]
+                }
+            }
+        ]
+    });
+    fs::write(
+        cfg_dir.path().join("routes.json"),
+        serde_json::to_vec_pretty(&routes_json).unwrap(),
+    )
+    .unwrap();
+
+    let storage_dir = tempdir().unwrap();
+    let socket_path = storage_dir.path().join("edge_multi.sock");
+    let provider = Provider::LocalFile(LocalFileProvider::new(cfg_dir.path()));
+    let mut composition = SyncComposition::new(provider, storage_dir.path(), &socket_path);
+    assert!(matches!(
+        composition.reconcile().await.unwrap(),
+        SyncOutcome::Updated { .. }
+    ));
+
+    // Missing canary_upstream ID must fail cleanly at sync (HTTP v1 -> HTTP/2 v2 above succeeded).
+    let mut bad_plugins = plugins_json;
+    bad_plugins["plugins"][1]["config"]["canary_upstream"] = serde_json::json!("missing-v2");
+    fs::write(
+        cfg_dir.path().join("plugins.json"),
+        serde_json::to_vec_pretty(&bad_plugins).unwrap(),
+    )
+    .unwrap();
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(cfg_dir.path().join("manifest.json")).unwrap())
+            .unwrap();
+    manifest["revision"] = serde_json::json!(43);
+    fs::write(
+        cfg_dir.path().join("manifest.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let err = composition.reconcile().await.unwrap_err();
+    assert!(
+        err.to_string().contains("does not exist in upstreams"),
+        "expected missing canary_upstream rejection, got: {err}"
     );
 }

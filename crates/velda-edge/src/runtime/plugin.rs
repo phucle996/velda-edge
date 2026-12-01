@@ -1,4 +1,4 @@
-//! In-memory Route Plugin Plan Table and PBWW Background Scheduler (`runtime::plugin`).
+//! In-memory Route Plugin Plan Table (`runtime::plugin`).
 //!
 //! ```text
 //!   PluginConfig[]
@@ -6,19 +6,12 @@
 //!        ▼
 //!   instantiate_plugin() + wire_plugin_etps()
 //!        │
-//!        ├──► route.plugins ─► RoutePluginPlan (O(1) hot-path dispatch per route_id)
-//!        │
-//!        └──► loaded.pbww() (0..=100, phase-agnostic)
-//!               ├─ == 0 ─► Hot-path only (no shadow daemon spawned)
-//!               └─ > 0  ─► Greedy LPT Bin-Packing ─► shadow_shards[0..worker_count-1]
-//!                                                       │
-//!                                                       ▼
-//!                                               velda-shadow-{i} (SCHED_IDLE)
+//!        ├──► route.plugins       ─► RoutePluginPlan (O(1) hot-path dispatch per route_id)
+//!        └──► background_plugins  ─► reconcile_plugin_tasks (velda-plugin schedules by u8 task_weight)
 //! ```
 //!
-//! Pre-compiles declarative [`PluginConfig`] definitions into typed [`LoadedPlugin`] instances,
-//! builds O(1) lock-free [`RoutePluginPlan`] lookup tables, and partitions all background
-//! workloads across Shadow Workers purely by PBWW without distinguishing plugin phases.
+//! Pre-compiles declarative [`PluginConfig`] definitions into typed [`LoadedPlugin`] instances
+//! and builds O(1) lock-free [`RoutePluginPlan`] lookup tables for request hot paths.
 
 use std::sync::Arc;
 
@@ -39,11 +32,8 @@ use crate::error::EdgeError;
 pub struct PluginTable {
     /// O(1) integer lookup table: u16 -> RoutePluginPlan.
     pub routes: FxHashMap<u16, Arc<RoutePluginPlan>>,
-    /// Active plugins across all phases with non-zero Plugin Background Workload Weight (`pbww() > 0`).
+    /// Active plugins across all phases with non-zero `task_weight` (`> 0`).
     pub background_plugins: Vec<LoadedPlugin>,
-    /// Pre-computed background workloads partitioned across shadow workers by PBWW:
-    /// Index = worker_id (0..N-1) -> List of plugins executing background workloads on that shadow worker.
-    pub shadow_shards: Vec<Vec<LoadedPlugin>>,
     /// Canonical empty plan singleton used for routes without any declared plugins.
     pub empty_plan: Arc<RoutePluginPlan>,
 }
@@ -53,7 +43,6 @@ impl std::fmt::Debug for PluginTable {
         f.debug_struct("PluginTable")
             .field("routes_count", &self.routes.len())
             .field("background_plugins_count", &self.background_plugins.len())
-            .field("shadow_shards_count", &self.shadow_shards.len())
             .finish()
     }
 }
@@ -64,7 +53,6 @@ impl PluginTable {
         Self {
             routes: FxHashMap::default(),
             background_plugins: Vec::new(),
-            shadow_shards: Vec::new(),
             empty_plan: Arc::new(RoutePluginPlan::default()),
         }
     }
@@ -75,17 +63,6 @@ impl PluginTable {
     #[inline(always)]
     pub fn get_plan(&self, route_id: u16) -> &Arc<RoutePluginPlan> {
         self.routes.get(&route_id).unwrap_or(&self.empty_plan)
-    }
-
-    /// Returns the assigned plugins with background workloads for the specified shadow worker lane.
-    ///
-    /// If the worker lane index exceeds the partitioned shards, returns an empty slice.
-    #[inline(always)]
-    pub fn get_shadow_plugins(&self, worker_id: usize) -> &[LoadedPlugin] {
-        self.shadow_shards
-            .get(worker_id)
-            .map(|v| v.as_slice())
-            .unwrap_or(&[])
     }
 
     /// Returns `true` if the route has at least one active plugin hook.
@@ -103,37 +80,41 @@ pub fn build_plugin_table(
     listeners: &[ListenerConfig],
     etp_registry: &velda_etp::EtpRegistry,
 ) -> Result<PluginTable, EdgeError> {
-    // 1. Instantiate all available plugins against pre-loaded core upstream table
     let upstream_ids: Vec<&str> = upstreams.iter().map(|u| u.id.as_str()).collect();
     let mut available_plugins = FxHashMap::default();
     let mut background_plugins = Vec::new();
     for plugin_cfg in plugins {
+        if available_plugins.contains_key(&plugin_cfg.id) {
+            return Err(EdgeError::InvalidConfig {
+                detail: format!("Duplicate plugin ID '{}'", plugin_cfg.id),
+            });
+        }
         let loaded = instantiate_plugin(plugin_cfg, &upstream_ids).map_err(|e| {
             EdgeError::InvalidConfig {
                 detail: format!("Failed to instantiate plugin '{}': {e}", plugin_cfg.id),
             }
         })?;
-        let pbww = loaded.pbww();
-        if pbww > 100 {
+        let weight = loaded.task_weight();
+        if weight > 100 {
             return Err(EdgeError::InvalidConfig {
                 detail: format!(
-                    "Plugin '{}' declared invalid PBWW ({pbww}); valid range is 0..=100",
-                    plugin_cfg.id
+                    "Plugin '{}' declared invalid task_weight ({weight}); valid range is 0..=100",
+                    plugin_cfg.id,
                 ),
             });
         }
-        if pbww > 0 {
+        if weight > 0 {
             background_plugins.push(loaded.clone());
         }
         available_plugins.insert(plugin_cfg.id.clone(), loaded);
     }
 
-    // 1b. Wire External Third-Party (velda-etp) pool instances into ETP-backed plugins
+    // Wire External Third-Party (velda-etp) pool instances into ETP-backed plugins
     wire_plugin_etps(&available_plugins, etp_registry).map_err(|e| EdgeError::InvalidConfig {
         detail: format!("Failed to wire plugin ETPs: {e}"),
     })?;
 
-    // 2. Host Ingress Port Authority: register Traffic Ingress listeners with SocketManager
+    // Host Ingress Port Authority: register Traffic Ingress listeners with SocketManager
     let socket_manager = velda_sock::socket::global_socket_manager();
     for l in listeners {
         if let Ok(addr) = l.address.parse::<std::net::SocketAddr>() {
@@ -150,17 +131,15 @@ pub fn build_plugin_table(
         }
     }
 
-    // 3. Pre-index listeners by listener_id for O(1) protocol & streaming lookup
     let listener_map: FxHashMap<&str, &ListenerConfig> =
         listeners.iter().map(|l| (l.id.as_str(), l)).collect();
 
-    // 4. Pre-compile RoutePluginPlan for each route that specifies plugins
     let mut route_plans = FxHashMap::default();
     let empty_plan = Arc::new(RoutePluginPlan::default());
 
     for (idx, route) in routes.iter().enumerate() {
         if route.plugins.is_empty() {
-            continue; // Zero overhead: do not populate routes map for empty routes!
+            continue;
         }
 
         let listener = listener_map.get(route.listener.as_str()).copied();
@@ -190,65 +169,11 @@ pub fn build_plugin_table(
         }
     }
 
-    let worker_count = velda_core::hardware::global_hardware_topology()
-        .worker_threads
-        .max(1);
-    let shadow_shards = partition_background_plugins(&background_plugins, worker_count);
-
     Ok(PluginTable {
         routes: route_plans,
         background_plugins,
-        shadow_shards,
         empty_plan,
     })
-}
-
-/// Partitions plugins across `worker_count` shadow worker threads by PBWW
-/// (Plugin Background Workload Weight, `0..=100`) using deterministic Greedy LPT.
-///
-/// Plugins with `pbww() == 0` (hot-path only) are ignored. All plugins with `pbww() > 0`
-/// regardless of phase are sorted descending by PBWW and assigned greedily to the shadow
-/// worker core with the minimum accumulated load.
-pub fn partition_background_plugins(
-    plugins: &[LoadedPlugin],
-    worker_count: usize,
-) -> Vec<Vec<LoadedPlugin>> {
-    let worker_count = worker_count.max(1);
-    let mut shards: Vec<Vec<LoadedPlugin>> = (0..worker_count).map(|_| Vec::new()).collect();
-
-    let mut active_plugins: Vec<(u32, LoadedPlugin)> = plugins
-        .iter()
-        .filter_map(|p| {
-            let w = p.pbww();
-            if w > 0 { Some((w, p.clone())) } else { None }
-        })
-        .collect();
-
-    if active_plugins.is_empty() {
-        return shards;
-    }
-
-    if worker_count == 1 {
-        shards[0] = active_plugins.into_iter().map(|(_, p)| p).collect();
-        return shards;
-    }
-
-    // Sort all plugins descending by PBWW (LPT: heaviest first)
-    active_plugins.sort_by_key(|a| std::cmp::Reverse(a.0));
-
-    let mut core_loads = vec![0u32; worker_count];
-
-    // Greedily place each plugin into the core with the smallest current accumulated load.
-    for (pbww, plugin) in active_plugins {
-        let min_core = (0..worker_count)
-            .min_by_key(|&c| core_loads[c])
-            .unwrap_or(0);
-
-        shards[min_core].push(plugin);
-        core_loads[min_core] += pbww;
-    }
-
-    shards
 }
 
 #[cfg(test)]
@@ -262,172 +187,213 @@ mod tests {
         assert!(!table.has_plugins(non_existent));
         assert!(table.get_plan(non_existent).is_empty());
         assert!(table.background_plugins.is_empty());
-        assert!(table.get_shadow_plugins(0).is_empty());
-    }
-
-    struct MockBackgroundPlugin {
-        id: String,
-        pbww: u32,
-    }
-
-    impl velda_plugin::BackgroundPlugin for MockBackgroundPlugin {
-        fn id(&self) -> &str {
-            &self.id
-        }
-
-        fn pbww(&self) -> u32 {
-            self.pbww
-        }
-
-        fn run(
-            self: Arc<Self>,
-            _shutdown: tokio::sync::watch::Receiver<bool>,
-        ) -> velda_plugin::BackgroundTaskFuture {
-            Box::pin(async { Ok(()) })
-        }
-    }
-
-    struct MockHotPathPostPlugin {
-        id: String,
-        pbww: u32,
-    }
-
-    impl velda_plugin::post_response::PostResponsePlugin for MockHotPathPostPlugin {
-        fn id(&self) -> &str {
-            &self.id
-        }
-
-        fn pbww(&self) -> u32 {
-            self.pbww
-        }
-
-        fn on_response(
-            &self,
-            _req_state: &velda_core::RequestState,
-            _req: &velda_core::HeaderWorkspace,
-            _resp: &mut velda_core::L7Response,
-        ) {
-        }
-
-        fn capability(&self) -> velda_plugin::PluginCapability {
-            velda_plugin::PluginCapability::default()
-        }
-
-        fn supported_protocols(&self) -> velda_plugin::SupportedProtocols {
-            velda_plugin::SupportedProtocols::ALL_HTTP
-        }
     }
 
     #[test]
-    fn test_partition_background_plugins_single_core() {
-        let plugins: Vec<LoadedPlugin> = vec![
-            LoadedPlugin::Background(Arc::new(MockBackgroundPlugin {
-                id: "health_probe".into(),
-                pbww: 1,
-            })),
-            LoadedPlugin::Background(Arc::new(MockBackgroundPlugin {
-                id: "loki_log_shipper".into(),
-                pbww: 80,
-            })),
-            LoadedPlugin::PostResponse(Arc::new(MockHotPathPostPlugin {
-                id: "cors".into(),
-                pbww: 0,
-            })),
-        ];
-        let shards = partition_background_plugins(&plugins, 1);
-        assert_eq!(shards.len(), 1);
-        // cors (pbww == 0) must be filtered out
-        assert_eq!(shards[0].len(), 2);
+    fn test_build_plugin_table_retains_weighted_background_plugins() {
+        let probe_sock = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let probe_addr = probe_sock.local_addr().unwrap();
+        drop(probe_sock);
+
+        let plugins = vec![PluginConfig {
+            id: "health_probe".into(),
+            kind: "health_probe".into(),
+            config: serde_json::json!({
+                "listen": probe_addr.to_string(),
+                "liveness_path": "/livez",
+                "readiness_path": "/readyz",
+                "check_interval_ms": 1000,
+                "timeout_ms": 500
+            }),
+        }];
+        let table = build_plugin_table(&plugins, &[], &[], &[], &velda_etp::EtpRegistry::default())
+            .expect("build_plugin_table");
+
+        assert_eq!(table.background_plugins.len(), 1);
+        assert_eq!(table.background_plugins[0].id(), "health_probe");
+        assert!(table.background_plugins[0].task_weight() > 0);
     }
 
     #[test]
-    fn test_partition_background_plugins_pure_greedy_lpt() {
-        let plugins: Vec<LoadedPlugin> = vec![
-            LoadedPlugin::Background(Arc::new(MockBackgroundPlugin {
-                id: "health_probe".into(),
-                pbww: 1,
-            })),
-            LoadedPlugin::Background(Arc::new(MockBackgroundPlugin {
-                id: "jwt_auth_rotator".into(),
-                pbww: 5,
-            })),
-            LoadedPlugin::Background(Arc::new(MockBackgroundPlugin {
-                id: "acme_cert_rotator".into(),
-                pbww: 10,
-            })),
-            LoadedPlugin::Background(Arc::new(MockBackgroundPlugin {
-                id: "std_log_shipper".into(),
-                pbww: 15,
-            })),
-            LoadedPlugin::Background(Arc::new(MockBackgroundPlugin {
-                id: "statsd_exporter".into(),
-                pbww: 20,
-            })),
-            LoadedPlugin::PostResponse(Arc::new(MockHotPathPostPlugin {
-                id: "openai_token_quota".into(),
-                pbww: 30,
-            })),
-            LoadedPlugin::Background(Arc::new(MockBackgroundPlugin {
-                id: "otlp_metrics_exporter".into(),
-                pbww: 40,
-            })),
-            LoadedPlugin::Background(Arc::new(MockBackgroundPlugin {
-                id: "otlp_log_shipper".into(),
-                pbww: 70,
-            })),
-            LoadedPlugin::Background(Arc::new(MockBackgroundPlugin {
-                id: "loki_log_shipper".into(),
-                pbww: 80,
-            })),
-            LoadedPlugin::PostResponse(Arc::new(MockHotPathPostPlugin {
-                id: "hotpath_only_headers".into(),
-                pbww: 0,
-            })),
+    fn test_build_plugin_table_supports_multi_instance_id_and_kind_across_all_phases() {
+        use velda_core::StreamingMode;
+        use velda_sync::post_sync::listener::{
+            ListenerApplicationConfig, ListenerConfig, ListenerTransportConfig,
+        };
+        use velda_sync::post_sync::route::{RouteConfig, RouteMatch, RouteTimeouts};
+        use velda_sync::post_sync::upstream::parse_upstreams;
+
+        let upstream_entries: Vec<serde_json::Value> =
+            ["orders-v1", "orders-v2", "payments-v1", "payments-v2"]
+                .into_iter()
+                .map(|id| {
+                    serde_json::json!({
+                        "id": id,
+                        "mode": "endpoints",
+                        "protocol": { "transport": "tcp", "application": "http1", "streaming": [] },
+                        "endpoints": [{ "address": "127.0.0.1:8081", "weight": 100 }],
+                        "load_balancer": { "algorithm": "round_robin" },
+                        "timeouts": { "connect_ms": 2000, "request_ms": 5000, "idle_ms": 30000 }
+                    })
+                })
+                .collect();
+        let upstreams = parse_upstreams(
+            serde_json::json!({
+                "schema_version": 1,
+                "upstreams": upstream_entries
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        let listeners = vec![ListenerConfig {
+            id: "http-in".into(),
+            address: "0.0.0.0:8080".into(),
+            transport: ListenerTransportConfig {
+                protocol: "tcp".into(),
+            },
+            application: ListenerApplicationConfig {
+                protocol: "http1".into(),
+                version: None,
+                streaming: StreamingMode::DISABLED,
+            },
+            tls: Default::default(),
+            http1: None,
+            http2: None,
+            http3: None,
+            grpc: None,
+            raw: None,
+            telemetry_sampling: None,
+        }];
+        let plugins = vec![
+            PluginConfig {
+                id: "ip-orders".into(),
+                kind: "ip_filter".into(),
+                config: serde_json::json!({
+                    "mode": "allow",
+                    "allow_cidrs": ["10.0.0.0/8"],
+                    "deny_cidrs": [],
+                    "client_ip_source": "x_forwarded_for"
+                }),
+            },
+            PluginConfig {
+                id: "ip-payments".into(),
+                kind: "ip_filter".into(),
+                config: serde_json::json!({
+                    "mode": "deny",
+                    "allow_cidrs": [],
+                    "deny_cidrs": ["203.0.113.0/24"],
+                    "client_ip_source": "x_forwarded_for"
+                }),
+            },
+            PluginConfig {
+                id: "canary-orders".into(),
+                kind: "canary".into(),
+                config: serde_json::json!({
+                    "canary_upstream": "orders-v2",
+                    "ratio": 100,
+                    "rules": [],
+                    "hash_headers": ["x-user-id"]
+                }),
+            },
+            PluginConfig {
+                id: "canary-payments".into(),
+                kind: "canary".into(),
+                config: serde_json::json!({
+                    "canary_upstream": "payments-v2",
+                    "ratio": 500,
+                    "rules": [],
+                    "hash_headers": ["x-tenant-id"]
+                }),
+            },
+            PluginConfig {
+                id: "cors-orders".into(),
+                kind: "cors".into(),
+                config: serde_json::json!({
+                    "allow_origins": ["https://orders.example.com"],
+                    "allow_credentials": false,
+                    "expose_headers": []
+                }),
+            },
+        ];
+        let routes = vec![
+            RouteConfig {
+                id: "orders".into(),
+                kind: "l7".into(),
+                listener: "http-in".into(),
+                match_rule: RouteMatch {
+                    path_prefix: Some("/orders".into()),
+                    ..Default::default()
+                },
+                timeouts: RouteTimeouts::default(),
+                upstream: "orders-v1".into(),
+                session_affinity: None,
+                plugins: vec![
+                    "ip-orders".into(),
+                    "canary-orders".into(),
+                    "cors-orders".into(),
+                ],
+            },
+            RouteConfig {
+                id: "payments".into(),
+                kind: "l7".into(),
+                listener: "http-in".into(),
+                match_rule: RouteMatch {
+                    path_prefix: Some("/payments".into()),
+                    ..Default::default()
+                },
+                timeouts: RouteTimeouts::default(),
+                upstream: "payments-v1".into(),
+                session_affinity: None,
+                plugins: vec!["ip-payments".into(), "canary-payments".into()],
+            },
         ];
 
-        // 4 Cores: pure greedy LPT bin-packing across all phases with pbww > 0
-        let shards = partition_background_plugins(&plugins, 4);
-        assert_eq!(shards.len(), 4);
+        let table = build_plugin_table(
+            &plugins,
+            &routes,
+            &upstreams,
+            &listeners,
+            &velda_etp::EtpRegistry::default(),
+        )
+        .expect("multi-instance plugin table must build");
 
-        // 9 active plugins with pbww > 0 must be allocated (pbww == 0 excluded)
-        let total_allocated: usize = shards.iter().map(|s| s.len()).sum();
-        assert_eq!(total_allocated, 9);
-
-        // Every core must receive at least 1 plugin
-        for (i, shard) in shards.iter().enumerate() {
-            assert!(!shard.is_empty(), "Core {i} must have at least one plugin");
-        }
-
-        // Two heaviest workloads (loki: 80, otlp_log: 70) must naturally be separated on different cores
-        let mut loki_core = None;
-        let mut otlp_log_core = None;
-        for (core, shard) in shards.iter().enumerate() {
-            for p in shard {
-                if p.id() == "loki_log_shipper" {
-                    loki_core = Some(core);
-                }
-                if p.id() == "otlp_log_shipper" {
-                    otlp_log_core = Some(core);
-                }
-            }
-        }
-        assert_ne!(
-            loki_core, otlp_log_core,
-            "Loki and OTLP log shipper must naturally be on different cores"
+        let plan_orders = table.get_plan(0);
+        assert_eq!(
+            plan_orders.pre_route_hooks.as_ref().unwrap()[0].id(),
+            "ip-orders"
+        );
+        assert_eq!(
+            plan_orders.pre_upstream_hooks.as_ref().unwrap()[0].id(),
+            "canary-orders"
+        );
+        assert_eq!(
+            plan_orders.post_response_hooks.as_ref().unwrap()[0].id(),
+            "cors-orders"
         );
 
-        // Compute total PBWW per core and verify tight load balance
-        let core_loads: Vec<u32> = shards
-            .iter()
-            .map(|shard| shard.iter().map(|p| p.pbww()).sum())
-            .collect();
+        let plan_payments = table.get_plan(1);
+        assert_eq!(
+            plan_payments.pre_route_hooks.as_ref().unwrap()[0].id(),
+            "ip-payments"
+        );
+        assert_eq!(
+            plan_payments.pre_upstream_hooks.as_ref().unwrap()[0].id(),
+            "canary-payments"
+        );
+        assert!(plan_payments.post_response_hooks.is_none());
 
-        let max_load = *core_loads.iter().max().unwrap();
-        let min_load = *core_loads.iter().min().unwrap();
-        // Load variance must be minimal (<= 20) across all 4 cores
+        // Duplicate plugin IDs must fail fast
+        let dup = vec![plugins[0].clone(), plugins[0].clone()];
         assert!(
-            max_load - min_load <= 20,
-            "Max load {max_load} and min load {min_load} difference must be <= 20"
+            build_plugin_table(
+                &dup,
+                &[],
+                &upstreams,
+                &listeners,
+                &velda_etp::EtpRegistry::default()
+            )
+            .is_err()
         );
     }
 }

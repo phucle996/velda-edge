@@ -11,7 +11,7 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::ServerConfig;
-use velda_core::GrpcStatus;
+use velda_grpc::GrpcStatus;
 use velda_grpc::config::GrpcConfig;
 use velda_grpc::tcp::server::connection::GrpcServerConnection;
 
@@ -225,9 +225,10 @@ mod tests {
             ),
             std::net::SocketAddr::V6(v6) => (v6.ip().to_bits(), v6.port().to_be()),
         };
-        let mut connector = GrpcUpstreamConnector::connect(ip, port_be, None, &test_config, None)
-            .await
-            .expect("Failed to connect to real gRPC backend");
+        let mut connector =
+            GrpcUpstreamConnector::connect(ip, port_be, None, &test_config, None, None)
+                .await
+                .expect("Failed to connect to real gRPC backend");
 
         let mut req_body = BytesMut::new();
         encode_grpc_frame(b"{\"order_id\":\"ord_123\"}", false, &mut req_body);
@@ -289,9 +290,10 @@ mod tests {
             ),
             std::net::SocketAddr::V6(v6) => (v6.ip().to_bits(), v6.port().to_be()),
         };
-        let mut connector = GrpcUpstreamConnector::connect(ip, port_be, None, &test_config, None)
-            .await
-            .expect("Failed to connect to real gRPC backend");
+        let mut connector =
+            GrpcUpstreamConnector::connect(ip, port_be, None, &test_config, None, None)
+                .await
+                .expect("Failed to connect to real gRPC backend");
 
         let mut req_body = BytesMut::new();
         encode_grpc_frame(b"test", false, &mut req_body);

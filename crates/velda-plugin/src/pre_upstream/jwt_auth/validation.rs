@@ -40,7 +40,7 @@ pub const MAX_CACHE_TTL_SECS: u64 = 86_400;
 pub const DEFAULT_REFRESH_INTERVAL_SECS: u64 = 300;
 pub const MIN_REFRESH_INTERVAL_SECS: u64 = 10;
 pub const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 10;
-pub const DEFAULT_JWT_PBWW: u32 = 20;
+pub const DEFAULT_JWT_TASK_WEIGHT: u32 = 20;
 
 fn default_mode() -> String {
     "internal".to_string()
@@ -58,8 +58,8 @@ const fn default_true() -> bool {
     true
 }
 
-const fn default_pbww() -> u32 {
-    DEFAULT_JWT_PBWW
+const fn default_task_weight() -> u32 {
+    DEFAULT_JWT_TASK_WEIGHT
 }
 
 /// Declarative extraction source definition for JWT tokens.
@@ -112,9 +112,9 @@ pub struct JwtAuthConfig {
     /// When `external` mode also specifies a static key, keeps it as standby fallback while prioritizing ETP.
     #[serde(default = "default_true")]
     pub preserve_static_key: bool,
-    /// Plugin Background Workload Weight (`1..=100` in `external` mode; forced `0` in `internal`).
-    #[serde(default = "default_pbww")]
-    pub pbww: u32,
+    /// Background task scheduling weight (`1..=100` in `external` mode; forced `0` in `internal`).
+    #[serde(default = "default_task_weight")]
+    pub task_weight: u32,
     /// Ordered locations from which to extract the JWT token.
     pub token_sources: Vec<JwtTokenSourceConfig>,
     /// Whether to enforce expiration (`exp`) claim validation.
@@ -299,7 +299,7 @@ pub fn validate_jwt_auth_config(
                 "Plugin '{plugin_id}': mode 'internal' requires 'algorithm' and either 'secret_key' or 'public_key_pem'"
             )));
         }
-        cfg.pbww = 0;
+        cfg.task_weight = 0;
     } else {
         // MODE_EXTERNAL
         if cfg.etp_id.is_none() {
@@ -313,7 +313,7 @@ pub fn validate_jwt_auth_config(
         if cfg.request_timeout_secs == 0 {
             cfg.request_timeout_secs = DEFAULT_REQUEST_TIMEOUT_SECS;
         }
-        cfg.pbww = cfg.pbww.clamp(1, 100);
+        cfg.task_weight = cfg.task_weight.clamp(1, 100);
     }
 
     // 4. Validate Token Sources
@@ -478,7 +478,7 @@ mod tests {
         });
         let cfg = validate_jwt_auth_config("jwt_auth", &val).unwrap();
         assert_eq!(cfg.mode_bit(), MODE_INTERNAL);
-        assert_eq!(cfg.pbww, 0);
+        assert_eq!(cfg.task_weight, 0);
         assert_eq!(cfg.claims_to_headers.get("sub").unwrap(), "x-user-id");
 
         let pem = test_pkcs1_rsa_2048_pem();
@@ -513,7 +513,7 @@ mod tests {
         let cfg = validate_jwt_auth_config("jwt_auth", &ext).unwrap();
         assert_eq!(cfg.mode_bit(), MODE_EXTERNAL);
         assert_eq!(cfg.refresh_interval_secs, MIN_REFRESH_INTERVAL_SECS);
-        assert!(cfg.pbww > 0);
+        assert!(cfg.task_weight > 0);
         assert!(cfg.algorithm.is_none());
     }
 

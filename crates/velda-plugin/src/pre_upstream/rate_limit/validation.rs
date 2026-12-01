@@ -114,9 +114,9 @@ pub struct RateLimitConfig {
     #[serde(default = "default_max_entries")]
     pub max_entries: usize,
 
-    /// Plugin Background Workload Weight (`0..=100`). Automatically `0` when `etp_id` is `None`.
-    #[serde(default = "default_pbww")]
-    pub pbww: u32,
+    /// Scheduling weight (`0..=100`). Automatically `0` when `etp_id` is `None`.
+    #[serde(default = "default_task_weight")]
+    pub task_weight: u32,
 }
 
 fn default_rate_per_second() -> u64 {
@@ -143,7 +143,10 @@ fn default_max_entries() -> usize {
     65_536
 }
 
-fn default_pbww() -> u32 {
+/// Hard upper bound on `max_entries` per `rate_limit` instance to prevent accidental OOM reloads.
+pub const MAX_ALLOWED_ENTRIES: usize = 4_194_304;
+
+fn default_task_weight() -> u32 {
     20
 }
 
@@ -162,7 +165,7 @@ impl Default for RateLimitConfig {
             key_prefix: default_key_prefix(),
             sync_interval_ms: default_sync_interval_ms(),
             max_entries: default_max_entries(),
-            pbww: default_pbww(),
+            task_weight: default_task_weight(),
         }
     }
 }
@@ -194,9 +197,9 @@ pub fn validate_rate_limit_config(raw: &serde_json::Value) -> Result<RateLimitCo
             cfg.sync_interval_ms
         )));
     }
-    if cfg.max_entries < 64 {
+    if cfg.max_entries < 64 || cfg.max_entries > MAX_ALLOWED_ENTRIES {
         return Err(PluginError::Config(format!(
-            "rate_limit 'max_entries' ({}) must be >= 64",
+            "rate_limit 'max_entries' ({}) must be in 64..={MAX_ALLOWED_ENTRIES}",
             cfg.max_entries
         )));
     }
@@ -229,11 +232,11 @@ pub fn validate_rate_limit_config(raw: &serde_json::Value) -> Result<RateLimitCo
     }
 
     if cfg.etp_id.is_none() {
-        cfg.pbww = 0;
-    } else if cfg.pbww > 100 {
+        cfg.task_weight = 0;
+    } else if cfg.task_weight > 100 {
         return Err(PluginError::Config(format!(
-            "rate_limit 'pbww' ({}) must be in 0..=100",
-            cfg.pbww
+            "rate_limit 'task_weight' ({}) must be in 0..=100",
+            cfg.task_weight
         )));
     }
 
@@ -262,7 +265,7 @@ mod tests {
             "key_headers": ["x-tenant-id", "x-api-key", "client_ip"]
         });
         let parsed = validate_rate_limit_config(&valid_local).unwrap();
-        assert_eq!(parsed.pbww, 0);
+        assert_eq!(parsed.task_weight, 0);
         assert_eq!(parsed.key_strategy, KeyStrategy::Hierarchical);
 
         let valid_etp = serde_json::json!({
@@ -276,6 +279,11 @@ mod tests {
         });
         let parsed_etp = validate_rate_limit_config(&valid_etp).unwrap();
         assert_eq!(parsed_etp.etp_id.as_deref(), Some("pg-rl-sot"));
-        assert_eq!(parsed_etp.pbww, 20);
+        assert_eq!(parsed_etp.task_weight, 20);
+
+        let too_large = serde_json::json!({
+            "max_entries": MAX_ALLOWED_ENTRIES + 1
+        });
+        assert!(validate_rate_limit_config(&too_large).is_err());
     }
 }

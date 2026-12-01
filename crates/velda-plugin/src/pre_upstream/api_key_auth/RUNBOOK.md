@@ -1,105 +1,90 @@
 # API Key Authentication (`api_key_auth`) — Operations Runbook
 
-## 1. Parameter Reference
+## 1. Configuration Parameter Reference
 
-| Field | Type | Default | Constraints | Description |
-| :--- | :--- | :---: | :--- | :--- |
-| `header_name` | `String` | **Required** | RFC 9110 token | Request header on `HeaderWorkspace` (applies identically to HTTP and gRPC). |
-| `hide_credentials` | `bool` | `false` | — | Removes `header_name` before forwarding upstream. |
-| `cache_ttl_secs` | `u64` | `300` | `1..=86400` | Positive per-core cache TTL in seconds (`coarse_sec()`). |
-| `cache_slots_per_core` | `usize` | `256` | `256..=65536` | Positive cache slots per core (`16B/slot`), rounded up to power-of-2 (`256` = `4 KB/core`). |
-| `keys` | `Vec<ApiKeyEntryConfig>` | **Required** | Non-empty | List of valid API keys. |
-| `keys[].key` | `String` | **Required** | `1..=64` bytes | Secret API key token. |
-| `keys[].expires_at` | `u64` | `0` | Unix epoch sec | Expiration timestamp (`0` = never expires). |
-| `keys[].inject_headers` | `Map<String, String>` | `{}` | Valid RFC 9110 | Headers written (overwriting client headers) on match. |
+`ApiKeyAuthConfig` enforces `#[serde(deny_unknown_fields)]` and strict mode isolation (`local` vs `external`).
 
----
-
-## 2. Cache Sizing Guide (`k * 4096` Bytes / Core)
-
-Each cache slot occupies **`16` bytes**. Total per-core memory is $\text{cache\_slots\_per\_core} \times 16$ bytes (always an exact multiple of `4,096` bytes):
-
-| `cache_slots_per_core` | Memory / Core | Total for 8 Cores | Recommended Workload |
-| :---: | :---: | :---: | :--- |
-| `256` *(default)* | `4 KB` | `32 KB` | Standard B2B APIs (`<= 200` active keys) |
-| `1024` | `16 KB` | `128 KB` | Medium SaaS (`200–1,000` active keys) |
-| `4096` | `64 KB` | `512 KB` | High-cardinality multi-tenant (`1,000–10,000+` keys) |
+| Parameter | Type | Default | Constraints / Behavior |
+| :--- | :--- | :--- | :--- |
+| `mode` | `string` | `"local"` | `"local"` or `"external"`. |
+| `header_name` | `string` | **Required** | HTTP/gRPC header name trimmed & validated via `HeaderName` (no CRLF/nul). |
+| `strip_prefix` | `string \| null` | `null` | Case-insensitive scheme prefix (e.g. `"Bearer "` or `"ApiKey "`). Non-empty without `\r`/`\n`/`\0`. |
+| `query_param` | `string \| null` | `null` | Optional fallback URI query parameter name when `header_name` is absent. No whitespace or `=`. |
+| `hide_credentials` | `bool` | `false` | Removes `header_name` before forwarding upstream when authenticated via header. |
+| `cache_ttl_secs` | `u64` | `300` | Positive L3/DRAM cache TTL (`1..=86400` s), evaluated with `coarse_sec()`. |
+| `negative_ttl_secs` | `u64` | `30` | Negative cache TTL for `401 Unauthorized` keys (`0..=3600` s; `0` disables negative caching). |
+| `cache_slots_per_core` | `usize` | `256` | Requested L3 slots per worker core (`256..=65536`), bounded globally by `4 MiB` aggregate LLC cap. |
+| `keys` | `array` | `[]` | Required & non-empty in `"local"`; **must be empty** in `"external"`. Entries have `key` (`1..=4096` B, unique), `expires_at` (`u64`, `0` = never), `inject_headers` (`map<string,string>`). |
+| `etp_id` | `string \| null` | `null` | Required & non-empty in `"external"`; **must be null/absent** in `"local"`. Must reference a valid ETP in `etp.json`. |
+| `key_prefix` | `string` | `"velda:api_keys"` | Prefix for KV (`:`-joined), DynamoDB (`:`-joined), Vault KV, AWS SM, and S3 (`/`-joined). |
+| `table_name` | `string` | `"velda_api_keys"` | SQL/DynamoDB table identifier (`[A-Za-z_][A-Za-z0-9_.]*`, `<= 128` chars). |
+| `request_timeout_ms` | `u64` | `2000` | Per-lookup timeout across acquire + wire RTT (`100..=30000` ms). |
+| `fallback_behavior` | `string` | `"reject"` | Action when external ETP is unreachable (`ColdOutcome::Unavailable`): `"reject"` (`502 Bad Gateway`) or `"allow"` (`Action::Continue`). |
 
 ---
 
-## 3. Scenario-Based Multi-Key Recipes
+## 2. External Storage Schemas Across the 12 Supported Providers
 
-### Recipe A: Multi-Tenant B2B API (Mixed Permanent, Expiring & Internal Keys)
+In `"external"` mode, `api_key_auth` hashes incoming credentials into a 64-byte lowercase SHA-256 hex digest (`key_hex = sha256_hex(raw_key)`) so raw API keys never traverse SQL logs or sit unhashed in storage.
+
+Canonical JSON payload schema stored per key:
 ```json
 {
-  "id": "api_key_auth",
-  "config": {
-    "header_name": "x-api-key",
-    "hide_credentials": true,
-    "cache_ttl_secs": 300,
-    "cache_slots_per_core": 1024,
-    "keys": [
-      {
-        "key": "sk-live-acme-corp-99887766554433221100",
-        "expires_at": 0,
-        "inject_headers": {
-          "x-tenant-id": "acme",
-          "x-plan": "enterprise"
-        }
-      },
-      {
-        "key": "sk-trial-beta-partner-aabbccddeeff0011",
-        "expires_at": 1798761600,
-        "inject_headers": {
-          "x-tenant-id": "beta-partner",
-          "x-plan": "trial"
-        }
-      },
-      {
-        "key": "sk-svc-billing-worker-5544332211aabbcc",
-        "expires_at": 0,
-        "inject_headers": {
-          "x-tenant-id": "internal-billing",
-          "x-plan": "system"
-        }
-      }
-    ]
+  "active": true,
+  "revoked": false,
+  "expires_at": 0,
+  "inject_headers": {
+    "x-tenant-id": "acme-prod",
+    "x-plan": "enterprise"
   }
 }
 ```
+- `active` (optional, default `true`): Setting `false` returns `401 Unauthorized`.
+- `revoked` (optional, default `false`): Setting `true` returns `401 Unauthorized`.
+- `expires_at` (optional, default `0`): Unix epoch seconds. When `> 0` and `now >= expires_at`, returns `401 Unauthorized`; otherwise clamps cache lifetime to `min(now + cache_ttl_secs, expires_at)`.
 
-### Recipe B: gRPC Service-to-Service Authentication (`x-grpc-api-key`)
-gRPC metadata arrives in `HeaderWorkspace` identically to HTTP headers, so the exact same plugin protects gRPC routes:
-```json
-{
-  "id": "api_key_auth",
-  "config": {
-    "header_name": "x-grpc-api-key",
-    "hide_credentials": true,
-    "cache_ttl_secs": 600,
-    "cache_slots_per_core": 256,
-    "keys": [
-      {
-        "key": "grpc-order-svc-token-01",
-        "inject_headers": { "x-caller-service": "order-service" }
-      },
-      {
-        "key": "grpc-payment-svc-token-02",
-        "inject_headers": { "x-caller-service": "payment-service" }
-      }
-    ]
-  }
-}
-```
-
----
-
-## 4. Observability Signals
-
-| Signal | External Wire Output | Internal Semantic |
+### Backend Lookup Mapping
+| Backend Category | ETP Kinds | Lookup Format |
 | :--- | :--- | :--- |
-| **HTTP Reject** | `401 Unauthorized` (`www-authenticate: ApiKey realm="velda-edge"`) | `RejectReason::Unauthorized` |
-| **gRPC Reject** | `:status: 200`, `grpc-status: 16 (UNAUTHENTICATED)` | `RejectReason::Unauthorized` |
+| **RESP KV** | `redis`, `valkey`, `dragonfly`, `aws_elasticache`, `gcp_memorystore` | RESP2 `GET [etp_prefix:]<key_prefix>:<key_hex>` (supports Cluster `crc16_slot`, `-MOVED`, `-ASK`). |
+| **Upstash REST** | `upstash` | `GET <base_path>/get/<url_encoded([etp_prefix:]<key_prefix>:<key_hex>)>` reading JSON `"result"`. |
+| **DynamoDB** | `dynamodb` | SigV4 `GetItem` on `table_name` with key `{"pk":{"S":"<key_prefix>:<key_hex>"}}` (JSON `"payload.S"` or native attributes). |
+| **PostgreSQL** | `postgres` | 1-RTT Wire v3 `P+B+E+S`: `SELECT payload::text FROM <table_name> WHERE key_hash = $1 LIMIT 1`. |
+| **MySQL** | `mysql` | `COM_QUERY`: `SELECT payload FROM <table_name> WHERE key_hash = '<key_hex>' LIMIT 1`. |
+| **HashiCorp Vault** | `vault` | `GET /v1/<key_prefix>/<key_hex>` (automatically unwraps KV v2 `data.data` or KV v1 `data`). |
+| **AWS Secrets Manager** | `aws_secrets_manager` | SigV4 `GetSecretValue` with `SecretId = "<key_prefix>/<key_hex>"` (`400 ResourceNotFoundException` -> `401`). |
+| **S3 / MinIO / R2** | `s3` | SigV4 `GET /<bucket?>/<key_prefix>/<key_hex>` (`404` -> `401`). |
+
+---
+
+## 3. Recommended Deployment Presets
+
+### 3.1 PostgreSQL DDL Template
+```sql
+CREATE TABLE IF NOT EXISTS velda_api_keys (
+    key_hash   CHAR(64) PRIMARY KEY,
+    payload    JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+```
+
+### 3.2 High-Security Edge API Gateway (`external` Vault KV v2 + Anti-Spray)
+- Set `cache_ttl_secs: 60`, `negative_ttl_secs: 15`, `fallback_behavior: "reject"`, `hide_credentials: true`, and `key_prefix: "secret/data/api_keys"`.
+- Vault tokens are fetched & refreshed automatically via `VaultEtp::resolve_token()` (supports both static tokens and AppRole).
+
+### 3.3 Ultra-Low Latency Static Keys (`local` Mode)
+- Set `mode: "local"`, omit `etp_id`, populate `keys[]`, and ensure `cache_slots_per_core >= 2 * active_keys / workers` (clamped between `256` and `65536`).
+
+---
+
+## 4. Wire Contract & Observability Signals
+
+- **Valid key**: `Action::Continue`; strips `header_name` when authenticated via header with `hide_credentials: true`; writes all `inject_headers` via `insert_prehashed` overwriting any client-supplied headers with identical names.
+- **Missing, malformed, `> 4096 B`, expired, revoked, or unknown key**: Returns `InternalStatus::Unauthorized` (wire `401 Unauthorized`), without leaking distinction between expired vs missing keys.
+- **External ETP timeout/network error/5xx**:
+  - `fallback_behavior == "reject"` -> `InternalStatus::UpstreamError` (wire `502 Bad Gateway`).
+  - `fallback_behavior == "allow"` -> `Action::Continue`.
+- **Logs (`target = "velda_plugin::api_key_auth"`)**: Structured `tracing::warn!` records exact `provider`, `etp_id`, status codes, or I/O errors when ETP lookups fail.
 
 ---
 
@@ -107,6 +92,7 @@ gRPC metadata arrives in `HeaderWorkspace` identically to HTTP headers, so the e
 
 | Symptom | Root Cause | Resolution |
 | :--- | :--- | :--- |
-| **Valid key suddenly returns 401** | Key `expires_at` passed `coarse_sec()`. | Update `expires_at` (or rotate key) in `plugins.json` and sync. |
-| **Key rejected during config load** | Key exceeds `64` bytes (`MAX_API_KEY_LEN`), is empty, or is duplicated. | Ensure all keys are unique and within `1..=64` bytes. |
-| **Client spoofs `x-tenant-id` header** | Upstream header was not listed in `inject_headers` for overwrite. | Add `"x-tenant-id"` to `inject_headers` on each valid key entry. |
+| `velda-sync` logs `Validation error in plugins: Plugin 'api_key_auth' ...` | Cross-mode field conflict (e.g., setting `keys` with `mode: "external"`, `etp_id` with `mode: "local"`, or non-storage `etp_id` like `kafka`). | Remove conflicting fields in `plugins.json` and reference one of the 12 supported storage ETP kinds. |
+| Valid external keys return `401 Unauthorized` despite existing in DB/Vault/Redis | Mismatched `key_prefix` (e.g. missing `"secret/data/..."` for Vault KV v2), key stored unhashed instead of lowercase 64-char SHA-256 hex, or `"active": false` / past `expires_at`. | Re-check exact hash with `printf '%s' "$KEY" \| sha256sum` and verify payload path and JSON fields. |
+| Client receives `502 Bad Gateway` on cold misses | External ETP pool unreachable, wrong port/TLS config in `etp.json`, or PostgreSQL/MySQL table/column schema missing. | Check `journalctl -u velda-edge` under `velda_plugin::api_key_auth`; test ETP connectivity from gateway host. |
+| Spoofed client identity headers observed at backend | Upstream header name in `inject_headers` differs in spelling or missing key entry for an unauthenticated route. | Confirm `api_key_auth` is attached in `routes.json` `pre_upstream` for the matched route. |

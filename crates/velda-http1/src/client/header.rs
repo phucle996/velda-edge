@@ -6,6 +6,8 @@
 use http::header::HeaderName;
 use velda_core::HeaderWorkspace;
 
+use crate::simd::{H1_BIT_CONNECTION, H1_HOP_BY_HOP_MASK, H1_KEY_CONNECTION, h1_is_indexed};
+
 /// Standard hop-by-hop headers that must be stripped by intermediaries (RFC 9112 Section 7.6.1).
 pub const HOP_BY_HOP: &[&str] = &[
     "connection",
@@ -45,18 +47,24 @@ fn is_hop_by_hop(name: &HeaderName) -> bool {
 }
 
 /// Strips RFC 9112 hop-by-hop headers and any header nominated in the `Connection` header value.
+#[inline]
 pub fn sanitize_headers(headers: &mut HeaderWorkspace) {
     if headers.is_empty() {
         return;
     }
+    let mask = headers.proto_mask();
+    let indexed = h1_is_indexed(mask);
+    if indexed && (mask & H1_HOP_BY_HOP_MASK) == 0 {
+        return;
+    }
 
     let mut custom_stack: [Option<HeaderName>; 16] = [const { None }; 16];
-    let mut custom_count = 0;
+    let mut custom_count = 0usize;
     let mut custom_heap: Option<Vec<HeaderName>> = None;
 
-    // Iterate across all Connection header entries (RFC 9110 Section 7.6.1)
-    if headers.contains_key(http::header::CONNECTION) {
-        for conn in headers.get_all(http::header::CONNECTION) {
+    // Iterate across all Connection header entries only when present (RFC 9110 Section 7.6.1).
+    if !indexed || (mask & H1_BIT_CONNECTION) != 0 {
+        for conn in headers.get_all_prehashed(&H1_KEY_CONNECTION) {
             if let Ok(conn_str) = conn.to_str() {
                 for part in conn_str.split(',') {
                     let trimmed = part.trim();
@@ -65,7 +73,6 @@ pub fn sanitize_headers(headers: &mut HeaderWorkspace) {
                         || trimmed.eq_ignore_ascii_case("close")
                         || trimmed.eq_ignore_ascii_case("upgrade")
                     {
-                        // Standard connection tokens: handled by hop-by-hop stripping, skip custom header parsing
                         continue;
                     }
                     if let Ok(name) = HeaderName::from_bytes(trimmed.as_bytes()) {
@@ -81,39 +88,25 @@ pub fn sanitize_headers(headers: &mut HeaderWorkspace) {
         }
     }
 
-    // Fast-path: Collect up to 8 hop-by-hop headers on stack per pass; loop only if > 8 are present.
-    loop {
-        let mut to_remove_stack: [Option<HeaderName>; 8] = [const { None }; 8];
-        let mut to_remove_count = 0usize;
-        let mut hit_cap = false;
-        for (name, _) in headers.iter() {
-            if is_hop_by_hop(name) {
-                if to_remove_count < to_remove_stack.len() {
-                    to_remove_stack[to_remove_count] = Some(name.clone());
-                    to_remove_count += 1;
-                } else {
-                    hit_cap = true;
-                    break;
-                }
+    // Single-pass in-place compaction (zero temporary clone/remove roundtrips).
+    let custom_slice = &custom_stack[..custom_count];
+    headers.retain(|name, _| {
+        if is_hop_by_hop(name) {
+            return false;
+        }
+        for c in custom_slice.iter().flatten() {
+            if name == c {
+                return false;
             }
         }
-        for name in to_remove_stack[..to_remove_count].iter().flatten() {
-            headers.remove(name.as_str());
+        if let Some(ref heap) = custom_heap
+            && heap.iter().any(|c| c == name)
+        {
+            return false;
         }
-        if !hit_cap {
-            break;
-        }
-    }
-
-    // Remove custom headers nominated by Connection header
-    for name in custom_stack[..custom_count].iter().flatten() {
-        headers.remove(name.as_str());
-    }
-    if let Some(heap) = custom_heap {
-        for name in heap {
-            headers.remove(name.as_str());
-        }
-    }
+        true
+    });
+    headers.clear_proto_mask_bits(H1_HOP_BY_HOP_MASK);
 }
 
 #[cfg(test)]

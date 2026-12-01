@@ -5,12 +5,11 @@
 //! over pre-established stream connections.
 
 use bytes::{BufMut, BytesMut};
-use http::header::CONTENT_LENGTH;
 use http::{Method, Uri};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use velda_core::{Body, HeaderWorkspace};
 
-use crate::error::Http1Error;
+use crate::outcome::Http1Outcome;
 use crate::server::request::Http1ServerRequestHead;
 
 /// Encodes an HTTP/1.1 request line (method, path and query, version).
@@ -34,8 +33,10 @@ pub fn encode_request_head(
     body_len: Option<usize>,
     dst: &mut BytesMut,
 ) {
-    // Fast O(1) capacity estimation: avoids redundant pass over all header keys & values
-    dst.reserve(128 + headers.len() * 48);
+    // Fast O(1) capacity estimation: avoids redundant pass over all header keys & values.
+    // `ensure_io_buf` pulls a recycled buffer from the worker-local LIFO cache when `dst` is empty.
+    let needed = 128 + headers.len() * 48;
+    crate::server::connection::ensure_io_buf(dst, needed.max(4096));
 
     encode_request_line(method, uri, dst);
     for (name, val) in headers.iter() {
@@ -46,7 +47,9 @@ pub fn encode_request_head(
     }
 
     if let Some(len) = body_len
-        && !headers.contains_key(CONTENT_LENGTH)
+        && (!crate::simd::h1_has_bit(headers.proto_mask(), crate::simd::H1_BIT_CONTENT_LENGTH)
+            || (!crate::simd::h1_is_indexed(headers.proto_mask())
+                && !headers.contains_prehashed(&crate::simd::H1_KEY_CONTENT_LENGTH)))
     {
         dst.put_slice(b"content-length: ");
         let mut itoa_buf = itoa::Buffer::new();
@@ -60,6 +63,7 @@ pub fn encode_request_head(
 /// Serializes and writes request parts directly to upstream stream using vectored I/O.
 ///
 /// Eliminates user-space copying of body payload into `write_buf` and coalesces headers + body into a single syscall.
+/// After the flush, `write_buf` is returned to the worker-local LIFO cache.
 pub async fn send_request_parts<IO>(
     method: &Method,
     uri: &Uri,
@@ -67,7 +71,7 @@ pub async fn send_request_parts<IO>(
     body: &Body,
     stream: &mut IO,
     write_buf: &mut BytesMut,
-) -> Result<(), Http1Error>
+) -> Result<(), Http1Outcome>
 where
     IO: AsyncWrite + Unpin,
 {
@@ -80,12 +84,22 @@ where
     encode_request_head(method, uri, headers, body_len, write_buf);
 
     if body.is_empty() {
-        stream.write_all(write_buf).await?;
+        stream
+            .write_all(write_buf)
+            .await
+            .map_err(Http1Outcome::Io)?;
+        write_buf.clear();
+        crate::server::connection::recycle_io_buf(write_buf, 16_384);
     } else {
         let b_slice = body.as_slice();
         if b_slice.len() <= 65536 {
             write_buf.extend_from_slice(b_slice);
-            stream.write_all(write_buf).await?;
+            stream
+                .write_all(write_buf)
+                .await
+                .map_err(Http1Outcome::Io)?;
+            write_buf.clear();
+            crate::server::connection::recycle_io_buf(write_buf, 16_384);
             return Ok(());
         }
 
@@ -103,9 +117,12 @@ where
             } else {
                 &mut io_slices[..]
             };
-            let n = stream.write_vectored(active).await?;
+            let n = stream
+                .write_vectored(active)
+                .await
+                .map_err(Http1Outcome::Io)?;
             if n == 0 {
-                return Err(Http1Error::Io(std::io::Error::new(
+                return Err(Http1Outcome::Io(std::io::Error::new(
                     std::io::ErrorKind::WriteZero,
                     "failed to write whole request",
                 )));
@@ -118,12 +135,14 @@ where
                 b_slice = &b_slice[rem..];
             }
         }
+        write_buf.clear();
+        crate::server::connection::recycle_io_buf(write_buf, 16_384);
     }
     Ok(())
 }
 
 /// Writes an RFC 9112 chunk to an HTTP/1.1 stream using vectored I/O without copying payload bytes.
-pub async fn send_chunk_vectored<IO>(stream: &mut IO, chunk: &[u8]) -> Result<(), Http1Error>
+pub async fn send_chunk_vectored<IO>(stream: &mut IO, chunk: &[u8]) -> Result<(), Http1Outcome>
 where
     IO: AsyncWrite + Unpin,
 {
@@ -147,9 +166,12 @@ where
         } else {
             &mut io_slices[2..]
         };
-        let n = stream.write_vectored(active).await?;
+        let n = stream
+            .write_vectored(active)
+            .await
+            .map_err(Http1Outcome::Io)?;
         if n == 0 {
-            return Err(Http1Error::Io(std::io::Error::new(
+            return Err(Http1Outcome::Io(std::io::Error::new(
                 std::io::ErrorKind::WriteZero,
                 "failed to write whole chunk",
             )));

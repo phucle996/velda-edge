@@ -39,7 +39,6 @@ use velda_core::clock::coarse_sec;
 use velda_core::{HeaderWorkspace, L7Response};
 use velda_etp::EtpInstance;
 
-use crate::BackgroundTaskFuture;
 use crate::capability::{AccessLevel, PluginCapability, SupportedProtocols};
 use crate::config::PluginConfig;
 use crate::error::PluginError;
@@ -142,10 +141,10 @@ impl PostResponsePlugin for OpenAiTokenQuotaPlugin {
     }
 
     #[inline(always)]
-    fn pbww(&self) -> u32 {
+    fn task_weight(&self) -> u8 {
         match self.mode {
             QuotaMode::Local => 0,
-            QuotaMode::Distributed => self.shadow_weight,
+            QuotaMode::Distributed => self.shadow_weight.min(100) as u8,
         }
     }
 
@@ -164,26 +163,26 @@ impl PostResponsePlugin for OpenAiTokenQuotaPlugin {
         Ok(())
     }
 
-    fn run_background(
+    fn spawn_task(
         self: Arc<Self>,
+        handle: &crate::task::TaskHandle,
         shutdown: tokio::sync::watch::Receiver<bool>,
-    ) -> Option<BackgroundTaskFuture> {
-        if self.mode != QuotaMode::Distributed {
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let weight = self.task_weight();
+        if self.mode != QuotaMode::Distributed || weight == 0 {
             return None;
         }
-        let provider = match self.provider.get() {
-            Some(p) => p.clone(),
-            None => {
-                let msg = format!(
-                    "Plugin '{}' (openai_token_quota) has no attached KV ETP for etp_id '{}'",
-                    self.id,
-                    self.etp_id.as_deref().unwrap_or("")
-                );
-                return Some(Box::pin(async move { Err(PluginError::Config(msg)) }));
-            }
+        let Some(provider) = self.provider.get().cloned() else {
+            tracing::error!(
+                plugin = %self.id,
+                etp_id = %self.etp_id.as_deref().unwrap_or(""),
+                "openai_token_quota plugin has no attached KV ETP"
+            );
+            return None;
         };
+        let plugin_id = self.id.clone();
         let params = QuotaSyncParams {
-            plugin_id: self.id.clone(),
+            plugin_id: plugin_id.clone(),
             arena: Arc::clone(&self.ledger),
             notify: Arc::clone(&self.refill_notify),
             connected: Arc::clone(&self.redis_connected),
@@ -191,9 +190,20 @@ impl PostResponsePlugin for OpenAiTokenQuotaPlugin {
             micro_quota_batch: self.micro_quota_batch,
             batch_users: self.batch_users,
             sync_interval_ms: self.sync_interval_ms,
-            pbww: self.shadow_weight,
+            task_weight: self.shadow_weight,
         };
-        Some(Box::pin(run_sync_loop(params, shutdown)))
+        Some(crate::task::spawn_task(
+            handle,
+            crate::task::Task {
+                name: "openai_token_quota_sync",
+                task_weight: weight,
+                fut: async move {
+                    if let Err(e) = run_sync_loop(params, shutdown).await {
+                        tracing::error!(plugin = %plugin_id, error = %e, "openai_token_quota sync exited with error");
+                    }
+                },
+            },
+        ))
     }
 
     #[inline(always)]
@@ -325,6 +335,7 @@ mod tests {
         velda_core::clock::init_clock();
         let cfg = PluginConfig {
             id: "openai_token_quota".to_string(),
+            kind: "openai_token_quota".to_string(),
             config: json!({
                 "consumer_id_headers": ["x-tenant-id"]
             }),
@@ -354,6 +365,7 @@ mod tests {
         velda_core::clock::init_clock();
         let cfg = PluginConfig {
             id: "openai_token_quota".to_string(),
+            kind: "openai_token_quota".to_string(),
             config: json!({
                 "mode": "local",
                 "consumer_id_headers": ["x-tenant-id", "x-user-id"],

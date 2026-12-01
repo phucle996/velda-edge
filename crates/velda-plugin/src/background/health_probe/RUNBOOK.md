@@ -11,9 +11,9 @@ Every configuration parameter is strictly validated by `validation.rs` at bootst
 | Field | Type | Validation Constraints | Operational Description | Recommended Production Value |
 | :--- | :---: | :--- | :--- | :--- |
 | `listen` | `String` | Non-empty; must parse into a valid `std::net::SocketAddr` (`IP:PORT`). | Dedicated IP:Port socket to bind and serve health check traffic. Must not overlap with any traffic listener. | `"0.0.0.0:9091"` |
-| `liveness_path` | `String` | Must start with `/`; $\le 8$ bytes for SWAR acceleration (e.g. `"/livez"`). | HTTP request path for liveness probes. Returns `200 OK` when process is responsive; `503` if deadlocked. | `"/livez"` |
-| `readiness_path` | `String` | Must start with `/`; $\le 8$ bytes for SWAR acceleration (e.g. `"/readyz"`). | HTTP request path for readiness probes. Returns `200 OK` when ready to serve traffic; `503` when draining or initializing. | `"/readyz"` |
-| `check_interval_ms` | `u64` | `100` to `60_000` ms. | Background health assessment cadence. Determines how frequently internal subsystem health flags are synchronized. | `1000` (1s) |
+| `liveness_path` | `String` | Must start with `/`, contain no whitespace, and differ from `readiness_path`; $\le 8$ bytes for SWAR acceleration (e.g. `"/livez"`). | HTTP request path for liveness probes. Returns `200 OK` when process is responsive; `503` if deadlocked. | `"/livez"` |
+| `readiness_path` | `String` | Must start with `/`, contain no whitespace, and differ from `liveness_path`; $\le 8$ bytes for SWAR acceleration (e.g. `"/readyz"`). | HTTP request path for readiness probes. Returns `200 OK` when ready to serve traffic; `503` when draining or initializing. | `"/readyz"` |
+| `check_interval_ms` | `u64` | `100` to `60_000` ms. | Upper bound for `timeout_ms` (`timeout_ms <= check_interval_ms`) and length of the shutdown drain window (`min(check_interval_ms, 500)` ms during which `/readyz` keeps answering `503`). | `1000` (1s) |
 | `timeout_ms` | `u64` | `100` to `30_000` ms; must be $\le \text{check\_interval\_ms}$. | Hard per-connection execution timeout. Aborts slowloris probes, stalled handshakes, or hung TCP sockets. | `500` (500ms) |
 
 ---

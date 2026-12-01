@@ -17,7 +17,7 @@ use std::time::Instant;
 use bytes::Bytes;
 use http::header::{CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER};
 use http::{HeaderName, HeaderValue, StatusCode};
-use velda_core::{Action, L7Request, L7Response, RejectReason};
+use velda_core::{Action, InternalStatus, L7Request, L7Response};
 use velda_etp::EtpInstance;
 
 use super::algorithm::{CompiledDecision, ShardedMeteringState};
@@ -96,9 +96,9 @@ impl PreUpstreamPlugin for ApiMeteringPlugin {
     }
 
     #[inline(always)]
-    fn pbww(&self) -> u32 {
+    fn task_weight(&self) -> u8 {
         if self.config.etp_id.is_some() {
-            self.config.pbww.clamp(1, 100)
+            self.config.task_weight.clamp(1, 100) as u8
         } else {
             0
         }
@@ -115,33 +115,50 @@ impl PreUpstreamPlugin for ApiMeteringPlugin {
         Ok(())
     }
 
-    fn run_background(
+    fn spawn_task(
         self: Arc<Self>,
+        handle: &crate::task::TaskHandle,
         shutdown: tokio::sync::watch::Receiver<bool>,
-    ) -> Option<crate::BackgroundTaskFuture> {
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let weight = self.task_weight();
+        if weight == 0 {
+            return None;
+        }
         let etp_id = self.config.etp_id.as_deref()?;
-        let provider = match self.provider.get() {
-            Some(p) => p.clone(),
-            None => {
-                let msg = format!(
-                    "Plugin '{}' (api_metering) has no attached KV ETP for etp_id '{}'",
-                    self.id, etp_id
-                );
-                return Some(Box::pin(async move { Err(PluginError::Config(msg)) }));
-            }
+        let Some(provider) = self.provider.get().cloned() else {
+            tracing::error!(
+                plugin = %self.id,
+                etp_id = %etp_id,
+                "api_metering plugin has no attached KV ETP"
+            );
+            return None;
         };
         let state = Arc::clone(&self.state);
         let initial_balance = self.config.initial_balance_micro_credits;
         let sync_interval_ms = self.config.sync_interval_ms;
         let key_prefix = self.config.key_prefix.clone();
-        Some(Box::pin(run_sync_loop(
-            provider,
-            state,
-            sync_interval_ms,
-            key_prefix,
-            initial_balance,
-            shutdown,
-        )))
+        let plugin_id = self.id.clone();
+        Some(crate::task::spawn_task(
+            handle,
+            crate::task::Task {
+                name: "api_metering_sync",
+                task_weight: weight,
+                fut: async move {
+                    if let Err(e) = run_sync_loop(
+                        provider,
+                        state,
+                        sync_interval_ms,
+                        key_prefix,
+                        initial_balance,
+                        shutdown,
+                    )
+                    .await
+                    {
+                        tracing::error!(plugin = %plugin_id, error = %e, "api_metering sync task exited with error");
+                    }
+                },
+            },
+        ))
     }
 
     fn capability(&self) -> PluginCapability {
@@ -347,7 +364,7 @@ fn handle_exhausted(
             req.headers
                 .insert_bypass(X_METERING_EXHAUSTED.clone(), TRUE_VAL);
 
-            Action::Reject(RejectReason::TooManyRequests)
+            Action::Status(InternalStatus::RateLimited)
         }
         ExhaustedAction::Passthrough => Action::Continue,
     }

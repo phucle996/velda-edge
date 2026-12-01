@@ -1,22 +1,39 @@
 //! Layer 7 HTTP/1.1 Upstream managing endpoint selection, connection establishment, and pipe forwarding.
+//!
+//! ```text
+//!  Http1Upstream::acquire()
+//!    ├─ [Fast Sync Path] try_acquire_pooled():
+//!    │     with_thread_endpoints() ──► LB.select() ──► PoolManager.acquire_with_lifetime()
+//!    │       (0 Future, 0 Arc::clone)      │ HIT
+//!    │                                     ▼
+//!    │                               Http1Lease<'_> (&PoolManager, lazy LIFO buffers)
+//!    └─ [Cold Miss Path] acquire_cold() (Pin<Box<dyn Future>>, #[cold]):
+//!          execute() -> yield_now() -> Pool re-check -> connect() -> Http1Lease<'_>
+//!
+//!  Http1Lease::drop():
+//!    recycle_io_buf(read_buf/write_buf) -> coarse_instant() -> PoolManager.release()
+//! ```
 
+use std::future::Future;
 use std::ops::{Deref, DerefMut};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use velda_connection_pool::{PoolConfig, PoolManager, PoolableResource};
 use velda_core::StreamingMode;
 pub use velda_http1::client::connector::UpstreamHttp1Stream;
+use velda_http1::server::connection::{ensure_io_buf, recycle_io_buf};
 use velda_http1::strategy::Http1PipeStrategy;
 use velda_tls::TlsClientEngine;
 
 use crate::error::EdgeError;
 use crate::upstream::lb::EdgeUpstream;
 
-/// Pooled HTTP/1.1 client connection resource with pre-allocated wire buffers.
+/// Pooled HTTP/1.1 client connection resource with optional lazy wire buffers.
 #[derive(Debug)]
 pub struct Http1ClientResource {
     pub stream: UpstreamHttp1Stream,
@@ -24,17 +41,20 @@ pub struct Http1ClientResource {
     pub write_buf: bytes::BytesMut,
     pub created_at: Instant,
     pub last_used_at: Instant,
+    pub last_used_coarse_ms: u64,
 }
 
-/// Idle age threshold below which a recently used socket is considered healthy without probing syscalls.
-const RECENT_USAGE_HEALTHY_THRESHOLD: Duration = Duration::from_millis(500);
+/// Idle age threshold (ms) below which a recently used socket is considered healthy without probing syscalls.
+const RECENT_USAGE_HEALTHY_THRESHOLD_MS: u64 = 500;
 
 impl PoolableResource for Http1ClientResource {
+    #[inline]
     fn is_healthy(&self) -> bool {
-        // Fast-path: Sockets utilized within the last 500ms are actively hot in the kernel TCP stack.
-        // Bypasses the try_read() syscall completely (0 syscalls, pure RAM lookup).
-        // Only probes sockets that have sat idle for >= 500ms.
-        if self.last_used_at.elapsed() < RECENT_USAGE_HEALTHY_THRESHOLD {
+        // Fast-path: Sockets utilized within the last 500ms (coarse 100ms tick) are hot in kernel TCP.
+        // Bypasses both try_read() syscall and Instant::now() pvclock read.
+        if velda_core::clock::coarse_millis().saturating_sub(self.last_used_coarse_ms)
+            < RECENT_USAGE_HEALTHY_THRESHOLD_MS
+        {
             return true;
         }
         self.stream.is_healthy()
@@ -51,11 +71,13 @@ impl PoolableResource for Http1ClientResource {
     }
 
     fn touch(&mut self) {
-        self.last_used_at = Instant::now();
+        self.last_used_at = velda_core::clock::coarse_instant();
+        self.last_used_coarse_ms = velda_core::clock::coarse_millis();
     }
 
     fn touch_at(&mut self, now: Instant) {
         self.last_used_at = now;
+        self.last_used_coarse_ms = velda_core::clock::coarse_millis();
     }
 
     fn on_cold_store(&mut self) {
@@ -69,21 +91,21 @@ impl PoolableResource for Http1ClientResource {
 
 /// RAII lease guard for an acquired HTTP/1.1 upstream stream.
 ///
-/// Automatically returns healthy connections and pre-warmed buffers to the pool on drop,
-/// or closes them if marked as non-reusable (e.g. after stream errors or `Connection: close`).
-pub struct Http1Lease {
+/// Borrows the owning [`PoolManager`] directly (zero `Arc` refcount bouncing) and returns
+/// healthy connections to the pool on drop while recycling empty buffers to the worker LIFO cache.
+pub struct Http1Lease<'a> {
     stream: Option<UpstreamHttp1Stream>,
     pub read_buf: bytes::BytesMut,
     pub write_buf: bytes::BytesMut,
     pub endpoint: (u128, u16),
-    pool: Arc<PoolManager<(u128, u16), Http1ClientResource>>,
+    pool: &'a PoolManager<(u128, u16), Http1ClientResource>,
     reusable: bool,
     pub is_reused: bool,
     created_at: Instant,
     pub proxy_buffer_size: usize,
 }
 
-impl Http1Lease {
+impl<'a> Http1Lease<'a> {
     /// Marks the leased connection as dirty/closed, preventing its return to the pool.
     #[inline]
     pub fn mark_closed(&mut self) {
@@ -93,6 +115,7 @@ impl Http1Lease {
     /// Borrows the active stream handle and pooled read buffer simultaneously.
     #[inline]
     pub fn split_read(&mut self) -> (&mut UpstreamHttp1Stream, &mut bytes::BytesMut) {
+        ensure_io_buf(&mut self.read_buf, 4096);
         (
             self.stream.as_mut().expect("stream must be active"),
             &mut self.read_buf,
@@ -102,6 +125,7 @@ impl Http1Lease {
     /// Borrows the active stream handle and pooled write buffer simultaneously.
     #[inline]
     pub fn split_write(&mut self) -> (&mut UpstreamHttp1Stream, &mut bytes::BytesMut) {
+        ensure_io_buf(&mut self.write_buf, 4096);
         (
             self.stream.as_mut().expect("stream must be active"),
             &mut self.write_buf,
@@ -117,6 +141,8 @@ impl Http1Lease {
         &mut bytes::BytesMut,
         &mut bytes::BytesMut,
     ) {
+        ensure_io_buf(&mut self.read_buf, 4096);
+        ensure_io_buf(&mut self.write_buf, 4096);
         (
             self.stream.as_mut().expect("stream must be active"),
             &mut self.read_buf,
@@ -125,7 +151,7 @@ impl Http1Lease {
     }
 }
 
-impl Deref for Http1Lease {
+impl Deref for Http1Lease<'_> {
     type Target = UpstreamHttp1Stream;
 
     #[inline]
@@ -134,35 +160,36 @@ impl Deref for Http1Lease {
     }
 }
 
-impl DerefMut for Http1Lease {
+impl DerefMut for Http1Lease<'_> {
     #[inline]
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.stream.as_mut().expect("stream must be active")
     }
 }
 
-impl Drop for Http1Lease {
+impl Drop for Http1Lease<'_> {
     fn drop(&mut self) {
         if !self.reusable {
+            self.read_buf.clear();
+            self.write_buf.clear();
+            recycle_io_buf(&mut self.read_buf, 16_384);
+            recycle_io_buf(&mut self.write_buf, 16_384);
             return;
         }
         if let Some(stream) = self.stream.take() {
             let mut read_buf = std::mem::take(&mut self.read_buf);
             let mut write_buf = std::mem::take(&mut self.write_buf);
             read_buf.clear();
-            if read_buf.capacity() > 16384 {
-                read_buf = bytes::BytesMut::with_capacity(4096);
-            }
+            recycle_io_buf(&mut read_buf, 16_384);
             write_buf.clear();
-            if write_buf.capacity() < 4096 || write_buf.capacity() > 16384 {
-                write_buf = bytes::BytesMut::with_capacity(4096);
-            }
+            recycle_io_buf(&mut write_buf, 16_384);
             let res = Http1ClientResource {
                 stream,
                 read_buf,
                 write_buf,
                 created_at: self.created_at,
-                last_used_at: Instant::now(),
+                last_used_at: velda_core::clock::coarse_instant(),
+                last_used_coarse_ms: velda_core::clock::coarse_millis(),
             };
             self.pool.release(&self.endpoint, res, true, false);
         }
@@ -170,12 +197,12 @@ impl Drop for Http1Lease {
 }
 
 /// RAII guard that automatically marks an [`Http1Lease`] closed if dropped before explicit commit.
-pub struct LeaseGuard(Option<Http1Lease>);
+pub struct LeaseGuard<'a>(Option<Http1Lease<'a>>);
 
-impl LeaseGuard {
+impl<'a> LeaseGuard<'a> {
     /// Wraps an active lease in an auto-closing cancellation guard.
     #[inline]
-    pub fn new(lease: Http1Lease) -> Self {
+    pub fn new(lease: Http1Lease<'a>) -> Self {
         Self(Some(lease))
     }
 
@@ -187,7 +214,7 @@ impl LeaseGuard {
 
     /// Replaces the current lease with a fresh one, safely marking the old lease closed.
     #[inline]
-    pub fn replace(&mut self, fresh: Http1Lease) {
+    pub fn replace(&mut self, fresh: Http1Lease<'a>) {
         if let Some(mut old) = self.0.take() {
             old.mark_closed();
         }
@@ -196,12 +223,12 @@ impl LeaseGuard {
 
     /// Commits the transaction, disarming the guard and returning the clean, reusable lease.
     #[inline]
-    pub fn commit(mut self) -> Http1Lease {
+    pub fn commit(mut self) -> Http1Lease<'a> {
         self.0.take().expect("lease must be active")
     }
 }
 
-impl Deref for LeaseGuard {
+impl<'a> Deref for LeaseGuard<'a> {
     type Target = UpstreamHttp1Stream;
 
     #[inline]
@@ -210,14 +237,14 @@ impl Deref for LeaseGuard {
     }
 }
 
-impl DerefMut for LeaseGuard {
+impl<'a> DerefMut for LeaseGuard<'a> {
     #[inline]
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.0.as_mut().expect("lease must be active").deref_mut()
     }
 }
 
-impl Drop for LeaseGuard {
+impl Drop for LeaseGuard<'_> {
     fn drop(&mut self) {
         if let Some(mut lease) = self.0.take() {
             lease.mark_closed();
@@ -347,120 +374,169 @@ impl Http1Upstream {
             .unwrap_or(std::time::Duration::from_secs(60))
     }
 
+    /// Acquires a pooled HTTP/1.1 upstream stream synchronously without allocating a Future.
+    ///
+    /// Executes load balancer selection via worker-local `with_thread_endpoints` (zero `Arc::clone`),
+    /// pulls from `PoolManager`, and returns an [`Http1Lease`] borrowing `&self.pool` directly.
+    #[inline]
+    pub fn try_acquire_pooled(&self) -> Option<Http1Lease<'_>> {
+        let endpoint = self.inner.select_endpoint().ok()?;
+        let res = self
+            .pool
+            .acquire_with_lifetime(&endpoint, self.inner.timeouts().idle, None)?;
+        Some(Http1Lease {
+            stream: Some(res.stream),
+            read_buf: res.read_buf,
+            write_buf: res.write_buf,
+            endpoint,
+            pool: &self.pool,
+            reusable: true,
+            is_reused: true,
+            created_at: res.created_at,
+            proxy_buffer_size: self.proxy_buffer_size,
+        })
+    }
+
     /// Acquires a pooled or fresh HTTP/1.1 upstream stream wrapped in an RAII [`Http1Lease`].
     ///
-    /// Manages single-round Load Balancer selection, idle connection reuse (HIT),
-    /// fresh TCP/TLS connection establishment (MISS), and automatic candidate failover.
-    pub async fn acquire(&self) -> Result<Http1Lease, EdgeError> {
-        let tls = self
-            .tls
-            .as_ref()
-            .map(|(engine, sni)| (engine.as_ref(), sni.as_ref()));
-        let connect_timeout = self.inner.timeouts().connect;
-        let idle_timeout = self.inner.timeouts().idle;
-        let pool = &self.pool;
+    /// Fast path executes [`try_acquire_pooled`](Self::try_acquire_pooled) synchronously before touching
+    /// any async state; misses fall back to a `#[cold]` boxed failover/connect future so callers keep
+    /// small coroutine frames.
+    #[inline]
+    pub async fn acquire(&self) -> Result<Http1Lease<'_>, EdgeError> {
+        if let Some(lease) = self.try_acquire_pooled() {
+            return Ok(lease);
+        }
+        self.acquire_cold().await
+    }
 
-        let (stream, read_buf, write_buf, endpoint, created_at, is_reused) = self
-            .inner
-            .execute(|endpoint| async move {
-                if let Some(res) = pool.acquire_with_lifetime(&endpoint, idle_timeout, None) {
-                    return Ok::<_, String>((
-                        res.stream,
-                        res.read_buf,
-                        res.write_buf,
+    #[cold]
+    #[inline(never)]
+    fn acquire_cold(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Http1Lease<'_>, EdgeError>> + Send + '_>> {
+        Box::pin(async move {
+            let tls = self
+                .tls
+                .as_ref()
+                .map(|(engine, sni)| (engine.as_ref(), sni.as_ref()));
+            let connect_timeout = self.inner.timeouts().connect;
+            let idle_timeout = self.inner.timeouts().idle;
+            let pool = &self.pool;
+
+            let (stream, read_buf, write_buf, endpoint, created_at, is_reused) = self
+                .inner
+                .execute(|endpoint| async move {
+                    if let Some(res) = pool.acquire_with_lifetime(&endpoint, idle_timeout, None) {
+                        return Ok::<_, String>((
+                            res.stream,
+                            res.read_buf,
+                            res.write_buf,
+                            endpoint,
+                            res.created_at,
+                            true,
+                        ));
+                    }
+
+                    // Under high burst concurrency, in-flight upstream requests typically return
+                    // their leased connection within 0.5-1ms. Yield once to let completed tasks
+                    // recycle connections before initiating an expensive TCP handshake.
+                    tokio::task::yield_now().await;
+
+                    if let Some(res) = pool.acquire_with_lifetime(&endpoint, idle_timeout, None) {
+                        return Ok::<_, String>((
+                            res.stream,
+                            res.read_buf,
+                            res.write_buf,
+                            endpoint,
+                            res.created_at,
+                            true,
+                        ));
+                    }
+
+                    let stream = velda_http1::client::connector::connect(
+                        endpoint.0,
+                        endpoint.1,
+                        tls,
+                        Some(connect_timeout),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+
+                    Ok::<_, String>((
+                        stream,
+                        bytes::BytesMut::new(),
+                        bytes::BytesMut::new(),
                         endpoint,
-                        res.created_at,
-                        true,
-                    ));
-                }
-
-                // Under high burst concurrency, in-flight upstream requests typically return
-                // their leased connection within 0.5-1ms. Yield once to let completed tasks
-                // recycle connections before initiating an expensive TCP handshake.
-                tokio::task::yield_now().await;
-
-                if let Some(res) = pool.acquire_with_lifetime(&endpoint, idle_timeout, None) {
-                    return Ok::<_, String>((
-                        res.stream,
-                        res.read_buf,
-                        res.write_buf,
-                        endpoint,
-                        res.created_at,
-                        true,
-                    ));
-                }
-
-                let stream = velda_http1::client::connector::connect(
-                    endpoint.0,
-                    endpoint.1,
-                    tls,
-                    Some(connect_timeout),
-                )
+                        velda_core::clock::coarse_instant(),
+                        false,
+                    ))
+                })
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| EdgeError::Upstream(e.to_string()))?;
 
-                Ok::<_, String>((
-                    stream,
-                    bytes::BytesMut::with_capacity(4096),
-                    bytes::BytesMut::with_capacity(4096),
-                    endpoint,
-                    Instant::now(),
-                    false,
-                ))
+            Ok(Http1Lease {
+                stream: Some(stream),
+                read_buf,
+                write_buf,
+                endpoint,
+                pool: &self.pool,
+                reusable: true,
+                is_reused,
+                created_at,
+                proxy_buffer_size: self.proxy_buffer_size,
             })
-            .await
-            .map_err(EdgeError::Upstream)?;
-
-        Ok(Http1Lease {
-            stream: Some(stream),
-            read_buf,
-            write_buf,
-            endpoint,
-            pool: Arc::clone(&self.pool),
-            reusable: true,
-            is_reused,
-            created_at,
-            proxy_buffer_size: self.proxy_buffer_size,
         })
     }
 
     /// Connects a brand new HTTP/1.1 upstream stream directly, bypassing the keep-alive pool.
     ///
     /// Used for transparent 1-shot self-healing when a reused connection encounters a stale keep-alive race.
-    pub async fn acquire_fresh(&self) -> Result<Http1Lease, EdgeError> {
-        let tls = self
-            .tls
-            .as_ref()
-            .map(|(engine, sni)| (engine.as_ref(), sni.as_ref()));
-        let connect_timeout = self.inner.timeouts().connect;
+    #[inline]
+    pub async fn acquire_fresh(&self) -> Result<Http1Lease<'_>, EdgeError> {
+        self.acquire_fresh_cold().await
+    }
 
-        let (stream, endpoint) = self
-            .inner
-            .execute(|endpoint| async move {
-                let stream = velda_http1::client::connector::connect(
-                    endpoint.0,
-                    endpoint.1,
-                    tls,
-                    Some(connect_timeout),
-                )
+    #[cold]
+    #[inline(never)]
+    fn acquire_fresh_cold(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Http1Lease<'_>, EdgeError>> + Send + '_>> {
+        Box::pin(async move {
+            let tls = self
+                .tls
+                .as_ref()
+                .map(|(engine, sni)| (engine.as_ref(), sni.as_ref()));
+            let connect_timeout = self.inner.timeouts().connect;
+
+            let (stream, endpoint) = self
+                .inner
+                .execute(|endpoint| async move {
+                    let stream = velda_http1::client::connector::connect(
+                        endpoint.0,
+                        endpoint.1,
+                        tls,
+                        Some(connect_timeout),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+
+                    Ok::<_, String>((stream, endpoint))
+                })
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| EdgeError::Upstream(e.to_string()))?;
 
-                Ok::<_, String>((stream, endpoint))
+            Ok(Http1Lease {
+                stream: Some(stream),
+                read_buf: bytes::BytesMut::new(),
+                write_buf: bytes::BytesMut::new(),
+                endpoint,
+                pool: &self.pool,
+                reusable: true,
+                is_reused: false,
+                created_at: velda_core::clock::coarse_instant(),
+                proxy_buffer_size: self.proxy_buffer_size,
             })
-            .await
-            .map_err(EdgeError::Upstream)?;
-
-        Ok(Http1Lease {
-            stream: Some(stream),
-            read_buf: bytes::BytesMut::with_capacity(4096),
-            write_buf: bytes::BytesMut::with_capacity(4096),
-            endpoint,
-            pool: Arc::clone(&self.pool),
-            reusable: true,
-            is_reused: false,
-            created_at: Instant::now(),
-            proxy_buffer_size: self.proxy_buffer_size,
         })
     }
 
@@ -508,10 +584,11 @@ impl Http1Upstream {
                         Ok(stream) => {
                             let res = Http1ClientResource {
                                 stream,
-                                read_buf: bytes::BytesMut::with_capacity(4096),
-                                write_buf: bytes::BytesMut::with_capacity(4096),
-                                created_at: Instant::now(),
-                                last_used_at: Instant::now(),
+                                read_buf: bytes::BytesMut::new(),
+                                write_buf: bytes::BytesMut::new(),
+                                created_at: velda_core::clock::coarse_instant(),
+                                last_used_at: velda_core::clock::coarse_instant(),
+                                last_used_coarse_ms: velda_core::clock::coarse_millis(),
                             };
                             self.pool.release_to_lane(&addr, lane, res);
                             tracing::debug!(endpoint = ?addr, lane, "Shadow Worker pre-warmed HTTP/1.1 connection");
@@ -622,10 +699,11 @@ impl Http1Upstream {
                     {
                         let res = Http1ClientResource {
                             stream,
-                            read_buf: bytes::BytesMut::with_capacity(4096),
-                            write_buf: bytes::BytesMut::with_capacity(4096),
-                            created_at: Instant::now(),
-                            last_used_at: Instant::now(),
+                            read_buf: bytes::BytesMut::new(),
+                            write_buf: bytes::BytesMut::new(),
+                            created_at: velda_core::clock::coarse_instant(),
+                            last_used_at: velda_core::clock::coarse_instant(),
+                            last_used_coarse_ms: velda_core::clock::coarse_millis(),
                         };
                         self.pool.release_to_lane(&addr, lane, res);
                         true

@@ -9,10 +9,14 @@ use velda_core::HeaderWorkspace;
 /// Extracts effective authority from request headers or URI authority.
 #[inline]
 pub fn extract_authority<'a>(headers: &'a HeaderWorkspace, uri: &'a Uri) -> Option<&'a str> {
-    headers
-        .get(http::header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .or_else(|| uri.authority().map(|a| a.as_str()).or_else(|| uri.host()))
+    if crate::wire::grpc_has_bit(headers.proto_mask(), crate::wire::GRPC_BIT_HOST)
+        && let Some(h) = headers
+            .get_prehashed(&crate::wire::GRPC_KEY_HOST)
+            .and_then(|v| v.to_str().ok())
+    {
+        return Some(h);
+    }
+    uri.authority().map(|a| a.as_str()).or_else(|| uri.host())
 }
 
 #[cfg(test)]

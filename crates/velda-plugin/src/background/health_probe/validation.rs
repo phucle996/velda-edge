@@ -51,16 +51,23 @@ pub fn validate_health_probe_config(
     }
 
     // 2. Validate Paths
-    if !cfg.liveness_path.trim().starts_with('/') {
+    let liveness = cfg.liveness_path.trim();
+    if !liveness.starts_with('/') || liveness.contains(char::is_whitespace) {
         return Err(PluginError::Config(format!(
-            "Plugin '{plugin_id}': liveness_path '{}' must start with '/'",
+            "Plugin '{plugin_id}': liveness_path '{}' must start with '/' and contain no whitespace",
             cfg.liveness_path
         )));
     }
-    if !cfg.readiness_path.trim().starts_with('/') {
+    let readiness = cfg.readiness_path.trim();
+    if !readiness.starts_with('/') || readiness.contains(char::is_whitespace) {
         return Err(PluginError::Config(format!(
-            "Plugin '{plugin_id}': readiness_path '{}' must start with '/'",
+            "Plugin '{plugin_id}': readiness_path '{}' must start with '/' and contain no whitespace",
             cfg.readiness_path
+        )));
+    }
+    if liveness == readiness {
+        return Err(PluginError::Config(format!(
+            "Plugin '{plugin_id}': liveness_path and readiness_path must be distinct (found '{liveness}')"
         )));
     }
 
@@ -84,7 +91,13 @@ pub fn validate_health_probe_config(
         )));
     }
 
-    Ok(cfg)
+    Ok(HealthProbeConfig {
+        listen: trimmed_listen.to_string(),
+        liveness_path: liveness.to_string(),
+        readiness_path: readiness.to_string(),
+        check_interval_ms: cfg.check_interval_ms,
+        timeout_ms: cfg.timeout_ms,
+    })
 }
 
 #[cfg(test)]
@@ -150,5 +163,36 @@ mod tests {
         let res = validate_health_probe_config("hp_missing", &val);
         assert!(res.is_err());
         assert!(res.unwrap_err().to_string().contains("missing field"));
+    }
+
+    #[test]
+    fn test_identical_paths_and_whitespace_rejected() {
+        let same = json!({
+            "listen": "0.0.0.0:8081",
+            "liveness_path": "/healthz",
+            "readiness_path": "/healthz",
+            "check_interval_ms": 1000,
+            "timeout_ms": 500
+        });
+        assert!(
+            validate_health_probe_config("hp_same", &same)
+                .unwrap_err()
+                .to_string()
+                .contains("must be distinct")
+        );
+
+        let ws = json!({
+            "listen": "0.0.0.0:8081",
+            "liveness_path": "/live z",
+            "readiness_path": "/readyz",
+            "check_interval_ms": 1000,
+            "timeout_ms": 500
+        });
+        assert!(
+            validate_health_probe_config("hp_ws", &ws)
+                .unwrap_err()
+                .to_string()
+                .contains("contain no whitespace")
+        );
     }
 }

@@ -67,7 +67,7 @@ Every plugin across **all four traits** must explicitly implement `fn pbww(&self
 
 | Pattern | Mechanism | Target Plugins |
 | :--- | :--- | :--- |
-| **Long-Running Daemon** | **`pbww() > 0` + `run_background(shutdown)`** | `openai_token_quota`, `api_metering`, `rate_limit`, all 14 `background/*` plugins |
+| **Long-Running Daemon** | **`pbww() > 0` + `run_background(shutdown)`** | `openai_token_quota`, `api_metering`, `rate_limit`, all 5 `background/*` plugins |
 | **Per-Request One-Shot Offload** | **[`try_dispatch_shadow`](src/hook.rs)** (`LOCAL_SHADOW_SENDER`) | `request_mirror`, `oauth2_introspection` (non-blocking core-local fire-and-forget from `velda-worker-{i}` to `velda-shadow-{i}`) |
 
 ---
@@ -101,13 +101,13 @@ To allow protocol-independent short-circuiting without leaking internal headers:
 | :--- | :---: | :---: | :--- |
 | [`api_key_auth`](src/pre_upstream/api_key_auth/) | HTTP | `0` | Constant-time API key verification and consumer metadata injection. |
 | [`api_metering`](src/pre_upstream/api_metering/) | All L7 | `0` / `1..=100` | Tiered micro-credit billing & optional distributed Redis delta sync. |
+| [`bot_detection`](src/pre_upstream/bot_detection/) | HTTP | `0` | Cross-layer 0..=100 anomaly scoring + strict 64B L1 448-bit / L2 `(ip, ja4)` progressive delay tarpit (paired after `ja4_filter`). |
 | [`canary`](src/pre_upstream/canary/) | HTTP / gRPC | `0` | Deterministic hash/header/weight-based canary upstream rerouting. |
 | [`csrf`](src/pre_upstream/csrf/) | HTTP | `0` | Double-submit cookie / origin-verified CSRF token enforcement. |
-| [`grpc_fault_injection`](src/pre_upstream/grpc_fault_injection/) | gRPC | `0` | Deterministic gRPC status abort & latency fault injection. |
+| [`fault_injection`](src/pre_upstream/fault_injection/) | HTTP / gRPC | `0` | Scoped latency injection and protocol-blind `InternalStatus` abort across all L7 protocols. |
 | [`header_mutation`](src/pre_upstream/header_mutation/) | All L7 | `0` | Explicit static header remove, overwrite, and append directly on `HeaderWorkspace`. |
 | [`hmac_auth`](src/pre_upstream/hmac_auth/) | HTTP | `0` | HMAC-SHA256 request signature and replay-window verification. |
 | [`http_cache_lookup`](src/pre_upstream/http_cache_lookup/) | HTTP | `0` | Lock-free shared-memory HTTP response cache lookup (short-circuits on HIT). |
-| [`http_fault_injection`](src/pre_upstream/http_fault_injection/) | HTTP | `0` | Scoped HTTP status abort & non-blocking delay fault injection. |
 | [`ja4_filter`](src/pre_upstream/ja4_filter/) | TLS L7 | `0` | TLS JA4 client fingerprint filtering directly against `req.state.ja4`. |
 | [`jwt_auth`](src/pre_upstream/jwt_auth/) | HTTP | `0` / `5` | Zero-alloc JWT verification (HS/RS/ES/EdDSA) with `internal` static keys or `external` ETP background rotation (`JwksStore`). |
 | [`oauth2_introspection`](src/pre_upstream/oauth2_introspection/) | HTTP | `0` | RFC 7662 token introspection cache with core-local shadow revalidation (`try_dispatch_shadow`). |
@@ -129,19 +129,10 @@ To allow protocol-independent short-circuiting without leaking internal headers:
 ### `background`
 | Plugin | PBWW | Description |
 | :--- | :---: | :--- |
-| [`acme_cert_rotator`](src/background/acme_cert_rotator/) | `10` | Automated ACME HTTP-01 TLS certificate issuance & SNI hot-swap. |
-| [`clickhouse_log_shipper`](src/background/clickhouse_log_shipper/) | `75` | Native ClickHouse HTTP RowBinary/JSON access log exporter. |
-| [`elasticsearch_log_shipper`](src/background/elasticsearch_log_shipper/) | `60` | Elasticsearch NDJSON bulk access log shipper. |
 | [`health_probe`](src/background/health_probe/) | `1` | Sequential inline `/livez` and `/readyz` Kubernetes probe listener. |
-| [`kafka_log_shipper`](src/background/kafka_log_shipper/) | `75` | Kafka RecordBatch v2 zstd access log producer. |
-| [`loki_log_shipper`](src/background/loki_log_shipper/) | `80` | Grafana Loki multi-stream protobuf/JSON log exporter. |
-| [`otlp_log_shipper`](src/background/otlp_log_shipper/) | `70` | OpenTelemetry access log exporter over HTTP/gRPC. |
-| [`otlp_metrics_exporter`](src/background/otlp_metrics_exporter/) | `40` | OpenTelemetry atomic metrics snapshot exporter. |
-| [`otlp_trace_exporter`](src/background/otlp_trace_exporter/) | `50` | OpenTelemetry distributed span batch exporter. |
-| [`prometheus_exporter`](src/background/prometheus_exporter/) | `30` | Lock-free OpenMetrics `/metrics` endpoint on Shadow Worker. |
-| [`s3_log_shipper`](src/background/s3_log_shipper/) | `65` | SigV4 + zstd batched access log uploader to S3-compatible storage. |
-| [`statsd_exporter`](src/background/statsd_exporter/) | `20` | MTU-chunked StatsD / DogStatsD UDP metrics pusher (`sendmmsg`). |
-| [`std_log_shipper`](src/background/std_log_shipper/) | `15` | Buffered `stdout` / `stderr` / file access log writer. |
+| [`log_exporter`](src/background/log_exporter/) | `80` | Consolidated access log exporter supporting local streams and ETP sinks (ClickHouse, ES, Loki, Kafka, S3, OTLP). |
+| [`metrics_exporter`](src/background/metrics_exporter/) | `40` | Hybrid Prometheus OpenMetrics pull endpoint + ETP push exporter (OTLP HTTP/Proto, HTTP/JSON, gRPC, StatsD, DogStatsD) with `status_mask` bitmask scanning. |
+| [`trace_exporter`](src/background/trace_exporter/) | `50` | Consolidated OpenTelemetry distributed span exporter via `velda-etp` (`OtlpEtp`). |
 
 ---
 

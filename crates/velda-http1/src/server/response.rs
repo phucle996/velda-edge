@@ -10,7 +10,7 @@ use http::{StatusCode, Version};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use velda_core::{Body, HeaderWorkspace, L7Response};
 
-use crate::error::Http1Error;
+use crate::outcome::Http1Outcome;
 
 /// HTTP/1.1 downstream response head metadata.
 #[derive(Debug, Clone)]
@@ -97,8 +97,11 @@ impl Http1ServerResponse {
 
 #[inline]
 pub fn is_connection_close(headers: &HeaderWorkspace) -> bool {
+    if !crate::simd::h1_has_bit(headers.proto_mask(), crate::simd::H1_BIT_CONNECTION) {
+        return false;
+    }
     headers
-        .get(http::header::CONNECTION)
+        .get_prehashed(&crate::simd::H1_KEY_CONNECTION)
         .and_then(|h| h.to_str().ok())
         .is_some_and(|s| s.eq_ignore_ascii_case("close"))
 }
@@ -233,6 +236,7 @@ impl<'a> HeadEncodeOptions<'a> {
 /// - If response headers already contain `x-request-id`, it is written as-is.
 /// - If `request_id` is provided and `headers` does not already contain an `x-request-id`,
 ///   it is serialized directly to the wire buffer without any heap allocations.
+#[inline]
 pub fn encode_head(
     version: Version,
     status: StatusCode,
@@ -240,14 +244,30 @@ pub fn encode_head(
     opts: HeadEncodeOptions<'_>,
     dst: &mut BytesMut,
 ) {
-    let HeadEncodeOptions {
-        body_len,
-        force_close,
-        request_id,
-    } = opts;
-    // Fast O(1) capacity estimation: avoids redundant pass over all response headers
+    encode_head_with_req_id_bytes(
+        version,
+        status,
+        headers,
+        opts.body_len,
+        opts.force_close,
+        opts.request_id.map(|h| h.as_bytes()),
+        dst,
+    );
+}
+
+#[inline]
+pub fn encode_head_with_req_id_bytes(
+    version: Version,
+    status: StatusCode,
+    headers: &HeaderWorkspace,
+    body_len: Option<usize>,
+    force_close: bool,
+    request_id: Option<&[u8]>,
+    dst: &mut BytesMut,
+) {
     let extra_req_id_len = if request_id.is_some() { 64 } else { 0 };
-    dst.reserve(128 + headers.len() * 48 + extra_req_id_len);
+    let needed = 128 + headers.len() * 48 + extra_req_id_len;
+    crate::server::connection::ensure_io_buf(dst, needed.max(4096));
 
     encode_status_line(version, status, dst);
     let mut has_conn = false;
@@ -275,12 +295,14 @@ pub fn encode_head(
     // Invariant: L7 Request ID is always serialized to downstream wire buffer
     if !has_req_id && let Some(req_id) = request_id {
         dst.put_slice(b"x-request-id: ");
-        dst.put_slice(req_id.as_bytes());
+        dst.put_slice(req_id);
         dst.put_slice(b"\r\n");
     }
 
     if let Some(len) = body_len
-        && !headers.contains_key(CONTENT_LENGTH)
+        && (!crate::simd::h1_has_bit(headers.proto_mask(), crate::simd::H1_BIT_CONTENT_LENGTH)
+            || (!crate::simd::h1_is_indexed(headers.proto_mask())
+                && !headers.contains_prehashed(&crate::simd::H1_KEY_CONTENT_LENGTH)))
         && status != StatusCode::NO_CONTENT
         && status != StatusCode::NOT_MODIFIED
         && !status.is_informational()
@@ -296,6 +318,7 @@ pub fn encode_head(
 
 /// Serializes only the HTTP/1.1 response head with `Transfer-Encoding: chunked`,
 /// automatically enforcing the system-wide L7 `x-request-id` header invariant.
+#[inline]
 pub fn encode_chunked_head(
     version: Version,
     status: StatusCode,
@@ -303,14 +326,28 @@ pub fn encode_chunked_head(
     opts: HeadEncodeOptions<'_>,
     dst: &mut BytesMut,
 ) {
-    let HeadEncodeOptions {
-        force_close,
-        request_id,
-        ..
-    } = opts;
-    // Fast O(1) capacity estimation: avoids redundant pass over all response headers
+    encode_chunked_head_with_req_id_bytes(
+        version,
+        status,
+        headers,
+        opts.force_close,
+        opts.request_id.map(|h| h.as_bytes()),
+        dst,
+    );
+}
+
+#[inline]
+pub fn encode_chunked_head_with_req_id_bytes(
+    version: Version,
+    status: StatusCode,
+    headers: &HeaderWorkspace,
+    force_close: bool,
+    request_id: Option<&[u8]>,
+    dst: &mut BytesMut,
+) {
     let extra_req_id_len = if request_id.is_some() { 64 } else { 0 };
-    dst.reserve(128 + headers.len() * 48 + extra_req_id_len);
+    let needed = 128 + headers.len() * 48 + extra_req_id_len;
+    crate::server::connection::ensure_io_buf(dst, needed.max(4096));
 
     encode_status_line(version, status, dst);
 
@@ -347,7 +384,7 @@ pub fn encode_chunked_head(
     // Invariant: L7 Request ID is always serialized to downstream wire buffer
     if !has_req_id && let Some(req_id) = request_id {
         dst.put_slice(b"x-request-id: ");
-        dst.put_slice(req_id.as_bytes());
+        dst.put_slice(req_id);
         dst.put_slice(b"\r\n");
     }
 
@@ -395,7 +432,7 @@ pub async fn send_parts<W>(
     headers: &HeaderWorkspace,
     body: &Body,
     opts: HeadEncodeOptions<'_>,
-) -> Result<bool, Http1Error>
+) -> Result<bool, Http1Outcome>
 where
     W: AsyncWrite + Unpin,
 {
@@ -419,14 +456,20 @@ where
     let b_slice = body.as_slice();
     if !is_no_body && !b_slice.is_empty() && b_slice.len() <= 65536 {
         write_buf.extend_from_slice(b_slice);
-        stream.write_all(write_buf).await?;
+        stream
+            .write_all(write_buf)
+            .await
+            .map_err(Http1Outcome::Io)?;
         return Ok(force_close || is_connection_close(headers));
     }
 
-    stream.write_all(write_buf).await?;
+    stream
+        .write_all(write_buf)
+        .await
+        .map_err(Http1Outcome::Io)?;
 
     if !is_no_body && !b_slice.is_empty() {
-        stream.write_all(b_slice).await?;
+        stream.write_all(b_slice).await.map_err(Http1Outcome::Io)?;
     }
 
     Ok(force_close || is_connection_close(headers))
@@ -440,14 +483,17 @@ pub async fn send_chunked_head<W>(
     status: StatusCode,
     headers: &HeaderWorkspace,
     opts: HeadEncodeOptions<'_>,
-) -> Result<bool, Http1Error>
+) -> Result<bool, Http1Outcome>
 where
     W: AsyncWrite + Unpin,
 {
     write_buf.clear();
     let force_close = opts.force_close;
     encode_chunked_head(version, status, headers, opts, write_buf);
-    stream.write_all(write_buf).await?;
+    stream
+        .write_all(write_buf)
+        .await
+        .map_err(Http1Outcome::Io)?;
 
     Ok(force_close || is_connection_close(headers))
 }
@@ -460,7 +506,7 @@ pub async fn send_head_coalesced<W>(
     initial_chunk: Option<&[u8]>,
     is_terminated: bool,
     opts: HeadEncodeOptions<'_>,
-) -> Result<bool, Http1Error>
+) -> Result<bool, Http1Outcome>
 where
     W: AsyncWrite + Unpin,
 {
@@ -484,7 +530,10 @@ where
         write_buf.put_slice(b"0\r\n\r\n");
     }
 
-    stream.write_all(write_buf).await?;
+    stream
+        .write_all(write_buf)
+        .await
+        .map_err(Http1Outcome::Io)?;
 
     Ok(force_close || is_connection_close(&head.headers))
 }

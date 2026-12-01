@@ -9,7 +9,8 @@ use common::{CountingAllocator, format_duration, format_throughput};
 use http::header::CONTENT_TYPE;
 use http::{HeaderValue, Method, StatusCode, Uri};
 use tokio::io::duplex;
-use velda_core::{GrpcStatus, HeaderWorkspace};
+use velda_core::HeaderWorkspace;
+use velda_grpc::GrpcStatus;
 use velda_grpc::config::GrpcConfig;
 use velda_grpc::frame::{decode_grpc_frame, encode_grpc_frame};
 use velda_grpc::tcp::client::connector::GrpcUpstreamConnector;
@@ -108,9 +109,10 @@ async fn bench_unary_roundtrip_turnaround() {
         });
 
         let client_task = tokio::spawn(async move {
-            let mut client = GrpcUpstreamConnector::handshake_stream(client_io, &TEST_CONFIG, None)
-                .await
-                .unwrap();
+            let mut client =
+                GrpcUpstreamConnector::handshake_stream(client_io, &TEST_CONFIG, None, None)
+                    .await
+                    .unwrap();
             let uri = Uri::from_static("http://localhost/test.Bench/Echo");
 
             // Warmup
@@ -214,9 +216,10 @@ async fn bench_streaming_response_turnaround() {
     });
 
     let client_task = tokio::spawn(async move {
-        let mut client = GrpcUpstreamConnector::handshake_stream(client_io, &TEST_CONFIG, None)
-            .await
-            .unwrap();
+        let mut client =
+            GrpcUpstreamConnector::handshake_stream(client_io, &TEST_CONFIG, None, None)
+                .await
+                .unwrap();
         let uri = Uri::from_static("http://localhost/test.Stream/Events");
 
         let start = Instant::now();

@@ -204,7 +204,9 @@ pub fn build_mock_listeners(count: usize) -> Vec<ListenerConfig> {
             grpc: None,
             http3: None,
             raw: None,
-            observability: None,
+            telemetry_sampling: Some(
+                velda_sync::post_sync::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
+            ),
         });
     }
 

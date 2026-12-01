@@ -17,18 +17,15 @@ pub const HOP_BY_HOP: [HeaderName; 5] = [
 /// Sanitizes an outbound upstream gRPC header workspace over UDP/QUIC according to RFC 9114 Section 4.2.
 #[inline]
 pub fn sanitize_headers(headers: &mut HeaderWorkspace) {
-    for name in &HOP_BY_HOP {
-        headers.remove(name);
+    if headers.is_empty() {
+        return;
     }
-
-    if let Some(te_val) = headers.get(http::header::TE) {
-        let is_trailers = te_val
-            .to_str()
-            .is_ok_and(|s| s.eq_ignore_ascii_case("trailers"));
-        if !is_trailers {
-            headers.remove(http::header::TE);
-        }
+    let mask = headers.proto_mask();
+    if crate::wire::grpc_is_indexed(mask) && (mask & crate::wire::GRPC_DISALLOWED_MASK) == 0 {
+        return;
     }
+    headers.retain(|name, val| !crate::wire::is_disallowed_hop_by_hop_header(name, val));
+    headers.clear_proto_mask_bits(crate::wire::GRPC_DISALLOWED_MASK);
 }
 
 /// Constructs a canonical baseline gRPC UDP upstream client [`HeaderWorkspace`].

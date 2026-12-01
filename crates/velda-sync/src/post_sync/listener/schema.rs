@@ -219,84 +219,15 @@ pub struct RawListenerConfig {
     pub idle_timeout_ms: Option<u64>,
 }
 
-/// Listener-level observability configuration (`observability` block in `listeners.json`).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+/// Listener-level head-based telemetry sampling configuration (`telemetry_sampling` in `listeners.json`).
+///
+/// Explicitly required on every L7 listener (`http`, `http1`, `http2`, `http3`, `grpc`);
+/// forbidden on L4 `raw` listeners. Evaluated once at ingress with zero silent fallbacks.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ListenerObservabilityConfig {
-    #[serde(default)]
-    pub sampling: Option<ListenerSamplingConfig>,
-}
-
-/// Protocol-isolated unified Log + Trace sampling policy (`observability.sampling`).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct ListenerSamplingConfig {
-    #[serde(default)]
-    pub http: Option<HttpSamplingConfig>,
-    #[serde(default)]
-    pub grpc: Option<GrpcSamplingConfig>,
-}
-
-/// HTTP sampling rates (`0.0..=1.0`) grouped by status class (`1xx`..`5xx`) plus overload `shed`.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct HttpSamplingConfig {
-    #[serde(rename = "1xx", default)]
-    pub r1xx: Option<f64>,
-    #[serde(rename = "2xx", default)]
-    pub r2xx: Option<f64>,
-    #[serde(rename = "3xx", default)]
-    pub r3xx: Option<f64>,
-    #[serde(rename = "4xx", default)]
-    pub r4xx: Option<f64>,
-    #[serde(rename = "5xx", default)]
-    pub r5xx: Option<f64>,
-    #[serde(default)]
-    pub shed: Option<f64>,
-}
-
-/// gRPC sampling rates (`0.0..=1.0`) per canonical status code (`0..=16`) plus `default` and `shed`.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct GrpcSamplingConfig {
-    #[serde(default)]
-    pub default: Option<f64>,
-    #[serde(default)]
-    pub ok: Option<f64>,
-    #[serde(default)]
-    pub cancelled: Option<f64>,
-    #[serde(default)]
-    pub unknown: Option<f64>,
-    #[serde(default)]
-    pub invalid_argument: Option<f64>,
-    #[serde(default)]
-    pub deadline_exceeded: Option<f64>,
-    #[serde(default)]
-    pub not_found: Option<f64>,
-    #[serde(default)]
-    pub already_exists: Option<f64>,
-    #[serde(default)]
-    pub permission_denied: Option<f64>,
-    #[serde(default)]
-    pub resource_exhausted: Option<f64>,
-    #[serde(default)]
-    pub failed_precondition: Option<f64>,
-    #[serde(default)]
-    pub aborted: Option<f64>,
-    #[serde(default)]
-    pub out_of_range: Option<f64>,
-    #[serde(default)]
-    pub unimplemented: Option<f64>,
-    #[serde(default)]
-    pub internal: Option<f64>,
-    #[serde(default)]
-    pub unavailable: Option<f64>,
-    #[serde(default)]
-    pub data_loss: Option<f64>,
-    #[serde(default)]
-    pub unauthenticated: Option<f64>,
-    #[serde(default)]
-    pub shed: Option<f64>,
+pub struct ListenerTelemetrySamplingConfig {
+    /// Head-based sampling probability in `0.0..=1.0` (`0.0` = disabled, `1.0` = 100% emit).
+    pub rate: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -316,8 +247,9 @@ pub struct ListenerConfig {
     pub http3: Option<Http3ListenerConfig>,
     #[serde(default)]
     pub raw: Option<RawListenerConfig>,
+    /// Mandatory on L7 listeners; forbidden on `raw` L4 listeners.
     #[serde(default)]
-    pub observability: Option<ListenerObservabilityConfig>,
+    pub telemetry_sampling: Option<ListenerTelemetrySamplingConfig>,
 }
 
 impl ListenerConfig {

@@ -42,7 +42,7 @@ impl OutboundSocketTuning {
     pub fn from_topology(topo: &HardwareTopology) -> Self {
         let ram_gb = topo.memory_bytes / (1024 * 1024 * 1024);
         let k = &topo.kernel;
-        let multi_core = topo.available_cores >= 8;
+        let multi_core = topo.available_cores >= 2;
 
         let tcp_notsent_lowat = if k.supports_tcp_notsent_lowat() {
             Some(((ram_gb * 16 * 1024).clamp(16 * 1024, 128 * 1024)) as u32)

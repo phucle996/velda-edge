@@ -21,7 +21,7 @@
 //!         |   - Pre-Route: ip_filter, cors_preflight, resource_limit... |
 //!         |   - Pre-Upstream: api_key, jwt_auth, rate_limit, csrf...    |
 //!         |   - Post-Response: cors, security_headers, compression...   |
-//!         |   - Background: prometheus, health_probe, acme_cert_rotator |
+//!         |   - Background: health_probe, telemetry exporters           |
 //!         +-------------------------------------------------------------+
 //!                                        |
 //!                                        v
@@ -40,19 +40,18 @@
 use crate::config::PluginConfig;
 use crate::error::PluginError;
 
-/// Returns `true` if `id` is compiled into one of Velda's plugin stage modules.
-pub fn is_known_plugin_id(id: &str) -> bool {
-    crate::pre_route::owns_id(id)
-        || crate::pre_upstream::owns_id(id)
-        || crate::post_response::owns_id(id)
-        || crate::background::owns_id(id)
+/// Returns `true` if `kind` is compiled into one of Velda's plugin stage modules.
+pub fn is_known_plugin_kind(kind: &str) -> bool {
+    crate::pre_route::owns_kind(kind)
+        || crate::pre_upstream::owns_kind(kind)
+        || crate::post_response::owns_kind(kind)
+        || crate::background::owns_kind(kind)
 }
 
-/// Returns the restricted protocol family for a known plugin identifier, if any.
-pub fn canonical_protocol_family_for_id(id: &str) -> Option<&'static str> {
-    match id {
-        "grpc_fault_injection" => Some("grpc"),
-        "http_fault_injection" => Some("http"),
+/// Returns the restricted protocol family for a known plugin kind, if any.
+pub fn canonical_protocol_family_for_kind(kind: &str) -> Option<&'static str> {
+    match kind {
+        "fault_injection" => Some("l7"),
         "cors_preflight" => Some("http"),
         "https_redirect" => Some("http"),
         "cors" => Some("http"),
@@ -63,6 +62,7 @@ pub fn canonical_protocol_family_for_id(id: &str) -> Option<&'static str> {
         "request_termination" => Some("http"),
         "url_rewrite" => Some("http"),
         "openai_token_quota" => Some("http"),
+        "bot_detection" => Some("http"),
         _ => None,
     }
 }
@@ -78,20 +78,28 @@ fn trim_in_place(s: &mut String) {
 /// Validates and normalizes a single plugin configuration in place.
 pub fn validate_plugin_config(plugin: &mut PluginConfig) -> Result<(), PluginError> {
     trim_in_place(&mut plugin.id);
+    trim_in_place(&mut plugin.kind);
 
     if plugin.id.is_empty() {
         return Err(PluginError::Config("Plugin ID cannot be empty".into()));
     }
 
-    if !is_known_plugin_id(&plugin.id) {
+    if plugin.kind.is_empty() {
         return Err(PluginError::Config(format!(
-            "Unknown plugin ID '{}'",
+            "Plugin '{}' kind cannot be empty",
             plugin.id
         )));
     }
 
-    // Modular semantic validation dispatched per plugin ID
-    match plugin.id.as_str() {
+    if !is_known_plugin_kind(&plugin.kind) {
+        return Err(PluginError::Config(format!(
+            "Unknown plugin kind '{}' for plugin '{}'",
+            plugin.kind, plugin.id
+        )));
+    }
+
+    // Modular semantic validation dispatched per plugin kind
+    match plugin.kind.as_str() {
         "ip_filter" => {
             let normalized = crate::pre_route::ip_filter::validation::validate_ip_filter_config(
                 &plugin.id,
@@ -195,13 +203,12 @@ pub fn validate_plugin_config(plugin: &mut PluginConfig) -> Result<(), PluginErr
             plugin.config =
                 serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
         }
-        "grpc_fault_injection" => {
-            let normalized = crate::pre_upstream::grpc_fault_injection::validation::validate_grpc_fault_injection_config(&plugin.id, &plugin.config)?;
-            plugin.config =
-                serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
-        }
-        "http_fault_injection" => {
-            let normalized = crate::pre_upstream::http_fault_injection::validation::validate_http_fault_injection_config(&plugin.id, &plugin.config)?;
+        "fault_injection" => {
+            let normalized =
+                crate::pre_upstream::fault_injection::validation::validate_fault_injection_config(
+                    &plugin.id,
+                    &plugin.config,
+                )?;
             plugin.config =
                 serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
         }
@@ -237,7 +244,7 @@ pub fn validate_plugin_config(plugin: &mut PluginConfig) -> Result<(), PluginErr
             plugin.config =
                 serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
         }
-        "csrf" | "csrf_protection" => {
+        "csrf" => {
             let normalized = crate::pre_upstream::csrf::validation::validate_csrf_config(
                 &plugin.id,
                 &plugin.config,
@@ -248,6 +255,13 @@ pub fn validate_plugin_config(plugin: &mut PluginConfig) -> Result<(), PluginErr
         "ja4_filter" => {
             plugin.config =
                 crate::pre_upstream::ja4_filter::validation::validate_ja4_filter_config(
+                    &plugin.id,
+                    &plugin.config,
+                )?;
+        }
+        "bot_detection" => {
+            plugin.config =
+                crate::pre_upstream::bot_detection::validation::validate_bot_detection_config(
                     &plugin.id,
                     &plugin.config,
                 )?;
@@ -288,11 +302,6 @@ pub fn validate_plugin_config(plugin: &mut PluginConfig) -> Result<(), PluginErr
             plugin.config =
                 serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
         }
-        "prometheus_exporter" => {
-            let normalized = crate::background::prometheus_exporter::validation::validate_prometheus_exporter_config(&plugin.id, &plugin.config)?;
-            plugin.config =
-                serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
-        }
         "health_probe" => {
             let normalized =
                 crate::background::health_probe::validation::validate_health_probe_config(
@@ -302,91 +311,27 @@ pub fn validate_plugin_config(plugin: &mut PluginConfig) -> Result<(), PluginErr
             plugin.config =
                 serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
         }
-        "otlp_metrics_exporter" => {
-            let normalized = crate::background::otlp_metrics_exporter::validation::validate_otlp_metrics_exporter_config(&plugin.id, &plugin.config)?;
-            plugin.config =
-                serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
-        }
-        "statsd_exporter" => {
+        "log_exporter" => {
             let normalized =
-                crate::background::statsd_exporter::validation::validate_statsd_exporter_config(
+                crate::background::log_exporter::validation::validate_log_exporter_config(
                     &plugin.id,
                     &plugin.config,
                 )?;
             plugin.config =
                 serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
         }
-        "acme_cert_rotator" => {
-            let normalized = crate::background::acme_cert_rotator::validation::validate_acme_cert_rotator_config(&plugin.id, &plugin.config)?;
-            plugin.config =
-                serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
-        }
-        "loki_log_shipper" => {
+        "metrics_exporter" => {
             let normalized =
-                crate::background::loki_log_shipper::validation::validate_loki_log_shipper_config(
+                crate::background::metrics_exporter::validation::validate_metrics_exporter_config(
                     &plugin.id,
                     &plugin.config,
                 )?;
             plugin.config =
                 serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
         }
-        "std_log_shipper" => {
+        "trace_exporter" => {
             let normalized =
-                crate::background::std_log_shipper::validation::validate_std_log_shipper_config(
-                    &plugin.id,
-                    &plugin.config,
-                )?;
-            plugin.config =
-                serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
-        }
-        "otlp_log_shipper" => {
-            let normalized =
-                crate::background::otlp_log_shipper::validation::validate_otlp_log_shipper_config(
-                    &plugin.id,
-                    &plugin.config,
-                )?;
-            plugin.config =
-                serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
-        }
-        "otlp_trace_exporter" => {
-            let normalized =
-                crate::background::otlp_trace_exporter::validate_otlp_trace_exporter_config(
-                    &plugin.id,
-                    &plugin.config,
-                )?;
-            plugin.config =
-                serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
-        }
-        "clickhouse_log_shipper" => {
-            let normalized =
-                crate::background::clickhouse_log_shipper::validation::validate_clickhouse_log_shipper_config(
-                    &plugin.id,
-                    &plugin.config,
-                )?;
-            plugin.config =
-                serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
-        }
-        "elasticsearch_log_shipper" => {
-            let normalized =
-                crate::background::elasticsearch_log_shipper::validation::validate_elasticsearch_log_shipper_config(
-                    &plugin.id,
-                    &plugin.config,
-                )?;
-            plugin.config =
-                serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
-        }
-        "s3_log_shipper" => {
-            let normalized =
-                crate::background::s3_log_shipper::validation::validate_s3_log_shipper_config(
-                    &plugin.id,
-                    &plugin.config,
-                )?;
-            plugin.config =
-                serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
-        }
-        "kafka_log_shipper" => {
-            let normalized =
-                crate::background::kafka_log_shipper::validation::validate_kafka_log_shipper_config(
+                crate::background::trace_exporter::validation::validate_trace_exporter_config(
                     &plugin.id,
                     &plugin.config,
                 )?;
@@ -440,7 +385,7 @@ pub fn validate_plugin_dependencies(plugins: &[PluginConfig]) -> Result<(), Plug
         std::collections::HashMap::new();
 
     for plugin in plugins.iter() {
-        if plugin.id == "http_cache_lookup" {
+        if plugin.kind == "http_cache_lookup" {
             if let Ok(cfg) = serde_json::from_value::<
                 crate::pre_upstream::http_cache_lookup::validation::HttpCacheLookupConfig,
             >(plugin.config.clone())
@@ -454,7 +399,7 @@ pub fn validate_plugin_dependencies(plugins: &[PluginConfig]) -> Result<(), Plug
                     &mut zone_key_headers,
                 )?;
             }
-        } else if plugin.id == "http_cache_store"
+        } else if plugin.kind == "http_cache_store"
             && let Ok(cfg) = serde_json::from_value::<
                 crate::post_response::http_cache_store::validation::HttpCacheStoreConfig,
             >(plugin.config.clone())
@@ -497,7 +442,8 @@ mod tests {
     ) -> Vec<PluginConfig> {
         vec![
             PluginConfig {
-                id: "http_cache_lookup".into(),
+                id: "cache-lookup-main".into(),
+                kind: "http_cache_lookup".into(),
                 config: json!({
                     "zone": zone_a,
                     "cacheable_methods": ["GET"],
@@ -509,7 +455,8 @@ mod tests {
                 }),
             },
             PluginConfig {
-                id: "http_cache_store".into(),
+                id: "cache-store-main".into(),
+                kind: "http_cache_store".into(),
                 config: json!({
                     "zone": zone_b,
                     "cacheable_methods": ["GET"],
@@ -545,5 +492,14 @@ mod tests {
         // Different zones remain independent.
         let distinct_zones = cache_pair("api_a", vec!["x-tenant-id"], "api_b", vec![]);
         assert!(validate_plugin_dependencies(&distinct_zones).is_ok());
+    }
+
+    #[test]
+    fn test_bot_detection_restricted_to_http_while_ja4_allows_http_and_grpc() {
+        assert_eq!(
+            canonical_protocol_family_for_kind("bot_detection"),
+            Some("http")
+        );
+        assert_eq!(canonical_protocol_family_for_kind("ja4_filter"), None);
     }
 }

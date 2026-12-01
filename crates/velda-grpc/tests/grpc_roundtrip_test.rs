@@ -2,7 +2,8 @@ use bytes::{Bytes, BytesMut};
 use http::{HeaderValue, Method, StatusCode, Uri};
 use std::time::Duration;
 use tokio::net::TcpListener;
-use velda_core::{Body, GrpcStatus, HeaderWorkspace, L7Request};
+use velda_core::{Body, HeaderWorkspace, L7Request};
+use velda_grpc::GrpcStatus;
 use velda_grpc::config::GrpcConfig;
 use velda_grpc::frame::{decode_grpc_frame, encode_grpc_frame};
 use velda_grpc::tcp::client::connector::GrpcUpstreamConnector;
@@ -47,6 +48,7 @@ async fn test_grpc_unary_roundtrip() {
         server_addr.port().to_be(),
         None,
         &test_config,
+        None,
         None,
     )
     .await
@@ -116,6 +118,7 @@ async fn test_grpc_server_trailers_only_response() {
         server_addr.port().to_be(),
         None,
         &test_config,
+        None,
         None,
     )
     .await
@@ -193,6 +196,7 @@ async fn test_grpc_server_streaming_roundtrip() {
         server_addr.port().to_be(),
         None,
         &test_config,
+        None,
         None,
     )
     .await
@@ -275,6 +279,7 @@ async fn test_grpc_client_streaming_roundtrip() {
         server_addr.port().to_be(),
         None,
         &test_config,
+        None,
         None,
     )
     .await
@@ -371,6 +376,7 @@ async fn test_grpc_bidirectional_streaming_roundtrip() {
         None,
         &test_config,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -465,6 +471,7 @@ async fn test_grpc_server_payload_too_large() {
         server_addr.port().to_be(),
         None,
         &restricted_config,
+        None,
         None,
     )
     .await

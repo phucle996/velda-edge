@@ -28,12 +28,19 @@ pub async fn serve(
     plan: &velda_plugin::RoutePluginPlan,
 ) -> PipeOutcome {
     // 1. Ensure mandatory Host header (RFC 9112 §7.1)
-    if !req_head.headers.contains_key(http::header::HOST)
+    if (!velda_http2::headers::h2_has_bit(
+        req_head.headers.proto_mask(),
+        velda_http2::headers::H2_BIT_HOST,
+    ) || !req_head
+        .headers
+        .contains_prehashed(&velda_http2::headers::H2_KEY_HOST))
         && let Some(host) =
             velda_http2::server::request::extract_host(&req_head.headers, &req_head.uri)
         && let Ok(hv) = HeaderValue::from_str(host)
     {
-        req_head.headers.insert(http::header::HOST, hv);
+        req_head
+            .headers
+            .insert_prehashed(&velda_http2::headers::H2_KEY_HOST, hv);
     }
 
     // 2. Opportunistically ingest first chunk (up to 262KB)
@@ -51,25 +58,45 @@ pub async fn serve(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
-                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
-                velda_core::CompletionReason::Rejected,
+                velda_core::InternalStatus::BadRequest,
             );
         }
     };
 
     // 4. Decide framing mode towards HTTP/1.1: Content-Length vs Chunked
-    let is_chunked = if req_head.headers.contains_key(CONTENT_LENGTH) {
-        req_head.headers.remove(TRANSFER_ENCODING);
+    let is_chunked = if velda_http2::headers::h2_has_bit(
+        req_head.headers.proto_mask(),
+        velda_http2::headers::H2_BIT_CONTENT_LENGTH,
+    ) && req_head
+        .headers
+        .contains_prehashed(&velda_http2::headers::H2_KEY_CONTENT_LENGTH)
+    {
+        if velda_http2::headers::h2_has_bit(
+            req_head.headers.proto_mask(),
+            velda_http2::headers::H2_BIT_TRANSFER_ENCODING,
+        ) {
+            req_head
+                .headers
+                .remove_prehashed(&velda_http2::headers::H2_KEY_TRANSFER_ENCODING);
+        }
         false
     } else if is_fin {
         let len = first_chunk.as_ref().map_or(0, |c| c.len());
-        req_head
-            .headers
-            .insert(CONTENT_LENGTH, HeaderValue::from(len));
-        req_head.headers.remove(TRANSFER_ENCODING);
+        req_head.headers.insert_prehashed(
+            &velda_http2::headers::H2_KEY_CONTENT_LENGTH,
+            HeaderValue::from(len),
+        );
+        if velda_http2::headers::h2_has_bit(
+            req_head.headers.proto_mask(),
+            velda_http2::headers::H2_BIT_TRANSFER_ENCODING,
+        ) {
+            req_head
+                .headers
+                .remove_prehashed(&velda_http2::headers::H2_KEY_TRANSFER_ENCODING);
+        }
         false
     } else {
         req_head
@@ -98,11 +125,10 @@ pub async fn serve(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
-                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
-                velda_core::CompletionReason::UpstreamError,
+                velda_core::InternalStatus::UpstreamError,
             );
         }
     };
@@ -143,7 +169,7 @@ pub async fn serve(
                     while let Some(chunk) = receiver
                         .recv_coalesced_chunk(coalesce_limit)
                         .await
-                        .map_err(std::io::Error::other)?
+                        .map_err(|e| std::io::Error::other(e.to_string()))?
                     {
                         if !chunk.is_empty() {
                             write_half.write_all(&chunk).await?;
@@ -160,7 +186,7 @@ pub async fn serve(
                 {
                     velda_http1::client::request::send_chunk_vectored(&mut write_half, &chunk)
                         .await
-                        .map_err(std::io::Error::other)?;
+                        .map_err(|e| std::io::Error::other(e.to_string()))?;
                 }
                 if is_fin {
                     write_half.write_all(b"0\r\n\r\n").await?;
@@ -168,7 +194,7 @@ pub async fn serve(
                     while let Some(chunk) = receiver
                         .recv_coalesced_chunk(coalesce_limit)
                         .await
-                        .map_err(std::io::Error::other)?
+                        .map_err(|e| std::io::Error::other(e.to_string()))?
                     {
                         if !chunk.is_empty() {
                             velda_http1::client::request::send_chunk_vectored(
@@ -176,7 +202,7 @@ pub async fn serve(
                                 &chunk,
                             )
                             .await
-                            .map_err(std::io::Error::other)?;
+                            .map_err(|e| std::io::Error::other(e.to_string()))?;
                         }
                         if receiver.is_end_stream() {
                             break;
@@ -267,7 +293,7 @@ pub async fn serve(
             if !receiver.is_end_stream() {
                 tokio::spawn(async move { while let Ok(Some(_)) = receiver.recv_chunk().await {} });
             }
-            velda_core::CompletionReason::Complete
+            velda_core::InternalStatus::Completed
         }
         Err(e) => {
             tracing::warn!(error = %e, "Failed to read upstream HTTP/1.1 response");
@@ -280,14 +306,8 @@ pub async fn serve(
             if !receiver.is_end_stream() {
                 tokio::spawn(async move { while let Ok(Some(_)) = receiver.recv_chunk().await {} });
             }
-            velda_core::CompletionReason::UpstreamError
+            velda_core::InternalStatus::UpstreamError
         }
     };
-    PipeOutcome::http(
-        responder.last_status,
-        bytes_rx,
-        responder.last_bytes_tx,
-        upstream_addr,
-        completion,
-    )
+    PipeOutcome::http(bytes_rx, responder.last_bytes_tx, upstream_addr, completion)
 }

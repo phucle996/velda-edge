@@ -47,15 +47,16 @@ pub trait PreRoutePlugin: Send + Sync {
         Direction::Request
     }
 
-    /// Plugin Background Workload Weight (`0` = hot-path only, `1..=100` = shadow daemon weight).
-    fn pbww(&self) -> u32;
+    /// Explicit scalar `u8` scheduling weight (`0` = hot-path only, `1..=100` = weighted daemon).
+    fn task_weight(&self) -> u8;
 
-    /// Starts optional background workload daemon on the assigned Shadow Worker (`pbww() > 0`).
+    /// Spawns optional background workload directly onto `handle` (`task_weight() > 0`).
     #[inline]
-    fn run_background(
+    fn spawn_task(
         self: Arc<Self>,
+        _handle: &crate::task::TaskHandle,
         _shutdown: tokio::sync::watch::Receiver<bool>,
-    ) -> Option<crate::BackgroundTaskFuture> {
+    ) -> Option<tokio::task::JoinHandle<()>> {
         None
     }
 }
@@ -75,11 +76,11 @@ pub fn run_pre_route_plugins(chain: &[Arc<dyn PreRoutePlugin>], req: &mut L7Requ
     Action::Continue
 }
 
-/// Compile-time registry check for plugins owned by the `pre_route` stage.
+/// Compile-time registry check for plugin kinds owned by the `pre_route` stage.
 #[inline]
-pub fn owns_id(id: &str) -> bool {
+pub fn owns_kind(kind: &str) -> bool {
     matches!(
-        id,
+        kind,
         "ip_filter"
             | "cors_preflight"
             | "resource_limit"
@@ -92,12 +93,12 @@ pub fn owns_id(id: &str) -> bool {
 /// Sub-dispatcher: instantiates concrete [`PreRoutePlugin`] instances for this stage.
 ///
 /// # Open-Closed Principle (OCP)
-/// Adding a new pre-route plugin requires adding its ID to [`owns_id`] and 1 match arm here,
+/// Adding a new pre-route plugin kind requires adding it to [`owns_kind`] and 1 match arm here,
 /// delegating config extraction and validation to the plugin's own `from_config` implementation.
 pub fn instantiate(
     config: &crate::config::PluginConfig,
 ) -> Result<Arc<dyn PreRoutePlugin>, crate::error::PluginError> {
-    match config.id.as_str() {
+    match config.kind.as_str() {
         "ip_filter" => Ok(Arc::new(IpFilterPlugin::from_config(config)?)),
         "cors_preflight" => Ok(Arc::new(CorsPreflightPlugin::from_config(config)?)),
         "resource_limit" => Ok(Arc::new(ResourceLimitPlugin::from_config(config)?)),
@@ -105,7 +106,7 @@ pub fn instantiate(
         "method_filter" => Ok(Arc::new(MethodFilterPlugin::from_config(config)?)),
         "https_redirect" => Ok(Arc::new(HttpsRedirectPlugin::from_config(config)?)),
         other => Err(crate::error::PluginError::Config(format!(
-            "Unsupported pre_route plugin '{other}' for plugin '{}'",
+            "Unsupported pre_route plugin kind '{other}' for plugin '{}'",
             config.id
         ))),
     }
@@ -120,7 +121,8 @@ mod tests {
     #[test]
     fn test_pre_route_ip_filter_execution() {
         let config = crate::config::PluginConfig {
-            id: "ip_filter".into(),
+            id: "ip-filter-edge".into(),
+            kind: "ip_filter".into(),
             config: serde_json::json!({
                 "mode": "deny",
                 "allow_cidrs": [],
@@ -130,6 +132,7 @@ mod tests {
         };
 
         let plugin = instantiate(&config).expect("instantiate ip_filter");
+        assert_eq!(plugin.id(), "ip-filter-edge");
         let chain: Vec<Arc<dyn PreRoutePlugin>> = vec![plugin];
 
         let mut headers = velda_core::HeaderWorkspace::empty(2);
@@ -145,10 +148,10 @@ mod tests {
 
         let action = run_pre_route_plugins(&chain, &mut req);
         match action {
-            Action::Reject(reason) => {
-                assert_eq!(reason, velda_core::RejectReason::IpBlocked);
+            Action::Status(reason) => {
+                assert_eq!(reason, velda_core::InternalStatus::IpBlocked);
             }
-            _ => panic!("Expected Action::Reject(IpBlocked)"),
+            _ => panic!("Expected Action::Status(IpBlocked)"),
         }
     }
 }

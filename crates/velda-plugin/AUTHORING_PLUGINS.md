@@ -227,9 +227,9 @@ Each plugin's execution stage (`pre_route`, `pre_upstream`, `post_response`, or 
    pub mod api_key;
    pub use api_key::ApiKeyPlugin;
 
-   // 1. Add to owns_id(id):
-   pub fn owns_id(id: &str) -> bool {
-       matches!(id, "ip_filter" | "waf_lite" | "api_key" /* ... */)
+   // 1. Add to owns_kind(kind):
+   pub fn owns_kind(kind: &str) -> bool {
+       matches!(kind, "ip_filter" | "waf_lite" | "api_key" /* ... */)
    }
 
    // 2. Inside instantiate(config):
@@ -237,7 +237,7 @@ Each plugin's execution stage (`pre_route`, `pre_upstream`, `post_response`, or 
    ```
 2. *(Optional)* If your plugin has a standalone schema validator (`validate_*_config`), wire its match arm inside [`crates/velda-plugin/src/validation.rs`](src/validation.rs).
 
-   You do **not** need to modify [`factory.rs`](src/factory.rs) or [`velda-edge/src/runtime/plugin.rs`](../velda-edge/src/runtime/plugin.rs) — [`LoadedPlugin`](src/factory.rs) automatically discovers `owns_id()`, `pbww()`, and `run_background()` across all stages.
+   You do **not** need to modify [`factory.rs`](src/factory.rs) or [`velda-edge/src/runtime/plugin.rs`](../velda-edge/src/runtime/plugin.rs) — [`LoadedPlugin`](src/factory.rs) automatically discovers `owns_kind()`, `task_weight()`, and `spawn_task()` across all stages.
 
 ---
 
@@ -259,7 +259,8 @@ mod tests {
     #[test]
     fn test_api_key_flow() {
         let cfg = PluginConfig {
-            id: "api_key".into(),
+            id: "api-key-main".into(),
+            kind: "api_key".into(),
             config: json!({
                 "header_name": "x-api-key",
                 "keys": ["secret-key-123"]

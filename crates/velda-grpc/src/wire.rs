@@ -128,7 +128,7 @@ impl GrpcWire {
     #[cold]
     pub fn prepare_rejection_headers(
         headers: &mut velda_core::HeaderWorkspace,
-        status: velda_core::GrpcStatus,
+        status: crate::GrpcStatus,
         message: Option<&str>,
     ) {
         use velda_core::HeaderKey;
@@ -146,10 +146,127 @@ impl GrpcWire {
             headers.insert_prehashed(&KEY_GRPC_MESSAGE, val);
         }
     }
+
+    /// Maps an [`velda_core::InternalStatus`] into gRPC Trailers-Only metadata while preserving
+    /// Bit 1 bypass headers (`x-request-id`, `x-velda-fault`, etc.), returning the resolved [`crate::GrpcStatus`].
+    #[cold]
+    pub fn prepare_status_headers(
+        headers: &mut velda_core::HeaderWorkspace,
+        internal: velda_core::InternalStatus,
+    ) -> crate::GrpcStatus {
+        let grpc_status = crate::GrpcStatus::from_internal_status(internal);
+        let msg = crate::GrpcStatus::internal_status_message(internal);
+        Self::prepare_rejection_headers(headers, grpc_status, Some(msg));
+        grpc_status
+    }
 }
 
 /// Standard correlation ID header propagated across gRPC HTTP/2 streams.
 pub const X_REQUEST_ID: HeaderName = GrpcWire::REQUEST_ID_NAME;
+
+// Protocol-local gRPC presence bits stored in `HeaderWorkspace::proto_mask`.
+// Top 3 bits [31:29] encode `(indexed=1 | proto_id=11)` so gRPC never aliases H1/H2/H3 bits.
+pub const GRPC_PROTO_TAG_MASK: u32 = 0xE000_0000;
+pub const GRPC_BIT_INDEXED: u32 = velda_core::buffer::header::PROTO_MASK_INDEXED | (3 << 29);
+pub const GRPC_BIT_HOST: u32 = 1 << 0;
+pub const GRPC_BIT_CONNECTION: u32 = 1 << 1;
+pub const GRPC_BIT_KEEP_ALIVE: u32 = 1 << 2;
+pub const GRPC_BIT_PROXY_CONNECTION: u32 = 1 << 3;
+pub const GRPC_BIT_TRANSFER_ENCODING: u32 = 1 << 4;
+pub const GRPC_BIT_UPGRADE: u32 = 1 << 5;
+pub const GRPC_BIT_TE: u32 = 1 << 6;
+pub const GRPC_BIT_CONTENT_TYPE: u32 = 1 << 7;
+pub const GRPC_BIT_USER_AGENT: u32 = 1 << 8;
+pub const GRPC_BIT_X_REQUEST_ID: u32 = 1 << 9;
+
+pub const GRPC_DISALLOWED_MASK: u32 = GRPC_BIT_CONNECTION
+    | GRPC_BIT_KEEP_ALIVE
+    | GRPC_BIT_PROXY_CONNECTION
+    | GRPC_BIT_TRANSFER_ENCODING
+    | GRPC_BIT_UPGRADE
+    | GRPC_BIT_TE;
+
+pub const GRPC_KEY_HOST: velda_core::HeaderKey = velda_core::HeaderKey::from_static("host");
+pub const GRPC_KEY_CONTENT_TYPE: velda_core::HeaderKey =
+    velda_core::HeaderKey::from_static("content-type");
+pub const GRPC_KEY_USER_AGENT: velda_core::HeaderKey =
+    velda_core::HeaderKey::from_static("user-agent");
+pub const GRPC_KEY_X_REQUEST_ID: velda_core::HeaderKey =
+    velda_core::HeaderKey::from_static("x-request-id");
+
+#[inline(always)]
+pub const fn grpc_is_indexed(mask: u32) -> bool {
+    (mask & GRPC_PROTO_TAG_MASK) == GRPC_BIT_INDEXED
+}
+
+#[inline(always)]
+pub const fn grpc_has_bit(mask: u32, bit: u32) -> bool {
+    !grpc_is_indexed(mask) || (mask & bit) != 0
+}
+
+#[inline(always)]
+const fn eq_ignore_ascii_case_const(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i].to_ascii_lowercase() != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Maps a header name byte slice to its protocol-local `GRPC_BIT_*` flag (`0` if not tracked).
+#[inline(always)]
+pub const fn grpc_bit_for_name_bytes(name: &[u8]) -> u32 {
+    match name.len() {
+        2 if eq_ignore_ascii_case_const(name, b"te") => GRPC_BIT_TE,
+        4 if eq_ignore_ascii_case_const(name, b"host") => GRPC_BIT_HOST,
+        7 if eq_ignore_ascii_case_const(name, b"upgrade") => GRPC_BIT_UPGRADE,
+        10 => {
+            if eq_ignore_ascii_case_const(name, b"connection") {
+                GRPC_BIT_CONNECTION
+            } else if eq_ignore_ascii_case_const(name, b"keep-alive") {
+                GRPC_BIT_KEEP_ALIVE
+            } else if eq_ignore_ascii_case_const(name, b"user-agent") {
+                GRPC_BIT_USER_AGENT
+            } else {
+                0
+            }
+        }
+        12 => {
+            if eq_ignore_ascii_case_const(name, b"content-type") {
+                GRPC_BIT_CONTENT_TYPE
+            } else if eq_ignore_ascii_case_const(name, b"x-request-id") {
+                GRPC_BIT_X_REQUEST_ID
+            } else {
+                0
+            }
+        }
+        16 if eq_ignore_ascii_case_const(name, b"proxy-connection") => GRPC_BIT_PROXY_CONNECTION,
+        17 if eq_ignore_ascii_case_const(name, b"transfer-encoding") => GRPC_BIT_TRANSFER_ENCODING,
+        _ => 0,
+    }
+}
+
+/// Returns true if a header field is prohibited in upstream gRPC HTTP/2 or HTTP/3 requests.
+#[inline]
+pub fn is_disallowed_hop_by_hop_header(name: &HeaderName, val: &HeaderValue) -> bool {
+    let s = name.as_str();
+    match s.len() {
+        2 if *name == http::header::TE => !val
+            .to_str()
+            .is_ok_and(|v| v.trim().eq_ignore_ascii_case("trailers")),
+        7 => *name == http::header::UPGRADE,
+        10 => *name == http::header::CONNECTION || s == "keep-alive",
+        16 => s == "proxy-connection",
+        17 => *name == http::header::TRANSFER_ENCODING,
+        _ => false,
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -214,7 +331,7 @@ mod tests {
 
         GrpcWire::prepare_rejection_headers(
             &mut ws,
-            velda_core::GrpcStatus::ResourceExhausted,
+            crate::GrpcStatus::ResourceExhausted,
             Some("quota exceeded"),
         );
 

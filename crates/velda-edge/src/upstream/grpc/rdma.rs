@@ -108,6 +108,7 @@ impl GrpcRdmaUpstream {
                             stream,
                             &grpc_config,
                             Some(connect_timeout),
+                            None,
                         )
                         .await
                         .map_err(|e| e.to_string())?
@@ -129,7 +130,7 @@ impl GrpcRdmaUpstream {
                     }
                 })
                 .await
-                .map_err(EdgeError::Upstream)?;
+                .map_err(|e| EdgeError::Upstream(e.to_string()))?;
 
         Ok(connector)
     }
@@ -157,6 +158,7 @@ impl GrpcRdmaUpstream {
                         stream,
                         &grpc_config,
                         Some(connect_timeout),
+                        None,
                     )
                     .await
                     .map_err(|e| e.to_string())?
@@ -171,13 +173,18 @@ impl GrpcRdmaUpstream {
                 }
             })
             .await
-            .map_err(EdgeError::Upstream)?;
+            .map_err(|e| EdgeError::Upstream(e.to_string()))?;
 
         Ok(connector)
     }
 
     /// Autonomous background pre-warming for a specific worker core lane (`lane = worker_id`).
-    pub async fn prewarm_lane(&self, lane: usize, config: &GrpcConfig) {
+    pub async fn prewarm_lane(
+        &self,
+        lane: usize,
+        config: &GrpcConfig,
+        driver_runtime: Option<&tokio::runtime::Handle>,
+    ) {
         if let Ok(endpoint) = self.inner.select_endpoint() {
             let rdma_config = self.rdma_config.clone();
             let connect_timeout = self.inner.timeouts().connect;
@@ -185,9 +192,13 @@ impl GrpcRdmaUpstream {
 
             if let Ok(stream) =
                 RdmaConnector::connect_stream(endpoint.0, endpoint.1, &rdma_config).await
-                && let Ok(connector) =
-                    GrpcUpstreamConnector::handshake_stream(stream, config, Some(connect_timeout))
-                        .await
+                && let Ok(connector) = GrpcUpstreamConnector::handshake_stream(
+                    stream,
+                    config,
+                    Some(connect_timeout),
+                    driver_runtime,
+                )
+                .await
             {
                 let mut connector = connector.with_target(endpoint.0, endpoint.1);
                 if connector.ready().await.is_ok() {

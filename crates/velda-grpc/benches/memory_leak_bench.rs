@@ -9,7 +9,8 @@ use common::{CountingAllocator, format_duration, format_throughput};
 use http::header::CONTENT_TYPE;
 use http::{Method, Uri};
 use tokio::io::duplex;
-use velda_core::{GrpcStatus, HeaderWorkspace};
+use velda_core::HeaderWorkspace;
+use velda_grpc::GrpcStatus;
 use velda_grpc::config::GrpcConfig;
 use velda_grpc::frame::encode_grpc_frame;
 use velda_grpc::tcp::client::connector::GrpcUpstreamConnector;
@@ -50,9 +51,10 @@ async fn bench_heap_leak_detection(iterations: u64) {
     });
 
     let client_task = tokio::spawn(async move {
-        let mut client = GrpcUpstreamConnector::handshake_stream(client_io, &TEST_CONFIG, None)
-            .await
-            .unwrap();
+        let mut client =
+            GrpcUpstreamConnector::handshake_stream(client_io, &TEST_CONFIG, None, None)
+                .await
+                .unwrap();
 
         // 1. Warmup phase (50 requests) to stabilize initial H2 connection allocations
         let mut warmup_body = BytesMut::new();

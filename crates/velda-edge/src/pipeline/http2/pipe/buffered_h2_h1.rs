@@ -43,23 +43,29 @@ pub async fn serve(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
-                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
-                velda_core::CompletionReason::Rejected,
+                velda_core::InternalStatus::BadRequest,
             );
         }
     };
     let bytes_rx = receiver.bytes_received as u64;
 
     // 2. Ensure RFC 9112 §7.1 mandatory Host header for HTTP/1.1
-    if !req_head.headers.contains_key(http::header::HOST)
+    if (!velda_http2::headers::h2_has_bit(
+        req_head.headers.proto_mask(),
+        velda_http2::headers::H2_BIT_HOST,
+    ) || !req_head
+        .headers
+        .contains_prehashed(&velda_http2::headers::H2_KEY_HOST))
         && let Some(host) =
             velda_http2::server::request::extract_host(&req_head.headers, &req_head.uri)
         && let Ok(hv) = HeaderValue::from_str(host)
     {
-        req_head.headers.insert(http::header::HOST, hv);
+        req_head
+            .headers
+            .insert_prehashed(&velda_http2::headers::H2_KEY_HOST, hv);
     }
 
     // 3. Acquire pooled HTTP/1.1 upstream connection
@@ -81,11 +87,10 @@ pub async fn serve(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
-                responder.last_status,
                 bytes_rx,
                 responder.last_bytes_tx,
                 None,
-                velda_core::CompletionReason::UpstreamError,
+                velda_core::InternalStatus::UpstreamError,
             );
         }
     };
@@ -121,11 +126,10 @@ pub async fn serve(
         );
         let _ = responder.send_response(&err_resp);
         return PipeOutcome::http(
-            responder.last_status,
             bytes_rx,
             responder.last_bytes_tx,
             upstream_addr,
-            velda_core::CompletionReason::UpstreamError,
+            velda_core::InternalStatus::UpstreamError,
         );
     }
 
@@ -149,11 +153,10 @@ pub async fn serve(
                 );
                 let _ = responder.send_response(&err_resp);
                 return PipeOutcome::http(
-                    responder.last_status,
                     bytes_rx,
                     responder.last_bytes_tx,
                     upstream_addr,
-                    velda_core::CompletionReason::UpstreamError,
+                    velda_core::InternalStatus::UpstreamError,
                 );
             }
         };
@@ -171,11 +174,10 @@ pub async fn serve(
                 );
                 let _ = responder.send_response(&err_resp);
                 return PipeOutcome::http(
-                    responder.last_status,
                     bytes_rx,
                     responder.last_bytes_tx,
                     upstream_addr,
-                    velda_core::CompletionReason::UpstreamError,
+                    velda_core::InternalStatus::UpstreamError,
                 );
             }
             if body_len > 0 {
@@ -245,11 +247,10 @@ pub async fn serve(
                 );
                 let _ = responder.send_response(&err_resp);
                 return PipeOutcome::http(
-                    responder.last_status,
                     bytes_rx,
                     responder.last_bytes_tx,
                     upstream_addr,
-                    velda_core::CompletionReason::UpstreamError,
+                    velda_core::InternalStatus::UpstreamError,
                 );
             }
             velda_core::Body::Bytes(chunked_body.freeze())
@@ -286,10 +287,9 @@ pub async fn serve(
     meta.inject_response_headers(&mut l7_resp.headers);
     let _ = responder.send_response_owned(l7_resp);
     PipeOutcome::http(
-        responder.last_status,
         bytes_rx,
         responder.last_bytes_tx,
         upstream_addr,
-        velda_core::CompletionReason::Complete,
+        velda_core::InternalStatus::Completed,
     )
 }

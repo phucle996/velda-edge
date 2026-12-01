@@ -5,7 +5,9 @@
 //! Architected as an ultra-thin supervisor:
 //! - [`bootstrap`]: Cold-start initialization, component assembly, and supervisor loop.
 //! - [`config`]: Configuration paths, options, and LKG binary artifact loaders.
-//! - [`lifecycle`]: End-to-end traffic serving, runner, and IPC listener.
+//! - [`gateway`]: Symmetrical worker thread substrate (`Frontline`, `Shadow`, `Supervisor`) and task handles.
+//! - [`ipc`]: Unix Domain Socket hot-reload notification listener wired to Supervisor.
+//! - [`overload`]: Periodic host/container memory saturation monitor wired to Supervisor.
 //! - [`pipeline`]: Streaming protocol ingress pipelines (HTTP/1, HTTP/2, HTTP/3, gRPC, TCP, UDP).
 //! - [`profile`]: Node-local hardware sizing and tuning profile.
 //! - [`reload`]: Hot-reload orchestration and atomic runtime swapping.
@@ -19,7 +21,9 @@ pub mod banner;
 pub mod bootstrap;
 pub mod config;
 pub mod error;
-pub mod lifecycle;
+pub mod gateway;
+pub mod ipc;
+pub mod overload;
 pub mod pipeline;
 pub mod profile;
 pub mod reload;
@@ -30,8 +34,7 @@ pub use banner::{format_startup_banner, print_startup_banner};
 pub use bootstrap::{EdgeSupervisor, bootstrap};
 pub use config::EdgeConfig;
 pub use error::EdgeError;
-pub use lifecycle::run_gateway;
-pub use profile as runtime_profile;
+pub use gateway::{RunningGateway, ShadowHandle, SupervisorHandle, start_gateway};
 pub use profile::{RuntimeProfile, resolve_runtime_profile};
 pub use reload::{ReloadOutcome, apply_reload, load_initial_runtime};
 pub use runtime::{Runtime, RuntimeConfig, SharedRuntime, new_shared_runtime};

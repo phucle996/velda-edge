@@ -9,11 +9,14 @@ use velda_core::HeaderWorkspace;
 /// Extracts effective Host or authority string from request headers or URI.
 #[inline]
 pub fn extract_host<'a>(headers: &'a HeaderWorkspace, uri: &'a Uri) -> Option<&'a str> {
-    headers
-        .get(http::header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .or_else(|| uri.authority().map(|a| a.as_str()))
-        .or_else(|| uri.host())
+    if crate::headers::h3_has_bit(headers.proto_mask(), crate::headers::H3_BIT_HOST)
+        && let Some(h) = headers
+            .get_prehashed(&crate::headers::H3_KEY_HOST)
+            .and_then(|v| v.to_str().ok())
+    {
+        return Some(h);
+    }
+    uri.authority().map(|a| a.as_str()).or_else(|| uri.host())
 }
 
 #[cfg(test)]

@@ -10,7 +10,8 @@ use http::header::CONTENT_TYPE;
 use http::{Method, Uri};
 use tokio::io::duplex;
 use tokio::task::JoinSet;
-use velda_core::{GrpcStatus, HeaderWorkspace};
+use velda_core::HeaderWorkspace;
+use velda_grpc::GrpcStatus;
 use velda_grpc::config::GrpcConfig;
 use velda_grpc::frame::encode_grpc_frame;
 use velda_grpc::tcp::client::connector::GrpcUpstreamConnector;
@@ -52,7 +53,7 @@ async fn bench_multiplexed_concurrency(concurrency: usize, requests_per_worker: 
     });
 
     let client_task = tokio::spawn(async move {
-        let client = GrpcUpstreamConnector::handshake_stream(client_io, &TEST_CONFIG, None)
+        let client = GrpcUpstreamConnector::handshake_stream(client_io, &TEST_CONFIG, None, None)
             .await
             .unwrap();
 

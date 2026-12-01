@@ -34,10 +34,10 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use http::header::{HeaderName, HeaderValue};
-use velda_core::{Action, HeaderKey, L7Request, RejectReason};
+use velda_core::{Action, HeaderKey, InternalStatus, L7Request};
 use velda_etp::{EtpBackend, EtpInstance};
 
-use super::cache::{CacheLookup, ColdOutcome, IntrospectionCache, MAX_OAUTH2_TOKEN_BYTES};
+use super::cache::{CacheLookupKind, ColdOutcome, IntrospectionCache, MAX_OAUTH2_TOKEN_BYTES};
 use super::inflight::{InFlightCoordinator, revalidate_on_shadow};
 use super::providers::{AuthMethod, IntrospectionCallParams, validate_attached_etp};
 use super::validation::Oauth2IntrospectionConfig;
@@ -122,6 +122,7 @@ impl Oauth2IntrospectionPlugin {
                 Some(config.token_type_hint.clone().into_boxed_str())
             },
             request_timeout: Duration::from_millis(config.request_timeout_ms),
+            prebaked_auth: OnceLock::new(),
         });
 
         let cache = Arc::new(IntrospectionCache::new(
@@ -181,7 +182,7 @@ impl Oauth2IntrospectionPlugin {
     fn reject_missing_token(req: &mut L7Request) -> Action {
         req.headers
             .insert_bypass(http::header::WWW_AUTHENTICATE, WWW_AUTH_MISSING);
-        Action::Reject(RejectReason::Unauthorized)
+        Action::Status(InternalStatus::Unauthorized)
     }
 
     #[cold]
@@ -189,7 +190,7 @@ impl Oauth2IntrospectionPlugin {
     fn reject_invalid_token(req: &mut L7Request) -> Action {
         req.headers
             .insert_bypass(http::header::WWW_AUTHENTICATE, WWW_AUTH_INVALID);
-        Action::Reject(RejectReason::Unauthorized)
+        Action::Status(InternalStatus::Unauthorized)
     }
 
     #[cold]
@@ -197,7 +198,7 @@ impl Oauth2IntrospectionPlugin {
     fn reject_insufficient_scope(req: &mut L7Request) -> Action {
         req.headers
             .insert_bypass(http::header::WWW_AUTHENTICATE, WWW_AUTH_SCOPE);
-        Action::Reject(RejectReason::Forbidden)
+        Action::Status(InternalStatus::Forbidden)
     }
 
     /// Extracts token slice from pre-hashed headers, split HTTP/2 cookies, or URI query params.
@@ -211,15 +212,17 @@ impl Oauth2IntrospectionPlugin {
                 let Ok(s) = val.to_str() else {
                     continue;
                 };
-                let trimmed = s.trim();
+                let trimmed = s.trim_ascii();
                 if trimmed.is_empty() {
                     continue;
                 }
-                if trimmed.len() > 7
-                    && trimmed.is_char_boundary(7)
-                    && trimmed[..7].eq_ignore_ascii_case("bearer ")
+                if trimmed
+                    .as_bytes()
+                    .get(..7)
+                    .is_some_and(|p| p.eq_ignore_ascii_case(b"bearer "))
+                    && let Some(rest) = trimmed.get(7..)
                 {
-                    let token = trimmed[7..].trim();
+                    let token = rest.trim_ascii();
                     if !token.is_empty() {
                         return Some((token, Some(key)));
                     }
@@ -236,10 +239,10 @@ impl Oauth2IntrospectionPlugin {
                 };
                 for target_cookie in &self.token_cookies {
                     for pair in cookie_str.split(';') {
-                        if let Some((k, v)) = pair.trim().split_once('=')
-                            && k.trim() == target_cookie.as_ref()
+                        if let Some((k, v)) = pair.trim_ascii().split_once('=')
+                            && k.trim_ascii() == target_cookie.as_ref()
                         {
-                            let token = v.trim();
+                            let token = v.trim_ascii();
                             if !token.is_empty() {
                                 return Some((token, None));
                             }
@@ -257,7 +260,7 @@ impl Oauth2IntrospectionPlugin {
                     if let Some((k, v)) = pair.split_once('=')
                         && k == target_param.as_ref()
                     {
-                        let token = v.trim();
+                        let token = v.trim_ascii();
                         if !token.is_empty() {
                             return Some((token, None));
                         }
@@ -279,7 +282,7 @@ impl Oauth2IntrospectionPlugin {
         if self.hide_credentials
             && let Some(key) = matched_header
         {
-            req.headers.remove(key.name.as_str());
+            req.headers.remove(&key.name);
         }
         if let Some(pairs) = headers {
             req.headers.reserve(pairs.len());
@@ -302,19 +305,23 @@ impl Oauth2IntrospectionPlugin {
         let required_scopes = Arc::clone(&self.required_scopes);
         let token_owned = token.to_string();
 
-        let task = Box::pin(async move {
-            revalidate_on_shadow(
-                &etp,
-                &params,
-                &cache,
-                &claims_to_headers,
-                &required_scopes,
-                &token_owned,
-                fp,
-                origin_lane,
-            )
-            .await;
-        });
+        let task = crate::Task {
+            name: "oauth2_revalidate",
+            task_weight: 1,
+            fut: async move {
+                revalidate_on_shadow(
+                    &etp,
+                    &params,
+                    &cache,
+                    &claims_to_headers,
+                    &required_scopes,
+                    &token_owned,
+                    fp,
+                    origin_lane,
+                )
+                .await;
+            },
+        };
 
         if crate::hook::try_dispatch_shadow(task).is_err() {
             self.cache.finish_revalidation_on_lane(origin_lane, fp);
@@ -329,7 +336,7 @@ impl PreUpstreamPlugin for Oauth2IntrospectionPlugin {
     }
 
     #[inline(always)]
-    fn pbww(&self) -> u32 {
+    fn task_weight(&self) -> u8 {
         0
     }
 
@@ -352,7 +359,7 @@ impl PreUpstreamPlugin for Oauth2IntrospectionPlugin {
         if self.fail_open {
             Action::Continue
         } else {
-            Action::Reject(RejectReason::BadGateway)
+            Action::Status(InternalStatus::UpstreamError)
         }
     }
 
@@ -360,86 +367,80 @@ impl PreUpstreamPlugin for Oauth2IntrospectionPlugin {
     fn try_on_upstream_request(&self, req: &mut L7Request, _targets: &mut u32) -> Option<Action> {
         self.cache.prefetch_control_l1();
 
-        let Some((token, matched_header)) = self.extract_token(req) else {
-            return Some(Self::reject_missing_token(req));
+        let (fp, matched_header) = {
+            let Some((token, matched_header)) = self.extract_token(req) else {
+                return Some(Self::reject_missing_token(req));
+            };
+            if token.len() > MAX_OAUTH2_TOKEN_BYTES {
+                return Some(Self::reject_invalid_token(req));
+            }
+            if !self.cache.is_enabled() {
+                return None;
+            }
+            (self.cache.token_to_u128(token), matched_header)
         };
-        if token.len() > MAX_OAUTH2_TOKEN_BYTES {
-            return Some(Self::reject_invalid_token(req));
-        }
-
-        if !self.cache.is_enabled() {
-            return None;
-        }
 
         let now = req.ingress_time_sec();
-        let fp = self.cache.token_to_u128(token);
-
-        match self.cache.lookup(fp, now) {
-            CacheLookup::Hit(headers) => {
-                Some(self.apply_allow(req, matched_header, headers.as_ref()))
+        let status = self.cache.lookup_and_apply(fp, now, |pairs| {
+            req.headers.reserve(pairs.len());
+            for (key, val) in pairs {
+                req.headers.insert_prehashed(key, val.clone());
             }
-            CacheLookup::Stale(headers) => {
-                if self.cache.mark_revalidating(fp, now) {
+        });
+
+        match status {
+            CacheLookupKind::Hit => {
+                if self.hide_credentials
+                    && let Some(key) = matched_header
+                {
+                    req.headers.remove(&key.name);
+                }
+                Some(Action::Continue)
+            }
+            CacheLookupKind::Stale => {
+                if self.cache.mark_revalidating(fp, now)
+                    && let Some((token, _)) = self.extract_token(req)
+                {
                     self.dispatch_shadow_revalidation(token, fp);
                 }
-                Some(self.apply_allow(req, matched_header, headers.as_ref()))
+                if self.hide_credentials
+                    && let Some(key) = matched_header
+                {
+                    req.headers.remove(&key.name);
+                }
+                Some(Action::Continue)
             }
-            CacheLookup::Forbidden => Some(Self::reject_insufficient_scope(req)),
-            CacheLookup::Unauthorized => Some(Self::reject_invalid_token(req)),
-            CacheLookup::Miss => None,
+            CacheLookupKind::Forbidden => Some(Self::reject_insufficient_scope(req)),
+            CacheLookupKind::Unauthorized => Some(Self::reject_invalid_token(req)),
+            CacheLookupKind::Miss => None,
         }
     }
 
     fn on_upstream_request_async<'a>(
         &'a self,
         req: &'a mut L7Request,
-        _targets: &'a mut u32,
+        targets: &'a mut u32,
     ) -> Pin<Box<dyn Future<Output = Action> + Send + 'a>> {
         Box::pin(async move {
-            self.cache.prefetch_control_l1();
+            if let Some(action) = self.try_on_upstream_request(req, targets) {
+                return action;
+            }
 
+            // Defer owned `String` allocation strictly to uncached/miss requests requiring async IdP I/O.
             let Some((token, matched_header)) = self.extract_token(req) else {
                 return Self::reject_missing_token(req);
             };
             if token.len() > MAX_OAUTH2_TOKEN_BYTES {
                 return Self::reject_invalid_token(req);
             }
-            let matched_header_cloned = matched_header.cloned();
+            let fp = self.cache.token_to_u128(token);
             let token_owned = token.to_string();
-
-            let fp = self.cache.token_to_u128(&token_owned);
-            let now = req.ingress_time_sec();
-
-            if self.cache.is_enabled() {
-                match self.cache.lookup(fp, now) {
-                    CacheLookup::Hit(headers) => {
-                        return self.apply_allow(
-                            req,
-                            matched_header_cloned.as_ref(),
-                            headers.as_ref(),
-                        );
-                    }
-                    CacheLookup::Stale(headers) => {
-                        if self.cache.mark_revalidating(fp, now) {
-                            self.dispatch_shadow_revalidation(&token_owned, fp);
-                        }
-                        return self.apply_allow(
-                            req,
-                            matched_header_cloned.as_ref(),
-                            headers.as_ref(),
-                        );
-                    }
-                    CacheLookup::Forbidden => return Self::reject_insufficient_scope(req),
-                    CacheLookup::Unauthorized => return Self::reject_invalid_token(req),
-                    CacheLookup::Miss => {}
-                }
-            }
 
             let Some(etp) = self.attached_etp.get() else {
                 return if self.fail_open {
                     Action::Continue
                 } else {
-                    Action::Reject(RejectReason::BadGateway)
+                    Action::Status(InternalStatus::UpstreamError)
                 };
             };
 
@@ -458,7 +459,7 @@ impl PreUpstreamPlugin for Oauth2IntrospectionPlugin {
 
             match outcome {
                 ColdOutcome::Allow(headers) => {
-                    self.apply_allow(req, matched_header_cloned.as_ref(), headers.as_ref())
+                    self.apply_allow(req, matched_header, headers.as_ref())
                 }
                 ColdOutcome::Forbidden => Self::reject_insufficient_scope(req),
                 ColdOutcome::Unauthorized => Self::reject_invalid_token(req),
@@ -466,7 +467,7 @@ impl PreUpstreamPlugin for Oauth2IntrospectionPlugin {
                     if self.fail_open {
                         Action::Continue
                     } else {
-                        Action::Reject(RejectReason::BadGateway)
+                        Action::Status(InternalStatus::UpstreamError)
                     }
                 }
             }
@@ -893,11 +894,11 @@ mod tests {
             plugin
                 .on_upstream_request_async(&mut make_req(), &mut up)
                 .await,
-            Action::Reject(RejectReason::Unauthorized)
+            Action::Status(InternalStatus::Unauthorized)
         ));
         assert!(matches!(
             plugin.try_on_upstream_request(&mut make_req(), &mut up),
-            Some(Action::Reject(RejectReason::Unauthorized))
+            Some(Action::Status(InternalStatus::Unauthorized))
         ));
         assert_eq!(calls.load(AtomicOrdering::SeqCst), 2);
     }
@@ -950,7 +951,7 @@ mod tests {
         let mut req1 = make_req();
         assert!(matches!(
             plugin.on_upstream_request_async(&mut req1, &mut up).await,
-            Action::Reject(RejectReason::Forbidden)
+            Action::Status(InternalStatus::Forbidden)
         ));
         assert_eq!(
             req1.headers.get("www-authenticate").unwrap(),
@@ -958,7 +959,7 @@ mod tests {
         );
         assert!(matches!(
             plugin.try_on_upstream_request(&mut make_req(), &mut up),
-            Some(Action::Reject(RejectReason::Forbidden))
+            Some(Action::Status(InternalStatus::Forbidden))
         ));
         assert_eq!(calls.load(AtomicOrdering::SeqCst), 1);
 
@@ -978,7 +979,7 @@ mod tests {
             fail_closed
                 .on_upstream_request_async(&mut make_req(), &mut up)
                 .await,
-            Action::Reject(RejectReason::BadGateway)
+            Action::Status(InternalStatus::UpstreamError)
         ));
 
         let mut open_cfg = dead_cfg;
@@ -1065,7 +1066,7 @@ mod tests {
             auth0_plugin
                 .on_upstream_request_async(&mut req_bad, &mut up)
                 .await,
-            Action::Reject(RejectReason::Unauthorized)
+            Action::Status(InternalStatus::Unauthorized)
         ));
 
         // Vault lookup using ETP token

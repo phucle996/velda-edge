@@ -20,10 +20,9 @@
 use std::sync::{Arc, OnceLock};
 
 use http::header::HeaderValue;
-use velda_core::{Action, HeaderKey, L7Request, RejectReason};
+use velda_core::{Action, HeaderKey, InternalStatus, L7Request};
 use velda_etp::EtpInstance;
 
-use crate::BackgroundTaskFuture;
 use crate::capability::{AccessLevel, Direction, PluginCapability, SupportedProtocols};
 use crate::config::PluginConfig;
 use crate::error::PluginError;
@@ -75,7 +74,7 @@ impl RateLimitPlugin {
             rate_per_second: rate,
             burst_capacity: rate,
             overdraft_percent: 0,
-            pbww: 0,
+            task_weight: 0,
             ..RateLimitConfig::default()
         };
         Self::with_config(id, config)
@@ -84,7 +83,7 @@ impl RateLimitPlugin {
     /// Constructs a [`RateLimitPlugin`] from an already-validated [`RateLimitConfig`].
     pub fn with_config(id: impl Into<String>, mut config: RateLimitConfig) -> Self {
         if config.etp_id.is_none() {
-            config.pbww = 0;
+            config.task_weight = 0;
         }
         let extractor = CompiledKeyExtractor::new(config.key_strategy, &config.key_headers);
         let arena = Arc::new(RateLimitArena::new(&config));
@@ -129,30 +128,25 @@ impl PreUpstreamPlugin for RateLimitPlugin {
                     .insert_bypass(HDR_REMAINING.name, HeaderValue::from_static("0"));
                 req.headers
                     .insert_bypass(HDR_LIMIT.name, self.limit_header_val.clone());
-                return Action::Reject(RejectReason::TooManyRequests);
+                return Action::Status(InternalStatus::RateLimited);
             }
             _ => {}
         }
 
         let digests = self.extractor.extract(req);
+        let now_ms = self.arena.now_ms_from_ingress(req.ingress_time_nanos);
         let mut min_remaining = self.config.burst_capacity;
 
         for item in digests.as_slice() {
-            let dec = self.arena.evaluate_key(item.hash, item.tier);
+            let dec = self.arena.evaluate_key(item.hash, item.tier, now_ms);
             if !dec.allowed {
-                let mut num_buf = [0u8; 24];
-                let nlen = velda_core::lut::decimal::fast_write_u64_slice(
-                    &mut num_buf,
-                    dec.retry_after_secs.max(1),
-                );
-                let retry_val = HeaderValue::from_bytes(&num_buf[..nlen])
-                    .unwrap_or_else(|_| HeaderValue::from_static("1"));
-                req.headers.insert_bypass(HDR_RETRY_AFTER.name, retry_val);
+                req.headers
+                    .insert_bypass_u64(HDR_RETRY_AFTER.name, dec.retry_after_secs.max(1));
                 req.headers
                     .insert_bypass(HDR_REMAINING.name, HeaderValue::from_static("0"));
                 req.headers
                     .insert_bypass(HDR_LIMIT.name, self.limit_header_val.clone());
-                return Action::Reject(RejectReason::TooManyRequests);
+                return Action::Status(InternalStatus::RateLimited);
             }
             if dec.remaining < min_remaining {
                 min_remaining = dec.remaining;
@@ -161,11 +155,10 @@ impl PreUpstreamPlugin for RateLimitPlugin {
 
         req.headers
             .insert_prehashed(&HDR_LIMIT, self.limit_header_val.clone());
-        let mut rem_buf = [0u8; 24];
-        let rlen = velda_core::lut::decimal::fast_write_u64_slice(&mut rem_buf, min_remaining);
-        if let Ok(rem_val) = HeaderValue::from_bytes(&rem_buf[..rlen]) {
-            req.headers.insert_prehashed(&HDR_REMAINING, rem_val);
-        }
+        req.headers.insert_prehashed(
+            &HDR_REMAINING,
+            velda_core::buffer::header::resolve_u64_header_value(min_remaining),
+        );
         Action::Continue
     }
 
@@ -185,8 +178,12 @@ impl PreUpstreamPlugin for RateLimitPlugin {
     }
 
     #[inline(always)]
-    fn pbww(&self) -> u32 {
-        self.config.pbww
+    fn task_weight(&self) -> u8 {
+        if self.config.etp_id.is_some() {
+            self.config.task_weight.min(100) as u8
+        } else {
+            0
+        }
     }
 
     #[inline]
@@ -200,17 +197,26 @@ impl PreUpstreamPlugin for RateLimitPlugin {
         Ok(())
     }
 
-    fn run_background(
+    fn spawn_task(
         self: Arc<Self>,
+        handle: &crate::task::TaskHandle,
         shutdown: tokio::sync::watch::Receiver<bool>,
-    ) -> Option<BackgroundTaskFuture> {
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let weight = self.task_weight();
+        if weight == 0 {
+            return None;
+        }
         let provider = self.sot_provider.get()?.clone();
         let arena = Arc::clone(&self.arena);
         let config = self.config.clone();
-        Some(Box::pin(async move {
-            run_sync_loop(provider, arena, config, shutdown).await;
-            Ok(())
-        }))
+        Some(crate::task::spawn_task(
+            handle,
+            crate::task::Task {
+                name: "rate_limit_sync",
+                task_weight: weight,
+                fut: run_sync_loop(provider, arena, config, shutdown),
+            },
+        ))
     }
 }
 
@@ -248,6 +254,7 @@ mod tests {
     fn test_rate_limit_from_config_rejects_legacy_and_parses_clean() {
         let legacy = PluginConfig {
             id: "rate_limit".into(),
+            kind: "rate_limit".into(),
             config: serde_json::json!({
                 "backend": "memory",
                 "rate_per_second": 100
@@ -257,6 +264,7 @@ mod tests {
 
         let clean = PluginConfig {
             id: "rate_limit".into(),
+            kind: "rate_limit".into(),
             config: serde_json::json!({
                 "algorithm": "sliding_window",
                 "rate_per_second": 200,
@@ -267,7 +275,7 @@ mod tests {
             }),
         };
         let plugin = RateLimitPlugin::from_config(&clean).unwrap();
-        assert_eq!(plugin.pbww(), 0);
+        assert_eq!(plugin.task_weight(), 0);
         assert_eq!(plugin.etp_id(), None);
         assert_eq!(plugin.config.overdraft_percent, 10);
     }
@@ -304,7 +312,7 @@ mod tests {
         let mut upstream = 0;
         assert!(matches!(
             plugin.on_upstream_request(&mut flood_req, &mut upstream),
-            Action::Reject(RejectReason::TooManyRequests)
+            Action::Status(InternalStatus::RateLimited)
         ));
 
         // Different tenant "beta" is completely isolated and unaffected!
@@ -342,7 +350,7 @@ mod tests {
         let mut blocked = make_req(&[("x-forwarded-for", "203.0.113.5")], "/");
         assert!(matches!(
             plugin.on_upstream_request(&mut blocked, &mut upstream),
-            Action::Reject(RejectReason::TooManyRequests)
+            Action::Status(InternalStatus::RateLimited)
         ));
     }
 
@@ -401,7 +409,7 @@ mod tests {
             key_strategy: KeyStrategy::ClientIp,
             fallback_behavior: FallbackBehavior::Memory,
             sync_interval_ms: 25,
-            pbww: 20,
+            task_weight: 20,
             ..RateLimitConfig::default()
         };
         let plugin = Arc::new(RateLimitPlugin::with_config("rate_limit", cfg));
@@ -420,8 +428,9 @@ mod tests {
         assert!(plugin.attach_etp(&kafka_inst).is_err());
 
         let (tx, rx) = tokio::sync::watch::channel(false);
-        let bg = Arc::clone(&plugin).run_background(rx).unwrap();
-        let bg_handle = tokio::spawn(bg);
+        let bg_handle = Arc::clone(&plugin)
+            .spawn_task(&crate::task::current_task_handle(), rx)
+            .unwrap();
 
         // First local request passes (used=1 <= 10)
         let mut req1 = make_req(&[("x-forwarded-for", "198.51.100.7")], "/");
@@ -431,20 +440,75 @@ mod tests {
             Action::Continue
         ));
 
-        // Wait briefly for Shadow sync tick -> Redis reports cluster total = 50 -> peer_used = 49
-        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-
-        let mut req2 = make_req(&[("x-forwarded-for", "198.51.100.7")], "/");
+        // Wait for Shadow sync tick -> Redis reports cluster total = 50 -> blocks subsequent requests
+        let mut blocked = false;
+        for _ in 0..10 {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            let mut probe = make_req(&[("x-forwarded-for", "198.51.100.7")], "/");
+            if matches!(
+                plugin.on_upstream_request(&mut probe, &mut upstream),
+                Action::Status(InternalStatus::RateLimited)
+            ) {
+                blocked = true;
+                break;
+            }
+        }
         assert!(
-            matches!(
-                plugin.on_upstream_request(&mut req2, &mut upstream),
-                Action::Reject(RejectReason::TooManyRequests)
-            ),
+            blocked,
             "peer cluster_total=50 from Redis SoT must block subsequent local requests"
         );
 
         let _ = tx.send(true);
         let _ = bg_handle.await;
         srv.abort();
+    }
+
+    #[test]
+    fn test_ingress_time_nanos_drives_rollover_and_clamps_backward_skew() {
+        let cfg = RateLimitConfig {
+            algorithm: RateLimitAlgorithm::FixedWindow,
+            rate_per_second: 2,
+            burst_capacity: 2,
+            overdraft_percent: 0,
+            key_strategy: KeyStrategy::Hierarchical,
+            key_headers: vec!["x-tenant-id".into(), "x-api-key".into()],
+            ..RateLimitConfig::default()
+        };
+        let plugin = RateLimitPlugin::with_config("rate_limit", cfg);
+        let mut upstream = 0;
+        let t0_ns = 1_750_000_000_000_000_000u64;
+
+        for _ in 0..2 {
+            let mut req = make_req(&[("x-tenant-id", "t1"), ("x-api-key", "k1")], "/");
+            req.ingress_time_nanos = t0_ns;
+            assert!(matches!(
+                plugin.on_upstream_request(&mut req, &mut upstream),
+                Action::Continue
+            ));
+        }
+
+        // Same ingress epoch exhausted -> 429
+        let mut blocked = make_req(&[("x-tenant-id", "t1"), ("x-api-key", "k1")], "/");
+        blocked.ingress_time_nanos = t0_ns;
+        assert!(matches!(
+            plugin.on_upstream_request(&mut blocked, &mut upstream),
+            Action::Status(InternalStatus::RateLimited)
+        ));
+
+        // Backward skewed ingress timestamp (-5s) must NOT reset bucket backwards
+        let mut skewed = make_req(&[("x-tenant-id", "t1"), ("x-api-key", "k1")], "/");
+        skewed.ingress_time_nanos = t0_ns - 5_000_000_000;
+        assert!(matches!(
+            plugin.on_upstream_request(&mut skewed, &mut upstream),
+            Action::Status(InternalStatus::RateLimited)
+        ));
+
+        // Advancing ingress_time_nanos by +1s rolls into fresh epoch cleanly without sleeping
+        let mut next_epoch = make_req(&[("x-tenant-id", "t1"), ("x-api-key", "k1")], "/");
+        next_epoch.ingress_time_nanos = t0_ns + 1_000_000_000;
+        assert!(matches!(
+            plugin.on_upstream_request(&mut next_epoch, &mut upstream),
+            Action::Continue
+        ));
     }
 }

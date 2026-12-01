@@ -33,7 +33,7 @@ pub async fn run_quota_sync(
     micro_quota_batch: u64,
     batch_users: usize,
     sync_interval_ms: u64,
-    pbww: u32,
+    task_weight: u32,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<(), PluginError> {
     let io_timeout = Duration::from_millis(etp.config.pool.connect_timeout_ms.clamp(250, 10_000));
@@ -91,7 +91,7 @@ pub async fn run_quota_sync(
             let _ = flush_batch(&etp, slots, &pending, batch_i64, io_timeout, &connected).await;
         }
 
-        if pbww < 50 {
+        if task_weight < 50 {
             tokio::task::yield_now().await;
         }
     }

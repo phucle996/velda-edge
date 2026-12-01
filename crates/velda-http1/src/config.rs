@@ -66,7 +66,7 @@ impl Http1Config {
             idle_timeout_ms: 30_000,
             max_keepalive_requests: 10_000_000,
             header_read_timeout_ms: 10_000,
-            initial_buffer_capacity: clamp_usize(max_buffer_size / 32, 4 * 1024, 8 * 1024),
+            initial_buffer_capacity: clamp_usize(max_buffer_size / 64, 2 * 1024, 4 * 1024),
             shrink_threshold: clamp_usize(max_buffer_size / 8, 16 * 1024, 32 * 1024),
             client_body_buffer_size: max_buffer_size,
         }

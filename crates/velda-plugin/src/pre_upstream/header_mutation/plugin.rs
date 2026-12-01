@@ -146,7 +146,7 @@ impl PreUpstreamPlugin for HeaderMutationPlugin {
     }
 
     #[inline(always)]
-    fn pbww(&self) -> u32 {
+    fn task_weight(&self) -> u8 {
         0
     }
 
@@ -347,11 +347,11 @@ mod tests {
         assert!(matches!(action, Action::Continue));
         assert!(!req.headers.contains_key("x-sensitive"));
 
-        let gw: Vec<_> = req.headers.get_all("x-custom-gateway").iter().collect();
+        let gw: Vec<_> = req.headers.get_all("x-custom-gateway").collect();
         assert_eq!(gw.len(), 1);
         assert_eq!(gw[0], "velda-v2");
 
-        let hops: Vec<_> = req.headers.get_all("x-hop").iter().collect();
+        let hops: Vec<_> = req.headers.get_all("x-hop").collect();
         assert_eq!(hops.len(), 2);
         assert_eq!(hops[0], "edge-1");
         assert_eq!(hops[1], "edge-2");
@@ -370,6 +370,7 @@ mod tests {
         });
         let config = PluginConfig {
             id: "header_mutation".into(),
+            kind: "header_mutation".into(),
             config: json_cfg,
         };
         let plugin = HeaderMutationPlugin::from_config(&config).expect("valid config");
@@ -380,6 +381,7 @@ mod tests {
 
         let bad_config = PluginConfig {
             id: "header_mutation".into(),
+            kind: "header_mutation".into(),
             config: serde_json::json!({}),
         };
         assert!(HeaderMutationPlugin::from_config(&bad_config).is_err());

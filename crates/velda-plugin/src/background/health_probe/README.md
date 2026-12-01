@@ -15,7 +15,7 @@
 |                                         ▼                                         |
 |  ┌─────────────────────────────────────────────────────────────────────────────┐  |
 |  │ velda-shadow-{i} (SCHED_IDLE, Assigned Core i Companion Worker)            │  |
-|  │  - Sequential Inline Accept Loop (Zero tokio::spawn, Zero Heap Allocations)  │  |
+|  │  - Bounded Concurrent Accept (JoinSet, max 32 in-flight handlers)           │  |
 |  │  - Bounded Execution Timeout (Anti-Slowloris timeout_ms guard)              │  |
 |  │  - Stack Buffer (512B) + Register SWAR Path Matching (eval_swar_64/32x2)    │  |
 |  │  - Branchless ALU Index Selection: index = 2 - probe_match - probe_ok       │  |
@@ -42,8 +42,8 @@ The **`health_probe`** plugin is Velda Edge's dedicated container health and rea
    - Exposes `/readyz` to signal readiness for client traffic (failing or draining probes cause orchestrators to prune the instance from routing pools).
 2. **Dedicated Management Port Isolation**:
    - Operates on an isolated port (`listen`), strictly disjoint from customer traffic ports (e.g., ports 80, 443, 8080). Even under extreme traffic spikes or L7 DDoS saturation on traffic ports, orchestrator probes receive immediate responses without false-positive container evictions.
-3. **Sequential Inline Execution (Zero `tokio::spawn`)**:
-   - Eliminates per-probe task allocation and green-thread queue overhead. A single idle-scheduled worker processes incoming probe connections sequentially using a 512-byte stack buffer and static wire responses, eliminating heap allocations and task scheduling contention on the serving path.
+3. **Bounded Concurrent Accept (`JoinSet`, max 32 in-flight)**:
+   - Each probe connection runs in its own bounded handler under `timeout_ms`, so one stalled or slowloris TCP client cannot head-of-line block later `/livez` or `/readyz` probes. Request bytes are read into a 512-byte stack buffer until the request line terminator (`\n`) arrives, so TCP-fragmented request lines are evaluated correctly; responses are static wire slices (no per-response heap allocation).
 4. **Adaptive Register SWAR & Branchless ALU Evaluation**:
    - Inspects the request path using SIMD Within A Register (SWAR) across 64-bit (`u64`) or dual 32-bit (`u32x2`) registers.
    - Computes target response indices through branchless arithmetic (`index = 2 - probe_match - probe_ok`), avoiding branch misprediction penalties.
@@ -134,6 +134,6 @@ spec:
 
 For deeper technical and operational information, refer to the accompanying specifications:
 
-- **[RUNBOOK.md](file:///home/phucle/.gemini/antigravity/worktrees/velda-edge/setup_kvm_collectors_isolation/crates/velda-plugin/src/background/health_probe/RUNBOOK.md)**: Field-by-field parameter explanations, tuned operational presets (Kubernetes Production, Bare-Metal WAN Edge, Graceful Draining), emergency incident triage matrix (P0–P3), CLI diagnostic toolkit, and troubleshooting playbooks.
-- **[ARCHITECTURE.md](file:///home/phucle/.gemini/antigravity/worktrees/velda-edge/setup_kvm_collectors_isolation/crates/velda-plugin/src/background/health_probe/ARCHITECTURE.md)**: Deep micro-architectural specification, memory geometry (195B L1D contiguous layout), SWAR assembly extraction (`eval_swar_64`), branchless ALU mechanics, and physical hardware boundaries without dogmatic commitments.
-- **[BENCHMARK.md](file:///home/phucle/.gemini/antigravity/worktrees/velda-edge/setup_kvm_collectors_isolation/crates/velda-plugin/src/background/health_probe/BENCHMARK.md)**: Standardized zero-bloat 5-tier benchmark specification across 6 operational scenarios (`KB 01` to `KB 06`), comparing against Envoy Proxy, Nginx, and Kong Gateway.
+- **[RUNBOOK.md](./RUNBOOK.md)**: Field-by-field parameter explanations, tuned operational presets (Kubernetes Production, Bare-Metal WAN Edge, Graceful Draining), emergency incident triage matrix (P0–P3), CLI diagnostic toolkit, and troubleshooting playbooks.
+- **[ARCHITECTURE.md](./ARCHITECTURE.md)**: Deep micro-architectural specification, memory geometry (195B L1D contiguous layout), SWAR assembly extraction (`eval_swar_64`), branchless ALU mechanics, and physical hardware boundaries without dogmatic commitments.
+- **[BENCHMARK.md](./BENCHMARK.md)**: Standardized zero-bloat 5-tier benchmark specification across 6 operational scenarios (`KB 01` to `KB 06`), comparing against Envoy Proxy, Nginx, and Kong Gateway.

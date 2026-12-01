@@ -124,6 +124,7 @@ impl GrpcTcpUpstream {
                     tls,
                     config,
                     Some(connect_timeout),
+                    None,
                 )
                 .await
                 .map_err(|e| e.to_string())?
@@ -145,7 +146,7 @@ impl GrpcTcpUpstream {
                 Ok::<_, String>((fresh, endpoint))
             })
             .await
-            .map_err(EdgeError::Upstream)?;
+            .map_err(|e| EdgeError::Upstream(e.to_string()))?;
 
         Ok(connector)
     }
@@ -174,6 +175,7 @@ impl GrpcTcpUpstream {
                     tls,
                     config,
                     Some(connect_timeout),
+                    None,
                 )
                 .await
                 .map_err(|e| e.to_string())?
@@ -195,7 +197,7 @@ impl GrpcTcpUpstream {
                 Ok::<_, String>((fresh, endpoint))
             })
             .await
-            .map_err(EdgeError::Upstream)?;
+            .map_err(|e| EdgeError::Upstream(e.to_string()))?;
 
         Ok(connector)
     }
@@ -204,7 +206,12 @@ impl GrpcTcpUpstream {
     ///
     /// Executed autonomously by the core-local Shadow Worker (`SCHED_IDLE`) whenever
     /// lane capacity drops below available headroom.
-    pub async fn prewarm_lane(&self, lane: usize, config: &GrpcConfig) {
+    pub async fn prewarm_lane(
+        &self,
+        lane: usize,
+        config: &GrpcConfig,
+        driver_runtime: Option<&tokio::runtime::Handle>,
+    ) {
         let endpoints = self.inner.current_endpoints();
         let all_eps = endpoints.all_endpoints();
         if all_eps.is_empty() {
@@ -233,6 +240,7 @@ impl GrpcTcpUpstream {
                     tls,
                     config,
                     Some(connect_timeout),
+                    driver_runtime,
                 )
                 .await
                 {
@@ -313,8 +321,15 @@ impl GrpcTcpUpstream {
                     .map(|(engine, sni)| (engine.as_ref(), sni.as_ref()));
                 let config = GrpcConfig::default();
 
-                match GrpcUpstreamConnector::connect(addr.0, addr.1, tls, &config, Some(timeout))
-                    .await
+                match GrpcUpstreamConnector::connect(
+                    addr.0,
+                    addr.1,
+                    tls,
+                    &config,
+                    Some(timeout),
+                    None,
+                )
+                .await
                 {
                     Ok(mut fresh) => {
                         let ready_res = tokio::time::timeout(timeout, fresh.ready()).await;

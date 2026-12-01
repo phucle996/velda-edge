@@ -115,6 +115,17 @@ const STATIC_TABLE_KEYS: [u64; 61] = {
     keys
 };
 
+/// Compile-time HTTP/2 well-known header presence bits for all 61 RFC 7541 static table entries.
+const STATIC_TABLE_BITS: [u32; 61] = {
+    let mut bits = [0u32; 61];
+    let mut i = 0;
+    while i < 61 {
+        bits[i] = crate::headers::h2_bit_for_name_bytes(STATIC_TABLE[i].0.as_bytes());
+        i += 1;
+    }
+    bits
+};
+
 const KEY_X_REQUEST_ID: u64 = header_key(b"x-request-id");
 const KEY_HOST: u64 = header_key(b"host");
 const KEY_X_REAL_IP: u64 = header_key(b"x-real-ip");
@@ -176,6 +187,10 @@ pub struct DecodedH2Headers {
     pub uri: Option<Uri>,
     pub status: Option<StatusCode>,
     pub headers: HeaderWorkspace,
+    /// Lossless 5-bit pseudo-header order code (from [`velda_core::bitfield::encode_pseudo_order`]).
+    pub pseudo_order: u8,
+    /// Full 40-bit L7 wire traits stamped by `H2Connection`.
+    pub wire_traits: u64,
 }
 
 impl Default for DecodedH2Headers {
@@ -186,6 +201,8 @@ impl Default for DecodedH2Headers {
             uri: None,
             status: None,
             headers: HeaderWorkspace::empty(DEFAULT_HEADER_CAPACITY),
+            pseudo_order: 0,
+            wire_traits: 0,
         }
     }
 }
@@ -194,6 +211,7 @@ impl Default for DecodedH2Headers {
 #[derive(Debug, Clone)]
 struct DynamicEntry {
     key_hash: u64,
+    h2_bit: u32,
     name: Bytes,
     value: Bytes,
     hname: Option<HeaderName>,
@@ -267,6 +285,7 @@ impl HpackDynamicTable {
         }
         self.entries.push_front(DynamicEntry {
             key_hash,
+            h2_bit: crate::headers::h2_bit_for_name_bytes(&name),
             name,
             value,
             hname,
@@ -364,8 +383,10 @@ impl HpackDecoder {
         let mut peer_ip_len = 0usize;
         let mut xff_slot_idx: Option<usize> = None;
         let mut xff_chain: Vec<u8> = Vec::new();
+        let mut h2_mask: u32 = crate::headers::H2_BIT_INDEXED;
 
         if let Some(meta) = enrich {
+            h2_mask |= crate::headers::H2_BIT_X_REQUEST_ID;
             decoded
                 .headers
                 .push_prehashed_bypass(KEY_X_REQUEST_ID, X_REQUEST_ID, meta.request_id);
@@ -409,6 +430,8 @@ impl HpackDecoder {
         let mut allow_table_size_update = true;
         let mut header_list_bytes = 0usize;
         let mut pseudo_mask = 0u8;
+        let mut pseudo_seq = [0u8; 4];
+        let mut pseudo_seq_len = 0usize;
         let mut raw_path: Option<String> = None;
         let mut raw_authority: Option<String> = None;
         let mut raw_scheme: Option<String> = None;
@@ -442,6 +465,9 @@ impl HpackDecoder {
                     has_forwarding,
                     &mut saw_regular_header,
                     &mut pseudo_mask,
+                    &mut pseudo_seq,
+                    &mut pseudo_seq_len,
+                    &mut h2_mask,
                     &mut rem_slots,
                     &mut decoded,
                     &mut xff_chain,
@@ -458,7 +484,7 @@ impl HpackDecoder {
                 })?;
                 slice = &slice[consumed..];
 
-                let (name_bytes, name_key, pre_hname) =
+                let (name_bytes, name_key, h2_bit, pre_hname) =
                     self.decode_name_spec(name_idx, &mut slice)?;
                 let val_bytes = decode_hpack_string(&mut slice)?;
                 let wire_size = name_bytes
@@ -477,6 +503,7 @@ impl HpackDecoder {
 
                 let resolved = ResolvedHeader {
                     key_hash: name_key,
+                    h2_bit,
                     name_bytes,
                     val_bytes,
                     hname: pre_hname,
@@ -488,6 +515,9 @@ impl HpackDecoder {
                     has_forwarding,
                     &mut saw_regular_header,
                     &mut pseudo_mask,
+                    &mut pseudo_seq,
+                    &mut pseudo_seq_len,
+                    &mut h2_mask,
                     &mut rem_slots,
                     &mut decoded,
                     &mut xff_chain,
@@ -529,7 +559,7 @@ impl HpackDecoder {
                 })?;
                 slice = &slice[consumed..];
 
-                let (name_bytes, name_key, pre_hname) =
+                let (name_bytes, name_key, h2_bit, pre_hname) =
                     self.decode_name_spec(name_idx, &mut slice)?;
                 let val_bytes = decode_hpack_string(&mut slice)?;
                 let wire_size = name_bytes
@@ -541,6 +571,7 @@ impl HpackDecoder {
 
                 let resolved = ResolvedHeader {
                     key_hash: name_key,
+                    h2_bit,
                     name_bytes,
                     val_bytes,
                     hname: pre_hname,
@@ -552,6 +583,9 @@ impl HpackDecoder {
                     has_forwarding,
                     &mut saw_regular_header,
                     &mut pseudo_mask,
+                    &mut pseudo_seq,
+                    &mut pseudo_seq_len,
+                    &mut h2_mask,
                     &mut rem_slots,
                     &mut decoded,
                     &mut xff_chain,
@@ -561,6 +595,10 @@ impl HpackDecoder {
                 )?;
             }
         }
+
+        decoded.pseudo_order = velda_core::bitfield::encode_pseudo_order(
+            &pseudo_seq[..pseudo_seq_len.min(pseudo_seq.len())],
+        );
 
         // Assemble URI from pseudo-headers (same rule as HTTP/3 & HTTP/2)
         if let Some(path) = raw_path {
@@ -590,7 +628,14 @@ impl HpackDecoder {
                 }
             }
 
-            let host_hdr = decoded.headers.get(http::header::HOST).cloned();
+            let host_hdr = if (h2_mask & crate::headers::H2_BIT_HOST) != 0 {
+                decoded
+                    .headers
+                    .get_prehashed(&crate::headers::H2_KEY_HOST)
+                    .cloned()
+            } else {
+                None
+            };
             let host_str = host_hdr.as_ref().and_then(|v| v.to_str().ok()).or_else(|| {
                 decoded
                     .uri
@@ -660,6 +705,7 @@ impl HpackDecoder {
             }
         }
 
+        decoded.headers.set_proto_mask(h2_mask);
         Ok(decoded)
     }
 
@@ -677,6 +723,7 @@ impl HpackDecoder {
             let wire_size = name.len() + val.len() + 32;
             return Ok(ResolvedHeader {
                 key_hash: STATIC_TABLE_KEYS[t_idx],
+                h2_bit: STATIC_TABLE_BITS[t_idx],
                 name_bytes: Bytes::from_static(name.as_bytes()),
                 val_bytes: Bytes::from_static(val.as_bytes()),
                 hname,
@@ -690,6 +737,7 @@ impl HpackDecoder {
         })?;
         Ok(ResolvedHeader {
             key_hash: entry.key_hash,
+            h2_bit: entry.h2_bit,
             name_bytes: entry.name.clone(),
             val_bytes: entry.value.clone(),
             hname: entry.hname.clone(),
@@ -701,7 +749,7 @@ impl HpackDecoder {
         &self,
         name_idx: u64,
         slice: &mut &[u8],
-    ) -> Result<(Bytes, u64, Option<HeaderName>), HpackError> {
+    ) -> Result<(Bytes, u64, u32, Option<HeaderName>), HpackError> {
         if name_idx == 0 {
             let name_bytes = decode_hpack_string(slice)?;
             if name_bytes.iter().any(|b| b.is_ascii_uppercase()) {
@@ -720,7 +768,8 @@ impl HpackDecoder {
                 });
             }
             let key_hash = header_key(&name_bytes);
-            return Ok((name_bytes, key_hash, hname));
+            let h2_bit = crate::headers::h2_bit_for_name_bytes(&name_bytes);
+            return Ok((name_bytes, key_hash, h2_bit, hname));
         }
 
         let idx_usize = usize::try_from(name_idx).map_err(|_| HpackError {
@@ -734,6 +783,7 @@ impl HpackDecoder {
             return Ok((
                 Bytes::from_static(name.as_bytes()),
                 STATIC_TABLE_KEYS[t_idx],
+                STATIC_TABLE_BITS[t_idx],
                 hname,
             ));
         }
@@ -742,12 +792,18 @@ impl HpackDecoder {
             code: H2ErrorCode::COMPRESSION_ERROR,
             msg: "HPACK dynamic name index out of bounds",
         })?;
-        Ok((entry.name.clone(), entry.key_hash, entry.hname.clone()))
+        Ok((
+            entry.name.clone(),
+            entry.key_hash,
+            entry.h2_bit,
+            entry.hname.clone(),
+        ))
     }
 }
 
 struct ResolvedHeader {
     key_hash: u64,
+    h2_bit: u32,
     name_bytes: Bytes,
     val_bytes: Bytes,
     hname: Option<HeaderName>,
@@ -774,6 +830,9 @@ fn apply_resolved_header(
     has_forwarding: bool,
     saw_regular_header: &mut bool,
     pseudo_mask: &mut u8,
+    pseudo_seq: &mut [u8; 4],
+    pseudo_seq_len: &mut usize,
+    h2_mask: &mut u32,
     rem_slots: &mut usize,
     decoded: &mut DecodedH2Headers,
     xff_chain: &mut Vec<u8>,
@@ -797,6 +856,10 @@ fn apply_resolved_header(
                     });
                 }
                 *pseudo_mask |= 0x01;
+                if *pseudo_seq_len < 4 {
+                    pseudo_seq[*pseudo_seq_len] = velda_core::bitfield::PSEUDO_METHOD;
+                    *pseudo_seq_len += 1;
+                }
                 decoded.method =
                     Some(
                         Method::from_bytes(&resolved.val_bytes).map_err(|_| HpackError {
@@ -813,6 +876,10 @@ fn apply_resolved_header(
                     });
                 }
                 *pseudo_mask |= 0x02;
+                if *pseudo_seq_len < 4 {
+                    pseudo_seq[*pseudo_seq_len] = velda_core::bitfield::PSEUDO_PATH;
+                    *pseudo_seq_len += 1;
+                }
                 let s = std::str::from_utf8(&resolved.val_bytes).map_err(|_| HpackError {
                     code: H2ErrorCode::PROTOCOL_ERROR,
                     msg: "non-UTF8 :path pseudo-header",
@@ -827,6 +894,10 @@ fn apply_resolved_header(
                     });
                 }
                 *pseudo_mask |= 0x04;
+                if *pseudo_seq_len < 4 {
+                    pseudo_seq[*pseudo_seq_len] = velda_core::bitfield::PSEUDO_SCHEME;
+                    *pseudo_seq_len += 1;
+                }
                 let s = std::str::from_utf8(&resolved.val_bytes).map_err(|_| HpackError {
                     code: H2ErrorCode::PROTOCOL_ERROR,
                     msg: "non-UTF8 :scheme pseudo-header",
@@ -841,19 +912,24 @@ fn apply_resolved_header(
                     });
                 }
                 *pseudo_mask |= 0x08;
+                if *pseudo_seq_len < 4 {
+                    pseudo_seq[*pseudo_seq_len] = velda_core::bitfield::PSEUDO_AUTHORITY;
+                    *pseudo_seq_len += 1;
+                }
                 let s = std::str::from_utf8(&resolved.val_bytes).map_err(|_| HpackError {
                     code: H2ErrorCode::PROTOCOL_ERROR,
                     msg: "non-UTF8 :authority pseudo-header",
                 })?;
                 *raw_authority = Some(s.to_owned());
                 if let Ok(hv) = HeaderValue::from_maybe_shared(resolved.val_bytes)
-                    && !decoded.headers.contains_key(http::header::HOST)
+                    && (*h2_mask & crate::headers::H2_BIT_HOST) == 0
                 {
                     let next = rem_slots.checked_sub(1).ok_or(HpackError {
                         code: H2ErrorCode::ENHANCE_YOUR_CALM,
                         msg: "header count exceeds MAX_WIRE_HEADERS",
                     })?;
                     *rem_slots = next;
+                    *h2_mask |= crate::headers::H2_BIT_HOST;
                     decoded
                         .headers
                         .push_prehashed(KEY_HOST, http::header::HOST, hv);
@@ -953,6 +1029,7 @@ fn apply_resolved_header(
     })?;
     *rem_slots = next;
 
+    *h2_mask |= resolved.h2_bit;
     decoded
         .headers
         .push_prehashed(resolved.key_hash, hname, hval);
@@ -1024,7 +1101,9 @@ impl HpackEncoder {
         // 4. :authority
         if let Some(auth) = uri.authority() {
             self.encode_pair(b":authority", auth.as_str().as_bytes(), dst);
-        } else if let Some(host) = headers.get(http::header::HOST) {
+        } else if crate::headers::h2_has_bit(headers.proto_mask(), crate::headers::H2_BIT_HOST)
+            && let Some(host) = headers.get_prehashed(&crate::headers::H2_KEY_HOST)
+        {
             self.encode_pair(b":authority", host.as_bytes(), dst);
         }
 
@@ -1069,15 +1148,20 @@ impl HpackEncoder {
         skip_host: bool,
         dst: &mut BytesMut,
     ) {
+        let mask = headers.proto_mask();
+        let indexed = crate::headers::h2_is_indexed(mask);
+        let fast_clean = indexed && (mask & crate::headers::H2_DISALLOWED_MASK) == 0;
+        let check_host = skip_host && (!indexed || (mask & crate::headers::H2_BIT_HOST) != 0);
+
         for (name, val) in headers.iter() {
             let s = name.as_str();
-            if s.starts_with(':') {
+            if !fast_clean && s.starts_with(':') {
                 continue;
             }
-            if skip_host && name == http::header::HOST {
+            if check_host && name == http::header::HOST {
                 continue;
             }
-            if is_disallowed_wire_header(name, val) {
+            if !fast_clean && is_disallowed_wire_header(name, val) {
                 continue;
             }
             self.encode_pair(s.as_bytes(), val.as_bytes(), dst);

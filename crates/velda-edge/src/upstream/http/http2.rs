@@ -187,6 +187,7 @@ impl Http2Upstream {
                     tls,
                     config,
                     Some(connect_timeout),
+                    None,
                 )
                 .await
                 .map_err(|e| e.to_string())?;
@@ -197,7 +198,7 @@ impl Http2Upstream {
                 Ok::<_, String>(((fresh, lease), endpoint))
             })
             .await
-            .map_err(EdgeError::Upstream)?;
+            .map_err(|e| EdgeError::Upstream(e.to_string()))?;
 
         Ok(client_and_lease)
     }
@@ -231,6 +232,7 @@ impl Http2Upstream {
                     tls,
                     config,
                     Some(connect_timeout),
+                    None,
                 )
                 .await
                 .map_err(|e| e.to_string())?;
@@ -241,7 +243,7 @@ impl Http2Upstream {
                 Ok::<_, String>(((fresh, lease), endpoint))
             })
             .await
-            .map_err(EdgeError::Upstream)?;
+            .map_err(|e| EdgeError::Upstream(e.to_string()))?;
 
         Ok(client_and_lease)
     }
@@ -256,7 +258,12 @@ impl Http2Upstream {
     ///
     /// Executed autonomously by the core-local Shadow Worker (`SCHED_IDLE`) whenever
     /// lane capacity drops below available headroom.
-    pub async fn prewarm_lane(&self, lane: usize, config: &velda_http2::config::Http2Config) {
+    pub async fn prewarm_lane(
+        &self,
+        lane: usize,
+        config: &velda_http2::config::Http2Config,
+        driver_runtime: Option<&tokio::runtime::Handle>,
+    ) {
         let endpoints = self.inner.current_endpoints();
         let all_eps = endpoints.all_endpoints();
         if all_eps.is_empty() {
@@ -296,6 +303,7 @@ impl Http2Upstream {
                     tls,
                     config,
                     Some(connect_timeout),
+                    driver_runtime,
                 )
                 .await
                 {
@@ -379,6 +387,7 @@ impl Http2Upstream {
                             tls,
                             &self.config,
                             Some(timeout),
+                            None,
                         )
                         .await
                         {

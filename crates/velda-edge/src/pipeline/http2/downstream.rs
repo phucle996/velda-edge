@@ -13,13 +13,13 @@ use u16;
 use velda_core::{Action, L7Request, PipeKind};
 use velda_http1::strategy::Http1PipeStrategy;
 use velda_http2::config::Http2Config;
-use velda_http2::error::Http2Error;
+use velda_http2::outcome::Http2Outcome;
 use velda_http2::server::connection::Http2ServerConnection;
 use velda_http2::server::request::{Http2ServerRequestHead, Http2StreamReceiver};
 use velda_http2::server::response::Http2Responder;
 use velda_http2::strategy::Http2PipeStrategy;
 use velda_http3::strategy::Http3PipeStrategy;
-use velda_observability::sampling::http::HttpSampling;
+use velda_observability::sampling::TelemetrySampling;
 use velda_observability::{StreamCompletion, global_metrics};
 use velda_plugin::RoutePluginPlan;
 use velda_router::Http2RouteRequest;
@@ -38,7 +38,7 @@ pub async fn handle_http2_stream(
     config: Http2Config,
     tls_enabled: bool,
     alt_svc: Option<http::HeaderValue>,
-    sampling: HttpSampling,
+    sampling: TelemetrySampling,
     runtime: SharedRuntime,
 ) {
     let _conn_guard = crate::pipeline::ConnMetricGuard::enter();
@@ -57,11 +57,12 @@ pub async fn handle_http2_stream(
             return;
         };
 
-        let ja4 =
-            DownstreamMeta::peek_tcp_ja4(&connection.stream, tls_server.params().handshake_timeout)
-                .await;
-        match tls_server.accept_with_timeout(connection).await {
-            Ok(tls_stream) => {
+        match tls_server.accept(connection).await {
+            Ok(velda_tls::AcceptedTlsStream {
+                stream: tls_stream,
+                ja4,
+                tls_traits,
+            }) => {
                 // RFC 9113 Section 3.3 mandate: HTTP/2 over TLS MUST negotiate ALPN identification "h2".
                 // Connections presenting no ALPN or an incompatible identification are strictly rejected
                 // to prevent invalid plaintext/framing desynchronization in the downstream state machine.
@@ -95,7 +96,7 @@ pub async fn handle_http2_stream(
                     alt_svc,
                     &rt.buffer_pool,
                 )
-                .with_ja4(ja4);
+                .with_tls_signals(ja4, tls_traits);
                 run_http2_loop(tls_stream, meta, config, sampling, runtime).await;
             }
             Err(e) => {
@@ -126,7 +127,7 @@ pub async fn run_http2_loop<IO>(
     stream: IO,
     meta: DownstreamMeta,
     config: Http2Config,
-    sampling: HttpSampling,
+    sampling: TelemetrySampling,
     runtime: SharedRuntime,
 ) where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -193,14 +194,18 @@ pub async fn run_http2_loop<IO>(
                     } else {
                         velda_core::request_id::next_request_id(ingress_nanos).0
                     };
-                    if let Some(hdr) = req_head
+                    if velda_http2::headers::h2_has_bit(
+                        req_head.headers.proto_mask(),
+                        velda_http2::headers::H2_BIT_X_REQUEST_ID,
+                    ) && let Some(hdr) = req_head
                         .headers
-                        .get(&crate::pipeline::X_REQUEST_ID)
+                        .get_prehashed(&velda_http2::headers::H2_KEY_X_REQUEST_ID)
                         .cloned()
                     {
                         responder.request_id = Some(hdr);
                     }
                     responder.alt_svc = meta.alt_svc_header.clone();
+                    let emit_telemetry = sampling.should_sample();
 
                     if let Err(e) = velda_http2::server::path::normalize_path(&mut req_head.uri) {
                         tracing::warn!(
@@ -216,14 +221,14 @@ pub async fn run_http2_loop<IO>(
                         global_metrics().record_early_completion(
                             PipeKind::BufferedH2H1,
                             StreamCompletion::new(
-                                StatusCode::BAD_REQUEST.as_u16(),
+                                velda_core::InternalStatus::BadRequest,
                                 0,
                                 responder.last_bytes_tx,
                                 duration_ns,
                                 0,
                             ),
                         );
-                        if sampling.keep(StatusCode::BAD_REQUEST.as_u16()) {
+                        if emit_telemetry {
                             let host = velda_http2::server::request::extract_host(
                                 &req_head.headers,
                                 &req_head.uri,
@@ -252,15 +257,15 @@ pub async fn run_http2_loop<IO>(
                                     bytes_tx: responder.last_bytes_tx.min(u32::MAX as u64) as u32,
                                     upstream_ip: 0,
                                     upstream_port: 0,
-                                    status_code: StatusCode::BAD_REQUEST.as_u16(),
+                                    _cl0_pad: 0,
                                     route_id: velda_core::UNMATCHED_ROUTE_ID,
                                     upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                                     ua_major_version: 0,
                                     rpc_msgs_or_flags: 0,
                                     pipe: velda_core::PipeKind::BufferedH2H1,
-                                    completion: velda_core::CompletionReason::Complete,
+                                    internal_status: velda_core::InternalStatus::BadRequest,
                                     method: log_method,
-                                    grpc_status: velda_core::GrpcStatus::NonGrpc,
+                                    _reserved: 0,
                                     ua_family: velda_core::UaFamily::None,
                                     ua_os: velda_core::UaOs::Unknown,
                                     url_len: log_url_len,
@@ -275,13 +280,16 @@ pub async fn run_http2_loop<IO>(
                         &req_head.headers,
                         &req_head.uri,
                     );
-                    let pq = req_head
-                        .uri
-                        .path_and_query()
-                        .map(|x| x.as_str())
-                        .unwrap_or(req_head.uri.path());
-                    let (log_url_len, log_url_bytes) =
-                        velda_observability::TelemetryRecord::encode_url(meta.is_tls, host, pq);
+                    let (log_url_len, log_url_bytes) = if emit_telemetry {
+                        let pq = req_head
+                            .uri
+                            .path_and_query()
+                            .map(|x| x.as_str())
+                            .unwrap_or(req_head.uri.path());
+                        velda_observability::TelemetryRecord::encode_url(meta.is_tls, host, pq)
+                    } else {
+                        (0, [0u8; 184])
+                    };
 
                     // Route matching
                     let mut http_req = Http2RouteRequest::new(req_head.uri.path());
@@ -315,14 +323,14 @@ pub async fn run_http2_loop<IO>(
                         global_metrics().record_early_completion(
                             PipeKind::BufferedH2H1,
                             StreamCompletion::new(
-                                StatusCode::NOT_FOUND.as_u16(),
+                                velda_core::InternalStatus::RouteNotFound,
                                 0,
                                 responder.last_bytes_tx,
                                 duration_ns,
                                 0,
                             ),
                         );
-                        if sampling.keep(StatusCode::NOT_FOUND.as_u16()) {
+                        if emit_telemetry {
                             let log_method = velda_core::HttpMethod::from_bytes(
                                 req_head.method.as_str().as_bytes(),
                             );
@@ -336,15 +344,15 @@ pub async fn run_http2_loop<IO>(
                                     bytes_tx: responder.last_bytes_tx.min(u32::MAX as u64) as u32,
                                     upstream_ip: 0,
                                     upstream_port: 0,
-                                    status_code: StatusCode::NOT_FOUND.as_u16(),
+                                    _cl0_pad: 0,
                                     route_id: velda_core::UNMATCHED_ROUTE_ID,
                                     upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                                     ua_major_version: 0,
                                     rpc_msgs_or_flags: 0,
                                     pipe: velda_core::PipeKind::BufferedH2H1,
-                                    completion: velda_core::CompletionReason::Complete,
+                                    internal_status: velda_core::InternalStatus::RouteNotFound,
                                     method: log_method,
-                                    grpc_status: velda_core::GrpcStatus::NonGrpc,
+                                    _reserved: 0,
                                     ua_family: velda_core::UaFamily::None,
                                     ua_os: velda_core::UaOs::Unknown,
                                     url_len: log_url_len,
@@ -378,14 +386,14 @@ pub async fn run_http2_loop<IO>(
                         global_metrics().record_early_completion(
                             PipeKind::BufferedH2H1,
                             StreamCompletion::new(
-                                StatusCode::SERVICE_UNAVAILABLE.as_u16(),
+                                velda_core::InternalStatus::ServiceUnavailable,
                                 0,
                                 responder.last_bytes_tx,
                                 duration_ns,
                                 0,
                             ),
                         );
-                        if sampling.keep(StatusCode::SERVICE_UNAVAILABLE.as_u16()) {
+                        if emit_telemetry {
                             let log_method = velda_core::HttpMethod::from_bytes(
                                 req_head.method.as_str().as_bytes(),
                             );
@@ -399,15 +407,15 @@ pub async fn run_http2_loop<IO>(
                                     bytes_tx: responder.last_bytes_tx.min(u32::MAX as u64) as u32,
                                     upstream_ip: 0,
                                     upstream_port: 0,
-                                    status_code: StatusCode::SERVICE_UNAVAILABLE.as_u16(),
+                                    _cl0_pad: 0,
                                     route_id: route.id,
                                     upstream_id: target_upstream_id,
                                     ua_major_version: 0,
                                     rpc_msgs_or_flags: 0,
                                     pipe: velda_core::PipeKind::BufferedH2H1,
-                                    completion: velda_core::CompletionReason::Complete,
+                                    internal_status: velda_core::InternalStatus::ServiceUnavailable,
                                     method: log_method,
-                                    grpc_status: velda_core::GrpcStatus::NonGrpc,
+                                    _reserved: 0,
                                     ua_family: velda_core::UaFamily::None,
                                     ua_os: velda_core::UaOs::Unknown,
                                     url_len: log_url_len,
@@ -436,14 +444,14 @@ pub async fn run_http2_loop<IO>(
                         global_metrics().record_early_completion(
                             PipeKind::BufferedH2H1,
                             StreamCompletion::new(
-                                StatusCode::TOO_MANY_REQUESTS.as_u16(),
+                                velda_core::InternalStatus::RateLimited,
                                 0,
                                 responder.last_bytes_tx,
                                 duration_ns,
                                 0,
                             ),
                         );
-                        if sampling.keep_shed() {
+                        if emit_telemetry {
                             let log_method = velda_core::HttpMethod::from_bytes(
                                 req_head.method.as_str().as_bytes(),
                             );
@@ -457,15 +465,15 @@ pub async fn run_http2_loop<IO>(
                                     bytes_tx: responder.last_bytes_tx.min(u32::MAX as u64) as u32,
                                     upstream_ip: 0,
                                     upstream_port: 0,
-                                    status_code: StatusCode::TOO_MANY_REQUESTS.as_u16(),
+                                    _cl0_pad: 0,
                                     route_id: route.id,
                                     upstream_id: target_upstream_id,
                                     ua_major_version: 0,
                                     rpc_msgs_or_flags: 0,
                                     pipe: velda_core::PipeKind::BufferedH2H1,
-                                    completion: velda_core::CompletionReason::Complete,
+                                    internal_status: velda_core::InternalStatus::RateLimited,
                                     method: log_method,
-                                    grpc_status: velda_core::GrpcStatus::NonGrpc,
+                                    _reserved: 0,
                                     ua_family: velda_core::UaFamily::None,
                                     ua_os: velda_core::UaOs::Unknown,
                                     url_len: log_url_len,
@@ -490,7 +498,7 @@ pub async fn run_http2_loop<IO>(
                         request_id,
                         route_id: route.id,
                         ingress_time_nanos: ingress_nanos,
-                        sampling,
+                        emit_telemetry,
                     };
                     tokio::spawn(async move {
                         serve_http2_stream(req_head, receiver, responder, ctx).await;
@@ -498,7 +506,7 @@ pub async fn run_http2_loop<IO>(
                 }
                 Ok(Ok(None)) => break,
                 Ok(Err(e)) => {
-                    if matches!(e, Http2Error::FloodDetected) {
+                    if matches!(e, Http2Outcome::FloodDetected) {
                         tracing::warn!(
                             listener = %meta.listener_id,
                             peer_ip = %meta.peer_ip,
@@ -542,7 +550,7 @@ struct Http2StreamContext {
     request_id: u128,
     route_id: u16,
     ingress_time_nanos: u64,
-    sampling: HttpSampling,
+    emit_telemetry: bool,
 }
 
 /// Serves an individual HTTP/2 downstream multiplexed stream top-to-bottom.
@@ -562,7 +570,7 @@ async fn serve_http2_stream(
         request_id,
         route_id,
         ingress_time_nanos,
-        sampling,
+        emit_telemetry,
     } = ctx;
     let mut target_mask: u32 = velda_plugin::target_init(default_upstream_id);
     let mut target_upstream = default_upstream_id;
@@ -572,15 +580,26 @@ async fn serve_http2_stream(
         .with_ingress_time(ingress_time_nanos)
         .with_method(log_method);
     req_state.client_ip = peer_ip;
+    req_state.is_tls = meta.is_tls;
     req_state.ja4 = meta.ja4;
+    req_state.tls_traits = meta.tls_traits;
+    req_state.set_wire_traits(req_head.wire_traits);
     req_state.set_route(route_id);
     req_state.set_upstream(target_upstream);
-    let (ua_family, ua_os, ua_major_version) = req_head
-        .headers
-        .get(http::header::USER_AGENT)
-        .map(|v| velda_core::lut::classify_user_agent(v.as_bytes()))
-        .unwrap_or((velda_core::UaFamily::None, velda_core::UaOs::Unknown, 0));
-    let (mut log_url_len, mut log_url_bytes) = {
+    let (ua_family, ua_os, ua_major_version) = if emit_telemetry
+        && velda_http2::headers::h2_has_bit(
+            req_head.headers.proto_mask(),
+            velda_http2::headers::H2_BIT_USER_AGENT,
+        ) {
+        req_head
+            .headers
+            .get_prehashed(&velda_http2::headers::H2_KEY_USER_AGENT)
+            .map(|v| velda_core::lut::classify_user_agent(v.as_bytes()))
+            .unwrap_or((velda_core::UaFamily::None, velda_core::UaOs::Unknown, 0))
+    } else {
+        (velda_core::UaFamily::None, velda_core::UaOs::Unknown, 0)
+    };
+    let (mut log_url_len, mut log_url_bytes) = if emit_telemetry {
         let host = velda_http2::server::request::extract_host(&req_head.headers, &req_head.uri);
         let pq = req_head
             .uri
@@ -588,6 +607,8 @@ async fn serve_http2_stream(
             .map(|x| x.as_str())
             .unwrap_or(req_head.uri.path());
         velda_observability::TelemetryRecord::encode_url(meta.is_tls, host, pq)
+    } else {
+        (0, [0u8; 184])
     };
 
     if !plan.is_empty() {
@@ -623,17 +644,16 @@ async fn serve_http2_stream(
                     Action::Respond(resp) => {
                         short_circuit_resp = Some(resp);
                     }
-                    Action::Reject(reason) => {
-                        // FAST-FAIL INVARIANT: Rejections terminate immediately at the Edge boundary.
+                    Action::Status(internal_status) => {
+                        // FAST-FAIL INVARIANT: Status responses terminate immediately at the Edge boundary.
                         // Strictly bypasses post_response_hooks (anti-CPDoS & Zero-DDoS CPU burn),
-                        // retaining only MSB bypass headers while velda-http2 stamps HTTP/2 rejection fields.
+                        // retaining only MSB bypass headers while velda-http2 stamps HTTP/2 fields.
                         // RFC 9113 ZERO-BODY INVARIANT: Only HEADERS frame with END_STREAM = true.
-                        let mut resp = velda_http2::server::early_response::reject_response(
-                            reason,
+                        let mut resp = velda_http2::server::early_response::status_response(
+                            internal_status,
                             l7_req.headers,
                         );
                         meta.inject_response_headers(&mut resp.headers);
-                        let status = resp.status.as_u16();
                         let mut responder = responder;
                         if !receiver.is_end_stream() {
                             let _ = responder.send_response_and_cancel_upload(&resp);
@@ -645,14 +665,14 @@ async fn serve_http2_stream(
                         global_metrics().record_early_completion(
                             PipeKind::BufferedH2H1,
                             StreamCompletion::new(
-                                status,
+                                internal_status,
                                 0,
                                 responder.last_bytes_tx,
                                 duration_ns,
                                 0,
                             ),
                         );
-                        if sampling.keep(status) {
+                        if emit_telemetry {
                             velda_observability::global_telemetry_store().emit(
                                 &velda_observability::TelemetryRecord {
                                     request_id: velda_core::request_id::entropy(request_id),
@@ -663,15 +683,15 @@ async fn serve_http2_stream(
                                     bytes_tx: responder.last_bytes_tx.min(u32::MAX as u64) as u32,
                                     upstream_ip: 0,
                                     upstream_port: 0,
-                                    status_code: status,
+                                    _cl0_pad: 0,
                                     route_id,
                                     upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                                     ua_major_version,
                                     rpc_msgs_or_flags: 0,
                                     pipe: velda_core::PipeKind::BufferedH2H1,
-                                    completion: velda_core::CompletionReason::Complete,
+                                    internal_status,
                                     method: log_method,
-                                    grpc_status: velda_core::GrpcStatus::NonGrpc,
+                                    _reserved: 0,
                                     ua_family,
                                     ua_os,
                                     url_len: log_url_len,
@@ -707,17 +727,16 @@ async fn serve_http2_stream(
                     Action::Respond(resp) => {
                         short_circuit_resp = Some(resp);
                     }
-                    Action::Reject(reason) => {
-                        // FAST-FAIL INVARIANT: Rejections terminate immediately at the Edge boundary.
+                    Action::Status(internal_status) => {
+                        // FAST-FAIL INVARIANT: Status responses terminate immediately at the Edge boundary.
                         // Strictly bypasses post_response_hooks (anti-CPDoS & Zero-DDoS CPU burn),
-                        // retaining only MSB bypass headers while velda-http2 stamps HTTP/2 rejection fields.
+                        // retaining only MSB bypass headers while velda-http2 stamps HTTP/2 fields.
                         // RFC 9113 ZERO-BODY INVARIANT: Only HEADERS frame with END_STREAM = true.
-                        let mut resp = velda_http2::server::early_response::reject_response(
-                            reason,
+                        let mut resp = velda_http2::server::early_response::status_response(
+                            internal_status,
                             l7_req.headers,
                         );
                         meta.inject_response_headers(&mut resp.headers);
-                        let status = resp.status.as_u16();
                         let mut responder = responder;
                         if !receiver.is_end_stream() {
                             let _ = responder.send_response_and_cancel_upload(&resp);
@@ -729,14 +748,14 @@ async fn serve_http2_stream(
                         global_metrics().record_early_completion(
                             PipeKind::BufferedH2H1,
                             StreamCompletion::new(
-                                status,
+                                internal_status,
                                 0,
                                 responder.last_bytes_tx,
                                 duration_ns,
                                 0,
                             ),
                         );
-                        if sampling.keep(status) {
+                        if emit_telemetry {
                             velda_observability::global_telemetry_store().emit(
                                 &velda_observability::TelemetryRecord {
                                     request_id: velda_core::request_id::entropy(request_id),
@@ -747,15 +766,15 @@ async fn serve_http2_stream(
                                     bytes_tx: responder.last_bytes_tx.min(u32::MAX as u64) as u32,
                                     upstream_ip: 0,
                                     upstream_port: 0,
-                                    status_code: status,
+                                    _cl0_pad: 0,
                                     route_id,
                                     upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                                     ua_major_version,
                                     rpc_msgs_or_flags: 0,
                                     pipe: velda_core::PipeKind::BufferedH2H1,
-                                    completion: velda_core::CompletionReason::Complete,
+                                    internal_status,
                                     method: log_method,
-                                    grpc_status: velda_core::GrpcStatus::NonGrpc,
+                                    _reserved: 0,
                                     ua_family,
                                     ua_os,
                                     url_len: log_url_len,
@@ -789,7 +808,7 @@ async fn serve_http2_stream(
                     );
                 }
                 meta.inject_response_headers(&mut resp.headers);
-                let status = resp.status.as_u16();
+                let internal_status = crate::pipeline::internal_status_from_http(resp.status);
                 let mut responder = responder;
                 if !receiver.is_end_stream() {
                     let _ = responder.send_response_and_cancel_upload(&resp);
@@ -800,9 +819,15 @@ async fn serve_http2_stream(
                     velda_core::clock::now_unix_nanos().saturating_sub(ingress_time_nanos);
                 global_metrics().record_early_completion(
                     PipeKind::BufferedH2H1,
-                    StreamCompletion::new(status, 0, responder.last_bytes_tx, duration_ns, 0),
+                    StreamCompletion::new(
+                        internal_status,
+                        0,
+                        responder.last_bytes_tx,
+                        duration_ns,
+                        0,
+                    ),
                 );
-                if sampling.keep(status) {
+                if emit_telemetry {
                     velda_observability::global_telemetry_store().emit(
                         &velda_observability::TelemetryRecord {
                             request_id: velda_core::request_id::entropy(request_id),
@@ -813,15 +838,15 @@ async fn serve_http2_stream(
                             bytes_tx: responder.last_bytes_tx.min(u32::MAX as u64) as u32,
                             upstream_ip: 0,
                             upstream_port: 0,
-                            status_code: status,
+                            _cl0_pad: 0,
                             route_id,
                             upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                             ua_major_version,
                             rpc_msgs_or_flags: 0,
                             pipe: velda_core::PipeKind::BufferedH2H1,
-                            completion: velda_core::CompletionReason::Complete,
+                            internal_status,
                             method: log_method,
-                            grpc_status: velda_core::GrpcStatus::NonGrpc,
+                            _reserved: 0,
                             ua_family,
                             ua_os,
                             url_len: log_url_len,
@@ -836,18 +861,22 @@ async fn serve_http2_stream(
             req_head.headers = l7_req.headers;
             req_head.uri = l7_req.uri;
             req_head.method = l7_req.method;
-            let (re_len, re_bytes) = {
-                let host =
-                    velda_http2::server::request::extract_host(&req_head.headers, &req_head.uri);
-                let pq = req_head
-                    .uri
-                    .path_and_query()
-                    .map(|x| x.as_str())
-                    .unwrap_or(req_head.uri.path());
-                velda_observability::TelemetryRecord::encode_url(meta.is_tls, host, pq)
-            };
-            log_url_len = re_len;
-            log_url_bytes = re_bytes;
+            if emit_telemetry {
+                let (re_len, re_bytes) = {
+                    let host = velda_http2::server::request::extract_host(
+                        &req_head.headers,
+                        &req_head.uri,
+                    );
+                    let pq = req_head
+                        .uri
+                        .path_and_query()
+                        .map(|x| x.as_str())
+                        .unwrap_or(req_head.uri.path());
+                    velda_observability::TelemetryRecord::encode_url(meta.is_tls, host, pq)
+                };
+                log_url_len = re_len;
+                log_url_bytes = re_bytes;
+            }
         }
     }
 
@@ -868,14 +897,14 @@ async fn serve_http2_stream(
         global_metrics().record_early_completion(
             PipeKind::BufferedH2H1,
             StreamCompletion::new(
-                StatusCode::SERVICE_UNAVAILABLE.as_u16(),
+                velda_core::InternalStatus::ServiceUnavailable,
                 0,
                 responder.last_bytes_tx,
                 duration_ns,
                 0,
             ),
         );
-        if sampling.keep(StatusCode::SERVICE_UNAVAILABLE.as_u16()) {
+        if emit_telemetry {
             velda_observability::global_telemetry_store().emit(
                 &velda_observability::TelemetryRecord {
                     request_id: velda_core::request_id::entropy(request_id),
@@ -886,15 +915,15 @@ async fn serve_http2_stream(
                     bytes_tx: responder.last_bytes_tx.min(u32::MAX as u64) as u32,
                     upstream_ip: 0,
                     upstream_port: 0,
-                    status_code: StatusCode::SERVICE_UNAVAILABLE.as_u16(),
+                    _cl0_pad: 0,
                     route_id,
                     upstream_id: target_upstream,
                     ua_major_version,
                     rpc_msgs_or_flags: 0,
                     pipe: velda_core::PipeKind::BufferedH2H1,
-                    completion: velda_core::CompletionReason::Complete,
+                    internal_status: velda_core::InternalStatus::ServiceUnavailable,
                     method: log_method,
-                    grpc_status: velda_core::GrpcStatus::NonGrpc,
+                    _reserved: 0,
                     ua_family,
                     ua_os,
                     url_len: log_url_len,
@@ -906,11 +935,17 @@ async fn serve_http2_stream(
     };
 
     let has_upload_body = !receiver.is_end_stream();
-    let is_sse = req_head.headers.get(http::header::ACCEPT).is_some_and(|a| {
-        a.as_bytes()
-            .windows(b"text/event-stream".len())
-            .any(|w| w.eq_ignore_ascii_case(b"text/event-stream"))
-    });
+    let is_sse = velda_http2::headers::h2_has_bit(
+        req_head.headers.proto_mask(),
+        velda_http2::headers::H2_BIT_ACCEPT,
+    ) && req_head
+        .headers
+        .get_prehashed(&velda_http2::headers::H2_KEY_ACCEPT)
+        .is_some_and(|a| {
+            a.as_bytes()
+                .windows(b"text/event-stream".len())
+                .any(|w| w.eq_ignore_ascii_case(b"text/event-stream"))
+        });
     if let Some(mirror_up) = velda_plugin::target_mirror(target_mask)
         .filter(|&m| m != target_upstream)
         .and_then(|m| http_upstreams.get(m))
@@ -1066,14 +1101,14 @@ async fn serve_http2_stream(
     global_metrics().record_stream_completion(
         pipe_kind,
         StreamCompletion::new(
-            outcome.status_code,
+            outcome.internal_status,
             outcome.bytes_rx,
             outcome.bytes_tx,
             duration_ns,
             0,
         ),
     );
-    if sampling.keep(outcome.status_code) {
+    if emit_telemetry {
         let (upstream_ip, upstream_port) = outcome
             .upstream_addr
             .map(|a| {
@@ -1096,15 +1131,15 @@ async fn serve_http2_stream(
             bytes_tx: outcome.bytes_tx.min(u32::MAX as u64) as u32,
             upstream_ip,
             upstream_port,
-            status_code: outcome.status_code,
+            _cl0_pad: 0,
             route_id,
             upstream_id: target_upstream,
             ua_major_version,
             rpc_msgs_or_flags: 0,
             pipe: pipe_kind,
-            completion: outcome.completion,
+            internal_status: outcome.internal_status,
             method: log_method,
-            grpc_status: velda_core::GrpcStatus::NonGrpc,
+            _reserved: 0,
             ua_family,
             ua_os,
             url_len: log_url_len,
@@ -1168,15 +1203,15 @@ mod tests {
 
     #[test]
     fn test_refused_or_goaway_detection() {
-        assert!(velda_http2::error::Http2Error::ConnectionClosed.is_refused_or_goaway());
+        assert!(velda_http2::outcome::Http2Outcome::ConnectionClosed.is_refused_or_goaway());
         assert!(
-            velda_http2::error::Http2Error::StreamReset(
+            velda_http2::outcome::Http2Outcome::StreamReset(
                 velda_http2::proto::frame::H2ErrorCode::REFUSED_STREAM
             )
             .is_refused_or_goaway()
         );
         assert!(
-            velda_http2::error::Http2Error::Io(std::io::Error::new(
+            velda_http2::outcome::Http2Outcome::Io(std::io::Error::new(
                 std::io::ErrorKind::BrokenPipe,
                 "broken pipe"
             ))
@@ -1184,12 +1219,12 @@ mod tests {
         );
 
         assert!(
-            !velda_http2::error::Http2Error::StreamReset(
+            !velda_http2::outcome::Http2Outcome::StreamReset(
                 velda_http2::proto::frame::H2ErrorCode::INTERNAL_ERROR
             )
             .is_refused_or_goaway()
         );
-        assert!(!velda_http2::error::Http2Error::PayloadTooLarge(500).is_refused_or_goaway());
+        assert!(!velda_http2::outcome::Http2Outcome::PayloadTooLarge(500).is_refused_or_goaway());
     }
 
     #[test]

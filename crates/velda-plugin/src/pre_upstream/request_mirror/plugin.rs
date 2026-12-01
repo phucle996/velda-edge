@@ -146,7 +146,7 @@ impl PreUpstreamPlugin for RequestMirrorPlugin {
     }
 
     #[inline(always)]
-    fn pbww(&self) -> u32 {
+    fn task_weight(&self) -> u8 {
         0
     }
 
@@ -273,6 +273,7 @@ mod tests {
     fn test_mirror_from_config_resolves_dense_upstream_id() {
         let cfg = PluginConfig {
             id: "request_mirror".into(),
+            kind: "request_mirror".into(),
             config: serde_json::json!({
                 "mirror_upstream": "orders-staging",
                 "sample_percent": 12.5,

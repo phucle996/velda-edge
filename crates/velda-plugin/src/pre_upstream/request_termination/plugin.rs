@@ -123,7 +123,7 @@ impl PreUpstreamPlugin for RequestTerminationPlugin {
     }
 
     #[inline(always)]
-    fn pbww(&self) -> u32 {
+    fn task_weight(&self) -> u8 {
         0
     }
 
@@ -254,6 +254,7 @@ mod tests {
     fn test_from_config_json() {
         let plugin_cfg = PluginConfig {
             id: "request_termination".into(),
+            kind: "request_termination".into(),
             config: serde_json::json!({
                 "status_code": 418,
                 "body": "I'm a teapot\n",

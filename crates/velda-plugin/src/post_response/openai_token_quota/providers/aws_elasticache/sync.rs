@@ -30,7 +30,7 @@ pub async fn run_quota_sync(
     micro_quota_batch: u64,
     batch_users: usize,
     sync_interval_ms: u64,
-    pbww: u32,
+    task_weight: u32,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<(), PluginError> {
     let batch_i64 = i64::try_from(micro_quota_batch.max(1)).unwrap_or(i64::MAX / 2);
@@ -112,7 +112,7 @@ pub async fn run_quota_sync(
             .await;
         }
 
-        if pbww < 50 {
+        if task_weight < 50 {
             tokio::task::yield_now().await;
         }
     }

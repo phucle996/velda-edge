@@ -16,7 +16,7 @@ use velda_core::buffer::header::{
     DEFAULT_HEADER_CAPACITY, HeaderWorkspace, MAX_WIRE_HEADERS, X_REQUEST_ID, header_key,
 };
 
-use crate::error::Http3Error;
+use crate::outcome::Http3Outcome;
 use crate::proto::huffman::decode_huffman_bytes;
 
 /// RFC 9204 Appendix A Static Table (99 entries).
@@ -134,6 +134,17 @@ const STATIC_TABLE_KEYS: [u64; 99] = {
     keys
 };
 
+/// Compile-time HTTP/3 well-known header presence bits for all 99 RFC 9204 static table entries.
+const STATIC_TABLE_BITS: [u32; 99] = {
+    let mut bits = [0u32; 99];
+    let mut i = 0;
+    while i < 99 {
+        bits[i] = crate::headers::h3_bit_for_name_bytes(STATIC_TABLE[i].0.as_bytes());
+        i += 1;
+    }
+    bits
+};
+
 /// Pre-built compile-time [`HeaderName`] LUT for non-pseudo RFC 9204 static table entries.
 /// Eliminates runtime `HeaderName::from_static` byte-validation loops on hot QPACK paths.
 static STATIC_HEADER_NAMES: [Option<HeaderName>; 99] = {
@@ -225,6 +236,8 @@ pub struct DecodedHeaders {
     pub status: Option<StatusCode>,
     /// Regular HTTP Headers stored in flat `[tags | slots]`.
     pub headers: HeaderWorkspace,
+    /// Lossless 5-bit pseudo-header order code.
+    pub pseudo_order: u8,
 }
 
 impl Default for DecodedHeaders {
@@ -235,6 +248,7 @@ impl Default for DecodedHeaders {
             uri: None,
             status: None,
             headers: HeaderWorkspace::empty(DEFAULT_HEADER_CAPACITY),
+            pseudo_order: 0,
         }
     }
 }
@@ -389,7 +403,7 @@ pub fn find_static_name(name: &str) -> Option<u64> {
 }
 
 /// Decodes an RFC 9204 QPACK-encoded field section directly into [`HeaderWorkspace`].
-pub fn decode_qpack(slice: &[u8]) -> Result<DecodedHeaders, Http3Error> {
+pub fn decode_qpack(slice: &[u8]) -> Result<DecodedHeaders, Http3Outcome> {
     decode_qpack_internal(slice, None)
 }
 
@@ -399,7 +413,7 @@ pub fn decode_qpack(slice: &[u8]) -> Result<DecodedHeaders, Http3Error> {
 pub fn decode_qpack_ingress(
     slice: &[u8],
     enrich: H3IngressEnrich,
-) -> Result<DecodedHeaders, Http3Error> {
+) -> Result<DecodedHeaders, Http3Outcome> {
     decode_qpack_internal(slice, Some(enrich))
 }
 
@@ -414,21 +428,21 @@ fn bytes_to_header_value(raw: Cow<'_, [u8]>) -> Option<HeaderValue> {
 fn decode_qpack_internal(
     mut slice: &[u8],
     enrich: Option<H3IngressEnrich>,
-) -> Result<DecodedHeaders, Http3Error> {
+) -> Result<DecodedHeaders, Http3Outcome> {
     if slice.len() < 2 {
-        return Err(Http3Error::H3("QPACK block too short for prefix".into()));
+        return Err(Http3Outcome::H3("QPACK block too short for prefix".into()));
     }
 
     // 1. Decode Field Section Prefix (RFC 9204 Section 4.5.1)
     let (_req_insert_count, ric_consumed) = decode_prefixed_int(slice, 8)
-        .ok_or_else(|| Http3Error::H3("Invalid Required Insert Count".into()))?;
+        .ok_or_else(|| Http3Outcome::H3("Invalid Required Insert Count".into()))?;
     slice = &slice[ric_consumed..];
 
     if slice.is_empty() {
-        return Err(Http3Error::H3("QPACK block missing Delta Base".into()));
+        return Err(Http3Outcome::H3("QPACK block missing Delta Base".into()));
     }
-    let (_delta_base, db_consumed) =
-        decode_prefixed_int(slice, 7).ok_or_else(|| Http3Error::H3("Invalid Delta Base".into()))?;
+    let (_delta_base, db_consumed) = decode_prefixed_int(slice, 7)
+        .ok_or_else(|| Http3Outcome::H3("Invalid Delta Base".into()))?;
     slice = &slice[db_consumed..];
 
     let mut decoded = DecodedHeaders::default();
@@ -440,8 +454,10 @@ fn decode_qpack_internal(
     // Pre-formatted peer IP cache reused between `x-real-ip`/`x-forwarded-for` and `forwarded`.
     let mut peer_ip_buf = [0u8; 48];
     let mut peer_ip_len = 0usize;
+    let mut h3_mask: u32 = crate::headers::H3_BIT_INDEXED;
 
     if let Some(meta) = enrich {
+        h3_mask |= crate::headers::H3_BIT_X_REQUEST_ID;
         decoded
             .headers
             .push_prehashed_bypass(KEY_X_REQUEST_ID, X_REQUEST_ID, meta.request_id);
@@ -479,6 +495,8 @@ fn decode_qpack_internal(
     let mut raw_path: Option<String> = None;
     let mut raw_authority: Option<String> = None;
     let mut raw_scheme: Option<String> = None;
+    let mut pseudo_seq = [0u8; 4];
+    let mut pseudo_seq_len = 0usize;
 
     // 2. Decode Field Lines directly into flat HeaderWorkspace
     while !slice.is_empty() {
@@ -487,13 +505,14 @@ fn decode_qpack_internal(
         if (first & 0xc0) == 0xc0 {
             // Pattern 11xxxxxx: Indexed Field Line with Static Table Reference (Section 4.5.2)
             let (idx, consumed) = decode_prefixed_int(slice, 6)
-                .ok_or_else(|| Http3Error::H3("Invalid Indexed Field Line".into()))?;
+                .ok_or_else(|| Http3Outcome::H3("Invalid Indexed Field Line".into()))?;
             slice = &slice[consumed..];
 
-            let idx_usize = usize::try_from(idx)
-                .map_err(|_| Http3Error::H3(format!("Static table index out of bounds: {idx}")))?;
+            let idx_usize = usize::try_from(idx).map_err(|_| {
+                Http3Outcome::H3(format!("Static table index out of bounds: {idx}"))
+            })?;
             let (name, val) = STATIC_TABLE.get(idx_usize).ok_or_else(|| {
-                Http3Error::H3(format!("Static table index out of bounds: {idx}"))
+                Http3Outcome::H3(format!("Static table index out of bounds: {idx}"))
             })?;
 
             apply_header_bytes(
@@ -503,6 +522,9 @@ fn decode_qpack_internal(
                 true,
                 is_ingress,
                 has_forwarding,
+                &mut pseudo_seq,
+                &mut pseudo_seq_len,
+                &mut h3_mask,
                 &mut rem_slots,
                 &mut decoded,
                 &mut raw_path,
@@ -513,24 +535,27 @@ fn decode_qpack_internal(
             // Pattern 01NTxxxx: Literal Field Line with Name Reference (Section 4.5.4)
             let is_static = (first & 0x10) != 0;
             let (idx, consumed) = decode_prefixed_int(slice, 4)
-                .ok_or_else(|| Http3Error::H3("Invalid Literal with Name Reference".into()))?;
+                .ok_or_else(|| Http3Outcome::H3("Invalid Literal with Name Reference".into()))?;
             slice = &slice[consumed..];
 
             if !is_static {
-                return Err(Http3Error::H3(
+                return Err(Http3Outcome::H3(
                     "Dynamic table references not enabled (table capacity is 0)".into(),
                 ));
             }
 
-            let idx_usize = usize::try_from(idx)
-                .map_err(|_| Http3Error::H3(format!("Static table index out of bounds: {idx}")))?;
+            let idx_usize = usize::try_from(idx).map_err(|_| {
+                Http3Outcome::H3(format!("Static table index out of bounds: {idx}"))
+            })?;
             let name = STATIC_TABLE
                 .get(idx_usize)
-                .ok_or_else(|| Http3Error::H3(format!("Static table index out of bounds: {idx}")))?
+                .ok_or_else(|| {
+                    Http3Outcome::H3(format!("Static table index out of bounds: {idx}"))
+                })?
                 .0;
 
             let (val, consumed_val) = decode_string_literal_bytes(slice, 7)
-                .ok_or_else(|| Http3Error::H3("Invalid string literal value".into()))?;
+                .ok_or_else(|| Http3Outcome::H3("Invalid string literal value".into()))?;
             slice = &slice[consumed_val..];
 
             apply_header_bytes(
@@ -540,6 +565,9 @@ fn decode_qpack_internal(
                 false,
                 is_ingress,
                 has_forwarding,
+                &mut pseudo_seq,
+                &mut pseudo_seq_len,
+                &mut h3_mask,
                 &mut rem_slots,
                 &mut decoded,
                 &mut raw_path,
@@ -549,11 +577,11 @@ fn decode_qpack_internal(
         } else if (first & 0xe0) == 0x20 {
             // Pattern 001Nxxxx: Literal Field Line with Literal Name (Section 4.5.6)
             let (name, consumed_name) = decode_string_literal_bytes(slice, 3)
-                .ok_or_else(|| Http3Error::H3("Invalid literal field name".into()))?;
+                .ok_or_else(|| Http3Outcome::H3("Invalid literal field name".into()))?;
             slice = &slice[consumed_name..];
 
             let (val, consumed_val) = decode_string_literal_bytes(slice, 7)
-                .ok_or_else(|| Http3Error::H3("Invalid literal field value".into()))?;
+                .ok_or_else(|| Http3Outcome::H3("Invalid literal field value".into()))?;
             slice = &slice[consumed_val..];
 
             apply_header_bytes(
@@ -563,6 +591,9 @@ fn decode_qpack_internal(
                 false,
                 is_ingress,
                 has_forwarding,
+                &mut pseudo_seq,
+                &mut pseudo_seq_len,
+                &mut h3_mask,
                 &mut rem_slots,
                 &mut decoded,
                 &mut raw_path,
@@ -571,11 +602,15 @@ fn decode_qpack_internal(
             )?;
         } else {
             // Unrecognized or dynamic-only field representation
-            return Err(Http3Error::H3(format!(
+            return Err(Http3Outcome::H3(format!(
                 "Unsupported QPACK field representation: {first:#x}"
             )));
         }
     }
+
+    decoded.pseudo_order = velda_core::bitfield::encode_pseudo_order(
+        &pseudo_seq[..pseudo_seq_len.min(pseudo_seq.len())],
+    );
 
     // Assemble URI from pseudo-headers if present
     if let Some(path) = raw_path {
@@ -596,7 +631,14 @@ fn decode_qpack_internal(
 
     // Inject host-dependent `x-forwarded-host` and RFC 7239 `forwarded` directly in the same decode pass.
     if let Some(fwd) = forwarding {
-        let host_hdr = decoded.headers.get(http::header::HOST).cloned();
+        let host_hdr = if (h3_mask & crate::headers::H3_BIT_HOST) != 0 {
+            decoded
+                .headers
+                .get_prehashed(&crate::headers::H3_KEY_HOST)
+                .cloned()
+        } else {
+            None
+        };
         let host_str = host_hdr.as_ref().and_then(|v| v.to_str().ok()).or_else(|| {
             decoded
                 .uri
@@ -662,6 +704,7 @@ fn decode_qpack_internal(
         }
     }
 
+    decoded.headers.set_proto_mask(h3_mask);
     Ok(decoded)
 }
 
@@ -674,42 +717,62 @@ fn apply_header_bytes(
     is_static_val: bool,
     is_ingress: bool,
     has_forwarding: bool,
+    pseudo_seq: &mut [u8; 4],
+    pseudo_seq_len: &mut usize,
+    h3_mask: &mut u32,
     rem_slots: &mut usize,
     decoded: &mut DecodedHeaders,
     raw_path: &mut Option<String>,
     raw_authority: &mut Option<String>,
     raw_scheme: &mut Option<String>,
-) -> Result<(), Http3Error> {
+) -> Result<(), Http3Outcome> {
     if name.starts_with(b":") {
         match name {
             b":method" => {
+                if *pseudo_seq_len < 4 {
+                    pseudo_seq[*pseudo_seq_len] = velda_core::bitfield::PSEUDO_METHOD;
+                    *pseudo_seq_len += 1;
+                }
                 if let Ok(m) = Method::from_bytes(&val) {
                     decoded.method = Some(m);
                 }
             }
             b":path" => {
+                if *pseudo_seq_len < 4 {
+                    pseudo_seq[*pseudo_seq_len] = velda_core::bitfield::PSEUDO_PATH;
+                    *pseudo_seq_len += 1;
+                }
                 if let Ok(s) = std::str::from_utf8(&val) {
                     *raw_path = Some(s.to_owned());
                 }
             }
             b":scheme" => {
+                if *pseudo_seq_len < 4 {
+                    pseudo_seq[*pseudo_seq_len] = velda_core::bitfield::PSEUDO_SCHEME;
+                    *pseudo_seq_len += 1;
+                }
                 if let Ok(s) = std::str::from_utf8(&val) {
                     *raw_scheme = Some(s.to_owned());
                 }
             }
             b":authority" => {
+                if *pseudo_seq_len < 4 {
+                    pseudo_seq[*pseudo_seq_len] = velda_core::bitfield::PSEUDO_AUTHORITY;
+                    *pseudo_seq_len += 1;
+                }
                 if let Ok(s) = std::str::from_utf8(&val) {
                     *raw_authority = Some(s.to_owned());
                 }
                 if let Some(hval) = bytes_to_header_value(val)
-                    && !decoded.headers.contains_key(http::header::HOST)
+                    && (*h3_mask & crate::headers::H3_BIT_HOST) == 0
                 {
                     let Some(next) = rem_slots.checked_sub(1) else {
-                        return Err(Http3Error::H3(
+                        return Err(Http3Outcome::H3(
                             "Header count exceeds MAX_WIRE_HEADERS".into(),
                         ));
                     };
                     *rem_slots = next;
+                    *h3_mask |= crate::headers::H3_BIT_HOST;
                     decoded
                         .headers
                         .push_prehashed(KEY_HOST, http::header::HOST, hval);
@@ -731,18 +794,23 @@ fn apply_header_bytes(
     }
 
     let Some(next) = rem_slots.checked_sub(1) else {
-        return Err(Http3Error::H3(
+        return Err(Http3Outcome::H3(
             "Header count exceeds MAX_WIRE_HEADERS".into(),
         ));
     };
     *rem_slots = next;
 
-    let (key_hash, hname) = if let Some(idx) = static_idx
+    let (key_hash, h3_bit, hname) = if let Some(idx) = static_idx
         && let Some(static_name) = static_header_name(idx)
     {
-        (STATIC_TABLE_KEYS[idx], static_name)
+        (STATIC_TABLE_KEYS[idx], STATIC_TABLE_BITS[idx], static_name)
     } else if let Ok(parsed_name) = HeaderName::from_bytes(name) {
-        (header_key(parsed_name.as_str().as_bytes()), parsed_name)
+        let name_bytes = parsed_name.as_str().as_bytes();
+        (
+            header_key(name_bytes),
+            crate::headers::h3_bit_for_name_bytes(name_bytes),
+            parsed_name,
+        )
     } else {
         return Ok(());
     };
@@ -790,6 +858,7 @@ fn apply_header_bytes(
         return Ok(());
     }
 
+    *h3_mask |= h3_bit;
     decoded.headers.push_prehashed(key_hash, hname, hval);
     Ok(())
 }
@@ -893,34 +962,40 @@ pub fn encode_qpack_request(
     }
 
     // 5. :authority
+    let mask = headers.proto_mask();
+    let indexed = crate::headers::h3_is_indexed(mask);
     if let Some(auth) = uri.authority() {
         encode_prefixed_int(0, 4, 0x50, dst);
         encode_string_literal(auth.as_str().as_bytes(), dst);
-    } else if let Some(host) = headers
-        .get(http::header::HOST)
-        .and_then(|h| h.to_str().ok())
+    } else if (!indexed || (mask & crate::headers::H3_BIT_HOST) != 0)
+        && let Some(host) = headers
+            .get_prehashed(&crate::headers::H3_KEY_HOST)
+            .and_then(|h| h.to_str().ok())
     {
         encode_prefixed_int(0, 4, 0x50, dst);
         encode_string_literal(host.as_bytes(), dst);
     }
 
     // 6. Additional headers (RFC 9114 §4.2: connection-specific headers MUST NOT be sent)
+    let check_host = !indexed || (mask & crate::headers::H3_BIT_HOST) != 0;
+    let fast_clean = indexed && (mask & crate::headers::H3_DISALLOWED_MASK) == 0;
     for (name, val) in headers.iter() {
         // :authority already encoded from URI / HOST above
-        if name == http::header::HOST {
+        if check_host && name == http::header::HOST {
             continue;
         }
         // Drop connection-specific headers that are forbidden in HTTP/3
-        if name == http::header::CONNECTION
-            || name == http::header::TRANSFER_ENCODING
-            || name == http::header::UPGRADE
-            || name.as_str().eq_ignore_ascii_case("keep-alive")
-            || name.as_str().eq_ignore_ascii_case("proxy-connection")
+        if !fast_clean
+            && (name == http::header::CONNECTION
+                || name == http::header::TRANSFER_ENCODING
+                || name == http::header::UPGRADE
+                || name.as_str().eq_ignore_ascii_case("keep-alive")
+                || name.as_str().eq_ignore_ascii_case("proxy-connection"))
         {
             continue;
         }
         // RFC 9114 §4.2: TE, if present, MUST only contain "trailers"
-        if name == http::header::TE {
+        if !fast_clean && name == http::header::TE {
             let is_trailers = val
                 .to_str()
                 .is_ok_and(|s| s.trim().eq_ignore_ascii_case("trailers"));

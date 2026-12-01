@@ -3,19 +3,19 @@
 //! ```text
 //! Core Upstreams Loaded ──► CanaryPlugin::from_config(cfg, upstream_ids) ──► canary_upstream_id: u16
 //!
-//! on_upstream_request(req, target_upstream)  [AccessLevel::Read, 0 Header Mutations, 0 Fallback]
+//! on_upstream_request(req, targets: &mut u32)  [AccessLevel::Read, 0 Header Mutations, 0 Fallback]
 //!   ├─► 1. Header Rules (`rules` against HeaderWorkspace)              -> force canary
 //!   └─► 2. Multi-Header SWAR Hash (`hash_headers` all required)
 //!         ├─ None (any configured hash_header missing/empty)           -> keep baseline
 //!         └─ Some(bucket) -> ((hash64 as u128 * 1000) >> 64) < ratio
-//!               ├── true  ─► *target_upstream = canary_upstream_id     -> Continue
+//!               ├── true  ─► target_set_primary(targets, canary_upstream_id) -> Continue
 //!               └── false ─► keep default baseline upstream            -> Continue
 //! ```
 
 use http::HeaderName;
 use velda_core::{Action, L7Request};
 
-use super::config::{CanaryConfig, HeaderRule, RuleOperator, schema_to_config};
+use super::config::{CanaryConfig, HeaderRule, schema_to_config};
 use super::hash::evaluate_permille;
 use super::validation::validate_canary_config;
 use crate::capability::{AccessLevel, PluginCapability, SupportedProtocols};
@@ -109,44 +109,13 @@ impl CanaryPlugin {
 
 #[inline]
 fn rule_matches(req: &L7Request, rule: &HeaderRule) -> bool {
-    let needle = &rule.pattern;
     for val in req.headers.get_all(&rule.header) {
-        let b = val.as_bytes();
-        match rule.operator {
-            RuleOperator::Exists => return true,
-            RuleOperator::Equals => {
-                if b.eq_ignore_ascii_case(needle) {
-                    return true;
-                }
-            }
-            RuleOperator::Prefix => {
-                if let Some(head) = b.get(..needle.len())
-                    && head.eq_ignore_ascii_case(needle)
-                {
-                    return true;
-                }
-            }
-            RuleOperator::Suffix => {
-                if let Some(start) = b.len().checked_sub(needle.len())
-                    && let Some(tail) = b.get(start..)
-                    && tail.eq_ignore_ascii_case(needle)
-                {
-                    return true;
-                }
-            }
-            RuleOperator::Contains => {
-                if !needle.is_empty()
-                    && let Some(limit) = b.len().checked_sub(needle.len())
-                {
-                    for start in 0..=limit {
-                        if let Some(win) = b.get(start..start + needle.len())
-                            && win.eq_ignore_ascii_case(needle)
-                        {
-                            return true;
-                        }
-                    }
-                }
-            }
+        if val
+            .as_bytes()
+            .trim_ascii()
+            .eq_ignore_ascii_case(&rule.value)
+        {
+            return true;
         }
     }
     false
@@ -159,7 +128,7 @@ impl PreUpstreamPlugin for CanaryPlugin {
     }
 
     #[inline(always)]
-    fn pbww(&self) -> u32 {
+    fn task_weight(&self) -> u8 {
         0
     }
 
@@ -196,28 +165,11 @@ mod tests {
             rules: vec![
                 HeaderRule {
                     header: HeaderName::from_static("x-canary"),
-                    operator: RuleOperator::Equals,
-                    pattern: (*b"always").into(),
+                    value: (*b"v2").into(),
                 },
                 HeaderRule {
-                    header: HeaderName::from_static("x-user-email"),
-                    operator: RuleOperator::Suffix,
-                    pattern: (*b"@velda.io").into(),
-                },
-                HeaderRule {
-                    header: HeaderName::from_static("x-client-version"),
-                    operator: RuleOperator::Prefix,
-                    pattern: (*b"v2-").into(),
-                },
-                HeaderRule {
-                    header: HeaderName::from_static("user-agent"),
-                    operator: RuleOperator::Contains,
-                    pattern: (*b"mobile").into(),
-                },
-                HeaderRule {
-                    header: HeaderName::from_static("x-debug"),
-                    operator: RuleOperator::Exists,
-                    pattern: Box::new([]),
+                    header: HeaderName::from_static("x-tier"),
+                    value: (*b"beta").into(),
                 },
             ],
             hash_headers: vec![
@@ -246,19 +198,32 @@ mod tests {
             )
         };
 
-        // Rules force canary even when hash_headers are absent
+        // Exact key + value matches force canary even when hash_headers are absent (case & OWS tolerant)
         for (hdr, val) in [
-            ("x-canary", "ALWAYS"),
-            ("x-user-email", "dev@velda.io"),
-            ("x-client-version", "v2-beta"),
-            ("user-agent", "Mozilla-Mobile-Safari"),
-            ("x-debug", "1"),
+            ("x-canary", "v2"),
+            ("x-canary", "V2"),
+            ("x-canary", " v2 "),
+            ("x-tier", "beta"),
+            ("x-tier", "\tBETA "),
         ] {
             let mut req = make_req(&[(hdr, val)]);
             let mut target = target_init(0);
             plugin.on_upstream_request(&mut req, &mut target);
             assert_eq!(target_primary(target), Some(2), "failed rule {hdr}={val}");
             assert_eq!(target_mirror(target), None);
+        }
+
+        // Prefix/suffix/substring near-misses must NOT match exact header rule
+        for (hdr, val) in [
+            ("x-canary", "v2-alpha"),
+            ("x-canary", "pre-v2"),
+            ("x-tier", "beta-plus"),
+            ("x-canary", "never"),
+        ] {
+            let mut req = make_req(&[(hdr, val)]);
+            let mut target = target_init(0);
+            plugin.on_upstream_request(&mut req, &mut target);
+            assert_eq!(target_primary(target), Some(0), "false match {hdr}={val}");
         }
 
         // Missing or partial hash_headers -> always stays safely on baseline (0), zero PRNG fallback
@@ -390,14 +355,26 @@ mod tests {
             .is_err()
         );
 
-        // Whitespace rule pattern for Equals must be rejected
+        // Whitespace rule value or legacy "operator" field must be rejected strictly
         assert!(
             validate_canary_config(
                 "c_ws",
                 &serde_json::json!({
                     "canary_upstream": "v2",
                     "ratio": 50,
-                    "rules": [{ "name": "x-env", "operator": "equals", "value": "   " }],
+                    "rules": [{ "name": "x-env", "value": "   " }],
+                    "hash_headers": ["x-user-id"]
+                })
+            )
+            .is_err()
+        );
+        assert!(
+            validate_canary_config(
+                "c_legacy_operator",
+                &serde_json::json!({
+                    "canary_upstream": "v2",
+                    "ratio": 50,
+                    "rules": [{ "name": "x-env", "operator": "equals", "value": "v2" }],
                     "hash_headers": ["x-user-id"]
                 })
             )
@@ -406,10 +383,11 @@ mod tests {
 
         let cfg = PluginConfig {
             id: "canary_main".into(),
+            kind: "canary".into(),
             config: serde_json::json!({
                 "canary_upstream": "orders-v2",
                 "ratio": 999,
-                "rules": [{ "name": "x-canary", "operator": "equals", "value": "true" }],
+                "rules": [{ "name": "x-canary", "value": "true" }],
                 "hash_headers": ["x-tenant-id", "cookie"]
             }),
         };

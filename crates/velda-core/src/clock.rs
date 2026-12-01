@@ -9,8 +9,8 @@
 //! │    instant_to_unix_nanos(Instant) -> u64                                                │
 //! │    Scope: Request Lifecycle (Arrival time, duration_ns, RequestId, Logs, Tracing)       │
 //! ├─────────────────────────────────────────────────────────────────────────────────────────┤
-//! │ 2. COARSE CLOCK (Unix Epoch Seconds, Relaxed Atomic Load)                               │
-//! │    coarse_sec() -> u64                                                                  │
+//! │ 2. COARSE CLOCK (Unix Epoch Seconds & 100ms Millis, Relaxed Atomic Load)                │
+//! │    coarse_sec() -> u64 | coarse_millis() -> u64                                         │
 //! │    Scope: Logistics & Background (Cache TTL, Session Expiry, Pool Timeout, Rate Limit)  │
 //! └─────────────────────────────────────────────────────────────────────────────────────────┘
 //! ```
@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static COARSE_SECS: AtomicU64 = AtomicU64::new(0);
+static COARSE_MILLIS: AtomicU64 = AtomicU64::new(0);
 static CLOCK_INIT: Once = Once::new();
 
 /// Hardware Time Stamp Counter (TSC) Anchor.
@@ -50,17 +51,18 @@ pub fn init_clock() {
         });
 
         COARSE_SECS.store(sys_now / 1_000_000_000, Ordering::Relaxed);
+        COARSE_MILLIS.store(sys_now / 1_000_000, Ordering::Relaxed);
 
         let _ = std::thread::Builder::new()
             .name("velda-clock".to_string())
             .spawn(|| {
                 crate::hardware::set_current_thread_idle_priority();
                 loop {
-                    let sec = SystemTime::now()
+                    let dur = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0);
-                    COARSE_SECS.store(sec, Ordering::Relaxed);
+                        .unwrap_or_default();
+                    COARSE_SECS.store(dur.as_secs(), Ordering::Relaxed);
+                    COARSE_MILLIS.store(dur.as_millis() as u64, Ordering::Relaxed);
                     std::thread::sleep(Duration::from_millis(100));
                 }
             });
@@ -81,11 +83,29 @@ pub fn coarse_sec() -> u64 {
     }
 }
 
+/// Returns current Unix epoch time in milliseconds quantized to the background clock tick (100ms).
+#[inline(always)]
+pub fn coarse_millis() -> u64 {
+    let ms = COARSE_MILLIS.load(Ordering::Relaxed);
+    if ms != 0 {
+        ms
+    } else {
+        init_and_load_coarse_millis()
+    }
+}
+
 #[cold]
 #[inline(never)]
 fn init_and_load_coarse_sec() -> u64 {
     init_clock();
     COARSE_SECS.load(Ordering::Relaxed)
+}
+
+#[cold]
+#[inline(never)]
+fn init_and_load_coarse_millis() -> u64 {
+    init_clock();
+    COARSE_MILLIS.load(Ordering::Relaxed)
 }
 
 /// Converts a hardware monotonic [`Instant`] to an absolute Unix Epoch nanosecond timestamp.
@@ -117,6 +137,25 @@ pub fn now_unix_nanos() -> u64 {
     instant_to_unix_nanos(Instant::now())
 }
 
+/// Returns a monotonic [`Instant`] quantized to the 100ms background clock without reading hardware timers.
+#[inline(always)]
+pub fn coarse_instant() -> Instant {
+    let ms = coarse_millis();
+    let anchor = ANCHOR.get_or_init(|| {
+        let sys_now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        EpochAnchor {
+            base_unix_nanos: sys_now,
+            base_instant: Instant::now(),
+        }
+    });
+    let base_ms = anchor.base_unix_nanos / 1_000_000;
+    let delta_ms = ms.saturating_sub(base_ms);
+    anchor.base_instant + Duration::from_millis(delta_ms)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,6 +165,8 @@ mod tests {
         init_clock();
         let sec = coarse_sec();
         assert!(sec > 1_700_000_000);
+        let ms = coarse_millis();
+        assert!(ms >= sec * 1_000);
     }
 
     #[test]

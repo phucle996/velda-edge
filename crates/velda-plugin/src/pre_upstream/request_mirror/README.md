@@ -1,39 +1,56 @@
 # Request Mirroring Plugin (`request_mirror`)
 
-Production-grade traffic shadowing plugin evaluated during the `pre_upstream` phase. Writes the resolved dense `mirror_upstream` index into the upper 16 bits of the `u32` upstream target register (`[mirror: u16 | primary: u16]`) using zero-allocation `request_id` entropy sampling and an O(1) method bitmask.
+**`request_mirror`** provides fire-and-forget traffic shadowing during the `pre_upstream` phase without adding network I/O latency to primary client responses.
+
+```text
+  Inbound Request (velda-worker-{i})
+    │
+    ▼  Phase 4 (`RequestMirrorPlugin::on_upstream_request`)
+  [1] ignore_methods (u16 bitmask) ──► skip ───────────────────┐
+  [2] request_id SplitMix64 entropy < threshold_u64 ──► miss ─┤
+    │ match                                                   │
+    ▼                                                         ▼
+  Set upper u16 of targets: u32 = [mirror_id | primary_id]    Action::Continue
+    │
+    ▼  Phase 5 (`downstream.rs` -> `pipeline::mirror`)
+    ├──► Primary Upstream (low 16 bits, untouched hot-path pipe)
+    └──► Non-blocking `try_dispatch_shadow` (`mpsc(1024)`) ──► `velda-shadow-{i}` (`SCHED_IDLE`)
+                                                                    └──► Pooled HTTP/1.1, H2, H3, or gRPC Mirror Delivery
+                                                                         (1000 ms op timeout; responses discarded)
+```
 
 ---
 
-## 1. Overview & Pipeline Specification
+## 1. What This Plugin Does
 
-| Property | Value |
+- **Non-Blocking Shadow Offload**: Copies matching L7 requests asynchronously to a secondary upstream (`mirror_upstream`) while `velda-worker-{i}` serves the primary response independently.
+- **Deterministic Stateless Sampling**: Uses the low 64 bits of the ingress `request_id` (`velda_core::request_id::entropy`) directly against a pre-computed `u64` threshold for uniform fractional sampling (`0.0..=100.0%`).
+- **Pre-Compiled Method Filtering**: Evaluates HTTP method exclusions (`ignore_methods`) before payload cloning or task allocation using a single `u16` register bitmask (with ASCII fallback for custom methods).
+- **Verbatim Header & Body Forwarding**: Preserves the client `Host`, query string, custom headers, and HTTP body chunks without injecting custom mirror marker headers into upstream payloads.
+
+---
+
+## 2. Where It Sits in Velda Edge
+
+| Property | Specification |
 | :--- | :--- |
-| **Plugin ID** | `request_mirror` |
-| **Canonical Phase** | `pre_upstream` |
-| **Execution Order** | Strictly FIFO based on route `plugins` declaration order |
-| **Reverse Capability** | `PluginCapability::header_only(AccessLevel::Read)` |
-| **Supported Protocols** | `ALL_L7` (HTTP/1.1, HTTP/2, HTTP/3, gRPC) |
-| **Client Latency Impact** | Non-blocking shadow offload (`velda-shadow-{i}`); primary never waits on mirror I/O |
-| **Payload Forwarding** | Verbatim request clone (zero extra headers added; zero-copy `Bytes` refcount sharing across buffered & chunked streams) |
+| **Phase & Hook** | `pre_upstream` (`on_upstream_request(&self, req, targets: &mut u32)`) |
+| **Background Weight** | `pbww() == 0` (uses per-request [`try_dispatch_shadow`](file:///home/phucle/.gemini/antigravity/worktrees/velda-edge/background_plugin_development/crates/velda-plugin/src/hook.rs#L60) on `velda-shadow-{i}`) |
+| **Capability** | `PluginCapability::header_only(AccessLevel::Read)` — read-only headers; never mutates request headers or short-circuits |
+| **Protocol Coverage** | `SupportedProtocols::ALL_L7` (HTTP/1.1, HTTP/2, HTTP/3, gRPC-TCP, gRPC-UDP; `GrpcUpstream::Rdma` is currently a no-op) |
+| **Composition with Canary** | Writes only bits `31..16` via `target_set_mirror()`, preserving primary/canary bits `15..0` |
 
 ---
 
-## 2. 100% Explicit Configuration Invariant
+## 3. Requirements & Prerequisites
 
-> [!IMPORTANT]
-> **Strict Configuration Contract**: Every configuration parameter must be explicitly declared in `plugins.json`. No silent fallbacks or implicit defaults exist.
-
-| Field | Type | Required | Constraints / Allowed Values | Recommended Value | Description |
-| :--- | :---: | :---: | :--- | :--- | :--- |
-| `mirror_upstream` | String | **Yes** | Non-empty upstream ID present in loaded `upstreams` | `"orders-staging"` | Logical identifier of the target mirror upstream pool. |
-| `sample_percent` | Number (f64) | **Yes** | `0.0 ..= 100.0` (%) | `10.0` (staging shadow) / `100.0` (full mirror) | Percentage of matching traffic sampled for mirroring. |
-| `ignore_methods` | Array of strings | **Yes** | Valid RFC 9110 HTTP method tokens (`[]` if none) | `["POST", "PUT", "PATCH", "DELETE"]` | HTTP methods excluded from mirroring. |
+1. **Pre-Declared Upstream Pool**: The `mirror_upstream` ID must already exist in `upstreams.json` at snapshot compilation (`RequestMirrorPlugin::from_config`), mapping to a valid `u16` index `< 0xFFFF` (`TARGET_UNASSIGNED`).
+2. **Protocol Parity Awareness**: If `mirror_upstream` equals the primary `upstream_id` on the same route (`mirror_id == primary_id`), Phase 5 suppresses self-mirroring to avoid duplicate traffic storms.
+3. **Strict Declarative Schema**: All 3 configuration keys (`mirror_upstream`, `sample_percent`, `ignore_methods`) are mandatory in `plugins.json`.
 
 ---
 
-## 3. Configuration Examples
-
-### Production Manifest (`plugins.json`)
+## 4. Quick Start Configuration
 
 ```json
 {
@@ -44,31 +61,36 @@ Production-grade traffic shadowing plugin evaluated during the `pre_upstream` ph
       "config": {
         "mirror_upstream": "orders-staging",
         "sample_percent": 10.0,
-        "ignore_methods": [
-          "POST",
-          "PUT",
-          "PATCH",
-          "DELETE"
-        ]
+        "ignore_methods": ["POST", "PUT", "PATCH", "DELETE"]
       }
     }
   ]
 }
 ```
 
-### Route Attachment (`routes.json`)
+Attach the plugin to any L7 route in `routes.json`:
 
 ```json
 {
   "id": "orders-api-route",
-  "match": {
-    "path": "/api/v1/orders"
-  },
-  "upstream_id": "orders-production",
-  "plugins": [
-    "jwt_auth",
-    "request_mirror",
-    "security_headers"
-  ]
+  "kind": "l7",
+  "listener": "http-in",
+  "match": { "path_prefix": "/api/v1/orders" },
+  "upstream": "orders-production",
+  "plugins": {
+    "pre_upstream": ["request_mirror"],
+    "post_response": []
+  }
 }
 ```
+
+---
+
+## 5. Documentation Directory
+
+| Document | Audience & Scope |
+| :--- | :--- |
+| [**RUNBOOK.md**](file:///home/phucle/.gemini/antigravity/worktrees/velda-edge/background_plugin_development/crates/velda-plugin/src/pre_upstream/request_mirror/RUNBOOK.md) | Configuration constraints, operational presets, backpressure limits, and incident triage |
+| [**ARCHITECTURE.md**](file:///home/phucle/.gemini/antigravity/worktrees/velda-edge/background_plugin_development/crates/velda-plugin/src/pre_upstream/request_mirror/ARCHITECTURE.md) | `u32` target register layout, `MethodMask`, SplitMix64 sampling, Phase 5 tee streaming, and failure isolation |
+| [**BENCHMARK.md**](file:///home/phucle/.gemini/antigravity/worktrees/velda-edge/background_plugin_development/crates/velda-plugin/src/pre_upstream/request_mirror/BENCHMARK.md) | Isolated KVM benchmarks vs Nginx `1.31.10`, Envoy `1.40.2`, and APISIX `3.21.0` + `x86-64-v3` ASM audit |
+| [**TEST.md**](file:///home/phucle/.gemini/antigravity/worktrees/velda-edge/background_plugin_development/crates/velda-plugin/src/pre_upstream/request_mirror/TEST.md) | Verified unit & integration test suite (`velda-plugin` and `velda-edge`) |

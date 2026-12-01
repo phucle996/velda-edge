@@ -33,13 +33,20 @@ sequenceDiagram
     Reload->>Table: build_plugin_table(&plugins, ..., &upstreams)
     Table->>Table: CanaryPlugin::from_config(&cfg, &upstream_ids) -> canary_upstream_id: u16
     Note over Reload,Worker: Zero strings, zero Atomics, zero TLS on hot path
-    Worker->>Table: on_upstream_request(&req, &mut target_upstream)
-    Worker->>Worker: *target_upstream = self.canary_upstream_id and Action::Continue
+    Worker->>Table: on_upstream_request(&req, &mut targets)
+    Worker->>Worker: target_set_primary(targets, self.canary_upstream_id) and Action::Continue
 ```
 
 ### Core-First Construction & Fail-Safe Missing-Header Policy
 - Because `velda-sync` and `velda-edge` load core `upstreams` before ecosystem `plugins`, `CanaryPlugin` resolves `"canary_upstream"` straight into an immutable `u16` (`canary_upstream_id`) at instantiation — no `Arc<str>`, no `AtomicU16`, and no `u16::MAX` runtime guard.
-- If **any** header in `hash_headers` is absent or whitespace-only when rules miss, `evaluate_permille()` returns `None` immediately via `?`, leaving the request on its default baseline upstream (`*target_upstream` unchanged). Because no PRNG fallback exists, anomalous or unauthenticated requests never leak randomly into canary.
+- In `plugins.json`, each canary instance carries its own unique `id` alongside `"kind": "canary"`, enabling multiple independent `canary` policies across different routes on the same gateway while `routes.json` attaches plugins strictly by instance ID.
+- If **any** header in `hash_headers` is absent or whitespace-only when rules miss, `evaluate_permille()` returns `None` immediately via `?`, leaving the request on its default baseline upstream (`targets` unchanged). Because no PRNG fallback exists, anomalous or unauthenticated requests never leak randomly into canary.
+- Both `rule_matches()` and `extract_header_bytes()` apply `.trim_ascii()` on header value slices (taking the first non-empty header value for hashing, while `rule_matches()` checks all header occurrences via `get_all()` with exact `HeaderName` + ASCII case-insensitive value equality, avoiding substring scanning).
+
+### Hot vs Cold Branch Isolation (`on_upstream_request`)
+- **Zero-rule skip**: Entry checks `self.rules.len()` first (`testq %rax, %rax; je ...`), skipping rule evaluation straight into `evaluate_permille` when `rules` is empty.
+- **Exact key + value match (`rule_matches`)**: Compiles directly without any operator dispatch jump table (`0` `jmpq *%reg`), short-circuiting mismatched header lengths in $O(1)$ before ASCII case-insensitive comparison.
+- **Target register bit-packing**: `target_set_primary(targets, canary_upstream_id)` lowers on `x86-64-v3` to a single 16-bit write (`movw %ax, (%rcx)`), overwriting bits `15..0` while preserving bits `31..16` (the `request_mirror` lane).
 
 ---
 
@@ -90,6 +97,6 @@ pub const fn hash_to_permille(hash: u64) -> u32 {
 | :--- | :--- |
 | `mod.rs` | Public API exports for `canary` subsystem. |
 | `validation.rs` | Strict JSON schema (`CanarySchemaConfig` with `#[serde(deny_unknown_fields)]`), `ratio` in `1..=999`, non-empty `hash_headers` + RFC 9110 `HeaderName` validation. |
-| `config.rs` | Zero-allocation runtime representation (`CanaryConfig`, `HeaderRule`, `RuleOperator`). |
+| `config.rs` | Zero-allocation runtime representation (`CanaryConfig`, `HeaderRule`). |
 | `hash.rs` | Pure stateless `swar_hash64`, `hash_to_permille`, and fail-safe `evaluate_permille` (`Option<u32>`). |
 | `plugin.rs` | `CanaryPlugin` immutable `canary_upstream_id: u16`, `HeaderWorkspace` read matching, `PreUpstreamPlugin` hot-path execution. |
