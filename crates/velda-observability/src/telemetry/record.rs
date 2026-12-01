@@ -229,40 +229,49 @@ impl TelemetryRecord {
     }
 
     /// Formats a complete URL (scheme + host + path_and_query) directly into the 184-byte buffer
-    /// with zero heap allocations.
+    /// with zero heap allocations using bounded block copies.
     #[inline(always)]
     pub fn encode_url(is_tls: bool, host: Option<&str>, path_and_query: &str) -> (u16, [u8; 184]) {
         let mut bytes = [0u8; 184];
-        let mut len = 0;
+        let mut len = 0usize;
 
         if let Some(h) = host {
             let scheme: &[u8] = if is_tls { b"https://" } else { b"http://" };
-            let copy_s = scheme.len().min(184 - len);
-            let mut i = 0;
-            while i < copy_s {
-                bytes[len + i] = scheme[i];
-                i += 1;
+            let copy_s = scheme.len();
+            // SAFETY: `scheme.len()` is at most 8 <= 184, `len == 0`.
+            unsafe {
+                std::ptr::copy_nonoverlapping(scheme.as_ptr(), bytes.as_mut_ptr(), copy_s);
             }
-            len += copy_s;
+            len = copy_s;
 
             let h_bytes = h.as_bytes();
             let copy_h = h_bytes.len().min(184 - len);
-            let mut i = 0;
-            while i < copy_h {
-                bytes[len + i] = h_bytes[i];
-                i += 1;
+            if copy_h > 0 {
+                // SAFETY: `len + copy_h <= 184` and source/destination do not overlap.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        h_bytes.as_ptr(),
+                        bytes.as_mut_ptr().add(len),
+                        copy_h,
+                    );
+                }
+                len += copy_h;
             }
-            len += copy_h;
         }
 
         let pq_bytes = path_and_query.as_bytes();
         let copy_pq = pq_bytes.len().min(184 - len);
-        let mut i = 0;
-        while i < copy_pq {
-            bytes[len + i] = pq_bytes[i];
-            i += 1;
+        if copy_pq > 0 {
+            // SAFETY: `len + copy_pq <= 184` and source/destination do not overlap.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    pq_bytes.as_ptr(),
+                    bytes.as_mut_ptr().add(len),
+                    copy_pq,
+                );
+            }
+            len += copy_pq;
         }
-        len += copy_pq;
 
         (len as u16, bytes)
     }

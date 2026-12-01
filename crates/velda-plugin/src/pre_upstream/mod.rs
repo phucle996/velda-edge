@@ -41,7 +41,7 @@ pub use bot_detection::{
     BotDetectionConfig, BotDetectionMode, BotDetectionPlugin, BotDetectionPreset,
     BotDetectionThresholds, BotEscalationConfig, BotRuleConfig, BotRuleWhen,
 };
-pub use canary::{CanaryConfig, CanaryPlugin, HeaderRule, RuleOperator};
+pub use canary::{CanaryConfig, CanaryPlugin, HeaderRule};
 pub use csrf::{CsrfConfig, CsrfPlugin};
 pub use fault_injection::{
     FaultAbortConfig, FaultCondition, FaultDelayConfig, FaultHeaderMatchRule, FaultInjectionPlugin,
@@ -205,11 +205,11 @@ pub async fn run_pre_upstream_plugins_async(
     Action::Continue
 }
 
-/// Compile-time registry check for plugins owned by the `pre_upstream` stage.
+/// Compile-time registry check for plugin kinds owned by the `pre_upstream` stage.
 #[inline]
-pub fn owns_id(id: &str) -> bool {
+pub fn owns_kind(kind: &str) -> bool {
     matches!(
-        id,
+        kind,
         "api_key_auth"
             | "jwt_auth"
             | "rate_limit"
@@ -232,13 +232,13 @@ pub fn owns_id(id: &str) -> bool {
 /// Sub-dispatcher: instantiates concrete [`PreUpstreamPlugin`] instances for this stage.
 ///
 /// # Open-Closed Principle (OCP)
-/// Adding a new pre-upstream plugin requires adding its ID to [`owns_id`] and 1 match arm here,
+/// Adding a new pre-upstream plugin kind requires adding it to [`owns_kind`] and 1 match arm here,
 /// delegating config extraction and validation to the plugin's own `from_config` implementation.
 pub fn instantiate(
     config: &crate::config::PluginConfig,
     upstream_ids: &[&str],
 ) -> Result<Arc<dyn PreUpstreamPlugin>, crate::error::PluginError> {
-    match config.id.as_str() {
+    match config.kind.as_str() {
         "api_key_auth" => Ok(Arc::new(ApiKeyAuthPlugin::from_config(config)?)),
         "jwt_auth" => Ok(Arc::new(JwtAuthPlugin::from_config(config)?)),
         "rate_limit" => Ok(Arc::new(RateLimitPlugin::from_config(config)?)),
@@ -259,7 +259,7 @@ pub fn instantiate(
         "ja4_filter" => Ok(Arc::new(Ja4FilterPlugin::from_config(config)?)),
         "bot_detection" => Ok(Arc::new(BotDetectionPlugin::from_config(config)?)),
         other => Err(crate::error::PluginError::Config(format!(
-            "Unsupported pre_upstream plugin '{other}' for plugin '{}'",
+            "Unsupported pre_upstream plugin kind '{other}' for plugin '{}'",
             config.id
         ))),
     }
@@ -436,8 +436,7 @@ mod tests {
                     ratio: 500,
                     rules: vec![HeaderRule {
                         header: HeaderName::from_static("x-canary"),
-                        operator: RuleOperator::Equals,
-                        pattern: (*b"true").into(),
+                        value: (*b"true").into(),
                     }],
                     hash_headers: vec![HeaderName::from_static("x-tenant")],
                 },

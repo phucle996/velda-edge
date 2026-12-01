@@ -14,6 +14,9 @@
       "tls": {
         "enabled": false
       },
+      "telemetry_sampling": {
+        "rate": 1.0
+      },
       "http1": {
         "max_body_size": 10485760,
         "max_header_size": 65536,
@@ -40,14 +43,8 @@
       "pre_route": [
         "ip_filter"
       ],
-      "observability": {
-        "sampling": {
-          "default": 1.0,
-          "statuses": {
-            "completed": 0.01
-          },
-          "shed": 0.01
-        }
+      "telemetry_sampling": {
+        "rate": 0.01
       },
       "http1": {
         "max_body_size": 10485760,
@@ -82,15 +79,8 @@
       "tls": {
         "enabled": true
       },
-      "observability": {
-        "sampling": {
-          "default": 1.0,
-          "statuses": {
-            "completed": 0.01,
-            "route_not_found": 0.1
-          },
-          "shed": 0.01
-        }
+      "telemetry_sampling": {
+        "rate": 0.01
       },
       "grpc": {
         "max_message_size": 8388608,
@@ -114,6 +104,9 @@
       },
       "tls": {
         "enabled": true
+      },
+      "telemetry_sampling": {
+        "rate": 0.01
       },
       "http3": {
         "max_body_size": 10485760,

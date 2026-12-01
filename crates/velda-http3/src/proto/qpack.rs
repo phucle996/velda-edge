@@ -134,6 +134,17 @@ const STATIC_TABLE_KEYS: [u64; 99] = {
     keys
 };
 
+/// Compile-time HTTP/3 well-known header presence bits for all 99 RFC 9204 static table entries.
+const STATIC_TABLE_BITS: [u32; 99] = {
+    let mut bits = [0u32; 99];
+    let mut i = 0;
+    while i < 99 {
+        bits[i] = crate::headers::h3_bit_for_name_bytes(STATIC_TABLE[i].0.as_bytes());
+        i += 1;
+    }
+    bits
+};
+
 /// Pre-built compile-time [`HeaderName`] LUT for non-pseudo RFC 9204 static table entries.
 /// Eliminates runtime `HeaderName::from_static` byte-validation loops on hot QPACK paths.
 static STATIC_HEADER_NAMES: [Option<HeaderName>; 99] = {
@@ -443,8 +454,10 @@ fn decode_qpack_internal(
     // Pre-formatted peer IP cache reused between `x-real-ip`/`x-forwarded-for` and `forwarded`.
     let mut peer_ip_buf = [0u8; 48];
     let mut peer_ip_len = 0usize;
+    let mut h3_mask: u32 = crate::headers::H3_BIT_INDEXED;
 
     if let Some(meta) = enrich {
+        h3_mask |= crate::headers::H3_BIT_X_REQUEST_ID;
         decoded
             .headers
             .push_prehashed_bypass(KEY_X_REQUEST_ID, X_REQUEST_ID, meta.request_id);
@@ -511,6 +524,7 @@ fn decode_qpack_internal(
                 has_forwarding,
                 &mut pseudo_seq,
                 &mut pseudo_seq_len,
+                &mut h3_mask,
                 &mut rem_slots,
                 &mut decoded,
                 &mut raw_path,
@@ -553,6 +567,7 @@ fn decode_qpack_internal(
                 has_forwarding,
                 &mut pseudo_seq,
                 &mut pseudo_seq_len,
+                &mut h3_mask,
                 &mut rem_slots,
                 &mut decoded,
                 &mut raw_path,
@@ -578,6 +593,7 @@ fn decode_qpack_internal(
                 has_forwarding,
                 &mut pseudo_seq,
                 &mut pseudo_seq_len,
+                &mut h3_mask,
                 &mut rem_slots,
                 &mut decoded,
                 &mut raw_path,
@@ -615,7 +631,14 @@ fn decode_qpack_internal(
 
     // Inject host-dependent `x-forwarded-host` and RFC 7239 `forwarded` directly in the same decode pass.
     if let Some(fwd) = forwarding {
-        let host_hdr = decoded.headers.get(http::header::HOST).cloned();
+        let host_hdr = if (h3_mask & crate::headers::H3_BIT_HOST) != 0 {
+            decoded
+                .headers
+                .get_prehashed(&crate::headers::H3_KEY_HOST)
+                .cloned()
+        } else {
+            None
+        };
         let host_str = host_hdr.as_ref().and_then(|v| v.to_str().ok()).or_else(|| {
             decoded
                 .uri
@@ -681,6 +704,7 @@ fn decode_qpack_internal(
         }
     }
 
+    decoded.headers.set_proto_mask(h3_mask);
     Ok(decoded)
 }
 
@@ -695,6 +719,7 @@ fn apply_header_bytes(
     has_forwarding: bool,
     pseudo_seq: &mut [u8; 4],
     pseudo_seq_len: &mut usize,
+    h3_mask: &mut u32,
     rem_slots: &mut usize,
     decoded: &mut DecodedHeaders,
     raw_path: &mut Option<String>,
@@ -739,7 +764,7 @@ fn apply_header_bytes(
                     *raw_authority = Some(s.to_owned());
                 }
                 if let Some(hval) = bytes_to_header_value(val)
-                    && !decoded.headers.contains_key(http::header::HOST)
+                    && (*h3_mask & crate::headers::H3_BIT_HOST) == 0
                 {
                     let Some(next) = rem_slots.checked_sub(1) else {
                         return Err(Http3Outcome::H3(
@@ -747,6 +772,7 @@ fn apply_header_bytes(
                         ));
                     };
                     *rem_slots = next;
+                    *h3_mask |= crate::headers::H3_BIT_HOST;
                     decoded
                         .headers
                         .push_prehashed(KEY_HOST, http::header::HOST, hval);
@@ -774,12 +800,17 @@ fn apply_header_bytes(
     };
     *rem_slots = next;
 
-    let (key_hash, hname) = if let Some(idx) = static_idx
+    let (key_hash, h3_bit, hname) = if let Some(idx) = static_idx
         && let Some(static_name) = static_header_name(idx)
     {
-        (STATIC_TABLE_KEYS[idx], static_name)
+        (STATIC_TABLE_KEYS[idx], STATIC_TABLE_BITS[idx], static_name)
     } else if let Ok(parsed_name) = HeaderName::from_bytes(name) {
-        (header_key(parsed_name.as_str().as_bytes()), parsed_name)
+        let name_bytes = parsed_name.as_str().as_bytes();
+        (
+            header_key(name_bytes),
+            crate::headers::h3_bit_for_name_bytes(name_bytes),
+            parsed_name,
+        )
     } else {
         return Ok(());
     };
@@ -827,6 +858,7 @@ fn apply_header_bytes(
         return Ok(());
     }
 
+    *h3_mask |= h3_bit;
     decoded.headers.push_prehashed(key_hash, hname, hval);
     Ok(())
 }
@@ -930,34 +962,40 @@ pub fn encode_qpack_request(
     }
 
     // 5. :authority
+    let mask = headers.proto_mask();
+    let indexed = crate::headers::h3_is_indexed(mask);
     if let Some(auth) = uri.authority() {
         encode_prefixed_int(0, 4, 0x50, dst);
         encode_string_literal(auth.as_str().as_bytes(), dst);
-    } else if let Some(host) = headers
-        .get(http::header::HOST)
-        .and_then(|h| h.to_str().ok())
+    } else if (!indexed || (mask & crate::headers::H3_BIT_HOST) != 0)
+        && let Some(host) = headers
+            .get_prehashed(&crate::headers::H3_KEY_HOST)
+            .and_then(|h| h.to_str().ok())
     {
         encode_prefixed_int(0, 4, 0x50, dst);
         encode_string_literal(host.as_bytes(), dst);
     }
 
     // 6. Additional headers (RFC 9114 §4.2: connection-specific headers MUST NOT be sent)
+    let check_host = !indexed || (mask & crate::headers::H3_BIT_HOST) != 0;
+    let fast_clean = indexed && (mask & crate::headers::H3_DISALLOWED_MASK) == 0;
     for (name, val) in headers.iter() {
         // :authority already encoded from URI / HOST above
-        if name == http::header::HOST {
+        if check_host && name == http::header::HOST {
             continue;
         }
         // Drop connection-specific headers that are forbidden in HTTP/3
-        if name == http::header::CONNECTION
-            || name == http::header::TRANSFER_ENCODING
-            || name == http::header::UPGRADE
-            || name.as_str().eq_ignore_ascii_case("keep-alive")
-            || name.as_str().eq_ignore_ascii_case("proxy-connection")
+        if !fast_clean
+            && (name == http::header::CONNECTION
+                || name == http::header::TRANSFER_ENCODING
+                || name == http::header::UPGRADE
+                || name.as_str().eq_ignore_ascii_case("keep-alive")
+                || name.as_str().eq_ignore_ascii_case("proxy-connection"))
         {
             continue;
         }
         // RFC 9114 §4.2: TE, if present, MUST only contain "trailers"
-        if name == http::header::TE {
+        if !fast_clean && name == http::header::TE {
             let is_trailers = val
                 .to_str()
                 .is_ok_and(|s| s.trim().eq_ignore_ascii_case("trailers"));

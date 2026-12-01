@@ -397,6 +397,7 @@ where
                         .map_err(velda_http1::Http1Outcome::Io)?;
                 }
                 conn.write_buf.clear();
+                conn.recycle_transaction_buffers();
                 return Ok(());
             }
 

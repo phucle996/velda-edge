@@ -84,6 +84,11 @@ pub fn build_plugin_table(
     let mut available_plugins = FxHashMap::default();
     let mut background_plugins = Vec::new();
     for plugin_cfg in plugins {
+        if available_plugins.contains_key(&plugin_cfg.id) {
+            return Err(EdgeError::InvalidConfig {
+                detail: format!("Duplicate plugin ID '{}'", plugin_cfg.id),
+            });
+        }
         let loaded = instantiate_plugin(plugin_cfg, &upstream_ids).map_err(|e| {
             EdgeError::InvalidConfig {
                 detail: format!("Failed to instantiate plugin '{}': {e}", plugin_cfg.id),
@@ -192,6 +197,7 @@ mod tests {
 
         let plugins = vec![PluginConfig {
             id: "health_probe".into(),
+            kind: "health_probe".into(),
             config: serde_json::json!({
                 "listen": probe_addr.to_string(),
                 "liveness_path": "/livez",
@@ -206,5 +212,188 @@ mod tests {
         assert_eq!(table.background_plugins.len(), 1);
         assert_eq!(table.background_plugins[0].id(), "health_probe");
         assert!(table.background_plugins[0].task_weight() > 0);
+    }
+
+    #[test]
+    fn test_build_plugin_table_supports_multi_instance_id_and_kind_across_all_phases() {
+        use velda_core::StreamingMode;
+        use velda_sync::post_sync::listener::{
+            ListenerApplicationConfig, ListenerConfig, ListenerTransportConfig,
+        };
+        use velda_sync::post_sync::route::{RouteConfig, RouteMatch, RouteTimeouts};
+        use velda_sync::post_sync::upstream::parse_upstreams;
+
+        let upstream_entries: Vec<serde_json::Value> =
+            ["orders-v1", "orders-v2", "payments-v1", "payments-v2"]
+                .into_iter()
+                .map(|id| {
+                    serde_json::json!({
+                        "id": id,
+                        "mode": "endpoints",
+                        "protocol": { "transport": "tcp", "application": "http1", "streaming": [] },
+                        "endpoints": [{ "address": "127.0.0.1:8081", "weight": 100 }],
+                        "load_balancer": { "algorithm": "round_robin" },
+                        "timeouts": { "connect_ms": 2000, "request_ms": 5000, "idle_ms": 30000 }
+                    })
+                })
+                .collect();
+        let upstreams = parse_upstreams(
+            serde_json::json!({
+                "schema_version": 1,
+                "upstreams": upstream_entries
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        let listeners = vec![ListenerConfig {
+            id: "http-in".into(),
+            address: "0.0.0.0:8080".into(),
+            transport: ListenerTransportConfig {
+                protocol: "tcp".into(),
+            },
+            application: ListenerApplicationConfig {
+                protocol: "http1".into(),
+                version: None,
+                streaming: StreamingMode::DISABLED,
+            },
+            tls: Default::default(),
+            http1: None,
+            http2: None,
+            http3: None,
+            grpc: None,
+            raw: None,
+            telemetry_sampling: None,
+        }];
+        let plugins = vec![
+            PluginConfig {
+                id: "ip-orders".into(),
+                kind: "ip_filter".into(),
+                config: serde_json::json!({
+                    "mode": "allow",
+                    "allow_cidrs": ["10.0.0.0/8"],
+                    "deny_cidrs": [],
+                    "client_ip_source": "x_forwarded_for"
+                }),
+            },
+            PluginConfig {
+                id: "ip-payments".into(),
+                kind: "ip_filter".into(),
+                config: serde_json::json!({
+                    "mode": "deny",
+                    "allow_cidrs": [],
+                    "deny_cidrs": ["203.0.113.0/24"],
+                    "client_ip_source": "x_forwarded_for"
+                }),
+            },
+            PluginConfig {
+                id: "canary-orders".into(),
+                kind: "canary".into(),
+                config: serde_json::json!({
+                    "canary_upstream": "orders-v2",
+                    "ratio": 100,
+                    "rules": [],
+                    "hash_headers": ["x-user-id"]
+                }),
+            },
+            PluginConfig {
+                id: "canary-payments".into(),
+                kind: "canary".into(),
+                config: serde_json::json!({
+                    "canary_upstream": "payments-v2",
+                    "ratio": 500,
+                    "rules": [],
+                    "hash_headers": ["x-tenant-id"]
+                }),
+            },
+            PluginConfig {
+                id: "cors-orders".into(),
+                kind: "cors".into(),
+                config: serde_json::json!({
+                    "allow_origins": ["https://orders.example.com"],
+                    "allow_credentials": false,
+                    "expose_headers": []
+                }),
+            },
+        ];
+        let routes = vec![
+            RouteConfig {
+                id: "orders".into(),
+                kind: "l7".into(),
+                listener: "http-in".into(),
+                match_rule: RouteMatch {
+                    path_prefix: Some("/orders".into()),
+                    ..Default::default()
+                },
+                timeouts: RouteTimeouts::default(),
+                upstream: "orders-v1".into(),
+                session_affinity: None,
+                plugins: vec![
+                    "ip-orders".into(),
+                    "canary-orders".into(),
+                    "cors-orders".into(),
+                ],
+            },
+            RouteConfig {
+                id: "payments".into(),
+                kind: "l7".into(),
+                listener: "http-in".into(),
+                match_rule: RouteMatch {
+                    path_prefix: Some("/payments".into()),
+                    ..Default::default()
+                },
+                timeouts: RouteTimeouts::default(),
+                upstream: "payments-v1".into(),
+                session_affinity: None,
+                plugins: vec!["ip-payments".into(), "canary-payments".into()],
+            },
+        ];
+
+        let table = build_plugin_table(
+            &plugins,
+            &routes,
+            &upstreams,
+            &listeners,
+            &velda_etp::EtpRegistry::default(),
+        )
+        .expect("multi-instance plugin table must build");
+
+        let plan_orders = table.get_plan(0);
+        assert_eq!(
+            plan_orders.pre_route_hooks.as_ref().unwrap()[0].id(),
+            "ip-orders"
+        );
+        assert_eq!(
+            plan_orders.pre_upstream_hooks.as_ref().unwrap()[0].id(),
+            "canary-orders"
+        );
+        assert_eq!(
+            plan_orders.post_response_hooks.as_ref().unwrap()[0].id(),
+            "cors-orders"
+        );
+
+        let plan_payments = table.get_plan(1);
+        assert_eq!(
+            plan_payments.pre_route_hooks.as_ref().unwrap()[0].id(),
+            "ip-payments"
+        );
+        assert_eq!(
+            plan_payments.pre_upstream_hooks.as_ref().unwrap()[0].id(),
+            "canary-payments"
+        );
+        assert!(plan_payments.post_response_hooks.is_none());
+
+        // Duplicate plugin IDs must fail fast
+        let dup = vec![plugins[0].clone(), plugins[0].clone()];
+        assert!(
+            build_plugin_table(
+                &dup,
+                &[],
+                &upstreams,
+                &listeners,
+                &velda_etp::EtpRegistry::default()
+            )
+            .is_err()
+        );
     }
 }

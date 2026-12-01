@@ -688,6 +688,7 @@ mod tests {
     fn test_internal_mode_missing_and_valid_tokens() {
         let config = PluginConfig {
             id: "jwt_auth".into(),
+            kind: "jwt_auth".into(),
             config: internal_jwt_json("my-secret-key", serde_json::json!({ "sub": "x-sub" })),
         };
         let plugin = JwtAuthPlugin::from_config(&config).unwrap();
@@ -788,6 +789,7 @@ mod tests {
 
         let cfg = PluginConfig {
             id: "jwt_auth".into(),
+            kind: "jwt_auth".into(),
             config: serde_json::json!({
                 "mode": "external",
                 "etp_id": "vault-jwt",
@@ -910,6 +912,7 @@ mod tests {
 
         let cfg = PluginConfig {
             id: "jwt_auth".into(),
+            kind: "jwt_auth".into(),
             config: serde_json::json!({
                 "mode": "external",
                 "etp_id": "vault-rot",

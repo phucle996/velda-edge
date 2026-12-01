@@ -296,7 +296,7 @@ mod tests {
                 grpc: None,
                 http3: None,
                 raw: None,
-                observability: None,
+                telemetry_sampling: None,
             },
             ListenerConfig {
                 id: "dns-in".into(),
@@ -315,7 +315,7 @@ mod tests {
                 grpc: None,
                 http3: None,
                 raw: None,
-                observability: None,
+                telemetry_sampling: None,
             },
             ListenerConfig {
                 id: "http-in".into(),
@@ -334,7 +334,7 @@ mod tests {
                 grpc: None,
                 http3: None,
                 raw: None,
-                observability: None,
+                telemetry_sampling: None,
             },
         ];
 
@@ -527,7 +527,7 @@ mod tests {
             grpc: None,
             http3: None,
             raw: None,
-            observability: None,
+            telemetry_sampling: None,
         }];
         let routes = vec![RouteConfig {
             id: "h3-default".into(),

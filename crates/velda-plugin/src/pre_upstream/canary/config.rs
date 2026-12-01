@@ -13,38 +13,11 @@ use http::HeaderName;
 use super::validation::CanarySchemaConfig;
 use crate::error::PluginError;
 
-/// Matching operator for canary header override rules.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RuleOperator {
-    Equals,
-    Prefix,
-    Suffix,
-    Contains,
-    Exists,
-}
-
-impl RuleOperator {
-    /// Parses operator string (`"equals"`, `"prefix"`, `"suffix"`, `"contains"`, `"exists"`).
-    pub fn parse(s: &str) -> Result<Self, PluginError> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "equals" => Ok(Self::Equals),
-            "prefix" => Ok(Self::Prefix),
-            "suffix" => Ok(Self::Suffix),
-            "contains" => Ok(Self::Contains),
-            "exists" => Ok(Self::Exists),
-            other => Err(PluginError::Config(format!(
-                "Unsupported canary rule operator '{other}'"
-            ))),
-        }
-    }
-}
-
-/// Read-only rule matching directly on a single header inside `HeaderWorkspace`.
+/// Exact read-only rule matching a single header key + value inside `HeaderWorkspace`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeaderRule {
     pub header: HeaderName,
-    pub operator: RuleOperator,
-    pub pattern: Box<[u8]>,
+    pub value: Box<[u8]>,
 }
 
 /// Programmatic Canary configuration.
@@ -64,16 +37,16 @@ pub(crate) fn schema_to_config(schema: CanarySchemaConfig) -> Result<CanaryConfi
         let header = HeaderName::from_bytes(r.name.trim().as_bytes()).map_err(|e| {
             PluginError::Config(format!("Invalid header rule name '{}': {e}", r.name))
         })?;
-        let operator = RuleOperator::parse(&r.operator)?;
-        let pattern: Box<[u8]> = if matches!(operator, RuleOperator::Exists) {
-            Box::new([])
-        } else {
-            r.value.trim().as_bytes().into()
-        };
+        let trimmed = r.value.trim();
+        if trimmed.is_empty() {
+            return Err(PluginError::Config(format!(
+                "Header rule '{}' requires non-empty value",
+                r.name
+            )));
+        }
         rules.push(HeaderRule {
             header,
-            operator,
-            pattern,
+            value: trimmed.as_bytes().into(),
         });
     }
 

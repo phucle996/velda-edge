@@ -335,6 +335,7 @@ mod tests {
         velda_core::clock::init_clock();
         let cfg = PluginConfig {
             id: "openai_token_quota".to_string(),
+            kind: "openai_token_quota".to_string(),
             config: json!({
                 "consumer_id_headers": ["x-tenant-id"]
             }),
@@ -364,6 +365,7 @@ mod tests {
         velda_core::clock::init_clock();
         let cfg = PluginConfig {
             id: "openai_token_quota".to_string(),
+            kind: "openai_token_quota".to_string(),
             config: json!({
                 "mode": "local",
                 "consumer_id_headers": ["x-tenant-id", "x-user-id"],

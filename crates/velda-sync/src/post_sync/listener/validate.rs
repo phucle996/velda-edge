@@ -9,7 +9,7 @@ use super::host_port::{
 };
 use super::schema::{
     GrpcListenerConfig, Http1ListenerConfig, Http2ListenerConfig, Http3ListenerConfig,
-    ListenerConfig, ListenerObservabilityConfig, RawListenerConfig,
+    ListenerConfig, ListenerTelemetrySamplingConfig, RawListenerConfig,
 };
 
 #[inline]
@@ -230,50 +230,40 @@ pub(crate) fn validate_http3(id: &str, h3: &Http3ListenerConfig) -> Result<(), S
     Ok(())
 }
 
-fn validate_rate(id: &str, key: &str, v: Option<f64>) -> Result<(), SyncError> {
-    if let Some(rate) = v
-        && (!rate.is_finite() || !(0.0..=1.0).contains(&rate))
-    {
-        return Err(SyncError::Validation {
-            domain: "listeners".into(),
-            reason: format!(
-                "Listener '{id}' has invalid sampling rate for '{key}': {rate}; must be finite in 0.0..=1.0"
-            ),
-        });
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_observability(
+pub(crate) fn validate_telemetry_sampling(
     id: &str,
     app_protocol: &str,
-    obs: &ListenerObservabilityConfig,
+    telemetry_sampling: Option<ListenerTelemetrySamplingConfig>,
 ) -> Result<(), SyncError> {
-    let Some(ref sampling) = obs.sampling else {
-        return Ok(());
-    };
-
     if app_protocol == "raw" {
-        return Err(SyncError::Validation {
-            domain: "listeners".into(),
-            reason: format!(
-                "Listener '{id}' has protocol 'raw' which does not support observability sampling"
-            ),
-        });
-    }
-
-    validate_rate(id, "default", sampling.default)?;
-    validate_rate(id, "shed", sampling.shed)?;
-    for (status_name, &rate) in &sampling.statuses {
-        if velda_core::InternalStatus::from_name(status_name).is_none() {
+        if telemetry_sampling.is_some() {
             return Err(SyncError::Validation {
                 domain: "listeners".into(),
                 reason: format!(
-                    "Listener '{id}' has unknown internal status '{status_name}' in observability.sampling.statuses"
+                    "Listener '{id}' has protocol 'raw' which does not support telemetry_sampling"
                 ),
             });
         }
-        validate_rate(id, status_name, Some(rate))?;
+        return Ok(());
+    }
+
+    let Some(sampling) = telemetry_sampling else {
+        return Err(SyncError::Validation {
+            domain: "listeners".into(),
+            reason: format!(
+                "Listener '{id}' (protocol '{app_protocol}') must explicitly declare 'telemetry_sampling' (zero silent fallback)"
+            ),
+        });
+    };
+
+    if !sampling.rate.is_finite() || !(0.0..=1.0).contains(&sampling.rate) {
+        return Err(SyncError::Validation {
+            domain: "listeners".into(),
+            reason: format!(
+                "Listener '{id}' has invalid telemetry_sampling.rate '{}'; must be finite in 0.0..=1.0",
+                sampling.rate
+            ),
+        });
     }
 
     Ok(())
@@ -547,9 +537,11 @@ pub fn validate_listeners_with_lkg(
             });
         }
 
-        if let Some(ref obs) = listener.observability {
-            validate_observability(&listener.id, &listener.application.protocol, obs)?;
-        }
+        validate_telemetry_sampling(
+            &listener.id,
+            &listener.application.protocol,
+            listener.telemetry_sampling,
+        )?;
 
         // ====================================================================
         // Internal Port Conflict Check

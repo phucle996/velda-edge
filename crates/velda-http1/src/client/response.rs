@@ -285,6 +285,7 @@ pub async fn read_response_head<IO>(
 where
     IO: AsyncRead + Unpin,
 {
+    crate::server::connection::ensure_io_buf(read_buf, config.initial_buffer_capacity);
     loop {
         if let Some(parts) = decode_response_head(read_buf, config)? {
             return Ok(parts);

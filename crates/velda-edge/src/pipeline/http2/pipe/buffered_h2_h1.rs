@@ -53,12 +53,19 @@ pub async fn serve(
     let bytes_rx = receiver.bytes_received as u64;
 
     // 2. Ensure RFC 9112 §7.1 mandatory Host header for HTTP/1.1
-    if !req_head.headers.contains_key(http::header::HOST)
+    if (!velda_http2::headers::h2_has_bit(
+        req_head.headers.proto_mask(),
+        velda_http2::headers::H2_BIT_HOST,
+    ) || !req_head
+        .headers
+        .contains_prehashed(&velda_http2::headers::H2_KEY_HOST))
         && let Some(host) =
             velda_http2::server::request::extract_host(&req_head.headers, &req_head.uri)
         && let Ok(hv) = HeaderValue::from_str(host)
     {
-        req_head.headers.insert(http::header::HOST, hv);
+        req_head
+            .headers
+            .insert_prehashed(&velda_http2::headers::H2_KEY_HOST, hv);
     }
 
     // 3. Acquire pooled HTTP/1.1 upstream connection

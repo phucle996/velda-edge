@@ -526,79 +526,233 @@ pub fn classify_user_agent(ua: &[u8]) -> (UaFamily, UaOs, u16) {
         _ => {}
     }
 
-    // Single-pass scan for composite Mozilla/... browser User-Agents
-    let mut os = UaOs::Unknown;
+    // Single-pass scan for composite Mozilla/... browser User-Agents.
+    // Phase 1: Extract major browser family via `'/'` anchor jumps (only 3-5 slashes in a UA).
+    let (mut family, mut os, version) = classify_composite_browser(ua);
+
+    // Phase 2: Resolve OS only up to the first match (skipped if Googlebot already pinned BotOrCli).
+    if os == UaOs::Unknown {
+        os = detect_composite_os(ua);
+        if family == UaFamily::Chrome && os == UaOs::Android {
+            family = UaFamily::ChromeMobile;
+        } else if family == UaFamily::Safari && os == UaOs::Ios {
+            family = UaFamily::MobileSafari;
+        }
+    }
+
+    (family, os, version)
+}
+
+#[inline(always)]
+fn parse_digits(bytes: &[u8]) -> u16 {
+    let mut acc: u32 = 0;
+    let mut digits = 0;
+    for &d in bytes {
+        if d.is_ascii_digit() {
+            acc = acc.saturating_mul(10).saturating_add((d - b'0') as u32);
+            digits += 1;
+            if digits >= 5 {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    if acc > u16::MAX as u32 {
+        u16::MAX
+    } else {
+        acc as u16
+    }
+}
+
+/// Scans `'/'` offsets to classify browser family and major version without per-byte branching.
+#[inline(always)]
+fn classify_composite_browser(ua: &[u8]) -> (UaFamily, UaOs, u16) {
+    #[inline(always)]
+    fn match_at_slash(
+        ua: &[u8],
+        slash: usize,
+        family: &mut UaFamily,
+        version: &mut u16,
+    ) -> Option<UaOs> {
+        // Check short suffixes backwards from `'/'` with bounded slice comparisons.
+        if slash >= 3 && &ua[slash - 3..slash] == b"Edg" {
+            *family = UaFamily::Edge;
+            *version = parse_digits(&ua[slash + 1..]);
+            return Some(UaOs::Unknown); // Done: Edge overrides Chrome/Safari
+        }
+        if slash >= 4 && &ua[slash - 4..slash] == b"EdgA" {
+            *family = UaFamily::Edge;
+            *version = parse_digits(&ua[slash + 1..]);
+            return Some(UaOs::Unknown);
+        }
+        if slash >= 3 && &ua[slash - 3..slash] == b"OPR" {
+            *family = UaFamily::Opera;
+            *version = parse_digits(&ua[slash + 1..]);
+            return Some(UaOs::Unknown);
+        }
+        if slash >= 7 && &ua[slash - 7..slash] == b"Firefox" {
+            *family = UaFamily::Firefox;
+            *version = parse_digits(&ua[slash + 1..]);
+            return Some(UaOs::Unknown);
+        }
+        if slash >= 9 && &ua[slash - 9..slash] == b"Googlebot" {
+            *family = UaFamily::Googlebot;
+            *version = parse_digits(&ua[slash + 1..]);
+            return Some(UaOs::BotOrCli);
+        }
+        if slash >= 6 && &ua[slash - 6..slash] == b"Chrome" {
+            *family = UaFamily::Chrome;
+            *version = parse_digits(&ua[slash + 1..]);
+        } else if slash >= 7 && &ua[slash - 7..slash] == b"Version" && *family == UaFamily::Custom {
+            *family = UaFamily::Safari;
+            *version = parse_digits(&ua[slash + 1..]);
+        }
+        None
+    }
+
     let mut family = UaFamily::Custom;
     let mut version: u16 = 0;
     let len = ua.len();
     let mut i = 0;
 
-    while i < len {
-        let b = ua[i];
-        if os == UaOs::Unknown {
-            if b == b'W' && i + 7 <= len && &ua[i..i + 7] == b"Windows" {
-                os = UaOs::Windows;
-            } else if b == b'A' && i + 7 <= len && &ua[i..i + 7] == b"Android" {
-                os = UaOs::Android;
-            } else if b == b'i'
-                && ((i + 6 <= len && &ua[i..i + 6] == b"iPhone")
-                    || (i + 4 <= len && &ua[i..i + 4] == b"iPad"))
-            {
-                os = UaOs::Ios;
-            } else if b == b'M' && i + 9 <= len && &ua[i..i + 9] == b"Macintosh" {
-                os = UaOs::MacOs;
-            } else if b == b'C' && i + 4 <= len && &ua[i..i + 4] == b"CrOS" {
-                os = UaOs::ChromeOs;
-            } else if b == b'L' && i + 5 <= len && &ua[i..i + 5] == b"Linux" {
-                os = UaOs::Linux;
+    #[cfg(target_arch = "x86_64")]
+    {
+        if cfg!(target_feature = "avx2") {
+            // SAFETY: Evaluated at compile time when target-feature=+avx2 (x86-64-v3).
+            unsafe {
+                use core::arch::x86_64::*;
+                let pat = _mm256_set1_epi8(b'/' as i8);
+                while i + 32 <= len {
+                    let chunk = _mm256_loadu_si256(ua.as_ptr().add(i) as *const __m256i);
+                    let mut mask = _mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, pat)) as u32;
+                    while mask != 0 {
+                        let bit = mask.trailing_zeros() as usize;
+                        mask &= mask - 1;
+                        if let Some(early_os) =
+                            match_at_slash(ua, i + bit, &mut family, &mut version)
+                        {
+                            return (family, early_os, version);
+                        }
+                    }
+                    i += 32;
+                }
             }
         }
+    }
 
-        // EdgiOS / EdgA / Edg/ override generic Chrome/Safari tokens
-        if b == b'E' && i + 4 <= len && (&ua[i..i + 4] == b"Edg/" || &ua[i..i + 4] == b"EdgA") {
-            family = UaFamily::Edge;
-            version = parse_major_after_slash(&ua[i..]);
-            break;
+    // Portable 64-bit SWAR fallback for remaining bytes / non-x86_64 targets (ARM64, RISC-V, x86-64-v1).
+    const SLASH_REP: u64 = 0x2f2f_2f2f_2f2f_2f2f;
+    while i + 8 <= len {
+        let word = u64::from_le_bytes([
+            ua[i],
+            ua[i + 1],
+            ua[i + 2],
+            ua[i + 3],
+            ua[i + 4],
+            ua[i + 5],
+            ua[i + 6],
+            ua[i + 7],
+        ]);
+        let x = word ^ SLASH_REP;
+        let has_zero = (x.wrapping_sub(0x0101_0101_0101_0101)) & !x & 0x8080_8080_8080_8080;
+        let mut m = has_zero;
+        while m != 0 {
+            let bit = (m.trailing_zeros() as usize) >> 3;
+            m &= m - 1;
+            if ua[i + bit] == b'/'
+                && let Some(early_os) = match_at_slash(ua, i + bit, &mut family, &mut version)
+            {
+                return (family, early_os, version);
+            }
         }
-        if b == b'O' && i + 4 <= len && &ua[i..i + 4] == b"OPR/" {
-            family = UaFamily::Opera;
-            version = parse_major_after_slash(&ua[i..]);
-            break;
-        }
-        if b == b'F' && i + 8 <= len && &ua[i..i + 8] == b"Firefox/" {
-            family = UaFamily::Firefox;
-            version = parse_major_after_slash(&ua[i..]);
-            break;
-        }
-        if b == b'G' && i + 10 <= len && &ua[i..i + 10] == b"Googlebot/" {
-            family = UaFamily::Googlebot;
-            os = UaOs::BotOrCli;
-            version = parse_major_after_slash(&ua[i..]);
-            break;
-        }
-        if b == b'C' && i + 7 <= len && &ua[i..i + 7] == b"Chrome/" {
-            family = if os == UaOs::Android {
-                UaFamily::ChromeMobile
-            } else {
-                UaFamily::Chrome
-            };
-            version = parse_major_after_slash(&ua[i..]);
-        } else if b == b'V'
-            && i + 8 <= len
-            && &ua[i..i + 8] == b"Version/"
-            && family == UaFamily::Custom
+        i += 8;
+    }
+
+    while i < len {
+        if ua[i] == b'/'
+            && let Some(early_os) = match_at_slash(ua, i, &mut family, &mut version)
         {
-            family = if os == UaOs::Ios {
-                UaFamily::MobileSafari
-            } else {
-                UaFamily::Safari
-            };
-            version = parse_major_after_slash(&ua[i..]);
+            return (family, early_os, version);
         }
         i += 1;
     }
 
-    (family, os, version)
+    (family, UaOs::Unknown, version)
+}
+
+/// Scans for the first OS anchor byte (`W`, `A`, `i`, `M`, `C`, `L`) using SIMD bitmasks.
+#[inline(always)]
+fn detect_composite_os(ua: &[u8]) -> UaOs {
+    #[inline(always)]
+    fn match_os_at(ua: &[u8], idx: usize) -> Option<UaOs> {
+        let len = ua.len();
+        match ua[idx] {
+            b'W' if idx + 7 <= len && &ua[idx..idx + 7] == b"Windows" => Some(UaOs::Windows),
+            b'A' if idx + 7 <= len && &ua[idx..idx + 7] == b"Android" => Some(UaOs::Android),
+            b'i' if (idx + 6 <= len && &ua[idx..idx + 6] == b"iPhone")
+                || (idx + 4 <= len && &ua[idx..idx + 4] == b"iPad") =>
+            {
+                Some(UaOs::Ios)
+            }
+            b'M' if idx + 9 <= len && &ua[idx..idx + 9] == b"Macintosh" => Some(UaOs::MacOs),
+            b'C' if idx + 4 <= len && &ua[idx..idx + 4] == b"CrOS" => Some(UaOs::ChromeOs),
+            b'L' if idx + 5 <= len && &ua[idx..idx + 5] == b"Linux" => Some(UaOs::Linux),
+            _ => None,
+        }
+    }
+
+    let len = ua.len();
+    let mut i = 0;
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        if cfg!(target_feature = "avx2") {
+            unsafe {
+                use core::arch::x86_64::*;
+                let w = _mm256_set1_epi8(b'W' as i8);
+                let a = _mm256_set1_epi8(b'A' as i8);
+                let il = _mm256_set1_epi8(b'i' as i8);
+                let m = _mm256_set1_epi8(b'M' as i8);
+                let c = _mm256_set1_epi8(b'C' as i8);
+                let l = _mm256_set1_epi8(b'L' as i8);
+                while i + 32 <= len {
+                    let chunk = _mm256_loadu_si256(ua.as_ptr().add(i) as *const __m256i);
+                    let cmp = _mm256_or_si256(
+                        _mm256_or_si256(_mm256_cmpeq_epi8(chunk, w), _mm256_cmpeq_epi8(chunk, a)),
+                        _mm256_or_si256(
+                            _mm256_or_si256(
+                                _mm256_cmpeq_epi8(chunk, il),
+                                _mm256_cmpeq_epi8(chunk, m),
+                            ),
+                            _mm256_or_si256(
+                                _mm256_cmpeq_epi8(chunk, c),
+                                _mm256_cmpeq_epi8(chunk, l),
+                            ),
+                        ),
+                    );
+                    let mut mask = _mm256_movemask_epi8(cmp) as u32;
+                    while mask != 0 {
+                        let bit = mask.trailing_zeros() as usize;
+                        mask &= mask - 1;
+                        if let Some(os) = match_os_at(ua, i + bit) {
+                            return os;
+                        }
+                    }
+                    i += 32;
+                }
+            }
+        }
+    }
+
+    while i < len {
+        if let Some(os) = match_os_at(ua, i) {
+            return os;
+        }
+        i += 1;
+    }
+
+    UaOs::Unknown
 }
 
 #[cfg(test)]

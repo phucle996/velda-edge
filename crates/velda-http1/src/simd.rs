@@ -99,12 +99,83 @@ pub const KEY_X_FORWARDED_HOST: u64 = header_key(b"x-forwarded-host");
 const KEY_UPGRADE_INSECURE_REQUESTS: u64 = header_key(b"upgrade-insecure-requests");
 const KEY_STRICT_TRANSPORT_SECURITY: u64 = header_key(b"strict-transport-security");
 const KEY_ACCESS_CONTROL_ALLOW_ORIGIN: u64 = header_key(b"access-control-allow-origin");
+const KEY_KEEP_ALIVE: u64 = header_key(b"keep-alive");
+const KEY_PROXY_CONNECTION: u64 = header_key(b"proxy-connection");
+const KEY_PROXY_AUTHENTICATE: u64 = header_key(b"proxy-authenticate");
+const KEY_PROXY_AUTHORIZATION: u64 = header_key(b"proxy-authorization");
+const KEY_TE: u64 = header_key(b"te");
+const KEY_TRAILER: u64 = header_key(b"trailer");
+const KEY_TRAILERS: u64 = header_key(b"trailers");
 
 const X_REAL_IP: HeaderName = HeaderName::from_static("x-real-ip");
 const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
 const X_FORWARDED_PORT: HeaderName = HeaderName::from_static("x-forwarded-port");
 pub const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
+pub const KEEP_ALIVE: HeaderName = HeaderName::from_static("keep-alive");
+pub const PROXY_CONNECTION: HeaderName = HeaderName::from_static("proxy-connection");
+pub const TRAILERS: HeaderName = HeaderName::from_static("trailers");
+
+// Protocol-local HTTP/1.1 presence bits stored in `HeaderWorkspace::proto_mask`.
+// Top 3 bits [31:29] encode `(indexed=1 | proto_id=00)` so workspaces produced by H2/H3/gRPC
+// never alias HTTP/1.1 presence bits.
+pub const H1_PROTO_TAG_MASK: u32 = 0xE000_0000;
+pub const H1_BIT_INDEXED: u32 = velda_core::buffer::header::PROTO_MASK_INDEXED;
+pub const H1_BIT_HOST: u32 = 1 << 0;
+pub const H1_BIT_CONNECTION: u32 = 1 << 1;
+pub const H1_BIT_CONTENT_LENGTH: u32 = 1 << 2;
+pub const H1_BIT_TRANSFER_ENCODING: u32 = 1 << 3;
+pub const H1_BIT_CONTENT_TYPE: u32 = 1 << 4;
+pub const H1_BIT_USER_AGENT: u32 = 1 << 5;
+pub const H1_BIT_ACCEPT: u32 = 1 << 6;
+pub const H1_BIT_EXPECT: u32 = 1 << 7;
+pub const H1_BIT_UPGRADE: u32 = 1 << 8;
+pub const H1_BIT_KEEP_ALIVE: u32 = 1 << 9;
+pub const H1_BIT_TE: u32 = 1 << 10;
+pub const H1_BIT_TRAILER: u32 = 1 << 11;
+pub const H1_BIT_TRAILERS: u32 = 1 << 12;
+pub const H1_BIT_PROXY_CONNECTION: u32 = 1 << 13;
+pub const H1_BIT_PROXY_AUTHENTICATE: u32 = 1 << 14;
+pub const H1_BIT_PROXY_AUTHORIZATION: u32 = 1 << 15;
+pub const H1_BIT_X_REQUEST_ID: u32 = 1 << 16;
+
+#[inline(always)]
+pub const fn h1_is_indexed(mask: u32) -> bool {
+    (mask & H1_PROTO_TAG_MASK) == H1_BIT_INDEXED
+}
+
+#[inline(always)]
+pub const fn h1_has_bit(mask: u32, bit: u32) -> bool {
+    !h1_is_indexed(mask) || (mask & bit) != 0
+}
+
+pub const H1_HOP_BY_HOP_MASK: u32 = H1_BIT_CONNECTION
+    | H1_BIT_TRANSFER_ENCODING
+    | H1_BIT_UPGRADE
+    | H1_BIT_KEEP_ALIVE
+    | H1_BIT_TE
+    | H1_BIT_TRAILER
+    | H1_BIT_TRAILERS
+    | H1_BIT_PROXY_CONNECTION
+    | H1_BIT_PROXY_AUTHENTICATE
+    | H1_BIT_PROXY_AUTHORIZATION;
+
+// Pre-hashed HTTP/1.1 HeaderKey constants (zero runtime FNV-1a lookup).
+pub const H1_KEY_HOST: velda_core::HeaderKey = velda_core::HeaderKey::from_static("host");
+pub const H1_KEY_CONNECTION: velda_core::HeaderKey =
+    velda_core::HeaderKey::from_static("connection");
+pub const H1_KEY_CONTENT_LENGTH: velda_core::HeaderKey =
+    velda_core::HeaderKey::from_static("content-length");
+pub const H1_KEY_TRANSFER_ENCODING: velda_core::HeaderKey =
+    velda_core::HeaderKey::from_static("transfer-encoding");
+pub const H1_KEY_CONTENT_TYPE: velda_core::HeaderKey =
+    velda_core::HeaderKey::from_static("content-type");
+pub const H1_KEY_USER_AGENT: velda_core::HeaderKey =
+    velda_core::HeaderKey::from_static("user-agent");
+pub const H1_KEY_ACCEPT: velda_core::HeaderKey = velda_core::HeaderKey::from_static("accept");
+pub const H1_KEY_EXPECT: velda_core::HeaderKey = velda_core::HeaderKey::from_static("expect");
+pub const H1_KEY_X_REQUEST_ID: velda_core::HeaderKey =
+    velda_core::HeaderKey::from_static("x-request-id");
 
 /// Authoritative connection metadata pre-seeded into [`HeaderWorkspace`] during HTTP/1.1 wire decode.
 #[derive(Debug, Clone, Copy)]
@@ -329,132 +400,175 @@ fn eq_ascii_lower_fixed<const N: usize>(raw: &[u8], lower: &[u8; N]) -> bool {
 /// Length-partitioned well-known header name + precomputed 63-bit tag hash resolver,
 /// falling back to single-pass LUT `tchar` validation, lowercasing, and FNV-1a hashing.
 #[inline]
-pub fn resolve_header_name_and_hash(raw_name: &[u8]) -> Result<(u64, HeaderName), Http1Outcome> {
+pub fn resolve_header_name_and_hash(
+    raw_name: &[u8],
+) -> Result<(u64, HeaderName, u32), Http1Outcome> {
     if raw_name.is_empty() {
         return Err(Http1Outcome::InvalidHeader("Empty header name".into()));
     }
 
     let fast = match raw_name.len() {
+        2 if raw_name.eq_ignore_ascii_case(b"te") => Some((KEY_TE, http::header::TE, H1_BIT_TE)),
         4 => {
             if raw_name.eq_ignore_ascii_case(b"host") {
-                Some((KEY_HOST, http::header::HOST))
+                Some((KEY_HOST, http::header::HOST, H1_BIT_HOST))
             } else if raw_name.eq_ignore_ascii_case(b"date") {
-                Some((KEY_DATE, http::header::DATE))
+                Some((KEY_DATE, http::header::DATE, 0))
             } else if raw_name.eq_ignore_ascii_case(b"etag") {
-                Some((KEY_ETAG, http::header::ETAG))
+                Some((KEY_ETAG, http::header::ETAG, 0))
             } else if raw_name.eq_ignore_ascii_case(b"vary") {
-                Some((KEY_VARY, http::header::VARY))
+                Some((KEY_VARY, http::header::VARY, 0))
             } else {
                 None
             }
         }
         6 => {
             if raw_name.eq_ignore_ascii_case(b"accept") {
-                Some((KEY_ACCEPT, http::header::ACCEPT))
+                Some((KEY_ACCEPT, http::header::ACCEPT, H1_BIT_ACCEPT))
             } else if raw_name.eq_ignore_ascii_case(b"cookie") {
-                Some((KEY_COOKIE, http::header::COOKIE))
+                Some((KEY_COOKIE, http::header::COOKIE, 0))
             } else if raw_name.eq_ignore_ascii_case(b"origin") {
-                Some((KEY_ORIGIN, http::header::ORIGIN))
+                Some((KEY_ORIGIN, http::header::ORIGIN, 0))
             } else if raw_name.eq_ignore_ascii_case(b"server") {
-                Some((KEY_SERVER, http::header::SERVER))
+                Some((KEY_SERVER, http::header::SERVER, 0))
             } else if raw_name.eq_ignore_ascii_case(b"expect") {
-                Some((KEY_EXPECT, http::header::EXPECT))
+                Some((KEY_EXPECT, http::header::EXPECT, H1_BIT_EXPECT))
             } else {
                 None
             }
         }
         7 => {
             if raw_name.eq_ignore_ascii_case(b"referer") {
-                Some((KEY_REFERER, http::header::REFERER))
+                Some((KEY_REFERER, http::header::REFERER, 0))
             } else if raw_name.eq_ignore_ascii_case(b"upgrade") {
-                Some((KEY_UPGRADE, http::header::UPGRADE))
+                Some((KEY_UPGRADE, http::header::UPGRADE, H1_BIT_UPGRADE))
+            } else if raw_name.eq_ignore_ascii_case(b"trailer") {
+                Some((KEY_TRAILER, http::header::TRAILER, H1_BIT_TRAILER))
             } else {
                 None
             }
         }
-        8 if raw_name.eq_ignore_ascii_case(b"location") => {
-            Some((KEY_LOCATION, http::header::LOCATION))
+        8 => {
+            if raw_name.eq_ignore_ascii_case(b"location") {
+                Some((KEY_LOCATION, http::header::LOCATION, 0))
+            } else if raw_name.eq_ignore_ascii_case(b"trailers") {
+                Some((KEY_TRAILERS, TRAILERS, H1_BIT_TRAILERS))
+            } else {
+                None
+            }
         }
-        9 if eq_ascii_lower_fixed(raw_name, b"x-real-ip") => Some((KEY_X_REAL_IP, X_REAL_IP)),
+        9 if eq_ascii_lower_fixed(raw_name, b"x-real-ip") => Some((KEY_X_REAL_IP, X_REAL_IP, 0)),
         10 => {
             if raw_name.eq_ignore_ascii_case(b"connection") {
-                Some((KEY_CONNECTION, http::header::CONNECTION))
+                Some((KEY_CONNECTION, http::header::CONNECTION, H1_BIT_CONNECTION))
             } else if raw_name.eq_ignore_ascii_case(b"user-agent") {
-                Some((KEY_USER_AGENT, http::header::USER_AGENT))
+                Some((KEY_USER_AGENT, http::header::USER_AGENT, H1_BIT_USER_AGENT))
             } else if raw_name.eq_ignore_ascii_case(b"set-cookie") {
-                Some((KEY_SET_COOKIE, http::header::SET_COOKIE))
+                Some((KEY_SET_COOKIE, http::header::SET_COOKIE, 0))
+            } else if raw_name.eq_ignore_ascii_case(b"keep-alive") {
+                Some((KEY_KEEP_ALIVE, KEEP_ALIVE, H1_BIT_KEEP_ALIVE))
             } else {
                 None
             }
         }
         12 => {
             if raw_name.eq_ignore_ascii_case(b"content-type") {
-                Some((KEY_CONTENT_TYPE, http::header::CONTENT_TYPE))
+                Some((
+                    KEY_CONTENT_TYPE,
+                    http::header::CONTENT_TYPE,
+                    H1_BIT_CONTENT_TYPE,
+                ))
             } else if raw_name.eq_ignore_ascii_case(b"x-request-id") {
-                Some((KEY_X_REQUEST_ID, velda_core::buffer::header::X_REQUEST_ID))
+                Some((
+                    KEY_X_REQUEST_ID,
+                    velda_core::buffer::header::X_REQUEST_ID,
+                    H1_BIT_X_REQUEST_ID,
+                ))
             } else {
                 None
             }
         }
         13 => {
             if raw_name.eq_ignore_ascii_case(b"authorization") {
-                Some((KEY_AUTHORIZATION, http::header::AUTHORIZATION))
+                Some((KEY_AUTHORIZATION, http::header::AUTHORIZATION, 0))
             } else if raw_name.eq_ignore_ascii_case(b"cache-control") {
-                Some((KEY_CACHE_CONTROL, http::header::CACHE_CONTROL))
+                Some((KEY_CACHE_CONTROL, http::header::CACHE_CONTROL, 0))
             } else if raw_name.eq_ignore_ascii_case(b"if-none-match") {
-                Some((KEY_IF_NONE_MATCH, http::header::IF_NONE_MATCH))
+                Some((KEY_IF_NONE_MATCH, http::header::IF_NONE_MATCH, 0))
             } else if raw_name.eq_ignore_ascii_case(b"last-modified") {
-                Some((KEY_LAST_MODIFIED, http::header::LAST_MODIFIED))
+                Some((KEY_LAST_MODIFIED, http::header::LAST_MODIFIED, 0))
             } else {
                 None
             }
         }
         14 if raw_name.eq_ignore_ascii_case(b"content-length") => {
-            Some((KEY_CONTENT_LENGTH, CONTENT_LENGTH))
+            Some((KEY_CONTENT_LENGTH, CONTENT_LENGTH, H1_BIT_CONTENT_LENGTH))
         }
         15 => {
             if raw_name.eq_ignore_ascii_case(b"accept-encoding") {
-                Some((KEY_ACCEPT_ENCODING, http::header::ACCEPT_ENCODING))
+                Some((KEY_ACCEPT_ENCODING, http::header::ACCEPT_ENCODING, 0))
             } else if raw_name.eq_ignore_ascii_case(b"accept-language") {
-                Some((KEY_ACCEPT_LANGUAGE, http::header::ACCEPT_LANGUAGE))
+                Some((KEY_ACCEPT_LANGUAGE, http::header::ACCEPT_LANGUAGE, 0))
             } else if eq_ascii_lower_fixed(raw_name, b"x-forwarded-for") {
-                Some((KEY_X_FORWARDED_FOR, X_FORWARDED_FOR))
+                Some((KEY_X_FORWARDED_FOR, X_FORWARDED_FOR, 0))
             } else {
                 None
             }
         }
         16 => {
             if eq_ascii_lower_fixed(raw_name, b"content-encoding") {
-                Some((KEY_CONTENT_ENCODING, http::header::CONTENT_ENCODING))
+                Some((KEY_CONTENT_ENCODING, http::header::CONTENT_ENCODING, 0))
+            } else if eq_ascii_lower_fixed(raw_name, b"proxy-connection") {
+                Some((
+                    KEY_PROXY_CONNECTION,
+                    PROXY_CONNECTION,
+                    H1_BIT_PROXY_CONNECTION,
+                ))
             } else if eq_ascii_lower_fixed(raw_name, b"x-forwarded-port") {
-                Some((KEY_X_FORWARDED_PORT, X_FORWARDED_PORT))
+                Some((KEY_X_FORWARDED_PORT, X_FORWARDED_PORT, 0))
             } else if eq_ascii_lower_fixed(raw_name, b"x-forwarded-host") {
-                Some((KEY_X_FORWARDED_HOST, X_FORWARDED_HOST))
+                Some((KEY_X_FORWARDED_HOST, X_FORWARDED_HOST, 0))
             } else {
                 None
             }
         }
         17 => {
             if eq_ascii_lower_fixed(raw_name, b"transfer-encoding") {
-                Some((KEY_TRANSFER_ENCODING, TRANSFER_ENCODING))
+                Some((
+                    KEY_TRANSFER_ENCODING,
+                    TRANSFER_ENCODING,
+                    H1_BIT_TRANSFER_ENCODING,
+                ))
             } else if eq_ascii_lower_fixed(raw_name, b"if-modified-since") {
-                Some((KEY_IF_MODIFIED_SINCE, http::header::IF_MODIFIED_SINCE))
+                Some((KEY_IF_MODIFIED_SINCE, http::header::IF_MODIFIED_SINCE, 0))
             } else if eq_ascii_lower_fixed(raw_name, b"x-forwarded-proto") {
-                Some((KEY_X_FORWARDED_PROTO, X_FORWARDED_PROTO))
+                Some((KEY_X_FORWARDED_PROTO, X_FORWARDED_PROTO, 0))
             } else {
                 None
             }
         }
+        18 if eq_ascii_lower_fixed(raw_name, b"proxy-authenticate") => Some((
+            KEY_PROXY_AUTHENTICATE,
+            http::header::PROXY_AUTHENTICATE,
+            H1_BIT_PROXY_AUTHENTICATE,
+        )),
+        19 if eq_ascii_lower_fixed(raw_name, b"proxy-authorization") => Some((
+            KEY_PROXY_AUTHORIZATION,
+            http::header::PROXY_AUTHORIZATION,
+            H1_BIT_PROXY_AUTHORIZATION,
+        )),
         25 => {
             if eq_ascii_lower_fixed(raw_name, b"upgrade-insecure-requests") {
                 Some((
                     KEY_UPGRADE_INSECURE_REQUESTS,
                     http::header::UPGRADE_INSECURE_REQUESTS,
+                    0,
                 ))
             } else if eq_ascii_lower_fixed(raw_name, b"strict-transport-security") {
                 Some((
                     KEY_STRICT_TRANSPORT_SECURITY,
                     http::header::STRICT_TRANSPORT_SECURITY,
+                    0,
                 ))
             } else {
                 None
@@ -463,6 +577,7 @@ pub fn resolve_header_name_and_hash(raw_name: &[u8]) -> Result<(u64, HeaderName)
         27 if eq_ascii_lower_fixed(raw_name, b"access-control-allow-origin") => Some((
             KEY_ACCESS_CONTROL_ALLOW_ORIGIN,
             http::header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            0,
         )),
         _ => None,
     };
@@ -496,7 +611,7 @@ pub fn resolve_header_name_and_hash(raw_name: &[u8]) -> Result<(u64, HeaderName)
     let name = HeaderName::from_bytes(&lower[..raw_name.len()])
         .map_err(|e| Http1Outcome::InvalidHeader(e.to_string()))?;
     let hash63 = (hash & TAG_HASH_MASK).max(1);
-    Ok((hash63, name))
+    Ok((hash63, name, 0))
 }
 
 /// Finds the end index (`lf - 1`, pointing at `\r`) of a `\r\n`-delimited HTTP/1.1 line.
@@ -576,6 +691,7 @@ pub fn parse_headers_into_workspace(
     let mut content_length: Option<usize> = None;
     let mut has_transfer_encoding = false;
     let mut is_chunked = false;
+    let mut h1_mask: u32 = H1_BIT_INDEXED;
 
     loop {
         let Some(remaining) = data.get(offset..) else {
@@ -611,6 +727,7 @@ pub fn parse_headers_into_workspace(
                     ws.set_value_at(idx, comb_val);
                 }
             }
+            ws.set_proto_mask(h1_mask);
             return Ok(Some(ParsedHeaderSection {
                 workspace: ws,
                 host_header,
@@ -642,7 +759,7 @@ pub fn parse_headers_into_workspace(
         let raw_name = &line[..colon];
         let raw_val = &line[colon + 1..];
 
-        let (key_hash, name) = resolve_header_name_and_hash(raw_name)?;
+        let (key_hash, name, h1_bit) = resolve_header_name_and_hash(raw_name)?;
         let value = parse_header_value_simd(raw_val)?;
 
         if !is_response && key_hash == KEY_HOST && name == http::header::HOST {
@@ -704,6 +821,7 @@ pub fn parse_headers_into_workspace(
             }
         }
 
+        h1_mask |= h1_bit;
         ws.push_prehashed(key_hash, name, value);
         offset = next_offset;
     }

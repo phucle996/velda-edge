@@ -53,8 +53,11 @@ impl Http1ServerRequestHead {
     /// Checks whether downstream specified `Expect: 100-continue` (RFC 9110 Section 10.1.1).
     #[inline]
     pub fn is_expect_100_continue(&self) -> bool {
+        if !crate::simd::h1_has_bit(self.headers.proto_mask(), crate::simd::H1_BIT_EXPECT) {
+            return false;
+        }
         self.headers
-            .get(http::header::EXPECT)
+            .get_prehashed(&crate::simd::H1_KEY_EXPECT)
             .and_then(|val| val.to_str().ok())
             .is_some_and(|s| s.eq_ignore_ascii_case("100-continue"))
     }

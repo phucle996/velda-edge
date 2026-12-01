@@ -440,6 +440,7 @@ mod tests {
     fn test_from_config_complete_with_expose_headers() {
         let cfg = PluginConfig {
             id: "cors".into(),
+            kind: "cors".into(),
             config: serde_json::json!({
                 "allow_origins": ["https://app.example.com", "https://*.partner.io"],
                 "allow_credentials": true,

@@ -300,6 +300,7 @@ mod tests {
         // Missing preferred_encodings must fail sync validation.
         let missing_cfg = PluginConfig {
             id: "http_cache_lookup".into(),
+            kind: "http_cache_lookup".into(),
             config: serde_json::json!({
                 "zone": "api_cache",
                 "cacheable_methods": ["GET", "HEAD"],
@@ -314,6 +315,7 @@ mod tests {
         // Empty preferred_encodings must also fail sync validation.
         let empty_cfg = PluginConfig {
             id: "http_cache_lookup".into(),
+            kind: "http_cache_lookup".into(),
             config: serde_json::json!({
                 "zone": "api_cache",
                 "cacheable_methods": ["GET", "HEAD"],
@@ -328,6 +330,7 @@ mod tests {
 
         let custom_cfg = PluginConfig {
             id: "http_cache_lookup".into(),
+            kind: "http_cache_lookup".into(),
             config: serde_json::json!({
                 "zone": "api_cache",
                 "cacheable_methods": ["GET"],
@@ -346,6 +349,7 @@ mod tests {
 
         let dup_cfg = PluginConfig {
             id: "http_cache_lookup".into(),
+            kind: "http_cache_lookup".into(),
             config: serde_json::json!({
                 "zone": "api_cache",
                 "cacheable_methods": ["GET"],
@@ -360,6 +364,7 @@ mod tests {
 
         let bad_codec_cfg = PluginConfig {
             id: "http_cache_lookup".into(),
+            kind: "http_cache_lookup".into(),
             config: serde_json::json!({
                 "zone": "api_cache",
                 "cacheable_methods": ["GET"],
@@ -375,6 +380,7 @@ mod tests {
         // Exceeding the hardware RAM ceiling must fail validation.
         let oom_cfg = PluginConfig {
             id: "http_cache_lookup".into(),
+            kind: "http_cache_lookup".into(),
             config: serde_json::json!({
                 "zone": "api_cache",
                 "cacheable_methods": ["GET"],
@@ -389,6 +395,7 @@ mod tests {
 
         let unknown_legacy = PluginConfig {
             id: "http_cache_lookup".into(),
+            kind: "http_cache_lookup".into(),
             config: serde_json::json!({
                 "zone": "api_cache",
                 "cacheable_methods": ["GET"],
@@ -407,6 +414,7 @@ mod tests {
         let half_ceil = (crate::http_cache::max_cache_memory_mb() / 2) + 1;
         let zone_a = PluginConfig {
             id: "http_cache_lookup".into(),
+            kind: "http_cache_lookup".into(),
             config: serde_json::json!({
                 "zone": "zone_a",
                 "cacheable_methods": ["GET"],
@@ -419,6 +427,7 @@ mod tests {
         };
         let zone_b = PluginConfig {
             id: "http_cache_store".into(),
+            kind: "http_cache_store".into(),
             config: serde_json::json!({
                 "zone": "zone_b",
                 "cacheable_status": [200],

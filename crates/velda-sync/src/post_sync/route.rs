@@ -450,49 +450,12 @@ pub fn validate_routes(routes: &mut [RouteConfig]) -> Result<(), SyncError> {
                 reason: format!("Route '{}' path '{}' must start with '/'", route.id, path),
             });
         }
-
-        // Protocol-exclusive plugin validation when route match rule specifies protocol
-        if let Some(proto) = &route.match_rule.protocol {
-            let proto_lower = proto.to_ascii_lowercase();
-            for plugin_id in &route.plugins {
-                if let Some(expected_proto) =
-                    super::plugin::canonical_protocol_family_for_id(plugin_id)
-                {
-                    if expected_proto == "grpc" && proto_lower != "grpc" {
-                        return Err(SyncError::Validation {
-                            domain: "routes".into(),
-                            reason: format!(
-                                "Route '{}': plugin '{}' can only be applied to 'grpc' routes, found protocol '{}'",
-                                route.id, plugin_id, proto
-                            ),
-                        });
-                    }
-                    if expected_proto == "http"
-                        && (proto_lower == "grpc"
-                            || proto_lower == "raw"
-                            || proto_lower == "tcp"
-                            || proto_lower == "udp")
-                    {
-                        return Err(SyncError::Validation {
-                            domain: "routes".into(),
-                            reason: format!(
-                                "Route '{}': plugin '{}' cannot be applied to '{}' routes; only HTTP family is supported",
-                                route.id, plugin_id, proto
-                            ),
-                        });
-                    }
-                }
-            }
-        }
     }
 
     Ok(())
 }
 
-/// Validates cross-domain protocol compatibility between routes and listeners.
-///
-/// Enforces protocol-family bindings (e.g. `fault_injection` for L7 HTTP/gRPC only,
-/// `http_cache_lookup`, `http_cache_store` strictly for HTTP) across route and listener attachments.
+/// Validates cross-domain compatibility between routes and listeners (non-plugin fields).
 pub fn validate_routes_with_listeners(
     routes: &[RouteConfig],
     listeners: &[super::listener::ListenerConfig],
@@ -514,44 +477,115 @@ pub fn validate_routes_with_listeners(
     for route in routes {
         if let Some(&(listener_proto, listener_transport)) =
             listener_map.get(route.listener.as_str())
+            && route.session_affinity.is_some()
+            && (!matches!(listener_proto, "raw" | "udp")
+                || !listener_transport.eq_ignore_ascii_case("udp"))
         {
-            if route.session_affinity.is_some()
-                && (!matches!(listener_proto, "raw" | "udp")
-                    || !listener_transport.eq_ignore_ascii_case("udp"))
-            {
+            return Err(SyncError::Validation {
+                domain: "routes".into(),
+                reason: format!(
+                    "Route '{}': session_affinity cannot be applied to listener '{}' (transport='{}', app='{}'); strictly L4 UDP listeners only",
+                    route.id, route.listener, listener_transport, listener_proto
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn check_plugin_protocol_family(
+    route: &RouteConfig,
+    plugin: &super::plugin::PluginConfig,
+    expected_proto: &str,
+    listener_proto: Option<&str>,
+) -> Result<(), SyncError> {
+    if let Some(proto) = &route.match_rule.protocol {
+        let proto_lower = proto.to_ascii_lowercase();
+        if expected_proto == "grpc" && proto_lower != "grpc" {
+            return Err(SyncError::Validation {
+                domain: "routes".into(),
+                reason: format!(
+                    "Route '{}': plugin '{}' (kind '{}') can only be applied to 'grpc' routes, found protocol '{}'",
+                    route.id, plugin.id, plugin.kind, proto
+                ),
+            });
+        }
+        if expected_proto == "http"
+            && matches!(proto_lower.as_str(), "grpc" | "raw" | "tcp" | "udp")
+        {
+            return Err(SyncError::Validation {
+                domain: "routes".into(),
+                reason: format!(
+                    "Route '{}': plugin '{}' (kind '{}') cannot be applied to '{}' routes; only HTTP family is supported",
+                    route.id, plugin.id, plugin.kind, proto
+                ),
+            });
+        }
+    }
+
+    if let Some(l_proto) = listener_proto {
+        let is_mismatch = match expected_proto {
+            "http" => !matches!(l_proto, "http" | "http1" | "http2" | "http3"),
+            "grpc" => l_proto != "grpc",
+            "l7" => !matches!(l_proto, "http" | "http1" | "http2" | "http3" | "grpc"),
+            "raw" => !matches!(l_proto, "raw" | "tcp" | "udp"),
+            other => l_proto != other,
+        };
+        if is_mismatch {
+            return Err(SyncError::Validation {
+                domain: "routes".into(),
+                reason: format!(
+                    "Route '{}' targets listener '{}' with application protocol '{}', but configures plugin '{}' (kind '{}') which is strictly restricted to '{}'",
+                    route.id, route.listener, l_proto, plugin.id, plugin.kind, expected_proto
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Validates every plugin ID referenced by `routes` against resolved `plugins` and `listeners`.
+pub fn validate_routes_with_plugins(
+    routes: &[RouteConfig],
+    plugins: &[super::plugin::PluginConfig],
+    listeners: &[super::listener::ListenerConfig],
+) -> Result<(), SyncError> {
+    use std::collections::HashMap;
+    let plugin_map: HashMap<&str, &super::plugin::PluginConfig> =
+        plugins.iter().map(|p| (p.id.as_str(), p)).collect();
+    let listener_map: HashMap<&str, &super::listener::ListenerConfig> =
+        listeners.iter().map(|l| (l.id.as_str(), l)).collect();
+
+    for route in routes {
+        let listener_proto = listener_map
+            .get(route.listener.as_str())
+            .map(|l| l.application.protocol.as_str());
+
+        for plugin_id in &route.plugins {
+            let plugin = plugin_map.get(plugin_id.as_str()).copied().ok_or_else(|| {
+                SyncError::Validation {
+                    domain: "routes".into(),
+                    reason: format!(
+                        "Route '{}' references unknown plugin ID '{plugin_id}'",
+                        route.id
+                    ),
+                }
+            })?;
+
+            if velda_plugin::background::owns_kind(&plugin.kind) {
                 return Err(SyncError::Validation {
                     domain: "routes".into(),
                     reason: format!(
-                        "Route '{}': session_affinity cannot be applied to listener '{}' (transport='{}', app='{}'); strictly L4 UDP listeners only",
-                        route.id, route.listener, listener_transport, listener_proto
+                        "Route '{}' cannot attach background plugin '{}' (kind '{}')",
+                        route.id, plugin.id, plugin.kind
                     ),
                 });
             }
 
-            for plugin_id in &route.plugins {
-                if let Some(expected_proto) =
-                    super::plugin::canonical_protocol_family_for_id(plugin_id)
-                {
-                    let is_mismatch = match expected_proto {
-                        "http" => !matches!(listener_proto, "http" | "http1" | "http2" | "http3"),
-                        "grpc" => listener_proto != "grpc",
-                        "l7" => !matches!(
-                            listener_proto,
-                            "http" | "http1" | "http2" | "http3" | "grpc"
-                        ),
-                        "raw" => !matches!(listener_proto, "raw" | "tcp" | "udp"),
-                        other => listener_proto != other,
-                    };
-                    if is_mismatch {
-                        return Err(SyncError::Validation {
-                            domain: "routes".into(),
-                            reason: format!(
-                                "Route '{}' targets listener '{}' with application protocol '{}', but configures plugin '{}' which is strictly restricted to '{}'",
-                                route.id, route.listener, listener_proto, plugin_id, expected_proto
-                            ),
-                        });
-                    }
-                }
+            if let Some(expected_proto) =
+                super::plugin::canonical_protocol_family_for_kind(&plugin.kind)
+            {
+                check_plugin_protocol_family(route, plugin, expected_proto, listener_proto)?;
             }
         }
     }
@@ -881,7 +915,7 @@ mod tests {
                 http3: None,
                 grpc: None,
                 raw: None,
-                observability: None,
+                telemetry_sampling: None,
             },
             ListenerConfig {
                 id: "http-in".into(),
@@ -900,7 +934,7 @@ mod tests {
                 http3: None,
                 grpc: None,
                 raw: None,
-                observability: None,
+                telemetry_sampling: None,
             },
             ListenerConfig {
                 id: "raw-in".into(),
@@ -919,11 +953,44 @@ mod tests {
                 http3: None,
                 grpc: None,
                 raw: None,
-                observability: None,
+                telemetry_sampling: None,
             },
         ];
 
-        // 1. Valid: fault_injection on both gRPC and HTTP listeners
+        let plugins = vec![
+            crate::post_sync::plugin::PluginConfig {
+                id: "fi-edge".into(),
+                kind: "fault_injection".into(),
+                config: serde_json::json!({}),
+            },
+            crate::post_sync::plugin::PluginConfig {
+                id: "cache-lookup-edge".into(),
+                kind: "http_cache_lookup".into(),
+                config: serde_json::json!({}),
+            },
+            crate::post_sync::plugin::PluginConfig {
+                id: "cache-store-edge".into(),
+                kind: "http_cache_store".into(),
+                config: serde_json::json!({}),
+            },
+            crate::post_sync::plugin::PluginConfig {
+                id: "resp-mut-edge".into(),
+                kind: "response_header_mutation".into(),
+                config: serde_json::json!({}),
+            },
+            crate::post_sync::plugin::PluginConfig {
+                id: "term-edge".into(),
+                kind: "request_termination".into(),
+                config: serde_json::json!({}),
+            },
+            crate::post_sync::plugin::PluginConfig {
+                id: "bg-metrics".into(),
+                kind: "metrics_exporter".into(),
+                config: serde_json::json!({}),
+            },
+        ];
+
+        // 1. Valid: fi-edge (kind: fault_injection) on both gRPC and HTTP listeners
         let valid_l7_routes = vec![
             RouteConfig {
                 id: "grpc-route".into(),
@@ -937,7 +1004,7 @@ mod tests {
                 timeouts: Default::default(),
                 upstream: "order-grpc".into(),
                 session_affinity: None,
-                plugins: vec!["fault_injection".into()],
+                plugins: vec!["fi-edge".into()],
             },
             RouteConfig {
                 id: "http-route".into(),
@@ -950,10 +1017,10 @@ mod tests {
                 timeouts: Default::default(),
                 upstream: "web-backend".into(),
                 session_affinity: None,
-                plugins: vec!["fault_injection".into()],
+                plugins: vec!["fi-edge".into()],
             },
         ];
-        assert!(validate_routes_with_listeners(&valid_l7_routes, &listeners).is_ok());
+        assert!(validate_routes_with_plugins(&valid_l7_routes, &plugins, &listeners).is_ok());
 
         // 2. Invalid: fault_injection on a Raw L4 listener -> MUST FAIL!
         let invalid_raw_routes = vec![RouteConfig {
@@ -964,9 +1031,9 @@ mod tests {
             timeouts: Default::default(),
             upstream: "raw-backend".into(),
             session_affinity: None,
-            plugins: vec!["fault_injection".into()],
+            plugins: vec!["fi-edge".into()],
         }];
-        let err = validate_routes_with_listeners(&invalid_raw_routes, &listeners);
+        let err = validate_routes_with_plugins(&invalid_raw_routes, &plugins, &listeners);
         assert!(err.is_err());
         assert!(
             err.unwrap_err()
@@ -987,12 +1054,12 @@ mod tests {
             upstream: "order-grpc".into(),
             session_affinity: None,
             plugins: vec![
-                "http_cache_lookup".into(),
-                "http_cache_store".into(),
-                "response_header_mutation".into(),
+                "cache-lookup-edge".into(),
+                "cache-store-edge".into(),
+                "resp-mut-edge".into(),
             ],
         }];
-        let err3 = validate_routes_with_listeners(&invalid_cache_routes, &listeners);
+        let err3 = validate_routes_with_plugins(&invalid_cache_routes, &plugins, &listeners);
         assert!(err3.is_err());
         assert!(
             err3.unwrap_err()
@@ -1000,7 +1067,7 @@ mod tests {
                 .contains("strictly restricted to 'http'")
         );
 
-        // 5. Invalid: request_termination on a gRPC listener -> MUST FAIL!
+        // 4. Invalid: request_termination on a gRPC listener -> MUST FAIL!
         let invalid_term_routes = vec![RouteConfig {
             id: "bad-grpc-term-route".into(),
             kind: "l7".into(),
@@ -1012,15 +1079,40 @@ mod tests {
             timeouts: Default::default(),
             upstream: "order-grpc".into(),
             session_affinity: None,
-            plugins: vec!["request_termination".into()],
+            plugins: vec!["term-edge".into()],
         }];
-        let err4 = validate_routes_with_listeners(&invalid_term_routes, &listeners);
+        let err4 = validate_routes_with_plugins(&invalid_term_routes, &plugins, &listeners);
         assert!(err4.is_err());
         assert!(
             err4.unwrap_err()
                 .to_string()
                 .contains("strictly restricted to 'http'")
         );
+
+        // 5. Invalid: attaching a background plugin to a route or referencing unknown plugin ID -> MUST FAIL!
+        let bg_route = vec![RouteConfig {
+            id: "bad-bg-route".into(),
+            kind: "l7".into(),
+            listener: "http-in".into(),
+            match_rule: RouteMatch::default(),
+            timeouts: Default::default(),
+            upstream: "web-backend".into(),
+            session_affinity: None,
+            plugins: vec!["bg-metrics".into()],
+        }];
+        assert!(validate_routes_with_plugins(&bg_route, &plugins, &listeners).is_err());
+
+        let unknown_route = vec![RouteConfig {
+            id: "bad-unknown-plugin".into(),
+            kind: "l7".into(),
+            listener: "http-in".into(),
+            match_rule: RouteMatch::default(),
+            timeouts: Default::default(),
+            upstream: "web-backend".into(),
+            session_affinity: None,
+            plugins: vec!["non-existent-id".into()],
+        }];
+        assert!(validate_routes_with_plugins(&unknown_route, &plugins, &listeners).is_err());
     }
 
     #[test]

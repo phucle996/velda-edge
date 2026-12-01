@@ -480,6 +480,7 @@ mod tests {
         let long_key = "k".repeat(4096);
         let cfg = PluginConfig {
             id: "api_key_auth".to_string(),
+            kind: "api_key_auth".to_string(),
             config: json!({
                 "mode": "local",
                 "header_name": "authorization",
@@ -650,6 +651,7 @@ mod tests {
 
         let cfg = PluginConfig {
             id: "api_key_auth".to_string(),
+            kind: "api_key_auth".to_string(),
             config: json!({
                 "mode": "external",
                 "etp_id": "redis-auth",
@@ -783,6 +785,7 @@ mod tests {
 
         let cfg = PluginConfig {
             id: "api_key_auth".to_string(),
+            kind: "api_key_auth".to_string(),
             config: json!({
                 "mode": "external",
                 "etp_id": "upstash-auth",
@@ -813,6 +816,7 @@ mod tests {
         // Unwired external ETP obeys fallback_behavior ("allow" vs "reject").
         let allow_cfg = PluginConfig {
             id: "api_key_auth".to_string(),
+            kind: "api_key_auth".to_string(),
             config: json!({
                 "mode": "external",
                 "etp_id": "missing-etp",
@@ -895,6 +899,7 @@ mod tests {
         let vault_plugin: Arc<dyn PreUpstreamPlugin> = Arc::new(
             ApiKeyAuthPlugin::from_config(&PluginConfig {
                 id: "api_key_auth".to_string(),
+                kind: "api_key_auth".to_string(),
                 config: json!({
                     "mode": "external",
                     "etp_id": "vault-kv",
@@ -973,6 +978,7 @@ mod tests {
         let s3_plugin: Arc<dyn PreUpstreamPlugin> = Arc::new(
             ApiKeyAuthPlugin::from_config(&PluginConfig {
                 id: "api_key_auth".to_string(),
+                kind: "api_key_auth".to_string(),
                 config: json!({
                     "mode": "external",
                     "etp_id": "s3-keys",
@@ -1062,6 +1068,7 @@ mod tests {
         let pg_plugin: Arc<dyn PreUpstreamPlugin> = Arc::new(
             ApiKeyAuthPlugin::from_config(&PluginConfig {
                 id: "api_key_auth".to_string(),
+                kind: "api_key_auth".to_string(),
                 config: json!({
                     "mode": "external",
                     "etp_id": "pg-keys",

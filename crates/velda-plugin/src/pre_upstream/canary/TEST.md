@@ -4,10 +4,10 @@
 
 | Scope | Location | Verified Invariants | Command |
 | :--- | :--- | :--- | :--- |
-| **Plugin Behavior & Strict Boundaries (3 tests)** | `crates/velda-plugin/src/pre_upstream/canary/plugin.rs` | 1. All 5 header rules force canary even when `hash_headers` are absent; missing/partial/blank `hash_headers` stay 100% deterministically on baseline (`0` PRNG fallback); `AccessLevel::Read` preserves headers verbatim.<br>2. Multi-header (`["x-tenant-id", "x-user-id"]`) 20,000-pair distribution matches `125‰`, and increasing `ratio` `125 -> 350` keeps 100% of prior canary users pinned.<br>3. Rejects `ratio: 0`, `ratio: 1000`, `ratio: 1001`, empty `hash_headers: []`, unknown legacy field (`hash_strategy`), and whitespace rule values; rejects missing target upstream and resolves dense `u16` index directly inside `CanaryPlugin::from_config`. | `cargo test -p velda-plugin --lib canary` |
-| **Schema Validation (138 tests)** | `crates/velda-plugin/src/pre_upstream/canary/validation.rs` & `validation` module | Full pre-sync config validation suite (`CanarySchemaConfig` with `#[serde(deny_unknown_fields)]`). | `cargo test -p velda-plugin --lib validation` |
-| **Edge Runtime Wiring (3 tests)** | `crates/velda-edge/src/runtime/plugin.rs` | Plugin table assembly and upstream wiring invariants. | `cargo test -p velda-edge --lib runtime::plugin` |
-| **Hot-Path ASM Invariant** | `target/release/deps/velda_plugin-*.s` | Confirms `0` `alloc::*` heap calls, `0` `divq`, `0` `ud2`, `0` `lock *`, `0` TLS lookups (`__tls_get_addr`), and BMI2 `mulxq $1000` in `CanaryPlugin::on_upstream_request`. | `audit_asm.py <file.s> --symbol ...` |
+| **Plugin Behavior & Strict Boundaries (`4` tests)** | `crates/velda-plugin/src/pre_upstream/canary/plugin.rs` & `pre_upstream/mod.rs` | 1. Exact `name` + `value` header rules (ASCII case-insensitive, OWS-trimmed) force canary even when `hash_headers` are absent while prefix/suffix/substring near-misses stay on baseline; missing/partial/blank `hash_headers` stay 100% deterministically on baseline (`0` PRNG fallback); `AccessLevel::Read` preserves headers verbatim.<br>2. Multi-header (`["x-tenant-id", "x-user-id"]`) 20,000-pair distribution matches `125‰`, and increasing `ratio` `125 -> 350` keeps 100% of prior canary users pinned.<br>3. Rejects `ratio: 0`, `ratio: 1000`, `ratio: 1001`, empty `hash_headers: []`, unknown/legacy fields (`hash_strategy`, `operator`), and whitespace rule values; allows custom instance `id` (`"canary_main"`) paired with `"kind": "canary"`, rejects missing target upstream, and resolves dense `u16` index directly inside `CanaryPlugin::from_config`.<br>4. Verifies packed `u32` target preservation alongside `request_mirror` and cancellation on reject. | `cargo test -p velda-plugin canary` |
+| **Schema Validation & Sync Cross-Domain Checks (`76+24` tests)** | `crates/velda-plugin/src/pre_upstream/canary/validation.rs`, `velda-sync` | Pre-sync config validation (`CanarySchemaConfig` with `#[serde(deny_unknown_fields)]`, exact `{ "name", "value" }` rules), multi-instance `"kind": "canary"` (`canary-orders` & `canary-payments`), route resolution by instance `id`, `http1 -> http2` canary upstream allowance, and rejection of missing `canary_upstream` ID. | `cargo test -p velda-sync` |
+| **Edge Runtime Wiring & Multi-Instance Plan (`3` tests)** | `crates/velda-edge/src/runtime/plugin.rs`, `pipeline/http2/downstream.rs` | `test_build_plugin_table_supports_multi_instance_id_and_kind_across_all_phases` (two routes with distinct `canary-orders`/`canary-payments`, `ip-orders`/`ip-payments`, `cors-orders`) and `test_h2_canary_target_missing_resolution`. | `cargo test -p velda-edge --lib runtime::plugin` |
+| **Hot-Path ASM Invariant** | `target/release/deps/velda_plugin-435d52d5c98ba3f1.s` | Confirms `388` total instructions (`152 B` stack), `0` `jmpq *%reg` jump tables, `0` `alloc::*` heap calls, `0` `divq`, `0` `ud2`, `0` `lock *`, `0` TLS lookups (`__tls_get_addr`), BMI2 `mulxq $1000`, `movw %ax, (%rcx)` target write, and `0` `contains_ascii_icase`. | `RUSTFLAGS="-C target-cpu=x86-64-v3" cargo rustc -p velda-plugin --release --lib -- --emit=asm` |
 
 ---
 
@@ -15,24 +15,25 @@
 
 | Test Case | Verified Component | Result |
 | :--- | :--- | :--- |
-| **Canary Canonical ID Rejection** | `velda-sync` (`plugins.json`) | Rejected non-canonical `"id": "canary_main"` safely while preserving LKG state (`Unknown plugin ID 'canary_main'`). |
-| **Dense `u16` Direct Construction** | `velda-plugin::instantiate_plugin` + `velda-edge/src/runtime/plugin.rs` | Resolved `backend-canary` -> plain `canary_upstream_id: u16` directly at `CanaryPlugin::from_config` after core `upstreams` load. |
-| **Core-First Sync Validation** | `velda-sync/src/sync.rs` | Reconciles `listeners -> upstreams -> tls/etp -> routes -> plugins` and rejects orphan `canary_upstream` references in `velda-sync` before publication. |
+| **Explicit `kind` & Instance ID Routing** | `velda-sync` (`plugins.json` + `routes.json`) | Legacy `plugins.json` without explicit `"kind"` rejected cleanly (`missing field kind`); routes reference custom instance IDs across `pre_route`, `pre_upstream`, and `post_response`. |
+| **Dense `u16` Direct Construction** | `velda-plugin::instantiate_plugin` + `velda-edge/src/runtime/plugin.rs` | Resolved `canary_upstream` -> plain `canary_upstream_id: u16` directly at `CanaryPlugin::from_config` after core `upstreams` load. |
+| **Upstream ID Presence Verification** | `velda-sync/src/sync.rs` | Verifies `canary_upstream` exists in `upstreams.json` without blocking protocol evolution (e.g., `http1` baseline + `http2` canary), preserving LKG on missing IDs. |
 
 ---
 
-## 3. Isolated Dual-Node KVM End-to-End Test Matrix
+## 3. Isolated Dual-Node KVM End-to-End & Adversarial Matrix (`EC01`–`EC07`)
 
-Executed live between `velda-obs` (`wrk` / Python HTTP client / `curl` -> `velda-gw:18080`) and dual symmetric HTTP/1.1 backends (`base` on `192.168.122.20:18081`, `canary` on `192.168.122.20:18091`):
+Executed live between `velda-obs` and `velda-gw` (`x86-64-v3` release binaries) against independent 4-worker Nginx backends (`:18081` `base`, `:18091` `canary`, `:18093` `mirror`), H2C backend `:8082` (`pong`), and closed port `:18099`:
 
-| Test Case | Setup | Assertion | Measured Result |
+| Test ID | Scenario & Setup | Assertion | Measured Result |
 | :--- | :--- | :--- | :--- |
-| **Strict Missing-Header Safety (No Fallback)** | `ratio: 500`, `hash_headers: ["x-tenant-id", "x-user-id"]`, 20 requests each with `{}` or `{"X-Tenant-Id": "acme"}` or `{"X-User-Id": "user-1"}` | Missing any configured header routes 100% safely to `backend-base`. | **20/20 `base`** for every missing/partial combination (`PASS`) |
-| **5 Rule Operators** | Matching `equals`, `prefix`, `suffix`, `contains`, `exists` headers with `hash_headers` absent | All 5 matchers force `backend-canary`. | **5/5 `canary`** (`PASS`) |
-| **Zero Header Mutation** | `GET /inspect` with `X-Canary-Eq: true`, `X-User-Id: alice-99` | Upstream receives exact client headers without proxy-injected canary markers. | Reflected exact client headers on `upstream: "canary"` |
-| **Single-Header Split (`wrk`)** | `ratio: 200`, `hash_headers: ["x-user-id"]`, `4,096` users, `447k` reqs | Routes near `200‰` deterministically. | `base=353,484`, `canary=93,929` (**`209.94‰`**) |
-| **Multi-Header Fold Split (`wrk`)** | `ratio: 200`, `hash_headers: ["x-tenant-id", "x-user-id"]`, `4,096` pairs, `476k` reqs | Folds both headers cleanly near `200‰`. | `base=378,773`, `canary=97,396` (**`204.54‰`**) |
-| **Session Stickiness** | `20` repeated requests each for `prod-user-00000` (base) and `prod-user-00001` (canary) | Zero cross-upstream drift for identical key. | `prod-user-00000 -> {'base'}`, `prod-user-00001 -> {'canary'}` |
+| **`EC01`** | **Multi-Instance `id`+`kind` & Sync Rejections**: two `kind: "canary"` instances (`canary-orders -> backend-canary`, `canary-payments -> backend-mirror`) + negative sync tests (`dup-id` duplicate & `ghost-upstream`) | Distinct routes isolate independent targets; duplicate plugin ID & unknown `canary_upstream` fail validation cleanly without writing runtime `.bin` | `/orders` -> `canary` (w/ hdr), `base` (missing); `/payments` -> `mirror` (`gold`), `base` (none); both invalid configs `REJECTED` (`PASS`) |
+| **`EC02`** | **Cross-Protocol Canary Upgrade (`http1 -> http2`)**: `orders-rt` baseline `backend-base` (`http1`) + `canary_upstream: backend-h2` (`http2` H2C `:8082`, triggered by `x-proto: h2`) | Sync compiles without rejecting protocol difference; HTTP/1.1 client transparently upgrades to HTTP/2 canary upstream on rule match | Baseline: `200 "base"`; Canary rule hit: `200 "pong"` over H2C (`PASS`) |
+| **`EC03`** | **Packed `u32` Target Sharing (`canary` + `request_mirror`)**: route chains `["canary-hdr", "mirror-100"]` (`100%` mirror to `:18093`); 25 baseline + 25 canary requests | Setting upper/lower primary target preserves mirror bits simultaneously on both baseline and canary paths | Origin counters: `base=25`, `canary=25`, `mirror=50` exact (`PASS`) |
+| **`EC04`** | **OWS Rules, Omitted `value` (`exists`), Multi-Value & Hash Parity**: OWS-padded `x-mode: "  alpha\t "`, empty `x-debug:`, case-insensitive `contains`, duplicate `x-beta` headers, and 100 `x-user-id` pairs raw vs OWS-padded | All 4 rule edge cases route to `canary`; OWS padding around hash keys produces 0 cohort drift | `4/4` rule cases `canary`; **`0/100`** hash OWS mismatches (`PASS`) |
+| **`EC05`** | **Missing / Partial / Blank-Space Hash Safety (`ratio: 999`)**: 60 reqs each with both headers missing, one missing, and whitespace-only (`"\t   "`), plus 50 valid pairs | Missing or whitespace-only `hash_headers` never leak to canary even at `99.9%` ratio | `0/60` both missing, `0/60` one missing, `0/60` blank OWS (`0%` leak); `50/50` valid hit canary (`PASS`) |
+| **`EC06`** | **Boundary `1‰` / `200‰` / `999‰` & Monotonic `100 -> 300 -> 800`**: 5,000 distinct keys per boundary ratio; 1,000 keys re-tested across live config reloads `100 -> 300 -> 800` | Empirical counts track target permille; widening rollout preserves 100% of earlier canary keys | `1‰`: `3/5000` (`0.6‰`), `200‰`: `965/5000` (`193.0‰`), `999‰`: `4992/5000` (`998.4‰`); cohort `89 -> 307 -> 796` with **`0`** regressions (`PASS`) |
+| **`EC07`** | **Closed Canary Upstream Fail-Closed**: `canary_upstream` points to closed TCP port `:18099` (`RST`); 10 baseline + 10 `x-canary: true` requests | Down canary returns `502` and NEVER silently falls back to `backend-base`, while healthy baseline requests stay `200` | `10/10` baseline `200`, `10/10` canary `502`, `origin_base_hits = 10` (`PASS`) |
 
 ---
 
@@ -45,6 +46,6 @@ cargo clippy -p velda-plugin -p velda-sync -p velda-edge --all-targets --all-fea
 
 # Unit & Integration Tests
 cargo test -p velda-plugin --lib canary
-cargo test -p velda-plugin --lib validation
+cargo test -p velda-sync
 cargo test -p velda-edge --lib runtime::plugin
 ```

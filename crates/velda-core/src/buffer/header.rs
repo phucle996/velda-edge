@@ -46,6 +46,10 @@ pub const TAG_BYTE_BYPASS_BIT: u8 = 1u8 << 7;
 /// Lower 7 bits of each `u8` tag storing the non-zero folded header name fingerprint (`1..=127`).
 const TAG_BYTE_HASH_MASK: u8 = 0x7F;
 
+/// Bit 31 of `HeaderWorkspace::proto_mask` reserved as the wire-indexed trust bit.
+/// Generic mutators (`insert`, `append`, `remove`) clear this bit unless explicitly bypassed.
+pub const PROTO_MASK_INDEXED: u32 = 1 << 31;
+
 /// Maximum `DEFAULT_HEADER_CAPACITY` buffers cached per worker thread in the local LIFO pool.
 const LOCAL_POOL_MAX_BUFFERS: usize = 64;
 
@@ -501,6 +505,8 @@ pub struct HeaderWorkspace {
     slots_offset: usize,
     len: u16,
     cap: u16,
+    /// Protocol-owned 32-bit header presence bitmask (set by wire decoders; 0 = unindexed).
+    proto_mask: u32,
     pub ingress_time_nanos: u64,
 }
 
@@ -544,6 +550,7 @@ impl Clone for HeaderWorkspace {
             slots_offset: block.slots_offset,
             len: self.len,
             cap: block.cap,
+            proto_mask: self.proto_mask,
             ingress_time_nanos: self.ingress_time_nanos,
         };
         block.cap = 0;
@@ -589,6 +596,7 @@ impl HeaderWorkspace {
             slots_offset: block.slots_offset,
             len: 0,
             cap: block.cap,
+            proto_mask: 0,
             ingress_time_nanos,
         };
         block.cap = 0;
@@ -849,6 +857,7 @@ impl HeaderWorkspace {
         value: HeaderValue,
         bypass: bool,
     ) -> Option<HeaderValue> {
+        self.proto_mask &= !PROTO_MASK_INDEXED;
         let tag = if bypass {
             tag7 | TAG_BYTE_BYPASS_BIT
         } else {
@@ -889,6 +898,7 @@ impl HeaderWorkspace {
 
     #[inline]
     fn append_internal(&mut self, name: HeaderName, value: HeaderValue, bypass: bool) -> bool {
+        self.proto_mask &= !PROTO_MASK_INDEXED;
         let len = self.len as usize;
         if len >= self.cap as usize && !self.grow_cold() {
             return false;
@@ -906,6 +916,7 @@ impl HeaderWorkspace {
 
     #[inline]
     fn remove_by_name(&mut self, name_str: &str) -> Option<HeaderValue> {
+        self.proto_mask &= !PROTO_MASK_INDEXED;
         let tag7 = fold_tag_hash7(header_key(name_str.as_bytes()));
         let first_idx = self.find_first(tag7, name_str)?;
         let first_val = self.remove_at_shift(first_idx).map(|s| s.value);
@@ -1020,8 +1031,33 @@ impl HeaderWorkspace {
         self.cap as usize
     }
 
+    /// Returns the protocol-owned 32-bit header presence bitmask (`0` when unindexed).
+    #[inline(always)]
+    pub const fn proto_mask(&self) -> u32 {
+        self.proto_mask
+    }
+
+    /// Sets the entire protocol-owned 32-bit header presence bitmask.
+    #[inline(always)]
+    pub fn set_proto_mask(&mut self, mask: u32) {
+        self.proto_mask = mask;
+    }
+
+    /// ORs protocol-owned header presence bits into `proto_mask`.
+    #[inline(always)]
+    pub fn set_proto_mask_bits(&mut self, bits: u32) {
+        self.proto_mask |= bits;
+    }
+
+    /// Clears protocol-owned header presence bits in `proto_mask`.
+    #[inline(always)]
+    pub fn clear_proto_mask_bits(&mut self, bits: u32) {
+        self.proto_mask &= !bits;
+    }
+
     #[inline(always)]
     pub fn clear(&mut self) {
+        self.proto_mask = 0;
         let n = self.len as usize;
         if n == 0 {
             return;
@@ -1107,6 +1143,26 @@ impl HeaderWorkspace {
         let name_str = name.as_str();
         let tag7 = fold_tag_hash7(header_key(name_str.as_bytes()));
         self.find_first(tag7, name_str).is_some()
+    }
+
+    /// Removes all matching entries using a pre-hashed [`HeaderKey`] (zero runtime hash).
+    #[inline]
+    pub fn remove_prehashed(&mut self, key: &HeaderKey) -> Option<HeaderValue> {
+        let first_idx = self.find_first_name(key.tag7, &key.name)?;
+        let first_val = self.remove_at_shift(first_idx).map(|s| s.value);
+
+        let mut i = first_idx;
+        while i < self.len as usize {
+            let cur_tag = self.tag_at(i);
+            let is_dup = (cur_tag & TAG_BYTE_HASH_MASK) == key.tag7
+                && self.slots().get(i).is_some_and(|s| s.name == key.name);
+            if is_dup {
+                let _ = self.remove_at_shift(i);
+            } else {
+                i += 1;
+            }
+        }
+        first_val
     }
 
     /// Checks header existence using a pre-hashed [`HeaderKey`] (zero runtime hash).
@@ -1335,6 +1391,32 @@ impl HeaderWorkspace {
         let _ = self.insert_internal_tag7(TAG7_REQ_ID, X_REQUEST_ID, req_id, true);
     }
 
+    /// Compacts entries in place, retaining only slots for which `predicate` returns `true`.
+    #[inline]
+    pub fn retain<F: FnMut(&HeaderName, &HeaderValue) -> bool>(&mut self, mut predicate: F) {
+        let n = self.len as usize;
+        let mut write_idx = 0usize;
+        unsafe {
+            let tags_ptr = self.ptr.as_ptr();
+            let slots_ptr = self.ptr.as_ptr().add(self.slots_offset) as *mut HeaderSlot;
+            for read_idx in 0..n {
+                let slot_ref = &*slots_ptr.add(read_idx);
+                if predicate(&slot_ref.name, &slot_ref.value) {
+                    if write_idx != read_idx {
+                        let tag = *tags_ptr.add(read_idx);
+                        std::ptr::write(tags_ptr.add(write_idx), tag);
+                        let moved = std::ptr::read(slots_ptr.add(read_idx));
+                        std::ptr::write(slots_ptr.add(write_idx), moved);
+                    }
+                    write_idx += 1;
+                } else {
+                    std::ptr::drop_in_place(slots_ptr.add(read_idx));
+                }
+            }
+        }
+        self.len = write_idx as u16;
+    }
+
     /// Compacts entries in place, retaining only slots marked with [`TAG_BYTE_BYPASS_BIT`].
     ///
     /// Protocol-blind primitive used by HTTP/gRPC rejection handlers before stamping protocol headers.
@@ -1360,6 +1442,7 @@ impl HeaderWorkspace {
             }
         }
         self.len = write_idx as u16;
+        self.proto_mask = 0;
     }
 
     /// Resets workspace for reuse, returning oversized spike buffers to a clean 32-slot block.

@@ -507,6 +507,7 @@ mod tests {
     fn test_optional_double_submit_multi_cookie_headers_http2() {
         let plugin = CsrfPlugin::from_config(&PluginConfig {
             id: "csrf".into(),
+            kind: "csrf".into(),
             config: serde_json::json!({
                 "safe_methods": ["GET", "HEAD"],
                 "trusted_origins": [],

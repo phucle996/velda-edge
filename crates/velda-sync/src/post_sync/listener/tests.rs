@@ -19,7 +19,8 @@ fn cfg(id: &str, addr: &str, transport_proto: &str, app_proto: &str) -> Listener
         grpc: None,
         http3: None,
         raw: None,
-        observability: None,
+        telemetry_sampling: (app_proto != "raw")
+            .then_some(ListenerTelemetrySamplingConfig { rate: 1.0 }),
     }
 }
 
@@ -33,6 +34,7 @@ fn test_parse_valid_listeners() {
             "transport": { "protocol": "TCP" },
             "application": { "protocol": "HTTP1", "version": "1.1", "streaming": [] },
             "tls": { "enabled": false },
+            "telemetry_sampling": { "rate": 1.0 },
             "http1": {
                 "max_body_size": 10485760,
                 "max_header_size": 65536,
@@ -63,7 +65,8 @@ fn test_omitted_protocol_block_is_valid() {
             "address": "0.0.0.0:80",
             "transport": { "protocol": "tcp" },
             "application": { "protocol": "http1", "streaming": [] },
-            "tls": { "enabled": false }
+            "tls": { "enabled": false },
+            "telemetry_sampling": { "rate": 1.0 }
         }]
     }"#;
 
@@ -83,6 +86,7 @@ fn test_conflicting_protocols_rejected() {
             "transport": { "protocol": "tcp" },
             "application": { "protocol": "http1", "streaming": [] },
             "tls": { "enabled": false },
+            "telemetry_sampling": { "rate": 1.0 },
             "http2": {
                 "max_concurrent_streams": 256
             }
@@ -228,6 +232,7 @@ fn test_http_family_listener_validation() {
             "transport": { "protocol": "tcp" },
             "application": { "protocol": "http", "streaming": ["server"] },
             "tls": { "enabled": true },
+            "telemetry_sampling": { "rate": 1.0 },
             "http1": {
                 "max_body_size": 10485760,
                 "max_header_size": 65536
@@ -289,6 +294,7 @@ fn test_alt_svc_config_parsing_and_validation() {
             "transport": { "protocol": "tcp" },
             "application": { "protocol": "http", "streaming": [] },
             "tls": { "enabled": true },
+            "telemetry_sampling": { "rate": 1.0 },
             "http1": {
                 "alt_svc": {
                     "port": 8443,
@@ -365,7 +371,7 @@ fn test_alt_svc_config_parsing_and_validation() {
 }
 
 #[test]
-fn test_observability_sampling_parse_validate_and_binary_roundtrip() {
+fn test_telemetry_sampling_parse_validate_and_binary_roundtrip() {
     let json = r#"{
         "schema_version": 1,
         "listeners": [
@@ -375,16 +381,7 @@ fn test_observability_sampling_parse_validate_and_binary_roundtrip() {
                 "transport": { "protocol": "tcp" },
                 "application": { "protocol": "http", "streaming": [] },
                 "tls": { "enabled": false },
-                "observability": {
-                    "sampling": {
-                        "default": 1.0,
-                        "statuses": {
-                            "completed": 0.01,
-                            "route_not_found": 0.1
-                        },
-                        "shed": 0.01
-                    }
-                }
+                "telemetry_sampling": { "rate": 0.01 }
             },
             {
                 "id": "grpc-sampled",
@@ -392,16 +389,7 @@ fn test_observability_sampling_parse_validate_and_binary_roundtrip() {
                 "transport": { "protocol": "tcp" },
                 "application": { "protocol": "grpc", "streaming": [] },
                 "tls": { "enabled": false },
-                "observability": {
-                    "sampling": {
-                        "default": 1.0,
-                        "statuses": {
-                            "completed": 0.01,
-                            "route_not_found": 0.1
-                        },
-                        "shed": 0.01
-                    }
-                }
+                "telemetry_sampling": { "rate": 0.25 }
             }
         ]
     }"#;
@@ -416,7 +404,7 @@ fn test_observability_sampling_parse_validate_and_binary_roundtrip() {
 }
 
 #[test]
-fn test_observability_sampling_validation_errors() {
+fn test_telemetry_sampling_validation_errors() {
     // 1. Out of range rate
     let out_of_range = r#"{
         "schema_version": 1,
@@ -426,7 +414,7 @@ fn test_observability_sampling_validation_errors() {
             "transport": { "protocol": "tcp" },
             "application": { "protocol": "http1", "streaming": [] },
             "tls": { "enabled": false },
-            "observability": { "sampling": { "statuses": { "completed": 1.5 } } }
+            "telemetry_sampling": { "rate": 1.5 }
         }]
     }"#;
     let mut ls = parse_listeners(out_of_range.as_bytes()).unwrap();
@@ -434,30 +422,29 @@ fn test_observability_sampling_validation_errors() {
         validate_listeners(&mut ls)
             .unwrap_err()
             .to_string()
-            .contains("completed")
+            .contains("rate")
     );
 
-    // 2. Unknown internal status name rejected
-    let bad_status = r#"{
+    // 2. Omitted telemetry_sampling on L7 listener rejected (no silent fallback)
+    let missing_sampling = r#"{
         "schema_version": 1,
         "listeners": [{
-            "id": "bad-status",
+            "id": "missing-sampling",
             "address": "127.0.0.1:61451",
             "transport": { "protocol": "tcp" },
             "application": { "protocol": "http", "streaming": [] },
-            "tls": { "enabled": false },
-            "observability": { "sampling": { "statuses": { "unknown_code": 0.1 } } }
+            "tls": { "enabled": false }
         }]
     }"#;
-    let mut ls = parse_listeners(bad_status.as_bytes()).unwrap();
+    let mut ls = parse_listeners(missing_sampling.as_bytes()).unwrap();
     assert!(
         validate_listeners(&mut ls)
             .unwrap_err()
             .to_string()
-            .contains("unknown internal status")
+            .contains("must explicitly declare 'telemetry_sampling'")
     );
 
-    // 3. Raw listener rejects sampling
+    // 3. Raw listener rejects telemetry_sampling
     let raw_sampling = r#"{
         "schema_version": 1,
         "listeners": [{
@@ -466,7 +453,7 @@ fn test_observability_sampling_validation_errors() {
             "transport": { "protocol": "tcp" },
             "application": { "protocol": "raw", "streaming": [] },
             "tls": { "enabled": false },
-            "observability": { "sampling": { "default": 0.1 } }
+            "telemetry_sampling": { "rate": 0.1 }
         }]
     }"#;
     let mut ls = parse_listeners(raw_sampling.as_bytes()).unwrap();
@@ -474,7 +461,7 @@ fn test_observability_sampling_validation_errors() {
         validate_listeners(&mut ls)
             .unwrap_err()
             .to_string()
-            .contains("does not support observability sampling")
+            .contains("does not support telemetry_sampling")
     );
 
     // 4. Unknown field rejected at parse time (deny_unknown_fields)
@@ -486,7 +473,7 @@ fn test_observability_sampling_validation_errors() {
             "transport": { "protocol": "tcp" },
             "application": { "protocol": "http", "streaming": [] },
             "tls": { "enabled": false },
-            "observability": { "sampling": { "http": { "2xx": 0.1 } } }
+            "telemetry_sampling": { "rate": 0.1, "extra": true }
         }]
     }"#;
     assert!(parse_listeners(unknown_key.as_bytes()).is_err());

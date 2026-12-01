@@ -4,7 +4,7 @@
 //! JSON Config ──► CanarySchemaConfig ──► validate_canary_config()
 //!   ├─ canary_upstream : non-empty upstream pool ID
 //!   ├─ ratio           : integer 1..=999 (permille: 1 = 0.1%, 250 = 25%, 999 = 99.9%)
-//!   ├─ rules           : RFC 9110 header rules (`equals`|`prefix`|`suffix`|`contains`|`exists`)
+//!   ├─ rules           : exact RFC 9110 header key + value match rules on HeaderWorkspace
 //!   └─ hash_headers    : non-empty RFC 9110 header names required for multi-header hashing
 //! ```
 
@@ -13,15 +13,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::PluginError;
 
-/// Declarative rule matching on request headers to force canary routing.
+/// Declarative exact header match rule (`name` + `value`) on `HeaderWorkspace`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CanaryHeaderRuleConfig {
     /// Header field name in `HeaderWorkspace`.
     pub name: String,
-    /// Matching operator: `"equals"`, `"prefix"`, `"suffix"`, `"contains"`, or `"exists"`.
-    pub operator: String,
-    /// Target byte pattern (ignored when `operator` is `"exists"`).
+    /// Exact header value matched against OWS-trimmed bytes (ASCII case-insensitive).
     pub value: String,
 }
 
@@ -34,6 +32,7 @@ pub struct CanarySchemaConfig {
     /// Traffic share routed to canary in parts-per-thousand (`1..=999`).
     pub ratio: u32,
     /// Header rules forcing immediate canary routing.
+    #[serde(default)]
     pub rules: Vec<CanaryHeaderRuleConfig>,
     /// Ordered non-empty list of RFC 9110 headers in `HeaderWorkspace` folded together for hashing.
     pub hash_headers: Vec<String>,
@@ -71,22 +70,10 @@ pub fn validate_canary_config(
             )));
         }
 
-        let op_lower = rule.operator.trim().to_ascii_lowercase();
-        match op_lower.as_str() {
-            "equals" | "prefix" | "suffix" | "contains" => {
-                if rule.value.trim().is_empty() {
-                    return Err(PluginError::Config(format!(
-                        "Plugin '{plugin_id}': rule at index {idx} with operator '{}' requires non-empty value",
-                        rule.operator
-                    )));
-                }
-            }
-            "exists" => {}
-            other => {
-                return Err(PluginError::Config(format!(
-                    "Plugin '{plugin_id}': rule at index {idx} has invalid operator '{other}'"
-                )));
-            }
+        if rule.value.trim().is_empty() {
+            return Err(PluginError::Config(format!(
+                "Plugin '{plugin_id}': rule at index {idx} requires non-empty value",
+            )));
         }
     }
 

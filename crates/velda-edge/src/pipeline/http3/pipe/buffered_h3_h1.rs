@@ -28,11 +28,12 @@ pub async fn serve(
 ) -> (L7Response, Option<(u128, u16)>, velda_core::InternalStatus) {
     // 1. Ensure mandatory Host header (RFC 9112 §7.1) for upstream HTTP/1.1
     let mut headers = req.headers.clone();
-    if !headers.contains_key(http::header::HOST)
+    if (!velda_http3::headers::h3_has_bit(headers.proto_mask(), velda_http3::headers::H3_BIT_HOST)
+        || !headers.contains_prehashed(&velda_http3::headers::H3_KEY_HOST))
         && let Some(host) = velda_http3::server::header::extract_host(&headers, &req.uri)
         && let Ok(hv) = HeaderValue::from_str(host)
     {
-        headers.insert(http::header::HOST, hv);
+        headers.insert_prehashed(&velda_http3::headers::H3_KEY_HOST, hv);
     }
 
     // 2. Acquire pooled HTTP/1.1 upstream connection

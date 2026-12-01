@@ -21,7 +21,7 @@ use crate::SyncError;
 
 // Re-export core plugin definitions and validation dispatcher from velda-plugin
 pub use velda_plugin::{
-    PluginConfig, canonical_protocol_family_for_id, is_known_plugin_id, validate_plugin_config,
+    PluginConfig, canonical_protocol_family_for_kind, is_known_plugin_kind, validate_plugin_config,
     validate_plugin_dependencies,
 };
 
@@ -136,6 +136,7 @@ pub fn validate_plugins(plugins: &mut [PluginConfig]) -> Result<(), SyncError> {
 
     for plugin in &mut *plugins {
         trim_in_place(&mut plugin.id);
+        trim_in_place(&mut plugin.kind);
 
         // Fail fast: empty plugin ID
         if plugin.id.is_empty() {
@@ -153,11 +154,22 @@ pub fn validate_plugins(plugins: &mut [PluginConfig]) -> Result<(), SyncError> {
             });
         }
 
-        // Fail fast: unknown plugin ID
-        if !is_known_plugin_id(&plugin.id) {
+        // Fail fast: empty plugin kind
+        if plugin.kind.is_empty() {
             return Err(SyncError::Validation {
                 domain: "plugins".into(),
-                reason: format!("Unknown plugin ID '{}'", plugin.id),
+                reason: format!("Plugin '{}' kind cannot be empty", plugin.id),
+            });
+        }
+
+        // Fail fast: unknown plugin kind
+        if !is_known_plugin_kind(&plugin.kind) {
+            return Err(SyncError::Validation {
+                domain: "plugins".into(),
+                reason: format!(
+                    "Unknown plugin kind '{}' for plugin '{}'",
+                    plugin.kind, plugin.id
+                ),
             });
         }
 
@@ -332,7 +344,8 @@ mod tests {
             "schema_version": 1,
             "plugins": [
                 {
-                    "id": " jwt_auth ",
+                    "id": " jwt-users ",
+                    "kind": " jwt_auth ",
                     "config": {
                         "algorithm": "HS256",
                         "secret_key": "valid-secret-key-for-test",
@@ -351,13 +364,41 @@ mod tests {
         let mut plugins = parse_plugins(json.as_bytes()).unwrap();
         assert_eq!(plugins.len(), 1);
         validate_plugins(&mut plugins).unwrap();
-        assert_eq!(plugins[0].id, "jwt_auth");
+        assert_eq!(plugins[0].id, "jwt-users");
+        assert_eq!(plugins[0].kind, "jwt_auth");
+
+        // Legacy plugins entry omitting explicit "kind" must be rejected cleanly.
+        let legacy_json = r#"{
+            "schema_version": 1,
+            "plugins": [{ "id": "canary", "config": {} }]
+        }"#;
+        assert!(parse_plugins(legacy_json.as_bytes()).is_err());
+
+        // Multiple custom instances of the same plugin kind (e.g. canary) must succeed.
+        let multi_canary = r#"{
+            "schema_version": 1,
+            "plugins": [
+                {
+                    "id": "canary-orders",
+                    "kind": "canary",
+                    "config": { "canary_upstream": "orders-v2", "ratio": 100, "hash_headers": ["x-user-id"] }
+                },
+                {
+                    "id": "canary-payments",
+                    "kind": "canary",
+                    "config": { "canary_upstream": "payments-v2", "ratio": 500, "hash_headers": ["x-tenant-id"] }
+                }
+            ]
+        }"#;
+        let mut canaries = parse_plugins(multi_canary.as_bytes()).unwrap();
+        validate_plugins(&mut canaries).unwrap();
     }
 
     #[test]
     fn test_unknown_plugin_id_fails() {
         let mut plugins = vec![PluginConfig {
             id: "unknown_custom_plugin".into(),
+            kind: "unknown_custom_plugin".into(),
             config: serde_json::json!({}),
         }];
 
@@ -372,6 +413,7 @@ mod tests {
         let tmp = tempdir().unwrap();
         let plugins = vec![PluginConfig {
             id: "jwt_auth".into(),
+            kind: "jwt_auth".into(),
             config: serde_json::json!({ "issuer": "auth.example.com", "secret_key": "valid-secret-key-for-test", "max_age": 3600 }),
         }];
 
@@ -395,7 +437,8 @@ mod tests {
             "schema_version": 1,
             "plugins": [
                 {
-                    "id": "metrics_exporter",
+                    "id": "prom-main",
+                    "kind": "metrics_exporter",
                     "config": {
                         "targets": [
                             {
@@ -436,6 +479,7 @@ mod tests {
         // 1. Valid request_termination config should succeed
         let mut plugins = vec![PluginConfig {
             id: "request_termination".into(),
+            kind: "request_termination".into(),
             config: serde_json::json!({
                 "status_code": 503,
                 "body": "Service Unavailable",
@@ -449,6 +493,7 @@ mod tests {
         // 2. Status code out of range (< 200 or > 599) should fail
         let mut invalid_status_plugins = vec![PluginConfig {
             id: "request_termination".into(),
+            kind: "request_termination".into(),
             config: serde_json::json!({
                 "status_code": 199,
                 "body": "Bad",
@@ -460,6 +505,7 @@ mod tests {
 
         let mut invalid_status_high = vec![PluginConfig {
             id: "request_termination".into(),
+            kind: "request_termination".into(),
             config: serde_json::json!({
                 "status_code": 600,
                 "body": "Bad",
@@ -472,6 +518,7 @@ mod tests {
         // 3. Unknown fields, 204 body, and forbidden framing headers must fail
         let mut unknown_field_plugins = vec![PluginConfig {
             id: "request_termination".into(),
+            kind: "request_termination".into(),
             config: serde_json::json!({
                 "status_code": 503,
                 "body": "down",
@@ -484,6 +531,7 @@ mod tests {
 
         let mut body_on_204_plugins = vec![PluginConfig {
             id: "request_termination".into(),
+            kind: "request_termination".into(),
             config: serde_json::json!({
                 "status_code": 204,
                 "body": "not allowed",
@@ -495,6 +543,7 @@ mod tests {
 
         let mut framing_hdr_plugins = vec![PluginConfig {
             id: "request_termination".into(),
+            kind: "request_termination".into(),
             config: serde_json::json!({
                 "status_code": 503,
                 "body": "",
@@ -509,6 +558,7 @@ mod tests {
     fn test_url_rewrite_validation() {
         let mut valid = vec![PluginConfig {
             id: "url_rewrite".into(),
+            kind: "url_rewrite".into(),
             config: serde_json::json!({
                 "path_rules": [{ "find": "/api/v1/", "replace": "/" }],
                 "query_mode": "keep",
@@ -521,6 +571,7 @@ mod tests {
 
         let mut legacy_unknown = vec![PluginConfig {
             id: "url_rewrite".into(),
+            kind: "url_rewrite".into(),
             config: serde_json::json!({
                 "path_rules": [],
                 "query_mode": "drop",
@@ -556,6 +607,7 @@ mod tests {
 
         let oauth2_cfg = |etp_id: &str| PluginConfig {
             id: "oauth2_introspection".into(),
+            kind: "oauth2_introspection".into(),
             config: serde_json::json!({
                 "etp_id": etp_id,
                 "client_id": "gw",

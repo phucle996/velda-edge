@@ -486,6 +486,7 @@ mod tests {
     fn test_from_config_full_deserialization() {
         let config = PluginConfig {
             id: "cors_preflight".into(),
+            kind: "cors_preflight".into(),
             config: json!({
                 "allowed_origins": ["https://*.example.com", "https://app.test.io"],
                 "allowed_methods": ["GET", "POST", "PUT", "DELETE"],
@@ -508,6 +509,7 @@ mod tests {
         // Incomplete config must fail validation
         let bad_config = PluginConfig {
             id: "cors_preflight".into(),
+            kind: "cors_preflight".into(),
             config: json!({}),
         };
         assert!(CorsPreflightPlugin::from_config(&bad_config).is_err());

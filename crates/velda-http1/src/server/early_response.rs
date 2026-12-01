@@ -321,10 +321,10 @@ pub fn status_response(internal: InternalStatus, mut headers: HeaderWorkspace) -
 
 /// Serializes a pre-compiled canonical error response directly into `dst` (zero [`HeaderWorkspace`] alloc).
 #[cold]
-pub fn encode_early_error(
+pub fn encode_early_error_bytes(
     status: StatusCode,
     dst: &mut BytesMut,
-    request_id: Option<&HeaderValue>,
+    request_id: Option<&[u8]>,
     alt_svc: Option<&HeaderValue>,
     close: bool,
 ) {
@@ -342,7 +342,7 @@ pub fn encode_early_error(
     }
     if let Some(req_id) = request_id {
         dst.put_slice(b"x-request-id: ");
-        dst.put_slice(req_id.as_bytes());
+        dst.put_slice(req_id);
         dst.put_slice(b"\r\n");
     }
     if let Some(alt) = alt_svc {
@@ -358,6 +358,47 @@ pub fn encode_early_error(
     dst.put_slice(body);
 }
 
+/// Serializes a pre-compiled canonical error response directly into `dst` (zero [`HeaderWorkspace`] alloc).
+#[cold]
+pub fn encode_early_error(
+    status: StatusCode,
+    dst: &mut BytesMut,
+    request_id: Option<&HeaderValue>,
+    alt_svc: Option<&HeaderValue>,
+    close: bool,
+) {
+    encode_early_error_bytes(
+        status,
+        dst,
+        request_id.map(|h| h.as_bytes()),
+        alt_svc,
+        close,
+    );
+}
+
+/// Flushes a pre-compiled canonical error response directly to the downstream socket stream.
+pub async fn send_early_error_bytes<W>(
+    stream: &mut W,
+    write_buf: &mut BytesMut,
+    status: StatusCode,
+    request_id: Option<&[u8]>,
+    alt_svc: Option<&HeaderValue>,
+    close: bool,
+) -> Result<(), Http1Outcome>
+where
+    W: AsyncWrite + Unpin,
+{
+    write_buf.clear();
+    encode_early_error_bytes(status, write_buf, request_id, alt_svc, close);
+    stream
+        .write_all(write_buf)
+        .await
+        .map_err(Http1Outcome::Io)?;
+    stream.flush().await.map_err(Http1Outcome::Io)?;
+    write_buf.clear();
+    Ok(())
+}
+
 /// Flushes a pre-compiled canonical error response directly to the downstream socket stream.
 pub async fn send_early_error<W>(
     stream: &mut W,
@@ -370,15 +411,15 @@ pub async fn send_early_error<W>(
 where
     W: AsyncWrite + Unpin,
 {
-    write_buf.clear();
-    encode_early_error(status, write_buf, request_id, alt_svc, close);
-    stream
-        .write_all(write_buf)
-        .await
-        .map_err(Http1Outcome::Io)?;
-    stream.flush().await.map_err(Http1Outcome::Io)?;
-    write_buf.clear();
-    Ok(())
+    send_early_error_bytes(
+        stream,
+        write_buf,
+        status,
+        request_id.map(|h| h.as_bytes()),
+        alt_svc,
+        close,
+    )
+    .await
 }
 
 #[cfg(test)]

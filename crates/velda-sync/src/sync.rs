@@ -194,14 +194,24 @@ impl SyncComposition {
                     "routes" => {
                         let mut routes = post_sync::route::parse_routes(&content)?;
                         post_sync::route::validate_routes(&mut routes)?;
-                        let lkg_listeners = self.storage_dir.join("runtime/listeners.bin");
-                        if lkg_listeners.exists()
-                            && let Ok(bytes) = std::fs::read(&lkg_listeners)
-                            && let Ok((_, listeners)) =
-                                post_sync::listener::unpack_listeners_from_binary(&bytes)
-                        {
+                        let listeners = load_candidate_or_lkg_listeners(
+                            &self.stage,
+                            &self.storage_dir,
+                            &manifest,
+                        )
+                        .await?;
+                        if !listeners.is_empty() {
                             post_sync::route::validate_routes_with_listeners(&routes, &listeners)?;
                         }
+                        let plugins = load_candidate_or_lkg_plugins(
+                            &self.stage,
+                            &self.storage_dir,
+                            &manifest,
+                        )
+                        .await?;
+                        post_sync::route::validate_routes_with_plugins(
+                            &routes, &plugins, &listeners,
+                        )?;
                         let bin = post_sync::route::compile_routes_to_binary(
                             &routes, domain_rev, checksum,
                         )?;
@@ -217,7 +227,7 @@ impl SyncComposition {
                             &manifest,
                         )
                         .await?;
-                        validate_canary_upstream_references(&plugins, &upstreams)?;
+                        validate_target_upstream_references(&plugins, &upstreams)?;
 
                         let bin = post_sync::upstream::compile_upstreams_to_binary(
                             &upstreams, domain_rev, checksum,
@@ -248,33 +258,32 @@ impl SyncComposition {
                         };
 
                         // Step 2: Resolve candidate manifest upstreams or LKG upstreams.bin.
-                        let upstreams = if let Some(up_entry) = manifest
-                            .configuration
-                            .files
-                            .iter()
-                            .find(|f| f.name == "upstreams")
-                        {
-                            let up_bytes = self.stage.read_domain_file(&up_entry.path).await?;
-                            let mut parsed = post_sync::upstream::parse_upstreams(&up_bytes)?;
-                            post_sync::upstream::validate_upstreams(&mut parsed)?;
-                            parsed
-                        } else {
-                            let lkg_up = self.storage_dir.join("runtime/upstreams.bin");
-                            if lkg_up.exists()
-                                && let Ok(bytes) = std::fs::read(&lkg_up)
-                                && let Ok((_, parsed)) =
-                                    post_sync::upstream::unpack_upstreams_from_binary(&bytes)
-                            {
-                                parsed
-                            } else {
-                                Vec::new()
-                            }
-                        };
+                        let upstreams = load_candidate_or_lkg_upstreams(
+                            &self.stage,
+                            &self.storage_dir,
+                            &manifest,
+                        )
+                        .await?;
 
-                        // Step 3: Parse & validate plugins together with ETP kinds and upstreams.
+                        // Step 3: Parse & validate plugins together with ETP kinds, upstreams, and routes.
                         let mut plugins = post_sync::plugin::parse_plugins(&content)?;
                         post_sync::plugin::validate_plugins_with_etps(&mut plugins, &etps)?;
-                        validate_canary_upstream_references(&plugins, &upstreams)?;
+                        validate_target_upstream_references(&plugins, &upstreams)?;
+
+                        let routes =
+                            load_candidate_or_lkg_routes(&self.stage, &self.storage_dir, &manifest)
+                                .await?;
+                        if !routes.is_empty() {
+                            let listeners = load_candidate_or_lkg_listeners(
+                                &self.stage,
+                                &self.storage_dir,
+                                &manifest,
+                            )
+                            .await?;
+                            post_sync::route::validate_routes_with_plugins(
+                                &routes, &plugins, &listeners,
+                            )?;
+                        }
 
                         let bin = post_sync::plugin::compile_plugins_to_binary(
                             &plugins, domain_rev, checksum,
@@ -373,6 +382,86 @@ fn domain_load_rank(name: &str) -> u8 {
     }
 }
 
+async fn load_candidate_or_lkg_listeners(
+    stage: &PreSyncStage,
+    storage_dir: &Path,
+    manifest: &crate::ManifestConfig,
+) -> Result<Vec<post_sync::listener::ListenerConfig>, SyncError> {
+    if let Some(entry) = manifest
+        .configuration
+        .files
+        .iter()
+        .find(|f| f.name == "listeners")
+        && let Ok(bytes) = stage.read_domain_file(&entry.path).await
+    {
+        let parsed = post_sync::listener::parse_listeners(&bytes)?;
+        return Ok(parsed);
+    }
+
+    let lkg = storage_dir.join("runtime/listeners.bin");
+    if lkg.exists()
+        && let Ok(bytes) = std::fs::read(&lkg)
+        && let Ok((_, parsed)) = post_sync::listener::unpack_listeners_from_binary(&bytes)
+    {
+        return Ok(parsed);
+    }
+    Ok(Vec::new())
+}
+
+async fn load_candidate_or_lkg_upstreams(
+    stage: &PreSyncStage,
+    storage_dir: &Path,
+    manifest: &crate::ManifestConfig,
+) -> Result<Vec<post_sync::upstream::UpstreamConfig>, SyncError> {
+    if let Some(up_entry) = manifest
+        .configuration
+        .files
+        .iter()
+        .find(|f| f.name == "upstreams")
+        && let Ok(up_bytes) = stage.read_domain_file(&up_entry.path).await
+    {
+        let mut parsed = post_sync::upstream::parse_upstreams(&up_bytes)?;
+        post_sync::upstream::validate_upstreams(&mut parsed)?;
+        return Ok(parsed);
+    }
+
+    let lkg_up = storage_dir.join("runtime/upstreams.bin");
+    if lkg_up.exists()
+        && let Ok(bytes) = std::fs::read(&lkg_up)
+        && let Ok((_, parsed)) = post_sync::upstream::unpack_upstreams_from_binary(&bytes)
+    {
+        return Ok(parsed);
+    }
+    Ok(Vec::new())
+}
+
+async fn load_candidate_or_lkg_routes(
+    stage: &PreSyncStage,
+    storage_dir: &Path,
+    manifest: &crate::ManifestConfig,
+) -> Result<Vec<post_sync::route::RouteConfig>, SyncError> {
+    if let Some(entry) = manifest
+        .configuration
+        .files
+        .iter()
+        .find(|f| f.name == "routes")
+        && let Ok(bytes) = stage.read_domain_file(&entry.path).await
+    {
+        let mut parsed = post_sync::route::parse_routes(&bytes)?;
+        post_sync::route::validate_routes(&mut parsed)?;
+        return Ok(parsed);
+    }
+
+    let lkg = storage_dir.join("runtime/routes.bin");
+    if lkg.exists()
+        && let Ok(bytes) = std::fs::read(&lkg)
+        && let Ok((_, parsed)) = post_sync::route::unpack_routes_from_binary(&bytes)
+    {
+        return Ok(parsed);
+    }
+    Ok(Vec::new())
+}
+
 async fn load_candidate_or_lkg_plugins(
     stage: &PreSyncStage,
     storage_dir: &Path,
@@ -400,21 +489,24 @@ async fn load_candidate_or_lkg_plugins(
     Ok(Vec::new())
 }
 
-fn validate_canary_upstream_references(
+fn validate_target_upstream_references(
     plugins: &[post_sync::plugin::PluginConfig],
     upstreams: &[post_sync::upstream::UpstreamConfig],
 ) -> Result<(), SyncError> {
     for p in plugins {
-        if p.id == "canary"
-            && let Some(target) = p.config.get("canary_upstream").and_then(|v| v.as_str())
-        {
+        let field = match p.kind.as_str() {
+            "canary" => "canary_upstream",
+            "request_mirror" => "mirror_upstream",
+            _ => continue,
+        };
+        if let Some(target) = p.config.get(field).and_then(|v| v.as_str()) {
             let target = target.trim();
             if !upstreams.iter().any(|u| u.id == target) {
                 return Err(SyncError::Validation {
                     domain: "plugins".into(),
                     reason: format!(
-                        "Plugin '{}' targets canary_upstream '{target}', which does not exist in upstreams",
-                        p.id
+                        "Plugin '{}' (kind '{}') targets {field} '{target}', which does not exist in upstreams",
+                        p.id, p.kind
                     ),
                 });
             }

@@ -40,17 +40,17 @@
 use crate::config::PluginConfig;
 use crate::error::PluginError;
 
-/// Returns `true` if `id` is compiled into one of Velda's plugin stage modules.
-pub fn is_known_plugin_id(id: &str) -> bool {
-    crate::pre_route::owns_id(id)
-        || crate::pre_upstream::owns_id(id)
-        || crate::post_response::owns_id(id)
-        || crate::background::owns_id(id)
+/// Returns `true` if `kind` is compiled into one of Velda's plugin stage modules.
+pub fn is_known_plugin_kind(kind: &str) -> bool {
+    crate::pre_route::owns_kind(kind)
+        || crate::pre_upstream::owns_kind(kind)
+        || crate::post_response::owns_kind(kind)
+        || crate::background::owns_kind(kind)
 }
 
-/// Returns the restricted protocol family for a known plugin identifier, if any.
-pub fn canonical_protocol_family_for_id(id: &str) -> Option<&'static str> {
-    match id {
+/// Returns the restricted protocol family for a known plugin kind, if any.
+pub fn canonical_protocol_family_for_kind(kind: &str) -> Option<&'static str> {
+    match kind {
         "fault_injection" => Some("l7"),
         "cors_preflight" => Some("http"),
         "https_redirect" => Some("http"),
@@ -78,20 +78,28 @@ fn trim_in_place(s: &mut String) {
 /// Validates and normalizes a single plugin configuration in place.
 pub fn validate_plugin_config(plugin: &mut PluginConfig) -> Result<(), PluginError> {
     trim_in_place(&mut plugin.id);
+    trim_in_place(&mut plugin.kind);
 
     if plugin.id.is_empty() {
         return Err(PluginError::Config("Plugin ID cannot be empty".into()));
     }
 
-    if !is_known_plugin_id(&plugin.id) {
+    if plugin.kind.is_empty() {
         return Err(PluginError::Config(format!(
-            "Unknown plugin ID '{}'",
+            "Plugin '{}' kind cannot be empty",
             plugin.id
         )));
     }
 
-    // Modular semantic validation dispatched per plugin ID
-    match plugin.id.as_str() {
+    if !is_known_plugin_kind(&plugin.kind) {
+        return Err(PluginError::Config(format!(
+            "Unknown plugin kind '{}' for plugin '{}'",
+            plugin.kind, plugin.id
+        )));
+    }
+
+    // Modular semantic validation dispatched per plugin kind
+    match plugin.kind.as_str() {
         "ip_filter" => {
             let normalized = crate::pre_route::ip_filter::validation::validate_ip_filter_config(
                 &plugin.id,
@@ -377,7 +385,7 @@ pub fn validate_plugin_dependencies(plugins: &[PluginConfig]) -> Result<(), Plug
         std::collections::HashMap::new();
 
     for plugin in plugins.iter() {
-        if plugin.id == "http_cache_lookup" {
+        if plugin.kind == "http_cache_lookup" {
             if let Ok(cfg) = serde_json::from_value::<
                 crate::pre_upstream::http_cache_lookup::validation::HttpCacheLookupConfig,
             >(plugin.config.clone())
@@ -391,7 +399,7 @@ pub fn validate_plugin_dependencies(plugins: &[PluginConfig]) -> Result<(), Plug
                     &mut zone_key_headers,
                 )?;
             }
-        } else if plugin.id == "http_cache_store"
+        } else if plugin.kind == "http_cache_store"
             && let Ok(cfg) = serde_json::from_value::<
                 crate::post_response::http_cache_store::validation::HttpCacheStoreConfig,
             >(plugin.config.clone())
@@ -434,7 +442,8 @@ mod tests {
     ) -> Vec<PluginConfig> {
         vec![
             PluginConfig {
-                id: "http_cache_lookup".into(),
+                id: "cache-lookup-main".into(),
+                kind: "http_cache_lookup".into(),
                 config: json!({
                     "zone": zone_a,
                     "cacheable_methods": ["GET"],
@@ -446,7 +455,8 @@ mod tests {
                 }),
             },
             PluginConfig {
-                id: "http_cache_store".into(),
+                id: "cache-store-main".into(),
+                kind: "http_cache_store".into(),
                 config: json!({
                     "zone": zone_b,
                     "cacheable_methods": ["GET"],
@@ -487,9 +497,9 @@ mod tests {
     #[test]
     fn test_bot_detection_restricted_to_http_while_ja4_allows_http_and_grpc() {
         assert_eq!(
-            canonical_protocol_family_for_id("bot_detection"),
+            canonical_protocol_family_for_kind("bot_detection"),
             Some("http")
         );
-        assert_eq!(canonical_protocol_family_for_id("ja4_filter"), None);
+        assert_eq!(canonical_protocol_family_for_kind("ja4_filter"), None);
     }
 }

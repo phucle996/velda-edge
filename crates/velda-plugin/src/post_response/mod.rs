@@ -104,11 +104,11 @@ pub fn run_post_response_plugins(
     }
 }
 
-/// Compile-time registry check for plugins owned by the `post_response` stage.
+/// Compile-time registry check for plugin kinds owned by the `post_response` stage.
 #[inline]
-pub fn owns_id(id: &str) -> bool {
+pub fn owns_kind(kind: &str) -> bool {
     matches!(
-        id,
+        kind,
         "security_headers"
             | "cors"
             | "http_cache_store"
@@ -121,12 +121,12 @@ pub fn owns_id(id: &str) -> bool {
 /// Sub-dispatcher: instantiates concrete [`PostResponsePlugin`] instances for this stage.
 ///
 /// # Open-Closed Principle (OCP)
-/// Adding a new post-response plugin requires adding its ID to [`owns_id`] and 1 match arm here,
+/// Adding a new post-response plugin kind requires adding it to [`owns_kind`] and 1 match arm here,
 /// delegating config extraction and validation to the plugin's own `from_config` implementation.
 pub fn instantiate(
     config: &crate::config::PluginConfig,
 ) -> Result<Arc<dyn PostResponsePlugin>, crate::error::PluginError> {
-    match config.id.as_str() {
+    match config.kind.as_str() {
         "security_headers" => Ok(Arc::new(SecurityHeadersPlugin::from_config(config)?)),
         "cors" => Ok(Arc::new(CorsResponsePlugin::from_config(config)?)),
         "http_cache_store" => Ok(Arc::new(HttpCacheStorePlugin::from_config(config)?)),
@@ -136,7 +136,7 @@ pub fn instantiate(
         "response_compression" => Ok(Arc::new(ResponseCompressionPlugin::from_config(config)?)),
         "openai_token_quota" => Ok(Arc::new(OpenAiTokenQuotaPlugin::from_config(config)?)),
         other => Err(crate::error::PluginError::Config(format!(
-            "Unsupported post_response plugin '{other}' for plugin '{}'",
+            "Unsupported post_response plugin kind '{other}' for plugin '{}'",
             config.id
         ))),
     }

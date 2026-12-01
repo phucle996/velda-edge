@@ -19,7 +19,7 @@ use velda_http2::server::request::{Http2ServerRequestHead, Http2StreamReceiver};
 use velda_http2::server::response::Http2Responder;
 use velda_http2::strategy::Http2PipeStrategy;
 use velda_http3::strategy::Http3PipeStrategy;
-use velda_observability::sampling::status::StatusSampling;
+use velda_observability::sampling::TelemetrySampling;
 use velda_observability::{StreamCompletion, global_metrics};
 use velda_plugin::RoutePluginPlan;
 use velda_router::Http2RouteRequest;
@@ -38,7 +38,7 @@ pub async fn handle_http2_stream(
     config: Http2Config,
     tls_enabled: bool,
     alt_svc: Option<http::HeaderValue>,
-    sampling: StatusSampling,
+    sampling: TelemetrySampling,
     runtime: SharedRuntime,
 ) {
     let _conn_guard = crate::pipeline::ConnMetricGuard::enter();
@@ -127,7 +127,7 @@ pub async fn run_http2_loop<IO>(
     stream: IO,
     meta: DownstreamMeta,
     config: Http2Config,
-    sampling: StatusSampling,
+    sampling: TelemetrySampling,
     runtime: SharedRuntime,
 ) where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -194,14 +194,18 @@ pub async fn run_http2_loop<IO>(
                     } else {
                         velda_core::request_id::next_request_id(ingress_nanos).0
                     };
-                    if let Some(hdr) = req_head
+                    if velda_http2::headers::h2_has_bit(
+                        req_head.headers.proto_mask(),
+                        velda_http2::headers::H2_BIT_X_REQUEST_ID,
+                    ) && let Some(hdr) = req_head
                         .headers
-                        .get(&crate::pipeline::X_REQUEST_ID)
+                        .get_prehashed(&velda_http2::headers::H2_KEY_X_REQUEST_ID)
                         .cloned()
                     {
                         responder.request_id = Some(hdr);
                     }
                     responder.alt_svc = meta.alt_svc_header.clone();
+                    let emit_telemetry = sampling.should_sample();
 
                     if let Err(e) = velda_http2::server::path::normalize_path(&mut req_head.uri) {
                         tracing::warn!(
@@ -224,7 +228,7 @@ pub async fn run_http2_loop<IO>(
                                 0,
                             ),
                         );
-                        if sampling.keep(velda_core::InternalStatus::BadRequest) {
+                        if emit_telemetry {
                             let host = velda_http2::server::request::extract_host(
                                 &req_head.headers,
                                 &req_head.uri,
@@ -276,13 +280,16 @@ pub async fn run_http2_loop<IO>(
                         &req_head.headers,
                         &req_head.uri,
                     );
-                    let pq = req_head
-                        .uri
-                        .path_and_query()
-                        .map(|x| x.as_str())
-                        .unwrap_or(req_head.uri.path());
-                    let (log_url_len, log_url_bytes) =
-                        velda_observability::TelemetryRecord::encode_url(meta.is_tls, host, pq);
+                    let (log_url_len, log_url_bytes) = if emit_telemetry {
+                        let pq = req_head
+                            .uri
+                            .path_and_query()
+                            .map(|x| x.as_str())
+                            .unwrap_or(req_head.uri.path());
+                        velda_observability::TelemetryRecord::encode_url(meta.is_tls, host, pq)
+                    } else {
+                        (0, [0u8; 184])
+                    };
 
                     // Route matching
                     let mut http_req = Http2RouteRequest::new(req_head.uri.path());
@@ -323,7 +330,7 @@ pub async fn run_http2_loop<IO>(
                                 0,
                             ),
                         );
-                        if sampling.keep(velda_core::InternalStatus::RouteNotFound) {
+                        if emit_telemetry {
                             let log_method = velda_core::HttpMethod::from_bytes(
                                 req_head.method.as_str().as_bytes(),
                             );
@@ -386,7 +393,7 @@ pub async fn run_http2_loop<IO>(
                                 0,
                             ),
                         );
-                        if sampling.keep(velda_core::InternalStatus::ServiceUnavailable) {
+                        if emit_telemetry {
                             let log_method = velda_core::HttpMethod::from_bytes(
                                 req_head.method.as_str().as_bytes(),
                             );
@@ -444,7 +451,7 @@ pub async fn run_http2_loop<IO>(
                                 0,
                             ),
                         );
-                        if sampling.keep_shed() {
+                        if emit_telemetry {
                             let log_method = velda_core::HttpMethod::from_bytes(
                                 req_head.method.as_str().as_bytes(),
                             );
@@ -491,7 +498,7 @@ pub async fn run_http2_loop<IO>(
                         request_id,
                         route_id: route.id,
                         ingress_time_nanos: ingress_nanos,
-                        sampling,
+                        emit_telemetry,
                     };
                     tokio::spawn(async move {
                         serve_http2_stream(req_head, receiver, responder, ctx).await;
@@ -543,7 +550,7 @@ struct Http2StreamContext {
     request_id: u128,
     route_id: u16,
     ingress_time_nanos: u64,
-    sampling: StatusSampling,
+    emit_telemetry: bool,
 }
 
 /// Serves an individual HTTP/2 downstream multiplexed stream top-to-bottom.
@@ -563,7 +570,7 @@ async fn serve_http2_stream(
         request_id,
         route_id,
         ingress_time_nanos,
-        sampling,
+        emit_telemetry,
     } = ctx;
     let mut target_mask: u32 = velda_plugin::target_init(default_upstream_id);
     let mut target_upstream = default_upstream_id;
@@ -579,12 +586,20 @@ async fn serve_http2_stream(
     req_state.set_wire_traits(req_head.wire_traits);
     req_state.set_route(route_id);
     req_state.set_upstream(target_upstream);
-    let (ua_family, ua_os, ua_major_version) = req_head
-        .headers
-        .get(http::header::USER_AGENT)
-        .map(|v| velda_core::lut::classify_user_agent(v.as_bytes()))
-        .unwrap_or((velda_core::UaFamily::None, velda_core::UaOs::Unknown, 0));
-    let (mut log_url_len, mut log_url_bytes) = {
+    let (ua_family, ua_os, ua_major_version) = if emit_telemetry
+        && velda_http2::headers::h2_has_bit(
+            req_head.headers.proto_mask(),
+            velda_http2::headers::H2_BIT_USER_AGENT,
+        ) {
+        req_head
+            .headers
+            .get_prehashed(&velda_http2::headers::H2_KEY_USER_AGENT)
+            .map(|v| velda_core::lut::classify_user_agent(v.as_bytes()))
+            .unwrap_or((velda_core::UaFamily::None, velda_core::UaOs::Unknown, 0))
+    } else {
+        (velda_core::UaFamily::None, velda_core::UaOs::Unknown, 0)
+    };
+    let (mut log_url_len, mut log_url_bytes) = if emit_telemetry {
         let host = velda_http2::server::request::extract_host(&req_head.headers, &req_head.uri);
         let pq = req_head
             .uri
@@ -592,6 +607,8 @@ async fn serve_http2_stream(
             .map(|x| x.as_str())
             .unwrap_or(req_head.uri.path());
         velda_observability::TelemetryRecord::encode_url(meta.is_tls, host, pq)
+    } else {
+        (0, [0u8; 184])
     };
 
     if !plan.is_empty() {
@@ -655,7 +672,7 @@ async fn serve_http2_stream(
                                 0,
                             ),
                         );
-                        if sampling.keep(internal_status) {
+                        if emit_telemetry {
                             velda_observability::global_telemetry_store().emit(
                                 &velda_observability::TelemetryRecord {
                                     request_id: velda_core::request_id::entropy(request_id),
@@ -738,7 +755,7 @@ async fn serve_http2_stream(
                                 0,
                             ),
                         );
-                        if sampling.keep(internal_status) {
+                        if emit_telemetry {
                             velda_observability::global_telemetry_store().emit(
                                 &velda_observability::TelemetryRecord {
                                     request_id: velda_core::request_id::entropy(request_id),
@@ -810,7 +827,7 @@ async fn serve_http2_stream(
                         0,
                     ),
                 );
-                if sampling.keep(internal_status) {
+                if emit_telemetry {
                     velda_observability::global_telemetry_store().emit(
                         &velda_observability::TelemetryRecord {
                             request_id: velda_core::request_id::entropy(request_id),
@@ -844,18 +861,22 @@ async fn serve_http2_stream(
             req_head.headers = l7_req.headers;
             req_head.uri = l7_req.uri;
             req_head.method = l7_req.method;
-            let (re_len, re_bytes) = {
-                let host =
-                    velda_http2::server::request::extract_host(&req_head.headers, &req_head.uri);
-                let pq = req_head
-                    .uri
-                    .path_and_query()
-                    .map(|x| x.as_str())
-                    .unwrap_or(req_head.uri.path());
-                velda_observability::TelemetryRecord::encode_url(meta.is_tls, host, pq)
-            };
-            log_url_len = re_len;
-            log_url_bytes = re_bytes;
+            if emit_telemetry {
+                let (re_len, re_bytes) = {
+                    let host = velda_http2::server::request::extract_host(
+                        &req_head.headers,
+                        &req_head.uri,
+                    );
+                    let pq = req_head
+                        .uri
+                        .path_and_query()
+                        .map(|x| x.as_str())
+                        .unwrap_or(req_head.uri.path());
+                    velda_observability::TelemetryRecord::encode_url(meta.is_tls, host, pq)
+                };
+                log_url_len = re_len;
+                log_url_bytes = re_bytes;
+            }
         }
     }
 
@@ -883,7 +904,7 @@ async fn serve_http2_stream(
                 0,
             ),
         );
-        if sampling.keep(velda_core::InternalStatus::ServiceUnavailable) {
+        if emit_telemetry {
             velda_observability::global_telemetry_store().emit(
                 &velda_observability::TelemetryRecord {
                     request_id: velda_core::request_id::entropy(request_id),
@@ -914,11 +935,17 @@ async fn serve_http2_stream(
     };
 
     let has_upload_body = !receiver.is_end_stream();
-    let is_sse = req_head.headers.get(http::header::ACCEPT).is_some_and(|a| {
-        a.as_bytes()
-            .windows(b"text/event-stream".len())
-            .any(|w| w.eq_ignore_ascii_case(b"text/event-stream"))
-    });
+    let is_sse = velda_http2::headers::h2_has_bit(
+        req_head.headers.proto_mask(),
+        velda_http2::headers::H2_BIT_ACCEPT,
+    ) && req_head
+        .headers
+        .get_prehashed(&velda_http2::headers::H2_KEY_ACCEPT)
+        .is_some_and(|a| {
+            a.as_bytes()
+                .windows(b"text/event-stream".len())
+                .any(|w| w.eq_ignore_ascii_case(b"text/event-stream"))
+        });
     if let Some(mirror_up) = velda_plugin::target_mirror(target_mask)
         .filter(|&m| m != target_upstream)
         .and_then(|m| http_upstreams.get(m))
@@ -1081,7 +1108,7 @@ async fn serve_http2_stream(
             0,
         ),
     );
-    if sampling.keep(outcome.internal_status) {
+    if emit_telemetry {
         let (upstream_ip, upstream_port) = outcome
             .upstream_addr
             .map(|a| {

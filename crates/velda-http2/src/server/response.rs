@@ -36,12 +36,25 @@ impl Http2Responder {
     #[inline]
     fn inject_metadata_headers(&self, headers: &mut HeaderWorkspace) {
         if let Some(ref req_id) = self.request_id {
-            headers.insert_bypass(X_REQUEST_ID, req_id.clone());
+            let mask = headers.proto_mask();
+            if crate::headers::h2_is_indexed(mask)
+                && (mask & crate::headers::H2_BIT_X_REQUEST_ID) == 0
+            {
+                headers.push_prehashed_bypass(
+                    velda_core::buffer::header::header_key(b"x-request-id"),
+                    X_REQUEST_ID,
+                    req_id.clone(),
+                );
+                headers.set_proto_mask_bits(crate::headers::H2_BIT_X_REQUEST_ID);
+            } else {
+                headers.insert_bypass(X_REQUEST_ID, req_id.clone());
+            }
         }
         if let Some(ref alt_svc) = self.alt_svc
-            && !headers.contains_key(http::header::ALT_SVC)
+            && (!crate::headers::h2_has_bit(headers.proto_mask(), crate::headers::H2_BIT_ALT_SVC)
+                || !headers.contains_prehashed(&crate::headers::H2_KEY_ALT_SVC))
         {
-            headers.insert(http::header::ALT_SVC, alt_svc.clone());
+            headers.insert_prehashed(&crate::headers::H2_KEY_ALT_SVC, alt_svc.clone());
         }
     }
 

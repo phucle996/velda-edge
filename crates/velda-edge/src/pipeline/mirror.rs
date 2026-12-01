@@ -369,7 +369,7 @@ fn build_h2_uri(upstream: &Http2Upstream, headers: &HeaderWorkspace, uri: Uri) -
 }
 
 async fn drain_h1_response_body(
-    lease_guard: &mut LeaseGuard,
+    lease_guard: &mut LeaseGuard<'_>,
     keep_alive: bool,
     framing: Http1BodyFraming,
     read_buf: &mut BytesMut,

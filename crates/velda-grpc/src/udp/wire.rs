@@ -378,6 +378,17 @@ const STATIC_TABLE_KEYS: [u64; 99] = {
     keys
 };
 
+/// Compile-time gRPC well-known header presence bits for all 99 QPACK static table entries.
+const STATIC_TABLE_BITS: [u32; 99] = {
+    let mut bits = [0u32; 99];
+    let mut i = 0;
+    while i < 99 {
+        bits[i] = crate::wire::grpc_bit_for_name_bytes(STATIC_TABLE[i].0.as_bytes());
+        i += 1;
+    }
+    bits
+};
+
 const KEY_X_REQUEST_ID: u64 = header_key(b"x-request-id");
 const KEY_HOST: u64 = header_key(b"host");
 const KEY_X_REAL_IP: u64 = header_key(b"x-real-ip");
@@ -482,8 +493,10 @@ fn decode_qpack_internal(
 
     let mut peer_ip_buf = [0u8; 48];
     let mut peer_ip_len = 0usize;
+    let mut grpc_mask: u32 = crate::wire::GRPC_BIT_INDEXED;
 
     if let Some(meta) = enrich {
+        grpc_mask |= crate::wire::GRPC_BIT_X_REQUEST_ID;
         decoded
             .headers
             .push_prehashed_bypass(KEY_X_REQUEST_ID, X_REQUEST_ID, meta.request_id);
@@ -547,6 +560,7 @@ fn decode_qpack_internal(
                     has_forwarding,
                     &mut pseudo_seq,
                     &mut pseudo_seq_len,
+                    &mut grpc_mask,
                     &mut rem_slots,
                     &mut decoded,
                     &mut raw_path,
@@ -578,6 +592,7 @@ fn decode_qpack_internal(
                     has_forwarding,
                     &mut pseudo_seq,
                     &mut pseudo_seq_len,
+                    &mut grpc_mask,
                     &mut rem_slots,
                     &mut decoded,
                     &mut raw_path,
@@ -604,6 +619,7 @@ fn decode_qpack_internal(
                 has_forwarding,
                 &mut pseudo_seq,
                 &mut pseudo_seq_len,
+                &mut grpc_mask,
                 &mut rem_slots,
                 &mut decoded,
                 &mut raw_path,
@@ -639,7 +655,14 @@ fn decode_qpack_internal(
     }
 
     if let Some(fwd) = forwarding {
-        let auth_hdr = decoded.headers.get(http::header::HOST).cloned();
+        let auth_hdr = if (grpc_mask & crate::wire::GRPC_BIT_HOST) != 0 {
+            decoded
+                .headers
+                .get_prehashed(&crate::wire::GRPC_KEY_HOST)
+                .cloned()
+        } else {
+            None
+        };
         let auth_str = auth_hdr.as_ref().and_then(|v| v.to_str().ok()).or_else(|| {
             decoded
                 .uri
@@ -705,6 +728,7 @@ fn decode_qpack_internal(
         }
     }
 
+    decoded.headers.set_proto_mask(grpc_mask);
     Ok(decoded)
 }
 
@@ -719,6 +743,7 @@ fn apply_header_pair_bytes(
     has_forwarding: bool,
     pseudo_seq: &mut [u8; 4],
     pseudo_seq_len: &mut usize,
+    grpc_mask: &mut u32,
     rem_slots: &mut usize,
     decoded: &mut DecodedHeaders,
     raw_path: &mut Option<String>,
@@ -754,12 +779,13 @@ fn apply_header_pair_bytes(
                     *raw_authority = Some(s.to_owned());
                 }
                 if let Ok(v) = HeaderValue::from_bytes(val)
-                    && !decoded.headers.contains_key(http::header::HOST)
+                    && (*grpc_mask & crate::wire::GRPC_BIT_HOST) == 0
                 {
                     let Some(next) = rem_slots.checked_sub(1) else {
                         return Err(GrpcOutcome::Protocol("header count exceeds limit".into()));
                     };
                     *rem_slots = next;
+                    *grpc_mask |= crate::wire::GRPC_BIT_HOST;
                     decoded
                         .headers
                         .push_prehashed(KEY_HOST, http::header::HOST, v);
@@ -792,12 +818,21 @@ fn apply_header_pair_bytes(
     };
     *rem_slots = next;
 
-    let (key_hash, hname) = if let Some(idx) = static_idx
+    let (key_hash, grpc_bit, hname) = if let Some(idx) = static_idx
         && let Some(Some(static_hname)) = STATIC_HEADER_NAMES.get(idx)
     {
-        (STATIC_TABLE_KEYS[idx], static_hname.clone())
+        (
+            STATIC_TABLE_KEYS[idx],
+            STATIC_TABLE_BITS[idx],
+            static_hname.clone(),
+        )
     } else if let Ok(parsed) = HeaderName::from_bytes(name) {
-        (header_key(parsed.as_str().as_bytes()), parsed)
+        let name_bytes = parsed.as_str().as_bytes();
+        (
+            header_key(name_bytes),
+            crate::wire::grpc_bit_for_name_bytes(name_bytes),
+            parsed,
+        )
     } else {
         return Ok(());
     };
@@ -845,6 +880,7 @@ fn apply_header_pair_bytes(
         return Ok(());
     }
 
+    *grpc_mask |= grpc_bit;
     decoded.headers.push_prehashed(key_hash, hname, hval);
     Ok(())
 }
@@ -922,12 +958,15 @@ pub fn encode_qpack_request(
     }
 
     // 5. :authority
+    let mask = headers.proto_mask();
+    let check_host = crate::wire::grpc_has_bit(mask, crate::wire::GRPC_BIT_HOST);
     if let Some(auth) = uri.authority() {
         encode_prefixed_int(0, 4, 0x50, dst);
         encode_string_literal(auth.as_str().as_bytes(), dst);
-    } else if let Some(host) = headers
-        .get(http::header::HOST)
-        .and_then(|h| h.to_str().ok())
+    } else if check_host
+        && let Some(host) = headers
+            .get_prehashed(&crate::wire::GRPC_KEY_HOST)
+            .and_then(|h| h.to_str().ok())
     {
         encode_prefixed_int(0, 4, 0x50, dst);
         encode_string_literal(host.as_bytes(), dst);
@@ -935,7 +974,7 @@ pub fn encode_qpack_request(
 
     // 6. Additional headers (content-type, te, grpc-timeout, etc.)
     for (name, val) in headers.iter() {
-        if name == http::header::HOST {
+        if check_host && name == http::header::HOST {
             continue;
         }
         let name_str = name.as_str();

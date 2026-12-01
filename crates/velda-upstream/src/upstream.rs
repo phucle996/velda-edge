@@ -5,10 +5,10 @@
 //! [1. Discovery] ──> [2. Usable Health Filter] ──> [3. Load Balancer] ──> [4. Candidate Execution / Failover]
 //! ```
 
-use std::cell::Cell;
+use std::cell::{Cell, UnsafeCell};
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
@@ -19,8 +19,50 @@ use velda_lb::{LoadBalancer, RoundRobin, SelectionContext};
 use crate::health::{HealthConfig, HealthTracker};
 use crate::outcome::UpstreamOutcome;
 
+const TLS_LANE_CACHE_SIZE: usize = 16;
+
+struct CachedLaneSlot {
+    instance_id: u64,
+    version: u64,
+    discovery_gen: u64,
+    // Each thread holds its own cloned Arc<[Endpoint]> so even the ArcInner header
+    // resides in thread-local jemalloc pages instead of a cross-core shared page.
+    endpoints: Option<Arc<[Endpoint]>>,
+}
+
+impl CachedLaneSlot {
+    const fn empty() -> Self {
+        Self {
+            instance_id: 0,
+            version: 0,
+            discovery_gen: 0,
+            endpoints: None,
+        }
+    }
+}
+
 thread_local! {
     static UPSTREAM_LANE_ID: Cell<usize> = const { Cell::new(usize::MAX) };
+    static TLS_LANE_CACHE: UnsafeCell<[CachedLaneSlot; TLS_LANE_CACHE_SIZE]> = const {
+        UnsafeCell::new([
+            CachedLaneSlot::empty(),
+            CachedLaneSlot::empty(),
+            CachedLaneSlot::empty(),
+            CachedLaneSlot::empty(),
+            CachedLaneSlot::empty(),
+            CachedLaneSlot::empty(),
+            CachedLaneSlot::empty(),
+            CachedLaneSlot::empty(),
+            CachedLaneSlot::empty(),
+            CachedLaneSlot::empty(),
+            CachedLaneSlot::empty(),
+            CachedLaneSlot::empty(),
+            CachedLaneSlot::empty(),
+            CachedLaneSlot::empty(),
+            CachedLaneSlot::empty(),
+            CachedLaneSlot::empty(),
+        ])
+    };
 }
 
 #[inline(always)]
@@ -48,7 +90,12 @@ struct LaneEndpointShard {
     snapshot: ArcSwap<LaneEndpointSnapshot>,
 }
 
+#[repr(align(64))]
+struct AlignedVersion(AtomicU64);
+
 struct LaneEndpointShards {
+    // Strictly monotonic version stored on its own cache line (read-only Acquire on hot path).
+    version: AlignedVersion,
     shards: Box<[LaneEndpointShard]>,
     mask: usize,
 }
@@ -62,6 +109,9 @@ impl LaneEndpointShards {
         for shard in &self.shards {
             shard.snapshot.store(Arc::clone(&snap));
         }
+        // Release after all shards point to `snap` so any reader observing the new version
+        // is guaranteed to see `snap` when refreshing its thread-local cache.
+        self.version.0.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -115,6 +165,7 @@ impl UpstreamTimeouts {
 
 /// Represents an active logical upstream managing backend discovery, health, and load balancing.
 pub struct Upstream<LB: LoadBalancer = RoundRobin> {
+    instance_id: u64,
     id: Arc<str>,
     protocol: Arc<str>,
     discovery: Arc<Discovery>,
@@ -134,6 +185,8 @@ impl<LB: LoadBalancer> Upstream<LB> {
         balancer: LB,
         timeouts: UpstreamTimeouts,
     ) -> Self {
+        static NEXT_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
+        let instance_id = NEXT_INSTANCE_ID.fetch_add(1, Ordering::Relaxed);
         let lane_count = velda_core::hardware::global_hardware_topology()
             .worker_threads
             .max(1)
@@ -149,6 +202,7 @@ impl<LB: LoadBalancer> Upstream<LB> {
             })
             .collect();
         let lanes = Arc::new(LaneEndpointShards {
+            version: AlignedVersion(AtomicU64::new(1)),
             shards: shards.into_boxed_slice(),
             mask: lane_count - 1,
         });
@@ -161,6 +215,7 @@ impl<LB: LoadBalancer> Upstream<LB> {
         }));
 
         Self {
+            instance_id,
             id: Arc::from(id.as_ref()),
             protocol: protocol.into(),
             discovery,
@@ -181,11 +236,63 @@ impl<LB: LoadBalancer> Upstream<LB> {
         self.lanes.push(endpoints, generation);
     }
 
-    /// Returns the pre-computed lane-local endpoint snapshot without touching `Discovery::current`.
+    /// Refreshes and accesses the calling thread's private endpoint snapshot cache.
+    ///
+    /// On steady-state requests (unchanged `lanes.version`), this executes zero `ArcSwap::load`
+    /// debt-slot atomics and reads a worker-private `Arc<[Endpoint]>` from L1 cache.
     #[inline(always)]
-    pub fn current_lane_endpoints(&self) -> arc_swap::Guard<Arc<LaneEndpointSnapshot>> {
+    fn with_thread_endpoints<R>(&self, f: impl FnOnce(&[Endpoint], u64) -> R) -> R {
+        let ver = self.lanes.version.0.load(Ordering::Acquire);
+        let slot_idx = (self.instance_id as usize) & (TLS_LANE_CACHE_SIZE - 1);
+        TLS_LANE_CACHE.with(|cell| {
+            // SAFETY: Single-threaded TLS cell; callback `f` never re-enters `with_thread_endpoints`.
+            let slots = unsafe { &mut *cell.get() };
+            let slot = unsafe { slots.get_unchecked_mut(slot_idx) };
+            if slot.instance_id != self.instance_id || slot.version != ver {
+                self.refresh_tls_slot(slot);
+            }
+            let eps = slot.endpoints.as_deref().unwrap_or(&[]);
+            f(eps, slot.discovery_gen)
+        })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn refresh_tls_slot(&self, slot: &mut CachedLaneSlot) {
         let idx = current_lane_id() & self.lanes.mask;
-        self.lanes.shards[idx].snapshot.load()
+        loop {
+            let v1 = self.lanes.version.0.load(Ordering::Acquire);
+            let snap = self.lanes.shards[idx].snapshot.load();
+            let v2 = self.lanes.version.0.load(Ordering::Acquire);
+            if v1 == v2 {
+                slot.endpoints = Some(Arc::from(&*snap.endpoints));
+                slot.discovery_gen = snap.generation;
+                slot.version = v2;
+                slot.instance_id = self.instance_id;
+                return;
+            }
+            std::hint::spin_loop();
+        }
+    }
+
+    #[inline(always)]
+    fn clone_thread_endpoints(&self) -> (Arc<[Endpoint]>, u64) {
+        let ver = self.lanes.version.0.load(Ordering::Acquire);
+        let slot_idx = (self.instance_id as usize) & (TLS_LANE_CACHE_SIZE - 1);
+        TLS_LANE_CACHE.with(|cell| {
+            // SAFETY: Single-threaded TLS cell; no re-entrancy within `clone_thread_endpoints`.
+            let slots = unsafe { &mut *cell.get() };
+            let slot = unsafe { slots.get_unchecked_mut(slot_idx) };
+            if slot.instance_id != self.instance_id || slot.version != ver {
+                self.refresh_tls_slot(slot);
+            }
+            let eps = slot
+                .endpoints
+                .as_ref()
+                .map(Arc::clone)
+                .unwrap_or_else(|| Arc::from([]));
+            (eps, slot.discovery_gen)
+        })
     }
 
     /// Attaches custom health tracker configuration.
@@ -269,35 +376,35 @@ impl<LB: LoadBalancer> Upstream<LB> {
     // ------------------------------------------------------------------------
 
     /// Selects a healthy endpoint address using the configured load balancer and selection context.
+    #[inline]
     pub fn select_endpoint_with_context(
         &self,
         ctx: &SelectionContext<'_>,
     ) -> std::result::Result<(u128, u16), UpstreamOutcome> {
-        let lane_snap = self.current_lane_endpoints();
-        let all_eps: &[Endpoint] = &lane_snap.endpoints;
-        if all_eps.is_empty() {
-            return Err(UpstreamOutcome::NoEndpointsAvailable(Arc::clone(&self.id)));
-        }
-
-        let cached_degraded;
-        let usable: &[Endpoint] = if !self.health.has_unhealthy() {
-            all_eps
-        } else {
-            let current_gen = lane_snap.generation;
-            let current_epoch = self.health.epoch();
-            cached_degraded = self.get_or_compile_degraded(all_eps, current_gen, current_epoch);
-            if cached_degraded.is_empty() {
+        self.with_thread_endpoints(|all_eps, current_gen| {
+            if all_eps.is_empty() {
                 return Err(UpstreamOutcome::NoEndpointsAvailable(Arc::clone(&self.id)));
             }
-            &cached_degraded[..]
-        };
 
-        let selected = self
-            .balancer
-            .select(usable, ctx)
-            .ok_or_else(|| UpstreamOutcome::NoEndpointsAvailable(Arc::clone(&self.id)))?;
+            let cached_degraded;
+            let usable: &[Endpoint] = if !self.health.has_unhealthy() {
+                all_eps
+            } else {
+                let current_epoch = self.health.epoch();
+                cached_degraded = self.get_or_compile_degraded(all_eps, current_gen, current_epoch);
+                if cached_degraded.is_empty() {
+                    return Err(UpstreamOutcome::NoEndpointsAvailable(Arc::clone(&self.id)));
+                }
+                &cached_degraded[..]
+            };
 
-        Ok((selected.ip, selected.port_be))
+            let selected = self
+                .balancer
+                .select(usable, ctx)
+                .ok_or_else(|| UpstreamOutcome::NoEndpointsAvailable(Arc::clone(&self.id)))?;
+
+            Ok((selected.ip, selected.port_be))
+        })
     }
 
     /// Selects a healthy endpoint address using the configured load balancer.
@@ -319,8 +426,8 @@ impl<LB: LoadBalancer> Upstream<LB> {
         Fut: std::future::Future<Output = std::result::Result<T, E>>,
         E: std::fmt::Display,
     {
-        let lane_snap = self.current_lane_endpoints();
-        let all_eps: &[Endpoint] = &lane_snap.endpoints;
+        let (all_eps_arc, current_gen) = self.clone_thread_endpoints();
+        let all_eps: &[Endpoint] = &all_eps_arc;
         if all_eps.is_empty() {
             return Err(UpstreamOutcome::NoEndpointsAvailable(Arc::clone(&self.id)));
         }
@@ -329,7 +436,6 @@ impl<LB: LoadBalancer> Upstream<LB> {
         let usable: &[Endpoint] = if !self.health.has_unhealthy() {
             all_eps
         } else {
-            let current_gen = lane_snap.generation;
             let current_epoch = self.health.epoch();
             cached_degraded = self.get_or_compile_degraded(all_eps, current_gen, current_epoch);
             if cached_degraded.is_empty() {

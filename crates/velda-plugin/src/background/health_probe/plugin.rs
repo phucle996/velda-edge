@@ -563,6 +563,7 @@ mod tests {
         });
         let config = PluginConfig {
             id: "health_probe".into(),
+            kind: "health_probe".into(),
             config: json_cfg,
         };
 

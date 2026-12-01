@@ -618,6 +618,7 @@ mod tests {
 
         let config = PluginConfig {
             id: "fault_injection".to_string(),
+            kind: "fault_injection".to_string(),
             config: json_cfg,
         };
 

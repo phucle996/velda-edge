@@ -114,11 +114,11 @@ pub trait BackgroundPlugin: Send + Sync {
     }
 }
 
-/// Compile-time registry check for plugins owned by the `background` stage.
+/// Compile-time registry check for plugin kinds owned by the `background` stage.
 #[inline]
-pub fn owns_id(id: &str) -> bool {
+pub fn owns_kind(kind: &str) -> bool {
     matches!(
-        id,
+        kind,
         "health_probe" | "log_exporter" | "metrics_exporter" | "trace_exporter"
     )
 }
@@ -127,7 +127,7 @@ pub fn owns_id(id: &str) -> bool {
 pub fn instantiate(
     config: &crate::config::PluginConfig,
 ) -> Result<Arc<dyn BackgroundPlugin>, PluginError> {
-    match config.id.as_str() {
+    match config.kind.as_str() {
         "health_probe" => {
             let probe = HealthProbePlugin::from_config(config)?;
             Ok(Arc::new(probe))
@@ -145,7 +145,7 @@ pub fn instantiate(
             Ok(Arc::new(exporter))
         }
         other => Err(PluginError::Config(format!(
-            "Unsupported background plugin '{other}' for plugin '{}'",
+            "Unsupported background plugin kind '{other}' for plugin '{}'",
             config.id
         ))),
     }

@@ -194,8 +194,8 @@ pub fn validate_etps(file: &EtpFile) -> Result<(), SyncError> {
     Ok(())
 }
 
-fn allowed_etp_kinds_for_plugin(plugin_id: &str) -> Option<&'static [EtpKind]> {
-    match plugin_id {
+fn allowed_etp_kinds_for_plugin(plugin_kind: &str) -> Option<&'static [EtpKind]> {
+    match plugin_kind {
         "openai_token_quota" | "api_metering" => Some(&[
             EtpKind::Redis,
             EtpKind::Valkey,
@@ -277,6 +277,7 @@ fn allowed_etp_kinds_for_plugin(plugin_id: &str) -> Option<&'static [EtpKind]> {
 
 fn validate_etp_ref_object(
     plugin_id: &str,
+    plugin_kind: &str,
     obj: &serde_json::Map<String, serde_json::Value>,
     etp_kinds: &HashMap<&str, EtpKind>,
 ) -> Result<(), SyncError> {
@@ -341,13 +342,13 @@ fn validate_etp_ref_object(
         }
     }
 
-    match allowed_etp_kinds_for_plugin(plugin_id) {
+    match allowed_etp_kinds_for_plugin(plugin_kind) {
         Some(allowed_kinds) if !allowed_kinds.contains(&actual_kind) => {
             let expected_list: Vec<&str> = allowed_kinds.iter().map(EtpKind::as_str).collect();
             return Err(SyncError::Validation {
                 domain: "plugins".into(),
                 reason: format!(
-                    "Plugin '{plugin_id}' requires ETP kind in [{}], but etp_id '{etp_id}' has kind '{}'",
+                    "Plugin '{plugin_id}' (kind '{plugin_kind}') requires ETP kind in [{}], but etp_id '{etp_id}' has kind '{}'",
                     expected_list.join(", "),
                     actual_kind.as_str()
                 ),
@@ -357,7 +358,7 @@ fn validate_etp_ref_object(
             return Err(SyncError::Validation {
                 domain: "plugins".into(),
                 reason: format!(
-                    "Plugin '{plugin_id}' does not support 'etp_id' references (referenced '{etp_id}' of kind '{}')",
+                    "Plugin '{plugin_id}' (kind '{plugin_kind}') does not support 'etp_id' references (referenced '{etp_id}' of kind '{}')",
                     actual_kind.as_str()
                 ),
             });
@@ -387,12 +388,12 @@ pub fn validate_plugin_etp_references(
         let Some(obj) = plugin.config.as_object() else {
             continue;
         };
-        validate_etp_ref_object(&plugin.id, obj, &etp_kinds)?;
+        validate_etp_ref_object(&plugin.id, &plugin.kind, obj, &etp_kinds)?;
 
         if let Some(targets) = obj.get("targets").and_then(|v| v.as_array()) {
             for target in targets {
                 if let Some(target_obj) = target.as_object() {
-                    validate_etp_ref_object(&plugin.id, target_obj, &etp_kinds)?;
+                    validate_etp_ref_object(&plugin.id, &plugin.kind, target_obj, &etp_kinds)?;
                 }
             }
         }
@@ -689,6 +690,7 @@ mod tests {
         // Valid target reference
         let ok_plugins = vec![PluginConfig {
             id: "log_exporter".into(),
+            kind: "log_exporter".into(),
             config: serde_json::json!({ "targets": [{ "mode": "etp", "etp_id": "loki-primary" }] }),
         }];
         validate_plugin_etp_references(&ok_plugins, &etp_file.etps).unwrap();
@@ -696,6 +698,7 @@ mod tests {
         // Missing etp_id
         let missing_plugins = vec![PluginConfig {
             id: "log_exporter".into(),
+            kind: "log_exporter".into(),
             config: serde_json::json!({ "targets": [{ "mode": "etp", "etp_id": "non-existent" }] }),
         }];
         assert!(validate_plugin_etp_references(&missing_plugins, &etp_file.etps).is_err());
@@ -703,6 +706,7 @@ mod tests {
         // Incompatible kind for plugin
         let wrong_kind_plugins = vec![PluginConfig {
             id: "log_exporter".into(),
+            kind: "log_exporter".into(),
             config: serde_json::json!({ "targets": [{ "mode": "etp", "etp_id": "redis-main" }] }),
         }];
         assert!(validate_plugin_etp_references(&wrong_kind_plugins, &etp_file.etps).is_err());
@@ -710,6 +714,7 @@ mod tests {
         // Explicit etp_kind mismatch
         let explicit_mismatch = vec![PluginConfig {
             id: "rate_limit".into(),
+            kind: "rate_limit".into(),
             config: serde_json::json!({ "etp_id": "redis-main", "etp_kind": "s3" }),
         }];
         assert!(validate_plugin_etp_references(&explicit_mismatch, &etp_file.etps).is_err());
@@ -737,6 +742,7 @@ mod tests {
         validate_plugin_etp_references(
             &[PluginConfig {
                 id: "jwt_auth".into(),
+                kind: "jwt_auth".into(),
                 config: serde_json::json!({ "etp_id": "vault-main" }),
             }],
             &multi_etps,
@@ -745,6 +751,7 @@ mod tests {
         validate_plugin_etp_references(
             &[PluginConfig {
                 id: "jwt_auth".into(),
+                kind: "jwt_auth".into(),
                 config: serde_json::json!({ "etp_id": "kc-main" }),
             }],
             &multi_etps,
@@ -753,6 +760,7 @@ mod tests {
         validate_plugin_etp_references(
             &[PluginConfig {
                 id: "jwt_auth".into(),
+                kind: "jwt_auth".into(),
                 config: serde_json::json!({ "mode": "internal", "etp_id": null }),
             }],
             &multi_etps,
@@ -762,6 +770,7 @@ mod tests {
             validate_plugin_etp_references(
                 &[PluginConfig {
                     id: "jwt_auth".into(),
+                    kind: "jwt_auth".into(),
                     config: serde_json::json!({ "etp_id": "redis-main" }),
                 }],
                 &multi_etps
@@ -771,6 +780,7 @@ mod tests {
         validate_plugin_etp_references(
             &[PluginConfig {
                 id: "oauth2_introspection".into(),
+                kind: "oauth2_introspection".into(),
                 config: serde_json::json!({ "etp_id": "vault-main" }),
             }],
             &multi_etps,
@@ -779,6 +789,7 @@ mod tests {
         validate_plugin_etp_references(
             &[PluginConfig {
                 id: "oauth2_introspection".into(),
+                kind: "oauth2_introspection".into(),
                 config: serde_json::json!({ "etp_id": "kc-main" }),
             }],
             &multi_etps,
@@ -788,6 +799,7 @@ mod tests {
             validate_plugin_etp_references(
                 &[PluginConfig {
                     id: "oauth2_introspection".into(),
+                    kind: "oauth2_introspection".into(),
                     config: serde_json::json!({ "etp_id": "redis-main" }),
                 }],
                 &multi_etps
@@ -799,6 +811,7 @@ mod tests {
             validate_plugin_etp_references(
                 &[PluginConfig {
                     id: "cors".into(),
+                    kind: "cors".into(),
                     config: serde_json::json!({ "etp_id": "redis-main" }),
                 }],
                 &multi_etps
@@ -951,6 +964,7 @@ mod tests {
             validate_plugin_etp_references(
                 &[PluginConfig {
                     id: "rate_limit".into(),
+                    kind: "rate_limit".into(),
                     config: serde_json::json!({ "etp_id": sot_id }),
                 }],
                 &sot_etps,
@@ -973,6 +987,7 @@ mod tests {
                 validate_plugin_etp_references(
                     &[PluginConfig {
                         id: plugin_id.into(),
+                        kind: plugin_id.into(),
                         config: serde_json::json!({ "etp_id": sot_id }),
                     }],
                     &sot_etps,
@@ -988,6 +1003,7 @@ mod tests {
                     validate_plugin_etp_references(
                         &[PluginConfig {
                             id: plugin_id.into(),
+                            kind: plugin_id.into(),
                             config: serde_json::json!({ "etp_id": rejected }),
                         }],
                         &sot_etps,
@@ -1003,6 +1019,7 @@ mod tests {
             validate_plugin_etp_references(
                 &[PluginConfig {
                     id: "rate_limit".into(),
+                    kind: "rate_limit".into(),
                     config: serde_json::json!({ "etp_id": "delta-kafka" }),
                 }],
                 &sot_etps,
@@ -1044,6 +1061,7 @@ mod tests {
             validate_plugin_etp_references(
                 &[PluginConfig {
                     id: "api_key_auth".into(),
+                    kind: "api_key_auth".into(),
                     config: serde_json::json!({ "mode": "external", "etp_id": ok_id }),
                 }],
                 &etps,
@@ -1054,6 +1072,7 @@ mod tests {
             validate_plugin_etp_references(
                 &[PluginConfig {
                     id: "api_key_auth".into(),
+                    kind: "api_key_auth".into(),
                     config: serde_json::json!({ "mode": "external", "etp_id": "bad-kafka" }),
                 }],
                 &etps,

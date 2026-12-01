@@ -68,7 +68,7 @@ pub fn spawn_frontline_worker(
 
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
-                .event_interval(31)
+                .event_interval(61)
                 .thread_stack_size(1024 * 1024)
                 .build()
                 .expect("Failed to build worker current_thread Tokio runtime");

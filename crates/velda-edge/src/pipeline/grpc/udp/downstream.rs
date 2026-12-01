@@ -12,7 +12,7 @@ use velda_grpc::GrpcStatus;
 use velda_grpc::config::GrpcConfig;
 use velda_grpc::tcp::strategy::GrpcPipeStrategy;
 use velda_grpc::udp::strategy::GrpcUdpPipeStrategy;
-use velda_observability::sampling::status::StatusSampling;
+use velda_observability::sampling::TelemetrySampling;
 use velda_observability::{StreamCompletion, global_metrics, global_telemetry_store};
 use velda_router::GrpcRouteRequest;
 use velda_sock::{Datagram, UdpSocket};
@@ -28,7 +28,7 @@ pub async fn handle_grpc_udp(
     socket: Arc<UdpSocket>,
     datagram: Datagram,
     config: GrpcConfig,
-    sampling: StatusSampling,
+    sampling: TelemetrySampling,
     runtime: &SharedRuntime,
 ) {
     let peer = velda_sock::raw_to_socket_addr(datagram.peer_ip, datagram.peer_port_be);
@@ -114,9 +114,10 @@ pub async fn process_grpc_udp_request(
     _peer: SocketAddr,
     listener_id: &str,
     config: &GrpcConfig,
-    sampling: StatusSampling,
+    sampling: TelemetrySampling,
     runtime: &SharedRuntime,
 ) -> L7Response {
+    let emit_telemetry = sampling.should_sample();
     let ingress_nanos = if req.ingress_time_nanos != 0 {
         req.ingress_time_nanos
     } else {
@@ -125,15 +126,31 @@ pub async fn process_grpc_udp_request(
         req.state.ingress_time_nanos = now;
         now
     };
-    let (log_url_len, log_url_bytes) = {
-        let host = velda_http3::server::header::extract_host(&req.headers, &req.uri);
-        velda_observability::TelemetryRecord::encode_url(true, host, req.uri.path())
+    let (log_url_len, log_url_bytes, ua_family, ua_os, ua_major_version) = if emit_telemetry {
+        let host = velda_grpc::udp::server::header::extract_authority(&req.headers, &req.uri);
+        let (len, bytes) =
+            velda_observability::TelemetryRecord::encode_url(true, host, req.uri.path());
+        let (fam, os, ver) = if velda_grpc::wire::grpc_has_bit(
+            req.headers.proto_mask(),
+            velda_grpc::wire::GRPC_BIT_USER_AGENT,
+        ) {
+            req.headers
+                .get_prehashed(&velda_grpc::wire::GRPC_KEY_USER_AGENT)
+                .map(|v| velda_core::lut::classify_user_agent(v.as_bytes()))
+                .unwrap_or((velda_core::UaFamily::None, velda_core::UaOs::Unknown, 0))
+        } else {
+            (velda_core::UaFamily::None, velda_core::UaOs::Unknown, 0)
+        };
+        (len, bytes, fam, os, ver)
+    } else {
+        (
+            0,
+            [0u8; 184],
+            velda_core::UaFamily::None,
+            velda_core::UaOs::Unknown,
+            0,
+        )
     };
-    let (ua_family, ua_os, ua_major_version) = req
-        .headers
-        .get(http::header::USER_AGENT)
-        .map(|v| velda_core::lut::classify_user_agent(v.as_bytes()))
-        .unwrap_or((velda_core::UaFamily::None, velda_core::UaOs::Unknown, 0));
 
     // [PHYSICAL WIRE CEILING: MAX_WIRE_HEADERS = 256]
     if req.headers.len() > velda_core::buffer::header::MAX_WIRE_HEADERS {
@@ -148,7 +165,7 @@ pub async fn process_grpc_udp_request(
                 0,
             ),
         );
-        if sampling.keep(velda_core::InternalStatus::HeaderFieldsTooLarge) {
+        if emit_telemetry {
             global_telemetry_store().emit(&velda_observability::TelemetryRecord {
                 request_id: velda_core::request_id::entropy(req.state.request_id),
                 ingress_time_nanos: ingress_nanos,
@@ -194,7 +211,7 @@ pub async fn process_grpc_udp_request(
                 0,
             ),
         );
-        if sampling.keep(velda_core::InternalStatus::RouteNotFound) {
+        if emit_telemetry {
             global_telemetry_store().emit(&velda_observability::TelemetryRecord {
                 request_id: velda_core::request_id::entropy(req.state.request_id),
                 ingress_time_nanos: ingress_nanos,
@@ -238,7 +255,7 @@ pub async fn process_grpc_udp_request(
                 0,
             ),
         );
-        if sampling.keep(velda_core::InternalStatus::RouteNotFound) {
+        if emit_telemetry {
             global_telemetry_store().emit(&velda_observability::TelemetryRecord {
                 request_id: velda_core::request_id::entropy(req.state.request_id),
                 ingress_time_nanos: ingress_nanos,
@@ -312,7 +329,7 @@ pub async fn process_grpc_udp_request(
                         PipeKind::BufferedGrpcUdpUdp,
                         StreamCompletion::new(internal_status, 0, 0, duration_ns, 0),
                     );
-                    if sampling.keep(internal_status) {
+                    if emit_telemetry {
                         global_telemetry_store().emit(&velda_observability::TelemetryRecord {
                             request_id: velda_core::request_id::entropy(req.state.request_id),
                             ingress_time_nanos: ingress_nanos,
@@ -382,7 +399,7 @@ pub async fn process_grpc_udp_request(
                         PipeKind::BufferedGrpcUdpUdp,
                         StreamCompletion::new(internal_status, 0, 0, duration_ns, 0),
                     );
-                    if sampling.keep(internal_status) {
+                    if emit_telemetry {
                         global_telemetry_store().emit(&velda_observability::TelemetryRecord {
                             request_id: velda_core::request_id::entropy(req.state.request_id),
                             ingress_time_nanos: ingress_nanos,
@@ -439,7 +456,7 @@ pub async fn process_grpc_udp_request(
                 PipeKind::BufferedGrpcUdpUdp,
                 StreamCompletion::new(internal_status, bytes_rx, bytes_tx, duration_ns, 0),
             );
-            if sampling.keep(internal_status) {
+            if emit_telemetry {
                 global_telemetry_store().emit(&velda_observability::TelemetryRecord {
                     request_id: velda_core::request_id::entropy(req.state.request_id),
                     ingress_time_nanos: ingress_nanos,
@@ -480,7 +497,7 @@ pub async fn process_grpc_udp_request(
                 0,
             ),
         );
-        if sampling.keep(velda_core::InternalStatus::ServiceUnavailable) {
+        if emit_telemetry {
             global_telemetry_store().emit(&velda_observability::TelemetryRecord {
                 request_id: velda_core::request_id::entropy(req.state.request_id),
                 ingress_time_nanos: ingress_nanos,
@@ -528,7 +545,7 @@ pub async fn process_grpc_udp_request(
                 0,
             ),
         );
-        if sampling.keep_shed() {
+        if emit_telemetry {
             global_telemetry_store().emit(&velda_observability::TelemetryRecord {
                 request_id: velda_core::request_id::entropy(req.state.request_id),
                 ingress_time_nanos: ingress_nanos,
@@ -704,7 +721,7 @@ pub async fn process_grpc_udp_request(
         StreamCompletion::new(completion_reason, bytes_rx, bytes_tx, duration_ns, 0),
     );
 
-    if sampling.keep(completion_reason) {
+    if emit_telemetry {
         let (upstream_ip, upstream_port) = match upstream_addr {
             Some(addr) => (
                 if velda_core::lut::ip::is_v4_u128(addr.0) {

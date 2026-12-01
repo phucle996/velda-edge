@@ -31,7 +31,12 @@ async fn forward_buffered(
     let is_head = req.method == http::Method::HEAD;
     let resp = client.send_request(req.clone()).await?;
 
-    if let Some(content_type) = resp.headers.get(http::header::CONTENT_TYPE)
+    if velda_http3::headers::h3_has_bit(
+        resp.headers.proto_mask(),
+        velda_http3::headers::H3_BIT_CONTENT_TYPE,
+    ) && let Some(content_type) = resp
+        .headers
+        .get_prehashed(&velda_http3::headers::H3_KEY_CONTENT_TYPE)
         && content_type
             .as_bytes()
             .windows(b"text/event-stream".len())

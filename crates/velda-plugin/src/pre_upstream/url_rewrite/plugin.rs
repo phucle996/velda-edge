@@ -606,6 +606,7 @@ mod tests {
         // 1. Replace mode replaces (does not append!)
         let replace_plugin = UrlRewritePlugin::from_config(&PluginConfig {
             id: "url_rewrite".into(),
+            kind: "url_rewrite".into(),
             config: serde_json::json!({
                 "path_rules": [],
                 "query_mode": "replace",
@@ -626,6 +627,7 @@ mod tests {
         // 2. Drop mode clears query completely
         let drop_plugin = UrlRewritePlugin::from_config(&PluginConfig {
             id: "url_rewrite".into(),
+            kind: "url_rewrite".into(),
             config: serde_json::json!({
                 "path_rules": [],
                 "query_mode": "drop",
@@ -645,6 +647,7 @@ mod tests {
         // 3. Keep + remove_params + append respects exact key boundaries (`my_token` preserved)
         let filter_plugin = UrlRewritePlugin::from_config(&PluginConfig {
             id: "url_rewrite".into(),
+            kind: "url_rewrite".into(),
             config: serde_json::json!({
                 "path_rules": [{ "find": "/v1/", "replace": "/v2/" }],
                 "query_mode": "keep",

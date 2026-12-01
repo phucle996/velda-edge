@@ -1,4 +1,6 @@
-//! Zero-hash hot-path observability sampling policies for unified Log + Trace emission.
+//! Zero-hash hot-path head-based telemetry sampling policies for unified Log + Trace emission.
 
 pub mod state;
-pub mod status;
+pub mod telemetry;
+
+pub use telemetry::TelemetrySampling;

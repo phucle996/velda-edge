@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 
 // ============================================================================
@@ -221,25 +219,15 @@ pub struct RawListenerConfig {
     pub idle_timeout_ms: Option<u64>,
 }
 
-/// Listener-level observability configuration (`observability` block in `listeners.json`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+/// Listener-level head-based telemetry sampling configuration (`telemetry_sampling` in `listeners.json`).
+///
+/// Explicitly required on every L7 listener (`http`, `http1`, `http2`, `http3`, `grpc`);
+/// forbidden on L4 `raw` listeners. Evaluated once at ingress with zero silent fallbacks.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ListenerObservabilityConfig {
-    #[serde(default)]
-    pub sampling: Option<ListenerSamplingConfig>,
-}
-
-/// Protocol-agnostic unified Log + Trace sampling policy (`observability.sampling`)
-/// keyed by [`velda_core::InternalStatus`] names (`completed`, `route_not_found`, ...).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct ListenerSamplingConfig {
-    #[serde(default)]
-    pub default: Option<f64>,
-    #[serde(default)]
-    pub statuses: BTreeMap<String, f64>,
-    #[serde(default)]
-    pub shed: Option<f64>,
+pub struct ListenerTelemetrySamplingConfig {
+    /// Head-based sampling probability in `0.0..=1.0` (`0.0` = disabled, `1.0` = 100% emit).
+    pub rate: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -259,8 +247,9 @@ pub struct ListenerConfig {
     pub http3: Option<Http3ListenerConfig>,
     #[serde(default)]
     pub raw: Option<RawListenerConfig>,
+    /// Mandatory on L7 listeners; forbidden on `raw` L4 listeners.
     #[serde(default)]
-    pub observability: Option<ListenerObservabilityConfig>,
+    pub telemetry_sampling: Option<ListenerTelemetrySamplingConfig>,
 }
 
 impl ListenerConfig {

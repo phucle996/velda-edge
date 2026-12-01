@@ -140,6 +140,7 @@ mod tests {
 
         let cfg = PluginConfig {
             id: "ja4_filter".to_string(),
+            kind: "ja4_filter".to_string(),
             config: json!({
                 "deny": [fp_str, format!("0x{hex_id:x}")]
             }),

@@ -3,6 +3,7 @@
   "plugins": [
     {
       "id": "ip_filter",
+      "kind": "ip_filter",
       "config": {
         "mode": "allow",
         "allow_cidrs": [
@@ -16,6 +17,7 @@
     },
     {
       "id": "resource_limit",
+      "kind": "resource_limit",
       "config": {
         "max_uri_length": 8192,
         "max_headers_count": 128,
@@ -25,6 +27,7 @@
     },
     {
       "id": "waf_lite",
+      "kind": "waf_lite",
       "config": {
         "patterns": [
           "../",
@@ -39,6 +42,7 @@
     },
     {
       "id": "jwt_auth",
+      "kind": "jwt_auth",
       "config": {
         "algorithm": "HS256",
         "secret_key": "example-hmac-sha256-shared-secret-key",
@@ -71,6 +75,7 @@
     },
     {
       "id": "rate_limit",
+      "kind": "rate_limit",
       "config": {
         "algorithm": "token_bucket",
         "rate_per_second": 1000,
@@ -88,6 +93,7 @@
     },
     {
       "id": "header_mutation",
+      "kind": "header_mutation",
       "config": {
         "set_headers": {
           "x-gateway-proxy": "velda-edge",
@@ -102,6 +108,7 @@
     },
     {
       "id": "security_headers",
+      "kind": "security_headers",
       "config": {
         "hsts": {
           "enable": true,
@@ -123,6 +130,7 @@
     },
     {
       "id": "cors",
+      "kind": "cors",
       "config": {
         "allow_origins": [
           "https://app.velda.io",
@@ -136,6 +144,7 @@
     },
     {
       "id": "log_exporter",
+      "kind": "log_exporter",
       "config": {
         "targets": [
           {
@@ -192,6 +201,7 @@
     },
     {
       "id": "metrics_exporter",
+      "kind": "metrics_exporter",
       "config": {
         "targets": [
           {
@@ -244,6 +254,7 @@
     },
     {
       "id": "hmac_auth",
+      "kind": "hmac_auth",
       "config": {
         "access_key_header": "x-access-key-id",
         "signature_header": "x-signature",
@@ -271,6 +282,7 @@
     },
     {
       "id": "oauth2_introspection",
+      "kind": "oauth2_introspection",
       "config": {
         "etp_id": "keycloak-prod",
         "path": "/realms/master/protocol/openid-connect/token/introspect",

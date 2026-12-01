@@ -461,7 +461,7 @@ struct HttpAutoConfig {
     tls_enabled: bool,
     streaming: velda_core::StreamingMode,
     alt_svc: Option<http::HeaderValue>,
-    sampling: velda_observability::sampling::status::StatusSampling,
+    sampling: velda_observability::sampling::TelemetrySampling,
 }
 
 /// Unified HTTP stream worker for listeners declaring the `http` family.

@@ -107,6 +107,7 @@ async fn test_bootstrap_with_prometheus_exporter() {
     // Compile plugins.bin with consolidated metrics_exporter (pull mode)
     let exporter_plugin = PluginConfig {
         id: "metrics_exporter".into(),
+        kind: "metrics_exporter".into(),
         config: serde_json::json!({
             "targets": [
                 {
@@ -185,7 +186,7 @@ fn test_lkg_json_fallback_on_old_compiler_version() {
     fs::create_dir_all(&runtime_dir).unwrap();
     fs::create_dir_all(&config_dir).unwrap();
 
-    // Write valid LKG listeners.json containing observability sampling
+    // Write valid LKG listeners.json containing explicit telemetry_sampling
     let json = r#"{
         "schema_version": 1,
         "listeners": [{
@@ -194,9 +195,7 @@ fn test_lkg_json_fallback_on_old_compiler_version() {
             "transport": { "protocol": "tcp" },
             "application": { "protocol": "http1", "streaming": [] },
             "tls": { "enabled": false },
-            "observability": {
-                "sampling": { "statuses": { "completed": 0.01 }, "shed": 0.01 }
-            }
+            "telemetry_sampling": { "rate": 0.01 }
         }]
     }"#;
     fs::write(config_dir.join("listeners.json"), json).unwrap();
@@ -213,14 +212,7 @@ fn test_lkg_json_fallback_on_old_compiler_version() {
         .expect("Must recover from config/listeners.json when binary compiler_version mismatches");
     assert_eq!(loaded.len(), 1);
     assert_eq!(loaded[0].id, "web-lkg");
-    assert!(
-        loaded[0]
-            .observability
-            .as_ref()
-            .and_then(|o| o.sampling.as_ref())
-            .and_then(|s| s.statuses.get("completed").copied())
-            .is_some()
-    );
+    assert_eq!(loaded[0].telemetry_sampling.unwrap().rate, 0.01);
 }
 
 #[tokio::test]
@@ -228,7 +220,7 @@ async fn test_http1_unified_log_trace_sampling_and_exact_metrics() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use velda_core::{InternalStatus, StreamingMode};
     use velda_http1::config::Http1Config;
-    use velda_observability::sampling::status::StatusSampling;
+    use velda_observability::sampling::TelemetrySampling;
     use velda_observability::{global_metrics, global_telemetry_store, set_current_worker_lane};
     use velda_sock::Connection;
 
@@ -247,7 +239,7 @@ async fn test_http1_unified_log_trace_sampling_and_exact_metrics() {
         .map(|p| p.count(InternalStatus::RouteNotFound))
         .sum();
 
-    // Drop RouteNotFound (unmatched -> 404) on one stream, keep all on another, verifying
+    // Drop telemetry (rate = 0.0) on one stream, keep all (rate = 1.0) on another, verifying
     // unified TelemetryRecord emission (single store feeding logs + traces) while metrics always counts 100%.
     let (client_res, accept_res) =
         tokio::join!(tokio::net::TcpStream::connect(addr), listener.accept());
@@ -256,11 +248,6 @@ async fn test_http1_unified_log_trace_sampling_and_exact_metrics() {
     let conn_drop = Connection::from_stream(server_drop).unwrap();
     let rt_shared = velda_edge::runtime::new_shared_runtime(velda_edge::Runtime::empty());
 
-    let drop_sampling = StatusSampling::from_default_and_overrides(
-        1.0,
-        &[(InternalStatus::RouteNotFound, 0.0)],
-        Some(0.0),
-    );
     let server_task = tokio::spawn(
         velda_edge::pipeline::http1::downstream::handle_http1_stream(
             conn_drop,
@@ -270,7 +257,7 @@ async fn test_http1_unified_log_trace_sampling_and_exact_metrics() {
                 tls_enabled: false,
                 streaming: StreamingMode::DISABLED,
                 alt_svc: None,
-                sampling: drop_sampling,
+                sampling: TelemetrySampling::off(),
             },
             rt_shared.clone(),
         ),
@@ -287,7 +274,7 @@ async fn test_http1_unified_log_trace_sampling_and_exact_metrics() {
     assert_eq!(
         global_telemetry_store().emitted_total() - logs_before,
         0,
-        "dropped route_not_found must not emit unified TelemetryRecord"
+        "sampling rate 0.0 must not emit unified TelemetryRecord"
     );
     let rejected_after_drop: u64 = global_metrics()
         .snapshot()
@@ -301,7 +288,7 @@ async fn test_http1_unified_log_trace_sampling_and_exact_metrics() {
         "metrics must still record 100% of dropped requests"
     );
 
-    // Now test keep_all policy: single unified TelemetryRecord emitted (+1), Metrics +1.
+    // Now test always policy (rate = 1.0): single unified TelemetryRecord emitted (+1), Metrics +1.
     let (client_res2, accept_res2) =
         tokio::join!(tokio::net::TcpStream::connect(addr), listener.accept());
     let mut client2 = client_res2.unwrap();
@@ -316,7 +303,7 @@ async fn test_http1_unified_log_trace_sampling_and_exact_metrics() {
                 tls_enabled: false,
                 streaming: StreamingMode::DISABLED,
                 alt_svc: None,
-                sampling: StatusSampling::keep_all(),
+                sampling: TelemetrySampling::always(),
             },
             rt_shared,
         ),

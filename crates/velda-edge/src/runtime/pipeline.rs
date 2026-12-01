@@ -11,7 +11,7 @@ use velda_grpc::config::GrpcConfig;
 use velda_http1::config::Http1Config;
 use velda_http2::config::Http2Config;
 use velda_http3::config::Http3Config;
-use velda_observability::sampling::status::StatusSampling;
+use velda_observability::sampling::TelemetrySampling;
 use velda_sync::post_sync::listener::ListenerConfig;
 
 use crate::error::EdgeError;
@@ -118,14 +118,14 @@ pub enum TcpPipeline {
         streaming: StreamingMode,
         config: Http1Config,
         alt_svc: Option<http::HeaderValue>,
-        sampling: StatusSampling,
+        sampling: TelemetrySampling,
     },
     Http2 {
         tls_enabled: bool,
         streaming: StreamingMode,
         config: Http2Config,
         alt_svc: Option<http::HeaderValue>,
-        sampling: StatusSampling,
+        sampling: TelemetrySampling,
     },
     HttpAuto {
         tls_enabled: bool,
@@ -133,13 +133,13 @@ pub enum TcpPipeline {
         http1_config: Http1Config,
         http2_config: Http2Config,
         alt_svc: Option<http::HeaderValue>,
-        sampling: StatusSampling,
+        sampling: TelemetrySampling,
     },
     Grpc {
         tls_enabled: bool,
         streaming: StreamingMode,
         config: GrpcConfig,
-        sampling: StatusSampling,
+        sampling: TelemetrySampling,
     },
     Raw {
         config: L4TcpConfig,
@@ -203,13 +203,13 @@ pub enum UdpPipeline {
         tls_enabled: bool,
         streaming: StreamingMode,
         config: Http3Config,
-        sampling: StatusSampling,
+        sampling: TelemetrySampling,
     },
     Grpc {
         tls_enabled: bool,
         streaming: StreamingMode,
         config: GrpcConfig,
-        sampling: StatusSampling,
+        sampling: TelemetrySampling,
     },
     Raw {
         config: L4UdpConfig,
@@ -327,7 +327,7 @@ impl PipelineTable {
                 match app.as_str() {
                     "http" | "http3" => {
                         let config = resolve_http3_config(listener, cores, ram_bytes);
-                        let sampling = resolve_status_sampling(listener);
+                        let sampling = resolve_telemetry_sampling(listener)?;
                         udp.insert(
                             lid,
                             UdpPipeline::Http3 {
@@ -340,7 +340,7 @@ impl PipelineTable {
                     }
                     "grpc" => {
                         let config = resolve_grpc_config(listener, cores, ram_bytes);
-                        let sampling = resolve_status_sampling(listener);
+                        let sampling = resolve_telemetry_sampling(listener)?;
                         udp.insert(
                             lid,
                             UdpPipeline::Grpc {
@@ -366,7 +366,7 @@ impl PipelineTable {
                         let http1_config = resolve_http1_config(listener, cores, ram_bytes);
                         let http2_config = resolve_http2_config(listener, cores, ram_bytes);
                         let alt_svc = resolve_alt_svc_header(listener);
-                        let sampling = resolve_status_sampling(listener);
+                        let sampling = resolve_telemetry_sampling(listener)?;
                         if is_tls {
                             tcp.insert(
                                 lid,
@@ -395,7 +395,7 @@ impl PipelineTable {
                     "http1" => {
                         let config = resolve_http1_config(listener, cores, ram_bytes);
                         let alt_svc = resolve_alt_svc_header(listener);
-                        let sampling = resolve_status_sampling(listener);
+                        let sampling = resolve_telemetry_sampling(listener)?;
                         tcp.insert(
                             lid,
                             TcpPipeline::Http1 {
@@ -410,7 +410,7 @@ impl PipelineTable {
                     "http2" => {
                         let config = resolve_http2_config(listener, cores, ram_bytes);
                         let alt_svc = resolve_alt_svc_header(listener);
-                        let sampling = resolve_status_sampling(listener);
+                        let sampling = resolve_telemetry_sampling(listener)?;
                         tcp.insert(
                             lid,
                             TcpPipeline::Http2 {
@@ -424,7 +424,7 @@ impl PipelineTable {
                     }
                     "grpc" => {
                         let config = resolve_grpc_config(listener, cores, ram_bytes);
-                        let sampling = resolve_status_sampling(listener);
+                        let sampling = resolve_telemetry_sampling(listener)?;
                         tcp.insert(
                             lid,
                             TcpPipeline::Grpc {
@@ -626,21 +626,24 @@ fn resolve_http3_config(listener: &ListenerConfig, cores: usize, ram_bytes: usiz
     config
 }
 
-fn resolve_status_sampling(listener: &ListenerConfig) -> StatusSampling {
-    let Some(ref obs) = listener.observability else {
-        return StatusSampling::keep_all();
+fn resolve_telemetry_sampling(listener: &ListenerConfig) -> Result<TelemetrySampling, EdgeError> {
+    let Some(sampling) = listener.telemetry_sampling else {
+        return Err(EdgeError::InvalidConfig {
+            detail: format!(
+                "listener '{}': missing mandatory 'telemetry_sampling' (zero silent fallback)",
+                listener.id
+            ),
+        });
     };
-    let Some(ref sampling) = obs.sampling else {
-        return StatusSampling::keep_all();
-    };
-    let def = sampling.default.unwrap_or(1.0);
-    let mut overrides = Vec::with_capacity(sampling.statuses.len());
-    for (name, &rate) in &sampling.statuses {
-        if let Some(status) = velda_core::InternalStatus::from_name(name) {
-            overrides.push((status, rate));
-        }
+    if !sampling.rate.is_finite() || !(0.0..=1.0).contains(&sampling.rate) {
+        return Err(EdgeError::InvalidConfig {
+            detail: format!(
+                "listener '{}': invalid telemetry_sampling.rate '{}'; must be finite in 0.0..=1.0",
+                listener.id, sampling.rate
+            ),
+        });
     }
-    StatusSampling::from_default_and_overrides(def, &overrides, sampling.shed)
+    Ok(TelemetrySampling::from_rate(sampling.rate))
 }
 
 #[cfg(test)]
@@ -674,7 +677,9 @@ mod tests {
             grpc: None,
             http3: None,
             raw: None,
-            observability: None,
+            telemetry_sampling: (app != "raw").then_some(
+                velda_sync::post_sync::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
+            ),
         }
     }
 
@@ -796,51 +801,27 @@ mod tests {
     }
 
     #[test]
-    fn test_pipeline_table_compiles_observability_sampling() {
-        use std::collections::BTreeMap;
-        use velda_core::InternalStatus;
-        use velda_sync::post_sync::listener::{
-            ListenerObservabilityConfig, ListenerSamplingConfig,
-        };
+    fn test_pipeline_table_compiles_telemetry_sampling() {
+        use velda_sync::post_sync::listener::ListenerTelemetrySamplingConfig;
 
         let mut web = cfg("web-sampled", "tcp", "http", None, true);
-        web.observability = Some(ListenerObservabilityConfig {
-            sampling: Some(ListenerSamplingConfig {
-                default: Some(1.0),
-                statuses: BTreeMap::from([
-                    ("completed".to_string(), 0.0),
-                    ("route_not_found".to_string(), 1.0),
-                    ("internal_error".to_string(), 1.0),
-                ]),
-                shed: Some(0.0),
-            }),
-        });
+        web.telemetry_sampling = Some(ListenerTelemetrySamplingConfig { rate: 0.0 });
 
         let mut grpc = cfg("grpc-sampled", "tcp", "grpc", None, false);
-        grpc.observability = Some(ListenerObservabilityConfig {
-            sampling: Some(ListenerSamplingConfig {
-                default: Some(1.0),
-                statuses: BTreeMap::from([
-                    ("completed".to_string(), 0.0),
-                    ("route_not_found".to_string(), 0.0),
-                ]),
-                shed: Some(0.0),
-            }),
-        });
+        grpc.telemetry_sampling = Some(ListenerTelemetrySamplingConfig { rate: 0.25 });
 
-        let default_h1 = cfg("web-default", "tcp", "http1", None, false);
+        let mut h1_full = cfg("web-full", "tcp", "http1", None, false);
+        h1_full.telemetry_sampling = Some(ListenerTelemetrySamplingConfig { rate: 1.0 });
 
-        let table = PipelineTable::build(&[web, grpc, default_h1]).unwrap();
+        let table = PipelineTable::build(&[web, grpc, h1_full]).unwrap();
 
         match table
             .tcp_pipeline(velda_core::fnv1a_hash_32("web-sampled"))
             .unwrap()
         {
             TcpPipeline::HttpAuto { sampling, .. } => {
-                assert!(!sampling.keep(InternalStatus::Completed));
-                assert!(sampling.keep(InternalStatus::RouteNotFound));
-                assert!(sampling.keep(InternalStatus::InternalError));
-                assert!(!sampling.keep_shed());
+                assert_eq!(*sampling, TelemetrySampling::off());
+                assert!(!sampling.should_sample());
             }
             other => panic!("Expected HttpAuto, got {other:?}"),
         }
@@ -850,22 +831,25 @@ mod tests {
             .unwrap()
         {
             TcpPipeline::Grpc { sampling, .. } => {
-                assert!(!sampling.keep(InternalStatus::Completed));
-                assert!(!sampling.keep(InternalStatus::RouteNotFound));
-                assert!(sampling.keep(InternalStatus::InternalError));
-                assert!(!sampling.keep_shed());
+                assert_eq!(*sampling, TelemetrySampling::from_rate(0.25));
             }
             other => panic!("Expected Grpc, got {other:?}"),
         }
 
         match table
-            .tcp_pipeline(velda_core::fnv1a_hash_32("web-default"))
+            .tcp_pipeline(velda_core::fnv1a_hash_32("web-full"))
             .unwrap()
         {
             TcpPipeline::Http1 { sampling, .. } => {
-                assert_eq!(*sampling, StatusSampling::keep_all());
+                assert_eq!(*sampling, TelemetrySampling::always());
+                assert!(sampling.should_sample());
             }
             other => panic!("Expected Http1, got {other:?}"),
         }
+
+        // L7 listener missing mandatory telemetry_sampling must be rejected cleanly (zero fallback)
+        let mut missing = cfg("web-missing", "tcp", "http1", None, false);
+        missing.telemetry_sampling = None;
+        assert!(PipelineTable::build(&[missing]).is_err());
     }
 }

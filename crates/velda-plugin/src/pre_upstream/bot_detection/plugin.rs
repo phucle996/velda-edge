@@ -441,6 +441,7 @@ mod tests {
         assert!(
             BotDetectionPlugin::from_config(&PluginConfig {
                 id: "bot_detection".into(),
+                kind: "bot_detection".into(),
                 config: incomplete_when,
             })
             .is_err()
@@ -456,6 +457,7 @@ mod tests {
         assert!(
             BotDetectionPlugin::from_config(&PluginConfig {
                 id: "bot_detection".into(),
+                kind: "bot_detection".into(),
                 config: missing_block_key,
             })
             .is_err()
@@ -468,6 +470,7 @@ mod tests {
         // while keeping another IP sharing the exact same Chrome JA4 at zero overhead (`Action::Continue`).
         let cfg = PluginConfig {
             id: "bot_detection".into(),
+            kind: "bot_detection".into(),
             config: json!({
                 "mode": "enforce",
                 "preset": "none",
@@ -556,6 +559,7 @@ mod tests {
         let r2 = strict_rule_json("dup-b", 30, Some("chrome"), None);
         let plugin = BotDetectionPlugin::from_config(&PluginConfig {
             id: "bot_detection".into(),
+            kind: "bot_detection".into(),
             config: json!({
                 "mode": "enforce",
                 "preset": "none",

@@ -226,7 +226,7 @@ impl TcpListenerConfig {
         if topo.kernel.supports_defer_accept() {
             cfg.defer_accept_secs = Some(1);
         }
-        if topo.kernel.supports_busy_poll() && topo.available_cores >= 8 {
+        if topo.kernel.supports_busy_poll() && topo.available_cores >= 2 {
             cfg.busy_poll_us = Some(50);
         }
         if topo.kernel.supports_incoming_cpu() {

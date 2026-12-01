@@ -38,7 +38,10 @@ impl OutboundTlsConfig {
 /// Generic configuration container for a loaded plugin instance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginConfig {
+    /// Unique instance identifier referenced by `routes.json`.
     pub id: String,
+    /// Canonical plugin kind handled by `velda-plugin` stage registries (e.g., `"canary"`).
+    pub kind: String,
     #[serde(with = "json_value_bincode")]
     pub config: serde_json::Value,
 }

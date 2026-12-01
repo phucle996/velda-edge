@@ -63,18 +63,12 @@ Each Shadow Worker runs `flush_lane_budget(worker_id, 512, 32)` per `100 ms` tic
 }
 ```
 
-### 4.2 Error-Biased Production Listener Sampling (`listeners.json`) + Trace Fan-Out (`plugins.json`)
+### 4.2 Production Listener Telemetry Sampling (`listeners.json`) + Trace Fan-Out (`plugins.json`)
 
-In `listeners.json`, retain `1%` of successful requests and `100%` of server/upstream errors:
+In `listeners.json`, sample `1%` of requests head-based at L7 ingress:
 ```json
-"observability": {
-  "sampling": {
-    "default": 0.01,
-    "statuses": {
-      "internal_error": 1.0,
-      "upstream_timeout": 1.0
-    }
-  }
+"telemetry_sampling": {
+  "rate": 0.01
 }
 ```
 And fan out sampled spans to both primary gRPC OTLP and secondary HTTP/Proto collectors in `plugins.json`:

@@ -19,13 +19,13 @@ The `canary` plugin executes deterministic, header-only traffic splitting in the
 
 ## Configuration Schema
 
-Configured in `plugins.json` with canonical plugin ID `"canary"` and referenced by name in route `plugins` arrays. All unknown fields are strictly rejected (`#[serde(deny_unknown_fields)]`).
+Configured in `plugins.json` with `"kind": "canary"` and an arbitrary unique instance `"id"` (for example `"canary-orders"`), then referenced by instance ID in route `plugins` arrays. All unknown fields are strictly rejected (`#[serde(deny_unknown_fields)]`).
 
 | Field | Type | Required | Constraints / Allowed Values | Description |
 | :--- | :--- | :---: | :--- | :--- |
 | `canary_upstream` | `string` | Yes | Non-empty upstream ID present in `upstreams.json` | Target upstream ID selected when a rule matches or permille threshold is met. |
-| `ratio` | `integer` (`u32`) | Yes | **`1..=999`** (permille, tenths of a percent) | Fraction routed to canary (`200` = `20.0%`). `0` and `1000` are rejected (disable plugin for `0%`, point route upstream directly for `100%`). |
-| `rules` | `array<HeaderRule>` | Yes | May be empty `[]` | Ordered override rules evaluated before hashing (short-circuit OR logic; forces canary regardless of `hash_headers`). |
+| `ratio` | `integer` (`u32`) | Yes | **`1..=999`** (permille, tenths of a percent) | Fraction routed to canary (`200` = `20.0%`). `0` and `1000` are rejected (remove instance ID from `route.plugins` for `0%`, point `route.upstream` directly for `100%`). |
+| `rules` | `array<HeaderRule>` | No (`[]`) | May be omitted or empty `[]` | Ordered exact header key + value override rules evaluated against `HeaderWorkspace` before hashing (short-circuit OR logic; forces canary regardless of `hash_headers`). |
 | `hash_headers` | `array<string>` | Yes | **Non-empty** list of valid HTTP header names | Ordered RFC 9110 header names folded jointly to compute the sticky bucket. If any header in this list is absent/empty, the request stays on baseline. |
 
 ### `HeaderRule` Schema
@@ -33,8 +33,7 @@ Configured in `plugins.json` with canonical plugin ID `"canary"` and referenced 
 | Field | Type | Required | Allowed Values | Description |
 | :--- | :--- | :---: | :--- | :--- |
 | `name` | `string` | Yes | Valid HTTP header name | Header name inspected in `HeaderWorkspace`. |
-| `operator` | `string` | Yes | `"equals"`, `"prefix"`, `"suffix"`, `"contains"`, `"exists"` | Case-insensitive ASCII value matcher (`exists` ignores `value`). |
-| `value` | `string` | Yes | Non-empty except when `operator` is `"exists"` | Target byte sequence matched against the header value. |
+| `value` | `string` | Yes | Non-empty string | Exact value matched against `.trim_ascii()` header value (ASCII case-insensitive). |
 
 ---
 
@@ -69,14 +68,14 @@ Configured in `plugins.json` with canonical plugin ID `"canary"` and referenced 
   "schema_version": 1,
   "plugins": [
     {
-      "id": "canary",
-      "enabled": true,
+      "id": "canary-orders",
+      "kind": "canary",
       "config": {
         "canary_upstream": "backend-canary",
         "ratio": 200,
         "rules": [
-          { "name": "x-canary", "operator": "equals", "value": "true" },
-          { "name": "x-beta", "operator": "prefix", "value": "vip-" }
+          { "name": "x-canary", "value": "v2" },
+          { "name": "x-tier", "value": "beta" }
         ],
         "hash_headers": ["x-tenant-id", "x-user-id"]
       }
@@ -96,7 +95,7 @@ Configured in `plugins.json` with canonical plugin ID `"canary"` and referenced 
       "listener": "http-in",
       "match": { "path_prefix": "/" },
       "upstream": "backend-base",
-      "plugins": ["canary"]
+      "plugins": ["canary-orders"]
     }
   ]
 }
@@ -107,6 +106,6 @@ Configured in `plugins.json` with canonical plugin ID `"canary"` and referenced 
 ## Constraints & Non-Goals
 
 - **No Random / Unkeyed Fallback**: There is no thread-local PRNG or IP fallback. Every configured header in `hash_headers` must be present and non-empty (e.g., injected by `jwt_auth` or supplied by the client); missing any configured key fails safe to the baseline upstream.
-- **`ratio` Strictly `1..=999`**: For `0%` canary (baseline only), disable the plugin or remove `"canary"` from `route.plugins`. For `100%` cutover, update `route.upstream` directly to `backend-canary` and remove `"canary"`.
+- **`ratio` Strictly `1..=999`**: For `0%` canary (baseline only), remove `"canary-orders"` (the instance ID) from `route.plugins`. For `100%` cutover, update `route.upstream` directly to `backend-canary` and remove `"canary-orders"`.
 - **No Header Mutation**: `canary` declares `AccessLevel::Read` and never injects or strips proxy headers.
 - **L7 Only**: Evaluates in `pre_upstream` over HTTP `HeaderWorkspace`. Raw TCP/UDP L4 listeners bypass `canary`.

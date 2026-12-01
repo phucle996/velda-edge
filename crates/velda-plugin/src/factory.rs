@@ -113,15 +113,15 @@ impl LoadedPlugin {
 }
 
 /// Instantiates a concrete plugin instance by delegating to the stage module that owns
-/// `config.id` at compile time (`pre_route`, `pre_upstream`, `post_response`, or `background`).
+/// `config.kind` at compile time (`pre_route`, `pre_upstream`, `post_response`, or `background`).
 ///
 /// # Architecture & Open-Closed Principle (OCP)
 /// Instead of a monolithic "God Factory" matching every plugin inline and parsing raw JSON,
-/// each stage module owns its plugin IDs at compile time:
-/// - [`crate::pre_route::owns_id`] -> [`crate::pre_route::instantiate`]
-/// - [`crate::pre_upstream::owns_id`] -> [`crate::pre_upstream::instantiate`]
-/// - [`crate::post_response::owns_id`] -> [`crate::post_response::instantiate`]
-/// - [`crate::background::owns_id`] -> [`crate::background::instantiate`]
+/// each stage module owns its plugin kinds at compile time:
+/// - [`crate::pre_route::owns_kind`] -> [`crate::pre_route::instantiate`]
+/// - [`crate::pre_upstream::owns_kind`] -> [`crate::pre_upstream::instantiate`]
+/// - [`crate::post_response::owns_kind`] -> [`crate::post_response::instantiate`]
+/// - [`crate::background::owns_kind`] -> [`crate::background::instantiate`]
 ///
 /// Each concrete plugin defines its own `from_config` constructor, enforcing strict module
 /// ownership and ensuring `factory.rs` never bloats as new plugins are added.
@@ -129,19 +129,28 @@ pub fn instantiate_plugin(
     config: &PluginConfig,
     upstream_ids: &[&str],
 ) -> Result<LoadedPlugin, PluginError> {
-    let id = config.id.as_str();
-    if crate::pre_route::owns_id(id) {
+    if config.id.trim().is_empty() {
+        return Err(PluginError::Config("Plugin ID cannot be empty".into()));
+    }
+    let kind = config.kind.trim();
+    if kind.is_empty() {
+        return Err(PluginError::Config(format!(
+            "Plugin '{}' kind cannot be empty",
+            config.id
+        )));
+    }
+    if crate::pre_route::owns_kind(kind) {
         crate::pre_route::instantiate(config).map(LoadedPlugin::PreRoute)
-    } else if crate::pre_upstream::owns_id(id) {
+    } else if crate::pre_upstream::owns_kind(kind) {
         crate::pre_upstream::instantiate(config, upstream_ids).map(LoadedPlugin::PreUpstream)
-    } else if crate::post_response::owns_id(id) {
+    } else if crate::post_response::owns_kind(kind) {
         crate::post_response::instantiate(config).map(LoadedPlugin::PostResponse)
-    } else if crate::background::owns_id(id) {
+    } else if crate::background::owns_kind(kind) {
         crate::background::instantiate(config).map(LoadedPlugin::Background)
     } else {
         Err(PluginError::Config(format!(
-            "Unknown plugin id '{}'",
-            config.id
+            "Unknown plugin kind '{}' for plugin '{}'",
+            config.kind, config.id
         )))
     }
 }
@@ -318,7 +327,8 @@ mod tests {
     #[test]
     fn test_instantiate_plugins() {
         let cfg_jwt = PluginConfig {
-            id: "jwt_auth".into(),
+            id: "jwt-users".into(),
+            kind: "jwt_auth".into(),
             config: serde_json::json!({
                 "algorithm": "HS256",
                 "secret_key": "secret-12345678901234567890",
@@ -336,11 +346,12 @@ mod tests {
             }),
         };
         let p1 = instantiate_plugin(&cfg_jwt, &[]).expect("Should instantiate jwt");
-        assert_eq!(p1.id(), "jwt_auth");
+        assert_eq!(p1.id(), "jwt-users");
         assert!(matches!(p1, LoadedPlugin::PreUpstream(_)));
 
         let cfg_rate = PluginConfig {
-            id: "rate_limit".into(),
+            id: "rate-api".into(),
+            kind: "rate_limit".into(),
             config: serde_json::json!({
                 "algorithm": "token_bucket",
                 "rate_per_second": 500,
@@ -352,11 +363,12 @@ mod tests {
             }),
         };
         let p2 = instantiate_plugin(&cfg_rate, &[]).expect("Should instantiate rate_limit");
-        assert_eq!(p2.id(), "rate_limit");
+        assert_eq!(p2.id(), "rate-api");
         assert!(matches!(p2, LoadedPlugin::PreUpstream(_)));
 
         let cfg_cors = PluginConfig {
-            id: "cors".into(),
+            id: "cors-edge".into(),
+            kind: "cors".into(),
             config: serde_json::json!({
                 "allow_origins": ["https://example.com"],
                 "allow_credentials": false,
@@ -364,7 +376,7 @@ mod tests {
             }),
         };
         let p3 = instantiate_plugin(&cfg_cors, &[]).expect("Should instantiate cors");
-        assert_eq!(p3.id(), "cors");
+        assert_eq!(p3.id(), "cors-edge");
         assert!(matches!(p3, LoadedPlugin::PostResponse(_)));
     }
 
@@ -373,7 +385,8 @@ mod tests {
         let mut available = FxHashMap::default();
 
         let cfg_jwt = PluginConfig {
-            id: "jwt_auth".into(),
+            id: "jwt-main".into(),
+            kind: "jwt_auth".into(),
             config: serde_json::json!({
                 "algorithm": "HS256",
                 "secret_key": "secret-12345678901234567890",
@@ -391,12 +404,13 @@ mod tests {
             }),
         };
         available.insert(
-            "jwt_auth".to_string(),
+            "jwt-main".to_string(),
             instantiate_plugin(&cfg_jwt, &[]).unwrap(),
         );
 
         let cfg_ip = PluginConfig {
-            id: "ip_filter".into(),
+            id: "ip-admin".into(),
+            kind: "ip_filter".into(),
             config: serde_json::json!({
                 "mode": "allow",
                 "allow_cidrs": ["127.0.0.1/32"],
@@ -405,12 +419,13 @@ mod tests {
             }),
         };
         available.insert(
-            "ip_filter".to_string(),
+            "ip-admin".to_string(),
             instantiate_plugin(&cfg_ip, &[]).unwrap(),
         );
 
         let cfg_cors = PluginConfig {
-            id: "cors".into(),
+            id: "cors-public".into(),
+            kind: "cors".into(),
             config: serde_json::json!({
                 "allow_origins": ["*"],
                 "allow_credentials": false,
@@ -418,15 +433,15 @@ mod tests {
             }),
         };
         available.insert(
-            "cors".to_string(),
+            "cors-public".to_string(),
             instantiate_plugin(&cfg_cors, &[]).unwrap(),
         );
 
-        // Declaration order: jwt_auth, ip_filter, cors
+        // Route attaches plugin instance IDs (not kinds!) across all phases including pre_route
         let route_plugins = vec![
-            "jwt_auth".to_string(),
-            "ip_filter".to_string(),
-            "cors".to_string(),
+            "jwt-main".to_string(),
+            "ip-admin".to_string(),
+            "cors-public".to_string(),
         ];
 
         let plan = build_route_plugin_plan(
@@ -441,17 +456,17 @@ mod tests {
         // pre_route hooks
         let pre_route = plan.pre_route_hooks.as_ref().unwrap();
         assert_eq!(pre_route.len(), 1);
-        assert_eq!(pre_route[0].id(), "ip_filter");
+        assert_eq!(pre_route[0].id(), "ip-admin");
 
         // pre_upstream hooks
         let pre_upstream = plan.pre_upstream_hooks.as_ref().unwrap();
         assert_eq!(pre_upstream.len(), 1);
-        assert_eq!(pre_upstream[0].id(), "jwt_auth");
+        assert_eq!(pre_upstream[0].id(), "jwt-main");
 
         // post_response hooks
         let post_resp = plan.post_response_hooks.as_ref().unwrap();
         assert_eq!(post_resp.len(), 1);
-        assert_eq!(post_resp[0].id(), "cors");
+        assert_eq!(post_resp[0].id(), "cors-public");
 
         // Zero-copy streaming active because payload access is None!
         assert!(!plan.is_empty());
@@ -464,7 +479,8 @@ mod tests {
         let mut available = FxHashMap::default();
 
         let cfg_cors_preflight = PluginConfig {
-            id: "cors_preflight".into(),
+            id: "preflight-public".into(),
+            kind: "cors_preflight".into(),
             config: serde_json::json!({
                 "allowed_origins": ["*"],
                 "allowed_methods": ["GET", "POST", "OPTIONS"],
@@ -474,12 +490,13 @@ mod tests {
             }),
         };
         available.insert(
-            "cors_preflight".to_string(),
+            "preflight-public".to_string(),
             instantiate_plugin(&cfg_cors_preflight, &[]).unwrap(),
         );
 
         let cfg_ip = PluginConfig {
-            id: "ip_filter".into(),
+            id: "ip-office".into(),
+            kind: "ip_filter".into(),
             config: serde_json::json!({
                 "mode": "allow",
                 "allow_cidrs": ["127.0.0.1/32"],
@@ -488,12 +505,12 @@ mod tests {
             }),
         };
         available.insert(
-            "ip_filter".to_string(),
+            "ip-office".to_string(),
             instantiate_plugin(&cfg_ip, &[]).unwrap(),
         );
 
-        // Order 1: cors_preflight before ip_filter
-        let route_plugins_1 = vec!["cors_preflight".to_string(), "ip_filter".to_string()];
+        // Order 1: preflight-public before ip-office
+        let route_plugins_1 = vec!["preflight-public".to_string(), "ip-office".to_string()];
         let plan_1 = build_route_plugin_plan(
             "route-1",
             &route_plugins_1,
@@ -504,11 +521,11 @@ mod tests {
         .expect("Should build plan");
         let pre_route_1 = plan_1.pre_route_hooks.as_ref().unwrap();
         assert_eq!(pre_route_1.len(), 2);
-        assert_eq!(pre_route_1[0].id(), "cors_preflight");
-        assert_eq!(pre_route_1[1].id(), "ip_filter");
+        assert_eq!(pre_route_1[0].id(), "preflight-public");
+        assert_eq!(pre_route_1[1].id(), "ip-office");
 
-        // Order 2: ip_filter before cors_preflight (strictly follows route array FIFO)
-        let route_plugins_2 = vec!["ip_filter".to_string(), "cors_preflight".to_string()];
+        // Order 2: ip-office before preflight-public (strictly follows route array FIFO)
+        let route_plugins_2 = vec!["ip-office".to_string(), "preflight-public".to_string()];
         let plan_2 = build_route_plugin_plan(
             "route-2",
             &route_plugins_2,
@@ -519,8 +536,8 @@ mod tests {
         .expect("Should build plan");
         let pre_route_2 = plan_2.pre_route_hooks.as_ref().unwrap();
         assert_eq!(pre_route_2.len(), 2);
-        assert_eq!(pre_route_2[0].id(), "ip_filter");
-        assert_eq!(pre_route_2[1].id(), "cors_preflight");
+        assert_eq!(pre_route_2[0].id(), "ip-office");
+        assert_eq!(pre_route_2[1].id(), "preflight-public");
     }
 
     #[test]
@@ -544,7 +561,8 @@ mod tests {
         let mut available = FxHashMap::default();
 
         let cfg_cors = PluginConfig {
-            id: "cors".into(),
+            id: "cors-edge".into(),
+            kind: "cors".into(),
             config: serde_json::json!({
                 "allow_origins": ["*"],
                 "allow_credentials": false,
@@ -552,12 +570,12 @@ mod tests {
             }),
         };
         available.insert(
-            "cors".to_string(),
+            "cors-edge".to_string(),
             instantiate_plugin(&cfg_cors, &[]).unwrap(),
         );
 
         // Attempting to attach HTTP-only CORS plugin to gRPC route!
-        let route_plugins = vec!["cors".to_string()];
+        let route_plugins = vec!["cors-edge".to_string()];
 
         let res = build_route_plugin_plan(
             "route-grpc-test",
@@ -573,7 +591,7 @@ mod tests {
                 route_protocol,
                 ..
             }) => {
-                assert_eq!(plugin_id, "cors");
+                assert_eq!(plugin_id, "cors-edge");
                 assert_eq!(route_protocol, ProtocolFamily::Grpc);
             }
             _ => panic!("Expected ProtocolMismatch error"),

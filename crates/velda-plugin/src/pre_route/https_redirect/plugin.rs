@@ -310,6 +310,7 @@ mod tests {
 
         let bad_cfg = PluginConfig {
             id: "https_redirect".to_string(),
+            kind: "https_redirect".to_string(),
             config: json!({ "status_code": 302 }),
         };
         assert!(HttpsRedirectPlugin::from_config(&bad_cfg).is_err());

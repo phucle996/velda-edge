@@ -129,7 +129,12 @@ pub async fn serve(
             }
         };
 
-        if let Some(content_type) = response.headers.get(http::header::CONTENT_TYPE)
+        if velda_http2::headers::h2_has_bit(
+            response.headers.proto_mask(),
+            velda_http2::headers::H2_BIT_CONTENT_TYPE,
+        ) && let Some(content_type) = response
+            .headers
+            .get_prehashed(&velda_http2::headers::H2_KEY_CONTENT_TYPE)
             && let Ok(ct_str) = content_type.to_str()
             && ct_str
                 .as_bytes()

@@ -98,7 +98,7 @@ mod tests {
             grpc: None,
             http3: None,
             raw: None,
-            observability: None,
+            telemetry_sampling: None,
         };
         let binding = listener_to_binding(&raw_tcp, None, None).unwrap();
         assert!(binding.is_tcp());
@@ -122,7 +122,7 @@ mod tests {
             grpc: None,
             http3: None,
             raw: None,
-            observability: None,
+            telemetry_sampling: None,
         };
         let binding = listener_to_binding(&http1, None, None).unwrap();
         assert!(binding.is_tcp());
@@ -146,7 +146,7 @@ mod tests {
             grpc: None,
             http3: None,
             raw: None,
-            observability: None,
+            telemetry_sampling: None,
         };
         let binding = listener_to_binding(&http2, None, None).unwrap();
         assert!(binding.is_tcp());
@@ -169,7 +169,7 @@ mod tests {
             grpc: None,
             http3: None,
             raw: None,
-            observability: None,
+            telemetry_sampling: None,
         };
         let binding = listener_to_binding(&http3, None, None).unwrap();
         assert!(binding.is_udp());

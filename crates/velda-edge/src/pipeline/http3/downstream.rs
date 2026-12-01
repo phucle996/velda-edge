@@ -13,7 +13,7 @@ use velda_http1::strategy::Http1PipeStrategy;
 use velda_http2::strategy::Http2PipeStrategy;
 use velda_http3::server::connection::OutgoingDatagram;
 use velda_http3::strategy::Http3PipeStrategy;
-use velda_observability::sampling::status::StatusSampling;
+use velda_observability::sampling::TelemetrySampling;
 use velda_observability::{StreamCompletion, global_metrics};
 use velda_router::Http3RouteRequest;
 use velda_sock::{Datagram, UdpSocket};
@@ -122,7 +122,7 @@ pub async fn handle_http3_udp(
     socket: Arc<UdpSocket>,
     datagram: Datagram,
     _config: velda_http3::config::Http3Config,
-    sampling: StatusSampling,
+    sampling: TelemetrySampling,
     runtime: &SharedRuntime,
     precomputed_workers: Option<&Http3WorkerPool>,
 ) {
@@ -185,6 +185,7 @@ pub async fn handle_http3_udp(
         let worker = worker.clone();
         let lid = listener_id.clone();
         let runtime = runtime.clone();
+        let emit_telemetry = sampling.should_sample();
 
         tokio::spawn(async move {
             // [INGRESS W3C REQUEST ID]
@@ -192,7 +193,7 @@ pub async fn handle_http3_udp(
             let mut req = req_event.request;
             req.state.client_ip = peer_ip;
             let req_id_header = req.headers.request_id().clone();
-            let (log_url_len, log_url_bytes) = {
+            let (log_url_len, log_url_bytes) = if emit_telemetry {
                 let host = velda_http3::server::header::extract_host(&req.headers, &req.uri);
                 let pq = req
                     .uri
@@ -200,6 +201,8 @@ pub async fn handle_http3_udp(
                     .map(|x| x.as_str())
                     .unwrap_or(req.uri.path());
                 velda_observability::TelemetryRecord::encode_url(true, host, pq)
+            } else {
+                (0, [0u8; 184])
             };
 
             let responder = super::engine::Http3Responder::new(
@@ -250,7 +253,7 @@ pub async fn handle_http3_udp(
                         0,
                     ),
                 );
-                if sampling.keep(velda_core::InternalStatus::BadRequest) {
+                if emit_telemetry {
                     let log_method =
                         velda_core::HttpMethod::from_bytes(req.method.as_str().as_bytes());
                     velda_observability::global_telemetry_store().emit(
@@ -308,7 +311,7 @@ pub async fn handle_http3_udp(
                         0,
                     ),
                 );
-                if sampling.keep(velda_core::InternalStatus::BadRequest) {
+                if emit_telemetry {
                     let log_method =
                         velda_core::HttpMethod::from_bytes(req.method.as_str().as_bytes());
                     velda_observability::global_telemetry_store().emit(
@@ -340,7 +343,7 @@ pub async fn handle_http3_udp(
                 return;
             }
 
-            process_http3_request(req, &lid, sampling, &runtime, responder).await;
+            process_http3_request(req, &lid, emit_telemetry, &runtime, responder).await;
         });
     }
 }
@@ -349,7 +352,7 @@ pub async fn handle_http3_udp(
 async fn process_http3_request(
     mut req: L7Request,
     listener_id: &str,
-    sampling: StatusSampling,
+    emit_telemetry: bool,
     runtime: &SharedRuntime,
     responder: super::engine::Http3Responder,
 ) {
@@ -361,19 +364,29 @@ async fn process_http3_request(
     }
     http_req = http_req.with_method(req.method.as_str());
 
-    let (ua_family, ua_os, ua_major_version) = req
-        .headers
-        .get(http::header::USER_AGENT)
-        .map(|v| velda_core::lut::classify_user_agent(v.as_bytes()))
-        .unwrap_or((velda_core::UaFamily::None, velda_core::UaOs::Unknown, 0));
+    let (ua_family, ua_os, ua_major_version) = if emit_telemetry
+        && velda_http3::headers::h3_has_bit(
+            req.headers.proto_mask(),
+            velda_http3::headers::H3_BIT_USER_AGENT,
+        ) {
+        req.headers
+            .get_prehashed(&velda_http3::headers::H3_KEY_USER_AGENT)
+            .map(|v| velda_core::lut::classify_user_agent(v.as_bytes()))
+            .unwrap_or((velda_core::UaFamily::None, velda_core::UaOs::Unknown, 0))
+    } else {
+        (velda_core::UaFamily::None, velda_core::UaOs::Unknown, 0)
+    };
     let log_method = velda_core::HttpMethod::from_bytes(req.method.as_str().as_bytes());
-    let pq = req
-        .uri
-        .path_and_query()
-        .map(|x| x.as_str())
-        .unwrap_or(req.uri.path());
-    let (mut log_url_len, mut log_url_bytes) =
-        velda_observability::TelemetryRecord::encode_url(true, host, pq);
+    let (mut log_url_len, mut log_url_bytes) = if emit_telemetry {
+        let pq = req
+            .uri
+            .path_and_query()
+            .map(|x| x.as_str())
+            .unwrap_or(req.uri.path());
+        velda_observability::TelemetryRecord::encode_url(true, host, pq)
+    } else {
+        (0, [0u8; 184])
+    };
 
     let rt = runtime.load();
     let Some(route) = rt
@@ -406,7 +419,7 @@ async fn process_http3_request(
                 0,
             ),
         );
-        if sampling.keep(velda_core::InternalStatus::RouteNotFound) {
+        if emit_telemetry {
             velda_observability::global_telemetry_store().emit(
                 &velda_observability::TelemetryRecord {
                     request_id: velda_core::request_id::entropy(req.state.request_id),
@@ -481,7 +494,7 @@ async fn process_http3_request(
                             0,
                         ),
                     );
-                    if sampling.keep(internal_status) {
+                    if emit_telemetry {
                         velda_observability::global_telemetry_store().emit(
                             &velda_observability::TelemetryRecord {
                                 request_id: velda_core::request_id::entropy(req.state.request_id),
@@ -552,7 +565,7 @@ async fn process_http3_request(
                             0,
                         ),
                     );
-                    if sampling.keep(internal_status) {
+                    if emit_telemetry {
                         velda_observability::global_telemetry_store().emit(
                             &velda_observability::TelemetryRecord {
                                 request_id: velda_core::request_id::entropy(req.state.request_id),
@@ -618,7 +631,7 @@ async fn process_http3_request(
                     0,
                 ),
             );
-            if sampling.keep(internal_status) {
+            if emit_telemetry {
                 velda_observability::global_telemetry_store().emit(
                     &velda_observability::TelemetryRecord {
                         request_id: velda_core::request_id::entropy(req.state.request_id),
@@ -649,17 +662,19 @@ async fn process_http3_request(
         }
     }
 
-    let (re_len, re_bytes) = {
-        let host = velda_http3::server::header::extract_host(&req.headers, &req.uri);
-        let pq = req
-            .uri
-            .path_and_query()
-            .map(|x| x.as_str())
-            .unwrap_or(req.uri.path());
-        velda_observability::TelemetryRecord::encode_url(true, host, pq)
-    };
-    log_url_len = re_len;
-    log_url_bytes = re_bytes;
+    if emit_telemetry {
+        let (re_len, re_bytes) = {
+            let host = velda_http3::server::header::extract_host(&req.headers, &req.uri);
+            let pq = req
+                .uri
+                .path_and_query()
+                .map(|x| x.as_str())
+                .unwrap_or(req.uri.path());
+            velda_observability::TelemetryRecord::encode_url(true, host, pq)
+        };
+        log_url_len = re_len;
+        log_url_bytes = re_bytes;
+    }
 
     let Some(upstream_target) = rt.upstreams.http.get(target_upstream) else {
         tracing::error!(
@@ -687,7 +702,7 @@ async fn process_http3_request(
                 0,
             ),
         );
-        if sampling.keep(velda_core::InternalStatus::ServiceUnavailable) {
+        if emit_telemetry {
             velda_observability::global_telemetry_store().emit(
                 &velda_observability::TelemetryRecord {
                     request_id: velda_core::request_id::entropy(req.state.request_id),
@@ -745,7 +760,7 @@ async fn process_http3_request(
                 0,
             ),
         );
-        if sampling.keep_shed() {
+        if emit_telemetry {
             velda_observability::global_telemetry_store().emit(
                 &velda_observability::TelemetryRecord {
                     request_id: velda_core::request_id::entropy(req.state.request_id),
@@ -778,24 +793,33 @@ async fn process_http3_request(
     // ========================================================================
     // Upstream Forwarding & Pipe Strategy Dispatch
     // ========================================================================
+    let h3_mask = req.headers.proto_mask();
     let has_upload_body = !req.body.is_empty()
-        || req
+        || (velda_http3::headers::h3_has_bit(h3_mask, velda_http3::headers::H3_BIT_CONTENT_LENGTH)
+            && req
+                .headers
+                .get_prehashed(&velda_http3::headers::H3_KEY_CONTENT_LENGTH)
+                .is_some_and(|cl| cl.to_str().map(|s| s.trim() != "0").unwrap_or(false)))
+        || (velda_http3::headers::h3_has_bit(
+            h3_mask,
+            velda_http3::headers::H3_BIT_TRANSFER_ENCODING,
+        ) && req
             .headers
-            .get(http::header::CONTENT_LENGTH)
-            .is_some_and(|cl| cl.to_str().map(|s| s.trim() != "0").unwrap_or(false))
-        || req
-            .headers
-            .get(http::header::TRANSFER_ENCODING)
+            .get_prehashed(&velda_http3::headers::H3_KEY_TRANSFER_ENCODING)
             .is_some_and(|te| {
                 te.as_bytes()
                     .windows(b"chunked".len())
                     .any(|w| w.eq_ignore_ascii_case(b"chunked"))
+            }));
+    let is_sse = velda_http3::headers::h3_has_bit(h3_mask, velda_http3::headers::H3_BIT_ACCEPT)
+        && req
+            .headers
+            .get_prehashed(&velda_http3::headers::H3_KEY_ACCEPT)
+            .is_some_and(|a| {
+                a.as_bytes()
+                    .windows(b"text/event-stream".len())
+                    .any(|w| w.eq_ignore_ascii_case(b"text/event-stream"))
             });
-    let is_sse = req.headers.get(http::header::ACCEPT).is_some_and(|a| {
-        a.as_bytes()
-            .windows(b"text/event-stream".len())
-            .any(|w| w.eq_ignore_ascii_case(b"text/event-stream"))
-    });
 
     if let Some(mirror_id) = velda_plugin::target_mirror(target_mask)
         && mirror_id != target_upstream
@@ -1002,7 +1026,7 @@ async fn process_http3_request(
             0,
         ),
     );
-    if sampling.keep(outcome.internal_status) {
+    if emit_telemetry {
         let (upstream_ip, upstream_port) = outcome
             .upstream_addr
             .map(|a| {

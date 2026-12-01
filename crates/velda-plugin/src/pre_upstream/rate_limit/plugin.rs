@@ -254,6 +254,7 @@ mod tests {
     fn test_rate_limit_from_config_rejects_legacy_and_parses_clean() {
         let legacy = PluginConfig {
             id: "rate_limit".into(),
+            kind: "rate_limit".into(),
             config: serde_json::json!({
                 "backend": "memory",
                 "rate_per_second": 100
@@ -263,6 +264,7 @@ mod tests {
 
         let clean = PluginConfig {
             id: "rate_limit".into(),
+            kind: "rate_limit".into(),
             config: serde_json::json!({
                 "algorithm": "sliding_window",
                 "rate_per_second": 200,

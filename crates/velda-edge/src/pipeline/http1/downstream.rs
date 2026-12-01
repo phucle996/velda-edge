@@ -1,15 +1,26 @@
 //! Layer 7 HTTP/1.1 Downstream Ingress Connection Engine.
 //!
-//! Handles downstream TLS handshake, ALPN validation, HTTP/1.1 connection accept loop,
-//! Slowloris protection, URI path normalization, in-memory route matching, and
-//! stream dispatching to upstream pipeline strategies.
+//! ```text
+//!  accept(TCP / TLS ALPN "http/1.1") -> run_http1_loop<IO>()
+//!    ├─ [Hot Keep-Alive Loop]
+//!    │     next_request_head().await -> Router -> PreRoute/PreUpstream Plugins
+//!    │       ├─ [Hot Pipe]  BufferedH1H1::serve().await (inline, 0 Box)
+//!    │       └─ [Alt Pipes] dispatch_alt_pipe() (Pin<Box<dyn Future>>, #[inline(never)]):
+//!    │                        H1 Streaming/Duplex, H1->H2, H1->H3
+//!    └─ [Cold Error / Short-Circuit / Close Paths] (Pin<Box<dyn Future>>, #[cold]):
+//!          abort_early_reject(), finish_action_status(), finish_short_circuit_resp(),
+//!          sleep_and_unwrap_action(), lingering_close_boxed()
+//! ```
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::pipeline::X_REQUEST_ID;
 use http::StatusCode;
 use http::header::HeaderValue;
 use tokio::io::{AsyncRead, AsyncWrite};
+use velda_core::{Action, HeaderWorkspace, L7Request, L7Response, PipeKind};
 use velda_http1::config::Http1Config;
 use velda_http1::outcome::Http1Outcome;
 use velda_http1::server::connection::Http1ServerConnection;
@@ -24,11 +35,455 @@ use super::pipe;
 use crate::pipeline::DownstreamMeta;
 use crate::runtime::SharedRuntime;
 use crate::upstream::HttpUpstream;
-use velda_core::{Action, L7Request, PipeKind};
 use velda_http2::strategy::Http2PipeStrategy;
 use velda_http3::strategy::Http3PipeStrategy;
-use velda_observability::sampling::status::StatusSampling;
+use velda_observability::sampling::TelemetrySampling;
 use velda_observability::{StreamCompletion, global_metrics};
+
+type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+struct EarlyErrorTelemetry<'a> {
+    emit_telemetry: bool,
+    request_id: u128,
+    ingress_nanos: u64,
+    override_duration_ns: Option<u64>,
+    route_id: u16,
+    upstream_id: u16,
+    method: velda_core::HttpMethod,
+    ua_family: velda_core::UaFamily,
+    ua_os: velda_core::UaOs,
+    ua_major_version: u16,
+    headers_and_uri: Option<(&'a HeaderWorkspace, &'a http::Uri)>,
+}
+
+#[cold]
+#[inline(never)]
+fn abort_early_error<'a, IO>(
+    conn: &'a mut Http1ServerConnection<IO>,
+    meta: &'a DownstreamMeta,
+    status: StatusCode,
+    internal_status: velda_core::InternalStatus,
+    tel: EarlyErrorTelemetry<'a>,
+) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>
+where
+    IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    Box::pin(async move {
+        let (url_len, url_bytes) = if tel.emit_telemetry
+            && let Some((headers, uri)) = tel.headers_and_uri
+        {
+            let host = velda_http1::server::header::extract_host(headers, uri);
+            let pq = uri
+                .path_and_query()
+                .map(|x| x.as_str())
+                .unwrap_or(uri.path());
+            velda_observability::TelemetryRecord::encode_url(meta.is_tls, host, pq)
+        } else {
+            (0, [0u8; 184])
+        };
+
+        conn.close_requested = true;
+        let _ = conn.send_early_error(status).await;
+        let duration_ns = tel.override_duration_ns.unwrap_or_else(|| {
+            velda_core::clock::now_unix_nanos().saturating_sub(tel.ingress_nanos)
+        });
+        global_metrics().record_early_completion(
+            PipeKind::BufferedH1H1,
+            StreamCompletion::new(internal_status, 0, conn.last_bytes_tx, duration_ns, 0),
+        );
+        if tel.emit_telemetry {
+            velda_observability::global_telemetry_store().emit_cold(
+                &velda_observability::TelemetryRecord {
+                    request_id: velda_core::request_id::entropy(tel.request_id),
+                    ingress_time_nanos: tel.ingress_nanos,
+                    duration_ns,
+                    peer_ip: meta.peer_ip,
+                    bytes_tx: conn.last_bytes_tx.min(u32::MAX as u64) as u32,
+                    route_id: tel.route_id,
+                    upstream_id: tel.upstream_id,
+                    pipe: velda_core::PipeKind::BufferedH1H1,
+                    internal_status,
+                    method: tel.method,
+                    ua_major_version: tel.ua_major_version,
+                    ua_family: tel.ua_family,
+                    ua_os: tel.ua_os,
+                    url_len,
+                    url_bytes,
+                    ..Default::default()
+                },
+            );
+        }
+        conn.lingering_close().await;
+    })
+}
+
+#[cold]
+#[inline(never)]
+fn sleep_and_unwrap_action(
+    duration: std::time::Duration,
+    and_then: Box<Action>,
+) -> Pin<Box<dyn Future<Output = Action> + Send>> {
+    Box::pin(async move {
+        tokio::time::sleep(duration).await;
+        *and_then
+    })
+}
+
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn finish_action_status<'a, IO>(
+    conn: &'a mut Http1ServerConnection<IO>,
+    meta: &'a DownstreamMeta,
+    framing: Http1BodyFraming,
+    l7_req: L7Request,
+    internal_status: velda_core::InternalStatus,
+    emit_telemetry: bool,
+    request_id: u128,
+    ingress_nanos: u64,
+    route_id: u16,
+    log_method: velda_core::HttpMethod,
+    ua_family: velda_core::UaFamily,
+    ua_os: velda_core::UaOs,
+    ua_major_version: u16,
+) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>
+where
+    IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    Box::pin(async move {
+        let (url_len, url_bytes) = if emit_telemetry {
+            let host = velda_http1::server::header::extract_host(&l7_req.headers, &l7_req.uri);
+            let pq = l7_req
+                .uri
+                .path_and_query()
+                .map(|x| x.as_str())
+                .unwrap_or(l7_req.uri.path());
+            velda_observability::TelemetryRecord::encode_url(meta.is_tls, host, pq)
+        } else {
+            (0, [0u8; 184])
+        };
+        let peer_ip = l7_req.state.client_ip;
+        let resp =
+            velda_http1::server::early_response::status_response(internal_status, l7_req.headers);
+        let mut server_resp = Http1ServerResponse::from_l7_response(resp);
+        meta.inject_response_headers(&mut server_resp.headers);
+        let keep_open = framing == Http1BodyFraming::Empty && !conn.close_requested;
+        if !keep_open {
+            conn.close_requested = true;
+        }
+        let _ = conn.send_response(&server_resp).await;
+        let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
+        global_metrics().record_early_completion(
+            PipeKind::BufferedH1H1,
+            StreamCompletion::new(internal_status, 0, conn.last_bytes_tx, duration_ns, 0),
+        );
+        if emit_telemetry {
+            velda_observability::global_telemetry_store().emit_cold(
+                &velda_observability::TelemetryRecord {
+                    request_id: velda_core::request_id::entropy(request_id),
+                    ingress_time_nanos: ingress_nanos,
+                    duration_ns,
+                    peer_ip,
+                    bytes_tx: conn.last_bytes_tx.min(u32::MAX as u64) as u32,
+                    route_id,
+                    pipe: velda_core::PipeKind::BufferedH1H1,
+                    internal_status,
+                    method: log_method,
+                    ua_major_version,
+                    ua_family,
+                    ua_os,
+                    url_len,
+                    url_bytes,
+                    ..Default::default()
+                },
+            );
+        }
+        if !keep_open {
+            conn.lingering_close().await;
+        }
+        keep_open
+    })
+}
+
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn finish_short_circuit_resp<'a, IO>(
+    conn: &'a mut Http1ServerConnection<IO>,
+    meta: &'a DownstreamMeta,
+    framing: Http1BodyFraming,
+    l7_req: L7Request,
+    mut resp: L7Response,
+    req_id_header: HeaderValue,
+    plan: &'a velda_plugin::RoutePluginPlan,
+    emit_telemetry: bool,
+    request_id: u128,
+    ingress_nanos: u64,
+    route_id: u16,
+    log_method: velda_core::HttpMethod,
+    ua_family: velda_core::UaFamily,
+    ua_os: velda_core::UaOs,
+    ua_major_version: u16,
+) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>
+where
+    IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    Box::pin(async move {
+        resp.headers.set_request_id(req_id_header);
+        if resp.headers.get(http::header::CACHE_CONTROL).is_none() {
+            resp.headers.insert(
+                http::header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store"),
+            );
+        }
+        if let Some(post_hooks) = &plan.post_response_hooks {
+            velda_plugin::run_post_response_plugins(
+                post_hooks,
+                &l7_req.state,
+                &l7_req.headers,
+                &mut resp,
+            );
+        }
+        let mut server_resp = Http1ServerResponse::from_l7_response(resp);
+        meta.inject_response_headers(&mut server_resp.headers);
+        let internal_status = crate::pipeline::internal_status_from_http(server_resp.status);
+        let keep_open = framing == Http1BodyFraming::Empty && !conn.close_requested;
+        if !keep_open {
+            conn.close_requested = true;
+        }
+        let _ = conn.send_response(&server_resp).await;
+        let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
+        global_metrics().record_early_completion(
+            PipeKind::BufferedH1H1,
+            StreamCompletion::new(internal_status, 0, conn.last_bytes_tx, duration_ns, 0),
+        );
+        if emit_telemetry {
+            let host = velda_http1::server::header::extract_host(&l7_req.headers, &l7_req.uri);
+            let pq = l7_req
+                .uri
+                .path_and_query()
+                .map(|x| x.as_str())
+                .unwrap_or(l7_req.uri.path());
+            let (url_len, url_bytes) =
+                velda_observability::TelemetryRecord::encode_url(meta.is_tls, host, pq);
+            velda_observability::global_telemetry_store().emit_cold(
+                &velda_observability::TelemetryRecord {
+                    request_id: velda_core::request_id::entropy(request_id),
+                    ingress_time_nanos: ingress_nanos,
+                    duration_ns,
+                    peer_ip: l7_req.state.client_ip,
+                    bytes_tx: conn.last_bytes_tx.min(u32::MAX as u64) as u32,
+                    route_id,
+                    pipe: velda_core::PipeKind::BufferedH1H1,
+                    internal_status,
+                    method: log_method,
+                    ua_major_version,
+                    ua_family,
+                    ua_os,
+                    url_len,
+                    url_bytes,
+                    ..Default::default()
+                },
+            );
+        }
+        if !keep_open {
+            conn.lingering_close().await;
+        }
+        keep_open
+    })
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn dispatch_alt_pipe<'a, IO>(
+    conn: &'a mut Http1ServerConnection<IO>,
+    req_head: velda_http1::server::request::Http1ServerRequestHead,
+    framing: Http1BodyFraming,
+    upstream_target: &'a HttpUpstream,
+    is_chunked: bool,
+    is_sse: bool,
+    meta: &'a DownstreamMeta,
+    req_state: &'a velda_core::RequestState,
+    plan: &'a velda_plugin::RoutePluginPlan,
+) -> BoxFuture<'a, (Result<(), Http1Outcome>, PipeKind)>
+where
+    IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    Box::pin(async move {
+        match upstream_target {
+            HttpUpstream::Http1(upstream) => {
+                match upstream.strategy.effective(is_chunked, is_sse) {
+                    Http1PipeStrategy::Buffered => {
+                        const PIPE: PipeKind = PipeKind::BufferedH1H1;
+                        global_metrics().record_stream_start(PIPE);
+                        (
+                            pipe::buffered_h1_h1::serve(
+                                conn, req_head, framing, upstream, meta, req_state, plan,
+                            )
+                            .await,
+                            PIPE,
+                        )
+                    }
+                    Http1PipeStrategy::ServerStream => {
+                        const PIPE: PipeKind = PipeKind::ServerStreamH1H1;
+                        global_metrics().record_stream_start(PIPE);
+                        (
+                            pipe::server_stream_h1_h1::serve(
+                                conn, req_head, framing, upstream, meta, req_state, plan,
+                            )
+                            .await,
+                            PIPE,
+                        )
+                    }
+                    Http1PipeStrategy::ClientStream => {
+                        const PIPE: PipeKind = PipeKind::ClientStreamH1H1;
+                        global_metrics().record_stream_start(PIPE);
+                        (
+                            pipe::client_stream_h1_h1::serve(
+                                conn, req_head, framing, upstream, meta, req_state, plan,
+                            )
+                            .await,
+                            PIPE,
+                        )
+                    }
+                    Http1PipeStrategy::Duplex => {
+                        const PIPE: PipeKind = PipeKind::DuplexH1H1;
+                        global_metrics().record_stream_start(PIPE);
+                        (
+                            pipe::duplex_h1_h1::serve(
+                                conn, req_head, framing, upstream, meta, req_state, plan,
+                            )
+                            .await,
+                            PIPE,
+                        )
+                    }
+                }
+            }
+            HttpUpstream::Http2(upstream) => {
+                match upstream.strategy.effective(is_chunked, is_sse) {
+                    Http2PipeStrategy::Buffered => {
+                        const PIPE: PipeKind = PipeKind::BufferedH1H2;
+                        global_metrics().record_stream_start(PIPE);
+                        (
+                            pipe::buffered_h1_h2::serve(
+                                conn, req_head, framing, upstream, meta, req_state, plan,
+                            )
+                            .await,
+                            PIPE,
+                        )
+                    }
+                    Http2PipeStrategy::ServerStream => {
+                        const PIPE: PipeKind = PipeKind::ServerStreamH1H2;
+                        global_metrics().record_stream_start(PIPE);
+                        (
+                            pipe::server_stream_h1_h2::serve(
+                                conn, req_head, framing, upstream, meta, req_state, plan,
+                            )
+                            .await,
+                            PIPE,
+                        )
+                    }
+                    Http2PipeStrategy::ClientStream => {
+                        const PIPE: PipeKind = PipeKind::ClientStreamH1H2;
+                        global_metrics().record_stream_start(PIPE);
+                        (
+                            pipe::client_stream_h1_h2::serve(
+                                conn, req_head, framing, upstream, meta, req_state, plan,
+                            )
+                            .await,
+                            PIPE,
+                        )
+                    }
+                    Http2PipeStrategy::Duplex => {
+                        const PIPE: PipeKind = PipeKind::DuplexH1H2;
+                        global_metrics().record_stream_start(PIPE);
+                        (
+                            pipe::duplex_h1_h2::serve(
+                                conn, req_head, framing, upstream, meta, req_state, plan,
+                            )
+                            .await,
+                            PIPE,
+                        )
+                    }
+                }
+            }
+            HttpUpstream::Http3(upstream) => {
+                match upstream.strategy.effective(is_chunked, is_sse) {
+                    Http3PipeStrategy::Buffered => {
+                        const PIPE: PipeKind = PipeKind::BufferedH1H3;
+                        global_metrics().record_stream_start(PIPE);
+                        (
+                            pipe::buffered_h1_h3::serve(
+                                conn, req_head, framing, upstream, meta, req_state, plan,
+                            )
+                            .await,
+                            PIPE,
+                        )
+                    }
+                    Http3PipeStrategy::ServerStream => {
+                        const PIPE: PipeKind = PipeKind::ServerStreamH1H3;
+                        global_metrics().record_stream_start(PIPE);
+                        (
+                            pipe::server_stream_h1_h3::serve(
+                                conn, req_head, framing, upstream, meta, req_state, plan,
+                            )
+                            .await,
+                            PIPE,
+                        )
+                    }
+                    Http3PipeStrategy::ClientStream => {
+                        const PIPE: PipeKind = PipeKind::ClientStreamH1H3;
+                        global_metrics().record_stream_start(PIPE);
+                        (
+                            pipe::client_stream_h1_h3::serve(
+                                conn, req_head, framing, upstream, meta, req_state, plan,
+                            )
+                            .await,
+                            PIPE,
+                        )
+                    }
+                    Http3PipeStrategy::Duplex => {
+                        const PIPE: PipeKind = PipeKind::DuplexH1H3;
+                        global_metrics().record_stream_start(PIPE);
+                        (
+                            pipe::duplex_h1_h3::serve(
+                                conn, req_head, framing, upstream, meta, req_state, plan,
+                            )
+                            .await,
+                            PIPE,
+                        )
+                    }
+                }
+            }
+        }
+    })
+}
+
+#[cold]
+#[inline(never)]
+fn send_bad_gateway_cold<'a, IO>(
+    conn: &'a mut Http1ServerConnection<IO>,
+) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>
+where
+    IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    Box::pin(async move {
+        let _ = conn.send_early_error(StatusCode::BAD_GATEWAY).await;
+    })
+}
+
+#[cold]
+#[inline(never)]
+fn lingering_close_boxed<'a, IO>(
+    conn: &'a mut Http1ServerConnection<IO>,
+) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>
+where
+    IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    Box::pin(async move {
+        conn.lingering_close().await;
+    })
+}
 
 /// Listener configuration bundle passed into [`handle_http1_stream`].
 #[derive(Clone)]
@@ -37,7 +492,7 @@ pub struct Http1IngressConfig {
     pub tls_enabled: bool,
     pub streaming: velda_core::StreamingMode,
     pub alt_svc: Option<http::HeaderValue>,
-    pub sampling: StatusSampling,
+    pub sampling: TelemetrySampling,
 }
 
 /// Asynchronous stream worker dispatching incoming HTTP/1.1 connections.
@@ -143,7 +598,7 @@ pub async fn run_http1_loop<IO>(
     meta: DownstreamMeta,
     streaming: velda_core::StreamingMode,
     config: Http1Config,
-    sampling: StatusSampling,
+    sampling: TelemetrySampling,
     runtime: SharedRuntime,
 ) where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -178,34 +633,28 @@ pub async fn run_http1_loop<IO>(
                 let (req_id, req_id_header) =
                     velda_core::request_id::next_request_id(ingress_nanos);
                 conn.current_request_id = Some(req_id_header);
-                conn.close_requested = true;
-                let _ = conn.send_early_error(StatusCode::REQUEST_TIMEOUT).await;
-                let timeout_ns = config.header_read_timeout_ms.saturating_mul(1_000_000);
-                global_metrics().record_early_completion(
-                    PipeKind::BufferedH1H1,
-                    StreamCompletion::new(
-                        velda_core::InternalStatus::RequestTimeout,
-                        0,
-                        conn.last_bytes_tx,
-                        timeout_ns,
-                        0,
-                    ),
-                );
-                if sampling.keep(velda_core::InternalStatus::RequestTimeout) {
-                    velda_observability::global_telemetry_store().emit_cold(
-                        &velda_observability::TelemetryRecord {
-                            request_id: velda_core::request_id::entropy(req_id),
-                            ingress_time_nanos: ingress_nanos,
-                            duration_ns: timeout_ns,
-                            peer_ip: meta.peer_ip,
-                            bytes_tx: conn.last_bytes_tx.min(u32::MAX as u64) as u32,
-                            pipe: velda_core::PipeKind::BufferedH1H1,
-                            internal_status: velda_core::InternalStatus::RequestTimeout,
-                            ..Default::default()
-                        },
-                    );
-                }
-                conn.lingering_close().await;
+                abort_early_error(
+                    &mut conn,
+                    &meta,
+                    StatusCode::REQUEST_TIMEOUT,
+                    velda_core::InternalStatus::RequestTimeout,
+                    EarlyErrorTelemetry {
+                        emit_telemetry: sampling.should_sample(),
+                        request_id: req_id,
+                        ingress_nanos,
+                        override_duration_ns: Some(
+                            config.header_read_timeout_ms.saturating_mul(1_000_000),
+                        ),
+                        route_id: 0,
+                        upstream_id: 0,
+                        method: velda_core::HttpMethod::Unknown,
+                        ua_family: velda_core::UaFamily::None,
+                        ua_os: velda_core::UaOs::Unknown,
+                        ua_major_version: 0,
+                        headers_and_uri: None,
+                    },
+                )
+                .await;
                 break;
             }
             Err(e) => {
@@ -228,28 +677,26 @@ pub async fn run_http1_loop<IO>(
                 let (req_id, req_id_header) =
                     velda_core::request_id::next_request_id(ingress_nanos);
                 conn.current_request_id = Some(req_id_header);
-                conn.close_requested = true;
-                let _ = conn.send_early_error(status).await;
-                let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
-                global_metrics().record_early_completion(
-                    PipeKind::BufferedH1H1,
-                    StreamCompletion::new(internal_status, 0, conn.last_bytes_tx, duration_ns, 0),
-                );
-                if sampling.keep(internal_status) {
-                    velda_observability::global_telemetry_store().emit_cold(
-                        &velda_observability::TelemetryRecord {
-                            request_id: velda_core::request_id::entropy(req_id),
-                            ingress_time_nanos: ingress_nanos,
-                            duration_ns,
-                            peer_ip: meta.peer_ip,
-                            bytes_tx: conn.last_bytes_tx.min(u32::MAX as u64) as u32,
-                            pipe: velda_core::PipeKind::BufferedH1H1,
-                            internal_status,
-                            ..Default::default()
-                        },
-                    );
-                }
-                conn.lingering_close().await;
+                abort_early_error(
+                    &mut conn,
+                    &meta,
+                    status,
+                    internal_status,
+                    EarlyErrorTelemetry {
+                        emit_telemetry: sampling.should_sample(),
+                        request_id: req_id,
+                        ingress_nanos,
+                        override_duration_ns: None,
+                        route_id: 0,
+                        upstream_id: 0,
+                        method: velda_core::HttpMethod::Unknown,
+                        ua_family: velda_core::UaFamily::None,
+                        ua_os: velda_core::UaOs::Unknown,
+                        ua_major_version: 0,
+                        headers_and_uri: None,
+                    },
+                )
+                .await;
                 break;
             }
         };
@@ -273,21 +720,24 @@ pub async fn run_http1_loop<IO>(
             X_REQUEST_ID,
             req_id_header.clone(),
         );
-
-        let log_method = velda_core::HttpMethod::from_bytes(req_head.method.as_str().as_bytes());
-        let (ua_family, ua_os, ua_major_version) = req_head
+        req_head
             .headers
-            .get(http::header::USER_AGENT)
-            .map(|v| velda_core::lut::classify_user_agent(v.as_bytes()))
-            .unwrap_or((velda_core::UaFamily::None, velda_core::UaOs::Unknown, 0));
-        let (mut log_url_len, mut log_url_bytes) = {
-            let host = velda_http1::server::header::extract_host(&req_head.headers, &req_head.uri);
-            let pq = req_head
-                .uri
-                .path_and_query()
-                .map(|x| x.as_str())
-                .unwrap_or(req_head.uri.path());
-            velda_observability::TelemetryRecord::encode_url(meta.is_tls, host, pq)
+            .set_proto_mask_bits(velda_http1::simd::H1_BIT_X_REQUEST_ID);
+
+        let emit_telemetry = sampling.should_sample();
+        let log_method = velda_core::HttpMethod::from_bytes(req_head.method.as_str().as_bytes());
+        let (ua_family, ua_os, ua_major_version) = if emit_telemetry
+            && velda_http1::simd::h1_has_bit(
+                req_head.headers.proto_mask(),
+                velda_http1::simd::H1_BIT_USER_AGENT,
+            ) {
+            req_head
+                .headers
+                .get_prehashed(&velda_http1::simd::H1_KEY_USER_AGENT)
+                .map(|v| velda_core::lut::classify_user_agent(v.as_bytes()))
+                .unwrap_or((velda_core::UaFamily::None, velda_core::UaOs::Unknown, 0))
+        } else {
+            (velda_core::UaFamily::None, velda_core::UaOs::Unknown, 0)
         };
 
         // Enforce Ingress Streaming Policy:
@@ -297,40 +747,26 @@ pub async fn run_http1_loop<IO>(
                 listener = %meta.listener_id,
                 "Rejecting chunked request: streaming upload is disabled on this listener"
             );
-            conn.close_requested = true;
-            let _ = conn.send_early_error(StatusCode::FORBIDDEN).await;
-            let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
-            global_metrics().record_early_completion(
-                PipeKind::BufferedH1H1,
-                StreamCompletion::new(
-                    velda_core::InternalStatus::Forbidden,
-                    0,
-                    conn.last_bytes_tx,
-                    duration_ns,
-                    0,
-                ),
-            );
-            if sampling.keep(velda_core::InternalStatus::Forbidden) {
-                velda_observability::global_telemetry_store().emit_cold(
-                    &velda_observability::TelemetryRecord {
-                        request_id: velda_core::request_id::entropy(request_id),
-                        ingress_time_nanos: ingress_nanos,
-                        duration_ns,
-                        peer_ip: meta.peer_ip,
-                        bytes_tx: conn.last_bytes_tx.min(u32::MAX as u64) as u32,
-                        pipe: velda_core::PipeKind::BufferedH1H1,
-                        internal_status: velda_core::InternalStatus::Forbidden,
-                        method: log_method,
-                        ua_major_version,
-                        ua_family,
-                        ua_os,
-                        url_len: log_url_len,
-                        url_bytes: log_url_bytes,
-                        ..Default::default()
-                    },
-                );
-            }
-            conn.lingering_close().await;
+            abort_early_error(
+                &mut conn,
+                &meta,
+                StatusCode::FORBIDDEN,
+                velda_core::InternalStatus::Forbidden,
+                EarlyErrorTelemetry {
+                    emit_telemetry,
+                    request_id,
+                    ingress_nanos,
+                    override_duration_ns: None,
+                    route_id: 0,
+                    upstream_id: 0,
+                    method: log_method,
+                    ua_family,
+                    ua_os,
+                    ua_major_version,
+                    headers_and_uri: Some((&req_head.headers, &req_head.uri)),
+                },
+            )
+            .await;
             break;
         }
 
@@ -341,40 +777,26 @@ pub async fn run_http1_loop<IO>(
                 path = %req_head.uri.path(),
                 "Rejecting HTTP/1.1 request with unsafe URI path"
             );
-            conn.close_requested = true;
-            let _ = conn.send_early_error(StatusCode::BAD_REQUEST).await;
-            let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
-            global_metrics().record_early_completion(
-                PipeKind::BufferedH1H1,
-                StreamCompletion::new(
-                    velda_core::InternalStatus::BadRequest,
-                    0,
-                    conn.last_bytes_tx,
-                    duration_ns,
-                    0,
-                ),
-            );
-            if sampling.keep(velda_core::InternalStatus::BadRequest) {
-                velda_observability::global_telemetry_store().emit_cold(
-                    &velda_observability::TelemetryRecord {
-                        request_id: velda_core::request_id::entropy(request_id),
-                        ingress_time_nanos: ingress_nanos,
-                        duration_ns,
-                        peer_ip: meta.peer_ip,
-                        bytes_tx: conn.last_bytes_tx.min(u32::MAX as u64) as u32,
-                        pipe: velda_core::PipeKind::BufferedH1H1,
-                        internal_status: velda_core::InternalStatus::BadRequest,
-                        method: log_method,
-                        ua_major_version,
-                        ua_family,
-                        ua_os,
-                        url_len: log_url_len,
-                        url_bytes: log_url_bytes,
-                        ..Default::default()
-                    },
-                );
-            }
-            conn.lingering_close().await;
+            abort_early_error(
+                &mut conn,
+                &meta,
+                StatusCode::BAD_REQUEST,
+                velda_core::InternalStatus::BadRequest,
+                EarlyErrorTelemetry {
+                    emit_telemetry,
+                    request_id,
+                    ingress_nanos,
+                    override_duration_ns: None,
+                    route_id: 0,
+                    upstream_id: 0,
+                    method: log_method,
+                    ua_family,
+                    ua_os,
+                    ua_major_version,
+                    headers_and_uri: Some((&req_head.headers, &req_head.uri)),
+                },
+            )
+            .await;
             break;
         }
 
@@ -401,40 +823,26 @@ pub async fn run_http1_loop<IO>(
                 method = %req_head.method,
                 "No HTTP/1.1 route matched"
             );
-            conn.close_requested = true;
-            let _ = conn.send_early_error(StatusCode::NOT_FOUND).await;
-            let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
-            global_metrics().record_early_completion(
-                PipeKind::BufferedH1H1,
-                StreamCompletion::new(
-                    velda_core::InternalStatus::RouteNotFound,
-                    0,
-                    conn.last_bytes_tx,
-                    duration_ns,
-                    0,
-                ),
-            );
-            if sampling.keep(velda_core::InternalStatus::RouteNotFound) {
-                velda_observability::global_telemetry_store().emit_cold(
-                    &velda_observability::TelemetryRecord {
-                        request_id: velda_core::request_id::entropy(request_id),
-                        ingress_time_nanos: ingress_nanos,
-                        duration_ns,
-                        peer_ip: meta.peer_ip,
-                        bytes_tx: conn.last_bytes_tx.min(u32::MAX as u64) as u32,
-                        pipe: velda_core::PipeKind::BufferedH1H1,
-                        internal_status: velda_core::InternalStatus::RouteNotFound,
-                        method: log_method,
-                        ua_major_version,
-                        ua_family,
-                        ua_os,
-                        url_len: log_url_len,
-                        url_bytes: log_url_bytes,
-                        ..Default::default()
-                    },
-                );
-            }
-            conn.lingering_close().await;
+            abort_early_error(
+                &mut conn,
+                &meta,
+                StatusCode::NOT_FOUND,
+                velda_core::InternalStatus::RouteNotFound,
+                EarlyErrorTelemetry {
+                    emit_telemetry,
+                    request_id,
+                    ingress_nanos,
+                    override_duration_ns: None,
+                    route_id: 0,
+                    upstream_id: 0,
+                    method: log_method,
+                    ua_family,
+                    ua_os,
+                    ua_major_version,
+                    headers_and_uri: Some((&req_head.headers, &req_head.uri)),
+                },
+            )
+            .await;
             break;
         };
 
@@ -477,8 +885,7 @@ pub async fn run_http1_loop<IO>(
                 if let Some(hooks) = &plan.pre_route_hooks {
                     let mut action = velda_plugin::run_pre_route_plugins(hooks, &mut l7_req);
                     while let Action::Delay { duration, and_then } = action {
-                        tokio::time::sleep(duration).await;
-                        action = *and_then;
+                        action = sleep_and_unwrap_action(duration, and_then).await;
                     }
 
                     match action {
@@ -487,59 +894,25 @@ pub async fn run_http1_loop<IO>(
                             short_circuit_resp = Some(resp);
                         }
                         Action::Status(internal_status) => {
-                            // FAST-FAIL INVARIANT: Status responses terminate immediately at the Edge boundary.
-                            // Strictly bypasses post_response_hooks (anti-CPDoS & Zero-DDoS CPU burn),
-                            // retaining only MSB bypass headers while velda-http1 stamps HTTP/1.1 fields.
-                            let resp = velda_http1::server::early_response::status_response(
+                            let keep_open = finish_action_status(
+                                &mut conn,
+                                &meta,
+                                framing,
+                                l7_req,
                                 internal_status,
-                                l7_req.headers,
-                            );
-
-                            let mut server_resp = Http1ServerResponse::from_l7_response(resp);
-                            meta.inject_response_headers(&mut server_resp.headers);
-                            let keep_open =
-                                framing == Http1BodyFraming::Empty && !conn.close_requested;
-                            if !keep_open {
-                                conn.close_requested = true;
-                            }
-                            let _ = conn.send_response(&server_resp).await;
-                            let duration_ns =
-                                velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
-                            global_metrics().record_early_completion(
-                                PipeKind::BufferedH1H1,
-                                StreamCompletion::new(
-                                    internal_status,
-                                    0,
-                                    conn.last_bytes_tx,
-                                    duration_ns,
-                                    0,
-                                ),
-                            );
-                            if sampling.keep(internal_status) {
-                                velda_observability::global_telemetry_store().emit_cold(
-                                    &velda_observability::TelemetryRecord {
-                                        request_id: velda_core::request_id::entropy(request_id),
-                                        ingress_time_nanos: ingress_nanos,
-                                        duration_ns,
-                                        peer_ip: l7_req.state.client_ip,
-                                        bytes_tx: conn.last_bytes_tx.min(u32::MAX as u64) as u32,
-                                        route_id: route.id,
-                                        pipe: velda_core::PipeKind::BufferedH1H1,
-                                        internal_status,
-                                        method: log_method,
-                                        ua_major_version,
-                                        ua_family,
-                                        ua_os,
-                                        url_len: log_url_len,
-                                        url_bytes: log_url_bytes,
-                                        ..Default::default()
-                                    },
-                                );
-                            }
+                                emit_telemetry,
+                                request_id,
+                                ingress_nanos,
+                                route.id,
+                                log_method,
+                                ua_family,
+                                ua_os,
+                                ua_major_version,
+                            )
+                            .await;
                             if keep_open {
                                 continue;
                             } else {
-                                conn.lingering_close().await;
                                 break;
                             }
                         }
@@ -560,8 +933,7 @@ pub async fn run_http1_loop<IO>(
                         .unwrap_or(velda_core::UNASSIGNED_UPSTREAM_ID);
                     l7_req.state.set_upstream(target_upstream);
                     while let Action::Delay { duration, and_then } = action {
-                        tokio::time::sleep(duration).await;
-                        action = *and_then;
+                        action = sleep_and_unwrap_action(duration, and_then).await;
                     }
 
                     match action {
@@ -570,59 +942,25 @@ pub async fn run_http1_loop<IO>(
                             short_circuit_resp = Some(resp);
                         }
                         Action::Status(internal_status) => {
-                            // FAST-FAIL INVARIANT: Status responses terminate immediately at the Edge boundary.
-                            // Strictly bypasses post_response_hooks (anti-CPDoS & Zero-DDoS CPU burn),
-                            // retaining only MSB bypass headers while velda-http1 stamps HTTP/1.1 fields.
-                            let resp = velda_http1::server::early_response::status_response(
+                            let keep_open = finish_action_status(
+                                &mut conn,
+                                &meta,
+                                framing,
+                                l7_req,
                                 internal_status,
-                                l7_req.headers,
-                            );
-
-                            let mut server_resp = Http1ServerResponse::from_l7_response(resp);
-                            meta.inject_response_headers(&mut server_resp.headers);
-                            let keep_open =
-                                framing == Http1BodyFraming::Empty && !conn.close_requested;
-                            if !keep_open {
-                                conn.close_requested = true;
-                            }
-                            let _ = conn.send_response(&server_resp).await;
-                            let duration_ns =
-                                velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
-                            global_metrics().record_early_completion(
-                                PipeKind::BufferedH1H1,
-                                StreamCompletion::new(
-                                    internal_status,
-                                    0,
-                                    conn.last_bytes_tx,
-                                    duration_ns,
-                                    0,
-                                ),
-                            );
-                            if sampling.keep(internal_status) {
-                                velda_observability::global_telemetry_store().emit_cold(
-                                    &velda_observability::TelemetryRecord {
-                                        request_id: velda_core::request_id::entropy(request_id),
-                                        ingress_time_nanos: ingress_nanos,
-                                        duration_ns,
-                                        peer_ip: l7_req.state.client_ip,
-                                        bytes_tx: conn.last_bytes_tx.min(u32::MAX as u64) as u32,
-                                        route_id: route.id,
-                                        pipe: velda_core::PipeKind::BufferedH1H1,
-                                        internal_status,
-                                        method: log_method,
-                                        ua_major_version,
-                                        ua_family,
-                                        ua_os,
-                                        url_len: log_url_len,
-                                        url_bytes: log_url_bytes,
-                                        ..Default::default()
-                                    },
-                                );
-                            }
+                                emit_telemetry,
+                                request_id,
+                                ingress_nanos,
+                                route.id,
+                                log_method,
+                                ua_family,
+                                ua_os,
+                                ua_major_version,
+                            )
+                            .await;
                             if keep_open {
                                 continue;
                             } else {
-                                conn.lingering_close().await;
                                 break;
                             }
                         }
@@ -630,70 +968,28 @@ pub async fn run_http1_loop<IO>(
                     }
                 }
 
-                if let Some(mut resp) = short_circuit_resp {
-                    resp.headers.set_request_id(req_id_header.clone());
-                    // Edge Authority Caching: Pre-load Cache-Control: no-store if unconfigured,
-                    // allowing post_response_hooks (http_cache_store) to override if permitted.
-                    if resp.headers.get(http::header::CACHE_CONTROL).is_none() {
-                        resp.headers.insert(
-                            http::header::CACHE_CONTROL,
-                            HeaderValue::from_static("no-store"),
-                        );
-                    }
-                    if let Some(post_hooks) = &plan.post_response_hooks {
-                        velda_plugin::run_post_response_plugins(
-                            post_hooks,
-                            &l7_req.state,
-                            &l7_req.headers,
-                            &mut resp,
-                        );
-                    }
-                    let mut server_resp = Http1ServerResponse::from_l7_response(resp);
-                    meta.inject_response_headers(&mut server_resp.headers);
-                    let internal_status =
-                        crate::pipeline::internal_status_from_http(server_resp.status);
-                    let keep_open = framing == Http1BodyFraming::Empty && !conn.close_requested;
-                    if !keep_open {
-                        conn.close_requested = true;
-                    }
-                    let _ = conn.send_response(&server_resp).await;
-                    let duration_ns =
-                        velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
-                    global_metrics().record_early_completion(
-                        PipeKind::BufferedH1H1,
-                        StreamCompletion::new(
-                            internal_status,
-                            0,
-                            conn.last_bytes_tx,
-                            duration_ns,
-                            0,
-                        ),
-                    );
-                    if sampling.keep(internal_status) {
-                        velda_observability::global_telemetry_store().emit_cold(
-                            &velda_observability::TelemetryRecord {
-                                request_id: velda_core::request_id::entropy(request_id),
-                                ingress_time_nanos: ingress_nanos,
-                                duration_ns,
-                                peer_ip: l7_req.state.client_ip,
-                                bytes_tx: conn.last_bytes_tx.min(u32::MAX as u64) as u32,
-                                route_id: route.id,
-                                pipe: velda_core::PipeKind::BufferedH1H1,
-                                internal_status,
-                                method: log_method,
-                                ua_major_version,
-                                ua_family,
-                                ua_os,
-                                url_len: log_url_len,
-                                url_bytes: log_url_bytes,
-                                ..Default::default()
-                            },
-                        );
-                    }
+                if let Some(resp) = short_circuit_resp {
+                    let keep_open = finish_short_circuit_resp(
+                        &mut conn,
+                        &meta,
+                        framing,
+                        l7_req,
+                        resp,
+                        req_id_header.clone(),
+                        plan,
+                        emit_telemetry,
+                        request_id,
+                        ingress_nanos,
+                        route.id,
+                        log_method,
+                        ua_family,
+                        ua_os,
+                        ua_major_version,
+                    )
+                    .await;
                     if keep_open {
                         continue;
                     } else {
-                        conn.lingering_close().await;
                         break;
                     }
                 }
@@ -702,20 +998,20 @@ pub async fn run_http1_loop<IO>(
                 req_head.headers = l7_req.headers;
                 req_head.uri = l7_req.uri;
                 req_head.method = l7_req.method;
-                let (re_len, re_bytes) = {
-                    let host =
-                        velda_http1::server::header::extract_host(&req_head.headers, &req_head.uri);
-                    let pq = req_head
-                        .uri
-                        .path_and_query()
-                        .map(|x| x.as_str())
-                        .unwrap_or(req_head.uri.path());
-                    velda_observability::TelemetryRecord::encode_url(meta.is_tls, host, pq)
-                };
-                log_url_len = re_len;
-                log_url_bytes = re_bytes;
             }
         }
+
+        let (log_url_len, log_url_bytes) = if emit_telemetry {
+            let host = velda_http1::server::header::extract_host(&req_head.headers, &req_head.uri);
+            let pq = req_head
+                .uri
+                .path_and_query()
+                .map(|x| x.as_str())
+                .unwrap_or(req_head.uri.path());
+            velda_observability::TelemetryRecord::encode_url(meta.is_tls, host, pq)
+        } else {
+            (0, [0u8; 184])
+        };
 
         let Some(upstream_target) = rt.upstreams.http.get(target_upstream) else {
             tracing::error!(
@@ -724,42 +1020,26 @@ pub async fn run_http1_loop<IO>(
                 upstream = %target_upstream,
                 "No HTTP upstream configured"
             );
-            conn.close_requested = true;
-            let _ = conn.send_early_error(StatusCode::SERVICE_UNAVAILABLE).await;
-            let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
-            global_metrics().record_early_completion(
-                PipeKind::BufferedH1H1,
-                StreamCompletion::new(
-                    velda_core::InternalStatus::ServiceUnavailable,
-                    0,
-                    conn.last_bytes_tx,
-                    duration_ns,
-                    0,
-                ),
-            );
-            if sampling.keep(velda_core::InternalStatus::ServiceUnavailable) {
-                velda_observability::global_telemetry_store().emit_cold(
-                    &velda_observability::TelemetryRecord {
-                        request_id: velda_core::request_id::entropy(request_id),
-                        ingress_time_nanos: ingress_nanos,
-                        duration_ns,
-                        peer_ip: meta.peer_ip,
-                        bytes_tx: conn.last_bytes_tx.min(u32::MAX as u64) as u32,
-                        route_id: route.id,
-                        upstream_id: target_upstream,
-                        ua_major_version,
-                        pipe: velda_core::PipeKind::BufferedH1H1,
-                        internal_status: velda_core::InternalStatus::ServiceUnavailable,
-                        method: log_method,
-                        ua_family,
-                        ua_os,
-                        url_len: log_url_len,
-                        url_bytes: log_url_bytes,
-                        ..Default::default()
-                    },
-                );
-            }
-            conn.lingering_close().await;
+            abort_early_error(
+                &mut conn,
+                &meta,
+                StatusCode::SERVICE_UNAVAILABLE,
+                velda_core::InternalStatus::ServiceUnavailable,
+                EarlyErrorTelemetry {
+                    emit_telemetry,
+                    request_id,
+                    ingress_nanos,
+                    override_duration_ns: None,
+                    route_id: route.id,
+                    upstream_id: target_upstream,
+                    method: log_method,
+                    ua_family,
+                    ua_os,
+                    ua_major_version,
+                    headers_and_uri: Some((&req_head.headers, &req_head.uri)),
+                },
+            )
+            .await;
             break;
         };
 
@@ -772,42 +1052,26 @@ pub async fn run_http1_loop<IO>(
                 overload = ?overload_lvl,
                 "Shedding HTTP/1.1 request due to memory saturation"
             );
-            conn.close_requested = true;
-            let _ = conn.send_early_error(StatusCode::TOO_MANY_REQUESTS).await;
-            let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
-            global_metrics().record_early_completion(
-                PipeKind::BufferedH1H1,
-                StreamCompletion::new(
-                    velda_core::InternalStatus::RateLimited,
-                    0,
-                    conn.last_bytes_tx,
-                    duration_ns,
-                    0,
-                ),
-            );
-            if sampling.keep_shed() {
-                velda_observability::global_telemetry_store().emit_cold(
-                    &velda_observability::TelemetryRecord {
-                        request_id: velda_core::request_id::entropy(request_id),
-                        ingress_time_nanos: ingress_nanos,
-                        duration_ns,
-                        peer_ip: meta.peer_ip,
-                        bytes_tx: conn.last_bytes_tx.min(u32::MAX as u64) as u32,
-                        route_id: route.id,
-                        upstream_id: target_upstream,
-                        ua_major_version,
-                        pipe: velda_core::PipeKind::BufferedH1H1,
-                        internal_status: velda_core::InternalStatus::RateLimited,
-                        method: log_method,
-                        ua_family,
-                        ua_os,
-                        url_len: log_url_len,
-                        url_bytes: log_url_bytes,
-                        ..Default::default()
-                    },
-                );
-            }
-            conn.lingering_close().await;
+            abort_early_error(
+                &mut conn,
+                &meta,
+                StatusCode::TOO_MANY_REQUESTS,
+                velda_core::InternalStatus::RateLimited,
+                EarlyErrorTelemetry {
+                    emit_telemetry,
+                    request_id,
+                    ingress_nanos,
+                    override_duration_ns: None,
+                    route_id: route.id,
+                    upstream_id: target_upstream,
+                    method: log_method,
+                    ua_family,
+                    ua_os,
+                    ua_major_version,
+                    headers_and_uri: Some((&req_head.headers, &req_head.uri)),
+                },
+            )
+            .await;
             break;
         }
 
@@ -815,11 +1079,17 @@ pub async fn run_http1_loop<IO>(
         // [PHASE 5: Upstream Forwarding & Pipe Dispatch]
         // ========================================================================
         let is_chunked = framing == Http1BodyFraming::Chunked;
-        let is_sse = req_head.headers.get(http::header::ACCEPT).is_some_and(|a| {
-            a.as_bytes()
-                .windows(b"text/event-stream".len())
-                .any(|w| w.eq_ignore_ascii_case(b"text/event-stream"))
-        });
+        let is_sse = velda_http1::simd::h1_has_bit(
+            req_head.headers.proto_mask(),
+            velda_http1::simd::H1_BIT_ACCEPT,
+        ) && req_head
+            .headers
+            .get_prehashed(&velda_http1::simd::H1_KEY_ACCEPT)
+            .is_some_and(|a| {
+                a.as_bytes()
+                    .windows(b"text/event-stream".len())
+                    .any(|w| w.eq_ignore_ascii_case(b"text/event-stream"))
+            });
         if let Some(mirror_up) = velda_plugin::target_mirror(target_mask)
             .filter(|&m| m != target_upstream)
             .and_then(|m| rt.upstreams.http.get(m))
@@ -828,149 +1098,33 @@ pub async fn run_http1_loop<IO>(
         }
 
         let (pipe_result, pipe_kind) = match upstream_target.as_ref() {
-            HttpUpstream::Http1(upstream) => {
-                match upstream.strategy.effective(is_chunked, is_sse) {
-                    Http1PipeStrategy::Buffered => {
-                        const PIPE: PipeKind = PipeKind::BufferedH1H1;
-                        global_metrics().record_stream_start(PIPE);
-                        (
-                            pipe::buffered_h1_h1::serve(
-                                &mut conn, req_head, framing, upstream, &meta, &req_state, plan,
-                            )
-                            .await,
-                            PIPE,
-                        )
-                    }
-                    Http1PipeStrategy::ServerStream => {
-                        const PIPE: PipeKind = PipeKind::ServerStreamH1H1;
-                        global_metrics().record_stream_start(PIPE);
-                        (
-                            pipe::server_stream_h1_h1::serve(
-                                &mut conn, req_head, framing, upstream, &meta, &req_state, plan,
-                            )
-                            .await,
-                            PIPE,
-                        )
-                    }
-                    Http1PipeStrategy::ClientStream => {
-                        const PIPE: PipeKind = PipeKind::ClientStreamH1H1;
-                        global_metrics().record_stream_start(PIPE);
-                        (
-                            pipe::client_stream_h1_h1::serve(
-                                &mut conn, req_head, framing, upstream, &meta, &req_state, plan,
-                            )
-                            .await,
-                            PIPE,
-                        )
-                    }
-                    Http1PipeStrategy::Duplex => {
-                        const PIPE: PipeKind = PipeKind::DuplexH1H1;
-                        global_metrics().record_stream_start(PIPE);
-                        (
-                            pipe::duplex_h1_h1::serve(
-                                &mut conn, req_head, framing, upstream, &meta, &req_state, plan,
-                            )
-                            .await,
-                            PIPE,
-                        )
-                    }
-                }
+            HttpUpstream::Http1(upstream)
+                if upstream.strategy.effective(is_chunked, is_sse)
+                    == Http1PipeStrategy::Buffered =>
+            {
+                const PIPE: PipeKind = PipeKind::BufferedH1H1;
+                global_metrics().record_stream_start(PIPE);
+                (
+                    pipe::buffered_h1_h1::serve(
+                        &mut conn, req_head, framing, upstream, &meta, &req_state, plan,
+                    )
+                    .await,
+                    PIPE,
+                )
             }
-            HttpUpstream::Http2(upstream) => {
-                match upstream.strategy.effective(is_chunked, is_sse) {
-                    Http2PipeStrategy::Buffered => {
-                        const PIPE: PipeKind = PipeKind::BufferedH1H2;
-                        global_metrics().record_stream_start(PIPE);
-                        (
-                            pipe::buffered_h1_h2::serve(
-                                &mut conn, req_head, framing, upstream, &meta, &req_state, plan,
-                            )
-                            .await,
-                            PIPE,
-                        )
-                    }
-                    Http2PipeStrategy::ServerStream => {
-                        const PIPE: PipeKind = PipeKind::ServerStreamH1H2;
-                        global_metrics().record_stream_start(PIPE);
-                        (
-                            pipe::server_stream_h1_h2::serve(
-                                &mut conn, req_head, framing, upstream, &meta, &req_state, plan,
-                            )
-                            .await,
-                            PIPE,
-                        )
-                    }
-                    Http2PipeStrategy::ClientStream => {
-                        const PIPE: PipeKind = PipeKind::ClientStreamH1H2;
-                        global_metrics().record_stream_start(PIPE);
-                        (
-                            pipe::client_stream_h1_h2::serve(
-                                &mut conn, req_head, framing, upstream, &meta, &req_state, plan,
-                            )
-                            .await,
-                            PIPE,
-                        )
-                    }
-                    Http2PipeStrategy::Duplex => {
-                        const PIPE: PipeKind = PipeKind::DuplexH1H2;
-                        global_metrics().record_stream_start(PIPE);
-                        (
-                            pipe::duplex_h1_h2::serve(
-                                &mut conn, req_head, framing, upstream, &meta, &req_state, plan,
-                            )
-                            .await,
-                            PIPE,
-                        )
-                    }
-                }
-            }
-            HttpUpstream::Http3(upstream) => {
-                match upstream.strategy.effective(is_chunked, is_sse) {
-                    Http3PipeStrategy::Buffered => {
-                        const PIPE: PipeKind = PipeKind::BufferedH1H3;
-                        global_metrics().record_stream_start(PIPE);
-                        (
-                            pipe::buffered_h1_h3::serve(
-                                &mut conn, req_head, framing, upstream, &meta, &req_state, plan,
-                            )
-                            .await,
-                            PIPE,
-                        )
-                    }
-                    Http3PipeStrategy::ServerStream => {
-                        const PIPE: PipeKind = PipeKind::ServerStreamH1H3;
-                        global_metrics().record_stream_start(PIPE);
-                        (
-                            pipe::server_stream_h1_h3::serve(
-                                &mut conn, req_head, framing, upstream, &meta, &req_state, plan,
-                            )
-                            .await,
-                            PIPE,
-                        )
-                    }
-                    Http3PipeStrategy::ClientStream => {
-                        const PIPE: PipeKind = PipeKind::ClientStreamH1H3;
-                        global_metrics().record_stream_start(PIPE);
-                        (
-                            pipe::client_stream_h1_h3::serve(
-                                &mut conn, req_head, framing, upstream, &meta, &req_state, plan,
-                            )
-                            .await,
-                            PIPE,
-                        )
-                    }
-                    Http3PipeStrategy::Duplex => {
-                        const PIPE: PipeKind = PipeKind::DuplexH1H3;
-                        global_metrics().record_stream_start(PIPE);
-                        (
-                            pipe::duplex_h1_h3::serve(
-                                &mut conn, req_head, framing, upstream, &meta, &req_state, plan,
-                            )
-                            .await,
-                            PIPE,
-                        )
-                    }
-                }
+            _ => {
+                dispatch_alt_pipe(
+                    &mut conn,
+                    req_head,
+                    framing,
+                    upstream_target.as_ref(),
+                    is_chunked,
+                    is_sse,
+                    &meta,
+                    &req_state,
+                    plan,
+                )
+                .await
             }
         };
 
@@ -982,7 +1136,7 @@ pub async fn run_http1_loop<IO>(
             );
             conn.close_requested = true;
             if conn.last_status == 0 {
-                let _ = conn.send_early_error(StatusCode::BAD_GATEWAY).await;
+                send_bad_gateway_cold(&mut conn).await;
             }
         }
 
@@ -1015,7 +1169,7 @@ pub async fn run_http1_loop<IO>(
                 0,
             ),
         );
-        if sampling.keep(completion_reason) {
+        if emit_telemetry {
             velda_observability::global_telemetry_store().emit(
                 &velda_observability::TelemetryRecord {
                     request_id: velda_core::request_id::entropy(request_id),
@@ -1044,7 +1198,7 @@ pub async fn run_http1_loop<IO>(
         }
 
         if pipe_result.is_err() {
-            conn.lingering_close().await;
+            lingering_close_boxed(&mut conn).await;
             break;
         }
 
@@ -1055,7 +1209,7 @@ pub async fn run_http1_loop<IO>(
                 max = config.max_keepalive_requests,
                 "Closing HTTP/1.1 connection (reached max keepalive requests or connection closed)"
             );
-            conn.lingering_close().await;
+            lingering_close_boxed(&mut conn).await;
             break;
         }
     }
