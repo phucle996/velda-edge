@@ -1,11 +1,3 @@
-//! Okta ETP connection pool (`velda-etp::okta`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::Okta)
-//!         └──► OktaEtpConfig (domain/endpoint, port, host_header, tls, client creds)
-//!                └──► OktaEtp (StreamPool) -> acquire() -> StreamLease
-//! ```
-
 use std::fmt;
 use std::sync::Arc;
 

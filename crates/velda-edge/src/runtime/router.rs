@@ -1,5 +1,3 @@
-//! Router compilation from route and upstream configurations.
-
 use velda_router::{
     GrpcRoute, Http1Route, Http2Route, Http3Route, Router, RouterBuilder, TcpRoute, UdpRoute,
 };
@@ -9,7 +7,6 @@ use velda_sync::post_sync::upstream::UpstreamConfig;
 
 use crate::error::EdgeError;
 
-/// Compiles declarative route, upstream, and listener configurations into a [`Router`] instance.
 pub fn build_router(
     routes: &[RouteConfig],
     upstreams: &[UpstreamConfig],
@@ -29,7 +26,6 @@ pub fn build_router(
         if route.kind.eq_ignore_ascii_case("l4") {
             let protocol_str = route.match_rule.protocol.as_deref().unwrap_or("tcp");
 
-            // Validate cross-protocol compatibility between L4 route and targeted upstream
             if let Some(up) = upstreams.iter().find(|u| u.id == route.upstream) {
                 let up_family = velda_core::ProtocolFamily::parse(&up.protocol.application)
                     .or_else(|| velda_core::ProtocolFamily::parse(&up.protocol.transport));
@@ -149,7 +145,6 @@ pub fn build_router(
                 }
             };
 
-            // Validate cross-protocol compatibility between L7 route and targeted upstream
             if let Some(up) = upstreams.iter().find(|u| u.id == route.upstream) {
                 let route_family = velda_core::ProtocolFamily::parse(protocol_str);
                 let up_family = velda_core::ProtocolFamily::parse(&up.protocol.application);
@@ -454,14 +449,12 @@ mod tests {
 
         let router = build_router(&routes, &upstreams, &listeners).unwrap();
 
-        // Verify L4 TCP route
         let tcp = router
             .route_tcp(velda_core::fnv1a_hash_32("postgres-in"))
             .unwrap();
         assert_eq!(tcp.listener_id, velda_core::fnv1a_hash_32("postgres-in"));
         assert_eq!(tcp.upstream_id, 0);
 
-        // Verify L4 UDP route
         let udp = router
             .route_udp(velda_core::fnv1a_hash_32("dns-in"))
             .unwrap();
@@ -480,14 +473,12 @@ mod tests {
             velda_router::UdpSessionAffinity::PayloadToken { offset: 0, len: 8 }
         );
 
-        // Verify L7 HTTP/1.1 route compilation
         let http_req = velda_router::Http1RouteRequest::new("/api/v1/users");
         let http_matched = router
             .route_http1(velda_core::fnv1a_hash_32("http-in"), &http_req)
             .unwrap();
         assert_eq!(http_matched.id, 3);
 
-        // Verify protocol isolation: HTTP/1 route is NOT in HTTP/2 router
         let h2_req = velda_router::Http2RouteRequest::new("/api/v1/users");
         assert!(
             router
@@ -495,7 +486,6 @@ mod tests {
                 .is_none()
         );
 
-        // Verify unknown listeners return None
         assert!(
             router
                 .route_tcp(velda_core::fnv1a_hash_32("unknown"))

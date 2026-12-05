@@ -1,28 +1,7 @@
-//! Configuration schema and strict semantic validation for the `rate_limit` plugin.
-//!
-//! ```text
-//!   PluginConfig ("rate_limit") ──► serde_json::from_value(RateLimitConfig)
-//!         │                           [deny_unknown_fields: clean ETP contract]
-//!         ├─► etp_id: None         ──► Local node-only mode (pbww = 0, ShardArena only)
-//!         ├─► etp_id: Some(id)     ──► Multi-SoT ETP distributed ledger + Shadow sync
-//!         └─► Validate rates, burst, overdraft_percent, key_strategy, sync_interval_ms
-//!
-//!   KeyStrategy Modes (Ordered Header / Multi-Tier Cascading):
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ client_ip    | Client remote IP only                                       │
-//!   │ header       | First non-empty configured key_header                       │
-//!   │ route        | Canonical HTTP/gRPC URI path                                │
-//!   │ priority     | First present source across key_headers / client_ip         │
-//!   │ composite    | Single joined digest across all present key_headers (+ IP)  │
-//!   │ hierarchical | Cumulative multi-tier cascade [H0, H0|H1, H0|H1|H2, ...]    │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use serde::{Deserialize, Serialize};
 
 use crate::error::PluginError;
 
-/// Rate-limiting enforcement algorithm evaluated against local shards and cluster SoT ledgers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RateLimitAlgorithm {
@@ -32,7 +11,6 @@ pub enum RateLimitAlgorithm {
     FixedWindow,
 }
 
-/// Request identity extraction and multi-header composition strategy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KeyStrategy {
@@ -42,13 +20,9 @@ pub enum KeyStrategy {
     #[default]
     Priority,
     Composite,
-    /// Evaluates cumulative cascading tiers built from `key_headers`
-    /// (`[tier0, tier0|tier1, tier0|tier1|tier2, ...]`) to block both tenant-wide
-    /// rotation attacks and per-key floods simultaneously.
     Hierarchical,
 }
 
-/// Behavior when an attached distributed SoT storage ETP becomes temporarily unreachable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FallbackBehavior {
@@ -58,63 +32,45 @@ pub enum FallbackBehavior {
     Deny,
 }
 
-/// Declarative configuration for the `rate_limit` pre-upstream plugin.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RateLimitConfig {
-    /// Rate-limiting algorithm (`token_bucket`, `sliding_window`, `fixed_window`).
     #[serde(default)]
     pub algorithm: RateLimitAlgorithm,
 
-    /// Optional External Third-Party SoT storage pool ID from `etp.bin`.
-    /// `None` runs purely in-memory on local `CoreLane` + `ShardArena` (`pbww = 0`).
     #[serde(default)]
     pub etp_id: Option<String>,
 
-    /// Optional explicit ETP kind hint validated by `velda-sync` against the SoT whitelist.
     #[serde(default)]
     pub etp_kind: Option<String>,
 
-    /// Requests permitted per second per resolved bucket key.
     #[serde(default = "default_rate_per_second")]
     pub rate_per_second: u64,
 
-    /// Baseline burst capacity (`>= rate_per_second` when omitted in constructor, validated `>= 1`).
     #[serde(default = "default_burst_capacity")]
     pub burst_capacity: u64,
 
-    /// Bounded soft overdraft / grace percentage (`0..=100`, default `5`) permitted above
-    /// `burst_capacity` to absorb transient multi-core lease skew and async SoT sync jitter
-    /// without false-positive drops, while blocking genuine spikes and spam cleanly.
     #[serde(default = "default_overdraft_percent")]
     pub overdraft_percent: u8,
 
-    /// Key extraction strategy (`client_ip`, `header`, `route`, `priority`, `composite`, `hierarchical`).
     #[serde(default)]
     pub key_strategy: KeyStrategy,
 
-    /// Ordered source names (`client_ip`, `route`, or HTTP header names such as `x-tenant-id`,
-    /// `x-api-key`) used by `header`, `priority`, `composite`, and `hierarchical` strategies.
     #[serde(default)]
     pub key_headers: Vec<String>,
 
-    /// Action when an attached SoT ETP fails health/IO checks (`memory`, `allow`, `deny`).
     #[serde(default)]
     pub fallback_behavior: FallbackBehavior,
 
-    /// Namespace prefix applied to distributed keys persisted in SoT storage ETPs.
     #[serde(default = "default_key_prefix")]
     pub key_prefix: String,
 
-    /// Interval in milliseconds between Shadow Worker SoT push+reconcile cycles (`10..=60000`).
     #[serde(default = "default_sync_interval_ms")]
     pub sync_interval_ms: u64,
 
-    /// Maximum bounded entry capacity in local `ShardArena` across all 64 shards.
     #[serde(default = "default_max_entries")]
     pub max_entries: usize,
 
-    /// Scheduling weight (`0..=100`). Automatically `0` when `etp_id` is `None`.
     #[serde(default = "default_task_weight")]
     pub task_weight: u32,
 }
@@ -143,7 +99,6 @@ fn default_max_entries() -> usize {
     65_536
 }
 
-/// Hard upper bound on `max_entries` per `rate_limit` instance to prevent accidental OOM reloads.
 pub const MAX_ALLOWED_ENTRIES: usize = 4_194_304;
 
 fn default_task_weight() -> u32 {
@@ -170,7 +125,6 @@ impl Default for RateLimitConfig {
     }
 }
 
-/// Validates and parses raw `rate_limit` JSON configuration.
 pub fn validate_rate_limit_config(raw: &serde_json::Value) -> Result<RateLimitConfig, PluginError> {
     let mut cfg: RateLimitConfig = serde_json::from_value(raw.clone())
         .map_err(|e| PluginError::Config(format!("Invalid rate_limit config: {e}")))?;

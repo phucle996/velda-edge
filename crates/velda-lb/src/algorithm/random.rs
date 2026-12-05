@@ -1,11 +1,10 @@
-//! Uniform Random and Weighted Random load balancing.
-
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use velda_core::Endpoint;
+
 use crate::LoadBalancer;
 use crate::context::SelectionContext;
-use velda_core::Endpoint;
 
 static GLOBAL_SEED: AtomicU64 = AtomicU64::new(0x853c49e6748fea9b);
 
@@ -13,8 +12,6 @@ thread_local! {
     static RNG_STATE: Cell<u64> = const { Cell::new(0) };
 }
 
-/// Fast thread-local XorShift64* PRNG running in ~1 nanosecond with zero dependencies.
-/// Uses const-initialized TLS on Linux x86_64, eliminating all runtime initialization checks.
 #[inline(always)]
 pub(crate) fn fast_random_u64() -> u64 {
     RNG_STATE.with(|cell| {
@@ -37,19 +34,11 @@ pub(crate) fn fast_random_u64() -> u64 {
     })
 }
 
-/// Daniel Lemire's fast alternative to modulo reduction for uniform bounded random integers.
-///
-/// Replaces the expensive 64-bit hardware integer division (`idivq`, 15-25 CPU cycles)
-/// with a 128-bit multiplication and right shift (3-4 CPU cycles), executing with zero pipeline stalls.
 #[inline(always)]
 pub(crate) fn fast_reduce(val: u64, n: usize) -> usize {
     ((val as u128 * n as u128) >> 64) as usize
 }
 
-/// Extracts two distinct random indices in `0..n` from a single 64-bit PRNG invocation.
-///
-/// Splits the 64-bit entropy into two independent 32-bit halves and applies 32-bit Lemire
-/// reduction. Reduces PRNG generation cost by 50% for P2C and PeakEWMA sampling.
 #[inline(always)]
 pub(crate) fn fast_random_pair(n: usize) -> (usize, usize) {
     let rand = fast_random_u64();
@@ -63,12 +52,10 @@ pub(crate) fn fast_random_pair(n: usize) -> (usize, usize) {
     (r1, r2)
 }
 
-/// Uniform Random load balancer.
 #[derive(Debug, Default)]
 pub struct Random;
 
 impl Random {
-    /// Creates a new uniform random load balancer.
     pub const fn new() -> Self {
         Self
     }
@@ -86,12 +73,10 @@ impl LoadBalancer for Random {
     }
 }
 
-/// Weighted Random load balancer.
 #[derive(Debug, Default)]
 pub struct WeightedRandom;
 
 impl WeightedRandom {
-    /// Creates a new weighted random load balancer.
     pub const fn new() -> Self {
         Self
     }
@@ -126,14 +111,14 @@ impl LoadBalancer for WeightedRandom {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::collections::HashMap;
 
+    use super::*;
+
     #[test]
-    fn test_random_distribution() {
+    fn uniform_distribution() {
         let ep1 = Endpoint::from_v4([10, 0, 0, 1], 8080, 1);
         let ep2 = Endpoint::from_v4([10, 0, 0, 2], 8080, 1);
-
         let endpoints = vec![ep1, ep2];
 
         let balancer = Random::new();
@@ -141,27 +126,22 @@ mod tests {
 
         let mut count1 = 0;
         let mut count2 = 0;
-
         for _ in 0..10_000 {
-            let selected = balancer.select(&endpoints, &ctx).unwrap();
-            if *selected == ep1 {
+            if *balancer.select(&endpoints, &ctx).unwrap() == ep1 {
                 count1 += 1;
             } else {
                 count2 += 1;
             }
         }
 
-        // Both endpoints should receive roughly half of the traffic
         assert!(count1 > 4_000 && count1 < 6_000);
         assert!(count2 > 4_000 && count2 < 6_000);
     }
 
     #[test]
-    fn test_weighted_random_distribution() {
+    fn weighted_distribution() {
         let ep1 = Endpoint::from_v4([10, 0, 0, 1], 8080, 3);
         let ep2 = Endpoint::from_v4([10, 0, 0, 2], 8080, 1);
-
-        // 3:1 ratio
         let endpoints = vec![ep1, ep2];
 
         let balancer = WeightedRandom::new();
@@ -175,8 +155,6 @@ mod tests {
 
         let c1 = *counts.get(&(ep1.ip, ep1.port_be)).unwrap();
         let c2 = *counts.get(&(ep2.ip, ep2.port_be)).unwrap();
-
-        // c1 should be ~7500, c2 ~2500
         assert!(c1 > 6_800 && c1 < 8_200);
         assert!(c2 > 1_800 && c2 < 3_200);
     }

@@ -1,13 +1,3 @@
-//! HashiCorp Vault ETP Keep-Alive HTTP Client (`providers::vault::client`).
-//!
-//! ```text
-//!   VaultEtp::acquire() ──► StreamLease (Keep-Alive; 1-shot reconnect() & AppRole re-login)
-//!         ├─► Case A: `path` contains `oidc/introspect` -> POST form w/ X-Vault-Token
-//!         ├─► Case B: `VaultEtp` has service token      -> POST /lookup w/ `{"token":...}`
-//!         └─► Case C: Unauthenticated or `/lookup-self` -> GET /lookup-self w/ presented token
-//!               └─► Returns `VaultRawResponse { status, payload, is_oidc_introspect, used_service_token }`
-//! ```
-
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -28,7 +18,6 @@ pub struct VaultRawResponse {
     pub used_service_token: bool,
 }
 
-/// Executes a Vault token lookup or OIDC introspection roundtrip against [`VaultEtp`].
 pub async fn request_raw(
     vault: &VaultEtp,
     params: &IntrospectionCallParams,

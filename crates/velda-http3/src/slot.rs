@@ -1,14 +1,5 @@
-//! HTTP/3 Header Slot Definitions & QPACK Static Table Mappings (RFC 9204 / RFC 9114).
-//!
-//! # Architecture & Invariants (SRP: Protocol Header Semantics Only)
-//! 1. **Zero-Overhead QPACK Mapping**: Connects RFC 9204 static table indices directly
-//!    to deterministic integer slots in the anonymous slot table.
-//! 2. **QUIC-Native Isolation**: Protocol framing runs cleanly on QUIC streams without
-//!    coupling to HTTP/1 or HTTP/2 codecs.
-
 use http::header::HeaderName;
 
-/// Well-known HTTP/3 header slot indices (`0..=15`), aligned with HTTP/2.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Http3HeaderSlot {
@@ -31,13 +22,11 @@ pub enum Http3HeaderSlot {
 }
 
 impl Http3HeaderSlot {
-    /// Returns the integer slot index.
     #[inline(always)]
     pub const fn index(self) -> u8 {
         self as u8
     }
 
-    /// Resolves an HTTP/3 header name to its fast-path slot index.
     #[inline]
     pub fn from_name(name: &HeaderName) -> Option<Self> {
         match name.as_str() {
@@ -61,7 +50,6 @@ impl Http3HeaderSlot {
         }
     }
 
-    /// Resolves a QPACK static table index (RFC 9204 Appendix A) to a fast-path slot.
     #[inline]
     pub const fn from_qpack_static_index(index: usize) -> Option<Self> {
         match index {

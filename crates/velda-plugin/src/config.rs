@@ -1,10 +1,7 @@
-//! Declarative Plugin Configuration definition.
-
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-/// Upstream backend TLS configuration for background outbound HTTP/gRPC clients.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct OutboundTlsConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -18,7 +15,6 @@ pub struct OutboundTlsConfig {
 }
 
 impl OutboundTlsConfig {
-    /// Compiles this configuration into an `Arc<rustls::ClientConfig>` with the specified ALPN protocols.
     pub fn build_client_config(
         &self,
         alpn: &[&str],
@@ -35,12 +31,9 @@ impl OutboundTlsConfig {
     }
 }
 
-/// Generic configuration container for a loaded plugin instance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginConfig {
-    /// Unique instance identifier referenced by `routes.json`.
     pub id: String,
-    /// Canonical plugin kind handled by `velda-plugin` stage registries (e.g., `"canary"`).
     pub kind: String,
     #[serde(with = "json_value_bincode")]
     pub config: serde_json::Value,

@@ -1,17 +1,3 @@
-//! Canary Traffic Splitting Pre-Upstream Plugin (`canary::plugin`).
-//!
-//! ```text
-//! Core Upstreams Loaded ──► CanaryPlugin::from_config(cfg, upstream_ids) ──► canary_upstream_id: u16
-//!
-//! on_upstream_request(req, targets: &mut u32)  [AccessLevel::Read, 0 Header Mutations, 0 Fallback]
-//!   ├─► 1. Header Rules (`rules` against HeaderWorkspace)              -> force canary
-//!   └─► 2. Multi-Header SWAR Hash (`hash_headers` all required)
-//!         ├─ None (any configured hash_header missing/empty)           -> keep baseline
-//!         └─ Some(bucket) -> ((hash64 as u128 * 1000) >> 64) < ratio
-//!               ├── true  ─► target_set_primary(targets, canary_upstream_id) -> Continue
-//!               └── false ─► keep default baseline upstream            -> Continue
-//! ```
-
 use http::HeaderName;
 use velda_core::{Action, L7Request};
 
@@ -26,19 +12,16 @@ use crate::pre_upstream::targets::target_set_primary;
 #[cfg(test)]
 use crate::pre_upstream::targets::{target_init, target_mirror, target_primary};
 
-/// Lean, header-only, read-only Canary Traffic Splitting plugin.
 #[derive(Debug)]
 pub struct CanaryPlugin {
     pub id: String,
     pub canary_upstream_id: u16,
-    /// Traffic share routed to canary in permille (`1..=999`).
     pub ratio: u32,
     pub rules: Box<[HeaderRule]>,
     pub hash_headers: Box<[HeaderName]>,
 }
 
 impl CanaryPlugin {
-    /// Constructs a canary plugin with an already-resolved dense upstream index (`u16`).
     pub fn new(
         id: impl Into<String>,
         config: CanaryConfig,
@@ -70,7 +53,6 @@ impl CanaryPlugin {
         })
     }
 
-    /// Parses, validates, and resolves `"canary_upstream"` directly against pre-loaded `upstream_ids`.
     pub fn from_config(config: &PluginConfig, upstream_ids: &[&str]) -> Result<Self, PluginError> {
         let schema = validate_canary_config(&config.id, &config.config)?;
         let cfg = schema_to_config(schema)?;
@@ -92,7 +74,6 @@ impl CanaryPlugin {
         Self::new(&config.id, cfg, dense_id)
     }
 
-    /// Evaluates whether the request should route to the canary upstream.
     #[inline]
     pub fn should_route_to_canary(&self, req: &L7Request) -> bool {
         for rule in &self.rules {
@@ -198,7 +179,6 @@ mod tests {
             )
         };
 
-        // Exact key + value matches force canary even when hash_headers are absent (case & OWS tolerant)
         for (hdr, val) in [
             ("x-canary", "v2"),
             ("x-canary", "V2"),
@@ -213,7 +193,6 @@ mod tests {
             assert_eq!(target_mirror(target), None);
         }
 
-        // Prefix/suffix/substring near-misses must NOT match exact header rule
         for (hdr, val) in [
             ("x-canary", "v2-alpha"),
             ("x-canary", "pre-v2"),
@@ -226,7 +205,6 @@ mod tests {
             assert_eq!(target_primary(target), Some(0), "false match {hdr}={val}");
         }
 
-        // Missing or partial hash_headers -> always stays safely on baseline (0), zero PRNG fallback
         for _ in 0..32 {
             let mut no_hdrs = make_req(&[]);
             let mut t1 = target_init(0);
@@ -244,7 +222,6 @@ mod tests {
             assert_eq!(target_primary(t3), Some(0));
         }
 
-        // Unmatched rule & missing headers preserves original headers verbatim
         let mut base = make_req(&[("x-canary", "never")]);
         let mut target_base = target_init(0);
         plugin.on_upstream_request(&mut base, &mut target_base);
@@ -256,7 +233,7 @@ mod tests {
     fn test_canary_multi_header_permille_and_monotonic_ratio() {
         let config_low = CanaryConfig {
             canary_upstream: "canary-v2".into(),
-            ratio: 125, // 125/1000 = 12.5%
+            ratio: 125,
             rules: Vec::new(),
             hash_headers: vec![
                 HeaderName::from_static("x-tenant-id"),
@@ -265,7 +242,7 @@ mod tests {
         };
         let config_high = CanaryConfig {
             canary_upstream: "canary-v2".into(),
-            ratio: 350, // Increasing threshold must preserve every canary user from ratio=125
+            ratio: 350,
             rules: Vec::new(),
             hash_headers: config_low.hash_headers.clone(),
         };
@@ -326,7 +303,6 @@ mod tests {
             );
         }
 
-        // Empty hash_headers must be rejected by sync validation
         assert!(
             validate_canary_config(
                 "c_empty_headers",
@@ -340,7 +316,6 @@ mod tests {
             .is_err()
         );
 
-        // Legacy extra fields like hash_strategy must be rejected strictly
         assert!(
             validate_canary_config(
                 "c_legacy_field",
@@ -355,7 +330,6 @@ mod tests {
             .is_err()
         );
 
-        // Whitespace rule value or legacy "operator" field must be rejected strictly
         assert!(
             validate_canary_config(
                 "c_ws",
@@ -392,10 +366,8 @@ mod tests {
             }),
         };
 
-        // Missing target upstream is rejected directly at construction
         assert!(CanaryPlugin::from_config(&cfg, &["orders-v1"]).is_err());
 
-        // Present target resolves directly to plain dense u16 index (2)
         let plugin = CanaryPlugin::from_config(&cfg, &["orders-v1", "auth", "orders-v2"]).unwrap();
         assert_eq!(plugin.canary_upstream_id, 2);
 

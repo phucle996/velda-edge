@@ -1,11 +1,3 @@
-//! ClickHouse HTTP/1.1 `SummingMergeTree` upsert & `sum(delta)` query (`client.rs`).
-//!
-//! ```text
-//!   BakedWire TabSeparated + SQL assembly (0 per-key String allocations):
-//!     insert_head + tsv_buf (k\tepoch\tdelta\n)
-//!     select_head + sql_buf (SELECT k, sum(delta) FROM db.velda_rate_limits WHERE ...)
-//! ```
-
 use std::collections::HashMap;
 use std::io::Error;
 use std::sync::Arc;
@@ -19,7 +11,6 @@ use super::schema::TABLE_NAME;
 use crate::pre_upstream::rate_limit::arena::{DirtyKeyDelta, ReconciledClusterTotal};
 use crate::wire_baked::BakedWire;
 
-/// Inserts counter deltas via `SummingMergeTree` and queries aggregated totals back.
 pub async fn push_and_read_totals(
     etp: &Arc<ClickHouseEtp>,
     key_prefix: &str,
@@ -193,8 +184,6 @@ pub async fn push_and_read_totals(
         }
     }
 
-    // If INSERT already succeeded durably on ClickHouse and only SELECT failed, avoid
-    // returning Err (which would requeue and double-insert on SummingMergeTree).
     if inserted {
         return Ok(deltas
             .iter()

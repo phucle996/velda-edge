@@ -1,20 +1,3 @@
-//! Elasticsearch ETP configuration parser (`ElasticsearchEtpConfig`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::Elasticsearch)
-//!         │
-//!         ├─► resolve_endpoint() ──► (host, port) [default 9200]
-//!         ├─► format_host_header() + extract_endpoint_path() ──► host_header, base_path
-//!         ├─► extract index, api_key, basic_auth, bearer_token
-//!         └─► Ok(ElasticsearchEtpConfig)
-//!
-//!   Parsed Configuration Layout:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ id | endpoint | host | port | host_header | base_path                      │
-//!   │ index | api_key | basic_auth | bearer_token | pool | tls                   │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
@@ -24,7 +7,6 @@ use crate::config::{
 use crate::connect::{EtpTlsConfig, EtpTransportSecurity};
 use crate::error::EtpError;
 
-/// Tailored configuration for an Elasticsearch / OpenSearch HTTP/HTTPS ETP pool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ElasticsearchEtpConfig {
     pub id: String,
@@ -42,7 +24,6 @@ pub struct ElasticsearchEtpConfig {
 }
 
 impl ElasticsearchEtpConfig {
-    /// Parses an [`ElasticsearchEtpConfig`] from a validated [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         if entry.kind != EtpKind::Elasticsearch {
             return Err(EtpError::KindMismatch {

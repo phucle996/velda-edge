@@ -1,24 +1,3 @@
-//! Pre-Upstream HMAC Authentication Plugin (`hmac_auth`).
-//!
-//! Validates RFC 2104 HMAC-SHA256 / HMAC-SHA512 request signatures on `SupportedProtocols::ALL_HTTP`:
-//! - Credential lookup via static zero-hash AGU bit-shift index ([`CredentialTable`]).
-//! - Pre-hashed [`HeaderKey`] lookups on [`velda_core::HeaderWorkspace`].
-//! - Stack signature decoding (`hex` case-insensitive or `base64`) before cryptographic work.
-//! - Streaming HMAC verification via [`ring::hmac::Context`] (pre-computed `ipad`/`opad`).
-//! - Post-verification single-lock [`NonceCache`] replay commit (allocated only when `enforce_nonce == true`).
-//! - Authoritative `x-consumer-id` injection or removal to block client header spoofing.
-//!
-//! ```text
-//!   on_upstream_request(req)
-//!     ├─► 1. Extract access_key (prehashed) ─► CredentialTable::lookup (bit-shift/AGU, 0 hash)
-//!     ├─► 2. Parse timestamp (prehashed)    ─► |now - ts| <= clock_skew_seconds
-//!     ├─► 3. Extract & decode signature on stack (hex/b64 length & syntax guard)
-//!     ├─► 4. Compute/verify payload SHA-256 (empty LUT / Body::Bytes / streaming header)
-//!     ├─► 5. Streaming HMAC verify (ring::hmac::Context + ring::constant_time)
-//!     ├─► 6. Single-lock NonceCache::check_and_record_fp (only if enforce_nonce)
-//!     └─► 7. Set or scrub `x-consumer-id` ─► Action::Continue (or Reject 401 + WWW-Authenticate)
-//! ```
-
 use std::str::FromStr;
 
 use http::header::{HeaderName, HeaderValue};
@@ -79,7 +58,6 @@ fn verify_content_sha256(header_val: Option<&HeaderValue>, expected_hex: &[u8; 6
     constant_time_eq(&client_buf, expected_hex)
 }
 
-/// Pre-Upstream HMAC Authentication Plugin.
 #[repr(C, align(64))]
 pub struct HmacAuthPlugin {
     is_base64_encoding: bool,
@@ -100,7 +78,6 @@ pub struct HmacAuthPlugin {
 }
 
 impl HmacAuthPlugin {
-    /// Constructs a validated, pre-compiled [`HmacAuthPlugin`] instance.
     pub fn new(id: impl Into<String>, config: HmacAuthConfig) -> Result<Self, PluginError> {
         let id_str = id.into();
 
@@ -183,7 +160,6 @@ impl HmacAuthPlugin {
         Action::Status(InternalStatus::Unauthorized)
     }
 
-    /// Deserializes and constructs an instance directly from a [`PluginConfig`].
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let cfg = super::validation::validate_hmac_auth_config(&config.id, &config.config)
             .map_err(|e| PluginError::Config(e.to_string()))?;
@@ -249,7 +225,6 @@ impl PreUpstreamPlugin for HmacAuthPlugin {
     fn on_upstream_request(&self, req: &mut L7Request, _targets: &mut u32) -> Action {
         let now = req.ingress_time_sec();
 
-        // 1. Access key lookup via zero-hash AGU index
         let Some(access_key_val) = req.headers.get_prehashed(&self.access_key_header) else {
             return Self::reject_unauthorized(req);
         };
@@ -258,7 +233,6 @@ impl PreUpstreamPlugin for HmacAuthPlugin {
             return Self::reject_unauthorized(req);
         };
 
-        // 2. Timestamp drift window
         let Some(ts_val) = req.headers.get_prehashed(&self.timestamp_header) else {
             return Self::reject_unauthorized(req);
         };
@@ -269,7 +243,6 @@ impl PreUpstreamPlugin for HmacAuthPlugin {
             return Self::reject_unauthorized(req);
         }
 
-        // 3. Extract nonce fingerprint (lock-free; recorded only after signature passes)
         let nonce_fp = if self.enforce_nonce {
             let Some(nonce_val) = req.headers.get_prehashed(&self.nonce_header) else {
                 return Self::reject_unauthorized(req);
@@ -283,7 +256,6 @@ impl PreUpstreamPlugin for HmacAuthPlugin {
             None
         };
 
-        // 4. Decode client signature directly onto stack before computing SHA-256 / HMAC
         let Some(sig_val) = req.headers.get_prehashed(&self.signature_header) else {
             return Self::reject_unauthorized(req);
         };
@@ -298,13 +270,11 @@ impl PreUpstreamPlugin for HmacAuthPlugin {
             return Self::reject_unauthorized(req);
         };
 
-        // 5. Payload SHA-256 hash
         let mut payload_buf = [0u8; 64];
         let Some(payload_hash) = self.compute_payload_hash_bytes(req, &mut payload_buf) else {
             return Self::reject_unauthorized(req);
         };
 
-        // 6. Streaming canonical HMAC sign & constant-time raw digest comparison
         let authority = req.uri.authority().map(|a| a.as_str().as_bytes());
         let canonical_req = CanonicalRequest {
             method: req.method.as_str(),
@@ -319,7 +289,6 @@ impl PreUpstreamPlugin for HmacAuthPlugin {
             return Self::reject_unauthorized(req);
         }
 
-        // 7. Single-lock nonce replay check & commit (authenticated requests only)
         if let (Some(fp), Some(cache)) = (nonce_fp, self.nonce_cache.as_ref()) {
             let expiry = req_timestamp.saturating_add(self.clock_skew_seconds);
             if !cache.check_and_record_fp(fp, expiry, now) {
@@ -327,7 +296,6 @@ impl PreUpstreamPlugin for HmacAuthPlugin {
             }
         }
 
-        // 8. Authoritative consumer identity (scrub client spoofed x-consumer-id when None)
         match &cred.consumer_header {
             Some(hval) => {
                 req.headers

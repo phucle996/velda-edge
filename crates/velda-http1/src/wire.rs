@@ -1,10 +1,3 @@
-//! RFC 9112 Wire Framing & Chunked Transfer Coding Utilities.
-//!
-//! Architectural Perspective (Góc nhìn Ingress):
-//! Low-level byte-level wire parsing and serialization strictly defined by RFC 9112.
-//! Protocol-generic between Downstream Ingress and Upstream Ingress, eliminating
-//! redundant duplicate implementations across `server` and `client`.
-
 use bytes::{BufMut, BytesMut};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use velda_core::Body;
@@ -29,14 +22,11 @@ pub fn cold_smuggling_error(msg: &'static str) -> Http1Outcome {
     Http1Outcome::SmugglingDetected(msg.into())
 }
 
-/// Fast SIMD-accelerated search for CRLF (`\r\n`) in byte slice.
 #[inline]
 pub fn find_crlf(data: &[u8]) -> Option<usize> {
     memchr::memmem::find(data, b"\r\n")
 }
 
-/// Pre-computed 256-byte branchless ASCII hex lookup table.
-/// Maps ASCII '0'..='9', 'a'..='f', 'A'..='F' to 0..=15, and all invalid bytes to 0xFF.
 const HEX_TABLE: [u8; 256] = {
     let mut t = [0xFF; 256];
     let mut i = 0u8;
@@ -53,8 +43,6 @@ const HEX_TABLE: [u8; 256] = {
     t
 };
 
-/// Pre-computed 256-byte branchless ASCII decimal lookup table.
-/// Maps ASCII '0'..='9' to 0..=9, and all invalid bytes to 0xFF.
 const DEC_TABLE: [u8; 256] = {
     let mut t = [0xFF; 256];
     let mut i = 0u8;
@@ -65,10 +53,6 @@ const DEC_TABLE: [u8; 256] = {
     t
 };
 
-/// Parses hex chunk size directly from ASCII byte slice without UTF-8 or String allocations.
-///
-/// Strictly adheres to RFC 9112 Section 7.1 (`chunk-size = 1*HEXDIG`).
-/// Uses branchless 256-byte L1 cache table lookup for zero branch misprediction.
 #[inline]
 pub fn parse_hex_usize(bytes: &[u8]) -> Result<usize, Http1Outcome> {
     let mut start = 0;
@@ -98,9 +82,6 @@ pub fn parse_hex_usize(bytes: &[u8]) -> Result<usize, Http1Outcome> {
     Ok(val)
 }
 
-/// Parses ASCII decimal digits directly from byte slice without UTF-8 validation or allocations.
-///
-/// Uses branchless 256-byte L1 cache table lookup for zero branch misprediction.
 #[inline]
 pub fn parse_ascii_digits(bytes: &[u8]) -> Result<usize, Http1Outcome> {
     let mut start = 0;
@@ -130,7 +111,6 @@ pub fn parse_ascii_digits(bytes: &[u8]) -> Result<usize, Http1Outcome> {
     Ok(val)
 }
 
-/// Parses a chunked HTTP body from a byte slice with memoized chunk offsets.
 pub fn parse_chunked_body(
     data: &[u8],
     max_body_size: usize,
@@ -141,7 +121,6 @@ pub fn parse_chunked_body(
     let mut chunk_count = 0;
     let mut overflowed_chunks = false;
 
-    // First pass: validate framing, check limits, and memoize chunk ranges on stack
     loop {
         let remaining = &data[offset..];
         let Some(crlf_pos) = find_crlf(remaining) else {
@@ -247,15 +226,8 @@ pub fn parse_chunked_body(
     Ok(Some((offset, Body::Bytes(body_bytes.freeze()))))
 }
 
-/// Parsed single progressive chunk item: `(total_wire_len, chunk_payload, is_terminal)`.
 pub type ParsedChunk<'a> = (usize, &'a [u8], bool);
 
-/// Decodes a single progressive chunk from `buf` zero-copy.
-///
-/// Returns:
-/// - `Ok(Some(Some(chunk)))`: extracted chunk payload bytes, advances `buf` past chunk and CRLF.
-/// - `Ok(Some(None))`: terminal chunk (`0\r\n\r\n`) reached and consumed, stream concluded.
-/// - `Ok(None)`: buffer incomplete, need more data from stream.
 pub fn decode_chunk(buf: &mut BytesMut) -> Result<Option<Option<bytes::Bytes>>, Http1Outcome> {
     use bytes::Buf;
     if buf.is_empty() {
@@ -318,15 +290,6 @@ pub fn decode_chunk(buf: &mut BytesMut) -> Result<Option<Option<bytes::Bytes>>, 
     Ok(Some(Some(chunk)))
 }
 
-/// Parses a single progressive chunk from an immutable byte slice.
-///
-/// Returns:
-/// - `Ok(Some((total_wire_len, chunk_payload, is_terminal)))`:
-///   A complete chunk was parsed. `total_wire_len` is the number of wire bytes
-///   consumed (including chunk-size line, CRLF, payload, and trailing CRLF).
-///   If `is_terminal` is true (chunk size == 0), this is the terminal chunk.
-/// - `Ok(None)`: Not enough bytes in `data` to form a complete chunk.
-/// - `Err(Http1Outcome)`: Invalid chunked framing or encoding error.
 pub fn parse_single_chunk(data: &[u8]) -> Result<Option<ParsedChunk<'_>>, Http1Outcome> {
     if data.is_empty() {
         return Ok(None);
@@ -381,25 +344,14 @@ pub fn parse_single_chunk(data: &[u8]) -> Result<Option<ParsedChunk<'_>>, Http1O
     )))
 }
 
-/// Progressive HTTP/1.1 chunked transfer-encoding state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgressiveChunkState {
-    /// Reading next chunk-size hex line (`<hex>[;ext]\r\n`).
     Header,
-    /// Streaming raw payload bytes of an active chunk.
     Payload { remaining: usize },
-    /// Consuming the trailing `\r\n` delimiter following chunk payload.
     TrailingCrlf,
-    /// Terminal chunk (`0\r\n\r\n`) consumed; stream ended cleanly.
     Done,
 }
 
-/// Progressive, streaming HTTP/1.1 chunked transfer-encoding parser.
-///
-/// Unlike `decode_chunk` which requires entire chunks (even 64KB - 10MB) to be buffered
-/// in memory in their entirety before yielding, `ProgressiveChunkDecoder` extracts payload
-/// slices progressively as TCP packets arrive. This enables true pipelined stream forwarding
-/// with strict O(1) memory overhead.
 #[derive(Debug, Clone)]
 pub struct ProgressiveChunkDecoder {
     state: ProgressiveChunkState,
@@ -412,7 +364,6 @@ impl Default for ProgressiveChunkDecoder {
 }
 
 impl ProgressiveChunkDecoder {
-    /// Creates a fresh progressive chunk decoder positioned at the initial chunk header.
     #[inline]
     pub const fn new() -> Self {
         Self {
@@ -420,18 +371,11 @@ impl ProgressiveChunkDecoder {
         }
     }
 
-    /// Returns `true` if the terminal chunk (`0\r\n\r\n`) has been encountered and consumed.
     #[inline]
     pub fn is_done(&self) -> bool {
         self.state == ProgressiveChunkState::Done
     }
 
-    /// Progressively consumes available wire bytes from `buf`, extracting payload slices.
-    ///
-    /// Returns:
-    /// - `Ok(Some(payload_slice))`: Slice of chunk payload bytes ready for forwarding.
-    /// - `Ok(None)`: Buffer incomplete or chunk delimiter consumed; need more wire data from socket.
-    /// - `Err(Http1Outcome)`: Malformed chunk framing (invalid hex, missing CRLF, etc.).
     pub fn decode_step(
         &mut self,
         buf: &mut BytesMut,
@@ -522,8 +466,6 @@ impl ProgressiveChunkDecoder {
     }
 }
 
-/// Formats `val` as uppercase hexadecimal followed by CRLF into `buf` without heap allocations or formatting machinery.
-/// Returns the number of bytes written.
 #[inline]
 pub fn format_hex_crlf(mut val: usize, buf: &mut [u8; 32]) -> usize {
     const HEX_CHARS: &[u8; 16] = b"0123456789ABCDEF";
@@ -551,7 +493,6 @@ pub fn format_hex_crlf(mut val: usize, buf: &mut [u8; 32]) -> usize {
     out_idx + 2
 }
 
-/// Encodes a single chunk into `dst` formatted as `<hex_len>\r\n<data>\r\n`.
 #[inline]
 pub fn encode_chunk(chunk: &[u8], dst: &mut BytesMut) {
     if chunk.is_empty() {
@@ -565,16 +506,11 @@ pub fn encode_chunk(chunk: &[u8], dst: &mut BytesMut) {
     dst.put_slice(b"\r\n");
 }
 
-/// Encodes the terminal zero chunk (`0\r\n\r\n`) into `dst`.
 #[inline]
 pub fn encode_chunked_end(dst: &mut BytesMut) {
     dst.put_slice(b"0\r\n\r\n");
 }
 
-/// Writes a chunk of body bytes formatted as chunked transfer coding to the stream.
-///
-/// Uses vectored I/O (`write_vectored` / `writev`) to coalesce chunk framing and payload
-/// into a single atomic kernel socket write without intermediate heap allocation.
 pub async fn send_chunk<W>(stream: &mut W, chunk: &[u8]) -> Result<(), Http1Outcome>
 where
     W: AsyncWrite + Unpin,
@@ -626,7 +562,6 @@ where
     Ok(())
 }
 
-/// Writes the terminal zero chunk (`0\r\n\r\n`) to terminate a chunked stream.
 pub async fn send_chunked_end<W>(stream: &mut W) -> Result<(), Http1Outcome>
 where
     W: AsyncWrite + Unpin,
@@ -638,12 +573,6 @@ where
     Ok(())
 }
 
-/// Writes multiple progressive chunks coalesced into a single chunked transfer coding block.
-///
-/// Uses scatter-gather vectored I/O (`write_vectored`) to send a single hex header,
-/// followed by all chunk payload slices, followed by a single CRLF trailer.
-/// Eliminates N-1 socket write syscalls and framing overhead when multiple chunks
-/// are already present in memory.
 pub async fn send_coalesced_chunks<W>(
     stream: &mut W,
     chunks: &[bytes::Bytes],
@@ -745,17 +674,14 @@ mod tests {
         let mut decoder = ProgressiveChunkDecoder::new();
         let mut buf = BytesMut::new();
 
-        // Feed chunk header and partial data
         buf.extend_from_slice(b"A\r\n12345");
         let p1 = decoder.decode_step(&mut buf).unwrap();
         assert_eq!(p1.as_deref(), Some(&b"12345"[..]));
         assert!(!decoder.is_done());
 
-        // Incomplete buffer
         let p2 = decoder.decode_step(&mut buf).unwrap();
         assert!(p2.is_none());
 
-        // Feed remainder of chunk and next chunk
         buf.extend_from_slice(b"67890\r\n4\r\nabcd\r\n0\r\n\r\n");
         let p3 = decoder.decode_step(&mut buf).unwrap();
         assert_eq!(p3.as_deref(), Some(&b"67890"[..]));

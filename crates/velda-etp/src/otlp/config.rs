@@ -1,21 +1,3 @@
-//! OTLP ETP configuration parser (`OtlpEtpConfig`, `OtlpProtocol`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::Otlp, security: Plain | Tls | Mtls)
-//!         │
-//!         ├─► protocol: explicit "protocol" ("http"|"http/protobuf"|"json"|"http/json"|"grpc")
-//!         ├─► resolve_endpoint() ──► (host, port) [gRPC: 4317/443 | HTTP: 4318/443]
-//!         ├─► format_host_header() + read_base_path() ──► host_header, base_path
-//!         ├─► extract custom headers Vec<(String, String)>
-//!         └─► Ok(OtlpEtpConfig)
-//!
-//!   Parsed Configuration Layout:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ id | endpoint | host | port | host_header | base_path                      │
-//!   │ protocol: OtlpProtocol | headers: Vec<(String, String)> | pool | tls       │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
@@ -25,7 +7,6 @@ use crate::config::{
 use crate::connect::{EtpTlsConfig, EtpTransportSecurity};
 use crate::error::EtpError;
 
-/// Wire transport/encoding protocol for OTLP telemetry export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OtlpProtocol {
@@ -48,7 +29,6 @@ impl OtlpProtocol {
     }
 }
 
-/// Tailored configuration for an OpenTelemetry Collector (OTLP) ETP pool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OtlpEtpConfig {
     pub id: String,
@@ -65,7 +45,6 @@ pub struct OtlpEtpConfig {
 }
 
 impl OtlpEtpConfig {
-    /// Parses an [`OtlpEtpConfig`] from a validated [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         if entry.kind != EtpKind::Otlp {
             return Err(EtpError::KindMismatch {

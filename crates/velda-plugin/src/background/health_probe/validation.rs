@@ -1,32 +1,16 @@
-//! Health Probe Configuration Schema & Semantic Validation.
-//!
-//! Enforces a strict declarative contract for background health probes.
-//!
-//! # Strict Declarative Contract (Zero Silent Fallbacks)
-//! - **Valid SocketAddr**: `listen` must be a valid IP:PORT socket address.
-//! - **Valid Paths**: `liveness_path` and `readiness_path` must start with `/`.
-//! - **Safe Intervals**: `check_interval_ms` and `timeout_ms` must lie within safe boundaries.
-
 use serde::{Deserialize, Serialize};
 
 use crate::error::PluginError;
 
-/// Declarative configuration for the Health Probe plugin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HealthProbeConfig {
-    /// Socket address to bind and serve health endpoints (e.g. "0.0.0.0:8081").
     pub listen: String,
-    /// HTTP URI path for container liveness probe (e.g. "/livez").
     pub liveness_path: String,
-    /// HTTP URI path for container readiness probe (e.g. "/readyz").
     pub readiness_path: String,
-    /// Background health assessment interval in milliseconds (100ms to 60,000ms).
     pub check_interval_ms: u64,
-    /// Probe execution timeout threshold in milliseconds (100ms to 30,000ms).
     pub timeout_ms: u64,
 }
 
-/// Validates Health Probe configuration strictly according to production standards.
 pub fn validate_health_probe_config(
     plugin_id: &str,
     config_val: &serde_json::Value,
@@ -37,7 +21,6 @@ pub fn validate_health_probe_config(
         ))
     })?;
 
-    // 1. Validate Listen Address
     let trimmed_listen = cfg.listen.trim();
     if trimmed_listen.is_empty() {
         return Err(PluginError::Config(format!(
@@ -50,7 +33,6 @@ pub fn validate_health_probe_config(
         )));
     }
 
-    // 2. Validate Paths
     let liveness = cfg.liveness_path.trim();
     if !liveness.starts_with('/') || liveness.contains(char::is_whitespace) {
         return Err(PluginError::Config(format!(
@@ -71,7 +53,6 @@ pub fn validate_health_probe_config(
         )));
     }
 
-    // 3. Validate Timing
     if !(100..=60_000).contains(&cfg.check_interval_ms) {
         return Err(PluginError::Config(format!(
             "Plugin '{plugin_id}': check_interval_ms ({}) must be between 100 and 60,000ms",
@@ -143,7 +124,7 @@ mod tests {
             "liveness_path": "/livez",
             "readiness_path": "/readyz",
             "check_interval_ms": 1000,
-            "timeout_ms": 2000 // > 1000
+            "timeout_ms": 2000
         });
         let res = validate_health_probe_config("hp_bad_timeout", &val);
         assert!(res.is_err());
@@ -158,7 +139,6 @@ mod tests {
     fn test_missing_required_fields_rejected() {
         let val = json!({
             "listen": "0.0.0.0:8081"
-            // Missing paths and timings
         });
         let res = validate_health_probe_config("hp_missing", &val);
         assert!(res.is_err());

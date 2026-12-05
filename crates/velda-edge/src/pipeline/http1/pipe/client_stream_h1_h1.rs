@@ -1,31 +1,3 @@
-//! # Pipeline Strategy: `client_stream_h1_h1`
-//! ## L7 HTTP/1.1 Downstream ---> L7 HTTP/1.1 Upstream (Client Streaming / Chunked Upload)
-//!
-//! ```text
-//! [ Downstream Client (H1) ]          [ Velda Worker (Local Core) ]          [ Upstream Backend (H1) ]
-//!            │                                      │                                    │
-//!            │── 1. Request Head ──────────────────►│                                    │
-//!            │                                      │── 2. acquire() ───────────────────►│ (Lease pooled socket upfront)
-//!            │                                      │── 3. Send Request Head ───────────►│
-//!            │◄─ 4. 100 Continue (if Expect) ───────┤                                    │
-//!            │── 5. Chunk N (Data) ────────────────►│                                    │
-//!            │                                      │── 6. send_chunk(Chunk N) ─────────►│
-//!            │                      ... progressive client upload ...                    │
-//!            │── 7. Chunk 0 (EOF) ─────────────────►│                                    │
-//!            │                                      │── 8. send_chunked_end (0\r\n\r\n) ─►│
-//!            │                                      │◄─ 9. Read Response Head ───────────┤
-//!            │                                      │◄─ 10. Read Response Body ──────────┤
-//!            │                                      ├── 11. Run Post-Response Plugins    │
-//!            │                                      │── 12. DROP UPSTREAM LEASE ────────►│ (Socket committed to pool)
-//!            │◄─ 13. writev [ Head + Body ] ────────┤                                    │
-//!            ▼                                      ▼                                    ▼
-//! ```
-//!
-//! ### Microarchitectural Invariants:
-//! - **Real-Time Streaming**: Downstream chunks pumped directly to backend without full buffering in RAM.
-//! - **Pre-Allocated Slab Transfer**: Ingests chunks via `ProgressiveChunkDecoder` directly into reusable buffers.
-//! - **Early Lease Drop**: Backend socket returned to pool immediately once upstream response body is slurped.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -46,7 +18,6 @@ use velda_http1::wire::{ProgressiveChunkDecoder, encode_chunk, send_chunk, send_
 use crate::pipeline::DownstreamMeta;
 use crate::upstream::Http1Upstream;
 
-/// Serves a client-streaming HTTP/1.1 transaction forwarded to an HTTP/1.1 backend.
 pub async fn serve<IO>(
     conn: &mut Http1ServerConnection<IO>,
     mut req_head: Http1ServerRequestHead,
@@ -59,7 +30,6 @@ pub async fn serve<IO>(
 where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    // 1. Handle Expect: 100-continue unblocking
     if req_head.is_expect_100_continue() && framing != Http1BodyFraming::Empty {
         if let Err(e) = conn.send_100_continue().await {
             tracing::debug!(error = %e, "Failed to send 100 Continue downstream");
@@ -100,7 +70,6 @@ where
         .get(&crate::pipeline::X_REQUEST_ID)
         .cloned();
 
-    // 4. If request has no body (e.g. GET, HEAD), forward directly without chunked stream
     if framing == Http1BodyFraming::Empty {
         velda_http1::server::connection::tee_end(&mut conn.body_tee);
         let req = velda_http1::server::request::Http1ServerRequest::new(
@@ -255,9 +224,7 @@ where
         return res;
     }
 
-    // 5. Pipe streaming upload chunks to upstream
     let pipe_res = async {
-        // Encode chunked request head into upstream_write_buf
         velda_http1::client::request::encode_request_head_chunked(
             &req_head,
             &mut conn.upstream_write_buf,
@@ -269,7 +236,6 @@ where
         let mut sent_terminal = false;
         let mut decoder = ProgressiveChunkDecoder::new();
 
-        // Opportunistically encode any already-buffered chunk payload into the initial flight buffer
         while let Some(slice) = decoder.decode_step(&mut conn.read_buf)? {
             total_body_bytes += slice.len();
             if total_body_bytes > cfg.max_body_size {
@@ -289,17 +255,14 @@ where
         }
         conn.last_bytes_rx += total_body_bytes as u64;
 
-        // Single atomic write combining request head and initial chunks
         upstream_lease
             .write_all(&conn.upstream_write_buf)
             .await
             .map_err(Http1Outcome::Io)?;
         conn.upstream_write_buf.clear();
 
-        // If terminal chunk was not in the initial buffer, progressively stream remaining chunks
         if !sent_terminal {
             loop {
-                // Drain and dispatch all available chunk payload slices currently in memory
                 while let Some(slice) = decoder.decode_step(&mut conn.read_buf)? {
                     total_body_bytes = total_body_bytes
                         .checked_add(slice.len())
@@ -349,7 +312,6 @@ where
             }
         }
 
-        // Read upstream response head
         let (mut resp_head, resp_framing) = read_response_head(
             &mut *upstream_lease,
             &mut conn.upstream_read_buf,
@@ -381,7 +343,6 @@ where
         }
         meta.inject_response_headers(&mut resp_head.headers);
 
-        // Validate response framing (client streaming expects non-streaming response)
         if resp_framing == Http1BodyFraming::Chunked {
             return Err(Http1Outcome::StreamingViolation(
                 "Upstream returned chunked transfer-encoding on client-streaming route with server streaming disabled".into(),

@@ -1,20 +1,3 @@
-//! Schema & semantic validation for `api_key_auth` (`pre_upstream`).
-//!
-//! ```text
-//! ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                     API KEY AUTH VALIDATION FLOW                                        │
-//! ├─────────────────────────────────────────────────────────────────────────────────────────┤
-//! │  Raw JSON Value                                                                         │
-//! │    ├── Deserialize ApiKeyAuthConfig (#[serde(deny_unknown_fields)])                     │
-//! │    ├── Validate header_name (RFC 9110), strip_prefix, query_param                       │
-//! │    ├── Branch by mode:                                                                  │
-//! │    │     ├─ Local    ──► forbid etp_id, require non-empty keys (1..=4096B, no dups)     │
-//! │    │     └─ External ──► require etp_id, validate key_prefix/table_name/timeout/fallback│
-//! │    ├── Validate TTLs (cache_ttl_secs ∈ 1..=86400, negative_ttl_secs ∈ 0..=3600)         │
-//! │    └── Normalize cache_slots_per_core (next power-of-two in 256..=65536)                │
-//! └─────────────────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::collections::HashSet;
 
 use serde_json::Value;
@@ -22,7 +5,6 @@ use serde_json::Value;
 use crate::error::PluginError;
 use crate::pre_upstream::api_key_auth::config::{ApiKeyAuthConfig, ApiKeyMode, MAX_API_KEY_LEN};
 
-/// Validates RFC 9110 HTTP header token grammar.
 pub(crate) fn is_valid_header_name(h: &str) -> bool {
     let trimmed = h.trim();
     if trimmed.is_empty() {
@@ -56,7 +38,6 @@ fn is_valid_sql_identifier(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-')
 }
 
-/// Validates and normalizes `api_key_auth` plugin configuration.
 pub fn validate_api_key_auth_config(
     plugin_id: &str,
     raw_config: &Value,

@@ -1,31 +1,3 @@
-//! # Pipeline Strategy: `server_stream_h1_h3`
-//! ## L7 HTTP/1.1 Downstream ---> L7 HTTP/3 Upstream (Server Streaming / QUIC Bridge)
-//!
-//! ```text
-//! [ Downstream Client (H1) ]          [ Velda Worker (Local Core) ]          [ Upstream Backend (H3/QUIC) ]
-//!            │                                      │                                      │
-//!            │── 1. Request Head (Expect: 100) ────►│                                      │
-//!            │◄─ 2. 100 Continue (unblock) ─────────┤                                      │
-//!            │── 3. Body (buffered into RAM) ──────►│ ──► [ RAM Slab Pool ]                │
-//!            │                                      │                                      │
-//!            │                                      │── 4. acquire() ─────────────────────►│ (Lease warm QUIC conn)
-//!            │                                      │── 5. send_request(HEADERS + DATA) ──►│
-//!            │                                      │◄─ 6. Response HEADERS (QPACK) ───────┤
-//!            │◄─ 7. Chunked Response Head ──────────┤                                      │
-//!            │                                      │◄─ 8. QUIC DATA Chunk ────────────────┤
-//!            │◄─ 9. send_chunk(DATA payload) ───────┤                                      │
-//!            │                      ... progressive streaming ...                          │
-//!            │                                      │◄─ 10. QUIC Stream FIN ───────────────┤
-//!            │◄─ 11. send_chunked_end (0\r\n\r\n) ──┤                                      │
-//!            │                                      │── 12. Stream closed ────────────────►│ (QUIC session recycled)
-//!            ▼                                      ▼                                      ▼
-//! ```
-//!
-//! ### Microarchitectural Invariants:
-//! - **QUIC Datagram Streaming**: Pushes packets directly from UDP socket without TCP HoL blocking.
-//! - **QPACK Decoding**: Stream headers decompressed once in place and immediately formatted into HTTP/1.1 chunked head.
-//! - **Zero Memory Bloat**: Progressive streaming forward loop avoids holding chunks in RAM.
-
 use std::sync::Arc;
 
 use http::StatusCode;
@@ -43,7 +15,6 @@ use velda_http3::outcome::Http3Outcome;
 use crate::pipeline::DownstreamMeta;
 use crate::upstream::Http3Upstream;
 
-/// Serves a server-streaming HTTP/1.1 downstream request bridged to an HTTP/3 QUIC backend.
 pub async fn serve<IO>(
     conn: &mut Http1ServerConnection<IO>,
     mut req_head: Http1ServerRequestHead,
@@ -56,7 +27,6 @@ pub async fn serve<IO>(
 where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    // 1. Handle Expect: 100-continue unblocking
     if req_head.is_expect_100_continue() && framing != Http1BodyFraming::Empty {
         if let Err(e) = conn.send_100_continue().await {
             tracing::debug!(error = %e, "Failed to send 100 Continue downstream");
@@ -65,7 +35,6 @@ where
         req_head.headers.remove(http::header::EXPECT);
     }
 
-    // 3. Read entire downstream body into RAM
     let body = match conn.read_body(framing).await {
         Ok(b) => b,
         Err(Http1Outcome::Timeout) => {
@@ -98,14 +67,12 @@ where
 
     let req_method = req_head.method.clone();
 
-    // 4. Sanitize connection-specific headers forbidden by RFC 9114 §4.2 before H3 encoding
     sanitize_headers(&mut req_head.headers);
     let req_id = req_head
         .headers
         .get(&crate::pipeline::X_REQUEST_ID)
         .cloned();
 
-    // 5. Construct canonical L7Request
     let l7_req = L7Request::new(
         req_head.method,
         req_head.uri,
@@ -142,7 +109,6 @@ where
     conn.last_upstream_ip = __u_ip;
     conn.last_upstream_port_be = __u_port;
 
-    // 6. Forward request over HTTP/3 stream and get progressive streaming response
     let mut stream_res = client.send_stream_request(l7_req.clone()).await;
     if let Err(Http3Outcome::ConnectionClosed) = stream_res {
         tracing::debug!(
@@ -203,7 +169,6 @@ where
     }
     meta.inject_response_headers(&mut resp_headers);
 
-    // 7. Check if response has no body (RFC 9110: HEAD, 1xx, 204, 304)
     let is_head = req_method == http::Method::HEAD;
     let is_no_body = resp_status.is_informational()
         || resp_status == StatusCode::NO_CONTENT
@@ -220,7 +185,6 @@ where
         return Ok(());
     }
 
-    // 8. Immediately send chunked response head downstream!
     let resp_head = velda_http1::server::response::Http1ServerResponseHead::new(
         resp_status,
         http::Version::HTTP_11,
@@ -228,7 +192,6 @@ where
     );
     conn.send_chunked_head(&resp_head).await?;
 
-    // 9. Stream response chunks downstream with batch coalescing and client disconnect propagation
     let mut chunk_batch: [bytes::Bytes; 16] = Default::default();
 
     loop {
@@ -246,7 +209,6 @@ where
         let mut batch_bytes = chunk_batch[0].len();
         let mut reached_eof = false;
 
-        // Drain up to 16 ready chunks already in the channel
         while count < 16 && batch_bytes < 131_072 {
             match h3_resp.chunk_rx.try_recv() {
                 Ok(Ok(next_chunk)) => {
@@ -286,7 +248,6 @@ where
         }
     }
 
-    // 10. Conclude chunked stream downstream
     velda_http1::wire::send_chunked_end(&mut conn.stream).await?;
     conn.stream
         .flush()

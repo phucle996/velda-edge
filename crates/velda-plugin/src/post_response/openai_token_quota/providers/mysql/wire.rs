@@ -1,12 +1,3 @@
-//! MySQL binary prepared-statement & COM_QUERY wire codec (`wire.rs`) for `openai_token_quota`.
-//!
-//! ```text
-//!   COM_QUERY (0x03)       -> DDL / START TRANSACTION / COMMIT / ROLLBACK
-//!   COM_STMT_PREPARE (0x16)-> PreparedMeta { stmt_id, num_params }
-//!   COM_STMT_EXECUTE (0x17)-> binary params -> binary scalar i64 col0
-//!   COM_STMT_CLOSE (0x19)  -> stmt_id release
-//! ```
-
 use std::io::{Error, ErrorKind};
 
 use velda_etp::EtpError;

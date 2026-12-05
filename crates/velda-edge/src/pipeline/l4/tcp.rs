@@ -1,8 +1,3 @@
-//! Layer 4 (L4) raw TCP connection forwarding.
-//!
-//! Direct byte-level proxying between downstream client and upstream backend
-//! via `velda_sock::forward_connection`. Pure raw TCP with zero TLS termination.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -14,13 +9,11 @@ use crate::upstream::RawUpstream;
 
 static ACTIVE_L4_TCP_CONNS: AtomicUsize = AtomicUsize::new(0);
 
-/// Returns the currently active L4 TCP connection count.
 #[inline]
 pub fn active_l4_tcp_conns() -> usize {
     ACTIVE_L4_TCP_CONNS.load(Ordering::Acquire)
 }
 
-/// Zero-cost RAII guard tracking active L4 TCP stream concurrency.
 struct L4TcpConnGuard;
 
 impl Drop for L4TcpConnGuard {
@@ -29,10 +22,6 @@ impl Drop for L4TcpConnGuard {
     }
 }
 
-/// Handles a raw L4 TCP connection: evaluates route, acquires backend stream, and pumps bytes.
-///
-/// `config` is pre-compiled at bootstrap in [`crate::runtime::pipeline::PipelineTable`], eliminating
-/// runtime listener searches on the connection accept hot path.
 pub async fn handle_l4_tcp(
     conn: Connection,
     listener_id: Arc<str>,
@@ -41,7 +30,6 @@ pub async fn handle_l4_tcp(
 ) {
     let peer = velda_sock::raw_to_socket_addr(conn.peer_ip, conn.peer_port_be);
 
-    // 1. Ingress Admission: Reject if connection capacity reached or memory is saturating
     let current_conns = ACTIVE_L4_TCP_CONNS.load(Ordering::Acquire);
     if current_conns >= config.max_connections || rt.overload.level().is_shedding() {
         velda_observability::global_metrics()

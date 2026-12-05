@@ -1,37 +1,8 @@
-//! Layer 7 HTTP/2 routing rules, match requests, and in-memory lookup tables.
-//!
-//! ```text
-//!                           HTTP/2 ROUTE MATCHING
-//!                                     │
-//!                        ┌────────────▼────────────┐
-//!                        │ Ephemeral Route Active? │──[HIT]──► Ephemeral Route
-//!                        └────────────┬────────────┘
-//!                                     │ [NONE]
-//!                        ┌────────────▼────────────┐
-//!                        │ PathPrefixMatcher (16B) │
-//!                        │ 4 Nodes per Cache Line  │
-//!                        └────────────┬────────────┘
-//!                                     │
-//!                     ┌───────────────┴───────────────┐
-//!                     ▼                               ▼
-//!                [PATH ENDS]                   [PATH CONTINUES]
-//!              Exact Leaf First              Longest Prefix Candidate
-//!                     │                               │
-//!                     └───────────────┬───────────────┘
-//!                                     ▼
-//!                         Candidate Method & Host Check
-//!                                     │
-//!                                ┌────┴────┐
-//!                         [HIT]  ▼         ▼  [MISS]
-//!                           Http2Route   None (404)
-//! ```
-
 use crate::arena::{ARENA_NONE, ArenaRouteEntry, RouteArena};
 use crate::error::RouterError;
 use crate::host::{CompiledHost, HostBlocks, host_specificity};
 use crate::method::MethodMask;
 
-/// Concrete compiled HTTP/1.1 Layer 7 route (8 bytes, `Copy`, zero heap strings).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Http2Route {
@@ -40,7 +11,6 @@ pub struct Http2Route {
 }
 
 impl Http2Route {
-    /// Creates a new prefix-based HTTP/1.1 route rule for router compilation.
     #[inline]
     #[allow(clippy::new_ret_no_self)]
     pub fn new(id: u16, listener_id: u32, path_prefix: impl Into<String>) -> Http2RouteRule {
@@ -56,7 +26,6 @@ impl Http2Route {
         }
     }
 
-    /// Creates a new exact-path HTTP/1.1 route rule for router compilation.
     #[inline]
     #[allow(clippy::new_ret_no_self)]
     pub fn new_exact(id: u16, listener_id: u32, exact_path: impl Into<String>) -> Http2RouteRule {
@@ -73,10 +42,6 @@ impl Http2Route {
     }
 }
 
-/// Builder specification for an HTTP/1.1 route rule consumed during router compilation.
-///
-/// All pattern strings (`host`, `path_prefix`, `exact_path`, `method`) are consumed and
-/// dropped once compiled into [`ListenerHttp2Router`], leaving only 8-byte [`Http2Route`]s in RAM.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Http2RouteRule {
     pub id: u16,
@@ -85,12 +50,11 @@ pub struct Http2RouteRule {
     pub path_prefix: Option<String>,
     pub exact_path: Option<String>,
     pub method: Option<String>,
-    pub method_mask: MethodMask,
-    pub compiled_host: CompiledHost,
+    pub(crate) method_mask: MethodMask,
+    pub(crate) compiled_host: CompiledHost,
 }
 
 impl Http2RouteRule {
-    /// Attaches an expected host constraint (e.g. `"api.velda.io"` or `"*.velda.io"`).
     pub fn with_host(mut self, host: impl Into<String>) -> Self {
         let h = host.into();
         self.compiled_host = CompiledHost::compile(Some(&h));
@@ -98,57 +62,24 @@ impl Http2RouteRule {
         self
     }
 
-    /// Attaches an expected HTTP method constraint (e.g. `"GET"` or `"POST"`).
     pub fn with_method(mut self, method: impl Into<String>) -> Self {
         let m = method.into();
         self.method_mask = MethodMask::from_str_case_insensitive(&m);
         self.method = Some(m);
         self
     }
-
-    /// Checks whether this route rule matches the given parsed request host.
-    #[inline]
-    pub fn matches_host(&self, host: &HostBlocks) -> bool {
-        self.compiled_host.matches(host)
-    }
-
-    /// Checks whether this route rule matches the given request method mask.
-    #[inline]
-    pub fn matches_method(&self, req_mask: MethodMask) -> bool {
-        self.method_mask.matches(req_mask)
-    }
-
-    /// Evaluates both method and host matching against an incoming request view in 1-2 CPU cycles.
-    #[inline(always)]
-    pub fn matches_req(&self, req: &Http2RouteRequest<'_>) -> bool {
-        if !self.method_mask.matches(req.method_mask) {
-            return false;
-        }
-        if self.compiled_host == CompiledHost::Any {
-            return true;
-        }
-        if !req.parsed_host.is_empty() {
-            self.compiled_host.matches(&req.parsed_host)
-        } else if let Some(h) = req.host {
-            self.compiled_host.matches(&HostBlocks::parse(h))
-        } else {
-            false
-        }
-    }
 }
 
-/// Zero-allocation view of an incoming HTTP/2 request for route matching.
 #[derive(Debug, Clone, Copy)]
 pub struct Http2RouteRequest<'a> {
     pub path: &'a str,
     pub host: Option<&'a str>,
     pub method: Option<&'a str>,
-    pub method_mask: MethodMask,
-    pub parsed_host: HostBlocks,
+    pub(crate) method_mask: MethodMask,
+    pub(crate) parsed_host: HostBlocks,
 }
 
 impl<'a> Http2RouteRequest<'a> {
-    /// Creates a new HTTP/1.1 route request view.
     #[inline]
     pub fn new(path: &'a str) -> Self {
         Self {
@@ -160,7 +91,6 @@ impl<'a> Http2RouteRequest<'a> {
         }
     }
 
-    /// Attaches a host view.
     #[inline]
     pub fn with_host(mut self, host: &'a str) -> Self {
         self.host = Some(host);
@@ -168,7 +98,6 @@ impl<'a> Http2RouteRequest<'a> {
         self
     }
 
-    /// Attaches an HTTP method view.
     #[inline]
     pub fn with_method(mut self, method: &'a str) -> Self {
         self.method = Some(method);
@@ -177,7 +106,6 @@ impl<'a> Http2RouteRequest<'a> {
     }
 }
 
-/// Route table for a single HTTP/2 listener backed by a 4KB page-aligned [`RouteArena`].
 #[repr(C, align(64))]
 #[derive(Debug, Clone, Default)]
 pub struct ListenerHttp2Router {
@@ -185,7 +113,6 @@ pub struct ListenerHttp2Router {
 }
 
 impl ListenerHttp2Router {
-    /// Builds a new compiled HTTP/2 router for a single listener inside a 4KB [`RouteArena`].
     pub fn new(rules: Vec<Http2RouteRule>) -> Result<Self, RouterError> {
         let listener_id = rules.first().map_or(0, |r| r.listener_id);
         let mut entries = Vec::with_capacity(rules.len());
@@ -218,14 +145,13 @@ impl ListenerHttp2Router {
             });
         }
 
-        let arena = RouteArena::build(listener_id, entries)?;
-        Ok(Self { arena })
+        Ok(Self {
+            arena: RouteArena::build(listener_id, entries)?,
+        })
     }
 
-    /// Resolves an HTTP/2 route for an incoming request view, returning an 8-byte [`Http2Route`] on register.
     #[inline(always)]
     pub fn route(&self, req: &Http2RouteRequest<'_>) -> Option<Http2Route> {
-        // Contiguous 4KB arena matching
         let mut matches = [(0u16, 0u8, false); 32];
         let count = self.arena.match_path(req.path, &mut matches);
         if count == 0 {
@@ -270,14 +196,12 @@ impl ListenerHttp2Router {
     }
 }
 
-/// Unified, thread-safe HTTP/1.1 routing table coordinating all HTTP/1.1 listeners (0 `FxHashMap`).
 #[derive(Debug, Default, Clone)]
 pub struct Http2Router {
     listeners: Vec<(u32, ListenerHttp2Router)>,
 }
 
 impl Http2Router {
-    /// Builds a new [`Http2Router`] from a list of [`Http2RouteRule`] specifications.
     pub fn new(routes: impl IntoIterator<Item = Http2RouteRule>) -> Result<Self, RouterError> {
         let mut all_rules: Vec<Http2RouteRule> = routes.into_iter().collect();
         all_rules.sort_by_key(|r| r.listener_id);
@@ -287,12 +211,8 @@ impl Http2Router {
         while let Some(first) = iter.next() {
             let lid = first.listener_id;
             let mut group = vec![first];
-            while let Some(next) = iter.peek() {
-                if next.listener_id == lid {
-                    group.push(iter.next().unwrap());
-                } else {
-                    break;
-                }
+            while iter.peek().is_some_and(|next| next.listener_id == lid) {
+                group.push(iter.next().unwrap());
             }
             listeners.push((lid, ListenerHttp2Router::new(group)?));
         }
@@ -300,14 +220,11 @@ impl Http2Router {
         Ok(Self { listeners })
     }
 
-    /// Resolves an HTTP/1.1 route for an incoming request on a listener.
     #[inline]
     pub fn route(&self, listener_id: u32, req: &Http2RouteRequest<'_>) -> Option<Http2Route> {
-        let listener_router = self.listener(listener_id)?;
-        listener_router.route(req)
+        self.listener(listener_id)?.route(req)
     }
 
-    /// Returns the compiled route table for a specific listener.
     #[inline]
     pub fn listener(&self, listener_id: u32) -> Option<&ListenerHttp2Router> {
         if self.listeners.len() <= 16 {
@@ -322,59 +239,63 @@ impl Http2Router {
                 .map(|idx| &self.listeners[idx].1)
         }
     }
-
-    /// Returns the number of registered listeners.
-    #[inline]
-    pub fn listener_count(&self) -> usize {
-        self.listeners.len()
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     use velda_core::fnv1a_hash_32;
 
     #[test]
-    fn test_http2_exact_and_prefix_routing() {
+    fn exact_prefix_and_fallback() {
         let lid = fnv1a_hash_32("h2-listener");
-        let routes = vec![
+        let router = Http2Router::new([
             Http2Route::new_exact(1, lid, "/healthz"),
             Http2Route::new(2, lid, "/grpc.service/v1"),
-        ];
+            Http2Route::new(3, lid, "/api/v1/internal").with_host("internal.velda.io"),
+            Http2Route::new(4, lid, "/api/v1"),
+        ])
+        .unwrap();
 
-        let router = Http2Router::new(routes).unwrap();
-
-        let req1 = Http2RouteRequest::new("/healthz");
-        let r1 = router.route(lid, &req1).unwrap();
-        assert_eq!(r1.id, 1);
-
-        let req2 = Http2RouteRequest::new("/grpc.service/v1/CreateUser");
-        let r2 = router.route(lid, &req2).unwrap();
-        assert_eq!(r2.id, 2);
-
-        let req3 = Http2RouteRequest::new("/unknown");
-        assert!(router.route(lid, &req3).is_none());
-    }
-
-    #[test]
-    fn test_http2_prefix_shadowing_fallback() {
-        let lid = fnv1a_hash_32("listener-1");
-        let routes = vec![
-            Http2Route::new(1, lid, "/api/v1/internal").with_host("internal.velda.io"),
-            Http2Route::new(2, lid, "/api/v1"),
-        ];
-
-        let router = Http2Router::new(routes).unwrap();
-
-        let req1 =
-            Http2RouteRequest::new("/api/v1/internal/secrets").with_host("internal.velda.io");
-        let r1 = router.route(lid, &req1).unwrap();
-        assert_eq!(r1.id, 1);
-
-        let req2 = Http2RouteRequest::new("/api/v1/internal/data").with_host("public.velda.io");
-        let r2 = router.route(lid, &req2).unwrap();
-        assert_eq!(r2.id, 2);
+        assert_eq!(
+            router
+                .route(lid, &Http2RouteRequest::new("/healthz"))
+                .unwrap()
+                .id,
+            1
+        );
+        assert_eq!(
+            router
+                .route(lid, &Http2RouteRequest::new("/grpc.service/v1/CreateUser"))
+                .unwrap()
+                .id,
+            2
+        );
+        assert_eq!(
+            router
+                .route(
+                    lid,
+                    &Http2RouteRequest::new("/api/v1/internal/secrets")
+                        .with_host("internal.velda.io"),
+                )
+                .unwrap()
+                .id,
+            3
+        );
+        assert_eq!(
+            router
+                .route(
+                    lid,
+                    &Http2RouteRequest::new("/api/v1/internal/data").with_host("public.velda.io"),
+                )
+                .unwrap()
+                .id,
+            4
+        );
+        assert!(
+            router
+                .route(lid, &Http2RouteRequest::new("/unknown"))
+                .is_none()
+        );
     }
 }

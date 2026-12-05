@@ -1,5 +1,3 @@
-//! Upstream gRPC Client Request Entity and HTTP/2 framing over [`HeaderWorkspace`].
-
 use bytes::{Bytes, BytesMut};
 use http::header::CONTENT_TYPE;
 use http::{Method, Uri, Version};
@@ -8,19 +6,14 @@ use velda_core::{Body, HeaderWorkspace, L7Request};
 use crate::frame::encode_grpc_frame;
 use crate::wire::GrpcWire;
 
-/// Upstream gRPC client request head metadata.
 #[derive(Debug, Clone)]
 pub struct GrpcClientRequestHead {
-    /// Request URI (e.g. `/package.Service/Method`).
     pub uri: Uri,
-    /// Upstream target authority.
     pub authority: Option<String>,
-    /// Request headers / metadata.
     pub headers: HeaderWorkspace,
 }
 
 impl GrpcClientRequestHead {
-    /// Creates a new request head.
     #[inline]
     pub fn new(uri: Uri, authority: Option<String>, headers: HeaderWorkspace) -> Self {
         Self {
@@ -31,23 +24,18 @@ impl GrpcClientRequestHead {
     }
 }
 
-/// Upstream protocol-owned gRPC client request.
 #[derive(Debug, Clone)]
 pub struct GrpcClientRequest {
-    /// Request head metadata.
     pub head: GrpcClientRequestHead,
-    /// Request payload body (typically Length-Prefixed Message).
     pub body: Body,
 }
 
 impl GrpcClientRequest {
-    /// Creates a new client request.
     #[inline]
     pub fn new(head: GrpcClientRequestHead, body: Body) -> Self {
         Self { head, body }
     }
 
-    /// Creates a unary request with an uncompressed payload.
     pub fn unary(uri: Uri, authority: Option<String>, payload: Option<Bytes>) -> Self {
         let mut headers = HeaderWorkspace::empty(4);
         headers.insert(CONTENT_TYPE, GrpcWire::CONTENT_TYPE_VALUE);
@@ -72,7 +60,6 @@ impl GrpcClientRequest {
         }
     }
 
-    /// Converts from canonical [`L7Request`].
     pub fn from_l7(req: &L7Request) -> Self {
         let authority = req
             .headers
@@ -91,7 +78,6 @@ impl GrpcClientRequest {
         }
     }
 
-    /// Converts into canonical [`L7Request`].
     pub fn into_l7(self) -> L7Request {
         L7Request::new(
             Method::POST,
@@ -102,7 +88,6 @@ impl GrpcClientRequest {
         )
     }
 
-    /// Returns `(method, uri, headers, end_of_stream)` ready for `velda-http2` transmission.
     #[inline]
     pub fn encode_headers(&self) -> (Method, Uri, HeaderWorkspace, bool) {
         (

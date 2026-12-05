@@ -1,8 +1,3 @@
-//! Layer 7 HTTP/3 to HTTP/2 Client Streaming Bridge Pipeline.
-//!
-//! Handles client-streaming uploads where downstream HTTP/3 requests are forwarded
-//! to upstream HTTP/2 backends.
-
 use std::sync::Arc;
 
 use bytes::BytesMut;
@@ -12,7 +7,6 @@ use velda_core::{L7Request, L7Response};
 
 use crate::upstream::Http2Upstream;
 
-/// Serves a client-streaming HTTP/3 downstream request bridged to an HTTP/2 backend.
 pub async fn serve(
     req: &L7Request,
     upstream: &Arc<Http2Upstream>,

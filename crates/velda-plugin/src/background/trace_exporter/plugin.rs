@@ -1,17 +1,3 @@
-//! Distributed Trace Exporter Shadow Coordinator (`trace_exporter::plugin`).
-//!
-//! ```text
-//!   TraceExporterPlugin (targets: Vec<TraceTargetConfig>)
-//!         │
-//!         ├─► etp_ids()    ──► collects every target's etp_id
-//!         ├─► attach_etp() ──► resolves matching targets by instance.id + EtpBackend::Otlp
-//!         │
-//!         └─► run(shutdown) ──► JoinSet per target:
-//!               └─► interval / shutdown select loop:
-//!                     ├─ in 30s cooldown? ──► drain & discard batches (RAM guard)
-//!                     └─ drain_batches(64) -> TraceProvider::flush_batches()
-//! ```
-
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -33,7 +19,6 @@ struct TargetSlot {
     attachment: OnceLock<EtpTraceAttachment>,
 }
 
-/// Consolidated Trace Exporter Background Plugin (`trace_exporter`).
 pub struct TraceExporterPlugin {
     pub id: String,
     pub config: TraceExporterConfig,
@@ -44,12 +29,10 @@ pub struct TraceExporterPlugin {
 }
 
 impl TraceExporterPlugin {
-    /// Constructs a new `trace_exporter` bound to the global [`TelemetryStore`].
     pub fn new(id: impl Into<String>, config: TraceExporterConfig) -> Result<Self, PluginError> {
         Self::with_store(id, config, Arc::clone(global_telemetry_store()))
     }
 
-    /// Constructs a new `trace_exporter` bound to an explicit [`TelemetryStore`].
     pub fn with_store(
         id: impl Into<String>,
         config: TraceExporterConfig,
@@ -74,7 +57,6 @@ impl TraceExporterPlugin {
         })
     }
 
-    /// Deserializes and validates `trace_exporter` from [`PluginConfig`].
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let validated =
             super::validation::validate_trace_exporter_config(&config.id, &config.config)?;
@@ -156,7 +138,6 @@ impl BackgroundPlugin for TraceExporterPlugin {
 }
 
 impl TraceExporterPlugin {
-    /// Concrete monomorphized trace export service loop.
     pub async fn execute(
         self: Arc<Self>,
         shutdown: watch::Receiver<bool>,

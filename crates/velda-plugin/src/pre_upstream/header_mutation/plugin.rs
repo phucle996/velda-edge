@@ -1,18 +1,3 @@
-//! Header Mutation Pre-Upstream Plugin (`header_mutation`).
-//!
-//! Operates strictly on `req.headers` ([`velda_core::HeaderWorkspace`]) to apply
-//! configured static delete (`remove`), overwrite (`set`), and add (`append`)
-//! rules verbatim, including entries tagged with `TAG_BYTE_BYPASS_BIT`.
-//!
-//! ```text
-//!   req.headers: HeaderWorkspace
-//!     │
-//!     ├─► 0. op_mask == 0 ──► Action::Continue
-//!     ├─► 1. OP_REMOVE: `contains_prehashed(&key)` ─► `remove(&key.name)`
-//!     ├─► 2. OP_SET:    `insert_prehashed(&key, val)` (static HeaderValue)
-//!     └─► 3. OP_APPEND: `append(name, val)` (static HeaderValue)
-//! ```
-
 use http::header::{HeaderName, HeaderValue};
 use velda_core::{Action, HeaderKey, L7Request};
 
@@ -25,22 +10,16 @@ const OP_REMOVE: u8 = 1 << 0;
 const OP_SET: u8 = 1 << 1;
 const OP_APPEND: u8 = 1 << 2;
 
-/// Explicit static mutation rules on `HeaderWorkspace`: remove, set (overwrite), and append (add).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HeaderMutationConfig {
-    /// Header names to delete from `HeaderWorkspace` (including bypass-tagged entries).
     pub remove: Vec<HeaderName>,
-    /// Static header entries to set or overwrite (`insert_prehashed`).
     pub set: Vec<(HeaderName, HeaderValue)>,
-    /// Static header entries to append (`append`).
     pub append: Vec<(HeaderName, HeaderValue)>,
 }
 
-/// Pre-Upstream Header Mutation Plugin centered directly on `HeaderWorkspace`.
 #[repr(C, align(64))]
 #[derive(Debug, Clone)]
 pub struct HeaderMutationPlugin {
-    /// Bitmask of enabled operations (`0` = no-op fast path).
     op_mask: u8,
     remove_keys: Vec<HeaderKey>,
     sets: Vec<(HeaderKey, HeaderValue)>,
@@ -86,7 +65,6 @@ impl HeaderMutationPlugin {
         }
     }
 
-    /// Deserializes and constructs an instance directly from a [`PluginConfig`].
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let cfg = super::validation::validate_header_mutation_config(&config.id, &config.config)
             .map_err(|e| {
@@ -156,7 +134,6 @@ impl PreUpstreamPlugin for HeaderMutationPlugin {
             return Action::Continue;
         }
 
-        // Step 1: Delete configured headers (including bypass-tagged entries)
         if (mask & OP_REMOVE) != 0 {
             for key in &self.remove_keys {
                 if req.headers.contains_prehashed(key) {
@@ -165,14 +142,12 @@ impl PreUpstreamPlugin for HeaderMutationPlugin {
             }
         }
 
-        // Step 2: Set / overwrite static header values
         if (mask & OP_SET) != 0 {
             for (key, val) in &self.sets {
                 req.headers.insert_prehashed(key, val.clone());
             }
         }
 
-        // Step 3: Append static header values
         if (mask & OP_APPEND) != 0 {
             for (name, val) in &self.appends {
                 req.headers.append(name.clone(), val.clone());
@@ -192,8 +167,6 @@ impl PreUpstreamPlugin for HeaderMutationPlugin {
         SupportedProtocols::ALL_HTTP | SupportedProtocols::GRPC
     }
 }
-
-// ── Tests ────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {

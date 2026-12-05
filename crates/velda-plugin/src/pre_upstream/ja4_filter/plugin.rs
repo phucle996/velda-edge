@@ -1,21 +1,3 @@
-//! `ja4_filter` Pre-Upstream Plugin.
-//!
-//! ```text
-//! ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                     JA4 FILTER HOT-PATH EXECUTION                                       │
-//! ├─────────────────────────────────────────────────────────────────────────────────────────┤
-//! │  Routed L7Request                                                                       │
-//! │    │                                                                                    │
-//! │    ▼ Read req.state.{is_tls, ja4} inside 64B L1d RequestState cache line                │
-//! │    ├── !is_tls (plaintext listener) ─────────────────────► Action::Continue             │
-//! │    └── is_tls == true                                                                   │
-//! │          ├── ja4 == 0 (fail-closed) ─────────────────────► Action::Status(Forbidden)    │
-//! │          └── Scan/BSearch denied_ids: Box<[u64]>                                        │
-//! │                ├── Match    ─────────────────────────────► Action::Status(Forbidden)    │
-//! │                └── No Match ─────────────────────────────► Action::Continue             │
-//! └─────────────────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use velda_core::{Action, InternalStatus, L7Request};
 
 use crate::capability::{AccessLevel, PluginCapability, SupportedProtocols};
@@ -24,10 +6,8 @@ use crate::error::PluginError;
 use crate::pre_upstream::PreUpstreamPlugin;
 use crate::pre_upstream::ja4_filter::config::Ja4FilterConfig;
 
-/// Threshold below which linear scan outperforms binary search due to branch predictability.
 const LINEAR_SCAN_THRESHOLD: usize = 16;
 
-/// Pre-upstream plugin that rejects requests matching configured JA4 TLS fingerprints.
 #[derive(Debug, Clone)]
 pub struct Ja4FilterPlugin {
     id: String,
@@ -35,7 +15,6 @@ pub struct Ja4FilterPlugin {
 }
 
 impl Ja4FilterPlugin {
-    /// Creates a new `Ja4FilterPlugin` directly from compiled 64-bit JA4 IDs.
     pub fn new(id: impl Into<String>, mut denied_ids: Vec<u64>) -> Self {
         denied_ids.retain(|&v| v != 0);
         denied_ids.sort_unstable();
@@ -46,7 +25,6 @@ impl Ja4FilterPlugin {
         }
     }
 
-    /// Instantiates `Ja4FilterPlugin` from a declarative [`PluginConfig`].
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let parsed: Ja4FilterConfig =
             serde_json::from_value(config.config.clone()).map_err(|e| {
@@ -149,21 +127,18 @@ mod tests {
         let plugin = Ja4FilterPlugin::from_config(&cfg).unwrap();
         let mut target = 0u32;
 
-        // Matching canonical JA4 string on TLS -> Reject
         let mut req1 = make_req(true, fp_id);
         assert!(matches!(
             plugin.on_upstream_request(&mut req1, &mut target),
             Action::Status(InternalStatus::IpBlocked)
         ));
 
-        // Matching hex ID on TLS -> Reject
         let mut req2 = make_req(true, hex_id);
         assert!(matches!(
             plugin.on_upstream_request(&mut req2, &mut target),
             Action::Status(InternalStatus::IpBlocked)
         ));
 
-        // Non-matching JA4 on TLS -> Continue
         let mut req3 = make_req(
             true,
             ja4_fingerprint_id("t13d1516h2_000000000000_000000000000"),
@@ -173,14 +148,12 @@ mod tests {
             Action::Continue
         ));
 
-        // Plaintext (is_tls=false, ja4=0) -> Continue
         let mut req_plain = make_req(false, 0);
         assert!(matches!(
             plugin.on_upstream_request(&mut req_plain, &mut target),
             Action::Continue
         ));
 
-        // TLS listener missing JA4 (is_tls=true, ja4=0) -> Fail-closed Reject
         let mut req_tls_missing = make_req(true, 0);
         assert!(matches!(
             plugin.on_upstream_request(&mut req_tls_missing, &mut target),

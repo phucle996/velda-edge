@@ -1,7 +1,3 @@
-//! Upstream Ingress Subsystem (Gateway acting as HTTP/3 Client).
-//!
-//! Owns upstream connection establishment and request forwarding.
-
 pub mod connector;
 pub(crate) mod driver;
 pub mod header;

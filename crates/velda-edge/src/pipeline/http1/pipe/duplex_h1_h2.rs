@@ -1,30 +1,3 @@
-//! # Pipeline Strategy: `duplex_h1_h2`
-//! ## L7 HTTP/1.1 Downstream <---> L7 HTTP/2 Upstream (Bidirectional Duplex Bridge)
-//!
-//! ```text
-//! [ Downstream Client (H1) ]          [ Velda Worker (Local Core) ]          [ Upstream Backend (H2) ]
-//!            │                                      │                                    │
-//!            │── 1. Request Head (Upgrade / Bidi) ─►│                                    │
-//!            │                                      │── 2. acquire_stream() ────────────►│ (Lease H2 multiplex stream)
-//!            │                                      │── 3. HEADERS (end_stream = false) ►│
-//!            │                                      │◄─ 4. HEADERS (101 / 200) ──────────┤
-//!            │◄─ 5. Response Head (101 / 200) ──────┤                                    │
-//!            │                                      │                                    │
-//!            │══════════════════════ 6. Concurrent Full-Duplex Loop ═════════════════════│
-//!            │── H1 Chunk (Data) ──────────────────►│── H2 DATA Frame ──────────────────►│
-//!            │◄─ send_chunk(DATA payload) ──────────│◄─ H2 DATA Frame ───────────────────┤
-//!            │═══════════════════════════════════════════════════════════════════════════│
-//!            │                                      │                                    │
-//!            │── 7. Client EOF / Stream Reset ─────►│── 8. H2 RST_STREAM / End Data ────►│
-//!            │                                      │── 9. Stream closed ───────────────►│ (H2 connection stays warm)
-//!            ▼                                      ▼                                    ▼
-//! ```
-//!
-//! ### Microarchitectural Invariants:
-//! - **H1 <-> H2 Framing Translation**: Concurrently converts HTTP/1.1 chunks to HTTP/2 DATA frames and vice versa.
-//! - **Multiplexed Reuse**: Forwarded over an established HTTP/2 connection without TCP handshake latency.
-//! - **Zero Buffer Bloat**: Streaming loops yield immediately upon packet arrival, minimizing queue delays.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -44,7 +17,6 @@ use velda_http2::config::Http2Config;
 use crate::pipeline::DownstreamMeta;
 use crate::upstream::Http2Upstream;
 
-/// Serves a full-duplex bidirectional streaming HTTP/1.1 downstream request bridged to an HTTP/2 backend.
 pub async fn serve<IO>(
     conn: &mut Http1ServerConnection<IO>,
     mut req_head: Http1ServerRequestHead,
@@ -57,7 +29,6 @@ pub async fn serve<IO>(
 where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    // 1. Handle Expect: 100-continue unblocking
     if req_head.is_expect_100_continue() && framing != Http1BodyFraming::Empty {
         if let Err(e) = conn.send_100_continue().await {
             tracing::debug!(error = %e, "Failed to send 100 Continue downstream");
@@ -95,7 +66,6 @@ where
     conn.last_upstream_ip = lease.endpoint.0;
     conn.last_upstream_port_be = lease.endpoint.1;
 
-    // 5. Initiate HTTP/2 stream
     let scheme = if upstream.is_tls() { "https" } else { "http" };
     let authority = req_head
         .headers
@@ -141,18 +111,15 @@ where
     let req_id_val = conn.current_request_id.clone();
     let should_close = conn.close_requested;
 
-    // 6. Split downstream IO into concurrent Read and Write halves
     let (mut client_read, mut client_write) = tokio::io::split(&mut conn.stream);
     let read_buf = &mut conn.read_buf;
     let last_status = &mut conn.last_status;
     let last_bytes_rx = &mut conn.last_bytes_rx;
     let last_bytes_tx = &mut conn.last_bytes_tx;
 
-    // Asymmetric coordination channel
     let (resp_done_tx, mut resp_done_rx) = tokio::sync::oneshot::channel::<()>();
     let upload_finished = AtomicBool::new(is_eos);
 
-    // Task 1: Concurrent Upload Pump (Downstream -> Upstream H2)
     let upload_task = async {
         if is_eos {
             return Ok::<(), Http1Outcome>(());
@@ -258,7 +225,6 @@ where
             }
         }
 
-        // Conclude upload stream to unblock upstream response completion
         if upload_finished.load(Ordering::Acquire) {
             velda_http1::server::connection::tee_end(&mut body_tee);
         }
@@ -266,7 +232,6 @@ where
         Ok::<(), Http1Outcome>(())
     };
 
-    // Task 2: Concurrent Download Pump (Upstream H2 -> Downstream)
     let download_task = async {
         let mut response = response_future
             .await
@@ -324,7 +289,6 @@ where
             return Ok::<(), Http1Outcome>(());
         }
 
-        // Fast-path for finite response payloads (e.g. echo or upload status like 200 OK "pong")
         let cl_opt = resp_headers
             .get(http::header::CONTENT_LENGTH)
             .and_then(|v| v.to_str().ok())
@@ -371,7 +335,6 @@ where
             return Ok::<(), Http1Outcome>(());
         }
 
-        // True progressive chunked streaming path
         let mut write_buf = bytes::BytesMut::with_capacity(512);
         send_chunked_head(
             &mut client_write,
@@ -406,7 +369,6 @@ where
         Ok::<(), Http1Outcome>(())
     };
 
-    // 7. Concurrently drive upload and download with zero head-of-line blocking
     let duplex_res = tokio::try_join!(upload_task, download_task);
     if !upload_finished.load(Ordering::Acquire) {
         conn.close_requested = true;

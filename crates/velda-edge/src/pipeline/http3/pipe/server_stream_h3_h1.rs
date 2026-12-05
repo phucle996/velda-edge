@@ -1,8 +1,3 @@
-//! Layer 7 HTTP/3 to HTTP/1.1 Server Streaming Bridge Pipeline.
-//!
-//! Handles progressive streaming responses (large files, SSE, chunked push) from HTTP/1.1 backends,
-//! streaming them immediately as HTTP/3 DATA frames to downstream QUIC clients with flow-control backpressure.
-
 use std::sync::Arc;
 
 use http::StatusCode;
@@ -17,15 +12,10 @@ use crate::pipeline::PipeOutcome;
 use crate::pipeline::http3::engine::Http3Responder;
 use crate::upstream::Http1Upstream;
 
-/// Minimum progressive chunk size for downstream HTTP/3 DATA streaming (32 KB).
-/// Avoids syscall amplification and frame overhead on high-bandwidth streams.
 const MIN_STREAMING_CHUNK_SIZE: usize = 32 * 1024;
 
-/// Maximum progressive chunk size for downstream HTTP/3 DATA streaming (128 KB).
-/// Aligns with double the Linux UDP GSO segment size (64 KB) to avoid packet pacing latency spikes.
 const MAX_STREAMING_CHUNK_SIZE: usize = 128 * 1024;
 
-/// Serves a server-streaming HTTP/3 downstream request bridged to an HTTP/1.1 backend.
 pub async fn serve(
     req: &L7Request,
     responder: Http3Responder,
@@ -34,7 +24,6 @@ pub async fn serve(
 ) -> PipeOutcome {
     let mut headers = req.headers.clone();
 
-    // Ensure RFC 9112 §7.1 mandatory Host header for HTTP/1.1
     if !headers.contains_key(http::header::HOST)
         && let Some(host) = velda_http3::server::header::extract_host(&headers, &req.uri)
         && let Ok(hv) = HeaderValue::from_str(host)
@@ -69,7 +58,6 @@ pub async fn serve(
     };
     let upstream_addr = Some(lease.endpoint);
 
-    // Send HTTP/1.1 request head and body using pooled write buffer
     lease.write_buf.clear();
     let (stream, write_buf) = lease.split_write();
     let send_res = velda_http1::client::request::send_request_parts(
@@ -106,7 +94,6 @@ pub async fn serve(
         );
     }
 
-    // Read HTTP/1.1 response head from upstream using pooled read buffer
     lease.read_buf.clear();
     let (resp_head, framing) = {
         let (stream, read_buf) = lease.split_read();
@@ -142,7 +129,6 @@ pub async fn serve(
 
     let conn_close = is_connection_close(&resp_head.headers);
 
-    // Strip hop-by-hop headers before sending over HTTP/3
     let mut clean_headers = resp_head.headers;
     velda_http1::client::header::sanitize_headers(&mut clean_headers);
 
@@ -159,7 +145,6 @@ pub async fn serve(
         clean_headers = l7_resp.headers;
     }
 
-    // Open downstream HTTP/3 streaming response
     let mut stream_sender = match responder.send_stream_response(status, &clean_headers).await {
         Ok(s) => s,
         Err(e) => {
@@ -178,7 +163,6 @@ pub async fn serve(
         }
     };
 
-    // Stream response chunks based on HTTP/1.1 framing
     let mut lease_closed = false;
     let stream_res = {
         let (stream, read_buf) = lease.split_read();

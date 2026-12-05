@@ -1,5 +1,3 @@
-//! Velda HTTP/2 — Adversarial & Safety Limit Benchmark Suite.
-
 mod common;
 
 use std::time::Instant;
@@ -148,11 +146,10 @@ fn bench_dirty_header_sanitization() {
     dirty.insert(UPGRADE, HeaderValue::from_static("websocket"));
     dirty.insert("proxy-connection", HeaderValue::from_static("close"));
     dirty.insert("transfer-encoding", HeaderValue::from_static("chunked"));
-    dirty.insert(TE, HeaderValue::from_static("deflate, gzip")); // Invalid TE value
+    dirty.insert(TE, HeaderValue::from_static("deflate, gzip"));
 
     const ITERS: u64 = 100_000;
 
-    // Verify filter correctness once outside the hot loop
     let clean = velda_http2::headers::sanitize_workspace_headers(&dirty);
     assert!(clean.get(CONNECTION).is_none());
     assert!(clean.get(UPGRADE).is_none());

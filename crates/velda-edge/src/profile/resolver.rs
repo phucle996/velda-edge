@@ -1,5 +1,3 @@
-//! Runtime profile resolution, operator overrides merging, and self-persisting write-back.
-
 use std::fs;
 use std::path::Path;
 
@@ -8,7 +6,6 @@ use velda_core::hardware::HardwareTopology;
 use super::runtime::RuntimeProfile;
 use super::schema::HardwareProfile;
 
-/// Recursively merges sparse operator overrides on top of hardware baseline values.
 fn merge_json_values(base: &mut serde_json::Value, overrides: serde_json::Value) {
     match (base, overrides) {
         (serde_json::Value::Object(base_map), serde_json::Value::Object(override_map)) => {
@@ -22,11 +19,6 @@ fn merge_json_values(base: &mut serde_json::Value, overrides: serde_json::Value)
     }
 }
 
-/// Resolves the runtime profile for the edge process:
-/// 1. Reads `<runtime_dir>/runtime.json` if available.
-/// 2. If fields are omitted, merges them on top of probed continuous hardware defaults.
-/// 3. If file does not exist, uses 100% probed continuous hardware defaults.
-/// 4. Best-effort writes back the complete merged `<runtime_dir>/runtime.json`.
 pub fn resolve_runtime_profile(runtime_dir: &Path, hardware: &HardwareTopology) -> RuntimeProfile {
     let profile_path = runtime_dir.join("runtime.json");
     let exact_cores = hardware.available_cores().max(1);
@@ -38,7 +30,6 @@ pub fn resolve_runtime_profile(runtime_dir: &Path, hardware: &HardwareTopology) 
     {
         match serde_json::from_str::<serde_json::Value>(&content) {
             Ok(mut override_val) if override_val.is_object() => {
-                // Strip legacy/stale "hardware" or "io_workers" from operator JSON
                 if let Some(obj) = override_val.as_object_mut() {
                     obj.remove("hardware");
                     if let Some(transport) =
@@ -59,7 +50,6 @@ pub fn resolve_runtime_profile(runtime_dir: &Path, hardware: &HardwareTopology) 
                     merge_json_values(&mut base_val, override_val);
                     match serde_json::from_value::<RuntimeProfile>(base_val) {
                         Ok(mut merged_profile) => {
-                            // Re-bind physical hardware topology and worker thread count directly from hardware
                             merged_profile.hardware = HardwareProfile {
                                 detected_ram_bytes: hardware.memory_bytes(),
                                 detected_cores: hardware.available_cores(),
@@ -105,7 +95,6 @@ pub fn resolve_runtime_profile(runtime_dir: &Path, hardware: &HardwareTopology) 
         }
     }
 
-    // Best-effort atomic write-back: write to temp file then atomic rename to prevent corruption
     if let Ok(json_str) = serde_json::to_string_pretty(&profile) {
         if let Err(e) = fs::create_dir_all(runtime_dir) {
             tracing::warn!(

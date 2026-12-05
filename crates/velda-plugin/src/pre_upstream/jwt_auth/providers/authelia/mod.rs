@@ -1,12 +1,3 @@
-//! Self-Contained Authelia JWKS Fetch & Parse Adapter (`jwt_auth::providers::authelia`).
-//!
-//! ```text
-//!   AutheliaEtp::acquire() ──► StreamLease
-//!         ├─► GET {path | /jwks.json} w/ strict Host: host:port
-//!         ├─► Read HTTP/1.1 response (Content-Length / chunked / EOF)
-//!         └─► Parse RFC 7517 multi-algo JWKS (RS256 + ES256) -> Vec<KeyEntrySpec>
-//! ```
-
 use std::fmt::Write as _;
 use std::str::FromStr;
 use std::time::Duration;

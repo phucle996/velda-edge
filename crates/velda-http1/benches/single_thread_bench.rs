@@ -1,11 +1,3 @@
-//! Velda HTTP/1.1 — Single-Thread Latency, Allocation & Zero-Copy Benchmark Suite.
-//!
-//! Evaluates core HTTP/1.1 protocol engine primitives (RFC 9112):
-//! 1. Request Decoding Performance across Payload & Header Profiles (`decode_request`)
-//! 2. Response Encoding Performance across Status & Payload Profiles (`encode_response`)
-//! 3. Upstream Request Encoding & Response Decoding (`encode_request`, `decode_response`)
-//! 4. Ingress Keep-Alive & Pipelined Duplex Loop (`Http1ServerConnection`)
-
 mod common;
 
 use std::time::Instant;
@@ -39,10 +31,6 @@ async fn main() {
 
     println!("================================================================================\n");
 }
-
-// ============================================================================
-// Stage 1: Request Decoding Performance across Profiles
-// ============================================================================
 
 fn bench_request_decoding() {
     println!("### 1. Request Decoding Performance (`decode_request`)\n");
@@ -106,10 +94,6 @@ fn bench_request_decoding() {
     }
     println!();
 }
-
-// ============================================================================
-// Stage 2: Response Encoding Performance across Profiles
-// ============================================================================
 
 fn bench_response_encoding() {
     println!("### 2. Response Encoding Performance (`encode_response`)\n");
@@ -197,10 +181,6 @@ fn bench_response_encoding() {
     println!();
 }
 
-// ============================================================================
-// Stage 3: Upstream Request Encoding & Response Decoding
-// ============================================================================
-
 fn bench_upstream_codec() {
     println!("### 3. Upstream Codec Performance (`encode_request` & `decode_response`)\n");
     println!("| Codec Component | Direction | Latency / op | Allocs / op | Throughput | Target |");
@@ -208,7 +188,6 @@ fn bench_upstream_codec() {
 
     let iters = 1_000_000;
 
-    // 1. encode_request
     {
         let mut headers = HeaderWorkspace::empty(4);
         headers.insert(
@@ -253,7 +232,6 @@ fn bench_upstream_codec() {
         );
     }
 
-    // 2. decode_response
     {
         let raw_resp = b"HTTP/1.1 200 OK\r\nServer: backend-svc\r\nContent-Type: application/json\r\nContent-Length: 26\r\nConnection: keep-alive\r\n\r\n{\"status\":\"ok\",\"code\":200}";
 
@@ -282,10 +260,6 @@ fn bench_upstream_codec() {
     println!();
 }
 
-// ============================================================================
-// Stage 4: Ingress Keep-Alive & Pipelined Duplex Loop
-// ============================================================================
-
 async fn bench_pipelined_connection() {
     println!("### 4. Downstream Ingress Connection Pipelining (`Http1ServerConnection`)\n");
     println!(
@@ -299,7 +273,6 @@ async fn bench_pipelined_connection() {
         Http1Config::from_hardware(4, 4 * 1024 * 1024 * 1024),
     );
 
-    // Client writer task
     let client_task = tokio::spawn(async move {
         let req_bytes = b"GET /keep-alive HTTP/1.1\r\nHost: localhost\r\n\r\n";
         let mut resp_buf = [0u8; 1024];

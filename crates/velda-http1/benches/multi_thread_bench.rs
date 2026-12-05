@@ -1,10 +1,3 @@
-//! Velda HTTP/1.1 — Multi-Thread Concurrency Scaling & Multicore Contention Suite.
-//!
-//! Investigates multicore scalability and zero-lock throughput:
-//! 1. Multicore Request Decoding Scaling across `HardwareTopology`
-//! 2. Concurrent Response Serialization Scaling
-//! 3. Multi-Connection Concurrent Pipelining Storm (16 Duplex Connections, 80k Ops)
-
 mod common;
 
 use std::sync::Arc;
@@ -34,10 +27,6 @@ async fn main() {
 
     println!("================================================================================\n");
 }
-
-// ============================================================================
-// Stage 1: Multicore Request Decoding Scaling
-// ============================================================================
 
 fn bench_multi_thread_request_decoding_scaling() {
     let topo = velda_core::hardware::global_hardware_topology();
@@ -136,10 +125,6 @@ fn bench_multi_thread_request_decoding_scaling() {
     println!();
 }
 
-// ============================================================================
-// Stage 2: Multicore Response Encoding Scaling
-// ============================================================================
-
 fn bench_multi_thread_response_encoding_scaling() {
     let topo = velda_core::hardware::global_hardware_topology();
     let workers = topo.worker_threads();
@@ -210,10 +195,6 @@ fn bench_multi_thread_response_encoding_scaling() {
     println!();
 }
 
-// ============================================================================
-// Stage 3: Concurrent Keep-Alive Connection Storm (16 Duplex Connections)
-// ============================================================================
-
 async fn bench_concurrent_connection_storm() {
     println!("### 3. Concurrent Keep-Alive Connection Storm (16 Tasks, 80,000 Ops)\n");
     println!("> Stressing 16 concurrent pipelined client-server duplex connections...\n");
@@ -233,7 +214,6 @@ async fn bench_concurrent_connection_storm() {
         );
         let bar = Arc::clone(&barrier);
 
-        // Spawn client writer
         tokio::spawn(async move {
             let req = b"GET /bench HTTP/1.1\r\nHost: storm.velda.io\r\n\r\n";
             let mut resp_buf = [0u8; 1024];
@@ -244,7 +224,6 @@ async fn bench_concurrent_connection_storm() {
             }
         });
 
-        // Server handler
         tasks.push(tokio::spawn(async move {
             bar.wait().await;
             let resp = Http1ServerResponse::new(

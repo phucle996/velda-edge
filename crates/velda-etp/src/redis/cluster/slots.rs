@@ -1,10 +1,3 @@
-//! Redis Cluster CRC16 slot hashing, `CLUSTER SLOTS` RESP2 parser, and Hybrid [`SlotMap`].
-//!
-//! ```text
-//!   crc16_slot(key) -> slot (0..=16383)
-//!         └─► SlotMap: Ranges (<= 64, 24..512 B) | #[cold] Dense4Bit (8 KB) / DenseU8 (16 KB)
-//! ```
-
 use std::io::{Error, ErrorKind};
 
 use crate::connect::EtpStream;
@@ -293,7 +286,6 @@ enum RespValue {
     Array(Vec<RespValue>),
 }
 
-/// Parses Redis `CLUSTER SLOTS` response directly inside `velda-etp::redis`.
 pub async fn fetch_cluster_slots(
     stream: &mut EtpStream,
     fallback_host: &str,

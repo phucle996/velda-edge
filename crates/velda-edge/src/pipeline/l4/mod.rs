@@ -1,8 +1,3 @@
-//! Layer 4 (L4) Raw Transport Pipelines.
-//!
-//! Provides raw stream (TCP) and datagram (UDP) forwarding between downstream
-//! clients and backend targets with zero TLS termination or application parsing.
-
 pub mod pipe;
 pub mod tcp;
 pub mod udp;

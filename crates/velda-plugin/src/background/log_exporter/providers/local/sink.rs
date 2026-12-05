@@ -1,37 +1,9 @@
-//! Persistent Output Stream Sink (`std_log_shipper::sink`).
-//!
-//! ```text
-//! ┌────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                              PERSISTENT LOG SINK ARCHITECTURE                          │
-//! │                                                                                        │
-//! │   TargetStream Configuration                                                           │
-//! │        │                                                                               │
-//! │        ├── Stdout ──► tokio::io::Stdout (Asynchronous standard output handle)          │
-//! │        ├── Stderr ──► tokio::io::Stderr (Asynchronous standard error handle)           │
-//! │        └── File   ──► tokio::fs::File   (Persistent open descriptor: O(1) startup open)│
-//! │                                                                                        │
-//! │   Periodic Batch Flush Cycle (Every 50-100ms):                                         │
-//! │   ┌────────────────────────────────────────────────────────────────────────────────┐   │
-//! │   │ Batched out_buf (Contiguous Spliced UTF-8 Bytes)                               │   │
-//! │   │    │                                                                           │   │
-//! │   │    ▼                                                                           │   │
-//! │   │ sink.write_all(&out_buf).await ──► Single direct OS write syscall (No open/close)│ │
-//! │   │ sink.flush().await             ──► Flushes buffered user-space bytes           │   │
-//! │   └────────────────────────────────────────────────────────────────────────────────┘   │
-//! └────────────────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use tokio::fs::File;
 use tokio::io::{self, AsyncWriteExt, Stderr, Stdout};
 
 use crate::background::log_exporter::config::TargetStream;
 use crate::error::PluginError;
 
-/// Persistent output stream sink for formatted standard access logs.
-///
-/// Holds open async handles to `stdout`, `stderr`, or a persistent filesystem `File`
-/// descriptor across the entire plugin lifecycle, completely eliminating per-cycle
-/// open/write/close file descriptor churn.
 pub enum StdLogSink {
     Stdout(Stdout),
     Stderr(Stderr),
@@ -39,10 +11,6 @@ pub enum StdLogSink {
 }
 
 impl StdLogSink {
-    /// Initializes a persistent sink instance matching the declared [`TargetStream`].
-    ///
-    /// For file targets, executes a single `open(O_CREAT | O_APPEND)` system call at startup
-    /// and maintains the descriptor open indefinitely.
     pub async fn init(target: &TargetStream) -> Result<Self, PluginError> {
         match target {
             TargetStream::Stdout => Ok(Self::Stdout(io::stdout())),
@@ -58,12 +26,10 @@ impl StdLogSink {
         }
     }
 
-    /// Alias for [`Self::init`].
     pub async fn new(target: &TargetStream) -> Result<Self, PluginError> {
         Self::init(target).await
     }
 
-    /// Asynchronously writes raw bytes to the underlying stream and flushes.
     #[inline(always)]
     pub async fn write_all(&mut self, buf: &[u8]) -> Result<(), std::io::Error> {
         match self {

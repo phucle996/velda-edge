@@ -1,11 +1,3 @@
-//! Velda Transport — Single-Thread Latency, Allocation & Lifecycle Benchmark Suite.
-//!
-//! Evaluates core transport primitives under single-threaded execution:
-//! 1. Ingress Binding Resolution & Validation (`IngressBinding::from_transport`)
-//! 2. Thread-Local Batched Connection ID Generation (`next_connection_id`)
-//! 3. Connection Context Lifecycle & Stream Decomposition (`Connection`, `split`, `to_core_connection_context`)
-//! 4. UDP Datagram Lifecycle (`Datagram`)
-
 mod common;
 
 use std::sync::Arc;
@@ -33,10 +25,6 @@ async fn main() {
 
     println!("================================================================================\n");
 }
-
-// ============================================================================
-// Stage 1: Ingress Binding Resolution
-// ============================================================================
 
 fn bench_binding_resolution() {
     println!("### 1. Ingress Binding Compilation (`IngressBinding::from_transport`)\n");
@@ -95,10 +83,6 @@ fn bench_binding_resolution() {
     println!();
 }
 
-// ============================================================================
-// Stage 3: Monotonic Connection ID Generation
-// ============================================================================
-
 fn bench_connection_id_allocation() {
     println!("### 3. Connection ID Allocation Performance (`next_connection_id`)\n");
     println!("| Scenario | Batch Size | Latency / op | Allocs / op | Throughput | Target |");
@@ -128,10 +112,6 @@ fn bench_connection_id_allocation() {
     println!();
 }
 
-// ============================================================================
-// Stage 4: Connection Lifecycle & Context Projections
-// ============================================================================
-
 async fn bench_connection_lifecycle() {
     println!("### 4. Connection Lifecycle & Envelope Decomposition\n");
     println!("| Operation | Component | Latency / op | Allocs / op | Throughput |");
@@ -148,7 +128,6 @@ async fn bench_connection_lifecycle() {
 
     let iters = 1_000_000;
 
-    // 1. Connection properties
     ALLOCATOR.reset();
     let start = Instant::now();
     for i in 0..iters {
@@ -163,7 +142,6 @@ async fn bench_connection_lifecycle() {
         ns_op, ops_sec,
     );
 
-    // 2. Listener-id tagging on the accepted connection (Arc<str> refcount clone)
     let conn = Connection::new(
         42,
         server_stream,
@@ -192,10 +170,6 @@ async fn bench_connection_lifecycle() {
     println!();
 }
 
-// ============================================================================
-// Stage 5: UDP Datagram Lifecycle & Zero-Alloc Handoff
-// ============================================================================
-
 async fn bench_udp_datagram_handoff() {
     println!("### 5. UDP Datagram Lifecycle & Zero-Allocation Handoff\n");
     println!("| Operation | Component | Latency / op | Allocs / op | Throughput |");
@@ -206,9 +180,8 @@ async fn bench_udp_datagram_handoff() {
     let peer_port_be = 44321u16.to_be();
     let local_ip = velda_core::lut::ip::v4_to_u128(u32::from_be_bytes([127, 0, 0, 1]));
     let local_port_be = 443u16.to_be();
-    let payload = vec![0xABu8; 1200]; // 1200 bytes QUIC initial datagram
+    let payload = vec![0xABu8; 1200];
 
-    // 1. Datagram::new with pre-allocated buffer
     ALLOCATOR.reset();
     let start = Instant::now();
     for _ in 0..iters {

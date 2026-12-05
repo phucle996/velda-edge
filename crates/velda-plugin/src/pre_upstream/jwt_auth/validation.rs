@@ -1,21 +1,3 @@
-//! JWT Authentication Configuration Schema & Bit-Mode Validation (`jwt_auth::validation`).
-//!
-//! ```text
-//!                     JWT AUTH SEMANTIC VALIDATION PIPELINE
-//!
-//!     PluginConfig (JSON, deny_unknown_fields)
-//!            │
-//!            ├──► 1. `mode` bit encoding:
-//!            │      • MODE_INTERNAL (0): static key required, `etp_id` / `path` forbidden, pbww = 0
-//!            │      • MODE_EXTERNAL (1): `etp_id` required, static key optional (`algorithm` optional),
-//!            │                           when both static key & `etp_id` exist -> ETP takes priority
-//!            ├──► 2. Key Material Invariant:
-//!            │      • HMAC (`HS*`) requires `secret_key` (forbidden with asymmetric algs)
-//!            │      • Asymmetric (`RS*`/`ES*`/`EdDSA`) requires `public_key_pem` ASN.1 DER
-//!            ├──► 3. Token Sources (header / cookie / query) & Claim Projections / Assertions
-//!            └──► 4. Bounds (`clock_skew_secs <= 3600`, `cache_ttl_secs <= 86400`, `refresh >= 10s`)
-//! ```
-
 use std::collections::HashMap;
 use std::str::FromStr;
 
@@ -25,16 +7,12 @@ use serde::{Deserialize, Serialize};
 use super::crypto::{JwtAlgorithm, VerifierKey};
 use crate::error::PluginError;
 
-/// Internal mode bit (`0`): purely RAM-resident static keys (`pbww == 0`).
 pub const MODE_INTERNAL: u8 = 0;
 
-/// External mode bit (`1`): pulls & rotates keys asynchronously from an ETP pool (`pbww > 0`).
 pub const MODE_EXTERNAL: u8 = 1;
 
-/// Maximum allowable clock skew tolerance in seconds (1 hour).
 pub const MAX_CLOCK_SKEW_SECS: u64 = 3_600;
 
-/// Maximum allowable authentication cache TTL in seconds (24 hours).
 pub const MAX_CACHE_TTL_SECS: u64 = 86_400;
 
 pub const DEFAULT_REFRESH_INTERVAL_SECS: u64 = 300;
@@ -62,81 +40,57 @@ const fn default_task_weight() -> u32 {
     DEFAULT_JWT_TASK_WEIGHT
 }
 
-/// Declarative extraction source definition for JWT tokens.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum JwtTokenSourceConfig {
-    /// Extract token from an HTTP request header (e.g. `Authorization: Bearer <token>`).
     #[serde(rename = "header")]
     Header {
         name: String,
         #[serde(default)]
         prefix: Option<String>,
     },
-    /// Extract token from a Cookie header (e.g. `Cookie: access_token=<token>`).
     #[serde(rename = "cookie")]
     Cookie { name: String },
-    /// Extract token from a URL query parameter (e.g. `?token=<token>`).
     #[serde(rename = "query")]
     Query { param: String },
 }
 
-/// Declarative configuration for unified `jwt_auth` (`internal` static + `external` ETP modes).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JwtAuthConfig {
-    /// Key source mode: `"internal"` (static key, bit `0`) or `"external"` (ETP provider, bit `1`).
     #[serde(default = "default_mode")]
     pub mode: String,
-    /// Cryptographic algorithm for static key (required in `internal` mode; optional fallback in `external`).
     #[serde(default)]
     pub algorithm: Option<String>,
-    /// Shared secret key for HMAC static fallback (`HS256`/`HS384`/`HS512`).
     #[serde(default)]
     pub secret_key: Option<String>,
-    /// PEM-encoded public key for asymmetric static fallback (`RS*`/`ES*`/`EdDSA`).
     #[serde(default)]
     pub public_key_pem: Option<String>,
-    /// Target ETP connection profile identifier in `etp.json` (required when `mode == "external"`).
     #[serde(default)]
     pub etp_id: Option<String>,
-    /// Optional provider resource path / SecretId / object key called over the borrowed ETP connection.
     #[serde(default)]
     pub path: Option<String>,
-    /// Background key refresh cadence in seconds (minimum 10s, default 300s) for `external` mode.
     #[serde(default = "default_refresh_interval_secs")]
     pub refresh_interval_secs: u64,
-    /// Network read/write timeout in seconds when polling ETP in `external` mode.
     #[serde(default = "default_request_timeout_secs")]
     pub request_timeout_secs: u64,
-    /// When `external` mode also specifies a static key, keeps it as standby fallback while prioritizing ETP.
     #[serde(default = "default_true")]
     pub preserve_static_key: bool,
-    /// Background task scheduling weight (`1..=100` in `external` mode; forced `0` in `internal`).
     #[serde(default = "default_task_weight")]
     pub task_weight: u32,
-    /// Ordered locations from which to extract the JWT token.
     pub token_sources: Vec<JwtTokenSourceConfig>,
-    /// Whether to enforce expiration (`exp`) claim validation.
     pub validate_exp: bool,
-    /// Maximum clock skew allowed in seconds (`0..=3600`) when evaluating `exp` and `nbf`.
     pub clock_skew_secs: u64,
-    /// Expected issuer (`iss`) claim to verify against, or `null` to bypass.
     #[serde(default)]
     pub issuer: Option<String>,
-    /// Expected audience (`aud`) claim to verify against, or `null` to bypass.
     #[serde(default)]
     pub audience: Option<String>,
-    /// Mapping of extracted JWT claim paths to upstream request headers.
     pub claims_to_headers: HashMap<String, String>,
-    /// Strict assertions requiring specific claim paths to match exact literal values (`403` on mismatch).
     pub assert_claims: HashMap<String, String>,
-    /// Cache TTL in seconds (`0..=86400`, `0` disables caching).
     pub cache_ttl_secs: u64,
 }
 
 impl JwtAuthConfig {
-    /// Returns the compact 1-bit runtime mode (`MODE_INTERNAL = 0`, `MODE_EXTERNAL = 1`).
     #[inline(always)]
     pub fn mode_bit(&self) -> u8 {
         if self.mode.eq_ignore_ascii_case("external") {
@@ -159,7 +113,6 @@ fn is_valid_header_name(h: &str) -> bool {
     !trimmed.is_empty() && HeaderName::from_str(trimmed).is_ok()
 }
 
-/// Validates and normalizes `jwt_auth` configuration strictly across both `internal` and `external` modes.
 pub fn validate_jwt_auth_config(
     plugin_id: &str,
     config_val: &serde_json::Value,
@@ -170,7 +123,6 @@ pub fn validate_jwt_auth_config(
         ))
     })?;
 
-    // 1. Validate & normalize mode -> 1-bit boundary (`internal` | `external`)
     let mode_norm = cfg.mode.trim().to_ascii_lowercase();
     let mode_bit = match mode_norm.as_str() {
         "internal" => MODE_INTERNAL,
@@ -183,7 +135,6 @@ pub fn validate_jwt_auth_config(
     };
     cfg.mode = mode_norm;
 
-    // 2. Normalize & validate ETP fields
     let trimmed_etp = cfg
         .etp_id
         .as_deref()
@@ -207,7 +158,6 @@ pub fn validate_jwt_auth_config(
         cfg.path = Some(p_trim.to_string());
     }
 
-    // 3. Validate static key inputs & mode cross-constraints
     let raw_secret = cfg
         .secret_key
         .as_deref()
@@ -301,7 +251,6 @@ pub fn validate_jwt_auth_config(
         }
         cfg.task_weight = 0;
     } else {
-        // MODE_EXTERNAL
         if cfg.etp_id.is_none() {
             return Err(PluginError::Config(format!(
                 "Plugin '{plugin_id}': mode 'external' requires non-empty 'etp_id'"
@@ -316,7 +265,6 @@ pub fn validate_jwt_auth_config(
         cfg.task_weight = cfg.task_weight.clamp(1, 100);
     }
 
-    // 4. Validate Token Sources
     if cfg.token_sources.is_empty() {
         return Err(PluginError::Config(format!(
             "Plugin '{plugin_id}': token_sources list cannot be empty"
@@ -355,7 +303,6 @@ pub fn validate_jwt_auth_config(
         }
     }
 
-    // 5. Validate Issuer & Audience
     if let Some(iss) = &cfg.issuer {
         let trimmed = iss.trim();
         if trimmed.is_empty() {
@@ -375,7 +322,6 @@ pub fn validate_jwt_auth_config(
         cfg.audience = Some(trimmed.to_string());
     }
 
-    // 6. Validate Claims to Headers & Assert Claims
     let mut normalized_claims = HashMap::with_capacity(cfg.claims_to_headers.len());
     for (claim, header) in &cfg.claims_to_headers {
         let c_trim = claim.trim();
@@ -406,7 +352,6 @@ pub fn validate_jwt_auth_config(
     }
     cfg.assert_claims = normalized_asserts;
 
-    // 7. Validate Bounds
     if cfg.clock_skew_secs > MAX_CLOCK_SKEW_SECS {
         return Err(PluginError::Config(format!(
             "Plugin '{plugin_id}': clock_skew_secs ({}) exceeds maximum allowable {MAX_CLOCK_SKEW_SECS}s (1 hour)",
@@ -497,7 +442,6 @@ mod tests {
 
     #[test]
     fn test_external_mode_keyless_hmac_and_multi_algo() {
-        // Keyless HMAC / ETP-determined algorithm is valid in external mode
         let ext = json!({
             "mode": "external",
             "etp_id": "vault-prod",
@@ -519,7 +463,6 @@ mod tests {
 
     #[test]
     fn test_cross_mode_validation_rejects_mismatches() {
-        // Internal forbids etp_id
         let internal_with_etp = json!({
             "mode": "internal",
             "algorithm": "HS256",
@@ -534,7 +477,6 @@ mod tests {
         });
         assert!(validate_jwt_auth_config("jwt_auth", &internal_with_etp).is_err());
 
-        // External requires etp_id
         let external_no_etp = json!({
             "mode": "external",
             "token_sources": [{ "type": "header", "name": "authorization" }],
@@ -546,7 +488,6 @@ mod tests {
         });
         assert!(validate_jwt_auth_config("jwt_auth", &external_no_etp).is_err());
 
-        // Static key without pinned algorithm rejected
         let static_no_alg = json!({
             "mode": "external",
             "etp_id": "vault-prod",
@@ -560,7 +501,6 @@ mod tests {
         });
         assert!(validate_jwt_auth_config("jwt_auth", &static_no_alg).is_err());
 
-        // Unknown field rejected
         let unknown_field = json!({
             "algorithm": "HS256",
             "secret_key": "my-secret-key",

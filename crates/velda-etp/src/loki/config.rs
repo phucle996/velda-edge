@@ -1,21 +1,3 @@
-//! Loki ETP configuration parser (`LokiEtpConfig`, `LokiProtocol`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::Loki, security: Plain | Tls | Mtls)
-//!         │
-//!         ├─► protocol: Http | Grpc (explicit "protocol", default Http)
-//!         ├─► resolve_endpoint() ──► (host, port) [HTTP: 3100/443 | gRPC: 9096/443]
-//!         ├─► format_host_header() + read_base_path() ──► host_header, base_path
-//!         ├─► extract tenant_id (X-Scope-OrgID), bearer_token, basic_auth, custom_headers
-//!         └─► Ok(LokiEtpConfig)
-//!
-//!   Parsed Configuration Layout:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ id | protocol | endpoint | host | port | host_header | base_path           │
-//!   │ tenant_id | bearer_token | basic_auth | custom_headers | pool | tls        │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
@@ -25,7 +7,6 @@ use crate::config::{
 use crate::connect::{EtpTlsConfig, EtpTransportSecurity};
 use crate::error::EtpError;
 
-/// Transport protocol for Grafana Loki log push ETP pools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LokiProtocol {
@@ -34,7 +15,6 @@ pub enum LokiProtocol {
     Grpc,
 }
 
-/// Tailored configuration for a Grafana Loki log push endpoint.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LokiEtpConfig {
     pub id: String,
@@ -54,7 +34,6 @@ pub struct LokiEtpConfig {
 }
 
 impl LokiEtpConfig {
-    /// Parses a [`LokiEtpConfig`] from a validated [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         if entry.kind != EtpKind::Loki {
             return Err(EtpError::KindMismatch {

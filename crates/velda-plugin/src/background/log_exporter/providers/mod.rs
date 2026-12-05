@@ -1,19 +1,3 @@
-//! Concrete Static-Dispatch Log Provider Engine (`log_exporter::providers`).
-//!
-//! ```text
-//!   EtpInstance.backend (attach_etp) ──► EtpLogAttachment (validated Arc<*Etp> + resolved config)
-//!         │
-//!         ▼
-//!   run(shutdown) ──► LogProvider::build(...)
-//!         ├─► Local         (StdLogSink: stdout | stderr | file)
-//!         ├─► ClickHouse    (ClickHouseEtp: RowBinary | JSONEachRow)
-//!         ├─► Elasticsearch (ElasticsearchEtp: _bulk NDJSON + gzip)
-//!         ├─► Loki          (LokiEtp: HTTP JSON | gRPC Proto)
-//!         ├─► S3            (S3Etp: SigV4 PUT NDJSON + zstd/gzip/none)
-//!         ├─► Kafka         (KafkaEtp: RecordBatch v2 Binary TCP)
-//!         └─► Otlp          (OtlpEtp: OTLP HTTP/gRPC Logs)
-//! ```
-
 pub mod clickhouse;
 pub mod elasticsearch;
 pub mod kafka;
@@ -48,7 +32,6 @@ use self::loki::LokiLogProvider;
 use self::otlp::OtlpLogProvider;
 use self::s3::S3LogProvider;
 
-/// Validated, pre-bound ETP pool handle paired with its resolved target configuration.
 #[derive(Clone)]
 pub enum EtpLogAttachment {
     ClickHouse {
@@ -78,7 +61,6 @@ pub enum EtpLogAttachment {
 }
 
 impl EtpLogAttachment {
-    /// Resolves target configuration and validates `instance.backend` kind compatibility.
     pub fn from_etp_instance(
         plugin_id: &str,
         cfg: &EtpLogTargetConfig,
@@ -117,7 +99,6 @@ impl EtpLogAttachment {
     }
 }
 
-/// Owned, buffer-equipped log provider instance executing inside a target coordinator loop.
 pub enum LogProvider {
     Local(LocalLogProvider),
     ClickHouse(ClickHouseLogProvider),

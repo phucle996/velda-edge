@@ -1,8 +1,3 @@
-//! Downstream HTTP/3 UDP Datagram & QUIC Ingress Engine.
-//!
-//! Handles UDP packet ingestion, 0-RTT anti-replay defense, request decoding,
-//! route matching, overload shedding, and pipeline dispatching across all upstream backends.
-
 use std::sync::Arc;
 
 use http::StatusCode;
@@ -24,14 +19,6 @@ use crate::pipeline::PipeOutcome;
 use crate::runtime::SharedRuntime;
 use crate::upstream::HttpUpstream;
 
-/// Cache-line aligned (64-byte) 64-bit atomic counter to completely eliminate false sharing.
-///
-/// # Hardware Rationale
-/// On modern multi-core x86-64 CPUs, adjacent 8-byte atomic variables in static memory share
-/// the same 64-byte L1 data cache line. If ingress threads mutate `H3_TOTAL_DECODED` while response
-/// writer threads mutate `H3_TOTAL_RESP_SENT`, the cache line bounces between cores in the MESI
-/// Modified state, causing severe L1 cache invalidation and bus locking under high packet load.
-/// Aligning each counter to 64 bytes isolates them into dedicated cache lines.
 #[repr(align(64))]
 pub struct CacheAlignedAtomicU64(pub std::sync::atomic::AtomicU64);
 
@@ -40,8 +27,6 @@ pub static H3_TOTAL_DECODED: CacheAlignedAtomicU64 =
 pub static H3_TOTAL_RESP_SENT: CacheAlignedAtomicU64 =
     CacheAlignedAtomicU64(std::sync::atomic::AtomicU64::new(0));
 
-/// Sends outgoing QUIC packets using GSO-aware path (UDP_SEGMENT cmsg) when available,
-/// and `sendmmsg` batching for non-GSO control, ACK, and individual datagrams.
 pub(crate) async fn send_outgoing_packets(socket: &UdpSocket, packets: Vec<OutgoingDatagram>) {
     if packets.is_empty() {
         return;
@@ -113,10 +98,6 @@ async fn flush_non_gso_batch(socket: &UdpSocket, batch: &[(&[u8], u128, u16)]) {
     }
 }
 
-/// Dispatches incoming UDP datagrams to the persistent HTTP/3 state machine.
-///
-/// Ingests the packet, drives QUIC handshake/flow control, transmits outgoing datagrams,
-/// and passes decoded requests through `Http3Router`.
 pub async fn handle_http3_udp(
     listener_id: Arc<str>,
     socket: Arc<UdpSocket>,
@@ -157,8 +138,6 @@ pub async fn handle_http3_udp(
     };
     worker.notify.notify_one();
 
-    // 1. Send all outgoing handshake / ACK datagrams immediately outside the engine lock
-    //    using GSO-aware path (UDP_SEGMENT cmsg) when quinn-proto provides segment_size.
     send_outgoing_packets(&socket, outgoing).await;
 
     let n_reqs = requests.len() as u64;
@@ -180,7 +159,6 @@ pub async fn handle_http3_udp(
 
     let peer_ip = velda_core::lut::ip::encode_ip_u128(peer.ip());
 
-    // 2. Process complete L7 requests concurrently without blocking other datagrams
     for req_event in requests {
         let worker = worker.clone();
         let lid = listener_id.clone();
@@ -188,8 +166,6 @@ pub async fn handle_http3_udp(
         let emit_telemetry = sampling.should_sample();
 
         tokio::spawn(async move {
-            // [INGRESS W3C REQUEST ID]
-            // Authoritative W3C Request ID is already stamped at QPACK decode into Slot 0.
             let mut req = req_event.request;
             req.state.client_ip = peer_ip;
             let req_id_header = req.headers.request_id().clone();
@@ -220,8 +196,6 @@ pub async fn handle_http3_udp(
                 "Decoded HTTP/3 request from UDP"
             );
 
-            // Fast-Fail: 0-RTT Replay Attack Defense (RFC 8470)
-            // Non-idempotent methods (POST, PUT, DELETE, PATCH) MUST NOT be processed in 0-RTT early data.
             let is_mutation = matches!(
                 req.method,
                 http::Method::POST | http::Method::PUT | http::Method::DELETE | http::Method::PATCH
@@ -348,7 +322,6 @@ pub async fn handle_http3_udp(
     }
 }
 
-/// Dispatches an HTTP/3 request through `Http3Router` and forwards to upstream backend.
 async fn process_http3_request(
     mut req: L7Request,
     listener_id: &str,
@@ -456,9 +429,6 @@ async fn process_http3_request(
     req.state.set_route(route.id);
     req.state.set_upstream(target_upstream);
 
-    // ========================================================================
-    // [Route Plugin Pipeline Evaluation: pre_route & pre_upstream hooks]
-    // ========================================================================
     let plan = rt.plugins.get_plan(route.id);
     if !plan.is_empty() {
         let mut short_circuit_resp = None;
@@ -476,9 +446,6 @@ async fn process_http3_request(
                     short_circuit_resp = Some(resp);
                 }
                 Action::Status(internal_status) => {
-                    // FAST-FAIL INVARIANT: Status responses terminate immediately at the Edge boundary.
-                    // Strictly bypasses post_response_hooks (anti-CPDoS & Zero-DDoS CPU burn),
-                    // retaining only MSB bypass headers while velda-http3 stamps HTTP/3 fields.
                     let resp = velda_http3::status_response(internal_status, req.headers);
                     let bytes_tx = resp.body.len() as u64;
                     let _ = responder.send_response(resp).await;
@@ -547,9 +514,6 @@ async fn process_http3_request(
                     short_circuit_resp = Some(resp);
                 }
                 Action::Status(internal_status) => {
-                    // FAST-FAIL INVARIANT: Status responses terminate immediately at the Edge boundary.
-                    // Strictly bypasses post_response_hooks (anti-CPDoS & Zero-DDoS CPU burn),
-                    // retaining only MSB bypass headers while velda-http3 stamps HTTP/3 fields.
                     let resp = velda_http3::status_response(internal_status, req.headers);
                     let bytes_tx = resp.body.len() as u64;
                     let _ = responder.send_response(resp).await;
@@ -601,8 +565,6 @@ async fn process_http3_request(
         if let Some(mut resp) = short_circuit_resp {
             resp.headers
                 .set_request_id(req.headers.request_id().clone());
-            // Edge Authority Caching: Pre-load Cache-Control: no-store if unconfigured,
-            // allowing post_response_hooks (http_cache_store) to override if permitted.
             if resp.headers.get(http::header::CACHE_CONTROL).is_none() {
                 resp.headers.insert(
                     http::header::CACHE_CONTROL,
@@ -732,7 +694,6 @@ async fn process_http3_request(
         return;
     };
 
-    // Resource Saturation Circuit Breaker (Overload Protection)
     let overload_lvl = rt.overload.level();
     if overload_lvl.is_shedding() {
         tracing::warn!(
@@ -790,9 +751,6 @@ async fn process_http3_request(
         return;
     }
 
-    // ========================================================================
-    // Upstream Forwarding & Pipe Strategy Dispatch
-    // ========================================================================
     let h3_mask = req.headers.proto_mask();
     let has_upload_body = !req.body.is_empty()
         || (velda_http3::headers::h3_has_bit(h3_mask, velda_http3::headers::H3_BIT_CONTENT_LENGTH)
@@ -1080,13 +1038,12 @@ mod tests {
         let mut buf = BytesMut::new();
         buf.put_u8(0x00);
         buf.put_u8(0x00);
-        encode_prefixed_int(17, 6, 0xc0, &mut buf); // :method: GET
-        encode_prefixed_int(23, 6, 0xc0, &mut buf); // :scheme: https
-        encode_prefixed_int(0, 4, 0x50, &mut buf); // :authority
+        encode_prefixed_int(17, 6, 0xc0, &mut buf);
+        encode_prefixed_int(23, 6, 0xc0, &mut buf);
+        encode_prefixed_int(0, 4, 0x50, &mut buf);
         encode_string_literal(b"quic.example.com", &mut buf);
-        encode_prefixed_int(1, 4, 0x50, &mut buf); // :path
+        encode_prefixed_int(1, 4, 0x50, &mut buf);
         encode_string_literal(b"/test", &mut buf);
-        // Client attempts to spoof their IP, host, and SSL status
         encode_literal_name_and_value(b"x-forwarded-for", b"203.0.113.195", &mut buf);
         encode_literal_name_and_value(b"x-real-ip", b"203.0.113.195", &mut buf);
         encode_literal_name_and_value(b"x-forwarded-host", b"evil.attacker.com", &mut buf);
@@ -1113,7 +1070,6 @@ mod tests {
         .unwrap();
         let headers = dec.headers;
 
-        // Client spoofed values MUST be completely replaced with authoritative values
         assert_eq!(headers.get("x-forwarded-for").unwrap(), "192.0.2.30");
         assert_eq!(headers.get("x-real-ip").unwrap(), "192.0.2.30");
         assert_eq!(headers.get("x-forwarded-proto").unwrap(), "https");
@@ -1123,7 +1079,6 @@ mod tests {
             headers.get("forwarded").unwrap(),
             "for=192.0.2.30;proto=https;by=10.0.0.1;host=\"quic.example.com\""
         );
-        // RFC 9114 hop-by-hop headers MUST be stripped
         assert!(headers.get("connection").is_none());
         assert!(headers.get("keep-alive").is_none());
     }
@@ -1143,13 +1098,11 @@ mod tests {
             .is_connection_closed()
         );
 
-        // Payload size errors are not retryable
         assert!(!velda_http3::outcome::Http3Outcome::PayloadTooLarge(500).is_connection_closed());
     }
 
     #[test]
     fn test_h3_pipe_coverage() {
-        // Verify all 12 pipeline strategies are declared and available
         let _ = pipe::buffered_h3_h1::serve;
         let _ = pipe::server_stream_h3_h1::serve;
         let _ = pipe::client_stream_h3_h1::serve;

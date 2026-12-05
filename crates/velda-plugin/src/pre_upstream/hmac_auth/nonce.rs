@@ -1,16 +1,3 @@
-//! Thread-Safe Sharded Nonce Replay Cache (`hmac_auth::nonce`).
-//!
-//! Tracks unique request nonces using 64-byte cache-line aligned shards (`16..=512` power-of-two).
-//! Invoked strictly once per valid signed request (post-signature verification) to minimize lock
-//! contention and block unauthenticated nonce flood / lock poisoning.
-//!
-//! ```text
-//!   nonce_bytes ─► nonce_fingerprint_128 ─► shard_idx = fp & (shards.len() - 1)
-//!                                               │
-//!                                               ▼ (single Mutex lock, post-HMAC verify)
-//!                                      expired sweep + bounded insert (cap 8192/shard)
-//! ```
-
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -21,7 +8,6 @@ pub const MAX_SHARDS: usize = 512;
 pub const DEFAULT_SHARD_CAPACITY: usize = 512;
 pub const MAX_ENTRIES_PER_SHARD: usize = 8192;
 
-/// Computes power-of-two shard count scaled with CPU cores (`clamp(16, 512)`).
 #[inline]
 pub fn compute_optimal_shards(cores: usize) -> usize {
     (cores.max(1) * 16)
@@ -29,7 +15,6 @@ pub fn compute_optimal_shards(cores: usize) -> usize {
         .clamp(MIN_SHARDS, MAX_SHARDS)
 }
 
-/// Computes a 128-bit fingerprint from nonce bytes without heap allocations.
 #[inline(always)]
 pub fn nonce_fingerprint_128(bytes: &[u8]) -> u128 {
     let mut h1 = 0xCBF29CE484222325u64 ^ (bytes.len() as u64);
@@ -44,7 +29,6 @@ pub fn nonce_fingerprint_128(bytes: &[u8]) -> u128 {
         h1 = (h1 ^ (b as u64)).wrapping_mul(0x100000001B3u64);
         h2 = (h2 ^ (b as u64)).wrapping_mul(0x9E3779B97F4A7C15);
     }
-    // Final avalanche mix
     h1 ^= h1 >> 30;
     h1 = h1.wrapping_mul(0xBF58476D1CE4E5B9);
     h1 ^= h1 >> 27;
@@ -69,7 +53,6 @@ impl NonceShard {
     }
 }
 
-/// High-throughput hardware-sharded set for tracking unique request nonces.
 pub struct NonceCache {
     shards: Box<[NonceShard]>,
     shard_mask: usize,
@@ -83,7 +66,6 @@ impl Default for NonceCache {
 }
 
 impl NonceCache {
-    /// Constructs a new `NonceCache` sized to host CPU parallelism.
     pub fn new() -> Self {
         let cores = std::thread::available_parallelism()
             .map(|n| n.get())
@@ -108,7 +90,6 @@ impl NonceCache {
         (fp as usize) & self.shard_mask
     }
 
-    /// Single-lock check-and-insert: rejects if `fp` exists with `exp > now` or if shard exceeds cap after sweep.
     #[inline]
     pub fn check_and_record_fp(&self, fp: u128, expiry_epoch_secs: u64, now: u64) -> bool {
         let idx = self.shard_idx(fp);
@@ -151,7 +132,6 @@ impl NonceCache {
         true
     }
 
-    /// Checks and records a raw nonce string directly.
     #[inline]
     pub fn check_and_record(&self, nonce: &str, expiry_epoch_secs: u64, now: u64) -> bool {
         let fp = nonce_fingerprint_128(nonce.as_bytes());

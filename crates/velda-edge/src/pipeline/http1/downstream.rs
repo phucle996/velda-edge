@@ -1,17 +1,3 @@
-//! Layer 7 HTTP/1.1 Downstream Ingress Connection Engine.
-//!
-//! ```text
-//!  accept(TCP / TLS ALPN "http/1.1") -> run_http1_loop<IO>()
-//!    ├─ [Hot Keep-Alive Loop]
-//!    │     next_request_head().await -> Router -> PreRoute/PreUpstream Plugins
-//!    │       ├─ [Hot Pipe]  BufferedH1H1::serve().await (inline, 0 Box)
-//!    │       └─ [Alt Pipes] dispatch_alt_pipe() (Pin<Box<dyn Future>>, #[inline(never)]):
-//!    │                        H1 Streaming/Duplex, H1->H2, H1->H3
-//!    └─ [Cold Error / Short-Circuit / Close Paths] (Pin<Box<dyn Future>>, #[cold]):
-//!          abort_early_reject(), finish_action_status(), finish_short_circuit_resp(),
-//!          sleep_and_unwrap_action(), lingering_close_boxed()
-//! ```
-
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -485,7 +471,6 @@ where
     })
 }
 
-/// Listener configuration bundle passed into [`handle_http1_stream`].
 #[derive(Clone)]
 pub struct Http1IngressConfig {
     pub config: Http1Config,
@@ -495,11 +480,6 @@ pub struct Http1IngressConfig {
     pub sampling: TelemetrySampling,
 }
 
-/// Asynchronous stream worker dispatching incoming HTTP/1.1 connections.
-///
-/// Inspects the pre-compiled listener metadata to determine whether downstream
-/// TLS termination is active. If TLS is required, negotiates the handshake, validates
-/// ALPN against "http/1.1", and passes the encrypted stream to the HTTP/1.1 loop.
 pub async fn handle_http1_stream(
     connection: Connection,
     listener_id: Arc<str>,
@@ -535,7 +515,6 @@ pub async fn handle_http1_stream(
                 ja4,
                 tls_traits,
             }) => {
-                // RFC 9112 Section 2: Dedicated HTTP/1.1 over TLS listener strictly requires ALPN "http/1.1".
                 let alpn = TlsServerEngine::extract_alpn(&tls_stream);
 
                 if alpn.as_deref() != Some("http/1.1") {
@@ -592,7 +571,6 @@ pub async fn handle_http1_stream(
     }
 }
 
-/// Core HTTP/1.1 downstream request-response loop decoupled from transport layer.
 pub async fn run_http1_loop<IO>(
     stream: IO,
     meta: DownstreamMeta,
@@ -614,7 +592,6 @@ pub async fn run_http1_loop<IO>(
         conn.last_upstream_ip = 0;
         conn.last_upstream_port_be = 0;
 
-        // Phase 1: decode request head + 1-pass authoritative proxy header pre-seeding
         let enrich = velda_http1::simd::H1IngressEnrich {
             client_ip: &meta.client_ip_header,
             listener_port: &meta.listener_port_header,
@@ -709,9 +686,6 @@ pub async fn run_http1_loop<IO>(
         let rt = runtime.load();
         let ingress_nanos = velda_core::clock::now_unix_nanos();
 
-        // [INGRESS W3C REQUEST ID GENERATION]
-        // Authoritatively generate W3C Request ID from thread-local pool and append
-        // directly (client-spoofed x-request-id was already dropped in 1-pass decode).
         let (request_id, req_id_header) = velda_core::request_id::next_request_id(ingress_nanos);
         conn.current_request_id = Some(req_id_header.clone());
         let mut req_head = req_head;
@@ -740,8 +714,6 @@ pub async fn run_http1_loop<IO>(
             (velda_core::UaFamily::None, velda_core::UaOs::Unknown, 0)
         };
 
-        // Enforce Ingress Streaming Policy:
-        // If client sends chunked upload but listener has streaming.client disabled, reject immediately!
         if framing == Http1BodyFraming::Chunked && !streaming.client {
             tracing::warn!(
                 listener = %meta.listener_id,
@@ -800,10 +772,6 @@ pub async fn run_http1_loop<IO>(
             break;
         }
 
-        // ========================================================================
-        // [PHASE 3: Narrow Waist Router Lookup]
-        // Zero-IO in-memory route matching: (listener_id, req_head) -> upstream_id
-        // ========================================================================
         let mut http_req = Http1RouteRequest::new(req_head.uri.path());
         if let Some(h) = velda_http1::server::header::extract_host(&req_head.headers, &req_head.uri)
         {
@@ -868,7 +836,6 @@ pub async fn run_http1_loop<IO>(
             let mut short_circuit_resp = None;
 
             if plan.pre_route_hooks.is_some() || plan.pre_upstream_hooks.is_some() {
-                // Optimization: Zero-clone move of method, uri, and headers into L7Request.
                 let method = std::mem::replace(&mut req_head.method, http::Method::GET);
                 let uri = std::mem::take(&mut req_head.uri);
                 let headers = std::mem::take(&mut req_head.headers);
@@ -1043,7 +1010,6 @@ pub async fn run_http1_loop<IO>(
             break;
         };
 
-        // Resource Saturation Circuit Breaker (Overload Protection)
         let overload_lvl = rt.overload.level();
         if overload_lvl.is_shedding() {
             tracing::warn!(
@@ -1075,9 +1041,6 @@ pub async fn run_http1_loop<IO>(
             break;
         }
 
-        // ========================================================================
-        // [PHASE 5: Upstream Forwarding & Pipe Dispatch]
-        // ========================================================================
         let is_chunked = framing == Http1BodyFraming::Chunked;
         let is_sse = velda_http1::simd::h1_has_bit(
             req_head.headers.proto_mask(),
@@ -1318,25 +1281,21 @@ mod tests {
     fn test_dynamic_strategy_resolution() {
         let strategy = Http1PipeStrategy::Duplex;
 
-        // Standard REST request (neither chunked upload nor text/event-stream) -> Buffered
         assert_eq!(
             strategy.effective(false, false),
             Http1PipeStrategy::Buffered
         );
 
-        // Client chunked upload on Duplex listener -> ClientStream
         assert_eq!(
             strategy.effective(true, false),
             Http1PipeStrategy::ClientStream
         );
 
-        // Client SSE Accept header on Duplex listener -> ServerStream
         assert_eq!(
             strategy.effective(false, true),
             Http1PipeStrategy::ServerStream
         );
 
-        // Both chunked upload and SSE -> Duplex
         assert_eq!(strategy.effective(true, true), Http1PipeStrategy::Duplex);
     }
 }

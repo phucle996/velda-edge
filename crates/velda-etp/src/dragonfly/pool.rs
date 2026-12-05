@@ -1,9 +1,3 @@
-//! DragonflyDB connection pool (`DragonflyEtp`) backed by [`EtpPageArena<EtpStream>`].
-//!
-//! ```text
-//!   warm() / acquire() / try_acquire() ──► ColdConnectBlueprint + pipelined AUTH/SELECT ──► DragonflyLease
-//! ```
-
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;

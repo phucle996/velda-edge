@@ -1,33 +1,3 @@
-//! `openai_token_quota` Post-Response Plugin.
-//!
-//! Hot-Path Execution Mechanism (Zero Heap Allocation, Zero Mutex, Zero Blocking I/O):
-//!
-//! ```text
-//!   Upstream L7Response
-//!         │
-//!         ▼
-//!   [1] scan_token_usage(tail[..4096])  (register-only byte scan on last <= 4 KB)
-//!         │
-//!         ├── None ──► insert x-ai-metering-status: no_usage_found ──► return
-//!         │
-//!         ▼ Some(TokenUsage)
-//!   [2] Hierarchical Streaming Hash + Stack Key Buffer (0 heap alloc, <= 62B)
-//!         req_headers["x-tenant-id"] = "abc"  ─┐
-//!         req_headers["x-user-id"]   = "123"  ─┴─► "abc.123" + FNV-1a -> u64 consumer_hash
-//!         │
-//!         ▼
-//!   [3] SharedUsageArena.record(hash, key, prompt, completion, total, cached, coarse_sec())
-//!         ├─► Deducts total_tokens from local_remaining (atomic fetch_sub)
-//!         └─► In Distributed mode, if local_remaining <= refill_watermark:
-//!               notify_one() wakes Shadow Worker to lease micro-quota from Redis
-//!               (Redis down? Frontline keeps counting locally without blocking!)
-//!         │
-//!         ▼
-//!   [4] Stack itoa::Buffer (0 alloc) ──► Inject 4 standard client headers + status:
-//!         x-ai-prompt-tokens, x-ai-completion-tokens, x-ai-total-tokens,
-//!         x-ai-cached-tokens (always "0" if 0), x-ai-metering-status: success | quota_exhausted
-//! ```
-
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -59,7 +29,6 @@ static HDR_TOTAL: HeaderName = HeaderName::from_static("x-ai-total-tokens");
 static HDR_CACHED: HeaderName = HeaderName::from_static("x-ai-cached-tokens");
 static HDR_STATUS: HeaderName = HeaderName::from_static("x-ai-metering-status");
 
-/// Zero-allocation, shared-arena OpenAI token quota plugin (`local` & `distributed`).
 pub struct OpenAiTokenQuotaPlugin {
     pub id: String,
     pub mode: QuotaMode,
@@ -231,8 +200,6 @@ impl PostResponsePlugin for OpenAiTokenQuotaPlugin {
             return;
         };
 
-        // Combine all present configured headers hierarchically as `seg1.seg2...`
-        // in CPU registers + bounded 62B stack buffer (zero heap allocation).
         let mut hasher = Fnv1aHasher::new();
         let mut key_buf = [0u8; MAX_CONSUMER_KEY_LEN];
         let mut key_len = 0usize;
@@ -251,8 +218,6 @@ impl PostResponsePlugin for OpenAiTokenQuotaPlugin {
                     }
                     let bytes = trimmed.as_bytes();
                     hasher.write_bytes(bytes);
-                    // INVARIANT: Use checked `.get_mut(..)` / `.get(..)` + `saturating_sub`
-                    // instead of `[..]` so LLVM emits zero `slice_index_fail` stubs on Frontline.
                     let copy_len = bytes
                         .len()
                         .min(MAX_CONSUMER_KEY_LEN.saturating_sub(key_len));
@@ -288,7 +253,6 @@ impl PostResponsePlugin for OpenAiTokenQuotaPlugin {
             self.refill_notify.notify_one();
         }
 
-        // Always emit the 4 standard client token headers (branchless on 0).
         let mut itoa_buf = itoa::Buffer::new();
         Self::write_u64_header(
             &mut resp.headers,

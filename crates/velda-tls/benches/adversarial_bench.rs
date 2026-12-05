@@ -1,10 +1,3 @@
-//! Adversarial, Malformed Traffic & Slowloris Fault-Tolerance Benchmark Suite for velda-tls.
-//!
-//! Evaluates server engine resilience under adversarial conditions:
-//! 1. Unknown / Hostile SNI Flood (Strict Rejection Invariant)
-//! 2. Malformed / Garbage TLS Record Injection
-//! 3. Slowloris Handshake Timeout Defense (`accept_with_timeout`)
-
 mod common;
 
 use std::time::{Duration, Instant};
@@ -12,10 +5,6 @@ use std::time::{Duration, Instant};
 use common::{make_test_client, make_test_server};
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncWriteExt, duplex};
-
-// ============================================================================
-// Stage 1: Unknown SNI Flood
-// ============================================================================
 
 async fn bench_unknown_sni_flood() {
     println!("### 1. Unknown / Hostile SNI Flood (Strict Rejection)\n");
@@ -56,10 +45,6 @@ async fn bench_unknown_sni_flood() {
     );
 }
 
-// ============================================================================
-// Stage 2: Corrupted / Garbage TLS Record Flood
-// ============================================================================
-
 async fn bench_garbage_record_flood() {
     println!("### 2. Malformed / Garbage TLS Frame Injection\n");
     println!(
@@ -79,7 +64,6 @@ async fn bench_garbage_record_flood() {
 
         let srv_task = tokio::spawn(async move { srv.accept(server_io).await });
 
-        // Inject random garbage / non-TLS bytes
         let garbage = [0xFF, 0xFE, 0xFD, 0xFC, (i & 0xFF) as u8, 0x00, 0x01];
         let _ = client_io.write_all(&garbage).await;
         drop(client_io);
@@ -98,10 +82,6 @@ async fn bench_garbage_record_flood() {
         iters, dropped, avg_us, ops_sec
     );
 }
-
-// ============================================================================
-// Stage 3: Slowloris Handshake Timeout Defense
-// ============================================================================
 
 async fn bench_slowloris_timeout_defense() {
     println!("### 3. Slowloris Handshake Timeout Defense\n");

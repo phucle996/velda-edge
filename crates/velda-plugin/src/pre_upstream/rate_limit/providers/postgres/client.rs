@@ -1,12 +1,3 @@
-//! PostgreSQL wire v3 Extended Query + CTE atomic upsert & readback (`client.rs`).
-//!
-//! ```text
-//!   push_and_read_totals(&etp, key_prefix, deltas)
-//!     write const PG_UPSERT_PARSE_SYNC_WIRE (.rodata 'P'+'S')
-//!     loop DirtyKeyDelta:
-//!       BakedWire key -> Bind('B', [key, delta, exp, now]) + const PG_EXECUTE_SYNC_TAIL -> total
-//! ```
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -31,8 +22,6 @@ RETURNING cnt;";
 const PG_UPSERT_PARSE_SYNC_WIRE: [u8; pg_parse_sync_len(PG_UPSERT_CTE_SQL)] =
     build_pg_parse_sync(PG_UPSERT_CTE_SQL);
 
-/// Atomically upserts per-key counters into PostgreSQL via Extended Query CTE (`$1..$4`)
-/// and returns authoritative cluster totals.
 pub async fn push_and_read_totals(
     etp: &Arc<PostgresEtp>,
     key_prefix: &str,
@@ -71,7 +60,6 @@ pub async fn push_and_read_totals(
             lease.flush().await?;
             let _ = reader.read_pipelined_until_ready(&mut lease).await?;
 
-            // Pipeline up to 128 Bind+Execute operations per single Sync round-trip.
             for chunk in pending.chunks(128) {
                 wire.clear();
                 for d in chunk {

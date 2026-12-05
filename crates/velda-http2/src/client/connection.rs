@@ -1,16 +1,3 @@
-//! Upstream HTTP/2 Client Connection Driver & Stream Multiplexer (RFC 9113).
-//!
-//! ```text
-//!  Caller Task(s)                                 Single-Task Connection Driver
-//!  ┌───────────────────────────┐                  ┌───────────────────────────────────┐
-//!  │ Http2Client::send_request │──▶ cmd_tx ─────▶ │ H2Connection(H2Role::Client)      │
-//!  │ Http2ClientSendStream     │   (unbounded)    │  - tokio::select! on:             │
-//!  │ Http2ClientRecvStream     │◀── body_rx ◀──── │     1) rd.read (feed_bytes)       │
-//!  │ Http2ResponseFuture       │◀── head_tx ◀──── │     2) cmd_rx (batch up to 64)    │
-//!  └───────────────────────────┘                  │     3) poll_write (flush outbound)│
-//!                                                 └───────────────────────────────────┘
-//! ```
-
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -80,7 +67,6 @@ struct ActiveClientStream {
     max_body_size: usize,
 }
 
-/// Cloneable multiplexed HTTP/2 client connection handle.
 #[derive(Clone, Debug)]
 pub struct Http2Client {
     cmd_tx: mpsc::UnboundedSender<ClientCmd>,
@@ -90,8 +76,6 @@ pub struct Http2Client {
 }
 
 impl Http2Client {
-    /// Performs the HTTP/2 client preface + SETTINGS exchange and spawns the connection driver task
-    /// onto `driver_runtime` (or the current Tokio runtime when `None`).
     pub async fn handshake<IO>(
         stream: IO,
         config: &Http2Config,
@@ -142,13 +126,11 @@ impl Http2Client {
         })
     }
 
-    /// Returns true if the underlying HTTP/2 connection is open and not draining (`GOAWAY`).
     #[inline]
     pub fn is_healthy(&self) -> bool {
         !self.cmd_tx.is_closed() && self.healthy.load(Ordering::Acquire)
     }
 
-    /// Opens a new multiplexed HTTP/2 stream and queues request HEADERS.
     pub async fn send_request(
         &self,
         method: Method,
@@ -189,7 +171,6 @@ impl Http2Client {
     }
 }
 
-/// Future resolving to [`Http2ClientResponse`] once backend response `HEADERS` arrive.
 pub struct Http2ResponseFuture {
     rx: oneshot::Receiver<Result<Http2ClientResponse, Http2Outcome>>,
 }
@@ -206,7 +187,6 @@ impl Future for Http2ResponseFuture {
     }
 }
 
-/// Decoded HTTP/2 backend response head and streaming body receiver backed by [`HeaderWorkspace`].
 #[derive(Debug)]
 pub struct Http2ClientResponse {
     pub status: StatusCode,
@@ -214,7 +194,6 @@ pub struct Http2ClientResponse {
     pub body: Http2ClientRecvStream,
 }
 
-/// Progressive HTTP/2 client stream body + trailers receiver.
 #[derive(Debug)]
 pub struct Http2ClientRecvStream {
     stream_id: u32,
@@ -227,7 +206,6 @@ pub struct Http2ClientRecvStream {
 }
 
 impl Http2ClientRecvStream {
-    /// Receives the next `DATA` payload chunk, returning `Ok(None)` at EOF / trailers.
     pub async fn recv_chunk(&mut self) -> Result<Option<Bytes>, Http2Outcome> {
         if self.eof {
             return Ok(None);
@@ -266,8 +244,6 @@ impl Http2ClientRecvStream {
         }
     }
 
-    /// Non-blocking check for the next queued `DATA` chunk:
-    /// `Ok(None)` = queue empty, `Ok(Some(Some(bytes)))` = chunk, `Ok(Some(None))` = EOF.
     #[inline]
     pub fn try_recv_chunk(&mut self) -> Result<Option<Option<Bytes>>, Http2Outcome> {
         if self.eof {
@@ -308,7 +284,6 @@ impl Http2ClientRecvStream {
         }
     }
 
-    /// Consumes all remaining chunks into a contiguous [`Bytes`] buffer within `max_bytes`.
     pub async fn consume_all(&mut self, max_bytes: usize) -> Result<Bytes, Http2Outcome> {
         self.max_body_size = max_bytes;
         let mut out = BytesMut::new();
@@ -318,13 +293,11 @@ impl Http2ClientRecvStream {
         Ok(out.freeze())
     }
 
-    /// Takes trailing headers if received alongside stream EOF.
     #[inline]
     pub fn take_trailers(&mut self) -> Option<HeaderWorkspace> {
         self.trailers.take()
     }
 
-    /// Awaits trailers after all DATA frames have been drained.
     pub async fn trailers(&mut self) -> Result<Option<HeaderWorkspace>, Http2Outcome> {
         if let Some(tr) = self.trailers.take() {
             return Ok(Some(tr));
@@ -351,7 +324,6 @@ impl Http2ClientRecvStream {
     }
 }
 
-/// Multiplexed request body sender for an outbound HTTP/2 stream.
 #[derive(Debug)]
 pub struct Http2ClientSendStream {
     stream_id: u32,
@@ -363,7 +335,6 @@ pub struct Http2ClientSendStream {
 }
 
 impl Http2ClientSendStream {
-    /// Queues an outbound `DATA` payload (non-blocking) for transmission by the driver.
     #[inline]
     pub fn send_data(&mut self, data: Bytes, end_stream: bool) -> Result<(), Http2Outcome> {
         if self.finished {
@@ -381,7 +352,6 @@ impl Http2ClientSendStream {
             .map_err(|_| Http2Outcome::ConnectionClosed)
     }
 
-    /// Sends a `DATA` chunk applying backpressure when queued bytes exceed `max_send_buffer_size`.
     pub async fn send_chunk(&mut self, data: Bytes, end_stream: bool) -> Result<(), Http2Outcome> {
         if self.finished {
             return Ok(());
@@ -395,7 +365,6 @@ impl Http2ClientSendStream {
         self.send_data(data, end_stream)
     }
 
-    /// Sends trailing headers and closes the local send side.
     #[inline]
     pub fn send_trailers(&mut self, trailers: HeaderWorkspace) -> Result<(), Http2Outcome> {
         if self.finished {
@@ -410,7 +379,6 @@ impl Http2ClientSendStream {
             .map_err(|_| Http2Outcome::ConnectionClosed)
     }
 
-    /// Sends `RST_STREAM` with `code`.
     #[inline]
     pub fn send_reset(&mut self, code: H2ErrorCode) {
         self.finished = true;

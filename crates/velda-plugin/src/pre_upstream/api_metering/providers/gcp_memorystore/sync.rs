@@ -1,12 +1,3 @@
-//! GCP Memorystore Shadow Worker synchronization loop for `api_metering` (`sync.rs`).
-//!
-//! ```text
-//!   Shadow Tick / Shutdown Signal
-//!         ├─► state.collect_deltas() ──► push pipelined HINCRBY via client.rs
-//!         ├─► Ok  ──► reconcile_balances(initial_balance - consumed_total)
-//!         └─► Err ──► revert_in_flight_deltas(&deltas)
-//! ```
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,7 +8,6 @@ use crate::error::PluginError;
 use crate::pre_upstream::api_metering::algorithm::ShardedMeteringState;
 use crate::pre_upstream::api_metering::providers::gcp_memorystore::client::flush_deltas;
 
-/// Asynchronous Shadow Logistics loop reconciling local credit deltas with [`GcpMemorystoreEtp`].
 pub async fn run_shadow_sync(
     etp: Arc<GcpMemorystoreEtp>,
     state: Arc<ShardedMeteringState>,

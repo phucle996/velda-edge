@@ -1,10 +1,3 @@
-//! AWS Secrets Manager ETP configuration parser (`AwsSecretsManagerEtpConfig`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::AwsSecretsManager)
-//!         └──► region, host, port, host_header, access_key_id, secret_access_key, session_token
-//! ```
-
 use serde::{Deserialize, Serialize};
 
 use crate::config::{

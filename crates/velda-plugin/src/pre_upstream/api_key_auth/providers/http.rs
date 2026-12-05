@@ -1,16 +1,3 @@
-//! Shared HTTP/1.1 Keep-Alive Codec & AWS SigV4 Signer (`api_key_auth::providers::http`).
-//!
-//! ```text
-//!   EtpStream (HTTP/1.1 keep-alive)
-//!     ├─► read_http1_response(): header scan ("\r\n\r\n", <= 32 KiB)
-//!     │     ├─► Transfer-Encoding: chunked ──► try_decode_chunked()
-//!     │     ├─► Content-Length             ──► exact byte read
-//!     │     └─► 204 / 304 / Connection: close ──► empty / EOF drain
-//!     └─► sign_sigv4():
-//!           date_short ("YYYYMMDD") + amz_date ("YYYYMMDDTHHMMSSZ")
-//!           HMAC-SHA256 key chain ("AWS4"+secret -> date -> region -> service -> "aws4_request")
-//! ```
-
 use std::fmt::Write as _;
 use std::io::{Error, ErrorKind};
 
@@ -24,7 +11,6 @@ use crate::wire_baked::{format_amz_timestamps_bytes, format_hex64};
 const MAX_HTTP_HEADER_BYTES: usize = 32 * 1024;
 const MAX_HTTP_BODY_BYTES: usize = 1024 * 1024;
 
-/// Computes lowercase 64-byte SHA-256 hex digest string.
 pub(crate) fn sha256_hex_string(bytes: &[u8]) -> String {
     let d = digest(&SHA256, bytes);
     let mut arr = [0u8; 32];
@@ -47,7 +33,6 @@ fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
-/// Computes AWS Signature Version 4 Authorization components (`amz_date`, `scope`, `signature`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sign_sigv4(
     service: &str,
@@ -85,7 +70,6 @@ pub(crate) fn sign_sigv4(
     (amz_date, scope, signature)
 }
 
-/// Sends an HTTP/1.1 request and reads the status code, keep-alive viability, and response body.
 pub(crate) async fn send_and_read_http1(
     stream: &mut EtpStream,
     req_bytes: &[u8],
@@ -95,7 +79,6 @@ pub(crate) async fn send_and_read_http1(
     read_http1_response(stream).await
 }
 
-/// Reads an HTTP/1.1 response from `stream` cleanly preserving keep-alive alignment.
 pub(crate) async fn read_http1_response(
     stream: &mut EtpStream,
 ) -> Result<(u16, bool, Vec<u8>), EtpError> {
@@ -201,7 +184,6 @@ pub(crate) async fn read_http1_response(
         return Ok((status, !conn_close, body));
     }
 
-    // No Content-Length and not chunked: drain until EOF; connection cannot be reused.
     loop {
         let n = stream.read(&mut tmp).await?;
         if n == 0 {
@@ -250,7 +232,6 @@ fn try_decode_chunked(data: &[u8]) -> Result<Option<Vec<u8>>, EtpError> {
     }
 }
 
-/// Percent-encodes ASCII path segments safely for REST GET lookups (Upstash, Vault, S3).
 pub(crate) fn url_encode_segment(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for &b in raw.as_bytes() {
@@ -263,7 +244,6 @@ pub(crate) fn url_encode_segment(raw: &str) -> String {
     out
 }
 
-/// Joins optional ETP prefix with plugin key prefix and 64-char SHA-256 hex digest cleanly.
 pub(crate) fn build_kv_full_key(
     etp_prefix: Option<&str>,
     plugin_prefix: &str,

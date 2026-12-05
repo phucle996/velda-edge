@@ -1,7 +1,3 @@
-//! Downstream TLS termination module for traffic ingress.
-//!
-//! Provides stateless TLS termination functions and in-memory SNI resolving.
-
 mod config;
 mod engine;
 mod handshake;

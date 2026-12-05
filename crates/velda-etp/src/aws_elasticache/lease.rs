@@ -1,9 +1,3 @@
-//! AWS ElastiCache session lease (`AwsElastiCacheLease`).
-//!
-//! ```text
-//!   AwsElastiCacheLease (24 bytes) -> Deref/DerefMut(&mut EtpStream) | reconnect() | recreate_in_background()
-//! ```
-
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;

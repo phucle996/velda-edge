@@ -1,23 +1,3 @@
-//! Lock-free OTLP ETP connection pool (`OtlpEtp`) backed by [`EtpPageArena<OtlpConn>`]
-//! and 64B-aligned [`ColdConnectBlueprint`] supporting HTTP/1.1 (`Http`) and HTTP/2 (`Grpc`).
-//!
-//! ```text
-//!   OtlpEtp::new() ──► ColdConnectBlueprint + (N+1)*4096B EtpPageArena<OtlpConn>
-//!         │              └─ Grpc builds TLS target with ALPN ["h2"]
-//!         ▼
-//!   warm() / acquire() / try_acquire()
-//!         ├─► Ready hit (TZCNT) ──► borrow Slot[idx] in-place ──► OtlpLease(idx)
-//!         └─► Miss / Burst      ──► connect_fresh():
-//!               ├─ HttpProtobuf | HttpJson ──► EtpStream ──► OtlpConn::Http(stream)
-//!               └─ Grpc ──► h2::client::handshake + spawn driver + ready() ──► OtlpConn::Grpc
-//!
-//!   Cache-Line Slot Geometry:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ ArenaSlot<OtlpConn> == 64B (cache-line aligned; compile-time asserted)     │
-//!   │ ColdConnectBlueprint (64B aligned, isolated): id | ColdTargetAddr | TLS    │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,7 +13,6 @@ use crate::error::EtpError;
 use crate::otlp::config::{OtlpEtpConfig, OtlpProtocol};
 use crate::otlp::lease::OtlpLease;
 
-/// Pooled OTLP connection stored in-place inside [`ArenaSlot<OtlpConn>`].
 pub enum OtlpConn {
     Http(EtpStream),
     Grpc(h2::client::SendRequest<bytes::Bytes>),
@@ -41,7 +20,6 @@ pub enum OtlpConn {
 
 const _: () = assert!(std::mem::size_of::<ArenaSlot<OtlpConn>>() == 64);
 
-/// Lock-free bounded pool of connections to an OpenTelemetry OTLP collector.
 pub struct OtlpEtp {
     pub config: OtlpEtpConfig,
     pub blueprint: ColdConnectBlueprint,
@@ -66,12 +44,10 @@ impl fmt::Debug for OtlpEtp {
 }
 
 impl OtlpEtp {
-    /// Creates a new `OtlpEtp` pool from a generic [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         Self::new(OtlpEtpConfig::from_entry(entry)?)
     }
 
-    /// Creates a new `OtlpEtp` pool from a parsed [`OtlpEtpConfig`].
     pub fn new(config: OtlpEtpConfig) -> Result<Self, EtpError> {
         let tls_target = match config.protocol {
             OtlpProtocol::HttpProtobuf | OtlpProtocol::HttpJson => {
@@ -148,7 +124,6 @@ impl OtlpEtp {
         }
     }
 
-    /// Pre-warms up to `baseline_slots` connections to the OTLP collector.
     pub async fn warm(&self) -> Result<(), EtpError> {
         let needed = self
             .arena
@@ -191,7 +166,6 @@ impl OtlpEtp {
         Ok(())
     }
 
-    /// Non-blocking fast path: borrows a warm OTLP lease in-place if available.
     pub fn try_acquire(self: &Arc<Self>) -> Option<OtlpLease> {
         let permit = self.semaphore.try_acquire().ok()?;
         match self.arena.try_acquire_ready_slot(self.idle_timeout_secs) {
@@ -209,7 +183,6 @@ impl OtlpEtp {
         }
     }
 
-    /// Acquires an OTLP connection lease.
     pub async fn acquire(self: &Arc<Self>) -> Result<OtlpLease, EtpError> {
         let permit =
             match tokio::time::timeout(self.connect_timeout, self.semaphore.acquire()).await {
@@ -240,7 +213,6 @@ impl OtlpEtp {
         Ok(OtlpLease::new(Arc::clone(self), slot_idx))
     }
 
-    /// Lock-free `AtomicBool` CAS background replenishment trigger.
     pub(crate) fn trigger_replenish(self: &Arc<Self>) {
         if !self.arena.try_begin_replenish() {
             return;

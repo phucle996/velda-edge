@@ -1,11 +1,3 @@
-//! Downstream HTTP/1.1 Header Processing and Proxy Enrichment.
-//!
-//! Enforces:
-//! - Appending peer IP to `X-Forwarded-For` and overwriting `X-Real-IP` / `X-Forwarded-Proto` /
-//!   `X-Forwarded-Port` / `X-Forwarded-Host` / `Forwarded` with authoritative socket metadata.
-//! - Validation and canonical lookup of downstream header names.
-//! - Authoritative extraction of Host / :authority.
-
 use http::Uri;
 use http::header::{HeaderName, HeaderValue};
 use velda_core::HeaderWorkspace;
@@ -19,10 +11,6 @@ const FORWARDED: HeaderName = HeaderName::from_static("forwarded");
 const PROTO_HTTPS_VAL: HeaderValue = HeaderValue::from_static("https");
 const PROTO_HTTP_VAL: HeaderValue = HeaderValue::from_static("http");
 
-/// Enriches HTTP/1.1 request headers with authoritative proxy forwarding metadata.
-///
-/// Appends the peer IP to `x-forwarded-for` and sets authoritative `x-real-ip`, `x-forwarded-proto`,
-/// `x-forwarded-port`, `x-forwarded-host`, and RFC 7239 `forwarded` headers.
 pub fn enrich_headers(
     headers: &mut HeaderWorkspace,
     uri: &Uri,
@@ -31,7 +19,6 @@ pub fn enrich_headers(
     local_port_be: u16,
     is_tls: bool,
 ) {
-    // 1. Inject authoritative client IP and forwarding chain
     let (proto, proto_val) = if is_tls {
         ("https", PROTO_HTTPS_VAL)
     } else {
@@ -77,7 +64,6 @@ pub fn enrich_headers(
         headers.insert(X_FORWARDED_HOST, val);
     }
 
-    // Build RFC 7239 Forwarded header into fixed stack buffer via checked slice splits (zero panic branches).
     let mut fwd_buf = [0u8; 256];
     let mut rem = &mut fwd_buf[..];
     let push = |dst: &mut &mut [u8], src: &[u8]| {
@@ -128,7 +114,6 @@ pub fn enrich_headers(
     }
 }
 
-/// Extracts effective Host or authority string from request headers or URI.
 #[inline]
 pub fn extract_host<'a>(headers: &'a HeaderWorkspace, uri: &'a Uri) -> Option<&'a str> {
     headers

@@ -1,11 +1,3 @@
-//! Upstash HTTPS REST (`/pipeline`) `HINCRBY` client for `api_metering` (`client.rs`).
-//!
-//! ```text
-//!   flush_deltas(&etp, key, deltas)
-//!     ├─► pre-bake `["HINCRBY","<escaped_key>","` chunk + HTTP/1.1 head prefix
-//!     └─► BakedWire SIMD body + single write_all(&req_buf) ──► Vec<i64> consumed totals
-//! ```
-
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,7 +8,6 @@ use velda_etp::upstash::UpstashEtp;
 use super::http::read_http1_response;
 use crate::wire_baked::{BakedWire, json_escape_bytes};
 
-/// Pushes account credit deltas via Upstash REST `POST /pipeline` (`HINCRBY`).
 pub async fn flush_deltas(
     etp: &Arc<UpstashEtp>,
     key: &str,

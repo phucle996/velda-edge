@@ -1,10 +1,3 @@
-//! Memory Leak & Long-Running Heap Stability Benchmark Suite for velda-tls.
-//!
-//! Validates zero-memory-leak architectural invariants under sustained load:
-//! 1. Sustained Handshake & Session Resumption (5,000 Handshakes) — Bounded Cache Invariant
-//! 2. High-Frequency SNI Lookup Audit (1,000,000 ops)
-//! 3. QUIC ServerConfig Compilation Lifecycle Audit (2,000 Cycles)
-
 mod common;
 
 use std::time::Instant;
@@ -16,20 +9,14 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator::new();
 
-// ============================================================================
-// Audit 1: Sustained TLS Handshake & Session Resumption
-// ============================================================================
-
 async fn audit_handshake_memory_stability() {
     println!("### 1. Sustained TLS 1.3 Handshake & Session Cache Saturation Audit\n");
     println!("| Phase | Cycles | Total Allocs | Net Alloc Delta | Net Heap Delta | Status |");
     println!("| :--- | :--- | :--- | :--- | :--- | :--- |");
 
-    // Sized for 1 core / 512MB RAM: 1024 cached sessions
     let (server_engine, cert_pem) = make_test_server(1, 512 * 1024 * 1024);
     let client = make_test_client(&cert_pem, true);
 
-    // Warm-up & pre-fill cache past capacity (1,500 handshakes to saturate 1,024 capacity)
     for _ in 0..1_500 {
         let (client_io, server_io) = duplex(4096);
         let srv = server_engine.clone();
@@ -48,10 +35,8 @@ async fn audit_handshake_memory_stability() {
         srv_task.await.unwrap();
     }
 
-    // Baseline snapshot after saturation
     let snap_baseline = ALLOCATOR.full_snapshot();
 
-    // Measurement window: 2,500 additional sustained handshakes
     let sustained_cycles = 2_500;
     for _ in 0..sustained_cycles {
         let (client_io, server_io) = duplex(4096);
@@ -91,10 +76,6 @@ async fn audit_handshake_memory_stability() {
     );
 }
 
-// ============================================================================
-// Audit 2: High-Frequency SNI Resolver Lookup
-// ============================================================================
-
 fn audit_sni_resolver_memory() {
     println!("### 2. High-Frequency SNI Resolver Lookup Audit\n");
     println!("| Lookup Kind | Iterations | Net Alloc Delta | Net Heap Delta | Status |");
@@ -123,10 +104,6 @@ fn audit_sni_resolver_memory() {
         iters, net_allocs, net_bytes, status
     );
 }
-
-// ============================================================================
-// Audit 3: QUIC ServerConfig Bridge Compilation Cycles
-// ============================================================================
 
 fn audit_quic_config_compilation_memory() {
     println!("### 3. QUIC ServerConfig Bridge Compilation Lifecycle Audit\n");

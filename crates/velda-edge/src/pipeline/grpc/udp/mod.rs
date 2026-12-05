@@ -1,5 +1,3 @@
-//! Layer 7 gRPC over UDP downstream datagram dispatch and pipeline strategies.
-
 pub mod downstream;
 pub mod engine;
 pub mod pipe;

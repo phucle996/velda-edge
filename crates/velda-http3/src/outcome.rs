@@ -1,15 +1,7 @@
-//! HTTP/3 protocol state transitions (`velda_http3::outcome`).
-//!
-//! ```text
-//!  Http3Outcome ──► internal_status() ──► InternalStatus::{BadRequest, PayloadTooLarge, UpstreamError}
-//!               └──► is_connection_closed() ──► Pool eviction / retry decision
-//! ```
-
 use std::fmt;
 
 use velda_core::InternalStatus;
 
-/// Outcome states encountered during HTTP/3 protocol processing.
 #[derive(Debug)]
 pub enum Http3Outcome {
     Io(std::io::Error),
@@ -23,8 +15,6 @@ pub enum Http3Outcome {
 }
 
 impl Http3Outcome {
-    /// Returns true if this outcome indicates that the QUIC connection closed unexpectedly
-    /// or remote peer rejected the request (e.g. `H3_REQUEST_REJECTED` / peer shutdown).
     pub fn is_connection_closed(&self) -> bool {
         match self {
             Http3Outcome::ConnectionClosed => true,
@@ -48,7 +38,6 @@ impl Http3Outcome {
         }
     }
 
-    /// Maps this HTTP/3 outcome to a canonical protocol-agnostic [`InternalStatus`].
     #[inline]
     pub fn internal_status(&self) -> InternalStatus {
         match self {

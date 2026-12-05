@@ -1,46 +1,25 @@
-//! Per-Core Multi-Level Arena & Node-Global 2-Tier Arena (`api_metering::arena`).
-//!
-//! ```text
-//!  Per-Core Lane[core_id] (0 cross-core bounce, lazy-init on first touch)
-//!  ├── Level 0 (tenant): Index(16B, (k+1)*4096B) ─► LocalRecord(128B) ─ bit0=1 ─┐
-//!  ├── Level 1 (team)  : Index(16B, (k+1)*4096B) ─► LocalRecord(128B) ─ bit0=1 ─┼─► leaf
-//!  └── Level 2 (user)  : Index(16B, (k+1)*4096B) ─► LocalRecord(128B) ─ bit0=0 ─┘
-//!
-//!  Refill / Sync on lease depletion -> Node-Global Shards[raw_hash & 63]
-//!  └── Index(16B, 4/cacheline) ─► AccountState(192B, wallet + windows + grace_budget)
-//! ```
-
 use std::alloc::{Layout, alloc_zeroed, dealloc, handle_alloc_error};
 use std::marker::PhantomData;
 use std::mem::{align_of, size_of};
 use std::ptr::NonNull;
 
-/// Standard 4 KiB page-alignment quantum for contiguous user-space jemalloc extents.
 pub const PAGE_SIZE: usize = 4096;
 
-/// Maximum inline metering windows per tier (`192B` slot fits 4 windows inline without heap alloc).
 pub const MAX_WINDOWS_PER_TIER: usize = 4;
 
-/// Maximum hierarchical account levels (`Level 0 = tenant`, `Level 1 = team`, `Level 2 = user`).
 pub const MAX_HIERARCHY_LEVELS: usize = 3;
 
-/// Maximum tracked accounts per shard (power of 2; ~2M accounts across 64 shards).
 pub const MAX_ACCOUNTS_PER_SHARD: usize = 32_768;
 
-/// Maximum accounts tracked per core per level before CLOCK eviction.
 const INITIAL_RECORD_SLOTS: usize = 64;
 const INITIAL_LANE_RECORD_SLOTS: usize = 64;
 
-/// Sentinel `key` indicating an unused table slot.
 pub const SLOT_EMPTY: u64 = 0;
 
-/// Sentinel `key` indicating a lazily reclaimed tombstone slot.
 pub const SLOT_TOMBSTONE: u64 = 1;
 
-/// Bounded CLOCK probe step limit when a shard hits `MAX_ACCOUNTS_PER_SHARD`.
 const MAX_CLOCK_EVICTION_PROBES: usize = 64;
 
-/// 16-byte probe slot (4 slots fit in one 64-byte L1 cache line).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AccountIndexSlot {
@@ -52,7 +31,6 @@ pub struct AccountIndexSlot {
 
 const _: () = assert!(size_of::<AccountIndexSlot>() == 16);
 
-/// Compact inline state for a single quota window (24 bytes exact, POD, `alloc_zeroed`-safe).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InlineWindowSlot {
@@ -63,7 +41,6 @@ pub struct InlineWindowSlot {
 
 const _: () = assert!(size_of::<InlineWindowSlot>() == 24);
 
-/// Node-global authoritative account state (`192B` = 3 cache lines, `#[repr(C, align(64))]`).
 #[repr(C, align(64))]
 #[derive(Debug, Clone, Copy)]
 pub struct AccountState {
@@ -83,7 +60,6 @@ pub struct AccountState {
 const _: () = assert!(size_of::<AccountState>() == 192);
 const _: () = assert!(align_of::<AccountState>() == 64);
 
-/// Per-core local lease record (`128B` = 2 cache lines, zero Mutex / zero cross-core MESI).
 #[repr(C, align(64))]
 #[derive(Debug, Clone, Copy)]
 pub struct LocalAccountRecord {
@@ -104,7 +80,6 @@ pub struct LocalAccountRecord {
 const _: () = assert!(size_of::<LocalAccountRecord>() == 128);
 const _: () = assert!(align_of::<LocalAccountRecord>() == 64);
 
-/// Contiguous `(k + 1) * 4096`-byte allocation aligned to `4096` bytes (`+1` slack page avoids early lazy alloc).
 pub(crate) struct PageSlab<T> {
     ptr: NonNull<u8>,
     byte_size: usize,
@@ -124,7 +99,6 @@ impl<T> PageSlab<T> {
             .max(1)
             .checked_mul(size_of::<T>())
             .expect("PageSlab byte size overflow");
-        // Allocate (k + 1) * 4096 bytes so slack capacity avoids immediate lazy realloc.
         let pages = min_bytes.div_ceil(PAGE_SIZE).saturating_add(1);
         let byte_size = pages
             .checked_mul(PAGE_SIZE)
@@ -164,7 +138,6 @@ impl<T> Drop for PageSlab<T> {
     }
 }
 
-/// 2-tier Node-Global shard container (`16B` index + dense `192B` `AccountState`).
 pub(crate) struct ShardArena {
     index: PageSlab<AccountIndexSlot>,
     records: PageSlab<AccountState>,
@@ -478,7 +451,6 @@ impl ShardArena {
     }
 }
 
-/// Independent `(k + 1) * 4096 B` arena for one hierarchy level inside a single core lane.
 pub(crate) struct LevelArena {
     index: PageSlab<AccountIndexSlot>,
     records: PageSlab<LocalAccountRecord>,
@@ -511,7 +483,6 @@ impl LevelArena {
         ((tagged_key >> 1) as usize) & self.index_mask
     }
 
-    /// Direct O(1) mutable access to a `LocalAccountRecord` by its slab index from Phase 1.
     #[inline(always)]
     pub(crate) fn record_mut_by_idx(
         &mut self,
@@ -520,7 +491,6 @@ impl LevelArena {
         self.records.as_mut_slice().get_mut(record_idx)
     }
 
-    /// Probes 16B index (matching `tagged_key`), then jumps directly to `LocalAccountRecord`.
     #[inline(always)]
     pub(crate) fn get_or_insert_local(
         &mut self,
@@ -732,7 +702,6 @@ fn zero_local_record(tagged_key: u64, raw_hash: u64) -> LocalAccountRecord {
     }
 }
 
-/// Per-core lane holding up to `MAX_HIERARCHY_LEVELS` non-contiguous `(k+1)*4096B` regions.
 pub(crate) struct LaneArena {
     pub(crate) levels: [Option<LevelArena>; MAX_HIERARCHY_LEVELS],
 }

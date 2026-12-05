@@ -1,29 +1,8 @@
-//! AWS Signature Version 4 Signer (`ring::digest::SHA256` + `ring::hmac::HMAC_SHA256`).
-//!
-//! ```text
-//!   SigV4Signer::new(access_key, secret_key, region, host_header)
-//!         │
-//!         ├─► daily key cache hit (YYYYMMDD == cached_date) ──► reuse kSigning
-//!         ├─► daily key cache miss ──► HMAC_SHA256 chain (AWS4secret -> date -> region -> s3 -> aws4_request)
-//!         └─► CanonicalRequest -> SHA256 -> StringToSign -> HMAC_SHA256 -> HTTP/1.1 PUT headers into out_head
-//!
-//!   Cache & Header Layout:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ SigV4Signer { cached_date: [u8; 8], cached_signing_key: Option<hmac::Key> } │
-//!   │ Output Head: PUT {uri} HTTP/1.1 | Host | x-amz-date | x-amz-content-sha256 │
-//!   │              [x-amz-security-token] | Authorization | Content-Length (LUT) │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-//!
-//! Precomputes `AWS4{secret}` prefix and caches the daily `kSigning` key (`YYYYMMDD`)
-//! so same-day S3 `PUT` uploads execute only a single `HMAC_SHA256(StringToSign)`.
-
 use ring::{digest, hmac};
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
 const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
 
-/// Percent-encodes an S3 URI path per AWS SigV4 (`A-Za-z0-9-._~/` unencoded).
 pub fn encode_s3_canonical_uri(path: &str) -> String {
     let bytes = path.as_bytes();
     let needs_encode = bytes
@@ -45,7 +24,6 @@ pub fn encode_s3_canonical_uri(path: &str) -> String {
     out
 }
 
-/// Encodes arbitrary bytes as lowercase hex into `out`.
 #[inline]
 pub fn write_hex_lower(bytes: &[u8], out: &mut [u8]) {
     for (i, &b) in bytes.iter().enumerate() {
@@ -56,7 +34,6 @@ pub fn write_hex_lower(bytes: &[u8], out: &mut [u8]) {
     }
 }
 
-/// Converts Unix epoch seconds into `(year, month, day, hour, min, sec)` UTC.
 pub fn unix_secs_to_utc_ymdhms(secs: u64) -> (u32, u32, u32, u32, u32, u32) {
     let sec = (secs % 60) as u32;
     let total_mins = secs / 60;
@@ -65,7 +42,6 @@ pub fn unix_secs_to_utc_ymdhms(secs: u64) -> (u32, u32, u32, u32, u32, u32) {
     let hour = (total_hours % 24) as u32;
     let days = (total_hours / 24) as i64;
 
-    // Howard Hinnant's civil-from-days algorithm (exact Gregorian UTC, 0 allocs)
     let z = days + 719468;
     let era = z.div_euclid(146097);
     let doe = z.rem_euclid(146097) as u64;
@@ -79,7 +55,6 @@ pub fn unix_secs_to_utc_ymdhms(secs: u64) -> (u32, u32, u32, u32, u32, u32) {
     (year, m as u32, d as u32, hour, min, sec)
 }
 
-/// Formats `YYYYMMDDTHHMMSSZ` (16 bytes) and `YYYYMMDD` (8 bytes) from Unix seconds.
 pub fn format_amz_date(unix_secs: u64) -> ([u8; 16], [u8; 8]) {
     let (y, m, d, hh, mm, ss) = unix_secs_to_utc_ymdhms(unix_secs);
     let mut full = [0u8; 16];
@@ -105,7 +80,6 @@ pub fn format_amz_date(unix_secs: u64) -> ([u8; 16], [u8; 8]) {
     (full, date)
 }
 
-/// Precomputed AWS SigV4 signer with per-day `kSigning` key caching.
 pub struct SigV4Signer {
     access_key_id: String,
     aws4_secret: Vec<u8>,
@@ -116,7 +90,6 @@ pub struct SigV4Signer {
 }
 
 impl SigV4Signer {
-    /// Creates a new signer with precomputed `AWS4{secret}` key material.
     pub fn new(
         access_key_id: impl Into<String>,
         secret_access_key: &str,
@@ -153,7 +126,6 @@ impl SigV4Signer {
         self.cached_signing_key.as_ref().unwrap()
     }
 
-    /// Signs an S3 `PUT` request and writes the complete HTTP/1.1 request headers into `out_head`.
     pub fn write_signed_put_headers(
         &mut self,
         canonical_uri: &str,
@@ -232,7 +204,6 @@ mod tests {
 
     #[test]
     fn test_unix_secs_to_utc_ymdhms() {
-        // 2024-11-19 11:30:00 UTC -> 1732015800
         assert_eq!(
             unix_secs_to_utc_ymdhms(1_732_015_800),
             (2024, 11, 19, 11, 30, 0)

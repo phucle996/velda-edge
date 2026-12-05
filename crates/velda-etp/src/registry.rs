@@ -1,30 +1,3 @@
-//! External Third-Party instance registry (`EtpRegistry`), flat `EtpBackend` enum,
-//! standalone lifecycle functions, and Make-Before-Break hot reload.
-//!
-//! ```text
-//!   Sync Reload (etp.bin) calls registry::reconcile(&current, new_configs, prewarm)
-//!         │
-//!         ▼
-//!   [1] For each cfg in new_configs: compute fp = cfg.fingerprint() [64-bit FNV-1a]
-//!         │
-//!         ├─► current.entries.get(id).fingerprint == fp
-//!         │     └──► Arc::clone(existing)  [Zero reconnect, active Arena preserved]
-//!         │
-//!         └─► New or modified cfg
-//!               ├──► build_instance(cfg) ──► allocates new (N+1)*4096B Arena
-//!               ├──► if prewarm == true  ──► warm_instance(&instance).await? BEFORE swap
-//!               └──► Store in new EtpRegistry; old Arc<EtpInstance> drains as Leases drop
-//!
-//!   Hot-Path Lookup & Dispatch Layout:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ EtpRegistry { pub entries: HashMap<String, Arc<EtpInstance>> }             │
-//!   │   └─► EtpInstance { id, kind, fingerprint: u64, config, backend }          │
-//!   │         └─► EtpBackend (flat enum, 8 variants):                            │
-//!   │             Redis | ClickHouse | S3 | Loki | Elasticsearch | Otlp |        │
-//!   │             Kafka | Statsd  ──► matched directly by callers / plugins      │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -59,7 +32,6 @@ use crate::upstash::UpstashEtp;
 use crate::valkey::ValkeyEtp;
 use crate::vault::VaultEtp;
 
-/// Concrete, flat enum of per-ETP data source pool engines stored inside [`EtpInstance`].
 #[derive(Debug, Clone)]
 pub enum EtpBackend {
     Redis(Arc<RedisEtp>),
@@ -92,8 +64,6 @@ pub enum EtpBackend {
     Nats(Arc<NatsEtp>),
 }
 
-/// Instantiated External Third-Party provider entry holding its configuration,
-/// fingerprint, and concrete per-ETP [`EtpBackend`] pool handle.
 #[derive(Debug)]
 pub struct EtpInstance {
     pub id: String,
@@ -103,13 +73,11 @@ pub struct EtpInstance {
     pub backend: EtpBackend,
 }
 
-/// Snapshot-immutable registry of active External Third-Party instances keyed by `id`.
 #[derive(Debug, Clone, Default)]
 pub struct EtpRegistry {
     pub entries: HashMap<String, Arc<EtpInstance>>,
 }
 
-/// Instantiates a single [`EtpInstance`] from a validated [`EtpEntryConfig`].
 pub fn build_instance(config: &EtpEntryConfig) -> Result<EtpInstance, EtpError> {
     config.validate()?;
     let backend = match config.kind {
@@ -160,9 +128,6 @@ pub fn build_instance(config: &EtpEntryConfig) -> Result<EtpInstance, EtpError> 
     })
 }
 
-/// Builds an [`EtpRegistry`] synchronously without pre-warming network connections.
-///
-/// Suitable for cold-start bootstrap paths executed before an async runtime starts.
 pub fn build_registry(configs: &[EtpEntryConfig]) -> Result<EtpRegistry, EtpError> {
     let mut entries = HashMap::with_capacity(configs.len());
     let mut seen = HashSet::with_capacity(configs.len());
@@ -181,7 +146,6 @@ pub fn build_registry(configs: &[EtpEntryConfig]) -> Result<EtpRegistry, EtpErro
     Ok(EtpRegistry { entries })
 }
 
-/// Pre-warms a single [`EtpInstance`]'s underlying connection pool.
 pub async fn warm_instance(inst: &EtpInstance) -> Result<(), EtpError> {
     match &inst.backend {
         EtpBackend::Redis(pool) => pool.warm().await,
@@ -215,7 +179,6 @@ pub async fn warm_instance(inst: &EtpInstance) -> Result<(), EtpError> {
     }
 }
 
-/// Pre-warms all registered ETP entries in `registry`.
 pub async fn warm_all(registry: &EtpRegistry) -> Result<(), EtpError> {
     for inst in registry.entries.values() {
         warm_instance(inst).await?;
@@ -223,14 +186,6 @@ pub async fn warm_all(registry: &EtpRegistry) -> Result<(), EtpError> {
     Ok(())
 }
 
-/// Reconciles `current` against `new_configs` using Make-Before-Break semantics:
-///
-/// 1. Unchanged entries (`existing.fingerprint == cfg.fingerprint()`) are reused via
-///    `Arc::clone` with zero reconnection or downtime.
-/// 2. New or modified entries are instantiated and (when `prewarm == true`) pre-warmed
-///    via `warm_instance(&instance).await?` before returning the candidate `EtpRegistry`.
-/// 3. Removed or replaced `Arc<EtpInstance>` handles stay alive until all active
-///    typed leases referencing them drop.
 pub async fn reconcile(
     current: &EtpRegistry,
     new_configs: &[EtpEntryConfig],

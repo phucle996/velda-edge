@@ -1,10 +1,3 @@
-//! MySQL binary prepared statement (`COM_STMT_PREPARE` / `COM_STMT_EXECUTE` / `COM_STMT_CLOSE`)
-//! and packet wire codec (`wire.rs`).
-//!
-//! ```text
-//!   stmt_prepare(sql) -> stmt_execute(params) -> stmt_close(stmt_id)
-//! ```
-
 use std::io::{Error, ErrorKind};
 
 use velda_etp::EtpError;

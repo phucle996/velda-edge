@@ -1,10 +1,3 @@
-//! Static-Dispatch Trace Export Providers (`trace_exporter::providers`).
-//!
-//! ```text
-//!   EtpInstance.backend (attach_etp)
-//!         └─► EtpBackend::Otlp ──► EtpTraceAttachment -> OtlpTraceProvider
-//! ```
-
 pub mod otlp;
 
 use std::sync::Arc;
@@ -18,7 +11,6 @@ use crate::error::PluginError;
 use self::otlp::OtlpTraceProvider;
 use super::config::TraceTargetConfig;
 
-/// Validated, pre-bound ETP handle paired with its trace target configuration.
 #[derive(Clone)]
 pub enum EtpTraceAttachment {
     Otlp {
@@ -46,7 +38,6 @@ impl EtpTraceAttachment {
     }
 }
 
-/// Owned trace provider ready to consume span records and export over `velda-etp`.
 pub enum TraceProvider {
     Otlp(OtlpTraceProvider),
 }

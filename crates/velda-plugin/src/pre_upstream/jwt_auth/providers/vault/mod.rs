@@ -1,13 +1,3 @@
-//! Self-Contained HashiCorp Vault / OpenBao Key Fetcher (`jwt_auth::providers::vault`).
-//!
-//! ```text
-//!   VaultEtp::resolve_token() + acquire() ──► StreamLease
-//!         ├─► GET {path} (X-Vault-Token + optional X-Vault-Namespace)
-//!         ├─► Read HTTP/1.1 response (Content-Length / chunked / EOF)
-//!         ├─► HTTP 403 -> vault.invalidate_token() & retry once
-//!         └─► Extract (kid, alg, VerifierKey) from JWKS / Transit / KV v2 / KV v1
-//! ```
-
 use std::fmt::Write as _;
 use std::str::FromStr;
 use std::time::Duration;
@@ -23,7 +13,6 @@ use crate::error::PluginError;
 const DEFAULT_PATH: &str = "/v1/identity/oidc/.well-known/keys";
 const MAX_RESP_BYTES: usize = 1024 * 1024;
 
-/// Executes the complete Vault fetch + parse flow end-to-end over a borrowed [`VaultEtp`] lease.
 pub async fn fetch_keys(
     vault: &VaultEtp,
     path_override: Option<&str>,
@@ -209,7 +198,6 @@ fn decode_vault_json(
         return parse_key_payload(&root, default_alg, label);
     };
 
-    // Vault Transit (`/v1/transit/keys/{name}`)
     if let Some(transit_type) = data.get("type").and_then(|v| v.as_str())
         && let Some(keys_map) = data.get("keys").and_then(|v| v.as_object())
     {
@@ -245,7 +233,6 @@ fn decode_vault_json(
         return Ok(out);
     }
 
-    // Vault KV v2 (`.data.data`) vs KV v1 (`.data`)
     if let Some(inner) = data.get("data").filter(|v| v.is_object()) {
         return parse_key_payload(inner, default_alg, label);
     }

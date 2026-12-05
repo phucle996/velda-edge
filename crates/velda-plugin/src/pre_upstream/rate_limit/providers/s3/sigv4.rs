@@ -1,18 +1,8 @@
-//! AWS S3 SigV4 request signer (with daily `kSigning` cache + SIMD hex/chunk assembly)
-//! (`sigv4.rs`) for `rate_limit` S3/MinIO/R2 provider.
-//!
-//! ```text
-//!   S3SigV4Signer::new(&etp.config)
-//!     ├── caches AWS4{secret} + kSigning per UTC day
-//!     └── write_signed_request(method, uri_path, body, if_match, unix_secs, &mut creq_buf, &mut req_buf)
-//! ```
-
 use ring::{digest, hmac};
 use velda_etp::s3::S3EtpConfig;
 
 use crate::wire_baked::{BakedWire, format_amz_timestamps_bytes, format_hex64};
 
-/// Pre-baked AWS S3 SigV4 signer with per-day `kSigning` key caching.
 pub(crate) struct S3SigV4Signer<'a> {
     cfg: &'a S3EtpConfig,
     aws4_secret: Vec<u8>,

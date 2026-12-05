@@ -1,8 +1,3 @@
-//! Background QUIC connection driver loop for gRPC UDP upstream client.
-//!
-//! Multiplexes concurrent bidirectional RPC streams onto a single QUIC connection,
-//! driving stream reads, writes, timeouts, cancellation, and UDP I/O.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,15 +14,12 @@ use crate::udp::wire::{
     UdpFrame, decode_qpack, decode_udp_frame, encode_qpack_request, encode_udp_frame,
 };
 
-/// Internal command dispatched to the background QUIC connection driver loop.
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum ClientCommand {
-    /// Dispatches an L7 request over a newly opened multiplexed bidirectional stream.
     SendRequest {
         request: L7Request,
         reply_tx: oneshot::Sender<Result<L7Response, GrpcOutcome>>,
     },
-    /// Gracefully closes the QUIC connection.
     Close,
 }
 
@@ -51,10 +43,6 @@ async fn flush_conn_transmits(
     }
 }
 
-/// Background QUIC connection driver loop.
-///
-/// Multiplexes concurrent bidirectional RPC streams onto a single QUIC connection,
-/// driving stream reads, writes, timeouts, and datagram ingestion.
 pub(crate) async fn run_client_driver(
     socket: Arc<UdpSocket>,
     mut endpoint: Endpoint,
@@ -73,10 +61,8 @@ pub(crate) async fn run_client_driver(
     let mut chunk_scratch_buf = Vec::with_capacity(65536);
 
     loop {
-        // Step 1: Drain pending transmits immediately
         flush_conn_transmits(&mut conn, &socket, &mut transmit_buf).await;
 
-        // Step 2: Determine next timeout deadline
         let now = Instant::now();
         let timeout_deadline = conn.poll_timeout();
         let sleep_duration = match timeout_deadline {
@@ -87,7 +73,6 @@ pub(crate) async fn run_client_driver(
             None => Duration::from_millis(100),
         };
 
-        // Step 3: Wait for events, commands, or timeouts
         tokio::select! {
             cmd_opt = command_rx.recv() => {
                 match cmd_opt {
@@ -102,7 +87,6 @@ pub(crate) async fn run_client_driver(
                             }
                         };
 
-                        // 1. Encode request headers into QPACK buffer directly from HeaderWorkspace
                         let mut header_buf = BytesMut::new();
                         encode_qpack_request(
                             &request.method,
@@ -114,7 +98,6 @@ pub(crate) async fn run_client_driver(
                         let mut send_buf = BytesMut::new();
                         encode_udp_frame(&UdpFrame::Headers(header_buf.freeze()), &mut send_buf);
 
-                        // 2. Wrap body frame if present
                         let b = request.body.as_slice();
                         if !b.is_empty() {
                             crate::udp::wire::encode_varint(0x00, &mut send_buf);
@@ -122,7 +105,6 @@ pub(crate) async fn run_client_driver(
                             send_buf.extend_from_slice(b);
                         }
 
-                        // 3. Write all encoded frames to the send stream
                         let mut written = 0;
                         let mut write_err = None;
                         while written < send_buf.len() {
@@ -145,7 +127,6 @@ pub(crate) async fn run_client_driver(
                             continue;
                         }
 
-                        // 4. Finish sending side of stream
                         let _ = conn.send_stream(stream_id).finish();
                         active_streams.insert(stream_id, ActiveStream { reply_tx });
                         flush_conn_transmits(&mut conn, &socket, &mut transmit_buf).await;
@@ -191,7 +172,6 @@ pub(crate) async fn run_client_driver(
             }
         }
 
-        // Step 4: Cancelled stream cleanup
         let cancelled_streams: Vec<StreamId> = active_streams
             .iter()
             .filter_map(|(&id, active)| {
@@ -216,7 +196,6 @@ pub(crate) async fn run_client_driver(
                 .stop(quinn_proto::VarInt::from_u32(0x10c));
         }
 
-        // Step 5: Poll and process internal QUIC connection events
         while let Some(event) = conn.poll() {
             match event {
                 Event::Stream(StreamEvent::Readable { id }) => {

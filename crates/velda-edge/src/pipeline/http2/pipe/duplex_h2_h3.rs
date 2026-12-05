@@ -1,9 +1,3 @@
-//! Layer 7 HTTP/2 to HTTP/3 Duplex Bridge Pipeline.
-//!
-//! Handles full-duplex bidirectional streaming (e.g. WebTransport / tunnel over QUIC)
-//! between downstream HTTP/2 client and upstream HTTP/3 QUIC connection with true
-//! concurrent streaming pumps and zero whole-payload buffering.
-
 use std::sync::Arc;
 
 use http::StatusCode;
@@ -16,7 +10,6 @@ use velda_http3::headers::sanitize_headers;
 use crate::pipeline::{DownstreamMeta, PipeOutcome};
 use crate::upstream::Http3Upstream;
 
-/// Serves a full-duplex HTTP/2 downstream stream bridged to an HTTP/3 QUIC backend.
 pub async fn serve(
     mut req_head: Http2ServerRequestHead,
     mut receiver: Http2StreamReceiver,
@@ -26,7 +19,6 @@ pub async fn serve(
     req_state: &velda_core::RequestState,
     plan: &velda_plugin::RoutePluginPlan,
 ) -> PipeOutcome {
-    // 1. Sanitize connection-specific headers forbidden by RFC 9114 §4.2
     sanitize_headers(&mut req_head.headers);
 
     // 3. Acquire pooled HTTP/3 client
@@ -57,7 +49,6 @@ pub async fn serve(
     };
     let upstream_addr = Some(client.target());
 
-    // 4. Fast-path: Ingest initial payload with opportunistic coalescing up to 64KB
     let (first_chunk, mut is_fin) = match receiver.recv_coalesced_chunk(65_536).await {
         Ok(Some(c)) => {
             let fin = receiver.is_end_stream();
@@ -79,7 +70,6 @@ pub async fn serve(
         }
     };
 
-    // Open progressive bidirectional HTTP/3 stream with fused initial chunk and optional FIN
     let h3_req_headers = if plan.post_response_hooks.is_some() {
         req_head.headers.clone()
     } else {
@@ -117,7 +107,6 @@ pub async fn serve(
     };
 
     let failed = {
-        // Task 1: Upload Pump (Downstream H2 -> Upstream H3 QUIC)
         let upload_task = async {
             if !is_fin {
                 let coalesce_limit = (upstream.config.max_body_size / 32).clamp(65_536, 262_144);
@@ -138,7 +127,6 @@ pub async fn serve(
             Ok::<(), ()>(())
         };
 
-        // Task 2: Download Pump (Upstream H3 QUIC -> Downstream H2 DATA frames)
         let download_task = async {
             let mut resp_stream = match response_rx.await {
                 Ok(Ok(r)) => r,

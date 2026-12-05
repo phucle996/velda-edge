@@ -1,11 +1,3 @@
-//! Auth0 ETP connection pool (`velda-etp::auth0`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::Auth0)
-//!         └──► Auth0EtpConfig (domain/endpoint, port, host_header, tls, client creds)
-//!                └──► Auth0Etp (StreamPool) -> acquire() -> StreamLease
-//! ```
-
 use std::fmt;
 use std::sync::Arc;
 

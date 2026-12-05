@@ -1,20 +1,3 @@
-//! Sharded Single-Flight Coordinator (`api_key_auth::inflight`).
-//!
-//! ```text
-//!   Cold Cache Miss (`fp: u128`, `tag7: u8`, `key_hex: [u8; 64]`)
-//!        │
-//!        ▼
-//!   InFlightCoordinator::lookup_coalesced()  [64 Shards x 64 Slots = 4,096 concurrent keys]
-//!        ├── [Leader]    ──► providers::lookup_api_key(etp, params, &key_hex).await
-//!        │                     ├─► Commit leader core lane via `cache.commit_outcome_on_lane`
-//!        │                     └─► Broadcast `(record_exp, ColdOutcome)` to Followers
-//!        ├── [Follower]  ──► Await broadcast -> Commit on Follower's own core lane -> return
-//!        └── [Saturated] ──► Direct `providers::lookup_api_key(...)` fallback
-//!
-//!   Shadow Stale Revalidation (`velda-shadow-{id}`):
-//!        └──► `revalidate_on_shadow()` -> lookup ETP -> commit back onto `origin_lane`
-//! ```
-
 use std::sync::Mutex;
 
 use rustc_hash::FxHashMap;
@@ -24,10 +7,8 @@ use velda_etp::EtpBackend;
 use super::cache::{ApiKeyCache, ColdOutcome};
 use super::providers::{self, ApiKeyCallParams};
 
-/// Number of cache-line-aligned single-flight mutex stripes.
 pub const INFLIGHT_SHARDS: usize = 64;
 
-/// Hard upper bound per shard to keep map growth strictly bounded (`4,096` total in-flight).
 pub const MAX_INFLIGHT_PER_SHARD: usize = 64;
 
 #[derive(Clone)]
@@ -47,7 +28,6 @@ struct InFlightShard {
     entries: Mutex<FxHashMap<u128, broadcast::Sender<BroadcastResult>>>,
 }
 
-/// Sharded single-flight coordinator keyed purely by 128-bit salted key fingerprint `fp: u128`.
 pub struct InFlightCoordinator {
     shards: Box<[InFlightShard]>,
 }
@@ -59,7 +39,6 @@ impl Default for InFlightCoordinator {
 }
 
 impl InFlightCoordinator {
-    /// Allocates 64 cache-line-aligned single-flight shards.
     pub fn new() -> Self {
         let mut shards = Vec::with_capacity(INFLIGHT_SHARDS);
         for _ in 0..INFLIGHT_SHARDS {
@@ -95,7 +74,6 @@ impl InFlightCoordinator {
         }
     }
 
-    /// Executes single-flight ETP lookup, committing the response onto both Leader & Follower lanes.
     #[allow(clippy::too_many_arguments)]
     pub async fn lookup_coalesced(
         &self,
@@ -195,7 +173,6 @@ impl Drop for InFlightLeaderGuard<'_> {
     }
 }
 
-/// Background shadow task entry renewing stale keys without blocking frontline traffic workers.
 pub async fn revalidate_on_shadow(
     backend: &EtpBackend,
     params: &ApiKeyCallParams,

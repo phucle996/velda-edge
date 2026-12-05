@@ -1,29 +1,9 @@
-//! Kafka ETP configuration parser (`KafkaEtpConfig`, `KafkaSaslMechanism`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::Kafka)
-//!         │
-//!         ├─► settings.brokers[] -> parse_endpoint_target() [default 9092]
-//!         ├─► fallback: resolve_endpoint() if brokers[] omitted
-//!         ├─► extract client_id (default "velda-edge")
-//!         ├─► parse sasl_mechanism ("none" | "plain" | "scram_sha_256" | "scram_sha_512")
-//!         │     └─► if != None: require non-empty sasl_username & sasl_password
-//!         └─► Ok(KafkaEtpConfig)
-//!
-//!   Parsed Configuration Layout:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ id | brokers | resolved_brokers | client_id                                │
-//!   │ sasl_mechanism | sasl_username | sasl_password | pool | tls                │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use serde::{Deserialize, Serialize};
 
 use crate::config::{EtpEntryConfig, EtpKind, EtpPoolSettings, parse_host_port_target};
 use crate::connect::{EtpTlsConfig, EtpTransportSecurity};
 use crate::error::EtpError;
 
-/// SASL authentication mechanism negotiated when opening a Kafka broker socket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KafkaSaslMechanism {
@@ -35,7 +15,6 @@ pub enum KafkaSaslMechanism {
 }
 
 impl KafkaSaslMechanism {
-    /// Strictly parses a SASL mechanism identifier.
     pub fn parse(raw: &str) -> Result<Self, EtpError> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "none" => Ok(Self::None),
@@ -48,7 +27,6 @@ impl KafkaSaslMechanism {
         }
     }
 
-    /// Canonical Kafka protocol SASL mechanism string.
     #[inline]
     pub const fn as_str(&self) -> &'static str {
         match self {
@@ -60,7 +38,6 @@ impl KafkaSaslMechanism {
     }
 }
 
-/// Tailored configuration for an Apache Kafka broker pool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KafkaEtpConfig {
     pub id: String,
@@ -75,7 +52,6 @@ pub struct KafkaEtpConfig {
 }
 
 impl KafkaEtpConfig {
-    /// Parses a [`KafkaEtpConfig`] from a validated [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         if entry.kind != EtpKind::Kafka {
             return Err(EtpError::KindMismatch {
@@ -210,7 +186,6 @@ mod tests {
         assert_eq!(plain.sasl_password, "secret");
         assert_eq!(plain.client_id, "velda-edge-01");
 
-        // Missing credentials rejected when SASL is enabled
         assert!(
             KafkaEtpConfig::from_entry(&make_kafka_entry(serde_json::json!({
                 "brokers": ["127.0.0.1:9092"],
@@ -229,7 +204,6 @@ mod tests {
             .is_err()
         );
 
-        // Invalid mechanism rejected
         assert!(
             KafkaEtpConfig::from_entry(&make_kafka_entry(serde_json::json!({
                 "brokers": ["127.0.0.1:9092"],

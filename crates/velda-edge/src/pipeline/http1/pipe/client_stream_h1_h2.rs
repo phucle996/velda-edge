@@ -1,31 +1,3 @@
-//! # Pipeline Strategy: `client_stream_h1_h2`
-//! ## L7 HTTP/1.1 Downstream ---> L7 HTTP/2 Upstream (Client Streaming Bridge)
-//!
-//! ```text
-//! [ Downstream Client (H1) ]          [ Velda Worker (Local Core) ]          [ Upstream Backend (H2) ]
-//!            │                                      │                                    │
-//!            │── 1. Request Head ──────────────────►│                                    │
-//!            │                                      │── 2. acquire_stream() ────────────►│ (Lease H2 multiplex stream)
-//!            │                                      │── 3. HEADERS (end_stream = false) ►│
-//!            │◄─ 4. 100 Continue (if Expect) ───────┤                                    │
-//!            │── 5. Chunk N (Data) ────────────────►│                                    │
-//!            │                                      │── 6. DATA Frame (end_stream = false)►│
-//!            │                      ... progressive client upload ...                    │
-//!            │── 7. Chunk 0 (EOF) ─────────────────►│                                    │
-//!            │                                      │── 8. DATA Frame (end_stream = true)►│
-//!            │                                      │◄─ 9. HEADERS (Response status) ────┤
-//!            │                                      │◄─ 10. DATA Frame (Response body) ──┤
-//!            │                                      ├── 11. Run Post-Response Plugins    │
-//!            │                                      │── 12. H2 stream closed ───────────►│ (H2 connection stays warm)
-//!            │◄─ 13. writev [ Head + Body ] ────────┤                                    │
-//!            ▼                                      ▼                                    ▼
-//! ```
-//!
-//! ### Microarchitectural Invariants:
-//! - **Multiplexed Ingest**: Translates H1 chunked input into H2 binary DATA frames with window flow control.
-//! - **Zero Buffer Bloat**: Forward loop consumes chunks progressively into active H2 stream credit.
-//! - **Zero-Copy Egress**: Vectored write (`write_vectored`) delivers response to downstream socket in 1 syscall.
-
 use std::sync::Arc;
 
 use bytes::{Bytes, BytesMut};
@@ -42,7 +14,6 @@ use velda_http2::config::Http2Config;
 use crate::pipeline::DownstreamMeta;
 use crate::upstream::Http2Upstream;
 
-/// Serves a client-streaming HTTP/1.1 downstream request bridged to an HTTP/2 backend.
 pub async fn serve<IO>(
     conn: &mut Http1ServerConnection<IO>,
     mut req_head: Http1ServerRequestHead,
@@ -55,7 +26,6 @@ pub async fn serve<IO>(
 where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    // 1. Handle Expect: 100-continue unblocking
     if req_head.is_expect_100_continue() && framing != Http1BodyFraming::Empty {
         if let Err(e) = conn.send_100_continue().await {
             tracing::debug!(error = %e, "Failed to send 100 Continue downstream");
@@ -91,7 +61,6 @@ where
     conn.last_upstream_ip = lease.endpoint.0;
     conn.last_upstream_port_be = lease.endpoint.1;
 
-    // 5. Initiate HTTP/2 stream
     let scheme = if upstream.is_tls() { "https" } else { "http" };
     let authority = req_head
         .headers
@@ -133,7 +102,6 @@ where
         }
     };
 
-    // 6. Pump downstream chunks to HTTP/2 DATA frames
     match framing {
         Http1BodyFraming::Chunked => {
             let mut decoder = ProgressiveChunkDecoder::new();
@@ -215,11 +183,9 @@ where
         Http1BodyFraming::Empty => {}
     }
 
-    // Conclude upload stream
     velda_http1::server::connection::tee_end(&mut conn.body_tee);
     let _ = send_stream.send_data(Bytes::new(), true);
 
-    // 7. Await response and return to downstream
     let mut response = response_future
         .await
         .map_err(|_| Http1Outcome::ConnectionClosed)?;

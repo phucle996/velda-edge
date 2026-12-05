@@ -1,22 +1,6 @@
-//! WAF Lite Configuration Schema & Semantic Validation.
-//!
-//! ```text
-//!  +─────────────────────────────────────────────────────────────────────────+
-//!  |                    WAF_LITE DECLARATIVE VALIDATION                      |
-//!  +─────────────────────────────────────────────────────────────────────────+
-//!  |                                                                         |
-//!  |  JSON Config ─► Deserialize WafLiteConfig { patterns }                  |
-//!  |                      │                                                  |
-//!  |                      └─ Validate, lowercase & deduplicate patterns      |
-//!  |                                                                         |
-//!  |  Zero built-in dictionaries: only user-configured patterns are kept.    |
-//!  +─────────────────────────────────────────────────────────────────────────+
-//! ```
-
 use super::config::WafLiteConfig;
 use crate::error::PluginError;
 
-/// Validates WAF Lite configuration strictly and deduplicates configured patterns.
 pub fn validate_waf_lite_config(
     plugin_id: &str,
     config_val: &serde_json::Value,

@@ -1,11 +1,8 @@
-//! Upstream gRPC Client Header Processing and RFC 9114 Sanitization over UDP.
-
 use http::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use velda_core::HeaderWorkspace;
 
 use crate::wire::GrpcWire;
 
-/// Prohibited connection-specific hop-by-hop headers per RFC 9114 Section 4.2.
 pub const HOP_BY_HOP: [HeaderName; 5] = [
     http::header::CONNECTION,
     HeaderName::from_static("keep-alive"),
@@ -14,7 +11,6 @@ pub const HOP_BY_HOP: [HeaderName; 5] = [
     http::header::UPGRADE,
 ];
 
-/// Sanitizes an outbound upstream gRPC header workspace over UDP/QUIC according to RFC 9114 Section 4.2.
 #[inline]
 pub fn sanitize_headers(headers: &mut HeaderWorkspace) {
     if headers.is_empty() {
@@ -28,7 +24,6 @@ pub fn sanitize_headers(headers: &mut HeaderWorkspace) {
     headers.clear_proto_mask_bits(crate::wire::GRPC_DISALLOWED_MASK);
 }
 
-/// Constructs a canonical baseline gRPC UDP upstream client [`HeaderWorkspace`].
 pub fn build_headers(authority: Option<&str>) -> HeaderWorkspace {
     let mut headers = HeaderWorkspace::empty(4);
     headers.insert(CONTENT_TYPE, GrpcWire::CONTENT_TYPE_VALUE);

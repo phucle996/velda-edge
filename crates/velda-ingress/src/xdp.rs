@@ -1,12 +1,9 @@
-//! Kernel-bypass XDP ingress listener coordination.
-
 use std::sync::Arc;
 use velda_xdp::{XdpConfig, XdpEngineKind, XdpListener};
 
 use crate::error::Result;
 use crate::sock::{TcpBinding, TcpIngress, UdpBinding, UdpIngress};
 
-/// Active XDP ingress listener coordinating eBPF attachment and companion sockets.
 #[derive(Debug)]
 pub struct XdpIngress {
     id: Arc<str>,
@@ -16,7 +13,6 @@ pub struct XdpIngress {
 }
 
 impl XdpIngress {
-    /// Binds an XDP listener and any required companion socket for a TCP listener shard.
     pub fn bind_tcp_shard(
         tcp_binding: TcpBinding,
         xdp_config: XdpConfig,
@@ -26,10 +22,9 @@ impl XdpIngress {
         let id: Arc<str> = Arc::from(tcp_binding.id.as_str());
         let xdp_listener = XdpListener::bind(xdp_config)?;
         let tcp_companion = match xdp_listener.config().engine_kind {
-            XdpEngineKind::PassFilter | XdpEngineKind::Sockmap => {
-                let ingress = TcpIngress::bind_shard(tcp_binding, shard_id, addr_override)?;
-                Some(Arc::new(ingress))
-            }
+            XdpEngineKind::PassFilter | XdpEngineKind::Sockmap => Some(Arc::new(
+                TcpIngress::bind_shard(tcp_binding, shard_id, addr_override)?,
+            )),
             XdpEngineKind::AfXdp => None,
         };
         Ok(Self {
@@ -40,7 +35,6 @@ impl XdpIngress {
         })
     }
 
-    /// Binds an XDP listener and any required companion socket for a UDP socket shard.
     pub fn bind_udp_shard(
         udp_binding: UdpBinding,
         xdp_config: XdpConfig,
@@ -50,10 +44,9 @@ impl XdpIngress {
         let id: Arc<str> = Arc::from(udp_binding.id.as_str());
         let xdp_listener = XdpListener::bind(xdp_config)?;
         let udp_companion = match xdp_listener.config().engine_kind {
-            XdpEngineKind::PassFilter | XdpEngineKind::Sockmap => {
-                let ingress = UdpIngress::bind_shard(udp_binding, shard_id, addr_override)?;
-                Some(Arc::new(ingress))
-            }
+            XdpEngineKind::PassFilter | XdpEngineKind::Sockmap => Some(Arc::new(
+                UdpIngress::bind_shard(udp_binding, shard_id, addr_override)?,
+            )),
             XdpEngineKind::AfXdp => None,
         };
         Ok(Self {
@@ -64,25 +57,21 @@ impl XdpIngress {
         })
     }
 
-    /// Listener identifier.
     #[inline]
     pub fn id(&self) -> &str {
         &self.id
     }
 
-    /// Underlying XDP listener instance.
     #[inline]
     pub fn xdp_listener(&self) -> &XdpListener {
         &self.xdp_listener
     }
 
-    /// Companion TCP socket ingress, if running in PassFilter or Sockmap mode.
     #[inline]
     pub fn tcp_companion(&self) -> Option<&Arc<TcpIngress>> {
         self.tcp_companion.as_ref()
     }
 
-    /// Companion UDP socket ingress, if running in PassFilter mode.
     #[inline]
     pub fn udp_companion(&self) -> Option<&Arc<UdpIngress>> {
         self.udp_companion.as_ref()

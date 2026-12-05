@@ -1,36 +1,16 @@
-//! CORS Preflight Configuration Schema & Semantic Validation.
-//!
-//! Enforces a strict declarative contract for CORS Preflight OPTIONS interception.
-//!
-//! # Strict Declarative Contract (Zero Silent Fallbacks)
-//! - **Explicit Origins**: `allowed_origins` must be non-empty (can include `"*"`, `"null"`, specific origins, or wildcard subdomains `https://*.example.com`).
-//! - **Security Invariant (RFC 6454 / W3C Fetch Spec)**: If `allow_credentials` is `true`, wildcard origin `"*"` and `"null"` are strictly forbidden to prevent credential exposure to arbitrary or sandboxed contexts.
-//! - **Origin Grammar**: Absolute origins must start with `http://` or `https://` and contain no path (`/`), query (`?`), fragment (`#`), or userinfo (`@`).
-//! - **Wildcard Subdomains**: Wildcards are restricted to subdomain prefixes (e.g. `https://*.example.com`). Arbitrary wildcard placements (e.g. `https://*.com` or `https://prefix*`) are rejected.
-//! - **Valid HTTP Methods**: Every entry in `allowed_methods` must be a valid RFC 9110 HTTP method token.
-//! - **Valid HTTP Header Names**: Every entry in `allowed_headers` must conform to RFC 9110 header token grammar.
-//! - **Max Age Bounds**: `max_age_secs` must not exceed 86,400 seconds (24 hours).
-
 use serde::{Deserialize, Serialize};
 
 use crate::error::PluginError;
 
-/// Production-grade declarative configuration for the CORS Preflight plugin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CorsPreflightConfig {
-    /// Allowed origin patterns (e.g. `["https://app.example.com", "https://*.corp.internal"]`).
     pub allowed_origins: Vec<String>,
-    /// Allowed HTTP request methods (e.g. `["GET", "POST", "PUT", "DELETE", "OPTIONS"]`).
     pub allowed_methods: Vec<String>,
-    /// Allowed request headers (e.g. `["Content-Type", "Authorization", "X-Custom-Header"]` or `["*"]`).
     pub allowed_headers: Vec<String>,
-    /// Whether downstream requests can include user credentials (cookies, HTTP auth).
     pub allow_credentials: bool,
-    /// Preflight cache duration in seconds (`Access-Control-Max-Age`).
     pub max_age_secs: u64,
 }
 
-/// Validates that an origin pattern conforms to RFC 6454 and security standards.
 fn validate_origin_pattern(
     pattern: &str,
     allow_credentials: bool,
@@ -43,7 +23,6 @@ fn validate_origin_pattern(
         )));
     }
 
-    // 1. Wildcard origin '*'
     if trimmed == "*" {
         if allow_credentials {
             return Err(PluginError::Config(format!(
@@ -53,7 +32,6 @@ fn validate_origin_pattern(
         return Ok(());
     }
 
-    // 2. Serialized 'null' origin
     if trimmed.eq_ignore_ascii_case("null") {
         if allow_credentials {
             return Err(PluginError::Config(format!(
@@ -63,7 +41,6 @@ fn validate_origin_pattern(
         return Ok(());
     }
 
-    // 3. Absolute URI scheme: must be http:// or https://
     let after_scheme = if let Some(rest) = trimmed.strip_prefix("https://") {
         rest
     } else if let Some(rest) = trimmed.strip_prefix("http://") {
@@ -80,7 +57,6 @@ fn validate_origin_pattern(
         )));
     }
 
-    // 4. Must not contain path '/', userinfo '@', query '?', or fragment '#'
     if after_scheme.contains('/')
         || after_scheme.contains('@')
         || after_scheme.contains('?')
@@ -91,7 +67,6 @@ fn validate_origin_pattern(
         )));
     }
 
-    // 5. Wildcard validation
     if after_scheme.contains('*') {
         if !after_scheme.starts_with("*.") {
             return Err(PluginError::Config(format!(
@@ -109,7 +84,6 @@ fn validate_origin_pattern(
     Ok(())
 }
 
-/// Helper to check if a method token is a standard/valid HTTP method.
 fn is_valid_http_method(m: &str) -> bool {
     let trimmed = m.trim();
     if trimmed.is_empty() {
@@ -120,7 +94,6 @@ fn is_valid_http_method(m: &str) -> bool {
         .all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-/// Helper to validate RFC 9110 header field name grammar: 1*tchar.
 fn is_valid_header_name(h: &str) -> bool {
     let trimmed = h.trim();
     if trimmed == "*" {
@@ -151,7 +124,6 @@ fn is_valid_header_name(h: &str) -> bool {
     })
 }
 
-/// Validates CORS Preflight configuration strictly according to production standards.
 pub fn validate_cors_preflight_config(
     plugin_id: &str,
     config_val: &serde_json::Value,
@@ -162,7 +134,6 @@ pub fn validate_cors_preflight_config(
         ))
     })?;
 
-    // 1. Validate Origins
     if cfg.allowed_origins.is_empty() {
         return Err(PluginError::Config(format!(
             "Plugin '{plugin_id}': allowed_origins cannot be empty"
@@ -173,7 +144,6 @@ pub fn validate_cors_preflight_config(
         validate_origin_pattern(origin, cfg.allow_credentials, plugin_id)?;
     }
 
-    // 2. Validate Methods
     if cfg.allowed_methods.is_empty() {
         return Err(PluginError::Config(format!(
             "Plugin '{plugin_id}': allowed_methods cannot be empty"
@@ -187,7 +157,6 @@ pub fn validate_cors_preflight_config(
         }
     }
 
-    // 3. Validate Headers
     for header in &cfg.allowed_headers {
         if !is_valid_header_name(header) {
             return Err(PluginError::Config(format!(
@@ -196,7 +165,6 @@ pub fn validate_cors_preflight_config(
         }
     }
 
-    // 4. Validate Max-Age (Bounded to 24h as modern browsers clamp preflight cache to 2-24h)
     if cfg.max_age_secs > 86400 {
         return Err(PluginError::Config(format!(
             "Plugin '{plugin_id}': max_age_secs ({}) exceeds maximum limit of 86,400s (24 hours)",

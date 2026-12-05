@@ -1,20 +1,3 @@
-//! # Canonical Pipeline Classification: Standard Pipe (Kernel Network Stack)
-//!
-//! ## Architectural Mechanism & Operating Principles
-//!
-//! Unlike **Acceleration Pipes** (`*_tcp_rdma`) that bypass the OS kernel via hardware RDMA Verbs,
-//! this is a **Standard Pipe** routing outbound byte traffic through the Linux kernel TCP network stack
-//! using pre-compiled socket acceleration flags (`TCP_NODELAY`, `TCP_FASTOPEN_CONNECT`,
-//! `TCP_NOTSENT_LOWAT`, `SO_BUSY_POLL`, `TCP_QUICKACK`, and BBR congestion control).
-//!
-//! ### Activation Conditions
-//! 1. **Upstream Configuration**: Route resolves to a raw upstream backend configured with `protocol.transport = "tcp"`.
-//! 2. **Transport & Framing**: Pure Layer 4 TCP byte stream proxying with zero TLS termination and zero application parsing.
-//! 3. **Zero-Copy Acceleration**: On Linux platforms, `forward_connection` utilizes the `splice(2)` syscall
-//!    to move byte streams directly between kernel socket pipe buffers without copying data into user-space RAM.
-//!
-//! Self-contained pipeline adhering to the Hourglass Architecture & Flat Workflow (`AGENTS.md` Sec 2.1–2.3).
-
 use std::sync::Arc;
 
 use velda_sock::Connection;
@@ -22,7 +5,6 @@ use velda_sock::Connection;
 use crate::runtime::pipeline::L4TcpConfig;
 use crate::upstream::raw::TcpUpstream;
 
-/// Serves a raw L4 TCP stream forwarded to an upstream TCP backend.
 #[allow(clippy::too_many_arguments)]
 pub async fn serve(
     conn: Connection,
@@ -43,16 +25,12 @@ pub async fn serve(
         "Proxying L4 TCP stream to upstream backend via forward_connection (Zero TLS)"
     );
 
-    // Step 1: Compute effective idle timeout and buffer sizing.
-    // Falls back to the upstream pool's configured idle timeout if not overridden on the listener.
     let idle_timeout = config.idle_timeout.or(Some(upstream.timeouts().idle));
     let buffer_size = config.copy_buffer_size;
 
     let ingress_nanos = velda_core::clock::now_unix_nanos();
     let (request_id, _) = velda_core::request_id::next_request_id(ingress_nanos);
 
-    // Step 2: Dispatch connection from upstream pool and bridge byte streams.
-    // Utilizes Linux splice(2) kernel zero-copy where available, falling back to chunked user-space copy.
     let result = upstream
         .dispatch_stream(|stream| async move {
             let upstream_addr = stream.peer_addr().ok();
@@ -61,8 +39,6 @@ pub async fn serve(
         })
         .await;
 
-    // Step 3: Emit exactly one connection-level access log record (L4 has no per-request framing).
-    // `method` stays Unknown: raw TCP carries no HTTP semantics.
     let (rx, tx, upstream_ip, upstream_port, completion, forward_err) = match result {
         Ok((Ok(stats), upstream_addr)) => {
             let (up_ip, up_port) = upstream_addr
@@ -135,7 +111,6 @@ pub async fn serve(
 
     match forward_err {
         None => {
-            // Step 4: Record transferred byte telemetry upon graceful stream closure.
             tracing::debug!(
                 upstream = %upstream_id,
                 peer_ip = %peer_ip,
@@ -146,7 +121,6 @@ pub async fn serve(
             );
         }
         Some(e) => {
-            // Step 5: Log abnormal connection termination (e.g. client reset, network drop, timeout).
             tracing::warn!(
                 error = %e,
                 upstream = %upstream_id,

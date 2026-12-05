@@ -1,30 +1,3 @@
-//! ClickHouse HTTP/1.1 Wire Framing & Keep-Alive Exchange (`clickhouse_log_shipper::wire`).
-//!
-//! ```text
-//!   Startup:
-//!     bake_insert_prefix(&etp.config, db, format) ──► immutable INSERT HTTP/1.1 header prefix
-//!     bake_ddl_request(&etp.config, db)           ──► complete CREATE TABLE HTTP/1.1 request
-//!
-//!   Per-Flush Hot Path:
-//!     head_buf <- prebaked_prefix + fast_write_u64(payload.len()) + "\r\n\r\n"
-//!         │
-//!         ▼
-//!     etp.acquire().await ──► ClickHouseLease (Slot[idx] in-place)
-//!         │
-//!         ├─► attempt 0..2: write head + body + flush -> httparse::Response + drain body
-//!         ├─► Io error (attempt 0) ─► lease.reconnect().await (in-place Slot[idx]) + retry
-//!         ├─► >= 500 / Connection: close / timeout ─► lease.recreate_in_background()
-//!         └─► Ok(status)
-//!
-//!   HTTP/1.1 Request Frame Layout:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ POST {base_path}/?query=INSERT... HTTP/1.1\r\nHost: {host_header}\r\n      │
-//!   │ Content-Type: {content_type}\r\nConnection: keep-alive\r\n                 │
-//!   │ {X-ClickHouse-User\r\n}{X-ClickHouse-Key\r\n}Content-Length: {N}\r\n\r\n   │
-//!   │ {RowBinary | JSONEachRow payload bytes}                                    │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;
 use std::time::Duration;
@@ -50,7 +23,6 @@ fn format_auth_headers(etp_cfg: &ClickHouseEtpConfig) -> String {
     auth
 }
 
-/// Pre-bakes the immutable `INSERT INTO ... FORMAT ...` header prefix ending at `Content-Length: `.
 pub fn bake_insert_prefix(
     etp_cfg: &ClickHouseEtpConfig,
     database: &str,
@@ -71,7 +43,6 @@ pub fn bake_insert_prefix(
     .into_bytes()
 }
 
-/// Pre-bakes the complete idempotent `CREATE TABLE IF NOT EXISTS` HTTP/1.1 request.
 pub fn bake_ddl_request(etp_cfg: &ClickHouseEtpConfig, database: &str) -> Vec<u8> {
     let auth = format_auth_headers(etp_cfg);
     let ddl_body = format!(
@@ -104,7 +75,6 @@ pub fn bake_ddl_request(etp_cfg: &ClickHouseEtpConfig, database: &str) -> Vec<u8
     ddl_request
 }
 
-/// Executes a pre-baked ClickHouse DDL HTTP/1.1 request over a pooled keep-alive lease.
 pub async fn ensure_table(
     etp: &Arc<ClickHouseEtp>,
     ddl_request: &[u8],
@@ -114,7 +84,6 @@ pub async fn ensure_table(
     send_clickhouse_request(etp, ddl_request, &[], resp_buf, request_timeout).await
 }
 
-/// Stamps `Content-Length` onto `head_buf` from `prebaked_prefix` and transmits `payload`.
 pub async fn push_batch(
     etp: &Arc<ClickHouseEtp>,
     prebaked_prefix: &[u8],
@@ -130,8 +99,6 @@ pub async fn push_batch(
     send_clickhouse_request(etp, head_buf, payload, resp_buf, request_timeout).await
 }
 
-/// Acquires an in-place `ClickHouseLease`, writes `req_head` (+ `req_body`), parses and drains
-/// the HTTP/1.1 response, and retries once via `lease.reconnect()` on initial I/O disconnect.
 pub async fn send_clickhouse_request(
     etp: &Arc<ClickHouseEtp>,
     req_head: &[u8],

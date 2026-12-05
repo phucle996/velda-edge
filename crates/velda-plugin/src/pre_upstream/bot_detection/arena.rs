@@ -1,25 +1,3 @@
-//! Two-Tier Progressive Escalation Memory: L1 Single-Cache-Line 448-Bit Bitfilter + L2 64-Shard Exact `(client_ip, ja4)` CLOCK Arena.
-//!
-//! ```text
-//! ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-//! │            L1 448-BIT BITFILTER + EPOCH (STRICT 64B = 1 CACHE LINE) + L2 ARENA          │
-//! ├─────────────────────────────────────────────────────────────────────────────────────────┤
-//! │  mix64(client_ip, ja4)                                                                  │
-//! │    │                                                                                    │
-//! │    ▼ L1BitFilter: [AtomicU64; 7] (448b) + epoch_tick_100ms: AtomicU64 (8B) = 64 bytes   │
-//! │    │   Lemire fast-range maps u32 halves into [0, 448) -> word = b >> 6, bit = b & 63   │
-//! │    ├── L1 miss (0) AND not suspicious (score < delay_score):                            │
-//! │    │     └──► Bypass L2 completely (1 cache-line load, zero writes, zero L2 contention) │
-//! │    └── L1 hit (1) OR suspicious (score >= delay_score):                                 │
-//! │          └──► L2 64-Shard CLOCK Arena (stores exact `client_ip: u128` + `ja4: u64`):    │
-//! │                 ├── Exact match + active window:                                        │
-//! │                 │     decayed_strike = strike - elapsed_100ms / decay_100ms             │
-//! │                 │     suspicious -> strike = min(decayed + 1, 15), set L1 bits          │
-//! │                 │     clean      -> keep decayed strike (stops mixed-request evasion)   │
-//! │                 └── Miss -> if suspicious: insert/CLOCK evict + set L1 bits             │
-//! └─────────────────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -30,10 +8,6 @@ const L1_BITS: u64 = (L1_WORDS * 64) as u64;
 const NUM_SHARDS: usize = 64;
 const SET_WAYS: usize = 8;
 
-/// Strict single 64-byte cache-line L1 Bloom-style bitfilter (`448` filter bits + `8`-byte epoch).
-///
-/// Clean requests only execute `AtomicU64::load(Relaxed)` within this single cache line, keeping it
-/// in the MESI `Shared` state across all worker cores with zero cross-core cache bouncing.
 #[repr(C, align(64))]
 struct L1BitFilter {
     words: [AtomicU64; L1_WORDS],
@@ -62,7 +36,6 @@ impl L1BitFilter {
     fn maybe_present(&self, key_hash: u64, now_tick_100ms: u64, window_ticks: u64) -> bool {
         let epoch = self.epoch_tick_100ms.load(Ordering::Relaxed);
         if now_tick_100ms.saturating_sub(epoch) >= window_ticks {
-            // Best-effort generation clear on window rollover so stale bits do not saturate 448 bits.
             if self
                 .epoch_tick_100ms
                 .compare_exchange(epoch, now_tick_100ms, Ordering::Relaxed, Ordering::Relaxed)
@@ -154,8 +127,6 @@ impl L2Shard {
         }
     }
 
-    /// Evaluates and updates L2 state cleanly for exact `(client_ip, ja4)`.
-    /// Returns `(current_strike, is_repeat_offender)`.
     fn record_or_check(
         &mut self,
         key_hash: u64,
@@ -211,7 +182,6 @@ impl L2Shard {
                     slot.last_tick_100ms = now_tick_100ms;
                     return (next, true);
                 } else {
-                    // Preserve active penalty while honoring decay so mixed clean/dirty traffic still slows down.
                     return (decayed, decayed > 0);
                 }
             }
@@ -221,7 +191,6 @@ impl L2Shard {
             return (0, false);
         }
 
-        // First active strike for this `(client_ip, ja4)` inside window: allocate empty, expired, or CLOCK-evicted slot.
         let target_way = if let Some(w) = empty_way {
             w
         } else if let Some(w) = expired_way {
@@ -252,7 +221,6 @@ impl L2Shard {
     }
 }
 
-/// Bounded L1 (448-bit Cache-Line Bitfilter + 8B Epoch = 64B) + L2 (64-Shard Exact `(client_ip, ja4)` Arena).
 pub(crate) struct EscalationArena {
     l1: L1BitFilter,
     shards: Box<[Mutex<L2Shard>]>,
@@ -286,9 +254,6 @@ impl EscalationArena {
         }
     }
 
-    /// Evaluates L1 448-bit filter first; touches L2 exact arena only when `suspicious` or L1 bit hits.
-    ///
-    /// Returns `(strike_level_0_to_15, has_active_history)`.
     #[inline]
     pub(crate) fn observe(
         &self,
@@ -329,7 +294,6 @@ impl EscalationArena {
     }
 }
 
-/// Returns coarse monotonic `100ms` ticks from `velda_core::clock`.
 #[inline(always)]
 pub(crate) fn monotonic_tick_100ms() -> u64 {
     velda_core::clock::now_unix_nanos() / 100_000_000

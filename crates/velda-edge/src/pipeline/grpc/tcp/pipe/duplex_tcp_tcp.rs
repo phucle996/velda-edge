@@ -1,17 +1,3 @@
-//! # Canonical Pipeline Classification: Standard Pipe (Kernel Network Stack)
-//!
-//! Unlike **Acceleration Pipes** (`*_tcp_rdma`) that bypass the OS kernel via hardware RDMA Verbs,
-//! this is a **Standard Pipe** routing outbound traffic through the Linux kernel TCP network stack
-//! using pre-compiled socket acceleration flags (`TCP_NODELAY`,
-//! `TCP_FASTOPEN_CONNECT`, `TCP_NOTSENT_LOWAT`, `SO_BUSY_POLL`, `TCP_QUICKACK`, `BBR`).
-//!
-//! ### Activation Conditions
-//! 1. **Upstream Configuration**: Route resolves to an upstream backend with `protocol.transport = "tcp"`.
-//! 2. **Transport & Framing**: Standard OS TCP sockets over IPv4/IPv6 with HTTP/2 binary framing.
-//! 3. **Pipe Pattern Match**: Upstream strategy explicitly configured as `Duplex` (Bidirectional streaming).
-//!
-//! Self-contained pipeline adhering to the Hourglass Architecture & Flat Workflow.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,13 +10,11 @@ use velda_grpc::tcp::server::stream::GrpcServerStream;
 use crate::pipeline::PipeOutcome;
 use crate::upstream::GrpcTcpUpstream;
 
-/// Serves a full-duplex bidirectional gRPC request over TCP forwarded to a gRPC TCP backend.
 pub async fn serve(
     mut server_stream: GrpcServerStream,
     upstream: &Arc<GrpcTcpUpstream>,
     config: &GrpcConfig,
 ) -> PipeOutcome {
-    // Stage 1: Lease pre-warmed connection handle from worker core lane shard without cross-thread lock contention.
     let client = match upstream.acquire(config).await {
         Ok(c) => c,
         Err(e) => {
@@ -55,7 +39,6 @@ pub async fn serve(
 
     let timeout = Duration::from_millis(config.max_call_duration_ms);
 
-    // Stage 2: Concurrently drive full-duplex bidirectional streaming bounded by call deadline.
     let workflow = async {
         let GrpcServerStream {
             head,
@@ -63,12 +46,10 @@ pub async fn serve(
             mut respond,
         } = server_stream;
 
-        // Step 1: Open upstream request stream directly from HeaderWorkspace
         let (upstream_resp_fut, mut upstream_send_stream) = client
             .open_stream(head.method, head.uri, head.headers, false)
             .await?;
 
-        // Step 2: Downstream -> Upstream pump task
         let client_to_upstream = async move {
             let mut bytes_rx: u64 = 0;
             if !receiver.is_end_stream() {
@@ -104,7 +85,6 @@ pub async fn serve(
             Ok::<u64, GrpcOutcome>(bytes_rx)
         };
 
-        // Step 3: Upstream -> Downstream pump task
         let upstream_to_client = async move {
             let mut response = upstream_resp_fut.await.map_err(GrpcOutcome::from_http2)?;
 
@@ -171,7 +151,6 @@ pub async fn serve(
             Ok::<(u64, velda_grpc::GrpcStatus), GrpcOutcome>((bytes_tx, grpc_status))
         };
 
-        // Step 4: Concurrently drive both stream directions
         let (bytes_rx, (bytes_tx, grpc_status)) =
             tokio::try_join!(client_to_upstream, upstream_to_client)?;
 

@@ -1,5 +1,3 @@
-//! API Metering, Billing Tiers, and Monetization Pre-Upstream Plugin.
-
 pub mod algorithm;
 pub mod arena;
 pub mod config;

@@ -1,24 +1,3 @@
-//! Fire-and-Forget Verbatim Shadow Mirror Dispatcher for All L7 Protocols (`pipeline::mirror`).
-//!
-//! ```text
-//!   Phase 4 ──► target_mask: u32 = [ mirror: u16 | primary: u16 ]
-//!   Phase 5 (`downstream.rs`)
-//!     ├─ primary_id (low u16)  ──► normal serving pipe (zero-copy primary path, untouched)
-//!     └─ mirror_id  (high u16 != 0xFFFF && != primary_id)  [#[cold]]
-//!           ├─ H3 / gRPC-UDP / Empty ──► dispatch_{http,grpc}_mirror() (verbatim L7Request)
-//!           └─ H1 / H2 / gRPC-TCP    ──► attach_*_mirror() attaches tee on ingress reader ──► TeeRx mpsc(65)
-//!                                                                                              │ (non-blocking)
-//!                                                                                              ▼
-//!                                                                                 velda-shadow-{i} (pooled acquire)
-//!                                                                                   ├─ HttpUpstream::{Http1, Http2, Http3}
-//!                                                                                   └─ GrpcUpstream::{Tcp, Udp}
-//!   Phase 6+ ──► primary_id (u16 only; mirror response drained & discarded)
-//! ```
-//!
-//! Enforces complete isolation from client latency and zero pipe coupling: mirrored requests are
-//! cloned verbatim without injecting extra headers, borrow warm pooled upstream connections via
-//! `upstream.acquire()`, and discard errors, timeouts, and response payloads.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -46,13 +25,10 @@ use crate::upstream::{
     HttpUpstream, LeaseGuard,
 };
 
-/// Bounded per-operation timeout for shadow upstream I/O (`1000 ms`).
 const MIRROR_TIMEOUT: Duration = Duration::from_millis(1000);
 
-/// Maximum idle wait between consecutive chunks received from the primary worker.
 const MIRROR_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Bounded stream queue capacity: 64 payload chunks + 1 reserved slot for terminal `End`/`Trailers`.
 const MIRROR_STREAM_QUEUE_CAP: usize = 65;
 
 enum TeeMsg {
@@ -119,7 +95,6 @@ fn dispatch_http_stream_mirror(
     }
 }
 
-/// Cold Phase-5 helper attaching verbatim HTTP/1.1 body/chunk mirroring at downstream ingress.
 #[cold]
 #[inline(never)]
 pub fn attach_h1_mirror<IO: AsyncRead + AsyncWrite + Unpin>(
@@ -153,7 +128,6 @@ pub fn attach_h1_mirror<IO: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-/// Cold Phase-5 helper attaching verbatim HTTP/2 stream mirroring on `Http2StreamReceiver`.
 #[cold]
 #[inline(never)]
 pub fn attach_h2_mirror(
@@ -186,7 +160,6 @@ pub fn attach_h2_mirror(
     }
 }
 
-/// Cold Phase-5 helper attaching verbatim gRPC-TCP stream mirroring on `Http2StreamReceiver`.
 #[cold]
 #[inline(never)]
 pub fn attach_grpc_tcp_mirror(
@@ -239,7 +212,6 @@ pub fn attach_grpc_tcp_mirror(
     }
 }
 
-/// Cold Phase-5 helper offloading a buffered verbatim L7 HTTP mirror request onto `velda-shadow-{i}`.
 #[cold]
 #[inline(never)]
 pub fn dispatch_http_mirror(
@@ -296,7 +268,6 @@ pub fn dispatch_http_mirror(
     }
 }
 
-/// Cold Phase-5 helper offloading a buffered verbatim L7 gRPC mirror request onto `velda-shadow-{i}`.
 #[cold]
 #[inline(never)]
 pub fn dispatch_grpc_mirror(

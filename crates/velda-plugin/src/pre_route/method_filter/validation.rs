@@ -1,22 +1,6 @@
-//! HTTP Method Filter Configuration Schema & Semantic Validation.
-//!
-//! ```text
-//!  +─────────────────────────────────────────────────────────────────────────+
-//!  |                  METHOD_FILTER DECLARATIVE VALIDATION                   |
-//!  +─────────────────────────────────────────────────────────────────────────+
-//!  |                                                                         |
-//!  |  JSON Config ─► Deserialize MethodFilterConfig { allowed_methods }      |
-//!  |                      │                                                  |
-//!  |                      ├─ 1. Verify allowed_methods is non-empty          |
-//!  |                      ├─ 2. Verify RFC 9110 token grammar per entry      |
-//!  |                      └─ 3. Uppercase, sort_unstable & deduplicate       |
-//!  +─────────────────────────────────────────────────────────────────────────+
-//! ```
-
 use super::config::MethodFilterConfig;
 use crate::error::PluginError;
 
-/// Returns `true` if `s` is a valid non-empty RFC 9110 HTTP token.
 fn is_valid_method_token(s: &str) -> bool {
     !s.is_empty()
         && s.bytes().all(|b| {
@@ -41,7 +25,6 @@ fn is_valid_method_token(s: &str) -> bool {
         })
 }
 
-/// Validates Method Filter configuration strictly and deduplicates allowed HTTP methods.
 pub fn validate_method_filter_config(
     plugin_id: &str,
     config_val: &serde_json::Value,

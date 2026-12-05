@@ -1,27 +1,9 @@
-//! PostgreSQL ETP configuration parser (`PostgresEtpConfig`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::Postgres)
-//!         │
-//!         ├─► entry.validate() + resolve_endpoint() ──► (host, port) [default 5432]
-//!         ├─► extract username, password, database, application_name
-//!         └─► Ok(PostgresEtpConfig)
-//!
-//!   Parsed Configuration Layout:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ id | host | port | username | password | database | application_name       │
-//!   │ pool: EtpPoolSettings (pool_size, connect_timeout_ms, idle_timeout_ms)     │
-//!   │ tls: Option<EtpTlsConfig>                                                  │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use serde::{Deserialize, Serialize};
 
 use crate::config::{EtpEntryConfig, EtpKind, EtpPoolSettings};
 use crate::connect::{EtpTlsConfig, EtpTransportSecurity};
 use crate::error::EtpError;
 
-/// Tailored configuration for a PostgreSQL external third-party pool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostgresEtpConfig {
     pub id: String,
@@ -37,7 +19,6 @@ pub struct PostgresEtpConfig {
 }
 
 impl PostgresEtpConfig {
-    /// Parses a [`PostgresEtpConfig`] from a validated [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         if entry.kind != EtpKind::Postgres {
             return Err(EtpError::KindMismatch {

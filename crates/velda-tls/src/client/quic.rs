@@ -1,5 +1,3 @@
-//! QUIC TLS client configuration bridge.
-
 use std::sync::Arc;
 
 use quinn_proto::ClientConfig as QuinnClientConfig;
@@ -8,7 +6,6 @@ use rustls::ClientConfig as RustlsClientConfig;
 
 use crate::error::TlsError;
 
-/// Compiles an active [`RustlsClientConfig`] into a QUIC [`QuinnClientConfig`].
 pub fn build_quic_client_config(
     rustls_config: Arc<RustlsClientConfig>,
 ) -> Result<QuinnClientConfig, TlsError> {

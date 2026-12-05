@@ -1,14 +1,5 @@
-//! Downstream gRPC Path Parsing and Security Validation over UDP (RFC 9114 / gRPC-over-HTTP3).
-
 use crate::outcome::GrpcOutcome;
 
-/// Parses and validates a gRPC request URI path into `(service, method)` components over UDP.
-///
-/// Invariants:
-/// - Path MUST start with `/` (e.g. `/helloworld.Greeter/SayHello`).
-/// - Path MUST contain exactly one separating `/` between service and method (`/{service}/{method}`).
-/// - Service and Method components MUST NOT be empty.
-/// - Rejects directory traversals (`..`), backslashes (`\`), and null bytes (`\0`).
 #[inline]
 pub fn parse_grpc_path(path: &str) -> Result<(&str, &str), GrpcOutcome> {
     let bytes = path.as_bytes();
@@ -24,7 +15,6 @@ pub fn parse_grpc_path(path: &str) -> Result<(&str, &str), GrpcOutcome> {
         ));
     }
 
-    // Strip leading slash
     let remainder = &path[1..];
     let Some(slash_idx) = remainder.find('/') else {
         return Err(GrpcOutcome::Protocol(

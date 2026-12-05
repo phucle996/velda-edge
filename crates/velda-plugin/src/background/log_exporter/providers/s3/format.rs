@@ -1,5 +1,3 @@
-//! Direct Pointer-Stamping NDJSON Formatter & Compressor for S3 Objects.
-
 use std::io::Write;
 
 use flate2::Compression;
@@ -58,7 +56,6 @@ unsafe fn write_json_escaped_ptr(ptr: *mut u8, s: &[u8]) -> usize {
     p as usize - ptr as usize
 }
 
-/// Encodes telemetry batches as NDJSON directly into `out` via pointer stamping.
 #[inline(never)]
 pub fn format_ndjson(batches: &[TelemetryBatch], out: &mut Vec<u8>) -> usize {
     let total_recs: usize = batches.iter().map(|b| b.len()).sum();
@@ -184,7 +181,6 @@ pub fn format_ndjson(batches: &[TelemetryBatch], out: &mut Vec<u8>) -> usize {
     count
 }
 
-/// Compresses `raw` according to `compression` into `out` (returns object file extension).
 pub fn compress_object<'a>(
     raw: &'a [u8],
     compression: S3Compression,

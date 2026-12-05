@@ -1,10 +1,3 @@
-//! Layer 7 gRPC over UDP to UDP (QUIC) Buffered Pipeline.
-//!
-//! Handles standard Unary request-response RPCs forwarded natively over upstream
-//! gRPC over UDP / QUIC connections.
-//!
-//! Self-contained pipeline adhering to the Hourglass Architecture & Flat Workflow.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,7 +8,6 @@ use velda_grpc::udp::client::connector::GrpcUdpClient;
 
 use crate::upstream::GrpcUdpUpstream;
 
-/// Dispatches a buffered gRPC request over UDP / QUIC within configured timeout and message limits.
 async fn pipe_buffered_wire(
     client: &GrpcUdpClient,
     req: &L7Request,
@@ -24,7 +16,6 @@ async fn pipe_buffered_wire(
     let timeout = Duration::from_millis(config.max_call_duration_ms);
 
     let workflow = async {
-        // Step 1: Validate downstream request LPM frame if body present
         let b = req.body.as_slice();
         if !b.is_empty() {
             if b.len() >= 5 {
@@ -38,10 +29,8 @@ async fn pipe_buffered_wire(
             }
         }
 
-        // Step 2: Dispatch through multiplexed QUIC client
         let resp = client.send_request(req.clone()).await?;
 
-        // Step 3: Validate upstream response LPM frame if body present
         let b = resp.body.as_slice();
         if !b.is_empty() {
             if b.len() >= 5 {
@@ -63,7 +52,6 @@ async fn pipe_buffered_wire(
         .map_err(|_| GrpcOutcome::Timeout)?
 }
 
-/// Serves a buffered gRPC request over UDP forwarded to a gRPC UDP backend.
 pub async fn serve(
     req: &L7Request,
     upstream: &Arc<GrpcUdpUpstream>,
@@ -84,7 +72,6 @@ pub async fn serve(
 
     let mut pipe_res = pipe_buffered_wire(&client, req, config).await;
 
-    // Self-Healing Retry:
     // If upstream QUIC connection dropped or reset, acquire a fresh client and retry once.
     if let Err(ref e) = pipe_res
         && e.is_stale_or_refused()

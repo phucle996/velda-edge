@@ -1,10 +1,3 @@
-//! Layer 7 gRPC over TCP to UDP (QUIC) Duplex Bridge Pipeline.
-//!
-//! Handles full-duplex bidirectional streaming RPCs where downstream gRPC requests over TCP / HTTP/2
-//! are bridged and forwarded over upstream gRPC UDP / QUIC connections.
-//!
-//! Self-contained pipeline adhering to the Hourglass Architecture & Flat Workflow.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,7 +11,6 @@ use velda_grpc::udp::client::connector::GrpcUdpClient;
 use crate::pipeline::PipeOutcome;
 use crate::upstream::GrpcUdpUpstream;
 
-/// Dispatches a bidirectional streaming gRPC request over UDP / QUIC.
 async fn pipe_duplex_udp(
     client: &GrpcUdpClient,
     req: &L7Request,
@@ -29,7 +21,6 @@ async fn pipe_duplex_udp(
     let workflow = async {
         let resp = client.send_request(req.clone()).await?;
 
-        // Validate response LPM length if present
         let b = resp.body.as_slice();
         if !b.is_empty() && b.len() >= 5 {
             let declared_len = u32::from_be_bytes([b[1], b[2], b[3], b[4]]) as usize;
@@ -46,7 +37,6 @@ async fn pipe_duplex_udp(
         .map_err(|_| GrpcOutcome::Timeout)?
 }
 
-/// Serves a full-duplex bidirectional gRPC request over TCP bridged to a gRPC UDP / QUIC backend.
 pub async fn serve(
     mut server_stream: GrpcServerStream,
     upstream: &Arc<GrpcUdpUpstream>,
@@ -105,7 +95,6 @@ pub async fn serve(
 
     let mut pipe_res = pipe_duplex_udp(&client, &l7_req, config).await;
 
-    // 1-Shot Self-Healing Retry
     if let Err(ref e) = pipe_res
         && e.is_stale_or_refused()
     {

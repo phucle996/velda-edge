@@ -1,9 +1,3 @@
-//! Self-Contained Auth0 JWKS Fetch & Parse Adapter (`jwt_auth::providers::auth0`).
-//!
-//! ```text
-//!   Auth0Etp::acquire() ──► StreamLease ──► GET {path | /.well-known/jwks.json} ──► JWKS Keys
-//! ```
-
 use std::fmt::Write as _;
 use std::str::FromStr;
 use std::time::Duration;

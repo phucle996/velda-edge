@@ -1,5 +1,3 @@
-//! Shared utilities, memory tracking allocators, and test fixtures for velda-tls benchmarks.
-
 #![allow(dead_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -12,10 +10,6 @@ use rustls::client::ClientSessionMemoryCache;
 use tokio_rustls::TlsConnector;
 use velda_tls::pem::parse_ca_bundle_pem;
 use velda_tls::{ServerTlsConfig, SniResolver, TlsServerEngine, TlsServerParams};
-
-// ============================================================================
-// Memory Tracking Allocator
-// ============================================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AllocSnapshot {
@@ -76,11 +70,13 @@ impl CountingAllocator {
     }
 }
 
+// SAFETY: Delegates directly to std::alloc::System while updating lock-free atomic counters.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let size = layout.size() as u64;
         self.alloc_count.fetch_add(1, Ordering::SeqCst);
         self.bytes_allocated.fetch_add(size, Ordering::SeqCst);
+        // SAFETY: Caller upholds GlobalAlloc::alloc layout preconditions.
         unsafe { System.alloc(layout) }
     }
 
@@ -88,23 +84,19 @@ unsafe impl GlobalAlloc for CountingAllocator {
         let size = layout.size() as u64;
         self.dealloc_count.fetch_add(1, Ordering::SeqCst);
         self.bytes_deallocated.fetch_add(size, Ordering::SeqCst);
+        // SAFETY: ptr and layout were allocated by System.alloc in this GlobalAlloc impl.
         unsafe { System.dealloc(ptr, layout) }
     }
 }
 
-// ============================================================================
-// Fixture Helpers
-// ============================================================================
-
-/// Generates a test self-signed certificate and private key for given Subject Alternative Names (SANs).
 pub fn make_test_cert(sans: Vec<String>) -> (String, String) {
     let certified_key = generate_simple_self_signed(sans).unwrap();
-    let cert_pem = certified_key.cert.pem();
-    let key_pem = certified_key.signing_key.serialize_pem();
-    (cert_pem, key_pem)
+    (
+        certified_key.cert.pem(),
+        certified_key.signing_key.serialize_pem(),
+    )
 }
 
-/// Builds a test `TlsServerEngine` configured for "api.example.com" and "*.example.com".
 pub fn make_test_server(cores: usize, ram_bytes: usize) -> (TlsServerEngine, String) {
     let (cert_pem, key_pem) = make_test_cert(vec![
         "api.example.com".into(),
@@ -131,7 +123,6 @@ pub fn make_test_server(cores: usize, ram_bytes: usize) -> (TlsServerEngine, Str
     (engine, cert_pem)
 }
 
-/// Builds a client `TlsConnector` trusting the provided CA certificate and optionally enabling session cache.
 pub fn make_test_client(cert_pem: &str, with_session_cache: bool) -> TlsConnector {
     let root_store = parse_ca_bundle_pem(cert_pem).unwrap();
     let mut client_config = ClientConfig::builder_with_provider(Arc::new(
@@ -151,7 +142,6 @@ pub fn make_test_client(cert_pem: &str, with_session_cache: bool) -> TlsConnecto
     TlsConnector::from(Arc::new(client_config))
 }
 
-/// Builds a client `TlsConnector` that trusts the provided CA PEM and configures ALPN.
 pub fn make_client_connector(ca_pem: &str, alpn: Option<Vec<&str>>) -> TlsConnector {
     let root_store = parse_ca_bundle_pem(ca_pem).expect("Failed to parse CA bundle");
     let mut client_config = ClientConfig::builder_with_provider(Arc::new(
@@ -169,7 +159,6 @@ pub fn make_client_connector(ca_pem: &str, alpn: Option<Vec<&str>>) -> TlsConnec
     TlsConnector::from(Arc::new(client_config))
 }
 
-/// Builds an mTLS client `TlsConnector` presenting a client certificate to the server.
 pub fn make_mtls_client_connector(
     ca_pem: &str,
     client_cert_pem: &str,
@@ -198,7 +187,6 @@ pub fn make_mtls_client_connector(
     TlsConnector::from(Arc::new(client_config))
 }
 
-/// Builds an in-memory `SniResolver` populated with `count` distinct certificates.
 pub fn build_test_sni_resolver(count: usize) -> SniResolver {
     let mut resolver = SniResolver::new();
     let (cert_pem, key_pem) = make_test_cert(vec!["base.test".into()]);

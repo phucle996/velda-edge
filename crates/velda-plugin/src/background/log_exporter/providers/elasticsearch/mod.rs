@@ -1,5 +1,3 @@
-//! Elasticsearch / OpenSearch Access Log Provider (`log_exporter::providers::elasticsearch`).
-
 pub mod format;
 pub mod wire;
 

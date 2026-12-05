@@ -1,24 +1,3 @@
-//! Unified JWT Authentication Pre-Upstream Plugin (`jwt_auth::plugin`).
-//!
-//! ```text
-//!                      UNIFIED JWT AUTH ARCHITECTURE (1 PLUGIN)
-//!
-//!   Config (`mode`: internal[0] | external[1] bit on L1D)
-//!     ├─► MODE_INTERNAL (0): Static key pinned at boot (`pbww() == 0`, 0 network I/O)
-//!     └─► MODE_EXTERNAL (1): Borrows ETP Lease in Shadow (`pbww() > 0`, `coarse_sec()` loop)
-//!                           └─► providers/<etp_kind> ──► JwksStore (ArcSwap<JwksKeyTable>)
-//!
-//!   Hot Path (`on_upstream_request` on `velda-worker`):
-//!     1. Prefetch L1D JwtCache control block + extract token from Header / Cookie / Query
-//!     2. Convert JWT -> `fp: u128`, check L3 `JwtCache` against `JwksStore` key_tags
-//!          ├─ [Positive Hit] ──► `insert_prehashed` headers & Continue
-//!          ├─ [Reject]       ──► 401 / 403
-//!          └─ [Cache Miss]   ──► Decode header alg (`u4`) & kid (`u64` w/ boot_salt)
-//!                                  └─► Scan L1D `tags & valid_mask` -> verify byte arena
-//!                                        ├─ Valid -> commit `key_tag` + Continue
-//!                                        └─ Fail  -> commit bounded reject (skip NoActiveKeys)
-//! ```
-
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -45,7 +24,6 @@ const WWW_AUTH_MISSING: HeaderValue = HeaderValue::from_static("Bearer realm=\"v
 const WWW_AUTH_INVALID: HeaderValue = HeaderValue::from_static("Bearer error=\"invalid_token\"");
 const UNKNOWN_KID_RESYNC_COOLDOWN_SECS: u64 = 2;
 
-/// Pre-compiled token extraction source using pre-hashed [`HeaderKey`] descriptors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenSource {
     Header { key: HeaderKey, prefix: Box<str> },
@@ -71,8 +49,6 @@ fn is_supported_jwt_etp(backend: &EtpBackend) -> bool {
     )
 }
 
-/// Self-contained JWT authentication plugin supporting static keys (`internal`)
-/// and ETP-backed background rotation (`external`) with isolated `JwksStore`.
 #[repr(C, align(64))]
 pub struct JwtAuthPlugin {
     pub cache: JwtCache,
@@ -100,7 +76,6 @@ pub struct JwtAuthPlugin {
 }
 
 impl JwtAuthPlugin {
-    /// Deserializes and constructs a [`JwtAuthPlugin`] from a [`PluginConfig`].
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let cfg = super::validation::validate_jwt_auth_config(&config.id, &config.config).map_err(
             |e| {
@@ -246,8 +221,6 @@ impl JwtAuthPlugin {
         })
     }
 
-    /// Triggers at most one Shadow JWKS sync every `UNKNOWN_KID_RESYNC_COOLDOWN_SECS` when an
-    /// unrecognized `kid` arrives in `external` mode, using 0 blocking I/O on the Frontline thread.
     #[inline]
     fn maybe_trigger_unknown_kid_sync(&self, now_sec: u64) {
         if self.mode_bit != MODE_EXTERNAL || self.task_weight == 0 {
@@ -267,7 +240,6 @@ impl JwtAuthPlugin {
         }
     }
 
-    /// Executes one key-fetch and atomic [`JwksStore`] swap against the attached ETP instance.
     pub async fn sync_keys_once(&self) -> Result<bool, PluginError> {
         let etp = self.attached_etp.get().ok_or_else(|| {
             PluginError::Config(format!(
@@ -305,7 +277,6 @@ impl JwtAuthPlugin {
         Ok(changed)
     }
 
-    /// Scans L2-warm `HeaderWorkspace` and URI using pre-compiled `TokenSource` order.
     #[inline]
     fn extract_token<'a>(&self, req: &'a L7Request) -> Option<&'a str> {
         for src in &self.token_sources {
@@ -500,14 +471,12 @@ impl PreUpstreamPlugin for JwtAuthPlugin {
     }
 
     fn on_upstream_request(&self, req: &mut L7Request, _targets: &mut u32) -> Action {
-        // 1. Pull 64B JwtCache control block into L1D (`_MM_HINT_T0`)
         self.cache.prefetch_control_l1();
 
         let now = req.ingress_time_sec();
         let table_guard = self.key_store.load();
         let cache_enabled = self.cache.is_enabled();
 
-        // 2. Check L3 JwtCache via zero-atomic `lookup_and_apply` against JwksStore key_tags
         let fp = if cache_enabled {
             let fp = {
                 let Some(token_str) = self.extract_token(req) else {
@@ -543,8 +512,6 @@ impl PreUpstreamPlugin for JwtAuthPlugin {
             return Self::reject_invalid_token(req);
         }
 
-        // 3. Cache Miss (or uncached `cache_ttl_secs: 0` hot path): verify signature via L1D/L3 JwksStore + per-slot u4 alg.
-        // Kept non-#[cold] so uncached traffic avoids `.text.unlikely` / `-Os` degradation.
         let policy = JwtValidationPolicy {
             boot_salt: self.cache.boot_salt(),
             key_table: &table_guard,
@@ -815,7 +782,6 @@ mod tests {
             .unwrap();
         assert!(plugin.sync_keys_once().await.unwrap());
 
-        // Token signed with Vault-supplied HS512 key (different alg from static HS256!) verifies 200
         let vault_tok = create_hs_token(
             JwtAlgorithm::HS512,
             Some("vault-hs512-v2"),
@@ -937,7 +903,6 @@ mod tests {
             .spawn_task(&crate::task::current_task_handle(), rx)
             .unwrap();
 
-        // Wait for initial sync (fetch #1 -> kid v1)
         for _ in 0..40 {
             if fetch_count.load(AtomicOrdering::SeqCst) >= 1 && plugin.key_store.load().has_keys() {
                 break;
@@ -970,7 +935,6 @@ mod tests {
         };
 
         let mut up = 0;
-        // Flood UnknownKid inside cooldown -> triggers only ONE immediate background sync
         let mut req1 = mk_req(&tok_v2, 1_700_000_000);
         assert!(matches!(
             plugin.on_upstream_request(&mut req1, &mut up),
@@ -982,7 +946,6 @@ mod tests {
             Action::Status(InternalStatus::Unauthorized)
         ));
 
-        // Shadow wakes immediately without waiting 300s and loads v2 (fetch #2)
         for _ in 0..40 {
             if fetch_count.load(AtomicOrdering::SeqCst) >= 2 {
                 break;
@@ -991,7 +954,6 @@ mod tests {
         }
         assert_eq!(fetch_count.load(AtomicOrdering::SeqCst), 2);
 
-        // Give store a moment to finish swapping after fetch #2
         for _ in 0..40 {
             let mut req3 = mk_req(&tok_v2, 1_700_000_001);
             if matches!(

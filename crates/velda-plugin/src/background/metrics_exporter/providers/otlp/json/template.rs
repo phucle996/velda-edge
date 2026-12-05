@@ -1,20 +1,3 @@
-//! OpenTelemetry ResourceMetrics JSON Formatter (`metrics_exporter::providers::otlp::json::template`).
-//!
-//! ```text
-//!   [Initialization: OtlpJsonTemplate::new(service_name, temporality)]
-//!   Pre-bakes static JSON fragments:
-//!   ├── root_header (service.name, scope, velda.requests.total Sum header + temporality)
-//!   ├── req_tails[64 * 41]:  b"\",\"attributes\":[...,\"internal_status\":\"...\"}]}"
-//!   ├── active_tails[64] / rx_tails[64] / tx_tails[64]
-//!   └── metric separators + ROOT_FOOTER
-//!
-//!   [Runtime: format_into()]
-//!   1. fast_format_ts_19digits_simd(ts)
-//!   2. For each PipelineSnapshot: bit-scan `p.status_mask` (`trailing_zeros`, `mask &= mask - 1`)
-//!      └── copy prefix + fast_write_u64(count) + prebaked req_tails[pipe * COUNT + idx]
-//!   3. Emit active_streams / bytes_rx / bytes_tx
-//! ```
-
 use velda_core::lut::decimal::{fast_format_ts_19digits_simd, fast_write_i64, fast_write_u64};
 use velda_core::lut::{InternalStatus, PipeKind};
 use velda_observability::MetricsSnapshot;
@@ -28,7 +11,6 @@ const METRIC3_TO_METRIC4_DELTA: &[u8] = b"]}},{\"name\":\"velda.bytes_transmitte
 const METRIC3_TO_METRIC4_CUMULATIVE: &[u8] = b"]}},{\"name\":\"velda.bytes_transmitted_total\",\"description\":\"Total bytes transmitted to downstream clients\",\"unit\":\"By\",\"sum\":{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[";
 const ROOT_FOOTER: &[u8] = b"]}}]}]}]}";
 
-/// Pre-baked static chunk interleaving template for OpenTelemetry ResourceMetrics JSON.
 pub struct OtlpJsonTemplate {
     temporality: OtlpTemporality,
     root_header: Vec<u8>,
@@ -39,7 +21,6 @@ pub struct OtlpJsonTemplate {
 }
 
 impl OtlpJsonTemplate {
-    /// Constructs a new [`OtlpJsonTemplate`] with pre-baked JSON chunks.
     pub fn new(service_name: &str, temporality: OtlpTemporality) -> Self {
         let agg = match temporality {
             OtlpTemporality::Delta => "1",
@@ -54,7 +35,6 @@ impl OtlpJsonTemplate {
         root_header.extend_from_slice(agg.as_bytes());
         root_header.extend_from_slice(b",\"isMonotonic\":true,\"dataPoints\":[");
 
-        // 1. Pre-bake 64 * InternalStatus::COUNT requests tails
         let mut req_tails = Vec::with_capacity(PipeKind::COUNT * InternalStatus::COUNT);
         for &pipe in &PipeKind::ALL {
             let down = pipe.downstream_protocol().as_str();
@@ -79,7 +59,6 @@ impl OtlpJsonTemplate {
             }
         }
 
-        // 2. Pre-bake 64 active streams & bytes tails
         let mut active_tails = Vec::with_capacity(PipeKind::COUNT);
         let mut rx_tails = Vec::with_capacity(PipeKind::COUNT);
         let mut tx_tails = Vec::with_capacity(PipeKind::COUNT);
@@ -112,7 +91,6 @@ impl OtlpJsonTemplate {
         }
     }
 
-    /// Formats a snapshot into `buf` using bit-scan filtering on `p.status_mask`.
     pub fn format_into(&self, snapshot: &MetricsSnapshot, buf: &mut Vec<u8>) {
         buf.clear();
         buf.reserve(64 * 1024);
@@ -137,10 +115,8 @@ impl OtlpJsonTemplate {
         prefix_next[18..37].copy_from_slice(&ts_bytes);
         prefix_next[37..48].copy_from_slice(b"\",\"asInt\":\"");
 
-        // 1. Root Header & Metric 1 Header
         buf.extend_from_slice(&self.root_header);
 
-        // Metric 1: velda.requests.total (sparse active status bitmask entries)
         let mut first = true;
         for p in &snapshot.pipelines {
             let base = (p.pipe as usize) * InternalStatus::COUNT;
@@ -159,7 +135,6 @@ impl OtlpJsonTemplate {
             }
         }
 
-        // 2. Metric 2: velda.active_streams
         buf.extend_from_slice(METRIC1_TO_METRIC2);
         first = true;
         for (p, tail) in snapshot.pipelines.iter().zip(&self.active_tails) {
@@ -173,7 +148,6 @@ impl OtlpJsonTemplate {
             buf.extend_from_slice(tail);
         }
 
-        // 3. Metric 3: velda.bytes_received_total
         let rx_sep = match self.temporality {
             OtlpTemporality::Delta => METRIC2_TO_METRIC3_DELTA,
             OtlpTemporality::Cumulative => METRIC2_TO_METRIC3_CUMULATIVE,
@@ -191,7 +165,6 @@ impl OtlpJsonTemplate {
             buf.extend_from_slice(tail);
         }
 
-        // 4. Metric 4: velda.bytes_transmitted_total
         let tx_sep = match self.temporality {
             OtlpTemporality::Delta => METRIC3_TO_METRIC4_DELTA,
             OtlpTemporality::Cumulative => METRIC3_TO_METRIC4_CUMULATIVE,
@@ -209,11 +182,9 @@ impl OtlpJsonTemplate {
             buf.extend_from_slice(tail);
         }
 
-        // 5. Close JSON Envelope
         buf.extend_from_slice(ROOT_FOOTER);
     }
 
-    /// Formats a snapshot into a newly allocated UTF-8 [`String`].
     pub fn format(&self, snapshot: &MetricsSnapshot) -> String {
         let mut buf = Vec::with_capacity(64 * 1024);
         self.format_into(snapshot, &mut buf);
@@ -227,7 +198,6 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Encodes a [`MetricsSnapshot`] directly into `buf` without intermediate allocations.
 pub fn format_otlp_metrics_into(
     snapshot: &MetricsSnapshot,
     service_name: &str,
@@ -247,7 +217,6 @@ pub fn format_otlp_metrics_into(
     });
 }
 
-/// Encodes a [`MetricsSnapshot`] into compliant OpenTelemetry ResourceMetrics JSON.
 pub fn format_otlp_metrics_json(
     snapshot: &MetricsSnapshot,
     service_name: &str,

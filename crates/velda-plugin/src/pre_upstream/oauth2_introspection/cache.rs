@@ -1,31 +1,3 @@
-//! Two-Tier L1D Control + Share-Nothing Per-Core L3 SIMD Bucket Cache (`oauth2_introspection::cache`).
-//!
-//! ```text
-//!                     OAUTH2 TWO-TIER HARDWARE RESIDENCY PIPELINE
-//!
-//!   [L2 Warm] HeaderWorkspace / Cookie / URI Query (current worker core)
-//!        │
-//!        ▼
-//!   [L1D Cache Line 0: 64B `IntrospectionCache` Control Header (`#[repr(C, align(64))]`)]
-//!   +---------------------------------------------------------------------------------------+
-//!   | 0x00..0x20  boot_salt: [u8; 32]          (CSPRNG salt for SHA-256 -> u128)            |
-//!   | 0x20..0x30  lanes: Option<Box<[CoreCacheLane]>> (`None` when all TTLs == 0)           |
-//!   | 0x30..0x38  cache_ttl_secs (u32) | negative_ttl_secs (u32)                            |
-//!   | 0x38..0x40  lane_mask (u16) | hot_group_mask (u16) | cold_group_mask | stale/flags    |
-//!   +---------------------------------------------------------------------------------------+
-//!        │
-//!        │ 1. Select core-local lane: `&lanes[current_worker_lane() & lane_mask]`
-//!        │ 2. SHA-256(boot_salt || token) -> `fp: u128`
-//!        ▼
-//!   [Tier 1 — Hot L3 Cap (NUMA-Local, <= 4 MiB Total Across All Cores)]
-//!        ├── Hit          ──► Serve headers (or Stale if within 3..=10s window + dispatch shadow)
-//!        ├── Evict live   ──► Demote valid (`Allow`/`Forbidden`) victim to Cold DRAM;
-//!        │                    never demote `Unauthorized` (prevents 401 spray pollution)
-//!        ▼
-//!   [Tier 2 — Cold DRAM Spillover (Lazy, <= 2% RAM, max 256 MiB Total)]
-//!        └── Unexpired hit ──► Swap/promote entry back into Hot L3 (`cold -> hot`)
-//! ```
-
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -36,19 +8,14 @@ use velda_core::HeaderKey;
 
 use crate::hook::current_worker_lane;
 
-/// Number of cache slots scanned simultaneously in one 64-byte TagLine SIMD load.
 pub const GROUP_WIDTH: usize = 64;
 
-/// Hard upper bound on incoming opaque/JWT token length before SHA-256 hashing (16 KiB).
 pub const MAX_OAUTH2_TOKEN_BYTES: usize = 16 * 1024;
 
-/// Maximum aggregate Hot L3 cache budget across all worker cores (`4 MiB`).
 pub const MAX_HOT_L3_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 
-/// Maximum aggregate Cold DRAM spillover budget across all cores (`256 MiB`, capped at 2% RAM).
 pub const MAX_COLD_DRAM_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 
-/// Percentage ceiling (`2%`) of host physical/cgroup RAM allowed for Cold DRAM spillover.
 pub const COLD_DRAM_MEMORY_PERCENT: usize = 2;
 
 const TAG_HASH_MASK: u8 = 0x7F;
@@ -61,8 +28,6 @@ const FLAG_REVALIDATING: u8 = 0x80;
 
 pub type SharedProjectedHeaders = Arc<[(HeaderKey, HeaderValue)]>;
 
-/// Computes the adaptive Stale-While-Revalidate pre-expiry window:
-/// `10%` of `cache_ttl_seconds` clamped cleanly into `[3s ..= 10s]` (`0` when TTL <= 3s).
 #[inline]
 pub const fn compute_stale_refresh_secs(cache_ttl_seconds: u64) -> u64 {
     if cache_ttl_seconds <= 3 {
@@ -79,7 +44,6 @@ pub const fn compute_stale_refresh_secs(cache_ttl_seconds: u64) -> u64 {
     }
 }
 
-/// Computes maximum Cold DRAM spillover bytes (`min(2% RAM, 256 MiB)`).
 #[inline]
 pub const fn max_oauth2_cold_dram_bytes_for(total_memory_bytes: usize) -> usize {
     let pct = (total_memory_bytes / 100).saturating_mul(COLD_DRAM_MEMORY_PERCENT);
@@ -90,7 +54,6 @@ pub const fn max_oauth2_cold_dram_bytes_for(total_memory_bytes: usize) -> usize 
     }
 }
 
-/// Outcome tag returned by zero-atomic [`IntrospectionCache::lookup_and_apply`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CacheLookupKind {
     Miss,
@@ -100,7 +63,6 @@ pub enum CacheLookupKind {
     Unauthorized,
 }
 
-/// Outcome returned by test-only [`IntrospectionCache::lookup`].
 #[cfg(test)]
 #[derive(Clone, Debug)]
 pub enum CacheLookup {
@@ -111,7 +73,6 @@ pub enum CacheLookup {
     Unauthorized,
 }
 
-/// Outcome produced either by IdP/Vault introspection or a single-flight follower.
 #[derive(Clone, Debug)]
 pub enum ColdOutcome {
     Allow(Option<SharedProjectedHeaders>),
@@ -124,7 +85,6 @@ pub enum ColdOutcome {
 #[derive(Clone, Copy)]
 pub(crate) struct TagLine([u8; GROUP_WIDTH]);
 
-/// Contiguous 64-way SIMD set-associative bucket residing in L3 or Cold DRAM.
 #[repr(C, align(64))]
 struct BucketGroup {
     tags: TagLine,
@@ -133,7 +93,6 @@ struct BucketGroup {
     expiries: [u64; GROUP_WIDTH],
     reval_at: [u64; GROUP_WIDTH],
     headers: [Option<SharedProjectedHeaders>; GROUP_WIDTH],
-    /// CLOCK reference bitmap (`1 << idx` set on hit/insert; cleared on sweep).
     ref_mask: u64,
     clock_hand: u8,
 }
@@ -152,7 +111,6 @@ impl BucketGroup {
         }
     }
 
-    /// Selects a slot in O(1): existing matching `fp`, SIMD `0x00` empty, expired, or 2-pass CLOCK victim.
     #[inline]
     fn select_slot(&mut self, fp: u128, tag7: u8, now_epoch: u64) -> usize {
         let mut hit_mask = match_tag7_mask64(&self.tags, tag7);
@@ -169,7 +127,6 @@ impl BucketGroup {
             return empty_mask.trailing_zeros() as usize;
         }
 
-        // Pass 1: Always reclaim already-expired slots before evicting any live entry.
         let start = self.clock_hand as usize;
         for offset in 0..GROUP_WIDTH {
             let idx = (start + offset) & (GROUP_WIDTH - 1);
@@ -179,7 +136,6 @@ impl BucketGroup {
             }
         }
 
-        // Pass 2: True CLOCK second-chance scan over `ref_mask`.
         for offset in 0..GROUP_WIDTH {
             let idx = (start + offset) & (GROUP_WIDTH - 1);
             let bit = 1u64 << idx;
@@ -211,9 +167,6 @@ fn alloc_bucket_groups(count: usize) -> Box<[BucketGroup]> {
     vec.into_boxed_slice()
 }
 
-/// Cache-line isolated per-core Two-Tier bucket container (`align(64)`).
-/// Uses a futex-backed `std::sync::Mutex` so Frontline workers never spin against a preempted
-/// `SCHED_IDLE` Shadow worker, and pre-allocates tier buffers outside the lock.
 #[repr(C, align(64))]
 struct CoreCacheLane {
     hot_base: AtomicPtr<BucketGroup>,
@@ -299,8 +252,6 @@ fn write_cold_slot(
     cgroup.keys[cslot] = victim.fp;
     cgroup.expiries[cslot] = victim.exp;
     cgroup.reval_at[cslot] = victim.reval_at;
-    // Preserve second-chance clean on cold demotion so previously hit entries aren't blindly mixed
-    // with one-shot entries only if re-accessed in Cold DRAM.
     cgroup.ref_mask &= !(1u64 << cslot);
     std::mem::replace(&mut cgroup.headers[cslot], victim.headers)
 }
@@ -313,8 +264,6 @@ fn try_demote_victim_if_valid(
     victim: DisplacedSlot,
     now_epoch: u64,
 ) -> DemoteOutcome {
-    // Only demote unexpired positive/forbidden entries so 401 unauthorized sprays
-    // never flush legitimate sessions out of Cold DRAM.
     let eligible = victim.tag != 0
         && victim.exp > now_epoch
         && (victim.flag & FLAG_UNAUTHORIZED) == 0
@@ -341,7 +290,6 @@ fn finish_deferred_cold_demote(
     victim: DisplacedSlot,
     now_epoch: u64,
 ) -> Option<SharedProjectedHeaders> {
-    // Allocate Cold DRAM buffer outside the lane lock to avoid holding the mutex across mmap/memset.
     let mut prealloc = Some(alloc_bucket_groups(lane.cold_groups_per_core as usize));
     let mut guard = lane.buckets.lock().unwrap_or_else(|p| p.into_inner());
     let cold_groups = guard.cold.get_or_insert_with(|| prealloc.take().unwrap());
@@ -404,7 +352,6 @@ fn count_cpu_list(s: &str) -> usize {
     total
 }
 
-/// Single-cacheline (64-byte) L1D Control Header orchestrating capped per-core Hot L3 + Cold DRAM buckets.
 #[repr(C, align(64))]
 pub struct IntrospectionCache {
     boot_salt: [u8; 32],
@@ -427,15 +374,12 @@ const _: () = assert!(std::mem::align_of::<CoreCacheLane>() == 64);
 const _: () = assert!(std::mem::size_of::<CoreCacheLane>().is_multiple_of(64));
 
 impl IntrospectionCache {
-    /// Constructs a hardware-sized Per-Core Two-Tier cache bounded by L3 LLC (`<= 4 MiB`)
-    /// and Cold DRAM (`<= 2% RAM`, max `256 MiB`).
     pub fn new(cache_ttl_secs: u64, negative_ttl_secs: u64) -> Self {
         let cores = velda_core::worker::get_allowed_cores().len().max(1);
         let mem = velda_core::hardware::global_hardware_topology().memory_bytes();
         Self::hardware_sized(cores, mem, cache_ttl_secs, negative_ttl_secs)
     }
 
-    /// Computes exact Per-Core Hot L3 & Cold DRAM sizes from core count and system memory bytes.
     pub fn hardware_sized(
         lane_count: usize,
         total_memory_bytes: usize,
@@ -467,9 +411,6 @@ impl IntrospectionCache {
         )
     }
 
-    /// Constructs a cache with explicit Hot L3 and Cold DRAM group counts per core.
-    ///
-    /// When `cold_groups_per_core == 0`, Cold DRAM spillover is disabled cleanly.
     pub fn with_tier_sizes(
         lane_count: usize,
         hot_groups_per_core: usize,
@@ -564,7 +505,6 @@ impl IntrospectionCache {
         current_worker_lane() & (self.lane_mask as usize)
     }
 
-    /// Computes a hardware-accelerated 128-bit fingerprint (`SHA-256(boot_salt || 0x00 || token)`).
     #[inline]
     pub fn token_to_u128(&self, token: &str) -> u128 {
         let mut ctx = DigestContext::new(&SHA256);
@@ -579,7 +519,6 @@ impl IntrospectionCache {
         ])
     }
 
-    /// Issues an L1D hardware prefetch (`_MM_HINT_T0` / `pldl1keep`) on the `IntrospectionCache` header.
     #[inline(always)]
     pub fn prefetch_control_l1(&self) {
         let ptr = (self as *const Self) as *const u8;
@@ -610,8 +549,6 @@ impl IntrospectionCache {
         ((fp >> 4) as usize) & (self.hot_group_mask as usize)
     }
 
-    /// Performs a lock-free-contended core-local Tier-1 Hot L3 lookup with Cold DRAM promotion,
-    /// invoking `apply_positive` inline inside the lane guard without cloning `Arc`.
     #[inline]
     pub fn lookup_and_apply<F>(
         &self,
@@ -697,7 +634,6 @@ impl IntrospectionCache {
             mask &= mask - 1;
         }
 
-        // Tier 1 miss -> probe lazy Tier 2 Cold DRAM on this lane and promote back into Hot L3.
         if cold_groups_cap > 0
             && let Some(cold_groups) = cold.as_mut()
             && let Some(cgroup) =
@@ -724,7 +660,6 @@ impl IntrospectionCache {
                         return CacheLookupKind::Miss;
                     }
 
-                    // Promote back into Hot L3 while demoting any displaced live victim back to Cold.
                     let Some(hgroup) = hot_groups.get_mut(hot_idx) else {
                         return CacheLookupKind::Miss;
                     };
@@ -797,7 +732,6 @@ impl IntrospectionCache {
         CacheLookupKind::Miss
     }
 
-    /// Test-only helper returning cloned cached headers directly.
     #[cfg(test)]
     pub fn lookup(&self, fp: u128, now_epoch: u64) -> CacheLookup {
         let mut cloned: Option<SharedProjectedHeaders> = None;
@@ -812,8 +746,6 @@ impl IntrospectionCache {
         }
     }
 
-    /// Atomically claims the stale-refresh lease on the calling core lane (`false` if another
-    /// request on this core already initiated revalidation within `stale_refresh_secs`).
     #[inline]
     pub fn mark_revalidating(&self, fp: u128, now_epoch: u64) -> bool {
         let Some(lanes) = self.lanes.as_deref() else {
@@ -854,13 +786,11 @@ impl IntrospectionCache {
         false
     }
 
-    /// Clears the in-flight revalidation bit on the calling core lane.
     #[inline]
     pub fn finish_revalidation(&self, fp: u128) {
         self.finish_revalidation_on_lane(self.current_lane_idx(), fp);
     }
 
-    /// Clears the in-flight revalidation bit on a specific originating core lane.
     pub fn finish_revalidation_on_lane(&self, lane_idx: usize, fp: u128) {
         let Some(lanes) = self.lanes.as_deref() else {
             return;
@@ -891,7 +821,6 @@ impl IntrospectionCache {
         }
     }
 
-    /// Inserts or refreshes a verified positive (`Allow` or `Forbidden`) decision on the calling lane.
     #[inline]
     pub fn store_positive(
         &self,
@@ -911,7 +840,6 @@ impl IntrospectionCache {
         );
     }
 
-    /// Inserts or refreshes a verified positive decision on a specific originating core lane.
     pub fn store_positive_on_lane(
         &self,
         lane_idx: usize,
@@ -953,13 +881,11 @@ impl IntrospectionCache {
         );
     }
 
-    /// Inserts an invalid/revoked token decision (`401`) on the calling core lane.
     #[inline]
     pub fn store_negative(&self, fp: u128, now_epoch: u64) {
         self.store_negative_on_lane(self.current_lane_idx(), fp, now_epoch);
     }
 
-    /// Inserts an invalid/revoked token decision (`401`) on a specific originating core lane.
     pub fn store_negative_on_lane(&self, lane_idx: usize, fp: u128, now_epoch: u64) {
         if self.negative_ttl_secs == 0 {
             return;
@@ -1025,8 +951,6 @@ impl IntrospectionCache {
         group.keys[slot] = fp;
         group.expiries[slot] = expires_at;
         group.reval_at[slot] = 0;
-        // Scan-resistant CLOCK: new cold inserts start unreferenced (bit = 0) so a 1-shot token
-        // flood cannot strip the second-chance bit off actively hit hot sessions.
         if is_refresh {
             group.ref_mask |= 1u64 << slot;
         } else {
@@ -1034,9 +958,6 @@ impl IntrospectionCache {
         }
         group.headers[slot] = headers;
 
-        // Enforce strict disjointness `(fp in Hot) XOR (fp in Cold)` so a newer store (e.g. 401
-        // revocation or shadow refresh) never leaves an older Allow copy in Cold DRAM that could
-        // resurrect once the Hot slot expires.
         let mut stale_cold_hdrs = None;
         if cold_groups_cap > 0
             && let Some(cold_groups) = cold.as_mut()
@@ -1410,29 +1331,23 @@ mod tests {
         let cache = IntrospectionCache::with_tier_sizes(1, 1, 2, 300, 30);
         let now = 1_000_000;
 
-        // Cold DRAM starts unallocated until Hot L3 evicts a valid victim
         assert!(!cache.is_cold_allocated_on_lane(0));
 
         let valid_fp = cache.token_to_u128("valid_token_0");
         cache.store_positive(valid_fp, true, None, Some(now + 600), now);
         assert!(!cache.is_cold_allocated_on_lane(0));
 
-        // 70 negative (401) tokens fill the 1x64 Hot L3 group and overflow:
-        // `valid_fp` demotes cleanly into Cold DRAM, while 401 entries never stay in Cold DRAM!
         for i in 0..70u64 {
             let neg_fp = cache.token_to_u128(&format!("spray_401_{i}"));
             cache.store_negative(neg_fp, now);
         }
         assert!(cache.is_cold_allocated_on_lane(0));
 
-        // Looking up `valid_fp` hits Cold DRAM and promotes it back to Hot L3
         assert!(matches!(
             cache.lookup(valid_fp, now + 5),
             CacheLookup::Hit(_)
         ));
 
-        // Spraying tokens must not evict valid Cold DRAM once overflow stabilizes, whereas 401 tokens
-        // evicted from Hot L3 are discarded cleanly and return Miss later.
         let sample_401 = cache.token_to_u128("spray_401_0");
         for i in 0..90u64 {
             let more_fp = cache.token_to_u128(&format!("more_tok_{i}"));
@@ -1499,14 +1414,12 @@ mod tests {
     #[test]
     fn test_clock_second_chance_preserves_hot_token_against_fifo_churn() {
         set_current_worker_lane(0);
-        // Disable Cold DRAM so Hot L3 eviction stays observable directly.
         let cache = IntrospectionCache::with_tier_sizes(1, 1, 0, 300, 30);
         let now = 1_000_000;
 
         let hot_fp = cache.token_to_u128("pinned_hot_session");
         cache.store_positive(hot_fp, true, None, Some(now + 600), now);
 
-        // Insert 63 cold tokens to fill the single 64-way group, keeping `hot_fp` repeatedly referenced.
         let mut cold_fps = Vec::new();
         for i in 0..70u64 {
             assert!(matches!(cache.lookup(hot_fp, now + 1), CacheLookup::Hit(_)));
@@ -1515,7 +1428,6 @@ mod tests {
             cold_fps.push(cfp);
         }
 
-        // True CLOCK must preserve the actively referenced `hot_fp` across a full 64-slot sweep.
         assert!(matches!(cache.lookup(hot_fp, now + 2), CacheLookup::Hit(_)));
     }
 
@@ -1528,21 +1440,18 @@ mod tests {
         let tok_fp = cache.token_to_u128("session_to_revoke");
         cache.store_positive(tok_fp, true, None, Some(now + 300), now);
 
-        // Push `tok_fp` out of Hot L3 into Cold DRAM using 64 other valid tokens.
         for i in 0..64u64 {
             let other_fp = cache.token_to_u128(&format!("other_valid_{i}"));
             cache.store_positive(other_fp, true, None, Some(now + 300), now);
         }
         assert!(cache.is_cold_allocated_on_lane(0));
 
-        // Revoke `tok_fp` via store_negative (10s TTL) while older Allow copy lived in Cold DRAM.
         cache.store_negative(tok_fp, now + 5);
         assert!(matches!(
             cache.lookup(tok_fp, now + 6),
             CacheLookup::Unauthorized
         ));
 
-        // After the 10s negative cache expires at now+20, Cold DRAM must NOT resurrect the revoked Allow.
         assert!(matches!(cache.lookup(tok_fp, now + 20), CacheLookup::Miss));
     }
 }

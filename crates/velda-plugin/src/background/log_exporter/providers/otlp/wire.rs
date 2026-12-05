@@ -1,30 +1,3 @@
-//! OpenTelemetry Logs HTTP/1.1 & HTTP/2 gRPC Wire Exchange (`otlp_log_shipper::wire`).
-//!
-//! ```text
-//!   Startup:
-//!     bake_wire_template(&etp.config)
-//!         ├─ OtlpProtocol::HttpJson     ──► HTTP/1.1 POST {base_path}/v1/logs (application/json)
-//!         ├─ OtlpProtocol::HttpProtobuf ──► HTTP/1.1 POST {base_path}/v1/logs (application/x-protobuf)
-//!         └─ OtlpProtocol::Grpc         ──► HTTP/2 POST /opentelemetry.proto.collector.logs.v1.LogsService/Export
-//!
-//!   Per-Flush Hot Path:
-//!     etp.acquire().await ──► OtlpLease (Slot[idx] in-place)
-//!         ├─ Http(stream)  ──► stamp Content-Length (LUT) + write + flush -> httparse::Response + drain
-//!         └─ Grpc(send_req)──► 5B frame [0x00, len_be32] -> H2 send_request + trailers grpc-status==0
-//!               ├─ transport Io/H2 error (attempt 0) ─► lease.reconnect().await + retry once
-//!               └─ 5xx / Connection: close / timeout / persistent err ─► lease.recreate_in_background()
-//!
-//!   Wire Frame Layouts:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ HTTP/1.1: POST {path} HTTP/1.1\r\nHost: {host_header}\r\n                  │
-//!   │   Content-Type: application/json | application/x-protobuf\r\n              │
-//!   │   {Custom Headers\r\n}Connection: keep-alive\r\nContent-Length: {N}\r\n\r\n│
-//!   ├────────────────────────────────────────────────────────────────────────────┤
-//!   │ gRPC H2: POST /opentelemetry.proto.collector.logs.v1.LogsService/Export    │
-//!   │   Frame: [ 0x00 (1B) | len_u32_be (4B) | ExportLogsServiceRequest bytes ]  │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,10 +9,8 @@ use velda_etp::otlp::{OtlpConn, OtlpEtp, OtlpEtpConfig, OtlpProtocol};
 
 use crate::error::PluginError;
 
-/// Canonical OpenTelemetry Logs gRPC RPC path.
 pub const OTLP_LOGS_GRPC_PATH: &str = "/opentelemetry.proto.collector.logs.v1.LogsService/Export";
 
-/// Pre-baked immutable transport header/URI template for an OTLP Logs ETP connection.
 pub enum OtlpLogsWireTemplate {
     Http { prefix: Vec<u8> },
     Grpc { uri: http::Uri, headers: HeaderMap },
@@ -50,7 +21,6 @@ enum GrpcExchangeErr {
     Rejected { http_status_5xx: bool, msg: String },
 }
 
-/// Pre-bakes HTTP/1.1 header prefix or HTTP/2 URI + HeaderMap once at plugin startup.
 pub fn bake_wire_template(etp_cfg: &OtlpEtpConfig) -> Result<OtlpLogsWireTemplate, PluginError> {
     match etp_cfg.protocol {
         OtlpProtocol::HttpJson | OtlpProtocol::HttpProtobuf => {
@@ -111,8 +81,6 @@ pub fn bake_wire_template(etp_cfg: &OtlpEtpConfig) -> Result<OtlpLogsWireTemplat
     }
 }
 
-/// Acquires an in-place [`OtlpLease`](velda_etp::otlp::OtlpLease) and exports a serialized OTLP
-/// JSON or Protobuf logs payload over HTTP/1.1 or HTTP/2 gRPC.
 pub async fn push_logs(
     etp: &Arc<OtlpEtp>,
     template: &OtlpLogsWireTemplate,
@@ -439,7 +407,6 @@ pub async fn push_logs(
                         });
                     }
 
-                    // Trailers-Only response: `grpc-status` arrives in initial HEADERS.
                     if let Some(status_str) = response
                         .headers()
                         .get("grpc-status")

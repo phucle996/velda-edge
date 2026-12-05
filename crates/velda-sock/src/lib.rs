@@ -1,11 +1,3 @@
-//! Crate `velda-sock`
-//!
-//! Linux OS Kernel Socket Network Stack Mechanics for Velda Edge.
-//!
-//! Encapsulates standard Linux socket subsystem interactions (`sk_buff` path, `epoll`,
-//! `SO_REUSEPORT`, `TCP_FASTOPEN`, `BBR`, `TCP_DEFER_ACCEPT`, `UDP_GRO`/`GSO`, and zero-copy `splice`),
-//! leaving higher-level traffic scheduling and kernel-bypass dispatch to `velda-ingress`.
-
 pub mod connect;
 pub mod connection;
 pub mod error;
@@ -24,3 +16,43 @@ pub use tcp::{
     TcpListener, TcpListenerConfig, TransferStats, forward_bidirectional, forward_connection,
 };
 pub use udp::{Datagram, UdpSocket, UdpSocketConfig};
+
+#[cfg(unix)]
+#[inline]
+pub(crate) fn setsockopt<T>(
+    fd: libc::c_int,
+    level: libc::c_int,
+    optname: libc::c_int,
+    val: &T,
+) -> libc::c_int {
+    // SAFETY: `val` is a valid aligned reference of size `size_of::<T>()` for the syscall duration.
+    unsafe {
+        libc::setsockopt(
+            fd,
+            level,
+            optname,
+            val as *const T as *const libc::c_void,
+            std::mem::size_of::<T>() as libc::socklen_t,
+        )
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[inline]
+pub(crate) fn setsockopt_bytes(
+    fd: libc::c_int,
+    level: libc::c_int,
+    optname: libc::c_int,
+    val: &[u8],
+) -> libc::c_int {
+    // SAFETY: `val` is a valid byte slice of length `val.len()` for the syscall duration.
+    unsafe {
+        libc::setsockopt(
+            fd,
+            level,
+            optname,
+            val.as_ptr() as *const libc::c_void,
+            val.len() as libc::socklen_t,
+        )
+    }
+}

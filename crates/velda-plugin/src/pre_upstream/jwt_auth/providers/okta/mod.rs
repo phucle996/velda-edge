@@ -1,9 +1,3 @@
-//! Self-Contained Okta JWKS Fetch & Parse Adapter (`jwt_auth::providers::okta`).
-//!
-//! ```text
-//!   OktaEtp::acquire() ──► StreamLease ──► GET {path | /oauth2/default/v1/keys} ──► JWKS Keys
-//! ```
-
 use std::fmt::Write as _;
 use std::str::FromStr;
 use std::time::Duration;

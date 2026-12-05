@@ -1,34 +1,3 @@
-//! Grafana Loki JSON Multi-Stream Formatter (`loki_log_shipper::json::template`).
-//!
-//! ```text
-//! ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                         LOKI JSON MULTI-STREAM PARTITIONING & FLOW                           │
-//! │                                                                                              │
-//! │  1. Stream Headers Pre-Baked at Initialization (LokiStreamTemplate):                         │
-//! │  {"streams":[                                                                                │
-//! │    {"stream":{"service":"velda-edge","protocol":"http",...},"values":[ ... ]},               │
-//! │    {"stream":{"service":"velda-edge","protocol":"grpc",...},"values":[ ... ]},               │
-//! │    {"stream":{"service":"velda-edge","protocol":"raw",...},"values":[ ... ]}                 │
-//! │  ]}                                                                                          │
-//! └───────────────────────────────────────────────┬──────────────────────────────────────────────┘
-//!                                                 │
-//!        ┌────────────────────────────────────────┴───────────────────────────────────────┐
-//!        ▼                                                                                ▼
-//! ┌────────────────────────────────────────┐                            ┌────────────────────────────────────────┐
-//! │ TelemetryRecord (64B SPSC Ring)        │                            │ Persistent Scratch Buffers (0 alloc)   │
-//! │ ├─ downstream_protocol                    │ ──► Protocol Slicing ──►   │ ├─ http_values.clear()                 │
-//! │ ├─ 128-bit (ts_sec, request_id)        │                            │ ├─ grpc_values.clear()                 │
-//! │ ├─ peer_ip: u128 (RFC 4291 / 5952)     │                            │ └─ raw_values.clear()                  │
-//! │ └─ division-free status, port, rx, tx  │                            └────────────────────────────────────────┘
-//! └────────────────────────────────────────┘                                                 │
-//!                                                 ┌──────────────────────────────────────────┘
-//!                                                 ▼
-//! ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
-//! │ Output Buffer Assembly:                                                                      │
-//! │ out.clear() ──► out.extend_from_slice(prefix) ──► Streams Formatted ──► out.extend(suffix)   │
-//! └──────────────────────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -67,7 +36,6 @@ fn write_json_escaped(out: &mut Vec<u8>, s: &[u8]) {
     out.extend_from_slice(&s[start..]);
 }
 
-/// Pre-baked static stream headers for Grafana Loki Push API partitioned by protocol family.
 #[derive(Debug, Clone)]
 pub struct LokiStreamTemplate {
     pub http_prefix: Vec<u8>,
@@ -76,7 +44,6 @@ pub struct LokiStreamTemplate {
 }
 
 impl LokiStreamTemplate {
-    /// Builds static stream header prefixes for HTTP, gRPC, and Raw streams.
     pub fn new(service_name: &str, static_labels: &HashMap<String, String>) -> Self {
         fn build_header(
             service_name: &str,
@@ -108,10 +75,6 @@ impl LokiStreamTemplate {
     }
 }
 
-/// Persistent zero-allocation JSON formatter for Grafana Loki `/loki/api/v1/push`.
-///
-/// Holds pre-allocated scratch buffers (`http_values`, `grpc_values`, `raw_values`)
-/// that are cleared between batches rather than reallocated on the heap.
 pub struct LokiJsonFormatter {
     pub template: LokiStreamTemplate,
     pub http_values: Vec<u8>,
@@ -120,7 +83,6 @@ pub struct LokiJsonFormatter {
 }
 
 impl LokiJsonFormatter {
-    /// Instantiates a new formatter with pre-sized persistent scratch buffers.
     pub fn new(service_name: &str, static_labels: &HashMap<String, String>) -> Self {
         Self {
             template: LokiStreamTemplate::new(service_name, static_labels),
@@ -130,7 +92,6 @@ impl LokiJsonFormatter {
         }
     }
 
-    /// Wraps an existing [`LokiStreamTemplate`] with dedicated scratch buffers.
     pub fn with_template(template: LokiStreamTemplate) -> Self {
         Self {
             template,
@@ -140,10 +101,6 @@ impl LokiJsonFormatter {
         }
     }
 
-    /// Serializes batches of reference-counted [`TelemetryRecord`] into a multi-stream
-    /// Grafana Loki JSON push payload, reusing persistent internal scratch buffers.
-    ///
-    /// Guarantees 0 heap allocations during formatting.
     pub fn format_batches(&mut self, batches: &[TelemetryBatch], out: &mut Vec<u8>) -> usize {
         out.clear();
         self.http_values.clear();
@@ -266,10 +223,6 @@ thread_local! {
     ));
 }
 
-/// Standalone formatting entrypoint for Grafana Loki Push API JSON payloads.
-///
-/// Uses thread-local persistent scratch buffers to guarantee 0 heap allocations
-/// even when called outside of [`LokiJsonFormatter`].
 pub fn format_loki_push_payload(
     batches: &[TelemetryBatch],
     template: &LokiStreamTemplate,
@@ -454,7 +407,6 @@ mod tests {
         assert!(json_str.contains("\"protocol\":\"grpc\""));
         assert!(json_str.contains("\"env\":\"prod\""));
 
-        // Verify full 32-hex request_id: ingress_time_nanos + entropy
         assert!(
             json_str
                 .contains("[\"1710000001123456789\",\"request_id=17bb23f0e8e19715aaaabbbbccccdddd")
@@ -464,7 +416,6 @@ mod tests {
                 .contains("[\"1710000002987654321\",\"request_id=17bb23f157fefcb11111222233334444")
         );
 
-        // Verify RFC 5952 IPv6 compression
         assert!(json_str.contains("client=::1"));
         assert!(json_str.contains("client=192.168.1.10"));
     }

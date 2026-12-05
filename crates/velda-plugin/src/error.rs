@@ -1,5 +1,3 @@
-//! Plugin Subsystem Error Definitions.
-
 use thiserror::Error;
 
 #[derive(Debug, Error)]

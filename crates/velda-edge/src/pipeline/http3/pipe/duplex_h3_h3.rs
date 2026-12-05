@@ -1,8 +1,3 @@
-//! Layer 7 HTTP/3 to HTTP/3 Duplex Bidirectional Pipeline.
-//!
-//! Handles full-duplex bidirectional streaming forwarded natively over upstream HTTP/3 QUIC connection
-//! with true progressive chunk streaming and zero whole-payload buffering.
-
 use std::sync::Arc;
 
 use http::StatusCode;
@@ -14,7 +9,6 @@ use crate::pipeline::PipeOutcome;
 use crate::pipeline::http3::engine::Http3Responder;
 use crate::upstream::Http3Upstream;
 
-/// Serves a full-duplex HTTP/3 downstream request forwarded to an HTTP/3 upstream backend.
 pub async fn serve(
     req: &L7Request,
     responder: Http3Responder,

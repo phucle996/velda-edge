@@ -1,5 +1,3 @@
-//! Local Stream / File Access Log Provider (`log_exporter::providers::local`).
-
 pub mod format;
 pub mod sink;
 

@@ -1,16 +1,3 @@
-//! Edge configuration structures and binary artifact loader.
-//!
-//! ```text
-//! +-----------------------------------------------------------------------------+
-//! |                        LKG Binary Artifact Loaders                          |
-//! +-----------------------------------------------------------------------------+
-//! |                                                                             |
-//! |  runtime/*.bin ──► load_listeners / load_routes / load_upstreams            |
-//! |                    load_plugins   / load_tls    / load_etps                 |
-//! |  Missing etp.bin ──► Ok(Vec::new()) (clean backward deployment)             |
-//! +-----------------------------------------------------------------------------+
-//! ```
-
 use std::path::{Path, PathBuf};
 
 use velda_sync::post_sync::etp::{self, EtpSyncConfig};
@@ -22,12 +9,9 @@ use velda_sync::post_sync::upstream::{self, UpstreamConfig};
 
 use crate::error::EdgeError;
 
-/// Static configuration parameters for the `velda-edge` process.
 #[derive(Debug, Clone)]
 pub struct EdgeConfig {
-    /// Root directory storing LKG configurations (e.g. `/var/lib/velda` or `./storage`).
     pub storage_dir: PathBuf,
-    /// Unix Domain Socket path for IPC notifications from `velda-sync` (e.g. `/run/velda/edge.sock`).
     pub socket_path: PathBuf,
 }
 
@@ -49,7 +33,6 @@ impl Default for EdgeConfig {
 }
 
 impl EdgeConfig {
-    /// Creates a new configuration targeting specified storage and socket paths.
     pub fn new(storage_dir: impl Into<PathBuf>, socket_path: impl Into<PathBuf>) -> Self {
         Self {
             storage_dir: storage_dir.into(),
@@ -57,23 +40,15 @@ impl EdgeConfig {
         }
     }
 
-    /// Returns the path to the runtime binary directory (`storage_dir/runtime`).
     pub fn runtime_dir(&self) -> PathBuf {
         self.storage_dir.join("runtime")
     }
 
-    /// Returns the path to a specific domain's binary artifact.
     pub fn domain_binary_path(&self, domain: &str) -> PathBuf {
         self.runtime_dir().join(format!("{domain}.bin"))
     }
 }
 
-// ============================================================================
-// LKG Binary Artifact Loaders
-// ============================================================================
-
-/// Reads and unpacks `listeners.bin` from storage if present.
-/// Falls back to recompiling `config/listeners.json` if the binary artifact fails version checks.
 pub fn load_listeners(runtime_dir: &Path) -> Result<Vec<ListenerConfig>, EdgeError> {
     let path = runtime_dir.join("listeners.bin");
     if !path.exists() {
@@ -108,7 +83,6 @@ pub fn load_listeners(runtime_dir: &Path) -> Result<Vec<ListenerConfig>, EdgeErr
     }
 }
 
-/// Reads and unpacks `routes.bin` from storage if present.
 pub fn load_routes(runtime_dir: &Path) -> Result<Vec<RouteConfig>, EdgeError> {
     let path = runtime_dir.join("routes.bin");
     if !path.exists() {
@@ -119,7 +93,6 @@ pub fn load_routes(runtime_dir: &Path) -> Result<Vec<RouteConfig>, EdgeError> {
     Ok(routes)
 }
 
-/// Reads and unpacks `upstreams.bin` from storage if present.
 pub fn load_upstreams(runtime_dir: &Path) -> Result<Vec<UpstreamConfig>, EdgeError> {
     let path = runtime_dir.join("upstreams.bin");
     if !path.exists() {
@@ -130,7 +103,6 @@ pub fn load_upstreams(runtime_dir: &Path) -> Result<Vec<UpstreamConfig>, EdgeErr
     Ok(upstreams)
 }
 
-/// Reads and unpacks `plugins.bin` from storage if present.
 pub fn load_plugins(runtime_dir: &Path) -> Result<Vec<PluginConfig>, EdgeError> {
     let path = runtime_dir.join("plugins.bin");
     if !path.exists() {
@@ -141,7 +113,6 @@ pub fn load_plugins(runtime_dir: &Path) -> Result<Vec<PluginConfig>, EdgeError> 
     Ok(plugins)
 }
 
-/// Reads and unpacks `tls.bin` from storage if present.
 pub fn load_tls(runtime_dir: &Path) -> Result<Vec<TlsConfig>, EdgeError> {
     let path = runtime_dir.join("tls.bin");
     if !path.exists() {
@@ -152,8 +123,6 @@ pub fn load_tls(runtime_dir: &Path) -> Result<Vec<TlsConfig>, EdgeError> {
     Ok(tls)
 }
 
-/// Reads and unpacks `etp.bin` from storage if present.
-/// Returns an empty list if `etp.bin` does not exist on disk.
 pub fn load_etps(runtime_dir: &Path) -> Result<Vec<EtpSyncConfig>, EdgeError> {
     let path = runtime_dir.join("etp.bin");
     if !path.exists() {

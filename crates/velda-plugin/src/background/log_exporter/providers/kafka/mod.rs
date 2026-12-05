@@ -1,5 +1,3 @@
-//! Kafka Access Log Provider (`log_exporter::providers::kafka`).
-
 pub mod compress;
 pub mod format;
 pub mod protocol;

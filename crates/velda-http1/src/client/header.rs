@@ -1,14 +1,8 @@
-//! Upstream HTTP/1.1 Header Sanitization and Hop-by-Hop Stripping.
-//!
-//! Enforces:
-//! - RFC 9112 Section 7.6.1 hop-by-hop header removal.
-
 use http::header::HeaderName;
 use velda_core::HeaderWorkspace;
 
 use crate::simd::{H1_BIT_CONNECTION, H1_HOP_BY_HOP_MASK, H1_KEY_CONNECTION, h1_is_indexed};
 
-/// Standard hop-by-hop headers that must be stripped by intermediaries (RFC 9112 Section 7.6.1).
 pub const HOP_BY_HOP: &[&str] = &[
     "connection",
     "keep-alive",
@@ -28,11 +22,6 @@ static TRAILERS: HeaderName = HeaderName::from_static("trailers");
 
 #[inline(always)]
 fn is_hop_by_hop(name: &HeaderName) -> bool {
-    // Fast O(1) integer length branch: Hop-by-hop headers only exist at specific byte lengths:
-    // 2 (te), 7 (upgrade, trailer), 8 (trailers), 10 (connection, keep-alive), 16 (proxy-connection),
-    // 17 (transfer-encoding), 18 (proxy-authenticate), 19 (proxy-authorization).
-    // All other lengths (e.g. host: 4, accept: 6, content-type: 12, authorization: 13,
-    // content-length: 14, x-user-id: 9, x-forwarded-for: 15) immediately bail out via a single CPU branch!
     match name.as_str().len() {
         2 => name == http::header::TE,
         7 => name == http::header::UPGRADE || name == http::header::TRAILER,
@@ -46,7 +35,6 @@ fn is_hop_by_hop(name: &HeaderName) -> bool {
     }
 }
 
-/// Strips RFC 9112 hop-by-hop headers and any header nominated in the `Connection` header value.
 #[inline]
 pub fn sanitize_headers(headers: &mut HeaderWorkspace) {
     if headers.is_empty() {
@@ -62,7 +50,6 @@ pub fn sanitize_headers(headers: &mut HeaderWorkspace) {
     let mut custom_count = 0usize;
     let mut custom_heap: Option<Vec<HeaderName>> = None;
 
-    // Iterate across all Connection header entries only when present (RFC 9110 Section 7.6.1).
     if !indexed || (mask & H1_BIT_CONNECTION) != 0 {
         for conn in headers.get_all_prehashed(&H1_KEY_CONNECTION) {
             if let Ok(conn_str) = conn.to_str() {
@@ -88,7 +75,6 @@ pub fn sanitize_headers(headers: &mut HeaderWorkspace) {
         }
     }
 
-    // Single-pass in-place compaction (zero temporary clone/remove roundtrips).
     let custom_slice = &custom_stack[..custom_count];
     headers.retain(|name, _| {
         if is_hop_by_hop(name) {

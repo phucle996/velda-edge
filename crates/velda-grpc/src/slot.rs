@@ -1,13 +1,5 @@
-//! gRPC Metadata Slot Definitions (RFC 9113 / gRPC Wire Specification).
-//!
-//! # Architecture & Invariants (SRP: Protocol Header Semantics Only)
-//! 1. **Zero-Overhead Metadata Storage**: Maps canonical gRPC trailers and metadata keys
-//!    (`grpc-status`, `grpc-message`, `grpc-timeout`) to deterministic integer slots.
-//! 2. **Complete HTTP Decoupling**: Pure gRPC metadata indices operate independently of HTTP status codes.
-
 use http::header::HeaderName;
 
-/// Canonical gRPC metadata slot indices (`0..=8`).
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GrpcMetadataSlot {
@@ -23,13 +15,11 @@ pub enum GrpcMetadataSlot {
 }
 
 impl GrpcMetadataSlot {
-    /// Returns the integer slot index.
     #[inline(always)]
     pub const fn index(self) -> u8 {
         self as u8
     }
 
-    /// Resolves a gRPC metadata key name to its fast-path slot index.
     #[inline]
     pub fn from_name(name: &HeaderName) -> Option<Self> {
         match name.as_str() {
@@ -46,7 +36,6 @@ impl GrpcMetadataSlot {
         }
     }
 
-    /// Canonical wire name of this metadata field.
     #[inline(always)]
     pub const fn wire_name(self) -> &'static str {
         match self {

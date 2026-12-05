@@ -1,5 +1,3 @@
-//! Upstream snapshot builder compiling declarative configuration into in-memory tables.
-
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -22,13 +20,6 @@ use super::raw::{TcpUpstream, UdpUpstream};
 use super::rdma::RdmaUpstream;
 use super::table::{GrpcUpstream, HttpUpstream, RawUpstream, SubUpstreamTable, UpstreamTable};
 
-/// Compiles declarative UpstreamConfig entries into protocol-family partitioned [`UpstreamTable`].
-///
-/// Pre-bakes upstream TLS client engines and streaming strategies into each Upstream instance
-/// to guarantee zero runtime lookups on the request serving hot path.
-///
-/// Upstreams declared with `mode: "dns"` or hostname targets are bound to dynamic background
-/// DNS discovery sized according to [`DnsResolverConfig`].
 pub fn build_upstreams(
     configs: &[UpstreamConfig],
     tls_client: Option<&TlsClientEngine>,
@@ -41,7 +32,6 @@ pub fn build_upstreams(
 
     let shared_tls_client = tls_client.map(|c| Arc::new(c.clone()));
 
-    // Check if any upstream requires dynamic DNS resolution
     let has_dns_upstreams = configs.iter().any(|c| {
         c.mode.eq_ignore_ascii_case("dns")
             || c.target
@@ -49,7 +39,6 @@ pub fn build_upstreams(
                 .is_some_and(|t| t.host.parse::<std::net::IpAddr>().is_err())
     });
 
-    // Lazily initialize shared DNS dependencies only when dynamic resolution is declared
     let dns_env = if has_dns_upstreams {
         let system_hosts = HostsFileSource::load_system();
         let transport = UdpDnsTransport::new();
@@ -176,7 +165,6 @@ pub fn build_upstreams(
             config.endpoints.len(),
         );
 
-        // Concurrency-driven Pool Sizing pre-computed during bootstrap:
         let topology = velda_core::hardware::global_hardware_topology();
         let cores = topology.available_cores().max(1);
 
@@ -199,8 +187,6 @@ pub fn build_upstreams(
         let max_streams = pool_opt
             .and_then(|p| p.max_concurrent_streams)
             .unwrap_or(default_max_streams);
-        // For multiplexed protocols (H2, H3, gRPC), scale parallel connections proportional to cores
-        // (default 8 per core, clamped between 16 and 128) to absorb high stream concurrency without socket starvation.
         let mux_conns = pool_opt
             .and_then(|p| p.max_idle_per_key)
             .unwrap_or_else(|| (cores * 8).clamp(16, 128));
@@ -245,7 +231,6 @@ pub fn build_upstreams(
         let transport = config.protocol.transport.to_ascii_lowercase();
         let app = config.protocol.application.to_ascii_lowercase();
 
-        // Compile-time TLS identity validation
         let is_quic = app == "http3" || (app == "grpc" && transport == "udp");
         let expected_alpn = match app.as_str() {
             "http1" => Some("http/1.1"),
@@ -281,9 +266,6 @@ pub fn build_upstreams(
             continue;
         }
 
-        // TLS identity for TCP-based upstreams; `None` means cleartext.
-        // If upstream defines explicit TLS settings, compile a dedicated TlsClientEngine for it
-        // to prevent cross-upstream collisions when different upstreams share the same SNI with different TLS versions.
         let tls = match (is_tls, shared_tls_client.as_ref(), target_sni.clone()) {
             (true, Some(engine), Some(sni)) => {
                 let upstream_engine = if let Some(tls_cfg) = &config.tls {
@@ -462,7 +444,6 @@ pub fn build_upstreams(
     }
 }
 
-/// Compiles declarative UpstreamConfig entries using default hardware topology DNS configuration.
 pub fn build_upstreams_default(
     configs: &[UpstreamConfig],
     tls_client: Option<&TlsClientEngine>,
@@ -472,7 +453,6 @@ pub fn build_upstreams_default(
     build_upstreams(configs, tls_client, &dns_config)
 }
 
-/// Compiles QUIC TLS client configuration for an upstream backend.
 fn compile_quic_config(
     config: &UpstreamConfig,
     sni: &str,

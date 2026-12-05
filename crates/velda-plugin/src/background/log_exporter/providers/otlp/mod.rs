@@ -1,5 +1,3 @@
-//! OpenTelemetry OTLP Access Log Provider (`log_exporter::providers::otlp`).
-
 pub mod json;
 pub mod proto;
 pub mod wire;

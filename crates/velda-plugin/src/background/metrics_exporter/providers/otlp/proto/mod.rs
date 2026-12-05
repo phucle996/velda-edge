@@ -1,9 +1,3 @@
-//! OpenTelemetry Metrics Protobuf Serialization Subsystem (`otlp_metrics_exporter::proto`).
-//!
-//! ```text
-//!   &MetricsSnapshot ──► OtlpProtoTemplate / Prost ExportMetricsServiceRequest ──► Protobuf bytes
-//! ```
-
 pub mod model;
 pub mod template;
 

@@ -1,12 +1,9 @@
-//! Common benchmarking utilities, allocator auditing, and PRNG for velda-http1.
-
 #![allow(dead_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-/// Custom thread-safe `GlobalAlloc` that tracks allocations and deallocations.
 pub struct CountingAllocator {
     alloc_count: AtomicU64,
     dealloc_count: AtomicU64,
@@ -74,7 +71,6 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 }
 
-/// Minimal fast Xorshift64 PRNG for deterministic, zero-dependency benchmarking.
 pub struct FastRng {
     state: u64,
 }

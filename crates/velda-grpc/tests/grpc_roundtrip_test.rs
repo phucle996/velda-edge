@@ -9,7 +9,6 @@ use velda_grpc::frame::{decode_grpc_frame, encode_grpc_frame};
 use velda_grpc::tcp::client::connector::GrpcUpstreamConnector;
 use velda_grpc::tcp::server::connection::GrpcServerConnection;
 
-/// Tests direct Unary RPC roundtrip between GrpcUpstreamConnector and GrpcServerConnection.
 #[tokio::test]
 async fn test_grpc_unary_roundtrip() {
     let config = GrpcConfig::default();
@@ -86,7 +85,6 @@ async fn test_grpc_unary_roundtrip() {
     server_task.abort();
 }
 
-/// Tests direct Trailers-Only error response (e.g. NotFound) from server.
 #[tokio::test]
 async fn test_grpc_server_trailers_only_response() {
     let config = GrpcConfig::default();
@@ -138,7 +136,7 @@ async fn test_grpc_server_trailers_only_response() {
     let resp = connector.invoke_unary(&req, &test_config).await.unwrap();
 
     assert_eq!(resp.status, StatusCode::OK);
-    assert_eq!(resp.headers.get("grpc-status").unwrap(), "5"); // NOT_FOUND = 5
+    assert_eq!(resp.headers.get("grpc-status").unwrap(), "5");
     assert_eq!(
         resp.headers.get("grpc-message").unwrap(),
         "custom entity not found"
@@ -147,7 +145,6 @@ async fn test_grpc_server_trailers_only_response() {
     server_task.abort();
 }
 
-/// Tests direct Server-Streaming RPC roundtrip: server streams multiple chunks + trailers to client.
 #[tokio::test]
 async fn test_grpc_server_streaming_roundtrip() {
     let config = GrpcConfig::default();
@@ -234,7 +231,6 @@ async fn test_grpc_server_streaming_roundtrip() {
     server_task.abort();
 }
 
-/// Tests direct Client-Streaming RPC roundtrip: client sends multiple chunks, server aggregates.
 #[tokio::test]
 async fn test_grpc_client_streaming_roundtrip() {
     let config = GrpcConfig::default();
@@ -320,7 +316,6 @@ async fn test_grpc_client_streaming_roundtrip() {
     server_task.abort();
 }
 
-/// Tests direct Bidirectional Streaming RPC roundtrip between Client and Server.
 #[tokio::test]
 async fn test_grpc_bidirectional_streaming_roundtrip() {
     let config = GrpcConfig::default();
@@ -344,7 +339,6 @@ async fn test_grpc_bidirectional_streaming_roundtrip() {
                     .unwrap()
                     .unwrap();
 
-                // Echo each incoming frame back to client
                 while let Some(chunk) = stream.receiver.recv_chunk().await.unwrap() {
                     let mut b = BytesMut::from(&chunk[..]);
                     let (_, payload) = decode_grpc_frame(&mut b).unwrap().unwrap();
@@ -394,7 +388,6 @@ async fn test_grpc_bidirectional_streaming_roundtrip() {
         .await
         .unwrap();
 
-    // Send ping_1
     let mut f1 = BytesMut::new();
     encode_grpc_frame(b"ping_1", false, &mut f1);
     send_stream.send_chunk(f1.freeze(), false).await.unwrap();
@@ -407,7 +400,6 @@ async fn test_grpc_bidirectional_streaming_roundtrip() {
     let (_, p1) = decode_grpc_frame(&mut b1).unwrap().unwrap();
     assert_eq!(&p1[..], b"echo:ping_1");
 
-    // Send ping_2 and end client stream
     let mut f2 = BytesMut::new();
     encode_grpc_frame(b"ping_2", false, &mut f2);
     send_stream.send_chunk(f2.freeze(), true).await.unwrap();
@@ -423,7 +415,6 @@ async fn test_grpc_bidirectional_streaming_roundtrip() {
     server_task.abort();
 }
 
-/// Tests that server correctly rejects payload exceeding configured message size limit.
 #[tokio::test]
 async fn test_grpc_server_payload_too_large() {
     let restricted_config = GrpcConfig::default().with_max_message_size(32);
@@ -477,7 +468,6 @@ async fn test_grpc_server_payload_too_large() {
     .await
     .unwrap();
 
-    // 100 bytes payload exceeds 32 bytes limit
     let large_payload = vec![42u8; 100];
     let mut req_body = BytesMut::new();
     encode_grpc_frame(&large_payload, false, &mut req_body);
@@ -497,7 +487,6 @@ async fn test_grpc_server_payload_too_large() {
     let resp = connector.invoke_unary(&req, &client_config).await.unwrap();
 
     assert_eq!(resp.status, StatusCode::OK);
-    // RESOURCE_EXHAUSTED = 8
     assert_eq!(resp.headers.get("grpc-status").unwrap(), "8");
     assert_eq!(
         resp.headers.get("grpc-message").unwrap(),

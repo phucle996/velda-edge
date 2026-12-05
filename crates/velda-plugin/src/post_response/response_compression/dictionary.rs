@@ -1,27 +1,14 @@
-//! Pre-Trained RFC 8878 Zstandard Dictionaries & Configuration Models.
-//!
-//! Provides statically embedded built-in dictionaries (e.g. `common_json_rest.dict`)
-//! as well as mechanisms to load external custom Base64-encoded dictionaries.
-
 use bytes::Bytes;
 
-/// Pre-trained, 16KB built-in Zstandard dictionary for common REST/JSON schemas (RFC 8878).
-///
-/// Contains shared tokens, keys, and structures for typical API responses
-/// (`status`, `code`, `meta`, `pagination`, `data`, `id`, `created_at`, `error`, etc.).
-/// Yields 2x to 3x higher compression ratio for small/medium JSON payloads (< 2KB).
 pub const BUILTIN_COMMON_JSON_REST_DICT: &[u8] =
     include_bytes!("dictionaries/common_json_rest.dict");
 
-/// Available built-in pre-trained Zstandard dictionaries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltinDictionary {
-    /// 16KB pre-trained dictionary for common REST/JSON schemas.
     CommonJsonRest,
 }
 
 impl BuiltinDictionary {
-    /// Returns the static byte slice for this built-in dictionary.
     #[inline(always)]
     pub fn as_bytes(&self) -> &'static [u8] {
         match self {
@@ -29,7 +16,6 @@ impl BuiltinDictionary {
         }
     }
 
-    /// Resolves an identifier string (case-insensitive) to a built-in dictionary if matching.
     pub fn from_name(name: &str) -> Option<Self> {
         let trimmed = name.trim();
         if trimmed.eq_ignore_ascii_case("common_json_rest")
@@ -42,7 +28,6 @@ impl BuiltinDictionary {
         }
     }
 
-    /// Canonical identifier string for this built-in dictionary.
     pub fn name(&self) -> &'static str {
         match self {
             Self::CommonJsonRest => "common_json_rest",
@@ -50,20 +35,15 @@ impl BuiltinDictionary {
     }
 }
 
-/// Zstandard dictionary configuration source.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ZstdDictionaryConfig {
-    /// No dictionary is used.
     #[default]
     None,
-    /// Use a statically embedded built-in dictionary.
     Builtin(BuiltinDictionary),
-    /// Custom dictionary loaded from external configuration (e.g. Base64 payload or raw bytes).
     Custom(Bytes),
 }
 
 impl ZstdDictionaryConfig {
-    /// Returns the dictionary byte slice, if any is configured.
     #[inline]
     pub fn as_bytes(&self) -> Option<&[u8]> {
         match self {
@@ -73,13 +53,11 @@ impl ZstdDictionaryConfig {
         }
     }
 
-    /// Whether a dictionary is configured.
     #[inline]
     pub fn is_some(&self) -> bool {
         !matches!(self, Self::None)
     }
 
-    /// Loads dictionary configuration from an optional string token or Base64 payload.
     pub fn from_optional_str(s: Option<&str>) -> Self {
         let raw = match s {
             Some(v) => v.trim(),
@@ -89,12 +67,10 @@ impl ZstdDictionaryConfig {
             return Self::None;
         }
 
-        // 1. Check for built-in dictionary token
         if let Some(builtin) = BuiltinDictionary::from_name(raw) {
             return Self::Builtin(builtin);
         }
 
-        // 2. Decode Base64 or fallback to raw bytes
         use base64::Engine;
         if let Ok(decoded) = base64::prelude::BASE64_STANDARD.decode(raw) {
             Self::Custom(Bytes::from(decoded))

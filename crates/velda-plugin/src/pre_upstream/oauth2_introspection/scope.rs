@@ -1,10 +1,3 @@
-//! RFC 6749 Scope Matcher (`oauth2_introspection::scope`).
-//!
-//! Provides zero-allocation, space-delimited OAuth2 scope validation.
-//! Checks if all required scopes are satisfied by the granted scopes in the IdP response.
-
-/// Verifies whether all `required_scopes` exist in the granted `scope_str`.
-/// Per RFC 6749 Section 3.3, scopes are space-delimited ASCII strings.
 #[inline]
 pub fn check_scopes(granted_scope_opt: Option<&str>, required_scopes: &[String]) -> bool {
     if required_scopes.is_empty() {
@@ -16,7 +9,6 @@ pub fn check_scopes(granted_scope_opt: Option<&str>, required_scopes: &[String])
         _ => return false,
     };
 
-    // For small required_scopes (typical 1-4 scopes), scanning space-separated tokens is faster than heap allocation
     for req in required_scopes {
         let req_str = req.trim();
         let mut matched = false;

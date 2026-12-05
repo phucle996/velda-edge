@@ -1,45 +1,18 @@
-//! Integration tests for QUIC ServerConfig compilation and Quinn Endpoint initialization.
-
 mod common;
 
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Instant;
 
 use common::make_test_cert;
 use velda_tls::{ServerTlsConfig, TlsServerEngine};
 
 #[test]
-fn test_quic_server_config_compilation() {
+fn quic_server_config() {
     let (cert_pem, key_pem) = make_test_cert(vec!["quic.example.com".into()]);
 
     let server_config = ServerTlsConfig {
         sni: vec!["quic.example.com".into()],
-        versions: vec!["tls1.3".into()],
-        alpn: vec!["h3".into()],
-        cert_pem,
-        key_pem,
-        client_ca_pem: None,
-    };
-
-    let server_engine =
-        TlsServerEngine::new(&[server_config]).expect("Failed to build server engine");
-    let quic_config = server_engine
-        .build_quic_config()
-        .expect("Failed to build QUIC server config");
-
-    let endpoint_config = Arc::new(quinn_proto::EndpointConfig::default());
-    let endpoint =
-        quinn_proto::Endpoint::new(endpoint_config, Some(Arc::new(quic_config)), false, None);
-
-    // Quinn endpoint initialized successfully with QUIC crypto & 0-RTT config from TLS engine
-    let _ = endpoint;
-}
-
-#[test]
-fn test_quic_server_config_preserves_crypto_and_alpn() {
-    let (cert_pem, key_pem) = make_test_cert(vec!["h3.example.com".into()]);
-
-    let server_config = ServerTlsConfig {
-        sni: vec!["h3.example.com".into()],
         versions: vec!["tls1.3".into()],
         alpn: vec!["h3".into(), "h3-29".into()],
         cert_pem,
@@ -49,16 +22,18 @@ fn test_quic_server_config_preserves_crypto_and_alpn() {
 
     let server_engine = TlsServerEngine::new(&[server_config]).unwrap();
     let quic_config = server_engine.build_quic_config().unwrap();
-
-    // Verify crypto provider is instantiated
     assert!(Arc::strong_count(&quic_config.crypto) >= 1);
+
+    let _endpoint = quinn_proto::Endpoint::new(
+        Arc::new(quinn_proto::EndpointConfig::default()),
+        Some(Arc::new(quic_config)),
+        false,
+        None,
+    );
 }
 
 #[test]
-fn test_quic_handshake_extracts_non_zero_ja4() {
-    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-    use std::time::Instant;
-
+fn quic_handshake_ja4() {
     let (cert_pem, key_pem) = make_test_cert(vec!["h3.example.com".into()]);
     let server_config = ServerTlsConfig {
         sni: vec!["h3.example.com".into()],
@@ -139,8 +114,7 @@ fn test_quic_handshake_extracts_non_zero_ja4() {
         }
     }
 
-    let (_, srv_conn) = srv_conn_opt.expect("QUIC server connection should establish");
-    assert!(!srv_conn.is_handshaking(), "QUIC handshake should finish");
-    let ja4 = velda_tls::extract_quic_ja4(&srv_conn);
-    assert_ne!(ja4, 0, "QUIC handshake must yield non-zero JA4 fingerprint");
+    let (_, srv_conn) = srv_conn_opt.unwrap();
+    assert!(!srv_conn.is_handshaking());
+    assert_ne!(velda_tls::extract_quic_ja4(&srv_conn), 0);
 }

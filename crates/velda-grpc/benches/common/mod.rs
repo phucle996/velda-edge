@@ -1,12 +1,9 @@
-//! Common benchmarking utilities, allocator auditing, and metrics for velda-grpc.
-
 #![allow(dead_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-/// Custom thread-safe `GlobalAlloc` that tracks allocations and deallocations.
 pub struct CountingAllocator {
     alloc_count: AtomicU64,
     dealloc_count: AtomicU64,

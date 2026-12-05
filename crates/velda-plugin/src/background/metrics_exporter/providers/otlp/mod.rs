@@ -1,5 +1,3 @@
-//! OpenTelemetry OTLP Metrics Push Provider (`metrics_exporter::providers::otlp`).
-
 pub mod json;
 pub mod proto;
 pub mod wire;

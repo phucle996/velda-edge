@@ -1,31 +1,3 @@
-//! # Pipeline Strategy: `server_stream_h1_h2`
-//! ## L7 HTTP/1.1 Downstream ---> L7 HTTP/2 Upstream (Server Streaming / SSE Bridge)
-//!
-//! ```text
-//! [ Downstream Client (H1) ]          [ Velda Worker (Local Core) ]          [ Upstream Backend (H2) ]
-//!            │                                      │                                    │
-//!            │── 1. Request Head (Expect: 100) ────►│                                    │
-//!            │◄─ 2. 100 Continue (unblock) ─────────┤                                    │
-//!            │── 3. Body (buffered into RAM) ──────►│ ──► [ RAM Slab Pool ]              │
-//!            │                                      │                                    │
-//!            │                                      │── 4. acquire_stream() ────────────►│ (Lease H2 multiplex stream)
-//!            │                                      │── 5. HEADERS + DATA (end_stream) ─►│
-//!            │                                      │◄─ 6. HEADERS (Response status) ────┤
-//!            │◄─ 7. Chunked Response Head ──────────┤                                    │
-//!            │                                      │◄─ 8. DATA Frame ───────────────────┤
-//!            │◄─ 9. send_chunk(DATA payload) ───────┤                                    │
-//!            │                      ... progressive streaming ...                        │
-//!            │                                      │◄─ 10. DATA Frame (end_stream) ─────┤
-//!            │◄─ 11. send_chunked_end (0\r\n\r\n) ──┤                                    │
-//!            │                                      │── 12. Stream slot released ───────►│ (H2 connection stays warm)
-//!            ▼                                      ▼                                    ▼
-//! ```
-//!
-//! ### Microarchitectural Invariants:
-//! - **Chunk Coalescing**: Uses opportunistic `poll_ready_chunk` to coalesce back-to-back DATA frames into 1 write.
-//! - **Multiplexed Upstream**: Pumps tokens/SSE chunks over single multiplexed H2 TCP connection without HoL blocking.
-//! - **Streaming Translation**: Translates binary H2 DATA framing into text-based RFC 9112 chunked framing.
-
 use std::sync::Arc;
 
 use http::StatusCode;
@@ -41,7 +13,6 @@ use velda_http2::config::Http2Config;
 use crate::pipeline::DownstreamMeta;
 use crate::upstream::Http2Upstream;
 
-/// Serves a server-streaming HTTP/1.1 downstream request bridged to an HTTP/2 backend.
 pub async fn serve<IO>(
     conn: &mut Http1ServerConnection<IO>,
     mut req_head: Http1ServerRequestHead,
@@ -54,7 +25,6 @@ pub async fn serve<IO>(
 where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    // 1. Handle Expect: 100-continue unblocking
     if req_head.is_expect_100_continue() && framing != Http1BodyFraming::Empty {
         if let Err(e) = conn.send_100_continue().await {
             tracing::debug!(error = %e, "Failed to send 100 Continue downstream");
@@ -63,7 +33,6 @@ where
         req_head.headers.remove(http::header::EXPECT);
     }
 
-    // 3. Read entire downstream body into RAM
     let body = match conn.read_body(framing).await {
         Ok(b) => b,
         Err(Http1Outcome::Timeout) => {
@@ -123,7 +92,6 @@ where
     conn.last_upstream_ip = lease.endpoint.0;
     conn.last_upstream_port_be = lease.endpoint.1;
 
-    // 6. Forward request over HTTP/2 stream
     let scheme = if upstream.is_tls() { "https" } else { "http" };
     let authority = req_head
         .headers
@@ -199,7 +167,6 @@ where
         }
     };
 
-    // 7. Send chunked response head downstream with opportunistic chunk coalescing
     let mut headers = response.headers;
     if let Some(req_id) = req_head.headers.get(&crate::pipeline::X_REQUEST_ID) {
         headers.insert_bypass(crate::pipeline::X_REQUEST_ID, req_id.clone());
@@ -250,7 +217,6 @@ where
         }
     }
 
-    // 8. Stream remaining chunks downstream with opportunistic batching & backpressure
     let mut chunk_batch: [bytes::Bytes; 16] = Default::default();
 
     loop {
@@ -304,7 +270,6 @@ where
         }
     }
 
-    // 9. Send terminal chunk
     send_chunked_end(&mut conn.stream).await?;
 
     Ok(())

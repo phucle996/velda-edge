@@ -1,8 +1,3 @@
-//! High-Performance HTTP/3 Benchmark Engine (RFC 9114 / RFC 9000).
-//!
-//! Generates concurrent HTTP/3 traffic using pooled QUIC client connections,
-//! computes sub-millisecond percentiles (P50..P99.9), throughput (RPS), and goodput.
-
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -369,7 +364,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         total_errors += errs;
     }
 
-    // Gracefully close all QUIC connections (RFC 9114 Section 8.1)
     for client in clients.iter() {
         let _ = client.close().await;
     }

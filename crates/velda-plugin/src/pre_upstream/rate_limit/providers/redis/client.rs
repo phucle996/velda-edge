@@ -1,11 +1,3 @@
-//! Redis-compatible RESP2 pipelined atomic counter upsert & cluster-total readback (`client.rs`).
-//!
-//! ```text
-//!   push_and_read_totals(&etp, key_prefix, deltas)
-//!     ├─► !is_cluster() ──► standalone::push_standalone()
-//!     └─►  is_cluster() ──► cluster::push_cluster()
-//! ```
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,8 +8,6 @@ use super::cluster::push_cluster;
 use super::standalone::push_standalone;
 use crate::pre_upstream::rate_limit::arena::{DirtyKeyDelta, ReconciledClusterTotal};
 
-/// Atomically initializes (if absent with TTL) and increments each key's epoch counter in
-/// a single pipelined RTT per Master shard, returning authoritative cluster totals.
 pub async fn push_and_read_totals(
     etp: &Arc<RedisEtp>,
     key_prefix: &str,

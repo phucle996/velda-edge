@@ -1,11 +1,3 @@
-//! Authelia ETP connection pool (`velda-etp::authelia`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::Authelia)
-//!         └──► AutheliaEtpConfig (host, port, host_header w/ port, tls, client creds)
-//!                └──► AutheliaEtp (StreamPool) -> acquire() -> StreamLease
-//! ```
-
 use std::fmt;
 use std::sync::Arc;
 

@@ -1,35 +1,3 @@
-//! `api_key_auth` Pre-Upstream Plugin.
-//!
-//! ```text
-//!                      UNIFIED INTEGER API KEY AUTHENTICATION PIPELINE
-//!
-//!   Inbound L7Request (`HeaderWorkspace` + optional URI query param)
-//!        │
-//!        ├─► Extract raw bytes (`header_name` [+ case-insensitive `strip_prefix`] | `query_param`)
-//!        │     └── Empty / missing / `len > 4096` ──► 401 Unauthorized
-//!        │
-//!        ├─► `cache.hash_key(raw)` -> SHA-256(boot_salt || key) -> `(fp: u128, tag7: u8)`
-//!        │
-//!        ▼
-//!   [Fast Sync Path: `try_on_upstream_request`] (zero .await, zero Future alloc, integer SIMD compare)
-//!        ├── [Cache Hit]    ──► `insert_prehashed` headers (+ optional hide credential) -> Continue
-//!        ├── [Cache Stale]  ──► Continue + 1-shot `try_dispatch_shadow` (`external` mode only)
-//!        ├── [Cache Reject] ──► 401 Unauthorized (negative cache hit)
-//!        └── [Cache Miss]:
-//!              ├── [`local`]    ──► SHA-256(key) -> `[u64; 4]` `ContiguousKeyStore` (`ct_eq_u256`)
-//!              │                    ├─► Match   -> commit L3 cache + inject headers -> Continue
-//!              │                    └─► Invalid -> commit negative cache -> 401 Unauthorized
-//!              └── [`external`] ──► Return `None` (escalates to `on_upstream_request_async`)
-//!                                     │
-//!                                     ▼
-//!   [Cold Async Path: `on_upstream_request_async`]
-//!        └──► `InFlightCoordinator::lookup_coalesced(fp, &sha256_hex64)` [64x64 Single-Flight]
-//!               └──► `providers::<etp_kind>::lookup()` (12 ETP backends)
-//!                      ├─► Allow       -> commit lane + inject headers -> Continue
-//!                      ├─► Unauthorized-> commit negative cache -> 401 Unauthorized
-//!                      └─► Unavailable -> `allow` (Continue) | 502 BadGateway
-//! ```
-
 use std::future::Future;
 use std::pin::Pin;
 use std::str::FromStr;
@@ -51,8 +19,6 @@ use crate::config::PluginConfig;
 use crate::error::PluginError;
 use crate::pre_upstream::PreUpstreamPlugin;
 
-/// High-throughput pre-upstream API key validator supporting both static (`local`)
-/// SHA-256 integer stores and unified (`external`) single-flight ETP lookups.
 #[repr(C, align(64))]
 pub struct ApiKeyAuthPlugin {
     cache: Arc<ApiKeyCache>,
@@ -72,13 +38,11 @@ pub struct ApiKeyAuthPlugin {
 }
 
 impl ApiKeyAuthPlugin {
-    /// Parses, validates, and compiles the `api_key_auth` plugin instance.
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let cfg = validate_api_key_auth_config(&config.id, &config.config)?;
         Self::new(&config.id, cfg)
     }
 
-    /// Builds an [`ApiKeyAuthPlugin`] from an already-validated [`ApiKeyAuthConfig`].
     pub fn new(id: impl Into<String>, mut cfg: ApiKeyAuthConfig) -> Result<Self, PluginError> {
         let id_str = id.into();
         let hname = HeaderName::from_str(&cfg.header_name).map_err(|e| {
@@ -92,7 +56,6 @@ impl ApiKeyAuthPlugin {
             ApiKeyMode::Local => ContiguousKeyStore::compile(&cfg.keys)?,
             ApiKeyMode::External => ContiguousKeyStore::compile(&[])?,
         };
-        // Drop plaintext static key entries once hashed into `ContiguousKeyStore`.
         cfg.keys = Vec::new();
 
         let is_external = cfg.mode == ApiKeyMode::External;
@@ -136,7 +99,6 @@ impl ApiKeyAuthPlugin {
         })
     }
 
-    /// Builder convenience for tests attaching an [`EtpInstance`] directly.
     pub fn with_etp(self, instance: &EtpInstance) -> Result<Self, PluginError> {
         self.attach_etp(instance)?;
         Ok(self)
@@ -508,7 +470,6 @@ mod tests {
         let plugin = ApiKeyAuthPlugin::from_config(&cfg).unwrap();
         let mut targets = 0u32;
 
-        // 1. Header match with case-insensitive prefix stripping + spoofed header overwrite + credential hiding
         let mut r1 = make_req(
             "/v1/orders",
             &[
@@ -525,7 +486,6 @@ mod tests {
         assert_eq!(r1.headers.get("x-tenant-id").unwrap(), "tenant-a");
         assert_eq!(r1.headers.get("x-tier").unwrap(), "enterprise");
 
-        // 2. Second hit served directly from per-core integer SIMD cache
         let mut r2 = make_req(
             "/v1/orders",
             &[("authorization", "Bearer secret-tenant-a")],
@@ -537,7 +497,6 @@ mod tests {
         ));
         assert_eq!(r2.headers.get("x-tenant-id").unwrap(), "tenant-a");
 
-        // 3. Query param fallback on 4096-byte key + expiration enforcement
         let mut r3 = make_req(
             &format!("/v1/orders?api_key={}", "k".repeat(4096)),
             &[],
@@ -559,7 +518,6 @@ mod tests {
             Action::Status(InternalStatus::Unauthorized)
         ));
 
-        // 4. Oversized (> 4096B) and invalid keys rejected cleanly
         let mut r_big = make_req(
             "/v1/orders",
             &[("authorization", &format!("Bearer {}", "z".repeat(4097)))],
@@ -670,7 +628,6 @@ mod tests {
         );
         let plugins: Vec<Arc<dyn PreUpstreamPlugin>> = vec![plugin.clone()];
 
-        // Fire 16 concurrent identical cold requests -> must coalesce into 1 single Redis RTT!
         let mut futs = Vec::new();
         for _ in 0..16 {
             let p_ref = plugins.clone();
@@ -698,7 +655,6 @@ mod tests {
             "16 concurrent cold misses must single-flight to 1 Redis GET"
         );
 
-        // Next request hits sync hot path without triggering any Redis call!
         let mut req_hot = make_req(
             "/api/v1/data",
             &[("x-api-key", raw_key)],
@@ -711,7 +667,6 @@ mod tests {
         ));
         assert_eq!(calls.load(AtomicOrdering::SeqCst), 1);
 
-        // Missing key returns 401 and gets negatively cached.
         let mut req_bad = make_req(
             "/api/v1/data",
             &[("x-api-key", "sk-unknown")],
@@ -740,7 +695,6 @@ mod tests {
     #[tokio::test]
     async fn test_external_http_etp_and_fail_open_unavailable() {
         set_current_worker_lane(0);
-        // Spawn mock Upstash REST endpoint.
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let hits = Arc::new(AtomicUsize::new(0));
@@ -813,7 +767,6 @@ mod tests {
         assert_eq!(req.headers.get("x-role").unwrap(), "reader");
         assert_eq!(hits.load(AtomicOrdering::SeqCst), 1);
 
-        // Unwired external ETP obeys fallback_behavior ("allow" vs "reject").
         let allow_cfg = PluginConfig {
             id: "api_key_auth".to_string(),
             kind: "api_key_auth".to_string(),
@@ -845,7 +798,6 @@ mod tests {
             .unwrap()
             .to_string();
 
-        // 1. Mock Vault KV v2 server
         let vault_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let vault_addr = vault_listener.local_addr().unwrap();
         let expected_vpath = format!("GET /v1/secret/data/api_keys/{hex64} ");
@@ -923,7 +875,6 @@ mod tests {
         ));
         assert_eq!(req_v.headers.get("x-src").unwrap(), "vault");
 
-        // 2. Mock S3 server (SigV4 GET)
         let s3_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let s3_addr = s3_listener.local_addr().unwrap();
         let expected_s3 = format!("GET /keys-bucket/api_keys/{hex64} ");
@@ -1001,7 +952,6 @@ mod tests {
         ));
         assert_eq!(req_s3.headers.get("x-src").unwrap(), "s3");
 
-        // 3. Mock Postgres Wire v3 server (Startup -> AuthOk + ReadyForQuery -> P+B+E+S -> DataRow + ReadyForQuery)
         let pg_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let pg_addr = pg_listener.local_addr().unwrap();
         let hex_pg = hex64.clone();
@@ -1010,11 +960,9 @@ mod tests {
                 let hex_pg = hex_pg.clone();
                 tokio::spawn(async move {
                     let mut buf = [0u8; 4096];
-                    // Startup packet
                     if sock.read(&mut buf).await.unwrap_or(0) == 0 {
                         return;
                     }
-                    // AuthenticationOk ('R', len=8, 0) + ReadyForQuery ('Z', len=5, 'I')
                     let auth_ok = [b'R', 0, 0, 0, 8, 0, 0, 0, 0, b'Z', 0, 0, 0, 5, b'I'];
                     if sock.write_all(&auth_ok).await.is_err() {
                         return;
@@ -1022,10 +970,7 @@ mod tests {
                     if let Ok(n) = sock.read(&mut buf).await
                         && n > 0
                     {
-                        let mut resp = vec![
-                            b'1', 0, 0, 0, 4, // ParseComplete
-                            b'2', 0, 0, 0, 4, // BindComplete
-                        ];
+                        let mut resp = vec![b'1', 0, 0, 0, 4, b'2', 0, 0, 0, 4];
                         if buf[..n]
                             .windows(hex_pg.len())
                             .any(|w| w == hex_pg.as_bytes())

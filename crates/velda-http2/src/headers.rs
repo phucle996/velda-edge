@@ -1,22 +1,7 @@
-//! RFC 9113 Header Sanitization over [`HeaderWorkspace`] for HTTP/2.
-//!
-//! Section 8.2.2 mandates that connection-specific header fields MUST NOT appear
-//! in HTTP/2 requests or responses:
-//! - `connection`
-//! - `keep-alive`
-//! - `proxy-connection`
-//! - `transfer-encoding`
-//! - `upgrade`
-//!
-//! The `TE` header field MAY be present only if its value is `"trailers"`.
-//! Pseudo-headers (starting with `':'`) must also be excluded from regular header maps.
-
 use http::header::{HeaderName, HeaderValue};
 use velda_core::HeaderKey;
 use velda_core::buffer::header::{HeaderWorkspace, PROTO_MASK_INDEXED};
 
-// Protocol-local HTTP/2 presence bits stored in `HeaderWorkspace::proto_mask`.
-// Top 3 bits [31:29] encode `(indexed=1 | proto_id=01)` so HTTP/2 never aliases H1/H3/gRPC bits.
 pub const H2_PROTO_TAG_MASK: u32 = 0xE000_0000;
 pub const H2_BIT_INDEXED: u32 = PROTO_MASK_INDEXED | (1 << 29);
 pub const H2_BIT_HOST: u32 = 1 << 0;
@@ -75,7 +60,6 @@ const fn eq_ignore_ascii_case_const(a: &[u8], b: &[u8]) -> bool {
     true
 }
 
-/// Maps a header name byte slice to its protocol-local `H2_BIT_*` flag (`0` if not tracked).
 #[inline(always)]
 pub const fn h2_bit_for_name_bytes(name: &[u8]) -> u32 {
     match name.len() {
@@ -118,7 +102,6 @@ pub const fn h2_bit_for_name_bytes(name: &[u8]) -> u32 {
     }
 }
 
-/// Returns true if a header field is prohibited under RFC 9113 Section 8.2.2.
 #[inline]
 pub fn is_disallowed_h2_header(name: &HeaderName, value: &HeaderValue) -> bool {
     let s = name.as_str();
@@ -137,8 +120,6 @@ pub fn is_disallowed_h2_header(name: &HeaderName, value: &HeaderValue) -> bool {
     }
 }
 
-/// Copies all RFC 9113 compliant headers from `headers` into a new sanitized [`HeaderWorkspace`],
-/// preserving duplicate multi-value fields (e.g. `set-cookie`, `cookie`, `via`).
 #[inline]
 pub fn sanitize_workspace_headers(headers: &HeaderWorkspace) -> HeaderWorkspace {
     let mask = headers.proto_mask();

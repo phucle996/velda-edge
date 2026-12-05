@@ -1,27 +1,9 @@
-//! MySQL ETP configuration parser (`MysqlEtpConfig`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::MySql)
-//!         │
-//!         ├─► entry.validate() + resolve_endpoint() ──► (host, port) [default 3306]
-//!         ├─► extract username, password, database
-//!         └─► Ok(MysqlEtpConfig)
-//!
-//!   Parsed Configuration Layout:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ id | host | port | username | password | database                          │
-//!   │ pool: EtpPoolSettings (pool_size, connect_timeout_ms, idle_timeout_ms)     │
-//!   │ tls: Option<EtpTlsConfig>                                                  │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use serde::{Deserialize, Serialize};
 
 use crate::config::{EtpEntryConfig, EtpKind, EtpPoolSettings};
 use crate::connect::{EtpTlsConfig, EtpTransportSecurity};
 use crate::error::EtpError;
 
-/// Tailored configuration for a MySQL / MariaDB external third-party pool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MysqlEtpConfig {
     pub id: String,
@@ -36,7 +18,6 @@ pub struct MysqlEtpConfig {
 }
 
 impl MysqlEtpConfig {
-    /// Parses a [`MysqlEtpConfig`] from a validated [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         if entry.kind != EtpKind::MySql {
             return Err(EtpError::KindMismatch {

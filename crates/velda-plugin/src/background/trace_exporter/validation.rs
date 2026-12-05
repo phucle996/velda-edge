@@ -1,17 +1,3 @@
-//! Trace Exporter Configuration Schema & Validation (`trace_exporter::validation`).
-//!
-//! ```text
-//!   serde_json::Value ──► Deserialize TraceExporterConfig { targets }
-//!         │
-//!         ├─► targets.is_empty() ──► Err(PluginError::Config)
-//!         └─► For each target:
-//!               ├─► etp_id.trim().is_empty()               ──► Err
-//!               ├─► service_name.trim().is_empty()         ──► Err
-//!               ├─► flush_interval_ms outside 10..=60_000  ──► Err
-//!               ├─► max_batch_size outside 1..=10_000      ──► Err
-//!               └─► request_timeout_ms outside 100..=60000 ──► Err
-//! ```
-
 use serde_json::Value;
 
 use super::config::{TraceExporterConfig, TraceTargetConfig};
@@ -53,7 +39,6 @@ fn validate_trace_target(
     Ok(())
 }
 
-/// Validates [`TraceExporterConfig`] at configuration compilation time.
 pub fn validate_trace_exporter_config(
     plugin_id: &str,
     config_val: &Value,

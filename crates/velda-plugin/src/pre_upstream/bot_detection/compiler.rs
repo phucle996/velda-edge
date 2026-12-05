@@ -1,15 +1,3 @@
-//! Boot-Time SoA Rule Compiler & Fusion Engine for `bot_detection`.
-//!
-//! ```text
-//! ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                 BOT_DETECTION BOOT-TIME FUSION COMPILER                                 │
-//! ├─────────────────────────────────────────────────────────────────────────────────────────┤
-//! │  Preset + Custom Rules -> Contradiction Check -> Global Header Demand Registry (0..64)  │
-//! │    -> Fuse identical bitmask predicates (sum scores) -> Sort descending by score        │
-//! │    -> Contiguous SoA vectors for branchless single-pass request scoring                 │
-//! └─────────────────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use velda_core::bitfield::*;
 use velda_core::buffer::header::HeaderKey;
 use velda_core::lut::HttpMethod;
@@ -19,15 +7,15 @@ use crate::error::PluginError;
 use crate::pre_upstream::bot_detection::config::{BotDetectionConfig, BotRuleConfig, preset_rules};
 use crate::pre_upstream::ja4_filter::config::parse_ja4_entry;
 
-pub(crate) const GRP_HTTP_VER_SHIFT: u32 = 0; // 4 bits
-pub(crate) const GRP_TLS_VER_SHIFT: u32 = 4; // 4 bits
-pub(crate) const GRP_TLS_ALPN_SHIFT: u32 = 8; // 5 bits
-pub(crate) const GRP_CIPHER_BKT_SHIFT: u32 = 13; // 4 bits
-pub(crate) const GRP_EXT_BKT_SHIFT: u32 = 17; // 4 bits
-pub(crate) const GRP_PSEUDO_SHIFT: u32 = 21; // 6 bits
-pub(crate) const GRP_INIT_WIN_SHIFT: u32 = 27; // 9 bits
-pub(crate) const GRP_CONN_WIN_SHIFT: u32 = 36; // 6 bits
-pub(crate) const GRP_METHOD_SHIFT: u32 = 42; // 10 bits
+pub(crate) const GRP_HTTP_VER_SHIFT: u32 = 0;
+pub(crate) const GRP_TLS_VER_SHIFT: u32 = 4;
+pub(crate) const GRP_TLS_ALPN_SHIFT: u32 = 8;
+pub(crate) const GRP_CIPHER_BKT_SHIFT: u32 = 13;
+pub(crate) const GRP_EXT_BKT_SHIFT: u32 = 17;
+pub(crate) const GRP_PSEUDO_SHIFT: u32 = 21;
+pub(crate) const GRP_INIT_WIN_SHIFT: u32 = 27;
+pub(crate) const GRP_CONN_WIN_SHIFT: u32 = 36;
+pub(crate) const GRP_METHOD_SHIFT: u32 = 42;
 
 const ALL_HTTP_VER_BITS: u64 = 0xF << GRP_HTTP_VER_SHIFT;
 const ALL_TLS_VER_BITS: u64 = 0xF << GRP_TLS_VER_SHIFT;
@@ -59,7 +47,6 @@ pub(crate) const BOOL_TLS_HAS_ALPS: u64 = 1 << 4;
 pub(crate) const BOOL_WIRE_ODD_SETTINGS: u64 = 1 << 5;
 pub(crate) const BOOL_WIRE_NO_RFC7540: u64 = 1 << 6;
 
-/// Maps 5-bit `encode_pseudo_order` token into a 6-slot one-hot index (`0..=5`).
 #[inline(always)]
 pub(crate) fn pseudo_code_to_slot(code: u8) -> u32 {
     if code == PSEUDO_ORDER_MASP {
@@ -77,14 +64,12 @@ pub(crate) fn pseudo_code_to_slot(code: u8) -> u32 {
     }
 }
 
-/// Optional per-rule JA4 set matchers stored in a side table when referenced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Ja4SetMatcher {
     pub(crate) ja4_in: Box<[u64]>,
     pub(crate) ja4_not_in: Box<[u64]>,
 }
 
-/// Structure-of-Arrays compiled & fused rule set for branchless hot-path evaluation.
 #[derive(Debug, Clone)]
 pub(crate) struct CompiledRuleSet {
     pub(crate) bool_masks: Box<[u64]>,
@@ -118,7 +103,6 @@ struct IntermediateRule {
     score: u8,
 }
 
-/// Validates and fuses preset + custom rules into contiguous SoA bitmasks at boot/reload time.
 pub(crate) fn compile_ruleset(
     plugin_id: &str,
     cfg: &BotDetectionConfig,
@@ -167,7 +151,6 @@ pub(crate) fn compile_ruleset(
 
         let compiled = compile_single_rule(plugin_id, rule, &mut header_names, &mut header_keys)?;
 
-        // Fuse identical predicate tuples into one entry with summed score.
         if let Some(existing) = intermediate.iter_mut().find(|r| {
             r.bool_mask == compiled.bool_mask
                 && r.bool_val == compiled.bool_val

@@ -1,15 +1,3 @@
-//! API Metering Plugin (`api_metering::plugin`).
-//!
-//! ```text
-//! on_upstream_request(req)
-//!   ├─► resolve_account_hash() ─► None -> #[cold] 400 Bad Request
-//!   ├─► resolve_tier()         ─► &CompiledTier (0 alloc)
-//!   └─► evaluate_compiled()
-//!         ├── Allowed        ─► write x-metering-* headers -> Continue
-//!         ├── OverageAllowed ─► #[cold] overage headers    -> Continue
-//!         └── Exhausted      ─► #[cold] 402 JSON | 429 bypass
-//! ```
-
 use std::fmt::Write as _;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
@@ -40,7 +28,6 @@ static X_METERING_EXHAUSTED_WINDOW: HeaderName =
     HeaderName::from_static("x-metering-exhausted-window");
 static X_METERING_EXHAUSTED: HeaderName = HeaderName::from_static("x-metering-exhausted");
 
-/// Pre-upstream multi-tenant API metering and billing enforcement engine.
 pub struct ApiMeteringPlugin {
     pub id: String,
     pub config: ApiMeteringConfig,
@@ -60,13 +47,11 @@ impl std::fmt::Debug for ApiMeteringPlugin {
 }
 
 impl ApiMeteringPlugin {
-    /// Constructs a new API metering plugin instance with an explicit configuration.
     pub fn new(id: impl Into<String>, config: ApiMeteringConfig) -> Self {
         let state = Arc::new(ShardedMeteringState::new());
         Self::with_shared_state(id, config, state)
     }
 
-    /// Constructs an instance sharing an existing sharded metering state.
     pub fn with_shared_state(
         id: impl Into<String>,
         config: ApiMeteringConfig,
@@ -83,7 +68,6 @@ impl ApiMeteringPlugin {
         }
     }
 
-    /// Compiles a configuration from control-plane JSON definition.
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let parsed = parse_metering_config(config)?;
         Ok(Self::new(config.id.clone(), parsed))
@@ -162,7 +146,6 @@ impl PreUpstreamPlugin for ApiMeteringPlugin {
     }
 
     fn capability(&self) -> PluginCapability {
-        // Injects `x-metering-*` telemetry headers onto `req.headers` on the forward path.
         PluginCapability::header_only(AccessLevel::Write)
     }
 

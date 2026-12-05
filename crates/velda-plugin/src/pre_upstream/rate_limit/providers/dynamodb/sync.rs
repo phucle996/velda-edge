@@ -1,13 +1,3 @@
-//! AWS DynamoDB Shadow Worker synchronization loop (`sync.rs`).
-//!
-//! ```text
-//!   Shadow Tick / Shutdown Signal
-//!         │
-//!         ├─► 1. Drain up to 64 DirtyKeyDelta entries from RateLimitArena
-//!         ├─► 2. Push & read cluster totals via providers::dynamodb::client
-//!         └─► 3. Update SOT_HEALTH_* flag and reconcile cluster totals
-//! ```
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,7 +12,6 @@ use crate::pre_upstream::rate_limit::providers::dynamodb::{
 };
 use crate::pre_upstream::rate_limit::validation::{FallbackBehavior, RateLimitConfig};
 
-/// Runs the periodic Shadow SoT sync loop for DynamoDB until shutdown.
 pub async fn run_sot_sync_loop(
     etp: Arc<DynamoDbEtp>,
     arena: Arc<RateLimitArena>,

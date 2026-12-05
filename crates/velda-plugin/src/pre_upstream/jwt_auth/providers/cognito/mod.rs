@@ -1,9 +1,3 @@
-//! Self-Contained AWS Cognito JWKS Fetch & Parse Adapter (`jwt_auth::providers::cognito`).
-//!
-//! ```text
-//!   CognitoEtp::acquire() ──► StreamLease ──► GET {path | /.well-known/jwks.json} ──► JWKS
-//! ```
-
 use std::fmt::Write as _;
 use std::str::FromStr;
 use std::time::Duration;

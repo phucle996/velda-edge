@@ -1,5 +1,3 @@
-//! StatsD / DogStatsD Push Metrics Provider (`metrics_exporter::providers::statsd`).
-
 pub mod dialect;
 pub mod wire;
 

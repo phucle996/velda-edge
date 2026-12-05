@@ -1,11 +1,3 @@
-//! Pre-Upstream OAuth 2.0 Token Introspection Subsystem (`oauth2_introspection`).
-//!
-//! ```text
-//!   Warm L3 Hit / Cold DRAM (Per-Core) ──► Sync `Action` (0 .await, 0 Future alloc)
-//!   Cold Cache Miss                    ──► `inflight` Single-Flight -> `providers/<etp_kind>`
-//!   Stale Window (10% in 3..=10s)      ──► Serve Warm + Offload Refresh to `velda-shadow-{id}`
-//! ```
-
 pub mod cache;
 pub mod inflight;
 pub mod plugin;

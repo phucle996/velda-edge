@@ -1,22 +1,3 @@
-//! S3 ETP configuration parser (`S3EtpConfig`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::S3)
-//!         │
-//!         ├─► resolve_endpoint() ──► (base_host, port) [default 80 plain / 443 tls]
-//!         ├─► parse force_path_style | addressing_style ("path" | "virtual_hosted")
-//!         ├─► if !force_path_style && !bucket.is_empty(): host = {bucket}.{base_host}
-//!         ├─► format_host_header(&host, port, is_tls) ──► host_header
-//!         ├─► extract region (default "us-east-1"), bucket, keys, session_token
-//!         └─► Ok(S3EtpConfig)
-//!
-//!   Parsed Configuration Layout:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ id | endpoint | host | port | host_header | region | bucket                │
-//!   │ access_key_id | secret_access_key | session_token | force_path_style | tls │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
@@ -25,7 +6,6 @@ use crate::config::{
 use crate::connect::{EtpTlsConfig, EtpTransportSecurity};
 use crate::error::EtpError;
 
-/// Tailored configuration for an S3-compatible object storage ETP pool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct S3EtpConfig {
     pub id: String,
@@ -44,7 +24,6 @@ pub struct S3EtpConfig {
 }
 
 impl S3EtpConfig {
-    /// Parses an [`S3EtpConfig`] from a validated [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         if entry.kind != EtpKind::S3 {
             return Err(EtpError::KindMismatch {
@@ -196,7 +175,6 @@ mod tests {
         assert_eq!(vh.secret_access_key, "SECRET_VH");
         assert_eq!(vh.session_token.as_deref(), Some("STS_TOK_123"));
 
-        // Does not double-prefix bucket when host already starts with "{bucket}."
         let already_prefixed = S3EtpConfig::from_entry(&make_s3_entry(
             EtpTransportSecurity::Tls,
             serde_json::json!({

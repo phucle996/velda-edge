@@ -1,11 +1,3 @@
-//! Layer 7 HTTP/3 to HTTP/3 Buffered Pipeline.
-//!
-//! Handles standard request-response RPCs forwarded natively over upstream HTTP/3 QUIC connection.
-//!
-//! In accordance with Velda Edge Hourglass Architecture:
-//! Protocol crates (`velda-http3`) strictly provide primitives ("WHAT"),
-//! while this edge pipeline module owns the end-to-end execution workflow ("HOW").
-
 use std::sync::Arc;
 
 use http::StatusCode;
@@ -17,7 +9,6 @@ use velda_http3::outcome::Http3Outcome;
 
 use crate::upstream::Http3Upstream;
 
-/// Forward a buffered request over an active HTTP/3 client connection.
 async fn forward_buffered(
     client: &Http3Client,
     req: &L7Request,
@@ -68,7 +59,6 @@ async fn forward_buffered(
     Ok(resp)
 }
 
-/// Serves a buffered HTTP/3 downstream request forwarded to an HTTP/3 upstream backend.
 pub async fn serve(
     req: &L7Request,
     upstream: &Arc<Http3Upstream>,

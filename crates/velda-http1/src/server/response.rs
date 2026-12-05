@@ -1,9 +1,3 @@
-//! Ingress Downstream HTTP/1.1 Response Entity and Wire Serializer (RFC 9112).
-//!
-//! Architectural Perspective (Góc nhìn Ingress):
-//! Handles serializing HTTP/1.1 responses and transmitting vectored I/O back to downstream clients.
-//! Uses static fast-path status lines, zero-copy streaming, and RFC 9112 framing rules.
-
 use bytes::{BufMut, BytesMut};
 use http::header::{CONTENT_LENGTH, HeaderName, HeaderValue};
 use http::{StatusCode, Version};
@@ -12,19 +6,14 @@ use velda_core::{Body, HeaderWorkspace, L7Response};
 
 use crate::outcome::Http1Outcome;
 
-/// HTTP/1.1 downstream response head metadata.
 #[derive(Debug, Clone)]
 pub struct Http1ServerResponseHead {
-    /// HTTP status code.
     pub status: StatusCode,
-    /// HTTP protocol version.
     pub version: Version,
-    /// Response headers.
     pub headers: HeaderWorkspace,
 }
 
 impl Http1ServerResponseHead {
-    /// Creates a new HTTP/1.1 server response head.
     #[inline]
     pub fn new(status: StatusCode, version: Version, headers: HeaderWorkspace) -> Self {
         Self {
@@ -35,21 +24,15 @@ impl Http1ServerResponseHead {
     }
 }
 
-/// Downstream protocol-owned HTTP/1.1 response.
 #[derive(Debug, Clone)]
 pub struct Http1ServerResponse {
-    /// Status code.
     pub status: StatusCode,
-    /// Protocol version.
     pub version: Version,
-    /// Response headers.
     pub headers: HeaderWorkspace,
-    /// Response body.
     pub body: Body,
 }
 
 impl Http1ServerResponse {
-    /// Creates a new HTTP/1.1 server response.
     #[inline]
     pub fn new(status: StatusCode, version: Version, headers: HeaderWorkspace, body: Body) -> Self {
         Self {
@@ -60,7 +43,6 @@ impl Http1ServerResponse {
         }
     }
 
-    /// Fast constructor from raw status code and byte payload.
     #[inline]
     pub fn from_bytes(status: StatusCode, body: Vec<u8>) -> Self {
         let mut headers = HeaderWorkspace::empty(4);
@@ -77,14 +59,12 @@ impl Http1ServerResponse {
         }
     }
 
-    /// Appends a header using a fluent builder pattern.
     #[inline]
     pub fn with_header(mut self, name: HeaderName, value: HeaderValue) -> Self {
         self.headers.insert(name, value);
         self
     }
 
-    /// Constructs an [`Http1ServerResponse`] from a canonical [`L7Response`].
     pub fn from_l7_response(resp: L7Response) -> Self {
         Self {
             status: resp.status,
@@ -106,7 +86,6 @@ pub fn is_connection_close(headers: &HeaderWorkspace) -> bool {
         .is_some_and(|s| s.eq_ignore_ascii_case("close"))
 }
 
-/// Encodes an HTTP status line with fast-path static byte slices for common status codes.
 pub fn encode_status_line(version: Version, status: StatusCode, dst: &mut BytesMut) {
     if version == Version::HTTP_11 {
         match status {
@@ -196,7 +175,6 @@ pub fn encode_status_line(version: Version, status: StatusCode, dst: &mut BytesM
     dst.put_slice(b"\r\n");
 }
 
-/// Optional metadata and connection control directives applied during HTTP/1.1 response head serialization.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HeadEncodeOptions<'a> {
     pub body_len: Option<usize>,
@@ -229,13 +207,6 @@ impl<'a> HeadEncodeOptions<'a> {
     }
 }
 
-/// Serializes only the HTTP/1.1 response head with Content-Length or without body framing,
-/// automatically enforcing the system-wide L7 `x-request-id` header invariant.
-///
-/// Invariant:
-/// - If response headers already contain `x-request-id`, it is written as-is.
-/// - If `request_id` is provided and `headers` does not already contain an `x-request-id`,
-///   it is serialized directly to the wire buffer without any heap allocations.
 #[inline]
 pub fn encode_head(
     version: Version,
@@ -292,7 +263,6 @@ pub fn encode_head_with_req_id_bytes(
         dst.put_slice(b"connection: close\r\n");
     }
 
-    // Invariant: L7 Request ID is always serialized to downstream wire buffer
     if !has_req_id && let Some(req_id) = request_id {
         dst.put_slice(b"x-request-id: ");
         dst.put_slice(req_id);
@@ -316,8 +286,6 @@ pub fn encode_head_with_req_id_bytes(
     dst.put_slice(b"\r\n");
 }
 
-/// Serializes only the HTTP/1.1 response head with `Transfer-Encoding: chunked`,
-/// automatically enforcing the system-wide L7 `x-request-id` header invariant.
 #[inline]
 pub fn encode_chunked_head(
     version: Version,
@@ -381,7 +349,6 @@ pub fn encode_chunked_head_with_req_id_bytes(
         dst.put_slice(b"connection: close\r\n");
     }
 
-    // Invariant: L7 Request ID is always serialized to downstream wire buffer
     if !has_req_id && let Some(req_id) = request_id {
         dst.put_slice(b"x-request-id: ");
         dst.put_slice(req_id);
@@ -394,7 +361,6 @@ pub fn encode_chunked_head_with_req_id_bytes(
     dst.put_slice(b"\r\n");
 }
 
-/// Serializes an entire HTTP/1.1 response (head + body) into the destination buffer without heap cloning.
 pub fn encode_response(response: &Http1ServerResponse, dst: &mut BytesMut) {
     let body_len = if response.body.is_empty() {
         None
@@ -423,7 +389,6 @@ pub fn encode_response(response: &Http1ServerResponse, dst: &mut BytesMut) {
     }
 }
 
-/// Serializes and writes HTTP/1.1 response parts directly to the downstream stream.
 pub async fn send_parts<W>(
     stream: &mut W,
     write_buf: &mut BytesMut,
@@ -475,7 +440,6 @@ where
     Ok(force_close || is_connection_close(headers))
 }
 
-/// Serializes and writes only the HTTP/1.1 response head with `Transfer-Encoding: chunked`.
 pub async fn send_chunked_head<W>(
     stream: &mut W,
     write_buf: &mut BytesMut,
@@ -498,7 +462,6 @@ where
     Ok(force_close || is_connection_close(headers))
 }
 
-/// Serializes and writes chunked response head coalescing initial body bytes in a single transmission.
 pub async fn send_head_coalesced<W>(
     stream: &mut W,
     write_buf: &mut BytesMut,

@@ -1,12 +1,3 @@
-//! Layer 7 HTTP/2 to HTTP/2 Duplex Bidirectional Pipeline.
-//!
-//! Handles full-duplex bidirectional streaming (e.g. gRPC bidi, real-time sync)
-//! where downstream and upstream continuously exchange frames in both directions.
-//!
-//! In accordance with Velda Edge Hourglass Architecture:
-//! Protocol crates (`velda-http2`) strictly provide primitives ("WHAT"),
-//! while this edge pipeline module owns the end-to-end execution workflow ("HOW").
-
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -21,7 +12,6 @@ use velda_http2::server::response::Http2Responder;
 use crate::pipeline::{DownstreamMeta, PipeOutcome};
 use crate::upstream::Http2Upstream;
 
-/// Serves a full-duplex bidirectional HTTP/2 downstream stream forwarded to an HTTP/2 upstream backend.
 #[allow(clippy::too_many_arguments)]
 pub async fn serve(
     req_head: Http2ServerRequestHead,
@@ -66,7 +56,6 @@ pub async fn serve(
     };
     let upstream_addr = Some(lease.endpoint);
 
-    // 3. Pipe duplex frames concurrently
     let duplex_res = async {
         let is_head = req_head.method == http::Method::HEAD;
         let is_empty_upload = receiver.is_end_stream();

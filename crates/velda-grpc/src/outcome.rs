@@ -1,15 +1,7 @@
-//! gRPC protocol state transitions (`velda_grpc::outcome`).
-//!
-//! ```text
-//!  GrpcOutcome ──► internal_status() ──► InternalStatus::{BadRequest, PayloadTooLarge, UpstreamTimeout, UpstreamError, InternalError}
-//!              └──► is_stale_or_refused() ──► Pool eviction / 1-shot retry decision
-//! ```
-
 use std::fmt;
 
 use velda_core::InternalStatus;
 
-/// Outcome states produced during gRPC framing, connection lifecycle, or upstream proxying.
 #[derive(Debug)]
 pub enum GrpcOutcome {
     Io(std::io::Error),
@@ -26,7 +18,6 @@ pub enum GrpcOutcome {
 }
 
 impl GrpcOutcome {
-    /// Explicitly translates a transport-layer HTTP/2 outcome without `From` coercion.
     #[inline]
     pub fn from_http2(e: velda_http2::Http2Outcome) -> Self {
         match e {
@@ -40,9 +31,6 @@ impl GrpcOutcome {
         }
     }
 
-    /// Returns true if this outcome indicates that the connection or stream died/reset
-    /// prior to processing or due to stale connection reuse, making it safe to perform
-    /// transparent 1-shot self-healing.
     pub fn is_stale_or_refused(&self) -> bool {
         match self {
             Self::Transport {
@@ -61,7 +49,6 @@ impl GrpcOutcome {
         }
     }
 
-    /// Maps this gRPC outcome to a canonical protocol-agnostic [`InternalStatus`].
     #[inline]
     pub fn internal_status(&self) -> InternalStatus {
         match self {

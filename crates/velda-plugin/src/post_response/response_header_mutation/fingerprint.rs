@@ -1,18 +1,5 @@
-//! SIMD Vectorized Header Validation and Parallel Fingerprint Matching (`response_header_mutation::fingerprint`).
-//!
-//! ```text
-//!   HeaderName ──► compute_header_fingerprint() ──► 1B tag: (len * 37) ^ first ^ last
-//!         │
-//!         ▼
-//!   fingerprint_matches_simd(&[u8; 32], fp_len, target)
-//!         └─► fingerprints.get(..limit).is_some_and(|s| s.contains(&target)) (auto-vectorized)
-//! ```
-
 use http::header::HeaderName;
 
-/// Computes an 8-bit hash fingerprint for a header name for SIMD vector probing.
-///
-/// Encodes length and terminal characters to filter out non-matching headers in 1 CPU cycle.
 #[inline(always)]
 pub fn compute_header_fingerprint(name: &HeaderName) -> u8 {
     let bytes = name.as_str().as_bytes();
@@ -22,11 +9,6 @@ pub fn compute_header_fingerprint(name: &HeaderName) -> u8 {
     }
 }
 
-// ── 1. RFC 9110 Header Value Validation ──────────────────────────────
-
-/// Validates a header value slice according to RFC 9110 in pure Rust so LLVM auto-vectorizes.
-///
-/// Rejects CRLF (`\r`, `\n`), illegal ASCII control characters (< 0x20 except `\t`), and `0x7F`.
 #[inline(always)]
 pub fn validate_header_value_simd(val: &[u8]) -> bool {
     for &b in val {
@@ -37,7 +19,6 @@ pub fn validate_header_value_simd(val: &[u8]) -> bool {
     true
 }
 
-/// Probes a header fingerprint against a precomputed 32-entry array in pure Rust.
 #[inline(always)]
 pub fn fingerprint_matches_simd(fingerprints: &[u8; 32], fp_len: usize, target: u8) -> bool {
     let limit = fp_len.min(32);
@@ -70,7 +51,6 @@ mod tests {
         assert!(!validate_header_value_simd(&[b'a', 0x7F, b'b']));
         assert!(!validate_header_value_simd(&[b'a', 0x01, b'b']));
 
-        // Large 64-byte payload check
         let mut large = vec![b'a'; 64];
         assert!(validate_header_value_simd(&large));
         large[35] = b'\n';

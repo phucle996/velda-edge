@@ -1,9 +1,3 @@
-//! Single-Thread Performance, Latency & Zero-Allocation Benchmark Suite for velda-lb (Stage 3).
-//!
-//! Stages:
-//! 1. Algorithm Selection Latency & Zero-Allocation Verification (RoundRobin, SWRR, Random, WeightedRandom, P2C, LeastConn, PeakEWMA, Maglev, RingHash)
-//! 2. Maglev Constant-Time O(1) Lookup Throughput across N = 5 .. 100 Backends
-
 mod common;
 
 use std::collections::HashMap;
@@ -28,6 +22,30 @@ fn make_endpoints(count: usize) -> Vec<Endpoint> {
         .collect()
 }
 
+fn bench_single<LB: LoadBalancer>(
+    name: &str,
+    lb: &LB,
+    endpoints: &[Endpoint],
+    ctx: &SelectionContext<'_>,
+    iters: usize,
+) {
+    let _ = lb.select(endpoints, ctx);
+    ALLOCATOR.reset();
+    let start = Instant::now();
+    for _ in 0..iters {
+        let _ = std::hint::black_box(lb.select(endpoints, ctx));
+    }
+    let elapsed = start.elapsed();
+    let (allocs, _) = ALLOCATOR.snapshot();
+    let ns_op = elapsed.as_nanos() as f64 / iters as f64;
+    let ops_sec = (iters as f64 / elapsed.as_secs_f64()) as u64;
+    println!(
+        "| **{name}** | {iters} | {} | **{ns_op:.2} ns** | **{:.2}** | {ops_sec} ops/s |",
+        format_duration(elapsed),
+        allocs as f64 / iters as f64,
+    );
+}
+
 fn bench_algorithm_latencies() {
     println!("### 1. Algorithm Selection Latency & Zero-Allocation Verification\n");
     println!("| Algorithm | Iterations | Total Time | Latency / op | Allocs / op | Throughput |");
@@ -35,94 +53,25 @@ fn bench_algorithm_latencies() {
 
     let endpoints = make_endpoints(10);
     let iters = 1_000_000;
-
-    // 1. RoundRobin
-    let rr = RoundRobin::new();
     let ctx = SelectionContext::NONE;
-    ALLOCATOR.reset();
-    let start = Instant::now();
-    for _ in 0..iters {
-        let ep = rr.select(&endpoints, &ctx);
-        let _ = std::hint::black_box(ep);
-    }
-    let elapsed = start.elapsed();
-    let (allocs, _) = ALLOCATOR.snapshot();
-    let ns_op = elapsed.as_nanos() as f64 / iters as f64;
-    let ops_sec = (iters as f64 / elapsed.as_secs_f64()) as u64;
-    println!(
-        "| **RoundRobin** | {} | {} | **{:.2} ns** | **{:.2}** | {} ops/s |",
+
+    bench_single("RoundRobin", &RoundRobin::new(), &endpoints, &ctx, iters);
+    bench_single("Random", &Random::new(), &endpoints, &ctx, iters);
+    bench_single(
+        "WeightedRandom",
+        &WeightedRandom::new(),
+        &endpoints,
+        &ctx,
         iters,
-        format_duration(elapsed),
-        ns_op,
-        allocs as f64 / iters as f64,
-        ops_sec
+    );
+    bench_single(
+        "WeightedRoundRobin (SWRR)",
+        &WeightedRoundRobin::new(),
+        &endpoints,
+        &ctx,
+        iters,
     );
 
-    // 2. Random
-    let rnd = Random::new();
-    ALLOCATOR.reset();
-    let start = Instant::now();
-    for _ in 0..iters {
-        let ep = rnd.select(&endpoints, &ctx);
-        let _ = std::hint::black_box(ep);
-    }
-    let elapsed = start.elapsed();
-    let (allocs, _) = ALLOCATOR.snapshot();
-    let ns_op = elapsed.as_nanos() as f64 / iters as f64;
-    let ops_sec = (iters as f64 / elapsed.as_secs_f64()) as u64;
-    println!(
-        "| **Random** | {} | {} | **{:.2} ns** | **{:.2}** | {} ops/s |",
-        iters,
-        format_duration(elapsed),
-        ns_op,
-        allocs as f64 / iters as f64,
-        ops_sec
-    );
-
-    // 3. Weighted Random
-    let wrnd = WeightedRandom::new();
-    ALLOCATOR.reset();
-    let start = Instant::now();
-    for _ in 0..iters {
-        let ep = wrnd.select(&endpoints, &ctx);
-        let _ = std::hint::black_box(ep);
-    }
-    let elapsed = start.elapsed();
-    let (allocs, _) = ALLOCATOR.snapshot();
-    let ns_op = elapsed.as_nanos() as f64 / iters as f64;
-    let ops_sec = (iters as f64 / elapsed.as_secs_f64()) as u64;
-    println!(
-        "| **WeightedRandom** | {} | {} | **{:.2} ns** | **{:.2}** | {} ops/s |",
-        iters,
-        format_duration(elapsed),
-        ns_op,
-        allocs as f64 / iters as f64,
-        ops_sec
-    );
-
-    // 4. Smooth Weighted Round Robin
-    let swrr = WeightedRoundRobin::new();
-    let _ = swrr.select(&endpoints, &ctx);
-    ALLOCATOR.reset();
-    let start = Instant::now();
-    for _ in 0..iters {
-        let ep = swrr.select(&endpoints, &ctx);
-        let _ = std::hint::black_box(ep);
-    }
-    let elapsed = start.elapsed();
-    let (allocs, _) = ALLOCATOR.snapshot();
-    let ns_op = elapsed.as_nanos() as f64 / iters as f64;
-    let ops_sec = (iters as f64 / elapsed.as_secs_f64()) as u64;
-    println!(
-        "| **WeightedRoundRobin (SWRR)** | {} | {} | **{:.2} ns** | **{:.2}** | {} ops/s |",
-        iters,
-        format_duration(elapsed),
-        ns_op,
-        allocs as f64 / iters as f64,
-        ops_sec
-    );
-
-    // Setup metrics container for state-aware algorithms
     let mut metrics_map = HashMap::new();
     let mut metrics_slice = Vec::new();
     for (i, ep) in endpoints.iter().enumerate() {
@@ -142,114 +91,37 @@ fn bench_algorithm_latencies() {
         .with_metrics(&metrics_map)
         .with_metrics_slice(&metrics_slice);
 
-    // 5. Power of Two Choices (P2C)
-    let p2c = PowerOfTwoChoices::new();
-    ALLOCATOR.reset();
-    let start = Instant::now();
-    for _ in 0..iters {
-        let ep = p2c.select(&endpoints, &ctx_metrics);
-        let _ = std::hint::black_box(ep);
-    }
-    let elapsed = start.elapsed();
-    let (allocs, _) = ALLOCATOR.snapshot();
-    let ns_op = elapsed.as_nanos() as f64 / iters as f64;
-    let ops_sec = (iters as f64 / elapsed.as_secs_f64()) as u64;
-    println!(
-        "| **PowerOfTwoChoices (P2C)** | {} | {} | **{:.2} ns** | **{:.2}** | {} ops/s |",
+    bench_single(
+        "PowerOfTwoChoices (P2C)",
+        &PowerOfTwoChoices::new(),
+        &endpoints,
+        &ctx_metrics,
         iters,
-        format_duration(elapsed),
-        ns_op,
-        allocs as f64 / iters as f64,
-        ops_sec
+    );
+    bench_single(
+        "LeastConnections",
+        &LeastConnections::new(),
+        &endpoints,
+        &ctx_metrics,
+        iters,
+    );
+    bench_single(
+        "PeakEwma",
+        &PeakEwma::new(),
+        &endpoints,
+        &ctx_metrics,
+        iters,
     );
 
-    // 6. LeastConnections
-    let lc = LeastConnections::new();
-    ALLOCATOR.reset();
-    let start = Instant::now();
-    for _ in 0..iters {
-        let ep = lc.select(&endpoints, &ctx_metrics);
-        let _ = std::hint::black_box(ep);
-    }
-    let elapsed = start.elapsed();
-    let (allocs, _) = ALLOCATOR.snapshot();
-    let ns_op = elapsed.as_nanos() as f64 / iters as f64;
-    let ops_sec = (iters as f64 / elapsed.as_secs_f64()) as u64;
-    println!(
-        "| **LeastConnections** | {} | {} | **{:.2} ns** | **{:.2}** | {} ops/s |",
-        iters,
-        format_duration(elapsed),
-        ns_op,
-        allocs as f64 / iters as f64,
-        ops_sec
-    );
-
-    // 7. Peak EWMA
-    let ewma = PeakEwma::new();
-    ALLOCATOR.reset();
-    let start = Instant::now();
-    for _ in 0..iters {
-        let ep = ewma.select(&endpoints, &ctx_metrics);
-        let _ = std::hint::black_box(ep);
-    }
-    let elapsed = start.elapsed();
-    let (allocs, _) = ALLOCATOR.snapshot();
-    let ns_op = elapsed.as_nanos() as f64 / iters as f64;
-    let ops_sec = (iters as f64 / elapsed.as_secs_f64()) as u64;
-    println!(
-        "| **PeakEwma** | {} | {} | **{:.2} ns** | **{:.2}** | {} ops/s |",
-        iters,
-        format_duration(elapsed),
-        ns_op,
-        allocs as f64 / iters as f64,
-        ops_sec
-    );
-
-    // 8. Maglev Consistent Hash
-    let maglev = Maglev::new(65537);
     let ctx_hash = SelectionContext::with_hash(0xdeadbeef12345678);
-    let _ = maglev.select(&endpoints, &ctx_hash);
-    ALLOCATOR.reset();
-    let start = Instant::now();
-    for _ in 0..iters {
-        let ep = maglev.select(&endpoints, &ctx_hash);
-        let _ = std::hint::black_box(ep);
-    }
-    let elapsed = start.elapsed();
-    let (allocs, _) = ALLOCATOR.snapshot();
-    let ns_op = elapsed.as_nanos() as f64 / iters as f64;
-    let ops_sec = (iters as f64 / elapsed.as_secs_f64()) as u64;
-    println!(
-        "| **Maglev (65,537 slots)** | {} | {} | **{:.2} ns** | **{:.2}** | {} ops/s |",
+    bench_single(
+        "Maglev (65,537 slots)",
+        &Maglev::new(65537),
+        &endpoints,
+        &ctx_hash,
         iters,
-        format_duration(elapsed),
-        ns_op,
-        allocs as f64 / iters as f64,
-        ops_sec
     );
-
-    // 9. RingHash
-    let ring = RingHash::new();
-    let _ = ring.select(&endpoints, &ctx_hash);
-    ALLOCATOR.reset();
-    let start = Instant::now();
-    for _ in 0..iters {
-        let ep = ring.select(&endpoints, &ctx_hash);
-        let _ = std::hint::black_box(ep);
-    }
-    let elapsed = start.elapsed();
-    let (allocs, _) = ALLOCATOR.snapshot();
-    let ns_op = elapsed.as_nanos() as f64 / iters as f64;
-    let ops_sec = (iters as f64 / elapsed.as_secs_f64()) as u64;
-    println!(
-        "| **RingHash** | {} | {} | **{:.2} ns** | **{:.2}** | {} ops/s |",
-        iters,
-        format_duration(elapsed),
-        ns_op,
-        allocs as f64 / iters as f64,
-        ops_sec
-    );
-
+    bench_single("RingHash", &RingHash::new(), &endpoints, &ctx_hash, iters);
     println!();
 }
 
@@ -270,18 +142,15 @@ fn bench_maglev_scaling() {
         ALLOCATOR.reset();
         let start = Instant::now();
         for _ in 0..iters {
-            let ep = maglev.select(&endpoints, &ctx);
-            let _ = std::hint::black_box(ep);
+            let _ = std::hint::black_box(maglev.select(&endpoints, &ctx));
         }
         let elapsed = start.elapsed();
         let (allocs, _) = ALLOCATOR.snapshot();
         let ns_op = elapsed.as_nanos() as f64 / iters as f64;
 
         println!(
-            "| N = {} | {} | {:.2} ns | {:.2} | **O(1)** |",
-            n,
+            "| N = {n} | {} | {ns_op:.2} ns | {:.2} | **O(1)** |",
             format_duration(elapsed),
-            ns_op,
             allocs as f64 / iters as f64
         );
     }
@@ -289,14 +158,6 @@ fn bench_maglev_scaling() {
 }
 
 fn main() {
-    println!("=================================================================");
-    println!("     Velda Edge — Stage 3: Single-Thread LB Benchmark Suite      ");
-    println!("=================================================================\n");
-
     bench_algorithm_latencies();
     bench_maglev_scaling();
-
-    println!("=================================================================");
-    println!("       Single-Thread LB Benchmarks Completed Successfully        ");
-    println!("=================================================================\n");
 }

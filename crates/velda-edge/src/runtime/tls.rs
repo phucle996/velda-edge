@@ -1,8 +1,3 @@
-//! TLS server engine compilation from TLS configurations.
-//!
-//! Compiles `TlsConfig` definitions into an in-memory [`TlsServerEngine`]
-//! ready for O(1) downstream TLS termination on the request serving hot path.
-
 use velda_sync::post_sync::tls::TlsConfig;
 use velda_tls::{
     ClientTlsConfig, ServerTlsConfig, TlsClientEngine, TlsServerEngine, TlsServerParams,
@@ -10,15 +5,6 @@ use velda_tls::{
 
 use crate::error::EdgeError;
 
-/// Compiles a slice of declarative [`TlsConfig`] definitions into an in-memory [`TlsServerEngine`].
-///
-/// Pre-compiles all certificates, keys, ALPN protocols, and SNI lookup tables once during bootstrap
-/// or atomic hot-reload into RAM. Parsing X.509 certificate chains and private keys from PEM format
-/// on every incoming connection would introduce multi-millisecond latency spikes and exhaust CPU resources.
-/// Pre-compilation allows [`TlsServerEngine`] to resolve SNI and terminate handshakes in $O(1)$ lock-free time
-/// on the request serving hot path without dynamic allocation or PEM decoding.
-///
-/// Returns `Ok(None)` if no TLS configurations are provided.
 pub fn compile_tls_server(
     tls_configs: &[TlsConfig],
     params: &TlsServerParams,
@@ -44,10 +30,6 @@ pub fn compile_tls_server(
     Ok(Some(engine))
 }
 
-/// Compiles declarative upstream TLS configurations into an in-memory [`TlsClientEngine`].
-///
-/// Pre-compiles all client certificates, root stores, ALPN protocols, and SNI connectors
-/// into RAM ready for O(1) lock-free lookup and zero-IO handshake execution on the hot path.
 pub fn compile_tls_client(
     upstreams: &[velda_sync::post_sync::upstream::UpstreamConfig],
 ) -> Result<Option<TlsClientEngine>, EdgeError> {

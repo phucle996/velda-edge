@@ -1,18 +1,3 @@
-//! Wire Encoding Engines & Payload Compression Dispatchers (`response_compression::engine`).
-//!
-//! ```text
-//!   compress_payload_with_dict(data, algo, levels, zstd_dict)
-//!         │
-//!         ├─► Zstd    ──► thread_local ZSTD_COMPRESSOR (level-keyed) -> SCRATCH_BUF
-//!         ├─► Brotli  ──► brotli::CompressorWriter (quality 0..=11)  -> SCRATCH_BUF
-//!         ├─► Gzip    ──► flate2::GzEncoder (zlib-rs, level 1..=9)   -> SCRATCH_BUF
-//!         └─► Deflate ──► flate2::DeflateEncoder (level 1..=9)       -> SCRATCH_BUF
-//!                                                                          │
-//!                                                                          ▼
-//!                                                            streaming_to_bytes(&scratch)
-//!                                                            (non-temporal WC store -> Bytes)
-//! ```
-
 use bytes::Bytes;
 use std::cell::RefCell;
 use std::io::Write;
@@ -21,18 +6,11 @@ use super::negotiation::CompressionAlgorithm;
 use super::streaming_copy::streaming_to_bytes;
 
 thread_local! {
-    /// Reusable thread-local scratch buffer for in-place compression engines (pre-warmed to 64KB).
     static SCRATCH_BUF: RefCell<Vec<u8>> = RefCell::new(Vec::with_capacity(64 * 1024));
 
-    /// Reusable thread-local `(level, Compressor)` pair so level changes across routes/reloads
-    /// never reuse a stale compression level.
     static ZSTD_COMPRESSOR: RefCell<Option<(i32, zstd::bulk::Compressor<'static>)>> = const { RefCell::new(None) };
 }
 
-/// Compresses a buffer using Gzip (RFC 1952) at the specified compression level (1-9).
-///
-/// Utilizes `zlib-rs` AVX2 vectorization, writes to thread-local scratch buffer,
-/// and streams the result directly to RAM.
 pub fn encode_gzip(data: &[u8], level: u32) -> std::io::Result<Bytes> {
     let compression = flate2::Compression::new(level.clamp(1, 9));
     SCRATCH_BUF.with(|buf| {
@@ -47,10 +25,6 @@ pub fn encode_gzip(data: &[u8], level: u32) -> std::io::Result<Bytes> {
     })
 }
 
-/// Compresses a buffer using Deflate (RFC 1951) at the specified compression level (1-9).
-///
-/// Utilizes `zlib-rs` AVX2 vectorization, writes to thread-local scratch buffer,
-/// and streams the result directly to RAM.
 pub fn encode_deflate(data: &[u8], level: u32) -> std::io::Result<Bytes> {
     let compression = flate2::Compression::new(level.clamp(1, 9));
     SCRATCH_BUF.with(|buf| {
@@ -65,9 +39,6 @@ pub fn encode_deflate(data: &[u8], level: u32) -> std::io::Result<Bytes> {
     })
 }
 
-/// Compresses a buffer using Brotli (RFC 7932) at the specified quality level (0-11).
-///
-/// In-memory buffer size: uses optimal 4096-byte chunk and 22-bit sliding window.
 pub fn encode_brotli(data: &[u8], level: u32) -> std::io::Result<Bytes> {
     let quality = level.clamp(0, 11);
     SCRATCH_BUF.with(|buf| {
@@ -82,14 +53,9 @@ pub fn encode_brotli(data: &[u8], level: u32) -> std::io::Result<Bytes> {
     })
 }
 
-/// Compresses a buffer using Zstandard (RFC 8878) at the specified level (1-22).
-///
-/// Reuses thread-local `zstd::bulk::Compressor` to eliminate per-request `ZSTD_CCtx`
-/// allocation overhead, streaming compressed bytes directly to RAM.
 pub fn encode_zstd(data: &[u8], level: i32) -> std::io::Result<Bytes> {
     let level = level.clamp(1, 22);
 
-    // Fast-path: use thread-local reusable bulk compressor matched to `level`
     ZSTD_COMPRESSOR.with(|c_cell| {
         let mut c_opt = c_cell.borrow_mut();
         let needs_rebuild = !matches!(&*c_opt, Some((cached_lvl, _)) if *cached_lvl == level);
@@ -123,7 +89,6 @@ pub fn encode_zstd(data: &[u8], level: i32) -> std::io::Result<Bytes> {
     })
 }
 
-/// Compresses a buffer using Zstandard (RFC 8878) with an optional pre-trained dictionary at the specified level (1-22).
 pub fn encode_zstd_with_dict(
     data: &[u8],
     level: i32,
@@ -145,7 +110,6 @@ pub fn encode_zstd_with_dict(
     }
 }
 
-/// Decompresses a buffer using Zstandard (RFC 8878) with an optional pre-trained dictionary.
 pub fn decode_zstd_with_dict(data: &[u8], dict: Option<&[u8]>) -> std::io::Result<Bytes> {
     match dict {
         Some(d) if !d.is_empty() => {
@@ -162,7 +126,6 @@ pub fn decode_zstd_with_dict(data: &[u8], dict: Option<&[u8]>) -> std::io::Resul
     }
 }
 
-/// Dispatches compression using the negotiated algorithm with optional Zstandard dictionary.
 pub fn compress_payload_with_dict(
     data: &[u8],
     algo: CompressionAlgorithm,

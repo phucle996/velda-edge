@@ -1,15 +1,7 @@
-//! ASN.1 DER & PEM Public Key Extraction Helpers (`jwt_auth::pem`).
-//!
-//! ```text
-//!   PEM Text ──► parse_pem_to_der() ──► Raw DER (SPKI / PKCS#1 / SEC1 / Ed25519)
-//!                                         └─► extract_raw_public_key() + extract_rsa_modulus_len()
-//! ```
-
 use base64::prelude::*;
 
 use crate::error::PluginError;
 
-/// Parses a PEM-encoded public key into raw DER bytes.
 pub fn parse_pem_to_der(pem_str: &str) -> Result<Vec<u8>, PluginError> {
     let mut in_key = false;
     let mut b64_lines = String::new();
@@ -40,7 +32,6 @@ pub fn parse_pem_to_der(pem_str: &str) -> Result<Vec<u8>, PluginError> {
         .map_err(|e| PluginError::Config(format!("Failed to base64-decode public key DER: {e}")))
 }
 
-/// Reads a single ASN.1 TLV (Tag-Length-Value) element from DER bytes.
 #[inline]
 pub fn read_asn1_tlv(data: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     if data.len() < 2 {
@@ -67,8 +58,6 @@ pub fn read_asn1_tlv(data: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     Some((tag, &data[offset..offset + len], &data[offset + len..]))
 }
 
-/// Extracts underlying raw public key bytes from X.509 `SubjectPublicKeyInfo` (SPKI),
-/// PKCS#1 `RSAPublicKey`, SEC 1, or raw key structures.
 pub fn extract_raw_public_key(der: &[u8], is_rsa: bool) -> Result<Vec<u8>, PluginError> {
     if der.is_empty() {
         return Err(PluginError::Config("Public key DER is empty".into()));
@@ -123,7 +112,6 @@ pub fn extract_raw_public_key(der: &[u8], is_rsa: bool) -> Result<Vec<u8>, Plugi
     Ok(der.to_vec())
 }
 
-/// Extracts the RSA modulus length in bytes from a PKCS#1 `RSAPublicKey` DER sequence.
 pub fn extract_rsa_modulus_len(pkcs1_der: &[u8]) -> Option<usize> {
     let (tag, value, _) = read_asn1_tlv(pkcs1_der)?;
     if tag != 0x30 {

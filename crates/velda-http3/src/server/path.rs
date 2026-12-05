@@ -1,10 +1,7 @@
-//! Downstream HTTP/3 URI Path Normalization and Security Inspection (RFC 9114 / RFC 3986).
-
 use http::Uri;
 
 use crate::outcome::Http3Outcome;
 
-/// Normalizes an HTTP/3 URI path in-place according to RFC 9114 and RFC 3986.
 #[inline]
 pub fn normalize_path(uri: &mut Uri) -> Result<(), Http3Outcome> {
     let path = uri.path();
@@ -31,9 +28,6 @@ pub fn normalize_path(uri: &mut Uri) -> Result<(), Http3Outcome> {
     Ok(())
 }
 
-/// Zero-allocation, single-pass validator for clean HTTP/3 paths.
-/// Returns true if path begins with '/', has no double-slashes, no backslashes,
-/// no dot-segments ('.', '..'), no '%', and no null-bytes.
 #[inline(always)]
 pub fn is_clean_path(bytes: &[u8]) -> bool {
     if bytes.is_empty() || bytes[0] != b'/' {

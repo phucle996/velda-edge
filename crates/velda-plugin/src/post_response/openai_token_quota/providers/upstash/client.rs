@@ -1,13 +1,3 @@
-//! Upstash HTTPS REST (`/pipeline`) Micro-Quota Lease (`DECRBY` + compensating `INCRBY` refund)
-//! client for `openai_token_quota` (`client.rs`).
-//!
-//! ```text
-//!   flush_batch(&etp, slots, batch, batch_i64)
-//!     ├─► 1. BakedWire SIMD POST /pipeline `[["DECRBY","<k>",<batch>],...]` -> Vec<Value>
-//!     ├─► 2. compute_lease_and_refund(after, batch)
-//!     └─► 3. BakedWire SIMD POST /pipeline `[["INCRBY","<k>",<refund>],...]`
-//! ```
-
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

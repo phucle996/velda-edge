@@ -1,10 +1,3 @@
-//! Valkey standalone and cluster connection pools (`ValkeyNodePool`, `ValkeyClusterPool`).
-//!
-//! ```text
-//!   ValkeyBranch::Standalone(Arc<ValkeyNodePool>)
-//!   ValkeyBranch::Cluster(Arc<ValkeyClusterPool>) -> ArcSwap<ValkeyClusterTopology> + SlotMap
-//! ```
-
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
@@ -22,7 +15,6 @@ use crate::valkey::config::ValkeyEtpConfig;
 use crate::valkey::lease::ValkeyLease;
 use crate::valkey::slots::{SlotMap, fetch_cluster_slots, format_host_port, split_host_port};
 
-/// Single-endpoint Valkey pool storing authenticated connections in [`EtpPageArena`].
 pub struct ValkeyNodePool {
     pub id: String,
     pub host: String,
@@ -287,7 +279,6 @@ pub struct ValkeyClusterTopology {
     pub nodes: Vec<ValkeyClusterNode>,
 }
 
-/// Multi-shard Valkey Cluster pool with `CLUSTER SLOTS` discovery and wait-free `ArcSwap`.
 pub struct ValkeyClusterPool {
     pub config: ValkeyEtpConfig,
     topology: ArcSwap<ValkeyClusterTopology>,

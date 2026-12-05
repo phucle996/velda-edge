@@ -1,5 +1,3 @@
-//! Local Tier (`local/`): In-memory contiguous `k * 4096`-byte `SharedUsageArena`.
-
 pub mod arena;
 
 pub use arena::{

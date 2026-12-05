@@ -1,28 +1,3 @@
-//! Pre-Route Web Application Firewall Lite Plugin (`waf_lite`).
-//!
-//! ```text
-//!  +─────────────────────────────────────────────────────────────────────────+
-//!  |                      WAF_LITE EXECUTION PIPELINE                        |
-//!  +─────────────────────────────────────────────────────────────────────────+
-//!  |                                                                         |
-//!  |  Inbound L7Request                                                      |
-//!  |        │                                                                |
-//!  |        ├──► [Empty Patterns?] ──► YES ──► Action::Continue              |
-//!  |        │                                                                |
-//!  |        ├──► 1. URI Path  (req.uri.path().as_bytes(), plus = false)      |
-//!  |        ├──► 2. URI Query (req.uri.query().as_bytes(), plus = true)      |
-//!  |        └──► 3. Body Slice (req.body[..min(len, 32KB)], plus = false)    |
-//!  |                                │                                        |
-//!  |                       [Any Pattern Matched?]                            |
-//!  |                         /                 \                             |
-//!  |                       YES                  NO                           |
-//!  |                       /                     \                           |
-//!  |     Action::Status(InternalStatus::WafBlocked)   Action::Continue         |
-//!  |     (Wire: HTTP 403 Forbidden generic,                                  |
-//!  |      Internal Telemetry: waf_blocked)                                   |
-//!  +─────────────────────────────────────────────────────────────────────────+
-//! ```
-
 use velda_core::{Action, InternalStatus, L7Request};
 
 use super::config::{MAX_BODY_SCAN_BYTES, WafLiteConfig};
@@ -32,7 +7,6 @@ use crate::config::PluginConfig;
 use crate::error::PluginError;
 use crate::pre_route::PreRoutePlugin;
 
-/// Pre-Route Web Application Firewall Lite Plugin.
 pub struct WafLitePlugin {
     pub id: String,
     pub patterns: Vec<String>,
@@ -40,10 +14,6 @@ pub struct WafLitePlugin {
 }
 
 impl WafLitePlugin {
-    /// Constructs a new `WafLitePlugin` from explicit attack patterns.
-    ///
-    /// Normalizes (`trim` + ASCII lowercase) and deduplicates patterns before compiling
-    /// the SIMD Aho-Corasick state machine.
     pub fn try_new(id: impl Into<String>, patterns: Vec<String>) -> Result<Self, PluginError> {
         let mut deduped = Vec::with_capacity(patterns.len());
         for p in patterns {
@@ -63,7 +33,6 @@ impl WafLitePlugin {
         })
     }
 
-    /// Instantiates `WafLitePlugin` from a declarative [`PluginConfig`].
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let cfg: WafLiteConfig = serde_json::from_value(config.config.clone()).map_err(|e| {
             PluginError::Config(format!("Invalid waf_lite config for '{}': {e}", config.id))
@@ -89,7 +58,6 @@ impl PreRoutePlugin for WafLitePlugin {
             return Action::Continue;
         }
 
-        // 1. Inspect URI Path and Query String
         if self.matcher.check_bytes(req.uri.path().as_bytes(), false) {
             return Action::Status(InternalStatus::WafBlocked);
         }
@@ -99,7 +67,6 @@ impl PreRoutePlugin for WafLitePlugin {
             return Action::Status(InternalStatus::WafBlocked);
         }
 
-        // 2. Inspect leading Payload bytes up to MAX_BODY_SCAN_BYTES (32 KB)
         if !req.body.is_empty() {
             let body_slice = req.body.as_slice();
             let cap = body_slice.len().min(MAX_BODY_SCAN_BYTES);
@@ -187,7 +154,6 @@ mod tests {
     fn test_waf_caps_body_scan_at_32kb() {
         let plugin = default_plugin(vec!["<script"]);
         let mut payload = vec![b'a'; 40_000];
-        // Place signature past the 32 KB (32768 byte) scan window
         payload[35_000..35_007].copy_from_slice(b"<script");
         let mut req = make_req("/api/upload", Body::from_bytes(payload));
         assert!(matches!(plugin.on_request(&mut req), Action::Continue));
@@ -196,7 +162,6 @@ mod tests {
     #[test]
     fn test_waf_allows_clean_request_and_ignores_unconfigured_patterns() {
         let plugin = default_plugin(vec!["../"]);
-        // Contains <script, but <script is NOT in configured patterns (WYCIWIS)
         let mut req = make_req("/search?q=%3Cscript%3E", Body::Empty);
         assert!(matches!(plugin.on_request(&mut req), Action::Continue));
     }

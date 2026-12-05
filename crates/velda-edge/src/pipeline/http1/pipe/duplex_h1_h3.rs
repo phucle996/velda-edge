@@ -1,30 +1,3 @@
-//! # Pipeline Strategy: `duplex_h1_h3`
-//! ## L7 HTTP/1.1 Downstream <---> L7 HTTP/3 Upstream (Bidirectional QUIC Bridge)
-//!
-//! ```text
-//! [ Downstream Client (H1) ]          [ Velda Worker (Local Core) ]          [ Upstream Backend (H3/QUIC) ]
-//!            │                                      │                                      │
-//!            │── 1. Request Head (Upgrade / Bidi) ─►│                                      │
-//!            │                                      │── 2. acquire() ─────────────────────►│ (Lease warm QUIC conn)
-//!            │                                      │── 3. send_request(HEADERS) ─────────►│ (QPACK encoded)
-//!            │                                      │◄─ 4. Response HEADERS (101 / 200) ───┤
-//!            │◄─ 5. Response Head (101 / 200) ──────┤                                      │
-//!            │                                      │                                      │
-//!            │══════════════════════ 6. Concurrent Full-Duplex Loop ═════════════════════│
-//!            │── H1 Chunk (Data) ──────────────────►│── QUIC DATA Stream ─────────────────►│
-//!            │◄─ send_chunk(DATA payload) ──────────│◄─ QUIC DATA Stream ──────────────────┤
-//!            │═══════════════════════════════════════════════════════════════════════════│
-//!            │                                      │                                      │
-//!            │── 7. Client EOF / Stream Reset ─────►│── 8. QUIC Stream FIN / Reset ───────►│
-//!            │                                      │── 9. Stream closed ─────────────────►│ (QUIC session recycled)
-//!            ▼                                      ▼                                      ▼
-//! ```
-//!
-//! ### Microarchitectural Invariants:
-//! - **QUIC Multiplexing**: Channels bidirectional stream frames through UDP datagram socket with zero HoL blocking.
-//! - **Real-Time Frame Conversion**: Converts text chunked frames to raw QUIC datagrams with zero heap allocation.
-//! - **Symmetrical Teardown**: Propagates cancellation and stream reset immediately across the bridge.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -44,7 +17,6 @@ use velda_http3::headers::sanitize_headers;
 use crate::pipeline::DownstreamMeta;
 use crate::upstream::Http3Upstream;
 
-/// Serves a full-duplex bidirectional streaming HTTP/1.1 downstream request bridged to an HTTP/3 QUIC backend.
 pub async fn serve<IO>(
     conn: &mut Http1ServerConnection<IO>,
     mut req_head: Http1ServerRequestHead,
@@ -57,7 +29,6 @@ pub async fn serve<IO>(
 where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    // 1. Handle Expect: 100-continue unblocking
     if req_head.is_expect_100_continue() && framing != Http1BodyFraming::Empty {
         if let Err(e) = conn.send_100_continue().await {
             tracing::debug!(error = %e, "Failed to send 100 Continue downstream");
@@ -66,7 +37,6 @@ where
         req_head.headers.remove(http::header::EXPECT);
     }
 
-    // 3. Sanitize connection-specific headers forbidden by RFC 9114 §4.2
     sanitize_headers(&mut req_head.headers);
 
     let h3_config = Http3Config::auto();
@@ -97,10 +67,8 @@ where
     conn.last_upstream_ip = __u_ip;
     conn.last_upstream_port_be = __u_port;
 
-    // 5. Opportunistically drain any already-buffered payload bytes waiting in the downstream
-    // kernel socket buffer before opening the upstream stream (zero async scheduler yields).
     if framing != Http1BodyFraming::Empty {
-        const INITIAL_MAX_COALESCE: usize = 131072; // 128KB
+        const INITIAL_MAX_COALESCE: usize = 131072;
         let waker = std::task::Waker::noop();
         let mut cx = std::task::Context::from_waker(waker);
         while conn.read_buf.len() < INITIAL_MAX_COALESCE {
@@ -125,7 +93,6 @@ where
         }
     }
 
-    // 6. Decode any opportunistic initial payload chunk already buffered in conn.read_buf
     let mut initial_chunk: Option<bytes::Bytes> = None;
     let mut initial_is_fin = false;
     let mut chunked_decoder = match framing {
@@ -165,7 +132,6 @@ where
         }
     }
 
-    // 6. Open progressive HTTP/3 duplex stream with opportunistic initial payload and self-healing
     let mut _lease_guard = Some(lease);
     let (sender, response_rx) = match client
         .open_stream(
@@ -250,7 +216,6 @@ where
         }
     };
 
-    // 7. Split downstream IO into concurrent Read and Write halves for true asynchronous duplex
     let (mut client_read, mut client_write) = tokio::io::split(&mut conn.stream);
     let read_buf = &mut conn.read_buf;
     let write_buf = &mut conn.write_buf;
@@ -272,7 +237,6 @@ where
         velda_http1::server::connection::tee_end(&mut body_tee);
     }
 
-    // Task 1: Upload Pump (Downstream H1 -> Upstream H3 QUIC)
     let upload_task = async {
         if initial_is_fin {
             upload_finished.store(true, Ordering::Release);
@@ -318,17 +282,12 @@ where
                 }
             }
             Http1BodyFraming::ContentLength(total_len) => {
-                // Coalesce multiple small TCP reads into larger batches before dispatching
-                // through the mpsc channel to the H3 QUIC driver. Each channel send triggers
-                // a task context switch, so fewer larger sends (up to 256KB) are significantly
-                // more efficient than many small ones (typically 4-16KB from kernel).
-                const COALESCE_TARGET: usize = 262144; // 256KB
+                const COALESCE_TARGET: usize = 262144;
                 let initial_len = initial_chunk.as_ref().map(|c| c.len()).unwrap_or(0);
                 let mut remaining = total_len.saturating_sub(initial_len);
                 while remaining > 0 {
                     let available = read_buf.len();
                     if available > 0 {
-                        // If we have enough data or this is the final chunk, send immediately
                         if available >= COALESCE_TARGET || available >= remaining {
                             let chunk_len = available.min(remaining);
                             let chunk = read_buf.split_to(chunk_len).freeze();
@@ -345,7 +304,6 @@ where
                             continue;
                         }
 
-                        // Otherwise, try to accumulate more from downstream before dispatching
                         let needed = COALESCE_TARGET.min(remaining).saturating_sub(available);
                         if read_buf.capacity().saturating_sub(read_buf.len()) < needed {
                             read_buf.reserve(needed);
@@ -356,7 +314,6 @@ where
                             .await
                             .map_err(velda_http1::Http1Outcome::Io)?;
                         if n == 0 {
-                            // EOF — flush whatever we have accumulated
                             let chunk_len = read_buf.len().min(remaining);
                             if chunk_len > 0 {
                                 let chunk = read_buf.split_to(chunk_len).freeze();
@@ -375,7 +332,6 @@ where
                         continue;
                     }
 
-                    // Empty buffer: read fresh data from downstream TCP
                     let to_read = COALESCE_TARGET.min(remaining);
                     if read_buf.capacity().saturating_sub(read_buf.len()) < to_read {
                         read_buf.reserve(to_read);
@@ -405,7 +361,6 @@ where
         Ok::<(), Http1Outcome>(())
     };
 
-    // Task 2: Download Pump (Upstream H3 QUIC -> Downstream H1)
     let download_task = async {
         let mut resp_stream = match response_rx.await {
             Ok(Ok(r)) => r,
@@ -469,7 +424,6 @@ where
             return Ok::<(), Http1Outcome>(());
         }
 
-        // Fast-path for finite response payloads (e.g. echo or upload status like 200 OK "pong")
         let cl_opt = resp_headers
             .get(http::header::CONTENT_LENGTH)
             .and_then(|v| v.to_str().ok())
@@ -514,7 +468,6 @@ where
             return Ok::<(), Http1Outcome>(());
         }
 
-        // True progressive chunked streaming path
         write_buf.clear();
         send_chunked_head(
             &mut client_write,
@@ -530,7 +483,6 @@ where
         )
         .await?;
 
-        // Progressively stream chunks downstream
         while let Some(chunk_res) = resp_stream.next_chunk().await {
             match chunk_res {
                 Ok(chunk) => {

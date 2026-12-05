@@ -1,5 +1,3 @@
-//! JSON Formatting Template for Unified Trace Span Batches (`otlp_trace_exporter::json::template`).
-
 use velda_observability::{TelemetryBatch, TelemetryRecord};
 
 pub struct OtlpTraceJsonEnvelope {
@@ -13,7 +11,6 @@ impl OtlpTraceJsonEnvelope {
         }
     }
 
-    /// Formats batches of unified [`TelemetryRecord`] into an OTLP-compliant JSON string.
     pub fn format_spans_json(&self, batches: &[TelemetryBatch], buf: &mut String) -> usize {
         buf.clear();
         let mut total_spans = 0;

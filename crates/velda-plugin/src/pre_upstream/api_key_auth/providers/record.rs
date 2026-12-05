@@ -1,14 +1,3 @@
-//! Common JSON Key Record Decoder (`api_key_auth::providers::record`).
-//!
-//! ```text
-//!   ETP Payload Bytes (or JSON Value)
-//!        │
-//!        ├─► `active == Some(false)` or `revoked == Some(true)` ──► ColdOutcome::Unauthorized
-//!        ├─► `expires_at > 0 && now_epoch >= expires_at`        ──► ColdOutcome::Unauthorized
-//!        └─► Else compile `inject_headers` -> `SharedInjectedHeaders`
-//!                                                               ──► ColdOutcome::Allow(Some/None)
-//! ```
-
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -32,7 +21,6 @@ struct ApiKeyJsonRecord {
     inject_headers: Option<HashMap<String, String>>,
 }
 
-/// Evaluates raw UTF-8 JSON bytes returned by an external provider against current coarse epoch.
 pub(crate) fn eval_record_bytes(
     payload: &[u8],
     now_epoch: u64,
@@ -57,7 +45,6 @@ pub(crate) fn eval_record_bytes(
     eval_parsed_record(parsed, now_epoch)
 }
 
-/// Evaluates an already-parsed `serde_json::Value` object (e.g. unwrapped from Vault KV envelope).
 pub(crate) fn eval_record_value(
     val: &serde_json::Value,
     now_epoch: u64,
@@ -103,7 +90,6 @@ fn eval_parsed_record(rec: ApiKeyJsonRecord, now_epoch: u64) -> (Option<u64>, Co
     (exp_opt, ColdOutcome::Allow(hdrs))
 }
 
-/// Converts a `HashMap<String, String>` into `SharedInjectedHeaders`, skipping invalid HTTP header entries.
 pub(crate) fn compile_runtime_headers(
     map: HashMap<String, String>,
 ) -> Option<SharedInjectedHeaders> {

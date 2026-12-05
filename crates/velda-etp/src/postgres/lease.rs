@@ -1,19 +1,3 @@
-//! PostgreSQL session lease (`PostgresLease`) borrowing `Slot[idx]` in-place inside
-//! [`EtpPageArena`] with direct `Deref`/`DerefMut` to [`EtpStream`], in-place
-//! `reconnect()`, and `recreate_in_background()`.
-//!
-//! ```text
-//!   Plugin uses PostgresLease (Deref / DerefMut -> &mut EtpStream at Slot[idx])
-//!         │
-//!         ├─► Error -> reconnect().await ──► connect_authenticated -> replace_leased_slot(idx)
-//!         ├─► Error -> recreate_in_background() ──► sets broken = true
-//!         └─► Drop:
-//!               ├─ !broken && idx < baseline  ──► L2 prefetch + ready_bitmap[idx] = 1
-//!               ├─ !broken && idx >= baseline ──► auto-decay burst slot
-//!               └─  broken                    ──► discard + trigger_replenish()
-//!               └─  semaphore.add_permits(1)  ──► return semaphore permit
-//! ```
-
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -22,7 +6,6 @@ use crate::connect::EtpStream;
 use crate::error::EtpError;
 use crate::postgres::pool::PostgresEtp;
 
-/// Exclusive RAII lease borrowing an authenticated PostgreSQL [`EtpStream`] at `Slot[idx]`.
 pub struct PostgresLease {
     pub pool: Arc<PostgresEtp>,
     pub slot_idx: usize,
@@ -66,8 +49,6 @@ impl PostgresLease {
         }
     }
 
-    /// Establishes and authenticates a fresh PostgreSQL connection and replaces `Slot[idx]`
-    /// in-place while retaining the semaphore permit.
     pub async fn reconnect(&mut self) -> Result<(), EtpError> {
         self.broken = true;
         let fresh = self.pool.connect_authenticated().await?;
@@ -76,7 +57,6 @@ impl PostgresLease {
         Ok(())
     }
 
-    /// Flags this connection as broken so `Drop` discards it and triggers replenishment.
     #[inline]
     pub fn recreate_in_background(&mut self) {
         self.broken = true;

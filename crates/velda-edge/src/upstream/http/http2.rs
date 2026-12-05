@@ -1,5 +1,3 @@
-//! Layer 7 HTTP/2 Upstream managing persistent client multiplexing (RFC 9113) and pipe forwarding.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -12,7 +10,6 @@ use velda_tls::TlsClientEngine;
 use crate::error::EdgeError;
 use crate::upstream::lb::EdgeUpstream;
 
-/// Pooled HTTP/2 client resource wrapping [`Http2Client`].
 #[derive(Clone, Debug)]
 pub struct Http2ClientResource {
     pub client: Http2Client,
@@ -33,33 +30,16 @@ impl PoolableResource for Http2ClientResource {
     fn close(&mut self) {}
 }
 
-/// Layer 7 HTTP/2 Upstream managing persistent client multiplexing (RFC 9113) and pipe forwarding.
-///
-/// Pre-compiled with static load balancer, wire pipe strategy, and sharded multiplexed client pool.
 pub struct Http2Upstream {
-    /// [PRE-COMPILED]: Pre-assembled upstream core holding discovery, health tracker,
-    /// timeouts, and the selected `LbAlgorithm` enum variant.
     inner: EdgeUpstream,
-    /// [PRE-COMPILED]: Upstream TLS identity: client engine plus the static target SNI.
-    /// `None` for cleartext (h2c) upstreams. TLS without SNI is rejected at compile time.
     tls: Option<(Arc<TlsClientEngine>, Arc<str>)>,
-    /// Declarative streaming mode from upstream configuration.
     pub streaming: StreamingMode,
-    /// [PRE-COMPILED]: Pre-computed wire forwarding strategy (`Http2PipeStrategy`) derived from
-    /// `streaming` at compile time; eliminates runtime enum branching.
     pub strategy: Http2PipeStrategy,
-    /// Lock-sharded persistent HTTP/2 multiplexed client connection pool.
     pool: Arc<MultiplexedPool<(u128, u16), Http2ClientResource>>,
-    /// Maximum parallel TCP connections maintained per physical endpoint.
     pub max_connections_per_key: usize,
-    /// Maximum concurrent streams per multiplexed connection.
     pub max_concurrent_streams: u32,
-    /// [PRE-COMPILED]: Protocol-specific socket acceleration path.
-    /// [PRE-COMPILED]: Pre-computed HTTP/2 protocol configuration.
     pub config: velda_http2::config::Http2Config,
-    /// Cold-start / saturation synchronization lock preventing thundering-herd connection storms.
     connect_lock: tokio::sync::Mutex<()>,
-    /// Last active health probe timestamp in seconds from coarse integer clock.
     last_probe_sec: AtomicU64,
 }
 
@@ -76,7 +56,6 @@ impl std::fmt::Debug for Http2Upstream {
 }
 
 impl Http2Upstream {
-    /// Creates a new pre-compiled [`Http2Upstream`].
     pub fn new(
         inner: EdgeUpstream,
         tls: Option<(Arc<TlsClientEngine>, Arc<str>)>,
@@ -103,13 +82,11 @@ impl Http2Upstream {
         }
     }
 
-    /// Returns the upstream unique identifier.
     #[inline]
     pub fn id(&self) -> &str {
         self.inner.id()
     }
 
-    /// Returns the request timeout for upstream HTTP/2 exchanges (defaults to 60s if unspecified).
     #[inline]
     pub fn request_timeout(&self) -> std::time::Duration {
         self.inner
@@ -118,13 +95,11 @@ impl Http2Upstream {
             .unwrap_or(std::time::Duration::from_secs(60))
     }
 
-    /// Returns whether this upstream uses TLS.
     #[inline]
     pub fn is_tls(&self) -> bool {
         self.tls.is_some()
     }
 
-    /// Returns the target host or SNI for HTTP/2 :authority routing.
     #[inline]
     pub fn target_host(&self) -> &str {
         if let Some((_, ref sni)) = self.tls {
@@ -134,10 +109,6 @@ impl Http2Upstream {
         }
     }
 
-    /// Acquires an active, ready multiplexed HTTP/2 client connection and lease from the pool or connects a fresh one.
-    ///
-    /// Distributes streams across parallel TCP connections and Tokio cores while keeping active stream
-    /// accounting precise via the returned RAII lease guard.
     pub async fn acquire(
         &self,
         config: &velda_http2::config::Http2Config,
@@ -159,7 +130,6 @@ impl Http2Upstream {
         let (client_and_lease, _endpoint) = self
             .inner
             .execute(|endpoint| async move {
-                // 1. Fast-path: lease a stream slot from an existing healthy connection in the pool.
                 if let Some(lease) = self.pool.acquire_stream(&endpoint, idle_timeout) {
                     if lease.client.is_healthy() {
                         let client = lease.client.clone();
@@ -171,7 +141,6 @@ impl Http2Upstream {
                 // 2. Slow-path: acquire connect lock to serialize fresh connection establishment
                 let _guard = self.connect_lock.lock().await;
 
-                // Double-check: did a concurrent request finish connecting while we waited for the lock?
                 if let Some(lease) = self.pool.acquire_stream(&endpoint, idle_timeout) {
                     if lease.client.is_healthy() {
                         let client = lease.client.clone();
@@ -180,7 +149,6 @@ impl Http2Upstream {
                     lease.mark_goaway();
                 }
 
-                // Establish a single fresh HTTP/2 client connection
                 let fresh = velda_http2::client::connector::connect(
                     endpoint.0,
                     endpoint.1,
@@ -203,9 +171,6 @@ impl Http2Upstream {
         Ok(client_and_lease)
     }
 
-    /// Acquires a fresh, dedicated HTTP/2 client connection, bypassing existing connections in the pool.
-    ///
-    /// Used for transparent 1-shot self-healing when a pooled connection fails on stream open (RFC 9113 §8.1.4).
     pub async fn acquire_fresh(
         &self,
         config: &velda_http2::config::Http2Config,
@@ -248,16 +213,11 @@ impl Http2Upstream {
         Ok(client_and_lease)
     }
 
-    /// Returns the number of physical multiplexed connections for `endpoint` in `lane`.
     #[inline]
     pub fn connection_count_for_lane(&self, endpoint: &(u128, u16), lane: usize) -> usize {
         self.pool.connection_count_for_lane(endpoint, lane)
     }
 
-    /// Pre-warms multiplexed client connections for the specified worker lane.
-    ///
-    /// Executed autonomously by the core-local Shadow Worker (`SCHED_IDLE`) whenever
-    /// lane capacity drops below available headroom.
     pub async fn prewarm_lane(
         &self,
         lane: usize,
@@ -328,11 +288,6 @@ impl Http2Upstream {
         }
     }
 
-    /// Performs periodic active health check across all physical endpoints for `lane`.
-    ///
-    /// Evaluates interval using the lock-free coarse clock (`coarse_now_sec`) in ~0.5ns.
-    /// Reuses multiplexed H2 streams from the pool to probe with zero socket overhead,
-    /// and safely marks GOAWAY without dropping in-flight client streams on probe failure.
     pub async fn check_active_health(&self, lane: usize, _seed: u32) {
         let health = self.inner.health();
         let active_cfg = match health.config().active.as_ref() {

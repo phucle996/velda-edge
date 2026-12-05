@@ -1,17 +1,3 @@
-//! Contiguous, Page-Aligned Upstream Byte Catalog (`velda_upstream::catalog`).
-//!
-//! ```text
-//! ┌────────────────────────────────────────────────────────────────────────┐
-//! │ UpstreamCatalog (align = 4096, size = k * 4096 bytes)                  │
-//! ├────────────────────────────────────────────────────────────────────────┤
-//! │ [Dense Index Table: M * 4B]                                            │
-//! │   Slot i: { offset: u16, len: u16 } ──► Points to Name Bytes in Page   │
-//! │                                                                        │
-//! │ [Contiguous Raw UTF-8 Byte Arena: remainder of page]                   │
-//! │   "upstream_0_name""upstream_1_name"..."upstream_M-1_name"             │
-//! └────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::ptr::NonNull;
 use std::sync::Arc;
@@ -20,16 +6,12 @@ use arc_swap::ArcSwapOption;
 
 static GLOBAL_UPSTREAM_CATALOG: ArcSwapOption<UpstreamCatalog> = ArcSwapOption::const_empty();
 
-pub const PAGE_SIZE: usize = 4096;
+const PAGE_SIZE: usize = 4096;
 
-/// Replaces the global upstream catalog atomically.
 pub fn set_global_upstream_catalog(catalog: UpstreamCatalog) {
     GLOBAL_UPSTREAM_CATALOG.store(Some(Arc::new(catalog)));
 }
 
-/// Executes a closure with the raw byte slice of the upstream corresponding to `id`.
-///
-/// Falls back to `b"unmatched"` when `id == UNASSIGNED_UPSTREAM_ID`, no catalog is loaded, or `id` is out of range.
 pub fn with_upstream_bytes<R>(id: u16, f: impl FnOnce(&[u8]) -> R) -> R {
     if id == velda_core::UNASSIGNED_UPSTREAM_ID {
         return f(b"unmatched");
@@ -43,7 +25,6 @@ pub fn with_upstream_bytes<R>(id: u16, f: impl FnOnce(&[u8]) -> R) -> R {
     f(b"unmatched")
 }
 
-/// Contiguous, 4KB page-aligned upstream name byte catalog.
 #[derive(Debug)]
 pub struct UpstreamCatalog {
     ptr: NonNull<u8>,
@@ -51,13 +32,16 @@ pub struct UpstreamCatalog {
     entry_count: usize,
 }
 
+// SAFETY: `ptr` owns a read-only page-aligned allocation freed only on Drop.
 unsafe impl Send for UpstreamCatalog {}
+// SAFETY: `UpstreamCatalog` only exposes shared immutable slice reads after construction.
 unsafe impl Sync for UpstreamCatalog {}
 
 impl Drop for UpstreamCatalog {
     fn drop(&mut self) {
         let layout = Layout::from_size_align(self.capacity, PAGE_SIZE)
             .expect("UpstreamCatalog layout must be valid");
+        // SAFETY: `ptr` was allocated with `alloc_zeroed` using the exact same `layout`.
         unsafe {
             dealloc(self.ptr.as_ptr(), layout);
         }
@@ -71,7 +55,6 @@ impl Default for UpstreamCatalog {
 }
 
 impl UpstreamCatalog {
-    /// Builds a 4KB page-aligned [`UpstreamCatalog`] from upstream name slices.
     pub fn build(names: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
         let names_vec: Vec<String> = names.into_iter().map(|n| n.as_ref().to_string()).collect();
         let count = names_vec.len();
@@ -79,6 +62,10 @@ impl UpstreamCatalog {
         let data_start = count * 4;
         let total_name_bytes: usize = names_vec.iter().map(|n| n.len()).sum();
         let total_required = data_start + total_name_bytes;
+        assert!(
+            total_required <= u16::MAX as usize,
+            "UpstreamCatalog size exceeds u16 offset table"
+        );
 
         let pages = total_required.div_ceil(PAGE_SIZE).max(1);
         let capacity = pages * PAGE_SIZE;
@@ -86,9 +73,12 @@ impl UpstreamCatalog {
         let layout = Layout::from_size_align(capacity, PAGE_SIZE)
             .expect("Page layout creation must succeed");
 
+        // SAFETY: `capacity >= PAGE_SIZE > 0` and `PAGE_SIZE` is a valid power-of-two alignment.
         let raw_ptr = unsafe { alloc_zeroed(layout) };
         let ptr = NonNull::new(raw_ptr).expect("Page allocation failed");
 
+        // SAFETY: `ptr` points to `capacity >= total_required` writable bytes; every index slot
+        // lies in `0..data_start` and every copied name slice lies in `data_start..total_required`.
         unsafe {
             let base = ptr.as_ptr();
             let mut current_data_offset = data_start;
@@ -117,7 +107,6 @@ impl UpstreamCatalog {
         }
     }
 
-    /// Resolves the raw byte slice of an upstream name in O(1) by `upstream_id` (`u16`).
     #[inline(always)]
     pub fn get_bytes(&self, id: u16) -> Option<&[u8]> {
         let idx = id as usize;
@@ -125,6 +114,7 @@ impl UpstreamCatalog {
             return None;
         }
 
+        // SAFETY: `ptr` points to `capacity` initialized immutable bytes valid for `&self`.
         let slice = unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.capacity) };
         let slot_offset = idx * 4;
         let offset = u16::from_ne_bytes([slice[slot_offset], slice[slot_offset + 1]]) as usize;

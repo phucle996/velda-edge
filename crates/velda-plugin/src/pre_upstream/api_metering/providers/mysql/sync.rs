@@ -1,12 +1,3 @@
-//! MySQL Shadow Worker synchronization loop for `api_metering` (`sync.rs`).
-//!
-//! ```text
-//!   Shadow Init: ensure_table() -> CREATE SCHEMA velda / TABLE velda.velda_api_metering
-//!         │
-//!         ▼ Tick / Shutdown:
-//!     state.collect_deltas() -> flush_deltas() -> reconcile_balances() | revert
-//! ```
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,7 +9,6 @@ use crate::pre_upstream::api_metering::algorithm::ShardedMeteringState;
 use crate::pre_upstream::api_metering::providers::mysql::client::flush_deltas;
 use crate::pre_upstream::api_metering::providers::mysql::schema::ensure_table;
 
-/// Asynchronous Shadow Logistics loop reconciling local credit deltas with MySQL.
 pub async fn run_shadow_sync(
     etp: Arc<MysqlEtp>,
     state: Arc<ShardedMeteringState>,

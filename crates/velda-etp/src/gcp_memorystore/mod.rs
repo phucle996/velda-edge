@@ -1,13 +1,3 @@
-//! GCP Memorystore (`velda-etp::gcp_memorystore`) IAM-authenticated ETP supporting
-//! `standalone` and `cluster` topologies.
-//!
-//! ```text
-//!   GcpMemorystoreEtpConfig (GCP IAM Auth only; static password rejected)
-//!     ├──► GcpTokenProvider (shared cached OAuth2 / Metadata / ServiceAccount JWT token)
-//!     ├─► Standalone(Arc<GcpMemorystoreNodePool>)
-//!     └─► Cluster(Arc<GcpMemorystoreClusterPool>)
-//! ```
-
 pub mod config;
 pub mod lease;
 pub mod pool;
@@ -31,7 +21,6 @@ pub enum GcpMemorystoreBranch {
     Cluster(Arc<GcpMemorystoreClusterPool>),
 }
 
-/// Top-level GCP Memorystore ETP handle dispatches cleanly to Standalone or Cluster.
 pub struct GcpMemorystoreEtp {
     pub config: GcpMemorystoreEtpConfig,
     pub branch: GcpMemorystoreBranch,

@@ -1,9 +1,3 @@
-//! OTLP Protobuf Wire Serialization Subsystem (`otlp_log_shipper::proto`).
-//!
-//! ```text
-//!   &[TelemetryBatch] ──► OtlpProtoWireEnvelope / Prost ExportLogsServiceRequest ──► Protobuf bytes
-//! ```
-
 pub mod model;
 pub mod template;
 

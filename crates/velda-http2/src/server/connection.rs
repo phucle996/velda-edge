@@ -1,14 +1,3 @@
-//! Downstream HTTP/2 Server Connection Driver (RFC 9113).
-//!
-//! ```text
-//!  Network IO <──▶ Single-Task Driver (H2Connection::new(H2Role::Server, config))
-//!                     ├─ 1-pass HPACK ingress decode -> HeaderWorkspace
-//!                     ├─ 2-level recv/send flow control & Rapid Reset guard
-//!                     └─ accepts streams -> accept_tx ──▶ Http2ServerConnection
-//!                                        └─ body_tx ────▶ Http2StreamReceiver
-//!                     ◀── cmd_rx (SendResponse / SendData / SendTrailers / Reset / Shutdown)
-//! ```
-
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -30,7 +19,6 @@ use crate::proto::frame::H2ErrorCode;
 use crate::proto::hpack::{H2ForwardingAddrs, H2IngressEnrich};
 use crate::proto::{H2Connection, H2Event, H2Role};
 
-/// Incoming HTTP/2 streaming request tuple: request head, stream receiver, and dedicated responder.
 pub type Http2StreamingParts = (Http2ServerRequestHead, Http2StreamReceiver, Http2Responder);
 
 #[derive(Debug)]
@@ -82,7 +70,6 @@ pub(crate) enum ServerCmd {
     GracefulShutdown,
 }
 
-/// Control frame flood tracker kept for standalone unit tests & telemetry hooks.
 #[derive(Debug, Default)]
 #[repr(C)]
 pub struct Http2FloodTracker {
@@ -120,7 +107,6 @@ struct ActiveServerStream {
     send_notify: Option<Arc<Notify>>,
 }
 
-/// Active HTTP/2 downstream connection handle consuming accepted multiplexed request streams.
 pub struct Http2ServerConnection {
     accept_rx: mpsc::UnboundedReceiver<Result<Http2StreamingParts, Http2Outcome>>,
     cmd_tx: mpsc::UnboundedSender<ServerCmd>,
@@ -128,7 +114,6 @@ pub struct Http2ServerConnection {
 }
 
 impl Http2ServerConnection {
-    /// Performs HTTP/2 server setup over `stream` without proxy forwarding header injection.
     pub async fn handshake<IO>(stream: IO, config: Http2Config) -> Result<Self, Http2Outcome>
     where
         IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -136,8 +121,6 @@ impl Http2ServerConnection {
         Self::handshake_internal(stream, config, None).await
     }
 
-    /// Performs HTTP/2 server setup over `stream` with 1-pass proxy forwarding enrichment
-    /// (`x-request-id`, `x-real-ip`, `x-forwarded-*`, `forwarded`) during HPACK ingress decode.
     pub async fn handshake_with_forwarding<IO>(
         stream: IO,
         config: Http2Config,
@@ -191,13 +174,11 @@ impl Http2ServerConnection {
         })
     }
 
-    /// Initiates graceful shutdown by sending `GOAWAY` while draining active streams.
     #[inline]
     pub fn graceful_shutdown(&mut self) {
         let _ = self.cmd_tx.send(ServerCmd::GracefulShutdown);
     }
 
-    /// Non-blocking accept returning `Some(...)` if a parsed request stream is queued.
     #[inline]
     pub fn try_accept_streaming_request(
         &mut self,
@@ -210,7 +191,6 @@ impl Http2ServerConnection {
         }
     }
 
-    /// Accepts the next multiplexed streaming request head, body receiver, and responder.
     pub async fn accept_streaming_request(
         &mut self,
     ) -> Result<Option<Http2StreamingParts>, Http2Outcome> {
@@ -221,7 +201,6 @@ impl Http2ServerConnection {
         }
     }
 
-    /// Accepts the next multiplexed request and buffers its body up to `config.max_body_size`.
     pub async fn accept_h2_request(
         &mut self,
     ) -> Result<Option<(Http2ServerRequest, Http2Responder)>, Http2Outcome> {
@@ -232,7 +211,6 @@ impl Http2ServerConnection {
         Ok(Some((Http2ServerRequest::new(head, body), responder)))
     }
 
-    /// Accepts the next multiplexed request and converts it into canonical [`L7Request`].
     pub async fn accept_request(
         &mut self,
     ) -> Result<Option<(L7Request, Http2Responder)>, Http2Outcome> {

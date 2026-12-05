@@ -1,11 +1,3 @@
-//! Standard Generic OIDC Provider ETP connection pool (`velda-etp::oidc`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::Oidc)
-//!         └──► OidcEtpConfig (host, port, host_header, tls, optional client creds)
-//!                └──► OidcEtp (StreamPool) -> acquire() -> StreamLease
-//! ```
-
 use std::fmt;
 use std::sync::Arc;
 

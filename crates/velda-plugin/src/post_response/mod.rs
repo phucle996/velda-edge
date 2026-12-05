@@ -1,12 +1,3 @@
-//! Post-Response Execution Stage Plugins (`PostResponsePlugin`).
-//!
-//! Evaluated on upstream responses immediately before encoding and transmitting
-//! frames back to the downstream client (e.g., security response headers, compression, response body masking).
-//!
-//! # Execution Invariants
-//! - **Response Mutability**: Plugins in this phase operate directly on outgoing [`L7Response`] headers and status.
-//! - **Non-failing**: At this phase, the upstream interaction has completed. Plugins mutate headers or status in-place.
-
 use std::sync::Arc;
 use velda_core::L7Response;
 
@@ -33,15 +24,9 @@ pub use response_header_mutation::{
 };
 pub use security_headers::SecurityHeadersPlugin;
 
-/// Contract for plugins evaluated on outgoing upstream responses.
 pub trait PostResponsePlugin: Send + Sync {
-    /// Unique identifier of this plugin instance.
     fn id(&self) -> &str;
 
-    /// Evaluated on outgoing response before downstream encoding.
-    ///
-    /// Receives the request's lifecycle [`velda_core::RequestState`] and borrowed `req_headers`
-    /// workspace strictly belonging to this specific in-flight request.
     fn on_response(
         &self,
         req_state: &velda_core::RequestState,
@@ -49,29 +34,22 @@ pub trait PostResponsePlugin: Send + Sync {
         resp: &mut L7Response,
     );
 
-    /// Declares the reverse-permission capabilities required by this plugin.
     fn capability(&self) -> PluginCapability;
 
-    /// Hardcoded network/application protocols supported by this plugin.
     fn supported_protocols(&self) -> SupportedProtocols;
 
-    /// Execution direction. Always [`Direction::Response`] for post-response plugins.
     #[inline(always)]
     fn direction(&self) -> Direction {
         Direction::Response
     }
 
-    /// Explicit scalar `u8` scheduling weight (`0` = hot-path only, `1..=100` = weighted daemon).
     fn task_weight(&self) -> u8;
 
-    /// Optional `etp_id` referencing an external third-party pool in `EtpRegistry`.
     #[inline(always)]
     fn etp_id(&self) -> Option<&str> {
         None
     }
 
-    /// Attaches the resolved [`velda_etp::EtpInstance`] from `EtpRegistry` before
-    /// `spawn_task()` runs.
     fn attach_etp(
         &self,
         _instance: &velda_etp::EtpInstance,
@@ -79,7 +57,6 @@ pub trait PostResponsePlugin: Send + Sync {
         Ok(())
     }
 
-    /// Spawns optional background workload directly onto `handle` (`task_weight() > 0`).
     #[inline]
     fn spawn_task(
         self: Arc<Self>,
@@ -90,8 +67,6 @@ pub trait PostResponsePlugin: Send + Sync {
     }
 }
 
-/// Executes a linear chain of post-response plugins on the outgoing response
-/// and batch-renders all arithmetic header mutations into `resp.headers` in a single pass.
 #[inline]
 pub fn run_post_response_plugins(
     chain: &[Arc<dyn PostResponsePlugin>],
@@ -104,7 +79,6 @@ pub fn run_post_response_plugins(
     }
 }
 
-/// Compile-time registry check for plugin kinds owned by the `post_response` stage.
 #[inline]
 pub fn owns_kind(kind: &str) -> bool {
     matches!(
@@ -118,11 +92,6 @@ pub fn owns_kind(kind: &str) -> bool {
     )
 }
 
-/// Sub-dispatcher: instantiates concrete [`PostResponsePlugin`] instances for this stage.
-///
-/// # Open-Closed Principle (OCP)
-/// Adding a new post-response plugin kind requires adding it to [`owns_kind`] and 1 match arm here,
-/// delegating config extraction and validation to the plugin's own `from_config` implementation.
 pub fn instantiate(
     config: &crate::config::PluginConfig,
 ) -> Result<Arc<dyn PostResponsePlugin>, crate::error::PluginError> {

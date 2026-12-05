@@ -1,5 +1,3 @@
-//! Velda HTTP/3 — Multi-Thread & Concurrency Scaling Benchmark Suite.
-
 mod common;
 
 use std::sync::Arc;

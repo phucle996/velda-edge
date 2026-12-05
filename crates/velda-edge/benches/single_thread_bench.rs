@@ -1,11 +1,3 @@
-//! Single-Thread Performance, Latency & Zero-Allocation Benchmark Suite for velda-edge.
-//!
-//! Evaluates hot-path single-thread performance:
-//! 1. `SharedRuntime::load()` Hot-Path Read Latency & Zero-Allocation Invariant across 100, 1,000, and 5,000 Listeners
-//! 2. `PipelineTable` Protocol Dispatch Table Lookup (`tcp_pipeline`, `udp_pipeline`) across protocols
-//! 3. `RuntimeProfile` Hardware Adaptation & Deep-Merge Resolution Latency
-//! 4. `RuntimeConfig::active_bindings()` Transport Ingress Transformation Latency
-
 mod common;
 
 use std::fs;
@@ -19,10 +11,6 @@ use velda_edge::{RuntimeProfile, resolve_runtime_profile};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator::new();
-
-// ============================================================================
-// Stage 1: SharedRuntime::load() Hot-Path Read Latency & Zero-Allocation
-// ============================================================================
 
 fn bench_shared_runtime_load_latency() {
     println!("### 1. `SharedRuntime::load()` Hot-Path Read Latency & Zero-Allocation Invariant\n");
@@ -38,7 +26,6 @@ fn bench_shared_runtime_load_latency() {
         let rt = build_mock_runtime(1, size, size, 50);
         let shared = new_shared_runtime(rt);
 
-        // Warm-up to initialize thread-local ArcSwap epoch registrations
         for _ in 0..10_000 {
             let g = shared.load();
             let _ = std::hint::black_box(&g);
@@ -74,10 +61,6 @@ fn bench_shared_runtime_load_latency() {
     }
     println!();
 }
-
-// ============================================================================
-// Stage 2: PipelineTable Protocol Dispatch Table Lookup
-// ============================================================================
 
 fn bench_pipeline_dispatch_lookup() {
     println!("### 2. `PipelineTable` Protocol Dispatch Table Lookup\n");
@@ -137,16 +120,11 @@ fn bench_pipeline_dispatch_lookup() {
     println!();
 }
 
-// ============================================================================
-// Stage 3: RuntimeProfile Hardware Adaptation & Deep-Merge Resolution
-// ============================================================================
-
 fn bench_runtime_profile_resolution() {
     println!("### 3. `RuntimeProfile` Hardware Adaptation & Deep-Merge Resolution\n");
     println!("| Scenario | Details | Latency / op | Allocs / op | Throughput |");
     println!("| :--- | :--- | :--- | :--- | :--- |");
 
-    // 1. In-Memory Hardware Profile Generation
     let iters_mem = 1_000_000;
     let hardware = HardwareTopology::with_workers_and_memory(8, 16 * 1024 * 1024 * 1024);
     ALLOCATOR.reset();
@@ -167,7 +145,6 @@ fn bench_runtime_profile_resolution() {
         ops_mem
     );
 
-    // 2. DNS Config Conversion
     let profile = RuntimeProfile::from_hardware(&hardware);
     ALLOCATOR.reset();
     let start_dns = Instant::now();
@@ -187,7 +164,6 @@ fn bench_runtime_profile_resolution() {
         ops_dns
     );
 
-    // 3. Disk Deep-Merge & Persistence (Cold vs Warm)
     let tmp = tempdir().unwrap();
     let runtime_dir = tmp.path().join("runtime");
     fs::create_dir_all(&runtime_dir).unwrap();
@@ -212,10 +188,6 @@ fn bench_runtime_profile_resolution() {
     );
     println!();
 }
-
-// ============================================================================
-// Stage 4: RuntimeConfig::active_bindings() Transformation Latency
-// ============================================================================
 
 fn bench_active_bindings_transformation() {
     println!("### 4. `RuntimeConfig::active_bindings()` Ingress Transformation\n");

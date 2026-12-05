@@ -1,14 +1,3 @@
-//! Kafka Wire Protocol Serialization & Parser (`kafka_log_shipper::protocol`).
-//!
-//! Provides pure-Rust encoding and decoding for:
-//! - Metadata API (API Key = 3, Version = 4)
-//! - SaslHandshake API (API Key = 17, Version = 1)
-//! - ApiVersions API (API Key = 18, Version = 0)
-//! - SaslAuthenticate API (API Key = 36, Version = 1)
-//! - Produce API (API Key = 0, Version = 0..=8; default prebaked Version = 7)
-//!
-//! All frames conform to the Kafka wire specification with big-endian integer layout.
-
 use crate::error::PluginError;
 
 pub const API_KEY_PRODUCE: i16 = 0;
@@ -22,8 +11,6 @@ pub const API_VERSION_METADATA: i16 = 4;
 pub const API_VERSION_SASL_HANDSHAKE: i16 = 1;
 pub const API_VERSION_API_VERSIONS: i16 = 0;
 pub const API_VERSION_SASL_AUTHENTICATE: i16 = 1;
-
-// ── Kafka Wire Primitives ─────────────────────────────────────────────────────
 
 #[inline]
 pub fn write_string(buf: &mut Vec<u8>, s: &str) {
@@ -70,8 +57,6 @@ pub fn wrap_framed_request(mut body: Vec<u8>) -> Vec<u8> {
     frame.append(&mut body);
     frame
 }
-
-// ── Stream Reader Helpers ─────────────────────────────────────────────────────
 
 #[inline]
 pub fn read_i16(cur: &mut &[u8]) -> Result<i16, PluginError> {
@@ -184,8 +169,6 @@ pub fn read_bytes(cur: &mut &[u8]) -> Result<Vec<u8>, PluginError> {
     Ok(data)
 }
 
-// ── Metadata API (Key 3, Version 4) ───────────────────────────────────────────
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrokerInfo {
     pub node_id: i32,
@@ -206,7 +189,6 @@ pub struct MetadataResponse {
     pub partitions: Vec<PartitionInfo>,
 }
 
-/// Encodes Metadata Request v4 for the specified topic.
 pub fn encode_metadata_request(correlation_id: i32, client_id: &str, topic: &str) -> Vec<u8> {
     let mut body = Vec::with_capacity(64);
     write_request_header(
@@ -217,25 +199,19 @@ pub fn encode_metadata_request(correlation_id: i32, client_id: &str, topic: &str
         client_id,
     );
 
-    // Topics array: count = 1
     body.extend_from_slice(&1i32.to_be_bytes());
     write_string(&mut body, topic);
 
-    // allow_auto_topic_creation: bool (false = 0)
     body.push(0);
 
     wrap_framed_request(body)
 }
 
-/// Decodes Metadata Response v4.
 pub fn decode_metadata_response(mut buf: &[u8]) -> Result<MetadataResponse, PluginError> {
-    // 1. Correlation ID
     let _correlation_id = read_i32(&mut buf)?;
 
-    // 2. throttle_time_ms
     let _throttle_time = read_i32(&mut buf)?;
 
-    // 3. Brokers array
     let broker_count = read_i32(&mut buf)?;
     let mut brokers = Vec::with_capacity(broker_count.max(0) as usize);
     for _ in 0..broker_count {
@@ -250,13 +226,10 @@ pub fn decode_metadata_response(mut buf: &[u8]) -> Result<MetadataResponse, Plug
         });
     }
 
-    // 4. cluster_id
     let _cluster_id = read_nullable_string(&mut buf)?;
 
-    // 5. controller_id
     let _controller_id = read_i32(&mut buf)?;
 
-    // 6. Topics array
     let topic_count = read_i32(&mut buf)?;
     let mut partitions = Vec::new();
 
@@ -271,13 +244,11 @@ pub fn decode_metadata_response(mut buf: &[u8]) -> Result<MetadataResponse, Plug
             let partition_index = read_i32(&mut buf)?;
             let leader_id = read_i32(&mut buf)?;
 
-            // Replicas array
             let replica_count = read_i32(&mut buf)?;
             for _ in 0..replica_count {
                 let _ = read_i32(&mut buf)?;
             }
 
-            // ISR array
             let isr_count = read_i32(&mut buf)?;
             for _ in 0..isr_count {
                 let _ = read_i32(&mut buf)?;
@@ -301,8 +272,6 @@ pub fn decode_metadata_response(mut buf: &[u8]) -> Result<MetadataResponse, Plug
     })
 }
 
-// ── Produce API (Key 0, Version 7) ────────────────────────────────────────────
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PartitionProduceResponse {
     pub partition_id: i32,
@@ -316,7 +285,6 @@ pub struct ProduceResponse {
     pub throttle_time_ms: i32,
 }
 
-/// Encodes Produce Request v7 for partition batches targeting a single topic.
 pub fn encode_produce_request(
     correlation_id: i32,
     client_id: &str,
@@ -334,20 +302,15 @@ pub fn encode_produce_request(
         client_id,
     );
 
-    // transactional_id: nullable string (null)
     write_nullable_string(&mut body, None);
 
-    // acks
     body.extend_from_slice(&acks.to_be_bytes());
 
-    // timeout_ms
     body.extend_from_slice(&timeout_ms.to_be_bytes());
 
-    // topic_data array: 1 topic
     body.extend_from_slice(&1i32.to_be_bytes());
     write_string(&mut body, topic);
 
-    // partition_data array
     let part_count = partition_batches.len() as i32;
     body.extend_from_slice(&part_count.to_be_bytes());
 
@@ -359,16 +322,12 @@ pub fn encode_produce_request(
     wrap_framed_request(body)
 }
 
-/// Decodes Produce Response v7.
-/// Decodes Produce Response across API versions `0..=8` matching the prebaked request version.
 pub fn decode_produce_response(
     mut buf: &[u8],
     api_version: i16,
 ) -> Result<ProduceResponse, PluginError> {
-    // 1. Correlation ID
     let _correlation_id = read_i32(&mut buf)?;
 
-    // 2. Topics array
     let topic_count = read_i32(&mut buf)?;
     let mut partitions = Vec::new();
 
@@ -415,7 +374,6 @@ pub fn decode_produce_response(
     })
 }
 
-/// Supported API version range advertised by a Kafka broker for a single `api_key`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApiVersionRange {
     pub api_key: i16,
@@ -423,7 +381,6 @@ pub struct ApiVersionRange {
     pub max_version: i16,
 }
 
-/// Encodes ApiVersions Request v0.
 pub fn encode_api_versions_request(correlation_id: i32, client_id: &str) -> Vec<u8> {
     let mut body = Vec::with_capacity(24);
     write_request_header(
@@ -436,7 +393,6 @@ pub fn encode_api_versions_request(correlation_id: i32, client_id: &str) -> Vec<
     wrap_framed_request(body)
 }
 
-/// Decodes ApiVersions Response v0, returning `(error_code, ranges)`.
 pub fn decode_api_versions_response(
     mut buf: &[u8],
 ) -> Result<(i16, Vec<ApiVersionRange>), PluginError> {
@@ -454,9 +410,6 @@ pub fn decode_api_versions_response(
     Ok((error_code, ranges))
 }
 
-// ── SASL Handshake API (Key 17, Version 1) ────────────────────────────────────
-
-/// Encodes SaslHandshake Request v1.
 pub fn encode_sasl_handshake_request(
     correlation_id: i32,
     client_id: &str,
@@ -474,16 +427,12 @@ pub fn encode_sasl_handshake_request(
     wrap_framed_request(body)
 }
 
-/// Decodes SaslHandshake Response v1, returning the error code (0 = success).
 pub fn decode_sasl_handshake_response(mut buf: &[u8]) -> Result<i16, PluginError> {
     let _correlation_id = read_i32(&mut buf)?;
     let error_code = read_i16(&mut buf)?;
     Ok(error_code)
 }
 
-// ── SASL Authenticate API (Key 36, Version 1) ─────────────────────────────────
-
-/// Encodes SaslAuthenticate Request v1.
 pub fn encode_sasl_authenticate_request(
     correlation_id: i32,
     client_id: &str,
@@ -501,7 +450,6 @@ pub fn encode_sasl_authenticate_request(
     wrap_framed_request(body)
 }
 
-/// Decodes SaslAuthenticate Response v1, returning `(error_code, auth_bytes)`.
 pub fn decode_sasl_authenticate_response(mut buf: &[u8]) -> Result<(i16, Vec<u8>), PluginError> {
     let _correlation_id = read_i32(&mut buf)?;
     let error_code = read_i16(&mut buf)?;
@@ -510,9 +458,6 @@ pub fn decode_sasl_authenticate_response(mut buf: &[u8]) -> Result<(i16, Vec<u8>
     Ok((error_code, auth_bytes))
 }
 
-// ── SASL PLAIN Auth Generator ─────────────────────────────────────────────────
-
-/// Generates the RFC 4616 SASL PLAIN payload: `\0username\0password`.
 #[inline]
 pub fn generate_sasl_plain_auth(username: &str, password: &str) -> Vec<u8> {
     let mut payload = Vec::with_capacity(username.len() + password.len() + 2);

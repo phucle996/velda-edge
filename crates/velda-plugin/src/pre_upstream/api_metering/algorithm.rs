@@ -1,12 +1,3 @@
-//! Hierarchical Metering Orchestrator (`api_metering::algorithm`).
-//!
-//! ```text
-//! evaluate_chain_compiled(chain: [L0, L1, L2], tier)
-//!   ├─► Phase 1 (Check/Lease): Lane[core].levels[lvl] ─► hit? ─(yes)─► next level (if bit0==1)
-//!   │                                                    └─(no)─► lease::refill_from_node_shard()
-//!   └─► Phase 2 (Commit)     : commit_local_deduction() across verified levels [0..active]
-//! ```
-
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
@@ -18,16 +9,12 @@ use super::lease::{
     compute_local_hit_preview, local_lease_covers_request, refill_from_node_shard,
 };
 
-/// Scaling factor for micro-credits (1 credit = 1,000,000 micro-credits).
 pub const MICRO_CREDITS_PER_UNIT: u64 = 1_000_000;
 
-/// Number of independent cache-aligned Node-Global shards (power of 2).
 const NUM_SHARDS: usize = 64;
 
-/// Number of per-core lane arenas (power of 2).
 const MAX_LANES: usize = 64;
 
-/// Inactivity threshold for pruning stale account states (30 days in seconds).
 const ACCOUNT_INACTIVITY_TTL_SEC: u64 = 30 * 86_400;
 
 static NEXT_CORE_LANE: AtomicUsize = AtomicUsize::new(0);
@@ -40,7 +27,6 @@ fn current_core_lane() -> usize {
     LOCAL_CORE_LANE.with(|&id| id & (MAX_LANES - 1))
 }
 
-/// Zero-allocation hot-path decision returned by [`ShardedMeteringState::evaluate_compiled`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompiledDecision {
     Allowed {
@@ -58,23 +44,21 @@ pub enum CompiledDecision {
     },
 }
 
-/// Decision output resulting from evaluating an account against its tier policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MeteringDecision {
-    /// Request permitted.
     Allowed {
         min_remaining: u64,
         window_name: String,
         balance_micro_credits: i64,
     },
-    /// Request rejected due to quota or credit exhaustion.
     Exhausted {
         action: ExhaustedAction,
         window_name: String,
         reset_seconds: u64,
     },
-    /// Request permitted under overage / debt recording policy.
-    OverageAllowed { negative_balance: i64 },
+    OverageAllowed {
+        negative_balance: i64,
+    },
 }
 
 #[repr(align(64))]
@@ -87,7 +71,6 @@ struct CacheAlignedShard {
     arena: std::sync::Mutex<Option<ShardArena>>,
 }
 
-/// Thread-safe hierarchical metering state combining Per-Core Lane Arenas + Node-Global Shards.
 pub struct ShardedMeteringState {
     start_instant: Instant,
     reconcile_gen: AtomicU64,
@@ -102,7 +85,6 @@ impl Default for ShardedMeteringState {
 }
 
 impl ShardedMeteringState {
-    /// Creates a new hierarchical metering container (lazy per-lane & per-shard slab allocation).
     pub fn new() -> Self {
         let lanes: Vec<CacheAlignedLane> = (0..MAX_LANES)
             .map(|_| CacheAlignedLane {
@@ -134,7 +116,6 @@ impl ShardedMeteringState {
         self.start_instant
     }
 
-    /// Evaluates a single-level key on the calling core's local lane.
     #[inline]
     pub fn evaluate_compiled(
         &self,
@@ -153,7 +134,6 @@ impl ShardedMeteringState {
         self.evaluate_chain_compiled(&chain, tier, initial_balance_micro, now_sec, now_instant)
     }
 
-    /// 2-Phase Check-Then-Commit across `chain.depth` hierarchy levels (`bit 0 = has_child`).
     #[inline]
     pub fn evaluate_chain_compiled(
         &self,
@@ -189,7 +169,6 @@ impl ShardedMeteringState {
         }; MAX_HIERARCHY_LEVELS];
         let mut active_levels = 0usize;
 
-        // Phase 1: Check & ensure local leases across Level 0 -> ... -> leaf (0 commits until all pass).
         for (lvl, slot_pending) in pending.iter_mut().enumerate().take(depth) {
             let tagged = chain.tagged_keys[lvl];
             let raw_hash = chain.raw_hashes[lvl];
@@ -233,7 +212,6 @@ impl ShardedMeteringState {
                         in_overage,
                     };
                     active_levels = lvl + 1;
-                    // Follow bit 0 (`has_child`): stop immediately if leaf (`0`).
                     if (tagged & 1) == 0 {
                         break;
                     }
@@ -252,7 +230,6 @@ impl ShardedMeteringState {
             }
         }
 
-        // Phase 2: Commit deduction across all verified levels atomically on local lane.
         let mut leaf_min_rem = u64::MAX;
         let mut leaf_min_win_idx = None;
         let mut leaf_balance = 0i64;
@@ -292,7 +269,6 @@ impl ShardedMeteringState {
         }
     }
 
-    /// Evaluates account quotas and deducts cost atomically from an uncompiled [`TierConfig`].
     pub fn evaluate(
         &self,
         account_hash: u64,
@@ -345,7 +321,6 @@ impl ShardedMeteringState {
         }
     }
 
-    /// Flushes uncommitted local lane deductions into NodeGlobal, then leases deltas for Redis sync.
     pub fn collect_deltas(&self) -> Vec<(u64, i64)> {
         for lane_cell in self.lanes.iter() {
             let mut lane = lane_cell.arena.lock().unwrap();
@@ -390,7 +365,6 @@ impl ShardedMeteringState {
         batch
     }
 
-    /// Restores `in_flight_delta` back to `delta_micro_credits_deducted` when a Redis sync fails.
     pub fn revert_in_flight_deltas(&self, failed: &[(u64, i64)]) {
         for &(acc_hash, delta) in failed {
             let key = acc_hash.max(2);
@@ -407,7 +381,6 @@ impl ShardedMeteringState {
         }
     }
 
-    /// Reconciles updated global balances returned from Redis while preserving uncommitted local deltas.
     pub fn reconcile_balances(&self, updates: &[(u64, i64)]) {
         let next_epoch = self
             .reconcile_gen

@@ -1,22 +1,30 @@
-//! # velda-lb
-//!
-//! Stage 3 — High-Performance Load Balancing Subsystem for the Velda Edge Data Plane.
-//!
-//! Strict Invariants:
-//! - **Pure In-Memory Algorithms**: Zero disk I/O, zero network calls, zero JSON parsing.
-//! - **Zero-Copy & Zero Heap Allocation on Hot Path**: Operates directly over `&[Endpoint]` slices.
-//! - **Direct Target Decision**: Selects `Endpoint` (`ip: u128`, `port_be: u16`) directly for `ConnectionKey`.
-//! - **Lock-Free Concurrency**: State-heavy balancers (Maglev, RingHash) read via atomic pointer swaps (`ArcSwap`).
+use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-pub mod algorithm;
-pub mod balancer;
-pub mod context;
-pub mod metrics;
+mod algorithm;
+mod balancer;
+mod context;
+mod metrics;
 
-// Top-level re-exports for clean, ergonomic usage
 pub use algorithm::*;
 pub use balancer::LoadBalancer;
 pub use context::SelectionContext;
 pub use metrics::EndpointMetrics;
-
 pub use velda_core::Endpoint;
+
+thread_local! {
+    static SHARD_ID: Cell<usize> = const { Cell::new(usize::MAX) };
+}
+
+#[inline(always)]
+pub(crate) fn current_shard_id() -> usize {
+    SHARD_ID.with(|cell| {
+        let mut id = cell.get();
+        if id == usize::MAX {
+            static NEXT_SHARD: AtomicUsize = AtomicUsize::new(0);
+            id = NEXT_SHARD.fetch_add(1, Ordering::Relaxed);
+            cell.set(id);
+        }
+        id
+    })
+}

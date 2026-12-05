@@ -1,35 +1,21 @@
-//! gRPC Length-Prefixed Message (LPM) framing utilities.
-//!
-//! A gRPC message frame consists of:
-//! - 1 byte compressed flag (0 = uncompressed, 1 = compressed)
-//! - 4 bytes big-endian unsigned integer (message length)
-//! - N bytes binary serialized protobuf payload
-
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 
 use crate::outcome::GrpcOutcome;
 
-/// Canonical gRPC Length-Prefixed Message (LPM) framing constants.
 pub struct GrpcFrame;
 
 impl GrpcFrame {
-    /// Size of the 1-byte compression flag in the LPM header.
     pub const FLAG_SIZE: usize = 1;
 
-    /// Size of the 4-byte big-endian message length in the LPM header.
     pub const LENGTH_SIZE: usize = 4;
 
-    /// Total header size of a standard gRPC Length-Prefixed Message frame (5 bytes).
     pub const HEADER_SIZE: usize = Self::FLAG_SIZE + Self::LENGTH_SIZE;
 
-    /// Flag byte indicating uncompressed payload (0).
     pub const FLAG_UNCOMPRESSED: u8 = 0;
 
-    /// Flag byte indicating compressed payload (1).
     pub const FLAG_COMPRESSED: u8 = 1;
 }
 
-/// Encodes a payload into a gRPC Length-Prefixed Message (LPM).
 pub fn encode_grpc_frame(data: &[u8], compressed: bool, dst: &mut BytesMut) {
     dst.reserve(GrpcFrame::HEADER_SIZE + data.len());
     dst.put_u8(if compressed {
@@ -41,13 +27,6 @@ pub fn encode_grpc_frame(data: &[u8], compressed: bool, dst: &mut BytesMut) {
     dst.put_slice(data);
 }
 
-/// Attempts to decode a single gRPC Length-Prefixed Message from the buffer.
-///
-/// Returns `Ok(Some((compressed, payload)))` if a complete frame is available,
-/// or `Ok(None)` if more data is required.
-///
-/// Enforces the gRPC RFC invariant: returns [`GrpcOutcome::Protocol`] if the compression
-/// flag byte is neither `0` nor `1`.
 pub fn decode_grpc_frame(src: &mut BytesMut) -> Result<Option<(bool, Bytes)>, GrpcOutcome> {
     if src.len() < GrpcFrame::HEADER_SIZE {
         return Ok(None);
@@ -107,14 +86,14 @@ mod tests {
     #[test]
     fn test_grpc_frame_partial_read() {
         let mut buf = BytesMut::new();
-        buf.extend_from_slice(&[0, 0, 0, 0, 10, 1, 2]); // Only 2 bytes of 10-byte payload
+        buf.extend_from_slice(&[0, 0, 0, 0, 10, 1, 2]);
         assert_eq!(decode_grpc_frame(&mut buf).unwrap(), None);
     }
 
     #[test]
     fn test_grpc_frame_invalid_compression_flag() {
         let mut buf = BytesMut::new();
-        buf.extend_from_slice(&[2, 0, 0, 0, 4, 1, 2, 3, 4]); // Flag 2 is invalid per RFC
+        buf.extend_from_slice(&[2, 0, 0, 0, 4, 1, 2, 3, 4]);
         let err = decode_grpc_frame(&mut buf).unwrap_err();
         match err {
             GrpcOutcome::Protocol(msg) => assert!(msg.contains("invalid gRPC compression flag: 2")),

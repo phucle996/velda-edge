@@ -1,19 +1,3 @@
-//! URL Rewrite Pre-Upstream Plugin (`url_rewrite::plugin`).
-//!
-//! ```text
-//!   Sync / Config Compile
-//!     ├── path_rules[]  ──► AhoCorasick (MatchKind::LeftmostLongest) + literal replacements[]
-//!     └── remove_params ──► AhoCorasick (is_match fast-bypass + anchored exact key lookup)
-//!
-//!   Frontline Worker Hot Path (SupportedProtocols::ALL_HTTP, AccessLevel::Write Header / None Payload)
-//!     on_upstream_request(req, _targets)
-//!       ├─► 1. Path pass  : AhoCorasick::find_iter(path_bytes) [stack span buf -> exact len]
-//!       ├─► 2. Query pass : Keep (AC fast-check -> SIMD '&' scan -> key filter + append) | Drop | Replace
-//!       ├─► 3. Zero-alloc : (!path_changed && !query_changed) -> Action::Continue
-//!       └─► 4. Single alloc: BytesMut(exact_len) + simd_copy_nonoverlapping -> PathAndQuery -> Uri
-//!                           (invalid PathAndQuery or missing leading '/' -> InternalStatus::BadRequest)
-//! ```
-
 use aho_corasick::{AhoCorasick, AhoCorasickKind, Anchored, Input, MatchKind, StartKind};
 use bytes::{BufMut, BytesMut};
 use http::Uri;
@@ -28,7 +12,6 @@ use crate::error::PluginError;
 use crate::pre_upstream::PreUpstreamPlugin;
 use crate::wire_baked::simd_copy_nonoverlapping;
 
-/// Stack-allocated span cap for zero-heap rewrite plans on common requests.
 const STACK_SPAN_CAP: usize = 8;
 
 #[derive(Debug, Clone, Copy)]
@@ -55,7 +38,6 @@ enum CompiledQueryEngine {
     },
 }
 
-/// High-performance literal URL Rewrite plugin powered exclusively by Aho-Corasick and SIMD.
 #[repr(C, align(64))]
 #[derive(Debug, Clone)]
 pub struct UrlRewritePlugin {
@@ -66,7 +48,6 @@ pub struct UrlRewritePlugin {
 }
 
 impl UrlRewritePlugin {
-    /// Compiles and validates a [`UrlRewritePlugin`] from declarative configuration.
     pub fn new(id: impl Into<String>, config: UrlRewriteConfig) -> Result<Self, PluginError> {
         let id = id.into();
         validate_config_fields(&id, &config)?;
@@ -104,7 +85,6 @@ impl UrlRewritePlugin {
                 let (remove_ac, remove_lens) = if config.remove_params.is_empty() {
                     (None, Box::default())
                 } else {
-                    // DFA with StartKind::Both supports fast unanchored `is_match` and `Anchored::Yes` exact key checks.
                     let ac = AhoCorasick::builder()
                         .kind(Some(AhoCorasickKind::DFA))
                         .start_kind(StartKind::Both)
@@ -135,14 +115,12 @@ impl UrlRewritePlugin {
         })
     }
 
-    /// Parses, validates, and compiles a [`UrlRewritePlugin`] from raw [`PluginConfig`].
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let cfg = validate_url_rewrite_config(&config.id, &config.config)?;
         Self::new(&config.id, cfg)
     }
 }
 
-/// Multi-target SIMD scanner locating the first `target` byte (`&` or `=`) in `haystack`.
 #[inline(always)]
 fn find_byte_simd(haystack: &[u8], target: u8) -> Option<usize> {
     let len = haystack.len();
@@ -187,7 +165,6 @@ fn find_byte_simd(haystack: &[u8], target: u8) -> Option<usize> {
         while i + 16 <= len {
             let chunk = vld1q_u8(ptr.add(i));
             let eq = vceqq_u8(chunk, needle);
-            // Collapse 16 lanes to two u64 words; any matched lane becomes 0xFF.
             let lo = vgetq_lane_u64(vreinterpretq_u64_u8(eq), 0);
             if lo != 0 {
                 return Some(i + (lo.to_le().trailing_zeros() as usize >> 3));
@@ -200,7 +177,6 @@ fn find_byte_simd(haystack: &[u8], target: u8) -> Option<usize> {
         }
     }
 
-    // Portable 64-bit SWAR fallback (also finishes tail < vector width).
     let splat = 0x0101_0101_0101_0101u64 * (target as u64);
     while i + 8 <= len {
         let word = unsafe { core::ptr::read_unaligned(ptr.add(i) as *const u64) };
@@ -253,7 +229,6 @@ fn spans_slice<'a>(
     }
 }
 
-/// Copies `slice` into uninitialized/spare tail of `BytesMut` via SIMD without bounds loops.
 #[inline(always)]
 fn append_simd(dst: &mut BytesMut, src: &[u8]) {
     let len = src.len();
@@ -284,7 +259,6 @@ impl PreUpstreamPlugin for UrlRewritePlugin {
         let query_str = req.uri.query();
         let query_bytes = query_str.unwrap_or("").as_bytes();
 
-        // 1. Single-pass Aho-Corasick literal path plan (stack spans -> 0 heap alloc for <= 8 matches).
         let mut stack_spans = [PathMatchSpan {
             start: 0,
             end: 0,
@@ -320,7 +294,6 @@ impl PreUpstreamPlugin for UrlRewritePlugin {
             new_path_len = (path_bytes.len() as isize + delta) as usize;
         }
 
-        // 2. Query plan: Keep (+ Aho-Corasick key removal + append) | Drop | Replace.
         let mut kept_query_spans = [(0usize, 0usize); STACK_SPAN_CAP];
         let mut kept_stack_len = 0usize;
         let mut kept_overflow: Vec<(usize, usize)> = Vec::new();
@@ -373,7 +346,7 @@ impl PreUpstreamPlugin for UrlRewritePlugin {
                             filtered = true;
                         } else if !seg.is_empty() {
                             if kept_query_len > 0 {
-                                kept_query_len += 1; // '&' separator
+                                kept_query_len += 1;
                             }
                             kept_query_len += seg.len();
                             if kept_stack_len < STACK_SPAN_CAP {
@@ -413,12 +386,10 @@ impl PreUpstreamPlugin for UrlRewritePlugin {
             }
         }
 
-        // 3. Zero-allocation fast bypass when neither path nor query changed.
         if !path_changed && !query_changed {
             return Action::Continue;
         }
 
-        // 4. Single contiguous BytesMut allocation assembled with SIMD copy.
         let need_amp_between = kept_query_len > 0 && !query_static_tail.is_empty();
         let total_query_len =
             kept_query_len + usize::from(need_amp_between) + query_static_tail.len();
@@ -543,7 +514,6 @@ mod tests {
         .unwrap();
 
         let mut t = 1;
-        // LeftmostLongest selects "/api/v1/legacy" over "/api/v1"
         let mut r1 = req_with("/api/v1/legacy/items");
         assert!(matches!(
             plugin.on_upstream_request(&mut r1, &mut t),
@@ -551,7 +521,6 @@ mod tests {
         ));
         assert_eq!(r1.uri.path(), "/modern/items");
 
-        // Exact literal behavior (no magic boundary trimming)
         let mut r2 = req_with("/api/v1/old/users");
         assert!(matches!(
             plugin.on_upstream_request(&mut r2, &mut t),
@@ -559,7 +528,6 @@ mod tests {
         ));
         assert_eq!(r2.uri.path(), "/v2/new/users");
 
-        // No-op request bypasses cleanly
         let mut r3 = req_with("/healthz?a=1");
         assert!(matches!(
             plugin.on_upstream_request(&mut r3, &mut t),
@@ -593,7 +561,6 @@ mod tests {
         ));
         assert_eq!(r1.uri.path(), "/orders");
 
-        // Literal replacement of entire "/api/v1" with "" yields "" -> fails missing '/' (no magic '/')
         let mut r2 = req_with("/api/v1");
         assert!(matches!(
             plugin.on_upstream_request(&mut r2, &mut t),
@@ -603,7 +570,6 @@ mod tests {
 
     #[test]
     fn test_query_modes_drop_replace_and_aho_remove_params_boundary() {
-        // 1. Replace mode replaces (does not append!)
         let replace_plugin = UrlRewritePlugin::from_config(&PluginConfig {
             id: "url_rewrite".into(),
             kind: "url_rewrite".into(),
@@ -624,7 +590,6 @@ mod tests {
         ));
         assert_eq!(r1.uri.to_string(), "/items?ver=2");
 
-        // 2. Drop mode clears query completely
         let drop_plugin = UrlRewritePlugin::from_config(&PluginConfig {
             id: "url_rewrite".into(),
             kind: "url_rewrite".into(),
@@ -644,7 +609,6 @@ mod tests {
         ));
         assert_eq!(r2.uri.to_string(), "/items");
 
-        // 3. Keep + remove_params + append respects exact key boundaries (`my_token` preserved)
         let filter_plugin = UrlRewritePlugin::from_config(&PluginConfig {
             id: "url_rewrite".into(),
             kind: "url_rewrite".into(),
@@ -664,7 +628,6 @@ mod tests {
         ));
         assert_eq!(r3.uri.to_string(), "/v2/pay?my_token=ok&flag&edge=1");
 
-        // When all original params removed, query_append stands alone without leading '&'
         let mut r4 = req_with("/v1/pay?token=secret");
         assert!(matches!(
             filter_plugin.on_upstream_request(&mut r4, &mut t),

@@ -1,5 +1,3 @@
-//! Velda HTTP/2 — Single-Thread Latency, Allocation & Zero-Copy Benchmark Suite.
-
 mod common;
 
 use std::time::Instant;
@@ -51,7 +49,6 @@ fn bench_header_sanitization() {
 
     const ITERS: u64 = 200_000;
 
-    // 1. sanitize_workspace_headers on HeaderWorkspace
     ALLOCATOR.reset();
     let start = Instant::now();
     for _ in 0..ITERS {
@@ -75,7 +72,6 @@ async fn bench_h2_roundtrip_turnaround() {
 
     const ITERS: u64 = 1_000;
 
-    // Small payload (empty body 200 OK)
     let (client_io, server_io) = duplex(256 * 1024);
 
     let client_task = tokio::spawn(async move {
@@ -84,7 +80,6 @@ async fn bench_h2_roundtrip_turnaround() {
             let _ = h2_conn.await;
         });
 
-        // Warmup phase (50 requests)
         for _ in 0..50 {
             let req = http::Request::builder()
                 .method("GET")
@@ -134,7 +129,6 @@ async fn bench_h2_roundtrip_turnaround() {
         format_throughput(ITERS, elapsed)
     );
 
-    // 1KB payload
     let (client_io, server_io) = duplex(512 * 1024);
     let payload = vec![b'x'; 1024];
     let payload_clone = payload.clone();
@@ -145,7 +139,6 @@ async fn bench_h2_roundtrip_turnaround() {
             let _ = h2_conn.await;
         });
 
-        // Warmup phase (50 requests)
         for _ in 0..50 {
             let req = http::Request::builder()
                 .method("POST")
@@ -225,7 +218,6 @@ async fn bench_streaming_response_turnaround() {
             let _ = h2_conn.await;
         });
 
-        // Warmup phase (20 streams)
         for _ in 0..20 {
             let req = http::Request::builder()
                 .method("GET")
@@ -297,7 +289,6 @@ async fn bench_proxy_pipe_turnaround() {
     let (client_io, gateway_server_io) = duplex(512 * 1024);
     let (gateway_client_io, upstream_server_io) = duplex(512 * 1024);
 
-    // 1. Mock Upstream H2 Server
     let upstream_task = tokio::spawn(async move {
         let mut server = h2::server::handshake(upstream_server_io).await.unwrap();
         while let Some(res) = server.accept().await {
@@ -313,7 +304,6 @@ async fn bench_proxy_pipe_turnaround() {
         }
     });
 
-    // 2. Velda Edge Gateway Task
     let gateway_task = tokio::spawn(async move {
         let upstream_client = Http2Client::handshake(gateway_client_io, &TEST_CONFIG, None)
             .await
@@ -356,14 +346,12 @@ async fn bench_proxy_pipe_turnaround() {
         }
     });
 
-    // 3. Client Task
     let client_task = tokio::spawn(async move {
         let (mut client, h2_conn) = h2::client::handshake(client_io).await.unwrap();
         tokio::spawn(async move {
             let _ = h2_conn.await;
         });
 
-        // Warmup phase (20 requests)
         for _ in 0..20 {
             let req = http::Request::builder()
                 .method("GET")

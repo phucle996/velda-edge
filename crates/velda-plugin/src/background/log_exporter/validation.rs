@@ -1,14 +1,3 @@
-//! Access Log Exporter Configuration Schema & Validation (`log_exporter::validation`).
-//!
-//! ```text
-//!   serde_json::Value ──► Deserialize LogExporterConfig { targets }
-//!         │
-//!         ├─► targets.is_empty() ──► Err(PluginError::Config)
-//!         └─► For each target:
-//!               ├─► mode == "local" ──► target (stdout|stderr|/abs), format (text|json|clf), bounds
-//!               └─► mode == "etp"   ──► etp_id != "", labels, index, prefix, topic syntax checks
-//! ```
-
 use serde_json::Value;
 
 use super::config::{
@@ -219,7 +208,6 @@ fn validate_etp_target(
     Ok(())
 }
 
-/// Validates [`LogExporterConfig`] at configuration compilation time.
 pub fn validate_log_exporter_config(
     plugin_id: &str,
     config_val: &Value,

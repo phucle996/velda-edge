@@ -1,30 +1,3 @@
-//! # Pipeline Strategy: `buffered_h1_h2`
-//! ## L7 HTTP/1.1 Downstream ---> L7 HTTP/2 Upstream (Buffered Bridge)
-//!
-//! ```text
-//! [ Downstream Client (H1) ]          [ Velda Worker (Local Core) ]          [ Upstream Backend (H2) ]
-//!            │                                      │                                    │
-//!            │── 1. Request Head (Expect: 100) ────►│                                    │
-//!            │◄─ 2. 100 Continue (unblock) ─────────┤                                    │
-//!            │── 3. Body Stream ───────────────────►│ ──► [ RAM Slab Pool ]              │
-//!            │                                      │     (No upstream H2 stream opened) │
-//!            │                                      │                                    │
-//!            │                                      │── 4. acquire_stream() ────────────►│ (Lease H2 multiplex stream)
-//!            │                                      │── 5. HEADERS + DATA frames ───────►│ (end_stream = true)
-//!            │                                      │◄─ 6. HEADERS (Response status) ────┤
-//!            │                                      │◄─ 7. DATA frames (Body chunks) ────┤
-//!            │                                      │                                    │
-//!            │                                      ├── 8. Post-Response Plugins         │
-//!            │                                      │── 9. Stream slot released ────────►│ (H2 stream closed, conn stays open)
-//!            │◄─ 10. writev [ Head + Body ] ────────┤                                    │
-//!            ▼                                      ▼                                    ▼
-//! ```
-//!
-//! ### Microarchitectural Invariants:
-//! - **Anti-Slowloris**: Downstream body 100% buffered in RAM before leasing upstream H2 stream.
-//! - **Multiplexed Reuse**: Forwarded over an established HTTP/2 connection without TCP handshake.
-//! - **Zero-Copy Egress**: Vectored write (`write_vectored`) transmits HTTP/1.1 head + body in 1 syscall.
-
 use std::sync::Arc;
 
 use bytes::BytesMut;
@@ -40,7 +13,6 @@ use velda_http2::config::Http2Config;
 use crate::pipeline::DownstreamMeta;
 use crate::upstream::Http2Upstream;
 
-/// Serves a buffered HTTP/1.1 downstream request bridged to an HTTP/2 upstream multiplexed backend.
 pub async fn serve<IO>(
     conn: &mut Http1ServerConnection<IO>,
     mut req_head: Http1ServerRequestHead,
@@ -53,7 +25,6 @@ pub async fn serve<IO>(
 where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    // 1. Handle Expect: 100-continue unblocking
     if req_head.is_expect_100_continue() && framing != Http1BodyFraming::Empty {
         if let Err(e) = conn.send_100_continue().await {
             tracing::debug!(error = %e, "Failed to send 100 Continue downstream");
@@ -62,7 +33,6 @@ where
         req_head.headers.remove(http::header::EXPECT);
     }
 
-    // 3. Read entire downstream body into RAM
     let body = match conn
         .read_body_into_slab(framing, Some(&meta.slab_pool))
         .await
@@ -125,7 +95,6 @@ where
     conn.last_upstream_ip = lease.endpoint.0;
     conn.last_upstream_port_be = lease.endpoint.1;
 
-    // 6. Forward buffered request over HTTP/2 stream with self-healing retry
     let is_tls = upstream.is_tls();
     let upstream_host = upstream.target_host();
     let max_body_size = h2_config.max_body_size.min(conn.config().max_body_size);

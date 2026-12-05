@@ -1,15 +1,3 @@
-//! Unix Domain Socket (UDS) IPC listener (`velda_edge::ipc`).
-//!
-//! ```text
-//!   velda-sync ──(velda.sock JSON line)──► run_ipc_server() [task on SupervisorHandle]
-//!                                            └─► dispatch Task("hot_reload") onto SupervisorHandle
-//!                                                  └─► apply_reload() + reconcile_plugin_tasks()
-//! ```
-//!
-//! Listens on a dedicated local socket (e.g. `velda.sock`) to receive
-//! [`SyncNotification`] messages from `velda-sync`, offloading each reload cycle
-//! as an independent task onto `SupervisorHandle` so accept latency stays non-blocking.
-
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -25,7 +13,6 @@ use crate::error::EdgeError;
 use crate::reload::apply_reload;
 use crate::runtime::SharedRuntime;
 
-/// Runtime context passed into `hot_reload` tasks dispatched by [`run_ipc_server`].
 #[derive(Clone)]
 pub struct IpcReloadTarget {
     pub runtime_dir: PathBuf,
@@ -37,10 +24,6 @@ pub struct IpcReloadTarget {
     pub reload_lock: Arc<Mutex<()>>,
 }
 
-/// Starts the Unix Domain Socket IPC server loop.
-///
-/// Runs continuously until `shutdown` is signaled. Dispatches incoming notifications as
-/// concrete `hot_reload` tasks onto `target.supervisor` and unlinks stale socket files cleanly.
 pub async fn run_ipc_server(
     socket_path: PathBuf,
     target: IpcReloadTarget,

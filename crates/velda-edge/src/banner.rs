@@ -1,12 +1,8 @@
-//! ASCII Hourglass startup banner for Velda Edge.
-
 use std::io::IsTerminal;
 use std::path::Path;
 use velda_core::Provenance;
 use velda_core::hardware::HardwareTopology;
 
-/// Formats the startup banner with the Hourglass ASCII art on the left
-/// and system/architecture metadata on the right.
 pub fn format_startup_banner(
     prov: &Provenance,
     hardware: &HardwareTopology,
@@ -198,7 +194,6 @@ pub fn format_startup_banner(
     }
 }
 
-/// Print the startup banner directly to stdout.
 pub fn print_startup_banner(
     prov: &Provenance,
     hardware: &HardwareTopology,
@@ -220,7 +215,6 @@ pub fn print_startup_banner(
     println!("{banner}");
 }
 
-/// Reads CPU branding and core/thread topology directly from `/proc/cpuinfo`.
 fn read_cpu_branding(fallback_cores: usize) -> String {
     if let Ok(content) = std::fs::read_to_string("/proc/cpuinfo") {
         let mut model: Option<String> = None;
@@ -263,7 +257,6 @@ fn read_cpu_branding(fallback_cores: usize) -> String {
     format!("{fallback_cores} Cores")
 }
 
-/// Synthesizes primary network card branding, hardware RSS, and RDMA capabilities.
 fn read_nic_summary(hardware: &HardwareTopology) -> (String, String) {
     if hardware.rdma.is_available {
         let name = if hardware.rdma.vendor != velda_core::hardware::RdmaVendor::Unknown {
@@ -324,7 +317,6 @@ mod tests {
         assert!(colored.contains("NIC Detect   :"));
         assert!(colored.contains("\x1b["));
 
-        // Test with active mock RDMA hardware attached
         let mut hardware_with_rdma = hardware;
         hardware_with_rdma.rdma = velda_core::hardware::RdmaProfile {
             is_available: true,
@@ -356,7 +348,6 @@ mod tests {
         let path = PathBuf::from("/etc/velda");
         let listeners = vec!["0.0.0.0:80 (HTTP1)".to_string()];
 
-        // Case 1: Low rmem_max (208KB)
         hardware.kernel.rmem_max = Some(212992);
         let plain = format_startup_banner(&prov, &hardware, 4, false, &path, &listeners, false);
         assert!(plain.contains("WARN: Kernel UDP buffer (rmem_max) is low (208KB)"));
@@ -366,7 +357,6 @@ mod tests {
         assert!(colored.contains("WARN:"));
         assert!(colored.contains("(208KB)"));
 
-        // Case 2: Optimal rmem_max (16MB)
         hardware.kernel.rmem_max = Some(16777216);
         let plain_optimal =
             format_startup_banner(&prov, &hardware, 4, false, &path, &listeners, false);

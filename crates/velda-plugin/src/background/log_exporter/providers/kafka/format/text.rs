@@ -1,14 +1,7 @@
-//! Text & Common Log Format (CLF) Serialization (`kafka_log_shipper::format::text`).
-//!
-//! Emits uniform single-line text access logs across all protocols using canonical
-//! `internal_status` (`snake_case`).
-
 use velda_core::lut::decimal::{DIGIT_PAIRS, fast_write_u64};
 use velda_core::lut::ip::{fast_write_ip, fast_write_ipv4};
 use velda_observability::TelemetryRecord;
 
-/// Formats an exact 20-character ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) into ASCII bytes
-/// directly into `buf` using Howard Hinnant's branchless integer date algorithm and 2-digit decimal LUT.
 #[inline(always)]
 pub fn fast_write_iso8601_utc(buf: &mut Vec<u8>, ts: u32) {
     let sec = (ts % 60) as u8;
@@ -77,7 +70,6 @@ const TEXT_BYTES_TX: &[u8] = b" bytes_tx=";
 const TEXT_UA: &[u8] = b" ua=\"";
 const TEXT_INTERNAL_STATUS: &[u8] = b"\" internal_status=";
 
-/// Formats an individual [`TelemetryRecord`] into a uniform single-line text representation.
 pub fn format_single_record_text(rec: &TelemetryRecord, out: &mut Vec<u8>) {
     fast_write_ip(out, rec.peer_ip);
     out.extend_from_slice(TEXT_OPEN_BRACKET);
@@ -137,7 +129,7 @@ mod tests {
         rec.ingress_time_nanos = 1_700_000_000_000_000_000;
         rec.request_id = 99;
         rec.duration_ns = 250_000;
-        rec.peer_ip = 0x0000_0000_0000_0000_0000_FFFF_7F00_0001; // 127.0.0.1
+        rec.peer_ip = 0x0000_0000_0000_0000_0000_FFFF_7F00_0001;
         rec.pipe = PipeKind::BufferedH1H1;
         rec.method = HttpMethod::Get;
         rec.internal_status = InternalStatus::Completed;

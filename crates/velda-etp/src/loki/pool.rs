@@ -1,25 +1,3 @@
-//! Lock-free Loki ETP connection pool (`LokiEtp`) backed by [`EtpPageArena<LokiConn>`]
-//! and 64B-aligned [`ColdConnectBlueprint`], supporting HTTP/1.1 (`EtpStream`) and
-//! HTTP/2 gRPC (`h2::client::SendRequest<bytes::Bytes>`).
-//!
-//! ```text
-//!   LokiEtp::new() ──► ColdConnectBlueprint (ALPN "h2" if Grpc) + (N+1)*4096B EtpPageArena<LokiConn>
-//!         │
-//!         ▼
-//!   warm() / acquire() / try_acquire()
-//!         ├─► Ready hit (TZCNT) ──► borrow Slot[idx] in-place ──► LokiLease(idx)
-//!         └─► Miss / Burst      ──► claim_empty_slot(true) -> connect_fresh() -> LokiLease(idx)
-//!                                     ├─ Http -> LokiConn::Http(EtpStream)
-//!                                     └─ Grpc -> h2::handshake -> spawn driver -> LokiConn::Grpc(SendRequest)
-//!
-//!   Cold Blueprint & Page Arena Layout:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ ColdConnectBlueprint (64B aligned, isolated): id | ColdTargetAddr | TLS    │
-//!   ├────────────────────────────────────────────────────────────────────────────┤
-//!   │ Arena: Cache Line 0 (64B) | Slot[idx]: ArenaSlot<LokiConn> (64B) | +4096B  │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,7 +13,6 @@ use crate::error::EtpError;
 use crate::loki::config::{LokiEtpConfig, LokiProtocol};
 use crate::loki::lease::LokiLease;
 
-/// Protocol-specialized connection stored in-place inside `ArenaSlot<LokiConn>`.
 #[derive(Debug)]
 pub enum LokiConn {
     Http(EtpStream),
@@ -44,7 +21,6 @@ pub enum LokiConn {
 
 const _: () = assert!(std::mem::size_of::<ArenaSlot<LokiConn>>() == 64);
 
-/// Lock-free bounded pool of HTTP/1.1 or HTTP/2 gRPC connections to Grafana Loki.
 pub struct LokiEtp {
     pub config: LokiEtpConfig,
     pub blueprint: ColdConnectBlueprint,
@@ -69,12 +45,10 @@ impl fmt::Debug for LokiEtp {
 }
 
 impl LokiEtp {
-    /// Creates a new `LokiEtp` pool from a generic [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         Self::new(LokiEtpConfig::from_entry(entry)?)
     }
 
-    /// Creates a new `LokiEtp` pool from a parsed [`LokiEtpConfig`].
     pub fn new(config: LokiEtpConfig) -> Result<Self, EtpError> {
         let tls_target = match config.protocol {
             LokiProtocol::Http => build_tls_target(&config.id, &config.host, config.tls.as_ref())?,
@@ -146,7 +120,6 @@ impl LokiEtp {
         }
     }
 
-    /// Pre-warms up to `baseline_slots` connections to Loki.
     pub async fn warm(&self) -> Result<(), EtpError> {
         let needed = self
             .arena
@@ -189,7 +162,6 @@ impl LokiEtp {
         Ok(())
     }
 
-    /// Non-blocking fast path: borrows a warm Loki lease in-place if available.
     pub fn try_acquire(self: &Arc<Self>) -> Option<LokiLease> {
         let permit = self.semaphore.try_acquire().ok()?;
         match self.arena.try_acquire_ready_slot(self.idle_timeout_secs) {
@@ -207,7 +179,6 @@ impl LokiEtp {
         }
     }
 
-    /// Acquires a Loki connection lease.
     pub async fn acquire(self: &Arc<Self>) -> Result<LokiLease, EtpError> {
         let permit =
             match tokio::time::timeout(self.connect_timeout, self.semaphore.acquire()).await {
@@ -238,7 +209,6 @@ impl LokiEtp {
         Ok(LokiLease::new(Arc::clone(self), slot_idx))
     }
 
-    /// Lock-free `AtomicBool` CAS background replenishment trigger.
     pub(crate) fn trigger_replenish(self: &Arc<Self>) {
         if !self.arena.try_begin_replenish() {
             return;

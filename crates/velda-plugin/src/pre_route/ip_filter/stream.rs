@@ -1,36 +1,3 @@
-//! Streaming Zero-Allocation Client IP Parser & Evaluator.
-//!
-//! Enforces zero-trust multi-hop evaluation directly over header byte buffers on CPU registers,
-//! eliminating intermediate stack allocations and `memcpy` overhead.
-//!
-//! ```text
-//!  [L7Request Headers: X-Forwarded-For / X-Real-IP]
-//!                      │
-//!                      ▼
-//!   +───────────────────────────────────────────────────────────+
-//!   | Stream & Evaluate Directly on CPU Registers (Zero-Copy)   |
-//!   |                                                           |
-//!   |  for token in header_bytes.split(b',') {                  |
-//!   |     parse_ip_bytes(token) ──► ParsedIp (u32/u128 on reg)  |
-//!   |                                      │                    |
-//!   |            ┌─────────────────────────┴────────────────┐   |
-//!   |            ▼                                          ▼   |
-//!   |       [AllowList]                                [DenyList]|
-//!   |  deny.matches_ip? ─► REJECT 403           allow.matches_ip|
-//!   |  unallowed |= !allow.matches_ip           ├─► Excused     |
-//!   |                                           └─► deny.match? |
-//!   |                                                └─► REJECT |
-//!   |  }                                                        |
-//!   |                                                           |
-//!   |  - Zero stack buffer [ParsedIp; 16] (Saved 512B on stack) |
-//!   |  - Zero memcpy calls                                      |
-//!   |  - Anti-evasion: RFC 9110 OWS, octal reject, port check   |
-//!   +───────────────────────────────────────────────────────────+
-//!                      │
-//!                      ▼
-//!         Action::Continue / Action::Reject
-//! ```
-
 use http::header::HeaderName;
 use velda_core::{Action, InternalStatus, L7Request};
 
@@ -41,13 +8,10 @@ pub use velda_core::lut::ip::parse_ipv4_bytes;
 pub const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 pub const X_REAL_IP: HeaderName = HeaderName::from_static("x-real-ip");
 
-/// Maximum number of `X-Forwarded-For` hops permitted before rejecting as a hop-flood attack.
 pub const MAX_XFF_HOPS: usize = 16;
 
-/// Maximum number of duplicate `X-Forwarded-For` header lines permitted.
 pub const MAX_XFF_HEADERS: usize = 4;
 
-/// Parsed client IP representation in native integer bit formats for single-cycle bitwise matching.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParsedIp {
     V4(u32),
@@ -55,7 +19,6 @@ pub enum ParsedIp {
 }
 
 impl ParsedIp {
-    /// Converts the parsed bit representation into an RFC 4291 `u128` integer.
     #[inline(always)]
     pub const fn to_u128(self) -> u128 {
         match self {
@@ -65,7 +28,6 @@ impl ParsedIp {
     }
 }
 
-/// Internal status of header extraction during streaming evaluation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamStatus {
     Continue,
@@ -93,10 +55,8 @@ fn is_valid_port_bytes(port: &[u8]) -> bool {
     (1..=65535).contains(&val)
 }
 
-/// High-speed byte-level IP parser handling IPv4, IPv6, optional ports, quotes, and dual-stack canonicalization.
 #[inline]
 pub fn parse_ip_bytes(mut bytes: &[u8]) -> Option<ParsedIp> {
-    // 1. Trim strict RFC 9110 OWS (SP / HTAB only; rejects \r, \n, \x0c control chars)
     while let Some((&first, rest)) = bytes.split_first() {
         if is_http_ows(first) {
             bytes = rest;
@@ -115,16 +75,13 @@ pub fn parse_ip_bytes(mut bytes: &[u8]) -> Option<ParsedIp> {
         return None;
     }
 
-    // 2. Strip a single pair of surrounding double quotes if present (e.g. "192.168.1.1")
     if bytes.len() >= 2 && bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"' {
         bytes = &bytes[1..bytes.len() - 1];
-        // Do not allow nested quotes or inner whitespace padding inside quotes
         if bytes.is_empty() || bytes.contains(&b'"') {
             return None;
         }
     }
 
-    // 3. Bracketed IPv6 with optional validated port: `[2001:db8::1]:8080` or `[2001:db8::1]`
     if bytes[0] == b'[' {
         let close_pos = bytes.iter().position(|&b| b == b']')?;
         let ip_slice = &bytes[1..close_pos];
@@ -136,7 +93,6 @@ pub fn parse_ip_bytes(mut bytes: &[u8]) -> Option<ParsedIp> {
         return parse_ipv6_str_canonical(ip_slice);
     }
 
-    // 4. Check for IPv4 with optional validated port: e.g. `192.168.1.1:8080`
     let colon_count = bytes.iter().filter(|&&b| b == b':').count();
     let has_dots = bytes.contains(&b'.');
 
@@ -150,7 +106,6 @@ pub fn parse_ip_bytes(mut bytes: &[u8]) -> Option<ParsedIp> {
         return parse_ipv4_bytes(ip_slice).map(ParsedIp::V4);
     }
 
-    // 5. Fast-path IPv4 parse
     if colon_count == 0
         && has_dots
         && let Some(bits) = parse_ipv4_bytes(bytes)
@@ -158,7 +113,6 @@ pub fn parse_ip_bytes(mut bytes: &[u8]) -> Option<ParsedIp> {
         return Some(ParsedIp::V4(bits));
     }
 
-    // 6. IPv6 (plain or IPv4-mapped / translated)
     parse_ipv6_str_canonical(bytes)
 }
 
@@ -187,12 +141,10 @@ fn eval_real_ip(
     let Some(val) = iter.next() else {
         return StreamStatus::HeaderMissing;
     };
-    // Singleton header invariant: multiple X-Real-IP headers are rejected as header smuggling
     if iter.next().is_some() {
         return StreamStatus::Reject;
     }
     let bytes = val.as_bytes();
-    // X-Real-IP must not contain comma-separated lists
     if bytes.is_empty() || bytes.contains(&b',') {
         return StreamStatus::Reject;
     }
@@ -286,10 +238,6 @@ fn eval_xff(
     StreamStatus::Continue
 }
 
-/// Evaluates downstream request client IP chain against configured CIDR rules on the fly.
-///
-/// Executes with zero heap allocations and zero stack buffers by streaming byte tokens
-/// directly into CPU registers.
 #[inline]
 pub fn evaluate_stream(
     req: &L7Request,
@@ -355,13 +303,11 @@ mod tests {
         );
         assert_eq!(parse_ip_bytes(b"::1").unwrap(), ParsedIp::V6(1));
 
-        // CVE-2021-28918 Octal / Leading-Zero IPv4 Evasion must be rejected
         assert!(parse_ip_bytes(b"010.0.0.1").is_none());
         assert!(parse_ip_bytes(b"0177.0.0.1").is_none());
         assert!(parse_ip_bytes(b"192.168.001.1").is_none());
         assert!(parse_ip_bytes(b"::ffff:010.0.0.1").is_none());
 
-        // Invalid Port Smuggling must be rejected
         assert!(parse_ip_bytes(b"10.0.0.1:0").is_none());
         assert!(parse_ip_bytes(b"10.0.0.1:65536").is_none());
         assert!(parse_ip_bytes(b"10.0.0.1:080").is_none());
@@ -369,7 +315,6 @@ mod tests {
         assert!(parse_ip_bytes(b"[2001:db8::1]:99999").is_none());
         assert!(parse_ip_bytes(b"[2001:db8::1]garbage").is_none());
 
-        // Control character smuggling (\r, \n, \x0c) must be rejected
         assert!(parse_ip_bytes(b"\x0c10.0.0.1").is_none());
         assert!(parse_ip_bytes(b"\r\n10.0.0.1").is_none());
         assert!(parse_ip_bytes(b"\"\"10.0.0.1\"\"").is_none());

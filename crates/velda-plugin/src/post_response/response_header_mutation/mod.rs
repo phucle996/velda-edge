@@ -1,9 +1,3 @@
-//! Response Header Mutation Post-Response Plugin Module (`response_header_mutation`).
-//!
-//! Adds, mutates, appends, or strips HTTP response headers before downstream frame encoding:
-//! - **Hardware Acceleration**: Single-instruction ALU bitmask execution (`op_mask: u8`) and SIMD fingerprint probes.
-//! - **Deferred Arithmetic Variables**: `$request_id`, `$status`, and `$timestamp_epoch` write raw integers into `HeaderWorkspace`.
-
 pub mod config;
 pub mod fingerprint;
 pub mod plugin;

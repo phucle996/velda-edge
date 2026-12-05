@@ -1,33 +1,16 @@
-//! Header Mutation Configuration Schema & Semantic Validation.
-//!
-//! Validates explicit static remove, set (overwrite), and append (add) rules
-//! targeting `HeaderWorkspace` directly without implicit protections.
-//!
-//! ```text
-//! JSON Config ─▶ serde(deny_unknown_fields) ─▶ Non-Empty Rule Check
-//!                                                   │
-//!                                                   ├─▶ remove_headers: RFC 9110 tchar + no dup
-//!                                                   ├─▶ set_headers / append_headers: tchar + static vchar
-//!                                                   └─▶ OK ─▶ Compiled into HeaderMutationPlugin
-//! ```
-
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::PluginError;
 
-/// Declarative configuration for the Header Mutation plugin (static values only).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HeaderMutationConfig {
-    /// Header names to delete before forwarding to upstream.
     #[serde(default)]
     pub remove_headers: Vec<String>,
-    /// Static headers to set/overwrite on the request before forwarding.
     #[serde(default)]
     pub set_headers: HashMap<String, String>,
-    /// Static headers to append to the request before forwarding.
     #[serde(default)]
     pub append_headers: HashMap<String, String>,
 }
@@ -89,7 +72,6 @@ fn is_valid_header_value(v: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Validates Header Mutation configuration syntax and invariants.
 pub fn validate_header_mutation_config(
     plugin_id: &str,
     config_val: &serde_json::Value,
@@ -107,7 +89,6 @@ pub fn validate_header_mutation_config(
         )));
     }
 
-    // 1. Validate remove_headers
     let mut remove_seen = HashSet::new();
     for h in &cfg.remove_headers {
         if let Err(err) = is_valid_header_name(h) {
@@ -123,7 +104,6 @@ pub fn validate_header_mutation_config(
         }
     }
 
-    // 2. Validate set_headers
     let mut set_seen = HashSet::new();
     for (k, v) in &cfg.set_headers {
         if let Err(err) = is_valid_header_name(k) {
@@ -144,7 +124,6 @@ pub fn validate_header_mutation_config(
         }
     }
 
-    // 3. Validate append_headers
     let mut append_seen = HashSet::new();
     for (k, v) in &cfg.append_headers {
         if let Err(err) = is_valid_header_name(k) {

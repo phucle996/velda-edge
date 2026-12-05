@@ -1,12 +1,3 @@
-//! Isolated ETP Provider Adapters Dispatcher (`jwt_auth::providers`).
-//!
-//! ```text
-//!   Shadow Loop ──► fetch_etp_key_table(EtpInstance)
-//!                        └──► match EtpBackend -> self-contained provider subfolder:
-//!                               vault | aws_secrets_manager | s3
-//!                               keycloak | hydra | authelia | okta | auth0 | entra_id | cognito | oidc
-//! ```
-
 use std::time::Duration;
 
 use velda_etp::{EtpBackend, EtpInstance};
@@ -27,7 +18,6 @@ pub mod okta;
 pub mod s3;
 pub mod vault;
 
-/// Dispatches key retrieval to the selected provider subfolder and builds [`JwksKeyTable`].
 pub async fn fetch_etp_key_table(
     instance: &EtpInstance,
     path_override: Option<&str>,

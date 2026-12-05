@@ -1,5 +1,3 @@
-//! ClickHouse Access Log Provider (`log_exporter::providers::clickhouse`).
-
 pub mod format;
 pub mod wire;
 

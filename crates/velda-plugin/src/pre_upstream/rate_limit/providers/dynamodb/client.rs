@@ -1,10 +1,3 @@
-//! DynamoDB `UpdateItem` atomic counter upsert client (`client.rs`).
-//!
-//! ```text
-//!   BakedWire chunked UpdateItem JSON + DynamoDbSigV4Signer (kSigning daily cache):
-//!     CHUNK_0 ("velda_rate_limit") + escaped_pk + CHUNK_1 + delta + CHUNK_2 + ttl + CHUNK_3
-//! ```
-
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,7 +15,6 @@ const CHUNK_1: &[u8] = b"\"}},\"UpdateExpression\":\"ADD #c :d SET #ttl = if_not
 const CHUNK_2: &[u8] = b"\"},\":t\":{\"N\":\"";
 const CHUNK_3: &[u8] = b"\"}},\"ReturnValues\":\"UPDATED_NEW\"}";
 
-/// Pushes counter increments to DynamoDB `UpdateItem` in parallel across pooled connections.
 pub async fn push_and_read_totals(
     etp: &Arc<DynamoDbEtp>,
     key_prefix: &str,

@@ -1,43 +1,9 @@
-//! Pre-baked Line Prefix Skeletons & OpenMetrics Text Formatter (`prometheus_exporter::template`).
-//!
-//! Pre-bakes exact label prefix byte arrays for all 36 pipeline combinations and static
-//! `# HELP` / `# TYPE` metric documentation blocks. During scrape cycles, metric lines
-//! are assembled via exactly 1 static prefix copy + 1 SIMD Itoa integer conversion + 1 newline byte,
-//! eliminating over 7,000 fragmented slice operations per scrape.
-//!
-//! # Microarchitecture: Pre-baked Line Prefix Skeletons
-//!
-//! ```text
-//! ╔══════════════════════════════════════════════════════════════════════════════════════════════════╗
-//! ║                 PROMETHEUS OPENMETRICS: PRE-BAKED LINE PREFIX SKELETONS                          ║
-//! ╚══════════════════════════════════════════════════════════════════════════════════════════════════╝
-//!
-//!  [Initialization: PrometheusTemplate::new()]
-//!  Pre-bakes 858 static metric lines:
-//!  ├── Static Headers:     b"# HELP velda_requests_total ...\n# TYPE velda_requests_total counter\n"
-//!  ├── Request Prefixes:   b"velda_requests_total{downstream=\"http1\",upstream=\"http1\",pipe=\"buffered\",status_class=\"completed\"} "
-//!  ├── Latency Prefixes:   b"velda_request_duration_seconds_bucket{downstream=\"...\",...,le=\"0.001\"} "
-//!  └── Global & Pool Prefixes
-//!
-//!  [Runtime: format_snapshot_into() — Division-Free Scratch Buffer Assembly (0 Allocations)]
-//!  1. buf.extend_from_slice(HELP_TYPE_REQUESTS_TOTAL);
-//!  2. for each Metric Line (858 lines total):
-//!       ├── buf.extend_from_slice(prebaked_prefix); ──► 1 single slice copy of full name + labels
-//!       ├── fast_write_u64(buf, counter_value);     ──► Division-free Itoa via reciprocal multiply
-//!       └── buf.push(b'\n');
-//!  3. Direct transmission via PooledBuffer (Zero-Allocation)
-//! ```
-
 use std::sync::LazyLock;
 use velda_core::lut::InternalStatus;
 use velda_observability::{MetricsSnapshot, TOTAL_PIPELINE_SLOTS};
 
 use crate::error::PluginError;
 use velda_core::lut::decimal::{fast_write_i64, fast_write_u64};
-
-// ============================================================================
-// Static Metric Family Documentation & Type Headers
-// ============================================================================
 
 const HELP_TYPE_REQUESTS_TOTAL: &[u8] = b"\
 # HELP velda_requests_total Total number of requests processed across all pipeline dimensions.\n\
@@ -62,10 +28,6 @@ const HELP_TYPE_DURATION: &[u8] = b"\
 const HELP_TYPE_TTFB: &[u8] = b"\
 # HELP velda_request_ttfb_seconds Time to first byte latency histogram in seconds.\n\
 # TYPE velda_request_ttfb_seconds histogram\n";
-
-// ============================================================================
-// Global L4 & Transport Pre-baked Skeletons (HELP + TYPE + Line Prefix in 1 Slice)
-// ============================================================================
 
 const SKELETON_CONNECTIONS_TOTAL: &[u8] = b"\
 # HELP velda_connections_total Total established L4 downstream connections.\n\
@@ -106,10 +68,6 @@ const SKELETON_CONFIG_ERRORS: &[u8] = b"\
 # HELP velda_config_reload_errors_total Total failed configuration reload cycles.\n\
 # TYPE velda_config_reload_errors_total counter\n\
 velda_config_reload_errors_total ";
-
-// ============================================================================
-// Connection Pool Pre-baked Skeletons ("The Soul of Velda")
-// ============================================================================
 
 const SKELETON_POOL_CONTAINERS: &[u8] = b"\
 # HELP velda_pool_containers_active Total active SubPool key containers resident in memory.\n\
@@ -184,11 +142,6 @@ const PREFIX_LIFESPAN_3600: &[u8] = b"velda_pool_connection_lifespan_seconds_buc
 const PREFIX_LIFESPAN_INF: &[u8] = b"velda_pool_connection_lifespan_seconds_bucket{le=\"+Inf\"} ";
 const PREFIX_LIFESPAN_COUNT: &[u8] = b"velda_pool_connection_lifespan_seconds_count ";
 
-// ============================================================================
-// Pipeline Slot Pre-baked Line Prefix Skeletons
-// ============================================================================
-
-/// Pre-baked label prefix skeletons for a single pipeline slot (all status states + gauges + histograms).
 pub struct PipelineSlotPrefixes {
     pub status_requests: Box<[Box<[u8]>]>,
     pub active_streams: Box<[u8]>,
@@ -276,14 +229,6 @@ impl PipelineSlotPrefixes {
     }
 }
 
-// ============================================================================
-// Prometheus Template Engine
-// ============================================================================
-
-/// Immutable pre-baked template for Prometheus / OpenMetrics serialization.
-///
-/// Holds pre-rendered byte slices for all 858 metric lines across 36 pipeline slots,
-/// eliminating all dynamic string allocations and string formatting loops.
 pub struct PrometheusTemplate {
     slots: Box<[PipelineSlotPrefixes; TOTAL_PIPELINE_SLOTS]>,
 }
@@ -295,7 +240,6 @@ impl Default for PrometheusTemplate {
 }
 
 impl PrometheusTemplate {
-    /// Constructs and pre-bakes all label prefix skeletons.
     pub fn new() -> Self {
         let mut slots_vec = Vec::with_capacity(TOTAL_PIPELINE_SLOTS);
         for &pipe in &velda_core::lut::PipeKind::ALL {
@@ -309,15 +253,6 @@ impl PrometheusTemplate {
         Self { slots }
     }
 
-    /// Renders a [`MetricsSnapshot`] directly into a pre-allocated byte buffer.
-    ///
-    /// # Performance
-    /// - Performs zero heap allocation.
-    /// - Exactly 1 slice copy per static prefix.
-    /// - Decimal numbers emitted via division-free SIMD Itoa (`fast_write_u64`).
-    ///
-    /// # Errors
-    /// Returns [`PluginError::BufferOverflow`] if formatted output exceeds `max_buffer_size_bytes`.
     pub fn format_snapshot_into(
         &self,
         snapshot: &MetricsSnapshot,
@@ -329,7 +264,6 @@ impl PrometheusTemplate {
         let estimated_bytes = snapshot.pipelines.len() * 640 + 2048;
         buf.reserve(estimated_bytes);
 
-        // 1. Pipeline Requests Total (Counter by InternalStatus bitmask)
         buf.extend_from_slice(HELP_TYPE_REQUESTS_TOTAL);
         for p in &snapshot.pipelines {
             let slot = &self.slots[p.pipe as usize];
@@ -343,7 +277,6 @@ impl PrometheusTemplate {
             }
         }
 
-        // 2. Active Streams (Gauge)
         buf.extend_from_slice(HELP_TYPE_ACTIVE_STREAMS);
         for p in &snapshot.pipelines {
             let slot = &self.slots[p.pipe as usize];
@@ -353,7 +286,6 @@ impl PrometheusTemplate {
             buf.push(b'\n');
         }
 
-        // 3. Payload Bytes Received (Counter)
         buf.extend_from_slice(HELP_TYPE_BYTES_RX);
         for p in &snapshot.pipelines {
             let slot = &self.slots[p.pipe as usize];
@@ -363,7 +295,6 @@ impl PrometheusTemplate {
             buf.push(b'\n');
         }
 
-        // 4. Payload Bytes Transmitted (Counter)
         buf.extend_from_slice(HELP_TYPE_BYTES_TX);
         for p in &snapshot.pipelines {
             let slot = &self.slots[p.pipe as usize];
@@ -373,7 +304,6 @@ impl PrometheusTemplate {
             buf.push(b'\n');
         }
 
-        // 5. Request Duration Histogram (Seconds)
         buf.extend_from_slice(HELP_TYPE_DURATION);
         for p in &snapshot.pipelines {
             let slot = &self.slots[p.pipe as usize];
@@ -412,7 +342,6 @@ impl PrometheusTemplate {
             buf.push(b'\n');
         }
 
-        // 6. Request TTFB Histogram (Seconds)
         buf.extend_from_slice(HELP_TYPE_TTFB);
         for p in &snapshot.pipelines {
             let slot = &self.slots[p.pipe as usize];
@@ -447,7 +376,6 @@ impl PrometheusTemplate {
             buf.push(b'\n');
         }
 
-        // 7. Global L4 and Transport Metrics
         buf.extend_from_slice(SKELETON_CONNECTIONS_TOTAL);
         fast_write_u64(buf, snapshot.global.connections_total);
         buf.push(b'\n');
@@ -480,7 +408,6 @@ impl PrometheusTemplate {
         fast_write_u64(buf, snapshot.global.config_reload_errors);
         buf.push(b'\n');
 
-        // 8. Connection Pool Metrics ("The Soul of Velda")
         buf.extend_from_slice(SKELETON_POOL_CONTAINERS);
         fast_write_u64(buf, snapshot.pool.pool_containers_total);
         buf.push(b'\n');
@@ -521,7 +448,6 @@ impl PrometheusTemplate {
         fast_write_u64(buf, snapshot.pool.connections_created_total);
         buf.push(b'\n');
 
-        // Pool evictions
         buf.extend_from_slice(HELP_TYPE_POOL_EVICTIONS);
         buf.extend_from_slice(PREFIX_EVICTION_IDLE);
         fast_write_u64(buf, snapshot.pool.evictions_idle_timeout);
@@ -543,7 +469,6 @@ impl PrometheusTemplate {
         fast_write_u64(buf, snapshot.pool.evictions_capacity_exceeded);
         buf.push(b'\n');
 
-        // Pool lifespan histogram
         buf.extend_from_slice(HELP_TYPE_POOL_LIFESPAN);
         let total_lifespans = snapshot.pool.total_lifespan_recorded();
 
@@ -582,7 +507,6 @@ impl PrometheusTemplate {
         Ok(())
     }
 
-    /// Renders a [`MetricsSnapshot`] into the provided reusable String buffer.
     pub fn format_snapshot_string(
         &self,
         snapshot: &MetricsSnapshot,
@@ -601,10 +525,6 @@ impl PrometheusTemplate {
 
 static GLOBAL_TEMPLATE: LazyLock<PrometheusTemplate> = LazyLock::new(PrometheusTemplate::new);
 
-/// Renders a [`MetricsSnapshot`] into the provided reusable String buffer using the pre-baked global template.
-///
-/// # Errors
-/// Returns [`PluginError::BufferOverflow`] if the formatted output exceeds `max_buffer_size_bytes`.
 pub fn format_snapshot(
     snapshot: &MetricsSnapshot,
     buffer: &mut String,
@@ -659,7 +579,6 @@ mod tests {
         let snapshot = store.snapshot();
         let mut buffer = String::with_capacity(128);
 
-        // Max buffer 100 bytes should trigger overflow
         let err = format_snapshot(&snapshot, &mut buffer, 100).expect_err("Should overflow");
         assert!(matches!(err, PluginError::BufferOverflow(_)));
     }

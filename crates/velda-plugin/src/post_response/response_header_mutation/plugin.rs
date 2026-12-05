@@ -1,20 +1,3 @@
-//! Response Header Mutation Post-Response Plugin (`response_header_mutation`).
-//!
-//! ```text
-//!   on_response(req_headers, resp)
-//!     ├─► (op_mask & OP_REMOVE) != 0       ──► SIMD fingerprint filter (when remove <= 32) -> remove()
-//!     ├─► (op_mask & OP_STATIC_SET) != 0   ──► insert static (HeaderName, HeaderValue)
-//!     ├─► (op_mask & OP_STATIC_ADD) != 0   ──► append static (HeaderName, HeaderValue)
-//!     ├─► (op_mask & OP_STATIC_SET_IF_MISSING) != 0 ──► insert if !contains_key()
-//!     └─► (op_mask & OP_DYNAMIC_ANY) != 0  ──► write raw u128/u64 into HeaderWorkspace
-//! ```
-//!
-//! Adds, mutates, appends, or strips HTTP response headers before downstream frame encoding:
-//! - **Single-Instruction ALU Bitmask (`op_mask: u8`)**: Eliminates empty-vector heap dereferencing and branching.
-//! - **SIMD Vector-Probed Fingerprint Filter**: Rapidly filters out non-matching removal targets when `5..=32` removals are configured.
-//! - **Deferred Arithmetic Variables**: Writes `$request_id`, `$status`, and `$timestamp_epoch` directly as raw integers into [`HeaderWorkspace`].
-//! - **In-Place Mutation**: Modifies [`L7Response`] headers directly on the worker hot path.
-
 use crate::config::PluginConfig;
 use http::header::{HeaderName, HeaderValue};
 use velda_core::{HeaderWorkspace, L7Response};
@@ -29,17 +12,13 @@ use crate::capability::{AccessLevel, PluginCapability, SupportedProtocols};
 use crate::error::PluginError;
 use crate::post_response::PostResponsePlugin;
 
-/// Post-Response Header Mutation Plugin with 64-byte L1 cacheline alignment.
 #[derive(Debug, Clone)]
 #[repr(align(64))]
 pub struct ResponseHeaderMutationPlugin {
     pub id: String,
     pub config: ResponseHeaderMutationConfig,
-    /// Pre-computed 8-bit bitmask encoding active mutation phases for single CPU instruction dispatch.
     pub op_mask: u8,
-    /// SIMD 32-slot fingerprint vector for parallel header removal filtering.
     pub remove_fingerprints: [u8; 32],
-    /// Active number of removal fingerprints (0..=32).
     pub remove_fingerprint_len: usize,
     static_sets: Vec<(HeaderName, HeaderValue)>,
     dynamic_sets: Vec<(HeaderName, ResponseDynamicVar)>,
@@ -50,7 +29,6 @@ pub struct ResponseHeaderMutationPlugin {
 }
 
 impl ResponseHeaderMutationPlugin {
-    /// Constructs a new [`ResponseHeaderMutationPlugin`] with pre-partitioned static and dynamic rules.
     pub fn new(id: impl Into<String>, config: ResponseHeaderMutationConfig) -> Self {
         let mut op_mask = 0u8;
 
@@ -139,7 +117,6 @@ impl ResponseHeaderMutationPlugin {
         }
     }
 
-    /// Deserializes and constructs an instance directly from a [`PluginConfig`].
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let parsed = ResponseHeaderMutationConfig::from_plugin_config(config)?;
         Ok(Self::new(&config.id, parsed))
@@ -163,11 +140,7 @@ impl PostResponsePlugin for ResponseHeaderMutationPlugin {
         req_headers: &HeaderWorkspace,
         resp: &mut L7Response,
     ) {
-        // Step 1: Remove explicitly requested headers
         if (self.op_mask & OP_REMOVE) != 0 && !resp.headers.is_empty() {
-            // When response contains very few headers while configured removals are 5..=32,
-            // probe keys via SIMD fingerprint vector to skip full HashMap linear removal scans.
-            // (Skip fingerprint filter when >32 removals are configured because `remove_fingerprints` holds 32 slots.)
             if resp.headers.len() <= 4
                 && self.remove_fingerprint_len > 4
                 && self.config.remove.len() <= 32
@@ -196,21 +169,18 @@ impl PostResponsePlugin for ResponseHeaderMutationPlugin {
             }
         }
 
-        // Step 2: Set or overwrite static headers (100% direct, zero enum matching)
         if (self.op_mask & OP_STATIC_SET) != 0 {
             for (name, val) in &self.static_sets {
                 resp.headers.insert(name.clone(), val.clone());
             }
         }
 
-        // Step 3: Append static multi-value headers
         if (self.op_mask & OP_STATIC_ADD) != 0 {
             for (name, val) in &self.static_adds {
                 resp.headers.append(name.clone(), val.clone());
             }
         }
 
-        // Step 4: Set-if-missing static headers
         if (self.op_mask & OP_STATIC_SET_IF_MISSING) != 0 {
             for (name, val) in &self.static_set_if_missing {
                 if !resp.headers.contains_key(name) {
@@ -219,7 +189,6 @@ impl PostResponsePlugin for ResponseHeaderMutationPlugin {
             }
         }
 
-        // Step 5: Dynamic arithmetic mutations (written as raw integers into HeaderWorkspace)
         if (self.op_mask & OP_DYNAMIC_ANY) != 0 {
             if (self.op_mask & OP_DYNAMIC_SET) != 0 {
                 for (name, var) in &self.dynamic_sets {

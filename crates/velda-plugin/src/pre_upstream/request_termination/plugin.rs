@@ -1,16 +1,3 @@
-//! Request Termination Pre-Upstream Plugin (`request_termination::plugin`).
-//!
-//! ```text
-//!   Sync / Config Compile
-//!     RequestTerminationConfig ──► validate_config_fields()
-//!       └──► HeaderWorkspace::empty(cap) + Body::Empty|Bytes ──► base_response: L7Response
-//!
-//!   Frontline Worker Hot Path (SupportedProtocols::ALL_HTTP, AccessLevel::None)
-//!     on_upstream_request(_req, _targets)
-//!       └──► Action::Respond(self.base_response.clone())
-//!              └─► velda-edge cancels targets, injects x-request-id, runs post_response_hooks, sends wire response
-//! ```
-
 use bytes::Bytes;
 use http::header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderName, HeaderValue};
 use http::{StatusCode, Version};
@@ -23,7 +10,6 @@ use crate::config::PluginConfig;
 use crate::error::PluginError;
 use crate::pre_upstream::PreUpstreamPlugin;
 
-/// Lightweight pre-upstream plugin returning a pre-compiled synthetic [`L7Response`].
 #[repr(C, align(64))]
 #[derive(Debug, Clone)]
 pub struct RequestTerminationPlugin {
@@ -33,7 +19,6 @@ pub struct RequestTerminationPlugin {
 }
 
 impl RequestTerminationPlugin {
-    /// Compiles and validates a [`RequestTerminationPlugin`] from declarative configuration.
     pub fn new(
         id: impl Into<String>,
         config: RequestTerminationConfig,
@@ -52,7 +37,6 @@ impl RequestTerminationPlugin {
         let emit_cl = !forbids_content_length(config.status_code);
         let slot_cap = config.headers.len() + usize::from(has_body) + usize::from(emit_cl);
 
-        // Allocate only custom/framing slots with zero startup clock syscall or dummy x-request-id.
         let mut header_ws = HeaderWorkspace::empty(slot_cap);
 
         let mut custom_headers: Vec<(HeaderName, HeaderValue)> =
@@ -103,13 +87,11 @@ impl RequestTerminationPlugin {
         })
     }
 
-    /// Parses, validates, and constructs an instance from raw [`PluginConfig`].
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let cfg = validate_request_termination_config(&config.id, &config.config)?;
         Self::new(&config.id, cfg)
     }
 
-    /// Returns a reference to the pre-compiled synthetic [`L7Response`].
     #[inline(always)]
     pub fn base_response(&self) -> &L7Response {
         &self.base_response

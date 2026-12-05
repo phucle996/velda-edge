@@ -1,9 +1,3 @@
-//! Layer 7 HTTP/2 Downstream Ingress Connection Engine.
-//!
-//! Handles downstream TLS handshake, ALPN validation, HTTP/2 connection accept loop,
-//! anti-flood tracking, safe URI path normalization, in-memory route matching, and
-//! stream dispatching to upstream pipeline strategies.
-
 use std::sync::Arc;
 
 use http::StatusCode;
@@ -31,7 +25,6 @@ use crate::pipeline::DownstreamMeta;
 use crate::runtime::SharedRuntime;
 use crate::upstream::HttpUpstream;
 
-/// Asynchronous stream worker dispatching incoming HTTP/2 connections.
 pub async fn handle_http2_stream(
     connection: Connection,
     listener_id: Arc<str>,
@@ -63,9 +56,6 @@ pub async fn handle_http2_stream(
                 ja4,
                 tls_traits,
             }) => {
-                // RFC 9113 Section 3.3 mandate: HTTP/2 over TLS MUST negotiate ALPN identification "h2".
-                // Connections presenting no ALPN or an incompatible identification are strictly rejected
-                // to prevent invalid plaintext/framing desynchronization in the downstream state machine.
                 let alpn = TlsServerEngine::extract_alpn(&tls_stream);
 
                 if alpn.as_deref() != Some("h2") {
@@ -122,7 +112,6 @@ pub async fn handle_http2_stream(
     }
 }
 
-/// Core HTTP/2 downstream request-response loop decoupled from transport layer.
 pub async fn run_http2_loop<IO>(
     stream: IO,
     meta: DownstreamMeta,
@@ -160,12 +149,10 @@ pub async fn run_http2_loop<IO>(
                 Ok(Ok(Some((mut req_head, receiver, mut responder)))) => {
                     requests_served = requests_served.saturating_add(1);
 
-                    // Graceful Connection Drain Check (keepalive requests & max connection duration)
                     if !is_draining {
                         let requests_exceeded = config.max_requests_per_connection > 0
                             && requests_served >= config.max_requests_per_connection;
 
-                        // Amortized clock check: only sample Coarse Clock every 128 requests
                         let time_exceeded = (requests_served & 0x7F == 0)
                             && config.max_connection_duration_secs > 0
                             && velda_core::clock::coarse_sec().saturating_sub(conn_start_sec)
@@ -291,7 +278,6 @@ pub async fn run_http2_loop<IO>(
                         (0, [0u8; 184])
                     };
 
-                    // Route matching
                     let mut http_req = Http2RouteRequest::new(req_head.uri.path());
                     if let Some(h) = host {
                         http_req = http_req.with_host(h);
@@ -426,7 +412,6 @@ pub async fn run_http2_loop<IO>(
                         continue;
                     };
 
-                    // Overload Check
                     let overload_lvl = rt.overload.level();
                     if overload_lvl.is_shedding() {
                         tracing::warn!(
@@ -553,7 +538,6 @@ struct Http2StreamContext {
     emit_telemetry: bool,
 }
 
-/// Serves an individual HTTP/2 downstream multiplexed stream top-to-bottom.
 async fn serve_http2_stream(
     mut req_head: Http2ServerRequestHead,
     mut receiver: Http2StreamReceiver,
@@ -615,7 +599,6 @@ async fn serve_http2_stream(
         let mut short_circuit_resp = None;
 
         if plan.pre_route_hooks.is_some() || plan.pre_upstream_hooks.is_some() {
-            // Optimization: Zero-clone move of method, uri, and HeaderWorkspace into L7Request.
             let method = std::mem::replace(&mut req_head.method, http::Method::GET);
             let uri = std::mem::take(&mut req_head.uri);
             let headers = std::mem::replace(
@@ -645,10 +628,6 @@ async fn serve_http2_stream(
                         short_circuit_resp = Some(resp);
                     }
                     Action::Status(internal_status) => {
-                        // FAST-FAIL INVARIANT: Status responses terminate immediately at the Edge boundary.
-                        // Strictly bypasses post_response_hooks (anti-CPDoS & Zero-DDoS CPU burn),
-                        // retaining only MSB bypass headers while velda-http2 stamps HTTP/2 fields.
-                        // RFC 9113 ZERO-BODY INVARIANT: Only HEADERS frame with END_STREAM = true.
                         let mut resp = velda_http2::server::early_response::status_response(
                             internal_status,
                             l7_req.headers,
@@ -728,10 +707,6 @@ async fn serve_http2_stream(
                         short_circuit_resp = Some(resp);
                     }
                     Action::Status(internal_status) => {
-                        // FAST-FAIL INVARIANT: Status responses terminate immediately at the Edge boundary.
-                        // Strictly bypasses post_response_hooks (anti-CPDoS & Zero-DDoS CPU burn),
-                        // retaining only MSB bypass headers while velda-http2 stamps HTTP/2 fields.
-                        // RFC 9113 ZERO-BODY INVARIANT: Only HEADERS frame with END_STREAM = true.
                         let mut resp = velda_http2::server::early_response::status_response(
                             internal_status,
                             l7_req.headers,
@@ -791,8 +766,6 @@ async fn serve_http2_stream(
             if let Some(mut resp) = short_circuit_resp {
                 resp.headers
                     .set_request_id(l7_req.headers.request_id().clone());
-                // Edge Authority Caching: Pre-load Cache-Control: no-store if unconfigured,
-                // allowing post_response_hooks (http_cache_store) to override if permitted.
                 if resp.headers.get(http::header::CACHE_CONTROL).is_none() {
                     resp.headers.insert(
                         http::header::CACHE_CONTROL,
@@ -1172,7 +1145,7 @@ mod tests {
                 velda_http2::proto::hpack::H2IngressEnrich {
                     request_id: HeaderValue::from_static("req-test-1"),
                     forwarding: Some(velda_http2::proto::hpack::H2ForwardingAddrs {
-                        peer_ip: velda_core::lut::ip::v4_to_u128(0xC000_0214), // 192.0.2.20
+                        peer_ip: velda_core::lut::ip::v4_to_u128(0xC000_0214),
                         local_ip: velda_core::lut::ip::v4_to_u128(0x0A00_0001),
                         local_port_be: 8443u16.to_be(),
                         is_tls: true,
@@ -1244,7 +1217,6 @@ mod tests {
 
     #[test]
     fn test_h2_pipe_coverage() {
-        // Verify all 12 pipeline strategies are declared and available
         let _ = pipe::buffered_h2_h1::serve;
         let _ = pipe::server_stream_h2_h1::serve;
         let _ = pipe::client_stream_h2_h1::serve;
@@ -1274,7 +1246,7 @@ mod tests {
         } else if http_upstreams.contains_key(&target_upstream) {
             Some("target")
         } else {
-            None // Must reject with 503, never fallback to default!
+            None
         };
 
         assert!(resolved.is_none());

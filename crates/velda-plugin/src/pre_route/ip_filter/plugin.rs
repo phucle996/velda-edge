@@ -1,40 +1,3 @@
-//! IP / CIDR Subnet Access Filter Plugin (`ip_filter`).
-//!
-//! Evaluated during `pre_route` phase prior to router table lookups and body streaming.
-//! Enforces zero-allocation bitmask CIDR matching on IPv4/IPv6 addresses with allow/deny modes
-//! and exception precedence.
-//!
-//! ```text
-//!  PreRoutePlugin Flow (ip_filter::on_request):
-//!
-//!             Inbound L7Request
-//!                     │
-//!                     ▼
-//!      +──────────────────────────────+
-//!      | Check client_ip_source       |
-//!      | - XForwardedFor vs XRealIp   |
-//!      +──────────────────────────────+
-//!                     │
-//!                     ▼
-//!      +──────────────────────────────+
-//!      | stream::evaluate_stream      |
-//!      |   (Streaming on Registers)   |
-//!      +──────────────────────────────+
-//!          │                      │
-//!   (AllowList Mode)       (DenyList Mode)
-//!          │                      │
-//!          ▼                      ▼
-//!   Any hop in deny?       Hop in allow?
-//!     ├─► Yes: REJECT 403    ├─► Yes: Excused (skip deny)
-//!     └─► No:                └─► No:
-//!   Every hop in allow?         Hop in deny?
-//!     ├─► Yes: CONTINUE           ├─► Yes: REJECT 403
-//!     └─► No:  REJECT 403         └─► No:  CONTINUE
-//! ```
-//!
-//! Full schema specification, allowed values, and configuration examples:
-//! See [`README.md`](./README.md).
-
 use crate::capability::{AccessLevel, PluginCapability, SupportedProtocols};
 use crate::config::PluginConfig;
 use crate::error::PluginError;
@@ -46,7 +9,6 @@ use super::engine::IpFilterEngine;
 pub use super::engine::{match_cidr_v4, match_cidr_v4_64};
 use super::stream::evaluate_stream;
 
-/// Pre-Route IP Filter Plugin instance.
 #[derive(Debug, Clone)]
 pub struct IpFilterPlugin {
     pub id: String,
@@ -59,7 +21,6 @@ pub struct IpFilterPlugin {
 }
 
 impl IpFilterPlugin {
-    /// Constructs a basic IP filter with allow and deny CIDR lists.
     pub fn new(
         id: impl Into<String>,
         mode: IpFilterMode,
@@ -77,7 +38,6 @@ impl IpFilterPlugin {
         )
     }
 
-    /// Constructs an IP filter with full configuration options.
     pub fn with_config(id: impl Into<String>, config: IpFilterConfig) -> Self {
         let allow_engine = IpFilterEngine::from_cidrs(&config.allow_cidrs);
         let deny_engine = IpFilterEngine::from_cidrs(&config.deny_cidrs);
@@ -93,7 +53,6 @@ impl IpFilterPlugin {
         }
     }
 
-    /// Deserializes and constructs an instance directly from a [`PluginConfig`].
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let cfg = super::validation::validate_ip_filter_config(&config.id, &config.config)
             .map_err(|e| {
@@ -180,9 +139,6 @@ impl PreRoutePlugin for IpFilterPlugin {
         0
     }
 
-    /// Evaluates downstream request client IP chain against configured CIDR rules on the fly.
-    ///
-    /// Delegates directly to the streaming evaluator for zero-allocation, register-only matching.
     #[inline(always)]
     fn on_request(&self, req: &mut L7Request) -> Action {
         evaluate_stream(
@@ -293,7 +249,6 @@ mod tests {
             vec![IpNetwork::from_cidr("203.0.113.0/24").unwrap()],
         );
 
-        // Attacker attempting bypass via IPv4-mapped IPv6 address
         let mut req = make_request_with_ip("::ffff:203.0.113.5");
         assert!(matches!(
             plugin.on_request(&mut req),
@@ -310,7 +265,6 @@ mod tests {
             vec![IpNetwork::from_cidr("203.0.113.0/24").unwrap()],
         );
 
-        // Attacker attempting evasion with malformed header
         let mut req = make_request_with_ip("invalid_ip_format");
         assert!(matches!(
             plugin.on_request(&mut req),
@@ -337,7 +291,6 @@ mod tests {
         assert_eq!(plugin.allow_cidrs.len(), 2);
         assert_eq!(plugin.deny_cidrs.len(), 1);
 
-        // Incomplete config must fail validation (100% explicit configuration required)
         let incomplete_json = serde_json::json!({
             "mode": "allow"
         });
@@ -358,21 +311,18 @@ mod tests {
             vec![IpNetwork::from_cidr("10.99.0.0/16").unwrap()],
         );
 
-        // Legitimate multi-hop chain where every proxy/client hop is within 10.0.0.0/8 (and not in 10.99.0.0/16)
         let mut legit_chain = make_request_with_ip("10.1.2.3, 10.4.5.6");
         assert!(matches!(
             plugin.on_request(&mut legit_chain),
             Action::Continue
         ));
 
-        // Attacker at 203.0.113.5 spoofs X-Forwarded-For: 10.1.2.3 upstream of edge proxy
         let mut spoofed_external = make_request_with_ip("10.1.2.3, 203.0.113.5");
         assert!(matches!(
             plugin.on_request(&mut spoofed_external),
             Action::Status(InternalStatus::IpBlocked)
         ));
 
-        // Attacker at denied subnet 10.99.1.5 spoofs X-Forwarded-For: 10.1.2.3
         let mut spoofed_denied_hop = make_request_with_ip("10.1.2.3, 10.99.1.5");
         assert!(matches!(
             plugin.on_request(&mut spoofed_denied_hop),
@@ -389,22 +339,18 @@ mod tests {
             vec![IpNetwork::from_cidr("203.0.113.0/24").unwrap()],
         );
 
-        // Exact allow-exception IP by itself is permitted
         let mut legit_exception = make_request_with_ip("203.0.113.10");
         assert!(matches!(
             plugin.on_request(&mut legit_exception),
             Action::Continue
         ));
 
-        // Blacklisted attacker (203.0.113.5) prepends the allowed exception IP (203.0.113.10)
-        // in X-Forwarded-For hoping the allow exception grants a global pass to the whole request.
         let mut smuggled_exception = make_request_with_ip("203.0.113.10, 203.0.113.5");
         assert!(matches!(
             plugin.on_request(&mut smuggled_exception),
             Action::Status(InternalStatus::IpBlocked)
         ));
 
-        // Blacklisted attacker (203.0.113.5) behind a benign public IP (8.8.8.8)
         let mut hidden_second_hop = make_request_with_ip("8.8.8.8, 203.0.113.5");
         assert!(matches!(
             plugin.on_request(&mut hidden_second_hop),
@@ -424,8 +370,6 @@ mod tests {
             },
         );
 
-        // Attacker sends malformed X-Forwarded-For + spoofed X-Real-IP: 10.0.0.1
-        // Hoping parser falls back to X-Real-IP when X-Forwarded-For fails parsing.
         let mut req = make_request_with_ip("malformed_poison_payload");
         req.headers
             .insert("x-real-ip", HeaderValue::from_static("10.0.0.1"));
@@ -447,7 +391,6 @@ mod tests {
             },
         );
 
-        // Duplicate X-Real-IP headers (HTTP Header Smuggling) must be rejected
         let mut req_dup = L7Request::new(
             Method::GET,
             Uri::from_static("/api/data"),
@@ -466,7 +409,6 @@ mod tests {
             Action::Status(InternalStatus::IpBlocked)
         ));
 
-        // Comma-separated list inside single-value X-Real-IP must be rejected
         let mut req_comma = L7Request::new(
             Method::GET,
             Uri::from_static("/api/data"),
@@ -493,8 +435,6 @@ mod tests {
             vec![],
         );
 
-        // CVE-2021-28918 style attack: "010.0.0.1" is octal 8.0.0.1 in legacy libc inet_aton,
-        // but naive decimal parsers evaluate it as 10.0.0.1. Must be rejected as Malformed!
         for octal_payload in ["010.0.0.1", "10.00.0.1", "10.0.0.01", "0177.0.0.1"] {
             let mut req = make_request_with_ip(octal_payload);
             assert!(
@@ -541,7 +481,6 @@ mod tests {
             );
         }
 
-        // Valid bracketed IPv6 with valid port must succeed
         let mut valid_v6_port = make_request_with_ip("[2001:db8::1]:8443");
         assert!(matches!(
             plugin.on_request(&mut valid_v6_port),
@@ -558,17 +497,16 @@ mod tests {
             vec![IpNetwork::from_cidr("203.0.113.0/24").unwrap()],
         );
 
-        // 203.0.113.5 in hex is cb00:7105
         for tunneled_payload in [
-            "::ffff:203.0.113.5",      // RFC 4291 IPv4-mapped (dotted)
-            "::ffff:cb00:7105",        // RFC 4291 IPv4-mapped (hex)
-            "::ffff:0:203.0.113.5",    // RFC 2765 SIIT IPv4-translated (dotted)
-            "::ffff:0:cb00:7105",      // RFC 2765 SIIT IPv4-translated (hex)
-            "64:ff9b::203.0.113.5",    // RFC 6052 Well-Known NAT64 (dotted)
-            "64:ff9b::cb00:7105",      // RFC 6052 Well-Known NAT64 (hex)
-            "::203.0.113.5",           // RFC 4291 §2.5.5.1 IPv4-compatible (dotted)
-            "::cb00:7105",             // RFC 4291 §2.5.5.1 IPv4-compatible (hex)
-            "[64:ff9b::cb00:7105]:80", // Bracketed NAT64 with port
+            "::ffff:203.0.113.5",
+            "::ffff:cb00:7105",
+            "::ffff:0:203.0.113.5",
+            "::ffff:0:cb00:7105",
+            "64:ff9b::203.0.113.5",
+            "64:ff9b::cb00:7105",
+            "::203.0.113.5",
+            "::cb00:7105",
+            "[64:ff9b::cb00:7105]:80",
         ] {
             let mut req = make_request_with_ip(tunneled_payload);
             assert!(
@@ -590,7 +528,6 @@ mod tests {
             vec![],
         );
 
-        // 17 hops (> MAX_XFF_HOPS = 16) must be rejected immediately
         let flood_17 = (0..17)
             .map(|i| format!("10.0.0.{}", i + 1))
             .collect::<Vec<_>>()
@@ -601,7 +538,6 @@ mod tests {
             Action::Status(InternalStatus::IpBlocked)
         ));
 
-        // Trailing comma or empty hop ("10.0.0.1, ") or trailing garbage ("10.0.0.1, garbage")
         for malformed_chain in [
             "10.0.0.1, ",
             ", 10.0.0.1",
@@ -621,7 +557,6 @@ mod tests {
 
     #[test]
     fn test_match_cidr_v4_all_register_tiers_equivalence() {
-        // 11 CIDR networks (tests 8-lane 256-bit, 4-lane 128-bit, 2-lane 64-bit, and remainder tail)
         let cidrs = [
             "10.0.0.0/8",
             "172.16.0.0/12",

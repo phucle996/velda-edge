@@ -1,19 +1,3 @@
-//! GCP Memorystore (`velda-etp::gcp_memorystore`) connection pools (`GcpMemorystoreNodePool` &
-//! `GcpMemorystoreClusterPool`) with cached OAuth2 / GCE Metadata / Service Account RS256 JWT
-//! access-token injection (`AUTH <username> <access_token>`).
-//!
-//! ```text
-//!   connect_authenticated():
-//!     1. ColdConnectBlueprint::connect_stream() ──► TLS/TCP stream to Memorystore node
-//!     2. GcpTokenProvider::get_token() (shared across Standalone & all Cluster shards):
-//!          ├─ Cache hit (expires_at > now + 30s)? ──► return cached OAuth2 bearer token
-//!          └─ Cache miss:
-//!               ├─ MetadataEndpoint: GET <url> + Header "Metadata-Flavor: Google"
-//!               └─ ServiceAccount:   RS256 JWT assertion ──► POST <token_uri> (x-www-form-urlencoded)
-//!               └──► Parse JSON { access_token, expires_in } ──► cache & return
-//!     3. Send RESP2 AUTH <username> <access_token> (+ optional SELECT <db>) ──► "+OK"
-//! ```
-
 use std::collections::HashMap;
 use std::fmt;
 use std::io::BufReader;
@@ -64,7 +48,6 @@ enum ResolvedGcpSource {
     },
 }
 
-/// Shared, TTL-cached GCP OAuth2 IAM token provider reused across all cluster shard pools.
 pub struct GcpTokenProvider {
     id: String,
     username: String,

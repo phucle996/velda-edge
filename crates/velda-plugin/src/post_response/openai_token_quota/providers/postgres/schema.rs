@@ -1,10 +1,3 @@
-//! PostgreSQL schema & table bootstrap (`schema.rs`) for `openai_token_quota`.
-//!
-//! ```text
-//!   PG_DDL_WIRE (.rodata compile-time Wire v3 'Q' frame)
-//!   ensure_table(&etp, timeout) ──► write_all(&PG_DDL_WIRE) ──► read_until_ready()
-//! ```
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,7 +15,6 @@ k TEXT PRIMARY KEY, remaining BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT N
 const PG_DDL_LEN: usize = pg_simple_query_len(PG_DDL);
 const PG_DDL_WIRE: [u8; PG_DDL_LEN] = build_pg_simple_query(PG_DDL);
 
-/// Ensures schema `velda` and table `velda.velda_openai_token_quota` exist in PostgreSQL.
 pub async fn ensure_table(etp: &Arc<PostgresEtp>, io_timeout: Duration) -> Result<(), EtpError> {
     let mut lease = etp.acquire().await?;
     let res = tokio::time::timeout(io_timeout, async {

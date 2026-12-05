@@ -1,25 +1,3 @@
-//! StatsD UDP socket lease (`StatsdLease`) borrowing `Slot[idx]` in-place inside
-//! [`EtpPageArena`] with direct `Deref`/`DerefMut` to [`tokio::net::UdpSocket`],
-//! in-place `reconnect()`, and `recreate_in_background()`.
-//!
-//! ```text
-//!   Plugin uses StatsdLease (Deref / DerefMut -> &mut UdpSocket at Slot[idx])
-//!         │
-//!         ├─► reconnect().await ──► bind+connect fresh -> replace_leased_slot(Slot[idx])
-//!         ├─► recreate_in_background() ──► sets broken = true
-//!         └─► Drop:
-//!               ├─ !broken && idx < baseline  ──► L2 prefetch + ready_bitmap[idx] = 1
-//!               ├─ !broken && idx >= baseline ──► auto-decay spare slot (init=0, busy=0)
-//!               └─  broken                    ──► discard + trigger_replenish()
-//!               └─  semaphore.add_permits(1)  ──► return semaphore permit
-//!
-//!   In-Place UDP Lease Memory Handle (24 Bytes):
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ StatsdLease { pool: Arc<StatsdEtp>, slot_idx: usize, broken: bool }        │
-//!   │   ──► &(pool.arena + (slot_idx << 6) + 64) : UdpSocket (zero pointer jump) │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -29,7 +7,6 @@ use tokio::net::UdpSocket;
 use crate::error::EtpError;
 use crate::statsd::pool::StatsdEtp;
 
-/// Exclusive RAII lease borrowing a pre-connected UDP socket in-place at `Slot[idx]`.
 pub struct StatsdLease {
     pub pool: Arc<StatsdEtp>,
     pub slot_idx: usize,
@@ -73,8 +50,6 @@ impl StatsdLease {
         }
     }
 
-    /// Binds + connects a replacement UDP socket and replaces `Slot[idx]` in-place
-    /// while retaining the semaphore permit.
     pub async fn reconnect(&mut self) -> Result<(), EtpError> {
         self.broken = true;
         let fresh = self.pool.connect_fresh().await?;
@@ -83,8 +58,6 @@ impl StatsdLease {
         Ok(())
     }
 
-    /// Flags this UDP socket as broken so `Drop` discards it, releases the permit,
-    /// and triggers background replenishment in [`StatsdEtp`].
     #[inline]
     pub fn recreate_in_background(&mut self) {
         self.broken = true;

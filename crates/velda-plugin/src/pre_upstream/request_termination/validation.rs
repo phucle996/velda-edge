@@ -1,15 +1,3 @@
-//! Request Termination Configuration Validation (`request_termination::validation`).
-//!
-//! ```text
-//!   serde_json::Value
-//!     └──► serde(deny_unknown_fields) -> RequestTerminationConfig
-//!            ├── status_code in 200..=599 & valid StatusCode
-//!            ├── body vs content_type parity (204/205/304 require both empty;
-//!            │     non-empty body requires content_type; empty body requires empty content_type)
-//!            └── headers: RFC 9110 tchar, no case-insensitive dups,
-//!                  forbid framing/hop-by-hop/content-type/x-request-id, valid HeaderValue
-//! ```
-
 use std::collections::HashSet;
 
 use http::StatusCode;
@@ -84,7 +72,6 @@ fn is_forbidden_response_header(lower_name: &str) -> bool {
     )
 }
 
-/// Validates a typed [`RequestTerminationConfig`] before compiling into the hot-path plugin.
 pub(crate) fn validate_config_fields(
     plugin_id: &str,
     cfg: &RequestTerminationConfig,
@@ -144,7 +131,6 @@ pub(crate) fn validate_config_fields(
     Ok(())
 }
 
-/// Validates and parses JSON config for `request_termination`.
 pub fn validate_request_termination_config(
     plugin_id: &str,
     config_val: &serde_json::Value,

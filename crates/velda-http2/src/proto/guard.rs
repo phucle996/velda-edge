@@ -1,27 +1,7 @@
-//! HTTP/2 Security & DoS / CVE Protection Guards (RFC 9113 §10.5).
-//!
-//! ```text
-//! Isolates protocol-level abuse defenses so individual CVE patches & regression tests
-//! remain self-contained away from framing, HPACK, and async I/O drivers:
-//!
-//!   1. RapidResetGuard (CVE-2023-44487)
-//!      RST_STREAM -> consecutive_resets += 1 (> max_consecutive_resets => ENHANCE_YOUR_CALM)
-//!      Reset to 0 ONLY upon clean stream completion (not on new HEADERS intake).
-//!
-//!   2. ControlFloodGuard (CVE-2019-9512 / 9515 / 9518)
-//!      SETTINGS / PING / PRIORITY / WINDOW_UPDATE -> count += 1 (> limit => ENHANCE_YOUR_CALM)
-//!      Reset to 0 upon productive HEADERS or DATA payload.
-//!
-//!   3. ContinuationGuard (CVE-2024-27316)
-//!      In-flight HEADERS block -> enforces same stream_id, max_continuation_frames,
-//!      and compressed header buffer cap.
-//! ```
-
 use bytes::BytesMut;
 
 use crate::proto::frame::H2ErrorCode;
 
-/// Detects CVE-2023-44487 style HTTP/2 Rapid Reset attacks.
 #[derive(Debug, Clone)]
 pub struct RapidResetGuard {
     consecutive_resets: u32,
@@ -56,8 +36,6 @@ impl RapidResetGuard {
     }
 }
 
-/// Detects excessive control-frame floods (`PING`, `SETTINGS`, `PRIORITY`, `WINDOW_UPDATE`)
-/// arriving without intervening `HEADERS`/`DATA` traffic (CVE-2019-9512 / 9515 / 9518).
 #[derive(Debug, Clone)]
 pub struct ControlFloodGuard {
     unproductive_control_frames: u32,
@@ -91,7 +69,6 @@ impl ControlFloodGuard {
     }
 }
 
-/// Tracks and bounds an in-flight `HEADERS` + `CONTINUATION` block against CVE-2024-27316 floods.
 #[derive(Debug)]
 pub struct PendingHeaderAssembly {
     pub stream_id: u32,

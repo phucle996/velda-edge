@@ -1,17 +1,3 @@
-//! Consolidated Metrics Exporter Coordinator (`metrics_exporter::plugin`).
-//!
-//! ```text
-//!   MetricsExporterPlugin (targets: [Pull | Push])
-//!         │
-//!         ├─► etp_ids()    ──► collects every target's etp_id (mode == "push")
-//!         ├─► attach_etp() ──► resolves matching targets by instance.id + EtpBackend (Otlp | Statsd)
-//!         │
-//!         └─► run(shutdown) ──► JoinSet per target:
-//!               ├─► Pull   ──► PrometheusExporter::run_server() (GET /metrics + status_mask)
-//!               ├─► Otlp   ──► interval tick -> delta_since/cumulative -> status_mask -> OtlpEtp
-//!               └─► Statsd ──► interval tick -> delta_since -> status_mask -> StatsdEtp
-//! ```
-
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -38,7 +24,6 @@ enum TargetSlot {
     },
 }
 
-/// Consolidated Metrics Exporter Background Plugin (`metrics_exporter`).
 pub struct MetricsExporterPlugin {
     pub id: String,
     pub config: MetricsExporterConfig,
@@ -49,12 +34,10 @@ pub struct MetricsExporterPlugin {
 }
 
 impl MetricsExporterPlugin {
-    /// Constructs a new `metrics_exporter` bound to the global [`MetricsStore`].
     pub fn new(id: impl Into<String>, config: MetricsExporterConfig) -> Result<Self, PluginError> {
         Self::with_store(id, config, global_metrics())
     }
 
-    /// Constructs a new `metrics_exporter` bound to an explicit [`MetricsStore`].
     pub fn with_store(
         id: impl Into<String>,
         config: MetricsExporterConfig,
@@ -82,7 +65,6 @@ impl MetricsExporterPlugin {
         })
     }
 
-    /// Deserializes and validates `metrics_exporter` from [`PluginConfig`].
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let validated =
             super::validation::validate_metrics_exporter_config(&config.id, &config.config)?;
@@ -168,7 +150,6 @@ impl BackgroundPlugin for MetricsExporterPlugin {
 }
 
 impl MetricsExporterPlugin {
-    /// Concrete monomorphized metrics export service loop.
     pub async fn execute(
         self: Arc<Self>,
         shutdown: watch::Receiver<bool>,

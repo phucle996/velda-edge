@@ -1,92 +1,52 @@
-//! HTTP/3 (RFC 9114) frame parsing and variable-length integer decoding.
-
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 
 use crate::outcome::Http3Outcome;
 
-/// Canonical RFC 9114 HTTP/3 error codes.
 pub mod error_code {
-    /// No error or graceful shutdown.
     pub const H3_NO_ERROR: u64 = 0x0100;
-    /// General protocol violation.
     pub const H3_GENERAL_PROTOCOL_ERROR: u64 = 0x0101;
-    /// Internal edge engine error.
     pub const H3_INTERNAL_ERROR: u64 = 0x0102;
-    /// Stream creation error.
     pub const H3_STREAM_CREATION_ERROR: u64 = 0x0103;
-    /// Critical stream closed unexpectedly.
     pub const H3_CLOSED_CRITICAL_STREAM: u64 = 0x0104;
-    /// Frame received unexpectedly for stream state.
     pub const H3_FRAME_UNEXPECTED: u64 = 0x0105;
-    /// Frame syntax or length error.
     pub const H3_FRAME_ERROR: u64 = 0x0106;
-    /// Excessive load or resource exhaustion.
     pub const H3_EXCESSIVE_LOAD: u64 = 0x0107;
-    /// Frame or stream ID exceeds permissible maximum.
     pub const H3_ID_ERROR: u64 = 0x0108;
-    /// Invalid SETTINGS parameter or value.
     pub const H3_SETTINGS_ERROR: u64 = 0x0109;
-    /// Missing mandatory SETTINGS frame.
     pub const H3_MISSING_SETTINGS: u64 = 0x010a;
-    /// Request rejected before processing started.
     pub const H3_REQUEST_REJECTED: u64 = 0x010b;
-    /// Request cancelled by client or stream abort.
     pub const H3_REQUEST_CANCELLED: u64 = 0x010c;
-    /// Incomplete request stream before FIN.
     pub const H3_REQUEST_INCOMPLETE: u64 = 0x010d;
-    /// Malformed HTTP message framing.
     pub const H3_MESSAGE_ERROR: u64 = 0x010e;
-    /// CONNECT request tunnel negotiation failure.
     pub const H3_CONNECT_ERROR: u64 = 0x010f;
-    /// Peer requires ALPN or HTTP version fallback.
     pub const H3_VERSION_FALLBACK: u64 = 0x0110;
 }
 
-/// Canonical RFC 9114 unidirectional stream types.
 pub mod stream_type {
-    /// Control stream carrying SETTINGS and connection-level frames (RFC 9114 Section 6.2.1).
     pub const CONTROL: u64 = 0x00;
-    /// Push stream carrying server push responses (RFC 9114 Section 6.2.2).
     pub const PUSH: u64 = 0x01;
-    /// QPACK encoder stream carrying dynamic table insertions (RFC 9204 Section 4.2).
     pub const QPACK_ENCODER: u64 = 0x02;
-    /// QPACK decoder stream carrying table acknowledgments (RFC 9204 Section 4.2).
     pub const QPACK_DECODER: u64 = 0x03;
 }
 
-/// Canonical RFC 9114 and RFC 9204 SETTINGS identifiers.
 pub mod settings_id {
-    /// Maximum capacity of QPACK dynamic table (RFC 9204 Section 5).
     pub const QPACK_MAX_TABLE_CAPACITY: u64 = 0x01;
-    /// Maximum size of field section in bytes (RFC 9114 Section 7.2.4.1).
     pub const MAX_FIELD_SECTION_SIZE: u64 = 0x06;
-    /// Maximum number of streams blocked on dynamic QPACK insertions (RFC 9204 Section 5).
     pub const QPACK_BLOCKED_STREAMS: u64 = 0x07;
-    /// Extended CONNECT protocol support (RFC 9220).
     pub const ENABLE_CONNECT_PROTOCOL: u64 = 0x08;
-    /// HTTP/3 Datagram support (RFC 9297).
     pub const H3_DATAGRAM: u64 = 0x0033_3877;
 }
 
-/// Canonical RFC 9114 HTTP/3 Frame type identifiers.
 pub mod frame_id {
-    /// DATA frame (RFC 9114 Section 7.2.1).
     pub const DATA: u64 = 0x00;
-    /// HEADERS frame (RFC 9114 Section 7.2.2).
     pub const HEADERS: u64 = 0x01;
-    /// CANCEL_PUSH frame (RFC 9114 Section 7.2.3).
     pub const CANCEL_PUSH: u64 = 0x02;
-    /// SETTINGS frame (RFC 9114 Section 7.2.4).
     pub const SETTINGS: u64 = 0x04;
-    /// PUSH_PROMISE frame (RFC 9114 Section 7.2.5).
     pub const PUSH_PROMISE: u64 = 0x05;
-    /// GOAWAY frame (RFC 9114 Section 7.2.6).
     pub const GOAWAY: u64 = 0x07;
-    /// MAX_PUSH_ID frame (RFC 9114 Section 7.2.7).
     pub const MAX_PUSH_ID: u64 = 0x0d;
 }
 
-/// HTTP/3 Frame Types defined in RFC 9114.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameType {
     Data,
@@ -114,26 +74,16 @@ impl From<u64> for FrameType {
     }
 }
 
-/// A parsed HTTP/3 frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Http3Frame {
-    /// DATA frame carrying request/response body payload.
     Data(Bytes),
-    /// HEADERS frame carrying QPACK-encoded headers.
     Headers(Bytes),
-    /// CANCEL_PUSH frame signaling push stream cancellation.
     CancelPush(u64),
-    /// SETTINGS frame carrying connection configuration pairs.
     Settings(Vec<(u64, u64)>),
-    /// GOAWAY frame signaling graceful connection termination.
     GoAway(u64),
-    /// Other reserved or extension frames.
     Other { frame_type: u64, payload: Bytes },
 }
 
-/// Decodes an RFC 9000 variable-length integer from a borrowed byte slice.
-///
-/// Returns `Some((value, bytes_consumed))` without mutating or cloning the slice.
 #[inline]
 pub fn decode_varint_slice(slice: &[u8]) -> Option<(u64, usize)> {
     if slice.is_empty() {
@@ -162,15 +112,12 @@ pub fn decode_varint_slice(slice: &[u8]) -> Option<(u64, usize)> {
     Some((val, length))
 }
 
-/// Decodes an RFC 9000 variable-length integer from a byte buffer.
 pub fn decode_varint(buf: &mut BytesMut) -> Option<u64> {
     let (val, len) = decode_varint_slice(buf)?;
     buf.advance(len);
     Some(val)
 }
 
-/// Encodes an RFC 9000 variable-length integer into a stack buffer slice.
-/// Returns the number of bytes written (1, 2, 4, or 8).
 #[inline]
 pub fn encode_varint_slice(val: u64, buf: &mut [u8]) -> usize {
     if val <= 63 {
@@ -199,16 +146,12 @@ pub fn encode_varint_slice(val: u64, buf: &mut [u8]) -> usize {
     }
 }
 
-/// Encodes an RFC 9000 variable-length integer into a byte buffer.
 pub fn encode_varint(val: u64, dst: &mut BytesMut) {
     let mut buf = [0u8; 8];
     let len = encode_varint_slice(val, &mut buf);
     dst.put_slice(&buf[..len]);
 }
 
-/// Decodes the next HTTP/3 frame from the buffer.
-///
-/// Inspects framing headers zero-copy via [`decode_varint_slice`] before consuming bytes.
 pub fn decode_frame(buf: &mut BytesMut) -> Result<Option<Http3Frame>, Http3Outcome> {
     if buf.is_empty() {
         return Ok(None);
@@ -235,10 +178,9 @@ pub fn decode_frame(buf: &mut BytesMut) -> Result<Option<Http3Frame>, Http3Outco
     };
 
     if buf.len() < total_len {
-        return Ok(None); // Need more payload bytes
+        return Ok(None);
     }
 
-    // Consume header from real buffer
     buf.advance(header_bytes);
     let payload = buf.split_to(payload_len).freeze();
 
@@ -280,7 +222,6 @@ pub fn decode_frame(buf: &mut BytesMut) -> Result<Option<Http3Frame>, Http3Outco
     Ok(Some(frame))
 }
 
-/// Encodes an HTTP/3 frame into the buffer.
 pub fn encode_frame(frame: &Http3Frame, dst: &mut BytesMut) {
     match frame {
         Http3Frame::Data(data) => {

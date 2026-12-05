@@ -1,43 +1,6 @@
-//! Contiguous Flat Memory CIDR Matching Engine.
-//!
-//! Organizes rules into two distinct contiguous partitions:
-//! 1. **Exact IP Partition** (`/32` IPv4, `/128` IPv6): Evaluated first using exact equality (`==`).
-//! 2. **Subnet Range Partition** (`/1..=/31` IPv4, `/1..=/127` IPv6): Evaluated using 64-bit SWAR vector arithmetic.
-//!
-//! ```text
-//!  Contiguous Flat Memory CIDR Matching Engine Layout:
-//!
-//!  +─────────────────────────────────────────────────────────────────────────+
-//!  | Partition 1: Exact Matches (/32 IPv4, /128 IPv6)                        |
-//!  |                                                                         |
-//!  |  exact_v4: [ 10.0.0.1, 10.0.0.5, 192.168.1.1 ]  (Sorted u32)           |
-//!  |  exact_v6: [ 2001:db8::1, ... ]                  (Sorted u128)          |
-//!  |                                                                         |
-//!  |  - Checked first via equality `==` or binary search (1 cycle / O(logN)) |
-//!  |  - Bypasses subnet mask memory loads entirely for single-IP lists       |
-//!  +─────────────────────────────────────────────────────────────────────────+
-//!                                     │
-//!                              (if not matched)
-//!                                     ▼
-//!  +─────────────────────────────────────────────────────────────────────────+
-//!  | Partition 2: Subnet Ranges (/1..=/31 IPv4, /1..=/127 IPv6)              |
-//!  |                                                                         |
-//!  |  subnet_v4_nets:  [ net0, net1, net2, net3, ... ] (Contiguous Vec<u32>) |
-//!  |  subnet_v4_masks: [ mask0, mask1, mask2, ... ]   (Contiguous Vec<u32>) |
-//!  |                                                                         |
-//!  |  64-bit SWAR (2 rules/iter):                                            |
-//!  |    ip64 = (ip << 32) | ip;                                              |
-//!  |    diff = (ip64 & m64) ^ n64;                                           |
-//!  |    if (diff as u32 == 0) || (diff >> 32 == 0) => MATCH!                 |
-//!  |                                                                         |
-//!  |  - Handles non-byte-aligned CIDRs (/20, /23) without state explosion    |
-//!  +─────────────────────────────────────────────────────────────────────────+
-//! ```
-
 use super::config::IpNetwork;
 use super::stream::ParsedIp;
 
-/// Evaluates 2 IPv4 CIDR rules per cycle using 64-bit SWAR registers.
 #[inline]
 pub fn match_cidr_v4_64(ip: u32, nets: &[u32], masks: &[u32]) -> bool {
     let (n_chunks, n_rem) = nets.as_chunks::<2>();
@@ -111,11 +74,6 @@ unsafe fn match_cidr_v4_avx2(ip: u32, nets: &[u32], masks: &[u32]) -> bool {
     }
 }
 
-/// Evaluates IPv4 CIDR rules using a hierarchical compile-time register tier:
-/// 1. AVX2 256-bit (8 rules/cycle) if target_feature = "avx2".
-/// 2. SSE2 128-bit (4 rules/cycle) on baseline x86_64.
-/// 3. 64-bit SWAR (2 rules/cycle) on all 64-bit architectures (ARM64, etc.).
-/// 4. Scalar tail (1 rule).
 #[inline]
 pub fn match_cidr_v4(ip: u32, nets: &[u32], masks: &[u32]) -> bool {
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
@@ -136,9 +94,6 @@ pub fn match_cidr_v4(ip: u32, nets: &[u32], masks: &[u32]) -> bool {
     match_cidr_v4_64(ip, nets, masks)
 }
 
-/// Compacts, deduplicates, and sorts IPv4 subnets by prefix length ascending (broadest first).
-///
-/// Automatically eliminates redundant child subnets subsumed by an earlier broader subnet.
 pub fn compact_and_sort_v4(rules: &[(u32, u32)]) -> Vec<(u32, u32)> {
     if rules.is_empty() {
         return Vec::new();
@@ -159,7 +114,6 @@ pub fn compact_and_sort_v4(rules: &[(u32, u32)]) -> Vec<(u32, u32)> {
     compacted
 }
 
-/// Compacts, deduplicates, and sorts IPv6 subnets by prefix length ascending (broadest first).
 pub fn compact_and_sort_v6(rules: &[(u128, u128)]) -> Vec<(u128, u128)> {
     if rules.is_empty() {
         return Vec::new();
@@ -180,21 +134,17 @@ pub fn compact_and_sort_v6(rules: &[(u128, u128)]) -> Vec<(u128, u128)> {
     compacted
 }
 
-/// Pre-compiled contiguous flat memory matching engine for IP access rules.
 #[derive(Debug, Clone, Default)]
 pub struct IpFilterEngine {
-    // Partition 1: Exact matches (/32 IPv4, /128 IPv6)
     pub exact_v4: Vec<u32>,
     pub exact_v6: Vec<u128>,
 
-    // Partition 2: Subnet ranges (/1..=/31 IPv4, /1..=/127 IPv6)
     pub subnet_v4_nets: Vec<u32>,
     pub subnet_v4_masks: Vec<u32>,
     pub subnet_v6: Vec<(u128, u128)>,
 }
 
 impl IpFilterEngine {
-    /// Compiles a slice of [`IpNetwork`] rules into contiguous flat partitions.
     pub fn from_cidrs(cidrs: &[IpNetwork]) -> Self {
         let mut exact_v4 = Vec::new();
         let mut exact_v6 = Vec::new();
@@ -240,7 +190,6 @@ impl IpFilterEngine {
         }
     }
 
-    /// Returns true if this engine contains zero rules.
     #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.exact_v4.is_empty()
@@ -249,10 +198,8 @@ impl IpFilterEngine {
             && self.subnet_v6.is_empty()
     }
 
-    /// Matches an IPv4 address (`u32`) against this engine.
     #[inline]
     pub fn matches_v4(&self, ip: u32) -> bool {
-        // 1. Fast-path Exact IP check (/32)
         if !self.exact_v4.is_empty() {
             if self.exact_v4.len() <= 16 {
                 if self.exact_v4.contains(&ip) {
@@ -263,7 +210,6 @@ impl IpFilterEngine {
             }
         }
 
-        // 2. Subnet range check using AVX2 SIMD / 64-bit SWAR
         if !self.subnet_v4_nets.is_empty() {
             return match_cidr_v4(ip, &self.subnet_v4_nets, &self.subnet_v4_masks);
         }
@@ -271,10 +217,8 @@ impl IpFilterEngine {
         false
     }
 
-    /// Matches an IPv6 address (`u128`) against this engine.
     #[inline]
     pub fn matches_v6(&self, ip: u128) -> bool {
-        // 1. Fast-path Exact IP check (/128)
         if !self.exact_v6.is_empty() {
             if self.exact_v6.len() <= 16 {
                 if self.exact_v6.contains(&ip) {
@@ -285,7 +229,6 @@ impl IpFilterEngine {
             }
         }
 
-        // 2. Subnet range check
         for &(net, mask) in &self.subnet_v6 {
             if (ip & mask) == net {
                 return true;
@@ -295,7 +238,6 @@ impl IpFilterEngine {
         false
     }
 
-    /// Matches a [`ParsedIp`] (IPv4 or IPv6) against this engine.
     #[inline(always)]
     pub fn matches_ip(&self, ip: ParsedIp) -> bool {
         match ip {
@@ -337,7 +279,6 @@ mod tests {
 
         let compacted = compact_and_sort_v4(&rules);
         assert_eq!(compacted.len(), 2);
-        // Broadest first (10.0.0.0/8 has mask prefix 8, 192.168.1.0/24 has prefix 24)
         assert_eq!(compacted[0].1.count_ones(), 8);
         assert_eq!(compacted[1].1.count_ones(), 24);
     }
@@ -345,10 +286,10 @@ mod tests {
     #[test]
     fn test_engine_partitioning_and_matching() {
         let cidrs = vec![
-            IpNetwork::from_cidr("10.0.0.1").unwrap(),       // exact v4
-            IpNetwork::from_cidr("192.168.1.0/24").unwrap(), // subnet v4
-            IpNetwork::from_cidr("2001:db8::1").unwrap(),    // exact v6
-            IpNetwork::from_cidr("2001:db8:a00::/40").unwrap(), // subnet v6
+            IpNetwork::from_cidr("10.0.0.1").unwrap(),
+            IpNetwork::from_cidr("192.168.1.0/24").unwrap(),
+            IpNetwork::from_cidr("2001:db8::1").unwrap(),
+            IpNetwork::from_cidr("2001:db8:a00::/40").unwrap(),
         ];
         let engine = IpFilterEngine::from_cidrs(&cidrs);
         assert_eq!(engine.exact_v4.len(), 1);
@@ -356,9 +297,9 @@ mod tests {
         assert_eq!(engine.exact_v6.len(), 1);
         assert_eq!(engine.subnet_v6.len(), 1);
 
-        assert!(engine.matches_v4(0x0A00_0001)); // 10.0.0.1
-        assert!(engine.matches_v4(0xC0A8_012A)); // 192.168.1.42
-        assert!(!engine.matches_v4(0x0808_0808)); // 8.8.8.8
+        assert!(engine.matches_v4(0x0A00_0001));
+        assert!(engine.matches_v4(0xC0A8_012A));
+        assert!(!engine.matches_v4(0x0808_0808));
 
         assert!(engine.matches_v6(0x2001_0DB8_0000_0000_0000_0000_0000_0001));
         assert!(engine.matches_v6(0x2001_0DB8_0A12_0000_0000_0000_0000_0001));

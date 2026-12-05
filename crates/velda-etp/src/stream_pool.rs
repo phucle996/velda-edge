@@ -1,20 +1,3 @@
-//! Shared lock-free HTTP/TLS stream connection pool (`StreamPool`) and exclusive RAII lease
-//! (`StreamLease`) backed by [`EtpPageArena<EtpStream>`] and [`ColdConnectBlueprint`].
-//!
-//! ```text
-//!   warm() / acquire() / try_acquire()
-//!         │
-//!         ├─► Ready hit (TZCNT on ready_bitmap)
-//!         │     └─► prefetch_l1_slot(Slot[idx]) -> borrow in-place -> StreamLease(idx)
-//!         │
-//!         └─► Miss / Burst Spillover
-//!               └─► claim_empty_slot(true) -> blueprint.connect_stream()
-//!                     -> commit_leased(stream) -> StreamLease(idx)
-//!
-//!   StreamLease (24B): Deref/DerefMut(&mut EtpStream) | reconnect() | recreate_in_background()
-//!   Drop: healthy baseline -> ready_bitmap = 1 | spare -> decay | broken -> discard + replenish
-//! ```
-
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -27,7 +10,6 @@ use crate::config::EtpPoolSettings;
 use crate::connect::{ColdConnectBlueprint, EtpStream, EtpTlsConfig, build_tls_target};
 use crate::error::EtpError;
 
-/// Bounded lock-free pool of pre-connected [`EtpStream`] handles for HTTP/TLS ETP providers.
 pub struct StreamPool {
     pub id: String,
     pub blueprint: ColdConnectBlueprint,
@@ -49,7 +31,6 @@ impl fmt::Debug for StreamPool {
 }
 
 impl StreamPool {
-    /// Builds a [`StreamPool`] with isolated [`ColdConnectBlueprint`] and page-aligned arena.
     pub fn new(
         id: &str,
         host: &str,
@@ -79,7 +60,6 @@ impl StreamPool {
         self.blueprint.connect_stream().await
     }
 
-    /// Pre-warms up to `baseline_slots` connections into the arena.
     pub async fn warm(&self) -> Result<(), EtpError> {
         let needed = self
             .arena
@@ -120,7 +100,6 @@ impl StreamPool {
         Ok(())
     }
 
-    /// Non-blocking lease acquisition from warm ready slots.
     pub fn try_acquire(self: &Arc<Self>) -> Option<StreamLease> {
         let permit = self.semaphore.try_acquire().ok()?;
         match self.arena.try_acquire_ready_slot(self.idle_timeout_secs) {
@@ -138,7 +117,6 @@ impl StreamPool {
         }
     }
 
-    /// Acquires an exclusive connection lease, connecting on miss.
     pub async fn acquire(self: &Arc<Self>) -> Result<StreamLease, EtpError> {
         let permit =
             match tokio::time::timeout(self.connect_timeout, self.semaphore.acquire()).await {
@@ -169,7 +147,6 @@ impl StreamPool {
         Ok(StreamLease::new(Arc::clone(self), slot_idx))
     }
 
-    /// Triggers lock-free CAS background replenishment of broken baseline slots.
     pub(crate) fn trigger_replenish(self: &Arc<Self>) {
         if !self.arena.try_begin_replenish() {
             return;
@@ -219,7 +196,6 @@ impl StreamPool {
     }
 }
 
-/// Exclusive RAII lease borrowing an [`EtpStream`] in-place at `Slot[idx]`.
 pub struct StreamLease {
     pub pool: Arc<StreamPool>,
     pub slot_idx: usize,
@@ -264,7 +240,6 @@ impl StreamLease {
         }
     }
 
-    /// Re-establishes a fresh connection and replaces `Slot[idx]` in-place.
     pub async fn reconnect(&mut self) -> Result<(), EtpError> {
         self.broken = true;
         let fresh = self.pool.connect_fresh().await?;
@@ -273,7 +248,6 @@ impl StreamLease {
         Ok(())
     }
 
-    /// Marks this connection broken so `Drop` discards it and triggers replenishment.
     #[inline]
     pub fn recreate_in_background(&mut self) {
         self.broken = true;

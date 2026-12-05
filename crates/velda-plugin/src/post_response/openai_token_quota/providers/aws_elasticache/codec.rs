@@ -1,11 +1,3 @@
-//! RESP2 `DECRBY`/`INCRBY` wire codec, conservation math & lease group executor (`codec.rs`)
-//! for `openai_token_quota` AWS ElastiCache client.
-//!
-//! ```text
-//!   encode_decrby_batch() ──► read_expected_replies() ──► compute_lease_and_refund()
-//!     └──► refund > 0 ──────► encode_incrby_refunds() ──► Vec<ShardItemOutcome>
-//! ```
-
 use std::io::ErrorKind;
 use std::sync::Arc;
 use std::time::Duration;

@@ -1,16 +1,5 @@
-//! Direct Protobuf Wire Serializer (`otlp_trace_exporter::proto::template`).
-//!
-//! ```text
-//!  TelemetryRecord (CL0) ──► encode_single_span_wire() ──► ExportTraceServiceRequest Wire Stream
-//!                            ├── trace_id / span_id (derived from ingress_time_nanos | request_id)
-//!                            ├── name ("<method> <route_bytes>") ◄── RouteCatalog &[u8]
-//!                            ├── timestamps (fixed64)
-//!                            └── attributes ◄───────────────────── UpstreamCatalog &[u8]
-//! ```
-
 use velda_observability::{TelemetryBatch, TelemetryRecord};
 
-/// Fast inline varint encoding for u64.
 #[inline(always)]
 pub fn write_varint(buf: &mut Vec<u8>, mut val: u64) {
     while val >= 0x80 {
@@ -20,7 +9,6 @@ pub fn write_varint(buf: &mut Vec<u8>, mut val: u64) {
     buf.push(val as u8);
 }
 
-/// Computes length in bytes of a varint without writing it.
 #[inline(always)]
 pub const fn varint_len(mut val: u64) -> usize {
     let mut len = 1;
@@ -31,7 +19,6 @@ pub const fn varint_len(mut val: u64) -> usize {
     len
 }
 
-/// Serializes a `KeyValue { key, value: AnyValue::StringValue(val) }` as Span attribute tag 9.
 #[inline(always)]
 fn write_str_attribute(buf: &mut Vec<u8>, key: &[u8], val: &[u8]) {
     let str_val_len = 1 + varint_len(val.len() as u64) + val.len();
@@ -42,21 +29,20 @@ fn write_str_attribute(buf: &mut Vec<u8>, key: &[u8], val: &[u8]) {
         + varint_len(str_val_len as u64)
         + str_val_len;
 
-    buf.push(0x4A); // Span.attributes tag 9 -> (9 << 3) | 2 = 0x4A
+    buf.push(0x4A);
     write_varint(buf, kv_len as u64);
 
-    buf.push(0x0A); // KeyValue.key tag 1
+    buf.push(0x0A);
     write_varint(buf, key.len() as u64);
     buf.extend_from_slice(key);
 
-    buf.push(0x12); // KeyValue.value tag 2
+    buf.push(0x12);
     write_varint(buf, str_val_len as u64);
-    buf.push(0x0A); // AnyValue.string_value tag 1
+    buf.push(0x0A);
     write_varint(buf, val.len() as u64);
     buf.extend_from_slice(val);
 }
 
-/// Serializes a `KeyValue { key, value: AnyValue::IntValue(val) }` as Span attribute tag 9.
 #[inline(always)]
 fn write_int_attribute(buf: &mut Vec<u8>, key: &[u8], val: i64) {
     let val_u64 = val as u64;
@@ -68,16 +54,16 @@ fn write_int_attribute(buf: &mut Vec<u8>, key: &[u8], val: i64) {
         + varint_len(int_val_len as u64)
         + int_val_len;
 
-    buf.push(0x4A); // Span.attributes tag 9
+    buf.push(0x4A);
     write_varint(buf, kv_len as u64);
 
-    buf.push(0x0A); // KeyValue.key tag 1
+    buf.push(0x0A);
     write_varint(buf, key.len() as u64);
     buf.extend_from_slice(key);
 
-    buf.push(0x12); // KeyValue.value tag 2
+    buf.push(0x12);
     write_varint(buf, int_val_len as u64);
-    buf.push(0x18); // AnyValue.int_value tag 3
+    buf.push(0x18);
     write_varint(buf, val_u64);
 }
 
@@ -89,7 +75,6 @@ pub struct OtlpTraceProtoEnvelope {
 }
 
 impl OtlpTraceProtoEnvelope {
-    /// Pre-bakes static Resource (`service.name`) and InstrumentationScope wire fragments.
     pub fn new(service_name: impl Into<String>) -> Self {
         let service_bytes = service_name.into().into_bytes();
 
@@ -130,8 +115,6 @@ impl OtlpTraceProtoEnvelope {
         }
     }
 
-    /// Serializes batches of unified [`TelemetryRecord`] into an OTLP `ExportTraceServiceRequest`
-    /// protobuf byte buffer, touching only Cache Line 0 trace fields.
     pub fn format_spans_wire(
         &mut self,
         batches: &[TelemetryBatch],
@@ -153,7 +136,6 @@ impl OtlpTraceProtoEnvelope {
                 self.single_span.clear();
                 Self::encode_single_span_wire(record, &mut self.single_span);
 
-                // ScopeSpans.spans is tag 2 -> 0x12
                 self.spans_wire.push(0x12);
                 write_varint(&mut self.spans_wire, self.single_span.len() as u64);
                 self.spans_wire.extend_from_slice(&self.single_span);
@@ -173,17 +155,17 @@ impl OtlpTraceProtoEnvelope {
         out_buf.clear();
         out_buf.reserve(total_req_len);
 
-        out_buf.push(0x0A); // ExportTraceServiceRequest.resource_spans tag 1
+        out_buf.push(0x0A);
         write_varint(out_buf, res_spans_len as u64);
 
-        out_buf.push(0x0A); // ResourceSpans.resource tag 1
+        out_buf.push(0x0A);
         write_varint(out_buf, self.resource_wire.len() as u64);
         out_buf.extend_from_slice(&self.resource_wire);
 
-        out_buf.push(0x12); // ResourceSpans.scope_spans tag 2
+        out_buf.push(0x12);
         write_varint(out_buf, scope_spans_len as u64);
 
-        out_buf.push(0x0A); // ScopeSpans.scope tag 1
+        out_buf.push(0x0A);
         write_varint(out_buf, self.scope_wire.len() as u64);
         out_buf.extend_from_slice(&self.scope_wire);
 
@@ -194,17 +176,14 @@ impl OtlpTraceProtoEnvelope {
 
     #[inline]
     fn encode_single_span_wire(record: &TelemetryRecord, buf: &mut Vec<u8>) {
-        // Tag 1: trace_id (16B, derived locally from Edge-minted timestamp and entropy)
         buf.push(0x0A);
         buf.push(16);
         buf.extend_from_slice(&record.trace_id_bytes());
 
-        // Tag 2: span_id (8B)
         buf.push(0x12);
         buf.push(8);
         buf.extend_from_slice(&record.span_id_bytes());
 
-        // Tag 5: name = "<method> <route>"
         let method_bytes = record.method.as_bytes();
         velda_router::with_route_bytes(record.route_id, |route_bytes| {
             let name_len = method_bytes.len() + 1 + route_bytes.len();
@@ -215,20 +194,16 @@ impl OtlpTraceProtoEnvelope {
             buf.extend_from_slice(route_bytes);
         });
 
-        // Tag 6: kind (2 = SPAN_KIND_SERVER)
         buf.push(0x30);
         write_varint(buf, 2);
 
-        // Tag 7: start_time_unix_nano (fixed64)
         buf.push(0x39);
         buf.extend_from_slice(&record.ingress_time_nanos.to_le_bytes());
 
-        // Tag 8: end_time_unix_nano (fixed64)
         let end_time_unix_nano = record.ingress_time_nanos.saturating_add(record.duration_ns);
         buf.push(0x41);
         buf.extend_from_slice(&end_time_unix_nano.to_le_bytes());
 
-        // Tag 9: attributes
         write_str_attribute(
             buf,
             b"velda.internal_status",
@@ -255,7 +230,6 @@ impl OtlpTraceProtoEnvelope {
             write_str_attribute(buf, b"net.peer.ip", &ip_buf[..ip_len]);
         }
 
-        // Tag 15: status (1 = OK, 2 = ERROR)
         let status_code = if record.internal_status.is_success() {
             1
         } else {
@@ -287,8 +261,8 @@ mod tests {
         rec.duration_ns = 15_000_000;
         rec.request_id = 0x0a14_1e28_323c_4650;
         rec.internal_status = velda_core::InternalStatus::Completed;
-        rec.route_id = 0; // first route: "/api/health"
-        rec.upstream_id = 0; // first upstream: "orders-cluster"
+        rec.route_id = 0;
+        rec.upstream_id = 0;
         rec.method = velda_core::HttpMethod::Get;
         rec.peer_ip = velda_core::lut::ip::encode_ipv4_u128(u32::from_be_bytes([10, 20, 30, 40]));
 

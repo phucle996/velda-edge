@@ -1,23 +1,10 @@
-//! Pre-compiled Request Mirror configuration & O(1) method bitmask (`request_mirror::config`).
-//!
-//! ```text
-//!   ignore_methods: Vec<String>
-//!     └─► MethodMask::from_methods() ──► u16 register bitmask (+ rare non-standard fallback)
-//!   sample_percent: f64 (0.0..=100.0)
-//!     └─► compute_threshold_u64() ─────► u64 threshold for SplitMix64 `request_id::entropy < th`
-//! ```
-
 use http::Method;
 use serde::{Deserialize, Serialize};
 
-/// Declarative configuration for [`super::RequestMirrorPlugin`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RequestMirrorConfig {
-    /// Logical upstream pool ID to receive shadowed requests.
     pub mirror_upstream: String,
-    /// Percentage of matching traffic sampled for mirroring (`0.0..=100.0`).
     pub sample_percent: f64,
-    /// HTTP methods excluded from mirroring (e.g. `["POST", "DELETE"]`).
     pub ignore_methods: Vec<String>,
 }
 
@@ -41,7 +28,6 @@ const BIT_OPTIONS: u16 = 1 << 6;
 const BIT_CONNECT: u16 = 1 << 7;
 const BIT_TRACE: u16 = 1 << 8;
 
-/// Pre-compiled HTTP method filter using a single `u16` register bitmask for standard methods.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct MethodMask {
     bits: u16,
@@ -128,7 +114,6 @@ impl MethodMask {
     }
 }
 
-/// Maps `sample_percent` (`0.0..=100.0`) onto the 64-bit unsigned integer space.
 #[inline]
 pub(crate) fn compute_threshold_u64(sample_percent: f64) -> u64 {
     if sample_percent <= 0.0 || sample_percent.is_nan() {

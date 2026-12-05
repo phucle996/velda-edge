@@ -1,8 +1,3 @@
-//! Consolidated Trace Exporter Background Plugin (`trace_exporter`).
-//!
-//! Subscribes to [`velda_observability::TelemetryStore`] and exports request span batches
-//! via `velda-etp` backends (`OtlpEtp`).
-
 pub mod config;
 pub mod plugin;
 pub mod providers;

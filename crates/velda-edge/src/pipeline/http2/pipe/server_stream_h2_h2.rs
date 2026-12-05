@@ -1,12 +1,3 @@
-//! Layer 7 HTTP/2 to HTTP/2 Server-Stream Pipeline.
-//!
-//! Designed for Server-Sent Events (SSE), LLM token streaming, and chunked push,
-//! streaming upstream response frames back to downstream as they arrive.
-//!
-//! In accordance with Velda Edge Hourglass Architecture:
-//! Protocol crates (`velda-http2`) strictly provide primitives ("WHAT"),
-//! while this edge pipeline module owns the end-to-end execution workflow ("HOW").
-
 use std::sync::Arc;
 
 use http::header::{CONTENT_TYPE, HeaderValue};
@@ -21,7 +12,6 @@ use velda_http2::server::response::Http2Responder;
 use crate::pipeline::{DownstreamMeta, PipeOutcome};
 use crate::upstream::Http2Upstream;
 
-/// Forward a request over active H2 client and stream response chunks downstream.
 #[allow(clippy::too_many_arguments)]
 async fn forward_server_stream(
     req_head: &Http2ServerRequestHead,
@@ -120,7 +110,6 @@ async fn forward_server_stream(
     Ok(())
 }
 
-/// Serves a server-streaming HTTP/2 downstream stream forwarded to an HTTP/2 upstream backend.
 #[allow(clippy::too_many_arguments)]
 pub async fn serve(
     req_head: Http2ServerRequestHead,
@@ -132,7 +121,6 @@ pub async fn serve(
     req_state: &velda_core::RequestState,
     plan: &velda_plugin::RoutePluginPlan,
 ) -> PipeOutcome {
-    // 1. Consume downstream body
     let body = match receiver.consume_all().await {
         Ok(b) => b,
         Err(e) => {
@@ -185,7 +173,6 @@ pub async fn serve(
     };
     let mut upstream_addr = Some(lease.endpoint);
 
-    // 4. Pipe server-streaming response with automatic self-healing retry
     let mut res = forward_server_stream(
         &req_head,
         &body,

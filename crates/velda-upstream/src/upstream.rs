@@ -1,10 +1,3 @@
-//! # velda-upstream: Logical Upstream Pipeline Root
-//!
-//! Owns logical backends, discovery, health tracking, and load balancing:
-//! ```text
-//! [1. Discovery] ──> [2. Usable Health Filter] ──> [3. Load Balancer] ──> [4. Candidate Execution / Failover]
-//! ```
-
 use std::cell::{Cell, UnsafeCell};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -25,8 +18,6 @@ struct CachedLaneSlot {
     instance_id: u64,
     version: u64,
     discovery_gen: u64,
-    // Each thread holds its own cloned Arc<[Endpoint]> so even the ArcInner header
-    // resides in thread-local jemalloc pages instead of a cross-core shared page.
     endpoints: Option<Arc<[Endpoint]>>,
 }
 
@@ -44,24 +35,7 @@ impl CachedLaneSlot {
 thread_local! {
     static UPSTREAM_LANE_ID: Cell<usize> = const { Cell::new(usize::MAX) };
     static TLS_LANE_CACHE: UnsafeCell<[CachedLaneSlot; TLS_LANE_CACHE_SIZE]> = const {
-        UnsafeCell::new([
-            CachedLaneSlot::empty(),
-            CachedLaneSlot::empty(),
-            CachedLaneSlot::empty(),
-            CachedLaneSlot::empty(),
-            CachedLaneSlot::empty(),
-            CachedLaneSlot::empty(),
-            CachedLaneSlot::empty(),
-            CachedLaneSlot::empty(),
-            CachedLaneSlot::empty(),
-            CachedLaneSlot::empty(),
-            CachedLaneSlot::empty(),
-            CachedLaneSlot::empty(),
-            CachedLaneSlot::empty(),
-            CachedLaneSlot::empty(),
-            CachedLaneSlot::empty(),
-            CachedLaneSlot::empty(),
-        ])
+        UnsafeCell::new([const { CachedLaneSlot::empty() }; TLS_LANE_CACHE_SIZE])
     };
 }
 
@@ -78,11 +52,10 @@ fn current_lane_id() -> usize {
     })
 }
 
-/// Immutable per-lane endpoint snapshot pushed by discovery on topology changes.
 #[derive(Debug)]
-pub struct LaneEndpointSnapshot {
-    pub endpoints: Arc<[Endpoint]>,
-    pub generation: u64,
+struct LaneEndpointSnapshot {
+    endpoints: Arc<[Endpoint]>,
+    generation: u64,
 }
 
 #[repr(align(64))]
@@ -94,7 +67,6 @@ struct LaneEndpointShard {
 struct AlignedVersion(AtomicU64);
 
 struct LaneEndpointShards {
-    // Strictly monotonic version stored on its own cache line (read-only Acquire on hot path).
     version: AlignedVersion,
     shards: Box<[LaneEndpointShard]>,
     mask: usize,
@@ -109,8 +81,7 @@ impl LaneEndpointShards {
         for shard in &self.shards {
             shard.snapshot.store(Arc::clone(&snap));
         }
-        // Release after all shards point to `snap` so any reader observing the new version
-        // is guaranteed to see `snap` when refreshing its thread-local cache.
+        // Release pairs with Acquire loads in TLS refresh so readers see `snap`.
         self.version.0.fetch_add(1, Ordering::Release);
     }
 }
@@ -122,25 +93,14 @@ struct DegradedSnapshot {
     usable_endpoints: Arc<[Endpoint]>,
 }
 
-// ============================================================================
-// 1. Upstream Timeouts Configuration
-// ============================================================================
-
-/// Timeout configuration for upstream connections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UpstreamTimeouts {
-    /// Timeout for establishing a new physical backend connection (TCP/TLS handshake).
     pub connect: Duration,
-
-    /// Maximum idle duration before a pooled connection is considered expired and evicted.
     pub idle: Duration,
-
-    /// Optional request/response transaction timeout (applies to L7 protocols; None for L4 raw streams).
     pub request: Option<Duration>,
 }
 
 impl UpstreamTimeouts {
-    /// Creates timeout configuration for unbounded L4 streams (no request timeout).
     pub fn tcp(connect: Duration, idle: Duration) -> Self {
         Self {
             connect,
@@ -149,7 +109,6 @@ impl UpstreamTimeouts {
         }
     }
 
-    /// Creates timeout configuration for L7 request/response transactions.
     pub fn http(connect: Duration, idle: Duration, request: Duration) -> Self {
         Self {
             connect,
@@ -159,11 +118,6 @@ impl UpstreamTimeouts {
     }
 }
 
-// ============================================================================
-// 2. Logical Upstream Entity
-// ============================================================================
-
-/// Represents an active logical upstream managing backend discovery, health, and load balancing.
 pub struct Upstream<LB: LoadBalancer = RoundRobin> {
     instance_id: u64,
     id: Arc<str>,
@@ -177,7 +131,6 @@ pub struct Upstream<LB: LoadBalancer = RoundRobin> {
 }
 
 impl<LB: LoadBalancer> Upstream<LB> {
-    /// Primary constructor for a fully configured upstream entity.
     pub fn new(
         id: impl AsRef<str>,
         protocol: impl Into<Arc<str>>,
@@ -231,21 +184,17 @@ impl<LB: LoadBalancer> Upstream<LB> {
         }
     }
 
-    /// Event-driven push: updates all lane shards with the latest sorted endpoint slice.
     pub fn push_endpoints(&self, endpoints: &[Endpoint], generation: u64) {
         self.lanes.push(endpoints, generation);
     }
 
-    /// Refreshes and accesses the calling thread's private endpoint snapshot cache.
-    ///
-    /// On steady-state requests (unchanged `lanes.version`), this executes zero `ArcSwap::load`
-    /// debt-slot atomics and reads a worker-private `Arc<[Endpoint]>` from L1 cache.
     #[inline(always)]
     fn with_thread_endpoints<R>(&self, f: impl FnOnce(&[Endpoint], u64) -> R) -> R {
         let ver = self.lanes.version.0.load(Ordering::Acquire);
         let slot_idx = (self.instance_id as usize) & (TLS_LANE_CACHE_SIZE - 1);
         TLS_LANE_CACHE.with(|cell| {
-            // SAFETY: Single-threaded TLS cell; callback `f` never re-enters `with_thread_endpoints`.
+            // SAFETY: Single-threaded TLS cell; callback `f` never re-enters `with_thread_endpoints`,
+            // and `slot_idx < TLS_LANE_CACHE_SIZE` due to power-of-two bitmask.
             let slots = unsafe { &mut *cell.get() };
             let slot = unsafe { slots.get_unchecked_mut(slot_idx) };
             if slot.instance_id != self.instance_id || slot.version != ver {
@@ -280,7 +229,8 @@ impl<LB: LoadBalancer> Upstream<LB> {
         let ver = self.lanes.version.0.load(Ordering::Acquire);
         let slot_idx = (self.instance_id as usize) & (TLS_LANE_CACHE_SIZE - 1);
         TLS_LANE_CACHE.with(|cell| {
-            // SAFETY: Single-threaded TLS cell; no re-entrancy within `clone_thread_endpoints`.
+            // SAFETY: Single-threaded TLS cell; no re-entrancy within `clone_thread_endpoints`,
+            // and `slot_idx < TLS_LANE_CACHE_SIZE` due to power-of-two bitmask.
             let slots = unsafe { &mut *cell.get() };
             let slot = unsafe { slots.get_unchecked_mut(slot_idx) };
             if slot.instance_id != self.instance_id || slot.version != ver {
@@ -295,53 +245,41 @@ impl<LB: LoadBalancer> Upstream<LB> {
         })
     }
 
-    /// Attaches custom health tracker configuration.
     pub fn with_health_config(mut self, config: HealthConfig) -> Self {
         self.health = Arc::new(HealthTracker::new(config));
         self
     }
 
-    /// Attaches an existing shared health tracker.
     pub fn with_health_tracker(mut self, tracker: Arc<HealthTracker>) -> Self {
         self.health = tracker;
         self
     }
 
-    // ------------------------------------------------------------------------
-    // Inspection & Metrics Getters
-    // ------------------------------------------------------------------------
-
-    /// Returns the logical upstream identifier.
     #[inline]
     pub fn id(&self) -> &str {
         &self.id
     }
 
-    /// Returns the upstream configured default protocol.
     #[inline]
     pub fn protocol(&self) -> &str {
         &self.protocol
     }
 
-    /// Returns the upstream configured timeouts.
     #[inline]
     pub fn timeouts(&self) -> &UpstreamTimeouts {
         &self.timeouts
     }
 
-    /// Returns the current active [`EndpointSet`] from discovery.
     #[inline]
     pub fn current_endpoints(&self) -> Arc<EndpointSet> {
         self.discovery.current_endpoints()
     }
 
-    /// Accesses the underlying health tracker.
     #[inline]
     pub fn health(&self) -> &Arc<HealthTracker> {
         &self.health
     }
 
-    /// Prunes health tracker state for endpoints that are no longer part of active discovery.
     pub fn prune_retired_endpoints(&self) {
         let current = self.discovery.current_endpoints();
         let active_addrs: HashSet<(u128, u16)> = current
@@ -352,7 +290,6 @@ impl<LB: LoadBalancer> Upstream<LB> {
         self.health.prune_unregistered(&active_addrs);
     }
 
-    /// Spawns a background maintenance worker that periodically prunes retired endpoint health state.
     pub fn spawn_maintenance_task(
         self: &Arc<Self>,
         interval: Duration,
@@ -371,11 +308,6 @@ impl<LB: LoadBalancer> Upstream<LB> {
         })
     }
 
-    // ------------------------------------------------------------------------
-    // Public Acquisition & Execution Entrypoints
-    // ------------------------------------------------------------------------
-
-    /// Selects a healthy endpoint address using the configured load balancer and selection context.
     #[inline]
     pub fn select_endpoint_with_context(
         &self,
@@ -407,16 +339,11 @@ impl<LB: LoadBalancer> Upstream<LB> {
         })
     }
 
-    /// Selects a healthy endpoint address using the configured load balancer.
     #[inline]
     pub fn select_endpoint(&self) -> std::result::Result<(u128, u16), UpstreamOutcome> {
         self.select_endpoint_with_context(&SelectionContext::NONE)
     }
 
-    /// Executes a protocol-specific asynchronous operation against a healthy target endpoint.
-    ///
-    /// Manages healthy candidate selection, health success/failure tracking, and automatic
-    /// failover if the operation encounters a network/connection failure.
     pub async fn execute<F, Fut, T, E>(
         &self,
         mut action: F,
@@ -511,16 +438,12 @@ impl<LB: LoadBalancer> Upstream<LB> {
     }
 }
 
-// ============================================================================
-// 3. Unit Tests
-// ============================================================================
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn test_upstream_round_robin_selection() {
+    async fn select_round_robin() {
         let discovery = Discovery::new_explicit(vec![
             Endpoint::from_v4([127, 0, 0, 1], 8080, 1),
             Endpoint::from_v4([127, 0, 0, 1], 8081, 1),
@@ -548,7 +471,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_upstream_execute_failover() {
+    async fn execute_failover() {
         let ep1_raw = Endpoint::from_v4([10, 0, 0, 1], 8080, 1);
         let ep2_raw = Endpoint::from_v4([10, 0, 0, 2], 8080, 1);
         let ep1 = (ep1_raw.ip, ep1_raw.port_be);
@@ -560,7 +483,6 @@ mod tests {
         let upstream = Upstream::new("test-up", "tcp", discovery, RoundRobin::new(), timeouts)
             .with_health_config(HealthConfig::passive_only(1, Duration::from_secs(10)));
 
-        // Execute action where ep1 fails but ep2 succeeds
         let res = upstream
             .execute(|ep| async move {
                 if ep == ep1 {
@@ -572,13 +494,12 @@ mod tests {
             .await;
 
         assert_eq!(res.unwrap(), "success");
-        // ep1 should be recorded as failed, ep2 as succeeded
         assert!(!upstream.health().is_healthy(&ep1));
         assert!(upstream.health().is_healthy(&ep2));
     }
 
     #[tokio::test]
-    async fn test_upstream_maintenance_and_prune() {
+    async fn prune_retired() {
         let ep1_raw = Endpoint::from_v4([10, 0, 0, 1], 8080, 1);
         let ep2_raw = Endpoint::from_v4([10, 0, 0, 2], 8080, 1);
         let ep2 = (ep2_raw.ip, ep2_raw.port_be);
@@ -597,11 +518,9 @@ mod tests {
             .with_health_config(health_config),
         );
 
-        // Populate health record for ep2
         upstream.health().record_failure(&ep2);
         assert!(upstream.health().has_record(&ep2));
 
-        // Prune retired endpoints
         discovery.update_endpoints(vec![ep1_raw], 2);
         upstream.prune_retired_endpoints();
         assert!(!upstream.health().has_record(&ep2));

@@ -1,14 +1,3 @@
-//! Velda Plugin Engine and Edge Extensions (`velda-plugin`).
-//!
-//! Provides extensible edge capabilities divided strictly across canonical pipeline phases:
-//! - **Traffic Phase Plugins**: Evaluated linearly within the request pipeline:
-//!   - [`pre_route`]: Evaluated immediately after downstream L7 decode, before route lookup.
-//!   - [`pre_upstream`]: Evaluated after route and endpoint selection, before upstream request dispatch.
-//!   - [`post_response`]: Evaluated on upstream responses before downstream frame encoding.
-//! - **Background Plugins**:
-//!   - [`background`]: Executed on Shadow Logistics Worker runtimes isolated from Data Plane workers
-//!     (e.g., Prometheus Exporter, Health Probes).
-
 pub mod background;
 pub mod capability;
 pub mod config;
@@ -25,9 +14,6 @@ pub mod task;
 pub mod validation;
 pub(crate) mod wire_baked;
 
-// Root exports are limited to the cross-phase orchestration surface.
-// Plugin types, configs and internal state are reached through their phase module
-// (e.g. `velda_plugin::pre_route::WafLitePlugin`) so the phase stays visible at call sites.
 pub use background::{BackgroundPlane, BackgroundPlugin};
 pub use capability::{AccessLevel, Direction, PluginCapability, SupportedProtocols};
 pub use config::{OutboundTlsConfig, PluginConfig};

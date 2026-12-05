@@ -13,11 +13,10 @@ use velda_sock::{Datagram, TcpListenerConfig, UdpSocket, UdpSocketConfig, raw_to
 const LOOPBACK_IP: u128 = v4_to_u128(u32::from_be_bytes([127, 0, 0, 1]));
 
 #[tokio::test]
-async fn test_tcp_ingress_multi_shard_accept_loop() {
+async fn tcp_sharded_accept() {
     let tcp_config = TcpListenerConfig::new()
         .with_reuseport(true)
         .with_concurrency_shards(4);
-
     let binding = TcpBinding::new("sharded-test", LOOPBACK_IP, 0, false).with_config(tcp_config);
 
     let ingress = Arc::new(TcpIngress::bind(binding).unwrap());
@@ -42,17 +41,15 @@ async fn test_tcp_ingress_multi_shard_accept_loop() {
         }
     });
 
-    // Concurrently connect 16 clients across the 4 listener shards
     let mut client_handles = Vec::new();
     for _ in 0..16 {
-        let handle = tokio::spawn(async move {
+        client_handles.push(tokio::spawn(async move {
             let mut stream = TcpStream::connect(bound_addr).await.unwrap();
             stream.write_all(b"test-req").await.unwrap();
             let mut ack = [0u8; 11];
             stream.read_exact(&mut ack).await.unwrap();
             assert_eq!(&ack, b"sharded-ack");
-        });
-        client_handles.push(handle);
+        }));
     }
 
     for h in client_handles {
@@ -61,7 +58,6 @@ async fn test_tcp_ingress_multi_shard_accept_loop() {
 
     assert_eq!(counter.load(Ordering::SeqCst), 16);
 
-    // Shutdown
     shutdown_tx.send(true).unwrap();
     while let Some(res) = tasks.join_next().await {
         res.unwrap();
@@ -69,7 +65,7 @@ async fn test_tcp_ingress_multi_shard_accept_loop() {
 }
 
 #[tokio::test]
-async fn test_udp_ingress_delivers_datagram_with_listener_id() {
+async fn udp_receive_loop() {
     let binding = UdpBinding::new("h3-ingress", LOOPBACK_IP, 0, true);
     let ingress = Arc::new(UdpIngress::bind(binding).unwrap());
     let (local_ip, local_port_be) = ingress.local_addr();
@@ -88,7 +84,6 @@ async fn test_udp_ingress_delivers_datagram_with_listener_id() {
             async move {
                 assert_eq!(&*listener_id, "h3-ingress");
                 assert_eq!(dgram.data(), b"QUIC-Client-Hello");
-
                 socket
                     .send_to(b"QUIC-Server-Hello", dgram.peer_ip, dgram.peer_port_be)
                     .await
@@ -100,9 +95,7 @@ async fn test_udp_ingress_delivers_datagram_with_listener_id() {
 
     tokio::time::sleep(Duration::from_millis(50)).await;
 
-    // Send packet using client UDP socket
     let client = UdpSocket::bind(LOOPBACK_IP, 0, UdpSocketConfig::default()).unwrap();
-
     client
         .send_to(b"QUIC-Client-Hello", local_ip, local_port_be)
         .await
@@ -120,7 +113,7 @@ async fn test_udp_ingress_delivers_datagram_with_listener_id() {
 }
 
 #[tokio::test]
-async fn test_udp_binding_and_datagram_response_roundtrip() {
+async fn udp_datagram_roundtrip() {
     let client = UdpSocket::bind(LOOPBACK_IP, 0, UdpSocketConfig::default()).unwrap();
     let server = Arc::new(UdpSocket::bind(LOOPBACK_IP, 0, UdpSocketConfig::default()).unwrap());
 
@@ -135,7 +128,6 @@ async fn test_udp_binding_and_datagram_response_roundtrip() {
         server.local_port_be,
         b"HTTP/3-Initial-Packet".to_vec(),
     );
-
     assert_eq!(
         (dgram.peer_ip, dgram.peer_port_be),
         (client.local_ip, client.local_port_be)

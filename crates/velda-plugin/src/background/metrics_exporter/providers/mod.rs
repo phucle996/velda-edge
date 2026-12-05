@@ -1,12 +1,3 @@
-//! Static-Dispatch Metrics Providers (`metrics_exporter::providers`).
-//!
-//! ```text
-//!   mode == "pull"                      ──► PrometheusExporter (HTTP/HTTPS GET /metrics + status_mask)
-//!   mode == "push" + EtpInstance.backend
-//!         ├─► EtpBackend::Otlp          ──► OtlpMetricsProvider (delta_since/cumulative + status_mask)
-//!         └─► EtpBackend::Statsd        ──► StatsdMetricsProvider (delta_since + status_mask)
-//! ```
-
 pub mod otlp;
 pub mod prometheus;
 pub mod statsd;
@@ -28,7 +19,6 @@ use self::otlp::OtlpMetricsProvider;
 use self::prometheus::PrometheusExporter;
 use self::statsd::StatsdMetricsProvider;
 
-/// Validated, pre-bound ETP handle paired with its resolved push metrics target configuration.
 #[derive(Clone)]
 pub enum EtpMetricsAttachment {
     Otlp {
@@ -64,7 +54,6 @@ impl EtpMetricsAttachment {
     }
 }
 
-/// Owned metrics provider ready to execute its pull scrape listener or push interval loop.
 pub enum MetricsProvider {
     Pull(Arc<PrometheusExporter>),
     Otlp(Box<OtlpMetricsProvider>),

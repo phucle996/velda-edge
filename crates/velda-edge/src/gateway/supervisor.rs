@@ -1,23 +1,8 @@
-//! Supervisor Control Plane Handle & Lifecycle Drain (`gateway::supervisor`).
-//!
-//! ```text
-//!   External tasks (IPC, hot reload, overload, plugins via reconcile_plugin_tasks)
-//!     └─► spawn_task(&supervisor, Task<F>) ──► direct rt_handle.spawn(F) [LLVM monomorphized]
-//!                                                    │
-//!   Shutdown signaled ───────────────────────────────┴─► wait_tasks_idle() drains active tasks cleanly
-//! ```
-//!
-//! Zero `mpsc` task channels and zero `dyn Future` boxing: `SupervisorHandle` wraps the
-//! control-plane Tokio handle directly with atomic `u8` `task_weight` + completion notification.
-
 use tokio::sync::watch;
 use velda_plugin::TaskHandle;
 
-/// Monomorphized task submission handle targeting `velda-supervisor` (`SCHED_OTHER`).
 pub type SupervisorHandle = TaskHandle;
 
-/// Creates the [`SupervisorHandle`] bound to the current control-plane Tokio runtime,
-/// installs it into `velda-plugin`'s dispatch hook, and spawns a shutdown drain waiter.
 pub fn spawn_supervisor(
     mut shutdown: watch::Receiver<bool>,
 ) -> (SupervisorHandle, tokio::task::JoinHandle<()>) {
@@ -35,7 +20,6 @@ pub fn spawn_supervisor(
                 }
             }
         }
-        // Wait for all supervisor tasks (e.g. IPC server socket unlink) to exit cleanly.
         let _ = tokio::time::timeout(
             std::time::Duration::from_secs(3),
             velda_plugin::wait_tasks_idle(&drain_handle),

@@ -1,8 +1,3 @@
-//! Upstream gRPC client connector powered by native `velda-http2` ([`Http2Client`]).
-//!
-//! Owns connection establishment, HTTP/2 client framing, and both Unary
-//! and Streaming request dispatch to physical backend endpoints.
-
 use std::time::Duration;
 
 use http::{Method, Uri};
@@ -13,7 +8,6 @@ use velda_tls::TlsClientEngine;
 use crate::config::GrpcConfig;
 use crate::outcome::GrpcOutcome;
 
-/// Active gRPC client connector to an upstream backend endpoint.
 #[derive(Clone)]
 pub struct GrpcUpstreamConnector {
     client: Http2Client,
@@ -21,26 +15,22 @@ pub struct GrpcUpstreamConnector {
 }
 
 impl GrpcUpstreamConnector {
-    /// Returns the physical backend `(ip: u128, port_be: u16)` if established to a socket target.
     #[inline(always)]
     pub fn target(&self) -> Option<(u128, u16)> {
         self.target
     }
 
-    /// Returns true if the underlying HTTP/2 connection is open and not draining (`GOAWAY`).
     #[inline(always)]
     pub fn is_healthy(&self) -> bool {
         self.client.is_healthy()
     }
 
-    /// Attaches the physical backend `(ip: u128, port_be: u16)` to a stream-handshaked connector.
     #[inline(always)]
     pub fn with_target(mut self, target_ip: u128, target_port_be: u16) -> Self {
         self.target = Some((target_ip, target_port_be));
         self
     }
 
-    /// Verifies that the underlying HTTP/2 connection is healthy and ready to accept streams.
     #[inline]
     pub async fn ready(&mut self) -> Result<(), GrpcOutcome> {
         if self.client.is_healthy() {
@@ -53,9 +43,6 @@ impl GrpcUpstreamConnector {
         }
     }
 
-    /// Establishes a new HTTP/2 connection to the upstream target backend endpoint.
-    ///
-    /// `tls` is `Some((engine, sni))` for TLS upstreams; gRPC strictly enforces ALPN `"h2"`.
     pub async fn connect(
         target_ip: u128,
         target_port_be: u16,
@@ -132,7 +119,6 @@ impl GrpcUpstreamConnector {
         })
     }
 
-    /// Performs the gRPC HTTP/2 client handshake over an arbitrary asynchronous I/O stream (e.g. RDMA stream).
     pub async fn handshake_stream<S>(
         stream: S,
         config: &GrpcConfig,
@@ -164,7 +150,6 @@ impl GrpcUpstreamConnector {
         })
     }
 
-    /// Submits a raw streaming gRPC request directly from [`HeaderWorkspace`] to the upstream backend.
     pub async fn open_stream(
         &self,
         method: Method,
@@ -178,7 +163,6 @@ impl GrpcUpstreamConnector {
             .map_err(GrpcOutcome::from_http2)
     }
 
-    /// Dispatches an upstream [`super::request::GrpcClientRequest`] and returns a [`super::response::GrpcClientResponse`].
     pub async fn invoke_client_request(
         &mut self,
         req: &super::request::GrpcClientRequest,
@@ -203,7 +187,6 @@ impl GrpcUpstreamConnector {
         .await
     }
 
-    /// Invokes a Unary gRPC request and returns the upstream [`L7Response`].
     pub async fn invoke_unary(
         &mut self,
         req: &L7Request,

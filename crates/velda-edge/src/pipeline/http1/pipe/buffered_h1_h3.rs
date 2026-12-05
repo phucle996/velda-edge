@@ -1,30 +1,3 @@
-//! # Pipeline Strategy: `buffered_h1_h3`
-//! ## L7 HTTP/1.1 Downstream ---> L7 HTTP/3 Upstream (Buffered QUIC Bridge)
-//!
-//! ```text
-//! [ Downstream Client (H1) ]          [ Velda Worker (Local Core) ]          [ Upstream Backend (H3/QUIC) ]
-//!            │                                      │                                      │
-//!            │── 1. Request Head (Expect: 100) ────►│                                      │
-//!            │◄─ 2. 100 Continue (unblock) ─────────┤                                      │
-//!            │── 3. Body Stream ───────────────────►│ ──► [ RAM Slab Pool ]                │
-//!            │                                      │     (No QUIC stream opened)          │
-//!            │                                      │                                      │
-//!            │                                      │── 4. acquire() ─────────────────────►│ (Lease warm QUIC conn)
-//!            │                                      │── 5. send_request(HEADERS + DATA) ──►│ (QPACK encoded frames)
-//!            │                                      │◄─ 6. Response HEADERS ───────────────┤ (QPACK decoded)
-//!            │                                      │◄─ 7. Response DATA (Body) ───────────┤
-//!            │                                      │                                      │
-//!            │                                      ├── 8. Post-Response Plugins           │
-//!            │                                      │── 9. QUIC stream closed ────────────►│ (Connection returns to pool)
-//!            │◄─ 10. writev [ Head + Body ] ────────┤                                      │
-//!            ▼                                      ▼                                      ▼
-//! ```
-//!
-//! ### Microarchitectural Invariants:
-//! - **Anti-Slowloris**: Downstream body 100% buffered in RAM before opening upstream QUIC stream.
-//! - **QUIC Zero-HOL**: Forwarded over an established HTTP/3 QUIC connection with independent packet streams.
-//! - **Zero-Copy Egress**: Vectored write (`write_vectored`) transmits HTTP/1.1 head + body in 1 syscall.
-
 use std::sync::Arc;
 
 use http::StatusCode;
@@ -41,7 +14,6 @@ use velda_http3::headers::sanitize_headers;
 use crate::pipeline::DownstreamMeta;
 use crate::upstream::Http3Upstream;
 
-/// Serves a buffered HTTP/1.1 downstream request bridged to an HTTP/3 QUIC backend.
 pub async fn serve<IO>(
     conn: &mut Http1ServerConnection<IO>,
     mut req_head: Http1ServerRequestHead,
@@ -54,7 +26,6 @@ pub async fn serve<IO>(
 where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    // 1. Handle Expect: 100-continue unblocking
     if req_head.is_expect_100_continue() && framing != Http1BodyFraming::Empty {
         if let Err(e) = conn.send_100_continue().await {
             tracing::debug!(error = %e, "Failed to send 100 Continue downstream");
@@ -63,7 +34,6 @@ where
         req_head.headers.remove(http::header::EXPECT);
     }
 
-    // 3. Read entire downstream body into RAM
     let body = match conn
         .read_body_into_slab(framing, Some(&meta.slab_pool))
         .await
@@ -97,14 +67,12 @@ where
         }
     };
 
-    // 4. Sanitize connection-specific headers forbidden by RFC 9114 §4.2 before H3 encoding
     sanitize_headers(&mut req_head.headers);
     let req_id = req_head
         .headers
         .get(&crate::pipeline::X_REQUEST_ID)
         .cloned();
 
-    // 5. Construct canonical L7Request
     let l7_req = L7Request::new(
         req_head.method,
         req_head.uri,
@@ -141,7 +109,6 @@ where
     conn.last_upstream_ip = __u_ip;
     conn.last_upstream_port_be = __u_port;
 
-    // 7. Send request directly with self-healing on connection close
     let mut pipe_res = client.send_request(l7_req.clone()).await;
     let mut _fresh_lease_guard = None;
     if pipe_res
@@ -173,7 +140,6 @@ where
                     .headers
                     .insert(crate::pipeline::X_REQUEST_ID, req_id.clone());
             }
-            // Fast-path guard: Bypasses post-response plugin chain if route has no hooks.
             if let Some(post_hooks) = &plan.post_response_hooks {
                 velda_plugin::run_post_response_plugins(
                     post_hooks,

@@ -1,10 +1,3 @@
-//! HTTP/2 protocol state transitions (`velda_http2::outcome`).
-//!
-//! ```text
-//!  Http2Outcome ──► internal_status() ──► InternalStatus::{BadRequest, PayloadTooLarge, UpstreamTimeout, UpstreamError}
-//!               └──► is_refused_or_goaway() ──► Pool eviction / 1-shot retry decision
-//! ```
-
 use std::fmt;
 
 use velda_core::InternalStatus;
@@ -12,7 +5,6 @@ use velda_core::InternalStatus;
 use crate::proto::H2ProtocolError;
 use crate::proto::frame::H2ErrorCode;
 
-/// Outcome states encountered during HTTP/2 protocol processing.
 #[derive(Debug)]
 pub enum Http2Outcome {
     Io(std::io::Error),
@@ -32,9 +24,6 @@ pub enum Http2Outcome {
 }
 
 impl Http2Outcome {
-    /// Returns true if this outcome indicates that the remote peer refused the stream,
-    /// sent GOAWAY, or closed the connection prior to processing (RFC 9113 §8.1.4),
-    /// making it safe to perform transparent 1-shot self-healing.
     pub fn is_refused_or_goaway(&self) -> bool {
         match self {
             Http2Outcome::ConnectionClosed | Http2Outcome::GoAway { .. } => true,
@@ -52,7 +41,6 @@ impl Http2Outcome {
         }
     }
 
-    /// Maps this HTTP/2 outcome to a canonical protocol-agnostic [`InternalStatus`].
     #[inline]
     pub fn internal_status(&self) -> InternalStatus {
         match self {

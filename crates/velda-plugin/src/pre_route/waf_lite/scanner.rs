@@ -1,47 +1,13 @@
-//! Zero-Regex Fast Byte Scanning and Anti-Evasion Normalization Engine for `waf_lite`.
-//!
-//! ```text
-//!  +─────────────────────────────────────────────────────────────────────────+
-//!  |                WAF_LITE BYTE STREAMING & ANTI-EVASION ENGINE            |
-//!  +─────────────────────────────────────────────────────────────────────────+
-//!  |                                                                         |
-//!  |  Input Slice (&[u8]): URI Path, Query, or Leading Body (<= 32 KB)       |
-//!  |                                │                                        |
-//!  |                                ▼                                        |
-//!  |                     [Fast-Path: needs_normalization]                    |
-//!  |                     (Checks '%', '+', uppercase, '/*', '--', '#')       |
-//!  |                         /                         \                     |
-//!  |                       NO                          YES                   |
-//!  |                       /                             \                   |
-//!  |           (Zero-Copy Direct)              (Stack Buffer <= 1024B)       |
-//!  |           AhoCorasick::find()             1. decode_percent_multi_pass  |
-//!  |                   │                          (up to 3 nested passes)    |
-//!  |                   │                       2. Stage A: AhoCorasick scan  |
-//!  |                   │                          (catches /*<script>*/)     |
-//!  |                   │                       3. compact_whitespace_comments|
-//!  |                   │                       4. Stage B: AhoCorasick scan  |
-//!  |                   │                          (catches UNION/**/SELECT)  |
-//!  |                   └───────────────┬───────────────┘                     |
-//!  |                                   ▼                                     |
-//!  |                          bool (Match / Clean)                           |
-//!  +─────────────────────────────────────────────────────────────────────────+
-//! ```
-
 use aho_corasick::{AhoCorasick, MatchKind};
 
 use crate::error::PluginError;
 
-/// High-performance SIMD multi-pattern Aho-Corasick matching engine for WAF Lite.
 #[derive(Clone, Debug)]
 pub struct WafMatcher {
     pattern_ac: Option<AhoCorasick>,
 }
 
 impl WafMatcher {
-    /// Compiles configured attack patterns into a SIMD-accelerated Aho-Corasick automaton.
-    ///
-    /// Normalizes each pattern (`trim` + ASCII lowercase) and deduplicates repeats.
-    /// An empty pattern list produces a no-op matcher with zero scanning overhead.
     pub fn new(patterns: &[String]) -> Result<Self, PluginError> {
         let mut normalized: Vec<String> = Vec::with_capacity(patterns.len());
         for pat in patterns {
@@ -69,19 +35,11 @@ impl WafMatcher {
         })
     }
 
-    /// Returns `true` if no patterns are configured in this matcher.
     #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.pattern_ac.is_none()
     }
 
-    /// Evaluates raw input bytes against all configured attack signatures with anti-evasion normalization.
-    ///
-    /// Executes in two defensive stages when comment/whitespace markers are present:
-    /// - **Stage A**: Scans percent-decoded, lowercased bytes *before* SQL comment stripping so
-    ///   attackers cannot hide XSS (`/*<script>*/`), Log4j (`/*${jndi:...}*/`), or RCE (`/*;whoami*/`) inside SQL comments.
-    /// - **Stage B**: Strips SQL inline/line comments (`/**/`, `--...\n`, `#...\n`) and collapses whitespace
-    ///   in-place to catch comment-fragmented SQLi (`UNION/**/SELECT`, `UNION--\nSELECT`).
     #[inline]
     pub fn check_bytes(&self, bytes: &[u8], convert_plus: bool) -> bool {
         let Some(ac) = &self.pattern_ac else {
@@ -123,7 +81,6 @@ impl WafMatcher {
     }
 }
 
-/// Converts a hex ASCII character to its 4-bit numeric value.
 #[inline(always)]
 fn hex_val(b: u8) -> Option<u8> {
     match b {
@@ -134,9 +91,6 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-/// Performs up to 3 passes of percent-decoding, ASCII lowercasing, and optional `+` to space conversion.
-/// Returns `(decoded_len, has_compaction_markers)` where `has_compaction_markers` indicates whether
-/// whitespace folding or SQL comment stripping is needed.
 #[inline]
 fn decode_percent_multi_pass(input: &[u8], convert_plus: bool, out: &mut [u8]) -> (usize, bool) {
     let mut i = 0;
@@ -229,13 +183,6 @@ fn decode_percent_multi_pass(input: &[u8], convert_plus: bool, out: &mut [u8]) -
     (len, has_compaction_markers)
 }
 
-/// In-place whitespace folding and SQL comment collapsing (`/* ... */`, `-- ...[\r\n]`, `# ...[\r\n]`).
-///
-/// Security invariants:
-/// 1. Comments never cross `&` (query parameter delimiter), `<` (HTML tag), or `$` (expression lookup),
-///    preventing cross-parameter comment smuggling (`?a=/*&id=union+select&b=*/`).
-/// 2. Single-line comments (`--` and `#`) only fold when terminated by `\n` or `\r`, preventing
-///    unterminated `-- ` from truncating the remainder of the query string.
 #[inline]
 fn compact_whitespace_and_comments(buf: &mut [u8], len: usize) -> usize {
     let mut r = 0;
@@ -243,7 +190,6 @@ fn compact_whitespace_and_comments(buf: &mut [u8], len: usize) -> usize {
     let mut last_was_space = false;
 
     while r < len {
-        // 1. Detect bounded SQL inline comment: /* ... */ (except MySQL /*! versioned execution)
         if buf[r] == b'/'
             && r + 1 < len
             && buf[r + 1] == b'*'
@@ -272,7 +218,6 @@ fn compact_whitespace_and_comments(buf: &mut [u8], len: usize) -> usize {
             }
         }
 
-        // 2. Detect SQL single-line comment: -- followed by [\r\n] within same parameter
         if buf[r] == b'-' && r + 1 < len && buf[r + 1] == b'-' {
             let mut end = r + 2;
             let mut has_newline = false;
@@ -300,7 +245,6 @@ fn compact_whitespace_and_comments(buf: &mut [u8], len: usize) -> usize {
             }
         }
 
-        // 3. Detect SQL single-line comment: # followed by [\r\n] within same parameter
         if buf[r] == b'#' {
             let mut end = r + 1;
             let mut has_newline = false;
@@ -346,7 +290,6 @@ fn compact_whitespace_and_comments(buf: &mut [u8], len: usize) -> usize {
     w
 }
 
-/// Fast-path inspector checking whether input bytes require any normalization.
 #[inline(always)]
 pub fn needs_normalization(bytes: &[u8], convert_plus: bool) -> bool {
     let mut prev_space = false;
@@ -468,7 +411,6 @@ mod tests {
         let matcher = WafMatcher::new(&["../".to_string(), "union select".to_string()]).unwrap();
         assert!(matcher.check_bytes(b"/static/%2e%2e%2fetc/passwd", false));
         assert!(matcher.check_bytes(b"id=1+UNION/**/SELECT+1", true));
-        // Pattern not in config must not match (WYCIWIS)
         assert!(!matcher.check_bytes(b"<script>alert(1)</script>", true));
     }
 }

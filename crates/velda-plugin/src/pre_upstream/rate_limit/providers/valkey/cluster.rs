@@ -1,12 +1,3 @@
-//! Valkey Cluster (`CRC16` shard grouping, parallel RTT + `-MOVED`/`-ASK`) executor (`cluster.rs`).
-//!
-//! ```text
-//!   push_cluster()
-//!     ├── ensure_initialized() -> crc16_slot(key) -> BTreeMap<node_idx, group>
-//!     ├── 1 shard: push_cluster_shard_batch() | >1 shard: parallel tokio::spawn
-//!     └── resolve KeyRedirect::Moved / KeyRedirect::Ask up to MAX_CLUSTER_REDIRECTS
-//! ```
-
 use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;

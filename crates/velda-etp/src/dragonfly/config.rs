@@ -1,10 +1,3 @@
-//! DragonflyDB ETP configuration parser (`DragonflyEtpConfig`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::Dragonfly)
-//!         └──► (host, port) [default 6379/6380] + username + password + db + key_prefix
-//! ```
-
 use serde::{Deserialize, Serialize};
 
 use crate::config::{EtpEntryConfig, EtpKind, EtpPoolSettings};

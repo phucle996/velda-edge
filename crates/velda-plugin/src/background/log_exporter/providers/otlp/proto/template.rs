@@ -1,42 +1,7 @@
-//! Direct Protobuf Wire Format Serializer (`otlp_log_shipper::proto::template`).
-//!
-//! ```text
-//! ┌────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                OTLP PROTOBUF PRE-BAKED WIRE SKELETON ARCHITECTURE                      │
-//! │                                                                                        │
-//! │               TelemetryRecord (64-byte integer scalar from SPSC Ring)                  │
-//! │             ┌─────────────────────────────────────────────────────────┐                │
-//! │             │ timestamp_sec: u32, duration_us: u32, peer_ip: u128 ... │                │
-//! │             └────────────────────────────┬────────────────────────────┘                │
-//! │                                          │                                             │
-//! │        ┌─────────────────────────────────┼─────────────────────────────────┐           │
-//! │        ▼                                 ▼                                 ▼           │
-//! │ [ Dual-Timestamp SIMD Store ]  [ Pre-Baked Wire Skeleton ]   [ 32-Hex Request ID SIMD ]│
-//! │   ts_nano = ts_sec * 10^9        Tags 3..5: Sev + Body(19B)    (ts_sec << 64) | entropy│
-//! │            │                     "HTTP access log" static                  │           │
-//! │            ▼                     + Request ID Prefix (18B)                 ▼           │
-//! │   _mm_set1_epi64x broadcast                  │                     _mm_shuffle_epi8    │
-//! │ ┌───────────────────────────┐                ▼                     ┌─────────────────┐ │
-//! │ │ Tag 1: time_unix_nano (8B)│     SKELETON_INFO/WARN/ERROR (45-46B)│ 32-Byte Hex     │ │
-//! │ │ Tag 2: obs_time_nano (8B) │     Vectorized Single Copy Splicing  │ Stamped In-place│ │
-//! │ └───────────────────────────┘                │                     └─────────────────┘ │
-//! │        │                                     │                             │           │
-//! │        └─────────────────────────────────────┼─────────────────────────────┘           │
-//! │                                              ▼                                         │
-//! │          Zero-Copy Wire Stream (Zero Prost AST, Zero Dynamic Body String)              │
-//! │ ┌────────┬──────────────┬──────────┬──────────────────────────┬──────────────────────┐ │
-//! │ │  0x12  │ 2-byte varint│ Tags 1&2 │ SKELETON: Sev + Body +   │ Tag 6: 13 KeyValues  │ │
-//! │ │ (tag 2)│ [backpatch]  │ fixed64  │ ReqId Prefix + 32-hex    │ Fast LUT / Varint    │ │
-//! │ └────────┴──────────────┴──────────┴──────────────────────────┴──────────────────────┘ │
-//! └────────────────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use velda_observability::{TelemetryBatch, TelemetryRecord};
 
-/// Canonical OpenTelemetry Schema URL byte constant (zero heap allocation).
 pub const OTLP_SCHEMA_URL: &[u8] = b"https://opentelemetry.io/schemas/1.26.0";
 
-/// Fast inline varint encoding for u64.
 #[inline(always)]
 pub fn write_varint(buf: &mut Vec<u8>, mut val: u64) {
     while val >= 0x80 {
@@ -46,7 +11,6 @@ pub fn write_varint(buf: &mut Vec<u8>, mut val: u64) {
     buf.push(val as u8);
 }
 
-/// Computes length in bytes of a varint without writing it.
 #[inline(always)]
 pub const fn varint_len(mut val: u64) -> usize {
     let mut len = 1;
@@ -57,56 +21,34 @@ pub const fn varint_len(mut val: u64) -> usize {
     len
 }
 
-/// Helper to serialize a Protobuf StringValue attribute:
-/// `KeyValue { key, value: Some(AnyValue { value: Some(StringValue(s)) }) }`
 #[inline(always)]
 fn write_str_attribute(buf: &mut Vec<u8>, field_tag: u8, key_wire_bytes: &[u8], s: &[u8]) {
-    let str_val_len = 1 + varint_len(s.len() as u64) + s.len(); // tag 0x0A + len + bytes
+    let str_val_len = 1 + varint_len(s.len() as u64) + s.len();
     let any_val_len = str_val_len;
     let kv_len = key_wire_bytes.len() + 1 + varint_len(any_val_len as u64) + any_val_len;
 
-    buf.push(field_tag); // 0x0A for Resource.attributes (field 1), 0x32 for LogRecord.attributes (field 6)
+    buf.push(field_tag);
     write_varint(buf, kv_len as u64);
     buf.extend_from_slice(key_wire_bytes);
-    buf.push(0x12); // KeyValue field 2
+    buf.push(0x12);
     write_varint(buf, any_val_len as u64);
-    buf.push(0x0A); // AnyValue field 1 (string_value)
+    buf.push(0x0A);
     write_varint(buf, s.len() as u64);
     buf.extend_from_slice(s);
 }
 
-// Pre-baked wire skeletons combining canonical opentelemetry.proto.logs.v1.LogRecord tags:
-// - Tag 2 (0x10): severity_number (enum/varint)
-// - Tag 3 (0x1A): severity_text (string)
-// - Tag 5 (0x2A): body (static "HTTP access log" AnyValue message)
-// - Tag 6 (0x32): repeated KeyValue attribute 0 ("request_id" key + AnyValue stringValue prefix)
-//
-// Lengths:
-// Body message: Tag 5 (0x2A), len 17 (0x11), Tag 1 (0x0A), len 15 (0x0F), "HTTP access log" -> 19 bytes.
-// Request ID prefix: Tag 6 (0x32), len 48 (0x30), Tag 1 (0x0A), len 10 (0x0A), "request_id", Tag 2 (0x12), len 34 (0x22), Tag 1 (0x0A), len 32 (0x20) -> 18 bytes.
-// Combined Body + ReqId prefix = 19 + 18 = 37 bytes.
-//
-// INFO: Tag 2 (0x10, 0x09), Tag 3 (0x1A, 0x04, "INFO") -> 8 bytes. Total = 8 + 37 = 45 bytes.
-// WARN: Tag 2 (0x10, 0x0D), Tag 3 (0x1A, 0x04, "WARN") -> 8 bytes. Total = 8 + 37 = 45 bytes.
-// ERROR: Tag 2 (0x10, 0x11), Tag 3 (0x1A, 0x05, "ERROR") -> 9 bytes. Total = 9 + 37 = 46 bytes.
 const SKELETON_INFO: &[u8] = b"\x10\x09\x1a\x04INFO\x2a\x11\x0a\x0fHTTP access log\x32\x30\x0a\x0arequest_id\x12\x22\x0a\x20";
 const SKELETON_WARN: &[u8] = b"\x10\x0d\x1a\x04WARN\x2a\x11\x0a\x0fHTTP access log\x32\x30\x0a\x0arequest_id\x12\x22\x0a\x20";
 const SKELETON_ERROR: &[u8] = b"\x10\x11\x1a\x05ERROR\x2a\x11\x0a\x0fHTTP access log\x32\x30\x0a\x0arequest_id\x12\x22\x0a\x20";
 
-// Pre-baked Protobuf IntValue attribute prefixes:
-// Format: [0x32, kv_len_placeholder, 0x0A, key_len, <key>, 0x12, any_val_len_placeholder, 0x18]
 const PRE_DURATION_NS: &[u8] = b"\x32\x00\x0a\x0bduration_ns\x12\x00\x18";
 const PRE_RESP_BODY_SIZE: &[u8] = b"\x32\x00\x0a\x17http.response.body.size\x12\x00\x18";
 const PRE_REQ_BODY_SIZE: &[u8] = b"\x32\x00\x0a\x16http.request.body.size\x12\x00\x18";
 const PRE_ROUTE_ID: &[u8] = b"\x32\x00\x0a\x0evelda.route_id\x12\x00\x18";
 const PRE_UA_MAJOR: &[u8] = b"\x32\x00\x0a\x18user_agent.major_version\x12\x00\x18";
 
-// Pre-baked Protobuf StringValue attribute prefix for client.address:
-// Format: [0x32, kv_len_placeholder, 0x0A, 0x0E, "client.address", 0x12, any_val_len_placeholder, 0x0A, str_len_placeholder]
 const PRE_CLIENT_ADDR: &[u8] = b"\x32\x00\x0a\x0eclient.address\x12\x00\x0a\x00";
 
-/// Upper bound of one raw-stamped LogRecord (worst-case enum names, IPv6, 184B URL, 10-byte varints).
-/// Verified by `test_max_log_record_fits_reserve`; the 2-byte length backpatch also caps it at 16 KiB.
 const MAX_LOG_RECORD_BYTES: usize = 1024;
 
 #[inline(always)]
@@ -122,7 +64,6 @@ unsafe fn write_varint_ptr(mut p: *mut u8, mut v: usize) -> *mut u8 {
     }
 }
 
-/// Ultra-fast raw pointer stamping of a Protobuf string KeyValue attribute directly into output stream.
 #[inline(always)]
 unsafe fn stamp_str_attribute(p: *mut u8, key_wire_bytes: &[u8], s: &[u8]) -> *mut u8 {
     unsafe {
@@ -130,20 +71,19 @@ unsafe fn stamp_str_attribute(p: *mut u8, key_wire_bytes: &[u8], s: &[u8]) -> *m
         let any_val_len = 1 + varint_len(s_len as u64) + s_len;
         let kv_len = key_wire_bytes.len() + 1 + varint_len(any_val_len as u64) + any_val_len;
 
-        *p = 0x32; // Tag 6 (KeyValue attribute)
+        *p = 0x32;
         let mut cur = write_varint_ptr(p.add(1), kv_len);
         core::ptr::copy_nonoverlapping(key_wire_bytes.as_ptr(), cur, key_wire_bytes.len());
         cur = cur.add(key_wire_bytes.len());
-        *cur = 0x12; // Tag 2 (value)
+        *cur = 0x12;
         cur = write_varint_ptr(cur.add(1), any_val_len);
-        *cur = 0x0A; // Tag 1 (string_value)
+        *cur = 0x0A;
         cur = write_varint_ptr(cur.add(1), s_len);
         core::ptr::copy_nonoverlapping(s.as_ptr(), cur, s_len);
         cur.add(s_len)
     }
 }
 
-/// Ultra-fast raw pointer stamping of an integer attribute directly into output stream.
 #[inline(always)]
 unsafe fn stamp_int_attribute(p: *mut u8, prefix: &[u8], val: u64) -> *mut u8 {
     unsafe {
@@ -177,7 +117,6 @@ unsafe fn stamp_int_attribute(p: *mut u8, prefix: &[u8], val: u64) -> *mut u8 {
     }
 }
 
-/// Ultra-fast raw pointer stamping of client.address attribute.
 #[inline(always)]
 unsafe fn stamp_ip_attribute(p: *mut u8, peer_ip: u128) -> *mut u8 {
     unsafe {
@@ -197,7 +136,6 @@ unsafe fn stamp_ip_attribute(p: *mut u8, peer_ip: u128) -> *mut u8 {
     }
 }
 
-/// Pre-baked binary wire envelope for OTLP gRPC Protobuf logs.
 #[derive(Debug, Clone)]
 pub struct OtlpProtoWireEnvelope {
     pub resource_wire: Vec<u8>,
@@ -205,7 +143,6 @@ pub struct OtlpProtoWireEnvelope {
 }
 
 impl OtlpProtoWireEnvelope {
-    /// Constructs a new wire envelope, pre-baking static Resource, Scope, and schema URL.
     pub fn new(service_name: &str) -> Self {
         let mut resource_payload = Vec::new();
         write_str_attribute(
@@ -227,19 +164,14 @@ impl OtlpProtoWireEnvelope {
             b"rust",
         );
 
-        // ResourceLogs wire:
-        // tag 1 (0x0A) -> Resource
         let mut resource_wire = Vec::new();
         resource_wire.push(0x0A);
         write_varint(&mut resource_wire, resource_payload.len() as u64);
         resource_wire.extend_from_slice(&resource_payload);
-        // tag 3 (0x1A) -> schema_url
         resource_wire.push(0x1A);
         write_varint(&mut resource_wire, OTLP_SCHEMA_URL.len() as u64);
         resource_wire.extend_from_slice(OTLP_SCHEMA_URL);
 
-        // ScopeLogs wire prefix:
-        // tag 1 (0x0A) -> Scope ("velda.access_log")
         let mut scope_payload = Vec::new();
         scope_payload.push(0x0A);
         write_varint(&mut scope_payload, 16);
@@ -252,7 +184,6 @@ impl OtlpProtoWireEnvelope {
         scope_wire.push(0x0A);
         write_varint(&mut scope_wire, scope_payload.len() as u64);
         scope_wire.extend_from_slice(&scope_payload);
-        // tag 3 (0x1A) -> schema_url
         scope_wire.push(0x1A);
         write_varint(&mut scope_wire, OTLP_SCHEMA_URL.len() as u64);
         scope_wire.extend_from_slice(OTLP_SCHEMA_URL);
@@ -263,7 +194,6 @@ impl OtlpProtoWireEnvelope {
         }
     }
 
-    /// Serializes a single [`TelemetryRecord`] directly into `out` with pre-baked wire skeleton and SIMD stamping.
     #[inline(always)]
     pub fn encode_log_record_wire(&self, rec: &TelemetryRecord, out: &mut Vec<u8>) {
         out.reserve(MAX_LOG_RECORD_BYTES);
@@ -277,13 +207,11 @@ impl OtlpProtoWireEnvelope {
             let base_ptr = out.as_mut_ptr().add(out.len());
             let mut p = base_ptr;
 
-            // Repeated LogRecord header (tag 2 = 0x12) + 2 bytes for length varint placeholder
             *p = 0x12;
             let len_ptr = p.add(1);
             p = p.add(3);
             let start_rec = p;
 
-            // 1. Dual-timestamp (18 bytes): time_unix_nano (tag 1, fixed64 = 0x09) & observed_time_unix_nano (tag 11, fixed64 = 0x59)
             #[cfg(target_arch = "x86_64")]
             {
                 use core::arch::x86_64::*;
@@ -303,7 +231,6 @@ impl OtlpProtoWireEnvelope {
                 p = p.add(18);
             }
 
-            // 2. Pre-baked wire skeleton: Severity + Body + Request ID attribute prefix
             let skeleton = if internal_status.is_server_error() {
                 SKELETON_ERROR
             } else if internal_status.is_aborted() {
@@ -314,12 +241,10 @@ impl OtlpProtoWireEnvelope {
             core::ptr::copy_nonoverlapping(skeleton.as_ptr(), p, skeleton.len());
             p = p.add(skeleton.len());
 
-            // 3. Stamping request_id: exactly 32 lowercase hex characters via SSSE3 PSHUFB SIMD
             let hex_bytes = velda_core::request_id::format_hex32_bytes(req_hi, req_lo);
             core::ptr::copy_nonoverlapping(hex_bytes.as_ptr(), p, 32);
             p = p.add(32);
 
-            // 4. Attribute 1 & 2: downstream_protocol & upstream_protocol
             p = stamp_str_attribute(
                 p,
                 b"\x0a\x13downstream_protocol",
@@ -331,44 +256,32 @@ impl OtlpProtoWireEnvelope {
                 rec.upstream_protocol().as_bytes(),
             );
 
-            // 5. Attribute 2: http.request.method
             p = stamp_str_attribute(p, b"\x0a\x13http.request.method", rec.method.as_bytes());
 
-            // 6. Attribute 3: url
             p = stamp_str_attribute(p, b"\x0a\x03url", rec.url().as_bytes());
 
-            // 7. Attribute 4: velda.internal_status
             p = stamp_str_attribute(
                 p,
                 b"\x0a\x15velda.internal_status",
                 internal_status.as_bytes(),
             );
 
-            // 8. Attribute 5: duration_ns
             p = stamp_int_attribute(p, PRE_DURATION_NS, rec.duration_ns);
 
-            // 9. Attribute 6: http.response.body.size
             p = stamp_int_attribute(p, PRE_RESP_BODY_SIZE, rec.bytes_tx as u64);
 
-            // 10. Attribute 7: http.request.body.size
             p = stamp_int_attribute(p, PRE_REQ_BODY_SIZE, rec.bytes_rx as u64);
 
-            // 11. Attribute 8: velda.route_id
             p = stamp_int_attribute(p, PRE_ROUTE_ID, rec.route_id as u64);
 
-            // 12. Attribute 9: client.address
             p = stamp_ip_attribute(p, rec.peer_ip);
 
-            // 13. Attribute 10: user_agent.family
             p = stamp_str_attribute(p, b"\x0a\x11user_agent.family", rec.ua_family.as_bytes());
 
-            // 15. Attribute 12: user_agent.major_version
             p = stamp_int_attribute(p, PRE_UA_MAJOR, rec.ua_major_version as u64);
 
-            // 16. Attribute 13: user_agent.os
             p = stamp_str_attribute(p, b"\x0a\x0duser_agent.os", rec.ua_os.as_bytes());
 
-            // 17. Backpatch length of LogRecord:
             let rec_len = p as usize - start_rec as usize;
             *len_ptr = (rec_len as u8 & 0x7F) | 0x80;
             *len_ptr.add(1) = (rec_len >> 7) as u8;
@@ -378,7 +291,6 @@ impl OtlpProtoWireEnvelope {
         }
     }
 
-    /// Serializes a batch of [`TelemetryRecord`] directly into compliant Protobuf wire bytes (`out`).
     #[inline(always)]
     pub fn format_records_wire(
         &self,
@@ -421,10 +333,10 @@ impl OtlpProtoWireEnvelope {
         let total_root_len = 1 + varint_len(res_payload_len as u64) + res_payload_len;
         out.reserve(total_root_len);
 
-        out.push(0x0A); // ExportLogsServiceRequest field 1 (repeated ResourceLogs)
+        out.push(0x0A);
         write_varint(out, res_payload_len as u64);
         out.extend_from_slice(&self.resource_wire);
-        out.push(0x12); // ResourceLogs field 2 (repeated ScopeLogs)
+        out.push(0x12);
         write_varint(out, scope_payload_len as u64);
         out.extend_from_slice(&self.scope_wire);
         out.extend_from_slice(records_buf);
@@ -471,7 +383,6 @@ mod tests {
         assert!(!out.is_empty());
         assert_eq!(out[0], 0x0A);
 
-        // Decode wire bytes back through official Prost model to verify 100% standard compliance
         let decoded =
             ExportLogsServiceRequest::decode(&out[..]).expect("Valid OTLP Protobuf wire format");
         assert_eq!(decoded.resource_logs.len(), 1);
@@ -485,11 +396,9 @@ mod tests {
         assert_eq!(scope_logs.log_records.len(), 1);
         let log_rec = &scope_logs.log_records[0];
 
-        // Verify timestamps
         assert_eq!(log_rec.time_unix_nano, 1_710_000_000_000_000_000);
         assert_eq!(log_rec.observed_time_unix_nano, 1_710_000_000_000_000_000);
 
-        // Verify body is static "HTTP access log"
         assert_eq!(
             log_rec.body.as_ref().and_then(|b| b.value.as_ref()),
             Some(&any_value::Value::StringValue(
@@ -497,7 +406,6 @@ mod tests {
             ))
         );
 
-        // Verify attributes
         assert_eq!(log_rec.attributes.len(), 14);
         assert_eq!(log_rec.attributes[0].key, "request_id");
         assert_eq!(log_rec.attributes[1].key, "downstream_protocol");
@@ -513,7 +421,6 @@ mod tests {
             panic!("request_id attribute is not string");
         }
 
-        // Anti-circular check: decode with canonical upstream opentelemetry-proto generated schema
         let official = <opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest as prost_otlp::Message>::decode(&out[..])
             .expect("Must decode cleanly against official OpenTelemetry proto schema");
         assert_eq!(official.resource_logs.len(), 1);

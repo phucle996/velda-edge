@@ -4,7 +4,7 @@ use velda_core::TransportProtocol;
 use velda_sock::{Connection, next_connection_id, socket_addr_to_raw};
 
 #[tokio::test]
-async fn test_connection_io_and_byte_counters() {
+async fn connection_io() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server_addr = listener.local_addr().unwrap();
 
@@ -42,7 +42,7 @@ async fn test_connection_io_and_byte_counters() {
 }
 
 #[tokio::test]
-async fn test_connection_context_and_l4_request() {
+async fn connection_l4_request() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server_addr = listener.local_addr().unwrap();
 
@@ -63,13 +63,10 @@ async fn test_connection_context_and_l4_request() {
     assert_eq!(l4_req.peer_port_be, peer_port_be);
     assert_eq!(l4_req.local_ip, local_ip);
     assert_eq!(l4_req.local_port_be, local_port_be);
-
-    assert_eq!(l4_req.connection_id, id);
-    assert_eq!(l4_req.peer_ip, peer_ip);
 }
 
 #[tokio::test]
-async fn test_connection_split_halves() {
+async fn connection_split() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server_addr = listener.local_addr().unwrap();
 
@@ -100,7 +97,7 @@ async fn test_connection_split_halves() {
 }
 
 #[tokio::test]
-async fn test_connection_async_read_write_trait() {
+async fn connection_async_traits() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server_addr = listener.local_addr().unwrap();
 
@@ -117,13 +114,11 @@ async fn test_connection_async_read_write_trait() {
     let (stream, _) = listener.accept().await.unwrap();
     let mut conn = Connection::from_stream(stream).unwrap();
 
-    // Read using AsyncReadExt trait methods
     let mut buf = [0u8; 10];
     conn.read_exact(&mut buf).await.unwrap();
     assert_eq!(&buf, b"trait test");
     assert_eq!(conn.bytes_read(), 10);
 
-    // Write using AsyncWriteExt trait methods
     conn.write_all(b"trait test response").await.unwrap();
     conn.shutdown().await.unwrap();
     assert_eq!(conn.bytes_written(), 19);
@@ -132,7 +127,7 @@ async fn test_connection_async_read_write_trait() {
 }
 
 #[tokio::test]
-async fn test_connection_into_inner() {
+async fn connection_into_inner() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server_addr = listener.local_addr().unwrap();
 
@@ -154,7 +149,7 @@ async fn test_connection_into_inner() {
 }
 
 #[test]
-fn test_monotonic_connection_id_generator() {
+fn next_id_monotonic() {
     let id1 = next_connection_id();
     let id2 = next_connection_id();
     let id3 = next_connection_id();

@@ -1,10 +1,3 @@
-//! RESP2 wire codec and lease round-trip (`codec.rs`) for `api_metering` Redis client.
-//!
-//! ```text
-//!   encode_hincrby_batch() ──► [*1 ASKING?] *4 HINCRBY <key> <acc_hash> <delta> ...
-//!   send_hincrby_on_lease() ─► write + CRLF parse loop ─► Values / -MOVED / -ASK
-//! ```
-
 use std::io::ErrorKind;
 use std::time::Duration;
 
@@ -34,8 +27,6 @@ pub(crate) fn encode_hincrby_batch(
     with_asking: bool,
     out: &mut Vec<u8>,
 ) {
-    // Pre-bake the invariant per-command RESP2 prefix once per batch:
-    // `[ASKING] *4\r\n$7\r\nHINCRBY\r\n$<klen>\r\n<key>\r\n$`
     let mut prefix = Vec::with_capacity(48 + key.len());
     {
         let mut pw = BakedWire::new(&mut prefix);

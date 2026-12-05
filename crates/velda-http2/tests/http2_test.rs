@@ -61,7 +61,6 @@ async fn test_http2_server_and_client_roundtrip() {
 async fn test_http2_multiplexing_concurrent_streams() {
     let (client_io, server_io) = duplex(128 * 1024);
 
-    // Client spawns 4 concurrent streams simultaneously over the same H2 connection
     tokio::spawn(async move {
         let (client, h2_conn) = h2::client::handshake(client_io).await.unwrap();
         tokio::spawn(async move {
@@ -96,7 +95,6 @@ async fn test_http2_multiplexing_concurrent_streams() {
         .await
         .unwrap();
 
-    // Server accepts 4 concurrent streams and processes each in an independent task
     let mut tasks = tokio::task::JoinSet::new();
     for _ in 0..4 {
         let (h2_req, mut responder) = server_conn.accept_h2_request().await.unwrap().unwrap();
@@ -136,13 +134,11 @@ async fn test_http2_payload_limit_enforcement() {
             .unwrap();
 
         let (resp_fut, mut send_stream) = client.send_request(req, false).unwrap();
-        // Send 100 bytes
         let data = Bytes::from(vec![b'A'; 100]);
         send_stream.send_data(data, true).unwrap();
         let _ = resp_fut.await;
     });
 
-    // Limit maximum body size to 50 bytes
     let mut tight_config = TEST_CONFIG;
     tight_config.max_body_size = 50;
     let mut server_conn = Http2ServerConnection::handshake(server_io, tight_config)
@@ -210,7 +206,6 @@ async fn test_http2_upstream_connector() {
 async fn test_http2_server_streaming_sse() {
     let (client_io, server_io) = duplex(64 * 1024);
 
-    // Client requests SSE stream and receives 3 progressive events
     let client_task = tokio::spawn(async move {
         let (mut client, h2_conn) = h2::client::handshake(client_io).await.unwrap();
         tokio::spawn(async move {
@@ -278,7 +273,6 @@ async fn test_http2_server_streaming_sse() {
             stream_sender.finish().unwrap();
         });
 
-        // Drive the connection while the stream transmits
         while let Ok(Some(_)) = server_conn.accept_h2_request().await {}
         stream_task.await.unwrap();
     });
@@ -350,7 +344,6 @@ async fn test_http2_client_streaming_upload() {
                 .unwrap();
         });
 
-        // Drive the connection while chunks arrive
         while let Ok(Some(_)) = server_conn.accept_h2_request().await {}
         recv_task.await.unwrap();
     });
@@ -421,7 +414,6 @@ async fn test_head_and_no_body_status_invariants() {
             let _ = h2_conn.await;
         });
 
-        // 1. HEAD request
         let req_head = http::Request::builder()
             .method("HEAD")
             .uri("https://example.com/item")
@@ -431,10 +423,8 @@ async fn test_head_and_no_body_status_invariants() {
         let (parts, mut body) = resp_fut.await.unwrap().into_parts();
         assert_eq!(parts.status, StatusCode::OK);
         assert_eq!(parts.headers.get("content-length").unwrap(), "1024");
-        // Must receive END_STREAM immediately without DATA frame
         assert!(body.data().await.is_none());
 
-        // 2. 204 No Content response
         let req_204 = http::Request::builder()
             .method("DELETE")
             .uri("https://example.com/item")
@@ -445,7 +435,6 @@ async fn test_head_and_no_body_status_invariants() {
         assert_eq!(parts.status, StatusCode::NO_CONTENT);
         assert!(body.data().await.is_none());
 
-        // 3. 304 Not Modified response
         let req_304 = http::Request::builder()
             .method("GET")
             .uri("https://example.com/item")
@@ -461,7 +450,6 @@ async fn test_head_and_no_body_status_invariants() {
         .await
         .unwrap();
 
-    // 1. Handle HEAD: send response with content-length but Body::Empty
     let (_req, mut responder) = server_conn.accept_request().await.unwrap().unwrap();
     let resp = velda_core::L7Response::new(
         StatusCode::OK,
@@ -475,13 +463,11 @@ async fn test_head_and_no_body_status_invariants() {
     );
     responder.send_response(&resp).unwrap();
 
-    // 2. Handle 204: send response with 204 status even if Body::Bytes is provided
     let (_req, mut responder) = server_conn.accept_request().await.unwrap().unwrap();
     let resp =
         velda_core::L7Response::from_bytes(StatusCode::NO_CONTENT, b"must-be-ignored".to_vec());
     responder.send_response(&resp).unwrap();
 
-    // 3. Handle 304: send response with 304 status
     let (_req, mut responder) = server_conn.accept_request().await.unwrap().unwrap();
     let resp = velda_core::L7Response::new(
         StatusCode::NOT_MODIFIED,
@@ -530,7 +516,7 @@ async fn test_streaming_response_and_trailers() {
 
     let mut headers = HeaderWorkspace::empty(0);
     headers.insert("x-custom-stream", "active".parse().unwrap());
-    headers.insert("connection", "keep-alive".parse().unwrap()); // should be stripped
+    headers.insert("connection", "keep-alive".parse().unwrap());
 
     let mut stream_sender = responder
         .send_stream_response(StatusCode::OK, &headers)
@@ -547,7 +533,7 @@ async fn test_streaming_response_and_trailers() {
 
     let mut trailers = HeaderWorkspace::empty(4);
     trailers.insert("grpc-status", "0".parse().unwrap());
-    trailers.insert("connection", "close".parse().unwrap()); // should be stripped
+    trailers.insert("connection", "close".parse().unwrap());
     stream_sender.send_trailers(trailers).unwrap();
 }
 
@@ -600,7 +586,6 @@ async fn test_http2_consume_all_into_slab_lifecycle() {
             .unwrap();
 
         let (resp_fut, mut send_stream) = client.send_request(req, false).unwrap();
-        // Send in 2 separate chunks to verify multi-frame coalescing into slab
         send_stream
             .send_data(Bytes::copy_from_slice(&payload[..30]), false)
             .unwrap();
@@ -667,7 +652,6 @@ async fn test_http2_stateless_early_error_and_normal_interop() {
         assert_eq!(parts1.headers.get("alt-svc").unwrap(), "h3=\":443\"; ma=60");
         assert!(body1.data().await.is_none());
 
-        // Subsequent request on same connection must still work with dynamic HPACK compression
         let req_ok = http::Request::builder()
             .method("GET")
             .uri("https://example.com/ok")

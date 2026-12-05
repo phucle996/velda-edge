@@ -1,11 +1,3 @@
-//! PostgreSQL wire v3 frame encoder & pipelined response parser (`wire.rs`) for `rate_limit`.
-//!
-//! ```text
-//!   Simple Query:   const PG_DDL_WIRE (.rodata)
-//!   Extended Query: const PG_PARSE_SYNC_WIRE (.rodata) -> N × Bind('B')+Execute('E') + Sync('S')
-//!   Response loop:  buffered 4KB reads -> 'D' (DataRow u64) .. 'C'/'Z' -> Vec<Option<u64>>
-//! ```
-
 use std::io::{Error, ErrorKind};
 
 use velda_etp::EtpError;
@@ -13,10 +5,8 @@ use velda_etp::connect::EtpStream;
 
 use crate::wire_baked::{BakedWire, PG_EXECUTE_SYNC_TAIL};
 
-/// Appends `'B'` (`Bind`) + `'E'` (`Execute`) without `'S'` (`Sync`) for batch pipelining.
 pub(crate) fn append_bind_execute(buf: &mut Vec<u8>, params: &[&[u8]]) {
     let params_bytes: usize = params.iter().map(|p| 4 + p.len()).sum();
-    // 'B' | i32 len | portal=""\0 | stmt=""\0 | i16 n_fmts=0 | i16 n_params | params... | i16 n_res_fmts=0
     let bind_len = 4 + 1 + 1 + 2 + 2 + params_bytes + 2;
     let mut w = BakedWire::new(buf);
     w.push_byte(b'B');
@@ -31,7 +21,6 @@ pub(crate) fn append_bind_execute(buf: &mut Vec<u8>, params: &[&[u8]]) {
     w.push_chunk(&PG_EXECUTE_SYNC_TAIL[..10]);
 }
 
-/// Appends `'S'` (`Sync`) frame terminator at the end of a pipelined Extended Query batch.
 #[inline]
 pub(crate) fn append_sync(buf: &mut Vec<u8>) {
     buf.extend_from_slice(&PG_EXECUTE_SYNC_TAIL[10..]);
@@ -89,7 +78,6 @@ impl PgReader {
         Ok((msg_type, body))
     }
 
-    /// Reads pipelined Extended Query responses until `'Z'` (`ReadyForQuery`).
     pub(crate) async fn read_pipelined_until_ready(
         &mut self,
         stream: &mut EtpStream,

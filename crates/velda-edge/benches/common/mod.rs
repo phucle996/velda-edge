@@ -1,5 +1,3 @@
-//! Shared test fixtures, memory tracking allocator, and mock generators for velda-edge benchmarks.
-
 #![allow(dead_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -23,10 +21,6 @@ use velda_sync::post_sync::upstream::{
     EndpointConfig, LoadBalancerConfig, UpstreamConfig, UpstreamProtocolConfig, UpstreamTimeouts,
     compile_upstreams_to_binary,
 };
-
-// ============================================================================
-// Memory Tracking Allocator
-// ============================================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AllocSnapshot {
@@ -104,10 +98,6 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 }
 
-// ============================================================================
-// Formatting Helpers
-// ============================================================================
-
 pub fn format_bytes(bytes: usize) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
@@ -130,10 +120,6 @@ pub fn format_duration(d: Duration) -> String {
         format!("{:.2} s", d.as_secs_f64())
     }
 }
-
-// ============================================================================
-// Fast Deterministic PRNG for Benchmarks (Zero External Crate Dependencies)
-// ============================================================================
 
 pub struct FastRng {
     state: u64,
@@ -164,10 +150,6 @@ impl FastRng {
         (self.next_u64() as usize) % max
     }
 }
-
-// ============================================================================
-// Fixture Generators
-// ============================================================================
 
 pub fn build_mock_listeners(count: usize) -> Vec<ListenerConfig> {
     let mut listeners = Vec::with_capacity(count);

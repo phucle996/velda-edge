@@ -1,9 +1,3 @@
-//! Lock-free AWS Secrets Manager ETP connection pool (`AwsSecretsManagerEtp`).
-//!
-//! ```text
-//!   AwsSecretsManagerEtp::warm() / acquire() ──► StreamPool ──► StreamLease
-//! ```
-
 use std::fmt;
 use std::sync::Arc;
 
@@ -12,7 +6,6 @@ use crate::config::EtpEntryConfig;
 use crate::error::EtpError;
 use crate::stream_pool::{StreamLease, StreamPool};
 
-/// Bounded pool of TLS connections to an AWS Secrets Manager endpoint.
 pub struct AwsSecretsManagerEtp {
     pub config: AwsSecretsManagerEtpConfig,
     pub pool: Arc<StreamPool>,

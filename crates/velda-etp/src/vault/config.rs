@@ -1,12 +1,3 @@
-//! HashiCorp Vault / OpenBao ETP configuration parser (`VaultEtpConfig`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::Vault)
-//!         ├──► endpoint / host / port / host_header
-//!         ├──► namespace (X-Vault-Namespace)
-//!         └──► auth: None | Token | AppRole { role_id, secret_id, auth_mount }
-//! ```
-
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
@@ -19,7 +10,6 @@ fn default_approle_mount() -> String {
     "approle".to_string()
 }
 
-/// Connection-layer authentication configuration for Vault / OpenBao.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum VaultAuthConfig {
@@ -36,7 +26,6 @@ pub enum VaultAuthConfig {
     },
 }
 
-/// Tailored connection configuration for a HashiCorp Vault / OpenBao cluster.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultEtpConfig {
     pub id: String,
@@ -51,7 +40,6 @@ pub struct VaultEtpConfig {
 }
 
 impl VaultEtpConfig {
-    /// Parses a [`VaultEtpConfig`] from a validated [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         if entry.kind != EtpKind::Vault {
             return Err(EtpError::KindMismatch {

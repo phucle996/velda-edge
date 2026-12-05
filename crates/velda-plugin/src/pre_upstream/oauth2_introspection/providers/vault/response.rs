@@ -1,14 +1,3 @@
-//! HashiCorp Vault Response Evaluator & Direct Cache Commit (`providers::vault::response`).
-//!
-//! ```text
-//!   client::request_raw() -> VaultRawResponse
-//!        ├─ HTTP 400 | 404 | (403 & !svc_tok) ──► store_negative_on_lane -> Unauthorized
-//!        ├─ HTTP !2xx                         ──► ColdOutcome::Unavailable
-//!        └─ HTTP 200..300:
-//!             ├─ `is_oidc_introspect`         ──► Parse RFC 7662 JSON -> Direct Cache Commit
-//!             └─ `/v1/auth/token/lookup*`     ──► Map `data.{entity_id, display_name, policies, ttl}`
-//! ```
-
 use std::sync::Arc;
 
 use http::header::HeaderValue;
@@ -81,7 +70,6 @@ struct NormalizedVaultClaims {
     raw_claims: FxHashMap<String, serde_json::Value>,
 }
 
-/// Fetches, decodes, evaluates, and directly caches a Vault token lookup or OIDC decision.
 pub async fn execute(vault: &VaultEtp, call: &IntrospectionCall<'_>) -> (Option<u64>, ColdOutcome) {
     let Ok(raw) = request_raw(vault, call.params, call.token).await else {
         return (None, ColdOutcome::Unavailable);
@@ -111,7 +99,6 @@ pub async fn execute(vault: &VaultEtp, call: &IntrospectionCall<'_>) -> (Option<
     (exp_opt, outcome)
 }
 
-/// Refreshes a Vault stale entry in Shadow and updates `call.target_lane` directly.
 pub async fn revalidate(vault: &VaultEtp, call: &IntrospectionCall<'_>) {
     let Ok(raw) = request_raw(vault, call.params, call.token).await else {
         call.cache

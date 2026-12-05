@@ -1,11 +1,3 @@
-//! Persistent HTTP/3 QUIC State Machine Engine Container.
-//!
-//! Architectural Invariant:
-//! Active HTTP/3 QUIC state machine engines persist across configuration reloads.
-//! When routes, upstreams, or plugins reload, active client QUIC connections
-//! are NOT disconnected; new incoming requests on existing connections seamlessly
-//! evaluate against the latest swapped runtime snapshot.
-
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -21,50 +13,31 @@ use velda_tls::TlsServerEngine;
 use crate::error::EdgeError;
 use crate::runtime::SharedRuntime;
 
-/// Streaming pipeline depth (number of chunks permitted in flight per stream).
-///
-/// Depth 1 enforces strict O(1) flow-control backpressure: the upstream reader only fetches
-/// chunk N+1 after chunk N has been accepted by Quinn or transmitted over the wire.
-/// Because Quinn internally manages pacing, congestion windows, and packet flight buffers,
-/// an application-layer depth of 1 prevents memory ballooning and avoids out-of-order chunk races.
 pub const STREAM_PIPELINE_DEPTH: usize = 1;
 
-/// Channel capacity for worker response messages across active streams on a single CPU core.
-/// Sized to 512 messages (~32 MB peak payload capacity) to accommodate concurrency bursts without
-/// excessive RAM ballooning under heavy multi-stream load.
 pub const WORKER_RESPONSE_QUEUE_CAPACITY: usize = 512;
 
-/// Batch size for draining response messages from the channel per worker tick.
-/// Matches Linux GSO (`sendmmsg` / `UDP_SEGMENT`) batching limit (up to 64 datagrams).
 pub const RESPONSE_BATCH_SIZE: usize = 64;
 
-/// Minimum sleep duration when Quinn timers expire immediately or have microsecond pacing requirements.
 pub const TIMER_MIN_SLEEP: Duration = Duration::from_micros(50);
 
-/// Maximum sleep clamp to avoid sleeping past newly scheduled loss-detection deadlines.
 pub const TIMER_MAX_SLEEP: Duration = Duration::from_millis(50);
 
-/// Fallback sleep duration when no Quinn transport timers are actively registered.
 pub const TIMER_IDLE_FALLBACK: Duration = Duration::from_millis(10);
 
-/// A response or progressive streaming message queued from upstream processing
-/// to be written to the HTTP/3 QUIC connection.
 #[allow(clippy::large_enum_variant)]
 pub enum Http3ResponseMsg {
-    /// Full 1-shot HTTP/3 response (QPACK HEADERS + optional single-flight DATA frame).
     Full {
         handle: ConnectionHandle,
         stream_id: StreamId,
         response: L7Response,
     },
-    /// Response HEADERS only (initiates a progressive streaming response).
     Head {
         handle: ConnectionHandle,
         stream_id: StreamId,
         status: http::StatusCode,
         headers: velda_core::HeaderWorkspace,
     },
-    /// Progressive response DATA chunk.
     Chunk {
         handle: ConnectionHandle,
         stream_id: StreamId,
@@ -74,7 +47,6 @@ pub enum Http3ResponseMsg {
     },
 }
 
-/// Downstream HTTP/3 response responder, providing uniform 1-shot and progressive streaming methods.
 #[derive(Clone)]
 pub struct Http3Responder {
     pub handle: ConnectionHandle,
@@ -84,7 +56,6 @@ pub struct Http3Responder {
 }
 
 impl Http3Responder {
-    /// Creates a new [`Http3Responder`].
     #[inline]
     pub fn new(
         handle: ConnectionHandle,
@@ -99,14 +70,12 @@ impl Http3Responder {
         }
     }
 
-    /// Sets an optional W3C Request ID header value to automatically stamp onto downstream responses.
     #[inline]
     pub fn with_request_id(mut self, request_id: Option<http::HeaderValue>) -> Self {
         self.request_id = request_id;
         self
     }
 
-    /// Sends a 1-shot full response (buffered).
     #[inline]
     pub async fn send_response(self, mut response: L7Response) -> Result<(), EdgeError> {
         if let Some(ref req_id) = self.request_id {
@@ -124,7 +93,6 @@ impl Http3Responder {
             .map_err(|_| EdgeError::Internal("HTTP/3 worker response channel closed".into()))
     }
 
-    /// Sends the response HEADERS frame and returns an [`Http3StreamSender`] for streaming response chunks.
     #[inline]
     pub async fn send_stream_response(
         self,
@@ -145,8 +113,6 @@ impl Http3Responder {
             .await
             .map_err(|_| EdgeError::Internal("HTTP/3 worker response channel closed".into()))?;
 
-        // Double-buffering: 2 permits allow 2 chunks in flight, maximizing pipelined throughput
-        // while bounding peak memory to O(1) per stream.
         let semaphore = Arc::new(tokio::sync::Semaphore::new(STREAM_PIPELINE_DEPTH));
 
         Ok(Http3StreamSender {
@@ -159,7 +125,6 @@ impl Http3Responder {
     }
 }
 
-/// Progressive stream sender for transmitting HTTP/3 response DATA chunks downstream.
 pub struct Http3StreamSender {
     handle: ConnectionHandle,
     stream_id: StreamId,
@@ -169,13 +134,11 @@ pub struct Http3StreamSender {
 }
 
 impl Http3StreamSender {
-    /// Returns the total payload bytes transmitted on this stream so far.
     #[inline]
     pub fn bytes_sent(&self) -> u64 {
         self.bytes_sent
     }
 
-    /// Sends a DATA frame chunk downstream with channel-driven async backpressure.
     #[inline]
     pub async fn send_chunk(&mut self, chunk: bytes::Bytes) -> Result<(), EdgeError> {
         let chunk_len = chunk.len() as u64;
@@ -201,7 +164,6 @@ impl Http3StreamSender {
             .map_err(|_| EdgeError::Internal("HTTP/3 worker response channel closed".into()))
     }
 
-    /// Explicitly closes the HTTP/3 stream by emitting the QUIC FIN bit.
     #[inline]
     pub async fn finish(self) -> Result<(), EdgeError> {
         self.response_tx
@@ -217,8 +179,6 @@ impl Http3StreamSender {
     }
 }
 
-/// A single per-core HTTP/3 QUIC worker state machine with direct 1:1 socket association
-/// and a high-efficiency event-driven background ticker for loss recovery and ACK timer flushes.
 pub struct Http3Worker {
     pub worker_id: usize,
     pub engine: Mutex<Http3Engine>,
@@ -230,7 +190,6 @@ pub struct Http3Worker {
 }
 
 impl Http3Worker {
-    /// Creates a new per-core worker. The background ticker is lazily spawned on first socket registration.
     pub fn new(
         worker_id: usize,
         quic_cfg: Arc<velda_http3::quinn_proto::ServerConfig>,
@@ -249,7 +208,6 @@ impl Http3Worker {
         })
     }
 
-    /// Registers the active UDP socket handle on the worker and starts the event-driven timeout ticker.
     #[inline]
     pub fn register_socket(self: &Arc<Self>, socket: &Arc<UdpSocket>) {
         if self
@@ -283,8 +241,6 @@ impl Http3Worker {
                 };
 
                 loop {
-                    // Quinn invariant: If poll_timeout is None, NO timer is active.
-                    // Sleeping or polling when None causes futile wakeups and futex lock contention.
                     let sleep_opt = next_timeout.map(|t| {
                         let now = Instant::now();
                         if t <= now {
@@ -355,7 +311,6 @@ impl Http3Worker {
                                             }
                                         }
 
-                                        // If Quinn's loss detection or PTO timer has expired, handle it immediately in the same pass
                                         if let Some(t) = engine.poll_timeout() && t <= now && engine.connection_count() > 0 {
                                             all_outgoing.extend(engine.handle_timeouts(now));
                                         }
@@ -447,15 +402,12 @@ impl Http3Worker {
     }
 }
 
-/// Multi-worker pool matching 1:1 with CPU cores and SO_REUSEPORT UDP socket instances.
-/// Eliminates cross-core lock contention, cache thrashing, and oversharding overhead.
 #[derive(Clone)]
 pub struct Http3WorkerPool {
     workers: Arc<Vec<Arc<Http3Worker>>>,
 }
 
 impl Http3WorkerPool {
-    /// Creates a per-core worker pool sized to an explicit worker count.
     pub fn with_worker_count(
         quic_cfg: Arc<velda_http3::quinn_proto::ServerConfig>,
         h3_config: velda_http3::config::Http3Config,
@@ -471,7 +423,6 @@ impl Http3WorkerPool {
         }
     }
 
-    /// Creates a per-core worker pool sized 1:1 with hardware CPU cores.
     pub fn new(
         quic_cfg: Arc<velda_http3::quinn_proto::ServerConfig>,
         h3_config: velda_http3::config::Http3Config,
@@ -482,8 +433,6 @@ impl Http3WorkerPool {
         Self::with_worker_count(quic_cfg, h3_config, cores)
     }
 
-    /// Selects the worker assigned 1:1 to the socket that received the datagram.
-    /// Operates in O(1) without any IP hashing or cross-core lookups!
     #[inline]
     pub fn get_worker_for_socket(&self, socket: &UdpSocket) -> Arc<Http3Worker> {
         let idx = socket.worker_id % self.workers.len();
@@ -491,17 +440,12 @@ impl Http3WorkerPool {
     }
 }
 
-/// Global registry holding long-lived HTTP/3 QUIC worker pools indexed by listener identifier.
 static H3_ENGINES: OnceLock<RwLock<FxHashMap<String, Http3WorkerPool>>> = OnceLock::new();
 
 fn engines_table() -> &'static RwLock<FxHashMap<String, Http3WorkerPool>> {
     H3_ENGINES.get_or_init(|| RwLock::new(FxHashMap::default()))
 }
 
-/// Initializes or updates the HTTP/3 QUIC engine for the given listener.
-///
-/// If an engine already exists for this listener, its active connection state is PRESERVED,
-/// ensuring zero-downtime and zero connection drop during configuration reloads!
 pub fn init_h3_engine(listener_id: &str, tls_server: &TlsServerEngine) -> Result<(), EdgeError> {
     let mut quic_cfg = tls_server.build_quic_config().map_err(EdgeError::Tls)?;
     let h3_config = velda_http3::config::Http3Config::auto();
@@ -516,7 +460,6 @@ pub fn init_h3_engine(listener_id: &str, tls_server: &TlsServerEngine) -> Result
     Ok(())
 }
 
-/// Clears all active HTTP/3 engines (useful for test isolation).
 pub fn clear_h3_engines() {
     let table = engines_table();
     if let Ok(mut lock) = table.write() {
@@ -524,7 +467,6 @@ pub fn clear_h3_engines() {
     }
 }
 
-/// Retrieves all workers for the given listener, initializing if needed.
 pub fn get_or_init_h3_workers(
     listener_id: &str,
     runtime: &SharedRuntime,

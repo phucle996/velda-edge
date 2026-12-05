@@ -1,25 +1,3 @@
-//! Single-Pass Zero-Allocation Byte Scanner for LLM Token Usage.
-//!
-//! Tail-Window Scan Mechanism:
-//!
-//! ```text
-//!   body[0 .. N]
-//!        │
-//!        ▼  Slice only last <= 4096 B (fits in L1d cache, ignores earlier SSE chunks)
-//!   search_window = body[N.saturating_sub(4096) .. N]
-//!        │
-//!        ├─► Reverse-scan (`rposition`) for last `"usage"` followed by `:` and `{`
-//!        │
-//!        └─► Single forward byte loop (in CPU registers, max 1024 B window):
-//!              brace depth == 1..n:
-//!                "key" : <digits> ──► accumulate u64 directly (no float, no Vec, no JSON DOM)
-//!                  ├─ prompt_tokens / input_tokens / promptTokenCount
-//!                  ├─ completion_tokens / output_tokens / candidatesTokenCount
-//!                  ├─ total_tokens / totalTokenCount
-//!                  └─ cached_tokens / cache_read_input_tokens / cachedContentTokenCount
-//! ```
-
-/// Standardized token usage parsed from upstream LLM response bodies.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct TokenUsage {
     pub prompt_tokens: u64,
@@ -33,15 +11,11 @@ const fn is_ws(b: u8) -> bool {
     b == b' ' || b == b'\t' || b == b'\r' || b == b'\n'
 }
 
-/// Scans the tail `4096` bytes of `body` for the last `"usage": { ... }` object
-/// and extracts all token counters in a single linear pass.
 pub fn scan_token_usage(body: &[u8]) -> Option<TokenUsage> {
     if body.is_empty() {
         return None;
     }
 
-    // INVARIANT: Keep `.get(..)` / `.saturating_sub(..)` instead of raw `[..]` indexing throughout
-    // this scanner. Runs on Frontline Workers (`velda-worker-*`): checked `.get` eliminates
     // `core::panicking::slice_index_fail` stubs in release ASM even on truncated/malformed JSON.
     let search_window = body.get(body.len().saturating_sub(4096)..).unwrap_or(body);
 
@@ -78,7 +52,6 @@ pub fn scan_token_usage(body: &[u8]) -> Option<TokenUsage> {
     let mut usage = TokenUsage::default();
     let mut found_any = false;
 
-    // Single linear pass over the `"usage": { ... }` object.
     let mut i = 1;
     let mut depth: i32 = 1;
     while depth > 0 {

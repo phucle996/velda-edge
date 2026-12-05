@@ -1,25 +1,3 @@
-//! Pure provider dispatcher for `rate_limit` distributed State-of-Truth (SoT) storage ETPs.
-//!
-//! ```text
-//!   EtpInstance.backend ──► RateLimitSotProvider (pure dispatch across 14 SoT ETPs)
-//!         │
-//!         ├─► Redis          ──► providers::redis::sync::run_sot_sync_loop
-//!         ├─► Valkey         ──► providers::valkey::sync::run_sot_sync_loop
-//!         ├─► Dragonfly      ──► providers::dragonfly::sync::run_sot_sync_loop
-//!         ├─► AwsElastiCache ──► providers::aws_elasticache::sync::run_sot_sync_loop
-//!         ├─► GcpMemorystore ──► providers::gcp_memorystore::sync::run_sot_sync_loop
-//!         ├─► Upstash        ──► providers::upstash::sync::run_sot_sync_loop
-//!         ├─► Memcached      ──► providers::memcached::sync::run_sot_sync_loop
-//!         ├─► DynamoDb       ──► providers::dynamodb::sync::run_sot_sync_loop
-//!         ├─► Postgres       ──► providers::postgres::sync::run_sot_sync_loop
-//!         ├─► MySql          ──► providers::mysql::sync::run_sot_sync_loop
-//!         ├─► Nats           ──► providers::nats::sync::run_sot_sync_loop
-//!         ├─► ClickHouse     ──► providers::clickhouse::sync::run_sot_sync_loop
-//!         ├─► Elasticsearch  ──► providers::elasticsearch::sync::run_sot_sync_loop
-//!         ├─► S3             ──► providers::s3::sync::run_sot_sync_loop
-//!         └─► Any other kind (e.g. Kafka, Loki, IdPs) ──► Err(PluginError::Config)
-//! ```
-
 pub mod aws_elasticache;
 pub mod clickhouse;
 pub mod dragonfly;
@@ -58,7 +36,6 @@ use crate::error::PluginError;
 use crate::pre_upstream::rate_limit::arena::RateLimitArena;
 use crate::pre_upstream::rate_limit::validation::RateLimitConfig;
 
-/// Concrete SoT storage pool handle attached to [`super::RateLimitPlugin`].
 #[derive(Debug, Clone)]
 pub enum RateLimitSotProvider {
     Redis(Arc<RedisEtp>),
@@ -77,8 +54,6 @@ pub enum RateLimitSotProvider {
     S3(Arc<S3Etp>),
 }
 
-/// Resolves and validates that the supplied [`EtpInstance`] is one of the 14 supported
-/// State-of-Truth storage ETPs for `rate_limit`.
 pub fn from_etp_instance(instance: &EtpInstance) -> Result<RateLimitSotProvider, PluginError> {
     match &instance.backend {
         EtpBackend::Redis(pool) => Ok(RateLimitSotProvider::Redis(Arc::clone(pool))),
@@ -110,7 +85,6 @@ pub fn from_etp_instance(instance: &EtpInstance) -> Result<RateLimitSotProvider,
     }
 }
 
-/// Dispatches the Shadow Worker SoT sync loop directly to the resolved provider module.
 pub async fn run_sync_loop(
     provider: RateLimitSotProvider,
     arena: Arc<RateLimitArena>,

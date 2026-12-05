@@ -1,18 +1,3 @@
-//! Unified RESP2 Single-Key Reader & Cluster Redirect Engine (`api_key_auth::providers::resp_kv`).
-//!
-//! ```text
-//!   RESP Backends (Redis, Valkey, Dragonfly, AWS ElastiCache, GCP Memorystore)
-//!        │
-//!        ├─► Effective KV Key = `[etp_prefix:]<key_prefix>:<sha256_hex64>`
-//!        ├─► Cluster Mode: `crc16_slot(key)` -> `acquire_for_slot(slot)`
-//!        ├─► Wire Frame:   `*2\r\n$3\r\nGET\r\n$<len>\r\n<key>\r\n`
-//!        └─► RESP2 Reply:
-//!              ├─► `$-1\r\n`           ──► ColdOutcome::Unauthorized
-//!              ├─► `$<n>\r\n<json>\r\n`──► eval_record_bytes(json)
-//!              ├─► `-MOVED slot addr`  ──► report_moved + retry (max 2 redirects)
-//!              └─► `-ASK slot addr`    ──► acquire_for_addr + ASKING + GET
-//! ```
-
 use std::io::{Error, ErrorKind};
 use std::ops::{Deref, DerefMut};
 use std::time::Duration;
@@ -290,7 +275,6 @@ async fn read_resp_get_reply(
     )))
 }
 
-/// Executes a RESP2 `GET` over cluster/standalone pools with redirect resolution & retry.
 pub(crate) async fn lookup_resp(
     backend: RespBackendRef<'_>,
     key_prefix: &str,

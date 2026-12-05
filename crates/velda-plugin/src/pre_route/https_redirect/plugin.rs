@@ -1,20 +1,3 @@
-//! `https_redirect` Pre-Route Plugin.
-//!
-//! ```text
-//! ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                     HTTPS REDIRECT HOT-PATH EXECUTION                                   │
-//! ├─────────────────────────────────────────────────────────────────────────────────────────┤
-//! │  Inbound L7Request                                                                      │
-//! │    │                                                                                    │
-//! │    ├── x-forwarded-proto == "https" OR uri.scheme == "https" ──► Action::Continue       │
-//! │    │                                                                                    │
-//! │    └── Plaintext HTTP                                                                   │
-//! │          ├── Extract Host / Authority (strip port, reject CRLF/control chars)           │
-//! │          ├── Stack-format: "https://<host>[:port]<path_and_query>"                      │
-//! │          └── Action::Respond(301 | 308, Location, Content-Length: 0)                    │
-//! └─────────────────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use http::header::{CONTENT_LENGTH, HOST, LOCATION};
 use http::{HeaderName, HeaderValue, StatusCode};
 use velda_core::{Action, Body, HeaderWorkspace, InternalStatus, L7Request, L7Response};
@@ -27,10 +10,8 @@ use crate::pre_route::https_redirect::validation::validate_https_redirect_config
 
 const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
 
-/// Stack buffer capacity for zero-heap-allocation `Location` header assembly.
 const STACK_LOCATION_CAP: usize = 2048;
 
-/// Pre-route plugin enforcing HTTPS upgrades at the edge boundary via 301/308 redirects.
 #[derive(Debug, Clone)]
 pub struct HttpsRedirectPlugin {
     id: String,
@@ -39,7 +20,6 @@ pub struct HttpsRedirectPlugin {
 }
 
 impl HttpsRedirectPlugin {
-    /// Creates a new `HttpsRedirectPlugin` with explicit status code and target HTTPS port.
     pub fn new(
         id: impl Into<String>,
         status_code: u16,
@@ -74,14 +54,12 @@ impl HttpsRedirectPlugin {
         })
     }
 
-    /// Instantiates `HttpsRedirectPlugin` from a declarative [`PluginConfig`].
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let cfg = validate_https_redirect_config(&config.id, &config.config)?;
         Self::new(config.id.clone(), cfg.status_code, cfg.https_port)
     }
 }
 
-/// Strips an optional `:port` suffix from a Host/Authority string while preserving IPv6 brackets.
 #[inline(always)]
 fn strip_port(authority: &str) -> Option<&str> {
     let bytes = authority.as_bytes();
@@ -91,7 +69,6 @@ fn strip_port(authority: &str) -> Option<&str> {
     if bytes[0] == b'[' {
         let close = bytes.iter().position(|&b| b == b']')?;
         let hostname = &authority[..=close];
-        // Remainder after ']' must be empty or ':<digits>'
         let rest = &bytes[close + 1..];
         if !rest.is_empty() && rest[0] != b':' {
             return None;
@@ -115,7 +92,6 @@ fn has_unsafe_header_bytes(s: &str) -> bool {
 }
 
 impl HttpsRedirectPlugin {
-    /// Out-of-line redirect builder so the HTTPS fast path stays register-only with zero stack frame.
     #[cold]
     #[inline(never)]
     fn build_redirect_response(&self, req: &L7Request) -> Action {
@@ -198,7 +174,6 @@ impl PreRoutePlugin for HttpsRedirectPlugin {
 
     #[inline]
     fn on_request(&self, req: &mut L7Request) -> Action {
-        // Fast path: already HTTPS -> zero stack frame, immediate Continue.
         if let Some(proto) = req.headers.get(&X_FORWARDED_PROTO)
             && proto.as_bytes().eq_ignore_ascii_case(b"https")
         {

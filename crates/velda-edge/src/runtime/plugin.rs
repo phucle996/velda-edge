@@ -1,18 +1,3 @@
-//! In-memory Route Plugin Plan Table (`runtime::plugin`).
-//!
-//! ```text
-//!   PluginConfig[]
-//!        │
-//!        ▼
-//!   instantiate_plugin() + wire_plugin_etps()
-//!        │
-//!        ├──► route.plugins       ─► RoutePluginPlan (O(1) hot-path dispatch per route_id)
-//!        └──► background_plugins  ─► reconcile_plugin_tasks (velda-plugin schedules by u8 task_weight)
-//! ```
-//!
-//! Pre-compiles declarative [`PluginConfig`] definitions into typed [`LoadedPlugin`] instances
-//! and builds O(1) lock-free [`RoutePluginPlan`] lookup tables for request hot paths.
-
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
@@ -27,14 +12,10 @@ use velda_sync::post_sync::upstream::UpstreamConfig;
 
 use crate::error::EdgeError;
 
-/// Active in-memory plugin table holding pre-compiled [`RoutePluginPlan`] execution plans.
 #[derive(Clone, Default)]
 pub struct PluginTable {
-    /// O(1) integer lookup table: u16 -> RoutePluginPlan.
     pub routes: FxHashMap<u16, Arc<RoutePluginPlan>>,
-    /// Active plugins across all phases with non-zero `task_weight` (`> 0`).
     pub background_plugins: Vec<LoadedPlugin>,
-    /// Canonical empty plan singleton used for routes without any declared plugins.
     pub empty_plan: Arc<RoutePluginPlan>,
 }
 
@@ -48,7 +29,6 @@ impl std::fmt::Debug for PluginTable {
 }
 
 impl PluginTable {
-    /// Creates a new empty plugin table.
     pub fn empty() -> Self {
         Self {
             routes: FxHashMap::default(),
@@ -57,22 +37,17 @@ impl PluginTable {
         }
     }
 
-    /// Returns the pre-compiled plugin execution plan for the given route identifier.
-    ///
-    /// If the route has no plugins or route_id is unknown, returns the canonical empty plan.
     #[inline(always)]
     pub fn get_plan(&self, route_id: u16) -> &Arc<RoutePluginPlan> {
         self.routes.get(&route_id).unwrap_or(&self.empty_plan)
     }
 
-    /// Returns `true` if the route has at least one active plugin hook.
     #[inline(always)]
     pub fn has_plugins(&self, route_id: u16) -> bool {
         self.routes.get(&route_id).is_some_and(|p| !p.is_empty())
     }
 }
 
-/// Pre-compiles all plugin instances and constructs the static [`PluginTable`].
 pub fn build_plugin_table(
     plugins: &[PluginConfig],
     routes: &[RouteConfig],
@@ -109,12 +84,10 @@ pub fn build_plugin_table(
         available_plugins.insert(plugin_cfg.id.clone(), loaded);
     }
 
-    // Wire External Third-Party (velda-etp) pool instances into ETP-backed plugins
     wire_plugin_etps(&available_plugins, etp_registry).map_err(|e| EdgeError::InvalidConfig {
         detail: format!("Failed to wire plugin ETPs: {e}"),
     })?;
 
-    // Host Ingress Port Authority: register Traffic Ingress listeners with SocketManager
     let socket_manager = velda_sock::socket::global_socket_manager();
     for l in listeners {
         if let Ok(addr) = l.address.parse::<std::net::SocketAddr>() {
@@ -383,7 +356,6 @@ mod tests {
         );
         assert!(plan_payments.post_response_hooks.is_none());
 
-        // Duplicate plugin IDs must fail fast
         let dup = vec![plugins[0].clone(), plugins[0].clone()];
         assert!(
             build_plugin_table(

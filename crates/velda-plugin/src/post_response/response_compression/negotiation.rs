@@ -1,32 +1,20 @@
-//! RFC 9110 Content Negotiation & Accept-Encoding Parser.
-//!
-//! Provides zero-heap-allocation parsing of client `Accept-Encoding` quality parameters
-//! and server preference resolution via stack buffers and bitmasks.
-
 use http::HeaderValue;
 
-/// Integer bitmasks representing client-accepted content encodings.
 pub const ENCODING_GZIP: u8 = 1 << 0;
 pub const ENCODING_DEFLATE: u8 = 1 << 1;
 pub const ENCODING_BROTLI: u8 = 1 << 2;
 pub const ENCODING_ZSTD: u8 = 1 << 3;
 pub const ENCODING_STAR: u8 = 1 << 4;
 
-/// Supported response payload compression codecs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CompressionAlgorithm {
-    /// RFC 1952 Gzip compression (`gzip`).
     Gzip,
-    /// RFC 1951 Deflate compression (`deflate`).
     Deflate,
-    /// RFC 7932 Brotli compression (`br`).
     Brotli,
-    /// RFC 8878 Zstandard compression (`zstd`).
     Zstd,
 }
 
 impl CompressionAlgorithm {
-    /// Parses an algorithm token string into a [`CompressionAlgorithm`].
     pub fn from_token(token: &str) -> Option<Self> {
         let trimmed = token.trim();
         if trimmed.eq_ignore_ascii_case("gzip") || trimmed.eq_ignore_ascii_case("x-gzip") {
@@ -42,7 +30,6 @@ impl CompressionAlgorithm {
         }
     }
 
-    /// Returns the canonical `Content-Encoding` wire header string.
     #[inline(always)]
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -53,7 +40,6 @@ impl CompressionAlgorithm {
         }
     }
 
-    /// Returns a pre-validated [`http::HeaderValue`] for `Content-Encoding` (zero byte validation).
     #[inline(always)]
     pub fn as_header_value(&self) -> http::HeaderValue {
         const GZIP_VAL: http::HeaderValue = http::HeaderValue::from_static("gzip");
@@ -68,7 +54,6 @@ impl CompressionAlgorithm {
         }
     }
 
-    /// Returns the single-bit mask representation for this algorithm.
     #[inline(always)]
     pub const fn bitmask(&self) -> u8 {
         match self {
@@ -80,21 +65,14 @@ impl CompressionAlgorithm {
     }
 }
 
-/// Represents a client's preference for a specific compression algorithm with quality weight.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClientPreference {
-    /// Advertised algorithm, or `None` if wildcard `*`.
     pub algorithm: Option<CompressionAlgorithm>,
-    /// Quality weighting factor `q` (0.0 to 1.0).
     pub q: f32,
 }
 
-/// Maximum preferences stored on stack before clamping (avoids heap allocation).
 pub const MAX_STACK_PREFERENCES: usize = 8;
 
-/// Parses `Accept-Encoding` into a stack-allocated buffer without heap allocation.
-///
-/// Returns the number of parsed preferences written to `out`.
 #[inline]
 pub fn parse_accept_encoding_stack(
     header_val: &str,
@@ -139,16 +117,12 @@ pub fn parse_accept_encoding_stack(
     count
 }
 
-/// Parses the RFC 9110 `Accept-Encoding` header into a list of weighted preferences.
-///
-/// Example: `gzip, deflate;q=0.8, br;q=1.0, zstd;q=0.9, *;q=0.1`
 pub fn parse_accept_encoding(header_val: &str) -> Vec<ClientPreference> {
     let mut stack_prefs = [None; MAX_STACK_PREFERENCES];
     let count = parse_accept_encoding_stack(header_val, &mut stack_prefs);
     stack_prefs[..count].iter().filter_map(|&p| p).collect()
 }
 
-/// Checks if the `identity` (uncompressed) encoding is acceptable to the client (RFC 9110 § 12.5.3).
 #[inline]
 pub fn is_identity_acceptable(header_val: &str) -> bool {
     let mut prefs = [None; MAX_STACK_PREFERENCES];
@@ -163,7 +137,6 @@ pub fn is_identity_acceptable(header_val: &str) -> bool {
         }
     }
 
-    // Direct search for "identity;q=..." token in header string
     for part in header_val.split(',') {
         let mut segments = part.split(';');
         if let Some(_tok) = segments
@@ -194,11 +167,6 @@ pub fn is_identity_acceptable(header_val: &str) -> bool {
     }
 }
 
-/// Negotiates the optimal compression algorithm between downstream client requirements
-/// and gateway configured preferences (RFC 9110 Section 12.5.3).
-///
-/// Uses zero heap allocations: parses preferences directly onto a stack-allocated buffer.
-/// Returns `None` if the client does not accept compression (`Accept-Encoding: identity` or empty/missing).
 pub fn negotiate_algorithm(
     accept_encoding_header: Option<&HeaderValue>,
     server_preferences: &[CompressionAlgorithm],
@@ -209,7 +177,6 @@ pub fn negotiate_algorithm(
         return None;
     }
 
-    // Fast Path: Direct token matching for common single-encoding or standard modern browser headers
     if trimmed.eq_ignore_ascii_case("gzip") {
         return server_preferences
             .iter()
@@ -229,7 +196,6 @@ pub fn negotiate_algorithm(
             .find(|&a| a == CompressionAlgorithm::Brotli);
     }
 
-    // General Path: Zero-allocation stack parsing for weighted q-values
     let mut stack_prefs: [Option<ClientPreference>; MAX_STACK_PREFERENCES] =
         [None; MAX_STACK_PREFERENCES];
     let pref_count = parse_accept_encoding_stack(trimmed, &mut stack_prefs);
@@ -240,7 +206,6 @@ pub fn negotiate_algorithm(
 
     let active_prefs = &stack_prefs[..pref_count];
 
-    // Step 1: Check for explicitly forbidden algorithms (q=0)
     let is_forbidden = |algo: CompressionAlgorithm| -> bool {
         active_prefs.iter().any(|slot| {
             if let Some(p) = slot {
@@ -251,8 +216,6 @@ pub fn negotiate_algorithm(
         })
     };
 
-    // Step 2: Find best matching algorithm with highest client q-factor,
-    // tie-broken by server priority order in `server_preferences`.
     let mut best_algo: Option<CompressionAlgorithm> = None;
     let mut best_q: f32 = 0.0;
 
@@ -268,7 +231,6 @@ pub fn negotiate_algorithm(
         let effective_q = if let Some(pref) = direct_match {
             pref.q
         } else {
-            // Check wildcard `*` fallback
             let wildcard = active_prefs
                 .iter()
                 .find_map(|slot| slot.filter(|p| p.algorithm.is_none()));
@@ -346,21 +308,18 @@ mod tests {
             CompressionAlgorithm::Gzip,
         ];
 
-        // Equal q: server priority wins (zstd)
         let header = HeaderValue::from_static("gzip, br, zstd");
         assert_eq!(
             negotiate_algorithm(Some(&header), &server_prefs),
             Some(CompressionAlgorithm::Zstd)
         );
 
-        // Higher q wins (br has 1.0, zstd has 0.8)
         let header_q = HeaderValue::from_static("zstd;q=0.8, br;q=1.0, gzip;q=0.5");
         assert_eq!(
             negotiate_algorithm(Some(&header_q), &server_prefs),
             Some(CompressionAlgorithm::Brotli)
         );
 
-        // Explicitly rejected algorithm (q=0)
         let header_reject = HeaderValue::from_static("zstd;q=0, br;q=0.9");
         assert_eq!(
             negotiate_algorithm(Some(&header_reject), &server_prefs),

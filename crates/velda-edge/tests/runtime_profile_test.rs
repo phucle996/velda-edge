@@ -39,7 +39,6 @@ fn test_profile_continuous_scaling() {
         assert_eq!(profile.discovery.max_dns_cache_capacity, expected_dns_cap);
         assert!(profile.discovery.max_lkg_capacity <= profile.discovery.max_dns_cache_capacity);
 
-        // TLS profile assertions
         assert_eq!(profile.tls.session_cache_capacity, expected_tls_cap);
         assert_eq!(profile.tls.max_early_data_size, expected_early_data);
 
@@ -68,7 +67,6 @@ fn test_operator_override() {
     let temp_dir = tempfile::tempdir().unwrap();
     let runtime_json_path = temp_dir.path().join("runtime.json");
 
-    // Custom operator override with explicitly tuned values
     let custom_json = r#"{
         "version": 1,
         "discovery": {
@@ -99,12 +97,11 @@ fn test_fallback_writeback() {
 
     assert!(!runtime_json_path.exists());
 
-    let hardware = HardwareTopology::with_workers_and_memory(2, 160 * 1024 * 1024 * 1024); // 160GB -> Ultra
+    let hardware = HardwareTopology::with_workers_and_memory(2, 160 * 1024 * 1024 * 1024);
     let resolved = resolve_runtime_profile(temp_dir.path(), &hardware);
 
     assert_eq!(resolved.transport.io_workers, 2);
 
-    // Verify write-back occurred and omits hardware and io_workers
     assert!(runtime_json_path.exists());
     let content = fs::read_to_string(&runtime_json_path).unwrap();
     assert!(
@@ -125,7 +122,6 @@ fn test_partial_override() {
     let temp_dir = tempfile::tempdir().unwrap();
     let runtime_json_path = temp_dir.path().join("runtime.json");
 
-    // Operator only overrides 1 single field!
     let partial_json = r#"{
         "discovery": {
             "max_dns_cache_capacity": 99999
@@ -134,14 +130,11 @@ fn test_partial_override() {
 
     fs::write(&runtime_json_path, partial_json).unwrap();
 
-    // Hardware is Medium (4 GB RAM, 4 cores)
     let hardware = HardwareTopology::with_workers_and_memory(4, 4 * 1024 * 1024 * 1024);
     let resolved = resolve_runtime_profile(temp_dir.path(), &hardware);
 
-    // Explicitly overridden field MUST match
     assert_eq!(resolved.discovery.max_dns_cache_capacity, 99_999);
 
-    // All missing fields MUST cleanly fallback to hardware defaults!
     let expected_dns_cap = (hardware.memory_bytes / (1024 * 1024)).clamp(256, 16384);
     let expected_tcp_max_conns = (hardware.memory_bytes / 32768).clamp(10_000, 2_000_000);
     let expected_lkg = (expected_dns_cap / 5).max(100);
@@ -153,7 +146,6 @@ fn test_partial_override() {
         expected_tcp_max_conns
     );
 
-    // Verify that the file was updated with the full merged state
     let updated_content = fs::read_to_string(&runtime_json_path).unwrap();
     let updated_profile: RuntimeProfile = serde_json::from_str(&updated_content).unwrap();
     assert_eq!(updated_profile.discovery.max_dns_cache_capacity, 99_999);
@@ -165,7 +157,6 @@ fn test_grouped_transport_override() {
     let temp_dir = tempfile::tempdir().unwrap();
     let runtime_json_path = temp_dir.path().join("runtime.json");
 
-    // Even if legacy or rogue JSON specifies io_workers: 12, hardware (4 cores) MUST win!
     let json = r#"{
         "version": 1,
         "transport": {
@@ -185,7 +176,7 @@ fn test_grouped_transport_override() {
     let hardware = HardwareTopology::with_workers_and_memory(4, 4 * 1024 * 1024 * 1024);
     let resolved = resolve_runtime_profile(temp_dir.path(), &hardware);
 
-    assert_eq!(resolved.transport.io_workers, 4); // Ignored from JSON, bound to 4 cores!
+    assert_eq!(resolved.transport.io_workers, 4);
     assert_eq!(resolved.transport.max_active_connections, 750_000);
     assert_eq!(resolved.transport.tcp.backlog, 9999);
     assert_eq!(resolved.transport.tcp.copy_buffer_size, 49_152);
@@ -254,7 +245,6 @@ fn test_hardware_probe_isolation_from_stale_json() {
     let temp_dir = tempfile::tempdir().unwrap();
     let runtime_json_path = temp_dir.path().join("runtime.json");
 
-    // Hostile or stale legacy JSON attempts to inject fake hardware, legacy tiers, and worker count
     let stale_json = r#"{
         "version": 1,
         "hardware": {
@@ -274,11 +264,10 @@ fn test_hardware_probe_isolation_from_stale_json() {
     let hardware = HardwareTopology::with_workers_and_memory(2, 1024 * 1024 * 1024);
     let resolved = resolve_runtime_profile(temp_dir.path(), &hardware);
 
-    // Stale hardware & io_workers MUST be stripped; actual physical hardware wins!
     assert_eq!(resolved.memory_bytes(), 1024 * 1024 * 1024);
     assert_eq!(resolved.available_cores(), 2);
     assert_eq!(resolved.transport.io_workers, 2);
-    assert_eq!(resolved.transport.max_active_connections, 10_000_000); // legitimate operator override honored
+    assert_eq!(resolved.transport.max_active_connections, 10_000_000);
 }
 
 #[test]
@@ -308,21 +297,18 @@ fn test_overload_config_override_in_runtime_json() {
 
 #[test]
 fn test_exact_cores_pinning_for_odd_topologies() {
-    // 1-core VPS (e.g. cheapest droplet/instance)
     let hw_1 = HardwareTopology::with_workers_and_memory(1, 1024 * 1024 * 1024);
     let p_1 = RuntimeProfile::from_hardware(&hw_1);
     assert_eq!(p_1.transport.io_workers, 1);
     assert_eq!(p_1.transport.tcp.concurrency_shards, 1);
     assert_eq!(p_1.to_udp_socket_config().concurrency_shards, 1);
 
-    // 3-cores instance (e.g. Hetzner cloud or custom cloud quota)
     let hw_3 = HardwareTopology::with_workers_and_memory(3, 4 * 1024 * 1024 * 1024);
     let p_3 = RuntimeProfile::from_hardware(&hw_3);
     assert_eq!(p_3.transport.io_workers, 3);
     assert_eq!(p_3.transport.tcp.concurrency_shards, 3);
     assert_eq!(p_3.to_udp_socket_config().concurrency_shards, 3);
 
-    // 6-cores instance
     let hw_6 = HardwareTopology::with_workers_and_memory(6, 16 * 1024 * 1024 * 1024);
     let p_6 = RuntimeProfile::from_hardware(&hw_6);
     assert_eq!(p_6.transport.io_workers, 6);

@@ -1,12 +1,3 @@
-//! Canonical QPACK (RFC 9204) encoder and decoder for HTTP/3 field sections.
-//!
-//! Features:
-//! - Full 99-entry Static Table defined in RFC 9204 Appendix A.
-//! - Direct O(1) indexed encoding and decoding for pseudo-headers and common headers.
-//! - Zero-alloc literal name/value encoding with optional Huffman compression.
-//! - Static-only mode (Dynamic Table Capacity = 0), eliminating dynamic state synchronization
-//!   overhead and head-of-line blocking on QPACK decoder streams.
-
 use std::borrow::Cow;
 
 use bytes::{BufMut, Bytes, BytesMut};
@@ -19,111 +10,109 @@ use velda_core::buffer::header::{
 use crate::outcome::Http3Outcome;
 use crate::proto::huffman::decode_huffman_bytes;
 
-/// RFC 9204 Appendix A Static Table (99 entries).
 #[rustfmt::skip]
 pub static STATIC_TABLE: [(&str, &str); 99] = [
-    (":authority", ""),                              // 0
-    (":path", "/"),                                  // 1
-    ("age", "0"),                                    // 2
-    ("content-disposition", ""),                     // 3
-    ("content-length", "0"),                         // 4
-    ("cookie", ""),                                  // 5
-    ("date", ""),                                    // 6
-    ("etag", ""),                                    // 7
-    ("if-modified-since", ""),                       // 8
-    ("if-none-match", ""),                           // 9
-    ("last-modified", ""),                           // 10
-    ("link", ""),                                    // 11
-    ("location", ""),                                // 12
-    ("referer", ""),                                 // 13
-    ("set-cookie", ""),                              // 14
-    (":method", "CONNECT"),                          // 15
-    (":method", "DELETE"),                           // 16
-    (":method", "GET"),                              // 17
-    (":method", "HEAD"),                             // 18
-    (":method", "OPTIONS"),                          // 19
-    (":method", "POST"),                             // 20
-    (":method", "PUT"),                              // 21
-    (":scheme", "http"),                             // 22
-    (":scheme", "https"),                            // 23
-    (":status", "103"),                              // 24
-    (":status", "200"),                              // 25
-    (":status", "304"),                              // 26
-    (":status", "404"),                              // 27
-    (":status", "503"),                              // 28
-    ("accept", "*/*"),                               // 29
-    ("accept", "application/dns-message"),           // 30
-    ("accept-encoding", "gzip, deflate, br"),        // 31
-    ("accept-ranges", "bytes"),                      // 32
-    ("access-control-allow-headers", "cache-control, content-type"), // 33
-    ("access-control-allow-headers", "content-type"),// 34
-    ("access-control-allow-origin", "*"),            // 35
-    ("cache-control", "max-age=0"),                  // 36
-    ("cache-control", "max-age=2592000"),            // 37
-    ("cache-control", "max-age=604800"),             // 38
-    ("cache-control", "no-cache"),                   // 39
-    ("cache-control", "no-store"),                   // 40
-    ("cache-control", "public, max-age=31536000"),   // 41
-    ("content-encoding", "br"),                      // 42
-    ("content-encoding", "gzip"),                    // 43
-    ("content-type", "application/dns-message"),     // 44
-    ("content-type", "application/javascript"),      // 45
-    ("content-type", "application/json"),            // 46
-    ("content-type", "application/x-www-form-urlencoded"), // 47
-    ("content-type", "image/gif"),                   // 48
-    ("content-type", "image/jpeg"),                  // 49
-    ("content-type", "image/png"),                   // 50
-    ("content-type", "text/css"),                    // 51
-    ("content-type", "text/html; charset=utf-8"),    // 52
-    ("content-type", "text/plain"),                  // 53
-    ("content-type", "text/plain;charset=utf-8"),    // 54
-    ("range", "bytes=0-"),                           // 55
-    ("strict-transport-security", "max-age=31536000"), // 56
-    ("strict-transport-security", "max-age=31536000; includesubdomains; preload"), // 57
-    ("strict-transport-security", "max-age=31536000; includesubdomains"), // 58
-    ("vary", "accept-encoding"),                     // 59
-    ("vary", "origin"),                              // 60
-    ("x-content-type-options", "nosniff"),           // 61
-    ("x-xss-protection", "1; mode=block"),           // 62
-    (":status", "100"),                              // 63
-    (":status", "204"),                              // 64
-    (":status", "206"),                              // 65
-    (":status", "302"),                              // 66
-    (":status", "400"),                              // 67
-    (":status", "403"),                              // 68
-    (":status", "421"),                              // 69
-    (":status", "425"),                              // 70
-    (":status", "500"),                              // 71
-    ("accept-language", ""),                         // 72
-    ("access-control-allow-credentials", "FALSE"),   // 73
-    ("access-control-allow-credentials", "TRUE"),    // 74
-    ("access-control-allow-headers", "*"),           // 75
-    ("access-control-allow-methods", "get"),         // 76
-    ("access-control-allow-methods", "get, post, options"), // 77
-    ("access-control-allow-methods", "options"),     // 78
-    ("access-control-expose-headers", "content-length"), // 79
-    ("access-control-request-headers", "content-type"), // 80
-    ("access-control-request-method", "get"),        // 81
-    ("access-control-request-method", "post"),       // 82
-    ("alt-svc", "clear"),                            // 83
-    ("authorization", ""),                           // 84
-    ("content-security-policy", "script-src 'none'; object-src 'none'; base-uri 'none'"), // 85
-    ("early-data", "1"),                             // 86
-    ("expect-ct", ""),                               // 87
-    ("forwarded", ""),                               // 88
-    ("server", ""),                                  // 89
-    ("origin", ""),                                  // 90
-    ("timing-allow-origin", "*"),                    // 91
-    ("x-forwarded-for", ""),                         // 92
-    ("x-frame-options", "deny"),                     // 93
-    ("x-frame-options", "sameorigin"),               // 94
-    ("content-type", "text/plain;charset=utf-8"),    // 95
-    ("content-type", "text/plain"),                  // 96
-    ("content-length", ""),                          // 97
-    ("te", "trailers"),                              // 98
+    (":authority", ""),
+    (":path", "/"),
+    ("age", "0"),
+    ("content-disposition", ""),
+    ("content-length", "0"),
+    ("cookie", ""),
+    ("date", ""),
+    ("etag", ""),
+    ("if-modified-since", ""),
+    ("if-none-match", ""),
+    ("last-modified", ""),
+    ("link", ""),
+    ("location", ""),
+    ("referer", ""),
+    ("set-cookie", ""),
+    (":method", "CONNECT"),
+    (":method", "DELETE"),
+    (":method", "GET"),
+    (":method", "HEAD"),
+    (":method", "OPTIONS"),
+    (":method", "POST"),
+    (":method", "PUT"),
+    (":scheme", "http"),
+    (":scheme", "https"),
+    (":status", "103"),
+    (":status", "200"),
+    (":status", "304"),
+    (":status", "404"),
+    (":status", "503"),
+    ("accept", "*/*"),
+    ("accept", "application/dns-message"),
+    ("accept-encoding", "gzip, deflate, br"),
+    ("accept-ranges", "bytes"),
+    ("access-control-allow-headers", "cache-control, content-type"),
+    ("access-control-allow-headers", "content-type"),
+    ("access-control-allow-origin", "*"),
+    ("cache-control", "max-age=0"),
+    ("cache-control", "max-age=2592000"),
+    ("cache-control", "max-age=604800"),
+    ("cache-control", "no-cache"),
+    ("cache-control", "no-store"),
+    ("cache-control", "public, max-age=31536000"),
+    ("content-encoding", "br"),
+    ("content-encoding", "gzip"),
+    ("content-type", "application/dns-message"),
+    ("content-type", "application/javascript"),
+    ("content-type", "application/json"),
+    ("content-type", "application/x-www-form-urlencoded"),
+    ("content-type", "image/gif"),
+    ("content-type", "image/jpeg"),
+    ("content-type", "image/png"),
+    ("content-type", "text/css"),
+    ("content-type", "text/html; charset=utf-8"),
+    ("content-type", "text/plain"),
+    ("content-type", "text/plain;charset=utf-8"),
+    ("range", "bytes=0-"),
+    ("strict-transport-security", "max-age=31536000"),
+    ("strict-transport-security", "max-age=31536000; includesubdomains; preload"),
+    ("strict-transport-security", "max-age=31536000; includesubdomains"),
+    ("vary", "accept-encoding"),
+    ("vary", "origin"),
+    ("x-content-type-options", "nosniff"),
+    ("x-xss-protection", "1; mode=block"),
+    (":status", "100"),
+    (":status", "204"),
+    (":status", "206"),
+    (":status", "302"),
+    (":status", "400"),
+    (":status", "403"),
+    (":status", "421"),
+    (":status", "425"),
+    (":status", "500"),
+    ("accept-language", ""),
+    ("access-control-allow-credentials", "FALSE"),
+    ("access-control-allow-credentials", "TRUE"),
+    ("access-control-allow-headers", "*"),
+    ("access-control-allow-methods", "get"),
+    ("access-control-allow-methods", "get, post, options"),
+    ("access-control-allow-methods", "options"),
+    ("access-control-expose-headers", "content-length"),
+    ("access-control-request-headers", "content-type"),
+    ("access-control-request-method", "get"),
+    ("access-control-request-method", "post"),
+    ("alt-svc", "clear"),
+    ("authorization", ""),
+    ("content-security-policy", "script-src 'none'; object-src 'none'; base-uri 'none'"),
+    ("early-data", "1"),
+    ("expect-ct", ""),
+    ("forwarded", ""),
+    ("server", ""),
+    ("origin", ""),
+    ("timing-allow-origin", "*"),
+    ("x-forwarded-for", ""),
+    ("x-frame-options", "deny"),
+    ("x-frame-options", "sameorigin"),
+    ("content-type", "text/plain;charset=utf-8"),
+    ("content-type", "text/plain"),
+    ("content-length", ""),
+    ("te", "trailers"),
 ];
 
-/// Compile-time 63-bit FNV-1a hashes for all 99 RFC 9204 static table header names.
 const STATIC_TABLE_KEYS: [u64; 99] = {
     let mut keys = [0u64; 99];
     let mut i = 0;
@@ -134,7 +123,6 @@ const STATIC_TABLE_KEYS: [u64; 99] = {
     keys
 };
 
-/// Compile-time HTTP/3 well-known header presence bits for all 99 RFC 9204 static table entries.
 const STATIC_TABLE_BITS: [u32; 99] = {
     let mut bits = [0u32; 99];
     let mut i = 0;
@@ -145,8 +133,6 @@ const STATIC_TABLE_BITS: [u32; 99] = {
     bits
 };
 
-/// Pre-built compile-time [`HeaderName`] LUT for non-pseudo RFC 9204 static table entries.
-/// Eliminates runtime `HeaderName::from_static` byte-validation loops on hot QPACK paths.
 static STATIC_HEADER_NAMES: [Option<HeaderName>; 99] = {
     use std::mem::MaybeUninit;
     let mut arr: [MaybeUninit<Option<HeaderName>>; 99] = [const { MaybeUninit::uninit() }; 99];
@@ -167,8 +153,6 @@ static STATIC_HEADER_NAMES: [Option<HeaderName>; 99] = {
     }
 };
 
-/// Pre-built compile-time [`HeaderValue`] LUT for all 99 RFC 9204 static table entries.
-/// Eliminates runtime `HeaderValue::from_static` validation loops on hot QPACK paths.
 static STATIC_HEADER_VALUES: [HeaderValue; 99] = {
     use std::mem::MaybeUninit;
     let mut arr: [MaybeUninit<HeaderValue>; 99] = [const { MaybeUninit::uninit() }; 99];
@@ -203,7 +187,6 @@ const X_FORWARDED_PORT: HeaderName = HeaderName::from_static("x-forwarded-port")
 const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
 const FORWARDED: HeaderName = HeaderName::from_static("forwarded");
 
-/// Network address bundle for 1-pass proxy forwarding enrichment during QPACK ingress decoding.
 #[derive(Debug, Clone, Copy)]
 pub struct H3ForwardingAddrs {
     pub peer_ip: u128,
@@ -211,32 +194,23 @@ pub struct H3ForwardingAddrs {
     pub local_port_be: u16,
 }
 
-/// Parameters for 1-pass QPACK ingress decoding with Bit-63 `x-request-id` seeding
-/// and optional proxy forwarding header injection (`x-forwarded-*`, `x-real-ip`, `forwarded`).
 #[derive(Debug, Clone)]
 pub struct H3IngressEnrich {
     pub request_id: HeaderValue,
     pub forwarding: Option<H3ForwardingAddrs>,
 }
 
-/// Resolves a pre-built static [`HeaderName`] for non-pseudo RFC 9204 static table entries (O(1)).
 #[inline]
 fn static_header_name(idx: usize) -> Option<HeaderName> {
     STATIC_HEADER_NAMES.get(idx)?.clone()
 }
 
-/// Result of decoding an RFC 9204 QPACK field section directly into [`HeaderWorkspace`].
 #[derive(Debug, Clone)]
 pub struct DecodedHeaders {
-    /// HTTP Method (from `:method` pseudo-header).
     pub method: Option<Method>,
-    /// Request URI (from `:path`, `:scheme`, `:authority` pseudo-headers).
     pub uri: Option<Uri>,
-    /// HTTP Response Status (from `:status` pseudo-header).
     pub status: Option<StatusCode>,
-    /// Regular HTTP Headers stored in flat `[tags | slots]`.
     pub headers: HeaderWorkspace,
-    /// Lossless 5-bit pseudo-header order code.
     pub pseudo_order: u8,
 }
 
@@ -253,8 +227,6 @@ impl Default for DecodedHeaders {
     }
 }
 
-/// Decodes an integer with an N-bit prefix (RFC 7541 Section 5.1 / RFC 9204 Section 4.1.1).
-/// Returns `(value, bytes_consumed)`.
 pub fn decode_prefixed_int(slice: &[u8], prefix_bits: u8) -> Option<(u64, usize)> {
     if slice.is_empty() || !(1..=8).contains(&prefix_bits) {
         return None;
@@ -287,7 +259,6 @@ pub fn decode_prefixed_int(slice: &[u8], prefix_bits: u8) -> Option<(u64, usize)
     None
 }
 
-/// Encodes an integer with an N-bit prefix into the buffer.
 pub fn encode_prefixed_int(val: u64, prefix_bits: u8, first_byte_prefix: u8, dst: &mut BytesMut) {
     let max_prefix = (1u64 << prefix_bits) - 1;
     if val < max_prefix {
@@ -303,7 +274,6 @@ pub fn encode_prefixed_int(val: u64, prefix_bits: u8, first_byte_prefix: u8, dst
     }
 }
 
-/// Decodes a string literal with an N-bit length prefix into raw bytes without UTF-8/String overhead.
 #[inline]
 fn decode_string_literal_bytes(slice: &[u8], prefix_bits: u8) -> Option<(Cow<'_, [u8]>, usize)> {
     if slice.is_empty() || prefix_bits >= 8 {
@@ -323,23 +293,17 @@ fn decode_string_literal_bytes(slice: &[u8], prefix_bits: u8) -> Option<(Cow<'_,
     }
 }
 
-/// Encodes a string literal without Huffman compression.
 pub fn encode_string_literal(bytes: &[u8], dst: &mut BytesMut) {
     encode_prefixed_int(bytes.len() as u64, 7, 0x00, dst);
     dst.put_slice(bytes);
 }
 
-/// Encodes a literal name and value pair (RFC 9204 Section 4.5.6).
 pub fn encode_literal_name_and_value(name: &[u8], val: &[u8], dst: &mut BytesMut) {
     encode_prefixed_int(name.len() as u64, 3, 0x20, dst);
     dst.put_slice(name);
     encode_string_literal(val, dst);
 }
 
-/// Finds the static table index for a header name if present.
-///
-/// Fast path: direct O(1) jump-table match on canonical lowercase header names
-/// mandated by RFC 9114 Section 4.2. Zero-alloc fallback for non-canonical casing.
 pub fn find_static_name(name: &str) -> Option<u64> {
     match name {
         ":authority" => Some(0),
@@ -402,14 +366,10 @@ pub fn find_static_name(name: &str) -> Option<u64> {
     }
 }
 
-/// Decodes an RFC 9204 QPACK-encoded field section directly into [`HeaderWorkspace`].
 pub fn decode_qpack(slice: &[u8]) -> Result<DecodedHeaders, Http3Outcome> {
     decode_qpack_internal(slice, None)
 }
 
-/// Single-pass ingress QPACK decode pre-seeding `x-request-id` (Bit-63 bypass) and proxy
-/// forwarding headers (`x-forwarded-*`, `x-real-ip`, `forwarded`) while skipping spoofed client
-/// forwarding headers and RFC 9114 §4.2 prohibited headers.
 pub fn decode_qpack_ingress(
     slice: &[u8],
     enrich: H3IngressEnrich,
@@ -433,7 +393,6 @@ fn decode_qpack_internal(
         return Err(Http3Outcome::H3("QPACK block too short for prefix".into()));
     }
 
-    // 1. Decode Field Section Prefix (RFC 9204 Section 4.5.1)
     let (_req_insert_count, ric_consumed) = decode_prefixed_int(slice, 8)
         .ok_or_else(|| Http3Outcome::H3("Invalid Required Insert Count".into()))?;
     slice = &slice[ric_consumed..];
@@ -451,7 +410,6 @@ fn decode_qpack_internal(
     let has_forwarding = forwarding.is_some();
     let mut rem_slots = MAX_WIRE_HEADERS;
 
-    // Pre-formatted peer IP cache reused between `x-real-ip`/`x-forwarded-for` and `forwarded`.
     let mut peer_ip_buf = [0u8; 48];
     let mut peer_ip_len = 0usize;
     let mut h3_mask: u32 = crate::headers::H3_BIT_INDEXED;
@@ -485,7 +443,6 @@ fn decode_qpack_internal(
                 X_FORWARDED_PORT,
                 HeaderValue::from(u16::from_be(fwd.local_port_be)),
             );
-            // Reserve 1 (`x-request-id`) + 4 pre-seeded + 2 (`x-forwarded-host`, `forwarded`).
             rem_slots -= 7;
         } else {
             rem_slots -= 1;
@@ -498,12 +455,10 @@ fn decode_qpack_internal(
     let mut pseudo_seq = [0u8; 4];
     let mut pseudo_seq_len = 0usize;
 
-    // 2. Decode Field Lines directly into flat HeaderWorkspace
     while !slice.is_empty() {
         let first = slice[0];
 
         if (first & 0xc0) == 0xc0 {
-            // Pattern 11xxxxxx: Indexed Field Line with Static Table Reference (Section 4.5.2)
             let (idx, consumed) = decode_prefixed_int(slice, 6)
                 .ok_or_else(|| Http3Outcome::H3("Invalid Indexed Field Line".into()))?;
             slice = &slice[consumed..];
@@ -532,7 +487,6 @@ fn decode_qpack_internal(
                 &mut raw_scheme,
             )?;
         } else if (first & 0xc0) == 0x40 {
-            // Pattern 01NTxxxx: Literal Field Line with Name Reference (Section 4.5.4)
             let is_static = (first & 0x10) != 0;
             let (idx, consumed) = decode_prefixed_int(slice, 4)
                 .ok_or_else(|| Http3Outcome::H3("Invalid Literal with Name Reference".into()))?;
@@ -575,7 +529,6 @@ fn decode_qpack_internal(
                 &mut raw_scheme,
             )?;
         } else if (first & 0xe0) == 0x20 {
-            // Pattern 001Nxxxx: Literal Field Line with Literal Name (Section 4.5.6)
             let (name, consumed_name) = decode_string_literal_bytes(slice, 3)
                 .ok_or_else(|| Http3Outcome::H3("Invalid literal field name".into()))?;
             slice = &slice[consumed_name..];
@@ -601,7 +554,6 @@ fn decode_qpack_internal(
                 &mut raw_scheme,
             )?;
         } else {
-            // Unrecognized or dynamic-only field representation
             return Err(Http3Outcome::H3(format!(
                 "Unsupported QPACK field representation: {first:#x}"
             )));
@@ -612,7 +564,6 @@ fn decode_qpack_internal(
         &pseudo_seq[..pseudo_seq_len.min(pseudo_seq.len())],
     );
 
-    // Assemble URI from pseudo-headers if present
     if let Some(path) = raw_path {
         let uri_str = if let (Some(scheme), Some(auth)) = (raw_scheme, raw_authority) {
             Cow::Owned(format!("{scheme}://{auth}{path}"))
@@ -623,13 +574,11 @@ fn decode_qpack_internal(
             decoded.uri = Some(u);
         }
     } else if let Some(auth) = raw_authority {
-        // CONNECT method uses authority-form URI without :path (RFC 9110 §7.1, RFC 9114 §4.4)
         if let Ok(u) = auth.parse::<Uri>() {
             decoded.uri = Some(u);
         }
     }
 
-    // Inject host-dependent `x-forwarded-host` and RFC 7239 `forwarded` directly in the same decode pass.
     if let Some(fwd) = forwarding {
         let host_hdr = if (h3_mask & crate::headers::H3_BIT_HOST) != 0 {
             decoded
@@ -863,13 +812,10 @@ fn apply_header_bytes(
     Ok(())
 }
 
-/// Encodes an HTTP/3 response field section into QPACK bytes directly from [`HeaderWorkspace`].
 pub fn encode_qpack_response(status: StatusCode, headers: &HeaderWorkspace, dst: &mut BytesMut) {
-    // 1. Field Section Prefix: Required Insert Count = 0, Delta Base = 0
     dst.put_u8(0x00);
     dst.put_u8(0x00);
 
-    // 2. Encode :status pseudo-header
     let status_code = status.as_u16();
     let static_idx = match status_code {
         100 => Some(63),
@@ -892,13 +838,11 @@ pub fn encode_qpack_response(status: StatusCode, headers: &HeaderWorkspace, dst:
     if let Some(idx) = static_idx {
         encode_prefixed_int(idx, 6, 0xc0, dst);
     } else {
-        // Name ref to index 24 (:status)
         encode_prefixed_int(24, 4, 0x50, dst);
         let s = status.as_str();
         encode_string_literal(s.as_bytes(), dst);
     }
 
-    // 3. Encode all other headers
     for (name, val) in headers.iter() {
         let name_str = name.as_str();
         let val_bytes = val.as_bytes();
@@ -912,18 +856,15 @@ pub fn encode_qpack_response(status: StatusCode, headers: &HeaderWorkspace, dst:
     }
 }
 
-/// Encodes an HTTP/3 request field section into QPACK bytes directly from [`HeaderWorkspace`].
 pub fn encode_qpack_request(
     method: &Method,
     uri: &Uri,
     headers: &HeaderWorkspace,
     dst: &mut BytesMut,
 ) {
-    // 1. Field Section Prefix
     dst.put_u8(0x00);
     dst.put_u8(0x00);
 
-    // 2. :method
     let method_idx = match *method {
         Method::GET => Some(17),
         Method::POST => Some(20),
@@ -941,7 +882,6 @@ pub fn encode_qpack_request(
         encode_string_literal(method.as_str().as_bytes(), dst);
     }
 
-    // 3. :scheme
     let scheme = uri.scheme_str().unwrap_or("https");
     if scheme == "https" {
         encode_prefixed_int(23, 6, 0xc0, dst);
@@ -952,7 +892,6 @@ pub fn encode_qpack_request(
         encode_string_literal(scheme.as_bytes(), dst);
     }
 
-    // 4. :path
     let path = uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/");
     if path == "/" {
         encode_prefixed_int(1, 6, 0xc0, dst);
@@ -961,7 +900,6 @@ pub fn encode_qpack_request(
         encode_string_literal(path.as_bytes(), dst);
     }
 
-    // 5. :authority
     let mask = headers.proto_mask();
     let indexed = crate::headers::h3_is_indexed(mask);
     if let Some(auth) = uri.authority() {
@@ -976,15 +914,12 @@ pub fn encode_qpack_request(
         encode_string_literal(host.as_bytes(), dst);
     }
 
-    // 6. Additional headers (RFC 9114 §4.2: connection-specific headers MUST NOT be sent)
     let check_host = !indexed || (mask & crate::headers::H3_BIT_HOST) != 0;
     let fast_clean = indexed && (mask & crate::headers::H3_DISALLOWED_MASK) == 0;
     for (name, val) in headers.iter() {
-        // :authority already encoded from URI / HOST above
         if check_host && name == http::header::HOST {
             continue;
         }
-        // Drop connection-specific headers that are forbidden in HTTP/3
         if !fast_clean
             && (name == http::header::CONNECTION
                 || name == http::header::TRANSFER_ENCODING
@@ -994,7 +929,6 @@ pub fn encode_qpack_request(
         {
             continue;
         }
-        // RFC 9114 §4.2: TE, if present, MUST only contain "trailers"
         if !fast_clean && name == http::header::TE {
             let is_trailers = val
                 .to_str()
@@ -1087,7 +1021,6 @@ mod tests {
     fn test_qpack_request_strips_rfc9114_prohibited_headers() {
         let mut buf = BytesMut::new();
         let mut headers = HeaderWorkspace::empty(8);
-        // These MUST be dropped by the encoder per RFC 9114 §4.2
         headers.insert(
             http::header::TRANSFER_ENCODING,
             HeaderValue::from_static("chunked"),
@@ -1105,9 +1038,7 @@ mod tests {
             HeaderName::from_static("proxy-connection"),
             HeaderValue::from_static("close"),
         );
-        // TE with non-"trailers" value must also be dropped
         headers.insert(http::header::TE, HeaderValue::from_static("gzip"));
-        // This one must pass through
         headers.insert(
             http::header::CONTENT_TYPE,
             HeaderValue::from_static("application/octet-stream"),
@@ -1118,7 +1049,6 @@ mod tests {
         encode_qpack_request(&method, &uri, &headers, &mut buf);
 
         let decoded = decode_qpack(&buf).unwrap();
-        // All prohibited headers must be absent from encoded output
         assert!(
             decoded
                 .headers
@@ -1130,7 +1060,6 @@ mod tests {
         assert!(decoded.headers.get("keep-alive").is_none());
         assert!(decoded.headers.get("proxy-connection").is_none());
         assert!(decoded.headers.get(http::header::TE).is_none());
-        // Allowed header must survive encoding
         assert_eq!(
             decoded.headers.get(http::header::CONTENT_TYPE).unwrap(),
             "application/octet-stream"
@@ -1187,15 +1116,14 @@ mod tests {
 
     #[test]
     fn test_decode_qpack_ingress_single_pass_enrichment_and_anti_spoof() {
-        // Encode a raw request containing client-spoofed forwarding headers directly using low-level QPACK literals
         let mut buf = BytesMut::new();
         buf.put_u8(0x00);
         buf.put_u8(0x00);
-        encode_prefixed_int(17, 6, 0xc0, &mut buf); // :method: GET
-        encode_prefixed_int(23, 6, 0xc0, &mut buf); // :scheme: https
-        encode_prefixed_int(0, 4, 0x50, &mut buf); // :authority
+        encode_prefixed_int(17, 6, 0xc0, &mut buf);
+        encode_prefixed_int(23, 6, 0xc0, &mut buf);
+        encode_prefixed_int(0, 4, 0x50, &mut buf);
         encode_string_literal(b"quic.example.com", &mut buf);
-        encode_prefixed_int(1, 4, 0x50, &mut buf); // :path
+        encode_prefixed_int(1, 4, 0x50, &mut buf);
         encode_string_literal(b"/test", &mut buf);
         encode_literal_name_and_value(b"x-forwarded-for", b"203.0.113.195", &mut buf);
         encode_literal_name_and_value(b"x-real-ip", b"203.0.113.195", &mut buf);
@@ -1240,19 +1168,16 @@ mod tests {
 
     #[test]
     fn test_decode_prefixed_int_bounds_and_static_lut() {
-        // 8-bit prefix boundary must not overflow `1u64 << 8` or mask arithmetic
         assert_eq!(decode_prefixed_int(&[0xff, 0x00], 8), Some((255, 2)));
         assert_eq!(decode_prefixed_int(&[0xfe], 8), Some((254, 1)));
         assert_eq!(decode_prefixed_int(&[0x00], 0), None);
         assert_eq!(decode_prefixed_int(&[0x00], 9), None);
 
-        // Overflowing 64-bit continuation must return None instead of wrapping
         let overflow_payload = [
             0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01,
         ];
         assert_eq!(decode_prefixed_int(&overflow_payload, 8), None);
 
-        // Verify compile-time LUT matches STATIC_TABLE verbatim
         for (idx, &(name, val)) in STATIC_TABLE.iter().enumerate() {
             if name.starts_with(':') {
                 assert!(static_header_name(idx).is_none());

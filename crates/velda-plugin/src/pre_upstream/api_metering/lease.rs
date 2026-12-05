@@ -1,14 +1,3 @@
-//! Per-Core Lease Escrow & Node-Global Refill (`api_metering::lease`).
-//!
-//! ```text
-//! LocalAccountRecord (L1/L2) ──► local_lease_covers_request()?
-//!   ├── Hit  ─► compute_local_hit_preview() -> commit_local_deduction() (0 Node locks)
-//!   └── Miss ─► #[cold] refill_from_node_shard()
-//!                 ├─ flush local_credits_spent_unflushed -> Node AccountState
-//!                 ├─ wallet < cost? -> try grace_credits -> else Passthrough | Exhausted
-//!                 └─ windows OK?    -> adaptive batch (1 if <256, else avail/128 <=32)
-//! ```
-
 use super::arena::{AccountState, LocalAccountRecord, ShardArena};
 use super::config::{CompiledTier, CompiledWindow, ExhaustedAction, QuotaAlgorithm};
 use super::window::{apply_node_window_lease, init_inline_windows, peek_node_window_capacity};
@@ -162,7 +151,6 @@ pub(crate) fn refill_from_node_shard(
     rec.tier_fingerprint = tier.tier_fingerprint;
     rec.window_count = windows.len() as u8;
 
-    // 1. Wallet check (with bounded node grace when enabled)
     let cost = tier.cost_i64;
     if cost > 0 && node.balance_micro_credits < cost {
         if node.grace_credits_remaining >= cost {
@@ -199,7 +187,6 @@ pub(crate) fn refill_from_node_shard(
         };
     }
 
-    // 2. Window capacity check & adaptive micro-lease grant
     let mut min_win_avail = u64::MAX;
     let mut min_win_idx = 0usize;
     let mut hit_window_shortfall = None;

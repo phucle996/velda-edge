@@ -1,11 +1,3 @@
-//! Red Hat Keycloak ETP connection pool (`velda-etp::keycloak`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::Keycloak)
-//!         └──► KeycloakEtpConfig (host, port, host_header, tls, optional client creds)
-//!                └──► KeycloakEtp (StreamPool) -> acquire() -> StreamLease
-//! ```
-
 use std::fmt;
 use std::sync::Arc;
 

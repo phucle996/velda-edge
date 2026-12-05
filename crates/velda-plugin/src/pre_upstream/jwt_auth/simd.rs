@@ -1,22 +1,9 @@
-//! Multi-Target Compile-Time 64-Byte SIMD / SWAR Tag Directory Scanners (`jwt_auth::simd`).
-//!
-//! ```text
-//!   TagLine ([u8; 64], 64B aligned)
-//!     ├── x86_64 + avx2  ──► `_mm256_cmpeq_epi8` (2 x 256-bit) ──► 64-bit mask
-//!     ├── x86_64 + sse2  ──► `_mm_cmpeq_epi8`    (4 x 128-bit) ──► 64-bit mask
-//!     ├── aarch64        ──► NEON `vceqq_u8`     (4 x 128-bit) ──► 64-bit mask
-//!     └── portable       ──► Zero-borrow 64-bit SWAR fallback  ──► 64-bit mask
-//! ```
-
-/// Number of slots per contiguous SIMD bucket group (exact 64-byte cache line of `u8` tags).
 pub const GROUP_WIDTH: usize = 64;
 
-/// 64-byte cache-line aligned SIMD tag directory (`0x00..0x40`).
 #[repr(C, align(64))]
 #[derive(Clone, Copy)]
 pub struct TagLine(pub [u8; GROUP_WIDTH]);
 
-/// Prefetches a 64-byte L3 bucket line (`_MM_HINT_T2` / `pldl3keep`).
 #[inline(always)]
 pub fn prefetch_bucket_l3(ptr: *const u8) {
     #[cfg(target_arch = "x86_64")]
@@ -35,7 +22,6 @@ pub fn prefetch_bucket_l3(ptr: *const u8) {
     let _ = ptr;
 }
 
-/// Scans a 64-byte aligned `tags` cache line for `(tag & 0x7F) == target7`, returning a 64-bit lane mask.
 #[inline(always)]
 pub fn match_tag7_mask64(tags: &TagLine, target7: u8) -> u64 {
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
@@ -106,7 +92,6 @@ pub fn match_tag7_mask64(tags: &TagLine, target7: u8) -> u64 {
     }
 }
 
-/// Scans a 64-byte aligned `tags` cache line for `tag == 0x00` (empty slots), returning a 64-bit lane mask.
 #[inline(always)]
 pub fn empty_slot_mask64(tags: &TagLine) -> u64 {
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]

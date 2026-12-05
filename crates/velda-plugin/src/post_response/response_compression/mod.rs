@@ -1,8 +1,3 @@
-//! Response Compression Post-Response Subsystem.
-//!
-//! Provides RFC 9110 content-negotiated wire compression (Zstandard, Brotli, Gzip, Deflate)
-//! on outgoing response payloads.
-
 pub mod config;
 pub mod dictionary;
 pub mod engine;

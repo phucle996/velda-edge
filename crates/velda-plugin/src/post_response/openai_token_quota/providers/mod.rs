@@ -1,18 +1,3 @@
-//! Pure provider dispatcher for `openai_token_quota` distributed SoT ETPs.
-//!
-//! ```text
-//!   EtpInstance.backend ──► QuotaSyncProvider (pure dispatch across 9 SoT ETPs)
-//!         ├─► Redis          ──► providers::redis::sync::run_quota_sync
-//!         ├─► Valkey         ──► providers::valkey::sync::run_quota_sync
-//!         ├─► Dragonfly      ──► providers::dragonfly::sync::run_quota_sync
-//!         ├─► AwsElastiCache ──► providers::aws_elasticache::sync::run_quota_sync
-//!         ├─► GcpMemorystore ──► providers::gcp_memorystore::sync::run_quota_sync
-//!         ├─► Upstash        ──► providers::upstash::sync::run_quota_sync
-//!         ├─► Postgres       ──► providers::postgres::sync::run_quota_sync
-//!         ├─► MySql          ──► providers::mysql::sync::run_quota_sync
-//!         └─► DynamoDb       ──► providers::dynamodb::sync::run_quota_sync
-//! ```
-
 pub mod aws_elasticache;
 pub mod dragonfly;
 pub mod dynamodb;
@@ -41,7 +26,6 @@ use velda_etp::{EtpBackend, EtpInstance};
 use crate::error::PluginError;
 use crate::post_response::openai_token_quota::local::SharedUsageArena;
 
-/// Concrete SoT pool handle attached to [`super::OpenAiTokenQuotaPlugin`].
 #[derive(Debug, Clone)]
 pub enum QuotaSyncProvider {
     Redis(Arc<RedisEtp>),
@@ -55,7 +39,6 @@ pub enum QuotaSyncProvider {
     DynamoDb(Arc<DynamoDbEtp>),
 }
 
-/// Parameters required to execute the background quota lease loop on a Shadow Worker.
 pub struct QuotaSyncParams {
     pub plugin_id: String,
     pub arena: Arc<SharedUsageArena>,
@@ -68,8 +51,6 @@ pub struct QuotaSyncParams {
     pub task_weight: u32,
 }
 
-/// Validates and maps an [`EtpInstance`] onto one of the 9 supported atomic/durable SoT
-/// backends for `openai_token_quota`.
 pub fn from_etp_instance(
     plugin_id: &str,
     etp_id: Option<&str>,
@@ -94,7 +75,6 @@ pub fn from_etp_instance(
     }
 }
 
-/// Dispatches the cooperative micro-quota sync loop to the resolved provider module.
 pub async fn run_sync_loop(
     params: QuotaSyncParams,
     shutdown: watch::Receiver<bool>,

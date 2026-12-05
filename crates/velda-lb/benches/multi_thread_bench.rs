@@ -1,10 +1,3 @@
-//! Multi-Thread & Multi-Core Concurrency Benchmark Suite for velda-lb (Stage 3).
-//!
-//! Stages:
-//! 1. Concurrency Scaling across Worker Threads (1 .. 256 Workers)
-//! 2. Algorithm Contention Comparison across 12, 64, and 128 Workers
-//! 3. Simulated Hardware & Architecture Profiles (Edge Micro-Gateway to Hyperscale Bare-Metal)
-
 mod common;
 
 use std::collections::HashMap;
@@ -27,7 +20,6 @@ fn make_endpoints(count: usize) -> Vec<Endpoint> {
         .collect()
 }
 
-/// Stage 1: Measures lock-free Maglev throughput under increasing thread count (1 to 256 workers).
 fn bench_worker_scaling() {
     println!("### 1. Concurrency Scaling by Worker Threads (1 .. 256 Workers)\n");
     println!(
@@ -38,7 +30,7 @@ fn bench_worker_scaling() {
     let endpoints = Arc::new(make_endpoints(20));
     let maglev = Arc::new(Maglev::new(65537));
     let ctx = SelectionContext::with_hash(42);
-    let _ = maglev.select(&endpoints, &ctx); // Warm up
+    let _ = maglev.select(&endpoints, &ctx);
 
     let worker_counts = [1, 2, 4, 8, 12, 16, 32, 64, 128, 256];
     let ops_per_worker = 100_000;
@@ -54,8 +46,7 @@ fn bench_worker_scaling() {
             handles.push(std::thread::spawn(move || {
                 let ctx = SelectionContext::with_hash(w as u64);
                 for _ in 0..ops_per_worker {
-                    let ep = lb.select(&eps, &ctx);
-                    let _ = std::hint::black_box(ep);
+                    let _ = std::hint::black_box(lb.select(&eps, &ctx));
                 }
             }));
         }
@@ -75,19 +66,14 @@ fn bench_worker_scaling() {
         let scaling_factor = throughput as f64 / baseline_throughput;
 
         println!(
-            "| **{}** | {} | {} | **{} ops/s** | **{:.2} ns** | **{:.2}x** |",
-            workers,
+            "| **{workers}** | {} | {} | **{throughput} ops/s** | **{avg_latency:.2} ns** | **{scaling_factor:.2}x** |",
             workers * ops_per_worker,
             format_duration(elapsed),
-            throughput,
-            avg_latency,
-            scaling_factor
         );
     }
     println!();
 }
 
-/// Helper macro to benchmark concurrent algorithms
 macro_rules! run_concurrency_comparison {
     ($workers:expr, $ops_per_worker:expr, $endpoints:expr, $metrics_map:expr, $metrics_slice:expr) => {{
         let total_ops = ($workers * $ops_per_worker) as f64;
@@ -109,8 +95,7 @@ macro_rules! run_concurrency_comparison {
                     handles.push(std::thread::spawn(move || {
                         let ctx = $ctx_gen(w);
                         for _ in 0..$ops_per_worker {
-                            let chosen = lb_clone.select(&eps_clone, &ctx);
-                            let _ = std::hint::black_box(chosen);
+                            let _ = std::hint::black_box(lb_clone.select(&eps_clone, &ctx));
                         }
                     }));
                 }
@@ -184,7 +169,6 @@ macro_rules! run_concurrency_comparison {
     }};
 }
 
-/// Stage 2: Compares algorithm contention across multiple concurrent load tiers (12, 64, and 128 workers).
 fn bench_algorithm_contention_tiers() {
     println!("### 2. Algorithm Contention Comparison across Concurrency Tiers\n");
 
@@ -210,7 +194,7 @@ fn bench_algorithm_contention_tiers() {
     let metrics_slice: &'static [EndpointMetrics] = Box::leak(metrics_slice.into_boxed_slice());
 
     for &tier in &[12, 64, 128] {
-        println!("#### Tier: {} Concurrent Workers\n", tier);
+        println!("#### Tier: {tier} Concurrent Workers\n");
         println!(
             "| Algorithm | Total Operations | Workers | Aggregate Throughput | Avg Latency / op | Concurrency Model |"
         );
@@ -220,7 +204,6 @@ fn bench_algorithm_contention_tiers() {
     }
 }
 
-/// Stage 3: Simulates 4 distinct hardware profiles from Edge IoT to Hyperscale Cloud Gateway.
 fn bench_simulated_hardware_profiles() {
     println!("### 3. Simulated Hardware & Architecture Profiles (Edge to Hyperscale)\n");
     println!(
@@ -277,7 +260,7 @@ fn bench_simulated_hardware_profiles() {
         let maglev = Arc::new(Maglev::new(65537));
         let version = 1001u64;
         let ctx = SelectionContext::with_hash(42).with_topology_version(version);
-        let _ = maglev.select(&endpoints, &ctx); // Warm up and compile table with version
+        let _ = maglev.select(&endpoints, &ctx);
 
         let start = Instant::now();
         let mut handles = Vec::with_capacity(p.workers);
@@ -287,11 +270,9 @@ fn bench_simulated_hardware_profiles() {
             let eps = Arc::clone(&endpoints);
             let ops = p.ops_per_worker;
             handles.push(std::thread::spawn(move || {
-                // Passes topology_version for instant O(1) version check on hot path
                 let ctx = SelectionContext::with_hash(w as u64).with_topology_version(version);
                 for _ in 0..ops {
-                    let ep = lb.select(&eps, &ctx);
-                    let _ = std::hint::black_box(ep);
+                    let _ = std::hint::black_box(lb.select(&eps, &ctx));
                 }
             }));
         }
@@ -304,28 +285,18 @@ fn bench_simulated_hardware_profiles() {
         let total_ops = (p.workers * p.ops_per_worker) as f64;
         let throughput = (total_ops / elapsed.as_secs_f64()) as u64;
         let avg_latency = elapsed.as_nanos() as f64 / total_ops;
-
-        // Maglev table size: 65,537 * 8 bytes (usize) + fingerprint = ~524,304 bytes (~512 KB)
         let ram_kb = (65537 * std::mem::size_of::<usize>()) / 1024;
 
         println!(
-            "| **{}** | {} | {} | {} | **~{} KB** | **{} ops/s** | **{:.2} ns** | {} |",
-            p.name, p.spec, p.backends, p.workers, ram_kb, throughput, avg_latency, p.arch_note
+            "| **{}** | {} | {} | {} | **~{ram_kb} KB** | **{throughput} ops/s** | **{avg_latency:.2} ns** | {} |",
+            p.name, p.spec, p.backends, p.workers, p.arch_note
         );
     }
     println!();
 }
 
 fn main() {
-    println!("=================================================================");
-    println!("     Velda Edge — Stage 3: Multi-Thread LB Benchmark Suite       ");
-    println!("=================================================================\n");
-
     bench_worker_scaling();
     bench_algorithm_contention_tiers();
     bench_simulated_hardware_profiles();
-
-    println!("=================================================================");
-    println!("       Multi-Thread LB Benchmarks Completed Successfully         ");
-    println!("=================================================================\n");
 }

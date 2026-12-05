@@ -1,44 +1,25 @@
-//! Canary Configuration Schema & Strict Validation (`canary::validation`).
-//!
-//! ```text
-//! JSON Config ──► CanarySchemaConfig ──► validate_canary_config()
-//!   ├─ canary_upstream : non-empty upstream pool ID
-//!   ├─ ratio           : integer 1..=999 (permille: 1 = 0.1%, 250 = 25%, 999 = 99.9%)
-//!   ├─ rules           : exact RFC 9110 header key + value match rules on HeaderWorkspace
-//!   └─ hash_headers    : non-empty RFC 9110 header names required for multi-header hashing
-//! ```
-
 use http::HeaderName;
 use serde::{Deserialize, Serialize};
 
 use crate::error::PluginError;
 
-/// Declarative exact header match rule (`name` + `value`) on `HeaderWorkspace`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CanaryHeaderRuleConfig {
-    /// Header field name in `HeaderWorkspace`.
     pub name: String,
-    /// Exact header value matched against OWS-trimmed bytes (ASCII case-insensitive).
     pub value: String,
 }
 
-/// Declarative JSON schema for the Canary plugin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CanarySchemaConfig {
-    /// Target canary upstream pool identifier.
     pub canary_upstream: String,
-    /// Traffic share routed to canary in parts-per-thousand (`1..=999`).
     pub ratio: u32,
-    /// Header rules forcing immediate canary routing.
     #[serde(default)]
     pub rules: Vec<CanaryHeaderRuleConfig>,
-    /// Ordered non-empty list of RFC 9110 headers in `HeaderWorkspace` folded together for hashing.
     pub hash_headers: Vec<String>,
 }
 
-/// Validates Canary configuration strictly with zero silent fallbacks.
 pub fn validate_canary_config(
     plugin_id: &str,
     config_val: &serde_json::Value,

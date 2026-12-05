@@ -1,12 +1,3 @@
-//! HashiCorp Vault KV ETP Keep-Alive Adapter for `api_key_auth`.
-//!
-//! ```text
-//!   VaultEtp::acquire() ──► GET /v1/{key_prefix}/{sha256_hex} (X-Vault-Token, X-Vault-Namespace)
-//!     ├─► 404 Not Found         ──► ColdOutcome::Unauthorized
-//!     ├─► 403 / stale lease     ──► invalidate_token() + reconnect() (1 retry)
-//!     └─► 200 OK JSON           ──► unwrap `data.data` (KV v2) | `data` (KV v1) -> eval_record_value
-//! ```
-
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -17,7 +8,6 @@ use super::super::cache::ColdOutcome;
 use super::http::{build_kv_full_key, send_and_read_http1};
 use super::record::eval_record_value;
 
-/// Fetches an API key secret from HashiCorp Vault KV v1/v2 over pooled keep-alive transport.
 pub async fn lookup(
     vault: &VaultEtp,
     key_prefix: &str,

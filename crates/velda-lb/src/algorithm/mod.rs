@@ -1,14 +1,12 @@
-//! Load balancing algorithms implementations.
-
-pub mod hash;
-pub mod least_conn;
-pub mod maglev;
-pub mod p2c;
-pub mod peak_ewma;
-pub mod random;
-pub mod ring_hash;
-pub mod round_robin;
-pub mod weighted_round_robin;
+mod hash;
+mod least_conn;
+mod maglev;
+mod p2c;
+mod peak_ewma;
+mod random;
+mod ring_hash;
+mod round_robin;
+mod weighted_round_robin;
 
 pub use hash::{GenericHash, IpHash, fnv1a_hash};
 pub use least_conn::{LeastConnections, LeastRequests, WeightedLeastRequests};

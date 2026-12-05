@@ -1,29 +1,3 @@
-//! Pre-Route HTTP Method Filter Plugin (`method_filter`).
-//!
-//! ```text
-//!  +─────────────────────────────────────────────────────────────────────────+
-//!  |                    METHOD_FILTER BITMASK EXECUTION                      |
-//!  +─────────────────────────────────────────────────────────────────────────+
-//!  |                                                                         |
-//!  |  Inbound L7Request (HTTP/1.1, HTTP/2, HTTP/3)                           |
-//!  |        │                                                                |
-//!  |        ▼  HttpMethod::from_bytes(req.method.as_str().as_bytes())        |
-//!  |  id: u8 (0 = Unknown, 1..=9 = GET..TRACE)                               |
-//!  |        │                                                                |
-//!  |        ▼  bit = 1u16 << id                                              |
-//!  |  [(self.allowed_mask & bit) != 0 ?]                                     |
-//!  |        │                                                                |
-//!  |        ├──► TRUE (1 cycle bitwise AND) ──► Action::Continue             |
-//!  |        │                                                                |
-//!  |        └──► FALSE: [id == 0 && !custom_methods.is_empty()?]             |
-//!  |                      /                              \                   |
-//!  |                    YES                               NO                 |
-//!  |                    /                                   \                |
-//!  |         Scan custom_methods                   Action::Reject            |
-//!  |         (PROPFIND, MKCOL, ...)                (MethodNotAllowed / 405)  |
-//!  +─────────────────────────────────────────────────────────────────────────+
-//! ```
-
 use velda_core::lut::HttpMethod;
 use velda_core::{Action, InternalStatus, L7Request};
 
@@ -33,7 +7,6 @@ use crate::config::PluginConfig;
 use crate::error::PluginError;
 use crate::pre_route::PreRoutePlugin;
 
-/// Pre-Route HTTP Method Filter Plugin enforcing 1-cycle bitmask allowlists.
 pub struct MethodFilterPlugin {
     pub id: String,
     pub allowed_mask: u16,
@@ -41,11 +14,6 @@ pub struct MethodFilterPlugin {
 }
 
 impl MethodFilterPlugin {
-    /// Constructs a new `MethodFilterPlugin` from a list of allowed HTTP method names.
-    ///
-    /// Standard HTTP methods (`GET`..`TRACE`, discriminants `1..=9`) are packed into a
-    /// 16-bit integer bitmask. Non-standard methods (e.g. WebDAV `PROPFIND`) are stored
-    /// in `custom_methods` for fallback comparison when `HttpMethod::Unknown` is encountered.
     pub fn try_new(
         id: impl Into<String>,
         allowed_methods: Vec<String>,
@@ -85,7 +53,6 @@ impl MethodFilterPlugin {
         })
     }
 
-    /// Instantiates `MethodFilterPlugin` from a declarative [`PluginConfig`].
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let cfg: MethodFilterConfig =
             serde_json::from_value(config.config.clone()).map_err(|e| {

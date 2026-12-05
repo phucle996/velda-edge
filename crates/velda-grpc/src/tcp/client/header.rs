@@ -1,13 +1,8 @@
-//! Upstream gRPC Client Header Processing and RFC 9113 Sanitization over TCP.
-//!
-//! Operates directly on [`velda_core::HeaderWorkspace`] with zero `HeaderMap` allocations.
-
 use http::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use velda_core::HeaderWorkspace;
 
 use crate::wire::GrpcWire;
 
-/// Hop-by-hop headers prohibited in upstream gRPC HTTP/2 client requests per RFC 9113.
 pub const HOP_BY_HOP: [HeaderName; 5] = [
     http::header::CONNECTION,
     HeaderName::from_static("keep-alive"),
@@ -16,7 +11,6 @@ pub const HOP_BY_HOP: [HeaderName; 5] = [
     http::header::UPGRADE,
 ];
 
-/// Sanitizes an outbound upstream gRPC [`HeaderWorkspace`] according to RFC 9113 Section 8.2.2.
 #[inline]
 pub fn sanitize_headers(headers: &mut HeaderWorkspace) {
     if headers.is_empty() {
@@ -35,7 +29,6 @@ pub fn sanitize_headers(headers: &mut HeaderWorkspace) {
     );
 }
 
-/// Constructs a canonical baseline gRPC upstream client [`HeaderWorkspace`].
 pub fn build_headers(authority: Option<&str>) -> HeaderWorkspace {
     let mut headers = HeaderWorkspace::empty(4);
     headers.insert(CONTENT_TYPE, GrpcWire::CONTENT_TYPE_VALUE);

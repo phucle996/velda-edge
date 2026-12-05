@@ -1,11 +1,3 @@
-//! Microsoft Entra ID (Azure AD) ETP connection pool (`velda-etp::entra_id`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::EntraId)
-//!         └──► EntraIdEtpConfig (tenant_id/endpoint, host, port, tls, client creds)
-//!                └──► EntraIdEtp (StreamPool) -> acquire() -> StreamLease
-//! ```
-
 use std::fmt;
 use std::sync::Arc;
 

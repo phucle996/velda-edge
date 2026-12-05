@@ -1,12 +1,3 @@
-//! Red Hat Keycloak ETP Keep-Alive HTTP Client (`providers::keycloak::client`).
-//!
-//! ```text
-//!   KeycloakEtp::acquire() ──► StreamLease (Keep-Alive; 1-shot reconnect() on stale socket)
-//!         ├─► POST {path | /realms/master/protocol/openid-connect/token/introspect}
-//!         ├─► Auth: Basic | Post | ETP bearer_token + custom_headers
-//!         └─► Read Content-Length / Chunked / EOF (<= 64 KiB) -> `(status, body_bytes)`
-//! ```
-
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -20,7 +11,6 @@ use crate::error::PluginError;
 const DEFAULT_PATH: &str = "/realms/master/protocol/openid-connect/token/introspect";
 const MAX_RESP_BYTES: usize = 64 * 1024;
 
-/// Executes an HTTP/1.1 RFC 7662 POST request against [`KeycloakEtp`] returning raw body bytes.
 pub async fn request_raw(
     kc: &KeycloakEtp,
     params: &IntrospectionCallParams,

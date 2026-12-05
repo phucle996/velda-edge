@@ -1,23 +1,3 @@
-//! Request Mirroring (Traffic Shadowing) Pre-Upstream Plugin (`request_mirror::plugin`).
-//!
-//! ```text
-//!   Core Upstreams Loaded ──► RequestMirrorPlugin::from_config(cfg, upstream_ids)
-//!                               └──► resolves mirror_upstream -> mirror_upstream_id: u16
-//!
-//!   on_upstream_request(req, targets: &mut u32)  [AccessLevel::Read, 0 IO, 0 Header/Body clone]
-//!     ├─► 1. ignore_methods bitmask check (1 bitwise `&`)        -> Action::Continue (no mirror)
-//!     ├─► 2. threshold == 0 / u64::MAX fast paths
-//!     └─► 3. entropy(req.state.request_id) < threshold_u64 (1 CPU `CMP` on SplitMix64 bits)
-//!           ├── true  ──► target_set_mirror(targets, mirror_upstream_id) -> Action::Continue
-//!           └── false ──► leave mirror lane 0xFFFF                     -> Action::Continue
-//! ```
-//!
-//! # Architectural Scope Invariant
-//! Strictly a pure traffic-decision plugin: it does NOT touch sockets, does NOT mutate
-//! `HeaderWorkspace`, and does NOT clone payloads. `velda-edge` pipelines read the upper
-//! 16 bits of `targets` at Phase 5 (once headers and buffered body are finalized) to clone and
-//! dispatch the mirror copy asynchronously via `velda-shadow-{i}`.
-
 use std::cell::Cell;
 
 use velda_core::{Action, L7Request};
@@ -31,7 +11,6 @@ use crate::pre_upstream::PreUpstreamPlugin;
 use crate::pre_upstream::targets::target_set_mirror;
 
 thread_local! {
-    /// Fallback SplitMix64 state used ONLY when `req.state.request_id` is 0 (e.g. unit tests).
     static TEST_ENTROPY_STATE: Cell<u64> = const { Cell::new(0x9E37_79B9_7F4A_7C15) };
 }
 
@@ -47,7 +26,6 @@ fn fallback_entropy_u64() -> u64 {
     })
 }
 
-/// Pure traffic-control plugin setting the upper 16 mirror bits of the `u32` upstream target word.
 #[derive(Debug, Clone)]
 pub struct RequestMirrorPlugin {
     pub id: String,
@@ -58,7 +36,6 @@ pub struct RequestMirrorPlugin {
 }
 
 impl RequestMirrorPlugin {
-    /// Constructs a mirror plugin with an already-resolved dense upstream index (`u16`).
     pub fn new(
         id: impl Into<String>,
         config: RequestMirrorConfig,
@@ -93,7 +70,6 @@ impl RequestMirrorPlugin {
         })
     }
 
-    /// Parses, validates, and resolves `"mirror_upstream"` directly against pre-loaded `upstream_ids`.
     pub fn from_config(config: &PluginConfig, upstream_ids: &[&str]) -> Result<Self, PluginError> {
         let cfg = validate_request_mirror_config(&config.id, &config.config).map_err(|e| {
             PluginError::Config(format!(
@@ -120,7 +96,6 @@ impl RequestMirrorPlugin {
         Self::new(&config.id, cfg, dense_id)
     }
 
-    /// Evaluates whether the request should be mirrored using pre-generated SplitMix64 `request_id` entropy.
     #[inline(always)]
     pub fn should_mirror(&self, req: &L7Request) -> bool {
         if self.threshold_u64 == 0 || self.ignore_mask.matches(&req.method) {
@@ -245,7 +220,6 @@ mod tests {
 
         let mut mirrored = 0usize;
         let total = 20_000usize;
-        // Deterministic SplitMix64 sequence matching core request_id entropy properties
         let mut state: u64 = 0x1234_5678_9ABC_DEF0;
         for i in 0..total {
             state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -262,7 +236,6 @@ mod tests {
             }
         }
 
-        // 5% of 20,000 = 1,000 (allow reasonable statistical margin [850..=1150])
         assert!(
             (850..=1150).contains(&mirrored),
             "Expected ~1000 mirrored out of {total}, got {mirrored}"

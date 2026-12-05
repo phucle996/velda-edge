@@ -1,13 +1,3 @@
-//! Memcached Shadow Worker synchronization loop (`sync.rs`).
-//!
-//! ```text
-//!   Shadow Tick / Shutdown Signal
-//!         │
-//!         ├─► 1. Drain up to 128 DirtyKeyDelta entries from RateLimitArena
-//!         ├─► 2. Execute ASCII incr/add via providers::memcached::client
-//!         └─► 3. Update SOT_HEALTH_* flag and reconcile cluster totals
-//! ```
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,7 +10,6 @@ use crate::pre_upstream::rate_limit::arena::{
 use crate::pre_upstream::rate_limit::providers::memcached::client::push_and_read_totals;
 use crate::pre_upstream::rate_limit::validation::{FallbackBehavior, RateLimitConfig};
 
-/// Runs the periodic Shadow SoT sync loop for Memcached until shutdown.
 pub async fn run_sot_sync_loop(
     etp: Arc<MemcachedEtp>,
     arena: Arc<RateLimitArena>,

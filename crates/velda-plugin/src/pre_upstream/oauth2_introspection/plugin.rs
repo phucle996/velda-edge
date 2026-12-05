@@ -1,32 +1,3 @@
-//! Pre-Upstream OAuth 2.0 Token Introspection Plugin (`oauth2_introspection::plugin`).
-//!
-//! ```text
-//!                     OAUTH2 INTROSPECTION HYBRID HOT / COLD PIPELINE
-//!
-//!   Inbound Request (`L7Request`, L2 Warm)
-//!        │
-//!        ▼
-//!   [Fast Sync Path: `try_on_upstream_request`] (99.9%+ requests, 0 .await, 0 Future alloc)
-//!        ├──► Prefetch 64B `IntrospectionCache` L1D Control (`_MM_HINT_T0`)
-//!        ├──► Extract token via pre-hashed `HeaderKey` / split HTTP/2 `Cookie` / URI Query
-//!        ├──► Reject malformed / oversized tokens (`> 16 KiB`) prior to SHA-256
-//!        ├──► SHA-256(boot_salt || token) -> `fp: u128`
-//!        └──► Core-Local 2-Tier Lookup (Hot L3 Cap + Cold DRAM Promotion):
-//!               ├── [Hit]          ──► `insert_prehashed` present claims -> Continue
-//!               ├── [Stale <=10%]  ──► Non-blocking `try_dispatch_shadow` + Continue
-//!               ├── [Forbidden]    ──► 403 (`insufficient_scope`)
-//!               ├── [Unauthorized] ──► 401 (`invalid_token`)
-//!               └── [Cold Miss]    ──► Return `None`
-//!                                        │
-//!                                        ▼
-//!   [Cold Async Path: `on_upstream_request_async` (.await yields `velda-worker-{id}`)]
-//!        └──► `InFlightCoordinator::introspect_coalesced()` (64x64 Single-Flight Shards)
-//!               └──► `providers::<etp_kind>::introspect(EtpInstance, token).await`
-//!                      ├── `active: true` & valid `exp`/`nbf` -> Commit core lane + Inject Claims
-//!                      ├── `active: false` / expired          -> Commit Negative + 401
-//!                      └── IdP / ETP unavailable              -> `allow` (Continue) | 502 BadGateway
-//! ```
-
 use std::future::Future;
 use std::pin::Pin;
 use std::str::FromStr;
@@ -51,7 +22,6 @@ const WWW_AUTH_MISSING: HeaderValue = HeaderValue::from_static("Bearer realm=\"v
 const WWW_AUTH_INVALID: HeaderValue = HeaderValue::from_static("Bearer error=\"invalid_token\"");
 const WWW_AUTH_SCOPE: HeaderValue = HeaderValue::from_static("Bearer error=\"insufficient_scope\"");
 
-/// Pre-Upstream OAuth 2.0 / OIDC / Vault Token Introspection Plugin backed by `velda-etp`.
 #[repr(C, align(64))]
 pub struct Oauth2IntrospectionPlugin {
     cache: Arc<IntrospectionCache>,
@@ -71,7 +41,6 @@ pub struct Oauth2IntrospectionPlugin {
 }
 
 impl Oauth2IntrospectionPlugin {
-    /// Constructs a new [`Oauth2IntrospectionPlugin`] awaiting `wire_plugin_etps` / `attach_etp`.
     pub fn new(
         id: impl Into<String>,
         config: Oauth2IntrospectionConfig,
@@ -158,20 +127,17 @@ impl Oauth2IntrospectionPlugin {
         })
     }
 
-    /// Builder convenience for tests attaching an [`EtpInstance`] directly.
     pub fn with_etp(self, instance: &EtpInstance) -> Result<Self, PluginError> {
         self.attach_etp(instance)?;
         Ok(self)
     }
 
-    /// Deserializes, validates, and constructs an instance directly from a [`PluginConfig`].
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let cfg =
             super::validation::validate_oauth2_introspection_config(&config.id, &config.config)?;
         Self::new(&config.id, cfg)
     }
 
-    /// Returns a reference to the Per-Core Two-Tier L1D/L3 SIMD + Cold DRAM cache.
     #[inline]
     pub fn cache(&self) -> &Arc<IntrospectionCache> {
         &self.cache
@@ -201,7 +167,6 @@ impl Oauth2IntrospectionPlugin {
         Action::Status(InternalStatus::Forbidden)
     }
 
-    /// Extracts token slice from pre-hashed headers, split HTTP/2 cookies, or URI query params.
     #[inline]
     fn extract_token<'r, 's>(
         &'s self,
@@ -355,7 +320,6 @@ impl PreUpstreamPlugin for Oauth2IntrospectionPlugin {
         if let Some(action) = self.try_on_upstream_request(req, targets) {
             return action;
         }
-        // Blocking network I/O is forbidden on sync calls; respect configured fallback semantics.
         if self.fail_open {
             Action::Continue
         } else {
@@ -426,7 +390,6 @@ impl PreUpstreamPlugin for Oauth2IntrospectionPlugin {
                 return action;
             }
 
-            // Defer owned `String` allocation strictly to uncached/miss requests requiring async IdP I/O.
             let Some((token, matched_header)) = self.extract_token(req) else {
                 return Self::reject_missing_token(req);
             };
@@ -647,7 +610,6 @@ mod tests {
         );
         let chain: Vec<Arc<dyn PreUpstreamPlugin>> = vec![plugin];
 
-        // 1. Cold miss -> yields via `.await`, decodes chunked body
         let mut h1 = HeaderWorkspace::empty(6);
         h1.insert(
             http::header::AUTHORIZATION,
@@ -675,7 +637,6 @@ mod tests {
         );
         assert!(req1.headers.get("authorization").is_none());
 
-        // 2. Warm hit -> 0 extra IdP calls, served strictly synchronously via try_on_upstream_request!
         let mut h2 = HeaderWorkspace::empty(4);
         h2.insert(
             http::header::AUTHORIZATION,
@@ -1069,7 +1030,6 @@ mod tests {
             Action::Status(InternalStatus::Unauthorized)
         ));
 
-        // Vault lookup using ETP token
         let vault_calls = Arc::new(AtomicUsize::new(0));
         let vault_addr = spawn_mock_idp(
             Arc::clone(&vault_calls),

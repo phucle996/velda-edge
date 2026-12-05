@@ -1,5 +1,3 @@
-//! Layer 7 gRPC over TCP Upstream managing connection lifecycle, multiplexing, and endpoint health tracking.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -13,7 +11,6 @@ use velda_tls::TlsClientEngine;
 use super::super::lb::EdgeUpstream;
 use crate::error::EdgeError;
 
-/// Pooled gRPC over TCP client resource wrapping [`GrpcUpstreamConnector`].
 #[derive(Clone)]
 pub struct GrpcTcpClientResource {
     pub client: GrpcUpstreamConnector,
@@ -33,27 +30,13 @@ impl std::fmt::Debug for GrpcTcpClientResource {
     }
 }
 
-/// Layer 7 gRPC over TCP Upstream managing persistent HTTP/2 multiplexing and endpoint health tracking.
-///
-/// Pre-compiled with static load balancer, streaming strategy, socket acceleration, and sharded multiplexed client pool.
 pub struct GrpcTcpUpstream {
-    /// [PRE-COMPILED]: Pre-assembled upstream core holding discovery, health tracker,
-    /// timeouts, and the selected `LbAlgorithm` enum variant.
     inner: EdgeUpstream,
-    /// [PRE-COMPILED]: Upstream TLS identity: client engine plus the static target SNI.
-    /// `None` for cleartext upstreams. TLS without SNI is rejected at compile time.
     tls: Option<(Arc<TlsClientEngine>, Arc<str>)>,
-    /// Declarative streaming mode from upstream configuration.
     pub streaming: StreamingMode,
-    /// [PRE-COMPILED]: Pre-computed wire forwarding strategy (`GrpcPipeStrategy`) derived from
-    /// `streaming` at compile time; eliminates runtime enum branching.
     pub strategy: GrpcPipeStrategy,
-    /// Lock-sharded persistent gRPC HTTP/2 multiplexed client connection pool.
     pool: Arc<MultiplexedPool<(u128, u16), GrpcTcpClientResource>>,
-    /// Maximum concurrent streams per multiplexed connection.
     pub max_concurrent_streams: u32,
-    /// [PRE-COMPILED]: Protocol-specific socket acceleration path.
-    /// Last active health probe timestamp in seconds from coarse integer clock.
     last_probe_sec: AtomicU64,
 }
 
@@ -69,7 +52,6 @@ impl std::fmt::Debug for GrpcTcpUpstream {
 }
 
 impl GrpcTcpUpstream {
-    /// Creates a new [`GrpcTcpUpstream`] instance.
     pub fn new(
         inner: EdgeUpstream,
         tls: Option<(Arc<TlsClientEngine>, Arc<str>)>,
@@ -89,13 +71,11 @@ impl GrpcTcpUpstream {
         }
     }
 
-    /// Returns the upstream unique identifier.
     #[inline]
     pub fn id(&self) -> &str {
         self.inner.id()
     }
 
-    /// Acquires an active, ready multiplexed gRPC over TCP client connection from the pool or connects a fresh one.
     pub async fn acquire(&self, config: &GrpcConfig) -> Result<GrpcUpstreamConnector, EdgeError> {
         let max_streams = self.max_concurrent_streams;
         let connect_timeout = self.inner.timeouts().connect;
@@ -151,10 +131,6 @@ impl GrpcTcpUpstream {
         Ok(connector)
     }
 
-    /// Connects a brand new gRPC over TCP client connector directly, bypassing pool leases.
-    ///
-    /// Used for transparent 1-shot self-healing when an existing multiplexed connection encounters
-    /// GOAWAY, REFUSED_STREAM, or silent connection drop.
     pub async fn acquire_fresh(
         &self,
         config: &GrpcConfig,
@@ -202,10 +178,6 @@ impl GrpcTcpUpstream {
         Ok(connector)
     }
 
-    /// Pre-warms gRPC TCP client connections for the specified worker lane.
-    ///
-    /// Executed autonomously by the core-local Shadow Worker (`SCHED_IDLE`) whenever
-    /// lane capacity drops below available headroom.
     pub async fn prewarm_lane(
         &self,
         lane: usize,
@@ -265,7 +237,6 @@ impl GrpcTcpUpstream {
         }
     }
 
-    /// Performs periodic active health check across all physical endpoints for `lane`.
     pub async fn check_active_health(&self, lane: usize, _seed: u32) {
         let health = self.inner.health();
         let active_cfg = match health.config().active.as_ref() {

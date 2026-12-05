@@ -1,9 +1,3 @@
-//! Layer 7 gRPC over TCP downstream stream worker, route evaluation, and streaming forwarding.
-//!
-//! Powered natively by `velda-grpc` and `velda-http2` over [`velda_core::HeaderWorkspace`].
-//! Operates strictly for listeners explicitly configured with `transport = "tcp"` and
-//! `protocol = "grpc"`. Zero HTTP fallback, zero header sniffing, and full bidirectional streaming.
-
 use std::sync::Arc;
 
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -25,11 +19,6 @@ use crate::pipeline::DownstreamMeta;
 use crate::runtime::SharedRuntime;
 use crate::upstream::GrpcUpstream;
 
-/// Asynchronous stream worker dispatching incoming gRPC connections over TCP.
-///
-/// Inspects the pre-compiled listener metadata to determine whether downstream
-/// TLS termination is active. If TLS is required, negotiates the handshake, validates
-/// ALPN against "h2", and passes the encrypted stream to the gRPC TCP loop.
 pub async fn handle_grpc_tcp(
     connection: Connection,
     listener_id: Arc<str>,
@@ -62,8 +51,6 @@ pub async fn handle_grpc_tcp(
                 ja4,
                 tls_traits,
             }) => {
-                // gRPC protocol specification: gRPC over TCP/TLS is strictly framed atop HTTP/2 binary framing.
-                // Clients MUST successfully negotiate ALPN "h2".
                 let alpn = TlsServerEngine::extract_alpn(&tls_stream);
 
                 if alpn.as_deref() != Some("h2") {
@@ -114,7 +101,6 @@ pub async fn handle_grpc_tcp(
     }
 }
 
-/// Core gRPC downstream stream worker loop over TCP decoupled from transport layer.
 pub async fn run_grpc_tcp_loop<IO>(
     stream: IO,
     meta: DownstreamMeta,
@@ -174,7 +160,6 @@ pub async fn run_grpc_tcp_loop<IO>(
     }
 }
 
-/// Dispatches a single downstream gRPC request stream through the router to upstream backend.
 async fn dispatch_grpc_tcp_request_stream(
     mut server_stream: GrpcServerStream,
     meta: DownstreamMeta,
@@ -225,7 +210,6 @@ async fn dispatch_grpc_tcp_request_stream(
         )
     };
 
-    // [PHYSICAL WIRE CEILING: MAX_WIRE_HEADERS = 256]
     if server_stream.head.headers.len() > velda_core::buffer::header::MAX_WIRE_HEADERS {
         let _ = server_stream.respond.send_trailers_only(
             GrpcStatus::ResourceExhausted,
@@ -385,9 +369,6 @@ async fn dispatch_grpc_tcp_request_stream(
     req_state.set_route(route.id);
     req_state.set_upstream(target_upstream);
 
-    // ========================================================================
-    // [Route Plugin Pipeline Evaluation: pre_route & pre_upstream hooks]
-    // ========================================================================
     let plan = rt.plugins.get_plan(route.id);
     if !plan.is_empty() {
         let mut short_circuit_resp = None;
@@ -607,7 +588,6 @@ async fn dispatch_grpc_tcp_request_stream(
         return;
     };
 
-    // Resource Saturation Circuit Breaker (Overload Protection)
     let overload_lvl = rt.overload.level();
     if overload_lvl.is_shedding() {
         tracing::warn!(

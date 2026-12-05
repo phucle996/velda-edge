@@ -1,38 +1,40 @@
-//! # SPSC Lock-Free AF_XDP Memory-Mapped Ring Buffers
-//!
-//! ## Memory Model & Driver Synchronization
-//!
-//! AF_XDP coordinates high-throughput packet transfers between kernel drivers and user-space
-//! workers via four circular ring buffers mapped directly into process memory using a
-//! **Single-Producer Single-Consumer (SPSC)** access pattern.
-//!
-//! ### Memory Barrier Ordering (`Acquire` and `Release`)
-//! Modern superscalar CPUs execute instructions out of order. Without explicit memory barriers,
-//! the CPU can publish an updated producer index before descriptor writes reach cache or RAM,
-//! causing the NIC DMA controller to fetch stale or incomplete descriptors.
-//! - `fence(Ordering::Release)` flushes all descriptor writes to memory before publishing the updated
-//!   producer counter to the kernel.
-//! - `fence(Ordering::Acquire)` prevents the consumer from reading descriptor payloads until the
-//!   producer index is observed as updated.
-//!
-//! ### Local Index Caching & Inter-Core Cache Bouncing
-//! Direct reads and writes to shared mmap pointers across CPU sockets trigger cache line bouncing
-//! over the inter-core MESI coherency bus. Maintaining thread-local cached indexes (`cached_prod`,
-//! `cached_cons`) confines hot-path loop checks to local L1 cache, refreshing against shared kernel
-//! memory only when the ring is full or exhausted.
-//!
-//! ### Wakeup Suppression via `XDP_RING_NEED_WAKEUP`
-//! During multi-gigabit bursts, the kernel driver NAPI polling loop runs continuously without sleeping.
-//! Issuing `poll()` or `sendto()` syscalls for every batch burns substantial CPU time in context switches.
-//! The kernel raises `XDP_RING_NEED_WAKEUP` only when the NAPI loop goes idle, signaling user-space
-//! to issue a wake-up syscall. During active traffic bursts, both sides exchange frames with zero syscalls.
-
 use std::sync::atomic::{Ordering, fence};
 
 use crate::error::{Result, XdpError};
 use crate::ffi::{XDP_RING_NEED_WAKEUP, xdp_desc, xdp_mmap_offsets};
 
-/// Fill Ring: Populated by user-space with free UMEM frame addresses for the NIC to receive packets.
+#[inline]
+unsafe fn write_ring_wrapped<T: Copy>(ring: *mut T, size: usize, start: usize, src: &[T]) {
+    let first = (size - start).min(src.len());
+    let second = src.len() - first;
+    // SAFETY: Caller guarantees `ring` points to `size` writable slots and `start < size`.
+    unsafe {
+        let dst = ring.add(start);
+        for (i, &item) in src[..first].iter().enumerate() {
+            std::ptr::write_volatile(dst.add(i), item);
+        }
+        for (i, &item) in src[first..first + second].iter().enumerate() {
+            std::ptr::write_volatile(ring.add(i), item);
+        }
+    }
+}
+
+#[inline]
+unsafe fn read_ring_wrapped<T: Copy>(ring: *const T, size: usize, start: usize, dst: &mut [T]) {
+    let first = (size - start).min(dst.len());
+    let second = dst.len() - first;
+    // SAFETY: Caller guarantees `ring` points to `size` readable slots and `start < size`.
+    unsafe {
+        let src = ring.add(start);
+        for (i, slot) in dst[..first].iter_mut().enumerate() {
+            *slot = std::ptr::read_volatile(src.add(i));
+        }
+        for (i, slot) in dst[first..first + second].iter_mut().enumerate() {
+            *slot = std::ptr::read_volatile(ring.add(i));
+        }
+    }
+}
+
 pub struct FillRing {
     producer: *mut u32,
     consumer: *const u32,
@@ -44,14 +46,12 @@ pub struct FillRing {
     cached_cons: u32,
 }
 
+// SAFETY: SPSC mmap ring pointers are pinned for the socket lifetime and mutated only via `&mut self`.
 unsafe impl Send for FillRing {}
+// SAFETY: `&self` only reads volatile `flags`; all mutations require `&mut self`.
 unsafe impl Sync for FillRing {}
 
 impl FillRing {
-    /// Instantiates FillRing from raw kernel mmap pointers.
-    ///
-    /// # Safety
-    /// Pointers must originate from a valid `mmap` call with offset `XDP_UMEM_PGOFF_FILL_RING`.
     pub unsafe fn from_raw(
         producer: *mut u32,
         consumer: *const u32,
@@ -60,6 +60,7 @@ impl FillRing {
         size: u32,
     ) -> Self {
         let mask = size.saturating_sub(1);
+        // SAFETY: Precondition guarantees `producer` and `consumer` are valid aligned pointers.
         let cached_prod = unsafe { *producer };
         let cached_cons = unsafe { *consumer };
         Self {
@@ -74,26 +75,19 @@ impl FillRing {
         }
     }
 
-    /// Evaluates available free slots in the Fill Ring.
-    ///
-    /// Checks the thread-local cached consumer index first, refreshing against shared
-    /// kernel memory only when the local count indicates full capacity.
     #[inline]
     pub fn available(&mut self) -> u32 {
         let entries = self.cached_prod.wrapping_sub(self.cached_cons);
         let free = self.size.saturating_sub(entries);
-        if free == 0 {
-            self.cached_cons = unsafe { std::ptr::read_volatile(self.consumer) };
-            let entries = self.cached_prod.wrapping_sub(self.cached_cons);
-            self.size.saturating_sub(entries)
-        } else {
-            free
+        if free != 0 {
+            return free;
         }
+        // SAFETY: `consumer` is a valid kernel-updated mmap index pointer.
+        self.cached_cons = unsafe { std::ptr::read_volatile(self.consumer) };
+        let entries = self.cached_prod.wrapping_sub(self.cached_cons);
+        self.size.saturating_sub(entries)
     }
 
-    /// Enqueues a batch of UMEM addresses into the Fill Ring.
-    ///
-    /// Returns the number of addresses successfully queued.
     pub fn enqueue_batch(&mut self, addrs: &[u64]) -> usize {
         let count = (addrs.len() as u32).min(self.available()) as usize;
         if count == 0 {
@@ -101,32 +95,15 @@ impl FillRing {
         }
 
         let start = (self.cached_prod & self.mask) as usize;
-        let first_chunk = ((self.size as usize) - start).min(count);
-        let second_chunk = count - first_chunk;
-
-        // Slice 1: contiguous transfer at ring index start
+        // SAFETY: `ring` holds `self.size` slots and `count <= self.size`.
         unsafe {
-            let dst = self.ring.add(start);
-            let src = addrs.as_ptr();
-            for i in 0..first_chunk {
-                std::ptr::write_volatile(dst.add(i), *src.add(i));
-            }
+            write_ring_wrapped(self.ring, self.size as usize, start, &addrs[..count]);
         }
 
-        // Slice 2: contiguous wrap-around transfer starting at ring index 0
-        if second_chunk > 0 {
-            unsafe {
-                let dst = self.ring;
-                let src = addrs.as_ptr().add(first_chunk);
-                for i in 0..second_chunk {
-                    std::ptr::write_volatile(dst.add(i), *src.add(i));
-                }
-            }
-        }
-
-        // Release barrier: guarantees all address writes reach memory before publishing producer index
+        // Release: ensure descriptor writes are visible before publishing producer index to kernel.
         fence(Ordering::Release);
         self.cached_prod = self.cached_prod.wrapping_add(count as u32);
+        // SAFETY: `producer` is a valid user-owned mmap index pointer.
         unsafe {
             std::ptr::write_volatile(self.producer, self.cached_prod);
         }
@@ -134,17 +111,16 @@ impl FillRing {
         count
     }
 
-    /// Checks if the driver NAPI loop went to sleep and requires a wake-up syscall.
     #[inline]
     pub fn needs_wakeup(&self) -> bool {
         if self.flags.is_null() {
             return false;
         }
+        // SAFETY: `flags` is non-null and points to kernel-updated mmap ring flags.
         (unsafe { std::ptr::read_volatile(self.flags) } & XDP_RING_NEED_WAKEUP) != 0
     }
 }
 
-/// Rx Ring: Drained by user-space as the NIC places received packet descriptors onto the ring.
 pub struct RxRing {
     producer: *const u32,
     consumer: *mut u32,
@@ -156,14 +132,12 @@ pub struct RxRing {
     cached_cons: u32,
 }
 
+// SAFETY: SPSC mmap ring pointers are pinned for the socket lifetime and mutated only via `&mut self`.
 unsafe impl Send for RxRing {}
+// SAFETY: `&self` only reads immutable size and volatile `flags`; all mutations require `&mut self`.
 unsafe impl Sync for RxRing {}
 
 impl RxRing {
-    /// Instantiates RxRing from raw kernel mmap pointers.
-    ///
-    /// # Safety
-    /// Pointers must originate from a valid `mmap` call with offset `XDP_PGOFF_RX_RING`.
     pub unsafe fn from_raw(
         producer: *const u32,
         consumer: *mut u32,
@@ -172,6 +146,7 @@ impl RxRing {
         size: u32,
     ) -> Self {
         let mask = size.saturating_sub(1);
+        // SAFETY: Precondition guarantees `producer` and `consumer` are valid aligned pointers.
         let cached_prod = unsafe { *producer };
         let cached_cons = unsafe { *consumer };
         Self {
@@ -186,25 +161,22 @@ impl RxRing {
         }
     }
 
-    /// Total descriptor capacity of the ring.
     #[inline]
     pub fn size(&self) -> u32 {
         self.size
     }
 
-    /// Counts pending received packet descriptors ready for consumption.
     #[inline]
     pub fn ready_count(&mut self) -> u32 {
         let entries = self.cached_prod.wrapping_sub(self.cached_cons);
-        if entries == 0 {
-            self.cached_prod = unsafe { std::ptr::read_volatile(self.producer) };
-            self.cached_prod.wrapping_sub(self.cached_cons)
-        } else {
-            entries
+        if entries != 0 {
+            return entries;
         }
+        // SAFETY: `producer` is a valid kernel-updated mmap index pointer.
+        self.cached_prod = unsafe { std::ptr::read_volatile(self.producer) };
+        self.cached_prod.wrapping_sub(self.cached_cons)
     }
 
-    /// Dequeues a batch of packet descriptors from the Rx Ring.
     pub fn dequeue_batch(&mut self, out: &mut [xdp_desc]) -> usize {
         let ready = self.ready_count();
         let count = (out.len() as u32).min(ready) as usize;
@@ -212,35 +184,19 @@ impl RxRing {
             return 0;
         }
 
-        // Acquire barrier: ensures CPU does not read descriptor payloads before confirming producer index
+        // Acquire: pair with kernel Release before reading descriptors published by producer index.
         fence(Ordering::Acquire);
 
         let start = (self.cached_cons & self.mask) as usize;
-        let first_chunk = ((self.size as usize) - start).min(count);
-        let second_chunk = count - first_chunk;
-
-        // Slice 1: copy descriptors in contiguous chunk at ring index start
+        // SAFETY: `ring` holds `self.size` slots and `count <= ready <= self.size`.
         unsafe {
-            let src = self.ring.add(start);
-            let dst = out.as_mut_ptr();
-            for i in 0..first_chunk {
-                *dst.add(i) = std::ptr::read_volatile(src.add(i));
-            }
+            read_ring_wrapped(self.ring, self.size as usize, start, &mut out[..count]);
         }
 
-        // Slice 2: copy descriptors in contiguous wrap-around chunk at ring index 0
-        if second_chunk > 0 {
-            unsafe {
-                let src = self.ring;
-                let dst = out.as_mut_ptr().add(first_chunk);
-                for i in 0..second_chunk {
-                    *dst.add(i) = std::ptr::read_volatile(src.add(i));
-                }
-            }
-        }
-
+        // Release: ensure descriptor reads complete before advancing consumer index for kernel.
         fence(Ordering::Release);
         self.cached_cons = self.cached_cons.wrapping_add(count as u32);
+        // SAFETY: `consumer` is a valid user-owned mmap index pointer.
         unsafe {
             std::ptr::write_volatile(self.consumer, self.cached_cons);
         }
@@ -248,17 +204,16 @@ impl RxRing {
         count
     }
 
-    /// Checks if the kernel requires an RX wake-up syscall.
     #[inline]
     pub fn needs_wakeup(&self) -> bool {
         if self.flags.is_null() {
             return false;
         }
+        // SAFETY: `flags` is non-null and points to kernel-updated mmap ring flags.
         (unsafe { std::ptr::read_volatile(self.flags) } & XDP_RING_NEED_WAKEUP) != 0
     }
 }
 
-/// Tx Ring: Populated by user-space with outbound packet descriptors to transmit.
 pub struct TxRing {
     producer: *mut u32,
     consumer: *const u32,
@@ -270,14 +225,12 @@ pub struct TxRing {
     cached_cons: u32,
 }
 
+// SAFETY: SPSC mmap ring pointers are pinned for the socket lifetime and mutated only via `&mut self`.
 unsafe impl Send for TxRing {}
+// SAFETY: `&self` only reads volatile `flags`; all mutations require `&mut self`.
 unsafe impl Sync for TxRing {}
 
 impl TxRing {
-    /// Instantiates TxRing from raw kernel mmap pointers.
-    ///
-    /// # Safety
-    /// Pointers must originate from a valid `mmap` call with offset `XDP_PGOFF_TX_RING`.
     pub unsafe fn from_raw(
         producer: *mut u32,
         consumer: *const u32,
@@ -286,6 +239,7 @@ impl TxRing {
         size: u32,
     ) -> Self {
         let mask = size.saturating_sub(1);
+        // SAFETY: Precondition guarantees `producer` and `consumer` are valid aligned pointers.
         let cached_prod = unsafe { *producer };
         let cached_cons = unsafe { *consumer };
         Self {
@@ -300,21 +254,19 @@ impl TxRing {
         }
     }
 
-    /// Number of free slots available for enqueuing outbound frames.
     #[inline]
     pub fn available(&mut self) -> u32 {
         let entries = self.cached_prod.wrapping_sub(self.cached_cons);
         let free = self.size.saturating_sub(entries);
-        if free == 0 {
-            self.cached_cons = unsafe { std::ptr::read_volatile(self.consumer) };
-            let entries = self.cached_prod.wrapping_sub(self.cached_cons);
-            self.size.saturating_sub(entries)
-        } else {
-            free
+        if free != 0 {
+            return free;
         }
+        // SAFETY: `consumer` is a valid kernel-updated mmap index pointer.
+        self.cached_cons = unsafe { std::ptr::read_volatile(self.consumer) };
+        let entries = self.cached_prod.wrapping_sub(self.cached_cons);
+        self.size.saturating_sub(entries)
     }
 
-    /// Enqueues a batch of outbound packet descriptors into the Tx Ring.
     pub fn enqueue_batch(&mut self, descs: &[xdp_desc]) -> usize {
         let count = (descs.len() as u32).min(self.available()) as usize;
         if count == 0 {
@@ -322,31 +274,15 @@ impl TxRing {
         }
 
         let start = (self.cached_prod & self.mask) as usize;
-        let first_chunk = ((self.size as usize) - start).min(count);
-        let second_chunk = count - first_chunk;
-
-        // Slice 1: copy outbound descriptors in contiguous chunk at ring index start
+        // SAFETY: `ring` holds `self.size` slots and `count <= self.size`.
         unsafe {
-            let dst = self.ring.add(start);
-            let src = descs.as_ptr();
-            for i in 0..first_chunk {
-                std::ptr::write_volatile(dst.add(i), *src.add(i));
-            }
+            write_ring_wrapped(self.ring, self.size as usize, start, &descs[..count]);
         }
 
-        // Slice 2: copy outbound descriptors in contiguous wrap-around chunk at ring index 0
-        if second_chunk > 0 {
-            unsafe {
-                let dst = self.ring;
-                let src = descs.as_ptr().add(first_chunk);
-                for i in 0..second_chunk {
-                    std::ptr::write_volatile(dst.add(i), *src.add(i));
-                }
-            }
-        }
-
+        // Release: ensure TX descriptor writes are visible before publishing producer index to kernel.
         fence(Ordering::Release);
         self.cached_prod = self.cached_prod.wrapping_add(count as u32);
+        // SAFETY: `producer` is a valid user-owned mmap index pointer.
         unsafe {
             std::ptr::write_volatile(self.producer, self.cached_prod);
         }
@@ -354,17 +290,16 @@ impl TxRing {
         count
     }
 
-    /// Checks if the driver requires a `sendto()` syscall to trigger transmission.
     #[inline]
     pub fn needs_wakeup(&self) -> bool {
         if self.flags.is_null() {
             return false;
         }
+        // SAFETY: `flags` is non-null and points to kernel-updated mmap ring flags.
         (unsafe { std::ptr::read_volatile(self.flags) } & XDP_RING_NEED_WAKEUP) != 0
     }
 }
 
-/// Completion Ring: Drained by user-space to reclaim UMEM addresses of completed transmissions.
 pub struct CompletionRing {
     producer: *const u32,
     consumer: *mut u32,
@@ -376,14 +311,12 @@ pub struct CompletionRing {
     cached_cons: u32,
 }
 
+// SAFETY: SPSC mmap ring pointers are pinned for the socket lifetime and mutated only via `&mut self`.
 unsafe impl Send for CompletionRing {}
+// SAFETY: `&self` only reads immutable size and volatile `flags`; all mutations require `&mut self`.
 unsafe impl Sync for CompletionRing {}
 
 impl CompletionRing {
-    /// Instantiates CompletionRing from raw kernel mmap pointers.
-    ///
-    /// # Safety
-    /// Pointers must originate from a valid `mmap` call with offset `XDP_UMEM_PGOFF_COMPLETION_RING`.
     pub unsafe fn from_raw(
         producer: *const u32,
         consumer: *mut u32,
@@ -392,6 +325,7 @@ impl CompletionRing {
         size: u32,
     ) -> Self {
         let mask = size.saturating_sub(1);
+        // SAFETY: Precondition guarantees `producer` and `consumer` are valid aligned pointers.
         let cached_prod = unsafe { *producer };
         let cached_cons = unsafe { *consumer };
         Self {
@@ -406,25 +340,22 @@ impl CompletionRing {
         }
     }
 
-    /// Total capacity of the Completion Ring.
     #[inline]
     pub fn size(&self) -> u32 {
         self.size
     }
 
-    /// Counts completed transmission addresses ready to be recycled.
     #[inline]
     pub fn ready_count(&mut self) -> u32 {
         let entries = self.cached_prod.wrapping_sub(self.cached_cons);
-        if entries == 0 {
-            self.cached_prod = unsafe { std::ptr::read_volatile(self.producer) };
-            self.cached_prod.wrapping_sub(self.cached_cons)
-        } else {
-            entries
+        if entries != 0 {
+            return entries;
         }
+        // SAFETY: `producer` is a valid kernel-updated mmap index pointer.
+        self.cached_prod = unsafe { std::ptr::read_volatile(self.producer) };
+        self.cached_prod.wrapping_sub(self.cached_cons)
     }
 
-    /// Dequeues a batch of transmitted UMEM addresses to return to the Fill Ring.
     pub fn dequeue_batch(&mut self, out: &mut [u64]) -> usize {
         let ready = self.ready_count();
         let count = (out.len() as u32).min(ready) as usize;
@@ -432,34 +363,19 @@ impl CompletionRing {
             return 0;
         }
 
+        // Acquire: pair with kernel Release before reading completed UMEM addresses.
         fence(Ordering::Acquire);
 
         let start = (self.cached_cons & self.mask) as usize;
-        let first_chunk = ((self.size as usize) - start).min(count);
-        let second_chunk = count - first_chunk;
-
-        // Slice 1: copy addresses in contiguous chunk at ring index start
+        // SAFETY: `ring` holds `self.size` slots and `count <= ready <= self.size`.
         unsafe {
-            let src = self.ring.add(start);
-            let dst = out.as_mut_ptr();
-            for i in 0..first_chunk {
-                *dst.add(i) = std::ptr::read_volatile(src.add(i));
-            }
+            read_ring_wrapped(self.ring, self.size as usize, start, &mut out[..count]);
         }
 
-        // Slice 2: copy addresses in contiguous wrap-around chunk at ring index 0
-        if second_chunk > 0 {
-            unsafe {
-                let src = self.ring;
-                let dst = out.as_mut_ptr().add(first_chunk);
-                for i in 0..second_chunk {
-                    *dst.add(i) = std::ptr::read_volatile(src.add(i));
-                }
-            }
-        }
-
+        // Release: ensure reads complete before publishing consumer index to kernel.
         fence(Ordering::Release);
         self.cached_cons = self.cached_cons.wrapping_add(count as u32);
+        // SAFETY: `consumer` is a valid user-owned mmap index pointer.
         unsafe {
             std::ptr::write_volatile(self.consumer, self.cached_cons);
         }
@@ -467,14 +383,16 @@ impl CompletionRing {
         count
     }
 
-    /// Checks if the kernel demands a wakeup via poll/syscall.
     #[inline]
     pub fn needs_wakeup(&self) -> bool {
+        if self.flags.is_null() {
+            return false;
+        }
+        // SAFETY: `flags` is non-null and points to kernel-updated mmap ring flags.
         (unsafe { std::ptr::read_volatile(self.flags) } & XDP_RING_NEED_WAKEUP) != 0
     }
 }
 
-/// Facade grouping all 4 memory-mapped rings for a dedicated worker core shard.
 pub struct XdpRings {
     pub fill: FillRing,
     pub rx: RxRing,
@@ -483,10 +401,6 @@ pub struct XdpRings {
 }
 
 impl XdpRings {
-    /// Maps and binds the 4 rings using kernel offsets retrieved via `getsockopt(..., XDP_MMAP_OFFSETS, ...)`.
-    ///
-    /// # Safety
-    /// Pointers `rx_tx_map` and `umem_map` must reference active memory mappings created from the AF_XDP socket fd.
     pub unsafe fn new(
         rx_tx_map: *mut u8,
         umem_map: *mut u8,
@@ -503,6 +417,7 @@ impl XdpRings {
             ));
         }
 
+        // SAFETY: Caller guarantees `umem_map` and `rx_tx_map` cover all kernel-reported `offsets`.
         let fill = unsafe {
             FillRing::from_raw(
                 umem_map.add(offsets.fr.producer as usize) as *mut u32,
@@ -517,6 +432,7 @@ impl XdpRings {
             )
         };
 
+        // SAFETY: Caller guarantees `rx_tx_map` covers all `offsets.rx` fields.
         let rx = unsafe {
             RxRing::from_raw(
                 rx_tx_map.add(offsets.rx.producer as usize) as *const u32,
@@ -531,6 +447,7 @@ impl XdpRings {
             )
         };
 
+        // SAFETY: Caller guarantees `rx_tx_map` covers all `offsets.tx` fields.
         let tx = unsafe {
             TxRing::from_raw(
                 rx_tx_map.add(offsets.tx.producer as usize) as *mut u32,
@@ -545,6 +462,7 @@ impl XdpRings {
             )
         };
 
+        // SAFETY: Caller guarantees `umem_map` covers all `offsets.cr` fields.
         let comp = unsafe {
             CompletionRing::from_raw(
                 umem_map.add(offsets.cr.producer as usize) as *const u32,
@@ -568,121 +486,94 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_fill_ring_enqueue_and_dequeue_simulation() {
+    fn fill_and_rx_basic() {
         let size = 16u32;
         let mut producer = 0u32;
         let consumer = 0u32;
         let mut storage = vec![0u64; size as usize];
 
+        // SAFETY: Stack locals outlive `fill` and `storage` has `size` elements.
         let mut fill = unsafe {
             FillRing::from_raw(
-                &mut producer as *mut u32,
-                &consumer as *const u32,
+                &mut producer,
+                &consumer,
                 storage.as_mut_ptr(),
                 std::ptr::null(),
                 size,
             )
         };
-
         assert_eq!(fill.available(), 16);
-
-        // Enqueue batch of 4 addresses
-        let addrs = [4096u64, 8192, 12288, 16384];
-        let enqueued = fill.enqueue_batch(&addrs);
-        assert_eq!(enqueued, 4);
+        assert_eq!(fill.enqueue_batch(&[4096, 8192, 12288, 16384]), 4);
         assert_eq!(producer, 4);
         assert_eq!(fill.available(), 12);
+        assert_eq!(&storage[..4], &[4096, 8192, 12288, 16384]);
 
-        // Verify storage memory layout
-        assert_eq!(storage[0], 4096);
-        assert_eq!(storage[1], 8192);
-        assert_eq!(storage[2], 12288);
-        assert_eq!(storage[3], 16384);
-    }
-
-    #[test]
-    fn test_rx_ring_dequeue_simulation() {
-        let size = 8u32;
-        let producer = 3u32;
-        let mut consumer = 0u32;
-        let descs = [
-            xdp_desc {
-                addr: 100,
-                len: 64,
-                options: 0,
-            },
-            xdp_desc {
-                addr: 200,
-                len: 128,
-                options: 0,
-            },
-            xdp_desc {
-                addr: 300,
-                len: 256,
-                options: 0,
-            },
-            xdp_desc::default(),
-            xdp_desc::default(),
-            xdp_desc::default(),
-            xdp_desc::default(),
-            xdp_desc::default(),
-        ];
-
-        let mut rx = unsafe {
-            RxRing::from_raw(
-                &producer as *const u32,
-                &mut consumer as *mut u32,
-                descs.as_ptr(),
-                std::ptr::null(),
-                size,
-            )
+        let rx_size = 8u32;
+        let rx_prod = 3u32;
+        let mut rx_cons = 0u32;
+        let mut descs = [xdp_desc::default(); 8];
+        descs[0] = xdp_desc {
+            addr: 100,
+            len: 64,
+            options: 0,
+        };
+        descs[1] = xdp_desc {
+            addr: 200,
+            len: 128,
+            options: 0,
+        };
+        descs[2] = xdp_desc {
+            addr: 300,
+            len: 256,
+            options: 0,
         };
 
+        // SAFETY: Stack locals outlive `rx` and `descs` has `rx_size` elements.
+        let mut rx = unsafe {
+            RxRing::from_raw(
+                &rx_prod,
+                &mut rx_cons,
+                descs.as_ptr(),
+                std::ptr::null(),
+                rx_size,
+            )
+        };
         assert_eq!(rx.ready_count(), 3);
 
         let mut out = [xdp_desc::default(); 2];
-        let dequeued = rx.dequeue_batch(&mut out);
-        assert_eq!(dequeued, 2);
-        assert_eq!(consumer, 2);
-        assert_eq!(out[0].addr, 100);
-        assert_eq!(out[0].len, 64);
-        assert_eq!(out[1].addr, 200);
-        assert_eq!(out[1].len, 128);
-
-        // Dequeue remaining 1 descriptor
-        let mut out_remaining = [xdp_desc::default(); 2];
-        let dequeued2 = rx.dequeue_batch(&mut out_remaining);
-        assert_eq!(dequeued2, 1);
-        assert_eq!(consumer, 3);
-        assert_eq!(out_remaining[0].addr, 300);
+        assert_eq!(rx.dequeue_batch(&mut out), 2);
+        assert_eq!(rx_cons, 2);
+        assert_eq!((out[0].addr, out[0].len), (100, 64));
+        assert_eq!((out[1].addr, out[1].len), (200, 128));
+        assert_eq!(rx.dequeue_batch(&mut out), 1);
+        assert_eq!(rx_cons, 3);
+        assert_eq!(out[0].addr, 300);
     }
 
     #[test]
-    fn test_rings_wrap_around_contiguous_split() {
+    fn ring_wrap_around() {
         let size = 4u32;
 
-        // 1. FillRing wrap-around
         let mut fill_prod = 3u32;
         let fill_cons = 3u32;
         let mut fill_storage = [0u64; 4];
+        // SAFETY: Stack locals outlive `fill`.
         let mut fill = unsafe {
             FillRing::from_raw(
-                &mut fill_prod as *mut u32,
-                &fill_cons as *const u32,
+                &mut fill_prod,
+                &fill_cons,
                 fill_storage.as_mut_ptr(),
                 std::ptr::null(),
                 size,
             )
         };
-        let addrs = [1000u64, 2000, 3000];
-        let enqueued = fill.enqueue_batch(&addrs);
-        assert_eq!(enqueued, 3);
+        assert_eq!(fill.enqueue_batch(&[1000, 2000, 3000]), 3);
         assert_eq!(fill_prod, 6);
-        assert_eq!(fill_storage[3], 1000);
-        assert_eq!(fill_storage[0], 2000);
-        assert_eq!(fill_storage[1], 3000);
+        assert_eq!(
+            (fill_storage[3], fill_storage[0], fill_storage[1]),
+            (1000, 2000, 3000)
+        );
 
-        // 2. RxRing wrap-around
         let rx_prod = 6u32;
         let mut rx_cons = 3u32;
         let mut rx_storage = [xdp_desc::default(); 4];
@@ -701,31 +592,32 @@ mod tests {
             len: 3,
             options: 0,
         };
+        // SAFETY: Stack locals outlive `rx`.
         let mut rx = unsafe {
             RxRing::from_raw(
-                &rx_prod as *const u32,
-                &mut rx_cons as *mut u32,
+                &rx_prod,
+                &mut rx_cons,
                 rx_storage.as_ptr(),
                 std::ptr::null(),
                 size,
             )
         };
         let mut rx_out = [xdp_desc::default(); 3];
-        let rx_dequeued = rx.dequeue_batch(&mut rx_out);
-        assert_eq!(rx_dequeued, 3);
+        assert_eq!(rx.dequeue_batch(&mut rx_out), 3);
         assert_eq!(rx_cons, 6);
-        assert_eq!(rx_out[0].addr, 10);
-        assert_eq!(rx_out[1].addr, 20);
-        assert_eq!(rx_out[2].addr, 30);
+        assert_eq!(
+            (rx_out[0].addr, rx_out[1].addr, rx_out[2].addr),
+            (10, 20, 30)
+        );
 
-        // 3. TxRing wrap-around
         let mut tx_prod = 3u32;
         let tx_cons = 3u32;
         let mut tx_storage = [xdp_desc::default(); 4];
+        // SAFETY: Stack locals outlive `tx`.
         let mut tx = unsafe {
             TxRing::from_raw(
-                &mut tx_prod as *mut u32,
-                &tx_cons as *const u32,
+                &mut tx_prod,
+                &tx_cons,
                 tx_storage.as_mut_ptr(),
                 std::ptr::null(),
                 size,
@@ -748,35 +640,33 @@ mod tests {
                 options: 0,
             },
         ];
-        let tx_enqueued = tx.enqueue_batch(&tx_descs);
-        assert_eq!(tx_enqueued, 3);
+        assert_eq!(tx.enqueue_batch(&tx_descs), 3);
         assert_eq!(tx_prod, 6);
-        assert_eq!(tx_storage[3].addr, 100);
-        assert_eq!(tx_storage[0].addr, 200);
-        assert_eq!(tx_storage[1].addr, 300);
+        assert_eq!(
+            (tx_storage[3].addr, tx_storage[0].addr, tx_storage[1].addr),
+            (100, 200, 300)
+        );
 
-        // 4. CompletionRing wrap-around
         let comp_prod = 6u32;
         let mut comp_cons = 3u32;
         let mut comp_storage = [0u64; 4];
         comp_storage[3] = 555;
         comp_storage[0] = 666;
         comp_storage[1] = 777;
+        // SAFETY: Stack locals outlive `comp`.
         let mut comp = unsafe {
             CompletionRing::from_raw(
-                &comp_prod as *const u32,
-                &mut comp_cons as *mut u32,
+                &comp_prod,
+                &mut comp_cons,
                 comp_storage.as_ptr(),
                 std::ptr::null(),
                 size,
             )
         };
         let mut comp_out = [0u64; 3];
-        let comp_dequeued = comp.dequeue_batch(&mut comp_out);
-        assert_eq!(comp_dequeued, 3);
+        assert_eq!(comp.dequeue_batch(&mut comp_out), 3);
         assert_eq!(comp_cons, 6);
-        assert_eq!(comp_out[0], 555);
-        assert_eq!(comp_out[1], 666);
-        assert_eq!(comp_out[2], 777);
+        assert_eq!(comp_out, [555, 666, 777]);
+        assert!(!comp.needs_wakeup());
     }
 }

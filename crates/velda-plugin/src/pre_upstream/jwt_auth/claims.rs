@@ -1,16 +1,3 @@
-//! Pre-Compiled Claim Projection, Assertions, and Zero-DOM Streaming Evaluator (`jwt_auth::claims`).
-//!
-//! ```text
-//!   JWT Payload Bytes (&[u8], stack-decoded when <= 2 KiB)
-//!     │
-//!     ▼  serde_json::Deserializer::from_slice (single pass, 0 Value DOM allocations)
-//!   PayloadStreamVisitor (root object)
-//!     ├─ Key not in targets ──────────────────► serde::de::IgnoredAny (0 heap alloc)
-//!     ├─ "exp" / "nbf" ───────────────────────► NumericDateVisitor (floor / ceil u64)
-//!     ├─ "iss" / "aud" ───────────────────────► BorrowedStr / Seq equality check
-//!     └─ prefix / terminal in ClaimPath[] ────► Descend nested object or capture HeaderValue/assert
-//! ```
-
 use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
@@ -21,14 +8,12 @@ use velda_core::HeaderKey;
 
 use super::crypto::JwtVerifyError;
 
-/// Pre-split dot-notation claim path compiled once at configuration load time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimPath {
     segments: Box<[Box<str>]>,
 }
 
 impl ClaimPath {
-    /// Compiles a dot-separated claim path (e.g. `"profile.tenant_id"`).
     pub fn compile(path: &str) -> Self {
         let segments = path
             .split('.')
@@ -38,7 +23,6 @@ impl ClaimPath {
         Self { segments }
     }
 
-    /// Walks a `serde_json::Value` tree along pre-compiled dot segments.
     #[inline]
     pub fn walk<'a>(&self, root: &'a serde_json::Value) -> Option<&'a serde_json::Value> {
         let mut current = root;
@@ -57,7 +41,6 @@ impl ClaimPath {
     }
 }
 
-/// Converts a JSON value into an HTTP header string matching RFC/Kong-style claim serialization.
 pub fn value_to_header_string(val: &serde_json::Value) -> Option<String> {
     match val {
         serde_json::Value::String(s) => Some(s.clone()),
@@ -82,7 +65,6 @@ pub fn value_to_header_string(val: &serde_json::Value) -> Option<String> {
     }
 }
 
-/// Resolves a nested claim path from a JSON object using dot notation (e.g., `user.id`).
 pub fn resolve_claim_path(value: &serde_json::Value, path: &str) -> Option<String> {
     let mut current = value;
     for segment in path.split('.') {
@@ -127,11 +109,6 @@ fn format_i64_ascii(n: i64, buf: &mut [u8; 21]) -> &[u8] {
     &buf[start..21]
 }
 
-// ============================================================================
-// Streaming Single-Pass Claim Evaluator (Zero Heap DOM)
-// ============================================================================
-
-/// Result of single-pass streaming evaluation over JWT JSON payload bytes.
 pub(crate) struct EvaluatedJwtPayload {
     pub exp_epoch_secs: u64,
     pub injected_headers: Option<Arc<[(HeaderKey, HeaderValue)]>>,
@@ -153,8 +130,6 @@ struct EvalState<'a> {
     assert_slots: Vec<bool>,
 }
 
-/// Evaluates `exp`, `nbf`, `iss`, `aud`, `assert_claims`, and `claims_to_headers`
-/// in a single zero-DOM streaming pass without constructing `serde_json::Value`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn eval_jwt_payload_streaming(
     payload_bytes: &[u8],
@@ -257,7 +232,6 @@ pub(crate) fn eval_jwt_payload_streaming(
     })
 }
 
-/// Zero-copy string key visitor avoiding allocation on unescaped JSON keys.
 struct BorrowKeySeed;
 
 impl<'de> DeserializeSeed<'de> for BorrowKeySeed {
@@ -341,7 +315,6 @@ impl<'de, 'a, 's> Visitor<'de> for PayloadRootSeed<'a, 's> {
                 continue;
             }
 
-            // Key participates in `claims_to_headers` / `assert_claims` (and possibly built-ins too)
             let key_buf = [k];
             map.next_value_seed(ScopedClaimSeed {
                 state: self.state,
@@ -352,7 +325,6 @@ impl<'de, 'a, 's> Visitor<'de> for PayloadRootSeed<'a, 's> {
         Ok(())
     }
 
-    // Valid non-object JSON still drains cleanly with zero matched claims (mirrors Value behavior).
     fn visit_bool<E>(self, _v: bool) -> Result<(), E> {
         Ok(())
     }
@@ -442,7 +414,6 @@ fn has_prefix_or_terminal<T: HasClaimPath>(items: &[T], prefix: &[&str], next_se
     })
 }
 
-/// Captures targeted nested/terminal claims along `prefix` cleanly on the stack.
 impl EvalState<'_> {
     #[inline(always)]
     fn set_assert(&mut self, idx: usize, ok: bool) {
@@ -748,14 +719,12 @@ impl<'de, 'a, 's, 'p> Visitor<'de> for ScopedClaimSeed<'a, 's, 'p> {
         let expected_aud = self.state.expected_audience.unwrap_or("");
         let mut hdr_buf = String::new();
 
-        // Clear any prior assertion matches before reading seq elements (duplicate key reset).
         for (idx, (path, _)) in self.state.assert_claims.iter().enumerate() {
             if path.segments().len() == d && matches_prefix(path, self.prefix) {
                 self.state.set_assert(idx, false);
             }
         }
 
-        // Track assert outcomes per matching assert slot across elements without heap Vec<String>.
         while let Some(()) = seq.next_element_seed(SeqItemSeed {
             need_hdr,
             hdr_buf: &mut hdr_buf,
@@ -798,7 +767,6 @@ impl<'de, 'a, 's, 'p> Visitor<'de> for ScopedClaimSeed<'a, 's, 'p> {
                 _ => {}
             }
         }
-        // Reset any exact claim match at this object node (objects aren't scalars/headers)
         for (idx, (path, _)) in self.state.assert_claims.iter().enumerate() {
             if path.segments().len() == d && matches_prefix(path, self.prefix) {
                 self.state.set_assert(idx, false);
@@ -939,7 +907,6 @@ impl<'de, 'a, 's, 'p, 'b> Visitor<'de> for SeqItemSeed<'a, 's, 'p, 'b> {
     }
 
     fn visit_bool<E>(mut self, v: bool) -> Result<(), E> {
-        // Matches `value_to_header_string`: booleans inside arrays skip headers, still match assertions.
         self.check_assert_scalar(if v { "true" } else { "false" });
         Ok(())
     }
@@ -964,10 +931,6 @@ impl<'de, 'a, 's, 'p, 'b> Visitor<'de> for SeqItemSeed<'a, 's, 'p, 'b> {
         Ok(())
     }
 }
-
-// ============================================================================
-// Focused Field Seeds (Zero-Alloc Root Built-ins)
-// ============================================================================
 
 #[inline]
 fn numeric_date_from_f64(f: f64, ceil: bool) -> Result<u64, JwtVerifyError> {
@@ -1224,7 +1187,6 @@ mod tests {
 
     #[test]
     fn test_streaming_duplicate_keys_trailing_syntax_and_non_object_parity() {
-        // Duplicate keys: last key wins for exp & assertions
         let dup_expired = br#"{"exp": 2000000000, "exp": 100}"#;
         assert_eq!(
             eval_jwt_payload_streaming(dup_expired, true, 0, None, None, &[], &[], 1700000000)
@@ -1232,7 +1194,6 @@ mod tests {
             Some(JwtVerifyError::TokenExpired)
         );
 
-        // Trailing garbage or broken array elements must be caught even after an earlier match
         let broken_arr = br#"{"roles":["admin", bad],"exp":2000000000}"#;
         let asserts = vec![(ClaimPath::compile("roles"), "admin".into())];
         assert_eq!(
@@ -1246,7 +1207,6 @@ mod tests {
             Some(JwtVerifyError::MalformedToken)
         );
 
-        // Non-object JSON drains cleanly with MissingExp when validate_exp == true
         assert_eq!(
             eval_jwt_payload_streaming(br#"[1, 2, 3]"#, true, 0, None, None, &[], &[], 1000).err(),
             Some(JwtVerifyError::MissingExp)

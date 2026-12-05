@@ -1,17 +1,3 @@
-//! Unified JWT Authentication and Background Key Rotation Pre-Upstream Subsystem (`jwt_auth`).
-//!
-//! ```text
-//!   [External Mode (`mode_bit == 1`, `pbww() > 0`)]
-//!     Shadow Worker (`coarse_sec()`) ──► providers/<etp> (self-contained borrow + fetch)
-//!                                            └─► swap into isolated `JwksStore`
-//!
-//!   [Hot Path (`velda-worker`)]
-//!     L2 Headers ──► 64B L1D JwtCache ──► L3 Token Bucket (tagged by kid `key_tag`)
-//!                                            ├─ Hit  ──► Inject Headers & Continue
-//!                                            └─ Miss ──► L1D Bit-Map + u4 alg + u64 kid_int
-//!                                                          ──► Key Byte Arena -> Verify
-//! ```
-
 pub mod cache;
 pub mod claims;
 pub mod crypto;

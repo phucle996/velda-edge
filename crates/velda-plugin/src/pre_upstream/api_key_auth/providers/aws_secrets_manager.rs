@@ -1,12 +1,3 @@
-//! AWS Secrets Manager ETP Adapter (`secretsmanager.GetSecretValue`) for `api_key_auth`.
-//!
-//! ```text
-//!   AwsSecretsManagerEtp::acquire() ──► SigV4 POST / (GetSecretValue)
-//!     ├─► SecretId = `{key_prefix}/{sha256_hex}`
-//!     ├─► 400 ResourceNotFoundException ──► ColdOutcome::Unauthorized
-//!     └─► 200 OK SecretString/Binary    ──► eval_record_bytes
-//! ```
-
 use std::time::Duration;
 
 use base64::prelude::*;
@@ -17,7 +8,6 @@ use super::super::cache::ColdOutcome;
 use super::http::{build_kv_full_key, send_and_read_http1, sha256_hex_string, sign_sigv4};
 use super::record::eval_record_bytes;
 
-/// Fetches an API key secret from AWS Secrets Manager by SHA-256 hex SecretId.
 pub async fn lookup(
     aws: &AwsSecretsManagerEtp,
     key_prefix: &str,

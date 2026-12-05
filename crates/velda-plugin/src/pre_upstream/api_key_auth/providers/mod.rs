@@ -1,13 +1,3 @@
-//! Unified ETP Dispatcher across all 12 external API key backends (`api_key_auth::providers`).
-//!
-//! ```text
-//!   validate_attached_etp(plugin_id, backend)
-//!     └─► Accepts: Redis, Valkey, Dragonfly, AwsElastiCache, GcpMemorystore,
-//!                  Upstash, DynamoDb, Postgres, MySql, Vault, AwsSecretsManager, S3
-//!
-//!   lookup_api_key(backend, params, &sha256_hex64) -> (Option<u64>, ColdOutcome)
-//! ```
-
 use std::time::Duration;
 
 use velda_etp::{EtpBackend, EtpInstance};
@@ -31,7 +21,6 @@ pub mod upstash;
 pub mod valkey;
 pub mod vault;
 
-/// Immutable runtime parameters controlling external ETP lookup behavior.
 #[derive(Debug, Clone)]
 pub struct ApiKeyCallParams {
     pub key_prefix: Box<str>,
@@ -39,8 +28,6 @@ pub struct ApiKeyCallParams {
     pub request_timeout: Duration,
 }
 
-/// Verifies at config sync / boot time that the attached `EtpBackend` is one of the
-/// 12 supported API key storage providers.
 pub fn validate_attached_etp(plugin_id: &str, instance: &EtpInstance) -> Result<(), PluginError> {
     match &instance.backend {
         EtpBackend::Redis(_)
@@ -62,7 +49,6 @@ pub fn validate_attached_etp(plugin_id: &str, instance: &EtpInstance) -> Result<
     }
 }
 
-/// Dispatches a cold-miss or stale-revalidation key lookup against the attached `EtpBackend`.
 pub async fn lookup_api_key(
     backend: &EtpBackend,
     params: &ApiKeyCallParams,

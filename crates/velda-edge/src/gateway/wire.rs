@@ -1,15 +1,3 @@
-//! Gateway Thread Composition Root (`gateway::wire`).
-//!
-//! ```text
-//!   start_gateway(engine, shared_runtime, worker_count, cpu_pinning, shutdown)
-//!     ├── 1. Hardware CorePartition planning & NIC hash logging
-//!     ├── 2. supervisor::spawn_supervisor()  ──► SupervisorHandle (SCHED_OTHER)
-//!     └── 3. Paired worker launch loop       ──► N x [Frontline, ShadowHandle]
-//! ```
-//!
-//! Assembles the `2N + 1` worker substrate and returns monomorphized task handles (`ShadowHandle`,
-//! `SupervisorHandle`) without coupling to plugins, IPC, overload sampling, or management probes.
-
 use std::sync::{Arc, OnceLock};
 use tokio::sync::watch;
 use velda_core::hardware::CorePartition;
@@ -23,7 +11,6 @@ use crate::gateway::shadow::{ShadowHandle, spawn_shadow_worker};
 use crate::gateway::supervisor::{SupervisorHandle, spawn_supervisor};
 use crate::runtime::SharedRuntime;
 
-/// Active gateway worker handles returned by [`start_gateway`] for external task wiring.
 pub struct RunningGateway {
     pub supervisor: SupervisorHandle,
     pub shadow: Vec<ShadowHandle>,
@@ -34,7 +21,6 @@ pub struct RunningGateway {
 }
 
 impl RunningGateway {
-    /// Awaits shutdown of all Frontline/Shadow worker threads and the Supervisor driver.
     pub async fn shutdown_and_join(self) -> Result<(), EdgeError> {
         let worker_threads = self.worker_threads;
         let join_res = tokio::task::spawn_blocking(move || {
@@ -61,7 +47,6 @@ impl RunningGateway {
     }
 }
 
-/// Starts the symmetrical `2N + 1` gateway thread architecture and returns worker task handles.
 pub fn start_gateway(
     engine: IngressEngine,
     shared_runtime: SharedRuntime,
@@ -100,7 +85,6 @@ pub fn start_gateway(
     let mut shadow = Vec::with_capacity(pair_count);
     let registry = global_worker_registry();
 
-    // Register all traffic worker cores upfront so NIC RSS affinity checks observe full core maps.
     for wid in 0..pair_count {
         let core = partition.traffic_cores[wid % partition.traffic_cores.len()];
         registry.register(

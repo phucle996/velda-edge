@@ -1,10 +1,3 @@
-//! MySQL `COM_QUERY` multi-row wire codec & text resultset parser (`wire.rs`) for `rate_limit`.
-//!
-//! ```text
-//!   COM_QUERY (0x03) -> DDL + multi-row INSERT ON DUPLICATE KEY UPDATE (OK packet)
-//!   COM_QUERY (0x03) -> batch SELECT k, cnt WHERE k IN (...) -> (String, u64) rows
-//! ```
-
 use std::io::{Error, ErrorKind};
 
 use velda_etp::EtpError;
@@ -25,7 +18,6 @@ pub(crate) async fn execute_com_query(stream: &mut EtpStream, sql: &str) -> Resu
     Ok(())
 }
 
-/// Executes a `COM_QUERY` returning `(k, cnt)` text rows (used by multi-key `SELECT IN`).
 pub(crate) async fn execute_com_query_kv_rows(
     stream: &mut EtpStream,
     sql: &str,
@@ -86,7 +78,6 @@ pub(crate) async fn execute_com_query_kv_rows(
     }
 }
 
-/// Appends `'...'` SQL-escaped literal for MySQL `COM_QUERY` batch statements.
 pub(crate) fn append_mysql_escaped_str(buf: &mut Vec<u8>, s: &[u8]) {
     buf.push(b'\'');
     for &b in s {

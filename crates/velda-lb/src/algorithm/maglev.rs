@@ -1,19 +1,12 @@
-//! Google Maglev consistent hashing with $O(1)$ constant-time lookup.
-//!
-//! Generates a deterministic permutation lookup table of prime size $M$.
-//! Lookup operates in true $O(1)$ constant time with zero heap allocations on the hot path.
-//! Uses lock-free atomic pointer swaps (`ArcSwap`) to eliminate read lock contention.
-
 use std::sync::{Arc, Mutex};
 
 use arc_swap::ArcSwap;
-
-use super::hash::fnv1a_hash;
-use crate::LoadBalancer;
-use crate::context::SelectionContext;
 use velda_core::Endpoint;
 
-/// Standard prime table size used by Google Maglev and Envoy.
+use super::hash::{endpoints_fingerprint, fnv1a_hash};
+use crate::LoadBalancer;
+use crate::context::SelectionContext;
+
 pub const MAGLEV_TABLE_SIZE: usize = 65537;
 
 #[derive(Clone, Default)]
@@ -24,7 +17,6 @@ struct MaglevState {
     endpoints_len: usize,
 }
 
-/// Google Maglev consistent hash balancer.
 pub struct Maglev {
     state: ArcSwap<MaglevState>,
     rebuild_lock: Mutex<()>,
@@ -37,7 +29,6 @@ impl Default for Maglev {
     }
 }
 
-/// Checks if a number is prime.
 fn is_prime(n: usize) -> bool {
     if n <= 1 {
         return false;
@@ -58,7 +49,6 @@ fn is_prime(n: usize) -> bool {
     true
 }
 
-/// Finds the smallest prime greater than or equal to `n`.
 fn next_prime(mut n: usize) -> usize {
     if n <= 2 {
         return 2;
@@ -73,11 +63,8 @@ fn next_prime(mut n: usize) -> usize {
 }
 
 impl Maglev {
-    /// Creates a new Maglev balancer with custom prime table size (default 65,537).
     pub fn new(table_size: usize) -> Self {
-        // Maglev requires table size M to be prime so that gcd(skip, M) == 1.
-        // A composite number would cause the probe sequence to cycle in a proper subgroup,
-        // risking an infinite loop when that subgroup fills. Auto-upgrades to the next prime.
+        // QUIRK: Maglev table size must be prime so gcd(skip, M) == 1 prevents probe cycle hangs.
         let prime_table_size = next_prime(table_size.max(3));
         Self {
             state: ArcSwap::from_pointee(MaglevState::default()),
@@ -86,24 +73,12 @@ impl Maglev {
         }
     }
 
-    fn compute_fingerprint(endpoints: &[Endpoint]) -> u64 {
-        let mut fp = 0xcbf29ce484222325u64;
-        for ep in endpoints {
-            let addr_hash = fnv1a_hash(&ep.ip.to_be_bytes()) ^ (u16::from_be(ep.port_be) as u64);
-            fp ^= addr_hash ^ (ep.weight as u64);
-            fp = fp.wrapping_mul(0x100000001b3);
-        }
-        fp
-    }
-
-    /// Builds the Maglev permutation lookup table.
     fn build_table(endpoints: &[Endpoint], m: usize) -> Vec<usize> {
         let n = endpoints.len();
         if n == 0 {
             return Vec::new();
         }
 
-        // Generate permutation offsets and skips for each backend
         let mut offset = Vec::with_capacity(n);
         let mut skip = Vec::with_capacity(n);
 
@@ -119,7 +94,6 @@ impl Maglev {
         let mut next = vec![0usize; n];
         let mut filled = 0;
 
-        // Populate table using interleaved round-robin over permutations
         let weights: Vec<u32> = endpoints.iter().map(|e| e.weight.clamp(1, 100)).collect();
         let mut remaining_weights = weights.clone();
 
@@ -134,8 +108,6 @@ impl Maglev {
 
                 let mut c = offset[i].wrapping_add(next[i].wrapping_mul(skip[i])) % m;
                 let mut probes = 0;
-                // In an ideal prime table, gcd(skip[i], m) == 1 guarantees visiting all slots.
-                // Bounding iterations by m guarantees termination even under pathological hash collisions.
                 while table[c] != usize::MAX && probes < m {
                     next[i] += 1;
                     c = offset[i].wrapping_add(next[i].wrapping_mul(skip[i])) % m;
@@ -158,7 +130,6 @@ impl Maglev {
             }
         }
 
-        // Fill any potential gaps if loop broke early
         for entry in &mut table {
             if *entry == usize::MAX {
                 *entry = 0;
@@ -169,16 +140,15 @@ impl Maglev {
     }
 
     #[inline(always)]
-    fn table_index(&self, key: u64) -> usize {
+    fn lookup(&self, table: &[usize], key: u64, n: usize) -> Option<usize> {
         let key_usize = key as usize;
-        // In 99.9% of deployments, table_size matches MAGLEV_TABLE_SIZE (65,537).
-        // Branching on the compile-time constant allows LLVM to emit a fast reciprocal
-        // multiply and shift (1-2 cycles) instead of a 64-bit hardware integer division (`idivq`, 15-25 cycles).
-        if self.table_size == MAGLEV_TABLE_SIZE {
+        let idx = if self.table_size == MAGLEV_TABLE_SIZE {
             key_usize % MAGLEV_TABLE_SIZE
         } else {
             key_usize % self.table_size
-        }
+        };
+        let ep_idx = table[idx];
+        Some(if ep_idx < n { ep_idx } else { 0 })
     }
 }
 
@@ -194,63 +164,44 @@ impl LoadBalancer for Maglev {
 
         let current = self.state.load();
         let ptr = endpoints.as_ptr() as usize;
+        let key = ctx.hash_key.unwrap_or(0);
 
-        // Ultra-fast path: same slice pointer/len or matching topology version.
-        // Completely bypasses FNV1a hashing, achieving flat ~3 ns lookup regardless of N backends.
         if ((current.endpoints_ptr == ptr && current.endpoints_len == n)
             || ctx
                 .topology_version
                 .is_some_and(|v| v == current.fingerprint))
             && current.table.len() == self.table_size
         {
-            let key = ctx.hash_key.unwrap_or(0);
-            let idx = self.table_index(key);
-            let ep_idx = current.table[idx];
-            return if ep_idx < n { Some(ep_idx) } else { Some(0) };
+            return self.lookup(&current.table, key, n);
         }
 
-        // Fallback: compute FNV1a fingerprint over endpoints slice
         let fp = ctx
             .topology_version
-            .unwrap_or_else(|| Self::compute_fingerprint(endpoints));
+            .unwrap_or_else(|| endpoints_fingerprint(endpoints));
 
-        // Fast path: lock-free atomic load
         if current.fingerprint == fp && current.table.len() == self.table_size {
-            let key = ctx.hash_key.unwrap_or(0);
-            let idx = self.table_index(key);
-            let ep_idx = current.table[idx];
-            return if ep_idx < n { Some(ep_idx) } else { Some(0) };
+            return self.lookup(&current.table, key, n);
         }
 
-        // Recover lock guard if another thread panics during table construction
         let _guard = self
             .rebuild_lock
             .lock()
             .unwrap_or_else(|poison_err| poison_err.into_inner());
 
-        // Double check after acquiring lock
         let current = self.state.load();
         if current.fingerprint == fp && current.table.len() == self.table_size {
-            let key = ctx.hash_key.unwrap_or(0);
-            let idx = self.table_index(key);
-            let ep_idx = current.table[idx];
-            return if ep_idx < n { Some(ep_idx) } else { Some(0) };
+            return self.lookup(&current.table, key, n);
         }
 
-        let new_table = Self::build_table(endpoints, self.table_size);
         let new_state = MaglevState {
-            table: new_table,
+            table: Self::build_table(endpoints, self.table_size),
             fingerprint: fp,
             endpoints_ptr: ptr,
             endpoints_len: n,
         };
-
-        let key = ctx.hash_key.unwrap_or(0);
-        let idx = self.table_index(key);
-        let ep_idx = new_state.table[idx];
-
+        let selected = self.lookup(&new_state.table, key, n);
         self.state.store(Arc::new(new_state));
-        if ep_idx < n { Some(ep_idx) } else { Some(0) }
+        selected
     }
 }
 
@@ -259,39 +210,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_maglev_consistency_and_stability() {
+    fn consistency() {
         let endpoints = vec![
             Endpoint::from_v4([10, 0, 0, 1], 8080, 1),
             Endpoint::from_v4([10, 0, 0, 2], 8080, 1),
             Endpoint::from_v4([10, 0, 0, 3], 8080, 1),
         ];
 
-        let balancer = Maglev::new(257); // Small prime for fast test
-        let key = 123456789u64;
-        let ctx = SelectionContext::with_hash(key);
-
+        let balancer = Maglev::new(257);
+        let ctx = SelectionContext::with_hash(123456789u64);
         let initial_choice = *balancer.select(&endpoints, &ctx).unwrap();
 
-        // Repeat 1,000 times: must return identical target
         for _ in 0..1_000 {
-            let choice = *balancer.select(&endpoints, &ctx).unwrap();
-            assert_eq!(choice, initial_choice);
+            assert_eq!(*balancer.select(&endpoints, &ctx).unwrap(), initial_choice);
         }
     }
 
     #[test]
-    fn test_table_size_auto_prime() {
+    fn auto_prime() {
         let endpoints = vec![
             Endpoint::from_v4([10, 0, 0, 1], 8080, 1),
             Endpoint::from_v4([10, 0, 0, 2], 8080, 1),
         ];
 
-        // 100 is composite; must auto-upgrade to 101 without infinite looping or hanging
         let balancer = Maglev::new(100);
         assert_eq!(balancer.table_size, 101);
-
-        let ctx = SelectionContext::with_hash(42);
-        let chosen = balancer.select(&endpoints, &ctx);
-        assert!(chosen.is_some());
+        assert!(
+            balancer
+                .select(&endpoints, &SelectionContext::with_hash(42))
+                .is_some()
+        );
     }
 }

@@ -1,25 +1,3 @@
-//! Loki connection lease (`LokiLease`) borrowing `Slot[idx]` in-place inside [`EtpPageArena`]
-//! with direct `Deref`/`DerefMut` to [`LokiConn`], in-place `reconnect()`, and
-//! `recreate_in_background()`.
-//!
-//! ```text
-//!   Plugin uses LokiLease (Deref / DerefMut -> &mut LokiConn at Slot[idx])
-//!         │
-//!         ├─► reconnect().await ──► connect_fresh -> replace_leased_slot(Slot[idx])
-//!         ├─► recreate_in_background() ──► sets broken = true
-//!         └─► Drop:
-//!               ├─ !broken && idx < baseline  ──► L2 prefetch + ready_bitmap[idx] = 1
-//!               ├─ !broken && idx >= baseline ──► auto-decay spare slot (init=0, busy=0)
-//!               └─  broken                    ──► discard + trigger_replenish()
-//!               └─  semaphore.add_permits(1)  ──► return semaphore permit
-//!
-//!   In-Place Lease Memory Handle (24 Bytes):
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ LokiLease { pool: Arc<LokiEtp>, slot_idx: usize, broken: bool }            │
-//!   │   ──► &(pool.arena + (slot_idx << 6) + 64) : LokiConn (zero pointer jump)  │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -27,7 +5,6 @@ use std::sync::Arc;
 use crate::error::EtpError;
 use crate::loki::pool::{LokiConn, LokiEtp};
 
-/// Exclusive RAII lease borrowing a [`LokiConn`] in-place at `Slot[idx]`.
 pub struct LokiLease {
     pub pool: Arc<LokiEtp>,
     pub slot_idx: usize,
@@ -71,8 +48,6 @@ impl LokiLease {
         }
     }
 
-    /// Establishes a fresh Loki connection and replaces `Slot[idx]` in-place
-    /// while retaining the semaphore permit.
     pub async fn reconnect(&mut self) -> Result<(), EtpError> {
         self.broken = true;
         let fresh = self.pool.connect_fresh().await?;
@@ -81,8 +56,6 @@ impl LokiLease {
         Ok(())
     }
 
-    /// Flags this connection as broken so `Drop` discards it, returns the permit,
-    /// and triggers background replenishment in [`LokiEtp`].
     #[inline]
     pub fn recreate_in_background(&mut self) {
         self.broken = true;

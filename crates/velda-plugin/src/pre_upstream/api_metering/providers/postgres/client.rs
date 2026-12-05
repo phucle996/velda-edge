@@ -1,11 +1,3 @@
-//! PostgreSQL `api_metering` CTE credit accumulator client (`client.rs`).
-//!
-//! ```text
-//!   flush_deltas(&etp, key_prefix, deltas)
-//!     ├─► write_all(&PG_UPSERT_PARSE_SYNC_WIRE)   (.rodata const Parse+Sync frame)
-//!     └─► per delta: BakedWire key + stack decimal params ─► Bind/Execute/Sync
-//! ```
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,7 +22,6 @@ RETURNING consumed;";
 const PG_UPSERT_LEN: usize = pg_parse_sync_len(PG_UPSERT_CTE);
 const PG_UPSERT_PARSE_SYNC_WIRE: [u8; PG_UPSERT_LEN] = build_pg_parse_sync(PG_UPSERT_CTE);
 
-/// Pushes account credit consumption deltas into PostgreSQL via Extended Query CTE.
 pub async fn flush_deltas(
     etp: &Arc<PostgresEtp>,
     key_prefix: &str,

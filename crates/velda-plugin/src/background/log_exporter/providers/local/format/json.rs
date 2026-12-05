@@ -1,8 +1,3 @@
-//! Unified NDJSON Access Log Formatting (`std_log_shipper::format::json`).
-//!
-//! Emits uniform NDJSON access log records across all protocols using canonical
-//! `internal_status` (`snake_case`).
-
 use velda_observability::{TelemetryBatch, TelemetryRecord};
 
 use super::fast_write_iso8601_utc;
@@ -10,7 +5,6 @@ use velda_core::lut::decimal::fast_write_u64;
 use velda_core::lut::ip::{fast_write_ip, fast_write_ipv4};
 use velda_core::request_id::fast_write_hex32;
 
-// Common header chunks
 const JSON_PREFIX: &[u8] = b"{\"timestamp\":\"";
 const JSON_TS_EPOCH: &[u8] = b"\",\"timestamp_epoch_sec\":";
 const JSON_REQ_ID: &[u8] = b",\"request_id\":\"";
@@ -57,9 +51,6 @@ fn write_json_escaped(out: &mut Vec<u8>, s: &[u8]) {
     out.extend_from_slice(&s[start..]);
 }
 
-/// Formats batches of [`TelemetryRecord`] into APISIX-aligned NDJSON format directly into `out`.
-///
-/// Pre-reserves capacity upfront to guarantee 0 heap reallocations during formatting.
 pub fn format_ndjson_records(batches: &[TelemetryBatch], total_recs: usize, out: &mut Vec<u8>) {
     out.reserve(total_recs * 320);
 
@@ -83,7 +74,6 @@ pub fn format_ndjson_records(batches: &[TelemetryBatch], total_recs: usize, out:
             let ua_os = rec.ua_os;
             let method = rec.method;
 
-            // 1. Common prefix: timestamp, request_id, client socket, endpoint
             let ts_sec = (rec.ingress_time_nanos / 1_000_000_000) as u32;
             out.extend_from_slice(JSON_PREFIX);
             fast_write_iso8601_utc(out, ts_sec);
@@ -102,7 +92,6 @@ pub fn format_ndjson_records(batches: &[TelemetryBatch], total_recs: usize, out:
                 out.extend_from_slice(b"none");
             }
 
-            // 2. Unified protocol-agnostic fields
             out.extend_from_slice(JSON_METHOD);
             out.extend_from_slice(method.as_str().as_bytes());
             out.extend_from_slice(JSON_URL);

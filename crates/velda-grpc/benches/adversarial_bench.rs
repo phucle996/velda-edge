@@ -1,5 +1,3 @@
-//! Velda gRPC — Adversarial, Boundary & Attack Resilience Benchmark Suite.
-
 mod common;
 
 use std::time::Instant;
@@ -39,7 +37,6 @@ async fn bench_oversized_payload_rejection() {
 
     let (client_io, server_io) = duplex(256 * 1024);
 
-    // Create a 1MB payload declared in the LPM header
     let mut oversized_frame = BytesMut::new();
     encode_grpc_frame(&vec![0xAA; 1024 * 1024], false, &mut oversized_frame);
     let frozen_oversized = oversized_frame.freeze();
@@ -49,7 +46,6 @@ async fn bench_oversized_payload_rejection() {
             .await
             .unwrap();
         while let Some(mut stream) = server.accept().await.unwrap() {
-            // Early guard rejects on the first chunk with PayloadTooLarge
             let res = stream.read_unary_message(MAX_SIZE).await;
             assert!(matches!(res, Err(GrpcOutcome::PayloadTooLarge(_))));
             let _ = stream.respond.send_trailers_only(
@@ -75,14 +71,13 @@ async fn bench_oversized_payload_rejection() {
                 .open_stream(Method::POST, uri.clone(), req_ws, false)
                 .await
                 .unwrap();
-            // Send only the first chunk of the oversized frame (header + partial payload)
             send.send_chunk(frozen_oversized.slice(0..128), true)
                 .await
                 .unwrap();
 
             let resp = resp_fut.await.unwrap();
             assert_eq!(resp.status, http::StatusCode::OK);
-            assert_eq!(resp.headers.get(GrpcWire::STATUS_HEADER).unwrap(), "8"); // RESOURCE_EXHAUSTED
+            assert_eq!(resp.headers.get(GrpcWire::STATUS_HEADER).unwrap(), "8");
         }
         start.elapsed()
     });
@@ -105,7 +100,6 @@ fn bench_corrupted_compression_flag_rejection() {
 
     const ITERS: u64 = 200_000;
     let mut corrupt_buf = BytesMut::new();
-    // Byte 0 is invalid flag (0x02 is invalid, only 0 or 1 allowed)
     corrupt_buf.extend_from_slice(&[0x02, 0x00, 0x00, 0x00, 0x10]);
     corrupt_buf.extend_from_slice(&[0x00; 16]);
     let frozen = corrupt_buf.freeze();
@@ -131,7 +125,6 @@ fn bench_truncated_frame_rejection() {
     println!("### 3. Truncated Frame Boundary Detection Performance\n");
 
     const ITERS: u64 = 200_000;
-    // 3 bytes only (incomplete 5-byte header)
     let incomplete = Bytes::from_static(&[0x00, 0x00, 0x00]);
 
     let start = Instant::now();

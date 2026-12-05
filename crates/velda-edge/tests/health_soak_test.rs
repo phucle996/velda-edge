@@ -1,12 +1,3 @@
-//! 15-Second High-Load Soak Test: Passive Circuit-Breaking & Active Health Check Coordination.
-//!
-//! Validates:
-//! 1. Normal Dual-Backend Load Balancing (50% / 50% split under heavy concurrent load).
-//! 2. Instant Passive Circuit-Breaking upon abrupt backend crash (< 5ms failover, 0 dropped client requests).
-//! 3. Active Background Health Probing on Shadow Worker detecting revival and clearing passive trips
-//!    bypassing long passive cooldowns (60s).
-//! 4. Seamless Traffic Re-balancing after active healing.
-
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -23,7 +14,6 @@ use velda_edge::upstream::http::Http1Upstream;
 use velda_edge::upstream::lb::{EdgeUpstream, LbAlgorithm};
 use velda_upstream::{ActiveHealthConfig, HealthConfig, PassiveHealthConfig, UpstreamTimeouts};
 
-/// Helper to create a reusable TCP listener on a given or ephemeral address.
 fn bind_reusable_listener(addr: SocketAddr) -> std::io::Result<(TcpListener, SocketAddr)> {
     let socket = socket2::Socket::new(
         socket2::Domain::IPV4,
@@ -42,7 +32,6 @@ fn bind_reusable_listener(addr: SocketAddr) -> std::io::Result<(TcpListener, Soc
     Ok((listener, local_addr))
 }
 
-/// Spawns a mock HTTP server responding to GET /healthz and GET /data with keep-alive.
 fn spawn_mock_server(
     listener: TcpListener,
     server_name: &'static str,
@@ -105,7 +94,6 @@ fn spawn_mock_server(
 async fn test_15s_high_load_passive_active_coordination() {
     println!("\n=== Starting 15-Second High-Load Active/Passive Coordination Test ===");
 
-    // 1. Bind and spawn Server A and Server B
     let (listener_a, addr_a) =
         bind_reusable_listener("127.0.0.1:0".parse().unwrap()).expect("bind server A");
     let (listener_b, addr_b) =
@@ -133,7 +121,6 @@ async fn test_15s_high_load_passive_active_coordination() {
     println!("-> Server A bound on {addr_a}");
     println!("-> Server B bound on {addr_b}");
 
-    // 2. Configure Http1Upstream with dual Active + Passive health checking
     velda_connection_pool::set_current_thread_lane(0);
 
     let (ip_a, port_a_be) = velda_sock::socket_addr_to_raw(addr_a);
@@ -148,7 +135,7 @@ async fn test_15s_high_load_passive_active_coordination() {
     let passive_cfg = PassiveHealthConfig {
         enabled: true,
         max_consecutive_failures: 2,
-        cooldown: Duration::from_secs(60), // Long 60s cooldown: passive alone cannot recover during 15s!
+        cooldown: Duration::from_secs(60),
     };
 
     let active_cfg = ActiveHealthConfig {
@@ -185,7 +172,6 @@ async fn test_15s_high_load_passive_active_coordination() {
         None,
     ));
 
-    // 3. Spawn background Shadow Worker loop driving active health probes
     let shadow_upstream = Arc::clone(&h1_upstream);
     let shadow_running = Arc::new(AtomicBool::new(true));
     let shadow_running_flag = Arc::clone(&shadow_running);
@@ -200,7 +186,6 @@ async fn test_15s_high_load_passive_active_coordination() {
         }
     });
 
-    // 4. Metrics trackers across test phases
     let total_reqs = Arc::new(AtomicU64::new(0));
     let total_success = Arc::new(AtomicU64::new(0));
     let total_errors = Arc::new(AtomicU64::new(0));
@@ -216,7 +201,6 @@ async fn test_15s_high_load_passive_active_coordination() {
 
     let current_phase = Arc::new(std::sync::atomic::AtomicU8::new(1));
 
-    // 5. Spawn 16 high-concurrency client workers pumping requests
     let client_running = Arc::new(AtomicBool::new(true));
     let mut client_handles = Vec::new();
 
@@ -304,9 +288,6 @@ async fn test_15s_high_load_passive_active_coordination() {
     let start_instant = Instant::now();
     println!("-> Pumping high concurrency load across 16 worker tasks...");
 
-    // =========================================================================
-    // Phase 1: Normal Operation (t = 0s to 3s)
-    // =========================================================================
     println!("--- [Phase 1: Normal Load Balancing (t = 0s..3s)] ---");
     tokio::time::sleep(Duration::from_secs(3)).await;
 
@@ -321,13 +302,9 @@ async fn test_15s_high_load_passive_active_coordination() {
     assert!(p1_a_val > 100, "Server A must serve requests in Phase 1");
     assert!(p1_b_val > 100, "Server B must serve requests in Phase 1");
 
-    // =========================================================================
-    // Phase 2: Server A Crash & Passive Circuit Breaking (t = 3s to 8s)
-    // =========================================================================
     println!("--- [Phase 2: Crash Server A & Passive Circuit Breaking (t = 3s..8s)] ---");
     current_phase.store(2, Ordering::Release);
 
-    // Abruptly kill Server A
     let _ = shutdown_a_tx.send(true);
     handle_a.abort();
     let _failover_start = Instant::now();
@@ -349,13 +326,9 @@ async fn test_15s_high_load_passive_active_coordination() {
         "Server A must be tripped unhealthy by passive circuit breaking and active probe"
     );
 
-    // =========================================================================
-    // Phase 3: Server A Revival & Active Health Healing (t = 8s to 15s)
-    // =========================================================================
     println!("--- [Phase 3: Revive Server A & Active Health Healing (t = 8s..15s)] ---");
     current_phase.store(3, Ordering::Release);
 
-    // Revive Server A on the exact same port!
     let (new_listener_a, _) = bind_reusable_listener(addr_a).expect("rebind server A");
     let (new_shutdown_a_tx, new_shutdown_a_rx) = watch::channel(false);
     let _new_handle_a = spawn_mock_server(
@@ -368,7 +341,6 @@ async fn test_15s_high_load_passive_active_coordination() {
     let _revive_start = Instant::now();
     println!("-> Server A reopened on {addr_a}. Waiting for Shadow Worker active healing...");
 
-    // Wait remaining 7 seconds of the 15-second soak test
     tokio::time::sleep(Duration::from_secs(7)).await;
 
     let p3_a_val = p3_reqs_a.load(Ordering::Relaxed);
@@ -387,7 +359,6 @@ async fn test_15s_high_load_passive_active_coordination() {
         "Server A must be marked healthy after active healing"
     );
 
-    // Stop clients and shadow worker
     client_running.store(false, Ordering::Relaxed);
     shadow_running.store(false, Ordering::Relaxed);
     let _ = shadow_handle.await;
@@ -397,9 +368,6 @@ async fn test_15s_high_load_passive_active_coordination() {
     let _ = shutdown_b_tx.send(true);
     let _ = new_shutdown_a_tx.send(true);
 
-    // =========================================================================
-    // Final Soak Test Report
-    // =========================================================================
     let total_elapsed = start_instant.elapsed();
     let total_r = total_reqs.load(Ordering::Relaxed);
     let total_s = total_success.load(Ordering::Relaxed);

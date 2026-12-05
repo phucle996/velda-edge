@@ -1,35 +1,8 @@
-//! Datadog DogStatsD Wire Formatter with Pre-baked Skeletons (`statsd_exporter::dialect::dogstatsd`).
-//!
-//! Pre-bakes metric heads and tag suffixes for all 36 pipeline slots, eliminating string copies
-//! and writing directly into MTU packet buffers via single-pass serialization.
-//!
-//! # Microarchitecture: Direct-to-Packet Single Pass
-//!
-//! ```text
-//! ╔══════════════════════════════════════════════════════════════════════════════════════════════════╗
-//! ║                  DOGSTATSD: PRE-BAKED LINE SKELETONS & DIRECT-TO-PACKET PASS                     ║
-//! ╚══════════════════════════════════════════════════════════════════════════════════════════════════╝
-//!
-//!  [Initialization: DogStatsdTemplate::new(prefix)]
-//!  Pre-bakes 563 static metric lines:
-//!  ├── Global & Pool Skeletons:  head: b"velda.connections.total:" | tail: b"|c\n"
-//!  └── 36 Pipeline Skeletons:    head: b"velda.requests.total:"
-//!                                tail: b"|c|#downstream:http1,upstream:http1,pipe:buffered,status:completed\n"
-//!
-//!  [Runtime: format_snapshot() — 14,356 CPU Cycles (~5.8 µs, 0 Heap Allocations)]
-//!  Direct-to-Packet Write (No intermediate line buffer, Zero Double Copy):
-//!  1. Check MTU capacity: if remaining < head.len() + 21 + tail.len() -> emit packet callback
-//!  2. packet_buffer.extend_from_slice(head);
-//!  3. fast_write_u64_slice(packet_buffer, counter_value); ──► SIMD Itoa (3-7 cycles)
-//!  4. packet_buffer.extend_from_slice(tail);
-//! ```
-
 use velda_core::lut::{InternalStatus, PipeKind};
 use velda_observability::{MetricsSnapshot, PipelineSnapshot};
 
 use super::StatsdBatchWriter;
 
-/// Pre-baked tag suffixes for a single pipeline slot (all status states + gauges + histograms).
 #[derive(Clone)]
 pub struct DogStatsdSlotSkeleton {
     pub status_tails: Box<[Box<[u8]>]>,
@@ -98,10 +71,8 @@ impl DogStatsdSlotSkeleton {
     }
 }
 
-/// Pre-baked DogStatsD Template for high-performance direct-to-packet serialization.
 #[derive(Clone)]
 pub struct DogStatsdTemplate {
-    // 1. Global Metrics Heads
     pub conn_total_head: Box<[u8]>,
     pub conn_active_head: Box<[u8]>,
     pub conn_rejected_head: Box<[u8]>,
@@ -111,7 +82,6 @@ pub struct DogStatsdTemplate {
     pub config_reloads_total_head: Box<[u8]>,
     pub config_reload_errors_head: Box<[u8]>,
 
-    // 2. Pool Metrics Heads
     pub pool_containers_total_head: Box<[u8]>,
     pub pool_conn_idle_head: Box<[u8]>,
     pub pool_conn_leased_head: Box<[u8]>,
@@ -123,7 +93,6 @@ pub struct DogStatsdTemplate {
     pub pool_lease_releases_total_head: Box<[u8]>,
     pub pool_conn_created_total_head: Box<[u8]>,
 
-    // Pool Evictions (DogStatsD uses #reason: tag)
     pub pool_evictions_head: Box<[u8]>,
     pub eviction_idle_tail: Box<[u8]>,
     pub eviction_lifetime_tail: Box<[u8]>,
@@ -131,23 +100,19 @@ pub struct DogStatsdTemplate {
     pub eviction_unhealthy_tail: Box<[u8]>,
     pub eviction_capacity_tail: Box<[u8]>,
 
-    // 3. Pipeline Metrics Heads
     pub requests_head: Box<[u8]>,
     pub streams_head: Box<[u8]>,
     pub bytes_rx_head: Box<[u8]>,
     pub bytes_tx_head: Box<[u8]>,
     pub duration_head: Box<[u8]>,
 
-    // 64 Pipeline Slots Skeletons
     pub slots: Box<[DogStatsdSlotSkeleton; 64]>,
 }
 
 impl DogStatsdTemplate {
-    /// Pre-bakes all skeletons with the declared metric prefix.
     pub fn new(prefix: &str) -> Self {
         let pfx = prefix.trim();
 
-        // Build 64 slot skeletons matching PipeKind::COUNT
         let mut slots_vec = Vec::with_capacity(PipeKind::COUNT);
         for &pipe in &PipeKind::ALL {
             slots_vec.push(DogStatsdSlotSkeleton::new(pipe));
@@ -241,14 +206,12 @@ impl DogStatsdTemplate {
         }
     }
 
-    /// Formats all metrics from a [`MetricsSnapshot`] directly into the batch writer.
     #[inline(always)]
     pub fn format_with_writer<F: FnMut(&[u8])>(
         &self,
         snapshot: &MetricsSnapshot,
         writer: &mut StatsdBatchWriter<'_, F>,
     ) {
-        // 1. Global Metrics
         writer.append_metric_u64(
             &self.conn_total_head,
             snapshot.global.connections_total,
@@ -290,7 +253,6 @@ impl DogStatsdTemplate {
             b"|c\n",
         );
 
-        // 2. Pool Metrics
         writer.append_metric_u64(
             &self.pool_containers_total_head,
             snapshot.pool.pool_containers_total,
@@ -342,7 +304,6 @@ impl DogStatsdTemplate {
             b"|c\n",
         );
 
-        // Pool Evictions
         writer.append_metric_u64(
             &self.pool_evictions_head,
             snapshot.pool.evictions_idle_timeout,
@@ -369,7 +330,6 @@ impl DogStatsdTemplate {
             &self.eviction_capacity_tail,
         );
 
-        // 3. Pipeline Metrics (36 Slots)
         for p in &snapshot.pipelines {
             self.format_slot(p, writer);
         }
@@ -424,7 +384,6 @@ impl DogStatsdTemplate {
         }
     }
 
-    /// Serializes snapshot directly into MTU packets with callback.
     pub fn format<F: FnMut(&[u8])>(
         &self,
         snapshot: &MetricsSnapshot,

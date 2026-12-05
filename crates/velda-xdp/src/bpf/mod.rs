@@ -1,8 +1,3 @@
-//! # eBPF & XDP Program Management
-//!
-//! Owns loading, attaching, and lifecycle management of XDP filter programs,
-//! XSK maps, and BPF sockmaps.
-
 pub mod loader;
 pub mod sockmap;
 pub mod xsk_map;

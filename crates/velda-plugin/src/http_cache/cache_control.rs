@@ -1,18 +1,5 @@
-//! RFC 9111 HTTP Cache-Control Directive Single-Pass Bitmask Tokenizer.
-//!
-//! Zero-allocation, bounds-safe byte slice scanning for HTTP `Cache-Control` headers.
-//!
-//! ```text
-//!   header_bytes.split(|&b| b == b',')
-//!     ├─ no `=`  ──► no-store | private | public | no-cache (OR into flags: u8)
-//!     └─ has `=` ──► split_once(b'=')
-//!                      ├─ "s-maxage" ──► flags |= CC_FLAG_S_MAXAGE, s_maxage_secs = parse_u32
-//!                      └─ "max-age"  ──► flags |= CC_FLAG_MAX_AGE,  max_age_secs = parse_u32
-//! ```
-
 use std::time::Duration;
 
-/// Single-pass bitmask result for Cache-Control directives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CacheControlFast {
     pub flags: u8,
@@ -103,7 +90,6 @@ fn parse_u32_ascii(bytes: &[u8]) -> Option<u32> {
     Some(acc)
 }
 
-/// Parses a `Cache-Control` header byte slice in a single pass with zero heap allocation or panics.
 pub fn parse_cache_control_fast(header_bytes: &[u8]) -> CacheControlFast {
     let mut flags = 0u8;
     let mut max_age_secs = None;
@@ -148,7 +134,6 @@ pub fn parse_cache_control_fast(header_bytes: &[u8]) -> CacheControlFast {
     }
 }
 
-/// Parses the effective TTL from an RFC 9111 `Cache-Control` header string.
 pub fn parse_cache_control_ttl(cache_control: &str) -> Option<Duration> {
     let fast = parse_cache_control_fast(cache_control.as_bytes());
     fast.effective_ttl_secs()

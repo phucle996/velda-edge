@@ -1,10 +1,3 @@
-//! RESP2 wire codec and lease round-trip (`codec.rs`) for `api_metering` AWS ElastiCache client.
-//!
-//! ```text
-//!   encode_hincrby_batch() ──► [*1 ASKING?] *4 HINCRBY <key> <acc_hash> <delta> ...
-//!   send_hincrby_on_lease() ─► write + CRLF parse loop ─► Values / -MOVED / -ASK
-//! ```
-
 use std::io::ErrorKind;
 use std::time::Duration;
 

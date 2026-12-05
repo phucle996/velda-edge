@@ -1,44 +1,11 @@
-//! OpenTelemetry JSON Envelope & Record Template Formatter (`otlp_log_shipper::json::template`).
-//!
-//! ```text
-//! ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                            OTLP JSON TEMPLATE FRAMING ARCHITECTURE                           │
-//! │                                                                                              │
-//! │  1. Pre-Baked Static Prefix (~350 Bytes, baked once at new()):                               │
-//! │  {"resourceLogs":[{"resource":{"attributes":[{"key":"service.name",...}]},                   │
-//! │   "schemaUrl":"https://opentelemetry.io/schemas/1.26.0",                                     │
-//! │   "scopeLogs":[{"scope":{"name":"velda.access_log",...},"logRecords":[                      │
-//! └───────────────────────────────────────────────┬──────────────────────────────────────────────┘
-//!                                                 │
-//!        ┌────────────────────────────────────────┴───────────────────────────────────────┐
-//!        ▼                                                                                ▼
-//! ┌────────────────────────────────────────┐                            ┌────────────────────────────────────────┐
-//! │ LogRecord Slot 1                       │ ──► [,] ──► ... ──►        │ LogRecord Slot N                       │
-//! │ ├─ OTLP_K0: {"timeUnixNano":"          │                            │ ├─ OTLP_K0: {"timeUnixNano":"          │
-//! │ ├─ ts_nano via fast_write_u64          │                            │ ├─ ts_nano via fast_write_u64          │
-//! │ ├─ JSON_SEV_*_BODY_REQ: severity/body  │                            │ ├─ JSON_SEV_*_BODY_REQ: severity/body  │
-//! │ ├─ body: "HTTP access log" (static)    │                            │ ├─ body: "HTTP access log" (static)    │
-//! │ └─ attributes: 14 KeyValues (LUT/hex32)│                            │ └─ attributes: 14 KeyValues (LUT/hex32)│
-//! └────────────────────────────────────────┘                            └────────────────────────────────────────┘
-//!                                                 │
-//!                                                 ▼
-//! ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
-//! │  2. Pre-Baked Static Suffix (8 Bytes):                                                       │
-//! │  ]}]}]}                                                                                      │
-//! └──────────────────────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use velda_observability::{TelemetryBatch, TelemetryRecord};
 
 use velda_core::lut::decimal::fast_write_u64;
 use velda_core::lut::ip::fast_write_ip;
 use velda_core::request_id::fast_write_hex32;
 
-/// Canonical OpenTelemetry Schema URL byte constant (zero heap allocation).
 pub const OTLP_SCHEMA_URL: &[u8] = b"https://opentelemetry.io/schemas/1.26.0";
 
-/// Pre-baked static outer envelope for OTLP JSON logs export.
-/// Constructed once at plugin instantiation time (`new()`).
 #[derive(Debug, Clone)]
 pub struct OtlpJsonEnvelope {
     pub prefix: Vec<u8>,
@@ -46,7 +13,6 @@ pub struct OtlpJsonEnvelope {
 }
 
 impl OtlpJsonEnvelope {
-    /// Builds the pre-baked static JSON envelope with service name and canonical schema URL.
     pub fn new(service_name: &str) -> Self {
         let mut prefix = Vec::with_capacity(512);
         prefix.extend_from_slice(b"{\"resourceLogs\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"");
@@ -64,11 +30,8 @@ impl OtlpJsonEnvelope {
     }
 }
 
-// Pre-baked static JSON frame chunks for individual OTLP logRecord serialization
 const OTLP_K0: &[u8] = b"{\"timeUnixNano\":\"";
 
-// Pre-baked static chunks combining severity level/text, static log body ("HTTP access log"),
-// and the request_id attribute prefix (zero dynamic string concatenation).
 const JSON_SEV_INFO_BODY_REQ: &[u8] = b"\",\"severityNumber\":9,\"severityText\":\"INFO\",\"body\":{\"stringValue\":\"HTTP access log\"},\"attributes\":[{\"key\":\"request_id\",\"value\":{\"stringValue\":\"";
 const JSON_SEV_WARN_BODY_REQ: &[u8] = b"\",\"severityNumber\":13,\"severityText\":\"WARN\",\"body\":{\"stringValue\":\"HTTP access log\"},\"attributes\":[{\"key\":\"request_id\",\"value\":{\"stringValue\":\"";
 const JSON_SEV_ERROR_BODY_REQ: &[u8] = b"\",\"severityNumber\":17,\"severityText\":\"ERROR\",\"body\":{\"stringValue\":\"HTTP access log\"},\"attributes\":[{\"key\":\"request_id\",\"value\":{\"stringValue\":\"";
@@ -116,9 +79,6 @@ fn write_json_escaped(out: &mut Vec<u8>, s: &[u8]) {
     out.extend_from_slice(&s[start..]);
 }
 
-/// Formats batches of reference-counted [`TelemetryRecord`] into standard OTLP JSON bytes directly.
-///
-/// Pre-reserves capacity to guarantee 0 heap reallocations during formatting.
 pub fn format_otlp_records_json(
     batches: &[TelemetryBatch],
     envelope: &OtlpJsonEnvelope,
@@ -130,7 +90,6 @@ pub fn format_otlp_records_json(
         return 0;
     }
 
-    // Pre-reserve total buffer capacity: guaranteed 0 heap reallocations during runtime stamping
     out.reserve(envelope.prefix.len() + total_recs * 520 + envelope.suffix.len());
 
     let mut total_records = 0usize;
@@ -164,15 +123,12 @@ pub fn format_otlp_records_json(
             let ua_fam = rec.ua_family;
             let ua_os = rec.ua_os;
 
-            // Reconstruct full 128-bit RequestId: (high 64-bit timestamp, low 64-bit entropy)
             let req_hi = rec.ingress_time_nanos;
             let req_lo = rec.request_id;
 
-            // 1. Static header & timestamp
             out.extend_from_slice(OTLP_K0);
             fast_write_u64(out, rec.ingress_time_nanos);
 
-            // 2. Pre-baked Severity, static Body, and request_id attribute prefix
             if internal_status.is_server_error() {
                 out.extend_from_slice(JSON_SEV_ERROR_BODY_REQ);
             } else if internal_status.is_aborted() {
@@ -181,59 +137,44 @@ pub fn format_otlp_records_json(
                 out.extend_from_slice(JSON_SEV_INFO_BODY_REQ);
             }
 
-            // 3. Stamping request_id: exact 32-character lowercase hex via SSSE3 PSHUFB SIMD
             fast_write_hex32(out, req_hi, req_lo);
 
-            // 4. Attributes:
-            // Attr: downstream_protocol
             out.extend_from_slice(OTLP_K6);
             out.extend_from_slice(downstream_protocol.as_str().as_bytes());
 
-            // Attr: upstream_protocol
             out.extend_from_slice(OTLP_K6_UP);
             out.extend_from_slice(upstream_protocol.as_str().as_bytes());
 
-            // Attr: http.request.method
             out.extend_from_slice(OTLP_K7);
             out.extend_from_slice(method.as_str().as_bytes());
 
-            // Attr: url
             out.extend_from_slice(OTLP_K8);
             write_json_escaped(out, rec.url().as_bytes());
 
-            // Attr: velda.internal_status
             out.extend_from_slice(OTLP_K9);
             out.extend_from_slice(internal_status.as_bytes());
 
-            // Attr: duration_ns
             out.extend_from_slice(OTLP_K10);
             fast_write_u64(out, rec.duration_ns);
 
-            // Attr: http.response.body.size (bytes_tx)
             out.extend_from_slice(OTLP_K11);
             fast_write_u64(out, rec.bytes_tx as u64);
 
-            // Attr: http.request.body.size (bytes_rx)
             out.extend_from_slice(OTLP_K12);
             fast_write_u64(out, rec.bytes_rx as u64);
 
-            // Attr: velda.route_id
             out.extend_from_slice(OTLP_K13);
             fast_write_u64(out, rec.route_id as u64);
 
-            // Attr: client.address (RFC 4291 / RFC 5952 zero-alloc IP)
             out.extend_from_slice(OTLP_K14);
             fast_write_ip(out, rec.peer_ip);
 
-            // Attr: user_agent.family
             out.extend_from_slice(OTLP_K16);
             out.extend_from_slice(ua_fam.as_str().as_bytes());
 
-            // Attr: user_agent.major_version
             out.extend_from_slice(OTLP_K17);
             fast_write_u64(out, rec.ua_major_version as u64);
 
-            // Attr: user_agent.os
             out.extend_from_slice(OTLP_K18);
             out.extend_from_slice(ua_os.as_str().as_bytes());
 
@@ -284,10 +225,8 @@ mod tests {
         assert!(
             json_str.contains("\"client.address\",\"value\":{\"stringValue\":\"192.168.1.50\"}")
         );
-        // 32-char hex check
         assert!(json_str.contains("17bb23f0a5eb00004bf92f3577b34da6"));
 
-        // Anti-circular check: deserialize OTLP/JSON via official opentelemetry-proto serde schema
         let official: opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest =
             serde_json::from_slice(&out).expect(
                 "OTLP JSON must deserialize cleanly into official opentelemetry-proto schema",

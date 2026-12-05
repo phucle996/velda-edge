@@ -1,5 +1,3 @@
-//! Grafana Loki Access Log Provider (`log_exporter::providers::loki`).
-
 pub mod json;
 pub mod proto;
 pub mod wire;

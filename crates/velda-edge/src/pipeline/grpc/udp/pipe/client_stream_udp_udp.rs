@@ -1,10 +1,3 @@
-//! Layer 7 gRPC over UDP to UDP (QUIC) Client Streaming Pipeline.
-//!
-//! Handles Client-side streaming RPCs forwarded natively over upstream
-//! gRPC over UDP / QUIC connections.
-//!
-//! Self-contained pipeline adhering to the Hourglass Architecture & Flat Workflow.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,7 +8,6 @@ use velda_grpc::udp::client::connector::GrpcUdpClient;
 
 use crate::upstream::GrpcUdpUpstream;
 
-/// Dispatches a client-streaming gRPC request over UDP / QUIC.
 async fn pipe_client_stream_wire(
     client: &GrpcUdpClient,
     req: &L7Request,
@@ -26,7 +18,6 @@ async fn pipe_client_stream_wire(
     let workflow = async {
         let resp = client.send_request(req.clone()).await?;
 
-        // Validate response LPM length if present
         let b = resp.body.as_slice();
         if !b.is_empty() && b.len() >= 5 {
             let declared_len = u32::from_be_bytes([b[1], b[2], b[3], b[4]]) as usize;
@@ -43,7 +34,6 @@ async fn pipe_client_stream_wire(
         .map_err(|_| GrpcOutcome::Timeout)?
 }
 
-/// Serves a client-streaming gRPC request over UDP forwarded to a gRPC UDP backend.
 pub async fn serve(
     req: &L7Request,
     upstream: &Arc<GrpcUdpUpstream>,

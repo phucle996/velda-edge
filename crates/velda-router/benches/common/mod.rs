@@ -1,10 +1,6 @@
-//! Benchmark helper utilities, memory allocators, and realistic dataset pipeline loaders
-//! for velda-router.
-
 #![allow(dead_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -79,12 +75,14 @@ impl CountingAllocator {
     }
 }
 
+// SAFETY: Delegates directly to `std::alloc::System` while recording atomic counters.
 #[allow(clippy::all)]
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         self.alloc_count.fetch_add(1, Ordering::Relaxed);
         self.bytes_allocated
             .fetch_add(layout.size() as u64, Ordering::Relaxed);
+        // SAFETY: Caller guarantees `layout` has non-zero size as required by `GlobalAlloc::alloc`.
         unsafe { System.alloc(layout) }
     }
 
@@ -92,6 +90,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
         self.dealloc_count.fetch_add(1, Ordering::Relaxed);
         self.bytes_deallocated
             .fetch_add(layout.size() as u64, Ordering::Relaxed);
+        // SAFETY: Caller guarantees `ptr` was allocated via `System::alloc` with identical `layout`.
         unsafe { System.dealloc(ptr, layout) }
     }
 }
@@ -121,20 +120,6 @@ pub fn format_duration(dur: Duration) -> String {
     }
 }
 
-pub fn fnv1a_hash(s: &str) -> u32 {
-    let mut h: u32 = 0x811c9dc5;
-    for b in s.as_bytes() {
-        h ^= *b as u32;
-        h = h.wrapping_mul(0x01000193);
-    }
-    h
-}
-
-/// Generates a realistic heterogeneous workload of routes and upstreams in JSON.
-/// - 40% L7 HTTP Prefix routes
-/// - 30% L7 HTTP Exact routes
-/// - 20% L7 gRPC routes
-/// - 10% L4 TCP/UDP routes
 pub fn generate_realistic_workload(
     num_routes: usize,
     num_upstreams: usize,
@@ -194,7 +179,6 @@ pub fn generate_realistic_workload(
         let route_type = i % 10;
 
         let (kind, match_rule) = match route_type {
-            // 0..=3: L7 HTTP Prefix (40%)
             0..=3 => (
                 "l7".to_string(),
                 RouteMatch {
@@ -204,7 +188,6 @@ pub fn generate_realistic_workload(
                     protocol: None,
                 },
             ),
-            // 4..=6: L7 HTTP Exact (30%)
             4..=6 => (
                 "l7".to_string(),
                 RouteMatch {
@@ -214,7 +197,6 @@ pub fn generate_realistic_workload(
                     protocol: None,
                 },
             ),
-            // 7..=8: L7 gRPC (20%)
             7..=8 => (
                 "l7".to_string(),
                 RouteMatch {
@@ -224,7 +206,6 @@ pub fn generate_realistic_workload(
                     protocol: Some("grpc".into()),
                 },
             ),
-            // 9: L4 TCP / UDP (10%)
             _ => (
                 "l4".to_string(),
                 RouteMatch {
@@ -258,22 +239,20 @@ pub fn generate_realistic_workload(
         });
     }
 
-    let routes_file = RoutesFile {
+    let routes_json = serde_json::to_vec_pretty(&RoutesFile {
         schema_version: 1,
         routes,
-    };
-    let upstreams_file = UpstreamsFile {
+    })
+    .unwrap();
+    let upstreams_json = serde_json::to_vec_pretty(&UpstreamsFile {
         schema_version: 1,
         upstreams,
-    };
-
-    let routes_json = serde_json::to_vec_pretty(&routes_file).unwrap();
-    let upstreams_json = serde_json::to_vec_pretty(&upstreams_file).unwrap();
+    })
+    .unwrap();
 
     (routes_json, upstreams_json, num_routes, num_upstreams)
 }
 
-/// Compiles unpacked configurations into an in-memory runtime [`Router`].
 pub fn compile_to_runtime_router(
     routes: &[RouteConfig],
     upstreams: &[UpstreamConfig],
@@ -282,106 +261,76 @@ pub fn compile_to_runtime_router(
 
     for (idx, route) in routes.iter().enumerate() {
         let route_id = idx as u16;
-        let up_idx = upstreams
+        let upstream_id = upstreams
             .iter()
             .position(|u| u.id == route.upstream)
-            .unwrap_or(0);
-        let upstream_id = up_idx as u16;
+            .unwrap_or(0) as u16;
+        let listener_id = velda_core::fnv1a_hash_32(&route.listener);
 
         if route.kind.eq_ignore_ascii_case("l4") {
             let proto = match route.match_rule.protocol.as_deref().unwrap_or("tcp") {
                 "udp" => TransportProtocol::Udp,
                 _ => TransportProtocol::Tcp,
             };
-
-            let mut targets = Vec::new();
-            if let Some(up) = upstreams.iter().find(|u| u.id == route.upstream) {
-                for ep in &up.endpoints {
-                    if let Ok(addr) = ep.address.parse::<SocketAddr>() {
-                        targets.push(addr);
-                    }
-                }
-            }
-
             match proto {
                 TransportProtocol::Tcp => {
-                    let tcp = TcpRoute::new(
-                        route_id,
-                        velda_core::fnv1a_hash_32(&route.listener),
-                        upstream_id,
-                    );
-                    builder = builder.add_tcp_route(tcp);
+                    builder =
+                        builder.add_tcp_route(TcpRoute::new(route_id, listener_id, upstream_id));
                 }
                 TransportProtocol::Udp => {
-                    let udp = UdpRoute::new(
-                        route_id,
-                        velda_core::fnv1a_hash_32(&route.listener),
-                        upstream_id,
-                    )
-                    .with_udp_idle_timeout(
-                        route.timeouts.downstream_idle_ms.map(Duration::from_millis),
-                    );
+                    let udp = UdpRoute::new(route_id, listener_id, upstream_id)
+                        .with_udp_idle_timeout(
+                            route.timeouts.downstream_idle_ms.map(Duration::from_millis),
+                        );
                     builder = builder.add_udp_route(udp);
                 }
             }
-        } else if route.kind.eq_ignore_ascii_case("l7") {
-            let is_grpc = route
+            continue;
+        }
+
+        if !route.kind.eq_ignore_ascii_case("l7") {
+            continue;
+        }
+
+        let is_grpc = route
+            .match_rule
+            .protocol
+            .as_deref()
+            .is_some_and(|p| p.eq_ignore_ascii_case("grpc"));
+
+        if is_grpc {
+            let raw_service = route
                 .match_rule
-                .protocol
+                .path
                 .as_deref()
-                .map(|p| p.eq_ignore_ascii_case("grpc"))
-                .unwrap_or(false);
+                .or(route.match_rule.path_prefix.as_deref())
+                .unwrap_or("*");
+            let service = raw_service.strip_prefix('/').unwrap_or(raw_service);
 
-            if is_grpc {
-                let raw_service = route
-                    .match_rule
-                    .path
-                    .as_deref()
-                    .or(route.match_rule.path_prefix.as_deref())
-                    .unwrap_or("*");
-                let service = raw_service.strip_prefix('/').unwrap_or(raw_service);
-
-                let mut grpc_route = GrpcRoute::new(
-                    route_id,
-                    velda_core::fnv1a_hash_32(&route.listener),
-                    service,
-                );
-
-                if let Some(ref host) = route.match_rule.host {
-                    grpc_route = grpc_route.with_authority(host.clone());
-                }
-
-                builder = builder.add_grpc_route(grpc_route);
-            } else {
-                let mut http_route = if let Some(ref exact) = route.match_rule.path {
-                    Http1Route::new_exact(
-                        route_id,
-                        velda_core::fnv1a_hash_32(&route.listener),
-                        exact.clone(),
-                    )
-                } else if let Some(ref prefix) = route.match_rule.path_prefix {
-                    Http1Route::new(
-                        route_id,
-                        velda_core::fnv1a_hash_32(&route.listener),
-                        prefix.clone(),
-                    )
-                } else {
-                    Http1Route::new(route_id, velda_core::fnv1a_hash_32(&route.listener), "/")
-                };
-
-                if let Some(ref host) = route.match_rule.host {
-                    http_route = http_route.with_host(host.clone());
-                }
-
-                builder = builder.add_http1_route(http_route);
+            let mut grpc_route = GrpcRoute::new(route_id, listener_id, service);
+            if let Some(ref host) = route.match_rule.host {
+                grpc_route = grpc_route.with_authority(host.clone());
             }
+            builder = builder.add_grpc_route(grpc_route);
+        } else {
+            let mut http_route = if let Some(ref exact) = route.match_rule.path {
+                Http1Route::new_exact(route_id, listener_id, exact.clone())
+            } else if let Some(ref prefix) = route.match_rule.path_prefix {
+                Http1Route::new(route_id, listener_id, prefix.clone())
+            } else {
+                Http1Route::new(route_id, listener_id, "/")
+            };
+
+            if let Some(ref host) = route.match_rule.host {
+                http_route = http_route.with_host(host.clone());
+            }
+            builder = builder.add_http1_route(http_route);
         }
     }
 
     builder.build().map_err(|e| e.to_string())
 }
 
-/// End-to-end pipeline: Generates large JSON -> Compiles to .bin -> Ingests into RAM -> Builds Router.
 pub fn load_router_from_large_dataset(num_routes: usize, num_upstreams: usize) -> Router {
     let (routes_json, upstreams_json, _, _) =
         generate_realistic_workload(num_routes, num_upstreams);

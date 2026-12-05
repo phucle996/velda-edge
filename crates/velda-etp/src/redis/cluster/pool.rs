@@ -1,22 +1,3 @@
-//! Redis Cluster multi-shard pool (`RedisClusterPool`) managing `CLUSTER SLOTS` discovery,
-//! wait-free [`ArcSwap`] [`ClusterTopology`] swaps, per-Master [`RedisStandalonePool`] arenas,
-//! and self-healing `-MOVED` / `-ASK` node resolution.
-//!
-//! ```text
-//!   RedisClusterPool
-//!     ├── config: RedisEtpConfig
-//!     └── topology: ArcSwap<ClusterTopology>
-//!           ├── slot_map: SlotMap (Ranges <= 64 | #[cold] Dense4Bit / DenseU8)
-//!           └── nodes:    Vec<ClusterNode { addr: String, pool: Arc<RedisStandalonePool> }>
-//!
-//!   Warm / Lazy Init (refresh_lock prevents concurrent stampedes):
-//!     seed_nodes[i] ──► connect + AUTH ──► CLUSTER SLOTS
-//!       └──► reuse unchanged Master node pools, spin up new ones, build SlotMap, store ArcSwap
-//!
-//!   -MOVED <slot> <host:port> Feedback from Plugin:
-//!     report_moved(slot, addr) ──► ensure Node Pool exists -> patch SlotMap -> spawn background refresh
-//! ```
-
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
@@ -31,21 +12,18 @@ use crate::redis::config::RedisEtpConfig;
 use crate::redis::lease::RedisLease;
 use crate::redis::standalone::RedisStandalonePool;
 
-/// Resolved node pool entry keyed by canonical `host:port`.
 #[derive(Debug, Clone)]
 pub struct ClusterNode {
     pub addr: String,
     pub pool: Arc<RedisStandalonePool>,
 }
 
-/// Snapshot-immutable cluster slot mapping and node pool vector swapped atomically.
 #[derive(Debug, Default)]
 pub struct ClusterTopology {
     pub slot_map: SlotMap,
     pub nodes: Vec<ClusterNode>,
 }
 
-/// Dynamic Master-shard connection manager for Redis Cluster (`mode == "cluster"`).
 pub struct RedisClusterPool {
     pub config: RedisEtpConfig,
     topology: ArcSwap<ClusterTopology>,
@@ -65,7 +43,6 @@ impl fmt::Debug for RedisClusterPool {
 }
 
 impl RedisClusterPool {
-    /// Creates an empty [`RedisClusterPool`] ready for `warm()` or lazy bootstrap.
     pub fn new(config: RedisEtpConfig) -> Result<Self, EtpError> {
         Ok(Self {
             config,
@@ -75,8 +52,6 @@ impl RedisClusterPool {
         })
     }
 
-    /// Discovers Master shards from `seed_nodes` via `CLUSTER SLOTS` and pre-warms
-    /// baseline connections across every Master node pool.
     pub async fn warm(&self) -> Result<(), EtpError> {
         self.refresh_slots().await?;
         let topo = self.topology.load();
@@ -86,7 +61,6 @@ impl RedisClusterPool {
         Ok(())
     }
 
-    /// Ensures topology has been bootstrapped from `seed_nodes` at least once.
     #[inline]
     pub async fn ensure_initialized(&self) -> Result<(), EtpError> {
         if !self.topology.load().nodes.is_empty() {
@@ -95,13 +69,11 @@ impl RedisClusterPool {
         self.refresh_slots().await
     }
 
-    /// Wait-free O(1) lookup of the Master node index currently owning `slot` (`0..=16383`).
     #[inline]
     pub fn node_for_slot(&self, slot: u16) -> Option<usize> {
         self.topology.load().slot_map.lookup(slot)
     }
 
-    /// Borrows a [`RedisLease`] targeting a specific discovered Master `node_idx`.
     pub async fn acquire_for_node(&self, node_idx: usize) -> Result<RedisLease, EtpError> {
         self.ensure_initialized().await?;
         let pool = {
@@ -114,7 +86,6 @@ impl RedisClusterPool {
         }
     }
 
-    /// Borrows a [`RedisLease`] targeting whichever Master currently owns `slot`.
     pub async fn acquire_for_slot(&self, slot: u16) -> Result<RedisLease, EtpError> {
         self.ensure_initialized().await?;
         let pool = {
@@ -145,7 +116,6 @@ impl RedisClusterPool {
         }
     }
 
-    /// Acquires a round-robin [`RedisLease`] across active Master shards.
     pub async fn acquire_any(&self) -> Result<RedisLease, EtpError> {
         self.ensure_initialized().await?;
         let pool = {
@@ -167,7 +137,6 @@ impl RedisClusterPool {
         }
     }
 
-    /// Non-blocking lease attempt across active Master shards.
     pub fn try_acquire_any(&self) -> Option<RedisLease> {
         let topo = self.topology.load();
         let len = topo.nodes.len();
@@ -183,8 +152,6 @@ impl RedisClusterPool {
         None
     }
 
-    /// Returns a [`RedisLease`] directly for a target `host:port` (used for `-ASK` redirects
-    /// without altering the canonical `SlotMap`).
     pub async fn acquire_for_addr(&self, host_port: &str) -> Result<RedisLease, EtpError> {
         let canonical = host_port.trim();
         if let Some(existing) = {
@@ -202,9 +169,6 @@ impl RedisClusterPool {
         temp_pool.acquire().await
     }
 
-    /// Called by plugins upon encountering `-MOVED <slot> <host:port>`.
-    /// Registers the target node pool if new, updates `slot -> target_idx` immediately, and
-    /// schedules a background `CLUSTER SLOTS` coalescing refresh.
     pub fn report_moved(
         self: &Arc<Self>,
         slot: u16,
@@ -243,7 +207,6 @@ impl RedisClusterPool {
         };
         self.topology.store(Arc::new(swapped));
 
-        // Coalesce fragmented MOVED overrides back into contiguous Ranges asynchronously.
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let weak = Arc::downgrade(self);
             handle.spawn(async move {
@@ -256,8 +219,6 @@ impl RedisClusterPool {
         Ok(target_idx)
     }
 
-    /// Connects to seed nodes (or known nodes), executes `CLUSTER SLOTS`, and atomically
-    /// publishes updated Master node pools + compacted [`SlotMap`].
     pub async fn refresh_slots(&self) -> Result<(), EtpError> {
         let _guard = self.refresh_lock.lock().await;
 
@@ -354,7 +315,6 @@ impl RedisClusterPool {
     }
 
     fn build_node_pool(&self, host: &str, port: u16) -> Result<RedisStandalonePool, EtpError> {
-        // Redis Cluster nodes strictly operate on db 0.
         RedisStandalonePool::from_endpoint(
             &self.config.id,
             host,

@@ -1,24 +1,11 @@
-//! Configuration parameters for gRPC server and client pipelines.
-//!
-//! Continuously scaled by host hardware topology.
-//! Zero-IO, zero JSON parsing on hot paths.
-
-/// Tunable settings for gRPC framing, metadata limits, and stream concurrency.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GrpcConfig {
-    /// Maximum length-prefixed message size in bytes.
     pub max_message_size: usize,
-    /// Maximum metadata / header size in bytes.
     pub max_header_size: usize,
-    /// Connection idle timeout in milliseconds.
     pub idle_timeout_ms: u64,
-    /// Maximum number of concurrent streams allowed per connection.
     pub max_concurrent_streams: u32,
-    /// Keepalive PING interval in milliseconds for long-lived idle connections.
     pub keepalive_ping_interval_ms: u64,
-    /// Timeout in milliseconds waiting for keepalive PING acknowledgement.
     pub keepalive_ping_timeout_ms: u64,
-    /// Maximum duration allowed for an individual RPC call in milliseconds.
     pub max_call_duration_ms: u64,
 }
 
@@ -29,17 +16,14 @@ impl Default for GrpcConfig {
 }
 
 impl GrpcConfig {
-    /// Probes host hardware topology and derives the configuration.
     pub fn auto() -> Self {
         Self::for_topology(velda_core::hardware::global_hardware_topology())
     }
 
-    /// Derives a [`GrpcConfig`] scaled deterministically from host hardware topology.
     pub fn for_topology(topo: &velda_core::hardware::HardwareTopology) -> Self {
         Self::from_hardware(topo.available_cores, topo.memory_bytes)
     }
 
-    /// Derives a [`GrpcConfig`] scaled continuously from host CPU cores and RAM bytes.
     pub const fn from_hardware(cores: usize, ram_bytes: usize) -> Self {
         const KB: usize = 1024;
         const MB: usize = 1024 * KB;
@@ -94,56 +78,48 @@ impl GrpcConfig {
         }
     }
 
-    /// Sets the maximum message size in bytes.
     #[inline]
     pub const fn with_max_message_size(mut self, size: usize) -> Self {
         self.max_message_size = size;
         self
     }
 
-    /// Sets the maximum header size in bytes.
     #[inline]
     pub const fn with_max_header_size(mut self, size: usize) -> Self {
         self.max_header_size = size;
         self
     }
 
-    /// Sets the connection idle timeout in milliseconds.
     #[inline]
     pub const fn with_idle_timeout_ms(mut self, ms: u64) -> Self {
         self.idle_timeout_ms = ms;
         self
     }
 
-    /// Sets the maximum concurrent streams allowed.
     #[inline]
     pub const fn with_max_concurrent_streams(mut self, max: u32) -> Self {
         self.max_concurrent_streams = max;
         self
     }
 
-    /// Sets the keepalive PING interval in milliseconds.
     #[inline]
     pub const fn with_keepalive_ping_interval_ms(mut self, ms: u64) -> Self {
         self.keepalive_ping_interval_ms = ms;
         self
     }
 
-    /// Sets the keepalive PING timeout in milliseconds.
     #[inline]
     pub const fn with_keepalive_ping_timeout_ms(mut self, ms: u64) -> Self {
         self.keepalive_ping_timeout_ms = ms;
         self
     }
 
-    /// Sets the maximum RPC call duration in milliseconds.
     #[inline]
     pub const fn with_max_call_duration_ms(mut self, ms: u64) -> Self {
         self.max_call_duration_ms = ms;
         self
     }
 
-    /// Derives an underlying [`velda_http2::config::Http2Config`] for gRPC over TCP/HTTP2 transport.
     #[inline]
     pub const fn to_http2_config(&self) -> velda_http2::config::Http2Config {
         let mut h2 = velda_http2::config::Http2Config::from_hardware(4, 8 * 1024 * 1024 * 1024);

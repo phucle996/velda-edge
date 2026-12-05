@@ -1,17 +1,3 @@
-//! Pure ETP Provider Dispatcher (`oauth2_introspection::providers`).
-//!
-//! ```text
-//!   inflight / shadow
-//!        │
-//!        ├─► execute(&IntrospectionCall)    ──► providers::<etp_kind>::execute()    (fetch -> parse -> cache)
-//!        └─► revalidate(&IntrospectionCall) ──► providers::<etp_kind>::revalidate() (fetch -> parse -> cache)
-//!
-//!   Each provider subfolder (`providers/<name>/`) is isolated into:
-//!     • `mod.rs`      -> Pure root export
-//!     • `client.rs`   -> ETP StreamPool request/keep-alive HTTP execution
-//!     • `response.rs` -> Provider JSON decode, claim/scope eval, and direct cache commit
-//! ```
-
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -33,7 +19,6 @@ pub mod oidc;
 pub mod okta;
 pub mod vault;
 
-/// Client authentication mode when contacting OAuth 2.0 endpoints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthMethod {
     Basic,
@@ -42,7 +27,6 @@ pub enum AuthMethod {
 }
 
 impl AuthMethod {
-    /// Parses validated normalized authentication method string.
     #[inline]
     pub fn from_validated(s: &str) -> Self {
         match s {
@@ -53,14 +37,12 @@ impl AuthMethod {
     }
 }
 
-/// Pre-encoded client credentials baked once when wiring ETP credentials at boot/sync.
 #[derive(Debug, Clone, Default)]
 pub struct PrebakedClientAuth {
     pub basic_header_line: Option<Box<str>>,
     pub post_creds_suffix: Option<Box<str>>,
 }
 
-/// Immutable runtime parameters supplied by `Oauth2IntrospectionPlugin`.
 #[derive(Debug, Clone)]
 pub struct IntrospectionCallParams {
     pub path_override: Option<Box<str>>,
@@ -73,7 +55,6 @@ pub struct IntrospectionCallParams {
 }
 
 impl IntrospectionCallParams {
-    /// Returns the pre-baked `"Authorization: Basic <b64>\r\n"` header line when initialized.
     #[inline(always)]
     pub fn prebaked_basic_header(&self) -> Option<&str> {
         self.prebaked_auth
@@ -81,7 +62,6 @@ impl IntrospectionCallParams {
             .and_then(|a| a.basic_header_line.as_deref())
     }
 
-    /// Returns the pre-baked `"&client_id=...&client_secret=..."` form suffix when initialized.
     #[inline(always)]
     pub fn prebaked_post_suffix(&self) -> Option<&str> {
         self.prebaked_auth
@@ -90,8 +70,6 @@ impl IntrospectionCallParams {
     }
 }
 
-/// Self-contained provider invocation context allowing each provider adapter to fetch,
-/// parse, evaluate policies, and commit directly into `IntrospectionCache`.
 pub struct IntrospectionCall<'a> {
     pub backend: &'a EtpBackend,
     pub params: &'a IntrospectionCallParams,
@@ -103,7 +81,6 @@ pub struct IntrospectionCall<'a> {
     pub target_lane: usize,
 }
 
-/// Returns `true` when `backend` belongs to one of the supported OAuth2/Introspection ETP kinds.
 #[inline]
 pub fn is_supported_oauth2_etp(backend: &EtpBackend) -> bool {
     matches!(
@@ -120,7 +97,6 @@ pub fn is_supported_oauth2_etp(backend: &EtpBackend) -> bool {
     )
 }
 
-/// Validates ETP backend compatibility and credential completeness at wiring time.
 pub fn validate_attached_etp(
     plugin_id: &str,
     etp: &EtpInstance,
@@ -238,7 +214,6 @@ fn append_url_encoded(out: &mut String, input: &str) {
     }
 }
 
-/// Dispatches a cold-miss introspection call to the target provider (fetches, parses, and caches).
 pub async fn execute(call: &IntrospectionCall<'_>) -> (Option<u64>, ColdOutcome) {
     match call.backend {
         EtpBackend::Keycloak(pool) => keycloak::execute(pool, call).await,
@@ -254,7 +229,6 @@ pub async fn execute(call: &IntrospectionCall<'_>) -> (Option<u64>, ColdOutcome)
     }
 }
 
-/// Dispatches a shadow stale-while-revalidate refresh to the target provider.
 pub async fn revalidate(call: &IntrospectionCall<'_>) {
     match call.backend {
         EtpBackend::Keycloak(pool) => keycloak::revalidate(pool, call).await,

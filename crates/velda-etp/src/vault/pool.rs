@@ -1,11 +1,3 @@
-//! Lock-free Vault/OpenBao ETP connection pool (`VaultEtp`) backed by [`StreamPool`].
-//!
-//! ```text
-//!   VaultEtp::acquire()        ──► StreamLease (&mut EtpStream)
-//!   VaultEtp::resolve_token()  ──► StaticToken | cached AppRole token (coarse_sec())
-//!                                    └─► miss/expired -> POST /v1/auth/{mount}/login
-//! ```
-
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,7 +18,6 @@ struct CachedVaultToken {
     expires_coarse_sec: u64,
 }
 
-/// Bounded connection pool & AppRole token manager for Vault / OpenBao.
 pub struct VaultEtp {
     pub config: VaultEtpConfig,
     pub pool: Arc<StreamPool>,
@@ -70,7 +61,6 @@ impl VaultEtp {
         self.pool.acquire().await
     }
 
-    /// Resolves active `X-Vault-Token`, performing AppRole login when absent or nearing expiry.
     pub async fn resolve_token(&self) -> Result<Option<String>, EtpError> {
         match &self.config.auth {
             VaultAuthConfig::None => Ok(None),
@@ -104,7 +94,6 @@ impl VaultEtp {
         }
     }
 
-    /// Invalidates cached AppRole token so the next `resolve_token()` re-authenticates.
     pub async fn invalidate_token(&self) {
         let mut guard = self.session.lock().await;
         *guard = None;

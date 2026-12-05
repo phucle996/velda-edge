@@ -1,14 +1,3 @@
-//! Metrics Exporter Configuration Schema & Validation (`metrics_exporter::validation`).
-//!
-//! ```text
-//!   serde_json::Value ──► Deserialize MetricsExporterConfig { targets }
-//!         │
-//!         ├─► targets.is_empty() ──► Err(PluginError::Config)
-//!         └─► For each target:
-//!               ├─► mode == "pull" ──► validate_prometheus_pull (listen, path, proto, tls, cors, auth, scrape)
-//!               └─► mode == "push" ──► validate_push_target (etp_id, interval_secs, timeout, service_name, dialect, mtu)
-//! ```
-
 use serde_json::Value;
 
 use super::config::{
@@ -197,7 +186,6 @@ fn validate_push_target(
     Ok(())
 }
 
-/// Validates [`MetricsExporterConfig`] at configuration compilation time.
 pub fn validate_metrics_exporter_config(
     plugin_id: &str,
     config_val: &Value,

@@ -1,9 +1,3 @@
-//! Pre-Route Resource Limit Plugin (`resource_limit`).
-//!
-//! Provides ultra-low-latency ingress boundary defense before routing, body streaming,
-//! and upstream connection leasing by enforcing strict thresholds on URI length,
-//! header counts, and cumulative header bytes.
-
 use crate::config::PluginConfig;
 use http::header::HeaderName;
 use velda_core::{Action, InternalStatus, L7Request};
@@ -12,16 +6,11 @@ use crate::capability::{AccessLevel, PluginCapability, SupportedProtocols};
 use crate::error::PluginError;
 use crate::pre_route::PreRoutePlugin;
 
-/// Configurable thresholds for request URI and header resource consumption.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResourceLimits {
-    /// Maximum allowed total URI length in bytes (Authority + Path + Query string).
     pub max_uri_length: usize,
-    /// Maximum allowed number of distinct header entries.
     pub max_headers_count: usize,
-    /// Maximum allowed cumulative size of all headers in bytes (names + values + wire framing).
     pub max_header_bytes: usize,
-    /// Maximum allowed size for any single header name, value, or multi-value aggregate in bytes.
     pub max_single_header_bytes: usize,
 }
 
@@ -36,7 +25,6 @@ impl Default for ResourceLimits {
     }
 }
 
-/// Pre-Route Resource Limit Plugin.
 #[derive(Debug, Clone)]
 pub struct ResourceLimitPlugin {
     pub id: String,
@@ -44,7 +32,6 @@ pub struct ResourceLimitPlugin {
 }
 
 impl ResourceLimitPlugin {
-    /// Constructs a new `ResourceLimitPlugin`.
     pub fn new(id: impl Into<String>, limits: ResourceLimits) -> Self {
         Self {
             id: id.into(),
@@ -52,7 +39,6 @@ impl ResourceLimitPlugin {
         }
     }
 
-    /// Deserializes and constructs an instance directly from a [`PluginConfig`].
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let cfg = super::validation::validate_resource_limit_config(&config.id, &config.config)
             .map_err(|e| {
@@ -86,8 +72,6 @@ impl PreRoutePlugin for ResourceLimitPlugin {
     }
 
     fn on_request(&self, req: &mut L7Request) -> Action {
-        // 1. Inspect Full URI Length: Authority + Path + Query String
-        // Fully evaluates absolute-form URIs (RFC 9112 §3.2.2) to prevent authority smuggling
         let uri_len = req
             .uri
             .path_and_query()
@@ -98,18 +82,11 @@ impl PreRoutePlugin for ResourceLimitPlugin {
             return Action::Status(InternalStatus::UriTooLong);
         }
 
-        // 2. Inspect Header Count
-        // Prevents header bombing and guarantees bounded execution time in subsequent loop
         let header_count = req.headers.len();
         if header_count > self.limits.max_headers_count {
             return Action::Status(InternalStatus::HeaderFieldsTooLarge);
         }
 
-        // 3. Branch-Minimized Single-Pass Inspection of Headers:
-        // - Tracks total wire framing bytes (name + ": " + val + "\r\n")
-        // - Defends against Header Name Bombing (name_len > max_single_header_bytes)
-        // - Defends against Multi-Value Header Fragmentation Bypass by aggregating consecutive values of the same key
-        // - Employs branchless CMOV (.max) inside loop, deferring threshold check to a single bitwise OR test
         let mut prev_name: Option<&HeaderName> = None;
         let mut current_key_val_bytes = 0usize;
         let mut max_single_header_seen = 0usize;
@@ -119,15 +96,12 @@ impl PreRoutePlugin for ResourceLimitPlugin {
             let name_len = name.as_str().len();
             let val_len = val.as_bytes().len();
 
-            // Wire framing estimate: name + ": " (2 bytes) + value + "\r\n" (2 bytes)
             total_header_bytes += name_len + val_len + 4;
 
-            // Header name itself cannot exceed single header threshold (Anti-Name-Bombing)
             max_single_header_seen = max_single_header_seen.max(name_len);
 
             if prev_name == Some(name) {
-                // Fragmented header split across multiple lines: accumulate combined logical value
-                current_key_val_bytes += val_len + 2; // +2 for ", " delimiter in logical join
+                current_key_val_bytes += val_len + 2;
             } else {
                 prev_name = Some(name);
                 current_key_val_bytes = val_len;
@@ -193,7 +167,6 @@ mod tests {
         };
         let plugin = ResourceLimitPlugin::new("resource_limit", limits);
 
-        // Path (14) + '?' + Query (20) = 35 bytes > 30 bytes
         let mut req = build_test_request(
             "/api/v1/orders?filter_date=2026-10-19",
             HeaderWorkspace::empty(4),
@@ -210,7 +183,6 @@ mod tests {
         };
         let plugin = ResourceLimitPlugin::new("resource_limit", limits);
 
-        // Absolute-form URI with huge authority string: http://very-long-gateway-domain-name-exceeding-limit.example.com/api
         let mut req = build_test_request(
             "http://very-long-gateway-domain-name-exceeding-limit.example.com/api",
             HeaderWorkspace::empty(4),
@@ -249,9 +221,7 @@ mod tests {
         let plugin = ResourceLimitPlugin::new("resource_limit", limits);
 
         let mut headers = HeaderWorkspace::empty(4);
-        // name (11) + ": " (2) + val (20) + "\r\n" (2) = 35
         headers.insert("x-custom-h1", "01234567890123456789".parse().unwrap());
-        // Second header pushes it well beyond 40 bytes
         headers.insert("x-custom-h2", "01234567890123456789".parse().unwrap());
 
         let mut req = build_test_request("/api/test", headers);
@@ -271,7 +241,6 @@ mod tests {
         let plugin = ResourceLimitPlugin::new("resource_limit", limits);
 
         let mut headers = HeaderWorkspace::empty(4);
-        // Single value of 25 bytes > 20 bytes threshold
         headers.insert(
             "x-large-cookie",
             "session_id=123456789012345".parse().unwrap(),
@@ -295,7 +264,6 @@ mod tests {
         let plugin = ResourceLimitPlugin::new("resource_limit", limits);
 
         let mut headers = HeaderWorkspace::empty(4);
-        // Header name of 35 bytes > 30 byte max_single_header_bytes, even though value is only 1 byte
         let long_name = "x-an-extremely-long-header-name-bomb";
         headers.insert(
             HeaderName::from_bytes(long_name.as_bytes()).unwrap(),
@@ -320,8 +288,6 @@ mod tests {
         let plugin = ResourceLimitPlugin::new("resource_limit", limits);
 
         let mut headers = HeaderWorkspace::empty(4);
-        // Attacker sends 2 separate Cookie headers, each 18 bytes (<= 30 byte threshold),
-        // but combined logical header is 18 + 2 + 18 = 38 bytes (> 30 byte threshold)
         headers.append("cookie", "session_token=1234".parse().unwrap());
         headers.append("cookie", "session_token=5678".parse().unwrap());
 
@@ -353,7 +319,6 @@ mod tests {
         assert_eq!(plugin.limits.max_header_bytes, 32768);
         assert_eq!(plugin.limits.max_single_header_bytes, 4096);
 
-        // Incomplete/empty config must fail validation (100% explicit configuration required)
         let empty_config = PluginConfig {
             id: "resource_limit".into(),
             kind: "resource_limit".into(),

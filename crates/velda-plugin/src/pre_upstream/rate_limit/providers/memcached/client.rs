@@ -1,11 +1,3 @@
-//! Memcached ASCII protocol pipelined `incr` / `add` SoT upsert (`client.rs`).
-//!
-//! ```text
-//!   Pipeline Stage 1: N × `incr <key> <delta>\r\n` -> 1 write_all + N buffered reply reads
-//!   Pipeline Stage 2: missing (`NOT_FOUND`) -> M × `add <key> 0 15 <len>\r\n<delta>\r\n`
-//!   Pipeline Stage 3: add races (`NOT_STORED`) -> R × `incr <key> <delta>\r\n`
-//! ```
-
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;
 use std::time::Duration;
@@ -59,7 +51,6 @@ impl MemcachedReader {
     }
 }
 
-/// Increments cluster rate-limit counters stored in Memcached via pipelined ASCII commands.
 pub async fn push_and_read_totals(
     etp: &Arc<MemcachedEtp>,
     key_prefix: &str,

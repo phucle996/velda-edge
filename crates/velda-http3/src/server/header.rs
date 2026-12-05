@@ -1,12 +1,6 @@
-//! Downstream HTTP/3 Host Extraction Helper (RFC 9114).
-//!
-//! Proxy forwarding enrichment and RFC 9114 §4.2 anti-spoofing sanitization run
-//! in a single wire decode pass inside [`crate::proto::qpack::decode_qpack_ingress`].
-
 use http::Uri;
 use velda_core::HeaderWorkspace;
 
-/// Extracts effective Host or authority string from request headers or URI.
 #[inline]
 pub fn extract_host<'a>(headers: &'a HeaderWorkspace, uri: &'a Uri) -> Option<&'a str> {
     if crate::headers::h3_has_bit(headers.proto_mask(), crate::headers::H3_BIT_HOST)

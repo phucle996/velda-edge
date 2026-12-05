@@ -1,11 +1,3 @@
-//! PostgreSQL wire v3 frame encoder & response parser (`wire.rs`) for `openai_token_quota`.
-//!
-//! ```text
-//!   const PG_DDL_WIRE / PG_LEASE_PARSE_SYNC_WIRE  ──► .rodata (compiled const)
-//!   append_bind_execute_sync_with_tail() ──► BakedWire SIMD ('B' + key + pre-baked batch/now/E/S tail)
-//!   Response loop: 'D' (DataRow scalar i64) | 'E' (Error) .. until 'Z' (ReadyForQuery)
-//! ```
-
 use std::io::{Error, ErrorKind};
 
 use velda_etp::EtpError;
@@ -13,7 +5,6 @@ use velda_etp::connect::EtpStream;
 
 use crate::wire_baked::{BakedWire, PG_EXECUTE_SYNC_TAIL};
 
-/// Pre-bakes the per-batch constant Bind tail (`$2=batch_s`, `$3=now_s`, result formats, Execute, Sync).
 pub(crate) fn build_bind_tail(p2_batch: &[u8], p3_now: &[u8]) -> Vec<u8> {
     let mut tail = Vec::with_capacity(32 + p2_batch.len() + p3_now.len());
     let mut w = BakedWire::new(&mut tail);
@@ -26,13 +17,11 @@ pub(crate) fn build_bind_tail(p2_batch: &[u8], p3_now: &[u8]) -> Vec<u8> {
     tail
 }
 
-/// Appends Wire v3 Bind (1 varying `$1` key + pre-baked `$2`/`$3` + Execute + Sync tail).
 pub(crate) fn append_bind_execute_sync_with_tail(
     buf: &mut Vec<u8>,
     p1_key: &[u8],
     bind_tail: &[u8],
 ) {
-    // `bind_tail` contains `[4B p2_len + p2 + 4B p3_len + p3 + 2B res_fmt] + 15B PG_EXECUTE_SYNC_TAIL`
     let tail_bind_bytes = bind_tail.len() - PG_EXECUTE_SYNC_TAIL.len();
     let bind_len = (4 + 1 + 1 + 2 + 2 + (4 + p1_key.len()) + tail_bind_bytes) as u32;
     let mut w = BakedWire::new(buf);

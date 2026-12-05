@@ -1,22 +1,3 @@
-//! External Third-Party (`velda-etp`) declarative configuration, host/port resolution,
-//! bincode JSON adapter, and deterministic 64-bit FNV-1a fingerprinting.
-//!
-//! ```text
-//!   EtpEntryConfig::validate() / resolve_endpoint() / fingerprint()
-//!         │
-//!         ├─► [1] Validate id != "", pool_size > 0, connect_timeout_ms > 0
-//!         ├─► [2] validate_security() ──► explicit plain | tls | mtls | start_tls invariants
-//!         ├─► [3] resolve_endpoint()  ──► host (+ optional port) | brokers[] | seed_nodes[]
-//!         └─► [4] fingerprint()       ──► 64-bit FNV-1a (64-bit block hash + canonical JSON)
-//!
-//!   FNV-1a Hash Input Stream & Config Layout:
-//!   ┌──────────────────────────────────────────────────────────────────────────────┐
-//!   │ [len+id] [len+kind] [sec:1B] [pool_size:8B] [conn_to:8B] [idle_to:8B]        │
-//!   │ [tls_flag:1B] [ca_pem] [cli_cert] [cli_key] [sni] [insecure:1B] [ver:1B]     │
-//!   │ [pin_sha256] [sorted canonical JSON]                                         │
-//!   └──────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -24,11 +5,6 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::connect::{EtpTlsConfig, EtpTlsVersion, EtpTransportSecurity};
 use crate::error::EtpError;
 
-// ============================================================================
-// ETP Kind & Pool Settings
-// ============================================================================
-
-/// Supported External Third-Party data source categories.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum EtpKind {
     #[serde(rename = "redis")]
@@ -90,7 +66,6 @@ pub enum EtpKind {
 }
 
 impl EtpKind {
-    /// Returns the canonical lowercase string identifier for this ETP kind.
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Redis => "redis",
@@ -124,7 +99,6 @@ impl EtpKind {
         }
     }
 
-    /// Parses an ETP kind identifier (case-insensitive).
     #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Option<Self> {
         let normalized = s.trim().to_ascii_lowercase();
@@ -161,7 +135,6 @@ impl EtpKind {
         }
     }
 
-    /// Default TCP/UDP port used when a port is omitted from endpoint settings.
     pub const fn default_port(&self, tls_enabled: bool) -> u16 {
         match self {
             Self::Redis
@@ -254,7 +227,6 @@ fn default_settings() -> serde_json::Value {
     serde_json::Value::Object(serde_json::Map::new())
 }
 
-/// Connection pool tuning parameters for an ETP entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EtpPoolSettings {
     #[serde(default = "default_pool_size")]
@@ -275,9 +247,6 @@ impl Default for EtpPoolSettings {
     }
 }
 
-/// Custom serde adapter allowing `serde_json::Value` to roundtrip cleanly through
-/// non-self-describing binary encoders such as `bincode` while staying native JSON in
-/// human-readable formats.
 pub mod json_value_bincode {
     use super::*;
 
@@ -305,11 +274,6 @@ pub mod json_value_bincode {
     }
 }
 
-// ============================================================================
-// Declarative Entry Config & Validation
-// ============================================================================
-
-/// Legacy URL-style keys rejected cleanly in favor of explicit `host` + `port` (+ `base_path`).
 const FORBIDDEN_URL_SETTING_KEYS: &[&str] = &[
     "endpoint",
     "url",
@@ -321,7 +285,6 @@ const FORBIDDEN_URL_SETTING_KEYS: &[&str] = &[
     "introspection_url",
 ];
 
-/// Declarative configuration for a single External Third-Party dependency.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EtpEntryConfig {
     pub id: String,
@@ -336,24 +299,16 @@ pub struct EtpEntryConfig {
 }
 
 impl EtpEntryConfig {
-    /// Returns the declared transport security mode for this ETP entry.
     #[inline]
     pub const fn transport_security(&self) -> EtpTransportSecurity {
         self.security
     }
 
-    /// Returns `true` when traffic is protected by TLS (`tls`, `mtls`, or `start_tls`).
     #[inline]
     pub const fn is_tls_transport(&self) -> bool {
         !matches!(self.security, EtpTransportSecurity::Plain)
     }
 
-    /// Returns the compiled TLS settings implied by `self.security` and `self.tls`.
-    ///
-    /// - `Plain` yields `None`.
-    /// - `Tls` and `StartTls` fall back to `EtpTlsConfig::default()` (WebPKI root CAs, TLS 1.3/1.2)
-    ///   when `self.tls` is `None`.
-    /// - `Mtls` returns `self.tls.clone()` (validated to contain `client_cert_pem` + `client_key_pem`).
     pub fn effective_tls(&self) -> Option<EtpTlsConfig> {
         match self.security {
             EtpTransportSecurity::Plain => None,
@@ -364,7 +319,6 @@ impl EtpEntryConfig {
         }
     }
 
-    /// Enforces that `self.security` is among the modes supported by a specific ETP provider.
     pub fn require_security(&self, allowed: &[EtpTransportSecurity]) -> Result<(), EtpError> {
         if allowed.contains(&self.security) {
             return Ok(());
@@ -379,7 +333,6 @@ impl EtpEntryConfig {
         )))
     }
 
-    /// Validates consistency between declared `security` mode and `tls` configuration.
     pub fn validate_security(&self) -> Result<(), EtpError> {
         match self.security {
             EtpTransportSecurity::Plain => {
@@ -425,7 +378,6 @@ impl EtpEntryConfig {
         Ok(())
     }
 
-    /// Validates configuration invariants, security policy, TLS syntax, and host/port settings.
     pub fn validate(&self) -> Result<(), EtpError> {
         if self.id.trim().is_empty() {
             return Err(EtpError::Config("ETP entry 'id' cannot be empty".into()));
@@ -493,7 +445,6 @@ impl EtpEntryConfig {
         Ok(())
     }
 
-    /// Extracts `(host, port)` from `settings` strictly without URL schemes.
     pub fn resolve_endpoint(&self) -> Result<(String, u16), EtpError> {
         let obj = self.settings.as_object().ok_or_else(|| {
             EtpError::Config(format!("ETP '{}' settings must be a JSON object", self.id))
@@ -501,7 +452,6 @@ impl EtpEntryConfig {
 
         let is_tls = self.is_tls_transport();
 
-        // 1. Explicit `host` (+ optional `port`)
         if let Some(host_val) = obj.get("host") {
             let raw_host = host_val
                 .as_str()
@@ -539,7 +489,6 @@ impl EtpEntryConfig {
             return Ok((host, port));
         }
 
-        // 2. Multi-node array keys (`brokers` for Kafka, `seed_nodes` for cluster KV pools)
         for key in ["brokers", "seed_nodes"] {
             if let Some(val) = obj.get(key) {
                 let arr = val.as_array().ok_or_else(|| {
@@ -563,7 +512,6 @@ impl EtpEntryConfig {
             }
         }
 
-        // 3. Provider-specific SaaS/Cloud host fields (domain / tenant_id / region)
         match self.kind {
             EtpKind::Okta | EtpKind::Auth0 => {
                 if let Some(domain) = obj
@@ -638,9 +586,6 @@ impl EtpEntryConfig {
         )))
     }
 
-    /// Computes a deterministic 64-bit FNV-1a fingerprint across all fields of this entry.
-    ///
-    /// Used by `crate::registry::reconcile` for O(1) equality checks on hot reload.
     pub fn fingerprint(&self) -> u64 {
         let mut hash: u64 = FNV1A_OFFSET_BASIS;
         fnv1a_write_str(&mut hash, &self.id);
@@ -680,11 +625,6 @@ impl EtpEntryConfig {
     }
 }
 
-// ============================================================================
-// Host / Port & Base Path Parsing Helpers (Zero URL Schemes)
-// ============================================================================
-
-/// Validates a host-only value (hostname, IPv4, or IPv6) with zero scheme, path, or `:port`.
 pub(crate) fn parse_host_only(raw: &str, id: &str) -> Result<String, EtpError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -722,8 +662,6 @@ pub(crate) fn parse_host_only(raw: &str, id: &str) -> Result<String, EtpError> {
     Ok(trimmed.to_string())
 }
 
-/// Parses a `host` or `host:port` node target string (e.g. Kafka broker or cluster seed_node),
-/// rejecting URL schemes, paths, and credentials.
 pub(crate) fn parse_host_port_target(
     raw: &str,
     kind: EtpKind,
@@ -748,7 +686,6 @@ pub(crate) fn parse_host_port_target(
         )));
     }
 
-    // Bracketed IPv6 literal: `[::1]:6379` or `[::1]`
     if let Some(after_open) = trimmed.strip_prefix('[') {
         let (addr, rest) = after_open.split_once(']').ok_or_else(|| {
             EtpError::Config(format!("ETP '{id}' target '{trimmed}' has unclosed '['"))
@@ -770,7 +707,6 @@ pub(crate) fn parse_host_port_target(
         return Ok((addr.to_string(), port));
     }
 
-    // Standard `host:port` vs bare IPv6 / bare hostname
     if let Some((host, port_str)) = trimmed.rsplit_once(':')
         && !host.contains(':')
     {
@@ -787,7 +723,6 @@ pub(crate) fn parse_host_port_target(
     Ok((trimmed.to_string(), port))
 }
 
-/// Validates and canonicalizes an optional HTTP `base_path` (e.g. `"/custom"` or `""`).
 pub(crate) fn normalize_base_path(raw: &str, id: &str) -> Result<String, EtpError> {
     let trimmed = raw.trim();
     if trimmed.contains("://") || trimmed.contains('?') || trimmed.contains('#') {
@@ -805,7 +740,6 @@ pub(crate) fn normalize_base_path(raw: &str, id: &str) -> Result<String, EtpErro
     }
 }
 
-/// Extracts optional `settings.base_path` from an ETP JSON settings object.
 pub(crate) fn read_base_path(
     obj: &serde_json::Map<String, serde_json::Value>,
     id: &str,
@@ -816,7 +750,6 @@ pub(crate) fn read_base_path(
     }
 }
 
-/// Formats `host` + `port` for URL construction (`[ipv6]:port` vs `host:port`).
 pub(crate) fn format_host_port(host: &str, port: u16) -> String {
     if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]:{port}")
@@ -825,7 +758,6 @@ pub(crate) fn format_host_port(host: &str, port: u16) -> String {
     }
 }
 
-/// Formats a canonical HTTP/gRPC endpoint URI derived strictly from `(scheme, host, port, base_path)`.
 pub(crate) fn synthesize_endpoint_uri(
     scheme: &str,
     host: &str,
@@ -846,7 +778,6 @@ pub(crate) fn format_host_header(host: &str, port: u16, is_tls: bool) -> String 
     }
 }
 
-/// Shared connection-field bundle extracted by HTTP-based ETP configs (`config.rs`).
 pub(crate) struct HttpEndpointFields {
     pub endpoint: String,
     pub host: String,
@@ -859,7 +790,6 @@ pub(crate) struct HttpEndpointFields {
     pub tls: Option<EtpTlsConfig>,
 }
 
-/// Extracts connection endpoint, TLS-aware `Host` header, and optional HTTP client auth fields.
 pub(crate) fn extract_http_endpoint_fields(
     entry: &EtpEntryConfig,
     expected_kind: EtpKind,
@@ -936,10 +866,6 @@ fn parse_nonzero_port(port_str: &str, id: &str, raw: &str) -> Result<u16, EtpErr
     }
     Ok(port)
 }
-
-// ============================================================================
-// Deterministic 64-bit FNV-1a Helpers
-// ============================================================================
 
 const FNV1A_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV1A_PRIME: u64 = 0x0100_0000_01b3;

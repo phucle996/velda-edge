@@ -1,27 +1,3 @@
-//! Lock-free Kafka ETP broker connection pool (`KafkaEtp`) backed by [`EtpPageArena<EtpStream>`]
-//! and per-broker [`ColdConnectBlueprint`]s with optional SASL authentication on connect.
-//!
-//! ```text
-//!   warm() / acquire() / try_acquire()
-//!         │
-//!         ├─► Ready hit (TZCNT on ready_bitmap)
-//!         │     └─► prefetch_l1_slot(Slot[idx]) -> borrow in-place -> KafkaLease(idx)
-//!         │
-//!         └─► Miss / Burst Spillover ──► connect_fresh():
-//!               1. Failover across blueprints[(start + offset) % len].connect_stream()
-//!               2. If sasl_mechanism != None:
-//!                    SaslHandshake (API 17, v1) -> SaslAuthenticate (API 36, v1)
-//!               3. write_leased_slot(idx, stream) -> KafkaLease(idx)
-//!
-//!   Cold Blueprints & Page Arena Layout:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ blueprints: Vec<ColdConnectBlueprint> (integer SocketAddr per broker)      │
-//!   │ prebaked_sasl_handshake / prebaked_sasl_auth (Box<[u8]> if SASL/PLAIN)     │
-//!   ├────────────────────────────────────────────────────────────────────────────┤
-//!   │ Arena: Cache Line 0 (64B) | Slot[idx] at (idx << 6) + 64 | +4096B Spare    │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::fmt;
 use std::io::ErrorKind;
 use std::sync::Arc;
@@ -42,7 +18,6 @@ const API_VERSION_SASL_HANDSHAKE: i16 = 1;
 const API_KEY_SASL_AUTHENTICATE: i16 = 36;
 const API_VERSION_SASL_AUTHENTICATE: i16 = 1;
 
-/// Lock-free bounded pool of authenticated TCP/TLS connections to Apache Kafka brokers.
 pub struct KafkaEtp {
     pub config: KafkaEtpConfig,
     pub blueprints: Vec<ColdConnectBlueprint>,
@@ -130,12 +105,10 @@ async fn read_kafka_frame_error_code(stream: &mut EtpStream) -> Result<i16, EtpE
 }
 
 impl KafkaEtp {
-    /// Creates a new `KafkaEtp` pool from a generic [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         Self::new(KafkaEtpConfig::from_entry(entry)?)
     }
 
-    /// Creates a new `KafkaEtp` pool from a parsed [`KafkaEtpConfig`].
     pub fn new(config: KafkaEtpConfig) -> Result<Self, EtpError> {
         if config.resolved_brokers.is_empty() {
             return Err(EtpError::Config(format!(
@@ -277,7 +250,6 @@ impl KafkaEtp {
         }))
     }
 
-    /// Pre-warms up to `baseline_slots` authenticated broker connections.
     pub async fn warm(&self) -> Result<(), EtpError> {
         let needed = self
             .arena
@@ -320,7 +292,6 @@ impl KafkaEtp {
         Ok(())
     }
 
-    /// Non-blocking fast path: borrows a warm Kafka lease in-place if available.
     pub fn try_acquire(self: &Arc<Self>) -> Option<KafkaLease> {
         let permit = self.semaphore.try_acquire().ok()?;
         match self.arena.try_acquire_ready_slot(self.idle_timeout_secs) {
@@ -338,7 +309,6 @@ impl KafkaEtp {
         }
     }
 
-    /// Acquires a Kafka broker connection lease.
     pub async fn acquire(self: &Arc<Self>) -> Result<KafkaLease, EtpError> {
         let permit =
             match tokio::time::timeout(self.connect_timeout, self.semaphore.acquire()).await {
@@ -369,7 +339,6 @@ impl KafkaEtp {
         Ok(KafkaLease::new(Arc::clone(self), slot_idx))
     }
 
-    /// Lock-free `AtomicBool` CAS background replenishment trigger.
     pub(crate) fn trigger_replenish(self: &Arc<Self>) {
         if !self.arena.try_begin_replenish() {
             return;

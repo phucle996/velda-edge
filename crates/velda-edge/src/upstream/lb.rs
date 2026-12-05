@@ -1,5 +1,3 @@
-//! Pre-compiled load balancing algorithm variants supporting zero-vtable static dispatch.
-
 use velda_core::Endpoint;
 use velda_lb::{
     IpHash, LeastConnections, LoadBalancer, PowerOfTwoChoices, Random, RoundRobin,
@@ -7,21 +5,12 @@ use velda_lb::{
 };
 use velda_upstream::Upstream;
 
-/// Pre-compiled load balancing algorithm variants.
-///
-/// Dispatches statically via inline pattern matching without dynamic trait object overhead.
 pub enum LbAlgorithm {
-    /// [PRE-COMPILED]: Monotonic atomic counter round-robin selection.
     RoundRobin(RoundRobin),
-    /// [PRE-COMPILED]: Smooth weighted round-robin with thread-sharded state.
     WeightedRoundRobin(WeightedRoundRobin),
-    /// [PRE-COMPILED]: Lowest active connections selector reading zero-copy metrics slices.
     LeastConnections(LeastConnections),
-    /// [PRE-COMPILED]: Nanosecond thread-local XorShift64 PRNG uniform random selector.
     Random(Random),
-    /// [PRE-COMPILED]: Modulo FNV-1a IP/attribute hash deterministic selector.
     IpHash(IpHash),
-    /// [PRE-COMPILED]: Power-of-Two-Choices (P2C) bounded load balancing.
     PowerOfTwoChoices(PowerOfTwoChoices),
 }
 
@@ -53,12 +42,10 @@ impl LoadBalancer for LbAlgorithm {
 }
 
 impl LbAlgorithm {
-    /// Compiles declarative algorithm string into pre-compiled balancer variant.
     pub fn from_name(name: &str) -> Self {
         Self::from_name_with_capacity(name, 0)
     }
 
-    /// Compiles declarative algorithm string into workload-adaptive pre-compiled balancer variant.
     pub fn from_name_with_capacity(name: &str, endpoint_count: usize) -> Self {
         match name.trim().to_ascii_lowercase().as_str() {
             "least_connections" | "least_conn" => {
@@ -76,7 +63,6 @@ impl LbAlgorithm {
     }
 }
 
-/// Unified Edge upstream pipeline type backed by static LbAlgorithm.
 pub type EdgeUpstream = Upstream<LbAlgorithm>;
 
 #[cfg(test)]

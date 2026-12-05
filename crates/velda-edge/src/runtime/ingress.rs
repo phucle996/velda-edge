@@ -1,8 +1,3 @@
-//! Ingress binding compiler.
-//!
-//! Converts declarative [`ListenerConfig`] into `velda-ingress` [`IngressBinding`]s
-//! ready for `IngressEngine` reconciliation.
-
 use std::net::SocketAddr;
 
 use velda_ingress::{IngressBinding, TcpBinding, UdpBinding};
@@ -11,8 +6,6 @@ use velda_sync::post_sync::listener::ListenerConfig;
 
 use crate::error::EdgeError;
 
-/// Converts a list of listener configurations into transport-ready [`IngressBinding`]s
-/// applying continuous hardware-tuned TCP and UDP socket configurations.
 pub(super) fn active_bindings_with_configs(
     listeners: &[ListenerConfig],
     tcp_config: Option<&TcpListenerConfig>,
@@ -26,7 +19,6 @@ pub(super) fn active_bindings_with_configs(
     Ok(bindings)
 }
 
-/// Converts a declarative `ListenerConfig` into a `velda-ingress` `IngressBinding`.
 fn listener_to_binding(
     config: &ListenerConfig,
     tcp_config: Option<&TcpListenerConfig>,
@@ -80,7 +72,6 @@ mod tests {
 
     #[test]
     fn test_listener_to_binding_mapping() {
-        // Raw TCP -> TcpBinding
         let raw_tcp = ListenerConfig {
             id: "tcp-raw".into(),
             address: "127.0.0.1:9000".into(),
@@ -104,7 +95,6 @@ mod tests {
         assert!(binding.is_tcp());
         assert_eq!(binding.id(), "tcp-raw");
 
-        // HTTP/1.1 over TCP -> TcpBinding
         let http1 = ListenerConfig {
             id: "http".into(),
             address: "127.0.0.1:80".into(),
@@ -128,7 +118,6 @@ mod tests {
         assert!(binding.is_tcp());
         assert_eq!(binding.id(), "http");
 
-        // HTTP/2 over TCP -> TcpBinding
         let http2 = ListenerConfig {
             id: "http2".into(),
             address: "127.0.0.1:8080".into(),
@@ -151,7 +140,6 @@ mod tests {
         let binding = listener_to_binding(&http2, None, None).unwrap();
         assert!(binding.is_tcp());
 
-        // HTTP over UDP -> UdpBinding
         let http3 = ListenerConfig {
             id: "http3".into(),
             address: "127.0.0.1:443".into(),

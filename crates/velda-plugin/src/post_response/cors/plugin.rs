@@ -1,26 +1,3 @@
-//! Cross-Origin Resource Sharing (CORS) Post-Response Plugin.
-//!
-//! Validate-then-write CORS enforcement on outgoing upstream responses
-//! (`RFC 9110 §12.5.5` & `WHATWG Fetch`). The response header map is only written after every
-//! decision is made; no header is written and then removed.
-//!
-//! ```text
-//!   req_headers["origin"] ──► is_origin_allowed()   (read-only, no response access)
-//!         │
-//!         ▼
-//!   [1] needs_vary_origin (`allow_credentials || !allow_all_origins`)
-//!         └─► ensure `Vary: Origin` (SWAR scan of existing `Vary`), for ALL outcomes
-//!         │
-//!         ▼
-//!   [2] Origin missing or disallowed ─► return (no `Access-Control-*` written)
-//!         │
-//!         ▼
-//!   [3] Origin allowed ─► one `insert` per enabled header:
-//!         • `Access-Control-Allow-Origin`      (`*` or reflected `Origin`)
-//!         • `Access-Control-Allow-Credentials` (`"true"`, only if enabled)
-//!         • `Access-Control-Expose-Headers`    (pre-baked, only if configured)
-//! ```
-
 use http::header::HeaderValue;
 use http::header::{
     ACCESS_CONTROL_ALLOW_CREDENTIALS, ACCESS_CONTROL_ALLOW_ORIGIN, ACCESS_CONTROL_EXPOSE_HEADERS,
@@ -35,23 +12,18 @@ use crate::post_response::PostResponsePlugin;
 use crate::post_response::cors::origin::{CorsOriginPattern, is_valid_header_name};
 use crate::post_response::cors::validation::validate_cors_response_config;
 
-/// Pre-computed bitmask flags for single-instruction configuration branching.
 pub const CORS_FLAG_ALLOW_ALL_ORIGINS: u8 = 1 << 0;
 pub const CORS_FLAG_ALLOW_CREDENTIALS: u8 = 1 << 1;
 pub const CORS_FLAG_REFLECT_ORIGIN: u8 = 1 << 2;
 pub const CORS_FLAG_NEEDS_VARY_ORIGIN: u8 = 1 << 3;
 
-/// Pre-classified origin matching strategy.
 pub const ORIGIN_KIND_ANY: u8 = 0;
 pub const ORIGIN_KIND_SINGLE_EXACT: u8 = 1;
 pub const ORIGIN_KIND_MULTI: u8 = 2;
 
-/// 64-bit little-endian word for `"origin\0\0"`.
 const ORIGIN_U64_LE: u64 = 0x0000_6e69_6769_726f;
-/// 64-bit ASCII lowercase conversion bitmask for 6 characters.
 const ASCII_LOWERCASE_MASK_6B: u64 = 0x0000_2020_2020_2020;
 
-/// 64-bit SWAR case-insensitive comparison for 6-byte slice == `"origin"`.
 #[inline(always)]
 fn is_token_origin_swar(token: &[u8]) -> bool {
     debug_assert_eq!(token.len(), 6);
@@ -60,7 +32,6 @@ fn is_token_origin_swar(token: &[u8]) -> bool {
     (u64::from_le_bytes(buf) | ASCII_LOWERCASE_MASK_6B) == ORIGIN_U64_LE
 }
 
-/// Zero-allocation comma-delimited scanner checking if `Vary` contains `Origin` or `*`.
 #[inline(always)]
 fn vary_contains_origin_or_star(header_val: &[u8]) -> bool {
     for part in header_val.split(|&b| b == b',') {
@@ -76,7 +47,6 @@ fn vary_contains_origin_or_star(header_val: &[u8]) -> bool {
     false
 }
 
-/// Compiled configuration for [`CorsResponsePlugin`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CorsConfig {
     pub allow_origins: Vec<CorsOriginPattern>,
@@ -94,7 +64,6 @@ impl Default for CorsConfig {
     }
 }
 
-/// Post-Response CORS enforcement plugin (hot-path only, `pbww = 0`).
 #[derive(Debug, Clone)]
 pub struct CorsResponsePlugin {
     pub id: String,
@@ -105,7 +74,6 @@ pub struct CorsResponsePlugin {
 }
 
 impl CorsResponsePlugin {
-    /// Constructs a validated single-origin CORS plugin enforcing RFC 6454 credential rules.
     pub fn new(
         id: impl Into<String>,
         allow_origin: impl AsRef<str>,
@@ -122,8 +90,6 @@ impl CorsResponsePlugin {
         )
     }
 
-    /// Constructs a validated [`CorsResponsePlugin`] from [`CorsConfig`], enforcing RFC 6454
-    /// and W3C Fetch invariants regardless of whether invoked via JSON sync or Rust API.
     pub fn with_config(id: impl Into<String>, config: CorsConfig) -> Result<Self, PluginError> {
         let plugin_id = id.into();
         if config.allow_origins.is_empty() {
@@ -224,7 +190,6 @@ impl CorsResponsePlugin {
         })
     }
 
-    /// Deserializes and constructs a [`CorsResponsePlugin`] from declarative [`PluginConfig`].
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let cfg = validate_cors_response_config(&config.id, &config.config)?;
         let allow_origins = cfg
@@ -279,13 +244,10 @@ impl PostResponsePlugin for CorsResponsePlugin {
         req_headers: &HeaderWorkspace,
         resp: &mut L7Response,
     ) {
-        // Step 1 (read-only): decide everything before touching the response.
         let allowed_origin = req_headers
             .get(ORIGIN)
             .filter(|val| self.is_origin_allowed(val));
 
-        // Step 2 (write): `Vary: Origin` for origin-dependent policies (RFC 9110 §12.5.5),
-        // emitted for allowed, disallowed and missing `Origin` alike.
         if (self.flags & CORS_FLAG_NEEDS_VARY_ORIGIN) != 0 {
             let mut vary_iter = resp.headers.get_all(VARY);
             match vary_iter.next() {
@@ -304,12 +266,10 @@ impl PostResponsePlugin for CorsResponsePlugin {
             }
         }
 
-        // Step 3: missing or disallowed Origin -> no `Access-Control-*` header is written.
         let Some(origin_val) = allowed_origin else {
             return;
         };
 
-        // Step 4 (write): allowed Origin -> each enabled header is inserted exactly once.
         let allow_origin_val = if (self.flags & CORS_FLAG_REFLECT_ORIGIN) != 0 {
             origin_val.clone()
         } else {
@@ -406,9 +366,7 @@ mod tests {
             assert!(!resp.headers.contains_key(ACCESS_CONTROL_ALLOW_ORIGIN));
             assert!(!resp.headers.contains_key(ACCESS_CONTROL_ALLOW_CREDENTIALS));
             assert!(!resp.headers.contains_key(ACCESS_CONTROL_EXPOSE_HEADERS));
-            // RFC 9110 §12.5.5: origin-dependent policy emits Vary: Origin even on rejected origin
             assert_eq!(resp.headers.get(VARY).unwrap(), "Origin");
-            // Only `Vary` was added; nothing else was written.
             assert_eq!(resp.headers.len(), len_before + 1);
         }
     }

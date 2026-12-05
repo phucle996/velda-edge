@@ -1,9 +1,3 @@
-//! Consolidated Access Log Exporter Background Plugin (`log_exporter`).
-//!
-//! Exports batches from [`velda_observability::TelemetryStore`] across one or more declared
-//! targets routed either locally (`mode: "local"`: stdout/stderr/file) or via `velda-etp`
-//! (`mode: "etp"`: ClickHouse, Elasticsearch, Loki, S3, Kafka, OTLP).
-
 pub mod config;
 pub mod plugin;
 pub mod providers;

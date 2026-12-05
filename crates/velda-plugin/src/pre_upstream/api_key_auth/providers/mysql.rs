@@ -1,13 +1,3 @@
-//! MySQL `COM_QUERY` Wire Adapter for `api_key_auth`.
-//!
-//! ```text
-//!   MysqlEtp::acquire() ──► MysqlLease
-//!     └─► COM_QUERY (0x03): SELECT payload FROM {table} WHERE key_hash = '{64-hex}' LIMIT 1
-//!           ├─► 0 rows / NULL column ──► ColdOutcome::Unauthorized
-//!           ├─► Row 0 column 0 bytes ──► eval_record_bytes
-//!           └─► ERR packet (0xFF)    ──► ColdOutcome::Unavailable
-//! ```
-
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;
 use std::time::Duration;
@@ -128,7 +118,6 @@ async fn execute_mysql_select_one(
     }
 }
 
-/// Fetches an API key JSON payload from `MysqlEtp` via `COM_QUERY`.
 pub async fn lookup(
     etp: &Arc<MysqlEtp>,
     table_name: &str,

@@ -1,10 +1,3 @@
-//! Upstream HTTP/1.1 Response Entity and Wire Decoder (RFC 9112).
-//!
-//! Architectural Perspective (Góc nhìn Ingress):
-//! The Gateway Client is the receiver and owner of the incoming upstream Response entity.
-//! Defines native protocol-owned response models and head metadata, decoupled from generic L7 types.
-//! Handles upstream wire parsing and stateful buffer consumption (&mut BytesMut) to decode backend responses.
-
 use bytes::{Buf, BytesMut};
 use http::header::{CONTENT_LENGTH, HeaderName, HeaderValue};
 use http::{StatusCode, Version};
@@ -16,19 +9,14 @@ use crate::outcome::Http1Outcome;
 use crate::server::request::Http1BodyFraming;
 use crate::wire::{cold_parse_error, parse_chunked_body};
 
-/// HTTP/1.1 upstream response head metadata (status code, version, and headers).
 #[derive(Debug, Clone)]
 pub struct Http1ClientResponseHead {
-    /// HTTP status code.
     pub status: StatusCode,
-    /// HTTP protocol version.
     pub version: Version,
-    /// Response headers.
     pub headers: HeaderWorkspace,
 }
 
 impl Http1ClientResponseHead {
-    /// Creates a new HTTP/1.1 client response head.
     #[inline]
     pub fn new(status: StatusCode, version: Version, headers: HeaderWorkspace) -> Self {
         Self {
@@ -39,21 +27,15 @@ impl Http1ClientResponseHead {
     }
 }
 
-/// Upstream protocol-owned HTTP/1.1 response.
 #[derive(Debug, Clone)]
 pub struct Http1ClientResponse {
-    /// Status code.
     pub status: StatusCode,
-    /// Protocol version.
     pub version: Version,
-    /// Response headers.
     pub headers: HeaderWorkspace,
-    /// Response body.
     pub body: Body,
 }
 
 impl Http1ClientResponse {
-    /// Creates a new HTTP/1.1 client response.
     #[inline]
     pub fn new(status: StatusCode, version: Version, headers: HeaderWorkspace, body: Body) -> Self {
         Self {
@@ -64,7 +46,6 @@ impl Http1ClientResponse {
         }
     }
 
-    /// Fast constructor from raw status code and byte payload.
     #[inline]
     pub fn from_bytes(status: StatusCode, body: Vec<u8>) -> Self {
         let mut headers = HeaderWorkspace::empty(4);
@@ -81,20 +62,17 @@ impl Http1ClientResponse {
         }
     }
 
-    /// Appends a header using a fluent builder pattern.
     #[inline]
     pub fn with_header(mut self, name: HeaderName, value: HeaderValue) -> Self {
         self.headers.insert(name, value);
         self
     }
 
-    /// Converts into canonical [`L7Response`].
     pub fn into_l7_response(self) -> L7Response {
         L7Response::new(self.status, self.version, self.headers, self.body)
     }
 }
 
-/// Parses upstream HTTP/1.1 response head without mutating the input slice.
 pub fn parse_response_head(
     data: &[u8],
     config: &Http1Config,
@@ -183,7 +161,6 @@ pub fn parse_response_head(
     Ok(Some((head, framing, parsed.total_head_len)))
 }
 
-/// Decodes HTTP/1.1 response head from upstream read buffer and advances `buf` past headers.
 pub fn decode_response_head(
     buf: &mut BytesMut,
     config: &Http1Config,
@@ -202,7 +179,6 @@ pub fn decode_response_head(
     }
 }
 
-/// Decodes an entire HTTP/1.1 response from the upstream read buffer.
 pub fn decode_response(
     buf: &mut BytesMut,
     config: &Http1Config,
@@ -276,7 +252,6 @@ pub fn decode_response(
     }
 }
 
-/// Asynchronously reads and decodes the HTTP/1.1 response head from an upstream stream.
 pub async fn read_response_head<IO>(
     stream: &mut IO,
     read_buf: &mut BytesMut,
@@ -301,7 +276,6 @@ where
     }
 }
 
-/// Reads a fixed-size body slice of `needed` bytes from the upstream stream.
 pub async fn read_chunk_sized<IO>(
     stream: &mut IO,
     read_buf: &mut BytesMut,
@@ -342,7 +316,6 @@ where
     Ok(Some(chunk))
 }
 
-/// Reads the next chunk from a chunked response stream.
 pub async fn read_next_chunk<IO>(
     stream: &mut IO,
     read_buf: &mut BytesMut,

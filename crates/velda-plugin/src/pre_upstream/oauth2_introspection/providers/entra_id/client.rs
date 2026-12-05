@@ -1,12 +1,3 @@
-//! Microsoft Entra ID ETP Keep-Alive HTTP Client (`providers::entra_id::client`).
-//!
-//! ```text
-//!   EntraIdEtp::acquire() ──► StreamLease (Keep-Alive; 1-shot reconnect() on stale socket)
-//!         ├─► Default: GET {path | /oidc/userinfo} w/ Authorization: Bearer <token>
-//!         └─► Custom `path` + creds: POST {path} (RFC 7662 form-encoded)
-//!               └─► Returns `(status, payload, used_rfc7662_post)`
-//! ```
-
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -20,7 +11,6 @@ use crate::error::PluginError;
 const DEFAULT_PATH: &str = "/oidc/userinfo";
 const MAX_RESP_BYTES: usize = 64 * 1024;
 
-/// Executes an Entra ID `/oidc/userinfo` GET or custom RFC 7662 POST request against [`EntraIdEtp`].
 pub async fn request_raw(
     entra: &EntraIdEtp,
     params: &IntrospectionCallParams,

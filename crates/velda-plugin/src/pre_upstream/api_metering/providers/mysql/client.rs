@@ -1,11 +1,3 @@
-//! MySQL `api_metering` CTE consumed-credit accumulator workflow (`client.rs`).
-//!
-//! ```text
-//!   flush_deltas(&etp, key_prefix, deltas)
-//!     ├─► PREPARE upsert CTE -> EXECUTE [(k, d, now)]* -> CLOSE
-//!     └─► PREPARE SELECT consumed -> EXECUTE [k]* -> CLOSE
-//! ```
-
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,7 +19,6 @@ ON DUPLICATE KEY UPDATE \
 const MY_SELECT_SQL: &str =
     "SELECT CAST(consumed AS SIGNED) FROM velda.velda_api_metering WHERE k = ?";
 
-/// Pushes account credit consumption deltas into MySQL via parameterized CTE statements.
 pub async fn flush_deltas(
     etp: &Arc<MysqlEtp>,
     key_prefix: &str,

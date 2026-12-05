@@ -1,21 +1,3 @@
-//! Cross-Origin Resource Sharing (CORS) Preflight Pre-Route Plugin.
-//!
-//! Intercepts downstream HTTP `OPTIONS` preflight requests prior to route matching,
-//! authentication evaluation, or upstream dispatch, immediately returning an RFC-compliant
-//! `204 No Content` response with pre-configured CORS permissions.
-//!
-//! # Execution Invariants & Hardware Optimizations
-//! - **Pre-Baked Header Template (Zero-Branch Hot Path)**: Pre-computes all static response headers
-//!   (`methods`, `credentials`, `max-age`, `vary`, `content-length`) at initialization. On request,
-//!   simply clones the template into the response, eliminating 5+ runtime `if` checks.
-//! - **Bitmask Method Validation**: Maps HTTP methods to a compact `u16` bitmask for $O(1)$
-//!   single-instruction bitwise validation (`AND`), replacing $O(N)$ linear scans and branching.
-//! - **Hardened Origin Matching**: Enforces strict DNS label syntax via branchless 256-byte lookup
-//!   table, rejecting CVE-2020-7662 wildcard injection probes without CPU pipeline stalls.
-//! - **Credential Restrictions (RFC 6454)**: When `allow_credentials` is true, wildcards (`*`) are
-//!   strictly prohibited; the exact requesting origin is reflected.
-//! - **Flat Workflow**: Entire execution is linear top-to-bottom without helper indirection (Rule 2.2).
-
 use crate::config::PluginConfig;
 use http::header::{
     ACCESS_CONTROL_ALLOW_CREDENTIALS, ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS,
@@ -31,7 +13,6 @@ use crate::pre_route::PreRoutePlugin;
 
 use super::origin::OriginPattern;
 
-/// Compact bitmask for O(1) single-instruction HTTP method validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MethodMask(u16);
 
@@ -47,7 +28,6 @@ impl MethodMask {
     pub const CONNECT: u16 = 1 << 8;
     pub const EXTENSION: u16 = 1 << 9;
 
-    /// Maps standard HTTP method ASCII tokens to bit flags.
     #[inline(always)]
     pub fn parse_token(m: &str) -> u16 {
         match m.as_bytes() {
@@ -65,7 +45,6 @@ impl MethodMask {
     }
 }
 
-/// Pre-Route CORS Preflight Interceptor Plugin.
 #[derive(Debug, Clone)]
 pub struct CorsPreflightPlugin {
     pub id: String,
@@ -78,7 +57,6 @@ pub struct CorsPreflightPlugin {
 }
 
 impl CorsPreflightPlugin {
-    /// Constructs a new preflight interceptor with pre-computed header template and bitmask.
     pub fn new(
         id: impl Into<String>,
         allowed_origins: Vec<OriginPattern>,
@@ -92,7 +70,6 @@ impl CorsPreflightPlugin {
             .iter()
             .any(|p| matches!(p, OriginPattern::Any));
 
-        // Pre-compute bitmask for fast O(1) single-instruction method validation
         let mut allowed_methods_mask = 0u16;
         if let Ok(methods_str) = allowed_methods_val.to_str() {
             for m in methods_str.split(',') {
@@ -100,7 +77,6 @@ impl CorsPreflightPlugin {
             }
         }
 
-        // Pre-bake static headers template (eliminates runtime if-else checks)
         let mut base_headers = HeaderWorkspace::default();
         base_headers.insert(ACCESS_CONTROL_ALLOW_METHODS, allowed_methods_val);
         if allow_credentials {
@@ -134,7 +110,6 @@ impl CorsPreflightPlugin {
         }
     }
 
-    /// Deserializes and constructs an instance directly from a [`PluginConfig`].
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let cfg = super::validation::validate_cors_preflight_config(&config.id, &config.config)
             .map_err(|e| {
@@ -190,14 +165,11 @@ impl CorsPreflightPlugin {
             max_age_val,
         ))
     }
-    /// Isolates full CORS preflight inspection and response allocation so non-`OPTIONS`
-    /// requests never spill registers or reserve response-building stack space.
     #[cold]
     #[inline(never)]
     fn handle_preflight(&self, req: &L7Request) -> Action {
         const WILDCARD_ORIGIN: HeaderValue = HeaderValue::from_static("*");
 
-        // 2. Must contain Origin header (RFC 6454)
         let Some(origin_val) = req.headers.get(ORIGIN) else {
             return Action::Continue;
         };
@@ -206,7 +178,6 @@ impl CorsPreflightPlugin {
             return Action::Continue;
         };
 
-        // 3. Must contain Access-Control-Request-Method header (W3C CORS preflight marker)
         let Some(req_method_val) = req.headers.get(ACCESS_CONTROL_REQUEST_METHOD) else {
             return Action::Continue;
         };
@@ -215,13 +186,11 @@ impl CorsPreflightPlugin {
             return Action::Continue;
         };
 
-        // 4. Validate requested HTTP method via bitmask ($O(1)$ single-instruction check)
         let req_mask = MethodMask::parse_token(req_method_str);
         if (self.allowed_methods_mask & req_mask) == 0 {
             return Action::Status(InternalStatus::Forbidden);
         }
 
-        // 5. Validate Origin against allowed patterns
         let is_allowed =
             self.allow_all_origins || self.allowed_origins.iter().any(|p| p.matches(origin_str));
 
@@ -229,7 +198,6 @@ impl CorsPreflightPlugin {
             return Action::Status(InternalStatus::Forbidden);
         }
 
-        // 6. Zero-Branch Response Assembly via Pre-Baked Header Template
         let mut resp = L7Response::new(
             StatusCode::NO_CONTENT,
             Version::HTTP_11,
@@ -237,7 +205,6 @@ impl CorsPreflightPlugin {
             Body::Empty,
         );
 
-        // Reflect Origin: When credentials are true, W3C CORS prohibits wildcard '*'
         let allow_origin_val = if self.allow_credentials || !self.allow_all_origins {
             origin_val.clone()
         } else {
@@ -246,7 +213,6 @@ impl CorsPreflightPlugin {
         resp.headers
             .insert(ACCESS_CONTROL_ALLOW_ORIGIN, allow_origin_val);
 
-        // Reflect requested headers if configured for wildcard headers reflection
         if self.allow_all_headers
             && let Some(req_headers) = req.headers.get(ACCESS_CONTROL_REQUEST_HEADERS)
         {
@@ -271,7 +237,6 @@ impl PreRoutePlugin for CorsPreflightPlugin {
 
     #[inline]
     fn on_request(&self, req: &mut L7Request) -> Action {
-        // 1. Fast path: Must be HTTP OPTIONS method
         if req.method != Method::OPTIONS {
             return Action::Continue;
         }
@@ -399,7 +364,6 @@ mod tests {
 
         let mut headers = HeaderWorkspace::empty(4);
         headers.insert(ORIGIN, "https://app.velda.io".parse().unwrap());
-        // Requested method DELETE is not in allowed methods (GET, POST, OPTIONS)
         headers.insert(ACCESS_CONTROL_REQUEST_METHOD, "DELETE".parse().unwrap());
 
         let mut req = build_request(Method::OPTIONS, "/api/v1/orders", headers);
@@ -452,12 +416,10 @@ mod tests {
             None,
         );
 
-        // OPTIONS request without Origin header (e.g. cURL -X OPTIONS)
         let headers = HeaderWorkspace::empty(4);
         let mut req = build_request(Method::OPTIONS, "*", headers);
         assert!(matches!(plugin.on_request(&mut req), Action::Continue));
 
-        // OPTIONS request with Origin but missing Access-Control-Request-Method
         let mut headers2 = HeaderWorkspace::empty(4);
         headers2.insert(ORIGIN, "https://app.velda.io".parse().unwrap());
         let mut req2 = build_request(Method::OPTIONS, "/api/v1/orders", headers2);
@@ -506,7 +468,6 @@ mod tests {
             "3600"
         );
 
-        // Incomplete config must fail validation
         let bad_config = PluginConfig {
             id: "cors_preflight".into(),
             kind: "cors_preflight".into(),

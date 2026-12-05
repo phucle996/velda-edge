@@ -1,10 +1,7 @@
-//! Downstream HTTP/2 URI Path Normalization and Security Inspection (RFC 9113 / RFC 3986).
-
 use http::Uri;
 
 use crate::outcome::Http2Outcome;
 
-/// Normalizes an HTTP/2 URI path in-place according to RFC 9113 and RFC 3986.
 pub fn normalize_path(uri: &mut Uri) -> Result<(), Http2Outcome> {
     let path = uri.path();
     if is_clean_path(path.as_bytes()) {

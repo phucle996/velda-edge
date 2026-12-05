@@ -1,5 +1,3 @@
-//! Velda HTTP/2 — Multi-Thread & Multiplexed Concurrency Benchmark Suite.
-
 mod common;
 
 use std::time::Instant;
@@ -37,7 +35,6 @@ async fn bench_multiplexed_concurrency(concurrency: usize, requests_per_worker: 
             let _ = h2_conn.await;
         });
 
-        // Warmup single request
         let mut warmup_c = client.clone();
         let warmup_req = http::Request::builder()
             .method("GET")

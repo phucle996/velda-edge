@@ -1,5 +1,3 @@
-//! Velda gRPC — Zero-Leak & Memory Compaction Benchmark Suite.
-
 mod common;
 
 use std::time::Instant;
@@ -56,7 +54,6 @@ async fn bench_heap_leak_detection(iterations: u64) {
                 .await
                 .unwrap();
 
-        // 1. Warmup phase (50 requests) to stabilize initial H2 connection allocations
         let mut warmup_body = BytesMut::new();
         encode_grpc_frame(b"warmup", false, &mut warmup_body);
         let frozen_warmup = warmup_body.freeze();
@@ -76,7 +73,6 @@ async fn bench_heap_leak_detection(iterations: u64) {
             let _ = resp.body.trailers().await.unwrap();
         }
 
-        // 2. Measure phase
         let mut payload_buf = BytesMut::new();
         encode_grpc_frame(b"memory_leak_test_payload", false, &mut payload_buf);
         let frozen_payload = payload_buf.freeze();
@@ -123,7 +119,6 @@ async fn bench_heap_leak_detection(iterations: u64) {
         bytes,
     );
 
-    // Verify heap stability: net retained bytes after all requests finished must be bounded by H2 stream window cache (<= 16KB)
     assert!(
         net_bytes.abs() < 16384,
         "Potential memory leak detected: net retained bytes = {net_bytes}"

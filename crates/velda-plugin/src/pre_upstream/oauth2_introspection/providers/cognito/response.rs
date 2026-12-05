@@ -1,13 +1,3 @@
-//! AWS Cognito Response Evaluator & Direct Cache Commit (`providers::cognito::response`).
-//!
-//! ```text
-//!   client::request_raw() -> (status, payload, used_rfc7662_post)
-//!        ├─ !rfc7662 && (401|403) ──► store_negative_on_lane -> Unauthorized
-//!        ├─ HTTP !2xx             ──► ColdOutcome::Unavailable
-//!        └─ HTTP 200..300         ──► Parse JSON (`active` defaults to `true` on /oauth2/userInfo)
-//!                                       └─ Evaluate exp/nbf/scopes/claims -> Direct Cache Commit
-//! ```
-
 use std::sync::Arc;
 
 use http::header::HeaderValue;
@@ -77,7 +67,6 @@ fn decode_response(
     serde_json::from_slice::<CognitoResponsePayload>(payload).ok()
 }
 
-/// Fetches, decodes, evaluates, and directly caches an AWS Cognito decision.
 pub async fn execute(
     cognito: &CognitoEtp,
     call: &IntrospectionCall<'_>,
@@ -115,7 +104,6 @@ pub async fn execute(
     (exp_opt, outcome)
 }
 
-/// Refreshes an AWS Cognito stale entry in Shadow and updates `call.target_lane` directly.
 pub async fn revalidate(cognito: &CognitoEtp, call: &IntrospectionCall<'_>) {
     let Ok((status, payload, used_rfc7662)) = request_raw(cognito, call.params, call.token).await
     else {

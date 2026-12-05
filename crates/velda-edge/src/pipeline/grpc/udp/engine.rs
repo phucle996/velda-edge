@@ -1,7 +1,3 @@
-//! Layer 7 gRPC over UDP: sharded QUIC state machine container and engine lifecycle.
-//!
-//! Partitioned by remote peer address to eliminate lock contention on multi-core topologies.
-
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::net::SocketAddr;
@@ -17,19 +13,13 @@ use velda_tls::TlsServerEngine;
 use crate::error::EdgeError;
 use crate::runtime::SharedRuntime;
 
-/// Sharded container of gRPC UDP engines partitioned by remote peer address to eliminate
-/// lock contention on multi-core hardware topologies.
 #[derive(Clone)]
 pub struct GrpcUdpEngineShards {
     shards: Arc<Vec<Arc<Mutex<GrpcUdpEngine>>>>,
-    /// Per-process randomly keyed SipHash state. Source IP/port are attacker-chosen, so an
-    /// unkeyed `ip ^ port` would let a client pile every flow onto one shard mutex. The key is
-    /// fixed for the process lifetime (clones share it), so a peer always maps to the same shard.
     hasher: RandomState,
 }
 
 impl GrpcUdpEngineShards {
-    /// Creates a sharded pool scaled dynamically to available hardware parallelism.
     pub fn new(quic_cfg: Arc<quinn_proto::ServerConfig>, grpc_config: GrpcConfig) -> Self {
         let count = std::thread::available_parallelism()
             .map(|n| n.get())
@@ -48,31 +38,24 @@ impl GrpcUdpEngineShards {
         }
     }
 
-    /// Selects an engine shard by a keyed hash of the full remote peer address (IP + port).
-    ///
-    /// Deterministic within the process (a peer's QUIC state always lives in one shard) yet
-    /// unpredictable to clients, so shard placement cannot be targeted.
     #[inline]
     pub fn get_shard_for_peer(&self, peer: SocketAddr) -> Arc<Mutex<GrpcUdpEngine>> {
         let idx = (self.hasher.hash_one(peer) as usize) & (self.shards.len() - 1);
         self.shards[idx].clone()
     }
 
-    /// Returns the primary shard (shard 0) for lifecycle checks.
     #[inline]
     pub fn primary_shard(&self) -> Arc<Mutex<GrpcUdpEngine>> {
         self.shards[0].clone()
     }
 }
 
-/// Global registry holding long-lived gRPC UDP sharded engines indexed by listener identifier.
 static GRPC_UDP_ENGINES: OnceLock<RwLock<FxHashMap<String, GrpcUdpEngineShards>>> = OnceLock::new();
 
 fn engines_table() -> &'static RwLock<FxHashMap<String, GrpcUdpEngineShards>> {
     GRPC_UDP_ENGINES.get_or_init(|| RwLock::new(FxHashMap::default()))
 }
 
-/// Initializes or updates the gRPC UDP QUIC engine for the given listener.
 pub fn init_grpc_udp_engine(
     listener_id: &str,
     tls_server: &TlsServerEngine,
@@ -89,7 +72,6 @@ pub fn init_grpc_udp_engine(
     Ok(())
 }
 
-/// Checks whether a gRPC UDP engine is initialized for the given listener.
 pub fn has_grpc_udp_engine(listener_id: &str) -> bool {
     let table = engines_table();
     table
@@ -98,7 +80,6 @@ pub fn has_grpc_udp_engine(listener_id: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Clears all active gRPC UDP engines.
 pub fn clear_grpc_udp_engines() {
     let table = engines_table();
     if let Ok(mut lock) = table.write() {
@@ -106,7 +87,6 @@ pub fn clear_grpc_udp_engines() {
     }
 }
 
-/// Retrieves the specific sharded engine for a given remote peer.
 pub fn get_or_init_grpc_udp_engine_for_peer(
     listener_id: &str,
     peer: SocketAddr,
@@ -135,8 +115,6 @@ mod tests {
     use std::hash::BuildHasher;
     use std::net::SocketAddr;
 
-    /// Structured, attacker-style peers (one IP, sequential ports) must spread across shards
-    /// the same way `get_shard_for_peer` selects them, and stay stable for a given key.
     #[test]
     fn keyed_peer_hash_spreads_sequential_ports() {
         let hasher = RandomState::new();
@@ -148,7 +126,6 @@ mod tests {
             assert_eq!(idx, (hasher.hash_one(peer) as usize) & (shards - 1));
             buckets[idx] += 1;
         }
-        // 8000 flows / 8 shards = 1000 expected; allow +-25%.
         assert!(
             buckets.iter().all(|&c| (750..=1250).contains(&c)),
             "{buckets:?}"

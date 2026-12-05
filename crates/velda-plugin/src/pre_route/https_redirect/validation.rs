@@ -1,23 +1,8 @@
-//! Schema & semantic validation for `https_redirect` (`pre_route`).
-//!
-//! ```text
-//! ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                     HTTPS REDIRECT VALIDATION FLOW                                      │
-//! ├─────────────────────────────────────────────────────────────────────────────────────────┤
-//! │  Raw JSON Value                                                                         │
-//! │    ├── Deserialize into HttpsRedirectConfig (#[serde(deny_unknown_fields)])             │
-//! │    ├── Validate status_code ∈ { 301, 308 }                                              │
-//! │    ├── Validate https_port >= 1                                                         │
-//! │    └── Return normalized HttpsRedirectConfig                                            │
-//! └─────────────────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use serde_json::Value;
 
 use crate::error::PluginError;
 use crate::pre_route::https_redirect::config::HttpsRedirectConfig;
 
-/// Validates and normalizes `https_redirect` plugin configuration.
 pub fn validate_https_redirect_config(
     plugin_id: &str,
     raw_config: &Value,

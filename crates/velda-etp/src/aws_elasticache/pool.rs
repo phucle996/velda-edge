@@ -1,14 +1,3 @@
-//! AWS ElastiCache pools (`AwsElastiCacheNodePool` & `AwsElastiCacheClusterPool`) with
-//! pure-CPU dynamic AWS SigV4 IAM Presigned Token (`Action=connect`, service=`elasticache`).
-//!
-//! ```text
-//!   connect_authenticated():
-//!     1. ColdConnectBlueprint::connect_stream() ──► TLS/TCP stream
-//!     2. generate_iam_auth_token(region, replication_group_id, username, access_key, secret)
-//!        [0 network hops! Pure-CPU ring::hmac SigV4 presigned token valid 900s]
-//!     3. Send AUTH <username> <iam_token> (+ optional SELECT <db>) ──► "+OK"
-//! ```
-
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 use std::sync::Arc;
@@ -40,7 +29,6 @@ pub struct AwsIamSigner {
 }
 
 impl AwsIamSigner {
-    /// Generates an AWS ElastiCache IAM presigned token in RAM (`elasticache:connect`).
     pub fn sign_auth_token(&self, unix_secs: u64) -> String {
         let (date_stamp, amz_date) = format_amz_timestamps(unix_secs);
         let scope = format!("{date_stamp}/{}/elasticache/aws4_request", self.region);

@@ -1,27 +1,9 @@
-//! StatsD ETP configuration parser (`StatsdEtpConfig`, `StatsdFlavor`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::Statsd)
-//!         │
-//!         ├─► resolve_endpoint() ──► (host, port) [default 8125 UDP]
-//!         ├─► StatsdFlavor::parse(flavor) ──► Standard | DogStatsd
-//!         ├─► extract optional metric prefix
-//!         └─► Ok(StatsdEtpConfig)
-//!
-//!   Parsed Configuration Layout:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ id | endpoint | host | port | flavor: StatsdFlavor | prefix: Option<String>│
-//!   │ pool: EtpPoolSettings                                                      │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use serde::{Deserialize, Serialize};
 
 use crate::config::{EtpEntryConfig, EtpKind, EtpPoolSettings};
 use crate::connect::EtpTransportSecurity;
 use crate::error::EtpError;
 
-/// StatsD metric line format flavor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StatsdFlavor {
@@ -42,7 +24,6 @@ impl StatsdFlavor {
     }
 }
 
-/// Tailored configuration for a UDP StatsD / DogStatsD exporter pool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatsdEtpConfig {
     pub id: String,
@@ -55,7 +36,6 @@ pub struct StatsdEtpConfig {
 }
 
 impl StatsdEtpConfig {
-    /// Parses a [`StatsdEtpConfig`] from a validated [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         if entry.kind != EtpKind::Statsd {
             return Err(EtpError::KindMismatch {
@@ -145,7 +125,6 @@ mod tests {
         assert_eq!(with_dialect.port, 9125);
         assert_eq!(with_dialect.prefix, None);
 
-        // StatsD UDP rejects non-plain transport security.
         assert!(
             StatsdEtpConfig::from_entry(&EtpEntryConfig {
                 id: "sd-tls".into(),

@@ -1,27 +1,3 @@
-//! StatsD / DogStatsD UDP Datagram Batch Wire Exchange (`statsd_exporter::wire`).
-//!
-//! ```text
-//!   flush_snapshot(&etp, prefix, dialect, max_pkt, snapshot, &mut packet_buf)
-//!         │
-//!         ├─► format_statsd_snapshot() ──► packed contiguous buffer + (start, end) ranges
-//!         │
-//!         ▼
-//!     etp.acquire().await ──► StatsdLease (Slot[idx] UdpSocket in-place)
-//!         │
-//!         ├─► send_batch(&mut lease, &slices)
-//!         │     ├─ #[cfg(target_os = "linux")]     : writable().await + libc::sendmmsg(64)
-//!         │     └─ #[cfg(not(target_os = "linux"))]: sequential lease.send().await loop
-//!         │
-//!         └─► Err on send ─► lease.reconnect().await (in-place Slot[idx]) + retry once
-//!                                └─ still failing ─► lease.recreate_in_background()
-//!
-//!   Vectorized Linux `sendmmsg` Batch Frame Layout (Stack-Allocated, Zero Heap):
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ iovecs:  [libc::iovec; 64]   { iov_base: pkt.as_ptr(), iov_len: pkt.len() } │
-//!   │ msgs:    [libc::mmsghdr; 64] { msg_name: null (connect'd UDP), msg_iov }   │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::sync::Arc;
 
 use velda_etp::statsd::{StatsdEtp, StatsdLease};
@@ -31,12 +7,6 @@ use crate::error::PluginError;
 
 use super::dialect::{StatsdDialect, format_statsd_snapshot};
 
-/// Transmits MTU-chunked datagrams through a borrowed pre-connected [`StatsdLease`]
-/// (`Deref<Target = tokio::net::UdpSocket>` at `Slot[idx]` of [`StatsdEtp`]).
-///
-/// On Linux (`target_os = "linux"`), batches up to 64 datagrams per kernel transition via
-/// `libc::sendmmsg` after awaiting socket writability. On non-Linux targets, sends each datagram
-/// sequentially via `lease.send().await`.
 pub async fn send_batch(
     lease: &mut StatsdLease,
     packets: &[impl AsRef<[u8]>],
@@ -118,7 +88,6 @@ fn try_sendmmsg_chunk(
 
     let mut msgs: [libc::mmsghdr; 64] = unsafe { std::mem::zeroed() };
     for (i, msg) in msgs.iter_mut().take(chunk_len).enumerate() {
-        // Pre-connected UDP socket caches the destination tuple in kernel sock -> msg_name is null.
         msg.msg_hdr.msg_name = std::ptr::null_mut();
         msg.msg_hdr.msg_namelen = 0;
         msg.msg_hdr.msg_iov = iovecs
@@ -148,8 +117,6 @@ fn try_sendmmsg_chunk(
     }
 }
 
-/// Formats `snapshot` into MTU-bounded packets, borrows an in-place [`StatsdLease`] from `etp`,
-/// and transmits all datagrams, retrying once via in-place `lease.reconnect().await` on send error.
 pub async fn flush_snapshot(
     etp: &Arc<StatsdEtp>,
     prefix: &str,

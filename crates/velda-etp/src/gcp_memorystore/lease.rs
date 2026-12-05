@@ -1,9 +1,3 @@
-//! GCP Memorystore session lease (`GcpMemorystoreLease`).
-//!
-//! ```text
-//!   GcpMemorystoreLease (24 bytes) -> Deref/DerefMut(&mut EtpStream) | reconnect() | recreate_in_background()
-//! ```
-
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -12,7 +6,6 @@ use crate::connect::EtpStream;
 use crate::error::EtpError;
 use crate::gcp_memorystore::pool::GcpMemorystoreNodePool;
 
-/// RAII lease to a GCP IAM-authenticated [`EtpStream`].
 pub struct GcpMemorystoreLease {
     pub pool: Arc<GcpMemorystoreNodePool>,
     pub slot_idx: usize,

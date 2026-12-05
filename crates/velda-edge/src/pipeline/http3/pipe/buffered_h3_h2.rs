@@ -1,8 +1,3 @@
-//! Layer 7 HTTP/3 to HTTP/2 Buffered Bridge Pipeline.
-//!
-//! Handles standard request-response RPCs where incoming HTTP/3 QUIC requests
-//! are bridged and multiplexed over upstream HTTP/2 binary framing connections.
-
 use std::sync::Arc;
 
 use bytes::BytesMut;
@@ -12,7 +7,6 @@ use velda_core::{L7Request, L7Response};
 
 use crate::upstream::Http2Upstream;
 
-/// Serves a buffered HTTP/3 downstream request bridged to an HTTP/2 multiplexed backend.
 pub async fn serve(
     req: &L7Request,
     upstream: &Arc<Http2Upstream>,

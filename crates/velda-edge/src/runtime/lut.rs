@@ -1,23 +1,7 @@
-//! Dense Integer Look-Up Table (LUT) compiler and catalog publisher (`velda_edge::runtime::lut`).
-//!
-//! ```text
-//!                          BOOTSTRAP & CONFIG RELOAD
-//!                                     │
-//!                     ┌───────────────┴───────────────┐
-//!                     ▼                               ▼
-//!             routes: &[RouteConfig]       upstreams: &[UpstreamConfig]
-//!                     │                               │
-//!         ┌───────────┴───────────┐                   │
-//!         ▼                       ▼                   ▼
-//!  route_to_upstream      RouteCatalog          UpstreamCatalog
-//!   Box<[u16]>    (GLOBAL ArcSwap)      (GLOBAL ArcSwap)
-//! ```
-
 use u16;
 use velda_sync::post_sync::route::RouteConfig;
 use velda_sync::post_sync::upstream::UpstreamConfig;
 
-/// Compiles `route_to_upstream` mapping and publishes 4KB page-aligned route/upstream byte catalogs.
 pub fn build_runtime_luts(routes: &[RouteConfig], upstreams: &[UpstreamConfig]) -> Box<[u16]> {
     let route_catalog = velda_router::RouteCatalog::build(routes.iter().map(|r| r.id.as_str()));
     let upstream_catalog =

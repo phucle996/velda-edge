@@ -1,5 +1,3 @@
-//! Velda gRPC — Multi-Thread & Multiplexed Concurrency Benchmark Suite.
-
 mod common;
 
 use std::time::Instant;
@@ -57,7 +55,6 @@ async fn bench_multiplexed_concurrency(concurrency: usize, requests_per_worker: 
             .await
             .unwrap();
 
-        // Warmup single request
         let mut warmup_c = client.clone();
         let mut warmup_body = BytesMut::new();
         encode_grpc_frame(b"warmup", false, &mut warmup_body);

@@ -1,16 +1,3 @@
-//! Unified Fault Injection Plugin (`fault_injection`).
-//!
-//! ```text
-//!   on_upstream_request(req)
-//!     ├─► 1. Extract & strip `x-fault-delay-ms` and `x-fault-abort-status` (always sanitized)
-//!     ├─► 2. Fast-path guard: `active_mask == 0` -> Action::Continue
-//!     ├─► 3. Scope check (`IpRangeMatcher` + pre-hashed `FaultHeaderMatchRule`)
-//!     ├─► 4. Single XorShift64* roll (shared across fractional delay and abort thresholds)
-//!     └─► 5. On abort: stamp MSB bypass header `x-velda-fault: abort` in `req.headers`
-//!            and return Action::Status(InternalStatus) (or Delay(dur, Action::Status(..)))
-//!            -> Protocol crate (`velda-http1/2/3`, `velda-grpc`) renders wire status & body
-//! ```
-
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -34,7 +21,6 @@ thread_local! {
     static RNG_STATE: Cell<u64> = const { Cell::new(0) };
 }
 
-/// Single thread-local XorShift64* PRNG shared by delay and abort evaluation.
 #[inline(always)]
 fn fast_random_u64() -> u64 {
     RNG_STATE.with(|cell| {
@@ -57,7 +43,6 @@ fn fast_random_u64() -> u64 {
     })
 }
 
-/// Converts percentage `[0.0, 100.0]` into an integer 32-bit probability threshold `[0, u32::MAX]`.
 #[inline(always)]
 fn percentage_to_threshold_32(percentage: f64) -> u32 {
     if percentage <= 0.0 {
@@ -69,29 +54,21 @@ fn percentage_to_threshold_32(percentage: f64) -> u32 {
     }
 }
 
-/// Lemire fast range reduction for bounded random delay intervals.
 #[inline(always)]
 fn fast_reduce(val: u64, n: usize) -> usize {
     ((val as u128 * n as u128) >> 64) as usize
 }
 
-/// Compiled delay fault configuration (`[min_ms, max_ms]`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FaultDelayConfig {
-    /// Configured probability percentage (`0.0..=100.0`).
     pub percentage: f64,
-    /// Pre-computed integer threshold in `0..=u32::MAX`.
     threshold: u32,
-    /// Minimum delay in milliseconds (inclusive).
     pub min_ms: u64,
-    /// Maximum delay in milliseconds (inclusive).
     pub max_ms: u64,
-    /// Pre-computed `Duration` when `min_ms == max_ms`.
     fixed_dur: Duration,
 }
 
 impl FaultDelayConfig {
-    /// Creates a new validated delay configuration.
     pub fn new(percentage: f64, min_ms: u64, max_ms: u64) -> Result<Self, String> {
         if !(0.0..=100.0).contains(&percentage) {
             return Err(format!(
@@ -119,7 +96,6 @@ impl FaultDelayConfig {
         })
     }
 
-    /// Evaluates delay using an externally sampled 32-bit entropy word.
     #[inline]
     pub fn evaluate_with_roll(&self, override_ms: Option<u64>, roll32: u32) -> Option<Duration> {
         if let Some(ms) = override_ms {
@@ -136,7 +112,6 @@ impl FaultDelayConfig {
         Some(Duration::from_millis(ms))
     }
 
-    /// Evaluates whether this request should be delayed.
     #[inline]
     pub fn calculate_delay(&self, override_ms: Option<u64>) -> Option<Duration> {
         let roll32 = if override_ms.is_none() && self.threshold > 0 && self.threshold < u32::MAX {
@@ -148,17 +123,13 @@ impl FaultDelayConfig {
     }
 }
 
-/// Compiled protocol-blind abort fault configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FaultAbortConfig {
-    /// Pre-computed integer threshold in `0..=u32::MAX`.
     threshold: u32,
-    /// Protocol-agnostic internal status code rendered natively by downstream protocol crates.
     pub status: InternalStatus,
 }
 
 impl FaultAbortConfig {
-    /// Creates a new validated abort configuration returning an aborted [`InternalStatus`].
     pub fn new(percentage: f64, status: InternalStatus) -> Result<Self, String> {
         if !(0.0..=100.0).contains(&percentage) {
             return Err(format!(
@@ -177,7 +148,6 @@ impl FaultAbortConfig {
         })
     }
 
-    /// Evaluates abort using an externally sampled 32-bit entropy word.
     #[inline]
     pub fn evaluate_with_roll(
         &self,
@@ -193,7 +163,6 @@ impl FaultAbortConfig {
         Some(self.status)
     }
 
-    /// Evaluates whether this request should be aborted.
     #[inline]
     pub fn evaluate(&self, override_status: Option<InternalStatus>) -> Option<InternalStatus> {
         let roll32 = if override_status.is_none() && self.threshold > 0 && self.threshold < u32::MAX
@@ -206,13 +175,9 @@ impl FaultAbortConfig {
     }
 }
 
-/// Protocol-agnostic plugin for injecting artificial latency and canonical internal fault aborts.
-///
-/// Aligned to 64 bytes (`#[repr(C, align(64))]`) with `active_mask` at offset 0 on L1D cache line 0.
 #[repr(C, align(64))]
 #[derive(Debug, Clone)]
 pub struct FaultInjectionPlugin {
-    /// Non-zero when any static injection or dynamic override is active (`0` = inactive fast path).
     active_mask: u64,
     pub condition: FaultCondition,
     pub delay: Option<FaultDelayConfig>,
@@ -221,7 +186,6 @@ pub struct FaultInjectionPlugin {
 }
 
 impl FaultInjectionPlugin {
-    /// Creates a new unified [`FaultInjectionPlugin`] instance.
     pub fn new(
         id: impl Into<String>,
         condition: FaultCondition,
@@ -242,7 +206,6 @@ impl FaultInjectionPlugin {
         }
     }
 
-    /// Instantiates a new [`FaultInjectionPlugin`] from compiled [`PluginConfig`].
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let cfg = super::validation::validate_fault_injection_config(&config.id, &config.config)?;
 
@@ -349,7 +312,6 @@ impl PreUpstreamPlugin for FaultInjectionPlugin {
 
     #[inline]
     fn on_upstream_request(&self, req: &mut L7Request, _targets: &mut u32) -> Action {
-        // Step 1: Extract dynamic overrides (if scoped) and strip control headers before forwarding.
         let (override_delay, override_abort) = if self.condition.allow_header_override {
             self.condition.extract_overrides(req)
         } else {
@@ -362,17 +324,14 @@ impl PreUpstreamPlugin for FaultInjectionPlugin {
             req.headers.remove("x-fault-abort-status");
         }
 
-        // Step 2: Single-instruction pass-through if inactive.
         if self.active_mask == 0 {
             return Action::Continue;
         }
 
-        // Step 3: Scope filter.
         if !self.condition.matches(req) {
             return Action::Continue;
         }
 
-        // Step 4: Sample PRNG once only when a non-overridden fractional rule (1..99%) is active.
         let need_delay_roll = override_delay.is_none()
             && self
                 .delay
@@ -399,7 +358,6 @@ impl PreUpstreamPlugin for FaultInjectionPlugin {
             .as_ref()
             .and_then(|a| a.evaluate_with_roll(override_abort, r as u32));
 
-        // Step 5: Stamp MSB bypass header on abort and return Action::Status(InternalStatus).
         match (delay_dur, abort_status) {
             (Some(dur), Some(status)) => {
                 req.headers.insert_bypass(
@@ -500,7 +458,6 @@ mod tests {
         ));
         assert!(req_outside.headers.get("x-velda-fault").is_none());
 
-        // Matching request receives bypass header + Action::Status(ServiceUnavailable)
         let mut req = L7Request::new(
             Method::POST,
             Uri::from_static("/pkg.Svc/Call"),

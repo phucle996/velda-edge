@@ -1,11 +1,3 @@
-//! HTTP/1.1 wire response parser (`http.rs`) for Upstash REST `/pipeline` in `openai_token_quota`.
-//!
-//! ```text
-//!   EtpStream ──► header scan ("\r\n\r\n", <= 32 KiB)
-//!                   ├─► Transfer-Encoding: chunked ──► try_decode_chunked()
-//!                   └─► Content-Length             ──► exact byte read
-//! ```
-
 use std::io::{Error, ErrorKind};
 
 use velda_etp::EtpError;

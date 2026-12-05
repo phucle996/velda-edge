@@ -1,12 +1,3 @@
-//! HTTP/1.1 auth header builder & response reader (`http.rs`) for ClickHouse `rate_limit`.
-//!
-//! ```text
-//!   format_auth_headers() ──► X-ClickHouse-User / X-ClickHouse-Key
-//!   read_http1_response() ──► header scan ("\r\n\r\n", <= 32 KiB)
-//!                               ├─► Transfer-Encoding: chunked ──► decode_chunked()
-//!                               └─► Content-Length             ──► exact byte read
-//! ```
-
 use std::fmt::Write as _;
 use std::io::{Error, ErrorKind};
 

@@ -1,12 +1,3 @@
-//! Layer 7 HTTP/2 to HTTP/2 Client-Stream Pipeline.
-//!
-//! Handles client-streaming uploads (large file uploads, chunked ingest) where downstream
-//! request body DATA frames are continuously streamed to upstream HTTP/2 connection.
-//!
-//! In accordance with Velda Edge Hourglass Architecture:
-//! Protocol crates (`velda-http2`) strictly provide primitives ("WHAT"),
-//! while this edge pipeline module owns the end-to-end execution workflow ("HOW").
-
 use std::sync::Arc;
 
 use bytes::{Bytes, BytesMut};
@@ -21,7 +12,6 @@ use velda_http2::server::response::Http2Responder;
 use crate::pipeline::{DownstreamMeta, PipeOutcome};
 use crate::upstream::Http2Upstream;
 
-/// Serves a client-streaming HTTP/2 downstream stream forwarded to an HTTP/2 upstream backend.
 #[allow(clippy::too_many_arguments)]
 pub async fn serve(
     req_head: Http2ServerRequestHead,
@@ -65,7 +55,6 @@ pub async fn serve(
     };
     let upstream_addr = Some(lease.endpoint);
 
-    // 3. Pipe client streaming frames directly
     let pipe_res = async {
         let is_head = req_head.method == http::Method::HEAD;
         let (response_fut, mut send_stream) = client

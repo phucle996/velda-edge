@@ -1,9 +1,3 @@
-//! Upstream HTTP/1.1 Request Wire Serializer (RFC 9112).
-//!
-//! Architectural Perspective (Góc nhìn Ingress):
-//! Handles serializing outgoing HTTP/1.1 requests to upstream backend microservices
-//! over pre-established stream connections.
-
 use bytes::{BufMut, BytesMut};
 use http::{Method, Uri};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
@@ -12,7 +6,6 @@ use velda_core::{Body, HeaderWorkspace};
 use crate::outcome::Http1Outcome;
 use crate::server::request::Http1ServerRequestHead;
 
-/// Encodes an HTTP/1.1 request line (method, path and query, version).
 pub fn encode_request_line(method: &Method, uri: &Uri, dst: &mut BytesMut) {
     dst.put_slice(method.as_str().as_bytes());
     dst.put_slice(b" ");
@@ -24,7 +17,6 @@ pub fn encode_request_line(method: &Method, uri: &Uri, dst: &mut BytesMut) {
     dst.put_slice(b" HTTP/1.1\r\n");
 }
 
-/// Serializes HTTP/1.1 request head metadata into the destination buffer.
 #[inline]
 pub fn encode_request_head(
     method: &Method,
@@ -33,8 +25,6 @@ pub fn encode_request_head(
     body_len: Option<usize>,
     dst: &mut BytesMut,
 ) {
-    // Fast O(1) capacity estimation: avoids redundant pass over all header keys & values.
-    // `ensure_io_buf` pulls a recycled buffer from the worker-local LIFO cache when `dst` is empty.
     let needed = 128 + headers.len() * 48;
     crate::server::connection::ensure_io_buf(dst, needed.max(4096));
 
@@ -60,10 +50,6 @@ pub fn encode_request_head(
     dst.put_slice(b"\r\n");
 }
 
-/// Serializes and writes request parts directly to upstream stream using vectored I/O.
-///
-/// Eliminates user-space copying of body payload into `write_buf` and coalesces headers + body into a single syscall.
-/// After the flush, `write_buf` is returned to the worker-local LIFO cache.
 pub async fn send_request_parts<IO>(
     method: &Method,
     uri: &Uri,
@@ -141,7 +127,6 @@ where
     Ok(())
 }
 
-/// Writes an RFC 9112 chunk to an HTTP/1.1 stream using vectored I/O without copying payload bytes.
 pub async fn send_chunk_vectored<IO>(stream: &mut IO, chunk: &[u8]) -> Result<(), Http1Outcome>
 where
     IO: AsyncWrite + Unpin,
@@ -193,7 +178,6 @@ where
     Ok(())
 }
 
-/// Serializes an HTTP/1.1 request head configured for chunked streaming into provided write buffer.
 #[inline]
 pub fn encode_request_head_chunked(head: &Http1ServerRequestHead, write_buf: &mut BytesMut) {
     write_buf.clear();

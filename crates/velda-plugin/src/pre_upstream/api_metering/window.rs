@@ -1,16 +1,6 @@
-//! Pure-Integer Quota Window Arithmetic (`api_metering::window`).
-//!
-//! ```text
-//! InlineWindowSlot (24B POD: a, b, c)
-//!   ├── FixedWindow   : epoch = now_sec / window_secs  | a=epoch, b=count
-//!   ├── SlidingWindow : bp = (elapsed * 10000) / secs  | a=epoch, b=curr, c=prev
-//!   └── TokenBucket   : refill = (dt_ns * limit) / sec | a=last_ns, b=nano_tokens
-//! ```
-
 use super::arena::{InlineWindowSlot, MAX_WINDOWS_PER_TIER};
 use super::config::{CompiledWindow, QuotaAlgorithm, QuotaWindowConfig};
 
-/// Fixed-point token scaling (1 request token = 1,000,000,000 nano-tokens).
 pub(crate) const NANO_TOKENS_PER_UNIT: u64 = 1_000_000_000;
 
 #[inline(always)]

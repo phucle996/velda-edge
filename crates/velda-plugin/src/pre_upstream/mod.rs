@@ -1,12 +1,3 @@
-//! Pre-Upstream Execution Stage Plugins (`PreUpstreamPlugin`).
-//!
-//! Evaluated after route and endpoint selection, immediately before forwarding the
-//! request to the target backend (e.g., token injection, request header mutation, upstream rate limiting).
-//!
-//! # Execution Invariants
-//! - **Bounded Authority**: Returns [`Action::Continue`], [`Action::Respond`] (e.g. 429), or [`Action::Reject`].
-//! - **Target Context Available**: The router has already resolved the target upstream pool and endpoint.
-
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -66,28 +57,16 @@ pub use targets::{
 };
 pub use url_rewrite::{PathRewriteRule, QueryRewriteMode, UrlRewriteConfig, UrlRewritePlugin};
 
-/// Contract for plugins evaluated prior to forwarding to upstream backend.
 pub trait PreUpstreamPlugin: Send + Sync {
-    /// Unique identifier of this plugin instance.
     fn id(&self) -> &str;
 
-    /// Synchronous evaluation used by pure-CPU pre-upstream plugins.
-    ///
-    /// `targets` is a bit-packed `u32` routing word: low 16 bits hold the primary
-    /// upstream index and high 16 bits hold the optional mirror upstream index (`0xFFFF` = unassigned).
     fn on_upstream_request(&self, req: &mut L7Request, targets: &mut u32) -> Action;
 
-    /// Non-blocking hot-path evaluation invoked first by async downstream pipelines.
-    ///
-    /// Plugins whose warm cache hit path is synchronous return `Some(action)` with zero future
-    /// overhead; on a cold network miss requiring async I/O (e.g. `oauth2_introspection`),
-    /// returning `None` hands off to [`on_upstream_request_async`].
     #[inline(always)]
     fn try_on_upstream_request(&self, req: &mut L7Request, targets: &mut u32) -> Option<Action> {
         Some(self.on_upstream_request(req, targets))
     }
 
-    /// Asynchronous cold-path evaluation invoked when `try_on_upstream_request` returns `None`.
     fn on_upstream_request_async<'a>(
         &'a self,
         req: &'a mut L7Request,
@@ -97,29 +76,22 @@ pub trait PreUpstreamPlugin: Send + Sync {
         Box::pin(async move { action })
     }
 
-    /// Declares the reverse-permission capabilities required by this plugin.
     fn capability(&self) -> PluginCapability;
 
-    /// Hardcoded network/application protocols supported by this plugin.
     fn supported_protocols(&self) -> SupportedProtocols;
 
-    /// Execution direction. Always [`Direction::Request`] for pre-upstream plugins.
     #[inline(always)]
     fn direction(&self) -> Direction {
         Direction::Request
     }
 
-    /// Explicit scalar `u8` scheduling weight (`0` = hot-path only, `1..=100` = weighted daemon).
     fn task_weight(&self) -> u8;
 
-    /// Optional `etp_id` referencing an external third-party pool in `EtpRegistry`.
     #[inline]
     fn etp_id(&self) -> Option<&str> {
         None
     }
 
-    /// Attaches the resolved [`velda_etp::EtpInstance`] from `EtpRegistry` before
-    /// launching background workers.
     #[inline]
     fn attach_etp(
         &self,
@@ -128,7 +100,6 @@ pub trait PreUpstreamPlugin: Send + Sync {
         Ok(())
     }
 
-    /// Spawns optional background workload directly onto `handle` (`task_weight() > 0`).
     #[inline]
     fn spawn_task(
         self: Arc<Self>,
@@ -139,7 +110,6 @@ pub trait PreUpstreamPlugin: Send + Sync {
     }
 }
 
-/// Executes a linear chain of pre-upstream plugins synchronously (for pure-CPU tests & callers).
 #[inline]
 pub fn run_pre_upstream_plugins(
     chain: &[Arc<dyn PreUpstreamPlugin>],
@@ -167,12 +137,6 @@ pub fn run_pre_upstream_plugins(
     Action::Continue
 }
 
-/// Executes a linear chain of pre-upstream plugins across warm sync and cold `.await` paths.
-///
-/// Warm cache hits execute synchronously via `try_on_upstream_request` with zero `Future` pinning;
-/// only plugins returning `None` (cold cache miss requiring async IdP I/O) yield via `.await`.
-/// Automatically clears both primary and mirror halves of `targets` (`0xFFFF_FFFF`) whenever
-/// any plugin short-circuits with `Action::Reject` or `Action::Respond`.
 #[inline]
 pub async fn run_pre_upstream_plugins_async(
     chain: &[Arc<dyn PreUpstreamPlugin>],
@@ -205,7 +169,6 @@ pub async fn run_pre_upstream_plugins_async(
     Action::Continue
 }
 
-/// Compile-time registry check for plugin kinds owned by the `pre_upstream` stage.
 #[inline]
 pub fn owns_kind(kind: &str) -> bool {
     matches!(
@@ -229,11 +192,6 @@ pub fn owns_kind(kind: &str) -> bool {
     )
 }
 
-/// Sub-dispatcher: instantiates concrete [`PreUpstreamPlugin`] instances for this stage.
-///
-/// # Open-Closed Principle (OCP)
-/// Adding a new pre-upstream plugin kind requires adding it to [`owns_kind`] and 1 match arm here,
-/// delegating config extraction and validation to the plugin's own `from_config` implementation.
 pub fn instantiate(
     config: &crate::config::PluginConfig,
     upstream_ids: &[&str],
@@ -314,7 +272,6 @@ mod tests {
 
     #[test]
     fn test_pre_upstream_rate_limiting_exhaustion() {
-        // Limit to 1 request per second
         let plugin = Arc::new(RateLimitPlugin::new("rate-limit-1", 1));
         let chain: Vec<Arc<dyn PreUpstreamPlugin>> = vec![plugin];
 
@@ -458,7 +415,6 @@ mod tests {
         );
         let rate_limit = Arc::new(RateLimitPlugin::new("rl", 1));
 
-        // 1. Canary + Mirror both update independent halves of targets u32; original HeaderWorkspace untouched
         let allow_chain: Vec<Arc<dyn PreUpstreamPlugin>> = vec![canary, mirror.clone()];
         let mut h = HeaderWorkspace::empty(2);
         h.insert("x-canary", HeaderValue::from_static("true"));
@@ -476,7 +432,6 @@ mod tests {
         assert_eq!(target_mirror(targets), Some(5));
         assert!(!req.headers.contains_key("x-velda-mirror"));
 
-        // 2. Mirror -> Reject clears BOTH halves to TARGETS_CANCELLED (0xFFFF_FFFF)
         let reject_chain: Vec<Arc<dyn PreUpstreamPlugin>> = vec![mirror, rate_limit];
         let mut req1 = L7Request::new(
             Method::GET,

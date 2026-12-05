@@ -1,11 +1,3 @@
-//! AWS DynamoDB table bootstrap for `api_metering` (`velda_api_metering`).
-//!
-//! ```text
-//!   ensure_table(etp, io_timeout)
-//!     └──► DescribeTable(const DESCRIBE_BODY)
-//!            └─ ResourceNotFoundException ──► CreateTable(const CREATE_BODY)
-//! ```
-
 use std::io::Error;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,7 +12,6 @@ use crate::pre_upstream::api_metering::providers::dynamodb::sigv4::{
 const DESCRIBE_BODY: &[u8] = br#"{"TableName":"velda_api_metering"}"#;
 const CREATE_BODY: &[u8] = br#"{"TableName":"velda_api_metering","AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"}],"KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],"BillingMode":"PAY_PER_REQUEST"}"#;
 
-/// Ensures `velda_api_metering` exists in DynamoDB.
 pub async fn ensure_table(etp: &Arc<DynamoDbEtp>, io_timeout: Duration) -> Result<(), EtpError> {
     let now_unix = velda_core::clock::coarse_sec();
     let mut signer = DynamoDbSigV4Signer::new(&etp.config);

@@ -1,13 +1,3 @@
-//! GCP Memorystore Cluster (`CRC16` shard grouping, parallel RTT + `-MOVED`/`-ASK`)
-//! executor (`cluster.rs`).
-//!
-//! ```text
-//!   flush_cluster()
-//!     ├── ensure_initialized() -> shard_groups via crc16_slot()
-//!     ├── 1 shard: direct execute_lease_group() | >1 shard: parallel tokio::spawn
-//!     └── resolve LeaseRedirect::Moved / LeaseRedirect::Ask up to MAX_CLUSTER_REDIRECTS
-//! ```
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -1,35 +1,3 @@
-//! Cryptographic JWT Verification and Pre-Compiled Claim Extraction (`jwt_auth::crypto`).
-//!
-//! ```text
-//!                          JWT VERIFICATION PIPELINE
-//!
-//!   Inbound JWT String: [ header_b64 ] . [ payload_b64 ] . [ signature_b64 ]
-//!                                |                 |                 |
-//!     +--------------------------+                 |                 |
-//!     | Stack base64url ([0u8; 512])               |                 |
-//!     v                                            v                 |
-//!   JoseHeader<'_> (zero-alloc borrow)       Claims Ingest           |
-//!   - alg: "HS*" / "RS*" / "ES*" / "EdDSA"         |                 |
-//!   - kid: Option<&str>                            |                 |
-//!             |                                    |                 |
-//!             v                                    |                 |
-//!   +-------------------------+                    |                 |
-//!   | JwksKeyTable::resolve   |                    |                 |
-//!   | [kid_index: 8x u64]     |                    |                 |
-//!   | (Single L1D Cache Line) |                    |                 |
-//!   +-------------------------+                    |                 |
-//!             |                                    |                 |
-//!             +-----> Target Slot Key              |                 |
-//!                             |                    |                 |
-//!                             v                    v                 v
-//!                   +----------------------------------------------------+
-//!                   | Constant-Time Verify (HMAC / RSA / ECDSA / Ed25519)|
-//!                   +----------------------------------------------------+
-//!                                          |
-//!                                          v
-//!                      VerifiedToken (exp + Optional Arc<[(HeaderKey, HeaderValue)]>)
-//! ```
-
 use std::borrow::Cow;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -46,10 +14,8 @@ use super::pem::{extract_raw_public_key, extract_rsa_modulus_len, parse_pem_to_d
 use super::store::{JwksKeyTable, hash_kid_salted};
 use crate::error::PluginError;
 
-/// Sentinel `u4` value reserved for unsupported/missing JWT algorithms (including `"none"`).
 pub const ALG_INVALID: u8 = 0x0F;
 
-/// Cryptographic algorithms supported for JWT signature verification, packed as `u4` (`0..=8`).
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JwtAlgorithm {
@@ -65,13 +31,11 @@ pub enum JwtAlgorithm {
 }
 
 impl JwtAlgorithm {
-    /// Converts this algorithm to its compact 4-bit integer code (`0..=8`).
     #[inline(always)]
     pub const fn to_u4(self) -> u8 {
         self as u8
     }
 
-    /// Decodes a 4-bit algorithm code (`0..=8`) back to [`JwtAlgorithm`].
     #[inline(always)]
     pub const fn from_u4(code: u8) -> Option<Self> {
         match code {
@@ -88,8 +52,6 @@ impl JwtAlgorithm {
         }
     }
 
-    /// Parses a JOSE `alg` header string straight to its `u4` integer (`0..=8`), returning `None`
-    /// for `"none"` or unsupported algorithms.
     #[inline(always)]
     pub fn parse_alg_u4(s: &str) -> Option<u8> {
         match s {
@@ -106,7 +68,6 @@ impl JwtAlgorithm {
         }
     }
 
-    /// Returns the canonical RFC 7518 / RFC 8037 algorithm identifier.
     #[inline(always)]
     pub const fn as_str(&self) -> &'static str {
         match self {
@@ -122,19 +83,16 @@ impl JwtAlgorithm {
         }
     }
 
-    /// Returns `true` if this is a symmetric HMAC algorithm.
     #[inline(always)]
     pub const fn is_symmetric(&self) -> bool {
         matches!(self, Self::HS256 | Self::HS384 | Self::HS512)
     }
 
-    /// Returns `true` if this is an RSA PKCS#1 v1.5 algorithm.
     #[inline(always)]
     pub const fn is_rsa(&self) -> bool {
         matches!(self, Self::RS256 | Self::RS384 | Self::RS512)
     }
 
-    /// Returns expected fixed signature length in bytes for symmetric, ECDSA, and Ed25519 algorithms.
     #[inline(always)]
     pub const fn fixed_signature_len(&self) -> Option<usize> {
         match self {
@@ -170,7 +128,6 @@ impl FromStr for JwtAlgorithm {
     }
 }
 
-/// Typed, zero-allocation verification failure taxonomy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JwtVerifyError {
     MalformedToken,
@@ -188,11 +145,6 @@ pub enum JwtVerifyError {
     ClaimAssertionFailed,
 }
 
-// ============================================================================
-// Zero-Allocation Base64URL Decoders
-// ============================================================================
-
-/// Decodes base64url-encoded bytes directly into a caller-provided stack buffer without heap allocation.
 #[inline]
 pub fn decode_base64url_to_slice<'a>(
     s: &str,
@@ -214,7 +166,6 @@ pub fn decode_base64url_to_slice<'a>(
     Ok(&buf[..len])
 }
 
-/// Fallback base64url decoder allocating a [`Vec<u8>`] for oversized token payloads (`> 2 KiB`).
 pub fn decode_base64url(s: &str) -> Result<Vec<u8>, JwtVerifyError> {
     let s_clean = s.trim();
     if s_clean.is_empty() {
@@ -231,11 +182,6 @@ pub fn decode_base64url(s: &str) -> Result<Vec<u8>, JwtVerifyError> {
     }
 }
 
-// ============================================================================
-// Verifier Key with Pre-computed Geometry
-// ============================================================================
-
-/// Pre-parsed cryptographic verification key with pre-computed signature geometry.
 #[derive(Clone)]
 pub enum VerifierKey {
     Hmac {
@@ -257,7 +203,6 @@ pub enum VerifierKey {
 }
 
 impl VerifierKey {
-    /// Constructs an HMAC verifier key from raw secret bytes and pinned symmetric algorithm.
     pub fn from_hmac_bytes(alg: JwtAlgorithm, secret: &[u8]) -> Result<Self, PluginError> {
         let (hmac_alg, expected_sig_len) = match alg {
             JwtAlgorithm::HS256 => (hmac::HMAC_SHA256, 32),
@@ -282,7 +227,6 @@ impl VerifierKey {
         })
     }
 
-    /// Constructs and pre-validates a verifier key from configuration inputs.
     pub fn new(
         alg: JwtAlgorithm,
         secret_key: Option<&str>,
@@ -380,7 +324,6 @@ impl VerifierKey {
         }
     }
 
-    /// Returns raw cryptographic bytes stored in the contiguous Key Byte Arena.
     #[inline(always)]
     pub fn raw_bytes(&self) -> &[u8] {
         match self {
@@ -391,7 +334,6 @@ impl VerifierKey {
         }
     }
 
-    /// Verifies that this cryptographic key material matches `alg`.
     #[inline(always)]
     pub fn is_compatible_with(&self, alg: JwtAlgorithm) -> bool {
         match (self, alg) {
@@ -414,7 +356,6 @@ impl VerifierKey {
         }
     }
 
-    /// Expected signature length in bytes for fail-fast geometry checks before crypto math.
     #[inline(always)]
     pub const fn expected_sig_len(&self) -> usize {
         match self {
@@ -453,7 +394,6 @@ impl VerifierKey {
     }
 }
 
-/// Constant-time signature verification directly over L3 Key Byte Arena bytes or HMAC key handle.
 #[inline]
 pub fn verify_slot_signature(
     alg: JwtAlgorithm,
@@ -518,14 +458,12 @@ pub fn verify_slot_signature(
     }
 }
 
-/// Validated token result containing expiration, owning key-slot cache tag, and optional headers.
 pub struct VerifiedToken {
     pub exp_epoch_secs: u64,
     pub key_tag: u64,
     pub injected_headers: Option<Arc<[(HeaderKey, HeaderValue)]>>,
 }
 
-/// Configuration policies and hardware key store table for JWT verification.
 pub struct JwtValidationPolicy<'a> {
     pub boot_salt: &'a [u8; 32],
     pub key_table: &'a JwksKeyTable,
@@ -537,7 +475,6 @@ pub struct JwtValidationPolicy<'a> {
     pub assert_claims: &'a [(ClaimPath, Box<str>)],
 }
 
-/// Borrowed JOSE header representation for zero-allocation stack parsing.
 #[derive(Deserialize)]
 struct JoseHeader<'a> {
     alg: &'a str,
@@ -545,19 +482,11 @@ struct JoseHeader<'a> {
     kid: Option<&'a str>,
 }
 
-/// Performs full validation of a compact JWT string against L1D/L3 key table and business policies.
-///
-/// Intentionally NOT annotated with `#[cold]`: when operators disable caching (`cache_ttl_secs: 0`),
-/// every request enters `verify_jwt` on the hot path, and `#[cold]` causes LLVM to optimize for size
-/// (`-Os`), split code into `.text.unlikely`, and invert branch prediction weights.
-/// Any future isolation of its stack scratch buffers for `cache_ttl_secs > 0` should use
-/// `#[inline(never)]` without `#[cold]` and be validated via `perf stat`.
 pub fn verify_jwt(
     token: &str,
     policy: &JwtValidationPolicy<'_>,
     now_epoch: u64,
 ) -> Result<VerifiedToken, JwtVerifyError> {
-    // 1. Structural check: header.payload.signature
     let first_dot = token.find('.').ok_or(JwtVerifyError::MalformedToken)?;
     let rest = &token[first_dot + 1..];
     let second_dot_offset = rest.find('.').ok_or(JwtVerifyError::MalformedToken)?;
@@ -576,7 +505,6 @@ pub fn verify_jwt(
     let signature_b64 = &token[second_dot + 1..];
     let signing_input = &token.as_bytes()[..second_dot];
 
-    // 2. Decode JOSE header into 512B stack buffer and map `alg` straight to u4 (`0..=8`)
     let mut header_stack_buf = [0u8; 512];
     let header_bytes = decode_base64url_to_slice(header_b64, &mut header_stack_buf)?;
     let header_json: JoseHeader<'_> =
@@ -585,7 +513,6 @@ pub fn verify_jwt(
     let header_alg_u4 =
         JwtAlgorithm::parse_alg_u4(header_json.alg).ok_or(JwtVerifyError::AlgorithmMismatch)?;
 
-    // 3. Resolve slot index via L1D tag bitmap + L3 salted `u64` integer `kid` (or primary slot)
     let slot_idx = match header_json.kid {
         Some(kid_str) => {
             let kid_u64 = hash_kid_salted(kid_str.as_bytes(), policy.boot_salt);
@@ -603,7 +530,6 @@ pub fn verify_jwt(
     let hmac_opt = policy.key_table.hmac_key_for(slot_idx);
     let key_tag = policy.key_table.key_tags.0[slot_idx];
 
-    // 4. Decode signature onto stack and execute constant-time verification over L3 Byte Arena
     let mut sig_stack_buf = [0u8; 1024];
     let signature_bytes = decode_base64url_to_slice(signature_b64, &mut sig_stack_buf)?;
     verify_slot_signature(
@@ -615,7 +541,6 @@ pub fn verify_jwt(
         signature_bytes,
     )?;
 
-    // 5. Decode JSON payload (stack buffer for <= 2 KiB) & evaluate claims in 1 streaming pass (0 Value DOM)
     let mut payload_stack_buf = [0u8; 2048];
     let payload_bytes = if payload_b64.len() <= 2048 * 4 / 3 {
         let slice = decode_base64url_to_slice(payload_b64, &mut payload_stack_buf)?;
@@ -719,7 +644,6 @@ mod tests {
         let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
         let kp = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
 
-        // Build RFC 8410 SubjectPublicKeyInfo DER for Ed25519 (OID 1.3.101.112)
         let mut spki_der = vec![
             0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
         ];

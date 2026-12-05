@@ -1,5 +1,3 @@
-//! Prometheus OpenMetrics Pull Scrape Provider (`metrics_exporter::providers::prometheus`).
-
 pub mod server;
 pub mod template;
 

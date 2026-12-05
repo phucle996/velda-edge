@@ -1,26 +1,3 @@
-//! OTLP connection lease (`OtlpLease`) borrowing `Slot[idx]` in-place inside [`EtpPageArena`]
-//! with direct `Deref`/`DerefMut` to [`OtlpConn`], in-place `reconnect()`, and
-//! `recreate_in_background()`.
-//!
-//! ```text
-//!   Plugin uses OtlpLease (Deref / DerefMut -> &mut OtlpConn at Slot[idx])
-//!         │
-//!         ├─► OtlpConn::Http(EtpStream)  |  OtlpConn::Grpc(h2::client::SendRequest)
-//!         ├─► reconnect().await ──► connect_fresh -> replace_leased_slot(Slot[idx])
-//!         ├─► recreate_in_background() ──► sets broken = true
-//!         └─► Drop:
-//!               ├─ !broken && idx < baseline  ──► L2 prefetch + ready_bitmap[idx] = 1
-//!               ├─ !broken && idx >= baseline ──► auto-decay spare slot (init=0, busy=0)
-//!               └─  broken                    ──► discard + trigger_replenish()
-//!               └─  semaphore.add_permits(1)  ──► return semaphore permit
-//!
-//!   In-Place Lease Memory Handle (24 Bytes):
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ OtlpLease { pool: Arc<OtlpEtp>, slot_idx: usize, broken: bool }            │
-//!   │   ──► &(pool.arena + (slot_idx << 6) + 64) : OtlpConn (zero pointer jump)  │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -28,7 +5,6 @@ use std::sync::Arc;
 use crate::error::EtpError;
 use crate::otlp::pool::{OtlpConn, OtlpEtp};
 
-/// Exclusive RAII lease borrowing an [`OtlpConn`] in-place at `Slot[idx]`.
 pub struct OtlpLease {
     pub pool: Arc<OtlpEtp>,
     pub slot_idx: usize,
@@ -72,8 +48,6 @@ impl OtlpLease {
         }
     }
 
-    /// Establishes a fresh OTLP HTTP/1.1 or HTTP/2 connection and replaces `Slot[idx]`
-    /// in-place while retaining the semaphore permit.
     pub async fn reconnect(&mut self) -> Result<(), EtpError> {
         self.broken = true;
         let fresh = self.pool.connect_fresh().await?;
@@ -82,8 +56,6 @@ impl OtlpLease {
         Ok(())
     }
 
-    /// Flags this connection as broken so `Drop` discards it, releases the permit,
-    /// and triggers background replenishment in [`OtlpEtp`].
     #[inline]
     pub fn recreate_in_background(&mut self) {
         self.broken = true;

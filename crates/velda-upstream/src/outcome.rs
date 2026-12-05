@@ -1,42 +1,32 @@
-//! Protocol-agnostic upstream state transitions (`velda_upstream::outcome`).
-//!
-//! ```text
-//!  UpstreamOutcome ──► internal_status() ──► InternalStatus::{ServiceUnavailable, UpstreamTimeout, UpstreamError}
-//! ```
-
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
 use velda_core::InternalStatus;
 
-/// Outcome variants produced by upstream endpoint selection, health filtering, and acquisition.
 #[derive(Debug)]
 pub enum UpstreamOutcome {
-    /// No endpoints in the upstream are currently active or healthy.
     NoEndpointsAvailable(Arc<str>),
-    /// Failed to connect to a backend endpoint.
     ConnectionFailed {
         ip: u128,
         port_be: u16,
         reason: String,
     },
-    /// Timed out while attempting to connect or acquire a backend connection.
     AcquisitionTimeout(Duration),
-    /// DNS discovery resolution failure.
-    DnsResolutionFailed { host: String, reason: String },
-    /// Invalid upstream configuration.
+    DnsResolutionFailed {
+        host: String,
+        reason: String,
+    },
     InvalidConfig(String),
-    /// TLS handshake failure with backend endpoint.
-    Tls { sni: String, reason: String },
-    /// Upstream protocol failure.
+    Tls {
+        sni: String,
+        reason: String,
+    },
     Protocol(String),
-    /// OS socket I/O failure during connection establishment or polling.
     Io(std::io::Error),
 }
 
 impl UpstreamOutcome {
-    /// Maps this upstream outcome directly to a canonical [`InternalStatus`].
     #[inline]
     pub fn internal_status(&self) -> InternalStatus {
         match self {

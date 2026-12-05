@@ -1,22 +1,3 @@
-//! Kafka connection lease (`KafkaLease`) borrowing `Slot[idx]` in-place inside [`EtpPageArena`]
-//! with direct `Deref`/`DerefMut` to [`EtpStream`], in-place `reconnect()`, and
-//! `recreate_in_background()`.
-//!
-//! ```text
-//!   Plugin uses KafkaLease (Deref / DerefMut -> &mut EtpStream at Slot[idx])
-//!         │
-//!         ├─► reconnect().await ──► connect_fresh -> replace_leased_slot(Slot[idx])
-//!         ├─► recreate_in_background() ──► sets broken = true
-//!         └─► Drop ──► baseline: L2 + ready; spare: auto-decay; broken: replenish
-//!               └─  semaphore.add_permits(1)  ──► return semaphore permit
-//!
-//!   In-Place Lease Memory Handle (24 Bytes):
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ KafkaLease { pool: Arc<KafkaEtp>, slot_idx: usize, broken: bool }          │
-//!   │   ──► &(pool.arena + (slot_idx << 6) + 64) : EtpStream (zero pointer jump) │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -25,7 +6,6 @@ use crate::connect::EtpStream;
 use crate::error::EtpError;
 use crate::kafka::pool::KafkaEtp;
 
-/// Exclusive RAII lease borrowing a Kafka [`EtpStream`] in-place at `Slot[idx]`.
 pub struct KafkaLease {
     pub pool: Arc<KafkaEtp>,
     pub slot_idx: usize,
@@ -69,8 +49,6 @@ impl KafkaLease {
         }
     }
 
-    /// Establishes a fresh Kafka broker connection and replaces `Slot[idx]` in-place
-    /// while retaining the semaphore permit.
     pub async fn reconnect(&mut self) -> Result<(), EtpError> {
         self.broken = true;
         let fresh = self.pool.connect_fresh().await?;
@@ -79,8 +57,6 @@ impl KafkaLease {
         Ok(())
     }
 
-    /// Flags this connection as broken so `Drop` discards it, releases the permit,
-    /// and triggers background replenishment in [`KafkaEtp`].
     #[inline]
     pub fn recreate_in_background(&mut self) {
         self.broken = true;

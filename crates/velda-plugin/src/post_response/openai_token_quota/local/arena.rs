@@ -1,41 +1,3 @@
-//! Contiguous `k * 4096`-Byte Shared Usage Arena (`openai_token_quota`).
-//!
-//! Hardware & Hot-Path Mechanism:
-//!
-//! ```text
-//!   1. OS PAGE & TWO-CACHE-LINE SLOT LAYOUT (k * 4096 B, align = 4096)
-//!      =================================================================
-//!      Virtual Region (ptr, align=4096) ──► 32 slots per 4096B OS page
-//!      +----------------------------+----------------------------+--- ... ---+
-//!      | Page 0: 32 x 128B slots    | Page 1: 32 x 128B slots    | Page k-1  |
-//!      +----------------------------+----------------------------+--- ... ---+
-//!        |
-//!        v  Each UsageSlot (#[repr(C, align(64))]) == 2 Cache Lines (128 B):
-//!        Cache Line 0 (HOT - touched by Frontline Worker on every request):
-//!        +------------+-----------------+---------------+--------+------------+--------+--------+----------+
-//!        | hash (8B)  | local_rem (8B)  | pending (8B)  | prompt | completion | total  | cached | last_sec |
-//!        | AtomicU64  | AtomicI64       | AtomicU64     |  (8B)  |    (8B)    |  (8B)  |  (8B)  |   (8B)   |
-//!        +------------+-----------------+---------------+--------+------------+--------+--------+----------+
-//!        Cache Line 1 (COLD - written once on CAS insert, read by Shadow Worker for Redis key):
-//!        +------------+------------+-----------------------------------------------------------------------+
-//!        | key_len(1B)| flags (1B) | key_bytes: [AtomicU8; 62] (e.g. "abc.123", zero heap alloc)           |
-//!        +------------+------------+-----------------------------------------------------------------------+
-//!
-//!   2. TWO NON-BLOCKING THREADS (Frontline Deduct vs Shadow Micro-Quota Refill)
-//!      =========================================================================
-//!      Frontline Worker (on_response):
-//!        addr = base_ptr + (((hash & mask) + step) << 7)   [1-cycle AGU: idx * 128]
-//!        ├─► fetch_sub(total_tokens) on local_remaining    [never waits for Redis!]
-//!        ├─► fetch_add on prompt/completion/total/cached + pending_delta
-//!        └─► if new_rem <= refill_watermark ──► urgent wake Shadow Worker (atomic flag + Notify)
-//!
-//!      Shadow Worker (background):
-//!        ├─► sweeps active slots (or wakes immediately on urgent notify)
-//!        ├─► builds Redis key: "velda:plugin:<plugin_id>:<abc.123>"
-//!        ├─► EVAL Lua on Redis: leases micro_quota_batch (5,000 tokens)
-//!        └─► local_remaining.fetch_add(leased)             [never locks Frontline!]
-//! ```
-
 use std::alloc::{Layout, alloc_zeroed, dealloc, handle_alloc_error};
 use std::marker::PhantomData;
 use std::mem::{align_of, size_of};
@@ -51,7 +13,6 @@ pub const MAX_CONSUMER_KEY_LEN: usize = 62;
 pub const FLAG_EXHAUSTED: u8 = 1 << 0;
 pub const FLAG_NEEDS_REFILL: u8 = 1 << 1;
 
-/// Streaming FNV-1a 64-bit hasher for hierarchical `seg1.seg2...` consumer keys.
 #[derive(Clone, Copy)]
 pub struct Fnv1aHasher {
     state: u64,
@@ -78,7 +39,6 @@ impl Fnv1aHasher {
         }
     }
 
-    /// Returns a guaranteed non-zero 64-bit hash (`0` is reserved for empty slots).
     #[inline(always)]
     pub const fn finish_non_zero(self) -> u64 {
         if self.state == 0 { 1 } else { self.state }
@@ -92,7 +52,6 @@ impl Default for Fnv1aHasher {
     }
 }
 
-/// Computes a non-zero FNV-1a 64-bit hash for `bytes`.
 #[inline(always)]
 pub fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut h = Fnv1aHasher::new();
@@ -100,7 +59,6 @@ pub fn fnv1a_64(bytes: &[u8]) -> u64 {
     h.finish_non_zero()
 }
 
-/// Contiguous `k * 4096`-byte allocation aligned to `4096` bytes (`jemalloc` extent-friendly).
 pub struct ContiguousPageRegion<T> {
     ptr: NonNull<u8>,
     byte_size: usize,
@@ -161,10 +119,8 @@ impl<T> Drop for ContiguousPageRegion<T> {
     }
 }
 
-/// 128-byte (2 cache-line) shared token quota & usage slot.
 #[repr(C, align(64))]
 pub struct UsageSlot {
-    // Cache Line 0 (Hot path)
     pub consumer_hash: AtomicU64,
     pub local_remaining: AtomicI64,
     pub pending_delta: AtomicU64,
@@ -174,7 +130,6 @@ pub struct UsageSlot {
     pub cached_tokens: AtomicU64,
     pub last_access_sec: AtomicU64,
 
-    // Cache Line 1 (Cold path: inline key for Redis `velda:plugin:<id>:<key>`)
     pub key_len: AtomicU8,
     pub flags: AtomicU8,
     pub key_bytes: [AtomicU8; MAX_CONSUMER_KEY_LEN],
@@ -183,7 +138,6 @@ pub struct UsageSlot {
 const _: () = assert!(size_of::<UsageSlot>() == 128);
 const _: () = assert!(align_of::<UsageSlot>() == 64);
 
-/// Outcome returned from hot-path `SharedUsageArena::record`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecordOutcome {
     pub local_remaining: i64,
@@ -191,7 +145,6 @@ pub struct RecordOutcome {
     pub exhausted: bool,
 }
 
-/// Shared contiguous `k * 4096`-byte token quota & usage ledger with bounded linear probing.
 pub struct SharedUsageArena {
     region: ContiguousPageRegion<UsageSlot>,
     slot_mask: usize,
@@ -218,8 +171,6 @@ impl SharedUsageArena {
 
     #[inline]
     fn write_cold_key(slot: &UsageSlot, key: &[u8]) {
-        // INVARIANT: `len` must stay clamped to `MAX_CONSUMER_KEY_LEN` (62 bytes) to match
-        // `slot.key_bytes: [AtomicU8; 62]` and prevent out-of-bounds panics on Frontline Workers.
         let len = key.len().min(MAX_CONSUMER_KEY_LEN);
         for (i, &b) in key[..len].iter().enumerate() {
             slot.key_bytes[i].store(b, Ordering::Relaxed);
@@ -227,7 +178,6 @@ impl SharedUsageArena {
         slot.key_len.store(len as u8, Ordering::Release);
     }
 
-    /// Accumulates token counts and deducts `usage.total_tokens` from `local_remaining` in O(1).
     #[inline]
     pub fn record(
         &self,
@@ -280,7 +230,6 @@ impl SharedUsageArena {
             }
         }
 
-        // All `MAX_PROBE` slots occupied by other hashes: evict the oldest slot.
         // Safety: `victim_idx` was bounded by `& self.slot_mask`.
         let slot = unsafe { slice.get_unchecked(victim_idx) };
         slot.consumer_hash.store(consumer_hash, Ordering::Relaxed);
@@ -345,7 +294,6 @@ impl SharedUsageArena {
         }
     }
 
-    /// Reads `(prompt, completion, total, cached, local_remaining)` for a hierarchical `consumer_id`.
     pub fn read_consumer(&self, consumer_id: &str) -> Option<(u64, u64, u64, u64, i64)> {
         let hash = fnv1a_64(consumer_id.as_bytes());
         let slice = self.region.as_slice();
@@ -371,7 +319,6 @@ impl SharedUsageArena {
         None
     }
 
-    /// Copies the inline cold key out of `slot` into `out` and returns the populated slice.
     pub fn read_slot_key<'a>(slot: &UsageSlot, out: &'a mut [u8; MAX_CONSUMER_KEY_LEN]) -> &'a str {
         let len = (slot.key_len.load(Ordering::Acquire) as usize).min(MAX_CONSUMER_KEY_LEN);
         for (i, dst) in out[..len].iter_mut().enumerate() {

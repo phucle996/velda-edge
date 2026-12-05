@@ -1,9 +1,3 @@
-//! Downstream HTTP/1.1 Connection Driver (RFC 9112).
-//!
-//! Architectural Perspective (Góc nhìn Ingress):
-//! Manages active TCP/TLS downstream streams, coordinating request head parsing,
-//! body extraction, keep-alive state transitions, buffer compaction, and response flushing.
-
 use bytes::{Bytes, BytesMut};
 use http::StatusCode;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -21,28 +15,24 @@ use super::response::{
 use crate::config::Http1Config;
 use crate::outcome::Http1Outcome;
 
-/// Non-blocking stream tee event emitted by [`Http1ServerConnection`] on mirror-enabled routes.
 #[derive(Debug)]
 pub enum Http1BodyTeeEvent {
     Data(Bytes),
     End,
 }
 
-/// Pushes one zero-copy payload chunk into an active HTTP/1.1 body tee channel.
 #[inline(always)]
 pub fn tee_chunk(tee: &mut Option<mpsc::Sender<Http1BodyTeeEvent>>, chunk: Bytes) {
     if chunk.is_empty() {
         return;
     }
     if let Some(tx) = tee.as_ref() {
-        // Reserve 1 slot exclusively for `End` so terminal signaling never hits Full.
         if tx.capacity() <= 1 || tx.try_send(Http1BodyTeeEvent::Data(chunk)).is_err() {
             *tee = None;
         }
     }
 }
 
-/// Flushes clean EOF into an active HTTP/1.1 body tee channel and consumes it.
 #[inline(always)]
 pub fn tee_end(tee: &mut Option<mpsc::Sender<Http1BodyTeeEvent>>) {
     if let Some(tx) = tee.take() {
@@ -57,7 +47,6 @@ thread_local! {
         std::cell::RefCell::new(Vec::with_capacity(LOCAL_IO_BUF_POOL_MAX));
 }
 
-/// Acquires a recycled [`BytesMut`] buffer of at least `min_cap` from the current worker's LIFO cache.
 #[inline]
 pub fn acquire_io_buf(min_cap: usize) -> BytesMut {
     let pooled = LOCAL_IO_BUFS.with(|pool| pool.borrow_mut().pop());
@@ -73,7 +62,6 @@ pub fn acquire_io_buf(min_cap: usize) -> BytesMut {
     }
 }
 
-/// Ensures `buf` is backed by at least `min_cap` capacity, pulling from the worker LIFO cache when empty.
 #[inline]
 pub fn ensure_io_buf(buf: &mut BytesMut, min_cap: usize) {
     if buf.capacity() == 0 && buf.is_empty() {
@@ -83,7 +71,6 @@ pub fn ensure_io_buf(buf: &mut BytesMut, min_cap: usize) {
     }
 }
 
-/// Returns an empty [`BytesMut`] buffer back to the worker's LIFO cache unless it exceeds `shrink_threshold`.
 #[inline]
 pub fn recycle_io_buf(buf: &mut BytesMut, shrink_threshold: usize) {
     if !buf.is_empty() || buf.capacity() == 0 {
@@ -100,7 +87,6 @@ pub fn recycle_io_buf(buf: &mut BytesMut, shrink_threshold: usize) {
     }
 }
 
-/// An active HTTP/1.1 connection over an asynchronous downstream stream.
 #[repr(align(64))]
 pub struct Http1ServerConnection<IO> {
     pub stream: IO,
@@ -147,10 +133,6 @@ impl<IO> Http1ServerConnection<IO>
 where
     IO: AsyncRead + AsyncWrite + Unpin,
 {
-    /// Creates a new HTTP/1.1 connection with the given [`Http1Config`].
-    ///
-    /// Lazily acquires `write_buf`, `upstream_read_buf`, and `upstream_write_buf` from the worker
-    /// LIFO buffer pool only while a transaction is in-flight so idle keep-alive connections hold minimal RAM.
     pub fn new(stream: IO, config: Http1Config) -> Self {
         Self {
             stream,
@@ -175,7 +157,6 @@ where
         }
     }
 
-    /// Recycles empty transaction-scoped I/O buffers back to the worker's LIFO cache.
     #[inline]
     pub fn recycle_transaction_buffers(&mut self) {
         let thr = self.config.shrink_threshold;
@@ -184,20 +165,16 @@ where
         recycle_io_buf(&mut self.upstream_write_buf, 16_384);
     }
 
-    /// Attaches a non-blocking tee channel for mirroring the current request body.
     #[inline]
     pub fn attach_body_tee(&mut self, tx: mpsc::Sender<Http1BodyTeeEvent>) {
         self.body_tee = Some(tx);
     }
 
-    /// Returns a reference to the active configuration used by this connection.
     #[inline]
     pub const fn config(&self) -> &Http1Config {
         &self.config
     }
 
-    /// Compacts read/write buffers if they have grown beyond the shrink threshold
-    /// and are currently empty.
     #[inline]
     pub fn compact_buffers(&mut self) {
         if self.read_buf.is_empty() {
@@ -210,10 +187,6 @@ where
         self.recycle_transaction_buffers();
     }
 
-    /// Reads and decodes the next HTTP/1.1 request head from the downstream stream.
-    ///
-    /// Allows callers (e.g. plugin pipeline, auth, WAF header checks) to evaluate
-    /// headers and reject malicious or unauthorized requests before reading any body bytes.
     pub async fn next_request_head(
         &mut self,
         enrich: Option<crate::simd::H1IngressEnrich<'_>>,
@@ -243,7 +216,6 @@ where
                 };
 
                 if is_http10 {
-                    // RFC 9112 Section 9.3: HTTP/1.0 defaults to close unless keep-alive is negotiated
                     if !conn_header.is_some_and(|s| s.eq_ignore_ascii_case("keep-alive")) {
                         self.close_requested = true;
                     }
@@ -291,7 +263,6 @@ where
         }
     }
 
-    /// Reads and decodes the request body according to the given framing.
     pub async fn read_body(&mut self, framing: Http1BodyFraming) -> Result<Body, Http1Outcome> {
         if framing == Http1BodyFraming::Empty {
             tee_end(&mut self.body_tee);
@@ -348,15 +319,6 @@ where
         }
     }
 
-    /// Reads and decodes request body directly into a pre-warmed user-space slab leased from `slab_pool`.
-    ///
-    /// # Zero-Allocation Invariant
-    /// 1. If `framing` is Content-Length and `len <= 65536`, borrows an eager MMU-mapped physical slab
-    ///    from `slab_pool`.
-    /// 2. Drains any already-buffered bytes from `self.read_buf` into `lease[..buffered]`.
-    /// 3. Streams the remaining bytes directly from `self.stream` into `lease[buffered..total]` (Zero heap allocations).
-    /// 4. If `slab_pool` is unavailable, payload exceeds 64KB, or framing is chunked, falls back seamlessly
-    ///    to standard buffered decoding (`read_body`).
     pub async fn read_body_into_slab(
         &mut self,
         framing: Http1BodyFraming,
@@ -415,11 +377,9 @@ where
             }
         }
 
-        // Fallback for Chunked, >64KB, or when pool ceiling is reached
         self.read_body(framing).await
     }
 
-    /// Reads and decodes the next full HTTP/1.1 request (head + body).
     pub async fn next_request(&mut self) -> Result<Option<Http1ServerRequest>, Http1Outcome> {
         self.current_request_id = None;
         self.body_tee = None;
@@ -495,8 +455,6 @@ where
         }
     }
 
-    /// Serializes response head into internal write_buf, automatically injecting the connection's
-    /// authoritative L7 Request ID header if not already present in `headers`.
     #[inline]
     pub fn encode_head(
         &mut self,
@@ -524,8 +482,6 @@ where
         );
     }
 
-    /// Serializes chunked response head into internal write_buf, automatically injecting the
-    /// connection's authoritative L7 Request ID header if not already present in `headers`.
     #[inline]
     pub fn encode_chunked_head(
         &mut self,
@@ -548,10 +504,6 @@ where
         );
     }
 
-    /// Serializes and flushes an HTTP/1.1 downstream response back to the client.
-    ///
-    /// Automatically streams the response body with zero-copy transmission and enforces
-    /// the authoritative L7 `x-request-id` header invariant.
     pub async fn send_response(
         &mut self,
         response: &Http1ServerResponse,
@@ -583,10 +535,6 @@ where
         Ok(())
     }
 
-    /// Sends a pre-compiled, zero-allocation canonical error response directly to the downstream stream.
-    ///
-    /// Respects the Single Responsibility Principle (SRP) by keeping HTTP/1.1 ASCII wire formatting
-    /// strictly within `velda-http1`. Eliminates dynamic HeaderMap heap allocation and string formatting.
     pub async fn send_early_error(&mut self, status: StatusCode) -> Result<(), Http1Outcome> {
         self.last_status = status.as_u16();
         ensure_io_buf(&mut self.write_buf, self.config.initial_buffer_capacity);
@@ -604,7 +552,6 @@ where
         res
     }
 
-    /// Serializes and flushes response head and body separately with authoritative L7 request ID injection.
     pub async fn send_parts(
         &mut self,
         head: &Http1ServerResponseHead,
@@ -637,10 +584,6 @@ where
         Ok(())
     }
 
-    /// Sends the HTTP/1.1 response head configured for progressive chunked streaming.
-    ///
-    /// Sets `Transfer-Encoding: chunked`, enforces authoritative L7 request ID injection,
-    /// and immediately flushes the head to the client.
     pub async fn send_chunked_head(
         &mut self,
         head: &Http1ServerResponseHead,
@@ -670,8 +613,6 @@ where
         Ok(())
     }
 
-    /// Serializes and flushes response head with chunked framing, optionally coalescing
-    /// an initial chunk payload and terminal chunk into the same wire transmission.
     pub async fn send_head_coalesced(
         &mut self,
         head: &Http1ServerResponseHead,
@@ -706,7 +647,6 @@ where
         Ok(close)
     }
 
-    /// Transmits raw body bytes directly downstream without chunked framing (for HTTP/1.0 fallback).
     pub async fn send_raw_bytes(&mut self, bytes: &[u8]) -> Result<(), Http1Outcome> {
         self.last_bytes_tx += bytes.len() as u64;
         self.stream
@@ -717,10 +657,6 @@ where
         Ok(())
     }
 
-    /// Reads the next progressive chunk from the downstream client if the body is chunked.
-    ///
-    /// Returns `Ok(Some(bytes))` for each chunk payload, and `Ok(None)` when the terminal
-    /// chunk (`0\r\n\r\n`) is reached.
     pub async fn read_next_chunk(&mut self) -> Result<Option<bytes::Bytes>, Http1Outcome> {
         loop {
             if let Some(res) = crate::wire::decode_chunk(&mut self.read_buf)? {
@@ -760,9 +696,6 @@ where
         }
     }
 
-    /// Transmits `HTTP/1.1 100 Continue\r\n\r\n` to downstream stream (RFC 9110 §10.1.1).
-    ///
-    /// Unblocks clients that paused transmission waiting for server confirmation before sending body.
     #[inline]
     pub async fn send_100_continue(&mut self) -> Result<(), Http1Outcome> {
         static HTTP_100_CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
@@ -774,10 +707,6 @@ where
         Ok(())
     }
 
-    /// Performs a lingering close on downstream stream (RFC 9112 lingering close).
-    ///
-    /// Shuts down the write half to transmit FIN, then drains any lingering unread incoming bytes
-    /// within a short timeout (100ms) to prevent TCP RST from dropping downstream response data.
     pub async fn lingering_close(&mut self) {
         let _ = self.stream.shutdown().await;
         let mut discard = [0u8; 1024];
@@ -793,13 +722,6 @@ where
     }
 }
 
-/// Runs an async operation guarded by a connection-reused [`tokio::time::Sleep`] quantized
-/// against [`velda_core::clock`] (`coarse_sec()` for `>= 1s`, `coarse_millis()` for `< 1s`).
-///
-/// Polls `fut` once immediately without touching timers or clock state; if pending,
-/// arms/reuses `sleep_slot` only when the coarse clock deadline bucket advances, eliminating
-/// per-request `tokio::time::timeout` allocations and timer-wheel churn.
-/// Returns `Some(T)` on completion or `None` when the timeout elapses.
 #[inline]
 pub async fn run_with_conn_timeout<F, T>(
     sleep_slot: &mut Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
@@ -853,9 +775,6 @@ where
     .await
 }
 
-/// Fast-path socket reader: polls stream immediately without registering a timer in Tokio's
-/// timer wheel if incoming data has already arrived in the kernel socket receive buffer.
-/// Falls back to `run_with_conn_timeout` only when the socket genuinely would block.
 #[inline]
 pub(crate) async fn read_with_conn_timeout<IO>(
     stream: &mut IO,

@@ -1,11 +1,3 @@
-//! AWS Cognito ETP connection pool (`velda-etp::cognito`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::Cognito)
-//!         └──► CognitoEtpConfig (region/endpoint, host, port, tls, client creds)
-//!                └──► CognitoEtp (StreamPool) -> acquire() -> StreamLease
-//! ```
-
 use std::fmt;
 use std::sync::Arc;
 

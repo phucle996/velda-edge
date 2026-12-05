@@ -1,12 +1,3 @@
-//! AWS Cognito ETP Keep-Alive HTTP Client (`providers::cognito::client`).
-//!
-//! ```text
-//!   CognitoEtp::acquire() ──► StreamLease (Keep-Alive; 1-shot reconnect() on stale socket)
-//!         ├─► Default: GET {path | /oauth2/userInfo} w/ Authorization: Bearer <token>
-//!         └─► Custom `path` + creds: POST {path} (RFC 7662 form-encoded)
-//!               └─► Returns `(status, payload, used_rfc7662_post)`
-//! ```
-
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -20,7 +11,6 @@ use crate::error::PluginError;
 const DEFAULT_PATH: &str = "/oauth2/userInfo";
 const MAX_RESP_BYTES: usize = 64 * 1024;
 
-/// Executes an AWS Cognito `/oauth2/userInfo` GET or custom RFC 7662 POST request against [`CognitoEtp`].
 pub async fn request_raw(
     cognito: &CognitoEtp,
     params: &IntrospectionCallParams,

@@ -1,6 +1,3 @@
-//! End-to-end integration tests for Edge process cold-start bootstrap,
-//! hardware-adaptive sizing, runtime.json generation/merge, and supervisor lifecycle.
-
 use std::fs;
 use std::time::Duration;
 use tempfile::tempdir;
@@ -21,7 +18,6 @@ async fn test_bootstrap_and_shutdown() {
     let supervisor =
         EdgeSupervisor::bootstrap(config).expect("Bootstrap must succeed on unconfigured node");
 
-    // 1. Verify runtime.json was generated automatically
     let runtime_json_path = runtime_dir.join("runtime.json");
     assert!(
         runtime_json_path.exists(),
@@ -33,11 +29,9 @@ async fn test_bootstrap_and_shutdown() {
     assert!(profile.discovery.max_lkg_capacity >= 500);
     assert!(profile.transport.io_workers >= 1);
 
-    // 2. Initial state without LKG binary artifacts has revision 0
     assert_eq!(supervisor.shared_runtime().load().revision, 0);
     assert_eq!(supervisor.shared_runtime().load().config.listeners.len(), 0);
 
-    // 3. Launch background supervisor and verify graceful shutdown
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let supervisor_task = tokio::spawn(async move { supervisor.run(shutdown_rx).await });
 
@@ -57,7 +51,6 @@ fn test_partial_runtime_override() {
     let runtime_dir = storage_dir.join("runtime");
     fs::create_dir_all(&runtime_dir).unwrap();
 
-    // Sparse user-defined configuration: operator specifies ONLY 1 field!
     let sparse_json = r#"{
         "discovery": {
             "max_dns_cache_capacity": 88888
@@ -70,16 +63,13 @@ fn test_partial_runtime_override() {
         EdgeSupervisor::bootstrap(config).expect("Bootstrap with sparse runtime.json must succeed");
 
     let profile = supervisor.runtime_profile();
-    // Overridden value strictly honored
     assert_eq!(profile.discovery.max_dns_cache_capacity, 88_888);
 
-    // Omitted fields cleanly populated from continuous hardware fallback
     assert!(profile.discovery.max_lkg_capacity > 0);
     assert!(profile.discovery.max_negative_ttl_secs >= profile.discovery.negative_ttl_secs);
     assert!(profile.discovery.query_timeout_ms >= 1000);
     assert!(profile.transport.io_workers >= 1);
 
-    // File was updated with complete merged snapshot
     let updated_content = fs::read_to_string(runtime_dir.join("runtime.json")).unwrap();
     let parsed: RuntimeProfile = serde_json::from_str(&updated_content).unwrap();
     assert_eq!(parsed.discovery.max_dns_cache_capacity, 88_888);
@@ -98,13 +88,11 @@ async fn test_bootstrap_with_prometheus_exporter() {
     let runtime_dir = storage_dir.join("runtime");
     fs::create_dir_all(&runtime_dir).unwrap();
 
-    // Get a free port for Prometheus exporter
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let prom_port = listener.local_addr().unwrap().port();
     drop(listener);
     let prom_addr = format!("127.0.0.1:{prom_port}");
 
-    // Compile plugins.bin with consolidated metrics_exporter (pull mode)
     let exporter_plugin = PluginConfig {
         id: "metrics_exporter".into(),
         kind: "metrics_exporter".into(),
@@ -136,13 +124,11 @@ async fn test_bootstrap_with_prometheus_exporter() {
 
     assert_eq!(supervisor.shared_runtime().load().config.plugins.len(), 1);
 
-    // Launch background supervisor
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let supervisor_task = tokio::spawn(async move { supervisor.run(shutdown_rx).await });
 
     tokio::time::sleep(Duration::from_millis(100)).await;
 
-    // 1. Scrape /healthz
     {
         let mut stream = TcpStream::connect(&prom_addr).await.unwrap();
         stream
@@ -156,7 +142,6 @@ async fn test_bootstrap_with_prometheus_exporter() {
         assert!(resp.ends_with("OK"));
     }
 
-    // 2. Scrape /metrics
     {
         let mut stream = TcpStream::connect(&prom_addr).await.unwrap();
         stream
@@ -171,7 +156,6 @@ async fn test_bootstrap_with_prometheus_exporter() {
         assert!(resp.contains("velda_connections_total"));
     }
 
-    // Graceful shutdown
     shutdown_tx.send(true).unwrap();
     let res = supervisor_task.await.unwrap();
     assert!(res.is_ok());
@@ -186,7 +170,6 @@ fn test_lkg_json_fallback_on_old_compiler_version() {
     fs::create_dir_all(&runtime_dir).unwrap();
     fs::create_dir_all(&config_dir).unwrap();
 
-    // Write valid LKG listeners.json containing explicit telemetry_sampling
     let json = r#"{
         "schema_version": 1,
         "listeners": [{
@@ -200,7 +183,6 @@ fn test_lkg_json_fallback_on_old_compiler_version() {
     }"#;
     fs::write(config_dir.join("listeners.json"), json).unwrap();
 
-    // Write an incompatible legacy listeners.bin (corrupt compiler_version = 1)
     let listeners = velda_sync::post_sync::listener::parse_listeners(json.as_bytes()).unwrap();
     let mut bin =
         velda_sync::post_sync::listener::compile_listeners_to_binary(&listeners, 1, [0u8; 32])
@@ -224,7 +206,6 @@ async fn test_http1_unified_log_trace_sampling_and_exact_metrics() {
     use velda_observability::{global_metrics, global_telemetry_store, set_current_worker_lane};
     use velda_sock::Connection;
 
-    // Seed lane and sampler state on the current_thread tokio test worker
     set_current_worker_lane(0);
     velda_observability::sampling::state::seed_worker(0);
 
@@ -239,8 +220,6 @@ async fn test_http1_unified_log_trace_sampling_and_exact_metrics() {
         .map(|p| p.count(InternalStatus::RouteNotFound))
         .sum();
 
-    // Drop telemetry (rate = 0.0) on one stream, keep all (rate = 1.0) on another, verifying
-    // unified TelemetryRecord emission (single store feeding logs + traces) while metrics always counts 100%.
     let (client_res, accept_res) =
         tokio::join!(tokio::net::TcpStream::connect(addr), listener.accept());
     let mut client = client_res.unwrap();
@@ -288,7 +267,6 @@ async fn test_http1_unified_log_trace_sampling_and_exact_metrics() {
         "metrics must still record 100% of dropped requests"
     );
 
-    // Now test always policy (rate = 1.0): single unified TelemetryRecord emitted (+1), Metrics +1.
     let (client_res2, accept_res2) =
         tokio::join!(tokio::net::TcpStream::connect(addr), listener.accept());
     let mut client2 = client_res2.unwrap();

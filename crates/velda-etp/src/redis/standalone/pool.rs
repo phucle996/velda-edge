@@ -1,19 +1,3 @@
-//! Single-node Redis pool (`RedisStandalonePool`) backed by [`EtpPageArena<EtpStream>`],
-//! 64B-aligned [`ColdConnectBlueprint`], and pre-baked pipelined RESP2 `AUTH` / `SELECT` handshake.
-//!
-//! ```text
-//!   acquire() / try_acquire() / warm()
-//!         │
-//!         ├─► Fast Path (try_acquire_ready_slot):
-//!         │     TZCNT(ready_bitmap) -> clear ready[idx], set busy[idx] -> RedisLease(idx)
-//!         │
-//!         └─► Connect Path (connect_authenticated):
-//!               1. blueprint.connect_stream().await [integer ColdTargetAddr + TLS]
-//!               2. if prebaked_handshake: write_all(frame) + flush() [1 pipelined RTT!]
-//!               3. read `handshake_replies` RESP lines, verify "+OK"
-//!               4. commit_leased(stream) -> RedisLease(idx)
-//! ```
-
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,8 +11,6 @@ use crate::error::EtpError;
 use crate::redis::config::RedisEtpConfig;
 use crate::redis::lease::RedisLease;
 
-/// Single-endpoint bounded pool of authenticated Redis RESP2 connections stored in-place
-/// inside a page-aligned [`EtpPageArena`].
 pub struct RedisStandalonePool {
     pub id: String,
     pub host: String,
@@ -59,7 +41,6 @@ impl fmt::Debug for RedisStandalonePool {
 }
 
 impl RedisStandalonePool {
-    /// Creates a [`RedisStandalonePool`] directly from a [`RedisEtpConfig`].
     pub fn from_config(config: &RedisEtpConfig) -> Result<Self, EtpError> {
         Self::from_endpoint(
             &config.id,
@@ -73,8 +54,6 @@ impl RedisStandalonePool {
         )
     }
 
-    /// Creates a [`RedisStandalonePool`] targeting one physical `(host, port)` endpoint
-    /// (also used per Master node by the Cluster branch with `db = 0`).
     #[allow(clippy::too_many_arguments)]
     pub fn from_endpoint(
         id: &str,
@@ -126,7 +105,6 @@ impl RedisStandalonePool {
         })
     }
 
-    /// Establishes a fresh TCP/TLS stream and executes pre-baked pipelined RESP2 `AUTH` / `SELECT`.
     pub async fn connect_authenticated(&self) -> Result<EtpStream, EtpError> {
         let mut stream = self.blueprint.connect_stream().await?;
 
@@ -159,7 +137,6 @@ impl RedisStandalonePool {
         }
     }
 
-    /// Pre-warms up to `baseline_slots` authenticated Redis connections upfront into the arena.
     pub async fn warm(&self) -> Result<(), EtpError> {
         let needed = self
             .arena
@@ -205,7 +182,6 @@ impl RedisStandalonePool {
         Ok(())
     }
 
-    /// Non-blocking fast path: borrows a warm Redis connection in-place via `TZCNT`.
     pub fn try_acquire(self: &Arc<Self>) -> Option<RedisLease> {
         let permit = self.semaphore.try_acquire().ok()?;
         match self.arena.try_acquire_ready_slot(self.idle_timeout_secs) {
@@ -223,7 +199,6 @@ impl RedisStandalonePool {
         }
     }
 
-    /// Acquires an authenticated Redis session lease.
     pub async fn acquire(self: &Arc<Self>) -> Result<RedisLease, EtpError> {
         let permit =
             match tokio::time::timeout(self.connect_timeout, self.semaphore.acquire()).await {
@@ -254,7 +229,6 @@ impl RedisStandalonePool {
         Ok(RedisLease::new(Arc::clone(self), slot_idx))
     }
 
-    /// Triggers lock-free background replenishment using Cache Line 0 `AtomicBool` CAS.
     pub(crate) fn trigger_replenish(self: &Arc<Self>) {
         if !self.arena.try_begin_replenish() {
             return;

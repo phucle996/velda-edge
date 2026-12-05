@@ -1,16 +1,3 @@
-//! URL Rewrite Configuration Validation (`url_rewrite::validation`).
-//!
-//! ```text
-//!   serde_json::Value
-//!     └──► serde(deny_unknown_fields) -> UrlRewriteConfig
-//!            ├── non-empty effective policy (path_rules | drop | replace | remove_params | query_append)
-//!            ├── path_rules[]: non-empty unique `find`, valid URI path bytes (no '?'/'#'/ctrl)
-//!            └── query policy parity:
-//!                  ├─ drop    -> forbids query_replace, remove_params, query_append
-//!                  ├─ replace -> requires non-empty query_replace; forbids remove_params, query_append
-//!                  └─ keep    -> forbids query_replace; validates remove_params keys & query_append
-//! ```
-
 use std::collections::HashSet;
 
 use http::uri::PathAndQuery;
@@ -67,7 +54,6 @@ fn validate_query_payload(plugin_id: &str, field: &str, q: &str) -> Result<(), P
     Ok(())
 }
 
-/// Validates a typed [`UrlRewriteConfig`] shared by sync validation and plugin compilation.
 pub(crate) fn validate_config_fields(
     plugin_id: &str,
     cfg: &UrlRewriteConfig,
@@ -164,7 +150,6 @@ pub(crate) fn validate_config_fields(
     Ok(())
 }
 
-/// Validates and parses JSON config for `url_rewrite`.
 pub fn validate_url_rewrite_config(
     plugin_id: &str,
     config_val: &serde_json::Value,

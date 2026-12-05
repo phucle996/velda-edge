@@ -1,14 +1,3 @@
-//! Downstream HTTP/1.1 Early Error & InternalStatus Rendering Engine (RFC 9112).
-//!
-//! ```text
-//!   Action::Status(status) ──► status_response(status, req.headers)
-//!     ├─ headers.retain_bypass_only()         [Keep MSB bypass headers: x-request-id, retry-after, x-velda-fault]
-//!     └─ stamp HTTP_STATUS_METAS[status]      [HTTP StatusCode, content-len, body + cache-control: no-store]
-//!
-//!   Parse / Connection Error (no L7Request) ──► send_early_error(status)
-//!     └─ status_payload(status) ──► encode_early_error() ──► direct write_buf ASCII serialization
-//! ```
-
 use bytes::{BufMut, Bytes, BytesMut};
 use http::header::HeaderValue;
 use http::{StatusCode, Version};
@@ -29,7 +18,6 @@ const STATUS_499: StatusCode = match StatusCode::from_u16(499) {
     Err(_) => panic!("Valid status code 499"),
 };
 
-/// Dense O(1) lookup table mapping `InternalStatus as usize` (0..41) to HTTP/1.1 wire metadata.
 static HTTP_STATUS_METAS: [HttpStatusMeta; InternalStatus::COUNT] = [
     HttpStatusMeta {
         status: StatusCode::OK,
@@ -121,7 +109,6 @@ static HTTP_STATUS_METAS: [HttpStatusMeta; InternalStatus::COUNT] = [
         content_len_str: "22",
         body: b"429 Too Many Requests\n",
     },
-    // WafBlocked, IpBlocked, and BotBlocked are wire-indistinguishable from 403 Forbidden.
     HttpStatusMeta {
         status: StatusCode::FORBIDDEN,
         content_len_str: "14",
@@ -137,121 +124,101 @@ static HTTP_STATUS_METAS: [HttpStatusMeta; InternalStatus::COUNT] = [
         content_len_str: "14",
         body: b"403 Forbidden\n",
     },
-    // 21: DownstreamIo
     HttpStatusMeta {
         status: StatusCode::BAD_REQUEST,
         content_len_str: "16",
         body: b"400 Bad Request\n",
     },
-    // 22: DownstreamTls
     HttpStatusMeta {
         status: StatusCode::BAD_REQUEST,
         content_len_str: "16",
         body: b"400 Bad Request\n",
     },
-    // 23: SmugglingDetected
     HttpStatusMeta {
         status: StatusCode::BAD_REQUEST,
         content_len_str: "16",
         body: b"400 Bad Request\n",
     },
-    // 24: StreamingViolation
     HttpStatusMeta {
         status: StatusCode::BAD_REQUEST,
         content_len_str: "16",
         body: b"400 Bad Request\n",
     },
-    // 25: FloodDetected
     HttpStatusMeta {
         status: StatusCode::TOO_MANY_REQUESTS,
         content_len_str: "22",
         body: b"429 Too Many Requests\n",
     },
-    // 26: NoEndpointsAvailable
     HttpStatusMeta {
         status: StatusCode::SERVICE_UNAVAILABLE,
         content_len_str: "24",
         body: b"503 Service Unavailable\n",
     },
-    // 27: PoolExhausted
     HttpStatusMeta {
         status: StatusCode::SERVICE_UNAVAILABLE,
         content_len_str: "24",
         body: b"503 Service Unavailable\n",
     },
-    // 28: PoolAcquisitionTimeout
     HttpStatusMeta {
         status: StatusCode::SERVICE_UNAVAILABLE,
         content_len_str: "24",
         body: b"503 Service Unavailable\n",
     },
-    // 29: UpstreamDnsFailed
     HttpStatusMeta {
         status: StatusCode::BAD_GATEWAY,
         content_len_str: "16",
         body: b"502 Bad Gateway\n",
     },
-    // 30: UpstreamConnectFailed
     HttpStatusMeta {
         status: StatusCode::BAD_GATEWAY,
         content_len_str: "16",
         body: b"502 Bad Gateway\n",
     },
-    // 31: UpstreamConnectTimeout
     HttpStatusMeta {
         status: StatusCode::GATEWAY_TIMEOUT,
         content_len_str: "20",
         body: b"504 Gateway Timeout\n",
     },
-    // 32: UpstreamTlsFailed
     HttpStatusMeta {
         status: StatusCode::BAD_GATEWAY,
         content_len_str: "16",
         body: b"502 Bad Gateway\n",
     },
-    // 33: UpstreamStale
     HttpStatusMeta {
         status: StatusCode::BAD_GATEWAY,
         content_len_str: "16",
         body: b"502 Bad Gateway\n",
     },
-    // 34: UpstreamRefused
     HttpStatusMeta {
         status: StatusCode::BAD_GATEWAY,
         content_len_str: "16",
         body: b"502 Bad Gateway\n",
     },
-    // 35: UpstreamIo
     HttpStatusMeta {
         status: StatusCode::BAD_GATEWAY,
         content_len_str: "16",
         body: b"502 Bad Gateway\n",
     },
-    // 36: UpstreamProtocolError
     HttpStatusMeta {
         status: StatusCode::BAD_GATEWAY,
         content_len_str: "16",
         body: b"502 Bad Gateway\n",
     },
-    // 37: InvalidRuntimeConfig
     HttpStatusMeta {
         status: StatusCode::INTERNAL_SERVER_ERROR,
         content_len_str: "26",
         body: b"500 Internal Server Error\n",
     },
-    // 38: PoolKeep
     HttpStatusMeta {
         status: StatusCode::OK,
         content_len_str: "7",
         body: b"200 OK\n",
     },
-    // 39: PoolStreamCanceled
     HttpStatusMeta {
         status: STATUS_499,
         content_len_str: "26",
         body: b"499 Client Closed Request\n",
     },
-    // 40: PoolEvict
     HttpStatusMeta {
         status: StatusCode::SERVICE_UNAVAILABLE,
         content_len_str: "24",
@@ -285,9 +252,6 @@ const fn status_payload(status: StatusCode) -> (&'static str, &'static [u8]) {
     (meta.content_len_str, meta.body)
 }
 
-/// Maps an [`InternalStatus`] into an HTTP/1.1 [`L7Response`] in-place from a request
-/// [`HeaderWorkspace`], preserving Bit 1 bypass headers (`x-request-id`, `x-ratelimit-*`,
-/// `retry-after`, `www-authenticate`, etc.) while stamping canonical HTTP/1.1 wire headers.
 #[cold]
 pub fn status_response(internal: InternalStatus, mut headers: HeaderWorkspace) -> L7Response {
     const KEY_CACHE_CTRL: HeaderKey = HeaderKey::from_static("cache-control");
@@ -319,7 +283,6 @@ pub fn status_response(internal: InternalStatus, mut headers: HeaderWorkspace) -
     }
 }
 
-/// Serializes a pre-compiled canonical error response directly into `dst` (zero [`HeaderWorkspace`] alloc).
 #[cold]
 pub fn encode_early_error_bytes(
     status: StatusCode,
@@ -358,7 +321,6 @@ pub fn encode_early_error_bytes(
     dst.put_slice(body);
 }
 
-/// Serializes a pre-compiled canonical error response directly into `dst` (zero [`HeaderWorkspace`] alloc).
 #[cold]
 pub fn encode_early_error(
     status: StatusCode,
@@ -376,7 +338,6 @@ pub fn encode_early_error(
     );
 }
 
-/// Flushes a pre-compiled canonical error response directly to the downstream socket stream.
 pub async fn send_early_error_bytes<W>(
     stream: &mut W,
     write_buf: &mut BytesMut,
@@ -399,7 +360,6 @@ where
     Ok(())
 }
 
-/// Flushes a pre-compiled canonical error response directly to the downstream socket stream.
 pub async fn send_early_error<W>(
     stream: &mut W,
     write_buf: &mut BytesMut,

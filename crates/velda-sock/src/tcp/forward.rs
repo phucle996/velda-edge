@@ -1,22 +1,17 @@
-//! Bidirectional byte forwarding for L4 stream proxying.
-
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 
 use crate::connection::Connection;
 use crate::error::{Result, SockError};
 
-/// Transfer statistics for bidirectional stream forwarding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TransferStats {
-    /// Bytes transmitted from client to server (upstream).
     pub client_to_server_bytes: u64,
-    /// Bytes transmitted from server (upstream) to client.
     pub server_to_client_bytes: u64,
 }
 
 impl TransferStats {
-    /// Creates a new transfer statistics record.
     #[inline]
     pub const fn new(client_to_server_bytes: u64, server_to_client_bytes: u64) -> Self {
         Self {
@@ -25,14 +20,12 @@ impl TransferStats {
         }
     }
 
-    /// Returns the total bytes transferred across both directions.
     #[inline]
     pub const fn total_bytes(&self) -> u64 {
         self.client_to_server_bytes + self.server_to_client_bytes
     }
 }
 
-/// Forwards bytes bidirectionally between two asynchronous streams using [`tokio::io::copy_bidirectional_with_sizes`].
 pub async fn forward_bidirectional<C, S>(
     client: &mut C,
     server: &mut S,
@@ -60,6 +53,7 @@ struct SplicePipe {
 impl SplicePipe {
     fn new(pipe_size: usize) -> std::io::Result<Self> {
         let mut fds = [0 as libc::c_int; 2];
+        // SAFETY: `fds` is a valid 2-element stack array writable by `pipe2`.
         let ret = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) };
         if ret != 0 {
             return Err(std::io::Error::last_os_error());
@@ -71,6 +65,7 @@ impl SplicePipe {
         };
 
         if pipe_size > 0 {
+            // SAFETY: `pipe.write_fd` is a valid open pipe fd owned by `pipe`.
             unsafe {
                 libc::fcntl(pipe.write_fd, libc::F_SETPIPE_SZ, pipe_size as libc::c_int);
             }
@@ -83,6 +78,7 @@ impl SplicePipe {
 #[cfg(target_os = "linux")]
 impl Drop for SplicePipe {
     fn drop(&mut self) {
+        // SAFETY: `read_fd` and `write_fd` are valid fds exclusively owned by `self`.
         unsafe {
             libc::close(self.read_fd);
             libc::close(self.write_fd);
@@ -96,7 +92,7 @@ async fn splice_stream_to_stream(
     to: &TcpStream,
     pipe: &SplicePipe,
     chunk_size: usize,
-    has_activity: Option<&std::sync::atomic::AtomicBool>,
+    has_activity: Option<&AtomicBool>,
 ) -> std::io::Result<u64> {
     use std::os::fd::AsRawFd;
     let from_fd = from.as_raw_fd();
@@ -104,9 +100,9 @@ async fn splice_stream_to_stream(
     let mut total_bytes = 0u64;
 
     loop {
-        // Read from source socket into pipe write end
         let n = from
             .async_io(tokio::io::Interest::READABLE, || {
+                // SAFETY: `from_fd` and `pipe.write_fd` are live fds for the duration of the borrow.
                 let res = unsafe {
                     libc::splice(
                         from_fd,
@@ -128,16 +124,16 @@ async fn splice_stream_to_stream(
             break;
         }
 
-        // Single-instruction atomic flag eliminates clock_gettime / Instant::elapsed calls per chunk
         if let Some(act) = has_activity {
-            act.store(true, std::sync::atomic::Ordering::Relaxed);
+            // Relaxed: liveness hint for the idle watchdog; no ordering required.
+            act.store(true, Ordering::Relaxed);
         }
 
-        // Drain entire pipe into destination socket
         let mut written = 0;
         while written < n {
             let m = to
                 .async_io(tokio::io::Interest::WRITABLE, || {
+                    // SAFETY: `pipe.read_fd` and `to_fd` are live fds for the duration of the borrow.
                     let res = unsafe {
                         libc::splice(
                             pipe.read_fd,
@@ -170,15 +166,12 @@ async fn splice_stream_to_stream(
     Ok(total_bytes)
 }
 
-/// Bidirectional zero-copy byte streaming between two TCP sockets using Linux `splice(2)`.
-///
-/// Keeps data entirely within kernel pipe buffers without copying into user-space RAM.
 #[cfg(target_os = "linux")]
 async fn splice_bidirectional(
     client: &mut TcpStream,
     server: &mut TcpStream,
     chunk_size: usize,
-    has_activity: Option<&std::sync::atomic::AtomicBool>,
+    has_activity: Option<&AtomicBool>,
 ) -> std::io::Result<TransferStats> {
     use std::os::fd::AsRawFd;
     let client_fd = client.as_raw_fd();
@@ -187,13 +180,12 @@ async fn splice_bidirectional(
     let pipe_c2s = SplicePipe::new(chunk_size)?;
     let pipe_s2c = SplicePipe::new(chunk_size)?;
 
-    // Using try_join! ensures that any I/O error on one direction immediately cancels
-    // the opposing direction, dropping all 4 pipe file descriptors and closing sockets cleanly.
     let (client_to_server, server_to_client) = tokio::try_join!(
         async {
             let res =
                 splice_stream_to_stream(client, server, &pipe_c2s, chunk_size, has_activity).await;
             if res.is_ok() {
+                // SAFETY: `server_fd` is live for the duration of `splice_bidirectional`.
                 unsafe {
                     libc::shutdown(server_fd, libc::SHUT_WR);
                 }
@@ -204,6 +196,7 @@ async fn splice_bidirectional(
             let res =
                 splice_stream_to_stream(server, client, &pipe_s2c, chunk_size, has_activity).await;
             if res.is_ok() {
+                // SAFETY: `client_fd` is live for the duration of `splice_bidirectional`.
                 unsafe {
                     libc::shutdown(client_fd, libc::SHUT_WR);
                 }
@@ -215,19 +208,12 @@ async fn splice_bidirectional(
     Ok(TransferStats::new(client_to_server, server_to_client))
 }
 
-/// Forwards bytes bidirectionally between an active [`Connection`] and an upstream [`TcpStream`]
-/// using the specified buffer size and an optional idle timeout enforced via a low-overhead Sleeping Watchdog.
-///
-/// On Linux, attempts kernel-space zero-copy splicing via `splice(2)`.
-/// Gracefully falls back to asynchronous user-space copy if splicing is unavailable or unsupported.
 pub async fn forward_connection(
     mut client: Connection,
     mut server: TcpStream,
     buffer_size: usize,
     idle_timeout: Option<std::time::Duration>,
 ) -> Result<TransferStats> {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     let has_activity = AtomicBool::new(false);
 
     let forward_fut = async {
@@ -253,8 +239,7 @@ pub async fn forward_connection(
         let watchdog = async {
             loop {
                 tokio::time::sleep(timeout).await;
-                // If data was transferred during the sleep interval, clear flag and continue.
-                // Avoids clock_gettime / Instant::elapsed calls per chunk on the forwarding hot path.
+                // Relaxed: liveness hint cleared once per watchdog period.
                 if has_activity.swap(false, Ordering::Relaxed) {
                     continue;
                 }
@@ -282,7 +267,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_transfer_stats() {
+    fn transfer_stats() {
         let stats = TransferStats::new(1024, 2048);
         assert_eq!(stats.client_to_server_bytes, 1024);
         assert_eq!(stats.server_to_client_bytes, 2048);

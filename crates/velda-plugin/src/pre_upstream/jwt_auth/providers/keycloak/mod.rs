@@ -1,12 +1,3 @@
-//! Self-Contained Red Hat Keycloak JWKS Fetch & Parse Adapter (`jwt_auth::providers::keycloak`).
-//!
-//! ```text
-//!   KeycloakEtp::acquire() ──► StreamLease
-//!         ├─► GET {path | /realms/master/protocol/openid-connect/certs}
-//!         ├─► Read HTTP/1.1 response (Content-Length / chunked / EOF)
-//!         └─► Parse RFC 7517 JWKS JSON (skipping `use: "enc"` keys) -> Vec<KeyEntrySpec>
-//! ```
-
 use std::fmt::Write as _;
 use std::str::FromStr;
 use std::time::Duration;

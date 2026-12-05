@@ -1,26 +1,3 @@
-//! Lock-free S3 ETP connection pool (`S3Etp`) backed by [`EtpPageArena<EtpStream>`]
-//! and 64B-aligned [`ColdConnectBlueprint`].
-//!
-//! ```text
-//!   warm() / acquire() / try_acquire()
-//!         │
-//!         ├─► Ready hit (TZCNT on ready_bitmap)
-//!         │     └─► prefetch_l1_slot(Slot[idx]) -> borrow in-place -> S3Lease(idx)
-//!         │
-//!         └─► Miss / Burst Spillover
-//!               └─► claim_empty_slot(true) -> blueprint.connect_stream()
-//!                     -> write_leased_slot(idx, stream) -> S3Lease(idx)
-//!
-//!   Page-Aligned Memory & Cold Blueprint Layout ((required_pages + 1) * 4096B):
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ ColdConnectBlueprint (64B aligned, isolated): id | ColdTargetAddr | TLS    │
-//!   ├────────────────────────────────────────────────────────────────────────────┤
-//!   │ Cache Line 0 (64B, L1D) : ready/busy/init bitmaps | counters | replenishing│
-//!   │ Slots [0..baseline)     : L2-warm S3 EtpStream slots at (idx << 6) + 64    │
-//!   │ Spare Page (+4096B)     : burst spillover slots [baseline..total_slots)    │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,7 +11,6 @@ use crate::error::EtpError;
 use crate::s3::config::S3EtpConfig;
 use crate::s3::lease::S3Lease;
 
-/// Lock-free bounded pool of TCP/TLS connections to an S3-compatible endpoint.
 pub struct S3Etp {
     pub config: S3EtpConfig,
     pub blueprint: ColdConnectBlueprint,
@@ -60,12 +36,10 @@ impl fmt::Debug for S3Etp {
 }
 
 impl S3Etp {
-    /// Creates a new `S3Etp` pool from a generic [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         Self::new(S3EtpConfig::from_entry(entry)?)
     }
 
-    /// Creates a new `S3Etp` pool from a parsed [`S3EtpConfig`].
     pub fn new(config: S3EtpConfig) -> Result<Self, EtpError> {
         let tls_target = build_tls_target(&config.id, &config.host, config.tls.as_ref())?;
         let connect_timeout = Duration::from_millis(config.pool.connect_timeout_ms.max(1));
@@ -96,7 +70,6 @@ impl S3Etp {
         self.blueprint.connect_stream().await
     }
 
-    /// Pre-warms up to `baseline_slots` connections to S3.
     pub async fn warm(&self) -> Result<(), EtpError> {
         let needed = self
             .arena
@@ -139,7 +112,6 @@ impl S3Etp {
         Ok(())
     }
 
-    /// Non-blocking fast path: borrows a warm S3 lease in-place if available.
     pub fn try_acquire(self: &Arc<Self>) -> Option<S3Lease> {
         let permit = self.semaphore.try_acquire().ok()?;
         match self.arena.try_acquire_ready_slot(self.idle_timeout_secs) {
@@ -157,7 +129,6 @@ impl S3Etp {
         }
     }
 
-    /// Acquires an S3 connection lease.
     pub async fn acquire(self: &Arc<Self>) -> Result<S3Lease, EtpError> {
         let permit =
             match tokio::time::timeout(self.connect_timeout, self.semaphore.acquire()).await {
@@ -188,7 +159,6 @@ impl S3Etp {
         Ok(S3Lease::new(Arc::clone(self), slot_idx))
     }
 
-    /// Lock-free `AtomicBool` CAS background replenishment trigger.
     pub(crate) fn trigger_replenish(self: &Arc<Self>) {
         if !self.arena.try_begin_replenish() {
             return;

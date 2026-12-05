@@ -1,29 +1,3 @@
-//! Hardware-Aligned 16-Slot L1D/L3 JWKS Key Store (`jwt_auth::store`).
-//!
-//! ```text
-//!                     JWKS STORE 3-TIER MEMORY ARCHITECTURE
-//!
-//!   [T1: L1D Cache Line 0 — `DirectoryLine` (#[repr(C, align(64))], Exact 64B)]
-//!   +-------------------------------------------------------------------------+
-//!   | 0x00..0x10  tags[16]: 8-bit kid tag per slot (0x00 = Empty)             |
-//!   | 0x10..0x18  algs_packed (u64): 16 x u4 algorithm nibbles                |
-//!   | 0x18..0x1A  valid_mask (u16)  | 0x1A primary_slot (u8) | 0x1B flags(u8) |
-//!   | 0x1C        tag_shift (u8)    | 0x20..0x28 table_version_tag (u64)      |
-//!   +-------------------------------------------------------------------------+
-//!          │  (SIMD/SWAR scan `&valid_mask` + `_MM_HINT_T2` prefetch on L3)
-//!          ▼
-//!   [T2: L3 Cache Lines — Integer Metadata (#[repr(C, align(64))])]
-//!   +-------------------------------------------------------------------------+
-//!   | kid_ints:  [u64; 16]  (128B = 2 L3 lines: Trunc64(SHA256(salt || kid))) |
-//!   | key_tags:  [u64; 16]  (128B = 2 L3 lines: hash(kid_u64 || alg || key))  |
-//!   | key_spans: [KeySpan; 16] (128B = 2 L3 lines: { offset, len, sig_len })  |
-//!   +-------------------------------------------------------------------------+
-//!          │  (Only on JwtCache MISS)
-//!          ▼
-//!   [T3: Key Byte Arena]
-//!   └── key_bytes: Box<[u8]> (Contiguous PKCS#1 RSA DER | EC Point | Ed25519 | HMAC)
-//! ```
-
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
@@ -33,20 +7,14 @@ use ring::hmac;
 use super::crypto::{ALG_INVALID, JwtAlgorithm, JwtVerifyError, VerifierKey};
 use crate::error::PluginError;
 
-/// Maximum key capacity (`1` primary active key + up to `15` standby/overlap keys).
 pub const MAX_JWKS_SLOTS: usize = 16;
 
-/// `DirectoryLine::flags` bit 0: allows single static key without `kid` filter to verify any IdP `kid`.
 pub const DIR_FLAG_WILDCARD_SINGLE: u8 = 1 << 0;
 
-/// `DirectoryLine::flags` bit 1: set when key store operates in `external` mode (`etp_id`).
 pub const DIR_FLAG_EXTERNAL_MODE: u8 = 1 << 1;
 
 const DEFAULT_TAG_SHIFT: u8 = 56;
 
-/// Computes a boot-salted 64-bit integer representation of a JOSE `kid` string.
-///
-/// Uses `Trunc64(SHA-256(boot_salt || b"kid:" || raw_kid))` clamped `>= 2` so `0`/`1` remain reserved.
 #[inline]
 pub fn hash_kid_salted(raw_kid: &[u8], boot_salt: &[u8; 32]) -> u64 {
     let mut ctx = DigestContext::new(&SHA256);
@@ -64,7 +32,6 @@ const fn tag_from_kid_u64(kid_u64: u64, shift: u8) -> u8 {
     if t == 0 { 1 } else { t }
 }
 
-/// Computes a 64-bit FNV-1a version tag over `(kid_u64, alg_u4, raw_bytes)` clamped `>= 2`.
 fn compute_key_tag(kid_u64: u64, alg_u4: u8, raw_bytes: &[u8]) -> u64 {
     const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const FNV_PRIME: u64 = 0x0100_0000_01b3;
@@ -78,7 +45,6 @@ fn compute_key_tag(kid_u64: u64, alg_u4: u8, raw_bytes: &[u8]) -> u64 {
     h.max(2)
 }
 
-/// Single L1D 64-byte control directory containing bit-packed masks, `u4` algorithms, and 8-bit kid tags.
 #[repr(C, align(64))]
 #[derive(Clone, Copy)]
 pub struct DirectoryLine {
@@ -112,7 +78,6 @@ impl DirectoryLine {
     }
 }
 
-/// 8-byte pointerless slice span into [`JwksKeyTable::key_bytes`].
 #[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct KeySpan {
@@ -129,7 +94,6 @@ pub struct AlignedU64x16(pub [u64; MAX_JWKS_SLOTS]);
 #[derive(Clone, Copy)]
 pub struct AlignedSpans16(pub [KeySpan; MAX_JWKS_SLOTS]);
 
-/// Input specification used when constructing a [`JwksKeyTable`].
 #[derive(Clone)]
 pub struct KeyEntrySpec {
     pub raw_kid: Option<Box<str>>,
@@ -137,7 +101,6 @@ pub struct KeyEntrySpec {
     pub key: VerifierKey,
 }
 
-/// Cache-line aligned 16-slot key table (`1` primary active key + up to `15` standby keys).
 #[repr(C, align(64))]
 #[derive(Clone)]
 pub struct JwksKeyTable {
@@ -153,7 +116,6 @@ const _: () = assert!(std::mem::align_of::<JwksKeyTable>() == 64);
 const _: () = assert!(std::mem::offset_of!(JwksKeyTable, dir) == 0);
 
 impl JwksKeyTable {
-    /// Creates an empty key table (`valid_mask == 0`).
     pub fn empty() -> Self {
         Self {
             dir: DirectoryLine::empty(),
@@ -165,7 +127,6 @@ impl JwksKeyTable {
         }
     }
 
-    /// Creates a table containing a single static key at Slot 0 (primary, wildcard `kid`).
     pub fn with_static_key(key: VerifierKey, alg: JwtAlgorithm, boot_salt: &[u8; 32]) -> Self {
         let entry = KeyEntrySpec {
             raw_kid: None,
@@ -176,7 +137,6 @@ impl JwksKeyTable {
             .expect("single static key always fits in 16 slots")
     }
 
-    /// Builds a hardware-aligned [`JwksKeyTable`] from up to 16 key specifications.
     pub fn build_from_entries(
         entries: &[KeyEntrySpec],
         primary_slot: u8,
@@ -274,13 +234,11 @@ impl JwksKeyTable {
         })
     }
 
-    /// Returns `true` when at least one key slot is populated.
     #[inline(always)]
     pub const fn has_keys(&self) -> bool {
         self.dir.valid_mask != 0
     }
 
-    /// Extracts the 4-bit algorithm code (`0..14`) for `slot_idx` directly from L1D `algs_packed`.
     #[inline(always)]
     pub const fn alg_u4(&self, slot_idx: usize) -> u8 {
         if slot_idx >= MAX_JWKS_SLOTS {
@@ -289,7 +247,6 @@ impl JwksKeyTable {
         ((self.dir.algs_packed >> ((slot_idx & 0x0F) * 4)) & 0x0F) as u8
     }
 
-    /// Prefetches `kid_ints` L3 cache line when moving beyond L1D `DirectoryLine`.
     #[inline(always)]
     fn prefetch_l3_metadata(&self) {
         let ptr = &self.kid_ints as *const AlignedU64x16 as *const u8;
@@ -309,7 +266,6 @@ impl JwksKeyTable {
         let _ = ptr;
     }
 
-    /// Resolves a slot index via L1D tag-bitmap scan followed by L3 integer `kid_u64` equality.
     #[inline(always)]
     pub fn resolve_slot_by_kid_u64(&self, kid_u64: u64) -> Result<usize, JwtVerifyError> {
         let valid = self.dir.valid_mask;
@@ -328,7 +284,6 @@ impl JwksKeyTable {
             candidate_mask &= candidate_mask - 1;
         }
 
-        // Unpaired single static key (`popcnt(valid) == 1` + wildcard flag) accepts arbitrary `kid`
         if (valid & (valid - 1)) == 0 && (self.dir.flags & DIR_FLAG_WILDCARD_SINGLE) != 0 {
             return Ok(self.dir.primary_slot as usize);
         }
@@ -336,7 +291,6 @@ impl JwksKeyTable {
         Err(JwtVerifyError::UnknownKid)
     }
 
-    /// Returns the primary active slot index (used when JWT omits JOSE `kid`).
     #[inline(always)]
     pub fn primary_slot_idx(&self) -> Result<usize, JwtVerifyError> {
         let valid = self.dir.valid_mask;
@@ -351,11 +305,6 @@ impl JwksKeyTable {
         }
     }
 
-    /// Checks whether a cached L3 token entry's `key_tag` remains valid in this table.
-    ///
-    /// - Positive tokens carry their signing slot's `key_tag`: standby keys keep matching across rotation,
-    ///   while retired or modified keys miss immediately.
-    /// - Unbound rejects (e.g. `UnknownKid`) carry `table_version_tag`, invalidating on any table update.
     #[inline(always)]
     pub fn is_cache_tag_valid(&self, cached_tag: u64) -> bool {
         let valid = self.dir.valid_mask;
@@ -365,7 +314,6 @@ impl JwksKeyTable {
         if cached_tag == self.dir.table_version_tag {
             return true;
         }
-        // Fast path: 99.9% active traffic hits the primary key tag in 1 comparison
         let p_idx = (self.dir.primary_slot as usize) & (MAX_JWKS_SLOTS - 1);
         if self.key_tags.0[p_idx] == cached_tag && (valid & (1u16 << p_idx)) != 0 {
             return true;
@@ -381,7 +329,6 @@ impl JwksKeyTable {
         false
     }
 
-    /// Returns contiguous verification key bytes for `slot_idx` from the Key Byte Arena.
     #[inline(always)]
     pub fn key_bytes_for(&self, slot_idx: usize) -> (&[u8], usize) {
         let span = self.key_spans.0[slot_idx];
@@ -390,7 +337,6 @@ impl JwksKeyTable {
         (&self.key_bytes[start..end], span.expected_sig_len as usize)
     }
 
-    /// Returns optional precomputed HMAC key handle for `slot_idx`.
     #[inline(always)]
     pub fn hmac_key_for(&self, slot_idx: usize) -> Option<&hmac::Key> {
         self.hmac_keys
@@ -399,7 +345,6 @@ impl JwksKeyTable {
     }
 }
 
-/// Scans a 16-byte tag directory inside L1D `DirectoryLine` returning a 16-bit lane match mask.
 #[inline(always)]
 fn match_tag_mask16(tags: &[u8; MAX_JWKS_SLOTS], needle: u8) -> u16 {
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
@@ -446,32 +391,27 @@ fn match_tag_mask16(tags: &[u8; MAX_JWKS_SLOTS], needle: u8) -> u16 {
     }
 }
 
-/// Plugin-internal lock-free JWKS store wrapping [`JwksKeyTable`].
 pub struct JwksStore {
     inner: ArcSwap<JwksKeyTable>,
 }
 
 impl JwksStore {
-    /// Initializes store with an initial [`JwksKeyTable`].
     pub fn new(initial_table: JwksKeyTable) -> Self {
         Self {
             inner: ArcSwap::from_pointee(initial_table),
         }
     }
 
-    /// Lock-free read guard on active [`JwksKeyTable`].
     #[inline(always)]
     pub fn load(&self) -> arc_swap::Guard<Arc<JwksKeyTable>> {
         self.inner.load()
     }
 
-    /// Clones active `Arc<JwksKeyTable>`.
     #[inline(always)]
     pub fn load_full(&self) -> Arc<JwksKeyTable> {
         self.inner.load_full()
     }
 
-    /// Atomically swaps in `new_table` only when key material, masks, or algorithms changed.
     pub fn update(&self, new_table: JwksKeyTable) -> bool {
         let cur = self.inner.load();
         if cur.dir.table_version_tag == new_table.dir.table_version_tag
@@ -515,7 +455,6 @@ mod tests {
         assert_eq!(guard1.alg_u4(idx1), JwtAlgorithm::HS256.to_u4());
         drop(guard1);
 
-        // Rotate: kid-beta becomes primary (Slot 0), kid-alpha stays standby (Slot 1)
         let entries2 = vec![
             KeyEntrySpec {
                 raw_kid: Some("kid-beta".into()),
@@ -532,16 +471,13 @@ mod tests {
         assert!(store.update(t2));
 
         let guard2 = store.load();
-        // Standby kid-alpha cache tag stays valid across rotation!
         assert!(guard2.is_cache_tag_valid(tag_alpha));
         assert_eq!(guard2.alg_u4(0), JwtAlgorithm::HS512.to_u4());
         assert_eq!(guard2.alg_u4(1), JwtAlgorithm::HS256.to_u4());
-        // Calling update again with identical table returns false (zero swap churn)
         let t2_dup = JwksKeyTable::build_from_entries(&entries2, 0, false, true, &salt).unwrap();
         drop(guard2);
         assert!(!store.update(t2_dup));
 
-        // Rotating secret bytes under the SAME kid-alpha changes key_tag -> invalidates old cache
         let entries3 = vec![KeyEntrySpec {
             raw_kid: Some("kid-alpha".into()),
             alg: JwtAlgorithm::HS256,

@@ -1,5 +1,3 @@
-//! Velda HTTP/3 — Single-Thread Latency, Allocation & Zero-Copy Benchmark Suite.
-
 mod common;
 
 use std::time::Instant;
@@ -77,7 +75,6 @@ fn bench_huffman_codec() {
     encode_huffman(sample_raw, &mut enc_buf);
     let encoded = enc_buf.freeze();
 
-    // Huffman Encode
     let mut out_buf = BytesMut::with_capacity(128);
     ALLOCATOR.reset();
     let start = Instant::now();
@@ -96,7 +93,6 @@ fn bench_huffman_codec() {
         format_throughput(ITERS, elapsed)
     );
 
-    // Huffman Decode
     ALLOCATOR.reset();
     let start = Instant::now();
     for _ in 0..ITERS {
@@ -137,7 +133,6 @@ fn bench_qpack_codec() {
 
     const ITERS: u64 = 100_000;
 
-    // 1. QPACK Response Encoding
     let mut resp_buf = BytesMut::with_capacity(256);
     ALLOCATOR.reset();
     let start = Instant::now();
@@ -155,7 +150,6 @@ fn bench_qpack_codec() {
         format_throughput(ITERS, elapsed)
     );
 
-    // 2. QPACK Request Encoding
     let method = Method::GET;
     let uri: Uri = "https://example.com/api/v1/bench".parse().unwrap();
     let mut req_buf = BytesMut::with_capacity(256);
@@ -176,7 +170,6 @@ fn bench_qpack_codec() {
         format_throughput(ITERS, elapsed)
     );
 
-    // 3. QPACK Decoding (Response)
     let resp_slice = resp_buf.freeze();
     ALLOCATOR.reset();
     let start = Instant::now();
@@ -193,7 +186,6 @@ fn bench_qpack_codec() {
         format_throughput(ITERS, elapsed)
     );
 
-    // 4. QPACK Decoding (Request)
     let req_slice = req_buf.freeze();
     ALLOCATOR.reset();
     let start = Instant::now();
@@ -222,7 +214,6 @@ fn bench_frame_codec() {
     let payload = Bytes::from_static(&[0xaa; 1024]);
     let frame = Http3Frame::Data(payload);
 
-    // Frame Encode
     let mut buf = BytesMut::with_capacity(2048);
     ALLOCATOR.reset();
     let start = Instant::now();
@@ -240,7 +231,6 @@ fn bench_frame_codec() {
         format_throughput(ITERS, elapsed)
     );
 
-    // Frame Decode
     let mut sample_bytes = BytesMut::new();
     encode_frame(&frame, &mut sample_bytes);
     let frozen = sample_bytes.freeze();

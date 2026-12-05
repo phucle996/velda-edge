@@ -1,5 +1,3 @@
-//! Flat protocol pipelines: each module represents an isolated, self-contained protocol pipeline.
-
 pub mod grpc;
 pub mod http1;
 pub mod http2;
@@ -9,11 +7,8 @@ pub mod mirror;
 
 pub use l4::{tcp, udp};
 
-/// Canonical request correlation ID header propagated across downstream pipelines.
 pub use velda_core::buffer::header::X_REQUEST_ID;
 
-/// Zero-allocation scalar transfer summary returned on stack by isolated protocol pipes
-/// to their `downstream.rs` workflow owner for metrics and access log emission.
 #[derive(Debug, Clone, Copy)]
 pub struct PipeOutcome {
     pub bytes_rx: u64,
@@ -24,7 +19,6 @@ pub struct PipeOutcome {
 }
 
 impl PipeOutcome {
-    /// Constructs a standard HTTP pipe outcome.
     #[inline(always)]
     pub const fn http(
         bytes_rx: u64,
@@ -41,7 +35,6 @@ impl PipeOutcome {
         }
     }
 
-    /// Constructs a gRPC pipe outcome carrying canonical wire `grpc-status`.
     #[inline(always)]
     pub const fn grpc(
         grpc_status: velda_grpc::GrpcStatus,
@@ -60,7 +53,6 @@ impl PipeOutcome {
     }
 }
 
-/// Maps an HTTP response status (e.g., from a plugin `Action::Respond`) to canonical [`velda_core::InternalStatus`].
 #[inline(always)]
 pub const fn internal_status_from_http(status: http::StatusCode) -> velda_core::InternalStatus {
     use http::StatusCode;
@@ -90,7 +82,6 @@ pub const fn internal_status_from_http(status: http::StatusCode) -> velda_core::
     }
 }
 
-/// Maps a canonical gRPC status (e.g., from a plugin `Action::Respond`) to [`velda_core::InternalStatus`].
 #[inline(always)]
 pub const fn internal_status_from_grpc(
     status: velda_grpc::GrpcStatus,
@@ -118,7 +109,6 @@ pub const fn internal_status_from_grpc(
     }
 }
 
-/// Zero-cost RAII guard tracking global L4 TCP connection open/close lifecycle.
 pub struct ConnMetricGuard;
 
 impl ConnMetricGuard {
@@ -150,7 +140,6 @@ use velda_sock::{Connection, Datagram, UdpSocket};
 use crate::runtime::SharedRuntime;
 use crate::runtime::pipeline::{TcpPipeline, UdpPipeline};
 
-/// Downstream connection metadata capturing network endpoints and listener identity.
 #[derive(Debug, Clone)]
 pub struct DownstreamMeta {
     pub listener_id: Arc<str>,
@@ -168,7 +157,6 @@ pub struct DownstreamMeta {
 }
 
 impl DownstreamMeta {
-    /// Creates and pre-computes downstream metadata and static header values once per TCP connection.
     pub fn new(
         listener_id: Arc<str>,
         peer: SocketAddr,
@@ -204,7 +192,6 @@ impl DownstreamMeta {
         }
     }
 
-    /// Attaches 64-bit JA4 fingerprint and 16-bit structural `tls_traits` extracted from ClientHello.
     #[inline(always)]
     pub fn with_tls_signals(mut self, ja4: u64, tls_traits: u16) -> Self {
         self.ja4 = ja4;
@@ -212,7 +199,6 @@ impl DownstreamMeta {
         self
     }
 
-    /// Injects downstream connection-level headers (e.g. Alt-Svc) into response headers if not already present.
     #[inline]
     pub fn inject_response_headers(&self, headers: &mut velda_core::HeaderWorkspace) {
         if let Some(ref alt_svc) = self.alt_svc_header
@@ -223,21 +209,13 @@ impl DownstreamMeta {
     }
 }
 
-/// Boxed thread-safe future alias for pre-bound pipeline runners.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Dedicated, specialized pipeline runner pre-bound to a specific TCP listener.
 pub type DedicatedTcpRunner = Arc<dyn Fn(Connection) -> BoxFuture<'static, ()> + Send + Sync>;
 
-/// Dedicated, specialized pipeline runner pre-bound to a specific UDP listener.
 pub type DedicatedUdpRunner =
     Arc<dyn Fn(Arc<str>, Arc<UdpSocket>, Datagram) -> BoxFuture<'static, ()> + Send + Sync>;
 
-/// Pre-resolves and compiles a dedicated TCP pipeline runner for the specified listener.
-///
-/// Executed strictly on the cold configuration path (during listener bind / reconcile),
-/// completely eliminating runtime HashMap lookups, Arc cloning, and enum pattern matching
-/// from the connection accept loop.
 pub fn build_tcp_pipeline_runner(listener_id: &str, runtime: SharedRuntime) -> DedicatedTcpRunner {
     let lid: Arc<str> = Arc::from(listener_id);
     let pipeline = {
@@ -369,11 +347,6 @@ pub fn build_tcp_pipeline_runner(listener_id: &str, runtime: SharedRuntime) -> D
     }
 }
 
-/// Pre-resolves and compiles a dedicated UDP pipeline runner for the specified listener.
-///
-/// Executed strictly on the cold configuration path (during socket bind / reconcile),
-/// completely eliminating runtime HashMap lookups, Arc cloning, and enum pattern matching
-/// from line-rate UDP datagram ingestion.
 pub fn build_udp_pipeline_runner(listener_id: &str, runtime: SharedRuntime) -> DedicatedUdpRunner {
     let lid: Arc<str> = Arc::from(listener_id);
     let pipeline = {
@@ -453,7 +426,6 @@ pub fn build_udp_pipeline_runner(listener_id: &str, runtime: SharedRuntime) -> D
     }
 }
 
-/// Internal configuration bundle for the unified HTTP auto stream worker.
 #[derive(Clone)]
 struct HttpAutoConfig {
     http1_config: velda_http1::config::Http1Config,
@@ -464,10 +436,6 @@ struct HttpAutoConfig {
     sampling: velda_observability::sampling::TelemetrySampling,
 }
 
-/// Unified HTTP stream worker for listeners declaring the `http` family.
-///
-/// Under TLS, negotiates ALPN strictly within the HTTP family ("h2" -> HTTP/2, "http/1.1" -> HTTP/1.1).
-/// Under cleartext, falls back directly to the HTTP/1.1 stream loop.
 async fn handle_http_auto_stream(
     connection: Connection,
     listener_id: Arc<str>,
@@ -514,7 +482,6 @@ async fn handle_http_auto_stream(
             velda_observability::global_metrics()
                 .global()
                 .tls_handshake_success();
-            // Zero-allocation ALPN extraction avoiding SNI String and peer certificate cloning
             let alpn = velda_tls::TlsServerEngine::extract_alpn(&tls_stream);
             tracing::debug!(
                 listener = %listener_id,
@@ -533,8 +500,6 @@ async fn handle_http_auto_stream(
             )
             .with_tls_signals(ja4, tls_traits);
 
-            // ALPN demuxing strictly within the HTTP protocol family.
-            // When ALPN is omitted by the client, default to HTTP/1.1 as per RFC 7301.
             match alpn.as_deref() {
                 Some("h2") => {
                     http2::run_http2_loop(

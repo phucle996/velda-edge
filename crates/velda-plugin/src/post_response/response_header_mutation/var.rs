@@ -1,45 +1,21 @@
-//! Dynamic Response Variables and Value Specifications (`response_header_mutation::var`).
-//!
-//! ```text
-//!   Config string ──► ResponseHeaderValueSpec::parse()
-//!         ├─► "$$"                        ──► Static("$")
-//!         ├─► "$request_id"               ──► Variable(RequestId)
-//!         ├─► "$status"                   ──► Variable(Status)
-//!         ├─► "$timestamp_epoch"          ──► Variable(TimestampEpoch)
-//!         └─► literal text                ──► Static(HeaderValue)
-//! ```
-//!
-//! Dynamic variables (`$request_id`, `$status`, `$timestamp_epoch`) are copied or formatted
-//! directly into [`velda_core::buffer::header::HeaderWorkspace`]: `$request_id` clones the
-//! incoming `x-request-id` header value directly without re-formatting.
-
 use http::header::HeaderValue;
 
 use crate::error::PluginError;
 
-/// Dynamic runtime variables evaluated against outgoing response and incoming request workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResponseDynamicVar {
-    /// Incoming `x-request-id` header value from `req_headers`.
     RequestId,
-    /// HTTP status code as a 16-bit integer (e.g. `200`, `404`).
     Status,
-    /// Coarse UNIX epoch timestamp in seconds (`req_headers.ingress_time_sec`).
     TimestampEpoch,
 }
 
-/// Specification for response header values: pre-compiled static value or dynamic variable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResponseHeaderValueSpec {
-    /// Static header value pre-computed at configuration compile time.
     Static(HeaderValue),
-    /// Dynamic variable resolved per response on the hot path as an arithmetic value.
     Variable(ResponseDynamicVar),
 }
 
 impl ResponseHeaderValueSpec {
-    /// Parses a header value specification from a string.
-    /// Supports `$$` to escape a literal `$`.
     pub fn parse(s: &str) -> Result<Self, PluginError> {
         if let Some(rest) = s.strip_prefix('$') {
             if rest == "$" {

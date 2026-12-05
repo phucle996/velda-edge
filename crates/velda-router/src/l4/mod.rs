@@ -1,5 +1,3 @@
-//! Layer 4 (TCP and UDP) routing domain models and lookup tables.
-
 pub mod tcp;
 pub mod udp;
 

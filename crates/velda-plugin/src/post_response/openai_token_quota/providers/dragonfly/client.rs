@@ -1,12 +1,3 @@
-//! DragonflyDB Lua-Free RESP2 Pipelined Micro-Quota Lease (`DECRBY` + compensating `INCRBY`)
-//! over a single shared-nothing [`DragonflyEtp`] endpoint (`client.rs`).
-//!
-//! ```text
-//!   flush_batch(&etp, slots, batch, batch_i64)
-//!     ├── pipelined DECRBY batch (1 RTT) -> compute (leased, refund)
-//!     └── if any refund > 0 -> pipelined INCRBY refund -> update UsageSlot atomics
-//! ```
-
 use std::io::ErrorKind;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

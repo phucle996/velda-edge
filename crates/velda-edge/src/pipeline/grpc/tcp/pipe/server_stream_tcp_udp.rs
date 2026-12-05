@@ -1,10 +1,3 @@
-//! Layer 7 gRPC over TCP to UDP (QUIC) Server Streaming Bridge Pipeline.
-//!
-//! Handles server streaming RPCs where downstream gRPC requests over TCP / HTTP/2
-//! are bridged and forwarded over upstream gRPC UDP / QUIC connections.
-//!
-//! Self-contained pipeline adhering to the Hourglass Architecture & Flat Workflow.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,7 +11,6 @@ use velda_grpc::udp::client::connector::GrpcUdpClient;
 use crate::pipeline::PipeOutcome;
 use crate::upstream::GrpcUdpUpstream;
 
-/// Dispatches a server-streaming gRPC call over UDP / QUIC.
 async fn pipe_server_stream_udp(
     client: &GrpcUdpClient,
     req: &L7Request,
@@ -43,7 +35,6 @@ async fn pipe_server_stream_udp(
         .map_err(|_| GrpcOutcome::Timeout)?
 }
 
-/// Serves a server-streaming gRPC request over TCP bridged to a gRPC UDP / QUIC backend.
 pub async fn serve(
     mut server_stream: GrpcServerStream,
     upstream: &Arc<GrpcUdpUpstream>,
@@ -102,7 +93,6 @@ pub async fn serve(
 
     let mut pipe_res = pipe_server_stream_udp(&client, &l7_req, config).await;
 
-    // 1-Shot Self-Healing Retry
     if let Err(ref e) = pipe_res
         && e.is_stale_or_refused()
     {

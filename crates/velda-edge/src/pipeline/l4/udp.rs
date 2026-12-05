@@ -1,10 +1,3 @@
-//! Layer 4 (L4) raw UDP datagram proxying.
-//!
-//! Supports:
-//! - **Unidirectional proxying**: Direct fire-and-forget datagram forwarding.
-//! - **Bidirectional proxying**: Stateful flow/session tracking via [`UdpSessionTable`]
-//!   with ephemeral upstream sockets, automatic response routing back to client, and two-tier idle eviction.
-
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hash};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -17,21 +10,15 @@ use crate::runtime::Runtime;
 use crate::runtime::pipeline::L4UdpConfig;
 use crate::upstream::RawUpstream;
 
-/// Unique identifier for an active client flow in the L4 UDP session table.
 #[derive(Debug, Clone)]
 pub struct UdpSessionKey {
-    /// Ingress listener identifier accepting the client flow.
     pub listener_id: Arc<str>,
-    /// Client remote IPv4-mapped/IPv6 address as raw `u128`.
     pub client_ip: u128,
-    /// Client remote port in network byte order (big-endian).
     pub client_port_be: u16,
-    /// Opt-in payload token (e.g. Game ticket / Match ID / QUIC connection ID).
     pub token: Option<u64>,
 }
 
 impl UdpSessionKey {
-    /// Creates a pure L4 session key identified strictly by listener and client `(ip, port_be)`.
     #[inline]
     pub fn peer(listener_id: Arc<str>, client_ip: u128, client_port_be: u16) -> Self {
         Self {
@@ -42,7 +29,6 @@ impl UdpSessionKey {
         }
     }
 
-    /// Creates an opt-in session key identified by listener and payload session token.
     #[inline]
     pub fn token(listener_id: Arc<str>, client_ip: u128, client_port_be: u16, token: u64) -> Self {
         Self {
@@ -89,17 +75,13 @@ impl Hash for UdpSessionKey {
     }
 }
 
-/// Active session entry storing the upstream delivery channel and dynamic `(ip, port_be)` peer.
 #[derive(Clone)]
 pub struct UdpSessionEntry {
-    /// Channel sender transmitting incoming datagrams to the session worker task.
     pub sender: tokio::sync::mpsc::Sender<bytes::Bytes>,
-    /// Dynamic client peer `(ip, port_be)` (supports seamless NAT rebinding and network migration).
     pub peer: Arc<parking_lot::RwLock<(u128, u16)>>,
 }
 
 impl UdpSessionEntry {
-    /// Creates a new session entry with the initial client `(ip, port_be)`.
     #[inline]
     pub fn new(
         sender: tokio::sync::mpsc::Sender<bytes::Bytes>,
@@ -112,7 +94,6 @@ impl UdpSessionEntry {
         }
     }
 
-    /// Updates the client peer `(ip, port_be)` if it has changed (e.g. NAT rebinding).
     #[inline]
     pub fn update_peer_if_changed(&self, new_ip: u128, new_port_be: u16) {
         let new_peer = (new_ip, new_port_be);
@@ -125,37 +106,24 @@ impl UdpSessionEntry {
     }
 }
 
-/// Result of acquiring or registering a session slot in [`UdpSessionTable`].
 pub enum SessionAcquisition {
-    /// An existing active session channel is already running.
     Existing(tokio::sync::mpsc::Sender<bytes::Bytes>),
-    /// A new session was atomically registered; the caller must drive the receive loop.
     Created {
-        /// Sender handle stored in the session table.
         sender: tokio::sync::mpsc::Sender<bytes::Bytes>,
-        /// Receiver channel to consume incoming client datagrams.
         rx: tokio::sync::mpsc::Receiver<bytes::Bytes>,
     },
-    /// The session table has reached its maximum configured capacity.
     CapacityExceeded,
 }
 
-/// Per-session bounded mpsc channel capacity for queuing datagrams to the session task.
 pub const UDP_SESSION_CHANNEL_CAPACITY: usize = 128;
-/// Minimum number of hash shards in the UDP session table.
 pub const MIN_SESSION_SHARDS: usize = 4;
-/// Maximum number of hash shards in the UDP session table.
 pub const MAX_SESSION_SHARDS: usize = 64;
-/// Baseline concurrent UDP session allowance scaled per worker thread.
 pub const SESSIONS_PER_WORKER: usize = 16_384;
-/// Global minimum bound for total allowable active UDP sessions.
 pub const MIN_GLOBAL_SESSIONS: usize = 16_384;
-/// Global maximum bound for total allowable active UDP sessions.
 pub const MAX_GLOBAL_SESSIONS: usize = 131_072;
 
 pub type UdpSessionShard = RwLock<FxHashMap<UdpSessionKey, UdpSessionEntry>>;
 
-/// In-memory sharded session table tracking active bidirectional L4 UDP flows with zero cross-client contention.
 pub struct UdpSessionTable {
     shards: Box<[UdpSessionShard]>,
     hash_builder: RandomState,
@@ -171,7 +139,6 @@ impl Default for UdpSessionTable {
 }
 
 impl UdpSessionTable {
-    /// Creates a new sharded UDP session table scaled to hardware topology.
     pub fn new() -> Self {
         let count = velda_core::hardware::global_hardware_topology()
             .worker_threads
@@ -187,7 +154,6 @@ impl UdpSessionTable {
         Self::with_capacity(count, max_sessions)
     }
 
-    /// Creates a new sharded UDP session table with explicit shard count and capacity limit.
     pub fn with_capacity(shards_count: usize, max_sessions: usize) -> Self {
         let count = shards_count.max(1).next_power_of_two();
         let shards = (0..count)
@@ -210,20 +176,15 @@ impl UdpSessionTable {
         &self.shards[idx]
     }
 
-    /// Returns the maximum allowable active sessions across this table.
     #[inline]
     pub fn max_sessions(&self) -> usize {
         self.max_sessions
     }
 
-    /// Atomically retrieves an existing session or registers a new session slot within `max_sessions`.
-    ///
-    /// Eliminates TOCTOU race conditions and rejects new sessions when the effective capacity is reached.
     pub fn get_or_create(&self, key: &UdpSessionKey, max_sessions: usize) -> SessionAcquisition {
         let shard = self.shard_for(key);
         let cap = max_sessions.min(self.max_sessions);
 
-        // 1. Read-lock fast path: return active session without allocating
         if let Ok(guard) = shard.read() {
             if let Some(entry) = guard.get(key).filter(|e| !e.sender.is_closed()) {
                 entry.update_peer_if_changed(key.client_ip, key.client_port_be);
@@ -234,7 +195,6 @@ impl UdpSessionTable {
             }
         }
 
-        // 2. Write-lock slow path: register or refresh channel slot atomically
         let Ok(mut guard) = shard.write() else {
             return SessionAcquisition::CapacityExceeded;
         };
@@ -258,7 +218,6 @@ impl UdpSessionTable {
         SessionAcquisition::Created { sender: tx, rx }
     }
 
-    /// Fast-path packet forwarding under the shard read lock without cloning `Sender` or `Arc<RwLock<(u128, u16)>>`.
     #[inline]
     pub fn try_forward(
         &self,
@@ -283,7 +242,6 @@ impl UdpSessionTable {
         }
     }
 
-    /// Retrieves an active sender channel for the given session key.
     pub fn get_sender(
         &self,
         key: &UdpSessionKey,
@@ -296,7 +254,6 @@ impl UdpSessionTable {
         }
     }
 
-    /// Retrieves the active session entry for the given session key.
     pub fn get_session(&self, key: &UdpSessionKey) -> Option<UdpSessionEntry> {
         let entry = self.shard_for(key).read().ok()?.get(key).cloned()?;
         if entry.sender.is_closed() {
@@ -306,13 +263,11 @@ impl UdpSessionTable {
         }
     }
 
-    /// Retrieves the shared dynamic peer `(ip, port_be)` handle for the given session key.
     pub fn get_peer(&self, key: &UdpSessionKey) -> Option<Arc<parking_lot::RwLock<(u128, u16)>>> {
         let entry = self.shard_for(key).read().ok()?.get(key).cloned()?;
         Some(entry.peer)
     }
 
-    /// Seamlessly updates the client peer `(ip, port_be)` for an active session (e.g. NAT rebinding).
     pub fn update_peer(&self, key: &UdpSessionKey, new_ip: u128, new_port_be: u16) -> bool {
         if let Some(entry) = self.get_session(key) {
             entry.update_peer_if_changed(new_ip, new_port_be);
@@ -322,13 +277,11 @@ impl UdpSessionTable {
         }
     }
 
-    /// Inserts an active session into the appropriate shard (defaults peer to `(key.client_ip, key.client_port_be)`).
     pub fn insert(&self, key: UdpSessionKey, sender: tokio::sync::mpsc::Sender<bytes::Bytes>) {
         let entry = UdpSessionEntry::new(sender, key.client_ip, key.client_port_be);
         self.insert_entry(key, entry);
     }
 
-    /// Inserts an active session entry into the appropriate shard.
     pub fn insert_entry(&self, key: UdpSessionKey, entry: UdpSessionEntry) {
         if let Ok(mut lock) = self.shard_for(&key).write()
             && lock.insert(key, entry).is_none()
@@ -337,7 +290,6 @@ impl UdpSessionTable {
         }
     }
 
-    /// Removes a session from the table upon completion or idle timeout.
     pub fn remove(&self, key: &UdpSessionKey) {
         let shard = self.shard_for(key);
         if let Ok(mut lock) = shard.write()
@@ -347,18 +299,15 @@ impl UdpSessionTable {
         }
     }
 
-    /// Returns the number of currently active UDP sessions across all shards.
     #[inline]
     pub fn active_session_count(&self) -> usize {
         self.active_sessions.load(Ordering::Acquire)
     }
 
-    /// Sets the maximum allowable active sessions.
     pub fn set_max_sessions(&mut self, max: usize) {
         self.max_sessions = max;
     }
 
-    /// Clears all sessions across all shards.
     pub fn clear(&self) {
         for shard in self.shards.iter() {
             if let Ok(mut lock) = shard.write() {
@@ -371,12 +320,10 @@ impl UdpSessionTable {
 
 static GLOBAL_UDP_SESSIONS: OnceLock<UdpSessionTable> = OnceLock::new();
 
-/// Returns a reference to the global UDP session table.
 pub fn get_udp_session_table() -> &'static UdpSessionTable {
     GLOBAL_UDP_SESSIONS.get_or_init(UdpSessionTable::new)
 }
 
-/// Handles raw UDP L4 datagrams with support for both unidirectional and bidirectional flows.
 pub async fn handle_l4_udp(
     listener_id: Arc<str>,
     socket: Arc<UdpSocket>,
@@ -384,8 +331,6 @@ pub async fn handle_l4_udp(
     config: L4UdpConfig,
     rt: &Runtime,
 ) {
-    // 1. Ingress Validation & Anti-Reflection Filter: Drop port 0, unspecified, multicast, broadcast,
-    // or self-directed loopback datagrams to prevent UDP ping-pong reflection amplification loops.
     let client_addr = velda_sock::raw_to_socket_addr(datagram.peer_ip, datagram.peer_port_be);
     let local_addr = velda_sock::raw_to_socket_addr(datagram.local_ip, datagram.local_port_be);
     let client_ip = client_addr.ip();
@@ -404,7 +349,6 @@ pub async fn handle_l4_udp(
         return;
     }
 
-    // 2. Resource Saturation Circuit Breaker (Overload Protection)
     let overload_lvl = rt.overload.level();
     if overload_lvl.is_shedding() {
         velda_observability::global_metrics()
@@ -421,7 +365,6 @@ pub async fn handle_l4_udp(
 
     let initial_data = datagram.into_bytes();
 
-    // 3. Route Resolution (O(1) in-memory lookup)
     let Some(route) = rt.router.route_udp(velda_core::fnv1a_hash_32(&listener_id)) else {
         tracing::warn!(
             listener = %listener_id,
@@ -431,8 +374,6 @@ pub async fn handle_l4_udp(
         return;
     };
 
-    // 4. Session Key Construction (Opt-in Token Affinity vs Pure L4 Client Address)
-    // Move `listener_id` directly into `key` to avoid an atomic refcount increment on every packet.
     let (client_ip_u128, client_port_be) = velda_sock::socket_addr_to_raw(client_addr);
     let token = route.session_affinity.extract_token(&initial_data);
     let key = match token {
@@ -441,8 +382,6 @@ pub async fn handle_l4_udp(
     };
     let session_table = get_udp_session_table();
 
-    // 5. Fast Path: Check existing bidirectional session immediately under shard read guard.
-    // Zero Arc clones on the hot path; updates downstream peer only after successful enqueue.
     let initial_data =
         match session_table.try_forward(&key, client_ip_u128, client_port_be, initial_data) {
             Ok(true) => return,
@@ -457,7 +396,6 @@ pub async fn handle_l4_udp(
             Err(recovered) => recovered,
         };
 
-    // 6. Upstream Backend Resolution (Lock-free in-memory lookup)
     let Some(raw_upstream) = rt.upstreams.raw.get(route.upstream_id) else {
         tracing::error!(
             listener = %key.listener_id,
@@ -469,7 +407,6 @@ pub async fn handle_l4_udp(
         return;
     };
 
-    // 7. Dispatch to dedicated L4 UDP pipe strategy
     match raw_upstream.as_ref() {
         RawUpstream::Udp(upstream) => {
             super::pipe::udp_udp::serve(socket, upstream, key, initial_data, route, &config).await;
@@ -514,20 +451,17 @@ mod tests {
         };
         assert_eq!(table.active_session_count(), 2);
 
-        // Third session must hit capacity limit
         match table.get_or_create(&key3, cap) {
             SessionAcquisition::CapacityExceeded => {}
             _ => panic!("Expected CapacityExceeded for key3 when max_sessions=2"),
         }
         assert_eq!(table.active_session_count(), 2);
 
-        // Existing active session should still be retrievable
         match table.get_or_create(&key1, cap) {
             SessionAcquisition::Existing(_) => {}
             _ => panic!("Expected Existing for key1"),
         }
 
-        // After removal of key1, slot is available
         table.remove(&key1);
         assert_eq!(table.active_session_count(), 1);
 
@@ -537,9 +471,7 @@ mod tests {
         };
         assert_eq!(table.active_session_count(), 2);
 
-        // Test stale session replacement: drop rx3
         drop(_rx3);
-        // key3 is now closed, calling get_or_create(&key3) should replace in-place
         let (_rx3_new, _tx3_new) = match table.get_or_create(&key3, cap) {
             SessionAcquisition::Created { sender, rx } => (rx, sender),
             _ => panic!("Expected Created (in-place replacement) for stale key3"),
@@ -562,7 +494,6 @@ mod tests {
 
     #[test]
     fn test_udp_session_table_max_sessions_override() {
-        // Table capacity is 100, but per-listener config limit is 1
         let table = UdpSessionTable::with_capacity(4, 100);
         let lo = velda_core::lut::ip::v4_to_u128(0x7F00_0001);
         let key1 = UdpSessionKey::peer(Arc::from("l1"), lo, 20001u16.to_be());
@@ -574,7 +505,6 @@ mod tests {
         }
         assert_eq!(table.active_session_count(), 1);
 
-        // key2 should hit per-listener limit of 1
         match table.get_or_create(&key2, 1) {
             SessionAcquisition::CapacityExceeded => {}
             _ => panic!("Expected key2 to exceed per-listener capacity"),
@@ -592,7 +522,6 @@ mod tests {
         let key_a = UdpSessionKey::peer(Arc::clone(&listener), ip_a, port_a);
         let key_b = UdpSessionKey::peer(Arc::clone(&listener), ip_b, port_b);
 
-        // Pure L4 keys with different client addresses must not be equal
         assert_ne!(key_a, key_b);
 
         let table = UdpSessionTable::with_capacity(4, 100);
@@ -606,17 +535,14 @@ mod tests {
     fn test_udp_session_affinity_token_extraction() {
         use velda_router::UdpSessionAffinity;
 
-        // Default pure L4 extracts nothing
         let default_affinity = UdpSessionAffinity::ClientAddr;
         let payload = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09];
         assert_eq!(default_affinity.extract_token(&payload), None);
 
-        // Token affinity at offset 0, len 4 (u32 LE)
         let token_affinity = UdpSessionAffinity::PayloadToken { offset: 0, len: 4 };
         let tok = token_affinity.extract_token(&payload).unwrap();
         assert_eq!(tok, u32::from_le_bytes([0x01, 0x02, 0x03, 0x04]) as u64);
 
-        // Token affinity at offset 2, len 8 (u64 LE)
         let token_affinity_64 = UdpSessionAffinity::PayloadToken { offset: 2, len: 8 };
         let payload_64 = [0xAA, 0xBB, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
         let tok_64 = token_affinity_64.extract_token(&payload_64).unwrap();
@@ -625,7 +551,6 @@ mod tests {
             u64::from_le_bytes([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88])
         );
 
-        // Insufficient payload length returns None
         let short_payload = [0x01, 0x02];
         assert_eq!(token_affinity_64.extract_token(&short_payload), None);
     }
@@ -636,7 +561,7 @@ mod tests {
         let (init_ip, init_port_be) =
             velda_sock::socket_addr_to_raw("192.168.1.50:41234".parse::<SocketAddr>().unwrap());
         let (mig_ip, mig_port_be) =
-            velda_sock::socket_addr_to_raw("100.64.0.1:58999".parse::<SocketAddr>().unwrap()); // NAT rebind
+            velda_sock::socket_addr_to_raw("100.64.0.1:58999".parse::<SocketAddr>().unwrap());
         let match_ticket: u64 = 0xCAFEBABE_DEADBEEF;
 
         let key_initial =
@@ -644,12 +569,10 @@ mod tests {
         let key_migrated =
             UdpSessionKey::token(Arc::clone(&listener), mig_ip, mig_port_be, match_ticket);
 
-        // With token affinity, both keys represent the identical game session despite address drift!
         assert_eq!(key_initial, key_migrated);
 
         let table = UdpSessionTable::with_capacity(4, 100);
 
-        // 1. Initial player connects
         let rx = match table.get_or_create(&key_initial, 100) {
             SessionAcquisition::Created { rx, .. } => rx,
             _ => panic!("Expected session creation"),
@@ -659,18 +582,14 @@ mod tests {
         let peer_handle = table.get_peer(&key_initial).unwrap();
         assert_eq!(*peer_handle.read(), (init_ip, init_port_be));
 
-        // 2. Client encounters NAT port rebind or WiFi -> 5G network migration
-        // Gateway receives packet from new migrated_client carrying the same match_ticket
         let session = table
             .get_session(&key_migrated)
             .expect("Session must exist");
         session.update_peer_if_changed(mig_ip, mig_port_be);
 
-        // 3. Dynamic peer address is updated seamlessly without tearing down the stream or channel
         assert_eq!(*peer_handle.read(), (mig_ip, mig_port_be));
         assert_eq!(table.active_session_count(), 1);
 
-        // Retain rx to verify channel was undisturbed
         drop(rx);
     }
 }

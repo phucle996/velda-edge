@@ -1,19 +1,10 @@
-//! Layer 4 TCP Upstream managing connection lifecycle and stream dispatch.
-//!
-//! Enforces Rule 2.8 by delegating all raw socket creation, Linux setsockopt flags,
-//! and transport handshakes to `super::tcp_connector`. Upstream strictly owns
-//! target endpoint selection, health state, and stream dispatch.
-
 use tokio::net::TcpStream;
 
 use super::tcp_connector::connect_tcp_stream;
 use crate::error::EdgeError;
 use crate::upstream::lb::EdgeUpstream;
 
-/// Layer 4 TCP Upstream managing connection acquisition and stream forwarding.
 pub struct TcpUpstream {
-    /// [PRE-COMPILED]: Pre-assembled upstream core holding discovery, health tracker,
-    /// timeouts, and the selected `LbAlgorithm` enum variant.
     inner: EdgeUpstream,
     last_probe_sec: std::sync::atomic::AtomicU64,
 }
@@ -27,7 +18,6 @@ impl std::fmt::Debug for TcpUpstream {
 }
 
 impl TcpUpstream {
-    /// Creates a new [`TcpUpstream`] instance.
     pub fn new(inner: EdgeUpstream) -> Self {
         Self {
             inner,
@@ -35,19 +25,16 @@ impl TcpUpstream {
         }
     }
 
-    /// Returns the upstream unique identifier.
     #[inline]
     pub fn id(&self) -> &str {
         self.inner.id()
     }
 
-    /// Returns the upstream timeouts.
     #[inline]
     pub fn timeouts(&self) -> velda_upstream::UpstreamTimeouts {
         *self.inner.timeouts()
     }
 
-    /// Hands off downstream byte forwarding to an acquired upstream backend connection.
     pub async fn dispatch_stream<F, Fut, T, E>(&self, pipe: F) -> Result<T, EdgeError>
     where
         F: FnOnce(TcpStream) -> Fut,
@@ -71,7 +58,6 @@ impl TcpUpstream {
             .map_err(|e| EdgeError::Upstream(e.to_string()))
     }
 
-    /// Performs periodic active health check across all physical endpoints for `lane`.
     pub async fn check_active_health(&self, _lane: usize) {
         let health = self.inner.health();
         let active_cfg = match health.config().active.as_ref() {

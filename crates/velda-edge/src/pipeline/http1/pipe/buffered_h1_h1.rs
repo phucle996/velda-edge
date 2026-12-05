@@ -1,31 +1,3 @@
-//! # Pipeline Strategy: `buffered_h1_h1`
-//! ## L7 HTTP/1.1 Downstream ---> L7 HTTP/1.1 Upstream (Buffered Request-Response)
-//!
-//! ```text
-//! [ Downstream Client (H1) ]          [ Velda Worker (Local Core) ]          [ Upstream Backend (H1) ]
-//!            │                                      │                                    │
-//!            │── 1. Request Head (Expect: 100) ────►│                                    │
-//!            │◄─ 2. 100 Continue (unblock) ─────────┤                                    │
-//!            │── 3. Body Stream (into RAM slab) ───►│ ──► [ RAM Slab Pool ]              │
-//!            │                                      │     (Backend socket NOT leased!)   │
-//!            │                                      │                                    │
-//!            │                                      │── 4. acquire() ───────────────────►│ (Lease pooled socket)
-//!            │                                      │── 5. Request Head + Body ─────────►│
-//!            │                                      │◄─ 6. Response Head + Framing ──────┤
-//!            │                                      │◄─ 7. Response Body Stream ─────────┤
-//!            │                                      │                                    │
-//!            │                                      ├── 8. Run Post-Response Plugins     │
-//!            │                                      │── 9. DROP UPSTREAM LEASE ─────────►│ (Socket returned to pool!)
-//!            │◄─ 10. writev [ Head + Body ] ────────┤                                    │
-//!            ▼                                      ▼                                    ▼
-//! ```
-//!
-//! ### Microarchitectural Invariants:
-//! - **Anti-Slowloris**: Downstream body 100% buffered into RAM before upstream lease.
-//! - **Early Lease Drop**: Upstream socket released back to pool BEFORE downstream writev begins.
-//! - **Zero-Copy Egress**: Vectored write (`write_vectored`) transmits response head + body in 1 syscall.
-//! - **1-Shot Self-Healing**: Transparently retries on a fresh connection if leased pooled socket is stale.
-
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -238,7 +210,6 @@ fn read_remaining_response_body<'a>(
     })
 }
 
-/// Serves a buffered HTTP/1.1 request-response transaction forwarded to an HTTP/1.1 backend.
 pub async fn serve<IO>(
     conn: &mut Http1ServerConnection<IO>,
     mut req_head: Http1ServerRequestHead,
@@ -251,8 +222,6 @@ pub async fn serve<IO>(
 where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    // 1-3. Empty body fast-path (GET/HEAD/DELETE) executes synchronously with 0 .await;
-    // non-empty uploads & Expect: 100-continue isolate their async frames into a boxed helper.
     let body = if framing == Http1BodyFraming::Empty {
         velda_core::Body::Empty
     } else {
@@ -294,7 +263,6 @@ where
     };
     sanitize_headers(&mut req.headers);
 
-    // 5. Execute full Upstream transaction guarded by an authoritative end-to-end deadline
     let mut lease_guard = LeaseGuard::new(upstream_lease);
     let mut fresh_endpoint = None;
     let upstream_write_buf = &mut conn.upstream_write_buf;
@@ -302,7 +270,6 @@ where
     let req_sleep = &mut conn.req_sleep;
     let req_deadline_sec = &mut conn.req_deadline_sec;
     let upstream_exchange = async {
-        // Send request and read response head with cold-isolated retry on stale pooled connection
         let first_res = {
             send_request_parts(
                 &req.method,
@@ -357,7 +324,6 @@ where
             }
         }
 
-        // 6. Validate that upstream does not violate buffered mode invariant
         if velda_http1::simd::h1_has_bit(
             resp_head.headers.proto_mask(),
             velda_http1::simd::H1_BIT_CONTENT_TYPE,
@@ -375,7 +341,6 @@ where
             ));
         }
 
-        // 7. Read bounded response body: synchronous fast-path when entire body arrived in initial head read
         let (body_len, decoded_chunk_bytes) = match resp_framing {
             Http1BodyFraming::Empty => (0, None),
             Http1BodyFraming::ContentLength(len)
@@ -442,7 +407,6 @@ where
         }
     };
 
-    // Upstream exchange succeeded completely: commit clean lease for reuse!
     let upstream_lease = lease_guard.commit();
 
     let is_head = req.method == http::Method::HEAD;
@@ -450,17 +414,12 @@ where
         || resp_head.status == http::StatusCode::NO_CONTENT
         || resp_head.status == http::StatusCode::NOT_MODIFIED;
 
-    // 8. Align response version with downstream request
     if req.version == http::Version::HTTP_10 {
         resp_head.version = http::Version::HTTP_10;
     }
 
-    // Execute post-response plugins if attached to this route (0 overhead if None)
     let transformed_body: Option<bytes::Bytes> = if let Some(post_hooks) = &plan.post_response_hooks
     {
-        // Enforce Payload Plugin Invariant:
-        // If route has response plugins requiring payload access (e.g. http_cache_store, response_compression),
-        // supply genuine payload slice; otherwise pass Body::Empty for 100% Zero-Copy fast-path.
         let initial_body = if plan.is_response_payload_passthrough()
             || is_head
             || is_no_body_status
@@ -505,7 +464,6 @@ where
     };
     let force_close = conn.close_requested || is_connection_close(&resp_head.headers);
 
-    // 9. Encode response head into downstream write_buf with authoritative request ID invariant
     conn.write_buf.clear();
     conn.encode_head(
         resp_head.version,
@@ -515,13 +473,8 @@ where
         force_close,
     );
 
-    // 10. DROP UPSTREAM LEASE IMMEDIATELY before starting downstream transmission!
-    // Returning the connection to the pool early eliminates pool starvation under high concurrency.
     drop(upstream_lease);
 
-    // 11. Zero-Copy Vectored Write downstream (writev)
-    // Directly transmits headers (conn.write_buf) and body without
-    // any intermediate memcpy or buffer reallocation on the hot path.
     if !is_no_body && actual_body_len > 0 {
         let (mut b1, mut b2) = if let Some(b) = &transformed_body {
             (&conn.write_buf[..], &b[..])

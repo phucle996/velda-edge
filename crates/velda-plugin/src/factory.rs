@@ -1,8 +1,3 @@
-//! Plugin Factory and Runtime Compilation Dispatcher.
-//!
-//! Instantiates concrete plugin instances from compiled [`PluginConfig`] definitions,
-//! and builds pre-compiled, stably-ordered [`RoutePluginPlan`] plans for routes.
-
 use std::sync::Arc;
 
 use crate::config::PluginConfig;
@@ -16,7 +11,6 @@ use crate::post_response::PostResponsePlugin;
 use crate::pre_route::PreRoutePlugin;
 use crate::pre_upstream::PreUpstreamPlugin;
 
-/// Type-erased, phase-differentiated container for a loaded plugin instance.
 #[derive(Clone)]
 pub enum LoadedPlugin {
     PreRoute(Arc<dyn PreRoutePlugin>),
@@ -26,7 +20,6 @@ pub enum LoadedPlugin {
 }
 
 impl LoadedPlugin {
-    /// Returns the unique instance identifier of this plugin.
     pub fn id(&self) -> &str {
         match self {
             Self::PreRoute(p) => p.id(),
@@ -36,7 +29,6 @@ impl LoadedPlugin {
         }
     }
 
-    /// Returns the reverse-permission capabilities declared by this plugin.
     pub fn capability(&self) -> PluginCapability {
         match self {
             Self::PreRoute(p) => p.capability(),
@@ -46,7 +38,6 @@ impl LoadedPlugin {
         }
     }
 
-    /// Returns the hardcoded network/application protocols supported by this plugin.
     pub fn supported_protocols(&self) -> SupportedProtocols {
         match self {
             Self::PreRoute(p) => p.supported_protocols(),
@@ -56,7 +47,6 @@ impl LoadedPlugin {
         }
     }
 
-    /// Returns the explicit `u8` scheduling weight (`0` = hot-path only, `1..=100` = weighted task).
     pub fn task_weight(&self) -> u8 {
         match self {
             Self::PreRoute(p) => p.task_weight(),
@@ -66,7 +56,6 @@ impl LoadedPlugin {
         }
     }
 
-    /// Spawns the concrete, monomorphized background task directly onto `handle`.
     pub fn spawn_task(
         self,
         handle: &crate::task::TaskHandle,
@@ -80,7 +69,6 @@ impl LoadedPlugin {
         }
     }
 
-    /// Returns the host execution plane for background workloads (`Shadow` vs `Management`).
     pub fn background_plane(&self) -> crate::background::BackgroundPlane {
         match self {
             Self::Background(p) => p.plane(),
@@ -88,7 +76,6 @@ impl LoadedPlugin {
         }
     }
 
-    /// Returns the shared [`crate::background::HealthState`] if this plugin is a health probe.
     pub fn health_state(&self) -> Option<&crate::background::HealthState> {
         match self {
             Self::Background(p) => p.health_state(),
@@ -96,14 +83,12 @@ impl LoadedPlugin {
         }
     }
 
-    /// Attaches traffic-worker watchdog heartbeats to background management plugins.
     pub fn attach_worker_heartbeats(&self, heartbeats: Arc<velda_core::WorkerHeartbeats>) {
         if let Self::Background(p) = self {
             p.attach_worker_heartbeats(heartbeats);
         }
     }
 
-    /// Returns a configuration fingerprint for management-plane reload diffing.
     pub fn mgmt_config_fingerprint(&self) -> u64 {
         match self {
             Self::Background(p) => p.mgmt_config_fingerprint(),
@@ -112,19 +97,6 @@ impl LoadedPlugin {
     }
 }
 
-/// Instantiates a concrete plugin instance by delegating to the stage module that owns
-/// `config.kind` at compile time (`pre_route`, `pre_upstream`, `post_response`, or `background`).
-///
-/// # Architecture & Open-Closed Principle (OCP)
-/// Instead of a monolithic "God Factory" matching every plugin inline and parsing raw JSON,
-/// each stage module owns its plugin kinds at compile time:
-/// - [`crate::pre_route::owns_kind`] -> [`crate::pre_route::instantiate`]
-/// - [`crate::pre_upstream::owns_kind`] -> [`crate::pre_upstream::instantiate`]
-/// - [`crate::post_response::owns_kind`] -> [`crate::post_response::instantiate`]
-/// - [`crate::background::owns_kind`] -> [`crate::background::instantiate`]
-///
-/// Each concrete plugin defines its own `from_config` constructor, enforcing strict module
-/// ownership and ensuring `factory.rs` never bloats as new plugins are added.
 pub fn instantiate_plugin(
     config: &PluginConfig,
     upstream_ids: &[&str],
@@ -155,14 +127,6 @@ pub fn instantiate_plugin(
     }
 }
 
-/// Pre-computes and compiles an optimized [`RoutePluginPlan`] for a route.
-///
-/// # Validation and Safety Invariants:
-/// 1. Unknown plugin IDs are rejected fail-fast.
-/// 2. Protocol mismatch between Route and Plugin is rejected fail-fast.
-/// 3. Request plugins needing body buffering on a streaming-upload route (`streaming.client == true`) are rejected.
-/// 4. Response plugins needing body buffering on a streaming-download route (`streaming.server == true`) are rejected.
-/// 5. Within each phase, hooks execute strictly in sequential FIFO order matching route declaration.
 pub fn build_route_plugin_plan(
     route_id: &str,
     route_plugin_ids: &[String],
@@ -179,7 +143,6 @@ pub fn build_route_plugin_plan(
             .get(plugin_id)
             .ok_or_else(|| PluginError::NotFound(plugin_id.clone()))?;
 
-        // 1. Enforce hardcoded protocol compatibility
         let supported = plugin.supported_protocols();
         if !supported.supports_family(route_protocol) {
             return Err(PluginError::ProtocolMismatch {
@@ -190,7 +153,6 @@ pub fn build_route_plugin_plan(
             });
         }
 
-        // 2. Classify by canonical phase in exact FIFO declaration order
         match plugin {
             LoadedPlugin::PreRoute(p) => {
                 pre_route_list.push(p.clone());
@@ -211,7 +173,6 @@ pub fn build_route_plugin_plan(
         }
     }
 
-    // 3. Compute aggregate permissions
     let mut req_header_access = AccessLevel::None;
     let mut req_payload_access = AccessLevel::None;
 
@@ -236,13 +197,6 @@ pub fn build_route_plugin_plan(
         resp_payload_access = resp_payload_access.union(cap.payload);
     }
 
-    // 4. Orthogonal streaming / pipe compatibility
-    // In accordance with Header-Driven Dynamic Decoupling:
-    // Listener streaming declaration represents protocol capability (allowance), not an execution mandate.
-    // Standard REST transactions on the listener execute buffered (enabling cache & compression),
-    // while genuine streaming streams (chunked / SSE) bypass payload plugins dynamically based on headers.
-
-    // 5. Freeze into final Arc slices (None if empty for zero-overhead phase elimination)
     let pre_route_hooks = if pre_route_list.is_empty() {
         None
     } else {
@@ -270,8 +224,6 @@ pub fn build_route_plugin_plan(
     })
 }
 
-/// Wires External Third-Party (`velda-etp`) pool handles from `etp_registry` into any
-/// instantiated pre-upstream, background, or post-response plugins that declare ETP references.
 pub fn wire_plugin_etps(
     available_plugins: &FxHashMap<String, LoadedPlugin>,
     etp_registry: &velda_etp::EtpRegistry,
@@ -437,7 +389,6 @@ mod tests {
             instantiate_plugin(&cfg_cors, &[]).unwrap(),
         );
 
-        // Route attaches plugin instance IDs (not kinds!) across all phases including pre_route
         let route_plugins = vec![
             "jwt-main".to_string(),
             "ip-admin".to_string(),
@@ -453,22 +404,18 @@ mod tests {
         )
         .expect("Should build plan");
 
-        // pre_route hooks
         let pre_route = plan.pre_route_hooks.as_ref().unwrap();
         assert_eq!(pre_route.len(), 1);
         assert_eq!(pre_route[0].id(), "ip-admin");
 
-        // pre_upstream hooks
         let pre_upstream = plan.pre_upstream_hooks.as_ref().unwrap();
         assert_eq!(pre_upstream.len(), 1);
         assert_eq!(pre_upstream[0].id(), "jwt-main");
 
-        // post_response hooks
         let post_resp = plan.post_response_hooks.as_ref().unwrap();
         assert_eq!(post_resp.len(), 1);
         assert_eq!(post_resp[0].id(), "cors-public");
 
-        // Zero-copy streaming active because payload access is None!
         assert!(!plan.is_empty());
         assert!(plan.is_request_payload_passthrough());
         assert!(plan.is_response_payload_passthrough());
@@ -509,7 +456,6 @@ mod tests {
             instantiate_plugin(&cfg_ip, &[]).unwrap(),
         );
 
-        // Order 1: preflight-public before ip-office
         let route_plugins_1 = vec!["preflight-public".to_string(), "ip-office".to_string()];
         let plan_1 = build_route_plugin_plan(
             "route-1",
@@ -524,7 +470,6 @@ mod tests {
         assert_eq!(pre_route_1[0].id(), "preflight-public");
         assert_eq!(pre_route_1[1].id(), "ip-office");
 
-        // Order 2: ip-office before preflight-public (strictly follows route array FIFO)
         let route_plugins_2 = vec!["ip-office".to_string(), "preflight-public".to_string()];
         let plan_2 = build_route_plugin_plan(
             "route-2",
@@ -574,7 +519,6 @@ mod tests {
             instantiate_plugin(&cfg_cors, &[]).unwrap(),
         );
 
-        // Attempting to attach HTTP-only CORS plugin to gRPC route!
         let route_plugins = vec!["cors-edge".to_string()];
 
         let res = build_route_plugin_plan(

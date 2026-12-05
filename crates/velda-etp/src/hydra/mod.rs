@@ -1,11 +1,3 @@
-//! Ory Hydra ETP connection pool (`velda-etp::hydra`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::Hydra)
-//!         └──► HydraEtpConfig (host, port, host_header, tls, optional client creds)
-//!                └──► HydraEtp (StreamPool) -> acquire() -> StreamLease
-//! ```
-
 use std::fmt;
 use std::sync::Arc;
 

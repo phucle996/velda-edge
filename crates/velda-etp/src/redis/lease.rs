@@ -1,23 +1,3 @@
-//! Redis session lease (`RedisLease`) borrowing `Slot[idx]` in-place inside
-//! [`RedisStandalonePool`]'s [`EtpPageArena`] for both Standalone and per-shard Cluster nodes.
-//!
-//! ```text
-//!   Plugin uses RedisLease (Deref / DerefMut -> &mut EtpStream at Slot[idx] inside Arena)
-//!         │
-//!         ├─► Error -> reconnect().await ──► connect_authenticated -> replace_leased_slot(Slot[idx])
-//!         ├─► Error -> recreate_in_background() ──► sets broken = true
-//!         └─► Drop:
-//!               ├─ !broken && idx < baseline  ──► L2 prefetch + ready_bitmap[idx] = 1
-//!               ├─ !broken && idx >= baseline ──► auto-decay burst slot
-//!               └─  broken                    ──► discard + trigger_replenish()
-//!               └─  semaphore.add_permits(1)  ──► return semaphore permit
-//!
-//!   In-Place Lease Memory Handle (24 Bytes):
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ RedisLease { pool: Arc<RedisStandalonePool>, slot_idx: usize, broken: bool }│
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -26,7 +6,6 @@ use crate::connect::EtpStream;
 use crate::error::EtpError;
 use crate::redis::standalone::pool::RedisStandalonePool;
 
-/// Exclusive RAII lease borrowing an authenticated Redis [`EtpStream`] in-place at `Slot[idx]`.
 pub struct RedisLease {
     pub pool: Arc<RedisStandalonePool>,
     pub slot_idx: usize,
@@ -70,8 +49,6 @@ impl RedisLease {
         }
     }
 
-    /// Establishes and authenticates a fresh Redis connection and replaces `Slot[idx]`
-    /// in-place while retaining the semaphore permit.
     pub async fn reconnect(&mut self) -> Result<(), EtpError> {
         self.broken = true;
         let fresh = self.pool.connect_authenticated().await?;
@@ -80,8 +57,6 @@ impl RedisLease {
         Ok(())
     }
 
-    /// Flags this connection as broken so `Drop` discards it, releases the permit,
-    /// and triggers background replenishment in [`RedisStandalonePool`].
     #[inline]
     pub fn recreate_in_background(&mut self) {
         self.broken = true;

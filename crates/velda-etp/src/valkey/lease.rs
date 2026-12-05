@@ -1,9 +1,3 @@
-//! Valkey session lease (`ValkeyLease`) borrowing `Slot[idx]` in-place inside [`ValkeyNodePool`].
-//!
-//! ```text
-//!   ValkeyLease (24 bytes) -> Deref/DerefMut(&mut EtpStream) | reconnect() | recreate_in_background()
-//! ```
-
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;

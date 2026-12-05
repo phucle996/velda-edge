@@ -1,11 +1,3 @@
-//! Ingress Downstream HTTP/1.1 Request Entity and Wire Decoder (RFC 9112).
-//!
-//! Architectural Perspective (Góc nhìn Ingress):
-//! The Gateway Server is the receiver and owner of the incoming downstream Request entity.
-//! Handles downstream wire parsing and stateful buffer consumption (&mut BytesMut)
-//! to decode client requests into domain [`Http1ServerRequest`].
-//! Advances read buffers, extracts payloads, and enforces framing & smuggling security checks.
-
 use bytes::{Buf, BytesMut};
 use http::{Method, Uri, Version};
 use velda_core::{Body, HeaderWorkspace};
@@ -14,32 +6,22 @@ use crate::config::Http1Config;
 use crate::outcome::Http1Outcome;
 use crate::wire::{cold_parse_error, parse_chunked_body};
 
-/// Message body framing mechanism for HTTP/1.1 request payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Http1BodyFraming {
-    /// No body present in message.
     Empty,
-    /// Fixed-length body defined by `Content-Length`.
     ContentLength(usize),
-    /// Variable chunked body defined by `Transfer-Encoding: chunked`.
     Chunked,
 }
 
-/// Downstream HTTP/1.1 request head metadata (method, URI, version, and headers).
 #[derive(Debug, Clone)]
 pub struct Http1ServerRequestHead {
-    /// HTTP method.
     pub method: Method,
-    /// Request URI.
     pub uri: Uri,
-    /// HTTP protocol version.
     pub version: Version,
-    /// Request headers.
     pub headers: HeaderWorkspace,
 }
 
 impl Http1ServerRequestHead {
-    /// Creates a new HTTP/1.1 server request head.
     #[inline]
     pub fn new(method: Method, uri: Uri, version: Version, headers: HeaderWorkspace) -> Self {
         Self {
@@ -50,7 +32,6 @@ impl Http1ServerRequestHead {
         }
     }
 
-    /// Checks whether downstream specified `Expect: 100-continue` (RFC 9110 Section 10.1.1).
     #[inline]
     pub fn is_expect_100_continue(&self) -> bool {
         if !crate::simd::h1_has_bit(self.headers.proto_mask(), crate::simd::H1_BIT_EXPECT) {
@@ -63,23 +44,16 @@ impl Http1ServerRequestHead {
     }
 }
 
-/// Downstream protocol-owned HTTP/1.1 request.
 #[derive(Debug, Clone)]
 pub struct Http1ServerRequest {
-    /// HTTP method.
     pub method: Method,
-    /// Request URI.
     pub uri: Uri,
-    /// HTTP protocol version.
     pub version: Version,
-    /// Request headers.
     pub headers: HeaderWorkspace,
-    /// Request payload body.
     pub body: Body,
 }
 
 impl Http1ServerRequest {
-    /// Creates a new HTTP/1.1 server request.
     #[inline]
     pub fn new(
         method: Method,
@@ -98,7 +72,6 @@ impl Http1ServerRequest {
     }
 }
 
-/// Parses downstream HTTP/1.1 request head without mutating the input slice.
 pub fn parse_request_head(
     data: &[u8],
     config: &Http1Config,
@@ -224,7 +197,6 @@ pub fn parse_request_head(
     Ok(Some((head, framing, parsed.total_head_len)))
 }
 
-/// Decodes HTTP/1.1 request head from downstream read buffer and advances `buf` past headers.
 pub fn decode_request_head(
     buf: &mut BytesMut,
     config: &Http1Config,
@@ -238,7 +210,6 @@ pub fn decode_request_head(
     }
 }
 
-/// Decodes a message body from downstream buffer according to the given framing.
 pub fn decode_body(
     buf: &mut BytesMut,
     framing: Http1BodyFraming,
@@ -275,7 +246,6 @@ pub fn decode_body(
     }
 }
 
-/// Decodes an entire HTTP/1.1 request from the downstream read buffer.
 pub fn decode_request(
     buf: &mut BytesMut,
     config: &Http1Config,

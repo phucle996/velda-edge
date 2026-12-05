@@ -1,67 +1,17 @@
-//! IP Filter Configuration Schema & Semantic Validation.
-//!
-//! Enforces a strict declarative contract for the IP / CIDR Subnet Access Filter plugin.
-//!
-//! ```text
-//!  Validation & Shadowing Defense Pipeline (validate_ip_filter_config):
-//!
-//!   Raw JSON/YAML Config
-//!            │
-//!            ▼
-//!   +─────────────────────────────────────────────────────────+
-//!   | 1. Format & Strict Mode Check ("allow" / "deny")        |
-//!   | 2. Parse & Canonicalize all CIDRs                       |
-//!   | 3. Contradictory Rule Detection (allow == deny)         |
-//!   +─────────────────────────────────────────────────────────+
-//!            │
-//!            ▼
-//!   +─────────────────────────────────────────────────────────+
-//!   | 4. Cross-List Shadowing Analysis                        |
-//!   |    - Allow mode: broad deny rule covers narrow allow?   |
-//!   |      => Reject as DEAD/SHADOWED rule                    |
-//!   |    - Deny mode:  broad allow rule covers narrow deny?   |
-//!   |      => Reject as DEAD/SHADOWED rule                    |
-//!   +─────────────────────────────────────────────────────────+
-//!            │
-//!            ▼
-//!   +─────────────────────────────────────────────────────────+
-//!   | 5. Intra-List Subsumption Compaction                    |
-//!   |    [10.0.0.0/8, 10.1.0.0/16] ──► [10.0.0.0/8]           |
-//!   +─────────────────────────────────────────────────────────+
-//!            │
-//!            ▼
-//!    Validated & Compacted Schema
-//! ```
-//!
-//! # Strict Declarative Contract (Zero Silent Fallbacks)
-//! - **Explicit Mode**: `mode` must be explicitly declared as `"allow"` or `"deny"`.
-//! - **Valid CIDR / IP Format**: Every CIDR entry in `allow_cidrs` and `deny_cidrs` must parse into a valid IPv4 or IPv6 address or subnet prefix.
-//! - **Canonical Normalization**: Host bits are masked, bare IPs are expanded to `/32` or `/128`, and IPv4-mapped IPv6 is canonicalized to IPv4.
-//! - **Deduplication & Sanitization**: Duplicates and invalid placeholders are removed.
-//! - **Contradictory Rule Defense**: Detects identical rules declared in both allow and deny sets.
-//! - **Source Verification**: `client_ip_source` must be a supported ingress IP header extraction strategy.
-//! - **Non-Empty Whitelist**: If `mode` is `"allow"`, `allow_cidrs` cannot be empty.
-
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::PluginError;
 
-/// Declarative configuration for the IP Filter plugin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IpFilterConfig {
-    /// Operational filter mode: "allow" or "deny".
     pub mode: String,
-    /// CIDR networks permitted when mode is allow, or exceptions when mode is deny.
     pub allow_cidrs: Vec<String>,
-    /// CIDR networks blocked when mode is deny, or exceptions when mode is allow.
     pub deny_cidrs: Vec<String>,
-    /// Client IP resolution strategy: "x_forwarded_for" or "x_real_ip".
     pub client_ip_source: String,
 }
 
-/// Internal bitmask representation for semantic overlap and shadowing analysis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ParsedCidr {
     V4 { net: u32, mask: u32, prefix: u8 },
@@ -69,7 +19,6 @@ enum ParsedCidr {
 }
 
 impl ParsedCidr {
-    /// Returns true if `self` (broader or equal prefix) completely covers `other` (narrower or equal prefix).
     #[inline]
     fn covers(self, other: Self) -> bool {
         match (self, other) {
@@ -102,11 +51,6 @@ impl ParsedCidr {
     }
 }
 
-/// Extracts an embedded IPv4 address from IPv6 transition/tunneling mechanisms:
-/// - RFC 4291 IPv4-mapped (`::ffff:a.b.c.d`)
-/// - RFC 2765 SIIT IPv4-translated (`::ffff:0:a.b.c.d`)
-/// - RFC 6052 Well-Known NAT64 (`64:ff9b::a.b.c.d`)
-/// - RFC 4291 §2.5.5.1 IPv4-compatible (`::a.b.c.d`, excluding `::` and `::1`)
 #[inline]
 fn extract_embedded_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
     let bits = v6.to_bits();
@@ -210,7 +154,6 @@ fn parse_and_canonicalize_cidr(cidr_str: &str) -> Result<(String, ParsedCidr), S
             }
         }
     } else {
-        // Bare IP
         let ip: IpAddr = trimmed
             .parse()
             .map_err(|e| format!("Invalid bare IP address '{trimmed}': {e}"))?;
@@ -248,17 +191,14 @@ fn parse_and_canonicalize_cidr(cidr_str: &str) -> Result<(String, ParsedCidr), S
     }
 }
 
-/// Helper to parse, validate, and canonicalize IPv4/IPv6 CIDR notation or bare IP address.
 pub fn canonicalize_cidr(cidr_str: &str) -> Result<String, String> {
     parse_and_canonicalize_cidr(cidr_str).map(|(s, _)| s)
 }
 
-/// Helper to parse and validate IPv4/IPv6 CIDR notation or bare IP address.
 pub fn validate_cidr(cidr_str: &str) -> Result<(), String> {
     canonicalize_cidr(cidr_str).map(|_| ())
 }
 
-/// Validates and normalizes IP Filter configuration strictly according to production standards.
 pub fn validate_ip_filter_config(
     plugin_id: &str,
     config_val: &serde_json::Value,
@@ -269,7 +209,6 @@ pub fn validate_ip_filter_config(
         ))
     })?;
 
-    // 1. Validate and normalize Mode
     let mode_lower = cfg.mode.trim().to_ascii_lowercase();
     match mode_lower.as_str() {
         "allow" | "deny" => {
@@ -282,7 +221,6 @@ pub fn validate_ip_filter_config(
         }
     }
 
-    // 2. Validate and normalize Client IP Source
     let source_lower = cfg.client_ip_source.trim().to_ascii_lowercase();
     let canonical_source = match source_lower.as_str() {
         "x_forwarded_for" | "x-forwarded-for" => "x_forwarded_for",
@@ -295,7 +233,6 @@ pub fn validate_ip_filter_config(
     };
     cfg.client_ip_source = canonical_source.to_string();
 
-    // 3. Validate, canonicalize, and deduplicate CIDR formats in allow_cidrs
     let mut raw_allow: Vec<(String, ParsedCidr)> = Vec::with_capacity(cfg.allow_cidrs.len());
     for cidr in &cfg.allow_cidrs {
         if cidr.trim().eq_ignore_ascii_case("none") {
@@ -311,7 +248,6 @@ pub fn validate_ip_filter_config(
         }
     }
 
-    // 4. Validate, canonicalize, and deduplicate CIDR formats in deny_cidrs
     let mut raw_deny: Vec<(String, ParsedCidr)> = Vec::with_capacity(cfg.deny_cidrs.len());
     for cidr in &cfg.deny_cidrs {
         if cidr.trim().eq_ignore_ascii_case("none") {
@@ -327,7 +263,6 @@ pub fn validate_ip_filter_config(
         }
     }
 
-    // 5. Fail-Safe: In allow mode, allow_cidrs must have at least one valid entry
     let is_allow_mode = cfg.mode == "allow";
     if is_allow_mode && raw_allow.is_empty() {
         return Err(PluginError::Config(format!(
@@ -335,12 +270,6 @@ pub fn validate_ip_filter_config(
         )));
     }
 
-    // 6. Contradictory & Cross-List Shadowing Detection
-    // - Exact match in both allow_cidrs and deny_cidrs is always contradictory.
-    // - In 'allow' mode, deny_cidrs are narrow exceptions inside broader allow_cidrs.
-    //   If a deny rule covers (is broader than or equal to) an allow rule, that allow rule is 100% dead/shadowed.
-    // - In 'deny' mode, allow_cidrs are narrow exceptions inside broader deny_cidrs.
-    //   If an allow rule covers (is broader than or equal to) a deny rule, that deny rule is 100% dead/shadowed.
     for (allow_str, allow_net) in &raw_allow {
         for (deny_str, deny_net) in &raw_deny {
             if allow_net == deny_net {
@@ -361,7 +290,6 @@ pub fn validate_ip_filter_config(
         }
     }
 
-    // 7. Intra-list Subsumption Compaction (remove narrower rules already covered by a broader rule in the same list)
     let mut compacted_allow = Vec::with_capacity(raw_allow.len());
     for (idx, (cidr_str, net)) in raw_allow.iter().enumerate() {
         let is_subsumed = raw_allow
@@ -491,7 +419,6 @@ mod tests {
 
     #[test]
     fn test_cross_list_shadowing_detection() {
-        // In allow mode: allow_cidr '10.99.0.0/16' is completely shadowed by broader deny_cidr '10.0.0.0/8'
         let shadowed_allow = json!({
             "mode": "allow",
             "allow_cidrs": ["10.99.0.0/16"],
@@ -502,7 +429,6 @@ mod tests {
         assert!(res1.is_err());
         assert!(res1.unwrap_err().to_string().contains("shadowed rule"));
 
-        // In deny mode: deny_cidr '203.0.113.5/32' is completely shadowed by broader allow_cidr '203.0.113.0/24'
         let shadowed_deny = json!({
             "mode": "deny",
             "allow_cidrs": ["203.0.113.0/24"],
@@ -523,9 +449,7 @@ mod tests {
             "client_ip_source": "x_forwarded_for"
         });
         let cfg = validate_ip_filter_config("ip_filter_compact", &val).expect("valid config");
-        // 10.1.2.0/24 and 10.0.0.5/32 are subsumed by 10.0.0.0/8
         assert_eq!(cfg.allow_cidrs, vec!["10.0.0.0/8"]);
-        // 64:ff9b::10.99.0.0/112 canonicalizes to 10.99.0.0/16, which subsumes ::ffff:0:10.99.1.5 (10.99.1.5/32)
         assert_eq!(cfg.deny_cidrs, vec!["10.99.0.0/16"]);
     }
 }

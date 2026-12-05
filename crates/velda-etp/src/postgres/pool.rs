@@ -1,23 +1,3 @@
-//! PostgreSQL connection pool (`PostgresEtp`) backed by [`EtpPageArena`] with wire v3
-//! `StartupMessage`, optional `SSLRequest` StartTLS upgrade, and Cleartext / MD5 / SCRAM-SHA-256
-//! authentication.
-//!
-//! ```text
-//!   PostgresEtp::connect_authenticated()
-//!         │
-//!         ├─► 1. security == Plain    ──► ColdConnectBlueprint::connect_stream()
-//!         │      security == StartTls ──► connect_tcp() -> SSLRequest(80877103) -> 'S' -> upgrade_tls()
-//!         ├─► 2. Send PG v3 StartupMessage (user, database, client_encoding=UTF8)
-//!         └─► 3. Backend message loop:
-//!               ├─ 'R' (0)  AuthenticationOk          ──► await ReadyForQuery ('Z')
-//!               ├─ 'R' (3)  CleartextPassword         ──► send 'p' password\0
-//!               ├─ 'R' (5)  MD5Password(salt[4])      ──► send 'p' "md5"+hex
-//!               ├─ 'R' (10) SASL (SCRAM-SHA-256)      ──► client-first -> server-first -> proof -> verify 'v'
-//!               ├─ 'S'/'K'/'N'                        ──► skip parameter/key/notice frame
-//!               ├─ 'E'      ErrorResponse             ──► Err(EtpError::Config)
-//!               └─ 'Z'      ReadyForQuery             ──► Ok(EtpStream)
-//! ```
-
 use std::fmt;
 use std::num::NonZeroU32;
 use std::time::Duration;
@@ -38,7 +18,6 @@ use crate::error::EtpError;
 use crate::postgres::config::PostgresEtpConfig;
 use crate::postgres::lease::PostgresLease;
 
-/// PostgreSQL connection pool with pre-authenticated wire v3 sessions inside [`EtpPageArena`].
 pub struct PostgresEtp {
     pub config: PostgresEtpConfig,
     pub(crate) blueprint: ColdConnectBlueprint,
@@ -62,13 +41,11 @@ impl fmt::Debug for PostgresEtp {
 }
 
 impl PostgresEtp {
-    /// Creates a new [`PostgresEtp`] pool from a generic [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         let config = PostgresEtpConfig::from_entry(entry)?;
         Self::new(config)
     }
 
-    /// Creates a new [`PostgresEtp`] pool from a parsed [`PostgresEtpConfig`].
     pub fn new(config: PostgresEtpConfig) -> Result<Self, EtpError> {
         let tls_target = build_tls_target(&config.id, &config.host, config.tls.as_ref())?;
         let connect_timeout = Duration::from_millis(config.pool.connect_timeout_ms.max(1));
@@ -103,8 +80,6 @@ impl PostgresEtp {
         })
     }
 
-    /// Establishes a fresh stream and completes PostgreSQL StartTLS (when configured) + wire v3
-    /// startup + authentication.
     pub(crate) async fn connect_authenticated(&self) -> Result<EtpStream, EtpError> {
         const PG_SSL_REQUEST: [u8; 8] = [0x00, 0x00, 0x00, 0x08, 0x04, 0xd2, 0x16, 0x2f];
         let id = &self.config.id;
@@ -167,9 +142,7 @@ impl PostgresEtp {
                         let auth_code =
                             u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]);
                         match auth_code {
-                            0 => {
-                                // AuthenticationOk; wait for ReadyForQuery ('Z').
-                            }
+                            0 => {}
                             3 => {
                                 let pw = password.ok_or_else(|| {
                                     EtpError::Config(format!(
@@ -260,9 +233,7 @@ impl PostgresEtp {
                         }
                     }
                     b'Z' => return Ok(stream),
-                    b'S' | b'K' | b'N' => {
-                        // ParameterStatus, BackendKeyData, NoticeResponse
-                    }
+                    b'S' | b'K' | b'N' => {}
                     b'E' => {
                         let msg = parse_pg_error(&payload);
                         return Err(EtpError::Config(format!("Postgres '{id}' error: {msg}")));
@@ -287,7 +258,6 @@ impl PostgresEtp {
         }
     }
 
-    /// Pre-warms up to `baseline_slots` authenticated PostgreSQL connections into the arena.
     pub async fn warm(&self) -> Result<(), EtpError> {
         let needed = self
             .arena
@@ -333,7 +303,6 @@ impl PostgresEtp {
         Ok(())
     }
 
-    /// Non-blocking fast path: borrows a warm PostgreSQL connection in-place via `TZCNT`.
     pub fn try_acquire(self: &std::sync::Arc<Self>) -> Option<PostgresLease> {
         let permit = self.semaphore.try_acquire().ok()?;
         match self.arena.try_acquire_ready_slot(self.idle_timeout_secs) {
@@ -351,7 +320,6 @@ impl PostgresEtp {
         }
     }
 
-    /// Acquires an authenticated PostgreSQL session lease.
     pub async fn acquire(self: &std::sync::Arc<Self>) -> Result<PostgresLease, EtpError> {
         let permit =
             match tokio::time::timeout(self.connect_timeout, self.semaphore.acquire()).await {
@@ -382,7 +350,6 @@ impl PostgresEtp {
         Ok(PostgresLease::new(std::sync::Arc::clone(self), slot_idx))
     }
 
-    /// Triggers lock-free background replenishment using Cache Line 0 `AtomicBool` CAS.
     pub(crate) fn trigger_replenish(self: &std::sync::Arc<Self>) {
         if !self.arena.try_begin_replenish() {
             return;
@@ -443,7 +410,6 @@ impl PostgresEtp {
 
 fn build_startup_packet(username: &str, database: &str, application_name: Option<&str>) -> Vec<u8> {
     let mut params = Vec::with_capacity(128);
-    // Reserve 4 bytes length + 4 bytes protocol version 3.0 (196608)
     params.extend_from_slice(&[0u8; 4]);
     params.extend_from_slice(&196_608u32.to_be_bytes());
 
@@ -686,7 +652,6 @@ fn md5_hex(input: &[u8]) -> String {
     hex
 }
 
-// Compact RFC 1321 MD5 digest for PostgreSQL AuthenticationMD5Password compatibility.
 #[allow(clippy::many_single_char_names)]
 fn md5_rfc1321(data: &[u8]) -> [u8; 16] {
     const S: [u32; 64] = [

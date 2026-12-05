@@ -1,27 +1,3 @@
-//! Lock-free StatsD UDP socket pool (`StatsdEtp`) backed by [`EtpPageArena<UdpSocket>`],
-//! integer [`ColdTargetAddr`], `AtomicBool` background replenishment, and `+4096B` burst spillover.
-//!
-//! ```text
-//!   warm() / acquire() / try_acquire()
-//!         │
-//!         ├─► Ready hit (TZCNT on ready_bitmap)
-//!         │     └─► prefetch_l1_slot(Slot[idx]) -> borrow UdpSocket -> StatsdLease(idx)
-//!         │
-//!         └─► Miss / Burst Spillover ──► connect_fresh():
-//!               ├─ ColdTargetAddr::Ip { addr, .. } ──► bind v4/v6 -> socket.connect(*addr)
-//!               └─ ColdTargetAddr::Dns { host, p } ──► lookup_host -> bind -> connect
-//!                     └─► write_leased_slot(idx, socket) -> StatsdLease(idx)
-//!
-//!   Page-Aligned UDP Socket Arena Layout ((required_pages + 1) * 4096B):
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ ColdTargetAddr (integer ip_u128 + port_be + SocketAddr for IP literals)    │
-//!   ├────────────────────────────────────────────────────────────────────────────┤
-//!   │ Cache Line 0 (64B, L1D) : ready/busy/init bitmaps | counters | replenishing│
-//!   │ Slots [0..baseline)     : pre-connected UdpSocket (16B) at (idx << 6) + 64 │
-//!   │ Spare Page (+4096B)     : burst spillover sockets auto-decay on Drop       │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -37,7 +13,6 @@ use crate::error::EtpError;
 use crate::statsd::config::StatsdEtpConfig;
 use crate::statsd::lease::StatsdLease;
 
-/// Lock-free bounded pool of pre-connected `UdpSocket` instances for StatsD / DogStatsD.
 pub struct StatsdEtp {
     pub config: StatsdEtpConfig,
     pub target: ColdTargetAddr,
@@ -62,12 +37,10 @@ impl fmt::Debug for StatsdEtp {
 }
 
 impl StatsdEtp {
-    /// Creates a new `StatsdEtp` pool from a generic [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         Self::new(StatsdEtpConfig::from_entry(entry)?)
     }
 
-    /// Creates a new `StatsdEtp` pool from a parsed [`StatsdEtpConfig`].
     pub fn new(config: StatsdEtpConfig) -> Result<Self, EtpError> {
         let target = ColdTargetAddr::parse(&config.host, config.port);
         let arena = EtpPageArena::new(config.pool.pool_size);
@@ -122,7 +95,6 @@ impl StatsdEtp {
         Ok(socket)
     }
 
-    /// Pre-warms up to `baseline_slots` pre-connected UDP sockets.
     pub async fn warm(&self) -> Result<(), EtpError> {
         let needed = self
             .arena
@@ -165,7 +137,6 @@ impl StatsdEtp {
         Ok(())
     }
 
-    /// Non-blocking fast path: borrows a warm StatsD UDP socket lease in-place if available.
     pub fn try_acquire(self: &Arc<Self>) -> Option<StatsdLease> {
         let permit = self.semaphore.try_acquire().ok()?;
         match self.arena.try_acquire_ready_slot(self.idle_timeout_secs) {
@@ -183,7 +154,6 @@ impl StatsdEtp {
         }
     }
 
-    /// Acquires a StatsD UDP socket lease.
     pub async fn acquire(self: &Arc<Self>) -> Result<StatsdLease, EtpError> {
         let permit =
             match tokio::time::timeout(self.connect_timeout, self.semaphore.acquire()).await {
@@ -214,7 +184,6 @@ impl StatsdEtp {
         Ok(StatsdLease::new(Arc::clone(self), slot_idx))
     }
 
-    /// Lock-free `AtomicBool` CAS background replenishment trigger.
     pub(crate) fn trigger_replenish(self: &Arc<Self>) {
         if !self.arena.try_begin_replenish() {
             return;

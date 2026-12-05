@@ -1,17 +1,3 @@
-//! Contiguous, Page-Aligned Route Byte Catalog (`velda_router::catalog`).
-//!
-//! ```text
-//! ┌────────────────────────────────────────────────────────────────────────┐
-//! │ RouteCatalog (align = 4096, size = k * 4096 bytes)                     │
-//! ├────────────────────────────────────────────────────────────────────────┤
-//! │ [Dense Index Table: N * 4B]                                            │
-//! │   Slot i: { offset: u16, len: u16 } ──► Points to Name Bytes in Page   │
-//! │                                                                        │
-//! │ [Contiguous Raw UTF-8 Byte Arena: remainder of page]                   │
-//! │   "route_0_name""route_1_name"..."route_N-1_name"                      │
-//! └────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::ptr::NonNull;
 use std::sync::Arc;
@@ -20,16 +6,12 @@ use arc_swap::ArcSwapOption;
 
 static GLOBAL_ROUTE_CATALOG: ArcSwapOption<RouteCatalog> = ArcSwapOption::const_empty();
 
-pub const PAGE_SIZE: usize = 4096;
+const PAGE_SIZE: usize = 4096;
 
-/// Replaces the global route catalog atomically.
 pub fn set_global_route_catalog(catalog: RouteCatalog) {
     GLOBAL_ROUTE_CATALOG.store(Some(Arc::new(catalog)));
 }
 
-/// Executes a closure with the raw byte slice of the route corresponding to `id`.
-///
-/// Falls back to `b"unmatched"` when `id == UNMATCHED_ROUTE_ID`, no catalog is loaded, or `id` is out of range.
 pub fn with_route_bytes<R>(id: u16, f: impl FnOnce(&[u8]) -> R) -> R {
     if id == velda_core::UNMATCHED_ROUTE_ID {
         return f(b"unmatched");
@@ -43,7 +25,6 @@ pub fn with_route_bytes<R>(id: u16, f: impl FnOnce(&[u8]) -> R) -> R {
     f(b"unmatched")
 }
 
-/// Contiguous, 4KB page-aligned route name byte catalog.
 #[derive(Debug)]
 pub struct RouteCatalog {
     ptr: NonNull<u8>,
@@ -51,13 +32,16 @@ pub struct RouteCatalog {
     entry_count: usize,
 }
 
+// SAFETY: `RouteCatalog` owns its immutable page-aligned allocation; no interior mutability exists.
 unsafe impl Send for RouteCatalog {}
+// SAFETY: Shared references only read immutable bytes within `[ptr, ptr + capacity)`.
 unsafe impl Sync for RouteCatalog {}
 
 impl Drop for RouteCatalog {
     fn drop(&mut self) {
         let layout = Layout::from_size_align(self.capacity, PAGE_SIZE)
             .expect("RouteCatalog layout must be valid");
+        // SAFETY: `self.ptr` was allocated with `alloc_zeroed(layout)` and has not been freed.
         unsafe {
             dealloc(self.ptr.as_ptr(), layout);
         }
@@ -71,7 +55,6 @@ impl Default for RouteCatalog {
 }
 
 impl RouteCatalog {
-    /// Builds a 4KB page-aligned [`RouteCatalog`] from route name slices.
     pub fn build(names: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
         let names_vec: Vec<String> = names.into_iter().map(|n| n.as_ref().to_string()).collect();
         let count = names_vec.len();
@@ -79,6 +62,10 @@ impl RouteCatalog {
         let data_start = count * 4;
         let total_name_bytes: usize = names_vec.iter().map(|n| n.len()).sum();
         let total_required = data_start + total_name_bytes;
+        assert!(
+            total_required <= u16::MAX as usize,
+            "RouteCatalog byte size {total_required} exceeds u16 offset limit"
+        );
 
         let pages = total_required.div_ceil(PAGE_SIZE).max(1);
         let capacity = pages * PAGE_SIZE;
@@ -86,9 +73,12 @@ impl RouteCatalog {
         let layout = Layout::from_size_align(capacity, PAGE_SIZE)
             .expect("Page layout creation must succeed");
 
+        // SAFETY: `capacity >= PAGE_SIZE > 0` and `PAGE_SIZE` is a power of two.
         let raw_ptr = unsafe { alloc_zeroed(layout) };
         let ptr = NonNull::new(raw_ptr).expect("Page allocation failed");
 
+        // SAFETY: `ptr` owns `capacity >= total_required` writable bytes; index slots occupy
+        // `[0, data_start)` and route bytes occupy `[data_start, total_required)` without overlap.
         unsafe {
             let base = ptr.as_ptr();
             let mut current_data_offset = data_start;
@@ -117,7 +107,6 @@ impl RouteCatalog {
         }
     }
 
-    /// Resolves the raw byte slice of a route name in O(1) by `route_id` (`u16`).
     #[inline(always)]
     pub fn get_bytes(&self, id: u16) -> Option<&[u8]> {
         let idx = id as usize;
@@ -125,6 +114,7 @@ impl RouteCatalog {
             return None;
         }
 
+        // SAFETY: `self.ptr` points to `self.capacity` initialized, immutable bytes for `&self`.
         let slice = unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.capacity) };
         let slot_offset = idx * 4;
         let offset = u16::from_ne_bytes([slice[slot_offset], slice[slot_offset + 1]]) as usize;

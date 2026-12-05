@@ -1,11 +1,3 @@
-//! Velda HTTP/1.1 — Adversarial, Smuggling & Pathological Stress Benchmark Suite.
-//!
-//! Evaluates protocol robustness against hostile exploits (RFC 9112):
-//! 1. HTTP Request Smuggling & Malformed Framing
-//! 2. Pathological Header Floods, Slowloris Fragment Drips & Size Violations
-//! 3. Hostile Method Injections & Corrupted Headers
-//! 4. Incomplete Body Framing & Pipeline Boundary Fuzzing
-
 mod common;
 
 use std::time::Instant;
@@ -30,10 +22,6 @@ fn main() {
 
     println!("================================================================================");
 }
-
-// ============================================================================
-// Stage 1: HTTP Request Smuggling & Malformed Framing
-// ============================================================================
 
 fn bench_smuggling_and_framing() {
     println!("### 1. HTTP Request Smuggling & Malformed Framing Vectors\n");
@@ -117,10 +105,6 @@ fn bench_smuggling_and_framing() {
     );
 }
 
-// ============================================================================
-// Stage 2: Pathological Header Floods & Slowloris Drips
-// ============================================================================
-
 fn bench_pathological_header_floods() {
     println!("### 2. Pathological Header Floods & Slowloris Fragment Drips\n");
     println!("> Testing parser resistance under header bombs and drip-fed byte sequences...\n");
@@ -129,19 +113,16 @@ fn bench_pathological_header_floods() {
 
     let iters = 100_000;
 
-    // 1. Header bomb: headers exceeding MAX_WIRE_HEADERS (256)
     let mut header_bomb = Vec::from(&b"GET / HTTP/1.1\r\nHost: localhost\r\n"[..]);
     for i in 0..270 {
         header_bomb.extend_from_slice(format!("X-Header-{i:04}: value_{i:04}\r\n").as_bytes());
     }
     header_bomb.extend_from_slice(b"\r\n");
 
-    // 2. 4KB Long header value
     let mut long_header = Vec::from(&b"GET / HTTP/1.1\r\nHost: localhost\r\nX-Long: "[..]);
     long_header.resize(long_header.len() + 4096, b'v');
     long_header.extend_from_slice(b"\r\n\r\n");
 
-    // 3. Slowloris fragment (Incomplete header drip)
     let slowloris_fragment = b"GET /drip HTTP/1.1\r\nHost: localhost\r\nUser-Age";
 
     let scenarios: [(&str, &[u8], &str); 3] = [
@@ -182,10 +163,6 @@ fn bench_pathological_header_floods() {
     println!();
 }
 
-// ============================================================================
-// Stage 3: Hostile HTTP Methods & Injections
-// ============================================================================
-
 fn bench_hostile_method_injections() {
     println!("### 3. Hostile HTTP Method Injections & Corrupted Tokens\n");
     println!("> Evaluating 1,000,000 hostile method mutations and SQLi/XSS vectors...\n");
@@ -193,11 +170,11 @@ fn bench_hostile_method_injections() {
     let iters = 1_000_000;
 
     let methods = [
-        b"get / HTTP/1.1\r\nHost: localhost\r\n\r\n" as &[u8], // Lowercase method
-        b"' OR 1=1 / HTTP/1.1\r\nHost: localhost\r\n\r\n",     // SQLi token
-        b"CUSTOM_METHOD_123 / HTTP/1.1\r\nHost: localhost\r\n\r\n", // Non-standard method
-        b"GET\0INJECT / HTTP/1.1\r\nHost: localhost\r\n\r\n",  // Null byte
-        b"POST /api HTTP/1.1\r\nHost: localhost\r\n\r\n",      // Valid baseline
+        b"get / HTTP/1.1\r\nHost: localhost\r\n\r\n" as &[u8],
+        b"' OR 1=1 / HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        b"CUSTOM_METHOD_123 / HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        b"GET\0INJECT / HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        b"POST /api HTTP/1.1\r\nHost: localhost\r\n\r\n",
     ];
 
     ALLOCATOR.reset();
@@ -233,35 +210,27 @@ fn bench_hostile_method_injections() {
     println!();
 }
 
-// ============================================================================
-// Stage 4: Incomplete Body Framing & Pipeline Boundary Fuzzing
-// ============================================================================
-
 fn bench_pipeline_boundary_fuzzing() {
     println!("### 4. Incomplete Body Framing & Pipeline Boundary Fuzzing\n");
     println!("> Testing partial body buffers and back-to-back pipelined requests...\n");
 
     let iters = 500_000;
 
-    // Case 1: Partial body (Content-Length: 1000, but only 400 bytes available in buffer)
     let mut partial_body =
         Vec::from(&b"POST /data HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1000\r\n\r\n"[..]);
     partial_body.resize(partial_body.len() + 400, b'x');
 
-    // Case 2: Pipelined stream (2 requests concatenated in one buffer)
     let pipelined_stream = b"GET /first HTTP/1.1\r\nHost: localhost\r\n\r\nGET /second HTTP/1.1\r\nHost: localhost\r\n\r\n";
 
     let config = Http1Config::from_hardware(4, 4 * 1024 * 1024 * 1024);
     let start = Instant::now();
 
     for _ in 0..iters {
-        // Partial body must return Ok(None) without advancing buffer
         let mut buf = BytesMut::from(&partial_body[..]);
         let res = decode_request(&mut buf, &config).unwrap();
         debug_assert!(res.is_none());
         debug_assert_eq!(buf.len(), partial_body.len());
 
-        // Pipelined buffer must decode first request, leaving second in buffer
         let mut pipe_buf = BytesMut::from(&pipelined_stream[..]);
         let first = decode_request(&mut pipe_buf, &config).unwrap().unwrap();
         debug_assert_eq!(first.uri.path(), "/first");

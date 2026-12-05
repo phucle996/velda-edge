@@ -1,5 +1,3 @@
-//! S3-Compatible Object Storage Access Log Provider (`log_exporter::providers::s3`).
-
 pub mod format;
 pub mod sigv4;
 pub mod wire;

@@ -1,34 +1,15 @@
-//! CORS Response Headers Configuration Schema & Validation (`post_response::cors::validation`).
-//!
-//! ```text
-//!   Plugin JSON ─► serde_json::from_value::<CorsResponseConfig>
-//!                     ├── allow_origins empty? ──────────────────────► Error
-//!                     ├── origin grammar + Fetch credentials guard ──► Error if '*'/'null' + creds
-//!                     └── expose_headers tokens + '*' + creds guard ─► Error if '*' + creds
-//! ```
-//!
-//! # Strict Declarative Contract (Zero Silent Fallbacks)
-//! - All fields (`allow_origins`, `expose_headers`, `allow_credentials`) are mandatory.
-//! - `Access-Control-Max-Age` belongs exclusively to preflight `OPTIONS` (`cors_preflight`),
-//!   not post-response normal traffic.
-
 use serde::{Deserialize, Serialize};
 
 use crate::error::PluginError;
 use crate::post_response::cors::origin::{is_valid_header_name, validate_origin_pattern};
 
-/// Declarative configuration for the CORS Post-Response plugin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CorsResponseConfig {
-    /// Permitted origins (`["https://app.velda.io"]`, `["https://*.velda.io"]`, or `["*"]`).
     pub allow_origins: Vec<String>,
-    /// Headers exposed to browser scripts (`Access-Control-Expose-Headers`).
     pub expose_headers: Vec<String>,
-    /// Whether cross-origin requests may include credentials (`Access-Control-Allow-Credentials: true`).
     pub allow_credentials: bool,
 }
 
-/// Validates CORS Post-Response configuration strictly according to RFC 6454 & W3C Fetch.
 pub fn validate_cors_response_config(
     plugin_id: &str,
     config_val: &serde_json::Value,

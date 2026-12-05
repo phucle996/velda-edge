@@ -1,23 +1,3 @@
-//! # Canonical Pipeline Classification: Acceleration Pipe (Hardware Kernel-Bypass)
-//!
-//! Unlike **Standard Pipes** (`*_tcp_tcp`) that route outbound traffic through the Linux kernel
-//! network stack (incurring syscall context switches, socket buffer copies, and OS interrupt overhead),
-//! this is an **Acceleration Pipe** utilizing `velda-rdma` to bypass the OS kernel entirely.
-//! Data is DMA-transferred directly between host user-space RAM and backend hardware via RoCEv2 / InfiniBand.
-//!
-//! ### Activation Conditions
-//! 1. **Upstream Configuration**: Route resolves to an upstream backend configured with `protocol.transport = "rdma"`.
-//! 2. **Hardware & Driver Availability**: Host possesses an RDMA-capable NIC (e.g. NVIDIA/Mellanox ConnectX
-//!    with RoCEv2/IB fabric via `libibverbs.so.1`) or runs with verified software mock simulation fallback.
-//! 3. **Backend Target Protocol**: Target physical endpoint responds to Out-of-Band (OOB) QP handshakes and
-//!    supports HTTP/2 binary framing directly over established RDMA Queue Pairs.
-//! 4. **Pre-warmed Core Lane State**: Frontline Traffic Worker (`velda-worker-{id}`) leases an established
-//!    ready connection from the local core lane shard pre-populated by the core-local
-//!    Shadow Logistics Worker (`velda-shadow-{id}`, `SCHED_IDLE`).
-//! 5. **Pipe Pattern Match**: Upstream strategy explicitly configured as `ServerStream` (1 request to N response chunks).
-//!
-//! Self-contained pipeline adhering to the Hourglass Architecture & Flat Workflow.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -33,7 +13,6 @@ use velda_http2::server::request::Http2ServerRequestHead;
 use crate::pipeline::PipeOutcome;
 use crate::upstream::grpc::GrpcRdmaUpstream;
 
-/// Pipes a server-streaming gRPC call over RDMA between downstream responder and upstream connector.
 async fn pipe_server_stream_wire(
     head: &Http2ServerRequestHead,
     req_data: &Bytes,
@@ -44,7 +23,6 @@ async fn pipe_server_stream_wire(
     let timeout = Duration::from_millis(config.max_call_duration_ms);
 
     let workflow = async {
-        // Step 1: Validate LPM header on req_data if present.
         if !req_data.is_empty() {
             if req_data.len() >= 5 {
                 let declared_len =
@@ -67,7 +45,6 @@ async fn pipe_server_stream_wire(
             }
         }
 
-        // Step 2: Open outbound HTTP/2 stream over RDMA directly from HeaderWorkspace.
         let has_body = !req_data.is_empty();
         let (upstream_resp_fut, mut upstream_send_stream) = connector
             .open_stream(
@@ -85,7 +62,6 @@ async fn pipe_server_stream_wire(
                 .map_err(GrpcOutcome::from_http2)?;
         }
 
-        // Step 3: Await upstream response headers over RDMA.
         let mut response = upstream_resp_fut.await.map_err(GrpcOutcome::from_http2)?;
 
         let mut grpc_status = response
@@ -105,7 +81,6 @@ async fn pipe_server_stream_wire(
 
         let mut resp_len = 0;
 
-        // Step 4: Progressively stream data chunks and trailers downstream.
         let mut has_trailers = false;
         while let Some(chunk) = response
             .body
@@ -164,13 +139,11 @@ async fn pipe_server_stream_wire(
     }
 }
 
-/// Serves a server-streaming gRPC request over TCP forwarded to a gRPC RDMA backend.
 pub async fn serve(
     mut server_stream: GrpcServerStream,
     upstream: &Arc<GrpcRdmaUpstream>,
     config: &GrpcConfig,
 ) -> PipeOutcome {
-    // Stage 1: Ingest downstream initial request payload and validate message size.
     let req_data = match server_stream
         .read_raw_message(config.max_message_size)
         .await
@@ -192,7 +165,6 @@ pub async fn serve(
     };
     let bytes_rx = req_data.len() as u64;
 
-    // Stage 2: Lease pre-warmed RDMA connection handle from worker core lane shard.
     let mut client = match upstream.acquire(config).await {
         Ok(c) => c,
         Err(e) => {
@@ -215,7 +187,6 @@ pub async fn serve(
     };
     let mut upstream_addr = client.target();
 
-    // Stage 3: Forward server-streaming call over HTTP/2 RDMA wire protocol.
     let mut res = pipe_server_stream_wire(
         &server_stream.head,
         &req_data,
@@ -225,7 +196,6 @@ pub async fn serve(
     )
     .await;
 
-    // Stage 4: Self-Healing Retry (RFC 9113 §8.1.4)
     if let Err(ref e) = res
         && e.is_stale_or_refused()
     {

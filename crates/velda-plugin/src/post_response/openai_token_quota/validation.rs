@@ -1,13 +1,3 @@
-//! Schema & semantic validation for `openai_token_quota` (`post_response`).
-//!
-//! ```text
-//!   Raw JSON Value
-//!     ├── Deserialize OpenAiTokenQuotaConfig (#[serde(deny_unknown_fields)])
-//!     ├── Validate consumer_id_headers (non-empty RFC 9110 header tokens, lowercase)
-//!     ├── Normalize ledger_slots (power-of-2 in 64..=1_048_576 -> k * 4096B shared arena)
-//!     └── If mode == "distributed": validate etp_id, micro_quota_batch > 0, sync_interval_ms >= 50
-//! ```
-
 use serde_json::Value;
 
 use crate::error::PluginError;
@@ -40,7 +30,6 @@ fn is_valid_header_name(h: &str) -> bool {
     })
 }
 
-/// Validates and normalizes `openai_token_quota` plugin configuration.
 pub fn validate_openai_token_quota_config(
     plugin_id: &str,
     raw_config: &Value,

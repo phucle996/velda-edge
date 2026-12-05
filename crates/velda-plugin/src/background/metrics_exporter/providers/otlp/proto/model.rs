@@ -1,11 +1,5 @@
-//! OpenTelemetry ResourceMetrics Protobuf Message Models (`otlp_metrics_exporter::proto::model`).
-//!
-//! Compliant OpenTelemetry binary Protocol Buffers definitions matching:
-//! `opentelemetry.proto.collector.metrics.v1.ExportMetricsServiceRequest`
-
 use prost::Message;
 
-/// Root export request for OpenTelemetry Metrics Service.
 #[derive(Clone, PartialEq, Message)]
 pub struct ExportMetricsServiceRequest {
     #[prost(message, repeated, tag = "1")]

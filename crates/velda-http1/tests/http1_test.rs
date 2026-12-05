@@ -122,7 +122,6 @@ fn test_chunked_response_decoding() {
 
 #[test]
 fn test_chunked_incomplete_buffering() {
-    // Missing the terminal 0\r\n\r\n chunk
     let raw = b"POST /stream HTTP/1.1\r\nHost: edge.velda.io\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nHello\r\n";
     let mut buf = BytesMut::from(&raw[..]);
 
@@ -164,7 +163,6 @@ fn test_smuggling_multiple_conflicting_cl() {
 
 #[test]
 fn test_header_too_large_rejection() {
-    // Header section exceeding max_header_size (64KB) without \r\n\r\n
     let mut raw = Vec::from(&b"GET / HTTP/1.1\r\nHost: edge.velda.io\r\nX-Spam: "[..]);
     raw.resize(70 * 1024, b'a');
     let mut buf = BytesMut::from(&raw[..]);
@@ -179,7 +177,6 @@ fn test_header_too_large_rejection() {
 #[test]
 fn test_payload_too_large_rejection() {
     let limits = TEST_CONFIG.with_max_body_size(10 * 1024 * 1024);
-    // Content-Length claims 15 MB (exceeds max_body_size = 10 MB)
     let raw = b"POST /data HTTP/1.1\r\nHost: edge.velda.io\r\nContent-Length: 15728640\r\n\r\n";
     let mut buf = BytesMut::from(&raw[..]);
 
@@ -220,7 +217,7 @@ fn test_two_tier_large_headers_spillover_success() {
     let req = decode_request(&mut buf, &config)
         .expect("150 headers must succeed via flat header workspace growth path")
         .expect("full request head parsed");
-    assert_eq!(req.headers.len(), 151); // Host + 150 headers
+    assert_eq!(req.headers.len(), 151);
 }
 
 #[test]
@@ -246,7 +243,6 @@ async fn test_http10_close_by_default() {
     let mut conn = Http1ServerConnection::new(server, TEST_CONFIG);
 
     tokio::spawn(async move {
-        // Plain HTTP/1.0 without keep-alive
         client
             .write_all(b"GET /legacy HTTP/1.0\r\nHost: localhost\r\n\r\n")
             .await
@@ -267,7 +263,6 @@ async fn test_http10_keep_alive_negotiated() {
     let mut conn = Http1ServerConnection::new(server, TEST_CONFIG);
 
     tokio::spawn(async move {
-        // HTTP/1.0 with explicit Connection: keep-alive
         client
             .write_all(b"GET /legacy HTTP/1.0\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
             .await
@@ -302,7 +297,6 @@ fn test_http10_response_encoding() {
 
 #[tokio::test]
 async fn test_custom_ingress_limits() {
-    // Custom limit: max body size only 50 bytes, max header size only 100 bytes
     let custom_cfg = TEST_CONFIG.with_max_body_size(50).with_max_header_size(100);
 
     let (mut client, server) = duplex(1024);
@@ -311,7 +305,6 @@ async fn test_custom_ingress_limits() {
     assert_eq!(conn.config().max_header_size, 100);
 
     tokio::spawn(async move {
-        // Send a request with Content-Length 100 (> 50 limit)
         client
             .write_all(b"POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\n")
             .await
@@ -345,17 +338,14 @@ async fn test_phased_server_connection_head_and_body() {
         assert!(resp_str.contains("WORLD"));
     });
 
-    // Phase 1: next_request_head
     let (head, framing) = conn.next_request_head(None).await.unwrap().unwrap();
     assert_eq!(head.method, Method::POST);
     assert_eq!(head.uri.path(), "/api/v1/data");
     assert_eq!(framing, Http1BodyFraming::ContentLength(5));
 
-    // Phase 2: read_body
     let body = conn.read_body(framing).await.unwrap();
     assert_eq!(body.len(), 5);
 
-    // Egress: send response parts
     let resp_head =
         Http1ServerResponseHead::new(StatusCode::OK, Version::HTTP_11, HeaderWorkspace::empty(0));
     let resp_body = Body::Bytes(bytes::Bytes::from_static(b"WORLD"));
@@ -375,7 +365,6 @@ fn test_phased_decode_request_head_and_body() {
     assert_eq!(head.uri.path(), "/search");
     assert_eq!(framing, Http1BodyFraming::ContentLength(4));
 
-    // Buffer now contains only body
     assert_eq!(&buf[..], b"TEST");
 
     let body = decode_body(&mut buf, framing, &TEST_CONFIG)
@@ -431,7 +420,6 @@ async fn test_progressive_chunked_server_streaming() {
     assert_eq!(head.status, StatusCode::OK);
     assert_eq!(framing, Http1BodyFraming::Chunked);
 
-    // Read first chunk
     let chunk1 = loop {
         if let Some(chunk) = parse_single_chunk(&read_buf).unwrap() {
             let (wire_len, payload, is_term) = chunk;
@@ -446,7 +434,6 @@ async fn test_progressive_chunked_server_streaming() {
     };
     assert_eq!(&chunk1[..], b"data: first token\n\n");
 
-    // Read second chunk
     let chunk2 = loop {
         if let Some(chunk) = parse_single_chunk(&read_buf).unwrap() {
             let (wire_len, payload, is_term) = chunk;
@@ -461,7 +448,6 @@ async fn test_progressive_chunked_server_streaming() {
     };
     assert_eq!(&chunk2[..], b"data: second token\n\n");
 
-    // Read terminal chunk
     let is_done = loop {
         if let Some(chunk) = parse_single_chunk(&read_buf).unwrap() {
             let (wire_len, _, is_term) = chunk;
@@ -524,7 +510,6 @@ fn test_chunked_body_with_trailers() {
     };
     assert_eq!(&bytes[..], b"hello");
 
-    // Also test progressive parsing of terminal chunk with trailers
     let term_raw = b"0\r\nExpires: Wed, 21 Oct 2026 07:28:00 GMT\r\n\r\n";
     let (term_len, payload, is_term) = parse_single_chunk(term_raw).unwrap().unwrap();
     assert!(is_term);
@@ -537,7 +522,6 @@ async fn test_http1_missing_and_duplicate_host_validation() {
     let (mut client, server_stream) = tokio::io::duplex(1024);
     let mut conn = Http1ServerConnection::new(server_stream, Http1Config::auto());
 
-    // 1. Missing Host header in HTTP/1.1 MUST be rejected with 400
     client
         .write_all(b"GET /index.html HTTP/1.1\r\nUser-Agent: test\r\n\r\n")
         .await
@@ -545,7 +529,6 @@ async fn test_http1_missing_and_duplicate_host_validation() {
     let res = conn.next_request_head(None).await;
     assert!(res.is_err());
 
-    // 2. Duplicate Host header in HTTP/1.1 MUST be rejected as smuggling attempt
     let (mut client2, server_stream2) = tokio::io::duplex(1024);
     let mut conn2 = Http1ServerConnection::new(server_stream2, Http1Config::auto());
     client2
@@ -558,7 +541,6 @@ async fn test_http1_missing_and_duplicate_host_validation() {
 
 #[test]
 fn test_chunk_size_inner_whitespace_rejected() {
-    // Inner whitespace in chunk size must be rejected (RFC 9112 Section 7.1)
     let raw = b"1 0\r\n1234567890123456\r\n0\r\n\r\n";
     let res = parse_chunked_body(raw, 1024);
     assert!(res.is_err());
@@ -638,7 +620,7 @@ fn test_expect_100_continue_detection() {
 fn test_chunk_header_line_exceeding_4kb_rejected() {
     let mut bad_chunk = Vec::new();
     bad_chunk.extend_from_slice(b"1;ext=");
-    bad_chunk.resize(5000, b'a'); // 5KB chunk line without CRLF
+    bad_chunk.resize(5000, b'a');
 
     let res = velda_http1::wire::parse_chunked_body(&bad_chunk, 1024 * 1024);
     assert!(res.is_err(), "Must reject chunk header line exceeding 4KB");
@@ -723,7 +705,6 @@ async fn test_send_coalesced_chunks_single_wire_block() {
         bytes::Bytes::from_static(b"world "),
         bytes::Bytes::from_static(b"!"),
     ];
-    // Total len = 6 + 6 + 1 = 13 (0xD)
 
     send_coalesced_chunks(&mut writer, &chunks).await.unwrap();
 
@@ -756,7 +737,6 @@ async fn test_http1_read_body_into_slab_pool_lifecycle() {
     let (_head, framing) = conn.next_request_head(None).await.unwrap().unwrap();
     assert_eq!(framing, Http1BodyFraming::ContentLength(payload_len));
 
-    // Initially 0 active leases
     assert_eq!(slab_pool.active_leases(SlabClass::Small4K), 0);
 
     let body = conn
@@ -764,13 +744,11 @@ async fn test_http1_read_body_into_slab_pool_lifecycle() {
         .await
         .unwrap();
 
-    // Verifies body is backed by pre-warmed slab
     assert!(matches!(body, Body::Slab { .. }));
     assert_eq!(body.as_slice(), payload);
     assert_eq!(body.len(), payload_len);
     assert_eq!(slab_pool.active_leases(SlabClass::Small4K), 1);
 
-    // Dropping the body releases slab back to the pool
     drop(body);
     assert_eq!(slab_pool.active_leases(SlabClass::Small4K), 0);
 }

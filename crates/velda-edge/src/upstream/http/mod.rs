@@ -1,7 +1,3 @@
-//! Layer 7 HTTP Upstreams: HTTP/1.1, HTTP/2, and HTTP/3.
-//!
-//! Pre-compiles wire pipe strategies, connection pools, and TLS identities for each protocol.
-
 pub mod http1;
 pub mod http2;
 pub mod http3;

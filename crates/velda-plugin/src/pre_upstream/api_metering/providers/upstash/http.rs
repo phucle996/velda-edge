@@ -1,17 +1,8 @@
-//! HTTP/1.1 wire response parser (`http.rs`) for Upstash REST `/pipeline` in `api_metering`.
-//!
-//! ```text
-//!   EtpStream ──► header scan ("\r\n\r\n", <= 32 KiB)
-//!                   ├─► Transfer-Encoding: chunked ──► try_decode_chunked()
-//!                   └─► Content-Length             ──► exact byte read
-//! ```
-
 use std::io::{Error, ErrorKind};
 
 use velda_etp::EtpError;
 use velda_etp::connect::EtpStream;
 
-/// Reads one HTTP/1.1 response (chunked or Content-Length framed) from an `EtpStream`.
 pub(crate) async fn read_http1_response(
     stream: &mut EtpStream,
     buf: &mut Vec<u8>,

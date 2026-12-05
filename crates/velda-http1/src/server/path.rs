@@ -1,19 +1,7 @@
-//! Downstream HTTP/1.1 URI Path Normalization and Security Inspection (RFC 9112 / RFC 3986).
-//!
-//! Enforces:
-//! - Rejection of prohibited null bytes (`\0`).
-//! - Prevention of root directory breakout attacks (`/../`).
-//! - In-place fast-path validation for clean paths.
-//! - Canonicalization of backslashes, percent-encoded separators (`%2F`, `%2E`), and redundant slashes.
-
 use http::Uri;
 
 use crate::outcome::Http1Outcome;
 
-/// Normalizes an HTTP/1.1 URI path in-place according to RFC 9112 and RFC 3986.
-///
-/// Preserves query parameters while stripping path traversals (`/../`),
-/// duplicate slashes (`//`), backslashes (`\`), and percent-encoded separators (`%2F`, `%2E`).
 pub fn normalize_path(uri: &mut Uri) -> Result<(), Http1Outcome> {
     let path = uri.path();
     if is_clean_path(path.as_bytes()) {
@@ -44,19 +32,16 @@ pub fn normalize_path(uri: &mut Uri) -> Result<(), Http1Outcome> {
     Ok(())
 }
 
-/// Fast-path check returning `true` if path contains no traversals, slashes, backslashes, percent encodings, or nulls.
 #[inline(always)]
 pub fn is_clean_path(bytes: &[u8]) -> bool {
     if bytes.is_empty() || bytes[0] != b'/' {
         return false;
     }
 
-    // SIMD vector scan: rejects null bytes, backslashes, percent signs in 1 vector cycle
     if memchr::memchr3(b'\0', b'\\', b'%', bytes).is_some() {
         return false;
     }
 
-    // SIMD substring scan for consecutive slashes "//" or dot segments "/."
     if memchr::memmem::find(bytes, b"//").is_some() || memchr::memmem::find(bytes, b"/.").is_some()
     {
         return false;

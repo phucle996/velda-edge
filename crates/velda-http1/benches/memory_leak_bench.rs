@@ -1,11 +1,3 @@
-//! Velda HTTP/1.1 — High-Intensity Memory Leak & Lifecycle Reclamation Audit Suite.
-//!
-//! Validates memory safety and zero-leak invariants under sustained high load:
-//! 1. 10,000,000 Request Decodings Steady-State
-//! 2. 1,000,000 Response Encodings with Buffer Reuse
-//! 3. Multi-Thread Traffic Storm (64 Workers, 6,400,000 ops)
-//! 4. Adversarial Malformed Stream Zero-Retention Stress (1,000,000 Hostile Frames)
-
 mod common;
 
 use std::sync::Arc;
@@ -36,10 +28,6 @@ fn main() {
 
     println!("================================================================================\n");
 }
-
-// ============================================================================
-// Stage 1: Steady-State Request Decoding (10,000,000 Ops)
-// ============================================================================
 
 fn bench_request_decoding_steady_state() {
     println!("### 1. Steady-State Request Decoding Zero-Leak Invariant (10,000,000 Ops)\n");
@@ -90,10 +78,6 @@ fn bench_request_decoding_steady_state() {
         "\n> **Audit Result**: Zero memory leak. Every decoded request structure is fully reclaimed.\n"
     );
 }
-
-// ============================================================================
-// Stage 2: Response Encoding Buffer Lifecycle (1,000,000 Ops)
-// ============================================================================
 
 fn bench_response_encoding_lifecycle() {
     println!("### 2. Response Encoding Buffer Reuse Audit (1,000,000 Responses)\n");
@@ -155,10 +139,6 @@ fn bench_response_encoding_lifecycle() {
         "\n> **Audit Result**: Zero buffer reallocation. Buffer capacity is perfectly preserved across 1M serializations.\n"
     );
 }
-
-// ============================================================================
-// Stage 3: Multi-Thread Traffic Storm (64 Workers, 6,400,000 ops)
-// ============================================================================
 
 fn bench_multithread_storm_reclamation() {
     println!("### 3. Multi-Thread Concurrency Traffic Storm (64 Workers, 6,400,000 ops)\n");
@@ -223,10 +203,6 @@ fn bench_multithread_storm_reclamation() {
     );
     println!("\n> **Audit Result**: High-concurrency storm leaves no unbounded memory growth.\n");
 }
-
-// ============================================================================
-// Stage 4: Adversarial Malformed Stream Zero-Retention Stress (1,000,000 Inputs)
-// ============================================================================
 
 fn bench_adversarial_zero_retention() {
     println!("### 4. Adversarial Malformed Stream Zero-Retention Stress (1,000,000 Frames)\n");

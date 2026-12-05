@@ -1,61 +1,13 @@
-//! Host Socket and Network Listener Management (`socket`).
-//!
-//! Provides the process-wide Single Source of Truth for all listening network sockets
-//! opened across the host (Data Plane Traffic, Shadow Logistics Services, and Gateway Management).
-//!
-//! # Architecture & Port Isolation Mechanism
-//!
-//! ```text
-//! ╔══════════════════════════════════════════════════════════════════════════════════════════════════════════════════╗
-//! ║                          VELDA EDGE — GLOBAL SOCKET MANAGER & PORT ISOLATION MECHANISM                           ║
-//! ║                                  (crates/velda-sock/src/socket.rs: GlobalSocketManager)                          ║
-//! ╚══════════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
-//!
-//!                                          ┌───────────────────────────────────┐
-//!                                          │       BOOTSTRAP & CONFIG          │
-//!                                          │ (Config / RuntimeSnapshot Loaded) │
-//!                                          └─────────────────┬─────────────────┘
-//!                                                            │
-//!                                                            ▼
-//!                              ┌───────────────────────────────────────────────────────────┐
-//!                              │       GlobalSocketManager (crates/velda-sock)             │
-//!                              │   RwLock<Vec<SocketClaim>>: Process-Wide Conflict Registry│
-//!                              └─────────────┬───────────────────────────────┬─────────────┘
-//!                                            │                               │
-//!                       [SocketRole::Traffic]│                               │[SocketRole::Shadow]
-//!                       (Traffic: :80, :443) │                               │(Admin/Probe: :9091)
-//!                                            │                               │
-//!                                            ▼                               ▼
-//!                       ┌───────────────────────────┐  atomic check  ┌───────────────────────────┐
-//!                       │    register_claim()       │ ◄────────────► │    acquire_shadow_tcp()   │
-//!                       │ Ingress Port Verification │  anti-conflict │ Socket Binding & Claim    │
-//!                       └─────────────┬─────────────┘                └─────────────┬─────────────┘
-//!                                     │                                            │
-//!                                     │ SO_REUSEADDR | SO_REUSEPORT                │ SO_REUSEADDR | SO_REUSEPORT
-//!                                     │ bind() + listen(4096)                      │ bind() + listen(1024)
-//!                                     ▼                                            ▼
-//!                       ┌───────────────────────────┐                ┌───────────────────────────┐
-//!                       │   std::net::TcpListener   │                │   std::net::TcpListener   │
-//!                       │  (Ingress Traffic Handle) │                │  (Shadow Dedicated Handle)│
-//!                       └─────────────┬─────────────┘                └─────────────┬─────────────┘
-//!                                     │                                            │
-//!                   Handoff Ownership to IngressEngine              Handoff Ownership to BackgroundPlugin
-//! ```
-
 use std::sync::{OnceLock, RwLock};
 
 use velda_core::lut::ip::is_v4_u128;
 
 use crate::connect::{format_raw_addr, raw_to_socket2_addr, socket_addr_to_raw};
 
-/// Operational role of a listening socket opened on the host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SocketRole {
-    /// Data Plane Traffic Ingress: Pinned to CPU cores, multi-worker SO_REUSEPORT (HTTP/1, HTTP/2, HTTP/3, gRPC, Raw).
     Traffic,
-    /// Shadow Service: Single-listener TCP running on shadow worker thread (e.g. Prometheus Exporter, Health Probes).
     Shadow,
-    /// Gateway Control / Management (e.g. UDS IPC Socket).
     Management,
 }
 
@@ -69,7 +21,6 @@ impl std::fmt::Display for SocketRole {
     }
 }
 
-/// Transport protocol for a socket binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SocketProtocol {
     Tcp,
@@ -87,25 +38,17 @@ impl std::fmt::Display for SocketProtocol {
     }
 }
 
-/// Declarative claim representing an active or planned socket binding on the host.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SocketClaim {
-    /// Transport protocol (TCP, UDP, UDS).
     pub protocol: SocketProtocol,
-    /// Bound integer address `(ip: u128, port_be: u16)` (for TCP/UDP).
     pub addr: Option<(u128, u16)>,
-    /// Path for UDS socket (for Unix Domain Sockets).
     pub path: Option<String>,
-    /// Operational role of this socket.
     pub role: SocketRole,
-    /// Identifier of the claiming entity (e.g. listener ID, background ID, "gateway_ipc").
     pub owner_id: String,
 }
 
-/// Error raised during socket management operations (collision, bind failure).
 #[derive(Debug)]
 pub enum SocketError {
-    /// Two socket claims collide on the host.
     Conflict {
         existing_owner: String,
         existing_role: SocketRole,
@@ -113,7 +56,6 @@ pub enum SocketError {
         conflicting_role: SocketRole,
         binding: String,
     },
-    /// Low-level OS I/O failure when binding the socket.
     Io(std::io::Error),
 }
 
@@ -126,12 +68,10 @@ impl std::fmt::Display for SocketError {
                 conflicting_owner,
                 conflicting_role,
                 binding,
-            } => {
-                write!(
-                    f,
-                    "Socket conflict on {binding}: already claimed by {existing_owner} ({existing_role}) when claimed by {conflicting_owner} ({conflicting_role})"
-                )
-            }
+            } => write!(
+                f,
+                "Socket conflict on {binding}: already claimed by {existing_owner} ({existing_role}) when claimed by {conflicting_owner} ({conflicting_role})"
+            ),
             Self::Io(err) => write!(f, "Socket I/O error: {err}"),
         }
     }
@@ -152,7 +92,6 @@ impl From<std::io::Error> for SocketError {
     }
 }
 
-/// Central host socket and port authority tracking and allocating all network listeners.
 #[derive(Debug, Default)]
 pub struct SocketManager {
     claims: RwLock<Vec<SocketClaim>>,
@@ -160,20 +99,17 @@ pub struct SocketManager {
 
 static GLOBAL_SOCKET_MANAGER: OnceLock<SocketManager> = OnceLock::new();
 
-/// Returns the process-wide central SocketManager instance.
 pub fn global_socket_manager() -> &'static SocketManager {
     GLOBAL_SOCKET_MANAGER.get_or_init(SocketManager::new)
 }
 
 impl SocketManager {
-    /// Creates an empty socket manager.
     pub fn new() -> Self {
         Self {
             claims: RwLock::new(Vec::new()),
         }
     }
 
-    /// Registers a Data Plane Traffic Ingress socket claim.
     pub fn register_traffic_socket(
         &self,
         ip: u128,
@@ -181,36 +117,29 @@ impl SocketManager {
         protocol: SocketProtocol,
         listener_id: impl Into<String>,
     ) -> Result<(), SocketError> {
-        let listener_id = listener_id.into();
-        let claim = SocketClaim {
+        self.register_claim(SocketClaim {
             protocol,
             addr: Some((ip, port_be)),
             path: None,
             role: SocketRole::Traffic,
-            owner_id: listener_id,
-        };
-        self.register_claim(claim)
+            owner_id: listener_id.into(),
+        })
     }
 
-    /// Registers a Gateway Management Unix Domain Socket (UDS) claim.
     pub fn register_management_uds(
         &self,
         path: impl Into<String>,
         management_id: impl Into<String>,
     ) -> Result<(), SocketError> {
-        let claim = SocketClaim {
+        self.register_claim(SocketClaim {
             protocol: SocketProtocol::Uds,
             addr: None,
             path: Some(path.into()),
             role: SocketRole::Management,
             owner_id: management_id.into(),
-        };
-        self.register_claim(claim)
+        })
     }
 
-    /// Atomically validates conflicts, performs OS `bind()`, and records a shadow TCP listener.
-    ///
-    /// Returns the standard library [`std::net::TcpListener`] ready for non-blocking wrapping.
     pub fn acquire_shadow_tcp(
         &self,
         ip: u128,
@@ -220,7 +149,6 @@ impl SocketManager {
         self.acquire_tcp_for_role(ip, port_be, shadow_id, SocketRole::Shadow)
     }
 
-    /// Atomically validates conflicts, performs OS `bind()`, and records a management TCP listener.
     pub fn acquire_management_tcp(
         &self,
         ip: u128,
@@ -240,7 +168,6 @@ impl SocketManager {
         let owner_id = owner_id.into();
         let mut claims = self.claims.write().unwrap();
 
-        // Check for conflicts with existing claims
         for existing in claims.iter() {
             if existing.protocol == SocketProtocol::Tcp
                 && existing.addr == Some((ip, port_be))
@@ -256,8 +183,8 @@ impl SocketManager {
             }
         }
 
-        // Perform atomic OS bind with SO_REUSEADDR and SO_REUSEPORT
-        let domain = if is_v4_u128(ip) {
+        let is_v4 = is_v4_u128(ip);
+        let domain = if is_v4 {
             socket2::Domain::IPV4
         } else {
             socket2::Domain::IPV6
@@ -266,23 +193,21 @@ impl SocketManager {
             socket2::Socket::new(domain, socket2::Type::STREAM, None).map_err(SocketError::Io)?;
         socket.set_reuse_address(true).map_err(SocketError::Io)?;
         #[cfg(all(unix, not(target_os = "solaris"), not(target_os = "illumos")))]
-        unsafe {
+        {
             use std::os::unix::io::AsRawFd;
             let opt: libc::c_int = 1;
-            let _ = libc::setsockopt(
+            let _ = crate::setsockopt(
                 socket.as_raw_fd(),
                 libc::SOL_SOCKET,
                 libc::SO_REUSEPORT,
-                &opt as *const _ as *const libc::c_void,
-                std::mem::size_of_val(&opt) as libc::socklen_t,
+                &opt,
             );
         }
-        let s2_addr = raw_to_socket2_addr(ip, port_be, if is_v4_u128(ip) { 0 } else { 1 });
+        let s2_addr = raw_to_socket2_addr(ip, port_be, if is_v4 { 0 } else { 1 });
         socket.bind(&s2_addr).map_err(SocketError::Io)?;
         socket.listen(1024).map_err(SocketError::Io)?;
         let listener: std::net::TcpListener = socket.into();
 
-        // Record or update claim
         if let Some(pos) = claims.iter().position(|c| {
             c.protocol == SocketProtocol::Tcp
                 && c.addr == Some((ip, port_be))
@@ -302,12 +227,10 @@ impl SocketManager {
         Ok(listener)
     }
 
-    /// Releases a shadow TCP socket reservation by identifier.
     pub fn release_shadow_tcp(&self, shadow_id: &str) {
         self.release_tcp_for_role(shadow_id, SocketRole::Shadow);
     }
 
-    /// Releases a management TCP socket reservation by identifier.
     pub fn release_management_tcp(&self, management_id: &str) {
         self.release_tcp_for_role(management_id, SocketRole::Management);
     }
@@ -320,7 +243,6 @@ impl SocketManager {
         }
     }
 
-    /// Binds an OS UDP socket for a shadow logistics service, verifying against port collisions.
     pub fn acquire_shadow_udp(
         &self,
         ip: u128,
@@ -330,7 +252,6 @@ impl SocketManager {
         let shadow_id = shadow_id.into();
         let mut claims = self.claims.write().unwrap();
 
-        // Check for conflicts with existing UDP claims if explicit non-zero port
         if port_be != 0 {
             for existing in claims.iter() {
                 if existing.protocol == SocketProtocol::Udp
@@ -348,8 +269,8 @@ impl SocketManager {
             }
         }
 
-        // Perform OS bind with SO_REUSEADDR and SO_REUSEPORT (if non-zero port)
-        let domain = if is_v4_u128(ip) {
+        let is_v4 = is_v4_u128(ip);
+        let domain = if is_v4 {
             socket2::Domain::IPV4
         } else {
             socket2::Domain::IPV6
@@ -357,21 +278,18 @@ impl SocketManager {
         let socket =
             socket2::Socket::new(domain, socket2::Type::DGRAM, None).map_err(SocketError::Io)?;
         socket.set_reuse_address(true).map_err(SocketError::Io)?;
+        #[cfg(all(unix, not(target_os = "solaris"), not(target_os = "illumos")))]
         if port_be != 0 {
-            #[cfg(all(unix, not(target_os = "solaris"), not(target_os = "illumos")))]
-            unsafe {
-                use std::os::unix::io::AsRawFd;
-                let opt: libc::c_int = 1;
-                let _ = libc::setsockopt(
-                    socket.as_raw_fd(),
-                    libc::SOL_SOCKET,
-                    libc::SO_REUSEPORT,
-                    &opt as *const _ as *const libc::c_void,
-                    std::mem::size_of_val(&opt) as libc::socklen_t,
-                );
-            }
+            use std::os::unix::io::AsRawFd;
+            let opt: libc::c_int = 1;
+            let _ = crate::setsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_REUSEPORT,
+                &opt,
+            );
         }
-        let s2_addr = raw_to_socket2_addr(ip, port_be, if is_v4_u128(ip) { 0 } else { 1 });
+        let s2_addr = raw_to_socket2_addr(ip, port_be, if is_v4 { 0 } else { 1 });
         socket.bind(&s2_addr).map_err(SocketError::Io)?;
         let std_socket: std::net::UdpSocket = socket.into();
         let (actual_ip, actual_port_be) = std_socket
@@ -379,7 +297,6 @@ impl SocketManager {
             .map(socket_addr_to_raw)
             .unwrap_or((ip, port_be));
 
-        // Record or update claim
         if let Some(pos) = claims.iter().position(|c| {
             c.protocol == SocketProtocol::Udp
                 && c.addr == Some((actual_ip, actual_port_be))
@@ -399,7 +316,6 @@ impl SocketManager {
         Ok(std_socket)
     }
 
-    /// Releases a shadow UDP socket reservation by identifier.
     pub fn release_shadow_udp(&self, shadow_id: &str) {
         if let Ok(mut claims) = self.claims.write() {
             claims.retain(|c| {
@@ -422,31 +338,29 @@ impl SocketManager {
                 _ => false,
             };
 
-            if collision {
-                if existing.owner_id == claim.owner_id {
-                    continue;
-                }
-                let binding = claim
-                    .addr
-                    .map(|(ip, port_be)| format_raw_addr(ip, port_be))
-                    .or_else(|| claim.path.clone())
-                    .unwrap_or_else(|| "unknown".into());
-
-                return Err(SocketError::Conflict {
-                    existing_owner: existing.owner_id.clone(),
-                    existing_role: existing.role,
-                    conflicting_owner: claim.owner_id,
-                    conflicting_role: claim.role,
-                    binding,
-                });
+            if !collision || existing.owner_id == claim.owner_id {
+                continue;
             }
+
+            let binding = claim
+                .addr
+                .map(|(ip, port_be)| format_raw_addr(ip, port_be))
+                .or_else(|| claim.path.clone())
+                .unwrap_or_else(|| "unknown".into());
+
+            return Err(SocketError::Conflict {
+                existing_owner: existing.owner_id.clone(),
+                existing_role: existing.role,
+                conflicting_owner: claim.owner_id,
+                conflicting_role: claim.role,
+                binding,
+            });
         }
 
         claims.push(claim);
         Ok(())
     }
 
-    /// Checks if a socket `(ip, port_be)` and protocol are already claimed.
     pub fn is_claimed(&self, ip: u128, port_be: u16, protocol: SocketProtocol) -> bool {
         self.claims
             .read()
@@ -455,7 +369,6 @@ impl SocketManager {
             .any(|c| c.protocol == protocol && c.addr == Some((ip, port_be)))
     }
 
-    /// Returns a point-in-time snapshot of all currently active socket claims.
     pub fn claims(&self) -> Vec<SocketClaim> {
         self.claims.read().unwrap().clone()
     }
@@ -466,7 +379,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_socket_manager_traffic_and_shadow() {
+    fn traffic_and_shadow() {
         let mgr = SocketManager::new();
         let loopback = velda_core::lut::ip::v4_to_u128(0x7F00_0001);
         let port1_be = 18080u16.to_be();
@@ -474,16 +387,15 @@ mod tests {
 
         mgr.register_traffic_socket(loopback, port1_be, SocketProtocol::Tcp, "listener-http")
             .unwrap();
+        assert!(
+            mgr.acquire_shadow_tcp(loopback, port1_be, "prometheus_exporter")
+                .is_err()
+        );
+        assert!(
+            mgr.acquire_shadow_tcp(loopback, port2_be, "prometheus_exporter")
+                .is_ok()
+        );
 
-        // Conflict when shadow tries to claim traffic port
-        let res = mgr.acquire_shadow_tcp(loopback, port1_be, "prometheus_exporter");
-        assert!(res.is_err());
-
-        // Shadow successfully acquires distinct port
-        let listener = mgr.acquire_shadow_tcp(loopback, port2_be, "prometheus_exporter");
-        assert!(listener.is_ok());
-
-        // Release works
         mgr.release_shadow_tcp("prometheus_exporter");
         assert_eq!(mgr.claims().len(), 1);
     }

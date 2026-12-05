@@ -1165,7 +1165,6 @@ async fn test_acquire_cancellation_does_not_leak_busy_bitmap() {
     );
     assert_eq!(standalone.arena.baseline_active_count(), 0);
 
-    // Enable server replies and verify immediate acquisition succeeds on Slot[0]
     respond_ok.store(true, Ordering::Release);
     let mut lease = pool.acquire().await.unwrap();
     assert_eq!(lease.slot_idx, 0);
@@ -1222,7 +1221,6 @@ async fn test_vault_approle_and_auth_idp_etp_kinds() {
         assert_eq!(EtpKind::from_str(kind.as_str()), Some(kind));
     }
 
-    // Cloud/SaaS IdP host inference without full URL
     let okta = EtpEntryConfig {
         id: "okta-dev".into(),
         kind: EtpKind::Okta,
@@ -1269,7 +1267,6 @@ async fn test_vault_approle_and_auth_idp_etp_kinds() {
         )
     );
 
-    // Mock Vault AppRole server testing login caching and invalidation
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let login_calls = Arc::new(AtomicUsize::new(0));
@@ -1324,14 +1321,12 @@ async fn test_vault_approle_and_auth_idp_etp_kinds() {
         vault.resolve_token().await.unwrap().as_deref(),
         Some("hvs.token-1")
     );
-    // Second call uses cached token (no extra HTTP call)
     assert_eq!(
         vault.resolve_token().await.unwrap().as_deref(),
         Some("hvs.token-1")
     );
     assert_eq!(login_calls.load(Ordering::SeqCst), 1);
 
-    // Invalidating forces fresh AppRole login
     vault.invalidate_token().await;
     assert_eq!(
         vault.resolve_token().await.unwrap().as_deref(),
@@ -1350,7 +1345,6 @@ async fn test_postgres_mysql_nats_dynamodb_memcached_sot_pools() {
     use velda_etp::nats::NatsEtp;
     use velda_etp::postgres::PostgresEtp;
 
-    // 1. PostgreSQL mock server (cleartext password + ReadyForQuery)
     let pg_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let pg_port = pg_listener.local_addr().unwrap().port();
     let pg_srv = tokio::spawn(async move {
@@ -1363,19 +1357,16 @@ async fn test_postgres_mysql_nats_dynamodb_memcached_sot_pools() {
                 let len = u32::from_be_bytes(len_buf) as usize;
                 let mut rest = vec![0u8; len.saturating_sub(4)];
                 let _ = stream.read_exact(&mut rest).await;
-                // AuthenticationCleartextPassword: 'R' | len=8 | code=3
                 let mut auth_req = [0u8; 9];
                 auth_req[0] = b'R';
                 auth_req[1..5].copy_from_slice(&8u32.to_be_bytes());
                 auth_req[5..9].copy_from_slice(&3u32.to_be_bytes());
                 let _ = stream.write_all(&auth_req).await;
-                // Read PasswordMessage ('p' | len | pw\0)
                 let mut hdr = [0u8; 5];
                 if stream.read_exact(&mut hdr).await.is_ok() {
                     let pw_len = u32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]) as usize;
                     let mut pw_body = vec![0u8; pw_len.saturating_sub(4)];
                     let _ = stream.read_exact(&mut pw_body).await;
-                    // Send AuthenticationOk + ReadyForQuery('Z', len=5, 'I')
                     let mut ok_buf = Vec::new();
                     ok_buf.push(b'R');
                     ok_buf.extend_from_slice(&8u32.to_be_bytes());
@@ -1407,25 +1398,24 @@ async fn test_postgres_mysql_nats_dynamodb_memcached_sot_pools() {
     pg_pool.warm().await.unwrap();
     let _pg_lease: velda_etp::postgres::PostgresLease = pg_pool.acquire().await.unwrap();
 
-    // 2. MySQL mock server (HandshakeV10 + 0x00 OK)
     let my_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let my_port = my_listener.local_addr().unwrap().port();
     let my_srv = tokio::spawn(async move {
         while let Ok((mut stream, _)) = my_listener.accept().await {
             tokio::spawn(async move {
                 let mut payload = Vec::new();
-                payload.push(0x0a); // HandshakeV10
+                payload.push(0x0a);
                 payload.extend_from_slice(b"8.0.36\0");
-                payload.extend_from_slice(&1u32.to_le_bytes()); // conn_id
-                payload.extend_from_slice(&[0x22u8; 8]); // scramble part 1
-                payload.push(0x00); // filler
-                payload.extend_from_slice(&0xffffu16.to_le_bytes()); // cap low
-                payload.push(45); // utf8mb4
-                payload.extend_from_slice(&2u16.to_le_bytes()); // status
-                payload.extend_from_slice(&0x0008u16.to_le_bytes()); // cap high (CLIENT_PLUGIN_AUTH)
-                payload.push(21); // scramble len
-                payload.extend_from_slice(&[0u8; 10]); // reserved
-                payload.extend_from_slice(&[0x33u8; 12]); // scramble part 2
+                payload.extend_from_slice(&1u32.to_le_bytes());
+                payload.extend_from_slice(&[0x22u8; 8]);
+                payload.push(0x00);
+                payload.extend_from_slice(&0xffffu16.to_le_bytes());
+                payload.push(45);
+                payload.extend_from_slice(&2u16.to_le_bytes());
+                payload.extend_from_slice(&0x0008u16.to_le_bytes());
+                payload.push(21);
+                payload.extend_from_slice(&[0u8; 10]);
+                payload.extend_from_slice(&[0x33u8; 12]);
                 payload.push(0x00);
                 payload.extend_from_slice(b"mysql_native_password\0");
 
@@ -1434,14 +1424,12 @@ async fn test_postgres_mysql_nats_dynamodb_memcached_sot_pools() {
                 let _ = stream.write_all(&hdr).await;
                 let _ = stream.write_all(&payload).await;
 
-                // Read HandshakeResponse41
                 let mut rhdr = [0u8; 4];
                 if stream.read_exact(&mut rhdr).await.is_ok() {
                     let rlen =
                         (rhdr[0] as usize) | ((rhdr[1] as usize) << 8) | ((rhdr[2] as usize) << 16);
                     let mut rbody = vec![0u8; rlen];
                     let _ = stream.read_exact(&mut rbody).await;
-                    // Send OK packet (0x00, 0, 0, 2, 0, 0, 0)
                     let ok_pkt = [7u8, 0, 0, 2, 0x00, 0, 0, 2, 0, 0, 0];
                     let _ = stream.write_all(&ok_pkt).await;
                 }
@@ -1464,7 +1452,6 @@ async fn test_postgres_mysql_nats_dynamodb_memcached_sot_pools() {
     my_pool.warm().await.unwrap();
     let _my_lease = my_pool.acquire().await.unwrap();
 
-    // 3. NATS mock server (INFO -> CONNECT + PING -> PONG)
     let nats_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let nats_port = nats_listener.local_addr().unwrap().port();
     let nats_srv = tokio::spawn(async move {
@@ -1494,7 +1481,6 @@ async fn test_postgres_mysql_nats_dynamodb_memcached_sot_pools() {
     nats_pool.warm().await.unwrap();
     let _nats_lease = nats_pool.acquire().await.unwrap();
 
-    // 4. DynamoDB & Memcached config + pool instantiation
     let ddb_cfg = EtpEntryConfig {
         id: "ddb-sot".into(),
         kind: EtpKind::DynamoDb,
@@ -1535,7 +1521,6 @@ async fn test_postgres_mysql_nats_dynamodb_memcached_sot_pools() {
 async fn test_redis_cluster_branch_discovery_routing_and_moved_override() {
     use velda_etp::redis::{RedisEtp, RedisMode, crc16_slot};
 
-    // db > 0 must be rejected when mode == "cluster"
     let bad_cluster = make_entry(
         "redis-cluster-bad-db",
         EtpKind::Redis,
@@ -1604,7 +1589,6 @@ async fn test_redis_cluster_branch_discovery_routing_and_moved_override() {
     assert!(redis_etp.is_cluster());
     redis_etp.warm().await.unwrap();
 
-    // Slot 100 belongs to node0, Slot 12000 belongs to node1
     let mut l0 = redis_etp.acquire_for_slot(100).await.unwrap();
     l0.write_all(b"*1\r\n$6\r\nWHOAMI\r\n").await.unwrap();
     let mut r0 = [0u8; 11];
@@ -1617,7 +1601,6 @@ async fn test_redis_cluster_branch_discovery_routing_and_moved_override() {
     l1.read_exact(&mut r1).await.unwrap();
     assert_eq!(&r1, b"$5\r\nnode1\r\n");
 
-    // Report MOVED for slot 100 -> port1 updates SlotMap immediately
     let new_idx = redis_etp
         .report_moved(100, &format!("127.0.0.1:{port1}"))
         .unwrap();
@@ -1633,7 +1616,6 @@ async fn test_five_new_kv_etps_registry_and_auth_flows() {
     use velda_etp::aws_elasticache::AwsElastiCacheEtp;
     use velda_etp::gcp_memorystore::GcpMemorystoreEtp;
 
-    // 1. Static password MUST be rejected for both AwsElastiCache and GcpMemorystore
     let bad_aws = make_entry(
         "aws-bad",
         EtpKind::AwsElastiCache,
@@ -1662,7 +1644,6 @@ async fn test_five_new_kv_etps_registry_and_auth_flows() {
     );
     assert!(GcpMemorystoreEtp::from_entry(&bad_gcp).is_err());
 
-    // 2. Mock Valkey (standalone), Dragonfly, AwsElastiCache (IAM AUTH), GcpMemorystore (Metadata -> AUTH)
     let auth_log = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
     let srv_log = Arc::clone(&auth_log);
     let resp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1683,7 +1664,6 @@ async fn test_five_new_kv_etps_registry_and_auth_flows() {
         }
     });
 
-    // Mock GCE Metadata server returning short-lived access_token
     let meta_calls = Arc::new(AtomicUsize::new(0));
     let meta_calls_c = Arc::clone(&meta_calls);
     let meta_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1791,7 +1771,6 @@ async fn test_five_new_kv_etps_registry_and_auth_flows() {
     let _aws_l = aws.acquire().await.unwrap();
     let _gcp_l1 = gcp.acquire().await.unwrap();
     drop(_gcp_l1);
-    // Warm / second connect reuses cached GCP OAuth2 token (metadata hit count stays 1)
     gcp.warm().await.unwrap();
     assert_eq!(meta_calls.load(Ordering::SeqCst), 1);
 
@@ -1813,7 +1792,6 @@ async fn test_five_new_kv_etps_registry_and_auth_flows() {
 fn test_explicit_security_validation_and_strict_host_port() {
     use velda_etp::registry::build_instance;
 
-    // 1. Missing 'security' field must be rejected in JSON deserialization
     let missing_sec_json = serde_json::json!({
         "id": "no-sec",
         "kind": "redis",
@@ -1821,7 +1799,6 @@ fn test_explicit_security_validation_and_strict_host_port() {
     });
     assert!(serde_json::from_value::<EtpEntryConfig>(missing_sec_json).is_err());
 
-    // 2. Plain cannot attach 'tls'
     let plain_with_tls = EtpEntryConfig {
         id: "plain-tls".into(),
         kind: EtpKind::Redis,
@@ -1832,7 +1809,6 @@ fn test_explicit_security_validation_and_strict_host_port() {
     };
     assert!(build_instance(&plain_with_tls).is_err());
 
-    // 3. Tls defaults to WebPKI config when tls: None, and rejects client cert/key
     let tls_auto_roots = EtpEntryConfig {
         id: "tls-default".into(),
         kind: EtpKind::Otlp,
@@ -1863,7 +1839,6 @@ fn test_explicit_security_validation_and_strict_host_port() {
     };
     assert!(build_instance(&tls_with_client_cert).is_err());
 
-    // 4. Mtls requires tls + both client_cert_pem and client_key_pem
     let mtls_missing_tls = EtpEntryConfig {
         id: "mtls-no-tls".into(),
         kind: EtpKind::Otlp,
@@ -1874,7 +1849,6 @@ fn test_explicit_security_validation_and_strict_host_port() {
     };
     assert!(build_instance(&mtls_missing_tls).is_err());
 
-    // 5. Provider-specific security matrix enforcement
     for bad_sec in [
         EtpTransportSecurity::Tls,
         EtpTransportSecurity::Mtls,
@@ -1926,7 +1900,6 @@ fn test_explicit_security_validation_and_strict_host_port() {
     };
     assert!(build_instance(&bad_redis_starttls).is_err());
 
-    // 6. URL / scheme / embedded port strictly rejected
     for bad_settings in [
         serde_json::json!({ "endpoint": "https://127.0.0.1:443" }),
         serde_json::json!({ "url": "http://127.0.0.1:4318" }),
@@ -1946,7 +1919,6 @@ fn test_explicit_security_validation_and_strict_host_port() {
         assert!(bad.validate().is_err());
     }
 
-    // 7. Fingerprint reflects security change
     let mut fp_b = tls_auto_roots.clone();
     fp_b.security = EtpTransportSecurity::Plain;
     assert_ne!(tls_auto_roots.fingerprint(), fp_b.fingerprint());
@@ -2013,7 +1985,6 @@ async fn test_mtls_stream_and_pool_auth_accept_and_reject_missing_cert() {
         }
     });
 
-    // mTLS entry with valid client cert + key succeeds
     let mtls_entry = EtpEntryConfig {
         id: "otlp-mtls".into(),
         kind: EtpKind::Otlp,
@@ -2046,7 +2017,6 @@ async fn test_mtls_stream_and_pool_auth_accept_and_reject_missing_cert() {
         assert_eq!(&resp, b"mtls");
     }
 
-    // Server-TLS entry WITHOUT client cert fails handshake against mTLS server
     let no_cert_entry = EtpEntryConfig {
         id: "otlp-no-cli".into(),
         kind: EtpKind::Otlp,
@@ -2102,7 +2072,6 @@ async fn test_postgres_mysql_nats_start_tls_negotiation_and_auth() {
     .unwrap();
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_cfg));
 
-    // 1. Mock Postgres StartTLS (SSLRequest -> 'S' -> TLS -> StartupMessage -> ReadyForQuery)
     let pg_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let pg_port = pg_listener.local_addr().unwrap().port();
     let pg_acc = acceptor.clone();
@@ -2149,7 +2118,6 @@ async fn test_postgres_mysql_nats_start_tls_negotiation_and_auth() {
     assert!(pg_lease.is_tls());
     drop(pg_lease);
 
-    // 2. Mock MySQL StartTLS (HandshakeV10 w/ CLIENT_SSL -> SSLRequest -> TLS -> HandshakeResponse41 -> OK)
     let my_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let my_port = my_listener.local_addr().unwrap().port();
     let my_acc = acceptor.clone();
@@ -2160,7 +2128,7 @@ async fn test_postgres_mysql_nats_start_tls_negotiation_and_auth() {
         hs.extend_from_slice(&1u32.to_le_bytes());
         hs.extend_from_slice(&[0x11u8; 8]);
         hs.push(0);
-        hs.extend_from_slice(&0xffffu16.to_le_bytes()); // includes CLIENT_SSL (0x0800)
+        hs.extend_from_slice(&0xffffu16.to_le_bytes());
         hs.push(45);
         hs.extend_from_slice(&2u16.to_le_bytes());
         hs.extend_from_slice(&0x0008u16.to_le_bytes());
@@ -2183,24 +2151,23 @@ async fn test_postgres_mysql_nats_start_tls_negotiation_and_auth() {
 
         let mut hdr = [0u8; 4];
         tcp.read_exact(&mut hdr).await.unwrap();
-        assert_eq!(hdr[3], 1); // SSLRequest seq = 1
+        assert_eq!(hdr[3], 1);
         let ssl_len = (hdr[0] as usize) | ((hdr[1] as usize) << 8) | ((hdr[2] as usize) << 16);
         assert_eq!(ssl_len, 32);
         let mut ssl_payload = [0u8; 32];
         tcp.read_exact(&mut ssl_payload).await.unwrap();
         let client_caps = u32::from_le_bytes(ssl_payload[0..4].try_into().unwrap());
-        assert_ne!(client_caps & 0x0800, 0); // CLIENT_SSL set
+        assert_ne!(client_caps & 0x0800, 0);
 
         let mut tls = my_acc.accept(tcp).await.unwrap();
         let mut auth_hdr = [0u8; 4];
         tls.read_exact(&mut auth_hdr).await.unwrap();
-        assert_eq!(auth_hdr[3], 2); // HandshakeResponse41 seq = 2
+        assert_eq!(auth_hdr[3], 2);
         let auth_len =
             (auth_hdr[0] as usize) | ((auth_hdr[1] as usize) << 8) | ((auth_hdr[2] as usize) << 16);
         let mut auth_body = vec![0u8; auth_len];
         tls.read_exact(&mut auth_body).await.unwrap();
 
-        // Send MySQL OK packet (seq=3)
         let ok = [7u8, 0, 0, 3, 0x00, 0, 0, 2, 0, 0, 0];
         tls.write_all(&ok).await.unwrap();
         tls.flush().await.unwrap();
@@ -2228,7 +2195,6 @@ async fn test_postgres_mysql_nats_start_tls_negotiation_and_auth() {
     assert!(my_lease.is_tls());
     drop(my_lease);
 
-    // 3. Mock NATS StartTLS (INFO -> TLS upgrade -> CONNECT + PING -> PONG)
     let nats_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let nats_port = nats_listener.local_addr().unwrap().port();
     let nats_srv = tokio::spawn(async move {

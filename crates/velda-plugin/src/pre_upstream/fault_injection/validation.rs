@@ -1,21 +1,3 @@
-//! Unified Fault Injection Configuration Schema & Semantic Validation.
-//!
-//! ```text
-//! JSON Config ─▶ serde(deny_unknown_fields) ─▶ Semantic Bounds
-//!                                                   │
-//!                                                   ├─▶ neither delay/abort/override? ─▶ Err
-//!                                                   ├─▶ override without scope?       ─▶ Err
-//!                                                   ├─▶ invalid/non-abort status?     ─▶ Err
-//!                                                   └─▶ OK ─▶ FaultInjectionPlugin
-//! ```
-//!
-//! # Strict Declarative Contract
-//! - **L7 Application Protocols Only**: Compatible with HTTP/1.1, HTTP/2, HTTP/3, and gRPC (rejected on Raw L4).
-//! - **Protocol-Blind Status**: `abort.internal_status` uses canonical [`velda_core::InternalStatus`]
-//!   identifiers (e.g. `"service_unavailable"`, `"upstream_timeout"`, `"rate_limited"`).
-//! - **Bounded Delay**: Fixed latency delay is constrained to `1..=60_000` ms when enabled.
-//! - **Scoped Dynamic Overrides**: `scope.allow_header_override` requires `client_ips` or `header_match`.
-
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
@@ -30,54 +12,38 @@ const fn default_max_override_delay_ms() -> u64 {
     DEFAULT_MAX_OVERRIDE_DELAY_MS
 }
 
-/// Declarative synthetic delay configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FaultInjectionDelayConfig {
-    /// Whether synthetic delay injection is active.
     pub enabled: bool,
-    /// Fixed delay added in milliseconds (1ms to 60,000ms).
     pub fixed_delay_ms: u64,
-    /// Probability percentage of applying delay (0 to 100).
     pub percentage: u32,
 }
 
-/// Declarative synthetic abort configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FaultInjectionAbortConfig {
-    /// Whether synthetic abort injection is active.
     pub enabled: bool,
-    /// Canonical `InternalStatus` snake_case identifier returned on abort (e.g. `"service_unavailable"`).
     pub internal_status: String,
-    /// Probability percentage of applying abort (0 to 100).
     pub percentage: u32,
 }
 
-/// Declarative matching rule for request headers in fault injection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FaultHeaderMatchConfig {
-    /// Header name to inspect.
     pub name: String,
-    /// If `Some`, matches exact UTF-8 string value. If `None`, matches header presence.
     pub exact_match: Option<String>,
 }
 
-/// Declarative targeting scope and dynamic override controls.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FaultScopeConfig {
-    /// CIDR blocks or IP addresses targeted for fault injection.
     #[serde(default)]
     pub client_ips: Vec<String>,
-    /// Header matching rule for targeted fault injection.
     #[serde(default)]
     pub header_match: Option<FaultHeaderMatchConfig>,
-    /// Whether scoped clients can dynamically trigger delay or abort via `x-fault-*` headers.
     #[serde(default)]
     pub allow_header_override: bool,
-    /// Maximum allowed delay override in milliseconds (1..=60,000ms).
     #[serde(default = "default_max_override_delay_ms")]
     pub max_override_delay_ms: u64,
 }
@@ -93,20 +59,15 @@ impl Default for FaultScopeConfig {
     }
 }
 
-/// Declarative configuration for the unified `fault_injection` plugin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FaultInjectionConfig {
-    /// Targeting scope and dynamic override controls.
     #[serde(default)]
     pub scope: FaultScopeConfig,
-    /// Latency injection block.
     pub delay: FaultInjectionDelayConfig,
-    /// Immediate abort block.
     pub abort: FaultInjectionAbortConfig,
 }
 
-/// Validates and normalizes `fault_injection` configuration.
 pub fn validate_fault_injection_config(
     plugin_id: &str,
     config_val: &serde_json::Value,

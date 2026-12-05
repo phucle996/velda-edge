@@ -1,12 +1,3 @@
-//! AWS ElastiCache (`velda-etp::aws_elasticache`) IAM-authenticated ETP configuration parser.
-//! Static passwords are rejected cleanly (`use 'redis' or 'valkey' for static password`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::AwsElastiCache)
-//!         └─► Validates region, username, replication_group_id, access_key_id, secret_access_key
-//!               └─► AwsElastiCacheEtpConfig { mode: Standalone | Cluster, seed_nodes, db }
-//! ```
-
 use serde::{Deserialize, Serialize};
 
 use crate::aws_elasticache::slots::format_host_port;

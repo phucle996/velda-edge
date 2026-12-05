@@ -1,22 +1,3 @@
-//! Pre-Upstream `rate_limit` plugin implementation combining Lock-Free L1 `CoreLane`
-//! micro-leasing, 64-shard `CLOCK` `ShardArena`, Hierarchical Multi-Header extraction,
-//! Bounded Soft Overdraft, and Shadow Worker Multi-SoT ETP synchronization.
-//!
-//! ```text
-//!   Inbound Request (`on_upstream_request`) [Zero-IO, Zero-Alloc Hot Path]
-//!         │
-//!         ├─► 1. Check lock-free `sot_health` flag (`SOT_HEALTH_FAIL_OPEN` / `FAIL_CLOSED`)
-//!         ├─► 2. Extract stack `KeyDigestSet` (`1` key or up to `4` hierarchical tiers)
-//!         ├─► 3. Evaluate each tier against `CoreLane` -> `ShardArena` (`CLOCK` eviction)
-//!         │     ├─ Hard capacity `<= burst_capacity`   ──► Continue + remaining headers
-//!         │     ├─ Soft grace `<= +overdraft_percent%`  ──► Continue + remaining=0
-//!         │     └─ Exceeded                            ──► Reject(429) + bypass headers
-//!         │
-//!         ▼ Shadow Worker (`pbww > 0`, `etp_id = Some(...)`)
-//!     attach_etp(&EtpInstance) ──► RateLimitSotProvider (9 SoT ETPs)
-//!     run_background(shutdown) ──► drain dirty deltas -> atomic SoT upsert -> reconcile
-//! ```
-
 use std::sync::{Arc, OnceLock};
 
 use http::header::HeaderValue;
@@ -42,7 +23,6 @@ const HDR_LIMIT: HeaderKey = HeaderKey::from_static("x-ratelimit-limit");
 const HDR_REMAINING: HeaderKey = HeaderKey::from_static("x-ratelimit-remaining");
 const HDR_RETRY_AFTER: HeaderKey = HeaderKey::from_static("retry-after");
 
-/// High-throughput hierarchical Pre-Upstream rate limiter with pluggable SoT storage ETPs.
 pub struct RateLimitPlugin {
     pub id: String,
     pub config: RateLimitConfig,
@@ -66,7 +46,6 @@ impl std::fmt::Debug for RateLimitPlugin {
 }
 
 impl RateLimitPlugin {
-    /// Constructs a local node-only fixed-quota rate limiter (`overdraft_percent = 0`).
     pub fn new(id: impl Into<String>, requests_per_sec: u64) -> Self {
         let rate = requests_per_sec.max(1);
         let config = RateLimitConfig {
@@ -80,7 +59,6 @@ impl RateLimitPlugin {
         Self::with_config(id, config)
     }
 
-    /// Constructs a [`RateLimitPlugin`] from an already-validated [`RateLimitConfig`].
     pub fn with_config(id: impl Into<String>, mut config: RateLimitConfig) -> Self {
         if config.etp_id.is_none() {
             config.task_weight = 0;
@@ -99,13 +77,11 @@ impl RateLimitPlugin {
         }
     }
 
-    /// Parses and compiles a [`RateLimitPlugin`] from declarative [`PluginConfig`].
     pub fn from_config(cfg: &PluginConfig) -> Result<Self, PluginError> {
         let parsed = validate_rate_limit_config(&cfg.config)?;
         Ok(Self::with_config(cfg.id.clone(), parsed))
     }
 
-    /// Exposes the underlying bounded arena for diagnostics or testing.
     #[inline]
     pub fn arena(&self) -> &Arc<RateLimitArena> {
         &self.arena
@@ -293,7 +269,6 @@ mod tests {
         };
         let plugin = RateLimitPlugin::with_config("rate_limit", cfg);
 
-        // Tenant "acme" uses 3 rotating IPs -> all 3 succeed against tier0 tenant quota (=3)
         for i in 1..=3 {
             let ip = format!("10.0.0.{i}");
             let mut req = make_req(&[("x-tenant-id", "acme"), ("x-forwarded-for", &ip)], "/api");
@@ -304,7 +279,6 @@ mod tests {
             ));
         }
 
-        // 4th request from brand new IP 10.0.0.99 still belongs to tenant "acme" -> BLOCKED!
         let mut flood_req = make_req(
             &[("x-tenant-id", "acme"), ("x-forwarded-for", "10.0.0.99")],
             "/api",
@@ -315,7 +289,6 @@ mod tests {
             Action::Status(InternalStatus::RateLimited)
         ));
 
-        // Different tenant "beta" is completely isolated and unaffected!
         let mut beta_req = make_req(
             &[("x-tenant-id", "beta"), ("x-forwarded-for", "10.0.0.99")],
             "/api",
@@ -332,7 +305,7 @@ mod tests {
             algorithm: RateLimitAlgorithm::TokenBucket,
             rate_per_second: 10,
             burst_capacity: 10,
-            overdraft_percent: 20, // grace = +2 => blocks at > 12
+            overdraft_percent: 20,
             key_strategy: KeyStrategy::ClientIp,
             ..RateLimitConfig::default()
         };
@@ -359,7 +332,6 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
 
-        // Mock Redis returning cluster_total = 50 on first INCRBY
         let srv = tokio::spawn(async move {
             while let Ok((mut sock, _)) = listener.accept().await {
                 tokio::spawn(async move {
@@ -368,7 +340,6 @@ mod tests {
                         if n == 0 {
                             break;
                         }
-                        // Pipelined batch has SET ... EX 15 NX + INCRBY pairs; reply "+OK\r\n:50\r\n"
                         let req = String::from_utf8_lossy(&buf[..n]);
                         let pairs = req.matches("INCRBY").count();
                         let mut reply = String::new();
@@ -415,7 +386,6 @@ mod tests {
         let plugin = Arc::new(RateLimitPlugin::with_config("rate_limit", cfg));
         plugin.attach_etp(&instance).unwrap();
 
-        // Kafka instance must be rejected cleanly by attach_etp
         let kafka_entry = EtpEntryConfig {
             id: "kafka-bad".into(),
             kind: EtpKind::Kafka,
@@ -432,7 +402,6 @@ mod tests {
             .spawn_task(&crate::task::current_task_handle(), rx)
             .unwrap();
 
-        // First local request passes (used=1 <= 10)
         let mut req1 = make_req(&[("x-forwarded-for", "198.51.100.7")], "/");
         let mut upstream = 0;
         assert!(matches!(
@@ -440,7 +409,6 @@ mod tests {
             Action::Continue
         ));
 
-        // Wait for Shadow sync tick -> Redis reports cluster total = 50 -> blocks subsequent requests
         let mut blocked = false;
         for _ in 0..10 {
             tokio::time::sleep(std::time::Duration::from_millis(30)).await;
@@ -487,7 +455,6 @@ mod tests {
             ));
         }
 
-        // Same ingress epoch exhausted -> 429
         let mut blocked = make_req(&[("x-tenant-id", "t1"), ("x-api-key", "k1")], "/");
         blocked.ingress_time_nanos = t0_ns;
         assert!(matches!(
@@ -495,7 +462,6 @@ mod tests {
             Action::Status(InternalStatus::RateLimited)
         ));
 
-        // Backward skewed ingress timestamp (-5s) must NOT reset bucket backwards
         let mut skewed = make_req(&[("x-tenant-id", "t1"), ("x-api-key", "k1")], "/");
         skewed.ingress_time_nanos = t0_ns - 5_000_000_000;
         assert!(matches!(
@@ -503,7 +469,6 @@ mod tests {
             Action::Status(InternalStatus::RateLimited)
         ));
 
-        // Advancing ingress_time_nanos by +1s rolls into fresh epoch cleanly without sleeping
         let mut next_epoch = make_req(&[("x-tenant-id", "t1"), ("x-api-key", "k1")], "/");
         next_epoch.ingress_time_nanos = t0_ns + 1_000_000_000;
         assert!(matches!(

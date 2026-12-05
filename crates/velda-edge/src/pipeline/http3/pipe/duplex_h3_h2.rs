@@ -1,8 +1,3 @@
-//! Layer 7 HTTP/3 to HTTP/2 Duplex Bridge Pipeline.
-//!
-//! Handles full-duplex bidirectional streaming where downstream HTTP/3 requests are forwarded
-//! to upstream HTTP/2 backends with true progressive streaming and zero whole-payload buffering.
-
 use std::sync::Arc;
 
 use http::header::{CONTENT_TYPE, HeaderValue};
@@ -14,7 +9,6 @@ use crate::pipeline::PipeOutcome;
 use crate::pipeline::http3::engine::Http3Responder;
 use crate::upstream::Http2Upstream;
 
-/// Serves a full-duplex HTTP/3 downstream request bridged to an HTTP/2 backend.
 pub async fn serve(
     req: &L7Request,
     responder: Http3Responder,

@@ -1,12 +1,3 @@
-//! NATS JetStream Key-Value CAS read-modify-publish (`DIRECT.GET` + `HPUB`) SoT client (`client.rs`).
-//!
-//! ```text
-//!   DirtyKeyDelta -> BakedWire NATS SUB / DIRECT.GET / HPUB CAS assembly
-//!     1. SUB _INBOX.vrl.<seq> vrl<seq>\r\nPUB $JS.API.DIRECT.GET.KV_<bkt>.$KV.<bkt>.<key> ...
-//!     2. Parse HMSG (existing u64, Nats-Sequence) -> HPUB with Nats-Expected-Last-Subject-Sequence
-//!     3. Retry CAS on err_code 10071 -> consume PubAck -> UNSUB vrl<seq>\r\n
-//! ```
-
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -188,7 +179,6 @@ impl NatsReader {
     }
 }
 
-/// Reads current JetStream KV counter value & sequence, then updates with CAS `HPUB`.
 pub async fn push_and_read_totals(
     etp: &Arc<NatsEtp>,
     key_prefix: &str,
@@ -316,7 +306,6 @@ pub async fn push_and_read_totals(
                     }
                 }
 
-                // Unsubscribe only after consuming JetStream PubAck to avoid racing the reply.
                 {
                     let mut u = BakedWire::cleared(&mut wire_buf, 32);
                     u.push_chunk(b"UNSUB vrl");

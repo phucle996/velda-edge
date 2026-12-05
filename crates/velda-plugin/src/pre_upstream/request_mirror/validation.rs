@@ -1,15 +1,3 @@
-//! Request Mirror Configuration Schema & Semantic Validation.
-//!
-//! ```text
-//!   serde_json::Value
-//!     └──► validate_request_mirror_config()
-//!            ├─ mirror_upstream.trim() non-empty
-//!            ├─ sample_percent in 0.0..=100.0 (non-NaN)
-//!            └─ ignore_methods[] valid RFC 9110 HTTP method tokens
-//! ```
-//!
-//! Enforces a strict declarative contract for traffic mirroring decisions.
-
 pub use super::config::RequestMirrorConfig;
 use crate::error::PluginError;
 
@@ -23,7 +11,6 @@ fn is_valid_http_method(m: &str) -> bool {
         .all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-/// Validates Request Mirror configuration strictly according to declarative traffic-control rules.
 pub fn validate_request_mirror_config(
     plugin_id: &str,
     config_val: &serde_json::Value,

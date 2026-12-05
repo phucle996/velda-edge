@@ -1,9 +1,3 @@
-//! Multi-Thread Scalability & Concurrent Hot-Reload Benchmark Suite for velda-edge.
-//!
-//! Evaluates:
-//! 1. Read-Side Concurrency Scaling across 1, 2, 4, 8, 16, 32, 64 OS Threads
-//! 2. Live Atomic Hot-Reload (`ArcSwap<Runtime>`) under High-Intensity Traffic Storm (6,400,000 ops)
-
 mod common;
 
 use std::sync::Arc;
@@ -13,10 +7,6 @@ use std::time::Instant;
 
 use common::{build_mock_runtime, format_duration};
 use velda_edge::runtime::new_shared_runtime;
-
-// ============================================================================
-// Stage 1: Multi-Thread Read-Only Concurrency Scaling
-// ============================================================================
 
 fn bench_multi_thread_scaling() {
     let topo = velda_core::hardware::global_hardware_topology();
@@ -114,10 +104,6 @@ fn bench_multi_thread_scaling() {
     println!();
 }
 
-// ============================================================================
-// Stage 2: Live Atomic Hot-Reload Under Traffic Storm
-// ============================================================================
-
 fn bench_hot_reload_under_traffic_storm() {
     println!(
         "### 2. Live Atomic Hot-Reload (`ArcSwap<Runtime>`) under High-Intensity Traffic Storm\n"
@@ -133,7 +119,6 @@ fn bench_hot_reload_under_traffic_storm() {
     let stop_writer = Arc::new(AtomicBool::new(false));
     let reload_count = Arc::new(AtomicU64::new(0));
 
-    // Background Reload Task
     let writer_shared = Arc::clone(&shared);
     let writer_stop = Arc::clone(&stop_writer);
     let writer_reloads = Arc::clone(&reload_count);
@@ -150,7 +135,6 @@ fn bench_hot_reload_under_traffic_storm() {
         }
     });
 
-    // 64 Reader Threads
     let barrier = Arc::new(std::sync::Barrier::new(num_readers + 1));
     let mut reader_handles = Vec::with_capacity(num_readers);
 

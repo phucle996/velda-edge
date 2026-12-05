@@ -1,20 +1,13 @@
-//! Consistent Hash Ring (Ketama-style) load balancing.
-//!
-//! Maps each backend to multiple virtual nodes along a 64-bit integer ring.
-//! Replicas per backend scale proportionally with endpoint weight (1..=100).
-//! Lookup runs in $O(log n ) time via binary search with zero heap allocation.
-//! Uses lock-free atomic pointer swaps (`ArcSwap`) to eliminate read contention.
-
 use std::sync::{Arc, Mutex};
 
 use arc_swap::ArcSwap;
-
-use super::hash::fnv1a_hash;
-use crate::LoadBalancer;
-use crate::context::SelectionContext;
 use velda_core::Endpoint;
 
-const VNODES_PER_WEIGHT_UNIT: u32 = 4; // Weight 1 -> 4 vnodes, Weight 100 -> 400 vnodes
+use super::hash::{endpoints_fingerprint, fnv1a_hash};
+use crate::LoadBalancer;
+use crate::context::SelectionContext;
+
+const VNODES_PER_WEIGHT_UNIT: u32 = 4;
 
 #[derive(Clone, Copy, Debug)]
 struct Vnode {
@@ -30,7 +23,6 @@ struct RingState {
     endpoints_len: usize,
 }
 
-/// Consistent Hash Ring balancer.
 pub struct RingHash {
     state: ArcSwap<RingState>,
     rebuild_lock: Mutex<()>,
@@ -43,22 +35,11 @@ impl Default for RingHash {
 }
 
 impl RingHash {
-    /// Creates a new empty Ring Hash balancer.
     pub fn new() -> Self {
         Self {
             state: ArcSwap::from_pointee(RingState::default()),
             rebuild_lock: Mutex::new(()),
         }
-    }
-
-    fn compute_fingerprint(endpoints: &[Endpoint]) -> u64 {
-        let mut fp = 0xcbf29ce484222325u64;
-        for ep in endpoints {
-            let addr_hash = fnv1a_hash(&ep.ip.to_be_bytes()) ^ (u16::from_be(ep.port_be) as u64);
-            fp ^= addr_hash ^ (ep.weight as u64);
-            fp = fp.wrapping_mul(0x100000001b3);
-        }
-        fp
     }
 
     fn rebuild_ring(endpoints: &[Endpoint]) -> Vec<Vnode> {
@@ -76,9 +57,8 @@ impl RingHash {
 
             for v in 0..num_vnodes {
                 seed[18..22].copy_from_slice(&v.to_be_bytes());
-                let h = fnv1a_hash(&seed);
                 vnodes.push(Vnode {
-                    hash: h,
+                    hash: fnv1a_hash(&seed),
                     endpoint_idx: idx,
                 });
             }
@@ -86,6 +66,17 @@ impl RingHash {
 
         vnodes.sort_by_key(|v| v.hash);
         vnodes
+    }
+
+    #[inline(always)]
+    fn lookup(ring: &[Vnode], key: u64, n: usize) -> Option<usize> {
+        let idx = match ring.binary_search_by_key(&key, |v| v.hash) {
+            Ok(i) => i,
+            Err(i) if i >= ring.len() => 0,
+            Err(i) => i,
+        };
+        let ep_idx = ring[idx].endpoint_idx;
+        Some(if ep_idx < n { ep_idx } else { 0 })
     }
 }
 
@@ -101,53 +92,25 @@ impl LoadBalancer for RingHash {
 
         let current = self.state.load();
         let ptr = endpoints.as_ptr() as usize;
+        let key = ctx.hash_key.unwrap_or(0);
 
-        // Ultra-fast path: same slice pointer/len or matching topology version.
-        // Completely bypasses FNV1a hashing, executing pure O(log V) binary search.
         if ((current.endpoints_ptr == ptr && current.endpoints_len == n)
             || ctx
                 .topology_version
                 .is_some_and(|v| v == current.fingerprint))
             && !current.ring.is_empty()
         {
-            let key = ctx.hash_key.unwrap_or(0);
-            let idx = match current.ring.binary_search_by_key(&key, |v| v.hash) {
-                Ok(i) => i,
-                Err(i) => {
-                    if i >= current.ring.len() {
-                        0
-                    } else {
-                        i
-                    }
-                }
-            };
-            let ep_idx = current.ring[idx].endpoint_idx;
-            return if ep_idx < n { Some(ep_idx) } else { Some(0) };
+            return Self::lookup(&current.ring, key, n);
         }
 
-        // Fallback: compute FNV1a fingerprint over endpoints slice
         let fp = ctx
             .topology_version
-            .unwrap_or_else(|| Self::compute_fingerprint(endpoints));
+            .unwrap_or_else(|| endpoints_fingerprint(endpoints));
 
-        // Fast path: lock-free binary search on ring
         if current.fingerprint == fp && !current.ring.is_empty() {
-            let key = ctx.hash_key.unwrap_or(0);
-            let idx = match current.ring.binary_search_by_key(&key, |v| v.hash) {
-                Ok(i) => i,
-                Err(i) => {
-                    if i >= current.ring.len() {
-                        0
-                    } else {
-                        i
-                    }
-                }
-            };
-            let ep_idx = current.ring[idx].endpoint_idx;
-            return if ep_idx < n { Some(ep_idx) } else { Some(0) };
+            return Self::lookup(&current.ring, key, n);
         }
 
-        // Recover lock guard if another thread panics during ring construction
         let _guard = self
             .rebuild_lock
             .lock()
@@ -155,44 +118,18 @@ impl LoadBalancer for RingHash {
 
         let current = self.state.load();
         if current.fingerprint == fp && !current.ring.is_empty() {
-            let key = ctx.hash_key.unwrap_or(0);
-            let idx = match current.ring.binary_search_by_key(&key, |v| v.hash) {
-                Ok(i) => i,
-                Err(i) => {
-                    if i >= current.ring.len() {
-                        0
-                    } else {
-                        i
-                    }
-                }
-            };
-            let ep_idx = current.ring[idx].endpoint_idx;
-            return if ep_idx < n { Some(ep_idx) } else { Some(0) };
+            return Self::lookup(&current.ring, key, n);
         }
 
-        let new_ring = Self::rebuild_ring(endpoints);
         let new_state = RingState {
-            ring: new_ring,
+            ring: Self::rebuild_ring(endpoints),
             fingerprint: fp,
             endpoints_ptr: ptr,
             endpoints_len: n,
         };
-
-        let key = ctx.hash_key.unwrap_or(0);
-        let idx = match new_state.ring.binary_search_by_key(&key, |v| v.hash) {
-            Ok(i) => i,
-            Err(i) => {
-                if i >= new_state.ring.len() {
-                    0
-                } else {
-                    i
-                }
-            }
-        };
-        let ep_idx = new_state.ring[idx].endpoint_idx;
-
+        let selected = Self::lookup(&new_state.ring, key, n);
         self.state.store(Arc::new(new_state));
-        if ep_idx < n { Some(ep_idx) } else { Some(0) }
+        selected
     }
 }
 
@@ -201,7 +138,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_ring_hash_consistency() {
+    fn consistency() {
         let endpoints = vec![
             Endpoint::from_v4([10, 0, 0, 1], 8080, 1),
             Endpoint::from_v4([10, 0, 0, 2], 8080, 2),
@@ -209,14 +146,11 @@ mod tests {
         ];
 
         let balancer = RingHash::new();
-        let key = 987654321u64;
-        let ctx = SelectionContext::with_hash(key);
-
+        let ctx = SelectionContext::with_hash(987654321u64);
         let initial_choice = *balancer.select(&endpoints, &ctx).unwrap();
 
         for _ in 0..1_000 {
-            let choice = *balancer.select(&endpoints, &ctx).unwrap();
-            assert_eq!(choice, initial_choice);
+            assert_eq!(*balancer.select(&endpoints, &ctx).unwrap(), initial_choice);
         }
     }
 }
