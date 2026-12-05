@@ -1,9 +1,3 @@
-//! Centralized background discovery scheduler with coarse-clock jitter and change detection.
-//!
-//! Designed to run on Shadow Worker 0 (`SCHED_IDLE`), replacing per-service `tokio::spawn` loops
-//! with a single cooperative tick loop, pre-allocated scratch buffers, and zero-alloc slice `==`
-//! change detection.
-
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock, Weak};
@@ -13,24 +7,18 @@ use crate::dns::{DnsResolverProvider, DnsServerProvider, DnsTransport};
 use crate::endpoint::Endpoint;
 use crate::service::Discovery;
 
-/// Callback invoked only when a service's sorted endpoint slice actually changes.
 pub type ChangeCallback = Arc<dyn Fn(&[Endpoint], u64) + Send + Sync>;
 
-/// Abstract resolution source polled by [`DiscoveryScheduler`].
 pub trait DiscoveryTarget: Send + Sync {
-    /// Resolves the current list of endpoints for this target.
     fn resolve<'a>(
         &'a self,
     ) -> Pin<Box<dyn Future<Output = crate::error::Result<Vec<Endpoint>>> + Send + 'a>>;
 
-    /// Remaining cache TTL if known.
     fn ttl_remaining(&self) -> Option<Duration>;
 
-    /// Human-readable label for diagnostics.
     fn label(&self) -> &str;
 }
 
-/// Standard A/AAAA DNS target polled by [`DiscoveryScheduler`].
 pub struct DnsDiscoveryTarget<S: DnsServerProvider, T: DnsTransport> {
     pub host: String,
     pub port: u16,
@@ -55,7 +43,6 @@ impl<S: DnsServerProvider + 'static, T: DnsTransport + 'static> DiscoveryTarget
     }
 }
 
-/// RFC 2782 DNS SRV target polled by [`DiscoveryScheduler`].
 pub struct DnsSrvDiscoveryTarget<S: DnsServerProvider, T: DnsTransport> {
     pub service: String,
     pub resolver: Arc<DnsResolverProvider<S, T>>,
@@ -89,16 +76,9 @@ struct ScheduledEntry {
     on_change: Option<ChangeCallback>,
 }
 
-struct SchedulerState {
-    entries: Vec<ScheduledEntry>,
-    /// Pre-allocated scratch buffer reused across ticks for in-place sort & `==` comparison.
-    scratch: Vec<Endpoint>,
-}
-
-/// Centralized discovery scheduler executed cooperatively on Shadow Worker 0 (`SCHED_IDLE`).
 pub struct DiscoveryScheduler {
     pending: std::sync::Mutex<Vec<ScheduledEntry>>,
-    state: tokio::sync::Mutex<SchedulerState>,
+    entries: tokio::sync::Mutex<Vec<ScheduledEntry>>,
 }
 
 impl Default for DiscoveryScheduler {
@@ -108,20 +88,13 @@ impl Default for DiscoveryScheduler {
 }
 
 impl DiscoveryScheduler {
-    /// Creates a new empty [`DiscoveryScheduler`] with pre-allocated scratch capacity.
     pub fn new() -> Self {
         Self {
             pending: std::sync::Mutex::new(Vec::new()),
-            state: tokio::sync::Mutex::new(SchedulerState {
-                entries: Vec::new(),
-                scratch: Vec::with_capacity(64),
-            }),
+            entries: tokio::sync::Mutex::new(Vec::new()),
         }
     }
 
-    /// Registers a discovery target into the centralized scheduler.
-    ///
-    /// Non-blocking: pushes to the pending queue without awaiting active resolution I/O.
     pub fn register(
         &self,
         discovery: &Arc<Discovery>,
@@ -160,40 +133,31 @@ impl DiscoveryScheduler {
         }
     }
 
-    /// Returns the number of active + pending entries (primarily for diagnostics/tests).
     pub async fn len(&self) -> usize {
         let pending_len = self.pending.lock().map(|p| p.len()).unwrap_or(0);
-        let state = self.state.lock().await;
-        state.entries.len() + pending_len
+        let entries = self.entries.lock().await;
+        entries.len() + pending_len
     }
 
-    /// Returns `true` if there are no active or pending entries.
     pub async fn is_empty(&self) -> bool {
         self.len().await == 0
     }
 
-    /// Runs one cooperative tick using `velda_core::clock::coarse_sec()`.
     pub async fn tick(&self) {
         self.tick_at(velda_core::clock::coarse_sec()).await;
     }
 
-    /// Runs one cooperative tick at the specified `now_sec` coarse timestamp.
     pub async fn tick_at(&self, now_sec: u64) {
-        let mut state = self.state.lock().await;
+        let mut entries = self.entries.lock().await;
 
-        // Drain newly registered entries
         if let Ok(mut pending) = self.pending.lock()
             && !pending.is_empty()
         {
-            state.entries.append(&mut *pending);
+            entries.append(&mut *pending);
         }
 
-        // Prune dropped or explicitly shut-down discoveries
-        state
-            .entries
-            .retain(|entry| entry.discovery.upgrade().is_some_and(|d| !d.is_shutdown()));
+        entries.retain(|entry| entry.discovery.upgrade().is_some_and(|d| !d.is_shutdown()));
 
-        let SchedulerState { entries, scratch } = &mut *state;
         for (idx, entry) in entries.iter_mut().enumerate() {
             if now_sec < entry.next_tick_sec {
                 continue;
@@ -207,16 +171,13 @@ impl DiscoveryScheduler {
             }
 
             match entry.target.resolve().await {
-                Ok(new_endpoints) => {
-                    scratch.clear();
-                    scratch.extend_from_slice(&new_endpoints);
-                    scratch.sort_unstable();
-
-                    if scratch.as_slice() != entry.published.as_slice() {
+                Ok(mut new_endpoints) => {
+                    new_endpoints.sort_unstable();
+                    if new_endpoints.as_slice() != entry.published.as_slice() {
                         entry.published.clear();
-                        entry.published.extend_from_slice(scratch);
+                        entry.published.extend_from_slice(&new_endpoints);
                         entry.generation += 1;
-                        disc.update_endpoints(scratch.clone(), entry.generation);
+                        disc.update_endpoints(new_endpoints, entry.generation);
                         if let Some(ref cb) = entry.on_change {
                             cb(&entry.published, entry.generation);
                         }
@@ -249,7 +210,6 @@ impl DiscoveryScheduler {
 
 static GLOBAL_DISCOVERY_SCHEDULER: OnceLock<Arc<DiscoveryScheduler>> = OnceLock::new();
 
-/// Returns the process-wide centralized [`DiscoveryScheduler`] singleton.
 #[inline]
 pub fn global_discovery_scheduler() -> &'static Arc<DiscoveryScheduler> {
     GLOBAL_DISCOVERY_SCHEDULER.get_or_init(|| Arc::new(DiscoveryScheduler::new()))
@@ -283,7 +243,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_scheduler_skip_if_unchanged() {
+    async fn scheduler_skip_unchanged() {
         let ep1 = Endpoint::from_v4([10, 0, 0, 1], 8080, 1);
         let ep2 = Endpoint::from_v4([10, 0, 0, 2], 8080, 1);
         let ep3 = Endpoint::from_v4([10, 0, 0, 3], 8080, 1);
@@ -313,16 +273,13 @@ mod tests {
 
         let base = velda_core::clock::coarse_sec();
 
-        // Same endpoints in reversed order -> sorted slice equals published -> skip-if-unchanged
         *shared.lock().unwrap() = vec![ep2, ep1];
         scheduler.tick_at(base + 100).await;
         assert_eq!(cb_calls.load(Ordering::Relaxed), 0);
 
-        // Same endpoints again on subsequent tick -> still skipped
         scheduler.tick_at(base + 1_000).await;
         assert_eq!(cb_calls.load(Ordering::Relaxed), 0);
 
-        // Endpoints actually change -> callback invoked and generation increments
         *shared.lock().unwrap() = vec![ep1, ep3];
         scheduler.tick_at(base + 10_000).await;
         assert_eq!(cb_calls.load(Ordering::Relaxed), 1);

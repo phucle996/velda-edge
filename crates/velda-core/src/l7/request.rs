@@ -1,18 +1,3 @@
-//! Layer 7 HTTP Request & Zero-Copy Body Model (`velda_core::l7::request`).
-//!
-//! ```text
-//! ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                        L7Request & ZERO-COPY BODY STORAGE                               │
-//! ├─────────────────────────────────────────────────────────────────────────────────────────┤
-//! │  L7Request { method: Method, uri: Uri, version: Version, headers: HeaderWorkspace, body}│
-//! │                                                                                         │
-//! │  Body Variants:                                                                         │
-//! │    ├── Empty                           (0B payload)                                     │
-//! │    ├── Slab { lease, len }             (Pre-warmed PayloadSlabPool, auto-recycled)      │
-//! │    └── Bytes(Bytes)                    (Ref-counted zero-copy slice)                    │
-//! └─────────────────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -22,23 +7,13 @@ use crate::buffer::header::HeaderWorkspace;
 use crate::buffer::slab::PayloadSlabLease;
 use crate::context::RequestState;
 
-/// HTTP request and response body.
-///
-/// Supports pre-warmed pooled slabs (zero allocation, zero minor page fault),
-/// reference-counted byte slices, and empty payloads.
 #[derive(Clone)]
 pub enum Body {
-    /// No request body.
     Empty,
-
-    /// Body backed by a pre-warmed physical slab leased from [`crate::buffer::slab::PayloadSlabPool`].
-    /// Automatically recycles back to the pool on final drop.
     Slab {
         lease: Arc<PayloadSlabLease>,
         len: usize,
     },
-
-    /// Body already available in memory (zero-copy reference counted slice).
     Bytes(Bytes),
 }
 
@@ -50,7 +25,6 @@ impl Default for Body {
 }
 
 impl Body {
-    /// Creates a body wrapping a pre-warmed slab lease and valid byte length.
     #[inline]
     pub fn from_slab(lease: PayloadSlabLease, len: usize) -> Self {
         Self::Slab {
@@ -59,13 +33,11 @@ impl Body {
         }
     }
 
-    /// Creates a body wrapping in-memory bytes.
     #[inline]
     pub fn from_bytes(bytes: impl Into<Bytes>) -> Self {
         Self::Bytes(bytes.into())
     }
 
-    /// Returns `true` if the body is empty.
     #[inline]
     pub fn is_empty(&self) -> bool {
         match self {
@@ -75,7 +47,6 @@ impl Body {
         }
     }
 
-    /// Returns the length of the body in bytes.
     #[inline]
     pub fn len(&self) -> usize {
         match self {
@@ -85,7 +56,6 @@ impl Body {
         }
     }
 
-    /// Borrows the body as a byte slice.
     #[inline]
     pub fn as_slice(&self) -> &[u8] {
         match self {
@@ -95,7 +65,6 @@ impl Body {
         }
     }
 
-    /// Converts or clones the body into a [`Bytes`] object.
     #[inline]
     pub fn to_bytes(&self) -> Bytes {
         match self {
@@ -175,34 +144,18 @@ impl From<&'static str> for Body {
     }
 }
 
-/// HTTP request processed by the Velda L7 pipeline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct L7Request {
-    /// HTTP method.
     pub method: Method,
-
-    /// Request URI.
     pub uri: Uri,
-
-    /// HTTP protocol version.
     pub version: Version,
-
-    /// Request headers backed by a pre-allocated [`HeaderWorkspace`].
     pub headers: HeaderWorkspace,
-
-    /// Request body.
     pub body: Body,
-
-    /// Ingress timestamp snapshot (Unix epoch nanoseconds) captured once at ingress from hardware clock.
-    /// Used by auth, rate limiting, and quota plugins to eliminate redundant clock reads.
     pub ingress_time_nanos: u64,
-
-    /// Mutable strongly-typed state accumulated throughout the request lifecycle.
     pub state: RequestState,
 }
 
 impl L7Request {
-    /// Creates a new HTTP request from components, capturing the hardware time snapshot.
     #[inline]
     pub fn new(
         method: Method,
@@ -225,7 +178,6 @@ impl L7Request {
         }
     }
 
-    /// Returns the ingress timestamp in Unix epoch seconds.
     #[inline(always)]
     pub fn ingress_time_sec(&self) -> u64 {
         self.ingress_time_nanos / 1_000_000_000

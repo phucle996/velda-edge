@@ -1,22 +1,4 @@
-//! Stage 2: Sync (Reconciliation & Orchestration Engine).
-//!
-//! ```text
-//! +-----------------------------------------------------------------------------+
-//! |                   5-Phase Sync Reconciliation Pipeline                      |
-//! +-----------------------------------------------------------------------------+
-//! |                                                                             |
-//! |  1. Acquire Candidate Manifest (Pre-Sync) ──► SHA-256 short-circuit         |
-//! |  2. Delta & Revision Detection per Domain (listeners, routes, upstreams,    |
-//! |     plugins, tls, etp)                                                      |
-//! |  3. Post-Sync Compilation + Cross-Domain Checks (e.g. plugin -> etp_id)     |
-//! |  4. Durable LKG Manifest Finalization (config/manifest.json)                |
-//! |  5. Hot-Reload IPC Notification to Data Plane (UDS)                         |
-//! +-----------------------------------------------------------------------------+
-//! ```
-
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -27,46 +9,22 @@ use crate::post_sync;
 use crate::pre_sync::PreSyncStage;
 use crate::provider::Provider;
 
-/// Outcome of a reconciliation cycle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncOutcome {
     Updated { changed_domains: Vec<String> },
     Unchanged,
 }
 
-fn write_atomic(target: &Path, content: &[u8]) -> Result<(), SyncError> {
-    let parent = target.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
-
-    let file_name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("file");
-    let tmp_path = parent.join(format!(".{file_name}.tmp.{}", std::process::id()));
-
-    {
-        let mut file = File::create(&tmp_path)?;
-        file.write_all(content)?;
-        file.sync_all()?;
-    }
-
-    fs::rename(&tmp_path, target)?;
-    Ok(())
-}
-
-/// Orchestrates the 5-phase reconciliation cycle across Pre-Sync and Post-Sync stages.
 pub struct SyncComposition {
     pub stage: PreSyncStage,
     pub storage_dir: PathBuf,
     pub notifier: IpcNotifier,
-    domain_revisions: HashMap<String, u64>,
-    domain_checksums: HashMap<String, [u8; 32]>,
+    domain_state: HashMap<String, (u64, [u8; 32])>,
     manifest_revision: Option<u64>,
     manifest_checksum: Option<[u8; 32]>,
 }
 
 impl SyncComposition {
-    /// Creates a composition reconciler backed by an acquisition Provider.
     pub fn new(
         provider: Provider,
         storage_dir: impl Into<PathBuf>,
@@ -78,7 +36,6 @@ impl SyncComposition {
         Self::with_stage(stage, storage, socket_path)
     }
 
-    /// Creates a composition reconciler backed by an explicit PreSyncStage.
     pub fn with_stage(
         stage: PreSyncStage,
         storage_dir: impl Into<PathBuf>,
@@ -88,27 +45,19 @@ impl SyncComposition {
             stage,
             storage_dir: storage_dir.into(),
             notifier: IpcNotifier::new(socket_path),
-            domain_revisions: HashMap::new(),
-            domain_checksums: HashMap::new(),
+            domain_state: HashMap::new(),
             manifest_revision: None,
             manifest_checksum: None,
         }
     }
 
-    /// Reconciles configuration: only executes phases for domains that actually changed.
     pub async fn reconcile(&mut self) -> Result<SyncOutcome, SyncError> {
-        // ====================================================================
-        // Phase 1: Acquire Candidate Manifest from Pre-Sync Stage
-        // ====================================================================
         let (manifest, manifest_bytes) = self.stage.acquire_manifest().await?;
 
         let mut manifest_hasher = Sha256::new();
         manifest_hasher.update(&manifest_bytes);
         let manifest_checksum: [u8; 32] = manifest_hasher.finalize().into();
 
-        // Fast Short-Circuit: If manifest revision and manifest SHA-256 match current state,
-        // configuration is completely unchanged. Return immediately without reading or hashing
-        // domain files.
         if let (Some(curr_rev), Some(curr_hash)) = (self.manifest_revision, self.manifest_checksum)
             && manifest.revision == curr_rev
             && manifest_checksum == curr_hash
@@ -121,11 +70,6 @@ impl SyncComposition {
         let mut domain_revisions = HashMap::with_capacity(num_files);
         let mut domain_bins = HashMap::with_capacity(num_files);
 
-        // ====================================================================
-        // Phase 2: Delta & Revision Detection (Core First, Ecosystem Last)
-        // ====================================================================
-        // Always reconcile core infrastructure (listeners -> upstreams -> tls/etp -> routes)
-        // before ecosystem extensions (plugins) so cross-domain invariants resolve cleanly.
         let mut ordered_files: Vec<_> = manifest.configuration.files.iter().collect();
         ordered_files.sort_by_key(|f| domain_load_rank(&f.name));
 
@@ -149,61 +93,101 @@ impl SyncComposition {
 
             let domain_rev = file_entry.revision.unwrap_or(manifest.revision);
 
-            let is_newer = match (
-                self.domain_revisions.get(&file_entry.name).copied(),
-                self.domain_checksums.get(&file_entry.name),
-            ) {
-                (Some(curr_rev), Some(curr_hash)) => {
-                    if curr_hash == &checksum {
-                        false
-                    } else {
-                        domain_rev > curr_rev
-                    }
-                }
-                _ => true,
+            let is_newer = match self.domain_state.get(&file_entry.name) {
+                Some(&(curr_rev, curr_hash)) => curr_hash != checksum && domain_rev > curr_rev,
+                None => true,
             };
 
-            if is_newer {
-                // ============================================================
-                // Phase 3: Dispatch Changed Domains to Post-Sync Compilers
-                // ============================================================
-                match file_entry.name.as_str() {
-                    "listeners" => {
-                        let mut listeners = post_sync::listener::parse_listeners(&content)?;
-                        let lkg_path = self.storage_dir.join("runtime/listeners.bin");
-                        let current_lkg = if lkg_path.exists() {
-                            std::fs::read(&lkg_path)
-                                .ok()
-                                .and_then(|bytes| {
-                                    post_sync::listener::unpack_listeners_from_binary(&bytes).ok()
-                                })
-                                .map(|(_, list)| list)
-                                .unwrap_or_default()
+            if !is_newer {
+                continue;
+            }
+
+            match file_entry.name.as_str() {
+                "listeners" => {
+                    let mut listeners = post_sync::listener::parse_listeners(&content)?;
+                    let lkg_path = self.storage_dir.join("runtime/listeners.bin");
+                    let current_lkg = if lkg_path.exists() {
+                        std::fs::read(&lkg_path)
+                            .ok()
+                            .and_then(|bytes| {
+                                post_sync::listener::unpack_listeners_from_binary(&bytes).ok()
+                            })
+                            .map(|(_, list)| list)
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    post_sync::listener::validate_listeners_with_lkg(&mut listeners, &current_lkg)?;
+                    let bin = post_sync::listener::compile_listeners_to_binary(
+                        &listeners, domain_rev, checksum,
+                    )?;
+                    post_sync::listener::persist_listeners(&self.storage_dir, &content, &bin)?;
+                }
+                "routes" => {
+                    let mut routes = post_sync::route::parse_routes(&content)?;
+                    post_sync::route::validate_routes(&mut routes)?;
+                    let listeners =
+                        load_candidate_or_lkg_listeners(&self.stage, &self.storage_dir, &manifest)
+                            .await?;
+                    if !listeners.is_empty() {
+                        post_sync::route::validate_routes_with_listeners(&routes, &listeners)?;
+                    }
+                    let plugins =
+                        load_candidate_or_lkg_plugins(&self.stage, &self.storage_dir, &manifest)
+                            .await?;
+                    post_sync::route::validate_routes_with_plugins(&routes, &plugins, &listeners)?;
+                    let bin =
+                        post_sync::route::compile_routes_to_binary(&routes, domain_rev, checksum)?;
+                    post_sync::route::persist_routes(&self.storage_dir, &content, &bin)?;
+                }
+                "upstreams" => {
+                    let mut upstreams = post_sync::upstream::parse_upstreams(&content)?;
+                    post_sync::upstream::validate_upstreams(&mut upstreams)?;
+
+                    let plugins =
+                        load_candidate_or_lkg_plugins(&self.stage, &self.storage_dir, &manifest)
+                            .await?;
+                    validate_target_upstream_references(&plugins, &upstreams)?;
+
+                    let bin = post_sync::upstream::compile_upstreams_to_binary(
+                        &upstreams, domain_rev, checksum,
+                    )?;
+                    post_sync::upstream::persist_upstreams(&self.storage_dir, &content, &bin)?;
+                }
+                "plugins" => {
+                    let etps = if let Some(etp_entry) = manifest
+                        .configuration
+                        .files
+                        .iter()
+                        .find(|f| f.name == "etp")
+                    {
+                        let etp_bytes = self.stage.read_domain_file(&etp_entry.path).await?;
+                        let etp_file = post_sync::etp::parse_etps(&etp_bytes)?;
+                        post_sync::etp::validate_etps(&etp_file)?;
+                        etp_file.etps
+                    } else {
+                        let lkg_etp = self.storage_dir.join("runtime/etp.bin");
+                        if lkg_etp.exists() {
+                            let bytes = std::fs::read(&lkg_etp)?;
+                            post_sync::etp::unpack_etps(&bytes)?.etps
                         } else {
                             Vec::new()
-                        };
-                        post_sync::listener::validate_listeners_with_lkg(
-                            &mut listeners,
-                            &current_lkg,
-                        )?;
-                        let bin = post_sync::listener::compile_listeners_to_binary(
-                            &listeners, domain_rev, checksum,
-                        )?;
-                        post_sync::listener::persist_listeners(&self.storage_dir, &content, &bin)?;
-                    }
-                    "routes" => {
-                        let mut routes = post_sync::route::parse_routes(&content)?;
-                        post_sync::route::validate_routes(&mut routes)?;
-                        let listeners = load_candidate_or_lkg_listeners(
-                            &self.stage,
-                            &self.storage_dir,
-                            &manifest,
-                        )
-                        .await?;
-                        if !listeners.is_empty() {
-                            post_sync::route::validate_routes_with_listeners(&routes, &listeners)?;
                         }
-                        let plugins = load_candidate_or_lkg_plugins(
+                    };
+
+                    let upstreams =
+                        load_candidate_or_lkg_upstreams(&self.stage, &self.storage_dir, &manifest)
+                            .await?;
+
+                    let mut plugins = post_sync::plugin::parse_plugins(&content)?;
+                    post_sync::plugin::validate_plugins_with_etps(&mut plugins, &etps)?;
+                    validate_target_upstream_references(&plugins, &upstreams)?;
+
+                    let routes =
+                        load_candidate_or_lkg_routes(&self.stage, &self.storage_dir, &manifest)
+                            .await?;
+                    if !routes.is_empty() {
+                        let listeners = load_candidate_or_lkg_listeners(
                             &self.stage,
                             &self.storage_dir,
                             &manifest,
@@ -212,128 +196,50 @@ impl SyncComposition {
                         post_sync::route::validate_routes_with_plugins(
                             &routes, &plugins, &listeners,
                         )?;
-                        let bin = post_sync::route::compile_routes_to_binary(
-                            &routes, domain_rev, checksum,
-                        )?;
-                        post_sync::route::persist_routes(&self.storage_dir, &content, &bin)?;
                     }
-                    "upstreams" => {
-                        let mut upstreams = post_sync::upstream::parse_upstreams(&content)?;
-                        post_sync::upstream::validate_upstreams(&mut upstreams)?;
 
-                        let plugins = load_candidate_or_lkg_plugins(
-                            &self.stage,
-                            &self.storage_dir,
-                            &manifest,
-                        )
-                        .await?;
-                        validate_target_upstream_references(&plugins, &upstreams)?;
-
-                        let bin = post_sync::upstream::compile_upstreams_to_binary(
-                            &upstreams, domain_rev, checksum,
-                        )?;
-                        post_sync::upstream::persist_upstreams(&self.storage_dir, &content, &bin)?;
-                    }
-                    "plugins" => {
-                        // Step 1: Resolve & validate ETPs FIRST so plugin ETP references
-                        // verify against validated EtpKind definitions before compilation.
-                        let etps = if let Some(etp_entry) = manifest
-                            .configuration
-                            .files
-                            .iter()
-                            .find(|f| f.name == "etp")
-                        {
-                            let etp_bytes = self.stage.read_domain_file(&etp_entry.path).await?;
-                            let etp_file = post_sync::etp::parse_etps(&etp_bytes)?;
-                            post_sync::etp::validate_etps(&etp_file)?;
-                            etp_file.etps
-                        } else {
-                            let lkg_etp = self.storage_dir.join("runtime/etp.bin");
-                            if lkg_etp.exists() {
-                                let bytes = std::fs::read(&lkg_etp)?;
-                                post_sync::etp::unpack_etps(&bytes)?.etps
-                            } else {
-                                Vec::new()
-                            }
-                        };
-
-                        // Step 2: Resolve candidate manifest upstreams or LKG upstreams.bin.
-                        let upstreams = load_candidate_or_lkg_upstreams(
-                            &self.stage,
-                            &self.storage_dir,
-                            &manifest,
-                        )
-                        .await?;
-
-                        // Step 3: Parse & validate plugins together with ETP kinds, upstreams, and routes.
-                        let mut plugins = post_sync::plugin::parse_plugins(&content)?;
-                        post_sync::plugin::validate_plugins_with_etps(&mut plugins, &etps)?;
-                        validate_target_upstream_references(&plugins, &upstreams)?;
-
-                        let routes =
-                            load_candidate_or_lkg_routes(&self.stage, &self.storage_dir, &manifest)
-                                .await?;
-                        if !routes.is_empty() {
-                            let listeners = load_candidate_or_lkg_listeners(
-                                &self.stage,
-                                &self.storage_dir,
-                                &manifest,
-                            )
-                            .await?;
-                            post_sync::route::validate_routes_with_plugins(
-                                &routes, &plugins, &listeners,
-                            )?;
-                        }
-
-                        let bin = post_sync::plugin::compile_plugins_to_binary(
-                            &plugins, domain_rev, checksum,
-                        )?;
-                        post_sync::plugin::persist_plugins(&self.storage_dir, &content, &bin)?;
-                    }
-                    "tls" => {
-                        let mut tls = post_sync::tls::parse_tls(&content)?;
-                        post_sync::tls::validate_tls(&mut tls)?;
-                        let bin =
-                            post_sync::tls::compile_tls_to_binary(&tls, domain_rev, checksum)?;
-                        post_sync::tls::persist_tls(&self.storage_dir, &content, &bin)?;
-                    }
-                    "etp" => {
-                        let etp_file = post_sync::etp::parse_etps(&content)?;
-                        post_sync::etp::validate_etps(&etp_file)?;
-
-                        let plugins = load_candidate_or_lkg_plugins(
-                            &self.stage,
-                            &self.storage_dir,
-                            &manifest,
-                        )
-                        .await?;
-                        post_sync::etp::validate_plugin_etp_references(&plugins, &etp_file.etps)?;
-
-                        let config_dir = self.storage_dir.join("config");
-                        let runtime_dir = self.storage_dir.join("runtime");
-                        post_sync::etp::persist_etps(&config_dir, &runtime_dir, &content)?;
-                    }
-                    other => {
-                        return Err(SyncError::Manifest(format!("Unsupported domain '{other}'")));
-                    }
+                    let bin = post_sync::plugin::compile_plugins_to_binary(
+                        &plugins, domain_rev, checksum,
+                    )?;
+                    post_sync::plugin::persist_plugins(&self.storage_dir, &content, &bin)?;
                 }
+                "tls" => {
+                    let mut tls = post_sync::tls::parse_tls(&content)?;
+                    post_sync::tls::validate_tls(&mut tls)?;
+                    let bin = post_sync::tls::compile_tls_to_binary(&tls, domain_rev, checksum)?;
+                    post_sync::tls::persist_tls(&self.storage_dir, &content, &bin)?;
+                }
+                "etp" => {
+                    let etp_file = post_sync::etp::parse_etps(&content)?;
+                    post_sync::etp::validate_etps(&etp_file)?;
 
-                let bin_path_str = self
-                    .storage_dir
-                    .join("runtime")
-                    .join(format!("{}.bin", file_entry.name))
-                    .display()
-                    .to_string();
+                    let plugins =
+                        load_candidate_or_lkg_plugins(&self.stage, &self.storage_dir, &manifest)
+                            .await?;
+                    post_sync::etp::validate_plugin_etp_references(&plugins, &etp_file.etps)?;
 
-                changed_domains.push(file_entry.name.clone());
-                domain_revisions.insert(file_entry.name.clone(), domain_rev);
-                domain_bins.insert(file_entry.name.clone(), bin_path_str);
-
-                self.domain_revisions
-                    .insert(file_entry.name.clone(), domain_rev);
-                self.domain_checksums
-                    .insert(file_entry.name.clone(), checksum);
+                    let config_dir = self.storage_dir.join("config");
+                    let runtime_dir = self.storage_dir.join("runtime");
+                    post_sync::etp::persist_etps(&config_dir, &runtime_dir, &content)?;
+                }
+                other => {
+                    return Err(SyncError::Manifest(format!("Unsupported domain '{other}'")));
+                }
             }
+
+            let bin_path_str = self
+                .storage_dir
+                .join("runtime")
+                .join(format!("{}.bin", file_entry.name))
+                .display()
+                .to_string();
+
+            changed_domains.push(file_entry.name.clone());
+            domain_revisions.insert(file_entry.name.clone(), domain_rev);
+            domain_bins.insert(file_entry.name.clone(), bin_path_str);
+
+            self.domain_state
+                .insert(file_entry.name.clone(), (domain_rev, checksum));
         }
 
         if changed_domains.is_empty() {
@@ -342,15 +248,9 @@ impl SyncComposition {
             return Ok(SyncOutcome::Unchanged);
         }
 
-        // ====================================================================
-        // Phase 4: Durable LKG Manifest Finalization
-        // ====================================================================
         let manifest_lkg = self.storage_dir.join("config").join("manifest.json");
-        write_atomic(&manifest_lkg, &manifest_bytes)?;
+        post_sync::write_atomic(&manifest_lkg, &manifest_bytes)?;
 
-        // ====================================================================
-        // Phase 5: Hot-Reload IPC Notification to Data Plane
-        // ====================================================================
         let runtime_dir = self.storage_dir.join("runtime").display().to_string();
         ipc::notify_cycle_completed(
             &self.notifier,

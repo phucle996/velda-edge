@@ -1,8 +1,3 @@
-//! Hardware-Aligned In-Memory Metrics Subsystem (`velda_observability::metrics`).
-//!
-//! Organizes per-core sharded pipeline counters, bitmask-indexed [`InternalStatus`]
-//! arrays, connection pool gauges/histograms, global process counters, and snapshot aggregation.
-
 mod counter;
 mod global;
 mod pool;
@@ -11,10 +6,7 @@ mod snapshot;
 mod store;
 mod types;
 
-pub use counter::{
-    PIPELINE_COUNTERS_LEN, PipelineMetricsTotals, add_counters, add_pipeline_counters,
-    add_status_counts,
-};
+pub use counter::{PIPELINE_COUNTERS_LEN, PipelineMetricsTotals, add_counters};
 pub use global::GlobalMetrics;
 pub use pool::{EvictionReason, PoolMetrics};
 pub use slot::PipelineSlot;
@@ -23,4 +15,4 @@ pub use store::{
     MAX_METRIC_WORKERS, MetricsStore, TOTAL_PIPELINE_SLOTS, current_worker_lane, global_metrics,
     init_global_metrics, set_current_worker_lane,
 };
-pub use types::{AlpnProtocol, InternalStatus, PipeKind, StreamCompletion, WireProtocol};
+pub use types::{InternalStatus, PipeKind, StreamCompletion, WireProtocol};

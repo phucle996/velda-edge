@@ -1,11 +1,3 @@
-//! Adversarial, Fault-Tolerance & Malformed Payload Benchmark Suite for velda-sync.
-//!
-//! Evaluates rejection throughput and error-path safety under hostile/corrupted inputs:
-//! 1. Corrupted & Truncated Gzip Ingestion (Random noise, broken headers, corrupted CRC)
-//! 2. Malformed Manifest JSON Ingestion (Syntax corruption, schema mismatch, invalid fields)
-//! 3. Cryptographic Tampering & SHA-256 Mismatch Flooding
-//! 4. Corrupted Binary Artifact (.bin) Unpacking Fault-Tolerance
-
 #[path = "common/mod.rs"]
 mod common;
 
@@ -22,10 +14,6 @@ use velda_sync::provider::control_plane::decompress_payload;
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator::new();
 
-// ============================================================================
-// 1. Corrupted & Truncated Gzip Ingestion
-// ============================================================================
-
 fn bench_corrupted_gzip_ingestion() {
     println!("### 1. Adversarial: Corrupted & Truncated Gzip Payload Flooding\n");
     println!("> Flooding 500,000 corrupted and truncated gzip payloads...\n");
@@ -33,7 +21,6 @@ fn bench_corrupted_gzip_ingestion() {
     let iters = 500_000;
     let mut rng = FastRng::new(0xdeadbeef12345678);
 
-    // Pre-generate corrupted payload variants
     let corrupted_payloads: Vec<Vec<u8>> = (0..256)
         .map(|_| {
             let len = 32 + rng.next_usize(512);
@@ -41,7 +28,6 @@ fn bench_corrupted_gzip_ingestion() {
             for _ in 0..len {
                 v.push((rng.next_u64() & 0xff) as u8);
             }
-            // Add fake gzip header 0x1f, 0x8b but corrupted body
             if !v.is_empty() {
                 v[0] = 0x1f;
             }
@@ -95,21 +81,17 @@ fn bench_corrupted_gzip_ingestion() {
     println!();
 }
 
-// ============================================================================
-// 2. Malformed Manifest JSON Ingestion
-// ============================================================================
-
 fn bench_malformed_manifest_json() {
     println!("### 2. Adversarial: Malformed Manifest JSON Syntax & Schema Flooding\n");
     println!("> Flooding 500,000 syntactically corrupted JSON strings...\n");
 
     let iters = 500_000;
     let malformed_samples = [
-        b"{\"schema_version\": 1, \"revision\": ".to_vec(), // truncated
-        b"{\"schema_version\": \"not_a_number\", \"revision\": 42}".to_vec(), // type mismatch
-        b"{\"unknown_key\": 99999}".to_vec(),               // missing required
-        b"{[}]invalid_brackets".to_vec(),                   // syntax error
-        b"".to_vec(),                                       // empty payload
+        b"{\"schema_version\": 1, \"revision\": ".to_vec(),
+        b"{\"schema_version\": \"not_a_number\", \"revision\": 42}".to_vec(),
+        b"{\"unknown_key\": 99999}".to_vec(),
+        b"{[}]invalid_brackets".to_vec(),
+        b"".to_vec(),
         b"{\"schema_version\": 1, \"revision\": 1, \"configuration\": null}".to_vec(),
     ];
 
@@ -156,26 +138,20 @@ fn bench_malformed_manifest_json() {
     println!();
 }
 
-// ============================================================================
-// 3. Cryptographic Tampering & SHA-256 Mismatch Flooding
-// ============================================================================
-
 fn bench_sha256_tampering_mismatch() {
     println!("### 3. Adversarial: SHA-256 Integrity Tampering & Checksum Mismatch\n");
     println!("> Testing 1,000,000 integrity checks against bit-flipped candidate payloads...\n");
 
     let iters = 1_000_000;
-    let base_payload = vec![0x33u8; 1024]; // 1 KB payload
+    let base_payload = vec![0x33u8; 1024];
 
-    // Compute expected hash
     let mut hasher = Sha256::new();
     hasher.update(&base_payload);
     let expected_hash = hasher.finalize();
 
-    // Generate tampered payloads
     let tampered_payload = {
         let mut p = base_payload.clone();
-        p[512] ^= 0x01; // single bit flip
+        p[512] ^= 0x01;
         p
     };
 
@@ -224,20 +200,16 @@ fn bench_sha256_tampering_mismatch() {
     println!();
 }
 
-// ============================================================================
-// 4. Corrupted Binary Artifact (.bin) Unpacking
-// ============================================================================
-
 fn bench_corrupted_binary_unpack() {
     println!("### 4. Adversarial: Corrupted Binary Artifact (.bin) Unpacking\n");
     println!("> Flooding 500,000 corrupted binary buffers to domain unpackers...\n");
 
     let iters = 500_000;
     let corrupted_buffers = [
-        vec![],                                   // zero length
-        vec![0x00, 0x01, 0x02],                   // truncated header
-        vec![0xff; 64],                           // invalid magic / bad bincode
-        vec![0x01, 0x00, 0x00, 0x00, 0xff, 0xff], // bad length prefix
+        vec![],
+        vec![0x00, 0x01, 0x02],
+        vec![0xff; 64],
+        vec![0x01, 0x00, 0x00, 0x00, 0xff, 0xff],
     ];
 
     ALLOCATOR.reset();

@@ -1,65 +1,5 @@
-//! Canonical 256-Byte Cacheline-Aligned Telemetry Record (`velda_observability::telemetry::record`).
-//!
-//! ```text
-//! ┌────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                  TELEMETRYRECORD MEMORY LAYOUT (256 BYTES, 64-BYTE ALIGNED)            │
-//! ├────────────────────────────────────────────────────────────────────────────────────────┤
-//! │ CACHE LINE 0 (Bytes 0..64): Unified Execution Scalars & Trace Span Fields              │
-//! │ 0..8   : request_id (u64 entropy)       │ 8..16  : duration_ns (u64 elapsed)           │
-//! │ 16..32 : peer_ip (u128 RFC 4291 mapped) │ 32..40 : ingress_time_nanos (u64 epoch nano) │
-//! │ 40..44 : bytes_rx (u32)                 │ 44..48 : bytes_tx (u32)                      │
-//! │ 48..52 : upstream_ip (u32 IPv4 bits)    │ 52..54 : upstream_port (u16)                 │
-//! │ 54..56 : _cl0_pad (u16)                 │ 56..58 : route_id (u16)                      │
-//! │ 58..60 : upstream_id (u16)              │ 60..61 : method (HttpMethod: u8)             │
-//! │ 61..62 : pipe (PipeKind: u8)            │ 62..63 : internal_status (u8)            │
-//! │ 63..64 : _reserved (u8)                 │                                              │
-//! ├────────────────────────────────────────────────────────────────────────────────────────┤
-//! │ CACHE LINE 1 (Bytes 64..128): Client Classification & URL Buffer Head                  │
-//! │ 64..66 : ua_major_version (u16)         │ 66..68 : rpc_msgs_or_flags (u16)             │
-//! │ 68..69 : ua_family (UaFamily: u8)       │ 69..70 : ua_os (UaOs: u8)                    │
-//! │ 70..72 : url_len (u16: 0..=184)         │ 72..128: url_bytes[0..56] (56 bytes)         │
-//! ├────────────────────────────────────────────────────────────────────────────────────────┤
-//! │ CACHE LINE 2 (Bytes 128..192): URL Buffer Body                                         │
-//! │ 128..192: url_bytes[56..120] (64 bytes contiguous URL payload)                         │
-//! ├────────────────────────────────────────────────────────────────────────────────────────┤
-//! │ CACHE LINE 3 (Bytes 192..256): URL Buffer Tail                                         │
-//! │ 192..256: url_bytes[120..184] (64 bytes contiguous URL payload)                        │
-//! └────────────────────────────────────────────────────────────────────────────────────────┘
-//! ```
-//!
-//! # Hardware Layout & Rationale
-//! Exactly 256 bytes (`#[repr(C, align(64))]`, exactly 4 CPU cache lines) with zero compiler padding
-//! and zero heap pointers. All fields read by trace exporters (`request_id`, `ingress_time_nanos`,
-//! `duration_ns`, `peer_ip`, `internal_status`, `route_id`, `upstream_id`, `method`) sit in Cache Line 0
-//! so trace serialization touches only the first 64-byte line of each record while log shippers read
-//! the full 256-byte record.
-
 use velda_core::lut::{HttpMethod, InternalStatus, PipeKind, UaFamily, UaOs, WireProtocol};
 
-/// Canonical 256-byte (exactly 4 CPU cache lines) pure POD Access Log + Trace Record.
-///
-/// # Memory Layout (256 bytes, 64-byte aligned, zero compiler padding)
-/// - `0..8`:    `request_id: u64` (low 64-bit entropy of W3C RequestId / SpanId)
-/// - `8..16`:   `duration_ns: u64` (lossless nanoseconds, prevents 32-bit overflow on streaming/L4)
-/// - `16..32`:  `peer_ip: u128` (16-byte aligned at offset 16; lossless IPv6 or RFC 4291 IPv4-mapped)
-/// - `32..40`:  `ingress_time_nanos: u64` (true hardware Unix epoch nanoseconds at request arrival)
-/// - `40..44`:  `bytes_rx: u32`
-/// - `44..48`:  `bytes_tx: u32`
-/// - `48..52`:  `upstream_ip: u32`
-/// - `52..54`:  `upstream_port: u16`
-/// - `54..56`:  `_cl0_pad: u16` (cacheline alignment padding)
-/// - `56..58`:  `route_id: u16`
-/// - `58..60`:  `upstream_id: u16`
-/// - `60..61`:  `method: HttpMethod` (`#[repr(u8)]`, 1 byte)
-/// - `61..62`:  `pipe: PipeKind` (`#[repr(u8)]`, 1 byte, strongly typed pipeline variant)
-/// - `62..63`:  `internal_status: InternalStatus` (`#[repr(u8)]`, 1 byte, canonical internal status)
-/// - `63..64`:  `_reserved: u8` (cacheline alignment padding)
-/// - `64..66`:  `ua_major_version: u16`
-/// - `66..68`:  `rpc_msgs_or_flags: u16`
-/// - `68..69`:  `ua_family: UaFamily` (`#[repr(u8)]`, 1 byte)
-/// - `69..70`:  `ua_os: UaOs` (`#[repr(u8)]`, 1 byte)
-/// - `70..72`:  `url_len: u16`
-/// - `72..256`: `url_bytes: [u8; 184]` (184 bytes monolithic URL: scheme + host + path_and_query)
 #[repr(C, align(64))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TelemetryRecord {
@@ -111,8 +51,6 @@ const _: () = assert!(std::mem::offset_of!(TelemetryRecord, url_bytes) == 72);
 
 pub const BATCH_FLAG_HAS_ERRORS: u8 = 1 << 0;
 
-/// Compact per-batch summary stamped into Cache Line header of [`TelemetryBatchSlot`]
-/// during ring draining so background exporters can skip/pre-size payloads in 1 cache line read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TelemetryBatchSummary {
     pub first_ts_ns: u64,
@@ -124,7 +62,6 @@ pub struct TelemetryBatchSummary {
 }
 
 impl TelemetryBatchSummary {
-    /// Computes summary fields over an arbitrary slice (used for unpooled fallback/test batches).
     pub fn from_slice(records: &[TelemetryRecord]) -> Self {
         let Some(first) = records.first() else {
             return Self::default();
@@ -191,21 +128,16 @@ impl TelemetryRecord {
         }
     }
 
-    /// Reconstructs the 16-byte W3C trace ID from Edge-minted timestamp and entropy.
-    ///
-    /// Edge is zero-trust for trace correlation: incoming client trace IDs are never adopted.
     #[inline(always)]
     pub const fn trace_id_bytes(&self) -> [u8; 16] {
         (((self.ingress_time_nanos as u128) << 64) | (self.request_id as u128)).to_be_bytes()
     }
 
-    /// Reconstructs the 8-byte W3C span ID from the Edge-minted request entropy seed.
     #[inline(always)]
     pub const fn span_id_bytes(&self) -> [u8; 8] {
         self.request_id.to_be_bytes()
     }
 
-    /// Accesses the stored monolithic URL as a string slice (or `"-"` if empty/unset).
     #[inline(always)]
     pub fn url(&self) -> &str {
         if self.url_len == 0 {
@@ -216,7 +148,6 @@ impl TelemetryRecord {
         }
     }
 
-    /// Sets the request URL, copying up to 184 bytes without allocation.
     #[inline(always)]
     pub fn set_url(&mut self, url: &str) {
         let b = url.as_bytes();
@@ -228,8 +159,6 @@ impl TelemetryRecord {
         }
     }
 
-    /// Formats a complete URL (scheme + host + path_and_query) directly into the 184-byte buffer
-    /// with zero heap allocations using bounded block copies.
     #[inline(always)]
     pub fn encode_url(is_tls: bool, host: Option<&str>, path_and_query: &str) -> (u16, [u8; 184]) {
         let mut bytes = [0u8; 184];
@@ -237,24 +166,13 @@ impl TelemetryRecord {
 
         if let Some(h) = host {
             let scheme: &[u8] = if is_tls { b"https://" } else { b"http://" };
-            let copy_s = scheme.len();
-            // SAFETY: `scheme.len()` is at most 8 <= 184, `len == 0`.
-            unsafe {
-                std::ptr::copy_nonoverlapping(scheme.as_ptr(), bytes.as_mut_ptr(), copy_s);
-            }
-            len = copy_s;
+            bytes[..scheme.len()].copy_from_slice(scheme);
+            len = scheme.len();
 
             let h_bytes = h.as_bytes();
             let copy_h = h_bytes.len().min(184 - len);
             if copy_h > 0 {
-                // SAFETY: `len + copy_h <= 184` and source/destination do not overlap.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        h_bytes.as_ptr(),
-                        bytes.as_mut_ptr().add(len),
-                        copy_h,
-                    );
-                }
+                bytes[len..len + copy_h].copy_from_slice(&h_bytes[..copy_h]);
                 len += copy_h;
             }
         }
@@ -262,21 +180,13 @@ impl TelemetryRecord {
         let pq_bytes = path_and_query.as_bytes();
         let copy_pq = pq_bytes.len().min(184 - len);
         if copy_pq > 0 {
-            // SAFETY: `len + copy_pq <= 184` and source/destination do not overlap.
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    pq_bytes.as_ptr(),
-                    bytes.as_mut_ptr().add(len),
-                    copy_pq,
-                );
-            }
+            bytes[len..len + copy_pq].copy_from_slice(&pq_bytes[..copy_pq]);
             len += copy_pq;
         }
 
         (len as u16, bytes)
     }
 
-    /// Encodes a raw byte slice into the fixed 184-byte URL buffer without heap allocation.
     #[inline(always)]
     pub const fn from_url_bytes(url: &[u8]) -> (u16, [u8; 184]) {
         let len = if url.len() > 184 { 184 } else { url.len() };
@@ -289,20 +199,16 @@ impl TelemetryRecord {
         (len as u16, bytes)
     }
 
-    /// Returns the concise, canonical pipeline execution identifier (e.g. `"buffered_h1_h1"`,
-    /// `"server_stream_h2_h2"`, `"buffered_grpc_tcp_tcp"`, `"tcp_tcp"`).
     #[inline(always)]
     pub const fn pipe_name(&self) -> &'static str {
         self.pipe.as_str()
     }
 
-    /// Returns the downstream wire protocol derived directly from the `pipe` discriminant.
     #[inline(always)]
     pub const fn downstream_protocol(&self) -> WireProtocol {
         self.pipe.downstream_protocol()
     }
 
-    /// Returns the upstream wire protocol derived directly from the `pipe` discriminant.
     #[inline(always)]
     pub const fn upstream_protocol(&self) -> WireProtocol {
         self.pipe.upstream_protocol()
@@ -314,7 +220,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_record_geometry_and_alignment() {
+    fn record_layout() {
         assert_eq!(std::mem::size_of::<TelemetryRecord>(), 256);
         assert_eq!(std::mem::align_of::<TelemetryRecord>(), 64);
         assert_eq!(std::mem::offset_of!(TelemetryRecord, upstream_id), 58);
@@ -338,7 +244,7 @@ mod tests {
     }
 
     #[test]
-    fn test_record_url_mutation() {
+    fn record_url() {
         let mut rec = TelemetryRecord::zeroed();
         assert_eq!(rec.url(), "-");
 

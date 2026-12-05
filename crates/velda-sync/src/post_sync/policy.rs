@@ -1,40 +1,17 @@
-//! Cross-domain configuration policies and semantic integrity validation.
-//!
-//! Enforces global invariants that cross individual domain boundaries
-//! (`routes` <-> `listeners` <-> `upstreams`).
-
 use crate::SyncError;
 use crate::post_sync::{listener, route, upstream};
 
-/// Validates cross-domain streaming capability constraints.
-///
-/// ### Mathematical Invariant:
-/// $$\text{Upstream.streaming} \subseteq \text{Listener.streaming}$$
-///
-/// Listener streaming flags declare **allowance/capability**,
-/// while Upstream streaming flags declare **requirement**.
-///
-/// - `listener.streaming.server = false` $\implies$ Server streaming is strictly forbidden.
-/// - `listener.streaming.client = false` $\implies$ Client streaming is strictly forbidden.
-/// - `listener.streaming.server = true` $\implies$ Server streaming is allowed (upstream may be `false` or `true`).
-/// - `listener.streaming.client = true` $\implies$ Client streaming is allowed (upstream may be `false` or `true`).
-///
-/// Therefore, any upstream reached from a listener must satisfy:
-/// - `upstream.streaming.client => listener.streaming.client`
-/// - `upstream.streaming.server => listener.streaming.server`
 pub fn validate_streaming_policy(
     listeners: &[listener::ListenerConfig],
     routes: &[route::RouteConfig],
     upstreams: &[upstream::UpstreamConfig],
 ) -> Result<(), SyncError> {
     for route in routes {
-        let listener = match listeners.iter().find(|l| l.id == route.listener) {
-            Some(l) => l,
-            None => continue,
+        let Some(listener) = listeners.iter().find(|l| l.id == route.listener) else {
+            continue;
         };
-        let upstream = match upstreams.iter().find(|u| u.id == route.upstream) {
-            Some(u) => u,
-            None => continue,
+        let Some(upstream) = upstreams.iter().find(|u| u.id == route.upstream) else {
+            continue;
         };
 
         let listener_streaming = listener.application.streaming;
@@ -143,41 +120,36 @@ mod tests {
     }
 
     #[test]
-    fn test_allow_buffered_upstream() {
+    fn allow_subset_streaming() {
         let listeners = vec![make_listener("l1", StreamingMode::DUPLEX)];
-        let upstreams = vec![make_upstream("u1", StreamingMode::DISABLED)];
         let routes = vec![make_route("r1", "l1", "u1")];
 
-        assert!(validate_streaming_policy(&listeners, &routes, &upstreams).is_ok());
+        for mode in [StreamingMode::DISABLED, StreamingMode::SERVER] {
+            let upstreams = vec![make_upstream("u1", mode)];
+            assert!(validate_streaming_policy(&listeners, &routes, &upstreams).is_ok());
+        }
     }
 
     #[test]
-    fn test_allow_server_streaming_upstream() {
-        let listeners = vec![make_listener("l1", StreamingMode::DUPLEX)];
-        let upstreams = vec![make_upstream("u1", StreamingMode::SERVER)];
-        let routes = vec![make_route("r1", "l1", "u1")];
-
-        assert!(validate_streaming_policy(&listeners, &routes, &upstreams).is_ok());
-    }
-
-    #[test]
-    fn test_reject_upstream_requires_server() {
+    fn reject_disallowed_streaming() {
         let listeners = vec![make_listener("l1", StreamingMode::DISABLED)];
-        let upstreams = vec![make_upstream("u1", StreamingMode::SERVER)];
         let routes = vec![make_route("r1", "l1", "u1")];
 
-        let err = validate_streaming_policy(&listeners, &routes, &upstreams).unwrap_err();
+        let err = validate_streaming_policy(
+            &listeners,
+            &routes,
+            &[make_upstream("u1", StreamingMode::SERVER)],
+        )
+        .unwrap_err();
         assert!(matches!(err, SyncError::Validation { .. }));
         assert!(err.to_string().contains("requires server streaming"));
-    }
 
-    #[test]
-    fn test_reject_upstream_requires_client() {
-        let listeners = vec![make_listener("l1", StreamingMode::DISABLED)];
-        let upstreams = vec![make_upstream("u1", StreamingMode::CLIENT)];
-        let routes = vec![make_route("r1", "l1", "u1")];
-
-        let err = validate_streaming_policy(&listeners, &routes, &upstreams).unwrap_err();
+        let err = validate_streaming_policy(
+            &listeners,
+            &routes,
+            &[make_upstream("u1", StreamingMode::CLIENT)],
+        )
+        .unwrap_err();
         assert!(matches!(err, SyncError::Validation { .. }));
         assert!(err.to_string().contains("requires client streaming"));
     }

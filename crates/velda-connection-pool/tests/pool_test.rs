@@ -1,14 +1,3 @@
-//! Integration test suite for the `velda-connection-pool` crate.
-//!
-//! Focuses exclusively on subsystem-level integration workflows:
-//! 1. End-to-end checkout and RAII lease lifecycle.
-//! 2. Protocol, SNI, and target address identity isolation.
-//! 3. Capacity limit enforcement and File Descriptor (`EMFILE`) protection.
-//! 4. Connection expiration (idle timeout + max lifetime) and background eviction sweeps.
-//! 5. Accurate container pruning with `empty_duration` TTL protection.
-//! 6. Service decommissioning via predicate-based `drain_matching`.
-//! 7. High-concurrency multi-worker stress testing under Tokio runtime.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -77,38 +66,32 @@ impl PoolableResource for MockConnection {
 }
 
 #[test]
-fn test_pool_end_to_end_acquire_and_lease_lifecycle() {
+fn acquire_and_lease_lifecycle() {
     let pool = Arc::new(PoolManager::<CompactPoolKey, MockConnection>::new());
     let addr = (velda_core::lut::ip::v4_to_u128(0x0a00000a), 8080u16.to_be());
     let key = CompactPoolKey::tcp(addr.0, addr.1);
 
-    // 1. Initial acquire misses with zero container allocation
     assert!(pool.acquire(&key, Duration::from_secs(30)).is_none());
     assert_eq!(pool.stats().misses, 1);
     assert_eq!(pool.total_pool_containers(), 0);
     assert_eq!(pool.total_idle_conns(), 0);
 
-    // 2. Upstream releases a newly established connection into the pool
     pool.release(&key, MockConnection::new(addr), true, false);
     assert_eq!(pool.total_pool_containers(), 1);
     assert_eq!(pool.total_idle_conns(), 1);
     assert_eq!(pool.stats().releases, 1);
 
-    // 3. Next request acquires via RAII PoolLease (pool hit)
     {
         let lease = pool.acquire_lease(&key, Duration::from_secs(30));
         assert!(lease.is_some());
         let lease = lease.unwrap();
         assert_eq!(lease.peer, addr);
         assert_eq!(pool.stats().hits, 1);
-        assert_eq!(pool.total_idle_conns(), 0); // Checked out
-        // Auto drop returns connection back to pool
+        assert_eq!(pool.total_idle_conns(), 0);
     }
 
-    // 4. Connection is returned and available for subsequent callers
     assert_eq!(pool.total_idle_conns(), 1);
 
-    // 5. Subsequent checkout explicitly released as non-reusable closes connection
     {
         let lease = pool.acquire_lease(&key, Duration::from_secs(30)).unwrap();
         lease.release(false);
@@ -117,7 +100,7 @@ fn test_pool_end_to_end_acquire_and_lease_lifecycle() {
 }
 
 #[test]
-fn test_pool_protocol_and_sni_isolation() {
+fn protocol_and_sni_isolation() {
     let pool = PoolManager::<CompactPoolKey, MockConnection>::new();
     let addr = (velda_core::lut::ip::v4_to_u128(0x0a000001), 443u16.to_be());
 
@@ -126,11 +109,9 @@ fn test_pool_protocol_and_sni_isolation() {
     let key_other_sni = CompactPoolKey::new(addr.0, addr.1, PROTO_HTTP2, 2, ALPN_NONE);
     let key_tcp = CompactPoolKey::tcp(addr.0, addr.1);
 
-    // Release a connection only for HTTP/1.1 with api.velda.io
     pool.release(&key_h1, MockConnection::new(addr), true, false);
     assert_eq!(pool.total_idle_conns(), 1);
 
-    // Verify complete isolation across protocol, SNI, and raw transport
     assert!(pool.acquire(&key_h2, Duration::from_secs(30)).is_none());
     assert!(
         pool.acquire(&key_other_sni, Duration::from_secs(30))
@@ -138,13 +119,12 @@ fn test_pool_protocol_and_sni_isolation() {
     );
     assert!(pool.acquire(&key_tcp, Duration::from_secs(30)).is_none());
 
-    // Matches only the exact key
     let acquired = pool.acquire(&key_h1, Duration::from_secs(30));
     assert!(acquired.is_some());
 }
 
 #[test]
-fn test_pool_capacity_and_fd_protection() {
+fn capacity_and_cold_spill() {
     let config = PoolConfig {
         max_idle_per_key: 2,
         max_concurrent_streams: 100,
@@ -164,13 +144,11 @@ fn test_pool_capacity_and_fd_protection() {
     pool.release(&key, conn2, true, false);
     assert_eq!(pool.total_idle_conns(), 2);
 
-    // 3rd connection exceeds HotLane capacity: oldest spills to ColdPool
     pool.release(&key, conn3, true, false);
     assert_eq!(pool.total_idle_conns(), 3);
     assert_eq!(pool.cold_pool().len(), 1);
     assert!(!conn3_closed.load(Ordering::Acquire));
 
-    // Verify all 3 can be acquired (2 from HotLane, 1 from ColdPool)
     assert!(pool.acquire(&key, Duration::from_secs(30)).is_some());
     assert!(pool.acquire(&key, Duration::from_secs(30)).is_some());
     assert!(pool.acquire(&key, Duration::from_secs(30)).is_some());
@@ -178,18 +156,16 @@ fn test_pool_capacity_and_fd_protection() {
 }
 
 #[test]
-fn test_pool_expiration_and_eviction() {
+fn expiration_and_eviction() {
     let pool = PoolManager::<CompactPoolKey, MockConnection>::new();
     let addr = (velda_core::lut::ip::v4_to_u128(0x0a000003), 8080u16.to_be());
     let key = CompactPoolKey::tcp(addr.0, addr.1);
 
-    // 1. Connection that exceeded max lifetime (created 2 hours ago)
     let expired_lifetime =
         MockConnection::with_created_at(addr, Instant::now() - Duration::from_secs(7200));
     let lifetime_closed = Arc::clone(&expired_lifetime.closed);
     pool.release(&key, expired_lifetime, true, false);
 
-    // Acquire refuses expired connection based on max_lifetime
     let res = pool.acquire_with_lifetime(
         &key,
         Duration::from_secs(300),
@@ -199,13 +175,11 @@ fn test_pool_expiration_and_eviction() {
     assert!(lifetime_closed.load(Ordering::Acquire));
     assert_eq!(pool.total_idle_conns(), 0);
 
-    // 2. Connection that exceeded idle timeout (last used 60s ago)
     let mut idle_conn = MockConnection::new(addr);
     idle_conn.last_used = Instant::now() - Duration::from_secs(60);
     pool.release(&key, idle_conn, true, false);
     assert_eq!(pool.total_idle_conns(), 1);
 
-    // Sweep evicts connection
     let evicted = pool.evict_expired(Duration::from_secs(10));
     assert_eq!(evicted, 1);
     assert_eq!(pool.total_idle_conns(), 0);
@@ -213,41 +187,36 @@ fn test_pool_expiration_and_eviction() {
 }
 
 #[test]
-fn test_pool_empty_duration_pruning() {
+fn empty_duration_pruning() {
     let pool = PoolManager::<CompactPoolKey, MockConnection>::new();
     let addr = (velda_core::lut::ip::v4_to_u128(0x0a000004), 8080u16.to_be());
     let key = CompactPoolKey::tcp(addr.0, addr.1);
 
-    // 1. Ensure pool created; it has no idle connections
     assert!(pool.ensure_pool(&key));
     assert_eq!(pool.total_pool_containers(), 1);
 
-    // Pruning with 0 delay purges permanently unused empty container
     let pruned = pool.prune_empty_pools(Duration::ZERO);
     assert_eq!(pruned, 1);
     assert_eq!(pool.total_pool_containers(), 0);
 
-    // 2. Active pool with connection must not be pruned
     pool.release(&key, MockConnection::new(addr), true, false);
     assert_eq!(pool.total_idle_conns(), 1);
     let pruned2 = pool.prune_empty_pools(Duration::ZERO);
     assert_eq!(pruned2, 0);
     assert_eq!(pool.total_pool_containers(), 1);
 
-    // 3. When checked out, pool is momentarily empty; TTL prevents accidental purge
     let conn = pool.acquire(&key, Duration::from_secs(30)).unwrap();
     assert_eq!(pool.total_idle_conns(), 0);
     let pruned3 = pool.prune_empty_pools(Duration::from_secs(10));
     assert_eq!(pruned3, 0);
     assert_eq!(pool.total_pool_containers(), 1);
 
-    // Return connection
     pool.release(&key, conn, true, false);
     assert_eq!(pool.total_idle_conns(), 1);
 }
 
 #[test]
-fn test_pool_drain_matching_service() {
+fn drain_matching_service() {
     let pool = PoolManager::<CompactPoolKey, MockConnection>::new();
     let svc_addr = (velda_core::lut::ip::v4_to_u128(0x0a000101), 8080u16.to_be());
     let other_addr = (velda_core::lut::ip::v4_to_u128(0x0a000201), 8080u16.to_be());
@@ -262,18 +231,16 @@ fn test_pool_drain_matching_service() {
     assert_eq!(pool.total_idle_conns(), 3);
     assert_eq!(pool.total_pool_containers(), 3);
 
-    // Decommissioning svc_addr drains all its connections AND removes its containers
     let drained = pool.drain_matching(|k| (k.target_ip(), k.port_be) == svc_addr);
     assert_eq!(drained, 2);
     assert_eq!(pool.total_idle_conns(), 1);
     assert_eq!(pool.total_pool_containers(), 1);
 
-    // other_addr remains intact and functional
     assert!(pool.acquire(&k_other, Duration::from_secs(30)).is_some());
 }
 
 #[tokio::test]
-async fn test_pool_sharding_concurrency() {
+async fn sharding_concurrency() {
     let pool = Arc::new(PoolManager::<CompactPoolKey, MockConnection>::new());
     let mut handles = Vec::new();
 
@@ -309,10 +276,9 @@ async fn test_pool_sharding_concurrency() {
 }
 
 #[test]
-fn test_pool_profiles_end_to_end_integration() {
+fn profiles_integration() {
     let pool = Arc::new(PoolManager::<CompactPoolKey, MockConnection>::new());
 
-    // 1. Sequential Profile (HTTP/1.1)
     let addr_h1 = (velda_core::lut::ip::v4_to_u128(0x0a0a0101), 80u16.to_be());
     let key_h1 = CompactPoolKey::http1(addr_h1.0, addr_h1.1);
     let prof_h1 = ConnectionProfile::sequential(key_h1, Duration::from_secs(30));
@@ -320,7 +286,7 @@ fn test_pool_profiles_end_to_end_integration() {
     assert!(pool.acquire_profile(&prof_h1).is_none());
     let lease_h1 = pool.register_profile(&prof_h1, MockConnection::new(addr_h1));
     assert_eq!(lease_h1.peer, addr_h1);
-    drop(lease_h1); // returns to LIFO queue
+    drop(lease_h1);
     assert_eq!(pool.total_idle_conns(), 1);
 
     let reacquired_h1 = pool.acquire_profile(&prof_h1);
@@ -329,21 +295,19 @@ fn test_pool_profiles_end_to_end_integration() {
     drop(reacquired_h1);
     assert_eq!(pool.total_idle_conns(), 1);
 
-    // 2. Exclusive Profile (Raw TCP)
     let addr_tcp = (velda_core::lut::ip::v4_to_u128(0x0a0a0201), 9000u16.to_be());
     let key_tcp = CompactPoolKey::tcp(addr_tcp.0, addr_tcp.1);
     let prof_tcp = ConnectionProfile::exclusive(key_tcp, Duration::from_secs(30));
 
     assert!(pool.acquire_profile(&prof_tcp).is_none());
     let lease_tcp = pool.register_profile(&prof_tcp, MockConnection::new(addr_tcp));
-    lease_tcp.release(true); // explicit recycle
+    lease_tcp.release(true);
     assert_eq!(pool.total_idle_conns(), 2);
 
     let reacquired_tcp = pool.acquire_profile(&prof_tcp).unwrap();
-    drop(reacquired_tcp); // drop without explicit release auto-closes!
+    drop(reacquired_tcp);
     assert_eq!(pool.total_idle_conns(), 1);
 
-    // 3. Multiplexed Profile (HTTP/2)
     let addr_h2 = (velda_core::lut::ip::v4_to_u128(0x0a0a0301), 443u16.to_be());
     let key_h2 = CompactPoolKey::new(addr_h2.0, addr_h2.1, PROTO_HTTP2, 3, 1);
     let prof_h2 = ConnectionProfile::multiplexed(key_h2, Duration::from_secs(30), 4);
@@ -352,19 +316,15 @@ fn test_pool_profiles_end_to_end_integration() {
     let s1 = pool.register_profile(&prof_h2, MockConnection::new(addr_h2));
     assert_eq!(s1.peer, addr_h2);
 
-    // Concurrently borrow streams 2, 3, 4
     let s2 = pool.acquire_profile(&prof_h2).expect("stream 2");
     let s3 = pool.acquire_profile(&prof_h2).expect("stream 3");
     let s4 = pool.acquire_profile(&prof_h2).expect("stream 4");
 
-    // Saturated
     assert!(pool.acquire_profile(&prof_h2).is_none());
 
-    // Release 2 streams
     drop(s3);
     drop(s4);
 
-    // Can acquire again
     let s5 = pool.acquire_profile(&prof_h2).expect("stream 5");
     drop(s1);
     drop(s2);
@@ -372,13 +332,12 @@ fn test_pool_profiles_end_to_end_integration() {
 }
 
 #[test]
-fn test_safe_idle_threshold_75_percent_cutoff() {
+fn safe_idle_75pct_cutoff() {
     let pool = PoolManager::<CompactPoolKey, MockConnection>::new();
     let addr = (velda_core::lut::ip::v4_to_u128(0x0a000063), 8080u16.to_be());
     let key = CompactPoolKey::tcp(addr.0, addr.1);
-    let idle_timeout = Duration::from_secs(100); // 75% cutoff = 75s
+    let idle_timeout = Duration::from_secs(100);
 
-    // 1. Connection idle for 50s (< 75s cutoff): Safe to reuse
     let mut safe_conn = MockConnection::new(addr);
     safe_conn.last_used = Instant::now() - Duration::from_secs(50);
     pool.release(&key, safe_conn, true, false);
@@ -389,7 +348,6 @@ fn test_safe_idle_threshold_75_percent_cutoff() {
         "Connection idle for 50s should be safely acquired"
     );
 
-    // 2. Connection idle for 80s (> 75s cutoff): At risk of keep-alive race, must be retired
     let mut at_risk_conn = MockConnection::new(addr);
     let at_risk_closed = Arc::clone(&at_risk_conn.closed);
     at_risk_conn.last_used = Instant::now() - Duration::from_secs(80);

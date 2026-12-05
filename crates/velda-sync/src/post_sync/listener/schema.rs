@@ -1,34 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-// ============================================================================
-// Binary Protocol Constants & Domain Header
-// ============================================================================
+pub use super::super::DomainHeader;
 
-pub const MAGIC_BYTES: [u8; 4] = *b"VLDA";
-pub const CURRENT_FORMAT_VERSION: u32 = 1;
-pub const CURRENT_COMPILER_VERSION: u32 = 2;
-pub const TAG_LISTENERS: [u8; 8] = *b"LISTENER";
-
-/// Self-describing binary header prepended to listeners.bin.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DomainHeader {
-    pub magic: [u8; 4],
-    pub format_version: u32,
-    pub compiler_version: u32,
-    pub schema_version: u32,
-    pub domain_tag: [u8; 8],
-    pub revision: u64,
-    pub source_checksum: [u8; 32],
-    pub payload_size: u64,
-    pub payload_checksum: [u8; 32],
-}
-
-pub const DOMAIN_HEADER_SIZE: usize = std::mem::size_of::<DomainHeader>();
-
-// ============================================================================
-// Phase 1: Entity & Schema Definitions
-// ============================================================================
+pub(super) const CURRENT_COMPILER_VERSION: u32 = 2;
+pub(super) const TAG_LISTENERS: [u8; 8] = *b"LISTENER";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ListenersFile {
@@ -38,12 +13,12 @@ pub struct ListenersFile {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListenerTransportConfig {
-    pub protocol: String, // "tcp", "udp"
+    pub protocol: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListenerApplicationConfig {
-    pub protocol: String, // Canonical Protocol Family: "http", "grpc", "raw"
+    pub protocol: String,
     #[serde(default)]
     pub version: Option<String>,
     pub streaming: velda_core::StreamingMode,
@@ -51,8 +26,6 @@ pub struct ListenerApplicationConfig {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Http1ListenerConfig {
-    /// Maximum body size in bytes. Strictly enforced ONLY for `Buffered` strategy.
-    /// Streaming strategies scale dynamically with constant memory footprint.
     #[serde(default)]
     pub max_body_size: Option<usize>,
     #[serde(default)]
@@ -76,7 +49,6 @@ pub struct Http1ListenerConfig {
 }
 
 impl Http1ListenerConfig {
-    /// Returns effective Alt-Svc configuration, preferring structured `alt_svc` over legacy `alt_svc_port`.
     pub fn effective_alt_svc(&self) -> Option<AltSvcConfig> {
         self.alt_svc
             .or_else(|| self.alt_svc_port.map(AltSvcConfig::new))
@@ -87,15 +59,11 @@ const fn default_alt_svc_max_age() -> u32 {
     86400
 }
 
-/// Structured Alt-Svc configuration for advertising HTTP/3 over QUIC (RFC 9114 §3.1 & RFC 7838).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AltSvcConfig {
-    /// Target UDP port for HTTP/3 (e.g. 443, 8443).
     pub port: u16,
-    /// Freshness lifetime in seconds (`ma` parameter). Defaults to 86400 (24 hours).
     #[serde(default = "default_alt_svc_max_age")]
     pub max_age: u32,
-    /// Whether this alternative service is persistent across network changes. Defaults to false.
     #[serde(default)]
     pub persist: bool,
 }
@@ -109,17 +77,6 @@ impl AltSvcConfig {
         }
     }
 
-    pub const fn with_max_age(mut self, max_age: u32) -> Self {
-        self.max_age = max_age;
-        self
-    }
-
-    pub const fn with_persist(mut self, persist: bool) -> Self {
-        self.persist = persist;
-        self
-    }
-
-    /// Formats this configuration into a canonical Alt-Svc header value string.
     pub fn to_header_value_string(&self) -> String {
         if self.persist {
             format!("h3=\":{}\"; ma={}; persist=1", self.port, self.max_age)
@@ -131,8 +88,6 @@ impl AltSvcConfig {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Http2ListenerConfig {
-    /// Maximum body size in bytes. Strictly enforced ONLY for `Buffered` strategy.
-    /// Streaming strategies scale dynamically with constant memory footprint.
     #[serde(default)]
     pub max_body_size: Option<usize>,
     #[serde(default)]
@@ -168,7 +123,6 @@ pub struct Http2ListenerConfig {
 }
 
 impl Http2ListenerConfig {
-    /// Returns effective Alt-Svc configuration, preferring structured `alt_svc` over legacy `alt_svc_port`.
     pub fn effective_alt_svc(&self) -> Option<AltSvcConfig> {
         self.alt_svc
             .or_else(|| self.alt_svc_port.map(AltSvcConfig::new))
@@ -195,8 +149,6 @@ pub struct GrpcListenerConfig {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Http3ListenerConfig {
-    /// Maximum body size in bytes. Strictly enforced ONLY for `Buffered` strategy.
-    /// Streaming strategies scale dynamically with constant memory footprint.
     #[serde(default)]
     pub max_body_size: Option<usize>,
     #[serde(default)]
@@ -219,21 +171,16 @@ pub struct RawListenerConfig {
     pub idle_timeout_ms: Option<u64>,
 }
 
-/// Listener-level head-based telemetry sampling configuration (`telemetry_sampling` in `listeners.json`).
-///
-/// Explicitly required on every L7 listener (`http`, `http1`, `http2`, `http3`, `grpc`);
-/// forbidden on L4 `raw` listeners. Evaluated once at ingress with zero silent fallbacks.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ListenerTelemetrySamplingConfig {
-    /// Head-based sampling probability in `0.0..=1.0` (`0.0` = disabled, `1.0` = 100% emit).
     pub rate: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ListenerConfig {
     pub id: String,
-    pub address: String, // e.g. "0.0.0.0:80" or "0.0.0.0:443"
+    pub address: String,
     pub transport: ListenerTransportConfig,
     pub application: ListenerApplicationConfig,
     pub tls: ListenerTlsConfig,
@@ -247,13 +194,11 @@ pub struct ListenerConfig {
     pub http3: Option<Http3ListenerConfig>,
     #[serde(default)]
     pub raw: Option<RawListenerConfig>,
-    /// Mandatory on L7 listeners; forbidden on `raw` L4 listeners.
     #[serde(default)]
     pub telemetry_sampling: Option<ListenerTelemetrySamplingConfig>,
 }
 
 impl ListenerConfig {
-    /// Returns the deterministic 32-bit FNV-1a listener ID compiled from `self.id`.
     #[inline]
     pub const fn listener_id(&self) -> u32 {
         velda_core::fnv1a_hash_32(self.id.as_str())

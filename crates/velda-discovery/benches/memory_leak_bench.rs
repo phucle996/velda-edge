@@ -1,11 +1,3 @@
-//! Memory Leak & Resource Regression Audit Benchmark Suite for velda-discovery.
-//!
-//! Validates zero-leak and steady-state invariants under sustained and adversarial workloads:
-//! 1. Steady-State In-Memory DnsCache Hit Zero-Leak Audit (5,000,000 Lookups)
-//! 2. Negative Cache Flood & Bounded Capacity Auto-Sweep Soak (500,000 Inserts)
-//! 3. Singleflight In-Flight Map & Channel Lifecycle Soak (100,000 Resolves)
-//! 4. Dynamic Discovery ArcSwap Endpoint Generation Soak (10,000 Generations)
-
 mod common;
 
 use std::net::{IpAddr, SocketAddr};
@@ -21,10 +13,6 @@ use velda_discovery::{
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator::new();
 
-// ============================================================================
-// 1. Steady-State In-Memory DnsCache Hit Zero-Leak Audit
-// ============================================================================
-
 fn bench_cache_lookup_zero_leak() {
     println!("### 1. Steady-State In-Memory DnsCache Hit Zero-Leak Audit (5,000,000 Lookups)\n");
     println!("> Evaluating 5,000,000 continuous cache lookups on warm DnsCache...\n");
@@ -32,7 +20,6 @@ fn bench_cache_lookup_zero_leak() {
     let iters = 5_000_000;
     let cache = DnsCache::new();
 
-    // Populate 20 diverse hostnames
     let mut hosts = Vec::with_capacity(20);
     for i in 0..20 {
         let host = format!("svc-{i}.velda.internal");
@@ -41,7 +28,6 @@ fn bench_cache_lookup_zero_leak() {
         hosts.push(host);
     }
 
-    // Warm-up to initialize hash map buckets and thread structures
     for _ in 0..10_000 {
         let res = cache.get(&hosts[0]);
         std::hint::black_box(res);
@@ -89,10 +75,6 @@ fn bench_cache_lookup_zero_leak() {
     println!();
 }
 
-// ============================================================================
-// 2. Negative Cache Flood & Bounded Capacity Auto-Sweep Soak
-// ============================================================================
-
 fn bench_negative_cache_capacity_bounding_soak() {
     println!("### 2. Negative Cache Flood & Bounded Capacity Auto-Sweep Soak (500,000 Inserts)\n");
     println!("> Flooding 500,000 unique non-existent hostnames into bounded capacity cache...\n");
@@ -101,12 +83,10 @@ fn bench_negative_cache_capacity_bounding_soak() {
     let max_cap = 1_000;
     let cache = DnsCache::with_capacity(max_cap);
 
-    // Warm-up: fill to max_capacity once
     for i in 0..max_cap {
         let host = format!("warmup-nx-{i}.internal");
         cache.insert_negative(&host, Duration::from_millis(1));
     }
-    // Let them expire and sweep
     std::thread::sleep(Duration::from_millis(5));
     cache.sweep_expired();
 
@@ -149,10 +129,6 @@ fn bench_negative_cache_capacity_bounding_soak() {
     );
 }
 
-// ============================================================================
-// 3. Singleflight In-Flight Map & Channel Lifecycle Soak
-// ============================================================================
-
 fn bench_singleflight_channel_cleanup_soak() {
     println!("### 3. Singleflight In-Flight Map & Channel Lifecycle Soak (100,000 Resolves)\n");
     println!(
@@ -177,7 +153,7 @@ fn bench_singleflight_channel_cleanup_soak() {
         );
 
         let config = DnsResolverConfig {
-            positive_ttl: Duration::from_millis(0), // zero TTL to force wire resolve every round
+            positive_ttl: Duration::from_millis(0),
             hosts_ttl: Duration::from_millis(0),
             negative_ttl: Duration::from_millis(0),
             query_timeout: Duration::from_secs(1),
@@ -191,7 +167,6 @@ fn bench_singleflight_channel_cleanup_soak() {
             config,
         ));
 
-        // Warm-up
         for _ in 0..100 {
             let _ = resolver.resolve("singleflight.target.internal", 80).await;
         }
@@ -238,10 +213,6 @@ fn bench_singleflight_channel_cleanup_soak() {
     });
 }
 
-// ============================================================================
-// 4. Dynamic Discovery ArcSwap Endpoint Generation Soak
-// ============================================================================
-
 fn bench_discovery_arcswap_generation_soak() {
     println!("### 4. Dynamic Discovery ArcSwap Endpoint Generation Soak (10,000 Generations)\n");
     println!("> Evaluating 10,000 continuous generation updates and RCU pointer releases...\n");
@@ -254,7 +225,6 @@ fn bench_discovery_arcswap_generation_soak() {
 
     let discovery = Arc::new(Discovery::new_explicit(initial_eps));
 
-    // Warm-up: 50 updates with same topology structure
     for generation in 1..=50 {
         let port = 8000 + (generation % 100) as u16;
         let eps = vec![
@@ -277,7 +247,6 @@ fn bench_discovery_arcswap_generation_soak() {
         ];
         discovery.update_endpoints(eps, generation as u64);
 
-        // Reader checkout
         let current = discovery.current_endpoints();
         std::hint::black_box(&*current);
     }

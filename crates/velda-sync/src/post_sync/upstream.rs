@@ -1,43 +1,17 @@
 use std::collections::HashSet;
-use std::fs::{self, File};
-use std::io::Write;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
-use super::tls as tls_domain;
+pub use super::DomainHeader;
+use super::{
+    compile_vlda_artifact, persist_domain_artifacts, tls as tls_domain, trim_in_place,
+    unpack_vlda_artifact,
+};
 use crate::SyncError;
 
-// ============================================================================
-// Binary Protocol Constants & Domain Header
-// ============================================================================
-
-pub const MAGIC_BYTES: [u8; 4] = *b"VLDA";
-pub const CURRENT_FORMAT_VERSION: u32 = 1;
-pub const CURRENT_COMPILER_VERSION: u32 = 1;
-pub const TAG_UPSTREAMS: [u8; 8] = *b"UPSTREAM";
-
-/// Self-describing binary header prepended to upstreams.bin.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DomainHeader {
-    pub magic: [u8; 4],
-    pub format_version: u32,
-    pub compiler_version: u32,
-    pub schema_version: u32,
-    pub domain_tag: [u8; 8],
-    pub revision: u64,
-    pub source_checksum: [u8; 32],
-    pub payload_size: u64,
-    pub payload_checksum: [u8; 32],
-}
-
-pub const DOMAIN_HEADER_SIZE: usize = std::mem::size_of::<DomainHeader>();
-
-// ============================================================================
-// Phase 1: Entity & Schema Definitions
-// ============================================================================
+const CURRENT_COMPILER_VERSION: u32 = 1;
+const TAG_UPSTREAMS: [u8; 8] = *b"UPSTREAM";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpstreamsFile {
@@ -47,15 +21,15 @@ pub struct UpstreamsFile {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpstreamProtocolConfig {
-    pub transport: String,   // "tcp", "udp", "quic"
-    pub application: String, // "raw", "http1", "http2", "http3", "grpc"
+    pub transport: String,
+    pub application: String,
     pub streaming: velda_core::StreamingMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpstreamConfig {
     pub id: String,
-    pub mode: String, // "dns" or "endpoints"
+    pub mode: String,
     pub protocol: UpstreamProtocolConfig,
     pub target: Option<DnsTarget>,
     pub resolver: Option<ResolverConfig>,
@@ -73,7 +47,6 @@ pub struct UpstreamConfig {
     pub buffer: Option<UpstreamBufferConfig>,
 }
 
-/// Upstream reverse proxy buffering and regulation configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct UpstreamBufferConfig {
     #[serde(default)]
@@ -90,7 +63,6 @@ pub struct UpstreamBufferConfig {
     pub proxy_buffers_size: Option<usize>,
 }
 
-/// Upstream connection pool tuning options configured per-upstream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct UpstreamPoolConfig {
     #[serde(default)]
@@ -105,9 +77,6 @@ pub struct UpstreamPoolConfig {
     pub max_lifetime_ms: Option<u64>,
 }
 
-/// Upstream TLS configuration for secure backend connections.
-/// In JSON: inline PEM strings without `sni` (sni is auto-extracted during compilation).
-/// In Binary: contains auto-extracted `sni` hostnames.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct UpstreamTlsConfig {
     #[serde(default)]
@@ -120,10 +89,8 @@ pub struct UpstreamTlsConfig {
     pub versions: Vec<String>,
     #[serde(default)]
     pub alpn: Vec<String>,
-    /// Auto-extracted or explicit SNIs compiled into binary.
     #[serde(default)]
     pub sni: Vec<String>,
-    /// Skip server certificate and SAN verification for internal/lab backends.
     #[serde(default)]
     pub insecure_skip_verify: bool,
 }
@@ -150,7 +117,7 @@ pub struct ActiveHealthConfig {
     pub timeout_ms: u64,
     pub unhealthy_threshold: u32,
     pub healthy_threshold: u32,
-    pub check_type: String, // "http", "tcp"
+    pub check_type: String,
     #[serde(default)]
     pub path: Option<String>,
     #[serde(default)]
@@ -181,7 +148,7 @@ pub struct EndpointConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoadBalancerConfig {
-    pub algorithm: String, // "round_robin", "least_connections", "random", "ip_hash"
+    pub algorithm: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,11 +159,6 @@ pub struct UpstreamTimeouts {
     pub request_ms: Option<u64>,
 }
 
-// ============================================================================
-// Phase 2: Ingest & Parse (JSON -> Typed Struct)
-// ============================================================================
-
-/// Parses raw JSON into upstream configurations.
 pub fn parse_upstreams(payload: &[u8]) -> Result<Vec<UpstreamConfig>, SyncError> {
     let file: UpstreamsFile =
         serde_json::from_slice(payload).map_err(|e| SyncError::InvalidJson {
@@ -217,19 +179,6 @@ pub fn parse_upstreams(payload: &[u8]) -> Result<Vec<UpstreamConfig>, SyncError>
     Ok(file.upstreams)
 }
 
-// ============================================================================
-// Phase 3: Integrity Check & Semantic Validation
-// ============================================================================
-
-#[inline]
-fn trim_in_place(s: &mut String) {
-    let trimmed_len = s.trim().len();
-    if trimmed_len != s.len() {
-        *s = s.trim().to_string();
-    }
-}
-
-/// Validates upstream configuration rules strictly without silent fallbacks.
 pub fn validate_upstreams(upstreams: &mut [UpstreamConfig]) -> Result<(), SyncError> {
     validate_upstreams_internal(upstreams, velda_core::hardware::probe_rdma)
 }
@@ -251,7 +200,6 @@ where
         trim_in_place(&mut upstream.load_balancer.algorithm);
         upstream.load_balancer.algorithm.make_ascii_lowercase();
 
-        // Fail fast: empty upstream ID
         if upstream.id.is_empty() {
             return Err(SyncError::Validation {
                 domain: "upstreams".into(),
@@ -259,7 +207,6 @@ where
             });
         }
 
-        // Fail fast: duplicate upstream ID
         if !seen_ids.insert(upstream.id.as_str()) {
             return Err(SyncError::Validation {
                 domain: "upstreams".into(),
@@ -267,7 +214,6 @@ where
             });
         }
 
-        // Fail fast: empty or unsupported load_balancer algorithm (no silent fallback!)
         if upstream.load_balancer.algorithm.is_empty() {
             return Err(SyncError::Validation {
                 domain: "upstreams".into(),
@@ -291,7 +237,6 @@ where
                 | "p2c"
                 | "power_of_two_choices"
         );
-
         if !is_valid_algo {
             return Err(SyncError::Validation {
                 domain: "upstreams".into(),
@@ -302,10 +247,9 @@ where
             });
         }
 
-        if upstream.mode == "dns" {
-            let target = match &upstream.target {
-                Some(t) => t,
-                None => {
+        match upstream.mode.as_str() {
+            "dns" => {
+                let Some(target) = &upstream.target else {
                     return Err(SyncError::Validation {
                         domain: "upstreams".into(),
                         reason: format!(
@@ -313,69 +257,68 @@ where
                             upstream.id
                         ),
                     });
-                }
-            };
-
-            if target.host.trim().is_empty() || target.port == 0 {
-                return Err(SyncError::Validation {
-                    domain: "upstreams".into(),
-                    reason: format!(
-                        "Upstream '{}' DNS target must specify valid host and non-zero port",
-                        upstream.id
-                    ),
-                });
-            }
-        } else if upstream.mode == "endpoints" {
-            if upstream.endpoints.is_empty() {
-                return Err(SyncError::Validation {
-                    domain: "upstreams".into(),
-                    reason: format!(
-                        "Upstream '{}' must specify at least one endpoint in 'endpoints' mode",
-                        upstream.id
-                    ),
-                });
-            }
-            for ep in &upstream.endpoints {
-                if ep.address.trim().is_empty() {
+                };
+                if target.host.trim().is_empty() || target.port == 0 {
                     return Err(SyncError::Validation {
                         domain: "upstreams".into(),
                         reason: format!(
-                            "Upstream '{}' has an endpoint with empty address",
+                            "Upstream '{}' DNS target must specify valid host and non-zero port",
                             upstream.id
                         ),
                     });
                 }
-                if ep.weight == 0 {
+            }
+            "endpoints" => {
+                if upstream.endpoints.is_empty() {
                     return Err(SyncError::Validation {
                         domain: "upstreams".into(),
                         reason: format!(
-                            "Upstream '{}' endpoint '{}' weight must be greater than 0",
-                            upstream.id, ep.address
+                            "Upstream '{}' must specify at least one endpoint in 'endpoints' mode",
+                            upstream.id
                         ),
                     });
                 }
+                for ep in &upstream.endpoints {
+                    if ep.address.trim().is_empty() {
+                        return Err(SyncError::Validation {
+                            domain: "upstreams".into(),
+                            reason: format!(
+                                "Upstream '{}' has an endpoint with empty address",
+                                upstream.id
+                            ),
+                        });
+                    }
+                    if ep.weight == 0 {
+                        return Err(SyncError::Validation {
+                            domain: "upstreams".into(),
+                            reason: format!(
+                                "Upstream '{}' endpoint '{}' weight must be greater than 0",
+                                upstream.id, ep.address
+                            ),
+                        });
+                    }
+                }
             }
-        } else {
-            return Err(SyncError::Validation {
-                domain: "upstreams".into(),
-                reason: format!(
-                    "Upstream '{}' has unsupported mode '{}' (must be 'dns' or 'endpoints')",
-                    upstream.id, upstream.mode
-                ),
-            });
+            other => {
+                return Err(SyncError::Validation {
+                    domain: "upstreams".into(),
+                    reason: format!(
+                        "Upstream '{}' has unsupported mode '{other}' (must be 'dns' or 'endpoints')",
+                        upstream.id
+                    ),
+                });
+            }
         }
 
-        // Fail fast: strict protocol validation
         trim_in_place(&mut upstream.protocol.transport);
         trim_in_place(&mut upstream.protocol.application);
         upstream.protocol.transport.make_ascii_lowercase();
         upstream.protocol.application.make_ascii_lowercase();
 
-        let is_valid_transport = matches!(
+        if !matches!(
             upstream.protocol.transport.as_str(),
             "tcp" | "udp" | "quic" | "rdma"
-        );
-        if !is_valid_transport {
+        ) {
             return Err(SyncError::Validation {
                 domain: "upstreams".into(),
                 reason: format!(
@@ -385,11 +328,10 @@ where
             });
         }
 
-        let is_valid_app = matches!(
+        if !matches!(
             upstream.protocol.application.as_str(),
             "raw" | "http1" | "http2" | "http3" | "grpc"
-        );
-        if !is_valid_app {
+        ) {
             return Err(SyncError::Validation {
                 domain: "upstreams".into(),
                 reason: format!(
@@ -399,7 +341,6 @@ where
             });
         }
 
-        // Streaming mode protocol invariant: L4 'raw' upstreams cannot enable L7 streaming
         if upstream.protocol.application == "raw"
             && upstream.protocol.streaming.is_streaming_enabled()
         {
@@ -414,61 +355,50 @@ where
         }
 
         match upstream.protocol.application.as_str() {
-            "http1" | "http2" => {
-                if upstream.protocol.transport != "tcp" {
-                    return Err(SyncError::Validation {
-                        domain: "upstreams".into(),
-                        reason: format!(
-                            "Upstream '{}': '{}' requires 'tcp' transport, found '{}'",
-                            upstream.id, upstream.protocol.application, upstream.protocol.transport
-                        ),
-                    });
-                }
+            "http1" | "http2" if upstream.protocol.transport != "tcp" => {
+                return Err(SyncError::Validation {
+                    domain: "upstreams".into(),
+                    reason: format!(
+                        "Upstream '{}': '{}' requires 'tcp' transport, found '{}'",
+                        upstream.id, upstream.protocol.application, upstream.protocol.transport
+                    ),
+                });
             }
-            "http3" => {
-                if upstream.protocol.transport != "quic" && upstream.protocol.transport != "udp" {
-                    return Err(SyncError::Validation {
-                        domain: "upstreams".into(),
-                        reason: format!(
-                            "Upstream '{}': HTTP/3 requires 'quic' or 'udp' transport, found '{}'",
-                            upstream.id, upstream.protocol.transport
-                        ),
-                    });
-                }
+            "http3" if !matches!(upstream.protocol.transport.as_str(), "quic" | "udp") => {
+                return Err(SyncError::Validation {
+                    domain: "upstreams".into(),
+                    reason: format!(
+                        "Upstream '{}': HTTP/3 requires 'quic' or 'udp' transport, found '{}'",
+                        upstream.id, upstream.protocol.transport
+                    ),
+                });
             }
-            "grpc" => {
-                if upstream.protocol.transport != "tcp"
-                    && upstream.protocol.transport != "quic"
-                    && upstream.protocol.transport != "rdma"
-                {
-                    return Err(SyncError::Validation {
-                        domain: "upstreams".into(),
-                        reason: format!(
-                            "Upstream '{}': gRPC requires 'tcp', 'quic', or 'rdma' transport, found '{}'",
-                            upstream.id, upstream.protocol.transport
-                        ),
-                    });
-                }
+            "grpc"
+                if !matches!(
+                    upstream.protocol.transport.as_str(),
+                    "tcp" | "quic" | "rdma"
+                ) =>
+            {
+                return Err(SyncError::Validation {
+                    domain: "upstreams".into(),
+                    reason: format!(
+                        "Upstream '{}': gRPC requires 'tcp', 'quic', or 'rdma' transport, found '{}'",
+                        upstream.id, upstream.protocol.transport
+                    ),
+                });
             }
-            "raw" => {
-                if upstream.protocol.transport != "tcp"
-                    && upstream.protocol.transport != "udp"
-                    && upstream.protocol.transport != "rdma"
-                {
-                    return Err(SyncError::Validation {
-                        domain: "upstreams".into(),
-                        reason: format!(
-                            "Upstream '{}': raw application requires 'tcp', 'udp', or 'rdma' transport, found '{}'",
-                            upstream.id, upstream.protocol.transport
-                        ),
-                    });
-                }
+            "raw" if !matches!(upstream.protocol.transport.as_str(), "tcp" | "udp" | "rdma") => {
+                return Err(SyncError::Validation {
+                    domain: "upstreams".into(),
+                    reason: format!(
+                        "Upstream '{}': raw application requires 'tcp', 'udp', or 'rdma' transport, found '{}'",
+                        upstream.id, upstream.protocol.transport
+                    ),
+                });
             }
-            _ => unreachable!(),
+            _ => {}
         }
 
-        // Fail fast: RDMA host hardware admission. Rejects candidate config upfront
-        // if gateway lacks active physical RDMA/RoCEv2 interfaces.
         if upstream.protocol.transport == "rdma" {
             let profile = host_rdma_profile.get_or_insert_with(&rdma_probe);
             if !profile.is_available {
@@ -482,7 +412,6 @@ where
             }
         }
 
-        // Fail fast: strict timeouts validation (zero silent fallbacks)
         if upstream.timeouts.connect_ms == 0 {
             return Err(SyncError::Validation {
                 domain: "upstreams".into(),
@@ -492,7 +421,6 @@ where
                 ),
             });
         }
-
         if upstream.timeouts.idle_ms == 0 {
             return Err(SyncError::Validation {
                 domain: "upstreams".into(),
@@ -502,7 +430,6 @@ where
                 ),
             });
         }
-
         if upstream.timeouts.request_ms == Some(0) {
             return Err(SyncError::Validation {
                 domain: "upstreams".into(),
@@ -513,107 +440,60 @@ where
             });
         }
 
-        // Validation: pool options if configured
         if let Some(ref pool) = upstream.pool {
-            if pool.concurrency_shards == Some(0) {
-                return Err(SyncError::Validation {
-                    domain: "upstreams".into(),
-                    reason: format!(
-                        "Upstream '{}': 'pool.concurrency_shards' must be > 0 if specified",
-                        upstream.id
-                    ),
-                });
-            }
-            if pool.max_idle_per_key == Some(0) {
-                return Err(SyncError::Validation {
-                    domain: "upstreams".into(),
-                    reason: format!(
-                        "Upstream '{}': 'pool.max_idle_per_key' must be > 0 if specified",
-                        upstream.id
-                    ),
-                });
-            }
-            if pool.max_concurrent_streams == Some(0) {
-                return Err(SyncError::Validation {
-                    domain: "upstreams".into(),
-                    reason: format!(
-                        "Upstream '{}': 'pool.max_concurrent_streams' must be > 0 if specified",
-                        upstream.id
-                    ),
-                });
-            }
-            if pool.idle_timeout_ms == Some(0) {
-                return Err(SyncError::Validation {
-                    domain: "upstreams".into(),
-                    reason: format!(
-                        "Upstream '{}': 'pool.idle_timeout_ms' must be > 0 if specified",
-                        upstream.id
-                    ),
-                });
-            }
-            if pool.max_lifetime_ms == Some(0) {
-                return Err(SyncError::Validation {
-                    domain: "upstreams".into(),
-                    reason: format!(
-                        "Upstream '{}': 'pool.max_lifetime_ms' must be > 0 if specified",
-                        upstream.id
-                    ),
-                });
+            for (field, val) in [
+                ("pool.concurrency_shards", pool.concurrency_shards),
+                ("pool.max_idle_per_key", pool.max_idle_per_key),
+                (
+                    "pool.max_concurrent_streams",
+                    pool.max_concurrent_streams.map(|v| v as usize),
+                ),
+                (
+                    "pool.idle_timeout_ms",
+                    pool.idle_timeout_ms.map(|v| v as usize),
+                ),
+                (
+                    "pool.max_lifetime_ms",
+                    pool.max_lifetime_ms.map(|v| v as usize),
+                ),
+            ] {
+                if val == Some(0) {
+                    return Err(SyncError::Validation {
+                        domain: "upstreams".into(),
+                        reason: format!(
+                            "Upstream '{}': '{field}' must be > 0 if specified",
+                            upstream.id
+                        ),
+                    });
+                }
             }
         }
 
-        // Validation: buffer regulation options if configured
         if let Some(ref buf) = upstream.buffer {
-            if buf.proxy_buffer_size == Some(0) {
-                return Err(SyncError::Validation {
-                    domain: "upstreams".into(),
-                    reason: format!(
-                        "Upstream '{}': 'buffer.proxy_buffer_size' must be > 0 if specified",
-                        upstream.id
-                    ),
-                });
-            }
-            if buf.client_body_buffer_size == Some(0) {
-                return Err(SyncError::Validation {
-                    domain: "upstreams".into(),
-                    reason: format!(
-                        "Upstream '{}': 'buffer.client_body_buffer_size' must be > 0 if specified",
-                        upstream.id
-                    ),
-                });
-            }
-            if buf.max_body_size == Some(0) {
-                return Err(SyncError::Validation {
-                    domain: "upstreams".into(),
-                    reason: format!(
-                        "Upstream '{}': 'buffer.max_body_size' must be > 0 if specified",
-                        upstream.id
-                    ),
-                });
-            }
-            if buf.proxy_buffers_count == Some(0) {
-                return Err(SyncError::Validation {
-                    domain: "upstreams".into(),
-                    reason: format!(
-                        "Upstream '{}': 'buffer.proxy_buffers_count' must be > 0 if specified",
-                        upstream.id
-                    ),
-                });
-            }
-            if buf.proxy_buffers_size == Some(0) {
-                return Err(SyncError::Validation {
-                    domain: "upstreams".into(),
-                    reason: format!(
-                        "Upstream '{}': 'buffer.proxy_buffers_size' must be > 0 if specified",
-                        upstream.id
-                    ),
-                });
+            for (field, val) in [
+                ("buffer.proxy_buffer_size", buf.proxy_buffer_size),
+                (
+                    "buffer.client_body_buffer_size",
+                    buf.client_body_buffer_size,
+                ),
+                ("buffer.max_body_size", buf.max_body_size),
+                ("buffer.proxy_buffers_count", buf.proxy_buffers_count),
+                ("buffer.proxy_buffers_size", buf.proxy_buffers_size),
+            ] {
+                if val == Some(0) {
+                    return Err(SyncError::Validation {
+                        domain: "upstreams".into(),
+                        reason: format!(
+                            "Upstream '{}': '{field}' must be > 0 if specified",
+                            upstream.id
+                        ),
+                    });
+                }
             }
         }
 
-        // Validation: health check options if configured
         if let Some(ref mut hc) = upstream.health_check {
-            if let Some(ref mut passive) = hc.passive
+            if let Some(ref passive) = hc.passive
                 && passive.enabled
             {
                 if passive.max_consecutive_failures == 0 {
@@ -641,44 +521,30 @@ where
                 active.check_type.make_ascii_lowercase();
 
                 if active.enabled {
-                    if active.interval_ms == 0 {
-                        return Err(SyncError::Validation {
-                            domain: "upstreams".into(),
-                            reason: format!(
-                                "Upstream '{}': 'health_check.active.interval_ms' must be > 0",
-                                upstream.id
-                            ),
-                        });
+                    for (field, is_zero) in [
+                        ("health_check.active.interval_ms", active.interval_ms == 0),
+                        ("health_check.active.timeout_ms", active.timeout_ms == 0),
+                        (
+                            "health_check.active.unhealthy_threshold",
+                            active.unhealthy_threshold == 0,
+                        ),
+                        (
+                            "health_check.active.healthy_threshold",
+                            active.healthy_threshold == 0,
+                        ),
+                    ] {
+                        if is_zero {
+                            return Err(SyncError::Validation {
+                                domain: "upstreams".into(),
+                                reason: format!(
+                                    "Upstream '{}': '{field}' must be > 0",
+                                    upstream.id
+                                ),
+                            });
+                        }
                     }
-                    if active.timeout_ms == 0 {
-                        return Err(SyncError::Validation {
-                            domain: "upstreams".into(),
-                            reason: format!(
-                                "Upstream '{}': 'health_check.active.timeout_ms' must be > 0",
-                                upstream.id
-                            ),
-                        });
-                    }
-                    if active.unhealthy_threshold == 0 {
-                        return Err(SyncError::Validation {
-                            domain: "upstreams".into(),
-                            reason: format!(
-                                "Upstream '{}': 'health_check.active.unhealthy_threshold' must be > 0",
-                                upstream.id
-                            ),
-                        });
-                    }
-                    if active.healthy_threshold == 0 {
-                        return Err(SyncError::Validation {
-                            domain: "upstreams".into(),
-                            reason: format!(
-                                "Upstream '{}': 'health_check.active.healthy_threshold' must be > 0",
-                                upstream.id
-                            ),
-                        });
-                    }
-                    let is_valid_check_type = matches!(active.check_type.as_str(), "http" | "tcp");
-                    if !is_valid_check_type {
+
+                    if !matches!(active.check_type.as_str(), "http" | "tcp") {
                         return Err(SyncError::Validation {
                             domain: "upstreams".into(),
                             reason: format!(
@@ -687,56 +553,50 @@ where
                             ),
                         });
                     }
-                    if active.check_type == "http" {
-                        let path = match active.path.as_mut() {
-                            Some(p) => {
-                                trim_in_place(p);
-                                if p.is_empty() {
-                                    return Err(SyncError::Validation {
-                                        domain: "upstreams".into(),
-                                        reason: format!(
-                                            "Upstream '{}': 'health_check.active.path' cannot be empty for 'http' check",
-                                            upstream.id
-                                        ),
-                                    });
-                                }
-                                p.as_str()
-                            }
-                            None => {
-                                return Err(SyncError::Validation {
-                                    domain: "upstreams".into(),
-                                    reason: format!(
-                                        "Upstream '{}': 'health_check.active.path' is mandatory for 'http' check (zero silent fallback)",
-                                        upstream.id
-                                    ),
-                                });
-                            }
-                        };
-                        if !path.starts_with('/') {
-                            return Err(SyncError::Validation {
-                                domain: "upstreams".into(),
-                                reason: format!(
-                                    "Upstream '{}': 'health_check.active.path' must start with '/'",
-                                    upstream.id
-                                ),
-                            });
-                        }
+                }
 
-                        if active.expected_statuses.is_empty() {
-                            return Err(SyncError::Validation {
-                                domain: "upstreams".into(),
-                                reason: format!(
-                                    "Upstream '{}': 'health_check.active.expected_statuses' is mandatory for 'http' check and cannot be empty (zero silent fallback)",
-                                    upstream.id
-                                ),
-                            });
-                        }
+                if active.enabled && active.check_type == "http" {
+                    let Some(path) = active.path.as_mut() else {
+                        return Err(SyncError::Validation {
+                            domain: "upstreams".into(),
+                            reason: format!(
+                                "Upstream '{}': 'health_check.active.path' is mandatory for 'http' check (zero silent fallback)",
+                                upstream.id
+                            ),
+                        });
+                    };
+                    trim_in_place(path);
+                    if path.is_empty() {
+                        return Err(SyncError::Validation {
+                            domain: "upstreams".into(),
+                            reason: format!(
+                                "Upstream '{}': 'health_check.active.path' cannot be empty for 'http' check",
+                                upstream.id
+                            ),
+                        });
+                    }
+                    if !path.starts_with('/') {
+                        return Err(SyncError::Validation {
+                            domain: "upstreams".into(),
+                            reason: format!(
+                                "Upstream '{}': 'health_check.active.path' must start with '/'",
+                                upstream.id
+                            ),
+                        });
+                    }
+                    if active.expected_statuses.is_empty() {
+                        return Err(SyncError::Validation {
+                            domain: "upstreams".into(),
+                            reason: format!(
+                                "Upstream '{}': 'health_check.active.expected_statuses' is mandatory for 'http' check and cannot be empty (zero silent fallback)",
+                                upstream.id
+                            ),
+                        });
                     }
                 }
             }
         }
 
-        // Validation: TLS configuration if configured
         if let Some(ref mut tls) = upstream.tls {
             if let Some(ref mut ca) = tls.ca_pem {
                 trim_in_place(ca);
@@ -754,7 +614,6 @@ where
                 tls_domain::validate_ca_bundle_pem(ca)?;
             }
 
-            // Both client_cert_pem and client_key_pem must be present if mTLS is configured
             match (&tls.client_cert_pem, &tls.client_key_pem) {
                 (Some(cert), Some(key)) => {
                     if cert.is_empty() {
@@ -799,7 +658,6 @@ where
                 (None, None) => {}
             }
 
-            // Auto-extract SNI from certificate or DNS target host
             let snis =
                 extract_upstream_snis(&upstream.id, &upstream.mode, upstream.target.as_ref(), tls)?;
             if snis.is_empty() {
@@ -816,7 +674,7 @@ where
                 for v in &mut tls.versions {
                     trim_in_place(v);
                     v.make_ascii_lowercase();
-                    if !matches!(v.as_str(), "tls1.2" | "tls1.3" | "tlsv1.2" | "tlsv1.3") {
+                    if !tls_domain::is_supported_tls_version(v) {
                         return Err(SyncError::Validation {
                             domain: "upstreams".into(),
                             reason: format!(
@@ -901,190 +759,64 @@ fn extract_upstream_snis(
     })
 }
 
-// ============================================================================
-// Phase 4: Binary Compilation & Unpack (DomainHeader + Bincode)
-// ============================================================================
+fn validate_upstream_tls_snis(upstreams: &[UpstreamConfig]) -> Result<(), SyncError> {
+    for upstream in upstreams {
+        let Some(tls) = &upstream.tls else {
+            continue;
+        };
+        if tls.sni.is_empty() {
+            return Err(SyncError::Compile {
+                domain: "upstreams".into(),
+                reason: format!(
+                    "Upstream '{}' has TLS enabled but empty SNI list",
+                    upstream.id
+                ),
+            });
+        }
+        for sni in &tls.sni {
+            if sni.trim().is_empty() {
+                return Err(SyncError::Compile {
+                    domain: "upstreams".into(),
+                    reason: format!("Upstream '{}' contains an empty SNI entry", upstream.id),
+                });
+            }
+        }
+    }
+    Ok(())
+}
 
-/// Compiles upstream configurations into a self-describing binary artifact (upstreams.bin).
 pub fn compile_upstreams_to_binary(
     upstreams: &[UpstreamConfig],
     revision: u64,
     source_checksum: [u8; 32],
 ) -> Result<Vec<u8>, SyncError> {
-    // Invariant: Verify that if TLS is enabled, SNI list is populated and not empty
-    for upstream in upstreams {
-        if let Some(tls) = &upstream.tls {
-            if tls.sni.is_empty() {
-                return Err(SyncError::Compile {
-                    domain: "upstreams".into(),
-                    reason: format!(
-                        "Upstream '{}' has TLS enabled but empty SNI list",
-                        upstream.id
-                    ),
-                });
-            }
-            for sni in &tls.sni {
-                if sni.trim().is_empty() {
-                    return Err(SyncError::Compile {
-                        domain: "upstreams".into(),
-                        reason: format!("Upstream '{}' contains an empty SNI entry", upstream.id),
-                    });
-                }
-            }
-        }
-    }
-
-    // OPTIMIZATION: Pre-allocate contiguous buffer with estimated capacity (header + 192B per upstream)
-    // to avoid multiple vector reallocations during streaming bincode serialization.
-    let estimated_cap = DOMAIN_HEADER_SIZE + upstreams.len().saturating_mul(192);
-    let mut binary_output = Vec::with_capacity(estimated_cap);
-    binary_output.resize(DOMAIN_HEADER_SIZE, 0);
-
-    bincode::serialize_into(&mut binary_output, upstreams).map_err(|e| SyncError::Compile {
-        domain: "upstreams".into(),
-        reason: e.to_string(),
-    })?;
-
-    let payload_len = binary_output.len() - DOMAIN_HEADER_SIZE;
-    let mut hasher = Sha256::new();
-    hasher.update(&binary_output[DOMAIN_HEADER_SIZE..]);
-    let payload_hash: [u8; 32] = hasher.finalize().into();
-
-    let header = DomainHeader {
-        magic: MAGIC_BYTES,
-        format_version: CURRENT_FORMAT_VERSION,
-        compiler_version: CURRENT_COMPILER_VERSION,
-        schema_version: 1,
-        domain_tag: TAG_UPSTREAMS,
+    validate_upstream_tls_snis(upstreams)?;
+    compile_vlda_artifact(
+        "upstreams",
+        TAG_UPSTREAMS,
+        CURRENT_COMPILER_VERSION,
         revision,
         source_checksum,
-        payload_size: payload_len as u64,
-        payload_checksum: payload_hash,
-    };
-
-    let header_bytes = bincode::serialize(&header).map_err(|e| SyncError::Compile {
-        domain: "upstreams".into(),
-        reason: e.to_string(),
-    })?;
-    binary_output[..DOMAIN_HEADER_SIZE].copy_from_slice(&header_bytes);
-
-    Ok(binary_output)
+        upstreams.len().saturating_mul(192),
+        upstreams,
+    )
 }
 
-/// Reads and verifies a compiled upstreams binary artifact.
 pub fn unpack_upstreams_from_binary(
     bytes: &[u8],
 ) -> Result<(DomainHeader, Vec<UpstreamConfig>), SyncError> {
-    if bytes.len() < DOMAIN_HEADER_SIZE {
-        return Err(SyncError::Compile {
-            domain: "upstreams".into(),
-            reason: "Artifact smaller than header size".into(),
-        });
-    }
-
-    let header: DomainHeader =
-        bincode::deserialize(&bytes[..DOMAIN_HEADER_SIZE]).map_err(|e| SyncError::Compile {
-            domain: "upstreams".into(),
-            reason: format!("Corrupted header: {e}"),
-        })?;
-
-    if header.magic != MAGIC_BYTES {
-        return Err(SyncError::Compile {
-            domain: "upstreams".into(),
-            reason: "Invalid magic bytes".into(),
-        });
-    }
-
-    if header.domain_tag != TAG_UPSTREAMS {
-        return Err(SyncError::Compile {
-            domain: "upstreams".into(),
-            reason: "Domain tag mismatch".into(),
-        });
-    }
-
-    let payload_bytes = &bytes[DOMAIN_HEADER_SIZE..];
-    if payload_bytes.len() as u64 != header.payload_size {
-        return Err(SyncError::Compile {
-            domain: "upstreams".into(),
-            reason: "Payload size mismatch".into(),
-        });
-    }
-
-    let mut hasher = Sha256::new();
-    hasher.update(payload_bytes);
-    let actual_hash: [u8; 32] = hasher.finalize().into();
-    if actual_hash != header.payload_checksum {
-        return Err(SyncError::Compile {
-            domain: "upstreams".into(),
-            reason: "Payload checksum mismatch".into(),
-        });
-    }
-
-    let upstreams: Vec<UpstreamConfig> =
-        bincode::deserialize(payload_bytes).map_err(|e| SyncError::Compile {
-            domain: "upstreams".into(),
-            reason: format!("Failed to deserialize: {e}"),
-        })?;
-
-    // Invariant: Enforce non-empty SNI for any upstream with TLS configured
-    for upstream in &upstreams {
-        if let Some(tls) = &upstream.tls {
-            if tls.sni.is_empty() {
-                return Err(SyncError::Compile {
-                    domain: "upstreams".into(),
-                    reason: format!(
-                        "Corrupted upstreams artifact: upstream '{}' has TLS enabled but empty SNI list",
-                        upstream.id
-                    ),
-                });
-            }
-            for sni in &tls.sni {
-                if sni.trim().is_empty() {
-                    return Err(SyncError::Compile {
-                        domain: "upstreams".into(),
-                        reason: format!(
-                            "Corrupted upstreams artifact: upstream '{}' contains an empty SNI entry",
-                            upstream.id
-                        ),
-                    });
-                }
-            }
-        }
-    }
-
+    let (header, upstreams): (DomainHeader, Vec<UpstreamConfig>) =
+        unpack_vlda_artifact("upstreams", TAG_UPSTREAMS, None, bytes)?;
+    validate_upstream_tls_snis(&upstreams)?;
     Ok((header, upstreams))
 }
 
-// ============================================================================
-// Phase 5: Atomic Persistence (Durable LKG)
-// ============================================================================
-
-/// Atomically persists upstreams canonical JSON and binary artifact to the LKG storage directory.
 pub fn persist_upstreams(
     storage_dir: &Path,
     json_bytes: &[u8],
     bin_bytes: &[u8],
 ) -> Result<(), SyncError> {
-    let json_path = storage_dir.join("config").join("upstreams.json");
-    let bin_path = storage_dir.join("runtime").join("upstreams.bin");
-
-    for (target, content) in [(&json_path, json_bytes), (&bin_path, bin_bytes)] {
-        let parent = target.parent().unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(parent)?;
-        let file_name = target
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("file");
-        let tmp_path = parent.join(format!(".{file_name}.tmp.{}", std::process::id()));
-        {
-            let mut file = File::create(&tmp_path)?;
-            file.write_all(content)?;
-            file.sync_all()?;
-        }
-        fs::rename(&tmp_path, target)?;
-    }
-
-    Ok(())
+    persist_domain_artifacts(storage_dir, "upstreams", json_bytes, bin_bytes)
 }
 
 #[cfg(test)]
@@ -1123,7 +855,7 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_and_validate_upstreams() {
+    fn parse_and_validate() {
         let json = r#"{
             "schema_version": 1,
             "upstreams": [{
@@ -1144,59 +876,58 @@ mod tests {
     }
 
     #[test]
-    fn test_validation_failure_cases() {
-        // Zero weight endpoint
+    fn reject_invalid_upstreams() {
         let mut u_zero_weight = mock_upstream_config("u1");
         u_zero_weight.endpoints[0].weight = 0;
-        assert!(validate_upstreams(&mut [u_zero_weight]).is_err());
 
-        // Unsupported LB algorithm
         let mut u_bad_lb = mock_upstream_config("u2");
         u_bad_lb.load_balancer.algorithm = "magic_balance".into();
-        assert!(validate_upstreams(&mut [u_bad_lb]).is_err());
 
-        // DNS mode missing target
         let mut u_dns_no_target = mock_upstream_config("u3");
         u_dns_no_target.mode = "dns".into();
-        u_dns_no_target.target = None;
-        assert!(validate_upstreams(&mut [u_dns_no_target]).is_err());
 
-        // Zero idle timeout
         let mut u_zero_idle = mock_upstream_config("u4");
         u_zero_idle.timeouts.idle_ms = 0;
-        assert!(validate_upstreams(&mut [u_zero_idle]).is_err());
 
-        // Zero connect timeout
         let mut u_zero_connect = mock_upstream_config("u4_conn");
         u_zero_connect.timeouts.connect_ms = 0;
-        assert!(validate_upstreams(&mut [u_zero_connect]).is_err());
 
-        // Invalid transport protocol
         let mut u_bad_proto = mock_upstream_config("u5");
         u_bad_proto.protocol.transport = "invalid_transport".into();
-        assert!(validate_upstreams(&mut [u_bad_proto]).is_err());
+
+        let mut u_generic_http = mock_upstream_config("bad_http");
+        u_generic_http.protocol.application = "http".into();
+
+        for bad in [
+            u_zero_weight,
+            u_bad_lb,
+            u_dns_no_target,
+            u_zero_idle,
+            u_zero_connect,
+            u_bad_proto,
+            u_generic_http,
+        ] {
+            assert!(validate_upstreams(&mut [bad]).is_err());
+        }
     }
 
     #[test]
-    fn test_upstream_binary_roundtrip() {
+    fn binary_roundtrip() {
         let tmp = tempdir().unwrap();
         let upstreams = vec![mock_upstream_config("users")];
-        let json_bytes = b"{\"upstreams\": []}";
-        let binary = compile_upstreams_to_binary(&upstreams, 12, [0x33u8; 32])
-            .expect("Should compile upstreams");
+        let binary = compile_upstreams_to_binary(&upstreams, 12, [0x33u8; 32]).unwrap();
 
-        let (header, restored) =
-            unpack_upstreams_from_binary(&binary).expect("Should unpack upstreams");
+        let (header, restored) = unpack_upstreams_from_binary(&binary).unwrap();
         assert_eq!(header.revision, 12);
         assert_eq!(restored, upstreams);
 
-        persist_upstreams(tmp.path(), json_bytes, &binary).expect("Should persist upstreams");
+        persist_upstreams(tmp.path(), b"{\"upstreams\": []}", &binary).unwrap();
         assert!(tmp.path().join("config/upstreams.json").exists());
         assert!(tmp.path().join("runtime/upstreams.bin").exists());
     }
 
     #[test]
-    fn test_upstream_health_check_validation() {
+    fn health_check() {
         let json = r#"{
             "schema_version": 1,
             "upstreams": [{
@@ -1225,10 +956,50 @@ mod tests {
             hc.active.as_ref().unwrap().path.as_deref(),
             Some("/healthz")
         );
+
+        let missing_cooldown = r#"{
+            "schema_version": 1,
+            "upstreams": [{
+                "id": "u_hc_fail",
+                "mode": "endpoints",
+                "protocol": { "transport": "tcp", "application": "raw", "streaming": [] },
+                "endpoints": [{ "address": "127.0.0.1:8080", "weight": 1 }],
+                "load_balancer": { "algorithm": "round_robin" },
+                "timeouts": { "connect_ms": 500, "idle_ms": 30000 },
+                "health_check": { "passive": { "enabled": true, "max_consecutive_failures": 3 } }
+            }]
+        }"#;
+        assert!(parse_upstreams(missing_cooldown.as_bytes()).is_err());
+
+        let missing_path = r#"{
+            "schema_version": 1,
+            "upstreams": [{
+                "id": "u_hc_no_path",
+                "mode": "endpoints",
+                "protocol": { "transport": "tcp", "application": "http1", "streaming": [] },
+                "endpoints": [{ "address": "127.0.0.1:8080", "weight": 1 }],
+                "load_balancer": { "algorithm": "round_robin" },
+                "timeouts": { "connect_ms": 500, "idle_ms": 30000 },
+                "health_check": {
+                    "active": {
+                        "enabled": true, "interval_ms": 1000, "timeout_ms": 500,
+                        "unhealthy_threshold": 3, "healthy_threshold": 2,
+                        "check_type": "http", "expected_statuses": [200]
+                    }
+                }
+            }]
+        }"#;
+        let mut upstreams = parse_upstreams(missing_path.as_bytes()).unwrap();
+        assert!(
+            validate_upstreams(&mut upstreams)
+                .unwrap_err()
+                .to_string()
+                .contains("health_check.active.path")
+        );
     }
 
     #[test]
-    fn test_pool_config_roundtrip() {
+    fn pool_config() {
         let json = r#"{
             "schema_version": 1,
             "upstreams": [{
@@ -1261,8 +1032,7 @@ mod tests {
         let (_, unpacked) = unpack_upstreams_from_binary(&bin).unwrap();
         assert_eq!(unpacked, upstreams);
 
-        // Zero concurrency_shards should fail validation
-        let json_zero_shards = r#"{
+        let zero_shards = r#"{
             "schema_version": 1,
             "upstreams": [{
                 "id": "u_zero_shards",
@@ -1271,120 +1041,29 @@ mod tests {
                 "endpoints": [{ "address": "127.0.0.1:8080", "weight": 1 }],
                 "load_balancer": { "algorithm": "round_robin" },
                 "timeouts": { "connect_ms": 500, "idle_ms": 30000 },
-                "pool": {
-                    "concurrency_shards": 0
-                }
+                "pool": { "concurrency_shards": 0 }
             }]
         }"#;
-        let mut u_zero = parse_upstreams(json_zero_shards.as_bytes()).unwrap();
+        let mut u_zero = parse_upstreams(zero_shards.as_bytes()).unwrap();
         assert!(validate_upstreams(&mut u_zero).is_err());
     }
 
     #[test]
-    fn test_health_check_missing_fields() {
-        // Missing cooldown_ms in passive config -> deserialization failure (no silent fallback!)
-        let json_missing_cooldown = r#"{
-            "schema_version": 1,
-            "upstreams": [{
-                "id": "u_hc_fail",
-                "mode": "endpoints",
-                "protocol": { "transport": "tcp", "application": "raw", "streaming": [] },
-                "endpoints": [{ "address": "127.0.0.1:8080", "weight": 1 }],
-                "load_balancer": { "algorithm": "round_robin" },
-                "timeouts": { "connect_ms": 500, "idle_ms": 30000 },
-                "health_check": { "passive": { "enabled": true, "max_consecutive_failures": 3 } }
-            }]
-        }"#;
-        assert!(parse_upstreams(json_missing_cooldown.as_bytes()).is_err());
-
-        // HTTP active health check missing path -> validation failure (no silent default "/healthz"!)
-        let json_missing_path = r#"{
-            "schema_version": 1,
-            "upstreams": [{
-                "id": "u_hc_no_path",
-                "mode": "endpoints",
-                "protocol": { "transport": "tcp", "application": "http1", "streaming": [] },
-                "endpoints": [{ "address": "127.0.0.1:8080", "weight": 1 }],
-                "load_balancer": { "algorithm": "round_robin" },
-                "timeouts": { "connect_ms": 500, "idle_ms": 30000 },
-                "health_check": {
-                    "active": {
-                        "enabled": true, "interval_ms": 1000, "timeout_ms": 500,
-                        "unhealthy_threshold": 3, "healthy_threshold": 2,
-                        "check_type": "http", "expected_statuses": [200]
-                    }
-                }
-            }]
-        }"#;
-        let mut upstreams = parse_upstreams(json_missing_path.as_bytes()).unwrap();
-        let err = validate_upstreams(&mut upstreams).unwrap_err();
-        assert!(err.to_string().contains("health_check.active.path"));
+    fn mandatory_fields() {
+        for raw in [
+            r#"{ "schema_version": 1, "upstreams": [{ "id": "u", "mode": "endpoints", "protocol": { "transport": "tcp", "application": "raw", "streaming": [] }, "endpoints": [{ "address": "127.0.0.1:8080", "weight": 1 }], "load_balancer": { "algorithm": "round_robin" } }] }"#,
+            r#"{ "schema_version": 1, "upstreams": [{ "id": "u", "mode": "endpoints", "protocol": { "transport": "tcp", "application": "raw", "streaming": [] }, "endpoints": [{ "address": "127.0.0.1:8080", "weight": 1 }], "load_balancer": { "algorithm": "round_robin" }, "timeouts": { "idle_ms": 30000 } }] }"#,
+            r#"{ "schema_version": 1, "upstreams": [{ "id": "u", "mode": "endpoints", "protocol": { "transport": "tcp", "application": "raw", "streaming": [] }, "endpoints": [{ "address": "127.0.0.1:8080", "weight": 1 }], "load_balancer": { "algorithm": "round_robin" }, "timeouts": { "connect_ms": 500 } }] }"#,
+            r#"{ "schema_version": 1, "upstreams": [{ "id": "u", "mode": "endpoints", "protocol": { "transport": "tcp", "application": "raw" }, "endpoints": [{ "address": "127.0.0.1:8080", "weight": 1 }], "load_balancer": { "algorithm": "round_robin" }, "timeouts": { "connect_ms": 500, "idle_ms": 30000 } }] }"#,
+        ] {
+            assert!(parse_upstreams(raw.as_bytes()).is_err());
+        }
     }
 
     #[test]
-    fn test_timeouts_mandatory() {
-        // Missing entire "timeouts" object -> deserialization failure
-        let json_no_timeouts = r#"{
-            "schema_version": 1,
-            "upstreams": [{
-                "id": "u_no_timeouts",
-                "mode": "endpoints",
-                "protocol": { "transport": "tcp", "application": "raw", "streaming": [] },
-                "endpoints": [{ "address": "127.0.0.1:8080", "weight": 1 }],
-                "load_balancer": { "algorithm": "round_robin" }
-            }]
-        }"#;
-        assert!(parse_upstreams(json_no_timeouts.as_bytes()).is_err());
-
-        // Missing connect_ms in timeouts -> deserialization failure
-        let json_no_connect = r#"{
-            "schema_version": 1,
-            "upstreams": [{
-                "id": "u_no_connect",
-                "mode": "endpoints",
-                "protocol": { "transport": "tcp", "application": "raw", "streaming": [] },
-                "endpoints": [{ "address": "127.0.0.1:8080", "weight": 1 }],
-                "load_balancer": { "algorithm": "round_robin" },
-                "timeouts": { "idle_ms": 30000 }
-            }]
-        }"#;
-        assert!(parse_upstreams(json_no_connect.as_bytes()).is_err());
-
-        // Missing idle_ms in timeouts -> deserialization failure
-        let json_no_idle = r#"{
-            "schema_version": 1,
-            "upstreams": [{
-                "id": "u_no_idle",
-                "mode": "endpoints",
-                "protocol": { "transport": "tcp", "application": "raw", "streaming": [] },
-                "endpoints": [{ "address": "127.0.0.1:8080", "weight": 1 }],
-                "load_balancer": { "algorithm": "round_robin" },
-                "timeouts": { "connect_ms": 500 }
-            }]
-        }"#;
-        assert!(parse_upstreams(json_no_idle.as_bytes()).is_err());
-
-        // Missing streaming field -> deserialization failure
-        let json_no_streaming = r#"{
-            "schema_version": 1,
-            "upstreams": [{
-                "id": "u_no_streaming",
-                "mode": "endpoints",
-                "protocol": { "transport": "tcp", "application": "raw" },
-                "endpoints": [{ "address": "127.0.0.1:8080", "weight": 1 }],
-                "load_balancer": { "algorithm": "round_robin" },
-                "timeouts": { "connect_ms": 500, "idle_ms": 30000 }
-            }]
-        }"#;
-        assert!(parse_upstreams(json_no_streaming.as_bytes()).is_err());
-    }
-
-    #[test]
-    fn test_tls_auto_extract_sni() {
+    fn tls_sni_extraction() {
         let certified_key =
             rcgen::generate_simple_self_signed(vec!["backend.internal.svc".into()]).unwrap();
-        let ca_cert = certified_key.cert.pem();
-
         let json = serde_json::json!({
             "schema_version": 1,
             "upstreams": [{
@@ -1394,58 +1073,26 @@ mod tests {
                 "endpoints": [{ "address": "10.0.0.1:8443", "weight": 1 }],
                 "load_balancer": { "algorithm": "round_robin" },
                 "timeouts": { "connect_ms": 500, "idle_ms": 30000 },
-                "tls": {
-                    "ca_pem": ca_cert,
-                    "versions": ["tls1.3"],
-                    "alpn": ["h2"]
-                }
+                "tls": { "ca_pem": certified_key.cert.pem(), "versions": ["tls1.3"], "alpn": ["h2"] }
             }]
         });
 
         let mut upstreams = parse_upstreams(&serde_json::to_vec(&json).unwrap()).unwrap();
-        assert!(
-            upstreams[0].tls.as_ref().unwrap().sni.is_empty(),
-            "JSON input must not specify sni"
-        );
-
+        assert!(upstreams[0].tls.as_ref().unwrap().sni.is_empty());
         validate_upstreams(&mut upstreams).unwrap();
         assert_eq!(
             upstreams[0].tls.as_ref().unwrap().sni,
-            vec!["backend.internal.svc".to_string()]
+            vec!["backend.internal.svc"]
         );
 
         let bin = compile_upstreams_to_binary(&upstreams, 1, [0u8; 32]).unwrap();
         let (_, unpacked) = unpack_upstreams_from_binary(&bin).unwrap();
         assert_eq!(
             unpacked[0].tls.as_ref().unwrap().sni,
-            vec!["backend.internal.svc".to_string()]
+            vec!["backend.internal.svc"]
         );
-    }
 
-    #[test]
-    fn test_upstream_generic_http_rejected() {
-        let mut u = mock_upstream_config("bad_http");
-        u.protocol.application = "http".into();
-        assert!(validate_upstreams(&mut [u]).is_err());
-    }
-
-    #[test]
-    fn test_upstream_streaming_validation() {
-        let mut invalid_raw = mock_upstream_config("raw-stream");
-        invalid_raw.protocol.application = "raw".into();
-        invalid_raw.protocol.streaming = velda_core::StreamingMode::SERVER;
-        let err = validate_upstreams(&mut [invalid_raw]).unwrap_err();
-        assert!(err.to_string().contains("does not support L7 streaming"));
-
-        let mut valid_h2 = mock_upstream_config("h2-stream");
-        valid_h2.protocol.application = "http2".into();
-        valid_h2.protocol.streaming = velda_core::StreamingMode::SERVER;
-        assert!(validate_upstreams(&mut [valid_h2]).is_ok());
-    }
-
-    #[test]
-    fn test_tls_insecure_and_sni() {
-        let json = serde_json::json!({
+        let insecure = serde_json::json!({
             "schema_version": 1,
             "upstreams": [{
                 "id": "insecure_upstream",
@@ -1454,86 +1101,40 @@ mod tests {
                 "endpoints": [{ "address": "10.0.0.1:8443", "weight": 1 }],
                 "load_balancer": { "algorithm": "round_robin" },
                 "timeouts": { "connect_ms": 500, "idle_ms": 30000 },
-                "tls": {
-                    "sni": ["insecure.internal"],
-                    "insecure_skip_verify": true,
-                    "versions": ["tls1.3"],
-                    "alpn": ["h2"]
-                }
+                "tls": { "sni": ["insecure.internal"], "insecure_skip_verify": true, "versions": ["tls1.3"], "alpn": ["h2"] }
             }]
         });
-
-        let mut upstreams = parse_upstreams(&serde_json::to_vec(&json).unwrap()).unwrap();
-        assert!(upstreams[0].tls.as_ref().unwrap().insecure_skip_verify);
-        assert_eq!(
-            upstreams[0].tls.as_ref().unwrap().sni,
-            vec!["insecure.internal".to_string()]
-        );
-
+        let mut upstreams = parse_upstreams(&serde_json::to_vec(&insecure).unwrap()).unwrap();
         validate_upstreams(&mut upstreams).unwrap();
-        assert_eq!(
-            upstreams[0].tls.as_ref().unwrap().sni,
-            vec!["insecure.internal".to_string()]
-        );
-
         let bin = compile_upstreams_to_binary(&upstreams, 1, [0u8; 32]).unwrap();
         let (_, unpacked) = unpack_upstreams_from_binary(&bin).unwrap();
         assert!(unpacked[0].tls.as_ref().unwrap().insecure_skip_verify);
         assert_eq!(
             unpacked[0].tls.as_ref().unwrap().sni,
-            vec!["insecure.internal".to_string()]
+            vec!["insecure.internal"]
         );
     }
 
     #[test]
-    fn test_upstream_rdma_rejected_when_host_lacks_hardware() {
-        let mut u = mock_upstream_config("rdma-raw-upstream");
-        u.protocol.transport = "rdma".into();
-        u.protocol.application = "raw".into();
+    fn streaming_validation() {
+        let mut invalid_raw = mock_upstream_config("raw-stream");
+        invalid_raw.protocol.application = "raw".into();
+        invalid_raw.protocol.streaming = velda_core::StreamingMode::SERVER;
+        assert!(
+            validate_upstreams(&mut [invalid_raw])
+                .unwrap_err()
+                .to_string()
+                .contains("does not support L7 streaming")
+        );
 
-        let host_has_rdma = velda_core::hardware::probe_rdma().is_available;
-        let res = validate_upstreams(&mut [u]);
-        if host_has_rdma {
-            assert!(
-                res.is_ok(),
-                "Expected success because host has active RDMA hardware"
-            );
-        } else {
-            let err = res.unwrap_err();
-            let msg = err.to_string();
-            assert!(
-                msg.contains("lacks active RDMA hardware"),
-                "Expected failure due to missing host RDMA hardware, got: {msg}"
-            );
-        }
+        let mut valid_h2 = mock_upstream_config("h2-stream");
+        valid_h2.protocol.application = "http2".into();
+        valid_h2.protocol.streaming = velda_core::StreamingMode::SERVER;
+        assert!(validate_upstreams(&mut [valid_h2]).is_ok());
     }
 
     #[test]
-    fn test_upstream_rdma_rejected_via_injected_probe() {
-        let mut u = mock_upstream_config("rdma-grpc-upstream");
-        u.protocol.transport = "rdma".into();
-        u.protocol.application = "grpc".into();
-
-        let err = validate_upstreams_internal(&mut [u], || {
-            velda_core::hardware::RdmaProfile::none("simulated unequipped hardware")
-        })
-        .unwrap_err();
-
-        let msg = err.to_string();
-        assert!(msg.contains("simulated unequipped hardware"));
-        assert!(msg.contains("lacks active RDMA hardware"));
-    }
-
-    #[test]
-    fn test_upstream_rdma_accepted_via_injected_active_probe() {
-        let mut u_raw = mock_upstream_config("rdma-raw-ok");
-        u_raw.protocol.transport = "rdma".into();
-        u_raw.protocol.application = "raw".into();
-
-        let mut u_grpc = mock_upstream_config("rdma-grpc-ok");
-        u_grpc.protocol.transport = "rdma".into();
-        u_grpc.protocol.application = "grpc".into();
-
+    fn rdma_admission() {
         let active_profile = velda_core::hardware::RdmaProfile {
             is_available: true,
             transport: velda_core::hardware::RdmaTransportType::RoceV2,
@@ -1545,23 +1146,51 @@ mod tests {
             reason: "RoCE v2 active",
         };
 
-        let res = validate_upstreams_internal(&mut [u_raw, u_grpc], || active_profile);
-        assert!(
-            res.is_ok(),
-            "Validation should succeed with active RDMA hardware"
-        );
-    }
+        let mut u_raw = mock_upstream_config("rdma-raw");
+        u_raw.protocol.transport = "rdma".into();
+        u_raw.protocol.application = "raw".into();
 
-    #[test]
-    fn test_upstream_rdma_accepted_with_mock_sysfs_path() {
-        let test_dir = tempfile::tempdir().unwrap();
+        let host_has_rdma = velda_core::hardware::probe_rdma().is_available;
+        let res = validate_upstreams(&mut [u_raw.clone()]);
+        if host_has_rdma {
+            assert!(res.is_ok());
+        } else {
+            assert!(
+                res.unwrap_err()
+                    .to_string()
+                    .contains("lacks active RDMA hardware")
+            );
+        }
+
+        let mut u_grpc = mock_upstream_config("rdma-grpc");
+        u_grpc.protocol.transport = "rdma".into();
+        u_grpc.protocol.application = "grpc".into();
+        let err = validate_upstreams_internal(&mut [u_grpc.clone()], || {
+            velda_core::hardware::RdmaProfile::none("simulated unequipped hardware")
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("simulated unequipped hardware"));
+
+        assert!(
+            validate_upstreams_internal(&mut [u_raw.clone(), u_grpc], || active_profile).is_ok()
+        );
+
+        let mut u_http = mock_upstream_config("rdma-http");
+        u_http.protocol.transport = "rdma".into();
+        u_http.protocol.application = "http1".into();
+        assert!(
+            validate_upstreams_internal(&mut [u_http], || active_profile)
+                .unwrap_err()
+                .to_string()
+                .contains("'http1' requires 'tcp' transport, found 'rdma'")
+        );
+
+        let test_dir = tempdir().unwrap();
         let dev_dir = test_dir.path().join("mlx5_0");
         let port_dir = dev_dir.join("ports/1");
         let gid_dir = port_dir.join("gid_attrs/types");
-
         std::fs::create_dir_all(&gid_dir).unwrap();
         std::fs::create_dir_all(dev_dir.join("device")).unwrap();
-
         std::fs::write(dev_dir.join("device/vendor"), "0x15b3\n").unwrap();
         std::fs::write(dev_dir.join("device/numa_node"), "0\n").unwrap();
         std::fs::write(dev_dir.join("node_type"), "1: CA\n").unwrap();
@@ -1570,41 +1199,11 @@ mod tests {
         std::fs::write(port_dir.join("rate"), "100 Gb/sec (4X EDR)\n").unwrap();
         std::fs::write(gid_dir.join("0"), "RoCE v2\n").unwrap();
 
-        let mut u = mock_upstream_config("rdma-mock-sysfs");
-        u.protocol.transport = "rdma".into();
-        u.protocol.application = "raw".into();
-
-        let res = validate_upstreams_internal(&mut [u], || {
-            velda_core::hardware::rdma::probe_rdma_from(test_dir.path())
-        });
         assert!(
-            res.is_ok(),
-            "Validation should succeed when sysfs mock has active RDMA link"
-        );
-    }
-
-    #[test]
-    fn test_upstream_rdma_rejected_for_incompatible_application() {
-        let mut u = mock_upstream_config("rdma-http-invalid");
-        u.protocol.transport = "rdma".into();
-        u.protocol.application = "http1".into();
-
-        let active_profile = velda_core::hardware::RdmaProfile {
-            is_available: true,
-            transport: velda_core::hardware::RdmaTransportType::RoceV2,
-            vendor: velda_core::hardware::RdmaVendor::Mellanox,
-            device_count: 1,
-            active_ports: 1,
-            numa_node: 0,
-            max_rate_gbps: 100,
-            reason: "RoCE v2 active",
-        };
-
-        let err = validate_upstreams_internal(&mut [u], || active_profile).unwrap_err();
-        let msg = err.to_string();
-        assert!(
-            msg.contains("'http1' requires 'tcp' transport, found 'rdma'"),
-            "Expected application compatibility failure, got: {msg}"
+            validate_upstreams_internal(&mut [u_raw], || {
+                velda_core::hardware::rdma::probe_rdma_from(test_dir.path())
+            })
+            .is_ok()
         );
     }
 }

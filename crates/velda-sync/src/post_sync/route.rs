@@ -1,53 +1,21 @@
-use std::collections::HashSet;
-use std::fs::{self, File};
-use std::io::Write;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
+pub use super::DomainHeader;
+use super::{compile_vlda_artifact, persist_domain_artifacts, trim_in_place, unpack_vlda_artifact};
 use crate::SyncError;
 
-// ============================================================================
-// Binary Protocol Constants & Domain Header
-// ============================================================================
+const CURRENT_COMPILER_VERSION: u32 = 1;
+const TAG_ROUTES: [u8; 8] = *b"ROUTES\0\0";
 
-pub const MAGIC_BYTES: [u8; 4] = *b"VLDA";
-pub const CURRENT_FORMAT_VERSION: u32 = 1;
-pub const CURRENT_COMPILER_VERSION: u32 = 1;
-pub const TAG_ROUTES: [u8; 8] = *b"ROUTES\0\0";
-
-/// Self-describing binary header prepended to routes.bin.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DomainHeader {
-    pub magic: [u8; 4],
-    pub format_version: u32,
-    pub compiler_version: u32,
-    pub schema_version: u32,
-    pub domain_tag: [u8; 8],
-    pub revision: u64,
-    pub source_checksum: [u8; 32],
-    pub payload_size: u64,
-    pub payload_checksum: [u8; 32],
-}
-
-pub const DOMAIN_HEADER_SIZE: usize = std::mem::size_of::<DomainHeader>();
-
-// ============================================================================
-// Phase 1: Entity & Schema Definitions
-// ============================================================================
-
-/// Session affinity strategy for L4 UDP stateful routing declared in routes.json.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionAffinityConfig {
-    /// Strategy type: "client_ip" (pure L4 default) or "token" (payload token affinity).
     #[serde(rename = "type", default = "default_affinity_type")]
     pub affinity_type: String,
-    /// Byte offset into the UDP payload (used when type is "token").
     #[serde(default)]
     pub offset: u16,
-    /// Token byte length (1..=16, used when type is "token").
     #[serde(default = "default_token_len")]
     pub len: u8,
 }
@@ -61,7 +29,6 @@ fn default_token_len() -> u8 {
 }
 
 impl SessionAffinityConfig {
-    /// Creates a token-based payload session affinity configuration.
     #[inline]
     pub fn token(offset: u16, len: u8) -> Self {
         Self {
@@ -71,26 +38,9 @@ impl SessionAffinityConfig {
         }
     }
 
-    /// Creates a client-IP based pure L4 session affinity configuration.
-    #[inline]
-    pub fn client_ip() -> Self {
-        Self {
-            affinity_type: "client_ip".into(),
-            offset: 0,
-            len: 8,
-        }
-    }
-
-    /// Returns true if this configuration uses payload token affinity.
     #[inline]
     pub fn is_token(&self) -> bool {
         self.affinity_type.eq_ignore_ascii_case("token")
-    }
-
-    /// Returns true if this configuration uses standard client IP affinity.
-    #[inline]
-    pub fn is_client_ip(&self) -> bool {
-        self.affinity_type.eq_ignore_ascii_case("client_ip")
     }
 }
 
@@ -103,36 +53,6 @@ pub struct RoutesFile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteConfig {
     pub id: String,
-    pub kind: String, // "l7" or "l4"
-    pub listener: String,
-    #[serde(rename = "match")]
-    pub match_rule: RouteMatch,
-    #[serde(default)]
-    pub timeouts: RouteTimeouts,
-    pub upstream: String, // Logical target name; resolved dynamically at runtime
-    #[serde(default)]
-    pub session_affinity: Option<SessionAffinityConfig>,
-    #[serde(default)]
-    pub plugins: Vec<String>,
-}
-
-impl RouteConfig {
-    /// Returns the deterministic 32-bit FNV-1a listener ID compiled from `self.listener`.
-    #[inline]
-    pub const fn listener_id(&self) -> u32 {
-        velda_core::fnv1a_hash_32(self.listener.as_str())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-struct IngestRoutesFile {
-    pub schema_version: u32,
-    pub routes: Vec<IngestRouteConfig>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-struct IngestRouteConfig {
-    pub id: String,
     pub kind: String,
     pub listener: String,
     #[serde(rename = "match")]
@@ -142,8 +62,37 @@ struct IngestRouteConfig {
     pub upstream: String,
     #[serde(default)]
     pub session_affinity: Option<SessionAffinityConfig>,
-    #[serde(default, deserialize_with = "deserialize_route_plugins")]
+    #[serde(default)]
     pub plugins: Vec<String>,
+}
+
+impl RouteConfig {
+    #[inline]
+    pub const fn listener_id(&self) -> u32 {
+        velda_core::fnv1a_hash_32(self.listener.as_str())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct IngestRoutesFile {
+    schema_version: u32,
+    routes: Vec<IngestRouteConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct IngestRouteConfig {
+    id: String,
+    kind: String,
+    listener: String,
+    #[serde(rename = "match")]
+    match_rule: RouteMatch,
+    #[serde(default)]
+    timeouts: RouteTimeouts,
+    upstream: String,
+    #[serde(default)]
+    session_affinity: Option<SessionAffinityConfig>,
+    #[serde(default, deserialize_with = "deserialize_route_plugins")]
+    plugins: Vec<String>,
 }
 
 fn deserialize_route_plugins<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
@@ -222,11 +171,6 @@ pub struct RouteTimeouts {
     pub downstream_idle_ms: Option<u64>,
 }
 
-// ============================================================================
-// Phase 2: Ingest & Parse (JSON -> Typed Struct)
-// ============================================================================
-
-/// Parses raw JSON into route configurations.
 pub fn parse_routes(payload: &[u8]) -> Result<Vec<RouteConfig>, SyncError> {
     let file: IngestRoutesFile =
         serde_json::from_slice(payload).map_err(|e| SyncError::InvalidJson {
@@ -260,17 +204,6 @@ pub fn parse_routes(payload: &[u8]) -> Result<Vec<RouteConfig>, SyncError> {
         .collect())
 }
 
-// ============================================================================
-// Phase 3: Integrity Check & Semantic Validation
-#[inline]
-fn trim_in_place(s: &mut String) {
-    let trimmed_len = s.trim().len();
-    if trimmed_len != s.len() {
-        *s = s.trim().to_string();
-    }
-}
-
-/// Validates route configuration rules locally without silent fallbacks.
 pub fn validate_routes(routes: &mut [RouteConfig]) -> Result<(), SyncError> {
     let mut seen_ids = HashSet::with_capacity(routes.len());
 
@@ -374,7 +307,6 @@ pub fn validate_routes(routes: &mut [RouteConfig]) -> Result<(), SyncError> {
             }
         }
 
-        // Session affinity is strictly for L4 UDP routes; reject on TCP, L7, etc.
         if let Some(affinity) = &mut route.session_affinity {
             trim_in_place(&mut affinity.affinity_type);
             affinity.affinity_type.make_ascii_lowercase();
@@ -384,8 +316,7 @@ pub fn validate_routes(routes: &mut [RouteConfig]) -> Result<(), SyncError> {
                     .match_rule
                     .protocol
                     .as_deref()
-                    .map(|p| p.eq_ignore_ascii_case("udp"))
-                    .unwrap_or(false);
+                    .is_some_and(|p| p.eq_ignore_ascii_case("udp"));
 
             if !is_udp {
                 return Err(SyncError::Validation {
@@ -419,7 +350,7 @@ pub fn validate_routes(routes: &mut [RouteConfig]) -> Result<(), SyncError> {
                         ),
                     });
                 }
-            } else if !affinity.is_client_ip() {
+            } else if !affinity.affinity_type.eq_ignore_ascii_case("client_ip") {
                 return Err(SyncError::Validation {
                     domain: "routes".into(),
                     reason: format!(
@@ -455,12 +386,10 @@ pub fn validate_routes(routes: &mut [RouteConfig]) -> Result<(), SyncError> {
     Ok(())
 }
 
-/// Validates cross-domain compatibility between routes and listeners (non-plugin fields).
 pub fn validate_routes_with_listeners(
     routes: &[RouteConfig],
     listeners: &[super::listener::ListenerConfig],
 ) -> Result<(), SyncError> {
-    use std::collections::HashMap;
     let listener_map: HashMap<&str, (&str, &str)> = listeners
         .iter()
         .map(|l| {
@@ -544,13 +473,11 @@ fn check_plugin_protocol_family(
     Ok(())
 }
 
-/// Validates every plugin ID referenced by `routes` against resolved `plugins` and `listeners`.
 pub fn validate_routes_with_plugins(
     routes: &[RouteConfig],
     plugins: &[super::plugin::PluginConfig],
     listeners: &[super::listener::ListenerConfig],
 ) -> Result<(), SyncError> {
-    use std::collections::HashMap;
     let plugin_map: HashMap<&str, &super::plugin::PluginConfig> =
         plugins.iter().map(|p| (p.id.as_str(), p)).collect();
     let listener_map: HashMap<&str, &super::listener::ListenerConfig> =
@@ -583,7 +510,7 @@ pub fn validate_routes_with_plugins(
             }
 
             if let Some(expected_proto) =
-                super::plugin::canonical_protocol_family_for_kind(&plugin.kind)
+                velda_plugin::canonical_protocol_family_for_kind(&plugin.kind)
             {
                 check_plugin_protocol_family(route, plugin, expected_proto, listener_proto)?;
             }
@@ -592,141 +519,34 @@ pub fn validate_routes_with_plugins(
     Ok(())
 }
 
-// ============================================================================
-// Phase 4: Binary Compilation & Unpack (DomainHeader + Bincode)
-// ============================================================================
-
-/// Compiles route configurations into a self-describing binary artifact (routes.bin).
 pub fn compile_routes_to_binary(
     routes: &[RouteConfig],
     revision: u64,
     source_checksum: [u8; 32],
 ) -> Result<Vec<u8>, SyncError> {
-    // OPTIMIZATION: Pre-allocate contiguous buffer with estimated capacity (header + 128B per route)
-    // to avoid multiple vector reallocations during streaming bincode serialization.
-    let estimated_cap = DOMAIN_HEADER_SIZE + routes.len().saturating_mul(128);
-    let mut binary_output = Vec::with_capacity(estimated_cap);
-    binary_output.resize(DOMAIN_HEADER_SIZE, 0);
-
-    bincode::serialize_into(&mut binary_output, routes).map_err(|e| SyncError::Compile {
-        domain: "routes".into(),
-        reason: e.to_string(),
-    })?;
-
-    let payload_len = binary_output.len() - DOMAIN_HEADER_SIZE;
-    let mut hasher = Sha256::new();
-    hasher.update(&binary_output[DOMAIN_HEADER_SIZE..]);
-    let payload_hash: [u8; 32] = hasher.finalize().into();
-
-    let header = DomainHeader {
-        magic: MAGIC_BYTES,
-        format_version: CURRENT_FORMAT_VERSION,
-        compiler_version: CURRENT_COMPILER_VERSION,
-        schema_version: 1,
-        domain_tag: TAG_ROUTES,
+    compile_vlda_artifact(
+        "routes",
+        TAG_ROUTES,
+        CURRENT_COMPILER_VERSION,
         revision,
         source_checksum,
-        payload_size: payload_len as u64,
-        payload_checksum: payload_hash,
-    };
-
-    let header_bytes = bincode::serialize(&header).map_err(|e| SyncError::Compile {
-        domain: "routes".into(),
-        reason: e.to_string(),
-    })?;
-    binary_output[..DOMAIN_HEADER_SIZE].copy_from_slice(&header_bytes);
-
-    Ok(binary_output)
+        routes.len().saturating_mul(128),
+        routes,
+    )
 }
 
-/// Reads and verifies a compiled routes binary artifact.
 pub fn unpack_routes_from_binary(
     bytes: &[u8],
 ) -> Result<(DomainHeader, Vec<RouteConfig>), SyncError> {
-    if bytes.len() < DOMAIN_HEADER_SIZE {
-        return Err(SyncError::Compile {
-            domain: "routes".into(),
-            reason: "Artifact smaller than header size".into(),
-        });
-    }
-
-    let header: DomainHeader =
-        bincode::deserialize(&bytes[..DOMAIN_HEADER_SIZE]).map_err(|e| SyncError::Compile {
-            domain: "routes".into(),
-            reason: format!("Corrupted header: {e}"),
-        })?;
-
-    if header.magic != MAGIC_BYTES {
-        return Err(SyncError::Compile {
-            domain: "routes".into(),
-            reason: "Invalid magic bytes".into(),
-        });
-    }
-
-    if header.domain_tag != TAG_ROUTES {
-        return Err(SyncError::Compile {
-            domain: "routes".into(),
-            reason: "Domain tag mismatch".into(),
-        });
-    }
-
-    let payload_bytes = &bytes[DOMAIN_HEADER_SIZE..];
-    if payload_bytes.len() as u64 != header.payload_size {
-        return Err(SyncError::Compile {
-            domain: "routes".into(),
-            reason: "Payload size mismatch".into(),
-        });
-    }
-
-    let mut hasher = Sha256::new();
-    hasher.update(payload_bytes);
-    let actual_hash: [u8; 32] = hasher.finalize().into();
-    if actual_hash != header.payload_checksum {
-        return Err(SyncError::Compile {
-            domain: "routes".into(),
-            reason: "Payload checksum mismatch".into(),
-        });
-    }
-
-    let routes: Vec<RouteConfig> =
-        bincode::deserialize(payload_bytes).map_err(|e| SyncError::Compile {
-            domain: "routes".into(),
-            reason: format!("Failed to deserialize: {e}"),
-        })?;
-
-    Ok((header, routes))
+    unpack_vlda_artifact("routes", TAG_ROUTES, None, bytes)
 }
 
-// ============================================================================
-// Phase 5: Atomic Persistence (Durable LKG)
-// ============================================================================
-
-/// Atomically persists routes canonical JSON and binary artifact to the LKG storage directory.
 pub fn persist_routes(
     storage_dir: &Path,
     json_bytes: &[u8],
     bin_bytes: &[u8],
 ) -> Result<(), SyncError> {
-    let json_path = storage_dir.join("config").join("routes.json");
-    let bin_path = storage_dir.join("runtime").join("routes.bin");
-
-    for (target, content) in [(&json_path, json_bytes), (&bin_path, bin_bytes)] {
-        let parent = target.parent().unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(parent)?;
-        let file_name = target
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("file");
-        let tmp_path = parent.join(format!(".{file_name}.tmp.{}", std::process::id()));
-        {
-            let mut file = File::create(&tmp_path)?;
-            file.write_all(content)?;
-            file.sync_all()?;
-        }
-        fs::rename(&tmp_path, target)?;
-    }
-
-    Ok(())
+    persist_domain_artifacts(storage_dir, "routes", json_bytes, bin_bytes)
 }
 
 #[cfg(test)]
@@ -734,22 +554,30 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    fn sample_route(id: &str, kind: &str, listener: &str, match_rule: RouteMatch) -> RouteConfig {
+        RouteConfig {
+            id: id.into(),
+            kind: kind.into(),
+            listener: listener.into(),
+            match_rule,
+            timeouts: Default::default(),
+            upstream: "users".into(),
+            session_affinity: None,
+            plugins: vec![],
+        }
+    }
+
     #[test]
-    fn test_parse_valid_routes() {
+    fn parse_and_validate() {
         let json = r#"{
             "schema_version": 1,
-            "routes": [
-                {
-                    "id": " api ",
-                    "kind": "l7",
-                    "listener": "https",
-                    "match": {
-                        "host": "api.example.com",
-                        "path_prefix": "/api"
-                    },
-                    "upstream": " users "
-                }
-            ]
+            "routes": [{
+                "id": " api ",
+                "kind": "l7",
+                "listener": "https",
+                "match": { "host": "api.example.com", "path_prefix": "/api" },
+                "upstream": " users "
+            }]
         }"#;
 
         let mut routes = parse_routes(json.as_bytes()).unwrap();
@@ -760,70 +588,39 @@ mod tests {
     }
 
     #[test]
-    fn test_invalid_path_prefix_fails() {
-        let mut routes = vec![RouteConfig {
-            id: "r1".into(),
-            kind: "l7".into(),
-            listener: "http".into(),
-            match_rule: RouteMatch {
-                path_prefix: Some("invalid_path".into()),
-                ..Default::default()
-            },
-            timeouts: Default::default(),
-            upstream: "users".into(),
-            session_affinity: None,
-            plugins: vec![],
-        }];
+    fn reject_invalid_routes() {
+        let cases = [
+            sample_route(
+                "r1",
+                "l7",
+                "http",
+                RouteMatch {
+                    path_prefix: Some("invalid_path".into()),
+                    ..Default::default()
+                },
+            ),
+            sample_route(
+                "r1",
+                "invalid_kind",
+                "http",
+                RouteMatch {
+                    host: Some("example.com".into()),
+                    ..Default::default()
+                },
+            ),
+            sample_route("r1", "l7", "http", RouteMatch::default()),
+        ];
 
-        assert!(matches!(
-            validate_routes(&mut routes),
-            Err(SyncError::Validation { .. })
-        ));
+        for route in cases {
+            assert!(matches!(
+                validate_routes(&mut [route]),
+                Err(SyncError::Validation { .. })
+            ));
+        }
     }
 
     #[test]
-    fn test_invalid_kind_fails() {
-        let mut routes = vec![RouteConfig {
-            id: "r1".into(),
-            kind: "invalid_kind".into(),
-            listener: "http".into(),
-            match_rule: RouteMatch {
-                host: Some("example.com".into()),
-                ..Default::default()
-            },
-            timeouts: Default::default(),
-            upstream: "users".into(),
-            session_affinity: None,
-            plugins: vec![],
-        }];
-
-        assert!(matches!(
-            validate_routes(&mut routes),
-            Err(SyncError::Validation { .. })
-        ));
-    }
-
-    #[test]
-    fn test_l7_without_match_fails() {
-        let mut routes = vec![RouteConfig {
-            id: "r1".into(),
-            kind: "l7".into(),
-            listener: "http".into(),
-            match_rule: RouteMatch::default(),
-            timeouts: Default::default(),
-            upstream: "users".into(),
-            session_affinity: None,
-            plugins: vec![],
-        }];
-
-        assert!(matches!(
-            validate_routes(&mut routes),
-            Err(SyncError::Validation { .. })
-        ));
-    }
-
-    #[test]
-    fn test_route_binary_roundtrip() {
+    fn binary_roundtrip() {
         let tmp = tempdir().unwrap();
         let routes = vec![RouteConfig {
             id: "api".into(),
@@ -842,21 +639,18 @@ mod tests {
             plugins: vec!["rate-limit".into()],
         }];
 
-        let json_bytes = b"{\"routes\": []}";
-        let binary =
-            compile_routes_to_binary(&routes, 42, [0x22u8; 32]).expect("Should compile routes");
-
-        let (header, restored) = unpack_routes_from_binary(&binary).expect("Should unpack routes");
+        let binary = compile_routes_to_binary(&routes, 42, [0x22u8; 32]).unwrap();
+        let (header, restored) = unpack_routes_from_binary(&binary).unwrap();
         assert_eq!(header.revision, 42);
         assert_eq!(restored, routes);
 
-        persist_routes(tmp.path(), json_bytes, &binary).expect("Should persist routes");
+        persist_routes(tmp.path(), b"{\"routes\": []}", &binary).unwrap();
         assert!(tmp.path().join("config/routes.json").exists());
         assert!(tmp.path().join("runtime/routes.bin").exists());
     }
 
     #[test]
-    fn test_parse_phased_and_flat_route_plugins() {
+    fn parse_phased_plugins() {
         let phased_json = br#"{
             "schema_version": 1,
             "routes": [
@@ -882,7 +676,7 @@ mod tests {
             ]
         }"#;
 
-        let routes = parse_routes(phased_json).expect("phased and flat plugins must parse");
+        let routes = parse_routes(phased_json).unwrap();
         assert_eq!(routes.len(), 2);
         assert_eq!(
             routes[0].plugins,
@@ -892,327 +686,188 @@ mod tests {
     }
 
     #[test]
-    fn test_fault_injection_l7_protocol_compatibility() {
+    fn plugin_protocol_compatibility() {
         use super::super::listener::{
             ListenerApplicationConfig, ListenerConfig, ListenerTransportConfig,
         };
 
+        let mk_listener = |id: &str, addr: &str, proto: &str| ListenerConfig {
+            id: id.into(),
+            address: addr.into(),
+            transport: ListenerTransportConfig {
+                protocol: "tcp".into(),
+            },
+            application: ListenerApplicationConfig {
+                protocol: proto.into(),
+                version: None,
+                streaming: velda_core::StreamingMode::DISABLED,
+            },
+            tls: Default::default(),
+            http1: None,
+            http2: None,
+            http3: None,
+            grpc: None,
+            raw: None,
+            telemetry_sampling: None,
+        };
+        let mk_plugin = |id: &str, kind: &str| crate::post_sync::plugin::PluginConfig {
+            id: id.into(),
+            kind: kind.into(),
+            config: serde_json::json!({}),
+        };
+
         let listeners = vec![
-            ListenerConfig {
-                id: "grpc-in".into(),
-                address: "0.0.0.0:50051".into(),
-                transport: ListenerTransportConfig {
-                    protocol: "tcp".into(),
-                },
-                application: ListenerApplicationConfig {
-                    protocol: "grpc".into(),
-                    version: None,
-                    streaming: velda_core::StreamingMode::DISABLED,
-                },
-                tls: Default::default(),
-                http1: None,
-                http2: None,
-                http3: None,
-                grpc: None,
-                raw: None,
-                telemetry_sampling: None,
-            },
-            ListenerConfig {
-                id: "http-in".into(),
-                address: "0.0.0.0:80".into(),
-                transport: ListenerTransportConfig {
-                    protocol: "tcp".into(),
-                },
-                application: ListenerApplicationConfig {
-                    protocol: "http".into(),
-                    version: None,
-                    streaming: velda_core::StreamingMode::DISABLED,
-                },
-                tls: Default::default(),
-                http1: None,
-                http2: None,
-                http3: None,
-                grpc: None,
-                raw: None,
-                telemetry_sampling: None,
-            },
-            ListenerConfig {
-                id: "raw-in".into(),
-                address: "0.0.0.0:9000".into(),
-                transport: ListenerTransportConfig {
-                    protocol: "tcp".into(),
-                },
-                application: ListenerApplicationConfig {
-                    protocol: "raw".into(),
-                    version: None,
-                    streaming: velda_core::StreamingMode::DISABLED,
-                },
-                tls: Default::default(),
-                http1: None,
-                http2: None,
-                http3: None,
-                grpc: None,
-                raw: None,
-                telemetry_sampling: None,
-            },
+            mk_listener("grpc-in", "0.0.0.0:50051", "grpc"),
+            mk_listener("http-in", "0.0.0.0:80", "http"),
+            mk_listener("raw-in", "0.0.0.0:9000", "raw"),
         ];
-
         let plugins = vec![
-            crate::post_sync::plugin::PluginConfig {
-                id: "fi-edge".into(),
-                kind: "fault_injection".into(),
-                config: serde_json::json!({}),
-            },
-            crate::post_sync::plugin::PluginConfig {
-                id: "cache-lookup-edge".into(),
-                kind: "http_cache_lookup".into(),
-                config: serde_json::json!({}),
-            },
-            crate::post_sync::plugin::PluginConfig {
-                id: "cache-store-edge".into(),
-                kind: "http_cache_store".into(),
-                config: serde_json::json!({}),
-            },
-            crate::post_sync::plugin::PluginConfig {
-                id: "resp-mut-edge".into(),
-                kind: "response_header_mutation".into(),
-                config: serde_json::json!({}),
-            },
-            crate::post_sync::plugin::PluginConfig {
-                id: "term-edge".into(),
-                kind: "request_termination".into(),
-                config: serde_json::json!({}),
-            },
-            crate::post_sync::plugin::PluginConfig {
-                id: "bg-metrics".into(),
-                kind: "metrics_exporter".into(),
-                config: serde_json::json!({}),
-            },
+            mk_plugin("fi-edge", "fault_injection"),
+            mk_plugin("cache-lookup-edge", "http_cache_lookup"),
+            mk_plugin("cache-store-edge", "http_cache_store"),
+            mk_plugin("resp-mut-edge", "response_header_mutation"),
+            mk_plugin("term-edge", "request_termination"),
+            mk_plugin("bg-metrics", "metrics_exporter"),
         ];
 
-        // 1. Valid: fi-edge (kind: fault_injection) on both gRPC and HTTP listeners
-        let valid_l7_routes = vec![
-            RouteConfig {
-                id: "grpc-route".into(),
-                kind: "l7".into(),
-                listener: "grpc-in".into(),
-                match_rule: RouteMatch {
-                    path_prefix: Some("/order.v1.OrderService".into()),
-                    protocol: Some("grpc".into()),
-                    ..Default::default()
-                },
-                timeouts: Default::default(),
-                upstream: "order-grpc".into(),
-                session_affinity: None,
-                plugins: vec!["fi-edge".into()],
+        let mut grpc_r = sample_route(
+            "grpc-route",
+            "l7",
+            "grpc-in",
+            RouteMatch {
+                path_prefix: Some("/order.v1.OrderService".into()),
+                protocol: Some("grpc".into()),
+                ..Default::default()
             },
-            RouteConfig {
-                id: "http-route".into(),
-                kind: "l7".into(),
-                listener: "http-in".into(),
-                match_rule: RouteMatch {
-                    path_prefix: Some("/api/v1".into()),
-                    ..Default::default()
-                },
-                timeouts: Default::default(),
-                upstream: "web-backend".into(),
-                session_affinity: None,
-                plugins: vec!["fi-edge".into()],
+        );
+        grpc_r.plugins = vec!["fi-edge".into()];
+        let mut http_r = sample_route(
+            "http-route",
+            "l7",
+            "http-in",
+            RouteMatch {
+                path_prefix: Some("/api/v1".into()),
+                ..Default::default()
             },
-        ];
-        assert!(validate_routes_with_plugins(&valid_l7_routes, &plugins, &listeners).is_ok());
+        );
+        http_r.plugins = vec!["fi-edge".into()];
+        assert!(validate_routes_with_plugins(&[grpc_r, http_r], &plugins, &listeners).is_ok());
 
-        // 2. Invalid: fault_injection on a Raw L4 listener -> MUST FAIL!
-        let invalid_raw_routes = vec![RouteConfig {
-            id: "bad-raw-route".into(),
-            kind: "l4".into(),
-            listener: "raw-in".into(),
-            match_rule: RouteMatch::default(),
-            timeouts: Default::default(),
-            upstream: "raw-backend".into(),
-            session_affinity: None,
-            plugins: vec!["fi-edge".into()],
-        }];
-        let err = validate_routes_with_plugins(&invalid_raw_routes, &plugins, &listeners);
-        assert!(err.is_err());
+        let mut raw_r = sample_route("bad-raw-route", "l4", "raw-in", RouteMatch::default());
+        raw_r.plugins = vec!["fi-edge".into()];
         assert!(
-            err.unwrap_err()
+            validate_routes_with_plugins(&[raw_r], &plugins, &listeners)
+                .unwrap_err()
                 .to_string()
                 .contains("strictly restricted to 'l7'")
         );
 
-        // 3. Invalid: http_cache_lookup, http_cache_store, response_header_mutation on a gRPC listener -> MUST FAIL!
-        let invalid_cache_routes = vec![RouteConfig {
-            id: "bad-grpc-cache-route".into(),
-            kind: "l7".into(),
-            listener: "grpc-in".into(),
-            match_rule: RouteMatch {
+        let mut grpc_http_r = sample_route(
+            "bad-grpc-cache",
+            "l7",
+            "grpc-in",
+            RouteMatch {
                 path_prefix: Some("/order.v1.OrderService".into()),
                 ..Default::default()
             },
-            timeouts: Default::default(),
-            upstream: "order-grpc".into(),
-            session_affinity: None,
-            plugins: vec![
-                "cache-lookup-edge".into(),
-                "cache-store-edge".into(),
-                "resp-mut-edge".into(),
-            ],
-        }];
-        let err3 = validate_routes_with_plugins(&invalid_cache_routes, &plugins, &listeners);
-        assert!(err3.is_err());
+        );
+        grpc_http_r.plugins = vec![
+            "cache-lookup-edge".into(),
+            "cache-store-edge".into(),
+            "resp-mut-edge".into(),
+        ];
         assert!(
-            err3.unwrap_err()
+            validate_routes_with_plugins(&[grpc_http_r], &plugins, &listeners)
+                .unwrap_err()
                 .to_string()
                 .contains("strictly restricted to 'http'")
         );
 
-        // 4. Invalid: request_termination on a gRPC listener -> MUST FAIL!
-        let invalid_term_routes = vec![RouteConfig {
-            id: "bad-grpc-term-route".into(),
-            kind: "l7".into(),
-            listener: "grpc-in".into(),
-            match_rule: RouteMatch {
+        let mut grpc_term_r = sample_route(
+            "bad-grpc-term",
+            "l7",
+            "grpc-in",
+            RouteMatch {
                 path_prefix: Some("/order.v1.OrderService".into()),
                 ..Default::default()
             },
-            timeouts: Default::default(),
-            upstream: "order-grpc".into(),
-            session_affinity: None,
-            plugins: vec!["term-edge".into()],
-        }];
-        let err4 = validate_routes_with_plugins(&invalid_term_routes, &plugins, &listeners);
-        assert!(err4.is_err());
+        );
+        grpc_term_r.plugins = vec!["term-edge".into()];
         assert!(
-            err4.unwrap_err()
+            validate_routes_with_plugins(&[grpc_term_r], &plugins, &listeners)
+                .unwrap_err()
                 .to_string()
                 .contains("strictly restricted to 'http'")
         );
 
-        // 5. Invalid: attaching a background plugin to a route or referencing unknown plugin ID -> MUST FAIL!
-        let bg_route = vec![RouteConfig {
-            id: "bad-bg-route".into(),
-            kind: "l7".into(),
-            listener: "http-in".into(),
-            match_rule: RouteMatch::default(),
-            timeouts: Default::default(),
-            upstream: "web-backend".into(),
-            session_affinity: None,
-            plugins: vec!["bg-metrics".into()],
-        }];
-        assert!(validate_routes_with_plugins(&bg_route, &plugins, &listeners).is_err());
+        let mut bg_r = sample_route("bad-bg", "l7", "http-in", RouteMatch::default());
+        bg_r.plugins = vec!["bg-metrics".into()];
+        assert!(validate_routes_with_plugins(&[bg_r], &plugins, &listeners).is_err());
 
-        let unknown_route = vec![RouteConfig {
-            id: "bad-unknown-plugin".into(),
-            kind: "l7".into(),
-            listener: "http-in".into(),
-            match_rule: RouteMatch::default(),
-            timeouts: Default::default(),
-            upstream: "web-backend".into(),
-            session_affinity: None,
-            plugins: vec!["non-existent-id".into()],
-        }];
-        assert!(validate_routes_with_plugins(&unknown_route, &plugins, &listeners).is_err());
+        let mut unknown_r = sample_route("bad-unknown", "l7", "http-in", RouteMatch::default());
+        unknown_r.plugins = vec!["non-existent-id".into()];
+        assert!(validate_routes_with_plugins(&[unknown_r], &plugins, &listeners).is_err());
     }
 
     #[test]
-    fn test_udp_session_affinity_validation() {
-        // 1. Valid UDP route with token affinity
-        let mut valid_udp = vec![RouteConfig {
-            id: "game-route".into(),
-            kind: "l4".into(),
-            listener: "udp-game".into(),
-            match_rule: RouteMatch {
-                protocol: Some("udp".into()),
-                ..Default::default()
-            },
-            timeouts: Default::default(),
-            upstream: "game-servers".into(),
-            session_affinity: Some(SessionAffinityConfig::token(0, 8)),
-            plugins: vec![],
-        }];
-        assert!(validate_routes(&mut valid_udp).is_ok());
-
-        // 2. Reject session affinity on TCP route (MUST FAIL)
-        let mut invalid_tcp = vec![RouteConfig {
-            id: "tcp-route".into(),
-            kind: "l4".into(),
-            listener: "tcp-in".into(),
-            match_rule: RouteMatch {
-                protocol: Some("tcp".into()),
-                ..Default::default()
-            },
-            timeouts: Default::default(),
-            upstream: "tcp-backend".into(),
-            session_affinity: Some(SessionAffinityConfig::token(0, 8)),
-            plugins: vec![],
-        }];
-        let err = validate_routes(&mut invalid_tcp);
-        assert!(err.is_err());
-        assert!(
-            err.unwrap_err()
-                .to_string()
-                .contains("strictly supported for L4 UDP routes only")
-        );
-
-        // 3. Reject session affinity on L7 HTTP route (MUST FAIL)
-        let mut invalid_l7 = vec![RouteConfig {
-            id: "http-route".into(),
-            kind: "l7".into(),
-            listener: "http-in".into(),
-            match_rule: RouteMatch {
-                path_prefix: Some("/api".into()),
-                ..Default::default()
-            },
-            timeouts: Default::default(),
-            upstream: "http-backend".into(),
-            session_affinity: Some(SessionAffinityConfig::token(0, 8)),
-            plugins: vec![],
-        }];
-        assert!(validate_routes(&mut invalid_l7).is_err());
-
-        // 4. Reject invalid token length (0 or > 16)
-        let mut invalid_len = vec![RouteConfig {
-            id: "game-route-len".into(),
-            kind: "l4".into(),
-            listener: "udp-game".into(),
-            match_rule: RouteMatch {
-                protocol: Some("udp".into()),
-                ..Default::default()
-            },
-            timeouts: Default::default(),
-            upstream: "game-servers".into(),
-            session_affinity: Some(SessionAffinityConfig::token(0, 32)),
-            plugins: vec![],
-        }];
-        assert!(validate_routes(&mut invalid_len).is_err());
-    }
-
-    #[test]
-    fn test_parse_session_affinity_json() {
+    fn udp_session_affinity() {
         let json = br#"{
             "schema_version": 1,
-            "routes": [
-                {
-                    "id": "game-udp",
-                    "kind": "l4",
-                    "listener": "game-in",
-                    "match": { "protocol": "udp" },
-                    "session_affinity": {
-                        "type": "token",
-                        "offset": 0,
-                        "len": 8
-                    },
-                    "upstream": "game-servers"
-                }
-            ]
+            "routes": [{
+                "id": "game-udp",
+                "kind": "l4",
+                "listener": "game-in",
+                "match": { "protocol": "udp" },
+                "session_affinity": { "type": "token", "offset": 0, "len": 8 },
+                "upstream": "game-servers"
+            }]
         }"#;
-
-        let routes = parse_routes(json).expect("should parse session_affinity");
-        assert_eq!(routes.len(), 1);
+        let mut routes = parse_routes(json).unwrap();
         assert_eq!(
             routes[0].session_affinity,
             Some(SessionAffinityConfig::token(0, 8))
         );
+        assert!(validate_routes(&mut routes).is_ok());
+
+        let mut tcp_r = sample_route(
+            "tcp-route",
+            "l4",
+            "tcp-in",
+            RouteMatch {
+                protocol: Some("tcp".into()),
+                ..Default::default()
+            },
+        );
+        tcp_r.session_affinity = Some(SessionAffinityConfig::token(0, 8));
+        assert!(
+            validate_routes(&mut [tcp_r])
+                .unwrap_err()
+                .to_string()
+                .contains("strictly supported for L4 UDP routes only")
+        );
+
+        let mut l7_r = sample_route(
+            "http-route",
+            "l7",
+            "http-in",
+            RouteMatch {
+                path_prefix: Some("/api".into()),
+                ..Default::default()
+            },
+        );
+        l7_r.session_affinity = Some(SessionAffinityConfig::token(0, 8));
+        assert!(validate_routes(&mut [l7_r]).is_err());
+
+        let mut bad_len = sample_route(
+            "game-route-len",
+            "l4",
+            "udp-game",
+            RouteMatch {
+                protocol: Some("udp".into()),
+                ..Default::default()
+            },
+        );
+        bad_len.session_affinity = Some(SessionAffinityConfig::token(0, 32));
+        assert!(validate_routes(&mut [bad_len]).is_err());
     }
 }

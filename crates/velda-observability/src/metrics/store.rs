@@ -1,41 +1,3 @@
-//! Central Lock-Free In-Memory Metrics Store (`velda_observability::metrics::store`).
-//!
-//! ```text
-//! ┌────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                         METRICS STORE ARCHITECTURAL TOPOLOGY                           │
-//! ├────────────────────────────────────────────────────────────────────────────────────────┤
-//! │ SHARED-NOTHING PER-CORE MEMORY SHARDING:                                               │
-//! │                                                                                        │
-//! │  Worker Core 0               Worker Core 1               Worker Core C-1               │
-//! │ ┌──────────────────────────┐┌──────────────────────────┐┌──────────────────────────┐   │
-//! │ │ PipeSlot[0..64] (192B)   ││ PipeSlot[0..64] (192B)   ││ PipeSlot[0..64] (192B)   │   │
-//! │ │ Relaxed Atomic Store     ││ Relaxed Atomic Store     ││ Relaxed Atomic Store     │   │
-//! │ │ Zero Cross-Core Coherence││ Zero Cross-Core Coherence││ Zero Cross-Core Coherence│   │
-//! │ └─────────────┬────────────┘└─────────────┬────────────┘└─────────────┬────────────┘   │
-//! │               │                           │                           │                │
-//! │               └───────────────────────────┼───────────────────────────┘                │
-//! │                                           ▼                                            │
-//! │                            SNAPSHOT SIMD REDUCTION LOOP:                               │
-//! │                            Traverses core shards along memory layout                   │
-//! │                            add_pipeline_counters (AVX2 / NEON)                         │
-//! │                                           │                                            │
-//! │                                           ▼                                            │
-//! │                              [ MetricsSnapshot Object ]                                │
-//! │                              Point-in-time immutable export                            │
-//! └────────────────────────────────────────────────────────────────────────────────────────┘
-//! ```
-//!
-//! Organizes all 64 pipeline combinations into cacheline-aligned, per-core sharded
-//! memory arrays (Shared-Nothing Architecture) with direct register-computed $\mathcal{O}(1)$ slot offsets.
-//!
-//! # Hardware Invariants
-//! - Shared-Nothing Per-Core Sharding: Each worker core writes exclusively to its own dedicated
-//!   local slot shard, completely eliminating cross-core cacheline invalidations (MESI bus traffic)
-//!   even when 128+ CPU cores process identical routes simultaneously.
-//! - Hardware Vector Aggregation: When exporting snapshots (`/metrics`), metric counters
-//!   across all active core shards are reduced concurrently via direct hardware SIMD vector
-//!   accumulation (AVX2 256-bit -> SSE2/NEON 128-bit -> Scalar 64-bit).
-
 use std::sync::atomic::Ordering;
 
 use velda_core::lut::PipeKind;
@@ -55,10 +17,8 @@ use super::slot::{
 use super::snapshot::{GlobalSnapshot, MetricsSnapshot, PipelineSnapshot};
 use super::types::StreamCompletion;
 
-/// Maximum number of hardware worker core shards supported.
 pub const MAX_METRIC_WORKERS: usize = 128;
 
-/// Sets the explicit zero-based metrics lane for the calling thread.
 #[inline]
 pub fn set_current_worker_lane(lane: usize) {
     WORKER_TLS.with(|tls| {
@@ -67,8 +27,6 @@ pub fn set_current_worker_lane(lane: usize) {
     });
 }
 
-/// Returns the zero-based metrics lane for the calling thread.
-/// Automatically self-allocates an incremental lane index if unconfigured.
 #[inline(always)]
 pub fn current_worker_lane() -> usize {
     WORKER_TLS.with(|tls| {
@@ -80,13 +38,10 @@ pub fn current_worker_lane() -> usize {
     })
 }
 
-/// Total number of distinct pipeline combinations: exactly 64 slots matching canonical [`PipeKind::COUNT`].
 pub const TOTAL_PIPELINE_SLOTS: usize = PipeKind::COUNT;
 
-/// Contiguous, lock-free metrics store housing all pipeline, global, and pool metrics.
 pub struct MetricsStore {
-    core_slots: Vec<[PipelineSlot; TOTAL_PIPELINE_SLOTS]>,
-    active_cores: usize,
+    core_slots: Box<[[PipelineSlot; TOTAL_PIPELINE_SLOTS]]>,
     global: GlobalMetrics,
     pool: PoolMetrics,
 }
@@ -98,26 +53,13 @@ impl Default for MetricsStore {
 }
 
 impl MetricsStore {
-    /// Creates a newly initialized metrics store sharded across detected hardware CPU cores.
     pub fn new() -> Self {
         let detected_cores = velda_core::hardware::global_hardware_topology()
             .cpu
             .available_cores;
-        let active_cores = detected_cores.clamp(1, MAX_METRIC_WORKERS);
-        let mut core_slots = Vec::with_capacity(active_cores);
-        for _ in 0..active_cores {
-            core_slots.push(std::array::from_fn(|_| PipelineSlot::new()));
-        }
-
-        Self {
-            core_slots,
-            active_cores,
-            global: GlobalMetrics::new(),
-            pool: PoolMetrics::new(),
-        }
+        Self::with_cores(detected_cores)
     }
 
-    /// Creates a metrics store explicitly bounded to `active_cores` shards.
     pub fn with_cores(active_cores: usize) -> Self {
         let cores = active_cores.clamp(1, MAX_METRIC_WORKERS);
         let mut core_slots = Vec::with_capacity(cores);
@@ -126,71 +68,60 @@ impl MetricsStore {
         }
 
         Self {
-            core_slots,
-            active_cores: cores,
+            core_slots: core_slots.into_boxed_slice(),
             global: GlobalMetrics::new(),
             pool: PoolMetrics::new(),
         }
     }
 
-    /// Returns the active number of sharded core lanes.
     #[inline(always)]
     pub fn active_cores(&self) -> usize {
-        self.active_cores
+        self.core_slots.len()
     }
 
-    /// Converts a [`PipeKind`] variant directly to its integer array index.
     #[inline(always)]
     pub const fn slot_index(pipe: PipeKind) -> usize {
         pipe as usize
     }
 
-    /// Decodes a slot index back to its [`PipeKind`] enum variant.
     #[inline(always)]
     pub const fn decode_slot_index(index: usize) -> Option<PipeKind> {
         PipeKind::from_u8(index as u8)
     }
 
-    /// Returns a reference to the specific pipeline slot bound to a specific worker core.
     #[inline(always)]
     pub fn slot_on_core(&self, core_id: usize, pipe: PipeKind) -> &PipelineSlot {
-        let core_idx = core_id % self.active_cores;
+        let core_idx = core_id % self.core_slots.len();
         let idx = pipe as usize;
-        // SAFETY: pipe as usize is in [0, 64) and core_idx is in [0, active_cores).
+        // SAFETY: `core_slots` is non-empty so `core_idx < core_slots.len()`, and `idx < PipeKind::COUNT == TOTAL_PIPELINE_SLOTS`.
         unsafe { self.core_slots.get_unchecked(core_idx).get_unchecked(idx) }
     }
 
-    /// Returns a reference to the pipeline slot assigned to the current thread's core lane.
     #[inline(always)]
     pub fn slot(&self, pipe: PipeKind) -> &PipelineSlot {
         self.slot_on_core(current_worker_lane(), pipe)
     }
 
-    /// Returns a reference to the global L4 and transport metrics.
     #[inline(always)]
     pub fn global(&self) -> &GlobalMetrics {
         &self.global
     }
 
-    /// Returns a reference to the upstream connection pool metrics.
     #[inline(always)]
     pub fn pool(&self) -> &PoolMetrics {
         &self.pool
     }
 
-    /// Records stream start across the designated pipeline slot on the current thread's core lane.
     #[inline(always)]
     pub fn record_stream_start(&self, pipe: PipeKind) {
         self.slot(pipe).stream_started();
     }
 
-    /// Records stream start across the designated pipeline slot on an explicit worker core.
     #[inline(always)]
     pub fn record_stream_start_on_core(&self, core_id: usize, pipe: PipeKind) {
         self.slot_on_core(core_id, pipe).stream_started();
     }
 
-    /// Records stream completion across the designated pipeline slot on the current thread's core lane.
     #[inline(always)]
     pub fn record_stream_completion(&self, pipe: PipeKind, completion: StreamCompletion) {
         let target_slot = self.slot(pipe);
@@ -198,16 +129,11 @@ impl MetricsStore {
         target_slot.record_completion(&completion);
     }
 
-    /// Records an early stream rejection/error that terminated before `record_stream_start`.
-    ///
-    /// Preserves request status, transferred bytes, and latency metrics without decrementing
-    /// `active_streams` (preventing negative active-stream gauge drift on early 4xx/5xx exits).
     #[inline(always)]
     pub fn record_early_completion(&self, pipe: PipeKind, completion: StreamCompletion) {
         self.slot(pipe).record_completion(&completion);
     }
 
-    /// Records stream completion across the designated pipeline slot on an explicit worker core.
     #[inline(always)]
     pub fn record_stream_completion_on_core(
         &self,
@@ -220,14 +146,6 @@ impl MetricsStore {
         target_slot.record_completion(&completion);
     }
 
-    /// Captures a point-in-time pure snapshot of all metrics across all sharded core lanes.
-    ///
-    /// Non-blocking, reads atomics with `Ordering::Relaxed` and aggregates counter slices
-    /// linearly across memory using SIMD acceleration.
-    ///
-    /// # Performance
-    /// Memory-linear physical scan: outer loop iterates over `core_slots`, inner loop iterates
-    /// over contiguous pipeline slots, eliminating cacheline churn across cores.
     pub fn snapshot(&self) -> MetricsSnapshot {
         let mut slot_totals = [[0u64; PIPELINE_COUNTERS_LEN]; TOTAL_PIPELINE_SLOTS];
         let mut status_masks = [0u64; TOTAL_PIPELINE_SLOTS];
@@ -258,7 +176,6 @@ impl MetricsStore {
             let pipe_idx = pipe as usize;
             let aggregated = &slot_totals[pipe_idx];
 
-            // Latency Distribution Buckets (Cumulative transformation outside traffic hot path)
             let d0 = aggregated[IDX_DUR_1MS];
             let d1 = aggregated[IDX_DUR_5MS];
             let d2 = aggregated[IDX_DUR_10MS];
@@ -275,7 +192,6 @@ impl MetricsStore {
             let dur_1000 = dur_250.saturating_add(d5);
             let dur_inf = d6;
 
-            // Time to First Byte (TTFB) Buckets (Cumulative transformation)
             let t0 = aggregated[IDX_TTFB_1MS];
             let t1 = aggregated[IDX_TTFB_5MS];
             let t2 = aggregated[IDX_TTFB_10MS];
@@ -336,14 +252,12 @@ impl MetricsStore {
 static GLOBAL_METRICS: std::sync::OnceLock<std::sync::Arc<MetricsStore>> =
     std::sync::OnceLock::new();
 
-/// Returns the globally shared in-memory metrics store.
 pub fn global_metrics() -> std::sync::Arc<MetricsStore> {
     GLOBAL_METRICS
         .get_or_init(|| std::sync::Arc::new(MetricsStore::new()))
         .clone()
 }
 
-/// Initializes the globally shared in-memory metrics store during cold-start bootstrap.
 pub fn init_global_metrics(
     metrics: std::sync::Arc<MetricsStore>,
 ) -> Result<(), std::sync::Arc<MetricsStore>> {

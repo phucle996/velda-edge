@@ -1,10 +1,3 @@
-//! Multi-Thread & Multi-Core Concurrency Benchmark Suite for velda-connection-pool.
-//!
-//! Stages:
-//! 1. Concurrency Scaling across Worker Threads (1 .. 256 Workers)
-//! 2. Shard Lock Contention Stress (Single-Key Hotspot vs Distributed Multi-Key)
-//! 3. Realistic Edge Gateway Workload (Concurrent High-Throughput Checkouts + Periodic Sweeps)
-
 mod common;
 
 use std::sync::Arc;
@@ -13,10 +6,6 @@ use std::time::{Duration, Instant};
 
 use common::{BenchResource, format_duration};
 use velda_connection_pool::{CompactPoolKey, ConnectionProfile, PoolManager};
-
-// ============================================================================
-// Stage 1: Worker Thread Concurrency Scaling (1 .. 256 Workers)
-// ============================================================================
 
 fn bench_worker_concurrency_scaling() {
     println!("### 1. Multi-Core Concurrency Scaling (1 .. 256 Worker Threads)\n");
@@ -46,7 +35,6 @@ fn bench_worker_concurrency_scaling() {
         ));
         let total_requests = workers * iters_per_worker;
 
-        // Prepopulate connections across 128 distinct endpoints distributed across all shards
         for ep_idx in 0..128 {
             let port = 8000 + ep_idx as u16;
             let addr = (velda_core::lut::ip::v4_to_u128(0x7F00_0001), port.to_be());
@@ -61,7 +49,6 @@ fn bench_worker_concurrency_scaling() {
             let p = Arc::clone(&pool);
             handles.push(std::thread::spawn(move || {
                 for i in 0..iters_per_worker {
-                    // Distribute across keys to exercise sharded locks
                     let ep_idx = (worker_id * 7 + (i % 32)) % 128;
                     let port = 8000 + ep_idx as u16;
                     let addr = (velda_core::lut::ip::v4_to_u128(0x7F00_0001), port.to_be());
@@ -107,10 +94,6 @@ fn bench_worker_concurrency_scaling() {
     println!();
 }
 
-// ============================================================================
-// Stage 2: Shard Lock Contention Stress (Single-Key Hotspot vs Multi-Key)
-// ============================================================================
-
 fn bench_lock_contention_hotspot() {
     println!("### 2. Shard Lock Contention: Single-Key Hotspot vs Distributed Keys\n");
 
@@ -133,7 +116,6 @@ fn bench_lock_contention_hotspot() {
         "", "", "", "", "", "", ""
     );
 
-    // Scenario A: Distributed across 128 keys (contention distributed across shards)
     {
         let pool = Arc::new(PoolManager::<CompactPoolKey, BenchResource>::with_workers(
             workers,
@@ -187,7 +169,6 @@ fn bench_lock_contention_hotspot() {
         );
     }
 
-    // Scenario B: Hotspot on 1 single key (all 64 threads contend on 1 single Mutex shard)
     {
         let pool = Arc::new(PoolManager::<CompactPoolKey, BenchResource>::with_workers(
             workers,
@@ -239,10 +220,6 @@ fn bench_lock_contention_hotspot() {
     println!();
 }
 
-// ============================================================================
-// Stage 3: Realistic Workload: Checkouts + Simultaneous Sweeping
-// ============================================================================
-
 fn bench_concurrent_traffic_with_background_sweeps() {
     println!("### 3. Realistic Workload: Concurrent Traffic + Periodic Background Sweeping\n");
 
@@ -253,7 +230,6 @@ fn bench_concurrent_traffic_with_background_sweeps() {
     ));
     let stop_signal = Arc::new(AtomicBool::new(false));
 
-    // Seed pool with 256 endpoints
     for i in 0..256 {
         let port = 8000 + (i as u16);
         let addr = (velda_core::lut::ip::v4_to_u128(0x7F00_0001), port.to_be());
@@ -264,7 +240,6 @@ fn bench_concurrent_traffic_with_background_sweeps() {
     let start = Instant::now();
     let mut handles = Vec::with_capacity(workers + 1);
 
-    // 1. Spawn 32 worker threads performing high-speed checkout & returns
     let ops_counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
 
     for worker_id in 0..workers {
@@ -291,7 +266,6 @@ fn bench_concurrent_traffic_with_background_sweeps() {
         }));
     }
 
-    // 2. Spawn 1 background maintenance thread sweeping evictions and pruning empty pools
     let p_maint = Arc::clone(&pool);
     let stop_maint = Arc::clone(&stop_signal);
     let sweep_count = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -308,7 +282,6 @@ fn bench_concurrent_traffic_with_background_sweeps() {
         sweep_count_clone.store(count, Ordering::Relaxed);
     });
 
-    // Let benchmark run for specified duration
     std::thread::sleep(duration);
     stop_signal.store(true, Ordering::Relaxed);
 
@@ -342,10 +315,6 @@ fn bench_concurrent_traffic_with_background_sweeps() {
     println!();
 }
 
-// ============================================================================
-// Stage 4: Multiplexed Concurrent Stream Sharing (HTTP/2 1:N Sharing)
-// ============================================================================
-
 fn bench_multiplexed_stream_concurrency() {
     println!("### 4. Multiplexed Stream Sharing Concurrency (HTTP/2 1:N Sharing)\n");
 
@@ -360,7 +329,6 @@ fn bench_multiplexed_stream_concurrency() {
     let key = CompactPoolKey::new(addr.0, addr.1, velda_connection_pool::PROTO_HTTP2, 1, 1);
     let profile = ConnectionProfile::multiplexed(key, Duration::from_secs(60), 10_000);
 
-    // Register 1 physical connection for 64 concurrent threads
     let _conn = pool.register_profile(&profile, BenchResource::new(addr));
 
     let start = Instant::now();

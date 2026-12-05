@@ -1,16 +1,3 @@
-//! Lane-sharded contiguous container for concurrent multiplexed protocols (HTTP/2, HTTP/3, gRPC).
-//!
-//! ```text
-//! MultiplexedPool -> shards[lane & mask] -> MuxShard (align=64B, AtomicU8)
-//! ┌─────────────────────────────────────────────────────────────────────────┐
-//! │ MuxTable (SoA PageAlignedSlab, 0 HashMap):                              │
-//! │   keys:  [ K_0 | K_1 | ... ]                                            │
-//! │   conns: [ Vec<Arc<MultiplexedConnection<R>>> ]                         │
-//! │                                                                         │
-//! │ Stream Lease: lock-free AtomicU32 active_streams CAS outside shard lock │
-//! └─────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::cell::UnsafeCell;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
@@ -25,17 +12,6 @@ use crate::lease::StreamLease;
 use crate::resource::PoolableResource;
 use crate::slab::PageAlignedSlab;
 
-// ============================================================================
-// Lock-Free Millisecond Timestamp Infrastructure
-// ============================================================================
-
-/// Process startup epoch used as base for lock-free millisecond timestamps.
-///
-/// # Rationale
-/// Rust `std::time::Instant` does not have an atomic equivalent (`AtomicInstant` does not exist
-/// in `std::sync::atomic`). Storing the elapsed milliseconds since process start inside an
-/// `AtomicU64` allows updating and reading the last activity timestamp completely lock-free
-/// during high-frequency stream releases without taking a shard mutex.
 static PROCESS_EPOCH: OnceLock<Instant> = OnceLock::new();
 
 #[inline]
@@ -50,19 +26,11 @@ fn current_epoch_ms() -> u64 {
         .as_millis() as u64
 }
 
-// ============================================================================
-// MultiplexedConnection
-// ============================================================================
-
-/// A physical connection managed under multiplexed stream-sharing semantics (HTTP/2, HTTP/3).
-///
-/// Manages atomic stream checkout, saturation detection, and GOAWAY handling.
 pub struct MultiplexedConnection<R: PoolableResource> {
     resource: R,
     active_streams: AtomicU32,
     max_concurrent_streams: u32,
     is_goaway: AtomicBool,
-    created_at: Instant,
     last_activity_ms: AtomicU64,
 }
 
@@ -78,22 +46,16 @@ impl<R: PoolableResource> fmt::Debug for MultiplexedConnection<R> {
 }
 
 impl<R: PoolableResource> MultiplexedConnection<R> {
-    /// Wraps a healthy physical connection into a multiplexed container.
     pub fn new(resource: R, max_concurrent_streams: u32) -> Self {
         Self {
             resource,
             active_streams: AtomicU32::new(0),
             max_concurrent_streams: max_concurrent_streams.max(1),
             is_goaway: AtomicBool::new(false),
-            created_at: Instant::now(),
             last_activity_ms: AtomicU64::new(current_epoch_ms()),
         }
     }
 
-    /// Tries to atomically acquire a stream slot on this connection.
-    ///
-    /// Returns `None` if the connection is at max capacity, has received GOAWAY,
-    /// or is unhealthy.
     pub fn try_acquire_stream(self: &Arc<Self>) -> Option<StreamLease<R>> {
         let mut current = self.active_streams.load(Ordering::Relaxed);
         loop {
@@ -120,7 +82,6 @@ impl<R: PoolableResource> MultiplexedConnection<R> {
         }
     }
 
-    /// Releases one active stream slot and updates the last activity timestamp (100% lock-free).
     #[inline]
     pub fn release_stream(&self) {
         self.active_streams.fetch_sub(1, Ordering::AcqRel);
@@ -128,25 +89,21 @@ impl<R: PoolableResource> MultiplexedConnection<R> {
             .store(current_epoch_ms(), Ordering::Release);
     }
 
-    /// Marks this connection with GOAWAY. No further streams can be acquired.
     #[inline]
     pub fn mark_goaway(&self) {
         self.is_goaway.store(true, Ordering::Release);
     }
 
-    /// Returns `true` if this connection received GOAWAY or is shutting down.
     #[inline]
     pub fn is_goaway(&self) -> bool {
         self.is_goaway.load(Ordering::Acquire)
     }
 
-    /// Returns the current number of in-flight active streams.
     #[inline]
     pub fn active_streams(&self) -> u32 {
         self.active_streams.load(Ordering::Relaxed)
     }
 
-    /// Returns the remaining stream capacity before saturation.
     #[inline]
     pub fn available_capacity(&self) -> u32 {
         if self.is_goaway() || !self.resource.is_healthy() {
@@ -157,33 +114,25 @@ impl<R: PoolableResource> MultiplexedConnection<R> {
         }
     }
 
-    /// Returns `true` if this connection cannot accept any more streams.
     #[inline]
     pub fn is_exhausted(&self) -> bool {
         self.available_capacity() == 0
     }
 
-    /// Returns `true` if this connection is currently idle (0 active streams).
     #[inline]
     pub fn is_idle(&self) -> bool {
         self.active_streams() == 0
     }
 
-    /// Returns `true` if the connection is healthy and not marked with GOAWAY.
     #[inline]
     pub fn is_healthy(&self) -> bool {
         self.resource.is_healthy() && !self.is_goaway()
     }
 
-    /// Checks if this connection is idle and expired past `idle_timeout` or dead.
-    ///
-    /// Connections marked GOAWAY or broken with 0 active streams expire immediately
-    /// without waiting for `idle_timeout`.
     pub fn is_idle_expired(&self, idle_timeout: Duration, now: Instant) -> bool {
         if self.active_streams() > 0 {
             return false;
         }
-        // If connection is dead/goaway/unhealthy and has 0 active streams, evict immediately!
         if self.is_goaway() || !self.resource.is_healthy() {
             return true;
         }
@@ -192,8 +141,6 @@ impl<R: PoolableResource> MultiplexedConnection<R> {
         now_ms.saturating_sub(last_ms) >= idle_timeout.as_millis() as u64
     }
 
-    /// Checks if this connection is idle and at risk of keep-alive race
-    /// (0 active streams and idle duration >= 75% of `idle_timeout`).
     #[inline]
     pub fn is_idle_at_risk(&self, idle_timeout: Duration, now: Instant) -> bool {
         if self.active_streams() > 0 {
@@ -208,13 +155,6 @@ impl<R: PoolableResource> MultiplexedConnection<R> {
         now_ms.saturating_sub(last_ms) >= safe_cutoff_ms
     }
 
-    /// Timestamp when this multiplexed connection was established.
-    #[inline]
-    pub fn created_at(&self) -> Instant {
-        self.created_at
-    }
-
-    /// Direct reference to the underlying resource.
     #[inline]
     pub fn resource(&self) -> &R {
         &self.resource
@@ -227,12 +167,7 @@ impl<R: PoolableResource> Drop for MultiplexedConnection<R> {
     }
 }
 
-// ============================================================================
-// MultiplexedPool & MuxShard (4KB Page-Aligned Contiguous SoA, Zero HashMap)
-// ============================================================================
-
-/// Contiguous Structure-of-Arrays table inside each [`MuxShard`].
-pub struct MuxTable<K, R: PoolableResource> {
+struct MuxTable<K, R: PoolableResource> {
     keys: PageAlignedSlab<K>,
     conns: PageAlignedSlab<Vec<Arc<MultiplexedConnection<R>>>>,
 }
@@ -308,14 +243,15 @@ impl<K, R: PoolableResource> Drop for MuxShardGuard<'_, K, R> {
     }
 }
 
-/// An isolated cache-line aligned partition bucket holding multiplexed connections.
 #[repr(align(64))]
-pub struct MuxShard<K, R: PoolableResource> {
+struct MuxShard<K, R: PoolableResource> {
     lock_state: AtomicU8,
     table: UnsafeCell<MuxTable<K, R>>,
 }
 
+// SAFETY: `MuxShard` owns `MuxTable<K, R>`, which is `Send` when `K: Send, R: Send`.
 unsafe impl<K: Send, R: PoolableResource + Send> Send for MuxShard<K, R> {}
+// SAFETY: All access to `table` is mutually excluded by the `lock_state` Acquire/Release spinlock.
 unsafe impl<K: Send, R: PoolableResource + Send> Sync for MuxShard<K, R> {}
 
 impl<K: Eq, R: PoolableResource> Default for MuxShard<K, R> {
@@ -345,12 +281,12 @@ impl<K: Eq, R: PoolableResource> MuxShard<K, R> {
         }
         MuxShardGuard {
             lock: &self.lock_state,
+            // SAFETY: `lock_state` CAS `0 -> 1` with Acquire ordering guarantees exclusive access until `MuxShardGuard::drop`.
             table: unsafe { &mut *self.table.get() },
         }
     }
 }
 
-/// A lane-sharded generic pool for multiplexed connections backed by 4KB page-aligned slabs.
 pub struct MultiplexedPool<K, R>
 where
     K: Eq + Clone,
@@ -358,7 +294,6 @@ where
 {
     shards: Box<[MuxShard<K, R>]>,
     mask: usize,
-    max_connections_per_key: usize,
     rr_cursor: AtomicUsize,
 }
 
@@ -377,24 +312,11 @@ where
     K: Eq + Clone,
     R: PoolableResource,
 {
-    /// Creates a new empty multiplexed pool with probed hardware shard count.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Creates a new multiplexed pool with the specified shard count (clamped to power of 2, min 1).
     pub fn with_shards(shard_count: usize) -> Self {
-        Self::with_options(shard_count, shard_count)
-    }
-
-    /// Sets the maximum concurrent connections permitted per individual key/endpoint.
-    pub fn with_max_connections_per_key(mut self, max: usize) -> Self {
-        self.max_connections_per_key = max.max(1);
-        self
-    }
-
-    /// Creates a new multiplexed pool with custom shard count and custom max connections per key.
-    pub fn with_options(shard_count: usize, max_connections_per_key: usize) -> Self {
         let count = shard_count.max(1).next_power_of_two();
         let mut shards = Vec::with_capacity(count);
         for _ in 0..count {
@@ -404,18 +326,23 @@ where
         Self {
             shards: shards.into_boxed_slice(),
             mask: count - 1,
-            max_connections_per_key: max_connections_per_key.max(1),
             rr_cursor: AtomicUsize::new(0),
         }
     }
 
-    /// Returns a reference to the shard responsible for a worker lane (`lane & mask`, zero hashing).
+    pub fn with_max_connections_per_key(self, _max: usize) -> Self {
+        self
+    }
+
+    pub fn with_options(shard_count: usize, _max_connections_per_key: usize) -> Self {
+        Self::with_shards(shard_count)
+    }
+
     #[inline]
-    pub fn shard_for_lane(&self, _key: &K, lane: usize) -> &MuxShard<K, R> {
+    fn shard_for_lane(&self, lane: usize) -> &MuxShard<K, R> {
         &self.shards[lane & self.mask]
     }
 
-    /// Internal helper scanning and acquiring a stream lease from a specific shard.
     fn acquire_stream_from_shard(
         &self,
         shard: &MuxShard<K, R>,
@@ -436,19 +363,19 @@ where
             let mut min_load = u32::MAX;
 
             for i in 0..total {
-                let idx = (start_idx + i) % total;
-                let conn = &conns[idx];
-                if !conn.is_goaway()
-                    && !conn.is_exhausted()
-                    && !conn.is_idle_at_risk(idle_timeout, now)
+                let conn = &conns[(start_idx + i) % total];
+                if conn.is_goaway()
+                    || conn.is_exhausted()
+                    || conn.is_idle_at_risk(idle_timeout, now)
                 {
-                    let load = conn.active_streams();
-                    if load < min_load {
-                        min_load = load;
-                        best = Some(Arc::clone(conn));
-                        if load == 0 {
-                            break;
-                        }
+                    continue;
+                }
+                let load = conn.active_streams();
+                if load < min_load {
+                    min_load = load;
+                    best = Some(Arc::clone(conn));
+                    if load == 0 {
+                        break;
                     }
                 }
             }
@@ -469,41 +396,34 @@ where
             return None;
         }
 
+        let is_reapable = |conn: &MultiplexedConnection<R>| {
+            conn.is_idle() && (!conn.is_healthy() || conn.is_idle_at_risk(idle_timeout, now))
+        };
+
         let mut acquired = None;
         let mut has_dead = false;
         let start_idx = self.rr_cursor.fetch_add(1, Ordering::Relaxed) % total;
 
         for i in 0..total {
-            let idx = (start_idx + i) % total;
-            let conn = &conns[idx];
+            let conn = &conns[(start_idx + i) % total];
             if !conn.is_goaway() && !conn.is_exhausted() && !conn.is_idle_at_risk(idle_timeout, now)
             {
                 if let Some(lease) = conn.try_acquire_stream() {
                     acquired = Some(lease);
                     break;
                 }
-            } else if conn.is_idle()
-                && (!conn.is_healthy()
-                    || conn.is_goaway()
-                    || conn.is_idle_at_risk(idle_timeout, now))
-            {
+            } else if is_reapable(conn) {
                 has_dead = true;
             }
         }
 
         if has_dead {
-            conns.retain(|conn| {
-                !(conn.is_idle()
-                    && (!conn.is_healthy()
-                        || conn.is_goaway()
-                        || conn.is_idle_at_risk(idle_timeout, now)))
-            });
+            conns.retain(|conn| !is_reapable(conn));
         }
 
         acquired
     }
 
-    /// Returns the number of physical connections currently stored for a given key.
     pub fn connection_count(&self, key: &K) -> usize {
         let mut total = 0;
         for shard in self.shards.iter() {
@@ -515,18 +435,16 @@ where
         total
     }
 
-    /// Returns the number of connections for `key` in the designated worker lane shard.
     #[inline]
     pub fn connection_count_for_lane(&self, key: &K, lane: usize) -> usize {
-        let shard = self.shard_for_lane(key, lane);
+        let shard = self.shard_for_lane(lane);
         let guard = shard.lock();
         guard.get(key).map_or(0, |c| c.len())
     }
 
-    /// Checks whether the lane shard has an existing healthy connection with available capacity headroom (< 75% load).
     #[inline]
     pub fn has_headroom_for_lane(&self, key: &K, lane: usize, max_streams: u32) -> bool {
-        let shard = self.shard_for_lane(key, lane);
+        let shard = self.shard_for_lane(lane);
         let guard = shard.lock();
         let Some(conns) = guard.get(key) else {
             return false;
@@ -537,11 +455,10 @@ where
         })
     }
 
-    /// Acquires a stream slot from an existing available multiplexed connection.
     pub fn acquire_stream(&self, key: &K, idle_timeout: Duration) -> Option<StreamLease<R>> {
         let now = Instant::now();
         let lane = current_thread_lane();
-        let local_shard = self.shard_for_lane(key, lane);
+        let local_shard = self.shard_for_lane(lane);
 
         if let Some(lease) = self.acquire_stream_from_shard(local_shard, key, idle_timeout, now) {
             return Some(lease);
@@ -558,11 +475,10 @@ where
         None
     }
 
-    /// Acquires a stream slot only if an existing connection is currently idle (0 active streams).
     pub fn acquire_idle_stream(&self, key: &K, idle_timeout: Duration) -> Option<StreamLease<R>> {
         let now = Instant::now();
         let lane = current_thread_lane();
-        let local_shard = self.shard_for_lane(key, lane);
+        let local_shard = self.shard_for_lane(lane);
 
         let candidate = {
             let guard = local_shard.lock();
@@ -573,8 +489,7 @@ where
                 }
                 let start_idx = self.rr_cursor.fetch_add(1, Ordering::Relaxed) % total;
                 for i in 0..total {
-                    let idx = (start_idx + i) % total;
-                    let conn = &conns[idx];
+                    let conn = &conns[(start_idx + i) % total];
                     if conn.is_idle()
                         && !conn.is_goaway()
                         && !conn.is_exhausted()
@@ -587,16 +502,9 @@ where
             })
         };
 
-        if let Some(conn) = candidate
-            && let Some(lease) = conn.try_acquire_stream()
-        {
-            return Some(lease);
-        }
-
-        None
+        candidate.and_then(|conn| conn.try_acquire_stream())
     }
 
-    /// Registers a newly established connection and immediately claims 1 stream lease.
     pub fn register(&self, key: K, resource: R, max_streams: u32) -> StreamLease<R> {
         let conn = Arc::new(MultiplexedConnection::new(resource, max_streams));
         let lease = conn
@@ -604,13 +512,12 @@ where
             .expect("Fresh multiplexed connection must have capacity");
 
         let lane = current_thread_lane();
-        let shard = self.shard_for_lane(&key, lane);
+        let shard = self.shard_for_lane(lane);
         let mut guard = shard.lock();
         guard.get_or_insert_default(key).push(conn);
         lease
     }
 
-    /// Registers a newly established pre-warmed multiplexed connection into the designated lane shard.
     pub fn register_warmed_to_lane(&self, key: K, lane: usize, resource: R, max_streams: u32) {
         if !resource.is_healthy() {
             let mut dead = resource;
@@ -618,12 +525,11 @@ where
             return;
         }
         let conn = Arc::new(MultiplexedConnection::new(resource, max_streams));
-        let shard = self.shard_for_lane(&key, lane);
+        let shard = self.shard_for_lane(lane);
         let mut guard = shard.lock();
         guard.get_or_insert_default(key).push(conn);
     }
 
-    /// Returns the total number of physical connections managed across all keys.
     pub fn total_connections(&self) -> usize {
         let mut total = 0;
         for shard in self.shards.iter() {
@@ -638,7 +544,6 @@ where
         total
     }
 
-    /// Returns the total number of in-flight active streams across all connections.
     pub fn total_active_streams(&self) -> u32 {
         let mut total = 0;
         for shard in self.shards.iter() {
@@ -654,7 +559,6 @@ where
         total
     }
 
-    /// Evicts idle connections that have 0 active streams and exceeded `idle_timeout` or are dead.
     pub fn evict_idle(&self, idle_timeout: Duration) -> usize {
         let now = Instant::now();
         let mut evicted = 0;
@@ -670,7 +574,6 @@ where
         evicted
     }
 
-    /// Marks matching connections with GOAWAY and removes them from the pool.
     pub fn drain_matching<F>(&self, predicate: F) -> usize
     where
         F: Fn(&K) -> bool,

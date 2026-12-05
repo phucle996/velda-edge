@@ -1,11 +1,5 @@
-//! Binary entrypoint for velda-sync daemon.
-//!
-//! Orchestrates the configuration reconciler loop with graceful shutdown
-//! on SIGINT (Ctrl+C) and SIGTERM.
-
 use std::env;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::time::sleep;
@@ -16,9 +10,42 @@ use velda_sync::provider::{
 };
 use velda_sync::{SyncComposition, SyncOutcome};
 
+async fn run_reconcile_cycle(composition: &mut SyncComposition, metrics: &SyncMetrics) {
+    let cycle_start = Instant::now();
+    match composition.reconcile().await {
+        Ok(outcome) => {
+            let elapsed = cycle_start.elapsed();
+            metrics.record_cycle_success(&outcome, elapsed);
+            match outcome {
+                SyncOutcome::Updated { changed_domains } => {
+                    info!(
+                        domains = ?changed_domains,
+                        duration_ms = elapsed.as_millis(),
+                        "Published configuration delta update"
+                    );
+                }
+                SyncOutcome::Unchanged => {
+                    debug!(
+                        duration_ms = elapsed.as_millis(),
+                        "Reconcile completed (unchanged)"
+                    );
+                }
+            }
+        }
+        Err(err) => {
+            let elapsed = cycle_start.elapsed();
+            metrics.record_cycle_error(elapsed);
+            error!(
+                error = %err,
+                duration_ms = elapsed.as_millis(),
+                "Reconcile error (safe fallback, LKG preserved)"
+            );
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Check CLI arguments first before daemon bootstrap
     let args: Vec<String> = env::args().collect();
     if args.len() > 1 {
         let first = args[1].as_str();
@@ -38,16 +65,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // Force link retention for watermark in .rodata
     let _ = velda_core::provenance::watermark();
     let prov = velda_core::Provenance::current();
 
-    // Initialize pure non-blocking logging provider (reads VELDA_SYNC_LOG_LEVEL and VELDA_SYNC_LOG_FORMAT)
-    // WorkerGuard keeps the background worker thread alive and flushes on drop.
     let _log_guard = init_logger();
 
-    // Initialize pure metrics provider
-    let metrics = Arc::new(SyncMetrics::new());
+    let metrics = SyncMetrics::new();
 
     let storage_dir = env::var("VELDA_STORAGE_DIR")
         .map(PathBuf::from)
@@ -68,7 +91,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(PathBuf::from)
         .unwrap_or_else(|_| storage_dir.join("staging"));
 
-    // Initialize Provider based on acquisition mode
     let mode_str = env::var("VELDA_SYNC_MODE").unwrap_or_else(|_| "standalone".into());
     let (provider, mode_desc) = match mode_str.to_lowercase().as_str() {
         "control_plane" => {
@@ -122,7 +144,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stage = PreSyncStage::new(provider, staging_dir);
     let mut composition = SyncComposition::with_stage(stage, storage_dir, socket_path);
 
-    // Initial reconciliation pass
     let initial_start = Instant::now();
     match composition.reconcile().await {
         Ok(outcome) => {
@@ -147,7 +168,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // Set up shutdown signal listeners
     #[cfg(unix)]
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
 
@@ -165,34 +185,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 break;
             }
             _ = sleep(poll_interval) => {
-                let cycle_start = Instant::now();
-                match composition.reconcile().await {
-                    Ok(outcome) => {
-                        let elapsed = cycle_start.elapsed();
-                        metrics.record_cycle_success(&outcome, elapsed);
-                        match outcome {
-                            SyncOutcome::Updated { changed_domains } => {
-                                info!(
-                                    domains = ?changed_domains,
-                                    duration_ms = elapsed.as_millis(),
-                                    "Published configuration delta update"
-                                );
-                            }
-                            SyncOutcome::Unchanged => {
-                                debug!(duration_ms = elapsed.as_millis(), "Reconcile completed (unchanged)");
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        let elapsed = cycle_start.elapsed();
-                        metrics.record_cycle_error(elapsed);
-                        error!(
-                            error = %err,
-                            duration_ms = elapsed.as_millis(),
-                            "Reconcile error (safe fallback, LKG preserved)"
-                        );
-                    }
-                }
+                run_reconcile_cycle(&mut composition, &metrics).await;
             }
         }
 
@@ -203,34 +196,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 break;
             }
             _ = sleep(poll_interval) => {
-                let cycle_start = Instant::now();
-                match composition.reconcile().await {
-                    Ok(outcome) => {
-                        let elapsed = cycle_start.elapsed();
-                        metrics.record_cycle_success(&outcome, elapsed);
-                        match outcome {
-                            SyncOutcome::Updated { changed_domains } => {
-                                info!(
-                                    domains = ?changed_domains,
-                                    duration_ms = elapsed.as_millis(),
-                                    "Published configuration delta update"
-                                );
-                            }
-                            SyncOutcome::Unchanged => {
-                                debug!(duration_ms = elapsed.as_millis(), "Reconcile completed (unchanged)");
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        let elapsed = cycle_start.elapsed();
-                        metrics.record_cycle_error(elapsed);
-                        error!(
-                            error = %err,
-                            duration_ms = elapsed.as_millis(),
-                            "Reconcile error (safe fallback, LKG preserved)"
-                        );
-                    }
-                }
+                run_reconcile_cycle(&mut composition, &metrics).await;
             }
         }
     }

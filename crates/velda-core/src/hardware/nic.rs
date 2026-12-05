@@ -1,50 +1,22 @@
-//! NIC Hardware RSS & Ingress Hash Authority Probe (`velda_core::hardware::nic`).
-//!
-//! ```text
-//! ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                    INGRESS FLOW HASH AUTHORITY PROOF OBLIGATIONS                        │
-//! ├─────────────────────────────────────────────────────────────────────────────────────────┤
-//! │  Every non-loopback carrier NIC must prove ALL 4 conditions:                            │
-//! │    [1] Physical device with >= 2 RX queues (/sys/class/net/<if>/queues/rx-*)            │
-//! │    [2] RSS indirection table (ETHTOOL_GRSSH) spreads across >= 2 distinct rings         │
-//! │    [3] RPS disabled on every RX queue (no software re-steering away from IRQ CPU)       │
-//! │    [4] Queue IRQs pinned to >= 2 distinct CPUs covering all traffic worker cores        │
-//! │                                                                                         │
-//! │  All proven (and VELDA_INGRESS_HASH != software) ──► HardwareRss (SO_INCOMING_CPU)      │
-//! │  Any doubt / failure                             ──► Software    (SO_REUSEPORT hash)    │
-//! └─────────────────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
-/// Maximum CPU id (exclusive) representable in [`NicProfile::rx_cpu_mask`].
 pub const NIC_MAX_CPUS: usize = 1024;
 const MASK_WORDS: usize = NIC_MAX_CPUS / 64;
 
-/// Who owns the ingress flow-to-core decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IngressHashAuthority {
-    /// NIC hardware RSS is proven active and spreads flows over the RX IRQ CPUs.
     HardwareRss,
-    /// Kernel `SO_REUSEPORT` software hash distributes flows (safe default).
     Software,
 }
 
-/// Probed NIC ingress distribution profile (cold path, cached in `HardwareTopology`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NicProfile {
-    /// Which side hashes flows across cores.
     pub authority: IngressHashAuthority,
-    /// Number of interfaces whose RSS was verified.
     pub verified_interfaces: u8,
-    /// Smallest RX queue count among verified interfaces (0 when `Software`).
     pub rx_queues: u16,
-    /// Bitmask of CPUs that receive RX queue IRQs (empty when `Software`).
     pub rx_cpu_mask: [u64; MASK_WORDS],
-    /// Human-readable decision reason for logs.
     pub reason: &'static str,
 }
 
 impl NicProfile {
-    /// Software-authority profile with a reason.
     pub const fn software(reason: &'static str) -> Self {
         Self {
             authority: IngressHashAuthority::Software,
@@ -55,7 +27,6 @@ impl NicProfile {
         }
     }
 
-    /// `true` only when hardware RSS is proven AND its IRQ CPUs cover every given core.
     pub fn steers_all_cores(&self, cores: &[usize]) -> bool {
         self.authority == IngressHashAuthority::HardwareRss
             && !cores.is_empty()
@@ -70,9 +41,7 @@ fn mask_contains(mask: &[u64; MASK_WORDS], cpu: usize) -> bool {
     mask[cpu / 64] & (1u64 << (cpu % 64)) != 0
 }
 
-/// Parses a kernel CPU list such as `0-3,8,10-11` into a mask. `None` on any malformed token
-/// or CPU id `>= NIC_MAX_CPUS`.
-pub fn parse_cpu_list(list: &str) -> Option<[u64; MASK_WORDS]> {
+fn parse_cpu_list(list: &str) -> Option<[u64; MASK_WORDS]> {
     let mut mask = [0u64; MASK_WORDS];
     let list = list.trim();
     if list.is_empty() {
@@ -96,16 +65,14 @@ pub fn parse_cpu_list(list: &str) -> Option<[u64; MASK_WORDS]> {
     Some(mask)
 }
 
-/// `true` if the RSS indirection table maps flows onto at least two distinct RX rings.
-pub fn indirection_spreads(table: &[u32]) -> bool {
+fn indirection_spreads(table: &[u32]) -> bool {
     match table.first() {
         Some(&first) => table.iter().any(|&e| e != first),
         None => false,
     }
 }
 
-/// `true` if an IRQ action name looks like a per-queue data IRQ (not async/cmd/mgmt/event).
-pub fn is_queue_irq_name(name: &str) -> bool {
+fn is_queue_irq_name(name: &str) -> bool {
     const CONTROL: [&str; 11] = [
         "async", "cmd", "event", "mgmt", "mgmn", "pages", "ctrl", "config", "admin", "link", "err",
     ];
@@ -113,14 +80,12 @@ pub fn is_queue_irq_name(name: &str) -> bool {
     !CONTROL.iter().any(|c| lower.contains(c))
 }
 
-/// `true` if an `rps_cpus` hex mask (e.g. `00,00000000`) enables any CPU.
-pub fn rps_enabled(mask: &str) -> bool {
+fn rps_enabled(mask: &str) -> bool {
     mask.trim()
         .chars()
         .any(|c| c.is_ascii_hexdigit() && c != '0')
 }
 
-/// Probes NIC RSS. Always cheap and infallible: any doubt yields `Software`.
 pub fn probe_nic() -> NicProfile {
     if std::env::var("VELDA_INGRESS_HASH").is_ok_and(|v| v.eq_ignore_ascii_case("software")) {
         return NicProfile::software("forced by VELDA_INGRESS_HASH=software");
@@ -142,7 +107,6 @@ fn read_trim(path: &str) -> Option<String> {
         .map(|s| s.trim().to_owned())
 }
 
-/// Reads the RSS indirection table via `ETHTOOL_GRSSH` (unprivileged, read-only).
 #[cfg(target_os = "linux")]
 fn read_rss_indirection(iface: &str) -> Option<Vec<u32>> {
     #[repr(C)]
@@ -153,12 +117,12 @@ fn read_rss_indirection(iface: &str) -> Option<Vec<u32>> {
     }
     const SIOCETHTOOL: libc::c_ulong = 0x8946;
     const ETHTOOL_GRSSH: u32 = 0x46;
-    // struct ethtool_rxfh header: cmd, rss_context, indir_size, key_size, hfunc+rsvd8, rsvd32.
     const HEADER_WORDS: usize = 6;
 
     if iface.len() >= 16 {
         return None;
     }
+    // SAFETY: Standard POSIX `socket(2)` syscall with constant domain/type/protocol.
     let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
     if fd < 0 {
         return None;
@@ -172,24 +136,26 @@ fn read_rss_indirection(iface: &str) -> Option<Vec<u32>> {
         req.name[i] = b as libc::c_char;
     }
 
-    // Call 1: query table/key sizes.
     let mut hdr = [0u32; HEADER_WORDS];
     hdr[0] = ETHTOOL_GRSSH;
     req.data = hdr.as_mut_ptr() as *mut libc::c_void;
+    // SAFETY: `fd` is a valid socket and `req` carries a valid `ethtool_rxfh` header pointer.
     let ok1 = unsafe { libc::ioctl(fd, SIOCETHTOOL, &mut req) } == 0;
     let (indir_size, key_size) = (hdr[2] as usize, hdr[3] as usize);
     if !ok1 || indir_size == 0 || indir_size > 4096 || key_size > 1024 {
+        // SAFETY: `fd >= 0` is uniquely owned by this function and closed once.
         unsafe { libc::close(fd) };
         return None;
     }
 
-    // Call 2: fetch the table.
     let mut buf = vec![0u32; HEADER_WORDS + indir_size + key_size.div_ceil(4)];
     buf[0] = ETHTOOL_GRSSH;
     buf[2] = indir_size as u32;
     buf[3] = key_size as u32;
     req.data = buf.as_mut_ptr() as *mut libc::c_void;
+    // SAFETY: `buf` is sized to hold the 6-word header plus `indir_size` words and `key_size` bytes.
     let ok2 = unsafe { libc::ioctl(fd, SIOCETHTOOL, &mut req) } == 0;
+    // SAFETY: `fd >= 0` is uniquely owned by this function and closed once.
     unsafe { libc::close(fd) };
     if !ok2 {
         return None;
@@ -197,8 +163,6 @@ fn read_rss_indirection(iface: &str) -> Option<Vec<u32>> {
     Some(buf[HEADER_WORDS..HEADER_WORDS + indir_size].to_vec())
 }
 
-/// Returns the CPU mask of per-queue IRQs of the PCI/virtual device at `device_path`, and the
-/// number of such IRQs, or `None` if the layout cannot be proven.
 #[cfg(target_os = "linux")]
 fn queue_irq_cpus(device_path: &str) -> Option<([u64; MASK_WORDS], usize)> {
     let mut mask = [0u64; MASK_WORDS];
@@ -220,7 +184,8 @@ fn queue_irq_cpus(device_path: &str) -> Option<([u64; MASK_WORDS], usize)> {
             if !is_queue {
                 continue;
             }
-            // Effective affinity is where the IRQ really fires; smp_affinity may list many CPUs.
+            // QUIRK: `effective_affinity_list` reflects the single CPU where the IRQ actually fires;
+            // `smp_affinity_list` may list every online CPU.
             let list = read_trim(&format!("{irq_dir}/effective_affinity_list"))
                 .or_else(|| read_trim(&format!("{irq_dir}/smp_affinity_list")))?;
             let cpus = parse_cpu_list(&list)?;
@@ -233,7 +198,6 @@ fn queue_irq_cpus(device_path: &str) -> Option<([u64; MASK_WORDS], usize)> {
             return Some((mask, count));
         }
     }
-    // Fallback for Hyper-V / Azure synthetic VMBus channels (`channel_vp_mapping`: `<chan>:<cpu>`)
     if let Some(vp_map) = read_trim(&format!("{device_path}/channel_vp_mapping")) {
         for line in vp_map.lines() {
             if let Some((_, cpu_str)) = line.trim().split_once(':')
@@ -265,19 +229,14 @@ fn probe_linux() -> NicProfile {
         }
         let base = format!("/sys/class/net/{name}");
         if read_trim(&format!("{base}/carrier")).as_deref() != Some("1") {
-            continue; // no link: carries no traffic
+            continue;
         }
-        // Enslaved VF (e.g. Azure mlx5 VF under netvsc): packets are delivered via the master,
-        // which is verified using the VF's IRQs. The slave itself is not a delivery interface.
+        // QUIRK: Skip enslaved VFs (e.g. mlx5 VF under Azure netvsc); traffic is delivered via the master.
         if std::path::Path::new(&format!("{base}/master")).exists()
             && std::path::Path::new(&format!("{base}/device")).exists()
         {
             continue;
         }
-
-        // Virtual interfaces (docker0, virbr0, veth*, tun*) have no hardware /device symlink;
-        // skip them so local bridges do not disable RSS on physical NICs. If only virtual
-        // interfaces exist (e.g. inside a container), `verified` stays 0 -> Software fallback.
         if !std::path::Path::new(&format!("{base}/device")).exists() {
             continue;
         }
@@ -304,7 +263,6 @@ fn probe_linux() -> NicProfile {
             _ => return NicProfile::software("RSS indirection table missing or not spreading"),
         }
 
-        // IRQ source: lower (VF) devices when present (netvsc), otherwise the NIC's own device.
         let lowers: Vec<String> = std::fs::read_dir(&base)
             .map(|d| {
                 d.filter_map(Result::ok)
@@ -357,11 +315,6 @@ fn probe_linux() -> NicProfile {
     }
 }
 
-/// Returns the CPU core to bind via `SO_INCOMING_CPU` for `worker_id`, or `None` when the kernel
-/// software hash must stay in charge.
-///
-/// Reads the *real* physical core from the worker registry (never `worker_id % cpus`) and requires
-/// hardware RSS to cover every registered traffic core, so no worker can be starved.
 pub fn ingress_steering_cpu(worker_id: usize) -> Option<usize> {
     let nic = &super::global_hardware_topology().nic;
     if nic.authority != IngressHashAuthority::HardwareRss {
@@ -380,7 +333,6 @@ pub fn ingress_steering_cpu(worker_id: usize) -> Option<usize> {
         .collect();
     let cores: Vec<usize> = traffic.iter().map(|w| w.core_id).collect();
     let mine = traffic.iter().find(|w| w.id.0 as usize == worker_id)?;
-    // Every worker needs its own distinct core, otherwise SO_INCOMING_CPU would double-book one.
     let mut sorted = cores.clone();
     sorted.sort_unstable();
     sorted.dedup();
@@ -427,16 +379,12 @@ mod tests {
     }
 
     #[test]
-    fn software_profile_never_steers() {
-        let p = NicProfile::software("test");
+    fn steers_all_cores() {
+        let mut p = NicProfile::software("test");
         assert!(!p.steers_all_cores(&[0]));
-    }
 
-    #[test]
-    fn steering_requires_full_core_coverage() {
-        let mut p = NicProfile::software("t");
         p.authority = IngressHashAuthority::HardwareRss;
-        p.rx_cpu_mask[0] = 0b0011; // IRQs on CPU 0,1 only
+        p.rx_cpu_mask[0] = 0b0011;
         assert!(p.steers_all_cores(&[0, 1]));
         assert!(!p.steers_all_cores(&[0, 1, 2, 3]));
         assert!(!p.steers_all_cores(&[]));

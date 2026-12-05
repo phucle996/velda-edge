@@ -1,13 +1,3 @@
-//! Phase 2: DNS Server Connect Phase.
-//!
-//! Responsible for managing upstream DNS nameserver destinations, resolving their
-//! target addresses (via direct IP, `/etc/hosts`, or public bootstrap lookup), and
-//! validating / managing UDP/TCP socket connectivity.
-//!
-//! Invariant:
-//! Zero hardcoded public DNS addresses. Upstream nameservers are resolved explicitly
-//! from direct IP addresses, configured host+port targets, or local static hosts bootstrap.
-
 use std::fmt;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::str::FromStr;
@@ -15,33 +5,24 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::dns::bootstrap::HostsFileSource;
+use crate::dns::normalize_host;
 use crate::error::{DiscoveryError, Result};
 
-/// Trait contract for providing upstream DNS nameservers.
 pub trait DnsServerProvider: Send + Sync + 'static {
-    /// Returns the ordered list of upstream DNS nameservers to query.
     fn servers(&self) -> &[SocketAddr];
 }
 
-/// Representation of a DNS server target prior to address resolution.
-///
-/// Can be configured as a direct IP address, a domain/hostname with port,
-/// or parsed from standard string formats (`"10.96.0.10:53"`, `"dns.google:53"`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DnsServerTarget {
-    /// Direct IP socket address (zero lookup required).
     Ip(SocketAddr),
-    /// Domain/hostname with port (resolves via `/etc/hosts` or public bootstrap lookup).
     Host { host: String, port: u16 },
 }
 
 impl DnsServerTarget {
-    /// Constructs a target from a concrete socket address.
     pub fn from_ip(addr: SocketAddr) -> Self {
         Self::Ip(addr)
     }
 
-    /// Constructs a target from a host and port.
     pub fn from_host_port(host: impl Into<String>, port: u16) -> Self {
         let host_str = host.into();
         if let Ok(ip) = host_str.parse::<IpAddr>() {
@@ -54,92 +35,70 @@ impl DnsServerTarget {
         }
     }
 
-    /// Resolves this target into a concrete [`SocketAddr`] for network connectivity.
-    ///
-    /// Resolution Order:
-    /// 1. Direct IP: If already an IP or parses as an IP, returns immediately with zero I/O.
-    /// 2. `/etc/hosts`: Checks the provided [`HostsFileSource`] for local static resolution.
-    /// 3. Public Bootstrap: Falls back to system resolver (`ToSocketAddrs`) for public domains.
     pub fn resolve(&self, hosts: Option<&HostsFileSource>) -> Result<SocketAddr> {
-        match self {
-            Self::Ip(addr) => Ok(*addr),
-            Self::Host { host, port } => {
-                // If the host string is an IP literal, return directly
-                if let Ok(ip) = host.parse::<IpAddr>() {
-                    return Ok(SocketAddr::new(ip, *port));
-                }
+        let (host, port) = match self {
+            Self::Ip(addr) => return Ok(*addr),
+            Self::Host { host, port } => (host, *port),
+        };
 
-                // 1. Check local static hosts file first
-                let key = host.to_lowercase();
-                if let Some(hosts_source) = hosts
-                    && let Some(ips) = hosts_source.lookup(&key)
-                    && let Some(&ip) = ips.first()
-                {
-                    return Ok(SocketAddr::new(ip, *port));
-                }
-
-                // 2. Fallback to public domain / bootstrap system resolution
-                let addr_str = format!("{}:{}", host, port);
-                match addr_str.to_socket_addrs() {
-                    Ok(mut iter) => {
-                        if let Some(addr) = iter.next() {
-                            Ok(addr)
-                        } else {
-                            Err(DiscoveryError::ServerTargetResolutionFailed {
-                                target: addr_str,
-                                reason: "bootstrap DNS resolution returned no addresses".into(),
-                            })
-                        }
-                    }
-                    Err(e) => Err(DiscoveryError::ServerTargetResolutionFailed {
-                        target: addr_str,
-                        reason: format!("bootstrap resolution failed: {e}"),
-                    }),
-                }
-            }
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return Ok(SocketAddr::new(ip, port));
         }
+
+        let key = normalize_host(host);
+        if let Some(hosts_source) = hosts
+            && let Some(&ip) = hosts_source
+                .lookup(key.as_ref())
+                .and_then(|ips| ips.first())
+        {
+            return Ok(SocketAddr::new(ip, port));
+        }
+
+        let addr_str = format!("{host}:{port}");
+        let mut iter = addr_str.to_socket_addrs().map_err(|e| {
+            DiscoveryError::ServerTargetResolutionFailed {
+                target: addr_str.clone(),
+                reason: format!("bootstrap resolution failed: {e}"),
+            }
+        })?;
+        iter.next()
+            .ok_or_else(|| DiscoveryError::ServerTargetResolutionFailed {
+                target: addr_str,
+                reason: "bootstrap DNS resolution returned no addresses".into(),
+            })
     }
 
-    /// Resolves this target into a concrete [`SocketAddr`] asynchronously.
-    ///
-    /// Uses `tokio::net::lookup_host` for public
-    /// domain resolution to prevent blocking Tokio executor worker threads.
     pub async fn resolve_async(&self, hosts: Option<&HostsFileSource>) -> Result<SocketAddr> {
-        match self {
-            Self::Ip(addr) => Ok(*addr),
-            Self::Host { host, port } => {
-                if let Ok(ip) = host.parse::<IpAddr>() {
-                    return Ok(SocketAddr::new(ip, *port));
-                }
+        let (host, port) = match self {
+            Self::Ip(addr) => return Ok(*addr),
+            Self::Host { host, port } => (host, *port),
+        };
 
-                let key = host.to_lowercase();
-                if let Some(hosts_source) = hosts
-                    && let Some(ips) = hosts_source.lookup(&key)
-                    && let Some(&ip) = ips.first()
-                {
-                    return Ok(SocketAddr::new(ip, *port));
-                }
-
-                let target_label = format!("{}:{}", host, port);
-                match tokio::net::lookup_host((host.as_str(), *port)).await {
-                    Ok(mut iter) => {
-                        if let Some(addr) = iter.next() {
-                            Ok(addr)
-                        } else {
-                            Err(DiscoveryError::ServerTargetResolutionFailed {
-                                target: target_label,
-                                reason: "async bootstrap DNS resolution returned no addresses"
-                                    .into(),
-                            })
-                        }
-                    }
-                    Err(e) => Err(DiscoveryError::ServerTargetResolutionFailed {
-                        target: target_label,
-                        reason: format!("async bootstrap resolution failed: {e}"),
-                    }),
-                }
-            }
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return Ok(SocketAddr::new(ip, port));
         }
+
+        let key = normalize_host(host);
+        if let Some(hosts_source) = hosts
+            && let Some(&ip) = hosts_source
+                .lookup(key.as_ref())
+                .and_then(|ips| ips.first())
+        {
+            return Ok(SocketAddr::new(ip, port));
+        }
+
+        let target_label = format!("{host}:{port}");
+        let mut iter = tokio::net::lookup_host((host.as_str(), port))
+            .await
+            .map_err(|e| DiscoveryError::ServerTargetResolutionFailed {
+                target: target_label.clone(),
+                reason: format!("async bootstrap resolution failed: {e}"),
+            })?;
+        iter.next()
+            .ok_or_else(|| DiscoveryError::ServerTargetResolutionFailed {
+                target: target_label,
+                reason: "async bootstrap DNS resolution returned no addresses".into(),
+            })
     }
 }
 
@@ -149,12 +108,10 @@ impl FromStr for DnsServerTarget {
     fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
         let trimmed = s.trim();
 
-        // 1. Direct SocketAddr check (e.g. "127.0.0.1:53" or "[::1]:53")
         if let Ok(addr) = trimmed.parse::<SocketAddr>() {
             return Ok(Self::Ip(addr));
         }
 
-        // 2. Host:Port check (port must be explicitly specified)
         if let Some((host, port_str)) = trimmed.rsplit_once(':') {
             let port = port_str.parse::<u16>().map_err(|e| {
                 DiscoveryError::ServerTargetResolutionFailed {
@@ -178,7 +135,6 @@ impl FromStr for DnsServerTarget {
             });
         }
 
-        // 3. No port provided -> Strict failure. Do not fall back to any default port.
         Err(DiscoveryError::ServerTargetResolutionFailed {
             target: s.to_string(),
             reason: "port is strictly required for DNS server (expected 'host:port' or 'ip:port')"
@@ -196,7 +152,6 @@ impl fmt::Display for DnsServerTarget {
     }
 }
 
-// Custom Serde serialization / deserialization to accept either JSON string or object
 impl Serialize for DnsServerTarget {
     fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
     where
@@ -239,7 +194,6 @@ impl<'de> Deserialize<'de> for DnsServerTarget {
     }
 }
 
-/// An active upstream DNS server entity with a confirmed network socket address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DnsServer {
     target: DnsServerTarget,
@@ -247,15 +201,11 @@ pub struct DnsServer {
 }
 
 impl DnsServer {
-    /// Resolves a target against the provided `/etc/hosts` and creates a `DnsServer`.
     pub fn new(target: DnsServerTarget, hosts: Option<&HostsFileSource>) -> Result<Self> {
         let address = target.resolve(hosts)?;
         Ok(Self { target, address })
     }
 
-    /// Resolves a target asynchronously against the provided `/etc/hosts` and creates a `DnsServer`.
-    ///
-    /// Async constructor; name resolution must not block a Tokio worker.
     pub async fn new_async(
         target: DnsServerTarget,
         hosts: Option<&HostsFileSource>,
@@ -264,7 +214,6 @@ impl DnsServer {
         Ok(Self { target, address })
     }
 
-    /// Creates a `DnsServer` directly from a verified `SocketAddr`.
     pub fn from_ip(address: SocketAddr) -> Self {
         Self {
             target: DnsServerTarget::Ip(address),
@@ -272,27 +221,23 @@ impl DnsServer {
         }
     }
 
-    /// Creates a `DnsServer` with explicit target and resolved socket address.
     pub fn from_target_and_addr(target: DnsServerTarget, address: SocketAddr) -> Self {
         Self { target, address }
     }
 
-    /// Returns the resolved socket address of the nameserver.
     pub fn address(&self) -> SocketAddr {
         self.address
     }
 
-    /// Returns the configuration target of the nameserver.
     pub fn target(&self) -> &DnsServerTarget {
         &self.target
     }
 
-    /// Connects a UDP socket to this DNS server to verify route/network connectivity.
     pub async fn connect_udp(&self) -> Result<tokio::net::UdpSocket> {
         let bind_addr: SocketAddr = if self.address.is_ipv6() {
-            "[::]:0".parse().unwrap()
+            SocketAddr::from(([0u16; 8], 0))
         } else {
-            "0.0.0.0:0".parse().unwrap()
+            SocketAddr::from(([0u8; 4], 0))
         };
 
         let socket = tokio::net::UdpSocket::bind(bind_addr).await.map_err(|e| {
@@ -314,7 +259,6 @@ impl DnsServer {
     }
 }
 
-/// Static DNS server provider holding pre-resolved nameserver destinations.
 #[derive(Debug, Clone, Default)]
 pub struct StaticServerProvider {
     servers: Vec<DnsServer>,
@@ -322,7 +266,6 @@ pub struct StaticServerProvider {
 }
 
 impl StaticServerProvider {
-    /// Constructs a provider from a list of resolved `DnsServer` entities.
     pub fn new(servers: Vec<DnsServer>) -> Self {
         let cached_addrs = servers.iter().map(|s| s.address()).collect();
         Self {
@@ -331,13 +274,11 @@ impl StaticServerProvider {
         }
     }
 
-    /// Constructs a provider from concrete socket addresses.
     pub fn from_addresses(addrs: Vec<SocketAddr>) -> Self {
         let servers = addrs.into_iter().map(DnsServer::from_ip).collect();
         Self::new(servers)
     }
 
-    /// Constructs a provider by resolving multiple targets with an optional `/etc/hosts` table.
     pub fn from_targets(
         targets: &[DnsServerTarget],
         hosts: Option<&HostsFileSource>,
@@ -350,9 +291,6 @@ impl StaticServerProvider {
         Ok(Self::new(servers))
     }
 
-    /// Constructs a provider asynchronously by resolving multiple targets with an optional `/etc/hosts` table.
-    ///
-    /// Async variant; resolves targets without blocking Tokio worker threads.
     pub async fn from_targets_async(
         targets: &[DnsServerTarget],
         hosts: Option<&HostsFileSource>,
@@ -365,7 +303,6 @@ impl StaticServerProvider {
         Ok(Self::new(servers))
     }
 
-    /// Returns references to the resolved DNS server entities.
     pub fn servers_list(&self) -> &[DnsServer] {
         &self.servers
     }
@@ -406,38 +343,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_target_from_ip_and_resolution() {
+    fn target_resolve() {
         let ip_addr: SocketAddr = "10.96.0.10:53".parse().unwrap();
-        let target = DnsServerTarget::from_ip(ip_addr);
+        assert_eq!(
+            DnsServerTarget::from_ip(ip_addr).resolve(None).unwrap(),
+            ip_addr
+        );
 
-        // Immediate resolution without hosts file
-        let resolved = target.resolve(None).unwrap();
-        assert_eq!(resolved, ip_addr);
-    }
-
-    #[test]
-    fn test_target_from_host_with_hosts_file() {
-        let hosts_content = "192.168.10.5 coredns.internal\n";
-        let hosts = HostsFileSource::from_content(hosts_content);
-
-        let target = DnsServerTarget::from_host_port("coredns.internal", 5353);
-        let resolved = target.resolve(Some(&hosts)).unwrap();
+        let hosts = HostsFileSource::from_content("192.168.10.5 coredns.internal\n");
+        let resolved = DnsServerTarget::from_host_port("coredns.internal", 5353)
+            .resolve(Some(&hosts))
+            .unwrap();
         assert_eq!(resolved, "192.168.10.5:5353".parse().unwrap());
+
+        let literal = DnsServerTarget::from_host_port("172.16.0.2", 53)
+            .resolve(None)
+            .unwrap();
+        assert_eq!(literal, "172.16.0.2:53".parse().unwrap());
     }
 
     #[test]
-    fn test_target_ip_literal_in_host_field() {
-        let target = DnsServerTarget::from_host_port("172.16.0.2", 53);
-        let resolved = target.resolve(None).unwrap();
-        assert_eq!(resolved, "172.16.0.2:53".parse().unwrap());
-    }
-
-    #[test]
-    fn test_target_from_str() {
+    fn target_from_str() {
         let target1: DnsServerTarget = "10.0.0.1:53".parse().unwrap();
         assert_eq!(target1, DnsServerTarget::Ip("10.0.0.1:53".parse().unwrap()));
 
-        // Missing port must fail strictly (no default port fallback)
         let no_port_ip = "10.0.0.1".parse::<DnsServerTarget>();
         assert!(no_port_ip.is_err());
 
@@ -455,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn test_serde_json_deserialization() {
+    fn target_serde() {
         let json_obj = r#"{"host": "coredns.internal", "port": 53}"#;
         let target: DnsServerTarget = serde_json::from_str(json_obj).unwrap();
         assert_eq!(
@@ -475,7 +404,7 @@ mod tests {
     }
 
     #[test]
-    fn test_static_server_provider() {
+    fn static_server_provider() {
         let hosts = HostsFileSource::from_content("10.0.1.1 dns1.local\n10.0.1.2 dns2.local");
         let targets = vec![
             DnsServerTarget::from_ip("127.0.0.1:53".parse().unwrap()),
@@ -490,7 +419,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_dns_server_connect_udp() {
+    async fn connect_udp() {
         let dummy = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let dummy_addr = dummy.local_addr().unwrap();
 

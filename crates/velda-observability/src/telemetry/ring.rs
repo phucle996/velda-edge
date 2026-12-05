@@ -1,38 +1,14 @@
-//! Pre-Allocated 64-Byte Aligned SPSC Ring Buffer (`velda_observability::telemetry::ring`).
-//!
-//! ```text
-//!   FRONTLINE TRAFFIC WORKER (Core-Local Hot Path)     SHADOW LOGISTICS WORKER (SCHED_IDLE)
-//!  ┌──────────────────────────────────────────────┐   ┌─────────────────────────────────────────────┐
-//!  │ TelemetryRecord (256B, 4 Cache Lines)        │   │ 1. Non-Temporal Load (_mm256_stream_load)   │
-//!  │   │                                          │   │    Bypass L1d for consumed ring slots       │
-//!  │   ▼                                          │   │      │                                      │
-//!  │ Non-Temporal Store (_mm256_stream) + sfence  │   │      ▼                                      │
-//!  │ Bypass L1d through WC Buffers to L3/RAM      │   │ 2. Non-Temporal Store (_mm256_stream)       │
-//!  └──────────────────────┬───────────────────────┘   │    Bypass L1d directly to L3/RAM + sfence   │
-//!                         │                           └──────────────────────┬──────────────────────┘
-//!                         ▼                                                  │
-//!          ┌────────────────────────── SPSC Ring Buffer ─────────────────────┴────────┐
-//!          │ Slot 0 │ Slot 1 │ Slot 2 │ ... │ Slot N-1 (2MB HugePage / Contig mmap)   │
-//!          └──────────────────────────────────────────────────────────────────────────┘
-//!                                                                            │
-//!                                                                            ▼
-//!                                                           Stage into L2 via _MM_HINT_T1 (Skip L1d)
-//!                                                           Process 256B Record Window in Registers
-//! ```
-
 use std::cell::UnsafeCell;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use velda_core::buffer::slab::{ArenaBackingKind, ContiguousArena};
+use velda_core::buffer::slab::ContiguousArena;
 use velda_core::lut::InternalStatus;
 
 use super::record::{BATCH_FLAG_HAS_ERRORS, TelemetryBatchSummary, TelemetryRecord};
 
-/// Default per-core SPSC ring capacity (8192 records × 256B = 2 MB = 1 Linux HugePage per core).
 pub const DEFAULT_CORE_RING_CAPACITY: usize = 8192;
 
-/// Immutable hot geometry (Cache Line 0: `0..64` B).
 #[repr(C, align(64))]
 struct RingGeometry {
     capacity: usize,
@@ -40,7 +16,6 @@ struct RingGeometry {
     base: NonNull<UnsafeCell<TelemetryRecord>>,
 }
 
-/// Producer-owned cache line (`64..128` B): written exclusively by the core's Frontline worker.
 #[repr(C, align(64))]
 struct ProducerLine {
     head: AtomicUsize,
@@ -48,24 +23,17 @@ struct ProducerLine {
     dropped: AtomicU64,
 }
 
-/// Consumer-owned cache line (`128..192` B): written exclusively by the Shadow Logistics worker.
 #[repr(C, align(64))]
 struct ConsumerLine {
     tail: AtomicUsize,
     cached_head: AtomicUsize,
 }
 
-/// Cold OS arena ownership (`192..256` B): touched only on init, diagnostics, and Drop.
 #[repr(C, align(64))]
 struct ArenaSlot(ContiguousArena);
 
-/// Pre-allocated per-core Single-Producer Single-Consumer (SPSC) 256-byte (`4 × 64B`) ring buffer.
-///
-/// Packs into exactly 4 CPU cache lines (256 bytes, `shl idx, 8` indexing) with strict producer/
-/// consumer line isolation to prevent false sharing, backed by [`ContiguousArena`] (2 MB
-/// `MAP_HUGETLB` -> single contiguous 2 MB-aligned `mmap` -> 4 KB page-aligned heap).
 #[repr(C, align(64))]
-pub struct SpscTelemetryRing {
+pub(crate) struct SpscTelemetryRing {
     geo: RingGeometry,
     producer: ProducerLine,
     consumer: ConsumerLine,
@@ -75,15 +43,17 @@ pub struct SpscTelemetryRing {
 const _: () = assert!(std::mem::size_of::<SpscTelemetryRing>() == 256);
 const _: () = assert!(std::mem::align_of::<SpscTelemetryRing>() == 64);
 
+// SAFETY: Single-producer / single-consumer slot ownership is synchronized via Release/Acquire
+// on `producer.head` and `consumer.tail`, and `arena` backs `geo.base` for the struct's lifetime.
 unsafe impl Send for SpscTelemetryRing {}
+// SAFETY: Producer and consumer touch disjoint ring indices synchronized by `head`/`tail` atomics.
 unsafe impl Sync for SpscTelemetryRing {}
 
 impl SpscTelemetryRing {
-    pub fn new(capacity: usize) -> Self {
+    pub(crate) fn new(capacity: usize) -> Self {
         let cap = capacity.max(64).next_power_of_two();
         let mask = cap - 1;
         let total_bytes = cap * std::mem::size_of::<TelemetryRecord>();
-        // ContiguousArena aligns to >= 4KB (or 2MB HugePage) and pre-touches every page.
         let arena = ContiguousArena::new(total_bytes);
         let base_ptr = arena.as_mut_ptr() as *mut UnsafeCell<TelemetryRecord>;
         debug_assert!((base_ptr as usize) & 63 == 0);
@@ -108,12 +78,6 @@ impl SpscTelemetryRing {
         }
     }
 
-    /// Returns the OS memory backing strategy active for this ring arena.
-    #[inline]
-    pub fn backing_kind(&self) -> ArenaBackingKind {
-        self.arena.0.backing_kind()
-    }
-
     #[cold]
     #[inline(never)]
     fn check_full_or_drop(&self, head: usize) -> bool {
@@ -126,10 +90,8 @@ impl SpscTelemetryRing {
         false
     }
 
-    /// Writes a 256-byte [`TelemetryRecord`] into the SPSC ring using Non-Temporal Streaming Stores
-    /// (`VMOVNTDQ` / `MOVNTDQ` + `_mm_sfence()`) to bypass L1d cache allocation ("L1 is gold").
     #[inline(always)]
-    pub fn push(&self, record: &TelemetryRecord) -> bool {
+    pub(crate) fn push(&self, record: &TelemetryRecord) -> bool {
         let head = self.producer.head.load(Ordering::Relaxed);
         let tail = self.producer.cached_tail.load(Ordering::Relaxed);
 
@@ -138,6 +100,8 @@ impl SpscTelemetryRing {
         }
 
         let idx = head & self.geo.mask;
+        // SAFETY: `idx < self.geo.capacity`, the ring is not full so producer has exclusive write
+        // access to slot `idx`, and both `record` and `dst` are 64-byte aligned 256-byte structs.
         unsafe {
             let dst = (*self.geo.base.as_ptr().add(idx)).get();
             debug_assert!((dst as usize) & 63 == 0);
@@ -145,8 +109,6 @@ impl SpscTelemetryRing {
             #[cfg(target_arch = "x86_64")]
             {
                 use core::arch::x86_64::*;
-                // Evaluated at compile-time (target-cpu=x86-64-v3 defines avx2 statically in .cargo/config.toml).
-                // Eliminates dynamic CPUID cache lookups (_RNvNtNtCs...CACHE@GOTPCREL) and branch tests on the hot path.
                 if cfg!(target_feature = "avx2") {
                     let s = record as *const TelemetryRecord as *const __m256i;
                     let d = dst as *mut __m256i;
@@ -191,9 +153,8 @@ impl SpscTelemetryRing {
         true
     }
 
-    /// Discards all queued records in $\mathcal{O}(1)$ when no exporter plugins are active.
     #[inline]
-    pub fn discard_all(&self) -> usize {
+    pub(crate) fn discard_all(&self) -> usize {
         let tail = self.consumer.tail.load(Ordering::Relaxed);
         let head = self.producer.head.load(Ordering::Acquire);
         let count = head.wrapping_sub(tail);
@@ -204,36 +165,7 @@ impl SpscTelemetryRing {
         count
     }
 
-    /// Drains up to `max_records` from the ring using a Full Non-Temporal Pipeline:
-    /// - Non-Temporal Streaming Loads (`VMOVNTDQA` / `MOVNTDQA`) from the ring buffer.
-    /// - Non-Temporal Streaming Stores (`VMOVNTDQ` / `MOVNTDQ` + `_mm_sfence()`) to the output batch.
-    /// - `_MM_HINT_T1` L2/L3 cache prefetch lookahead.
-    ///
-    /// # Microarchitectural Rationale ("L1 is Gold")
-    /// Shadow Workers drain up to 4,096 records (1 MB of memory) in a single burst on the same core
-    /// as the Frontline serving worker.
-    /// Because each log record is read exactly once and then discarded from the ring buffer,
-    /// regular memory loads or stores would pull 1 MB of dead ring slots through L1d and tie up LFBs,
-    /// evicting 100% of L1d (32–48 KB) and thrashing L2, which stalls sibling frontline serving threads.
-    ///
-    /// By using both `_mm256_stream_load_si256` (`VMOVNTDQA`) and `_mm256_stream_si256` (`VMOVNTDQ`):
-    /// - Read path: Data streams directly from L3/RAM through CPU Line Fill Buffers (LFB) into vector registers,
-    ///   completely bypassing L1d cache allocation for the consumed ring slots.
-    /// - Write path: Data writes directly through CPU Write-Combining buffers to L3/RAM without allocating
-    ///   L1d cache lines for the newly allocated batch slice.
-    /// - `_mm_sfence()` enforces that all streaming stores are flushed and globally visible before
-    ///   the batch `Arc` is enqueued for exporter subscribers.
-    ///
-    /// Drains available records directly into a pre-allocated `target` vector from the memory pool.
-    ///
-    /// Guarantees 0 heap allocations and 0 deallocations during batch draining.
-    pub fn drain_batch_into(&self, target: &mut Vec<TelemetryRecord>, max_records: usize) -> usize {
-        self.drain_batch_into_with_summary(target, max_records).0
-    }
-
-    /// Drains up to `max_records` from this core's SPSC ring using Non-Temporal streaming copy
-    /// and returns `(drained_count, TelemetryBatchSummary)` for cache-line header stamping.
-    pub fn drain_batch_into_with_summary(
+    pub(crate) fn drain_batch_into_with_summary(
         &self,
         target: &mut Vec<TelemetryRecord>,
         max_records: usize,
@@ -255,7 +187,6 @@ impl SpscTelemetryRing {
         target.clear();
         let spare = target.spare_capacity_mut();
 
-        // Hoist immutable ring geometry outside the drain loop so LLVM pins both in registers.
         let mask = self.geo.mask;
         let base = self.geo.base.as_ptr();
 
@@ -271,6 +202,7 @@ impl SpscTelemetryRing {
             #[cfg(target_arch = "x86_64")]
             if i + 4 < to_take {
                 let prefetch_idx = tail.wrapping_add(i + 4) & mask;
+                // SAFETY: `prefetch_idx < capacity` and `_mm_prefetch` is a non-faulting hint.
                 unsafe {
                     use core::arch::x86_64::*;
                     let slot = (*base.add(prefetch_idx)).get() as *const i8;
@@ -281,21 +213,21 @@ impl SpscTelemetryRing {
                 }
             }
 
+            // SAFETY: `idx < capacity` and `head` Acquire load published slot `idx` for consumer read.
             let src = unsafe { (*base.add(idx)).get() };
             let dst = slot_uninit.as_mut_ptr();
 
-            // Both src (slot in 4KB/2MB aligned ring arena) and dst (element in Vec<TelemetryRecord>)
-            // are strictly 64-byte aligned due to #[repr(C, align(64))].
             debug_assert!((src as usize) & 63 == 0);
             debug_assert!((dst as usize) & 63 == 0);
 
             #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+            // SAFETY: `src` and `dst` are 64-byte aligned, non-overlapping 256-byte `TelemetryRecord`
+            // slots; AVX2 is enabled at compile time and `src` was initialized by the producer.
             let (ts_ns, rx_tx, url_len, status_raw) = unsafe {
                 use core::arch::x86_64::*;
                 let s = src as *const __m256i;
                 let d = dst as *mut __m256i;
 
-                // 1. Non-Temporal Streaming Loads (VMOVNTDQA): bypasses L1d cache for consumed slots.
                 let v0 = _mm256_stream_load_si256(s);
                 let v1 = _mm256_stream_load_si256(s.add(1));
                 let v2 = _mm256_stream_load_si256(s.add(2));
@@ -305,9 +237,6 @@ impl SpscTelemetryRing {
                 let v6 = _mm256_stream_load_si256(s.add(6));
                 let v7 = _mm256_stream_load_si256(s.add(7));
 
-                // Extract summary scalars from already-loaded AVX2 registers (0 extra RAM loads):
-                // v1 (bytes 32..64): [ingress_time_nanos, bytes_rx|bytes_tx, upstream_ip|..., ...|status|_pad]
-                // v2 (bytes 64..96): [ua_major|rpc_flags|ua_fam|ua_os|url_len, ...]
                 let ts_ns = _mm256_extract_epi64::<0>(v1) as u64;
                 let io_w = _mm256_extract_epi64::<1>(v1) as u64;
                 let rx = (io_w & 0xFFFF_FFFF) as u32;
@@ -317,7 +246,6 @@ impl SpscTelemetryRing {
                 let cl1_w0 = _mm256_extract_epi64::<0>(v2) as u64;
                 let url_len = ((cl1_w0 >> 48) & 0xFFFF) as u32;
 
-                // 2. Non-Temporal Streaming Stores (VMOVNTDQ): writes destination batch directly to L3/RAM.
                 _mm256_stream_si256(d, v0);
                 _mm256_stream_si256(d.add(1), v1);
                 _mm256_stream_si256(d.add(2), v2);
@@ -331,6 +259,8 @@ impl SpscTelemetryRing {
             };
 
             #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+            // SAFETY: `src` and `dst` are 64-byte aligned, non-overlapping 256-byte `TelemetryRecord`
+            // slots; SSE2 is baseline on x86_64 and `src` was initialized by the producer.
             let (ts_ns, rx_tx, url_len, status_raw) = unsafe {
                 use core::arch::x86_64::*;
                 let rec = &*src;
@@ -350,6 +280,7 @@ impl SpscTelemetryRing {
             };
 
             #[cfg(not(target_arch = "x86_64"))]
+            // SAFETY: `src` is an initialized ring slot and `dst` is a disjoint writable slot.
             let (ts_ns, rx_tx, url_len, status_raw) = unsafe {
                 let rec = &*src;
                 let summary_tuple = (
@@ -374,6 +305,7 @@ impl SpscTelemetryRing {
         }
 
         #[cfg(target_arch = "x86_64")]
+        // SAFETY: SSE2 `_mm_sfence` orders the non-temporal streaming stores before exposing `target`.
         unsafe {
             use core::arch::x86_64::_mm_sfence;
             _mm_sfence();
@@ -404,13 +336,7 @@ impl SpscTelemetryRing {
         (to_take, summary)
     }
 
-    /// Drains available records into a freshly allocated vector (convenience wrapper around [`Self::drain_batch_into_with_summary`]).
-    pub fn drain_batch(&self, max_records: usize) -> Vec<TelemetryRecord> {
-        self.drain_batch_with_summary(max_records).0
-    }
-
-    /// Drains available records into a freshly allocated vector along with its [`TelemetryBatchSummary`].
-    pub fn drain_batch_with_summary(
+    pub(crate) fn drain_batch_with_summary(
         &self,
         max_records: usize,
     ) -> (Vec<TelemetryRecord>, TelemetryBatchSummary) {
@@ -419,24 +345,13 @@ impl SpscTelemetryRing {
         (out, summary)
     }
 
-    /// Consumer-side snapshot of currently buffered records waiting to be drained.
     #[inline]
-    pub fn pending_count(&self) -> usize {
-        let tail = self.consumer.tail.load(Ordering::Relaxed);
-        let head = self.producer.head.load(Ordering::Acquire);
-        self.consumer.cached_head.store(head, Ordering::Relaxed);
-        head.wrapping_sub(tail)
-    }
-
-    /// Returns total number of records pushed onto this core's SPSC ring.
-    #[inline]
-    pub fn emitted_count(&self) -> u64 {
+    pub(crate) fn emitted_count(&self) -> u64 {
         self.producer.head.load(Ordering::Relaxed) as u64
     }
 
-    /// Returns total number of records dropped due to ring saturation on this core.
     #[inline]
-    pub fn dropped_count(&self) -> u64 {
+    pub(crate) fn dropped_count(&self) -> u64 {
         self.producer.dropped.load(Ordering::Relaxed)
     }
 }

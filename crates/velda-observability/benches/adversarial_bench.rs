@@ -1,11 +1,3 @@
-//! Adversarial, Fault-Tolerance & Stress Benchmark Suite for `velda-observability`.
-//!
-//! Evaluates resilience under hostile, erratic, and extreme traffic patterns:
-//! 1. HTTP/2 Rapid Reset Flood Attack (5,000,000 RST_STREAM frames)
-//! 2. Extreme Status Code & Pipeline Hopping Fuzzing (5,000,000 unpredictable ops)
-//! 3. Mass Eviction Storm & Extreme Lifespan Skew (2,000,000 evictions)
-//! 4. Rapid Flapping & Connection Oscillation Storm (2,000,000 chaotic cycles)
-
 mod common;
 
 use std::time::Instant;
@@ -13,10 +5,6 @@ use std::time::Instant;
 use common::{FastRng, format_throughput};
 use velda_core::lut::PipeKind;
 use velda_observability::{EvictionReason, MetricsStore, StreamCompletion};
-
-// ============================================================================
-// Stage 1: HTTP/2 Rapid Reset Flood Attack Simulation
-// ============================================================================
 
 fn bench_rapid_reset_flood() {
     println!("### 1. HTTP/2 Rapid Reset Flood Attack Simulation (5,000,000 ops)\n");
@@ -34,13 +22,10 @@ fn bench_rapid_reset_flood() {
     let start = Instant::now();
 
     for _ in 0..iters {
-        // Stream begins
         store.record_stream_start(PipeKind::ServerStreamH2H1);
 
-        // Immediate cancellation / RST_STREAM received
         store.global().h2_rst_stream();
 
-        // Stream completed with client cancel and 0 bytes transferred
         store.record_stream_completion(
             PipeKind::ServerStreamH2H1,
             StreamCompletion::new(velda_core::InternalStatus::ClientCanceled, 0, 0, 50_000, 0),
@@ -70,10 +55,6 @@ fn bench_rapid_reset_flood() {
     );
     println!();
 }
-
-// ============================================================================
-// Stage 2: Extreme Status Code & Pipeline Hopping Fuzzing
-// ============================================================================
 
 fn bench_erratic_status_and_pipeline_hopping() {
     println!("### 2. Extreme Status Code & Pipeline Hopping Fuzzing (5,000,000 ops)\n");
@@ -127,10 +108,6 @@ fn bench_erratic_status_and_pipeline_hopping() {
     println!();
 }
 
-// ============================================================================
-// Stage 3: Mass Eviction Storm & Extreme Lifespan Skew
-// ============================================================================
-
 fn bench_mass_eviction_storm() {
     println!("### 3. Mass Eviction Storm & Extreme Lifespan Skew (2,000,000 evictions)\n");
     println!(
@@ -157,14 +134,13 @@ fn bench_mass_eviction_storm() {
             _ => EvictionReason::CapacityExceeded,
         };
 
-        // Skewed lifespan from 1 second to 10 hours
         let lifespan_secs = match rng.next_usize(100) {
-            0..=40 => rng.next_usize(5) + 1,        // 40% <= 5s
-            41..=70 => rng.next_usize(25) + 6,      // 30% <= 30s
-            71..=85 => rng.next_usize(270) + 31,    // 15% <= 5m
-            86..=94 => rng.next_usize(1500) + 301,  // 9% <= 30m
-            95..=98 => rng.next_usize(1800) + 1801, // 4% <= 1h
-            _ => rng.next_usize(36000) + 3601,      // 2% > 1h
+            0..=40 => rng.next_usize(5) + 1,
+            41..=70 => rng.next_usize(25) + 6,
+            71..=85 => rng.next_usize(270) + 31,
+            86..=94 => rng.next_usize(1500) + 301,
+            95..=98 => rng.next_usize(1800) + 1801,
+            _ => rng.next_usize(36000) + 3601,
         };
 
         pool.record_eviction(reason, (lifespan_secs as u64) * 1_000_000_000);
@@ -187,10 +163,6 @@ fn bench_mass_eviction_storm() {
     println!();
 }
 
-// ============================================================================
-// Stage 4: Rapid Flapping & Connection Oscillation Storm
-// ============================================================================
-
 fn bench_rapid_flapping_oscillation() {
     println!("### 4. Rapid Flapping & Connection Oscillation Storm (2,000,000 cycles)\n");
     println!("> Simulating erratic upstream flapping: hit, timeout, miss, drop, reconnect...\n");
@@ -209,22 +181,18 @@ fn bench_rapid_flapping_oscillation() {
     for _ in 0..iters {
         match rng.next_usize(4) {
             0 => {
-                // Normal hit + return
                 pool.record_hit();
                 pool.record_release();
             }
             1 => {
-                // Miss + new connection + return
                 pool.record_miss();
                 pool.record_connection_created();
                 pool.record_release();
             }
             2 => {
-                // Timeout waiting for queue
                 pool.record_timeout();
             }
             _ => {
-                // Miss + socket crash during request -> dropped + eviction
                 pool.record_miss();
                 pool.record_connection_created();
                 pool.record_lease_dropped();
@@ -237,7 +205,6 @@ fn bench_rapid_flapping_oscillation() {
     let ns_op = elapsed.as_nanos() as f64 / iters as f64;
     let snap = store.snapshot().pool;
 
-    // Verify leased gauge is strictly zero after all balanced releases/drops
     assert_eq!(snap.connections_leased, 0);
 
     println!(

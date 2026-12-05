@@ -1,12 +1,3 @@
-//! Single-threaded Performance, Latency & Big-O Benchmark Suite for velda-discovery.
-//!
-//! Stages:
-//! 1. In-Memory DnsCache Lookup (Positive Hit vs Negative Hit vs Miss & Allocations)
-//! 2. EndpointSet Lock-Free ArcSwap Load (Hot-Path Serving Invariant)
-//! 3. Static Hosts File Lookup Scaling (O(1) Verification across N = 10 .. 10,000)
-//! 4. DnsServer Target Resolution Latency (Direct IP vs /etc/hosts)
-//! 5. End-to-End Resolver Hot-Path Throughput & Latency
-
 mod common;
 
 use std::net::IpAddr;
@@ -22,10 +13,6 @@ use velda_discovery::{
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator::new();
 
-// ============================================================================
-// Stage 1: DnsCache Hit vs Miss vs NegativeHit
-// ============================================================================
-
 fn bench_dns_cache_hit_vs_miss() {
     println!("### 1. In-Memory DnsCache Lookup Benchmark\n");
 
@@ -39,7 +26,6 @@ fn bench_dns_cache_hit_vs_miss() {
     let neg_host = "nxdomain.internal";
     cache.insert_negative(neg_host, Duration::from_secs(60));
 
-    // 1. Positive Cache Hit
     ALLOCATOR.reset();
     let start_pos = Instant::now();
     for _ in 0..iters {
@@ -49,7 +35,6 @@ fn bench_dns_cache_hit_vs_miss() {
     let elapsed_pos = start_pos.elapsed();
     let (pos_allocs, pos_bytes) = ALLOCATOR.snapshot();
 
-    // 2. Negative Cache Hit (NXDOMAIN shield)
     ALLOCATOR.reset();
     let start_neg = Instant::now();
     for _ in 0..iters {
@@ -59,7 +44,6 @@ fn bench_dns_cache_hit_vs_miss() {
     let elapsed_neg = start_neg.elapsed();
     let (neg_allocs, neg_bytes) = ALLOCATOR.snapshot();
 
-    // 3. Cache Miss
     ALLOCATOR.reset();
     let start_miss = Instant::now();
     for _ in 0..iters {
@@ -108,10 +92,6 @@ fn bench_dns_cache_hit_vs_miss() {
     println!();
 }
 
-// ============================================================================
-// Stage 2: EndpointSet Lock-Free ArcSwap Load
-// ============================================================================
-
 fn bench_endpoint_set_arc_swap_read() {
     println!("### 2. EndpointSet Lock-Free ArcSwap Load Benchmark\n");
 
@@ -150,10 +130,6 @@ fn bench_endpoint_set_arc_swap_read() {
         "\n> Invariant: Hot-path request serving reads the active snapshot with zero locks and zero allocations.\n"
     );
 }
-
-// ============================================================================
-// Stage 3: HostsFileSource Lookup Scaling (O(1) Verification)
-// ============================================================================
 
 fn bench_hosts_file_lookup_scaling() {
     println!("### 3. Static Hosts File Lookup Scaling Benchmark (Big-O Verification)\n");
@@ -200,16 +176,11 @@ fn bench_hosts_file_lookup_scaling() {
     println!("\nObserved Algorithm Complexity: **{}**\n", complexity);
 }
 
-// ============================================================================
-// Stage 4: DnsServer Target Resolution Latency
-// ============================================================================
-
 fn bench_dns_server_target_resolution() {
     println!("### 4. DnsServer Target Resolution Benchmark\n");
 
     let iters = 200_000;
 
-    // 1. Direct IP Target (zero lookup)
     let ip_target = DnsServerTarget::from_ip("10.96.0.10:53".parse().unwrap());
     ALLOCATOR.reset();
     let start_ip = Instant::now();
@@ -220,7 +191,6 @@ fn bench_dns_server_target_resolution() {
     let elapsed_ip = start_ip.elapsed();
     let (ip_allocs, _) = ALLOCATOR.snapshot();
 
-    // 2. Host Target resolved via HostsFileSource
     let hosts = HostsFileSource::from_content("10.96.0.10 coredns.internal\n");
     let host_target = DnsServerTarget::from_host_port("coredns.internal", 53);
     ALLOCATOR.reset();
@@ -259,10 +229,6 @@ fn bench_dns_server_target_resolution() {
     println!();
 }
 
-// ============================================================================
-// Stage 5: End-to-End Resolver Hot-Path Throughput
-// ============================================================================
-
 fn bench_end_to_end_cached_resolver() {
     println!("### 5. End-to-End Resolver Hot-Path Resolution Benchmark\n");
 
@@ -279,10 +245,8 @@ fn bench_end_to_end_cached_resolver() {
 
         let resolver = DnsResolverProvider::with_hosts(servers, hosts, transport);
 
-        // Warm up cache
         let _ = resolver.resolve("app.internal", 8080).await.unwrap();
 
-        // Measure subsequent cached requests on hot path
         ALLOCATOR.reset();
         let start = Instant::now();
         for _ in 0..iters {

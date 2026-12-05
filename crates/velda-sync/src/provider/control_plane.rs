@@ -1,8 +1,3 @@
-//! Pure Remote Control Plane Configuration Provider.
-//!
-//! Provides gRPC network transport and delta polling capabilities.
-//! Free of local filesystem staging, file mutations, or JSON decoding.
-
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
@@ -21,44 +16,34 @@ pub mod proto {
 use proto::control_plane_sync_service_client::ControlPlaneSyncServiceClient;
 pub use proto::{DomainDelta, FetchDeltaRequest, FetchDeltaResponse, SyncStatus};
 
-/// Maximum allowed decompressed payload size (64 MB) to prevent zip-bomb denial-of-service / OOM attacks.
 pub const MAX_DECOMPRESSED_PAYLOAD_SIZE: usize = 64 * 1024 * 1024;
 
-/// Decompresses binary payload if Gzip-compressed (magic 0x1F, 0x8B), otherwise returns raw bytes.
-///
-/// OPTIMIZATION & HARDENING:
-/// 1. Pre-allocates destination buffer capacity based on compressed length to minimize incremental reallocations.
-/// 2. Applies `std::io::Read::take(MAX_DECOMPRESSED_PAYLOAD_SIZE + 1)` to prevent runaway memory exhaustion (Zip Bomb guard).
 pub fn decompress_payload(data: &[u8]) -> Result<Vec<u8>, std::io::Error> {
-    if data.len() >= 2 && data[0] == 0x1f && data[1] == 0x8b {
-        let decoder = GzDecoder::new(data);
-        // OPTIMIZATION: Heuristic pre-allocation (4x compressed size clamped to reasonable bounds)
-        // to reduce multiple vector doubling/reallocations during streaming decompression.
-        let initial_capacity =
-            (data.len().saturating_mul(4)).clamp(1024, MAX_DECOMPRESSED_PAYLOAD_SIZE);
-        let mut decompressed = Vec::with_capacity(initial_capacity);
-
-        // OPTIMIZATION: Guard against zip bomb / infinite decompression stream by bounding reader.
-        let mut bounded_decoder = decoder.take((MAX_DECOMPRESSED_PAYLOAD_SIZE + 1) as u64);
-        bounded_decoder.read_to_end(&mut decompressed)?;
-
-        if decompressed.len() > MAX_DECOMPRESSED_PAYLOAD_SIZE {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "Decompressed payload exceeded safety cap of {} bytes (potential zip bomb detected)",
-                    MAX_DECOMPRESSED_PAYLOAD_SIZE
-                ),
-            ));
-        }
-
-        Ok(decompressed)
-    } else {
-        Ok(data.to_vec())
+    if data.len() < 2 || data[0] != 0x1f || data[1] != 0x8b {
+        return Ok(data.to_vec());
     }
+
+    let decoder = GzDecoder::new(data);
+    let initial_capacity =
+        (data.len().saturating_mul(4)).clamp(1024, MAX_DECOMPRESSED_PAYLOAD_SIZE);
+    let mut decompressed = Vec::with_capacity(initial_capacity);
+
+    let mut bounded_decoder = decoder.take((MAX_DECOMPRESSED_PAYLOAD_SIZE + 1) as u64);
+    bounded_decoder.read_to_end(&mut decompressed)?;
+
+    if decompressed.len() > MAX_DECOMPRESSED_PAYLOAD_SIZE {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "Decompressed payload exceeded safety cap of {} bytes (potential zip bomb detected)",
+                MAX_DECOMPRESSED_PAYLOAD_SIZE
+            ),
+        ));
+    }
+
+    Ok(decompressed)
 }
 
-/// Remote Control Plane gRPC transport provider.
 #[derive(Debug, Clone)]
 pub struct ControlPlaneProvider {
     endpoint: String,
@@ -69,7 +54,6 @@ pub struct ControlPlaneProvider {
 }
 
 impl ControlPlaneProvider {
-    /// Creates a new provider pointing to the specified Control Plane gRPC endpoint.
     pub fn new(endpoint: impl Into<String>) -> Self {
         Self {
             endpoint: endpoint.into(),
@@ -80,19 +64,16 @@ impl ControlPlaneProvider {
         }
     }
 
-    /// Sets a custom timeout for Control Plane network operations.
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }
 
-    /// Configures TLS root CA for verifying Control Plane server authenticity.
     pub fn with_tls(mut self, ca_cert_path: impl Into<PathBuf>) -> Self {
         self.ca_cert_path = Some(ca_cert_path.into());
         self
     }
 
-    /// Configures mutual TLS (mTLS) with client certificate and private key.
     pub fn with_mtls(
         mut self,
         ca_cert_path: impl Into<PathBuf>,
@@ -105,12 +86,10 @@ impl ControlPlaneProvider {
         self
     }
 
-    /// Target Control Plane endpoint URL.
     pub fn endpoint(&self) -> &str {
         &self.endpoint
     }
 
-    /// Connects to the Control Plane gRPC endpoint with automatic TLS / SAN validation.
     pub async fn connect_channel(&self) -> Result<tonic::transport::Channel, SyncError> {
         let uri: tonic::transport::Uri = self.endpoint.parse().map_err(|e| {
             SyncError::Manifest(format!(
@@ -154,7 +133,6 @@ impl ControlPlaneProvider {
         })
     }
 
-    /// Executes Unary Polling RPC (`FetchDelta`) to retrieve updated domains from Control Plane.
     pub async fn fetch_delta(
         &self,
         manifest_revision: u64,
@@ -187,7 +165,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_decompress_payload_raw_and_gzip() {
+    fn decompress_raw_and_gzip() {
         use flate2::Compression;
         use flate2::write::GzEncoder;
         use std::io::Write;
@@ -205,7 +183,7 @@ mod tests {
     }
 
     #[test]
-    fn test_control_plane_provider_config() {
+    fn provider_config() {
         let cp = ControlPlaneProvider::new("https://cp.local:8443")
             .with_timeout(Duration::from_millis(5000));
         assert_eq!(cp.endpoint(), "https://cp.local:8443");

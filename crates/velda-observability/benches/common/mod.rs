@@ -1,5 +1,3 @@
-//! Shared Test Fixtures, Memory Tracking Allocator, and PRNG for Observability Benchmarks.
-
 #![allow(dead_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -8,10 +6,6 @@ use std::time::Duration;
 
 use velda_core::lut::PipeKind;
 use velda_observability::StreamCompletion;
-
-// ============================================================================
-// Memory Tracking Allocator
-// ============================================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AllocSnapshot {
@@ -75,11 +69,13 @@ impl CountingAllocator {
 }
 
 #[allow(clippy::all)]
+// SAFETY: Delegates directly to `System` while updating lock-free atomic counters.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         self.alloc_count.fetch_add(1, Ordering::Relaxed);
         self.bytes_allocated
             .fetch_add(layout.size() as u64, Ordering::Relaxed);
+        // SAFETY: Preconditions of `GlobalAlloc::alloc` are forwarded to `System::alloc`.
         unsafe { System.alloc(layout) }
     }
 
@@ -87,13 +83,10 @@ unsafe impl GlobalAlloc for CountingAllocator {
         self.dealloc_count.fetch_add(1, Ordering::Relaxed);
         self.bytes_deallocated
             .fetch_add(layout.size() as u64, Ordering::Relaxed);
+        // SAFETY: `ptr` and `layout` match a prior allocation from `System::alloc`.
         unsafe { System.dealloc(ptr, layout) }
     }
 }
-
-// ============================================================================
-// Formatting Helpers
-// ============================================================================
 
 pub fn format_bytes(bytes: usize) -> String {
     if bytes < 1024 {
@@ -128,10 +121,6 @@ pub fn format_throughput(ops: u64, elapsed: Duration) -> String {
         format!("{:.0} ops/s", ops_per_sec)
     }
 }
-
-// ============================================================================
-// Fast Deterministic PRNG for Benchmarks (Zero External Crate Dependencies)
-// ============================================================================
 
 pub struct FastRng {
     state: u64,

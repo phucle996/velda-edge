@@ -1,12 +1,3 @@
-//! Single-Thread Performance, Latency & Zero-Allocation Benchmark Suite for velda-sync.
-//!
-//! Evaluates the core sync pipeline under single-thread baseline:
-//! 1. Gzip Payload Decompression Throughput & Big-O Linearity across [10 KB .. 20 MB]
-//! 2. SHA-256 Checksum Verification Throughput & Stack-Alloc Invariant across [10 KB .. 50 MB]
-//! 3. Manifest JSON Acquisition & Deserialization overhead across [10 .. 2,500] domains
-//! 4. Domain Compilers & Binary Serialization / Unpack (Routes, Upstreams, Listeners)
-//! 5. SyncMetrics Atomic Hotpath Recording & Snapshotting
-
 #[path = "common/mod.rs"]
 mod common;
 
@@ -42,10 +33,6 @@ fn compress_data(raw: &[u8]) -> Vec<u8> {
     encoder.write_all(raw).unwrap();
     encoder.finish().unwrap()
 }
-
-// ============================================================================
-// 1. Gzip Decompression Linearity
-// ============================================================================
 
 fn bench_gzip_decompression() {
     println!("### 1. Pre-Sync: Gzip Payload Decompression Scaling\n");
@@ -111,10 +98,6 @@ fn bench_gzip_decompression() {
     println!();
 }
 
-// ============================================================================
-// 2. SHA-256 Checksum Linearity & Stack-Alloc Verification
-// ============================================================================
-
 fn bench_sha256_integrity() {
     println!("### 2. Pre-Sync: SHA-256 Checksum Verification & Stack Invariant\n");
 
@@ -166,10 +149,6 @@ fn bench_sha256_integrity() {
     println!();
 }
 
-// ============================================================================
-// 3. Manifest JSON Acquisition & Deserialization
-// ============================================================================
-
 fn bench_manifest_decoding() {
     println!("### 3. Pre-Sync: Manifest JSON Deserialization Scaling\n");
 
@@ -212,10 +191,6 @@ fn bench_manifest_decoding() {
     println!();
 }
 
-// ============================================================================
-// 4. Domain Compilers & Binary Serialization / Unpack
-// ============================================================================
-
 fn bench_domain_compilers() {
     println!("### 4. Post-Sync: Domain Compilers & Binary Serialization / Unpack\n");
 
@@ -233,13 +208,11 @@ fn bench_domain_compilers() {
         "", "", "", "", "", ""
     );
 
-    // 1. Routes Domain
     let route_scales = [100, 1_000, 5_000];
     for &n in &route_scales {
         let (_routes, json_bytes, _) = generate_routes_workload(n);
         let iters = if n <= 100 { 100 } else { 20 };
 
-        // Parse
         let start = Instant::now();
         for _ in 0..iters {
             let p = parse_routes(&json_bytes).unwrap();
@@ -249,7 +222,6 @@ fn bench_domain_compilers() {
 
         let mut parsed = parse_routes(&json_bytes).unwrap();
 
-        // Validate
         let start = Instant::now();
         for _ in 0..iters {
             let mut clone = parsed.clone();
@@ -259,7 +231,6 @@ fn bench_domain_compilers() {
 
         validate_routes(&mut parsed).unwrap();
 
-        // Compile
         let start = Instant::now();
         let mut bin = Vec::new();
         for _ in 0..iters {
@@ -268,7 +239,6 @@ fn bench_domain_compilers() {
         }
         let compile_time = start.elapsed() / iters as u32;
 
-        // Unpack
         let start = Instant::now();
         for _ in 0..iters {
             let (_header, routes) = unpack_routes_from_binary(&bin).unwrap();
@@ -287,7 +257,6 @@ fn bench_domain_compilers() {
         );
     }
 
-    // 2. Upstreams Domain
     let upstream_scales = [100, 1_000];
     for &n in &upstream_scales {
         let (_upstreams, json_bytes, _) = generate_upstreams_workload(n);
@@ -337,7 +306,6 @@ fn bench_domain_compilers() {
         );
     }
 
-    // 3. Listeners Domain
     let listener_scales = [50, 500];
     for &n in &listener_scales {
         let (_listeners, json_bytes, _) = generate_listeners_workload(n);
@@ -389,10 +357,6 @@ fn bench_domain_compilers() {
     println!();
 }
 
-// ============================================================================
-// 5. In-Memory Atomic Metrics Hotpath
-// ============================================================================
-
 fn bench_sync_metrics_hotpath() {
     println!("### 5. Capability Providers: SyncMetrics Atomic Hotpath\n");
 
@@ -409,7 +373,6 @@ fn bench_sync_metrics_hotpath() {
     );
     println!("|{:-<30}|{:-<18}|{:-<18}|{:-<18}|", "", "", "", "");
 
-    // 1. record_cycle_success
     ALLOCATOR.reset();
     let start = Instant::now();
     for _ in 0..iterations {
@@ -425,7 +388,6 @@ fn bench_sync_metrics_hotpath() {
         format!("{:.4}", allocs as f64 / iterations as f64),
     );
 
-    // 2. snapshot
     ALLOCATOR.reset();
     let start = Instant::now();
     for _ in 0..iterations {

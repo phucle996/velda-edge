@@ -1,34 +1,3 @@
-//! # Work Request (WR) Construction and Scatter-Gather Vectoring
-//!
-//! ## Architectural Invariants & Hardware Mechanism
-//!
-//! In RDMA programming, communication operations are dispatched to the HCA through Work Requests (WRs)
-//! placed onto the Queue Pair's Send Queue (SQ) or Receive Queue (RQ). Each WR references one or more
-//! Scatter-Gather Elements (`ibv_sge`), which describe memory segments by their virtual address, byte
-//! length, and local memory key (`lkey`).
-//!
-//! ### Zero-Allocation SGE Vectoring
-//! Heap allocations on the hot request forwarding path introduce latency jitter and memory fragmentation.
-//! `SendWrBuilder` and `RecvWr` constructors are designed to operate strictly with stack-allocated SGE
-//! slices. The HCA hardware reads these SGE descriptors via DMA from host memory, performing scatter
-//! (assembly from multiple buffers) or gather (disassembly into destination buffers) without CPU intervention.
-//!
-//! ### Two-Sided vs. One-Sided Operations
-//! This module supports both RDMA communication paradigms:
-//! - **Two-Sided Operations (`IBV_WR_SEND`, `IBV_WR_SEND_WITH_IMM`)**:
-//!   The sender posts a Send WR; the receiver must have a matching Receive WR pre-posted on its RQ.
-//!   The immediate data variant (`IBV_WR_SEND_WITH_IMM`) transmits an out-of-band 32-bit integer directly
-//!   within the hardware completion packet, which Velda Edge uses to synchronize flow-control credits
-//!   without writing to remote host RAM.
-//! - **One-Sided Operations (`IBV_WR_RDMA_WRITE`, `IBV_WR_RDMA_READ`)**:
-//!   The sender directly manipulates the remote host's registered memory addresses using the remote key (`rkey`).
-//!   The remote CPU and operating system are completely bypassed and remain unaware of the transfer.
-//!
-//! ### Receive Queue Pre-Posting
-//! To prevent hardware Receiver Not Ready (RNR) NAKs, the Receive Queue must continuously contain posted
-//! Receive WRs (`ibv_recv_wr`). This module provides helpers to bulk-post receive buffers to ensure the
-//! HCA can immediately deposit incoming frames upon physical wire arrival.
-
 use std::os::raw::c_int;
 
 use crate::ffi::{
@@ -36,18 +5,12 @@ use crate::ffi::{
     IBV_WR_SEND, ibv_recv_wr, ibv_send_wr, ibv_send_wr_rdma, ibv_sge,
 };
 
-/// Builder for constructing zero-allocation RDMA Send Work Requests.
 pub struct SendWrBuilder<'a> {
     wr: ibv_send_wr,
     _sge: &'a [ibv_sge],
 }
 
 impl<'a> SendWrBuilder<'a> {
-    /// Constructs an RDMA Send WR natively and branchlessly.
-    ///
-    /// When `imm_data == 0`, opcode evaluates to `IBV_WR_SEND`.
-    /// When `imm_data > 0`, opcode evaluates to `IBV_WR_SEND_WITH_IMM` to carry flow-control credits.
-    /// Computes opcode and signaled flags branchlessly via arithmetic, eliminating branch mispredictions.
     #[inline(always)]
     pub fn send(wr_id: u64, sge: &'a [ibv_sge], imm_data: u32, signaled: bool) -> Self {
         let has_imm = (imm_data != 0) as u32;
@@ -68,7 +31,6 @@ impl<'a> SendWrBuilder<'a> {
         }
     }
 
-    /// Constructs a One-Sided RDMA Write WR.
     pub fn rdma_write(
         wr_id: u64,
         sge: &'a [ibv_sge],
@@ -92,7 +54,6 @@ impl<'a> SendWrBuilder<'a> {
         }
     }
 
-    /// Constructs a One-Sided RDMA Write with Immediate (used for AI tensor notifications).
     pub fn rdma_write_with_imm(
         wr_id: u64,
         sge: &'a [ibv_sge],
@@ -117,7 +78,6 @@ impl<'a> SendWrBuilder<'a> {
         }
     }
 
-    /// Constructs a One-Sided RDMA Read WR.
     pub fn rdma_read(
         wr_id: u64,
         sge: &'a [ibv_sge],
@@ -141,14 +101,12 @@ impl<'a> SendWrBuilder<'a> {
         }
     }
 
-    /// Returns a raw pointer to the inner `ibv_send_wr`.
     #[inline(always)]
     pub fn as_raw_mut(&mut self) -> *mut ibv_send_wr {
         &mut self.wr
     }
 }
 
-/// Helper to build an RDMA Receive Work Request.
 #[inline(always)]
 pub fn build_recv_wr(wr_id: u64, sge: &[ibv_sge]) -> ibv_recv_wr {
     ibv_recv_wr {

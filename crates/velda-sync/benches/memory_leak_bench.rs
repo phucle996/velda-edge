@@ -1,11 +1,3 @@
-//! Memory Leak & Resource Regression Audit Benchmark Suite for velda-sync.
-//!
-//! Validates zero-leak and steady-state invariants under sustained and adversarial workloads:
-//! 1. Sustained Payload Ingestion & Decompression Zero-Leak Audit (10,000 cycles)
-//! 2. Sustained Domain Compilation & Binary Unpacking Soak Audit (2,000 cycles)
-//! 3. Adversarial / Error-Path Zero-Retention Audit (10,000 hostile inputs)
-//! 4. Long-Running SyncMetrics Ingestion & Prometheus Rendering Stability (1,000,000 ops)
-
 #[path = "common/mod.rs"]
 mod common;
 
@@ -40,10 +32,6 @@ fn compress_data(raw: &[u8]) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
-// ============================================================================
-// 1. Sustained Ingestion & Decompression Zero-Leak Audit
-// ============================================================================
-
 fn bench_ingestion_decompression_zero_leak() {
     println!(
         "### 1. Sustained Payload Ingestion & Decompression Zero-Leak Audit (10,000 Cycles)\n"
@@ -51,7 +39,7 @@ fn bench_ingestion_decompression_zero_leak() {
     println!("> Evaluating 10,000 sustained decompression cycles to detect heap retention...\n");
 
     let iters = 10_000;
-    let raw_payload = vec![0x61u8; 16 * 1024]; // 16 KB raw
+    let raw_payload = vec![0x61u8; 16 * 1024];
     let compressed = compress_data(&raw_payload);
 
     ALLOCATOR.reset();
@@ -96,10 +84,6 @@ fn bench_ingestion_decompression_zero_leak() {
     println!();
 }
 
-// ============================================================================
-// 2. Sustained Domain Compilation & Unpacking Soak Audit
-// ============================================================================
-
 fn bench_domain_compilation_soak_audit() {
     println!("### 2. Sustained Domain Compilation & Unpack Soak Audit (2,000 Cycles)\n");
     println!(
@@ -111,7 +95,6 @@ fn bench_domain_compilation_soak_audit() {
     let (_upstreams, upstreams_json, _) = generate_upstreams_workload(50);
     let (_listeners, listeners_json, _) = generate_listeners_workload(20);
 
-    // Warm-up to initialize serde/bincode internal thread-local descriptors
     {
         let mut r = parse_routes(&routes_json).unwrap();
         validate_routes(&mut r).unwrap();
@@ -197,10 +180,6 @@ fn bench_domain_compilation_soak_audit() {
     println!();
 }
 
-// ============================================================================
-// 3. Adversarial / Error-Path Zero-Retention Audit
-// ============================================================================
-
 fn bench_error_path_zero_retention_audit() {
     println!("### 3. Adversarial Error-Path Zero-Retention Audit (10,000 Hostile Ops)\n");
     println!(
@@ -262,10 +241,6 @@ fn bench_error_path_zero_retention_audit() {
     );
     println!();
 }
-
-// ============================================================================
-// 4. Long-Running SyncMetrics Ingestion Stability
-// ============================================================================
 
 fn bench_metrics_long_running_stability() {
     println!("### 4. Long-Running SyncMetrics Stability Audit (1,000,000 Ops)\n");

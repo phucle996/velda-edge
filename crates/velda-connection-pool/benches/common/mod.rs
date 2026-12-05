@@ -1,5 +1,3 @@
-//! Common benchmarking utilities for velda-connection-pool.
-
 #![allow(dead_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -68,12 +66,14 @@ impl CountingAllocator {
     }
 }
 
+// SAFETY: Delegates directly to `std::alloc::System` with identical layout and pointer contracts.
 #[allow(clippy::all)]
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         self.alloc_count.fetch_add(1, Ordering::Relaxed);
         self.bytes_allocated
             .fetch_add(layout.size() as u64, Ordering::Relaxed);
+        // SAFETY: Caller guarantees `layout` has non-zero size per `GlobalAlloc::alloc`.
         unsafe { System.alloc(layout) }
     }
 
@@ -81,6 +81,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
         self.dealloc_count.fetch_add(1, Ordering::Relaxed);
         self.bytes_deallocated
             .fetch_add(layout.size() as u64, Ordering::Relaxed);
+        // SAFETY: Caller guarantees `ptr` was allocated by `System` with matching `layout`.
         unsafe { System.dealloc(ptr, layout) }
     }
 }

@@ -1,10 +1,3 @@
-//! Multi-Thread Concurrency, Contention & False Sharing Scaling Benchmark for `velda-observability`.
-//!
-//! Evaluates multi-threaded scaling across core counts (1, 2, 4, 8, 16, 32 threads):
-//! 1. Disjoint Pipeline Slots (Zero False Sharing via 64-Byte Cacheline Alignment)
-//! 2. Hot-Spot Contention on a Single Pipeline Slot (Atomic Cacheline Saturation Limit)
-//! 3. Concurrent Connection Pool Operations (`record_hit`, `record_release`, `record_eviction`)
-
 mod common;
 
 use std::sync::Arc;
@@ -17,10 +10,6 @@ use velda_observability::{EvictionReason, MetricsStore, StreamCompletion, TOTAL_
 
 const OPS_PER_THREAD: u64 = 1_000_000;
 const THREAD_COUNTS: &[usize] = &[1, 2, 4, 8, 16, 32];
-
-// ============================================================================
-// Stage 1: Disjoint Pipeline Slots (L1 Cacheline Isolation / Zero False Sharing)
-// ============================================================================
 
 fn bench_disjoint_slots_scaling() {
     println!("### 1. Disjoint Pipeline Slots (Zero False Sharing via 64-Byte Alignment)\n");
@@ -85,10 +74,6 @@ fn bench_disjoint_slots_scaling() {
     println!();
 }
 
-// ============================================================================
-// Stage 2: Hot-Spot Contention on a Single Slot (Atomic Ping-Pong Limit)
-// ============================================================================
-
 fn bench_contended_single_slot() {
     println!("### 2. Hot-Spot Contention on a Single Slot (Hardware Atomic Limit)\n");
     println!("> All threads simultaneously hammer the exact same `(H1, H1, Buffered)` slot...\n");
@@ -140,10 +125,6 @@ fn bench_contended_single_slot() {
     println!();
 }
 
-// ============================================================================
-// Stage 3: Concurrent Connection Pool Contention
-// ============================================================================
-
 fn bench_concurrent_pool_operations() {
     println!("### 3. Concurrent Connection Pool Operations (Multi-Threaded Leases)\n");
     println!("> Multi-threaded lease hit/miss/release cycles on shared `PoolMetrics`...\n");
@@ -167,11 +148,9 @@ fn bench_concurrent_pool_operations() {
 
                 for _ in 0..OPS_PER_THREAD {
                     if rng.next_usize(10) < 8 {
-                        // 80% warm hit + release
                         pool.record_hit();
                         pool.record_release();
                     } else {
-                        // 20% miss + drop + eviction
                         pool.record_miss();
                         pool.record_lease_dropped();
                         pool.record_eviction(EvictionReason::IdleTimeout, 10_000_000_000);

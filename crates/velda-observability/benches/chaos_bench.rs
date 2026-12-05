@@ -1,10 +1,3 @@
-//! Chaos, Concurrency Interleaving & Invariant Integrity Benchmark for `velda-observability`.
-//!
-//! Evaluates resilience under chaotic concurrent reader-writer collision and erratic states:
-//! 1. Heavy Concurrent Reader-Writer Chaos (16 Writers colliding with 4 Non-stop Snapshot Readers)
-//! 2. Erratic Connection Pool Lifecycle Chaos (Random Drops, Timeouts & Eviction Flapping)
-//! 3. All-36 Pipelines High-Permutation Flurry (32 Threads Randomly Permuting Coords)
-
 mod common;
 
 use std::sync::Arc;
@@ -14,10 +7,6 @@ use std::time::Instant;
 
 use common::{FastRng, format_throughput};
 use velda_observability::{EvictionReason, MetricsStore};
-
-// ============================================================================
-// Stage 1: Heavy Concurrent Reader-Writer Chaos
-// ============================================================================
 
 fn bench_concurrent_reader_writer_chaos() {
     println!("### 1. Heavy Concurrent Reader-Writer Chaos (16 Writers vs 4 Readers)\n");
@@ -38,7 +27,6 @@ fn bench_concurrent_reader_writer_chaos() {
 
     let start = Instant::now();
 
-    // Spawn 4 Readers
     let mut reader_handles = Vec::with_capacity(num_readers);
     for _ in 0..num_readers {
         let store_clone = Arc::clone(&store);
@@ -54,7 +42,6 @@ fn bench_concurrent_reader_writer_chaos() {
         }));
     }
 
-    // Spawn 16 Writers
     let mut writer_handles = Vec::with_capacity(num_writers);
     for tid in 0..num_writers {
         let store_clone = Arc::clone(&store);
@@ -68,12 +55,10 @@ fn bench_concurrent_reader_writer_chaos() {
         }));
     }
 
-    // Wait for all writers to complete
     for h in writer_handles {
         h.join().unwrap();
     }
 
-    // Stop readers
     running.store(false, Ordering::Relaxed);
     for h in reader_handles {
         h.join().unwrap();
@@ -99,10 +84,6 @@ fn bench_concurrent_reader_writer_chaos() {
     );
     println!();
 }
-
-// ============================================================================
-// Stage 2: Erratic Connection Pool Lifecycle Chaos
-// ============================================================================
 
 fn bench_erratic_pool_lifecycle_chaos() {
     println!(
@@ -134,18 +115,15 @@ fn bench_erratic_pool_lifecycle_chaos() {
             for _ in 0..ops_per_thread {
                 match rng.next_usize(100) {
                     0..=69 => {
-                        // 70% normal warm lease hit & return
                         pool.record_hit();
                         pool.record_release();
                     }
                     70..=84 => {
-                        // 15% lease miss + connection created + return
                         pool.record_miss();
                         pool.record_connection_created();
                         pool.record_release();
                     }
                     85..=94 => {
-                        // 10% lease hit or miss + socket breaks mid-flight -> drop
                         if rng.next_usize(2) == 0 {
                             pool.record_hit();
                         } else {
@@ -159,7 +137,6 @@ fn bench_erratic_pool_lifecycle_chaos() {
                         );
                     }
                     _ => {
-                        // 5% queue timeout
                         pool.record_timeout();
                     }
                 }
@@ -175,7 +152,6 @@ fn bench_erratic_pool_lifecycle_chaos() {
     let ns_op = elapsed.as_nanos() as f64 / total_ops as f64;
     let snap = store.snapshot().pool;
 
-    // Mathematical integrity invariant: leased connections MUST be exactly 0
     assert_eq!(
         snap.connections_leased, 0,
         "connections_leased must perfectly reconcile to 0 after all operations complete!"
@@ -190,10 +166,6 @@ fn bench_erratic_pool_lifecycle_chaos() {
     );
     println!();
 }
-
-// ============================================================================
-// Stage 3: All-36 Pipelines High-Permutation Flurry
-// ============================================================================
 
 fn bench_all_36_pipelines_permutation_flurry() {
     println!("### 3. All-36 Pipelines High-Permutation Flurry (32 Threads Permuting Coords)\n");
@@ -248,7 +220,6 @@ fn bench_all_36_pipelines_permutation_flurry() {
         "Active streams gauge across all 36 slots must be 0!"
     );
 
-    // Verify all 36 pipelines received traffic
     for (idx, p) in snap.pipelines.iter().enumerate() {
         assert!(
             p.total_requests() > 0,
