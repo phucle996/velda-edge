@@ -10,11 +10,33 @@ use crate::proto::frame::{Http3Frame, encode_frame, encode_varint, encode_varint
 use crate::proto::qpack::encode_qpack_response;
 use crate::server::connection::OutgoingDatagram;
 
-pub const INITIAL_RESPONSE_HEADER_CAPACITY: usize = 512;
+const INITIAL_RESPONSE_HEADER_CAPACITY: usize = 512;
+const GSO_TRANSMIT_BATCH_SIZE: usize = 64;
+const MAX_VARINT_FRAME_HEADER_SIZE: usize = 8;
 
-pub const GSO_TRANSMIT_BATCH_SIZE: usize = 64;
-
-pub const MAX_VARINT_FRAME_HEADER_SIZE: usize = 8;
+#[inline]
+pub(crate) fn drain_transmits(
+    conn: &mut Connection,
+    now: Instant,
+    transmit_buf: &mut Vec<u8>,
+    outgoing: &mut Vec<OutgoingDatagram>,
+) {
+    transmit_buf.clear();
+    while let Some(transmit) = conn.poll_transmit(now, GSO_TRANSMIT_BATCH_SIZE, transmit_buf) {
+        if transmit.size > 0 {
+            outgoing.push(OutgoingDatagram {
+                peer_ip: match transmit.destination.ip() {
+                    std::net::IpAddr::V4(v4) => velda_core::lut::ip::v4_to_u128(v4.to_bits()),
+                    std::net::IpAddr::V6(v6) => v6.to_bits(),
+                },
+                peer_port_be: transmit.destination.port().to_be(),
+                payload: Bytes::copy_from_slice(&transmit_buf[..transmit.size]),
+                segment_size: transmit.segment_size.map(|s| s as u16),
+            });
+        }
+        transmit_buf.clear();
+    }
+}
 
 pub fn build_edge_response_frames(status: StatusCode, body: &[u8]) -> BytesMut {
     let mut header_payload = BytesMut::new();
@@ -115,26 +137,12 @@ pub fn send_response(
     }
 
     let mut outgoing = Vec::new();
-    transmit_buf.clear();
-    while let Some(transmit) = conn.poll_transmit(now, 64, transmit_buf) {
-        if transmit.size > 0 {
-            outgoing.push(OutgoingDatagram {
-                peer_ip: match transmit.destination.ip() {
-                    std::net::IpAddr::V4(v4) => velda_core::lut::ip::v4_to_u128(v4.to_bits()),
-                    std::net::IpAddr::V6(v6) => v6.to_bits(),
-                },
-                peer_port_be: transmit.destination.port().to_be(),
-                payload: Bytes::copy_from_slice(&transmit_buf[..transmit.size]),
-                segment_size: transmit.segment_size.map(|s| s as u16),
-            });
-        }
-        transmit_buf.clear();
-    }
+    drain_transmits(conn, now, transmit_buf, &mut outgoing);
 
     Ok((outgoing, remaining_body))
 }
 
-pub fn send_response_head(
+pub(crate) fn send_response_head(
     conn: &mut Connection,
     stream_id: StreamId,
     status: StatusCode,
@@ -165,27 +173,13 @@ pub fn send_response_head(
     }
 
     let mut outgoing = Vec::new();
-    transmit_buf.clear();
-    while let Some(transmit) = conn.poll_transmit(now, GSO_TRANSMIT_BATCH_SIZE, transmit_buf) {
-        if transmit.size > 0 {
-            outgoing.push(OutgoingDatagram {
-                peer_ip: match transmit.destination.ip() {
-                    std::net::IpAddr::V4(v4) => velda_core::lut::ip::v4_to_u128(v4.to_bits()),
-                    std::net::IpAddr::V6(v6) => v6.to_bits(),
-                },
-                peer_port_be: transmit.destination.port().to_be(),
-                payload: Bytes::copy_from_slice(&transmit_buf[..transmit.size]),
-                segment_size: transmit.segment_size.map(|s| s as u16),
-            });
-        }
-        transmit_buf.clear();
-    }
+    drain_transmits(conn, now, transmit_buf, &mut outgoing);
 
     Ok(outgoing)
 }
 
 #[inline]
-pub fn encode_data_frame(chunk: &Bytes) -> Bytes {
+pub(crate) fn encode_data_frame(chunk: &Bytes) -> Bytes {
     if chunk.is_empty() {
         return Bytes::new();
     }
@@ -196,7 +190,7 @@ pub fn encode_data_frame(chunk: &Bytes) -> Bytes {
     frame_buf.freeze()
 }
 
-pub fn send_data_chunk(
+pub(crate) fn send_data_chunk(
     conn: &mut Connection,
     stream_id: StreamId,
     chunk: &Bytes,
@@ -250,21 +244,7 @@ pub fn send_data_chunk(
     }
 
     let mut outgoing = Vec::new();
-    transmit_buf.clear();
-    while let Some(transmit) = conn.poll_transmit(now, GSO_TRANSMIT_BATCH_SIZE, transmit_buf) {
-        if transmit.size > 0 {
-            outgoing.push(OutgoingDatagram {
-                peer_ip: match transmit.destination.ip() {
-                    std::net::IpAddr::V4(v4) => velda_core::lut::ip::v4_to_u128(v4.to_bits()),
-                    std::net::IpAddr::V6(v6) => v6.to_bits(),
-                },
-                peer_port_be: transmit.destination.port().to_be(),
-                payload: Bytes::copy_from_slice(&transmit_buf[..transmit.size]),
-                segment_size: transmit.segment_size.map(|s| s as u16),
-            });
-        }
-        transmit_buf.clear();
-    }
+    drain_transmits(conn, now, transmit_buf, &mut outgoing);
 
     Ok((outgoing, remaining_frame))
 }

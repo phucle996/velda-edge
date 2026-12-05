@@ -1,22 +1,21 @@
 use std::fmt;
-use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::Semaphore;
 
-use crate::arena::{EtpPageArena, ReadyAcquire};
+use crate::arena::{EtpPageArena, ReadyAcquire, define_arena_lease};
 use crate::config::EtpPoolSettings;
 use crate::connect::{ColdConnectBlueprint, EtpStream, EtpTlsConfig, build_tls_target};
 use crate::error::EtpError;
 
 pub struct StreamPool {
-    pub id: String,
-    pub blueprint: ColdConnectBlueprint,
-    pub arena: EtpPageArena<EtpStream>,
-    pub semaphore: Semaphore,
-    pub connect_timeout: Duration,
-    pub idle_timeout_secs: u64,
+    pub(crate) id: String,
+    blueprint: ColdConnectBlueprint,
+    pub(crate) arena: EtpPageArena<EtpStream>,
+    pub(crate) semaphore: Semaphore,
+    connect_timeout: Duration,
+    idle_timeout_secs: u64,
 }
 
 impl fmt::Debug for StreamPool {
@@ -196,74 +195,100 @@ impl StreamPool {
     }
 }
 
-pub struct StreamLease {
-    pub pool: Arc<StreamPool>,
-    pub slot_idx: usize,
-    pub broken: bool,
-}
+define_arena_lease!(StreamLease, StreamPool, EtpStream, connect_fresh, |s| s
+    .pool
+    .id);
 
-const _: () = assert!(std::mem::size_of::<StreamLease>() == 24);
+macro_rules! define_http_idp_etp {
+    ($cfg:ident, $etp:ident, $kind:ident) => {
+        use std::fmt;
+        use std::sync::Arc;
 
-impl fmt::Debug for StreamLease {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("StreamLease")
-            .field("id", &self.pool.id)
-            .field("slot_idx", &self.slot_idx)
-            .field("broken", &self.broken)
-            .finish()
-    }
-}
+        use serde::{Deserialize, Serialize};
 
-impl Deref for StreamLease {
-    type Target = EtpStream;
+        use crate::config::{
+            EtpEntryConfig, EtpKind, EtpPoolSettings, extract_http_endpoint_fields,
+        };
+        use crate::connect::EtpTlsConfig;
+        use crate::error::EtpError;
+        use crate::stream_pool::{StreamLease, StreamPool};
 
-    #[inline(always)]
-    fn deref(&self) -> &Self::Target {
-        unsafe { self.pool.arena.slot_ref(self.slot_idx) }
-    }
-}
-
-impl DerefMut for StreamLease {
-    #[inline(always)]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        unsafe { self.pool.arena.slot_mut(self.slot_idx) }
-    }
-}
-
-impl StreamLease {
-    #[inline]
-    pub(crate) fn new(pool: Arc<StreamPool>, slot_idx: usize) -> Self {
-        Self {
-            pool,
-            slot_idx,
-            broken: false,
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+        pub struct $cfg {
+            pub id: String,
+            pub endpoint: String,
+            pub host: String,
+            pub port: u16,
+            pub host_header: String,
+            pub bearer_token: Option<String>,
+            pub client_id: Option<String>,
+            pub client_secret: Option<String>,
+            pub custom_headers: Vec<(String, String)>,
+            pub pool: EtpPoolSettings,
+            pub tls: Option<EtpTlsConfig>,
         }
-    }
 
-    pub async fn reconnect(&mut self) -> Result<(), EtpError> {
-        self.broken = true;
-        let fresh = self.pool.connect_fresh().await?;
-        self.pool.arena.replace_leased_slot(self.slot_idx, fresh);
-        self.broken = false;
-        Ok(())
-    }
-
-    #[inline]
-    pub fn recreate_in_background(&mut self) {
-        self.broken = true;
-    }
-}
-
-impl Drop for StreamLease {
-    fn drop(&mut self) {
-        if !self.broken {
-            self.pool.arena.release_healthy_slot(self.slot_idx);
-        } else {
-            self.pool.arena.discard_broken_slot(self.slot_idx);
-            if self.slot_idx < self.pool.arena.baseline_slots {
-                self.pool.trigger_replenish();
+        impl $cfg {
+            pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
+                let f = extract_http_endpoint_fields(entry, EtpKind::$kind)?;
+                Ok(Self {
+                    id: entry.id.clone(),
+                    endpoint: f.endpoint,
+                    host: f.host,
+                    port: f.port,
+                    host_header: f.host_header,
+                    bearer_token: f.bearer_token,
+                    client_id: f.client_id,
+                    client_secret: f.client_secret,
+                    custom_headers: f.custom_headers,
+                    pool: entry.pool.clone(),
+                    tls: f.tls,
+                })
             }
         }
-        self.pool.semaphore.add_permits(1);
-    }
+
+        pub struct $etp {
+            pub config: $cfg,
+            pub pool: Arc<StreamPool>,
+        }
+
+        impl fmt::Debug for $etp {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_struct(stringify!($etp))
+                    .field("id", &self.config.id)
+                    .field("endpoint", &self.config.endpoint)
+                    .finish()
+            }
+        }
+
+        impl $etp {
+            pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
+                let cfg = $cfg::from_entry(entry)?;
+                let pool = Arc::new(StreamPool::new(
+                    &cfg.id,
+                    &cfg.host,
+                    cfg.port,
+                    cfg.tls.as_ref(),
+                    &cfg.pool,
+                )?);
+                Ok(Self { config: cfg, pool })
+            }
+
+            pub async fn warm(&self) -> Result<(), EtpError> {
+                self.pool.warm().await
+            }
+
+            #[inline]
+            pub fn try_acquire(&self) -> Option<StreamLease> {
+                self.pool.try_acquire()
+            }
+
+            #[inline]
+            pub async fn acquire(&self) -> Result<StreamLease, EtpError> {
+                self.pool.acquire().await
+            }
+        }
+    };
 }
+
+pub(crate) use define_http_idp_etp;

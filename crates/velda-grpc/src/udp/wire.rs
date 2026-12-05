@@ -158,35 +158,25 @@ pub fn encode_varint(val: u64, dst: &mut BytesMut) {
 }
 
 #[inline]
-pub fn decode_varint(buf: &mut BytesMut) -> Option<u64> {
-    if buf.is_empty() {
-        return None;
-    }
-    let first = buf[0];
+fn decode_varint_slice(slice: &[u8]) -> Option<(u64, usize)> {
+    let &first = slice.first()?;
     let prefix = first >> 6;
-    let len = 1 << prefix;
-    if buf.len() < len {
+    let len = 1usize << prefix;
+    if slice.len() < len {
         return None;
     }
-    match prefix {
-        0 => {
-            buf.advance(1);
-            Some(first as u64)
-        }
-        1 => {
-            let v = buf.get_u16();
-            Some((v & 0x3fff) as u64)
-        }
-        2 => {
-            let v = buf.get_u32();
-            Some((v & 0x3fff_ffff) as u64)
-        }
-        3 => {
-            let v = buf.get_u64();
-            Some(v & 0x3fff_ffff_ffff_ffff)
-        }
-        _ => unreachable!(),
+    let mut val = (first & 0x3f) as u64;
+    for &b in &slice[1..len] {
+        val = (val << 8) | (b as u64);
     }
+    Some((val, len))
+}
+
+#[inline]
+pub fn decode_varint(buf: &mut BytesMut) -> Option<u64> {
+    let (val, len) = decode_varint_slice(buf)?;
+    buf.advance(len);
+    Some(val)
 }
 
 #[inline]
@@ -266,19 +256,13 @@ pub enum UdpFrame {
 }
 
 pub fn decode_udp_frame(buf: &mut BytesMut) -> Result<Option<UdpFrame>, GrpcOutcome> {
-    if buf.is_empty() {
+    let Some((frame_type, type_len)) = decode_varint_slice(buf) else {
         return Ok(None);
-    }
-    let mut peek = buf.clone();
-    let frame_type = match decode_varint(&mut peek) {
-        Some(t) => t,
-        None => return Ok(None),
     };
-    let length = match decode_varint(&mut peek) {
-        Some(l) => l,
-        None => return Ok(None),
+    let Some((length, len_len)) = decode_varint_slice(&buf[type_len..]) else {
+        return Ok(None);
     };
-    let header_len = buf.len() - peek.len();
+    let header_len = type_len + len_len;
     let Ok(payload_len) = usize::try_from(length) else {
         return Err(GrpcOutcome::Protocol(
             "HTTP/3 gRPC frame payload length exceeds address space".into(),
@@ -299,14 +283,15 @@ pub fn decode_udp_frame(buf: &mut BytesMut) -> Result<Option<UdpFrame>, GrpcOutc
         0x00 => UdpFrame::Data(payload),
         0x01 => UdpFrame::Headers(payload),
         0x04 => {
-            let mut p = BytesMut::from(&payload[..]);
+            let mut rem = &payload[..];
             let mut settings = Vec::new();
-            while !p.is_empty() {
-                if let (Some(id), Some(val)) = (decode_varint(&mut p), decode_varint(&mut p)) {
-                    settings.push((id, val));
-                } else {
+            while let Some((id, id_len)) = decode_varint_slice(rem) {
+                rem = &rem[id_len..];
+                let Some((val, val_len)) = decode_varint_slice(rem) else {
                     break;
-                }
+                };
+                rem = &rem[val_len..];
+                settings.push((id, val));
             }
             UdpFrame::Settings(settings)
         }
@@ -937,7 +922,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_decode_qpack_ingress_single_pass_enrichment_and_anti_spoof() {
+    fn decode_ingress() {
         let mut buf = BytesMut::new();
         buf.put_u8(0x00);
         buf.put_u8(0x00);
@@ -994,7 +979,7 @@ mod tests {
     }
 
     #[test]
-    fn test_udp_qpack_prefixed_int_bounds_and_static_lut() {
+    fn prefixed_int_and_static_table() {
         assert_eq!(decode_prefixed_int(&[0xff, 0x00], 8), Some((255, 2)));
         assert_eq!(decode_prefixed_int(&[0xfe], 8), Some((254, 1)));
         assert_eq!(decode_prefixed_int(&[0x00], 0), None);

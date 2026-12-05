@@ -6,7 +6,6 @@ use http::header::CONTENT_TYPE;
 use http::{Method, StatusCode, Uri};
 use quinn_proto::{ClientConfig, ServerConfig};
 use velda_core::{Body, L7Response};
-use velda_http3::proto::frame::{Http3Frame, decode_frame, encode_frame};
 use velda_http3::server::connection::Http3Engine;
 
 fn generate_test_crypto() -> (ServerConfig, ClientConfig) {
@@ -140,18 +139,7 @@ async fn spawn_echo_server(
 }
 
 #[test]
-fn test_http3_frame_roundtrip() {
-    let frame = Http3Frame::Data(Bytes::from_static(b"quic datagram payload"));
-    let mut buf = bytes::BytesMut::new();
-    encode_frame(&frame, &mut buf);
-
-    let decoded = decode_frame(&mut buf).unwrap().unwrap();
-    assert_eq!(decoded, frame);
-    assert!(buf.is_empty());
-}
-
-#[test]
-fn test_http3_engine_adversarial_flood() {
+fn adversarial_flood() {
     let (server_config, _) = generate_test_crypto();
     let mut engine = Http3Engine::new(Arc::new(server_config));
     let remote_ip = velda_core::lut::ip::v4_to_u128(0xC000_0201);
@@ -174,7 +162,7 @@ fn test_http3_engine_adversarial_flood() {
 }
 
 #[tokio::test]
-async fn test_http3_roundtrip_requests() {
+async fn roundtrip_requests() {
     let (server_config, _) = generate_test_crypto();
     let engine = Http3Engine::new(Arc::new(server_config));
     let (server_addr, shutdown_tx, server_task) = spawn_echo_server(engine).await;
@@ -285,7 +273,7 @@ async fn test_http3_roundtrip_requests() {
 }
 
 #[tokio::test]
-async fn test_http3_payload_limit_enforced() {
+async fn payload_limit() {
     let (server_config, _) = generate_test_crypto();
     let mut s_cfg = velda_http3::config::Http3Config::auto();
     s_cfg.max_body_size = 512;

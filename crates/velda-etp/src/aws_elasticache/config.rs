@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use crate::aws_elasticache::slots::format_host_port;
-use crate::config::{EtpEntryConfig, EtpKind, EtpPoolSettings, parse_host_port_target};
+use crate::config::{
+    EtpEntryConfig, EtpKind, EtpPoolSettings, format_host_port, parse_host_port_target,
+};
 use crate::connect::{EtpTlsConfig, EtpTransportSecurity};
 use crate::error::EtpError;
 

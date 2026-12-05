@@ -21,33 +21,13 @@ impl Http3PipeStrategy {
 
     #[inline]
     pub fn effective(self, is_chunked: bool, is_sse: bool) -> Self {
-        match self {
-            Self::Buffered => {
-                if is_chunked && is_sse {
-                    Self::Duplex
-                } else if is_chunked {
-                    Self::ClientStream
-                } else if is_sse {
-                    Self::ServerStream
-                } else {
-                    Self::Buffered
-                }
-            }
-            Self::ServerStream => Self::ServerStream,
-            Self::ClientStream => {
-                if is_chunked {
-                    Self::ClientStream
-                } else {
-                    Self::Buffered
-                }
-            }
-            Self::Duplex => {
-                if is_chunked {
-                    Self::Duplex
-                } else {
-                    Self::ServerStream
-                }
-            }
+        match (self, is_chunked, is_sse) {
+            (Self::Buffered, true, true) | (Self::Duplex, true, _) => Self::Duplex,
+            (Self::Buffered, true, false) | (Self::ClientStream, true, _) => Self::ClientStream,
+            (Self::Buffered, false, true)
+            | (Self::ServerStream, _, _)
+            | (Self::Duplex, false, _) => Self::ServerStream,
+            (Self::Buffered, false, false) | (Self::ClientStream, false, _) => Self::Buffered,
         }
     }
 }
@@ -57,7 +37,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_pipe_strategy_derivation() {
+    fn from_streaming() {
         assert_eq!(
             Http3PipeStrategy::from_streaming(StreamingMode::new(false, false)),
             Http3PipeStrategy::Buffered

@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
 
-use crate::config::{EtpEntryConfig, EtpKind, EtpPoolSettings, parse_host_port_target};
+use crate::config::{
+    EtpEntryConfig, EtpKind, EtpPoolSettings, format_host_port, parse_host_port_target,
+};
 use crate::connect::{EtpTlsConfig, EtpTransportSecurity};
 use crate::error::EtpError;
-use crate::gcp_memorystore::slots::format_host_port;
 
 pub const DEFAULT_GCP_OAUTH_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
 pub const DEFAULT_GCP_SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";

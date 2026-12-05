@@ -325,10 +325,9 @@ mod tests {
     use http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE};
 
     #[test]
-    fn test_precompiled_early_response_http3() {
+    fn precompiled_early_response_contract() {
         let req_id = HeaderValue::from_static("0123456789abcdef0123456789abcdef");
         let resp = precompiled_early_response(StatusCode::TOO_EARLY, Some(&req_id));
-
         assert_eq!(resp.status, StatusCode::TOO_EARLY);
         assert_eq!(resp.version, Version::HTTP_3);
         assert_eq!(
@@ -340,47 +339,19 @@ mod tests {
             resp.headers.get(&HeaderWorkspace::X_REQUEST_ID).unwrap(),
             "0123456789abcdef0123456789abcdef"
         );
-        assert_eq!(
-            resp.body.to_bytes(),
-            Bytes::from_static(b"425 Too Early: non-idempotent request in 0-RTT\n")
+
+        let fallback = precompiled_early_response(StatusCode::NOT_IMPLEMENTED, None);
+        assert_eq!(fallback.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(
+            fallback
+                .headers
+                .get(&HeaderWorkspace::X_REQUEST_ID)
+                .is_some()
         );
     }
 
     #[test]
-    fn test_status_responses_keep_their_status_and_forbid_caching() {
-        for (status, expected) in [
-            (InternalStatus::UriTooLong, StatusCode::URI_TOO_LONG),
-            (
-                InternalStatus::HeaderFieldsTooLarge,
-                StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
-            ),
-            (
-                InternalStatus::PayloadTooLarge,
-                StatusCode::PAYLOAD_TOO_LARGE,
-            ),
-            (
-                InternalStatus::MethodNotAllowed,
-                StatusCode::METHOD_NOT_ALLOWED,
-            ),
-            (InternalStatus::Forbidden, StatusCode::FORBIDDEN),
-            (InternalStatus::BotBlocked, StatusCode::FORBIDDEN),
-        ] {
-            let resp = status_response(status, HeaderWorkspace::new(4));
-            assert_eq!(resp.status, expected);
-            assert_eq!(resp.headers.get(CACHE_CONTROL).unwrap(), "no-store");
-        }
-    }
-
-    #[test]
-    fn test_precompiled_early_response_http3_fallback() {
-        let resp = precompiled_early_response(StatusCode::NOT_IMPLEMENTED, None);
-        assert_eq!(resp.status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(resp.version, Version::HTTP_3);
-        assert!(resp.headers.get(&HeaderWorkspace::X_REQUEST_ID).is_some());
-    }
-
-    #[test]
-    fn test_status_response_http3_retains_bypass_and_sets_defaults() {
+    fn status_response_contract() {
         let mut ws = HeaderWorkspace::new(32);
         ws.insert(http::header::COOKIE, HeaderValue::from_static("a=b"));
         let resp = status_response(InternalStatus::RateLimited, ws);

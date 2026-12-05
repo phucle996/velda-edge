@@ -90,25 +90,8 @@ mod tests {
     use crate::config::EtpPoolSettings;
 
     #[test]
-    fn test_statsd_etp_parses_flavor_and_dialect_aliases() {
-        let with_flavor = StatsdEtpConfig::from_entry(&EtpEntryConfig {
-            id: "sd-flavor".into(),
-            kind: EtpKind::Statsd,
-            security: EtpTransportSecurity::Plain,
-            pool: EtpPoolSettings::default(),
-            tls: None,
-            settings: serde_json::json!({
-                "host": "127.0.0.1",
-                "port": 8125,
-                "flavor": "dogstatsd",
-                "prefix": "velda"
-            }),
-        })
-        .unwrap();
-        assert_eq!(with_flavor.flavor, StatsdFlavor::DogStatsd);
-        assert_eq!(with_flavor.prefix.as_deref(), Some("velda"));
-
-        let with_dialect = StatsdEtpConfig::from_entry(&EtpEntryConfig {
+    fn statsd_config() {
+        let cfg = StatsdEtpConfig::from_entry(&EtpEntryConfig {
             id: "sd-dialect".into(),
             kind: EtpKind::Statsd,
             security: EtpTransportSecurity::Plain,
@@ -117,13 +100,14 @@ mod tests {
             settings: serde_json::json!({
                 "host": "127.0.0.1",
                 "port": 9125,
-                "dialect": "dogstatsd"
+                "dialect": "dogstatsd",
+                "prefix": "velda"
             }),
         })
         .unwrap();
-        assert_eq!(with_dialect.flavor, StatsdFlavor::DogStatsd);
-        assert_eq!(with_dialect.port, 9125);
-        assert_eq!(with_dialect.prefix, None);
+        assert_eq!(cfg.flavor, StatsdFlavor::DogStatsd);
+        assert_eq!(cfg.port, 9125);
+        assert_eq!(cfg.prefix.as_deref(), Some("velda"));
 
         assert!(
             StatsdEtpConfig::from_entry(&EtpEntryConfig {

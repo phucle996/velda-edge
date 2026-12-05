@@ -13,11 +13,11 @@ use crate::error::EtpError;
 
 pub struct ClickHouseEtp {
     pub config: ClickHouseEtpConfig,
-    pub blueprint: ColdConnectBlueprint,
-    pub arena: EtpPageArena<EtpStream>,
-    pub semaphore: Semaphore,
-    pub connect_timeout: Duration,
-    pub idle_timeout_secs: u64,
+    blueprint: ColdConnectBlueprint,
+    pub(crate) arena: EtpPageArena<EtpStream>,
+    pub(crate) semaphore: Semaphore,
+    connect_timeout: Duration,
+    idle_timeout_secs: u64,
 }
 
 impl fmt::Debug for ClickHouseEtp {

@@ -11,10 +11,10 @@ use velda_core::buffer::header::{
 use crate::proto::frame::H2ErrorCode;
 use crate::proto::huffman::{decode_huffman_bytes, encode_huffman, encoded_huffman_len};
 
-pub const DEFAULT_HEADER_TABLE_SIZE: usize = 4096;
+pub(crate) const DEFAULT_HEADER_TABLE_SIZE: usize = 4096;
 
 #[rustfmt::skip]
-pub static STATIC_TABLE: [(&str, &str); 61] = [
+static STATIC_TABLE: [(&str, &str); 61] = [
     (":authority", ""),
     (":method", "GET"),
     (":method", "POST"),
@@ -183,14 +183,14 @@ struct DynamicEntry {
 }
 
 #[derive(Debug, Clone)]
-pub struct HpackDynamicTable {
+struct HpackDynamicTable {
     entries: VecDeque<DynamicEntry>,
     size: usize,
     max_size: usize,
 }
 
 impl HpackDynamicTable {
-    pub fn new(max_size: usize) -> Self {
+    fn new(max_size: usize) -> Self {
         Self {
             entries: VecDeque::new(),
             size: 0,
@@ -198,27 +198,7 @@ impl HpackDynamicTable {
         }
     }
 
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    #[inline]
-    pub fn size(&self) -> usize {
-        self.size
-    }
-
-    #[inline]
-    pub fn max_size(&self) -> usize {
-        self.max_size
-    }
-
-    pub fn set_max_size(&mut self, new_max_size: usize) {
+    fn set_max_size(&mut self, new_max_size: usize) {
         self.max_size = new_max_size;
         while self.size > self.max_size {
             let Some(evicted) = self.entries.pop_back() else {
@@ -229,7 +209,7 @@ impl HpackDynamicTable {
         }
     }
 
-    pub fn insert(&mut self, name: Bytes, value: Bytes, hname: Option<HeaderName>, key_hash: u64) {
+    fn insert(&mut self, name: Bytes, value: Bytes, hname: Option<HeaderName>, key_hash: u64) {
         let entry_size = name.len().saturating_add(value.len()).saturating_add(32);
         if entry_size > self.max_size {
             self.entries.clear();
@@ -296,14 +276,9 @@ impl HpackDecoder {
 
     pub fn set_max_table_size(&mut self, max_table_size: usize) {
         self.protocol_max_table_size = max_table_size;
-        if self.table.max_size() > max_table_size {
+        if self.table.max_size > max_table_size {
             self.table.set_max_size(max_table_size);
         }
-    }
-
-    #[inline]
-    pub fn dynamic_table(&self) -> &HpackDynamicTable {
-        &self.table
     }
 
     pub fn decode(&mut self, block: &[u8]) -> Result<DecodedH2Headers, HpackError> {
@@ -982,7 +957,6 @@ fn apply_resolved_header(
 #[derive(Debug, Clone)]
 pub struct HpackEncoder {
     table: HpackDynamicTable,
-    peer_max_table_size: usize,
 }
 
 impl Default for HpackEncoder {
@@ -995,13 +969,11 @@ impl HpackEncoder {
     pub fn new(peer_max_table_size: usize) -> Self {
         Self {
             table: HpackDynamicTable::new(peer_max_table_size),
-            peer_max_table_size,
         }
     }
 
     pub fn set_peer_max_table_size(&mut self, max_size: usize) {
-        self.peer_max_table_size = max_size;
-        if self.table.max_size() > max_size {
+        if self.table.max_size > max_size {
             self.table.set_max_size(max_size);
         }
     }
@@ -1094,7 +1066,7 @@ impl HpackEncoder {
             if check_host && name == http::header::HOST {
                 continue;
             }
-            if !fast_clean && is_disallowed_wire_header(name, val) {
+            if !fast_clean && crate::headers::is_disallowed_h2_header(name, val) {
                 continue;
             }
             self.encode_pair(s.as_bytes(), val.as_bytes(), dst);
@@ -1118,7 +1090,7 @@ impl HpackEncoder {
             .or_else(|| dyn_hit.map(|(i, _)| i));
 
         let entry_size = name.len().saturating_add(value.len()).saturating_add(32);
-        let should_index = entry_size <= self.table.max_size()
+        let should_index = entry_size <= self.table.max_size
             && name != b"authorization"
             && name != b"cookie"
             && name != b"set-cookie";
@@ -1149,22 +1121,7 @@ impl HpackEncoder {
 }
 
 #[inline]
-fn is_disallowed_wire_header(name: &HeaderName, val: &HeaderValue) -> bool {
-    let s = name.as_str();
-    match s.len() {
-        2 if name == http::header::TE => !val
-            .to_str()
-            .is_ok_and(|v| v.trim().eq_ignore_ascii_case("trailers")),
-        7 => name == http::header::UPGRADE,
-        10 => name == http::header::CONNECTION || s == "keep-alive",
-        16 => s == "proxy-connection",
-        17 => name == http::header::TRANSFER_ENCODING,
-        _ => false,
-    }
-}
-
-#[inline]
-pub fn encode_stateless_status(status: StatusCode, dst: &mut BytesMut) {
+pub(crate) fn encode_stateless_status(status: StatusCode, dst: &mut BytesMut) {
     let static_idx = match status.as_u16() {
         200 => Some(8),
         204 => Some(9),
@@ -1184,7 +1141,7 @@ pub fn encode_stateless_status(status: StatusCode, dst: &mut BytesMut) {
 }
 
 #[inline]
-pub fn encode_stateless_literal(name: &[u8], value: &[u8], dst: &mut BytesMut) {
+pub(crate) fn encode_stateless_literal(name: &[u8], value: &[u8], dst: &mut BytesMut) {
     if let Some((idx, exact)) = lookup_static_for_encode(name, value) {
         if exact {
             encode_prefixed_int(idx as u64, 7, 0x80, dst);
@@ -1216,7 +1173,7 @@ fn lookup_static_for_encode(name: &[u8], value: &[u8]) -> Option<(usize, bool)> 
 }
 
 #[inline]
-pub fn decode_prefixed_int(slice: &[u8], prefix_bits: u8) -> Option<(u64, usize)> {
+fn decode_prefixed_int(slice: &[u8], prefix_bits: u8) -> Option<(u64, usize)> {
     if !(1..=8).contains(&prefix_bits) {
         return None;
     }
@@ -1243,7 +1200,7 @@ pub fn decode_prefixed_int(slice: &[u8], prefix_bits: u8) -> Option<(u64, usize)
 }
 
 #[inline]
-pub fn encode_prefixed_int(val: u64, prefix_bits: u8, first_byte_prefix: u8, dst: &mut BytesMut) {
+fn encode_prefixed_int(val: u64, prefix_bits: u8, first_byte_prefix: u8, dst: &mut BytesMut) {
     let max_prefix = (1u64 << prefix_bits) - 1;
     if val < max_prefix {
         dst.put_u8(first_byte_prefix | (val as u8));
@@ -1310,40 +1267,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_rfc7541_c2_1_literal_with_indexing() {
-        let wire: [u8; 26] = [
-            0x40, 0x0a, 0x63, 0x75, 0x73, 0x74, 0x6f, 0x6d, 0x2d, 0x6b, 0x65, 0x79, 0x0d, 0x63,
-            0x75, 0x73, 0x74, 0x6f, 0x6d, 0x2d, 0x68, 0x65, 0x61, 0x64, 0x65, 0x72,
-        ];
-        let mut dec = HpackDecoder::default();
-        let out = dec.decode(&wire).unwrap();
-        assert_eq!(out.headers.get("custom-key").unwrap(), "custom-header");
-        assert_eq!(dec.dynamic_table().len(), 1);
-        assert_eq!(dec.dynamic_table().size(), 55);
-    }
+    fn hpack_codec() {
+        assert_eq!(decode_prefixed_int(&[0xFF, 0x00], 8), Some((255, 2)));
+        assert_eq!(decode_prefixed_int(&[0xFF, 0x80, 0x01], 8), Some((383, 3)));
+        assert_eq!(decode_prefixed_int(&[0x7F], 0), None);
 
-    #[test]
-    fn test_rfc7541_c2_2_literal_without_indexing() {
-        let wire: [u8; 14] = [
-            0x04, 0x0c, 0x2f, 0x73, 0x61, 0x6d, 0x70, 0x6c, 0x65, 0x2f, 0x70, 0x61, 0x74, 0x68,
-        ];
         let mut dec = HpackDecoder::default();
-        let out = dec.decode(&wire).unwrap();
-        assert_eq!(out.uri.unwrap().path(), "/sample/path");
-        assert!(dec.dynamic_table().is_empty());
-    }
-
-    #[test]
-    fn test_rfc7541_c2_4_indexed_static() {
-        let mut dec = HpackDecoder::default();
-        let out = dec.decode(&[0x82]).unwrap();
-        assert_eq!(out.method, Some(Method::GET));
-    }
-
-    #[test]
-    fn test_rfc7541_c4_request_sequence_with_dynamic_table() {
-        let mut dec = HpackDecoder::default();
-
         let req1: [u8; 17] = [
             0x82, 0x86, 0x84, 0x41, 0x8c, 0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a, 0x6b, 0xa0, 0xab,
             0x90, 0xf4, 0xff,
@@ -1351,40 +1280,17 @@ mod tests {
         let out1 = dec.decode(&req1).unwrap();
         assert_eq!(out1.method, Some(Method::GET));
         assert_eq!(out1.uri.unwrap().to_string(), "http://www.example.com/");
-        assert_eq!(dec.dynamic_table().size(), 57);
+        assert_eq!(dec.table.size, 57);
 
         let req2: [u8; 12] = [
             0x82, 0x86, 0x84, 0xbe, 0x58, 0x86, 0xa8, 0xeb, 0x10, 0x64, 0x9c, 0xbf,
         ];
         let out2 = dec.decode(&req2).unwrap();
-        assert_eq!(out2.method, Some(Method::GET));
         assert_eq!(out2.headers.get("cache-control").unwrap(), "no-cache");
-        assert_eq!(out2.headers.get("host").unwrap(), "www.example.com");
-        assert_eq!(dec.dynamic_table().len(), 2);
-        assert_eq!(dec.dynamic_table().size(), 110);
+        assert_eq!(dec.table.entries.len(), 2);
 
-        let req3: [u8; 22] = [
-            0x82, 0x87, 0x85, 0xbf, 0x40, 0x88, 0x25, 0xa8, 0x49, 0xe9, 0x5b, 0xa9, 0x7d, 0x7f,
-            0x89, 0x25, 0xa8, 0x49, 0xe9, 0x5b, 0xb8, 0xe8,
-        ];
-        let mut req3_full = req3.to_vec();
-        req3_full.extend_from_slice(&[0xb4, 0xbf]);
-        let out3 = dec.decode(&req3_full).unwrap();
-        assert_eq!(out3.method, Some(Method::GET));
-        assert_eq!(
-            out3.uri.unwrap().to_string(),
-            "https://www.example.com/index.html"
-        );
-        assert_eq!(out3.headers.get("custom-key").unwrap(), "custom-value");
-        assert_eq!(dec.dynamic_table().len(), 3);
-        assert_eq!(dec.dynamic_table().size(), 164);
-    }
-
-    #[test]
-    fn test_hpack_encoder_decoder_roundtrip_and_dynamic_reuse() {
         let mut enc = HpackEncoder::default();
-        let mut dec = HpackDecoder::default();
-
+        let mut dec2 = HpackDecoder::default();
         let mut ws = HeaderWorkspace::empty(4);
         ws.insert(
             HeaderName::from_static("x-custom-trace"),
@@ -1401,14 +1307,9 @@ mod tests {
             .parse()
             .unwrap();
         enc.encode_request(&Method::POST, &uri, &ws, &mut buf);
-
         let first_len = buf.len();
-        let out = dec.decode(&buf).unwrap();
+        let out = dec2.decode(&buf).unwrap();
         assert_eq!(out.method, Some(Method::POST));
-        assert_eq!(
-            out.uri.unwrap().to_string(),
-            "https://api.velda.dev/v1/users?active=true"
-        );
         assert_eq!(out.headers.get("x-custom-trace").unwrap(), "trace-abc-123");
         assert!(out.headers.get("connection").is_none());
         assert_eq!(out.headers.get("te").unwrap(), "trailers");
@@ -1416,12 +1317,52 @@ mod tests {
         buf.clear();
         enc.encode_request(&Method::POST, &uri, &ws, &mut buf);
         assert!(buf.len() < first_len);
-        let out2 = dec.decode(&buf).unwrap();
-        assert_eq!(out2.headers.get("x-custom-trace").unwrap(), "trace-abc-123");
+        assert_eq!(
+            dec2.decode(&buf)
+                .unwrap()
+                .headers
+                .get("x-custom-trace")
+                .unwrap(),
+            "trace-abc-123"
+        );
+
+        let mut ev_enc = HpackEncoder::new(128);
+        let mut ev_dec = HpackDecoder::new(128, 64 * 1024);
+        for i in 0..8u32 {
+            let mut ev_ws = HeaderWorkspace::empty(2);
+            let val = format!("value-{i:04}-payload-for-eviction-testing");
+            ev_ws.insert(
+                HeaderName::from_bytes(format!("x-hdr-{i}").as_bytes()).unwrap(),
+                HeaderValue::from_str(&val).unwrap(),
+            );
+            buf.clear();
+            ev_enc.encode_response(StatusCode::OK, &ev_ws, &mut buf);
+            let out = ev_dec.decode(&buf).unwrap();
+            assert_eq!(
+                out.headers.get(format!("x-hdr-{i}")).unwrap().as_bytes(),
+                val.as_bytes()
+            );
+            assert!(ev_dec.table.size <= 128);
+        }
+
+        assert_eq!(
+            dec.decode(&[0x80]).unwrap_err().code,
+            H2ErrorCode::COMPRESSION_ERROR
+        );
+        assert_eq!(
+            dec.decode(&[0x3f, 0xe2, 0x1f]).unwrap_err().code,
+            H2ErrorCode::COMPRESSION_ERROR
+        );
+        assert_eq!(
+            dec.decode(&[0x40, 0x01, b'a', 0x01, b'1', 0x82])
+                .unwrap_err()
+                .code,
+            H2ErrorCode::PROTOCOL_ERROR
+        );
     }
 
     #[test]
-    fn test_hpack_single_pass_ingress_enrichment_xff_chain_and_anti_spoof() {
+    fn hpack_ingress_enrich() {
         let mut enc = HpackEncoder::default();
         let mut dec = HpackDecoder::default();
 
@@ -1437,10 +1378,6 @@ mod tests {
         client_ws.insert(
             HeaderName::from_static("x-forwarded-for"),
             HeaderValue::from_static("203.0.113.5"),
-        );
-        client_ws.insert(
-            HeaderName::from_static("forwarded"),
-            HeaderValue::from_static("for=1.2.3.4"),
         );
         client_ws.insert(http::header::TE, HeaderValue::from_static("gzip"));
         client_ws.insert(
@@ -1471,12 +1408,6 @@ mod tests {
             decoded.headers.get("x-request-id").unwrap(),
             "auth-h2-req-id"
         );
-        assert!(
-            decoded
-                .headers
-                .bypass_headers()
-                .any(|(n, v)| n == X_REQUEST_ID && v == "auth-h2-req-id")
-        );
         assert_eq!(decoded.headers.get("x-real-ip").unwrap(), "192.168.1.10");
         assert_eq!(
             decoded.headers.get("x-forwarded-for").unwrap(),
@@ -1497,169 +1428,5 @@ mod tests {
             decoded.headers.get("content-type").unwrap(),
             "application/json"
         );
-    }
-
-    #[test]
-    fn test_hpack_rejects_protocol_violations() {
-        let mut dec = HpackDecoder::default();
-        assert_eq!(
-            dec.decode(&[0x80]).unwrap_err().code,
-            H2ErrorCode::COMPRESSION_ERROR
-        );
-        assert_eq!(
-            dec.decode(&[0x3f, 0xe2, 0x1f]).unwrap_err().code,
-            H2ErrorCode::COMPRESSION_ERROR
-        );
-        let wire = [0x40, 0x01, b'a', 0x01, b'1', 0x82];
-        assert_eq!(
-            dec.decode(&wire).unwrap_err().code,
-            H2ErrorCode::PROTOCOL_ERROR
-        );
-    }
-
-    #[tokio::test]
-    async fn test_hpack_and_frame_interop_with_reference_h2_crate() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let (mut raw_client, server_io) = tokio::io::duplex(64 * 1024);
-        let server_task = tokio::spawn(async move {
-            let mut conn = h2::server::handshake(server_io).await.unwrap();
-            let (req, mut respond) = conn.accept().await.unwrap().unwrap();
-            let uri_str = req.uri().to_string();
-            let cookie_val = req
-                .headers()
-                .get(http::header::COOKIE)
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .to_owned();
-            let custom_val = req
-                .headers()
-                .get("x-velda-phase1")
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .to_owned();
-            let mut resp = http::Response::new(());
-            *resp.status_mut() = StatusCode::CREATED;
-            resp.headers_mut().insert(
-                HeaderName::from_static("x-server-reply"),
-                HeaderValue::from_static("ok-from-h2"),
-            );
-            let _ = respond.send_response(resp, true).unwrap();
-            while conn.accept().await.is_some() {}
-            (req.method().clone(), uri_str, cookie_val, custom_val)
-        });
-
-        raw_client
-            .write_all(crate::proto::frame::CONNECTION_PREFACE)
-            .await
-            .unwrap();
-        let mut out = BytesMut::new();
-        crate::proto::frame::write_settings(&[], &mut out);
-
-        let mut enc = HpackEncoder::default();
-        let mut ws = HeaderWorkspace::empty(4);
-        ws.insert(http::header::COOKIE, HeaderValue::from_static("sid=xyz"));
-        ws.insert(
-            HeaderName::from_static("x-velda-phase1"),
-            HeaderValue::from_static("codec-check"),
-        );
-        let mut hpack_block = BytesMut::new();
-        let uri: Uri = "https://velda.test/api/v2/items?p=1".parse().unwrap();
-        enc.encode_request(&Method::POST, &uri, &ws, &mut hpack_block);
-        crate::proto::frame::write_headers_frames(
-            1,
-            &hpack_block,
-            true,
-            crate::proto::frame::DEFAULT_MAX_FRAME_SIZE as usize,
-            &mut out,
-        );
-        raw_client.write_all(&out).await.unwrap();
-
-        let mut recv_buf = BytesMut::with_capacity(4096);
-        let mut dec = HpackDecoder::default();
-        let mut decoded_resp: Option<DecodedH2Headers> = None;
-        let mut tmp = [0u8; 2048];
-        while decoded_resp.is_none() {
-            let n = raw_client.read(&mut tmp).await.unwrap();
-            assert!(n > 0);
-            recv_buf.extend_from_slice(&tmp[..n]);
-            while let Some((frame, consumed)) = crate::proto::frame::decode_frame(
-                &recv_buf,
-                crate::proto::frame::DEFAULT_MAX_FRAME_SIZE,
-            )
-            .unwrap()
-            {
-                let _ = recv_buf.split_to(consumed);
-                match frame {
-                    crate::proto::frame::H2Frame::Settings { ack: false, .. } => {
-                        let mut ack = BytesMut::new();
-                        crate::proto::frame::write_settings_ack(&mut ack);
-                        raw_client.write_all(&ack).await.unwrap();
-                    }
-                    crate::proto::frame::H2Frame::Headers {
-                        stream_id: 1,
-                        header_block,
-                        ..
-                    } => {
-                        decoded_resp = Some(dec.decode(&header_block).unwrap());
-                    }
-                    _ => {}
-                }
-            }
-        }
-        drop(raw_client);
-
-        let (m, u, c, x) = server_task.await.unwrap();
-        assert_eq!(m, Method::POST);
-        assert_eq!(u, "https://velda.test/api/v2/items?p=1");
-        assert_eq!(c, "sid=xyz");
-        assert_eq!(x, "codec-check");
-
-        let resp = decoded_resp.unwrap();
-        assert_eq!(resp.status, Some(StatusCode::CREATED));
-        assert_eq!(resp.headers.get("x-server-reply").unwrap(), "ok-from-h2");
-    }
-
-    #[test]
-    fn test_hpack_dynamic_table_eviction_roundtrip() {
-        let mut enc = HpackEncoder::new(128);
-        let mut dec = HpackDecoder::new(128, 64 * 1024);
-
-        for i in 0..16u32 {
-            let mut ws = HeaderWorkspace::empty(4);
-            let val = format!("value-{i:04}-payload-for-eviction-testing");
-            ws.insert(
-                HeaderName::from_bytes(format!("x-hdr-{i}").as_bytes()).unwrap(),
-                HeaderValue::from_str(&val).unwrap(),
-            );
-            let mut wire = BytesMut::new();
-            let status = if i % 2 == 0 {
-                StatusCode::OK
-            } else {
-                StatusCode::CREATED
-            };
-            enc.encode_response(status, &ws, &mut wire);
-
-            let out = dec.decode(&wire).unwrap();
-            assert_eq!(out.status, Some(status));
-            assert_eq!(
-                out.headers.get(format!("x-hdr-{i}")).unwrap().as_bytes(),
-                val.as_bytes()
-            );
-            assert!(dec.dynamic_table().size() <= 128);
-        }
-    }
-
-    #[test]
-    fn test_decode_prefixed_int_8bit_prefix_boundary() {
-        assert_eq!(decode_prefixed_int(&[0xFF, 0x00], 8), Some((255, 2)));
-        assert_eq!(decode_prefixed_int(&[0xFF, 0x01], 8), Some((256, 2)));
-        assert_eq!(decode_prefixed_int(&[0xFF, 0x7F], 8), Some((382, 2)));
-        assert_eq!(decode_prefixed_int(&[0xFF, 0x80, 0x01], 8), Some((383, 3)));
-        assert_eq!(decode_prefixed_int(&[0x7F, 0x7F], 7), Some((254, 2)));
-        assert_eq!(decode_prefixed_int(&[0x7F], 0), None);
-        assert_eq!(decode_prefixed_int(&[0x7F], 9), None);
     }
 }

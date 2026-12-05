@@ -1,79 +1,9 @@
-use std::fmt;
-use std::ops::{Deref, DerefMut};
-use std::sync::Arc;
-
 use tokio::net::UdpSocket;
 
-use crate::error::EtpError;
+use crate::arena::define_arena_lease;
 use crate::statsd::pool::StatsdEtp;
 
-pub struct StatsdLease {
-    pub pool: Arc<StatsdEtp>,
-    pub slot_idx: usize,
-    pub broken: bool,
-}
-
-const _: () = assert!(std::mem::size_of::<StatsdLease>() == 24);
-
-impl fmt::Debug for StatsdLease {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("StatsdLease")
-            .field("id", &self.pool.config.id)
-            .field("slot_idx", &self.slot_idx)
-            .field("broken", &self.broken)
-            .finish()
-    }
-}
-
-impl Deref for StatsdLease {
-    type Target = UdpSocket;
-
-    #[inline(always)]
-    fn deref(&self) -> &Self::Target {
-        unsafe { self.pool.arena.slot_ref(self.slot_idx) }
-    }
-}
-
-impl DerefMut for StatsdLease {
-    #[inline(always)]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        unsafe { self.pool.arena.slot_mut(self.slot_idx) }
-    }
-}
-
-impl StatsdLease {
-    pub(crate) fn new(pool: Arc<StatsdEtp>, slot_idx: usize) -> Self {
-        Self {
-            pool,
-            slot_idx,
-            broken: false,
-        }
-    }
-
-    pub async fn reconnect(&mut self) -> Result<(), EtpError> {
-        self.broken = true;
-        let fresh = self.pool.connect_fresh().await?;
-        self.pool.arena.replace_leased_slot(self.slot_idx, fresh);
-        self.broken = false;
-        Ok(())
-    }
-
-    #[inline]
-    pub fn recreate_in_background(&mut self) {
-        self.broken = true;
-    }
-}
-
-impl Drop for StatsdLease {
-    fn drop(&mut self) {
-        if !self.broken {
-            self.pool.arena.release_healthy_slot(self.slot_idx);
-        } else {
-            self.pool.arena.discard_broken_slot(self.slot_idx);
-            if self.slot_idx < self.pool.arena.baseline_slots {
-                self.pool.trigger_replenish();
-            }
-        }
-        self.pool.semaphore.add_permits(1);
-    }
-}
+define_arena_lease!(StatsdLease, StatsdEtp, UdpSocket, connect_fresh, |s| s
+    .pool
+    .config
+    .id);

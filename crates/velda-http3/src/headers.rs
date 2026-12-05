@@ -106,7 +106,7 @@ pub fn sanitize_headers(headers: &mut HeaderWorkspace) {
 }
 
 #[inline]
-pub fn is_prohibited_header(name: &HeaderName, val: &http::HeaderValue) -> bool {
+pub(crate) fn is_prohibited_header(name: &HeaderName, val: &http::HeaderValue) -> bool {
     if *name == http::header::CONNECTION
         || *name == http::header::TRANSFER_ENCODING
         || *name == http::header::UPGRADE
@@ -130,7 +130,7 @@ mod tests {
     use http::HeaderValue;
 
     #[test]
-    fn test_removes_prohibited_h3_headers() {
+    fn sanitize_headers_contract() {
         let mut headers = HeaderWorkspace::empty(8);
         headers.insert(
             http::header::CONNECTION,
@@ -149,6 +149,7 @@ mod tests {
             HeaderValue::from_static("chunked"),
         );
         headers.insert(http::header::UPGRADE, HeaderValue::from_static("websocket"));
+        headers.insert(http::header::TE, HeaderValue::from_static("trailers"));
         headers.insert(
             http::header::CONTENT_TYPE,
             HeaderValue::from_static("application/json"),
@@ -161,22 +162,15 @@ mod tests {
         assert!(headers.get("proxy-connection").is_none());
         assert!(headers.get(http::header::TRANSFER_ENCODING).is_none());
         assert!(headers.get(http::header::UPGRADE).is_none());
+        assert_eq!(headers.get(http::header::TE).unwrap(), "trailers");
         assert_eq!(
             headers.get(http::header::CONTENT_TYPE).unwrap(),
             "application/json"
         );
-    }
 
-    #[test]
-    fn test_te_trailers_preserved() {
-        let mut headers = HeaderWorkspace::empty(4);
-        headers.insert(http::header::TE, HeaderValue::from_static("trailers"));
-        sanitize_headers(&mut headers);
-        assert_eq!(headers.get(http::header::TE).unwrap(), "trailers");
-
-        let mut invalid_headers = HeaderWorkspace::empty(4);
-        invalid_headers.insert(http::header::TE, HeaderValue::from_static("gzip"));
-        sanitize_headers(&mut invalid_headers);
-        assert!(invalid_headers.get(http::header::TE).is_none());
+        let mut bad_te = HeaderWorkspace::empty(2);
+        bad_te.insert(http::header::TE, HeaderValue::from_static("gzip"));
+        sanitize_headers(&mut bad_te);
+        assert!(bad_te.get(http::header::TE).is_none());
     }
 }

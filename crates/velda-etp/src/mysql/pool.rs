@@ -22,12 +22,11 @@ const CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA: u32 = 0x0020_0000;
 
 pub struct MysqlEtp {
     pub config: MysqlEtpConfig,
-    pub(crate) blueprint: ColdConnectBlueprint,
+    blueprint: ColdConnectBlueprint,
     pub(crate) arena: EtpPageArena<EtpStream>,
     pub(crate) semaphore: Semaphore,
     connect_timeout: Duration,
     idle_timeout_secs: u64,
-    has_tls: bool,
 }
 
 impl fmt::Debug for MysqlEtp {
@@ -50,7 +49,6 @@ impl MysqlEtp {
 
     pub fn new(config: MysqlEtpConfig) -> Result<Self, EtpError> {
         let tls_target = build_tls_target(&config.id, &config.host, config.tls.as_ref())?;
-        let has_tls = tls_target.is_some();
         let connect_timeout = Duration::from_millis(config.pool.connect_timeout_ms.max(1));
         let idle_timeout_secs = config.pool.idle_timeout_ms.div_ceil(1000);
 
@@ -72,7 +70,6 @@ impl MysqlEtp {
             semaphore,
             connect_timeout,
             idle_timeout_secs,
-            has_tls,
         })
     }
 
@@ -81,7 +78,7 @@ impl MysqlEtp {
         let username = &self.config.username;
         let password = self.config.password.as_deref().unwrap_or("");
         let database = self.config.database.as_deref();
-        let has_tls = self.has_tls;
+        let has_tls = self.blueprint.tls.is_some();
         let timeout_ms = u64::try_from(self.connect_timeout.as_millis()).unwrap_or(u64::MAX);
 
         let (mut stream, mut seq, greeting) = match self.config.security {
@@ -191,11 +188,9 @@ impl MysqlEtp {
                         seq = seq.wrapping_add(1);
                         write_mysql_packet(&mut stream, seq, &reply).await?;
                     }
-                    0x01 => {
-                        if packet.len() >= 2 && packet[1] == 0x03 {
-                            continue;
-                        }
-                        if packet.len() >= 2 && packet[1] == 0x04 {
+                    0x01 => match packet.get(1) {
+                        Some(0x03) => continue,
+                        Some(0x04) => {
                             if !has_tls {
                                 return Err(EtpError::Config(format!(
                                     "MySQL '{id}' requires TLS for caching_sha2_password full auth"
@@ -206,12 +201,13 @@ impl MysqlEtp {
                             pw_buf.push(0);
                             seq = seq.wrapping_add(1);
                             write_mysql_packet(&mut stream, seq, &pw_buf).await?;
-                            continue;
                         }
-                        return Err(EtpError::Config(format!(
-                            "MySQL '{id}' sent unsupported AuthMoreData payload"
-                        )));
-                    }
+                        _ => {
+                            return Err(EtpError::Config(format!(
+                                "MySQL '{id}' sent unsupported AuthMoreData payload"
+                            )));
+                        }
+                    },
                     other => {
                         return Err(EtpError::Config(format!(
                             "MySQL '{id}' unexpected handshake header 0x{other:02x}"
@@ -583,7 +579,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_mysql_native_and_caching_sha2_tokens() {
+    fn mysql_auth_tokens() {
         let scramble = [0x11u8; 20];
         let native = compute_auth_token("mysql_native_password", "pw123", &scramble, "m").unwrap();
         assert_eq!(native.len(), 20);

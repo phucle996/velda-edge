@@ -83,7 +83,7 @@ pub async fn connect(
     let mut endpoint = Endpoint::new(endpoint_config, None, false, None);
 
     let now = Instant::now();
-    let (handle, mut conn) = endpoint
+    let (_, mut conn) = endpoint
         .connect(now, client_cfg, target, server_name)
         .map_err(|e| {
             GrpcOutcome::Internal(format!("Failed to initiate QUIC connect to {target}: {e}"))
@@ -91,6 +91,7 @@ pub async fn connect(
 
     let mut transmit_buf = Vec::with_capacity(65535);
     let mut socket_recv_buf = vec![0u8; 65535];
+    let mut resp_buf = Vec::new();
 
     let handshake_start = Instant::now();
     let handshake_timeout = Duration::from_millis(config.max_call_duration_ms.max(5000));
@@ -115,7 +116,7 @@ pub async fn connect(
                 let (len, from_addr) = res.map_err(GrpcOutcome::Io)?;
                 let now = Instant::now();
                 let payload = BytesMut::from(&socket_recv_buf[..len]);
-                let mut resp_buf = Vec::new();
+                resp_buf.clear();
                 if let Some(quinn_proto::DatagramEvent::ConnectionEvent(_, ce)) =
                     endpoint.handle(now, from_addr, None, None, payload, &mut resp_buf)
                 {
@@ -156,14 +157,7 @@ pub async fn connect(
     }
 
     let (command_tx, command_rx) = mpsc::channel(256);
-    let driver = run_client_driver(
-        socket,
-        endpoint,
-        conn,
-        handle,
-        command_rx,
-        config.max_message_size,
-    );
+    let driver = run_client_driver(socket, endpoint, conn, command_rx, config.max_message_size);
     if let Some(rt) = driver_runtime {
         rt.spawn(driver);
     } else {

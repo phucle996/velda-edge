@@ -20,13 +20,13 @@ const API_VERSION_SASL_AUTHENTICATE: i16 = 1;
 
 pub struct KafkaEtp {
     pub config: KafkaEtpConfig,
-    pub blueprints: Vec<ColdConnectBlueprint>,
+    blueprints: Vec<ColdConnectBlueprint>,
     prebaked_sasl_handshake: Option<Box<[u8]>>,
     prebaked_sasl_auth: Option<Box<[u8]>>,
-    pub arena: EtpPageArena<EtpStream>,
-    pub semaphore: Semaphore,
-    pub connect_timeout: Duration,
-    pub idle_timeout_secs: u64,
+    pub(crate) arena: EtpPageArena<EtpStream>,
+    pub(crate) semaphore: Semaphore,
+    connect_timeout: Duration,
+    idle_timeout_secs: u64,
     broker_cursor: AtomicUsize,
 }
 

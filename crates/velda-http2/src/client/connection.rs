@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 
-use bytes::{Buf, Bytes, BytesMut};
+use bytes::{Bytes, BytesMut};
 use http::{Method, StatusCode, Uri};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -14,7 +14,7 @@ use velda_core::buffer::header::HeaderWorkspace;
 use crate::config::Http2Config;
 use crate::outcome::Http2Outcome;
 use crate::proto::frame::H2ErrorCode;
-use crate::proto::{H2Connection, H2Event, H2Role};
+use crate::proto::{H2Connection, H2Event, H2Role, write_pending_buf};
 
 #[derive(Debug)]
 enum BodyEvent {
@@ -101,16 +101,7 @@ impl Http2Client {
         let default_max_body_size = config.max_body_size;
 
         let driver = async move {
-            run_client_driver(
-                conn,
-                rd,
-                wr,
-                cmd_rx,
-                driver_cmd_tx,
-                driver_healthy,
-                max_send_buffer_size,
-            )
-            .await;
+            run_client_driver(conn, rd, wr, cmd_rx, driver_cmd_tx, driver_healthy).await;
         };
         if let Some(rt) = driver_runtime {
             rt.spawn(driver);
@@ -396,7 +387,6 @@ async fn run_client_driver<IO>(
     mut cmd_rx: mpsc::UnboundedReceiver<ClientCmd>,
     cmd_tx: mpsc::UnboundedSender<ClientCmd>,
     healthy: Arc<AtomicBool>,
-    _max_send_buffer_size: usize,
 ) where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -474,25 +464,6 @@ async fn run_client_driver<IO>(
         let _ = wr.flush().await;
     }
     fail_all_client_streams(&mut streams, Http2Outcome::ConnectionClosed);
-}
-
-#[inline]
-async fn write_pending_buf<W: AsyncWrite + Unpin>(
-    wr: &mut W,
-    buf: &mut BytesMut,
-) -> std::io::Result<()> {
-    let n = std::future::poll_fn(|cx| Pin::new(&mut *wr).poll_write(cx, buf)).await?;
-    if n == 0 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::WriteZero,
-            "zero byte write to HTTP/2 socket",
-        ));
-    }
-    buf.advance(n);
-    if buf.is_empty() {
-        let _ = std::future::poll_fn(|cx| Pin::new(&mut *wr).poll_flush(cx)).await;
-    }
-    Ok(())
 }
 
 fn handle_client_cmd(

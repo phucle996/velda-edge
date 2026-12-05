@@ -2,21 +2,21 @@ use http::header::{HeaderName, HeaderValue};
 use velda_core::HeaderKey;
 use velda_core::buffer::header::{HeaderWorkspace, PROTO_MASK_INDEXED};
 
-pub const H2_PROTO_TAG_MASK: u32 = 0xE000_0000;
-pub const H2_BIT_INDEXED: u32 = PROTO_MASK_INDEXED | (1 << 29);
+const H2_PROTO_TAG_MASK: u32 = 0xE000_0000;
+pub(crate) const H2_BIT_INDEXED: u32 = PROTO_MASK_INDEXED | (1 << 29);
 pub const H2_BIT_HOST: u32 = 1 << 0;
-pub const H2_BIT_CONNECTION: u32 = 1 << 1;
-pub const H2_BIT_KEEP_ALIVE: u32 = 1 << 2;
-pub const H2_BIT_PROXY_CONNECTION: u32 = 1 << 3;
+const H2_BIT_CONNECTION: u32 = 1 << 1;
+const H2_BIT_KEEP_ALIVE: u32 = 1 << 2;
+const H2_BIT_PROXY_CONNECTION: u32 = 1 << 3;
 pub const H2_BIT_TRANSFER_ENCODING: u32 = 1 << 4;
-pub const H2_BIT_UPGRADE: u32 = 1 << 5;
-pub const H2_BIT_TE: u32 = 1 << 6;
+const H2_BIT_UPGRADE: u32 = 1 << 5;
+const H2_BIT_TE: u32 = 1 << 6;
 pub const H2_BIT_CONTENT_LENGTH: u32 = 1 << 7;
 pub const H2_BIT_CONTENT_TYPE: u32 = 1 << 8;
 pub const H2_BIT_USER_AGENT: u32 = 1 << 9;
 pub const H2_BIT_ACCEPT: u32 = 1 << 10;
 pub const H2_BIT_X_REQUEST_ID: u32 = 1 << 11;
-pub const H2_BIT_ALT_SVC: u32 = 1 << 12;
+pub(crate) const H2_BIT_ALT_SVC: u32 = 1 << 12;
 
 pub const H2_DISALLOWED_MASK: u32 = H2_BIT_CONNECTION
     | H2_BIT_KEEP_ALIVE
@@ -32,7 +32,7 @@ pub const H2_KEY_CONTENT_TYPE: HeaderKey = HeaderKey::from_static("content-type"
 pub const H2_KEY_USER_AGENT: HeaderKey = HeaderKey::from_static("user-agent");
 pub const H2_KEY_ACCEPT: HeaderKey = HeaderKey::from_static("accept");
 pub const H2_KEY_X_REQUEST_ID: HeaderKey = HeaderKey::from_static("x-request-id");
-pub const H2_KEY_ALT_SVC: HeaderKey = HeaderKey::from_static("alt-svc");
+pub(crate) const H2_KEY_ALT_SVC: HeaderKey = HeaderKey::from_static("alt-svc");
 
 #[inline(always)]
 pub const fn h2_is_indexed(mask: u32) -> bool {
@@ -61,7 +61,7 @@ const fn eq_ignore_ascii_case_const(a: &[u8], b: &[u8]) -> bool {
 }
 
 #[inline(always)]
-pub const fn h2_bit_for_name_bytes(name: &[u8]) -> u32 {
+pub(crate) const fn h2_bit_for_name_bytes(name: &[u8]) -> u32 {
     match name.len() {
         2 if eq_ignore_ascii_case_const(name, b"te") => H2_BIT_TE,
         4 if eq_ignore_ascii_case_const(name, b"host") => H2_BIT_HOST,
@@ -103,7 +103,7 @@ pub const fn h2_bit_for_name_bytes(name: &[u8]) -> u32 {
 }
 
 #[inline]
-pub fn is_disallowed_h2_header(name: &HeaderName, value: &HeaderValue) -> bool {
+pub(crate) fn is_disallowed_h2_header(name: &HeaderName, value: &HeaderValue) -> bool {
     let s = name.as_str();
     if s.starts_with(':') {
         return true;
@@ -144,7 +144,7 @@ mod tests {
     use http::header::{CONNECTION, CONTENT_TYPE, TE, TRANSFER_ENCODING, UPGRADE};
 
     #[test]
-    fn test_removes_hop_by_hop_and_keeps_te_trailers() {
+    fn sanitize_headers() {
         let mut ws = HeaderWorkspace::empty(8);
         ws.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         ws.insert(CONNECTION, HeaderValue::from_static("keep-alive"));

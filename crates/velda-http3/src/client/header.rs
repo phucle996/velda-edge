@@ -52,7 +52,7 @@ mod tests {
     use velda_core::{Body, HeaderWorkspace};
 
     #[test]
-    fn test_strip_port() {
+    fn strip_port_cases() {
         assert_eq!(strip_port("example.com"), "example.com");
         assert_eq!(strip_port("example.com:8443"), "example.com");
         assert_eq!(strip_port("192.168.1.100"), "192.168.1.100");
@@ -63,7 +63,7 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_sni_precedence() {
+    fn resolve_sni_precedence() {
         let target_ip = velda_core::lut::ip::v4_to_u128(0x0A00_0001);
 
         let req1 = L7Request::new(

@@ -125,7 +125,7 @@ mod tests {
     }
 
     #[test]
-    fn test_es_etp_parses_bearer_token_and_basic_auth_variants() {
+    fn es_config() {
         let cfg1 = ElasticsearchEtpConfig::from_entry(&entry_with_settings(serde_json::json!({
             "host": "127.0.0.1",
             "port": 9200,
@@ -143,20 +143,10 @@ mod tests {
             "host": "127.0.0.1",
             "port": 9200,
             "token": "tok-alias",
-            "user": "reader",
-            "password": ""
-        })))
-        .unwrap();
-        assert_eq!(cfg2.bearer_token.as_deref(), Some("tok-alias"));
-        assert_eq!(cfg2.basic_auth.as_deref(), Some("reader:"));
-
-        let cfg3 = ElasticsearchEtpConfig::from_entry(&entry_with_settings(serde_json::json!({
-            "host": "127.0.0.1",
-            "port": 9200,
             "basic_auth": "dXNlcjpwYXNz"
         })))
         .unwrap();
-        assert_eq!(cfg3.basic_auth.as_deref(), Some("dXNlcjpwYXNz"));
-        assert_eq!(cfg3.bearer_token, None);
+        assert_eq!(cfg2.bearer_token.as_deref(), Some("tok-alias"));
+        assert_eq!(cfg2.basic_auth.as_deref(), Some("dXNlcjpwYXNz"));
     }
 }

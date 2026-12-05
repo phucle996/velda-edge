@@ -2,19 +2,20 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::Semaphore;
 
 use crate::arena::{EtpPageArena, ReadyAcquire};
 use crate::config::EtpEntryConfig;
-use crate::connect::{ColdConnectBlueprint, EtpStream, EtpTransportSecurity, build_tls_target};
+use crate::connect::{
+    ColdConnectBlueprint, EtpStream, EtpTransportSecurity, build_tls_target, read_crlf_line,
+};
 use crate::error::EtpError;
 use crate::nats::config::NatsEtpConfig;
 use crate::nats::lease::NatsLease;
 
 pub struct NatsEtp {
     pub config: NatsEtpConfig,
-    pub(crate) blueprint: ColdConnectBlueprint,
+    blueprint: ColdConnectBlueprint,
     connect_frame: Box<[u8]>,
     pub(crate) arena: EtpPageArena<EtpStream>,
     pub(crate) semaphore: Semaphore,
@@ -77,18 +78,15 @@ impl NatsEtp {
         let mut stream = match self.config.security {
             EtpTransportSecurity::Plain => {
                 let mut stream = self.blueprint.connect_stream().await?;
-                let info_line =
-                    match tokio::time::timeout(self.connect_timeout, read_nats_line(&mut stream))
-                        .await
-                    {
-                        Ok(res) => res?,
-                        Err(_) => {
-                            return Err(EtpError::Timeout {
-                                id: id.clone(),
-                                timeout_ms,
-                            });
-                        }
-                    };
+                let info_line = tokio::time::timeout(
+                    self.connect_timeout,
+                    read_crlf_line(&mut stream, 64 * 1024, "NATS"),
+                )
+                .await
+                .map_err(|_| EtpError::Timeout {
+                    id: id.clone(),
+                    timeout_ms,
+                })??;
                 if !info_line.starts_with("INFO ") {
                     return Err(EtpError::Config(format!(
                         "NATS '{id}' expected INFO greeting, got: {info_line}"
@@ -98,20 +96,15 @@ impl NatsEtp {
             }
             EtpTransportSecurity::StartTls => {
                 let mut tcp = self.blueprint.connect_tcp().await?;
-                let info_line = match tokio::time::timeout(
+                let info_line = tokio::time::timeout(
                     self.connect_timeout,
-                    read_nats_line(&mut tcp),
+                    read_crlf_line(&mut tcp, 64 * 1024, "NATS"),
                 )
                 .await
-                {
-                    Ok(res) => res?,
-                    Err(_) => {
-                        return Err(EtpError::Timeout {
-                            id: id.clone(),
-                            timeout_ms,
-                        });
-                    }
-                };
+                .map_err(|_| EtpError::Timeout {
+                    id: id.clone(),
+                    timeout_ms,
+                })??;
                 if !info_line.starts_with("INFO ") {
                     return Err(EtpError::Config(format!(
                         "NATS '{id}' expected INFO greeting, got: {info_line}"
@@ -131,7 +124,7 @@ impl NatsEtp {
             stream.flush().await?;
 
             loop {
-                let line = read_nats_line(&mut stream).await?;
+                let line = read_crlf_line(&mut stream, 64 * 1024, "NATS").await?;
                 if line == "PONG" {
                     return Ok(stream);
                 }
@@ -147,14 +140,12 @@ impl NatsEtp {
             }
         };
 
-        let timeout_ms = u64::try_from(self.connect_timeout.as_millis()).unwrap_or(u64::MAX);
-        match tokio::time::timeout(self.connect_timeout, handshake).await {
-            Ok(res) => res,
-            Err(_) => Err(EtpError::Timeout {
+        tokio::time::timeout(self.connect_timeout, handshake)
+            .await
+            .map_err(|_| EtpError::Timeout {
                 id: self.config.id.clone(),
                 timeout_ms,
-            }),
-        }
+            })?
     }
 
     pub async fn warm(&self) -> Result<(), EtpError> {
@@ -336,29 +327,4 @@ fn build_connect_ping_frame(config: &NatsEtpConfig) -> Vec<u8> {
     }
     let json = serde_json::Value::Object(payload).to_string();
     format!("CONNECT {json}\r\nPING\r\n").into_bytes()
-}
-
-async fn read_nats_line<S: AsyncRead + Unpin>(stream: &mut S) -> Result<String, EtpError> {
-    let mut buf = Vec::with_capacity(128);
-    let mut byte = [0u8; 1];
-    loop {
-        let n = stream.read(&mut byte).await?;
-        if n == 0 {
-            return Err(EtpError::Io(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "NATS closed connection before completing line",
-            )));
-        }
-        buf.push(byte[0]);
-        if buf.len() >= 2 && buf[buf.len() - 2] == b'\r' && buf[buf.len() - 1] == b'\n' {
-            buf.truncate(buf.len() - 2);
-            return Ok(String::from_utf8_lossy(&buf).into_owned());
-        }
-        if buf.len() > 64 * 1024 {
-            return Err(EtpError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "NATS control line exceeded 64 KiB limit",
-            )));
-        }
-    }
 }

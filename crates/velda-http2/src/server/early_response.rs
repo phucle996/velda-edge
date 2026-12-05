@@ -61,7 +61,7 @@ static EARLY_HPACK_TABLE: LazyLock<EarlyErrorHpackTable> = LazyLock::new(|| Earl
 });
 
 #[cold]
-pub fn precompiled_early_hpack(status: StatusCode) -> Option<&'static [u8]> {
+pub(crate) fn precompiled_early_hpack(status: StatusCode) -> Option<&'static [u8]> {
     let t = &*EARLY_HPACK_TABLE;
     match status.as_u16() {
         400 => Some(&t.s400),
@@ -92,7 +92,7 @@ const STATUS_499: StatusCode = match StatusCode::from_u16(499) {
 };
 
 #[inline]
-pub const fn internal_status_to_http(internal: velda_core::InternalStatus) -> StatusCode {
+const fn internal_status_to_http(internal: velda_core::InternalStatus) -> StatusCode {
     use velda_core::InternalStatus;
     match internal {
         InternalStatus::Completed | InternalStatus::PoolKeep => StatusCode::OK,
@@ -170,7 +170,7 @@ mod tests {
     use http::header::CACHE_CONTROL;
 
     #[test]
-    fn test_precompiled_early_hpack_table_decodes_statelessly() {
+    fn precompiled_early_hpack_table() {
         let codes = [
             400, 401, 403, 404, 405, 408, 409, 413, 414, 415, 425, 429, 431, 499, 500, 502, 503,
             504,
@@ -194,7 +194,7 @@ mod tests {
     }
 
     #[test]
-    fn test_status_response_zero_body_and_preserves_plugin_retry_after() {
+    fn status_response_bypass() {
         let mut ws = HeaderWorkspace::new(32);
         ws.insert(http::header::HOST, HeaderValue::from_static("example.com"));
         ws.insert_bypass_u64(http::header::RETRY_AFTER, 42);

@@ -181,7 +181,7 @@ impl rustls::client::danger::ServerCertVerifier for PinnedSha256ServerCertVerifi
     }
 }
 
-pub fn sha256_u64x4(data: &[u8]) -> [u64; 4] {
+pub(crate) fn sha256_u64x4(data: &[u8]) -> [u64; 4] {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
         0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
@@ -297,7 +297,7 @@ fn parse_private_key_pem(pem: &str) -> Result<PrivateKeyDer<'static>, EtpError> 
 }
 
 impl EtpTlsConfig {
-    pub fn parse_pinned_sha256_u64x4(&self) -> Result<Option<[u64; 4]>, EtpError> {
+    pub(crate) fn parse_pinned_sha256_u64x4(&self) -> Result<Option<[u64; 4]>, EtpError> {
         let Some(raw) = &self.pinned_cert_sha256 else {
             return Ok(None);
         };
@@ -313,7 +313,8 @@ impl EtpTlsConfig {
             trimmed
         };
 
-        let mut nibbles = Vec::with_capacity(64);
+        let mut bytes = [0u8; 32];
+        let mut nibble_count = 0usize;
         for &b in hex_body.as_bytes() {
             if b == b':' || b == b'-' {
                 continue;
@@ -329,21 +330,22 @@ impl EtpTlsConfig {
                     )));
                 }
             };
-            nibbles.push(nibble);
+            if nibble_count < 64 {
+                if (nibble_count & 1) == 0 {
+                    bytes[nibble_count >> 1] = nibble << 4;
+                } else {
+                    bytes[nibble_count >> 1] |= nibble;
+                }
+            }
+            nibble_count += 1;
         }
 
-        if nibbles.len() != 64 {
+        if nibble_count != 64 {
             return Err(EtpError::Tls(format!(
-                "pinned_cert_sha256 must decode to 32 bytes (64 hex chars), got {} hex chars",
-                nibbles.len()
+                "pinned_cert_sha256 must decode to 32 bytes (64 hex chars), got {nibble_count} hex chars"
             )));
         }
 
-        let mut bytes = [0u8; 32];
-        let (pairs, _) = nibbles.as_chunks::<2>();
-        for (i, &[hi, lo]) in pairs.iter().enumerate() {
-            bytes[i] = (hi << 4) | lo;
-        }
         Ok(Some([
             u64::from_le_bytes(bytes[0..8].try_into().unwrap()),
             u64::from_le_bytes(bytes[8..16].try_into().unwrap()),
@@ -503,7 +505,7 @@ pub(crate) fn build_tls_target_with_alpn(
 }
 
 #[derive(Debug)]
-pub enum ColdTargetAddr {
+pub(crate) enum ColdTargetAddr {
     Ip {
         ip_u128: u128,
         port_be: u16,
@@ -597,7 +599,7 @@ pub(crate) fn ip_u128_to_socket_addr(ip_u128: u128, port_be: u16) -> SocketAddr 
 }
 
 impl ColdTargetAddr {
-    pub fn parse(host: &str, port: u16) -> Self {
+    pub(crate) fn parse(host: &str, port: u16) -> Self {
         let trimmed = host.trim();
         let clean_host = trimmed
             .strip_prefix('[')
@@ -625,7 +627,7 @@ impl ColdTargetAddr {
     }
 
     #[inline]
-    pub fn cached_ip_u128(&self) -> u128 {
+    pub(crate) fn cached_ip_u128(&self) -> u128 {
         match self {
             Self::Ip { ip_u128, .. } => *ip_u128,
             Self::Dns {
@@ -687,15 +689,15 @@ impl ColdTargetAddr {
 
 #[repr(align(64))]
 #[derive(Debug, Clone)]
-pub struct ColdConnectBlueprint {
-    pub id: Box<str>,
-    pub target: ColdTargetAddr,
-    pub tls: Option<(Arc<ClientConfig>, ServerName<'static>)>,
-    pub connect_timeout: Duration,
+pub(crate) struct ColdConnectBlueprint {
+    pub(crate) id: Box<str>,
+    pub(crate) target: ColdTargetAddr,
+    pub(crate) tls: Option<(Arc<ClientConfig>, ServerName<'static>)>,
+    pub(crate) connect_timeout: Duration,
 }
 
 impl ColdConnectBlueprint {
-    pub fn new(
+    pub(crate) fn new(
         id: &str,
         host: &str,
         port: u16,
@@ -710,7 +712,7 @@ impl ColdConnectBlueprint {
         }
     }
 
-    pub async fn connect_stream(&self) -> Result<EtpStream, EtpError> {
+    pub(crate) async fn connect_stream(&self) -> Result<EtpStream, EtpError> {
         match EtpStream::connect_target(&self.target, self.tls.as_ref(), self.connect_timeout).await
         {
             Ok(stream) => Ok(stream),
@@ -722,7 +724,7 @@ impl ColdConnectBlueprint {
         }
     }
 
-    pub async fn connect_tcp(&self) -> Result<TcpStream, EtpError> {
+    pub(crate) async fn connect_tcp(&self) -> Result<TcpStream, EtpError> {
         let timeout_ms = u64::try_from(self.connect_timeout.as_millis()).unwrap_or(u64::MAX);
         match tokio::time::timeout(self.connect_timeout, connect_tcp_target(&self.target)).await {
             Ok(res) => res,
@@ -733,7 +735,7 @@ impl ColdConnectBlueprint {
         }
     }
 
-    pub async fn upgrade_tls(&self, tcp: TcpStream) -> Result<EtpStream, EtpError> {
+    pub(crate) async fn upgrade_tls(&self, tcp: TcpStream) -> Result<EtpStream, EtpError> {
         let Some((client_config, server_name)) = &self.tls else {
             return Err(EtpError::Tls(format!(
                 "ETP '{}' cannot upgrade to TLS without compiled TLS configuration",
@@ -768,13 +770,11 @@ async fn connect_tcp_target(target: &ColdTargetAddr) -> Result<TcpStream, EtpErr
             ..
         } => {
             let cached = target.cached_ip_u128();
-            if cached != 0 {
-                let cached_addr = ip_u128_to_socket_addr(cached, *port_be);
-                if let Ok(stream) = TcpStream::connect(cached_addr).await {
-                    stream
-                } else {
-                    connect_and_freeze_dns(target, host, *port).await?
-                }
+            if cached != 0
+                && let Ok(stream) =
+                    TcpStream::connect(ip_u128_to_socket_addr(cached, *port_be)).await
+            {
+                stream
             } else {
                 connect_and_freeze_dns(target, host, *port).await?
             }
@@ -791,7 +791,7 @@ pub enum EtpStream {
 }
 
 impl EtpStream {
-    pub async fn connect_target(
+    pub(crate) async fn connect_target(
         target: &ColdTargetAddr,
         tls: Option<&(Arc<ClientConfig>, ServerName<'static>)>,
         timeout: Duration,
@@ -833,13 +833,6 @@ impl EtpStream {
     ) -> Result<Self, EtpError> {
         let target = ColdTargetAddr::parse(host, port);
         Self::connect_target(&target, tls, timeout).await
-    }
-
-    pub fn set_nodelay(&self, nodelay: bool) -> Result<(), EtpError> {
-        match self {
-            Self::Plain(tcp) => tcp.set_nodelay(nodelay).map_err(EtpError::Io),
-            Self::Tls(tls) => tls.get_ref().0.set_nodelay(nodelay).map_err(EtpError::Io),
-        }
     }
 
     pub fn is_tls(&self) -> bool {
@@ -951,4 +944,119 @@ async fn connect_and_freeze_dns(
             format!("Failed to connect to resolved addresses for '{host}:{port}'"),
         )
     })))
+}
+
+pub(crate) async fn read_crlf_line<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    max_bytes: usize,
+    label: &str,
+) -> Result<String, EtpError> {
+    let mut buf = Vec::with_capacity(64);
+    let mut byte = [0u8; 1];
+    loop {
+        let n = stream.read(&mut byte).await?;
+        if n == 0 {
+            return Err(EtpError::Io(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                format!("{label} closed connection before completing line"),
+            )));
+        }
+        buf.push(byte[0]);
+        if buf.len() >= 2 && buf[buf.len() - 2] == b'\r' && buf[buf.len() - 1] == b'\n' {
+            buf.truncate(buf.len() - 2);
+            return Ok(String::from_utf8_lossy(&buf).into_owned());
+        }
+        if buf.len() > max_bytes {
+            return Err(EtpError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{label} line exceeded {max_bytes} byte limit"),
+            )));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn cold_target_addr() {
+        let ColdTargetAddr::Ip {
+            ip_u128,
+            port_be,
+            addr,
+        } = ColdTargetAddr::parse("127.0.0.1", 6379)
+        else {
+            panic!("expected IPv4");
+        };
+        assert!(velda_core::lut::ip::is_v4_u128(ip_u128));
+        assert_eq!(port_be, 6379u16.to_be());
+        assert_eq!(addr, "127.0.0.1:6379".parse().unwrap());
+
+        let ColdTargetAddr::Ip { ip_u128, addr, .. } = ColdTargetAddr::parse("[::1]", 6379) else {
+            panic!("expected IPv6");
+        };
+        assert!(!velda_core::lut::ip::is_v4_u128(ip_u128));
+        assert_eq!(ip_u128, 1u128);
+        assert_eq!(addr, "[::1]:6379".parse().unwrap());
+
+        assert!(matches!(
+            ColdTargetAddr::parse("redis.internal.svc", 6379),
+            ColdTargetAddr::Dns { port: 6379, .. }
+        ));
+    }
+
+    #[test]
+    fn sha256_pin() {
+        let cfg = EtpTlsConfig {
+            pinned_cert_sha256: Some(
+                "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(
+            cfg.parse_pinned_sha256_u64x4().unwrap(),
+            Some(sha256_u64x4(b"abc"))
+        );
+
+        let bad = EtpTlsConfig {
+            pinned_cert_sha256: Some("zz".into()),
+            ..Default::default()
+        };
+        assert!(bad.parse_pinned_sha256_u64x4().is_err());
+    }
+
+    #[tokio::test]
+    async fn dns_freeze() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = tokio::spawn(async move {
+            for tag in [b"c1", b"c2"] {
+                let (mut tcp, _) = listener.accept().await.unwrap();
+                tcp.write_all(tag).await.unwrap();
+            }
+        });
+
+        let target = ColdTargetAddr::parse("localhost", port);
+        assert_eq!(target.cached_ip_u128(), 0);
+
+        let mut s1 = EtpStream::connect_target(&target, None, Duration::from_secs(2))
+            .await
+            .unwrap();
+        let frozen = target.cached_ip_u128();
+        assert_ne!(frozen, 0);
+        let mut b = [0u8; 2];
+        s1.read_exact(&mut b).await.unwrap();
+        assert_eq!(&b, b"c1");
+
+        let mut s2 = EtpStream::connect_target(&target, None, Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert_eq!(target.cached_ip_u128(), frozen);
+        s2.read_exact(&mut b).await.unwrap();
+        assert_eq!(&b, b"c2");
+
+        srv.await.unwrap();
+    }
 }

@@ -23,11 +23,11 @@ const _: () = assert!(std::mem::size_of::<ArenaSlot<LokiConn>>() == 64);
 
 pub struct LokiEtp {
     pub config: LokiEtpConfig,
-    pub blueprint: ColdConnectBlueprint,
-    pub arena: EtpPageArena<LokiConn>,
-    pub semaphore: Semaphore,
-    pub connect_timeout: Duration,
-    pub idle_timeout_secs: u64,
+    blueprint: ColdConnectBlueprint,
+    pub(crate) arena: EtpPageArena<LokiConn>,
+    pub(crate) semaphore: Semaphore,
+    connect_timeout: Duration,
+    idle_timeout_secs: u64,
 }
 
 impl fmt::Debug for LokiEtp {

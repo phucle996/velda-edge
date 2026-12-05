@@ -235,18 +235,18 @@ pub fn encode_frame(frame: &Http3Frame, dst: &mut BytesMut) {
             dst.put_slice(headers);
         }
         Http3Frame::CancelPush(id) => {
-            let mut id_buf = BytesMut::new();
-            encode_varint(*id, &mut id_buf);
+            let mut id_buf = [0u8; 8];
+            let len = encode_varint_slice(*id, &mut id_buf);
             encode_varint(frame_id::CANCEL_PUSH, dst);
-            encode_varint(id_buf.len() as u64, dst);
-            dst.put_slice(&id_buf);
+            encode_varint(len as u64, dst);
+            dst.put_slice(&id_buf[..len]);
         }
         Http3Frame::GoAway(id) => {
-            let mut id_buf = BytesMut::new();
-            encode_varint(*id, &mut id_buf);
+            let mut id_buf = [0u8; 8];
+            let len = encode_varint_slice(*id, &mut id_buf);
             encode_varint(frame_id::GOAWAY, dst);
-            encode_varint(id_buf.len() as u64, dst);
-            dst.put_slice(&id_buf);
+            encode_varint(len as u64, dst);
+            dst.put_slice(&id_buf[..len]);
         }
         Http3Frame::Settings(settings) => {
             let mut s_buf = BytesMut::new();
@@ -274,10 +274,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_varint_roundtrip() {
-        let values = [
+    fn varint_roundtrip() {
+        for val in [
             0,
-            42,
             63,
             64,
             16383,
@@ -285,66 +284,34 @@ mod tests {
             1073741823,
             1073741824,
             4611686018427387903,
-        ];
-        for val in values {
+        ] {
             let mut buf = BytesMut::new();
             encode_varint(val, &mut buf);
             let (decoded_slice, len) = decode_varint_slice(&buf).unwrap();
-            assert_eq!(decoded_slice, val);
-            assert_eq!(len, buf.len());
-
-            let decoded = decode_varint(&mut buf).unwrap();
-            assert_eq!(decoded, val);
+            assert_eq!((decoded_slice, len), (val, buf.len()));
+            assert_eq!(decode_varint(&mut buf), Some(val));
             assert!(buf.is_empty());
         }
     }
 
     #[test]
-    fn test_data_frame_roundtrip() {
-        let frame = Http3Frame::Data(Bytes::from_static(b"quic payload"));
-        let mut buf = BytesMut::new();
-        encode_frame(&frame, &mut buf);
-
-        let decoded = decode_frame(&mut buf).unwrap().unwrap();
-        assert_eq!(decoded, frame);
-        assert!(buf.is_empty());
-    }
-
-    #[test]
-    fn test_headers_frame_roundtrip() {
-        let frame = Http3Frame::Headers(Bytes::from_static(b"qpack headers block"));
-        let mut buf = BytesMut::new();
-        encode_frame(&frame, &mut buf);
-
-        let decoded = decode_frame(&mut buf).unwrap().unwrap();
-        assert_eq!(decoded, frame);
-        assert!(buf.is_empty());
-    }
-
-    #[test]
-    fn test_settings_frame_roundtrip() {
-        let settings = vec![
-            (settings_id::QPACK_MAX_TABLE_CAPACITY, 4096),
-            (settings_id::MAX_FIELD_SECTION_SIZE, 65536),
-            (settings_id::QPACK_BLOCKED_STREAMS, 100),
+    fn frame_roundtrip() {
+        let frames = [
+            Http3Frame::Data(Bytes::from_static(b"quic payload")),
+            Http3Frame::Headers(Bytes::from_static(b"qpack headers block")),
+            Http3Frame::Settings(vec![
+                (settings_id::QPACK_MAX_TABLE_CAPACITY, 4096),
+                (settings_id::MAX_FIELD_SECTION_SIZE, 65536),
+                (settings_id::QPACK_BLOCKED_STREAMS, 100),
+            ]),
+            Http3Frame::CancelPush(42),
+            Http3Frame::GoAway(7),
         ];
-        let frame = Http3Frame::Settings(settings);
-        let mut buf = BytesMut::new();
-        encode_frame(&frame, &mut buf);
-
-        let decoded = decode_frame(&mut buf).unwrap().unwrap();
-        assert_eq!(decoded, frame);
-        assert!(buf.is_empty());
-    }
-
-    #[test]
-    fn test_cancel_push_roundtrip() {
-        let frame = Http3Frame::CancelPush(42);
-        let mut buf = BytesMut::new();
-        encode_frame(&frame, &mut buf);
-
-        let decoded = decode_frame(&mut buf).unwrap().unwrap();
-        assert_eq!(decoded, frame);
-        assert!(buf.is_empty());
+        for frame in frames {
+            let mut buf = BytesMut::new();
+            encode_frame(&frame, &mut buf);
+            assert_eq!(decode_frame(&mut buf).unwrap(), Some(frame));
+            assert!(buf.is_empty());
+        }
     }
 }

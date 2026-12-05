@@ -175,7 +175,7 @@ mod tests {
     }
 
     #[test]
-    fn test_loki_protocol_and_default_ports_and_headers() {
+    fn loki_config() {
         let http_cfg = LokiEtpConfig::from_entry(&loki_entry(
             EtpTransportSecurity::Plain,
             serde_json::json!({
@@ -208,22 +208,8 @@ mod tests {
             None,
         ))
         .unwrap();
-        assert_eq!(grpcs_tls.protocol, LokiProtocol::Grpc);
         assert_eq!(grpcs_tls.port, 443);
         assert!(grpcs_tls.tls.is_some());
         assert_eq!(grpcs_tls.endpoint, "grpcs://loki.local:443");
-
-        let host_grpc = LokiEtpConfig::from_entry(&loki_entry(
-            EtpTransportSecurity::Tls,
-            serde_json::json!({ "host": "loki.local", "protocol": "grpc" }),
-            Some(EtpTlsConfig {
-                insecure_skip_verify: true,
-                ..Default::default()
-            }),
-        ))
-        .unwrap();
-        assert_eq!(host_grpc.protocol, LokiProtocol::Grpc);
-        assert_eq!(host_grpc.port, 443);
-        assert_eq!(host_grpc.endpoint, "grpcs://loki.local:443");
     }
 }

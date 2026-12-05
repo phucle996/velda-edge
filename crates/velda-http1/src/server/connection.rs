@@ -26,10 +26,10 @@ pub fn tee_chunk(tee: &mut Option<mpsc::Sender<Http1BodyTeeEvent>>, chunk: Bytes
     if chunk.is_empty() {
         return;
     }
-    if let Some(tx) = tee.as_ref() {
-        if tx.capacity() <= 1 || tx.try_send(Http1BodyTeeEvent::Data(chunk)).is_err() {
-            *tee = None;
-        }
+    if let Some(tx) = tee.as_ref()
+        && (tx.capacity() <= 1 || tx.try_send(Http1BodyTeeEvent::Data(chunk)).is_err())
+    {
+        *tee = None;
     }
 }
 
@@ -48,7 +48,7 @@ thread_local! {
 }
 
 #[inline]
-pub fn acquire_io_buf(min_cap: usize) -> BytesMut {
+fn acquire_io_buf(min_cap: usize) -> BytesMut {
     let pooled = LOCAL_IO_BUFS.with(|pool| pool.borrow_mut().pop());
     match pooled {
         Some(mut buf) => {
@@ -242,23 +242,16 @@ where
             .await
             {
                 Ok(res) => res,
-                Err(Http1Outcome::Timeout) => {
-                    if self.read_buf.is_empty() {
-                        return Ok(None);
-                    } else {
-                        return Err(Http1Outcome::Timeout);
-                    }
-                }
+                Err(Http1Outcome::Timeout) if self.read_buf.is_empty() => return Ok(None),
                 Err(e) => return Err(e),
             };
             if bytes_read == 0 {
                 if self.read_buf.is_empty() {
                     return Ok(None);
-                } else {
-                    return Err(Http1Outcome::Parse(
-                        "Unexpected EOF while reading HTTP request head".into(),
-                    ));
                 }
+                return Err(Http1Outcome::Parse(
+                    "Unexpected EOF while reading HTTP request head".into(),
+                ));
             }
         }
     }
@@ -298,19 +291,14 @@ where
                 self.read_buf.reserve(target_reserve);
             }
 
-            let bytes_read = match read_with_conn_timeout(
+            let bytes_read = read_with_conn_timeout(
                 &mut self.stream,
                 &mut self.read_buf,
                 idle_timeout,
                 &mut self.idle_sleep,
                 &mut self.idle_deadline_sec,
             )
-            .await
-            {
-                Ok(res) => res,
-                Err(Http1Outcome::Timeout) => return Err(Http1Outcome::Timeout),
-                Err(e) => return Err(e),
-            };
+            .await?;
             if bytes_read == 0 {
                 return Err(Http1Outcome::Parse(
                     "Unexpected EOF while reading HTTP request body".into(),
@@ -434,23 +422,16 @@ where
             .await
             {
                 Ok(res) => res,
-                Err(Http1Outcome::Timeout) => {
-                    if self.read_buf.is_empty() {
-                        return Ok(None);
-                    } else {
-                        return Err(Http1Outcome::Timeout);
-                    }
-                }
+                Err(Http1Outcome::Timeout) if self.read_buf.is_empty() => return Ok(None),
                 Err(e) => return Err(e),
             };
             if bytes_read == 0 {
                 if self.read_buf.is_empty() {
                     return Ok(None);
-                } else {
-                    return Err(Http1Outcome::Parse(
-                        "Unexpected EOF while reading HTTP request".into(),
-                    ));
                 }
+                return Err(Http1Outcome::Parse(
+                    "Unexpected EOF while reading HTTP request".into(),
+                ));
             }
         }
     }
@@ -687,11 +668,10 @@ where
             if bytes_read == 0 {
                 if self.read_buf.is_empty() {
                     return Ok(None);
-                } else {
-                    return Err(Http1Outcome::Parse(
-                        "Unexpected EOF while reading chunked body".into(),
-                    ));
                 }
+                return Err(Http1Outcome::Parse(
+                    "Unexpected EOF while reading chunked body".into(),
+                ));
             }
         }
     }
@@ -795,6 +775,7 @@ where
         match std::pin::Pin::new(&mut *stream).poll_read(cx, &mut read_buf) {
             std::task::Poll::Ready(Ok(())) => {
                 let filled = read_buf.filled().len();
+                // SAFETY: `poll_read` initialized `filled` bytes into `buf.spare_capacity_mut()`.
                 unsafe {
                     let new_len = buf.len() + filled;
                     buf.set_len(new_len);

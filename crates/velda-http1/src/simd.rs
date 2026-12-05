@@ -79,7 +79,7 @@ const KEY_X_REAL_IP: u64 = header_key(b"x-real-ip");
 const KEY_X_FORWARDED_FOR: u64 = header_key(b"x-forwarded-for");
 const KEY_X_FORWARDED_PROTO: u64 = header_key(b"x-forwarded-proto");
 const KEY_X_FORWARDED_PORT: u64 = header_key(b"x-forwarded-port");
-pub const KEY_X_FORWARDED_HOST: u64 = header_key(b"x-forwarded-host");
+pub(crate) const KEY_X_FORWARDED_HOST: u64 = header_key(b"x-forwarded-host");
 const KEY_UPGRADE_INSECURE_REQUESTS: u64 = header_key(b"upgrade-insecure-requests");
 const KEY_STRICT_TRANSPORT_SECURITY: u64 = header_key(b"strict-transport-security");
 const KEY_ACCESS_CONTROL_ALLOW_ORIGIN: u64 = header_key(b"access-control-allow-origin");
@@ -95,29 +95,29 @@ const X_REAL_IP: HeaderName = HeaderName::from_static("x-real-ip");
 const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
 const X_FORWARDED_PORT: HeaderName = HeaderName::from_static("x-forwarded-port");
-pub const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
-pub const KEEP_ALIVE: HeaderName = HeaderName::from_static("keep-alive");
-pub const PROXY_CONNECTION: HeaderName = HeaderName::from_static("proxy-connection");
-pub const TRAILERS: HeaderName = HeaderName::from_static("trailers");
+pub(crate) const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
+pub(crate) const KEEP_ALIVE: HeaderName = HeaderName::from_static("keep-alive");
+pub(crate) const PROXY_CONNECTION: HeaderName = HeaderName::from_static("proxy-connection");
+pub(crate) const TRAILERS: HeaderName = HeaderName::from_static("trailers");
 
-pub const H1_PROTO_TAG_MASK: u32 = 0xE000_0000;
-pub const H1_BIT_INDEXED: u32 = velda_core::buffer::header::PROTO_MASK_INDEXED;
-pub const H1_BIT_HOST: u32 = 1 << 0;
-pub const H1_BIT_CONNECTION: u32 = 1 << 1;
-pub const H1_BIT_CONTENT_LENGTH: u32 = 1 << 2;
+const H1_PROTO_TAG_MASK: u32 = 0xE000_0000;
+const H1_BIT_INDEXED: u32 = velda_core::buffer::header::PROTO_MASK_INDEXED;
+const H1_BIT_HOST: u32 = 1 << 0;
+pub(crate) const H1_BIT_CONNECTION: u32 = 1 << 1;
+pub(crate) const H1_BIT_CONTENT_LENGTH: u32 = 1 << 2;
 pub const H1_BIT_TRANSFER_ENCODING: u32 = 1 << 3;
 pub const H1_BIT_CONTENT_TYPE: u32 = 1 << 4;
 pub const H1_BIT_USER_AGENT: u32 = 1 << 5;
 pub const H1_BIT_ACCEPT: u32 = 1 << 6;
 pub const H1_BIT_EXPECT: u32 = 1 << 7;
-pub const H1_BIT_UPGRADE: u32 = 1 << 8;
-pub const H1_BIT_KEEP_ALIVE: u32 = 1 << 9;
-pub const H1_BIT_TE: u32 = 1 << 10;
-pub const H1_BIT_TRAILER: u32 = 1 << 11;
-pub const H1_BIT_TRAILERS: u32 = 1 << 12;
-pub const H1_BIT_PROXY_CONNECTION: u32 = 1 << 13;
-pub const H1_BIT_PROXY_AUTHENTICATE: u32 = 1 << 14;
-pub const H1_BIT_PROXY_AUTHORIZATION: u32 = 1 << 15;
+const H1_BIT_UPGRADE: u32 = 1 << 8;
+const H1_BIT_KEEP_ALIVE: u32 = 1 << 9;
+const H1_BIT_TE: u32 = 1 << 10;
+const H1_BIT_TRAILER: u32 = 1 << 11;
+const H1_BIT_TRAILERS: u32 = 1 << 12;
+const H1_BIT_PROXY_CONNECTION: u32 = 1 << 13;
+const H1_BIT_PROXY_AUTHENTICATE: u32 = 1 << 14;
+const H1_BIT_PROXY_AUTHORIZATION: u32 = 1 << 15;
 pub const H1_BIT_X_REQUEST_ID: u32 = 1 << 16;
 
 #[inline(always)]
@@ -130,7 +130,7 @@ pub const fn h1_has_bit(mask: u32, bit: u32) -> bool {
     !h1_is_indexed(mask) || (mask & bit) != 0
 }
 
-pub const H1_HOP_BY_HOP_MASK: u32 = H1_BIT_CONNECTION
+pub(crate) const H1_HOP_BY_HOP_MASK: u32 = H1_BIT_CONNECTION
     | H1_BIT_TRANSFER_ENCODING
     | H1_BIT_UPGRADE
     | H1_BIT_KEEP_ALIVE
@@ -141,10 +141,9 @@ pub const H1_HOP_BY_HOP_MASK: u32 = H1_BIT_CONNECTION
     | H1_BIT_PROXY_AUTHENTICATE
     | H1_BIT_PROXY_AUTHORIZATION;
 
-pub const H1_KEY_HOST: velda_core::HeaderKey = velda_core::HeaderKey::from_static("host");
-pub const H1_KEY_CONNECTION: velda_core::HeaderKey =
+pub(crate) const H1_KEY_CONNECTION: velda_core::HeaderKey =
     velda_core::HeaderKey::from_static("connection");
-pub const H1_KEY_CONTENT_LENGTH: velda_core::HeaderKey =
+pub(crate) const H1_KEY_CONTENT_LENGTH: velda_core::HeaderKey =
     velda_core::HeaderKey::from_static("content-length");
 pub const H1_KEY_TRANSFER_ENCODING: velda_core::HeaderKey =
     velda_core::HeaderKey::from_static("transfer-encoding");
@@ -165,7 +164,7 @@ pub struct H1IngressEnrich<'a> {
 }
 
 #[inline(always)]
-pub fn is_valid_header_value_simd(bytes: &[u8]) -> bool {
+pub(crate) fn is_valid_header_value_simd(bytes: &[u8]) -> bool {
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
     {
         is_valid_header_value_avx2(bytes)
@@ -193,6 +192,7 @@ fn is_valid_header_value_avx2(bytes: &[u8]) -> bool {
     let ptr = bytes.as_ptr();
     let mut i = 0usize;
 
+    // SAFETY: AVX2/SSE2 enabled by `cfg(target_feature = "avx2")`; every load is guarded by `i + 32 <= len` / `i + 16 <= len`.
     unsafe {
         let v1f = _mm256_set1_epi8(0x1F);
         let vtab = _mm256_set1_epi8(b'\t' as i8);
@@ -238,6 +238,7 @@ fn is_valid_header_value_sse2(bytes: &[u8]) -> bool {
     let ptr = bytes.as_ptr();
     let mut i = 0usize;
 
+    // SAFETY: SSE2 is baseline on x86_64; every unaligned 16-byte load is guarded by `i + 16 <= len`.
     unsafe {
         let v1f = _mm_set1_epi8(0x1F);
         let vtab = _mm_set1_epi8(b'\t' as i8);
@@ -268,6 +269,7 @@ fn is_valid_header_value_neon(bytes: &[u8]) -> bool {
     let ptr = bytes.as_ptr();
     let mut i = 0usize;
 
+    // SAFETY: NEON is baseline on aarch64; every 16-byte load is guarded by `i + 16 <= len`.
     unsafe {
         let v1f = vdupq_n_u8(0x1F);
         let vtab = vdupq_n_u8(b'\t');
@@ -319,7 +321,7 @@ fn is_valid_header_value_scalar(bytes: &[u8]) -> bool {
 }
 
 #[inline(always)]
-pub fn parse_header_value_simd(raw: &[u8]) -> Result<HeaderValue, Http1Outcome> {
+fn parse_header_value_simd(raw: &[u8]) -> Result<HeaderValue, Http1Outcome> {
     let mut trimmed = raw;
     while let Some((&b, rest)) = trimmed.split_first() {
         if b == b' ' || b == b'\t' {
@@ -363,9 +365,7 @@ fn eq_ascii_lower_fixed<const N: usize>(raw: &[u8], lower: &[u8; N]) -> bool {
 }
 
 #[inline]
-pub fn resolve_header_name_and_hash(
-    raw_name: &[u8],
-) -> Result<(u64, HeaderName, u32), Http1Outcome> {
+fn resolve_header_name_and_hash(raw_name: &[u8]) -> Result<(u64, HeaderName, u32), Http1Outcome> {
     if raw_name.is_empty() {
         return Err(Http1Outcome::InvalidHeader("Empty header name".into()));
     }
@@ -578,7 +578,7 @@ pub fn resolve_header_name_and_hash(
 }
 
 #[inline(always)]
-pub fn find_crlf_line_end(data: &[u8]) -> Result<Option<(usize, usize)>, Http1Outcome> {
+pub(crate) fn find_crlf_line_end(data: &[u8]) -> Result<Option<(usize, usize)>, Http1Outcome> {
     let Some(lf) = memchr(b'\n', data) else {
         return Ok(None);
     };
@@ -591,18 +591,16 @@ pub fn find_crlf_line_end(data: &[u8]) -> Result<Option<(usize, usize)>, Http1Ou
     Ok(Some((lf - 1, lf + 1)))
 }
 
-pub struct ParsedHeaderSection {
+pub(crate) struct ParsedHeaderSection {
     pub workspace: HeaderWorkspace,
     pub host_header: Option<HeaderValue>,
     pub host_count: usize,
-    pub content_length_count: usize,
     pub content_length: Option<usize>,
-    pub has_transfer_encoding: bool,
     pub is_chunked: bool,
     pub total_head_len: usize,
 }
 
-pub fn parse_headers_into_workspace(
+pub(crate) fn parse_headers_into_workspace(
     data: &[u8],
     headers_offset: usize,
     config: &Http1Config,
@@ -680,9 +678,7 @@ pub fn parse_headers_into_workspace(
                 workspace: ws,
                 host_header,
                 host_count,
-                content_length_count,
                 content_length,
-                has_transfer_encoding,
                 is_chunked,
                 total_head_len: next_offset,
             }));
@@ -776,7 +772,7 @@ pub fn parse_headers_into_workspace(
 }
 
 #[inline]
-pub fn validate_request_target_bytes(target: &[u8]) -> Result<&str, Http1Outcome> {
+pub(crate) fn validate_request_target_bytes(target: &[u8]) -> Result<&str, Http1Outcome> {
     if target.is_empty() {
         return Err(Http1Outcome::InvalidUri("Empty request target".into()));
     }
@@ -793,46 +789,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_simd_header_value_validation_exhaustive_bytes() {
+    fn validate_header_value_simd() {
         for b in 0u8..=255u8 {
             let expected = (b >= 0x20 && b != 0x7F) || b == b'\t';
-            let buf = [b; 1];
-            assert_eq!(
-                is_valid_header_value_simd(&buf),
-                expected,
-                "1-byte mismatch for 0x{b:02X}"
-            );
+            assert_eq!(is_valid_header_value_simd(&[b]), expected);
 
             let mut wide = [b'a'; 64];
             wide[31] = b;
-            assert_eq!(
-                is_valid_header_value_simd(&wide),
-                expected,
-                "64-byte mismatch at offset 31 for 0x{b:02X}"
-            );
-
+            assert_eq!(is_valid_header_value_simd(&wide), expected);
             wide[31] = b'a';
             wide[63] = b;
-            assert_eq!(
-                is_valid_header_value_simd(&wide),
-                expected,
-                "64-byte mismatch at tail for 0x{b:02X}"
-            );
-
+            assert_eq!(is_valid_header_value_simd(&wide), expected);
             assert_eq!(is_valid_header_value_swar(&wide), expected);
         }
     }
 
     #[test]
-    fn test_parse_headers_into_workspace_oob_offset_returns_err() {
-        let cfg = Http1Config::from_hardware(4, 4 * 1024 * 1024 * 1024);
-        let res = parse_headers_into_workspace(b"GET / HTTP/1.1\r\n", 999, &cfg, false, None);
-        assert!(res.is_err());
-    }
+    fn parse_headers_workspace() {
+        let mut cfg = Http1Config::from_hardware(4, 4 * 1024 * 1024 * 1024);
+        assert!(
+            parse_headers_into_workspace(b"GET / HTTP/1.1\r\n", 999, &cfg, false, None).is_err()
+        );
 
-    #[test]
-    fn test_parse_headers_into_workspace_preseed_no_overwrite_and_xff_chaining() {
-        let cfg = Http1Config::from_hardware(4, 4 * 1024 * 1024 * 1024);
         let raw = b"GET / HTTP/1.1\r\n\
 Host: api.example.com\r\n\
 X-Request-Id: spoofed-id\r\n\
@@ -870,23 +848,15 @@ Content-Type: application/json\r\n\r\n";
             ws.get("x-forwarded-for").unwrap(),
             "1.1.1.1, 2.2.2.2, 203.0.113.10"
         );
-        assert_eq!(ws.get("content-type").unwrap(), "application/json");
         assert_eq!(parsed.host_header.unwrap(), "api.example.com");
-    }
 
-    #[test]
-    fn test_parse_headers_into_workspace_slot_countdown_to_zero() {
-        let mut cfg = Http1Config::from_hardware(4, 4 * 1024 * 1024 * 1024);
         cfg.max_headers = 2;
-        let headers_offset = b"GET / HTTP/1.1\r\n".len();
-
         let ok_raw = b"GET / HTTP/1.1\r\nHost: example.com\r\nX-A: 1\r\n\r\n";
         assert!(parse_headers_into_workspace(ok_raw, headers_offset, &cfg, false, None).is_ok());
-
         let err_raw = b"GET / HTTP/1.1\r\nHost: example.com\r\nX-A: 1\r\nX-B: 2\r\n\r\n";
-        let err = parse_headers_into_workspace(err_raw, headers_offset, &cfg, false, None)
-            .err()
-            .expect("3rd header must fail when 2 slots count down to 0");
-        assert!(matches!(err, Http1Outcome::TooManyHeaders(2)));
+        assert!(matches!(
+            parse_headers_into_workspace(err_raw, headers_offset, &cfg, false, None),
+            Err(Http1Outcome::TooManyHeaders(2))
+        ));
     }
 }

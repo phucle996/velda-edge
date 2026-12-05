@@ -127,7 +127,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_enrich_forwarded_headers() {
+    fn enrich_forwarded_headers() {
         let mut headers = HeaderWorkspace::empty(4);
         headers.insert(http::header::HOST, "example.com".parse().unwrap());
         headers.insert(

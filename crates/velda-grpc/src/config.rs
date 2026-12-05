@@ -79,48 +79,6 @@ impl GrpcConfig {
     }
 
     #[inline]
-    pub const fn with_max_message_size(mut self, size: usize) -> Self {
-        self.max_message_size = size;
-        self
-    }
-
-    #[inline]
-    pub const fn with_max_header_size(mut self, size: usize) -> Self {
-        self.max_header_size = size;
-        self
-    }
-
-    #[inline]
-    pub const fn with_idle_timeout_ms(mut self, ms: u64) -> Self {
-        self.idle_timeout_ms = ms;
-        self
-    }
-
-    #[inline]
-    pub const fn with_max_concurrent_streams(mut self, max: u32) -> Self {
-        self.max_concurrent_streams = max;
-        self
-    }
-
-    #[inline]
-    pub const fn with_keepalive_ping_interval_ms(mut self, ms: u64) -> Self {
-        self.keepalive_ping_interval_ms = ms;
-        self
-    }
-
-    #[inline]
-    pub const fn with_keepalive_ping_timeout_ms(mut self, ms: u64) -> Self {
-        self.keepalive_ping_timeout_ms = ms;
-        self
-    }
-
-    #[inline]
-    pub const fn with_max_call_duration_ms(mut self, ms: u64) -> Self {
-        self.max_call_duration_ms = ms;
-        self
-    }
-
-    #[inline]
     pub const fn to_http2_config(&self) -> velda_http2::config::Http2Config {
         let mut h2 = velda_http2::config::Http2Config::from_hardware(4, 8 * 1024 * 1024 * 1024);
         h2.max_body_size = self.max_message_size.saturating_add(5);
@@ -137,14 +95,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_auto_returns_valid_config() {
-        let config = GrpcConfig::auto();
-        assert!(config.max_message_size >= 4 * 1024 * 1024);
-        assert!(config.max_header_size >= 16 * 1024);
-    }
+    fn from_hardware() {
+        let auto = GrpcConfig::auto();
+        assert!(auto.max_message_size >= 4 * 1024 * 1024);
+        assert!(auto.max_header_size >= 16 * 1024);
 
-    #[test]
-    fn test_for_topology() {
         let topo = velda_core::hardware::HardwareTopology::with_workers_and_memory(
             4,
             8 * 1024 * 1024 * 1024,

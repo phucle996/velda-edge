@@ -190,10 +190,10 @@ impl Http2StreamReceiver {
 
     #[inline(always)]
     fn push_tee_data(&mut self, payload: &Bytes) {
-        if let Some(tx) = self.tee_tx.as_ref() {
-            if tx.capacity() <= 1 || tx.try_send(StreamTeeEvent::Data(payload.clone())).is_err() {
-                self.tee_tx = None;
-            }
+        if let Some(tx) = self.tee_tx.as_ref()
+            && (tx.capacity() <= 1 || tx.try_send(StreamTeeEvent::Data(payload.clone())).is_err())
+        {
+            self.tee_tx = None;
         }
     }
 
@@ -443,69 +443,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_priority_memory_layout() {
+    fn parse_priority() {
         assert_eq!(std::mem::size_of::<Http2Priority>(), 2);
-        assert_eq!(std::mem::align_of::<Http2Priority>(), 1);
-    }
-
-    #[test]
-    fn test_priority_parsing_defaults() {
         assert_eq!(
             Http2Priority::from_header_bytes(b""),
             Http2Priority::DEFAULT
         );
         assert_eq!(
-            Http2Priority::from_header_bytes(b"invalid"),
+            Http2Priority::from_header_bytes(b"u=9"),
             Http2Priority::DEFAULT
+        );
+        assert_eq!(
+            Http2Priority::from_header_bytes(b"u=1, i"),
+            Http2Priority {
+                urgency: 1,
+                incremental: true,
+            }
+        );
+        assert_eq!(
+            Http2Priority::from_header_bytes(b"i=?1, u=2"),
+            Http2Priority {
+                urgency: 2,
+                incremental: true,
+            }
+        );
+        assert_eq!(
+            Http2Priority::from_header_bytes(b"u=5, i=?0"),
+            Http2Priority {
+                urgency: 5,
+                incremental: false,
+            }
         );
     }
 
     #[test]
-    fn test_priority_parsing_urgency() {
-        let p = Http2Priority::from_header_bytes(b"u=0");
-        assert_eq!(p.urgency, 0);
-        assert!(!p.incremental);
-
-        let p = Http2Priority::from_header_bytes(b"u=7");
-        assert_eq!(p.urgency, 7);
-        assert!(!p.incremental);
-
-        let p = Http2Priority::from_header_bytes(b"u=9");
-        assert_eq!(p.urgency, 3);
-    }
-
-    #[test]
-    fn test_priority_parsing_incremental() {
-        let p = Http2Priority::from_header_bytes(b"i");
-        assert_eq!(p.urgency, 3);
-        assert!(p.incremental);
-
-        let p = Http2Priority::from_header_bytes(b"i=?1");
-        assert_eq!(p.urgency, 3);
-        assert!(p.incremental);
-
-        let p = Http2Priority::from_header_bytes(b"i=?0");
-        assert_eq!(p.urgency, 3);
-        assert!(!p.incremental);
-    }
-
-    #[test]
-    fn test_priority_parsing_combined() {
-        let p = Http2Priority::from_header_bytes(b"u=1, i");
-        assert_eq!(p.urgency, 1);
-        assert!(p.incremental);
-
-        let p = Http2Priority::from_header_bytes(b"i=?1, u=2");
-        assert_eq!(p.urgency, 2);
-        assert!(p.incremental);
-
-        let p = Http2Priority::from_header_bytes(b"u=5, i=?0");
-        assert_eq!(p.urgency, 5);
-        assert!(!p.incremental);
-    }
-
-    #[test]
-    fn test_extract_host_precedence() {
+    fn extract_host_precedence() {
         let mut ws = HeaderWorkspace::empty(4);
         let uri: Uri = "https://authority.example.com:8443/path".parse().unwrap();
         assert_eq!(

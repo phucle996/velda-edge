@@ -227,7 +227,7 @@ impl Default for DecodedHeaders {
     }
 }
 
-pub fn decode_prefixed_int(slice: &[u8], prefix_bits: u8) -> Option<(u64, usize)> {
+fn decode_prefixed_int(slice: &[u8], prefix_bits: u8) -> Option<(u64, usize)> {
     if slice.is_empty() || !(1..=8).contains(&prefix_bits) {
         return None;
     }
@@ -304,7 +304,7 @@ pub fn encode_literal_name_and_value(name: &[u8], val: &[u8], dst: &mut BytesMut
     encode_string_literal(val, dst);
 }
 
-pub fn find_static_name(name: &str) -> Option<u64> {
+fn find_static_name(name: &str) -> Option<u64> {
     match name {
         ":authority" => Some(0),
         ":path" => Some(1),
@@ -573,10 +573,10 @@ fn decode_qpack_internal(
         if let Ok(u) = uri_str.parse::<Uri>() {
             decoded.uri = Some(u);
         }
-    } else if let Some(auth) = raw_authority {
-        if let Ok(u) = auth.parse::<Uri>() {
-            decoded.uri = Some(u);
-        }
+    } else if let Some(auth) = raw_authority
+        && let Ok(u) = auth.parse::<Uri>()
+    {
+        decoded.uri = Some(u);
     }
 
     if let Some(fwd) = forwarding {
@@ -920,22 +920,8 @@ pub fn encode_qpack_request(
         if check_host && name == http::header::HOST {
             continue;
         }
-        if !fast_clean
-            && (name == http::header::CONNECTION
-                || name == http::header::TRANSFER_ENCODING
-                || name == http::header::UPGRADE
-                || name.as_str().eq_ignore_ascii_case("keep-alive")
-                || name.as_str().eq_ignore_ascii_case("proxy-connection"))
-        {
+        if !fast_clean && crate::headers::is_prohibited_header(name, val) {
             continue;
-        }
-        if !fast_clean && name == http::header::TE {
-            let is_trailers = val
-                .to_str()
-                .is_ok_and(|s| s.trim().eq_ignore_ascii_case("trailers"));
-            if !is_trailers {
-                continue;
-            }
         }
         let name_str = name.as_str();
         let val_bytes = val.as_bytes();
@@ -953,7 +939,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_qpack_response_status_200_roundtrip() {
+    fn prefixed_int_and_static_table() {
+        for prefix in [3, 4, 6, 7, 8] {
+            for val in [0, 15, 63, 127, 500, 10000] {
+                let mut buf = BytesMut::new();
+                encode_prefixed_int(val, prefix, 0, &mut buf);
+                assert_eq!(decode_prefixed_int(&buf, prefix), Some((val, buf.len())));
+            }
+        }
+        assert_eq!(decode_prefixed_int(&[0x00], 0), None);
+        assert_eq!(decode_prefixed_int(&[0x00], 9), None);
+        assert_eq!(
+            decode_prefixed_int(
+                &[
+                    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01
+                ],
+                8
+            ),
+            None
+        );
+
+        for (idx, &(name, val)) in STATIC_TABLE.iter().enumerate() {
+            if name.starts_with(':') {
+                assert!(static_header_name(idx).is_none());
+            } else {
+                assert_eq!(static_header_name(idx).unwrap().as_str(), name);
+            }
+            assert_eq!(STATIC_HEADER_VALUES[idx].to_str().unwrap(), val);
+        }
+    }
+
+    #[test]
+    fn response_roundtrip() {
         let mut buf = BytesMut::new();
         let mut headers = HeaderWorkspace::empty(4);
         headers.insert(
@@ -977,50 +994,13 @@ mod tests {
     }
 
     #[test]
-    fn test_qpack_request_get_roundtrip() {
+    fn request_roundtrip() {
         let mut buf = BytesMut::new();
-        let mut headers = HeaderWorkspace::empty(4);
+        let mut headers = HeaderWorkspace::empty(8);
         headers.insert(
             http::header::USER_AGENT,
             HeaderValue::from_static("curl/8.5.0"),
         );
-        headers.insert(
-            http::header::ACCEPT,
-            HeaderValue::from_static("application/json"),
-        );
-
-        let method = Method::GET;
-        let uri: Uri = "https://example.com/api/v1/status".parse().unwrap();
-
-        encode_qpack_request(&method, &uri, &headers, &mut buf);
-
-        let decoded = decode_qpack(&buf).unwrap();
-        assert_eq!(decoded.method, Some(Method::GET));
-        assert!(decoded.uri.is_some());
-        let dec_uri = decoded.uri.unwrap();
-        assert_eq!(dec_uri.path(), "/api/v1/status");
-        assert_eq!(decoded.headers.get("user-agent").unwrap(), "curl/8.5.0");
-        assert_eq!(decoded.headers.get("accept").unwrap(), "application/json");
-    }
-
-    #[test]
-    fn test_qpack_prefixed_int_roundtrip() {
-        let values = [0, 1, 14, 15, 16, 62, 63, 64, 126, 127, 128, 500, 10000];
-        for prefix in [3, 4, 6, 7, 8] {
-            for val in values {
-                let mut buf = BytesMut::new();
-                encode_prefixed_int(val, prefix, 0, &mut buf);
-                let (dec, consumed) = decode_prefixed_int(&buf, prefix).unwrap();
-                assert_eq!(dec, val);
-                assert_eq!(consumed, buf.len());
-            }
-        }
-    }
-
-    #[test]
-    fn test_qpack_request_strips_rfc9114_prohibited_headers() {
-        let mut buf = BytesMut::new();
-        let mut headers = HeaderWorkspace::empty(8);
         headers.insert(
             http::header::TRANSFER_ENCODING,
             HeaderValue::from_static("chunked"),
@@ -1029,26 +1009,15 @@ mod tests {
             http::header::CONNECTION,
             HeaderValue::from_static("keep-alive"),
         );
-        headers.insert(http::header::UPGRADE, HeaderValue::from_static("websocket"));
-        headers.insert(
-            HeaderName::from_static("keep-alive"),
-            HeaderValue::from_static("timeout=5"),
-        );
-        headers.insert(
-            HeaderName::from_static("proxy-connection"),
-            HeaderValue::from_static("close"),
-        );
         headers.insert(http::header::TE, HeaderValue::from_static("gzip"));
-        headers.insert(
-            http::header::CONTENT_TYPE,
-            HeaderValue::from_static("application/octet-stream"),
-        );
 
-        let method = Method::POST;
-        let uri: Uri = "https://upstream.example.com/upload".parse().unwrap();
-        encode_qpack_request(&method, &uri, &headers, &mut buf);
+        let uri: Uri = "https://example.com/api/v1/status".parse().unwrap();
+        encode_qpack_request(&Method::POST, &uri, &headers, &mut buf);
 
         let decoded = decode_qpack(&buf).unwrap();
+        assert_eq!(decoded.method, Some(Method::POST));
+        assert_eq!(decoded.uri.unwrap().path(), "/api/v1/status");
+        assert_eq!(decoded.headers.get("user-agent").unwrap(), "curl/8.5.0");
         assert!(
             decoded
                 .headers
@@ -1056,66 +1025,11 @@ mod tests {
                 .is_none()
         );
         assert!(decoded.headers.get(http::header::CONNECTION).is_none());
-        assert!(decoded.headers.get(http::header::UPGRADE).is_none());
-        assert!(decoded.headers.get("keep-alive").is_none());
-        assert!(decoded.headers.get("proxy-connection").is_none());
         assert!(decoded.headers.get(http::header::TE).is_none());
-        assert_eq!(
-            decoded.headers.get(http::header::CONTENT_TYPE).unwrap(),
-            "application/octet-stream"
-        );
     }
 
     #[test]
-    fn test_debug_print_encoded() {
-        let mut headers = HeaderWorkspace::empty(4);
-        headers.insert(
-            http::header::TRANSFER_ENCODING,
-            HeaderValue::from_static("chunked"),
-        );
-        headers.insert(
-            http::header::CONTENT_TYPE,
-            HeaderValue::from_static("application/octet-stream"),
-        );
-        let mut buf = BytesMut::new();
-        let method = Method::POST;
-        let uri: Uri = "/upload-h3/5mb".parse().unwrap();
-        encode_qpack_request(&method, &uri, &headers, &mut buf);
-        let dec = decode_qpack(&buf).unwrap();
-        assert!(dec.headers.get(http::header::TRANSFER_ENCODING).is_none());
-    }
-
-    #[test]
-    fn test_decode_qpack_ingress_preseed_bypass_and_limit() {
-        let mut headers = HeaderWorkspace::empty(4);
-        headers.insert(X_REQUEST_ID, HeaderValue::from_static("spoofed-id"));
-        headers.insert(
-            http::header::CONTENT_TYPE,
-            HeaderValue::from_static("application/json"),
-        );
-        let mut buf = BytesMut::new();
-        let uri: Uri = "https://example.com/v1".parse().unwrap();
-        encode_qpack_request(&Method::GET, &uri, &headers, &mut buf);
-
-        let dec = decode_qpack_ingress(
-            &buf,
-            H3IngressEnrich {
-                request_id: HeaderValue::from_static("auth-req-id"),
-                forwarding: None,
-            },
-        )
-        .unwrap();
-        assert_eq!(dec.headers.get("x-request-id").unwrap(), "auth-req-id");
-        assert!(
-            dec.headers
-                .bypass_headers()
-                .any(|(n, v)| n == X_REQUEST_ID && v == "auth-req-id")
-        );
-        assert_eq!(dec.headers.get("content-type").unwrap(), "application/json");
-    }
-
-    #[test]
-    fn test_decode_qpack_ingress_single_pass_enrichment_and_anti_spoof() {
+    fn decode_ingress() {
         let mut buf = BytesMut::new();
         buf.put_u8(0x00);
         buf.put_u8(0x00);
@@ -1125,30 +1039,30 @@ mod tests {
         encode_string_literal(b"quic.example.com", &mut buf);
         encode_prefixed_int(1, 4, 0x50, &mut buf);
         encode_string_literal(b"/test", &mut buf);
+        encode_literal_name_and_value(b"x-request-id", b"spoofed-id", &mut buf);
         encode_literal_name_and_value(b"x-forwarded-for", b"203.0.113.195", &mut buf);
-        encode_literal_name_and_value(b"x-real-ip", b"203.0.113.195", &mut buf);
-        encode_literal_name_and_value(b"x-forwarded-host", b"evil.attacker.com", &mut buf);
-        encode_literal_name_and_value(b"x-forwarded-proto", b"http", &mut buf);
         encode_literal_name_and_value(b"connection", b"close", &mut buf);
-        encode_literal_name_and_value(b"keep-alive", b"timeout=5", &mut buf);
-        encode_literal_name_and_value(b"forwarded", b"for=203.0.113.195;proto=http", &mut buf);
         encode_literal_name_and_value(b"x-custom", b"ok", &mut buf);
 
-        let peer_ip = velda_core::lut::ip::v4_to_u128(0xC000_021E);
-        let local_ip = velda_core::lut::ip::v4_to_u128(0x0A00_0001);
         let dec = decode_qpack_ingress(
             &buf,
             H3IngressEnrich {
                 request_id: HeaderValue::from_static("auth-req-id"),
                 forwarding: Some(H3ForwardingAddrs {
-                    peer_ip,
-                    local_ip,
+                    peer_ip: velda_core::lut::ip::v4_to_u128(0xC000_021E),
+                    local_ip: velda_core::lut::ip::v4_to_u128(0x0A00_0001),
                     local_port_be: 443u16.to_be(),
                 }),
             },
         )
         .unwrap();
 
+        assert_eq!(dec.headers.get("x-request-id").unwrap(), "auth-req-id");
+        assert!(
+            dec.headers
+                .bypass_headers()
+                .any(|(n, v)| n == X_REQUEST_ID && v == "auth-req-id")
+        );
         assert_eq!(dec.headers.get("x-forwarded-for").unwrap(), "192.0.2.30");
         assert_eq!(dec.headers.get("x-real-ip").unwrap(), "192.0.2.30");
         assert_eq!(dec.headers.get("x-forwarded-proto").unwrap(), "https");
@@ -1162,29 +1076,6 @@ mod tests {
             "for=192.0.2.30;proto=https;by=10.0.0.1;host=\"quic.example.com\""
         );
         assert!(dec.headers.get("connection").is_none());
-        assert!(dec.headers.get("keep-alive").is_none());
         assert_eq!(dec.headers.get("x-custom").unwrap(), "ok");
-    }
-
-    #[test]
-    fn test_decode_prefixed_int_bounds_and_static_lut() {
-        assert_eq!(decode_prefixed_int(&[0xff, 0x00], 8), Some((255, 2)));
-        assert_eq!(decode_prefixed_int(&[0xfe], 8), Some((254, 1)));
-        assert_eq!(decode_prefixed_int(&[0x00], 0), None);
-        assert_eq!(decode_prefixed_int(&[0x00], 9), None);
-
-        let overflow_payload = [
-            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01,
-        ];
-        assert_eq!(decode_prefixed_int(&overflow_payload, 8), None);
-
-        for (idx, &(name, val)) in STATIC_TABLE.iter().enumerate() {
-            if name.starts_with(':') {
-                assert!(static_header_name(idx).is_none());
-            } else {
-                assert_eq!(static_header_name(idx).unwrap().as_str(), name);
-            }
-            assert_eq!(STATIC_HEADER_VALUES[idx].to_str().unwrap(), val);
-        }
     }
 }

@@ -44,33 +44,11 @@ impl Http1PipeStrategy {
 
     #[inline]
     pub fn effective(self, is_chunked: bool, is_sse: bool) -> Self {
-        match self {
-            Self::Buffered => Self::Buffered,
-            Self::ServerStream => {
-                if is_sse {
-                    Self::ServerStream
-                } else {
-                    Self::Buffered
-                }
-            }
-            Self::ClientStream => {
-                if is_chunked {
-                    Self::ClientStream
-                } else {
-                    Self::Buffered
-                }
-            }
-            Self::Duplex => {
-                if is_chunked && is_sse {
-                    Self::Duplex
-                } else if is_chunked {
-                    Self::ClientStream
-                } else if is_sse {
-                    Self::ServerStream
-                } else {
-                    Self::Buffered
-                }
-            }
+        match (self, is_chunked, is_sse) {
+            (Self::ServerStream, _, true) | (Self::Duplex, false, true) => Self::ServerStream,
+            (Self::ClientStream, true, _) | (Self::Duplex, true, false) => Self::ClientStream,
+            (Self::Duplex, true, true) => Self::Duplex,
+            _ => Self::Buffered,
         }
     }
 }
@@ -80,7 +58,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_resolve_pipe_strategy() {
+    fn resolve_strategy() {
         let disabled = StreamingMode::DISABLED;
         let server = StreamingMode::SERVER;
         let client = StreamingMode::CLIENT;
@@ -90,24 +68,32 @@ mod tests {
             Http1PipeStrategy::resolve(disabled, disabled).unwrap(),
             Http1PipeStrategy::Buffered
         );
-
         assert_eq!(
             Http1PipeStrategy::resolve(server, server).unwrap(),
             Http1PipeStrategy::ServerStream
         );
-
         assert_eq!(
             Http1PipeStrategy::resolve(bidi, server).unwrap(),
             Http1PipeStrategy::ServerStream
         );
-
         assert_eq!(
             Http1PipeStrategy::resolve(bidi, bidi).unwrap(),
             Http1PipeStrategy::Duplex
         );
-
         assert!(Http1PipeStrategy::resolve(disabled, server).is_err());
-
         assert!(Http1PipeStrategy::resolve(disabled, client).is_err());
+
+        assert_eq!(
+            Http1PipeStrategy::Duplex.effective(true, false),
+            Http1PipeStrategy::ClientStream
+        );
+        assert_eq!(
+            Http1PipeStrategy::Duplex.effective(false, true),
+            Http1PipeStrategy::ServerStream
+        );
+        assert_eq!(
+            Http1PipeStrategy::ServerStream.effective(false, false),
+            Http1PipeStrategy::Buffered
+        );
     }
 }

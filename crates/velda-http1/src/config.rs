@@ -55,60 +55,6 @@ impl Http1Config {
     pub fn auto() -> Self {
         Self::for_topology(velda_core::hardware::global_hardware_topology())
     }
-
-    #[inline]
-    pub const fn with_max_body_size(mut self, size: usize) -> Self {
-        self.max_body_size = size;
-        self
-    }
-
-    #[inline]
-    pub const fn with_max_header_size(mut self, size: usize) -> Self {
-        self.max_header_size = size;
-        self
-    }
-
-    #[inline]
-    pub const fn with_max_headers(mut self, count: usize) -> Self {
-        self.max_headers = count;
-        self
-    }
-
-    #[inline]
-    pub const fn with_idle_timeout_ms(mut self, timeout_ms: u64) -> Self {
-        self.idle_timeout_ms = timeout_ms;
-        self
-    }
-
-    #[inline]
-    pub const fn with_max_keepalive_requests(mut self, n: u32) -> Self {
-        self.max_keepalive_requests = n;
-        self
-    }
-
-    #[inline]
-    pub const fn with_header_read_timeout_ms(mut self, ms: u64) -> Self {
-        self.header_read_timeout_ms = ms;
-        self
-    }
-
-    #[inline]
-    pub const fn with_initial_buffer_capacity(mut self, capacity: usize) -> Self {
-        self.initial_buffer_capacity = capacity;
-        self
-    }
-
-    #[inline]
-    pub const fn with_shrink_threshold(mut self, threshold: usize) -> Self {
-        self.shrink_threshold = threshold;
-        self
-    }
-
-    #[inline]
-    pub const fn with_client_body_buffer_size(mut self, size: usize) -> Self {
-        self.client_body_buffer_size = size;
-        self
-    }
 }
 
 #[cfg(test)]
@@ -116,7 +62,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_http1_config_for_topology() {
+    fn from_topology() {
         let topo = velda_core::hardware::HardwareTopology::with_workers_and_memory(
             4,
             4 * 1024 * 1024 * 1024,
@@ -126,12 +72,9 @@ mod tests {
         assert!(cfg.max_header_size >= 8 * 1024);
         assert!(cfg.max_headers >= 64);
         assert!(cfg.initial_buffer_capacity >= 2 * 1024);
-    }
 
-    #[test]
-    fn test_auto_returns_valid_config() {
-        let cfg = Http1Config::auto();
-        assert!(cfg.initial_buffer_capacity >= 2048);
-        assert!(cfg.max_body_size >= 2 * 1024 * 1024);
+        let auto = Http1Config::auto();
+        assert!(auto.initial_buffer_capacity >= 2048);
+        assert!(auto.max_body_size >= 2 * 1024 * 1024);
     }
 }

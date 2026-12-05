@@ -14,6 +14,31 @@ pub struct GrpcUpstreamConnector {
     target: Option<(u128, u16)>,
 }
 
+async fn handshake_h2<S>(
+    stream: S,
+    h2_cfg: &velda_http2::config::Http2Config,
+    timeout: Option<Duration>,
+    driver_runtime: Option<&tokio::runtime::Handle>,
+    timeout_msg: &'static str,
+) -> Result<Http2Client, GrpcOutcome>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let fut = Http2Client::handshake(stream, h2_cfg, driver_runtime);
+    match timeout {
+        Some(to) => tokio::time::timeout(to, fut)
+            .await
+            .map_err(|_| {
+                GrpcOutcome::Io(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    timeout_msg,
+                ))
+            })?
+            .map_err(GrpcOutcome::from_http2),
+        None => fut.await.map_err(GrpcOutcome::from_http2),
+    }
+}
+
 impl GrpcUpstreamConnector {
     #[inline(always)]
     pub fn target(&self) -> Option<(u128, u16)> {
@@ -60,8 +85,8 @@ impl GrpcUpstreamConnector {
 
         let client = if let Some((engine, sni)) = tls {
             let tls_fut = engine.connect(sni, stream);
-            let tls_stream = if let Some(to) = timeout {
-                tokio::time::timeout(to, tls_fut)
+            let tls_stream = match timeout {
+                Some(to) => tokio::time::timeout(to, tls_fut)
                     .await
                     .map_err(|_| {
                         GrpcOutcome::Io(std::io::Error::new(
@@ -69,9 +94,8 @@ impl GrpcUpstreamConnector {
                             "Upstream gRPC TLS handshake timed out",
                         ))
                     })?
-                    .map_err(|e| GrpcOutcome::Tls(e.to_string()))?
-            } else {
-                tls_fut.await.map_err(|e| GrpcOutcome::Tls(e.to_string()))?
+                    .map_err(|e| GrpcOutcome::Tls(e.to_string()))?,
+                None => tls_fut.await.map_err(|e| GrpcOutcome::Tls(e.to_string()))?,
             };
 
             let alpn = tls_stream.get_ref().1.alpn_protocol();
@@ -82,35 +106,23 @@ impl GrpcUpstreamConnector {
                 )));
             }
 
-            let h2_fut = Http2Client::handshake(tls_stream, &h2_cfg, driver_runtime);
-            if let Some(to) = timeout {
-                tokio::time::timeout(to, h2_fut)
-                    .await
-                    .map_err(|_| {
-                        GrpcOutcome::Io(std::io::Error::new(
-                            std::io::ErrorKind::TimedOut,
-                            "Upstream gRPC H2 handshake timed out",
-                        ))
-                    })?
-                    .map_err(GrpcOutcome::from_http2)?
-            } else {
-                h2_fut.await.map_err(GrpcOutcome::from_http2)?
-            }
+            handshake_h2(
+                tls_stream,
+                &h2_cfg,
+                timeout,
+                driver_runtime,
+                "Upstream gRPC H2 handshake timed out",
+            )
+            .await?
         } else {
-            let h2_fut = Http2Client::handshake(stream, &h2_cfg, driver_runtime);
-            if let Some(to) = timeout {
-                tokio::time::timeout(to, h2_fut)
-                    .await
-                    .map_err(|_| {
-                        GrpcOutcome::Io(std::io::Error::new(
-                            std::io::ErrorKind::TimedOut,
-                            "Upstream gRPC cleartext H2 handshake timed out",
-                        ))
-                    })?
-                    .map_err(GrpcOutcome::from_http2)?
-            } else {
-                h2_fut.await.map_err(GrpcOutcome::from_http2)?
-            }
+            handshake_h2(
+                stream,
+                &h2_cfg,
+                timeout,
+                driver_runtime,
+                "Upstream gRPC cleartext H2 handshake timed out",
+            )
+            .await?
         };
 
         Ok(Self {
@@ -129,20 +141,14 @@ impl GrpcUpstreamConnector {
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
         let h2_cfg = config.to_http2_config();
-        let h2_fut = Http2Client::handshake(stream, &h2_cfg, driver_runtime);
-        let client = if let Some(to) = timeout {
-            tokio::time::timeout(to, h2_fut)
-                .await
-                .map_err(|_| {
-                    GrpcOutcome::Io(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        "Upstream gRPC stream handshake timed out",
-                    ))
-                })?
-                .map_err(GrpcOutcome::from_http2)?
-        } else {
-            h2_fut.await.map_err(GrpcOutcome::from_http2)?
-        };
+        let client = handshake_h2(
+            stream,
+            &h2_cfg,
+            timeout,
+            driver_runtime,
+            "Upstream gRPC stream handshake timed out",
+        )
+        .await?;
 
         Ok(Self {
             client,

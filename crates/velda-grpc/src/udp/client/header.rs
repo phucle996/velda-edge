@@ -1,15 +1,7 @@
-use http::header::{CONTENT_TYPE, HeaderName, HeaderValue};
+use http::header::{CONTENT_TYPE, HeaderValue};
 use velda_core::HeaderWorkspace;
 
 use crate::wire::GrpcWire;
-
-pub const HOP_BY_HOP: [HeaderName; 5] = [
-    http::header::CONNECTION,
-    HeaderName::from_static("keep-alive"),
-    HeaderName::from_static("proxy-connection"),
-    http::header::TRANSFER_ENCODING,
-    http::header::UPGRADE,
-];
 
 #[inline]
 pub fn sanitize_headers(headers: &mut HeaderWorkspace) {
@@ -41,32 +33,27 @@ pub fn build_headers(authority: Option<&str>) -> HeaderWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use http::header::HeaderName;
 
     #[test]
-    fn test_sanitize_grpc_udp_client_headers() {
-        let mut headers = HeaderWorkspace::empty(4);
-        headers.insert(http::header::CONNECTION, HeaderValue::from_static("close"));
-        headers.insert(
-            HeaderName::from_static("keep-alive"),
-            HeaderValue::from_static("timeout=5"),
-        );
-        headers.insert(CONTENT_TYPE, GrpcWire::CONTENT_TYPE_VALUE);
-
-        sanitize_headers(&mut headers);
-
-        assert!(headers.get(http::header::CONNECTION).is_none());
-        assert!(headers.get("keep-alive").is_none());
-        assert_eq!(headers.get(CONTENT_TYPE).unwrap(), "application/grpc");
-    }
-
-    #[test]
-    fn test_build_grpc_udp_client_headers() {
-        let headers = build_headers(Some("quic-backend.internal:50051"));
+    fn client_headers() {
+        let mut headers = build_headers(Some("quic-backend.internal:50051"));
         assert_eq!(headers.get(CONTENT_TYPE).unwrap(), "application/grpc");
         assert_eq!(headers.get(http::header::TE).unwrap(), "trailers");
         assert_eq!(
             headers.get(http::header::HOST).unwrap(),
             "quic-backend.internal:50051"
         );
+
+        headers.insert(http::header::CONNECTION, HeaderValue::from_static("close"));
+        headers.insert(
+            HeaderName::from_static("keep-alive"),
+            HeaderValue::from_static("timeout=5"),
+        );
+        sanitize_headers(&mut headers);
+
+        assert!(headers.get(http::header::CONNECTION).is_none());
+        assert!(headers.get("keep-alive").is_none());
+        assert_eq!(headers.get(CONTENT_TYPE).unwrap(), "application/grpc");
     }
 }

@@ -1,7 +1,7 @@
 use crate::proto::frame::{DEFAULT_INITIAL_WINDOW_SIZE, H2ErrorCode, MAX_WINDOW_SIZE};
 
 #[derive(Debug, Clone)]
-pub struct ConnFlowControl {
+pub(crate) struct ConnFlowControl {
     pub recv_window: i64,
     pub recv_consumed_unacked: u32,
     pub send_window: i64,
@@ -57,7 +57,7 @@ impl ConnFlowControl {
 }
 
 #[derive(Debug, Clone)]
-pub struct StreamFlowControl {
+pub(crate) struct StreamFlowControl {
     pub recv_window: i64,
     pub recv_consumed_unacked: u32,
     pub send_window: i64,
@@ -127,7 +127,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_conn_and_stream_window_overflow_and_batched_updates() {
+    fn flow_control_window() {
         let mut conn = ConnFlowControl::new(128 * 1024);
         assert!(conn.consume_recv(64 * 1024).is_ok());
         assert!(conn.release_recv(32 * 1024).is_none());

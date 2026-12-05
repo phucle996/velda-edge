@@ -74,7 +74,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_qpack_static_mapping() {
+    fn qpack_static_mapping() {
         assert_eq!(
             Http3HeaderSlot::from_qpack_static_index(0),
             Some(Http3HeaderSlot::Authority)

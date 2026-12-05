@@ -6,23 +6,26 @@ use tokio::sync::Semaphore;
 
 use crate::arena::{EtpPageArena, ReadyAcquire};
 use crate::config::EtpPoolSettings;
-use crate::connect::{ColdConnectBlueprint, EtpStream, EtpTlsConfig, build_tls_target};
+use crate::connect::{
+    ColdConnectBlueprint, EtpStream, EtpTlsConfig, build_tls_target, read_crlf_line,
+};
 use crate::error::EtpError;
+use crate::redis::cluster::slots::{encode_resp_auth, encode_resp_select};
 use crate::redis::config::RedisEtpConfig;
 use crate::redis::lease::RedisLease;
 
 pub struct RedisStandalonePool {
     pub id: String,
-    pub host: String,
-    pub port: u16,
-    pub db: u16,
-    pub blueprint: ColdConnectBlueprint,
-    pub(crate) prebaked_handshake: Option<Box<[u8]>>,
-    pub(crate) handshake_replies: u8,
-    pub arena: EtpPageArena<EtpStream>,
-    pub semaphore: Semaphore,
-    pub connect_timeout: Duration,
-    pub idle_timeout_secs: u64,
+    host: String,
+    port: u16,
+    db: u16,
+    blueprint: ColdConnectBlueprint,
+    prebaked_handshake: Option<Box<[u8]>>,
+    handshake_replies: u8,
+    pub(crate) arena: EtpPageArena<EtpStream>,
+    pub(crate) semaphore: Semaphore,
+    connect_timeout: Duration,
+    idle_timeout_secs: u64,
 }
 
 impl fmt::Debug for RedisStandalonePool {
@@ -74,11 +77,11 @@ impl RedisStandalonePool {
         let mut handshake = Vec::new();
         let mut handshake_replies: u8 = 0;
         if let Some(pw) = password {
-            handshake.extend_from_slice(&build_auth_command(username, pw));
+            handshake.extend_from_slice(&encode_resp_auth(username, pw));
             handshake_replies += 1;
         }
         if db > 0 {
-            handshake.extend_from_slice(&build_select_command(db));
+            handshake.extend_from_slice(&encode_resp_select(db));
             handshake_replies += 1;
         }
         let prebaked_handshake = if handshake.is_empty() {
@@ -116,7 +119,7 @@ impl RedisStandalonePool {
             stream.write_all(frame).await?;
             stream.flush().await?;
             for step in 0..self.handshake_replies {
-                let reply = read_resp_line(&mut stream).await?;
+                let reply = read_crlf_line(&mut stream, 16 * 1024, "Redis").await?;
                 if !reply.starts_with("+OK") {
                     return Err(EtpError::Config(format!(
                         "Redis '{}' handshake step {step} failed: {reply}",
@@ -285,53 +288,4 @@ impl RedisStandalonePool {
             }
         });
     }
-}
-
-async fn read_resp_line(stream: &mut EtpStream) -> Result<String, EtpError> {
-    let mut buf = Vec::with_capacity(64);
-    let mut byte = [0u8; 1];
-    loop {
-        let n = stream.read(&mut byte).await?;
-        if n == 0 {
-            return Err(EtpError::Io(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "Redis closed connection before completing RESP line",
-            )));
-        }
-        buf.push(byte[0]);
-        if buf.len() >= 2 && buf[buf.len() - 2] == b'\r' && buf[buf.len() - 1] == b'\n' {
-            buf.truncate(buf.len() - 2);
-            return Ok(String::from_utf8_lossy(&buf).into_owned());
-        }
-        if buf.len() > 16 * 1024 {
-            return Err(EtpError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "Redis RESP line exceeded 16 KiB limit",
-            )));
-        }
-    }
-}
-
-fn build_auth_command(username: Option<&str>, password: &str) -> Vec<u8> {
-    match username {
-        Some(user) => format!(
-            "*3\r\n$4\r\nAUTH\r\n${}\r\n{}\r\n${}\r\n{}\r\n",
-            user.len(),
-            user,
-            password.len(),
-            password
-        )
-        .into_bytes(),
-        None => format!(
-            "*2\r\n$4\r\nAUTH\r\n${}\r\n{}\r\n",
-            password.len(),
-            password
-        )
-        .into_bytes(),
-    }
-}
-
-fn build_select_command(db: u16) -> Vec<u8> {
-    let db_str = db.to_string();
-    format!("*2\r\n$6\r\nSELECT\r\n${}\r\n{}\r\n", db_str.len(), db_str).into_bytes()
 }

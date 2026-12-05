@@ -1,4 +1,4 @@
-pub mod arena;
+pub(crate) mod arena;
 pub mod config;
 pub mod connect;
 pub mod error;

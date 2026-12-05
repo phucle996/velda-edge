@@ -101,21 +101,17 @@ impl KafkaEtpConfig {
             .unwrap_or("velda-edge")
             .to_string();
 
-        let sasl_mechanism = match obj
-            .get("sasl_mechanism")
-            .filter(|v| !v.is_null())
-            .and_then(|v| v.as_str())
-        {
-            Some(raw) => KafkaSaslMechanism::parse(raw)?,
-            None => match obj.get("sasl_mechanism").filter(|v| !v.is_null()) {
-                Some(_) => {
-                    return Err(EtpError::Config(format!(
+        let sasl_mechanism = match obj.get("sasl_mechanism").filter(|v| !v.is_null()) {
+            None => KafkaSaslMechanism::None,
+            Some(v) => {
+                let raw = v.as_str().ok_or_else(|| {
+                    EtpError::Config(format!(
                         "Kafka ETP '{}' 'sasl_mechanism' must be a string",
                         entry.id
-                    )));
-                }
-                None => KafkaSaslMechanism::None,
-            },
+                    ))
+                })?;
+                KafkaSaslMechanism::parse(raw)?
+            }
         };
 
         let sasl_username = obj
@@ -172,7 +168,7 @@ mod tests {
     }
 
     #[test]
-    fn test_kafka_etp_sasl_config_parsing_and_validation() {
+    fn kafka_config_sasl() {
         let plain = KafkaEtpConfig::from_entry(&make_kafka_entry(serde_json::json!({
             "brokers": ["127.0.0.1:9092"],
             "client_id": "velda-edge-01",

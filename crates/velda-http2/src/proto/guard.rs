@@ -3,7 +3,7 @@ use bytes::BytesMut;
 use crate::proto::frame::H2ErrorCode;
 
 #[derive(Debug, Clone)]
-pub struct RapidResetGuard {
+pub(crate) struct RapidResetGuard {
     consecutive_resets: u32,
     max_consecutive_resets: u32,
 }
@@ -37,7 +37,7 @@ impl RapidResetGuard {
 }
 
 #[derive(Debug, Clone)]
-pub struct ControlFloodGuard {
+pub(crate) struct ControlFloodGuard {
     unproductive_control_frames: u32,
     limit: u32,
 }
@@ -70,7 +70,7 @@ impl ControlFloodGuard {
 }
 
 #[derive(Debug)]
-pub struct PendingHeaderAssembly {
+pub(crate) struct PendingHeaderAssembly {
     pub stream_id: u32,
     pub end_stream: bool,
     continuation_count: u32,
@@ -125,7 +125,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_rapid_reset_and_continuation_guards() {
+    fn rapid_reset_and_continuation() {
         let mut rr = RapidResetGuard::new(2);
         assert!(rr.on_rst_stream().is_ok());
         assert!(rr.on_rst_stream().is_ok());

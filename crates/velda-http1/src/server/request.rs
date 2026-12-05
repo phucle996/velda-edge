@@ -72,7 +72,7 @@ impl Http1ServerRequest {
     }
 }
 
-pub fn parse_request_head(
+fn parse_request_head(
     data: &[u8],
     config: &Http1Config,
     enrich: Option<crate::simd::H1IngressEnrich<'_>>,

@@ -57,7 +57,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_grpc_slot_mapping() {
+    fn slot_mapping() {
         assert_eq!(
             GrpcMetadataSlot::from_name(&HeaderName::from_static("grpc-status")),
             Some(GrpcMetadataSlot::Status)

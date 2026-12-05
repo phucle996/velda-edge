@@ -20,7 +20,7 @@ use crate::postgres::lease::PostgresLease;
 
 pub struct PostgresEtp {
     pub config: PostgresEtpConfig,
-    pub(crate) blueprint: ColdConnectBlueprint,
+    blueprint: ColdConnectBlueprint,
     startup_packet: Box<[u8]>,
     pub(crate) arena: EtpPageArena<EtpStream>,
     pub(crate) semaphore: Semaphore,
@@ -249,13 +249,12 @@ impl PostgresEtp {
         };
 
         let timeout_ms = u64::try_from(self.connect_timeout.as_millis()).unwrap_or(u64::MAX);
-        match tokio::time::timeout(self.connect_timeout, handshake).await {
-            Ok(res) => res,
-            Err(_) => Err(EtpError::Timeout {
+        tokio::time::timeout(self.connect_timeout, handshake)
+            .await
+            .map_err(|_| EtpError::Timeout {
                 id: self.config.id.clone(),
                 timeout_ms,
-            }),
-        }
+            })?
     }
 
     pub async fn warm(&self) -> Result<(), EtpError> {
@@ -511,15 +510,15 @@ fn contains_mech(mut mechs: &[u8], target: &[u8]) -> bool {
     false
 }
 
-struct ScramClientState {
-    password: String,
+struct ScramClientState<'a> {
+    password: &'a str,
     client_nonce: String,
     client_first_bare: String,
-    expected_server_sig: Option<Vec<u8>>,
+    expected_server_sig: Option<[u8; 32]>,
 }
 
-impl ScramClientState {
-    fn start(password: &str) -> Result<(Self, String), EtpError> {
+impl<'a> ScramClientState<'a> {
+    fn start(password: &'a str) -> Result<(Self, String), EtpError> {
         let mut nonce_bytes = [0u8; 18];
         SystemRandom::new()
             .fill(&mut nonce_bytes)
@@ -529,7 +528,7 @@ impl ScramClientState {
         let client_first = format!("n,,{client_first_bare}");
         Ok((
             Self {
-                password: password.to_string(),
+                password,
                 client_nonce,
                 client_first_bare,
                 expected_server_sig: None,
@@ -598,7 +597,9 @@ impl ScramClientState {
 
         let srv_hmac = hmac::Key::new(hmac::HMAC_SHA256, server_key.as_ref());
         let expected_srv = hmac::sign(&srv_hmac, auth_message.as_bytes());
-        self.expected_server_sig = Some(expected_srv.as_ref().to_vec());
+        let mut sig = [0u8; 32];
+        sig.copy_from_slice(expected_srv.as_ref());
+        self.expected_server_sig = Some(sig);
 
         Ok(format!(
             "{client_final_without_proof},p={}",
@@ -620,7 +621,7 @@ impl ScramClientState {
         let actual = B64.decode(sig_b64).map_err(|_| {
             EtpError::Config(format!("Postgres '{id}' invalid SCRAM server signature"))
         })?;
-        if actual != expected {
+        if actual.as_slice() != expected.as_slice() {
             return Err(EtpError::Config(format!(
                 "Postgres '{id}' SCRAM server signature verification failed"
             )));
@@ -635,9 +636,9 @@ fn pg_md5_password(username: &str, password: &str, salt: [u8; 4]) -> String {
     inner_in.extend_from_slice(username.as_bytes());
     let inner_hex = md5_hex(&inner_in);
 
-    let mut outer_in = Vec::with_capacity(36);
-    outer_in.extend_from_slice(inner_hex.as_bytes());
-    outer_in.extend_from_slice(&salt);
+    let mut outer_in = [0u8; 36];
+    outer_in[..32].copy_from_slice(inner_hex.as_bytes());
+    outer_in[32..36].copy_from_slice(&salt);
     let outer_hex = md5_hex(&outer_in);
     format!("md5{outer_hex}")
 }
@@ -730,7 +731,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_pg_md5_rfc_and_pg_vector() {
+    fn pg_md5() {
         assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
         assert_eq!(md5_hex(b"abc"), "900150983cd24fb0d6963f7d28e17f72");
         let salt = [0x01, 0x02, 0x03, 0x04];

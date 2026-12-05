@@ -68,36 +68,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_grpc_frame_roundtrip() {
+    fn frame_codec() {
         let mut buf = BytesMut::new();
         let payload = b"hello grpc world";
         encode_grpc_frame(payload, false, &mut buf);
-
         assert_eq!(buf.len(), GrpcFrame::HEADER_SIZE + payload.len());
-
-        let decoded = decode_grpc_frame(&mut buf).unwrap();
-        assert!(decoded.is_some());
-        let (compressed, data) = decoded.unwrap();
-        assert!(!compressed);
-        assert_eq!(&data[..], payload);
+        assert_eq!(
+            decode_grpc_frame(&mut buf).unwrap(),
+            Some((false, Bytes::from_static(payload)))
+        );
         assert!(buf.is_empty());
-    }
 
-    #[test]
-    fn test_grpc_frame_partial_read() {
-        let mut buf = BytesMut::new();
-        buf.extend_from_slice(&[0, 0, 0, 0, 10, 1, 2]);
-        assert_eq!(decode_grpc_frame(&mut buf).unwrap(), None);
-    }
+        let mut partial = BytesMut::from(&[0, 0, 0, 0, 10, 1, 2][..]);
+        assert_eq!(decode_grpc_frame(&mut partial).unwrap(), None);
 
-    #[test]
-    fn test_grpc_frame_invalid_compression_flag() {
-        let mut buf = BytesMut::new();
-        buf.extend_from_slice(&[2, 0, 0, 0, 4, 1, 2, 3, 4]);
-        let err = decode_grpc_frame(&mut buf).unwrap_err();
-        match err {
-            GrpcOutcome::Protocol(msg) => assert!(msg.contains("invalid gRPC compression flag: 2")),
-            _ => panic!("Expected GrpcOutcome::Protocol"),
-        }
+        let mut invalid = BytesMut::from(&[2, 0, 0, 0, 4, 1, 2, 3, 4][..]);
+        assert!(matches!(
+            decode_grpc_frame(&mut invalid),
+            Err(GrpcOutcome::Protocol(_))
+        ));
     }
 }

@@ -6,7 +6,7 @@ use velda_core::{Body, HeaderWorkspace};
 use crate::outcome::Http1Outcome;
 use crate::server::request::Http1ServerRequestHead;
 
-pub fn encode_request_line(method: &Method, uri: &Uri, dst: &mut BytesMut) {
+fn encode_request_line(method: &Method, uri: &Uri, dst: &mut BytesMut) {
     dst.put_slice(method.as_str().as_bytes());
     dst.put_slice(b" ");
     let path_and_query = uri
@@ -76,54 +76,55 @@ where
             .map_err(Http1Outcome::Io)?;
         write_buf.clear();
         crate::server::connection::recycle_io_buf(write_buf, 16_384);
-    } else {
-        let b_slice = body.as_slice();
-        if b_slice.len() <= 65536 {
-            write_buf.extend_from_slice(b_slice);
-            stream
-                .write_all(write_buf)
-                .await
-                .map_err(Http1Outcome::Io)?;
-            write_buf.clear();
-            crate::server::connection::recycle_io_buf(write_buf, 16_384);
-            return Ok(());
-        }
+        return Ok(());
+    }
 
-        let mut h_slice = &write_buf[..];
-        let mut b_slice = b_slice;
-        while !h_slice.is_empty() || !b_slice.is_empty() {
-            let mut io_slices = [
-                std::io::IoSlice::new(h_slice),
-                std::io::IoSlice::new(b_slice),
-            ];
-            let active = if h_slice.is_empty() {
-                &mut io_slices[1..]
-            } else if b_slice.is_empty() {
-                &mut io_slices[..1]
-            } else {
-                &mut io_slices[..]
-            };
-            let n = stream
-                .write_vectored(active)
-                .await
-                .map_err(Http1Outcome::Io)?;
-            if n == 0 {
-                return Err(Http1Outcome::Io(std::io::Error::new(
-                    std::io::ErrorKind::WriteZero,
-                    "failed to write whole request",
-                )));
-            }
-            if n <= h_slice.len() {
-                h_slice = &h_slice[n..];
-            } else {
-                let rem = n - h_slice.len();
-                h_slice = &[];
-                b_slice = &b_slice[rem..];
-            }
-        }
+    let b_slice = body.as_slice();
+    if b_slice.len() <= 65536 {
+        write_buf.extend_from_slice(b_slice);
+        stream
+            .write_all(write_buf)
+            .await
+            .map_err(Http1Outcome::Io)?;
         write_buf.clear();
         crate::server::connection::recycle_io_buf(write_buf, 16_384);
+        return Ok(());
     }
+
+    let mut h_slice = &write_buf[..];
+    let mut b_slice = b_slice;
+    while !h_slice.is_empty() || !b_slice.is_empty() {
+        let mut io_slices = [
+            std::io::IoSlice::new(h_slice),
+            std::io::IoSlice::new(b_slice),
+        ];
+        let active = if h_slice.is_empty() {
+            &mut io_slices[1..]
+        } else if b_slice.is_empty() {
+            &mut io_slices[..1]
+        } else {
+            &mut io_slices[..]
+        };
+        let n = stream
+            .write_vectored(active)
+            .await
+            .map_err(Http1Outcome::Io)?;
+        if n == 0 {
+            return Err(Http1Outcome::Io(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "failed to write whole request",
+            )));
+        }
+        if n <= h_slice.len() {
+            h_slice = &h_slice[n..];
+        } else {
+            let rem = n - h_slice.len();
+            h_slice = &[];
+            b_slice = &b_slice[rem..];
+        }
+    }
+    write_buf.clear();
+    crate::server::connection::recycle_io_buf(write_buf, 16_384);
     Ok(())
 }
 

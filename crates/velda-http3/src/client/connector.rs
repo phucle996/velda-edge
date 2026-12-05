@@ -146,6 +146,7 @@ fn tune_udp_socket(sock: &socket2::Socket) {
         let fd = sock.as_raw_fd();
 
         let buf_size_c = desired_buf as libc::c_int;
+        // SAFETY: fd is a valid open socket owned by sock; buf_size_c is a valid c_int with matching socklen_t.
         unsafe {
             let ret_rcv = libc::setsockopt(
                 fd,
@@ -217,12 +218,13 @@ pub async fn connect(
 
     client_cfg.transport_config(Arc::new(config.build_transport_config()));
     let now = Instant::now();
-    let (handle, mut conn) = endpoint
+    let (_, mut conn) = endpoint
         .connect(now, client_cfg, target, server_name)
         .map_err(|e| Http3Outcome::H3(format!("Failed to initiate connect to {target}: {e}")))?;
 
     let mut transmit_buf = Vec::with_capacity(65535);
     let mut socket_recv_buf = vec![0u8; 65535];
+    let mut resp_buf = Vec::new();
 
     let handshake_start = Instant::now();
     let handshake_timeout = Duration::from_millis(config.idle_timeout_ms.max(5000));
@@ -249,7 +251,7 @@ pub async fn connect(
                 let (len, from_addr) = res.map_err(Http3Outcome::Io)?;
                 let now = Instant::now();
                 let payload = BytesMut::from(&socket_recv_buf[..len]);
-                let mut resp_buf = Vec::new();
+                resp_buf.clear();
                 if let Some(quinn_proto::DatagramEvent::ConnectionEvent(_, ce)) =
                     endpoint.handle(now, from_addr, None, None, payload, &mut resp_buf)
                 {
@@ -312,7 +314,6 @@ pub async fn connect(
         socket,
         endpoint,
         conn,
-        handle,
         command_rx,
         command_tx.clone(),
         config.max_body_size,

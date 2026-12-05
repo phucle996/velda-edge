@@ -47,8 +47,6 @@ struct PendingStreamWrite {
     last_activity: Instant,
 }
 
-pub const DEFAULT_PENDING_STREAM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
 pub struct Http3Engine {
     endpoint: Endpoint,
     connections: HashMap<ConnectionHandle, Connection>,
@@ -225,23 +223,12 @@ impl Http3Engine {
                     }
                 }
 
-                self.transmit_buf.clear();
-                while let Some(transmit) = conn.poll_transmit(now, 64, &mut self.transmit_buf) {
-                    if transmit.size > 0 {
-                        outgoing.push(OutgoingDatagram {
-                            peer_ip: match transmit.destination.ip() {
-                                std::net::IpAddr::V4(v4) => {
-                                    velda_core::lut::ip::v4_to_u128(v4.to_bits())
-                                }
-                                std::net::IpAddr::V6(v6) => v6.to_bits(),
-                            },
-                            peer_port_be: transmit.destination.port().to_be(),
-                            payload: Bytes::copy_from_slice(&self.transmit_buf[..transmit.size]),
-                            segment_size: transmit.segment_size.map(|s| s as u16),
-                        });
-                    }
-                    self.transmit_buf.clear();
-                }
+                crate::server::response::drain_transmits(
+                    conn,
+                    now,
+                    &mut self.transmit_buf,
+                    &mut outgoing,
+                );
 
                 let ready_start = ready_requests.len();
                 while let Some(event) = conn.poll() {
@@ -378,46 +365,39 @@ impl Http3Engine {
                     }
                 }
 
-                self.transmit_buf.clear();
-                while let Some(transmit) = conn.poll_transmit(now, 64, &mut self.transmit_buf) {
-                    if transmit.size > 0 {
-                        outgoing.push(OutgoingDatagram {
-                            peer_ip: match transmit.destination.ip() {
-                                std::net::IpAddr::V4(v4) => {
-                                    velda_core::lut::ip::v4_to_u128(v4.to_bits())
-                                }
-                                std::net::IpAddr::V6(v6) => v6.to_bits(),
-                            },
-                            peer_port_be: transmit.destination.port().to_be(),
-                            payload: Bytes::copy_from_slice(&self.transmit_buf[..transmit.size]),
-                            segment_size: transmit.segment_size.map(|s| s as u16),
-                        });
-                    }
-                    self.transmit_buf.clear();
-                }
+                crate::server::response::drain_transmits(
+                    conn,
+                    now,
+                    &mut self.transmit_buf,
+                    &mut outgoing,
+                );
             }
 
             if is_lost {
-                if self.connections.remove(&handle).is_some() {
-                    self.closed_delta = self.closed_delta.saturating_add(1);
-                }
-                self.connection_signals.remove(&handle);
-                self.control_streams.remove(&handle);
-                self.streams.retain(|(h, _), _| *h != handle);
-                self.pending_writes.retain(|(h, _), write| {
-                    if *h == handle {
-                        self.total_pending_bytes = self
-                            .total_pending_bytes
-                            .saturating_sub(write.remaining.len());
-                        false
-                    } else {
-                        true
-                    }
-                });
+                self.remove_connection(handle);
             }
         }
 
         (outgoing, ready_requests)
+    }
+
+    fn remove_connection(&mut self, handle: ConnectionHandle) {
+        if self.connections.remove(&handle).is_some() {
+            self.closed_delta = self.closed_delta.saturating_add(1);
+        }
+        self.connection_signals.remove(&handle);
+        self.control_streams.remove(&handle);
+        self.streams.retain(|(h, _), _| *h != handle);
+        self.pending_writes.retain(|(h, _), write| {
+            if *h == handle {
+                self.total_pending_bytes = self
+                    .total_pending_bytes
+                    .saturating_sub(write.remaining.len());
+                false
+            } else {
+                true
+            }
+        });
     }
 
     fn process_readable_stream(
@@ -513,24 +493,14 @@ impl Http3Engine {
                                         req.body = Body::Bytes(payload);
                                     }
                                 }
-                                Body::Bytes(ref existing) => {
+                                Body::Bytes(_) | Body::Slab { .. } => {
+                                    let existing = req.body.as_slice();
                                     let mut body_buf = BytesMut::with_capacity(
                                         (existing.len() + payload.len())
                                             .max(8192)
                                             .next_power_of_two(),
                                     );
                                     body_buf.extend_from_slice(existing);
-                                    body_buf.extend_from_slice(&payload);
-                                    req.body = Body::Empty;
-                                    slot.body_buf = Some(body_buf);
-                                }
-                                Body::Slab { .. } => {
-                                    let mut body_buf = BytesMut::with_capacity(
-                                        (req.body.len() + payload.len())
-                                            .max(8192)
-                                            .next_power_of_two(),
-                                    );
-                                    body_buf.extend_from_slice(req.body.as_slice());
                                     body_buf.extend_from_slice(&payload);
                                     req.body = Body::Empty;
                                     slot.body_buf = Some(body_buf);
@@ -628,23 +598,12 @@ impl Http3Engine {
                 handle_timeout = true;
             }
 
-            self.transmit_buf.clear();
-            while let Some(transmit) = conn.poll_transmit(now, 64, &mut self.transmit_buf) {
-                if transmit.size > 0 {
-                    outgoing.push(OutgoingDatagram {
-                        peer_ip: match transmit.destination.ip() {
-                            std::net::IpAddr::V4(v4) => {
-                                velda_core::lut::ip::v4_to_u128(v4.to_bits())
-                            }
-                            std::net::IpAddr::V6(v6) => v6.to_bits(),
-                        },
-                        peer_port_be: transmit.destination.port().to_be(),
-                        payload: Bytes::copy_from_slice(&self.transmit_buf[..transmit.size]),
-                        segment_size: transmit.segment_size.map(|s| s as u16),
-                    });
-                }
-                self.transmit_buf.clear();
-            }
+            crate::server::response::drain_transmits(
+                conn,
+                now,
+                &mut self.transmit_buf,
+                &mut outgoing,
+            );
 
             if handle_timeout {
                 while let Some(event) = conn.poll() {
@@ -657,22 +616,7 @@ impl Http3Engine {
         }
 
         for handle in closed_handles {
-            if self.connections.remove(&handle).is_some() {
-                self.closed_delta = self.closed_delta.saturating_add(1);
-            }
-            self.connection_signals.remove(&handle);
-            self.control_streams.remove(&handle);
-            self.streams.retain(|(h, _), _| *h != handle);
-            self.pending_writes.retain(|(h, _), write| {
-                if *h == handle {
-                    self.total_pending_bytes = self
-                        .total_pending_bytes
-                        .saturating_sub(write.remaining.len());
-                    false
-                } else {
-                    true
-                }
-            });
+            self.remove_connection(handle);
         }
 
         outgoing

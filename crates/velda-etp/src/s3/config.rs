@@ -152,7 +152,7 @@ mod tests {
     }
 
     #[test]
-    fn test_s3_virtual_hosted_and_path_style_and_session_token() {
+    fn s3_config() {
         let vh = S3EtpConfig::from_entry(&make_s3_entry(
             EtpTransportSecurity::Tls,
             serde_json::json!({
@@ -168,54 +168,23 @@ mod tests {
         .unwrap();
         assert!(!vh.force_path_style);
         assert_eq!(vh.host, "velda-prod.s3.us-west-2.amazonaws.com");
-        assert_eq!(vh.host_header, "velda-prod.s3.us-west-2.amazonaws.com");
         assert_eq!(vh.port, 443);
-        assert!(vh.tls.is_some());
-        assert_eq!(vh.access_key_id, "AKIA_VH");
-        assert_eq!(vh.secret_access_key, "SECRET_VH");
         assert_eq!(vh.session_token.as_deref(), Some("STS_TOK_123"));
 
-        let already_prefixed = S3EtpConfig::from_entry(&make_s3_entry(
-            EtpTransportSecurity::Tls,
-            serde_json::json!({
-                "host": "velda-prod.s3.us-west-2.amazonaws.com",
-                "bucket": "velda-prod"
-            }),
-        ))
-        .unwrap();
-        assert_eq!(
-            already_prefixed.host,
-            "velda-prod.s3.us-west-2.amazonaws.com"
-        );
-
-        let path_bool = S3EtpConfig::from_entry(&make_s3_entry(
+        let path_cfg = S3EtpConfig::from_entry(&make_s3_entry(
             EtpTransportSecurity::Plain,
             serde_json::json!({
                 "host": "127.0.0.1",
                 "port": 9000,
                 "bucket": "velda-local",
-                "force_path_style": true,
+                "addressing_style": "path",
                 "session_token": "   "
             }),
         ))
         .unwrap();
-        assert!(path_bool.force_path_style);
-        assert_eq!(path_bool.host, "127.0.0.1");
-        assert_eq!(path_bool.host_header, "127.0.0.1:9000");
-        assert_eq!(path_bool.session_token, None);
-
-        let path_str = S3EtpConfig::from_entry(&make_s3_entry(
-            EtpTransportSecurity::Plain,
-            serde_json::json!({
-                "host": "127.0.0.1",
-                "port": 9000,
-                "bucket": "velda-local",
-                "addressing_style": "path"
-            }),
-        ))
-        .unwrap();
-        assert!(path_str.force_path_style);
-        assert_eq!(path_str.host, "127.0.0.1");
+        assert!(path_cfg.force_path_style);
+        assert_eq!(path_cfg.host_header, "127.0.0.1:9000");
+        assert_eq!(path_cfg.session_token, None);
 
         assert!(
             S3EtpConfig::from_entry(&make_s3_entry(

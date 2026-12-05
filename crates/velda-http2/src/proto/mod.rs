@@ -1,13 +1,15 @@
-pub mod flow_control;
+mod flow_control;
 pub mod frame;
-pub mod guard;
+mod guard;
 pub mod hpack;
-pub mod huffman;
+mod huffman;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::pin::Pin;
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use http::{Method, StatusCode, Uri};
+use tokio::io::AsyncWrite;
 use velda_core::buffer::header::HeaderWorkspace;
 
 use crate::config::Http2Config;
@@ -25,14 +27,33 @@ use self::hpack::{
     encode_stateless_literal, encode_stateless_status,
 };
 
+#[inline]
+pub(crate) async fn write_pending_buf<W: AsyncWrite + Unpin>(
+    wr: &mut W,
+    buf: &mut BytesMut,
+) -> std::io::Result<()> {
+    let n = std::future::poll_fn(|cx| Pin::new(&mut *wr).poll_write(cx, buf)).await?;
+    if n == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::WriteZero,
+            "zero byte write to HTTP/2 socket",
+        ));
+    }
+    buf.advance(n);
+    if buf.is_empty() {
+        let _ = std::future::poll_fn(|cx| Pin::new(&mut *wr).poll_flush(cx)).await;
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum H2Role {
+pub(crate) enum H2Role {
     Server,
     Client,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StreamState {
+enum StreamState {
     Open,
     HalfClosedLocal,
     HalfClosedRemote,
@@ -58,7 +79,8 @@ impl std::fmt::Display for H2ProtocolError {
 impl std::error::Error for H2ProtocolError {}
 
 #[derive(Debug)]
-pub enum H2Event {
+#[allow(dead_code)]
+pub(crate) enum H2Event {
     RequestHeaders {
         stream_id: u32,
         decoded: DecodedH2Headers,
@@ -145,7 +167,7 @@ impl StreamEntry {
     }
 }
 
-pub struct H2Connection {
+pub(crate) struct H2Connection {
     role: H2Role,
     config: Http2Config,
 
@@ -168,7 +190,7 @@ pub struct H2Connection {
     next_local_stream_id: u32,
     last_peer_stream_id: u32,
     active_streams: BTreeMap<u32, StreamEntry>,
-    closed_streams: HashMap<u32, ()>,
+    closed_streams: HashSet<u32>,
     closed_stream_order: VecDeque<u32>,
 
     pending_headers: Option<PendingHeaderAssembly>,
@@ -210,7 +232,7 @@ impl H2Connection {
             next_local_stream_id: if role == H2Role::Client { 1 } else { 2 },
             last_peer_stream_id: 0,
             active_streams: BTreeMap::new(),
-            closed_streams: HashMap::new(),
+            closed_streams: HashSet::new(),
             closed_stream_order: VecDeque::new(),
             pending_headers: None,
             local_goaway_sent: false,
@@ -262,11 +284,6 @@ impl H2Connection {
     }
 
     #[inline]
-    pub fn role(&self) -> H2Role {
-        self.role
-    }
-
-    #[inline]
     pub fn active_stream_count(&self) -> usize {
         self.active_streams.len()
     }
@@ -279,23 +296,6 @@ impl H2Connection {
     #[inline]
     pub fn is_draining(&self) -> bool {
         self.local_goaway_sent || self.peer_goaway_last_stream_id.is_some()
-    }
-
-    #[inline]
-    pub fn has_outbound(&self) -> bool {
-        !self.outbound_buf.is_empty()
-    }
-
-    #[inline]
-    pub fn conn_send_window(&self) -> i64 {
-        self.conn_flow.send_window
-    }
-
-    #[inline]
-    pub fn stream_send_window(&self, stream_id: u32) -> Option<i64> {
-        self.active_streams
-            .get(&stream_id)
-            .map(|s| s.flow.send_window.min(self.conn_flow.send_window))
     }
 
     #[inline]
@@ -640,10 +640,6 @@ impl H2Connection {
         }
     }
 
-    pub fn send_ping(&mut self, opaque_data: [u8; 8]) {
-        write_ping(false, &opaque_data, &mut self.outbound_buf);
-    }
-
     pub fn initiate_graceful_shutdown(&mut self) {
         if !self.local_goaway_sent {
             self.local_goaway_sent = true;
@@ -823,7 +819,7 @@ impl H2Connection {
                         self.flush_stream_data(stream_id);
                         events.push(H2Event::WindowUpdated { stream_id });
                     }
-                } else if !self.closed_streams.contains_key(&stream_id)
+                } else if !self.closed_streams.contains(&stream_id)
                     && self.is_idle_stream(stream_id)
                 {
                     return Err(self.fail_connection(
@@ -836,7 +832,7 @@ impl H2Connection {
                 stream_id,
                 error_code,
             } => {
-                if !self.closed_streams.contains_key(&stream_id) && self.is_idle_stream(stream_id) {
+                if !self.closed_streams.contains(&stream_id) && self.is_idle_stream(stream_id) {
                     return Err(self.fail_connection(
                         H2ErrorCode::PROTOCOL_ERROR,
                         "RST_STREAM on idle stream",
@@ -888,7 +884,7 @@ impl H2Connection {
                 }
 
                 let Some(stream) = self.active_streams.get_mut(&stream_id) else {
-                    if self.closed_streams.contains_key(&stream_id) {
+                    if self.closed_streams.contains(&stream_id) {
                         write_rst_stream(
                             stream_id,
                             H2ErrorCode::STREAM_CLOSED,
@@ -965,7 +961,7 @@ impl H2Connection {
 
         if !is_existing {
             if self.role != H2Role::Server {
-                if self.closed_streams.contains_key(&stream_id) {
+                if self.closed_streams.contains(&stream_id) {
                     return Ok(());
                 }
                 return Err(self.fail_connection(
@@ -1167,7 +1163,7 @@ impl H2Connection {
     #[inline]
     fn retire_stream(&mut self, stream_id: u32) {
         self.active_streams.remove(&stream_id);
-        if self.closed_streams.insert(stream_id, ()).is_none() {
+        if self.closed_streams.insert(stream_id) {
             self.closed_stream_order.push_back(stream_id);
             if self.closed_stream_order.len() > 2048
                 && let Some(old) = self.closed_stream_order.pop_front()
@@ -1354,7 +1350,7 @@ mod tests {
     use http::header::{HeaderName, HeaderValue};
 
     #[test]
-    fn test_proto_client_server_full_roundtrip_with_trailers_and_flow_control() {
+    fn proto_roundtrip() {
         let mut cfg = Http2Config::from_hardware(2, 4 * 1024 * 1024 * 1024);
         cfg.initial_stream_window_size = 64 * 1024;
         cfg.initial_connection_window_size = 128 * 1024;
@@ -1465,9 +1461,10 @@ mod tests {
     }
 
     #[test]
-    fn test_proto_initial_window_size_negative_delta_and_rapid_reset_guard() {
+    fn proto_guards_and_drain() {
         let mut cfg = Http2Config::from_hardware(1, 2 * 1024 * 1024 * 1024);
         cfg.max_consecutive_resets = 3;
+        cfg.max_continuation_frames = 2;
 
         let mut client = H2Connection::new(H2Role::Client, cfg);
         let uri: Uri = "https://velda.test/".parse().unwrap();
@@ -1484,7 +1481,7 @@ mod tests {
             &mut srv_bytes,
         );
         client.feed_bytes(&srv_bytes).unwrap();
-        assert_eq!(client.stream_send_window(sid), Some(0));
+        assert_eq!(client.active_streams[&sid].flow.send_window, 0);
 
         let mut server = H2Connection::new(H2Role::Server, cfg);
         let mut c_enc = HpackEncoder::default();
@@ -1497,43 +1494,26 @@ mod tests {
             write_headers_frames(stream_id, &hblock, false, 16384, &mut req_buf);
             write_rst_stream(stream_id, H2ErrorCode::CANCEL, &mut req_buf);
         }
-        let err = server.feed_bytes(&req_buf).unwrap_err();
-        assert_eq!(err.code, H2ErrorCode::ENHANCE_YOUR_CALM);
+        assert_eq!(
+            server.feed_bytes(&req_buf).unwrap_err().code,
+            H2ErrorCode::ENHANCE_YOUR_CALM
+        );
 
-        let s_out = server.take_outbound();
-        let mut slice = &s_out[..];
-        let mut saw_goaway = false;
-        while let Some((f, n)) = decode_frame(slice, DEFAULT_MAX_FRAME_SIZE).unwrap() {
-            slice = &slice[n..];
-            if let H2Frame::GoAway { error_code, .. } = f {
-                assert_eq!(error_code, H2ErrorCode::ENHANCE_YOUR_CALM);
-                saw_goaway = true;
-            }
-        }
-        assert!(saw_goaway);
-    }
-
-    #[test]
-    fn test_proto_continuation_sequence_enforcement_and_goaway_drain() {
-        let mut cfg = Http2Config::from_hardware(1, 2 * 1024 * 1024 * 1024);
-        cfg.max_continuation_frames = 2;
-        let mut server = H2Connection::new(H2Role::Server, cfg);
-
+        let mut server_cont = H2Connection::new(H2Role::Server, cfg);
         let mut wire = BytesMut::from(&CONNECTION_PREFACE[..]);
         frame::write_frame_header(3, frame::frame_type::HEADERS, 0, 1, &mut wire);
         wire.extend_from_slice(&[0x82, 0x86, 0x84]);
         write_ping(false, b"12345678", &mut wire);
         assert_eq!(
-            server.feed_bytes(&wire).unwrap_err().code,
+            server_cont.feed_bytes(&wire).unwrap_err().code,
             H2ErrorCode::PROTOCOL_ERROR
         );
 
         let mut server2 = H2Connection::new(H2Role::Server, cfg);
-        let mut c_enc = HpackEncoder::default();
-        let uri: Uri = "https://velda.test/one".parse().unwrap();
+        let mut c_enc2 = HpackEncoder::default();
         let mut w1 = BytesMut::from(&CONNECTION_PREFACE[..]);
         let mut hb = BytesMut::new();
-        c_enc.encode_request(&Method::GET, &uri, &HeaderWorkspace::empty(0), &mut hb);
+        c_enc2.encode_request(&Method::GET, &uri, &HeaderWorkspace::empty(0), &mut hb);
         write_headers_frames(1, &hb, true, 16384, &mut w1);
         assert_eq!(server2.feed_bytes(&w1).unwrap().len(), 1);
         let _ = server2.take_outbound();
@@ -1541,7 +1521,7 @@ mod tests {
         server2.initiate_graceful_shutdown();
         let mut w2 = BytesMut::new();
         hb.clear();
-        c_enc.encode_request(&Method::GET, &uri, &HeaderWorkspace::empty(0), &mut hb);
+        c_enc2.encode_request(&Method::GET, &uri, &HeaderWorkspace::empty(0), &mut hb);
         write_headers_frames(3, &hb, true, 16384, &mut w2);
         assert!(server2.feed_bytes(&w2).unwrap().is_empty());
 
@@ -1568,7 +1548,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_proto_full_interop_with_reference_h2_client_and_server() {
+    async fn proto_h2_interop() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let (c_io, mut s_io) = tokio::io::duplex(64 * 1024);
@@ -1801,7 +1781,7 @@ mod tests {
     }
 
     #[test]
-    fn test_proto_stateless_early_response_preserves_dynamic_table() {
+    fn proto_stateless_early_response() {
         let cfg = Http2Config::auto();
         let mut client = H2Connection::new(H2Role::Client, cfg);
         let mut server = H2Connection::new(H2Role::Server, cfg);

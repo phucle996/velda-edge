@@ -22,11 +22,11 @@ const _: () = assert!(std::mem::size_of::<ArenaSlot<OtlpConn>>() == 64);
 
 pub struct OtlpEtp {
     pub config: OtlpEtpConfig,
-    pub blueprint: ColdConnectBlueprint,
-    pub arena: EtpPageArena<OtlpConn>,
-    pub semaphore: Semaphore,
-    pub connect_timeout: Duration,
-    pub idle_timeout_secs: u64,
+    blueprint: ColdConnectBlueprint,
+    pub(crate) arena: EtpPageArena<OtlpConn>,
+    pub(crate) semaphore: Semaphore,
+    connect_timeout: Duration,
+    idle_timeout_secs: u64,
 }
 
 impl fmt::Debug for OtlpEtp {

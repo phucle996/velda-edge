@@ -41,15 +41,15 @@ fn hash_session_key(bytes: &[u8]) -> usize {
     const OFFSET: u64 = 0xcbf29ce484222325;
     const PRIME: u64 = 0x100000001b3;
     let mut h: u64 = OFFSET;
-    let mut chunks = bytes.chunks_exact(8);
+    let (chunks, remainder) = bytes.as_chunks::<8>();
 
-    for chunk in &mut chunks {
-        let word = u64::from_le_bytes(chunk.try_into().unwrap());
+    for &chunk in chunks {
+        let word = u64::from_le_bytes(chunk);
         h ^= word;
         h = h.wrapping_mul(PRIME).rotate_left(31);
     }
 
-    for &b in chunks.remainder() {
+    for &b in remainder {
         h ^= b as u64;
         h = h.wrapping_mul(PRIME);
     }
@@ -88,10 +88,11 @@ impl StoresServerSessions for ShardedServerSessionCache {
     fn put(&self, key: Vec<u8>, val: Vec<u8>) -> bool {
         let shard = self.shard_for(&key);
         let mut table = shard.lock.lock().unwrap_or_else(|e| e.into_inner());
-        if table.len() >= shard.max_capacity && !table.contains_key(&key) {
-            if let Some(first_key) = table.keys().next().cloned() {
-                table.remove(&first_key);
-            }
+        if table.len() >= shard.max_capacity
+            && !table.contains_key(&key)
+            && let Some(first_key) = table.keys().next().cloned()
+        {
+            table.remove(&first_key);
         }
         table.insert(key, val);
         true

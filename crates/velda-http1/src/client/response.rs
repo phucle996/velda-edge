@@ -1,5 +1,4 @@
 use bytes::{Buf, BytesMut};
-use http::header::{CONTENT_LENGTH, HeaderName, HeaderValue};
 use http::{StatusCode, Version};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use velda_core::{Body, HeaderWorkspace, L7Response};
@@ -16,17 +15,6 @@ pub struct Http1ClientResponseHead {
     pub headers: HeaderWorkspace,
 }
 
-impl Http1ClientResponseHead {
-    #[inline]
-    pub fn new(status: StatusCode, version: Version, headers: HeaderWorkspace) -> Self {
-        Self {
-            status,
-            version,
-            headers,
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct Http1ClientResponse {
     pub status: StatusCode,
@@ -36,44 +24,12 @@ pub struct Http1ClientResponse {
 }
 
 impl Http1ClientResponse {
-    #[inline]
-    pub fn new(status: StatusCode, version: Version, headers: HeaderWorkspace, body: Body) -> Self {
-        Self {
-            status,
-            version,
-            headers,
-            body,
-        }
-    }
-
-    #[inline]
-    pub fn from_bytes(status: StatusCode, body: Vec<u8>) -> Self {
-        let mut headers = HeaderWorkspace::empty(4);
-        let mut itoa_buf = itoa::Buffer::new();
-        let len_str = itoa_buf.format(body.len());
-        if let Ok(len_val) = HeaderValue::from_str(len_str) {
-            headers.insert(CONTENT_LENGTH, len_val);
-        }
-        Self {
-            status,
-            version: Version::HTTP_11,
-            headers,
-            body: Body::Bytes(bytes::Bytes::from(body)),
-        }
-    }
-
-    #[inline]
-    pub fn with_header(mut self, name: HeaderName, value: HeaderValue) -> Self {
-        self.headers.insert(name, value);
-        self
-    }
-
     pub fn into_l7_response(self) -> L7Response {
         L7Response::new(self.status, self.version, self.headers, self.body)
     }
 }
 
-pub fn parse_response_head(
+fn parse_response_head(
     data: &[u8],
     config: &Http1Config,
 ) -> Result<Option<(Http1ClientResponseHead, Http1BodyFraming, usize)>, Http1Outcome> {
@@ -157,7 +113,11 @@ pub fn parse_response_head(
         Http1BodyFraming::Empty
     };
 
-    let head = Http1ClientResponseHead::new(status, version, parsed.workspace);
+    let head = Http1ClientResponseHead {
+        status,
+        version,
+        headers: parsed.workspace,
+    };
     Ok(Some((head, framing, parsed.total_head_len)))
 }
 
@@ -166,16 +126,14 @@ pub fn decode_response_head(
     config: &Http1Config,
 ) -> Result<Option<(Http1ClientResponseHead, Http1BodyFraming)>, Http1Outcome> {
     loop {
-        if let Some((head, framing, header_len)) = parse_response_head(buf.as_ref(), config)? {
-            if head.status.is_informational() && head.status != StatusCode::SWITCHING_PROTOCOLS {
-                buf.advance(header_len);
-                continue;
-            }
-            buf.advance(header_len);
-            return Ok(Some((head, framing)));
-        } else {
+        let Some((head, framing, header_len)) = parse_response_head(buf.as_ref(), config)? else {
             return Ok(None);
+        };
+        buf.advance(header_len);
+        if head.status.is_informational() && head.status != StatusCode::SWITCHING_PROTOCOLS {
+            continue;
         }
+        return Ok(Some((head, framing)));
     }
 }
 

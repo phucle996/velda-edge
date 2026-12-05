@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
 
-use crate::config::{EtpEntryConfig, EtpKind, EtpPoolSettings, parse_host_port_target};
+use crate::config::{
+    EtpEntryConfig, EtpKind, EtpPoolSettings, format_host_port, parse_host_port_target,
+};
 use crate::connect::{EtpTlsConfig, EtpTransportSecurity};
 use crate::error::EtpError;
-use crate::valkey::slots::format_host_port;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

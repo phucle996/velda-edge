@@ -300,16 +300,11 @@ pub struct EtpEntryConfig {
 
 impl EtpEntryConfig {
     #[inline]
-    pub const fn transport_security(&self) -> EtpTransportSecurity {
-        self.security
-    }
-
-    #[inline]
-    pub const fn is_tls_transport(&self) -> bool {
+    pub(crate) const fn is_tls_transport(&self) -> bool {
         !matches!(self.security, EtpTransportSecurity::Plain)
     }
 
-    pub fn effective_tls(&self) -> Option<EtpTlsConfig> {
+    pub(crate) fn effective_tls(&self) -> Option<EtpTlsConfig> {
         match self.security {
             EtpTransportSecurity::Plain => None,
             EtpTransportSecurity::Tls | EtpTransportSecurity::StartTls => {
@@ -319,7 +314,10 @@ impl EtpEntryConfig {
         }
     }
 
-    pub fn require_security(&self, allowed: &[EtpTransportSecurity]) -> Result<(), EtpError> {
+    pub(crate) fn require_security(
+        &self,
+        allowed: &[EtpTransportSecurity],
+    ) -> Result<(), EtpError> {
         if allowed.contains(&self.security) {
             return Ok(());
         }
@@ -333,7 +331,7 @@ impl EtpEntryConfig {
         )))
     }
 
-    pub fn validate_security(&self) -> Result<(), EtpError> {
+    pub(crate) fn validate_security(&self) -> Result<(), EtpError> {
         match self.security {
             EtpTransportSecurity::Plain => {
                 if self.tls.is_some() {
@@ -445,7 +443,7 @@ impl EtpEntryConfig {
         Ok(())
     }
 
-    pub fn resolve_endpoint(&self) -> Result<(String, u16), EtpError> {
+    pub(crate) fn resolve_endpoint(&self) -> Result<(String, u16), EtpError> {
         let obj = self.settings.as_object().ok_or_else(|| {
             EtpError::Config(format!("ETP '{}' settings must be a JSON object", self.id))
         })?;
@@ -525,13 +523,12 @@ impl EtpEntryConfig {
                 }
             }
             EtpKind::EntraId => {
-                if let Some(tenant) = obj
+                if obj
                     .get("tenant_id")
                     .and_then(|v| v.as_str())
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                    .is_some_and(|s| !s.is_empty())
                 {
-                    let _ = tenant;
                     return Ok((
                         "login.microsoftonline.com".to_string(),
                         self.kind.default_port(is_tls),
@@ -769,12 +766,15 @@ pub(crate) fn synthesize_endpoint_uri(
 
 pub(crate) fn format_host_header(host: &str, port: u16, is_tls: bool) -> String {
     let is_default = (is_tls && port == 443) || (!is_tls && port == 80);
-    if is_default {
-        host.to_string()
-    } else if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]:{port}")
+    let formatted_host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
     } else {
-        format!("{host}:{port}")
+        host.to_string()
+    };
+    if is_default {
+        formatted_host
+    } else {
+        format!("{formatted_host}:{port}")
     }
 }
 

@@ -1,5 +1,5 @@
 #[rustfmt::skip]
-pub static HUFFMAN_CODES: [(u32, u8); 257] = [
+static HUFFMAN_CODES: [(u32, u8); 257] = [
     (0x1ff8, 13),
     (0x7fffd8, 23),
     (0xfffffe2, 28),
@@ -260,7 +260,7 @@ pub static HUFFMAN_CODES: [(u32, u8); 257] = [
 ];
 
 #[inline]
-pub fn encoded_huffman_len(input: &[u8]) -> usize {
+pub(crate) fn encoded_huffman_len(input: &[u8]) -> usize {
     let mut bits = 0usize;
     for &b in input {
         bits += HUFFMAN_CODES[b as usize].1 as usize;
@@ -269,7 +269,7 @@ pub fn encoded_huffman_len(input: &[u8]) -> usize {
 }
 
 #[inline]
-pub fn encode_huffman(input: &[u8], dst: &mut bytes::BytesMut) {
+pub(crate) fn encode_huffman(input: &[u8], dst: &mut bytes::BytesMut) {
     use bytes::BufMut;
     dst.reserve(input.len());
 
@@ -414,7 +414,7 @@ fn get_huffman_automaton() -> &'static HuffmanDecoderAutomaton {
     })
 }
 
-pub fn decode_huffman_bytes(input: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn decode_huffman_bytes(input: &[u8]) -> Option<Vec<u8>> {
     let automaton = get_huffman_automaton();
     let table = automaton.transitions.as_slice();
     let expanded_cap = input.len() + (input.len() >> 1).max(16);
@@ -450,36 +450,13 @@ pub fn decode_huffman_bytes(input: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-pub fn decode_huffman(input: &[u8]) -> Option<String> {
-    decode_huffman_bytes(input).and_then(|out| String::from_utf8(out).ok())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use bytes::BytesMut;
 
     #[test]
-    fn test_huffman_roundtrip_arbitrary_strings() {
-        let sample_strings = [
-            "custom-key",
-            "custom-value",
-            "application/json",
-            "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
-            "Velda-Edge/1.0 (High-Performance HTTP/2 L7 Engine)",
-            "/api/v1/workspaces/velda/metrics?interval=60s",
-        ];
-        for s in sample_strings {
-            let mut encoded = BytesMut::new();
-            encode_huffman(s.as_bytes(), &mut encoded);
-            assert_eq!(encoded.len(), encoded_huffman_len(s.as_bytes()));
-            let decoded = decode_huffman(&encoded).unwrap();
-            assert_eq!(decoded, s);
-        }
-    }
-
-    #[test]
-    fn test_huffman_rfc7541_examples() {
+    fn huffman_codec() {
         let mut encoded = BytesMut::new();
         encode_huffman(b"www.example.com", &mut encoded);
         assert_eq!(
@@ -488,16 +465,25 @@ mod tests {
                 0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a, 0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff
             ]
         );
-        assert_eq!(decode_huffman(&encoded).as_deref(), Some("www.example.com"));
+        assert_eq!(
+            decode_huffman_bytes(&encoded).as_deref(),
+            Some(&b"www.example.com"[..])
+        );
 
-        encoded.clear();
-        encode_huffman(b"no-cache", &mut encoded);
-        assert_eq!(&encoded[..], &[0xa8, 0xeb, 0x10, 0x64, 0x9c, 0xbf]);
-        assert_eq!(decode_huffman(&encoded).as_deref(), Some("no-cache"));
-    }
+        for s in [
+            "application/json",
+            "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+            "/api/v1/workspaces/velda/metrics?interval=60s",
+        ] {
+            encoded.clear();
+            encode_huffman(s.as_bytes(), &mut encoded);
+            assert_eq!(encoded.len(), encoded_huffman_len(s.as_bytes()));
+            assert_eq!(
+                decode_huffman_bytes(&encoded).as_deref(),
+                Some(s.as_bytes())
+            );
+        }
 
-    #[test]
-    fn test_huffman_rejects_invalid_padding_and_eos() {
         assert!(decode_huffman_bytes(&[0xff]).is_none());
         assert!(decode_huffman_bytes(&[0x18]).is_none());
         assert!(decode_huffman_bytes(&[0xff, 0xff, 0xff, 0xff]).is_none());

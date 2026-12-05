@@ -15,11 +15,11 @@ use crate::statsd::lease::StatsdLease;
 
 pub struct StatsdEtp {
     pub config: StatsdEtpConfig,
-    pub target: ColdTargetAddr,
-    pub arena: EtpPageArena<UdpSocket>,
-    pub semaphore: Semaphore,
-    pub connect_timeout: Duration,
-    pub idle_timeout_secs: u64,
+    target: ColdTargetAddr,
+    pub(crate) arena: EtpPageArena<UdpSocket>,
+    pub(crate) semaphore: Semaphore,
+    connect_timeout: Duration,
+    idle_timeout_secs: u64,
 }
 
 impl fmt::Debug for StatsdEtp {

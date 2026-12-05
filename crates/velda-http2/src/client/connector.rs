@@ -18,7 +18,7 @@ pub async fn connect(
         .map_err(Http2Outcome::Io)?;
 
     let Some((engine, sni)) = tls else {
-        let h2_fut = connect_stream(stream, config, driver_runtime);
+        let h2_fut = Http2Client::handshake(stream, config, driver_runtime);
         return if let Some(to) = timeout {
             tokio::time::timeout(to, h2_fut).await.map_err(|_| {
                 Http2Outcome::Io(std::io::Error::new(
@@ -56,7 +56,7 @@ pub async fn connect(
         )));
     }
 
-    let h2_fut = connect_stream(tls_stream, config, driver_runtime);
+    let h2_fut = Http2Client::handshake(tls_stream, config, driver_runtime);
     if let Some(to) = timeout {
         tokio::time::timeout(to, h2_fut).await.map_err(|_| {
             Http2Outcome::Io(std::io::Error::new(
@@ -67,15 +67,4 @@ pub async fn connect(
     } else {
         h2_fut.await
     }
-}
-
-pub async fn connect_stream<IO>(
-    stream: IO,
-    config: &Http2Config,
-    driver_runtime: Option<&tokio::runtime::Handle>,
-) -> Result<Http2Client, Http2Outcome>
-where
-    IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-{
-    Http2Client::handshake(stream, config, driver_runtime).await
 }

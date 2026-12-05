@@ -6,24 +6,24 @@ use crate::outcome::Http1Outcome;
 
 #[cold]
 #[inline(never)]
-pub fn cold_parse_error(msg: impl Into<String>) -> Http1Outcome {
+pub(crate) fn cold_parse_error(msg: impl Into<String>) -> Http1Outcome {
     Http1Outcome::Parse(msg.into())
 }
 
 #[cold]
 #[inline(never)]
-pub fn cold_chunked_error(msg: &'static str) -> Http1Outcome {
+fn cold_chunked_error(msg: &'static str) -> Http1Outcome {
     Http1Outcome::InvalidChunkedEncoding(msg.into())
 }
 
 #[cold]
 #[inline(never)]
-pub fn cold_smuggling_error(msg: &'static str) -> Http1Outcome {
+pub(crate) fn cold_smuggling_error(msg: &'static str) -> Http1Outcome {
     Http1Outcome::SmugglingDetected(msg.into())
 }
 
 #[inline]
-pub fn find_crlf(data: &[u8]) -> Option<usize> {
+fn find_crlf(data: &[u8]) -> Option<usize> {
     memchr::memmem::find(data, b"\r\n")
 }
 
@@ -54,7 +54,7 @@ const DEC_TABLE: [u8; 256] = {
 };
 
 #[inline]
-pub fn parse_hex_usize(bytes: &[u8]) -> Result<usize, Http1Outcome> {
+fn parse_hex_usize(bytes: &[u8]) -> Result<usize, Http1Outcome> {
     let mut start = 0;
     while start < bytes.len() && (bytes[start] == b' ' || bytes[start] == b'\t') {
         start += 1;
@@ -228,7 +228,9 @@ pub fn parse_chunked_body(
 
 pub type ParsedChunk<'a> = (usize, &'a [u8], bool);
 
-pub fn decode_chunk(buf: &mut BytesMut) -> Result<Option<Option<bytes::Bytes>>, Http1Outcome> {
+pub(crate) fn decode_chunk(
+    buf: &mut BytesMut,
+) -> Result<Option<Option<bytes::Bytes>>, Http1Outcome> {
     use bytes::Buf;
     if buf.is_empty() {
         return Ok(None);
@@ -345,7 +347,7 @@ pub fn parse_single_chunk(data: &[u8]) -> Result<Option<ParsedChunk<'_>>, Http1O
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProgressiveChunkState {
+enum ProgressiveChunkState {
     Header,
     Payload { remaining: usize },
     TrailingCrlf,
@@ -467,7 +469,7 @@ impl ProgressiveChunkDecoder {
 }
 
 #[inline]
-pub fn format_hex_crlf(mut val: usize, buf: &mut [u8; 32]) -> usize {
+pub(crate) fn format_hex_crlf(mut val: usize, buf: &mut [u8; 32]) -> usize {
     const HEX_CHARS: &[u8; 16] = b"0123456789ABCDEF";
     if val == 0 {
         buf[0] = b'0';
@@ -656,54 +658,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_progressive_chunk_decoder_single_shot() {
-        let mut buf = BytesMut::from(&b"5\r\nhello\r\n0\r\n\r\n"[..]);
+    fn progressive_chunk_decoder() {
         let mut decoder = ProgressiveChunkDecoder::new();
+        let mut buf = BytesMut::from(&b"A\r\n12345"[..]);
 
-        let chunk1 = decoder.decode_step(&mut buf).unwrap();
-        assert_eq!(chunk1.as_deref(), Some(&b"hello"[..]));
+        assert_eq!(
+            decoder.decode_step(&mut buf).unwrap().as_deref(),
+            Some(&b"12345"[..])
+        );
         assert!(!decoder.is_done());
+        assert!(decoder.decode_step(&mut buf).unwrap().is_none());
 
-        let chunk2 = decoder.decode_step(&mut buf).unwrap();
-        assert!(chunk2.is_none());
-        assert!(decoder.is_done());
-    }
-
-    #[test]
-    fn test_progressive_chunk_decoder_fragmented_stream() {
-        let mut decoder = ProgressiveChunkDecoder::new();
-        let mut buf = BytesMut::new();
-
-        buf.extend_from_slice(b"A\r\n12345");
-        let p1 = decoder.decode_step(&mut buf).unwrap();
-        assert_eq!(p1.as_deref(), Some(&b"12345"[..]));
-        assert!(!decoder.is_done());
-
-        let p2 = decoder.decode_step(&mut buf).unwrap();
-        assert!(p2.is_none());
-
-        buf.extend_from_slice(b"67890\r\n4\r\nabcd\r\n0\r\n\r\n");
-        let p3 = decoder.decode_step(&mut buf).unwrap();
-        assert_eq!(p3.as_deref(), Some(&b"67890"[..]));
-
-        let p4 = decoder.decode_step(&mut buf).unwrap();
-        assert_eq!(p4.as_deref(), Some(&b"abcd"[..]));
-
-        let p5 = decoder.decode_step(&mut buf).unwrap();
-        assert!(p5.is_none());
-        assert!(decoder.is_done());
-    }
-
-    #[test]
-    fn test_progressive_chunk_decoder_with_trailers() {
-        let mut buf = BytesMut::from(&b"4\r\ntest\r\n0\r\nX-Checksum: 1234\r\n\r\n"[..]);
-        let mut decoder = ProgressiveChunkDecoder::new();
-
-        let chunk = decoder.decode_step(&mut buf).unwrap();
-        assert_eq!(chunk.as_deref(), Some(&b"test"[..]));
-
-        let end = decoder.decode_step(&mut buf).unwrap();
-        assert!(end.is_none());
+        buf.extend_from_slice(b"67890\r\n4\r\nabcd\r\n0\r\nX-Checksum: 1234\r\n\r\n");
+        assert_eq!(
+            decoder.decode_step(&mut buf).unwrap().as_deref(),
+            Some(&b"67890"[..])
+        );
+        assert_eq!(
+            decoder.decode_step(&mut buf).unwrap().as_deref(),
+            Some(&b"abcd"[..])
+        );
+        assert!(decoder.decode_step(&mut buf).unwrap().is_none());
         assert!(decoder.is_done());
     }
 }

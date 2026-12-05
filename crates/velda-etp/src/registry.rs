@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::auth0::Auth0Etp;
@@ -130,10 +130,9 @@ pub fn build_instance(config: &EtpEntryConfig) -> Result<EtpInstance, EtpError> 
 
 pub fn build_registry(configs: &[EtpEntryConfig]) -> Result<EtpRegistry, EtpError> {
     let mut entries = HashMap::with_capacity(configs.len());
-    let mut seen = HashSet::with_capacity(configs.len());
 
     for cfg in configs {
-        if !seen.insert(cfg.id.clone()) {
+        if entries.contains_key(&cfg.id) {
             return Err(EtpError::Config(format!(
                 "Duplicate ETP entry id '{}'",
                 cfg.id
@@ -192,10 +191,9 @@ pub async fn reconcile(
     prewarm: bool,
 ) -> Result<EtpRegistry, EtpError> {
     let mut new_entries = HashMap::with_capacity(new_configs.len());
-    let mut seen = HashSet::with_capacity(new_configs.len());
 
     for cfg in new_configs {
-        if !seen.insert(cfg.id.clone()) {
+        if new_entries.contains_key(&cfg.id) {
             return Err(EtpError::Config(format!(
                 "Duplicate ETP entry id '{}'",
                 cfg.id

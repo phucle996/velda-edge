@@ -11,7 +11,7 @@ const FORWARDED: HeaderName = HeaderName::from_static("forwarded");
 const PROTO_HTTPS_VAL: HeaderValue = HeaderValue::from_static("https");
 const PROTO_HTTP_VAL: HeaderValue = HeaderValue::from_static("http");
 
-pub const HOP_BY_HOP: [HeaderName; 5] = [
+const HOP_BY_HOP: [HeaderName; 5] = [
     http::header::CONNECTION,
     HeaderName::from_static("keep-alive"),
     HeaderName::from_static("proxy-connection"),
@@ -108,7 +108,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_enrich_grpc_forwarded_headers() {
+    fn enrich_headers_contract() {
         let mut headers = HeaderWorkspace::empty(4);
         headers.insert("connection", "keep-alive".parse().unwrap());
         headers.insert("x-forwarded-for", "1.2.3.4".parse().unwrap());

@@ -46,6 +46,30 @@ pub struct GrpcUdpEngine {
     streams: HashMap<(ConnectionHandle, StreamId), StreamSlot>,
     config: GrpcConfig,
     transmit_buf: Vec<u8>,
+    resp_buf: Vec<u8>,
+}
+
+#[inline]
+fn drain_transmits(
+    conn: &mut Connection,
+    now: Instant,
+    transmit_buf: &mut Vec<u8>,
+    outgoing: &mut Vec<OutgoingDatagram>,
+) {
+    transmit_buf.clear();
+    while let Some(transmit) = conn.poll_transmit(now, 1, transmit_buf) {
+        if transmit.size > 0 {
+            outgoing.push(OutgoingDatagram {
+                peer_ip: match transmit.destination.ip() {
+                    std::net::IpAddr::V4(v4) => velda_core::lut::ip::v4_to_u128(v4.to_bits()),
+                    std::net::IpAddr::V6(v6) => v6.to_bits(),
+                },
+                peer_port_be: transmit.destination.port().to_be(),
+                payload: Bytes::copy_from_slice(&transmit_buf[..transmit.size]),
+            });
+        }
+        transmit_buf.clear();
+    }
 }
 
 impl std::fmt::Debug for GrpcUdpEngine {
@@ -69,7 +93,15 @@ impl GrpcUdpEngine {
             streams: HashMap::new(),
             config,
             transmit_buf: Vec::with_capacity(65535),
+            resp_buf: Vec::with_capacity(2048),
         }
+    }
+
+    fn remove_connection(&mut self, handle: ConnectionHandle) {
+        self.connections.remove(&handle);
+        self.connection_signals.remove(&handle);
+        self.control_streams.remove(&handle);
+        self.streams.retain(|(h, _), _| *h != handle);
     }
 
     pub fn handle_datagram(
@@ -100,18 +132,18 @@ impl GrpcUdpEngine {
         let mut outgoing = Vec::new();
         let mut ready_requests = Vec::new();
 
-        let mut resp_buf = Vec::new();
+        self.resp_buf.clear();
         let bytes_mut = BytesMut::from(data);
 
-        let event = self
-            .endpoint
-            .handle(now, remote, local_ip, None, bytes_mut, &mut resp_buf);
+        let event =
+            self.endpoint
+                .handle(now, remote, local_ip, None, bytes_mut, &mut self.resp_buf);
 
-        if !resp_buf.is_empty() {
+        if !self.resp_buf.is_empty() {
             outgoing.push(OutgoingDatagram {
                 peer_ip: remote_ip,
                 peer_port_be: remote_port_be,
-                payload: Bytes::from(resp_buf),
+                payload: Bytes::copy_from_slice(&self.resp_buf),
             });
         }
 
@@ -170,23 +202,7 @@ impl GrpcUdpEngine {
                     self.control_streams.insert(handle);
                 }
 
-                self.transmit_buf.clear();
-                while let Some(transmit) = conn.poll_transmit(now, 1, &mut self.transmit_buf) {
-                    if transmit.size > 0 {
-                        let packet = Bytes::copy_from_slice(&self.transmit_buf[..transmit.size]);
-                        outgoing.push(OutgoingDatagram {
-                            peer_ip: match transmit.destination.ip() {
-                                std::net::IpAddr::V4(v4) => {
-                                    velda_core::lut::ip::v4_to_u128(v4.to_bits())
-                                }
-                                std::net::IpAddr::V6(v6) => v6.to_bits(),
-                            },
-                            peer_port_be: transmit.destination.port().to_be(),
-                            payload: packet,
-                        });
-                    }
-                    self.transmit_buf.clear();
-                }
+                drain_transmits(conn, now, &mut self.transmit_buf, &mut outgoing);
 
                 let ready_start = ready_requests.len();
                 while let Some(event) = conn.poll() {
@@ -244,30 +260,11 @@ impl GrpcUdpEngine {
                     );
                 }
 
-                self.transmit_buf.clear();
-                while let Some(transmit) = conn.poll_transmit(now, 1, &mut self.transmit_buf) {
-                    if transmit.size > 0 {
-                        let packet = Bytes::copy_from_slice(&self.transmit_buf[..transmit.size]);
-                        outgoing.push(OutgoingDatagram {
-                            peer_ip: match transmit.destination.ip() {
-                                std::net::IpAddr::V4(v4) => {
-                                    velda_core::lut::ip::v4_to_u128(v4.to_bits())
-                                }
-                                std::net::IpAddr::V6(v6) => v6.to_bits(),
-                            },
-                            peer_port_be: transmit.destination.port().to_be(),
-                            payload: packet,
-                        });
-                    }
-                    self.transmit_buf.clear();
-                }
+                drain_transmits(conn, now, &mut self.transmit_buf, &mut outgoing);
             }
 
             if is_lost {
-                self.connections.remove(&handle);
-                self.connection_signals.remove(&handle);
-                self.control_streams.remove(&handle);
-                self.streams.retain(|(h, _), _| *h != handle);
+                self.remove_connection(handle);
             }
         }
 
@@ -283,23 +280,7 @@ impl GrpcUdpEngine {
                 && timeout <= now
             {
                 conn.handle_timeout(now);
-
-                self.transmit_buf.clear();
-                while let Some(transmit) = conn.poll_transmit(now, 1, &mut self.transmit_buf) {
-                    if transmit.size > 0 {
-                        outgoing.push(OutgoingDatagram {
-                            peer_ip: match transmit.destination.ip() {
-                                std::net::IpAddr::V4(v4) => {
-                                    velda_core::lut::ip::v4_to_u128(v4.to_bits())
-                                }
-                                std::net::IpAddr::V6(v6) => v6.to_bits(),
-                            },
-                            peer_port_be: transmit.destination.port().to_be(),
-                            payload: Bytes::copy_from_slice(&self.transmit_buf[..transmit.size]),
-                        });
-                    }
-                    self.transmit_buf.clear();
-                }
+                drain_transmits(conn, now, &mut self.transmit_buf, &mut outgoing);
 
                 while let Some(event) = conn.poll() {
                     if matches!(event, Event::ConnectionLost { .. }) {
@@ -310,10 +291,7 @@ impl GrpcUdpEngine {
         }
 
         for handle in closed_handles {
-            self.connections.remove(&handle);
-            self.connection_signals.remove(&handle);
-            self.control_streams.remove(&handle);
-            self.streams.retain(|(h, _), _| *h != handle);
+            self.remove_connection(handle);
         }
 
         outgoing
@@ -408,24 +386,14 @@ impl GrpcUdpEngine {
                                         req.body = Body::Bytes(payload);
                                     }
                                 }
-                                Body::Bytes(ref existing) => {
+                                Body::Bytes(_) | Body::Slab { .. } => {
+                                    let existing = req.body.as_slice();
                                     let mut body_buf = BytesMut::with_capacity(
                                         (existing.len() + payload.len())
                                             .max(8192)
                                             .next_power_of_two(),
                                     );
                                     body_buf.extend_from_slice(existing);
-                                    body_buf.extend_from_slice(&payload);
-                                    req.body = Body::Empty;
-                                    slot.body_buf = Some(body_buf);
-                                }
-                                Body::Slab { .. } => {
-                                    let mut body_buf = BytesMut::with_capacity(
-                                        (req.body.len() + payload.len())
-                                            .max(8192)
-                                            .next_power_of_two(),
-                                    );
-                                    body_buf.extend_from_slice(req.body.as_slice());
                                     body_buf.extend_from_slice(&payload);
                                     req.body = Body::Empty;
                                     slot.body_buf = Some(body_buf);
@@ -502,21 +470,7 @@ impl GrpcUdpEngine {
         let _ = conn.send_stream(stream_id).finish();
 
         let mut outgoing = Vec::new();
-        self.transmit_buf.clear();
-        while let Some(transmit) = conn.poll_transmit(now, 1, &mut self.transmit_buf) {
-            if transmit.size > 0 {
-                let packet = Bytes::copy_from_slice(&self.transmit_buf[..transmit.size]);
-                outgoing.push(OutgoingDatagram {
-                    peer_ip: match transmit.destination.ip() {
-                        std::net::IpAddr::V4(v4) => velda_core::lut::ip::v4_to_u128(v4.to_bits()),
-                        std::net::IpAddr::V6(v6) => v6.to_bits(),
-                    },
-                    peer_port_be: transmit.destination.port().to_be(),
-                    payload: packet,
-                });
-            }
-            self.transmit_buf.clear();
-        }
+        drain_transmits(conn, now, &mut self.transmit_buf, &mut outgoing);
 
         Ok(outgoing)
     }

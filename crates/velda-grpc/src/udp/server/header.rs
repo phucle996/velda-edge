@@ -19,7 +19,7 @@ mod tests {
     use http::header::HeaderValue;
 
     #[test]
-    fn test_extract_authority_precedence() {
+    fn extract_authority_precedence() {
         let mut ws = HeaderWorkspace::empty(2);
         ws.insert(
             http::header::HOST,

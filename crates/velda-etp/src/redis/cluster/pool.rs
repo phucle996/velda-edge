@@ -6,8 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use arc_swap::ArcSwap;
 use tokio::sync::Mutex;
 
+use crate::config::format_host_port;
 use crate::error::EtpError;
-use crate::redis::cluster::slots::{SlotMap, fetch_cluster_slots};
+use crate::redis::cluster::slots::{SlotMap, fetch_cluster_slots, split_host_port};
 use crate::redis::config::RedisEtpConfig;
 use crate::redis::lease::RedisLease;
 use crate::redis::standalone::RedisStandalonePool;
@@ -178,7 +179,7 @@ impl RedisClusterPool {
         let (host, port) = split_host_port(canonical, self.config.port, &self.config.id)?;
         let current = self.topology.load();
 
-        let (mut next_nodes, target_idx) =
+        let (next_nodes, target_idx) =
             if let Some(idx) = current.nodes.iter().position(|n| n.addr == canonical) {
                 (current.nodes.clone(), idx)
             } else {
@@ -203,7 +204,7 @@ impl RedisClusterPool {
             .with_moved_slot(slot, target_u16, next_nodes.len());
         let swapped = ClusterTopology {
             slot_map: next_slot_map,
-            nodes: std::mem::take(&mut next_nodes),
+            nodes: next_nodes,
         };
         self.topology.store(Arc::new(swapped));
 
@@ -245,15 +246,17 @@ impl RedisClusterPool {
                     continue;
                 }
             };
-            match seed_pool.connect_authenticated().await {
-                Ok(mut stream) => {
-                    match fetch_cluster_slots(&mut stream, &host, &self.config.id).await {
-                        Ok(ranges) => {
-                            discovered = Some(ranges);
-                            break;
-                        }
-                        Err(e) => last_err = Some(e),
-                    }
+            let mut stream = match seed_pool.connect_authenticated().await {
+                Ok(s) => s,
+                Err(e) => {
+                    last_err = Some(e);
+                    continue;
+                }
+            };
+            match fetch_cluster_slots(&mut stream, &host, &self.config.id).await {
+                Ok(ranges) => {
+                    discovered = Some(ranges);
+                    break;
                 }
                 Err(e) => last_err = Some(e),
             }
@@ -326,42 +329,4 @@ impl RedisClusterPool {
             self.config.tls.as_ref(),
         )
     }
-}
-
-fn format_host_port(host: &str, port: u16) -> String {
-    if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    }
-}
-
-fn split_host_port(raw: &str, default_port: u16, id: &str) -> Result<(String, u16), EtpError> {
-    let trimmed = raw.trim();
-    if let Some(after) = trimmed.strip_prefix('[') {
-        let (host, rest) = after.split_once(']').ok_or_else(|| {
-            EtpError::Config(format!(
-                "Redis Cluster '{id}' invalid IPv6 node '{trimmed}'"
-            ))
-        })?;
-        let port = if let Some(p) = rest.strip_prefix(':') {
-            p.parse::<u16>().map_err(|_| {
-                EtpError::Config(format!("Redis Cluster '{id}' invalid port in '{trimmed}'"))
-            })?
-        } else {
-            default_port
-        };
-        return Ok((host.to_string(), port));
-    }
-
-    if let Some((host, p)) = trimmed.rsplit_once(':')
-        && !host.contains(':')
-    {
-        let port = p.parse::<u16>().map_err(|_| {
-            EtpError::Config(format!("Redis Cluster '{id}' invalid port in '{trimmed}'"))
-        })?;
-        return Ok((host.to_string(), port));
-    }
-
-    Ok((trimmed.to_string(), default_port))
 }

@@ -228,7 +228,7 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn test_grpc_timeout_parsing_and_formatting() {
+    fn grpc_timeout() {
         assert_eq!(
             GrpcWire::parse_grpc_timeout("10S"),
             Some(Duration::from_secs(10))
@@ -269,7 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn test_prepare_rejection_headers_retains_bypass_and_stamps_grpc_trailers() {
+    fn prepare_rejection_headers() {
         let mut ws = velda_core::HeaderWorkspace::new(32);
         let req_id_str = ws.request_id().to_str().unwrap().to_string();
         ws.insert(

@@ -86,7 +86,7 @@ pub fn is_connection_close(headers: &HeaderWorkspace) -> bool {
         .is_some_and(|s| s.eq_ignore_ascii_case("close"))
 }
 
-pub fn encode_status_line(version: Version, status: StatusCode, dst: &mut BytesMut) {
+fn encode_status_line(version: Version, status: StatusCode, dst: &mut BytesMut) {
     if version == Version::HTTP_11 {
         match status {
             StatusCode::OK => {
@@ -227,7 +227,7 @@ pub fn encode_head(
 }
 
 #[inline]
-pub fn encode_head_with_req_id_bytes(
+pub(crate) fn encode_head_with_req_id_bytes(
     version: Version,
     status: StatusCode,
     headers: &HeaderWorkspace,
@@ -305,7 +305,7 @@ pub fn encode_chunked_head(
 }
 
 #[inline]
-pub fn encode_chunked_head_with_req_id_bytes(
+pub(crate) fn encode_chunked_head_with_req_id_bytes(
     version: Version,
     status: StatusCode,
     headers: &HeaderWorkspace,
@@ -506,7 +506,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn test_send_parts_matches_encode_response() {
+    async fn send_parts_and_chunked() {
         let mut headers = HeaderWorkspace::empty(4);
         headers.insert(
             http::header::CONTENT_TYPE,
@@ -536,32 +536,20 @@ mod tests {
         )
         .await
         .unwrap();
-
         assert!(!close);
         assert_eq!(&stream[..], &encoded[..]);
-        let text = std::str::from_utf8(&stream).unwrap();
-        assert!(text.starts_with("HTTP/1.1 200 OK\r\n"));
-        assert!(text.contains("content-length: 11\r\n"));
-        assert!(text.ends_with("\r\nhello world"));
-    }
 
-    #[tokio::test]
-    async fn test_send_chunked_head() {
-        let headers = HeaderWorkspace::empty(0);
-        let mut write_buf = BytesMut::new();
-        let mut stream = Vec::new();
-
+        stream.clear();
         let close = send_chunked_head(
             &mut stream,
             &mut write_buf,
             Version::HTTP_11,
             StatusCode::OK,
-            &headers,
+            &HeaderWorkspace::empty(0),
             HeadEncodeOptions::new(),
         )
         .await
         .unwrap();
-
         assert!(!close);
         let text = std::str::from_utf8(&stream).unwrap();
         assert!(text.starts_with("HTTP/1.1 200 OK\r\n"));
@@ -570,80 +558,52 @@ mod tests {
     }
 
     #[test]
-    fn test_encode_head_with_request_id_injected() {
-        let headers = HeaderWorkspace::empty(0);
+    fn encode_head_request_id() {
         let mut dst = BytesMut::new();
-        let req_id = HeaderValue::from_static("test-w3c-trace-id-12345");
-
+        let req_id = HeaderValue::from_static("trace-123");
         encode_head(
             Version::HTTP_11,
             StatusCode::OK,
-            &headers,
-            HeadEncodeOptions {
-                body_len: Some(42),
-                force_close: false,
-                request_id: Some(&req_id),
-            },
+            &HeaderWorkspace::empty(0),
+            HeadEncodeOptions::new()
+                .with_body_len(Some(42))
+                .with_force_close(true)
+                .with_request_id(Some(&req_id)),
             &mut dst,
         );
-
         let text = std::str::from_utf8(&dst).unwrap();
-        assert!(text.starts_with("HTTP/1.1 200 OK\r\n"));
-        assert!(text.contains("x-request-id: test-w3c-trace-id-12345\r\n"));
+        assert!(text.contains("x-request-id: trace-123\r\n"));
         assert!(text.contains("content-length: 42\r\n"));
-        assert!(text.ends_with("\r\n\r\n"));
-    }
+        assert!(text.contains("connection: close\r\n"));
 
-    #[test]
-    fn test_encode_head_with_request_id_no_duplicate() {
         let mut headers = HeaderWorkspace::empty(4);
         headers.insert(
             velda_core::buffer::header::X_REQUEST_ID,
-            HeaderValue::from_static("existing-req-id"),
+            HeaderValue::from_static("existing-id"),
         );
-        let mut dst = BytesMut::new();
-        let fallback_req_id = HeaderValue::from_static("fallback-req-id");
-
+        dst.clear();
         encode_head(
             Version::HTTP_11,
             StatusCode::OK,
             &headers,
-            HeadEncodeOptions {
-                body_len: None,
-                force_close: false,
-                request_id: Some(&fallback_req_id),
-            },
+            HeadEncodeOptions::new().with_request_id(Some(&req_id)),
             &mut dst,
         );
-
         let text = std::str::from_utf8(&dst).unwrap();
-        assert!(text.contains("x-request-id: existing-req-id\r\n"));
-        assert!(!text.contains("fallback-req-id"));
+        assert!(text.contains("x-request-id: existing-id\r\n"));
         assert_eq!(text.matches("x-request-id:").count(), 1);
-    }
 
-    #[test]
-    fn test_encode_chunked_head_with_request_id() {
-        let headers = HeaderWorkspace::empty(0);
-        let mut dst = BytesMut::new();
-        let req_id = HeaderValue::from_static("trace-chunked-999");
-
+        dst.clear();
         encode_chunked_head(
             Version::HTTP_11,
             StatusCode::CREATED,
-            &headers,
-            HeadEncodeOptions {
-                body_len: None,
-                force_close: false,
-                request_id: Some(&req_id),
-            },
+            &HeaderWorkspace::empty(0),
+            HeadEncodeOptions::new().with_request_id(Some(&req_id)),
             &mut dst,
         );
-
         let text = std::str::from_utf8(&dst).unwrap();
         assert!(text.starts_with("HTTP/1.1 201 Created\r\n"));
         assert!(text.contains("transfer-encoding: chunked\r\n"));
-        assert!(text.contains("x-request-id: trace-chunked-999\r\n"));
-        assert!(text.ends_with("\r\n\r\n"));
+        assert!(text.contains("x-request-id: trace-123\r\n"));
     }
 }

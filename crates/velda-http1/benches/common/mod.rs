@@ -55,11 +55,13 @@ impl CountingAllocator {
     }
 }
 
+// SAFETY: Delegates directly to `std::alloc::System` while incrementing atomic counters.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         self.alloc_count.fetch_add(1, Ordering::Relaxed);
         self.bytes_allocated
             .fetch_add(layout.size() as u64, Ordering::Relaxed);
+        // SAFETY: Caller upholds `GlobalAlloc::alloc` layout invariants.
         unsafe { System.alloc(layout) }
     }
 
@@ -67,6 +69,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
         self.dealloc_count.fetch_add(1, Ordering::Relaxed);
         self.bytes_deallocated
             .fetch_add(layout.size() as u64, Ordering::Relaxed);
+        // SAFETY: Caller upholds `GlobalAlloc::dealloc` pointer and layout invariants.
         unsafe { System.dealloc(ptr, layout) }
     }
 }

@@ -26,26 +26,24 @@ impl UpstreamHttp1Stream {
     }
 
     pub fn detach_for_cold(&mut self) {
-        if matches!(self, Self::Plain(_)) {
-            let prev = std::mem::replace(self, Self::Detached);
-            if let Self::Plain(tokio_stream) = prev {
-                match tokio_stream.into_std() {
-                    Ok(std_stream) => *self = Self::PlainCold(std_stream),
-                    Err(_) => *self = Self::Detached,
-                }
-            }
+        if !matches!(self, Self::Plain(_)) {
+            return;
+        }
+        if let Self::Plain(tokio_stream) = std::mem::replace(self, Self::Detached)
+            && let Ok(std_stream) = tokio_stream.into_std()
+        {
+            *self = Self::PlainCold(std_stream);
         }
     }
 
     pub fn attach_for_hot(&mut self) {
-        if matches!(self, Self::PlainCold(_)) {
-            let prev = std::mem::replace(self, Self::Detached);
-            if let Self::PlainCold(std_stream) = prev {
-                let _ = std_stream.set_nonblocking(true);
-                match tokio::net::TcpStream::from_std(std_stream) {
-                    Ok(tokio_stream) => *self = Self::Plain(tokio_stream),
-                    Err(_) => *self = Self::Detached,
-                }
+        if !matches!(self, Self::PlainCold(_)) {
+            return;
+        }
+        if let Self::PlainCold(std_stream) = std::mem::replace(self, Self::Detached) {
+            let _ = std_stream.set_nonblocking(true);
+            if let Ok(tokio_stream) = tokio::net::TcpStream::from_std(std_stream) {
+                *self = Self::Plain(tokio_stream);
             }
         }
     }
@@ -153,33 +151,33 @@ pub async fn connect(
             .await
             .map_err(Http1Outcome::Io)?;
 
-    if let Some((engine, sni)) = tls {
-        let tls_connect_fut = engine.connect(sni, tcp_stream);
-        let tls_stream = if let Some(to) = timeout {
-            tokio::time::timeout(to, tls_connect_fut)
-                .await
-                .map_err(|_| {
-                    Http1Outcome::Io(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        "TLS handshake timed out",
-                    ))
-                })?
-                .map_err(|e| Http1Outcome::Io(std::io::Error::other(e.to_string())))?
-        } else {
-            tls_connect_fut
-                .await
-                .map_err(|e| Http1Outcome::Io(std::io::Error::other(e.to_string())))?
-        };
+    let Some((engine, sni)) = tls else {
+        return Ok(UpstreamHttp1Stream::Plain(tcp_stream));
+    };
 
-        let alpn = tls_stream.get_ref().1.alpn_protocol();
-        if alpn != Some(b"http/1.1") {
-            return Err(Http1Outcome::Io(std::io::Error::other(format!(
-                "upstream negotiated ALPN {:?}, strictly expected \"http/1.1\"",
-                alpn.map(String::from_utf8_lossy)
-            ))));
-        }
-        Ok(UpstreamHttp1Stream::Tls(Box::new(tls_stream)))
+    let tls_connect_fut = engine.connect(sni, tcp_stream);
+    let tls_stream = if let Some(to) = timeout {
+        tokio::time::timeout(to, tls_connect_fut)
+            .await
+            .map_err(|_| {
+                Http1Outcome::Io(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "TLS handshake timed out",
+                ))
+            })?
+            .map_err(|e| Http1Outcome::Io(std::io::Error::other(e.to_string())))?
     } else {
-        Ok(UpstreamHttp1Stream::Plain(tcp_stream))
+        tls_connect_fut
+            .await
+            .map_err(|e| Http1Outcome::Io(std::io::Error::other(e.to_string())))?
+    };
+
+    let alpn = tls_stream.get_ref().1.alpn_protocol();
+    if alpn != Some(b"http/1.1") {
+        return Err(Http1Outcome::Io(std::io::Error::other(format!(
+            "upstream negotiated ALPN {:?}, strictly expected \"http/1.1\"",
+            alpn.map(String::from_utf8_lossy)
+        ))));
     }
+    Ok(UpstreamHttp1Stream::Tls(Box::new(tls_stream)))
 }

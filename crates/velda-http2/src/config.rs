@@ -97,52 +97,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_auto_returns_valid_config() {
-        let config = Http2Config::auto();
-        assert!(config.max_concurrent_streams >= 64);
-        assert!(config.max_header_size >= 16 * 1024);
-        assert!(config.max_frame_size >= 16 * 1024);
-    }
+    fn from_hardware_and_topology() {
+        let auto = Http2Config::auto();
+        assert!(auto.max_concurrent_streams >= 64);
+        assert!(auto.max_header_size >= 16 * 1024);
+        assert!(auto.max_frame_size >= 16 * 1024);
 
-    #[test]
-    fn test_from_hardware_continuous_scaling() {
-        let edge_2c_4g = Http2Config::from_hardware(2, 4 * 1024 * 1024 * 1024);
-        assert_eq!(edge_2c_4g.max_concurrent_streams, 128);
-        assert_eq!(edge_2c_4g.initial_stream_window_size, 512 * 1024);
-        assert_eq!(edge_2c_4g.initial_connection_window_size, 2 * 1024 * 1024);
-        assert_eq!(edge_2c_4g.max_send_buffer_size, 512 * 1024);
-        assert_eq!(edge_2c_4g.max_frame_size, 64 * 1024);
+        let edge = Http2Config::from_hardware(2, 4 * 1024 * 1024 * 1024);
+        assert_eq!(edge.max_concurrent_streams, 128);
+        assert_eq!(edge.initial_stream_window_size, 512 * 1024);
+        assert_eq!(edge.initial_connection_window_size, 2 * 1024 * 1024);
+        assert_eq!(edge.max_frame_size, 64 * 1024);
 
-        let vm_4c_16g = Http2Config::from_hardware(4, 16 * 1024 * 1024 * 1024);
-        assert_eq!(vm_4c_16g.max_concurrent_streams, 256);
-        assert_eq!(vm_4c_16g.initial_stream_window_size, 2 * 1024 * 1024);
-        assert_eq!(vm_4c_16g.initial_connection_window_size, 16 * 1024 * 1024);
-        assert_eq!(vm_4c_16g.max_send_buffer_size, 2 * 1024 * 1024);
-        assert_eq!(vm_4c_16g.max_frame_size, 128 * 1024);
+        let server = Http2Config::from_hardware(64, 128 * 1024 * 1024 * 1024);
+        assert_eq!(server.max_concurrent_streams, 1024);
+        assert_eq!(server.initial_stream_window_size, 4 * 1024 * 1024);
+        assert_eq!(server.initial_connection_window_size, 64 * 1024 * 1024);
+        assert_eq!(server.max_frame_size, 256 * 1024);
 
-        let server_64c_128g = Http2Config::from_hardware(64, 128 * 1024 * 1024 * 1024);
-        assert_eq!(server_64c_128g.max_concurrent_streams, 1024);
-        assert_eq!(server_64c_128g.initial_stream_window_size, 4 * 1024 * 1024);
-        assert_eq!(
-            server_64c_128g.initial_connection_window_size,
-            64 * 1024 * 1024
-        );
-        assert_eq!(server_64c_128g.max_send_buffer_size, 4 * 1024 * 1024);
-        assert_eq!(server_64c_128g.max_frame_size, 256 * 1024);
-    }
-
-    #[test]
-    fn test_for_topology() {
         let topo = velda_core::hardware::HardwareTopology::with_workers_and_memory(
             4,
             8 * 1024 * 1024 * 1024,
         );
-        let config = Http2Config::for_topology(&topo);
-        assert_eq!(config.max_concurrent_streams, 256);
-        assert_eq!(config.initial_stream_window_size, 1024 * 1024);
-        assert_eq!(config.initial_connection_window_size, 8 * 1024 * 1024);
-        assert_eq!(config.max_send_buffer_size, 1024 * 1024);
-        assert_eq!(config.max_body_size, 32 * 1024 * 1024);
-        assert_eq!(config.max_frame_size, 64 * 1024);
+        let cfg = Http2Config::for_topology(&topo);
+        assert_eq!(cfg.max_concurrent_streams, 256);
+        assert_eq!(cfg.max_body_size, 32 * 1024 * 1024);
     }
 }

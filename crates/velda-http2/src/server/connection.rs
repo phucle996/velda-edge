@@ -1,9 +1,8 @@
 use std::collections::HashMap;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use bytes::{Buf, Bytes, BytesMut};
+use bytes::{Bytes, BytesMut};
 use http::StatusCode;
 use http::header::HeaderValue;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -17,7 +16,7 @@ use crate::config::Http2Config;
 use crate::outcome::Http2Outcome;
 use crate::proto::frame::H2ErrorCode;
 use crate::proto::hpack::{H2ForwardingAddrs, H2IngressEnrich};
-use crate::proto::{H2Connection, H2Event, H2Role};
+use crate::proto::{H2Connection, H2Event, H2Role, write_pending_buf};
 
 pub type Http2StreamingParts = (Http2ServerRequestHead, Http2StreamReceiver, Http2Responder);
 
@@ -68,37 +67,6 @@ pub(crate) enum ServerCmd {
         code: H2ErrorCode,
     },
     GracefulShutdown,
-}
-
-#[derive(Debug, Default)]
-#[repr(C)]
-pub struct Http2FloodTracker {
-    pub total_bytes: AtomicU64,
-    pub payload_bytes: AtomicU64,
-}
-
-impl Http2FloodTracker {
-    #[inline]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    #[inline(always)]
-    pub fn on_bytes_read(&self, n: usize) {
-        self.total_bytes.fetch_add(n as u64, Ordering::Relaxed);
-    }
-
-    #[inline(always)]
-    pub fn on_payload_read(&self, n: usize) {
-        self.payload_bytes.fetch_add(n as u64, Ordering::Relaxed);
-    }
-
-    #[inline(always)]
-    pub fn is_flood_detected(&self) -> bool {
-        let total = self.total_bytes.load(Ordering::Relaxed);
-        let payload = self.payload_bytes.load(Ordering::Relaxed);
-        (total >> 3) > payload.saturating_add(1_048_576)
-    }
 }
 
 struct ActiveServerStream {
@@ -319,25 +287,6 @@ async fn run_server_driver<IO>(
         let _ = wr.flush().await;
     }
     fail_all_server_streams(&mut streams, &Http2Outcome::ConnectionClosed);
-}
-
-#[inline]
-async fn write_pending_buf<W: AsyncWrite + Unpin>(
-    wr: &mut W,
-    buf: &mut BytesMut,
-) -> std::io::Result<()> {
-    let n = std::future::poll_fn(|cx| Pin::new(&mut *wr).poll_write(cx, buf)).await?;
-    if n == 0 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::WriteZero,
-            "zero byte write to HTTP/2 socket",
-        ));
-    }
-    buf.advance(n);
-    if buf.is_empty() {
-        let _ = std::future::poll_fn(|cx| Pin::new(&mut *wr).poll_flush(cx)).await;
-    }
-    Ok(())
 }
 
 fn dispatch_server_events(
@@ -572,28 +521,5 @@ fn fail_all_server_streams(streams: &mut HashMap<u32, ActiveServerStream>, err: 
         if let Some(n) = st.send_notify {
             n.notify_waiters();
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_flood_tracker_heuristics() {
-        let tracker = Http2FloodTracker::new();
-        assert!(!tracker.is_flood_detected());
-
-        tracker.on_bytes_read(1_000_000);
-        assert!(!tracker.is_flood_detected());
-
-        tracker.on_bytes_read(7_000_000);
-        assert!(!tracker.is_flood_detected());
-
-        tracker.on_bytes_read(1_000_000);
-        assert!(tracker.is_flood_detected());
-
-        tracker.on_payload_read(2 * 1_048_576);
-        assert!(!tracker.is_flood_detected());
     }
 }

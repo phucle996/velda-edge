@@ -451,47 +451,25 @@ mod tests {
     use bytes::BytesMut;
 
     #[test]
-    fn test_huffman_roundtrip_arbitrary_strings() {
-        let sample_strings = [
-            "custom-key",
-            "custom-value",
-            "application/json",
-            "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
-            "Velda-Edge/1.0 (High-Performance QUIC L7 Engine)",
-            "/api/v1/workspaces/velda/metrics?interval=60s",
+    fn huffman_roundtrip() {
+        let vectors: &[(&str, Option<&[u8]>)] = &[
+            ("no-cache", Some(&[0xa8, 0xeb, 0x10, 0x64, 0x9c, 0xbf])),
+            (
+                "www.example.com",
+                Some(&[
+                    0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a, 0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff,
+                ]),
+            ),
+            ("application/json", None),
+            ("/api/v1/workspaces/velda/metrics?interval=60s", None),
         ];
-        for s in sample_strings {
+        for &(text, expected) in vectors {
             let mut encoded = BytesMut::new();
-            encode_huffman(s.as_bytes(), &mut encoded);
-            let decoded = decode_huffman(&encoded).unwrap();
-            assert_eq!(decoded, s);
+            encode_huffman(text.as_bytes(), &mut encoded);
+            if let Some(exp) = expected {
+                assert_eq!(&encoded[..], exp);
+            }
+            assert_eq!(decode_huffman(&encoded).unwrap(), text);
         }
-    }
-
-    #[test]
-    fn test_huffman_no_cache_roundtrip() {
-        let text = "no-cache";
-        let mut encoded = BytesMut::new();
-        encode_huffman(text.as_bytes(), &mut encoded);
-        assert_eq!(&encoded[..], &[0xa8, 0xeb, 0x10, 0x64, 0x9c, 0xbf]);
-
-        let decoded = decode_huffman(&encoded).unwrap();
-        assert_eq!(decoded, text);
-    }
-
-    #[test]
-    fn test_huffman_url_roundtrip() {
-        let text = "www.example.com";
-        let mut encoded = BytesMut::new();
-        encode_huffman(text.as_bytes(), &mut encoded);
-        assert_eq!(
-            &encoded[..],
-            &[
-                0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a, 0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff
-            ]
-        );
-
-        let decoded = decode_huffman(&encoded).unwrap();
-        assert_eq!(decoded, text);
     }
 }

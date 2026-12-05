@@ -113,6 +113,25 @@ fn is_open_command_cancelled(cmd: &ClientCommand) -> bool {
 }
 
 #[inline]
+fn fail_slot(reply: StreamReply, err: Http3Outcome) {
+    match reply {
+        StreamReply::Buffered { reply_tx, .. } => {
+            let _ = reply_tx.send(Err(err));
+        }
+        StreamReply::Streaming {
+            mut head_tx,
+            chunk_tx,
+        } => {
+            if let Some((tx, _)) = head_tx.take() {
+                let _ = tx.send(Err(err));
+            } else {
+                let _ = chunk_tx.try_send(Err(err));
+            }
+        }
+    }
+}
+
+#[inline]
 fn reject_open_command(cmd: ClientCommand, err: Http3Outcome) {
     match cmd {
         ClientCommand::SendRequest { reply_tx, .. } => {
@@ -294,7 +313,6 @@ pub(crate) async fn run_client_driver(
     socket: Arc<UdpSocket>,
     mut endpoint: Endpoint,
     mut conn: quinn_proto::Connection,
-    _handle: quinn_proto::ConnectionHandle,
     mut command_rx: mpsc::Receiver<ClientCommand>,
     sender_command_tx: mpsc::Sender<ClientCommand>,
     max_body_size: usize,
@@ -344,30 +362,23 @@ pub(crate) async fn run_client_driver(
                         ClientCommand::SendRequest { .. }
                         | ClientCommand::SendStreamRequest { .. }
                         | ClientCommand::OpenStream { .. } => {
-                            if !pending_commands.is_empty() {
-                                if pending_commands.len() >= MAX_PENDING_STREAMS {
-                                    reject_open_command(
-                                        c,
-                                        Http3Outcome::H3("No concurrent bidirectional streams available (queue full)".into()),
-                                    );
-                                } else {
-                                    pending_commands.push_back((Instant::now(), c));
-                                }
+                            if pending_commands.is_empty()
+                                && let Some(stream_id) = conn.streams().open(Dir::Bi)
+                            {
+                                dispatch_open_command(
+                                    c,
+                                    stream_id,
+                                    &mut conn,
+                                    &mut streams,
+                                    &sender_command_tx,
+                                );
+                            } else if pending_commands.len() >= MAX_PENDING_STREAMS {
+                                reject_open_command(
+                                    c,
+                                    Http3Outcome::H3("No concurrent bidirectional streams available (queue full)".into()),
+                                );
                             } else {
-                                match conn.streams().open(Dir::Bi) {
-                                    Some(stream_id) => {
-                                        dispatch_open_command(
-                                            c,
-                                            stream_id,
-                                            &mut conn,
-                                            &mut streams,
-                                            &sender_command_tx,
-                                        );
-                                    }
-                                    None => {
-                                        pending_commands.push_back((Instant::now(), c));
-                                    }
-                                }
+                                pending_commands.push_back((Instant::now(), c));
                             }
                         }
                         ClientCommand::SendChunk {
@@ -469,7 +480,6 @@ pub(crate) async fn run_client_driver(
             }
         }
 
-        // RFC 9114 Section 4.1 & 8.1: sweep cancelled streams where caller dropped receiver to release upstream server resources
         cancelled_streams_buf.clear();
         for (&id, slot) in streams.iter() {
             let is_cancelled = match &slot.reply {
@@ -565,27 +575,10 @@ pub(crate) async fn run_client_driver(
 
                     if let Some(err) = stream_reset_err {
                         if let Some(slot) = streams.remove(&id) {
-                            match slot.reply {
-                                StreamReply::Buffered { reply_tx, .. } => {
-                                    let _ = reply_tx.send(Err(Http3Outcome::H3(format!(
-                                        "Stream reset by peer: {err}"
-                                    ))));
-                                }
-                                StreamReply::Streaming {
-                                    mut head_tx,
-                                    chunk_tx,
-                                } => {
-                                    if let Some((tx, _)) = head_tx.take() {
-                                        let _ = tx.send(Err(Http3Outcome::H3(format!(
-                                            "Stream reset by peer: {err}"
-                                        ))));
-                                    } else {
-                                        let _ = chunk_tx.try_send(Err(Http3Outcome::H3(format!(
-                                            "Stream reset by peer: {err}"
-                                        ))));
-                                    }
-                                }
-                            }
+                            fail_slot(
+                                slot.reply,
+                                Http3Outcome::H3(format!("Stream reset by peer: {err}")),
+                            );
                         }
                         continue;
                     }
@@ -595,27 +588,7 @@ pub(crate) async fn run_client_driver(
                             error_code::H3_MESSAGE_ERROR as u32,
                         ));
                         if let Some(slot) = streams.remove(&id) {
-                            match slot.reply {
-                                StreamReply::Buffered { reply_tx, .. } => {
-                                    let _ = reply_tx.send(Err(Http3Outcome::PayloadTooLarge(
-                                        max_body_size + 1,
-                                    )));
-                                }
-                                StreamReply::Streaming {
-                                    mut head_tx,
-                                    chunk_tx,
-                                } => {
-                                    if let Some((tx, _)) = head_tx.take() {
-                                        let _ = tx.send(Err(Http3Outcome::PayloadTooLarge(
-                                            max_body_size + 1,
-                                        )));
-                                    } else {
-                                        let _ = chunk_tx.try_send(Err(
-                                            Http3Outcome::PayloadTooLarge(max_body_size + 1),
-                                        ));
-                                    }
-                                }
-                            }
+                            fail_slot(slot.reply, Http3Outcome::PayloadTooLarge(max_body_size + 1));
                         }
                         continue;
                     }
@@ -714,27 +687,10 @@ pub(crate) async fn run_client_driver(
                         continue;
                     }
                     if let Some(slot) = streams.remove(&id) {
-                        match slot.reply {
-                            StreamReply::Buffered { reply_tx, .. } => {
-                                let _ = reply_tx.send(Err(Http3Outcome::H3(format!(
-                                    "Stream reset by peer: {error_code}"
-                                ))));
-                            }
-                            StreamReply::Streaming {
-                                mut head_tx,
-                                chunk_tx,
-                            } => {
-                                if let Some((tx, _)) = head_tx.take() {
-                                    let _ = tx.send(Err(Http3Outcome::H3(format!(
-                                        "Stream reset by peer: {error_code}"
-                                    ))));
-                                } else {
-                                    let _ = chunk_tx.try_send(Err(Http3Outcome::H3(format!(
-                                        "Stream reset by peer: {error_code}"
-                                    ))));
-                                }
-                            }
-                        }
+                        fail_slot(
+                            slot.reply,
+                            Http3Outcome::H3(format!("Stream reset by peer: {error_code}")),
+                        );
                     }
                 }
                 Event::ConnectionLost { reason } => {
@@ -745,27 +701,10 @@ pub(crate) async fn run_client_driver(
                         );
                     }
                     for (_, slot) in streams.drain() {
-                        match slot.reply {
-                            StreamReply::Buffered { reply_tx, .. } => {
-                                let _ = reply_tx.send(Err(Http3Outcome::H3(format!(
-                                    "Connection lost: {reason}"
-                                ))));
-                            }
-                            StreamReply::Streaming {
-                                mut head_tx,
-                                chunk_tx,
-                            } => {
-                                if let Some((tx, _)) = head_tx.take() {
-                                    let _ = tx.send(Err(Http3Outcome::H3(format!(
-                                        "Connection lost: {reason}"
-                                    ))));
-                                } else {
-                                    let _ = chunk_tx.try_send(Err(Http3Outcome::H3(format!(
-                                        "Connection lost: {reason}"
-                                    ))));
-                                }
-                            }
-                        }
+                        fail_slot(
+                            slot.reply,
+                            Http3Outcome::H3(format!("Connection lost: {reason}")),
+                        );
                     }
                     return;
                 }
@@ -792,25 +731,11 @@ pub(crate) async fn run_client_driver(
     }
 
     for (_, slot) in streams.drain() {
-        match slot.reply {
-            StreamReply::Buffered { reply_tx, .. } => {
-                let _ = reply_tx.send(Err(Http3Outcome::ConnectionClosed));
-            }
-            StreamReply::Streaming {
-                mut head_tx,
-                chunk_tx,
-            } => {
-                if let Some((tx, _)) = head_tx.take() {
-                    let _ = tx.send(Err(Http3Outcome::ConnectionClosed));
-                } else {
-                    let _ = chunk_tx.try_send(Err(Http3Outcome::ConnectionClosed));
-                }
-            }
-        }
+        fail_slot(slot.reply, Http3Outcome::ConnectionClosed);
     }
 }
 
-pub(crate) async fn flush_conn_transmits(
+async fn flush_conn_transmits(
     conn: &mut quinn_proto::Connection,
     socket: &UdpSocket,
     transmit_buf: &mut Vec<u8>,
