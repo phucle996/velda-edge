@@ -158,7 +158,7 @@ fn lkg_json_fallback() {
     bin[8..12].copy_from_slice(&1u32.to_le_bytes());
     fs::write(runtime_dir.join("listeners.bin"), &bin).unwrap();
 
-    let loaded = velda_edge::config::load_listeners(&runtime_dir)
+    let loaded = velda_edge::app::config::load_listeners(&runtime_dir)
         .expect("Must recover from config/listeners.json when binary compiler_version mismatches");
     assert_eq!(loaded.len(), 1);
     assert_eq!(loaded[0].id, "web-lkg");

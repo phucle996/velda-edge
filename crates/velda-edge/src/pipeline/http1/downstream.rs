@@ -303,7 +303,7 @@ where
                         const PIPE: PipeKind = PipeKind::BufferedH1H1;
                         global_metrics().record_stream_start(PIPE);
                         (
-                            pipe::buffered_h1_h1::serve(
+                            pipe::buffered::serve_h1(
                                 conn, req_head, framing, upstream, meta, req_state, plan,
                             )
                             .await,
@@ -314,7 +314,7 @@ where
                         const PIPE: PipeKind = PipeKind::ServerStreamH1H1;
                         global_metrics().record_stream_start(PIPE);
                         (
-                            pipe::server_stream_h1_h1::serve(
+                            pipe::server_stream::serve_h1(
                                 conn, req_head, framing, upstream, meta, req_state, plan,
                             )
                             .await,
@@ -325,7 +325,7 @@ where
                         const PIPE: PipeKind = PipeKind::ClientStreamH1H1;
                         global_metrics().record_stream_start(PIPE);
                         (
-                            pipe::client_stream_h1_h1::serve(
+                            pipe::client_stream::serve_h1(
                                 conn, req_head, framing, upstream, meta, req_state, plan,
                             )
                             .await,
@@ -336,7 +336,7 @@ where
                         const PIPE: PipeKind = PipeKind::DuplexH1H1;
                         global_metrics().record_stream_start(PIPE);
                         (
-                            pipe::duplex_h1_h1::serve(
+                            pipe::duplex::serve_h1(
                                 conn, req_head, framing, upstream, meta, req_state, plan,
                             )
                             .await,
@@ -351,7 +351,7 @@ where
                         const PIPE: PipeKind = PipeKind::BufferedH1H2;
                         global_metrics().record_stream_start(PIPE);
                         (
-                            pipe::buffered_h1_h2::serve(
+                            pipe::buffered::serve_h2(
                                 conn, req_head, framing, upstream, meta, req_state, plan,
                             )
                             .await,
@@ -362,7 +362,7 @@ where
                         const PIPE: PipeKind = PipeKind::ServerStreamH1H2;
                         global_metrics().record_stream_start(PIPE);
                         (
-                            pipe::server_stream_h1_h2::serve(
+                            pipe::server_stream::serve_h2(
                                 conn, req_head, framing, upstream, meta, req_state, plan,
                             )
                             .await,
@@ -373,7 +373,7 @@ where
                         const PIPE: PipeKind = PipeKind::ClientStreamH1H2;
                         global_metrics().record_stream_start(PIPE);
                         (
-                            pipe::client_stream_h1_h2::serve(
+                            pipe::client_stream::serve_h2(
                                 conn, req_head, framing, upstream, meta, req_state, plan,
                             )
                             .await,
@@ -384,7 +384,7 @@ where
                         const PIPE: PipeKind = PipeKind::DuplexH1H2;
                         global_metrics().record_stream_start(PIPE);
                         (
-                            pipe::duplex_h1_h2::serve(
+                            pipe::duplex::serve_h2(
                                 conn, req_head, framing, upstream, meta, req_state, plan,
                             )
                             .await,
@@ -399,7 +399,7 @@ where
                         const PIPE: PipeKind = PipeKind::BufferedH1H3;
                         global_metrics().record_stream_start(PIPE);
                         (
-                            pipe::buffered_h1_h3::serve(
+                            pipe::buffered::serve_h3(
                                 conn, req_head, framing, upstream, meta, req_state, plan,
                             )
                             .await,
@@ -410,7 +410,7 @@ where
                         const PIPE: PipeKind = PipeKind::ServerStreamH1H3;
                         global_metrics().record_stream_start(PIPE);
                         (
-                            pipe::server_stream_h1_h3::serve(
+                            pipe::server_stream::serve_h3(
                                 conn, req_head, framing, upstream, meta, req_state, plan,
                             )
                             .await,
@@ -421,7 +421,7 @@ where
                         const PIPE: PipeKind = PipeKind::ClientStreamH1H3;
                         global_metrics().record_stream_start(PIPE);
                         (
-                            pipe::client_stream_h1_h3::serve(
+                            pipe::client_stream::serve_h3(
                                 conn, req_head, framing, upstream, meta, req_state, plan,
                             )
                             .await,
@@ -432,7 +432,7 @@ where
                         const PIPE: PipeKind = PipeKind::DuplexH1H3;
                         global_metrics().record_stream_start(PIPE);
                         (
-                            pipe::duplex_h1_h3::serve(
+                            pipe::duplex::serve_h3(
                                 conn, req_head, framing, upstream, meta, req_state, plan,
                             )
                             .await,
@@ -1070,7 +1070,7 @@ pub(crate) async fn run_http1_loop<IO>(
                 const PIPE: PipeKind = PipeKind::BufferedH1H1;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::buffered_h1_h1::serve(
+                    pipe::buffered::serve_h1(
                         &mut conn, req_head, framing, upstream, &meta, &req_state, plan,
                     )
                     .await,

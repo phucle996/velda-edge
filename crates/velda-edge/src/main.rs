@@ -20,58 +20,19 @@ pub static MALLOC_CONF: &[u8] =
     b"background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:1000,percpu_arena:percpu,abort_conf:true\0";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = std::env::args().collect();
-    if args.len() > 1 {
-        let first = args[1].as_str();
-        if matches!(first, "-v" | "--version" | "version") {
-            let prov = velda_core::Provenance::current();
-            let config = EdgeConfig::default();
-            let hardware = HardwareTopology::probe();
-            let runtime_profile = resolve_runtime_profile(&config.runtime_dir(), &hardware);
-            let worker_threads = runtime_profile.transport.io_workers.max(1);
-            let cpu_pinning = runtime_profile.transport.cpu_pinning;
-            let listeners =
-                match velda_edge::load_initial_runtime(&config.runtime_dir(), &runtime_profile) {
-                    Ok(rt) => rt
-                        .config
-                        .listeners
-                        .iter()
-                        .map(|l| {
-                            let tls_suffix = if l.tls.enabled { "+TLS" } else { "" };
-                            format!(
-                                "{} ({}{})",
-                                l.address,
-                                l.application.protocol.to_uppercase(),
-                                tls_suffix
-                            )
-                        })
-                        .collect::<Vec<_>>(),
-                    Err(_) => Vec::new(),
-                };
-            velda_edge::print_startup_banner(
-                &prov,
-                &hardware,
-                worker_threads,
-                cpu_pinning,
-                &config.runtime_dir(),
-                &listeners,
-            );
-            return Ok(());
-        }
-        if matches!(first, "-h" | "--help" | "help") {
-            println!(
-                "Velda Edge — High-Performance Edge Traffic Engine\n\n\
-                 USAGE:\n    velda-edge [OPTIONS]\n\n\
-                 OPTIONS:\n    -v, --version, version    Print version and build provenance information\n    -h, --help, help          Print help information\n\n\
-                 ENVIRONMENT:\n    VELDA_RUNTIME_DIR         Directory containing compiled runtime profiles and configurations\n"
-            );
-            return Ok(());
-        }
+    let first_arg = std::env::args().nth(1);
+    if matches!(first_arg.as_deref(), Some("-h" | "--help" | "help")) {
+        println!(
+            "Velda Edge — High-Performance Edge Traffic Engine\n\n\
+             USAGE:\n    velda-edge [OPTIONS]\n\n\
+             OPTIONS:\n    -v, --version, version    Print version and build provenance information\n    -h, --help, help          Print help information\n\n\
+             ENVIRONMENT:\n    VELDA_RUNTIME_DIR         Directory containing compiled runtime profiles and configurations\n"
+        );
+        return Ok(());
     }
 
     let _ = velda_core::provenance::watermark();
     let prov = velda_core::Provenance::current();
-
     let config = EdgeConfig::default();
     let hardware = HardwareTopology::probe();
     let runtime_profile = resolve_runtime_profile(&config.runtime_dir(), &hardware);
@@ -105,6 +66,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &config.runtime_dir(),
         &listeners,
     );
+
+    if matches!(first_arg.as_deref(), Some("-v" | "--version" | "version")) {
+        return Ok(());
+    }
 
     tracing_subscriber::fmt()
         .with_ansi(false)

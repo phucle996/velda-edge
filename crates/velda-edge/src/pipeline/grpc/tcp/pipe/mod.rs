@@ -1,12 +1,4 @@
-pub(super) mod buffered_tcp_rdma;
-pub(super) mod buffered_tcp_tcp;
-pub(super) mod buffered_tcp_udp;
-pub(super) mod client_stream_tcp_rdma;
-pub(super) mod client_stream_tcp_tcp;
-pub(super) mod client_stream_tcp_udp;
-pub(super) mod duplex_tcp_rdma;
-pub(super) mod duplex_tcp_tcp;
-pub(super) mod duplex_tcp_udp;
-pub(super) mod server_stream_tcp_rdma;
-pub(super) mod server_stream_tcp_tcp;
-pub(super) mod server_stream_tcp_udp;
+pub(super) mod buffered;
+pub(super) mod client_stream;
+pub(super) mod duplex;
+pub(super) mod server_stream;
