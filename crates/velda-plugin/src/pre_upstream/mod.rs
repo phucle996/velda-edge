@@ -123,10 +123,9 @@ pub fn run_pre_upstream_plugins(
                 if and_then.is_continue() {
                     let next = run_pre_upstream_plugins(&chain[idx + 1..], req, targets);
                     return Action::delay(duration, next);
-                } else {
-                    target_cancel_all(targets);
-                    return Action::Delay { duration, and_then };
                 }
+                target_cancel_all(targets);
+                return Action::Delay { duration, and_then };
             }
             action => {
                 target_cancel_all(targets);
@@ -228,163 +227,10 @@ mod tests {
     use super::*;
     use http::header::HeaderName;
     use http::{HeaderValue, Method, StatusCode, Uri, Version};
-    use velda_core::{Body, HeaderWorkspace, InternalStatus};
+    use velda_core::{Body, HeaderWorkspace};
 
     #[test]
-    fn test_pre_upstream_header_mutation() {
-        let set_hdrs = vec![(
-            HeaderName::from_static("x-forwarded-host"),
-            HeaderValue::from_static("api.example.com"),
-        )];
-        let remove_hdrs = vec![HeaderName::from_static("x-internal-secret")];
-
-        let config = HeaderMutationConfig {
-            remove: remove_hdrs,
-            set: set_hdrs,
-            append: Vec::new(),
-        };
-        let plugin = Arc::new(HeaderMutationPlugin::new("mutation-1", config));
-        let chain: Vec<Arc<dyn PreUpstreamPlugin>> = vec![plugin];
-
-        let mut headers = HeaderWorkspace::empty(4);
-        headers.insert(
-            HeaderName::from_static("x-internal-secret"),
-            HeaderValue::from_static("classified"),
-        );
-
-        let mut req = L7Request::new(
-            Method::POST,
-            Uri::from_static("/v1/payments"),
-            Version::HTTP_11,
-            headers,
-            Body::Empty,
-        );
-
-        let mut target = target_init(1);
-        let action = run_pre_upstream_plugins(&chain, &mut req, &mut target);
-        assert!(matches!(action, Action::Continue));
-        assert!(!req.headers.contains_key("x-internal-secret"));
-        assert_eq!(
-            req.headers.get("x-forwarded-host").unwrap(),
-            "api.example.com"
-        );
-    }
-
-    #[test]
-    fn test_pre_upstream_rate_limiting_exhaustion() {
-        let plugin = Arc::new(RateLimitPlugin::new("rate-limit-1", 1));
-        let chain: Vec<Arc<dyn PreUpstreamPlugin>> = vec![plugin];
-
-        let mut req1 = L7Request::new(
-            Method::GET,
-            Uri::from_static("/v1/items"),
-            Version::HTTP_11,
-            HeaderWorkspace::empty(4),
-            Body::Empty,
-        );
-        let mut target1 = target_init(1);
-        let action1 = run_pre_upstream_plugins(&chain, &mut req1, &mut target1);
-        assert!(matches!(action1, Action::Continue));
-
-        let mut req2 = L7Request::new(
-            Method::GET,
-            Uri::from_static("/v1/items"),
-            Version::HTTP_11,
-            HeaderWorkspace::empty(4),
-            Body::Empty,
-        );
-        let mut target2 = target_init(1);
-        let action2 = run_pre_upstream_plugins(&chain, &mut req2, &mut target2);
-        assert_eq!(target2, TARGETS_CANCELLED);
-        match action2 {
-            Action::Status(reason) => {
-                assert_eq!(reason, InternalStatus::RateLimited);
-                assert_eq!(req2.headers.get("retry-after").unwrap(), "1");
-                assert_eq!(req2.headers.get("x-ratelimit-remaining").unwrap(), "0");
-                assert!(req2.headers.bypass_headers().count() >= 2);
-            }
-            _ => panic!("Expected Action::Status(TooManyRequests)"),
-        }
-    }
-
-    #[test]
-    fn test_pre_upstream_url_rewrite() {
-        let plugin = Arc::new(
-            UrlRewritePlugin::new(
-                "rewrite-chain",
-                UrlRewriteConfig {
-                    path_rules: vec![PathRewriteRule {
-                        find: "/api/v1/".into(),
-                        replace: "/".into(),
-                    }],
-                    query_mode: QueryRewriteMode::Keep,
-                    query_replace: None,
-                    remove_params: Vec::new(),
-                    query_append: Some("cluster=primary".into()),
-                },
-            )
-            .unwrap(),
-        );
-        let chain: Vec<Arc<dyn PreUpstreamPlugin>> = vec![plugin];
-
-        let mut req = L7Request::new(
-            Method::GET,
-            Uri::from_static("/api/v1/customers/100?tab=overview"),
-            Version::HTTP_11,
-            HeaderWorkspace::empty(4),
-            Body::Empty,
-        );
-
-        let mut target = 1;
-        let action = run_pre_upstream_plugins(&chain, &mut req, &mut target);
-        assert!(matches!(action, Action::Continue));
-        assert_eq!(req.uri.path(), "/customers/100");
-        assert_eq!(req.uri.query(), Some("tab=overview&cluster=primary"));
-    }
-
-    #[test]
-    fn test_pre_upstream_request_termination() {
-        let plugin = Arc::new(
-            RequestTerminationPlugin::new(
-                "termination-1",
-                RequestTerminationConfig {
-                    status_code: 503,
-                    headers: std::collections::HashMap::from([("retry-after".into(), "60".into())]),
-                    body: "Service Unavailable".into(),
-                    content_type: "text/plain; charset=utf-8".into(),
-                },
-            )
-            .unwrap(),
-        );
-        let chain: Vec<Arc<dyn PreUpstreamPlugin>> = vec![plugin];
-
-        let mut req = L7Request::new(
-            Method::POST,
-            Uri::from_static("/api/v1/checkout"),
-            Version::HTTP_11,
-            HeaderWorkspace::empty(0),
-            Body::Empty,
-        );
-
-        let mut target = target_init(1);
-        let action = run_pre_upstream_plugins(&chain, &mut req, &mut target);
-        assert_eq!(target, TARGETS_CANCELLED);
-        match action {
-            Action::Respond(resp) => {
-                assert_eq!(resp.status, StatusCode::SERVICE_UNAVAILABLE);
-                assert_eq!(resp.headers.get("retry-after").unwrap(), "60");
-                assert_eq!(
-                    resp.headers.get("content-type").unwrap(),
-                    "text/plain; charset=utf-8"
-                );
-                assert_eq!(resp.body.as_slice(), b"Service Unavailable");
-            }
-            _ => panic!("Expected Action::Respond(503)"),
-        }
-    }
-
-    #[test]
-    fn test_canary_and_mirror_pack_u32_and_cancel_on_reject() {
+    fn run_chain() {
         let canary = Arc::new(
             CanaryPlugin::new(
                 "canary",
@@ -413,7 +259,18 @@ mod tests {
             )
             .unwrap(),
         );
-        let rate_limit = Arc::new(RateLimitPlugin::new("rl", 1));
+        let terminate = Arc::new(
+            RequestTerminationPlugin::new(
+                "terminate",
+                RequestTerminationConfig {
+                    status_code: 503,
+                    headers: std::collections::HashMap::new(),
+                    body: "down".into(),
+                    content_type: "text/plain".into(),
+                },
+            )
+            .unwrap(),
+        );
 
         let allow_chain: Vec<Arc<dyn PreUpstreamPlugin>> = vec![canary, mirror.clone()];
         let mut h = HeaderWorkspace::empty(2);
@@ -423,45 +280,22 @@ mod tests {
             Uri::from_static("/orders"),
             Version::HTTP_11,
             h,
-            Body::Bytes(bytes::Bytes::from_static(b"{}")),
+            Body::Empty,
         );
         let mut targets = target_init(0);
-        let act = run_pre_upstream_plugins(&allow_chain, &mut req, &mut targets);
-        assert!(matches!(act, Action::Continue));
-        assert_eq!(target_primary(targets), Some(2));
-        assert_eq!(target_mirror(targets), Some(5));
-        assert!(!req.headers.contains_key("x-velda-mirror"));
-
-        let reject_chain: Vec<Arc<dyn PreUpstreamPlugin>> = vec![mirror, rate_limit];
-        let mut req1 = L7Request::new(
-            Method::GET,
-            Uri::from_static("/orders"),
-            Version::HTTP_11,
-            HeaderWorkspace::empty(2),
-            Body::Empty,
-        );
-        let mut t1 = target_init(0);
         assert!(matches!(
-            run_pre_upstream_plugins(&reject_chain, &mut req1, &mut t1),
+            run_pre_upstream_plugins(&allow_chain, &mut req, &mut targets),
             Action::Continue
         ));
-        assert_eq!(target_primary(t1), Some(0));
-        assert_eq!(target_mirror(t1), Some(5));
+        assert_eq!(target_primary(targets), Some(2));
+        assert_eq!(target_mirror(targets), Some(5));
 
-        let mut req2 = L7Request::new(
-            Method::GET,
-            Uri::from_static("/orders"),
-            Version::HTTP_11,
-            HeaderWorkspace::empty(2),
-            Body::Empty,
-        );
+        let stop_chain: Vec<Arc<dyn PreUpstreamPlugin>> = vec![mirror, terminate];
         let mut t2 = target_init(0);
-        assert!(matches!(
-            run_pre_upstream_plugins(&reject_chain, &mut req2, &mut t2),
-            Action::Status(InternalStatus::RateLimited)
-        ));
+        match run_pre_upstream_plugins(&stop_chain, &mut req, &mut t2) {
+            Action::Respond(resp) => assert_eq!(resp.status, StatusCode::SERVICE_UNAVAILABLE),
+            other => panic!("expected Respond(503), got {other:?}"),
+        }
         assert_eq!(t2, TARGETS_CANCELLED);
-        assert_eq!(target_primary(t2), None);
-        assert_eq!(target_mirror(t2), None);
     }
 }

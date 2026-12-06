@@ -97,7 +97,7 @@ fn dispatch_http_stream_mirror(
 
 #[cold]
 #[inline(never)]
-pub fn attach_h1_mirror<IO: AsyncRead + AsyncWrite + Unpin>(
+pub(super) fn attach_h1_mirror<IO: AsyncRead + AsyncWrite + Unpin>(
     conn: &mut Http1ServerConnection<IO>,
     req_head: &Http1ServerRequestHead,
     framing: Http1BodyFraming,
@@ -108,7 +108,6 @@ pub fn attach_h1_mirror<IO: AsyncRead + AsyncWrite + Unpin>(
             Arc::clone(upstream),
             req_head.method.clone(),
             req_head.uri.clone(),
-            req_head.version,
             req_head.headers.clone(),
             Body::Empty,
         );
@@ -130,7 +129,7 @@ pub fn attach_h1_mirror<IO: AsyncRead + AsyncWrite + Unpin>(
 
 #[cold]
 #[inline(never)]
-pub fn attach_h2_mirror(
+pub(super) fn attach_h2_mirror(
     receiver: &mut Http2StreamReceiver,
     req_head: &Http2ServerRequestHead,
     upstream: &Arc<HttpUpstream>,
@@ -140,7 +139,6 @@ pub fn attach_h2_mirror(
             Arc::clone(upstream),
             req_head.method.clone(),
             req_head.uri.clone(),
-            Version::HTTP_2,
             req_head.headers.clone(),
             Body::Empty,
         );
@@ -162,7 +160,7 @@ pub fn attach_h2_mirror(
 
 #[cold]
 #[inline(never)]
-pub fn attach_grpc_tcp_mirror(
+pub(super) fn attach_grpc_tcp_mirror(
     receiver: &mut Http2StreamReceiver,
     req_head: &Http2ServerRequestHead,
     upstream: &Arc<GrpcUpstream>,
@@ -172,7 +170,6 @@ pub fn attach_grpc_tcp_mirror(
             Arc::clone(upstream),
             req_head.method.clone(),
             req_head.uri.clone(),
-            Version::HTTP_2,
             req_head.headers.clone(),
             Body::Empty,
         );
@@ -214,11 +211,10 @@ pub fn attach_grpc_tcp_mirror(
 
 #[cold]
 #[inline(never)]
-pub fn dispatch_http_mirror(
+pub(super) fn dispatch_http_mirror(
     upstream: Arc<HttpUpstream>,
     method: Method,
     uri: Uri,
-    _version: Version,
     headers: HeaderWorkspace,
     body: Body,
 ) {
@@ -270,11 +266,10 @@ pub fn dispatch_http_mirror(
 
 #[cold]
 #[inline(never)]
-pub fn dispatch_grpc_mirror(
+pub(super) fn dispatch_grpc_mirror(
     upstream: Arc<GrpcUpstream>,
     method: Method,
     uri: Uri,
-    _version: Version,
     headers: HeaderWorkspace,
     body: Body,
 ) {
@@ -919,12 +914,7 @@ mod tests {
 
     async fn spawn_mock_mirror_upstream(
         eof_marker: &'static [u8],
-    ) -> (
-        Arc<HttpUpstream>,
-        oneshot::Receiver<String>,
-        JoinHandle<()>,
-        JoinHandle<()>,
-    ) {
+    ) -> (Arc<HttpUpstream>, oneshot::Receiver<String>, JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let (done_tx, done_rx) = oneshot::channel::<String>();
@@ -983,15 +973,13 @@ mod tests {
             tokio::runtime::Handle::current(),
             64,
         ));
-        let shadow_runner = tokio::spawn(std::future::pending::<()>());
 
-        (mirror_up, done_rx, shadow_runner, srv)
+        (mirror_up, done_rx, srv)
     }
 
     #[tokio::test]
-    async fn test_dispatch_http1_mirror_delivers_verbatim_body_without_mutating_source() {
-        let (mirror_up, done_rx, shadow_runner, srv) =
-            spawn_mock_mirror_upstream(br#""order":42}"#).await;
+    async fn dispatch_http1_mirror() {
+        let (mirror_up, done_rx, srv) = spawn_mock_mirror_upstream(br#""order":42}"#).await;
 
         let mut primary_headers = HeaderWorkspace::empty(2);
         primary_headers.insert(
@@ -1003,7 +991,6 @@ mod tests {
             mirror_up,
             Method::POST,
             Uri::from_static("/api/v1/orders"),
-            Version::HTTP_11,
             primary_headers.clone(),
             Body::Bytes(Bytes::from_static(br#"{"order":42}"#)),
         );
@@ -1019,16 +1006,14 @@ mod tests {
         assert!(!raw_req.to_ascii_lowercase().contains("x-velda-mirror:"));
         assert!(raw_req.ends_with(r#"{"order":42}"#));
 
-        shadow_runner.abort();
         srv.abort();
     }
 
     #[tokio::test]
-    async fn test_attach_h1_mirror_streams_verbatim_chunked_delivery() {
+    async fn attach_h1_stream_mirror() {
         use velda_http1::server::connection::{tee_chunk, tee_end};
 
-        let (mirror_up, done_rx, shadow_runner, srv) =
-            spawn_mock_mirror_upstream(b"0\r\n\r\n").await;
+        let (mirror_up, done_rx, srv) = spawn_mock_mirror_upstream(b"0\r\n\r\n").await;
 
         let mut primary_headers = HeaderWorkspace::empty(2);
         primary_headers.insert(
@@ -1071,7 +1056,6 @@ mod tests {
         assert!(raw_req.contains("chunk-3"));
         assert!(raw_req.ends_with("0\r\n\r\n"));
 
-        shadow_runner.abort();
         srv.abort();
     }
 }

@@ -18,7 +18,7 @@ use velda_http1::wire::{ProgressiveChunkDecoder, encode_chunk, send_chunk, send_
 use crate::pipeline::DownstreamMeta;
 use crate::upstream::Http1Upstream;
 
-pub async fn serve<IO>(
+pub(crate) async fn serve<IO>(
     conn: &mut Http1ServerConnection<IO>,
     mut req_head: Http1ServerRequestHead,
     framing: Http1BodyFraming,
@@ -38,7 +38,6 @@ where
         req_head.headers.remove(http::header::EXPECT);
     }
 
-    // 3. Acquire upstream connection before streaming upload begins
     let mut upstream_lease = match upstream.acquire().await {
         Ok(lease) => lease,
         Err(e) => {

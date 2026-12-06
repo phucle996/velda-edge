@@ -15,7 +15,7 @@ use velda_http3::headers::sanitize_headers;
 use crate::pipeline::DownstreamMeta;
 use crate::upstream::Http3Upstream;
 
-pub async fn serve<IO>(
+pub(crate) async fn serve<IO>(
     conn: &mut Http1ServerConnection<IO>,
     mut req_head: Http1ServerRequestHead,
     framing: Http1BodyFraming,
@@ -39,7 +39,6 @@ where
 
     let h3_config = Http3Config::auto();
 
-    // 4. Acquire pooled HTTP/3 client before upload begins
     let (client, lease) = match upstream.acquire(&h3_config).await {
         Ok(res) => res,
         Err(e) => {

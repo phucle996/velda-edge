@@ -8,7 +8,7 @@ use crate::runtime::pipeline::L4TcpConfig;
 use crate::upstream::rdma::RdmaUpstream;
 
 #[allow(clippy::too_many_arguments)]
-pub async fn serve(
+pub(crate) async fn serve(
     conn: Connection,
     upstream: &Arc<RdmaUpstream>,
     _config: &L4TcpConfig,

@@ -1,7 +1,6 @@
-pub mod condition;
-pub mod plugin;
-pub mod validation;
+mod condition;
+mod plugin;
+pub(crate) mod validation;
 
 pub use condition::{FaultCondition, FaultHeaderMatchRule, IpRangeMatcher};
 pub use plugin::{FaultAbortConfig, FaultDelayConfig, FaultInjectionPlugin};
-pub use validation::*;

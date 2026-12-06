@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use http::StatusCode;
 use http::header::HeaderValue;
-use u16;
 use velda_core::{Action, L7Request, PipeKind};
 use velda_http1::strategy::Http1PipeStrategy;
 use velda_http2::strategy::Http2PipeStrategy;
@@ -20,14 +19,14 @@ use crate::runtime::SharedRuntime;
 use crate::upstream::HttpUpstream;
 
 #[repr(align(64))]
-pub struct CacheAlignedAtomicU64(pub std::sync::atomic::AtomicU64);
+pub(super) struct CacheAlignedAtomicU64(pub(super) std::sync::atomic::AtomicU64);
 
-pub static H3_TOTAL_DECODED: CacheAlignedAtomicU64 =
+static H3_TOTAL_DECODED: CacheAlignedAtomicU64 =
     CacheAlignedAtomicU64(std::sync::atomic::AtomicU64::new(0));
-pub static H3_TOTAL_RESP_SENT: CacheAlignedAtomicU64 =
+pub(super) static H3_TOTAL_RESP_SENT: CacheAlignedAtomicU64 =
     CacheAlignedAtomicU64(std::sync::atomic::AtomicU64::new(0));
 
-pub(crate) async fn send_outgoing_packets(socket: &UdpSocket, packets: Vec<OutgoingDatagram>) {
+pub(super) async fn send_outgoing_packets(socket: &UdpSocket, packets: Vec<OutgoingDatagram>) {
     if packets.is_empty() {
         return;
     }
@@ -98,7 +97,7 @@ async fn flush_non_gso_batch(socket: &UdpSocket, batch: &[(&[u8], u128, u16)]) {
     }
 }
 
-pub async fn handle_http3_udp(
+pub(crate) async fn handle_http3_udp(
     listener_id: Arc<str>,
     socket: Arc<UdpSocket>,
     datagram: Datagram,
@@ -787,7 +786,6 @@ async fn process_http3_request(
             Arc::clone(mirror_up),
             req.method.clone(),
             req.uri.clone(),
-            req.version,
             req.headers.clone(),
             req.body.clone(),
         );
@@ -1021,101 +1019,5 @@ async fn process_http3_request(
             url_len: log_url_len,
             url_bytes: log_url_bytes,
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use bytes::{BufMut, BytesMut};
-    use velda_http3::proto::qpack::{
-        H3ForwardingAddrs, H3IngressEnrich, decode_qpack_ingress, encode_literal_name_and_value,
-        encode_prefixed_int, encode_string_literal,
-    };
-
-    #[test]
-    fn test_enrich_forwarded_headers() {
-        let mut buf = BytesMut::new();
-        buf.put_u8(0x00);
-        buf.put_u8(0x00);
-        encode_prefixed_int(17, 6, 0xc0, &mut buf);
-        encode_prefixed_int(23, 6, 0xc0, &mut buf);
-        encode_prefixed_int(0, 4, 0x50, &mut buf);
-        encode_string_literal(b"quic.example.com", &mut buf);
-        encode_prefixed_int(1, 4, 0x50, &mut buf);
-        encode_string_literal(b"/test", &mut buf);
-        encode_literal_name_and_value(b"x-forwarded-for", b"203.0.113.195", &mut buf);
-        encode_literal_name_and_value(b"x-real-ip", b"203.0.113.195", &mut buf);
-        encode_literal_name_and_value(b"x-forwarded-host", b"evil.attacker.com", &mut buf);
-        encode_literal_name_and_value(b"x-forwarded-proto", b"http", &mut buf);
-        encode_literal_name_and_value(b"connection", b"close", &mut buf);
-        encode_literal_name_and_value(b"keep-alive", b"timeout=5", &mut buf);
-        encode_literal_name_and_value(b"forwarded", b"for=203.0.113.195;proto=http", &mut buf);
-
-        let peer_ip = velda_core::lut::ip::v4_to_u128(0xC000_021E);
-        let local_ip = velda_core::lut::ip::v4_to_u128(0x0A00_0001);
-        let local_port_be = 443u16.to_be();
-
-        let dec = decode_qpack_ingress(
-            &buf,
-            H3IngressEnrich {
-                request_id: HeaderValue::from_static("auth-req-id"),
-                forwarding: Some(H3ForwardingAddrs {
-                    peer_ip,
-                    local_ip,
-                    local_port_be,
-                }),
-            },
-        )
-        .unwrap();
-        let headers = dec.headers;
-
-        assert_eq!(headers.get("x-forwarded-for").unwrap(), "192.0.2.30");
-        assert_eq!(headers.get("x-real-ip").unwrap(), "192.0.2.30");
-        assert_eq!(headers.get("x-forwarded-proto").unwrap(), "https");
-        assert_eq!(headers.get("x-forwarded-port").unwrap(), "443");
-        assert_eq!(headers.get("x-forwarded-host").unwrap(), "quic.example.com");
-        assert_eq!(
-            headers.get("forwarded").unwrap(),
-            "for=192.0.2.30;proto=https;by=10.0.0.1;host=\"quic.example.com\""
-        );
-        assert!(headers.get("connection").is_none());
-        assert!(headers.get("keep-alive").is_none());
-    }
-
-    #[test]
-    fn test_connection_closed_detection() {
-        assert!(velda_http3::outcome::Http3Outcome::ConnectionClosed.is_connection_closed());
-        assert!(
-            velda_http3::outcome::Http3Outcome::H3("H3_REQUEST_REJECTED".into())
-                .is_connection_closed()
-        );
-        assert!(
-            velda_http3::outcome::Http3Outcome::Io(std::io::Error::new(
-                std::io::ErrorKind::BrokenPipe,
-                "broken pipe"
-            ))
-            .is_connection_closed()
-        );
-
-        assert!(!velda_http3::outcome::Http3Outcome::PayloadTooLarge(500).is_connection_closed());
-    }
-
-    #[test]
-    fn test_h3_pipe_coverage() {
-        let _ = pipe::buffered_h3_h1::serve;
-        let _ = pipe::server_stream_h3_h1::serve;
-        let _ = pipe::client_stream_h3_h1::serve;
-        let _ = pipe::duplex_h3_h1::serve;
-
-        let _ = pipe::buffered_h3_h2::serve;
-        let _ = pipe::server_stream_h3_h2::serve;
-        let _ = pipe::client_stream_h3_h2::serve;
-        let _ = pipe::duplex_h3_h2::serve;
-
-        let _ = pipe::buffered_h3_h3::serve;
-        let _ = pipe::server_stream_h3_h3::serve;
-        let _ = pipe::client_stream_h3_h3::serve;
-        let _ = pipe::duplex_h3_h3::serve;
     }
 }

@@ -10,7 +10,7 @@ pub struct Ja4FilterConfig {
     pub deny: Vec<String>,
 }
 
-pub fn parse_ja4_entry(raw: &str) -> Result<u64, PluginError> {
+pub(crate) fn parse_ja4_entry(raw: &str) -> Result<u64, PluginError> {
     let s = raw.trim();
     if s.is_empty() {
         return Err(PluginError::Config(
@@ -54,7 +54,7 @@ pub fn parse_ja4_entry(raw: &str) -> Result<u64, PluginError> {
 }
 
 impl Ja4FilterConfig {
-    pub fn compile_deny_ids(&self) -> Result<Box<[u64]>, PluginError> {
+    pub(super) fn compile_deny_ids(&self) -> Result<Box<[u64]>, PluginError> {
         let mut ids = Vec::with_capacity(self.deny.len());
         for entry in &self.deny {
             ids.push(parse_ja4_entry(entry)?);

@@ -1,2 +1,2 @@
 pub mod downstream;
-pub mod pipe;
+mod pipe;

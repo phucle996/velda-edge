@@ -7,7 +7,7 @@ use velda_grpc::tcp::client::request::GrpcClientRequest;
 
 use crate::upstream::grpc::GrpcRdmaUpstream;
 
-pub async fn serve(
+pub(crate) async fn serve(
     req: &L7Request,
     upstream: &Arc<GrpcRdmaUpstream>,
     config: &GrpcConfig,

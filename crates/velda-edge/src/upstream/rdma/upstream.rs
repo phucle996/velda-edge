@@ -5,7 +5,7 @@ use std::time::Instant;
 use velda_connection_pool::{PoolConfig, PoolManager};
 use velda_rdma::{
     RdmaChannel, RdmaConfig, RdmaConnector, RdmaError, RdmaSlabArena, RdmaSlabClass,
-    RdmaSlabConfig, RdmaSlabLease, RdmaStream,
+    RdmaSlabConfig, RdmaSlabLease,
 };
 
 use crate::error::EdgeError;
@@ -42,21 +42,6 @@ impl RdmaUpstream {
                 }
             }),
         );
-        Self {
-            inner,
-            config,
-            pool,
-            arena,
-        }
-    }
-
-    pub fn with_arena(
-        inner: EdgeUpstream,
-        config: RdmaConfig,
-        pool_config: PoolConfig,
-        arena: Arc<RdmaSlabArena>,
-    ) -> Self {
-        let pool = Arc::new(PoolManager::with_config(pool_config));
         Self {
             inner,
             config,
@@ -147,34 +132,29 @@ impl RdmaUpstream {
         Ok(channel)
     }
 
-    pub async fn acquire_stream(&self) -> Result<RdmaStream, EdgeError> {
-        let lease = self.acquire().await?;
-        Ok(lease.into_stream())
-    }
-
     pub async fn prewarm_lane(&self, lane: usize, count: usize) {
-        if let Ok(endpoint) = self.inner.select_endpoint() {
-            let config = self.config.clone();
-            let arena_pd = self.arena.pd();
-            for _ in 0..count {
-                if let Ok(channel) = RdmaConnector::connect_with_pd(
-                    endpoint.0,
-                    endpoint.1,
-                    &config,
-                    arena_pd.clone(),
-                )
-                .await
-                {
-                    self.pool.release_to_lane(
-                        &endpoint,
-                        lane,
-                        RdmaClientResource {
-                            channel,
-                            created_at: Instant::now(),
-                            last_used_at: Instant::now(),
-                        },
-                    );
-                }
+        let Ok(endpoint) = self.inner.select_endpoint() else {
+            return;
+        };
+        let arena_pd = self.arena.pd();
+        for _ in 0..count {
+            if let Ok(channel) = RdmaConnector::connect_with_pd(
+                endpoint.0,
+                endpoint.1,
+                &self.config,
+                arena_pd.clone(),
+            )
+            .await
+            {
+                self.pool.release_to_lane(
+                    &endpoint,
+                    lane,
+                    RdmaClientResource {
+                        channel,
+                        created_at: Instant::now(),
+                        last_used_at: Instant::now(),
+                    },
+                );
             }
         }
     }

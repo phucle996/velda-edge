@@ -10,7 +10,7 @@ use velda_grpc::tcp::server::stream::GrpcServerStream;
 use crate::pipeline::PipeOutcome;
 use crate::upstream::grpc::GrpcRdmaUpstream;
 
-pub async fn serve(
+pub(crate) async fn serve(
     mut server_stream: GrpcServerStream,
     upstream: &Arc<GrpcRdmaUpstream>,
     config: &GrpcConfig,

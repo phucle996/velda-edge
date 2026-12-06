@@ -303,16 +303,6 @@ impl Http1Upstream {
     }
 
     #[inline]
-    pub fn record_success(&self, addr: &(u128, u16)) {
-        self.inner.health().record_success(addr);
-    }
-
-    #[inline]
-    pub fn record_failure(&self, addr: &(u128, u16)) {
-        self.inner.health().record_failure(addr);
-    }
-
-    #[inline]
     pub fn request_timeout(&self) -> std::time::Duration {
         self.inner
             .timeouts()
@@ -490,39 +480,39 @@ impl Http1Upstream {
             }
 
             let idle = self.pool.idle_conns_for_lane(&addr, lane);
-            if idle < min_idle {
-                let needed = min_idle - idle;
-                for _ in 0..needed {
-                    let tls_ref = self
-                        .tls
-                        .as_ref()
-                        .map(|(engine, sni)| (engine.as_ref(), sni.as_ref()));
-                    let connect_timeout = self.inner.timeouts().connect;
+            if idle >= min_idle {
+                continue;
+            }
+            for _ in 0..(min_idle - idle) {
+                let tls_ref = self
+                    .tls
+                    .as_ref()
+                    .map(|(engine, sni)| (engine.as_ref(), sni.as_ref()));
+                let connect_timeout = self.inner.timeouts().connect;
 
-                    match velda_http1::client::connector::connect(
-                        addr.0,
-                        addr.1,
-                        tls_ref,
-                        Some(connect_timeout),
-                    )
-                    .await
-                    {
-                        Ok(stream) => {
-                            let res = Http1ClientResource {
-                                stream,
-                                read_buf: bytes::BytesMut::new(),
-                                write_buf: bytes::BytesMut::new(),
-                                created_at: velda_core::clock::coarse_instant(),
-                                last_used_at: velda_core::clock::coarse_instant(),
-                                last_used_coarse_ms: velda_core::clock::coarse_millis(),
-                            };
-                            self.pool.release_to_lane(&addr, lane, res);
-                            tracing::debug!(endpoint = ?addr, lane, "Shadow Worker pre-warmed HTTP/1.1 connection");
-                        }
-                        Err(e) => {
-                            tracing::debug!(endpoint = ?addr, lane, error = %e, "Shadow Worker pre-warm connect failed for HTTP/1.1");
-                            break;
-                        }
+                match velda_http1::client::connector::connect(
+                    addr.0,
+                    addr.1,
+                    tls_ref,
+                    Some(connect_timeout),
+                )
+                .await
+                {
+                    Ok(stream) => {
+                        let res = Http1ClientResource {
+                            stream,
+                            read_buf: bytes::BytesMut::new(),
+                            write_buf: bytes::BytesMut::new(),
+                            created_at: velda_core::clock::coarse_instant(),
+                            last_used_at: velda_core::clock::coarse_instant(),
+                            last_used_coarse_ms: velda_core::clock::coarse_millis(),
+                        };
+                        self.pool.release_to_lane(&addr, lane, res);
+                        tracing::debug!(endpoint = ?addr, lane, "Shadow Worker pre-warmed HTTP/1.1 connection");
+                    }
+                    Err(e) => {
+                        tracing::debug!(endpoint = ?addr, lane, error = %e, "Shadow Worker pre-warm connect failed for HTTP/1.1");
+                        break;
                     }
                 }
             }

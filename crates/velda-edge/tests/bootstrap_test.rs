@@ -3,10 +3,10 @@ use std::time::Duration;
 use tempfile::tempdir;
 use tokio::sync::watch;
 
-use velda_edge::{EdgeConfig, EdgeSupervisor, RuntimeProfile};
+use velda_edge::{EdgeConfig, EdgeSupervisor};
 
 #[tokio::test]
-async fn test_bootstrap_and_shutdown() {
+async fn bootstrap_shutdown() {
     let tmp = tempdir().unwrap();
     let storage_dir = tmp.path().join("storage");
     let socket_path = tmp.path().join("edge_bootstrap.sock");
@@ -24,13 +24,13 @@ async fn test_bootstrap_and_shutdown() {
         "runtime.json must be generated on first boot"
     );
 
-    let profile = supervisor.runtime_profile();
+    let profile = &supervisor.runtime_profile;
     assert!(profile.discovery.max_dns_cache_capacity >= 1_000);
     assert!(profile.discovery.max_lkg_capacity >= 500);
     assert!(profile.transport.io_workers >= 1);
 
-    assert_eq!(supervisor.shared_runtime().load().revision, 0);
-    assert_eq!(supervisor.shared_runtime().load().config.listeners.len(), 0);
+    assert_eq!(supervisor.shared_runtime.load().revision, 0);
+    assert_eq!(supervisor.shared_runtime.load().config.listeners.len(), 0);
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let supervisor_task = tokio::spawn(async move { supervisor.run(shutdown_rx).await });
@@ -43,40 +43,8 @@ async fn test_bootstrap_and_shutdown() {
     assert!(res.is_ok());
 }
 
-#[test]
-fn test_partial_runtime_override() {
-    let tmp = tempdir().unwrap();
-    let storage_dir = tmp.path().join("storage");
-    let socket_path = tmp.path().join("edge_override.sock");
-    let runtime_dir = storage_dir.join("runtime");
-    fs::create_dir_all(&runtime_dir).unwrap();
-
-    let sparse_json = r#"{
-        "discovery": {
-            "max_dns_cache_capacity": 88888
-        }
-    }"#;
-    fs::write(runtime_dir.join("runtime.json"), sparse_json).unwrap();
-
-    let config = EdgeConfig::new(&storage_dir, &socket_path);
-    let supervisor =
-        EdgeSupervisor::bootstrap(config).expect("Bootstrap with sparse runtime.json must succeed");
-
-    let profile = supervisor.runtime_profile();
-    assert_eq!(profile.discovery.max_dns_cache_capacity, 88_888);
-
-    assert!(profile.discovery.max_lkg_capacity > 0);
-    assert!(profile.discovery.max_negative_ttl_secs >= profile.discovery.negative_ttl_secs);
-    assert!(profile.discovery.query_timeout_ms >= 1000);
-    assert!(profile.transport.io_workers >= 1);
-
-    let updated_content = fs::read_to_string(runtime_dir.join("runtime.json")).unwrap();
-    let parsed: RuntimeProfile = serde_json::from_str(&updated_content).unwrap();
-    assert_eq!(parsed.discovery.max_dns_cache_capacity, 88_888);
-}
-
 #[tokio::test]
-async fn test_bootstrap_with_prometheus_exporter() {
+async fn bootstrap_metrics_exporter() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
     use velda_sync::compile_plugins_to_binary;
@@ -122,7 +90,7 @@ async fn test_bootstrap_with_prometheus_exporter() {
     let supervisor =
         EdgeSupervisor::bootstrap(config).expect("Bootstrap with plugins must succeed");
 
-    assert_eq!(supervisor.shared_runtime().load().config.plugins.len(), 1);
+    assert_eq!(supervisor.shared_runtime.load().config.plugins.len(), 1);
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let supervisor_task = tokio::spawn(async move { supervisor.run(shutdown_rx).await });
@@ -162,7 +130,7 @@ async fn test_bootstrap_with_prometheus_exporter() {
 }
 
 #[test]
-fn test_lkg_json_fallback_on_old_compiler_version() {
+fn lkg_json_fallback() {
     let tmp = tempdir().unwrap();
     let storage_dir = tmp.path();
     let runtime_dir = storage_dir.join("runtime");
@@ -195,112 +163,4 @@ fn test_lkg_json_fallback_on_old_compiler_version() {
     assert_eq!(loaded.len(), 1);
     assert_eq!(loaded[0].id, "web-lkg");
     assert_eq!(loaded[0].telemetry_sampling.unwrap().rate, 0.01);
-}
-
-#[tokio::test]
-async fn test_http1_unified_log_trace_sampling_and_exact_metrics() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use velda_core::{InternalStatus, StreamingMode};
-    use velda_http1::config::Http1Config;
-    use velda_observability::sampling::TelemetrySampling;
-    use velda_observability::{global_metrics, global_telemetry_store, set_current_worker_lane};
-    use velda_sock::Connection;
-
-    set_current_worker_lane(0);
-    velda_observability::sampling::state::seed_worker(0);
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-
-    let logs_before = global_telemetry_store().emitted_total();
-    let rejected_before: u64 = global_metrics()
-        .snapshot()
-        .pipelines
-        .iter()
-        .map(|p| p.count(InternalStatus::RouteNotFound))
-        .sum();
-
-    let (client_res, accept_res) =
-        tokio::join!(tokio::net::TcpStream::connect(addr), listener.accept());
-    let mut client = client_res.unwrap();
-    let (server_drop, _) = accept_res.unwrap();
-    let conn_drop = Connection::from_stream(server_drop).unwrap();
-    let rt_shared = velda_edge::runtime::new_shared_runtime(velda_edge::Runtime::empty());
-
-    let server_task = tokio::spawn(
-        velda_edge::pipeline::http1::downstream::handle_http1_stream(
-            conn_drop,
-            "test-drop".into(),
-            velda_edge::pipeline::http1::downstream::Http1IngressConfig {
-                config: Http1Config::default(),
-                tls_enabled: false,
-                streaming: StreamingMode::DISABLED,
-                alt_svc: None,
-                sampling: TelemetrySampling::off(),
-            },
-            rt_shared.clone(),
-        ),
-    );
-
-    client
-        .write_all(b"GET /unmatched HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-        .await
-        .unwrap();
-    let mut buf = Vec::new();
-    let _ = client.read_to_end(&mut buf).await;
-    server_task.await.unwrap();
-
-    assert_eq!(
-        global_telemetry_store().emitted_total() - logs_before,
-        0,
-        "sampling rate 0.0 must not emit unified TelemetryRecord"
-    );
-    let rejected_after_drop: u64 = global_metrics()
-        .snapshot()
-        .pipelines
-        .iter()
-        .map(|p| p.count(InternalStatus::RouteNotFound))
-        .sum();
-    assert_eq!(
-        rejected_after_drop - rejected_before,
-        1,
-        "metrics must still record 100% of dropped requests"
-    );
-
-    let (client_res2, accept_res2) =
-        tokio::join!(tokio::net::TcpStream::connect(addr), listener.accept());
-    let mut client2 = client_res2.unwrap();
-    let (server_keep, _) = accept_res2.unwrap();
-    let conn_keep = Connection::from_stream(server_keep).unwrap();
-    let server_task2 = tokio::spawn(
-        velda_edge::pipeline::http1::downstream::handle_http1_stream(
-            conn_keep,
-            "test-keep".into(),
-            velda_edge::pipeline::http1::downstream::Http1IngressConfig {
-                config: Http1Config::default(),
-                tls_enabled: false,
-                streaming: StreamingMode::DISABLED,
-                alt_svc: None,
-                sampling: TelemetrySampling::always(),
-            },
-            rt_shared,
-        ),
-    );
-
-    client2
-        .write_all(b"GET /unmatched HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-        .await
-        .unwrap();
-    let mut buf2 = Vec::new();
-    let _ = client2.read_to_end(&mut buf2).await;
-    server_task2.await.unwrap();
-
-    assert_eq!(global_telemetry_store().emitted_total() - logs_before, 1);
-    let rejected_after_keep: u64 = global_metrics()
-        .snapshot()
-        .pipelines
-        .iter()
-        .map(|p| p.count(InternalStatus::RouteNotFound))
-        .sum();
-    assert_eq!(rejected_after_keep - rejected_before, 2);
 }

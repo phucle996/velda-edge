@@ -9,7 +9,7 @@ pub type ShadowHandle = TaskHandle;
 
 const SHADOW_MAX_HOTPATH_TASKS: u32 = 1024;
 
-pub fn spawn_shadow_worker(
+pub(super) fn spawn_shadow_worker(
     worker_id: usize,
     core_id: usize,
     cpu_pinning: bool,
@@ -155,8 +155,7 @@ pub fn spawn_shadow_worker(
                     velda_plugin::wait_tasks_idle(&shadow_handle),
                 )
                 .await;
-                velda_sock::socket::global_socket_manager()
-                    .release_shadow_udp(&format!("shadow_probe_worker_{worker_id}"));
+                velda_sock::socket::global_socket_manager().release_shadow_udp(&shadow_id);
             });
         })
         .expect("Failed to spawn shadow worker thread");

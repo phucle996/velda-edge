@@ -87,28 +87,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty_runtime() {
-        let rt = Runtime::empty();
-        assert_eq!(rt.revision, 0);
-        assert_eq!(rt.config.listeners.len(), 0);
-        assert_eq!(rt.config.routes.len(), 0);
-        assert_eq!(rt.route_to_upstream.len(), 0);
-    }
+    fn shared_runtime_swap() {
+        let empty = Runtime::empty();
+        assert_eq!(empty.revision, 0);
+        assert!(empty.config.listeners.is_empty());
+        assert!(empty.route_to_upstream.is_empty());
 
-    #[test]
-    fn atomic_swap() {
-        let initial = Runtime {
+        let shared = new_shared_runtime(Runtime {
             revision: 1,
             ..Default::default()
-        };
-        let shared = new_shared_runtime(initial);
+        });
         assert_eq!(shared.load().revision, 1);
 
-        let updated = Runtime {
+        shared.store(Arc::new(Runtime {
             revision: 2,
             ..Default::default()
-        };
-        shared.store(Arc::new(updated));
+        }));
         assert_eq!(shared.load().revision, 2);
     }
 }

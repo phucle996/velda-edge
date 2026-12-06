@@ -32,7 +32,7 @@ async fn pipe_server_stream_wire(
         .map_err(|_| GrpcOutcome::Timeout)?
 }
 
-pub async fn serve(
+pub(crate) async fn serve(
     req: &L7Request,
     upstream: &Arc<GrpcUdpUpstream>,
     config: &GrpcConfig,
@@ -52,7 +52,6 @@ pub async fn serve(
 
     let mut pipe_res = pipe_server_stream_wire(&client, req, config).await;
 
-    // If upstream QUIC connection dropped or reset, acquire a fresh client and retry once.
     if let Err(ref e) = pipe_res
         && e.is_stale_or_refused()
     {

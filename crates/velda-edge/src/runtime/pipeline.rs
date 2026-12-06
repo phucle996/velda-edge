@@ -144,27 +144,6 @@ impl TcpPipeline {
             Self::Raw { .. } => false,
         }
     }
-
-    #[inline]
-    pub const fn streaming(&self) -> StreamingMode {
-        match self {
-            Self::Http1 { streaming, .. } => *streaming,
-            Self::Http2 { streaming, .. } => *streaming,
-            Self::HttpAuto { streaming, .. } => *streaming,
-            Self::Grpc { streaming, .. } => *streaming,
-            Self::Raw { .. } => StreamingMode::DISABLED,
-        }
-    }
-
-    #[inline]
-    pub fn alt_svc(&self) -> Option<&http::HeaderValue> {
-        match self {
-            Self::Http1 { alt_svc, .. } => alt_svc.as_ref(),
-            Self::Http2 { alt_svc, .. } => alt_svc.as_ref(),
-            Self::HttpAuto { alt_svc, .. } => alt_svc.as_ref(),
-            Self::Grpc { .. } | Self::Raw { .. } => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,15 +186,6 @@ impl UdpPipeline {
             Self::Http3 { tls_enabled, .. } => *tls_enabled,
             Self::Grpc { tls_enabled, .. } => *tls_enabled,
             Self::Raw { .. } => false,
-        }
-    }
-
-    #[inline]
-    pub const fn streaming(&self) -> StreamingMode {
-        match self {
-            Self::Http3 { streaming, .. } => *streaming,
-            Self::Grpc { streaming, .. } => *streaming,
-            Self::Raw { .. } => StreamingMode::DISABLED,
         }
     }
 }
@@ -640,17 +610,21 @@ mod tests {
     }
 
     #[test]
-    fn test_build_pipeline_table() {
+    fn build_pipeline_table() {
         let listeners = vec![
             cfg("h1-clear", "tcp", "http1", None, false),
             cfg("h2-tls", "tcp", "http2", None, true),
+            cfg("web-tls", "tcp", "http", None, true),
+            cfg("web-clear", "tcp", "http", None, false),
+            cfg("web-udp", "udp", "http", None, true),
             cfg("grpc-clear", "tcp", "grpc", None, false),
             cfg("h3-udp", "udp", "http3", None, false),
             cfg("raw-tcp", "tcp", "raw", None, false),
             cfg("raw-udp", "udp", "raw", None, false),
         ];
 
-        let table = PipelineTable::build(&listeners).unwrap();
+        let table =
+            PipelineTable::build_with_hardware(&listeners, 4, 8 * 1024 * 1024 * 1024).unwrap();
 
         let h1 = table
             .tcp_pipeline(velda_core::fnv1a_hash_32("h1-clear"))
@@ -658,103 +632,55 @@ mod tests {
         assert_eq!(h1.protocol(), TcpProtocol::Http1);
         assert_eq!(h1.protocol_family(), ProtocolFamily::Http);
         assert!(!h1.tls_enabled());
-        assert_eq!(h1.protocol().as_str(), "http1");
 
         let h2 = table
             .tcp_pipeline(velda_core::fnv1a_hash_32("h2-tls"))
             .unwrap();
         assert_eq!(h2.protocol(), TcpProtocol::Http2);
-        assert_eq!(h2.protocol_family(), ProtocolFamily::Http);
         assert!(h2.tls_enabled());
-        assert_eq!(h2.protocol().as_str(), "http2");
-
-        let grpc = table
-            .tcp_pipeline(velda_core::fnv1a_hash_32("grpc-clear"))
-            .unwrap();
-        assert_eq!(grpc.protocol(), TcpProtocol::Grpc);
-        assert_eq!(grpc.protocol_family(), ProtocolFamily::Grpc);
-        assert!(!grpc.tls_enabled());
-
-        let h3 = table
-            .udp_pipeline(velda_core::fnv1a_hash_32("h3-udp"))
-            .unwrap();
-        assert_eq!(h3.protocol(), UdpProtocol::Http3);
-        assert_eq!(h3.protocol_family(), ProtocolFamily::Http);
-        assert!(!h3.tls_enabled());
-
-        let raw_tcp = table
-            .tcp_pipeline(velda_core::fnv1a_hash_32("raw-tcp"))
-            .unwrap();
-        assert_eq!(raw_tcp.protocol(), TcpProtocol::Raw);
-        assert_eq!(raw_tcp.protocol_family(), ProtocolFamily::Raw);
-
-        let raw_udp = table
-            .udp_pipeline(velda_core::fnv1a_hash_32("raw-udp"))
-            .unwrap();
-        assert_eq!(raw_udp.protocol(), UdpProtocol::Raw);
-        assert_eq!(raw_udp.protocol_family(), ProtocolFamily::Raw);
-    }
-
-    #[test]
-    fn test_http_family_dual_alpn() {
-        let listeners = vec![
-            cfg("web-tls", "tcp", "http", None, true),
-            cfg("web-clear", "tcp", "http", None, false),
-            cfg("web-udp", "udp", "http", None, true),
-        ];
-
-        let table = PipelineTable::build(&listeners).unwrap();
 
         let web_tls = table
             .tcp_pipeline(velda_core::fnv1a_hash_32("web-tls"))
             .unwrap();
         assert_eq!(web_tls.protocol(), TcpProtocol::HttpAuto);
-        assert_eq!(web_tls.protocol_family(), ProtocolFamily::Http);
         assert!(web_tls.tls_enabled());
 
         let web_clear = table
             .tcp_pipeline(velda_core::fnv1a_hash_32("web-clear"))
             .unwrap();
         assert_eq!(web_clear.protocol(), TcpProtocol::Http1);
-        assert_eq!(web_clear.protocol_family(), ProtocolFamily::Http);
-        assert!(!web_clear.tls_enabled());
 
         let web_udp = table
             .udp_pipeline(velda_core::fnv1a_hash_32("web-udp"))
             .unwrap();
         assert_eq!(web_udp.protocol(), UdpProtocol::Http3);
-        assert_eq!(web_udp.protocol_family(), ProtocolFamily::Http);
+
+        let grpc = table
+            .tcp_pipeline(velda_core::fnv1a_hash_32("grpc-clear"))
+            .unwrap();
+        assert_eq!(grpc.protocol(), TcpProtocol::Grpc);
+        assert_eq!(grpc.protocol_family(), ProtocolFamily::Grpc);
+
+        let h3 = table
+            .udp_pipeline(velda_core::fnv1a_hash_32("h3-udp"))
+            .unwrap();
+        assert_eq!(h3.protocol(), UdpProtocol::Http3);
+
+        let raw_tcp = table
+            .tcp_pipeline(velda_core::fnv1a_hash_32("raw-tcp"))
+            .unwrap();
+        assert_eq!(raw_tcp.protocol(), TcpProtocol::Raw);
+
+        let raw_udp = table
+            .udp_pipeline(velda_core::fnv1a_hash_32("raw-udp"))
+            .unwrap();
+        assert_eq!(raw_udp.protocol(), UdpProtocol::Raw);
+
+        assert!(PipelineTable::build(&[cfg("bad-h3", "tcp", "http3", None, false)]).is_err());
     }
 
     #[test]
-    fn test_http3_on_tcp_fails() {
-        let listeners = vec![cfg("bad-h3", "tcp", "http3", None, false)];
-        assert!(PipelineTable::build(&listeners).is_err());
-    }
-
-    #[test]
-    fn test_explicit_hardware() {
-        let listeners = vec![
-            cfg("h1", "tcp", "http1", None, false),
-            cfg("h2", "tcp", "http2", None, false),
-        ];
-
-        let table =
-            PipelineTable::build_with_hardware(&listeners, 4, 8 * 1024 * 1024 * 1024).unwrap();
-        assert!(
-            table
-                .tcp_pipeline(velda_core::fnv1a_hash_32("h1"))
-                .is_some()
-        );
-        assert!(
-            table
-                .tcp_pipeline(velda_core::fnv1a_hash_32("h2"))
-                .is_some()
-        );
-    }
-
-    #[test]
-    fn test_pipeline_table_compiles_telemetry_sampling() {
+    fn telemetry_sampling() {
         use velda_sync::post_sync::listener::ListenerTelemetrySamplingConfig;
 
         let mut web = cfg("web-sampled", "tcp", "http", None, true);

@@ -3,7 +3,7 @@ use serde_json::Value;
 use crate::error::PluginError;
 use crate::pre_upstream::ja4_filter::config::{Ja4FilterConfig, parse_ja4_entry};
 
-pub fn validate_ja4_filter_config(
+pub(crate) fn validate_ja4_filter_config(
     plugin_id: &str,
     raw_config: &Value,
 ) -> Result<Value, PluginError> {

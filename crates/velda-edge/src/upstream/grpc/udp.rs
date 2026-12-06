@@ -188,36 +188,33 @@ impl GrpcUdpUpstream {
                 continue;
             }
 
-            if !self
+            if self
                 .pool
                 .has_headroom_for_lane(&addr, lane, self.max_concurrent_streams)
             {
-                let sni = Arc::clone(&self.target_sni);
-                let quic_tls = Arc::clone(&self.quic_config);
+                continue;
+            }
+            let sni = Arc::clone(&self.target_sni);
+            let quic_tls = Arc::clone(&self.quic_config);
 
-                match velda_grpc::udp::client::connector::connect(
-                    addr.0,
-                    addr.1,
-                    &sni,
-                    config,
-                    (*quic_tls).clone(),
-                    driver_runtime,
-                )
-                .await
-                {
-                    Ok(fresh) => {
-                        let res = GrpcUdpClientResource::new(fresh);
-                        self.pool.register_warmed_to_lane(
-                            addr,
-                            lane,
-                            res,
-                            self.max_concurrent_streams,
-                        );
-                        tracing::debug!(endpoint = ?addr, lane, "Shadow Worker pre-warmed gRPC UDP connection");
-                    }
-                    Err(e) => {
-                        tracing::debug!(endpoint = ?addr, lane, error = %e, "Shadow Worker pre-warm connect failed for gRPC UDP");
-                    }
+            match velda_grpc::udp::client::connector::connect(
+                addr.0,
+                addr.1,
+                &sni,
+                config,
+                (*quic_tls).clone(),
+                driver_runtime,
+            )
+            .await
+            {
+                Ok(fresh) => {
+                    let res = GrpcUdpClientResource::new(fresh);
+                    self.pool
+                        .register_warmed_to_lane(addr, lane, res, self.max_concurrent_streams);
+                    tracing::debug!(endpoint = ?addr, lane, "Shadow Worker pre-warmed gRPC UDP connection");
+                }
+                Err(e) => {
+                    tracing::debug!(endpoint = ?addr, lane, error = %e, "Shadow Worker pre-warm connect failed for gRPC UDP");
                 }
             }
         }

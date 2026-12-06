@@ -41,11 +41,6 @@ impl PluginTable {
     pub fn get_plan(&self, route_id: u16) -> &Arc<RoutePluginPlan> {
         self.routes.get(&route_id).unwrap_or(&self.empty_plan)
     }
-
-    #[inline(always)]
-    pub fn has_plugins(&self, route_id: u16) -> bool {
-        self.routes.get(&route_id).is_some_and(|p| !p.is_empty())
-    }
 }
 
 pub fn build_plugin_table(
@@ -154,16 +149,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_empty_plugin_table() {
-        let table = PluginTable::empty();
-        let non_existent = 999;
-        assert!(!table.has_plugins(non_existent));
-        assert!(table.get_plan(non_existent).is_empty());
-        assert!(table.background_plugins.is_empty());
-    }
-
-    #[test]
-    fn test_build_plugin_table_retains_weighted_background_plugins() {
+    fn background_plugins() {
         let probe_sock = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let probe_addr = probe_sock.local_addr().unwrap();
         drop(probe_sock);
@@ -188,7 +174,7 @@ mod tests {
     }
 
     #[test]
-    fn test_build_plugin_table_supports_multi_instance_id_and_kind_across_all_phases() {
+    fn route_plugin_plans() {
         use velda_core::StreamingMode;
         use velda_sync::post_sync::listener::{
             ListenerApplicationConfig, ListenerConfig, ListenerTransportConfig,
@@ -355,6 +341,8 @@ mod tests {
             "canary-payments"
         );
         assert!(plan_payments.post_response_hooks.is_none());
+
+        assert!(table.get_plan(999).is_empty());
 
         let dup = vec![plugins[0].clone(), plugins[0].clone()];
         assert!(

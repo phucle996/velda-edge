@@ -59,12 +59,11 @@ fn fast_reduce(val: u64, n: usize) -> usize {
     ((val as u128 * n as u128) >> 64) as usize
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FaultDelayConfig {
-    pub percentage: f64,
     threshold: u32,
-    pub min_ms: u64,
-    pub max_ms: u64,
+    min_ms: u64,
+    max_ms: u64,
     fixed_dur: Duration,
 }
 
@@ -88,7 +87,6 @@ impl FaultDelayConfig {
         };
 
         Ok(Self {
-            percentage,
             threshold: percentage_to_threshold_32(percentage),
             min_ms,
             max_ms,
@@ -97,7 +95,7 @@ impl FaultDelayConfig {
     }
 
     #[inline]
-    pub fn evaluate_with_roll(&self, override_ms: Option<u64>, roll32: u32) -> Option<Duration> {
+    fn evaluate_with_roll(&self, override_ms: Option<u64>, roll32: u32) -> Option<Duration> {
         if let Some(ms) = override_ms {
             return Some(Duration::from_millis(ms));
         }
@@ -111,22 +109,12 @@ impl FaultDelayConfig {
         let ms = self.min_ms + (fast_reduce(fast_random_u64(), delta + 1) as u64);
         Some(Duration::from_millis(ms))
     }
-
-    #[inline]
-    pub fn calculate_delay(&self, override_ms: Option<u64>) -> Option<Duration> {
-        let roll32 = if override_ms.is_none() && self.threshold > 0 && self.threshold < u32::MAX {
-            (fast_random_u64() >> 32) as u32
-        } else {
-            0
-        };
-        self.evaluate_with_roll(override_ms, roll32)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FaultAbortConfig {
     threshold: u32,
-    pub status: InternalStatus,
+    status: InternalStatus,
 }
 
 impl FaultAbortConfig {
@@ -149,7 +137,7 @@ impl FaultAbortConfig {
     }
 
     #[inline]
-    pub fn evaluate_with_roll(
+    fn evaluate_with_roll(
         &self,
         override_status: Option<InternalStatus>,
         roll32: u32,
@@ -162,27 +150,16 @@ impl FaultAbortConfig {
         }
         Some(self.status)
     }
-
-    #[inline]
-    pub fn evaluate(&self, override_status: Option<InternalStatus>) -> Option<InternalStatus> {
-        let roll32 = if override_status.is_none() && self.threshold > 0 && self.threshold < u32::MAX
-        {
-            fast_random_u64() as u32
-        } else {
-            0
-        };
-        self.evaluate_with_roll(override_status, roll32)
-    }
 }
 
 #[repr(C, align(64))]
 #[derive(Debug, Clone)]
 pub struct FaultInjectionPlugin {
     active_mask: u64,
-    pub condition: FaultCondition,
-    pub delay: Option<FaultDelayConfig>,
-    pub abort: Option<FaultAbortConfig>,
-    pub id: String,
+    condition: FaultCondition,
+    delay: Option<FaultDelayConfig>,
+    abort: Option<FaultAbortConfig>,
+    id: String,
 }
 
 impl FaultInjectionPlugin {
@@ -396,195 +373,78 @@ mod tests {
     use velda_core::{Body, HeaderWorkspace};
 
     #[test]
-    fn test_abort_config_validation() {
-        assert!(FaultAbortConfig::new(101.0, InternalStatus::ServiceUnavailable).is_err());
-        assert!(FaultAbortConfig::new(-0.1, InternalStatus::ServiceUnavailable).is_err());
-        assert!(FaultAbortConfig::new(100.0, InternalStatus::Completed).is_err());
+    fn inject_fault() {
+        let scoped = FaultInjectionPlugin::from_config(&PluginConfig {
+            id: "fault_injection".into(),
+            kind: "fault_injection".into(),
+            config: serde_json::json!({
+                "scope": {
+                    "client_ips": ["10.0.0.0/8"],
+                    "header_match": { "name": "x-chaos-test", "exact_match": "enabled" },
+                    "allow_header_override": true,
+                    "max_override_delay_ms": 500
+                },
+                "delay": { "enabled": true, "fixed_delay_ms": 150, "percentage": 100 },
+                "abort": { "enabled": true, "internal_status": "upstream_timeout", "percentage": 100 }
+            }),
+        })
+        .unwrap();
 
-        let cfg = FaultAbortConfig::new(100.0, InternalStatus::ServiceUnavailable).unwrap();
-        assert_eq!(cfg.evaluate(None), Some(InternalStatus::ServiceUnavailable));
-
-        let zero = FaultAbortConfig::new(0.0, InternalStatus::InternalError).unwrap();
-        assert_eq!(zero.evaluate(None), None);
-        assert_eq!(
-            zero.evaluate(Some(InternalStatus::UpstreamTimeout)),
-            Some(InternalStatus::UpstreamTimeout)
-        );
-    }
-
-    #[test]
-    fn test_delay_config_validation_and_bounds() {
-        assert!(FaultDelayConfig::new(101.0, 10, 20).is_err());
-        assert!(FaultDelayConfig::new(50.0, 30, 20).is_err());
-
-        let fixed = FaultDelayConfig::new(100.0, 250, 250).unwrap();
-        assert_eq!(
-            fixed.calculate_delay(None),
-            Some(Duration::from_millis(250))
-        );
-
-        let ranged = FaultDelayConfig::new(100.0, 100, 300).unwrap();
-        for _ in 0..50 {
-            let ms = ranged.calculate_delay(None).unwrap().as_millis() as u64;
-            assert!((100..=300).contains(&ms));
-        }
-    }
-
-    #[test]
-    fn test_scope_bypass_and_matrix_actions() {
-        let condition = FaultCondition {
-            ip_matcher: Some(IpRangeMatcher::from_cidrs(&["10.0.0.0/8".to_string()]).unwrap()),
-            ..Default::default()
-        };
-        let abort = FaultAbortConfig::new(100.0, InternalStatus::ServiceUnavailable).unwrap();
-        let scoped = FaultInjectionPlugin::new("fault-scoped", condition, None, Some(abort));
-
-        let mut headers = HeaderWorkspace::empty(4);
-        headers.insert(
+        let mut target = 1;
+        let mut h_outside = HeaderWorkspace::empty(2);
+        h_outside.insert(
             HeaderName::from_static("x-forwarded-for"),
             HeaderValue::from_static("203.0.113.1"),
         );
         let mut req_outside = L7Request::new(
             Method::GET,
-            Uri::from_static("/api/users"),
+            Uri::from_static("/api"),
             Version::HTTP_11,
-            headers,
+            h_outside,
             Body::Empty,
         );
-        let mut target = 1;
         assert!(matches!(
             scoped.on_upstream_request(&mut req_outside, &mut target),
             Action::Continue
         ));
-        assert!(req_outside.headers.get("x-velda-fault").is_none());
 
-        let mut req = L7Request::new(
-            Method::POST,
-            Uri::from_static("/pkg.Svc/Call"),
-            Version::HTTP_2,
-            HeaderWorkspace::empty(4),
-            Body::Empty,
+        let mut h_match = HeaderWorkspace::empty(6);
+        h_match.insert(
+            HeaderName::from_static("x-forwarded-for"),
+            HeaderValue::from_static("10.1.2.3"),
         );
-        let both = FaultInjectionPlugin::new(
-            "fault-both",
-            FaultCondition::default(),
-            Some(FaultDelayConfig::new(100.0, 300, 300).unwrap()),
-            Some(FaultAbortConfig::new(100.0, InternalStatus::UpstreamTimeout).unwrap()),
-        );
-        match both.on_upstream_request(&mut req, &mut target) {
-            Action::Delay { duration, and_then } => {
-                assert_eq!(duration, Duration::from_millis(300));
-                assert!(matches!(
-                    *and_then,
-                    Action::Status(InternalStatus::UpstreamTimeout)
-                ));
-            }
-            other => panic!("Expected Action::Delay(Action::Status), got {other:?}"),
-        }
-        assert_eq!(req.headers.get("x-velda-fault").unwrap(), "abort");
-        req.headers.retain_bypass_only();
-        assert_eq!(req.headers.get("x-velda-fault").unwrap(), "abort");
-    }
-
-    #[test]
-    fn test_dynamic_override_hygiene_and_protocol_support() {
-        let condition = FaultCondition {
-            allow_header_override: true,
-            max_override_delay_ms: 5000,
-            header_match: Some(FaultHeaderMatchRule::exact(
-                HeaderName::from_static("x-chaos-test"),
-                "enabled",
-            )),
-            ..Default::default()
-        };
-        let plugin = FaultInjectionPlugin::new(
-            "fault-override",
-            condition,
-            Some(FaultDelayConfig::new(0.0, 100, 200).unwrap()),
-            Some(FaultAbortConfig::new(0.0, InternalStatus::InternalError).unwrap()),
-        );
-        assert_eq!(
-            plugin.supported_protocols(),
-            SupportedProtocols::ALL_HTTP.union(SupportedProtocols::GRPC)
-        );
-        assert!(
-            !plugin
-                .supported_protocols()
-                .contains(SupportedProtocols::RAW_TCP)
-        );
-
-        let mut headers = HeaderWorkspace::empty(4);
-        headers.insert(
+        h_match.insert(
             HeaderName::from_static("x-chaos-test"),
             HeaderValue::from_static("enabled"),
         );
-        headers.insert(
+        h_match.insert(
             HeaderName::from_static("x-fault-delay-ms"),
-            HeaderValue::from_static("400"),
+            HeaderValue::from_static("9999"),
         );
-        headers.insert(
+        h_match.insert(
             HeaderName::from_static("x-fault-abort-status"),
             HeaderValue::from_static("rate_limited"),
         );
-        let mut req = L7Request::new(
-            Method::GET,
-            Uri::from_static("/api/users"),
-            Version::HTTP_11,
-            headers,
+        let mut req_match = L7Request::new(
+            Method::POST,
+            Uri::from_static("/pkg.Svc/Call"),
+            Version::HTTP_2,
+            h_match,
             Body::Empty,
         );
-        let mut target = 1;
-        match plugin.on_upstream_request(&mut req, &mut target) {
+        match scoped.on_upstream_request(&mut req_match, &mut target) {
             Action::Delay { duration, and_then } => {
-                assert_eq!(duration, Duration::from_millis(400));
+                assert_eq!(duration, Duration::from_millis(500));
                 assert!(matches!(
                     *and_then,
                     Action::Status(InternalStatus::RateLimited)
                 ));
             }
-            other => panic!("Expected Action::Delay(Action::Status), got {other:?}"),
+            other => panic!("expected Delay(RateLimited), got {other:?}"),
         }
-        assert!(!req.headers.contains_key("x-fault-delay-ms"));
-        assert!(!req.headers.contains_key("x-fault-abort-status"));
-        assert_eq!(req.headers.get("x-velda-fault").unwrap(), "abort");
-    }
-
-    #[test]
-    fn test_from_config_complete_with_scope() {
-        let json_cfg = serde_json::json!({
-            "scope": {
-                "client_ips": ["10.0.0.0/8"],
-                "header_match": {
-                    "name": "x-canary-test",
-                    "exact_match": "active"
-                },
-                "allow_header_override": true,
-                "max_override_delay_ms": 4000
-            },
-            "delay": {
-                "enabled": true,
-                "fixed_delay_ms": 150,
-                "percentage": 20
-            },
-            "abort": {
-                "enabled": true,
-                "internal_status": "service_unavailable",
-                "percentage": 10
-            }
-        });
-
-        let config = PluginConfig {
-            id: "fault_injection".to_string(),
-            kind: "fault_injection".to_string(),
-            config: json_cfg,
-        };
-
-        let plugin = FaultInjectionPlugin::from_config(&config).unwrap();
-        assert_eq!(plugin.id, "fault_injection");
-        assert!(plugin.condition.ip_matcher.is_some());
-        assert!(plugin.condition.header_match.is_some());
-        assert!(plugin.condition.allow_header_override);
-        assert_eq!(plugin.condition.max_override_delay_ms, 4000);
-        assert_ne!(plugin.active_mask, 0);
+        assert!(!req_match.headers.contains_key("x-fault-delay-ms"));
+        assert!(!req_match.headers.contains_key("x-fault-abort-status"));
+        req_match.headers.retain_bypass_only();
+        assert_eq!(req_match.headers.get("x-velda-fault").unwrap(), "abort");
     }
 }

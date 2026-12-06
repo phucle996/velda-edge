@@ -55,7 +55,7 @@ async fn pipe_buffered_udp(
         .map_err(|_| GrpcOutcome::Timeout)?
 }
 
-pub async fn serve(
+pub(crate) async fn serve(
     mut server_stream: GrpcServerStream,
     upstream: &Arc<GrpcUdpUpstream>,
     config: &GrpcConfig,

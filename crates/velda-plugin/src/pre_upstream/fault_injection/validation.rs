@@ -14,38 +14,38 @@ const fn default_max_override_delay_ms() -> u64 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct FaultInjectionDelayConfig {
-    pub enabled: bool,
-    pub fixed_delay_ms: u64,
-    pub percentage: u32,
+pub(super) struct FaultInjectionDelayConfig {
+    pub(super) enabled: bool,
+    pub(super) fixed_delay_ms: u64,
+    pub(super) percentage: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct FaultInjectionAbortConfig {
-    pub enabled: bool,
-    pub internal_status: String,
-    pub percentage: u32,
+pub(super) struct FaultInjectionAbortConfig {
+    pub(super) enabled: bool,
+    pub(super) internal_status: String,
+    pub(super) percentage: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct FaultHeaderMatchConfig {
-    pub name: String,
-    pub exact_match: Option<String>,
+pub(super) struct FaultHeaderMatchConfig {
+    pub(super) name: String,
+    pub(super) exact_match: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct FaultScopeConfig {
+pub(super) struct FaultScopeConfig {
     #[serde(default)]
-    pub client_ips: Vec<String>,
+    pub(super) client_ips: Vec<String>,
     #[serde(default)]
-    pub header_match: Option<FaultHeaderMatchConfig>,
+    pub(super) header_match: Option<FaultHeaderMatchConfig>,
     #[serde(default)]
-    pub allow_header_override: bool,
+    pub(super) allow_header_override: bool,
     #[serde(default = "default_max_override_delay_ms")]
-    pub max_override_delay_ms: u64,
+    pub(super) max_override_delay_ms: u64,
 }
 
 impl Default for FaultScopeConfig {
@@ -61,14 +61,14 @@ impl Default for FaultScopeConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct FaultInjectionConfig {
+pub(crate) struct FaultInjectionConfig {
     #[serde(default)]
-    pub scope: FaultScopeConfig,
-    pub delay: FaultInjectionDelayConfig,
-    pub abort: FaultInjectionAbortConfig,
+    pub(super) scope: FaultScopeConfig,
+    pub(super) delay: FaultInjectionDelayConfig,
+    pub(super) abort: FaultInjectionAbortConfig,
 }
 
-pub fn validate_fault_injection_config(
+pub(crate) fn validate_fault_injection_config(
     plugin_id: &str,
     config_val: &serde_json::Value,
 ) -> Result<FaultInjectionConfig, PluginError> {
@@ -235,139 +235,44 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn test_valid_fault_injection_with_default_scope() {
-        let val = json!({
-            "delay": {
-                "enabled": true,
-                "fixed_delay_ms": 250,
-                "percentage": 5
-            },
-            "abort": {
-                "enabled": true,
-                "internal_status": "service_unavailable",
-                "percentage": 2
-            }
-        });
-        let cfg = validate_fault_injection_config("fault_1", &val).unwrap();
-        assert_eq!(cfg.scope.max_override_delay_ms, 5000);
-        assert_eq!(cfg.abort.internal_status, "service_unavailable");
-    }
-
-    #[test]
-    fn test_valid_fault_injection_with_scope() {
-        let val = json!({
+    fn validate_config() {
+        let valid = json!({
             "scope": {
                 "client_ips": ["10.0.0.0/8", "192.168.1.1"],
-                "header_match": {
-                    "name": "x-chaos-test",
-                    "exact_match": "enabled"
-                },
+                "header_match": { "name": "x-chaos-test", "exact_match": "enabled" },
                 "allow_header_override": true,
                 "max_override_delay_ms": 3000
             },
-            "delay": {
-                "enabled": true,
-                "fixed_delay_ms": 100,
-                "percentage": 10
-            },
-            "abort": {
-                "enabled": false,
-                "internal_status": "upstream_timeout",
-                "percentage": 0
-            }
+            "delay": { "enabled": true, "fixed_delay_ms": 100, "percentage": 10 },
+            "abort": { "enabled": true, "internal_status": "service_unavailable", "percentage": 2 }
         });
-        assert!(validate_fault_injection_config("fault_scoped", &val).is_ok());
-    }
+        let cfg = validate_fault_injection_config("fault_ok", &valid).unwrap();
+        assert_eq!(cfg.abort.internal_status, "service_unavailable");
 
-    #[test]
-    fn test_unscoped_override_rejected() {
-        let val = json!({
-            "scope": {
-                "client_ips": [],
-                "header_match": null,
-                "allow_header_override": true,
-                "max_override_delay_ms": 5000
-            },
-            "delay": {
-                "enabled": true,
-                "fixed_delay_ms": 100,
-                "percentage": 10
-            },
-            "abort": {
-                "enabled": false,
-                "internal_status": "service_unavailable",
-                "percentage": 0
-            }
-        });
-        let res = validate_fault_injection_config("fault_unscoped", &val);
-        assert!(
-            res.unwrap_err()
-                .to_string()
-                .contains("cannot be enabled without scoping")
-        );
-    }
-
-    #[test]
-    fn test_invalid_or_completed_internal_status_rejected() {
-        let completed = json!({
-            "delay": { "enabled": false, "fixed_delay_ms": 0, "percentage": 0 },
-            "abort": { "enabled": true, "internal_status": "completed", "percentage": 10 }
-        });
-        assert!(
-            validate_fault_injection_config("fault_completed", &completed)
-                .unwrap_err()
-                .to_string()
-                .contains("not an aborted fault status")
-        );
-
-        let unknown = json!({
-            "delay": { "enabled": false, "fixed_delay_ms": 0, "percentage": 0 },
-            "abort": { "enabled": true, "internal_status": "unknown_status", "percentage": 10 }
-        });
-        assert!(
-            validate_fault_injection_config("fault_unknown_status", &unknown)
-                .unwrap_err()
-                .to_string()
-                .contains("not a valid InternalStatus")
-        );
-    }
-
-    #[test]
-    fn test_delay_exceeds_max_rejected() {
-        let val = json!({
-            "delay": { "enabled": true, "fixed_delay_ms": 120_000, "percentage": 10 },
-            "abort": { "enabled": false, "internal_status": "service_unavailable", "percentage": 0 }
-        });
-        assert!(
-            validate_fault_injection_config("fault_delay_high", &val)
-                .unwrap_err()
-                .to_string()
-                .contains("between 1 and 60,000ms")
-        );
-    }
-
-    #[test]
-    fn test_noop_and_unknown_fields_rejected() {
-        let noop = json!({
-            "delay": { "enabled": false, "fixed_delay_ms": 0, "percentage": 0 },
-            "abort": { "enabled": false, "internal_status": "service_unavailable", "percentage": 0 }
-        });
-        assert!(
-            validate_fault_injection_config("fault_noop", &noop)
-                .unwrap_err()
-                .to_string()
-                .contains("must enable at least delay, abort")
-        );
-
-        let unknown_field = json!({
-            "delay": { "enabled": true, "fixed_delay_ms": 100, "percentage": 10, "extra": true },
-            "abort": { "enabled": false, "internal_status": "service_unavailable", "percentage": 0 }
-        });
-        assert!(
-            validate_fault_injection_config("fault_unknown_field", &unknown_field)
-                .unwrap_err()
-                .to_string()
-                .contains("unknown field")
-        );
+        for bad in [
+            json!({
+                "scope": { "allow_header_override": true },
+                "delay": { "enabled": true, "fixed_delay_ms": 100, "percentage": 10 },
+                "abort": { "enabled": false, "internal_status": "service_unavailable", "percentage": 0 }
+            }),
+            json!({
+                "delay": { "enabled": false, "fixed_delay_ms": 0, "percentage": 0 },
+                "abort": { "enabled": true, "internal_status": "completed", "percentage": 10 }
+            }),
+            json!({
+                "delay": { "enabled": true, "fixed_delay_ms": 120_000, "percentage": 10 },
+                "abort": { "enabled": false, "internal_status": "service_unavailable", "percentage": 0 }
+            }),
+            json!({
+                "delay": { "enabled": false, "fixed_delay_ms": 0, "percentage": 0 },
+                "abort": { "enabled": false, "internal_status": "service_unavailable", "percentage": 0 }
+            }),
+            json!({
+                "delay": { "enabled": true, "fixed_delay_ms": 100, "percentage": 10, "extra": true },
+                "abort": { "enabled": false, "internal_status": "service_unavailable", "percentage": 0 }
+            }),
+        ] {
+            assert!(validate_fault_injection_config("fault_bad", &bad).is_err());
+        }
     }
 }

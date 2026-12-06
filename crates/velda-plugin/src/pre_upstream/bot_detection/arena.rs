@@ -181,9 +181,8 @@ impl L2Shard {
                     slot.strike = next;
                     slot.last_tick_100ms = now_tick_100ms;
                     return (next, true);
-                } else {
-                    return (decayed, decayed > 0);
                 }
+                return (decayed, decayed > 0);
             }
         }
 
@@ -221,7 +220,7 @@ impl L2Shard {
     }
 }
 
-pub(crate) struct EscalationArena {
+pub(super) struct EscalationArena {
     l1: L1BitFilter,
     shards: Box<[Mutex<L2Shard>]>,
     window_ticks_100ms: u32,
@@ -239,7 +238,7 @@ impl std::fmt::Debug for EscalationArena {
 }
 
 impl EscalationArena {
-    pub(crate) fn new(cfg: &BotEscalationConfig) -> Self {
+    pub(super) fn new(cfg: &BotEscalationConfig) -> Self {
         let now_tick = monotonic_tick_100ms();
         let per_shard = (cfg.max_entries / NUM_SHARDS).max(SET_WAYS);
         let shards = (0..NUM_SHARDS)
@@ -255,7 +254,7 @@ impl EscalationArena {
     }
 
     #[inline]
-    pub(crate) fn observe(
+    pub(super) fn observe(
         &self,
         client_ip: u128,
         ja4: u64,
@@ -295,7 +294,7 @@ impl EscalationArena {
 }
 
 #[inline(always)]
-pub(crate) fn monotonic_tick_100ms() -> u64 {
+pub(super) fn monotonic_tick_100ms() -> u64 {
     velda_core::clock::now_unix_nanos() / 100_000_000
 }
 

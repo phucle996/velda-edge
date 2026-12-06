@@ -111,74 +111,47 @@ mod tests {
     }
 
     #[test]
-    fn test_ja4_filter_denies_matching_string_and_hex() {
+    fn filter_ja4() {
         let fp_str = "t13d1516h2_8daaf6152771_e5627efa2ab1";
         let fp_id = ja4_fingerprint_id(fp_str);
         let hex_id = 0xdead_beef_cafe_babe_u64;
 
-        let cfg = PluginConfig {
-            id: "ja4_filter".to_string(),
-            kind: "ja4_filter".to_string(),
-            config: json!({
-                "deny": [fp_str, format!("0x{hex_id:x}")]
-            }),
-        };
-
-        let plugin = Ja4FilterPlugin::from_config(&cfg).unwrap();
+        let plugin = Ja4FilterPlugin::from_config(&PluginConfig {
+            id: "ja4_filter".into(),
+            kind: "ja4_filter".into(),
+            config: json!({ "deny": [fp_str, format!("0x{hex_id:x}")] }),
+        })
+        .unwrap();
         let mut target = 0u32;
 
-        let mut req1 = make_req(true, fp_id);
-        assert!(matches!(
-            plugin.on_upstream_request(&mut req1, &mut target),
-            Action::Status(InternalStatus::IpBlocked)
-        ));
-
-        let mut req2 = make_req(true, hex_id);
-        assert!(matches!(
-            plugin.on_upstream_request(&mut req2, &mut target),
-            Action::Status(InternalStatus::IpBlocked)
-        ));
-
-        let mut req3 = make_req(
-            true,
-            ja4_fingerprint_id("t13d1516h2_000000000000_000000000000"),
-        );
-        assert!(matches!(
-            plugin.on_upstream_request(&mut req3, &mut target),
-            Action::Continue
-        ));
-
-        let mut req_plain = make_req(false, 0);
-        assert!(matches!(
-            plugin.on_upstream_request(&mut req_plain, &mut target),
-            Action::Continue
-        ));
-
-        let mut req_tls_missing = make_req(true, 0);
-        assert!(matches!(
-            plugin.on_upstream_request(&mut req_tls_missing, &mut target),
-            Action::Status(InternalStatus::IpBlocked)
-        ));
-    }
-
-    #[test]
-    fn test_ja4_filter_large_list_binary_search() {
-        let mut ids = Vec::new();
-        for i in 1..=64u64 {
-            ids.push(i * 1000 + 7);
+        for (is_tls, ja4, expect_block) in [
+            (true, fp_id, true),
+            (true, hex_id, true),
+            (true, 0, true),
+            (
+                true,
+                ja4_fingerprint_id("t13d1516h2_000000000000_000000000000"),
+                false,
+            ),
+            (false, 0, false),
+        ] {
+            let mut req = make_req(is_tls, ja4);
+            let act = plugin.on_upstream_request(&mut req, &mut target);
+            assert_eq!(
+                matches!(act, Action::Status(InternalStatus::IpBlocked)),
+                expect_block
+            );
         }
-        let plugin = Ja4FilterPlugin::new("ja4-large", ids);
-        let mut target = 0u32;
 
+        let large = Ja4FilterPlugin::new("ja4-large", (1..=64u64).map(|i| i * 1000 + 7).collect());
         let mut req_hit = make_req(true, 32_007);
         assert!(matches!(
-            plugin.on_upstream_request(&mut req_hit, &mut target),
+            large.on_upstream_request(&mut req_hit, &mut target),
             Action::Status(InternalStatus::IpBlocked)
         ));
-
         let mut req_miss = make_req(true, 32_008);
         assert!(matches!(
-            plugin.on_upstream_request(&mut req_miss, &mut target),
+            large.on_upstream_request(&mut req_miss, &mut target),
             Action::Continue
         ));
     }

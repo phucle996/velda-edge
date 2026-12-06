@@ -15,4 +15,3 @@ pub use lb::{EdgeUpstream, LbAlgorithm};
 pub use raw::{TcpUpstream, UdpUpstream};
 pub use rdma::{RdmaClientResource, RdmaLease, RdmaUpstream};
 pub use table::{GrpcUpstream, HttpUpstream, RawUpstream, SubUpstreamTable, UpstreamTable};
-pub use velda_upstream::AdaptiveConcurrencyGate;

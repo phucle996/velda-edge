@@ -142,7 +142,7 @@ async fn pipe_buffered_wire(
     }
 }
 
-pub async fn serve(
+pub(crate) async fn serve(
     mut server_stream: GrpcServerStream,
     upstream: &Arc<GrpcRdmaUpstream>,
     config: &GrpcConfig,

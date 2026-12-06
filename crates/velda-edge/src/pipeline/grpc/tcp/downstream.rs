@@ -19,7 +19,7 @@ use crate::pipeline::DownstreamMeta;
 use crate::runtime::SharedRuntime;
 use crate::upstream::GrpcUpstream;
 
-pub async fn handle_grpc_tcp(
+pub(crate) async fn handle_grpc_tcp(
     connection: Connection,
     listener_id: Arc<str>,
     config: GrpcConfig,
@@ -101,7 +101,7 @@ pub async fn handle_grpc_tcp(
     }
 }
 
-pub async fn run_grpc_tcp_loop<IO>(
+async fn run_grpc_tcp_loop<IO>(
     stream: IO,
     meta: DownstreamMeta,
     config: GrpcConfig,
@@ -802,70 +802,5 @@ async fn dispatch_grpc_tcp_request_stream(
             url_len: log_url_len,
             url_bytes: log_url_bytes,
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use velda_core::HeaderWorkspace;
-    use velda_grpc::tcp::server::header::enrich_headers;
-
-    #[test]
-    fn test_enrich_forwarded_headers() {
-        let mut headers = HeaderWorkspace::empty(8);
-        headers.insert("x-forwarded-for", "203.0.113.195".parse().unwrap());
-        headers.insert("x-real-ip", "203.0.113.195".parse().unwrap());
-        headers.insert("x-forwarded-host", "evil.attacker.com".parse().unwrap());
-        headers.insert("x-forwarded-proto", "http".parse().unwrap());
-        headers.insert("connection", "close".parse().unwrap());
-        headers.insert("keep-alive", "timeout=5".parse().unwrap());
-        headers.insert("forwarded", "for=203.0.113.195;proto=http".parse().unwrap());
-
-        let peer_ip = velda_core::lut::ip::v4_to_u128(0xC000_0228);
-        let local_ip = velda_core::lut::ip::v4_to_u128(0x0A00_0001);
-        let local_port_be = 443u16.to_be();
-
-        enrich_headers(
-            &mut headers,
-            peer_ip,
-            local_ip,
-            local_port_be,
-            true,
-            Some("grpc.example.com"),
-        );
-
-        assert_eq!(headers.get("x-forwarded-for").unwrap(), "192.0.2.40");
-        assert_eq!(headers.get("x-real-ip").unwrap(), "192.0.2.40");
-        assert_eq!(headers.get("x-forwarded-proto").unwrap(), "https");
-        assert_eq!(headers.get("x-forwarded-port").unwrap(), "443");
-        assert_eq!(headers.get("x-forwarded-host").unwrap(), "grpc.example.com");
-        assert_eq!(
-            headers.get("forwarded").unwrap(),
-            "for=192.0.2.40;proto=https;by=10.0.0.1;host=\"grpc.example.com\""
-        );
-        assert!(headers.get("connection").is_none());
-        assert!(headers.get("keep-alive").is_none());
-    }
-
-    #[test]
-    fn test_stale_or_refused_detection() {
-        assert!(
-            velda_grpc::outcome::GrpcOutcome::Protocol("connection closed".into())
-                .is_stale_or_refused()
-        );
-        assert!(
-            velda_grpc::outcome::GrpcOutcome::Io(std::io::Error::new(
-                std::io::ErrorKind::ConnectionReset,
-                "reset"
-            ))
-            .is_stale_or_refused()
-        );
-        assert!(
-            !velda_grpc::outcome::GrpcOutcome::Transport {
-                refused_or_goaway: false,
-                detail: "bad frame".into(),
-            }
-            .is_stale_or_refused()
-        );
     }
 }

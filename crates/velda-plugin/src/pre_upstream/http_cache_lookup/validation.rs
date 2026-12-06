@@ -6,14 +6,14 @@ use crate::post_response::response_compression::CompressionAlgorithm;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct HttpCacheLookupConfig {
-    pub zone: String,
-    pub cacheable_methods: Vec<String>,
-    pub bypass_authenticated_requests: bool,
-    pub key_headers: Vec<String>,
-    pub preferred_encodings: Vec<String>,
-    pub max_memory_mb: usize,
-    pub default_ttl_secs: u64,
+pub(crate) struct HttpCacheLookupConfig {
+    pub(crate) zone: String,
+    pub(super) cacheable_methods: Vec<String>,
+    pub(super) bypass_authenticated_requests: bool,
+    pub(crate) key_headers: Vec<String>,
+    pub(super) preferred_encodings: Vec<String>,
+    pub(crate) max_memory_mb: usize,
+    pub(super) default_ttl_secs: u64,
 }
 
 fn is_valid_http_method(m: &str) -> bool {
@@ -21,7 +21,7 @@ fn is_valid_http_method(m: &str) -> bool {
         != velda_core::lut::HttpMethod::Unknown
 }
 
-pub(crate) fn parse_cache_encoding_token(token: &str) -> Option<CompressionAlgorithm> {
+pub(super) fn parse_cache_encoding_token(token: &str) -> Option<CompressionAlgorithm> {
     match CompressionAlgorithm::from_token(token)? {
         algo @ (CompressionAlgorithm::Zstd
         | CompressionAlgorithm::Brotli
@@ -30,7 +30,7 @@ pub(crate) fn parse_cache_encoding_token(token: &str) -> Option<CompressionAlgor
     }
 }
 
-pub fn validate_http_cache_lookup_config(
+pub(crate) fn validate_http_cache_lookup_config(
     plugin_id: &str,
     config_val: &serde_json::Value,
 ) -> Result<HttpCacheLookupConfig, PluginError> {

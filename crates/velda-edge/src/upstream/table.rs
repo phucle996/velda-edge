@@ -37,11 +37,7 @@ impl<T> std::fmt::Debug for SubUpstreamTable<T> {
 }
 
 impl<T> SubUpstreamTable<T> {
-    pub fn new(entries: FxHashMap<u16, Arc<T>>) -> Self {
-        Self::from_map(entries)
-    }
-
-    pub fn from_map(map: FxHashMap<u16, Arc<T>>) -> Self {
+    pub fn new(map: FxHashMap<u16, Arc<T>>) -> Self {
         if map.is_empty() {
             return Self {
                 entries: Box::new([]),
@@ -57,18 +53,9 @@ impl<T> SubUpstreamTable<T> {
         }
     }
 
-    pub fn from_dense_slice(entries: Box<[Option<Arc<T>>]>) -> Self {
-        Self { entries }
-    }
-
     #[inline(always)]
     pub fn get(&self, id: u16) -> Option<&Arc<T>> {
         self.entries.get(id as usize)?.as_ref()
-    }
-
-    #[inline(always)]
-    pub fn contains_key(&self, id: &u16) -> bool {
-        self.get(*id).is_some()
     }
 
     #[inline]
@@ -94,32 +81,6 @@ pub enum RawUpstream {
     Rdma(Arc<RdmaUpstream>),
 }
 
-impl RawUpstream {
-    #[inline]
-    pub fn as_tcp(&self) -> Option<&Arc<TcpUpstream>> {
-        match self {
-            Self::Tcp(u) => Some(u),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    pub fn as_udp(&self) -> Option<&Arc<UdpUpstream>> {
-        match self {
-            Self::Udp(u) => Some(u),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    pub fn as_rdma(&self) -> Option<&Arc<RdmaUpstream>> {
-        match self {
-            Self::Rdma(u) => Some(u),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub enum HttpUpstream {
     Http1(Arc<Http1Upstream>),
@@ -136,39 +97,6 @@ impl HttpUpstream {
             Self::Http3(u) => u.id(),
         }
     }
-
-    #[inline]
-    pub fn as_http1(&self) -> Option<&Arc<Http1Upstream>> {
-        match self {
-            Self::Http1(u) => Some(u),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    pub fn as_http2(&self) -> Option<&Arc<Http2Upstream>> {
-        match self {
-            Self::Http2(u) => Some(u),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    pub fn as_http3(&self) -> Option<&Arc<Http3Upstream>> {
-        match self {
-            Self::Http3(u) => Some(u),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    pub fn is_streaming(&self) -> bool {
-        match self {
-            Self::Http1(u) => u.strategy != velda_http1::strategy::Http1PipeStrategy::Buffered,
-            Self::Http2(u) => u.strategy != velda_http2::strategy::Http2PipeStrategy::Buffered,
-            Self::Http3(_) => false,
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -176,32 +104,6 @@ pub enum GrpcUpstream {
     Tcp(Arc<GrpcTcpUpstream>),
     Udp(Arc<GrpcUdpUpstream>),
     Rdma(Arc<GrpcRdmaUpstream>),
-}
-
-impl GrpcUpstream {
-    #[inline]
-    pub fn as_tcp(&self) -> Option<&Arc<GrpcTcpUpstream>> {
-        match self {
-            Self::Tcp(u) => Some(u),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    pub fn as_udp(&self) -> Option<&Arc<GrpcUdpUpstream>> {
-        match self {
-            Self::Udp(u) => Some(u),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    pub fn as_rdma(&self) -> Option<&Arc<GrpcRdmaUpstream>> {
-        match self {
-            Self::Rdma(u) => Some(u),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Clone, Default, Debug)]

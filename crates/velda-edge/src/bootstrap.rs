@@ -116,26 +116,6 @@ impl EdgeSupervisor {
         }
         gw.shutdown_and_join().await
     }
-
-    #[inline]
-    pub fn hardware(&self) -> HardwareTopology {
-        self.hardware
-    }
-
-    #[inline]
-    pub fn runtime_profile(&self) -> &RuntimeProfile {
-        &self.runtime_profile
-    }
-
-    #[inline]
-    pub fn shared_runtime(&self) -> &SharedRuntime {
-        &self.shared_runtime
-    }
-
-    #[inline]
-    pub fn metrics(&self) -> &Arc<velda_observability::MetricsStore> {
-        &self.metrics
-    }
 }
 
 pub fn bootstrap(config: EdgeConfig) -> Result<EdgeSupervisor, EdgeError> {

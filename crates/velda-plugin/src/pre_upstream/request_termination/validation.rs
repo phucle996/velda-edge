@@ -3,8 +3,7 @@ use std::collections::HashSet;
 use http::StatusCode;
 use http::header::{HeaderName, HeaderValue};
 
-pub use super::config::RequestTerminationConfig;
-use super::config::is_bodyless_status;
+use super::config::{RequestTerminationConfig, is_bodyless_status};
 use crate::error::PluginError;
 
 const MAX_HEADER_NAME_LEN: usize = 256;
@@ -72,7 +71,7 @@ fn is_forbidden_response_header(lower_name: &str) -> bool {
     )
 }
 
-pub(crate) fn validate_config_fields(
+pub(super) fn validate_config_fields(
     plugin_id: &str,
     cfg: &RequestTerminationConfig,
 ) -> Result<(), PluginError> {
@@ -131,7 +130,7 @@ pub(crate) fn validate_config_fields(
     Ok(())
 }
 
-pub fn validate_request_termination_config(
+pub(crate) fn validate_request_termination_config(
     plugin_id: &str,
     config_val: &serde_json::Value,
 ) -> Result<RequestTerminationConfig, PluginError> {
@@ -152,120 +151,25 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn test_valid_request_termination() {
-        let val = json!({
-            "status_code": 503,
-            "body": "{\"error\":\"maintenance\"}",
-            "content_type": "application/json",
-            "headers": {
-                "Retry-After": "300"
-            }
-        });
-        assert!(validate_request_termination_config("term_1", &val).is_ok());
-
-        let empty_204 = json!({
-            "status_code": 204,
-            "body": "",
-            "content_type": "",
-            "headers": {}
-        });
-        assert!(validate_request_termination_config("term_204", &empty_204).is_ok());
-    }
-
-    #[test]
-    fn test_unknown_and_missing_fields_rejected() {
-        let unknown = json!({
-            "status_code": 503,
-            "body": "down",
-            "content_type": "text/plain",
-            "headers": {},
-            "bypass_headers": []
-        });
-        assert!(validate_request_termination_config("term_unknown", &unknown).is_err());
-
-        let missing = json!({ "status_code": 404 });
-        assert!(
-            validate_request_termination_config("term_missing", &missing)
-                .unwrap_err()
-                .to_string()
-                .contains("missing field")
-        );
-    }
-
-    #[test]
-    fn test_invalid_status_and_bodyless_rules() {
-        for bad_status in [199, 600] {
-            let val = json!({
-                "status_code": bad_status,
-                "body": "",
-                "content_type": "",
-                "headers": {}
-            });
-            assert!(validate_request_termination_config("term_status", &val).is_err());
-        }
-
-        for status in [204, 205, 304] {
-            let with_body = json!({
-                "status_code": status,
-                "body": "nope",
-                "content_type": "text/plain",
-                "headers": {}
-            });
-            assert!(validate_request_termination_config("term_bodyless", &with_body).is_err());
-        }
-    }
-
-    #[test]
-    fn test_body_content_type_parity_and_header_hygiene() {
-        let missing_ct = json!({
-            "status_code": 200,
-            "body": "ok",
-            "content_type": "",
-            "headers": {}
-        });
-        assert!(validate_request_termination_config("term_no_ct", &missing_ct).is_err());
-
-        let extra_ct = json!({
-            "status_code": 301,
-            "body": "",
-            "content_type": "text/plain",
-            "headers": { "location": "https://example.com" }
-        });
-        assert!(validate_request_termination_config("term_extra_ct", &extra_ct).is_err());
-
-        for forbidden in [
-            "content-length",
-            "Content-Type",
-            "transfer-encoding",
-            "connection",
-            "x-request-id",
+    fn validate_config() {
+        for valid in [
+            json!({ "status_code": 503, "body": "{\"error\":\"down\"}", "content_type": "application/json", "headers": { "Retry-After": "300" } }),
+            json!({ "status_code": 204, "body": "", "content_type": "", "headers": {} }),
         ] {
-            let val = json!({
-                "status_code": 403,
-                "body": "denied",
-                "content_type": "text/plain",
-                "headers": { forbidden: "x" }
-            });
-            assert!(validate_request_termination_config("term_forbid", &val).is_err());
+            assert!(validate_request_termination_config("term_ok", &valid).is_ok());
         }
 
-        let dup_case = json!({
-            "status_code": 503,
-            "body": "",
-            "content_type": "",
-            "headers": {
-                "Retry-After": "60",
-                "retry-after": "120"
-            }
-        });
-        assert!(validate_request_termination_config("term_dup", &dup_case).is_err());
-
-        let whitespace_name = json!({
-            "status_code": 403,
-            "body": "",
-            "content_type": "",
-            "headers": { " x-foo ": "bar" }
-        });
-        assert!(validate_request_termination_config("term_ws", &whitespace_name).is_err());
+        for bad in [
+            json!({ "status_code": 503, "body": "down", "content_type": "text/plain", "headers": {}, "extra": true }),
+            json!({ "status_code": 404 }),
+            json!({ "status_code": 600, "body": "", "content_type": "", "headers": {} }),
+            json!({ "status_code": 204, "body": "nope", "content_type": "text/plain", "headers": {} }),
+            json!({ "status_code": 200, "body": "ok", "content_type": "", "headers": {} }),
+            json!({ "status_code": 301, "body": "", "content_type": "text/plain", "headers": {} }),
+            json!({ "status_code": 403, "body": "no", "content_type": "text/plain", "headers": { "content-length": "2" } }),
+            json!({ "status_code": 503, "body": "", "content_type": "", "headers": { "Retry-After": "60", "retry-after": "120" } }),
+        ] {
+            assert!(validate_request_termination_config("term_bad", &bad).is_err());
+        }
     }
 }

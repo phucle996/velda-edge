@@ -14,17 +14,17 @@ use crate::reload::apply_reload;
 use crate::runtime::SharedRuntime;
 
 #[derive(Clone)]
-pub struct IpcReloadTarget {
-    pub runtime_dir: PathBuf,
-    pub shared_runtime: SharedRuntime,
-    pub engine_handle: Option<IngressHandle>,
-    pub supervisor: TaskHandle,
-    pub shadow: Vec<TaskHandle>,
-    pub coordinator: Option<Arc<Mutex<PluginTaskState>>>,
-    pub reload_lock: Arc<Mutex<()>>,
+pub(crate) struct IpcReloadTarget {
+    pub(crate) runtime_dir: PathBuf,
+    pub(crate) shared_runtime: SharedRuntime,
+    pub(crate) engine_handle: Option<IngressHandle>,
+    pub(crate) supervisor: TaskHandle,
+    pub(crate) shadow: Vec<TaskHandle>,
+    pub(crate) coordinator: Option<Arc<Mutex<PluginTaskState>>>,
+    pub(crate) reload_lock: Arc<Mutex<()>>,
 }
 
-pub async fn run_ipc_server(
+pub(crate) async fn run_ipc_server(
     socket_path: PathBuf,
     target: IpcReloadTarget,
     mut shutdown: watch::Receiver<bool>,
@@ -86,56 +86,44 @@ async fn handle_ipc_client(
             continue;
         }
 
-        match serde_json::from_str::<SyncNotification>(trimmed) {
-            Ok(notif) => {
-                tracing::debug!(changed = ?notif.changed_domains, "Received IPC sync notification");
-                let job = target.clone();
-                let join = spawn_task(
-                    &target.supervisor,
-                    Task {
-                        name: "hot_reload",
-                        task_weight: 1,
-                        fut: async move {
-                            let _guard = job.reload_lock.lock().await;
-                            match apply_reload(
-                                &job.shared_runtime,
-                                &job.runtime_dir,
-                                &notif,
-                                job.engine_handle.as_ref(),
-                            )
-                            .await
-                            {
-                                Ok(_) => {
-                                    if let Some(ref coord) = job.coordinator {
-                                        let plugins = job
-                                            .shared_runtime
-                                            .load()
-                                            .plugins
-                                            .background_plugins
-                                            .clone();
-                                        let mut guard = coord.lock().await;
-                                        reconcile_plugin_tasks(
-                                            &mut guard,
-                                            &plugins,
-                                            &job.supervisor,
-                                            &job.shadow,
-                                        )
-                                        .await;
-                                    }
-                                }
-                                Err(e) => {
-                                    tracing::error!(error = %e, "Failed to apply runtime reload from IPC notification");
-                                }
-                            }
-                        },
-                    },
-                );
-                let _ = join.await;
-            }
+        let notif = match serde_json::from_str::<SyncNotification>(trimmed) {
+            Ok(n) => n,
             Err(e) => {
                 tracing::warn!(error = %e, raw = %trimmed, "Malformed IPC notification payload");
+                continue;
             }
-        }
+        };
+
+        tracing::debug!(changed = ?notif.changed_domains, "Received IPC sync notification");
+        let job = target.clone();
+        let join = spawn_task(
+            &target.supervisor,
+            Task {
+                name: "hot_reload",
+                task_weight: 1,
+                fut: async move {
+                    let _guard = job.reload_lock.lock().await;
+                    if let Err(e) = apply_reload(
+                        &job.shared_runtime,
+                        &job.runtime_dir,
+                        &notif,
+                        job.engine_handle.as_ref(),
+                    )
+                    .await
+                    {
+                        tracing::error!(error = %e, "Failed to apply runtime reload from IPC notification");
+                        return;
+                    }
+                    if let Some(ref coord) = job.coordinator {
+                        let plugins = job.shared_runtime.load().plugins.background_plugins.clone();
+                        let mut guard = coord.lock().await;
+                        reconcile_plugin_tasks(&mut guard, &plugins, &job.supervisor, &job.shadow)
+                            .await;
+                    }
+                },
+            },
+        );
+        let _ = join.await;
     }
 
     Ok(())
@@ -155,7 +143,7 @@ mod tests {
     };
 
     #[tokio::test]
-    async fn test_ipc_server_receives_and_applies_reload() {
+    async fn ipc_reload() {
         let tmp = tempdir().unwrap();
         let socket_path = tmp.path().join("edge_test.sock");
         let runtime_dir = tmp.path().join("runtime");

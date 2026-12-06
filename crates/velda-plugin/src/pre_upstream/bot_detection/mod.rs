@@ -1,8 +1,8 @@
-pub mod arena;
-pub mod compiler;
-pub mod config;
-pub mod plugin;
-pub mod validation;
+mod arena;
+mod compiler;
+mod config;
+mod plugin;
+pub(crate) mod validation;
 
 pub use config::{
     BotDetectionConfig, BotDetectionMode, BotDetectionPreset, BotDetectionThresholds,

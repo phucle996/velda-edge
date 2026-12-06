@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use velda_router::UdpRoute;
@@ -9,11 +8,11 @@ use super::super::udp::{SessionAcquisition, UdpSessionKey, get_udp_session_table
 use crate::runtime::pipeline::L4UdpConfig;
 use crate::upstream::raw::UdpUpstream;
 
-pub const GRO_SCRATCH_SIZE: usize = 65536;
-pub const MAX_SENDMMSG_BATCH: usize = 32;
-pub const DEFAULT_UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
-pub const WATCHDOG_INTERVAL: Duration = Duration::from_millis(500);
-pub const WATCHDOG_TICK_STEP: Duration = Duration::from_millis(500);
+const GRO_SCRATCH_SIZE: usize = 65536;
+const MAX_SENDMMSG_BATCH: usize = 32;
+const DEFAULT_UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const WATCHDOG_INTERVAL: Duration = Duration::from_millis(500);
+const WATCHDOG_TICK_STEP: Duration = Duration::from_millis(500);
 
 thread_local! {
     static GRO_SCRATCH: std::cell::RefCell<Box<[u8; GRO_SCRATCH_SIZE]>> =
@@ -36,12 +35,14 @@ fn try_recv_gro(
                     iov_len: buf.len(),
                 };
                 let mut cmsg_buf = [0u8; 128];
+                // SAFETY: msghdr is a plain C struct where zero-initialization is valid.
                 let mut msg = unsafe { std::mem::zeroed::<libc::msghdr>() };
                 msg.msg_iov = &mut iov;
                 msg.msg_iovlen = 1;
                 msg.msg_control = cmsg_buf.as_mut_ptr() as *mut libc::c_void;
                 msg.msg_controllen = cmsg_buf.len() as _;
 
+                // SAFETY: fd is a live UDP socket fd; msg references live stack iov and cmsg_buf.
                 let ret = unsafe { libc::recvmsg(fd, &mut msg, libc::MSG_DONTWAIT) };
                 if ret < 0 {
                     return Err(std::io::Error::last_os_error());
@@ -55,8 +56,10 @@ fn try_recv_gro(
                 let mut gso_size: Option<u16> = None;
 
                 const UDP_GRO: libc::c_int = 104;
+                // SAFETY: msg was populated by recvmsg with a valid msg_control buffer.
                 let mut cmsg = unsafe { libc::CMSG_FIRSTHDR(&msg) };
                 while !cmsg.is_null() {
+                    // SAFETY: cmsg is non-null and within msg_control; UDP_GRO carries a u16 segment size.
                     unsafe {
                         if (*cmsg).cmsg_level == libc::IPPROTO_UDP && (*cmsg).cmsg_type == UDP_GRO {
                             let data_ptr = libc::CMSG_DATA(cmsg) as *const u16;
@@ -104,13 +107,14 @@ async fn send_batch_to_socket(socket: &tokio::net::UdpSocket, batch: &[bytes::By
     let sent = {
         use std::os::fd::AsRawFd;
         let fd = socket.as_raw_fd();
-        let batch_len = batch.len().min(32);
+        let batch_len = batch.len().min(MAX_SENDMMSG_BATCH);
 
         let mut iovecs = [libc::iovec {
             iov_base: std::ptr::null_mut(),
             iov_len: 0,
-        }; 32];
-        let mut msgs = unsafe { std::mem::zeroed::<[libc::mmsghdr; 32]>() };
+        }; MAX_SENDMMSG_BATCH];
+        // SAFETY: mmsghdr is a plain C struct where zero-initialization is valid.
+        let mut msgs = unsafe { std::mem::zeroed::<[libc::mmsghdr; MAX_SENDMMSG_BATCH]>() };
 
         for i in 0..batch_len {
             iovecs[i].iov_base = batch[i].as_ptr() as *mut libc::c_void;
@@ -119,6 +123,7 @@ async fn send_batch_to_socket(socket: &tokio::net::UdpSocket, batch: &[bytes::By
             msgs[i].msg_hdr.msg_iovlen = 1;
         }
 
+        // SAFETY: fd is a live UDP socket fd; msgs[..batch_len] point to live iovecs into batch.
         let ret =
             unsafe { libc::sendmmsg(fd, msgs.as_mut_ptr(), batch_len as u32, libc::MSG_DONTWAIT) };
         if ret > 0 { ret as usize } else { 0 }
@@ -126,7 +131,7 @@ async fn send_batch_to_socket(socket: &tokio::net::UdpSocket, batch: &[bytes::By
 
     #[cfg(target_os = "linux")]
     {
-        let batch_len = batch.len().min(32);
+        let batch_len = batch.len().min(MAX_SENDMMSG_BATCH);
         for data in &batch[sent..batch_len] {
             if let Err(e) = socket.send(data).await {
                 tracing::warn!(error = %e, "Failed forwarding UDP datagram to upstream");
@@ -146,7 +151,7 @@ async fn send_batch_to_socket(socket: &tokio::net::UdpSocket, batch: &[bytes::By
     }
 }
 
-pub async fn serve(
+pub(crate) async fn serve(
     downstream_socket: Arc<UdpSocket>,
     upstream: &Arc<UdpUpstream>,
     key: UdpSessionKey,
@@ -334,7 +339,7 @@ pub async fn serve(
             return;
         }
 
-        let has_activity = AtomicBool::new(false);
+        let mut has_activity = false;
         let mut assured = false;
         let mut unassured_elapsed = Duration::ZERO;
         let mut idle_elapsed = Duration::ZERO;
@@ -364,7 +369,7 @@ pub async fn serve(
                                 bytes_rx += pkt.len() as u64;
                             }
                             send_batch_to_socket(&upstream_socket, &batch[..batch_count]).await;
-                            has_activity.store(true, Ordering::Relaxed);
+                            has_activity = true;
                         }
                         None => break,
                     }
@@ -428,11 +433,11 @@ pub async fn serve(
 
                     if drained_any {
                         assured = true;
-                        has_activity.store(true, Ordering::Relaxed);
+                        has_activity = true;
                     }
                 }
                 _ = watchdog_interval.tick() => {
-                    let active = has_activity.swap(false, Ordering::Relaxed);
+                    let active = std::mem::replace(&mut has_activity, false);
                     if assured && active {
                         idle_elapsed = Duration::ZERO;
                         continue;

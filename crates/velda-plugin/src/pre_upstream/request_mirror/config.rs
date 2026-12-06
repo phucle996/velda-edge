@@ -29,7 +29,7 @@ const BIT_CONNECT: u16 = 1 << 7;
 const BIT_TRACE: u16 = 1 << 8;
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct MethodMask {
+pub(super) struct MethodMask {
     bits: u16,
     custom: Box<[Box<str>]>,
 }
@@ -60,7 +60,7 @@ impl MethodMask {
         }
     }
 
-    pub(crate) fn from_methods(methods: &[String]) -> Self {
+    pub(super) fn from_methods(methods: &[String]) -> Self {
         let mut bits = 0u16;
         let mut custom = Vec::new();
         for m in methods {
@@ -79,7 +79,7 @@ impl MethodMask {
     }
 
     #[inline(always)]
-    pub(crate) fn matches(&self, method: &Method) -> bool {
+    pub(super) fn matches(&self, method: &Method) -> bool {
         if self.bits == 0 && self.custom.is_empty() {
             return false;
         }
@@ -115,7 +115,7 @@ impl MethodMask {
 }
 
 #[inline]
-pub(crate) fn compute_threshold_u64(sample_percent: f64) -> u64 {
+pub(super) fn compute_threshold_u64(sample_percent: f64) -> u64 {
     if sample_percent <= 0.0 || sample_percent.is_nan() {
         0
     } else if sample_percent >= 100.0 {

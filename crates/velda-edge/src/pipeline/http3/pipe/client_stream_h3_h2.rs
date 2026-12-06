@@ -7,7 +7,7 @@ use velda_core::{L7Request, L7Response};
 
 use crate::upstream::Http2Upstream;
 
-pub async fn serve(
+pub(crate) async fn serve(
     req: &L7Request,
     upstream: &Arc<Http2Upstream>,
 ) -> (L7Response, Option<(u128, u16)>, velda_core::InternalStatus) {

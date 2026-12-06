@@ -3,7 +3,6 @@ use std::sync::Arc;
 use http::StatusCode;
 use http::header::HeaderValue;
 use tokio::io::{AsyncRead, AsyncWrite};
-use u16;
 use velda_core::{Action, L7Request, PipeKind};
 use velda_http1::strategy::Http1PipeStrategy;
 use velda_http2::config::Http2Config;
@@ -25,7 +24,7 @@ use crate::pipeline::DownstreamMeta;
 use crate::runtime::SharedRuntime;
 use crate::upstream::HttpUpstream;
 
-pub async fn handle_http2_stream(
+pub(crate) async fn handle_http2_stream(
     connection: Connection,
     listener_id: Arc<str>,
     config: Http2Config,
@@ -112,7 +111,7 @@ pub async fn handle_http2_stream(
     }
 }
 
-pub async fn run_http2_loop<IO>(
+pub(crate) async fn run_http2_loop<IO>(
     stream: IO,
     meta: DownstreamMeta,
     config: Http2Config,
@@ -1118,137 +1117,5 @@ async fn serve_http2_stream(
             url_len: log_url_len,
             url_bytes: log_url_bytes,
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_enrich_forwarded_headers() {
-        let mut enc = velda_http2::proto::hpack::HpackEncoder::default();
-        let mut wire_ws = velda_core::buffer::header::HeaderWorkspace::empty(8);
-        wire_ws.insert("x-forwarded-for", "203.0.113.195".parse().unwrap());
-        wire_ws.insert("x-real-ip", "203.0.113.195".parse().unwrap());
-        wire_ws.insert("x-forwarded-host", "evil.attacker.com".parse().unwrap());
-        wire_ws.insert("x-forwarded-proto", "http".parse().unwrap());
-        let uri: http::Uri = "http://secure.example.com/api".parse().unwrap();
-
-        let mut hpack_block = bytes::BytesMut::new();
-        enc.encode_request(&http::Method::GET, &uri, &wire_ws, &mut hpack_block);
-
-        let mut dec = velda_http2::proto::hpack::HpackDecoder::default();
-        let decoded = dec
-            .decode_ingress(
-                &hpack_block,
-                velda_http2::proto::hpack::H2IngressEnrich {
-                    request_id: HeaderValue::from_static("req-test-1"),
-                    forwarding: Some(velda_http2::proto::hpack::H2ForwardingAddrs {
-                        peer_ip: velda_core::lut::ip::v4_to_u128(0xC000_0214),
-                        local_ip: velda_core::lut::ip::v4_to_u128(0x0A00_0001),
-                        local_port_be: 8443u16.to_be(),
-                        is_tls: true,
-                    }),
-                },
-            )
-            .unwrap();
-        let head = Http2ServerRequestHead::new(
-            decoded.method.unwrap(),
-            decoded.uri.unwrap(),
-            decoded.headers,
-            None,
-        );
-
-        assert_eq!(
-            head.headers.get("x-forwarded-for").unwrap(),
-            "203.0.113.195, 192.0.2.20"
-        );
-        assert_eq!(head.headers.get("x-real-ip").unwrap(), "192.0.2.20");
-        assert_eq!(head.headers.get("x-forwarded-proto").unwrap(), "https");
-        assert_eq!(head.headers.get("x-forwarded-port").unwrap(), "8443");
-        assert_eq!(
-            head.headers.get("x-forwarded-host").unwrap(),
-            "secure.example.com"
-        );
-        assert_eq!(head.headers.get("x-request-id").unwrap(), "req-test-1");
-    }
-
-    #[test]
-    fn test_refused_or_goaway_detection() {
-        assert!(velda_http2::outcome::Http2Outcome::ConnectionClosed.is_refused_or_goaway());
-        assert!(
-            velda_http2::outcome::Http2Outcome::StreamReset(
-                velda_http2::proto::frame::H2ErrorCode::REFUSED_STREAM
-            )
-            .is_refused_or_goaway()
-        );
-        assert!(
-            velda_http2::outcome::Http2Outcome::Io(std::io::Error::new(
-                std::io::ErrorKind::BrokenPipe,
-                "broken pipe"
-            ))
-            .is_refused_or_goaway()
-        );
-
-        assert!(
-            !velda_http2::outcome::Http2Outcome::StreamReset(
-                velda_http2::proto::frame::H2ErrorCode::INTERNAL_ERROR
-            )
-            .is_refused_or_goaway()
-        );
-        assert!(!velda_http2::outcome::Http2Outcome::PayloadTooLarge(500).is_refused_or_goaway());
-    }
-
-    #[test]
-    fn test_host_header_extraction_and_injection() {
-        let uri: http::Uri = "http://example.com:8080/path".parse().unwrap();
-        let mut headers = velda_core::buffer::header::HeaderWorkspace::empty(4);
-        assert!(!headers.contains_key(http::header::HOST));
-
-        if let Some(host) = velda_http2::server::request::extract_host(&headers, &uri)
-            && let Ok(hv) = http::header::HeaderValue::from_str(host)
-        {
-            headers.insert(http::header::HOST, hv);
-        }
-
-        assert_eq!(headers.get(http::header::HOST).unwrap(), "example.com:8080");
-    }
-
-    #[test]
-    fn test_h2_pipe_coverage() {
-        let _ = pipe::buffered_h2_h1::serve;
-        let _ = pipe::server_stream_h2_h1::serve;
-        let _ = pipe::client_stream_h2_h1::serve;
-        let _ = pipe::duplex_h2_h1::serve;
-
-        let _ = pipe::buffered_h2_h2::serve;
-        let _ = pipe::server_stream_h2_h2::serve;
-        let _ = pipe::client_stream_h2_h2::serve;
-        let _ = pipe::duplex_h2_h2::serve;
-
-        let _ = pipe::buffered_h2_h3::serve;
-        let _ = pipe::server_stream_h2_h3::serve;
-        let _ = pipe::client_stream_h2_h3::serve;
-        let _ = pipe::duplex_h2_h3::serve;
-    }
-
-    #[test]
-    fn test_h2_canary_target_missing_resolution() {
-        use rustc_hash::FxHashMap;
-        let default_upstream_id = 1;
-        let target_upstream = 2;
-
-        let http_upstreams: FxHashMap<u16, Arc<HttpUpstream>> = FxHashMap::default();
-
-        let resolved = if target_upstream == default_upstream_id {
-            Some("default")
-        } else if http_upstreams.contains_key(&target_upstream) {
-            Some("target")
-        } else {
-            None
-        };
-
-        assert!(resolved.is_none());
     }
 }

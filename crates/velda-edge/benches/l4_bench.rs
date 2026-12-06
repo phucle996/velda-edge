@@ -300,19 +300,14 @@ async fn bench_l4_udp_game_telemetry_rtt() {
                     });
                 }
 
-                match tokio::time::timeout(
-                    Duration::from_millis(100),
-                    client_sock.recv(&mut rcv_buf),
-                )
-                .await
+                if let Ok(Ok(n)) =
+                    tokio::time::timeout(Duration::from_millis(100), client_sock.recv(&mut rcv_buf))
+                        .await
                 {
-                    Ok(Ok(n)) => {
-                        assert_eq!(n, 64);
-                        let rtt = send_time.elapsed().as_micros() as u64;
-                        rtt_acc.fetch_add(rtt, Ordering::Relaxed);
-                        recv_count.fetch_add(1, Ordering::Relaxed);
-                    }
-                    _ => {}
+                    assert_eq!(n, 64);
+                    let rtt = send_time.elapsed().as_micros() as u64;
+                    rtt_acc.fetch_add(rtt, Ordering::Relaxed);
+                    recv_count.fetch_add(1, Ordering::Relaxed);
                 }
             }
         }));
@@ -935,20 +930,16 @@ async fn bench_l4_udp_game_affinity_and_nat_rebinding() {
                     }
                 }
 
-                match tokio::time::timeout(
+                if let Ok(Ok(n)) = tokio::time::timeout(
                     Duration::from_millis(150),
                     current_sock.recv(&mut rcv_buf),
                 )
                 .await
                 {
-                    Ok(Ok(n)) => {
-                        assert_eq!(n, 64);
-                        let rtt = send_time.elapsed().as_micros() as u64;
-                        rtt_acc.fetch_add(rtt, Ordering::Relaxed);
-                        recv_acc.fetch_add(1, Ordering::Relaxed);
-                    }
-                    _ => {
-                    }
+                    assert_eq!(n, 64);
+                    let rtt = send_time.elapsed().as_micros() as u64;
+                    rtt_acc.fetch_add(rtt, Ordering::Relaxed);
+                    recv_acc.fetch_add(1, Ordering::Relaxed);
                 }
             }
         }));

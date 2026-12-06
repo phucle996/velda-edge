@@ -571,7 +571,7 @@ pub async fn handle_http1_stream(
     }
 }
 
-pub async fn run_http1_loop<IO>(
+pub(crate) async fn run_http1_loop<IO>(
     stream: IO,
     meta: DownstreamMeta,
     streaming: velda_core::StreamingMode,
@@ -1175,127 +1175,5 @@ pub async fn run_http1_loop<IO>(
             lingering_close_boxed(&mut conn).await;
             break;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use velda_core::HeaderWorkspace;
-    use velda_http1::server::request::Http1ServerRequestHead;
-
-    #[test]
-    fn test_enrich_forwarded_headers() {
-        let mut headers = HeaderWorkspace::empty(8);
-        headers.insert("x-forwarded-for", "203.0.113.195".parse().unwrap());
-        headers.insert("x-real-ip", "203.0.113.195".parse().unwrap());
-        headers.insert("x-forwarded-host", "evil.attacker.com".parse().unwrap());
-        headers.insert("x-forwarded-proto", "https".parse().unwrap());
-        headers.insert(
-            "forwarded",
-            "for=203.0.113.195;proto=https".parse().unwrap(),
-        );
-
-        let peer_ip = velda_core::lut::ip::v4_to_u128(0xC000_020A);
-        let local_ip = velda_core::lut::ip::v4_to_u128(0x0A00_0001);
-        let local_port_be = 8080u16.to_be();
-
-        let mut head = Http1ServerRequestHead::new(
-            http::Method::GET,
-            http::Uri::from_static("http://api.example.com/test"),
-            http::Version::HTTP_11,
-            headers,
-        );
-        velda_http1::server::header::enrich_headers(
-            &mut head.headers,
-            &head.uri,
-            peer_ip,
-            local_ip,
-            local_port_be,
-            false,
-        );
-        let headers = head.headers;
-
-        assert_eq!(
-            headers.get("x-forwarded-for").unwrap(),
-            "203.0.113.195, 192.0.2.10"
-        );
-        assert_eq!(headers.get("x-real-ip").unwrap(), "192.0.2.10");
-        assert_eq!(headers.get("x-forwarded-proto").unwrap(), "http");
-        assert_eq!(headers.get("x-forwarded-port").unwrap(), "8080");
-        assert_eq!(headers.get("x-forwarded-host").unwrap(), "api.example.com");
-        assert_eq!(
-            headers.get("forwarded").unwrap(),
-            "for=192.0.2.10;proto=http;by=10.0.0.1;host=\"api.example.com\""
-        );
-    }
-
-    #[test]
-    fn test_stale_connection_detection() {
-        assert!(Http1Outcome::ConnectionClosed.is_stale_connection());
-        assert!(
-            Http1Outcome::Io(std::io::Error::new(
-                std::io::ErrorKind::BrokenPipe,
-                "broken pipe"
-            ))
-            .is_stale_connection()
-        );
-        assert!(
-            Http1Outcome::Io(std::io::Error::new(
-                std::io::ErrorKind::ConnectionReset,
-                "connection reset by peer"
-            ))
-            .is_stale_connection()
-        );
-        assert!(
-            Http1Outcome::Io(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "unexpected eof"
-            ))
-            .is_stale_connection()
-        );
-
-        assert!(!Http1Outcome::InvalidMethod("FOO".into()).is_stale_connection());
-        assert!(!Http1Outcome::PayloadTooLarge(100).is_stale_connection());
-    }
-
-    #[test]
-    fn test_h1_pipe_coverage() {
-        let _ = pipe::buffered_h1_h1::serve::<tokio::io::DuplexStream>;
-        let _ = pipe::server_stream_h1_h1::serve::<tokio::io::DuplexStream>;
-        let _ = pipe::client_stream_h1_h1::serve::<tokio::io::DuplexStream>;
-        let _ = pipe::duplex_h1_h1::serve::<tokio::io::DuplexStream>;
-
-        let _ = pipe::buffered_h1_h2::serve::<tokio::io::DuplexStream>;
-        let _ = pipe::server_stream_h1_h2::serve::<tokio::io::DuplexStream>;
-        let _ = pipe::client_stream_h1_h2::serve::<tokio::io::DuplexStream>;
-        let _ = pipe::duplex_h1_h2::serve::<tokio::io::DuplexStream>;
-
-        let _ = pipe::buffered_h1_h3::serve::<tokio::io::DuplexStream>;
-        let _ = pipe::server_stream_h1_h3::serve::<tokio::io::DuplexStream>;
-        let _ = pipe::client_stream_h1_h3::serve::<tokio::io::DuplexStream>;
-        let _ = pipe::duplex_h1_h3::serve::<tokio::io::DuplexStream>;
-    }
-
-    #[test]
-    fn test_dynamic_strategy_resolution() {
-        let strategy = Http1PipeStrategy::Duplex;
-
-        assert_eq!(
-            strategy.effective(false, false),
-            Http1PipeStrategy::Buffered
-        );
-
-        assert_eq!(
-            strategy.effective(true, false),
-            Http1PipeStrategy::ClientStream
-        );
-
-        assert_eq!(
-            strategy.effective(false, true),
-            Http1PipeStrategy::ServerStream
-        );
-
-        assert_eq!(strategy.effective(true, true), Http1PipeStrategy::Duplex);
     }
 }

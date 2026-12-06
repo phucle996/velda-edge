@@ -76,14 +76,14 @@ impl Hash for UdpSessionKey {
 }
 
 #[derive(Clone)]
-pub struct UdpSessionEntry {
-    pub sender: tokio::sync::mpsc::Sender<bytes::Bytes>,
-    pub peer: Arc<parking_lot::RwLock<(u128, u16)>>,
+struct UdpSessionEntry {
+    sender: tokio::sync::mpsc::Sender<bytes::Bytes>,
+    peer: Arc<parking_lot::RwLock<(u128, u16)>>,
 }
 
 impl UdpSessionEntry {
     #[inline]
-    pub fn new(
+    fn new(
         sender: tokio::sync::mpsc::Sender<bytes::Bytes>,
         peer_ip: u128,
         peer_port_be: u16,
@@ -95,7 +95,7 @@ impl UdpSessionEntry {
     }
 
     #[inline]
-    pub fn update_peer_if_changed(&self, new_ip: u128, new_port_be: u16) {
+    fn update_peer_if_changed(&self, new_ip: u128, new_port_be: u16) {
         let new_peer = (new_ip, new_port_be);
         if *self.peer.read() != new_peer {
             let mut lock = self.peer.write();
@@ -115,14 +115,14 @@ pub enum SessionAcquisition {
     CapacityExceeded,
 }
 
-pub const UDP_SESSION_CHANNEL_CAPACITY: usize = 128;
-pub const MIN_SESSION_SHARDS: usize = 4;
-pub const MAX_SESSION_SHARDS: usize = 64;
-pub const SESSIONS_PER_WORKER: usize = 16_384;
-pub const MIN_GLOBAL_SESSIONS: usize = 16_384;
-pub const MAX_GLOBAL_SESSIONS: usize = 131_072;
+const UDP_SESSION_CHANNEL_CAPACITY: usize = 128;
+const MIN_SESSION_SHARDS: usize = 4;
+const MAX_SESSION_SHARDS: usize = 64;
+const SESSIONS_PER_WORKER: usize = 16_384;
+const MIN_GLOBAL_SESSIONS: usize = 16_384;
+const MAX_GLOBAL_SESSIONS: usize = 131_072;
 
-pub type UdpSessionShard = RwLock<FxHashMap<UdpSessionKey, UdpSessionEntry>>;
+type UdpSessionShard = RwLock<FxHashMap<UdpSessionKey, UdpSessionEntry>>;
 
 pub struct UdpSessionTable {
     shards: Box<[UdpSessionShard]>,
@@ -254,40 +254,9 @@ impl UdpSessionTable {
         }
     }
 
-    pub fn get_session(&self, key: &UdpSessionKey) -> Option<UdpSessionEntry> {
-        let entry = self.shard_for(key).read().ok()?.get(key).cloned()?;
-        if entry.sender.is_closed() {
-            None
-        } else {
-            Some(entry)
-        }
-    }
-
     pub fn get_peer(&self, key: &UdpSessionKey) -> Option<Arc<parking_lot::RwLock<(u128, u16)>>> {
         let entry = self.shard_for(key).read().ok()?.get(key).cloned()?;
         Some(entry.peer)
-    }
-
-    pub fn update_peer(&self, key: &UdpSessionKey, new_ip: u128, new_port_be: u16) -> bool {
-        if let Some(entry) = self.get_session(key) {
-            entry.update_peer_if_changed(new_ip, new_port_be);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub fn insert(&self, key: UdpSessionKey, sender: tokio::sync::mpsc::Sender<bytes::Bytes>) {
-        let entry = UdpSessionEntry::new(sender, key.client_ip, key.client_port_be);
-        self.insert_entry(key, entry);
-    }
-
-    pub fn insert_entry(&self, key: UdpSessionKey, entry: UdpSessionEntry) {
-        if let Ok(mut lock) = self.shard_for(&key).write()
-            && lock.insert(key, entry).is_none()
-        {
-            self.active_sessions.fetch_add(1, Ordering::Release);
-        }
     }
 
     pub fn remove(&self, key: &UdpSessionKey) {
@@ -302,10 +271,6 @@ impl UdpSessionTable {
     #[inline]
     pub fn active_session_count(&self) -> usize {
         self.active_sessions.load(Ordering::Acquire)
-    }
-
-    pub fn set_max_sessions(&mut self, max: usize) {
-        self.max_sessions = max;
     }
 
     pub fn clear(&self) {
@@ -324,7 +289,7 @@ pub fn get_udp_session_table() -> &'static UdpSessionTable {
     GLOBAL_UDP_SESSIONS.get_or_init(UdpSessionTable::new)
 }
 
-pub async fn handle_l4_udp(
+pub(crate) async fn handle_l4_udp(
     listener_id: Arc<str>,
     socket: Arc<UdpSocket>,
     datagram: Datagram,
@@ -431,165 +396,75 @@ mod tests {
     use std::net::SocketAddr;
 
     #[test]
-    fn test_udp_session_table_capacity_enforcement() {
+    fn session_table_lifecycle() {
         let table = UdpSessionTable::with_capacity(4, 2);
         let lo = velda_core::lut::ip::v4_to_u128(0x7F00_0001);
-        let key1 = UdpSessionKey::peer(Arc::from("l1"), lo, 10001u16.to_be());
-        let key2 = UdpSessionKey::peer(Arc::from("l1"), lo, 10002u16.to_be());
-        let key3 = UdpSessionKey::peer(Arc::from("l1"), lo, 10003u16.to_be());
+        let k1 = UdpSessionKey::peer(Arc::from("l1"), lo, 10001u16.to_be());
+        let k2 = UdpSessionKey::peer(Arc::from("l1"), lo, 10002u16.to_be());
+        let k3 = UdpSessionKey::peer(Arc::from("l1"), lo, 10003u16.to_be());
+        assert_ne!(k1, k2);
 
-        let cap = table.max_sessions();
-        let (_rx1, _tx1) = match table.get_or_create(&key1, cap) {
-            SessionAcquisition::Created { sender, rx } => (rx, sender),
-            _ => panic!("Expected Created for key1"),
+        let SessionAcquisition::Created { rx: _rx1, .. } = table.get_or_create(&k1, 2) else {
+            panic!("expected Created for k1");
         };
-        assert_eq!(table.active_session_count(), 1);
-
-        let (_rx2, _tx2) = match table.get_or_create(&key2, cap) {
-            SessionAcquisition::Created { sender, rx } => (rx, sender),
-            _ => panic!("Expected Created for key2"),
-        };
-        assert_eq!(table.active_session_count(), 2);
-
-        match table.get_or_create(&key3, cap) {
-            SessionAcquisition::CapacityExceeded => {}
-            _ => panic!("Expected CapacityExceeded for key3 when max_sessions=2"),
-        }
-        assert_eq!(table.active_session_count(), 2);
-
-        match table.get_or_create(&key1, cap) {
-            SessionAcquisition::Existing(_) => {}
-            _ => panic!("Expected Existing for key1"),
-        }
-
-        table.remove(&key1);
-        assert_eq!(table.active_session_count(), 1);
-
-        let (_rx3, _tx3) = match table.get_or_create(&key3, cap) {
-            SessionAcquisition::Created { sender, rx } => (rx, sender),
-            _ => panic!("Expected Created for key3 after removing key1"),
+        assert!(matches!(
+            table.get_or_create(&k2, 1),
+            SessionAcquisition::CapacityExceeded
+        ));
+        let SessionAcquisition::Created { rx: _rx2, .. } = table.get_or_create(&k2, 2) else {
+            panic!("expected Created for k2");
         };
         assert_eq!(table.active_session_count(), 2);
+        assert!(matches!(
+            table.get_or_create(&k3, 2),
+            SessionAcquisition::CapacityExceeded
+        ));
+        assert!(matches!(
+            table.get_or_create(&k1, 2),
+            SessionAcquisition::Existing(_)
+        ));
 
-        drop(_rx3);
-        let (_rx3_new, _tx3_new) = match table.get_or_create(&key3, cap) {
-            SessionAcquisition::Created { sender, rx } => (rx, sender),
-            _ => panic!("Expected Created (in-place replacement) for stale key3"),
+        table.remove(&k1);
+        let SessionAcquisition::Created { rx: rx3, .. } = table.get_or_create(&k3, 2) else {
+            panic!("expected Created for k3");
         };
+        drop(rx3);
+        assert!(matches!(
+            table.get_or_create(&k3, 2),
+            SessionAcquisition::Created { .. }
+        ));
         assert_eq!(table.active_session_count(), 2);
-    }
-
-    #[test]
-    fn test_udp_session_table_clear() {
-        let table = UdpSessionTable::with_capacity(4, 10);
-        let lo = velda_core::lut::ip::v4_to_u128(0x7F00_0001);
-        let key = UdpSessionKey::peer(Arc::from("l1"), lo, 10001u16.to_be());
-        let cap = table.max_sessions();
-        let _ = table.get_or_create(&key, cap);
-        assert_eq!(table.active_session_count(), 1);
 
         table.clear();
         assert_eq!(table.active_session_count(), 0);
     }
 
     #[test]
-    fn test_udp_session_table_max_sessions_override() {
-        let table = UdpSessionTable::with_capacity(4, 100);
-        let lo = velda_core::lut::ip::v4_to_u128(0x7F00_0001);
-        let key1 = UdpSessionKey::peer(Arc::from("l1"), lo, 20001u16.to_be());
-        let key2 = UdpSessionKey::peer(Arc::from("l1"), lo, 20002u16.to_be());
-
-        match table.get_or_create(&key1, 1) {
-            SessionAcquisition::Created { .. } => {}
-            _ => panic!("Expected key1 to be created"),
-        }
-        assert_eq!(table.active_session_count(), 1);
-
-        match table.get_or_create(&key2, 1) {
-            SessionAcquisition::CapacityExceeded => {}
-            _ => panic!("Expected key2 to exceed per-listener capacity"),
-        }
-    }
-
-    #[test]
-    fn test_udp_session_affinity_pure_l4_default() {
-        let listener: Arc<str> = Arc::from("game-l4");
-        let (ip_a, port_a) =
-            velda_sock::socket_addr_to_raw("10.0.0.1:50000".parse::<SocketAddr>().unwrap());
-        let (ip_b, port_b) =
-            velda_sock::socket_addr_to_raw("10.0.0.2:50000".parse::<SocketAddr>().unwrap());
-
-        let key_a = UdpSessionKey::peer(Arc::clone(&listener), ip_a, port_a);
-        let key_b = UdpSessionKey::peer(Arc::clone(&listener), ip_b, port_b);
-
-        assert_ne!(key_a, key_b);
-
-        let table = UdpSessionTable::with_capacity(4, 100);
-        let _ = table.get_or_create(&key_a, 100);
-        let _ = table.get_or_create(&key_b, 100);
-
-        assert_eq!(table.active_session_count(), 2);
-    }
-
-    #[test]
-    fn test_udp_session_affinity_token_extraction() {
-        use velda_router::UdpSessionAffinity;
-
-        let default_affinity = UdpSessionAffinity::ClientAddr;
-        let payload = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09];
-        assert_eq!(default_affinity.extract_token(&payload), None);
-
-        let token_affinity = UdpSessionAffinity::PayloadToken { offset: 0, len: 4 };
-        let tok = token_affinity.extract_token(&payload).unwrap();
-        assert_eq!(tok, u32::from_le_bytes([0x01, 0x02, 0x03, 0x04]) as u64);
-
-        let token_affinity_64 = UdpSessionAffinity::PayloadToken { offset: 2, len: 8 };
-        let payload_64 = [0xAA, 0xBB, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
-        let tok_64 = token_affinity_64.extract_token(&payload_64).unwrap();
-        assert_eq!(
-            tok_64,
-            u64::from_le_bytes([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88])
-        );
-
-        let short_payload = [0x01, 0x02];
-        assert_eq!(token_affinity_64.extract_token(&short_payload), None);
-    }
-
-    #[test]
-    fn test_udp_nat_rebinding_migration() {
-        let listener: Arc<str> = Arc::from("game-matchmaker");
-        let (init_ip, init_port_be) =
+    fn token_session_migration() {
+        let listener: Arc<str> = Arc::from("game");
+        let (init_ip, init_port) =
             velda_sock::socket_addr_to_raw("192.168.1.50:41234".parse::<SocketAddr>().unwrap());
-        let (mig_ip, mig_port_be) =
+        let (mig_ip, mig_port) =
             velda_sock::socket_addr_to_raw("100.64.0.1:58999".parse::<SocketAddr>().unwrap());
-        let match_ticket: u64 = 0xCAFEBABE_DEADBEEF;
+        let ticket = 0xCAFEBABE_DEADBEEF;
 
-        let key_initial =
-            UdpSessionKey::token(Arc::clone(&listener), init_ip, init_port_be, match_ticket);
-        let key_migrated =
-            UdpSessionKey::token(Arc::clone(&listener), mig_ip, mig_port_be, match_ticket);
+        let k_init = UdpSessionKey::token(Arc::clone(&listener), init_ip, init_port, ticket);
+        let k_mig = UdpSessionKey::token(Arc::clone(&listener), mig_ip, mig_port, ticket);
+        assert_eq!(k_init, k_mig);
 
-        assert_eq!(key_initial, key_migrated);
-
-        let table = UdpSessionTable::with_capacity(4, 100);
-
-        let rx = match table.get_or_create(&key_initial, 100) {
-            SessionAcquisition::Created { rx, .. } => rx,
-            _ => panic!("Expected session creation"),
+        let table = UdpSessionTable::with_capacity(4, 16);
+        let SessionAcquisition::Created { rx, .. } = table.get_or_create(&k_init, 16) else {
+            panic!("expected Created");
         };
+        let peer_handle = table.get_peer(&k_init).unwrap();
+        assert_eq!(*peer_handle.read(), (init_ip, init_port));
+
+        assert_eq!(
+            table.try_forward(&k_mig, mig_ip, mig_port, bytes::Bytes::from_static(b"hi")),
+            Ok(true)
+        );
+        assert_eq!(*peer_handle.read(), (mig_ip, mig_port));
         assert_eq!(table.active_session_count(), 1);
-
-        let peer_handle = table.get_peer(&key_initial).unwrap();
-        assert_eq!(*peer_handle.read(), (init_ip, init_port_be));
-
-        let session = table
-            .get_session(&key_migrated)
-            .expect("Session must exist");
-        session.update_peer_if_changed(mig_ip, mig_port_be);
-
-        assert_eq!(*peer_handle.read(), (mig_ip, mig_port_be));
-        assert_eq!(table.active_session_count(), 1);
-
         drop(rx);
     }
 }

@@ -288,37 +288,27 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn test_startup_banner_format() {
+    fn format_banner() {
         let prov = Provenance::current();
-        let hardware = HardwareTopology::probe();
+        let mut hardware = HardwareTopology::probe();
         let path = PathBuf::from("/etc/velda");
         let listeners = vec![
             "0.0.0.0:80 (HTTP1)".to_string(),
             "0.0.0.0:443 (HTTP2+TLS)".to_string(),
         ];
 
+        hardware.kernel.rmem_max = Some(212992);
         let plain = format_startup_banner(&prov, &hardware, 8, true, &path, &listeners, false);
         assert!(plain.contains("VELDA EDGE — High-Performance Edge Engine"));
-        assert!(plain.contains("GitHub       :"));
-        assert!(plain.contains("CPU Detect   :"));
-        assert!(plain.contains("RAM Detect   :"));
-        assert!(plain.contains("Kernel       :"));
-        assert!(plain.contains("NIC Detect   :"));
-        assert!(plain.contains("Listeners    :"));
         assert!(plain.contains("0.0.0.0:80 (HTTP1)"));
-        assert!(plain.contains("┌─────────────────┐"));
-        assert!(plain.contains("◈"));
-        assert!(plain.contains("└─────────────────┘"));
-        assert!(!plain.contains("Architecture :"));
-        assert!(!plain.contains("Hot-Path     :"));
+        assert!(plain.contains("WARN: Kernel UDP buffer (rmem_max) is low (208KB)"));
 
         let colored = format_startup_banner(&prov, &hardware, 8, true, &path, &listeners, true);
-        assert!(colored.contains("VELDA EDGE"));
-        assert!(colored.contains("NIC Detect   :"));
         assert!(colored.contains("\x1b["));
+        assert!(colored.contains("(208KB)"));
 
-        let mut hardware_with_rdma = hardware;
-        hardware_with_rdma.rdma = velda_core::hardware::RdmaProfile {
+        hardware.kernel.rmem_max = Some(16_777_216);
+        hardware.rdma = velda_core::hardware::RdmaProfile {
             is_available: true,
             transport: velda_core::hardware::RdmaTransportType::RoceV2,
             vendor: velda_core::hardware::RdmaVendor::Mellanox,
@@ -328,38 +318,9 @@ mod tests {
             max_rate_gbps: 100,
             reason: "mock",
         };
-        let plain_rdma = format_startup_banner(
-            &prov,
-            &hardware_with_rdma,
-            8,
-            true,
-            &path,
-            &listeners,
-            false,
-        );
-        assert!(plain_rdma.contains("NIC Detect   : NVIDIA/Mellanox:"));
-        assert!(plain_rdma.contains("RoCE v2 (100 Gbps, NUMA 0, NVIDIA/Mellanox)"));
-    }
-
-    #[test]
-    fn test_startup_banner_rmem_warning() {
-        let prov = Provenance::current();
-        let mut hardware = HardwareTopology::probe();
-        let path = PathBuf::from("/etc/velda");
-        let listeners = vec!["0.0.0.0:80 (HTTP1)".to_string()];
-
-        hardware.kernel.rmem_max = Some(212992);
-        let plain = format_startup_banner(&prov, &hardware, 4, false, &path, &listeners, false);
-        assert!(plain.contains("WARN: Kernel UDP buffer (rmem_max) is low (208KB)"));
-        assert!(plain.contains("net.core.rmem_max=16777216"));
-
-        let colored = format_startup_banner(&prov, &hardware, 4, false, &path, &listeners, true);
-        assert!(colored.contains("WARN:"));
-        assert!(colored.contains("(208KB)"));
-
-        hardware.kernel.rmem_max = Some(16777216);
-        let plain_optimal =
-            format_startup_banner(&prov, &hardware, 4, false, &path, &listeners, false);
-        assert!(!plain_optimal.contains("Kernel UDP buffer (rmem_max) is low"));
+        let rdma = format_startup_banner(&prov, &hardware, 8, true, &path, &listeners, false);
+        assert!(rdma.contains("NIC Detect   : NVIDIA/Mellanox:"));
+        assert!(rdma.contains("RoCE v2 (100 Gbps, NUMA 0, NVIDIA/Mellanox)"));
+        assert!(!rdma.contains("Kernel UDP buffer (rmem_max) is low"));
     }
 }

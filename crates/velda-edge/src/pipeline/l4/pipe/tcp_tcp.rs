@@ -6,7 +6,7 @@ use crate::runtime::pipeline::L4TcpConfig;
 use crate::upstream::raw::TcpUpstream;
 
 #[allow(clippy::too_many_arguments)]
-pub async fn serve(
+pub(crate) async fn serve(
     conn: Connection,
     upstream: &Arc<TcpUpstream>,
     config: &L4TcpConfig,

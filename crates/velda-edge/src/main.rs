@@ -14,6 +14,7 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
+// SAFETY: jemalloc reads the null-terminated malloc_conf C string symbol at process startup.
 #[unsafe(export_name = "malloc_conf")]
 pub static MALLOC_CONF: &[u8] =
     b"background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:1000,percpu_arena:percpu,abort_conf:true\0";
@@ -189,73 +190,80 @@ async fn async_main(config: EdgeConfig) -> Result<(), Box<dyn std::error::Error>
 
 #[cfg(unix)]
 fn auto_elevate_nofile_limit() {
-    unsafe {
-        let mut rlim = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim) == 0 {
-            const DESIRED_LIMIT: libc::rlim_t = 1_048_576;
-            let initial_cur = rlim.rlim_cur;
-            let initial_max = rlim.rlim_max;
+    let mut rlim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: rlim is a valid initialized rlimit struct passed to POSIX getrlimit.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim) } != 0 {
+        return;
+    }
 
-            rlim.rlim_cur = DESIRED_LIMIT;
-            rlim.rlim_max = DESIRED_LIMIT.max(initial_max);
-            if libc::setrlimit(libc::RLIMIT_NOFILE, &rlim) == 0 {
-                tracing::info!(
-                    from_cur = initial_cur,
-                    to_cur = rlim.rlim_cur,
-                    from_max = initial_max,
-                    to_max = rlim.rlim_max,
-                    "Elevated file descriptor limit (RLIMIT_NOFILE) to datacenter scale"
-                );
-            } else {
-                rlim.rlim_cur = initial_max;
-                rlim.rlim_max = initial_max;
-                if rlim.rlim_cur > initial_cur && libc::setrlimit(libc::RLIMIT_NOFILE, &rlim) == 0 {
-                    tracing::info!(
-                        from_cur = initial_cur,
-                        to_cur = rlim.rlim_cur,
-                        max = initial_max,
-                        "Elevated soft file descriptor limit to hard limit (RLIMIT_NOFILE)"
-                    );
-                }
-            }
-        }
+    const DESIRED_LIMIT: libc::rlim_t = 1_048_576;
+    let initial_cur = rlim.rlim_cur;
+    let initial_max = rlim.rlim_max;
+
+    rlim.rlim_cur = DESIRED_LIMIT;
+    rlim.rlim_max = DESIRED_LIMIT.max(initial_max);
+    // SAFETY: rlim holds valid RLIMIT_NOFILE bounds for POSIX setrlimit.
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &rlim) } == 0 {
+        tracing::info!(
+            from_cur = initial_cur,
+            to_cur = rlim.rlim_cur,
+            from_max = initial_max,
+            to_max = rlim.rlim_max,
+            "Elevated file descriptor limit (RLIMIT_NOFILE) to datacenter scale"
+        );
+        return;
+    }
+
+    rlim.rlim_cur = initial_max;
+    rlim.rlim_max = initial_max;
+    // SAFETY: rlim holds the kernel-reported hard limit for POSIX setrlimit.
+    if rlim.rlim_cur > initial_cur && unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &rlim) } == 0 {
+        tracing::info!(
+            from_cur = initial_cur,
+            to_cur = rlim.rlim_cur,
+            max = initial_max,
+            "Elevated soft file descriptor limit to hard limit (RLIMIT_NOFILE)"
+        );
     }
 }
 
 #[cfg(unix)]
 fn auto_elevate_memlock_limit() {
-    unsafe {
-        let mut rlim = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        if libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut rlim) == 0 {
-            let initial_cur = rlim.rlim_cur;
-            let initial_max = rlim.rlim_max;
+    let mut rlim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: rlim is a valid initialized rlimit struct passed to POSIX getrlimit.
+    if unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut rlim) } != 0 {
+        return;
+    }
 
-            rlim.rlim_cur = libc::RLIM_INFINITY;
-            rlim.rlim_max = libc::RLIM_INFINITY;
-            if libc::setrlimit(libc::RLIMIT_MEMLOCK, &rlim) == 0 {
-                tracing::info!(
-                    from_cur = initial_cur,
-                    "Elevated locked memory limit (RLIMIT_MEMLOCK) to unlimited for hardware RDMA pinning"
-                );
-            } else {
-                rlim.rlim_cur = initial_max;
-                rlim.rlim_max = initial_max;
-                if rlim.rlim_cur > initial_cur && libc::setrlimit(libc::RLIMIT_MEMLOCK, &rlim) == 0
-                {
-                    tracing::info!(
-                        from_cur = initial_cur,
-                        to_cur = rlim.rlim_cur,
-                        max = initial_max,
-                        "Elevated soft locked memory limit to hard limit (RLIMIT_MEMLOCK)"
-                    );
-                }
-            }
-        }
+    let initial_cur = rlim.rlim_cur;
+    let initial_max = rlim.rlim_max;
+
+    rlim.rlim_cur = libc::RLIM_INFINITY;
+    rlim.rlim_max = libc::RLIM_INFINITY;
+    // SAFETY: rlim holds RLIM_INFINITY bounds for POSIX setrlimit.
+    if unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &rlim) } == 0 {
+        tracing::info!(
+            from_cur = initial_cur,
+            "Elevated locked memory limit (RLIMIT_MEMLOCK) to unlimited for hardware RDMA pinning"
+        );
+        return;
+    }
+
+    rlim.rlim_cur = initial_max;
+    rlim.rlim_max = initial_max;
+    // SAFETY: rlim holds the kernel-reported hard limit for POSIX setrlimit.
+    if rlim.rlim_cur > initial_cur && unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &rlim) } == 0 {
+        tracing::info!(
+            from_cur = initial_cur,
+            to_cur = rlim.rlim_cur,
+            max = initial_max,
+            "Elevated soft locked memory limit to hard limit (RLIMIT_MEMLOCK)"
+        );
     }
 }

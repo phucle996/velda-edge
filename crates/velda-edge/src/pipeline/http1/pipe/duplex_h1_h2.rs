@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytes::Bytes;
 use http::StatusCode;
@@ -17,7 +16,7 @@ use velda_http2::config::Http2Config;
 use crate::pipeline::DownstreamMeta;
 use crate::upstream::Http2Upstream;
 
-pub async fn serve<IO>(
+pub(crate) async fn serve<IO>(
     conn: &mut Http1ServerConnection<IO>,
     mut req_head: Http1ServerRequestHead,
     framing: Http1BodyFraming,
@@ -41,7 +40,6 @@ where
 
     let h2_config = Http2Config::auto();
 
-    // 4. Acquire pooled HTTP/2 client
     let (client, lease) = match upstream.acquire(&h2_config).await {
         Ok(res) => res,
         Err(e) => {
@@ -118,7 +116,7 @@ where
     let last_bytes_tx = &mut conn.last_bytes_tx;
 
     let (resp_done_tx, mut resp_done_rx) = tokio::sync::oneshot::channel::<()>();
-    let upload_finished = AtomicBool::new(is_eos);
+    let mut upload_finished = is_eos;
 
     let upload_task = async {
         if is_eos {
@@ -144,7 +142,7 @@ where
                     }
 
                     if decoder.is_done() {
-                        upload_finished.store(true, Ordering::Release);
+                        upload_finished = true;
                         break;
                     }
 
@@ -158,7 +156,7 @@ where
                             let n = res.map_err(velda_http1::Http1Outcome::Io)?;
                             if n == 0 {
                                 if decoder.is_done() {
-                                    upload_finished.store(true, Ordering::Release);
+                                    upload_finished = true;
                                     break;
                                 } else {
                                     return Err(Http1Outcome::Parse(
@@ -217,15 +215,15 @@ where
                     }
                 }
                 if remaining == 0 {
-                    upload_finished.store(true, Ordering::Release);
+                    upload_finished = true;
                 }
             }
             Http1BodyFraming::Empty => {
-                upload_finished.store(true, Ordering::Release);
+                upload_finished = true;
             }
         }
 
-        if upload_finished.load(Ordering::Acquire) {
+        if upload_finished {
             velda_http1::server::connection::tee_end(&mut body_tee);
         }
         let _ = send_stream.send_data(Bytes::new(), true);
@@ -370,7 +368,7 @@ where
     };
 
     let duplex_res = tokio::try_join!(upload_task, download_task);
-    if !upload_finished.load(Ordering::Acquire) {
+    if !upload_finished {
         conn.close_requested = true;
     }
     duplex_res.map(|_| ())

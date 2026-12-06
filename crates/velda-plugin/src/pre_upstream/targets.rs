@@ -54,7 +54,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_packed_u32_targets_preserve_independent_halves() {
+    fn pack_targets() {
         let mut t = target_init(0);
         assert_eq!(target_primary(t), Some(0));
         assert_eq!(target_mirror(t), None);

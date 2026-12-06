@@ -6,9 +6,9 @@ use crate::pre_upstream::bot_detection::config::{
     BotDetectionConfig, parse_strict_bot_detection_config,
 };
 
-pub const MAX_SAFE_TARPIT_DELAY_MS: u64 = 10_000;
+const MAX_SAFE_TARPIT_DELAY_MS: u64 = 10_000;
 
-pub(crate) fn validate_thresholds_and_escalation(
+pub(super) fn validate_thresholds_and_escalation(
     plugin_id: &str,
     cfg: &BotDetectionConfig,
 ) -> Result<(), PluginError> {
@@ -88,7 +88,7 @@ pub(crate) fn validate_thresholds_and_escalation(
     Ok(())
 }
 
-pub fn validate_bot_detection_config(
+pub(crate) fn validate_bot_detection_config(
     plugin_id: &str,
     raw_config: &Value,
 ) -> Result<Value, PluginError> {

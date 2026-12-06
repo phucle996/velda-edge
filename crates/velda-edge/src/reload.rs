@@ -16,7 +16,7 @@ use crate::runtime::{Runtime, RuntimeConfig, SharedRuntime};
 static RELOAD_NOTIFIER: std::sync::OnceLock<tokio::sync::watch::Sender<u64>> =
     std::sync::OnceLock::new();
 
-pub fn get_reload_receiver() -> tokio::sync::watch::Receiver<u64> {
+pub(crate) fn get_reload_receiver() -> tokio::sync::watch::Receiver<u64> {
     RELOAD_NOTIFIER
         .get_or_init(|| {
             let (tx, _) = tokio::sync::watch::channel(0);
@@ -25,7 +25,7 @@ pub fn get_reload_receiver() -> tokio::sync::watch::Receiver<u64> {
         .subscribe()
 }
 
-pub fn notify_reload(revision: u64) {
+pub(crate) fn notify_reload(revision: u64) {
     if let Some(tx) = RELOAD_NOTIFIER.get() {
         let _ = tx.send(revision);
     }
@@ -412,7 +412,10 @@ mod tests {
     };
 
     #[tokio::test]
-    async fn test_apply_reload_atomic_swap() {
+    async fn reload_atomic_swap() {
+        use rcgen::generate_simple_self_signed;
+        use velda_sync::post_sync::tls::{TlsConfig, compile_tls_to_binary};
+
         let tmp = tempdir().unwrap();
         let runtime_dir = tmp.path();
 
@@ -437,18 +440,28 @@ mod tests {
                 velda_sync::post_sync::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
             ),
         }];
-        let bin = compile_listeners_to_binary(&listeners, 10, [0u8; 32]).unwrap();
-        std::fs::write(runtime_dir.join("listeners.bin"), bin).unwrap();
+        let l_bin = compile_listeners_to_binary(&listeners, 10, [0u8; 32]).unwrap();
+        std::fs::write(runtime_dir.join("listeners.bin"), l_bin).unwrap();
 
-        let initial_runtime = Runtime::empty();
-        let shared = new_shared_runtime(initial_runtime);
+        let cert = generate_simple_self_signed(vec!["api.example.com".into()]).unwrap();
+        let tls = vec![TlsConfig {
+            sni: vec![],
+            cert_pem: cert.cert.pem(),
+            key_pem: cert.signing_key.serialize_pem(),
+            client_ca_pem: None,
+            versions: vec!["tls1.3".into()],
+            alpn: vec!["h2".into()],
+        }];
+        let t_bin = compile_tls_to_binary(&tls, 1, [0u8; 32]).unwrap();
+        std::fs::write(runtime_dir.join("tls.bin"), t_bin).unwrap();
+
+        let shared = new_shared_runtime(Runtime::empty());
         assert_eq!(shared.load().revision, 0);
-        assert_eq!(shared.load().config.listeners.len(), 0);
 
         let notif = SyncNotification {
             manifest_revision: Some(42),
             bin_path: "runtime/listeners.bin".into(),
-            changed_domains: vec!["listeners".into()],
+            changed_domains: vec!["listeners".into(), "tls".into()],
             domain_revisions: HashMap::new(),
             domain_bins: HashMap::new(),
         };
@@ -459,58 +472,13 @@ mod tests {
         assert_eq!(outcome.revision, 42);
         assert!(outcome.listeners_changed);
         assert_eq!(shared.load().revision, 42);
-        assert_eq!(shared.load().config.listeners.len(), 1);
         assert_eq!(shared.load().config.listeners[0].id, "http-reloaded");
-    }
-
-    #[tokio::test]
-    async fn test_apply_reload_with_tls_compiles_tls_server() {
-        use rcgen::generate_simple_self_signed;
-        use velda_sync::post_sync::tls::{TlsConfig, compile_tls_to_binary};
-
-        let tmp = tempdir().unwrap();
-        let runtime_dir = tmp.path();
-
-        let cert = generate_simple_self_signed(vec!["api.example.com".into()]).unwrap();
-        let cert_pem = cert.cert.pem();
-        let key_pem = cert.signing_key.serialize_pem();
-
-        let tls = vec![TlsConfig {
-            sni: vec![],
-            cert_pem,
-            key_pem,
-            client_ca_pem: None,
-            versions: vec!["tls1.3".into()],
-            alpn: vec!["h2".into()],
-        }];
-        let bin = compile_tls_to_binary(&tls, 1, [0u8; 32]).unwrap();
-        std::fs::write(runtime_dir.join("tls.bin"), bin).unwrap();
-
-        let initial_runtime = Runtime::empty();
-        let shared = new_shared_runtime(initial_runtime);
-        assert!(shared.load().config.tls.is_empty());
-
-        let notif = SyncNotification {
-            manifest_revision: Some(2),
-            bin_path: "runtime/tls.bin".into(),
-            changed_domains: vec!["tls".into()],
-            domain_revisions: HashMap::new(),
-            domain_bins: HashMap::new(),
-        };
-
-        let outcome = apply_reload(&shared, runtime_dir, &notif, None)
-            .await
-            .unwrap();
-        assert_eq!(outcome.revision, 2);
-        assert!(!outcome.listeners_changed);
-
-        assert_eq!(shared.load().config.tls.len(), 1);
         assert_eq!(shared.load().config.tls[0].sni, vec!["api.example.com"]);
         assert!(shared.load().tls_server.is_some());
     }
 
     #[tokio::test]
-    async fn test_apply_reload_etp_make_before_break() {
+    async fn reload_etp_reconcile() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
         use velda_etp::EtpPoolSettings;

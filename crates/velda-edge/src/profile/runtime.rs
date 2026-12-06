@@ -191,12 +191,4 @@ impl RuntimeProfile {
     pub fn to_tls_server_params(&self) -> velda_tls::TlsServerParams {
         self.tls.to_tls_server_params()
     }
-
-    pub fn memory_bytes(&self) -> usize {
-        self.hardware.detected_ram_bytes
-    }
-
-    pub fn available_cores(&self) -> usize {
-        self.hardware.detected_cores
-    }
 }

@@ -16,7 +16,7 @@ const MIN_STREAMING_CHUNK_SIZE: usize = 32 * 1024;
 
 const MAX_STREAMING_CHUNK_SIZE: usize = 128 * 1024;
 
-pub async fn serve(
+pub(in crate::pipeline::http3) async fn serve(
     req: &L7Request,
     responder: Http3Responder,
     upstream: &Arc<Http1Upstream>,
@@ -270,7 +270,7 @@ pub async fn serve(
     lease.read_buf.clear();
     drop(lease);
 
-    let bytes_tx = stream_sender.bytes_sent();
+    let bytes_tx = stream_sender.bytes_sent;
     let _ = stream_sender.finish().await;
     PipeOutcome::http(
         req.body.len() as u64,

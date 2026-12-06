@@ -18,23 +18,23 @@ pub struct DiscoveryRuntimeConfig {
     pub positive_ttl_secs: u64,
 }
 
-pub(crate) const fn default_max_negative_ttl_secs() -> u64 {
+const fn default_max_negative_ttl_secs() -> u64 {
     60
 }
 
-pub(crate) const fn default_reuseport() -> bool {
+const fn default_reuseport() -> bool {
     cfg!(unix)
 }
 
-pub(crate) const fn default_concurrency_shards() -> usize {
+const fn default_concurrency_shards() -> usize {
     1
 }
 
-pub(crate) const fn default_true() -> bool {
+const fn default_true() -> bool {
     true
 }
 
-pub(crate) const fn default_session_shards() -> usize {
+const fn default_session_shards() -> usize {
     16
 }
 
@@ -106,6 +106,7 @@ impl UdpRuntimeConfig {
             && self.gro.is_none()
             && self.gso.is_none()
             && self.rxq_ovfl.is_none()
+            && self.prefer_busy_poll.is_none()
     }
 }
 

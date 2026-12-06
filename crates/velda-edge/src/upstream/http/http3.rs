@@ -127,7 +127,6 @@ impl Http3Upstream {
                         return Ok::<_, String>(((lease.client.clone(), lease), endpoint));
                     }
 
-                    // 2. Slow-path: acquire connect lock to serialize fresh QUIC connection establishment
                     let _guard = self.connect_lock.lock().await;
 
                     if let Some(lease) = self.pool.acquire_stream(&endpoint, idle_timeout) {
@@ -228,36 +227,33 @@ impl Http3Upstream {
                 continue;
             }
 
-            if !self
+            if self
                 .pool
                 .has_headroom_for_lane(&addr, lane, self.max_concurrent_streams)
             {
-                let sni = Arc::clone(&self.target_sni);
-                let quic_tls = Arc::clone(&self.quic_config);
+                continue;
+            }
+            let sni = Arc::clone(&self.target_sni);
+            let quic_tls = Arc::clone(&self.quic_config);
 
-                match velda_http3::client::connector::connect(
-                    addr.0,
-                    addr.1,
-                    &sni,
-                    config,
-                    (*quic_tls).clone(),
-                    driver_runtime,
-                )
-                .await
-                {
-                    Ok(client) => {
-                        let res = Http3ClientResource { client };
-                        self.pool.register_warmed_to_lane(
-                            addr,
-                            lane,
-                            res,
-                            self.max_concurrent_streams,
-                        );
-                        tracing::debug!(endpoint = ?addr, lane, "Shadow Worker pre-warmed HTTP/3 connection");
-                    }
-                    Err(e) => {
-                        tracing::debug!(endpoint = ?addr, lane, error = %e, "Shadow Worker pre-warm connect failed for HTTP/3");
-                    }
+            match velda_http3::client::connector::connect(
+                addr.0,
+                addr.1,
+                &sni,
+                config,
+                (*quic_tls).clone(),
+                driver_runtime,
+            )
+            .await
+            {
+                Ok(client) => {
+                    let res = Http3ClientResource { client };
+                    self.pool
+                        .register_warmed_to_lane(addr, lane, res, self.max_concurrent_streams);
+                    tracing::debug!(endpoint = ?addr, lane, "Shadow Worker pre-warmed HTTP/3 connection");
+                }
+                Err(e) => {
+                    tracing::debug!(endpoint = ?addr, lane, error = %e, "Shadow Worker pre-warm connect failed for HTTP/3");
                 }
             }
         }

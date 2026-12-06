@@ -55,7 +55,7 @@ async fn forward_client_stream(
     Ok(resp)
 }
 
-pub async fn serve(
+pub(crate) async fn serve(
     req: &L7Request,
     upstream: &Arc<Http3Upstream>,
 ) -> (L7Response, Option<(u128, u16)>, velda_core::InternalStatus) {

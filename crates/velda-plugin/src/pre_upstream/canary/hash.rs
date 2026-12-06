@@ -13,7 +13,7 @@ fn splitmix64(mut x: u64) -> u64 {
 }
 
 #[inline(always)]
-pub(crate) fn swar_hash64(seed: u64, bytes: &[u8]) -> u64 {
+fn swar_hash64(seed: u64, bytes: &[u8]) -> u64 {
     let mut acc = seed ^ (bytes.len() as u64).wrapping_mul(GOLDEN_RATIO_64);
     let (chunks, tail) = bytes.as_chunks::<8>();
     for chunk in chunks {
@@ -31,7 +31,7 @@ pub(crate) fn swar_hash64(seed: u64, bytes: &[u8]) -> u64 {
 }
 
 #[inline(always)]
-pub const fn hash_to_permille(hash: u64) -> u32 {
+const fn hash_to_permille(hash: u64) -> u32 {
     (((hash as u128).wrapping_mul(1000)) >> 64) as u32
 }
 
@@ -47,7 +47,7 @@ fn extract_header_bytes<'a>(req: &'a L7Request, hdr: &HeaderName) -> Option<&'a 
 }
 
 #[inline]
-pub(crate) fn evaluate_permille(req: &L7Request, hash_headers: &[HeaderName]) -> Option<u32> {
+pub(super) fn evaluate_permille(req: &L7Request, hash_headers: &[HeaderName]) -> Option<u32> {
     if hash_headers.is_empty() {
         return None;
     }

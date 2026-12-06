@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use velda_connection_pool::{PoolManager, PoolableResource};
-use velda_rdma::channel::{RdmaReadHalf, RdmaReceiver, RdmaSender, RdmaWriteHalf};
-use velda_rdma::{RdmaChannel, RdmaStream};
+use velda_rdma::RdmaChannel;
+use velda_rdma::channel::{RdmaReceiver, RdmaSender};
 
 #[derive(Clone)]
 pub struct RdmaClientResource {
@@ -101,23 +101,6 @@ impl RdmaLease {
         self.endpoint
     }
 
-    pub fn new(
-        channel: RdmaChannel,
-        endpoint: (u128, u16),
-        pool: Arc<PoolManager<(u128, u16), RdmaClientResource>>,
-        is_reused: bool,
-        created_at: Instant,
-    ) -> Self {
-        Self {
-            channel: Some(channel),
-            endpoint,
-            pool,
-            reusable: AtomicBool::new(true),
-            is_reused,
-            created_at,
-        }
-    }
-
     pub fn mark_broken(&self) {
         self.reusable.store(false, Ordering::Release);
     }
@@ -127,15 +110,5 @@ impl RdmaLease {
             .as_ref()
             .expect("RdmaLease channel missing")
             .split()
-    }
-
-    pub fn into_stream(mut self) -> RdmaStream {
-        let channel = self.channel.take().expect("RdmaLease channel missing");
-        self.reusable.store(false, Ordering::Release);
-        RdmaStream::new(channel)
-    }
-
-    pub fn into_split_stream(self) -> (RdmaReadHalf, RdmaWriteHalf) {
-        self.into_stream().into_split()
     }
 }

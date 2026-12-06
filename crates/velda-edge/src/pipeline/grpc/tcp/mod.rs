@@ -1,4 +1,4 @@
-pub mod downstream;
-pub mod pipe;
+mod downstream;
+mod pipe;
 
-pub use downstream::handle_grpc_tcp;
+pub(crate) use downstream::handle_grpc_tcp;

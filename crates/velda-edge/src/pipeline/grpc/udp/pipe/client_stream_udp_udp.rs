@@ -34,7 +34,7 @@ async fn pipe_client_stream_wire(
         .map_err(|_| GrpcOutcome::Timeout)?
 }
 
-pub async fn serve(
+pub(crate) async fn serve(
     req: &L7Request,
     upstream: &Arc<GrpcUdpUpstream>,
     config: &GrpcConfig,

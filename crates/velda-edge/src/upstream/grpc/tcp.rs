@@ -196,42 +196,43 @@ impl GrpcTcpUpstream {
                 continue;
             }
 
-            if !self
+            if self
                 .pool
                 .has_headroom_for_lane(&addr, lane, self.max_concurrent_streams)
             {
-                let tls = self
-                    .tls
-                    .as_ref()
-                    .map(|(engine, sni)| (engine.as_ref(), sni.as_ref()));
-                let connect_timeout = self.inner.timeouts().connect;
+                continue;
+            }
+            let tls = self
+                .tls
+                .as_ref()
+                .map(|(engine, sni)| (engine.as_ref(), sni.as_ref()));
+            let connect_timeout = self.inner.timeouts().connect;
 
-                match GrpcUpstreamConnector::connect(
-                    addr.0,
-                    addr.1,
-                    tls,
-                    config,
-                    Some(connect_timeout),
-                    driver_runtime,
-                )
-                .await
-                {
-                    Ok(mut fresh) => {
-                        let ready_res = tokio::time::timeout(connect_timeout, fresh.ready()).await;
-                        if let Ok(Ok(_)) = ready_res {
-                            let res = GrpcTcpClientResource { client: fresh };
-                            self.pool.register_warmed_to_lane(
-                                addr,
-                                lane,
-                                res,
-                                self.max_concurrent_streams,
-                            );
-                            tracing::debug!(endpoint = ?addr, lane, "Shadow Worker pre-warmed gRPC TCP connection");
-                        }
+            match GrpcUpstreamConnector::connect(
+                addr.0,
+                addr.1,
+                tls,
+                config,
+                Some(connect_timeout),
+                driver_runtime,
+            )
+            .await
+            {
+                Ok(mut fresh) => {
+                    let ready_res = tokio::time::timeout(connect_timeout, fresh.ready()).await;
+                    if let Ok(Ok(_)) = ready_res {
+                        let res = GrpcTcpClientResource { client: fresh };
+                        self.pool.register_warmed_to_lane(
+                            addr,
+                            lane,
+                            res,
+                            self.max_concurrent_streams,
+                        );
+                        tracing::debug!(endpoint = ?addr, lane, "Shadow Worker pre-warmed gRPC TCP connection");
                     }
-                    Err(e) => {
-                        tracing::debug!(endpoint = ?addr, lane, error = %e, "Shadow Worker pre-warm connect failed for gRPC TCP");
-                    }
+                }
+                Err(e) => {
+                    tracing::debug!(endpoint = ?addr, lane, error = %e, "Shadow Worker pre-warm connect failed for gRPC TCP");
                 }
             }
         }

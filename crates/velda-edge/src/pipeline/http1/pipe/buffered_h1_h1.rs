@@ -210,7 +210,7 @@ fn read_remaining_response_body<'a>(
     })
 }
 
-pub async fn serve<IO>(
+pub(crate) async fn serve<IO>(
     conn: &mut Http1ServerConnection<IO>,
     mut req_head: Http1ServerRequestHead,
     framing: Http1BodyFraming,
@@ -228,7 +228,6 @@ where
         read_nonempty_request_body(conn, &mut req_head, framing, meta).await?
     };
 
-    // 4. Acquire pooled HTTP/1.1 upstream connection (sync fast-path when pool hits)
     let upstream_lease = match upstream.try_acquire_pooled() {
         Some(lease) => lease,
         None => match upstream.acquire().await {

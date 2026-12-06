@@ -111,7 +111,7 @@ async fn forward_server_stream(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn serve(
+pub(crate) async fn serve(
     req_head: Http2ServerRequestHead,
     mut receiver: Http2StreamReceiver,
     mut responder: Http2Responder,
@@ -144,7 +144,6 @@ pub async fn serve(
     };
     let bytes_rx = receiver.bytes_received as u64;
 
-    // 2. Acquire upstream multiplexed connection
     let (client, lease) = match upstream.acquire(&config).await {
         Ok(res) => res,
         Err(e) => {

@@ -10,7 +10,7 @@ use velda_http3::headers::sanitize_headers;
 use crate::pipeline::{DownstreamMeta, PipeOutcome};
 use crate::upstream::Http3Upstream;
 
-pub async fn serve(
+pub(crate) async fn serve(
     mut req_head: Http2ServerRequestHead,
     mut receiver: Http2StreamReceiver,
     mut responder: Http2Responder,
@@ -51,7 +51,6 @@ pub async fn serve(
         body,
     );
 
-    // 5. Acquire pooled HTTP/3 client
     let (client, lease) = match upstream.acquire(&upstream.config).await {
         Ok(res) => res,
         Err(e) => {

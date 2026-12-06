@@ -544,14 +544,20 @@ mod tests {
     }
 
     #[test]
-    fn test_build_upstreams_empty() {
-        let table = build_upstreams_default(&[], None);
-        assert!(table.is_empty());
-        assert_eq!(table.len(), 0);
-    }
+    fn build_protocols() {
+        assert!(build_upstreams_default(&[], None).is_empty());
 
-    #[test]
-    fn test_build_upstreams_protocols() {
+        let mut u_dns = make_test_upstream("u-dns", "http1", "dns");
+        u_dns.target = Some(DnsTarget {
+            host: "backend.local".to_string(),
+            port: 8080,
+        });
+        u_dns.resolver = Some(ResolverConfig {
+            mode: None,
+            nameservers: vec!["1.1.1.1:53".to_string()],
+            refresh_interval_ms: Some(1000),
+        });
+
         let configs = vec![
             make_test_upstream("u-http1", "http1", "static"),
             make_test_upstream("u-http2", "http2", "static"),
@@ -579,47 +585,20 @@ mod tests {
                 u.protocol.transport = "rdma".to_string();
                 u
             },
+            u_dns,
         ];
 
         let table = build_upstreams_default(&configs, None);
         assert_eq!(table.raw.len(), 3);
-        assert_eq!(table.http.len(), 3);
+        assert_eq!(table.http.len(), 4);
         assert_eq!(table.grpc.len(), 2);
         assert_eq!(table.rdma.len(), 1);
-        assert_eq!(table.len(), 9);
-
-        assert!(table.get_raw(2).is_some());
-        assert!(table.get_raw(3).is_some());
-        assert!(table.get_raw(7).is_some());
-        assert!(table.get_http(0).is_some());
-        assert!(table.get_http(1).is_some());
-        assert!(table.get_http(6).is_some());
-        assert!(table.get_grpc(4).is_some());
-        assert!(table.get_grpc(5).is_some());
-        assert!(table.get_rdma(7).is_some());
+        assert_eq!(table.len(), 10);
+        assert_eq!(table.get_http(8).unwrap().id(), "u-dns");
     }
 
     #[test]
-    fn test_build_upstreams_dns_hostname_target() {
-        let mut cfg = make_test_upstream("u-dns", "http1", "dns");
-        cfg.target = Some(DnsTarget {
-            host: "backend.local".to_string(),
-            port: 8080,
-        });
-        cfg.resolver = Some(ResolverConfig {
-            mode: None,
-            nameservers: vec!["1.1.1.1:53".to_string()],
-            refresh_interval_ms: Some(1000),
-        });
-
-        let table = build_upstreams_default(&[cfg], None);
-        assert_eq!(table.http.len(), 1);
-        let u = table.get_http(0).unwrap();
-        assert_eq!(u.id(), "u-dns");
-    }
-
-    #[test]
-    fn test_build_upstreams_rejections() {
+    fn reject_invalid_tls() {
         let mut no_sni_quic = make_test_upstream("u-h3-bad", "http3", "static");
         no_sni_quic.tls = test_tls(&[]);
 

@@ -3,7 +3,7 @@ use velda_plugin::TaskHandle;
 
 pub type SupervisorHandle = TaskHandle;
 
-pub fn spawn_supervisor(
+pub(super) fn spawn_supervisor(
     mut shutdown: watch::Receiver<bool>,
 ) -> (SupervisorHandle, tokio::task::JoinHandle<()>) {
     let handle = velda_plugin::create_task_handle(tokio::runtime::Handle::current(), u32::MAX);
@@ -38,7 +38,7 @@ mod tests {
     use velda_plugin::Task;
 
     #[tokio::test]
-    async fn test_supervisor_handle_executes_monomorphized_tasks_and_shuts_down() {
+    async fn supervisor_lifecycle() {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (sup_handle, sup_driver) = spawn_supervisor(shutdown_rx);
 

@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use velda_router::UdpRoute;
@@ -9,13 +8,13 @@ use super::super::udp::{SessionAcquisition, UdpSessionKey, get_udp_session_table
 use crate::runtime::pipeline::L4UdpConfig;
 use crate::upstream::rdma::RdmaUpstream;
 
-pub const RDMA_RECV_POLL_TIMEOUT: Duration = Duration::from_millis(100);
-pub const WATCHDOG_INTERVAL: Duration = Duration::from_millis(500);
-pub const WATCHDOG_TICK_STEP: Duration = Duration::from_millis(500);
-pub const MAX_OPPORTUNISTIC_DRAIN: usize = 31;
-pub const DEFAULT_UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const RDMA_RECV_POLL_TIMEOUT: Duration = Duration::from_millis(100);
+const WATCHDOG_INTERVAL: Duration = Duration::from_millis(500);
+const WATCHDOG_TICK_STEP: Duration = Duration::from_millis(500);
+const MAX_OPPORTUNISTIC_DRAIN: usize = 31;
+const DEFAULT_UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub async fn serve(
+pub(crate) async fn serve(
     downstream_socket: Arc<UdpSocket>,
     upstream: &Arc<RdmaUpstream>,
     key: UdpSessionKey,
@@ -199,7 +198,7 @@ pub async fn serve(
         let mut bytes_rx = initial_bytes.len() as u64;
         let mut bytes_tx = 0u64;
         let mut completion = velda_core::InternalStatus::Completed;
-        let has_activity = AtomicBool::new(false);
+        let mut has_activity = false;
         let mut assured = false;
         let mut unassured_elapsed = Duration::ZERO;
         let mut idle_elapsed = Duration::ZERO;
@@ -259,7 +258,7 @@ pub async fn serve(
                                 }
                             }
 
-                            has_activity.store(true, Ordering::Relaxed);
+                            has_activity = true;
                         }
                         None => break,
                     }
@@ -282,7 +281,7 @@ pub async fn serve(
                             }
                             bytes_tx += resp_payload.len() as u64;
                             assured = true;
-                            has_activity.store(true, Ordering::Relaxed);
+                            has_activity = true;
                         }
                         Err(velda_rdma::RdmaError::Timeout(_)) => {
                         }
@@ -300,7 +299,7 @@ pub async fn serve(
                     }
                 }
                 _ = watchdog_interval.tick() => {
-                    let active = has_activity.swap(false, Ordering::Relaxed);
+                    let active = std::mem::replace(&mut has_activity, false);
                     if assured && active {
                         idle_elapsed = Duration::ZERO;
                         continue;

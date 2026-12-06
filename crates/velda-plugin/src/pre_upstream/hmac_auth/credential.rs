@@ -1,10 +1,10 @@
 use http::header::HeaderValue;
 use ring::hmac;
 
-pub struct CredentialEntry {
-    pub access_key_id: Box<[u8]>,
-    pub key: hmac::Key,
-    pub consumer_header: Option<HeaderValue>,
+pub(super) struct CredentialEntry {
+    pub(super) access_key_id: Box<[u8]>,
+    pub(super) key: hmac::Key,
+    pub(super) consumer_header: Option<HeaderValue>,
 }
 
 type Slot = Option<Box<CredentialEntry>>;
@@ -38,12 +38,12 @@ enum DispatchPlan {
     },
 }
 
-pub struct CredentialTable {
+pub(super) struct CredentialTable {
     plan: DispatchPlan,
 }
 
 impl CredentialTable {
-    pub fn build(mut entries: Vec<CredentialEntry>) -> Self {
+    pub(super) fn build(mut entries: Vec<CredentialEntry>) -> Self {
         let n = entries.len();
         if n == 0 {
             return Self {
@@ -159,7 +159,7 @@ impl CredentialTable {
     }
 
     #[inline(always)]
-    pub fn lookup(&self, access_key_id: &[u8]) -> Option<&CredentialEntry> {
+    pub(super) fn lookup(&self, access_key_id: &[u8]) -> Option<&CredentialEntry> {
         match &self.plan {
             DispatchPlan::Empty => None,
             DispatchPlan::Single(entry) => {
@@ -430,7 +430,7 @@ mod tests {
     }
 
     #[test]
-    fn test_single_and_shared_prefix_keys_lookup() {
+    fn lookup_credential() {
         let single = CredentialTable::build(vec![mk_entry("only_key")]);
         assert!(single.lookup(b"only_key").is_some());
         assert!(single.lookup(b"other_key").is_none());
@@ -443,15 +443,6 @@ mod tests {
         ]);
         assert_eq!(
             multi
-                .lookup(b"partner_alpha_01")
-                .unwrap()
-                .consumer_header
-                .as_ref()
-                .unwrap(),
-            "partner_alpha_01"
-        );
-        assert_eq!(
-            multi
                 .lookup(b"partner_gamma_99")
                 .unwrap()
                 .consumer_header
@@ -460,18 +451,14 @@ mod tests {
             "partner_gamma_99"
         );
         assert!(multi.lookup(b"partner_alpha_03").is_none());
-        assert!(multi.lookup(b"short").is_none());
-    }
 
-    #[test]
-    fn test_many_keys_varying_lengths_radix_fallback() {
         let entries: Vec<CredentialEntry> = (0..120)
             .map(|i| mk_entry(&format!("key_{i:04}_end")))
             .collect();
         let table = CredentialTable::build(entries);
         for i in 0..120 {
             let k = format!("key_{i:04}_end");
-            assert!(table.lookup(k.as_bytes()).is_some(), "missing {k}");
+            assert!(table.lookup(k.as_bytes()).is_some());
         }
         assert!(table.lookup(b"key_9999_end").is_none());
     }

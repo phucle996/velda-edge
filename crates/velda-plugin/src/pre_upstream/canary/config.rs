@@ -17,7 +17,7 @@ pub struct CanaryConfig {
     pub hash_headers: Vec<HeaderName>,
 }
 
-pub(crate) fn schema_to_config(schema: CanarySchemaConfig) -> Result<CanaryConfig, PluginError> {
+pub(super) fn schema_to_config(schema: CanarySchemaConfig) -> Result<CanaryConfig, PluginError> {
     let mut rules = Vec::with_capacity(schema.rules.len());
     for r in &schema.rules {
         let header = HeaderName::from_bytes(r.name.trim().as_bytes()).map_err(|e| {

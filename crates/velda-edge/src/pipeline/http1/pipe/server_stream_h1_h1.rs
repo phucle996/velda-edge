@@ -19,7 +19,7 @@ use velda_http1::wire::{send_chunk, send_chunked_end};
 use crate::pipeline::DownstreamMeta;
 use crate::upstream::Http1Upstream;
 
-pub async fn serve<IO>(
+pub(crate) async fn serve<IO>(
     conn: &mut Http1ServerConnection<IO>,
     mut req_head: Http1ServerRequestHead,
     framing: Http1BodyFraming,
@@ -69,7 +69,6 @@ where
         }
     };
 
-    // 4. Acquire pooled HTTP/1.1 upstream connection
     let mut upstream_lease = match upstream.acquire().await {
         Ok(lease) => lease,
         Err(e) => {

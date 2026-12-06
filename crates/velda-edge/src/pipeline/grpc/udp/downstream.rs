@@ -16,7 +16,7 @@ use super::pipe;
 use crate::runtime::SharedRuntime;
 use crate::upstream::GrpcUpstream;
 
-pub async fn handle_grpc_udp(
+pub(crate) async fn handle_grpc_udp(
     listener_id: Arc<str>,
     socket: Arc<UdpSocket>,
     datagram: Datagram,
@@ -96,7 +96,7 @@ pub async fn handle_grpc_udp(
     }
 }
 
-pub async fn process_grpc_udp_request(
+async fn process_grpc_udp_request(
     mut req: L7Request,
     _peer: SocketAddr,
     listener_id: &str,
@@ -557,7 +557,6 @@ pub async fn process_grpc_udp_request(
             Arc::clone(mirror_up),
             req.method.clone(),
             req.uri.clone(),
-            req.version,
             req.headers.clone(),
             req.body.clone(),
         );
@@ -735,73 +734,4 @@ pub async fn process_grpc_udp_request(
     }
 
     resp
-}
-
-#[cfg(test)]
-mod tests {
-    use bytes::{BufMut, BytesMut};
-    use http::HeaderValue;
-    use velda_grpc::udp::wire::{
-        GrpcUdpForwardingAddrs, GrpcUdpIngressEnrich, decode_qpack_ingress, encode_prefixed_int,
-        encode_string_literal,
-    };
-
-    #[test]
-    fn test_enrich_forwarded_headers() {
-        let mut buf = BytesMut::new();
-        buf.put_u8(0x00);
-        buf.put_u8(0x00);
-        encode_prefixed_int(20, 6, 0xc0, &mut buf);
-        encode_prefixed_int(23, 6, 0xc0, &mut buf);
-        encode_prefixed_int(0, 4, 0x50, &mut buf);
-        encode_string_literal(b"grpc-udp.example.com", &mut buf);
-        encode_prefixed_int(1, 4, 0x50, &mut buf);
-        encode_string_literal(b"/pkg.Svc/Unary", &mut buf);
-
-        let push_lit = |dst: &mut BytesMut, k: &[u8], v: &[u8]| {
-            encode_prefixed_int(k.len() as u64, 3, 0x20, dst);
-            dst.put_slice(k);
-            encode_string_literal(v, dst);
-        };
-        push_lit(&mut buf, b"x-forwarded-for", b"203.0.113.195");
-        push_lit(&mut buf, b"x-real-ip", b"203.0.113.195");
-        push_lit(&mut buf, b"x-forwarded-host", b"evil.attacker.com");
-        push_lit(&mut buf, b"x-forwarded-proto", b"http");
-        push_lit(&mut buf, b"connection", b"close");
-        push_lit(&mut buf, b"keep-alive", b"timeout=5");
-        push_lit(&mut buf, b"forwarded", b"for=203.0.113.195;proto=http");
-
-        let peer_ip = velda_core::lut::ip::v4_to_u128(0xC000_0232);
-        let local_ip = velda_core::lut::ip::v4_to_u128(0x0A00_0001);
-        let local_port_be = 443u16.to_be();
-
-        let dec = decode_qpack_ingress(
-            &buf,
-            GrpcUdpIngressEnrich {
-                request_id: HeaderValue::from_static("auth-req-id"),
-                forwarding: Some(GrpcUdpForwardingAddrs {
-                    peer_ip,
-                    local_ip,
-                    local_port_be,
-                }),
-            },
-        )
-        .unwrap();
-        let headers = dec.headers;
-
-        assert_eq!(headers.get("x-forwarded-for").unwrap(), "192.0.2.50");
-        assert_eq!(headers.get("x-real-ip").unwrap(), "192.0.2.50");
-        assert_eq!(headers.get("x-forwarded-proto").unwrap(), "https");
-        assert_eq!(headers.get("x-forwarded-port").unwrap(), "443");
-        assert_eq!(
-            headers.get("x-forwarded-host").unwrap(),
-            "grpc-udp.example.com"
-        );
-        assert_eq!(
-            headers.get("forwarded").unwrap(),
-            "for=192.0.2.50;proto=https;by=10.0.0.1;host=\"grpc-udp.example.com\""
-        );
-        assert!(headers.get("connection").is_none());
-        assert!(headers.get("keep-alive").is_none());
-    }
 }

@@ -1,5 +1,5 @@
-pub mod plugin;
-pub mod validation;
+mod plugin;
+pub(crate) mod validation;
 
 pub use plugin::CsrfPlugin;
-pub use validation::{CsrfConfig, CsrfDoubleSubmitConfig, validate_csrf_config};
+pub use validation::{CsrfConfig, CsrfDoubleSubmitConfig};

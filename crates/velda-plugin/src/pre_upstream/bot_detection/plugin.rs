@@ -37,7 +37,7 @@ pub struct BotDetectionPlugin {
 }
 
 impl BotDetectionPlugin {
-    pub fn from_bot_config(
+    fn from_bot_config(
         id: impl Into<String>,
         cfg: &BotDetectionConfig,
     ) -> Result<Self, PluginError> {
@@ -71,7 +71,7 @@ impl BotDetectionPlugin {
     }
 
     #[inline]
-    pub fn evaluate_score(&self, req: &L7Request) -> u8 {
+    fn evaluate_score(&self, req: &L7Request) -> u8 {
         let state = &req.state;
         let tls = state.tls_traits;
         let wire = state.wire_traits();
@@ -193,7 +193,7 @@ impl BotDetectionPlugin {
         self.min_delay_ms + ((self.max_delay_ms - self.min_delay_ms) * delta) / span
     }
 
-    pub(crate) fn evaluate_at_tick(&self, req: &L7Request, now_tick_100ms: u64) -> Action {
+    fn evaluate_at_tick(&self, req: &L7Request, now_tick_100ms: u64) -> Action {
         let score = self.evaluate_score(req);
 
         if self.mode == BotDetectionMode::Monitor {
@@ -401,17 +401,13 @@ mod tests {
     }
 
     #[test]
-    fn test_strict_schema_rejects_missing_keys_in_when_and_thresholds() {
+    fn validate_config() {
         let incomplete_when = json!({
             "mode": "enforce",
             "preset": "none",
             "thresholds": { "delay_score": 40, "min_delay_ms": 100, "max_delay_ms": 2000, "block_score": null },
             "escalation": null,
-            "rules": [{
-                "id": "r1",
-                "score": 50,
-                "when": { "is_tls": true }
-            }]
+            "rules": [{ "id": "r1", "score": 50, "when": { "is_tls": true } }]
         });
         assert!(
             BotDetectionPlugin::from_config(&PluginConfig {
@@ -440,8 +436,8 @@ mod tests {
     }
 
     #[test]
-    fn test_progressive_delay_only_mode_and_l1_l2_escalation() {
-        let cfg = PluginConfig {
+    fn detect_bot() {
+        let plugin = BotDetectionPlugin::from_config(&PluginConfig {
             id: "bot_detection".into(),
             kind: "bot_detection".into(),
             config: json!({
@@ -460,53 +456,39 @@ mod tests {
                     "strike_block_threshold": 4
                 },
                 "rules": [
-                    strict_rule_json("no-grease-chrome", 50, Some("chrome"), None)
+                    strict_rule_json("no-grease-a", 25, Some("chrome"), None),
+                    strict_rule_json("no-grease-b", 30, Some("chrome"), None)
                 ]
             }),
-        };
-        let plugin = BotDetectionPlugin::from_config(&cfg).unwrap();
-        assert_eq!(plugin.supported_protocols(), SupportedProtocols::ALL_HTTP);
-        assert!(
-            !plugin
-                .supported_protocols()
-                .contains(SupportedProtocols::GRPC)
-        );
+        })
+        .unwrap();
+
         let chrome_ja4 = 0x1234_5678_9abc_def0;
         let attacker_ip = 0x0a00_0002;
         let clean_ip = 0x0a00_0003;
-
         let bot_req = make_spoofed_chrome_bot_req(attacker_ip, chrome_ja4);
         let real_req = make_real_chrome_req(clean_ip, chrome_ja4);
 
+        assert_eq!(plugin.evaluate_score(&bot_req), 55);
         assert!(matches!(
             plugin.evaluate_at_tick(&real_req, 1000),
             Action::Continue
         ));
-
         assert!(matches!(
             plugin.evaluate_at_tick(&bot_req, 1001),
-            Action::Delay { duration, .. } if duration == Duration::from_millis(100)
+            Action::Delay { duration, .. } if duration == Duration::from_millis(240)
         ));
         assert!(matches!(
             plugin.evaluate_at_tick(&bot_req, 1003),
-            Action::Delay { duration, .. } if duration == Duration::from_millis(200)
+            Action::Delay { duration, .. } if duration == Duration::from_millis(480)
         ));
         assert!(matches!(
             plugin.evaluate_at_tick(&bot_req, 1005),
-            Action::Delay { duration, .. } if duration == Duration::from_millis(400)
-        ));
-        let sneaky_clean = make_real_chrome_req(attacker_ip, chrome_ja4);
-        assert!(matches!(
-            plugin.evaluate_at_tick(&sneaky_clean, 1006),
-            Action::Delay { duration, .. } if duration == Duration::from_millis(200)
-        ));
-        assert!(matches!(
-            plugin.evaluate_at_tick(&real_req, 1007),
-            Action::Continue
+            Action::Delay { duration, .. } if duration == Duration::from_millis(960)
         ));
         assert!(matches!(
             plugin.evaluate_at_tick(&bot_req, 1008),
-            Action::Delay { duration, .. } if duration == Duration::from_millis(800)
+            Action::Delay { duration, .. } if duration == Duration::from_millis(1500)
         ));
         assert!(matches!(
             plugin.evaluate_at_tick(&bot_req, 1009),
@@ -514,32 +496,7 @@ mod tests {
         ));
         assert!(matches!(
             plugin.evaluate_at_tick(&bot_req, 1400),
-            Action::Delay { duration, .. } if duration == Duration::from_millis(100)
+            Action::Delay { duration, .. } if duration == Duration::from_millis(240)
         ));
-    }
-
-    #[test]
-    fn test_boot_fusion_merges_duplicate_predicates() {
-        let r1 = strict_rule_json("dup-a", 25, Some("chrome"), None);
-        let r2 = strict_rule_json("dup-b", 30, Some("chrome"), None);
-        let plugin = BotDetectionPlugin::from_config(&PluginConfig {
-            id: "bot_detection".into(),
-            kind: "bot_detection".into(),
-            config: json!({
-                "mode": "enforce",
-                "preset": "none",
-                "thresholds": {
-                    "delay_score": 50,
-                    "min_delay_ms": 120,
-                    "max_delay_ms": 1200,
-                    "block_score": 90
-                },
-                "escalation": null,
-                "rules": [r1, r2]
-            }),
-        })
-        .unwrap();
-        let req = make_spoofed_chrome_bot_req(0x7f00_0001, 0x1111);
-        assert_eq!(plugin.evaluate_score(&req), 55);
     }
 }

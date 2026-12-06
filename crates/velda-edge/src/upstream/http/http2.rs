@@ -138,7 +138,6 @@ impl Http2Upstream {
                     lease.mark_goaway();
                 }
 
-                // 2. Slow-path: acquire connect lock to serialize fresh connection establishment
                 let _guard = self.connect_lock.lock().await;
 
                 if let Some(lease) = self.pool.acquire_stream(&endpoint, idle_timeout) {

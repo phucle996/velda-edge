@@ -13,7 +13,7 @@ use crate::pipeline::{DownstreamMeta, PipeOutcome};
 use crate::upstream::Http2Upstream;
 
 #[allow(clippy::too_many_arguments)]
-pub async fn serve(
+pub(crate) async fn serve(
     req_head: Http2ServerRequestHead,
     mut receiver: Http2StreamReceiver,
     mut responder: Http2Responder,
@@ -23,7 +23,6 @@ pub async fn serve(
     req_state: &velda_core::RequestState,
     plan: &velda_plugin::RoutePluginPlan,
 ) -> PipeOutcome {
-    // 1. Fail-fast: Acquire upstream multiplexed connection before streaming
     let (client, lease) = match upstream.acquire(&config).await {
         Ok(res) => res,
         Err(e) => {
@@ -150,21 +149,18 @@ pub async fn serve(
             if response.body.is_end_stream() {
                 Body::Bytes(first_chunk)
             } else {
-                if let Some(content_length) = response
+                let content_length = response
                     .headers
                     .get(http::header::CONTENT_LENGTH)
                     .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.parse::<usize>().ok())
-                    && content_length > config.max_body_size
+                    .and_then(|v| v.parse::<usize>().ok());
+                if let Some(cl) = content_length
+                    && cl > config.max_body_size
                 {
-                    return Err(Http2Outcome::PayloadTooLarge(content_length));
+                    return Err(Http2Outcome::PayloadTooLarge(cl));
                 }
 
-                let initial_cap = response
-                    .headers
-                    .get(http::header::CONTENT_LENGTH)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.parse::<usize>().ok())
+                let initial_cap = content_length
                     .unwrap_or_else(|| (len.saturating_mul(2)).clamp(16_384, config.max_body_size))
                     .min(config.max_body_size);
                 let mut body_buf = BytesMut::with_capacity(initial_cap);

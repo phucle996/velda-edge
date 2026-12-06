@@ -13,20 +13,15 @@ use velda_tls::TlsServerEngine;
 use crate::error::EdgeError;
 use crate::runtime::SharedRuntime;
 
-pub const STREAM_PIPELINE_DEPTH: usize = 1;
-
-pub const WORKER_RESPONSE_QUEUE_CAPACITY: usize = 512;
-
-pub const RESPONSE_BATCH_SIZE: usize = 64;
-
-pub const TIMER_MIN_SLEEP: Duration = Duration::from_micros(50);
-
-pub const TIMER_MAX_SLEEP: Duration = Duration::from_millis(50);
-
-pub const TIMER_IDLE_FALLBACK: Duration = Duration::from_millis(10);
+const STREAM_PIPELINE_DEPTH: usize = 1;
+const WORKER_RESPONSE_QUEUE_CAPACITY: usize = 512;
+const RESPONSE_BATCH_SIZE: usize = 64;
+const TIMER_MIN_SLEEP: Duration = Duration::from_micros(50);
+const TIMER_MAX_SLEEP: Duration = Duration::from_millis(50);
+const TIMER_IDLE_FALLBACK: Duration = Duration::from_millis(10);
 
 #[allow(clippy::large_enum_variant)]
-pub enum Http3ResponseMsg {
+pub(super) enum Http3ResponseMsg {
     Full {
         handle: ConnectionHandle,
         stream_id: StreamId,
@@ -48,16 +43,16 @@ pub enum Http3ResponseMsg {
 }
 
 #[derive(Clone)]
-pub struct Http3Responder {
-    pub handle: ConnectionHandle,
-    pub stream_id: StreamId,
-    pub response_tx: tokio::sync::mpsc::Sender<Http3ResponseMsg>,
-    pub request_id: Option<http::HeaderValue>,
+pub(super) struct Http3Responder {
+    handle: ConnectionHandle,
+    stream_id: StreamId,
+    response_tx: tokio::sync::mpsc::Sender<Http3ResponseMsg>,
+    request_id: Option<http::HeaderValue>,
 }
 
 impl Http3Responder {
     #[inline]
-    pub fn new(
+    pub(super) fn new(
         handle: ConnectionHandle,
         stream_id: StreamId,
         response_tx: tokio::sync::mpsc::Sender<Http3ResponseMsg>,
@@ -71,13 +66,13 @@ impl Http3Responder {
     }
 
     #[inline]
-    pub fn with_request_id(mut self, request_id: Option<http::HeaderValue>) -> Self {
+    pub(super) fn with_request_id(mut self, request_id: Option<http::HeaderValue>) -> Self {
         self.request_id = request_id;
         self
     }
 
     #[inline]
-    pub async fn send_response(self, mut response: L7Response) -> Result<(), EdgeError> {
+    pub(super) async fn send_response(self, mut response: L7Response) -> Result<(), EdgeError> {
         if let Some(ref req_id) = self.request_id {
             response
                 .headers
@@ -94,7 +89,7 @@ impl Http3Responder {
     }
 
     #[inline]
-    pub async fn send_stream_response(
+    pub(super) async fn send_stream_response(
         self,
         status: http::StatusCode,
         headers: &velda_core::HeaderWorkspace,
@@ -125,22 +120,17 @@ impl Http3Responder {
     }
 }
 
-pub struct Http3StreamSender {
+pub(super) struct Http3StreamSender {
     handle: ConnectionHandle,
     stream_id: StreamId,
     response_tx: tokio::sync::mpsc::Sender<Http3ResponseMsg>,
     semaphore: Arc<tokio::sync::Semaphore>,
-    bytes_sent: u64,
+    pub(super) bytes_sent: u64,
 }
 
 impl Http3StreamSender {
     #[inline]
-    pub fn bytes_sent(&self) -> u64 {
-        self.bytes_sent
-    }
-
-    #[inline]
-    pub async fn send_chunk(&mut self, chunk: bytes::Bytes) -> Result<(), EdgeError> {
+    pub(super) async fn send_chunk(&mut self, chunk: bytes::Bytes) -> Result<(), EdgeError> {
         let chunk_len = chunk.len() as u64;
         let permit = self
             .semaphore
@@ -165,7 +155,7 @@ impl Http3StreamSender {
     }
 
     #[inline]
-    pub async fn finish(self) -> Result<(), EdgeError> {
+    pub(super) async fn finish(self) -> Result<(), EdgeError> {
         self.response_tx
             .send(Http3ResponseMsg::Chunk {
                 handle: self.handle,
@@ -179,26 +169,23 @@ impl Http3StreamSender {
     }
 }
 
-pub struct Http3Worker {
-    pub worker_id: usize,
-    pub engine: Mutex<Http3Engine>,
-    pub response_tx: tokio::sync::mpsc::Sender<Http3ResponseMsg>,
+pub(super) struct Http3Worker {
+    pub(super) engine: Mutex<Http3Engine>,
+    pub(super) response_tx: tokio::sync::mpsc::Sender<Http3ResponseMsg>,
     response_rx: Mutex<Option<tokio::sync::mpsc::Receiver<Http3ResponseMsg>>>,
     socket: ArcSwapOption<UdpSocket>,
     ticker_started: std::sync::atomic::AtomicBool,
-    pub notify: tokio::sync::Notify,
+    pub(super) notify: tokio::sync::Notify,
 }
 
 impl Http3Worker {
-    pub fn new(
-        worker_id: usize,
+    fn new(
         quic_cfg: Arc<velda_http3::quinn_proto::ServerConfig>,
         h3_config: velda_http3::config::Http3Config,
     ) -> Arc<Self> {
         let engine = Http3Engine::new_with_config(quic_cfg, h3_config);
         let (response_tx, rx) = tokio::sync::mpsc::channel(WORKER_RESPONSE_QUEUE_CAPACITY);
         Arc::new(Self {
-            worker_id,
             engine: Mutex::new(engine),
             response_tx,
             response_rx: Mutex::new(Some(rx)),
@@ -209,7 +196,7 @@ impl Http3Worker {
     }
 
     #[inline]
-    pub fn register_socket(self: &Arc<Self>, socket: &Arc<UdpSocket>) {
+    pub(super) fn register_socket(self: &Arc<Self>, socket: &Arc<UdpSocket>) {
         if self
             .ticker_started
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -403,27 +390,27 @@ impl Http3Worker {
 }
 
 #[derive(Clone)]
-pub struct Http3WorkerPool {
-    workers: Arc<Vec<Arc<Http3Worker>>>,
+pub(crate) struct Http3WorkerPool {
+    workers: Arc<[Arc<Http3Worker>]>,
 }
 
 impl Http3WorkerPool {
-    pub fn with_worker_count(
+    fn with_worker_count(
         quic_cfg: Arc<velda_http3::quinn_proto::ServerConfig>,
         h3_config: velda_http3::config::Http3Config,
         count: usize,
     ) -> Self {
         let count = count.max(1);
         let mut workers = Vec::with_capacity(count);
-        for worker_id in 0..count {
-            workers.push(Http3Worker::new(worker_id, quic_cfg.clone(), h3_config));
+        for _ in 0..count {
+            workers.push(Http3Worker::new(quic_cfg.clone(), h3_config));
         }
         Self {
-            workers: Arc::new(workers),
+            workers: Arc::from(workers),
         }
     }
 
-    pub fn new(
+    fn new(
         quic_cfg: Arc<velda_http3::quinn_proto::ServerConfig>,
         h3_config: velda_http3::config::Http3Config,
     ) -> Self {
@@ -434,7 +421,7 @@ impl Http3WorkerPool {
     }
 
     #[inline]
-    pub fn get_worker_for_socket(&self, socket: &UdpSocket) -> Arc<Http3Worker> {
+    pub(super) fn get_worker_for_socket(&self, socket: &UdpSocket) -> Arc<Http3Worker> {
         let idx = socket.worker_id % self.workers.len();
         self.workers[idx].clone()
     }
@@ -446,7 +433,10 @@ fn engines_table() -> &'static RwLock<FxHashMap<String, Http3WorkerPool>> {
     H3_ENGINES.get_or_init(|| RwLock::new(FxHashMap::default()))
 }
 
-pub fn init_h3_engine(listener_id: &str, tls_server: &TlsServerEngine) -> Result<(), EdgeError> {
+pub(crate) fn init_h3_engine(
+    listener_id: &str,
+    tls_server: &TlsServerEngine,
+) -> Result<(), EdgeError> {
     let mut quic_cfg = tls_server.build_quic_config().map_err(EdgeError::Tls)?;
     let h3_config = velda_http3::config::Http3Config::auto();
     quic_cfg.transport = Arc::new(h3_config.build_transport_config());
@@ -460,14 +450,7 @@ pub fn init_h3_engine(listener_id: &str, tls_server: &TlsServerEngine) -> Result
     Ok(())
 }
 
-pub fn clear_h3_engines() {
-    let table = engines_table();
-    if let Ok(mut lock) = table.write() {
-        lock.clear();
-    }
-}
-
-pub fn get_or_init_h3_workers(
+pub(crate) fn get_or_init_h3_workers(
     listener_id: &str,
     runtime: &SharedRuntime,
 ) -> Option<Http3WorkerPool> {

@@ -43,10 +43,6 @@ impl EdgeConfig {
     pub fn runtime_dir(&self) -> PathBuf {
         self.storage_dir.join("runtime")
     }
-
-    pub fn domain_binary_path(&self, domain: &str) -> PathBuf {
-        self.runtime_dir().join(format!("{domain}.bin"))
-    }
 }
 
 pub fn load_listeners(runtime_dir: &Path) -> Result<Vec<ListenerConfig>, EdgeError> {
@@ -83,7 +79,7 @@ pub fn load_listeners(runtime_dir: &Path) -> Result<Vec<ListenerConfig>, EdgeErr
     }
 }
 
-pub fn load_routes(runtime_dir: &Path) -> Result<Vec<RouteConfig>, EdgeError> {
+pub(crate) fn load_routes(runtime_dir: &Path) -> Result<Vec<RouteConfig>, EdgeError> {
     let path = runtime_dir.join("routes.bin");
     if !path.exists() {
         return Ok(Vec::new());
@@ -93,7 +89,7 @@ pub fn load_routes(runtime_dir: &Path) -> Result<Vec<RouteConfig>, EdgeError> {
     Ok(routes)
 }
 
-pub fn load_upstreams(runtime_dir: &Path) -> Result<Vec<UpstreamConfig>, EdgeError> {
+pub(crate) fn load_upstreams(runtime_dir: &Path) -> Result<Vec<UpstreamConfig>, EdgeError> {
     let path = runtime_dir.join("upstreams.bin");
     if !path.exists() {
         return Ok(Vec::new());
@@ -103,7 +99,7 @@ pub fn load_upstreams(runtime_dir: &Path) -> Result<Vec<UpstreamConfig>, EdgeErr
     Ok(upstreams)
 }
 
-pub fn load_plugins(runtime_dir: &Path) -> Result<Vec<PluginConfig>, EdgeError> {
+pub(crate) fn load_plugins(runtime_dir: &Path) -> Result<Vec<PluginConfig>, EdgeError> {
     let path = runtime_dir.join("plugins.bin");
     if !path.exists() {
         return Ok(Vec::new());
@@ -113,7 +109,7 @@ pub fn load_plugins(runtime_dir: &Path) -> Result<Vec<PluginConfig>, EdgeError> 
     Ok(plugins)
 }
 
-pub fn load_tls(runtime_dir: &Path) -> Result<Vec<TlsConfig>, EdgeError> {
+pub(crate) fn load_tls(runtime_dir: &Path) -> Result<Vec<TlsConfig>, EdgeError> {
     let path = runtime_dir.join("tls.bin");
     if !path.exists() {
         return Ok(Vec::new());
@@ -123,7 +119,7 @@ pub fn load_tls(runtime_dir: &Path) -> Result<Vec<TlsConfig>, EdgeError> {
     Ok(tls)
 }
 
-pub fn load_etps(runtime_dir: &Path) -> Result<Vec<EtpSyncConfig>, EdgeError> {
+pub(crate) fn load_etps(runtime_dir: &Path) -> Result<Vec<EtpSyncConfig>, EdgeError> {
     let path = runtime_dir.join("etp.bin");
     if !path.exists() {
         return Ok(Vec::new());

@@ -5,22 +5,22 @@ use crate::error::PluginError;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CanaryHeaderRuleConfig {
-    pub name: String,
-    pub value: String,
+pub(super) struct CanaryHeaderRuleConfig {
+    pub(super) name: String,
+    pub(super) value: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CanarySchemaConfig {
-    pub canary_upstream: String,
-    pub ratio: u32,
+pub(crate) struct CanarySchemaConfig {
+    pub(super) canary_upstream: String,
+    pub(super) ratio: u32,
     #[serde(default)]
-    pub rules: Vec<CanaryHeaderRuleConfig>,
-    pub hash_headers: Vec<String>,
+    pub(super) rules: Vec<CanaryHeaderRuleConfig>,
+    pub(super) hash_headers: Vec<String>,
 }
 
-pub fn validate_canary_config(
+pub(crate) fn validate_canary_config(
     plugin_id: &str,
     config_val: &serde_json::Value,
 ) -> Result<CanarySchemaConfig, PluginError> {

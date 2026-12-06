@@ -4,9 +4,9 @@ use std::time::Duration;
 use tokio::sync::watch;
 use velda_core::hardware::OverloadTracker;
 
-pub const DEFAULT_OVERLOAD_SAMPLE_INTERVAL: Duration = Duration::from_millis(1000);
+pub(crate) const DEFAULT_OVERLOAD_SAMPLE_INTERVAL: Duration = Duration::from_millis(1000);
 
-pub async fn run_overload_monitor(
+pub(crate) async fn run_overload_monitor(
     tracker: Arc<OverloadTracker>,
     interval: Duration,
     mut shutdown: watch::Receiver<bool>,
@@ -45,7 +45,7 @@ mod tests {
     use velda_core::hardware::OverloadConfig;
 
     #[tokio::test]
-    async fn test_overload_monitor_shutdown() {
+    async fn overload_shutdown() {
         let config = OverloadConfig::default();
         let tracker = Arc::new(OverloadTracker::new(config, 1_000_000_000));
         let (shutdown_tx, shutdown_rx) = watch::channel(false);

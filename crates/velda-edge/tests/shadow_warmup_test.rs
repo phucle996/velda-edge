@@ -12,7 +12,7 @@ use velda_rdma::RdmaConfig;
 use velda_upstream::{ActiveHealthConfig, HealthConfig, UpstreamTimeouts};
 
 #[tokio::test]
-async fn test_http1_shadow_worker_warmup_end_to_end() {
+async fn http1_warmup() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let backend_addr = listener.local_addr().unwrap();
 
@@ -87,7 +87,6 @@ async fn test_http1_shadow_worker_warmup_end_to_end() {
         1
     );
 
-    // Second acquire: also an instant hit!
     let lease2 = h1_upstream
         .acquire()
         .await
@@ -102,7 +101,6 @@ async fn test_http1_shadow_worker_warmup_end_to_end() {
         0
     );
 
-    // Third acquire: cold fallback (connects fresh on demand)
     let lease3 = h1_upstream
         .acquire()
         .await
@@ -119,7 +117,7 @@ async fn test_http1_shadow_worker_warmup_end_to_end() {
 }
 
 #[tokio::test]
-async fn test_http2_shadow_worker_warmup_end_to_end() {
+async fn http2_warmup() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let backend_addr = listener.local_addr().unwrap();
 
@@ -190,7 +188,7 @@ async fn test_http2_shadow_worker_warmup_end_to_end() {
 }
 
 #[tokio::test]
-async fn test_rdma_shadow_worker_warmup_end_to_end() {
+async fn rdma_warmup() {
     velda_connection_pool::set_current_thread_lane(0);
 
     let mock_addr: std::net::SocketAddr = "127.0.0.1:9999".parse().unwrap();
@@ -232,7 +230,6 @@ async fn test_rdma_shadow_worker_warmup_end_to_end() {
         1
     );
 
-    // Second acquire: also an instant hit!
     let lease2 = rdma_upstream
         .acquire()
         .await
@@ -246,7 +243,6 @@ async fn test_rdma_shadow_worker_warmup_end_to_end() {
         0
     );
 
-    // Third acquire: cold fallback (connects fresh on demand)
     let lease3 = rdma_upstream
         .acquire()
         .await
@@ -262,7 +258,7 @@ async fn test_rdma_shadow_worker_warmup_end_to_end() {
 }
 
 #[tokio::test]
-async fn test_http1_active_health_check_circuit_break_and_recovery() {
+async fn http1_active_health() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let backend_addr = listener.local_addr().unwrap();
 

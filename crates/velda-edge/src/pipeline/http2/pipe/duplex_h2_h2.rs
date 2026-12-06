@@ -13,7 +13,7 @@ use crate::pipeline::{DownstreamMeta, PipeOutcome};
 use crate::upstream::Http2Upstream;
 
 #[allow(clippy::too_many_arguments)]
-pub async fn serve(
+pub(crate) async fn serve(
     req_head: Http2ServerRequestHead,
     mut receiver: Http2StreamReceiver,
     responder: Http2Responder,
@@ -23,7 +23,6 @@ pub async fn serve(
     req_state: &velda_core::RequestState,
     plan: &velda_plugin::RoutePluginPlan,
 ) -> PipeOutcome {
-    // 1. Fail-fast: Acquire upstream multiplexed connection before duplex loop
     let (client, lease) = match upstream.acquire(&config).await {
         Ok(res) => res,
         Err(e) => {

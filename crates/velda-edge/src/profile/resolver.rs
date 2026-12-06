@@ -45,8 +45,7 @@ pub fn resolve_runtime_profile(runtime_dir: &Path, hardware: &HardwareTopology) 
                     .and_then(|tcp| tcp.get("concurrency_shards"))
                     .is_some();
 
-                let base_profile = RuntimeProfile::from_hardware(hardware);
-                if let Ok(mut base_val) = serde_json::to_value(&base_profile) {
+                if let Ok(mut base_val) = serde_json::to_value(&profile) {
                     merge_json_values(&mut base_val, override_val);
                     match serde_json::from_value::<RuntimeProfile>(base_val) {
                         Ok(mut merged_profile) => {
@@ -95,40 +94,46 @@ pub fn resolve_runtime_profile(runtime_dir: &Path, hardware: &HardwareTopology) 
         }
     }
 
-    if let Ok(json_str) = serde_json::to_string_pretty(&profile) {
-        if let Err(e) = fs::create_dir_all(runtime_dir) {
-            tracing::warn!(
-                path = %runtime_dir.display(),
-                error = %e,
-                "Failed to create runtime dir to persist runtime.json (read-only filesystem?)"
-            );
-        } else {
-            let tmp_path = runtime_dir.join(format!("runtime.json.tmp.{}", std::process::id()));
-            if let Err(e) = fs::write(&tmp_path, json_str) {
-                tracing::warn!(
-                    path = %tmp_path.display(),
-                    error = %e,
-                    "Failed to write temp runtime.json (read-only filesystem?)"
-                );
-            } else if let Err(e) = fs::rename(&tmp_path, &profile_path) {
-                tracing::warn!(
-                    from = %tmp_path.display(),
-                    to = %profile_path.display(),
-                    error = %e,
-                    "Failed to atomically rename runtime.json"
-                );
-                let _ = fs::remove_file(&tmp_path);
-            } else if !loaded_from_file {
-                tracing::info!(
-                    path = %profile_path.display(),
-                    detected_cores = profile.hardware.detected_cores,
-                    detected_ram_bytes = profile.hardware.detected_ram_bytes,
-                    io_workers = profile.transport.io_workers,
-                    max_conns = profile.transport.max_active_connections,
-                    "Generated baseline runtime.json from hardware probe"
-                );
-            }
-        }
+    let Ok(json_str) = serde_json::to_string_pretty(&profile) else {
+        return profile;
+    };
+    if let Err(e) = fs::create_dir_all(runtime_dir) {
+        tracing::warn!(
+            path = %runtime_dir.display(),
+            error = %e,
+            "Failed to create runtime dir to persist runtime.json (read-only filesystem?)"
+        );
+        return profile;
+    }
+
+    let tmp_path = runtime_dir.join(format!("runtime.json.tmp.{}", std::process::id()));
+    if let Err(e) = fs::write(&tmp_path, json_str) {
+        tracing::warn!(
+            path = %tmp_path.display(),
+            error = %e,
+            "Failed to write temp runtime.json (read-only filesystem?)"
+        );
+        return profile;
+    }
+    if let Err(e) = fs::rename(&tmp_path, &profile_path) {
+        tracing::warn!(
+            from = %tmp_path.display(),
+            to = %profile_path.display(),
+            error = %e,
+            "Failed to atomically rename runtime.json"
+        );
+        let _ = fs::remove_file(&tmp_path);
+        return profile;
+    }
+    if !loaded_from_file {
+        tracing::info!(
+            path = %profile_path.display(),
+            detected_cores = profile.hardware.detected_cores,
+            detected_ram_bytes = profile.hardware.detected_ram_bytes,
+            io_workers = profile.transport.io_workers,
+            max_conns = profile.transport.max_active_connections,
+            "Generated baseline runtime.json from hardware probe"
+        );
     }
 
     profile

@@ -9,11 +9,6 @@ use crate::upstream::RawUpstream;
 
 static ACTIVE_L4_TCP_CONNS: AtomicUsize = AtomicUsize::new(0);
 
-#[inline]
-pub fn active_l4_tcp_conns() -> usize {
-    ACTIVE_L4_TCP_CONNS.load(Ordering::Acquire)
-}
-
 struct L4TcpConnGuard;
 
 impl Drop for L4TcpConnGuard {
@@ -22,7 +17,7 @@ impl Drop for L4TcpConnGuard {
     }
 }
 
-pub async fn handle_l4_tcp(
+pub(crate) async fn handle_l4_tcp(
     conn: Connection,
     listener_id: Arc<str>,
     config: L4TcpConfig,
@@ -114,12 +109,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_l4_tcp_conn_guard_lifecycle() {
-        let before = active_l4_tcp_conns();
+    fn conn_guard_lifecycle() {
+        let before = ACTIVE_L4_TCP_CONNS.load(Ordering::Acquire);
         ACTIVE_L4_TCP_CONNS.fetch_add(1, Ordering::Release);
         let guard = L4TcpConnGuard;
-        assert_eq!(active_l4_tcp_conns(), before + 1);
+        assert_eq!(ACTIVE_L4_TCP_CONNS.load(Ordering::Acquire), before + 1);
         drop(guard);
-        assert_eq!(active_l4_tcp_conns(), before);
+        assert_eq!(ACTIVE_L4_TCP_CONNS.load(Ordering::Acquire), before);
     }
 }

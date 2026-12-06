@@ -10,7 +10,7 @@ use crate::pipeline::{build_tcp_pipeline_runner, build_udp_pipeline_runner};
 use crate::runtime::SharedRuntime;
 
 #[allow(clippy::too_many_arguments)]
-pub fn spawn_frontline_worker(
+pub(super) fn spawn_frontline_worker(
     worker_id: usize,
     core_id: usize,
     cpu_pinning: bool,

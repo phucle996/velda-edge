@@ -168,31 +168,32 @@ impl GrpcRdmaUpstream {
         config: &GrpcConfig,
         driver_runtime: Option<&tokio::runtime::Handle>,
     ) {
-        if let Ok(endpoint) = self.inner.select_endpoint() {
-            let rdma_config = self.rdma_config.clone();
-            let connect_timeout = self.inner.timeouts().connect;
-            let max_streams = self.max_concurrent_streams;
-
-            if let Ok(stream) =
-                RdmaConnector::connect_stream(endpoint.0, endpoint.1, &rdma_config).await
-                && let Ok(connector) = GrpcUpstreamConnector::handshake_stream(
-                    stream,
-                    config,
-                    Some(connect_timeout),
-                    driver_runtime,
-                )
-                .await
-            {
-                let mut connector = connector.with_target(endpoint.0, endpoint.1);
-                if connector.ready().await.is_ok() {
-                    self.pool.register_warmed_to_lane(
-                        endpoint,
-                        lane,
-                        GrpcTcpClientResource { client: connector },
-                        max_streams,
-                    );
-                }
-            }
+        let Ok(endpoint) = self.inner.select_endpoint() else {
+            return;
+        };
+        let Ok(stream) =
+            RdmaConnector::connect_stream(endpoint.0, endpoint.1, &self.rdma_config).await
+        else {
+            return;
+        };
+        let Ok(connector) = GrpcUpstreamConnector::handshake_stream(
+            stream,
+            config,
+            Some(self.inner.timeouts().connect),
+            driver_runtime,
+        )
+        .await
+        else {
+            return;
+        };
+        let mut connector = connector.with_target(endpoint.0, endpoint.1);
+        if connector.ready().await.is_ok() {
+            self.pool.register_warmed_to_lane(
+                endpoint,
+                lane,
+                GrpcTcpClientResource { client: connector },
+                self.max_concurrent_streams,
+            );
         }
     }
 }

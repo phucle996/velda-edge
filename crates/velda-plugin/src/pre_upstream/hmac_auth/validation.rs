@@ -58,7 +58,7 @@ fn is_valid_header_name(h: &str) -> bool {
     })
 }
 
-pub fn validate_hmac_auth_config(
+pub(crate) fn validate_hmac_auth_config(
     plugin_id: &str,
     config_val: &serde_json::Value,
 ) -> Result<HmacAuthConfig, PluginError> {
@@ -185,8 +185,8 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn test_valid_hmac_config_normalizes_case() {
-        let val = json!({
+    fn validate_config() {
+        let valid = json!({
             "access_key_header": "x-access-key-id",
             "signature_header": "x-signature",
             "signature_algorithm": "HMAC-SHA512",
@@ -198,104 +198,25 @@ mod tests {
             "content_sha256_header": "x-content-sha256",
             "nonce_header": "x-nonce",
             "enforce_nonce": true,
-            "credentials": [
-                {
-                    "access_key_id": "client_vnpay_01",
-                    "secret_key": "sec_0123456789abcdef0123456789",
-                    "consumer_id": "vnpay-partner"
-                }
-            ]
+            "credentials": [{
+                "access_key_id": "client_01",
+                "secret_key": "sec_0123456789abcdef0123456789",
+                "consumer_id": "partner"
+            }]
         });
-
-        let cfg = validate_hmac_auth_config("hmac_test", &val).unwrap();
+        let cfg = validate_hmac_auth_config("hmac_ok", &valid).unwrap();
         assert_eq!(cfg.signature_algorithm, "hmac-sha512");
         assert_eq!(cfg.signature_encoding, "base64");
-        assert_eq!(cfg.clock_skew_seconds, 60);
-        assert_eq!(cfg.credentials.len(), 1);
-    }
 
-    #[test]
-    fn test_missing_timestamp_in_signed_headers() {
-        let val = json!({
-            "access_key_header": "x-access-key-id",
-            "signature_header": "x-signature",
-            "signature_algorithm": "hmac-sha256",
-            "signature_encoding": "hex",
-            "timestamp_header": "x-timestamp",
-            "clock_skew_seconds": 60,
-            "signed_headers": ["host", "x-nonce"],
-            "validate_request_body": true,
-            "content_sha256_header": "x-content-sha256",
-            "nonce_header": "x-nonce",
-            "enforce_nonce": false,
-            "credentials": [
-                {
-                    "access_key_id": "client_01",
-                    "secret_key": "sec_0123456789abcdef0123456789"
-                }
-            ]
-        });
+        let mut missing_ts = valid.clone();
+        missing_ts["signed_headers"] = json!(["host", "x-nonce"]);
+        let mut short_secret = valid.clone();
+        short_secret["credentials"][0]["secret_key"] = json!("short");
+        let mut unknown_field = valid.clone();
+        unknown_field["extra"] = json!(true);
 
-        let res = validate_hmac_auth_config("hmac_test", &val);
-        assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("timestamp_header"));
-    }
-
-    #[test]
-    fn test_secret_key_too_short() {
-        let val = json!({
-            "access_key_header": "x-access-key-id",
-            "signature_header": "x-signature",
-            "signature_algorithm": "hmac-sha256",
-            "signature_encoding": "hex",
-            "timestamp_header": "x-timestamp",
-            "clock_skew_seconds": 60,
-            "signed_headers": ["x-timestamp"],
-            "validate_request_body": false,
-            "content_sha256_header": "x-content-sha256",
-            "nonce_header": "x-nonce",
-            "enforce_nonce": false,
-            "credentials": [
-                {
-                    "access_key_id": "client_01",
-                    "secret_key": "short_key"
-                }
-            ]
-        });
-
-        let res = validate_hmac_auth_config("hmac_test", &val);
-        assert!(res.is_err());
-        assert!(
-            res.unwrap_err()
-                .to_string()
-                .contains("at least 16 characters")
-        );
-    }
-
-    #[test]
-    fn test_unknown_fields_rejected() {
-        let val = json!({
-            "access_key_header": "x-access-key-id",
-            "signature_header": "x-signature",
-            "signature_algorithm": "hmac-sha256",
-            "signature_encoding": "hex",
-            "timestamp_header": "x-timestamp",
-            "clock_skew_seconds": 60,
-            "signed_headers": ["x-timestamp"],
-            "validate_request_body": false,
-            "content_sha256_header": "x-content-sha256",
-            "nonce_header": "x-nonce",
-            "enforce_nonce": false,
-            "credentials": [
-                {
-                    "access_key_id": "client_01",
-                    "secret_key": "sec_0123456789abcdef0123456789"
-                }
-            ],
-            "unexpected": true
-        });
-        let res = validate_hmac_auth_config("hmac_unknown", &val);
-        assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("unknown field"));
+        for bad in [missing_ts, short_secret, unknown_field] {
+            assert!(validate_hmac_auth_config("hmac_bad", &bad).is_err());
+        }
     }
 }

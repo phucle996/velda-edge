@@ -90,7 +90,7 @@ fn validate_trusted_origin(plugin_id: &str, origin: &str) -> Result<(), PluginEr
     Ok(())
 }
 
-pub fn validate_csrf_config(
+pub(crate) fn validate_csrf_config(
     plugin_id: &str,
     config_val: &serde_json::Value,
 ) -> Result<CsrfConfig, PluginError> {
@@ -145,75 +145,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_valid_modern_and_legacy_csrf_configs() {
-        let modern = serde_json::json!({
+    fn validate_config() {
+        let valid_modern = serde_json::json!({
             "safe_methods": ["GET", "HEAD", "OPTIONS"],
             "trusted_origins": ["https://app.example.com", "https://*.partner.example.com"],
             "allow_same_site": false,
             "enforce_origin": true,
             "double_submit": null
         });
-        assert!(validate_csrf_config("csrf_modern", &modern).is_ok());
+        assert!(validate_csrf_config("csrf_modern", &valid_modern).is_ok());
 
-        let legacy = serde_json::json!({
+        let valid_ds = serde_json::json!({
             "safe_methods": ["GET", "HEAD"],
             "trusted_origins": [],
             "allow_same_site": false,
             "enforce_origin": true,
-            "double_submit": {
-                "cookie_name": "XSRF-TOKEN",
-                "header_name": "X-XSRF-TOKEN"
-            }
+            "double_submit": { "cookie_name": "XSRF-TOKEN", "header_name": "X-XSRF-TOKEN" }
         });
-        assert!(validate_csrf_config("csrf_legacy", &legacy).is_ok());
-    }
+        assert!(validate_csrf_config("csrf_ds", &valid_ds).is_ok());
 
-    #[test]
-    fn test_rejects_unsafe_methods_and_invalid_origins_and_unknown_fields() {
-        assert!(
-            validate_csrf_config(
-                "csrf_bad_method",
-                &serde_json::json!({
-                    "safe_methods": ["GET", "POST"],
-                    "trusted_origins": [],
-                    "allow_same_site": false,
-                    "enforce_origin": true,
-                    "double_submit": null
-                })
-            )
-            .is_err()
-        );
-
-        for bad_origin in ["*", "https://*", "https://*.com", "https://", "example.com"] {
-            assert!(
-                validate_csrf_config(
-                    "csrf_bad_origin",
-                    &serde_json::json!({
-                        "safe_methods": ["GET"],
-                        "trusted_origins": [bad_origin],
-                        "allow_same_site": false,
-                        "enforce_origin": true,
-                        "double_submit": null
-                    })
-                )
-                .is_err(),
-                "must reject invalid trusted_origin '{bad_origin}'"
-            );
+        for bad in [
+            serde_json::json!({ "safe_methods": ["GET", "POST"], "trusted_origins": [], "allow_same_site": false, "enforce_origin": true, "double_submit": null }),
+            serde_json::json!({ "safe_methods": ["GET"], "trusted_origins": ["https://*.com"], "allow_same_site": false, "enforce_origin": true, "double_submit": null }),
+            serde_json::json!({ "safe_methods": ["GET"], "trusted_origins": ["example.com"], "allow_same_site": false, "enforce_origin": true, "double_submit": null }),
+            serde_json::json!({ "safe_methods": ["GET"], "trusted_origins": [], "allow_same_site": false, "enforce_origin": true, "double_submit": null, "secret_key": "x" }),
+        ] {
+            assert!(validate_csrf_config("csrf_bad", &bad).is_err());
         }
-
-        assert!(
-            validate_csrf_config(
-                "csrf_legacy_hmac_fields",
-                &serde_json::json!({
-                    "safe_methods": ["GET"],
-                    "trusted_origins": [],
-                    "allow_same_site": false,
-                    "enforce_origin": true,
-                    "double_submit": null,
-                    "secret_key": "0123456789abcdef0123456789abcdef"
-                })
-            )
-            .is_err()
-        );
     }
 }

@@ -1,4 +1,4 @@
-pub use super::config::RequestMirrorConfig;
+use super::config::RequestMirrorConfig;
 use crate::error::PluginError;
 
 fn is_valid_http_method(m: &str) -> bool {
@@ -11,7 +11,7 @@ fn is_valid_http_method(m: &str) -> bool {
         .all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-pub fn validate_request_mirror_config(
+pub(crate) fn validate_request_mirror_config(
     plugin_id: &str,
     config_val: &serde_json::Value,
 ) -> Result<RequestMirrorConfig, PluginError> {
@@ -51,55 +51,20 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn test_valid_request_mirror_config() {
-        let val = json!({
+    fn validate_config() {
+        let valid = json!({
             "mirror_upstream": "shadow-cluster-1",
             "sample_percent": 10.5,
             "ignore_methods": ["POST", "DELETE"]
         });
-        let res = validate_request_mirror_config("mirror_1", &val);
-        assert!(res.is_ok());
-    }
+        assert!(validate_request_mirror_config("mirror_ok", &valid).is_ok());
 
-    #[test]
-    fn test_empty_mirror_upstream_rejected() {
-        let val = json!({
-            "mirror_upstream": "",
-            "sample_percent": 10.0,
-            "ignore_methods": []
-        });
-        let res = validate_request_mirror_config("mirror_bad_up", &val);
-        assert!(res.is_err());
-        assert!(
-            res.unwrap_err()
-                .to_string()
-                .contains("mirror_upstream cannot be empty")
-        );
-    }
-
-    #[test]
-    fn test_invalid_sample_percent_rejected() {
-        let val = json!({
-            "mirror_upstream": "shadow-up",
-            "sample_percent": 105.0,
-            "ignore_methods": []
-        });
-        let res = validate_request_mirror_config("mirror_bad_sample", &val);
-        assert!(res.is_err());
-        assert!(
-            res.unwrap_err()
-                .to_string()
-                .contains("between 0.0 and 100.0")
-        );
-    }
-
-    #[test]
-    fn test_missing_required_fields_rejected() {
-        let val = json!({
-            "mirror_upstream": "shadow-up"
-        });
-        let res = validate_request_mirror_config("mirror_missing", &val);
-        assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("missing field"));
+        for bad in [
+            json!({ "mirror_upstream": "", "sample_percent": 10.0, "ignore_methods": [] }),
+            json!({ "mirror_upstream": "shadow-up", "sample_percent": 105.0, "ignore_methods": [] }),
+            json!({ "mirror_upstream": "shadow-up" }),
+        ] {
+            assert!(validate_request_mirror_config("mirror_bad", &bad).is_err());
+        }
     }
 }

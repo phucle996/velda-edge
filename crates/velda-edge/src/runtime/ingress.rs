@@ -70,98 +70,41 @@ mod tests {
         ListenerApplicationConfig, ListenerTlsConfig, ListenerTransportConfig,
     };
 
-    #[test]
-    fn test_listener_to_binding_mapping() {
-        let raw_tcp = ListenerConfig {
-            id: "tcp-raw".into(),
+    fn listener(id: &str, transport: &str, tls: bool) -> ListenerConfig {
+        ListenerConfig {
+            id: id.into(),
             address: "127.0.0.1:9000".into(),
             transport: ListenerTransportConfig {
-                protocol: "tcp".into(),
+                protocol: transport.into(),
             },
             application: ListenerApplicationConfig {
                 protocol: "raw".into(),
                 version: None,
                 streaming: velda_sync::StreamingMode::DISABLED,
             },
-            tls: ListenerTlsConfig::default(),
+            tls: ListenerTlsConfig { enabled: tls },
             http1: None,
             http2: None,
             grpc: None,
             http3: None,
             raw: None,
             telemetry_sampling: None,
-        };
-        let binding = listener_to_binding(&raw_tcp, None, None).unwrap();
-        assert!(binding.is_tcp());
-        assert_eq!(binding.id(), "tcp-raw");
+        }
+    }
 
-        let http1 = ListenerConfig {
-            id: "http".into(),
-            address: "127.0.0.1:80".into(),
-            transport: ListenerTransportConfig {
-                protocol: "tcp".into(),
-            },
-            application: ListenerApplicationConfig {
-                protocol: "http".into(),
-                version: Some("1.1".into()),
-                streaming: velda_sync::StreamingMode::DISABLED,
-            },
-            tls: ListenerTlsConfig::default(),
-            http1: None,
-            http2: None,
-            grpc: None,
-            http3: None,
-            raw: None,
-            telemetry_sampling: None,
-        };
-        let binding = listener_to_binding(&http1, None, None).unwrap();
-        assert!(binding.is_tcp());
-        assert_eq!(binding.id(), "http");
+    #[test]
+    fn listener_bindings() {
+        let tcp = listener_to_binding(&listener("tcp-raw", "tcp", false), None, None).unwrap();
+        assert!(tcp.is_tcp());
+        assert_eq!(tcp.id(), "tcp-raw");
+        assert!(!tcp.tls_enabled());
 
-        let http2 = ListenerConfig {
-            id: "http2".into(),
-            address: "127.0.0.1:8080".into(),
-            transport: ListenerTransportConfig {
-                protocol: "tcp".into(),
-            },
-            application: ListenerApplicationConfig {
-                protocol: "http".into(),
-                version: Some("2".into()),
-                streaming: velda_sync::StreamingMode::DISABLED,
-            },
-            tls: ListenerTlsConfig::default(),
-            http1: None,
-            http2: None,
-            grpc: None,
-            http3: None,
-            raw: None,
-            telemetry_sampling: None,
-        };
-        let binding = listener_to_binding(&http2, None, None).unwrap();
-        assert!(binding.is_tcp());
+        let udp = listener_to_binding(&listener("udp-tls", "udp", true), None, None).unwrap();
+        assert!(udp.is_udp());
+        assert_eq!(udp.id(), "udp-tls");
+        assert!(udp.tls_enabled());
 
-        let http3 = ListenerConfig {
-            id: "http3".into(),
-            address: "127.0.0.1:443".into(),
-            transport: ListenerTransportConfig {
-                protocol: "udp".into(),
-            },
-            application: ListenerApplicationConfig {
-                protocol: "http".into(),
-                version: Some("3".into()),
-                streaming: velda_sync::StreamingMode::DISABLED,
-            },
-            tls: ListenerTlsConfig { enabled: true },
-            http1: None,
-            http2: None,
-            grpc: None,
-            http3: None,
-            raw: None,
-            telemetry_sampling: None,
-        };
-        let binding = listener_to_binding(&http3, None, None).unwrap();
-        assert!(binding.is_udp());
-        assert_eq!(binding.id(), "http3");
-        assert!(binding.tls_enabled());
+        assert!(listener_to_binding(&listener("bad", "sctp", false), None, None).is_err());
+        assert!(listener_to_binding(&listener(" ", "tcp", false), None, None).is_err());
     }
 }

@@ -152,7 +152,7 @@ mod tests {
     use crate::runtime::{Runtime, new_shared_runtime};
 
     #[tokio::test]
-    async fn test_shadow_worker_0_lifecycle_and_reload() {
+    async fn shadow_worker_lifecycle() {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let initial_rt = Runtime::empty();
         let shared = new_shared_runtime(initial_rt);

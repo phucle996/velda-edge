@@ -52,6 +52,8 @@ unsafe impl Send for FillRing {}
 unsafe impl Sync for FillRing {}
 
 impl FillRing {
+    /// # Safety
+    /// All pointers must remain valid for the socket lifetime, `size` must be a power of two, and `ring` must cover `size` entries.
     pub unsafe fn from_raw(
         producer: *mut u32,
         consumer: *const u32,
@@ -138,6 +140,8 @@ unsafe impl Send for RxRing {}
 unsafe impl Sync for RxRing {}
 
 impl RxRing {
+    /// # Safety
+    /// All pointers must remain valid for the socket lifetime, `size` must be a power of two, and `ring` must cover `size` descriptors.
     pub unsafe fn from_raw(
         producer: *const u32,
         consumer: *mut u32,
@@ -231,6 +235,8 @@ unsafe impl Send for TxRing {}
 unsafe impl Sync for TxRing {}
 
 impl TxRing {
+    /// # Safety
+    /// All pointers must remain valid for the socket lifetime, `size` must be a power of two, and `ring` must cover `size` descriptors.
     pub unsafe fn from_raw(
         producer: *mut u32,
         consumer: *const u32,
@@ -317,6 +323,8 @@ unsafe impl Send for CompletionRing {}
 unsafe impl Sync for CompletionRing {}
 
 impl CompletionRing {
+    /// # Safety
+    /// All pointers must remain valid for the socket lifetime, `size` must be a power of two, and `ring` must cover `size` entries.
     pub unsafe fn from_raw(
         producer: *const u32,
         consumer: *mut u32,
@@ -401,6 +409,8 @@ pub struct XdpRings {
 }
 
 impl XdpRings {
+    /// # Safety
+    /// `rx_tx_map` and `umem_map` must be valid AF_XDP mmap regions covering all kernel-reported `offsets` and ring sizes.
     pub unsafe fn new(
         rx_tx_map: *mut u8,
         umem_map: *mut u8,

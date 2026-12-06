@@ -1,6 +1,6 @@
-pub mod config;
-pub mod plugin;
-pub mod validation;
+mod config;
+mod plugin;
+pub(crate) mod validation;
 
 pub use config::RequestMirrorConfig;
 pub use plugin::RequestMirrorPlugin;

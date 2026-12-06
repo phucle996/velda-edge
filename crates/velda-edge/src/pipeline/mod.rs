@@ -1,26 +1,26 @@
-pub mod grpc;
+pub(crate) mod grpc;
 pub mod http1;
-pub mod http2;
-pub mod http3;
+pub(crate) mod http2;
+pub(crate) mod http3;
 pub mod l4;
-pub mod mirror;
+mod mirror;
 
-pub use l4::{tcp, udp};
+use l4::tcp;
+pub use l4::udp;
 
-pub use velda_core::buffer::header::X_REQUEST_ID;
+pub(crate) use velda_core::buffer::header::X_REQUEST_ID;
 
 #[derive(Debug, Clone, Copy)]
-pub struct PipeOutcome {
-    pub bytes_rx: u64,
-    pub bytes_tx: u64,
-    pub upstream_addr: Option<(u128, u16)>,
-    pub grpc_status: velda_grpc::GrpcStatus,
-    pub internal_status: velda_core::InternalStatus,
+pub(crate) struct PipeOutcome {
+    pub(crate) bytes_rx: u64,
+    pub(crate) bytes_tx: u64,
+    pub(crate) upstream_addr: Option<(u128, u16)>,
+    pub(crate) internal_status: velda_core::InternalStatus,
 }
 
 impl PipeOutcome {
     #[inline(always)]
-    pub const fn http(
+    pub(crate) const fn http(
         bytes_rx: u64,
         bytes_tx: u64,
         upstream_addr: Option<(u128, u16)>,
@@ -30,14 +30,13 @@ impl PipeOutcome {
             bytes_rx,
             bytes_tx,
             upstream_addr,
-            grpc_status: velda_grpc::GrpcStatus::Ok,
             internal_status,
         }
     }
 
     #[inline(always)]
-    pub const fn grpc(
-        grpc_status: velda_grpc::GrpcStatus,
+    pub(crate) const fn grpc(
+        _grpc_status: velda_grpc::GrpcStatus,
         bytes_rx: u64,
         bytes_tx: u64,
         upstream_addr: Option<(u128, u16)>,
@@ -47,14 +46,15 @@ impl PipeOutcome {
             bytes_rx,
             bytes_tx,
             upstream_addr,
-            grpc_status,
             internal_status,
         }
     }
 }
 
 #[inline(always)]
-pub const fn internal_status_from_http(status: http::StatusCode) -> velda_core::InternalStatus {
+pub(crate) const fn internal_status_from_http(
+    status: http::StatusCode,
+) -> velda_core::InternalStatus {
     use http::StatusCode;
     use velda_core::InternalStatus;
 
@@ -83,7 +83,7 @@ pub const fn internal_status_from_http(status: http::StatusCode) -> velda_core::
 }
 
 #[inline(always)]
-pub const fn internal_status_from_grpc(
+pub(crate) const fn internal_status_from_grpc(
     status: velda_grpc::GrpcStatus,
 ) -> velda_core::InternalStatus {
     use velda_core::InternalStatus;
@@ -109,11 +109,11 @@ pub const fn internal_status_from_grpc(
     }
 }
 
-pub struct ConnMetricGuard;
+pub(crate) struct ConnMetricGuard;
 
 impl ConnMetricGuard {
     #[inline(always)]
-    pub fn enter() -> Self {
+    pub(crate) fn enter() -> Self {
         velda_observability::global_metrics()
             .global()
             .connection_opened();
@@ -141,23 +141,23 @@ use crate::runtime::SharedRuntime;
 use crate::runtime::pipeline::{TcpPipeline, UdpPipeline};
 
 #[derive(Debug, Clone)]
-pub struct DownstreamMeta {
-    pub listener_id: Arc<str>,
-    pub peer_ip: u128,
-    pub peer_port_be: u16,
-    pub local_ip: u128,
-    pub local_port_be: u16,
-    pub is_tls: bool,
-    pub ja4: u64,
-    pub tls_traits: u16,
-    pub client_ip_header: http::HeaderValue,
-    pub listener_port_header: http::HeaderValue,
-    pub alt_svc_header: Option<http::HeaderValue>,
-    pub slab_pool: Arc<velda_core::buffer::slab::PayloadSlabPool>,
+pub(crate) struct DownstreamMeta {
+    pub(crate) listener_id: Arc<str>,
+    pub(crate) peer_ip: u128,
+    pub(crate) peer_port_be: u16,
+    pub(crate) local_ip: u128,
+    pub(crate) local_port_be: u16,
+    pub(crate) is_tls: bool,
+    pub(crate) ja4: u64,
+    pub(crate) tls_traits: u16,
+    pub(crate) client_ip_header: http::HeaderValue,
+    pub(crate) listener_port_header: http::HeaderValue,
+    pub(crate) alt_svc_header: Option<http::HeaderValue>,
+    pub(crate) slab_pool: Arc<velda_core::buffer::slab::PayloadSlabPool>,
 }
 
 impl DownstreamMeta {
-    pub fn new(
+    pub(crate) fn new(
         listener_id: Arc<str>,
         peer: SocketAddr,
         local_addr: SocketAddr,
@@ -193,14 +193,14 @@ impl DownstreamMeta {
     }
 
     #[inline(always)]
-    pub fn with_tls_signals(mut self, ja4: u64, tls_traits: u16) -> Self {
+    pub(crate) fn with_tls_signals(mut self, ja4: u64, tls_traits: u16) -> Self {
         self.ja4 = ja4;
         self.tls_traits = tls_traits;
         self
     }
 
     #[inline]
-    pub fn inject_response_headers(&self, headers: &mut velda_core::HeaderWorkspace) {
+    pub(crate) fn inject_response_headers(&self, headers: &mut velda_core::HeaderWorkspace) {
         if let Some(ref alt_svc) = self.alt_svc_header
             && !headers.contains_key(&http::header::ALT_SVC)
         {
@@ -209,14 +209,18 @@ impl DownstreamMeta {
     }
 }
 
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub(crate) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-pub type DedicatedTcpRunner = Arc<dyn Fn(Connection) -> BoxFuture<'static, ()> + Send + Sync>;
+pub(crate) type DedicatedTcpRunner =
+    Arc<dyn Fn(Connection) -> BoxFuture<'static, ()> + Send + Sync>;
 
-pub type DedicatedUdpRunner =
+pub(crate) type DedicatedUdpRunner =
     Arc<dyn Fn(Arc<str>, Arc<UdpSocket>, Datagram) -> BoxFuture<'static, ()> + Send + Sync>;
 
-pub fn build_tcp_pipeline_runner(listener_id: &str, runtime: SharedRuntime) -> DedicatedTcpRunner {
+pub(crate) fn build_tcp_pipeline_runner(
+    listener_id: &str,
+    runtime: SharedRuntime,
+) -> DedicatedTcpRunner {
     let lid: Arc<str> = Arc::from(listener_id);
     let pipeline = {
         let rt = runtime.load();
@@ -347,7 +351,10 @@ pub fn build_tcp_pipeline_runner(listener_id: &str, runtime: SharedRuntime) -> D
     }
 }
 
-pub fn build_udp_pipeline_runner(listener_id: &str, runtime: SharedRuntime) -> DedicatedUdpRunner {
+pub(crate) fn build_udp_pipeline_runner(
+    listener_id: &str,
+    runtime: SharedRuntime,
+) -> DedicatedUdpRunner {
     let lid: Arc<str> = Arc::from(listener_id);
     let pipeline = {
         let rt = runtime.load();
@@ -473,65 +480,12 @@ async fn handle_http_auto_stream(
         return;
     };
 
-    match tls_server.accept(connection).await {
-        Ok(velda_tls::AcceptedTlsStream {
-            stream: tls_stream,
-            ja4,
-            tls_traits,
-        }) => {
-            velda_observability::global_metrics()
-                .global()
-                .tls_handshake_success();
-            let alpn = velda_tls::TlsServerEngine::extract_alpn(&tls_stream);
-            tracing::debug!(
-                listener = %listener_id,
-                peer = %peer,
-                alpn = ?alpn,
-                "Downstream TLS handshake succeeded for HTTP family"
-            );
-
-            let meta = DownstreamMeta::new(
-                listener_id,
-                peer,
-                local_addr,
-                true,
-                config.alt_svc,
-                &rt.buffer_pool,
-            )
-            .with_tls_signals(ja4, tls_traits);
-
-            match alpn.as_deref() {
-                Some("h2") => {
-                    http2::run_http2_loop(
-                        tls_stream,
-                        meta,
-                        config.http2_config,
-                        config.sampling,
-                        runtime,
-                    )
-                    .await;
-                }
-                None | Some("http/1.1") => {
-                    http1::downstream::run_http1_loop(
-                        tls_stream,
-                        meta,
-                        config.streaming,
-                        config.http1_config,
-                        config.sampling,
-                        runtime,
-                    )
-                    .await;
-                }
-                other_alpn => {
-                    tracing::warn!(
-                        listener = %meta.listener_id,
-                        peer = %peer,
-                        actual = ?other_alpn,
-                        "Dropping connection: ALPN negotiated outside the HTTP protocol family or missing"
-                    );
-                }
-            }
-        }
+    let velda_tls::AcceptedTlsStream {
+        stream: tls_stream,
+        ja4,
+        tls_traits,
+    } = match tls_server.accept(connection).await {
+        Ok(accepted) => accepted,
         Err(e) => {
             velda_observability::global_metrics()
                 .global()
@@ -541,6 +495,60 @@ async fn handle_http_auto_stream(
                 peer = %peer,
                 error = %e,
                 "Downstream TLS handshake failed for HTTP family"
+            );
+            return;
+        }
+    };
+
+    velda_observability::global_metrics()
+        .global()
+        .tls_handshake_success();
+    let alpn = velda_tls::TlsServerEngine::extract_alpn(&tls_stream);
+    tracing::debug!(
+        listener = %listener_id,
+        peer = %peer,
+        alpn = ?alpn,
+        "Downstream TLS handshake succeeded for HTTP family"
+    );
+
+    let meta = DownstreamMeta::new(
+        listener_id,
+        peer,
+        local_addr,
+        true,
+        config.alt_svc,
+        &rt.buffer_pool,
+    )
+    .with_tls_signals(ja4, tls_traits);
+
+    match alpn.as_deref() {
+        Some("h2") => {
+            http2::run_http2_loop(
+                tls_stream,
+                meta,
+                config.http2_config,
+                config.sampling,
+                runtime,
+            )
+            .await;
+        }
+        None | Some("http/1.1") => {
+            http1::downstream::run_http1_loop(
+                tls_stream,
+                meta,
+                config.streaming,
+                config.http1_config,
+                config.sampling,
+                runtime,
+            )
+            .await;
+        }
+        other_alpn => {
+            tracing::warn!(
+                listener = %meta.listener_id,
+                peer = %peer,
+                actual = ?other_alpn,
+                "Dropping connection: ALPN negotiated outside the HTTP protocol family or missing"
             );
         }
     }

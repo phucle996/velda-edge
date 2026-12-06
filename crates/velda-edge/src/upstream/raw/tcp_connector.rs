@@ -2,7 +2,7 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 
 #[inline]
-pub async fn connect_tcp_stream(
+pub(super) async fn connect_tcp_stream(
     target_ip: u128,
     target_port_be: u16,
     timeout: Duration,

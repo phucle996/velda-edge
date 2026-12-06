@@ -10,7 +10,7 @@ use velda_http1::server::response::is_connection_close;
 
 use crate::upstream::Http1Upstream;
 
-pub async fn serve(
+pub(crate) async fn serve(
     req: &L7Request,
     upstream: &Arc<Http1Upstream>,
 ) -> (L7Response, Option<(u128, u16)>, velda_core::InternalStatus) {
@@ -23,7 +23,6 @@ pub async fn serve(
         headers.insert_prehashed(&velda_http3::headers::H3_KEY_HOST, hv);
     }
 
-    // 2. Acquire pooled HTTP/1.1 upstream connection
     let mut lease = match upstream.acquire().await {
         Ok(l) => l,
         Err(e) => {
@@ -272,7 +271,6 @@ pub async fn serve(
         }
     };
 
-    // 6. Reset pooled read buffer and release lease back to connection pool
     read_buf.clear();
     drop(lease);
 

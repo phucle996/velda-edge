@@ -19,7 +19,7 @@ use velda_http1::wire::{parse_single_chunk, send_chunk, send_chunked_end};
 use crate::pipeline::DownstreamMeta;
 use crate::upstream::Http1Upstream;
 
-pub async fn serve<IO>(
+pub(crate) async fn serve<IO>(
     conn: &mut Http1ServerConnection<IO>,
     mut req_head: Http1ServerRequestHead,
     framing: Http1BodyFraming,
@@ -39,7 +39,6 @@ where
         req_head.headers.remove(http::header::EXPECT);
     }
 
-    // 3. Acquire upstream connection before duplex streaming begins
     let mut upstream_lease = match upstream.acquire().await {
         Ok(lease) => lease,
         Err(e) => {
@@ -425,7 +424,7 @@ where
     } = *conn;
 
     let (resp_done_tx, mut resp_done_rx) = tokio::sync::oneshot::channel::<()>();
-    let upload_finished = std::sync::atomic::AtomicBool::new(framing == Http1BodyFraming::Empty);
+    let mut upload_finished = framing == Http1BodyFraming::Empty;
     let req_id = req_head
         .headers
         .get(&crate::pipeline::X_REQUEST_ID)
@@ -489,7 +488,7 @@ where
 
                 if sent_terminal {
                     velda_http1::server::connection::tee_end(&mut body_tee);
-                    upload_finished.store(true, std::sync::atomic::Ordering::Release);
+                    upload_finished = true;
                 } else {
                     loop {
                         if !early_response && resp_done_rx.try_recv().is_ok() {
@@ -590,7 +589,7 @@ where
 
                     if sent_terminal {
                         velda_http1::server::connection::tee_end(&mut body_tee);
-                        upload_finished.store(true, std::sync::atomic::Ordering::Release);
+                        upload_finished = true;
                     }
                     if !early_response {
                         if !sent_terminal {
@@ -695,7 +694,7 @@ where
 
                 if remaining == 0 {
                     velda_http1::server::connection::tee_end(&mut body_tee);
-                    upload_finished.store(true, std::sync::atomic::Ordering::Release);
+                    upload_finished = true;
                 }
                 if !early_response {
                     up_write
@@ -960,7 +959,7 @@ where
     };
 
     let duplex_res = tokio::try_join!(upload_task, download_task);
-    if !upload_finished.load(std::sync::atomic::Ordering::Acquire) {
+    if !upload_finished {
         conn.close_requested = true;
     }
     match duplex_res {

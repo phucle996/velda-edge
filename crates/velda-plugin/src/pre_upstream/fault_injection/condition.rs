@@ -76,7 +76,7 @@ impl IpRangeMatcher {
     }
 
     #[inline]
-    pub fn contains(&self, ip: u128) -> bool {
+    pub(super) fn contains(&self, ip: u128) -> bool {
         if let Some(bits) = velda_core::lut::ip::is_ipv4_mapped_u128(ip) {
             match self.v4_ranges.len() {
                 0 => false,
@@ -107,7 +107,7 @@ impl IpRangeMatcher {
     }
 
     #[inline]
-    pub fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.v4_ranges.is_empty() && self.v6_ranges.is_empty()
     }
 }
@@ -166,7 +166,7 @@ impl FaultHeaderMatchRule {
     }
 
     #[inline]
-    pub fn matches(&self, headers: &velda_core::HeaderWorkspace) -> bool {
+    pub(super) fn matches(&self, headers: &velda_core::HeaderWorkspace) -> bool {
         match self {
             Self::Present(key) => headers.contains_prehashed(key),
             Self::Exact(key, expected) => headers
@@ -198,7 +198,7 @@ impl Default for FaultCondition {
 
 impl FaultCondition {
     #[inline]
-    pub fn matches(&self, req: &L7Request) -> bool {
+    pub(super) fn matches(&self, req: &L7Request) -> bool {
         if let Some(ip_matcher) = &self.ip_matcher
             && !ip_matcher.is_empty()
         {
@@ -219,7 +219,10 @@ impl FaultCondition {
     }
 
     #[inline]
-    pub fn extract_overrides(&self, req: &L7Request) -> (Option<u64>, Option<InternalStatus>) {
+    pub(super) fn extract_overrides(
+        &self,
+        req: &L7Request,
+    ) -> (Option<u64>, Option<InternalStatus>) {
         if !self.allow_header_override {
             return (None, None);
         }
@@ -274,11 +277,7 @@ mod tests {
     use velda_core::{Body, HeaderWorkspace};
 
     #[test]
-    fn test_ip_range_matcher_single_and_merged_cidrs() {
-        let single = IpRangeMatcher::from_cidrs(&["10.0.0.0/8".to_string()]).unwrap();
-        assert!(single.contains(velda_core::lut::ip::parse_ip_u128(b"10.1.2.3").unwrap()));
-        assert!(!single.contains(velda_core::lut::ip::parse_ip_u128(b"11.0.0.1").unwrap()));
-
+    fn match_condition() {
         let merged = IpRangeMatcher::from_cidrs(&[
             "192.168.1.0/24".to_string(),
             "192.168.2.0/24".to_string(),
@@ -289,16 +288,12 @@ mod tests {
         assert!(merged.contains(velda_core::lut::ip::parse_ip_u128(b"192.168.2.200").unwrap()));
         assert!(merged.contains(velda_core::lut::ip::parse_ip_u128(b"10.5.0.1").unwrap()));
         assert!(!merged.contains(velda_core::lut::ip::parse_ip_u128(b"192.168.3.1").unwrap()));
-    }
 
-    #[test]
-    fn test_extract_overrides_clamps_delay_and_validates_abort_status() {
         let cond = FaultCondition {
             allow_header_override: true,
             max_override_delay_ms: 1500,
             ..Default::default()
         };
-
         let mut headers = HeaderWorkspace::empty(4);
         headers.insert(
             HeaderName::from_static("x-fault-delay-ms"),

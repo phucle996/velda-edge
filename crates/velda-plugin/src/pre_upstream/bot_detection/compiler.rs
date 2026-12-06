@@ -7,15 +7,15 @@ use crate::error::PluginError;
 use crate::pre_upstream::bot_detection::config::{BotDetectionConfig, BotRuleConfig, preset_rules};
 use crate::pre_upstream::ja4_filter::config::parse_ja4_entry;
 
-pub(crate) const GRP_HTTP_VER_SHIFT: u32 = 0;
-pub(crate) const GRP_TLS_VER_SHIFT: u32 = 4;
-pub(crate) const GRP_TLS_ALPN_SHIFT: u32 = 8;
-pub(crate) const GRP_CIPHER_BKT_SHIFT: u32 = 13;
-pub(crate) const GRP_EXT_BKT_SHIFT: u32 = 17;
-pub(crate) const GRP_PSEUDO_SHIFT: u32 = 21;
-pub(crate) const GRP_INIT_WIN_SHIFT: u32 = 27;
-pub(crate) const GRP_CONN_WIN_SHIFT: u32 = 36;
-pub(crate) const GRP_METHOD_SHIFT: u32 = 42;
+pub(super) const GRP_HTTP_VER_SHIFT: u32 = 0;
+pub(super) const GRP_TLS_VER_SHIFT: u32 = 4;
+pub(super) const GRP_TLS_ALPN_SHIFT: u32 = 8;
+pub(super) const GRP_CIPHER_BKT_SHIFT: u32 = 13;
+pub(super) const GRP_EXT_BKT_SHIFT: u32 = 17;
+pub(super) const GRP_PSEUDO_SHIFT: u32 = 21;
+pub(super) const GRP_INIT_WIN_SHIFT: u32 = 27;
+pub(super) const GRP_CONN_WIN_SHIFT: u32 = 36;
+pub(super) const GRP_METHOD_SHIFT: u32 = 42;
 
 const ALL_HTTP_VER_BITS: u64 = 0xF << GRP_HTTP_VER_SHIFT;
 const ALL_TLS_VER_BITS: u64 = 0xF << GRP_TLS_VER_SHIFT;
@@ -27,7 +27,7 @@ const ALL_INIT_WIN_BITS: u64 = 0x1FF << GRP_INIT_WIN_SHIFT;
 const ALL_CONN_WIN_BITS: u64 = 0x3F << GRP_CONN_WIN_SHIFT;
 const ALL_METHOD_BITS: u64 = 0x3FF << GRP_METHOD_SHIFT;
 
-pub(crate) const ALL_GROUPS_MASK: u64 = ALL_HTTP_VER_BITS
+const ALL_GROUPS_MASK: u64 = ALL_HTTP_VER_BITS
     | ALL_TLS_VER_BITS
     | ALL_TLS_ALPN_BITS
     | ALL_CIPHER_BKT_BITS
@@ -37,18 +37,18 @@ pub(crate) const ALL_GROUPS_MASK: u64 = ALL_HTTP_VER_BITS
     | ALL_CONN_WIN_BITS
     | ALL_METHOD_BITS;
 
-pub(crate) const ALL_UA_FAMILIES_MASK: u64 = (1u64 << UaFamily::COUNT) - 1;
+const ALL_UA_FAMILIES_MASK: u64 = (1u64 << UaFamily::COUNT) - 1;
 
-pub(crate) const BOOL_IS_TLS: u64 = 1 << 0;
-pub(crate) const BOOL_TLS_HAS_SNI: u64 = 1 << 1;
-pub(crate) const BOOL_TLS_HAS_GREASE: u64 = 1 << 2;
-pub(crate) const BOOL_TLS_HAS_CERT_COMPRESS: u64 = 1 << 3;
-pub(crate) const BOOL_TLS_HAS_ALPS: u64 = 1 << 4;
-pub(crate) const BOOL_WIRE_ODD_SETTINGS: u64 = 1 << 5;
-pub(crate) const BOOL_WIRE_NO_RFC7540: u64 = 1 << 6;
+pub(super) const BOOL_IS_TLS: u64 = 1 << 0;
+pub(super) const BOOL_TLS_HAS_SNI: u64 = 1 << 1;
+pub(super) const BOOL_TLS_HAS_GREASE: u64 = 1 << 2;
+pub(super) const BOOL_TLS_HAS_CERT_COMPRESS: u64 = 1 << 3;
+pub(super) const BOOL_TLS_HAS_ALPS: u64 = 1 << 4;
+pub(super) const BOOL_WIRE_ODD_SETTINGS: u64 = 1 << 5;
+pub(super) const BOOL_WIRE_NO_RFC7540: u64 = 1 << 6;
 
 #[inline(always)]
-pub(crate) fn pseudo_code_to_slot(code: u8) -> u32 {
+pub(super) fn pseudo_code_to_slot(code: u8) -> u32 {
     if code == PSEUDO_ORDER_MASP {
         0
     } else if code == PSEUDO_ORDER_MPAS {
@@ -65,27 +65,27 @@ pub(crate) fn pseudo_code_to_slot(code: u8) -> u32 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Ja4SetMatcher {
-    pub(crate) ja4_in: Box<[u64]>,
-    pub(crate) ja4_not_in: Box<[u64]>,
+pub(super) struct Ja4SetMatcher {
+    pub(super) ja4_in: Box<[u64]>,
+    pub(super) ja4_not_in: Box<[u64]>,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct CompiledRuleSet {
-    pub(crate) bool_masks: Box<[u64]>,
-    pub(crate) bool_vals: Box<[u64]>,
-    pub(crate) group_allows: Box<[u64]>,
-    pub(crate) ua_allows: Box<[u64]>,
-    pub(crate) ua_mins: Box<[u16]>,
-    pub(crate) ua_maxs: Box<[u16]>,
-    pub(crate) hdr_masks: Box<[u64]>,
-    pub(crate) hdr_vals: Box<[u64]>,
-    pub(crate) ja4_indices: Box<[u16]>,
-    pub(crate) scores: Box<[u8]>,
-    pub(crate) ja4_matchers: Box<[Ja4SetMatcher]>,
-    pub(crate) header_keys: Box<[HeaderKey]>,
-    pub(crate) needs_ua: bool,
-    pub(crate) has_ja4_matchers: bool,
+pub(super) struct CompiledRuleSet {
+    pub(super) bool_masks: Box<[u64]>,
+    pub(super) bool_vals: Box<[u64]>,
+    pub(super) group_allows: Box<[u64]>,
+    pub(super) ua_allows: Box<[u64]>,
+    pub(super) ua_mins: Box<[u16]>,
+    pub(super) ua_maxs: Box<[u16]>,
+    pub(super) hdr_masks: Box<[u64]>,
+    pub(super) hdr_vals: Box<[u64]>,
+    pub(super) ja4_indices: Box<[u16]>,
+    pub(super) scores: Box<[u8]>,
+    pub(super) ja4_matchers: Box<[Ja4SetMatcher]>,
+    pub(super) header_keys: Box<[HeaderKey]>,
+    pub(super) needs_ua: bool,
+    pub(super) has_ja4_matchers: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,7 +103,7 @@ struct IntermediateRule {
     score: u8,
 }
 
-pub(crate) fn compile_ruleset(
+pub(super) fn compile_ruleset(
     plugin_id: &str,
     cfg: &BotDetectionConfig,
 ) -> Result<CompiledRuleSet, PluginError> {

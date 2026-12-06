@@ -75,7 +75,7 @@ pub struct BotRuleWhen {
 }
 
 impl BotRuleWhen {
-    pub fn all_null() -> Self {
+    fn all_null() -> Self {
         Self {
             is_tls: None,
             http_version_in: None,
@@ -156,7 +156,7 @@ const REQUIRED_WHEN_KEYS: [&str; 26] = [
     "ja4_not_in",
 ];
 
-pub(crate) fn parse_strict_bot_detection_config(
+pub(super) fn parse_strict_bot_detection_config(
     plugin_id: &str,
     raw: &serde_json::Value,
 ) -> Result<BotDetectionConfig, PluginError> {
@@ -216,7 +216,7 @@ fn s_vec(items: &[&str]) -> Option<Vec<String>> {
     Some(items.iter().map(|s| (*s).to_string()).collect())
 }
 
-pub(crate) fn preset_rules(preset: BotDetectionPreset) -> Vec<BotRuleConfig> {
+pub(super) fn preset_rules(preset: BotDetectionPreset) -> Vec<BotRuleConfig> {
     if preset == BotDetectionPreset::None {
         return Vec::new();
     }

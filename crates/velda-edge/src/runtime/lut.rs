@@ -1,4 +1,3 @@
-use u16;
 use velda_sync::post_sync::route::RouteConfig;
 use velda_sync::post_sync::upstream::UpstreamConfig;
 

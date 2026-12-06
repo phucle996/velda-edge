@@ -12,7 +12,7 @@ use velda_sync::post_sync::listener::{
 };
 
 #[tokio::test]
-async fn test_uds_hot_reload() {
+async fn uds_hot_reload() {
     let tmp = tempdir().unwrap();
     let storage_dir = tmp.path().join("storage");
     let runtime_dir = storage_dir.join("runtime");
@@ -47,7 +47,7 @@ async fn test_uds_hot_reload() {
 
     let config = EdgeConfig::new(&storage_dir, &socket_path);
     let supervisor = EdgeSupervisor::bootstrap(config).unwrap();
-    let shared = supervisor.shared_runtime().clone();
+    let shared = supervisor.shared_runtime.clone();
 
     assert_eq!(shared.load().revision, 1);
     assert_eq!(shared.load().config.listeners.len(), 1);

@@ -11,7 +11,7 @@ use velda_http2::server::response::Http2Responder;
 use crate::pipeline::{DownstreamMeta, PipeOutcome};
 use crate::upstream::Http1Upstream;
 
-pub async fn serve(
+pub(crate) async fn serve(
     mut req_head: Http2ServerRequestHead,
     mut receiver: Http2StreamReceiver,
     mut responder: Http2Responder,
@@ -40,7 +40,6 @@ pub async fn serve(
         .insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
     req_head.headers.remove(CONTENT_LENGTH);
 
-    // 4. Acquire pooled HTTP/1.1 upstream connection
     let mut lease = match upstream.acquire().await {
         Ok(l) => l,
         Err(e) => {

@@ -3,12 +3,12 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 #[inline(always)]
-pub const fn is_bodyless_status(status_code: u16) -> bool {
+pub(super) const fn is_bodyless_status(status_code: u16) -> bool {
     matches!(status_code, 204 | 205 | 304)
 }
 
 #[inline(always)]
-pub const fn forbids_content_length(status_code: u16) -> bool {
+pub(super) const fn forbids_content_length(status_code: u16) -> bool {
     matches!(status_code, 204 | 304)
 }
 

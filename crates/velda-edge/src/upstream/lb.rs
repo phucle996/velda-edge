@@ -70,46 +70,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_lb_algorithm_from_name_and_debug() {
-        let rr = LbAlgorithm::from_name("round_robin");
-        assert_eq!(format!("{rr:?}"), "RoundRobin");
+    fn lb_selection() {
+        let endpoints = vec![
+            Endpoint::from_v4([127, 0, 0, 1], 8081, 1),
+            Endpoint::from_v4([127, 0, 0, 1], 8082, 1),
+        ];
 
-        let lc = LbAlgorithm::from_name("least_connections");
-        assert_eq!(format!("{lc:?}"), "LeastConnections");
-
-        let rnd = LbAlgorithm::from_name("random");
-        assert_eq!(format!("{rnd:?}"), "Random");
-
-        let ip = LbAlgorithm::from_name("ip_hash");
-        assert_eq!(format!("{ip:?}"), "IpHash");
-
-        let wrr = LbAlgorithm::from_name("weighted_round_robin");
-        assert_eq!(format!("{wrr:?}"), "WeightedRoundRobin");
-
-        let p2c = LbAlgorithm::from_name("p2c");
-        assert_eq!(format!("{p2c:?}"), "PowerOfTwoChoices");
-
-        let default_fallback = LbAlgorithm::from_name("unknown_algorithm");
-        assert_eq!(format!("{default_fallback:?}"), "RoundRobin");
-    }
-
-    #[test]
-    fn test_lb_algorithm_selection() {
-        let ep1 = Endpoint::from_v4([127, 0, 0, 1], 8081, 1);
-        let ep2 = Endpoint::from_v4([127, 0, 0, 1], 8082, 1);
-        let endpoints = vec![ep1, ep2];
-
-        for name in &[
-            "round_robin",
-            "random",
-            "ip_hash",
-            "p2c",
-            "least_connections",
+        for (name, expected_debug) in [
+            ("round_robin", "RoundRobin"),
+            ("least_connections", "LeastConnections"),
+            ("random", "Random"),
+            ("ip_hash", "IpHash"),
+            ("weighted_round_robin", "WeightedRoundRobin"),
+            ("p2c", "PowerOfTwoChoices"),
+            ("unknown_algorithm", "RoundRobin"),
         ] {
-            let lb = LbAlgorithm::from_name(name);
-            let selected = lb.select_index(&endpoints, &SelectionContext::NONE);
-            assert!(selected.is_some());
-            assert!(selected.unwrap() < endpoints.len());
+            let lb = LbAlgorithm::from_name_with_capacity(name, endpoints.len());
+            assert_eq!(format!("{lb:?}"), expected_debug);
+            let idx = lb
+                .select_index(&endpoints, &SelectionContext::NONE)
+                .unwrap();
+            assert!(idx < endpoints.len());
         }
     }
 }
