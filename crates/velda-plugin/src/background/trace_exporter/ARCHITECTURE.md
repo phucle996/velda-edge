@@ -7,7 +7,7 @@
 ```text
   Frontline Core (velda-worker-{i}, SCHED_OTHER)
     ├─► StatusSampling::keep(status) ─► 3-ALU Weyl Gate ((state + GOLDEN) >> 1) < threshold
-    └─► SpscTelemetryRing[core_id] (#repr(C, align(64)), 256B geometry, ContiguousArena):
+    └─► SpscTelemetryRing[core_id] (#repr(C, align(64)), 256B geometry, MemoryArena ArenaRegion):
           └─ non-temporal write (_mm256_stream) -> bypasses L1d cache -> WC buffer -> RAM
           │
           ▼ flush_lane_budget(worker_id, 512, 32) -> SubPool[core_id] (64 × 128KB Slots, 64B Bitmap)
@@ -35,7 +35,7 @@
 ```
 
 - **Local W3C Trace/Span ID Derivation**: `trace_id_bytes()` (`16 B`) derives directly from `ingress_time_nanos | request_id`, and `span_id_bytes()` (`8 B`) derives from `request_id`, eliminating UUID allocation and PRNG calls per span.
-- **SPSC HugePage Ring**: Each core owns an `8,192`-record (`2 MB` Linux HugePage via `ContiguousArena`) `SpscTelemetryRing` whose producer (`head`, `cached_tail`, `dropped`) and consumer (`tail`, `cached_head`) sit on distinct `64 B` cache lines (`align(64)`). During drain, AVX2 register extraction stamps `TelemetryBatchSummary` (`first_ts_ns`, `last_ts_ns`, `error_count`, `payload_bytes`, `url_bytes_sum`) with zero extra memory loads.
+- **SPSC HugePage Ring**: Each core owns an `8,192`-record (`2 MiB` `ArenaRegion` from `velda_core::memory::MemoryArena`) `SpscTelemetryRing` whose producer (`head`, `cached_tail`, `dropped`) and consumer (`tail`, `cached_head`) sit on distinct `64 B` cache lines (`align(64)`). During drain, AVX2 register extraction stamps `TelemetryBatchSummary` (`first_ts_ns`, `last_ts_ns`, `error_count`, `payload_bytes`, `url_bytes_sum`) with zero extra memory loads.
 - **Strict Core-Local `SubPool` + 64B Cache-Line Bitmap (`TelemetryBatchPool`)**: Instead of a single global `Mutex` stack, `TelemetryBatchPool` scales 1:1 with CPU cores (`SubPool[0..W-1]`, capped by `RAM / 16` with a `1024`-record batch floor on 1-core hosts and `512`-record = `128 KB` batches on 2+ cores). Each `SubPool` uses a dedicated 64B-aligned `AtomicU64` occupancy bitmap (`1` = full/leased, `0` = free via wait-free `TZCNT` + CAS) and `64`-byte `TelemetryBatchSlot` headers. Dropping the final lease resets `records.clear()` and flips `bitmap[home_subpool]` bit `1 -> 0` with `0` OS deallocations.
 
 ## 3. Protocol-Agnostic Weyl Sampling Gate (`sampling/state.rs`, `status.rs`)
