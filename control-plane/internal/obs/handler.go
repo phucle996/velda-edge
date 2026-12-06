@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -121,8 +120,12 @@ func (h *Handler) QueryMetrics(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	params := url.Values{"query": {req.Query}, "start": {req.Start}, "end": {req.End}, "step": {req.Step}}
-	raw, err := h.svc.ProxyGET(c.Request.Context(), conn, conn.Endpoint+"/api/v1/query_range?"+params.Encode())
+	raw, err := h.svc.QueryMetrics(c.Request.Context(), conn, MetricsQueryInput{
+		Query: req.Query,
+		Start: req.Start,
+		End:   req.End,
+		Step:  req.Step,
+	})
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -142,21 +145,17 @@ func (h *Handler) QueryLogs(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	if req.Limit <= 0 {
-		req.Limit = 200
-	}
 	conn, err := h.svc.GetConnection(c.Request.Context(), req.ConnectionID)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	params := url.Values{
-		"query": {req.Query},
-		"start": {req.Start},
-		"end":   {req.End},
-		"limit": {fmt.Sprintf("%d", req.Limit)},
-	}
-	raw, err := h.svc.ProxyGET(c.Request.Context(), conn, conn.Endpoint+"/loki/api/v1/query_range?"+params.Encode())
+	raw, err := h.svc.QueryLogs(c.Request.Context(), conn, LogsQueryInput{
+		Query: req.Query,
+		Start: req.Start,
+		End:   req.End,
+		Limit: req.Limit,
+	})
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -178,28 +177,19 @@ func (h *Handler) SearchTraces(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	if req.Limit <= 0 {
-		req.Limit = 50
-	}
 	conn, err := h.svc.GetConnection(c.Request.Context(), req.ConnectionID)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	params := url.Values{"q": {req.Query}, "limit": {fmt.Sprintf("%d", req.Limit)}}
-	if strings.TrimSpace(req.Start) != "" {
-		params.Set("start", strings.TrimSpace(req.Start))
-	}
-	if strings.TrimSpace(req.End) != "" {
-		params.Set("end", strings.TrimSpace(req.End))
-	}
-	if strings.TrimSpace(req.MinDuration) != "" {
-		params.Set("minDuration", strings.TrimSpace(req.MinDuration))
-	}
-	if strings.TrimSpace(req.MaxDuration) != "" {
-		params.Set("maxDuration", strings.TrimSpace(req.MaxDuration))
-	}
-	raw, err := h.svc.ProxyGET(c.Request.Context(), conn, conn.Endpoint+"/api/search?"+params.Encode())
+	raw, err := h.svc.SearchTraces(c.Request.Context(), conn, TracesSearchInput{
+		Query:       req.Query,
+		Limit:       req.Limit,
+		Start:       req.Start,
+		End:         req.End,
+		MinDuration: req.MinDuration,
+		MaxDuration: req.MaxDuration,
+	})
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -219,7 +209,7 @@ func (h *Handler) GetTrace(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	raw, err := h.svc.ProxyGET(c.Request.Context(), conn, conn.Endpoint+"/api/traces/"+url.PathEscape(traceID))
+	raw, err := h.svc.GetTrace(c.Request.Context(), conn, traceID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -238,7 +228,7 @@ func (h *Handler) ListMetricNames(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	raw, err := h.svc.ProxyGET(c.Request.Context(), conn, conn.Endpoint+"/api/v1/label/__name__/values")
+	raw, err := h.svc.ListMetricNames(c.Request.Context(), conn)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -257,7 +247,7 @@ func (h *Handler) ListLogLabels(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	raw, err := h.svc.ProxyGET(c.Request.Context(), conn, conn.Endpoint+"/loki/api/v1/labels")
+	raw, err := h.svc.ListLogLabels(c.Request.Context(), conn)
 	if err != nil {
 		errx.Write(c, err)
 		return

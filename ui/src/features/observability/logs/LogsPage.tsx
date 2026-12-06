@@ -55,7 +55,7 @@ const RANGES = [
   { mins: 1440, label: '24h' },
 ] as const;
 
-const PRESETS = [
+const LOKI_PRESETS = [
   { label: 'All Velda Logs', expr: '{service="velda-edge"}' },
   { label: 'HTTP Traffic', expr: '{service="velda-edge", protocol="http"}' },
   { label: 'gRPC Traffic', expr: '{service="velda-edge", protocol="grpc"}' },
@@ -63,6 +63,24 @@ const PRESETS = [
   { label: 'Rate Limited', expr: '{service="velda-edge"} |~ "internal_status=rate_limited|status=429"' },
   { label: 'Slow (> 10ms)', expr: '{service="velda-edge"} | logfmt | duration_ns > 10000000' },
 ];
+
+const ES_PRESETS = [
+  { label: 'All Access Logs', expr: '*' },
+  { label: 'Errors & Timeouts', expr: 'internal_status:(upstream_error OR upstream_timeout OR auth_failed)' },
+  { label: 'Rate Limited', expr: 'internal_status:rate_limited' },
+  { label: 'Slow (> 10ms)', expr: 'duration_ns:>10000000' },
+];
+
+function getClickHousePresets(settings?: Record<string, unknown>) {
+  const table = typeof settings?.table === 'string' && settings.table.trim() ? settings.table.trim() : 'velda_access_logs';
+  const timeCol = typeof settings?.time_column === 'string' && settings.time_column.trim() ? settings.time_column.trim() : 'timestamp';
+  return [
+    { label: 'Latest Logs', expr: `SELECT * FROM ${table} ORDER BY ${timeCol} DESC LIMIT 200` },
+    { label: 'Errors & Timeouts', expr: `SELECT * FROM ${table} WHERE internal_status IN ('upstream_error','upstream_timeout','auth_failed') ORDER BY ${timeCol} DESC LIMIT 200` },
+    { label: 'Rate Limited', expr: `SELECT * FROM ${table} WHERE internal_status = 'rate_limited' ORDER BY ${timeCol} DESC LIMIT 200` },
+    { label: 'Slow (> 10ms)', expr: `SELECT * FROM ${table} WHERE duration_ns > 10000000 ORDER BY ${timeCol} DESC LIMIT 200` },
+  ];
+}
 
 function formatDurationField(fields: Record<string, string>): string | null {
   if (fields.duration_ns) {
@@ -143,11 +161,26 @@ function formatTsCompact(ms: number): string {
 export function LogsPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const initialQuery = searchParams.get('q') || PRESETS[0].expr;
+  const initialQuery = searchParams.get('q') || LOKI_PRESETS[0].expr;
 
   const [conns, setConns] = useState<ObsConnection[]>([]);
   const [connId, setConnId] = useState('');
   const [query, setQuery] = useState(initialQuery);
+  const activeConn = useMemo(() => conns.find((c) => c.id === connId), [conns, connId]);
+  const provider = activeConn?.provider ?? 'loki';
+  const presets = useMemo(() => {
+    if (provider === 'clickhouse') return getClickHousePresets(activeConn?.settings);
+    if (provider === 'elasticsearch') return ES_PRESETS;
+    return LOKI_PRESETS;
+  }, [provider, activeConn?.settings]);
+  const queryLangBadge = provider === 'clickhouse' ? 'SQL' : provider === 'elasticsearch' ? 'ES / DSL' : 'LogQL';
+  const queryPlaceholder =
+    provider === 'clickhouse'
+      ? presets[0].expr
+      : provider === 'elasticsearch'
+        ? 'internal_status:upstream_error OR {"query":{"match_all":{}}}'
+        : '{service="velda-edge"}';
+  const fieldsHeading = provider === 'clickhouse' ? 'Columns:' : provider === 'elasticsearch' ? 'Fields:' : 'Labels:';
   const [rangeMins, setRangeMins] = useState(15);
   const [limit, setLimit] = useState(200);
   const [liveTail, setLiveTail] = useState(false);
@@ -176,6 +209,10 @@ export function LogsPage() {
         if (list.length > 0) {
           const def = list.find((c) => c.is_default) ?? list[0];
           setConnId(def.id);
+          if (!searchParams.get('q')) {
+            if (def.provider === 'clickhouse') setQuery(getClickHousePresets(def.settings)[0].expr);
+            else if (def.provider === 'elasticsearch') setQuery(ES_PRESETS[0].expr);
+          }
         }
       })
       .catch(() => {});
@@ -292,21 +329,45 @@ export function LogsPage() {
     return { data, maxTotal, startMs, endMs };
   }, [visibleLines, rangeMins]);
 
-  const appendFilter = (token: string) => {
-    const next = `${query.trim()} |= "${token}"`;
+  const appendFilter = (key: string, val: string) => {
+    let next: string;
+    if (provider === 'clickhouse') {
+      const safe = val.replace(/'/g, "''");
+      next = `${query.trim().replace(/\s+ORDER\s+BY[\s\S]*$/i, '')} WHERE ${key} = '${safe}' LIMIT ${limit}`;
+    } else if (provider === 'elasticsearch') {
+      const cur = query.trim();
+      next = cur === '*' || cur === '' ? `${key}:"${val}"` : `(${cur}) AND ${key}:"${val}"`;
+    } else {
+      next = `${query.trim()} |= "${key}=${val}"`;
+    }
     setQuery(next);
     void runQuery(next);
+  };
+
+  const handleSelectConn = (nextId: string) => {
+    const nextConn = conns.find((c) => c.id === nextId);
+    const nextProvider = nextConn?.provider ?? 'loki';
+    setConnId(nextId);
+    if (nextProvider !== provider) {
+      const nextDefault =
+        nextProvider === 'clickhouse'
+          ? getClickHousePresets(nextConn?.settings)[0].expr
+          : nextProvider === 'elasticsearch'
+            ? ES_PRESETS[0].expr
+            : LOKI_PRESETS[0].expr;
+      setQuery(nextDefault);
+    }
   };
 
   return (
     <div className="space-y-4">
       <PageHeader
         title="Logs Explorer"
-        subtitle="Grafana Loki LogQL explorer with volume histogram, parsed field inspector, live tail, and trace correlation"
+        subtitle="Multi-backend log explorer (Loki LogQL, ClickHouse SQL, Elasticsearch Query/DSL) with volume histogram and trace correlation"
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Select className="w-44" value={connId} onChange={(e) => setConnId(e.target.value)}>
-              <option value="">Select Loki…</option>
+            <Select className="w-48" value={connId} onChange={(e) => handleSelectConn(e.target.value)}>
+              <option value="">Select Logs Source…</option>
               {conns.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
@@ -338,7 +399,7 @@ export function LogsPage() {
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex-1 min-w-[260px] flex items-center gap-2">
             <span className="rounded bg-[#3871DC]/15 text-[#3871DC] dark:text-[#73A7FF] px-2 py-1.5 text-[11px] font-semibold mono shrink-0">
-              LogQL
+              {queryLangBadge}
             </span>
             <Input
               className="flex-1 mono"
@@ -347,7 +408,7 @@ export function LogsPage() {
               onKeyDown={(e) => {
                 if (e.key === 'Enter') void runQuery();
               }}
-              placeholder='{service="velda-edge"}'
+              placeholder={queryPlaceholder}
             />
           </div>
 
@@ -374,7 +435,7 @@ export function LogsPage() {
             <span className="text-[11px] text-slate-400 dark:text-[#6E7687] mr-0.5 flex items-center gap-1">
               <Sparkles className="w-3 h-3" /> Presets:
             </span>
-            {PRESETS.map((p) => (
+            {presets.map((p) => (
               <button
                 key={p.label}
                 type="button"
@@ -395,7 +456,7 @@ export function LogsPage() {
 
           {labels.length > 0 && (
             <div className="flex items-center gap-1 text-[11px] text-slate-400 dark:text-[#6E7687] mono">
-              <span>Labels:</span>
+              <span>{fieldsHeading}</span>
               {labels.slice(0, 6).map((lbl) => (
                 <Badge key={lbl} tone="neutral">
                   {lbl}
@@ -737,7 +798,7 @@ export function LogsPage() {
                                   <button
                                     type="button"
                                     title={`Filter by ${k}=${v}`}
-                                    onClick={() => appendFilter(`${k}=${v}`)}
+                                    onClick={() => appendFilter(k, v)}
                                     className="p-0.5 rounded hover:bg-[#3871DC]/15 text-slate-400 hover:text-[#3871DC] dark:hover:text-[#73A7FF] cursor-pointer shrink-0"
                                   >
                                     <Filter className="w-3 h-3" />

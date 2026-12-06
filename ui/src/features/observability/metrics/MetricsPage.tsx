@@ -180,6 +180,8 @@ export function MetricsPage() {
   const [conns, setConns] = useState<ObsConnection[]>([]);
   const [connId, setConnId] = useState('');
   const [query, setQuery] = useState(PRESETS[0].expr);
+  const activeConn = useMemo(() => conns.find((c) => c.id === connId), [conns, connId]);
+  const queryLangBadge = activeConn?.provider === 'victoriametrics' ? 'MetricsQL' : 'PromQL';
   const [rangeMins, setRangeMins] = useState(15);
   const [refreshSec, setRefreshSec] = useState(0);
   const [chartStyle, setChartStyle] = useState<'area' | 'line'>('area');
@@ -408,7 +410,7 @@ export function MetricsPage() {
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex-1 min-w-[260px] flex items-center gap-2">
             <span className="rounded bg-[#FF780A]/15 text-[#FF780A] dark:text-[#FF9830] px-2 py-1.5 text-[11px] font-semibold mono shrink-0">
-              PromQL
+              {queryLangBadge}
             </span>
             <Input
               className="flex-1 mono"

@@ -1,6 +1,7 @@
 package obs
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -14,6 +15,30 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
 
+type connSettings struct {
+	HTTPMethod        string `json:"http_method"`
+	DefaultStep       string `json:"default_step"`
+	CustomQueryParams string `json:"custom_query_params"`
+	QueryTimeoutSec   int    `json:"query_timeout_sec"`
+	TenantID          string `json:"tenant_id"`
+	OrgID             string `json:"org_id"`
+	MaxLines          int    `json:"max_lines"`
+	SearchLimit       int    `json:"search_limit"`
+	Database          string `json:"database"`
+	Table             string `json:"table"`
+	TimeColumn        string `json:"time_column"`
+	IndexPattern      string `json:"index_pattern"`
+	TimeField         string `json:"time_field"`
+}
+
+func parseSettings(raw json.RawMessage) connSettings {
+	var s connSettings
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &s)
+	}
+	return s
+}
+
 func buildHTTPClient(tlsRaw, settingsRaw json.RawMessage) (*http.Client, error) {
 	var cfg struct {
 		InsecureSkipVerify bool   `json:"insecure_skip_verify"`
@@ -24,14 +49,10 @@ func buildHTTPClient(tlsRaw, settingsRaw json.RawMessage) (*http.Client, error) 
 	if len(tlsRaw) > 0 {
 		_ = json.Unmarshal(tlsRaw, &cfg)
 	}
+	s := parseSettings(settingsRaw)
 	timeout := 15 * time.Second
-	if len(settingsRaw) > 0 {
-		var s struct {
-			QueryTimeoutSec int `json:"query_timeout_sec"`
-		}
-		if json.Unmarshal(settingsRaw, &s) == nil && s.QueryTimeoutSec >= 1 && s.QueryTimeoutSec <= 120 {
-			timeout = time.Duration(s.QueryTimeoutSec) * time.Second
-		}
+	if s.QueryTimeoutSec >= 1 && s.QueryTimeoutSec <= 120 {
+		timeout = time.Duration(s.QueryTimeoutSec) * time.Second
 	}
 
 	tCfg := &tls.Config{
@@ -99,31 +120,31 @@ func applyAuthAndSettings(req *http.Request, authRaw, settingsRaw json.RawMessag
 		}
 	}
 
-	if len(settingsRaw) > 0 {
-		var s struct {
-			TenantID string `json:"tenant_id"`
-			OrgID    string `json:"org_id"`
-		}
-		if json.Unmarshal(settingsRaw, &s) == nil {
-			org := strings.TrimSpace(s.TenantID)
-			if org == "" {
-				org = strings.TrimSpace(s.OrgID)
-			}
-			if org != "" && req.Header.Get("X-Scope-OrgID") == "" {
-				req.Header.Set("X-Scope-OrgID", org)
-			}
-		}
+	s := parseSettings(settingsRaw)
+	org := strings.TrimSpace(s.TenantID)
+	if org == "" {
+		org = strings.TrimSpace(s.OrgID)
+	}
+	if org != "" && req.Header.Get("X-Scope-OrgID") == "" {
+		req.Header.Set("X-Scope-OrgID", org)
 	}
 }
 
-func proxyGET(ctx context.Context, conn *Connection, fullURL string) (json.RawMessage, error) {
+func proxyRequest(ctx context.Context, conn *Connection, method, fullURL, contentType string, payload []byte) (json.RawMessage, error) {
 	client, err := buildHTTPClient(conn.TLS, conn.Settings)
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
+	var bodyReader io.Reader
+	if len(payload) > 0 {
+		bodyReader = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, fullURL, bodyReader)
 	if err != nil {
 		return nil, errx.Validation("invalid_proxy_url", err.Error())
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	applyAuthAndSettings(req, conn.Auth, conn.Settings)
 	resp, err := client.Do(req)
@@ -139,4 +160,8 @@ func proxyGET(ctx context.Context, conn *Connection, fullURL string) (json.RawMe
 		return nil, errx.BadGateway("obs_upstream_error", fmt.Sprintf("upstream returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body))))
 	}
 	return json.RawMessage(body), nil
+}
+
+func proxyGET(ctx context.Context, conn *Connection, fullURL string) (json.RawMessage, error) {
+	return proxyRequest(ctx, conn, http.MethodGet, fullURL, "", nil)
 }

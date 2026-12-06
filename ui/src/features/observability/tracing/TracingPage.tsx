@@ -90,13 +90,20 @@ const RANGES = [
   { mins: 1440, label: '24h' },
 ] as const;
 
-const PRESETS = [
+const TEMPO_PRESETS = [
   { label: 'All Edge Traces', q: '{ resource.service.name="velda-edge" }' },
   { label: '5xx Server Errors', q: '{ resource.service.name="velda-edge" && span.http.status_code >= 500 }' },
   { label: '429 Rate Limited', q: '{ resource.service.name="velda-edge" && span.http.status_code = 429 }' },
   { label: 'Slow (> 10ms)', q: '{ resource.service.name="velda-edge" && duration > 10ms }' },
   { label: 'Upstream Proxy', q: '{ resource.service.name="velda-edge" && name="upstream.proxy" }' },
   { label: 'Plugin Pipeline', q: '{ resource.service.name="velda-edge" && name=~"plugin\\..*" }' },
+];
+
+const JAEGER_PRESETS = [
+  { label: 'All Edge Traces', q: 'service=velda-edge' },
+  { label: '5xx Server Errors', q: 'service=velda-edge http.status_code=500' },
+  { label: '429 Rate Limited', q: 'service=velda-edge http.status_code=429' },
+  { label: 'Upstream Proxy', q: 'service=velda-edge operation=upstream.proxy' },
 ];
 
 function decodeIdToHex(raw?: string): string {
@@ -220,7 +227,10 @@ export function TracingPage() {
 
   const [conns, setConns] = useState<ObsConnection[]>([]);
   const [connId, setConnId] = useState('');
-  const [query, setQuery] = useState(PRESETS[0].q);
+  const [query, setQuery] = useState(TEMPO_PRESETS[0].q);
+  const activeConn = useMemo(() => conns.find((c) => c.id === connId), [conns, connId]);
+  const provider = activeConn?.provider ?? 'tempo';
+  const presets = provider === 'jaeger' ? JAEGER_PRESETS : TEMPO_PRESETS;
   const [rangeMins, setRangeMins] = useState(60);
   const [limit, setLimit] = useState(50);
   const [minDuration, setMinDuration] = useState('');
@@ -242,6 +252,7 @@ export function TracingPage() {
         if (list.length > 0) {
           const def = list.find((c) => c.is_default) ?? list[0];
           setConnId(def.id);
+          if (def.provider === 'jaeger') setQuery(JAEGER_PRESETS[0].q);
         }
       })
       .catch(() => {});
@@ -348,15 +359,24 @@ export function TracingPage() {
     return { minNs, maxNs, totalUs, services, svcColor };
   }, [traceSpans]);
 
+  const handleSelectConn = (nextId: string) => {
+    const nextConn = conns.find((c) => c.id === nextId);
+    const nextProvider = nextConn?.provider ?? 'tempo';
+    setConnId(nextId);
+    if (nextProvider !== provider) {
+      setQuery(nextProvider === 'jaeger' ? JAEGER_PRESETS[0].q : TEMPO_PRESETS[0].q);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <PageHeader
         title="Tracing Explorer"
-        subtitle="Grafana Tempo TraceQL search with interactive OTLP span waterfall, latency breakdown, and Loki log correlation"
+        subtitle="Distributed trace search (Tempo TraceQL & Jaeger) with interactive span waterfall and log correlation"
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Select className="w-44" value={connId} onChange={(e) => setConnId(e.target.value)}>
-              <option value="">Select Tempo…</option>
+            <Select className="w-48" value={connId} onChange={(e) => handleSelectConn(e.target.value)}>
+              <option value="">Select Tracing Source…</option>
               {conns.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
@@ -387,7 +407,7 @@ export function TracingPage() {
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex-1 min-w-[260px] flex items-center gap-2">
             <span className="rounded bg-[#B877D9]/15 text-purple-700 dark:text-[#CA95E5] px-2 py-1.5 text-[11px] font-semibold mono shrink-0">
-              TraceQL
+              {provider === 'jaeger' ? 'Jaeger' : 'TraceQL'}
             </span>
             <Input
               className="flex-1 mono"
@@ -396,7 +416,11 @@ export function TracingPage() {
               onKeyDown={(e) => {
                 if (e.key === 'Enter') void searchTraces();
               }}
-              placeholder='{ resource.service.name="velda-edge" }'
+              placeholder={
+                provider === 'jaeger'
+                  ? 'service=velda-edge operation=upstream.proxy'
+                  : '{ resource.service.name="velda-edge" }'
+              }
             />
           </div>
 
@@ -422,7 +446,7 @@ export function TracingPage() {
           <span className="text-[11px] text-slate-400 dark:text-[#6E7687] mr-0.5 flex items-center gap-1">
             <Sparkles className="w-3 h-3" /> Presets:
           </span>
-          {PRESETS.map((p) => (
+          {presets.map((p) => (
             <button
               key={p.label}
               type="button"
