@@ -152,11 +152,15 @@ export function AppShell() {
 
   const pageLabel =
     ROUTE_TITLES[location.pathname] ??
-    (location.pathname.startsWith('/obs/connections/new/')
-      ? 'Observability / Connections / New'
-      : location.pathname.startsWith('/obs/connections/')
-        ? 'Observability / Connections / Configure'
-        : 'Console');
+    (location.pathname.startsWith('/etps/new/')
+      ? 'ETP Transports / New'
+      : location.pathname.startsWith('/etps/')
+        ? 'ETP Transports / Configure'
+        : location.pathname.startsWith('/obs/connections/new/')
+          ? 'Observability / Connections / New'
+          : location.pathname.startsWith('/obs/connections/')
+            ? 'Observability / Connections / Configure'
+            : 'Console');
 
   return (
     <div className="h-full flex bg-[#f4f5f5] dark:bg-gf-canvas text-slate-900 dark:text-[#ccccdc]">

@@ -12,6 +12,7 @@ import { UpstreamsPage } from './features/upstreams/UpstreamsPage';
 import { RoutesPage } from './features/routes/RoutesPage';
 import { PluginsPage } from './features/plugins/PluginsPage';
 import { ETPsPage } from './features/etps/ETPsPage';
+import { ETPSetupPage } from './features/etps/ETPSetupPage';
 import { TLSPage } from './features/tls/TLSPage';
 import { ChangesPage } from './features/changes/ChangesPage';
 import { ReleasesPage } from './features/releases/ReleasesPage';
@@ -51,6 +52,8 @@ function AppRoutes() {
         <Route path="routes" element={<RoutesPage />} />
         <Route path="plugins" element={<PluginsPage />} />
         <Route path="etps" element={<ETPsPage />} />
+        <Route path="etps/new/:kind" element={<ETPSetupPage />} />
+        <Route path="etps/:id" element={<ETPSetupPage />} />
         <Route path="tls" element={<TLSPage />} />
         <Route path="changes" element={<ChangesPage />} />
         <Route path="releases" element={<ReleasesPage />} />
