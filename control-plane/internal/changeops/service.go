@@ -9,17 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/gin-gonic/gin"
 	"github.com/phucle/velda-edge/control-plane/internal/auth"
 	"github.com/phucle/velda-edge/control-plane/internal/configops"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/httpx"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
 	syncbranch "github.com/phucle/velda-edge/control-plane/internal/sync"
 )
 
@@ -751,169 +748,4 @@ func (s *Service) MergePR(ctx context.Context, id string, actor auth.Actor) (*Ch
 	}
 	updated, err := s.GetPR(ctx, id)
 	return updated, rel, err
-}
-
-func RegisterRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
-	g := v1.Group("/changes", mw.Admin)
-	g.GET("/draft-diff", mw.Perm("config:read"), func(c *gin.Context) {
-		diff, compiled, err := svc.ComputeDraftDiff(c.Request.Context())
-		if err != nil {
-			httpx.WriteError(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{
-			"diff":         diff,
-			"summary":      compiled.Summary,
-			"content_hash": compiled.ContentHash,
-		})
-	})
-
-	g.POST("/diff", mw.Perm("config:read"), func(c *gin.Context) {
-		var req struct {
-			Mode    string          `json:"mode"`
-			Payload json.RawMessage `json:"payload"`
-		}
-		if err := httpx.BindJSON(c, &req); err != nil {
-			httpx.WriteError(c, err)
-			return
-		}
-		diff, err := svc.ComputePayloadDiff(c.Request.Context(), req.Mode, req.Payload)
-		if err != nil {
-			httpx.WriteError(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, diff)
-	})
-
-	g.GET("/commits", mw.Perm("config:read"), func(c *gin.Context) {
-		author := ""
-		if c.Query("mine") == "true" || c.Query("mine") == "1" {
-			author = auth.ActorFromContext(c).ID
-		}
-		items, err := svc.ListCommits(c.Request.Context(), author)
-		if err != nil {
-			httpx.WriteError(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
-	})
-	g.POST("/commits", mw.Perm("change:create"), mw.Audit, func(c *gin.Context) {
-		var req struct {
-			Message string          `json:"message"`
-			Mode    string          `json:"mode"`
-			Payload json.RawMessage `json:"payload"`
-		}
-		if err := httpx.BindJSON(c, &req); err != nil {
-			httpx.WriteError(c, err)
-			return
-		}
-		item, err := svc.CreateCommit(c.Request.Context(), auth.ActorFromContext(c), req.Message, req.Mode, req.Payload)
-		if err != nil {
-			httpx.WriteError(c, err)
-			return
-		}
-		c.JSON(http.StatusCreated, item)
-	})
-	g.GET("/commits/:id/diff", mw.Perm("config:read"), func(c *gin.Context) {
-		cmt, err := svc.GetCommit(c.Request.Context(), c.Param("id"))
-		if err != nil {
-			httpx.WriteError(c, err)
-			return
-		}
-		diff, err := svc.ComputePayloadDiff(c.Request.Context(), cmt.Mode, cmt.Payload)
-		if err != nil {
-			httpx.WriteError(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, diff)
-	})
-	g.DELETE("/commits/:id", mw.Perm("change:create"), mw.Audit, func(c *gin.Context) {
-		if err := svc.DeleteCommit(c.Request.Context(), c.Param("id")); err != nil {
-			httpx.WriteError(c, err)
-			return
-		}
-		c.Status(http.StatusNoContent)
-	})
-
-	g.GET("/prs", mw.Perm("config:read"), func(c *gin.Context) {
-		items, err := svc.ListPRs(c.Request.Context(), strings.TrimSpace(c.Query("status")))
-		if err != nil {
-			httpx.WriteError(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
-	})
-	g.GET("/prs/:id", mw.Perm("config:read"), func(c *gin.Context) {
-		item, err := svc.GetPRDetail(c.Request.Context(), c.Param("id"))
-		if err != nil {
-			httpx.WriteError(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, item)
-	})
-	g.POST("/prs", mw.Perm("change:create"), mw.Audit, func(c *gin.Context) {
-		var req struct {
-			Title       string   `json:"title"`
-			Description string   `json:"description"`
-			Kind        string   `json:"kind"`
-			CommitIDs   []string `json:"commit_ids"`
-		}
-		if err := httpx.BindJSON(c, &req); err != nil {
-			httpx.WriteError(c, err)
-			return
-		}
-		pr, err := svc.CreatePR(c.Request.Context(), auth.ActorFromContext(c), req.Title, req.Description, req.Kind, req.CommitIDs)
-		if err != nil {
-			httpx.WriteError(c, err)
-			return
-		}
-		c.JSON(http.StatusCreated, pr)
-	})
-	g.POST("/prs/:id/comments", mw.Perm("config:read"), mw.Audit, func(c *gin.Context) {
-		var req struct {
-			Body string `json:"body"`
-		}
-		if err := httpx.BindJSON(c, &req); err != nil {
-			httpx.WriteError(c, err)
-			return
-		}
-		cm, err := svc.AddComment(c.Request.Context(), c.Param("id"), auth.ActorFromContext(c), req.Body)
-		if err != nil {
-			httpx.WriteError(c, err)
-			return
-		}
-		c.JSON(http.StatusCreated, cm)
-	})
-	g.POST("/prs/:id/approve", mw.Perm("change:review"), mw.Audit, func(c *gin.Context) {
-		var req struct {
-			Comment string `json:"comment"`
-		}
-		_ = httpx.BindJSON(c, &req)
-		pr, err := svc.ReviewPR(c.Request.Context(), c.Param("id"), auth.ActorFromContext(c), true, req.Comment)
-		if err != nil {
-			httpx.WriteError(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, pr)
-	})
-	g.POST("/prs/:id/reject", mw.Perm("change:review"), mw.Audit, func(c *gin.Context) {
-		var req struct {
-			Comment string `json:"comment"`
-		}
-		_ = httpx.BindJSON(c, &req)
-		pr, err := svc.ReviewPR(c.Request.Context(), c.Param("id"), auth.ActorFromContext(c), false, req.Comment)
-		if err != nil {
-			httpx.WriteError(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, pr)
-	})
-	g.POST("/prs/:id/merge", mw.Perm("change:merge"), mw.Audit, func(c *gin.Context) {
-		pr, rel, err := svc.MergePR(c.Request.Context(), c.Param("id"), auth.ActorFromContext(c))
-		if err != nil {
-			httpx.WriteError(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"pr": pr, "release": rel})
-	})
 }

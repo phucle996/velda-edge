@@ -31,6 +31,8 @@ import {
   Switch,
   TabBar,
   Table,
+  sortRows,
+  type SortState,
 } from '../../components/ui';
 
 type TabKey = 'users' | 'roles' | 'tokens' | 'account';
@@ -45,6 +47,9 @@ export function AccessPage() {
   const [roles, setRoles] = useState<Role[]>([]);
   const [tokens, setTokens] = useState<APIToken[]>([]);
   const [permissions, setPermissions] = useState<string[]>([]);
+  const [userSort, setUserSort] = useState<SortState | null>(null);
+  const [roleSort, setRoleSort] = useState<SortState | null>(null);
+  const [tokenSort, setTokenSort] = useState<SortState | null>(null);
 
   /* User Drawers */
   const [userCreateOpen, setUserCreateOpen] = useState(false);
@@ -359,8 +364,23 @@ export function AccessPage() {
           {users.length === 0 ? (
             <EmptyState icon={<Users className="h-5 w-5" />} title="No users found" />
           ) : (
-            <Table headers={['Username', 'Role', 'Status', 'Created', 'Actions']}>
-              {users.map((u) => (
+            <Table
+              sort={userSort}
+              onSort={setUserSort}
+              headers={[
+                { label: 'Username', sortKey: 'username' },
+                { label: 'Role', sortKey: 'role' },
+                { label: 'Status', sortKey: 'status' },
+                { label: 'Created', sortKey: 'created' },
+                'Actions',
+              ]}
+            >
+              {sortRows(users, userSort, {
+                username: (u) => u.username,
+                role: (u) => u.role,
+                status: (u) => u.enabled,
+                created: (u) => Date.parse(u.created_at),
+              }).map((u) => (
                 <tr key={u.id} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
                   <td className="py-2.5 px-3 font-medium text-[#24292E] dark:text-[#F0F2F5] mono">
                     {u.username}
@@ -410,8 +430,21 @@ export function AccessPage() {
 
       {tab === 'roles' && canRoles && (
         <Panel title="RBAC Roles & Permissions">
-          <Table headers={['Role', 'Type', 'Permissions', 'Actions']}>
-            {roles.map((r) => (
+          <Table
+            sort={roleSort}
+            onSort={setRoleSort}
+            headers={[
+              { label: 'Role', sortKey: 'name' },
+              { label: 'Type', sortKey: 'type' },
+              { label: 'Permissions', sortKey: 'perms' },
+              'Actions',
+            ]}
+          >
+            {sortRows(roles, roleSort, {
+              name: (r) => r.name,
+              type: (r) => r.is_system,
+              perms: (r) => r.permissions.length,
+            }).map((r) => (
               <tr key={r.id} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
                 <td className="py-2.5 px-3">
                   <div className="font-medium text-[#24292E] dark:text-[#F0F2F5] flex items-center gap-1.5">
@@ -466,8 +499,27 @@ export function AccessPage() {
               description="Click 'Issue Token' to mint a revocable sync or admin bearer token."
             />
           ) : (
-            <Table headers={['Name', 'Scope', 'Prefix', 'Created By', 'Expires', 'Last Used', 'Actions']}>
-              {tokens.map((tok) => (
+            <Table
+              sort={tokenSort}
+              onSort={setTokenSort}
+              headers={[
+                { label: 'Name', sortKey: 'name' },
+                { label: 'Scope', sortKey: 'scope' },
+                { label: 'Prefix', sortKey: 'prefix' },
+                { label: 'Created By', sortKey: 'by' },
+                { label: 'Expires', sortKey: 'expires' },
+                { label: 'Last Used', sortKey: 'used' },
+                'Actions',
+              ]}
+            >
+              {sortRows(tokens, tokenSort, {
+                name: (t) => t.name,
+                scope: (t) => t.scope,
+                prefix: (t) => t.prefix,
+                by: (t) => t.created_by,
+                expires: (t) => (t.expires_at ? Date.parse(t.expires_at) : Number.MAX_SAFE_INTEGER),
+                used: (t) => (t.last_used_at ? Date.parse(t.last_used_at) : 0),
+              }).map((tok) => (
                 <tr key={tok.id} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
                   <td className="py-2.5 px-3 font-medium text-[#24292E] dark:text-[#F0F2F5]">{tok.name}</td>
                   <td className="py-2.5 px-3">

@@ -104,13 +104,64 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 		return w
 	}
 
-	// 1. Seed Working Draft across listener, upstream, plugin, route.
+	// 0. Verify fail-fast rejection of partial/implicit configs (zero silent defaults).
+	if w := doAdmin(http.MethodPost, "/api/v1/listeners", map[string]any{
+		"id":                   "incomplete-lsn",
+		"address":              "0.0.0.0:8080",
+		"transport_protocol":   "tcp",
+		"application_protocol": "http",
+		"protocol_config":      map[string]any{},
+	}); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for incomplete listener, got %d %s", w.Code, w.Body.String())
+	}
+	if w := doAdmin(http.MethodPost, "/api/v1/upstreams", map[string]any{
+		"id":                   "incomplete-ups",
+		"mode":                 "endpoints",
+		"transport_protocol":   "tcp",
+		"application_protocol": "http1",
+		"endpoints":            []map[string]any{{"address": "127.0.0.1:9000", "weight": 1}},
+		"load_balancer":        map[string]any{"algorithm": "round_robin"},
+		"timeouts":             map[string]any{"connect_ms": 500, "idle_ms": 30000},
+	}); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for incomplete upstream, got %d %s", w.Code, w.Body.String())
+	}
+
+	// 1. Seed Working Draft across listener, upstream, plugin, route with full explicit configs.
 	if w := doAdmin(http.MethodPost, "/api/v1/listeners", map[string]any{
 		"id":                   "http-8080",
 		"address":              "0.0.0.0:8080",
 		"transport_protocol":   "tcp",
 		"application_protocol": "http",
 		"streaming":            []string{"server"},
+		"telemetry_sampling":   map[string]any{"rate": 1.0},
+		"protocol_config": map[string]any{
+			"http1": map[string]any{
+				"max_body_size":           10485760,
+				"max_header_size":         65536,
+				"idle_timeout_ms":         60000,
+				"max_keepalive_requests":  1000,
+				"header_read_timeout_ms":  10000,
+				"client_body_buffer_size": 65536,
+				"initial_buffer_capacity": 8192,
+				"shrink_threshold":        65536,
+			},
+			"http2": map[string]any{
+				"max_body_size":                  10485760,
+				"max_header_size":                65536,
+				"idle_timeout_ms":                60000,
+				"max_concurrent_streams":         256,
+				"initial_connection_window_size": 1048576,
+				"initial_stream_window_size":     262144,
+				"max_frame_size":                 16384,
+				"enable_push":                    false,
+				"max_consecutive_resets":         100,
+				"max_pending_control_frames":     1000,
+				"max_continuation_frames":        16,
+				"max_send_buffer_size":           524288,
+				"max_requests_per_connection":    10000,
+				"max_connection_duration_secs":   3600,
+			},
+		},
 	}); w.Code != http.StatusCreated {
 		t.Fatalf("create listener: %d %s", w.Code, w.Body.String())
 	}
@@ -120,9 +171,41 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 		"mode":                 "endpoints",
 		"transport_protocol":   "tcp",
 		"application_protocol": "http1",
-		"endpoints":            []map[string]any{{"address": "127.0.0.1:9000", "weight": 1}},
+		"endpoints":            []map[string]any{{"address": "127.0.0.1:9000", "weight": 100}},
 		"load_balancer":        map[string]any{"algorithm": "round_robin"},
-		"timeouts":             map[string]any{"connect_ms": 500, "idle_ms": 30000},
+		"timeouts":             map[string]any{"connect_ms": 500, "idle_ms": 30000, "request_ms": 15000},
+		"pool": map[string]any{
+			"concurrency_shards":     16,
+			"max_idle_per_key":       64,
+			"max_concurrent_streams": 256,
+			"idle_timeout_ms":        60000,
+			"max_lifetime_ms":        300000,
+		},
+		"buffer": map[string]any{
+			"proxy_buffering":         true,
+			"proxy_buffer_size":       16384,
+			"client_body_buffer_size": 65536,
+			"max_body_size":           10485760,
+			"proxy_buffers_count":     8,
+			"proxy_buffers_size":      16384,
+		},
+		"health_check": map[string]any{
+			"passive": map[string]any{
+				"enabled":                  true,
+				"max_consecutive_failures": 3,
+				"cooldown_ms":              10000,
+			},
+			"active": map[string]any{
+				"enabled":             false,
+				"interval_ms":         5000,
+				"timeout_ms":          2000,
+				"unhealthy_threshold": 3,
+				"healthy_threshold":   2,
+				"check_type":          "http",
+				"path":                "/healthz",
+				"expected_statuses":   []int{200},
+			},
+		},
 	}); w.Code != http.StatusCreated {
 		t.Fatalf("create upstream: %d %s", w.Code, w.Body.String())
 	}
@@ -141,6 +224,7 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 		"listener_id": "http-8080",
 		"upstream_id": "api-v1",
 		"match":       map[string]any{"path_prefix": "/v1/"},
+		"timeouts":    map[string]any{"downstream_idle_ms": 60000},
 		"plugins":     map[string]any{"pre_upstream": []string{"rl-main"}},
 	}); w.Code != http.StatusCreated {
 		t.Fatalf("create route: %d %s", w.Code, w.Body.String())

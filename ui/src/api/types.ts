@@ -63,10 +63,9 @@ export interface Listener {
   address: string;
   transport_protocol: 'tcp' | 'udp';
   application_protocol: 'http' | 'http1' | 'http2' | 'http3' | 'grpc' | 'raw';
-  application_version?: string | null;
   streaming: ('client' | 'server')[];
   tls_enabled: boolean;
-  telemetry_sampling?: Record<string, unknown> | null;
+  telemetry_sampling?: { rate: number } | null;
   protocol_config: Record<string, unknown>;
   enabled: boolean;
   version: number;
@@ -81,8 +80,8 @@ export interface Endpoint {
 
 export interface Upstream {
   id: string;
-  mode: 'endpoints' | 'dns' | 'rdma';
-  transport_protocol: 'tcp' | 'udp' | 'rdma';
+  mode: 'endpoints' | 'dns';
+  transport_protocol: 'tcp' | 'udp' | 'quic' | 'rdma';
   application_protocol: 'http1' | 'http2' | 'http3' | 'grpc' | 'raw';
   streaming: ('client' | 'server')[];
   target?: Record<string, unknown> | null;

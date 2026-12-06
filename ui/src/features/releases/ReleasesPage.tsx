@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Eye, RotateCcw, RefreshCw, History, FileCode2, Layers } from 'lucide-react';
 import { apiRequest, formatRelativeTime, shortHash } from '../../api/client';
@@ -14,6 +14,8 @@ import {
   Panel,
   TabBar,
   Table,
+  sortRows,
+  type SortState,
 } from '../../components/ui';
 
 type InspectTab = 'domains' | 'manifest';
@@ -21,6 +23,7 @@ type InspectTab = 'domains' | 'manifest';
 export function ReleasesPage() {
   const { can } = useAuth();
   const [items, setItems] = useState<Release[]>([]);
+  const [sort, setSort] = useState<SortState | null>(null);
   const [selected, setSelected] = useState<Release | null>(null);
   const [inspectTab, setInspectTab] = useState<InspectTab>('domains');
   const [rollbackTarget, setRollbackTarget] = useState<Release | null>(null);
@@ -67,6 +70,19 @@ export function ReleasesPage() {
     }
   };
 
+  const sorted = useMemo(
+    () =>
+      sortRows(items, sort, {
+        revision: (r) => r.revision,
+        hash: (r) => r.config_hash,
+        summary: (r) => r.summary,
+        pr: (r) => r.source_pr_id ?? '',
+        by: (r) => r.created_by,
+        created: (r) => Date.parse(r.created_at),
+      }),
+    [items, sort],
+  );
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -87,8 +103,20 @@ export function ReleasesPage() {
             description="Approve and merge a Change Request PR to publish revision #1."
           />
         ) : (
-          <Table headers={['Revision', 'Config Hash', 'Summary', 'Source PR', 'By', 'Created', 'Actions']}>
-            {items.map((r) => (
+          <Table
+            sort={sort}
+            onSort={setSort}
+            headers={[
+              { label: 'Revision', sortKey: 'revision' },
+              { label: 'Config Hash', sortKey: 'hash' },
+              { label: 'Summary', sortKey: 'summary' },
+              { label: 'Source PR', sortKey: 'pr' },
+              { label: 'By', sortKey: 'by' },
+              { label: 'Created', sortKey: 'created' },
+              'Actions',
+            ]}
+          >
+            {sorted.map((r) => (
               <tr key={r.revision} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
                 <td className="py-2.5 px-3 mono font-medium">
                   #{r.revision}{' '}

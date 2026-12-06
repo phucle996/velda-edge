@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Plus, Pencil, Trash2 } from 'lucide-react';
 import { apiRequest, formatRelativeTime } from '../../api/client';
@@ -17,6 +17,8 @@ import {
   Panel,
   Select,
   Table,
+  sortRows,
+  type SortState,
 } from '../../components/ui';
 
 export function ETPsPage() {
@@ -24,6 +26,7 @@ export function ETPsPage() {
   const canWrite = can('config:write');
   const [items, setItems] = useState<ETP[]>([]);
   const [search, setSearch] = useState('');
+  const [sort, setSort] = useState<SortState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ETP | null>(null);
   const [catalog, setCatalog] = useState<ETPCatalogEntry[]>([]);
 
@@ -130,12 +133,19 @@ export function ETPsPage() {
     }
   };
 
-  const filtered = items.filter(
-    (i) =>
-      !search.trim() ||
-      i.id.toLowerCase().includes(search.toLowerCase()) ||
-      i.kind.toLowerCase().includes(search.toLowerCase()),
-  );
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = items.filter(
+      (i) => !q || i.id.toLowerCase().includes(q) || i.kind.toLowerCase().includes(q),
+    );
+    return sortRows(list, sort, {
+      id: (i) => i.id,
+      kind: (i) => i.kind,
+      security: (i) => i.security,
+      status: (i) => i.enabled,
+      updated: (i) => Date.parse(i.updated_at),
+    });
+  }, [items, search, sort]);
 
   const selectedMeta = catalog.find((c) => c.kind === kind);
 
@@ -168,7 +178,18 @@ export function ETPsPage() {
         {filtered.length === 0 ? (
           <EmptyState title="No ETP connections" description="Define external backends used by plugins and exporters." />
         ) : (
-          <Table headers={['ID', 'Kind', 'Security', 'Status', 'Updated', 'Actions']}>
+          <Table
+            sort={sort}
+            onSort={setSort}
+            headers={[
+              { label: 'ID', sortKey: 'id' },
+              { label: 'Kind', sortKey: 'kind' },
+              { label: 'Security', sortKey: 'security' },
+              { label: 'Status', sortKey: 'status' },
+              { label: 'Updated', sortKey: 'updated' },
+              'Actions',
+            ]}
+          >
             {filtered.map((item) => (
               <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-gf-elevated/60">
                 <td className="py-2.5 px-3 mono font-medium text-slate-900 dark:text-[#f0f2f5]">{item.id}</td>

@@ -304,9 +304,6 @@ func buildListenersDomain(items []listener.Listener) (json.RawMessage, error) {
 			"protocol":  l.ApplicationProtocol,
 			"streaming": l.Streaming,
 		}
-		if l.ApplicationVersion != nil && *l.ApplicationVersion != "" {
-			app["version"] = *l.ApplicationVersion
-		}
 		entry := map[string]any{
 			"id":          l.ID,
 			"address":     l.Address,

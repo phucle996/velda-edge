@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Plus, Pencil, Trash2 } from 'lucide-react';
 import { apiRequest, formatRelativeTime } from '../../api/client';
@@ -18,6 +18,8 @@ import {
   Select,
   TabBar,
   Table,
+  sortRows,
+  type SortState,
 } from '../../components/ui';
 
 const PHASES = ['all', 'pre_route', 'pre_upstream', 'post_response', 'background'] as const;
@@ -27,6 +29,7 @@ export function PluginsPage() {
   const canWrite = can('config:write');
   const [items, setItems] = useState<Plugin[]>([]);
   const [search, setSearch] = useState('');
+  const [sort, setSort] = useState<SortState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Plugin | null>(null);
   const [catalog, setCatalog] = useState<PluginCatalogEntry[]>([]);
   const [phaseFilter, setPhaseFilter] = useState<(typeof PHASES)[number]>('all');
@@ -124,12 +127,19 @@ export function PluginsPage() {
     }
   };
 
-  const visible = (phaseFilter === 'all' ? items : items.filter((i) => i.phase === phaseFilter)).filter(
-    (i) =>
-      !search.trim() ||
-      i.id.toLowerCase().includes(search.toLowerCase()) ||
-      i.kind.toLowerCase().includes(search.toLowerCase()),
-  );
+  const visible = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = (phaseFilter === 'all' ? items : items.filter((i) => i.phase === phaseFilter)).filter(
+      (i) => !q || i.id.toLowerCase().includes(q) || i.kind.toLowerCase().includes(q),
+    );
+    return sortRows(list, sort, {
+      id: (i) => i.id,
+      kind: (i) => i.kind,
+      phase: (i) => i.phase,
+      status: (i) => i.enabled,
+      updated: (i) => Date.parse(i.updated_at),
+    });
+  }, [items, phaseFilter, search, sort]);
   const selectedMeta = catalog.find((c) => c.kind === kind);
 
   const phaseTone = (phase: string) =>
@@ -180,7 +190,18 @@ export function PluginsPage() {
         {visible.length === 0 ? (
           <EmptyState title="No plugins in this phase" description="Create a plugin instance from the Velda catalog." />
         ) : (
-          <Table headers={['ID', 'Kind', 'Phase', 'Status', 'Updated', 'Actions']}>
+          <Table
+            sort={sort}
+            onSort={setSort}
+            headers={[
+              { label: 'ID', sortKey: 'id' },
+              { label: 'Kind', sortKey: 'kind' },
+              { label: 'Phase', sortKey: 'phase' },
+              { label: 'Status', sortKey: 'status' },
+              { label: 'Updated', sortKey: 'updated' },
+              'Actions',
+            ]}
+          >
             {visible.map((item) => (
               <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-gf-elevated/60">
                 <td className="py-2.5 px-3 mono font-medium text-slate-900 dark:text-[#f0f2f5]">{item.id}</td>

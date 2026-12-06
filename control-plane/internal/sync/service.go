@@ -11,21 +11,16 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net/http"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
-	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
 	"github.com/klauspost/compress/zstd"
-	"github.com/phucle/velda-edge/control-plane/internal/auth"
 	"github.com/phucle/velda-edge/control-plane/internal/etp"
 	"github.com/phucle/velda-edge/control-plane/internal/listener"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/httpx"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
 	"github.com/phucle/velda-edge/control-plane/internal/plugin"
 	"github.com/phucle/velda-edge/control-plane/internal/route"
 	tlspkg "github.com/phucle/velda-edge/control-plane/internal/tls"
@@ -462,154 +457,4 @@ func (s *Service) GetRelease(ctx context.Context, rev uint64) (*Release, error) 
 		return nil, httpx.Internal("get release", err)
 	}
 	return &rel, nil
-}
-
-// RegisterSyncRoutes mounts the stateless velda-sync snapshot API on the dedicated Sync port.
-func RegisterSyncRoutes(r *gin.Engine, svc *Service, syncAuth gin.HandlerFunc) {
-	r.GET("/healthz", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"status": "ok", "plane": "sync"})
-	})
-	r.GET("/api/v1/sync/snapshot", syncAuth, func(c *gin.Context) {
-		snap := svc.cached.Load()
-		if snap == nil {
-			if err := svc.LoadActiveCache(c.Request.Context()); err != nil {
-				httpx.WriteError(c, err)
-				return
-			}
-			snap = svc.cached.Load()
-		}
-		if snap == nil {
-			c.Status(http.StatusNotModified)
-			return
-		}
-
-		reqHash := strings.TrimSpace(c.GetHeader(HeaderConfigHash))
-		if reqHash == "" {
-			reqHash = parseIfNoneMatch(c.GetHeader("If-None-Match"))
-		}
-
-		c.Header("ETag", `"`+snap.ConfigHash+`"`)
-		c.Header(HeaderConfigHash, snap.ConfigHash)
-		c.Header(HeaderRevision, strconv.FormatUint(snap.Revision, 10))
-		c.Header("Vary", "Accept-Encoding")
-		c.Header("Cache-Control", "no-store")
-
-		if reqHash != "" && strings.EqualFold(reqHash, snap.ConfigHash) {
-			c.Status(http.StatusNotModified)
-			return
-		}
-
-		ae := strings.ToLower(c.GetHeader("Accept-Encoding"))
-		if strings.Contains(ae, "zstd") && len(snap.ZstdPayload) > 0 {
-			c.Header("Content-Encoding", "zstd")
-			c.Data(http.StatusOK, "application/json", snap.ZstdPayload)
-			return
-		}
-		if strings.Contains(ae, "gzip") && len(snap.GzipPayload) > 0 {
-			c.Header("Content-Encoding", "gzip")
-			c.Data(http.StatusOK, "application/json", snap.GzipPayload)
-			return
-		}
-		c.Data(http.StatusOK, "application/json", snap.BundleJSON)
-	})
-}
-
-func RegisterAdminRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
-	v1.GET("/sync/status", mw.Admin, mw.Perm("release:read"), func(c *gin.Context) {
-		active, err := svc.GetActiveRelease(c.Request.Context())
-		if err != nil {
-			httpx.WriteError(c, err)
-			return
-		}
-		hasUnpublished := false
-		var validationErr string
-		draft, derr := svc.ReadWorkingDraft(c.Request.Context())
-		if derr == nil {
-			rev := uint64(1)
-			if active != nil {
-				rev = active.Revision
-			}
-			compiled, cerr := Compile(draft, rev)
-			if cerr != nil {
-				validationErr = cerr.Error()
-				hasUnpublished = true
-			} else if active == nil {
-				hasUnpublished = len(draft.Listeners)+len(draft.Upstreams)+len(draft.Routes)+len(draft.Plugins)+len(draft.TLS)+len(draft.ETPs) > 0
-			} else {
-				hasUnpublished = !bytes.Equal(compiled.DomainsJSON, active.DomainsJSON)
-			}
-		}
-		c.JSON(http.StatusOK, gin.H{
-			"active_release":          active,
-			"has_unpublished_changes": hasUnpublished,
-			"draft_validation_error":  validationErr,
-		})
-	})
-
-	v1.POST("/sync/validate", mw.Admin, mw.Perm("config:read"), func(c *gin.Context) {
-		compiled, err := svc.ValidateDryRun(c.Request.Context())
-		if err != nil {
-			httpx.WriteError(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{
-			"valid":        true,
-			"config_hash":  compiled.ConfigHash,
-			"content_hash": compiled.ContentHash,
-			"summary":      compiled.Summary,
-		})
-	})
-
-	rels := v1.Group("/releases", mw.Admin)
-	rels.GET("", mw.Perm("release:read"), func(c *gin.Context) {
-		limit := 50
-		if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
-			if n, err := strconv.Atoi(raw); err == nil {
-				limit = n
-			}
-		}
-		items, err := svc.ListReleases(c.Request.Context(), limit)
-		if err != nil {
-			httpx.WriteError(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
-	})
-	rels.GET("/:revision", mw.Perm("release:read"), func(c *gin.Context) {
-		rev, err := strconv.ParseUint(c.Param("revision"), 10, 64)
-		if err != nil {
-			httpx.WriteError(c, httpx.Validation("invalid_revision", "revision must be a positive integer"))
-			return
-		}
-		rel, err := svc.GetRelease(c.Request.Context(), rev)
-		if err != nil {
-			httpx.WriteError(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, rel)
-	})
-	rels.POST("/:revision/rollback", mw.Perm("release:rollback"), mw.Audit, func(c *gin.Context) {
-		rev, err := strconv.ParseUint(c.Param("revision"), 10, 64)
-		if err != nil {
-			httpx.WriteError(c, httpx.Validation("invalid_revision", "revision must be a positive integer"))
-			return
-		}
-		actor := auth.ActorFromContext(c)
-		rel, err := svc.RollbackToRevision(c.Request.Context(), rev, actor.Username)
-		if err != nil {
-			httpx.WriteError(c, err)
-			return
-		}
-		c.JSON(http.StatusCreated, rel)
-	})
-}
-
-func parseIfNoneMatch(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return ""
-	}
-	raw = strings.TrimPrefix(raw, "W/")
-	raw = strings.TrimPrefix(raw, "w/")
-	return strings.Trim(strings.TrimSpace(raw), `"`)
 }

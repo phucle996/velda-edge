@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Plus, Pencil, Trash2 } from 'lucide-react';
 import { apiRequest, formatRelativeTime } from '../../api/client';
@@ -16,12 +16,15 @@ import {
   Panel,
   Table,
   Textarea,
+  sortRows,
+  type SortState,
 } from '../../components/ui';
 
 export function TLSPage() {
   const { can } = useAuth();
   const canWrite = can('config:write');
   const [items, setItems] = useState<TLSProfile[]>([]);
+  const [sort, setSort] = useState<SortState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<TLSProfile | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<TLSProfile | null>(null);
@@ -124,6 +127,19 @@ export function TLSPage() {
     }
   };
 
+  const sorted = useMemo(
+    () =>
+      sortRows(items, sort, {
+        id: (i) => i.id,
+        sni: (i) => i.sni.join(','),
+        versions: (i) => i.versions.join(','),
+        mtls: (i) => Boolean(i.client_ca_pem),
+        status: (i) => i.enabled,
+        updated: (i) => Date.parse(i.updated_at),
+      }),
+    [items, sort],
+  );
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -143,8 +159,20 @@ export function TLSPage() {
         {items.length === 0 ? (
           <EmptyState title="No TLS profiles configured" description="Upload PEM certificates for SNI routing and optional mTLS." />
         ) : (
-          <Table headers={['ID', 'SNI Hosts', 'Versions / ALPN', 'mTLS', 'Status', 'Updated', 'Actions']}>
-            {items.map((item) => (
+          <Table
+            sort={sort}
+            onSort={setSort}
+            headers={[
+              { label: 'ID', sortKey: 'id' },
+              { label: 'SNI Hosts', sortKey: 'sni' },
+              { label: 'Versions / ALPN', sortKey: 'versions' },
+              { label: 'mTLS', sortKey: 'mtls' },
+              { label: 'Status', sortKey: 'status' },
+              { label: 'Updated', sortKey: 'updated' },
+              'Actions',
+            ]}
+          >
+            {sorted.map((item) => (
               <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-gf-elevated/60">
                 <td className="py-2.5 px-3 mono font-medium text-slate-900 dark:text-[#f0f2f5]">{item.id}</td>
                 <td className="py-2.5 px-3">

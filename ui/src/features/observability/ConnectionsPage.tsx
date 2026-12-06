@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Plus, Pencil, Trash2, Zap } from 'lucide-react';
 import { apiRequest } from '../../api/client';
@@ -17,12 +17,15 @@ import {
   Panel,
   Select,
   Table,
+  sortRows,
+  type SortState,
 } from '../../components/ui';
 
 export function ConnectionsPage() {
   const { can } = useAuth();
   const canWrite = can('obs:write');
   const [items, setItems] = useState<ObsConnection[]>([]);
+  const [sort, setSort] = useState<SortState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ObsConnection | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<ObsConnection | null>(null);
@@ -128,6 +131,18 @@ export function ConnectionsPage() {
     }
   };
 
+  const sorted = useMemo(
+    () =>
+      sortRows(items, sort, {
+        name: (i) => i.name,
+        signal: (i) => i.signal,
+        provider: (i) => i.provider,
+        endpoint: (i) => i.endpoint,
+        default: (i) => i.is_default,
+      }),
+    [items, sort],
+  );
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -146,8 +161,19 @@ export function ConnectionsPage() {
         {items.length === 0 ? (
           <EmptyState title="No data sources configured" description="Add Prometheus, Loki, or Tempo endpoints." />
         ) : (
-          <Table headers={['Name', 'Signal', 'Provider', 'Endpoint', 'Default', 'Actions']}>
-            {items.map((item) => (
+          <Table
+            sort={sort}
+            onSort={setSort}
+            headers={[
+              { label: 'Name', sortKey: 'name' },
+              { label: 'Signal', sortKey: 'signal' },
+              { label: 'Provider', sortKey: 'provider' },
+              { label: 'Endpoint', sortKey: 'endpoint' },
+              { label: 'Default', sortKey: 'default' },
+              'Actions',
+            ]}
+          >
+            {sorted.map((item) => (
               <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-gf-elevated/60">
                 <td className="py-2.5 px-3 font-medium text-slate-900 dark:text-[#f0f2f5]">{item.name}</td>
                 <td className="py-2.5 px-3">

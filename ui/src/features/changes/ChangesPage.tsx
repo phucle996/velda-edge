@@ -40,6 +40,8 @@ import {
   TabBar,
   Table,
   Textarea,
+  sortRows,
+  type SortState,
 } from '../../components/ui';
 
 type MainTab = 'prs' | 'commits';
@@ -56,6 +58,8 @@ export function ChangesPage() {
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [prs, setPRs] = useState<ChangeRequest[]>([]);
   const [commits, setCommits] = useState<ChangeCommit[]>([]);
+  const [prSort, setPrSort] = useState<SortState | null>(null);
+  const [commitSort, setCommitSort] = useState<SortState | null>(null);
   const [draftDiff, setDraftDiff] = useState<DiffSummary | null>(null);
   const [draftDiffSummary, setDraftDiffSummary] = useState('');
   const [draftDiffError, setDraftDiffError] = useState<string | null>(null);
@@ -403,8 +407,28 @@ export function ChangesPage() {
                 description="Open a Release PR from Working Draft or from a saved declarative Commit."
               />
             ) : (
-              <Table headers={['Pull Request', 'Kind / Mode', 'Status', 'Author / Reviewer', 'Comments', 'Release', 'Created']}>
-                {prs.map((pr) => (
+              <Table
+                sort={prSort}
+                onSort={setPrSort}
+                headers={[
+                  { label: 'Pull Request', sortKey: 'title' },
+                  { label: 'Kind / Mode', sortKey: 'kind' },
+                  { label: 'Status', sortKey: 'status' },
+                  { label: 'Author / Reviewer', sortKey: 'author' },
+                  { label: 'Comments', sortKey: 'comments' },
+                  { label: 'Release', sortKey: 'release' },
+                  { label: 'Created', sortKey: 'created' },
+                ]}
+              >
+                {sortRows(prs, prSort, {
+                  title: (pr) => pr.title,
+                  kind: (pr) => `${pr.kind}/${pr.mode}`,
+                  status: (pr) => pr.status,
+                  author: (pr) => pr.author_name,
+                  comments: (pr) => pr.comment_count ?? 0,
+                  release: (pr) => pr.applied_revision ?? 0,
+                  created: (pr) => Date.parse(pr.created_at),
+                }).map((pr) => (
                   <tr
                     key={pr.id}
                     onClick={() => void openPRDetail(pr.id)}
@@ -479,8 +503,25 @@ export function ChangesPage() {
               }
             />
           ) : (
-            <Table headers={['Commit', 'Mode', 'Summary', 'Author', 'Created', 'Actions']}>
-              {commits.map((c) => (
+            <Table
+              sort={commitSort}
+              onSort={setCommitSort}
+              headers={[
+                { label: 'Commit', sortKey: 'message' },
+                { label: 'Mode', sortKey: 'mode' },
+                { label: 'Summary', sortKey: 'summary' },
+                { label: 'Author', sortKey: 'author' },
+                { label: 'Created', sortKey: 'created' },
+                'Actions',
+              ]}
+            >
+              {sortRows(commits, commitSort, {
+                message: (c) => c.message,
+                mode: (c) => c.mode,
+                summary: (c) => c.summary,
+                author: (c) => c.author_name,
+                created: (c) => Date.parse(c.created_at),
+              }).map((c) => (
                 <tr key={c.id} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
                   <td className="py-2.5 px-3">
                     <div className="font-medium text-[#24292E] dark:text-[#F0F2F5]">{c.message}</div>

@@ -9,7 +9,7 @@ import {
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
 } from 'react';
-import { AlertTriangle, ChevronLeft, ChevronRight, X } from 'lucide-react';
+import { AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, X } from 'lucide-react';
 
 export function cn(...classes: Array<string | false | null | undefined>): string {
   return classes.filter(Boolean).join(' ');
@@ -301,6 +301,16 @@ export function StatCard({
   );
 }
 
+const DRAWER_MAX_REM: Record<string, string> = {
+  'max-w-md': '28rem',
+  'max-w-lg': '32rem',
+  'max-w-xl': '36rem',
+  'max-w-2xl': '42rem',
+  'max-w-3xl': '48rem',
+  'max-w-4xl': '56rem',
+  'max-w-5xl': '64rem',
+};
+
 export function Drawer({
   open,
   onClose,
@@ -355,6 +365,8 @@ export function Drawer({
   if (!rendered) return null;
 
   const view = open ? { title, subtitle, width, footer, children } : snapshotRef.current;
+  const remCap = DRAWER_MAX_REM[view.width];
+  const drawerMaxWidth = remCap ? `min(70vw, ${remCap})` : '70vw';
 
   return (
     <div
@@ -365,11 +377,11 @@ export function Drawer({
     >
       <div className="fixed inset-0 bg-black/60 backdrop-blur-[1px]" onClick={onClose} />
       <div
+        style={{ maxWidth: drawerMaxWidth }}
         className={cn(
-          'relative z-10 flex h-full w-full max-w-[95vw] flex-col border-l border-[#DCE1E7] bg-white shadow-2xl dark:border-[#2C3235] dark:bg-[#181B1F]',
+          'relative z-10 flex h-full w-full flex-col border-l border-[#DCE1E7] bg-white shadow-2xl dark:border-[#2C3235] dark:bg-[#181B1F]',
           'transform transition-transform duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
           visible ? 'translate-x-0' : 'translate-x-full',
-          view.width,
         )}
       >
         <div className="flex items-start justify-between border-b border-[#DCE1E7] px-5 py-3.5 dark:border-[#2C3235]">
@@ -613,17 +625,105 @@ export function TabBar<K extends string>({
   );
 }
 
-export function Table({ headers, children }: { headers: string[]; children: ReactNode }) {
+export type SortDir = 'asc' | 'desc';
+
+export interface SortState {
+  key: string;
+  dir: SortDir;
+}
+
+export type TableHeader =
+  | string
+  | {
+      label: string;
+      sortKey?: string;
+    };
+
+export function cycleSort(prev: SortState | null, key: string): SortState | null {
+  if (!prev || prev.key !== key) return { key, dir: 'asc' };
+  if (prev.dir === 'asc') return { key, dir: 'desc' };
+  return null;
+}
+
+export function sortRows<T>(
+  rows: T[],
+  sort: SortState | null,
+  accessors: Record<string, (row: T) => string | number | boolean | null | undefined>,
+): T[] {
+  if (!sort) return rows;
+  const get = accessors[sort.key];
+  if (!get) return rows;
+  const dir = sort.dir === 'asc' ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    const va = get(a);
+    const vb = get(b);
+    if (va == null && vb == null) return 0;
+    if (va == null) return 1;
+    if (vb == null) return -1;
+    if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * dir;
+    if (typeof va === 'boolean' && typeof vb === 'boolean') return (Number(va) - Number(vb)) * dir;
+    return String(va).localeCompare(String(vb), undefined, { numeric: true, sensitivity: 'base' }) * dir;
+  });
+}
+
+export function Table({
+  headers,
+  sort,
+  onSort,
+  children,
+}: {
+  headers: TableHeader[];
+  sort?: SortState | null;
+  onSort?: (next: SortState | null) => void;
+  children: ReactNode;
+}) {
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-left border-collapse">
         <thead>
           <tr className="border-b border-[#DCE1E7] dark:border-[#2C3235] text-[11px] uppercase tracking-wider text-slate-500 dark:text-[#8E95A5]">
-            {headers.map((h) => (
-              <th key={h} className="py-2 px-3 font-medium">
-                {h}
-              </th>
-            ))}
+            {headers.map((h) => {
+              const label = typeof h === 'string' ? h : h.label;
+              const sortKey = typeof h === 'string' ? undefined : h.sortKey;
+              if (!sortKey || !onSort) {
+                return (
+                  <th key={label} className="py-2 px-3 font-medium select-none">
+                    {label}
+                  </th>
+                );
+              }
+              const activeDir = sort?.key === sortKey ? sort.dir : null;
+              const tooltip =
+                activeDir === 'asc'
+                  ? 'Sorted ascending — click for descending'
+                  : activeDir === 'desc'
+                    ? 'Sorted descending — click to clear sort'
+                    : 'Click to sort ascending';
+              return (
+                <th key={label} className="py-2 px-3 font-medium select-none">
+                  <button
+                    type="button"
+                    title={tooltip}
+                    onClick={() => onSort(cycleSort(sort ?? null, sortKey))}
+                    className={cn(
+                      'inline-flex items-center gap-1 uppercase tracking-wider cursor-pointer transition-colors group',
+                      activeDir
+                        ? 'text-[#24292E] dark:text-[#F0F2F5]'
+                        : 'hover:text-[#24292E] dark:hover:text-[#CCCCDC]',
+                    )}
+                  >
+                    <span>{label}</span>
+                    {activeDir === 'asc' ? (
+                      <ArrowUp className="h-3 w-3 text-[#FF9830] shrink-0" />
+                    ) : activeDir === 'desc' ? (
+                      <ArrowDown className="h-3 w-3 text-[#FF9830] shrink-0" />
+                    ) : (
+                      <ArrowUpDown className="h-3 w-3 opacity-35 group-hover:opacity-80 shrink-0" />
+                    )}
+                  </button>
+                </th>
+              );
+            })}
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-100 dark:divide-[#23272e] text-[12.5px]">

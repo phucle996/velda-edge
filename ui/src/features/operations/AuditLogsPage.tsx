@@ -1,12 +1,24 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { RefreshCw } from 'lucide-react';
 import { apiRequest, formatRelativeTime } from '../../api/client';
 import type { AuditEntry, ListResponse } from '../../api/types';
-import { Badge, Button, EmptyState, Input, PageHeader, Panel, Select, Table } from '../../components/ui';
+import {
+  Badge,
+  Button,
+  EmptyState,
+  Input,
+  PageHeader,
+  Panel,
+  Select,
+  Table,
+  sortRows,
+  type SortState,
+} from '../../components/ui';
 
 export function AuditLogsPage() {
   const [items, setItems] = useState<AuditEntry[]>([]);
+  const [sort, setSort] = useState<SortState | null>(null);
   const [actor, setActor] = useState('');
   const [method, setMethod] = useState('');
 
@@ -25,6 +37,20 @@ export function AuditLogsPage() {
   useEffect(() => {
     void load();
   }, []);
+
+  const sorted = useMemo(
+    () =>
+      sortRows(items, sort, {
+        time: (e) => Date.parse(e.created_at),
+        actor: (e) => e.actor_name,
+        method: (e) => e.method,
+        path: (e) => e.path,
+        status: (e) => e.status_code,
+        duration: (e) => e.duration_ms,
+        ip: (e) => e.remote_ip,
+      }),
+    [items, sort],
+  );
 
   return (
     <div className="space-y-4">
@@ -56,8 +82,20 @@ export function AuditLogsPage() {
         {items.length === 0 ? (
           <EmptyState title="No audit events recorded" />
         ) : (
-          <Table headers={['Time', 'Actor', 'Method', 'Path', 'Status', 'Duration', 'Remote IP']}>
-            {items.map((e) => (
+          <Table
+            sort={sort}
+            onSort={setSort}
+            headers={[
+              { label: 'Time', sortKey: 'time' },
+              { label: 'Actor', sortKey: 'actor' },
+              { label: 'Method', sortKey: 'method' },
+              { label: 'Path', sortKey: 'path' },
+              { label: 'Status', sortKey: 'status' },
+              { label: 'Duration', sortKey: 'duration' },
+              { label: 'Remote IP', sortKey: 'ip' },
+            ]}
+          >
+            {sorted.map((e) => (
               <tr key={e.id} className="hover:bg-slate-50 dark:hover:bg-gf-elevated/60">
                 <td className="py-2 px-3 text-slate-500 dark:text-[#8e95a5] whitespace-nowrap">
                   {formatRelativeTime(e.created_at)}
