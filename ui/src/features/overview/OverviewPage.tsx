@@ -2,6 +2,9 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
+  Activity,
+  FileText,
+  GitBranch,
   GitPullRequest,
   CheckCircle2,
   AlertTriangle,
@@ -9,7 +12,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { apiRequest, formatRelativeTime, shortHash } from '../../api/client';
-import type { ChangeRequest, ListResponse, Release, SyncStatus } from '../../api/types';
+import type { ChangeRequest, ListResponse, ObsConnection, Release, SyncStatus } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { Badge, Button, PageHeader, Panel, StatCard, Table } from '../../components/ui';
 
@@ -37,6 +40,56 @@ export function OverviewPage() {
   const [releases, setReleases] = useState<Release[]>([]);
   const [prs, setPRs] = useState<ChangeRequest[]>([]);
   const [validating, setValidating] = useState(false);
+  const [liveTelemetry, setLiveTelemetry] = useState<{
+    sourceName: string;
+    rps: number;
+    p95Ms: number;
+    activeStreams: number;
+    poolHitRate: number;
+  } | null>(null);
+
+  const loadLiveTelemetry = async () => {
+    if (!can('observability:metrics:read')) return;
+    try {
+      const res = await apiRequest<ListResponse<ObsConnection>>('/api/v1/obs/connections?signal=metrics');
+      const list = res.items ?? [];
+      if (list.length === 0) return;
+      const def = list.find((c) => c.is_default) ?? list[0];
+      const end = Math.floor(Date.now() / 1000);
+      const start = end - 300;
+      const queryOne = async (expr: string) => {
+        const r = await apiRequest<{ data?: { result?: { values: [number, string][] }[] } }>('/api/v1/obs/metrics/query', {
+          method: 'POST',
+          body: { connection_id: def.id, query: expr, start: String(start), end: String(end), step: '30s' },
+        });
+        const series = r.data?.result ?? [];
+        let sum = 0;
+        for (const s of series) {
+          const last = s.values?.[s.values.length - 1];
+          const v = last ? Number(last[1]) : 0;
+          if (Number.isFinite(v)) sum += v;
+        }
+        return sum;
+      };
+      const [rps, p95Sec, streams, hits, misses] = await Promise.all([
+        queryOne('sum(rate(velda_requests_total[2m]))').catch(() => 0),
+        queryOne('histogram_quantile(0.95, sum by (le) (rate(velda_request_duration_seconds_bucket[2m])))').catch(() => 0),
+        queryOne('sum(velda_active_streams)').catch(() => 0),
+        queryOne('sum(rate(velda_pool_lease_hits_total[2m]))').catch(() => 0),
+        queryOne('sum(rate(velda_pool_lease_misses_total[2m]))').catch(() => 0),
+      ]);
+      const hitRate = hits + misses > 0 ? (hits / (hits + misses)) * 100 : 0;
+      setLiveTelemetry({
+        sourceName: def.name,
+        rps,
+        p95Ms: p95Sec * 1000,
+        activeStreams: streams,
+        poolHitRate: hitRate,
+      });
+    } catch {
+      // Optional live telemetry widget; silent when no Prometheus reachable
+    }
+  };
 
   const load = async () => {
     const emptyList = { items: [], total: 0 };
@@ -70,6 +123,7 @@ export function OverviewPage() {
 
   useEffect(() => {
     void load();
+    void loadLiveTelemetry();
   }, []);
 
   const validateDraft = async () => {
@@ -140,6 +194,41 @@ export function OverviewPage() {
         <StatCard label="ETPs" value={counts.etps} tone="neutral" />
         <StatCard label="TLS Profiles" value={counts.tls} tone="neutral" />
       </div>
+
+      {liveTelemetry && (
+        <Panel
+          title="Live Edge Telemetry"
+          subtitle={`Real-time gateway metrics from ${liveTelemetry.sourceName} (2m window)`}
+          actions={
+            <div className="flex items-center gap-1.5">
+              <Button size="sm" variant="ghost" onClick={() => navigate('/obs/metrics')}>
+                <Activity className="w-3.5 h-3.5" /> Metrics
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => navigate('/obs/logs')}>
+                <FileText className="w-3.5 h-3.5" /> Logs
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => navigate('/obs/tracing')}>
+                <GitBranch className="w-3.5 h-3.5" /> Traces
+              </Button>
+            </div>
+          }
+        >
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <StatCard label="Edge RPS" value={`${liveTelemetry.rps.toFixed(1)} req/s`} tone="blue" />
+            <StatCard
+              label="P95 Latency"
+              value={liveTelemetry.p95Ms > 0 ? `${liveTelemetry.p95Ms.toFixed(2)} ms` : '—'}
+              tone="amber"
+            />
+            <StatCard label="Active Streams" value={Math.round(liveTelemetry.activeStreams)} tone="green" />
+            <StatCard
+              label="Pool Hit Rate"
+              value={liveTelemetry.poolHitRate > 0 ? `${liveTelemetry.poolHitRate.toFixed(1)}%` : '—'}
+              tone="neutral"
+            />
+          </div>
+        </Panel>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Panel

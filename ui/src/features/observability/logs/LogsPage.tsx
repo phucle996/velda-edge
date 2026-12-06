@@ -191,6 +191,7 @@ export function LogsPage() {
   const [showLabels, setShowLabels] = useState(false);
   const [newestFirst, setNewestFirst] = useState(true);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [zoomWindow, setZoomWindow] = useState<{ startMs: number; endMs: number } | null>(null);
   const [labels, setLabels] = useState<string[]>([]);
   const [lines, setLines] = useState<ParsedLogLine[]>([]);
   const [loading, setLoading] = useState(false);
@@ -300,21 +301,25 @@ export function LogsPage() {
     const tf = textFilter.trim().toLowerCase();
     const filtered = lines.filter((l) => {
       if (sevFilter !== 'all' && l.severity !== sevFilter) return false;
+      if (zoomWindow && (l.tsMs < zoomWindow.startMs || l.tsMs > zoomWindow.endMs)) return false;
       if (tf && !l.raw.toLowerCase().includes(tf)) return false;
       return true;
     });
     return filtered.sort((a, b) => (newestFirst ? b.tsMs - a.tsMs : a.tsMs - b.tsMs));
-  }, [lines, sevFilter, textFilter, newestFirst]);
+  }, [lines, sevFilter, zoomWindow, textFilter, newestFirst]);
 
   // 40-bucket stacked volume histogram
   const histogram = useMemo(() => {
     const BUCKETS = 40;
-    const endMs = Date.now();
-    const startMs = endMs - rangeMins * 60 * 1000;
+    const endMs = zoomWindow ? zoomWindow.endMs : Date.now();
+    const startMs = zoomWindow ? zoomWindow.startMs : endMs - rangeMins * 60 * 1000;
     const span = Math.max(1, endMs - startMs);
+    const bucketMs = span / BUCKETS;
     const data = Array.from({ length: BUCKETS }, (_, i) => ({
       idx: i,
-      ts: startMs + ((i + 0.5) / BUCKETS) * span,
+      startMs: startMs + i * bucketMs,
+      endMs: startMs + (i + 1) * bucketMs,
+      ts: startMs + (i + 0.5) * bucketMs,
       info: 0,
       warn: 0,
       error: 0,
@@ -327,7 +332,7 @@ export function LogsPage() {
     }
     const maxTotal = Math.max(1, ...data.map((b) => b.info + b.warn + b.error));
     return { data, maxTotal, startMs, endMs };
-  }, [visibleLines, rangeMins]);
+  }, [visibleLines, rangeMins, zoomWindow]);
 
   const appendFilter = (key: string, val: string) => {
     let next: string;
@@ -417,7 +422,10 @@ export function LogsPage() {
               <button
                 key={r.mins}
                 type="button"
-                onClick={() => setRangeMins(r.mins)}
+                onClick={() => {
+                  setZoomWindow(null);
+                  setRangeMins(r.mins);
+                }}
                 className={`px-2 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
                   rangeMins === r.mins
                     ? 'bg-[#3871DC] text-white shadow-xs'
@@ -473,6 +481,11 @@ export function LogsPage() {
         subtitle={`${visibleLines.length} of ${counts.total} lines shown · last ${rangeMins}m${lastExecMs !== null ? ` · ${lastExecMs}ms` : ''}`}
         actions={
           <div className="flex items-center gap-2 text-[11px] mono">
+            {zoomWindow && (
+              <Button size="sm" variant="amber" onClick={() => setZoomWindow(null)}>
+                Reset Zoom
+              </Button>
+            )}
             <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-[#73BF69]">
               <span className="w-2 h-2 rounded-xs bg-[#73BF69]" /> info {counts.info}
             </span>
@@ -496,8 +509,11 @@ export function LogsPage() {
               return (
                 <div
                   key={b.idx}
-                  title={`${formatTsCompact(b.ts)} — info:${b.info} warn:${b.warn} error:${b.error}`}
-                  className="flex-1 h-full flex flex-col justify-end"
+                  onClick={() => {
+                    if (sum > 0) setZoomWindow({ startMs: b.startMs, endMs: b.endMs });
+                  }}
+                  title={`${formatTsCompact(b.ts)} — info:${b.info} warn:${b.warn} error:${b.error} (click to zoom)`}
+                  className={`flex-1 h-full flex flex-col justify-end ${sum > 0 ? 'cursor-pointer hover:opacity-80' : ''}`}
                 >
                   {errH > 0 && (
                     <div

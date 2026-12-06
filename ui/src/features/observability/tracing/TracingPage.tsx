@@ -243,6 +243,7 @@ export function TracingPage() {
   const [traceSpans, setTraceSpans] = useState<ParsedSpan[]>([]);
   const [traceLoading, setTraceLoading] = useState(false);
   const [selectedSpanId, setSelectedSpanId] = useState<string | null>(null);
+  const [spanSearch, setSpanSearch] = useState('');
 
   useEffect(() => {
     apiRequest<ListResponse<ObsConnection>>('/api/v1/obs/connections?signal=traces')
@@ -293,6 +294,7 @@ export function TracingPage() {
       setActiveTraceId(traceId);
       setTraceSpans([]);
       setSelectedSpanId(null);
+      setSpanSearch('');
       setTraceLoading(true);
       try {
         const raw = await apiRequest<{ batches?: OtlpBatch[]; resourceSpans?: OtlpBatch[] }>(
@@ -607,20 +609,31 @@ export function TracingPage() {
           />
         ) : (
           <div className="space-y-4">
-            {/* Service Legend */}
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              {waterfallMeta.services.map((svc) => (
-                <span
-                  key={svc}
-                  className="inline-flex items-center gap-1.5 rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] px-2 py-0.5 mono text-[11px]"
-                >
+            {/* Service Legend + Span Search */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                {waterfallMeta.services.map((svc) => (
                   <span
-                    className="w-2.5 h-2.5 rounded-xs"
-                    style={{ backgroundColor: waterfallMeta.svcColor.get(svc) }}
-                  />
-                  {svc}
-                </span>
-              ))}
+                    key={svc}
+                    className="inline-flex items-center gap-1.5 rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] px-2 py-0.5 mono text-[11px]"
+                  >
+                    <span
+                      className="w-2.5 h-2.5 rounded-xs"
+                      style={{ backgroundColor: waterfallMeta.svcColor.get(svc) }}
+                    />
+                    {svc}
+                  </span>
+                ))}
+              </div>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Input
+                  className="w-56 pl-8 py-1 text-xs"
+                  placeholder="Find span or attribute…"
+                  value={spanSearch}
+                  onChange={(e) => setSpanSearch(e.target.value)}
+                />
+              </div>
             </div>
 
             {/* Gantt Waterfall */}
@@ -640,17 +653,30 @@ export function TracingPage() {
               <div className="divide-y divide-slate-200/70 dark:divide-[#242830] bg-white dark:bg-[#111217]">
                 {traceSpans.map((sp) => {
                   const isSelected = selectedSpanId === sp.spanId;
+                  const needle = spanSearch.trim().toLowerCase();
+                  const isMatch =
+                    needle !== '' &&
+                    (sp.name.toLowerCase().includes(needle) ||
+                      sp.service.toLowerCase().includes(needle) ||
+                      Object.entries(sp.attributes).some(
+                        ([k, v]) => k.toLowerCase().includes(needle) || v.toLowerCase().includes(needle),
+                      ));
+                  const dimmed = needle !== '' && !isMatch;
                   const offsetUs = (sp.startNs - waterfallMeta.minNs) / 1000;
                   const leftPct = Math.max(0, Math.min(99, (offsetUs / waterfallMeta.totalUs) * 100));
                   const widthPct = Math.max(1.2, Math.min(100 - leftPct, (sp.durationUs / waterfallMeta.totalUs) * 100));
                   const color = sp.isError ? '#F2495C' : waterfallMeta.svcColor.get(sp.service) || '#5794F2';
 
                   return (
-                    <div key={sp.spanId}>
+                    <div key={sp.spanId} className={dimmed ? 'opacity-35' : ''}>
                       <div
                         onClick={() => setSelectedSpanId(isSelected ? null : sp.spanId)}
                         className={`grid grid-cols-[minmax(220px,38%)_1fr] items-center px-3 py-2 cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-[#1B1F27] ${
-                          isSelected ? 'bg-[#3871DC]/8 dark:bg-[#5794F2]/10' : ''
+                          isMatch
+                            ? 'bg-amber-500/12'
+                            : isSelected
+                              ? 'bg-[#3871DC]/8 dark:bg-[#5794F2]/10'
+                              : ''
                         }`}
                       >
                         <div

@@ -11,14 +11,25 @@ import (
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 )
 
+const secretMask = "••••••••"
+
 type Service struct {
-	repo *Repository
+	repo    *Repository
+	secrets *secretbox.Box
 }
 
-func NewService(store *db.Store) *Service {
-	return &Service{repo: NewRepository(store)}
+func NewService(store *db.Store, secretKey ...string) *Service {
+	key := ""
+	if len(secretKey) > 0 {
+		key = secretKey[0]
+	}
+	return &Service{
+		repo:    NewRepository(store),
+		secrets: secretbox.New(key),
+	}
 }
 
 func isValidProvider(p string) bool {
@@ -79,19 +90,161 @@ func validateConn(req *UpsertConnectionRequest) error {
 	return nil
 }
 
+func (s *Service) sealJSONFields(raw, existing json.RawMessage, keys ...string) (json.RawMessage, error) {
+	if len(raw) == 0 || string(raw) == "{}" {
+		return raw, nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil || len(m) == 0 {
+		return raw, nil
+	}
+	var prev map[string]any
+	if len(existing) > 0 {
+		_ = json.Unmarshal(existing, &prev)
+	}
+	for _, k := range keys {
+		val, ok := m[k].(string)
+		if !ok {
+			continue
+		}
+		if val == "" || val == secretMask {
+			if prevVal, hasPrev := prev[k].(string); hasPrev && prevVal != "" {
+				m[k] = prevVal
+				continue
+			}
+			if val == secretMask {
+				delete(m, k)
+			}
+			continue
+		}
+		sealed, err := s.secrets.Seal(val)
+		if err != nil {
+			return nil, errx.Internal("encrypt obs secret", err)
+		}
+		m[k] = sealed
+	}
+	out, err := json.Marshal(m)
+	if err != nil {
+		return nil, errx.Internal("marshal obs secret", err)
+	}
+	return json.RawMessage(out), nil
+}
+
+func (s *Service) openJSONFields(raw json.RawMessage, keys ...string) (json.RawMessage, error) {
+	if len(raw) == 0 || string(raw) == "{}" {
+		return raw, nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil || len(m) == 0 {
+		return raw, nil
+	}
+	changed := false
+	for _, k := range keys {
+		val, ok := m[k].(string)
+		if !ok || val == "" {
+			continue
+		}
+		plain, err := s.secrets.Open(val)
+		if err != nil {
+			return nil, errx.Internal("decrypt obs secret", err)
+		}
+		if plain != val {
+			m[k] = plain
+			changed = true
+		}
+	}
+	if !changed {
+		return raw, nil
+	}
+	out, err := json.Marshal(m)
+	if err != nil {
+		return nil, errx.Internal("marshal decrypted obs secret", err)
+	}
+	return json.RawMessage(out), nil
+}
+
+func maskJSONFields(raw json.RawMessage, keys ...string) json.RawMessage {
+	if len(raw) == 0 || string(raw) == "{}" {
+		return raw
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil || len(m) == 0 {
+		return raw
+	}
+	changed := false
+	for _, k := range keys {
+		if val, ok := m[k].(string); ok && val != "" {
+			m[k] = secretMask
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	out, err := json.Marshal(m)
+	if err != nil {
+		return raw
+	}
+	return json.RawMessage(out)
+}
+
+func redactConnection(conn Connection) Connection {
+	conn.Auth = maskJSONFields(conn.Auth, "token", "password", "api_key")
+	conn.TLS = maskJSONFields(conn.TLS, "client_key_pem")
+	return conn
+}
+
 func (s *Service) ListConnections(ctx context.Context, signal string) ([]Connection, error) {
-	return s.repo.List(ctx, signal)
+	items, err := s.repo.List(ctx, signal)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		items[i] = redactConnection(items[i])
+	}
+	return items, nil
 }
 
 func (s *Service) GetConnection(ctx context.Context, id string) (*Connection, error) {
-	return s.repo.Get(ctx, id)
+	conn, err := s.repo.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	conn.Auth, err = s.openJSONFields(conn.Auth, "token", "password", "api_key")
+	if err != nil {
+		return nil, err
+	}
+	conn.TLS, err = s.openJSONFields(conn.TLS, "client_key_pem")
+	if err != nil {
+		return nil, err
+	}
+	return conn, nil
 }
 
 func (s *Service) UpsertConnection(ctx context.Context, id string, req UpsertConnectionRequest) (*Connection, error) {
 	if err := validateConn(&req); err != nil {
 		return nil, err
 	}
-	return s.repo.Upsert(ctx, id, req)
+	var existingAuth, existingTLS json.RawMessage
+	if prev, err := s.repo.Get(ctx, id); err == nil && prev != nil {
+		existingAuth = prev.Auth
+		existingTLS = prev.TLS
+	}
+	var err error
+	req.Auth, err = s.sealJSONFields(req.Auth, existingAuth, "token", "password", "api_key")
+	if err != nil {
+		return nil, err
+	}
+	req.TLS, err = s.sealJSONFields(req.TLS, existingTLS, "client_key_pem")
+	if err != nil {
+		return nil, err
+	}
+	saved, err := s.repo.Upsert(ctx, id, req)
+	if err != nil {
+		return nil, err
+	}
+	masked := redactConnection(*saved)
+	return &masked, nil
 }
 
 func (s *Service) DeleteConnection(ctx context.Context, id string) error {

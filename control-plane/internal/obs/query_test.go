@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 )
 
 func TestQueryMetricsPostAndSettings(t *testing.T) {
@@ -144,5 +146,28 @@ func TestJaegerSearchAndWaterfall(t *testing.T) {
 	}
 	if !strings.Contains(string(detailRaw), `"batches"`) || !strings.Contains(string(detailRaw), `"parentSpanId":"s1"`) {
 		t.Fatalf("unexpected jaeger OTLP waterfall response: %s", string(detailRaw))
+	}
+}
+
+func TestSecretSealOpenAndMask(t *testing.T) {
+	svc := &Service{secrets: secretbox.New("velda-obs-test-secret-key")}
+	sealed, err := svc.sealJSONFields(json.RawMessage(`{"type":"bearer","token":"super-secret-tok"}`), nil, "token")
+	if err != nil {
+		t.Fatalf("seal failed: %v", err)
+	}
+	if strings.Contains(string(sealed), "super-secret-tok") || !strings.Contains(string(sealed), "enc:v1:") {
+		t.Fatalf("expected encrypted token, got %s", string(sealed))
+	}
+	preserved, err := svc.sealJSONFields(json.RawMessage(`{"type":"bearer","token":"••••••••"}`), sealed, "token")
+	if err != nil {
+		t.Fatalf("preserve failed: %v", err)
+	}
+	opened, err := svc.openJSONFields(preserved, "token")
+	if err != nil || !strings.Contains(string(opened), "super-secret-tok") {
+		t.Fatalf("expected decrypted token, got %s err=%v", string(opened), err)
+	}
+	masked := redactConnection(Connection{Auth: sealed})
+	if !strings.Contains(string(masked.Auth), secretMask) || strings.Contains(string(masked.Auth), "enc:v1:") {
+		t.Fatalf("expected masked token, got %s", string(masked.Auth))
 	}
 }

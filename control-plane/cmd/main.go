@@ -99,7 +99,7 @@ func main() {
 
 	configSvc := configops.NewService(store, syncSvc, listenerRepo, upstreamRepo, tlsRepo, etpRepo, pluginRepo, routeRepo)
 	changeSvc := changeops.NewService(store, syncSvc, configSvc)
-	obsSvc := obs.NewService(store)
+	obsSvc := obs.NewService(store, cfg.SecretKey)
 
 	mw := middleware.Set{
 		Admin: authSvc.AdminMiddleware(),

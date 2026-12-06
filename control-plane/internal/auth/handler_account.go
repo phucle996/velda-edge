@@ -60,7 +60,7 @@ func (h *Handler) verifyUserSecondFactor(ctx context.Context, userID, code strin
 	if !enabled {
 		return errx.Validation("totp_not_enabled", "2FA is not enabled for this account")
 	}
-	secret, err := h.svc.secrets.open(sealed)
+	secret, err := h.svc.secrets.Open(sealed)
 	if err != nil {
 		return errx.Internal("decrypt totp secret", err)
 	}
@@ -268,7 +268,7 @@ func (h *Handler) Start2FASetup(c *gin.Context) {
 		errx.Write(c, errx.Internal("generate totp secret", err))
 		return
 	}
-	sealed, err := h.svc.secrets.seal(secret)
+	sealed, err := h.svc.secrets.Seal(secret)
 	if err != nil {
 		errx.Write(c, errx.Internal("encrypt totp secret", err))
 		return
@@ -309,7 +309,7 @@ func (h *Handler) Confirm2FA(c *gin.Context) {
 		errx.Write(c, errx.Validation("totp_setup_required", "start 2FA setup first"))
 		return
 	}
-	secret, err := h.svc.secrets.open(sealed)
+	secret, err := h.svc.secrets.Open(sealed)
 	if err != nil {
 		errx.Write(c, errx.Internal("decrypt pending totp secret", err))
 		return
@@ -492,7 +492,7 @@ func (h *Handler) CreateOIDCProvider(c *gin.Context) {
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
-	sealed, err := h.svc.secrets.seal(strings.TrimSpace(req.ClientSecret))
+	sealed, err := h.svc.secrets.Seal(strings.TrimSpace(req.ClientSecret))
 	if err != nil {
 		errx.Write(c, errx.Internal("encrypt client secret", err))
 		return
@@ -549,7 +549,7 @@ func (h *Handler) UpdateOIDCProvider(c *gin.Context) {
 	}
 	var sealedPtr *string
 	if req.ClientSecret != nil && strings.TrimSpace(*req.ClientSecret) != "" {
-		sealed, err := h.svc.secrets.seal(strings.TrimSpace(*req.ClientSecret))
+		sealed, err := h.svc.secrets.Seal(strings.TrimSpace(*req.ClientSecret))
 		if err != nil {
 			errx.Write(c, errx.Internal("encrypt client secret", err))
 			return
@@ -720,7 +720,7 @@ func (h *Handler) OIDCCallback(c *gin.Context) {
 		h.redirectOIDCError(c, flow.Kind, "OIDC provider mismatch or disabled")
 		return
 	}
-	clientSecret, err := h.svc.secrets.open(sealedSecret)
+	clientSecret, err := h.svc.secrets.Open(sealedSecret)
 	if err != nil {
 		h.redirectOIDCError(c, flow.Kind, "failed to decrypt provider secret")
 		return

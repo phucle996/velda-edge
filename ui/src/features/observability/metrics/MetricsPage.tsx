@@ -194,6 +194,9 @@ export function MetricsPage() {
   const [loading, setLoading] = useState(false);
   const [lastExecMs, setLastExecMs] = useState<number | null>(null);
   const [hoverXRatio, setHoverXRatio] = useState<number | null>(null);
+  const [customRange, setCustomRange] = useState<{ start: number; end: number } | null>(null);
+  const [brushStart, setBrushStart] = useState<number | null>(null);
+  const [brushEnd, setBrushEnd] = useState<number | null>(null);
   const [chartWidth, setChartWidth] = useState(960);
   const chartBoxRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -237,17 +240,19 @@ export function MetricsPage() {
   }, [connId]);
 
   const runQuery = useCallback(
-    async (overrideExpr?: string, overrideMins?: number) => {
+    async (overrideExpr?: string, overrideMins?: number, overrideWindow?: { start: number; end: number } | null) => {
       if (!connId) return;
       const expr = (overrideExpr ?? query).trim();
       const mins = overrideMins ?? rangeMins;
+      const win = overrideWindow !== undefined ? overrideWindow : customRange;
       if (!expr) return;
       setLoading(true);
       const t0 = performance.now();
       try {
-        const end = Math.floor(Date.now() / 1000);
-        const start = end - mins * 60;
-        const step = Math.max(5, Math.floor((mins * 60) / 120));
+        const end = win ? Math.floor(win.end) : Math.floor(Date.now() / 1000);
+        const start = win ? Math.floor(win.start) : end - mins * 60;
+        const spanSec = Math.max(10, end - start);
+        const step = Math.max(5, Math.floor(spanSec / 120));
         const res = await apiRequest<{ data?: { result?: PromSeries[] } }>('/api/v1/obs/metrics/query', {
           method: 'POST',
           body: {
@@ -266,7 +271,7 @@ export function MetricsPage() {
         setLoading(false);
       }
     },
-    [connId, query, rangeMins],
+    [connId, query, rangeMins, customRange],
   );
 
   // Auto-run when data source or time range changes
@@ -428,7 +433,10 @@ export function MetricsPage() {
               <button
                 key={r.mins}
                 type="button"
-                onClick={() => setRangeMins(r.mins)}
+                onClick={() => {
+                  setCustomRange(null);
+                  setRangeMins(r.mins);
+                }}
                 className={`px-2 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
                   rangeMins === r.mins
                     ? 'bg-[#3871DC] text-white shadow-xs'
@@ -558,6 +566,18 @@ export function MetricsPage() {
         subtitle={query}
         actions={
           <div className="flex items-center gap-2">
+            {customRange && (
+              <Button
+                size="sm"
+                variant="amber"
+                onClick={() => {
+                  setCustomRange(null);
+                  void runQuery(undefined, undefined, null);
+                }}
+              >
+                Reset Zoom
+              </Button>
+            )}
             {viewMode === 'graph' && (
               <div className="inline-flex rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#111217] p-0.5 text-[11px]">
                 <button
@@ -623,16 +643,47 @@ export function MetricsPage() {
                 width={W}
                 height={H}
                 viewBox={`0 0 ${W} ${H}`}
-                className="block w-full h-72 select-none"
+                className="block w-full h-72 select-none cursor-crosshair"
+                onMouseDown={(e) => {
+                  const rect = svgRef.current?.getBoundingClientRect();
+                  if (!rect || rect.width <= 0) return;
+                  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left - PAD_L) / plotW));
+                  setBrushStart(ratio);
+                  setBrushEnd(ratio);
+                }}
                 onMouseMove={(e) => {
                   const rect = svgRef.current?.getBoundingClientRect();
                   if (!rect || rect.width <= 0) return;
                   const svgX = e.clientX - rect.left;
                   const ratio = (svgX - PAD_L) / plotW;
+                  if (brushStart !== null) {
+                    setBrushEnd(Math.max(0, Math.min(1, ratio)));
+                  }
                   if (ratio >= 0 && ratio <= 1) setHoverXRatio(ratio);
                   else setHoverXRatio(null);
                 }}
-                onMouseLeave={() => setHoverXRatio(null)}
+                onMouseUp={() => {
+                  if (brushStart !== null && brushEnd !== null && chartBounds) {
+                    const lo = Math.min(brushStart, brushEnd);
+                    const hi = Math.max(brushStart, brushEnd);
+                    if (hi - lo > 0.03) {
+                      const span = chartBounds.maxT - chartBounds.minT;
+                      const win = {
+                        start: chartBounds.minT + lo * span,
+                        end: chartBounds.minT + hi * span,
+                      };
+                      setCustomRange(win);
+                      void runQuery(undefined, undefined, win);
+                    }
+                  }
+                  setBrushStart(null);
+                  setBrushEnd(null);
+                }}
+                onMouseLeave={() => {
+                  setHoverXRatio(null);
+                  setBrushStart(null);
+                  setBrushEnd(null);
+                }}
               >
                 <defs>
                   {visibleSeries.map((s, idx) => (
@@ -722,6 +773,20 @@ export function MetricsPage() {
                     </g>
                   );
                 })}
+
+                {/* Brush Zoom Selection Overlay */}
+                {brushStart !== null && brushEnd !== null && Math.abs(brushEnd - brushStart) > 0.01 && (
+                  <rect
+                    x={PAD_L + Math.min(brushStart, brushEnd) * plotW}
+                    y={PAD_T}
+                    width={Math.abs(brushEnd - brushStart) * plotW}
+                    height={plotH}
+                    fill="#3871DC"
+                    fillOpacity={0.18}
+                    stroke="#5794F2"
+                    strokeWidth={1}
+                  />
+                )}
 
                 {/* Hover Crosshair + Active Dots */}
                 {hoverSnapshot && hoverXRatio !== null && (
