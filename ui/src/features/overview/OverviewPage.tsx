@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { apiRequest, formatRelativeTime, shortHash } from '../../api/client';
 import type { ChangeRequest, ListResponse, Release, SyncStatus } from '../../api/types';
+import { useAuth } from '../auth/AuthContext';
 import { Badge, Button, PageHeader, Panel, StatCard, Table } from '../../components/ui';
 
 interface DomainCounts {
@@ -23,6 +24,7 @@ interface DomainCounts {
 
 export function OverviewPage() {
   const navigate = useNavigate();
+  const { can } = useAuth();
   const [counts, setCounts] = useState<DomainCounts>({
     listeners: 0,
     upstreams: 0,
@@ -37,17 +39,18 @@ export function OverviewPage() {
   const [validating, setValidating] = useState(false);
 
   const load = async () => {
+    const emptyList = { items: [], total: 0 };
     try {
       const [lsn, ups, rts, plg, etps, tls, st, rels, prList] = await Promise.all([
-        apiRequest<ListResponse<unknown>>('/api/v1/listeners?limit=1'),
-        apiRequest<ListResponse<unknown>>('/api/v1/upstreams?limit=1'),
-        apiRequest<ListResponse<unknown>>('/api/v1/routes?limit=1'),
-        apiRequest<ListResponse<unknown>>('/api/v1/plugins?limit=1'),
-        apiRequest<ListResponse<unknown>>('/api/v1/etps?limit=1'),
-        apiRequest<ListResponse<unknown>>('/api/v1/tls?limit=1'),
-        apiRequest<SyncStatus>('/api/v1/sync/status'),
-        apiRequest<ListResponse<Release>>('/api/v1/releases?limit=6'),
-        apiRequest<ListResponse<ChangeRequest>>('/api/v1/changes/prs'),
+        can('listeners:read') ? apiRequest<ListResponse<unknown>>('/api/v1/listeners?limit=1').catch(() => emptyList) : Promise.resolve(emptyList),
+        can('upstreams:read') ? apiRequest<ListResponse<unknown>>('/api/v1/upstreams?limit=1').catch(() => emptyList) : Promise.resolve(emptyList),
+        can('routes:read') ? apiRequest<ListResponse<unknown>>('/api/v1/routes?limit=1').catch(() => emptyList) : Promise.resolve(emptyList),
+        can('plugins:read') ? apiRequest<ListResponse<unknown>>('/api/v1/plugins?limit=1').catch(() => emptyList) : Promise.resolve(emptyList),
+        can('etp:read') ? apiRequest<ListResponse<unknown>>('/api/v1/etps?limit=1').catch(() => emptyList) : Promise.resolve(emptyList),
+        can('tls:read') ? apiRequest<ListResponse<unknown>>('/api/v1/tls?limit=1').catch(() => emptyList) : Promise.resolve(emptyList),
+        can('releases:read') ? apiRequest<SyncStatus>('/api/v1/sync/status').catch(() => null) : Promise.resolve(null),
+        can('releases:read') ? apiRequest<ListResponse<Release>>('/api/v1/releases?limit=6').catch(() => ({ items: [] as Release[], total: 0 })) : Promise.resolve({ items: [] as Release[], total: 0 }),
+        can('changes:read') ? apiRequest<ListResponse<ChangeRequest>>('/api/v1/changes/prs').catch(() => ({ items: [] as ChangeRequest[], total: 0 })) : Promise.resolve({ items: [] as ChangeRequest[], total: 0 }),
       ]);
       setCounts({
         listeners: lsn.total,
@@ -94,12 +97,16 @@ export function OverviewPage() {
             <Button onClick={() => void load()}>
               <RefreshCw className="w-3.5 h-3.5" /> Refresh
             </Button>
-            <Button onClick={() => void validateDraft()} disabled={validating}>
-              <ShieldCheck className="w-3.5 h-3.5" /> Validate Draft
-            </Button>
-            <Button variant="amber" onClick={() => navigate('/changes')}>
-              <GitPullRequest className="w-3.5 h-3.5" /> Open Change Request
-            </Button>
+            {can('config:validate') && (
+              <Button onClick={() => void validateDraft()} disabled={validating}>
+                <ShieldCheck className="w-3.5 h-3.5" /> Validate Draft
+              </Button>
+            )}
+            {can('changes:read') && (
+              <Button variant="amber" onClick={() => navigate('/changes')}>
+                <GitPullRequest className="w-3.5 h-3.5" /> Open Change Request
+              </Button>
+            )}
           </>
         }
       />

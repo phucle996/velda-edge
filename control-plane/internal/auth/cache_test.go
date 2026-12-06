@@ -169,36 +169,46 @@ func TestRevokeAPITokenEvictsCache(t *testing.T) {
 	adminR, syncR, _ := setupAuthTest(t)
 	adminHdr := map[string]string{"Authorization": "Bearer static-admin"}
 
-	for _, scope := range []string{"admin", "sync"} {
+	if w := doJSON(adminR, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+		"name": "bad-role-tok",
+		"role": "nonexistent-role",
+	}, adminHdr, nil); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown role, got %d %s", w.Code, w.Body.String())
+	}
+
+	for _, role := range []string{"admin", "sync-agent"} {
 		wTok := doJSON(adminR, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
-			"name":  "ci-" + scope,
-			"scope": scope,
+			"name": "ci-" + role,
+			"role": role,
 		}, adminHdr, nil)
 		if wTok.Code != http.StatusCreated {
-			t.Fatalf("create %s token: %d %s", scope, wTok.Code, wTok.Body.String())
+			t.Fatalf("create %s token: %d %s", role, wTok.Code, wTok.Body.String())
 		}
 		var resp struct {
 			Token auth.APIToken `json:"token"`
 			Plain string        `json:"plain"`
 		}
 		_ = json.Unmarshal(wTok.Body.Bytes(), &resp)
+		if resp.Token.Role != role || len(resp.Token.Permissions) == 0 {
+			t.Fatalf("unexpected token metadata: %+v", resp.Token)
+		}
 		tokHdr := map[string]string{"Authorization": "Bearer " + resp.Plain}
 
 		targetR, path := adminR, "/api/v1/auth/me"
-		if scope == "sync" {
+		if role == "sync-agent" {
 			targetR, path = syncR, "/api/v1/sync/ping"
 		}
 		if w := doJSON(targetR, http.MethodGet, path, nil, tokHdr, nil); w.Code != http.StatusOK {
-			t.Fatalf("%s token cache fill: %d", scope, w.Code)
+			t.Fatalf("%s token cache fill: %d", role, w.Code)
 		}
 		if w := doJSON(targetR, http.MethodGet, path, nil, tokHdr, nil); w.Code != http.StatusOK {
-			t.Fatalf("%s token cache hit: %d", scope, w.Code)
+			t.Fatalf("%s token cache hit: %d", role, w.Code)
 		}
 		if w := doJSON(adminR, http.MethodDelete, "/api/v1/auth/tokens/"+resp.Token.ID, nil, adminHdr, nil); w.Code != http.StatusNoContent {
-			t.Fatalf("delete %s token: %d", scope, w.Code)
+			t.Fatalf("delete %s token: %d", role, w.Code)
 		}
 		if w := doJSON(targetR, http.MethodGet, path, nil, tokHdr, nil); w.Code != http.StatusUnauthorized {
-			t.Fatalf("expected 401 immediately after revoking %s token, got %d", scope, w.Code)
+			t.Fatalf("expected 401 immediately after revoking %s token, got %d", role, w.Code)
 		}
 	}
 }

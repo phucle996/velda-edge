@@ -396,7 +396,7 @@ func (h *Handler) ListTokens(c *gin.Context) {
 func (h *Handler) CreateToken(c *gin.Context) {
 	var req struct {
 		Name          string `json:"name"`
-		Scope         string `json:"scope"`
+		Role          string `json:"role"`
 		ExpiresInDays int    `json:"expires_in_days"`
 	}
 	if err := decodeJSON(c, &req); err != nil {
@@ -408,9 +408,18 @@ func (h *Handler) CreateToken(c *gin.Context) {
 		errx.Write(c, errx.Validation("invalid_name", "token name must be 2..64 characters"))
 		return
 	}
-	req.Scope = strings.ToLower(strings.TrimSpace(req.Scope))
-	if req.Scope != "sync" && req.Scope != "admin" {
-		errx.Write(c, errx.Validation("invalid_scope", "token scope must be 'sync' or 'admin'"))
+	req.Role = strings.TrimSpace(req.Role)
+	if req.Role == "" {
+		errx.Write(c, errx.Validation("invalid_role", "token role is required"))
+		return
+	}
+	exists, err := h.svc.repo.RoleExists(c.Request.Context(), req.Role)
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	if !exists {
+		errx.Write(c, errx.Validation("unknown_role", fmt.Sprintf("role %q does not exist", req.Role)))
 		return
 	}
 	plainRaw, _, err := newSessionToken()
@@ -418,7 +427,7 @@ func (h *Handler) CreateToken(c *gin.Context) {
 		errx.Write(c, errx.Internal("generate api token", err))
 		return
 	}
-	plain := "vld_" + req.Scope + "_" + plainRaw
+	plain := "vld_tok_" + plainRaw
 	prefix := plain[:16]
 	tokenHash := hashSessionToken(plain)
 	var exp *time.Time
@@ -427,7 +436,7 @@ func (h *Handler) CreateToken(c *gin.Context) {
 		exp = &t
 	}
 	actor := ActorFromContext(c)
-	tok, err := h.svc.repo.CreateAPIToken(c.Request.Context(), errx.NewID("tok"), req.Name, req.Scope, prefix, tokenHash, actor.Username, exp)
+	tok, err := h.svc.repo.CreateAPIToken(c.Request.Context(), errx.NewID("tok"), req.Name, req.Role, prefix, tokenHash, actor.Username, exp)
 	if err != nil {
 		errx.Write(c, err)
 		return

@@ -137,7 +137,7 @@ export function ReleasesPage() {
                   <Button size="sm" onClick={() => void inspect(r.revision)}>
                     <Eye className="w-3 h-3" /> Inspect
                   </Button>
-                  {!r.is_active && can('release:rollback') && (
+                  {!r.is_active && can('releases:rollback') && (
                     <Button size="sm" variant="amber" onClick={() => setRollbackTarget(r)}>
                       <RotateCcw className="w-3 h-3" /> Rollback
                     </Button>

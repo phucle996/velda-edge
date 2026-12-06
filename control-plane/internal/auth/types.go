@@ -24,19 +24,66 @@ type Actor struct {
 	Role               string   `json:"role"`
 	Permissions        []string `json:"permissions"`
 	MustChangePassword bool     `json:"must_change_password"`
-	AuthType           string   `json:"auth_type"` // "session", "admin_token", "sync_token"
+	AuthType           string   `json:"auth_type"`
 }
 
 func (a Actor) HasPermission(perm string) bool {
 	if a.Role == "admin" || a.AuthType == "admin_token" {
 		return true
 	}
-	for _, p := range a.Permissions {
-		if p == "*" || p == perm {
+	return permissionsSatisfy(a.Permissions, perm)
+}
+
+func permissionsSatisfy(perms []string, want string) bool {
+	aliases := legacyPermissionAliases[want]
+	for _, p := range perms {
+		if p == "*" || p == want {
 			return true
+		}
+		for _, a := range aliases {
+			if p == a {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+var legacyPermissionAliases = map[string][]string{
+	"listeners:read":                  {"config:read"},
+	"listeners:write":                 {"config:write"},
+	"upstreams:read":                  {"config:read"},
+	"upstreams:write":                 {"config:write"},
+	"routes:read":                     {"config:read"},
+	"routes:write":                    {"config:write"},
+	"plugins:read":                    {"config:read"},
+	"plugins:write":                   {"config:write"},
+	"etp:read":                        {"config:read"},
+	"etp:write":                       {"config:write"},
+	"tls:read":                        {"config:read"},
+	"tls:write":                       {"config:write"},
+	"config:export":                   {"config:read"},
+	"config:validate":                 {"config:read"},
+	"config:import":                   {"config:write"},
+	"changes:read":                    {"config:read"},
+	"changes:commit":                  {"change:create"},
+	"changes:pr:create":               {"change:create"},
+	"changes:pr:comment":              {"config:read", "change:create", "change:review"},
+	"changes:pr:review":               {"change:review"},
+	"changes:pr:merge":                {"change:merge"},
+	"releases:read":                   {"release:read"},
+	"releases:rollback":               {"release:rollback"},
+	"observability:metrics:read":      {"obs:read"},
+	"observability:logs:read":         {"obs:read"},
+	"observability:traces:read":       {"obs:read"},
+	"observability:connections:read":  {"obs:read"},
+	"observability:connections:write": {"obs:write"},
+	"users:read":                      {"users:manage"},
+	"users:write":                     {"users:manage"},
+	"tokens:read":                     {"users:manage"},
+	"tokens:write":                    {"users:manage"},
+	"roles:read":                      {"roles:manage"},
+	"roles:write":                     {"roles:manage"},
 }
 
 type User struct {
@@ -62,14 +109,15 @@ type Role struct {
 }
 
 type APIToken struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	Scope      string     `json:"scope"` // "admin" or "sync"
-	Prefix     string     `json:"prefix"`
-	CreatedBy  string     `json:"created_by"`
-	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
-	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
-	CreatedAt  time.Time  `json:"created_at"`
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
+	Role        string     `json:"role"`
+	Permissions []string   `json:"permissions"`
+	Prefix      string     `json:"prefix"`
+	CreatedBy   string     `json:"created_by"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
 }
 
 type Options struct {
@@ -81,26 +129,99 @@ type Options struct {
 }
 
 var AllPermissions = []string{
-	"config:read",
-	"config:write",
-	"change:create",
-	"change:review",
-	"change:merge",
-	"release:read",
-	"release:rollback",
-	"obs:read",
-	"obs:write",
+	"listeners:read",
+	"listeners:write",
+	"upstreams:read",
+	"upstreams:write",
+	"routes:read",
+	"routes:write",
+	"plugins:read",
+	"plugins:write",
+	"etp:read",
+	"etp:write",
+	"tls:read",
+	"tls:write",
+	"config:export",
+	"config:import",
+	"config:validate",
+	"changes:read",
+	"changes:commit",
+	"changes:pr:create",
+	"changes:pr:comment",
+	"changes:pr:review",
+	"changes:pr:merge",
+	"releases:read",
+	"releases:rollback",
+	"observability:metrics:read",
+	"observability:logs:read",
+	"observability:traces:read",
+	"observability:connections:read",
+	"observability:connections:write",
 	"audit:read",
-	"users:manage",
-	"roles:manage",
+	"users:read",
+	"users:write",
+	"roles:read",
+	"roles:write",
+	"tokens:read",
+	"tokens:write",
+}
+
+var SystemRoleDescriptions = map[string]string{
+	"admin":      "Full administrative access to all control plane resources",
+	"operator":   "Manage gateway config, PR lifecycle, releases, observability, and audit logs",
+	"editor":     "Edit gateway config, author commits/PRs, and read observability signals",
+	"reviewer":   "Review PRs, inspect gateway config, audit logs, and observability signals",
+	"viewer":     "Read-only access to gateway config, releases, and observability signals",
+	"sync-agent": "Data Plane velda-sync snapshot pull (releases:read)",
 }
 
 var SystemRoles = map[string][]string{
-	"admin":    {"*"},
-	"operator": {"config:read", "config:write", "change:create", "change:review", "change:merge", "release:read", "release:rollback", "obs:read", "obs:write", "audit:read"},
-	"editor":   {"config:read", "config:write", "change:create", "release:read", "obs:read"},
-	"reviewer": {"config:read", "change:review", "release:read", "obs:read", "audit:read"},
-	"viewer":   {"config:read", "release:read", "obs:read"},
+	"admin": {"*"},
+	"operator": {
+		"listeners:read", "listeners:write",
+		"upstreams:read", "upstreams:write",
+		"routes:read", "routes:write",
+		"plugins:read", "plugins:write",
+		"etp:read", "etp:write",
+		"tls:read", "tls:write",
+		"config:export", "config:import", "config:validate",
+		"changes:read", "changes:commit", "changes:pr:create", "changes:pr:comment", "changes:pr:review", "changes:pr:merge",
+		"releases:read", "releases:rollback",
+		"observability:metrics:read", "observability:logs:read", "observability:traces:read",
+		"observability:connections:read", "observability:connections:write",
+		"audit:read",
+	},
+	"editor": {
+		"listeners:read", "listeners:write",
+		"upstreams:read", "upstreams:write",
+		"routes:read", "routes:write",
+		"plugins:read", "plugins:write",
+		"etp:read", "etp:write",
+		"tls:read", "tls:write",
+		"config:export", "config:import", "config:validate",
+		"changes:read", "changes:commit", "changes:pr:create", "changes:pr:comment",
+		"releases:read",
+		"observability:metrics:read", "observability:logs:read", "observability:traces:read",
+		"observability:connections:read",
+	},
+	"reviewer": {
+		"listeners:read", "upstreams:read", "routes:read", "plugins:read", "etp:read", "tls:read",
+		"config:export", "config:validate",
+		"changes:read", "changes:pr:comment", "changes:pr:review",
+		"releases:read",
+		"observability:metrics:read", "observability:logs:read", "observability:traces:read",
+		"observability:connections:read",
+		"audit:read",
+	},
+	"viewer": {
+		"listeners:read", "upstreams:read", "routes:read", "plugins:read", "etp:read", "tls:read",
+		"config:export",
+		"changes:read",
+		"releases:read",
+		"observability:metrics:read", "observability:logs:read", "observability:traces:read",
+		"observability:connections:read",
+	},
+	"sync-agent": {"releases:read"},
 }
 
 func LoadStaticToken(inline, filePath string) (string, error) {

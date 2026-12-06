@@ -13,11 +13,11 @@ func RegisterSyncRoutes(r *gin.Engine, svc *Service, syncAuth gin.HandlerFunc) {
 
 func RegisterAdminRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
 	h := NewHandler(svc)
-	v1.GET("/sync/status", mw.Admin, mw.Perm("release:read"), h.Status)
-	v1.POST("/sync/validate", mw.Admin, mw.Perm("config:read"), h.Validate)
+	v1.GET("/sync/status", mw.Admin, mw.Perm("releases:read"), h.Status)
+	v1.POST("/sync/validate", mw.Admin, mw.Perm("config:validate"), h.Validate)
 
 	rels := v1.Group("/releases", mw.Admin)
-	rels.GET("", mw.Perm("release:read"), h.ListReleases)
-	rels.GET("/:revision", mw.Perm("release:read"), h.GetRelease)
-	rels.POST("/:revision/rollback", mw.Perm("release:rollback"), h.RollbackRelease)
+	rels.GET("", mw.Perm("releases:read"), h.ListReleases)
+	rels.GET("/:revision", mw.Perm("releases:read"), h.GetRelease)
+	rels.POST("/:revision/rollback", mw.Perm("releases:rollback"), h.RollbackRelease)
 }

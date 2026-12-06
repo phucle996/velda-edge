@@ -136,23 +136,23 @@ func (s *Service) AuthenticateAdmin(c *gin.Context) (*Actor, error) {
 		}
 		if s.repo != nil {
 			hash := hashSessionToken(tok)
-			if cached, ok := s.cache.getToken(hash, "admin", now); ok {
+			if cached, ok := s.cache.getToken(hash, now); ok {
 				return &Actor{
 					ID:          cached.id,
 					Username:    "token:" + cached.name,
-					Role:        "admin",
-					Permissions: []string{"*"},
-					AuthType:    "admin_token",
+					Role:        cached.role,
+					Permissions: cached.permissions,
+					AuthType:    "api_token",
 				}, nil
 			}
-			if apiTok, err := s.repo.FindValidAPIToken(c.Request.Context(), hash, "admin"); err == nil && apiTok != nil {
+			if apiTok, err := s.repo.FindValidAPIToken(c.Request.Context(), hash); err == nil && apiTok != nil {
 				s.cache.putToken(hash, apiTok, now)
 				return &Actor{
 					ID:          apiTok.ID,
 					Username:    "token:" + apiTok.Name,
-					Role:        "admin",
-					Permissions: []string{"*"},
-					AuthType:    "admin_token",
+					Role:        apiTok.Role,
+					Permissions: apiTok.Permissions,
+					AuthType:    "api_token",
 				}, nil
 			}
 		}
@@ -216,26 +216,50 @@ func (s *Service) SyncMiddleware() gin.HandlerFunc {
 			tok = strings.TrimSpace(c.GetHeader("X-Velda-Sync-Token"))
 		}
 		if s.opts.SyncToken != "" && constantTimeEquals(tok, s.opts.SyncToken) {
-			setSyncActor(c, "sync-client", "sync-client")
+			setSyncActor(c, "sync-client", "sync-client", "sync-agent", []string{"releases:read"}, "sync_token")
 			c.Next()
 			return
 		}
 		if tok != "" && s.repo != nil {
 			hash := hashSessionToken(tok)
-			if cached, ok := s.cache.getToken(hash, "sync", now); ok {
-				setSyncActor(c, cached.id, "sync:"+cached.name)
+			if cached, ok := s.cache.getToken(hash, now); ok {
+				actor := Actor{
+					ID:          cached.id,
+					Username:    "token:" + cached.name,
+					Role:        cached.role,
+					Permissions: cached.permissions,
+					AuthType:    "api_token",
+				}
+				if !actor.HasPermission("releases:read") {
+					errx.Write(c, errx.Forbidden("forbidden", "token missing required permission: releases:read"))
+					c.Abort()
+					return
+				}
+				setSyncActor(c, actor.ID, actor.Username, actor.Role, actor.Permissions, actor.AuthType)
 				c.Next()
 				return
 			}
-			if apiTok, err := s.repo.FindValidAPIToken(c.Request.Context(), hash, "sync"); err == nil && apiTok != nil {
+			if apiTok, err := s.repo.FindValidAPIToken(c.Request.Context(), hash); err == nil && apiTok != nil {
 				s.cache.putToken(hash, apiTok, now)
-				setSyncActor(c, apiTok.ID, "sync:"+apiTok.Name)
+				actor := Actor{
+					ID:          apiTok.ID,
+					Username:    "token:" + apiTok.Name,
+					Role:        apiTok.Role,
+					Permissions: apiTok.Permissions,
+					AuthType:    "api_token",
+				}
+				if !actor.HasPermission("releases:read") {
+					errx.Write(c, errx.Forbidden("forbidden", "token missing required permission: releases:read"))
+					c.Abort()
+					return
+				}
+				setSyncActor(c, actor.ID, actor.Username, actor.Role, actor.Permissions, actor.AuthType)
 				c.Next()
 				return
 			}
 		}
-		if s.opts.SyncToken == "" {
-			setSyncActor(c, "sync-client", "sync-client")
+		if tok == "" && s.opts.SyncToken == "" {
+			setSyncActor(c, "sync-client", "sync-client", "sync-agent", []string{"releases:read"}, "sync_token")
 			c.Next()
 			return
 		}
@@ -244,8 +268,8 @@ func (s *Service) SyncMiddleware() gin.HandlerFunc {
 	}
 }
 
-func setSyncActor(c *gin.Context, id, username string) {
-	c.Set(ActorContextKey, Actor{ID: id, Username: username, Role: "sync", AuthType: "sync_token"})
+func setSyncActor(c *gin.Context, id, username, role string, perms []string, authType string) {
+	c.Set(ActorContextKey, Actor{ID: id, Username: username, Role: role, Permissions: perms, AuthType: authType})
 	c.Set(middleware.ActorIDContextKey, id)
 	c.Set(middleware.ActorNameContextKey, username)
 }

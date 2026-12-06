@@ -56,7 +56,7 @@ function SectionCard({
 
 export function RoutesPage() {
   const { can } = useAuth();
-  const canWrite = can('config:write');
+  const canWrite = can('routes:write');
   const [items, setItems] = useState<Route[]>([]);
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<SortState | null>(null);

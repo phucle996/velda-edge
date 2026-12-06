@@ -22,7 +22,7 @@ import {
 
 export function TLSPage() {
   const { can } = useAuth();
-  const canWrite = can('config:write');
+  const canWrite = can('tls:write');
   const [items, setItems] = useState<TLSProfile[]>([]);
   const [sort, setSort] = useState<SortState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<TLSProfile | null>(null);

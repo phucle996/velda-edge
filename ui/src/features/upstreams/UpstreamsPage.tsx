@@ -224,7 +224,7 @@ function NumInput({
 
 export function UpstreamsPage() {
   const { can } = useAuth();
-  const canWrite = can('config:write');
+  const canWrite = can('upstreams:write');
   const [items, setItems] = useState<Upstream[]>([]);
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<SortState | null>(null);

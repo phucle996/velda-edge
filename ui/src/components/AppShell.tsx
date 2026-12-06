@@ -34,6 +34,7 @@ interface NavGroup {
     label: string;
     icon: typeof LayoutDashboard;
     perm?: string;
+    anyPerm?: string[];
   }[];
 }
 
@@ -45,29 +46,29 @@ const NAV_GROUPS: NavGroup[] = [
   {
     label: 'Gateway Mesh (Draft)',
     items: [
-      { to: '/listeners', label: 'Listeners', icon: Radio },
-      { to: '/upstreams', label: 'Upstreams', icon: Server },
-      { to: '/routes', label: 'Routes', icon: RouteIcon },
-      { to: '/plugins', label: 'Plugins', icon: Puzzle },
-      { to: '/etps', label: 'ETP Transports', icon: Cable },
-      { to: '/tls', label: 'TLS / mTLS', icon: ShieldCheck },
+      { to: '/listeners', label: 'Listeners', icon: Radio, perm: 'listeners:read' },
+      { to: '/upstreams', label: 'Upstreams', icon: Server, perm: 'upstreams:read' },
+      { to: '/routes', label: 'Routes', icon: RouteIcon, perm: 'routes:read' },
+      { to: '/plugins', label: 'Plugins', icon: Puzzle, perm: 'plugins:read' },
+      { to: '/etps', label: 'ETP Transports', icon: Cable, perm: 'etp:read' },
+      { to: '/tls', label: 'TLS / mTLS', icon: ShieldCheck, perm: 'tls:read' },
     ],
   },
   {
     label: 'Observability',
     items: [
-      { to: '/obs/metrics', label: 'Metrics', icon: Activity, perm: 'obs:read' },
-      { to: '/obs/logs', label: 'Logs', icon: FileText, perm: 'obs:read' },
-      { to: '/obs/tracing', label: 'Tracing', icon: GitBranch, perm: 'obs:read' },
-      { to: '/obs/connections', label: 'Connections', icon: Plug, perm: 'obs:read' },
+      { to: '/obs/metrics', label: 'Metrics', icon: Activity, perm: 'observability:metrics:read' },
+      { to: '/obs/logs', label: 'Logs', icon: FileText, perm: 'observability:logs:read' },
+      { to: '/obs/tracing', label: 'Tracing', icon: GitBranch, perm: 'observability:traces:read' },
+      { to: '/obs/connections', label: 'Connections', icon: Plug, perm: 'observability:connections:read' },
     ],
   },
   {
     label: 'Administration',
     items: [
-      { to: '/changes', label: 'Change Requests', icon: GitPullRequest },
-      { to: '/releases', label: 'Releases', icon: History },
-      { to: '/config-ops', label: 'Declarative Config', icon: FileJson },
+      { to: '/changes', label: 'Change Requests', icon: GitPullRequest, perm: 'changes:read' },
+      { to: '/releases', label: 'Releases', icon: History, perm: 'releases:read' },
+      { to: '/config-ops', label: 'Declarative Config', icon: FileJson, anyPerm: ['config:export', 'config:import'] },
       { to: '/audit', label: 'Audit Logs', icon: ScrollText, perm: 'audit:read' },
       { to: '/access', label: 'Users & Access', icon: KeyRound },
     ],
@@ -167,7 +168,9 @@ export function AppShell() {
 
         <nav className="flex-1 overflow-y-auto py-3 px-2.5 space-y-4">
           {NAV_GROUPS.map((group) => {
-            const visible = group.items.filter((i) => !i.perm || can(i.perm));
+            const visible = group.items.filter(
+              (i) => (!i.perm || can(i.perm)) && (!i.anyPerm || i.anyPerm.some((p) => can(p))),
+            );
             if (visible.length === 0) return null;
             return (
               <div key={group.label}>

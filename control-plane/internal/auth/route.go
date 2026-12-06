@@ -19,28 +19,28 @@ func RegisterRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
 		authGrp.POST("/change-password", mw.Admin, h.ChangePassword)
 	}
 
-	users := v1.Group("/users", mw.Admin, mw.Perm("users:manage"))
+	users := v1.Group("/users", mw.Admin)
 	{
-		users.GET("", h.ListUsers)
-		users.POST("", h.CreateUser)
-		users.PUT("/:id", h.UpdateUser)
-		users.POST("/:id/reset-password", h.ResetUserPassword)
-		users.DELETE("/:id", h.DeleteUser)
+		users.GET("", mw.Perm("users:read"), h.ListUsers)
+		users.POST("", mw.Perm("users:write"), h.CreateUser)
+		users.PUT("/:id", mw.Perm("users:write"), h.UpdateUser)
+		users.POST("/:id/reset-password", mw.Perm("users:write"), h.ResetUserPassword)
+		users.DELETE("/:id", mw.Perm("users:write"), h.DeleteUser)
 	}
 
-	roles := v1.Group("/roles", mw.Admin, mw.Perm("roles:manage"))
+	roles := v1.Group("/roles", mw.Admin)
 	{
-		roles.GET("", h.ListRoles)
-		roles.GET("/permissions", h.ListPermissions)
-		roles.POST("", h.CreateRole)
-		roles.PUT("/:id", h.UpdateRole)
-		roles.DELETE("/:id", h.DeleteRole)
+		roles.GET("", mw.Perm("roles:read"), h.ListRoles)
+		roles.GET("/permissions", mw.Perm("roles:read"), h.ListPermissions)
+		roles.POST("", mw.Perm("roles:write"), h.CreateRole)
+		roles.PUT("/:id", mw.Perm("roles:write"), h.UpdateRole)
+		roles.DELETE("/:id", mw.Perm("roles:write"), h.DeleteRole)
 	}
 
-	tokens := v1.Group("/auth/tokens", mw.Admin, mw.Perm("users:manage"))
+	tokens := v1.Group("/auth/tokens", mw.Admin)
 	{
-		tokens.GET("", h.ListTokens)
-		tokens.POST("", h.CreateToken)
-		tokens.DELETE("/:id", h.DeleteToken)
+		tokens.GET("", mw.Perm("tokens:read"), h.ListTokens)
+		tokens.POST("", mw.Perm("tokens:write"), h.CreateToken)
+		tokens.DELETE("/:id", mw.Perm("tokens:write"), h.DeleteToken)
 	}
 }

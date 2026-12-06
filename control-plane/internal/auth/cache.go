@@ -16,8 +16,9 @@ type cachedSession struct {
 
 type cachedToken struct {
 	id             string
-	scope          string
 	name           string
+	role           string
+	permissions    []string
 	cachedUntil    time.Time
 	tokenExpiresAt *time.Time
 }
@@ -84,11 +85,11 @@ func (c *authCache) clearSessions() {
 	c.mu.Unlock()
 }
 
-func (c *authCache) getToken(tokenHash, scope string, now time.Time) (cachedToken, bool) {
+func (c *authCache) getToken(tokenHash string, now time.Time) (cachedToken, bool) {
 	c.mu.RLock()
 	entry, ok := c.tokens[tokenHash]
 	c.mu.RUnlock()
-	if !ok || entry.scope != scope || !now.Before(entry.cachedUntil) {
+	if !ok || !now.Before(entry.cachedUntil) {
 		return cachedToken{}, false
 	}
 	if entry.tokenExpiresAt != nil && !now.Before(*entry.tokenExpiresAt) {
@@ -105,11 +106,14 @@ func (c *authCache) putToken(tokenHash string, tok *APIToken, now time.Time) {
 	if !until.After(now) {
 		return
 	}
+	perms := make([]string, len(tok.Permissions))
+	copy(perms, tok.Permissions)
 	c.mu.Lock()
 	c.tokens[tokenHash] = cachedToken{
 		id:             tok.ID,
-		scope:          tok.Scope,
 		name:           tok.Name,
+		role:           tok.Role,
+		permissions:    perms,
 		cachedUntil:    until,
 		tokenExpiresAt: tok.ExpiresAt,
 	}
@@ -130,6 +134,7 @@ func (c *authCache) applyInvalidation(event string) {
 		c.deleteSessionsByUser(strings.TrimPrefix(event, "user:"))
 	case strings.HasPrefix(event, "role:"):
 		c.clearSessions()
+		c.clearTokens()
 	case strings.HasPrefix(event, "token:"):
 		c.clearTokens()
 	default:

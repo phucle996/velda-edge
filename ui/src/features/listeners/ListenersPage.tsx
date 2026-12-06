@@ -26,7 +26,7 @@ import {
 
 export function ListenersPage() {
   const { can } = useAuth();
-  const canWrite = can('config:write');
+  const canWrite = can('listeners:write');
   const [items, setItems] = useState<Listener[]>([]);
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<SortState | null>(null);

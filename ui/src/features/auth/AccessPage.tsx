@@ -14,7 +14,7 @@ import {
   Pencil,
   RotateCcw,
 } from 'lucide-react';
-import { apiRequest, formatRelativeTime } from '../../api/client';
+import { apiRequest, copyToClipboard, formatRelativeTime } from '../../api/client';
 import type { APIToken, ListResponse, Role, User } from '../../api/types';
 import { useAuth } from './AuthContext';
 import {
@@ -37,12 +37,55 @@ import {
 
 type TabKey = 'users' | 'roles' | 'tokens' | 'account';
 
+interface PermissionGroupDef {
+  label: string;
+  prefixes: string[];
+}
+
+const PERMISSION_GROUPS: PermissionGroupDef[] = [
+  {
+    label: 'GATEWAY CONFIGURATION',
+    prefixes: ['listeners:', 'upstreams:', 'routes:', 'plugins:', 'etp:', 'tls:', 'config:'],
+  },
+  {
+    label: 'CHANGE REQUESTS',
+    prefixes: ['changes:'],
+  },
+  {
+    label: 'RELEASES & DATA PLANE SYNC',
+    prefixes: ['releases:'],
+  },
+  {
+    label: 'OBSERVABILITY',
+    prefixes: ['observability:'],
+  },
+  {
+    label: 'AUDIT LOGS',
+    prefixes: ['audit:'],
+  },
+  {
+    label: 'USERS, ROLES & TOKENS (IAM)',
+    prefixes: ['users:', 'roles:', 'tokens:'],
+  },
+];
+
+function hasSyncPermission(perms: string[] | undefined): boolean {
+  if (!perms) return false;
+  return perms.includes('*') || perms.includes('releases:read') || perms.includes('release:read');
+}
+
 export function AccessPage() {
   const { user: currentUser, can } = useAuth();
-  const canUsers = can('users:manage');
-  const canRoles = can('roles:manage');
+  const canUsersRead = can('users:read');
+  const canUsersWrite = can('users:write');
+  const canRolesRead = can('roles:read');
+  const canRolesWrite = can('roles:write');
+  const canTokensRead = can('tokens:read');
+  const canTokensWrite = can('tokens:write');
 
-  const [tab, setTab] = useState<TabKey>(canUsers ? 'users' : canRoles ? 'roles' : 'account');
+  const [tab, setTab] = useState<TabKey>(
+    canUsersRead ? 'users' : canRolesRead ? 'roles' : canTokensRead ? 'tokens' : 'account',
+  );
   const [users, setUsers] = useState<User[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
   const [tokens, setTokens] = useState<APIToken[]>([]);
@@ -68,20 +111,18 @@ export function AccessPage() {
 
   const [deleteUserTarget, setDeleteUserTarget] = useState<User | null>(null);
 
-  /* Role Drawer */
   const [roleDrawerOpen, setRoleDrawerOpen] = useState(false);
   const [editingRole, setEditingRole] = useState<Role | null>(null);
   const [rName, setRName] = useState('');
   const [rDesc, setRDesc] = useState('');
-  const [rPerms, setRPerms] = useState<string[]>(['config:read', 'release:read']);
+  const [rPerms, setRPerms] = useState<string[]>(['listeners:read', 'upstreams:read', 'routes:read', 'releases:read']);
   const [deleteRoleTarget, setDeleteRoleTarget] = useState<Role | null>(null);
 
-  /* Token Drawer */
   const [tokenDrawerOpen, setTokenDrawerOpen] = useState(false);
   const [tName, setTName] = useState('');
-  const [tScope, setTScope] = useState<'sync' | 'admin'>('sync');
+  const [tRole, setTRole] = useState('sync-agent');
   const [tDays, setTDays] = useState('90');
-  const [issuedSecret, setIssuedSecret] = useState<{ name: string; scope: string; plain: string } | null>(null);
+  const [issuedSecret, setIssuedSecret] = useState<{ name: string; role: string; plain: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<APIToken | null>(null);
 
@@ -93,16 +134,24 @@ export function AccessPage() {
 
   const load = async () => {
     try {
+      const wantRoles = canRolesRead || canUsersWrite || canTokensWrite;
       const [uRes, rRes, pRes, tRes] = await Promise.all([
-        canUsers ? apiRequest<ListResponse<User>>('/api/v1/users') : Promise.resolve({ items: [], total: 0 }),
-        canRoles ? apiRequest<ListResponse<Role>>('/api/v1/roles') : Promise.resolve({ items: [], total: 0 }),
-        canRoles ? apiRequest<{ items: string[] }>('/api/v1/roles/permissions') : Promise.resolve({ items: [] }),
-        canUsers ? apiRequest<ListResponse<APIToken>>('/api/v1/auth/tokens') : Promise.resolve({ items: [], total: 0 }),
+        canUsersRead ? apiRequest<ListResponse<User>>('/api/v1/users') : Promise.resolve({ items: [], total: 0 }),
+        wantRoles
+          ? apiRequest<ListResponse<Role>>('/api/v1/roles').catch(() => ({ items: [], total: 0 }))
+          : Promise.resolve({ items: [], total: 0 }),
+        canRolesRead ? apiRequest<{ items: string[] }>('/api/v1/roles/permissions') : Promise.resolve({ items: [] }),
+        canTokensRead ? apiRequest<ListResponse<APIToken>>('/api/v1/auth/tokens') : Promise.resolve({ items: [], total: 0 }),
       ]);
+      const loadedRoles = rRes.items ?? [];
       setUsers(uRes.items ?? []);
-      setRoles(rRes.items ?? []);
+      setRoles(loadedRoles);
       setPermissions(pRes.items ?? []);
       setTokens(tRes.items ?? []);
+      if (loadedRoles.length > 0 && !loadedRoles.some((r) => r.name === tRole)) {
+        const defaultRole = loadedRoles.find((r) => r.name === 'sync-agent') ?? loadedRoles[0];
+        setTRole(defaultRole.name);
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load access control data');
     }
@@ -113,12 +162,20 @@ export function AccessPage() {
   }, []);
 
   const groupedPermissions = useMemo(() => {
-    const groups: Record<string, string[]> = {};
-    for (const p of permissions) {
-      const prefix = p.includes(':') ? p.split(':')[0] : 'other';
-      (groups[prefix] ??= []).push(p);
+    const claimed = new Set<string>();
+    const out: [string, string[]][] = [];
+    for (const def of PERMISSION_GROUPS) {
+      const matched = permissions.filter((p) => def.prefixes.some((pre) => p.startsWith(pre)));
+      if (matched.length > 0) {
+        matched.forEach((p) => claimed.add(p));
+        out.push([def.label, matched]);
+      }
     }
-    return Object.entries(groups);
+    const rest = permissions.filter((p) => !claimed.has(p));
+    if (rest.length > 0) {
+      out.push(['OTHER', rest]);
+    }
+    return out;
   }, [permissions]);
 
   const createUser = async () => {
@@ -184,7 +241,7 @@ export function AccessPage() {
     setEditingRole(null);
     setRName('');
     setRDesc('');
-    setRPerms(['config:read', 'release:read']);
+    setRPerms(['listeners:read', 'upstreams:read', 'routes:read', 'releases:read']);
     setRoleDrawerOpen(true);
   };
 
@@ -237,14 +294,14 @@ export function AccessPage() {
         method: 'POST',
         body: {
           name: tName.trim(),
-          scope: tScope,
+          role: tRole,
           expires_in_days: Number.isFinite(days) && days > 0 ? days : 0,
         },
       });
-      setIssuedSecret({ name: res.token.name, scope: res.token.scope, plain: res.plain });
+      setIssuedSecret({ name: res.token.name, role: res.token.role, plain: res.plain });
       setTokenDrawerOpen(false);
       setTName('');
-      toast.success(`Issued ${res.token.scope} token "${res.token.name}"`);
+      toast.success(`Issued "${res.token.role}" token "${res.token.name}"`);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to issue token');
@@ -264,9 +321,14 @@ export function AccessPage() {
   };
 
   const copyPlain = async (val: string) => {
-    await navigator.clipboard.writeText(val);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+    const ok = await copyToClipboard(val);
+    if (ok) {
+      setCopied(true);
+      toast.success('Copied token to clipboard');
+      setTimeout(() => setCopied(false), 1800);
+    } else {
+      toast.error('Copy failed — please select and copy the token manually');
+    }
   };
 
   const handlePasswordChange = async (e: FormEvent) => {
@@ -300,25 +362,41 @@ export function AccessPage() {
     setRPerms((prev) => (prev.includes(p) ? prev.filter((x) => x !== p) : [...prev, p]));
   };
 
+  const toggleGroupPerms = (perms: string[]) => {
+    const allSelected = perms.every((p) => rPerms.includes(p));
+    if (allSelected) {
+      setRPerms((prev) => prev.filter((p) => !perms.includes(p)));
+    } else {
+      setRPerms((prev) => Array.from(new Set([...prev, ...perms])));
+    }
+  };
+
   return (
     <div className="space-y-4">
       <PageHeader
         title="Users & Access Control (RBAC)"
-        subtitle="Manage operator accounts, fine-grained role permissions, and least-privilege Admin / Sync bearer tokens"
+        subtitle="Manage operator accounts, granular role permissions, and RBAC-scoped API / Data Plane sync tokens"
         actions={
           <>
-            {tab === 'users' && canUsers && (
+            {tab === 'users' && canUsersWrite && (
               <Button variant="primary" onClick={() => setUserCreateOpen(true)}>
                 <UserPlus className="w-3.5 h-3.5" /> New User
               </Button>
             )}
-            {tab === 'roles' && canRoles && (
+            {tab === 'roles' && canRolesWrite && (
               <Button variant="primary" onClick={openCreateRole}>
                 <Plus className="w-3.5 h-3.5" /> New Role
               </Button>
             )}
-            {tab === 'tokens' && canUsers && (
-              <Button variant="primary" onClick={() => setTokenDrawerOpen(true)}>
+            {tab === 'tokens' && canTokensWrite && (
+              <Button
+                variant="primary"
+                onClick={() => {
+                  const defaultRole = roles.find((r) => r.name === 'sync-agent') ?? roles[0];
+                  if (defaultRole) setTRole(defaultRole.name);
+                  setTokenDrawerOpen(true);
+                }}
+              >
                 <KeyRound className="w-3.5 h-3.5" /> Issue Token
               </Button>
             )}
@@ -330,9 +408,9 @@ export function AccessPage() {
         active={tab}
         onChange={setTab}
         tabs={[
-          { key: 'users', label: 'Users', icon: Users, count: users.length, visible: canUsers },
-          { key: 'roles', label: 'Roles & Permissions', icon: Shield, count: roles.length, visible: canRoles },
-          { key: 'tokens', label: 'API Tokens', icon: KeyRound, count: tokens.length, visible: canUsers },
+          { key: 'users', label: 'Users', icon: Users, count: users.length, visible: canUsersRead },
+          { key: 'roles', label: 'Roles & Permissions', icon: Shield, count: roles.length, visible: canRolesRead },
+          { key: 'tokens', label: 'API Tokens', icon: KeyRound, count: tokens.length, visible: canTokensRead },
           { key: 'account', label: 'My Account', icon: UserCog, visible: true },
         ]}
       />
@@ -341,7 +419,7 @@ export function AccessPage() {
         <div className="rounded-md border border-[#FF9830]/40 bg-[#FF9830]/10 p-4 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <div className="text-[13px] font-semibold text-amber-900 dark:text-[#FF9830]">
-              Copy your new {issuedSecret.scope} token "{issuedSecret.name}" now — it will not be shown again
+              Copy your new "{issuedSecret.role}" token "{issuedSecret.name}" now — it will not be shown again
             </div>
             <Button size="sm" variant="ghost" onClick={() => setIssuedSecret(null)}>
               Dismiss
@@ -359,7 +437,7 @@ export function AccessPage() {
         </div>
       )}
 
-      {tab === 'users' && canUsers && (
+      {tab === 'users' && canUsersRead && (
         <Panel title="Operator Accounts">
           {users.length === 0 ? (
             <EmptyState icon={<Users className="h-5 w-5" />} title="No users found" />
@@ -407,7 +485,7 @@ export function AccessPage() {
                       <span className="text-[11.5px] text-slate-400 dark:text-[#8E95A5]">
                         Protected · manage in My Account
                       </span>
-                    ) : (
+                    ) : canUsersWrite ? (
                       <div className="flex items-center gap-1.5">
                         <Button
                           size="sm"
@@ -437,6 +515,8 @@ export function AccessPage() {
                           </>
                         )}
                       </div>
+                    ) : (
+                      <span className="text-[11.5px] text-slate-400 dark:text-[#8E95A5]">Read-only</span>
                     )}
                   </td>
                 </tr>
@@ -447,7 +527,7 @@ export function AccessPage() {
         </Panel>
       )}
 
-      {tab === 'roles' && canRoles && (
+      {tab === 'roles' && canRolesRead && (
         <Panel title="RBAC Roles & Permissions">
           <Table
             sort={roleSort}
@@ -489,7 +569,7 @@ export function AccessPage() {
                   </div>
                 </td>
                 <td className="py-2.5 px-3 flex items-center gap-1.5">
-                  {!r.is_system && (
+                  {!r.is_system && canRolesWrite && (
                     <>
                       <Button size="sm" onClick={() => openEditRole(r)}>
                         <Pencil className="w-3 h-3" />
@@ -506,16 +586,16 @@ export function AccessPage() {
         </Panel>
       )}
 
-      {tab === 'tokens' && canUsers && (
+      {tab === 'tokens' && canTokensRead && (
         <Panel
           title="API & Sync Bearer Tokens"
-          subtitle="Use scope=sync tokens in velda-sync (VELDA_SYNC_TOKEN) on the dedicated Sync port, or scope=admin for CI/CD automation"
+          subtitle="Any token assigned a role with releases:read can authenticate Data Plane velda-sync against the Sync port."
         >
           {tokens.length === 0 ? (
             <EmptyState
               icon={<KeyRound className="h-5 w-5" />}
               title="No DB-issued tokens yet"
-              description="Click 'Issue Token' to mint a revocable sync or admin bearer token."
+              description="Click 'Issue Token' to mint a revocable RBAC bearer token."
             />
           ) : (
             <Table
@@ -523,7 +603,7 @@ export function AccessPage() {
               onSort={setTokenSort}
               headers={[
                 { label: 'Name', sortKey: 'name' },
-                { label: 'Scope', sortKey: 'scope' },
+                { label: 'Role', sortKey: 'role' },
                 { label: 'Prefix', sortKey: 'prefix' },
                 { label: 'Created By', sortKey: 'by' },
                 { label: 'Expires', sortKey: 'expires' },
@@ -533,32 +613,45 @@ export function AccessPage() {
             >
               {sortRows(tokens, tokenSort, {
                 name: (t) => t.name,
-                scope: (t) => t.scope,
+                role: (t) => t.role,
                 prefix: (t) => t.prefix,
                 by: (t) => t.created_by,
                 expires: (t) => (t.expires_at ? Date.parse(t.expires_at) : Number.MAX_SAFE_INTEGER),
                 used: (t) => (t.last_used_at ? Date.parse(t.last_used_at) : 0),
-              }).map((tok) => (
-                <tr key={tok.id} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
-                  <td className="py-2.5 px-3 font-medium text-[#24292E] dark:text-[#F0F2F5]">{tok.name}</td>
-                  <td className="py-2.5 px-3">
-                    <Badge tone={tok.scope === 'sync' ? 'emerald' : 'amber'}>{tok.scope}</Badge>
-                  </td>
-                  <td className="py-2.5 px-3 mono text-[12px]">{tok.prefix}…</td>
-                  <td className="py-2.5 px-3 mono text-[12px]">{tok.created_by}</td>
-                  <td className="py-2.5 px-3 text-slate-500 dark:text-[#8E95A5]">
-                    {tok.expires_at ? new Date(tok.expires_at).toLocaleDateString() : 'Never'}
-                  </td>
-                  <td className="py-2.5 px-3 text-slate-500 dark:text-[#8E95A5]">
-                    {formatRelativeTime(tok.last_used_at)}
-                  </td>
-                  <td className="py-2.5 px-3">
-                    <Button size="sm" variant="danger" onClick={() => setRevokeTarget(tok)}>
-                      <Trash2 className="w-3.5 h-3.5" /> Revoke
-                    </Button>
-                  </td>
-                </tr>
-              ))}
+              }).map((tok) => {
+                const perms = tok.permissions ?? [];
+                const canSync = hasSyncPermission(perms);
+                const permLabel = perms.includes('*')
+                  ? 'all'
+                  : `${perms.length} ${perms.length === 1 ? 'perm' : 'perms'}`;
+                return (
+                  <tr key={tok.id} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
+                    <td className="py-2.5 px-3 font-medium text-[#24292E] dark:text-[#F0F2F5]">{tok.name}</td>
+                    <td className="py-2.5 px-3">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge tone={tok.role === 'admin' ? 'amber' : 'blue'}>{tok.role}</Badge>
+                        <span className="text-[11px] mono text-slate-500 dark:text-[#8E95A5]">{permLabel}</span>
+                        {canSync && <Badge tone="emerald">DP Sync ✓</Badge>}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 mono text-[12px]">{tok.prefix}…</td>
+                    <td className="py-2.5 px-3 mono text-[12px]">{tok.created_by}</td>
+                    <td className="py-2.5 px-3 text-slate-500 dark:text-[#8E95A5]">
+                      {tok.expires_at ? new Date(tok.expires_at).toLocaleDateString() : 'Never'}
+                    </td>
+                    <td className="py-2.5 px-3 text-slate-500 dark:text-[#8E95A5]">
+                      {formatRelativeTime(tok.last_used_at)}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      {canTokensWrite && (
+                        <Button size="sm" variant="danger" onClick={() => setRevokeTarget(tok)}>
+                          <Trash2 className="w-3.5 h-3.5" /> Revoke
+                        </Button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </Table>
           )}
         </Panel>
@@ -739,36 +832,63 @@ export function AccessPage() {
         </div>
 
         <div className="space-y-3 pt-1">
-          <div className="text-xs font-semibold text-[#24292E] dark:text-[#F0F2F5]">Permission Matrix</div>
-          {groupedPermissions.map(([group, perms]) => (
-            <div
-              key={group}
-              className="rounded border border-[#DCE1E7] dark:border-[#2C3235] p-3 space-y-2"
-            >
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-[#8E95A5]">
-                {group}
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                {perms.map((p) => (
-                  <label
-                    key={p}
-                    className="flex items-center gap-2 rounded bg-slate-50 dark:bg-[#111217] px-2.5 py-1.5 text-xs cursor-pointer"
-                  >
-                    <input type="checkbox" checked={rPerms.includes(p)} onChange={() => togglePerm(p)} />
-                    <span className="mono">{p}</span>
-                  </label>
-                ))}
-              </div>
+          <div className="flex items-center justify-between">
+            <div className="text-xs font-semibold text-[#24292E] dark:text-[#F0F2F5]">
+              Permission Matrix ({rPerms.length} / {permissions.length} selected)
             </div>
-          ))}
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant="ghost" onClick={() => setRPerms([...permissions])}>
+                Select All
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setRPerms([])}>
+                Clear All
+              </Button>
+            </div>
+          </div>
+          {groupedPermissions.map(([group, perms]) => {
+            const selectedCount = perms.filter((p) => rPerms.includes(p)).length;
+            const allSelected = selectedCount === perms.length;
+            return (
+              <div
+                key={group}
+                className="rounded border border-[#DCE1E7] dark:border-[#2C3235] p-3 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-[#8E95A5]">
+                    {group}{' '}
+                    <span className="mono font-normal">
+                      ({selectedCount}/{perms.length})
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => toggleGroupPerms(perms)}
+                    className="text-[11px] font-medium text-[#3871DC] dark:text-[#5794F2] hover:underline cursor-pointer"
+                  >
+                    {allSelected ? 'Clear' : 'Select All'}
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {perms.map((p) => (
+                    <label
+                      key={p}
+                      className="flex items-center gap-2 rounded bg-slate-50 dark:bg-[#111217] px-2.5 py-1.5 text-xs cursor-pointer"
+                    >
+                      <input type="checkbox" checked={rPerms.includes(p)} onChange={() => togglePerm(p)} />
+                      <span className="mono truncate">{p}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
         </div>
       </Drawer>
 
-      {/* Issue Token Drawer */}
       <Drawer
         open={tokenDrawerOpen}
         onClose={() => setTokenDrawerOpen(false)}
-        title="Issue API / Sync Bearer Token"
+        title="Issue RBAC API / Sync Bearer Token"
         width="max-w-md"
         footer={
           <>
@@ -782,10 +902,17 @@ export function AccessPage() {
         <Field label="Token Name" required>
           <Input value={tName} onChange={(e) => setTName(e.target.value)} placeholder="velda-gw-prod-1" />
         </Field>
-        <Field label="Scope">
-          <Select value={tScope} onChange={(e) => setTScope(e.target.value as 'sync' | 'admin')}>
-            <option value="sync">sync (velda-sync snapshot port only)</option>
-            <option value="admin">admin (full Control Plane Admin API)</option>
+        <Field
+          label="Role"
+          hint="Any token assigned a role with releases:read can authenticate Data Plane velda-sync against the Sync port."
+          required
+        >
+          <Select value={tRole} onChange={(e) => setTRole(e.target.value)}>
+            {roles.map((r) => (
+              <option key={r.name} value={r.name}>
+                {r.description ? `${r.name} — ${r.description}` : r.name}
+              </option>
+            ))}
           </Select>
         </Field>
         <Field label="Expires In (Days)" hint="0 = never expires">

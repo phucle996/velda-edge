@@ -32,7 +32,8 @@ export interface Role {
 export interface APIToken {
   id: string;
   name: string;
-  scope: 'admin' | 'sync';
+  role: string;
+  permissions: string[];
   prefix: string;
   created_by: string;
   expires_at?: string | null;

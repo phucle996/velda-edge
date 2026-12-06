@@ -10,7 +10,9 @@ type ConfigTab = 'export' | 'import';
 
 export function ConfigOpsPage() {
   const { can } = useAuth();
-  const [tab, setTab] = useState<ConfigTab>('export');
+  const canExport = can('config:export');
+  const canImport = can('config:import');
+  const [tab, setTab] = useState<ConfigTab>(canExport ? 'export' : 'import');
   const [includeReleases, setIncludeReleases] = useState(false);
   const [exported, setExported] = useState('');
   const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
@@ -79,8 +81,8 @@ export function ConfigOpsPage() {
         active={tab}
         onChange={setTab}
         tabs={[
-          { key: 'export', label: 'Export & Backup', icon: Download },
-          { key: 'import', label: 'Import Into Draft', icon: Upload },
+          { key: 'export', label: 'Export & Backup', icon: Download, visible: canExport },
+          { key: 'import', label: 'Import Into Draft', icon: Upload, visible: canImport },
         ]}
       />
 
@@ -132,7 +134,7 @@ export function ConfigOpsPage() {
               </Select>
             </Field>
             <JsonEditor label="Bundle Payload (JSON)" value={importPayload} onChange={setImportPayload} rows={16} />
-            {can('config:write') && (
+            {canImport && (
               <div className="flex justify-end">
                 <Button variant="amber" onClick={() => void importNow()} disabled={busy}>
                   <Upload className="w-3.5 h-3.5" /> Import Into Draft

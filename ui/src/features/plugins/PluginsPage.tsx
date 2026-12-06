@@ -26,7 +26,7 @@ const PHASES = ['all', 'pre_route', 'pre_upstream', 'post_response', 'background
 
 export function PluginsPage() {
   const { can } = useAuth();
-  const canWrite = can('config:write');
+  const canWrite = can('plugins:write');
   const [items, setItems] = useState<Plugin[]>([]);
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<SortState | null>(null);

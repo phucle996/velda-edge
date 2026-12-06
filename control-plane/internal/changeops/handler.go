@@ -203,6 +203,15 @@ func (h *Handler) RejectPR(c *gin.Context) {
 	c.JSON(http.StatusOK, pr)
 }
 
+func (h *Handler) RebasePR(c *gin.Context) {
+	item, err := h.svc.RebasePR(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, item)
+}
+
 func (h *Handler) MergePR(c *gin.Context) {
 	pr, rel, err := h.svc.MergePR(c.Request.Context(), c.Param("id"), auth.ActorFromContext(c))
 	if err != nil {

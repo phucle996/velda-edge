@@ -11,6 +11,43 @@ interface AuthContextValue {
   can: (perm: string) => boolean;
 }
 
+const LEGACY_ALIASES: Record<string, string[]> = {
+  'listeners:read': ['config:read'],
+  'listeners:write': ['config:write'],
+  'upstreams:read': ['config:read'],
+  'upstreams:write': ['config:write'],
+  'routes:read': ['config:read'],
+  'routes:write': ['config:write'],
+  'plugins:read': ['config:read'],
+  'plugins:write': ['config:write'],
+  'etp:read': ['config:read'],
+  'etp:write': ['config:write'],
+  'tls:read': ['config:read'],
+  'tls:write': ['config:write'],
+  'config:export': ['config:read'],
+  'config:validate': ['config:read'],
+  'config:import': ['config:write'],
+  'changes:read': ['config:read'],
+  'changes:commit': ['change:create'],
+  'changes:pr:create': ['change:create'],
+  'changes:pr:comment': ['config:read', 'change:create', 'change:review'],
+  'changes:pr:review': ['change:review'],
+  'changes:pr:merge': ['change:merge'],
+  'releases:read': ['release:read'],
+  'releases:rollback': ['release:rollback'],
+  'observability:metrics:read': ['obs:read'],
+  'observability:logs:read': ['obs:read'],
+  'observability:traces:read': ['obs:read'],
+  'observability:connections:read': ['obs:read'],
+  'observability:connections:write': ['obs:write'],
+  'users:read': ['users:manage'],
+  'users:write': ['users:manage'],
+  'tokens:read': ['users:manage'],
+  'tokens:write': ['users:manage'],
+  'roles:read': ['roles:manage'],
+  'roles:write': ['roles:manage'],
+};
+
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -53,7 +90,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const can = (perm: string) => {
     if (!user) return false;
     if (user.role === 'admin' || user.auth_type === 'admin_token') return true;
-    return user.permissions.includes('*') || user.permissions.includes(perm);
+    if (user.permissions.includes('*') || user.permissions.includes(perm)) return true;
+    const aliases = LEGACY_ALIASES[perm];
+    return aliases ? aliases.some((a) => user.permissions.includes(a)) : false;
   };
 
   return (

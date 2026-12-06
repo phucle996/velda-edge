@@ -23,7 +23,7 @@ import {
 
 export function ETPsPage() {
   const { can } = useAuth();
-  const canWrite = can('config:write');
+  const canWrite = can('etp:write');
   const [items, setItems] = useState<ETP[]>([]);
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<SortState | null>(null);

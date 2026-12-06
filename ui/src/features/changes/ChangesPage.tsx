@@ -50,9 +50,11 @@ type CommitEditorTab = 'edit' | 'diff';
 
 export function ChangesPage() {
   const { can } = useAuth();
-  const canCreate = can('change:create');
-  const canReview = can('change:review');
-  const canMerge = can('change:merge');
+  const canCommit = can('changes:commit');
+  const canCreatePR = can('changes:pr:create');
+  const canComment = can('changes:pr:comment');
+  const canReview = can('changes:pr:review');
+  const canMerge = can('changes:pr:merge');
 
   const [tab, setTab] = useState<MainTab>('prs');
   const [statusFilter, setStatusFilter] = useState<string>('');
@@ -60,6 +62,7 @@ export function ChangesPage() {
   const [commits, setCommits] = useState<ChangeCommit[]>([]);
   const [prSort, setPrSort] = useState<SortState | null>(null);
   const [commitSort, setCommitSort] = useState<SortState | null>(null);
+  const [selectedCommitIds, setSelectedCommitIds] = useState<string[]>([]);
   const [draftDiff, setDraftDiff] = useState<DiffSummary | null>(null);
   const [draftDiffSummary, setDraftDiffSummary] = useState('');
   const [draftDiffError, setDraftDiffError] = useState<string | null>(null);
@@ -154,11 +157,12 @@ export function ChangesPage() {
           commit_ids: isBundle ? prCommitIds : [],
         },
       });
-      toast.success(`Opened Change Request ${created.id}`);
+      toast.success(`Created Pull Request ${created.id}`);
       setPrDrawerOpen(false);
       setPrTitle('');
       setPrDesc('');
       setPrCommitIds([]);
+      setSelectedCommitIds([]);
       setTab('prs');
       await load();
       await openPRDetail(created.id);
@@ -234,6 +238,7 @@ export function ChangesPage() {
         method: 'DELETE',
       });
       toast.success(`Deleted commit ${deleteCommitTarget.id}`);
+      setSelectedCommitIds((prev) => prev.filter((id) => id !== deleteCommitTarget.id));
       setDeleteCommitTarget(null);
       await load();
     } catch (err) {
@@ -291,6 +296,56 @@ export function ChangesPage() {
     }
   };
 
+  const handleRebase = async () => {
+    if (!activePR) return;
+    setActionBusy(true);
+    try {
+      const updated = await apiRequest<ChangeRequestDetail>(
+        `/api/v1/changes/prs/${encodeURIComponent(activePR.id)}/rebase`,
+        { method: 'POST' },
+      );
+      setActivePR(updated);
+      toast.success(`Rebased ${activePR.id} onto rev #${updated.base_revision}`);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Rebase failed');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const toggleCommitSelection = (cid: string) => {
+    setSelectedCommitIds((prev) =>
+      prev.includes(cid) ? prev.filter((x) => x !== cid) : [...prev, cid],
+    );
+  };
+
+  const allCommitsSelected =
+    commits.length > 0 && commits.every((c) => selectedCommitIds.includes(c.id));
+
+  const toggleSelectAllCommits = () => {
+    if (allCommitsSelected) {
+      setSelectedCommitIds([]);
+    } else {
+      setSelectedCommitIds(commits.map((c) => c.id));
+    }
+  };
+
+  const openCreatePRDrawer = (explicitCommitIds?: string[]) => {
+    const cids = explicitCommitIds ?? selectedCommitIds;
+    setPrCommitIds(cids);
+    if (cids.length === 1) {
+      const match = commits.find((c) => c.id === cids[0]);
+      setPrTitle(match?.message ?? '');
+    } else if (cids.length > 1) {
+      setPrTitle(`Bundle ${cids.length} commits`);
+    } else {
+      setPrTitle('');
+    }
+    setPrDesc('');
+    setPrDrawerOpen(true);
+  };
+
   const handleMerge = async () => {
     if (!activePR) return;
     setActionBusy(true);
@@ -321,7 +376,7 @@ export function ChangesPage() {
             <Button onClick={() => void load()}>
               <RefreshCw className="w-3.5 h-3.5" /> Refresh
             </Button>
-            {canCreate && (
+            {canCommit && (
               <Button
                 variant="secondary"
                 onClick={() => {
@@ -333,18 +388,16 @@ export function ChangesPage() {
                 <GitCommitHorizontal className="w-3.5 h-3.5" /> New Commit
               </Button>
             )}
-            {canCreate && (
+            {canCreatePR && (
               <Button
                 variant="amber"
-                onClick={() => {
-                  setPrCommitIds([]);
-                  setPrTitle('');
-                  setPrDesc('');
-                  setPrDrawerOpen(true);
-                }}
-                disabled={Boolean(draftDiffError)}
+                onClick={() => openCreatePRDrawer()}
+                disabled={selectedCommitIds.length === 0 && Boolean(draftDiffError)}
               >
-                <GitPullRequest className="w-3.5 h-3.5" /> Open Release PR
+                <GitPullRequest className="w-3.5 h-3.5" />
+                {selectedCommitIds.length > 0
+                  ? `Create Pull Request (${selectedCommitIds.length})`
+                  : 'Create Pull Request'}
               </Button>
             )}
           </>
@@ -361,27 +414,35 @@ export function ChangesPage() {
       />
 
       {tab === 'prs' ? (
-        <div className="space-y-4">
-          <Panel
-            title="Working Draft vs Active Release Diff"
-            subtitle={draftDiffSummary || (draftDiff ? `Base rev #${draftDiff.base_revision}` : '')}
-          >
-            {draftDiffError ? (
-              <div className="rounded border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-[#FF7383]">
-                Working Draft validation error (fix before opening PR): {draftDiffError}
+        <div className="space-y-3">
+          {draftDiffError && (
+            <div className="flex items-center justify-between gap-3 rounded-md border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-700 dark:text-[#FF7383]">
+              <span>Working Draft validation error (fix before creating a draft PR): {draftDiffError}</span>
+            </div>
+          )}
+          {!draftDiffError && draftDiff?.has_changes && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[#FF9830]/35 bg-[#FF9830]/10 px-3.5 py-2 text-xs">
+              <div className="flex items-center gap-2 text-amber-900 dark:text-[#FF9830]">
+                <FileDiff className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  Unpublished Working Draft changes vs rev #{draftDiff.base_revision}:{' '}
+                  <strong className="mono">
+                    +{draftDiff.added} ~{draftDiff.modified} -{draftDiff.removed}
+                  </strong>
+                  {draftDiffSummary && (
+                    <span className="ml-2 text-slate-500 dark:text-[#8E95A5] mono">
+                      ({draftDiffSummary})
+                    </span>
+                  )}
+                </span>
               </div>
-            ) : draftDiff ? (
-              <SpecDiffView
-                diff={{
-                  added: draftDiff.added,
-                  modified: draftDiff.modified,
-                  removed: draftDiff.removed,
-                  items: draftDiff.items ?? [],
-                }}
-                emptyText={`Working Draft matches Active Release (rev #${draftDiff.base_revision}).`}
-              />
-            ) : null}
-          </Panel>
+              {canCreatePR && (
+                <Button size="sm" variant="amber" onClick={() => openCreatePRDrawer([])}>
+                  <GitPullRequest className="h-3.5 w-3.5" /> Create Pull Request
+                </Button>
+              )}
+            </div>
+          )}
 
           <Panel
             title="Pull Requests"
@@ -487,7 +548,26 @@ export function ChangesPage() {
       ) : (
         <Panel
           title="Private Declarative Commits"
-          subtitle="Stage declarative 6-domain JSON bundles, preview Unified/Split diff against live state, and open a commit_bundle PR"
+          subtitle="Select one or more commits and click Create Pull Request in the top-right corner to bundle them into a PR."
+          actions={
+            commits.length > 0 && (
+              <div className="flex items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-[#CCCCDC] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={allCommitsSelected}
+                    onChange={toggleSelectAllCommits}
+                  />
+                  <span>Select all</span>
+                </label>
+                {selectedCommitIds.length > 0 && (
+                  <Button size="sm" variant="ghost" onClick={() => setSelectedCommitIds([])}>
+                    Clear ({selectedCommitIds.length})
+                  </Button>
+                )}
+              </div>
+            )
+          }
         >
           {commits.length === 0 ? (
             <EmptyState
@@ -495,7 +575,7 @@ export function ChangesPage() {
               title="No commits saved yet"
               description="Create a declarative commit by forking the current draft or pasting JSON."
               action={
-                canCreate && (
+                canCommit && (
                   <Button variant="primary" size="sm" onClick={() => setCommitDrawerOpen(true)}>
                     <Plus className="h-3.5 w-3.5" /> New Commit
                   </Button>
@@ -507,6 +587,7 @@ export function ChangesPage() {
               sort={commitSort}
               onSort={setCommitSort}
               headers={[
+                '',
                 { label: 'Commit', sortKey: 'message' },
                 { label: 'Mode', sortKey: 'mode' },
                 { label: 'Summary', sortKey: 'summary' },
@@ -521,8 +602,29 @@ export function ChangesPage() {
                 summary: (c) => c.summary,
                 author: (c) => c.author_name,
                 created: (c) => Date.parse(c.created_at),
-              }).map((c) => (
-                <tr key={c.id} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
+              }).map((c) => {
+                const checked = selectedCommitIds.includes(c.id);
+                return (
+                <tr
+                  key={c.id}
+                  onClick={() => toggleCommitSelection(c.id)}
+                  className={
+                    checked
+                      ? 'bg-[#FF780A]/8 hover:bg-[#FF780A]/12 cursor-pointer'
+                      : 'hover:bg-slate-50 dark:hover:bg-[#22252B]/60 cursor-pointer'
+                  }
+                >
+                  <td
+                    className="py-2.5 pl-3 pr-1 w-8"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <input
+                      type="checkbox"
+                      aria-label={`Select commit ${c.id}`}
+                      checked={checked}
+                      onChange={() => toggleCommitSelection(c.id)}
+                    />
+                  </td>
                   <td className="py-2.5 px-3">
                     <div className="font-medium text-[#24292E] dark:text-[#F0F2F5]">{c.message}</div>
                     <div className="text-[11px] mono text-slate-500 dark:text-[#8E95A5]">
@@ -537,50 +639,44 @@ export function ChangesPage() {
                   <td className="py-2.5 px-3 text-slate-500 dark:text-[#8E95A5]">
                     {formatRelativeTime(c.created_at)}
                   </td>
-                  <td className="py-2.5 px-3 flex items-center gap-1.5">
+                  <td
+                    className="py-2.5 px-3 flex items-center gap-1.5"
+                    onClick={(e) => e.stopPropagation()}
+                  >
                     <Button size="sm" onClick={() => void openInspectCommit(c)}>
                       <FileDiff className="w-3.5 h-3.5" /> Diff
                     </Button>
-                    {canCreate && (
-                      <>
-                        <Button
-                          size="sm"
-                          variant="amber"
-                          onClick={() => {
-                            setPrCommitIds([c.id]);
-                            setPrTitle(c.message);
-                            setPrDesc('');
-                            setPrDrawerOpen(true);
-                          }}
-                        >
-                          <GitPullRequest className="w-3.5 h-3.5" /> Open PR
-                        </Button>
-                        <Button size="sm" variant="danger" onClick={() => setDeleteCommitTarget(c)}>
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </Button>
-                      </>
+                    {canCommit && (
+                      <Button size="sm" variant="danger" onClick={() => setDeleteCommitTarget(c)}>
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </Button>
                     )}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </Table>
           )}
         </Panel>
       )}
 
-      {/* Drawer 1: Open PR */}
+      {/* Drawer 1: Create Pull Request */}
       <Drawer
         open={prDrawerOpen}
         onClose={() => setPrDrawerOpen(false)}
-        title={prCommitIds.length > 0 ? 'Open Commit Bundle PR' : 'Open Release Change Request (PR)'}
-        subtitle={prCommitIds.length > 0 ? `Commits: ${prCommitIds.join(', ')}` : 'Snapshot of current Working Draft'}
-        width="max-w-lg"
+        title={prCommitIds.length > 0 ? `Create Pull Request (${prCommitIds.length} commit${prCommitIds.length > 1 ? 's' : ''})` : 'Create Pull Request (Working Draft)'}
+        subtitle={
+          prCommitIds.length > 0
+            ? `Bundling commits: ${prCommitIds.join(', ')}`
+            : draftDiffSummary || 'Snapshot of current Working Draft'
+        }
+        width={prCommitIds.length > 0 ? 'max-w-xl' : 'max-w-3xl'}
         footer={
           <>
             <Button onClick={() => setPrDrawerOpen(false)}>Cancel</Button>
             <Button variant="amber" onClick={() => void handleCreatePR()} disabled={prCreating}>
               <GitPullRequest className="h-3.5 w-3.5" />
-              {prCreating ? 'Opening…' : 'Open Pull Request'}
+              {prCreating ? 'Creating…' : 'Create Pull Request'}
             </Button>
           </>
         }
@@ -594,12 +690,51 @@ export function ChangesPage() {
         </Field>
         <Field label="Description">
           <Textarea
-            rows={4}
+            rows={3}
             value={prDesc}
             onChange={(e) => setPrDesc(e.target.value)}
             placeholder="Describe traffic impact, validation notes, and rollback plan…"
           />
         </Field>
+        {prCommitIds.length > 0 ? (
+          <div className="rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/60 dark:bg-[#111217]/60 p-3 space-y-2">
+            <div className="text-[11.5px] font-semibold text-[#24292E] dark:text-[#F0F2F5]">
+              Included Commits ({prCommitIds.length})
+            </div>
+            <div className="space-y-1.5">
+              {prCommitIds.map((cid) => {
+                const c = commits.find((x) => x.id === cid);
+                return (
+                  <div key={cid} className="flex items-center justify-between text-xs gap-2">
+                    <span className="font-medium text-[#24292E] dark:text-[#F0F2F5] truncate">
+                      {c?.message ?? cid}
+                    </span>
+                    <span className="mono text-[11px] text-slate-500 dark:text-[#8E95A5] shrink-0">
+                      {cid} · {c?.mode ?? 'merge'}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          draftDiff && (
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-[#24292E] dark:text-[#CCCCDC]">
+                Working Draft Diff vs Active Release (rev #{draftDiff.base_revision})
+              </div>
+              <SpecDiffView
+                diff={{
+                  added: draftDiff.added,
+                  modified: draftDiff.modified,
+                  removed: draftDiff.removed,
+                  items: draftDiff.items ?? [],
+                }}
+                emptyText={`Working Draft matches Active Release (rev #${draftDiff.base_revision}).`}
+              />
+            </div>
+          )
+        )}
       </Drawer>
 
       {/* Drawer 2: New Commit (Edit JSON | Preview Diff) */}
@@ -743,11 +878,18 @@ export function ChangesPage() {
         ) : (
           <div className="space-y-4">
             {activePR.stale_base && (
-              <div className="flex items-center gap-2 rounded border border-[#FF9830]/40 bg-[#FF9830]/10 px-3 py-2 text-xs text-amber-900 dark:text-[#FF9830]">
-                <AlertTriangle className="h-4 w-4 shrink-0" />
-                <span>
-                  Base revision #{activePR.base_revision} is behind active live revision #{activePR.live_revision}.
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#FF9830]/40 bg-[#FF9830]/10 px-3 py-2 text-xs text-amber-900 dark:text-[#FF9830]">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <span>
+                    Base revision #{activePR.base_revision} is behind active live revision #{activePR.live_revision}.
+                  </span>
+                </div>
+                {canCreatePR && (
+                  <Button size="sm" variant="amber" onClick={() => void handleRebase()} disabled={actionBusy}>
+                    <RefreshCw className="h-3 w-3" /> Rebase on rev #{activePR.live_revision}
+                  </Button>
+                )}
               </div>
             )}
 
@@ -837,24 +979,26 @@ export function ChangesPage() {
                   </div>
                 )}
 
-                <div className="space-y-2 pt-2 border-t border-[#DCE1E7] dark:border-[#2C3235]">
-                  <Textarea
-                    rows={3}
-                    value={commentText}
-                    onChange={(e) => setCommentText(e.target.value)}
-                    placeholder="Add a review comment…"
-                  />
-                  <div className="flex justify-end">
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      onClick={() => void handlePostComment()}
-                      disabled={commentBusy || !commentText.trim()}
-                    >
-                      <Send className="h-3.5 w-3.5" /> Post Comment
-                    </Button>
+                {canComment && (
+                  <div className="space-y-2 pt-2 border-t border-[#DCE1E7] dark:border-[#2C3235]">
+                    <Textarea
+                      rows={3}
+                      value={commentText}
+                      onChange={(e) => setCommentText(e.target.value)}
+                      placeholder="Add a review comment…"
+                    />
+                    <div className="flex justify-end">
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => void handlePostComment()}
+                        disabled={commentBusy || !commentText.trim()}
+                      >
+                        <Send className="h-3.5 w-3.5" /> Post Comment
+                      </Button>
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
             )}
           </div>

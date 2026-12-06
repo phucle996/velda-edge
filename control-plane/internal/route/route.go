@@ -8,9 +8,9 @@ import (
 func RegisterRoutes(v1 *gin.RouterGroup, repo *Repository, mw middleware.Set) {
 	h := NewHandler(NewService(repo))
 	g := v1.Group("/routes", mw.Admin)
-	g.GET("", mw.Perm("config:read"), h.List)
-	g.GET("/:id", mw.Perm("config:read"), h.Get)
-	g.POST("", mw.Perm("config:write"), h.Create)
-	g.PUT("/:id", mw.Perm("config:write"), h.Upsert)
-	g.DELETE("/:id", mw.Perm("config:write"), h.Delete)
+	g.GET("", mw.Perm("routes:read"), h.List)
+	g.GET("/:id", mw.Perm("routes:read"), h.Get)
+	g.POST("", mw.Perm("routes:write"), h.Create)
+	g.PUT("/:id", mw.Perm("routes:write"), h.Upsert)
+	g.DELETE("/:id", mw.Perm("routes:write"), h.Delete)
 }

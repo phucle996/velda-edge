@@ -23,7 +23,7 @@ import {
 
 export function ConnectionsPage() {
   const { can } = useAuth();
-  const canWrite = can('obs:write');
+  const canWrite = can('observability:connections:write');
   const [items, setItems] = useState<ObsConnection[]>([]);
   const [sort, setSort] = useState<SortState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ObsConnection | null>(null);

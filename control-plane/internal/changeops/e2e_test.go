@@ -329,4 +329,81 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	if err := json.Unmarshal(wAudit.Body.Bytes(), &auditResp); err != nil || auditResp.Total == 0 {
 		t.Fatalf("expected AccessLog to record audit entries, got total=%d err=%v", auditResp.Total, err)
 	}
+
+	// 7. Role-based API tokens: sync-agent succeeds on sync snapshot, gets 403 on listeners write, 401 after revocation.
+	doWithToken := func(r *gin.Engine, tok, method, path string, body any) *httptest.ResponseRecorder {
+		var rdr *bytes.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, rdr)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	wSyncTok := doAdmin(http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+		"name": "dp-sync-node",
+		"role": "sync-agent",
+	})
+	if wSyncTok.Code != http.StatusCreated {
+		t.Fatalf("issue sync-agent token: %d %s", wSyncTok.Code, wSyncTok.Body.String())
+	}
+	var syncTokResp struct {
+		Token auth.APIToken `json:"token"`
+		Plain string        `json:"plain"`
+	}
+	_ = json.Unmarshal(wSyncTok.Body.Bytes(), &syncTokResp)
+
+	if w := doWithToken(syncR, syncTokResp.Plain, http.MethodGet, "/api/v1/sync/snapshot", nil); w.Code != http.StatusOK && w.Code != http.StatusNotModified {
+		t.Fatalf("expected sync-agent token to pull snapshot, got %d %s", w.Code, w.Body.String())
+	}
+	if w := doWithToken(adminR, syncTokResp.Plain, http.MethodPost, "/api/v1/listeners", map[string]any{"id": "x"}); w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for sync-agent POST /listeners, got %d %s", w.Code, w.Body.String())
+	}
+	if w := doAdmin(http.MethodDelete, "/api/v1/auth/tokens/"+syncTokResp.Token.ID, nil); w.Code != http.StatusNoContent {
+		t.Fatalf("revoke sync-agent token: %d", w.Code)
+	}
+	if w := doWithToken(syncR, syncTokResp.Plain, http.MethodGet, "/api/v1/sync/snapshot", nil); w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after revoking sync-agent token, got %d", w.Code)
+	}
+
+	// 8. Custom role with observability:logs:read only: rejected on sync snapshot & listeners, permitted through RBAC on logs query.
+	wCustomRole := doAdmin(http.MethodPost, "/api/v1/roles", map[string]any{
+		"name":        "logs-reader",
+		"description": "Logs only",
+		"permissions": []string{"observability:logs:read"},
+	})
+	if wCustomRole.Code != http.StatusCreated {
+		t.Fatalf("create custom role: %d %s", wCustomRole.Code, wCustomRole.Body.String())
+	}
+	wLogsTok := doAdmin(http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+		"name": "logs-bot",
+		"role": "logs-reader",
+	})
+	if wLogsTok.Code != http.StatusCreated {
+		t.Fatalf("issue logs-reader token: %d %s", wLogsTok.Code, wLogsTok.Body.String())
+	}
+	var logsTokResp struct {
+		Token auth.APIToken `json:"token"`
+		Plain string        `json:"plain"`
+	}
+	_ = json.Unmarshal(wLogsTok.Body.Bytes(), &logsTokResp)
+
+	if w := doWithToken(syncR, logsTokResp.Plain, http.MethodGet, "/api/v1/sync/snapshot", nil); w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for logs-reader on sync snapshot, got %d %s", w.Code, w.Body.String())
+	}
+	if w := doWithToken(adminR, logsTokResp.Plain, http.MethodGet, "/api/v1/listeners", nil); w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for logs-reader on listeners, got %d %s", w.Code, w.Body.String())
+	}
+	if w := doWithToken(adminR, logsTokResp.Plain, http.MethodPost, "/api/v1/obs/logs/query", map[string]any{"query": "{job=\"velda\"}"}); w.Code == http.StatusUnauthorized || w.Code == http.StatusForbidden {
+		t.Fatalf("expected logs-reader to pass RBAC on /obs/logs/query, got %d %s", w.Code, w.Body.String())
+	}
 }

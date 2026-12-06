@@ -623,10 +623,71 @@ func (s *Service) GetPRDetail(ctx context.Context, id string) (*ChangeRequestDet
 	return &ChangeRequestDetail{
 		ChangeRequest: *pr,
 		LiveRevision:  liveRev,
-		StaleBase:     pr.Status == "open" && liveRev > pr.BaseRevision,
+		StaleBase:     (pr.Status == "open" || pr.Status == "approved") && liveRev > pr.BaseRevision,
 		DiffSummary:   &ds,
 		Comments:      comments,
 	}, nil
+}
+
+func (s *Service) RebasePR(ctx context.Context, id string) (*ChangeRequestDetail, error) {
+	pr, err := s.GetPR(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if pr.Status != "open" && pr.Status != "approved" {
+		return nil, errx.Conflict("pr_not_rebaseable", fmt.Sprintf("cannot rebase change request in status %q", pr.Status), nil)
+	}
+
+	var baseRev uint64
+	var payloadBytes, diffBytes []byte
+	var payloadHash, summary string
+
+	if pr.Kind == "draft_release" {
+		diff, compiled, err := s.ComputeDraftDiff(ctx)
+		if err != nil {
+			return nil, err
+		}
+		draft, err := s.syncSvc.ReadWorkingDraft(ctx)
+		if err != nil {
+			return nil, err
+		}
+		baseRev = diff.BaseRevision
+		payloadBytes, _ = json.Marshal(draft)
+		diffBytes, _ = json.Marshal(diff)
+		payloadHash = compiled.ContentHash
+		summary = compiled.Summary
+	} else {
+		diff, err := s.ComputePayloadDiff(ctx, pr.Mode, pr.Payload)
+		if err != nil {
+			return nil, err
+		}
+		baseRev = diff.BaseRevision
+		payloadBytes = pr.Payload
+		diffBytes, _ = json.Marshal(diff)
+		payloadHash = pr.PayloadHash
+		summary = pr.Summary
+	}
+
+	now := s.store.NowArg()
+	_, err = s.store.Exec(ctx, `
+		UPDATE change_requests
+		SET status = 'open',
+		    base_revision = ?,
+		    payload_json = ?,
+		    payload_hash = ?,
+		    diff_json = ?,
+		    summary = ?,
+		    reviewer_id = NULL,
+		    reviewer_name = NULL,
+		    review_comment = '',
+		    reviewed_at = NULL,
+		    updated_at = ?
+		WHERE id = ?
+	`, baseRev, string(payloadBytes), payloadHash, string(diffBytes), summary, now, id)
+	if err != nil {
+		return nil, errx.Internal("rebase change request", err)
+	}
+	return s.GetPRDetail(ctx, id)
 }
 
 func (s *Service) ListComments(ctx context.Context, prID string) ([]PRComment, error) {
