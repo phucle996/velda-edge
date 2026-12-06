@@ -1,24 +1,18 @@
 use bytes::Bytes;
 
-#[cfg(any(not(target_arch = "x86_64"), test))]
-fn scalar_streaming_copy(src: &[u8], dst: &mut [u8]) {
-    dst.copy_from_slice(src);
-}
+const NT_COPY_THRESHOLD: usize = 256 * 1024;
 
 #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
 #[target_feature(enable = "sse2")]
-unsafe fn sse2_streaming_copy_impl(src: &[u8], dst: &mut [u8]) {
+unsafe fn sse2_streaming_copy_raw(mut src_ptr: *const u8, mut dst_ptr: *mut u8, len: usize) {
     use core::arch::x86_64::*;
-    let len = src.len();
     if len == 0 {
         return;
     }
 
-    // SAFETY: Caller guarantees src.len() == dst.len(), slices are non-overlapping,
+    // SAFETY: Caller guarantees src..src+len and dst..dst+len are valid and non-overlapping,
     // and dst_ptr is aligned to 16 bytes before `_mm_stream_si128`.
     unsafe {
-        let mut src_ptr = src.as_ptr();
-        let mut dst_ptr = dst.as_mut_ptr();
         let mut remaining = len;
 
         let align_offset = (dst_ptr as usize) & 15;
@@ -49,18 +43,15 @@ unsafe fn sse2_streaming_copy_impl(src: &[u8], dst: &mut [u8]) {
 
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
 #[target_feature(enable = "avx2")]
-unsafe fn avx2_streaming_copy_impl(src: &[u8], dst: &mut [u8]) {
+unsafe fn avx2_streaming_copy_raw(mut src_ptr: *const u8, mut dst_ptr: *mut u8, len: usize) {
     use core::arch::x86_64::*;
-    let len = src.len();
     if len == 0 {
         return;
     }
 
-    // SAFETY: Caller guarantees src.len() == dst.len(), slices are non-overlapping,
+    // SAFETY: Caller guarantees src..src+len and dst..dst+len are valid and non-overlapping,
     // and dst_ptr is aligned to 32 bytes before `_mm256_stream_si256`.
     unsafe {
-        let mut src_ptr = src.as_ptr();
-        let mut dst_ptr = dst.as_mut_ptr();
         let mut remaining = len;
 
         let align_offset = (dst_ptr as usize) & 31;
@@ -90,22 +81,35 @@ unsafe fn avx2_streaming_copy_impl(src: &[u8], dst: &mut [u8]) {
 }
 
 #[inline(always)]
-pub(crate) fn streaming_copy(src: &[u8], dst: &mut [u8]) {
-    assert_eq!(src.len(), dst.len());
+unsafe fn streaming_copy_raw(src: *const u8, dst: *mut u8, len: usize) {
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
     {
-        // SAFETY: Target feature avx2 enabled at compile time; lengths equal per assert above.
-        unsafe { avx2_streaming_copy_impl(src, dst) };
+        // SAFETY: Target feature avx2 enabled at compile time; caller guarantees valid non-overlapping ranges.
+        unsafe { avx2_streaming_copy_raw(src, dst, len) };
     }
     #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
     {
-        // SAFETY: SSE2 is baseline on x86_64; lengths equal per assert above.
-        unsafe { sse2_streaming_copy_impl(src, dst) };
+        // SAFETY: SSE2 is baseline on x86_64; caller guarantees valid non-overlapping ranges.
+        unsafe { sse2_streaming_copy_raw(src, dst, len) };
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
-        scalar_streaming_copy(src, dst);
+        // SAFETY: Caller guarantees valid non-overlapping ranges of length `len`.
+        unsafe { std::ptr::copy_nonoverlapping(src, dst, len) };
     }
+}
+
+#[cold]
+#[inline(never)]
+fn streaming_to_bytes_nt(src: &[u8]) -> Bytes {
+    let len = src.len();
+    let mut out = Vec::<u8>::with_capacity(len);
+    // SAFETY: `out` has capacity >= `len` and does not overlap `src`; `streaming_copy_raw` initializes all `len` bytes.
+    unsafe {
+        streaming_copy_raw(src.as_ptr(), out.as_mut_ptr(), len);
+        out.set_len(len);
+    }
+    Bytes::from(out)
 }
 
 #[inline]
@@ -113,9 +117,10 @@ pub(crate) fn streaming_to_bytes(src: &[u8]) -> Bytes {
     if src.is_empty() {
         return Bytes::new();
     }
-    let mut out = vec![0u8; src.len()];
-    streaming_copy(src, &mut out);
-    Bytes::from(out)
+    if src.len() >= NT_COPY_THRESHOLD {
+        return streaming_to_bytes_nt(src);
+    }
+    Bytes::copy_from_slice(src)
 }
 
 #[cfg(test)]
@@ -123,17 +128,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn copy_bytes() {
-        for size in [0, 1, 15, 16, 17, 31, 32, 33, 127, 4096] {
-            let src: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
-            let mut dst = vec![0u8; size];
-            streaming_copy(&src, &mut dst);
-            assert_eq!(src, dst);
+    fn streaming_copy_roundtrip() {
+        for len in [
+            0,
+            1,
+            7,
+            15,
+            16,
+            31,
+            32,
+            33,
+            64,
+            1000,
+            NT_COPY_THRESHOLD + 37,
+        ] {
+            let src: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
             assert_eq!(&streaming_to_bytes(&src)[..], &src[..]);
-
-            let mut scalar = vec![0u8; size];
-            scalar_streaming_copy(&src, &mut scalar);
-            assert_eq!(src, scalar);
+            if len > 0 {
+                assert_eq!(&streaming_to_bytes_nt(&src)[..], &src[..]);
+            }
         }
     }
 }
