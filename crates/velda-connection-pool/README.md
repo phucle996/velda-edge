@@ -1,42 +1,30 @@
 # velda-connection-pool
 
-Generic, protocol-agnostic, sharded connection pooling provider for the Velda Edge Data Plane.
+Generic, protocol-agnostic, per-core bitmap connection pooling provider for the Velda Edge Data Plane, backed directly by `velda_core::memory::MemoryArena`.
 
 ---
 
 ## Internal Topology
 
 ```text
-                  PoolManager::acquire(&ConnectionKey)
-                                  │
-                                  ▼
-                        hash_one(key) & mask
-                                  │
-          ┌───────────────────────┼───────────────────────┐
-          ▼                       ▼                       ▼
-   PoolShard [0]           PoolShard [1]          PoolShard [N-1]
-   #[repr(align(64))]      #[repr(align(64))]     #[repr(align(64))]
-   ┌─────────────────┐     ┌─────────────────┐    ┌─────────────────┐
-   │ Mutex<HashMap>  │     │ Mutex<HashMap>  │    │ Mutex<HashMap>  │
-   └────────┬────────┘     └────────┬────────┘    └────────┬────────┘
-            │                       │                      │
-      key lookup              key lookup             key lookup
-            │                       │                      │
-            ▼                       ▼                      ▼
-     ┌──────────────┐        ┌──────────────┐       ┌──────────────┐
-     │ SubPool[Key] │        │ SubPool[Key] │       │ SubPool[Key] │
-     │ (LIFO Queue) │        │ (LIFO Queue) │       │ (LIFO Queue) │
-     │ ┌──────────┐ │        │ ┌──────────┐ │       │ ┌──────────┐ │
-     │ │Conn (Hot)│ │        │ │Conn (Hot)│ │       │ │Conn (Hot)│ │
-     │ ├──────────┤ │        │ ├──────────┤ │       │ ├──────────┤ │
-     │ │Conn ...  │ │        │ │Conn ...  │ │       │ │Conn ...  │ │
-     │ ├──────────┤ │        │ ├──────────┤ │       │ ├──────────┤ │
-     │ │Conn (Old)│ │        │ │Conn (Old)│ │       │ │Conn (Old)│ │
-     │ └──────────┘ │        │ └──────────┘ │       │ └──────────┘ │
-     └──────┬───────┘        └──────────────┘       └──────────────┘
-            │
-            ▼ pop_back() O(1) [HIT]
-       PoolLease (RAII Handle)
+               PoolManager::acquire(&ConnectionKey)
+                                │
+                                ▼
+                   current_thread_lane() (Lane K)
+                                │
+           ┌────────────────────┴────────────────────┐
+           ▼                                         ▼
+  Sequential / Exclusive (lane.rs)         Multiplexed (multiplexed.rs)
+  Per-Core Lane[K] (no hot-path lock)      Per-Core MuxShard[K]
+  ┌───────────────────────────────┐        ┌───────────────────────────────────┐
+  │ SubPoolPage (1 × 4 KiB page)  │        │ MuxGroup (ArenaRegion)            │
+  │  • occupancy: u64 (64 slots)  │        │  • active_conns: u64 (64 conns)   │
+  │  • coarse_ms expiry timestamps│        │  • streams: [AtomicU64; 64]       │
+  │  • contiguous R[64] slots     │        │    (64 streams/conn via TZCNT)    │
+  └───────────────┬───────────────┘        │  • contiguous R[64] slots         │
+                  │                        └─────────────────┬─────────────────┘
+                  ▼ TZCNT O(1) [HIT]                         ▼ TZCNT + CAS [HIT]
+   SequentialLease / ExclusiveLease                    StreamLease (RAII)
 ```
 
 ---
@@ -44,28 +32,29 @@ Generic, protocol-agnostic, sharded connection pooling provider for the Velda Ed
 ## Checkout & Release Flow
 
 ```text
-                   Request Ingress
-                         │
-                         ▼
-             PoolManager.acquire(&key)
-                         │
-        ┌────────────────┴────────────────┐
-     [HIT]                             [MISS]
-        │                                 │
-        ▼                                 ▼
-   pop_back() (253 ns, 0 allocs)      Connect backend (target_addr)
-        │                                 │
-        └────────────────┬────────────────┘
-                         ▼
-                  PoolLease (RAII)
-                         │
-                    Execute I/O
-                         │
-                  Lease Dropped
-                         │
-                 is_healthy && !draining?
-                  ├── YES ──► push_back() vào SubPool (capping max_idle)
-                  └── NO  ──► conn.close() lập tức (chống leak FD)
+                   Request Ingress (Worker Lane K)
+                                 │
+                                 ▼
+                    PoolManager.acquire(&key)
+                                 │
+              ┌──────────────────┴──────────────────┐
+           [HIT]                                 [MISS]
+              │                                     │
+              ▼                                     ▼
+     TZCNT bit scan on                     Direct connect backend
+     SubPoolPage / MuxGroup                (frontline fallback)
+              │                                     │
+              └──────────────────┬──────────────────┘
+                                 ▼
+                     RAII Lease (0 allocs)
+                                 │
+                            Execute I/O
+                                 │
+                           Lease Dropped
+                                 │
+                    is_healthy && !draining?
+                     ├── YES ──► set occupancy bit / release stream bit
+                     └── NO  ──► close immediately (prevent FD leak)
 ```
 
 ---
@@ -74,53 +63,37 @@ Generic, protocol-agnostic, sharded connection pooling provider for the Velda Ed
 
 | Component | Responsibility | Invariant |
 | :--- | :--- | :--- |
-| [`ConnectionKey`](src/key.rs) | Lookup identity (`target_addr`, `protocol`, `sni`, `alpn`) | 0 heap allocs on hot path via `Arc<str>` |
-| [`PoolManager`](src/manager/mod.rs) | Top-level orchestrator & metrics facade | Auto-probes CPU cores, clamps shards in `[8, 1024]` |
-| [`ConnectionProfile`](src/connection/profile.rs) | Protocol-driven checkout policy | Supports `Sequential` (HTTP/1.1), `Exclusive` (TCP), `Multiplexed` (HTTP/2/3) |
-| [`MultiplexedPool`](src/connection/multiplexed.rs) | Sharded 1:N stream slot multiplexer | 100% lock-free stream release via atomic timestamp epoch |
-| [`PoolShard`](src/container.rs) | Concurrency partition lock | `#[repr(align(64))]` prevents false sharing; poison-resilient |
-| [`SubPool`](src/container.rs) | Per-key LIFO queue container | LIFO order; `empty_since` protects active pools from prune |
-| [`SequentialLease`](src/connection/sequential.rs) | HTTP/1.1 transactional loan handle | Auto-returns healthy sockets on drop; closes dirty sockets (0 B alloc) |
-| [`ExclusiveLease`](src/connection/exclusive.rs) | L4 Raw TCP exclusive loan handle | Zero heap allocation via `with_pool` zero-alloc return |
-| [`StreamLease`](src/connection/multiplexed.rs) | HTTP/2 concurrent stream slot handle | Atomic ref-counting; zero allocation checkout |
+| [`ConnectionKey`](src/key.rs) | Compact lookup identity (`target_addr`, `protocol`, `sni`, `alpn`) | Zero heap allocs on hot path via TLS interning |
+| [`PoolManager`](src/pool.rs) | Top-level orchestrator & metrics facade | Per-core lane routing; shares dynamic `OwnerId` in `MemoryArena` |
+| [`ConnectionProfile`](src/profile.rs) | Protocol-driven checkout policy | `Sequential` (HTTP/1.1), `Exclusive` (L4 TCP), `Multiplexed` (HTTP/2/3/gRPC, up to 64 streams/conn) |
+| [`SubPoolPage` / `CoreLanePool`](src/lane.rs) | Per-core 64-slot bitmap sub-pool backed by 4 KiB `ArenaRegion` | Single `u64` occupancy bitmap (`TZCNT` O(1)); coarse-ms idle expiry (`velda_core::clock::coarse_millis()`) |
+| [`MuxGroup` / `MultiplexedPool`](src/multiplexed.rs) | Contiguous 64-conn × 64-stream bitmap multiplexer on `ArenaRegion` | Lock-free stream acquire/release over `[AtomicU64; 64]` bitmaps; zero hot-path `Instant::now()` |
+| [`PageAlignedSlab`](src/slab.rs) | Page-aligned contiguous typed storage on `ArenaRegion` | Backed directly by `acquire_or_dedicated(..., FLAG_LOCAL)` |
+| [`SequentialLease` / `ExclusiveLease`](src/lease.rs) | Transactional & exclusive RAII loan handles | Auto-returns healthy sockets on drop; closes dirty sockets (0 B alloc) |
+| [`PooledResource`](src/resource.rs) | Resource health & lifecycle contract | Coarse millisecond timestamps (`u64`), zero `Instant::now()` syscalls |
+| [`PoolConfig`](src/config.rs) | Hardware-calibrated pool limits & idle timeouts | Continuous sizing from `HardwareTopology` |
 
 ---
 
-## Benchmark Highlights
+## Multi-Lane Striping & Shadow Logistics
 
-- **Zero-Allocation Invariant**: **0 Bytes / 0 Heap Allocs** across ALL 3 profiles (`SequentialLease`, `ExclusiveLease`, `StreamLease`).
-- **HIT Latency**: 201 ns (0 bytes / 0 heap allocations).
-- **MISS Latency**: 96 ns (0 bytes / 0 heap allocations).
-- **Sequential (HTTP/1.1)**: **4.66 Million ops/s** (214 ns latency, 0 B allocs).
-- **Exclusive (Raw TCP)**: **4.60 Million ops/s** (217 ns latency, 0 B allocs - down from 500KB heap allocs).
-- **Multiplexed (HTTP/2)**: **5.34 Million ops/s** (187 ns latency, 0 B allocs, 100% lock-free stream release).
-- **Multicore Scaling**: **15.81 Million ops/s** (63 ns avg latency across 256 threads).
-- **Realistic Gateway Workload**: **12.93 Million ops/s** with 32 workers + periodic sweeps (100% reuse, Zero Deadlocks).
-- **Subpool LIFO Depth Scaling**: Flat 183 - 187 ns from N = 10 to 10,000 (Strictly $\mathcal{O}(1)$).
-- **Idle Sweep**: 23 - 48 ns per connection.
-
----
-
-## Multi-Lane Striping & Autonomous Warmup Design
-
-To support the **Dual-Worker Core Pinning Model** and eliminate lock contention across cores:
+To uphold the **Frontline Traffic Worker vs Shadow Logistics** invariant:
 
 ```text
- Worker Thread (Lane K)                 Shadow Worker (Lane K)
+ Worker Thread (Lane K)                 Shadow Worker (Lane K, SCHED_IDLE)
           │                                        │
           ▼                                        ▼
-  acquire_lease() (Hot Path)               prewarm_lane() (Logistics)
+  acquire_lease() (Hot Path)               prewarm_lane(K) & reclaim_lane(K)
           │                                        │
-          ├─► 1. Query Shard[Lane K] (HIT < 10ns)  ├─► Check idle_conns_for_lane(K)
+          ├─► 1. Probe Lane[K] (O(1) TZCNT)        ├─► Reclaim expired slots (coarse_millis)
           │                                        │
-          └─► 2. Work-steal Shards if empty        └─► release_to_lane(K, conn) /
-                                                       register_warmed_to_lane(K, conn)
+          └─► 2. Direct connect fallback           └─► release_to_lane(K, conn) /
+                 (never spawns warmup)                 register_warmed_to_lane(K, conn)
 ```
 
-- **Thread-Local Lane Binding**: `set_current_thread_lane(worker_id)` pairs each Traffic Worker and its companion Shadow Worker to the same shard index.
-- **Sequential Keep-Alive Inspection**: `idle_conns_for_lane(key, lane)` and `release_to_lane(key, lane, conn)` enable background logistics without hot-path locks.
-- **Multiplexed Headroom Inspection**: `has_headroom_for_lane(key, lane, max_streams)` detects when multiplexed saturation exceeds 75%, allowing `register_warmed_to_lane(key, lane, conn, max_streams)` to proactively replenish capacity.
-- **Zero Race Conditions**: Because only one Shadow Worker thread maintains each lane sequentially, state flags like `is_warming` are completely eliminated.
+- **Thread-Local Lane Binding**: `set_current_thread_lane(worker_id)` pairs each Traffic Worker and its companion Shadow Worker to the same lane index `K`.
+- **Shadow-Owned Reclamation**: `reclaim_lane(worker_id)` sweeps expired idle connections per core in the background without hot-path `Instant::now()` overhead.
+- **Zero Coordination Flags**: Each lane has a single Shadow companion executing sequentially, eliminating lock flags such as `is_warming`.
 
 ---
 
@@ -129,10 +102,4 @@ To support the **Dual-Worker Core Pinning Model** and eliminate lock contention 
 ```bash
 cargo clippy -p velda-connection-pool --all-targets --all-features -- -D warnings
 cargo test -p velda-connection-pool
-cargo bench -p velda-connection-pool --bench single_thread_bench -- --nocapture
-cargo bench -p velda-connection-pool --bench multi_thread_bench -- --nocapture
-cargo bench -p velda-connection-pool --bench profile_bench -- --nocapture
-cargo bench -p velda-connection-pool --bench adversarial_bench -- --nocapture
 ```
-
-

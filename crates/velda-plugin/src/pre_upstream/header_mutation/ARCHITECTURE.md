@@ -73,7 +73,7 @@ Cold Introspection Region
 
 ## 3. SIMD Tag Filtering & Multi-Target Dispatch
 
-When `contains_prehashed(key)` and `insert_prehashed(key, val)` probe `HeaderWorkspace::tags`, `velda-core` dispatches at compile time (`crates/velda-core/src/buffer/header.rs`) across the active target matrix:
+When `contains_prehashed(key)` and `insert_prehashed(key, val)` probe `HeaderWorkspace::tags`, `velda-core` dispatches at compile time (`crates/velda-core/src/memory/header.rs`) across the active target matrix:
 
 - **`x86_64` + `avx2`**: Probes 32 `tags` bytes per cycle (`_mm256_and_si256` with `0x7F` + `_mm256_cmpeq_epi8` + `_mm256_movemask_epi8`).
 - **`x86_64` + `sse2` (baseline)**: Probes 16 `tags` bytes per cycle (`_mm_and_si128` + `_mm_cmpeq_epi8` + `_mm_movemask_epi8`).

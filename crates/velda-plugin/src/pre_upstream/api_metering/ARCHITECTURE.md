@@ -168,7 +168,7 @@ sequenceDiagram
 | `plugin.rs` | `PreUpstreamPlugin` entrypoint (`on_upstream_request`), ETP attachment, cold `400`/`402`/`429` builders. |
 | `algorithm.rs` | `ShardedMeteringState`, 2-phase Check-Then-Commit loop, and KV delta collection/reconciliation. |
 | `lease.rs` | Per-core lease check, $O(1)$ local deduction, and `#[cold]` node shard refill. |
-| `arena.rs` | `PageSlab<T>` allocator, `LaneArena` (`128B`), `ShardArena` (`192B`), and CLOCK eviction. |
+| `arena.rs` | `ArenaRegion<T>`-backed `LaneArena` (`128B`), `ShardArena` (`192B`), and CLOCK eviction. |
 | `key.rs` | SWAR + SplitMix64 hashing, `AccountKeyChain` (`bit 0`), and `resolve_tier()`. |
 | `window.rs` | `FixedWindow`, `SlidingWindow`, and `TokenBucket` math on `24B` `InlineWindowSlot`. |
 | `config.rs` | JSON config parsing, `CompiledTier` compilation, and grace budget calculation. |

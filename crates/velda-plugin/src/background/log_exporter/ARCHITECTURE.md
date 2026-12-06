@@ -7,7 +7,7 @@
 ```text
   Frontline Core (velda-worker-{0..N-1}, SCHED_OTHER)
     ├─► StatusSampling::keep(status) ─► 3-ALU Weyl Gate ((c + GOLDEN) >> 1) < threshold
-    └─► SpscTelemetryRing[core] (ContiguousArena 2MB HugePage, 8,192 × 256B):
+    └─► SpscTelemetryRing[core] (MemoryArena ArenaRegion 2 MiB, 8,192 × 256B):
           └─ _mm256_stream non-temporal write -> bypasses L1d cache -> WC buffer -> RAM
           │
           ▼ flush_lane_budget(worker_id, 512, 32) -> SubPool[core_id] (64 × 128KB Slots, 64B Bitmap)

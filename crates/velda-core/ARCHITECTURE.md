@@ -23,7 +23,7 @@ Within the Velda Edge Data Plane, `velda-core` occupies the absolute bottom of t
        │    - Virtual 3-Column Header Workspace                 │
        │    - Bounded Authority: Action, RejectReason           │
        │    - Physical Destination: Endpoint                    │
-       │    - Pre-Warmed Pools: HeaderPool, PayloadSlabPool     │
+       │    - Unified Arena: MemoryArena, ArenaRegion<T = u8>   │
        └───────────────────────────┬────────────────────────────┘
                                    │
                                    ▼
@@ -49,7 +49,7 @@ In traditional proxies (Envoy, Kong, Nginx), when a security plugin (WAF, IP fil
 - **Credential Leakage**: Sensitive authorization headers (`Authorization: Bearer <token>`, session cookies) can be echoed in debug or default error frames.
 
 ### 2.2 The Solution: Virtual 3-Column Visibility Bit Tagging
-`velda-core` solves this by introducing **Virtual 3-Column Header Visibility** inside [`HeaderWorkspace`](src/buffer/header.rs):
+`velda-core` solves this by introducing **Virtual 3-Column Header Visibility** inside [`HeaderWorkspace`](src/memory/header.rs):
 
 $$\text{Header Entry} = (\text{Name}, \text{Value}, \text{VisibilityBit})$$
 
@@ -216,9 +216,22 @@ In all cases, only Bit 1 bypass headers (including `x-request-id`) are merged in
 
 ---
 
-## 7. Memory Safety & RAII Lifecycle Guarantees
+## 7. Unified Memory Arena (`src/memory/`)
 
-[`HeaderWorkspaceLease`](src/buffer/header.rs) provides compile-time defense against classic systems programming memory bugs:
+All Data Plane crates allocate long-lived tables, slabs, rings, pools, and bounded request payloads from one shared [`MemoryArena`](src/memory/arena.rs) exposed through a single RAII handle [`ArenaRegion<T = u8>`](src/memory/page.rs) (40 bytes, 0 padding):
+
+- **4 KiB Page Granularity**: Every 4 KiB page carries an 8-byte `PageMeta` (`24-bit OwnerId | 8-bit flags`, `32-bit generation`). Linux commits 2 MiB `MADV_HUGEPAGE` strides and slices them into 4 KiB units on demand.
+- **Single Allocation Entry (`acquire(owner, num_pages, flags)`)**:
+  - `num_pages == 1` $\to$ bottom-up `ready_pages` (O(1) pop/push, 0% fragmentation).
+  - `num_pages > 1` $\to$ top-down `top_free_extents` (sorted coalescing extents).
+  - `FLAG_LOCAL` (`0`) $\to$ immediate recycle on `Drop`; `FLAG_SHARED` (`1`) $\to$ QSBR deferred recycle via `LaneEpochs` + `DrainingExtent`.
+- **Zero-Wrapper Typed Regions**: `ArenaRegion::<T>::zeroed`, `zeroed_pages`, and `from_fn` reuse the same 40-byte handle, exposing `Deref<Target = [T]>` / `DerefMut` and running `drop_in_place` only when `needs_drop::<T>()` (const-folded to zero instructions for `u8` and POD types).
+
+---
+
+## 8. Memory Safety & RAII Lifecycle Guarantees
+
+[`HeaderWorkspaceLease`](src/memory/header.rs) and [`ArenaRegion`](src/memory/page.rs) provide compile-time defense against classic systems programming memory bugs:
 
 1. **Zero Use-After-Free via Compiler Borrow Checker**:
    `Deref` and `DerefMut` produce references `&'a HeaderWorkspace` strictly tied to the lease's lifetime. The moment the lease drops, the compiler statically invalidates all references.

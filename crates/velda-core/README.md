@@ -2,7 +2,7 @@
 
 `velda-core` is the foundational vocabulary crate of the entire Velda Edge Data Plane. This crate strictly defines **data models**, **strongly typed IDs**, **lifecycle contracts**, **hardware topologies**, and the **canonical error taxonomy** shared across all subsystems.
 
-> **Documentation Suite**: [Architecture Specification](ARCHITECTURE.md) • [Buffer & Memory Model](BUFFER_MODEL.md) • [Error & Rejection Model](ERROR_MODEL.md)
+> **Documentation Suite**: [Architecture Specification](ARCHITECTURE.md) • [Error & Rejection Model](ERROR_MODEL.md)
 >
 > **Core Invariant**: `velda-core` **does not process requests**; `velda-core` strictly **defines requests and the communication contracts** between components that process them.
 
@@ -57,7 +57,7 @@ Represents HTTP application semantics used for routing, plugins, and upstream fo
 
 - `L7Request`: Encapsulates `Method`, `Uri`, `Version`, `HeaderMap`, and `Body`.
 - `L7Response`: Encapsulates `StatusCode`, `Version`, `HeaderMap`, and `Body`.
-- `Body`: Enum representing payload data (`Body::Empty`, `Body::Bytes(Bytes)`).
+- `Body`: Enum representing payload data (`Body::Empty`, `Body::Region(Arc<ArenaRegion>)`, `Body::Bytes(Bytes)`).
 
 ---
 
@@ -120,7 +120,20 @@ Defines pipeline lifecycle phases and bounded execution authority for plugin hoo
 
 ---
 
-### 2.6 HeaderWorkspace & Virtual 3-Column Bypass Tagging (`src/buffer/header.rs`)
+### 2.6 Unified Memory Arena (`src/memory/{arena.rs, page.rs, ops.rs}`)
+Provides the single unified memory substrate for the entire Data Plane (`velda-connection-pool`, `velda-router`, `velda-upstream`, `velda-observability`, `velda-etp`, `velda-xdp`, `velda-rdma`, `velda-http1`, `velda-http2`, `velda-plugin`):
+
+- **4 KiB Page Accounting with HugePage Commit**: Virtual space is reserved once (`PROT_NONE`) and committed in 2 MiB (`MADV_HUGEPAGE`) chunks sliced into 4 KiB pages (`PAGE_SIZE = 4096`), tracked by an 8-byte `PageMeta` (`24-bit OwnerId` + `8-bit flags` + `32-bit generation`, 0 padding).
+- **Single Entrypoint & Single Region Type**:
+  - `MemoryArena::acquire(owner, num_pages, flags)` (and `acquire_or_dedicated`) returns `ArenaRegion<T = u8>` (40 B, 0 padding).
+  - `num_pages == 1` routes to bottom-up `ready_pages` (O(1), 0% fragmentation); `num_pages > 1` routes to top-down coalescing `top_free_extents`.
+  - `FLAG_LOCAL` recycles immediately on `Drop`; `FLAG_SHARED` defers via QSBR (`LaneEpochs` + `DrainingExtent`) for cross-core epoch readers.
+  - Typed constructors (`ArenaRegion::<T>::zeroed`, `zeroed_pages`, `from_fn`) provide `&[T]`/`&mut [T]` access and panic-safe `Drop` with zero wrapper types.
+- **24-Bit Dynamic Owner Isolation**: Subsystems register dynamic labels via `register_global_owner("<label>")` and may attach owner-scoped `ShrinkerFn` callbacks so memory pressure only reclaims pages belonging to that owner.
+
+---
+
+### 2.7 HeaderWorkspace & Virtual 3-Column Bypass Tagging (`src/memory/header.rs`)
 Encapsulates high-performance header manipulation with **Virtual 3-Column Visibility Bit Tagging** (`Name`, `Value`, `VisibilityBit`) to eliminate header reflection leaks on short-circuit error responses:
 
 - **Dual-State Visibility**:
@@ -136,7 +149,7 @@ Encapsulates high-performance header manipulation with **Virtual 3-Column Visibi
 
 ---
 
-### 2.7 Canonical Error Taxonomy (`src/error.rs`)
+### 2.8 Canonical Error Taxonomy (`src/error.rs`)
 Provides a unified error classification (`ErrorKind`, 1 byte) allowing inter-crate communication without leaking transport-specific status code mappings:
 
 ```rust
@@ -157,7 +170,7 @@ pub enum ErrorKind {
 
 ---
 
-### 2.7 Hardware Topology: Decoupled CPU & Memory Probing (`src/hardware/`)
+### 2.9 Hardware Topology: Decoupled CPU & Memory Probing (`src/hardware/`)
 Detects physical and container hardware allocations once at cold start from the Linux kernel and cgroups, caching the topology in RAM (`OnceLock`) without reading environment variables:
 
 - `src/hardware/cpu.rs`:
@@ -173,7 +186,7 @@ Detects physical and container hardware allocations once at cold start from the 
 
 ---
 
-### 2.8 Overload Protection & Memory Circuit Breaker (`src/hardware/overload.rs`)
+### 2.10 Overload Protection & Memory Circuit Breaker (`src/hardware/overload.rs`)
 Proactively defends the Data Plane against Linux Kernel OOMKill (`SIGKILL 9`) during severe load spikes or memory exhaustion, preserving inflight transactions and critical streams:
 
 - **`OverloadLevel`**: 3-level operational load state (1 byte):

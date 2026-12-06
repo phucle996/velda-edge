@@ -60,7 +60,7 @@ pub struct RequestTerminationPlugin {
 
 ## 3. Cloning & Synchronization Mechanics on Hot Path
 
-Examining `HeaderWorkspace::clone` ([`header.rs`](file:///home/phucle/.gemini/antigravity/worktrees/velda-edge/background_plugin_development/crates/velda-core/src/buffer/header.rs#L529-L551)) and `Bytes::clone` clarifies the real per-request cost:
+Examining `HeaderWorkspace::clone` ([`header.rs`](file:///home/phucle/.gemini/antigravity/worktrees/velda-edge/background_plugin_development/crates/velda-core/src/memory/header.rs)) and `Bytes::clone` clarifies the real per-request cost:
 1. **Payload (`Body`)**:
    - `Body::Empty`: branch skipped completely.
    - `Body::Bytes`: increments shared `Bytes` refcount via a single atomic **`lock incq`** and copies the 16-byte `(ptr, vtable)` fat pointer (`vmovups` 128-bit move). No payload bytes are ever copied in memory regardless of body size (`64 B` or `64 KiB`).
