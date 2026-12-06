@@ -56,13 +56,39 @@ const RANGES = [
 ] as const;
 
 const PRESETS = [
-  { label: 'All Access Logs', expr: '{service="velda-edge"}' },
-  { label: '5xx Upstream Errors', expr: '{service="velda-edge"} |~ "status=5[0-9][0-9]"' },
-  { label: '429 Rate Limited', expr: '{service="velda-edge"} |= "status=429"' },
-  { label: '4xx Client Errors', expr: '{service="velda-edge"} |~ "status=4[0-9][0-9]"' },
-  { label: 'Slow (> 10ms)', expr: '{service="velda-edge"} | logfmt | duration_ms > 10' },
-  { label: 'Write Methods', expr: '{service="velda-edge"} |~ "method=(POST|PUT|PATCH|DELETE)"' },
+  { label: 'All Velda Logs', expr: '{service="velda-edge"}' },
+  { label: 'HTTP Traffic', expr: '{service="velda-edge", protocol="http"}' },
+  { label: 'gRPC Traffic', expr: '{service="velda-edge", protocol="grpc"}' },
+  { label: 'Errors & Timeouts', expr: '{service="velda-edge"} |~ "internal_status=(upstream_error|upstream_timeout|auth_failed)|status=5[0-9][0-9]"' },
+  { label: 'Rate Limited', expr: '{service="velda-edge"} |~ "internal_status=rate_limited|status=429"' },
+  { label: 'Slow (> 10ms)', expr: '{service="velda-edge"} | logfmt | duration_ns > 10000000' },
 ];
+
+function formatDurationField(fields: Record<string, string>): string | null {
+  if (fields.duration_ns) {
+    const ns = Number(fields.duration_ns);
+    if (Number.isFinite(ns)) {
+      if (ns >= 1_000_000_000) return `${(ns / 1_000_000_000).toFixed(2)}s`;
+      if (ns >= 1_000_000) return `${(ns / 1_000_000).toFixed(2)}ms`;
+      if (ns >= 1_000) return `${Math.round(ns / 1_000)}µs`;
+      return `${ns}ns`;
+    }
+  }
+  if (fields.duration_ms) {
+    const ms = Number(fields.duration_ms);
+    if (Number.isFinite(ms)) return `${ms.toFixed(1)}ms`;
+  }
+  return null;
+}
+
+function formatBytesCompact(raw?: string): string | null {
+  if (!raw) return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  if (n >= 1_048_576) return `${(n / 1_048_576).toFixed(1)}MB`;
+  if (n >= 1_024) return `${(n / 1_024).toFixed(1)}KB`;
+  return `${n}B`;
+}
 
 function parseLogfmt(line: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -76,9 +102,31 @@ function parseLogfmt(line: string): Record<string, string> {
 
 function classifySeverity(fields: Record<string, string>, raw: string): LogSeverity {
   const lvl = (fields.level || '').toLowerCase();
+  const ist = (fields.internal_status || '').toLowerCase();
   const status = Number(fields.status || fields.status_code || 0);
-  if (lvl === 'error' || lvl === 'fatal' || status >= 500) return 'error';
-  if (lvl === 'warn' || lvl === 'warning' || (status >= 400 && status < 500)) return 'warn';
+  if (
+    lvl === 'error' ||
+    lvl === 'fatal' ||
+    status >= 500 ||
+    ist === 'upstream_error' ||
+    ist === 'upstream_timeout' ||
+    ist === 'upstream_connect_failed' ||
+    ist === 'internal_error'
+  ) {
+    return 'error';
+  }
+  if (
+    lvl === 'warn' ||
+    lvl === 'warning' ||
+    (status >= 400 && status < 500) ||
+    ist === 'rate_limited' ||
+    ist === 'route_not_found' ||
+    ist === 'auth_failed' ||
+    ist === 'client_disconnected' ||
+    ist === 'bad_request'
+  ) {
+    return 'warn';
+  }
   if (raw.toLowerCase().includes('error')) return 'error';
   return 'info';
 }
@@ -106,6 +154,7 @@ export function LogsPage() {
   const [sevFilter, setSevFilter] = useState<'all' | LogSeverity>('all');
   const [textFilter, setTextFilter] = useState('');
   const [wrapLines, setWrapLines] = useState(false);
+  const [viewMode, setViewMode] = useState<'structured' | 'raw'>('structured');
   const [showLabels, setShowLabels] = useState(false);
   const [newestFirst, setNewestFirst] = useState(true);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -163,7 +212,7 @@ export function LogsPage() {
           st.values.map(([ts, raw], lIdx) => {
             const tsMs = Number(BigInt(ts) / 1_000_000n);
             const fields = parseLogfmt(raw);
-            const traceId = fields.trace_id || fields.traceID || fields.traceId;
+            const traceId = fields.trace_id || fields.traceID || fields.traceId || fields.request_id;
             return {
               id: `${ts}-${sIdx}-${lIdx}`,
               tsMs,
@@ -449,9 +498,32 @@ export function LogsPage() {
               ))}
             </div>
 
-            <Button size="sm" variant={wrapLines ? 'primary' : 'ghost'} onClick={() => setWrapLines((v) => !v)}>
-              <WrapText className="w-3.5 h-3.5" /> Wrap
-            </Button>
+            <div className="inline-flex rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#111217] p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setViewMode('structured')}
+                className={`px-2 py-0.5 rounded cursor-pointer ${
+                  viewMode === 'structured' ? 'bg-[#3871DC] text-white' : 'text-slate-500 dark:text-[#8E95A5]'
+                }`}
+              >
+                Structured
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('raw')}
+                className={`px-2 py-0.5 rounded cursor-pointer ${
+                  viewMode === 'raw' ? 'bg-[#3871DC] text-white' : 'text-slate-500 dark:text-[#8E95A5]'
+                }`}
+              >
+                Raw
+              </button>
+            </div>
+
+            {viewMode === 'raw' && (
+              <Button size="sm" variant={wrapLines ? 'primary' : 'ghost'} onClick={() => setWrapLines((v) => !v)}>
+                <WrapText className="w-3.5 h-3.5" /> Wrap
+              </Button>
+            )}
             <Button size="sm" variant={showLabels ? 'primary' : 'ghost'} onClick={() => setShowLabels((v) => !v)}>
               Labels
             </Button>
@@ -478,21 +550,40 @@ export function LogsPage() {
                     ? 'bg-[#FF9830]'
                     : 'bg-[#73BF69]';
               const statusCode = Number(l.fields.status || l.fields.status_code || 0);
+              const internalStatus = l.fields.internal_status;
+              const proto = (l.stream.protocol || '').toUpperCase();
+              const urlVal = l.fields.url || l.fields.path;
+              const routeVal = l.fields.route;
+              const durLabel = formatDurationField(l.fields);
+              const ua = l.fields.user_agent;
+              const clientOs = l.fields.client_os;
+              const clientIp = l.fields.client;
+              const endpoint = l.fields.endpoint || l.fields.upstream;
+              const pipe = l.fields.pipe;
+              const rx = formatBytesCompact(l.fields.bytes_rx);
+              const tx = formatBytesCompact(l.fields.bytes_tx);
+              const isStructuredVelda = viewMode === 'structured' && Boolean(urlVal || internalStatus || ua);
               return (
                 <div key={l.id} className="group">
                   <div
                     onClick={() => setExpandedId(isOpen ? null : l.id)}
-                    className={`relative flex items-start gap-2.5 pl-3 pr-3 py-1.5 cursor-pointer transition-colors hover:bg-slate-100/80 dark:hover:bg-[#1B1F27] ${
+                    className={`relative flex items-center gap-2 pl-3 pr-3 py-1.5 cursor-pointer transition-colors hover:bg-slate-100/80 dark:hover:bg-[#1B1F27] ${
                       isOpen ? 'bg-slate-100/90 dark:bg-[#181C24]' : ''
                     }`}
                   >
                     <span className={`absolute left-0 top-0.5 bottom-0.5 w-[3px] rounded-r ${barColor}`} />
-                    <span className="mt-0.5 text-slate-400 dark:text-[#6E7687] shrink-0">
+                    <span className="text-slate-400 dark:text-[#6E7687] shrink-0">
                       {isOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
                     </span>
                     <span className="text-slate-400 dark:text-[#7D8596] shrink-0 tabular-nums">
                       {l.tsLabel}
                     </span>
+
+                    {proto && (
+                      <Badge tone={proto === 'GRPC' ? 'purple' : proto === 'RAW' ? 'neutral' : 'blue'}>
+                        {proto}
+                      </Badge>
+                    )}
 
                     {l.fields.method && (
                       <Badge
@@ -508,20 +599,79 @@ export function LogsPage() {
                       </Badge>
                     )}
 
-                    {statusCode > 0 && (
-                      <Badge tone={statusCode >= 500 ? 'red' : statusCode >= 400 ? 'amber' : 'emerald'}>
-                        {statusCode}
+                    {internalStatus ? (
+                      <Badge
+                        tone={
+                          l.severity === 'error' ? 'red' : l.severity === 'warn' ? 'amber' : 'emerald'
+                        }
+                      >
+                        {internalStatus}
                       </Badge>
+                    ) : (
+                      statusCode > 0 && (
+                        <Badge tone={statusCode >= 500 ? 'red' : statusCode >= 400 ? 'amber' : 'emerald'}>
+                          {statusCode}
+                        </Badge>
+                      )
                     )}
 
-                    <div className={`flex-1 min-w-0 text-[#24292E] dark:text-[#E6E9EF] ${wrapLines ? 'break-all whitespace-pre-wrap' : 'truncate'}`}>
-                      {l.raw}
-                      {showLabels && (
-                        <span className="ml-2 text-[10.5px] text-slate-400 dark:text-[#6E7687]">
-                          {JSON.stringify(l.stream)}
+                    {isStructuredVelda ? (
+                      <div className="flex-1 min-w-0 flex items-center gap-2.5 overflow-hidden">
+                        <span className="font-medium text-[#24292E] dark:text-[#F0F2F5] truncate">
+                          {urlVal || '—'}
                         </span>
-                      )}
-                    </div>
+                        {routeVal && (
+                          <span className="hidden xl:inline text-[10.5px] text-slate-400 dark:text-[#6E7687] shrink-0">
+                            route={routeVal}
+                          </span>
+                        )}
+                        {pipe && (
+                          <span className="hidden 2xl:inline rounded bg-slate-200/70 dark:bg-[#22252B] px-1.5 py-0.5 text-[10px] text-slate-600 dark:text-[#9DA5B4] shrink-0">
+                            {pipe}
+                          </span>
+                        )}
+                        {durLabel && (
+                          <span className="text-[11px] text-[#3871DC] dark:text-[#73A7FF] shrink-0 tabular-nums">
+                            {durLabel}
+                          </span>
+                        )}
+                        {(rx || tx) && (
+                          <span className="hidden lg:inline text-[10.5px] text-slate-400 dark:text-[#7D8596] shrink-0 tabular-nums">
+                            ↑{rx ?? '0B'} ↓{tx ?? '0B'}
+                          </span>
+                        )}
+                        {clientIp && (
+                          <span className="hidden md:inline text-[10.5px] text-slate-500 dark:text-[#8E95A5] shrink-0 tabular-nums">
+                            {clientIp}
+                          </span>
+                        )}
+                        {ua && (
+                          <span className="hidden sm:inline rounded border border-slate-200 dark:border-[#2C3235] bg-white dark:bg-[#16191F] px-1.5 py-0.5 text-[10.5px] text-slate-600 dark:text-[#B8C0CC] shrink-0">
+                            {ua}
+                            {clientOs && clientOs !== 'Unknown' ? ` · ${clientOs}` : ''}
+                          </span>
+                        )}
+                        {endpoint && !ua && (
+                          <span className="hidden md:inline text-[10.5px] text-slate-400 dark:text-[#6E7687] shrink-0">
+                            → {endpoint}
+                          </span>
+                        )}
+                        {showLabels && (
+                          <span className="text-[10px] text-slate-400 dark:text-[#6E7687] truncate">
+                            {JSON.stringify(l.stream)}
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <div className={`flex-1 min-w-0 text-[#24292E] dark:text-[#E6E9EF] ${wrapLines ? 'break-all whitespace-pre-wrap' : 'truncate'}`}>
+                        {l.raw}
+                        {showLabels && (
+                          <span className="ml-2 text-[10.5px] text-slate-400 dark:text-[#6E7687]">
+                            {JSON.stringify(l.stream)}
+                          </span>
+                        )}
+                      </div>
+                    )}
 
                     {l.traceId && (
                       <button
@@ -530,7 +680,7 @@ export function LogsPage() {
                           e.stopPropagation();
                           navigate(`/obs/tracing?traceId=${encodeURIComponent(l.traceId!)}`);
                         }}
-                        title="Open trace waterfall in Tempo"
+                        title="Open correlated trace waterfall in Tempo"
                         className="inline-flex items-center gap-1 rounded bg-[#5794F2]/12 hover:bg-[#5794F2]/25 px-1.5 py-0.5 text-[10.5px] font-medium text-[#3871DC] dark:text-[#73A7FF] shrink-0 cursor-pointer"
                       >
                         <GitBranch className="w-3 h-3" /> {l.traceId.slice(0, 8)}
@@ -543,6 +693,11 @@ export function LogsPage() {
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-[11px] text-slate-500 dark:text-[#8E95A5]">
                           Timestamp: <strong className="text-[#24292E] dark:text-[#F0F2F5]">{l.iso}</strong>
+                          {durLabel && (
+                            <span className="ml-3">
+                              Latency: <strong className="text-[#3871DC] dark:text-[#73A7FF]">{durLabel}</strong>
+                            </span>
+                          )}
                         </span>
                         <div className="flex items-center gap-1.5">
                           <Button
@@ -552,7 +707,7 @@ export function LogsPage() {
                               if (await copyToClipboard(l.raw)) toast.success('Log line copied');
                             }}
                           >
-                            <Copy className="w-3 h-3" /> Copy Line
+                            <Copy className="w-3 h-3" /> Copy Raw
                           </Button>
                           {l.traceId && (
                             <Button
@@ -566,22 +721,24 @@ export function LogsPage() {
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-                        <div className="rounded border border-[#DCE1E7] dark:border-[#2C3235] p-2.5 space-y-1.5">
+                      <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+                        <div className="lg:col-span-2 rounded border border-[#DCE1E7] dark:border-[#2C3235] p-2.5 space-y-1.5">
                           <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400 dark:text-[#6E7687]">
-                            Detected Fields
+                            Velda Telemetry Fields
                           </div>
-                          <div className="space-y-1">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-1">
                             {Object.entries(l.fields).map(([k, v]) => (
-                              <div key={k} className="flex items-center justify-between gap-2 text-[11px]">
-                                <span className="text-slate-500 dark:text-[#8E95A5]">{k}</span>
+                              <div key={k} className="flex items-center justify-between gap-2 text-[11px] py-0.5 border-b border-slate-100 dark:border-[#1E222A]/80 last:border-b-0">
+                                <span className="text-slate-500 dark:text-[#8E95A5] shrink-0">{k}</span>
                                 <div className="flex items-center gap-1.5 min-w-0">
-                                  <span className="text-[#24292E] dark:text-[#F0F2F5] truncate">{v}</span>
+                                  <span className="text-[#24292E] dark:text-[#F0F2F5] truncate" title={v}>
+                                    {v}
+                                  </span>
                                   <button
                                     type="button"
                                     title={`Filter by ${k}=${v}`}
                                     onClick={() => appendFilter(`${k}=${v}`)}
-                                    className="p-0.5 rounded hover:bg-[#3871DC]/15 text-slate-400 hover:text-[#3871DC] dark:hover:text-[#73A7FF] cursor-pointer"
+                                    className="p-0.5 rounded hover:bg-[#3871DC]/15 text-slate-400 hover:text-[#3871DC] dark:hover:text-[#73A7FF] cursor-pointer shrink-0"
                                   >
                                     <Filter className="w-3 h-3" />
                                   </button>
@@ -597,7 +754,7 @@ export function LogsPage() {
                           </div>
                           <div className="space-y-1">
                             {Object.entries(l.stream).map(([k, v]) => (
-                              <div key={k} className="flex items-center justify-between gap-2 text-[11px]">
+                              <div key={k} className="flex items-center justify-between gap-2 text-[11px] py-0.5 border-b border-slate-100 dark:border-[#1E222A]/80 last:border-b-0">
                                 <span className="text-slate-500 dark:text-[#8E95A5]">{k}</span>
                                 <span className="text-[#24292E] dark:text-[#F0F2F5]">{v}</span>
                               </div>
