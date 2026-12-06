@@ -1,11 +1,10 @@
 use std::collections::HashSet;
-use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use velda_plugin::{is_known_plugin_kind, validate_plugin_config, validate_plugin_dependencies};
 
 pub use super::DomainHeader;
-use super::{compile_vlda_artifact, persist_domain_artifacts, trim_in_place, unpack_vlda_artifact};
+use super::{compile_vlda_artifact, trim_in_place, unpack_vlda_artifact};
 use crate::SyncError;
 
 pub use velda_plugin::PluginConfig;
@@ -93,10 +92,10 @@ pub fn validate_plugins(plugins: &mut [PluginConfig]) -> Result<(), SyncError> {
 
 pub fn validate_plugins_with_etps(
     plugins: &mut [PluginConfig],
-    etps: &[crate::post_sync::etp::EtpSyncConfig],
+    etps: &[super::etp::EtpSyncConfig],
 ) -> Result<(), SyncError> {
     validate_plugins(plugins)?;
-    crate::post_sync::etp::validate_plugin_etp_references(plugins, etps)?;
+    super::etp::validate_plugin_etp_references(plugins, etps)?;
     Ok(())
 }
 
@@ -122,18 +121,9 @@ pub fn unpack_plugins_from_binary(
     unpack_vlda_artifact("plugins", TAG_PLUGINS, None, bytes)
 }
 
-pub fn persist_plugins(
-    storage_dir: &Path,
-    json_bytes: &[u8],
-    bin_bytes: &[u8],
-) -> Result<(), SyncError> {
-    persist_domain_artifacts(storage_dir, "plugins", json_bytes, bin_bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
 
     #[test]
     fn parse_and_validate() {
@@ -203,7 +193,6 @@ mod tests {
 
     #[test]
     fn binary_roundtrip() {
-        let tmp = tempdir().unwrap();
         let plugins = vec![PluginConfig {
             id: "jwt_auth".into(),
             kind: "jwt_auth".into(),
@@ -214,10 +203,6 @@ mod tests {
         let (header, restored) = unpack_plugins_from_binary(&binary).unwrap();
         assert_eq!(header.revision, 15);
         assert_eq!(restored, plugins);
-
-        persist_plugins(tmp.path(), b"{\"plugins\": []}", &binary).unwrap();
-        assert!(tmp.path().join("config/plugins.json").exists());
-        assert!(tmp.path().join("runtime/plugins.bin").exists());
     }
 
     #[test]
@@ -310,7 +295,7 @@ mod tests {
     #[test]
     fn validate_with_etps() {
         let etps = vec![
-            crate::post_sync::etp::EtpSyncConfig {
+            crate::domain::etp::EtpSyncConfig {
                 id: "redis-main".into(),
                 kind: "redis".into(),
                 security: velda_etp::EtpTransportSecurity::Plain,
@@ -318,7 +303,7 @@ mod tests {
                 tls: None,
                 settings: serde_json::json!({ "host": "127.0.0.1", "port": 6379 }),
             },
-            crate::post_sync::etp::EtpSyncConfig {
+            crate::domain::etp::EtpSyncConfig {
                 id: "kc-main".into(),
                 kind: "keycloak".into(),
                 security: velda_etp::EtpTransportSecurity::Tls,

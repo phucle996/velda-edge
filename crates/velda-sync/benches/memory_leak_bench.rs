@@ -2,7 +2,7 @@
 mod common;
 
 use std::io::Write;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use common::{
     CountingAllocator, format_bytes, generate_listeners_workload, generate_routes_workload,
@@ -10,18 +10,17 @@ use common::{
 };
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use velda_sync::post_sync::listener::{
+use velda_sync::ManifestConfig;
+use velda_sync::domain::listener::{
     compile_listeners_to_binary, parse_listeners, unpack_listeners_from_binary, validate_listeners,
 };
-use velda_sync::post_sync::route::{
+use velda_sync::domain::route::{
     compile_routes_to_binary, parse_routes, unpack_routes_from_binary, validate_routes,
 };
-use velda_sync::post_sync::upstream::{
+use velda_sync::domain::upstream::{
     compile_upstreams_to_binary, parse_upstreams, unpack_upstreams_from_binary, validate_upstreams,
 };
-use velda_sync::provider::control_plane::decompress_payload;
-use velda_sync::provider::metrics::SyncMetrics;
-use velda_sync::{ManifestConfig, SyncOutcome};
+use velda_sync::pre_sync::decompress_payload;
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator::new();
@@ -242,59 +241,6 @@ fn bench_error_path_zero_retention_audit() {
     println!();
 }
 
-fn bench_metrics_long_running_stability() {
-    println!("### 4. Long-Running SyncMetrics Stability Audit (1,000,000 Ops)\n");
-
-    let iters = 1_000_000;
-    let metrics = SyncMetrics::new();
-    let outcome = SyncOutcome::Updated {
-        changed_domains: vec!["routes".into(), "upstreams".into()],
-    };
-    let cycle_dur = Duration::from_micros(950);
-
-    ALLOCATOR.reset();
-    let before = ALLOCATOR.detailed_snapshot();
-    let start = Instant::now();
-
-    for i in 0..iters {
-        metrics.record_cycle_success(&outcome, cycle_dur);
-        if i % 100_000 == 0 {
-            let _snap = metrics.snapshot();
-        }
-    }
-
-    let elapsed = start.elapsed();
-    let after = ALLOCATOR.detailed_snapshot();
-
-    let net_bytes = after.net_bytes() - before.net_bytes();
-    let net_allocs = after.net_allocs() - before.net_allocs();
-    let throughput = (iters as f64 / elapsed.as_secs_f64()) as u64;
-
-    println!("| Metric | Initial | Final | Net Delta | Invariant Target | Status |");
-    println!("| :--- | :--- | :--- | :--- | :--- | :--- |");
-    println!(
-        "| **Metric Recordings** | 0 | {} | **{} ops** | 1,000,000 ops | **PASS** |",
-        iters, iters
-    );
-    println!(
-        "| **Active Heap Delta** | {} | {} | **{} B** | **0 B (Zero Leak)** | **PASS** |",
-        format_bytes(before.net_bytes().max(0) as usize),
-        format_bytes(after.net_bytes().max(0) as usize),
-        net_bytes
-    );
-    println!(
-        "| **Net Outstanding Allocs** | {} | {} | **{} allocs** | **0 (Zero Residual)** | **PASS** |",
-        before.net_allocs(),
-        after.net_allocs(),
-        net_allocs
-    );
-    println!(
-        "| **Throughput** | - | - | **{} ops/s** | - | **INFO** |",
-        throughput
-    );
-    println!();
-}
-
 fn main() {
     println!("\n================================================================================");
     println!("  VELDA-SYNC: MEMORY LEAK & RESOURCE REGRESSION AUDIT BENCHMARK SUITE");
@@ -303,7 +249,6 @@ fn main() {
     bench_ingestion_decompression_zero_leak();
     bench_domain_compilation_soak_audit();
     bench_error_path_zero_retention_audit();
-    bench_metrics_long_running_stability();
 
     println!("================================================================================");
     println!("  ALL MEMORY LEAK & STEADY-STATE INVARIANTS SATISFIED (ZERO LEAK CONFIRMED)");

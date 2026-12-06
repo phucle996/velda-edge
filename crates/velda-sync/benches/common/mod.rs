@@ -4,9 +4,9 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use velda_sync::post_sync::listener::{ListenerConfig, ListenersFile};
-use velda_sync::post_sync::route::{RouteConfig, RoutesFile};
-use velda_sync::post_sync::upstream::{UpstreamConfig, UpstreamsFile};
+use velda_sync::domain::listener::{ListenerConfig, ListenersFile};
+use velda_sync::domain::route::{RouteConfig, RoutesFile};
+use velda_sync::domain::upstream::{UpstreamConfig, UpstreamsFile};
 use velda_sync::{ManifestConfig, ManifestFileEntry, ManifestFiles};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,7 +174,7 @@ pub fn load_example_routes() -> RoutesFile {
     let path = example_dir().join("routes.json");
     let content =
         std::fs::read(&path).unwrap_or_else(|e| panic!("Failed to read {}: {e}", path.display()));
-    let routes = velda_sync::post_sync::route::parse_routes(&content)
+    let routes = velda_sync::domain::route::parse_routes(&content)
         .unwrap_or_else(|e| panic!("Failed to parse {}: {e}", path.display()));
     RoutesFile {
         schema_version: 1,

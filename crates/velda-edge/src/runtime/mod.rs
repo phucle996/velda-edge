@@ -20,12 +20,12 @@ use velda_core::hardware::OverloadTracker;
 use velda_ingress::IngressBinding;
 use velda_router::Router;
 use velda_sock::{TcpListenerConfig, UdpSocketConfig};
-use velda_sync::post_sync::etp::EtpSyncConfig;
-use velda_sync::post_sync::listener::ListenerConfig;
-use velda_sync::post_sync::plugin::PluginConfig;
-use velda_sync::post_sync::route::RouteConfig;
-use velda_sync::post_sync::tls::TlsConfig;
-use velda_sync::post_sync::upstream::UpstreamConfig;
+use velda_sync::domain::etp::EtpSyncConfig;
+use velda_sync::domain::listener::ListenerConfig;
+use velda_sync::domain::plugin::PluginConfig;
+use velda_sync::domain::route::RouteConfig;
+use velda_sync::domain::tls::TlsConfig;
+use velda_sync::domain::upstream::UpstreamConfig;
 use velda_tls::{TlsClientEngine, TlsServerEngine};
 
 use crate::error::EdgeError;

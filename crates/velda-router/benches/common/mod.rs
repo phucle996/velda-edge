@@ -6,11 +6,11 @@ use std::time::Duration;
 
 use velda_core::TransportProtocol;
 use velda_router::{GrpcRoute, Http1Route, Router, RouterBuilder, TcpRoute, UdpRoute};
-use velda_sync::post_sync::route::{
+use velda_sync::domain::route::{
     RouteConfig, RouteMatch, RouteTimeouts, RoutesFile, compile_routes_to_binary, parse_routes,
     unpack_routes_from_binary, validate_routes,
 };
-use velda_sync::post_sync::upstream::{
+use velda_sync::domain::upstream::{
     EndpointConfig, LoadBalancerConfig, UpstreamConfig, UpstreamProtocolConfig, UpstreamTimeouts,
     UpstreamsFile, compile_upstreams_to_binary, parse_upstreams, unpack_upstreams_from_binary,
     validate_upstreams,

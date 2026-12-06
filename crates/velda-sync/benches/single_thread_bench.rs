@@ -2,7 +2,7 @@
 mod common;
 
 use std::io::Write;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use common::{
     CountingAllocator, format_bytes, format_duration, format_throughput,
@@ -12,18 +12,17 @@ use common::{
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use sha2::{Digest, Sha256};
-use velda_sync::post_sync::listener::{
+use velda_sync::ManifestConfig;
+use velda_sync::domain::listener::{
     compile_listeners_to_binary, parse_listeners, unpack_listeners_from_binary, validate_listeners,
 };
-use velda_sync::post_sync::route::{
+use velda_sync::domain::route::{
     compile_routes_to_binary, parse_routes, unpack_routes_from_binary, validate_routes,
 };
-use velda_sync::post_sync::upstream::{
+use velda_sync::domain::upstream::{
     compile_upstreams_to_binary, parse_upstreams, unpack_upstreams_from_binary, validate_upstreams,
 };
-use velda_sync::provider::control_plane::decompress_payload;
-use velda_sync::provider::metrics::SyncMetrics;
-use velda_sync::{ManifestConfig, SyncOutcome};
+use velda_sync::pre_sync::decompress_payload;
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator::new();
@@ -357,55 +356,6 @@ fn bench_domain_compilers() {
     println!();
 }
 
-fn bench_sync_metrics_hotpath() {
-    println!("### 5. Capability Providers: SyncMetrics Atomic Hotpath\n");
-
-    let metrics = SyncMetrics::new();
-    let outcome = SyncOutcome::Updated {
-        changed_domains: vec!["route".into(), "upstream".into()],
-    };
-    let cycle_dur = Duration::from_micros(1250);
-    let iterations = 1_000_000;
-
-    println!(
-        "| {:<28} | {:<16} | {:<16} | {:<16} |",
-        "Operation", "Iterations", "Avg Latency", "Allocs / Op"
-    );
-    println!("|{:-<30}|{:-<18}|{:-<18}|{:-<18}|", "", "", "", "");
-
-    ALLOCATOR.reset();
-    let start = Instant::now();
-    for _ in 0..iterations {
-        metrics.record_cycle_success(&outcome, cycle_dur);
-    }
-    let elapsed = start.elapsed();
-    let (allocs, _) = ALLOCATOR.snapshot();
-    println!(
-        "| {:<28} | {:<16} | {:<16} | {:<16} |",
-        "record_cycle_success()",
-        iterations,
-        format_duration(elapsed / iterations as u32),
-        format!("{:.4}", allocs as f64 / iterations as f64),
-    );
-
-    ALLOCATOR.reset();
-    let start = Instant::now();
-    for _ in 0..iterations {
-        let snap = metrics.snapshot();
-        std::hint::black_box(snap);
-    }
-    let elapsed = start.elapsed();
-    let (allocs, _) = ALLOCATOR.snapshot();
-    println!(
-        "| {:<28} | {:<16} | {:<16} | {:<16} |",
-        "metrics.snapshot()",
-        iterations,
-        format_duration(elapsed / iterations as u32),
-        format!("{:.4}", allocs as f64 / iterations as f64),
-    );
-    println!();
-}
-
 fn main() {
     println!("\n================================================================================");
     println!("  VELDA-SYNC: SINGLE-THREAD PERFORMANCE & LATENCY BENCHMARK SUITE");
@@ -415,7 +365,6 @@ fn main() {
     bench_sha256_integrity();
     bench_manifest_decoding();
     bench_domain_compilers();
-    bench_sync_metrics_hotpath();
 
     println!("================================================================================\n");
 }

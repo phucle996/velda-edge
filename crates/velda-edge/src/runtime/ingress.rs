@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 
 use velda_ingress::{IngressBinding, TcpBinding, UdpBinding};
 use velda_sock::{TcpListenerConfig, UdpSocketConfig};
-use velda_sync::post_sync::listener::ListenerConfig;
+use velda_sync::domain::listener::ListenerConfig;
 
 use crate::error::EdgeError;
 
@@ -66,7 +66,7 @@ fn listener_to_binding(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use velda_sync::post_sync::listener::{
+    use velda_sync::domain::listener::{
         ListenerApplicationConfig, ListenerTlsConfig, ListenerTransportConfig,
     };
 

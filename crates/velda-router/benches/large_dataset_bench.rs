@@ -7,10 +7,10 @@ use common::{
     CountingAllocator, compile_to_runtime_router, format_duration, generate_realistic_workload,
 };
 use velda_router::{GrpcRouteRequest, Http1RouteRequest};
-use velda_sync::post_sync::route::{
+use velda_sync::domain::route::{
     compile_routes_to_binary, parse_routes, unpack_routes_from_binary, validate_routes,
 };
-use velda_sync::post_sync::upstream::{
+use velda_sync::domain::upstream::{
     compile_upstreams_to_binary, parse_upstreams, unpack_upstreams_from_binary, validate_upstreams,
 };
 

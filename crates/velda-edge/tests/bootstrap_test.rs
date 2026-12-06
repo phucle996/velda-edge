@@ -48,7 +48,7 @@ async fn bootstrap_metrics_exporter() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
     use velda_sync::compile_plugins_to_binary;
-    use velda_sync::post_sync::plugin::PluginConfig;
+    use velda_sync::domain::plugin::PluginConfig;
 
     let tmp = tempdir().unwrap();
     let storage_dir = tmp.path().join("storage");
@@ -151,9 +151,9 @@ fn lkg_json_fallback() {
     }"#;
     fs::write(config_dir.join("listeners.json"), json).unwrap();
 
-    let listeners = velda_sync::post_sync::listener::parse_listeners(json.as_bytes()).unwrap();
+    let listeners = velda_sync::domain::listener::parse_listeners(json.as_bytes()).unwrap();
     let mut bin =
-        velda_sync::post_sync::listener::compile_listeners_to_binary(&listeners, 1, [0u8; 32])
+        velda_sync::domain::listener::compile_listeners_to_binary(&listeners, 1, [0u8; 32])
             .unwrap();
     bin[8..12].copy_from_slice(&1u32.to_le_bytes());
     fs::write(runtime_dir.join("listeners.bin"), &bin).unwrap();

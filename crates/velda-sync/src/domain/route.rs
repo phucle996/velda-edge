@@ -1,10 +1,9 @@
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 pub use super::DomainHeader;
-use super::{compile_vlda_artifact, persist_domain_artifacts, trim_in_place, unpack_vlda_artifact};
+use super::{compile_vlda_artifact, trim_in_place, unpack_vlda_artifact};
 use crate::SyncError;
 
 const CURRENT_COMPILER_VERSION: u32 = 1;
@@ -404,9 +403,17 @@ pub fn validate_routes_with_listeners(
         .collect();
 
     for route in routes {
-        if let Some(&(listener_proto, listener_transport)) =
-            listener_map.get(route.listener.as_str())
-            && route.session_affinity.is_some()
+        let Some(&(listener_proto, listener_transport)) = listener_map.get(route.listener.as_str())
+        else {
+            return Err(SyncError::Validation {
+                domain: "routes".into(),
+                reason: format!(
+                    "Route '{}' references unknown listener ID '{}'",
+                    route.id, route.listener
+                ),
+            });
+        };
+        if route.session_affinity.is_some()
             && (!matches!(listener_proto, "raw" | "udp")
                 || !listener_transport.eq_ignore_ascii_case("udp"))
         {
@@ -541,18 +548,9 @@ pub fn unpack_routes_from_binary(
     unpack_vlda_artifact("routes", TAG_ROUTES, None, bytes)
 }
 
-pub fn persist_routes(
-    storage_dir: &Path,
-    json_bytes: &[u8],
-    bin_bytes: &[u8],
-) -> Result<(), SyncError> {
-    persist_domain_artifacts(storage_dir, "routes", json_bytes, bin_bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
 
     fn sample_route(id: &str, kind: &str, listener: &str, match_rule: RouteMatch) -> RouteConfig {
         RouteConfig {
@@ -621,7 +619,6 @@ mod tests {
 
     #[test]
     fn binary_roundtrip() {
-        let tmp = tempdir().unwrap();
         let routes = vec![RouteConfig {
             id: "api".into(),
             kind: "l7".into(),
@@ -643,10 +640,6 @@ mod tests {
         let (header, restored) = unpack_routes_from_binary(&binary).unwrap();
         assert_eq!(header.revision, 42);
         assert_eq!(restored, routes);
-
-        persist_routes(tmp.path(), b"{\"routes\": []}", &binary).unwrap();
-        assert!(tmp.path().join("config/routes.json").exists());
-        assert!(tmp.path().join("runtime/routes.bin").exists());
     }
 
     #[test]
@@ -710,7 +703,7 @@ mod tests {
             raw: None,
             telemetry_sampling: None,
         };
-        let mk_plugin = |id: &str, kind: &str| crate::post_sync::plugin::PluginConfig {
+        let mk_plugin = |id: &str, kind: &str| crate::domain::plugin::PluginConfig {
             id: id.into(),
             kind: kind.into(),
             config: serde_json::json!({}),

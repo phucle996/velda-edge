@@ -633,7 +633,7 @@ mod tests {
     use tokio::net::TcpListener;
     use tokio::sync::oneshot;
     use tokio::task::JoinHandle;
-    use velda_sync::post_sync::upstream::{
+    use velda_sync::domain::upstream::{
         EndpointConfig, LoadBalancerConfig, UpstreamConfig, UpstreamProtocolConfig,
         UpstreamTimeouts as SyncTimeouts,
     };

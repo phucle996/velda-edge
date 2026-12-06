@@ -10,14 +10,12 @@ use velda_edge::runtime::{
     PipelineTable, Runtime, RuntimeConfig, build_plugin_table, build_router,
 };
 use velda_edge::upstream::build_upstreams_default;
-use velda_sync::post_sync::listener::{
+use velda_sync::domain::listener::{
     ListenerApplicationConfig, ListenerConfig, ListenerTlsConfig, ListenerTransportConfig,
     compile_listeners_to_binary,
 };
-use velda_sync::post_sync::route::{
-    RouteConfig, RouteMatch, RouteTimeouts, compile_routes_to_binary,
-};
-use velda_sync::post_sync::upstream::{
+use velda_sync::domain::route::{RouteConfig, RouteMatch, RouteTimeouts, compile_routes_to_binary};
+use velda_sync::domain::upstream::{
     EndpointConfig, LoadBalancerConfig, UpstreamConfig, UpstreamProtocolConfig, UpstreamTimeouts,
     compile_upstreams_to_binary,
 };
@@ -189,7 +187,7 @@ pub fn build_mock_listeners(count: usize) -> Vec<ListenerConfig> {
             http3: None,
             raw: None,
             telemetry_sampling: Some(
-                velda_sync::post_sync::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
+                velda_sync::domain::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
             ),
         });
     }

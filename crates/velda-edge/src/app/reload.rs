@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use velda_ingress::IngressHandle;
-use velda_sync::ipc::SyncNotification;
+use velda_sync::post_sync::ipc::SyncNotification;
 
 use crate::app::config::{
     load_etps, load_listeners, load_plugins, load_routes, load_tls, load_upstreams,
@@ -61,11 +61,11 @@ pub fn load_initial_runtime(
     let routes = load_routes(runtime_dir)?;
     let upstreams = load_upstreams(runtime_dir)?;
 
-    velda_sync::post_sync::validate_streaming_policy(&listeners, &routes, &upstreams).map_err(
-        |e| EdgeError::InvalidConfig {
+    velda_sync::sync::validate_streaming_policy(&listeners, &routes, &upstreams).map_err(|e| {
+        EdgeError::InvalidConfig {
             detail: e.to_string(),
-        },
-    )?;
+        }
+    })?;
 
     let tls = load_tls(runtime_dir)?;
     let tls_server = compile_tls_server(&tls, &profile.to_tls_server_params())?;
@@ -225,7 +225,7 @@ pub async fn apply_reload(
         }
 
         if routes_changed || upstreams_changed || listeners_changed {
-            velda_sync::post_sync::validate_streaming_policy(
+            velda_sync::sync::validate_streaming_policy(
                 &config.listeners,
                 &config.routes,
                 &config.upstreams,
@@ -393,7 +393,7 @@ mod tests {
     use crate::runtime::new_shared_runtime;
     use std::collections::HashMap;
     use tempfile::tempdir;
-    use velda_sync::post_sync::listener::{
+    use velda_sync::domain::listener::{
         ListenerApplicationConfig, ListenerConfig, ListenerTransportConfig,
         compile_listeners_to_binary,
     };
@@ -401,7 +401,7 @@ mod tests {
     #[tokio::test]
     async fn reload_atomic_swap() {
         use rcgen::generate_simple_self_signed;
-        use velda_sync::post_sync::tls::{TlsConfig, compile_tls_to_binary};
+        use velda_sync::domain::tls::{TlsConfig, compile_tls_to_binary};
 
         let tmp = tempdir().unwrap();
         let runtime_dir = tmp.path();
@@ -424,7 +424,7 @@ mod tests {
             http3: None,
             raw: None,
             telemetry_sampling: Some(
-                velda_sync::post_sync::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
+                velda_sync::domain::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
             ),
         }];
         let l_bin = compile_listeners_to_binary(&listeners, 10, [0u8; 32]).unwrap();
@@ -469,7 +469,7 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
         use velda_etp::EtpPoolSettings;
-        use velda_sync::post_sync::etp::{EtpFile, EtpSyncConfig, compile_etps};
+        use velda_sync::domain::etp::{EtpFile, EtpSyncConfig, compile_etps};
 
         async fn spawn_echo() -> (u16, tokio::task::JoinHandle<()>) {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

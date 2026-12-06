@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::path::Path;
 
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
@@ -9,7 +8,7 @@ use x509_parser::oid_registry::OID_X509_COMMON_NAME;
 use x509_parser::parse_x509_certificate;
 
 pub use super::DomainHeader;
-use super::{compile_vlda_artifact, persist_domain_artifacts, trim_in_place, unpack_vlda_artifact};
+use super::{compile_vlda_artifact, trim_in_place, unpack_vlda_artifact};
 use crate::SyncError;
 
 const CURRENT_COMPILER_VERSION: u32 = 1;
@@ -288,19 +287,10 @@ pub fn unpack_tls_from_binary(bytes: &[u8]) -> Result<(DomainHeader, Vec<TlsConf
     Ok((header, tls))
 }
 
-pub fn persist_tls(
-    storage_dir: &Path,
-    json_bytes: &[u8],
-    bin_bytes: &[u8],
-) -> Result<(), SyncError> {
-    persist_domain_artifacts(storage_dir, "tls", json_bytes, bin_bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use rcgen::generate_simple_self_signed;
-    use tempfile::tempdir;
 
     fn make_test_cert(sans: Vec<String>) -> (String, String) {
         let certified_key = generate_simple_self_signed(sans).unwrap();
@@ -322,7 +312,6 @@ mod tests {
 
     #[test]
     fn parse_validate_roundtrip() {
-        let tmp = tempdir().unwrap();
         let (server_cert, server_key) = make_test_cert(vec!["api.example.com".into()]);
         let (ca_cert, _) = make_test_cert(vec!["client-ca.internal".into()]);
 
@@ -349,10 +338,6 @@ mod tests {
         let (header, restored) = unpack_tls_from_binary(&bin).unwrap();
         assert_eq!(header.revision, 42);
         assert_eq!(restored[0].sni, vec!["api.example.com"]);
-
-        persist_tls(tmp.path(), &raw, &bin).unwrap();
-        assert!(tmp.path().join("config/tls.json").exists());
-        assert!(tmp.path().join("runtime/tls.bin").exists());
     }
 
     #[test]

@@ -2,8 +2,8 @@ mod common;
 
 use std::fs;
 use tempfile::tempdir;
-use velda_sync::post_sync::{listener, plugin, route, tls, upstream};
-use velda_sync::provider::{LocalFileProvider, Provider};
+use velda_sync::domain::{listener, plugin, route, tls, upstream};
+use velda_sync::pre_sync::{LocalFileProvider, Provider};
 use velda_sync::{SyncComposition, SyncOutcome};
 
 #[tokio::test]

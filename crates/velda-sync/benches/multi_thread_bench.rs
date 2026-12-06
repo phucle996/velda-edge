@@ -3,18 +3,16 @@ mod common;
 
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use common::{
     CountingAllocator, format_duration, generate_listeners_workload, generate_routes_workload,
     generate_upstreams_workload,
 };
 use sha2::{Digest, Sha256};
-use velda_sync::SyncOutcome;
-use velda_sync::post_sync::listener::{compile_listeners_to_binary, parse_listeners};
-use velda_sync::post_sync::route::{compile_routes_to_binary, parse_routes};
-use velda_sync::post_sync::upstream::{compile_upstreams_to_binary, parse_upstreams};
-use velda_sync::provider::metrics::SyncMetrics;
+use velda_sync::domain::listener::{compile_listeners_to_binary, parse_listeners};
+use velda_sync::domain::route::{compile_routes_to_binary, parse_routes};
+use velda_sync::domain::upstream::{compile_upstreams_to_binary, parse_upstreams};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator::new();
@@ -160,56 +158,6 @@ fn bench_concurrent_sha256_fanout() {
     println!();
 }
 
-fn bench_concurrent_metrics_contention() {
-    println!("### 3. Concurrent SyncMetrics In-Memory Contention Stress\n");
-
-    let metrics = Arc::new(SyncMetrics::new());
-    let outcome = SyncOutcome::Updated {
-        changed_domains: vec!["routes".into(), "listeners".into()],
-    };
-    let cycle_dur = Duration::from_micros(800);
-    let total_updates = 2_000_000;
-    let thread_counts = [1, 2, 4, 8, 16];
-
-    println!(
-        "| {:<14} | {:<16} | {:<16} | {:<18} |",
-        "Worker Threads", "Total Updates", "Elapsed Time", "Update Throughput"
-    );
-    println!("|{:-<16}|{:-<18}|{:-<18}|{:-<20}|", "", "", "", "");
-
-    for &num_threads in &thread_counts {
-        let per_thread = total_updates / num_threads;
-        let start = Instant::now();
-        let mut handles = Vec::with_capacity(num_threads);
-
-        for _ in 0..num_threads {
-            let m = Arc::clone(&metrics);
-            let out = outcome.clone();
-            handles.push(thread::spawn(move || {
-                for _ in 0..per_thread {
-                    m.record_cycle_success(&out, cycle_dur);
-                }
-            }));
-        }
-
-        for h in handles {
-            h.join().unwrap();
-        }
-
-        let elapsed = start.elapsed();
-        let throughput = (total_updates as f64 / elapsed.as_secs_f64()) as u64;
-
-        println!(
-            "| {:<14} | {:<16} | {:<16} | {:<18} |",
-            num_threads,
-            total_updates,
-            format_duration(elapsed),
-            format!("{throughput} ops/s"),
-        );
-    }
-    println!();
-}
-
 fn main() {
     println!("\n================================================================================");
     println!("  VELDA-SYNC: MULTI-THREAD PERFORMANCE & CONCURRENCY BENCHMARK SUITE");
@@ -217,7 +165,6 @@ fn main() {
 
     bench_parallel_domain_compilation();
     bench_concurrent_sha256_fanout();
-    bench_concurrent_metrics_contention();
 
     println!("================================================================================\n");
 }

@@ -7,7 +7,7 @@ use tokio::sync::{Mutex, watch};
 
 use velda_ingress::IngressHandle;
 use velda_plugin::{PluginTaskState, Task, TaskHandle, reconcile_plugin_tasks, spawn_task};
-use velda_sync::ipc::SyncNotification;
+use velda_sync::post_sync::ipc::SyncNotification;
 
 use crate::app::reload::apply_reload;
 use crate::error::EdgeError;
@@ -136,11 +136,11 @@ mod tests {
     use std::collections::HashMap;
     use std::time::Duration;
     use tempfile::tempdir;
-    use velda_sync::ipc::send_notification;
-    use velda_sync::post_sync::listener::{
+    use velda_sync::domain::listener::{
         ListenerApplicationConfig, ListenerConfig, ListenerTransportConfig,
         compile_listeners_to_binary,
     };
+    use velda_sync::post_sync::ipc::send_notification;
 
     #[tokio::test]
     async fn ipc_reload() {

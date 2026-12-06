@@ -1,5 +1,5 @@
-use velda_sync::post_sync::route::RouteConfig;
-use velda_sync::post_sync::upstream::UpstreamConfig;
+use velda_sync::domain::route::RouteConfig;
+use velda_sync::domain::upstream::UpstreamConfig;
 
 pub fn build_runtime_luts(routes: &[RouteConfig], upstreams: &[UpstreamConfig]) -> Box<[u16]> {
     let route_catalog = velda_router::RouteCatalog::build(routes.iter().map(|r| r.id.as_str()));
@@ -25,8 +25,8 @@ pub fn build_runtime_luts(routes: &[RouteConfig], upstreams: &[UpstreamConfig]) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use velda_sync::post_sync::route::{RouteConfig, RouteMatch, RouteTimeouts};
-    use velda_sync::post_sync::upstream::{
+    use velda_sync::domain::route::{RouteConfig, RouteMatch, RouteTimeouts};
+    use velda_sync::domain::upstream::{
         EndpointConfig, LoadBalancerConfig, UpstreamConfig, UpstreamProtocolConfig,
         UpstreamTimeouts as SyncTimeouts,
     };

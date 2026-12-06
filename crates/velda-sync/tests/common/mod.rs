@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::tempdir;
 use velda_sync::SyncComposition;
-use velda_sync::provider::{LocalFileProvider, Provider};
+use velda_sync::pre_sync::{LocalFileProvider, Provider};
 
 pub fn example_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("example")

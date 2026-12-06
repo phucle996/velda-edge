@@ -1,5 +1,4 @@
 use super::*;
-use tempfile::tempdir;
 
 fn cfg(id: &str, addr: &str, transport_proto: &str, app_proto: &str) -> ListenerConfig {
     ListenerConfig {
@@ -161,7 +160,6 @@ fn port_conflicts() {
 
 #[test]
 fn binary_roundtrip() {
-    let tmp = tempdir().unwrap();
     let listeners = vec![cfg("http", "0.0.0.0:80", "tcp", "http1")];
     let mut binary = compile_listeners_to_binary(&listeners, 5, [0x11u8; 32]).unwrap();
 
@@ -169,10 +167,6 @@ fn binary_roundtrip() {
     assert_eq!(header.revision, 5);
     assert_eq!(header.compiler_version, schema::CURRENT_COMPILER_VERSION);
     assert_eq!(restored, listeners);
-
-    persist_listeners(tmp.path(), b"{\"listeners\": []}", &binary).unwrap();
-    assert!(tmp.path().join("config/listeners.json").exists());
-    assert!(tmp.path().join("runtime/listeners.bin").exists());
 
     binary[8..12].copy_from_slice(&1u32.to_le_bytes());
     assert!(

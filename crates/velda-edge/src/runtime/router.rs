@@ -1,9 +1,9 @@
 use velda_router::{
     GrpcRoute, Http1Route, Http2Route, Http3Route, Router, RouterBuilder, TcpRoute, UdpRoute,
 };
-use velda_sync::post_sync::listener::ListenerConfig;
-use velda_sync::post_sync::route::RouteConfig;
-use velda_sync::post_sync::upstream::UpstreamConfig;
+use velda_sync::domain::listener::ListenerConfig;
+use velda_sync::domain::route::RouteConfig;
+use velda_sync::domain::upstream::UpstreamConfig;
 
 use crate::error::EdgeError;
 
@@ -263,11 +263,11 @@ pub fn build_router(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use velda_sync::post_sync::listener::{
+    use velda_sync::domain::listener::{
         ListenerApplicationConfig, ListenerConfig, ListenerTlsConfig, ListenerTransportConfig,
     };
-    use velda_sync::post_sync::route::{RouteMatch, RouteTimeouts};
-    use velda_sync::post_sync::upstream::{
+    use velda_sync::domain::route::{RouteMatch, RouteTimeouts};
+    use velda_sync::domain::upstream::{
         EndpointConfig, LoadBalancerConfig, UpstreamProtocolConfig, UpstreamTimeouts,
     };
 
@@ -369,7 +369,7 @@ mod tests {
                 },
                 timeouts: RouteTimeouts::default(),
                 upstream: "dns-backend".into(),
-                session_affinity: Some(velda_sync::post_sync::route::SessionAffinityConfig::token(
+                session_affinity: Some(velda_sync::domain::route::SessionAffinityConfig::token(
                     0, 8,
                 )),
                 plugins: vec![],

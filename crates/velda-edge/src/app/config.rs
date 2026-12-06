@@ -1,11 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use velda_sync::post_sync::etp::{self, EtpSyncConfig};
-use velda_sync::post_sync::listener::{self, ListenerConfig};
-use velda_sync::post_sync::plugin::{self, PluginConfig};
-use velda_sync::post_sync::route::{self, RouteConfig};
-use velda_sync::post_sync::tls::{self, TlsConfig};
-use velda_sync::post_sync::upstream::{self, UpstreamConfig};
+use velda_sync::domain::etp::{self, EtpSyncConfig};
+use velda_sync::domain::listener::{self, ListenerConfig};
+use velda_sync::domain::plugin::{self, PluginConfig};
+use velda_sync::domain::route::{self, RouteConfig};
+use velda_sync::domain::tls::{self, TlsConfig};
+use velda_sync::domain::upstream::{self, UpstreamConfig};
 
 use crate::error::EdgeError;
 

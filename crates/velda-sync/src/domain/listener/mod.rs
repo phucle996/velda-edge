@@ -5,9 +5,7 @@ mod validate;
 #[cfg(test)]
 mod tests;
 
-use std::path::Path;
-
-use super::{compile_vlda_artifact, persist_domain_artifacts, unpack_vlda_artifact};
+use super::{compile_vlda_artifact, unpack_vlda_artifact};
 use crate::SyncError;
 
 pub use schema::*;
@@ -58,12 +56,4 @@ pub fn unpack_listeners_from_binary(
         Some(schema::CURRENT_COMPILER_VERSION),
         bytes,
     )
-}
-
-pub fn persist_listeners(
-    storage_dir: &Path,
-    json_bytes: &[u8],
-    bin_bytes: &[u8],
-) -> Result<(), SyncError> {
-    persist_domain_artifacts(storage_dir, "listeners", json_bytes, bin_bytes)
 }

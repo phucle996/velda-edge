@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 
 use crate::SyncError;
-use crate::post_sync::trim_in_place;
+use crate::domain::trim_in_place;
 
 use super::host_port::{
     HostListeningSocket, L4Protocol, collect_host_listening_sockets, ip_addresses_overlap,

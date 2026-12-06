@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -7,7 +6,6 @@ use velda_etp::config::json_value_bincode;
 use velda_etp::{EtpEntryConfig, EtpKind, EtpPoolSettings, EtpTlsConfig, EtpTransportSecurity};
 use velda_plugin::PluginConfig;
 
-use super::write_atomic;
 use crate::SyncError;
 
 const DOMAIN_MAGIC: [u8; 4] = *b"VETP";
@@ -440,26 +438,10 @@ pub fn unpack_etps(bytes: &[u8]) -> Result<EtpFile, SyncError> {
     Ok(file)
 }
 
-pub fn persist_etps(
-    config_dir: &Path,
-    runtime_dir: &Path,
-    raw_json: &[u8],
-) -> Result<u64, SyncError> {
-    let file = parse_etps(raw_json)?;
-    validate_etps(&file)?;
-    let bin = compile_etps(&file)?;
-
-    write_atomic(&config_dir.join("etp.json"), raw_json)?;
-    write_atomic(&runtime_dir.join("etp.bin"), &bin)?;
-
-    Ok(file.revision)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use rcgen::generate_simple_self_signed;
-    use tempfile::tempdir;
 
     fn etp(
         id: &str,
@@ -523,13 +505,6 @@ mod tests {
         let bin = compile_etps(&file).unwrap();
         assert_eq!(&bin[..4], &DOMAIN_MAGIC);
         assert_eq!(unpack_etps(&bin).unwrap(), file);
-
-        let tmp = tempdir().unwrap();
-        let config_dir = tmp.path().join("config");
-        let runtime_dir = tmp.path().join("runtime");
-        assert_eq!(persist_etps(&config_dir, &runtime_dir, &raw).unwrap(), 7);
-        assert!(config_dir.join("etp.json").exists());
-        assert!(runtime_dir.join("etp.bin").exists());
     }
 
     #[test]

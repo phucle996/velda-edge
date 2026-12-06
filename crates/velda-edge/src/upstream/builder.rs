@@ -7,7 +7,7 @@ use velda_discovery::{
     Discovery, DnsResolverConfig, DnsResolverProvider, HostsFileSource, ResolvConfServerProvider,
     StaticServerProvider, UdpDnsTransport,
 };
-use velda_sync::post_sync::upstream::UpstreamConfig;
+use velda_sync::domain::upstream::UpstreamConfig;
 use velda_tls::TlsClientEngine;
 use velda_upstream::{
     ActiveHealthConfig, HealthConfig, PassiveHealthConfig, Upstream, UpstreamTimeouts,
@@ -493,7 +493,7 @@ fn compile_quic_config(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use velda_sync::post_sync::upstream::{
+    use velda_sync::domain::upstream::{
         DnsTarget, EndpointConfig, LoadBalancerConfig, ResolverConfig, UpstreamProtocolConfig,
         UpstreamTimeouts as SyncTimeouts,
     };
@@ -528,8 +528,8 @@ mod tests {
         }
     }
 
-    fn test_tls(sni: &[&str]) -> Option<velda_sync::post_sync::upstream::UpstreamTlsConfig> {
-        Some(velda_sync::post_sync::upstream::UpstreamTlsConfig {
+    fn test_tls(sni: &[&str]) -> Option<velda_sync::domain::upstream::UpstreamTlsConfig> {
+        Some(velda_sync::domain::upstream::UpstreamTlsConfig {
             ca_pem: None,
             client_cert_pem: None,
             client_key_pem: None,

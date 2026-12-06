@@ -1,13 +1,9 @@
 use std::collections::HashSet;
-use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 pub use super::DomainHeader;
-use super::{
-    compile_vlda_artifact, persist_domain_artifacts, tls as tls_domain, trim_in_place,
-    unpack_vlda_artifact,
-};
+use super::{compile_vlda_artifact, tls as tls_domain, trim_in_place, unpack_vlda_artifact};
 use crate::SyncError;
 
 const CURRENT_COMPILER_VERSION: u32 = 1;
@@ -811,14 +807,6 @@ pub fn unpack_upstreams_from_binary(
     Ok((header, upstreams))
 }
 
-pub fn persist_upstreams(
-    storage_dir: &Path,
-    json_bytes: &[u8],
-    bin_bytes: &[u8],
-) -> Result<(), SyncError> {
-    persist_domain_artifacts(storage_dir, "upstreams", json_bytes, bin_bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -913,17 +901,12 @@ mod tests {
 
     #[test]
     fn binary_roundtrip() {
-        let tmp = tempdir().unwrap();
         let upstreams = vec![mock_upstream_config("users")];
         let binary = compile_upstreams_to_binary(&upstreams, 12, [0x33u8; 32]).unwrap();
 
         let (header, restored) = unpack_upstreams_from_binary(&binary).unwrap();
         assert_eq!(header.revision, 12);
         assert_eq!(restored, upstreams);
-
-        persist_upstreams(tmp.path(), b"{\"upstreams\": []}", &binary).unwrap();
-        assert!(tmp.path().join("config/upstreams.json").exists());
-        assert!(tmp.path().join("runtime/upstreams.bin").exists());
     }
 
     #[test]

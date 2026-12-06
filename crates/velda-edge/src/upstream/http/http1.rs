@@ -257,7 +257,7 @@ impl Http1Upstream {
         streaming: StreamingMode,
         pool_config: PoolConfig,
         shard_count: usize,
-        buffer_config: Option<&velda_sync::post_sync::upstream::UpstreamBufferConfig>,
+        buffer_config: Option<&velda_sync::domain::upstream::UpstreamBufferConfig>,
     ) -> Self {
         let strategy = if let Some(buf) = buffer_config
             && let Some(buffering) = buf.proxy_buffering

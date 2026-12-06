@@ -1,5 +1,5 @@
 use crate::SyncError;
-use crate::post_sync::{listener, route, upstream};
+use crate::domain::{listener, plugin, route, upstream};
 
 pub fn validate_streaming_policy(
     listeners: &[listener::ListenerConfig],
@@ -41,15 +41,41 @@ pub fn validate_streaming_policy(
     Ok(())
 }
 
+pub fn validate_target_upstream_references(
+    plugins: &[plugin::PluginConfig],
+    upstreams: &[upstream::UpstreamConfig],
+) -> Result<(), SyncError> {
+    for p in plugins {
+        let field = match p.kind.as_str() {
+            "canary" => "canary_upstream",
+            "request_mirror" => "mirror_upstream",
+            _ => continue,
+        };
+        if let Some(target) = p.config.get(field).and_then(|v| v.as_str()) {
+            let target = target.trim();
+            if !upstreams.iter().any(|u| u.id == target) {
+                return Err(SyncError::Validation {
+                    domain: "plugins".into(),
+                    reason: format!(
+                        "Plugin '{}' (kind '{}') targets {field} '{target}', which does not exist in upstreams",
+                        p.id, p.kind
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::StreamingMode;
-    use crate::post_sync::listener::{
+    use crate::domain::listener::{
         ListenerApplicationConfig, ListenerConfig, ListenerTlsConfig, ListenerTransportConfig,
     };
-    use crate::post_sync::route::{RouteConfig, RouteMatch, RouteTimeouts};
-    use crate::post_sync::upstream::{
+    use crate::domain::route::{RouteConfig, RouteMatch, RouteTimeouts};
+    use crate::domain::upstream::{
         EndpointConfig, LoadBalancerConfig, UpstreamConfig, UpstreamProtocolConfig,
         UpstreamTimeouts,
     };

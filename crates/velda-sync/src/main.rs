@@ -4,18 +4,41 @@ use std::time::{Duration, Instant};
 
 use tokio::time::sleep;
 use tracing::{debug, error, info, warn};
-use velda_sync::pre_sync::PreSyncStage;
-use velda_sync::provider::{
-    ControlPlaneProvider, LocalFileProvider, Provider, SyncMetrics, init_logger,
+use tracing_subscriber::filter::EnvFilter;
+use velda_sync::{
+    ControlPlaneProvider, LocalFileProvider, PreSyncStage, Provider, SyncComposition, SyncOutcome,
 };
-use velda_sync::{SyncComposition, SyncOutcome};
 
-async fn run_reconcile_cycle(composition: &mut SyncComposition, metrics: &SyncMetrics) {
+fn init_logger() {
+    let filter = env::var("VELDA_SYNC_LOG_LEVEL")
+        .or_else(|_| env::var("RUST_LOG"))
+        .unwrap_or_else(|_| "info".into());
+    let env_filter = EnvFilter::try_new(filter).unwrap_or_else(|_| EnvFilter::new("info"));
+    let format = env::var("VELDA_SYNC_LOG_FORMAT")
+        .unwrap_or_else(|_| "compact".into())
+        .to_lowercase();
+
+    if format == "json" {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(env_filter)
+            .json()
+            .with_current_span(false)
+            .with_target(true)
+            .try_init();
+    } else {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(env_filter)
+            .compact()
+            .with_target(false)
+            .try_init();
+    }
+}
+
+async fn run_reconcile_cycle(composition: &mut SyncComposition) {
     let cycle_start = Instant::now();
     match composition.reconcile().await {
         Ok(outcome) => {
             let elapsed = cycle_start.elapsed();
-            metrics.record_cycle_success(&outcome, elapsed);
             match outcome {
                 SyncOutcome::Updated { changed_domains } => {
                     info!(
@@ -33,11 +56,9 @@ async fn run_reconcile_cycle(composition: &mut SyncComposition, metrics: &SyncMe
             }
         }
         Err(err) => {
-            let elapsed = cycle_start.elapsed();
-            metrics.record_cycle_error(elapsed);
             error!(
                 error = %err,
-                duration_ms = elapsed.as_millis(),
+                duration_ms = cycle_start.elapsed().as_millis(),
                 "Reconcile error (safe fallback, LKG preserved)"
             );
         }
@@ -67,10 +88,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let _ = velda_core::provenance::watermark();
     let prov = velda_core::Provenance::current();
-
-    let _log_guard = init_logger();
-
-    let metrics = SyncMetrics::new();
+    init_logger();
 
     let storage_dir = env::var("VELDA_STORAGE_DIR")
         .map(PathBuf::from)
@@ -95,7 +113,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (provider, mode_desc) = match mode_str.to_lowercase().as_str() {
         "control_plane" => {
             let endpoint = env::var("VELDA_CONTROL_PLANE_ENDPOINT")
-                .unwrap_or_else(|_| "https://localhost:8443".into());
+                .unwrap_or_else(|_| "https://localhost:8443/api/v1/sync/snapshot".into());
             let control_plane_timeout_ms: u64 = env::var("VELDA_CONTROL_PLANE_TIMEOUT_MS")
                 .ok()
                 .and_then(|s| s.parse().ok())
@@ -113,8 +131,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 control_plane = control_plane.with_tls(ca);
             }
 
+            if matches!(
+                env::var("VELDA_CONTROL_PLANE_INSECURE_SKIP_VERIFY")
+                    .ok()
+                    .as_deref(),
+                Some("1" | "true" | "TRUE")
+            ) {
+                control_plane = control_plane.with_insecure_skip_verify(true);
+            }
+
             let desc = format!(
-                "ControlPlane (endpoint: {endpoint}, timeout: {control_plane_timeout_ms}ms)"
+                "ControlPlane HTTP/mTLS (endpoint: {endpoint}, timeout: {control_plane_timeout_ms}ms)"
             );
             (Provider::ControlPlane(control_plane), desc)
         }
@@ -148,7 +175,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match composition.reconcile().await {
         Ok(outcome) => {
             let elapsed = initial_start.elapsed();
-            metrics.record_cycle_success(&outcome, elapsed);
             match outcome {
                 SyncOutcome::Updated { changed_domains } => {
                     info!(
@@ -163,7 +189,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Err(err) => {
-            metrics.record_cycle_error(initial_start.elapsed());
             warn!(error = %err, "Initial sync warning (keeping existing LKG)");
         }
     }
@@ -185,7 +210,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 break;
             }
             _ = sleep(poll_interval) => {
-                run_reconcile_cycle(&mut composition, &metrics).await;
+                run_reconcile_cycle(&mut composition).await;
             }
         }
 
@@ -196,7 +221,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 break;
             }
             _ = sleep(poll_interval) => {
-                run_reconcile_cycle(&mut composition, &metrics).await;
+                run_reconcile_cycle(&mut composition).await;
             }
         }
     }

@@ -6,10 +6,10 @@ use std::time::Instant;
 use common::{CountingAllocator, FastRng};
 use sha2::{Digest, Sha256};
 use velda_sync::ManifestConfig;
-use velda_sync::post_sync::listener::unpack_listeners_from_binary;
-use velda_sync::post_sync::route::unpack_routes_from_binary;
-use velda_sync::post_sync::upstream::unpack_upstreams_from_binary;
-use velda_sync::provider::control_plane::decompress_payload;
+use velda_sync::domain::listener::unpack_listeners_from_binary;
+use velda_sync::domain::route::unpack_routes_from_binary;
+use velda_sync::domain::upstream::unpack_upstreams_from_binary;
+use velda_sync::pre_sync::control_plane::decompress_payload;
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator::new();

@@ -5,10 +5,10 @@ use velda_core::{ProtocolFamily, StreamingMode};
 use velda_plugin::{
     LoadedPlugin, RoutePluginPlan, build_route_plugin_plan, instantiate_plugin, wire_plugin_etps,
 };
-use velda_sync::post_sync::listener::ListenerConfig;
-use velda_sync::post_sync::plugin::PluginConfig;
-use velda_sync::post_sync::route::RouteConfig;
-use velda_sync::post_sync::upstream::UpstreamConfig;
+use velda_sync::domain::listener::ListenerConfig;
+use velda_sync::domain::plugin::PluginConfig;
+use velda_sync::domain::route::RouteConfig;
+use velda_sync::domain::upstream::UpstreamConfig;
 
 use crate::error::EdgeError;
 
@@ -176,11 +176,11 @@ mod tests {
     #[test]
     fn route_plugin_plans() {
         use velda_core::StreamingMode;
-        use velda_sync::post_sync::listener::{
+        use velda_sync::domain::listener::{
             ListenerApplicationConfig, ListenerConfig, ListenerTransportConfig,
         };
-        use velda_sync::post_sync::route::{RouteConfig, RouteMatch, RouteTimeouts};
-        use velda_sync::post_sync::upstream::parse_upstreams;
+        use velda_sync::domain::route::{RouteConfig, RouteMatch, RouteTimeouts};
+        use velda_sync::domain::upstream::parse_upstreams;
 
         let upstream_entries: Vec<serde_json::Value> =
             ["orders-v1", "orders-v2", "payments-v1", "payments-v2"]

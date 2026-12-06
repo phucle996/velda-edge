@@ -3,7 +3,7 @@ mod common;
 use std::fs;
 use tempfile::tempdir;
 use velda_sync::SyncOutcome;
-use velda_sync::post_sync::route;
+use velda_sync::domain::route;
 
 #[tokio::test]
 async fn noop_identical_checksum() {
@@ -123,4 +123,50 @@ async fn rapid_revisions() {
     let (header, list) = route::unpack_routes_from_binary(&bin).unwrap();
     assert_eq!(header.revision, 10, "Must reflect latest revision");
     assert_eq!(list.len(), 10, "Must contain routes from rev 10");
+}
+
+#[tokio::test]
+async fn atomic_reject_no_partial_lkg() {
+    let example_dir = common::example_dir();
+    let tmp = tempdir().unwrap();
+    for name in [
+        "manifest.json",
+        "listeners.json",
+        "upstreams.json",
+        "tls.json",
+        "etp.json",
+    ] {
+        fs::copy(example_dir.join(name), tmp.path().join(name)).unwrap();
+    }
+    fs::write(
+        tmp.path().join("routes.json"),
+        r#"{ "schema_version": 1, "routes": [{ "id": "bad", "kind": "l7", "listener": "missing-listener", "match": { "path_prefix": "/" }, "upstream": "missing" }] }"#,
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("plugins.json"),
+        r#"{ "schema_version": 1, "plugins": [] }"#,
+    )
+    .unwrap();
+
+    let (mut comp, storage) = common::make_composition(tmp.path());
+    assert!(comp.reconcile().await.is_err());
+    assert!(!storage.path().join("runtime/listeners.bin").exists());
+    assert!(!storage.path().join("runtime/upstreams.bin").exists());
+    assert!(!storage.path().join("runtime/routes.bin").exists());
+}
+
+#[tokio::test]
+async fn hydrate_lkg_on_restart() {
+    let dir = common::example_dir();
+    let (mut comp1, storage) = common::make_composition(&dir);
+    assert!(matches!(
+        comp1.reconcile().await.unwrap(),
+        SyncOutcome::Updated { .. }
+    ));
+
+    let provider2 = velda_sync::Provider::LocalFile(velda_sync::LocalFileProvider::new(&dir));
+    let socket2 = storage.path().join("edge_restart.sock");
+    let mut comp2 = velda_sync::SyncComposition::new(provider2, storage.path(), &socket2);
+    assert_eq!(comp2.reconcile().await.unwrap(), SyncOutcome::Unchanged);
 }
