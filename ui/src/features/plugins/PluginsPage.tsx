@@ -1,0 +1,251 @@
+import { useEffect, useState } from 'react';
+import { toast } from 'sonner';
+import { Plus, Pencil, Trash2 } from 'lucide-react';
+import { apiRequest, formatRelativeTime } from '../../api/client';
+import type { ListResponse, Plugin, PluginCatalogEntry } from '../../api/types';
+import { useAuth } from '../auth/AuthContext';
+import { JsonEditor } from '../../components/JsonEditor';
+import {
+  Badge,
+  Button,
+  EmptyState,
+  Field,
+  Input,
+  Modal,
+  PageHeader,
+  Panel,
+  Select,
+  Table,
+} from '../../components/ui';
+
+const PHASES = ['all', 'pre_route', 'pre_upstream', 'post_response', 'background'] as const;
+
+export function PluginsPage() {
+  const { can } = useAuth();
+  const canWrite = can('config:write');
+  const [items, setItems] = useState<Plugin[]>([]);
+  const [catalog, setCatalog] = useState<PluginCatalogEntry[]>([]);
+  const [phaseFilter, setPhaseFilter] = useState<(typeof PHASES)[number]>('all');
+
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<Plugin | null>(null);
+  const [id, setId] = useState('');
+  const [kind, setKind] = useState('');
+  const [configJson, setConfigJson] = useState('{}');
+  const [enabled, setEnabled] = useState(true);
+
+  const load = async () => {
+    try {
+      const [pRes, cRes] = await Promise.all([
+        apiRequest<ListResponse<Plugin>>('/api/v1/plugins?limit=500'),
+        apiRequest<{ items: PluginCatalogEntry[] }>('/api/v1/plugins/catalog'),
+      ]);
+      setItems(pRes.items);
+      setCatalog(cRes.items);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to load plugins');
+    }
+  };
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const openCreate = () => {
+    const first = catalog[0];
+    setEditing(null);
+    setId('');
+    setKind(first?.kind ?? 'rate_limit');
+    setConfigJson(JSON.stringify(first?.default_config ?? {}, null, 2));
+    setEnabled(true);
+    setModalOpen(true);
+  };
+
+  const openEdit = (item: Plugin) => {
+    setEditing(item);
+    setId(item.id);
+    setKind(item.kind);
+    setConfigJson(JSON.stringify(item.config ?? {}, null, 2));
+    setEnabled(item.enabled);
+    setModalOpen(true);
+  };
+
+  const onSelectKind = (nextKind: string) => {
+    setKind(nextKind);
+    if (!editing) {
+      const entry = catalog.find((c) => c.kind === nextKind);
+      if (entry) {
+        setConfigJson(JSON.stringify(entry.default_config, null, 2));
+      }
+    }
+  };
+
+  const save = async () => {
+    try {
+      const body = {
+        id: id.trim(),
+        kind,
+        config: JSON.parse(configJson || '{}'),
+        enabled,
+      };
+      if (editing) {
+        await apiRequest(`/api/v1/plugins/${encodeURIComponent(editing.id)}`, {
+          method: 'PUT',
+          body,
+          etag: `"${editing.version}"`,
+        });
+        toast.success(`Updated draft plugin ${editing.id}`);
+      } else {
+        await apiRequest('/api/v1/plugins', { method: 'POST', body });
+        toast.success(`Created draft plugin ${body.id}`);
+      }
+      setModalOpen(false);
+      window.dispatchEvent(new Event('velda:draft-changed'));
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save plugin');
+    }
+  };
+
+  const remove = async (item: Plugin) => {
+    if (!confirm(`Delete draft plugin "${item.id}"?`)) return;
+    try {
+      await apiRequest(`/api/v1/plugins/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+      toast.success(`Deleted ${item.id}`);
+      window.dispatchEvent(new Event('velda:draft-changed'));
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to delete plugin');
+    }
+  };
+
+  const visible = phaseFilter === 'all' ? items : items.filter((i) => i.phase === phaseFilter);
+  const selectedMeta = catalog.find((c) => c.kind === kind);
+
+  const phaseTone = (phase: string) =>
+    phase === 'pre_route'
+      ? 'blue'
+      : phase === 'pre_upstream'
+        ? 'amber'
+        : phase === 'post_response'
+          ? 'green'
+          : 'purple';
+
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title="Plugins"
+        subtitle="32 built-in Velda Edge plugins across pre_route, pre_upstream, post_response, and background phases"
+        badge={<Badge tone="neutral">{items.length} configured</Badge>}
+        actions={
+          canWrite && (
+            <Button variant="primary" onClick={openCreate}>
+              <Plus className="w-3.5 h-3.5" /> New Plugin
+            </Button>
+          )
+        }
+      />
+
+      <div className="flex flex-wrap gap-1.5">
+        {PHASES.map((p) => (
+          <Button
+            key={p}
+            size="sm"
+            variant={phaseFilter === p ? 'primary' : 'secondary'}
+            onClick={() => setPhaseFilter(p)}
+          >
+            {p}
+          </Button>
+        ))}
+      </div>
+
+      <Panel>
+        {visible.length === 0 ? (
+          <EmptyState title="No plugins in this phase" description="Create a plugin instance from the Velda catalog." />
+        ) : (
+          <Table headers={['ID', 'Kind', 'Phase', 'Status', 'Updated', 'Actions']}>
+            {visible.map((item) => (
+              <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-gf-elevated/60">
+                <td className="py-2.5 px-3 mono font-medium text-slate-900 dark:text-[#f0f2f5]">{item.id}</td>
+                <td className="py-2.5 px-3 mono">{item.kind}</td>
+                <td className="py-2.5 px-3">
+                  <Badge tone={phaseTone(item.phase)}>{item.phase}</Badge>
+                </td>
+                <td className="py-2.5 px-3">
+                  <Badge tone={item.enabled ? 'green' : 'red'}>
+                    {item.enabled ? 'enabled' : 'disabled'}
+                  </Badge>
+                </td>
+                <td className="py-2.5 px-3 text-slate-500 dark:text-[#8e95a5]">
+                  {formatRelativeTime(item.updated_at)}
+                </td>
+                <td className="py-2.5 px-3 flex items-center gap-1.5">
+                  {canWrite && (
+                    <>
+                      <Button size="sm" onClick={() => openEdit(item)}>
+                        <Pencil className="w-3 h-3" />
+                      </Button>
+                      <Button size="sm" variant="danger" onClick={() => void remove(item)}>
+                        <Trash2 className="w-3 h-3" />
+                      </Button>
+                    </>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </Table>
+        )}
+      </Panel>
+
+      <Modal
+        open={modalOpen}
+        title={editing ? `Edit Plugin: ${editing.id}` : 'New Plugin'}
+        subtitle={selectedMeta ? `[${selectedMeta.phase}] ${selectedMeta.description}` : undefined}
+        onClose={() => setModalOpen(false)}
+        width="max-w-2xl"
+      >
+        <div className="space-y-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Field label="Plugin ID">
+              <Input
+                value={id}
+                onChange={(e) => setId(e.target.value)}
+                disabled={Boolean(editing)}
+                placeholder="api-rate-limit"
+              />
+            </Field>
+            <Field label="Plugin Kind">
+              <Select value={kind} onChange={(e) => onSelectKind(e.target.value)}>
+                {(['pre_route', 'pre_upstream', 'post_response', 'background'] as const).map((ph) => (
+                  <optgroup key={ph} label={ph}>
+                    {catalog
+                      .filter((c) => c.phase === ph)
+                      .map((c) => (
+                        <option key={c.kind} value={c.kind}>
+                          {c.kind} — {c.category}
+                        </option>
+                      ))}
+                  </optgroup>
+                ))}
+              </Select>
+            </Field>
+          </div>
+
+          <JsonEditor label="Plugin Config (JSON)" value={configJson} onChange={setConfigJson} rows={12} />
+
+          <label className="flex items-center gap-2 text-[12px]">
+            <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+            <span>Enabled</span>
+          </label>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button onClick={() => setModalOpen(false)}>Cancel</Button>
+            <Button variant="primary" onClick={() => void save()}>
+              Save to Draft
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    </div>
+  );
+}

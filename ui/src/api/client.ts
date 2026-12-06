@@ -1,0 +1,84 @@
+export class ApiError extends Error {
+  status: number;
+  code: string;
+  details?: unknown;
+
+  constructor(status: number, code: string, message: string, details?: unknown) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+export interface RequestOptions {
+  method?: string;
+  body?: unknown;
+  headers?: Record<string, string>;
+  etag?: string;
+}
+
+export async function apiRequest<T = unknown>(path: string, opts: RequestOptions = {}): Promise<T> {
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    ...opts.headers,
+  };
+  let body: BodyInit | undefined;
+  if (opts.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify(opts.body);
+  }
+  if (opts.etag) {
+    headers['If-Match'] = opts.etag;
+  }
+
+  const res = await fetch(path, {
+    method: opts.method ?? 'GET',
+    credentials: 'include',
+    headers,
+    body,
+  });
+
+  if (res.status === 204) {
+    return undefined as T;
+  }
+
+  const text = await res.text();
+  let parsed: Record<string, unknown> | null = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (!res.ok) {
+    const errObj = (parsed?.error as Record<string, unknown> | undefined) ?? parsed;
+    const code = typeof errObj?.code === 'string' ? errObj.code : `http_${res.status}`;
+    const msg =
+      typeof errObj?.message === 'string'
+        ? errObj.message
+        : text || `Request failed (${res.status})`;
+    throw new ApiError(res.status, code, msg, errObj?.details);
+  }
+
+  return (parsed as T) ?? (undefined as T);
+}
+
+export function formatRelativeTime(iso?: string | null): string {
+  if (!iso) return '—';
+  const ts = new Date(iso).getTime();
+  if (Number.isNaN(ts)) return iso;
+  const diff = Math.floor((Date.now() - ts) / 1000);
+  if (diff < 5) return 'just now';
+  if (diff < 60) return `${diff}s ago`;
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  return `${Math.floor(diff / 86400)}d ago`;
+}
+
+export function shortHash(hash?: string | null, len = 12): string {
+  if (!hash) return '—';
+  return hash.length > len ? `${hash.slice(0, len)}…` : hash;
+}

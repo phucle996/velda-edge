@@ -182,6 +182,7 @@ struct ParsedTarget {
 pub struct ControlPlaneProvider {
     endpoint: String,
     timeout: Duration,
+    sync_token: Option<String>,
     ca_cert_path: Option<PathBuf>,
     client_cert_path: Option<PathBuf>,
     client_key_path: Option<PathBuf>,
@@ -195,6 +196,7 @@ impl std::fmt::Debug for ControlPlaneProvider {
         f.debug_struct("ControlPlaneProvider")
             .field("endpoint", &self.endpoint)
             .field("timeout", &self.timeout)
+            .field("has_sync_token", &self.sync_token.is_some())
             .field("ca_cert_path", &self.ca_cert_path)
             .field("client_cert_path", &self.client_cert_path)
             .field("client_key_path", &self.client_key_path)
@@ -207,6 +209,7 @@ impl ControlPlaneProvider {
         Self {
             endpoint: endpoint.into(),
             timeout: Duration::from_secs(10),
+            sync_token: None,
             ca_cert_path: None,
             client_cert_path: None,
             client_key_path: None,
@@ -218,6 +221,14 @@ impl ControlPlaneProvider {
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
+        self
+    }
+
+    pub fn with_sync_token(mut self, token: impl Into<String>) -> Self {
+        let trimmed = token.into().trim().to_string();
+        if !trimmed.is_empty() {
+            self.sync_token = Some(trimmed);
+        }
         self
     }
 
@@ -394,6 +405,10 @@ impl ControlPlaneProvider {
                 .header(header::ACCEPT, "application/json")
                 .header(header::ACCEPT_ENCODING, "zstd, gzip")
                 .header(HEADER_REVISION, current_revision.to_string());
+
+            if let Some(tok) = &self.sync_token {
+                builder = builder.header(header::AUTHORIZATION, format!("Bearer {tok}"));
+            }
 
             if let Some(h) = current_hash
                 && !h.is_empty()

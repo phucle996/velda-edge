@@ -1,0 +1,265 @@
+import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { toast } from 'sonner';
+import {
+  GitPullRequest,
+  CheckCircle2,
+  AlertTriangle,
+  ShieldCheck,
+  RefreshCw,
+} from 'lucide-react';
+import { apiRequest, formatRelativeTime, shortHash } from '../../api/client';
+import type { ChangeRequest, ListResponse, Release, SyncStatus } from '../../api/types';
+import { Badge, Button, PageHeader, Panel, StatCard, Table } from '../../components/ui';
+
+interface DomainCounts {
+  listeners: number;
+  upstreams: number;
+  routes: number;
+  plugins: number;
+  etps: number;
+  tls: number;
+}
+
+export function OverviewPage() {
+  const navigate = useNavigate();
+  const [counts, setCounts] = useState<DomainCounts>({
+    listeners: 0,
+    upstreams: 0,
+    routes: 0,
+    plugins: 0,
+    etps: 0,
+    tls: 0,
+  });
+  const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
+  const [releases, setReleases] = useState<Release[]>([]);
+  const [prs, setPRs] = useState<ChangeRequest[]>([]);
+  const [validating, setValidating] = useState(false);
+
+  const load = async () => {
+    try {
+      const [lsn, ups, rts, plg, etps, tls, st, rels, prList] = await Promise.all([
+        apiRequest<ListResponse<unknown>>('/api/v1/listeners?limit=1'),
+        apiRequest<ListResponse<unknown>>('/api/v1/upstreams?limit=1'),
+        apiRequest<ListResponse<unknown>>('/api/v1/routes?limit=1'),
+        apiRequest<ListResponse<unknown>>('/api/v1/plugins?limit=1'),
+        apiRequest<ListResponse<unknown>>('/api/v1/etps?limit=1'),
+        apiRequest<ListResponse<unknown>>('/api/v1/tls?limit=1'),
+        apiRequest<SyncStatus>('/api/v1/sync/status'),
+        apiRequest<ListResponse<Release>>('/api/v1/releases?limit=6'),
+        apiRequest<ListResponse<ChangeRequest>>('/api/v1/changes/prs'),
+      ]);
+      setCounts({
+        listeners: lsn.total,
+        upstreams: ups.total,
+        routes: rts.total,
+        plugins: plg.total,
+        etps: etps.total,
+        tls: tls.total,
+      });
+      setSyncStatus(st);
+      setReleases(rels.items);
+      setPRs(prList.items.slice(0, 6));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to load dashboard');
+    }
+  };
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const validateDraft = async () => {
+    setValidating(true);
+    try {
+      const res = await apiRequest<{ valid: boolean; summary: string; config_hash: string }>(
+        '/api/v1/sync/validate',
+        { method: 'POST' }
+      );
+      toast.success(`Working draft valid (${res.summary})`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Draft validation failed');
+    } finally {
+      setValidating(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title="Control Plane Overview"
+        subtitle="6-domain Working Draft state, PR release governance, and stateless velda-sync distribution"
+        actions={
+          <>
+            <Button onClick={() => void load()}>
+              <RefreshCw className="w-3.5 h-3.5" /> Refresh
+            </Button>
+            <Button onClick={() => void validateDraft()} disabled={validating}>
+              <ShieldCheck className="w-3.5 h-3.5" /> Validate Draft
+            </Button>
+            <Button variant="amber" onClick={() => navigate('/changes')}>
+              <GitPullRequest className="w-3.5 h-3.5" /> Open Change Request
+            </Button>
+          </>
+        }
+      />
+
+      {syncStatus?.has_unpublished_changes && (
+        <div className="rounded-md border border-amber-500/35 bg-amber-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-ember-400 shrink-0 mt-0.5" />
+            <div>
+              <div className="text-[13px] font-medium text-amber-900 dark:text-ember-400">
+                Working Draft has unpublished changes
+              </div>
+              <div className="text-[12px] text-slate-600 dark:text-[#a6adc8]">
+                {syncStatus.draft_validation_error
+                  ? `Validation warning: ${syncStatus.draft_validation_error}`
+                  : 'Edits are stored in the Working Draft only. Create, approve, and merge a PR to publish a new snapshot to velda-sync.'}
+              </div>
+            </div>
+          </div>
+          <Button variant="amber" size="sm" onClick={() => navigate('/changes')}>
+            Review Diff &amp; Open PR
+          </Button>
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <StatCard label="Listeners" value={counts.listeners} tone="blue" />
+        <StatCard label="Upstreams" value={counts.upstreams} tone="blue" />
+        <StatCard label="Routes" value={counts.routes} tone="green" />
+        <StatCard label="Plugins" value={counts.plugins} tone="amber" />
+        <StatCard label="ETPs" value={counts.etps} tone="neutral" />
+        <StatCard label="TLS Profiles" value={counts.tls} tone="neutral" />
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <Panel
+          title="Active Published Release"
+          subtitle="Served statelessly on dedicated Sync port via pre-compressed zstd/gzip + X-Velda-Config-Hash"
+          actions={
+            <Button size="sm" onClick={() => navigate('/releases')}>
+              All Releases
+            </Button>
+          }
+        >
+          {syncStatus?.active_release ? (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                  <span className="text-base font-semibold text-slate-900 dark:text-[#f0f2f5]">
+                    Revision #{syncStatus.active_release.revision}
+                  </span>
+                  <Badge tone="green">ACTIVE</Badge>
+                </div>
+                <span className="text-[12px] text-slate-500 dark:text-[#8e95a5]">
+                  {formatRelativeTime(syncStatus.active_release.created_at)}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-[12px] bg-slate-50 dark:bg-[#111217] rounded p-3 border border-slate-200 dark:border-gf-border">
+                <div>
+                  <div className="text-[11px] text-slate-500 dark:text-[#8e95a5]">Config Hash</div>
+                  <div className="mono text-slate-800 dark:text-[#f0f2f5]">
+                    {shortHash(syncStatus.active_release.config_hash, 20)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-500 dark:text-[#8e95a5]">Published By</div>
+                  <div className="mono text-slate-800 dark:text-[#f0f2f5]">
+                    {syncStatus.active_release.created_by}
+                  </div>
+                </div>
+                <div className="col-span-2">
+                  <div className="text-[11px] text-slate-500 dark:text-[#8e95a5]">Summary</div>
+                  <div className="text-slate-800 dark:text-[#f0f2f5]">
+                    {syncStatus.active_release.summary}
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="py-6 text-center text-slate-500 dark:text-[#8e95a5] text-[12.5px]">
+              No release published yet. Configure your 6 domains and merge a Change Request.
+            </div>
+          )}
+        </Panel>
+
+        <Panel
+          title="Recent Change Requests (PRs)"
+          subtitle="All production releases pass through PR review & merge"
+          actions={
+            <Button size="sm" onClick={() => navigate('/changes')}>
+              Manage PRs
+            </Button>
+          }
+        >
+          {prs.length === 0 ? (
+            <div className="py-6 text-center text-slate-500 dark:text-[#8e95a5] text-[12.5px]">
+              No change requests opened yet.
+            </div>
+          ) : (
+            <Table headers={['Title', 'Status', 'Author', 'When']}>
+              {prs.map((pr) => (
+                <tr key={pr.id} className="hover:bg-slate-50 dark:hover:bg-gf-elevated/60">
+                  <td className="py-2 px-3 font-medium text-slate-900 dark:text-[#f0f2f5]">
+                    {pr.title}
+                  </td>
+                  <td className="py-2 px-3">
+                    <Badge
+                      tone={
+                        pr.status === 'merged'
+                          ? 'green'
+                          : pr.status === 'approved'
+                            ? 'blue'
+                            : pr.status === 'rejected'
+                              ? 'red'
+                              : 'amber'
+                      }
+                    >
+                      {pr.status}
+                    </Badge>
+                  </td>
+                  <td className="py-2 px-3 mono text-[12px]">{pr.author_name}</td>
+                  <td className="py-2 px-3 text-slate-500 dark:text-[#8e95a5]">
+                    {formatRelativeTime(pr.created_at)}
+                  </td>
+                </tr>
+              ))}
+            </Table>
+          )}
+        </Panel>
+      </div>
+
+      <Panel title="Recent Releases">
+        {releases.length === 0 ? (
+          <div className="py-6 text-center text-slate-500 dark:text-[#8e95a5] text-[12.5px]">
+            No releases recorded yet.
+          </div>
+        ) : (
+          <Table headers={['Revision', 'Config Hash', 'Summary', 'Published By', 'Created']}>
+            {releases.map((r) => (
+              <tr key={r.revision} className="hover:bg-slate-50 dark:hover:bg-gf-elevated/60">
+                <td className="py-2 px-3 mono font-medium">
+                  #{r.revision}{' '}
+                  {r.is_active && (
+                    <Badge tone="green" className="ml-1">
+                      active
+                    </Badge>
+                  )}
+                </td>
+                <td className="py-2 px-3 mono text-[12px]">{shortHash(r.config_hash, 16)}</td>
+                <td className="py-2 px-3">{r.summary}</td>
+                <td className="py-2 px-3 mono text-[12px]">{r.created_by}</td>
+                <td className="py-2 px-3 text-slate-500 dark:text-[#8e95a5]">
+                  {formatRelativeTime(r.created_at)}
+                </td>
+              </tr>
+            ))}
+          </Table>
+        )}
+      </Panel>
+    </div>
+  );
+}

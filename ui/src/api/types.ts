@@ -1,0 +1,243 @@
+export interface Actor {
+  id: string;
+  username: string;
+  role: string;
+  permissions: string[];
+  must_change_password: boolean;
+  auth_type: string;
+}
+
+export interface User {
+  id: string;
+  username: string;
+  role: string;
+  roles: string[];
+  permissions: string[];
+  enabled: boolean;
+  must_change_password: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Role {
+  id: string;
+  name: string;
+  description: string;
+  is_system: boolean;
+  permissions: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ListResponse<T> {
+  items: T[];
+  total: number;
+}
+
+export interface Listener {
+  id: string;
+  address: string;
+  transport_protocol: 'tcp' | 'udp';
+  application_protocol: 'http' | 'http1' | 'http2' | 'http3' | 'grpc' | 'raw';
+  application_version?: string | null;
+  streaming: ('client' | 'server')[];
+  tls_enabled: boolean;
+  telemetry_sampling?: Record<string, unknown> | null;
+  protocol_config: Record<string, unknown>;
+  enabled: boolean;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Endpoint {
+  address: string;
+  weight: number;
+}
+
+export interface Upstream {
+  id: string;
+  mode: 'endpoints' | 'dns' | 'rdma';
+  transport_protocol: 'tcp' | 'udp' | 'rdma';
+  application_protocol: 'http1' | 'http2' | 'http3' | 'grpc' | 'raw';
+  streaming: ('client' | 'server')[];
+  target?: Record<string, unknown> | null;
+  resolver?: Record<string, unknown> | null;
+  endpoints: Endpoint[];
+  load_balancer: Record<string, unknown>;
+  timeouts: Record<string, unknown>;
+  health_check?: Record<string, unknown> | null;
+  tls?: Record<string, unknown> | null;
+  pool?: Record<string, unknown> | null;
+  buffer?: Record<string, unknown> | null;
+  enabled: boolean;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MatchRule {
+  host?: string | null;
+  path?: string | null;
+  path_prefix?: string | null;
+  protocol?: string | null;
+}
+
+export interface PhasedPlugins {
+  pre_route?: string[];
+  pre_upstream?: string[];
+  post_response?: string[];
+}
+
+export interface Route {
+  id: string;
+  kind: 'l7' | 'l4';
+  listener_id: string;
+  upstream_id: string;
+  match: MatchRule;
+  timeouts: Record<string, unknown>;
+  session_affinity?: Record<string, unknown> | null;
+  plugins: PhasedPlugins;
+  enabled: boolean;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PluginCatalogEntry {
+  kind: string;
+  phase: 'pre_route' | 'pre_upstream' | 'post_response' | 'background';
+  category: string;
+  description: string;
+  default_config: Record<string, unknown>;
+}
+
+export interface Plugin {
+  id: string;
+  kind: string;
+  phase: 'pre_route' | 'pre_upstream' | 'post_response' | 'background';
+  config: Record<string, unknown>;
+  enabled: boolean;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ETPCatalogEntry {
+  kind: string;
+  category: string;
+  description: string;
+  default_settings: Record<string, unknown>;
+}
+
+export interface ETP {
+  id: string;
+  kind: string;
+  security: 'plain' | 'tls' | 'mtls';
+  pool: Record<string, unknown>;
+  tls?: Record<string, unknown> | null;
+  settings: Record<string, unknown>;
+  enabled: boolean;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TLSProfile {
+  id: string;
+  sni: string[];
+  cert_pem: string;
+  key_pem: string;
+  client_ca_pem?: string | null;
+  versions: string[];
+  alpn: string[];
+  enabled: boolean;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Release {
+  revision: number;
+  config_hash: string;
+  manifest_json?: Record<string, unknown>;
+  domains_json?: Record<string, unknown>;
+  summary: string;
+  source_pr_id?: string | null;
+  created_by: string;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface SyncStatus {
+  active_release: Release | null;
+  has_unpublished_changes: boolean;
+  draft_validation_error?: string;
+}
+
+export interface DomainDiff {
+  added: string[];
+  modified: string[];
+  removed: string[];
+}
+
+export interface DiffSummary {
+  base_revision: number;
+  has_changes: boolean;
+  domains: Record<string, DomainDiff>;
+  current_domains_json?: Record<string, unknown>;
+  proposed_domains_json?: Record<string, unknown>;
+}
+
+export interface ChangeRequest {
+  id: string;
+  kind: 'draft_release' | 'commit_bundle';
+  title: string;
+  description: string;
+  status: 'open' | 'approved' | 'merged' | 'rejected';
+  mode: string;
+  base_revision: number;
+  commit_ids: string[];
+  payload?: unknown;
+  payload_hash: string;
+  diff?: DiffSummary;
+  summary: string;
+  author_id: string;
+  author_name: string;
+  reviewer_id?: string | null;
+  reviewer_name?: string | null;
+  review_comment: string;
+  applied_revision?: number | null;
+  created_at: string;
+  updated_at: string;
+  reviewed_at?: string | null;
+  merged_at?: string | null;
+}
+
+export interface AuditEntry {
+  id: number;
+  request_id: string;
+  actor_id: string;
+  actor_name: string;
+  method: string;
+  path: string;
+  status_code: number;
+  remote_ip: string;
+  duration_ms: number;
+  detail: string;
+  created_at: string;
+}
+
+export interface ObsConnection {
+  id: string;
+  name: string;
+  signal: 'metrics' | 'logs' | 'traces';
+  provider: 'prometheus' | 'loki' | 'tempo' | 'clickhouse';
+  endpoint: string;
+  auth: Record<string, unknown>;
+  tls: Record<string, unknown>;
+  is_default: boolean;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
