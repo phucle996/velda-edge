@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { Plus, Pencil, Trash2 } from 'lucide-react';
+import { GitCommitHorizontal, Plus, Pencil, Trash2 } from 'lucide-react';
 import { apiRequest, formatRelativeTime } from '../../api/client';
 import type { ListResponse, Plugin, PluginCatalogEntry } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
@@ -27,6 +27,7 @@ const PHASES = ['all', 'pre_route', 'pre_upstream', 'post_response', 'background
 export function PluginsPage() {
   const { can } = useAuth();
   const canWrite = can('plugins:write');
+  const canCommit = can('changes:commit');
   const [items, setItems] = useState<Plugin[]>([]);
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<SortState | null>(null);
@@ -36,6 +37,8 @@ export function PluginsPage() {
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Plugin | null>(null);
+  const [commitMessage, setCommitMessage] = useState('');
+  const [saving, setSaving] = useState(false);
   const [id, setId] = useState('');
   const [kind, setKind] = useState('');
   const [configJson, setConfigJson] = useState('{}');
@@ -95,22 +98,35 @@ export function PluginsPage() {
         config: JSON.parse(configJson || '{}'),
         enabled,
       };
+      setSaving(true);
+      const targetId = editing ? editing.id : body.id;
       if (editing) {
         await apiRequest(`/api/v1/plugins/${encodeURIComponent(editing.id)}`, {
           method: 'PUT',
           body,
           etag: `"${editing.version}"`,
         });
-        toast.success(`Updated draft plugin ${editing.id}`);
       } else {
         await apiRequest('/api/v1/plugins', { method: 'POST', body });
-        toast.success(`Created draft plugin ${body.id}`);
+      }
+      if (canCommit) {
+        const msg = commitMessage.trim() || `plugins: ${editing ? 'update' : 'add'} ${targetId}`;
+        await apiRequest('/api/v1/changes/commits', {
+          method: 'POST',
+          body: { message: msg, mode: 'merge', payload: { plugins: [body] } },
+        });
+        toast.success(`Committed plugin ${targetId} ("${msg}")`);
+      } else {
+        toast.success(`${editing ? 'Updated' : 'Created'} draft plugin ${targetId}`);
       }
       setModalOpen(false);
+      setCommitMessage('');
       window.dispatchEvent(new Event('velda:draft-changed'));
       await load();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to save plugin');
+      toast.error(err instanceof Error ? err.message : 'Failed to commit plugin');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -276,10 +292,23 @@ export function PluginsPage() {
             <span>Enabled</span>
           </label>
 
+          {canCommit && (
+            <Field label="Commit Message" hint="optional — auto-generated if left blank">
+              <Input
+                value={commitMessage}
+                onChange={(e) => setCommitMessage(e.target.value)}
+                placeholder={`plugins: ${editing ? 'update' : 'add'} ${id.trim() || 'api-rate-limit'}`}
+              />
+            </Field>
+          )}
+
           <div className="flex justify-end gap-2 pt-2">
-            <Button onClick={() => setModalOpen(false)}>Cancel</Button>
-            <Button variant="primary" onClick={() => void save()}>
-              Save to Draft
+            <Button onClick={() => setModalOpen(false)} disabled={saving}>
+              Cancel
+            </Button>
+            <Button variant="primary" onClick={() => void save()} disabled={saving}>
+              <GitCommitHorizontal className="w-3.5 h-3.5" />
+              {saving ? 'Committing…' : 'Commit'}
             </Button>
           </div>
         </div>

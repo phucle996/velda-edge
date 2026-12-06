@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { Plus, Pencil, Trash2 } from 'lucide-react';
+import { GitCommitHorizontal, Plus, Pencil, Trash2 } from 'lucide-react';
 import { apiRequest, formatRelativeTime } from '../../api/client';
 import type { ListResponse, TLSProfile } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
@@ -12,31 +12,46 @@ import {
   Field,
   Input,
   Modal,
+  MultiSelect,
   PageHeader,
   Panel,
   Table,
   Textarea,
   sortRows,
+  type MultiSelectOption,
   type SortState,
 } from '../../components/ui';
+
+const TLS_VERSION_OPTIONS: MultiSelectOption[] = [
+  { value: 'tls1.3', label: 'TLS 1.3', description: 'Modern cipher suites, 1-RTT / 0-RTT handshake (Recommended)' },
+  { value: 'tls1.2', label: 'TLS 1.2', description: 'Backward compatibility for legacy TLS clients' },
+];
+
+const ALPN_OPTIONS: MultiSelectOption[] = [
+  { value: 'h3', label: 'h3 — HTTP/3 (QUIC)', description: 'UDP / QUIC multiplexed edge transport' },
+  { value: 'h2', label: 'h2 — HTTP/2', description: 'Multiplexed binary framing over TCP/TLS' },
+  { value: 'http/1.1', label: 'http/1.1 — HTTP/1.1', description: 'Classic HTTP/1.1 keep-alive fallback' },
+];
 
 export function TLSPage() {
   const { can } = useAuth();
   const canWrite = can('tls:write');
+  const canCommit = can('changes:commit');
   const [items, setItems] = useState<TLSProfile[]>([]);
   const [sort, setSort] = useState<SortState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<TLSProfile | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<TLSProfile | null>(null);
+  const [saving, setSaving] = useState(false);
 
   const [id, setId] = useState('');
   const [sniRaw, setSniRaw] = useState('');
   const [certPem, setCertPem] = useState('');
   const [keyPem, setKeyPem] = useState('');
   const [clientCaPem, setClientCaPem] = useState('');
-  const [versionsRaw, setVersionsRaw] = useState('tls1.3, tls1.2');
-  const [alpnRaw, setAlpnRaw] = useState('h2, http/1.1');
-  const [enabled, setEnabled] = useState(true);
+  const [versions, setVersions] = useState<string[]>(['tls1.3', 'tls1.2']);
+  const [alpn, setAlpn] = useState<string[]>(['h2', 'http/1.1']);
+  const [commitMessage, setCommitMessage] = useState('');
 
   const load = async () => {
     try {
@@ -58,9 +73,9 @@ export function TLSPage() {
     setCertPem('');
     setKeyPem('');
     setClientCaPem('');
-    setVersionsRaw('tls1.3, tls1.2');
-    setAlpnRaw('h2, http/1.1');
-    setEnabled(true);
+    setVersions(['tls1.3', 'tls1.2']);
+    setAlpn(['h2', 'http/1.1']);
+    setCommitMessage('');
     setModalOpen(true);
   };
 
@@ -71,9 +86,9 @@ export function TLSPage() {
     setCertPem(item.cert_pem);
     setKeyPem(item.key_pem);
     setClientCaPem(item.client_ca_pem ?? '');
-    setVersionsRaw((item.versions ?? ['tls1.3']).join(', '));
-    setAlpnRaw((item.alpn ?? []).join(', '));
-    setEnabled(item.enabled);
+    setVersions(item.versions?.length ? item.versions : ['tls1.3']);
+    setAlpn(item.alpn?.length ? item.alpn : ['h2', 'http/1.1']);
+    setCommitMessage(`tls: update ${item.id}`);
     setModalOpen(true);
   };
 
@@ -83,34 +98,74 @@ export function TLSPage() {
       .map((s) => s.trim())
       .filter(Boolean);
 
-  const save = async () => {
+  const commit = async () => {
+    const profileId = id.trim();
+    if (!profileId) {
+      toast.error('Profile ID is required');
+      return;
+    }
+    if (versions.length === 0) {
+      toast.error('Select at least one TLS version');
+      return;
+    }
+    if (alpn.length === 0) {
+      toast.error('Select at least one ALPN protocol');
+      return;
+    }
+    setSaving(true);
     try {
       const body = {
-        id: id.trim(),
+        id: profileId,
         sni: splitCsv(sniRaw),
         cert_pem: certPem.trim(),
         key_pem: keyPem.trim(),
         client_ca_pem: clientCaPem.trim() || null,
-        versions: splitCsv(versionsRaw),
-        alpn: splitCsv(alpnRaw),
-        enabled,
+        versions,
+        alpn,
+        enabled: true,
       };
-      if (editing) {
-        await apiRequest(`/api/v1/tls/${encodeURIComponent(editing.id)}`, {
-          method: 'PUT',
-          body,
-          etag: `"${editing.version}"`,
+      const saved = editing
+        ? await apiRequest<TLSProfile>(`/api/v1/tls/${encodeURIComponent(editing.id)}`, {
+            method: 'PUT',
+            body,
+            etag: `"${editing.version}"`,
+          })
+        : await apiRequest<TLSProfile>('/api/v1/tls', { method: 'POST', body });
+
+      if (canCommit) {
+        const msg = commitMessage.trim() || `tls: ${editing ? 'update' : 'add'} ${saved.id}`;
+        await apiRequest('/api/v1/changes/commits', {
+          method: 'POST',
+          body: {
+            message: msg,
+            mode: 'merge',
+            payload: {
+              tls: [
+                {
+                  id: saved.id,
+                  sni: saved.sni,
+                  cert_pem: saved.cert_pem,
+                  key_pem: saved.key_pem,
+                  client_ca_pem: saved.client_ca_pem ?? null,
+                  versions: saved.versions,
+                  alpn: saved.alpn,
+                  enabled: true,
+                },
+              ],
+            },
+          },
         });
-        toast.success(`Updated draft TLS profile ${editing.id}`);
+        toast.success(`Committed TLS profile ${saved.id} ("${msg}")`);
       } else {
-        await apiRequest('/api/v1/tls', { method: 'POST', body });
-        toast.success(`Created draft TLS profile ${body.id}`);
+        toast.success(`${editing ? 'Updated' : 'Created'} draft TLS profile ${saved.id}`);
       }
       setModalOpen(false);
       window.dispatchEvent(new Event('velda:draft-changed'));
       await load();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to save TLS profile');
+      toast.error(err instanceof Error ? err.message : 'Failed to commit TLS profile');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -134,7 +189,6 @@ export function TLSPage() {
         sni: (i) => i.sni.join(','),
         versions: (i) => i.versions.join(','),
         mtls: (i) => Boolean(i.client_ca_pem),
-        status: (i) => i.enabled,
         updated: (i) => Date.parse(i.updated_at),
       }),
     [items, sort],
@@ -144,7 +198,7 @@ export function TLSPage() {
     <div className="space-y-4">
       <PageHeader
         title="TLS / mTLS Certificates"
-        subtitle="X.509 PEM certificates validated at write time with automatic SAN/CN SNI extraction"
+        subtitle="SNI-routed X.509 PEM certificates validated at write time with automatic SAN/CN extraction"
         badge={<Badge tone="neutral">{items.length} profiles</Badge>}
         actions={
           canWrite && (
@@ -157,7 +211,10 @@ export function TLSPage() {
 
       <Panel>
         {items.length === 0 ? (
-          <EmptyState title="No TLS profiles configured" description="Upload PEM certificates for SNI routing and optional mTLS." />
+          <EmptyState
+            title="No TLS profiles configured"
+            description="Upload PEM certificates for SNI routing and optional mTLS."
+          />
         ) : (
           <Table
             sort={sort}
@@ -167,7 +224,6 @@ export function TLSPage() {
               { label: 'SNI Hosts', sortKey: 'sni' },
               { label: 'Versions / ALPN', sortKey: 'versions' },
               { label: 'mTLS', sortKey: 'mtls' },
-              { label: 'Status', sortKey: 'status' },
               { label: 'Updated', sortKey: 'updated' },
               'Actions',
             ]}
@@ -178,7 +234,9 @@ export function TLSPage() {
                 <td className="py-2.5 px-3">
                   <div className="flex flex-wrap gap-1">
                     {item.sni.map((h) => (
-                      <Badge key={h} tone="blue">{h}</Badge>
+                      <Badge key={h} tone="blue">
+                        {h}
+                      </Badge>
                     ))}
                   </div>
                 </td>
@@ -188,11 +246,6 @@ export function TLSPage() {
                 <td className="py-2.5 px-3">
                   <Badge tone={item.client_ca_pem ? 'purple' : 'neutral'}>
                     {item.client_ca_pem ? 'mTLS' : 'TLS'}
-                  </Badge>
-                </td>
-                <td className="py-2.5 px-3">
-                  <Badge tone={item.enabled ? 'green' : 'red'}>
-                    {item.enabled ? 'enabled' : 'disabled'}
                   </Badge>
                 </td>
                 <td className="py-2.5 px-3 text-slate-500 dark:text-[#8e95a5]">
@@ -225,16 +278,37 @@ export function TLSPage() {
         <div className="space-y-3.5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Field label="Profile ID">
-              <Input value={id} onChange={(e) => setId(e.target.value)} disabled={Boolean(editing)} placeholder="edge-wildcard" />
+              <Input
+                value={id}
+                onChange={(e) => setId(e.target.value)}
+                disabled={Boolean(editing)}
+                placeholder="edge-wildcard"
+              />
             </Field>
             <Field label="SNI Override" hint="leave blank to auto-extract SAN/CN">
-              <Input value={sniRaw} onChange={(e) => setSniRaw(e.target.value)} placeholder="*.velda.io, api.velda.io" />
+              <Input
+                value={sniRaw}
+                onChange={(e) => setSniRaw(e.target.value)}
+                placeholder="*.velda.io, api.velda.io"
+              />
             </Field>
-            <Field label="TLS Versions" hint="comma-separated">
-              <Input value={versionsRaw} onChange={(e) => setVersionsRaw(e.target.value)} />
+            <Field label="TLS Versions" hint="select one or more">
+              <MultiSelect
+                options={TLS_VERSION_OPTIONS}
+                value={versions}
+                onChange={setVersions}
+                minSelected={1}
+                placeholder="Select TLS versions…"
+              />
             </Field>
-            <Field label="ALPN Protocols" hint="comma-separated">
-              <Input value={alpnRaw} onChange={(e) => setAlpnRaw(e.target.value)} />
+            <Field label="ALPN Protocols" hint="priority order: h3 → h2 → http/1.1">
+              <MultiSelect
+                options={ALPN_OPTIONS}
+                value={alpn}
+                onChange={setAlpn}
+                minSelected={1}
+                placeholder="Select ALPN protocols…"
+              />
             </Field>
           </div>
 
@@ -266,15 +340,21 @@ export function TLSPage() {
             />
           </Field>
 
-          <label className="flex items-center gap-2 text-[12px]">
-            <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
-            <span>Enabled</span>
-          </label>
+          {canCommit && (
+            <Field label="Commit Message" hint="optional — auto-generated if left blank">
+              <Input
+                value={commitMessage}
+                onChange={(e) => setCommitMessage(e.target.value)}
+                placeholder={`tls: ${editing ? 'update' : 'add'} ${id.trim() || 'edge-wildcard'}`}
+              />
+            </Field>
+          )}
 
           <div className="flex justify-end gap-2 pt-2">
             <Button onClick={() => setModalOpen(false)}>Cancel</Button>
-            <Button variant="primary" onClick={() => void save()}>
-              Save to Draft
+            <Button variant="primary" onClick={() => void commit()} disabled={saving}>
+              <GitCommitHorizontal className="w-3.5 h-3.5" />
+              {saving ? 'Committing…' : 'Commit'}
             </Button>
           </div>
         </div>

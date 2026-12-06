@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Code2, Sliders } from 'lucide-react';
+import { Code2, GitCommitHorizontal, Sliders } from 'lucide-react';
 import type { Listener } from '../../api/types';
 import { Button, Drawer, Field, Input, Select, Switch, TabBar } from '../../components/ui';
 import { ProtocolConfigFields, SectionCard } from './ProtocolConfigFields';
@@ -10,6 +10,9 @@ export function ListenerDrawer({
   editing,
   form,
   saving,
+  canCommit,
+  commitMessage,
+  onCommitMessageChange,
   onChange,
   onClose,
   onSave,
@@ -18,6 +21,9 @@ export function ListenerDrawer({
   editing: Listener | null;
   form: ListenerFormState;
   saving: boolean;
+  canCommit: boolean;
+  commitMessage: string;
+  onCommitMessageChange: (v: string) => void;
   onChange: (patch: Partial<ListenerFormState>) => void;
   onClose: () => void;
   onSave: (payload: ReturnType<typeof buildListenerPayload>) => void;
@@ -29,18 +35,31 @@ export function ListenerDrawer({
     <Drawer
       open={open}
       title={editing ? `Edit Listener: ${editing.id}` : 'New Listener'}
-      subtitle="All protocol parameters are explicitly declared and validated fail-fast before entering Working Draft."
+      subtitle="All protocol parameters are explicitly declared and validated fail-fast before committing."
       width="max-w-3xl"
       onClose={onClose}
       footer={
-        <>
-          <Button onClick={onClose} disabled={saving}>
-            Cancel
-          </Button>
-          <Button variant="primary" onClick={() => onSave(payload)} disabled={saving}>
-            {saving ? 'Saving…' : 'Save to Draft'}
-          </Button>
-        </>
+        <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+          {canCommit ? (
+            <Input
+              className="flex-1 min-w-[200px] text-xs"
+              value={commitMessage}
+              onChange={(e) => onCommitMessageChange(e.target.value)}
+              placeholder={`listeners: ${editing ? 'update' : 'add'} ${form.id.trim() || 'listener'}`}
+            />
+          ) : (
+            <div />
+          )}
+          <div className="flex items-center gap-2 shrink-0">
+            <Button onClick={onClose} disabled={saving}>
+              Cancel
+            </Button>
+            <Button variant="primary" onClick={() => onSave(payload)} disabled={saving}>
+              <GitCommitHorizontal className="w-3.5 h-3.5" />
+              {saving ? 'Committing…' : 'Commit'}
+            </Button>
+          </div>
+        </div>
       }
     >
       <TabBar

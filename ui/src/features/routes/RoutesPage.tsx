@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { Code2, Plus, Pencil, Sliders, Trash2 } from 'lucide-react';
+import { Code2, GitCommitHorizontal, Plus, Pencil, Sliders, Trash2 } from 'lucide-react';
 import { apiRequest, formatRelativeTime } from '../../api/client';
 import type { Listener, ListResponse, Plugin, Route, Upstream } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
@@ -57,7 +57,9 @@ function SectionCard({
 export function RoutesPage() {
   const { can } = useAuth();
   const canWrite = can('routes:write');
+  const canCommit = can('changes:commit');
   const [items, setItems] = useState<Route[]>([]);
+  const [commitMessage, setCommitMessage] = useState('');
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<SortState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Route | null>(null);
@@ -216,22 +218,32 @@ export function RoutesPage() {
   const save = async () => {
     setSaving(true);
     try {
+      const targetId = editing ? editing.id : payload.id || 'route';
       if (editing) {
         await apiRequest(`/api/v1/routes/${encodeURIComponent(editing.id)}`, {
           method: 'PUT',
           body: payload,
           etag: `"${editing.version}"`,
         });
-        toast.success(`Updated draft route ${editing.id}`);
       } else {
         await apiRequest('/api/v1/routes', { method: 'POST', body: payload });
-        toast.success(`Created draft route ${payload.id || 'route'}`);
+      }
+      if (canCommit) {
+        const msg = commitMessage.trim() || `routes: ${editing ? 'update' : 'add'} ${targetId}`;
+        await apiRequest('/api/v1/changes/commits', {
+          method: 'POST',
+          body: { message: msg, mode: 'merge', payload: { routes: [payload] } },
+        });
+        toast.success(`Committed route ${targetId} ("${msg}")`);
+      } else {
+        toast.success(`${editing ? 'Updated' : 'Created'} draft route ${targetId}`);
       }
       setDrawerOpen(false);
+      setCommitMessage('');
       window.dispatchEvent(new Event('velda:draft-changed'));
       await load();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to save route');
+      toast.error(err instanceof Error ? err.message : 'Failed to commit route');
     } finally {
       setSaving(false);
     }
@@ -391,14 +403,27 @@ export function RoutesPage() {
         width="max-w-3xl"
         onClose={() => setDrawerOpen(false)}
         footer={
-          <>
-            <Button onClick={() => setDrawerOpen(false)} disabled={saving}>
-              Cancel
-            </Button>
-            <Button variant="primary" onClick={() => void save()} disabled={saving}>
-              {saving ? 'Saving…' : 'Save to Draft'}
-            </Button>
-          </>
+          <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+            {canCommit ? (
+              <Input
+                className="flex-1 min-w-[200px] text-xs"
+                value={commitMessage}
+                onChange={(e) => setCommitMessage(e.target.value)}
+                placeholder={`routes: ${editing ? 'update' : 'add'} ${id.trim() || 'route'}`}
+              />
+            ) : (
+              <div />
+            )}
+            <div className="flex items-center gap-2 shrink-0">
+              <Button onClick={() => setDrawerOpen(false)} disabled={saving}>
+                Cancel
+              </Button>
+              <Button variant="primary" onClick={() => void save()} disabled={saving}>
+                <GitCommitHorizontal className="w-3.5 h-3.5" />
+                {saving ? 'Committing…' : 'Commit'}
+              </Button>
+            </div>
+          </div>
         }
       >
         <TabBar

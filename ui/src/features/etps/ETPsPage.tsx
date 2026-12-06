@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { Plus, Pencil, Trash2 } from 'lucide-react';
+import { GitCommitHorizontal, Plus, Pencil, Trash2 } from 'lucide-react';
 import { apiRequest, formatRelativeTime } from '../../api/client';
 import type { ETP, ETPCatalogEntry, ListResponse } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
@@ -24,6 +24,7 @@ import {
 export function ETPsPage() {
   const { can } = useAuth();
   const canWrite = can('etp:write');
+  const canCommit = can('changes:commit');
   const [items, setItems] = useState<ETP[]>([]);
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<SortState | null>(null);
@@ -32,6 +33,8 @@ export function ETPsPage() {
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<ETP | null>(null);
+  const [commitMessage, setCommitMessage] = useState('');
+  const [saving, setSaving] = useState(false);
   const [id, setId] = useState('');
   const [kind, setKind] = useState('redis');
   const [security, setSecurity] = useState<'plain' | 'tls' | 'mtls'>('plain');
@@ -91,6 +94,7 @@ export function ETPsPage() {
   };
 
   const save = async () => {
+    setSaving(true);
     try {
       const body = {
         id: id.trim(),
@@ -101,22 +105,34 @@ export function ETPsPage() {
         settings: JSON.parse(settingsJson || '{}'),
         enabled,
       };
+      const targetId = editing ? editing.id : body.id;
       if (editing) {
         await apiRequest(`/api/v1/etps/${encodeURIComponent(editing.id)}`, {
           method: 'PUT',
           body,
           etag: `"${editing.version}"`,
         });
-        toast.success(`Updated draft ETP ${editing.id}`);
       } else {
         await apiRequest('/api/v1/etps', { method: 'POST', body });
-        toast.success(`Created draft ETP ${body.id}`);
+      }
+      if (canCommit) {
+        const msg = commitMessage.trim() || `etp: ${editing ? 'update' : 'add'} ${targetId}`;
+        await apiRequest('/api/v1/changes/commits', {
+          method: 'POST',
+          body: { message: msg, mode: 'merge', payload: { etp: [body] } },
+        });
+        toast.success(`Committed ETP ${targetId} ("${msg}")`);
+      } else {
+        toast.success(`${editing ? 'Updated' : 'Created'} draft ETP ${targetId}`);
       }
       setModalOpen(false);
+      setCommitMessage('');
       window.dispatchEvent(new Event('velda:draft-changed'));
       await load();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to save ETP');
+      toast.error(err instanceof Error ? err.message : 'Failed to commit ETP');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -263,10 +279,23 @@ export function ETPsPage() {
             <span>Enabled</span>
           </label>
 
+          {canCommit && (
+            <Field label="Commit Message" hint="optional — auto-generated if left blank">
+              <Input
+                value={commitMessage}
+                onChange={(e) => setCommitMessage(e.target.value)}
+                placeholder={`etp: ${editing ? 'update' : 'add'} ${id.trim() || 'redis-main'}`}
+              />
+            </Field>
+          )}
+
           <div className="flex justify-end gap-2 pt-2">
-            <Button onClick={() => setModalOpen(false)}>Cancel</Button>
-            <Button variant="primary" onClick={() => void save()}>
-              Save to Draft
+            <Button onClick={() => setModalOpen(false)} disabled={saving}>
+              Cancel
+            </Button>
+            <Button variant="primary" onClick={() => void save()} disabled={saving}>
+              <GitCommitHorizontal className="w-3.5 h-3.5" />
+              {saving ? 'Committing…' : 'Commit'}
             </Button>
           </div>
         </div>
