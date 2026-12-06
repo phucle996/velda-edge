@@ -39,6 +39,7 @@ func setupAuthTest(t *testing.T) (*gin.Engine, *gin.Engine, *audit.Repository) {
 	}
 
 	auditRepo := audit.NewRepository(store)
+	t.Cleanup(auditRepo.Close)
 	mw := middleware.Set{
 		Admin: authSvc.AdminMiddleware(),
 		Sync:  authSvc.SyncMiddleware(),
@@ -122,7 +123,7 @@ func TestSessionCacheAndLogout(t *testing.T) {
 		t.Fatalf("expected 401 after logout, got %d", w.Code)
 	}
 
-	entries, total, err := auditRepo.List(context.Background(), 20, 0, "", "")
+	entries, total, err := auditRepo.List(context.Background(), audit.ListQuery{Limit: 20})
 	if err != nil || total < 2 {
 		t.Fatalf("expected AccessLog audit entries for POST mutations, got total=%d len=%d err=%v", total, len(entries), err)
 	}

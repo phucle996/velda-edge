@@ -78,7 +78,11 @@ func main() {
 	}
 	authSvc.StartInvalidationListener(ctx)
 
-	auditRepo := audit.NewRepository(store)
+	auditRepo := audit.NewRepository(store, audit.Options{
+		RetentionDays: cfg.AuditRetentionDays,
+	})
+	auditRepo.Start(ctx)
+	defer auditRepo.Close()
 	listenerRepo := listener.NewRepository(store)
 	upstreamRepo := upstream.NewRepository(store)
 	tlsRepo := tlspkg.NewRepository(store)
@@ -102,8 +106,8 @@ func main() {
 		Perm:  authSvc.RequirePermissions,
 	}
 
-	recordAudit := func(ctx context.Context, e middleware.AuditEvent) {
-		auditRepo.Insert(ctx, audit.Entry{
+	recordAudit := func(_ context.Context, e middleware.AuditEvent) {
+		auditRepo.Enqueue(audit.Entry{
 			RequestID:  e.RequestID,
 			ActorID:    e.ActorID,
 			ActorName:  e.ActorName,
@@ -175,6 +179,7 @@ func main() {
 	defer cancel()
 	_ = adminSrv.Shutdown(shutCtx)
 	_ = syncSrv.Shutdown(shutCtx)
+	auditRepo.Close()
 	log.Printf("[ControlPlane] stopped cleanly")
 }
 

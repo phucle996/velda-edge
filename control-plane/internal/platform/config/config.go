@@ -24,8 +24,9 @@ type Config struct {
 	SyncTokenFile     string
 	BootstrapUser     string
 	BootstrapPassword string
-	SessionTTL        time.Duration
-	CookieSecure      bool
+	SessionTTL         time.Duration
+	CookieSecure       bool
+	AuditRetentionDays int
 }
 
 func Load() Config {
@@ -55,25 +56,33 @@ func Load() Config {
 	cookieSecureRaw := strings.TrimSpace(os.Getenv("VELDA_CP_COOKIE_SECURE"))
 	cookieSecure := strings.EqualFold(cookieSecureRaw, "true") || (cookieSecureRaw == "" && adminCert != "")
 
+	auditRetentionDays := 30
+	if raw := strings.TrimSpace(os.Getenv("VELDA_CP_AUDIT_RETENTION_DAYS")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 1 && n <= 365 {
+			auditRetentionDays = n
+		}
+	}
+
 	return Config{
-		AdminAddr:         adminAddr,
-		AdminTLSCertFile:  adminCert,
-		AdminTLSKeyFile:   adminKey,
-		SyncAddr:          syncAddr,
-		SyncTLSCertFile:   syncCert,
-		SyncTLSKeyFile:    syncKey,
-		SyncTLSClientCA:   syncCA,
-		DatabaseURL:       dbURL,
-		SQLitePath:        sqlitePath,
-		GinMode:           ginMode,
-		AdminToken:        strings.TrimSpace(os.Getenv("VELDA_CP_ADMIN_TOKEN")),
-		AdminTokenFile:    strings.TrimSpace(os.Getenv("VELDA_CP_ADMIN_TOKEN_FILE")),
-		SyncToken:         strings.TrimSpace(os.Getenv("VELDA_CP_SYNC_TOKEN")),
-		SyncTokenFile:     strings.TrimSpace(os.Getenv("VELDA_CP_SYNC_TOKEN_FILE")),
-		BootstrapUser:     strings.TrimSpace(os.Getenv("VELDA_CP_ADMIN_USER")),
-		BootstrapPassword: os.Getenv("VELDA_CP_ADMIN_PASSWORD"),
-		SessionTTL:        time.Duration(sessionHours) * time.Hour,
-		CookieSecure:      cookieSecure,
+		AdminAddr:          adminAddr,
+		AdminTLSCertFile:   adminCert,
+		AdminTLSKeyFile:    adminKey,
+		SyncAddr:           syncAddr,
+		SyncTLSCertFile:    syncCert,
+		SyncTLSKeyFile:     syncKey,
+		SyncTLSClientCA:    syncCA,
+		DatabaseURL:        dbURL,
+		SQLitePath:         sqlitePath,
+		GinMode:            ginMode,
+		AdminToken:         strings.TrimSpace(os.Getenv("VELDA_CP_ADMIN_TOKEN")),
+		AdminTokenFile:     strings.TrimSpace(os.Getenv("VELDA_CP_ADMIN_TOKEN_FILE")),
+		SyncToken:          strings.TrimSpace(os.Getenv("VELDA_CP_SYNC_TOKEN")),
+		SyncTokenFile:      strings.TrimSpace(os.Getenv("VELDA_CP_SYNC_TOKEN_FILE")),
+		BootstrapUser:      strings.TrimSpace(os.Getenv("VELDA_CP_ADMIN_USER")),
+		BootstrapPassword:  os.Getenv("VELDA_CP_ADMIN_PASSWORD"),
+		SessionTTL:         time.Duration(sessionHours) * time.Hour,
+		CookieSecure:       cookieSecure,
+		AuditRetentionDays: auditRetentionDays,
 	}
 }
 

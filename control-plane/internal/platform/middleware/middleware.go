@@ -55,7 +55,7 @@ func AccessLog(label string, recordAudit func(ctx context.Context, e AuditEvent)
 		status := c.Writer.Status()
 		log.Printf("[%s] %s %s -> %d (%s)", label, method, path, status, dur.Round(time.Microsecond))
 
-		if recordAudit != nil && (method == http.MethodPost || method == http.MethodPut || method == http.MethodDelete) {
+		if recordAudit != nil && (method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete) {
 			recordAudit(context.Background(), AuditEvent{
 				RequestID:  rid,
 				ActorID:    c.GetString(ActorIDContextKey),

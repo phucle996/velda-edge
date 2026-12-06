@@ -27,10 +27,11 @@ const (
 	DialectSQLite   Dialect = "sqlite"
 	DialectPostgres Dialect = "postgres"
 
-	MigrationAdvisoryLockID int64 = 7_482_101
-	ReleaseAdvisoryLockID   int64 = 7_482_102
-	ReleaseNotifyChannel          = "velda_release_published"
-	AuthNotifyChannel             = "velda_auth_invalidate"
+	MigrationAdvisoryLockID  int64 = 7_482_101
+	ReleaseAdvisoryLockID    int64 = 7_482_102
+	AuditPruneAdvisoryLockID int64 = 7_482_103
+	ReleaseNotifyChannel           = "velda_release_published"
+	AuthNotifyChannel              = "velda_auth_invalidate"
 )
 
 type Store struct {

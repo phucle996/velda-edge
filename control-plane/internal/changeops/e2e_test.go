@@ -49,6 +49,7 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	}
 
 	auditRepo := audit.NewRepository(store)
+	t.Cleanup(auditRepo.Close)
 	lsnRepo := listener.NewRepository(store)
 	upsRepo := upstream.NewRepository(store)
 	tlsRepo := tlspkg.NewRepository(store)
