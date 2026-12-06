@@ -374,14 +374,27 @@ export interface AuditEntry {
   created_at: string;
 }
 
+export type ObsProvider =
+  | 'prometheus'
+  | 'victoriametrics'
+  | 'mimir'
+  | 'loki'
+  | 'tempo'
+  | 'jaeger'
+  | 'clickhouse'
+  | 'elasticsearch';
+
+export type ObsSignal = 'metrics' | 'logs' | 'traces';
+
 export interface ObsConnection {
   id: string;
   name: string;
-  signal: 'metrics' | 'logs' | 'traces';
-  provider: 'prometheus' | 'loki' | 'tempo' | 'clickhouse';
+  signal: ObsSignal;
+  provider: ObsProvider;
   endpoint: string;
   auth: Record<string, unknown>;
   tls: Record<string, unknown>;
+  settings?: Record<string, unknown>;
   is_default: boolean;
   enabled: boolean;
   created_at: string;

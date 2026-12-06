@@ -14,7 +14,7 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
 
-func buildHTTPClient(tlsRaw json.RawMessage) (*http.Client, error) {
+func buildHTTPClient(tlsRaw, settingsRaw json.RawMessage) (*http.Client, error) {
 	var cfg struct {
 		InsecureSkipVerify bool   `json:"insecure_skip_verify"`
 		CAPEM              string `json:"ca_pem"`
@@ -24,6 +24,16 @@ func buildHTTPClient(tlsRaw json.RawMessage) (*http.Client, error) {
 	if len(tlsRaw) > 0 {
 		_ = json.Unmarshal(tlsRaw, &cfg)
 	}
+	timeout := 15 * time.Second
+	if len(settingsRaw) > 0 {
+		var s struct {
+			QueryTimeoutSec int `json:"query_timeout_sec"`
+		}
+		if json.Unmarshal(settingsRaw, &s) == nil && s.QueryTimeoutSec >= 1 && s.QueryTimeoutSec <= 120 {
+			timeout = time.Duration(s.QueryTimeoutSec) * time.Second
+		}
+	}
+
 	tCfg := &tls.Config{
 		MinVersion:         tls.VersionTLS12,
 		InsecureSkipVerify: cfg.InsecureSkipVerify,
@@ -42,35 +52,72 @@ func buildHTTPClient(tlsRaw json.RawMessage) (*http.Client, error) {
 		tCfg.Certificates = []tls.Certificate{cert}
 	}
 	return &http.Client{
-		Timeout:   15 * time.Second,
+		Timeout:   timeout,
 		Transport: &http.Transport{TLSClientConfig: tCfg},
 	}, nil
 }
 
-func applyAuth(req *http.Request, authRaw json.RawMessage) {
-	var a struct {
-		Type     string `json:"type"`
-		Token    string `json:"token"`
-		Username string `json:"username"`
-		Password string `json:"password"`
-	}
-	if len(authRaw) == 0 || json.Unmarshal(authRaw, &a) != nil {
-		return
-	}
-	switch strings.ToLower(a.Type) {
-	case "bearer":
-		if a.Token != "" {
-			req.Header.Set("Authorization", "Bearer "+a.Token)
+func applyAuthAndSettings(req *http.Request, authRaw, settingsRaw json.RawMessage) {
+	if len(authRaw) > 0 {
+		var a struct {
+			Type          string `json:"type"`
+			Token         string `json:"token"`
+			Username      string `json:"username"`
+			Password      string `json:"password"`
+			HeaderName    string `json:"header_name"`
+			APIKey        string `json:"api_key"`
+			CustomHeaders []struct {
+				Key   string `json:"key"`
+				Value string `json:"value"`
+			} `json:"custom_headers"`
 		}
-	case "basic":
-		if a.Username != "" {
-			req.SetBasicAuth(a.Username, a.Password)
+		if json.Unmarshal(authRaw, &a) == nil {
+			switch strings.ToLower(strings.TrimSpace(a.Type)) {
+			case "bearer":
+				if a.Token != "" {
+					req.Header.Set("Authorization", "Bearer "+a.Token)
+				}
+			case "basic":
+				if a.Username != "" {
+					req.SetBasicAuth(a.Username, a.Password)
+				}
+			case "api_key":
+				hdr := strings.TrimSpace(a.HeaderName)
+				if hdr == "" {
+					hdr = "X-API-Key"
+				}
+				if a.APIKey != "" {
+					req.Header.Set(hdr, a.APIKey)
+				}
+			}
+			for _, h := range a.CustomHeaders {
+				k := strings.TrimSpace(h.Key)
+				if k != "" {
+					req.Header.Set(k, h.Value)
+				}
+			}
+		}
+	}
+
+	if len(settingsRaw) > 0 {
+		var s struct {
+			TenantID string `json:"tenant_id"`
+			OrgID    string `json:"org_id"`
+		}
+		if json.Unmarshal(settingsRaw, &s) == nil {
+			org := strings.TrimSpace(s.TenantID)
+			if org == "" {
+				org = strings.TrimSpace(s.OrgID)
+			}
+			if org != "" && req.Header.Get("X-Scope-OrgID") == "" {
+				req.Header.Set("X-Scope-OrgID", org)
+			}
 		}
 	}
 }
 
 func proxyGET(ctx context.Context, conn *Connection, fullURL string) (json.RawMessage, error) {
-	client, err := buildHTTPClient(conn.TLS)
+	client, err := buildHTTPClient(conn.TLS, conn.Settings)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +125,7 @@ func proxyGET(ctx context.Context, conn *Connection, fullURL string) (json.RawMe
 	if err != nil {
 		return nil, errx.Validation("invalid_proxy_url", err.Error())
 	}
-	applyAuth(req, conn.Auth)
+	applyAuthAndSettings(req, conn.Auth, conn.Settings)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, errx.BadGateway("obs_upstream_unreachable", err.Error())
