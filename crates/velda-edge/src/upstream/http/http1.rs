@@ -322,9 +322,9 @@ impl Http1Upstream {
     #[inline]
     pub fn try_acquire_pooled(&self) -> Option<Http1Lease<'_>> {
         let endpoint = self.inner.select_endpoint().ok()?;
-        let res = self
-            .pool
-            .acquire_with_lifetime(&endpoint, self.inner.timeouts().idle, None)?;
+        let res =
+            self.pool
+                .acquire_with_safe_idle_ms(&endpoint, self.inner.safe_idle_ms(), None)?;
         Some(Http1Lease {
             stream: Some(res.stream),
             read_buf: take_io_buf(),
@@ -357,19 +357,21 @@ impl Http1Upstream {
                 .as_ref()
                 .map(|(engine, sni)| (engine.as_ref(), sni.as_ref()));
             let connect_timeout = self.inner.timeouts().connect;
-            let idle_timeout = self.inner.timeouts().idle;
+            let safe_idle_ms = self.inner.safe_idle_ms();
             let pool = &self.pool;
 
             let (stream, endpoint, created_at_ms, is_reused) = self
                 .inner
                 .execute(|endpoint| async move {
-                    if let Some(res) = pool.acquire_with_lifetime(&endpoint, idle_timeout, None) {
+                    if let Some(res) = pool.acquire_with_safe_idle_ms(&endpoint, safe_idle_ms, None)
+                    {
                         return Ok::<_, String>((res.stream, endpoint, res.created_at_ms, true));
                     }
 
                     tokio::task::yield_now().await;
 
-                    if let Some(res) = pool.acquire_with_lifetime(&endpoint, idle_timeout, None) {
+                    if let Some(res) = pool.acquire_with_safe_idle_ms(&endpoint, safe_idle_ms, None)
+                    {
                         return Ok::<_, String>((res.stream, endpoint, res.created_at_ms, true));
                     }
 
@@ -549,10 +551,10 @@ impl Http1Upstream {
                     _ => false,
                 }
             } else {
-                let idle_timeout = self.inner.timeouts().idle;
-                let sampled = self
-                    .pool
-                    .acquire_random_from_lane(&addr, lane, idle_timeout, seed);
+                let safe_idle_ms = self.inner.safe_idle_ms();
+                let sampled =
+                    self.pool
+                        .acquire_random_from_lane_ms(&addr, lane, safe_idle_ms, seed);
 
                 let (mut stream, was_reused) = match sampled {
                     Some(res) => (res.stream, true),

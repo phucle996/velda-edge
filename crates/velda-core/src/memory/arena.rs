@@ -9,6 +9,13 @@ pub const HUGE_PAGE_SIZE: usize = 2 * 1024 * 1024;
 pub const GIGANTIC_PAGE_SIZE: usize = 1024 * 1024 * 1024;
 pub const PAGES_PER_HUGE_PAGE: usize = HUGE_PAGE_SIZE / PAGE_SIZE;
 
+#[cfg(target_pointer_width = "64")]
+pub const MAX_ARENA_BYTES: usize = (u32::MAX as usize / PAGES_PER_HUGE_PAGE) * HUGE_PAGE_SIZE;
+#[cfg(not(target_pointer_width = "64"))]
+pub const MAX_ARENA_BYTES: usize = ((isize::MAX as usize / 2) / HUGE_PAGE_SIZE) * HUGE_PAGE_SIZE;
+
+const SHRINK_IDLE_SECS: u64 = 30;
+
 pub type OwnerId = u32;
 
 pub const OWNER_FREE: OwnerId = 0;
@@ -187,6 +194,13 @@ struct ArenaState {
     ready_pages: Vec<u32>,
     draining: Vec<DrainingExtent>,
     top_free_extents: Vec<(u32, u32)>,
+    uncommitted_ready: Vec<(u32, u32)>,
+    top_uncommitted_extents: Vec<(u32, u32)>,
+    low_shrink_since_sec: u64,
+    low_min_free_pages: usize,
+    top_free_pages: usize,
+    top_shrink_since_sec: u64,
+    top_min_free_pages: usize,
 }
 
 impl ArenaState {
@@ -262,6 +276,44 @@ fn align_up(value: usize, align: usize) -> usize {
     (value.saturating_add(align - 1)) & !(align - 1)
 }
 
+fn insert_coalesced_extent(extents: &mut Vec<(u32, u32)>, start_page: u32, num_pages: u32) {
+    let pos = extents
+        .binary_search_by_key(&start_page, |&(s, _)| s)
+        .unwrap_or_else(|p| p);
+    extents.insert(pos, (start_page, num_pages));
+
+    if pos + 1 < extents.len() {
+        let (cur_s, cur_l) = extents[pos];
+        let (next_s, next_l) = extents[pos + 1];
+        if cur_s + cur_l == next_s {
+            extents[pos] = (cur_s, cur_l + next_l);
+            extents.remove(pos + 1);
+        }
+    }
+    if pos > 0 {
+        let (prev_s, prev_l) = extents[pos - 1];
+        let (cur_s, cur_l) = extents[pos];
+        if prev_s + prev_l == cur_s {
+            extents[pos - 1] = (prev_s, prev_l + cur_l);
+            extents.remove(pos);
+        }
+    }
+}
+
+fn take_extent_at_least(extents: &mut Vec<(u32, u32)>, num_pages: usize) -> Option<u32> {
+    let pos = extents
+        .iter()
+        .position(|&(_, len)| (len as usize) >= num_pages)?;
+    let (start, len) = extents[pos];
+    let rem = (len as usize) - num_pages;
+    if rem == 0 {
+        extents.remove(pos);
+    } else {
+        extents[pos] = (start + num_pages as u32, rem as u32);
+    }
+    Some(start)
+}
+
 fn recycle_extent_locked(
     st: &mut ArenaState,
     start_page: u32,
@@ -287,29 +339,8 @@ fn recycle_extent_locked(
         meta.generation = meta.generation.wrapping_add(1);
     }
     st.sub_owner_pages(prev_owner, num_pages);
-
-    let pos = st
-        .top_free_extents
-        .binary_search_by_key(&start_page, |&(s, _)| s)
-        .unwrap_or_else(|p| p);
-    st.top_free_extents.insert(pos, (start_page, num_pages));
-
-    if pos + 1 < st.top_free_extents.len() {
-        let (cur_s, cur_l) = st.top_free_extents[pos];
-        let (next_s, next_l) = st.top_free_extents[pos + 1];
-        if cur_s + cur_l == next_s {
-            st.top_free_extents[pos] = (cur_s, cur_l + next_l);
-            st.top_free_extents.remove(pos + 1);
-        }
-    }
-    if pos > 0 {
-        let (prev_s, prev_l) = st.top_free_extents[pos - 1];
-        let (cur_s, cur_l) = st.top_free_extents[pos];
-        if prev_s + prev_l == cur_s {
-            st.top_free_extents[pos - 1] = (prev_s, prev_l + cur_l);
-            st.top_free_extents.remove(pos);
-        }
-    }
+    insert_coalesced_extent(&mut st.top_free_extents, start_page, num_pages);
+    st.top_free_pages += count;
 }
 
 fn take_top_free_extent(
@@ -318,16 +349,10 @@ fn take_top_free_extent(
     num_pages: usize,
     flags: u8,
 ) -> Option<(u32, u32)> {
-    let pos = st
-        .top_free_extents
-        .iter()
-        .position(|&(_, len)| (len as usize) >= num_pages)?;
-    let (start, len) = st.top_free_extents[pos];
-    let rem = (len as usize) - num_pages;
-    if rem == 0 {
-        st.top_free_extents.remove(pos);
-    } else {
-        st.top_free_extents[pos] = (start + num_pages as u32, rem as u32);
+    let start = take_extent_at_least(&mut st.top_free_extents, num_pages)?;
+    st.top_free_pages -= num_pages;
+    if st.top_free_pages < st.top_min_free_pages {
+        st.top_min_free_pages = st.top_free_pages;
     }
     let generation = mark_extent_meta(
         &mut st.meta,
@@ -357,7 +382,8 @@ fn mark_extent_meta(
 
 impl MemoryArena {
     pub fn new(config: ArenaConfig) -> Arc<Self> {
-        let reserved_bytes = align_up(config.max_bytes.max(HUGE_PAGE_SIZE), HUGE_PAGE_SIZE);
+        let clamped_bytes = config.max_bytes.clamp(HUGE_PAGE_SIZE, MAX_ARENA_BYTES);
+        let reserved_bytes = align_up(clamped_bytes, HUGE_PAGE_SIZE).min(MAX_ARENA_BYTES);
         let total_pages = reserved_bytes / PAGE_SIZE;
 
         #[cfg(target_os = "linux")]
@@ -424,6 +450,13 @@ impl MemoryArena {
                 ready_pages: Vec::with_capacity(ready_low_watermark.max(256)),
                 draining: Vec::new(),
                 top_free_extents: Vec::new(),
+                uncommitted_ready: Vec::new(),
+                top_uncommitted_extents: Vec::new(),
+                low_shrink_since_sec: 0,
+                low_min_free_pages: 0,
+                top_free_pages: 0,
+                top_shrink_since_sec: 0,
+                top_min_free_pages: 0,
             }),
             shrinkers: Mutex::new(Vec::new()),
         })
@@ -483,11 +516,22 @@ impl MemoryArena {
             .iter()
             .map(|(_, len)| *len as usize)
             .sum();
+        let low_uncommitted: usize = st
+            .uncommitted_ready
+            .iter()
+            .map(|(_, len)| *len as usize)
+            .sum();
+        let top_uncommitted: usize = st
+            .top_uncommitted_extents
+            .iter()
+            .map(|(_, len)| *len as usize)
+            .sum();
         let draining_pages = st.draining.iter().map(|e| e.num_pages as usize).sum();
         ArenaStats {
             total_pages: self.total_pages,
-            low_committed_pages: st.low_committed,
-            high_committed_pages: self.total_pages - st.high_committed,
+            low_committed_pages: st.low_committed.saturating_sub(low_uncommitted),
+            high_committed_pages: (self.total_pages - st.high_committed)
+                .saturating_sub(top_uncommitted),
             ready_pages: st.ready_pages.len(),
             draining_pages,
             top_free_pages,
@@ -534,6 +578,25 @@ impl MemoryArena {
         true
     }
 
+    fn decommit_range(&self, start_page: usize, num_pages: usize) {
+        if num_pages == 0 {
+            return;
+        }
+        debug_assert!(start_page + num_pages <= self.total_pages);
+        #[cfg(target_os = "linux")]
+        {
+            let byte_offset = start_page * PAGE_SIZE;
+            let byte_len = num_pages * PAGE_SIZE;
+            // SAFETY: `[byte_offset .. byte_offset + byte_len]` lies inside the reserved mmap,
+            // and the caller holds exclusive ownership of these free pages detached from `ArenaState`.
+            unsafe {
+                let ptr = self.base.as_ptr().add(byte_offset) as *mut libc::c_void;
+                let _ = libc::madvise(ptr, byte_len, libc::MADV_DONTNEED);
+                let _ = libc::mprotect(ptr, byte_len, libc::PROT_NONE);
+            }
+        }
+    }
+
     fn reap_draining_locked(&self, st: &mut ArenaState) -> usize {
         if st.draining.is_empty() {
             return 0;
@@ -561,14 +624,44 @@ impl MemoryArena {
     }
 
     fn commit_bottom_locked(&self, st: &mut ArenaState, target_pages: usize) -> usize {
+        let mut committed = 0usize;
+        while committed < target_pages {
+            let Some((start, len)) = st.uncommitted_ready.pop() else {
+                break;
+            };
+            let take = (len as usize).min(target_pages - committed);
+            if !self.commit_range(start as usize, take) {
+                insert_coalesced_extent(&mut st.uncommitted_ready, start, len);
+                return committed;
+            }
+            if take < len as usize {
+                insert_coalesced_extent(
+                    &mut st.uncommitted_ready,
+                    start + take as u32,
+                    len - take as u32,
+                );
+            }
+            st.ready_pages.reserve(take);
+            for p in (start as usize..start as usize + take).rev() {
+                st.meta[p].set(OWNER_READY, 0);
+                st.ready_pages.push(p as u32);
+            }
+            st.add_owner_pages(OWNER_READY, take as u32);
+            committed += take;
+        }
+
+        if committed >= target_pages {
+            return committed;
+        }
+
         let avail = st.high_committed.saturating_sub(st.low_committed);
         if avail == 0 {
-            return 0;
+            return committed;
         }
-        let to_commit = target_pages.min(avail);
+        let to_commit = (target_pages - committed).min(avail);
         let start = st.low_committed;
         if !self.commit_range(start, to_commit) {
-            return 0;
+            return committed;
         }
         st.low_committed += to_commit;
         st.ready_pages.reserve(to_commit);
@@ -577,18 +670,177 @@ impl MemoryArena {
             st.ready_pages.push(p as u32);
         }
         st.add_owner_pages(OWNER_READY, to_commit as u32);
-        to_commit
+        committed + to_commit
+    }
+
+    fn shrink_idle_batches_at(&self, now_sec: u64) -> usize {
+        const MAX_BATCHES_PER_TICK: usize = 16;
+
+        let stride = self.commit_stride_pages.max(1);
+        let low_warm_cap = self.ready_low_watermark.max(stride);
+        let top_warm_cap = 0usize;
+
+        let (low_blocks, top_blocks) = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+
+            let cur_low = st.ready_pages.len();
+            let mut low_blocks: Vec<(u32, u32)> = Vec::new();
+            if cur_low < low_warm_cap + stride {
+                st.low_shrink_since_sec = 0;
+                st.low_min_free_pages = cur_low;
+            } else if st.low_shrink_since_sec == 0 || st.low_min_free_pages < low_warm_cap + stride
+            {
+                st.low_shrink_since_sec = now_sec;
+                st.low_min_free_pages = cur_low;
+            } else if now_sec.saturating_sub(st.low_shrink_since_sec) >= SHRINK_IDLE_SECS {
+                let mut budget =
+                    ((st.low_min_free_pages - low_warm_cap) / stride).min(MAX_BATCHES_PER_TICK);
+                let mut block_start = 0usize;
+                while block_start + stride <= st.low_committed && budget > 0 {
+                    if st.meta[block_start..block_start + stride]
+                        .iter()
+                        .all(|m| m.owner() == OWNER_READY)
+                    {
+                        for m in &mut st.meta[block_start..block_start + stride] {
+                            m.set(OWNER_FREE, 0);
+                        }
+                        if let Some(last) = low_blocks.last_mut()
+                            && last.0 as usize + last.1 as usize == block_start
+                        {
+                            last.1 += stride as u32;
+                        } else {
+                            low_blocks.push((block_start as u32, stride as u32));
+                        }
+                        budget -= 1;
+                    }
+                    block_start += stride;
+                }
+                if !low_blocks.is_empty() {
+                    let removed: usize = low_blocks.iter().map(|(_, l)| *l as usize).sum();
+                    let st_ref = &mut *st;
+                    st_ref
+                        .ready_pages
+                        .retain(|&p| st_ref.meta[p as usize].owner() == OWNER_READY);
+                    st.sub_owner_pages(OWNER_READY, removed as u32);
+                    st.low_min_free_pages = st.ready_pages.len();
+                    if st.ready_pages.len() < low_warm_cap + stride {
+                        st.low_shrink_since_sec = 0;
+                    }
+                }
+            }
+
+            let cur_top = st.top_free_pages;
+            let mut top_blocks: Vec<(u32, u32)> = Vec::new();
+            if cur_top < top_warm_cap + stride {
+                st.top_shrink_since_sec = 0;
+                st.top_min_free_pages = cur_top;
+            } else if st.top_shrink_since_sec == 0 || st.top_min_free_pages < top_warm_cap + stride
+            {
+                st.top_shrink_since_sec = now_sec;
+                st.top_min_free_pages = cur_top;
+            } else if now_sec.saturating_sub(st.top_shrink_since_sec) >= SHRINK_IDLE_SECS {
+                let mut budget =
+                    ((st.top_min_free_pages - top_warm_cap) / stride).min(MAX_BATCHES_PER_TICK);
+                let mut next_extents = Vec::with_capacity(st.top_free_extents.len());
+                let mut taken_total = 0usize;
+
+                for &(start, len) in &st.top_free_extents {
+                    let s = start as usize;
+                    let end = s + len as usize;
+                    let aligned_start = s.div_ceil(stride) * stride;
+                    let aligned_end = (end / stride) * stride;
+                    if budget > 0 && aligned_end > aligned_start {
+                        let take_blocks = ((aligned_end - aligned_start) / stride).min(budget);
+                        let take_pages = take_blocks * stride;
+                        if aligned_start > s {
+                            next_extents.push((start, (aligned_start - s) as u32));
+                        }
+                        top_blocks.push((aligned_start as u32, take_pages as u32));
+                        if aligned_start + take_pages < end {
+                            next_extents.push((
+                                (aligned_start + take_pages) as u32,
+                                (end - (aligned_start + take_pages)) as u32,
+                            ));
+                        }
+                        budget -= take_blocks;
+                        taken_total += take_pages;
+                    } else {
+                        next_extents.push((start, len));
+                    }
+                }
+
+                if taken_total > 0 {
+                    st.top_free_extents = next_extents;
+                    st.top_free_pages -= taken_total;
+                    st.top_min_free_pages = st.top_free_pages;
+                    if st.top_free_pages < top_warm_cap + stride {
+                        st.top_shrink_since_sec = 0;
+                    }
+                }
+            }
+
+            (low_blocks, top_blocks)
+        };
+
+        if low_blocks.is_empty() && top_blocks.is_empty() {
+            return 0;
+        }
+
+        let mut decommitted = 0usize;
+        for &(start, len) in &low_blocks {
+            self.decommit_range(start as usize, len as usize);
+            decommitted += len as usize;
+        }
+        for &(start, len) in &top_blocks {
+            self.decommit_range(start as usize, len as usize);
+            decommitted += len as usize;
+        }
+
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        for (start, len) in low_blocks {
+            insert_coalesced_extent(&mut st.uncommitted_ready, start, len);
+        }
+        while let Some(&(s, len)) = st.uncommitted_ready.last() {
+            if (s + len) as usize == st.low_committed {
+                st.uncommitted_ready.pop();
+                st.low_committed -= len as usize;
+            } else {
+                break;
+            }
+        }
+
+        for (start, len) in top_blocks {
+            insert_coalesced_extent(&mut st.top_uncommitted_extents, start, len);
+        }
+        while let Some(&(s, len)) = st.top_uncommitted_extents.first() {
+            if s as usize == st.high_committed {
+                st.top_uncommitted_extents.remove(0);
+                st.high_committed += len as usize;
+            } else {
+                break;
+            }
+        }
+
+        decommitted
     }
 
     pub fn maintain_ready_reserve(&self) -> (usize, usize) {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let reaped = self.reap_draining_locked(&mut st);
-        let mut committed = 0usize;
-        if st.ready_pages.len() < self.ready_low_watermark {
-            let needed =
-                (self.ready_low_watermark - st.ready_pages.len()).max(self.commit_stride_pages);
-            committed = self.commit_bottom_locked(&mut st, needed);
-        }
+        self.maintain_ready_reserve_at(crate::clock::coarse_sec())
+    }
+
+    fn maintain_ready_reserve_at(&self, now_sec: u64) -> (usize, usize) {
+        let (reaped, committed) = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let reaped = self.reap_draining_locked(&mut st);
+            let mut committed = 0usize;
+            if st.ready_pages.len() < self.ready_low_watermark {
+                let needed =
+                    (self.ready_low_watermark - st.ready_pages.len()).max(self.commit_stride_pages);
+                committed = self.commit_bottom_locked(&mut st, needed);
+            }
+            (reaped, committed)
+        };
+        self.shrink_idle_batches_at(now_sec);
         (reaped, committed)
     }
 
@@ -657,6 +909,10 @@ impl MemoryArena {
                 self.commit_bottom_locked(&mut st, self.commit_stride_pages.max(1));
             }
             let page_idx = st.ready_pages.pop()?;
+            let rem = st.ready_pages.len();
+            if rem < st.low_min_free_pages {
+                st.low_min_free_pages = rem;
+            }
             let meta = &mut st.meta[page_idx as usize];
             debug_assert_eq!(meta.owner(), OWNER_READY);
             meta.set(owner, flags);
@@ -700,17 +956,38 @@ impl MemoryArena {
         }
 
         let avail = st.high_committed.saturating_sub(st.low_committed);
-        if avail < num_pages {
+        if avail >= num_pages {
+            let start = st.high_committed - num_pages;
+            if !self.commit_range(start, num_pages) {
+                return None;
+            }
+            st.high_committed = start;
+            let generation = mark_extent_meta(
+                &mut st.meta,
+                start,
+                num_pages,
+                owner,
+                flags | FLAG_CONTIGUOUS,
+            );
+            st.add_owner_pages(owner, num_pages as u32);
+            return Some(ArenaRegion::new(
+                Arc::clone(self),
+                start as u32,
+                num_pages as u32,
+                owner,
+                flags,
+                generation,
+            ));
+        }
+
+        let start = take_extent_at_least(&mut st.top_uncommitted_extents, num_pages)?;
+        if !self.commit_range(start as usize, num_pages) {
+            insert_coalesced_extent(&mut st.top_uncommitted_extents, start, num_pages as u32);
             return None;
         }
-        let start = st.high_committed - num_pages;
-        if !self.commit_range(start, num_pages) {
-            return None;
-        }
-        st.high_committed = start;
         let generation = mark_extent_meta(
             &mut st.meta,
-            start,
+            start as usize,
             num_pages,
             owner,
             flags | FLAG_CONTIGUOUS,
@@ -718,7 +995,7 @@ impl MemoryArena {
         st.add_owner_pages(owner, num_pages as u32);
         Some(ArenaRegion::new(
             Arc::clone(self),
-            start as u32,
+            start,
             num_pages as u32,
             owner,
             flags,
@@ -945,5 +1222,69 @@ mod tests {
         let r3 = arena.acquire(owner, 16, FLAG_LOCAL).unwrap();
         assert_eq!(r3.num_pages(), 16);
         assert_eq!(arena.stats().top_free_pages, 0);
+    }
+
+    #[test]
+    fn batch_shrink_and_recommit() {
+        let arena = MemoryArena::new(ArenaConfig {
+            max_bytes: 4 * 1024 * 1024,
+            num_lanes: 1,
+            ready_low_watermark_pages: 16,
+            commit_stride_pages: 16,
+        });
+        let owner = arena.register_owner("spike_io");
+
+        let mut single_spike: Vec<_> = (0..160)
+            .map(|_| arena.acquire(owner, 1, FLAG_LOCAL).unwrap())
+            .collect();
+        let live_in_block0 = single_spike.remove(0);
+        let top_spike: Vec<_> = (0..10)
+            .map(|_| arena.acquire(owner, 16, FLAG_LOCAL).unwrap())
+            .collect();
+        let top_pinned = arena.acquire(owner, 8, FLAG_LOCAL).unwrap();
+        drop(single_spike);
+        drop(top_spike);
+
+        let before = arena.stats();
+        assert!(before.low_committed_pages >= 160);
+        assert!(before.high_committed_pages >= 168);
+
+        arena.maintain_ready_reserve_at(100);
+        assert_eq!(
+            arena.stats().low_committed_pages,
+            before.low_committed_pages
+        );
+
+        let blip = arena.acquire(owner, 1, FLAG_LOCAL).unwrap();
+        drop(blip);
+        arena.maintain_ready_reserve_at(129);
+        assert_eq!(
+            arena.stats().low_committed_pages,
+            before.low_committed_pages
+        );
+        assert_eq!(
+            arena.stats().high_committed_pages,
+            before.high_committed_pages
+        );
+
+        arena.maintain_ready_reserve_at(130);
+
+        let after = arena.stats();
+        assert!(after.low_committed_pages < before.low_committed_pages);
+        assert!(after.low_committed_pages >= 16);
+        assert_eq!(after.high_committed_pages, 8);
+        assert_eq!(after.top_free_pages, 0);
+
+        drop(live_in_block0);
+        drop(top_pinned);
+        arena.maintain_ready_reserve_at(165);
+
+        let mut recommitted_low = arena.acquire(owner, 1, FLAG_LOCAL).unwrap();
+        recommitted_low[0] = 0x5A;
+        assert_eq!(recommitted_low[0], 0x5A);
+
+        let mut recommitted_high = arena.acquire(owner, 64, FLAG_LOCAL).unwrap();
+        recommitted_high[PAGE_SIZE] = 0x7E;
+        assert_eq!(recommitted_high[PAGE_SIZE], 0x7E);
     }
 }

@@ -45,9 +45,10 @@ fn multi_exporter_fanout() {
     assert_eq!(batch2.lease_count(), 1);
 
     drop(batch2);
-    let total_slots = store.batch_pool.total_slots();
+    let pool = store.batch_pool().expect("pool initialized on subscribe");
+    let total_slots = pool.total_slots();
     assert_eq!(total_slots, 2 * SUBPOOL_BATCHES);
-    assert_eq!(store.batch_pool.available_count(), total_slots);
+    assert_eq!(pool.available_count(), total_slots);
 
     drop(sub_stdout);
     assert_eq!(store.active_subscriber_count.load(Ordering::Acquire), 1);
@@ -61,7 +62,8 @@ fn slow_subscriber_eviction() {
     let sub_fast = store.subscribe(256);
     let sub_slow = store.subscribe(256);
 
-    let total_slots = store.batch_pool.total_slots();
+    let pool = store.batch_pool().expect("pool initialized on subscribe");
+    let total_slots = pool.total_slots();
     let rec = TelemetryRecord::zeroed();
     let total_flushes = total_slots + 12;
 
@@ -77,11 +79,11 @@ fn slow_subscriber_eviction() {
     }
 
     assert!(sub_slow.dropped_batches() > 0);
-    assert!(store.batch_pool.available_count() >= total_slots / 2);
+    assert!(pool.available_count() >= total_slots / 2);
 
     drop(sub_slow);
     drop(sub_fast);
-    assert_eq!(store.batch_pool.available_count(), total_slots);
+    assert_eq!(pool.available_count(), total_slots);
 }
 
 #[test]
@@ -91,10 +93,15 @@ fn subpool_isolation_and_summary() {
         256,
         4 * 1024 * 1024 * 1024,
     ));
-    assert_eq!(store.batch_pool.subpool_count(), 2);
-    assert_eq!(store.batch_pool.total_slots(), 128);
+    assert!(store.batch_pool().is_none());
+    assert!(store.emit_on_core(0, &TelemetryRecord::zeroed()));
+    assert_eq!(store.flush_lane_budget(0, 64, 4), 1);
+    assert!(store.batch_pool().is_none());
 
     let sub = store.subscribe(256);
+    let pool = store.batch_pool().expect("pool initialized on subscribe");
+    assert_eq!(pool.subpool_count(), 2);
+    assert_eq!(pool.total_slots(), 128);
     let mut held_batches = Vec::with_capacity(SUBPOOL_BATCHES + 4);
 
     for i in 0..(SUBPOOL_BATCHES + 4) {
@@ -125,14 +132,14 @@ fn subpool_isolation_and_summary() {
         held_batches.push(batch);
     }
 
-    assert_eq!(store.batch_pool.subpool_bitmap(0), Some(u64::MAX));
-    assert_eq!(store.batch_pool.subpool_bitmap(1), Some(0));
-    assert_eq!(store.batch_pool.available_count(), SUBPOOL_BATCHES);
+    assert_eq!(pool.subpool_bitmap(0), Some(u64::MAX));
+    assert_eq!(pool.subpool_bitmap(1), Some(0));
+    assert_eq!(pool.available_count(), SUBPOOL_BATCHES);
 
     drop(held_batches);
-    assert_eq!(store.batch_pool.subpool_bitmap(0), Some(0));
-    assert_eq!(store.batch_pool.subpool_bitmap(1), Some(0));
-    assert_eq!(store.batch_pool.available_count(), 128);
+    assert_eq!(pool.subpool_bitmap(0), Some(0));
+    assert_eq!(pool.subpool_bitmap(1), Some(0));
+    assert_eq!(pool.available_count(), 128);
 }
 
 #[test]

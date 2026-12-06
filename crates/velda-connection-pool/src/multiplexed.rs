@@ -180,8 +180,7 @@ impl<R: PoolableResource> MuxGroup<R> {
     }
 
     #[inline]
-    fn is_slot_idle_at_risk(&self, conn_idx: usize, idle_timeout: Duration, now_ms: u64) -> bool {
-        let safe_cutoff_ms = (idle_timeout.as_millis() as u64).saturating_mul(3) / 4;
+    fn is_slot_idle_at_risk(&self, conn_idx: usize, safe_cutoff_ms: u64, now_ms: u64) -> bool {
         let last_ms = self.data().slots[conn_idx]
             .last_activity_ms
             .load(Ordering::Acquire);
@@ -189,16 +188,16 @@ impl<R: PoolableResource> MuxGroup<R> {
     }
 
     #[inline]
-    fn is_slot_idle_expired(&self, conn_idx: usize, idle_timeout: Duration, now_ms: u64) -> bool {
+    fn is_slot_idle_expired(&self, conn_idx: usize, idle_timeout_ms: u64, now_ms: u64) -> bool {
         let last_ms = self.data().slots[conn_idx]
             .last_activity_ms
             .load(Ordering::Acquire);
-        now_ms.saturating_sub(last_ms) >= idle_timeout.as_millis() as u64
+        now_ms.saturating_sub(last_ms) >= idle_timeout_ms
     }
 
     fn try_acquire_stream(
         self: &Arc<Self>,
-        idle_timeout: Duration,
+        safe_cutoff_ms: u64,
         now_ms: u64,
         idle_only: bool,
     ) -> Option<StreamLease<R>> {
@@ -239,7 +238,7 @@ impl<R: PoolableResource> MuxGroup<R> {
                         let goaway = (bm.conn_goaway_mask.load(Ordering::Acquire) & c_bit) != 0;
                         let healthy = self.slot_resource(c).is_healthy();
                         let at_risk =
-                            was_idle && self.is_slot_idle_at_risk(c, idle_timeout, now_ms);
+                            was_idle && self.is_slot_idle_at_risk(c, safe_cutoff_ms, now_ms);
                         if goaway || !healthy || at_risk {
                             if !healthy {
                                 self.mark_goaway(c);
@@ -314,7 +313,7 @@ impl<R: PoolableResource> MuxGroup<R> {
         }
     }
 
-    fn evict_idle_under_lock(&self, idle_timeout: Duration, now_ms: u64) -> usize {
+    fn evict_idle_under_lock(&self, idle_timeout_ms: u64, now_ms: u64) -> usize {
         let data = self.data();
         let bm = &data.bitmap;
         let mut present = bm.conn_present_mask.load(Ordering::Acquire);
@@ -338,7 +337,7 @@ impl<R: PoolableResource> MuxGroup<R> {
                     .as_ref()
                     .is_some_and(PoolableResource::is_healthy)
             };
-            let expired = self.is_slot_idle_expired(c, idle_timeout, now_ms);
+            let expired = self.is_slot_idle_expired(c, idle_timeout_ms, now_ms);
             if !goaway && healthy && !expired {
                 continue;
             }
@@ -706,7 +705,7 @@ where
         &self,
         shard: &MuxShard<K, R>,
         key: &K,
-        idle_timeout: Duration,
+        safe_cutoff_ms: u64,
         now_ms: u64,
         idle_only: bool,
     ) -> Option<StreamLease<R>> {
@@ -714,7 +713,7 @@ where
             let guard = shard.lock();
             Arc::clone(guard.get(key)?)
         };
-        group.try_acquire_stream(idle_timeout, now_ms, idle_only)
+        group.try_acquire_stream(safe_cutoff_ms, now_ms, idle_only)
     }
 
     pub fn connection_count(&self, key: &K) -> usize {
@@ -745,13 +744,19 @@ where
         group.has_headroom_under_lock(max_streams)
     }
 
+    #[inline]
     pub fn acquire_stream(&self, key: &K, idle_timeout: Duration) -> Option<StreamLease<R>> {
+        let safe_cutoff_ms = crate::config::safe_idle_cutoff_ms(idle_timeout);
+        self.acquire_stream_ms(key, safe_cutoff_ms)
+    }
+
+    pub fn acquire_stream_ms(&self, key: &K, safe_cutoff_ms: u64) -> Option<StreamLease<R>> {
         let now_ms = coarse_millis();
         let lane = current_thread_lane();
         let local_shard = self.shard_for_lane(lane);
 
         if let Some(lease) =
-            self.acquire_stream_from_shard(local_shard, key, idle_timeout, now_ms, false)
+            self.acquire_stream_from_shard(local_shard, key, safe_cutoff_ms, now_ms, false)
         {
             return Some(lease);
         }
@@ -759,7 +764,7 @@ where
         for shard in self.shards.iter() {
             if !std::ptr::eq(shard, local_shard)
                 && let Some(lease) =
-                    self.acquire_stream_from_shard(shard, key, idle_timeout, now_ms, false)
+                    self.acquire_stream_from_shard(shard, key, safe_cutoff_ms, now_ms, false)
             {
                 return Some(lease);
             }
@@ -768,11 +773,17 @@ where
         None
     }
 
+    #[inline]
     pub fn acquire_idle_stream(&self, key: &K, idle_timeout: Duration) -> Option<StreamLease<R>> {
+        let safe_cutoff_ms = crate::config::safe_idle_cutoff_ms(idle_timeout);
+        self.acquire_idle_stream_ms(key, safe_cutoff_ms)
+    }
+
+    pub fn acquire_idle_stream_ms(&self, key: &K, safe_cutoff_ms: u64) -> Option<StreamLease<R>> {
         let now_ms = coarse_millis();
         let lane = current_thread_lane();
         let local_shard = self.shard_for_lane(lane);
-        self.acquire_stream_from_shard(local_shard, key, idle_timeout, now_ms, true)
+        self.acquire_stream_from_shard(local_shard, key, safe_cutoff_ms, now_ms, true)
     }
 
     pub fn register(&self, key: K, resource: R, max_streams: u32) -> StreamLease<R> {
@@ -848,11 +859,12 @@ where
 
     pub fn evict_idle_lane(&self, lane: usize, idle_timeout: Duration) -> usize {
         let now_ms = coarse_millis();
+        let idle_timeout_ms = crate::config::duration_to_ms_sat(idle_timeout);
         let shard = self.shard_for_lane(lane);
         let mut guard = shard.lock();
         let mut evicted = 0;
         for group in guard.groups.as_slice() {
-            evicted += group.evict_idle_under_lock(idle_timeout, now_ms);
+            evicted += group.evict_idle_under_lock(idle_timeout_ms, now_ms);
         }
         guard.retain_non_empty();
         evicted
@@ -860,11 +872,12 @@ where
 
     pub fn evict_idle(&self, idle_timeout: Duration) -> usize {
         let now_ms = coarse_millis();
+        let idle_timeout_ms = crate::config::duration_to_ms_sat(idle_timeout);
         let mut evicted = 0;
         for shard in self.shards.iter() {
             let mut guard = shard.lock();
             for group in guard.groups.as_slice() {
-                evicted += group.evict_idle_under_lock(idle_timeout, now_ms);
+                evicted += group.evict_idle_under_lock(idle_timeout_ms, now_ms);
             }
             guard.retain_non_empty();
         }

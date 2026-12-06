@@ -144,7 +144,7 @@ where
                     resp_head.version,
                     resp_head.status,
                     &resp_head.headers,
-                    Some(0),
+                    None,
                     conn.close_requested,
                 );
                 conn.stream.write_all(&conn.write_buf).await.map_err(velda_http1::Http1Outcome::Io)?;
@@ -355,12 +355,6 @@ where
         }
         meta.inject_response_headers(&mut resp_head.headers);
 
-        if resp_framing == Http1BodyFraming::Chunked {
-            return Err(Http1Outcome::StreamingViolation(
-                "Upstream returned chunked transfer-encoding on client-streaming route with server streaming disabled".into(),
-            ));
-        }
-
         let is_head = req_head.method == http::Method::HEAD;
         let is_no_body_status = resp_head.status.is_informational()
             || resp_head.status == StatusCode::NO_CONTENT
@@ -372,7 +366,7 @@ where
                 resp_head.version,
                 resp_head.status,
                 &resp_head.headers,
-                Some(0),
+                None,
                 conn.close_requested,
             );
             conn.stream.write_all(&conn.write_buf).await.map_err(velda_http1::Http1Outcome::Io)?;
@@ -385,6 +379,12 @@ where
                 conn.close_requested = true;
             }
             return Ok::<(), Http1Outcome>(());
+        }
+
+        if resp_framing == Http1BodyFraming::Chunked {
+            return Err(Http1Outcome::StreamingViolation(
+                "Upstream returned chunked transfer-encoding on client-streaming route with server streaming disabled".into(),
+            ));
         }
 
         match resp_framing {

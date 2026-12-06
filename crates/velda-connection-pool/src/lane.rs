@@ -245,14 +245,11 @@ impl<K: Eq, R: PoolableResource> CoreTable<K, R> {
     pub fn pop_candidate(
         &mut self,
         key: &K,
-        idle_timeout: Duration,
-        max_lifetime: Option<Duration>,
+        safe_idle_cutoff_ms: u64,
+        max_life_ms: Option<u64>,
         now_ms: u64,
     ) -> Option<R> {
         let bucket_idx = self.find_index(key)?;
-        // QUIRK: retire idle connections at 75% of idle_timeout to avoid racing remote peer keep-alive close.
-        let safe_idle_cutoff_ms = (idle_timeout.as_millis() as u64).saturating_mul(3) / 4;
-        let max_life_ms = max_lifetime.map(|d| d.as_millis() as u64);
 
         let bucket = &mut self.buckets.as_mut_slice()[bucket_idx];
         let slots = bucket.page.as_mut()?.slots_mut();
@@ -288,14 +285,12 @@ impl<K: Eq, R: PoolableResource> CoreTable<K, R> {
     pub fn pop_random_candidate(
         &mut self,
         key: &K,
-        idle_timeout: Duration,
-        max_lifetime: Option<Duration>,
+        safe_idle_cutoff_ms: u64,
+        max_life_ms: Option<u64>,
         now_ms: u64,
         seed: u32,
     ) -> Option<R> {
         let bucket_idx = self.find_index(key)?;
-        let safe_idle_cutoff_ms = (idle_timeout.as_millis() as u64).saturating_mul(3) / 4;
-        let max_life_ms = max_lifetime.map(|d| d.as_millis() as u64);
 
         let bucket = &mut self.buckets.as_mut_slice()[bucket_idx];
         let slots = bucket.page.as_mut()?.slots_mut();
@@ -414,8 +409,8 @@ impl<K: Eq, R: PoolableResource> CoreTable<K, R> {
         max_lifetime: Option<Duration>,
     ) -> usize {
         let now_ms = coarse_millis();
-        let idle_ms = idle_timeout.as_millis() as u64;
-        let max_life_ms = max_lifetime.map(|d| d.as_millis() as u64);
+        let idle_ms = crate::config::duration_to_ms_sat(idle_timeout);
+        let max_life_ms = max_lifetime.map(crate::config::duration_to_ms_sat);
         let mut evicted = 0;
 
         for b in self.buckets.as_mut_slice() {
@@ -459,7 +454,7 @@ impl<K: Eq, R: PoolableResource> CoreTable<K, R> {
 
     pub fn prune_empty(&mut self, empty_ttl: Duration) -> usize {
         let now_ms = coarse_millis();
-        let ttl_ms = empty_ttl.as_millis() as u64;
+        let ttl_ms = crate::config::duration_to_ms_sat(empty_ttl);
         let mut pruned = 0;
         let mut i = 0;
         while i < self.buckets.len() {
@@ -581,12 +576,12 @@ impl<K: Eq, R: PoolableResource> CoreLane<K, R> {
     pub fn pop_candidate(
         &self,
         key: &K,
-        idle_timeout: Duration,
-        max_lifetime: Option<Duration>,
+        safe_idle_cutoff_ms: u64,
+        max_life_ms: Option<u64>,
         now_ms: u64,
     ) -> Option<R> {
         self.lock()
-            .pop_candidate(key, idle_timeout, max_lifetime, now_ms)
+            .pop_candidate(key, safe_idle_cutoff_ms, max_life_ms, now_ms)
     }
 
     #[inline]

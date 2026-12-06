@@ -116,7 +116,8 @@ pub struct TelemetryStore {
     subscribers: Mutex<Vec<Arc<SubscriberInner>>>,
     pub active_subscriber_count: AtomicUsize,
     next_subscriber_id: AtomicU64,
-    pub batch_pool: Arc<TelemetryBatchPool>,
+    pool_memory_bytes: usize,
+    batch_pool: OnceLock<Arc<TelemetryBatchPool>>,
 }
 
 impl Default for TelemetryStore {
@@ -153,8 +154,21 @@ impl TelemetryStore {
             subscribers: Mutex::new(Vec::new()),
             active_subscriber_count: AtomicUsize::new(0),
             next_subscriber_id: AtomicU64::new(1),
-            batch_pool: TelemetryBatchPool::for_hardware(active_cores, memory_bytes),
+            pool_memory_bytes: memory_bytes,
+            batch_pool: OnceLock::new(),
         }
+    }
+
+    #[inline]
+    pub fn batch_pool(&self) -> Option<&Arc<TelemetryBatchPool>> {
+        self.batch_pool.get()
+    }
+
+    #[inline]
+    fn batch_pool_or_init(&self) -> &Arc<TelemetryBatchPool> {
+        self.batch_pool.get_or_init(|| {
+            TelemetryBatchPool::for_hardware(self.shards.len(), self.pool_memory_bytes)
+        })
     }
 
     #[inline(always)]
@@ -178,8 +192,9 @@ impl TelemetryStore {
     }
 
     pub fn subscribe(self: &Arc<Self>, max_batches: usize) -> TelemetrySubscriber {
+        let pool = self.batch_pool_or_init();
         let id = self.next_subscriber_id.fetch_add(1, Ordering::Relaxed);
-        let pool_cap = (self.batch_pool.total_slots() / 2).clamp(SUBPOOL_BATCHES / 2, 512);
+        let pool_cap = (pool.total_slots() / 2).clamp(SUBPOOL_BATCHES / 2, 512);
         let capped = max_batches.clamp(4, pool_cap);
         let trigger_batches = DEFAULT_BATCH_TRIGGER_THRESHOLD.min(capped);
         let inner = Arc::new(SubscriberInner {
@@ -221,8 +236,9 @@ impl TelemetryStore {
         let subs: Vec<Arc<SubscriberInner>> = subs_guard.iter().cloned().collect();
         drop(subs_guard);
 
-        let batch = if let Some(token) = self.batch_pool.acquire_slot_for_lane(idx) {
-            let slot = self.batch_pool.slot(token.subpool_idx, token.slot_bit);
+        let pool = self.batch_pool_or_init();
+        let batch = if let Some(token) = pool.acquire_slot_for_lane(idx) {
+            let slot = pool.slot(token.subpool_idx, token.slot_bit);
             // SAFETY: `token` grants exclusive ownership of `slot` until leases are published.
             let dst = unsafe {
                 std::slice::from_raw_parts_mut(
@@ -233,8 +249,7 @@ impl TelemetryStore {
             };
             let (count, summary) = ring.drain_batch_into_slice_with_summary(dst, max_batch_size);
             if count == 0 {
-                self.batch_pool
-                    .release_slot(token.subpool_idx, token.slot_bit);
+                pool.release_slot(token.subpool_idx, token.slot_bit);
                 return 0;
             }
             // SAFETY: `token` grants exclusive write access to `slot` prior to publishing leases.
@@ -244,7 +259,7 @@ impl TelemetryStore {
                 slot.records_slice()
             };
             slot.leases.store(1, Ordering::Release);
-            TelemetryBatch::from_pooled(token, slice, Arc::clone(&self.batch_pool))
+            TelemetryBatch::from_pooled(token, slice, Arc::clone(pool))
         } else {
             let (records, summary) = ring.drain_batch_with_summary(max_batch_size.max(64));
             if records.is_empty() {
@@ -290,8 +305,15 @@ impl TelemetryStore {
         max_batch_size: usize,
         max_batches: usize,
     ) -> usize {
+        if self.active_subscriber_count.load(Ordering::Acquire) == 0 {
+            let idx = lane & self.shard_mask;
+            // SAFETY: `shards.len()` is a power of two and `shard_mask == shards.len() - 1`.
+            let ring = unsafe { self.shards.get_unchecked(idx) };
+            return ring.discard_all();
+        }
+
         let mut total = 0;
-        let batch_target = max_batch_size.min(self.batch_pool.batch_capacity);
+        let batch_target = max_batch_size.min(self.batch_pool_or_init().batch_capacity);
         for _ in 0..max_batches.max(1) {
             let drained = self.flush_lane(lane, max_batch_size);
             if drained == 0 {

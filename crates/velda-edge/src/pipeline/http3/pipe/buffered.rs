@@ -179,101 +179,110 @@ pub(crate) async fn serve_h1(
         lease.mark_closed();
     }
 
+    let is_no_body = req.method == http::Method::HEAD
+        || head.status.is_informational()
+        || head.status == StatusCode::NO_CONTENT
+        || head.status == StatusCode::NOT_MODIFIED;
+
     let (stream, read_buf) = lease.split_read();
-    let body = match framing {
-        Http1BodyFraming::Empty => velda_core::Body::Empty,
-        Http1BodyFraming::ContentLength(body_len) => {
-            if body_len > upstream.config.max_body_size {
-                lease.mark_closed();
-                return (
-                    L7Response::from_bytes(
-                        StatusCode::PAYLOAD_TOO_LARGE,
-                        b"413 Payload Too Large\n".to_vec(),
-                    ),
-                    upstream_addr,
-                    velda_core::InternalStatus::UpstreamError,
-                );
-            }
-            if body_len > 0 {
-                if read_buf.len() < body_len {
-                    let needed = body_len - read_buf.len();
-                    read_buf.reserve(needed);
-                    while read_buf.len() < body_len {
-                        match stream.read_buf(read_buf).await {
-                            Ok(0) => {
-                                lease.mark_closed();
-                                return (
-                                    L7Response::from_bytes(
-                                        StatusCode::BAD_GATEWAY,
-                                        b"502 Bad Gateway: Premature connection EOF while reading body\n".to_vec(),
-                                    ),
-                                    upstream_addr,
-                                    velda_core::InternalStatus::UpstreamError,
-                                );
-                            }
-                            Ok(_) => {}
-                            Err(e) => {
-                                lease.mark_closed();
-                                return (
-                                    L7Response::from_bytes(
-                                        StatusCode::BAD_GATEWAY,
-                                        format!("502 Bad Gateway: {e}\n").into_bytes(),
-                                    ),
-                                    upstream_addr,
-                                    velda_core::InternalStatus::UpstreamError,
-                                );
+    let body = if is_no_body {
+        velda_core::Body::Empty
+    } else {
+        match framing {
+            Http1BodyFraming::Empty => velda_core::Body::Empty,
+            Http1BodyFraming::ContentLength(body_len) => {
+                if body_len > upstream.config.max_body_size {
+                    lease.mark_closed();
+                    return (
+                        L7Response::from_bytes(
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            b"413 Payload Too Large\n".to_vec(),
+                        ),
+                        upstream_addr,
+                        velda_core::InternalStatus::UpstreamError,
+                    );
+                }
+                if body_len > 0 {
+                    if read_buf.len() < body_len {
+                        let needed = body_len - read_buf.len();
+                        read_buf.reserve(needed);
+                        while read_buf.len() < body_len {
+                            match stream.read_buf(read_buf).await {
+                                Ok(0) => {
+                                    lease.mark_closed();
+                                    return (
+                                        L7Response::from_bytes(
+                                            StatusCode::BAD_GATEWAY,
+                                            b"502 Bad Gateway: Premature connection EOF while reading body\n".to_vec(),
+                                        ),
+                                        upstream_addr,
+                                        velda_core::InternalStatus::UpstreamError,
+                                    );
+                                }
+                                Ok(_) => {}
+                                Err(e) => {
+                                    lease.mark_closed();
+                                    return (
+                                        L7Response::from_bytes(
+                                            StatusCode::BAD_GATEWAY,
+                                            format!("502 Bad Gateway: {e}\n").into_bytes(),
+                                        ),
+                                        upstream_addr,
+                                        velda_core::InternalStatus::UpstreamError,
+                                    );
+                                }
                             }
                         }
                     }
-                }
-                let body_bytes = if body_len <= 4096 && read_buf.capacity() >= 16384 {
-                    let b = bytes::Bytes::copy_from_slice(&read_buf[..body_len]);
-                    read_buf.advance(body_len);
-                    b
+                    let body_bytes = if body_len <= 4096 && read_buf.capacity() >= 16384 {
+                        let b = bytes::Bytes::copy_from_slice(&read_buf[..body_len]);
+                        read_buf.advance(body_len);
+                        b
+                    } else {
+                        read_buf.split_to(body_len).freeze()
+                    };
+                    velda_core::Body::Bytes(body_bytes)
                 } else {
-                    read_buf.split_to(body_len).freeze()
-                };
-                velda_core::Body::Bytes(body_bytes)
-            } else {
-                velda_core::Body::Empty
+                    velda_core::Body::Empty
+                }
             }
-        }
-        Http1BodyFraming::Chunked => {
-            let mut chunked_body = BytesMut::with_capacity(4096);
-            loop {
-                match velda_http1::client::response::read_next_chunk(stream, read_buf).await {
-                    Ok(Some(chunk)) => {
-                        if chunked_body.len() + chunk.len() > upstream.config.max_body_size {
+            Http1BodyFraming::Chunked => {
+                let mut chunked_body = BytesMut::with_capacity(4096);
+                loop {
+                    match velda_http1::client::response::read_next_chunk(stream, read_buf).await {
+                        Ok(Some(chunk)) => {
+                            if chunked_body.len() + chunk.len() > upstream.config.max_body_size {
+                                lease.mark_closed();
+                                return (
+                                    L7Response::from_bytes(
+                                        StatusCode::PAYLOAD_TOO_LARGE,
+                                        b"413 Payload Too Large\n".to_vec(),
+                                    ),
+                                    upstream_addr,
+                                    velda_core::InternalStatus::UpstreamError,
+                                );
+                            }
+                            chunked_body.extend_from_slice(&chunk);
+                        }
+                        Ok(None) => break,
+                        Err(e) => {
                             lease.mark_closed();
                             return (
                                 L7Response::from_bytes(
-                                    StatusCode::PAYLOAD_TOO_LARGE,
-                                    b"413 Payload Too Large\n".to_vec(),
+                                    StatusCode::BAD_GATEWAY,
+                                    format!("502 Bad Gateway: {e}\n").into_bytes(),
                                 ),
                                 upstream_addr,
                                 velda_core::InternalStatus::UpstreamError,
                             );
                         }
-                        chunked_body.extend_from_slice(&chunk);
-                    }
-                    Ok(None) => break,
-                    Err(e) => {
-                        lease.mark_closed();
-                        return (
-                            L7Response::from_bytes(
-                                StatusCode::BAD_GATEWAY,
-                                format!("502 Bad Gateway: {e}\n").into_bytes(),
-                            ),
-                            upstream_addr,
-                            velda_core::InternalStatus::UpstreamError,
-                        );
                     }
                 }
-            }
-            if chunked_body.is_empty() {
-                velda_core::Body::Empty
-            } else {
-                velda_core::Body::Bytes(chunked_body.freeze())
+                if chunked_body.is_empty() {
+                    velda_core::Body::Empty
+                } else {
+                    velda_core::Body::Bytes(chunked_body.freeze())
+                }
             }
         }
     };

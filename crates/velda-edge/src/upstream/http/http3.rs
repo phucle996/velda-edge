@@ -117,7 +117,7 @@ impl Http3Upstream {
     > {
         let max_streams = self.max_concurrent_streams;
         let sni = Arc::clone(&self.target_sni);
-        let idle_timeout = self.inner.timeouts().idle;
+        let safe_idle_ms = self.inner.safe_idle_ms();
         let quic_tls = Arc::clone(&self.quic_config);
 
         let ((client, lease), _endpoint) = self
@@ -126,13 +126,13 @@ impl Http3Upstream {
                 let sni = Arc::clone(&sni);
                 let quic_tls = Arc::clone(&quic_tls);
                 async move {
-                    if let Some(lease) = self.pool.acquire_stream(&endpoint, idle_timeout) {
+                    if let Some(lease) = self.pool.acquire_stream_ms(&endpoint, safe_idle_ms) {
                         return Ok::<_, String>(((lease.client.clone(), lease), endpoint));
                     }
 
                     let _guard = self.connect_lock.lock().await;
 
-                    if let Some(lease) = self.pool.acquire_stream(&endpoint, idle_timeout) {
+                    if let Some(lease) = self.pool.acquire_stream_ms(&endpoint, safe_idle_ms) {
                         return Ok::<_, String>(((lease.client.clone(), lease), endpoint));
                     }
 
@@ -173,7 +173,7 @@ impl Http3Upstream {
     > {
         let max_streams = self.max_concurrent_streams;
         let sni = Arc::clone(&self.target_sni);
-        let idle_timeout = self.inner.timeouts().idle;
+        let safe_idle_ms = self.inner.safe_idle_ms();
         let quic_tls = Arc::clone(&self.quic_config);
 
         let ((client, lease), _endpoint) = self
@@ -183,7 +183,7 @@ impl Http3Upstream {
                 let quic_tls = Arc::clone(&quic_tls);
                 async move {
                     let _guard = self.connect_lock.lock().await;
-                    if let Some(lease) = self.pool.acquire_stream(&endpoint, idle_timeout) {
+                    if let Some(lease) = self.pool.acquire_stream_ms(&endpoint, safe_idle_ms) {
                         return Ok::<_, String>(((lease.client.clone(), lease), endpoint));
                     }
 
@@ -284,11 +284,11 @@ impl Http3Upstream {
         }
 
         let timeout = active_cfg.timeout;
-        let idle_timeout = self.inner.timeouts().idle;
+        let safe_idle_ms = self.inner.safe_idle_ms();
 
         for ep in all_eps {
             let addr = (ep.ip, ep.port_be);
-            let leased = self.pool.acquire_stream(&addr, idle_timeout);
+            let leased = self.pool.acquire_stream_ms(&addr, safe_idle_ms);
 
             let success = if let Some(lease) = leased {
                 if !lease.client.is_closed() {

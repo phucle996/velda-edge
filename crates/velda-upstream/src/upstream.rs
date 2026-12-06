@@ -126,6 +126,7 @@ pub struct Upstream<LB: LoadBalancer = RoundRobin> {
     health: Arc<HealthTracker>,
     balancer: LB,
     timeouts: UpstreamTimeouts,
+    safe_idle_ms: u64,
     lanes: Arc<LaneEndpointShards>,
     degraded_cache: ArcSwap<DegradedSnapshot>,
 }
@@ -175,6 +176,8 @@ impl<LB: LoadBalancer> Upstream<LB> {
             health: Arc::new(HealthTracker::new(HealthConfig::default())),
             balancer,
             timeouts,
+            safe_idle_ms: u64::try_from(timeouts.idle.as_millis().saturating_mul(3) / 4)
+                .unwrap_or(u64::MAX),
             lanes,
             degraded_cache: ArcSwap::from_pointee(DegradedSnapshot {
                 discovery_gen: u64::MAX,
@@ -268,6 +271,11 @@ impl<LB: LoadBalancer> Upstream<LB> {
     #[inline]
     pub fn timeouts(&self) -> &UpstreamTimeouts {
         &self.timeouts
+    }
+
+    #[inline]
+    pub fn safe_idle_ms(&self) -> u64 {
+        self.safe_idle_ms
     }
 
     #[inline]
@@ -524,5 +532,27 @@ mod tests {
         discovery.update_endpoints(vec![ep1_raw], 2);
         upstream.prune_retired_endpoints();
         assert!(!upstream.health().has_record(&ep2));
+    }
+
+    #[test]
+    fn safe_idle_bounds() {
+        let ep = Endpoint::from_v4([10, 0, 0, 1], 8080, 1);
+        let up_max = Upstream::new(
+            "max-idle",
+            "tcp",
+            Discovery::new_explicit(vec![ep]),
+            RoundRobin::new(),
+            UpstreamTimeouts::tcp(Duration::from_secs(1), Duration::MAX),
+        );
+        assert_eq!(up_max.safe_idle_ms(), u64::MAX);
+
+        let up_u64 = Upstream::new(
+            "u64-idle",
+            "tcp",
+            Discovery::new_explicit(vec![ep]),
+            RoundRobin::new(),
+            UpstreamTimeouts::tcp(Duration::from_secs(1), Duration::from_millis(u64::MAX)),
+        );
+        assert_eq!(up_u64.safe_idle_ms(), ((u64::MAX as u128 * 3) / 4) as u64);
     }
 }

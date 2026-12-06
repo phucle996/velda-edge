@@ -124,7 +124,7 @@ impl Http2Upstream {
     > {
         let max_streams = self.max_concurrent_streams;
         let connect_timeout = self.inner.timeouts().connect;
-        let idle_timeout = self.inner.timeouts().idle;
+        let safe_idle_ms = self.inner.safe_idle_ms();
         let tls = self
             .tls
             .as_ref()
@@ -133,7 +133,7 @@ impl Http2Upstream {
         let (client_and_lease, _endpoint) = self
             .inner
             .execute(|endpoint| async move {
-                if let Some(lease) = self.pool.acquire_stream(&endpoint, idle_timeout) {
+                if let Some(lease) = self.pool.acquire_stream_ms(&endpoint, safe_idle_ms) {
                     if lease.client.is_healthy() {
                         let client = lease.client.clone();
                         return Ok::<_, String>(((client, lease), endpoint));
@@ -143,7 +143,7 @@ impl Http2Upstream {
 
                 let _guard = self.connect_lock.lock().await;
 
-                if let Some(lease) = self.pool.acquire_stream(&endpoint, idle_timeout) {
+                if let Some(lease) = self.pool.acquire_stream_ms(&endpoint, safe_idle_ms) {
                     if lease.client.is_healthy() {
                         let client = lease.client.clone();
                         return Ok::<_, String>(((client, lease), endpoint));
@@ -326,8 +326,8 @@ impl Http2Upstream {
                     _ => false,
                 }
             } else {
-                let idle_timeout = self.inner.timeouts().idle;
-                let leased = self.pool.acquire_stream(&addr, idle_timeout);
+                let safe_idle_ms = self.inner.safe_idle_ms();
+                let leased = self.pool.acquire_stream_ms(&addr, safe_idle_ms);
 
                 let (client, lease_opt) = match leased {
                     Some(lease) if lease.client.is_healthy() => (lease.client.clone(), Some(lease)),

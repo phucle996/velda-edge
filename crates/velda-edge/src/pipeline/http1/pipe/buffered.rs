@@ -353,36 +353,45 @@ where
             ));
         }
 
-        let (body_len, decoded_chunk_bytes) = match resp_framing {
-            Http1BodyFraming::Empty => (0, None),
-            Http1BodyFraming::ContentLength(len)
-                if len <= cfg.max_body_size && upstream_read_buf.len() >= len =>
-            {
-                (len, None)
-            }
-            Http1BodyFraming::Chunked => {
-                resp_head
-                    .headers
-                    .remove_prehashed(&velda_http1::simd::H1_KEY_TRANSFER_ENCODING);
-                resp_head
-                    .headers
-                    .clear_proto_mask_bits(velda_http1::simd::H1_BIT_TRANSFER_ENCODING);
-                read_remaining_response_body(
-                    &mut lease_guard,
-                    upstream_read_buf,
-                    resp_framing,
-                    cfg.max_body_size,
-                )
-                .await?
-            }
-            _ => {
-                read_remaining_response_body(
-                    &mut lease_guard,
-                    upstream_read_buf,
-                    resp_framing,
-                    cfg.max_body_size,
-                )
-                .await?
+        let is_head = req.method == http::Method::HEAD;
+        let is_no_body_status = resp_head.status.is_informational()
+            || resp_head.status == StatusCode::NO_CONTENT
+            || resp_head.status == StatusCode::NOT_MODIFIED;
+
+        let (body_len, decoded_chunk_bytes) = if is_head || is_no_body_status {
+            (0, None)
+        } else {
+            match resp_framing {
+                Http1BodyFraming::Empty => (0, None),
+                Http1BodyFraming::ContentLength(len)
+                    if len <= cfg.max_body_size && upstream_read_buf.len() >= len =>
+                {
+                    (len, None)
+                }
+                Http1BodyFraming::Chunked => {
+                    resp_head
+                        .headers
+                        .remove_prehashed(&velda_http1::simd::H1_KEY_TRANSFER_ENCODING);
+                    resp_head
+                        .headers
+                        .clear_proto_mask_bits(velda_http1::simd::H1_BIT_TRANSFER_ENCODING);
+                    read_remaining_response_body(
+                        &mut lease_guard,
+                        upstream_read_buf,
+                        resp_framing,
+                        cfg.max_body_size,
+                    )
+                    .await?
+                }
+                _ => {
+                    read_remaining_response_body(
+                        &mut lease_guard,
+                        upstream_read_buf,
+                        resp_framing,
+                        cfg.max_body_size,
+                    )
+                    .await?
+                }
             }
         };
 
@@ -481,7 +490,11 @@ where
         resp_head.version,
         resp_head.status,
         &resp_head.headers,
-        Some(actual_body_len),
+        if is_no_body {
+            None
+        } else {
+            Some(actual_body_len)
+        },
         force_close,
     );
 
