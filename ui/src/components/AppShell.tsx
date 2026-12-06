@@ -24,7 +24,7 @@ import {
   RefreshCw,
   UserCog,
 } from 'lucide-react';
-import { useAuth } from '../features/auth/AuthContext';
+import { useAuth } from '../auth/AuthContext';
 import { apiRequest, shortHash } from '../api/client';
 import type { SyncStatus } from '../api/types';
 

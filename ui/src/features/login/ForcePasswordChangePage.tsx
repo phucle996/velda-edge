@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { toast } from 'sonner';
 import { KeyRound } from 'lucide-react';
 import { apiRequest } from '../../api/client';
-import { useAuth } from './AuthContext';
+import { useAuth } from '../../auth/AuthContext';
 import { Button, Field, Input } from '../../components/ui';
 
 export function ForcePasswordChangePage() {

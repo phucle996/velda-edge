@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { apiRequest, copyToClipboard, formatRelativeTime } from '../../api/client';
 import type { ListResponse, PublicOIDCProvider, SessionInfo, UserIdentity } from '../../api/types';
-import { useAuth } from './AuthContext';
+import { useAuth } from '../../auth/AuthContext';
 import {
   Badge,
   Button,

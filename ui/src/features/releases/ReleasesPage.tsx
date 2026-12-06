@@ -3,7 +3,7 @@ import { toast } from 'sonner';
 import { Eye, RotateCcw, RefreshCw, History, FileCode2, Layers } from 'lucide-react';
 import { apiRequest, formatRelativeTime, shortHash } from '../../api/client';
 import type { ListResponse, Release } from '../../api/types';
-import { useAuth } from '../auth/AuthContext';
+import { useAuth } from '../../auth/AuthContext';
 import {
   Badge,
   Button,

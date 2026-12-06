@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { apiRequest, formatRelativeTime, shortHash } from '../../api/client';
 import type { ChangeRequest, ListResponse, Release, SyncStatus } from '../../api/types';
-import { useAuth } from '../auth/AuthContext';
+import { useAuth } from '../../auth/AuthContext';
 import { Badge, Button, PageHeader, Panel, StatCard, Table } from '../../components/ui';
 
 interface DomainCounts {

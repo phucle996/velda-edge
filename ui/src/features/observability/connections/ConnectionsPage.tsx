@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Plus, Pencil, Trash2, Zap } from 'lucide-react';
-import { apiRequest } from '../../api/client';
-import type { ListResponse, ObsConnection } from '../../api/types';
-import { useAuth } from '../auth/AuthContext';
-import { JsonEditor } from '../../components/JsonEditor';
+import { apiRequest } from '../../../api/client';
+import type { ListResponse, ObsConnection } from '../../../api/types';
+import { useAuth } from '../../../auth/AuthContext';
+import { JsonEditor } from '../../../components/JsonEditor';
 import {
   Badge,
   Button,
@@ -19,7 +19,7 @@ import {
   Table,
   sortRows,
   type SortState,
-} from '../../components/ui';
+} from '../../../components/ui';
 
 export function ConnectionsPage() {
   const { can } = useAuth();

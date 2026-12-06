@@ -1,10 +1,10 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Toaster } from 'sonner';
-import { AuthProvider, useAuth } from './features/auth/AuthContext';
-import { LoginPage } from './features/auth/LoginPage';
-import { ForcePasswordChangePage } from './features/auth/ForcePasswordChangePage';
-import { AccessPage } from './features/auth/AccessPage';
-import { AccountPage } from './features/auth/AccountPage';
+import { AuthProvider, useAuth } from './auth/AuthContext';
+import { LoginPage } from './features/login/LoginPage';
+import { ForcePasswordChangePage } from './features/login/ForcePasswordChangePage';
+import { AccessPage } from './features/access/AccessPage';
+import { AccountPage } from './features/me/AccountPage';
 import { AppShell } from './components/AppShell';
 import { OverviewPage } from './features/overview/OverviewPage';
 import { ListenersPage } from './features/listeners/ListenersPage';
@@ -15,12 +15,12 @@ import { ETPsPage } from './features/etps/ETPsPage';
 import { TLSPage } from './features/tls/TLSPage';
 import { ChangesPage } from './features/changes/ChangesPage';
 import { ReleasesPage } from './features/releases/ReleasesPage';
-import { ConfigOpsPage } from './features/operations/ConfigOpsPage';
-import { AuditLogsPage } from './features/operations/AuditLogsPage';
-import { ConnectionsPage } from './features/observability/ConnectionsPage';
-import { MetricsPage } from './features/observability/MetricsPage';
-import { LogsPage } from './features/observability/LogsPage';
-import { TracingPage } from './features/observability/TracingPage';
+import { ConfigOpsPage } from './features/config-ops/ConfigOpsPage';
+import { AuditLogsPage } from './features/audit/AuditLogsPage';
+import { ConnectionsPage } from './features/observability/connections/ConnectionsPage';
+import { MetricsPage } from './features/observability/metrics/MetricsPage';
+import { LogsPage } from './features/observability/logs/LogsPage';
+import { TracingPage } from './features/observability/tracing/TracingPage';
 
 function AppRoutes() {
   const { user, loading } = useAuth();

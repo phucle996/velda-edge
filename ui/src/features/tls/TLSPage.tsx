@@ -3,7 +3,7 @@ import { toast } from 'sonner';
 import { Plus, Pencil, Trash2 } from 'lucide-react';
 import { apiRequest, formatRelativeTime } from '../../api/client';
 import type { ListResponse, TLSProfile } from '../../api/types';
-import { useAuth } from '../auth/AuthContext';
+import { useAuth } from '../../auth/AuthContext';
 import {
   Badge,
   Button,

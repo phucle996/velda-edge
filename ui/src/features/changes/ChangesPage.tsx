@@ -26,7 +26,7 @@ import type {
   DiscussionDetail,
   ListResponse,
 } from '../../api/types';
-import { useAuth } from '../auth/AuthContext';
+import { useAuth } from '../../auth/AuthContext';
 import { JsonEditor } from '../../components/JsonEditor';
 import { SpecDiffView } from './SpecDiffView';
 import {

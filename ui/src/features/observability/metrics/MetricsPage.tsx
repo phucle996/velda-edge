@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { Play } from 'lucide-react';
-import { apiRequest } from '../../api/client';
-import type { ListResponse, ObsConnection } from '../../api/types';
-import { Button, EmptyState, Input, PageHeader, Panel, Select } from '../../components/ui';
+import { apiRequest } from '../../../api/client';
+import type { ListResponse, ObsConnection } from '../../../api/types';
+import { Button, EmptyState, Input, PageHeader, Panel, Select } from '../../../components/ui';
 
 interface PromSeries {
   metric: Record<string, string>;

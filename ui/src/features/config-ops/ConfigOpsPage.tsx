@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { toast } from 'sonner';
 import { Copy, Download, Upload } from 'lucide-react';
 import { apiRequest, copyToClipboard } from '../../api/client';
-import { useAuth } from '../auth/AuthContext';
+import { useAuth } from '../../auth/AuthContext';
 import { JsonEditor } from '../../components/JsonEditor';
 import { Badge, Button, Field, PageHeader, Panel, Select, TabBar } from '../../components/ui';
 

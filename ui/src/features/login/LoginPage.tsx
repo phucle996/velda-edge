@@ -3,7 +3,7 @@ import { toast } from 'sonner';
 import { AlertCircle, ArrowLeft, Globe, Lock, ShieldCheck } from 'lucide-react';
 import { apiRequest } from '../../api/client';
 import type { ListResponse, PublicOIDCProvider } from '../../api/types';
-import { useAuth } from './AuthContext';
+import { useAuth } from '../../auth/AuthContext';
 import { Button, Field, Input } from '../../components/ui';
 
 export function LoginPage() {

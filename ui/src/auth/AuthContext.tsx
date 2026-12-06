@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { apiRequest } from '../../api/client';
-import type { Actor } from '../../api/types';
+import { apiRequest } from '../api/client';
+import type { Actor } from '../api/types';
 
 export interface LoginResult {
   user?: Actor;
