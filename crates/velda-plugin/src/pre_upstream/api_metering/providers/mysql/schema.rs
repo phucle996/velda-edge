@@ -11,7 +11,10 @@ const MY_TABLE_DDL: &str = "\
 CREATE TABLE IF NOT EXISTS velda.velda_api_metering (\
 k VARCHAR(255) PRIMARY KEY, consumed BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL)";
 
-pub async fn ensure_table(etp: &Arc<MysqlEtp>, io_timeout: Duration) -> Result<(), EtpError> {
+pub(super) async fn ensure_table(
+    etp: &Arc<MysqlEtp>,
+    io_timeout: Duration,
+) -> Result<(), EtpError> {
     let mut lease = etp.acquire().await?;
     let res = tokio::time::timeout(io_timeout, async {
         execute_com_query(&mut lease, MY_SCHEMA_DDL).await?;

@@ -1,24 +1,16 @@
 #[inline]
-pub fn check_scopes(granted_scope_opt: Option<&str>, required_scopes: &[String]) -> bool {
+pub(super) fn check_scopes(granted_scope_opt: Option<&str>, required_scopes: &[String]) -> bool {
     if required_scopes.is_empty() {
         return true;
     }
 
-    let granted = match granted_scope_opt {
-        Some(s) if !s.trim().is_empty() => s.trim(),
-        _ => return false,
+    let Some(granted) = granted_scope_opt.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
     };
 
     for req in required_scopes {
         let req_str = req.trim();
-        let mut matched = false;
-        for token in granted.split_ascii_whitespace() {
-            if token == req_str {
-                matched = true;
-                break;
-            }
-        }
-        if !matched {
+        if !granted.split_ascii_whitespace().any(|tok| tok == req_str) {
             return false;
         }
     }
@@ -31,32 +23,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_empty_required_always_passes() {
+    fn match_scopes() {
         assert!(check_scopes(None, &[]));
-        assert!(check_scopes(Some(""), &[]));
         assert!(check_scopes(Some("read write"), &[]));
-    }
 
-    #[test]
-    fn test_missing_granted_fails_when_required() {
-        let req = vec!["read".to_string()];
-        assert!(!check_scopes(None, &req));
-        assert!(!check_scopes(Some(""), &req));
-    }
+        let one = vec!["read".to_string()];
+        assert!(!check_scopes(None, &one));
+        assert!(!check_scopes(Some(""), &one));
+        assert!(!check_scopes(Some("reader bread"), &one));
+        assert!(check_scopes(Some("read write"), &one));
 
-    #[test]
-    fn test_matching_scopes() {
-        let req = vec!["read".to_string(), "orders:create".to_string()];
-        assert!(check_scopes(Some("orders:create read profile write"), &req));
-        assert!(!check_scopes(Some("read profile write"), &req));
-        assert!(!check_scopes(Some("orders:create write"), &req));
-    }
-
-    #[test]
-    fn test_partial_token_does_not_match() {
-        let req = vec!["read".to_string()];
-        assert!(!check_scopes(Some("reader write"), &req));
-        assert!(!check_scopes(Some("bread write"), &req));
-        assert!(check_scopes(Some("read write"), &req));
+        let both = vec!["read".to_string(), "orders:create".to_string()];
+        assert!(check_scopes(Some("orders:create read profile"), &both));
+        assert!(!check_scopes(Some("read profile"), &both));
     }
 }

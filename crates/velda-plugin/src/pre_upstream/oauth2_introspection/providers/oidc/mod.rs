@@ -1,4 +1,4 @@
-pub mod client;
-pub mod response;
+mod client;
+mod response;
 
-pub use response::{execute, revalidate};
+pub(super) use response::{execute, revalidate};

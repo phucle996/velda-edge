@@ -15,7 +15,7 @@ const CHUNK_1: &[u8] = b"\"}},\"UpdateExpression\":\"ADD #c :d SET #ttl = if_not
 const CHUNK_2: &[u8] = b"\"},\":t\":{\"N\":\"";
 const CHUNK_3: &[u8] = b"\"}},\"ReturnValues\":\"UPDATED_NEW\"}";
 
-pub async fn push_and_read_totals(
+pub(super) async fn push_and_read_totals(
     etp: &Arc<DynamoDbEtp>,
     key_prefix: &str,
     deltas: &[DirtyKeyDelta],

@@ -70,7 +70,10 @@ struct NormalizedVaultClaims {
     raw_claims: FxHashMap<String, serde_json::Value>,
 }
 
-pub async fn execute(vault: &VaultEtp, call: &IntrospectionCall<'_>) -> (Option<u64>, ColdOutcome) {
+pub(in super::super) async fn execute(
+    vault: &VaultEtp,
+    call: &IntrospectionCall<'_>,
+) -> (Option<u64>, ColdOutcome) {
     let Ok(raw) = request_raw(vault, call.params, call.token).await else {
         return (None, ColdOutcome::Unavailable);
     };
@@ -99,7 +102,7 @@ pub async fn execute(vault: &VaultEtp, call: &IntrospectionCall<'_>) -> (Option<
     (exp_opt, outcome)
 }
 
-pub async fn revalidate(vault: &VaultEtp, call: &IntrospectionCall<'_>) {
+pub(in super::super) async fn revalidate(vault: &VaultEtp, call: &IntrospectionCall<'_>) {
     let Ok(raw) = request_raw(vault, call.params, call.token).await else {
         call.cache
             .finish_revalidation_on_lane(call.target_lane, call.fp);

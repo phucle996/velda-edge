@@ -67,7 +67,7 @@ fn decode_response(
     serde_json::from_slice::<EntraResponsePayload>(payload).ok()
 }
 
-pub async fn execute(
+pub(in super::super) async fn execute(
     entra: &EntraIdEtp,
     call: &IntrospectionCall<'_>,
 ) -> (Option<u64>, ColdOutcome) {
@@ -104,7 +104,7 @@ pub async fn execute(
     (exp_opt, outcome)
 }
 
-pub async fn revalidate(entra: &EntraIdEtp, call: &IntrospectionCall<'_>) {
+pub(in super::super) async fn revalidate(entra: &EntraIdEtp, call: &IntrospectionCall<'_>) {
     let Ok((status, payload, used_rfc7662)) = request_raw(entra, call.params, call.token).await
     else {
         call.cache

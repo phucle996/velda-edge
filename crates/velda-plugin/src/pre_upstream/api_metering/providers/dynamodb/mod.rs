@@ -1,4 +1,4 @@
-pub mod client;
-pub mod schema;
-pub mod sigv4;
-pub mod sync;
+mod client;
+mod schema;
+mod sigv4;
+pub(super) mod sync;

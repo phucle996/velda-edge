@@ -3,25 +3,18 @@ use velda_core::L7Request;
 
 use crate::pre_upstream::rate_limit::validation::KeyStrategy;
 
-pub const MAX_HIERARCHICAL_TIERS: usize = 4;
+const MAX_HIERARCHICAL_TIERS: usize = 4;
 
 #[derive(Clone, Copy, Debug)]
-pub struct ExtractedKey {
-    pub hash: u64,
-    pub tier: u8,
+pub(super) struct ExtractedKey {
+    pub(super) hash: u64,
+    pub(super) tier: u8,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct KeyDigestSet {
-    pub items: [ExtractedKey; MAX_HIERARCHICAL_TIERS],
-    pub len: usize,
-}
-
-impl KeyDigestSet {
-    #[inline]
-    pub fn as_slice(&self) -> &[ExtractedKey] {
-        &self.items[..self.len]
-    }
+pub(super) struct KeyDigestSet {
+    pub(super) items: [ExtractedKey; MAX_HIERARCHICAL_TIERS],
+    pub(super) len: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -32,14 +25,14 @@ enum KeySourceKind {
 }
 
 #[derive(Clone, Debug)]
-pub struct CompiledKeyExtractor {
+pub(super) struct CompiledKeyExtractor {
     strategy: KeyStrategy,
     sources: Vec<KeySourceKind>,
     salt: [u64; 2],
 }
 
 impl CompiledKeyExtractor {
-    pub fn new(strategy: KeyStrategy, raw_headers: &[String]) -> Self {
+    pub(super) fn new(strategy: KeyStrategy, raw_headers: &[String]) -> Self {
         let sources = raw_headers
             .iter()
             .filter_map(|raw| {
@@ -65,7 +58,7 @@ impl CompiledKeyExtractor {
     }
 
     #[inline]
-    pub fn extract(&self, req: &L7Request) -> KeyDigestSet {
+    pub(super) fn extract(&self, req: &L7Request) -> KeyDigestSet {
         let mut out = KeyDigestSet {
             items: [ExtractedKey { hash: 0, tier: 0 }; MAX_HIERARCHICAL_TIERS],
             len: 0,
@@ -235,7 +228,7 @@ fn generate_boot_salt() -> [u64; 2] {
 }
 
 #[inline]
-pub fn swar_keyed_hash(salt: [u64; 2], tier: u64, tag: &[u8; 2], data: &[u8]) -> u64 {
+fn swar_keyed_hash(salt: [u64; 2], tier: u64, tag: &[u8; 2], data: &[u8]) -> u64 {
     const P1: u64 = 0x9e37_79b1_85eb_ca87;
     const P2: u64 = 0xc2b2_ae3d_27d4_eb4f;
 
@@ -286,8 +279,8 @@ mod tests {
     }
 
     #[test]
-    fn test_hierarchical_multi_header_cascading_tiers() {
-        let ext = CompiledKeyExtractor::new(
+    fn extract_keys() {
+        let hier = CompiledKeyExtractor::new(
             KeyStrategy::Hierarchical,
             &["x-tenant-id".into(), "x-api-key".into(), "client_ip".into()],
         );
@@ -307,27 +300,21 @@ mod tests {
             ],
             "/v1/items",
         );
-
-        let d1 = ext.extract(&r1);
-        let d2 = ext.extract(&r2);
+        let d1 = hier.extract(&r1);
+        let d2 = hier.extract(&r2);
         assert_eq!(d1.len, 3);
         assert_eq!(d2.len, 3);
         assert_eq!(d1.items[0].hash, d2.items[0].hash);
         assert_ne!(d1.items[1].hash, d2.items[1].hash);
         assert_ne!(d1.items[2].hash, d2.items[2].hash);
-    }
 
-    #[test]
-    fn test_composite_distinguishes_tuples() {
-        let ext = CompiledKeyExtractor::new(
+        let comp = CompiledKeyExtractor::new(
             KeyStrategy::Composite,
             &["x-tenant-id".into(), "x-api-key".into()],
         );
-        let r1 = req_with_headers(&[("x-tenant-id", "a"), ("x-api-key", "b")], "/");
-        let r2 = req_with_headers(&[("x-tenant-id", "a"), ("x-api-key", "c")], "/");
         assert_ne!(
-            ext.extract(&r1).items[0].hash,
-            ext.extract(&r2).items[0].hash
+            comp.extract(&r1).items[0].hash,
+            comp.extract(&r2).items[0].hash
         );
     }
 }

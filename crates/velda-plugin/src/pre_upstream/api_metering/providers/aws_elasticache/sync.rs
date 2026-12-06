@@ -8,7 +8,7 @@ use crate::error::PluginError;
 use crate::pre_upstream::api_metering::algorithm::ShardedMeteringState;
 use crate::pre_upstream::api_metering::providers::aws_elasticache::client::flush_deltas;
 
-pub async fn run_shadow_sync(
+pub(crate) async fn run_shadow_sync(
     etp: Arc<AwsElastiCacheEtp>,
     state: Arc<ShardedMeteringState>,
     sync_interval_ms: u64,

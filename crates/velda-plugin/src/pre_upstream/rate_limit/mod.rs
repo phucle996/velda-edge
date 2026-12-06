@@ -1,12 +1,9 @@
-pub mod algorithm;
-pub mod arena;
-pub mod key;
-pub mod plugin;
-pub mod providers;
-pub mod validation;
+mod algorithm;
+mod arena;
+mod key;
+mod plugin;
+mod providers;
+pub(crate) mod validation;
 
-pub use arena::{DirtyKeyDelta, RateLimitArena, ReconciledClusterTotal};
-pub use key::CompiledKeyExtractor;
 pub use plugin::RateLimitPlugin;
-pub use providers::RateLimitSotProvider;
 pub use validation::{FallbackBehavior, KeyStrategy, RateLimitAlgorithm, RateLimitConfig};

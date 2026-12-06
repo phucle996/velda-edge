@@ -121,7 +121,6 @@ pub(crate) fn parse_redirect(line: &str) -> Option<KeyRedirect> {
             addr: addr.to_string(),
         })
     } else if kind.eq_ignore_ascii_case("ASK") {
-        let _ = slot;
         Some(KeyRedirect::Ask {
             addr: addr.to_string(),
         })

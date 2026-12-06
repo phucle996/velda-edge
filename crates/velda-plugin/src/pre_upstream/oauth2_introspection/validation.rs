@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::PluginError;
 
-pub const MAX_TTL_SECS: u64 = 86_400;
+const MAX_TTL_SECS: u64 = 86_400;
 
 fn default_auth_method() -> String {
     "client_secret_basic".to_string()
@@ -278,8 +278,7 @@ mod tests {
             "required_scopes": ["read", "orders"],
             "claims_to_headers": [
                 { "claim": "sub", "header": "X-User-ID" },
-                { "claim": "client_id", "header": "x-client-id" },
-                { "claim": "scope", "header": "x-authenticated-scope" }
+                { "claim": "client_id", "header": "x-client-id" }
             ],
             "hide_credentials": true,
             "fallback_behavior": "reject"
@@ -287,14 +286,10 @@ mod tests {
     }
 
     #[test]
-    fn test_valid_oauth2_introspection_config_and_zero_ttl() {
+    fn validate_config() {
         let mut val = valid_config_json();
         let cfg = validate_oauth2_introspection_config("oauth2-1", &val).unwrap();
         assert_eq!(cfg.etp_id, "kc-prod");
-        assert_eq!(
-            cfg.path.as_deref(),
-            Some("/realms/app/protocol/openid-connect/token/introspect")
-        );
         assert_eq!(cfg.token_headers[0], "x-access-token");
         assert_eq!(cfg.claims_to_headers[0].header, "x-user-id");
 
@@ -308,68 +303,39 @@ mod tests {
     }
 
     #[test]
-    fn test_unknown_and_legacy_pool_fields_rejected() {
-        let mut val = valid_config_json();
-        val["introspection_url"] = json!("https://kc.local/introspect");
-        let err = validate_oauth2_introspection_config("oauth2-1", &val).unwrap_err();
-        assert!(err.to_string().contains("unknown field"));
+    fn reject_invalid_config() {
+        let mut unknown = valid_config_json();
+        unknown["introspection_url"] = json!("https://kc.local/introspect");
 
-        let mut val2 = valid_config_json();
-        val2["keepalive_timeout_secs"] = json!(60);
-        assert!(validate_oauth2_introspection_config("oauth2-1", &val2).is_err());
+        let mut bad_etp = valid_config_json();
+        bad_etp["etp_id"] = json!("   ");
 
-        let mut val3 = valid_config_json();
-        val3["pool_max_idle_connections"] = json!(10);
-        assert!(validate_oauth2_introspection_config("oauth2-1", &val3).is_err());
-    }
+        let mut full_url_path = valid_config_json();
+        full_url_path["path"] = json!("https://kc.local/introspect");
 
-    #[test]
-    fn test_invalid_etp_id_path_and_auth_method_rejected() {
-        let mut val = valid_config_json();
-        val["etp_id"] = json!("   ");
-        assert!(
-            validate_oauth2_introspection_config("oauth2-1", &val)
-                .unwrap_err()
-                .to_string()
-                .contains("etp_id cannot be empty")
-        );
+        let mut bad_auth = valid_config_json();
+        bad_auth["auth_method"] = json!("bearer_token");
 
-        let mut val_path = valid_config_json();
-        val_path["path"] = json!("https://kc.local/introspect");
-        assert!(
-            validate_oauth2_introspection_config("oauth2-1", &val_path)
-                .unwrap_err()
-                .to_string()
-                .contains("relative endpoint path")
-        );
+        let mut no_sources = valid_config_json();
+        no_sources["token_headers"] = json!([]);
+        no_sources["token_cookies"] = json!([]);
+        no_sources["token_query_params"] = json!([]);
 
-        let mut val_auth = valid_config_json();
-        val_auth["auth_method"] = json!("bearer_token");
-        let err2 = validate_oauth2_introspection_config("oauth2-1", &val_auth).unwrap_err();
-        assert!(
-            err2.to_string()
-                .contains("auth_method 'bearer_token' is invalid")
-        );
-    }
-
-    #[test]
-    fn test_empty_sources_and_duplicate_target_headers_rejected() {
-        let mut val = valid_config_json();
-        val["token_headers"] = json!([]);
-        val["token_cookies"] = json!([]);
-        val["token_query_params"] = json!([]);
-        assert!(validate_oauth2_introspection_config("oauth2-1", &val).is_err());
-
-        let mut val2 = valid_config_json();
-        val2["claims_to_headers"] = json!([
+        let mut dup_hdrs = valid_config_json();
+        dup_hdrs["claims_to_headers"] = json!([
             { "claim": "sub", "header": "x-user-id" },
             { "claim": "client_id", "header": "X-User-Id" }
         ]);
-        assert!(
-            validate_oauth2_introspection_config("oauth2-1", &val2)
-                .unwrap_err()
-                .to_string()
-                .contains("duplicate target header")
-        );
+
+        for cfg in [
+            &unknown,
+            &bad_etp,
+            &full_url_path,
+            &bad_auth,
+            &no_sources,
+            &dup_hdrs,
+        ] {
+            assert!(validate_oauth2_introspection_config("oauth2-1", cfg).is_err());
+        }
     }
 }

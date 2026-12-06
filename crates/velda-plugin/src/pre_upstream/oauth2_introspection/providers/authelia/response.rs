@@ -65,7 +65,7 @@ fn decode_response(
     serde_json::from_slice::<AutheliaResponsePayload>(payload).ok()
 }
 
-pub async fn execute(
+pub(in super::super) async fn execute(
     authelia: &AutheliaEtp,
     call: &IntrospectionCall<'_>,
 ) -> (Option<u64>, ColdOutcome) {
@@ -86,7 +86,7 @@ pub async fn execute(
     (exp_opt, outcome)
 }
 
-pub async fn revalidate(authelia: &AutheliaEtp, call: &IntrospectionCall<'_>) {
+pub(in super::super) async fn revalidate(authelia: &AutheliaEtp, call: &IntrospectionCall<'_>) {
     let Ok((_path, status, payload)) = request_raw(authelia, call.params, call.token).await else {
         call.cache
             .finish_revalidation_on_lane(call.target_lane, call.fp);

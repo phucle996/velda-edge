@@ -11,7 +11,7 @@ use super::schema::TABLE_NAME;
 use crate::pre_upstream::rate_limit::arena::{DirtyKeyDelta, ReconciledClusterTotal};
 use crate::wire_baked::BakedWire;
 
-pub async fn push_and_read_totals(
+pub(super) async fn push_and_read_totals(
     etp: &Arc<ClickHouseEtp>,
     key_prefix: &str,
     deltas: &[DirtyKeyDelta],

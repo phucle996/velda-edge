@@ -5,30 +5,33 @@ use velda_etp::{EtpBackend, EtpInstance};
 use super::cache::ColdOutcome;
 use crate::error::PluginError;
 
-pub mod aws_elasticache;
-pub mod aws_secrets_manager;
-pub mod dragonfly;
-pub mod dynamodb;
-pub mod gcp_memorystore;
-pub mod http;
-pub mod mysql;
-pub mod postgres;
-pub mod record;
-pub mod redis;
-pub mod resp_kv;
-pub mod s3;
-pub mod upstash;
-pub mod valkey;
-pub mod vault;
+mod aws_elasticache;
+mod aws_secrets_manager;
+mod dragonfly;
+mod dynamodb;
+mod gcp_memorystore;
+mod http;
+mod mysql;
+mod postgres;
+mod record;
+mod redis;
+mod resp_kv;
+mod s3;
+mod upstash;
+mod valkey;
+mod vault;
 
 #[derive(Debug, Clone)]
-pub struct ApiKeyCallParams {
-    pub key_prefix: Box<str>,
-    pub table_name: Box<str>,
-    pub request_timeout: Duration,
+pub(super) struct ApiKeyCallParams {
+    pub(super) key_prefix: Box<str>,
+    pub(super) table_name: Box<str>,
+    pub(super) request_timeout: Duration,
 }
 
-pub fn validate_attached_etp(plugin_id: &str, instance: &EtpInstance) -> Result<(), PluginError> {
+pub(super) fn validate_attached_etp(
+    plugin_id: &str,
+    instance: &EtpInstance,
+) -> Result<(), PluginError> {
     match &instance.backend {
         EtpBackend::Redis(_)
         | EtpBackend::Valkey(_)
@@ -49,7 +52,7 @@ pub fn validate_attached_etp(plugin_id: &str, instance: &EtpInstance) -> Result<
     }
 }
 
-pub async fn lookup_api_key(
+pub(super) async fn lookup_api_key(
     backend: &EtpBackend,
     params: &ApiKeyCallParams,
     key_hex: &[u8; 64],

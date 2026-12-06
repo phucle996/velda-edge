@@ -11,7 +11,7 @@ use crate::wire_baked::{format_amz_timestamps_bytes, format_hex64};
 const MAX_HTTP_HEADER_BYTES: usize = 32 * 1024;
 const MAX_HTTP_BODY_BYTES: usize = 1024 * 1024;
 
-pub(crate) fn sha256_hex_string(bytes: &[u8]) -> String {
+pub(super) fn sha256_hex_string(bytes: &[u8]) -> String {
     let d = digest(&SHA256, bytes);
     let mut arr = [0u8; 32];
     arr.copy_from_slice(d.as_ref());
@@ -34,7 +34,7 @@ fn hex_lower(bytes: &[u8]) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn sign_sigv4(
+pub(super) fn sign_sigv4(
     service: &str,
     method: &str,
     uri_path: &str,
@@ -70,7 +70,7 @@ pub(crate) fn sign_sigv4(
     (amz_date, scope, signature)
 }
 
-pub(crate) async fn send_and_read_http1(
+pub(super) async fn send_and_read_http1(
     stream: &mut EtpStream,
     req_bytes: &[u8],
 ) -> Result<(u16, bool, Vec<u8>), EtpError> {
@@ -79,9 +79,7 @@ pub(crate) async fn send_and_read_http1(
     read_http1_response(stream).await
 }
 
-pub(crate) async fn read_http1_response(
-    stream: &mut EtpStream,
-) -> Result<(u16, bool, Vec<u8>), EtpError> {
+async fn read_http1_response(stream: &mut EtpStream) -> Result<(u16, bool, Vec<u8>), EtpError> {
     let mut buf = Vec::with_capacity(2048);
     let mut tmp = [0u8; 2048];
     let header_end = loop {
@@ -232,7 +230,7 @@ fn try_decode_chunked(data: &[u8]) -> Result<Option<Vec<u8>>, EtpError> {
     }
 }
 
-pub(crate) fn url_encode_segment(raw: &str) -> String {
+pub(super) fn url_encode_segment(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for &b in raw.as_bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
@@ -244,7 +242,7 @@ pub(crate) fn url_encode_segment(raw: &str) -> String {
     out
 }
 
-pub(crate) fn build_kv_full_key(
+pub(super) fn build_kv_full_key(
     etp_prefix: Option<&str>,
     plugin_prefix: &str,
     key_hex: &[u8; 64],

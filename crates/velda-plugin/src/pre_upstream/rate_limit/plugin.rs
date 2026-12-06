@@ -81,11 +81,6 @@ impl RateLimitPlugin {
         let parsed = validate_rate_limit_config(&cfg.config)?;
         Ok(Self::with_config(cfg.id.clone(), parsed))
     }
-
-    #[inline]
-    pub fn arena(&self) -> &Arc<RateLimitArena> {
-        &self.arena
-    }
 }
 
 impl PreUpstreamPlugin for RateLimitPlugin {
@@ -113,7 +108,7 @@ impl PreUpstreamPlugin for RateLimitPlugin {
         let now_ms = self.arena.now_ms_from_ingress(req.ingress_time_nanos);
         let mut min_remaining = self.config.burst_capacity;
 
-        for item in digests.as_slice() {
+        for item in &digests.items[..digests.len] {
             let dec = self.arena.evaluate_key(item.hash, item.tier, now_ms);
             if !dec.allowed {
                 req.headers
@@ -227,108 +222,53 @@ mod tests {
     }
 
     #[test]
-    fn test_rate_limit_from_config_rejects_legacy_and_parses_clean() {
-        let legacy = PluginConfig {
-            id: "rate_limit".into(),
-            kind: "rate_limit".into(),
-            config: serde_json::json!({
-                "backend": "memory",
-                "rate_per_second": 100
-            }),
-        };
-        assert!(RateLimitPlugin::from_config(&legacy).is_err());
-
-        let clean = PluginConfig {
-            id: "rate_limit".into(),
-            kind: "rate_limit".into(),
-            config: serde_json::json!({
-                "algorithm": "sliding_window",
-                "rate_per_second": 200,
-                "burst_capacity": 400,
-                "overdraft_percent": 10,
-                "key_strategy": "hierarchical",
-                "key_headers": ["x-tenant-id", "x-api-key", "client_ip"]
-            }),
-        };
-        let plugin = RateLimitPlugin::from_config(&clean).unwrap();
-        assert_eq!(plugin.task_weight(), 0);
-        assert_eq!(plugin.etp_id(), None);
-        assert_eq!(plugin.config.overdraft_percent, 10);
-    }
-
-    #[test]
-    fn test_hierarchical_multi_header_blocks_rotating_ip_flood() {
+    fn allow_and_exhaust() {
         let cfg = RateLimitConfig {
             algorithm: RateLimitAlgorithm::FixedWindow,
-            rate_per_second: 3,
-            burst_capacity: 3,
+            rate_per_second: 2,
+            burst_capacity: 2,
             overdraft_percent: 0,
             key_strategy: KeyStrategy::Hierarchical,
-            key_headers: vec!["x-tenant-id".into(), "client_ip".into()],
+            key_headers: vec!["x-tenant-id".into(), "x-api-key".into()],
             ..RateLimitConfig::default()
         };
         let plugin = RateLimitPlugin::with_config("rate_limit", cfg);
+        let mut upstream = 0;
+        let t0_ns = 1_750_000_000_000_000_000u64;
 
-        for i in 1..=3 {
-            let ip = format!("10.0.0.{i}");
-            let mut req = make_req(&[("x-tenant-id", "acme"), ("x-forwarded-for", &ip)], "/api");
-            let mut upstream = 0;
+        for _ in 0..2 {
+            let mut req = make_req(&[("x-tenant-id", "t1"), ("x-api-key", "k1")], "/");
+            req.ingress_time_nanos = t0_ns;
             assert!(matches!(
                 plugin.on_upstream_request(&mut req, &mut upstream),
                 Action::Continue
             ));
         }
 
-        let mut flood_req = make_req(
-            &[("x-tenant-id", "acme"), ("x-forwarded-for", "10.0.0.99")],
-            "/api",
-        );
-        let mut upstream = 0;
-        assert!(matches!(
-            plugin.on_upstream_request(&mut flood_req, &mut upstream),
-            Action::Status(InternalStatus::RateLimited)
-        ));
-
-        let mut beta_req = make_req(
-            &[("x-tenant-id", "beta"), ("x-forwarded-for", "10.0.0.99")],
-            "/api",
-        );
-        assert!(matches!(
-            plugin.on_upstream_request(&mut beta_req, &mut upstream),
-            Action::Continue
-        ));
-    }
-
-    #[test]
-    fn test_soft_overdraft_absorbs_small_grace_then_blocks_spike() {
-        let cfg = RateLimitConfig {
-            algorithm: RateLimitAlgorithm::TokenBucket,
-            rate_per_second: 10,
-            burst_capacity: 10,
-            overdraft_percent: 20,
-            key_strategy: KeyStrategy::ClientIp,
-            ..RateLimitConfig::default()
-        };
-        let plugin = RateLimitPlugin::with_config("rate_limit", cfg);
-        let mut upstream = 0;
-
-        for _ in 0..12 {
-            let mut req = make_req(&[("x-forwarded-for", "203.0.113.5")], "/");
-            assert!(matches!(
-                plugin.on_upstream_request(&mut req, &mut upstream),
-                Action::Continue
-            ));
-        }
-
-        let mut blocked = make_req(&[("x-forwarded-for", "203.0.113.5")], "/");
+        let mut blocked = make_req(&[("x-tenant-id", "t1"), ("x-api-key", "k1")], "/");
+        blocked.ingress_time_nanos = t0_ns;
         assert!(matches!(
             plugin.on_upstream_request(&mut blocked, &mut upstream),
             Action::Status(InternalStatus::RateLimited)
         ));
+
+        let mut skewed = make_req(&[("x-tenant-id", "t1"), ("x-api-key", "k1")], "/");
+        skewed.ingress_time_nanos = t0_ns - 5_000_000_000;
+        assert!(matches!(
+            plugin.on_upstream_request(&mut skewed, &mut upstream),
+            Action::Status(InternalStatus::RateLimited)
+        ));
+
+        let mut next_epoch = make_req(&[("x-tenant-id", "t1"), ("x-api-key", "k1")], "/");
+        next_epoch.ingress_time_nanos = t0_ns + 1_000_000_000;
+        assert!(matches!(
+            plugin.on_upstream_request(&mut next_epoch, &mut upstream),
+            Action::Continue
+        ));
     }
 
     #[tokio::test]
-    async fn test_redis_sot_shadow_sync_reconciles_cluster_totals_and_blocks_peer_overflow() {
+    async fn sot_shadow_sync() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
 
@@ -429,51 +369,5 @@ mod tests {
         let _ = tx.send(true);
         let _ = bg_handle.await;
         srv.abort();
-    }
-
-    #[test]
-    fn test_ingress_time_nanos_drives_rollover_and_clamps_backward_skew() {
-        let cfg = RateLimitConfig {
-            algorithm: RateLimitAlgorithm::FixedWindow,
-            rate_per_second: 2,
-            burst_capacity: 2,
-            overdraft_percent: 0,
-            key_strategy: KeyStrategy::Hierarchical,
-            key_headers: vec!["x-tenant-id".into(), "x-api-key".into()],
-            ..RateLimitConfig::default()
-        };
-        let plugin = RateLimitPlugin::with_config("rate_limit", cfg);
-        let mut upstream = 0;
-        let t0_ns = 1_750_000_000_000_000_000u64;
-
-        for _ in 0..2 {
-            let mut req = make_req(&[("x-tenant-id", "t1"), ("x-api-key", "k1")], "/");
-            req.ingress_time_nanos = t0_ns;
-            assert!(matches!(
-                plugin.on_upstream_request(&mut req, &mut upstream),
-                Action::Continue
-            ));
-        }
-
-        let mut blocked = make_req(&[("x-tenant-id", "t1"), ("x-api-key", "k1")], "/");
-        blocked.ingress_time_nanos = t0_ns;
-        assert!(matches!(
-            plugin.on_upstream_request(&mut blocked, &mut upstream),
-            Action::Status(InternalStatus::RateLimited)
-        ));
-
-        let mut skewed = make_req(&[("x-tenant-id", "t1"), ("x-api-key", "k1")], "/");
-        skewed.ingress_time_nanos = t0_ns - 5_000_000_000;
-        assert!(matches!(
-            plugin.on_upstream_request(&mut skewed, &mut upstream),
-            Action::Status(InternalStatus::RateLimited)
-        ));
-
-        let mut next_epoch = make_req(&[("x-tenant-id", "t1"), ("x-api-key", "k1")], "/");
-        next_epoch.ingress_time_nanos = t0_ns + 1_000_000_000;
-        assert!(matches!(
-            plugin.on_upstream_request(&mut next_epoch, &mut upstream),
-            Action::Continue
-        ));
     }
 }

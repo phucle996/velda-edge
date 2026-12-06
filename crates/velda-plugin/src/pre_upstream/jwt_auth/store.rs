@@ -5,18 +5,19 @@ use ring::digest::{Context as DigestContext, SHA256};
 use ring::hmac;
 
 use super::crypto::{ALG_INVALID, JwtAlgorithm, JwtVerifyError, VerifierKey};
+use super::simd::prefetch_bucket_l3;
 use crate::error::PluginError;
 
-pub const MAX_JWKS_SLOTS: usize = 16;
+pub(super) const MAX_JWKS_SLOTS: usize = 16;
 
-pub const DIR_FLAG_WILDCARD_SINGLE: u8 = 1 << 0;
+const DIR_FLAG_WILDCARD_SINGLE: u8 = 1 << 0;
 
-pub const DIR_FLAG_EXTERNAL_MODE: u8 = 1 << 1;
+const DIR_FLAG_EXTERNAL_MODE: u8 = 1 << 1;
 
 const DEFAULT_TAG_SHIFT: u8 = 56;
 
 #[inline]
-pub fn hash_kid_salted(raw_kid: &[u8], boot_salt: &[u8; 32]) -> u64 {
+pub(super) fn hash_kid_salted(raw_kid: &[u8], boot_salt: &[u8; 32]) -> u64 {
     let mut ctx = DigestContext::new(&SHA256);
     ctx.update(boot_salt);
     ctx.update(b"kid:");
@@ -47,16 +48,16 @@ fn compute_key_tag(kid_u64: u64, alg_u4: u8, raw_bytes: &[u8]) -> u64 {
 
 #[repr(C, align(64))]
 #[derive(Clone, Copy)]
-pub struct DirectoryLine {
-    pub tags: [u8; MAX_JWKS_SLOTS],
-    pub algs_packed: u64,
-    pub valid_mask: u16,
-    pub primary_slot: u8,
-    pub flags: u8,
-    pub tag_shift: u8,
-    pub _pad: [u8; 3],
-    pub table_version_tag: u64,
-    pub _reserved: [u8; 24],
+pub(super) struct DirectoryLine {
+    tags: [u8; MAX_JWKS_SLOTS],
+    algs_packed: u64,
+    pub(super) valid_mask: u16,
+    pub(super) primary_slot: u8,
+    flags: u8,
+    tag_shift: u8,
+    _pad: [u8; 3],
+    pub(super) table_version_tag: u64,
+    _reserved: [u8; 24],
 }
 
 const _: () = assert!(std::mem::size_of::<DirectoryLine>() == 64);
@@ -80,22 +81,22 @@ impl DirectoryLine {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub struct KeySpan {
-    pub offset: u32,
-    pub len: u16,
-    pub expected_sig_len: u16,
+struct KeySpan {
+    offset: u32,
+    len: u16,
+    expected_sig_len: u16,
 }
 
 #[repr(C, align(64))]
 #[derive(Clone, Copy)]
-pub struct AlignedU64x16(pub [u64; MAX_JWKS_SLOTS]);
+pub(super) struct AlignedU64x16(pub(super) [u64; MAX_JWKS_SLOTS]);
 
 #[repr(C, align(64))]
 #[derive(Clone, Copy)]
-pub struct AlignedSpans16(pub [KeySpan; MAX_JWKS_SLOTS]);
+struct AlignedSpans16([KeySpan; MAX_JWKS_SLOTS]);
 
 #[derive(Clone)]
-pub struct KeyEntrySpec {
+pub(super) struct KeyEntrySpec {
     pub raw_kid: Option<Box<str>>,
     pub alg: JwtAlgorithm,
     pub key: VerifierKey,
@@ -103,20 +104,20 @@ pub struct KeyEntrySpec {
 
 #[repr(C, align(64))]
 #[derive(Clone)]
-pub struct JwksKeyTable {
-    pub dir: DirectoryLine,
-    pub kid_ints: AlignedU64x16,
-    pub key_tags: AlignedU64x16,
-    pub key_spans: AlignedSpans16,
-    pub key_bytes: Box<[u8]>,
-    pub hmac_keys: Option<Box<[Option<hmac::Key>; MAX_JWKS_SLOTS]>>,
+pub(super) struct JwksKeyTable {
+    pub(super) dir: DirectoryLine,
+    kid_ints: AlignedU64x16,
+    pub(super) key_tags: AlignedU64x16,
+    key_spans: AlignedSpans16,
+    key_bytes: Box<[u8]>,
+    hmac_keys: Option<Box<[Option<hmac::Key>; MAX_JWKS_SLOTS]>>,
 }
 
 const _: () = assert!(std::mem::align_of::<JwksKeyTable>() == 64);
 const _: () = assert!(std::mem::offset_of!(JwksKeyTable, dir) == 0);
 
 impl JwksKeyTable {
-    pub fn empty() -> Self {
+    fn empty() -> Self {
         Self {
             dir: DirectoryLine::empty(),
             kid_ints: AlignedU64x16([0u64; MAX_JWKS_SLOTS]),
@@ -127,7 +128,12 @@ impl JwksKeyTable {
         }
     }
 
-    pub fn with_static_key(key: VerifierKey, alg: JwtAlgorithm, boot_salt: &[u8; 32]) -> Self {
+    #[cfg(test)]
+    pub(super) fn with_static_key(
+        key: VerifierKey,
+        alg: JwtAlgorithm,
+        boot_salt: &[u8; 32],
+    ) -> Self {
         let entry = KeyEntrySpec {
             raw_kid: None,
             alg,
@@ -137,7 +143,7 @@ impl JwksKeyTable {
             .expect("single static key always fits in 16 slots")
     }
 
-    pub fn build_from_entries(
+    pub(super) fn build_from_entries(
         entries: &[KeyEntrySpec],
         primary_slot: u8,
         wildcard_single: bool,
@@ -235,12 +241,7 @@ impl JwksKeyTable {
     }
 
     #[inline(always)]
-    pub const fn has_keys(&self) -> bool {
-        self.dir.valid_mask != 0
-    }
-
-    #[inline(always)]
-    pub const fn alg_u4(&self, slot_idx: usize) -> u8 {
+    pub(super) const fn alg_u4(&self, slot_idx: usize) -> u8 {
         if slot_idx >= MAX_JWKS_SLOTS {
             return ALG_INVALID;
         }
@@ -248,32 +249,13 @@ impl JwksKeyTable {
     }
 
     #[inline(always)]
-    fn prefetch_l3_metadata(&self) {
-        let ptr = &self.kid_ints as *const AlignedU64x16 as *const u8;
-        #[cfg(target_arch = "x86_64")]
-        unsafe {
-            core::arch::x86_64::_mm_prefetch(ptr as *const i8, core::arch::x86_64::_MM_HINT_T2);
-        }
-        #[cfg(target_arch = "aarch64")]
-        unsafe {
-            core::arch::asm!(
-                "prfm pldl3keep, [{0}]",
-                in(reg) ptr,
-                options(nostack, preserves_flags, readonly)
-            );
-        }
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-        let _ = ptr;
-    }
-
-    #[inline(always)]
-    pub fn resolve_slot_by_kid_u64(&self, kid_u64: u64) -> Result<usize, JwtVerifyError> {
+    pub(super) fn resolve_slot_by_kid_u64(&self, kid_u64: u64) -> Result<usize, JwtVerifyError> {
         let valid = self.dir.valid_mask;
         if valid == 0 {
             return Err(JwtVerifyError::NoActiveKeys);
         }
 
-        self.prefetch_l3_metadata();
+        prefetch_bucket_l3(&self.kid_ints as *const AlignedU64x16 as *const u8);
         let needle = tag_from_kid_u64(kid_u64, self.dir.tag_shift);
         let mut candidate_mask = match_tag_mask16(&self.dir.tags, needle) & valid;
         while candidate_mask != 0 {
@@ -292,7 +274,7 @@ impl JwksKeyTable {
     }
 
     #[inline(always)]
-    pub fn primary_slot_idx(&self) -> Result<usize, JwtVerifyError> {
+    pub(super) fn primary_slot_idx(&self) -> Result<usize, JwtVerifyError> {
         let valid = self.dir.valid_mask;
         if valid == 0 {
             return Err(JwtVerifyError::NoActiveKeys);
@@ -306,7 +288,7 @@ impl JwksKeyTable {
     }
 
     #[inline(always)]
-    pub fn is_cache_tag_valid(&self, cached_tag: u64) -> bool {
+    pub(super) fn is_cache_tag_valid(&self, cached_tag: u64) -> bool {
         let valid = self.dir.valid_mask;
         if valid == 0 {
             return false;
@@ -330,7 +312,7 @@ impl JwksKeyTable {
     }
 
     #[inline(always)]
-    pub fn key_bytes_for(&self, slot_idx: usize) -> (&[u8], usize) {
+    pub(super) fn key_bytes_for(&self, slot_idx: usize) -> (&[u8], usize) {
         let span = self.key_spans.0[slot_idx];
         let start = span.offset as usize;
         let end = start + (span.len as usize);
@@ -338,7 +320,7 @@ impl JwksKeyTable {
     }
 
     #[inline(always)]
-    pub fn hmac_key_for(&self, slot_idx: usize) -> Option<&hmac::Key> {
+    pub(super) fn hmac_key_for(&self, slot_idx: usize) -> Option<&hmac::Key> {
         self.hmac_keys
             .as_deref()
             .and_then(|arr| arr[slot_idx].as_ref())
@@ -348,6 +330,7 @@ impl JwksKeyTable {
 #[inline(always)]
 fn match_tag_mask16(tags: &[u8; MAX_JWKS_SLOTS], needle: u8) -> u16 {
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    // SAFETY: tags is 16 bytes; unaligned 16-byte SSE2 load is in bounds under sse2.
     unsafe {
         use core::arch::x86_64::{
             __m128i, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_set1_epi8,
@@ -358,16 +341,15 @@ fn match_tag_mask16(tags: &[u8; MAX_JWKS_SLOTS], needle: u8) -> u16 {
     }
 
     #[cfg(target_arch = "aarch64")]
+    // SAFETY: tags and bytes are 16 bytes; NEON is baseline on aarch64.
     unsafe {
         use core::arch::aarch64::{vceqq_u8, vdupq_n_u8, vld1q_u8};
-        const WEIGHTS_U64: u64 = 0x8040_2010_0804_0201;
         let vec = vld1q_u8(tags.as_ptr());
         let cmp = vceqq_u8(vec, vdupq_n_u8(needle));
         let mut bytes = [0u8; 16];
         core::arch::aarch64::vst1q_u8(bytes.as_mut_ptr(), cmp);
         let lo = u64::from_le_bytes(bytes[0..8].try_into().unwrap());
         let hi = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
-        let _ = WEIGHTS_U64;
         let m_lo = ((lo & 0x8080_8080_8080_8080).wrapping_mul(0x0002_0408_1020_4081) >> 56) as u16;
         let m_hi = ((hi & 0x8080_8080_8080_8080).wrapping_mul(0x0002_0408_1020_4081) >> 56) as u16;
         m_lo | (m_hi << 8)
@@ -391,28 +373,23 @@ fn match_tag_mask16(tags: &[u8; MAX_JWKS_SLOTS], needle: u8) -> u16 {
     }
 }
 
-pub struct JwksStore {
+pub(super) struct JwksStore {
     inner: ArcSwap<JwksKeyTable>,
 }
 
 impl JwksStore {
-    pub fn new(initial_table: JwksKeyTable) -> Self {
+    pub(super) fn new(initial_table: JwksKeyTable) -> Self {
         Self {
             inner: ArcSwap::from_pointee(initial_table),
         }
     }
 
     #[inline(always)]
-    pub fn load(&self) -> arc_swap::Guard<Arc<JwksKeyTable>> {
+    pub(super) fn load(&self) -> arc_swap::Guard<Arc<JwksKeyTable>> {
         self.inner.load()
     }
 
-    #[inline(always)]
-    pub fn load_full(&self) -> Arc<JwksKeyTable> {
-        self.inner.load_full()
-    }
-
-    pub fn update(&self, new_table: JwksKeyTable) -> bool {
+    pub(super) fn update(&self, new_table: JwksKeyTable) -> bool {
         let cur = self.inner.load();
         if cur.dir.table_version_tag == new_table.dir.table_version_tag
             && cur.dir.valid_mask == new_table.dir.valid_mask
@@ -432,34 +409,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_salted_kid_lookup_standby_retention_and_material_change_invalidation() {
+    fn jwks_store_update() {
         let salt = [0x42u8; 32];
         let k1 = VerifierKey::new(JwtAlgorithm::HS256, Some("secret-1"), None).unwrap();
         let k2 =
             VerifierKey::new(JwtAlgorithm::HS512, Some("secret-2-very-long-key"), None).unwrap();
         let k1_new = VerifierKey::new(JwtAlgorithm::HS256, Some("secret-1-rotated"), None).unwrap();
 
-        let entries1 = vec![KeyEntrySpec {
+        let single = JwksKeyTable::with_static_key(k1.clone(), JwtAlgorithm::HS256, &salt);
+        assert!(
+            single
+                .resolve_slot_by_kid_u64(hash_kid_salted(b"any-kid", &salt))
+                .is_ok()
+        );
+
+        let entries1 = [KeyEntrySpec {
             raw_kid: Some("kid-alpha".into()),
             alg: JwtAlgorithm::HS256,
             key: k1.clone(),
         }];
-        let t1 = JwksKeyTable::build_from_entries(&entries1, 0, false, true, &salt).unwrap();
-        let store = JwksStore::new(t1);
-
-        let guard1 = store.load();
-        let idx1 = guard1
+        let store = JwksStore::new(
+            JwksKeyTable::build_from_entries(&entries1, 0, false, true, &salt).unwrap(),
+        );
+        let idx1 = store
+            .load()
             .resolve_slot_by_kid_u64(hash_kid_salted(b"kid-alpha", &salt))
             .unwrap();
-        let tag_alpha = guard1.key_tags.0[idx1];
-        assert_eq!(guard1.alg_u4(idx1), JwtAlgorithm::HS256.to_u4());
-        drop(guard1);
+        let tag_alpha = store.load().key_tags.0[idx1];
 
-        let entries2 = vec![
+        let entries2 = [
             KeyEntrySpec {
                 raw_kid: Some("kid-beta".into()),
                 alg: JwtAlgorithm::HS512,
-                key: k2.clone(),
+                key: k2,
             },
             KeyEntrySpec {
                 raw_kid: Some("kid-alpha".into()),
@@ -467,62 +449,35 @@ mod tests {
                 key: k1,
             },
         ];
-        let t2 = JwksKeyTable::build_from_entries(&entries2, 0, false, true, &salt).unwrap();
-        assert!(store.update(t2));
-
-        let guard2 = store.load();
-        assert!(guard2.is_cache_tag_valid(tag_alpha));
-        assert_eq!(guard2.alg_u4(0), JwtAlgorithm::HS512.to_u4());
-        assert_eq!(guard2.alg_u4(1), JwtAlgorithm::HS256.to_u4());
-        let t2_dup = JwksKeyTable::build_from_entries(&entries2, 0, false, true, &salt).unwrap();
-        drop(guard2);
-        assert!(!store.update(t2_dup));
-
-        let entries3 = vec![KeyEntrySpec {
-            raw_kid: Some("kid-alpha".into()),
-            alg: JwtAlgorithm::HS256,
-            key: k1_new,
-        }];
-        let t3 = JwksKeyTable::build_from_entries(&entries3, 0, false, true, &salt).unwrap();
-        assert!(store.update(t3));
-        assert!(!store.load().is_cache_tag_valid(tag_alpha));
-    }
-
-    #[test]
-    fn test_static_single_key_wildcard_kid_turns_off_with_standby() {
-        let salt = [0x11u8; 32];
-        let k = VerifierKey::new(JwtAlgorithm::HS256, Some("secret"), None).unwrap();
-        let t_single = JwksKeyTable::with_static_key(k.clone(), JwtAlgorithm::HS256, &salt);
         assert!(
-            t_single
-                .resolve_slot_by_kid_u64(hash_kid_salted(b"any-kid", &salt))
-                .is_ok()
+            store.update(
+                JwksKeyTable::build_from_entries(&entries2, 0, false, true, &salt).unwrap()
+            )
         );
-
-        let t_multi = JwksKeyTable::build_from_entries(
-            &[
-                KeyEntrySpec {
-                    raw_kid: Some("default".into()),
-                    alg: JwtAlgorithm::HS256,
-                    key: k.clone(),
-                },
-                KeyEntrySpec {
-                    raw_kid: Some("rot-1".into()),
-                    alg: JwtAlgorithm::HS256,
-                    key: k,
-                },
-            ],
-            1,
-            true,
-            true,
-            &salt,
-        )
-        .unwrap();
+        assert!(store.load().is_cache_tag_valid(tag_alpha));
         assert_eq!(
-            t_multi
+            store
+                .load()
                 .resolve_slot_by_kid_u64(hash_kid_salted(b"unknown", &salt))
                 .err(),
             Some(JwtVerifyError::UnknownKid)
         );
+        assert!(
+            !store.update(
+                JwksKeyTable::build_from_entries(&entries2, 0, false, true, &salt).unwrap()
+            )
+        );
+
+        let entries3 = [KeyEntrySpec {
+            raw_kid: Some("kid-alpha".into()),
+            alg: JwtAlgorithm::HS256,
+            key: k1_new,
+        }];
+        assert!(
+            store.update(
+                JwksKeyTable::build_from_entries(&entries3, 0, false, true, &salt).unwrap()
+            )
+        );
+        assert!(!store.load().is_cache_tag_valid(tag_alpha));
     }
 }

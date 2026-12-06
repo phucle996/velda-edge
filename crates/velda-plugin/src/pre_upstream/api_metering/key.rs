@@ -8,14 +8,14 @@ const SWAR_K1: u64 = 0x517c_c1b7_2722_0a95;
 const SWAR_K2: u64 = 0x9e37_79b9_7f4a_7c15;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AccountKeyChain {
-    pub tagged_keys: [u64; MAX_HIERARCHY_LEVELS],
-    pub raw_hashes: [u64; MAX_HIERARCHY_LEVELS],
-    pub depth: usize,
+pub(super) struct AccountKeyChain {
+    pub(super) tagged_keys: [u64; MAX_HIERARCHY_LEVELS],
+    pub(super) raw_hashes: [u64; MAX_HIERARCHY_LEVELS],
+    pub(super) depth: usize,
 }
 
 #[inline(always)]
-pub const fn pack_tagged_key(raw_hash: u64, has_child: bool) -> u64 {
+pub(super) const fn pack_tagged_key(raw_hash: u64, has_child: bool) -> u64 {
     let m = raw_hash & 0x7FFF_FFFF_FFFF_FFFF;
     let h63 = if m == 0 { 1 } else { m };
     (h63 << 1) | (has_child as u64)
@@ -47,7 +47,7 @@ fn swar_mix_bytes(mut acc: u64, level_idx: u8, bytes: &[u8]) -> u64 {
 }
 
 #[inline]
-pub fn resolve_account_keys(
+pub(super) fn resolve_account_keys(
     req: &L7Request,
     account_headers: &[HeaderName],
 ) -> Option<AccountKeyChain> {
@@ -87,7 +87,7 @@ pub fn resolve_account_keys(
 }
 
 #[inline]
-pub fn resolve_tier<'a>(
+pub(super) fn resolve_tier<'a>(
     req: &L7Request,
     tier_header: &HeaderName,
     tiers: &'a [CompiledTier],

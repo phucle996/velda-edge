@@ -1,17 +1,17 @@
-pub mod aws_elasticache;
-pub mod clickhouse;
-pub mod dragonfly;
-pub mod dynamodb;
-pub mod elasticsearch;
-pub mod gcp_memorystore;
-pub mod memcached;
-pub mod mysql;
-pub mod nats;
-pub mod postgres;
-pub mod redis;
-pub mod s3;
-pub mod upstash;
-pub mod valkey;
+mod aws_elasticache;
+mod clickhouse;
+mod dragonfly;
+mod dynamodb;
+mod elasticsearch;
+mod gcp_memorystore;
+mod memcached;
+mod mysql;
+mod nats;
+mod postgres;
+mod redis;
+mod s3;
+mod upstash;
+mod valkey;
 
 use std::sync::Arc;
 
@@ -37,7 +37,7 @@ use crate::pre_upstream::rate_limit::arena::RateLimitArena;
 use crate::pre_upstream::rate_limit::validation::RateLimitConfig;
 
 #[derive(Debug, Clone)]
-pub enum RateLimitSotProvider {
+pub(super) enum RateLimitSotProvider {
     Redis(Arc<RedisEtp>),
     Valkey(Arc<ValkeyEtp>),
     Dragonfly(Arc<DragonflyEtp>),
@@ -54,7 +54,9 @@ pub enum RateLimitSotProvider {
     S3(Arc<S3Etp>),
 }
 
-pub fn from_etp_instance(instance: &EtpInstance) -> Result<RateLimitSotProvider, PluginError> {
+pub(super) fn from_etp_instance(
+    instance: &EtpInstance,
+) -> Result<RateLimitSotProvider, PluginError> {
     match &instance.backend {
         EtpBackend::Redis(pool) => Ok(RateLimitSotProvider::Redis(Arc::clone(pool))),
         EtpBackend::Valkey(pool) => Ok(RateLimitSotProvider::Valkey(Arc::clone(pool))),
@@ -85,7 +87,7 @@ pub fn from_etp_instance(instance: &EtpInstance) -> Result<RateLimitSotProvider,
     }
 }
 
-pub async fn run_sync_loop(
+pub(super) async fn run_sync_loop(
     provider: RateLimitSotProvider,
     arena: Arc<RateLimitArena>,
     config: RateLimitConfig,

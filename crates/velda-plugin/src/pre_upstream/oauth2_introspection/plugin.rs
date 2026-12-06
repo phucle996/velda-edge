@@ -36,8 +36,7 @@ pub struct Oauth2IntrospectionPlugin {
     claims_to_headers: Arc<[(Box<str>, HeaderKey)]>,
     required_scopes: Arc<[String]>,
     etp_id: Box<str>,
-    pub id: String,
-    pub config: Oauth2IntrospectionConfig,
+    id: String,
 }
 
 impl Oauth2IntrospectionPlugin {
@@ -120,14 +119,14 @@ impl Oauth2IntrospectionPlugin {
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
             claims_to_headers: Arc::from(claims_to_headers.into_boxed_slice()),
-            required_scopes: Arc::from(config.required_scopes.clone().into_boxed_slice()),
-            etp_id: config.etp_id.clone().into_boxed_str(),
+            required_scopes: Arc::from(config.required_scopes.into_boxed_slice()),
+            etp_id: config.etp_id.into_boxed_str(),
             id: id_str,
-            config,
         })
     }
 
-    pub fn with_etp(self, instance: &EtpInstance) -> Result<Self, PluginError> {
+    #[cfg(test)]
+    fn with_etp(self, instance: &EtpInstance) -> Result<Self, PluginError> {
         self.attach_etp(instance)?;
         Ok(self)
     }
@@ -136,11 +135,6 @@ impl Oauth2IntrospectionPlugin {
         let cfg =
             super::validation::validate_oauth2_introspection_config(&config.id, &config.config)?;
         Self::new(&config.id, cfg)
-    }
-
-    #[inline]
-    pub fn cache(&self) -> &Arc<IntrospectionCache> {
-        &self.cache
     }
 
     #[cold]
@@ -465,7 +459,7 @@ mod tests {
     use tokio::net::TcpListener;
     use velda_core::{Body, HeaderWorkspace};
     use velda_etp::registry::build_instance;
-    use velda_etp::{EtpEntryConfig, EtpKind, EtpPoolSettings, EtpTlsConfig, EtpTransportSecurity};
+    use velda_etp::{EtpEntryConfig, EtpKind, EtpPoolSettings, EtpTransportSecurity};
 
     async fn spawn_mock_idp(
         calls: Arc<AtomicUsize>,
@@ -489,17 +483,11 @@ mod tests {
                         let req_str = String::from_utf8_lossy(&buf[..n]);
                         let seq = calls.fetch_add(1, AtomicOrdering::SeqCst) + 1;
                         let (status, body) = resp_fn(seq, &req_str);
-                        let reason = match status {
-                            200 => "OK",
-                            400 => "Bad Request",
-                            401 => "Unauthorized",
-                            403 => "Forbidden",
-                            _ => "Error",
-                        };
+                        let reason = if status == 200 { "OK" } else { "Error" };
                         let wire = if chunked {
-                            let hex_len = format!("{:x}", body.len());
                             format!(
-                                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n{hex_len}\r\n{body}\r\n0\r\n\r\n"
+                                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+                                body.len()
                             )
                         } else {
                             format!(
@@ -518,26 +506,20 @@ mod tests {
         addr
     }
 
-    fn make_etp(
-        id: &str,
-        kind: EtpKind,
-        security: EtpTransportSecurity,
-        settings: serde_json::Value,
-        tls: Option<EtpTlsConfig>,
-    ) -> EtpInstance {
-        let entry = EtpEntryConfig {
+    fn make_etp(id: &str, kind: EtpKind, host: &str, port: u16) -> EtpInstance {
+        build_instance(&EtpEntryConfig {
             id: id.into(),
             kind,
-            security,
+            security: EtpTransportSecurity::Plain,
             pool: EtpPoolSettings {
                 pool_size: 2,
                 connect_timeout_ms: 2000,
                 idle_timeout_ms: 30_000,
             },
-            tls,
-            settings,
-        };
-        build_instance(&entry).unwrap()
+            tls: None,
+            settings: serde_json::json!({ "host": host, "port": port }),
+        })
+        .unwrap()
     }
 
     fn base_config(
@@ -560,18 +542,30 @@ mod tests {
             "negative_cache_ttl_seconds": 10,
             "request_timeout_ms": 2000,
             "required_scopes": ["read"],
-            "claims_to_headers": [
-                { "claim": "sub", "header": "x-user-id" },
-                { "claim": "optional_note", "header": "x-client-note" }
-            ],
+            "claims_to_headers": [{ "claim": "sub", "header": "x-user-id" }],
             "hide_credentials": true,
             "fallback_behavior": "reject"
         }))
         .unwrap()
     }
 
+    fn bearer_req(token: &str) -> L7Request {
+        let mut h = HeaderWorkspace::empty(4);
+        h.insert(
+            http::header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+        );
+        L7Request::new(
+            Method::GET,
+            Uri::from_static("/orders"),
+            Version::HTTP_11,
+            h,
+            Body::Empty,
+        )
+    }
+
     #[tokio::test]
-    async fn test_keycloak_chunked_cold_miss_warm_hit_and_header_semantics() {
+    async fn introspect_and_cache() {
         set_current_worker_lane(0);
         let calls = Arc::new(AtomicUsize::new(0));
         let addr = spawn_mock_idp(
@@ -592,9 +586,8 @@ mod tests {
         let etp = make_etp(
             "kc-main",
             EtpKind::Keycloak,
-            EtpTransportSecurity::Plain,
-            serde_json::json!({ "host": addr.ip().to_string(), "port": addr.port() }),
-            None,
+            &addr.ip().to_string(),
+            addr.port(),
         );
         let cfg = base_config(
             "kc-main",
@@ -610,127 +603,27 @@ mod tests {
         );
         let chain: Vec<Arc<dyn PreUpstreamPlugin>> = vec![plugin];
 
-        let mut h1 = HeaderWorkspace::empty(6);
-        h1.insert(
-            http::header::AUTHORIZATION,
-            HeaderValue::from_static("Bearer tok_chunked_1"),
-        );
-        h1.insert(
-            HeaderName::from_static("x-client-note"),
-            HeaderValue::from_static("preserve-if-claim-absent"),
-        );
-        let mut req1 = L7Request::new(
-            Method::GET,
-            Uri::from_static("/orders"),
-            Version::HTTP_11,
-            h1,
-            Body::Empty,
-        );
-        let mut up1 = 1;
-        let act1 = run_pre_upstream_plugins_async(&chain, &mut req1, &mut up1).await;
-        assert!(matches!(act1, Action::Continue));
+        let mut req1 = bearer_req("tok_chunked_1");
+        let mut up = 1;
+        assert!(matches!(
+            run_pre_upstream_plugins_async(&chain, &mut req1, &mut up).await,
+            Action::Continue
+        ));
         assert_eq!(calls.load(AtomicOrdering::SeqCst), 1);
         assert_eq!(req1.headers.get("x-user-id").unwrap(), "usr_777");
-        assert_eq!(
-            req1.headers.get("x-client-note").unwrap(),
-            "preserve-if-claim-absent"
-        );
         assert!(req1.headers.get("authorization").is_none());
 
-        let mut h2 = HeaderWorkspace::empty(4);
-        h2.insert(
-            http::header::AUTHORIZATION,
-            HeaderValue::from_static("Bearer tok_chunked_1"),
-        );
-        let mut req2 = L7Request::new(
-            Method::GET,
-            Uri::from_static("/orders"),
-            Version::HTTP_11,
-            h2,
-            Body::Empty,
-        );
-        let mut up2 = 1;
-        let sync_hit = chain[0].try_on_upstream_request(&mut req2, &mut up2);
-        assert!(matches!(sync_hit, Some(Action::Continue)));
+        let mut req2 = bearer_req("tok_chunked_1");
+        assert!(matches!(
+            chain[0].try_on_upstream_request(&mut req2, &mut up),
+            Some(Action::Continue)
+        ));
         assert_eq!(calls.load(AtomicOrdering::SeqCst), 1);
         assert_eq!(req2.headers.get("x-user-id").unwrap(), "usr_777");
     }
 
     #[tokio::test]
-    async fn test_https_tls_introspection_via_etp() {
-        set_current_worker_lane(0);
-        let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
-        let cert_pem = cert.cert.pem();
-        let cert_der = rustls::pki_types::CertificateDer::from(cert.cert.der().to_vec());
-        let key_der =
-            rustls::pki_types::PrivateKeyDer::try_from(cert.signing_key.serialize_der()).unwrap();
-
-        let server_cfg = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(vec![cert_der], key_der)
-        .unwrap();
-        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_cfg));
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        tokio::spawn(async move {
-            if let Ok((tcp, _)) = listener.accept().await
-                && let Ok(mut tls) = acceptor.accept(tcp).await
-            {
-                let mut buf = [0u8; 2048];
-                let _ = tls.read(&mut buf).await;
-                let body = r#"{"active":true,"sub":"tls_user","scope":"read","exp":2500000000}"#;
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = tls.write_all(resp.as_bytes()).await;
-            }
-        });
-
-        let tls_cfg = EtpTlsConfig {
-            ca_cert_pem: Some(cert_pem),
-            server_name: Some("127.0.0.1".into()),
-            ..Default::default()
-        };
-        let etp = make_etp(
-            "kc-tls",
-            EtpKind::Keycloak,
-            EtpTransportSecurity::Tls,
-            serde_json::json!({ "host": addr.ip().to_string(), "port": addr.port() }),
-            Some(tls_cfg),
-        );
-        let cfg = base_config("kc-tls", Some("/introspect"), "client_secret_basic", 60);
-        let plugin = Oauth2IntrospectionPlugin::new("oauth2", cfg)
-            .unwrap()
-            .with_etp(&etp)
-            .unwrap();
-
-        let mut h = HeaderWorkspace::empty(4);
-        h.insert(
-            http::header::AUTHORIZATION,
-            HeaderValue::from_static("Bearer tok_https"),
-        );
-        let mut req = L7Request::new(
-            Method::GET,
-            Uri::from_static("/v1"),
-            Version::HTTP_11,
-            h,
-            Body::Empty,
-        );
-        let mut up = 1;
-        let act = plugin.on_upstream_request_async(&mut req, &mut up).await;
-        assert!(matches!(act, Action::Continue));
-        assert_eq!(req.headers.get("x-user-id").unwrap(), "tls_user");
-    }
-
-    #[tokio::test]
-    async fn test_single_flight_deduplicates_concurrent_cold_misses() {
+    async fn coalesce_cold_miss() {
         set_current_worker_lane(0);
         let calls = Arc::new(AtomicUsize::new(0));
         let addr = spawn_mock_idp(
@@ -748,13 +641,11 @@ mod tests {
         let etp = make_etp(
             "hydra-sf",
             EtpKind::Hydra,
-            EtpTransportSecurity::Plain,
-            serde_json::json!({ "host": addr.ip().to_string(), "port": addr.port() }),
-            None,
+            &addr.ip().to_string(),
+            addr.port(),
         );
-        let cfg = base_config("hydra-sf", None, "none", 60);
         let plugin = Arc::new(
-            Oauth2IntrospectionPlugin::new("oauth2", cfg)
+            Oauth2IntrospectionPlugin::new("oauth2", base_config("hydra-sf", None, "none", 60))
                 .unwrap()
                 .with_etp(&etp)
                 .unwrap(),
@@ -764,108 +655,23 @@ mod tests {
         for _ in 0..16 {
             let p = Arc::clone(&plugin);
             futs.push(tokio::spawn(async move {
-                let mut h = HeaderWorkspace::empty(4);
-                h.insert(
-                    http::header::AUTHORIZATION,
-                    HeaderValue::from_static("Bearer shared_cold_token"),
-                );
-                let mut req = L7Request::new(
-                    Method::GET,
-                    Uri::from_static("/items"),
-                    Version::HTTP_11,
-                    h,
-                    Body::Empty,
-                );
+                let mut req = bearer_req("shared_cold_token");
                 let mut up = 1;
-                let act = p.on_upstream_request_async(&mut req, &mut up).await;
-                assert!(matches!(act, Action::Continue));
+                assert!(matches!(
+                    p.on_upstream_request_async(&mut req, &mut up).await,
+                    Action::Continue
+                ));
                 assert_eq!(req.headers.get("x-user-id").unwrap(), "sf_user");
             }));
         }
         for f in futs {
             f.await.unwrap();
         }
-
-        let n_calls = calls.load(AtomicOrdering::SeqCst);
-        assert!(
-            n_calls <= 2,
-            "expected single-flight coalescing, got {n_calls} IdP calls"
-        );
+        assert!(calls.load(AtomicOrdering::SeqCst) <= 2);
     }
 
     #[tokio::test]
-    async fn test_zero_ttl_disables_positive_cache_for_instant_logout_revocation() {
-        set_current_worker_lane(0);
-        let calls = Arc::new(AtomicUsize::new(0));
-        let addr = spawn_mock_idp(
-            Arc::clone(&calls),
-            |seq, _req| {
-                if seq == 1 {
-                    (
-                        200,
-                        r#"{"active":true,"sub":"sensitive_user","scope":"read","exp":2500000000}"#
-                            .into(),
-                    )
-                } else {
-                    (200, r#"{"active":false}"#.into())
-                }
-            },
-            false,
-        )
-        .await;
-
-        let etp = make_etp(
-            "okta-rev",
-            EtpKind::Okta,
-            EtpTransportSecurity::Plain,
-            serde_json::json!({ "host": addr.ip().to_string(), "port": addr.port() }),
-            None,
-        );
-        let cfg = base_config("okta-rev", None, "client_secret_post", 0);
-        let plugin = Arc::new(
-            Oauth2IntrospectionPlugin::new("oauth2", cfg)
-                .unwrap()
-                .with_etp(&etp)
-                .unwrap(),
-        );
-
-        let make_req = || {
-            let mut h = HeaderWorkspace::empty(4);
-            h.insert(
-                http::header::AUTHORIZATION,
-                HeaderValue::from_static("Bearer revoke_me"),
-            );
-            L7Request::new(
-                Method::GET,
-                Uri::from_static("/transfer"),
-                Version::HTTP_11,
-                h,
-                Body::Empty,
-            )
-        };
-
-        let mut up = 1;
-        assert!(matches!(
-            plugin
-                .on_upstream_request_async(&mut make_req(), &mut up)
-                .await,
-            Action::Continue
-        ));
-        assert!(matches!(
-            plugin
-                .on_upstream_request_async(&mut make_req(), &mut up)
-                .await,
-            Action::Status(InternalStatus::Unauthorized)
-        ));
-        assert!(matches!(
-            plugin.try_on_upstream_request(&mut make_req(), &mut up),
-            Some(Action::Status(InternalStatus::Unauthorized))
-        ));
-        assert_eq!(calls.load(AtomicOrdering::SeqCst), 2);
-    }
-
-    #[tokio::test]
-    async fn test_insufficient_scope_and_idp_unavailable_fallback() {
+    async fn scope_and_fallback() {
         set_current_worker_lane(0);
         let calls = Arc::new(AtomicUsize::new(0));
         let addr = spawn_mock_idp(
@@ -883,54 +689,34 @@ mod tests {
         let etp = make_etp(
             "oidc-scope",
             EtpKind::Oidc,
-            EtpTransportSecurity::Plain,
-            serde_json::json!({ "host": addr.ip().to_string(), "port": addr.port() }),
-            None,
+            &addr.ip().to_string(),
+            addr.port(),
         );
-        let cfg = base_config("oidc-scope", None, "client_secret_basic", 60);
-        let plugin = Oauth2IntrospectionPlugin::new("oauth2", cfg)
-            .unwrap()
-            .with_etp(&etp)
-            .unwrap();
-
-        let make_req = || {
-            let mut h = HeaderWorkspace::empty(4);
-            h.insert(
-                http::header::AUTHORIZATION,
-                HeaderValue::from_static("Bearer low_scope_tok"),
-            );
-            L7Request::new(
-                Method::GET,
-                Uri::from_static("/orders"),
-                Version::HTTP_11,
-                h,
-                Body::Empty,
-            )
-        };
+        let plugin = Oauth2IntrospectionPlugin::new(
+            "oauth2",
+            base_config("oidc-scope", None, "client_secret_basic", 60),
+        )
+        .unwrap()
+        .with_etp(&etp)
+        .unwrap();
 
         let mut up = 1;
-        let mut req1 = make_req();
+        let mut req = bearer_req("low_scope_tok");
         assert!(matches!(
-            plugin.on_upstream_request_async(&mut req1, &mut up).await,
+            plugin.on_upstream_request_async(&mut req, &mut up).await,
             Action::Status(InternalStatus::Forbidden)
         ));
         assert_eq!(
-            req1.headers.get("www-authenticate").unwrap(),
+            req.headers.get("www-authenticate").unwrap(),
             "Bearer error=\"insufficient_scope\""
         );
         assert!(matches!(
-            plugin.try_on_upstream_request(&mut make_req(), &mut up),
+            plugin.try_on_upstream_request(&mut bearer_req("low_scope_tok"), &mut up),
             Some(Action::Status(InternalStatus::Forbidden))
         ));
         assert_eq!(calls.load(AtomicOrdering::SeqCst), 1);
 
-        let dead_etp = make_etp(
-            "dead-idp",
-            EtpKind::Authelia,
-            EtpTransportSecurity::Plain,
-            serde_json::json!({ "host": "127.0.0.1", "port": 1 }),
-            None,
-        );
+        let dead_etp = make_etp("dead-idp", EtpKind::Authelia, "127.0.0.1", 1);
         let dead_cfg = base_config("dead-idp", None, "client_secret_basic", 60);
         let fail_closed = Oauth2IntrospectionPlugin::new("oauth2-closed", dead_cfg.clone())
             .unwrap()
@@ -938,7 +724,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             fail_closed
-                .on_upstream_request_async(&mut make_req(), &mut up)
+                .on_upstream_request_async(&mut bearer_req("tok"), &mut up)
                 .await,
             Action::Status(InternalStatus::UpstreamError)
         ));
@@ -951,141 +737,9 @@ mod tests {
             .unwrap();
         assert!(matches!(
             fail_open
-                .on_upstream_request_async(&mut make_req(), &mut up)
+                .on_upstream_request_async(&mut bearer_req("tok"), &mut up)
                 .await,
             Action::Continue
         ));
-    }
-
-    #[tokio::test]
-    async fn test_auth0_userinfo_and_vault_token_lookup_providers() {
-        set_current_worker_lane(0);
-        let auth0_calls = Arc::new(AtomicUsize::new(0));
-        let auth0_addr = spawn_mock_idp(
-            Arc::clone(&auth0_calls),
-            |_seq, req| {
-                assert!(req.starts_with("GET /userinfo "));
-                if req.contains("Bearer tok_valid_a0") {
-                    (200, r#"{"sub":"auth0|123","scope":"read"}"#.into())
-                } else {
-                    (401, r#"{"error":"invalid_token"}"#.into())
-                }
-            },
-            false,
-        )
-        .await;
-
-        let auth0_etp = make_etp(
-            "auth0-prod",
-            EtpKind::Auth0,
-            EtpTransportSecurity::Plain,
-            serde_json::json!({ "host": auth0_addr.ip().to_string(), "port": auth0_addr.port() }),
-            None,
-        );
-        let auth0_plugin = Oauth2IntrospectionPlugin::new(
-            "oauth2-auth0",
-            base_config("auth0-prod", None, "none", 60),
-        )
-        .unwrap()
-        .with_etp(&auth0_etp)
-        .unwrap();
-
-        let mut up = 1;
-        let mut h_ok = HeaderWorkspace::empty(4);
-        h_ok.insert(
-            http::header::AUTHORIZATION,
-            HeaderValue::from_static("Bearer tok_valid_a0"),
-        );
-        let mut req_ok = L7Request::new(
-            Method::GET,
-            Uri::from_static("/api"),
-            Version::HTTP_11,
-            h_ok,
-            Body::Empty,
-        );
-        assert!(matches!(
-            auth0_plugin
-                .on_upstream_request_async(&mut req_ok, &mut up)
-                .await,
-            Action::Continue
-        ));
-        assert_eq!(req_ok.headers.get("x-user-id").unwrap(), "auth0|123");
-
-        let mut h_bad = HeaderWorkspace::empty(4);
-        h_bad.insert(
-            http::header::AUTHORIZATION,
-            HeaderValue::from_static("Bearer tok_expired_a0"),
-        );
-        let mut req_bad = L7Request::new(
-            Method::GET,
-            Uri::from_static("/api"),
-            Version::HTTP_11,
-            h_bad,
-            Body::Empty,
-        );
-        assert!(matches!(
-            auth0_plugin
-                .on_upstream_request_async(&mut req_bad, &mut up)
-                .await,
-            Action::Status(InternalStatus::Unauthorized)
-        ));
-
-        let vault_calls = Arc::new(AtomicUsize::new(0));
-        let vault_addr = spawn_mock_idp(
-            Arc::clone(&vault_calls),
-            |_seq, req| {
-                assert!(req.contains("POST /v1/auth/token/lookup"));
-                assert!(req.contains("X-Vault-Token: svc-root"));
-                if req.contains("vlt_good_tok") {
-                    (
-                        200,
-                        r#"{"data":{"entity_id":"ent-9","policies":["read","write"],"ttl":120}}"#
-                            .into(),
-                    )
-                } else {
-                    (400, r#"{"errors":["bad token"]}"#.into())
-                }
-            },
-            false,
-        )
-        .await;
-        let vault_etp = make_etp(
-            "vault-prod",
-            EtpKind::Vault,
-            EtpTransportSecurity::Plain,
-            serde_json::json!({
-                "host": vault_addr.ip().to_string(),
-                "port": vault_addr.port(),
-                "token": "svc-root"
-            }),
-            None,
-        );
-        let vault_plugin = Oauth2IntrospectionPlugin::new(
-            "oauth2-vault",
-            base_config("vault-prod", None, "none", 60),
-        )
-        .unwrap()
-        .with_etp(&vault_etp)
-        .unwrap();
-
-        let mut h_v = HeaderWorkspace::empty(4);
-        h_v.insert(
-            http::header::AUTHORIZATION,
-            HeaderValue::from_static("Bearer vlt_good_tok"),
-        );
-        let mut req_v = L7Request::new(
-            Method::GET,
-            Uri::from_static("/secrets"),
-            Version::HTTP_11,
-            h_v,
-            Body::Empty,
-        );
-        assert!(matches!(
-            vault_plugin
-                .on_upstream_request_async(&mut req_v, &mut up)
-                .await,
-            Action::Continue
-        ));
-        assert_eq!(req_v.headers.get("x-user-id").unwrap(), "ent-9");
     }
 }

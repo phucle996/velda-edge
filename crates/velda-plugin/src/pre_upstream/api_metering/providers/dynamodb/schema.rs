@@ -12,7 +12,10 @@ use crate::pre_upstream::api_metering::providers::dynamodb::sigv4::{
 const DESCRIBE_BODY: &[u8] = br#"{"TableName":"velda_api_metering"}"#;
 const CREATE_BODY: &[u8] = br#"{"TableName":"velda_api_metering","AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"}],"KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],"BillingMode":"PAY_PER_REQUEST"}"#;
 
-pub async fn ensure_table(etp: &Arc<DynamoDbEtp>, io_timeout: Duration) -> Result<(), EtpError> {
+pub(super) async fn ensure_table(
+    etp: &Arc<DynamoDbEtp>,
+    io_timeout: Duration,
+) -> Result<(), EtpError> {
     let now_unix = velda_core::clock::coarse_sec();
     let mut signer = DynamoDbSigV4Signer::new(&etp.config);
     let mut creq_buf = Vec::with_capacity(320);

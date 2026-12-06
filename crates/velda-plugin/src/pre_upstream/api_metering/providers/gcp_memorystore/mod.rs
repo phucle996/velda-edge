@@ -1,3 +1,3 @@
-pub mod client;
-pub mod codec;
-pub mod sync;
+mod client;
+mod codec;
+pub(super) mod sync;

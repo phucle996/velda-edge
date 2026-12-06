@@ -17,7 +17,7 @@ const UPSERT_CNT: &[u8] = b"}},\"upsert\":{\"cnt\":";
 const UPSERT_EPOCH: &[u8] = b",\"epoch\":";
 const ACTION_TAIL: &[u8] = b"},\"scripted_upsert\":false}\n";
 
-pub async fn push_and_read_totals(
+pub(super) async fn push_and_read_totals(
     etp: &Arc<ElasticsearchEtp>,
     key_prefix: &str,
     deltas: &[DirtyKeyDelta],

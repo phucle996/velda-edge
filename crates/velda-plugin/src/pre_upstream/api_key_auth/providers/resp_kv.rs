@@ -18,7 +18,7 @@ const MAX_CLUSTER_REDIRECTS: usize = 2;
 const MAX_RESP_BULK_BYTES: usize = 512 * 1024;
 
 #[derive(Clone, Copy)]
-pub(crate) enum RespBackendRef<'a> {
+pub(super) enum RespBackendRef<'a> {
     Redis(&'a RedisEtp),
     Valkey(&'a ValkeyEtp),
     Dragonfly(&'a std::sync::Arc<DragonflyEtp>),
@@ -275,7 +275,7 @@ async fn read_resp_get_reply(
     )))
 }
 
-pub(crate) async fn lookup_resp(
+pub(super) async fn lookup_resp(
     backend: RespBackendRef<'_>,
     key_prefix: &str,
     key_hex: &[u8; 64],

@@ -6,19 +6,19 @@ use super::crypto::JwtAlgorithm;
 use super::store::{JwksKeyTable, KeyEntrySpec, MAX_JWKS_SLOTS};
 use crate::error::PluginError;
 
-pub mod auth0;
-pub mod authelia;
-pub mod aws_secrets_manager;
-pub mod cognito;
-pub mod entra_id;
-pub mod hydra;
-pub mod keycloak;
-pub mod oidc;
-pub mod okta;
-pub mod s3;
-pub mod vault;
+mod auth0;
+mod authelia;
+mod aws_secrets_manager;
+mod cognito;
+mod entra_id;
+mod hydra;
+mod keycloak;
+mod oidc;
+mod okta;
+mod s3;
+mod vault;
 
-pub async fn fetch_etp_key_table(
+pub(super) async fn fetch_etp_key_table(
     instance: &EtpInstance,
     path_override: Option<&str>,
     static_fallback: Option<KeyEntrySpec>,

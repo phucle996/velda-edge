@@ -13,7 +13,7 @@ use crate::error::PluginError;
 const DEFAULT_PATH: &str = "/v1/identity/oidc/.well-known/keys";
 const MAX_RESP_BYTES: usize = 1024 * 1024;
 
-pub async fn fetch_keys(
+pub(super) async fn fetch_keys(
     vault: &VaultEtp,
     path_override: Option<&str>,
     default_alg: Option<JwtAlgorithm>,

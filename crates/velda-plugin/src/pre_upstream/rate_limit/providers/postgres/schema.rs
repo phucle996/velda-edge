@@ -15,7 +15,10 @@ k TEXT PRIMARY KEY, cnt BIGINT NOT NULL DEFAULT 0, exp BIGINT NOT NULL)";
 const PG_DDL_WIRE: [u8; pg_simple_query_len(PG_SCHEMA_AND_TABLE_DDL)] =
     build_pg_simple_query(PG_SCHEMA_AND_TABLE_DDL);
 
-pub async fn ensure_table(etp: &Arc<PostgresEtp>, io_timeout: Duration) -> Result<(), EtpError> {
+pub(super) async fn ensure_table(
+    etp: &Arc<PostgresEtp>,
+    io_timeout: Duration,
+) -> Result<(), EtpError> {
     let mut lease = etp.acquire().await?;
     let res = tokio::time::timeout(io_timeout, async {
         lease.write_all(&PG_DDL_WIRE).await?;

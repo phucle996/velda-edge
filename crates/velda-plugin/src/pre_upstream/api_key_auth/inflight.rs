@@ -7,9 +7,9 @@ use velda_etp::EtpBackend;
 use super::cache::{ApiKeyCache, ColdOutcome};
 use super::providers::{self, ApiKeyCallParams};
 
-pub const INFLIGHT_SHARDS: usize = 64;
+const INFLIGHT_SHARDS: usize = 64;
 
-pub const MAX_INFLIGHT_PER_SHARD: usize = 64;
+const MAX_INFLIGHT_PER_SHARD: usize = 64;
 
 #[derive(Clone)]
 struct BroadcastResult {
@@ -28,18 +28,12 @@ struct InFlightShard {
     entries: Mutex<FxHashMap<u128, broadcast::Sender<BroadcastResult>>>,
 }
 
-pub struct InFlightCoordinator {
+pub(super) struct InFlightCoordinator {
     shards: Box<[InFlightShard]>,
 }
 
-impl Default for InFlightCoordinator {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl InFlightCoordinator {
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut shards = Vec::with_capacity(INFLIGHT_SHARDS);
         for _ in 0..INFLIGHT_SHARDS {
             shards.push(InFlightShard {
@@ -75,7 +69,7 @@ impl InFlightCoordinator {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub async fn lookup_coalesced(
+    pub(super) async fn lookup_coalesced(
         &self,
         backend: &EtpBackend,
         params: &ApiKeyCallParams,
@@ -166,14 +160,12 @@ impl Drop for InFlightLeaderGuard<'_> {
     fn drop(&mut self) {
         if !self.finished {
             self.coord.remove(self.fp, self.shard_idx);
-            if let Some(tx) = self.tx.take() {
-                drop(tx);
-            }
+            let _ = self.tx.take();
         }
     }
 }
 
-pub async fn revalidate_on_shadow(
+pub(super) async fn revalidate_on_shadow(
     backend: &EtpBackend,
     params: &ApiKeyCallParams,
     cache: &ApiKeyCache,

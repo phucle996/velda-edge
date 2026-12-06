@@ -80,7 +80,7 @@ impl Default for TierConfig {
 }
 
 #[inline(always)]
-pub const fn compute_node_grace(limit: u64, grace_enabled: bool, explicit: Option<u64>) -> u64 {
+const fn compute_node_grace(limit: u64, grace_enabled: bool, explicit: Option<u64>) -> u64 {
     if !grace_enabled && explicit.is_none() {
         return 0;
     }
@@ -98,26 +98,26 @@ pub const fn compute_node_grace(limit: u64, grace_enabled: bool, explicit: Optio
 }
 
 #[derive(Debug, Clone)]
-pub struct CompiledWindow {
-    pub cfg: QuotaWindowConfig,
-    pub name_header_val: Option<HeaderValue>,
-    pub node_grace_limit: u64,
+pub(super) struct CompiledWindow {
+    pub(super) cfg: QuotaWindowConfig,
+    pub(super) name_header_val: Option<HeaderValue>,
+    pub(super) node_grace_limit: u64,
 }
 
 #[derive(Debug, Clone)]
-pub struct CompiledTier {
-    pub name: String,
-    pub tier_header_val: Option<HeaderValue>,
-    pub tier_fingerprint: u64,
-    pub windows: Box<[CompiledWindow]>,
-    pub cost_i64: i64,
-    pub exhausted_action: ExhaustedAction,
-    pub has_token_bucket: bool,
-    pub node_grace_requests: u64,
+pub(super) struct CompiledTier {
+    pub(super) name: String,
+    pub(super) tier_header_val: Option<HeaderValue>,
+    pub(super) tier_fingerprint: u64,
+    pub(super) windows: Box<[CompiledWindow]>,
+    pub(super) cost_i64: i64,
+    pub(super) exhausted_action: ExhaustedAction,
+    pub(super) has_token_bucket: bool,
+    pub(super) node_grace_requests: u64,
 }
 
 impl CompiledTier {
-    pub fn compile(cfg: &TierConfig) -> Self {
+    pub(super) fn compile(cfg: &TierConfig) -> Self {
         let count = cfg.windows.len().min(MAX_WINDOWS_PER_TIER);
         if cfg.windows.len() > MAX_WINDOWS_PER_TIER {
             tracing::warn!(
@@ -256,7 +256,7 @@ impl Default for ApiMeteringConfig {
     }
 }
 
-pub(crate) fn compile_tiers(config: &ApiMeteringConfig) -> (Box<[CompiledTier]>, usize) {
+pub(super) fn compile_tiers(config: &ApiMeteringConfig) -> (Box<[CompiledTier]>, usize) {
     let default_lower = config.default_tier.trim().to_ascii_lowercase();
     let mut list: Vec<CompiledTier> = config.tiers.values().map(CompiledTier::compile).collect();
 
@@ -279,7 +279,7 @@ pub(crate) fn compile_tiers(config: &ApiMeteringConfig) -> (Box<[CompiledTier]>,
     (list.into_boxed_slice(), idx)
 }
 
-pub(crate) fn parse_metering_config(
+pub(super) fn parse_metering_config(
     config: &PluginConfig,
 ) -> Result<ApiMeteringConfig, PluginError> {
     let account_headers = if let Some(arr) = config

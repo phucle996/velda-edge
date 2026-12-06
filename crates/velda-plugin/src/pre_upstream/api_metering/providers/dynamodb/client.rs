@@ -16,7 +16,7 @@ const DDB_UPDATE_MID: &[u8] = br##"","}},"UpdateExpression":"ADD #c :d SET #u = 
 const DDB_UPDATE_U_PRE: &[u8] = br#"","},":u":{"N":""#;
 const DDB_UPDATE_TAIL: &[u8] = br#""}},"ReturnValues":"UPDATED_NEW"}"#;
 
-pub async fn flush_deltas(
+pub(super) async fn flush_deltas(
     etp: &Arc<DynamoDbEtp>,
     key_prefix: &str,
     deltas: &[(u64, i64)],

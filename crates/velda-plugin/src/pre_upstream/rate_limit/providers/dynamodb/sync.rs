@@ -12,7 +12,7 @@ use crate::pre_upstream::rate_limit::providers::dynamodb::{
 };
 use crate::pre_upstream::rate_limit::validation::{FallbackBehavior, RateLimitConfig};
 
-pub async fn run_sot_sync_loop(
+pub(crate) async fn run_sot_sync_loop(
     etp: Arc<DynamoDbEtp>,
     arena: Arc<RateLimitArena>,
     config: RateLimitConfig,

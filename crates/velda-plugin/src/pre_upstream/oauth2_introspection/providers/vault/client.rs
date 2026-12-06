@@ -11,14 +11,14 @@ const DEFAULT_PATH: &str = "/v1/auth/token/lookup";
 const LOOKUP_SELF_PATH: &str = "/v1/auth/token/lookup-self";
 const MAX_RESP_BYTES: usize = 64 * 1024;
 
-pub struct VaultRawResponse {
-    pub status: u16,
-    pub payload: Vec<u8>,
-    pub is_oidc_introspect: bool,
-    pub used_service_token: bool,
+pub(super) struct VaultRawResponse {
+    pub(super) status: u16,
+    pub(super) payload: Vec<u8>,
+    pub(super) is_oidc_introspect: bool,
+    pub(super) used_service_token: bool,
 }
 
-pub async fn request_raw(
+pub(super) async fn request_raw(
     vault: &VaultEtp,
     params: &IntrospectionCallParams,
     token: &str,

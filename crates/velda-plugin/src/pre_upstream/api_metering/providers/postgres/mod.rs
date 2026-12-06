@@ -1,4 +1,4 @@
-pub mod client;
-pub mod schema;
-pub mod sync;
-pub mod wire;
+mod client;
+mod schema;
+pub(super) mod sync;
+mod wire;

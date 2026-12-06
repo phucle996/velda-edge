@@ -21,7 +21,7 @@ struct ApiKeyJsonRecord {
     inject_headers: Option<HashMap<String, String>>,
 }
 
-pub(crate) fn eval_record_bytes(
+pub(super) fn eval_record_bytes(
     payload: &[u8],
     now_epoch: u64,
     provider_label: &str,
@@ -45,7 +45,7 @@ pub(crate) fn eval_record_bytes(
     eval_parsed_record(parsed, now_epoch)
 }
 
-pub(crate) fn eval_record_value(
+pub(super) fn eval_record_value(
     val: &serde_json::Value,
     now_epoch: u64,
     provider_label: &str,
@@ -90,7 +90,7 @@ fn eval_parsed_record(rec: ApiKeyJsonRecord, now_epoch: u64) -> (Option<u64>, Co
     (exp_opt, ColdOutcome::Allow(hdrs))
 }
 
-pub(crate) fn compile_runtime_headers(
+pub(super) fn compile_runtime_headers(
     map: HashMap<String, String>,
 ) -> Option<SharedInjectedHeaders> {
     let mut pairs: Vec<(HeaderKey, HeaderValue)> = Vec::with_capacity(map.len());
@@ -119,7 +119,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_eval_record_bytes_cases() {
+    fn eval_record() {
         let now = 2_000;
         let (_, missing) = eval_record_bytes(b"null", now, "test");
         assert!(matches!(missing, ColdOutcome::Unauthorized));

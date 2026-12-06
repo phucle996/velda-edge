@@ -13,7 +13,7 @@ const SET_HEAD: &[u8] = b"*6\r\n$3\r\nSET\r\n$";
 const SET_EX_AND_INCR_HEAD: &[u8] =
     b"\r\n$1\r\n0\r\n$2\r\nEX\r\n$2\r\n15\r\n$2\r\nNX\r\n*3\r\n$6\r\nINCRBY\r\n$";
 
-pub async fn push_and_read_totals(
+pub(super) async fn push_and_read_totals(
     etp: &Arc<DragonflyEtp>,
     key_prefix: &str,
     deltas: &[DirtyKeyDelta],

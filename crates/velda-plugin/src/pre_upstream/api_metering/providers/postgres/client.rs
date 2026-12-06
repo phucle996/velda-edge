@@ -22,7 +22,7 @@ RETURNING consumed;";
 const PG_UPSERT_LEN: usize = pg_parse_sync_len(PG_UPSERT_CTE);
 const PG_UPSERT_PARSE_SYNC_WIRE: [u8; PG_UPSERT_LEN] = build_pg_parse_sync(PG_UPSERT_CTE);
 
-pub async fn flush_deltas(
+pub(super) async fn flush_deltas(
     etp: &Arc<PostgresEtp>,
     key_prefix: &str,
     deltas: &[(u64, i64)],

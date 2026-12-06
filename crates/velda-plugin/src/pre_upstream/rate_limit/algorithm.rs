@@ -1,24 +1,27 @@
 use crate::pre_upstream::rate_limit::validation::RateLimitAlgorithm;
 
-pub const TOKEN_SCALE: u64 = 1000;
+const TOKEN_SCALE: u64 = 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RateDecision {
-    pub allowed: bool,
-    pub remaining: u64,
-    pub in_overdraft: bool,
-    pub retry_after_secs: u64,
+pub(super) struct RateDecision {
+    pub(super) allowed: bool,
+    pub(super) remaining: u64,
+    pub(super) in_overdraft: bool,
+    pub(super) retry_after_secs: u64,
 }
 
 #[inline]
-pub const fn effective_capacity_with_grace(burst_capacity: u64, overdraft_percent: u8) -> u64 {
+pub(super) const fn effective_capacity_with_grace(
+    burst_capacity: u64,
+    overdraft_percent: u8,
+) -> u64 {
     let grace = burst_capacity.saturating_mul(overdraft_percent as u64) / 100;
     burst_capacity.saturating_add(grace)
 }
 
 #[inline]
 #[allow(clippy::too_many_arguments)]
-pub fn evaluate_bucket_consume(
+pub(super) fn evaluate_bucket_consume(
     algo: RateLimitAlgorithm,
     rate_per_second: u64,
     burst_capacity: u64,
@@ -41,9 +44,7 @@ pub fn evaluate_bucket_consume(
             let elapsed_ms = now_ms.saturating_sub(bucket.last_ms);
             if elapsed_ms > 0 {
                 let refill_milli = elapsed_ms.saturating_mul(rate);
-                let max_milli = hard_cap.saturating_mul(TOKEN_SCALE);
                 bucket.used_milli = bucket.used_milli.saturating_sub(refill_milli);
-                let _ = max_milli;
                 bucket.last_ms = now_ms;
             }
 
@@ -189,12 +190,12 @@ pub fn evaluate_bucket_consume(
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct BucketAccountingState {
-    pub used_milli: u64,
-    pub prev_window_count: u64,
-    pub last_ms: u64,
-    pub epoch_sec: u64,
-    pub cluster_other_used: u64,
+pub(super) struct BucketAccountingState {
+    pub(super) used_milli: u64,
+    pub(super) prev_window_count: u64,
+    pub(super) last_ms: u64,
+    pub(super) epoch_sec: u64,
+    pub(super) cluster_other_used: u64,
 }
 
 #[cfg(test)]
@@ -202,7 +203,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_token_bucket_overdraft_grace_allows_small_spike_then_blocks() {
+    fn token_bucket_overdraft() {
         let mut st = BucketAccountingState {
             last_ms: 10_000,
             ..Default::default()
@@ -252,7 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn test_sliding_window_rolls_previous_weight_monotonically() {
+    fn sliding_window_rollover() {
         let mut st = BucketAccountingState {
             last_ms: 5_000,
             epoch_sec: 5,

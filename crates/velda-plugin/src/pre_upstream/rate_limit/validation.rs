@@ -99,7 +99,7 @@ fn default_max_entries() -> usize {
     65_536
 }
 
-pub const MAX_ALLOWED_ENTRIES: usize = 4_194_304;
+pub(super) const MAX_ALLOWED_ENTRIES: usize = 4_194_304;
 
 fn default_task_weight() -> u32 {
     20
@@ -125,7 +125,9 @@ impl Default for RateLimitConfig {
     }
 }
 
-pub fn validate_rate_limit_config(raw: &serde_json::Value) -> Result<RateLimitConfig, PluginError> {
+pub(crate) fn validate_rate_limit_config(
+    raw: &serde_json::Value,
+) -> Result<RateLimitConfig, PluginError> {
     let mut cfg: RateLimitConfig = serde_json::from_value(raw.clone())
         .map_err(|e| PluginError::Config(format!("Invalid rate_limit config: {e}")))?;
 
@@ -202,7 +204,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_rejects_legacy_fields_and_accepts_clean_etp_config() {
+    fn validate_config() {
         let legacy = serde_json::json!({
             "backend": "redis",
             "redis_url": "redis://127.0.0.1:6379",

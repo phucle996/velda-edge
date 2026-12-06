@@ -11,7 +11,7 @@ use crate::error::PluginError;
 const DEFAULT_PATH: &str = "/api/oidc/introspection";
 const MAX_RESP_BYTES: usize = 64 * 1024;
 
-pub async fn request_raw(
+pub(super) async fn request_raw(
     authelia: &AutheliaEtp,
     params: &IntrospectionCallParams,
     token: &str,

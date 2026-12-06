@@ -51,7 +51,7 @@ impl MemcachedReader {
     }
 }
 
-pub async fn push_and_read_totals(
+pub(super) async fn push_and_read_totals(
     etp: &Arc<MemcachedEtp>,
     key_prefix: &str,
     deltas: &[DirtyKeyDelta],

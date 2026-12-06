@@ -8,7 +8,7 @@ use velda_etp::dragonfly::DragonflyEtp;
 
 use crate::wire_baked::BakedWire;
 
-pub async fn flush_deltas(
+pub(super) async fn flush_deltas(
     etp: &Arc<DragonflyEtp>,
     key: &str,
     deltas: &[(u64, i64)],

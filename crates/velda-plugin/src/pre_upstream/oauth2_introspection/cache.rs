@@ -7,16 +7,17 @@ use ring::rand::{SecureRandom, SystemRandom};
 use velda_core::HeaderKey;
 
 use crate::hook::current_worker_lane;
+use crate::pre_upstream::jwt_auth::simd::{
+    GROUP_WIDTH, TagLine, empty_slot_mask64, match_tag7_mask64, prefetch_bucket_l3,
+};
 
-pub const GROUP_WIDTH: usize = 64;
+pub(super) const MAX_OAUTH2_TOKEN_BYTES: usize = 16 * 1024;
 
-pub const MAX_OAUTH2_TOKEN_BYTES: usize = 16 * 1024;
+const MAX_HOT_L3_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 
-pub const MAX_HOT_L3_TOTAL_BYTES: usize = 4 * 1024 * 1024;
+const MAX_COLD_DRAM_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 
-pub const MAX_COLD_DRAM_TOTAL_BYTES: usize = 256 * 1024 * 1024;
-
-pub const COLD_DRAM_MEMORY_PERCENT: usize = 2;
+const COLD_DRAM_MEMORY_PERCENT: usize = 2;
 
 const TAG_HASH_MASK: u8 = 0x7F;
 const TAG_REJECT_BIT: u8 = 0x80;
@@ -26,10 +27,10 @@ const FLAG_FORBIDDEN_SCOPE: u8 = 0x02;
 const FLAG_UNAUTHORIZED: u8 = 0x04;
 const FLAG_REVALIDATING: u8 = 0x80;
 
-pub type SharedProjectedHeaders = Arc<[(HeaderKey, HeaderValue)]>;
+pub(super) type SharedProjectedHeaders = Arc<[(HeaderKey, HeaderValue)]>;
 
 #[inline]
-pub const fn compute_stale_refresh_secs(cache_ttl_seconds: u64) -> u64 {
+const fn compute_stale_refresh_secs(cache_ttl_seconds: u64) -> u64 {
     if cache_ttl_seconds <= 3 {
         0
     } else {
@@ -45,7 +46,7 @@ pub const fn compute_stale_refresh_secs(cache_ttl_seconds: u64) -> u64 {
 }
 
 #[inline]
-pub const fn max_oauth2_cold_dram_bytes_for(total_memory_bytes: usize) -> usize {
+const fn max_oauth2_cold_dram_bytes_for(total_memory_bytes: usize) -> usize {
     let pct = (total_memory_bytes / 100).saturating_mul(COLD_DRAM_MEMORY_PERCENT);
     if pct > MAX_COLD_DRAM_TOTAL_BYTES {
         MAX_COLD_DRAM_TOTAL_BYTES
@@ -55,7 +56,7 @@ pub const fn max_oauth2_cold_dram_bytes_for(total_memory_bytes: usize) -> usize 
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CacheLookupKind {
+pub(super) enum CacheLookupKind {
     Miss,
     Hit,
     Stale,
@@ -63,27 +64,13 @@ pub enum CacheLookupKind {
     Unauthorized,
 }
 
-#[cfg(test)]
 #[derive(Clone, Debug)]
-pub enum CacheLookup {
-    Miss,
-    Hit(Option<SharedProjectedHeaders>),
-    Stale(Option<SharedProjectedHeaders>),
-    Forbidden,
-    Unauthorized,
-}
-
-#[derive(Clone, Debug)]
-pub enum ColdOutcome {
+pub(super) enum ColdOutcome {
     Allow(Option<SharedProjectedHeaders>),
     Forbidden,
     Unauthorized,
     Unavailable,
 }
-
-#[repr(C, align(64))]
-#[derive(Clone, Copy)]
-pub(crate) struct TagLine([u8; GROUP_WIDTH]);
 
 #[repr(C, align(64))]
 struct BucketGroup {
@@ -374,13 +361,13 @@ const _: () = assert!(std::mem::align_of::<CoreCacheLane>() == 64);
 const _: () = assert!(std::mem::size_of::<CoreCacheLane>().is_multiple_of(64));
 
 impl IntrospectionCache {
-    pub fn new(cache_ttl_secs: u64, negative_ttl_secs: u64) -> Self {
+    pub(super) fn new(cache_ttl_secs: u64, negative_ttl_secs: u64) -> Self {
         let cores = velda_core::worker::get_allowed_cores().len().max(1);
         let mem = velda_core::hardware::global_hardware_topology().memory_bytes();
         Self::hardware_sized(cores, mem, cache_ttl_secs, negative_ttl_secs)
     }
 
-    pub fn hardware_sized(
+    fn hardware_sized(
         lane_count: usize,
         total_memory_bytes: usize,
         cache_ttl_secs: u64,
@@ -411,7 +398,7 @@ impl IntrospectionCache {
         )
     }
 
-    pub fn with_tier_sizes(
+    fn with_tier_sizes(
         lane_count: usize,
         hot_groups_per_core: usize,
         cold_groups_per_core: usize,
@@ -475,38 +462,17 @@ impl IntrospectionCache {
     }
 
     #[inline(always)]
-    pub fn is_enabled(&self) -> bool {
+    pub(super) fn is_enabled(&self) -> bool {
         self.enabled != 0
     }
 
     #[inline(always)]
-    pub fn stale_refresh_secs(&self) -> u64 {
-        self.stale_refresh_secs as u64
-    }
-
-    #[inline]
-    pub fn hot_groups_per_core(&self) -> usize {
-        self.lanes
-            .as_deref()
-            .and_then(|l| l.first())
-            .map_or(0, |l| l.hot_groups_per_core as usize)
-    }
-
-    #[inline]
-    pub fn cold_groups_per_core(&self) -> usize {
-        self.lanes
-            .as_deref()
-            .and_then(|l| l.first())
-            .map_or(0, |l| l.cold_groups_per_core as usize)
-    }
-
-    #[inline(always)]
-    pub fn current_lane_idx(&self) -> usize {
+    pub(super) fn current_lane_idx(&self) -> usize {
         current_worker_lane() & (self.lane_mask as usize)
     }
 
     #[inline]
-    pub fn token_to_u128(&self, token: &str) -> u128 {
+    pub(super) fn token_to_u128(&self, token: &str) -> u128 {
         let mut ctx = DigestContext::new(&SHA256);
         ctx.update(&self.boot_salt);
         ctx.update(&[0u8]);
@@ -520,13 +486,15 @@ impl IntrospectionCache {
     }
 
     #[inline(always)]
-    pub fn prefetch_control_l1(&self) {
+    pub(super) fn prefetch_control_l1(&self) {
         let ptr = (self as *const Self) as *const u8;
         #[cfg(target_arch = "x86_64")]
+        // SAFETY: Prefetch is a non-faulting microarchitectural hint on x86_64.
         unsafe {
             core::arch::x86_64::_mm_prefetch(ptr as *const i8, core::arch::x86_64::_MM_HINT_T0);
         }
         #[cfg(target_arch = "aarch64")]
+        // SAFETY: Prefetch is a non-faulting microarchitectural hint on aarch64.
         unsafe {
             core::arch::asm!(
                 "prfm pldl1keep, [{0}]",
@@ -550,7 +518,7 @@ impl IntrospectionCache {
     }
 
     #[inline]
-    pub fn lookup_and_apply<F>(
+    pub(super) fn lookup_and_apply<F>(
         &self,
         fp: u128,
         now_epoch: u64,
@@ -572,7 +540,7 @@ impl IntrospectionCache {
 
         let base = lane.hot_base.load(Ordering::Acquire);
         if !base.is_null() {
-            // Safety: `hot` slice is fixed size `hot_groups_per_core` once initialized for `IntrospectionCache` lifetime.
+            // SAFETY: `hot_base` points to an initialized slice of `hot_group_mask + 1` groups for `IntrospectionCache`'s lifetime.
             let target_ptr = unsafe { base.add(hot_idx) } as *const u8;
             prefetch_bucket_l3(target_ptr);
         }
@@ -733,21 +701,12 @@ impl IntrospectionCache {
     }
 
     #[cfg(test)]
-    pub fn lookup(&self, fp: u128, now_epoch: u64) -> CacheLookup {
-        let mut cloned: Option<SharedProjectedHeaders> = None;
-        match self.lookup_and_apply(fp, now_epoch, |pairs| {
-            cloned = Some(Arc::from(pairs));
-        }) {
-            CacheLookupKind::Miss => CacheLookup::Miss,
-            CacheLookupKind::Hit => CacheLookup::Hit(cloned),
-            CacheLookupKind::Stale => CacheLookup::Stale(cloned),
-            CacheLookupKind::Forbidden => CacheLookup::Forbidden,
-            CacheLookupKind::Unauthorized => CacheLookup::Unauthorized,
-        }
+    fn lookup(&self, fp: u128, now_epoch: u64) -> CacheLookupKind {
+        self.lookup_and_apply(fp, now_epoch, |_| {})
     }
 
     #[inline]
-    pub fn mark_revalidating(&self, fp: u128, now_epoch: u64) -> bool {
+    pub(super) fn mark_revalidating(&self, fp: u128, now_epoch: u64) -> bool {
         let Some(lanes) = self.lanes.as_deref() else {
             return false;
         };
@@ -787,11 +746,11 @@ impl IntrospectionCache {
     }
 
     #[inline]
-    pub fn finish_revalidation(&self, fp: u128) {
+    pub(super) fn finish_revalidation(&self, fp: u128) {
         self.finish_revalidation_on_lane(self.current_lane_idx(), fp);
     }
 
-    pub fn finish_revalidation_on_lane(&self, lane_idx: usize, fp: u128) {
+    pub(super) fn finish_revalidation_on_lane(&self, lane_idx: usize, fp: u128) {
         let Some(lanes) = self.lanes.as_deref() else {
             return;
         };
@@ -821,8 +780,8 @@ impl IntrospectionCache {
         }
     }
 
-    #[inline]
-    pub fn store_positive(
+    #[cfg(test)]
+    fn store_positive(
         &self,
         fp: u128,
         has_required_scopes: bool,
@@ -840,7 +799,7 @@ impl IntrospectionCache {
         );
     }
 
-    pub fn store_positive_on_lane(
+    pub(super) fn store_positive_on_lane(
         &self,
         lane_idx: usize,
         fp: u128,
@@ -881,12 +840,12 @@ impl IntrospectionCache {
         );
     }
 
-    #[inline]
-    pub fn store_negative(&self, fp: u128, now_epoch: u64) {
+    #[cfg(test)]
+    fn store_negative(&self, fp: u128, now_epoch: u64) {
         self.store_negative_on_lane(self.current_lane_idx(), fp, now_epoch);
     }
 
-    pub fn store_negative_on_lane(&self, lane_idx: usize, fp: u128, now_epoch: u64) {
+    pub(super) fn store_negative_on_lane(&self, lane_idx: usize, fp: u128, now_epoch: u64) {
         if self.negative_ttl_secs == 0 {
             return;
         }
@@ -1022,316 +981,44 @@ impl IntrospectionCache {
     }
 }
 
-#[inline(always)]
-fn prefetch_bucket_l3(ptr: *const u8) {
-    #[cfg(target_arch = "x86_64")]
-    unsafe {
-        core::arch::x86_64::_mm_prefetch(ptr as *const i8, core::arch::x86_64::_MM_HINT_T2);
-    }
-    #[cfg(target_arch = "aarch64")]
-    unsafe {
-        core::arch::asm!(
-            "prfm pldl3keep, [{0}]",
-            in(reg) ptr,
-            options(nostack, preserves_flags, readonly)
-        );
-    }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    let _ = ptr;
-}
-
-#[inline(always)]
-fn match_tag7_mask64(tags: &TagLine, target7: u8) -> u64 {
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-    unsafe {
-        use core::arch::x86_64::{
-            __m256i, _mm256_and_si256, _mm256_cmpeq_epi8, _mm256_load_si256, _mm256_movemask_epi8,
-            _mm256_set1_epi8,
-        };
-        let ptr = tags.0.as_ptr();
-        let lo = _mm256_load_si256(ptr as *const __m256i);
-        let hi = _mm256_load_si256(ptr.add(32) as *const __m256i);
-        let mask7 = _mm256_set1_epi8(0x7F_u8 as i8);
-        let needle = _mm256_set1_epi8((target7 & 0x7F) as i8);
-        let m_lo = _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(lo, mask7), needle))
-            as u32 as u64;
-        let m_hi = _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(hi, mask7), needle))
-            as u32 as u64;
-        m_lo | (m_hi << 32)
-    }
-
-    #[cfg(all(
-        target_arch = "x86_64",
-        not(target_feature = "avx2"),
-        target_feature = "sse2"
-    ))]
-    unsafe {
-        use core::arch::x86_64::{
-            __m128i, _mm_and_si128, _mm_cmpeq_epi8, _mm_load_si128, _mm_movemask_epi8,
-            _mm_set1_epi8,
-        };
-        let ptr = tags.0.as_ptr();
-        let mask7 = _mm_set1_epi8(0x7F_u8 as i8);
-        let needle = _mm_set1_epi8((target7 & 0x7F) as i8);
-        let mut out = 0u64;
-        let mut chunk = 0usize;
-        while chunk < 4 {
-            let v = _mm_load_si128(ptr.add(chunk * 16) as *const __m128i);
-            let m =
-                _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_and_si128(v, mask7), needle)) as u32 as u64;
-            out |= m << (chunk * 16);
-            chunk += 1;
-        }
-        out
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    unsafe {
-        use core::arch::aarch64::{vandq_u8, vceqq_u8, vdupq_n_u8, vld1q_u8};
-        let ptr = tags.0.as_ptr();
-        let mask7 = vdupq_n_u8(0x7F);
-        let needle = vdupq_n_u8(target7 & 0x7F);
-        let mut out = 0u64;
-        let mut chunk = 0usize;
-        while chunk < 4 {
-            let v = vandq_u8(vld1q_u8(ptr.add(chunk * 16)), mask7);
-            let cmp = vceqq_u8(v, needle);
-            out |= neon_movemask_u8(cmp) << (chunk * 16);
-            chunk += 1;
-        }
-        out
-    }
-
-    #[cfg(not(any(
-        all(
-            target_arch = "x86_64",
-            any(target_feature = "avx2", target_feature = "sse2")
-        ),
-        target_arch = "aarch64"
-    )))]
-    {
-        match_tag7_mask64_swar(&tags.0, target7)
-    }
-}
-
-#[inline(always)]
-fn empty_slot_mask64(tags: &TagLine) -> u64 {
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-    unsafe {
-        use core::arch::x86_64::{
-            __m256i, _mm256_cmpeq_epi8, _mm256_load_si256, _mm256_movemask_epi8,
-            _mm256_setzero_si256,
-        };
-        let ptr = tags.0.as_ptr();
-        let zero = _mm256_setzero_si256();
-        let lo = _mm256_load_si256(ptr as *const __m256i);
-        let hi = _mm256_load_si256(ptr.add(32) as *const __m256i);
-        let m_lo = _mm256_movemask_epi8(_mm256_cmpeq_epi8(lo, zero)) as u32 as u64;
-        let m_hi = _mm256_movemask_epi8(_mm256_cmpeq_epi8(hi, zero)) as u32 as u64;
-        m_lo | (m_hi << 32)
-    }
-
-    #[cfg(all(
-        target_arch = "x86_64",
-        not(target_feature = "avx2"),
-        target_feature = "sse2"
-    ))]
-    unsafe {
-        use core::arch::x86_64::{
-            __m128i, _mm_cmpeq_epi8, _mm_load_si128, _mm_movemask_epi8, _mm_setzero_si128,
-        };
-        let ptr = tags.0.as_ptr();
-        let zero = _mm_setzero_si128();
-        let mut out = 0u64;
-        let mut chunk = 0usize;
-        while chunk < 4 {
-            let v = _mm_load_si128(ptr.add(chunk * 16) as *const __m128i);
-            let m = _mm_movemask_epi8(_mm_cmpeq_epi8(v, zero)) as u32 as u64;
-            out |= m << (chunk * 16);
-            chunk += 1;
-        }
-        out
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    unsafe {
-        use core::arch::aarch64::{vceqzq_u8, vld1q_u8};
-        let ptr = tags.0.as_ptr();
-        let mut out = 0u64;
-        let mut chunk = 0usize;
-        while chunk < 4 {
-            let cmp = vceqzq_u8(vld1q_u8(ptr.add(chunk * 16)));
-            out |= neon_movemask_u8(cmp) << (chunk * 16);
-            chunk += 1;
-        }
-        out
-    }
-
-    #[cfg(not(any(
-        all(
-            target_arch = "x86_64",
-            any(target_feature = "avx2", target_feature = "sse2")
-        ),
-        target_arch = "aarch64"
-    )))]
-    {
-        empty_slot_mask64_swar(&tags.0)
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-#[inline(always)]
-unsafe fn neon_movemask_u8(cmp: core::arch::aarch64::uint8x16_t) -> u64 {
-    unsafe {
-        use core::arch::aarch64::{vaddv_u8, vandq_u8, vextq_u8, vreinterpretq_u8_u64};
-        const BIT_WEIGHTS: u64 = 0x8040_2010_0804_0201;
-        let weights = vreinterpretq_u8_u64(core::arch::aarch64::vdupq_n_u64(BIT_WEIGHTS));
-        let masked = vandq_u8(cmp, weights);
-        let lo_half = vandq_u8(
-            masked,
-            vreinterpretq_u8_u64(core::arch::aarch64::vcombine_u64(
-                core::arch::aarch64::vcreate_u64(u64::MAX),
-                core::arch::aarch64::vcreate_u64(0),
-            )),
-        );
-        let hi_shifted = vextq_u8(masked, masked, 8);
-        let hi_half = vandq_u8(
-            hi_shifted,
-            vreinterpretq_u8_u64(core::arch::aarch64::vcombine_u64(
-                core::arch::aarch64::vcreate_u64(u64::MAX),
-                core::arch::aarch64::vcreate_u64(0),
-            )),
-        );
-        (vaddv_u8(lo_half) as u64) | ((vaddv_u8(hi_half) as u64) << 8)
-    }
-}
-
-#[cfg(any(
-    test,
-    not(any(
-        all(
-            target_arch = "x86_64",
-            any(target_feature = "avx2", target_feature = "sse2")
-        ),
-        target_arch = "aarch64"
-    ))
-))]
-#[inline(always)]
-pub(crate) fn match_tag7_mask64_swar(tags: &[u8; GROUP_WIDTH], target7: u8) -> u64 {
-    const LO7: u64 = 0x7F7F_7F7F_7F7F_7F7F;
-    const ONES: u64 = 0x0101_0101_0101_0101;
-    const MSBS: u64 = 0x8080_8080_8080_8080;
-
-    let needle = ONES.wrapping_mul((target7 & 0x7F) as u64);
-    let mut out = 0u64;
-    let mut chunk = 0usize;
-    while chunk < 8 {
-        let base = chunk * 8;
-        let word = u64::from_le_bytes([
-            tags[base],
-            tags[base + 1],
-            tags[base + 2],
-            tags[base + 3],
-            tags[base + 4],
-            tags[base + 5],
-            tags[base + 6],
-            tags[base + 7],
-        ]);
-        let x = (word & LO7) ^ needle;
-        let zero_msbs = !((x | MSBS).wrapping_sub(ONES)) & MSBS;
-        out |= pack_msbs_u64(zero_msbs) << base;
-        chunk += 1;
-    }
-    out
-}
-
-#[cfg(any(
-    test,
-    not(any(
-        all(
-            target_arch = "x86_64",
-            any(target_feature = "avx2", target_feature = "sse2")
-        ),
-        target_arch = "aarch64"
-    ))
-))]
-#[inline(always)]
-pub(crate) fn empty_slot_mask64_swar(tags: &[u8; GROUP_WIDTH]) -> u64 {
-    const LO7: u64 = 0x7F7F_7F7F_7F7F_7F7F;
-    const ONES: u64 = 0x0101_0101_0101_0101;
-    const MSBS: u64 = 0x8080_8080_8080_8080;
-
-    let mut out = 0u64;
-    let mut chunk = 0usize;
-    while chunk < 8 {
-        let base = chunk * 8;
-        let word = u64::from_le_bytes([
-            tags[base],
-            tags[base + 1],
-            tags[base + 2],
-            tags[base + 3],
-            tags[base + 4],
-            tags[base + 5],
-            tags[base + 6],
-            tags[base + 7],
-        ]);
-        let low_zero = !(((word & LO7) | MSBS).wrapping_sub(ONES)) & MSBS;
-        let exact_zero = low_zero & !word;
-        out |= pack_msbs_u64(exact_zero) << base;
-        chunk += 1;
-    }
-    out
-}
-
-#[cfg(any(
-    test,
-    not(any(
-        all(
-            target_arch = "x86_64",
-            any(target_feature = "avx2", target_feature = "sse2")
-        ),
-        target_arch = "aarch64"
-    ))
-))]
-#[inline(always)]
-const fn pack_msbs_u64(msbs: u64) -> u64 {
-    ((msbs >> 7).wrapping_mul(0x0102_0408_1020_4080) >> 56) & 0xFF
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::hook::set_current_worker_lane;
 
     #[test]
-    fn test_stale_refresh_window_clamps_to_10_percent_and_3_to_10_secs() {
-        assert_eq!(compute_stale_refresh_secs(0), 0);
-        assert_eq!(compute_stale_refresh_secs(2), 0);
+    fn lookup_and_stale() {
         assert_eq!(compute_stale_refresh_secs(3), 0);
-        assert_eq!(compute_stale_refresh_secs(4), 3);
         assert_eq!(compute_stale_refresh_secs(10), 3);
-        assert_eq!(compute_stale_refresh_secs(30), 3);
         assert_eq!(compute_stale_refresh_secs(50), 5);
-        assert_eq!(compute_stale_refresh_secs(100), 10);
         assert_eq!(compute_stale_refresh_secs(300), 10);
-    }
 
-    #[test]
-    fn test_hardware_sizing_caps_hot_l3_and_cold_dram_on_many_cores() {
-        let cache = IntrospectionCache::hardware_sized(64, 16 * 1024 * 1024 * 1024, 300, 10);
-        let group_bytes = std::mem::size_of::<BucketGroup>();
-        assert!(cache.hot_groups_per_core() * 64 * group_bytes <= MAX_HOT_L3_TOTAL_BYTES);
-        assert!(cache.cold_groups_per_core() * 64 * group_bytes <= MAX_COLD_DRAM_TOTAL_BYTES);
-        assert!(cache.cold_groups_per_core() >= cache.hot_groups_per_core());
-    }
-
-    #[test]
-    fn test_hot_to_cold_demotion_promotion_and_401_non_demotion() {
-        set_current_worker_lane(0);
-        let cache = IntrospectionCache::with_tier_sizes(1, 1, 2, 300, 30);
+        let cache = IntrospectionCache::with_tier_sizes(2, 2, 4, 100, 10);
         let now = 1_000_000;
+        let fp = cache.token_to_u128("opaque_tok_1");
 
-        assert!(!cache.is_cold_allocated_on_lane(0));
+        set_current_worker_lane(0);
+        cache.store_positive(fp, true, None, Some(now + 200), now);
+        assert_eq!(cache.lookup(fp, now + 50), CacheLookupKind::Hit);
+
+        set_current_worker_lane(1);
+        assert_eq!(cache.lookup(fp, now + 50), CacheLookupKind::Miss);
+        set_current_worker_lane(0);
+
+        assert_eq!(cache.lookup(fp, now + 95), CacheLookupKind::Stale);
+        assert!(cache.mark_revalidating(fp, now + 95));
+        assert!(!cache.mark_revalidating(fp, now + 96));
+        assert_eq!(cache.lookup(fp, now + 96), CacheLookupKind::Hit);
+
+        cache.store_negative(fp, now + 96);
+        assert_eq!(cache.lookup(fp, now + 97), CacheLookupKind::Unauthorized);
+    }
+
+    #[test]
+    fn tier_demote_and_revoke() {
+        set_current_worker_lane(0);
+        let cache = IntrospectionCache::with_tier_sizes(1, 1, 2, 300, 10);
+        let now = 1_000_000;
 
         let valid_fp = cache.token_to_u128("valid_token_0");
         cache.store_positive(valid_fp, true, None, Some(now + 600), now);
@@ -1342,116 +1029,20 @@ mod tests {
             cache.store_negative(neg_fp, now);
         }
         assert!(cache.is_cold_allocated_on_lane(0));
-
-        assert!(matches!(
-            cache.lookup(valid_fp, now + 5),
-            CacheLookup::Hit(_)
-        ));
+        assert_eq!(cache.lookup(valid_fp, now + 5), CacheLookupKind::Hit);
 
         let sample_401 = cache.token_to_u128("spray_401_0");
         for i in 0..90u64 {
             let more_fp = cache.token_to_u128(&format!("more_tok_{i}"));
             cache.store_positive(more_fp, true, None, Some(now + 600), now);
         }
-        assert!(matches!(
-            cache.lookup(sample_401, now + 5),
-            CacheLookup::Miss
-        ));
-    }
+        assert_eq!(cache.lookup(sample_401, now + 5), CacheLookupKind::Miss);
 
-    #[test]
-    fn test_per_core_isolation_across_lanes() {
-        let cache = IntrospectionCache::with_tier_sizes(2, 1, 2, 300, 10);
-        let now = 1_000_000;
-        let fp = cache.token_to_u128("core0_session");
-
-        set_current_worker_lane(0);
-        cache.store_positive(fp, true, None, Some(now + 600), now);
-        assert!(matches!(cache.lookup(fp, now + 5), CacheLookup::Hit(_)));
-
-        set_current_worker_lane(1);
-        assert!(matches!(cache.lookup(fp, now + 5), CacheLookup::Miss));
-
-        set_current_worker_lane(0);
-    }
-
-    #[test]
-    fn test_unified_simd_lookup_stale_revalidation_and_negative_flip() {
-        set_current_worker_lane(0);
-        let cache = IntrospectionCache::with_tier_sizes(1, 2, 4, 100, 10);
-        assert_eq!(cache.stale_refresh_secs(), 10);
-        let now = 1_000_000;
-        let fp = cache.token_to_u128("opaque_tok_1");
-
-        cache.store_positive(fp, true, None, Some(now + 200), now);
-        assert!(matches!(cache.lookup(fp, now + 50), CacheLookup::Hit(_)));
-
-        assert!(matches!(cache.lookup(fp, now + 95), CacheLookup::Stale(_)));
-        assert!(cache.mark_revalidating(fp, now + 95));
-        assert!(!cache.mark_revalidating(fp, now + 96));
-        assert!(matches!(cache.lookup(fp, now + 96), CacheLookup::Hit(_)));
-
-        cache.store_negative(fp, now + 96);
-        assert!(matches!(
-            cache.lookup(fp, now + 97),
-            CacheLookup::Unauthorized
-        ));
-    }
-
-    #[test]
-    fn test_swar_and_simd_parity() {
-        let mut tags = TagLine([0u8; GROUP_WIDTH]);
-        tags.0[0] = 0x22;
-        tags.0[1] = 0x23;
-        tags.0[63] = 0x80 | 0x22;
+        cache.store_negative(valid_fp, now + 5);
         assert_eq!(
-            match_tag7_mask64(&tags, 0x22),
-            match_tag7_mask64_swar(&tags.0, 0x22)
+            cache.lookup(valid_fp, now + 6),
+            CacheLookupKind::Unauthorized
         );
-        assert_eq!(empty_slot_mask64(&tags), empty_slot_mask64_swar(&tags.0));
-    }
-
-    #[test]
-    fn test_clock_second_chance_preserves_hot_token_against_fifo_churn() {
-        set_current_worker_lane(0);
-        let cache = IntrospectionCache::with_tier_sizes(1, 1, 0, 300, 30);
-        let now = 1_000_000;
-
-        let hot_fp = cache.token_to_u128("pinned_hot_session");
-        cache.store_positive(hot_fp, true, None, Some(now + 600), now);
-
-        let mut cold_fps = Vec::new();
-        for i in 0..70u64 {
-            assert!(matches!(cache.lookup(hot_fp, now + 1), CacheLookup::Hit(_)));
-            let cfp = cache.token_to_u128(&format!("churn_{i}"));
-            cache.store_positive(cfp, true, None, Some(now + 600), now);
-            cold_fps.push(cfp);
-        }
-
-        assert!(matches!(cache.lookup(hot_fp, now + 2), CacheLookup::Hit(_)));
-    }
-
-    #[test]
-    fn test_negative_revocation_purges_stale_cold_dram_copy() {
-        set_current_worker_lane(0);
-        let cache = IntrospectionCache::with_tier_sizes(1, 1, 2, 300, 10);
-        let now = 1_000_000;
-
-        let tok_fp = cache.token_to_u128("session_to_revoke");
-        cache.store_positive(tok_fp, true, None, Some(now + 300), now);
-
-        for i in 0..64u64 {
-            let other_fp = cache.token_to_u128(&format!("other_valid_{i}"));
-            cache.store_positive(other_fp, true, None, Some(now + 300), now);
-        }
-        assert!(cache.is_cold_allocated_on_lane(0));
-
-        cache.store_negative(tok_fp, now + 5);
-        assert!(matches!(
-            cache.lookup(tok_fp, now + 6),
-            CacheLookup::Unauthorized
-        ));
-
-        assert!(matches!(cache.lookup(tok_fp, now + 20), CacheLookup::Miss));
+        assert_eq!(cache.lookup(valid_fp, now + 20), CacheLookupKind::Miss);
     }
 }

@@ -78,7 +78,7 @@ async fn read_pg_lookup_until_ready(stream: &mut EtpStream) -> Result<Option<Vec
     Ok(row_payload)
 }
 
-pub async fn lookup(
+pub(super) async fn lookup(
     etp: &Arc<PostgresEtp>,
     table_name: &str,
     key_hex: &[u8; 64],

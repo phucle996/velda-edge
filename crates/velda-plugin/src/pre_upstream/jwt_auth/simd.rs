@@ -1,16 +1,18 @@
-pub const GROUP_WIDTH: usize = 64;
+pub(crate) const GROUP_WIDTH: usize = 64;
 
 #[repr(C, align(64))]
 #[derive(Clone, Copy)]
-pub struct TagLine(pub [u8; GROUP_WIDTH]);
+pub(crate) struct TagLine(pub(crate) [u8; GROUP_WIDTH]);
 
 #[inline(always)]
-pub fn prefetch_bucket_l3(ptr: *const u8) {
+pub(crate) fn prefetch_bucket_l3(ptr: *const u8) {
     #[cfg(target_arch = "x86_64")]
+    // SAFETY: Prefetch is a non-faulting microarchitectural hint on x86_64.
     unsafe {
         core::arch::x86_64::_mm_prefetch(ptr as *const i8, core::arch::x86_64::_MM_HINT_T2);
     }
     #[cfg(target_arch = "aarch64")]
+    // SAFETY: Prefetch is a non-faulting microarchitectural hint on aarch64.
     unsafe {
         core::arch::asm!(
             "prfm pldl3keep, [{0}]",
@@ -23,8 +25,9 @@ pub fn prefetch_bucket_l3(ptr: *const u8) {
 }
 
 #[inline(always)]
-pub fn match_tag7_mask64(tags: &TagLine, target7: u8) -> u64 {
+pub(crate) fn match_tag7_mask64(tags: &TagLine, target7: u8) -> u64 {
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    // SAFETY: TagLine is 64-byte aligned and 64 bytes long; both 32-byte loads are in bounds under AVX2.
     unsafe {
         use core::arch::x86_64::{
             __m256i, _mm256_and_si256, _mm256_cmpeq_epi8, _mm256_load_si256, _mm256_movemask_epi8,
@@ -32,7 +35,7 @@ pub fn match_tag7_mask64(tags: &TagLine, target7: u8) -> u64 {
         };
         let ptr = tags.0.as_ptr();
         let mask7 = _mm256_set1_epi8(0x7F);
-        let needle = _mm256_set1_epi8(target7 as i8);
+        let needle = _mm256_set1_epi8((target7 & 0x7F) as i8);
         let lo = _mm256_and_si256(_mm256_load_si256(ptr as *const __m256i), mask7);
         let hi = _mm256_and_si256(_mm256_load_si256(ptr.add(32) as *const __m256i), mask7);
         let m_lo = _mm256_movemask_epi8(_mm256_cmpeq_epi8(lo, needle)) as u32 as u64;
@@ -45,6 +48,7 @@ pub fn match_tag7_mask64(tags: &TagLine, target7: u8) -> u64 {
         not(target_feature = "avx2"),
         target_feature = "sse2"
     ))]
+    // SAFETY: TagLine is 64-byte aligned and 64 bytes long; all four 16-byte loads are in bounds under SSE2.
     unsafe {
         use core::arch::x86_64::{
             __m128i, _mm_and_si128, _mm_cmpeq_epi8, _mm_load_si128, _mm_movemask_epi8,
@@ -52,7 +56,7 @@ pub fn match_tag7_mask64(tags: &TagLine, target7: u8) -> u64 {
         };
         let ptr = tags.0.as_ptr();
         let mask7 = _mm_set1_epi8(0x7F);
-        let needle = _mm_set1_epi8(target7 as i8);
+        let needle = _mm_set1_epi8((target7 & 0x7F) as i8);
         let mut out = 0u64;
         let mut chunk = 0usize;
         while chunk < 4 {
@@ -65,6 +69,7 @@ pub fn match_tag7_mask64(tags: &TagLine, target7: u8) -> u64 {
     }
 
     #[cfg(target_arch = "aarch64")]
+    // SAFETY: TagLine is 64 bytes long; all four 16-byte NEON loads are in bounds on aarch64.
     unsafe {
         use core::arch::aarch64::{vandq_u8, vceqq_u8, vdupq_n_u8, vld1q_u8};
         let ptr = tags.0.as_ptr();
@@ -93,8 +98,9 @@ pub fn match_tag7_mask64(tags: &TagLine, target7: u8) -> u64 {
 }
 
 #[inline(always)]
-pub fn empty_slot_mask64(tags: &TagLine) -> u64 {
+pub(crate) fn empty_slot_mask64(tags: &TagLine) -> u64 {
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    // SAFETY: TagLine is 64-byte aligned and 64 bytes long; both 32-byte loads are in bounds under AVX2.
     unsafe {
         use core::arch::x86_64::{
             __m256i, _mm256_cmpeq_epi8, _mm256_load_si256, _mm256_movemask_epi8,
@@ -114,6 +120,7 @@ pub fn empty_slot_mask64(tags: &TagLine) -> u64 {
         not(target_feature = "avx2"),
         target_feature = "sse2"
     ))]
+    // SAFETY: TagLine is 64-byte aligned and 64 bytes long; all four 16-byte loads are in bounds under SSE2.
     unsafe {
         use core::arch::x86_64::{
             __m128i, _mm_cmpeq_epi8, _mm_load_si128, _mm_movemask_epi8, _mm_setzero_si128,
@@ -132,6 +139,7 @@ pub fn empty_slot_mask64(tags: &TagLine) -> u64 {
     }
 
     #[cfg(target_arch = "aarch64")]
+    // SAFETY: TagLine is 64 bytes long; all four 16-byte NEON loads are in bounds on aarch64.
     unsafe {
         use core::arch::aarch64::{vceqzq_u8, vld1q_u8};
         let ptr = tags.0.as_ptr();
@@ -159,7 +167,8 @@ pub fn empty_slot_mask64(tags: &TagLine) -> u64 {
 
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
-unsafe fn neon_movemask_u8(cmp: core::arch::aarch64::uint8x16_t) -> u64 {
+fn neon_movemask_u8(cmp: core::arch::aarch64::uint8x16_t) -> u64 {
+    // SAFETY: NEON is baseline on aarch64; all operations are pure register-to-register intrinsics.
     unsafe {
         use core::arch::aarch64::{vaddv_u8, vandq_u8, vextq_u8, vreinterpretq_u8_u64};
         const BIT_WEIGHTS: u64 = 0x8040_2010_0804_0201;

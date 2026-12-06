@@ -1,3 +1,3 @@
-pub mod client;
-pub mod http;
-pub mod sync;
+mod client;
+mod http;
+pub(super) mod sync;

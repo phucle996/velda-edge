@@ -12,7 +12,7 @@ use crate::pre_upstream::rate_limit::providers::clickhouse::{
 };
 use crate::pre_upstream::rate_limit::validation::{FallbackBehavior, RateLimitConfig};
 
-pub async fn run_sot_sync_loop(
+pub(crate) async fn run_sot_sync_loop(
     etp: Arc<ClickHouseEtp>,
     arena: Arc<RateLimitArena>,
     config: RateLimitConfig,

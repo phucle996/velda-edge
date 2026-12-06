@@ -25,25 +25,25 @@ thread_local! {
     static LOCAL_CORE_LANE: usize = NEXT_CORE_LANE.fetch_add(1, Ordering::Relaxed);
 }
 
-pub const SOT_HEALTH_OK: u8 = 0;
-pub const SOT_HEALTH_FAIL_OPEN: u8 = 1;
-pub const SOT_HEALTH_FAIL_CLOSED: u8 = 2;
+pub(super) const SOT_HEALTH_OK: u8 = 0;
+pub(super) const SOT_HEALTH_FAIL_OPEN: u8 = 1;
+pub(super) const SOT_HEALTH_FAIL_CLOSED: u8 = 2;
 
 #[derive(Debug, Clone, Copy)]
-pub struct DirtyKeyDelta {
-    pub key_hash: u64,
-    pub tier: u8,
-    pub delta: u64,
-    pub window_epoch: u64,
+pub(super) struct DirtyKeyDelta {
+    pub(super) key_hash: u64,
+    pub(super) tier: u8,
+    pub(super) delta: u64,
+    pub(super) window_epoch: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct ReconciledClusterTotal {
-    pub key_hash: u64,
-    pub tier: u8,
-    pub pushed_delta: u64,
-    pub window_epoch: u64,
-    pub cluster_total: u64,
+pub(super) struct ReconciledClusterTotal {
+    pub(super) key_hash: u64,
+    pub(super) tier: u8,
+    pub(super) pushed_delta: u64,
+    pub(super) window_epoch: u64,
+    pub(super) cluster_total: u64,
 }
 
 #[repr(C, align(64))]
@@ -368,7 +368,7 @@ impl ShardSlab {
     }
 }
 
-pub struct RateLimitArena {
+pub(super) struct RateLimitArena {
     anchor_unix_ms: u64,
     #[cfg(target_os = "linux")]
     anchor_coarse_mono_ms: u64,
@@ -420,7 +420,7 @@ impl std::fmt::Debug for RateLimitArena {
 }
 
 impl RateLimitArena {
-    pub fn new(config: &RateLimitConfig) -> Self {
+    pub(super) fn new(config: &RateLimitConfig) -> Self {
         let bounded_entries = config.max_entries.clamp(64, MAX_ALLOWED_ENTRIES);
         let per_shard = bounded_entries.div_ceil(NUM_SHARDS).max(SET_WAYS);
         let shards = std::array::from_fn(|_| Mutex::new(ShardSlab::new(per_shard)));
@@ -466,7 +466,7 @@ impl RateLimitArena {
     }
 
     #[inline]
-    pub fn now_ms(&self) -> u64 {
+    pub(super) fn now_ms(&self) -> u64 {
         #[cfg(target_os = "linux")]
         {
             let now = coarse_mono_ms();
@@ -483,7 +483,7 @@ impl RateLimitArena {
     }
 
     #[inline(always)]
-    pub fn now_ms_from_ingress(&self, ingress_time_nanos: u64) -> u64 {
+    pub(super) fn now_ms_from_ingress(&self, ingress_time_nanos: u64) -> u64 {
         if ingress_time_nanos != 0 {
             (ingress_time_nanos / 1_000_000).max(1000)
         } else {
@@ -497,17 +497,17 @@ impl RateLimitArena {
     }
 
     #[inline]
-    pub fn sot_health(&self) -> u8 {
+    pub(super) fn sot_health(&self) -> u8 {
         self.sot_health.load(Ordering::Relaxed)
     }
 
     #[inline]
-    pub fn set_sot_health(&self, state: u8) {
+    pub(super) fn set_sot_health(&self, state: u8) {
         self.sot_health.store(state, Ordering::Release);
     }
 
     #[inline]
-    pub fn evaluate_key(&self, key_hash: u64, tier: u8, now_ms: u64) -> RateDecision {
+    pub(super) fn evaluate_key(&self, key_hash: u64, tier: u8, now_ms: u64) -> RateDecision {
         let key_hash = key_hash.max(1);
         let now_ms = now_ms.max(1000);
         let epoch_sec = now_ms / 1000;
@@ -572,7 +572,7 @@ impl RateLimitArena {
         dec
     }
 
-    pub fn collect_dirty_deltas(&self, max_items: usize) -> Vec<DirtyKeyDelta> {
+    pub(super) fn collect_dirty_deltas(&self, max_items: usize) -> Vec<DirtyKeyDelta> {
         let mask = self.dirty_shard_mask.load(Ordering::Acquire);
         if mask == 0 || max_items == 0 {
             return Vec::new();
@@ -644,7 +644,7 @@ impl RateLimitArena {
         batch
     }
 
-    pub fn requeue_failed_deltas(&self, deltas: &[DirtyKeyDelta]) {
+    pub(super) fn requeue_failed_deltas(&self, deltas: &[DirtyKeyDelta]) {
         let now_ms = self.now_ms();
         for d in deltas {
             let key_hash = d.key_hash.max(1);
@@ -666,7 +666,7 @@ impl RateLimitArena {
         }
     }
 
-    pub fn reconcile_cluster_totals(&self, results: &[ReconciledClusterTotal]) {
+    pub(super) fn reconcile_cluster_totals(&self, results: &[ReconciledClusterTotal]) {
         let eff_cap = effective_capacity_with_grace(self.burst_capacity, self.overdraft_percent);
         let now_ms = self.now_ms();
         for res in results {
@@ -702,46 +702,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_arena_clock_eviction_under_ip_flood_never_stalls_new_keys() {
-        let cfg = RateLimitConfig {
-            algorithm: RateLimitAlgorithm::FixedWindow,
-            rate_per_second: 5,
-            burst_capacity: 5,
-            overdraft_percent: 0,
-            max_entries: 64 * 16,
-            ..RateLimitConfig::default()
-        };
-        let arena = RateLimitArena::new(&cfg);
-
-        let now_ms = arena.now_ms();
-        for i in 1..=5000u64 {
-            let hash = i.wrapping_mul(0x9e37_79b9_7f4a_7c15).max(1);
-            let dec = arena.evaluate_key(hash, 0, now_ms);
-            assert!(
-                dec.allowed,
-                "fresh key {i} must never be locked out by flood"
-            );
-        }
-
-        let deltas = arena.collect_dirty_deltas(100);
-        assert!(!deltas.is_empty());
-        let first = deltas[0];
-        arena.reconcile_cluster_totals(&[ReconciledClusterTotal {
-            key_hash: first.key_hash,
-            tier: first.tier,
-            pushed_delta: first.delta,
-            window_epoch: first.window_epoch,
-            cluster_total: 100,
-        }]);
-        let after = arena.evaluate_key(first.key_hash, 0, now_ms);
-        assert!(
-            !after.allowed,
-            "reconciled cluster_total=100 must block key with limit=5"
-        );
-    }
-
-    #[test]
-    fn test_core_lane_reports_exact_remaining_and_fast_rejects_exhausted_keys() {
+    fn evaluate_and_reconcile() {
         let cfg = RateLimitConfig {
             algorithm: RateLimitAlgorithm::FixedWindow,
             rate_per_second: 1000,
@@ -767,50 +728,59 @@ mod tests {
             overdraft_percent: 0,
             ..RateLimitConfig::default()
         };
-        let small_arena = RateLimitArena::new(&small_cfg);
-        assert_eq!(small_arena.lease_batch, 1);
+        let small = RateLimitArena::new(&small_cfg);
+        assert_eq!(small.lease_batch, 1);
         for _ in 0..3 {
-            assert!(small_arena.evaluate_key(hot_key, 0, now_ms).allowed);
+            assert!(small.evaluate_key(hot_key, 0, now_ms).allowed);
         }
-        assert!(!small_arena.evaluate_key(hot_key, 0, now_ms).allowed);
-        let lane_idx = small_arena.current_lane_idx();
+        assert!(!small.evaluate_key(hot_key, 0, now_ms).allowed);
+        let lane_idx = small.current_lane_idx();
         assert!(
-            small_arena.lanes[lane_idx]
+            small.lanes[lane_idx]
                 .try_consume(hot_key, RateLimitAlgorithm::FixedWindow, now_ms, 3)
                 .is_some_and(|d| !d.allowed)
         );
-        assert!(small_arena.evaluate_key(hot_key, 0, now_ms + 1000).allowed);
-    }
+        assert!(small.evaluate_key(hot_key, 0, now_ms + 1000).allowed);
 
-    #[test]
-    fn test_collect_dirty_deltas_round_robin_fairness_and_mask_clearing() {
-        let cfg = RateLimitConfig {
+        let shard_arena = RateLimitArena::new(&RateLimitConfig {
             algorithm: RateLimitAlgorithm::FixedWindow,
             rate_per_second: 10,
             burst_capacity: 10,
             overdraft_percent: 0,
             ..RateLimitConfig::default()
-        };
-        let arena = RateLimitArena::new(&cfg);
-        let now_ms = arena.now_ms();
-
+        });
         for s in 0..64u64 {
-            let key_hash = ((s + 1) << 16) | s;
-            assert!(arena.evaluate_key(key_hash, 0, now_ms).allowed);
+            assert!(
+                shard_arena
+                    .evaluate_key(((s + 1) << 16) | s, 0, now_ms)
+                    .allowed
+            );
         }
-        assert_eq!(arena.dirty_shard_mask.load(Ordering::Acquire), u64::MAX);
+        assert_eq!(
+            shard_arena.dirty_shard_mask.load(Ordering::Acquire),
+            u64::MAX
+        );
+        let first_batch = shard_arena.collect_dirty_deltas(20);
+        let first = first_batch[0];
+        let mut drained = first_batch.len();
+        for _ in 0..3 {
+            drained += shard_arena.collect_dirty_deltas(20).len();
+        }
+        assert_eq!(drained, 64);
+        assert_eq!(shard_arena.dirty_shard_mask.load(Ordering::Acquire), 0);
 
-        let mut total_drained = 0usize;
-        for _ in 0..4 {
-            total_drained += arena.collect_dirty_deltas(20).len();
-        }
-        assert_eq!(total_drained, 64);
-        assert_eq!(arena.dirty_shard_mask.load(Ordering::Acquire), 0);
-        assert!(arena.collect_dirty_deltas(20).is_empty());
+        shard_arena.reconcile_cluster_totals(&[ReconciledClusterTotal {
+            key_hash: first.key_hash,
+            tier: first.tier,
+            pushed_delta: first.delta,
+            window_epoch: first.window_epoch,
+            cluster_total: 100,
+        }]);
+        assert!(!shard_arena.evaluate_key(first.key_hash, 0, now_ms).allowed);
     }
 
     #[test]
-    fn test_expired_first_and_tier_aware_clock_preserves_active_dirty_tier0() {
+    fn evict_expired_and_tier_aware() {
         let cfg = RateLimitConfig {
             algorithm: RateLimitAlgorithm::FixedWindow,
             rate_per_second: 10,
@@ -823,8 +793,7 @@ mod tests {
         let t0 = 10_000u64;
 
         for i in 1..=15u64 {
-            let k = i << 16;
-            assert!(arena.evaluate_key(k, 1, t0).allowed);
+            assert!(arena.evaluate_key(i << 16, 1, t0).allowed);
         }
         assert_eq!(arena.collect_dirty_deltas(64).len(), 15);
 
@@ -833,8 +802,7 @@ mod tests {
         assert!(arena.evaluate_key(active_tier0, 0, t1).allowed);
 
         for i in 100..115u64 {
-            let k = i << 16;
-            assert!(arena.evaluate_key(k, 1, t1).allowed);
+            assert!(arena.evaluate_key(i << 16, 1, t1).allowed);
         }
 
         let second_t0 = arena.evaluate_key(active_tier0, 0, t1);

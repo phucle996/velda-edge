@@ -3,6 +3,9 @@ use std::fmt::Write as _;
 use velda_core::lut::decimal::{DIGIT_PAIRS, fast_write_u64_ptr};
 use velda_core::request_id::format_hex_16;
 
+/// # Safety
+/// `src` must be valid for reads of `len` bytes, `dst` must be valid for writes of `len` bytes,
+/// and the two memory regions must not overlap.
 #[inline(always)]
 pub(crate) unsafe fn simd_copy_nonoverlapping(src: *const u8, dst: *mut u8, len: usize) {
     if len == 0 {
@@ -11,6 +14,7 @@ pub(crate) unsafe fn simd_copy_nonoverlapping(src: *const u8, dst: *mut u8, len:
 
     if len < 8 {
         if len >= 4 {
+            // SAFETY: Caller guarantees `src`/`dst` are valid and non-overlapping for `len >= 4`.
             unsafe {
                 let head = core::ptr::read_unaligned(src as *const u32);
                 let tail = core::ptr::read_unaligned(src.add(len - 4) as *const u32);
@@ -18,6 +22,7 @@ pub(crate) unsafe fn simd_copy_nonoverlapping(src: *const u8, dst: *mut u8, len:
                 core::ptr::write_unaligned(dst.add(len - 4) as *mut u32, tail);
             }
         } else if len >= 2 {
+            // SAFETY: Caller guarantees `src`/`dst` are valid and non-overlapping for `len >= 2`.
             unsafe {
                 let head = core::ptr::read_unaligned(src as *const u16);
                 let tail = core::ptr::read_unaligned(src.add(len - 2) as *const u16);
@@ -25,6 +30,7 @@ pub(crate) unsafe fn simd_copy_nonoverlapping(src: *const u8, dst: *mut u8, len:
                 core::ptr::write_unaligned(dst.add(len - 2) as *mut u16, tail);
             }
         } else {
+            // SAFETY: Caller guarantees `src`/`dst` are valid for `len == 1`.
             unsafe {
                 *dst = *src;
             }
@@ -33,6 +39,7 @@ pub(crate) unsafe fn simd_copy_nonoverlapping(src: *const u8, dst: *mut u8, len:
     }
 
     if len <= 16 {
+        // SAFETY: Caller guarantees `src`/`dst` are valid and non-overlapping for `8 <= len <= 16`.
         unsafe {
             let head = core::ptr::read_unaligned(src as *const u64);
             let tail = core::ptr::read_unaligned(src.add(len - 8) as *const u64);
@@ -43,6 +50,7 @@ pub(crate) unsafe fn simd_copy_nonoverlapping(src: *const u8, dst: *mut u8, len:
     }
 
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    // SAFETY: `avx2` is enabled at compile time; `src`/`dst` are valid and non-overlapping for `len > 16`.
     unsafe {
         use core::arch::x86_64::*;
         if len <= 32 {
@@ -65,6 +73,7 @@ pub(crate) unsafe fn simd_copy_nonoverlapping(src: *const u8, dst: *mut u8, len:
     }
 
     #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+    // SAFETY: SSE2 is baseline on x86_64; `src`/`dst` are valid and non-overlapping for `len > 16`.
     unsafe {
         use core::arch::x86_64::*;
         if len <= 32 {
@@ -87,6 +96,7 @@ pub(crate) unsafe fn simd_copy_nonoverlapping(src: *const u8, dst: *mut u8, len:
     }
 
     #[cfg(target_arch = "aarch64")]
+    // SAFETY: NEON is baseline on aarch64; `src`/`dst` are valid and non-overlapping for `len > 16`.
     unsafe {
         use core::arch::aarch64::*;
         if len <= 32 {
@@ -109,6 +119,7 @@ pub(crate) unsafe fn simd_copy_nonoverlapping(src: *const u8, dst: *mut u8, len:
     }
 
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    // SAFETY: Caller guarantees `src`/`dst` are valid and non-overlapping for `len` bytes.
     unsafe {
         core::ptr::copy_nonoverlapping(src, dst, len);
     }
@@ -220,7 +231,7 @@ impl<'a> BakedWire<'a> {
     pub(crate) fn cleared(buf: &'a mut Vec<u8>, reserve_bytes: usize) -> Self {
         buf.clear();
         if buf.capacity() < reserve_bytes {
-            buf.reserve(reserve_bytes.saturating_sub(buf.len()));
+            buf.reserve(reserve_bytes);
         }
         Self { buf }
     }
@@ -232,6 +243,7 @@ impl<'a> BakedWire<'a> {
         }
         self.buf.reserve(chunk.len());
         let old_len = self.buf.len();
+        // SAFETY: `reserve(chunk.len())` ensures spare capacity; `chunk` cannot alias `self.buf`.
         unsafe {
             simd_copy_nonoverlapping(
                 chunk.as_ptr(),
@@ -251,6 +263,7 @@ impl<'a> BakedWire<'a> {
     pub(crate) fn push_u64(&mut self, n: u64) {
         self.buf.reserve(20);
         let old_len = self.buf.len();
+        // SAFETY: `reserve(20)` covers max u64 decimal length (20 bytes) written by `fast_write_u64_ptr`.
         unsafe {
             let written = fast_write_u64_ptr(self.buf.as_mut_ptr().add(old_len), n);
             self.buf.set_len(old_len + written);
@@ -262,6 +275,7 @@ impl<'a> BakedWire<'a> {
         if n < 0 {
             self.buf.reserve(21);
             let old_len = self.buf.len();
+            // SAFETY: `reserve(21)` covers '-' plus max u64 decimal length (20 bytes).
             unsafe {
                 *self.buf.as_mut_ptr().add(old_len) = b'-';
                 let written =
@@ -275,24 +289,16 @@ impl<'a> BakedWire<'a> {
 
     #[inline(always)]
     pub(crate) fn push_hex16(&mut self, val: u64) {
-        self.buf.reserve(16);
-        let old_len = self.buf.len();
-        unsafe {
-            let dst = self.buf.as_mut_ptr().add(old_len) as *mut [u8; 16];
-            format_hex_16(val, &mut *dst);
-            self.buf.set_len(old_len + 16);
-        }
+        let mut tmp = [0u8; 16];
+        format_hex_16(val, &mut tmp);
+        self.push_chunk(&tmp);
     }
 
     #[inline(always)]
     pub(crate) fn push_hex64(&mut self, digest32: &[u8; 32]) {
-        self.buf.reserve(64);
-        let old_len = self.buf.len();
-        unsafe {
-            let dst = self.buf.as_mut_ptr().add(old_len) as *mut [u8; 64];
-            format_hex64(digest32, &mut *dst);
-            self.buf.set_len(old_len + 64);
-        }
+        let mut tmp = [0u8; 64];
+        format_hex64(digest32, &mut tmp);
+        self.push_chunk(&tmp);
     }
 
     #[inline]
@@ -342,15 +348,10 @@ impl<'a> BakedWire<'a> {
             end <= self.buf.len(),
             "BakedWire patch_bytes_at out of bounds"
         );
+        // SAFETY: `offset + src.len() <= self.buf.len()` verified above; `src` cannot alias `self.buf`.
         unsafe {
             simd_copy_nonoverlapping(src.as_ptr(), self.buf.as_mut_ptr().add(offset), src.len());
         }
-    }
-
-    #[cfg(test)]
-    #[inline(always)]
-    pub(crate) fn as_slice(&self) -> &[u8] {
-        self.buf.as_slice()
     }
 
     #[inline(always)]
@@ -422,10 +423,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_simd_copy_all_sizes_exact() {
+    fn simd_copy() {
         let src: Vec<u8> = (0..260u16).map(|i| (i % 251) as u8).collect();
         for len in 0..=160 {
             let mut dst = vec![0xAAu8; len + 16];
+            // SAFETY: `src` and `dst` are separate allocations of at least `len` bytes.
             unsafe {
                 simd_copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr(), len);
             }
@@ -438,7 +440,7 @@ mod tests {
     }
 
     #[test]
-    fn test_format_hex64_and_amz_timestamps() {
+    fn format_hex_and_amz() {
         let mut digest = [0u8; 32];
         for (i, b) in digest.iter_mut().enumerate() {
             *b = (i as u8).wrapping_mul(17).wrapping_add(5);
@@ -454,25 +456,27 @@ mod tests {
     }
 
     #[test]
-    fn test_baked_wire_chunks_patch_and_const_pg_frames() {
+    fn baked_wire_and_pg_frames() {
         let mut buf = Vec::new();
-        let mut w = BakedWire::cleared(&mut buf, 128);
-        w.push_chunk(b"{\"pk\":\"");
-        w.push_json_escaped_str("a\"b\\c");
-        w.push_chunk(b"\",\"hash\":\"");
-        let hash_slot = w.alloc_slot(16);
-        w.push_chunk(b"\",\"delta\":");
-        w.push_i64(-42);
-        w.push_chunk(b",\"cnt\":");
-        w.push_u64(987654);
-        w.push_byte(b'}');
+        {
+            let mut w = BakedWire::cleared(&mut buf, 128);
+            w.push_chunk(b"{\"pk\":\"");
+            w.push_json_escaped_str("a\"b\\c");
+            w.push_chunk(b"\",\"hash\":\"");
+            let hash_slot = w.alloc_slot(16);
+            w.push_chunk(b"\",\"delta\":");
+            w.push_i64(-42);
+            w.push_chunk(b",\"cnt\":");
+            w.push_u64(987654);
+            w.push_byte(b'}');
 
-        let mut hex = [0u8; 16];
-        format_hex_16(0x0123_4567_89ab_cdef, &mut hex);
-        w.patch_bytes_at(hash_slot, &hex);
+            let mut hex = [0u8; 16];
+            format_hex_16(0x0123_4567_89ab_cdef, &mut hex);
+            w.patch_bytes_at(hash_slot, &hex);
+        }
 
         assert_eq!(
-            std::str::from_utf8(w.as_slice()).unwrap(),
+            std::str::from_utf8(&buf).unwrap(),
             r#"{"pk":"a\"b\\c","hash":"0123456789abcdef","delta":-42,"cnt":987654}"#
         );
 

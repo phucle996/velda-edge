@@ -14,7 +14,7 @@ use crate::error::PluginError;
 
 const MAX_RESP_BYTES: usize = 1024 * 1024;
 
-pub async fn fetch_keys(
+pub(super) async fn fetch_keys(
     s3: &Arc<S3Etp>,
     object_key_opt: Option<&str>,
     default_alg: Option<JwtAlgorithm>,

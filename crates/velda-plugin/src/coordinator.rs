@@ -6,14 +6,14 @@ use crate::factory::LoadedPlugin;
 use crate::task::{TaskHandle, select_lightest_handle};
 
 pub struct RunningPluginTask {
-    pub stop_tx: watch::Sender<bool>,
-    pub join: tokio::task::JoinHandle<()>,
+    stop_tx: watch::Sender<bool>,
+    join: tokio::task::JoinHandle<()>,
 }
 
 pub struct PluginTaskState {
-    pub supervisor_fp: Vec<(String, u64)>,
-    pub supervisor_tasks: Vec<RunningPluginTask>,
-    pub shadow_tasks: Vec<RunningPluginTask>,
+    supervisor_fp: Vec<(String, u64)>,
+    supervisor_tasks: Vec<RunningPluginTask>,
+    shadow_tasks: Vec<RunningPluginTask>,
 }
 
 #[inline]
@@ -69,11 +69,12 @@ pub async fn reconcile_plugin_tasks(
 
     desired_shadow.sort_by_key(|p| std::cmp::Reverse(p.task_weight()));
     for plugin in desired_shadow {
-        if let Some(target) = select_lightest_handle(shadow) {
-            let (stop_tx, stop_rx) = watch::channel(false);
-            if let Some(join) = plugin.clone().spawn_task(target, stop_rx) {
-                state.shadow_tasks.push(RunningPluginTask { stop_tx, join });
-            }
+        let Some(target) = select_lightest_handle(shadow) else {
+            continue;
+        };
+        let (stop_tx, stop_rx) = watch::channel(false);
+        if let Some(join) = plugin.clone().spawn_task(target, stop_rx) {
+            state.shadow_tasks.push(RunningPluginTask { stop_tx, join });
         }
     }
 }

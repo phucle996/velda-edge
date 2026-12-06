@@ -7,7 +7,7 @@ use super::super::cache::ColdOutcome;
 use super::http::{build_kv_full_key, send_and_read_http1, sha256_hex_string, sign_sigv4};
 use super::record::eval_record_bytes;
 
-pub async fn lookup(
+pub(super) async fn lookup(
     s3: &Arc<S3Etp>,
     key_prefix: &str,
     key_hex: &[u8; 64],
@@ -22,7 +22,7 @@ pub async fn lookup(
 
     let empty_sha256 = sha256_hex_string(b"");
     let now = velda_core::clock::coarse_sec();
-    let (amz_date, _) = crate::wire_baked::format_amz_timestamps_bytes(now);
+    let (_, amz_date) = crate::wire_baked::format_amz_timestamps_bytes(now);
     let amz_date_str = String::from_utf8_lossy(&amz_date);
 
     let token_canon = s3

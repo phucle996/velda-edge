@@ -5,7 +5,7 @@ use velda_etp::gcp_memorystore::GcpMemorystoreEtp;
 use super::super::cache::ColdOutcome;
 use super::resp_kv::{RespBackendRef, lookup_resp};
 
-pub async fn lookup(
+pub(super) async fn lookup(
     etp: &GcpMemorystoreEtp,
     key_prefix: &str,
     key_hex: &[u8; 64],

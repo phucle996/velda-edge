@@ -8,7 +8,7 @@ use super::cluster::push_cluster;
 use super::standalone::push_standalone;
 use crate::pre_upstream::rate_limit::arena::{DirtyKeyDelta, ReconciledClusterTotal};
 
-pub async fn push_and_read_totals(
+pub(super) async fn push_and_read_totals(
     etp: &Arc<AwsElastiCacheEtp>,
     key_prefix: &str,
     deltas: &[DirtyKeyDelta],

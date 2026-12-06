@@ -32,7 +32,7 @@ pub struct ApiMeteringPlugin {
     pub id: String,
     pub config: ApiMeteringConfig,
     pub state: Arc<ShardedMeteringState>,
-    pub provider: OnceLock<ApiMeteringProvider>,
+    provider: OnceLock<ApiMeteringProvider>,
     compiled_tiers: Box<[CompiledTier]>,
     default_tier_idx: usize,
 }
@@ -178,7 +178,7 @@ impl PreUpstreamPlugin for ApiMeteringPlugin {
         let now_instant = if tier.has_token_bucket {
             Instant::now()
         } else {
-            self.state.start_instant()
+            self.state.start_instant
         };
 
         match self.state.evaluate_chain_compiled(

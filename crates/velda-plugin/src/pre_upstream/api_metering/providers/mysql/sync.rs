@@ -9,7 +9,7 @@ use crate::pre_upstream::api_metering::algorithm::ShardedMeteringState;
 use crate::pre_upstream::api_metering::providers::mysql::client::flush_deltas;
 use crate::pre_upstream::api_metering::providers::mysql::schema::ensure_table;
 
-pub async fn run_shadow_sync(
+pub(crate) async fn run_shadow_sync(
     etp: Arc<MysqlEtp>,
     state: Arc<ShardedMeteringState>,
     sync_interval_ms: u64,

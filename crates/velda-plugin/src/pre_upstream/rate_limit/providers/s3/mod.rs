@@ -1,4 +1,4 @@
-pub mod client;
-pub mod http;
-pub mod sigv4;
-pub mod sync;
+mod client;
+mod http;
+mod sigv4;
+pub(super) mod sync;

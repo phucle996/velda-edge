@@ -65,7 +65,10 @@ fn decode_response(
     serde_json::from_slice::<OktaResponsePayload>(payload).ok()
 }
 
-pub async fn execute(okta: &OktaEtp, call: &IntrospectionCall<'_>) -> (Option<u64>, ColdOutcome) {
+pub(in super::super) async fn execute(
+    okta: &OktaEtp,
+    call: &IntrospectionCall<'_>,
+) -> (Option<u64>, ColdOutcome) {
     let Ok((_path, status, payload)) = request_raw(okta, call.params, call.token).await else {
         return (None, ColdOutcome::Unavailable);
     };
@@ -83,7 +86,7 @@ pub async fn execute(okta: &OktaEtp, call: &IntrospectionCall<'_>) -> (Option<u6
     (exp_opt, outcome)
 }
 
-pub async fn revalidate(okta: &OktaEtp, call: &IntrospectionCall<'_>) {
+pub(in super::super) async fn revalidate(okta: &OktaEtp, call: &IntrospectionCall<'_>) {
     let Ok((_path, status, payload)) = request_raw(okta, call.params, call.token).await else {
         call.cache
             .finish_revalidation_on_lane(call.target_lane, call.fp);

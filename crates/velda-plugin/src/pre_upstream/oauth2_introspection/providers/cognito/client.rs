@@ -11,7 +11,7 @@ use crate::error::PluginError;
 const DEFAULT_PATH: &str = "/oauth2/userInfo";
 const MAX_RESP_BYTES: usize = 64 * 1024;
 
-pub async fn request_raw(
+pub(super) async fn request_raw(
     cognito: &CognitoEtp,
     params: &IntrospectionCallParams,
     token: &str,

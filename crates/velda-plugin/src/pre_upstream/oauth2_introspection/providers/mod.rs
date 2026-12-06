@@ -9,18 +9,18 @@ use velda_etp::{EtpBackend, EtpInstance};
 use super::cache::{ColdOutcome, IntrospectionCache};
 use crate::error::PluginError;
 
-pub mod auth0;
-pub mod authelia;
-pub mod cognito;
-pub mod entra_id;
-pub mod hydra;
-pub mod keycloak;
-pub mod oidc;
-pub mod okta;
-pub mod vault;
+mod auth0;
+mod authelia;
+mod cognito;
+mod entra_id;
+mod hydra;
+mod keycloak;
+mod oidc;
+mod okta;
+mod vault;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuthMethod {
+pub(super) enum AuthMethod {
     Basic,
     Post,
     None,
@@ -28,7 +28,7 @@ pub enum AuthMethod {
 
 impl AuthMethod {
     #[inline]
-    pub fn from_validated(s: &str) -> Self {
+    pub(super) fn from_validated(s: &str) -> Self {
         match s {
             "client_secret_post" => Self::Post,
             "none" => Self::None,
@@ -38,13 +38,13 @@ impl AuthMethod {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct PrebakedClientAuth {
-    pub basic_header_line: Option<Box<str>>,
-    pub post_creds_suffix: Option<Box<str>>,
+pub(super) struct PrebakedClientAuth {
+    basic_header_line: Option<Box<str>>,
+    post_creds_suffix: Option<Box<str>>,
 }
 
 #[derive(Debug, Clone)]
-pub struct IntrospectionCallParams {
+pub(super) struct IntrospectionCallParams {
     pub path_override: Option<Box<str>>,
     pub client_id: Option<Box<str>>,
     pub client_secret: Option<Box<str>>,
@@ -56,21 +56,21 @@ pub struct IntrospectionCallParams {
 
 impl IntrospectionCallParams {
     #[inline(always)]
-    pub fn prebaked_basic_header(&self) -> Option<&str> {
+    fn prebaked_basic_header(&self) -> Option<&str> {
         self.prebaked_auth
             .get()
             .and_then(|a| a.basic_header_line.as_deref())
     }
 
     #[inline(always)]
-    pub fn prebaked_post_suffix(&self) -> Option<&str> {
+    fn prebaked_post_suffix(&self) -> Option<&str> {
         self.prebaked_auth
             .get()
             .and_then(|a| a.post_creds_suffix.as_deref())
     }
 }
 
-pub struct IntrospectionCall<'a> {
+pub(super) struct IntrospectionCall<'a> {
     pub backend: &'a EtpBackend,
     pub params: &'a IntrospectionCallParams,
     pub cache: &'a IntrospectionCache,
@@ -82,7 +82,7 @@ pub struct IntrospectionCall<'a> {
 }
 
 #[inline]
-pub fn is_supported_oauth2_etp(backend: &EtpBackend) -> bool {
+fn is_supported_oauth2_etp(backend: &EtpBackend) -> bool {
     matches!(
         backend,
         EtpBackend::Keycloak(_)
@@ -97,7 +97,7 @@ pub fn is_supported_oauth2_etp(backend: &EtpBackend) -> bool {
     )
 }
 
-pub fn validate_attached_etp(
+pub(super) fn validate_attached_etp(
     plugin_id: &str,
     etp: &EtpInstance,
     params: &IntrospectionCallParams,
@@ -214,7 +214,7 @@ fn append_url_encoded(out: &mut String, input: &str) {
     }
 }
 
-pub async fn execute(call: &IntrospectionCall<'_>) -> (Option<u64>, ColdOutcome) {
+pub(super) async fn execute(call: &IntrospectionCall<'_>) -> (Option<u64>, ColdOutcome) {
     match call.backend {
         EtpBackend::Keycloak(pool) => keycloak::execute(pool, call).await,
         EtpBackend::Hydra(pool) => hydra::execute(pool, call).await,
@@ -229,7 +229,7 @@ pub async fn execute(call: &IntrospectionCall<'_>) -> (Option<u64>, ColdOutcome)
     }
 }
 
-pub async fn revalidate(call: &IntrospectionCall<'_>) {
+pub(super) async fn revalidate(call: &IntrospectionCall<'_>) {
     match call.backend {
         EtpBackend::Keycloak(pool) => keycloak::revalidate(pool, call).await,
         EtpBackend::Hydra(pool) => hydra::revalidate(pool, call).await,

@@ -7,7 +7,7 @@ use super::codec::{BatchReplyOutcome, encode_hincrby_batch, send_hincrby_on_leas
 
 const MAX_CLUSTER_REDIRECTS: usize = 2;
 
-pub async fn flush_deltas(
+pub(super) async fn flush_deltas(
     etp: &Arc<GcpMemorystoreEtp>,
     key: &str,
     deltas: &[(u64, i64)],

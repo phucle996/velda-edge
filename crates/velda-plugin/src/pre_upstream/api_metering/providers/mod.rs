@@ -1,12 +1,12 @@
-pub mod aws_elasticache;
-pub mod dragonfly;
-pub mod dynamodb;
-pub mod gcp_memorystore;
-pub mod mysql;
-pub mod postgres;
-pub mod redis;
-pub mod upstash;
-pub mod valkey;
+mod aws_elasticache;
+mod dragonfly;
+mod dynamodb;
+mod gcp_memorystore;
+mod mysql;
+mod postgres;
+mod redis;
+mod upstash;
+mod valkey;
 
 use std::sync::Arc;
 
@@ -26,7 +26,7 @@ use crate::error::PluginError;
 use crate::pre_upstream::api_metering::algorithm::ShardedMeteringState;
 
 #[derive(Debug, Clone)]
-pub enum ApiMeteringProvider {
+pub(super) enum ApiMeteringProvider {
     Redis(Arc<RedisEtp>),
     Valkey(Arc<ValkeyEtp>),
     Dragonfly(Arc<DragonflyEtp>),
@@ -38,7 +38,7 @@ pub enum ApiMeteringProvider {
     DynamoDb(Arc<DynamoDbEtp>),
 }
 
-pub fn from_etp_instance(
+pub(super) fn from_etp_instance(
     plugin_id: &str,
     etp_id: Option<&str>,
     instance: &EtpInstance,
@@ -66,7 +66,7 @@ pub fn from_etp_instance(
     }
 }
 
-pub async fn run_sync_loop(
+pub(super) async fn run_sync_loop(
     provider: ApiMeteringProvider,
     state: Arc<ShardedMeteringState>,
     sync_interval_ms: u64,

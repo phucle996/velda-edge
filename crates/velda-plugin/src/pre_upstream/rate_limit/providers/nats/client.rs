@@ -179,7 +179,7 @@ impl NatsReader {
     }
 }
 
-pub async fn push_and_read_totals(
+pub(super) async fn push_and_read_totals(
     etp: &Arc<NatsEtp>,
     key_prefix: &str,
     deltas: &[DirtyKeyDelta],

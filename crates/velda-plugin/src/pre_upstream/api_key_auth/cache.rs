@@ -11,11 +11,11 @@ use crate::pre_upstream::jwt_auth::simd::{
     GROUP_WIDTH, TagLine, empty_slot_mask64, match_tag7_mask64, prefetch_bucket_l3,
 };
 
-pub const MAX_HOT_L3_TOTAL_BYTES: usize = 4 * 1024 * 1024;
+const MAX_HOT_L3_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 
-pub const MAX_COLD_DRAM_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+const MAX_COLD_DRAM_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 
-pub const COLD_DRAM_MEMORY_PERCENT: usize = 2;
+const COLD_DRAM_MEMORY_PERCENT: usize = 2;
 
 const TAG_HASH_MASK: u8 = 0x7F;
 const TAG_REJECT_BIT: u8 = 0x80;
@@ -25,7 +25,7 @@ const FLAG_UNAUTHORIZED: u8 = 0x04;
 const FLAG_REVALIDATING: u8 = 0x80;
 
 #[inline]
-pub const fn compute_stale_refresh_secs(cache_ttl_secs: u64) -> u64 {
+const fn compute_stale_refresh_secs(cache_ttl_secs: u64) -> u64 {
     if cache_ttl_secs <= 3 {
         0
     } else {
@@ -41,7 +41,7 @@ pub const fn compute_stale_refresh_secs(cache_ttl_secs: u64) -> u64 {
 }
 
 #[inline]
-pub const fn max_cold_dram_bytes_for(total_memory_bytes: usize) -> usize {
+const fn max_cold_dram_bytes_for(total_memory_bytes: usize) -> usize {
     let pct = (total_memory_bytes / 100).saturating_mul(COLD_DRAM_MEMORY_PERCENT);
     if pct > MAX_COLD_DRAM_TOTAL_BYTES {
         MAX_COLD_DRAM_TOTAL_BYTES
@@ -51,7 +51,7 @@ pub const fn max_cold_dram_bytes_for(total_memory_bytes: usize) -> usize {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CacheLookupKind {
+pub(super) enum CacheLookupKind {
     Miss,
     Hit,
     Stale,
@@ -59,7 +59,7 @@ pub enum CacheLookupKind {
 }
 
 #[derive(Clone, Debug)]
-pub enum ColdOutcome {
+pub(super) enum ColdOutcome {
     Allow(Option<SharedInjectedHeaders>),
     Unauthorized,
     Unavailable,
@@ -422,7 +422,7 @@ fn count_cpulist(raw: &str) -> usize {
 }
 
 #[repr(C, align(64))]
-pub struct ApiKeyCache {
+pub(super) struct ApiKeyCache {
     boot_salt: [u8; 32],
     lanes: Option<Box<[CoreCacheLane]>>,
     cache_ttl_secs: u32,
@@ -443,7 +443,7 @@ const _: () = assert!(std::mem::align_of::<CoreCacheLane>() == 64);
 const _: () = assert!(std::mem::size_of::<CoreCacheLane>().is_multiple_of(64));
 
 impl ApiKeyCache {
-    pub fn new(
+    pub(super) fn new(
         cache_ttl_secs: u64,
         negative_ttl_secs: u64,
         slots_per_core: usize,
@@ -461,7 +461,7 @@ impl ApiKeyCache {
         )
     }
 
-    pub fn hardware_sized(
+    fn hardware_sized(
         lane_count: usize,
         total_memory_bytes: usize,
         cache_ttl_secs: u64,
@@ -499,7 +499,7 @@ impl ApiKeyCache {
         )
     }
 
-    pub fn with_tier_sizes(
+    fn with_tier_sizes(
         lane_count: usize,
         hot_groups_per_core: usize,
         cold_groups_per_core: usize,
@@ -564,32 +564,27 @@ impl ApiKeyCache {
     }
 
     #[inline(always)]
-    pub const fn is_enabled(&self) -> bool {
+    pub(super) const fn is_enabled(&self) -> bool {
         self.enabled != 0
     }
 
     #[inline(always)]
-    pub const fn positive_ttl_secs(&self) -> u64 {
-        self.cache_ttl_secs as u64
-    }
-
-    #[inline(always)]
-    pub fn current_lane_idx(&self) -> usize {
+    pub(super) fn current_lane_idx(&self) -> usize {
         current_worker_lane() & (self.lane_mask as usize)
     }
 
     #[inline(always)]
-    pub fn prefetch_control_header(&self) {
+    pub(super) fn prefetch_control_header(&self) {
         prefetch_bucket_l3(self as *const Self as *const u8);
     }
 
     #[inline]
-    pub fn hash_key(&self, raw: &[u8]) -> (u128, u8) {
+    pub(super) fn hash_key(&self, raw: &[u8]) -> (u128, u8) {
         hash_key_salted(&self.boot_salt, raw)
     }
 
     #[inline(always)]
-    pub fn prefetch_bucket_on_lane(&self, lane_idx: usize, fp: u128) {
+    pub(super) fn prefetch_bucket_on_lane(&self, lane_idx: usize, fp: u128) {
         let Some(lanes) = self.lanes.as_deref() else {
             return;
         };
@@ -604,21 +599,7 @@ impl ApiKeyCache {
     }
 
     #[inline]
-    pub fn lookup_and_apply<F>(
-        &self,
-        fp: u128,
-        tag7: u8,
-        now_epoch: u64,
-        apply: F,
-    ) -> CacheLookupKind
-    where
-        F: FnOnce(&[(HeaderKey, HeaderValue)]),
-    {
-        self.lookup_and_apply_on_lane(self.current_lane_idx(), fp, tag7, now_epoch, apply)
-    }
-
-    #[inline]
-    pub fn lookup_and_apply_on_lane<F>(
+    pub(super) fn lookup_and_apply_on_lane<F>(
         &self,
         lane_idx: usize,
         fp: u128,
@@ -733,12 +714,7 @@ impl ApiKeyCache {
     }
 
     #[inline]
-    pub fn mark_revalidating(&self, fp: u128, tag7: u8, now_epoch: u64) -> bool {
-        self.mark_revalidating_on_lane(self.current_lane_idx(), fp, tag7, now_epoch)
-    }
-
-    #[inline]
-    pub fn mark_revalidating_on_lane(
+    pub(super) fn mark_revalidating_on_lane(
         &self,
         lane_idx: usize,
         fp: u128,
@@ -775,7 +751,7 @@ impl ApiKeyCache {
     }
 
     #[inline]
-    pub fn finish_revalidation_on_lane(&self, lane_idx: usize, fp: u128, tag7: u8) {
+    pub(super) fn finish_revalidation_on_lane(&self, lane_idx: usize, fp: u128, tag7: u8) {
         let Some(lanes) = self.lanes.as_deref() else {
             return;
         };
@@ -798,26 +774,7 @@ impl ApiKeyCache {
         }
     }
 
-    #[inline]
-    pub fn commit_outcome(
-        &self,
-        fp: u128,
-        tag7: u8,
-        record_exp: Option<u64>,
-        outcome: &ColdOutcome,
-        now_epoch: u64,
-    ) {
-        self.commit_outcome_on_lane(
-            self.current_lane_idx(),
-            fp,
-            tag7,
-            record_exp,
-            outcome,
-            now_epoch,
-        );
-    }
-
-    pub fn commit_outcome_on_lane(
+    pub(super) fn commit_outcome_on_lane(
         &self,
         lane_idx: usize,
         fp: u128,
@@ -937,45 +894,45 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn test_cache_hit_negative_anti_spray_and_stale() {
+    fn cache_lookup_and_stale() {
         let cache = ApiKeyCache::with_tier_sizes(2, 1, 1, 10, 5, true);
         let (fp, tag7) = cache.hash_key(b"secret-key-1");
         let now = 1_000_000;
-
-        let hdr_key = HeaderKey::from_static("x-tenant-id");
-        let hdrs: SharedInjectedHeaders =
-            Arc::from(vec![(hdr_key.clone(), HeaderValue::from_static("acme"))]);
+        let hdrs: SharedInjectedHeaders = Arc::from(vec![(
+            HeaderKey::from_static("x-tenant-id"),
+            HeaderValue::from_static("acme"),
+        )]);
 
         assert_eq!(
-            cache.lookup_and_apply(fp, tag7, now, |_| {}),
+            cache.lookup_and_apply_on_lane(0, fp, tag7, now, |_| {}),
             CacheLookupKind::Miss
         );
 
-        cache.commit_outcome(fp, tag7, None, &ColdOutcome::Allow(Some(hdrs)), now);
+        cache.commit_outcome_on_lane(0, fp, tag7, None, &ColdOutcome::Allow(Some(hdrs)), now);
 
         let mut seen = None;
-        let k = cache.lookup_and_apply(fp, tag7, now + 5, |pairs| {
+        let k = cache.lookup_and_apply_on_lane(0, fp, tag7, now + 5, |pairs| {
             seen = Some(pairs[0].1.to_str().unwrap().to_string());
         });
         assert_eq!(k, CacheLookupKind::Hit);
         assert_eq!(seen.as_deref(), Some("acme"));
 
         assert_eq!(
-            cache.lookup_and_apply(fp, tag7, now + 8, |_| {}),
+            cache.lookup_and_apply_on_lane(0, fp, tag7, now + 8, |_| {}),
             CacheLookupKind::Stale
         );
-        assert!(cache.mark_revalidating(fp, tag7, now + 8));
-        assert!(!cache.mark_revalidating(fp, tag7, now + 8));
+        assert!(cache.mark_revalidating_on_lane(0, fp, tag7, now + 8));
+        assert!(!cache.mark_revalidating_on_lane(0, fp, tag7, now + 8));
 
         assert_eq!(
-            cache.lookup_and_apply(fp, tag7, now + 11, |_| {}),
+            cache.lookup_and_apply_on_lane(0, fp, tag7, now + 11, |_| {}),
             CacheLookupKind::Miss
         );
 
         let (bad_fp, bad_tag) = cache.hash_key(b"bad-key");
-        cache.commit_outcome(bad_fp, bad_tag, None, &ColdOutcome::Unauthorized, now);
+        cache.commit_outcome_on_lane(0, bad_fp, bad_tag, None, &ColdOutcome::Unauthorized, now);
         assert_eq!(
-            cache.lookup_and_apply(bad_fp, bad_tag, now + 2, |_| {}),
+            cache.lookup_and_apply_on_lane(0, bad_fp, bad_tag, now + 2, |_| {}),
             CacheLookupKind::Unauthorized
         );
     }

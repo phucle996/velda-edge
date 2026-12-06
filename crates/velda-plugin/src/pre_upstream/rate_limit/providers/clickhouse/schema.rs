@@ -9,7 +9,10 @@ use super::http::{format_auth_headers, read_http1_response};
 
 pub(crate) const TABLE_NAME: &str = "velda_rate_limits";
 
-pub async fn ensure_table(etp: &Arc<ClickHouseEtp>, io_timeout: Duration) -> Result<(), EtpError> {
+pub(super) async fn ensure_table(
+    etp: &Arc<ClickHouseEtp>,
+    io_timeout: Duration,
+) -> Result<(), EtpError> {
     let db = &etp.config.database;
     let sql = format!(
         "CREATE TABLE IF NOT EXISTS {db}.{TABLE_NAME} \

@@ -1,2 +1,2 @@
-pub mod client;
-pub mod sync;
+mod client;
+pub(super) mod sync;

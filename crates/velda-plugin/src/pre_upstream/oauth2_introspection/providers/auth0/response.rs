@@ -67,7 +67,10 @@ fn decode_response(
     serde_json::from_slice::<Auth0ResponsePayload>(payload).ok()
 }
 
-pub async fn execute(auth0: &Auth0Etp, call: &IntrospectionCall<'_>) -> (Option<u64>, ColdOutcome) {
+pub(in super::super) async fn execute(
+    auth0: &Auth0Etp,
+    call: &IntrospectionCall<'_>,
+) -> (Option<u64>, ColdOutcome) {
     let Ok((status, payload, used_rfc7662)) = request_raw(auth0, call.params, call.token).await
     else {
         return (None, ColdOutcome::Unavailable);
@@ -101,7 +104,7 @@ pub async fn execute(auth0: &Auth0Etp, call: &IntrospectionCall<'_>) -> (Option<
     (exp_opt, outcome)
 }
 
-pub async fn revalidate(auth0: &Auth0Etp, call: &IntrospectionCall<'_>) {
+pub(in super::super) async fn revalidate(auth0: &Auth0Etp, call: &IntrospectionCall<'_>) {
     let Ok((status, payload, used_rfc7662)) = request_raw(auth0, call.params, call.token).await
     else {
         call.cache

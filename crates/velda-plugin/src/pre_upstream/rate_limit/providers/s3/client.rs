@@ -10,7 +10,7 @@ use super::sigv4::S3SigV4Signer;
 use crate::pre_upstream::rate_limit::arena::{DirtyKeyDelta, ReconciledClusterTotal};
 use crate::wire_baked::BakedWire;
 
-pub async fn push_and_read_totals(
+pub(super) async fn push_and_read_totals(
     etp: &Arc<S3Etp>,
     key_prefix: &str,
     deltas: &[DirtyKeyDelta],

@@ -118,7 +118,7 @@ async fn execute_mysql_select_one(
     }
 }
 
-pub async fn lookup(
+pub(super) async fn lookup(
     etp: &Arc<MysqlEtp>,
     table_name: &str,
     key_hex: &[u8; 64],

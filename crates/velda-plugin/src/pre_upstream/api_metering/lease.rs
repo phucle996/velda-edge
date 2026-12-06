@@ -2,7 +2,7 @@ use super::arena::{AccountState, LocalAccountRecord, ShardArena};
 use super::config::{CompiledTier, CompiledWindow, ExhaustedAction, QuotaAlgorithm};
 use super::window::{apply_node_window_lease, init_inline_windows, peek_node_window_capacity};
 
-pub(crate) enum LevelLeaseOutcome {
+pub(super) enum LevelLeaseOutcome {
     Ready {
         in_overage: bool,
         min_remaining: u64,
@@ -17,26 +17,26 @@ pub(crate) enum LevelLeaseOutcome {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct PendingLevelLease {
-    pub(crate) record_idx: usize,
-    pub(crate) min_remaining: u64,
-    pub(crate) min_window_idx: Option<usize>,
-    pub(crate) balance_after: i64,
-    pub(crate) in_overage: bool,
+pub(super) struct PendingLevelLease {
+    pub(super) record_idx: usize,
+    pub(super) min_remaining: u64,
+    pub(super) min_window_idx: Option<usize>,
+    pub(super) balance_after: i64,
+    pub(super) in_overage: bool,
 }
 
-pub(crate) struct RefillContext<'a> {
-    pub(crate) tier: &'a CompiledTier,
-    pub(crate) windows: &'a [CompiledWindow],
-    pub(crate) initial_balance_micro: i64,
-    pub(crate) now_sec: u64,
-    pub(crate) elapsed_ns: u64,
-    pub(crate) global_reconcile_epoch: u32,
-    pub(crate) inactivity_ttl_sec: u64,
+pub(super) struct RefillContext<'a> {
+    pub(super) tier: &'a CompiledTier,
+    pub(super) windows: &'a [CompiledWindow],
+    pub(super) initial_balance_micro: i64,
+    pub(super) now_sec: u64,
+    pub(super) elapsed_ns: u64,
+    pub(super) global_reconcile_epoch: u32,
+    pub(super) inactivity_ttl_sec: u64,
 }
 
 #[inline(always)]
-pub(crate) fn local_lease_covers_request(
+pub(super) fn local_lease_covers_request(
     rec: &LocalAccountRecord,
     windows: &[CompiledWindow],
     cost: i64,
@@ -59,7 +59,7 @@ pub(crate) fn local_lease_covers_request(
 }
 
 #[inline(always)]
-pub(crate) fn compute_local_hit_preview(
+pub(super) fn compute_local_hit_preview(
     rec: &LocalAccountRecord,
     windows: &[CompiledWindow],
     cost: i64,
@@ -82,7 +82,7 @@ pub(crate) fn compute_local_hit_preview(
 }
 
 #[inline(always)]
-pub(crate) fn commit_local_deduction(
+pub(super) fn commit_local_deduction(
     rec: &mut LocalAccountRecord,
     windows: &[CompiledWindow],
     cost: i64,
@@ -100,7 +100,7 @@ pub(crate) fn commit_local_deduction(
 
 #[cold]
 #[inline(never)]
-pub(crate) fn refill_from_node_shard(
+pub(super) fn refill_from_node_shard(
     shard: &mut ShardArena,
     rec: &mut LocalAccountRecord,
     is_new_local: bool,
@@ -156,10 +156,10 @@ pub(crate) fn refill_from_node_shard(
         if node.grace_credits_remaining >= cost {
             node.grace_credits_remaining = node.grace_credits_remaining.saturating_sub(cost);
             if let Err((win_idx, reset)) =
-                ensure_node_windows_for_single_req(node, windows, now_sec, elapsed_ns, true)
+                consume_node_windows_for_single_req(node, windows, now_sec, elapsed_ns)
             {
                 if matches!(tier.exhausted_action, ExhaustedAction::Passthrough) {
-                    return grant_overage_single(rec, node, windows, cost, now_sec, elapsed_ns);
+                    return grant_overage_single(rec, node, windows, cost, now_sec);
                 }
                 return LevelLeaseOutcome::Exhausted {
                     action: tier.exhausted_action,
@@ -178,7 +178,7 @@ pub(crate) fn refill_from_node_shard(
             };
         }
         if matches!(tier.exhausted_action, ExhaustedAction::Passthrough) {
-            return grant_overage_single(rec, node, windows, cost, now_sec, elapsed_ns);
+            return grant_overage_single(rec, node, windows, cost, now_sec);
         }
         return LevelLeaseOutcome::Exhausted {
             action: tier.exhausted_action,
@@ -219,7 +219,7 @@ pub(crate) fn refill_from_node_shard(
 
     if let Some((widx, reset_secs)) = hit_window_shortfall {
         if matches!(tier.exhausted_action, ExhaustedAction::Passthrough) {
-            return grant_overage_single(rec, node, windows, cost, now_sec, elapsed_ns);
+            return grant_overage_single(rec, node, windows, cost, now_sec);
         }
         return LevelLeaseOutcome::Exhausted {
             action: tier.exhausted_action,
@@ -251,7 +251,7 @@ pub(crate) fn refill_from_node_shard(
         .zip(rec.local_window_rem_hint.iter_mut())
     {
         let (_, rem_after_batch) =
-            apply_node_window_lease(slot, &w.cfg, now_sec, elapsed_ns, lease_reqs, grace_rem);
+            apply_node_window_lease(slot, &w.cfg, now_sec, lease_reqs, grace_rem);
         let epoch = now_sec.checked_div(w.cfg.window_seconds).unwrap_or(0);
         let rem_before_commit = rem_after_batch.saturating_add(lease_reqs);
         *local_lease = lease_reqs.min(u32::MAX as u64) as u32;
@@ -294,7 +294,6 @@ fn grant_overage_single(
     windows: &[CompiledWindow],
     cost: i64,
     now_sec: u64,
-    elapsed_ns: u64,
 ) -> LevelLeaseOutcome {
     for ((slot, w), grace_rem) in node
         .windows
@@ -302,7 +301,7 @@ fn grant_overage_single(
         .zip(windows.iter())
         .zip(node.grace_window_remaining.iter_mut())
     {
-        apply_node_window_lease(slot, &w.cfg, now_sec, elapsed_ns, 1, grace_rem);
+        apply_node_window_lease(slot, &w.cfg, now_sec, 1, grace_rem);
     }
     rec.local_credits_lease = cost;
     rec.local_balance_snapshot = node.balance_micro_credits;
@@ -328,12 +327,11 @@ fn sync_local_single_window_grant(
     }
 }
 
-fn ensure_node_windows_for_single_req(
+fn consume_node_windows_for_single_req(
     node: &mut AccountState,
     windows: &[CompiledWindow],
     now_sec: u64,
     elapsed_ns: u64,
-    consume: bool,
 ) -> Result<(), (usize, u64)> {
     for (i, (slot, w)) in node.windows.iter_mut().zip(windows.iter()).enumerate() {
         let (allowed, _, reset) = peek_node_window_capacity(
@@ -348,17 +346,14 @@ fn ensure_node_windows_for_single_req(
             return Err((i, reset));
         }
     }
-    if consume {
-        for (i, (slot, w)) in node.windows.iter_mut().zip(windows.iter()).enumerate() {
-            apply_node_window_lease(
-                slot,
-                &w.cfg,
-                now_sec,
-                elapsed_ns,
-                1,
-                &mut node.grace_window_remaining[i],
-            );
-        }
+    for (i, (slot, w)) in node.windows.iter_mut().zip(windows.iter()).enumerate() {
+        apply_node_window_lease(
+            slot,
+            &w.cfg,
+            now_sec,
+            1,
+            &mut node.grace_window_remaining[i],
+        );
     }
     Ok(())
 }

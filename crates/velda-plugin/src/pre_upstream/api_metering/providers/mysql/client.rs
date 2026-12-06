@@ -19,7 +19,7 @@ ON DUPLICATE KEY UPDATE \
 const MY_SELECT_SQL: &str =
     "SELECT CAST(consumed AS SIGNED) FROM velda.velda_api_metering WHERE k = ?";
 
-pub async fn flush_deltas(
+pub(super) async fn flush_deltas(
     etp: &Arc<MysqlEtp>,
     key_prefix: &str,
     deltas: &[(u64, i64)],

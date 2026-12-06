@@ -8,7 +8,7 @@ use super::super::cache::ColdOutcome;
 use super::http::{build_kv_full_key, send_and_read_http1, sha256_hex_string, sign_sigv4};
 use super::record::{compile_runtime_headers, eval_record_bytes};
 
-pub async fn lookup(
+pub(super) async fn lookup(
     etp: &DynamoDbEtp,
     key_prefix: &str,
     table_name: &str,
@@ -24,9 +24,8 @@ pub async fn lookup(
 
     let payload_hash = sha256_hex_string(payload.as_bytes());
     let now = velda_core::clock::coarse_sec();
-    let (amz_date, date_short) = crate::wire_baked::format_amz_timestamps_bytes(now);
+    let (_, amz_date) = crate::wire_baked::format_amz_timestamps_bytes(now);
     let amz_date_str = String::from_utf8_lossy(&amz_date);
-    let _ = date_short;
 
     let token_canon = etp
         .config

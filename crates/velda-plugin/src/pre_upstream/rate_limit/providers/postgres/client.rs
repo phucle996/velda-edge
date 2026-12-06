@@ -22,7 +22,7 @@ RETURNING cnt;";
 const PG_UPSERT_PARSE_SYNC_WIRE: [u8; pg_parse_sync_len(PG_UPSERT_CTE_SQL)] =
     build_pg_parse_sync(PG_UPSERT_CTE_SQL);
 
-pub async fn push_and_read_totals(
+pub(super) async fn push_and_read_totals(
     etp: &Arc<PostgresEtp>,
     key_prefix: &str,
     deltas: &[DirtyKeyDelta],
@@ -134,7 +134,7 @@ mod tests {
     use velda_etp::{EtpEntryConfig, EtpKind, EtpPoolSettings, EtpTransportSecurity};
 
     #[tokio::test]
-    async fn test_rate_limit_postgres_extended_cte_handles_special_chars_in_prefix() {
+    async fn postgres_batch() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let saw_parse = Arc::new(std::sync::atomic::AtomicBool::new(false));

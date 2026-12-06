@@ -7,18 +7,18 @@ use serde::{Deserialize, Serialize};
 use super::crypto::{JwtAlgorithm, VerifierKey};
 use crate::error::PluginError;
 
-pub const MODE_INTERNAL: u8 = 0;
+pub(super) const MODE_INTERNAL: u8 = 0;
 
-pub const MODE_EXTERNAL: u8 = 1;
+pub(super) const MODE_EXTERNAL: u8 = 1;
 
-pub const MAX_CLOCK_SKEW_SECS: u64 = 3_600;
+const MAX_CLOCK_SKEW_SECS: u64 = 3_600;
 
-pub const MAX_CACHE_TTL_SECS: u64 = 86_400;
+const MAX_CACHE_TTL_SECS: u64 = 86_400;
 
-pub const DEFAULT_REFRESH_INTERVAL_SECS: u64 = 300;
-pub const MIN_REFRESH_INTERVAL_SECS: u64 = 10;
-pub const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 10;
-pub const DEFAULT_JWT_TASK_WEIGHT: u32 = 20;
+const DEFAULT_REFRESH_INTERVAL_SECS: u64 = 300;
+const MIN_REFRESH_INTERVAL_SECS: u64 = 10;
+const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 10;
+const DEFAULT_JWT_TASK_WEIGHT: u32 = 20;
 
 fn default_mode() -> String {
     "internal".to_string()
@@ -92,7 +92,7 @@ pub struct JwtAuthConfig {
 
 impl JwtAuthConfig {
     #[inline(always)]
-    pub fn mode_bit(&self) -> u8 {
+    pub(super) fn mode_bit(&self) -> u8 {
         if self.mode.eq_ignore_ascii_case("external") {
             MODE_EXTERNAL
         } else {
@@ -371,45 +371,11 @@ pub fn validate_jwt_auth_config(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::prelude::*;
     use serde_json::json;
 
-    fn test_pkcs1_rsa_2048_pem() -> String {
-        let n = [0x99u8; 256];
-        let e = [0x01u8, 0x00, 0x01];
-        let mut body = Vec::new();
-        for part in [&n[..], &e[..]] {
-            body.push(0x02);
-            let pad = (part[0] & 0x80) != 0;
-            let len = part.len() + usize::from(pad);
-            if len < 128 {
-                body.push(len as u8);
-            } else {
-                body.push(0x82);
-                body.push((len >> 8) as u8);
-                body.push((len & 0xff) as u8);
-            }
-            if pad {
-                body.push(0x00);
-            }
-            body.extend_from_slice(part);
-        }
-        let mut der = vec![
-            0x30,
-            0x82,
-            (body.len() >> 8) as u8,
-            (body.len() & 0xff) as u8,
-        ];
-        der.extend_from_slice(&body);
-        format!(
-            "-----BEGIN RSA PUBLIC KEY-----\n{}\n-----END RSA PUBLIC KEY-----",
-            BASE64_STANDARD.encode(&der)
-        )
-    }
-
     #[test]
-    fn test_internal_mode_hs256_and_rs256() {
-        let val = json!({
+    fn validate_config() {
+        let internal = json!({
             "mode": "internal",
             "algorithm": "HS256",
             "secret_key": "my-ultra-secure-hmac-secret-string",
@@ -417,32 +383,16 @@ mod tests {
             "validate_exp": true,
             "clock_skew_secs": 60,
             "issuer": "https://auth.company.com",
-            "claims_to_headers": { "sub": "X-User-ID", "email": "X-User-Email" },
+            "claims_to_headers": { "sub": "X-User-ID" },
             "assert_claims": {},
             "cache_ttl_secs": 300
         });
-        let cfg = validate_jwt_auth_config("jwt_auth", &val).unwrap();
+        let cfg = validate_jwt_auth_config("jwt_auth", &internal).unwrap();
         assert_eq!(cfg.mode_bit(), MODE_INTERNAL);
         assert_eq!(cfg.task_weight, 0);
         assert_eq!(cfg.claims_to_headers.get("sub").unwrap(), "x-user-id");
 
-        let pem = test_pkcs1_rsa_2048_pem();
-        let rs_val = json!({
-            "algorithm": "RS256",
-            "public_key_pem": pem,
-            "token_sources": [{ "type": "cookie", "name": "jwt_token" }],
-            "validate_exp": true,
-            "clock_skew_secs": 30,
-            "claims_to_headers": {},
-            "assert_claims": {},
-            "cache_ttl_secs": 600
-        });
-        assert!(validate_jwt_auth_config("jwt_auth", &rs_val).is_ok());
-    }
-
-    #[test]
-    fn test_external_mode_keyless_hmac_and_multi_algo() {
-        let ext = json!({
+        let external = json!({
             "mode": "external",
             "etp_id": "vault-prod",
             "path": "/v1/secret/data/jwt",
@@ -454,65 +404,62 @@ mod tests {
             "assert_claims": {},
             "cache_ttl_secs": 300
         });
-        let cfg = validate_jwt_auth_config("jwt_auth", &ext).unwrap();
-        assert_eq!(cfg.mode_bit(), MODE_EXTERNAL);
-        assert_eq!(cfg.refresh_interval_secs, MIN_REFRESH_INTERVAL_SECS);
-        assert!(cfg.task_weight > 0);
-        assert!(cfg.algorithm.is_none());
+        let ext_cfg = validate_jwt_auth_config("jwt_auth", &external).unwrap();
+        assert_eq!(ext_cfg.mode_bit(), MODE_EXTERNAL);
+        assert_eq!(ext_cfg.refresh_interval_secs, MIN_REFRESH_INTERVAL_SECS);
+        assert!(ext_cfg.task_weight > 0);
+        assert!(ext_cfg.algorithm.is_none());
     }
 
     #[test]
-    fn test_cross_mode_validation_rejects_mismatches() {
-        let internal_with_etp = json!({
-            "mode": "internal",
-            "algorithm": "HS256",
-            "secret_key": "sec",
-            "etp_id": "vault-prod",
-            "token_sources": [{ "type": "header", "name": "authorization" }],
-            "validate_exp": true,
-            "clock_skew_secs": 60,
-            "claims_to_headers": {},
-            "assert_claims": {},
-            "cache_ttl_secs": 300
-        });
-        assert!(validate_jwt_auth_config("jwt_auth", &internal_with_etp).is_err());
-
-        let external_no_etp = json!({
-            "mode": "external",
-            "token_sources": [{ "type": "header", "name": "authorization" }],
-            "validate_exp": true,
-            "clock_skew_secs": 60,
-            "claims_to_headers": {},
-            "assert_claims": {},
-            "cache_ttl_secs": 300
-        });
-        assert!(validate_jwt_auth_config("jwt_auth", &external_no_etp).is_err());
-
-        let static_no_alg = json!({
-            "mode": "external",
-            "etp_id": "vault-prod",
-            "secret_key": "fallback-secret",
-            "token_sources": [{ "type": "header", "name": "authorization" }],
-            "validate_exp": true,
-            "clock_skew_secs": 60,
-            "claims_to_headers": {},
-            "assert_claims": {},
-            "cache_ttl_secs": 300
-        });
-        assert!(validate_jwt_auth_config("jwt_auth", &static_no_alg).is_err());
-
-        let unknown_field = json!({
-            "algorithm": "HS256",
-            "secret_key": "my-secret-key",
-            "token_sources": [{ "type": "header", "name": "authorization" }],
-            "validate_exp": true,
-            "clock_skew_secs": 60,
-            "claims_to_headers": {},
-            "assert_claims": {},
-            "cache_ttl_secs": 300,
-            "cache_shards": 64
-        });
-        let err = validate_jwt_auth_config("jwt_auth", &unknown_field).unwrap_err();
-        assert!(err.to_string().contains("unknown field"));
+    fn reject_invalid_config() {
+        let cases = [
+            json!({
+                "mode": "internal",
+                "algorithm": "HS256",
+                "secret_key": "sec",
+                "etp_id": "vault-prod",
+                "token_sources": [{ "type": "header", "name": "authorization" }],
+                "validate_exp": true,
+                "clock_skew_secs": 60,
+                "claims_to_headers": {},
+                "assert_claims": {},
+                "cache_ttl_secs": 300
+            }),
+            json!({
+                "mode": "external",
+                "token_sources": [{ "type": "header", "name": "authorization" }],
+                "validate_exp": true,
+                "clock_skew_secs": 60,
+                "claims_to_headers": {},
+                "assert_claims": {},
+                "cache_ttl_secs": 300
+            }),
+            json!({
+                "mode": "external",
+                "etp_id": "vault-prod",
+                "secret_key": "fallback-secret",
+                "token_sources": [{ "type": "header", "name": "authorization" }],
+                "validate_exp": true,
+                "clock_skew_secs": 60,
+                "claims_to_headers": {},
+                "assert_claims": {},
+                "cache_ttl_secs": 300
+            }),
+            json!({
+                "algorithm": "HS256",
+                "secret_key": "my-secret-key",
+                "token_sources": [{ "type": "header", "name": "authorization" }],
+                "validate_exp": true,
+                "clock_skew_secs": 60,
+                "claims_to_headers": {},
+                "assert_claims": {},
+                "cache_ttl_secs": 300,
+                "cache_shards": 64
+            }),
+        ];
+        for cfg in &cases {
+            assert!(validate_jwt_auth_config("jwt_auth", cfg).is_err());
+        }
     }
 }

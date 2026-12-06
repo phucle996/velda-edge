@@ -7,7 +7,7 @@ use super::super::cache::ColdOutcome;
 use super::http::{build_kv_full_key, send_and_read_http1, url_encode_segment};
 use super::record::{eval_record_bytes, eval_record_value};
 
-pub async fn lookup(
+pub(super) async fn lookup(
     etp: &UpstashEtp,
     key_prefix: &str,
     key_hex: &[u8; 64],

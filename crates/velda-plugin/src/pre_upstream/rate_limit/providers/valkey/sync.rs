@@ -10,7 +10,7 @@ use crate::pre_upstream::rate_limit::arena::{
 use crate::pre_upstream::rate_limit::providers::valkey::client::push_and_read_totals;
 use crate::pre_upstream::rate_limit::validation::{FallbackBehavior, RateLimitConfig};
 
-pub async fn run_sot_sync_loop(
+pub(crate) async fn run_sot_sync_loop(
     etp: Arc<ValkeyEtp>,
     arena: Arc<RateLimitArena>,
     config: RateLimitConfig,

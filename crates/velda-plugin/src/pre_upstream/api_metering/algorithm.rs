@@ -28,7 +28,7 @@ fn current_core_lane() -> usize {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CompiledDecision {
+pub(super) enum CompiledDecision {
     Allowed {
         min_remaining: u64,
         min_window_idx: Option<usize>,
@@ -72,7 +72,7 @@ struct CacheAlignedShard {
 }
 
 pub struct ShardedMeteringState {
-    start_instant: Instant,
+    pub(super) start_instant: Instant,
     reconcile_gen: AtomicU64,
     lanes: Box<[CacheAlignedLane; MAX_LANES]>,
     shards: Box<[CacheAlignedShard; NUM_SHARDS]>,
@@ -111,13 +111,8 @@ impl ShardedMeteringState {
         }
     }
 
-    #[inline(always)]
-    pub fn start_instant(&self) -> Instant {
-        self.start_instant
-    }
-
     #[inline]
-    pub fn evaluate_compiled(
+    pub(super) fn evaluate_compiled(
         &self,
         account_hash: u64,
         tier: &CompiledTier,
@@ -135,7 +130,7 @@ impl ShardedMeteringState {
     }
 
     #[inline]
-    pub fn evaluate_chain_compiled(
+    pub(super) fn evaluate_chain_compiled(
         &self,
         chain: &AccountKeyChain,
         tier: &CompiledTier,

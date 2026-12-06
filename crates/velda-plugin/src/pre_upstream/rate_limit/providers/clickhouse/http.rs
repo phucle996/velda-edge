@@ -136,7 +136,7 @@ mod tests {
     use super::try_decode_chunked;
 
     #[test]
-    fn test_try_decode_chunked_complete_and_partial() {
+    fn decode_chunked() {
         assert_eq!(try_decode_chunked(b"0\r\n").unwrap(), None);
         assert_eq!(try_decode_chunked(b"0\r\n\r\n").unwrap(), Some(Vec::new()));
         assert_eq!(
