@@ -741,7 +741,7 @@ export function AccessPage() {
           <Select value={uRole} onChange={(e) => setURole(e.target.value)}>
             {roles.map((r) => (
               <option key={r.name} value={r.name}>
-                {r.name}
+                {r.description ? `${r.name} — ${r.description}` : r.name}
               </option>
             ))}
           </Select>
@@ -771,7 +771,7 @@ export function AccessPage() {
           <Select value={editRole} onChange={(e) => setEditRole(e.target.value)}>
             {roles.map((r) => (
               <option key={r.name} value={r.name}>
-                {r.name}
+                {r.description ? `${r.name} — ${r.description}` : r.name}
               </option>
             ))}
           </Select>
