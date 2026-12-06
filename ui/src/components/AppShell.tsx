@@ -22,6 +22,7 @@ import {
   LogOut,
   AlertTriangle,
   RefreshCw,
+  UserCog,
 } from 'lucide-react';
 import { useAuth } from '../features/auth/AuthContext';
 import { apiRequest, shortHash } from '../api/client';
@@ -70,8 +71,17 @@ const NAV_GROUPS: NavGroup[] = [
       { to: '/releases', label: 'Releases', icon: History, perm: 'releases:read' },
       { to: '/config-ops', label: 'Declarative Config', icon: FileJson, anyPerm: ['config:export', 'config:import'] },
       { to: '/audit', label: 'Audit Logs', icon: ScrollText, perm: 'audit:read' },
-      { to: '/access', label: 'Users & Access', icon: KeyRound },
+      {
+        to: '/access',
+        label: 'Users & Access',
+        icon: KeyRound,
+        anyPerm: ['users:read', 'roles:read', 'tokens:create', 'tokens:delete', 'oidc:read'],
+      },
     ],
+  },
+  {
+    label: 'Me',
+    items: [{ to: '/account', label: 'My Account', icon: UserCog }],
   },
 ];
 
@@ -88,6 +98,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/config-ops': 'Declarative Config',
   '/audit': 'Audit Logs',
   '/access': 'Users & Access',
+  '/account': 'My Account',
   '/obs/metrics': 'Observability / Metrics',
   '/obs/logs': 'Observability / Logs',
   '/obs/tracing': 'Observability / Tracing',
@@ -220,18 +231,38 @@ export function AppShell() {
 
         <div className="p-2.5 border-t border-[#2C3235]">
           <div className="flex items-center justify-between gap-2 rounded bg-[#181B1F] px-2.5 py-2 ring-1 ring-[#2C3235]">
-            <div className="min-w-0">
-              <div className="text-xs font-medium text-[#F0F2F5] truncate">{user?.username}</div>
-              <div className="flex items-center gap-1.5 text-[11px] text-[#8E95A5]">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#73BF69]" />
-                <span className="mono truncate">{user?.role}</span>
+            <button
+              type="button"
+              onClick={() => navigate('/account')}
+              className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer group"
+              title="Open My Account"
+            >
+              {user?.has_avatar ? (
+                <img
+                  src={`/api/v1/auth/me/avatar?v=${encodeURIComponent(user.avatar_etag || '1')}`}
+                  alt={user.username}
+                  className="w-7 h-7 rounded-full object-cover shrink-0 ring-1 ring-[#30363D]"
+                />
+              ) : (
+                <div className="w-7 h-7 rounded-full bg-gradient-to-br from-[#FF780A] to-[#3871DC] flex items-center justify-center text-[11px] font-bold text-white uppercase shrink-0">
+                  {(user?.first_name?.[0] || user?.username?.[0] || 'U')}
+                </div>
+              )}
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-[#F0F2F5] group-hover:text-[#FF9830] transition-colors truncate">
+                  {[user?.first_name, user?.last_name].filter(Boolean).join(' ') || user?.username}
+                </div>
+                <div className="flex items-center gap-1.5 text-[11px] text-[#8E95A5]">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#73BF69]" />
+                  <span className="mono truncate">{user?.role}</span>
+                </div>
               </div>
-            </div>
+            </button>
             <button
               type="button"
               onClick={() => void logout()}
               title="Sign out"
-              className="p-1.5 rounded text-[#8E95A5] hover:bg-[#22252B] hover:text-[#FF6B7B] cursor-pointer"
+              className="p-1.5 rounded text-[#8E95A5] hover:bg-[#22252B] hover:text-[#FF6B7B] cursor-pointer shrink-0"
             >
               <LogOut className="w-3.5 h-3.5" />
             </button>

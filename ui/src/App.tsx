@@ -4,6 +4,7 @@ import { AuthProvider, useAuth } from './features/auth/AuthContext';
 import { LoginPage } from './features/auth/LoginPage';
 import { ForcePasswordChangePage } from './features/auth/ForcePasswordChangePage';
 import { AccessPage } from './features/auth/AccessPage';
+import { AccountPage } from './features/auth/AccountPage';
 import { AppShell } from './components/AppShell';
 import { OverviewPage } from './features/overview/OverviewPage';
 import { ListenersPage } from './features/listeners/ListenersPage';
@@ -55,6 +56,7 @@ function AppRoutes() {
         <Route path="config-ops" element={<ConfigOpsPage />} />
         <Route path="audit" element={<AuditLogsPage />} />
         <Route path="access" element={<AccessPage />} />
+        <Route path="account" element={<AccountPage />} />
         <Route path="obs/connections" element={<ConnectionsPage />} />
         <Route path="obs/metrics" element={<MetricsPage />} />
         <Route path="obs/logs" element={<LogsPage />} />

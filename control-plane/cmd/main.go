@@ -71,6 +71,7 @@ func main() {
 		CookieSecure: cfg.CookieSecure,
 		AdminToken:   adminToken,
 		SyncToken:    syncToken,
+		SecretKey:    cfg.SecretKey,
 	})
 	defer authSvc.Close()
 	if err := authSvc.Bootstrap(ctx, cfg.BootstrapUser, cfg.BootstrapPassword); err != nil {

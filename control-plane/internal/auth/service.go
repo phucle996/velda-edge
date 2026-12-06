@@ -19,6 +19,7 @@ type Service struct {
 	opts    Options
 	cache   *authCache
 	loginRL *LoginRateLimiter
+	secrets *secretBox
 }
 
 func NewService(repo *Repository, opts Options) *Service {
@@ -26,9 +27,10 @@ func NewService(repo *Repository, opts Options) *Service {
 		opts.SessionTTL = 24 * time.Hour
 	}
 	svc := &Service{
-		repo:  repo,
-		opts:  opts,
-		cache: newAuthCache(),
+		repo:    repo,
+		opts:    opts,
+		cache:   newAuthCache(),
+		secrets: newSecretBox(opts.SecretKey),
 	}
 	if !opts.DisableLoginRateLimit {
 		svc.loginRL = NewLoginRateLimiter(10, time.Minute)
@@ -176,16 +178,29 @@ func (s *Service) AuthenticateAdmin(c *gin.Context) (*Actor, error) {
 	if u == nil {
 		return nil, errx.Unauthorized("session_expired", "session is invalid or expired")
 	}
-	actor := Actor{
+	actor := actorFromUser(u)
+	s.cache.putSession(hash, actor, expiresAt, now)
+	return &actor, nil
+}
+
+func actorFromUser(u *User) Actor {
+	return Actor{
 		ID:                 u.ID,
 		Username:           u.Username,
+		FirstName:          u.FirstName,
+		LastName:           u.LastName,
+		Email:              u.Email,
+		Phone:              u.Phone,
+		Department:         u.Department,
+		Bio:                u.Bio,
+		HasAvatar:          u.HasAvatar,
+		AvatarETag:         u.AvatarETag,
+		TOTPEnabled:        u.TOTPEnabled,
 		Role:               u.Role,
 		Permissions:        u.Permissions,
 		MustChangePassword: u.MustChangePassword,
 		AuthType:           "session",
 	}
-	s.cache.putSession(hash, actor, expiresAt, now)
-	return &actor, nil
 }
 
 func (s *Service) AdminMiddleware() gin.HandlerFunc {

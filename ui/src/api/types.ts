@@ -1,6 +1,15 @@
 export interface Actor {
   id: string;
   username: string;
+  first_name?: string;
+  last_name?: string;
+  email?: string;
+  phone?: string;
+  department?: string;
+  bio?: string;
+  has_avatar?: boolean;
+  avatar_etag?: string;
+  totp_enabled?: boolean;
   role: string;
   permissions: string[];
   must_change_password: boolean;
@@ -10,6 +19,15 @@ export interface Actor {
 export interface User {
   id: string;
   username: string;
+  first_name?: string;
+  last_name?: string;
+  email?: string;
+  phone?: string;
+  department?: string;
+  bio?: string;
+  has_avatar?: boolean;
+  avatar_etag?: string;
+  totp_enabled?: boolean;
   role: string;
   roles: string[];
   permissions: string[];
@@ -17,6 +35,53 @@ export interface User {
   must_change_password: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export interface SessionInfo {
+  id: string;
+  remote_ip: string;
+  user_agent: string;
+  current: boolean;
+  created_at: string;
+  expires_at: string;
+}
+
+export interface OIDCProvider {
+  id: string;
+  slug: string;
+  name: string;
+  provider_type: 'oidc' | 'google' | 'github' | 'custom';
+  issuer_url: string;
+  auth_url: string;
+  token_url: string;
+  userinfo_url: string;
+  client_id: string;
+  has_client_secret: boolean;
+  scopes: string;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PublicOIDCProvider {
+  id: string;
+  slug: string;
+  name: string;
+  provider_type: 'oidc' | 'google' | 'github' | 'custom';
+}
+
+export interface UserIdentity {
+  id: string;
+  user_id: string;
+  provider_id: string;
+  provider_slug: string;
+  provider_name: string;
+  provider_type: string;
+  subject: string;
+  external_email: string;
+  external_name: string;
+  linked_at: string;
+  last_login_at?: string | null;
 }
 
 export interface Role {

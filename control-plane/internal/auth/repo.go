@@ -139,9 +139,15 @@ func (r *Repository) FindUserByUsername(ctx context.Context, username string) (*
 	var u User
 	var passHash string
 	err := r.store.QueryRow(ctx, `
-		SELECT id, username, password_hash, role, enabled, must_change_password, created_at, updated_at
+		SELECT id, username, first_name, last_name, email, phone, department, bio,
+		       (avatar_etag <> ''), avatar_etag, totp_enabled,
+		       password_hash, role, enabled, must_change_password, created_at, updated_at
 		FROM users WHERE username = ?
-	`, username).Scan(&u.ID, &u.Username, &passHash, &u.Role, &u.Enabled, &u.MustChangePassword, db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt))
+	`, username).Scan(
+		&u.ID, &u.Username, &u.FirstName, &u.LastName, &u.Email, &u.Phone, &u.Department, &u.Bio,
+		&u.HasAvatar, &u.AvatarETag, &u.TOTPEnabled,
+		&passHash, &u.Role, &u.Enabled, &u.MustChangePassword, db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt),
+	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, "", nil
 	}
@@ -155,9 +161,15 @@ func (r *Repository) FindUserByUsername(ctx context.Context, username string) (*
 func (r *Repository) GetUser(ctx context.Context, id string) (*User, error) {
 	var u User
 	err := r.store.QueryRow(ctx, `
-		SELECT id, username, role, enabled, must_change_password, created_at, updated_at
+		SELECT id, username, first_name, last_name, email, phone, department, bio,
+		       (avatar_etag <> ''), avatar_etag, totp_enabled,
+		       role, enabled, must_change_password, created_at, updated_at
 		FROM users WHERE id = ?
-	`, id).Scan(&u.ID, &u.Username, &u.Role, &u.Enabled, &u.MustChangePassword, db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt))
+	`, id).Scan(
+		&u.ID, &u.Username, &u.FirstName, &u.LastName, &u.Email, &u.Phone, &u.Department, &u.Bio,
+		&u.HasAvatar, &u.AvatarETag, &u.TOTPEnabled,
+		&u.Role, &u.Enabled, &u.MustChangePassword, db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt),
+	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", id))
 	}
@@ -171,7 +183,9 @@ func (r *Repository) GetUser(ctx context.Context, id string) (*User, error) {
 
 func (r *Repository) ListUsers(ctx context.Context) ([]User, error) {
 	rows, err := r.store.Query(ctx, `
-		SELECT id, username, role, enabled, must_change_password, created_at, updated_at
+		SELECT id, username, first_name, last_name, email, phone, department, bio,
+		       (avatar_etag <> ''), avatar_etag, totp_enabled,
+		       role, enabled, must_change_password, created_at, updated_at
 		FROM users ORDER BY username ASC
 	`)
 	if err != nil {
@@ -180,7 +194,11 @@ func (r *Repository) ListUsers(ctx context.Context) ([]User, error) {
 	var out []User
 	for rows.Next() {
 		var u User
-		if err := rows.Scan(&u.ID, &u.Username, &u.Role, &u.Enabled, &u.MustChangePassword, db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt)); err != nil {
+		if err := rows.Scan(
+			&u.ID, &u.Username, &u.FirstName, &u.LastName, &u.Email, &u.Phone, &u.Department, &u.Bio,
+			&u.HasAvatar, &u.AvatarETag, &u.TOTPEnabled,
+			&u.Role, &u.Enabled, &u.MustChangePassword, db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt),
+		); err != nil {
 			_ = rows.Close()
 			return nil, errx.Internal("scan user", err)
 		}
@@ -329,10 +347,14 @@ func (r *Repository) PermissionsForUser(ctx context.Context, userID, primaryRole
 	return perms, nil
 }
 
-func (r *Repository) CreateSession(ctx context.Context, tokenHash, userID string, expiresAt time.Time) error {
+func (r *Repository) CreateSession(ctx context.Context, tokenHash, userID, remoteIP, userAgent string, expiresAt time.Time) error {
+	if len(userAgent) > 256 {
+		userAgent = userAgent[:256]
+	}
 	_, err := r.store.Exec(ctx, `
-		INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)
-	`, tokenHash, userID, r.store.TimeArg(expiresAt))
+		INSERT INTO sessions (id, token_hash, user_id, remote_ip, user_agent, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, errx.NewID("ses"), tokenHash, userID, remoteIP, userAgent, r.store.TimeArg(expiresAt))
 	if err != nil {
 		return errx.Internal("create session", err)
 	}
@@ -344,12 +366,16 @@ func (r *Repository) GetSessionUser(ctx context.Context, tokenHash string) (*Use
 	var u User
 	var expiresAt time.Time
 	err := r.store.QueryRow(ctx, `
-		SELECT u.id, u.username, u.role, u.enabled, u.must_change_password, u.created_at, u.updated_at, s.expires_at
+		SELECT u.id, u.username, u.first_name, u.last_name, u.email, u.phone, u.department, u.bio,
+		       (u.avatar_etag <> ''), u.avatar_etag, u.totp_enabled,
+		       u.role, u.enabled, u.must_change_password, u.created_at, u.updated_at, s.expires_at
 		FROM sessions s
 		JOIN users u ON u.id = s.user_id
 		WHERE s.token_hash = ? AND s.expires_at > ? AND u.enabled = TRUE
 	`, tokenHash, r.store.NowArg()).Scan(
-		&u.ID, &u.Username, &u.Role, &u.Enabled, &u.MustChangePassword,
+		&u.ID, &u.Username, &u.FirstName, &u.LastName, &u.Email, &u.Phone, &u.Department, &u.Bio,
+		&u.HasAvatar, &u.AvatarETag, &u.TOTPEnabled,
+		&u.Role, &u.Enabled, &u.MustChangePassword,
 		db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt), db.ScanTime(&expiresAt),
 	)
 	if errors.Is(err, sql.ErrNoRows) {

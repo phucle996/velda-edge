@@ -101,38 +101,52 @@ export function AuditLogsPage() {
         title="Audit Logs"
         subtitle={`Compressed batch audit trail of Control Plane mutations (up to ${retentionDays}-day retention)`}
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <Select
-              className="w-28"
-              value={range}
-              onChange={(e) => handleRangeChange(e.target.value as AuditRange)}
-            >
-              <option value="24h">Last 24h</option>
-              <option value="7d">Last 7d</option>
-              <option value="30d">Last 30d</option>
-            </Select>
-            <Input
-              className="w-40"
-              placeholder="Filter actor…"
-              value={actor}
-              onChange={(e) => setActor(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') handleApply();
-              }}
-            />
-            <Select className="w-28" value={method} onChange={(e) => setMethod(e.target.value)}>
-              <option value="">All methods</option>
-              <option value="POST">POST</option>
-              <option value="PUT">PUT</option>
-              <option value="PATCH">PATCH</option>
-              <option value="DELETE">DELETE</option>
-            </Select>
-            <Button onClick={handleApply} disabled={loading}>
-              <RefreshCw className="w-3.5 h-3.5" /> Apply
-            </Button>
-          </div>
+          <Button onClick={handleApply} disabled={loading}>
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
+          </Button>
         }
       />
+
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#181B1F] px-3.5 py-2.5">
+        <div className="inline-flex items-center rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#111217] p-0.5">
+          {(['24h', '7d', '30d'] as const).map((r) => (
+            <button
+              key={r}
+              type="button"
+              onClick={() => handleRangeChange(r)}
+              className={`px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+                range === r
+                  ? 'bg-[#3871DC] text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-[#8E95A5] dark:hover:text-[#F0F2F5]'
+              }`}
+            >
+              Last {r}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            className="w-48"
+            placeholder="Filter actor…"
+            value={actor}
+            onChange={(e) => setActor(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleApply();
+            }}
+          />
+          <Select className="w-36" value={method} onChange={(e) => setMethod(e.target.value)}>
+            <option value="">All methods</option>
+            <option value="POST">POST</option>
+            <option value="PUT">PUT</option>
+            <option value="PATCH">PATCH</option>
+            <option value="DELETE">DELETE</option>
+          </Select>
+          <Button variant="primary" onClick={handleApply} disabled={loading}>
+            Apply
+          </Button>
+        </div>
+      </div>
 
       <Panel>
         {items.length === 0 ? (

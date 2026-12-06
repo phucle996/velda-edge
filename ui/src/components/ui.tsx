@@ -226,10 +226,12 @@ export function Badge({
 }
 
 export function Input({ className = '', ...props }: InputHTMLAttributes<HTMLInputElement>) {
+  const hasExplicitWidth = /\bw-/.test(className);
   return (
     <input
       className={cn(
-        'w-full rounded border border-[#DCE1E7] bg-white px-2.5 py-1.5 text-[13px] text-[#24292E] placeholder:text-slate-400 focus:border-[#3871DC] focus:outline-none focus:ring-2 focus:ring-[#3871DC]/25 disabled:bg-slate-50 disabled:text-slate-500 dark:border-[#2C3235] dark:bg-[#111217] dark:text-[#CCCCDC] dark:placeholder:text-[#6E7687] dark:focus:border-[#5794F2] dark:disabled:bg-[#141619]',
+        !hasExplicitWidth && 'w-full',
+        'rounded border border-[#DCE1E7] bg-white px-2.5 py-1.5 text-[13px] text-[#24292E] placeholder:text-slate-400 focus:border-[#3871DC] focus:outline-none focus:ring-2 focus:ring-[#3871DC]/25 disabled:bg-slate-50 disabled:text-slate-500 dark:border-[#2C3235] dark:bg-[#111217] dark:text-[#CCCCDC] dark:placeholder:text-[#6E7687] dark:focus:border-[#5794F2] dark:disabled:bg-[#141619]',
         className,
       )}
       {...props}

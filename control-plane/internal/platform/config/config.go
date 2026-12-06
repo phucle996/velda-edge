@@ -27,6 +27,7 @@ type Config struct {
 	SessionTTL         time.Duration
 	CookieSecure       bool
 	AuditRetentionDays int
+	SecretKey          string
 }
 
 func Load() Config {
@@ -83,6 +84,7 @@ func Load() Config {
 		SessionTTL:         time.Duration(sessionHours) * time.Hour,
 		CookieSecure:       cookieSecure,
 		AuditRetentionDays: auditRetentionDays,
+		SecretKey:          strings.TrimSpace(os.Getenv("VELDA_CP_SECRET_KEY")),
 	}
 }
 

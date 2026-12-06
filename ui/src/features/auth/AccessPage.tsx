@@ -1,21 +1,21 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import {
   Plus,
   Trash2,
   Shield,
+  ShieldOff,
   UserPlus,
   Users,
   KeyRound,
-  UserCog,
+  Globe,
   Copy,
   Check,
-  LockKeyhole,
   Pencil,
   RotateCcw,
 } from 'lucide-react';
 import { apiRequest, copyToClipboard, formatRelativeTime } from '../../api/client';
-import type { APIToken, ListResponse, Role, User } from '../../api/types';
+import type { APIToken, ListResponse, OIDCProvider, Role, User } from '../../api/types';
 import { useAuth } from './AuthContext';
 import {
   Badge,
@@ -35,7 +35,7 @@ import {
   type SortState,
 } from '../../components/ui';
 
-type TabKey = 'users' | 'roles' | 'tokens' | 'account';
+type TabKey = 'users' | 'roles' | 'tokens' | 'oidc';
 
 interface PermissionGroupDef {
   label: string;
@@ -64,8 +64,8 @@ const PERMISSION_GROUPS: PermissionGroupDef[] = [
     prefixes: ['audit:'],
   },
   {
-    label: 'USERS, ROLES & TOKENS (IAM)',
-    prefixes: ['users:', 'roles:', 'tokens:'],
+    label: 'USERS, ROLES, TOKENS & OIDC (IAM)',
+    prefixes: ['users:', 'roles:', 'tokens:', 'oidc:'],
   },
 ];
 
@@ -87,17 +87,21 @@ export function AccessPage() {
   const canTokensCreate = can('tokens:create');
   const canTokensDelete = can('tokens:delete');
   const canTokensView = canTokensCreate || canTokensDelete;
+  const canOidcRead = can('oidc:read');
+  const canOidcWrite = can('oidc:write');
 
   const [tab, setTab] = useState<TabKey>(
-    canUsersRead ? 'users' : canRolesRead ? 'roles' : canTokensView ? 'tokens' : 'account',
+    canUsersRead ? 'users' : canRolesRead ? 'roles' : canTokensView ? 'tokens' : 'oidc',
   );
   const [users, setUsers] = useState<User[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
   const [tokens, setTokens] = useState<APIToken[]>([]);
+  const [oidcProviders, setOidcProviders] = useState<OIDCProvider[]>([]);
   const [permissions, setPermissions] = useState<string[]>([]);
   const [userSort, setUserSort] = useState<SortState | null>(null);
   const [roleSort, setRoleSort] = useState<SortState | null>(null);
   const [tokenSort, setTokenSort] = useState<SortState | null>(null);
+  const [oidcSort, setOidcSort] = useState<SortState | null>(null);
 
   /* User Drawers */
   const [userCreateOpen, setUserCreateOpen] = useState(false);
@@ -115,6 +119,7 @@ export function AccessPage() {
   const [resetForce, setResetForce] = useState(true);
 
   const [deleteUserTarget, setDeleteUserTarget] = useState<User | null>(null);
+  const [reset2FATarget, setReset2FATarget] = useState<User | null>(null);
 
   const [roleDrawerOpen, setRoleDrawerOpen] = useState(false);
   const [editingRole, setEditingRole] = useState<Role | null>(null);
@@ -131,29 +136,41 @@ export function AccessPage() {
   const [copied, setCopied] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<APIToken | null>(null);
 
-  /* My Account Password */
-  const [curPw, setCurPw] = useState('');
-  const [newPw, setNewPw] = useState('');
-  const [confirmPw, setConfirmPw] = useState('');
-  const [pwSaving, setPwSaving] = useState(false);
+  /* OIDC Provider Drawer */
+  const [oidcDrawerOpen, setOidcDrawerOpen] = useState(false);
+  const [editingOidc, setEditingOidc] = useState<OIDCProvider | null>(null);
+  const [oSlug, setOSlug] = useState('');
+  const [oName, setOName] = useState('');
+  const [oType, setOType] = useState<'oidc' | 'google' | 'github' | 'custom'>('oidc');
+  const [oIssuer, setOIssuer] = useState('');
+  const [oAuthUrl, setOAuthUrl] = useState('');
+  const [oTokenUrl, setOTokenUrl] = useState('');
+  const [oUserinfoUrl, setOUserinfoUrl] = useState('');
+  const [oClientId, setOClientId] = useState('');
+  const [oClientSecret, setOClientSecret] = useState('');
+  const [oScopes, setOScopes] = useState('openid profile email');
+  const [oEnabled, setOEnabled] = useState(true);
+  const [deleteOidcTarget, setDeleteOidcTarget] = useState<OIDCProvider | null>(null);
 
   const load = async () => {
     try {
       const wantRoles = canRolesRead || canUsersCreate || canUsersUpdate || canTokensCreate;
       const wantPerms = canRolesRead || canRolesCreate || canRolesUpdate;
-      const [uRes, rRes, pRes, tRes] = await Promise.all([
+      const [uRes, rRes, pRes, tRes, oRes] = await Promise.all([
         canUsersRead ? apiRequest<ListResponse<User>>('/api/v1/users') : Promise.resolve({ items: [], total: 0 }),
         wantRoles
           ? apiRequest<ListResponse<Role>>('/api/v1/roles').catch(() => ({ items: [], total: 0 }))
           : Promise.resolve({ items: [], total: 0 }),
         wantPerms ? apiRequest<{ items: string[] }>('/api/v1/roles/permissions') : Promise.resolve({ items: [] }),
         canTokensView ? apiRequest<ListResponse<APIToken>>('/api/v1/auth/tokens') : Promise.resolve({ items: [], total: 0 }),
+        canOidcRead ? apiRequest<ListResponse<OIDCProvider>>('/api/v1/oidc/providers') : Promise.resolve({ items: [], total: 0 }),
       ]);
       const loadedRoles = rRes.items ?? [];
       setUsers(uRes.items ?? []);
       setRoles(loadedRoles);
       setPermissions(pRes.items ?? []);
       setTokens(tRes.items ?? []);
+      setOidcProviders(oRes.items ?? []);
       if (loadedRoles.length > 0 && !loadedRoles.some((r) => r.name === tRole)) {
         const defaultRole = loadedRoles.find((r) => r.name === 'sync-agent') ?? loadedRoles[0];
         setTRole(defaultRole.name);
@@ -337,30 +354,122 @@ export function AccessPage() {
     }
   };
 
-  const handlePasswordChange = async (e: FormEvent) => {
-    e.preventDefault();
-    if (newPw.length < 8) {
-      toast.error('New password must be at least 8 characters');
-      return;
-    }
-    if (newPw !== confirmPw) {
-      toast.error('New password confirmation does not match');
-      return;
-    }
-    setPwSaving(true);
+  const confirmReset2FA = async () => {
+    if (!reset2FATarget) return;
     try {
-      await apiRequest('/api/v1/auth/change-password', {
-        method: 'POST',
-        body: { current_password: curPw, new_password: newPw },
-      });
-      setCurPw('');
-      setNewPw('');
-      setConfirmPw('');
-      toast.success('Password updated successfully');
+      await apiRequest(`/api/v1/users/${encodeURIComponent(reset2FATarget.id)}/reset-2fa`, { method: 'POST' });
+      toast.success(`Reset 2FA for ${reset2FATarget.username}`);
+      setReset2FATarget(null);
+      await load();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to update password');
-    } finally {
-      setPwSaving(false);
+      toast.error(err instanceof Error ? err.message : 'Failed to reset 2FA');
+    }
+  };
+
+  const openCreateOidc = () => {
+    setEditingOidc(null);
+    setOSlug('');
+    setOName('');
+    setOType('oidc');
+    setOIssuer('');
+    setOAuthUrl('');
+    setOTokenUrl('');
+    setOUserinfoUrl('');
+    setOClientId('');
+    setOClientSecret('');
+    setOScopes('openid profile email');
+    setOEnabled(true);
+    setOidcDrawerOpen(true);
+  };
+
+  const openEditOidc = (p: OIDCProvider) => {
+    setEditingOidc(p);
+    setOSlug(p.slug);
+    setOName(p.name);
+    setOType(p.provider_type);
+    setOIssuer(p.issuer_url);
+    setOAuthUrl(p.auth_url);
+    setOTokenUrl(p.token_url);
+    setOUserinfoUrl(p.userinfo_url);
+    setOClientId(p.client_id);
+    setOClientSecret('');
+    setOScopes(p.scopes);
+    setOEnabled(p.enabled);
+    setOidcDrawerOpen(true);
+  };
+
+  const applyOidcPreset = (next: 'oidc' | 'google' | 'github' | 'custom') => {
+    setOType(next);
+    if (next === 'google') {
+      if (!oSlug) setOSlug('google');
+      if (!oName) setOName('Google');
+      setOIssuer('https://accounts.google.com');
+      setOScopes('openid profile email');
+    } else if (next === 'github') {
+      if (!oSlug) setOSlug('github');
+      if (!oName) setOName('GitHub');
+      setOIssuer('');
+      setOScopes('read:user user:email');
+    } else if (next === 'oidc') {
+      setOScopes('openid profile email');
+    }
+  };
+
+  const saveOidcProvider = async () => {
+    try {
+      if (editingOidc) {
+        const body: Record<string, unknown> = {
+          name: oName.trim(),
+          provider_type: oType,
+          issuer_url: oIssuer.trim(),
+          auth_url: oAuthUrl.trim(),
+          token_url: oTokenUrl.trim(),
+          userinfo_url: oUserinfoUrl.trim(),
+          client_id: oClientId.trim(),
+          scopes: oScopes.trim(),
+          enabled: oEnabled,
+        };
+        if (oClientSecret.trim()) body.client_secret = oClientSecret.trim();
+        await apiRequest(`/api/v1/oidc/providers/${encodeURIComponent(editingOidc.id)}`, {
+          method: 'PUT',
+          body,
+        });
+        toast.success(`Updated OIDC provider ${oName}`);
+      } else {
+        await apiRequest('/api/v1/oidc/providers', {
+          method: 'POST',
+          body: {
+            slug: oSlug.trim().toLowerCase(),
+            name: oName.trim(),
+            provider_type: oType,
+            issuer_url: oIssuer.trim(),
+            auth_url: oAuthUrl.trim(),
+            token_url: oTokenUrl.trim(),
+            userinfo_url: oUserinfoUrl.trim(),
+            client_id: oClientId.trim(),
+            client_secret: oClientSecret.trim(),
+            scopes: oScopes.trim(),
+            enabled: oEnabled,
+          },
+        });
+        toast.success(`Created OIDC provider ${oName}`);
+      }
+      setOidcDrawerOpen(false);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save OIDC provider');
+    }
+  };
+
+  const confirmDeleteOidc = async () => {
+    if (!deleteOidcTarget) return;
+    try {
+      await apiRequest(`/api/v1/oidc/providers/${encodeURIComponent(deleteOidcTarget.id)}`, { method: 'DELETE' });
+      toast.success(`Deleted OIDC provider ${deleteOidcTarget.name}`);
+      setDeleteOidcTarget(null);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to delete OIDC provider');
     }
   };
 
@@ -406,6 +515,11 @@ export function AccessPage() {
                 <KeyRound className="w-3.5 h-3.5" /> Issue Token
               </Button>
             )}
+            {tab === 'oidc' && canOidcWrite && (
+              <Button variant="primary" onClick={openCreateOidc}>
+                <Plus className="w-3.5 h-3.5" /> Add Provider
+              </Button>
+            )}
           </>
         }
       />
@@ -417,7 +531,7 @@ export function AccessPage() {
           { key: 'users', label: 'Users', icon: Users, count: users.length, visible: canUsersRead },
           { key: 'roles', label: 'Roles & Permissions', icon: Shield, count: roles.length, visible: canRolesRead },
           { key: 'tokens', label: 'API Tokens', icon: KeyRound, count: tokens.length, visible: canTokensView },
-          { key: 'account', label: 'My Account', icon: UserCog, visible: true },
+          { key: 'oidc', label: 'OIDC Providers', icon: Globe, count: oidcProviders.length, visible: canOidcRead },
         ]}
       />
 
@@ -473,6 +587,7 @@ export function AccessPage() {
                     <div className="flex items-center gap-1.5">
                       <span>{u.username}</span>
                       {isSystemAdmin && <Badge tone="purple">system</Badge>}
+                      {u.totp_enabled && <Badge tone="emerald">2FA</Badge>}
                     </div>
                   </td>
                   <td className="py-2.5 px-3">
@@ -515,6 +630,11 @@ export function AccessPage() {
                             }}
                           >
                             <RotateCcw className="w-3 h-3" /> Reset PW
+                          </Button>
+                        )}
+                        {!isSelf && canUsersUpdate && u.totp_enabled && (
+                          <Button size="sm" variant="secondary" onClick={() => setReset2FATarget(u)}>
+                            <ShieldOff className="w-3 h-3" /> Reset 2FA
                           </Button>
                         )}
                         {!isSelf && canUsersDelete && (
@@ -673,59 +793,90 @@ export function AccessPage() {
         </Panel>
       )}
 
-      {tab === 'account' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <Panel title="Current Principal" subtitle="Your active session identity and effective RBAC permissions">
-            <div className="space-y-3 text-[12.5px]">
-              <div className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-[#23272e]">
-                <span className="text-slate-500 dark:text-[#8E95A5]">Username</span>
-                <span className="mono font-medium text-[#24292E] dark:text-[#F0F2F5]">
-                  {currentUser?.username}
-                </span>
-              </div>
-              <div className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-[#23272e]">
-                <span className="text-slate-500 dark:text-[#8E95A5]">Role</span>
-                <Badge tone="amber">{currentUser?.role}</Badge>
-              </div>
-              <div className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-[#23272e]">
-                <span className="text-slate-500 dark:text-[#8E95A5]">Auth Method</span>
-                <span className="mono">{currentUser?.auth_type}</span>
-              </div>
-              <div>
-                <div className="text-[11.5px] text-slate-500 dark:text-[#8E95A5] mb-1.5">
-                  Effective Permissions
-                </div>
-                <div className="flex flex-wrap gap-1">
-                  {(currentUser?.permissions ?? []).map((p) => (
-                    <Badge key={p} tone="blue">
-                      {p}
-                    </Badge>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </Panel>
-
-          <Panel title="Change Password" subtitle="Update your local operator password (min 8 characters)">
-            <form onSubmit={handlePasswordChange} className="space-y-3.5">
-              <Field label="Current Password" required>
-                <Input type="password" value={curPw} onChange={(e) => setCurPw(e.target.value)} required />
-              </Field>
-              <Field label="New Password" hint="min 8 chars" required>
-                <Input type="password" value={newPw} onChange={(e) => setNewPw(e.target.value)} required />
-              </Field>
-              <Field label="Confirm New Password" required>
-                <Input type="password" value={confirmPw} onChange={(e) => setConfirmPw(e.target.value)} required />
-              </Field>
-              <div className="flex justify-end pt-1">
-                <Button type="submit" variant="primary" disabled={pwSaving}>
-                  <LockKeyhole className="w-3.5 h-3.5" />
-                  {pwSaving ? 'Updating…' : 'Update Password'}
-                </Button>
-              </div>
-            </form>
-          </Panel>
-        </div>
+      {tab === 'oidc' && canOidcRead && (
+        <Panel
+          title="OAuth2 / OIDC Identity Providers"
+          subtitle="Configure external IdPs (Keycloak, Google, GitHub, Authentik). Users must link their account under My Account -> OAuth2 before signing in via SSO."
+        >
+          {oidcProviders.length === 0 ? (
+            <EmptyState
+              icon={<Globe className="h-5 w-5" />}
+              title="No OIDC providers configured"
+              description="Add an OIDC or OAuth2 provider so provisioned operators can link their external identity."
+              action={
+                canOidcWrite && (
+                  <Button variant="primary" size="sm" onClick={openCreateOidc}>
+                    <Plus className="w-3.5 h-3.5" /> Add Provider
+                  </Button>
+                )
+              }
+            />
+          ) : (
+            <Table
+              sort={oidcSort}
+              onSort={setOidcSort}
+              headers={[
+                { label: 'Provider', sortKey: 'name' },
+                { label: 'Type', sortKey: 'type' },
+                { label: 'Issuer / Client ID', sortKey: 'issuer' },
+                { label: 'Status', sortKey: 'enabled' },
+                'Actions',
+              ]}
+            >
+              {sortRows(oidcProviders, oidcSort, {
+                name: (p) => p.name,
+                type: (p) => p.provider_type,
+                issuer: (p) => p.issuer_url || p.auth_url,
+                enabled: (p) => p.enabled,
+              }).map((p) => {
+                const cbUrl = `${window.location.origin}/api/v1/auth/oidc/${encodeURIComponent(p.slug)}/callback`;
+                return (
+                  <tr key={p.id} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
+                    <td className="py-2.5 px-3">
+                      <div className="font-medium text-[#24292E] dark:text-[#F0F2F5]">{p.name}</div>
+                      <div className="text-[11px] mono text-slate-500 dark:text-[#8E95A5]">slug={p.slug}</div>
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <Badge tone="blue">{p.provider_type}</Badge>
+                    </td>
+                    <td className="py-2.5 px-3 mono text-[11.5px]">
+                      <div className="truncate max-w-xs text-[#24292E] dark:text-[#CCCCDC]">
+                        {p.issuer_url || p.auth_url || 'GitHub OAuth2'}
+                      </div>
+                      <div className="text-slate-500 dark:text-[#8E95A5]">client_id={p.client_id}</div>
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <Badge tone={p.enabled ? 'emerald' : 'neutral'}>{p.enabled ? 'enabled' : 'disabled'}</Badge>
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={async () => {
+                            if (await copyToClipboard(cbUrl)) toast.success('Copied callback URL');
+                          }}
+                        >
+                          <Copy className="w-3 h-3" /> Callback
+                        </Button>
+                        {canOidcWrite && (
+                          <>
+                            <Button size="sm" onClick={() => openEditOidc(p)}>
+                              <Pencil className="w-3 h-3" />
+                            </Button>
+                            <Button size="sm" variant="danger" onClick={() => setDeleteOidcTarget(p)}>
+                              <Trash2 className="w-3 h-3" />
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </Table>
+          )}
+        </Panel>
       )}
 
       {/* Create User Drawer */}
@@ -952,6 +1103,133 @@ export function AccessPage() {
         confirmLabel="Delete Role"
         onCancel={() => setDeleteRoleTarget(null)}
         onConfirm={() => void confirmDeleteRole()}
+      />
+
+      <Drawer
+        open={oidcDrawerOpen}
+        onClose={() => setOidcDrawerOpen(false)}
+        title={editingOidc ? `Edit OIDC Provider: ${editingOidc.name}` : 'Add OAuth2 / OIDC Provider'}
+        width="max-w-lg"
+        footer={
+          <>
+            <Button onClick={() => setOidcDrawerOpen(false)}>Cancel</Button>
+            <Button variant="primary" onClick={() => void saveOidcProvider()}>
+              Save Provider
+            </Button>
+          </>
+        }
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Field label="Provider Type">
+            <Select
+              value={oType}
+              onChange={(e) => applyOidcPreset(e.target.value as 'oidc' | 'google' | 'github' | 'custom')}
+            >
+              <option value="oidc">OIDC Discovery — Keycloak, Okta, Authentik, Azure AD</option>
+              <option value="google">Google — accounts.google.com</option>
+              <option value="github">GitHub — github.com OAuth2</option>
+              <option value="custom">Custom OAuth2 — manual endpoints</option>
+            </Select>
+          </Field>
+          <Field label="Slug" hint="lowercase id" required>
+            <Input
+              value={oSlug}
+              onChange={(e) => setOSlug(e.target.value)}
+              disabled={Boolean(editingOidc)}
+              placeholder="keycloak"
+              className="mono"
+            />
+          </Field>
+        </div>
+        <Field label="Display Name" required>
+          <Input value={oName} onChange={(e) => setOName(e.target.value)} placeholder="Corp Keycloak SSO" />
+        </Field>
+        {oSlug.trim() && (
+          <div className="rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#111217] p-2.5 space-y-1">
+            <div className="text-[11px] font-medium text-slate-500 dark:text-[#8E95A5]">
+              Redirect / Callback URL (register in your IdP)
+            </div>
+            <div className="flex items-center gap-2">
+              <code className="flex-1 text-[11.5px] mono break-all text-[#24292E] dark:text-[#CCCCDC]">
+                {`${window.location.origin}/api/v1/auth/oidc/${encodeURIComponent(oSlug.trim().toLowerCase())}/callback`}
+              </code>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={async () => {
+                  const url = `${window.location.origin}/api/v1/auth/oidc/${encodeURIComponent(oSlug.trim().toLowerCase())}/callback`;
+                  if (await copyToClipboard(url)) toast.success('Copied callback URL');
+                }}
+              >
+                <Copy className="w-3 h-3" />
+              </Button>
+            </div>
+          </div>
+        )}
+        {oType !== 'github' && (
+          <Field label="Issuer URL" hint="for /.well-known/openid-configuration">
+            <Input
+              value={oIssuer}
+              onChange={(e) => setOIssuer(e.target.value)}
+              placeholder="https://sso.example.com/realms/edge"
+              className="mono"
+            />
+          </Field>
+        )}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Field label="Client ID" required>
+            <Input value={oClientId} onChange={(e) => setOClientId(e.target.value)} className="mono" />
+          </Field>
+          <Field
+            label="Client Secret"
+            hint={editingOidc?.has_client_secret ? 'leave blank to keep existing' : 'encrypted when secret key set'}
+          >
+            <Input
+              type="password"
+              value={oClientSecret}
+              onChange={(e) => setOClientSecret(e.target.value)}
+              placeholder={editingOidc?.has_client_secret ? '••••••••' : ''}
+            />
+          </Field>
+        </div>
+        <Field label="Scopes">
+          <Input value={oScopes} onChange={(e) => setOScopes(e.target.value)} className="mono" />
+        </Field>
+        {oType === 'custom' && (
+          <div className="space-y-3 pt-1">
+            <Field label="Authorization URL">
+              <Input value={oAuthUrl} onChange={(e) => setOAuthUrl(e.target.value)} className="mono" />
+            </Field>
+            <Field label="Token URL">
+              <Input value={oTokenUrl} onChange={(e) => setOTokenUrl(e.target.value)} className="mono" />
+            </Field>
+            <Field label="UserInfo URL">
+              <Input value={oUserinfoUrl} onChange={(e) => setOUserinfoUrl(e.target.value)} className="mono" />
+            </Field>
+          </div>
+        )}
+        <div className="flex items-center justify-between pt-1">
+          <span className="text-xs text-[#24292E] dark:text-[#CCCCDC]">Provider Enabled</span>
+          <Switch checked={oEnabled} onChange={setOEnabled} />
+        </div>
+      </Drawer>
+
+      <ConfirmDialog
+        open={Boolean(reset2FATarget)}
+        title="Reset User 2FA?"
+        message={`Disable two-factor authentication for "${reset2FATarget?.username}"? They will be able to sign in with password only until they re-enable 2FA.`}
+        confirmLabel="Reset 2FA"
+        onCancel={() => setReset2FATarget(null)}
+        onConfirm={() => void confirmReset2FA()}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteOidcTarget)}
+        title="Delete OIDC Provider?"
+        message={`Delete provider "${deleteOidcTarget?.name}" (${deleteOidcTarget?.slug})? All linked user identities for this provider will also be removed.`}
+        confirmLabel="Delete Provider"
+        onCancel={() => setDeleteOidcTarget(null)}
+        onConfirm={() => void confirmDeleteOidc()}
       />
 
       <ConfirmDialog

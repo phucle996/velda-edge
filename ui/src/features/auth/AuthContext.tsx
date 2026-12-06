@@ -2,10 +2,17 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import { apiRequest } from '../../api/client';
 import type { Actor } from '../../api/types';
 
+export interface LoginResult {
+  user?: Actor;
+  mfa_required?: boolean;
+  mfa_token?: string;
+}
+
 interface AuthContextValue {
   user: Actor | null;
   loading: boolean;
-  login: (username: string, password: string) => Promise<Actor>;
+  login: (username: string, password: string) => Promise<LoginResult>;
+  verifyMfa: (mfaToken: string, code: string) => Promise<Actor>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
   can: (perm: string) => boolean;
@@ -50,6 +57,8 @@ const LEGACY_ALIASES: Record<string, string[]> = {
   'roles:delete': ['roles:write', 'roles:manage'],
   'tokens:create': ['tokens:write', 'users:manage'],
   'tokens:delete': ['tokens:write', 'users:manage'],
+  'oidc:read': ['roles:manage', 'users:manage'],
+  'oidc:write': ['roles:manage', 'users:manage'],
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -73,10 +82,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void refresh();
   }, []);
 
-  const login = async (username: string, password: string) => {
-    const res = await apiRequest<{ user: Actor }>('/api/v1/auth/login', {
+  const login = async (username: string, password: string): Promise<LoginResult> => {
+    const res = await apiRequest<LoginResult>('/api/v1/auth/login', {
       method: 'POST',
       body: { username, password },
+    });
+    if (res.user) {
+      setUser(res.user);
+    }
+    return res;
+  };
+
+  const verifyMfa = async (mfaToken: string, code: string): Promise<Actor> => {
+    const res = await apiRequest<{ user: Actor }>('/api/v1/auth/login/mfa', {
+      method: 'POST',
+      body: { mfa_token: mfaToken, code },
     });
     setUser(res.user);
     return res.user;
@@ -100,7 +120,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout, refresh, can }}>
+    <AuthContext.Provider value={{ user, loading, login, verifyMfa, logout, refresh, can }}>
       {children}
     </AuthContext.Provider>
   );

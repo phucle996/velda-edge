@@ -62,13 +62,39 @@ func (h *Handler) Login(c *gin.Context) {
 		return
 	}
 
+	if u.TOTPEnabled {
+		plain, flowHash, err := newSessionToken()
+		if err != nil {
+			errx.Write(c, errx.Internal("generate mfa challenge", err))
+			return
+		}
+		if err := h.svc.repo.CreateAuthFlow(c.Request.Context(), authFlow{
+			TokenHash: flowHash,
+			Kind:      "mfa",
+			UserID:    u.ID,
+			ExpiresAt: time.Now().Add(5 * time.Minute),
+		}); err != nil {
+			errx.Write(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"mfa_required": true,
+			"mfa_token":    plain,
+		})
+		return
+	}
+
+	h.completeSessionLogin(c, u)
+}
+
+func (h *Handler) completeSessionLogin(c *gin.Context, u *User) {
 	plain, tokenHash, err := newSessionToken()
 	if err != nil {
 		errx.Write(c, errx.Internal("generate session token", err))
 		return
 	}
 	expiresAt := time.Now().Add(h.svc.opts.SessionTTL)
-	if err := h.svc.repo.CreateSession(c.Request.Context(), tokenHash, u.ID, expiresAt); err != nil {
+	if err := h.svc.repo.CreateSession(c.Request.Context(), tokenHash, u.ID, c.ClientIP(), c.Request.UserAgent(), expiresAt); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -77,16 +103,7 @@ func (h *Handler) Login(c *gin.Context) {
 	c.Set(middleware.ActorNameContextKey, u.Username)
 	c.SetSameSite(http.SameSiteLaxMode)
 	c.SetCookie(SessionCookieName, plain, int(h.svc.opts.SessionTTL.Seconds()), "/", "", h.svc.opts.CookieSecure, true)
-	c.JSON(http.StatusOK, gin.H{
-		"user": Actor{
-			ID:                 u.ID,
-			Username:           u.Username,
-			Role:               u.Role,
-			Permissions:        u.Permissions,
-			MustChangePassword: u.MustChangePassword,
-			AuthType:           "session",
-		},
-	})
+	c.JSON(http.StatusOK, gin.H{"user": actorFromUser(u)})
 }
 
 func (h *Handler) Logout(c *gin.Context) {
@@ -139,6 +156,14 @@ func (h *Handler) ChangePassword(c *gin.Context) {
 	if _, err := h.svc.repo.UpdateUser(c.Request.Context(), u.ID, nil, nil, &newHash, &f); err != nil {
 		errx.Write(c, err)
 		return
+	}
+	if cookie, err := c.Cookie(SessionCookieName); err == nil && cookie != "" {
+		keepHash := hashSessionToken(cookie)
+		if revoked, err := h.svc.repo.DeleteOtherSessions(c.Request.Context(), u.ID, keepHash); err == nil {
+			for _, rh := range revoked {
+				h.svc.invalidate(c.Request.Context(), "session:"+rh)
+			}
+		}
 	}
 	h.svc.invalidate(c.Request.Context(), "user:"+u.ID)
 	c.Status(http.StatusNoContent)

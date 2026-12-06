@@ -21,6 +21,15 @@ const (
 type Actor struct {
 	ID                 string   `json:"id"`
 	Username           string   `json:"username"`
+	FirstName          string   `json:"first_name"`
+	LastName           string   `json:"last_name"`
+	Email              string   `json:"email"`
+	Phone              string   `json:"phone"`
+	Department         string   `json:"department"`
+	Bio                string   `json:"bio"`
+	HasAvatar          bool     `json:"has_avatar"`
+	AvatarETag         string   `json:"avatar_etag,omitempty"`
+	TOTPEnabled        bool     `json:"totp_enabled"`
 	Role               string   `json:"role"`
 	Permissions        []string `json:"permissions"`
 	MustChangePassword bool     `json:"must_change_password"`
@@ -88,11 +97,22 @@ var legacyPermissionAliases = map[string][]string{
 	"roles:delete":                    {"roles:write", "roles:manage"},
 	"tokens:create":                   {"tokens:write", "users:manage"},
 	"tokens:delete":                   {"tokens:write", "users:manage"},
+	"oidc:read":                       {"roles:manage", "users:manage"},
+	"oidc:write":                      {"roles:manage", "users:manage"},
 }
 
 type User struct {
 	ID                 string    `json:"id"`
 	Username           string    `json:"username"`
+	FirstName          string    `json:"first_name"`
+	LastName           string    `json:"last_name"`
+	Email              string    `json:"email"`
+	Phone              string    `json:"phone"`
+	Department         string    `json:"department"`
+	Bio                string    `json:"bio"`
+	HasAvatar          bool      `json:"has_avatar"`
+	AvatarETag         string    `json:"avatar_etag,omitempty"`
+	TOTPEnabled        bool      `json:"totp_enabled"`
 	Role               string    `json:"role"`
 	Roles              []string  `json:"roles"`
 	Permissions        []string  `json:"permissions"`
@@ -100,6 +120,71 @@ type User struct {
 	MustChangePassword bool      `json:"must_change_password"`
 	CreatedAt          time.Time `json:"created_at"`
 	UpdatedAt          time.Time `json:"updated_at"`
+}
+
+type ProfileUpdate struct {
+	FirstName  string `json:"first_name"`
+	LastName   string `json:"last_name"`
+	Email      string `json:"email"`
+	Phone      string `json:"phone"`
+	Department string `json:"department"`
+	Bio        string `json:"bio"`
+}
+
+type SessionInfo struct {
+	ID        string    `json:"id"`
+	RemoteIP  string    `json:"remote_ip"`
+	UserAgent string    `json:"user_agent"`
+	Current   bool      `json:"current"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+type OIDCProvider struct {
+	ID              string    `json:"id"`
+	Slug            string    `json:"slug"`
+	Name            string    `json:"name"`
+	ProviderType    string    `json:"provider_type"`
+	IssuerURL       string    `json:"issuer_url"`
+	AuthURL         string    `json:"auth_url"`
+	TokenURL        string    `json:"token_url"`
+	UserInfoURL     string    `json:"userinfo_url"`
+	ClientID        string    `json:"client_id"`
+	HasClientSecret bool      `json:"has_client_secret"`
+	Scopes          string    `json:"scopes"`
+	Enabled         bool      `json:"enabled"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+type PublicOIDCProvider struct {
+	ID           string `json:"id"`
+	Slug         string `json:"slug"`
+	Name         string `json:"name"`
+	ProviderType string `json:"provider_type"`
+}
+
+type UserIdentity struct {
+	ID            string     `json:"id"`
+	UserID        string     `json:"user_id"`
+	ProviderID    string     `json:"provider_id"`
+	ProviderSlug  string     `json:"provider_slug"`
+	ProviderName  string     `json:"provider_name"`
+	ProviderType  string     `json:"provider_type"`
+	Subject       string     `json:"subject"`
+	ExternalEmail string     `json:"external_email"`
+	ExternalName  string     `json:"external_name"`
+	LinkedAt      time.Time  `json:"linked_at"`
+	LastLoginAt   *time.Time `json:"last_login_at,omitempty"`
+}
+
+type authFlow struct {
+	TokenHash    string
+	Kind         string
+	UserID       string
+	ProviderID   string
+	CodeVerifier string
+	ExpiresAt    time.Time
 }
 
 type Role struct {
@@ -129,6 +214,7 @@ type Options struct {
 	CookieSecure          bool
 	AdminToken            string
 	SyncToken             string
+	SecretKey             string
 	DisableLoginRateLimit bool
 }
 
@@ -172,6 +258,8 @@ var AllPermissions = []string{
 	"roles:delete",
 	"tokens:create",
 	"tokens:delete",
+	"oidc:read",
+	"oidc:write",
 }
 
 var SystemRoleDescriptions = map[string]string{
