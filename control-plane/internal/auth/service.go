@@ -56,14 +56,27 @@ func (s *Service) Bootstrap(ctx context.Context, defaultUser, defaultPassword st
 }
 
 func (s *Service) AuthenticateAdmin(c *gin.Context) (*Actor, error) {
-	if tok := extractBearerToken(c); tok != "" && s.opts.AdminToken != "" && constantTimeEquals(tok, s.opts.AdminToken) {
-		return &Actor{
-			ID:          "admin-token",
-			Username:    "admin-token",
-			Role:        "admin",
-			Permissions: []string{"*"},
-			AuthType:    "admin_token",
-		}, nil
+	if tok := extractBearerToken(c); tok != "" {
+		if s.opts.AdminToken != "" && constantTimeEquals(tok, s.opts.AdminToken) {
+			return &Actor{
+				ID:          "admin-token",
+				Username:    "admin-token",
+				Role:        "admin",
+				Permissions: []string{"*"},
+				AuthType:    "admin_token",
+			}, nil
+		}
+		if s.repo != nil {
+			if apiTok, err := s.repo.FindValidAPIToken(c.Request.Context(), hashSessionToken(tok), "admin"); err == nil && apiTok != nil {
+				return &Actor{
+					ID:          apiTok.ID,
+					Username:    "token:" + apiTok.Name,
+					Role:        "admin",
+					Permissions: []string{"*"},
+					AuthType:    "admin_token",
+				}, nil
+			}
+		}
 	}
 
 	cookie, err := c.Cookie(SessionCookieName)
@@ -107,22 +120,29 @@ func (s *Service) AdminMiddleware() gin.HandlerFunc {
 
 func (s *Service) SyncMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		tok := extractBearerToken(c)
+		if tok == "" {
+			tok = strings.TrimSpace(c.GetHeader("X-Velda-Sync-Token"))
+		}
+		if s.opts.SyncToken != "" && constantTimeEquals(tok, s.opts.SyncToken) {
+			c.Set(ActorContextKey, Actor{ID: "sync-client", Username: "sync-client", Role: "sync", AuthType: "sync_token"})
+			c.Next()
+			return
+		}
+		if tok != "" && s.repo != nil {
+			if apiTok, err := s.repo.FindValidAPIToken(c.Request.Context(), hashSessionToken(tok), "sync"); err == nil && apiTok != nil {
+				c.Set(ActorContextKey, Actor{ID: apiTok.ID, Username: "sync:" + apiTok.Name, Role: "sync", AuthType: "sync_token"})
+				c.Next()
+				return
+			}
+		}
 		if s.opts.SyncToken == "" {
 			c.Set(ActorContextKey, Actor{ID: "sync-client", Username: "sync-client", Role: "sync", AuthType: "sync_token"})
 			c.Next()
 			return
 		}
-		tok := extractBearerToken(c)
-		if tok == "" {
-			tok = strings.TrimSpace(c.GetHeader("X-Velda-Sync-Token"))
-		}
-		if !constantTimeEquals(tok, s.opts.SyncToken) {
-			httpx.WriteError(c, httpx.Unauthorized("invalid_sync_token", "valid sync bearer token is required"))
-			c.Abort()
-			return
-		}
-		c.Set(ActorContextKey, Actor{ID: "sync-client", Username: "sync-client", Role: "sync", AuthType: "sync_token"})
-		c.Next()
+		httpx.WriteError(c, httpx.Unauthorized("invalid_sync_token", "valid sync bearer token is required"))
+		c.Abort()
 	}
 }
 
@@ -266,6 +286,13 @@ func RegisterRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
 		roles.POST("", mw.Audit, h.createRole)
 		roles.PUT("/:id", mw.Audit, h.updateRole)
 		roles.DELETE("/:id", mw.Audit, h.deleteRole)
+	}
+
+	tokens := v1.Group("/auth/tokens", mw.Admin, mw.Perm("users:manage"))
+	{
+		tokens.GET("", h.listTokens)
+		tokens.POST("", mw.Audit, h.createToken)
+		tokens.DELETE("/:id", mw.Audit, h.deleteToken)
 	}
 }
 
@@ -517,6 +544,68 @@ func (h *handler) updateRole(c *gin.Context) {
 
 func (h *handler) deleteRole(c *gin.Context) {
 	if err := h.svc.repo.DeleteRole(c.Request.Context(), c.Param("id")); err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (h *handler) listTokens(c *gin.Context) {
+	items, err := h.svc.repo.ListAPITokens(c.Request.Context())
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
+}
+
+func (h *handler) createToken(c *gin.Context) {
+	var req struct {
+		Name          string `json:"name"`
+		Scope         string `json:"scope"`
+		ExpiresInDays int    `json:"expires_in_days"`
+	}
+	if err := httpx.BindJSON(c, &req); err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if len(req.Name) < 2 || len(req.Name) > 64 {
+		httpx.WriteError(c, httpx.Validation("invalid_name", "token name must be 2..64 characters"))
+		return
+	}
+	req.Scope = strings.ToLower(strings.TrimSpace(req.Scope))
+	if req.Scope != "sync" && req.Scope != "admin" {
+		httpx.WriteError(c, httpx.Validation("invalid_scope", "token scope must be 'sync' or 'admin'"))
+		return
+	}
+	plainRaw, _, err := newSessionToken()
+	if err != nil {
+		httpx.WriteError(c, httpx.Internal("generate api token", err))
+		return
+	}
+	plain := "vld_" + req.Scope + "_" + plainRaw
+	prefix := plain[:16]
+	tokenHash := hashSessionToken(plain)
+	var exp *time.Time
+	if req.ExpiresInDays > 0 {
+		t := time.Now().UTC().Add(time.Duration(req.ExpiresInDays) * 24 * time.Hour)
+		exp = &t
+	}
+	actor := ActorFromContext(c)
+	tok, err := h.svc.repo.CreateAPIToken(c.Request.Context(), httpx.NewID("tok"), req.Name, req.Scope, prefix, tokenHash, actor.Username, exp)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{
+		"token": tok,
+		"plain": plain,
+	})
+}
+
+func (h *handler) deleteToken(c *gin.Context) {
+	if err := h.svc.repo.DeleteAPIToken(c.Request.Context(), c.Param("id")); err != nil {
 		httpx.WriteError(c, err)
 		return
 	}

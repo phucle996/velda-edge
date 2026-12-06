@@ -1,4 +1,4 @@
-import type { ReactNode, ButtonHTMLAttributes, InputHTMLAttributes, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react';
+import type { ComponentType, ReactNode, ButtonHTMLAttributes, InputHTMLAttributes, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react';
 import { X } from 'lucide-react';
 
 export function Panel({
@@ -253,6 +253,68 @@ export function EmptyState({ title, description }: { title: string; description?
     <div className="py-10 text-center text-slate-500 dark:text-[#8e95a5]">
       <div className="text-[13px] font-medium text-slate-700 dark:text-[#c7d0d9]">{title}</div>
       {description && <div className="text-[12px] mt-1">{description}</div>}
+    </div>
+  );
+}
+
+export interface TabItem<K extends string = string> {
+  key: K;
+  label: string;
+  icon?: ComponentType<{ className?: string }>;
+  count?: number;
+  visible?: boolean;
+}
+
+export function TabBar<K extends string>({
+  tabs,
+  active,
+  onChange,
+}: {
+  tabs: TabItem<K>[];
+  active: K;
+  onChange: (next: K) => void;
+}) {
+  return (
+    <div className="flex items-center gap-1 border-b border-[#DCE1E7] dark:border-[#2C3235] overflow-x-auto">
+      {tabs
+        .filter((t) => t.visible !== false)
+        .map((t) => {
+          const Icon = t.icon;
+          const isActive = active === t.key;
+          return (
+            <button
+              key={t.key}
+              type="button"
+              onClick={() => onChange(t.key)}
+              className={`relative inline-flex items-center gap-2 px-3.5 py-2 text-[13px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                isActive
+                  ? 'text-[#24292E] dark:text-[#F0F2F5]'
+                  : 'text-slate-500 hover:text-slate-800 dark:text-[#8E95A5] dark:hover:text-[#CCCCDC]'
+              }`}
+            >
+              {Icon && (
+                <Icon
+                  className={`h-3.5 w-3.5 shrink-0 ${isActive ? 'text-[#FF9830]' : ''}`}
+                />
+              )}
+              <span>{t.label}</span>
+              {t.count !== undefined && (
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[10.5px] tabular-nums ${
+                    isActive
+                      ? 'bg-[#FF780A]/15 text-[#FF9830]'
+                      : 'bg-slate-200/70 dark:bg-[#22252B] text-slate-600 dark:text-[#8E95A5]'
+                  }`}
+                >
+                  {t.count}
+                </span>
+              )}
+              {isActive && (
+                <span className="absolute inset-x-0 bottom-0 h-[2px] bg-gradient-to-r from-[#FF780A] to-[#FF9830]" />
+              )}
+            </button>
+          );
+        })}
     </div>
   );
 }

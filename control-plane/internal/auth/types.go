@@ -61,6 +61,17 @@ type Role struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
+type APIToken struct {
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	Scope      string     `json:"scope"` // "admin" or "sync"
+	Prefix     string     `json:"prefix"`
+	CreatedBy  string     `json:"created_by"`
+	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
+	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+}
+
 type Options struct {
 	SessionTTL   time.Duration
 	CookieSecure bool

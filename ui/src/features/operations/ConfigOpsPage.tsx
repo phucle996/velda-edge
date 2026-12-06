@@ -4,10 +4,13 @@ import { Download, Upload } from 'lucide-react';
 import { apiRequest } from '../../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { JsonEditor } from '../../components/JsonEditor';
-import { Button, Field, PageHeader, Panel, Select } from '../../components/ui';
+import { Button, Field, PageHeader, Panel, Select, TabBar } from '../../components/ui';
+
+type ConfigTab = 'export' | 'import';
 
 export function ConfigOpsPage() {
   const { can } = useAuth();
+  const [tab, setTab] = useState<ConfigTab>('export');
   const [includeReleases, setIncludeReleases] = useState(false);
   const [exported, setExported] = useState('');
   const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
@@ -68,11 +71,20 @@ export function ConfigOpsPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="Config Export / Import (Backup)"
+        title="Declarative Config (Export / Import)"
         subtitle="Portable JSON backup & restore of all 6 domains into Working Draft (never auto-publishes)"
       />
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <TabBar<ConfigTab>
+        active={tab}
+        onChange={setTab}
+        tabs={[
+          { key: 'export', label: 'Export & Backup', icon: Download },
+          { key: 'import', label: 'Import Into Draft', icon: Upload },
+        ]}
+      />
+
+      {tab === 'export' ? (
         <Panel
           title="Export Backup Bundle"
           subtitle="Download or inspect a full JSON snapshot of listeners, upstreams, routes, plugins, ETPs, and TLS"
@@ -97,17 +109,17 @@ export function ConfigOpsPage() {
               <span>Include release history metadata</span>
             </label>
             {exported ? (
-              <pre className="rounded border border-slate-200 dark:border-gf-border bg-slate-50 dark:bg-[#0d0e12] p-3 text-[11.5px] mono overflow-auto max-h-[52vh]">
+              <pre className="rounded border border-slate-200 dark:border-gf-border bg-slate-50 dark:bg-[#0d0e12] p-3 text-[11.5px] mono overflow-auto max-h-[58vh]">
                 {exported}
               </pre>
             ) : (
-              <div className="text-[12px] text-slate-500 dark:text-[#8e95a5] py-6 text-center">
+              <div className="text-[12px] text-slate-500 dark:text-[#8e95a5] py-8 text-center">
                 Click "Preview JSON" or "Download .json" to generate a portable backup.
               </div>
             )}
           </div>
         </Panel>
-
+      ) : (
         <Panel
           title="Import Into Working Draft"
           subtitle="Validates every item fail-fast before writing to Working Draft tables"
@@ -119,7 +131,7 @@ export function ConfigOpsPage() {
                 <option value="replace">replace (wipe draft tables and load bundle)</option>
               </Select>
             </Field>
-            <JsonEditor label="Bundle Payload (JSON)" value={importPayload} onChange={setImportPayload} rows={14} />
+            <JsonEditor label="Bundle Payload (JSON)" value={importPayload} onChange={setImportPayload} rows={16} />
             {can('config:write') && (
               <div className="flex justify-end">
                 <Button variant="amber" onClick={() => void importNow()} disabled={busy}>
@@ -129,7 +141,7 @@ export function ConfigOpsPage() {
             )}
           </div>
         </Panel>
-      </div>
+      )}
     </div>
   );
 }

@@ -15,6 +15,7 @@ import {
   PageHeader,
   Panel,
   Select,
+  TabBar,
   Table,
 } from '../../components/ui';
 
@@ -146,18 +147,15 @@ export function PluginsPage() {
         }
       />
 
-      <div className="flex flex-wrap gap-1.5">
-        {PHASES.map((p) => (
-          <Button
-            key={p}
-            size="sm"
-            variant={phaseFilter === p ? 'primary' : 'secondary'}
-            onClick={() => setPhaseFilter(p)}
-          >
-            {p}
-          </Button>
-        ))}
-      </div>
+      <TabBar<(typeof PHASES)[number]>
+        active={phaseFilter}
+        onChange={setPhaseFilter}
+        tabs={PHASES.map((p) => ({
+          key: p,
+          label: p === 'all' ? 'All Phases' : p,
+          count: p === 'all' ? items.length : items.filter((i) => i.phase === p).length,
+        }))}
+      />
 
       <Panel>
         {visible.length === 0 ? (

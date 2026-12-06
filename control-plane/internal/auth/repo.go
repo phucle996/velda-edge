@@ -414,3 +414,81 @@ func (r *Repository) DeleteRole(ctx context.Context, id string) error {
 	_, err = r.store.Exec(ctx, `DELETE FROM roles WHERE id = ?`, id)
 	return err
 }
+
+func (r *Repository) CreateAPIToken(ctx context.Context, id, name, scope, prefix, tokenHash, createdBy string, expiresAt *time.Time) (*APIToken, error) {
+	var expArg any
+	if expiresAt != nil {
+		expArg = r.store.TimeArg(*expiresAt)
+	}
+	var tok APIToken
+	err := r.store.QueryRow(ctx, `
+		INSERT INTO api_tokens (id, name, scope, prefix, token_hash, created_by, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		RETURNING id, name, scope, prefix, created_by, expires_at, last_used_at, created_at
+	`, id, name, scope, prefix, tokenHash, createdBy, expArg).Scan(
+		&tok.ID, &tok.Name, &tok.Scope, &tok.Prefix, &tok.CreatedBy,
+		db.ScanNullTime(&tok.ExpiresAt), db.ScanNullTime(&tok.LastUsedAt), db.ScanTime(&tok.CreatedAt),
+	)
+	if err != nil {
+		return nil, httpx.Internal("create api token", err)
+	}
+	return &tok, nil
+}
+
+func (r *Repository) ListAPITokens(ctx context.Context) ([]APIToken, error) {
+	rows, err := r.store.Query(ctx, `
+		SELECT id, name, scope, prefix, created_by, expires_at, last_used_at, created_at
+		FROM api_tokens ORDER BY created_at DESC
+	`)
+	if err != nil {
+		return nil, httpx.Internal("list api tokens", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []APIToken
+	for rows.Next() {
+		var tok APIToken
+		if err := rows.Scan(
+			&tok.ID, &tok.Name, &tok.Scope, &tok.Prefix, &tok.CreatedBy,
+			db.ScanNullTime(&tok.ExpiresAt), db.ScanNullTime(&tok.LastUsedAt), db.ScanTime(&tok.CreatedAt),
+		); err != nil {
+			return nil, httpx.Internal("scan api token", err)
+		}
+		out = append(out, tok)
+	}
+	if out == nil {
+		out = []APIToken{}
+	}
+	return out, nil
+}
+
+func (r *Repository) FindValidAPIToken(ctx context.Context, tokenHash, scope string) (*APIToken, error) {
+	var tok APIToken
+	err := r.store.QueryRow(ctx, `
+		SELECT id, name, scope, prefix, created_by, expires_at, last_used_at, created_at
+		FROM api_tokens
+		WHERE token_hash = ? AND scope = ? AND (expires_at IS NULL OR expires_at > ?)
+	`, tokenHash, scope, r.store.NowArg()).Scan(
+		&tok.ID, &tok.Name, &tok.Scope, &tok.Prefix, &tok.CreatedBy,
+		db.ScanNullTime(&tok.ExpiresAt), db.ScanNullTime(&tok.LastUsedAt), db.ScanTime(&tok.CreatedAt),
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	_, _ = r.store.Exec(ctx, `UPDATE api_tokens SET last_used_at = ? WHERE id = ?`, r.store.NowArg(), tok.ID)
+	return &tok, nil
+}
+
+func (r *Repository) DeleteAPIToken(ctx context.Context, id string) error {
+	res, err := r.store.Exec(ctx, `DELETE FROM api_tokens WHERE id = ?`, id)
+	if err != nil {
+		return httpx.Internal("delete api token", err)
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return httpx.NotFound("token_not_found", fmt.Sprintf("api token %q not found", id))
+	}
+	return nil
+}

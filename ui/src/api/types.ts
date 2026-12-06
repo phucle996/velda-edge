@@ -29,6 +29,30 @@ export interface Role {
   updated_at: string;
 }
 
+export interface APIToken {
+  id: string;
+  name: string;
+  scope: 'admin' | 'sync';
+  prefix: string;
+  created_by: string;
+  expires_at?: string | null;
+  last_used_at?: string | null;
+  created_at: string;
+}
+
+export interface ChangeCommit {
+  id: string;
+  author_id: string;
+  author_name: string;
+  base_revision: number;
+  mode: string;
+  message: string;
+  payload?: unknown;
+  payload_hash: string;
+  summary: string;
+  created_at: string;
+}
+
 export interface ListResponse<T> {
   items: T[];
   total: number;
