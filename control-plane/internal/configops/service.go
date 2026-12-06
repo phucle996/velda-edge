@@ -2,6 +2,8 @@ package configops
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -49,29 +51,337 @@ func NewService(
 	}
 }
 
-func (s *Service) Export(ctx context.Context, includeReleases bool) (*ExportBundle, error) {
-	draft, err := s.syncSvc.ReadWorkingDraft(ctx)
-	if err != nil {
-		return nil, err
+var validExportSections = map[string]bool{
+	"listeners":       true,
+	"upstreams":       true,
+	"tls":             true,
+	"etp":             true,
+	"plugins":         true,
+	"routes":          true,
+	"active_release":  true,
+	"releases":        true,
+	"commits":         true,
+	"prs":             true,
+	"discussions":     true,
+	"roles":           true,
+	"obs_connections": true,
+}
+
+func ParseExportInclude(raw string, includeReleases bool) (map[string]bool, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		out := map[string]bool{
+			"active_release": true,
+			"listeners":      true,
+			"upstreams":      true,
+			"tls":            true,
+			"etp":            true,
+			"plugins":        true,
+			"routes":         true,
+		}
+		if includeReleases {
+			out["releases"] = true
+		}
+		return out, nil
 	}
-	active, _ := s.syncSvc.GetActiveRelease(ctx)
+
+	out := map[string]bool{}
+	for _, part := range strings.Split(trimmed, ",") {
+		k := strings.ToLower(strings.TrimSpace(part))
+		if k == "" {
+			continue
+		}
+		if !validExportSections[k] {
+			return nil, errx.Validation("invalid_include", fmt.Sprintf("unknown export section %q", k))
+		}
+		out[k] = true
+	}
+	if len(out) == 0 {
+		return nil, errx.Validation("invalid_include", "include must specify at least one valid section")
+	}
+	return out, nil
+}
+
+func (s *Service) Export(ctx context.Context, include map[string]bool) (*ExportBundle, error) {
+	if len(include) == 0 {
+		include, _ = ParseExportInclude("", false)
+	}
 	bundle := &ExportBundle{
 		SchemaVersion: 1,
 		ExportedAt:    time.Now().UTC(),
-		ActiveRelease: active,
-		Listeners:     draft.Listeners,
-		Upstreams:     draft.Upstreams,
-		TLS:           draft.TLS,
-		ETPs:          draft.ETPs,
-		Plugins:       draft.Plugins,
-		Routes:        draft.Routes,
 	}
-	if includeReleases {
-		if rels, err := s.syncSvc.ListReleases(ctx, 50); err == nil {
-			bundle.Releases = rels
+
+	if include["listeners"] || include["upstreams"] || include["tls"] || include["etp"] || include["plugins"] || include["routes"] {
+		draft, err := s.syncSvc.ReadWorkingDraft(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if include["listeners"] {
+			v := draft.Listeners
+			if v == nil {
+				v = []listener.Listener{}
+			}
+			bundle.Listeners = &v
+		}
+		if include["upstreams"] {
+			v := draft.Upstreams
+			if v == nil {
+				v = []upstream.Upstream{}
+			}
+			bundle.Upstreams = &v
+		}
+		if include["tls"] {
+			v := draft.TLS
+			if v == nil {
+				v = []tlspkg.Profile{}
+			}
+			bundle.TLS = &v
+		}
+		if include["etp"] {
+			v := draft.ETPs
+			if v == nil {
+				v = []etp.ETP{}
+			}
+			bundle.ETPs = &v
+		}
+		if include["plugins"] {
+			v := draft.Plugins
+			if v == nil {
+				v = []plugin.Plugin{}
+			}
+			bundle.Plugins = &v
+		}
+		if include["routes"] {
+			v := draft.Routes
+			if v == nil {
+				v = []route.Route{}
+			}
+			bundle.Routes = &v
 		}
 	}
+
+	if include["active_release"] {
+		if active, err := s.syncSvc.GetActiveRelease(ctx); err == nil && active != nil {
+			bundle.ActiveRelease = active
+		}
+	}
+	if include["releases"] {
+		rels, err := s.syncSvc.ListReleases(ctx, 50)
+		if err != nil {
+			return nil, err
+		}
+		if rels == nil {
+			rels = []syncbranch.Release{}
+		}
+		bundle.Releases = &rels
+	}
+	if include["commits"] {
+		commits, err := s.exportCommits(ctx)
+		if err != nil {
+			return nil, err
+		}
+		bundle.Commits = &commits
+	}
+	if include["prs"] {
+		prs, err := s.exportPRs(ctx)
+		if err != nil {
+			return nil, err
+		}
+		bundle.PRs = &prs
+	}
+	if include["discussions"] {
+		discussions, err := s.exportDiscussions(ctx)
+		if err != nil {
+			return nil, err
+		}
+		bundle.Discussions = &discussions
+	}
+	if include["roles"] {
+		roles, err := s.exportRoles(ctx)
+		if err != nil {
+			return nil, err
+		}
+		bundle.Roles = &roles
+	}
+	if include["obs_connections"] {
+		conns, err := s.exportObsConnections(ctx)
+		if err != nil {
+			return nil, err
+		}
+		bundle.ObsConnections = &conns
+	}
 	return bundle, nil
+}
+
+func (s *Service) exportCommits(ctx context.Context) ([]ExportCommit, error) {
+	rows, err := s.store.Query(ctx, `
+		SELECT id, author_id, author_name, base_revision, mode, message, payload_json, payload_hash, summary, created_at
+		FROM change_commits ORDER BY created_at DESC LIMIT 500
+	`)
+	if err != nil {
+		return nil, errx.Internal("export commits", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []ExportCommit{}
+	for rows.Next() {
+		var c ExportCommit
+		if err := rows.Scan(&c.ID, &c.AuthorID, &c.AuthorName, &c.BaseRevision, &c.Mode, &c.Message, db.ScanJSON(&c.Payload), &c.PayloadHash, &c.Summary, db.ScanTime(&c.CreatedAt)); err != nil {
+			return nil, errx.Internal("scan export commit", err)
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+func (s *Service) exportPRs(ctx context.Context) ([]ExportPR, error) {
+	rows, err := s.store.Query(ctx, `
+		SELECT id, kind, title, description, status, mode, base_revision,
+		       commit_ids_json, payload_json, payload_hash, diff_json, summary,
+		       author_id, author_name, reviewer_id, reviewer_name, review_comment,
+		       applied_revision, created_at, updated_at, reviewed_at, merged_at
+		FROM change_requests ORDER BY created_at DESC LIMIT 500
+	`)
+	if err != nil {
+		return nil, errx.Internal("export prs", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []ExportPR{}
+	for rows.Next() {
+		var pr ExportPR
+		var cidsRaw json.RawMessage
+		if err := rows.Scan(
+			&pr.ID, &pr.Kind, &pr.Title, &pr.Description, &pr.Status, &pr.Mode, &pr.BaseRevision,
+			db.ScanJSON(&cidsRaw), db.ScanJSON(&pr.Payload), &pr.PayloadHash, db.ScanJSON(&pr.Diff), &pr.Summary,
+			&pr.AuthorID, &pr.AuthorName, &pr.ReviewerID, &pr.ReviewerName, &pr.ReviewComment,
+			&pr.AppliedRevision, db.ScanTime(&pr.CreatedAt), db.ScanTime(&pr.UpdatedAt), db.ScanNullTime(&pr.ReviewedAt), db.ScanNullTime(&pr.MergedAt),
+		); err != nil {
+			return nil, errx.Internal("scan export pr", err)
+		}
+		_ = json.Unmarshal(cidsRaw, &pr.CommitIDs)
+		if pr.CommitIDs == nil {
+			pr.CommitIDs = []string{}
+		}
+		out = append(out, pr)
+	}
+	return out, nil
+}
+
+func (s *Service) exportDiscussions(ctx context.Context) ([]ExportDiscussion, error) {
+	rows, err := s.store.Query(ctx, `
+		SELECT id, title, body, status, labels_json, linked_pr_id, author_id, author_name, created_at, updated_at, closed_at
+		FROM discussions ORDER BY updated_at DESC LIMIT 500
+	`)
+	if err != nil {
+		return nil, errx.Internal("export discussions", err)
+	}
+	out := []ExportDiscussion{}
+	idxByID := map[string]int{}
+	for rows.Next() {
+		var d ExportDiscussion
+		var labelsRaw json.RawMessage
+		if err := rows.Scan(
+			&d.ID, &d.Title, &d.Body, &d.Status, db.ScanJSON(&labelsRaw), &d.LinkedPRID,
+			&d.AuthorID, &d.AuthorName, db.ScanTime(&d.CreatedAt), db.ScanTime(&d.UpdatedAt), db.ScanNullTime(&d.ClosedAt),
+		); err != nil {
+			_ = rows.Close()
+			return nil, errx.Internal("scan export discussion", err)
+		}
+		_ = json.Unmarshal(labelsRaw, &d.Labels)
+		if d.Labels == nil {
+			d.Labels = []string{}
+		}
+		d.Comments = []ExportDiscussionComment{}
+		idxByID[d.ID] = len(out)
+		out = append(out, d)
+	}
+	_ = rows.Close()
+
+	if len(out) == 0 {
+		return out, nil
+	}
+
+	cRows, err := s.store.Query(ctx, `
+		SELECT id, discussion_id, author_id, author_name, body, created_at
+		FROM discussion_comments ORDER BY id ASC
+	`)
+	if err != nil {
+		return nil, errx.Internal("export discussion comments", err)
+	}
+	defer func() { _ = cRows.Close() }()
+	for cRows.Next() {
+		var cm ExportDiscussionComment
+		var discID string
+		if err := cRows.Scan(&cm.ID, &discID, &cm.AuthorID, &cm.AuthorName, &cm.Body, db.ScanTime(&cm.CreatedAt)); err != nil {
+			return nil, errx.Internal("scan export discussion comment", err)
+		}
+		if idx, ok := idxByID[discID]; ok {
+			out[idx].Comments = append(out[idx].Comments, cm)
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) exportRoles(ctx context.Context) ([]ExportRole, error) {
+	rows, err := s.store.Query(ctx, `
+		SELECT id, name, description, is_system, created_at, updated_at
+		FROM roles ORDER BY name ASC
+	`)
+	if err != nil {
+		return nil, errx.Internal("export roles", err)
+	}
+	out := []ExportRole{}
+	idxByID := map[string]int{}
+	for rows.Next() {
+		var r ExportRole
+		if err := rows.Scan(&r.ID, &r.Name, &r.Description, &r.IsSystem, db.ScanTime(&r.CreatedAt), db.ScanTime(&r.UpdatedAt)); err != nil {
+			_ = rows.Close()
+			return nil, errx.Internal("scan export role", err)
+		}
+		r.Permissions = []string{}
+		idxByID[r.ID] = len(out)
+		out = append(out, r)
+	}
+	_ = rows.Close()
+
+	if len(out) == 0 {
+		return out, nil
+	}
+
+	pRows, err := s.store.Query(ctx, `SELECT role_id, permission FROM role_permissions ORDER BY permission ASC`)
+	if err != nil {
+		return nil, errx.Internal("export role permissions", err)
+	}
+	defer func() { _ = pRows.Close() }()
+	for pRows.Next() {
+		var roleID, perm string
+		if err := pRows.Scan(&roleID, &perm); err != nil {
+			return nil, errx.Internal("scan export role permission", err)
+		}
+		if idx, ok := idxByID[roleID]; ok {
+			out[idx].Permissions = append(out[idx].Permissions, perm)
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) exportObsConnections(ctx context.Context) ([]ExportObsConnection, error) {
+	rows, err := s.store.Query(ctx, `
+		SELECT id, name, signal, provider, endpoint, auth_json, tls_json, is_default, enabled, created_at, updated_at
+		FROM obs_connections ORDER BY signal ASC, is_default DESC, name ASC
+	`)
+	if err != nil {
+		return nil, errx.Internal("export obs connections", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []ExportObsConnection{}
+	for rows.Next() {
+		var conn ExportObsConnection
+		if err := rows.Scan(&conn.ID, &conn.Name, &conn.Signal, &conn.Provider, &conn.Endpoint, db.ScanJSON(&conn.Auth), db.ScanJSON(&conn.TLS), &conn.IsDefault, &conn.Enabled, db.ScanTime(&conn.CreatedAt), db.ScanTime(&conn.UpdatedAt)); err != nil {
+			return nil, errx.Internal("scan export obs connection", err)
+		}
+		out = append(out, conn)
+	}
+	return out, nil
 }
 
 func (s *Service) ApplyToDraft(ctx context.Context, req ImportRequest) (*ImportResult, error) {

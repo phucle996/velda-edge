@@ -24,4 +24,10 @@ func RegisterRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
 	g.POST("/prs/:id/reject", mw.Perm("changes:pr:review"), h.RejectPR)
 	g.POST("/prs/:id/rebase", mw.Perm("changes:pr:create"), h.RebasePR)
 	g.POST("/prs/:id/merge", mw.Perm("changes:pr:merge"), h.MergePR)
+
+	g.GET("/discussions", mw.Perm("changes:read"), h.ListDiscussions)
+	g.GET("/discussions/:id", mw.Perm("changes:read"), h.GetDiscussion)
+	g.POST("/discussions", mw.Perm("changes:pr:comment"), h.CreateDiscussion)
+	g.POST("/discussions/:id/comments", mw.Perm("changes:pr:comment"), h.AddDiscussionComment)
+	g.POST("/discussions/:id/status", mw.Perm("changes:pr:comment"), h.SetDiscussionStatus)
 }

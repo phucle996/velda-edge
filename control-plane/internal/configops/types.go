@@ -1,6 +1,7 @@
 package configops
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/phucle/velda-edge/control-plane/internal/etp"
@@ -12,17 +13,107 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/upstream"
 )
 
+type ExportCommit struct {
+	ID           string          `json:"id"`
+	AuthorID     string          `json:"author_id"`
+	AuthorName   string          `json:"author_name"`
+	BaseRevision uint64          `json:"base_revision"`
+	Mode         string          `json:"mode"`
+	Message      string          `json:"message"`
+	Payload      json.RawMessage `json:"payload"`
+	PayloadHash  string          `json:"payload_hash"`
+	Summary      string          `json:"summary"`
+	CreatedAt    time.Time       `json:"created_at"`
+}
+
+type ExportPR struct {
+	ID              string          `json:"id"`
+	Kind            string          `json:"kind"`
+	Title           string          `json:"title"`
+	Description     string          `json:"description"`
+	Status          string          `json:"status"`
+	Mode            string          `json:"mode"`
+	BaseRevision    uint64          `json:"base_revision"`
+	CommitIDs       []string        `json:"commit_ids"`
+	Payload         json.RawMessage `json:"payload"`
+	PayloadHash     string          `json:"payload_hash"`
+	Diff            json.RawMessage `json:"diff"`
+	Summary         string          `json:"summary"`
+	AuthorID        string          `json:"author_id"`
+	AuthorName      string          `json:"author_name"`
+	ReviewerID      *string         `json:"reviewer_id,omitempty"`
+	ReviewerName    *string         `json:"reviewer_name,omitempty"`
+	ReviewComment   string          `json:"review_comment"`
+	AppliedRevision *uint64         `json:"applied_revision,omitempty"`
+	CreatedAt       time.Time       `json:"created_at"`
+	UpdatedAt       time.Time       `json:"updated_at"`
+	ReviewedAt      *time.Time      `json:"reviewed_at,omitempty"`
+	MergedAt        *time.Time      `json:"merged_at,omitempty"`
+}
+
+type ExportDiscussionComment struct {
+	ID         int64     `json:"id"`
+	AuthorID   string    `json:"author_id"`
+	AuthorName string    `json:"author_name"`
+	Body       string    `json:"body"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+type ExportDiscussion struct {
+	ID         string                    `json:"id"`
+	Title      string                    `json:"title"`
+	Body       string                    `json:"body"`
+	Status     string                    `json:"status"`
+	Labels     []string                  `json:"labels"`
+	LinkedPRID *string                   `json:"linked_pr_id,omitempty"`
+	AuthorID   string                    `json:"author_id"`
+	AuthorName string                    `json:"author_name"`
+	Comments   []ExportDiscussionComment `json:"comments"`
+	CreatedAt  time.Time                 `json:"created_at"`
+	UpdatedAt  time.Time                 `json:"updated_at"`
+	ClosedAt   *time.Time                `json:"closed_at,omitempty"`
+}
+
+type ExportRole struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	IsSystem    bool      `json:"is_system"`
+	Permissions []string  `json:"permissions"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+type ExportObsConnection struct {
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Signal    string          `json:"signal"`
+	Provider  string          `json:"provider"`
+	Endpoint  string          `json:"endpoint"`
+	Auth      json.RawMessage `json:"auth"`
+	TLS       json.RawMessage `json:"tls"`
+	IsDefault bool            `json:"is_default"`
+	Enabled   bool            `json:"enabled"`
+	CreatedAt time.Time       `json:"created_at"`
+	UpdatedAt time.Time       `json:"updated_at"`
+}
+
 type ExportBundle struct {
-	SchemaVersion int                  `json:"schema_version"`
-	ExportedAt    time.Time            `json:"exported_at"`
-	ActiveRelease *syncbranch.Release  `json:"active_release,omitempty"`
-	Listeners     []listener.Listener  `json:"listeners"`
-	Upstreams     []upstream.Upstream  `json:"upstreams"`
-	TLS           []tlspkg.Profile     `json:"tls"`
-	ETPs          []etp.ETP            `json:"etp"`
-	Plugins       []plugin.Plugin      `json:"plugins"`
-	Routes        []route.Route        `json:"routes"`
-	Releases      []syncbranch.Release `json:"releases,omitempty"`
+	SchemaVersion  int                    `json:"schema_version"`
+	ExportedAt     time.Time              `json:"exported_at"`
+	ActiveRelease  *syncbranch.Release    `json:"active_release,omitempty"`
+	Listeners      *[]listener.Listener   `json:"listeners,omitempty"`
+	Upstreams      *[]upstream.Upstream   `json:"upstreams,omitempty"`
+	TLS            *[]tlspkg.Profile      `json:"tls,omitempty"`
+	ETPs           *[]etp.ETP             `json:"etp,omitempty"`
+	Plugins        *[]plugin.Plugin       `json:"plugins,omitempty"`
+	Routes         *[]route.Route         `json:"routes,omitempty"`
+	Releases       *[]syncbranch.Release  `json:"releases,omitempty"`
+	Commits        *[]ExportCommit        `json:"commits,omitempty"`
+	PRs            *[]ExportPR            `json:"prs,omitempty"`
+	Discussions    *[]ExportDiscussion    `json:"discussions,omitempty"`
+	Roles          *[]ExportRole          `json:"roles,omitempty"`
+	ObsConnections *[]ExportObsConnection `json:"obs_connections,omitempty"`
 }
 
 type ImportRequest struct {

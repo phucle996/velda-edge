@@ -406,4 +406,75 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	if w := doWithToken(adminR, logsTokResp.Plain, http.MethodPost, "/api/v1/obs/logs/query", map[string]any{"query": "{job=\"velda\"}"}); w.Code == http.StatusUnauthorized || w.Code == http.StatusForbidden {
 		t.Fatalf("expected logs-reader to pass RBAC on /obs/logs/query, got %d %s", w.Code, w.Body.String())
 	}
+
+	// 9. Discussions lifecycle: create, comment, close, reopen, and verify detail.
+	wDisc := doAdmin(http.MethodPost, "/api/v1/changes/discussions", map[string]any{
+		"title":        "mTLS rollout plan",
+		"body":         "Should /v1/ require client certs?",
+		"labels":       []string{"security", "routing"},
+		"linked_pr_id": pr.ID,
+	})
+	if wDisc.Code != http.StatusCreated {
+		t.Fatalf("create discussion: %d %s", wDisc.Code, wDisc.Body.String())
+	}
+	var disc changeops.Discussion
+	_ = json.Unmarshal(wDisc.Body.Bytes(), &disc)
+	if disc.Status != "open" || disc.LinkedPRID == nil || *disc.LinkedPRID != pr.ID {
+		t.Fatalf("unexpected discussion created: %+v", disc)
+	}
+	if w := doAdmin(http.MethodPost, "/api/v1/changes/discussions/"+disc.ID+"/comments", map[string]any{
+		"body": "Let us phase it in per listener.",
+	}); w.Code != http.StatusCreated {
+		t.Fatalf("add discussion comment: %d %s", w.Code, w.Body.String())
+	}
+	if w := doAdmin(http.MethodPost, "/api/v1/changes/discussions/"+disc.ID+"/status", map[string]any{
+		"status": "closed",
+	}); w.Code != http.StatusOK {
+		t.Fatalf("close discussion: %d %s", w.Code, w.Body.String())
+	}
+	wReopen := doAdmin(http.MethodPost, "/api/v1/changes/discussions/"+disc.ID+"/status", map[string]any{
+		"status": "open",
+	})
+	if wReopen.Code != http.StatusOK {
+		t.Fatalf("reopen discussion: %d %s", wReopen.Code, wReopen.Body.String())
+	}
+	wDiscDetail := doAdmin(http.MethodGet, "/api/v1/changes/discussions/"+disc.ID, nil)
+	if wDiscDetail.Code != http.StatusOK {
+		t.Fatalf("get discussion detail: %d %s", wDiscDetail.Code, wDiscDetail.Body.String())
+	}
+	var discDetail changeops.DiscussionDetail
+	_ = json.Unmarshal(wDiscDetail.Body.Bytes(), &discDetail)
+	if discDetail.Status != "open" || len(discDetail.Comments) != 1 {
+		t.Fatalf("unexpected discussion detail: status=%q comments=%d", discDetail.Status, len(discDetail.Comments))
+	}
+
+	// 10. Selective multi-section export returns only requested keys and rejects unknown sections.
+	if w := doAdmin(http.MethodPost, "/api/v1/changes/commits", map[string]any{
+		"message": "stage canary",
+		"mode":    "merge",
+		"payload": map[string]any{},
+	}); w.Code != http.StatusCreated {
+		t.Fatalf("create commit: %d %s", w.Code, w.Body.String())
+	}
+	if w := doAdmin(http.MethodGet, "/api/v1/config/export?include=unknown_section", nil); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown export section, got %d %s", w.Code, w.Body.String())
+	}
+	wSel := doAdmin(http.MethodGet, "/api/v1/config/export?include=prs,commits,discussions", nil)
+	if wSel.Code != http.StatusOK {
+		t.Fatalf("selective export: %d %s", wSel.Code, wSel.Body.String())
+	}
+	var selMap map[string]any
+	if err := json.Unmarshal(wSel.Body.Bytes(), &selMap); err != nil {
+		t.Fatalf("unmarshal selective export: %v", err)
+	}
+	for _, want := range []string{"schema_version", "exported_at", "prs", "commits", "discussions"} {
+		if _, ok := selMap[want]; !ok {
+			t.Fatalf("expected key %q in selective export, got keys=%v", want, selMap)
+		}
+	}
+	for _, omit := range []string{"listeners", "upstreams", "routes", "plugins", "etp", "tls", "active_release", "releases", "roles", "obs_connections"} {
+		if _, ok := selMap[omit]; ok {
+			t.Fatalf("expected key %q to be omitted from selective export", omit)
+		}
+	}
 }

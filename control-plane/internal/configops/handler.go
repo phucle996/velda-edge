@@ -24,7 +24,12 @@ func NewHandler(svc *Service) *Handler {
 
 func (h *Handler) Export(c *gin.Context) {
 	includeRels := strings.EqualFold(c.Query("include_releases"), "true") || c.Query("include_releases") == "1"
-	bundle, err := h.svc.Export(c.Request.Context(), includeRels)
+	include, err := ParseExportInclude(c.Query("include"), includeRels)
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	bundle, err := h.svc.Export(c.Request.Context(), include)
 	if err != nil {
 		errx.Write(c, err)
 		return

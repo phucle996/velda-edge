@@ -14,6 +14,7 @@ import {
   Send,
   CheckCircle2,
   RefreshCw,
+  RotateCcw,
 } from 'lucide-react';
 import { apiRequest, formatRelativeTime, shortHash } from '../../api/client';
 import type {
@@ -21,6 +22,8 @@ import type {
   ChangeRequest,
   ChangeRequestDetail,
   DiffSummary,
+  Discussion,
+  DiscussionDetail,
   ListResponse,
 } from '../../api/types';
 import { useAuth } from '../auth/AuthContext';
@@ -44,8 +47,8 @@ import {
   type SortState,
 } from '../../components/ui';
 
-type MainTab = 'prs' | 'commits';
-type DrawerTab = 'diff' | 'payload' | 'discussion';
+type MainTab = 'prs' | 'commits' | 'discussions';
+type DrawerTab = 'diff' | 'payload';
 type CommitEditorTab = 'edit' | 'diff';
 
 export function ChangesPage() {
@@ -58,23 +61,24 @@ export function ChangesPage() {
 
   const [tab, setTab] = useState<MainTab>('prs');
   const [statusFilter, setStatusFilter] = useState<string>('');
+  const [discStatusFilter, setDiscStatusFilter] = useState<'' | 'open' | 'closed'>('');
   const [prs, setPRs] = useState<ChangeRequest[]>([]);
   const [commits, setCommits] = useState<ChangeCommit[]>([]);
+  const [discussions, setDiscussions] = useState<Discussion[]>([]);
   const [prSort, setPrSort] = useState<SortState | null>(null);
   const [commitSort, setCommitSort] = useState<SortState | null>(null);
+  const [discSort, setDiscSort] = useState<SortState | null>(null);
   const [selectedCommitIds, setSelectedCommitIds] = useState<string[]>([]);
   const [draftDiff, setDraftDiff] = useState<DiffSummary | null>(null);
   const [draftDiffSummary, setDraftDiffSummary] = useState('');
   const [draftDiffError, setDraftDiffError] = useState<string | null>(null);
 
-  /* Open Release PR Drawer */
   const [prDrawerOpen, setPrDrawerOpen] = useState(false);
   const [prTitle, setPrTitle] = useState('');
   const [prDesc, setPrDesc] = useState('');
   const [prCommitIds, setPrCommitIds] = useState<string[]>([]);
   const [prCreating, setPrCreating] = useState(false);
 
-  /* New Commit Drawer (with Edit | Preview Diff tabs + Fork Live) */
   const [commitDrawerOpen, setCommitDrawerOpen] = useState(false);
   const [commitEditorTab, setCommitEditorTab] = useState<CommitEditorTab>('edit');
   const [commitMsg, setCommitMsg] = useState('');
@@ -86,29 +90,40 @@ export function ChangesPage() {
   const [commitSaving, setCommitSaving] = useState(false);
   const [deleteCommitTarget, setDeleteCommitTarget] = useState<ChangeCommit | null>(null);
 
-  /* Inspect Saved Commit Diff Drawer */
   const [inspectCommit, setInspectCommit] = useState<ChangeCommit | null>(null);
   const [inspectCommitDiff, setInspectCommitDiff] = useState<DiffSummary | null>(null);
 
-  /* PR Review Detail Drawer (Diff | Payload | Discussion) */
   const [activePR, setActivePR] = useState<ChangeRequestDetail | null>(null);
   const [prLoading, setPrLoading] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('diff');
   const [reviewNote, setReviewNote] = useState('');
-  const [commentText, setCommentText] = useState('');
-  const [commentBusy, setCommentBusy] = useState(false);
   const [confirmMergeOpen, setConfirmMergeOpen] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
+
+  const [newDiscDrawerOpen, setNewDiscDrawerOpen] = useState(false);
+  const [discTitle, setDiscTitle] = useState('');
+  const [discLinkedPR, setDiscLinkedPR] = useState('');
+  const [discLabelsRaw, setDiscLabelsRaw] = useState('');
+  const [discBody, setDiscBody] = useState('');
+  const [discCreating, setDiscCreating] = useState(false);
+
+  const [activeDisc, setActiveDisc] = useState<DiscussionDetail | null>(null);
+  const [discLoading, setDiscLoading] = useState(false);
+  const [discReply, setDiscReply] = useState('');
+  const [discReplyBusy, setDiscReplyBusy] = useState(false);
+  const [discStatusBusy, setDiscStatusBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
       const q = statusFilter ? `?status=${encodeURIComponent(statusFilter)}` : '';
-      const [prRes, cmtRes] = await Promise.all([
+      const [prRes, cmtRes, discRes] = await Promise.all([
         apiRequest<ListResponse<ChangeRequest>>(`/api/v1/changes/prs${q}`),
         apiRequest<ListResponse<ChangeCommit>>('/api/v1/changes/commits'),
+        apiRequest<ListResponse<Discussion>>('/api/v1/changes/discussions'),
       ]);
       setPRs(prRes.items ?? []);
       setCommits(cmtRes.items ?? []);
+      setDiscussions(discRes.items ?? []);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load changes');
     }
@@ -144,6 +159,18 @@ export function ChangesPage() {
     }
   };
 
+  const openDiscussionDetail = async (id: string) => {
+    setDiscLoading(true);
+    try {
+      const detail = await apiRequest<DiscussionDetail>(`/api/v1/changes/discussions/${encodeURIComponent(id)}`);
+      setActiveDisc(detail);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to load discussion');
+    } finally {
+      setDiscLoading(false);
+    }
+  };
+
   const handleCreatePR = async () => {
     setPrCreating(true);
     try {
@@ -170,6 +197,75 @@ export function ChangesPage() {
       toast.error(err instanceof Error ? err.message : 'Failed to open PR');
     } finally {
       setPrCreating(false);
+    }
+  };
+
+  const handleCreateDiscussion = async () => {
+    setDiscCreating(true);
+    try {
+      const labels = discLabelsRaw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const created = await apiRequest<Discussion>('/api/v1/changes/discussions', {
+        method: 'POST',
+        body: {
+          title: discTitle.trim(),
+          body: discBody.trim(),
+          labels,
+          linked_pr_id: discLinkedPR,
+        },
+      });
+      toast.success(`Created Discussion ${created.id}`);
+      setNewDiscDrawerOpen(false);
+      setDiscTitle('');
+      setDiscLinkedPR('');
+      setDiscLabelsRaw('');
+      setDiscBody('');
+      setTab('discussions');
+      await load();
+      await openDiscussionDetail(created.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to create discussion');
+    } finally {
+      setDiscCreating(false);
+    }
+  };
+
+  const handlePostDiscussionReply = async () => {
+    if (!activeDisc || !discReply.trim()) return;
+    setDiscReplyBusy(true);
+    try {
+      await apiRequest(`/api/v1/changes/discussions/${encodeURIComponent(activeDisc.id)}/comments`, {
+        method: 'POST',
+        body: { body: discReply.trim() },
+      });
+      setDiscReply('');
+      await openDiscussionDetail(activeDisc.id);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to post reply');
+    } finally {
+      setDiscReplyBusy(false);
+    }
+  };
+
+  const handleToggleDiscussionStatus = async () => {
+    if (!activeDisc) return;
+    const nextStatus = activeDisc.status === 'open' ? 'closed' : 'open';
+    setDiscStatusBusy(true);
+    try {
+      await apiRequest(`/api/v1/changes/discussions/${encodeURIComponent(activeDisc.id)}/status`, {
+        method: 'POST',
+        body: { status: nextStatus },
+      });
+      toast.success(nextStatus === 'closed' ? 'Discussion closed' : 'Discussion reopened');
+      await openDiscussionDetail(activeDisc.id);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to update discussion status');
+    } finally {
+      setDiscStatusBusy(false);
     }
   };
 
@@ -254,24 +350,6 @@ export function ChangesPage() {
       setInspectCommitDiff(d);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to compute commit diff');
-    }
-  };
-
-  const handlePostComment = async () => {
-    if (!activePR || !commentText.trim()) return;
-    setCommentBusy(true);
-    try {
-      await apiRequest(`/api/v1/changes/prs/${encodeURIComponent(activePR.id)}/comments`, {
-        method: 'POST',
-        body: { body: commentText.trim() },
-      });
-      setCommentText('');
-      await openPRDetail(activePR.id, true);
-      await load();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to post comment');
-    } finally {
-      setCommentBusy(false);
     }
   };
 
@@ -366,16 +444,26 @@ export function ChangesPage() {
     }
   };
 
+  const openDiscussionsCount = discussions.filter((d) => d.status === 'open').length;
+  const visibleDiscussions = discStatusFilter
+    ? discussions.filter((d) => d.status === discStatusFilter)
+    : discussions;
+
   return (
     <div className="space-y-4">
       <PageHeader
         title="Change Requests & Commits"
-        subtitle="Git-style declarative commits, side-by-side Spec Diff review, PR discussions, and gated Release publishing"
+        subtitle="Git-style declarative commits, side-by-side Spec Diff review, design discussions, and gated Release publishing"
         actions={
           <>
             <Button onClick={() => void load()}>
               <RefreshCw className="w-3.5 h-3.5" /> Refresh
             </Button>
+            {tab === 'discussions' && canComment && (
+              <Button variant="primary" onClick={() => setNewDiscDrawerOpen(true)}>
+                <MessageSquare className="w-3.5 h-3.5" /> New Discussion
+              </Button>
+            )}
             {canCommit && (
               <Button
                 variant="secondary"
@@ -410,10 +498,11 @@ export function ChangesPage() {
         tabs={[
           { key: 'prs', label: 'Pull Requests', icon: GitPullRequest, count: prs.length },
           { key: 'commits', label: 'Private Commits', icon: GitCommitHorizontal, count: commits.length },
+          { key: 'discussions', label: 'Discussions', icon: MessageSquare, count: openDiscussionsCount },
         ]}
       />
 
-      {tab === 'prs' ? (
+      {tab === 'prs' && (
         <div className="space-y-3">
           {draftDiffError && (
             <div className="flex items-center justify-between gap-3 rounded-md border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-700 dark:text-[#FF7383]">
@@ -476,7 +565,6 @@ export function ChangesPage() {
                   { label: 'Kind / Mode', sortKey: 'kind' },
                   { label: 'Status', sortKey: 'status' },
                   { label: 'Author / Reviewer', sortKey: 'author' },
-                  { label: 'Comments', sortKey: 'comments' },
                   { label: 'Release', sortKey: 'release' },
                   { label: 'Created', sortKey: 'created' },
                 ]}
@@ -486,7 +574,6 @@ export function ChangesPage() {
                   kind: (pr) => `${pr.kind}/${pr.mode}`,
                   status: (pr) => pr.status,
                   author: (pr) => pr.author_name,
-                  comments: (pr) => pr.comment_count ?? 0,
                   release: (pr) => pr.applied_revision ?? 0,
                   created: (pr) => Date.parse(pr.created_at),
                 }).map((pr) => (
@@ -528,11 +615,6 @@ export function ChangesPage() {
                         </div>
                       )}
                     </td>
-                    <td className="py-2.5 px-3">
-                      <span className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-[#8E95A5]">
-                        <MessageSquare className="h-3.5 w-3.5" /> {pr.comment_count ?? 0}
-                      </span>
-                    </td>
                     <td className="py-2.5 px-3 mono">
                       {pr.applied_revision ? <Badge tone="emerald">rev #{pr.applied_revision}</Badge> : '—'}
                     </td>
@@ -545,7 +627,9 @@ export function ChangesPage() {
             )}
           </Panel>
         </div>
-      ) : (
+      )}
+
+      {tab === 'commits' && (
         <Panel
           title="Private Declarative Commits"
           subtitle="Select one or more commits and click Create Pull Request in the top-right corner to bundle them into a PR."
@@ -605,54 +689,54 @@ export function ChangesPage() {
               }).map((c) => {
                 const checked = selectedCommitIds.includes(c.id);
                 return (
-                <tr
-                  key={c.id}
-                  onClick={() => toggleCommitSelection(c.id)}
-                  className={
-                    checked
-                      ? 'bg-[#FF780A]/8 hover:bg-[#FF780A]/12 cursor-pointer'
-                      : 'hover:bg-slate-50 dark:hover:bg-[#22252B]/60 cursor-pointer'
-                  }
-                >
-                  <td
-                    className="py-2.5 pl-3 pr-1 w-8"
-                    onClick={(e) => e.stopPropagation()}
+                  <tr
+                    key={c.id}
+                    onClick={() => toggleCommitSelection(c.id)}
+                    className={
+                      checked
+                        ? 'bg-[#FF780A]/8 hover:bg-[#FF780A]/12 cursor-pointer'
+                        : 'hover:bg-slate-50 dark:hover:bg-[#22252B]/60 cursor-pointer'
+                    }
                   >
-                    <input
-                      type="checkbox"
-                      aria-label={`Select commit ${c.id}`}
-                      checked={checked}
-                      onChange={() => toggleCommitSelection(c.id)}
-                    />
-                  </td>
-                  <td className="py-2.5 px-3">
-                    <div className="font-medium text-[#24292E] dark:text-[#F0F2F5]">{c.message}</div>
-                    <div className="text-[11px] mono text-slate-500 dark:text-[#8E95A5]">
-                      {c.id} · {shortHash(c.payload_hash, 10)} · base rev #{c.base_revision}
-                    </div>
-                  </td>
-                  <td className="py-2.5 px-3">
-                    <Badge tone="blue">{c.mode}</Badge>
-                  </td>
-                  <td className="py-2.5 px-3 mono text-[12px]">{c.summary}</td>
-                  <td className="py-2.5 px-3 mono text-[12px]">{c.author_name}</td>
-                  <td className="py-2.5 px-3 text-slate-500 dark:text-[#8E95A5]">
-                    {formatRelativeTime(c.created_at)}
-                  </td>
-                  <td
-                    className="py-2.5 px-3 flex items-center gap-1.5"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <Button size="sm" onClick={() => void openInspectCommit(c)}>
-                      <FileDiff className="w-3.5 h-3.5" /> Diff
-                    </Button>
-                    {canCommit && (
-                      <Button size="sm" variant="danger" onClick={() => setDeleteCommitTarget(c)}>
-                        <Trash2 className="w-3.5 h-3.5" />
+                    <td
+                      className="py-2.5 pl-3 pr-1 w-8"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <input
+                        type="checkbox"
+                        aria-label={`Select commit ${c.id}`}
+                        checked={checked}
+                        onChange={() => toggleCommitSelection(c.id)}
+                      />
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <div className="font-medium text-[#24292E] dark:text-[#F0F2F5]">{c.message}</div>
+                      <div className="text-[11px] mono text-slate-500 dark:text-[#8E95A5]">
+                        {c.id} · {shortHash(c.payload_hash, 10)} · base rev #{c.base_revision}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <Badge tone="blue">{c.mode}</Badge>
+                    </td>
+                    <td className="py-2.5 px-3 mono text-[12px]">{c.summary}</td>
+                    <td className="py-2.5 px-3 mono text-[12px]">{c.author_name}</td>
+                    <td className="py-2.5 px-3 text-slate-500 dark:text-[#8E95A5]">
+                      {formatRelativeTime(c.created_at)}
+                    </td>
+                    <td
+                      className="py-2.5 px-3 flex items-center gap-1.5"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <Button size="sm" onClick={() => void openInspectCommit(c)}>
+                        <FileDiff className="w-3.5 h-3.5" /> Diff
                       </Button>
-                    )}
-                  </td>
-                </tr>
+                      {canCommit && (
+                        <Button size="sm" variant="danger" onClick={() => setDeleteCommitTarget(c)}>
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </Button>
+                      )}
+                    </td>
+                  </tr>
                 );
               })}
             </Table>
@@ -660,7 +744,113 @@ export function ChangesPage() {
         </Panel>
       )}
 
-      {/* Drawer 1: Create Pull Request */}
+      {tab === 'discussions' && (
+        <Panel
+          title="Discussions"
+          subtitle="Design threads, routing questions, security reviews, and PR-linked conversations"
+          actions={
+            <div className="flex items-center gap-1">
+              {(['', 'open', 'closed'] as const).map((st) => (
+                <Button
+                  key={st || 'all'}
+                  size="sm"
+                  variant={discStatusFilter === st ? 'primary' : 'ghost'}
+                  onClick={() => setDiscStatusFilter(st)}
+                >
+                  {st || 'all'}
+                </Button>
+              ))}
+            </div>
+          }
+        >
+          {visibleDiscussions.length === 0 ? (
+            <EmptyState
+              icon={<MessageSquare className="h-5 w-5" />}
+              title="No discussions found"
+              description="Start a thread to discuss gateway routing, security posture, or an open Pull Request."
+              action={
+                canComment && (
+                  <Button variant="primary" size="sm" onClick={() => setNewDiscDrawerOpen(true)}>
+                    <Plus className="h-3.5 w-3.5" /> New Discussion
+                  </Button>
+                )
+              }
+            />
+          ) : (
+            <Table
+              sort={discSort}
+              onSort={setDiscSort}
+              headers={[
+                { label: 'Title & Labels', sortKey: 'title' },
+                { label: 'Linked PR', sortKey: 'linked_pr' },
+                { label: 'Status', sortKey: 'status' },
+                { label: 'Author', sortKey: 'author' },
+                { label: 'Comments', sortKey: 'comments' },
+                { label: 'Updated', sortKey: 'updated' },
+              ]}
+            >
+              {sortRows(visibleDiscussions, discSort, {
+                title: (d) => d.title,
+                linked_pr: (d) => d.linked_pr_id ?? '',
+                status: (d) => d.status,
+                author: (d) => d.author_name,
+                comments: (d) => d.comment_count ?? 0,
+                updated: (d) => Date.parse(d.updated_at),
+              }).map((d) => (
+                <tr
+                  key={d.id}
+                  onClick={() => void openDiscussionDetail(d.id)}
+                  className="hover:bg-slate-50 dark:hover:bg-[#22252B]/70 cursor-pointer"
+                >
+                  <td className="py-2.5 px-3">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-medium text-[#24292E] dark:text-[#F0F2F5]">{d.title}</span>
+                      {(d.labels ?? []).map((lbl) => (
+                        <Badge key={lbl} tone="neutral">
+                          {lbl}
+                        </Badge>
+                      ))}
+                    </div>
+                    <div className="text-[11px] mono text-slate-500 dark:text-[#8E95A5] mt-0.5">
+                      {d.id}
+                    </div>
+                  </td>
+                  <td
+                    className="py-2.5 px-3"
+                    onClick={(e) => {
+                      if (d.linked_pr_id) {
+                        e.stopPropagation();
+                        void openPRDetail(d.linked_pr_id);
+                      }
+                    }}
+                  >
+                    {d.linked_pr_id ? (
+                      <Badge tone="blue" className="mono cursor-pointer">
+                        <GitPullRequest className="h-3 w-3" /> {d.linked_pr_id}
+                      </Badge>
+                    ) : (
+                      <span className="text-slate-400">—</span>
+                    )}
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <Badge tone={d.status === 'open' ? 'emerald' : 'neutral'}>{d.status}</Badge>
+                  </td>
+                  <td className="py-2.5 px-3 mono text-[12px]">{d.author_name}</td>
+                  <td className="py-2.5 px-3">
+                    <span className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-[#8E95A5]">
+                      <MessageSquare className="h-3.5 w-3.5" /> {d.comment_count ?? 0}
+                    </span>
+                  </td>
+                  <td className="py-2.5 px-3 text-slate-500 dark:text-[#8E95A5]">
+                    {formatRelativeTime(d.updated_at)}
+                  </td>
+                </tr>
+              ))}
+            </Table>
+          )}
+        </Panel>
+      )}
+
       <Drawer
         open={prDrawerOpen}
         onClose={() => setPrDrawerOpen(false)}
@@ -737,7 +927,6 @@ export function ChangesPage() {
         )}
       </Drawer>
 
-      {/* Drawer 2: New Commit (Edit JSON | Preview Diff) */}
       <Drawer
         open={commitDrawerOpen}
         onClose={() => setCommitDrawerOpen(false)}
@@ -805,7 +994,6 @@ export function ChangesPage() {
         )}
       </Drawer>
 
-      {/* Drawer 3: Inspect Saved Commit Diff */}
       <Drawer
         open={Boolean(inspectCommit)}
         onClose={() => setInspectCommit(null)}
@@ -820,7 +1008,6 @@ export function ChangesPage() {
         )}
       </Drawer>
 
-      {/* Drawer 4: PR Review Detail (Diff | Payload | Discussion) */}
       <Drawer
         open={Boolean(activePR)}
         onClose={() => setActivePR(null)}
@@ -924,12 +1111,6 @@ export function ChangesPage() {
               tabs={[
                 { key: 'diff', label: 'Spec Diff', icon: FileDiff },
                 { key: 'payload', label: 'Payload JSON', icon: FileCode2 },
-                {
-                  key: 'discussion',
-                  label: 'Discussion',
-                  icon: MessageSquare,
-                  count: activePR.comments?.length ?? 0,
-                },
               ]}
             />
 
@@ -949,56 +1130,191 @@ export function ChangesPage() {
                 {JSON.stringify(activePR.payload ?? {}, null, 2)}
               </pre>
             )}
+          </div>
+        )}
+      </Drawer>
 
-            {drawerTab === 'discussion' && (
-              <div className="space-y-3">
-                {(activePR.comments ?? []).length === 0 ? (
-                  <EmptyState
-                    icon={<MessageSquare className="h-4 w-4" />}
-                    title="No comments yet"
-                    description="Start a review thread on this change request."
-                  />
-                ) : (
-                  <div className="space-y-2.5">
-                    {activePR.comments.map((cm) => (
-                      <div
-                        key={cm.id}
-                        className="rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-[#F4F5F5] dark:bg-[#141619] p-3 space-y-1"
-                      >
-                        <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-[#8E95A5]">
-                          <span className="mono font-semibold text-[#24292E] dark:text-[#F0F2F5]">
-                            {cm.author_name}
-                          </span>
-                          <span>{formatRelativeTime(cm.created_at)}</span>
-                        </div>
-                        <div className="text-xs whitespace-pre-wrap text-[#24292E] dark:text-[#CCCCDC]">
-                          {cm.body}
-                        </div>
+      <Drawer
+        open={newDiscDrawerOpen}
+        onClose={() => setNewDiscDrawerOpen(false)}
+        title="New Discussion"
+        subtitle="Open a design, routing, or security discussion thread"
+        width="max-w-xl"
+        footer={
+          <>
+            <Button onClick={() => setNewDiscDrawerOpen(false)}>Cancel</Button>
+            <Button
+              variant="primary"
+              onClick={() => void handleCreateDiscussion()}
+              disabled={discCreating || discTitle.trim().length < 2}
+            >
+              <MessageSquare className="h-3.5 w-3.5" />
+              {discCreating ? 'Creating…' : 'Start Discussion'}
+            </Button>
+          </>
+        }
+      >
+        <Field label="Title" required>
+          <Input
+            value={discTitle}
+            onChange={(e) => setDiscTitle(e.target.value)}
+            placeholder="Should /v2/ checkout routes enforce mTLS?"
+          />
+        </Field>
+        <Field label="Linked PR (optional)">
+          <Select value={discLinkedPR} onChange={(e) => setDiscLinkedPR(e.target.value)}>
+            <option value="">None</option>
+            {prs.map((pr) => (
+              <option key={pr.id} value={pr.id}>
+                {pr.id} — {pr.title} ({pr.status})
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field label="Labels" hint="Comma-separated (e.g. routing, security, question)">
+          <Input
+            value={discLabelsRaw}
+            onChange={(e) => setDiscLabelsRaw(e.target.value)}
+            placeholder="routing, security, question"
+          />
+        </Field>
+        <Field label="Body">
+          <Textarea
+            rows={6}
+            value={discBody}
+            onChange={(e) => setDiscBody(e.target.value)}
+            placeholder="Provide context, tradeoffs, or questions for the team…"
+          />
+        </Field>
+      </Drawer>
+
+      <Drawer
+        open={Boolean(activeDisc)}
+        onClose={() => {
+          setActiveDisc(null);
+          setDiscReply('');
+        }}
+        title={activeDisc ? activeDisc.title : ''}
+        subtitle={
+          activeDisc
+            ? `${activeDisc.id} · started by ${activeDisc.author_name} · updated ${formatRelativeTime(activeDisc.updated_at)}`
+            : ''
+        }
+        width="max-w-3xl"
+        footer={
+          activeDisc && (
+            <div className="flex flex-wrap items-center justify-between gap-3 w-full">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone={activeDisc.status === 'open' ? 'emerald' : 'neutral'}>
+                  {activeDisc.status}
+                </Badge>
+                {activeDisc.linked_pr_id && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      const prId = activeDisc.linked_pr_id;
+                      if (!prId) return;
+                      setActiveDisc(null);
+                      void openPRDetail(prId);
+                    }}
+                  >
+                    <GitPullRequest className="h-3.5 w-3.5" /> Open {activeDisc.linked_pr_id}
+                  </Button>
+                )}
+              </div>
+              {canComment && (
+                <Button
+                  size="sm"
+                  variant={activeDisc.status === 'open' ? 'secondary' : 'primary'}
+                  onClick={() => void handleToggleDiscussionStatus()}
+                  disabled={discStatusBusy}
+                >
+                  {activeDisc.status === 'open' ? (
+                    <>
+                      <XCircle className="h-3.5 w-3.5" /> Close Discussion
+                    </>
+                  ) : (
+                    <>
+                      <RotateCcw className="h-3.5 w-3.5" /> Reopen Discussion
+                    </>
+                  )}
+                </Button>
+              )}
+            </div>
+          )
+        }
+      >
+        {discLoading || !activeDisc ? (
+          <div className="py-10 text-center text-xs text-slate-500">Loading discussion…</div>
+        ) : (
+          <div className="space-y-4">
+            {(activeDisc.labels ?? []).length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {activeDisc.labels.map((lbl) => (
+                  <Badge key={lbl} tone="blue">
+                    {lbl}
+                  </Badge>
+                ))}
+              </div>
+            )}
+
+            {activeDisc.body && (
+              <div className="rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-[#F4F5F5] dark:bg-[#141619] p-3 text-xs whitespace-pre-wrap text-[#24292E] dark:text-[#CCCCDC]">
+                {activeDisc.body}
+              </div>
+            )}
+
+            <div className="space-y-2.5">
+              <div className="text-[11.5px] font-semibold text-[#24292E] dark:text-[#F0F2F5]">
+                Replies ({activeDisc.comments?.length ?? 0})
+              </div>
+              {(activeDisc.comments ?? []).length === 0 ? (
+                <EmptyState
+                  icon={<MessageSquare className="h-4 w-4" />}
+                  title="No replies yet"
+                  description="Add the first reply to continue this thread."
+                />
+              ) : (
+                <div className="space-y-2.5">
+                  {activeDisc.comments.map((cm) => (
+                    <div
+                      key={cm.id}
+                      className="rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-[#F4F5F5] dark:bg-[#141619] p-3 space-y-1"
+                    >
+                      <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-[#8E95A5]">
+                        <span className="mono font-semibold text-[#24292E] dark:text-[#F0F2F5]">
+                          {cm.author_name}
+                        </span>
+                        <span>{formatRelativeTime(cm.created_at)}</span>
                       </div>
-                    ))}
-                  </div>
-                )}
-
-                {canComment && (
-                  <div className="space-y-2 pt-2 border-t border-[#DCE1E7] dark:border-[#2C3235]">
-                    <Textarea
-                      rows={3}
-                      value={commentText}
-                      onChange={(e) => setCommentText(e.target.value)}
-                      placeholder="Add a review comment…"
-                    />
-                    <div className="flex justify-end">
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        onClick={() => void handlePostComment()}
-                        disabled={commentBusy || !commentText.trim()}
-                      >
-                        <Send className="h-3.5 w-3.5" /> Post Comment
-                      </Button>
+                      <div className="text-xs whitespace-pre-wrap text-[#24292E] dark:text-[#CCCCDC]">
+                        {cm.body}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {canComment && (
+              <div className="space-y-2 pt-3 border-t border-[#DCE1E7] dark:border-[#2C3235]">
+                <Textarea
+                  rows={3}
+                  value={discReply}
+                  onChange={(e) => setDiscReply(e.target.value)}
+                  placeholder="Write a reply…"
+                />
+                <div className="flex justify-end">
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() => void handlePostDiscussionReply()}
+                    disabled={discReplyBusy || !discReply.trim()}
+                  >
+                    <Send className="h-3.5 w-3.5" /> Post Reply
+                  </Button>
+                </div>
               </div>
             )}
           </div>

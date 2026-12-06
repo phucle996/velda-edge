@@ -267,6 +267,34 @@ export interface ChangeRequestDetail extends ChangeRequest {
   comments: PRComment[];
 }
 
+export interface DiscussionComment {
+  id: number;
+  discussion_id: string;
+  author_id: string;
+  author_name: string;
+  body: string;
+  created_at: string;
+}
+
+export interface Discussion {
+  id: string;
+  title: string;
+  body: string;
+  status: 'open' | 'closed';
+  labels: string[];
+  linked_pr_id?: string | null;
+  author_id: string;
+  author_name: string;
+  comment_count: number;
+  created_at: string;
+  updated_at: string;
+  closed_at?: string | null;
+}
+
+export interface DiscussionDetail extends Discussion {
+  comments: DiscussionComment[];
+}
+
 export interface AuditEntry {
   id: number;
   request_id: string;

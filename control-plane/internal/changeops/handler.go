@@ -220,3 +220,72 @@ func (h *Handler) MergePR(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{"pr": pr, "release": rel})
 }
+
+func (h *Handler) ListDiscussions(c *gin.Context) {
+	items, err := h.svc.ListDiscussions(c.Request.Context(), strings.TrimSpace(c.Query("status")))
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
+}
+
+func (h *Handler) GetDiscussion(c *gin.Context) {
+	item, err := h.svc.GetDiscussionDetail(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, item)
+}
+
+func (h *Handler) CreateDiscussion(c *gin.Context) {
+	var req struct {
+		Title      string   `json:"title"`
+		Body       string   `json:"body"`
+		Labels     []string `json:"labels"`
+		LinkedPRID string   `json:"linked_pr_id"`
+	}
+	if err := decodeJSON(c, &req); err != nil {
+		errx.Write(c, err)
+		return
+	}
+	item, err := h.svc.CreateDiscussion(c.Request.Context(), auth.ActorFromContext(c), req.Title, req.Body, req.Labels, req.LinkedPRID)
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, item)
+}
+
+func (h *Handler) AddDiscussionComment(c *gin.Context) {
+	var req struct {
+		Body string `json:"body"`
+	}
+	if err := decodeJSON(c, &req); err != nil {
+		errx.Write(c, err)
+		return
+	}
+	cm, err := h.svc.AddDiscussionComment(c.Request.Context(), c.Param("id"), auth.ActorFromContext(c), req.Body)
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, cm)
+}
+
+func (h *Handler) SetDiscussionStatus(c *gin.Context) {
+	var req struct {
+		Status string `json:"status"`
+	}
+	if err := decodeJSON(c, &req); err != nil {
+		errx.Write(c, err)
+		return
+	}
+	item, err := h.svc.SetDiscussionStatus(c.Request.Context(), c.Param("id"), req.Status)
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, item)
+}

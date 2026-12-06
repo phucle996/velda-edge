@@ -1,19 +1,47 @@
 import { useState } from 'react';
 import { toast } from 'sonner';
-import { Download, Upload } from 'lucide-react';
-import { apiRequest } from '../../api/client';
+import { Copy, Download, Upload } from 'lucide-react';
+import { apiRequest, copyToClipboard } from '../../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { JsonEditor } from '../../components/JsonEditor';
-import { Button, Field, PageHeader, Panel, Select, TabBar } from '../../components/ui';
+import { Badge, Button, Field, PageHeader, Panel, Select, TabBar } from '../../components/ui';
 
 type ConfigTab = 'export' | 'import';
+
+interface SectionDef {
+  key: string;
+  label: string;
+  desc: string;
+}
+
+const GATEWAY_SECTIONS: SectionDef[] = [
+  { key: 'listeners', label: 'listeners', desc: 'Ingress ports & protocol configs' },
+  { key: 'upstreams', label: 'upstreams', desc: 'Backend pools, LB & health checks' },
+  { key: 'routes', label: 'routes', desc: 'L7/L4 routing rules & plugin bindings' },
+  { key: 'plugins', label: 'plugins', desc: 'Phased & background plugin specs' },
+  { key: 'etp', label: 'etp', desc: 'External transport providers' },
+  { key: 'tls', label: 'tls', desc: 'SNI certificates & ALPN profiles' },
+];
+
+const GOVERNANCE_SECTIONS: SectionDef[] = [
+  { key: 'active_release', label: 'active_release', desc: 'Currently live release revision' },
+  { key: 'releases', label: 'releases', desc: 'Immutable release history (up to 50)' },
+  { key: 'commits', label: 'commits', desc: 'Saved declarative commits' },
+  { key: 'prs', label: 'prs', desc: 'Pull requests, diffs & review state' },
+  { key: 'discussions', label: 'discussions', desc: 'Discussion threads & replies' },
+  { key: 'roles', label: 'roles', desc: 'RBAC roles & permission bindings' },
+  { key: 'obs_connections', label: 'obs_connections', desc: 'Observability data sources' },
+];
+
+const GATEWAY_KEYS = GATEWAY_SECTIONS.map((s) => s.key);
+const ALL_KEYS = [...GATEWAY_SECTIONS, ...GOVERNANCE_SECTIONS].map((s) => s.key);
 
 export function ConfigOpsPage() {
   const { can } = useAuth();
   const canExport = can('config:export');
   const canImport = can('config:import');
   const [tab, setTab] = useState<ConfigTab>(canExport ? 'export' : 'import');
-  const [includeReleases, setIncludeReleases] = useState(false);
+  const [selected, setSelected] = useState<string[]>([...GATEWAY_KEYS, 'active_release']);
   const [exported, setExported] = useState('');
   const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
   const [importPayload, setImportPayload] = useState(
@@ -27,19 +55,26 @@ export function ConfigOpsPage() {
         routes: [],
       },
       null,
-      2
-    )
+      2,
+    ),
   );
   const [busy, setBusy] = useState(false);
 
+  const toggleSection = (key: string) => {
+    setSelected((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
+    );
+  };
+
+  const includeParam = encodeURIComponent(selected.join(','));
+
   const exportNow = async () => {
+    if (selected.length === 0) return;
     setBusy(true);
     try {
-      const data = await apiRequest(
-        `/api/v1/config/export?include_releases=${includeReleases ? 'true' : 'false'}`
-      );
+      const data = await apiRequest(`/api/v1/config/export?include=${includeParam}`);
       setExported(JSON.stringify(data, null, 2));
-      toast.success('Exported current 6-domain Working Draft');
+      toast.success(`Exported ${selected.length} section${selected.length > 1 ? 's' : ''}`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Export failed');
     } finally {
@@ -48,9 +83,18 @@ export function ConfigOpsPage() {
   };
 
   const downloadFile = () => {
-    window.location.href = `/api/v1/config/export?download=true&include_releases=${
-      includeReleases ? 'true' : 'false'
-    }`;
+    if (selected.length === 0) return;
+    window.location.href = `/api/v1/config/export?download=true&include=${includeParam}`;
+  };
+
+  const handleCopyJson = async () => {
+    if (!exported) return;
+    const ok = await copyToClipboard(exported);
+    if (ok) {
+      toast.success('Copied export JSON to clipboard');
+    } else {
+      toast.error('Failed to copy to clipboard');
+    }
   };
 
   const importNow = async () => {
@@ -70,11 +114,54 @@ export function ConfigOpsPage() {
     }
   };
 
+  const renderGroup = (title: string, items: SectionDef[]) => (
+    <div className="rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-[#F4F5F5]/60 dark:bg-[#111217]/60 p-3 space-y-2.5">
+      <div className="flex items-center justify-between">
+        <span className="text-[11.5px] font-semibold uppercase tracking-wide text-[#24292E] dark:text-[#F0F2F5]">
+          {title}
+        </span>
+        <Badge tone="neutral">
+          {items.filter((i) => selected.includes(i.key)).length}/{items.length}
+        </Badge>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+        {items.map((item) => {
+          const checked = selected.includes(item.key);
+          return (
+            <label
+              key={item.key}
+              className={`flex items-start gap-2 rounded border px-2.5 py-2 text-xs cursor-pointer transition-colors select-none ${
+                checked
+                  ? 'border-[#3871DC]/60 bg-[#3871DC]/8 dark:border-[#5794F2]/50 dark:bg-[#5794F2]/10'
+                  : 'border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#181B1F] hover:border-slate-300 dark:hover:border-[#3c434d]'
+              }`}
+            >
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={checked}
+                onChange={() => toggleSection(item.key)}
+              />
+              <span className="min-w-0">
+                <span className="block mono font-medium text-[#24292E] dark:text-[#F0F2F5]">
+                  {item.label}
+                </span>
+                <span className="block text-[11px] text-slate-500 dark:text-[#8E95A5] truncate">
+                  {item.desc}
+                </span>
+              </span>
+            </label>
+          );
+        })}
+      </div>
+    </div>
+  );
+
   return (
     <div className="space-y-4">
       <PageHeader
         title="Declarative Config (Export / Import)"
-        subtitle="Portable JSON backup & restore of all 6 domains into Working Draft (never auto-publishes)"
+        subtitle="Selective multi-section JSON backup & restore into Working Draft (never auto-publishes)"
       />
 
       <TabBar<ConfigTab>
@@ -89,34 +176,65 @@ export function ConfigOpsPage() {
       {tab === 'export' ? (
         <Panel
           title="Export Backup Bundle"
-          subtitle="Download or inspect a full JSON snapshot of listeners, upstreams, routes, plugins, ETPs, and TLS"
+          subtitle="Select any combination of Gateway domains and Governance/Platform sections to export"
           actions={
             <div className="flex items-center gap-2">
-              <Button size="sm" onClick={() => void exportNow()} disabled={busy}>
+              {exported && (
+                <Button size="sm" variant="secondary" onClick={() => void handleCopyJson()}>
+                  <Copy className="w-3.5 h-3.5" /> Copy JSON
+                </Button>
+              )}
+              <Button size="sm" onClick={() => void exportNow()} disabled={busy || selected.length === 0}>
                 Preview JSON
               </Button>
-              <Button size="sm" variant="primary" onClick={downloadFile}>
+              <Button size="sm" variant="primary" onClick={downloadFile} disabled={selected.length === 0}>
                 <Download className="w-3.5 h-3.5" /> Download .json
               </Button>
             </div>
           }
         >
           <div className="space-y-3">
-            <label className="flex items-center gap-2 text-[12px]">
-              <input
-                type="checkbox"
-                checked={includeReleases}
-                onChange={(e) => setIncludeReleases(e.target.checked)}
-              />
-              <span>Include release history metadata</span>
-            </label>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11.5px] font-medium text-slate-500 dark:text-[#8E95A5] mr-1">
+                  Presets:
+                </span>
+                <Button size="sm" variant="secondary" onClick={() => setSelected([...GATEWAY_KEYS])}>
+                  Gateway Only
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() =>
+                    setSelected([...GATEWAY_KEYS, 'active_release', 'commits', 'prs', 'discussions'])
+                  }
+                >
+                  Gateway + PRs &amp; Commits
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => setSelected([...ALL_KEYS])}>
+                  Full Backup (All)
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setSelected([])}>
+                  Clear
+                </Button>
+              </div>
+              <span className="text-[11.5px] text-slate-500 dark:text-[#8E95A5] mono">
+                {selected.length} / {ALL_KEYS.length} selected
+              </span>
+            </div>
+
+            {renderGroup('Gateway Domains', GATEWAY_SECTIONS)}
+            {renderGroup('Governance & Platform', GOVERNANCE_SECTIONS)}
+
             {exported ? (
               <pre className="rounded border border-slate-200 dark:border-gf-border bg-slate-50 dark:bg-[#0d0e12] p-3 text-[11.5px] mono overflow-auto max-h-[58vh]">
                 {exported}
               </pre>
             ) : (
               <div className="text-[12px] text-slate-500 dark:text-[#8e95a5] py-8 text-center">
-                Click "Preview JSON" or "Download .json" to generate a portable backup.
+                {selected.length === 0
+                  ? 'Select at least one section above to enable Preview or Download.'
+                  : 'Click "Preview JSON" or "Download .json" to generate a portable backup.'}
               </div>
             )}
           </div>

@@ -102,6 +102,35 @@ type ChangeRequestDetail struct {
 	Comments     []PRComment  `json:"comments"`
 }
 
+type Discussion struct {
+	ID           string     `json:"id"`
+	Title        string     `json:"title"`
+	Body         string     `json:"body"`
+	Status       string     `json:"status"`
+	Labels       []string   `json:"labels"`
+	LinkedPRID   *string    `json:"linked_pr_id,omitempty"`
+	AuthorID     string     `json:"author_id"`
+	AuthorName   string     `json:"author_name"`
+	CommentCount int        `json:"comment_count"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
+	ClosedAt     *time.Time `json:"closed_at,omitempty"`
+}
+
+type DiscussionComment struct {
+	ID           int64     `json:"id"`
+	DiscussionID string    `json:"discussion_id"`
+	AuthorID     string    `json:"author_id"`
+	AuthorName   string    `json:"author_name"`
+	Body         string    `json:"body"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+type DiscussionDetail struct {
+	Discussion
+	Comments []DiscussionComment `json:"comments"`
+}
+
 type Service struct {
 	store   *db.Store
 	syncSvc *syncbranch.Service
@@ -809,4 +838,200 @@ func (s *Service) MergePR(ctx context.Context, id string, actor auth.Actor) (*Ch
 	}
 	updated, err := s.GetPR(ctx, id)
 	return updated, rel, err
+}
+
+func (s *Service) ListDiscussions(ctx context.Context, status string) ([]Discussion, error) {
+	status = strings.ToLower(strings.TrimSpace(status))
+	rows, err := s.store.Query(ctx, `
+		SELECT d.id, d.title, d.body, d.status, d.labels_json, d.linked_pr_id,
+		       d.author_id, d.author_name,
+		       (SELECT COUNT(*) FROM discussion_comments dc WHERE dc.discussion_id = d.id) AS comment_count,
+		       d.created_at, d.updated_at, d.closed_at
+		FROM discussions d
+		WHERE (? = '' OR d.status = ?)
+		ORDER BY d.updated_at DESC LIMIT 200
+	`, status, status)
+	if err != nil {
+		return nil, errx.Internal("list discussions", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Discussion
+	for rows.Next() {
+		var d Discussion
+		var labelsRaw json.RawMessage
+		if err := rows.Scan(
+			&d.ID, &d.Title, &d.Body, &d.Status, db.ScanJSON(&labelsRaw), &d.LinkedPRID,
+			&d.AuthorID, &d.AuthorName, &d.CommentCount,
+			db.ScanTime(&d.CreatedAt), db.ScanTime(&d.UpdatedAt), db.ScanNullTime(&d.ClosedAt),
+		); err != nil {
+			return nil, errx.Internal("scan discussion", err)
+		}
+		_ = json.Unmarshal(labelsRaw, &d.Labels)
+		if d.Labels == nil {
+			d.Labels = []string{}
+		}
+		out = append(out, d)
+	}
+	if out == nil {
+		out = []Discussion{}
+	}
+	return out, nil
+}
+
+func (s *Service) getDiscussion(ctx context.Context, id string) (*Discussion, error) {
+	var d Discussion
+	var labelsRaw json.RawMessage
+	err := s.store.QueryRow(ctx, `
+		SELECT d.id, d.title, d.body, d.status, d.labels_json, d.linked_pr_id,
+		       d.author_id, d.author_name,
+		       (SELECT COUNT(*) FROM discussion_comments dc WHERE dc.discussion_id = d.id) AS comment_count,
+		       d.created_at, d.updated_at, d.closed_at
+		FROM discussions d WHERE d.id = ?
+	`, id).Scan(
+		&d.ID, &d.Title, &d.Body, &d.Status, db.ScanJSON(&labelsRaw), &d.LinkedPRID,
+		&d.AuthorID, &d.AuthorName, &d.CommentCount,
+		db.ScanTime(&d.CreatedAt), db.ScanTime(&d.UpdatedAt), db.ScanNullTime(&d.ClosedAt),
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errx.NotFound("discussion_not_found", fmt.Sprintf("discussion %q not found", id))
+	}
+	if err != nil {
+		return nil, errx.Internal("get discussion", err)
+	}
+	_ = json.Unmarshal(labelsRaw, &d.Labels)
+	if d.Labels == nil {
+		d.Labels = []string{}
+	}
+	return &d, nil
+}
+
+func (s *Service) GetDiscussionDetail(ctx context.Context, id string) (*DiscussionDetail, error) {
+	d, err := s.getDiscussion(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.store.Query(ctx, `
+		SELECT id, discussion_id, author_id, author_name, body, created_at
+		FROM discussion_comments WHERE discussion_id = ? ORDER BY id ASC
+	`, id)
+	if err != nil {
+		return nil, errx.Internal("list discussion comments", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var comments []DiscussionComment
+	for rows.Next() {
+		var cm DiscussionComment
+		if err := rows.Scan(&cm.ID, &cm.DiscussionID, &cm.AuthorID, &cm.AuthorName, &cm.Body, db.ScanTime(&cm.CreatedAt)); err != nil {
+			return nil, errx.Internal("scan discussion comment", err)
+		}
+		comments = append(comments, cm)
+	}
+	if comments == nil {
+		comments = []DiscussionComment{}
+	}
+	return &DiscussionDetail{
+		Discussion: *d,
+		Comments:   comments,
+	}, nil
+}
+
+func (s *Service) CreateDiscussion(ctx context.Context, actor auth.Actor, title, body string, labels []string, linkedPRID string) (*Discussion, error) {
+	title = strings.TrimSpace(title)
+	if len(title) < 2 || len(title) > 200 {
+		return nil, errx.Validation("invalid_title", "discussion title must be 2..200 characters")
+	}
+	body = strings.TrimSpace(body)
+	if len(body) > 8000 {
+		return nil, errx.Validation("invalid_body", "discussion body must be at most 8000 characters")
+	}
+
+	seen := map[string]struct{}{}
+	cleanLabels := make([]string, 0, len(labels))
+	for _, raw := range labels {
+		lbl := strings.ToLower(strings.TrimSpace(raw))
+		if lbl == "" || len(lbl) > 40 {
+			continue
+		}
+		if _, dup := seen[lbl]; dup {
+			continue
+		}
+		seen[lbl] = struct{}{}
+		cleanLabels = append(cleanLabels, lbl)
+		if len(cleanLabels) >= 16 {
+			break
+		}
+	}
+	labelsBytes, _ := json.Marshal(cleanLabels)
+
+	var linkedPR *string
+	linkedPRID = strings.TrimSpace(linkedPRID)
+	if linkedPRID != "" {
+		if _, err := s.GetPR(ctx, linkedPRID); err != nil {
+			return nil, err
+		}
+		linkedPR = &linkedPRID
+	}
+
+	var d Discussion
+	var labelsRaw json.RawMessage
+	err := s.store.QueryRow(ctx, `
+		INSERT INTO discussions (id, title, body, status, labels_json, linked_pr_id, author_id, author_name)
+		VALUES (?, ?, ?, 'open', ?, ?, ?, ?)
+		RETURNING id, title, body, status, labels_json, linked_pr_id, author_id, author_name, created_at, updated_at, closed_at
+	`, errx.NewID("dsc"), title, body, string(labelsBytes), linkedPR, actor.ID, actor.Username).Scan(
+		&d.ID, &d.Title, &d.Body, &d.Status, db.ScanJSON(&labelsRaw), &d.LinkedPRID,
+		&d.AuthorID, &d.AuthorName, db.ScanTime(&d.CreatedAt), db.ScanTime(&d.UpdatedAt), db.ScanNullTime(&d.ClosedAt),
+	)
+	if err != nil {
+		return nil, errx.Internal("create discussion", err)
+	}
+	_ = json.Unmarshal(labelsRaw, &d.Labels)
+	if d.Labels == nil {
+		d.Labels = []string{}
+	}
+	return &d, nil
+}
+
+func (s *Service) AddDiscussionComment(ctx context.Context, id string, actor auth.Actor, body string) (*DiscussionComment, error) {
+	body = strings.TrimSpace(body)
+	if body == "" || len(body) > 4000 {
+		return nil, errx.Validation("invalid_comment", "comment body must be 1..4000 characters")
+	}
+	if _, err := s.getDiscussion(ctx, id); err != nil {
+		return nil, err
+	}
+	var cm DiscussionComment
+	err := s.store.QueryRow(ctx, `
+		INSERT INTO discussion_comments (discussion_id, author_id, author_name, body)
+		VALUES (?, ?, ?, ?)
+		RETURNING id, discussion_id, author_id, author_name, body, created_at
+	`, id, actor.ID, actor.Username, body).Scan(
+		&cm.ID, &cm.DiscussionID, &cm.AuthorID, &cm.AuthorName, &cm.Body, db.ScanTime(&cm.CreatedAt),
+	)
+	if err != nil {
+		return nil, errx.Internal("add discussion comment", err)
+	}
+	_, _ = s.store.Exec(ctx, `UPDATE discussions SET updated_at = ? WHERE id = ?`, s.store.NowArg(), id)
+	return &cm, nil
+}
+
+func (s *Service) SetDiscussionStatus(ctx context.Context, id, status string) (*Discussion, error) {
+	status = strings.ToLower(strings.TrimSpace(status))
+	if status != "open" && status != "closed" {
+		return nil, errx.Validation("invalid_status", "status must be 'open' or 'closed'")
+	}
+	if _, err := s.getDiscussion(ctx, id); err != nil {
+		return nil, err
+	}
+	now := s.store.NowArg()
+	var closedAt any
+	if status == "closed" {
+		closedAt = now
+	}
+	if _, err := s.store.Exec(ctx, `
+		UPDATE discussions SET status = ?, closed_at = ?, updated_at = ? WHERE id = ?
+	`, status, closedAt, now, id); err != nil {
+		return nil, errx.Internal("update discussion status", err)
+	}
+	return s.getDiscussion(ctx, id)
 }
