@@ -75,7 +75,9 @@ pub(super) fn spawn_shadow_worker(
 
                 {
                     let rt_snap = shared_runtime.load();
-                    rt_snap.buffer_pool.maintain_lane(worker_id);
+                    if worker_id == 0 {
+                        rt_snap.memory_arena.maintain_ready_reserve();
+                    }
                     let upstreams = rt_snap.upstreams.clone();
                     let seed = (velda_core::clock::coarse_sec() as u32)
                         .wrapping_mul(2654435761)
@@ -110,9 +112,12 @@ pub(super) fn spawn_shadow_worker(
 
                         _ = prewarm_interval.tick() => {
                             let rt_snap = shared_runtime.load();
-                            rt_snap.buffer_pool.maintain_lane(worker_id);
+                            if worker_id == 0 {
+                                rt_snap.memory_arena.maintain_ready_reserve();
+                            }
 
                             let upstreams = rt_snap.upstreams.clone();
+                            upstreams.reclaim_lane(worker_id);
                             let seed = (velda_core::clock::coarse_sec() as u32)
                                 .wrapping_mul(2654435761)
                                 .wrapping_add(worker_id as u32);
@@ -125,7 +130,9 @@ pub(super) fn spawn_shadow_worker(
                         res = reload_rx.changed() => {
                             if res.is_ok() {
                                 let current_rt = shared_runtime.load();
-                                current_rt.buffer_pool.maintain_lane(worker_id);
+                                if worker_id == 0 {
+                                    current_rt.memory_arena.maintain_ready_reserve();
+                                }
                                 let upstreams = current_rt.upstreams.clone();
                                 let seed = (velda_core::clock::coarse_sec() as u32)
                                     .wrapping_mul(2654435761)

@@ -45,7 +45,10 @@ impl GrpcRdmaUpstream {
             rdma_config,
             streaming,
             strategy,
-            pool: Arc::new(MultiplexedPool::with_shards(shard_count)),
+            pool: Arc::new(MultiplexedPool::with_shards_and_owner(
+                shard_count,
+                velda_core::memory::register_global_owner("conn_pool:grpc_rdma"),
+            )),
             max_concurrent_streams,
         }
     }
@@ -195,5 +198,9 @@ impl GrpcRdmaUpstream {
                 self.max_concurrent_streams,
             );
         }
+    }
+
+    pub fn reclaim_lane(&self, lane: usize) {
+        let _ = self.pool.evict_idle_lane(lane, self.inner.timeouts().idle);
     }
 }

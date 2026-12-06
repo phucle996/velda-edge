@@ -139,7 +139,7 @@ async fn bench_rapid_reset_resilience() {
 fn bench_dirty_header_sanitization() {
     println!("### 3. Dirty / Malicious Hop-by-Hop Header Stripping\n");
 
-    let mut dirty = velda_core::buffer::header::HeaderWorkspace::empty(8);
+    let mut dirty = velda_core::memory::header::HeaderWorkspace::empty(8);
     dirty.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     dirty.insert(CONTENT_LENGTH, HeaderValue::from_static("1024"));
     dirty.insert(CONNECTION, HeaderValue::from_static("upgrade, keep-alive"));

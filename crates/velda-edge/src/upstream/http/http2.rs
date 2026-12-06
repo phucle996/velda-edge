@@ -71,8 +71,11 @@ impl Http2Upstream {
             streaming,
             strategy,
             pool: Arc::new(
-                MultiplexedPool::with_shards(shard_count)
-                    .with_max_connections_per_key(max_connections_per_key),
+                MultiplexedPool::with_shards_and_owner(
+                    shard_count,
+                    velda_core::memory::register_global_owner("conn_pool:http2"),
+                )
+                .with_max_connections_per_key(max_connections_per_key),
             ),
             max_connections_per_key: max_connections_per_key.max(1),
             max_concurrent_streams,
@@ -363,7 +366,7 @@ impl Http2Upstream {
                         continue;
                     }
                 };
-                let mut probe_ws = velda_core::buffer::header::HeaderWorkspace::empty(4);
+                let mut probe_ws = velda_core::memory::header::HeaderWorkspace::empty(4);
                 probe_ws.insert(
                     http::header::USER_AGENT,
                     http::HeaderValue::from_static("Velda-HealthCheck"),
@@ -415,5 +418,9 @@ impl Http2Upstream {
             };
             health.record_active_result(&addr, success);
         }
+    }
+
+    pub fn reclaim_lane(&self, lane: usize) {
+        let _ = self.pool.evict_idle_lane(lane, self.inner.timeouts().idle);
     }
 }

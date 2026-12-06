@@ -1,9 +1,9 @@
+use std::cell::RefCell;
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -17,22 +17,51 @@ use velda_tls::TlsClientEngine;
 use crate::error::EdgeError;
 use crate::upstream::lb::EdgeUpstream;
 
+thread_local! {
+    static H1_IO_BUF_SCRATCH: RefCell<Vec<bytes::BytesMut>> = const { RefCell::new(Vec::new()) };
+}
+
+#[inline]
+fn take_io_buf() -> bytes::BytesMut {
+    H1_IO_BUF_SCRATCH
+        .with(|pool| pool.borrow_mut().pop())
+        .unwrap_or_default()
+}
+
+#[inline]
+fn return_io_buf(mut buf: bytes::BytesMut) {
+    buf.clear();
+    recycle_io_buf(&mut buf, 16_384);
+    if buf.capacity() == 0 {
+        return;
+    }
+    let _ = H1_IO_BUF_SCRATCH.try_with(|pool| {
+        let mut guard = pool.borrow_mut();
+        if guard.len() < 16 {
+            guard.push(buf);
+        }
+    });
+}
+
 #[derive(Debug)]
 pub struct Http1ClientResource {
     pub stream: UpstreamHttp1Stream,
-    pub read_buf: bytes::BytesMut,
-    pub write_buf: bytes::BytesMut,
-    pub created_at: Instant,
-    pub last_used_at: Instant,
-    pub last_used_coarse_ms: u64,
+    pub created_at_ms: u64,
+    pub last_used_at_ms: u64,
 }
+
+const _: () = assert!(
+    std::mem::size_of::<Option<Http1ClientResource>>()
+        * velda_connection_pool::MAX_CONNS_PER_BUCKET
+        <= velda_core::memory::PAGE_SIZE
+);
 
 const RECENT_USAGE_HEALTHY_THRESHOLD_MS: u64 = 500;
 
 impl PoolableResource for Http1ClientResource {
     #[inline]
     fn is_healthy(&self) -> bool {
-        if velda_core::clock::coarse_millis().saturating_sub(self.last_used_coarse_ms)
+        if velda_core::clock::coarse_millis().saturating_sub(self.last_used_at_ms)
             < RECENT_USAGE_HEALTHY_THRESHOLD_MS
         {
             return true;
@@ -42,30 +71,20 @@ impl PoolableResource for Http1ClientResource {
 
     fn close(&mut self) {}
 
-    fn created_at(&self) -> Instant {
-        self.created_at
+    fn created_at_ms(&self) -> u64 {
+        self.created_at_ms
     }
 
-    fn last_used_at(&self) -> Instant {
-        self.last_used_at
+    fn last_used_at_ms(&self) -> u64 {
+        self.last_used_at_ms
     }
 
     fn touch(&mut self) {
-        self.last_used_at = velda_core::clock::coarse_instant();
-        self.last_used_coarse_ms = velda_core::clock::coarse_millis();
+        self.last_used_at_ms = velda_core::clock::coarse_millis();
     }
 
-    fn touch_at(&mut self, now: Instant) {
-        self.last_used_at = now;
-        self.last_used_coarse_ms = velda_core::clock::coarse_millis();
-    }
-
-    fn on_cold_store(&mut self) {
-        self.stream.detach_for_cold();
-    }
-
-    fn on_hot_restore(&mut self) {
-        self.stream.attach_for_hot();
+    fn touch_at_ms(&mut self, now_ms: u64) {
+        self.last_used_at_ms = now_ms;
     }
 }
 
@@ -77,7 +96,7 @@ pub struct Http1Lease<'a> {
     pool: &'a PoolManager<(u128, u16), Http1ClientResource>,
     reusable: bool,
     pub is_reused: bool,
-    created_at: Instant,
+    created_at_ms: u64,
     pub proxy_buffer_size: usize,
 }
 
@@ -141,27 +160,16 @@ impl DerefMut for Http1Lease<'_> {
 
 impl Drop for Http1Lease<'_> {
     fn drop(&mut self) {
+        return_io_buf(std::mem::take(&mut self.read_buf));
+        return_io_buf(std::mem::take(&mut self.write_buf));
         if !self.reusable {
-            self.read_buf.clear();
-            self.write_buf.clear();
-            recycle_io_buf(&mut self.read_buf, 16_384);
-            recycle_io_buf(&mut self.write_buf, 16_384);
             return;
         }
         if let Some(stream) = self.stream.take() {
-            let mut read_buf = std::mem::take(&mut self.read_buf);
-            let mut write_buf = std::mem::take(&mut self.write_buf);
-            read_buf.clear();
-            recycle_io_buf(&mut read_buf, 16_384);
-            write_buf.clear();
-            recycle_io_buf(&mut write_buf, 16_384);
             let res = Http1ClientResource {
                 stream,
-                read_buf,
-                write_buf,
-                created_at: self.created_at,
-                last_used_at: velda_core::clock::coarse_instant(),
-                last_used_coarse_ms: velda_core::clock::coarse_millis(),
+                created_at_ms: self.created_at_ms,
+                last_used_at_ms: velda_core::clock::coarse_millis(),
             };
             self.pool.release(&self.endpoint, res, true, false);
         }
@@ -276,9 +284,10 @@ impl Http1Upstream {
                 config.max_body_size = mbs;
             }
         }
-        let pool = Arc::new(PoolManager::with_config_and_shards(
+        let pool = Arc::new(PoolManager::with_config_shards_and_owner(
             pool_config,
             shard_count,
+            velda_core::memory::register_global_owner("conn_pool:http1"),
         ));
         Self {
             inner,
@@ -318,13 +327,13 @@ impl Http1Upstream {
             .acquire_with_lifetime(&endpoint, self.inner.timeouts().idle, None)?;
         Some(Http1Lease {
             stream: Some(res.stream),
-            read_buf: res.read_buf,
-            write_buf: res.write_buf,
+            read_buf: take_io_buf(),
+            write_buf: take_io_buf(),
             endpoint,
             pool: &self.pool,
             reusable: true,
             is_reused: true,
-            created_at: res.created_at,
+            created_at_ms: res.created_at_ms,
             proxy_buffer_size: self.proxy_buffer_size,
         })
     }
@@ -351,31 +360,17 @@ impl Http1Upstream {
             let idle_timeout = self.inner.timeouts().idle;
             let pool = &self.pool;
 
-            let (stream, read_buf, write_buf, endpoint, created_at, is_reused) = self
+            let (stream, endpoint, created_at_ms, is_reused) = self
                 .inner
                 .execute(|endpoint| async move {
                     if let Some(res) = pool.acquire_with_lifetime(&endpoint, idle_timeout, None) {
-                        return Ok::<_, String>((
-                            res.stream,
-                            res.read_buf,
-                            res.write_buf,
-                            endpoint,
-                            res.created_at,
-                            true,
-                        ));
+                        return Ok::<_, String>((res.stream, endpoint, res.created_at_ms, true));
                     }
 
                     tokio::task::yield_now().await;
 
                     if let Some(res) = pool.acquire_with_lifetime(&endpoint, idle_timeout, None) {
-                        return Ok::<_, String>((
-                            res.stream,
-                            res.read_buf,
-                            res.write_buf,
-                            endpoint,
-                            res.created_at,
-                            true,
-                        ));
+                        return Ok::<_, String>((res.stream, endpoint, res.created_at_ms, true));
                     }
 
                     let stream = velda_http1::client::connector::connect(
@@ -387,27 +382,20 @@ impl Http1Upstream {
                     .await
                     .map_err(|e| e.to_string())?;
 
-                    Ok::<_, String>((
-                        stream,
-                        bytes::BytesMut::new(),
-                        bytes::BytesMut::new(),
-                        endpoint,
-                        velda_core::clock::coarse_instant(),
-                        false,
-                    ))
+                    Ok::<_, String>((stream, endpoint, velda_core::clock::coarse_millis(), false))
                 })
                 .await
                 .map_err(|e| EdgeError::Upstream(e.to_string()))?;
 
             Ok(Http1Lease {
                 stream: Some(stream),
-                read_buf,
-                write_buf,
+                read_buf: take_io_buf(),
+                write_buf: take_io_buf(),
                 endpoint,
                 pool: &self.pool,
                 reusable: true,
                 is_reused,
-                created_at,
+                created_at_ms,
                 proxy_buffer_size: self.proxy_buffer_size,
             })
         })
@@ -449,13 +437,13 @@ impl Http1Upstream {
 
             Ok(Http1Lease {
                 stream: Some(stream),
-                read_buf: bytes::BytesMut::new(),
-                write_buf: bytes::BytesMut::new(),
+                read_buf: take_io_buf(),
+                write_buf: take_io_buf(),
                 endpoint,
                 pool: &self.pool,
                 reusable: true,
                 is_reused: false,
-                created_at: velda_core::clock::coarse_instant(),
+                created_at_ms: velda_core::clock::coarse_millis(),
                 proxy_buffer_size: self.proxy_buffer_size,
             })
         })
@@ -464,6 +452,14 @@ impl Http1Upstream {
     #[inline]
     pub fn idle_conns_for_lane(&self, endpoint: &(u128, u16), lane: usize) -> usize {
         self.pool.idle_conns_for_lane(endpoint, lane)
+    }
+
+    pub fn reclaim_lane(&self, lane: usize) {
+        let idle_timeout = self.inner.timeouts().idle;
+        let _ = self.pool.evict_expired_lane(lane, idle_timeout);
+        let _ = self
+            .pool
+            .prune_empty_lane(lane, std::time::Duration::from_secs(60));
     }
 
     pub async fn prewarm_lane(&self, lane: usize, min_idle: usize) {
@@ -499,13 +495,11 @@ impl Http1Upstream {
                 .await
                 {
                     Ok(stream) => {
+                        let now_ms = velda_core::clock::coarse_millis();
                         let res = Http1ClientResource {
                             stream,
-                            read_buf: bytes::BytesMut::new(),
-                            write_buf: bytes::BytesMut::new(),
-                            created_at: velda_core::clock::coarse_instant(),
-                            last_used_at: velda_core::clock::coarse_instant(),
-                            last_used_coarse_ms: velda_core::clock::coarse_millis(),
+                            created_at_ms: now_ms,
+                            last_used_at_ms: now_ms,
                         };
                         self.pool.release_to_lane(&addr, lane, res);
                         tracing::debug!(endpoint = ?addr, lane, "Shadow Worker pre-warmed HTTP/1.1 connection");
@@ -608,13 +602,11 @@ impl Http1Upstream {
                         if active_cfg.expected_statuses.is_empty()
                             || active_cfg.expected_statuses.contains(&status) =>
                     {
+                        let now_ms = velda_core::clock::coarse_millis();
                         let res = Http1ClientResource {
                             stream,
-                            read_buf: bytes::BytesMut::new(),
-                            write_buf: bytes::BytesMut::new(),
-                            created_at: velda_core::clock::coarse_instant(),
-                            last_used_at: velda_core::clock::coarse_instant(),
-                            last_used_coarse_ms: velda_core::clock::coarse_millis(),
+                            created_at_ms: now_ms,
+                            last_used_at_ms: now_ms,
                         };
                         self.pool.release_to_lane(&addr, lane, res);
                         true

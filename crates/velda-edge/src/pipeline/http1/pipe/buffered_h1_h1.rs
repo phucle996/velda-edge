@@ -45,7 +45,7 @@ where
         }
 
         match conn
-            .read_body_into_slab(framing, Some(&meta.slab_pool))
+            .read_body_into_slab(framing, Some((&meta.memory_arena, meta.io_owner)))
             .await
         {
             Ok(b) => Ok(b),

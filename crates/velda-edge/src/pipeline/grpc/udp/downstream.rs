@@ -139,7 +139,7 @@ async fn process_grpc_udp_request(
         )
     };
 
-    if req.headers.len() > velda_core::buffer::header::MAX_WIRE_HEADERS {
+    if req.headers.len() > velda_core::memory::header::MAX_WIRE_HEADERS {
         let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
         global_metrics().record_early_completion(
             PipeKind::BufferedGrpcUdpUdp,

@@ -3,8 +3,8 @@ use std::hash::Hasher;
 use http::header::HeaderName;
 use rustc_hash::FxHasher;
 use velda_core::HeaderWorkspace;
-use velda_core::buffer::header::{HeaderKey, X_REQUEST_ID};
 use velda_core::lut::HttpMethod;
+use velda_core::memory::header::{HeaderKey, X_REQUEST_ID};
 
 use crate::http_cache::constants::X_CACHE;
 

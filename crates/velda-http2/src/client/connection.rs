@@ -9,7 +9,7 @@ use bytes::{Bytes, BytesMut};
 use http::{Method, StatusCode, Uri};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Notify, mpsc, oneshot};
-use velda_core::buffer::header::HeaderWorkspace;
+use velda_core::memory::header::HeaderWorkspace;
 
 use crate::config::Http2Config;
 use crate::outcome::Http2Outcome;

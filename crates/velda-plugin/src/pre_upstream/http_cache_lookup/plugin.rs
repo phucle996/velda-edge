@@ -2,8 +2,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use http::{HeaderValue, Method};
-use velda_core::buffer::header::HeaderKey;
 use velda_core::lut::HttpMethod;
+use velda_core::memory::header::HeaderKey;
 use velda_core::{Action, Body, HeaderWorkspace, L7Request, L7Response};
 
 use crate::capability::{AccessLevel, PluginCapability, SupportedProtocols};

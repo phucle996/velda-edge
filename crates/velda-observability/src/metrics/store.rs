@@ -1,10 +1,13 @@
+use std::ptr::NonNull;
 use std::sync::atomic::Ordering;
 
+use velda_core::InternalStatus;
 use velda_core::lut::PipeKind;
+use velda_core::memory::{
+    ContiguousRegion, PAGE_SIZE, alloc_contiguous_or_dedicated, register_global_owner,
+};
 
 use crate::worker_tls::{WORKER_TLS, init_auto_lane};
-
-use velda_core::InternalStatus;
 
 use super::counter::{PIPELINE_COUNTERS_LEN, add_pipeline_counters};
 use super::global::GlobalMetrics;
@@ -40,11 +43,23 @@ pub fn current_worker_lane() -> usize {
 
 pub const TOTAL_PIPELINE_SLOTS: usize = PipeKind::COUNT;
 
+const _: () = assert!(!std::mem::needs_drop::<PipelineSlot>());
+const _: () = assert!(PAGE_SIZE.is_multiple_of(std::mem::align_of::<PipelineSlot>()));
+
+type CoreSlotRow = [PipelineSlot; TOTAL_PIPELINE_SLOTS];
+
 pub struct MetricsStore {
-    core_slots: Box<[[PipelineSlot; TOTAL_PIPELINE_SLOTS]]>,
+    _region: ContiguousRegion,
+    slots_ptr: NonNull<CoreSlotRow>,
+    cores: usize,
     global: GlobalMetrics,
     pool: PoolMetrics,
 }
+
+// SAFETY: `slots_ptr` points into `_region` containing exclusively atomic `PipelineSlot` counters.
+unsafe impl Send for MetricsStore {}
+// SAFETY: All `PipelineSlot` counters are mutated exclusively through atomic operations.
+unsafe impl Sync for MetricsStore {}
 
 impl Default for MetricsStore {
     fn default() -> Self {
@@ -62,21 +77,32 @@ impl MetricsStore {
 
     pub fn with_cores(active_cores: usize) -> Self {
         let cores = active_cores.clamp(1, MAX_METRIC_WORKERS);
-        let mut core_slots = Vec::with_capacity(cores);
-        for _ in 0..cores {
-            core_slots.push(std::array::from_fn(|_| PipelineSlot::new()));
-        }
+        let total_bytes = cores * std::mem::size_of::<CoreSlotRow>();
+        let num_pages = total_bytes.div_ceil(PAGE_SIZE);
+        let owner = register_global_owner("metrics_store");
+        let mut region = alloc_contiguous_or_dedicated(owner, num_pages);
+        region.as_mut_slice()[..total_bytes].fill(0);
+        let slots_ptr = NonNull::new(region.as_mut_ptr() as *mut CoreSlotRow)
+            .expect("MetricsStore ContiguousRegion returned null");
 
         Self {
-            core_slots: core_slots.into_boxed_slice(),
+            _region: region,
+            slots_ptr,
+            cores,
             global: GlobalMetrics::new(),
             pool: PoolMetrics::new(),
         }
     }
 
     #[inline(always)]
+    fn core_slots(&self) -> &[CoreSlotRow] {
+        // SAFETY: `slots_ptr` owns `self.cores` zero-initialized `CoreSlotRow` entries inside `_region`.
+        unsafe { std::slice::from_raw_parts(self.slots_ptr.as_ptr(), self.cores) }
+    }
+
+    #[inline(always)]
     pub fn active_cores(&self) -> usize {
-        self.core_slots.len()
+        self.cores
     }
 
     #[inline(always)]
@@ -91,10 +117,10 @@ impl MetricsStore {
 
     #[inline(always)]
     pub fn slot_on_core(&self, core_id: usize, pipe: PipeKind) -> &PipelineSlot {
-        let core_idx = core_id % self.core_slots.len();
+        let core_idx = core_id % self.cores;
         let idx = pipe as usize;
-        // SAFETY: `core_slots` is non-empty so `core_idx < core_slots.len()`, and `idx < PipeKind::COUNT == TOTAL_PIPELINE_SLOTS`.
-        unsafe { self.core_slots.get_unchecked(core_idx).get_unchecked(idx) }
+        // SAFETY: `self.cores >= 1` so `core_idx < self.cores`, and `idx < PipeKind::COUNT == TOTAL_PIPELINE_SLOTS`.
+        unsafe { self.core_slots().get_unchecked(core_idx).get_unchecked(idx) }
     }
 
     #[inline(always)]
@@ -152,7 +178,7 @@ impl MetricsStore {
         let mut status_totals = [[0u64; InternalStatus::COUNT]; TOTAL_PIPELINE_SLOTS];
         let mut active_streams = [0i64; TOTAL_PIPELINE_SLOTS];
 
-        for core_shard in &self.core_slots {
+        for core_shard in self.core_slots() {
             for pipe_idx in 0..TOTAL_PIPELINE_SLOTS {
                 let slot = &core_shard[pipe_idx];
                 let mask = slot.status_mask.load(Ordering::Relaxed);

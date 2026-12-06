@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use http::header::{CONTENT_LENGTH, HeaderName, HeaderValue, TRANSFER_ENCODING};
 use memchr::{memchr, memchr2};
-use velda_core::buffer::header::{
+use velda_core::memory::header::{
     DEFAULT_HEADER_CAPACITY, HeaderWorkspace, MAX_WIRE_HEADERS, header_key,
 };
 
@@ -101,7 +101,7 @@ pub(crate) const PROXY_CONNECTION: HeaderName = HeaderName::from_static("proxy-c
 pub(crate) const TRAILERS: HeaderName = HeaderName::from_static("trailers");
 
 const H1_PROTO_TAG_MASK: u32 = 0xE000_0000;
-const H1_BIT_INDEXED: u32 = velda_core::buffer::header::PROTO_MASK_INDEXED;
+const H1_BIT_INDEXED: u32 = velda_core::memory::header::PROTO_MASK_INDEXED;
 const H1_BIT_HOST: u32 = 1 << 0;
 pub(crate) const H1_BIT_CONNECTION: u32 = 1 << 1;
 pub(crate) const H1_BIT_CONTENT_LENGTH: u32 = 1 << 2;
@@ -444,7 +444,7 @@ fn resolve_header_name_and_hash(raw_name: &[u8]) -> Result<(u64, HeaderName, u32
             } else if raw_name.eq_ignore_ascii_case(b"x-request-id") {
                 Some((
                     KEY_X_REQUEST_ID,
-                    velda_core::buffer::header::X_REQUEST_ID,
+                    velda_core::memory::header::X_REQUEST_ID,
                     H1_BIT_X_REQUEST_ID,
                 ))
             } else {
@@ -744,7 +744,7 @@ pub(crate) fn parse_headers_into_workspace(
                 )));
             }
         } else if enrich.is_some() {
-            if (key_hash == KEY_X_REQUEST_ID && name == velda_core::buffer::header::X_REQUEST_ID)
+            if (key_hash == KEY_X_REQUEST_ID && name == velda_core::memory::header::X_REQUEST_ID)
                 || (key_hash == KEY_X_REAL_IP && name == X_REAL_IP)
                 || (key_hash == KEY_X_FORWARDED_PROTO && name == X_FORWARDED_PROTO)
                 || (key_hash == KEY_X_FORWARDED_PORT && name == X_FORWARDED_PORT)

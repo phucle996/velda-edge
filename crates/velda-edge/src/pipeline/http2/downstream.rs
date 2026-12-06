@@ -83,7 +83,8 @@ pub(crate) async fn handle_http2_stream(
                     local_addr,
                     true,
                     alt_svc,
-                    &rt.buffer_pool,
+                    &rt.memory_arena,
+                    rt.io_owner,
                 )
                 .with_tls_signals(ja4, tls_traits);
                 run_http2_loop(tls_stream, meta, config, sampling, runtime).await;
@@ -105,7 +106,8 @@ pub(crate) async fn handle_http2_stream(
             local_addr,
             false,
             alt_svc,
-            &rt.buffer_pool,
+            &rt.memory_arena,
+            rt.io_owner,
         );
         run_http2_loop(connection, meta, config, sampling, runtime).await;
     }
@@ -602,7 +604,7 @@ async fn serve_http2_stream(
             let uri = std::mem::take(&mut req_head.uri);
             let headers = std::mem::replace(
                 &mut req_head.headers,
-                velda_core::buffer::header::HeaderWorkspace::empty(0),
+                velda_core::memory::header::HeaderWorkspace::empty(0),
             );
             let mut l7_req = L7Request::new(
                 method,

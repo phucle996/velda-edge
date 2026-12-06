@@ -270,7 +270,7 @@ fn bench_eviction_scaling() {
 
             let mut conn = BenchResource::new(addr);
             if i % 2 == 0 {
-                conn.last_used = Instant::now() - Duration::from_secs(120);
+                conn.last_used_ms = velda_core::clock::coarse_millis().saturating_sub(120_000);
             }
             pool.release(&key, conn, true, false);
         }

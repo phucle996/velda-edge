@@ -2,7 +2,7 @@ use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
-use crate::multiplexed::MultiplexedConnection;
+use crate::multiplexed::MuxGroup;
 use crate::pool::PoolManager;
 use crate::resource::PoolableResource;
 
@@ -234,34 +234,40 @@ where
 }
 
 pub struct StreamLease<R: PoolableResource> {
-    pub(crate) connection: Arc<MultiplexedConnection<R>>,
+    pub(crate) group: Arc<MuxGroup<R>>,
+    pub(crate) conn_idx: u8,
+    pub(crate) stream_idx: u8,
 }
 
 impl<R: PoolableResource> fmt::Debug for StreamLease<R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StreamLease")
-            .field(
-                "connection_active_streams",
-                &self.connection.active_streams(),
-            )
+            .field("conn_idx", &self.conn_idx)
+            .field("stream_idx", &self.stream_idx)
+            .field("connection_active_streams", &self.active_streams())
             .finish()
     }
 }
 
 impl<R: PoolableResource> StreamLease<R> {
     #[inline]
-    pub fn multiplexed_connection(&self) -> &Arc<MultiplexedConnection<R>> {
-        &self.connection
+    pub fn conn_idx(&self) -> u8 {
+        self.conn_idx
+    }
+
+    #[inline]
+    pub fn stream_idx(&self) -> u8 {
+        self.stream_idx
     }
 
     #[inline]
     pub fn active_streams(&self) -> u32 {
-        self.connection.active_streams()
+        self.group.active_streams(self.conn_idx as usize)
     }
 
     #[inline]
     pub fn mark_goaway(&self) {
-        self.connection.mark_goaway();
+        self.group.mark_goaway(self.conn_idx as usize);
     }
 }
 
@@ -270,13 +276,14 @@ impl<R: PoolableResource> Deref for StreamLease<R> {
 
     #[inline]
     fn deref(&self) -> &Self::Target {
-        self.connection.resource()
+        self.group.slot_resource(self.conn_idx as usize)
     }
 }
 
 impl<R: PoolableResource> Drop for StreamLease<R> {
     fn drop(&mut self) {
-        self.connection.release_stream();
+        self.group
+            .release_stream(self.conn_idx as usize, self.stream_idx as usize);
     }
 }
 
@@ -324,7 +331,7 @@ where
             Self::Exclusive(l) => l.release(reusable),
             Self::Multiplexed(l) => {
                 if !reusable {
-                    l.multiplexed_connection().mark_goaway();
+                    l.mark_goaway();
                 }
             }
         }

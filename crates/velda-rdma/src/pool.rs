@@ -1,7 +1,10 @@
-use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+use velda_core::memory::{
+    ContiguousRegion, PAGE_SIZE, alloc_contiguous_or_dedicated, register_global_owner,
+};
 
 use crate::config::RdmaConfig;
 use crate::error::RdmaError;
@@ -83,9 +86,9 @@ impl RdmaSlabConfig {
 }
 
 struct RdmaSlabArenaInner {
-    base_ptr: *mut u8,
-    layout: Layout,
     mr: Option<MemoryRegion>,
+    _region: ContiguousRegion,
+    base_ptr: *mut u8,
     lkey: u32,
     config: RdmaSlabConfig,
     standard_masks: Box<[AtomicU64]>,
@@ -98,7 +101,7 @@ struct RdmaSlabArenaInner {
     large_used: AtomicUsize,
 }
 
-// SAFETY: `base_ptr` memory is partitioned into disjoint slots allocated via atomic bitmaps;
+// SAFETY: `base_ptr` points into `_region`, partitioned into disjoint slots via atomic bitmaps;
 // `RdmaSlabArenaInner` is only dropped after all `RdmaSlabLease` handles release their `Arc`.
 unsafe impl Send for RdmaSlabArenaInner {}
 // SAFETY: Concurrent slot allocation/freeing is synchronized by atomic bitmap CAS/fetch_and.
@@ -106,14 +109,8 @@ unsafe impl Sync for RdmaSlabArenaInner {}
 
 impl Drop for RdmaSlabArenaInner {
     fn drop(&mut self) {
+        // Deregister NIC MemoryRegion before `_region` releases pages back to MemoryArena.
         self.mr.take();
-
-        if !self.base_ptr.is_null() {
-            // SAFETY: MR is deregistered and no leases remain; `base_ptr`/`layout` came from `alloc_zeroed`.
-            unsafe {
-                dealloc(self.base_ptr, self.layout);
-            }
-        }
     }
 }
 
@@ -240,26 +237,12 @@ fn scan_bitmap(words: &[AtomicU64], start: usize, word_mask: usize) -> Option<us
     }
 }
 
-fn alloc_arena_pages(total_bytes: usize) -> Result<(*mut u8, Layout), RdmaError> {
-    let layout = Layout::from_size_align(total_bytes, RDMA_ARENA_PAGE_SIZE)
-        .map_err(|e| RdmaError::Library(format!("Invalid memory layout for RDMA arena: {e}")))?;
-
-    // SAFETY: `layout` has non-zero page alignment and valid size.
-    let ptr = unsafe { alloc_zeroed(layout) };
-    if ptr.is_null() {
-        return Err(RdmaError::Library(format!(
-            "Failed allocating {total_bytes} bytes for RDMA arena"
-        )));
-    }
-
-    for offset in (0..total_bytes).step_by(RDMA_ARENA_PAGE_SIZE) {
-        // SAFETY: `offset < total_bytes` within the freshly allocated buffer.
-        unsafe {
-            ptr.add(offset).write_volatile(0);
-        }
-    }
-
-    Ok((ptr, layout))
+fn alloc_arena_region(total_bytes: usize) -> ContiguousRegion {
+    let num_pages = total_bytes.div_ceil(PAGE_SIZE).max(1);
+    let owner = register_global_owner("rdma_mr");
+    let mut region = alloc_contiguous_or_dedicated(owner, num_pages);
+    region.as_mut_slice()[..total_bytes].fill(0);
+    region
 }
 
 fn init_bitmap(slot_count: usize) -> (Box<[AtomicU64]>, usize) {
@@ -302,10 +285,7 @@ impl RdmaSlabArenaInner {
 
         // SAFETY: `start < words.len()` because `word_mask == words.len() - 1`.
         let prefetch_ptr = unsafe { words.as_ptr().add(start) as *const u8 };
-        velda_core::buffer::slab::prefetch_l2_range(
-            prefetch_ptr,
-            std::mem::size_of_val(words).min(256),
-        );
+        velda_core::memory::prefetch_l2_range(prefetch_ptr, std::mem::size_of_val(words).min(256));
 
         let Some(search_start) = scan_bitmap(words, start, word_mask) else {
             return Err(RdmaError::ArenaExhausted {
@@ -383,8 +363,8 @@ impl Default for RdmaSlabArena {
 
 impl RdmaSlabArena {
     pub fn new_mock(config: RdmaSlabConfig) -> Result<Self, RdmaError> {
-        let (ptr, layout) = alloc_arena_pages(config.total_bytes())?;
-        Self::create_with_ptr(ptr, layout, None, 1, config)
+        let region = alloc_arena_region(config.total_bytes());
+        Self::create_with_region(region, None, 1, config)
     }
 
     pub fn new_hardware(
@@ -392,21 +372,11 @@ impl RdmaSlabArena {
         config: RdmaSlabConfig,
     ) -> Result<Self, RdmaError> {
         let total_bytes = config.total_bytes();
-        let (ptr, layout) = alloc_arena_pages(total_bytes)?;
-
-        let mr = match MemoryRegion::register(pd, ptr, total_bytes, IBV_ACCESS_LOCAL_WRITE) {
-            Ok(region) => region,
-            Err(e) => {
-                // SAFETY: Registration failed; `ptr`/`layout` came from `alloc_arena_pages`.
-                unsafe {
-                    dealloc(ptr, layout);
-                }
-                return Err(e);
-            }
-        };
-
+        let mut region = alloc_arena_region(total_bytes);
+        let ptr = region.as_mut_ptr();
+        let mr = MemoryRegion::register(pd, ptr, total_bytes, IBV_ACCESS_LOCAL_WRITE)?;
         let lkey = mr.lkey();
-        Self::create_with_ptr(ptr, layout, Some(mr), lkey, config)
+        Self::create_with_region(region, Some(mr), lkey, config)
     }
 
     pub fn new_auto(config: &RdmaConfig, slab_config: RdmaSlabConfig) -> Result<Self, RdmaError> {
@@ -440,20 +410,20 @@ impl RdmaSlabArena {
         ))
     }
 
-    fn create_with_ptr(
-        ptr: *mut u8,
-        layout: Layout,
+    fn create_with_region(
+        mut region: ContiguousRegion,
         mr: Option<MemoryRegion>,
         lkey: u32,
         config: RdmaSlabConfig,
     ) -> Result<Self, RdmaError> {
         let (standard_masks, standard_word_mask) = init_bitmap(config.standard_count);
         let (large_masks, large_word_mask) = init_bitmap(config.large_count);
+        let base_ptr = region.as_mut_ptr();
 
         let inner = RdmaSlabArenaInner {
-            base_ptr: ptr,
-            layout,
             mr,
+            _region: region,
+            base_ptr,
             lkey,
             config,
             standard_masks,
@@ -487,7 +457,7 @@ impl RdmaSlabArena {
 
         // SAFETY: `slot_idx` was atomically claimed within bounds of `base_ptr..base_ptr+total_bytes`.
         let ptr = unsafe { self.inner.base_ptr.add(offset) };
-        velda_core::buffer::slab::prefetch_l3_range(ptr, 64);
+        velda_core::memory::prefetch_l3_range(ptr, 64);
 
         Ok(RdmaSlabLease {
             inner: Arc::clone(&self.inner),
@@ -589,7 +559,7 @@ impl DerefMut for RdmaSlabLease {
 
 impl Drop for RdmaSlabLease {
     fn drop(&mut self) {
-        velda_core::buffer::slab::zero_non_temporal(self.as_mut_slice());
+        velda_core::memory::zero_non_temporal(self.as_mut_slice());
         self.inner.free_slot(self.class, self.slot_idx);
     }
 }
@@ -622,7 +592,7 @@ impl RdmaSlabLease {
             return;
         }
         let dst = &mut self.as_mut_slice()[offset..offset + to_copy];
-        velda_core::buffer::slab::copy_non_temporal(&src[..to_copy], dst);
+        velda_core::memory::copy_non_temporal(&src[..to_copy], dst);
     }
 
     #[inline(always)]
@@ -633,10 +603,7 @@ impl RdmaSlabLease {
         let to_prefetch = len.min(self.len - offset);
         if to_prefetch > 0 {
             // SAFETY: `offset < self.len` within the leased slot.
-            velda_core::buffer::slab::prefetch_l3_range(
-                unsafe { self.ptr.add(offset) },
-                to_prefetch,
-            );
+            velda_core::memory::prefetch_l3_range(unsafe { self.ptr.add(offset) }, to_prefetch);
         }
     }
 
@@ -648,10 +615,7 @@ impl RdmaSlabLease {
         let to_prefetch = len.min(self.len - offset);
         if to_prefetch > 0 {
             // SAFETY: `offset < self.len` within the leased slot.
-            velda_core::buffer::slab::prefetch_nta_range(
-                unsafe { self.ptr.add(offset) },
-                to_prefetch,
-            );
+            velda_core::memory::prefetch_nta_range(unsafe { self.ptr.add(offset) }, to_prefetch);
         }
     }
 }

@@ -225,7 +225,7 @@ fn bench_idle_eviction_sweeper_soak() {
         let addr = (velda_core::lut::ip::v4_to_u128(0x7F00_0001), port.to_be());
         let key = CompactPoolKey::tcp(addr.0, addr.1);
         let mut conn = BenchResource::new(addr);
-        conn.touch_at(Instant::now() - Duration::from_secs(100));
+        conn.touch_at_ms(velda_core::clock::coarse_millis().saturating_sub(100_000));
         pool.release(&key, conn, true, false);
     }
     let _ = pool.evict_expired(Duration::from_secs(10));
@@ -240,7 +240,7 @@ fn bench_idle_eviction_sweeper_soak() {
         let key = CompactPoolKey::tcp(addr.0, addr.1);
 
         let mut conn = BenchResource::new(addr);
-        conn.touch_at(Instant::now() - Duration::from_secs(100));
+        conn.touch_at_ms(velda_core::clock::coarse_millis().saturating_sub(100_000));
         pool.release(&key, conn, true, false);
 
         if i % 10 == 0 {

@@ -1,214 +1,572 @@
 use std::cell::UnsafeCell;
-use std::fmt;
+use std::mem::{align_of, size_of};
 use std::ops::{Deref, DerefMut};
+use std::ptr::NonNull;
 use std::sync::Arc;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::time::Duration;
 
-use crate::config::probed_shard_count;
-use crate::hot::current_thread_lane;
+use velda_core::clock::coarse_millis;
+use velda_core::memory::{
+    ContiguousRegion, OwnerId, PAGE_SIZE, alloc_contiguous_or_dedicated, register_global_owner,
+};
+
+use crate::config::{MAX_STREAMS_PER_CONN, probed_shard_count};
+use crate::lane::current_thread_lane;
 use crate::lease::StreamLease;
 use crate::resource::PoolableResource;
 use crate::slab::PageAlignedSlab;
 
-static PROCESS_EPOCH: OnceLock<Instant> = OnceLock::new();
+pub const MAX_MUX_CONNS_PER_KEY: usize = 64;
 
 #[inline]
-fn process_epoch() -> Instant {
-    *PROCESS_EPOCH.get_or_init(Instant::now)
+fn stream_mask_for_cap(max_streams: u32) -> u64 {
+    let cap = max_streams.clamp(1, MAX_STREAMS_PER_CONN);
+    if cap >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << cap) - 1
+    }
 }
 
-#[inline]
-fn current_epoch_ms() -> u64 {
-    Instant::now()
-        .saturating_duration_since(process_epoch())
-        .as_millis() as u64
+#[repr(C, align(64))]
+struct MuxBitmap {
+    conn_avail_mask: AtomicU64,
+    conn_present_mask: AtomicU64,
+    conn_goaway_mask: AtomicU64,
+    _pad: [u64; 5],
+    stream_free_masks: [AtomicU64; MAX_MUX_CONNS_PER_KEY],
 }
 
-pub struct MultiplexedConnection<R: PoolableResource> {
-    resource: R,
-    active_streams: AtomicU32,
-    max_concurrent_streams: u32,
-    is_goaway: AtomicBool,
+const _: () = assert!(std::mem::offset_of!(MuxBitmap, stream_free_masks) == 64);
+const _: () = assert!(size_of::<MuxBitmap>() == 64 + MAX_MUX_CONNS_PER_KEY * 8);
+
+#[repr(C)]
+struct MuxConnSlot<R> {
+    resource: UnsafeCell<Option<R>>,
     last_activity_ms: AtomicU64,
+    initial_stream_mask: AtomicU64,
 }
 
-impl<R: PoolableResource> fmt::Debug for MultiplexedConnection<R> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MultiplexedConnection")
-            .field("active_streams", &self.active_streams())
-            .field("max_concurrent_streams", &self.max_concurrent_streams)
-            .field("is_goaway", &self.is_goaway())
-            .field("is_healthy", &self.resource.is_healthy())
-            .finish()
+#[repr(C, align(64))]
+struct MuxGroupData<R> {
+    bitmap: MuxBitmap,
+    slots: [MuxConnSlot<R>; MAX_MUX_CONNS_PER_KEY],
+}
+
+pub(crate) struct MuxGroup<R: PoolableResource> {
+    _region: ContiguousRegion,
+    ptr: NonNull<MuxGroupData<R>>,
+}
+
+// SAFETY: `MuxGroup<R>` owns its backing `ContiguousRegion` and contained `R` values (`R: Send + Sync`).
+unsafe impl<R: PoolableResource> Send for MuxGroup<R> {}
+// SAFETY: Slot access is synchronized by `MuxBitmap` atomic state transitions (`stream_free_masks[c]` pins live readers).
+unsafe impl<R: PoolableResource> Sync for MuxGroup<R> {}
+
+impl<R: PoolableResource> Drop for MuxGroup<R> {
+    fn drop(&mut self) {
+        // SAFETY: `&mut self` guarantees exclusive access; `ptr` points to initialized `MuxGroupData<R>`.
+        let data = unsafe { self.ptr.as_mut() };
+        for slot in &mut data.slots {
+            if let Some(mut res) = slot.resource.get_mut().take() {
+                res.close();
+            }
+        }
+        // SAFETY: All `MuxGroupData<R>` fields are valid and owned exclusively until `_region` drops.
+        unsafe {
+            std::ptr::drop_in_place(self.ptr.as_ptr());
+        }
     }
 }
 
-impl<R: PoolableResource> MultiplexedConnection<R> {
-    pub fn new(resource: R, max_concurrent_streams: u32) -> Self {
-        Self {
-            resource,
-            active_streams: AtomicU32::new(0),
-            max_concurrent_streams: max_concurrent_streams.max(1),
-            is_goaway: AtomicBool::new(false),
-            last_activity_ms: AtomicU64::new(current_epoch_ms()),
+impl<R: PoolableResource> MuxGroup<R> {
+    fn new(owner: OwnerId) -> Arc<Self> {
+        assert!(align_of::<MuxGroupData<R>>() <= PAGE_SIZE);
+        let bytes = size_of::<MuxGroupData<R>>();
+        let num_pages = bytes.div_ceil(PAGE_SIZE).max(1);
+        let mut region = alloc_contiguous_or_dedicated(owner, num_pages);
+        let ptr = NonNull::new(region.as_mut_ptr().cast::<MuxGroupData<R>>())
+            .expect("MemoryArena ContiguousRegion returned null");
+        // SAFETY: `region` is page-aligned (`PAGE_SIZE >= align_of::<MuxGroupData<R>>()`), large enough, and uniquely owned.
+        unsafe {
+            let base = ptr.as_ptr();
+            let bitmap_ptr = std::ptr::addr_of_mut!((*base).bitmap);
+            bitmap_ptr.write(MuxBitmap {
+                conn_avail_mask: AtomicU64::new(0),
+                conn_present_mask: AtomicU64::new(0),
+                conn_goaway_mask: AtomicU64::new(0),
+                _pad: [0; 5],
+                stream_free_masks: [const { AtomicU64::new(0) }; MAX_MUX_CONNS_PER_KEY],
+            });
+            let slots_ptr = std::ptr::addr_of_mut!((*base).slots).cast::<MuxConnSlot<R>>();
+            for i in 0..MAX_MUX_CONNS_PER_KEY {
+                slots_ptr.add(i).write(MuxConnSlot {
+                    resource: UnsafeCell::new(None),
+                    last_activity_ms: AtomicU64::new(0),
+                    initial_stream_mask: AtomicU64::new(0),
+                });
+            }
+        }
+        Arc::new(Self {
+            _region: region,
+            ptr,
+        })
+    }
+
+    #[inline(always)]
+    fn data(&self) -> &MuxGroupData<R> {
+        // SAFETY: `ptr` remains valid for the entire lifetime of `MuxGroup<R>`.
+        unsafe { self.ptr.as_ref() }
+    }
+
+    #[inline(always)]
+    pub(crate) fn slot_resource(&self, conn_idx: usize) -> &R {
+        debug_assert!(conn_idx < MAX_MUX_CONNS_PER_KEY);
+        // SAFETY: Caller holds a live `StreamLease` pinning `stream_free_masks[conn_idx]` (bit cleared),
+        // preventing concurrent eviction or mutation of `slots[conn_idx].resource`.
+        unsafe {
+            (*self.data().slots[conn_idx].resource.get())
+                .as_ref()
+                .expect("StreamLease references empty MuxGroup slot")
         }
     }
 
-    pub fn try_acquire_stream(self: &Arc<Self>) -> Option<StreamLease<R>> {
-        let mut current = self.active_streams.load(Ordering::Relaxed);
-        loop {
-            if self.is_goaway.load(Ordering::Acquire) || !self.resource.is_healthy() {
-                return None;
-            }
-            if current >= self.max_concurrent_streams {
-                return None;
-            }
+    #[inline]
+    pub(crate) fn active_streams(&self, conn_idx: usize) -> u32 {
+        let data = self.data();
+        let init = data.slots[conn_idx]
+            .initial_stream_mask
+            .load(Ordering::Acquire);
+        let free = data.bitmap.stream_free_masks[conn_idx].load(Ordering::Acquire);
+        (init & !free).count_ones()
+    }
 
-            match self.active_streams.compare_exchange_weak(
-                current,
-                current + 1,
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => {
-                    return Some(StreamLease {
-                        connection: Arc::clone(self),
-                    });
+    #[inline]
+    pub(crate) fn mark_goaway(&self, conn_idx: usize) {
+        let bit = 1u64 << conn_idx;
+        let bm = &self.data().bitmap;
+        bm.conn_goaway_mask.fetch_or(bit, Ordering::Release);
+        bm.conn_avail_mask.fetch_and(!bit, Ordering::AcqRel);
+    }
+
+    #[inline]
+    pub(crate) fn release_stream(&self, conn_idx: usize, stream_idx: usize) {
+        let data = self.data();
+        let stream_bit = 1u64 << stream_idx;
+        let prev = data.bitmap.stream_free_masks[conn_idx].fetch_or(stream_bit, Ordering::AcqRel);
+        let init = data.slots[conn_idx]
+            .initial_stream_mask
+            .load(Ordering::Relaxed);
+        if (prev | stream_bit) == init {
+            data.slots[conn_idx]
+                .last_activity_ms
+                .store(coarse_millis(), Ordering::Release);
+        }
+        if prev == 0 {
+            let conn_bit = 1u64 << conn_idx;
+            let goaway = data.bitmap.conn_goaway_mask.load(Ordering::Acquire);
+            let present = data.bitmap.conn_present_mask.load(Ordering::Acquire);
+            if (goaway & conn_bit) == 0 && (present & conn_bit) != 0 {
+                data.bitmap
+                    .conn_avail_mask
+                    .fetch_or(conn_bit, Ordering::AcqRel);
+                if (data.bitmap.conn_goaway_mask.load(Ordering::Acquire) & conn_bit) != 0 {
+                    data.bitmap
+                        .conn_avail_mask
+                        .fetch_and(!conn_bit, Ordering::AcqRel);
                 }
-                Err(actual) => current = actual,
             }
         }
     }
 
     #[inline]
-    pub fn release_stream(&self) {
-        self.active_streams.fetch_sub(1, Ordering::AcqRel);
-        self.last_activity_ms
-            .store(current_epoch_ms(), Ordering::Release);
-    }
-
-    #[inline]
-    pub fn mark_goaway(&self) {
-        self.is_goaway.store(true, Ordering::Release);
-    }
-
-    #[inline]
-    pub fn is_goaway(&self) -> bool {
-        self.is_goaway.load(Ordering::Acquire)
-    }
-
-    #[inline]
-    pub fn active_streams(&self) -> u32 {
-        self.active_streams.load(Ordering::Relaxed)
-    }
-
-    #[inline]
-    pub fn available_capacity(&self) -> u32 {
-        if self.is_goaway() || !self.resource.is_healthy() {
-            0
-        } else {
-            self.max_concurrent_streams
-                .saturating_sub(self.active_streams())
-        }
-    }
-
-    #[inline]
-    pub fn is_exhausted(&self) -> bool {
-        self.available_capacity() == 0
-    }
-
-    #[inline]
-    pub fn is_idle(&self) -> bool {
-        self.active_streams() == 0
-    }
-
-    #[inline]
-    pub fn is_healthy(&self) -> bool {
-        self.resource.is_healthy() && !self.is_goaway()
-    }
-
-    pub fn is_idle_expired(&self, idle_timeout: Duration, now: Instant) -> bool {
-        if self.active_streams() > 0 {
-            return false;
-        }
-        if self.is_goaway() || !self.resource.is_healthy() {
-            return true;
-        }
-        let now_ms = now.saturating_duration_since(process_epoch()).as_millis() as u64;
-        let last_ms = self.last_activity_ms.load(Ordering::Acquire);
-        now_ms.saturating_sub(last_ms) >= idle_timeout.as_millis() as u64
-    }
-
-    #[inline]
-    pub fn is_idle_at_risk(&self, idle_timeout: Duration, now: Instant) -> bool {
-        if self.active_streams() > 0 {
-            return false;
-        }
-        if self.is_goaway() || !self.resource.is_healthy() {
-            return true;
-        }
+    fn is_slot_idle_at_risk(&self, conn_idx: usize, idle_timeout: Duration, now_ms: u64) -> bool {
         let safe_cutoff_ms = (idle_timeout.as_millis() as u64).saturating_mul(3) / 4;
-        let now_ms = now.saturating_duration_since(process_epoch()).as_millis() as u64;
-        let last_ms = self.last_activity_ms.load(Ordering::Acquire);
+        let last_ms = self.data().slots[conn_idx]
+            .last_activity_ms
+            .load(Ordering::Acquire);
         now_ms.saturating_sub(last_ms) >= safe_cutoff_ms
     }
 
     #[inline]
-    pub fn resource(&self) -> &R {
-        &self.resource
+    fn is_slot_idle_expired(&self, conn_idx: usize, idle_timeout: Duration, now_ms: u64) -> bool {
+        let last_ms = self.data().slots[conn_idx]
+            .last_activity_ms
+            .load(Ordering::Acquire);
+        now_ms.saturating_sub(last_ms) >= idle_timeout.as_millis() as u64
     }
-}
 
-impl<R: PoolableResource> Drop for MultiplexedConnection<R> {
-    fn drop(&mut self) {
-        self.resource.close();
+    fn try_acquire_stream(
+        self: &Arc<Self>,
+        idle_timeout: Duration,
+        now_ms: u64,
+        idle_only: bool,
+    ) -> Option<StreamLease<R>> {
+        let data = self.data();
+        let bm = &data.bitmap;
+        let mut avail = bm.conn_avail_mask.load(Ordering::Acquire);
+
+        while avail != 0 {
+            let c = avail.trailing_zeros() as usize;
+            avail &= avail - 1;
+            let c_bit = 1u64 << c;
+
+            if (bm.conn_goaway_mask.load(Ordering::Acquire) & c_bit) != 0 {
+                bm.conn_avail_mask.fetch_and(!c_bit, Ordering::AcqRel);
+                continue;
+            }
+
+            let init = data.slots[c].initial_stream_mask.load(Ordering::Acquire);
+            let mut free = bm.stream_free_masks[c].load(Ordering::Acquire);
+            loop {
+                if free == 0 {
+                    bm.conn_avail_mask.fetch_and(!c_bit, Ordering::AcqRel);
+                    break;
+                }
+                if idle_only && free != init {
+                    break;
+                }
+                let s = free.trailing_zeros() as usize;
+                let next = free & !(1u64 << s);
+                match bm.stream_free_masks[c].compare_exchange_weak(
+                    free,
+                    next,
+                    Ordering::AcqRel,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => {
+                        let was_idle = free == init;
+                        let goaway = (bm.conn_goaway_mask.load(Ordering::Acquire) & c_bit) != 0;
+                        let healthy = self.slot_resource(c).is_healthy();
+                        let at_risk =
+                            was_idle && self.is_slot_idle_at_risk(c, idle_timeout, now_ms);
+                        if goaway || !healthy || at_risk {
+                            if !healthy {
+                                self.mark_goaway(c);
+                            }
+                            self.release_stream(c, s);
+                            break;
+                        }
+                        if next == 0 {
+                            bm.conn_avail_mask.fetch_and(!c_bit, Ordering::AcqRel);
+                        }
+                        return Some(StreamLease {
+                            group: Arc::clone(self),
+                            conn_idx: c as u8,
+                            stream_idx: s as u8,
+                        });
+                    }
+                    Err(actual) => free = actual,
+                }
+            }
+        }
+        None
+    }
+
+    fn insert_slot_under_lock(
+        self: &Arc<Self>,
+        resource: R,
+        max_streams: u32,
+        take_lease: bool,
+    ) -> Result<Option<StreamLease<R>>, R> {
+        let data = self.data();
+        let bm = &data.bitmap;
+        let present = bm.conn_present_mask.load(Ordering::Acquire);
+        let free_conns = !present;
+        if free_conns == 0 {
+            return Err(resource);
+        }
+        let c = free_conns.trailing_zeros() as usize;
+        let c_bit = 1u64 << c;
+        let init_mask = stream_mask_for_cap(max_streams);
+        let initial_free = if take_lease {
+            init_mask & !1u64
+        } else {
+            init_mask
+        };
+
+        // SAFETY: Caller holds `MuxShard` lock and bit `c` is cleared in `conn_present_mask` and `stream_free_masks[c] == 0`,
+        // so no concurrent reader or writer can access `slots[c].resource`.
+        unsafe {
+            *data.slots[c].resource.get() = Some(resource);
+        }
+        data.slots[c]
+            .last_activity_ms
+            .store(coarse_millis(), Ordering::Release);
+        data.slots[c]
+            .initial_stream_mask
+            .store(init_mask, Ordering::Release);
+        bm.conn_goaway_mask.fetch_and(!c_bit, Ordering::Release);
+        bm.stream_free_masks[c].store(initial_free, Ordering::Release);
+        bm.conn_present_mask.fetch_or(c_bit, Ordering::Release);
+        if initial_free != 0 {
+            bm.conn_avail_mask.fetch_or(c_bit, Ordering::Release);
+        }
+
+        if take_lease {
+            Ok(Some(StreamLease {
+                group: Arc::clone(self),
+                conn_idx: c as u8,
+                stream_idx: 0,
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn evict_idle_under_lock(&self, idle_timeout: Duration, now_ms: u64) -> usize {
+        let data = self.data();
+        let bm = &data.bitmap;
+        let mut present = bm.conn_present_mask.load(Ordering::Acquire);
+        let mut evicted = 0;
+
+        while present != 0 {
+            let c = present.trailing_zeros() as usize;
+            present &= present - 1;
+            let c_bit = 1u64 << c;
+            let init = data.slots[c].initial_stream_mask.load(Ordering::Acquire);
+            let free = bm.stream_free_masks[c].load(Ordering::Acquire);
+            if free != init || init == 0 {
+                continue;
+            }
+
+            let goaway = (bm.conn_goaway_mask.load(Ordering::Acquire) & c_bit) != 0;
+            // SAFETY: Caller holds `MuxShard` lock, preventing concurrent eviction/registration on slot `c`,
+            // and bit `c` is present in `conn_present_mask` so `slots[c].resource` is `Some`.
+            let healthy = unsafe {
+                (*data.slots[c].resource.get())
+                    .as_ref()
+                    .is_some_and(PoolableResource::is_healthy)
+            };
+            let expired = self.is_slot_idle_expired(c, idle_timeout, now_ms);
+            if !goaway && healthy && !expired {
+                continue;
+            }
+
+            bm.conn_avail_mask.fetch_and(!c_bit, Ordering::AcqRel);
+            if bm.stream_free_masks[c]
+                .compare_exchange(init, 0, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                // SAFETY: `CAS(init -> 0)` proved zero active `StreamLease`s and locked out all concurrent acquires;
+                // `MuxShard` lock serializes all writers.
+                let old = unsafe { (*data.slots[c].resource.get()).take() };
+                if let Some(mut res) = old {
+                    res.close();
+                }
+                data.slots[c]
+                    .initial_stream_mask
+                    .store(0, Ordering::Release);
+                bm.conn_goaway_mask.fetch_and(!c_bit, Ordering::Release);
+                bm.conn_present_mask.fetch_and(!c_bit, Ordering::Release);
+                evicted += 1;
+            } else if !goaway
+                && bm.stream_free_masks[c].load(Ordering::Acquire) != 0
+                && (bm.conn_goaway_mask.load(Ordering::Acquire) & c_bit) == 0
+            {
+                bm.conn_avail_mask.fetch_or(c_bit, Ordering::Release);
+            }
+        }
+        evicted
+    }
+
+    fn reclaim_one_slot_under_lock(&self) -> bool {
+        let data = self.data();
+        let bm = &data.bitmap;
+        let mut present = bm.conn_present_mask.load(Ordering::Acquire);
+        let mut oldest_idle: Option<(usize, u64)> = None;
+
+        while present != 0 {
+            let c = present.trailing_zeros() as usize;
+            present &= present - 1;
+            let c_bit = 1u64 << c;
+            let init = data.slots[c].initial_stream_mask.load(Ordering::Acquire);
+            if init == 0 || bm.stream_free_masks[c].load(Ordering::Acquire) != init {
+                continue;
+            }
+            let goaway = (bm.conn_goaway_mask.load(Ordering::Acquire) & c_bit) != 0;
+            // SAFETY: Caller holds `MuxShard` lock and bit `c` is present in `conn_present_mask`.
+            let healthy = unsafe {
+                (*data.slots[c].resource.get())
+                    .as_ref()
+                    .is_some_and(PoolableResource::is_healthy)
+            };
+            if goaway || !healthy {
+                if self.try_reclaim_slot_under_lock(c, init) {
+                    return true;
+                }
+                continue;
+            }
+            let ts = data.slots[c].last_activity_ms.load(Ordering::Acquire);
+            if oldest_idle.is_none_or(|(_, best_ts)| ts < best_ts) {
+                oldest_idle = Some((c, ts));
+            }
+        }
+
+        if let Some((c, _)) = oldest_idle {
+            let init = data.slots[c].initial_stream_mask.load(Ordering::Acquire);
+            if init != 0 {
+                return self.try_reclaim_slot_under_lock(c, init);
+            }
+        }
+        false
+    }
+
+    fn try_reclaim_slot_under_lock(&self, c: usize, init: u64) -> bool {
+        let data = self.data();
+        let bm = &data.bitmap;
+        let c_bit = 1u64 << c;
+        bm.conn_avail_mask.fetch_and(!c_bit, Ordering::AcqRel);
+        if bm.stream_free_masks[c]
+            .compare_exchange(init, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            // SAFETY: `CAS(init -> 0)` proved zero active `StreamLease`s and locked out all concurrent acquires;
+            // `MuxShard` lock serializes all writers.
+            let old = unsafe { (*data.slots[c].resource.get()).take() };
+            if let Some(mut res) = old {
+                res.close();
+            }
+            data.slots[c]
+                .initial_stream_mask
+                .store(0, Ordering::Release);
+            bm.conn_goaway_mask.fetch_and(!c_bit, Ordering::Release);
+            bm.conn_present_mask.fetch_and(!c_bit, Ordering::Release);
+            return true;
+        }
+        if (bm.conn_goaway_mask.load(Ordering::Acquire) & c_bit) == 0
+            && bm.stream_free_masks[c].load(Ordering::Acquire) != 0
+        {
+            bm.conn_avail_mask.fetch_or(c_bit, Ordering::Release);
+        }
+        false
+    }
+
+    fn drain_all_under_lock(&self) -> usize {
+        let data = self.data();
+        let bm = &data.bitmap;
+        let mut present = bm.conn_present_mask.load(Ordering::Acquire);
+        let mut drained = 0;
+
+        while present != 0 {
+            let c = present.trailing_zeros() as usize;
+            present &= present - 1;
+            let c_bit = 1u64 << c;
+            self.mark_goaway(c);
+            drained += 1;
+
+            let init = data.slots[c].initial_stream_mask.load(Ordering::Acquire);
+            if init != 0
+                && bm.stream_free_masks[c]
+                    .compare_exchange(init, 0, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                // SAFETY: `CAS(init -> 0)` proved zero active `StreamLease`s and locked out future acquires.
+                let old = unsafe { (*data.slots[c].resource.get()).take() };
+                if let Some(mut res) = old {
+                    res.close();
+                }
+                data.slots[c]
+                    .initial_stream_mask
+                    .store(0, Ordering::Release);
+                bm.conn_goaway_mask.fetch_and(!c_bit, Ordering::Release);
+                bm.conn_present_mask.fetch_and(!c_bit, Ordering::Release);
+            }
+        }
+        drained
+    }
+
+    #[inline]
+    fn connection_count(&self) -> usize {
+        self.data()
+            .bitmap
+            .conn_present_mask
+            .load(Ordering::Acquire)
+            .count_ones() as usize
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.data().bitmap.conn_present_mask.load(Ordering::Acquire) == 0
+    }
+
+    fn total_active_streams(&self) -> u32 {
+        let data = self.data();
+        let mut present = data.bitmap.conn_present_mask.load(Ordering::Acquire);
+        let mut total = 0;
+        while present != 0 {
+            let c = present.trailing_zeros() as usize;
+            present &= present - 1;
+            total += self.active_streams(c);
+        }
+        total
+    }
+
+    fn has_headroom_under_lock(&self, max_streams: u32) -> bool {
+        let data = self.data();
+        let bm = &data.bitmap;
+        let effective_cap = max_streams.clamp(1, MAX_STREAMS_PER_CONN);
+        let high_load_threshold = effective_cap.saturating_mul(3) / 4;
+        let mut avail = bm.conn_avail_mask.load(Ordering::Acquire);
+        let goaway = bm.conn_goaway_mask.load(Ordering::Acquire);
+        avail &= !goaway;
+
+        while avail != 0 {
+            let c = avail.trailing_zeros() as usize;
+            avail &= avail - 1;
+            // SAFETY: Caller holds `MuxShard` lock and `c` is present in `conn_avail_mask`.
+            let healthy = unsafe {
+                (*data.slots[c].resource.get())
+                    .as_ref()
+                    .is_some_and(PoolableResource::is_healthy)
+            };
+            if healthy && self.active_streams(c) < high_load_threshold {
+                return true;
+            }
+        }
+        false
     }
 }
 
 struct MuxTable<K, R: PoolableResource> {
+    owner: OwnerId,
     keys: PageAlignedSlab<K>,
-    conns: PageAlignedSlab<Vec<Arc<MultiplexedConnection<R>>>>,
+    groups: PageAlignedSlab<Arc<MuxGroup<R>>>,
 }
 
 impl<K: Eq, R: PoolableResource> MuxTable<K, R> {
-    fn new() -> Self {
+    fn with_owner(owner: OwnerId) -> Self {
         Self {
-            keys: PageAlignedSlab::with_pages(1),
-            conns: PageAlignedSlab::with_pages(1),
+            owner,
+            keys: PageAlignedSlab::with_pages_and_owner(1, owner),
+            groups: PageAlignedSlab::with_pages_and_owner(1, owner),
         }
     }
 
     #[inline]
-    fn get(&self, key: &K) -> Option<&Vec<Arc<MultiplexedConnection<R>>>> {
+    fn get(&self, key: &K) -> Option<&Arc<MuxGroup<R>>> {
         let idx = self.keys.as_slice().iter().position(|k| k == key)?;
-        Some(&self.conns.as_slice()[idx])
+        Some(&self.groups.as_slice()[idx])
     }
 
     #[inline]
-    fn get_mut(&mut self, key: &K) -> Option<&mut Vec<Arc<MultiplexedConnection<R>>>> {
-        let idx = self.keys.as_slice().iter().position(|k| k == key)?;
-        Some(&mut self.conns.as_mut_slice()[idx])
-    }
-
-    #[inline]
-    fn get_or_insert_default(&mut self, key: K) -> &mut Vec<Arc<MultiplexedConnection<R>>> {
+    fn get_or_insert(&mut self, key: K) -> &Arc<MuxGroup<R>> {
         if let Some(idx) = self.keys.as_slice().iter().position(|k| k == &key) {
-            return &mut self.conns.as_mut_slice()[idx];
+            return &self.groups.as_slice()[idx];
         }
         let idx = self.keys.len();
         self.keys.push(key);
-        self.conns.push(Vec::new());
-        &mut self.conns.as_mut_slice()[idx]
+        self.groups.push(MuxGroup::new(self.owner));
+        &self.groups.as_slice()[idx]
     }
 
     fn retain_non_empty(&mut self) {
         let mut i = 0;
         while i < self.keys.len() {
-            if self.conns.as_slice()[i].is_empty() {
+            if self.groups.as_slice()[i].is_empty() {
                 self.keys.swap_remove(i);
-                self.conns.swap_remove(i);
+                self.groups.swap_remove(i);
             } else {
                 i += 1;
             }
@@ -246,6 +604,7 @@ impl<K, R: PoolableResource> Drop for MuxShardGuard<'_, K, R> {
 #[repr(align(64))]
 struct MuxShard<K, R: PoolableResource> {
     lock_state: AtomicU8,
+    owner: OwnerId,
     table: UnsafeCell<MuxTable<K, R>>,
 }
 
@@ -254,16 +613,15 @@ unsafe impl<K: Send, R: PoolableResource + Send> Send for MuxShard<K, R> {}
 // SAFETY: All access to `table` is mutually excluded by the `lock_state` Acquire/Release spinlock.
 unsafe impl<K: Send, R: PoolableResource + Send> Sync for MuxShard<K, R> {}
 
-impl<K: Eq, R: PoolableResource> Default for MuxShard<K, R> {
-    fn default() -> Self {
+impl<K: Eq, R: PoolableResource> MuxShard<K, R> {
+    fn with_owner(owner: OwnerId) -> Self {
         Self {
             lock_state: AtomicU8::new(0),
-            table: UnsafeCell::new(MuxTable::new()),
+            owner,
+            table: UnsafeCell::new(MuxTable::with_owner(owner)),
         }
     }
-}
 
-impl<K: Eq, R: PoolableResource> MuxShard<K, R> {
     #[inline]
     fn lock(&self) -> MuxShardGuard<'_, K, R> {
         let mut spins = 0u32;
@@ -294,7 +652,6 @@ where
 {
     shards: Box<[MuxShard<K, R>]>,
     mask: usize,
-    rr_cursor: AtomicUsize,
 }
 
 impl<K, R> Default for MultiplexedPool<K, R>
@@ -317,16 +674,19 @@ where
     }
 
     pub fn with_shards(shard_count: usize) -> Self {
+        Self::with_shards_and_owner(shard_count, register_global_owner("conn_pool:mux"))
+    }
+
+    pub fn with_shards_and_owner(shard_count: usize, owner: OwnerId) -> Self {
         let count = shard_count.max(1).next_power_of_two();
         let mut shards = Vec::with_capacity(count);
         for _ in 0..count {
-            shards.push(MuxShard::default());
+            shards.push(MuxShard::with_owner(owner));
         }
 
         Self {
             shards: shards.into_boxed_slice(),
             mask: count - 1,
-            rr_cursor: AtomicUsize::new(0),
         }
     }
 
@@ -348,88 +708,22 @@ where
         shard: &MuxShard<K, R>,
         key: &K,
         idle_timeout: Duration,
-        now: Instant,
+        now_ms: u64,
+        idle_only: bool,
     ) -> Option<StreamLease<R>> {
-        let candidate = {
+        let group = {
             let guard = shard.lock();
-            let conns = guard.get(key)?;
-            let total = conns.len();
-            if total == 0 {
-                return None;
-            }
-
-            let start_idx = self.rr_cursor.fetch_add(1, Ordering::Relaxed) % total;
-            let mut best: Option<Arc<MultiplexedConnection<R>>> = None;
-            let mut min_load = u32::MAX;
-
-            for i in 0..total {
-                let conn = &conns[(start_idx + i) % total];
-                if conn.is_goaway()
-                    || conn.is_exhausted()
-                    || conn.is_idle_at_risk(idle_timeout, now)
-                {
-                    continue;
-                }
-                let load = conn.active_streams();
-                if load < min_load {
-                    min_load = load;
-                    best = Some(Arc::clone(conn));
-                    if load == 0 {
-                        break;
-                    }
-                }
-            }
-
-            best
+            Arc::clone(guard.get(key)?)
         };
-
-        if let Some(conn) = candidate
-            && let Some(lease) = conn.try_acquire_stream()
-        {
-            return Some(lease);
-        }
-
-        let mut guard = shard.lock();
-        let conns = guard.get_mut(key)?;
-        let total = conns.len();
-        if total == 0 {
-            return None;
-        }
-
-        let is_reapable = |conn: &MultiplexedConnection<R>| {
-            conn.is_idle() && (!conn.is_healthy() || conn.is_idle_at_risk(idle_timeout, now))
-        };
-
-        let mut acquired = None;
-        let mut has_dead = false;
-        let start_idx = self.rr_cursor.fetch_add(1, Ordering::Relaxed) % total;
-
-        for i in 0..total {
-            let conn = &conns[(start_idx + i) % total];
-            if !conn.is_goaway() && !conn.is_exhausted() && !conn.is_idle_at_risk(idle_timeout, now)
-            {
-                if let Some(lease) = conn.try_acquire_stream() {
-                    acquired = Some(lease);
-                    break;
-                }
-            } else if is_reapable(conn) {
-                has_dead = true;
-            }
-        }
-
-        if has_dead {
-            conns.retain(|conn| !is_reapable(conn));
-        }
-
-        acquired
+        group.try_acquire_stream(idle_timeout, now_ms, idle_only)
     }
 
     pub fn connection_count(&self, key: &K) -> usize {
         let mut total = 0;
         for shard in self.shards.iter() {
             let guard = shard.lock();
-            if let Some(conns) = guard.get(key) {
-                total += conns.len();
+            if let Some(group) = guard.get(key) {
+                total += group.connection_count();
             }
         }
         total
@@ -439,34 +733,34 @@ where
     pub fn connection_count_for_lane(&self, key: &K, lane: usize) -> usize {
         let shard = self.shard_for_lane(lane);
         let guard = shard.lock();
-        guard.get(key).map_or(0, |c| c.len())
+        guard.get(key).map_or(0, |g| g.connection_count())
     }
 
     #[inline]
     pub fn has_headroom_for_lane(&self, key: &K, lane: usize, max_streams: u32) -> bool {
         let shard = self.shard_for_lane(lane);
         let guard = shard.lock();
-        let Some(conns) = guard.get(key) else {
+        let Some(group) = guard.get(key) else {
             return false;
         };
-        let high_load_threshold = max_streams.saturating_mul(3) / 4;
-        conns.iter().any(|c| {
-            !c.is_goaway() && c.resource().is_healthy() && c.active_streams() < high_load_threshold
-        })
+        group.has_headroom_under_lock(max_streams)
     }
 
     pub fn acquire_stream(&self, key: &K, idle_timeout: Duration) -> Option<StreamLease<R>> {
-        let now = Instant::now();
+        let now_ms = coarse_millis();
         let lane = current_thread_lane();
         let local_shard = self.shard_for_lane(lane);
 
-        if let Some(lease) = self.acquire_stream_from_shard(local_shard, key, idle_timeout, now) {
+        if let Some(lease) =
+            self.acquire_stream_from_shard(local_shard, key, idle_timeout, now_ms, false)
+        {
             return Some(lease);
         }
 
         for shard in self.shards.iter() {
             if !std::ptr::eq(shard, local_shard)
-                && let Some(lease) = self.acquire_stream_from_shard(shard, key, idle_timeout, now)
+                && let Some(lease) =
+                    self.acquire_stream_from_shard(shard, key, idle_timeout, now_ms, false)
             {
                 return Some(lease);
             }
@@ -476,46 +770,36 @@ where
     }
 
     pub fn acquire_idle_stream(&self, key: &K, idle_timeout: Duration) -> Option<StreamLease<R>> {
-        let now = Instant::now();
+        let now_ms = coarse_millis();
         let lane = current_thread_lane();
         let local_shard = self.shard_for_lane(lane);
-
-        let candidate = {
-            let guard = local_shard.lock();
-            guard.get(key).and_then(|conns| {
-                let total = conns.len();
-                if total == 0 {
-                    return None;
-                }
-                let start_idx = self.rr_cursor.fetch_add(1, Ordering::Relaxed) % total;
-                for i in 0..total {
-                    let conn = &conns[(start_idx + i) % total];
-                    if conn.is_idle()
-                        && !conn.is_goaway()
-                        && !conn.is_exhausted()
-                        && !conn.is_idle_at_risk(idle_timeout, now)
-                    {
-                        return Some(Arc::clone(conn));
-                    }
-                }
-                None
-            })
-        };
-
-        candidate.and_then(|conn| conn.try_acquire_stream())
+        self.acquire_stream_from_shard(local_shard, key, idle_timeout, now_ms, true)
     }
 
     pub fn register(&self, key: K, resource: R, max_streams: u32) -> StreamLease<R> {
-        let conn = Arc::new(MultiplexedConnection::new(resource, max_streams));
-        let lease = conn
-            .try_acquire_stream()
-            .expect("Fresh multiplexed connection must have capacity");
-
         let lane = current_thread_lane();
         let shard = self.shard_for_lane(lane);
         let mut guard = shard.lock();
-        guard.get_or_insert_default(key).push(conn);
-        lease
+        let group = Arc::clone(guard.get_or_insert(key));
+        match group.insert_slot_under_lock(resource, max_streams, true) {
+            Ok(Some(lease)) => lease,
+            Ok(None) => unreachable!(),
+            Err(res) => {
+                let _ = group.reclaim_one_slot_under_lock();
+                match group.insert_slot_under_lock(res, max_streams, true) {
+                    Ok(Some(lease)) => lease,
+                    Ok(None) => unreachable!(),
+                    Err(overflow) => {
+                        let overflow_group = MuxGroup::new(shard.owner);
+                        overflow_group
+                            .insert_slot_under_lock(overflow, max_streams, true)
+                            .ok()
+                            .flatten()
+                            .expect("Fresh MuxGroup must accept slot 0")
+                    }
+                }
+            }
+        }
     }
 
     pub fn register_warmed_to_lane(&self, key: K, lane: usize, resource: R, max_streams: u32) {
@@ -524,10 +808,15 @@ where
             dead.close();
             return;
         }
-        let conn = Arc::new(MultiplexedConnection::new(resource, max_streams));
         let shard = self.shard_for_lane(lane);
         let mut guard = shard.lock();
-        guard.get_or_insert_default(key).push(conn);
+        let group = Arc::clone(guard.get_or_insert(key));
+        if let Err(res) = group.insert_slot_under_lock(resource, max_streams, false) {
+            let _ = group.reclaim_one_slot_under_lock();
+            if let Err(mut rejected) = group.insert_slot_under_lock(res, max_streams, false) {
+                rejected.close();
+            }
+        }
     }
 
     pub fn total_connections(&self) -> usize {
@@ -535,10 +824,10 @@ where
         for shard in self.shards.iter() {
             let guard = shard.lock();
             total += guard
-                .conns
+                .groups
                 .as_slice()
                 .iter()
-                .map(|v| v.len())
+                .map(|g| g.connection_count())
                 .sum::<usize>();
         }
         total
@@ -549,25 +838,34 @@ where
         for shard in self.shards.iter() {
             let guard = shard.lock();
             total += guard
-                .conns
+                .groups
                 .as_slice()
                 .iter()
-                .flat_map(|v| v.iter())
-                .map(|c| c.active_streams())
+                .map(|g| g.total_active_streams())
                 .sum::<u32>();
         }
         total
     }
 
+    pub fn evict_idle_lane(&self, lane: usize, idle_timeout: Duration) -> usize {
+        let now_ms = coarse_millis();
+        let shard = self.shard_for_lane(lane);
+        let mut guard = shard.lock();
+        let mut evicted = 0;
+        for group in guard.groups.as_slice() {
+            evicted += group.evict_idle_under_lock(idle_timeout, now_ms);
+        }
+        guard.retain_non_empty();
+        evicted
+    }
+
     pub fn evict_idle(&self, idle_timeout: Duration) -> usize {
-        let now = Instant::now();
+        let now_ms = coarse_millis();
         let mut evicted = 0;
         for shard in self.shards.iter() {
             let mut guard = shard.lock();
-            for conns in guard.conns.as_mut_slice() {
-                let before = conns.len();
-                conns.retain(|c| !c.is_idle_expired(idle_timeout, now));
-                evicted += before - conns.len();
+            for group in guard.groups.as_slice() {
+                evicted += group.evict_idle_under_lock(idle_timeout, now_ms);
             }
             guard.retain_non_empty();
         }
@@ -581,20 +879,17 @@ where
         let mut drained = 0;
         for shard in self.shards.iter() {
             let mut guard = shard.lock();
-            let keys = guard.keys.as_slice();
-            let mut mark_drain = Vec::new();
-            for (idx, k) in keys.iter().enumerate() {
-                if predicate(k) {
-                    mark_drain.push(idx);
+            let mut i = 0;
+            while i < guard.keys.len() {
+                if predicate(&guard.keys.as_slice()[i]) {
+                    let group = Arc::clone(&guard.groups.as_slice()[i]);
+                    drained += group.drain_all_under_lock();
+                    guard.keys.swap_remove(i);
+                    guard.groups.swap_remove(i);
+                } else {
+                    i += 1;
                 }
             }
-            for idx in mark_drain {
-                for c in guard.conns.as_mut_slice()[idx].drain(..) {
-                    c.mark_goaway();
-                    drained += 1;
-                }
-            }
-            guard.retain_non_empty();
         }
         drained
     }

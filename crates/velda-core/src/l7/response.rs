@@ -1,7 +1,7 @@
 use http::{StatusCode, Version};
 
 use super::request::Body;
-use crate::buffer::header::HeaderWorkspace;
+use crate::memory::header::HeaderWorkspace;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct L7Response {
@@ -48,16 +48,26 @@ impl L7Response {
     }
 
     #[inline]
-    pub fn from_slab(
+    pub fn from_page(status: StatusCode, page: crate::memory::SealedPage) -> Self {
+        Self {
+            status,
+            version: Version::HTTP_11,
+            headers: HeaderWorkspace::default(),
+            body: Body::from_page(page),
+        }
+    }
+
+    #[inline]
+    pub fn from_region(
         status: StatusCode,
-        lease: crate::buffer::slab::PayloadSlabLease,
+        region: crate::memory::ContiguousRegion,
         len: usize,
     ) -> Self {
         Self {
             status,
             version: Version::HTTP_11,
             headers: HeaderWorkspace::default(),
-            body: Body::from_slab(lease, len),
+            body: Body::from_region(region, len),
         }
     }
 

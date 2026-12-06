@@ -1,37 +1,39 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use velda_connection_pool::{
     ALPN_NONE, CompactPoolKey, ConnectionProfile, PROTO_HTTP1, PROTO_HTTP2, PoolConfig,
     PoolManager, PoolableResource,
 };
+use velda_core::clock::coarse_millis;
 
 #[derive(Debug)]
 struct MockConnection {
     peer: (u128, u16),
-    created_at: Instant,
-    last_used: Instant,
+    created_at_ms: u64,
+    last_used_ms: u64,
     healthy: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
 }
 
 impl MockConnection {
     fn new(peer: (u128, u16)) -> Self {
+        let now = coarse_millis();
         Self {
             peer,
-            created_at: Instant::now(),
-            last_used: Instant::now(),
+            created_at_ms: now,
+            last_used_ms: now,
             healthy: Arc::new(AtomicBool::new(true)),
             closed: Arc::new(AtomicBool::new(false)),
         }
     }
 
-    fn with_created_at(peer: (u128, u16), created_at: Instant) -> Self {
+    fn with_created_at_ms(peer: (u128, u16), created_at_ms: u64) -> Self {
         Self {
             peer,
-            created_at,
-            last_used: Instant::now(),
+            created_at_ms,
+            last_used_ms: coarse_millis(),
             healthy: Arc::new(AtomicBool::new(true)),
             closed: Arc::new(AtomicBool::new(false)),
         }
@@ -43,20 +45,20 @@ impl PoolableResource for MockConnection {
         self.healthy.load(Ordering::Acquire) && !self.closed.load(Ordering::Acquire)
     }
 
-    fn created_at(&self) -> Instant {
-        self.created_at
+    fn created_at_ms(&self) -> u64 {
+        self.created_at_ms
     }
 
-    fn last_used_at(&self) -> Instant {
-        self.last_used
+    fn last_used_at_ms(&self) -> u64 {
+        self.last_used_ms
     }
 
     fn touch(&mut self) {
-        self.last_used = Instant::now();
+        self.last_used_ms = coarse_millis();
     }
 
-    fn touch_at(&mut self, now: Instant) {
-        self.last_used = now;
+    fn touch_at_ms(&mut self, now_ms: u64) {
+        self.last_used_ms = now_ms;
     }
 
     fn close(&mut self) {
@@ -124,7 +126,7 @@ fn protocol_and_sni_isolation() {
 }
 
 #[test]
-fn capacity_and_cold_spill() {
+fn capacity_and_lane_eviction() {
     let config = PoolConfig {
         max_idle_per_key: 2,
         max_concurrent_streams: 100,
@@ -136,6 +138,7 @@ fn capacity_and_cold_spill() {
     let key = CompactPoolKey::tcp(addr.0, addr.1);
 
     let conn1 = MockConnection::new(addr);
+    let conn1_closed = Arc::clone(&conn1.closed);
     let conn2 = MockConnection::new(addr);
     let conn3 = MockConnection::new(addr);
     let conn3_closed = Arc::clone(&conn3.closed);
@@ -145,13 +148,14 @@ fn capacity_and_cold_spill() {
     assert_eq!(pool.total_idle_conns(), 2);
 
     pool.release(&key, conn3, true, false);
-    assert_eq!(pool.total_idle_conns(), 3);
-    assert_eq!(pool.cold_pool().len(), 1);
+    assert_eq!(pool.total_idle_conns(), 2);
+    assert!(conn1_closed.load(Ordering::Acquire));
     assert!(!conn3_closed.load(Ordering::Acquire));
+    assert_eq!(pool.stats().evictions, 1);
 
     assert!(pool.acquire(&key, Duration::from_secs(30)).is_some());
     assert!(pool.acquire(&key, Duration::from_secs(30)).is_some());
-    assert!(pool.acquire(&key, Duration::from_secs(30)).is_some());
+    assert!(pool.acquire(&key, Duration::from_secs(30)).is_none());
     assert_eq!(pool.total_idle_conns(), 0);
 }
 
@@ -162,7 +166,7 @@ fn expiration_and_eviction() {
     let key = CompactPoolKey::tcp(addr.0, addr.1);
 
     let expired_lifetime =
-        MockConnection::with_created_at(addr, Instant::now() - Duration::from_secs(7200));
+        MockConnection::with_created_at_ms(addr, coarse_millis().saturating_sub(7_200_000));
     let lifetime_closed = Arc::clone(&expired_lifetime.closed);
     pool.release(&key, expired_lifetime, true, false);
 
@@ -176,7 +180,7 @@ fn expiration_and_eviction() {
     assert_eq!(pool.total_idle_conns(), 0);
 
     let mut idle_conn = MockConnection::new(addr);
-    idle_conn.last_used = Instant::now() - Duration::from_secs(60);
+    idle_conn.last_used_ms = coarse_millis().saturating_sub(60_000);
     pool.release(&key, idle_conn, true, false);
     assert_eq!(pool.total_idle_conns(), 1);
 
@@ -339,7 +343,7 @@ fn safe_idle_75pct_cutoff() {
     let idle_timeout = Duration::from_secs(100);
 
     let mut safe_conn = MockConnection::new(addr);
-    safe_conn.last_used = Instant::now() - Duration::from_secs(50);
+    safe_conn.last_used_ms = coarse_millis().saturating_sub(50_000);
     pool.release(&key, safe_conn, true, false);
 
     let acquired = pool.acquire(&key, idle_timeout);
@@ -350,7 +354,7 @@ fn safe_idle_75pct_cutoff() {
 
     let mut at_risk_conn = MockConnection::new(addr);
     let at_risk_closed = Arc::clone(&at_risk_conn.closed);
-    at_risk_conn.last_used = Instant::now() - Duration::from_secs(80);
+    at_risk_conn.last_used_ms = coarse_millis().saturating_sub(80_000);
     pool.release(&key, at_risk_conn, true, false);
 
     let at_risk_acquired = pool.acquire(&key, idle_timeout);

@@ -1,9 +1,10 @@
-use std::alloc::{Layout, alloc_zeroed, dealloc, handle_alloc_error};
 use std::marker::PhantomData;
 use std::mem::{align_of, size_of};
 use std::ptr::NonNull;
 
-const PAGE_SIZE: usize = 4096;
+use velda_core::memory::{
+    ContiguousRegion, PAGE_SIZE, alloc_contiguous_or_dedicated, register_global_owner,
+};
 
 pub const MAX_WINDOWS_PER_TIER: usize = 4;
 
@@ -81,13 +82,13 @@ const _: () = assert!(size_of::<LocalAccountRecord>() == 128);
 const _: () = assert!(align_of::<LocalAccountRecord>() == 64);
 
 struct PageSlab<T> {
+    _region: ContiguousRegion,
     ptr: NonNull<u8>,
-    byte_size: usize,
     cap: usize,
     _marker: PhantomData<T>,
 }
 
-// SAFETY: `PageSlab<T>` exclusively owns its backing allocation, mirroring `Box<[T]>`.
+// SAFETY: `PageSlab<T>` exclusively owns its backing `_region`, mirroring `Box<[T]>`.
 unsafe impl<T: Send> Send for PageSlab<T> {}
 // SAFETY: Shared references only allow immutable reads of owned `T: Sync` elements.
 unsafe impl<T: Sync> Sync for PageSlab<T> {}
@@ -96,6 +97,7 @@ impl<T> PageSlab<T> {
     fn with_slack_page(min_elems: usize) -> Self {
         assert!(size_of::<T>() > 0);
         assert!(align_of::<T>() <= PAGE_SIZE);
+        assert!(!std::mem::needs_drop::<T>());
 
         let min_bytes = min_elems
             .max(1)
@@ -105,16 +107,16 @@ impl<T> PageSlab<T> {
         let byte_size = pages
             .checked_mul(PAGE_SIZE)
             .expect("PageSlab page overflow");
-        let layout =
-            Layout::from_size_align(byte_size, PAGE_SIZE).expect("Invalid PageSlab layout");
 
-        // SAFETY: `byte_size` is nonzero (`>= 2 * PAGE_SIZE`) and `PAGE_SIZE` is a power of two.
-        let raw = unsafe { alloc_zeroed(layout) };
-        let ptr = NonNull::new(raw).unwrap_or_else(|| handle_alloc_error(layout));
+        let owner = register_global_owner("api_metering");
+        let mut region = alloc_contiguous_or_dedicated(owner, pages);
+        region.as_mut_slice()[..byte_size].fill(0);
+        let ptr =
+            NonNull::new(region.as_mut_ptr()).expect("MemoryArena ContiguousRegion returned null");
 
         Self {
+            _region: region,
             ptr,
-            byte_size,
             cap: byte_size / size_of::<T>(),
             _marker: PhantomData,
         }
@@ -130,17 +132,6 @@ impl<T> PageSlab<T> {
     fn as_mut_slice(&mut self) -> &mut [T] {
         // SAFETY: `&mut self` guarantees exclusive access to the `self.cap` initialized `T` values.
         unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr() as *mut T, self.cap) }
-    }
-}
-
-impl<T> Drop for PageSlab<T> {
-    fn drop(&mut self) {
-        let layout = Layout::from_size_align(self.byte_size, PAGE_SIZE)
-            .expect("Invalid PageSlab drop layout");
-        // SAFETY: `self.ptr` was allocated via `alloc_zeroed` with the identical `(self.byte_size, PAGE_SIZE)` layout.
-        unsafe {
-            dealloc(self.ptr.as_ptr(), layout);
-        }
     }
 }
 

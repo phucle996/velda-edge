@@ -1,17 +1,17 @@
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
 
 use velda_connection_pool::{PoolManager, PoolableResource};
+use velda_core::clock::coarse_millis;
 use velda_rdma::RdmaChannel;
 use velda_rdma::channel::{RdmaReceiver, RdmaSender};
 
 #[derive(Clone)]
 pub struct RdmaClientResource {
     pub channel: RdmaChannel,
-    pub created_at: Instant,
-    pub last_used_at: Instant,
+    pub created_at_ms: u64,
+    pub last_used_at_ms: u64,
 }
 
 impl PoolableResource for RdmaClientResource {
@@ -23,27 +23,27 @@ impl PoolableResource for RdmaClientResource {
         self.channel.mark_broken();
     }
 
-    fn created_at(&self) -> Instant {
-        self.created_at
+    fn created_at_ms(&self) -> u64 {
+        self.created_at_ms
     }
 
-    fn last_used_at(&self) -> Instant {
-        self.last_used_at
+    fn last_used_at_ms(&self) -> u64 {
+        self.last_used_at_ms
     }
 
     fn touch(&mut self) {
-        self.last_used_at = Instant::now();
+        self.last_used_at_ms = coarse_millis();
     }
 
-    fn touch_at(&mut self, now: Instant) {
-        self.last_used_at = now;
+    fn touch_at_ms(&mut self, now_ms: u64) {
+        self.last_used_at_ms = now_ms;
     }
 }
 
 impl std::fmt::Debug for RdmaClientResource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RdmaClientResource")
-            .field("created_at", &self.created_at)
+            .field("created_at_ms", &self.created_at_ms)
             .finish()
     }
 }
@@ -54,7 +54,7 @@ pub struct RdmaLease {
     pub(crate) pool: Arc<PoolManager<(u128, u16), RdmaClientResource>>,
     pub(crate) reusable: AtomicBool,
     pub is_reused: bool,
-    pub(crate) created_at: Instant,
+    pub(crate) created_at_ms: u64,
 }
 
 impl Deref for RdmaLease {
@@ -85,8 +85,8 @@ impl Drop for RdmaLease {
                 &self.endpoint,
                 RdmaClientResource {
                     channel,
-                    created_at: self.created_at,
-                    last_used_at: Instant::now(),
+                    created_at_ms: self.created_at_ms,
+                    last_used_at_ms: coarse_millis(),
                 },
                 true,
                 false,

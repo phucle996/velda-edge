@@ -139,10 +139,10 @@ impl HardwareSender {
             // serialized by `send_lock` so no other sender accesses this slot.
             let send_ptr = unsafe { self.shared.raw_buf.add(send_offset) };
 
-            velda_core::buffer::slab::prefetch_nta_range(data.as_ptr(), data.len().min(256));
+            velda_core::memory::prefetch_nta_range(data.as_ptr(), data.len().min(256));
             // SAFETY: `send_ptr` points to a unique `DEFAULT_CHANNEL_SLOT_SIZE`-byte slot within `raw_buf`.
             let dst_slice = unsafe { std::slice::from_raw_parts_mut(send_ptr, data.len()) };
-            velda_core::buffer::slab::copy_non_temporal(data, dst_slice);
+            velda_core::memory::copy_non_temporal(data, dst_slice);
 
             let sge = [ibv_sge {
                 addr: send_ptr as u64,
@@ -345,9 +345,9 @@ impl HardwareSender {
             // serialized by `send_lock`; `builder` and `sge` live across `post_send`.
             unsafe {
                 let send_ptr = self.shared.raw_buf.add(send_offset);
-                velda_core::buffer::slab::prefetch_nta_range(data.as_ptr(), data.len().min(256));
+                velda_core::memory::prefetch_nta_range(data.as_ptr(), data.len().min(256));
                 let dst_slice = std::slice::from_raw_parts_mut(send_ptr, data.len());
-                velda_core::buffer::slab::copy_non_temporal(data, dst_slice);
+                velda_core::memory::copy_non_temporal(data, dst_slice);
 
                 let sge = [ibv_sge {
                     addr: send_ptr as u64,
@@ -423,7 +423,7 @@ impl HardwareReceiver {
             let rx_ptr = unsafe { self.shared.raw_buf.add(rx_offset) };
 
             let safe_len = (wc.byte_len as usize).min(DEFAULT_CHANNEL_SLOT_SIZE);
-            velda_core::buffer::slab::prefetch_l3_range(rx_ptr, safe_len.min(256));
+            velda_core::memory::prefetch_l3_range(rx_ptr, safe_len.min(256));
 
             let is_eof = if (wc.wc_flags & crate::ffi::IBV_WC_WITH_IMM) != 0 {
                 let is_eof_frame = (wc.imm_data & RDMA_FLAG_EOF) != 0;

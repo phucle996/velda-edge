@@ -1,12 +1,14 @@
-use std::alloc::{Layout, alloc_zeroed, dealloc, handle_alloc_error};
 use std::marker::PhantomData;
 use std::mem::{align_of, size_of};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU64, Ordering};
 
+use velda_core::memory::{
+    ContiguousRegion, PAGE_SIZE, alloc_contiguous_or_dedicated, register_global_owner,
+};
+
 use crate::post_response::openai_token_quota::scanner::TokenUsage;
 
-const PAGE_SIZE: usize = 4096;
 const MAX_PROBE: usize = 8;
 pub(crate) const MAX_CONSUMER_KEY_LEN: usize = 62;
 
@@ -60,13 +62,13 @@ pub(crate) fn fnv1a_64(bytes: &[u8]) -> u64 {
 }
 
 struct ContiguousPageRegion<T> {
+    _region: ContiguousRegion,
     ptr: NonNull<u8>,
-    byte_size: usize,
     cap: usize,
     _marker: PhantomData<T>,
 }
 
-// SAFETY: `ContiguousPageRegion<T>` owns its heap allocation exclusively; transferring ownership across threads is safe when `T: Send`.
+// SAFETY: `ContiguousPageRegion<T>` owns its backing `_region` exclusively; transferring ownership across threads is safe when `T: Send`.
 unsafe impl<T: Send> Send for ContiguousPageRegion<T> {}
 // SAFETY: Shared references only expose `&[T]`; concurrent shared access is safe when `T: Sync`.
 unsafe impl<T: Sync> Sync for ContiguousPageRegion<T> {}
@@ -75,26 +77,25 @@ impl<T> ContiguousPageRegion<T> {
     fn with_min_elements(min_elems: usize) -> Self {
         assert!(size_of::<T>() > 0);
         assert!(align_of::<T>() <= PAGE_SIZE);
+        assert!(!std::mem::needs_drop::<T>());
 
         let raw_bytes = min_elems
             .max(1)
             .checked_mul(size_of::<T>())
             .expect("ContiguousPageRegion byte size overflow");
-        let byte_size = raw_bytes.div_ceil(PAGE_SIZE) * PAGE_SIZE;
+        let num_pages = raw_bytes.div_ceil(PAGE_SIZE).max(1);
+        let byte_size = num_pages * PAGE_SIZE;
         let cap = byte_size / size_of::<T>();
 
-        let layout = Layout::from_size_align(byte_size, PAGE_SIZE)
-            .expect("Invalid ContiguousPageRegion layout");
-        // SAFETY: `byte_size > 0` and `PAGE_SIZE` is a valid power-of-two alignment.
-        let raw_ptr = unsafe { alloc_zeroed(layout) };
-        let ptr = match NonNull::new(raw_ptr) {
-            Some(p) => p,
-            None => handle_alloc_error(layout),
-        };
+        let owner = register_global_owner("openai_token_quota");
+        let mut region = alloc_contiguous_or_dedicated(owner, num_pages);
+        region.as_mut_slice()[..byte_size].fill(0);
+        let ptr =
+            NonNull::new(region.as_mut_ptr()).expect("MemoryArena ContiguousRegion returned null");
 
         Self {
+            _region: region,
             ptr,
-            byte_size,
             cap,
             _marker: PhantomData,
         }
@@ -104,15 +105,6 @@ impl<T> ContiguousPageRegion<T> {
     fn as_slice(&self) -> &[T] {
         // SAFETY: `ptr` is `PAGE_SIZE`-aligned, zero-initialized, and valid for `cap` elements of `T`.
         unsafe { std::slice::from_raw_parts(self.ptr.as_ptr().cast::<T>(), self.cap) }
-    }
-}
-
-impl<T> Drop for ContiguousPageRegion<T> {
-    fn drop(&mut self) {
-        let layout = Layout::from_size_align(self.byte_size, PAGE_SIZE)
-            .expect("Invalid ContiguousPageRegion layout on drop");
-        // SAFETY: `ptr` was allocated with identical `layout` in `with_min_elements`.
-        unsafe { dealloc(self.ptr.as_ptr(), layout) };
     }
 }
 

@@ -57,7 +57,7 @@ pub fn enrich_headers(
 
     headers.insert(
         X_FORWARDED_PORT,
-        velda_core::buffer::header::resolve_u64_header_value(u16::from_be(local_port_be) as u64),
+        velda_core::memory::header::resolve_u64_header_value(u16::from_be(local_port_be) as u64),
     );
 
     if let Some(auth) = authority

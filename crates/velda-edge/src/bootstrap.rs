@@ -127,6 +127,15 @@ pub fn bootstrap(config: EdgeConfig) -> Result<EdgeSupervisor, EdgeError> {
 
     let runtime_profile = resolve_runtime_profile(&runtime_dir, &hardware);
 
+    let arena_budget = (runtime_profile.hardware.detected_ram_bytes / 2)
+        .clamp(64 * 1024 * 1024, 4 * 1024 * 1024 * 1024);
+    let arena = velda_core::memory::init_global_memory_arena(velda_core::memory::ArenaConfig {
+        max_bytes: arena_budget,
+        num_lanes: runtime_profile.hardware.worker_threads.max(1),
+        ..Default::default()
+    });
+    arena.maintain_ready_reserve();
+
     let initial_runtime = load_initial_runtime(&runtime_dir, &runtime_profile)?;
 
     let initial_listeners = initial_runtime.config.listeners.len();

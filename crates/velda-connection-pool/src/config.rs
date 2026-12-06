@@ -2,6 +2,8 @@ use std::time::Duration;
 
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const DEFAULT_MAX_LIFETIME: Duration = Duration::from_secs(3600);
+pub const MAX_CONNS_PER_BUCKET: usize = 64;
+pub const MAX_STREAMS_PER_CONN: u32 = 64;
 
 const MIN_SHARDS: usize = 8;
 const MAX_SHARDS: usize = 1024;
@@ -16,10 +18,9 @@ pub struct PoolConfig {
 
 impl Default for PoolConfig {
     fn default() -> Self {
-        let hw = velda_core::hardware::global_hardware_topology();
         Self {
-            max_idle_per_key: hw.optimal_max_idle_per_key,
-            max_concurrent_streams: ((hw.available_cores.max(1) * 64) as u32).clamp(128, 1024),
+            max_idle_per_key: MAX_CONNS_PER_BUCKET,
+            max_concurrent_streams: MAX_STREAMS_PER_CONN,
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             max_lifetime: Some(DEFAULT_MAX_LIFETIME),
         }
@@ -29,8 +30,8 @@ impl Default for PoolConfig {
 impl PoolConfig {
     pub fn for_topology(topo: &velda_core::hardware::HardwareTopology) -> (Self, usize) {
         let config = Self {
-            max_idle_per_key: topo.optimal_max_idle_per_key,
-            max_concurrent_streams: ((topo.available_cores.max(1) * 64) as u32).clamp(128, 1024),
+            max_idle_per_key: topo.optimal_max_idle_per_key.min(MAX_CONNS_PER_BUCKET),
+            max_concurrent_streams: MAX_STREAMS_PER_CONN,
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             max_lifetime: Some(DEFAULT_MAX_LIFETIME),
         };
@@ -47,19 +48,18 @@ pub struct PoolStats {
 }
 
 #[inline]
-pub fn optimal_max_concurrent_streams(cores: usize, _ram_bytes: usize) -> u32 {
-    ((cores.max(1) * 32) as u32).clamp(64, 256)
+pub fn optimal_max_concurrent_streams(_cores: usize, _ram_bytes: usize) -> u32 {
+    MAX_STREAMS_PER_CONN
 }
 
 #[inline]
-pub(crate) fn optimal_max_idle_per_key(workers: usize) -> usize {
-    let hw = velda_core::hardware::global_hardware_topology();
-    velda_core::hardware::compute_optimal_pool_concurrency(workers, hw.memory_bytes).0
+pub(crate) fn optimal_max_idle_per_key(_workers: usize) -> usize {
+    MAX_CONNS_PER_BUCKET
 }
 
 #[inline]
 pub fn probed_max_idle_per_key() -> usize {
-    velda_core::hardware::global_hardware_topology().optimal_max_idle_per_key
+    MAX_CONNS_PER_BUCKET
 }
 
 #[inline]
@@ -95,8 +95,8 @@ mod tests {
             velda_core::hardware::HardwareTopology::with_workers_and_memory(2, 512 * 1024 * 1024);
         let (cfg, shards) = PoolConfig::for_topology(&topo_2);
         assert_eq!(shards, 8);
-        assert_eq!(cfg.max_idle_per_key, 256);
-        assert_eq!(cfg.max_concurrent_streams, 128);
+        assert_eq!(cfg.max_idle_per_key, MAX_CONNS_PER_BUCKET);
+        assert_eq!(cfg.max_concurrent_streams, MAX_STREAMS_PER_CONN);
 
         let topo_16 = velda_core::hardware::HardwareTopology::with_workers_and_memory(
             16,
@@ -104,8 +104,8 @@ mod tests {
         );
         let (cfg, shards) = PoolConfig::for_topology(&topo_16);
         assert_eq!(shards, 32);
-        assert_eq!(cfg.max_idle_per_key, 256);
-        assert_eq!(cfg.max_concurrent_streams, 1024);
+        assert_eq!(cfg.max_idle_per_key, MAX_CONNS_PER_BUCKET);
+        assert_eq!(cfg.max_concurrent_streams, MAX_STREAMS_PER_CONN);
 
         let topo_64 = velda_core::hardware::HardwareTopology::with_workers_and_memory(
             64,
@@ -113,7 +113,7 @@ mod tests {
         );
         let (cfg, shards) = PoolConfig::for_topology(&topo_64);
         assert_eq!(shards, 128);
-        assert_eq!(cfg.max_idle_per_key, 256);
-        assert_eq!(cfg.max_concurrent_streams, 1024);
+        assert_eq!(cfg.max_idle_per_key, MAX_CONNS_PER_BUCKET);
+        assert_eq!(cfg.max_concurrent_streams, MAX_STREAMS_PER_CONN);
     }
 }

@@ -114,24 +114,8 @@ pub fn load_initial_runtime(
     };
 
     let topo = velda_core::hardware::global_hardware_topology();
-    let dims = velda_core::buffer::adaptive::AdaptiveBufferDimensions::for_topology(topo);
-    let pool_config = velda_core::buffer::pool::AdaptivePoolConfig {
-        small_slabs: dims.small_baseline,
-        small_max_cap: dims.small_max_cap,
-        medium_slabs: dims.medium_baseline,
-        medium_max_cap: dims.medium_max_cap,
-        standard_slabs: dims.standard_baseline,
-        standard_max_cap: dims.standard_max_cap,
-        large_slabs: dims.large_baseline,
-        large_max_cap: dims.large_max_cap,
-        idle_ttl_secs: 15,
-    };
-    let buffer_pool = Arc::new(
-        velda_core::buffer::pool::ShardedBufferPool::with_adaptive_limits(
-            topo.available_cores,
-            pool_config,
-        ),
-    );
+    let memory_arena = Arc::clone(velda_core::memory::global_memory_arena());
+    let io_owner = memory_arena.register_owner("io_body");
 
     let pipelines = crate::runtime::pipeline::PipelineTable::build_with_hardware(
         &runtime_config.listeners,
@@ -163,7 +147,8 @@ pub fn load_initial_runtime(
         overload: Arc::new(velda_core::hardware::OverloadTracker::with_config(
             profile.overload,
         )),
-        buffer_pool,
+        memory_arena,
+        io_owner,
         etp_table,
     })
 }
@@ -347,7 +332,8 @@ pub async fn apply_reload(
         }
 
         let overload = cur_stage3.overload.clone();
-        let buffer_pool = cur_stage3.buffer_pool.clone();
+        let memory_arena = cur_stage3.memory_arena.clone();
+        let io_owner = cur_stage3.io_owner;
         let route_to_upstream =
             crate::runtime::build_runtime_luts(&config.routes, &config.upstreams);
         let candidate = Runtime {
@@ -361,7 +347,8 @@ pub async fn apply_reload(
             tls_client,
             plugins,
             overload,
-            buffer_pool,
+            memory_arena,
+            io_owner,
             etp_table,
         };
 

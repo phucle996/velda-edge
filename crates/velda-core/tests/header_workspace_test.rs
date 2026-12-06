@@ -1,5 +1,5 @@
 use http::header::{AUTHORIZATION, CONTENT_TYPE, HeaderName, HeaderValue};
-use velda_core::buffer::header::{DEFAULT_HEADER_CAPACITY, MAX_WIRE_HEADERS};
+use velda_core::memory::header::{DEFAULT_HEADER_CAPACITY, MAX_WIRE_HEADERS};
 use velda_core::{HeaderWorkspace, TAG_BYPASS_BIT, header_key};
 
 #[test]

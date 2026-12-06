@@ -65,7 +65,10 @@ impl GrpcTcpUpstream {
             tls,
             streaming,
             strategy,
-            pool: Arc::new(MultiplexedPool::with_shards(shard_count)),
+            pool: Arc::new(MultiplexedPool::with_shards_and_owner(
+                shard_count,
+                velda_core::memory::register_global_owner("conn_pool:grpc_tcp"),
+            )),
             max_concurrent_streams,
             last_probe_sec: AtomicU64::new(0),
         }
@@ -323,5 +326,9 @@ impl GrpcTcpUpstream {
             };
             health.record_active_result(&addr, success);
         }
+    }
+
+    pub fn reclaim_lane(&self, lane: usize) {
+        let _ = self.pool.evict_idle_lane(lane, self.inner.timeouts().idle);
     }
 }

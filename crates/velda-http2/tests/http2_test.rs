@@ -3,7 +3,7 @@ use http::{Method, StatusCode};
 use tokio::io::duplex;
 use tokio::net::TcpListener;
 use velda_core::Body;
-use velda_core::buffer::header::HeaderWorkspace;
+use velda_core::memory::header::HeaderWorkspace;
 use velda_http2::client::connector;
 use velda_http2::config::Http2Config;
 use velda_http2::outcome::Http2Outcome;
@@ -290,11 +290,16 @@ async fn streaming_and_trailers() {
 
 #[tokio::test]
 async fn consume_all_slab() {
-    use velda_core::buffer::slab::{PayloadSlabPool, SlabClass};
+    use velda_core::memory::{ArenaConfig, MemoryArena};
 
     let (client_io, server_io) = duplex(64 * 1024);
-    let slab_pool = PayloadSlabPool::new(2, 2, 2, 2);
-    let payload = b"HTTP/2 multi-chunk payload into pre-warmed slab lease verification.";
+    let arena = MemoryArena::new(ArenaConfig {
+        max_bytes: 2 * 1024 * 1024,
+        num_lanes: 1,
+        ready_low_watermark_pages: 4,
+        commit_stride_pages: 4,
+    });
+    let payload = b"HTTP/2 multi-chunk payload into pre-warmed arena page verification.";
 
     tokio::spawn(async move {
         let (mut client, h2_conn) = h2::client::handshake(client_io).await.unwrap();
@@ -324,17 +329,18 @@ async fn consume_all_slab() {
         .unwrap()
         .unwrap();
 
-    assert_eq!(slab_pool.active_leases(SlabClass::Small4K), 0);
+    let owner = arena.register_owner("test_h2_io");
+    assert_eq!(arena.owner_pages(owner), 0);
     let body = receiver
-        .consume_all_into_slab(Some(&slab_pool))
+        .consume_all_into_slab(Some((&arena, owner)))
         .await
         .unwrap();
-    assert!(matches!(body, Body::Slab { .. }));
+    assert!(matches!(body, Body::Page(_)));
     assert_eq!(body.as_slice(), payload);
-    assert_eq!(slab_pool.active_leases(SlabClass::Small4K), 1);
+    assert_eq!(arena.owner_pages(owner), 1);
 
     drop(body);
-    assert_eq!(slab_pool.active_leases(SlabClass::Small4K), 0);
+    assert_eq!(arena.owner_pages(owner), 0);
 }
 
 #[tokio::test]
