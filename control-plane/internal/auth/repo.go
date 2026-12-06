@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
@@ -27,34 +28,63 @@ func (r *Repository) EnsureSystemRoles(ctx context.Context) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	var adminExists int
+	err = tx.QueryRow(ctx, `SELECT 1 FROM roles WHERE id = 'role_admin'`).Scan(&adminExists)
+	freshBootstrap := errors.Is(err, sql.ErrNoRows)
+	if err != nil && !freshBootstrap {
+		return fmt.Errorf("check admin role: %w", err)
+	}
+
 	now := r.store.NowArg()
-	for name, perms := range SystemRoles {
-		roleID := "role_" + name
-		desc := SystemRoleDescriptions[name]
-		if desc == "" {
-			desc = fmt.Sprintf("System %s role", name)
+	adminDesc := SystemRoleDescriptions["admin"]
+	if adminDesc == "" {
+		adminDesc = "Full administrative access to all control plane resources"
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO roles (id, name, description, is_system)
+		VALUES ('role_admin', 'admin', ?, TRUE)
+		ON CONFLICT (id) DO UPDATE SET
+			description = EXCLUDED.description,
+			is_system = TRUE,
+			updated_at = ?
+	`, adminDesc, now); err != nil {
+		return fmt.Errorf("seed role admin: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM role_permissions WHERE role_id = 'role_admin'`); err != nil {
+		return fmt.Errorf("clear admin perms: %w", err)
+	}
+	for _, p := range SystemRoles["admin"] {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO role_permissions (role_id, permission)
+			VALUES ('role_admin', ?)
+			ON CONFLICT DO NOTHING
+		`, p); err != nil {
+			return fmt.Errorf("seed admin perm %s: %w", p, err)
 		}
-		_, err := tx.Exec(ctx, `
-			INSERT INTO roles (id, name, description, is_system)
-			VALUES (?, ?, ?, TRUE)
-			ON CONFLICT (id) DO UPDATE SET
-				description = EXCLUDED.description,
-				updated_at = ?
-			WHERE roles.is_system = TRUE
-		`, roleID, name, desc, now)
-		if err != nil {
-			return fmt.Errorf("seed role %s: %w", name, err)
-		}
-		if _, err := tx.Exec(ctx, `DELETE FROM role_permissions WHERE role_id = ?`, roleID); err != nil {
-			return fmt.Errorf("clear role perms %s: %w", name, err)
-		}
-		for _, p := range perms {
+	}
+
+	if freshBootstrap {
+		for name, perms := range SystemRoles {
+			if name == "admin" {
+				continue
+			}
+			roleID := "role_" + name
+			desc := SystemRoleDescriptions[name]
 			if _, err := tx.Exec(ctx, `
-				INSERT INTO role_permissions (role_id, permission)
-				VALUES (?, ?)
-				ON CONFLICT DO NOTHING
-			`, roleID, p); err != nil {
-				return fmt.Errorf("seed role perm %s/%s: %w", name, p, err)
+				INSERT INTO roles (id, name, description, is_system)
+				VALUES (?, ?, ?, FALSE)
+				ON CONFLICT (id) DO NOTHING
+			`, roleID, name, desc); err != nil {
+				return fmt.Errorf("seed starter role %s: %w", name, err)
+			}
+			for _, p := range perms {
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO role_permissions (role_id, permission)
+					VALUES (?, ?)
+					ON CONFLICT DO NOTHING
+				`, roleID, p); err != nil {
+					return fmt.Errorf("seed starter role perm %s/%s: %w", name, p, err)
+				}
 			}
 		}
 	}
@@ -390,6 +420,17 @@ func (r *Repository) rolePermissions(ctx context.Context, roleID string) ([]stri
 }
 
 func (r *Repository) UpsertRole(ctx context.Context, id, name, desc string, perms []string) (*Role, error) {
+	if id == "role_admin" || strings.EqualFold(strings.TrimSpace(name), "admin") {
+		return nil, errx.Forbidden("protected_admin_role", "the system admin role cannot be modified")
+	}
+
+	var existingSystem bool
+	if err := r.store.QueryRow(ctx, `SELECT is_system FROM roles WHERE id = ?`, id).Scan(&existingSystem); err == nil && existingSystem {
+		return nil, errx.Forbidden("protected_admin_role", "system roles cannot be modified")
+	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, errx.Internal("check role before upsert", err)
+	}
+
 	tx, err := r.store.Begin(ctx)
 	if err != nil {
 		return nil, errx.Internal("begin upsert role", err)
@@ -434,8 +475,8 @@ func (r *Repository) DeleteRole(ctx context.Context, id string) error {
 	if err != nil {
 		return errx.Internal("check role", err)
 	}
-	if isSystem {
-		return errx.Validation("system_role_immutable", "system roles cannot be deleted")
+	if isSystem || id == "role_admin" {
+		return errx.Forbidden("protected_admin_role", "the system admin role cannot be deleted")
 	}
 	_, err = r.store.Exec(ctx, `DELETE FROM roles WHERE id = ?`, id)
 	return err

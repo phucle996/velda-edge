@@ -568,16 +568,20 @@ export function AccessPage() {
                     ))}
                   </div>
                 </td>
-                <td className="py-2.5 px-3 flex items-center gap-1.5">
-                  {!r.is_system && canRolesWrite && (
-                    <>
+                <td className="py-2.5 px-3">
+                  {r.is_system ? (
+                    <span className="text-[11.5px] text-slate-400 dark:text-[#8E95A5]">Protected</span>
+                  ) : canRolesWrite ? (
+                    <div className="flex items-center gap-1.5">
                       <Button size="sm" onClick={() => openEditRole(r)}>
                         <Pencil className="w-3 h-3" />
                       </Button>
                       <Button size="sm" variant="danger" onClick={() => setDeleteRoleTarget(r)}>
                         <Trash2 className="w-3 h-3" />
                       </Button>
-                    </>
+                    </div>
+                  ) : (
+                    <span className="text-[11.5px] text-slate-400 dark:text-[#8E95A5]">Read-only</span>
                   )}
                 </td>
               </tr>

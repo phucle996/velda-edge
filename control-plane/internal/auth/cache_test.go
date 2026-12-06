@@ -256,4 +256,41 @@ func TestProtectedAdminAccount(t *testing.T) {
 	}, adminHdr, nil); w.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 changing admin role, got %d %s", w.Code, w.Body.String())
 	}
+
+	wRoles := doJSON(adminR, http.MethodGet, "/api/v1/roles", nil, adminHdr, nil)
+	if wRoles.Code != http.StatusOK {
+		t.Fatalf("list roles: %d", wRoles.Code)
+	}
+	var rolesResp struct {
+		Items []auth.Role `json:"items"`
+	}
+	_ = json.Unmarshal(wRoles.Body.Bytes(), &rolesResp)
+	for _, r := range rolesResp.Items {
+		if r.Name == "admin" && !r.IsSystem {
+			t.Fatalf("expected admin role is_system=true")
+		}
+		if r.Name != "admin" && r.IsSystem {
+			t.Fatalf("expected non-admin role %q is_system=false", r.Name)
+		}
+	}
+	if w := doJSON(adminR, http.MethodPut, "/api/v1/roles/role_admin", map[string]any{
+		"name":        "admin",
+		"description": "hacked",
+		"permissions": []string{"releases:read"},
+	}, adminHdr, nil); w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 updating admin role, got %d %s", w.Code, w.Body.String())
+	}
+	if w := doJSON(adminR, http.MethodDelete, "/api/v1/roles/role_admin", nil, adminHdr, nil); w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 deleting admin role, got %d %s", w.Code, w.Body.String())
+	}
+	if w := doJSON(adminR, http.MethodPut, "/api/v1/roles/role_viewer", map[string]any{
+		"name":        "viewer",
+		"description": "custom viewer",
+		"permissions": []string{"releases:read"},
+	}, adminHdr, nil); w.Code != http.StatusOK {
+		t.Fatalf("expected 200 updating viewer role, got %d %s", w.Code, w.Body.String())
+	}
+	if w := doJSON(adminR, http.MethodDelete, "/api/v1/roles/role_viewer", nil, adminHdr, nil); w.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 deleting viewer role, got %d %s", w.Code, w.Body.String())
+	}
 }
