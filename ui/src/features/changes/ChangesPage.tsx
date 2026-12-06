@@ -562,7 +562,7 @@ export function ChangesPage() {
                 onSort={setPrSort}
                 headers={[
                   { label: 'Pull Request', sortKey: 'title' },
-                  { label: 'Kind / Mode', sortKey: 'kind' },
+                  { label: 'Mode', sortKey: 'mode' },
                   { label: 'Status', sortKey: 'status' },
                   { label: 'Author / Reviewer', sortKey: 'author' },
                   { label: 'Release', sortKey: 'release' },
@@ -571,7 +571,7 @@ export function ChangesPage() {
               >
                 {sortRows(prs, prSort, {
                   title: (pr) => pr.title,
-                  kind: (pr) => `${pr.kind}/${pr.mode}`,
+                  mode: (pr) => pr.mode,
                   status: (pr) => pr.status,
                   author: (pr) => pr.author_name,
                   release: (pr) => pr.applied_revision ?? 0,
@@ -588,9 +588,8 @@ export function ChangesPage() {
                         {pr.id} · {shortHash(pr.payload_hash, 10)} · {pr.summary}
                       </div>
                     </td>
-                    <td className="py-2.5 px-3 space-x-1">
-                      <Badge tone="neutral">{pr.kind}</Badge>
-                      <Badge tone="blue">{pr.mode}</Badge>
+                    <td className="py-2.5 px-3">
+                      <Badge tone={pr.mode === 'replace' ? 'purple' : 'blue'}>{pr.mode}</Badge>
                     </td>
                     <td className="py-2.5 px-3">
                       <Badge
@@ -716,7 +715,7 @@ export function ChangesPage() {
                       </div>
                     </td>
                     <td className="py-2.5 px-3">
-                      <Badge tone="blue">{c.mode}</Badge>
+                      <Badge tone={c.mode === 'replace' ? 'purple' : 'blue'}>{c.mode}</Badge>
                     </td>
                     <td className="py-2.5 px-3 mono text-[12px]">{c.summary}</td>
                     <td className="py-2.5 px-3 mono text-[12px]">{c.author_name}</td>
@@ -1014,7 +1013,7 @@ export function ChangesPage() {
         title={activePR ? activePR.title : ''}
         subtitle={
           activePR
-            ? `${activePR.id} · ${activePR.kind} · author=${activePR.author_name} · base rev #${activePR.base_revision}`
+            ? `${activePR.id} · mode=${activePR.mode}${activePR.commit_ids?.length ? ` · ${activePR.commit_ids.length} commit${activePR.commit_ids.length > 1 ? 's' : ''}` : ''} · author=${activePR.author_name} · base rev #${activePR.base_revision}`
             : ''
         }
         width="max-w-4xl"
