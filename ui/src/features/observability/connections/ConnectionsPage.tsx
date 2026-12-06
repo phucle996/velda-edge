@@ -218,10 +218,8 @@ export function ConnectionsPage() {
                   className="group flex flex-wrap items-center justify-between gap-4 rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#181B1F] hover:border-[#3871DC]/60 dark:hover:border-[#5794F2]/60 px-4 py-3.5 transition-colors cursor-pointer"
                 >
                   <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                    <div
-                      className={`w-10 h-10 rounded-lg flex items-center justify-center font-bold text-xs mono ring-1 shrink-0 ${cat.accentBg} ${cat.accentText} ${cat.accentRing}`}
-                    >
-                      {cat.shortCode}
+                    <div className="w-10 h-10 rounded-lg bg-slate-50 dark:bg-[#111217] ring-1 ring-[#DCE1E7] dark:ring-[#2C3235] flex items-center justify-center p-1.5 shrink-0">
+                      <img src={cat.iconUrl} alt={cat.name} className="w-7 h-7 object-contain" />
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
@@ -307,10 +305,8 @@ export function ConnectionsPage() {
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
-                      <div
-                        className={`w-11 h-11 rounded-lg flex items-center justify-center font-bold text-sm mono ring-1 shrink-0 ${cat.accentBg} ${cat.accentText} ${cat.accentRing}`}
-                      >
-                        {cat.shortCode}
+                      <div className="w-11 h-11 rounded-lg bg-slate-50 dark:bg-[#111217] ring-1 ring-[#DCE1E7] dark:ring-[#2C3235] flex items-center justify-center p-2 shrink-0">
+                        <img src={cat.iconUrl} alt={cat.name} className="w-7 h-7 object-contain" />
                       </div>
                       <div className="min-w-0">
                         <div className="text-[14px] font-semibold text-[#24292E] dark:text-[#F0F2F5] group-hover:text-[#3871DC] dark:group-hover:text-[#73A7FF] transition-colors truncate">

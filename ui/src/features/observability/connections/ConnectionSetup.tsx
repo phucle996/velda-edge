@@ -257,10 +257,8 @@ export function ConnectionSetup({
           <Button size="sm" variant="ghost" onClick={onBack}>
             <ArrowLeft className="w-3.5 h-3.5" /> Back
           </Button>
-          <div
-            className={`w-10 h-10 rounded-lg flex items-center justify-center font-bold text-xs mono ring-1 shrink-0 ${info.accentBg} ${info.accentText} ${info.accentRing}`}
-          >
-            {info.shortCode}
+          <div className="w-10 h-10 rounded-lg bg-slate-50 dark:bg-[#111217] ring-1 ring-[#DCE1E7] dark:ring-[#2C3235] flex items-center justify-center p-1.5 shrink-0">
+            <img src={info.iconUrl} alt={info.name} className="w-7 h-7 object-contain" />
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">

@@ -1,18 +1,23 @@
 import type { ObsProvider, ObsSignal } from '../../../api/types';
+import prometheusIcon from '../../../assets/providers/prometheus.svg';
+import victoriametricsIcon from '../../../assets/providers/victoriametrics.svg';
+import mimirIcon from '../../../assets/providers/mimir.svg';
+import lokiIcon from '../../../assets/providers/loki.svg';
+import clickhouseIcon from '../../../assets/providers/clickhouse.svg';
+import elasticsearchIcon from '../../../assets/providers/elasticsearch.svg';
+import tempoIcon from '../../../assets/providers/tempo.svg';
+import jaegerIcon from '../../../assets/providers/jaeger.svg';
 
 export interface ProviderCatalogItem {
   provider: ObsProvider;
   name: string;
-  shortCode: string;
+  iconUrl: string;
   tagline: string;
   description: string;
   defaultSignal: ObsSignal;
   supportedSignals: ObsSignal[];
   defaultEndpoint: string;
   probePath: string;
-  accentBg: string;
-  accentText: string;
-  accentRing: string;
   tags: string[];
   defaultSettings: Record<string, unknown>;
 }
@@ -21,7 +26,7 @@ export const OBS_CATALOG: ProviderCatalogItem[] = [
   {
     provider: 'prometheus',
     name: 'Prometheus',
-    shortCode: 'PR',
+    iconUrl: prometheusIcon,
     tagline: 'Open-source time-series metrics & PromQL',
     description:
       'Query gateway RPS, p99 latency histograms, upstream errors, and kernel-bypass telemetry via PromQL.',
@@ -29,9 +34,6 @@ export const OBS_CATALOG: ProviderCatalogItem[] = [
     supportedSignals: ['metrics'],
     defaultEndpoint: 'http://127.0.0.1:9090',
     probePath: '/-/ready',
-    accentBg: 'bg-orange-500/15',
-    accentText: 'text-orange-500 dark:text-[#FF780A]',
-    accentRing: 'ring-orange-500/30',
     tags: ['PromQL', 'TSDB', 'Pull'],
     defaultSettings: {
       http_method: 'GET',
@@ -45,7 +47,7 @@ export const OBS_CATALOG: ProviderCatalogItem[] = [
   {
     provider: 'victoriametrics',
     name: 'VictoriaMetrics',
-    shortCode: 'VM',
+    iconUrl: victoriametricsIcon,
     tagline: 'High-performance PromQL-compatible TSDB',
     description:
       'Drop-in Prometheus replacement with high-cardinality compression and multi-tenant PromQL queries.',
@@ -53,9 +55,6 @@ export const OBS_CATALOG: ProviderCatalogItem[] = [
     supportedSignals: ['metrics'],
     defaultEndpoint: 'http://127.0.0.1:8428',
     probePath: '/health',
-    accentBg: 'bg-indigo-500/15',
-    accentText: 'text-indigo-500 dark:text-[#8E9BFF]',
-    accentRing: 'ring-indigo-500/30',
     tags: ['PromQL', 'MetricsQL', 'High-Cardinality'],
     defaultSettings: {
       tenant_id: '',
@@ -67,7 +66,7 @@ export const OBS_CATALOG: ProviderCatalogItem[] = [
   {
     provider: 'mimir',
     name: 'Grafana Mimir / Thanos',
-    shortCode: 'MI',
+    iconUrl: mimirIcon,
     tagline: 'Horizontally scalable multi-tenant PromQL',
     description:
       'Long-term distributed Prometheus storage with native X-Scope-OrgID tenant isolation.',
@@ -75,9 +74,6 @@ export const OBS_CATALOG: ProviderCatalogItem[] = [
     supportedSignals: ['metrics'],
     defaultEndpoint: 'http://127.0.0.1:9009/prometheus',
     probePath: '/ready',
-    accentBg: 'bg-amber-500/15',
-    accentText: 'text-amber-600 dark:text-[#FF9830]',
-    accentRing: 'ring-amber-500/30',
     tags: ['Multi-Tenant', 'PromQL', 'HA'],
     defaultSettings: {
       org_id: 'velda-edge',
@@ -89,7 +85,7 @@ export const OBS_CATALOG: ProviderCatalogItem[] = [
   {
     provider: 'loki',
     name: 'Grafana Loki',
-    shortCode: 'LK',
+    iconUrl: lokiIcon,
     tagline: 'Label-indexed log aggregation & LogQL',
     description:
       'Stream and filter Velda Edge access logs and plugin events with LogQL and trace ID correlation.',
@@ -97,9 +93,6 @@ export const OBS_CATALOG: ProviderCatalogItem[] = [
     supportedSignals: ['logs'],
     defaultEndpoint: 'http://127.0.0.1:3100',
     probePath: '/ready',
-    accentBg: 'bg-sky-500/15',
-    accentText: 'text-sky-600 dark:text-[#5794F2]',
-    accentRing: 'ring-sky-500/30',
     tags: ['LogQL', 'Multi-Tenant', 'Low-Cost'],
     defaultSettings: {
       tenant_id: '',
@@ -111,7 +104,7 @@ export const OBS_CATALOG: ProviderCatalogItem[] = [
   {
     provider: 'clickhouse',
     name: 'ClickHouse',
-    shortCode: 'CH',
+    iconUrl: clickhouseIcon,
     tagline: 'Columnar OLAP for high-volume logs, metrics & traces',
     description:
       'Query billion-row Velda access logs, OTel spans, and high-cardinality analytics over HTTP.',
@@ -119,9 +112,6 @@ export const OBS_CATALOG: ProviderCatalogItem[] = [
     supportedSignals: ['logs', 'metrics', 'traces'],
     defaultEndpoint: 'http://127.0.0.1:8123',
     probePath: '/ping',
-    accentBg: 'bg-yellow-500/15',
-    accentText: 'text-yellow-600 dark:text-[#FADE2A]',
-    accentRing: 'ring-yellow-500/30',
     tags: ['SQL', 'Columnar', 'Multi-Signal'],
     defaultSettings: {
       database: 'default',
@@ -134,7 +124,7 @@ export const OBS_CATALOG: ProviderCatalogItem[] = [
   {
     provider: 'elasticsearch',
     name: 'Elasticsearch / OpenSearch',
-    shortCode: 'ES',
+    iconUrl: elasticsearchIcon,
     tagline: 'Full-text log search & index analytics',
     description:
       'Full-text search across structured gateway logs and WAF/plugin events using index patterns.',
@@ -142,9 +132,6 @@ export const OBS_CATALOG: ProviderCatalogItem[] = [
     supportedSignals: ['logs'],
     defaultEndpoint: 'http://127.0.0.1:9200',
     probePath: '/_cluster/health',
-    accentBg: 'bg-emerald-500/15',
-    accentText: 'text-emerald-600 dark:text-[#73BF69]',
-    accentRing: 'ring-emerald-500/30',
     tags: ['Full-Text', 'Lucene', 'JSON'],
     defaultSettings: {
       index_pattern: 'velda-logs-*',
@@ -156,7 +143,7 @@ export const OBS_CATALOG: ProviderCatalogItem[] = [
   {
     provider: 'tempo',
     name: 'Grafana Tempo',
-    shortCode: 'TP',
+    iconUrl: tempoIcon,
     tagline: 'Distributed tracing backend & TraceQL',
     description:
       'Search OpenTelemetry spans across edge ingress, plugins, and upstream hops via TraceQL.',
@@ -164,9 +151,6 @@ export const OBS_CATALOG: ProviderCatalogItem[] = [
     supportedSignals: ['traces'],
     defaultEndpoint: 'http://127.0.0.1:3200',
     probePath: '/ready',
-    accentBg: 'bg-purple-500/15',
-    accentText: 'text-purple-600 dark:text-[#CA95E5]',
-    accentRing: 'ring-purple-500/30',
     tags: ['TraceQL', 'OTLP', 'Service Graph'],
     defaultSettings: {
       tenant_id: '',
@@ -178,7 +162,7 @@ export const OBS_CATALOG: ProviderCatalogItem[] = [
   {
     provider: 'jaeger',
     name: 'Jaeger',
-    shortCode: 'JG',
+    iconUrl: jaegerIcon,
     tagline: 'CNCF end-to-end distributed tracing',
     description:
       'Inspect distributed request traces, latency waterfalls, and service dependencies via Jaeger Query API.',
@@ -186,9 +170,6 @@ export const OBS_CATALOG: ProviderCatalogItem[] = [
     supportedSignals: ['traces'],
     defaultEndpoint: 'http://127.0.0.1:16686',
     probePath: '/',
-    accentBg: 'bg-cyan-500/15',
-    accentText: 'text-cyan-600 dark:text-[#56D4E8]',
-    accentRing: 'ring-cyan-500/30',
     tags: ['CNCF', 'OpenTelemetry', 'Traces'],
     defaultSettings: {
       search_limit: 50,
