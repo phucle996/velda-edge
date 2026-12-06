@@ -4,6 +4,7 @@ use std::sync::{Arc, RwLock};
 use bytes::Bytes;
 use http::StatusCode;
 use velda_core::clock::coarse_sec;
+use velda_core::memory::{ArenaRegion, FLAG_LOCAL, OwnerId};
 
 use crate::http_cache::entity::{
     CacheEntry, CompressedVariants, StoreBytesParams, VARIANT_BIT_BROTLI, VARIANT_BIT_GZIP,
@@ -115,17 +116,15 @@ fn normalize_tag(hash: u64) -> u64 {
 
 #[derive(Debug)]
 struct ShardInner {
-    tags: Box<[u64]>,
-    slots: Box<[IndexSlot]>,
+    tags: ArenaRegion<u64>,
+    slots: ArenaRegion<IndexSlot>,
 }
 
 impl ShardInner {
-    fn new() -> Self {
-        let tags = vec![0u64; SLOTS_PER_SHARD].into_boxed_slice();
-        let slots = (0..SLOTS_PER_SHARD)
-            .map(|_| IndexSlot::default())
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
+    fn new(owner: OwnerId) -> Self {
+        let tags = ArenaRegion::zeroed(owner, SLOTS_PER_SHARD, FLAG_LOCAL);
+        let slots =
+            ArenaRegion::from_fn(owner, SLOTS_PER_SHARD, FLAG_LOCAL, |_| IndexSlot::default());
         Self { tags, slots }
     }
 
@@ -434,9 +433,9 @@ pub struct CacheShard {
 }
 
 impl CacheShard {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(owner: OwnerId) -> Self {
         Self {
-            inner: RwLock::new(ShardInner::new()),
+            inner: RwLock::new(ShardInner::new(owner)),
         }
     }
 

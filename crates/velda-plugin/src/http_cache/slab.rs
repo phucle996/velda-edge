@@ -85,6 +85,11 @@ impl SlabArena {
     }
 
     #[inline(always)]
+    pub(crate) fn owner(&self) -> velda_core::memory::OwnerId {
+        self.region.owner()
+    }
+
+    #[inline(always)]
     pub(crate) fn generation(&self, buf_id: usize) -> u32 {
         self.slab_generations
             .get(buf_id)
