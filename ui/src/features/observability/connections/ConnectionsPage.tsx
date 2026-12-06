@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
   ArrowRight,
@@ -24,8 +25,7 @@ import {
   PageHeader,
   TabBar,
 } from '../../../components/ui';
-import { OBS_CATALOG, getCatalogItem, type ProviderCatalogItem } from './catalog';
-import { ConnectionSetup } from './ConnectionSetup';
+import { OBS_CATALOG, getCatalogItem } from './catalog';
 
 type MainTab = 'configured' | 'catalog';
 type SignalFilter = '' | ObsSignal;
@@ -37,6 +37,7 @@ interface QuickProbeState {
 
 export function ConnectionsPage() {
   const { can } = useAuth();
+  const navigate = useNavigate();
   const canWrite = can('observability:connections:write');
 
   const [tab, setTab] = useState<MainTab>('configured');
@@ -46,11 +47,6 @@ export function ConnectionsPage() {
   const [probeMap, setProbeMap] = useState<Record<string, QuickProbeState>>({});
   const [probingId, setProbingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ObsConnection | null>(null);
-
-  const [setupState, setSetupState] = useState<{
-    catalogItem: ProviderCatalogItem;
-    initial: ObsConnection | null;
-  } | null>(null);
 
   const load = async () => {
     try {
@@ -98,9 +94,6 @@ export function ConnectionsPage() {
     try {
       await apiRequest(`/api/v1/obs/connections/${encodeURIComponent(deleteTarget.id)}`, { method: 'DELETE' });
       toast.success(`Deleted ${deleteTarget.name}`);
-      if (setupState?.initial?.id === deleteTarget.id) {
-        setSetupState(null);
-      }
       setDeleteTarget(null);
       await load();
     } catch (err) {
@@ -134,36 +127,6 @@ export function ConnectionsPage() {
       );
     });
   }, [search, signalFilter]);
-
-  if (setupState) {
-    return (
-      <>
-        <ConnectionSetup
-          catalogItem={setupState.catalogItem}
-          initial={setupState.initial}
-          canWrite={canWrite}
-          onBack={() => {
-            setSetupState(null);
-            setTab('configured');
-            void load();
-          }}
-          onSaved={(saved) => {
-            setSetupState({ catalogItem: getCatalogItem(saved.provider), initial: saved });
-            void load();
-          }}
-          onDelete={(conn) => setDeleteTarget(conn)}
-        />
-        <ConfirmDialog
-          open={Boolean(deleteTarget)}
-          title="Delete Observability Data Source?"
-          message={`Delete connection "${deleteTarget?.name}" (${deleteTarget?.endpoint})?`}
-          confirmLabel="Delete Connection"
-          onCancel={() => setDeleteTarget(null)}
-          onConfirm={() => void confirmRemove()}
-        />
-      </>
-    );
-  }
 
   return (
     <div className="space-y-4">
@@ -251,7 +214,7 @@ export function ConnectionsPage() {
               return (
                 <div
                   key={item.id}
-                  onClick={() => setSetupState({ catalogItem: cat, initial: item })}
+                  onClick={() => navigate(`/obs/connections/${encodeURIComponent(item.id)}`)}
                   className="group flex flex-wrap items-center justify-between gap-4 rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#181B1F] hover:border-[#3871DC]/60 dark:hover:border-[#5794F2]/60 px-4 py-3.5 transition-colors cursor-pointer"
                 >
                   <div className="flex items-center gap-3.5 min-w-0 flex-1">
@@ -308,7 +271,7 @@ export function ConnectionsPage() {
                     <Button
                       size="sm"
                       variant="secondary"
-                      onClick={() => setSetupState({ catalogItem: cat, initial: item })}
+                      onClick={() => navigate(`/obs/connections/${encodeURIComponent(item.id)}`)}
                     >
                       <Settings2 className="w-3 h-3" /> Configure
                     </Button>
@@ -337,7 +300,7 @@ export function ConnectionsPage() {
                     toast.error('You need observability:connections:write to add a data source');
                     return;
                   }
-                  setSetupState({ catalogItem: cat, initial: null });
+                  navigate(`/obs/connections/new/${encodeURIComponent(cat.provider)}`);
                 }}
                 className="group flex flex-col justify-between rounded-lg border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#181B1F] hover:border-[#3871DC] dark:hover:border-[#5794F2] p-4 transition-all cursor-pointer shadow-xs hover:shadow-md"
               >

@@ -18,6 +18,7 @@ import { ReleasesPage } from './features/releases/ReleasesPage';
 import { ConfigOpsPage } from './features/config-ops/ConfigOpsPage';
 import { AuditLogsPage } from './features/audit/AuditLogsPage';
 import { ConnectionsPage } from './features/observability/connections/ConnectionsPage';
+import { ConnectionSetupPage } from './features/observability/connections/ConnectionSetupPage';
 import { MetricsPage } from './features/observability/metrics/MetricsPage';
 import { LogsPage } from './features/observability/logs/LogsPage';
 import { TracingPage } from './features/observability/tracing/TracingPage';
@@ -58,6 +59,8 @@ function AppRoutes() {
         <Route path="access" element={<AccessPage />} />
         <Route path="account" element={<AccountPage />} />
         <Route path="obs/connections" element={<ConnectionsPage />} />
+        <Route path="obs/connections/new/:provider" element={<ConnectionSetupPage />} />
+        <Route path="obs/connections/:id" element={<ConnectionSetupPage />} />
         <Route path="obs/metrics" element={<MetricsPage />} />
         <Route path="obs/logs" element={<LogsPage />} />
         <Route path="obs/tracing" element={<TracingPage />} />
