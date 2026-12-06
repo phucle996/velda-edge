@@ -1,8 +1,5 @@
-//! Error types for the `velda-edge` supervisor crate.
-
 use thiserror::Error;
 
-/// Error conditions encountered within `velda-edge`.
 #[derive(Debug, Error)]
 pub enum EdgeError {
     #[error("I/O error: {0}")]

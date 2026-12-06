@@ -1,20 +1,3 @@
-//! Downstream TLS server engine and async handshake execution.
-//!
-//! ```text
-//! ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                    UNIFIED TLS HANDSHAKE + JA4 CAPTURE ENGINE                           │
-//! ├─────────────────────────────────────────────────────────────────────────────────────────┤
-//! │  Incoming IO (TcpStream)                                                                │
-//! │    │                                                                                    │
-//! │    ▼ Wrap temporarily in Ja4CaptureIo -> tokio_rustls::LazyConfigAcceptor               │
-//! │    │ (rustls handles TCP fragmentation, multi-record 0x16 reassembly & TLS alerts)      │
-//! │    ▼ StartHandshake { accepted, io: capture }                                           │
-//! │    ├── Unwrap raw IO cleanly (zero wrapper left on post-handshake TlsStream<IO>)        │
-//! │    ├── compute_ja4_from_tls_records(captured) -> ja4: u64 (fail if ja4 == 0)          │
-//! │    └── StartHandshake::from_parts(accepted, raw_io).into_stream(config)                 │
-//! └─────────────────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -33,19 +16,13 @@ use crate::error::TlsError;
 const JA4_INLINE_CAPTURE_CAP: usize = 2048;
 const MAX_JA4_CAPTURE_BYTES: usize = 32 * 1024;
 
-/// Result of a completed downstream TLS handshake carrying the extracted 64-bit JA4 ID and 16-bit `tls_traits`.
 #[derive(Debug)]
 pub struct AcceptedTlsStream<IO> {
-    /// Post-handshake TLS stream over the unwrapped underlying transport `IO`.
     pub stream: TlsStream<IO>,
-    /// Mandatory non-zero 64-bit JA4 fingerprint extracted from `ClientHello`.
     pub ja4: u64,
-    /// Compact 16-bit non-colliding TLS ClientHello structural traits.
     pub tls_traits: u16,
 }
 
-/// Temporary `AsyncRead + AsyncWrite` interceptor recording raw TLS `ClientHello` bytes
-/// read by `LazyConfigAcceptor` before unwrapping back to the plain `IO` transport.
 struct Ja4CaptureIo<IO> {
     inner: IO,
     inline: [u8; JA4_INLINE_CAPTURE_CAP],
@@ -92,7 +69,10 @@ impl<IO> Ja4CaptureIo<IO> {
         if self.inline_len + data.len() <= JA4_INLINE_CAPTURE_CAP {
             self.inline[self.inline_len..self.inline_len + data.len()].copy_from_slice(data);
             self.inline_len += data.len();
-        } else if self.inline_len < MAX_JA4_CAPTURE_BYTES {
+            return;
+        }
+
+        if self.inline_len < MAX_JA4_CAPTURE_BYTES {
             let total_cap = (self.inline_len + data.len()).clamp(4096, MAX_JA4_CAPTURE_BYTES);
             let mut vec = Vec::with_capacity(total_cap);
             vec.extend_from_slice(&self.inline[..self.inline_len]);
@@ -157,7 +137,6 @@ impl<IO: AsyncWrite + Unpin> AsyncWrite for Ja4CaptureIo<IO> {
     }
 }
 
-/// Downstream TLS server engine holding compiled [`ServerConfig`] state and runtime parameters.
 #[derive(Clone)]
 pub struct TlsServerEngine {
     config: Arc<ServerConfig>,
@@ -176,13 +155,11 @@ impl std::fmt::Debug for TlsServerEngine {
 }
 
 impl TlsServerEngine {
-    /// Builds a new downstream TLS server engine from server configurations using hardware probe.
     pub fn new(servers: &[ServerTlsConfig]) -> Result<Self, TlsError> {
         let params = TlsServerParams::from_hardware();
         Self::new_with_params(servers, &params)
     }
 
-    /// Builds a new downstream TLS server engine from server configurations and explicit runtime parameters.
     pub fn new_with_params(
         servers: &[ServerTlsConfig],
         params: &TlsServerParams,
@@ -206,12 +183,10 @@ impl TlsServerEngine {
         })
     }
 
-    /// Creates an engine directly from an existing `Arc<ServerConfig>`.
     pub fn from_config(config: Arc<ServerConfig>) -> Self {
         Self::from_config_with_params(config, TlsServerParams::from_hardware())
     }
 
-    /// Creates an engine directly from an existing `Arc<ServerConfig>` and explicit runtime parameters.
     pub fn from_config_with_params(config: Arc<ServerConfig>, params: TlsServerParams) -> Self {
         Self {
             config,
@@ -220,18 +195,15 @@ impl TlsServerEngine {
         }
     }
 
-    /// Attaches an explicit `SniConfigResolver` for multi-domain ALPN and certificate isolation.
     pub fn with_sni_configs(mut self, sni_configs: Arc<SniConfigResolver>) -> Self {
         self.sni_configs = Some(sni_configs);
         self
     }
 
-    /// Returns a reference to the active `SniConfigResolver`, if multi-domain isolation is enabled.
     pub fn sni_configs(&self) -> Option<&Arc<SniConfigResolver>> {
         self.sni_configs.as_ref()
     }
 
-    /// Performs downstream TLS termination with mandatory JA4 capture bounded by `self.params.handshake_timeout`.
     pub async fn accept<IO>(&self, stream: IO) -> Result<AcceptedTlsStream<IO>, TlsError>
     where
         IO: AsyncRead + AsyncWrite + Unpin,
@@ -240,11 +212,6 @@ impl TlsServerEngine {
             .await
     }
 
-    /// Performs downstream TLS termination with mandatory JA4 `ClientHello` fingerprinting
-    /// in a single non-duplicating `LazyConfigAcceptor` pass bounded by an explicit timeout.
-    ///
-    /// Unwraps the temporary capture wrapper before driving the remaining TLS handshake,
-    /// returning an un-wrapped `TlsStream<IO>` and rejecting any TLS handshake lacking a valid JA4.
     pub async fn accept_with_timeout<IO>(
         &self,
         stream: IO,
@@ -253,7 +220,7 @@ impl TlsServerEngine {
     where
         IO: AsyncRead + AsyncWrite + Unpin,
     {
-        match tokio::time::timeout(timeout, async move {
+        tokio::time::timeout(timeout, async move {
             let lazy = tokio_rustls::LazyConfigAcceptor::new(
                 rustls::server::Acceptor::default(),
                 Ja4CaptureIo::new(stream),
@@ -263,11 +230,10 @@ impl TlsServerEngine {
                 .map_err(|e| TlsError::HandshakeFailed(e.to_string()))?;
             let tokio_rustls::StartHandshake { accepted, io, .. } = start;
 
-            let config = if let Some(ref resolver) = self.sni_configs {
-                resolver.resolve(accepted.client_hello().server_name())
-            } else {
-                self.config.clone()
-            };
+            let config = self.sni_configs.as_ref().map_or_else(
+                || self.config.clone(),
+                |resolver| resolver.resolve(accepted.client_hello().server_name()),
+            );
 
             let signals = compute_client_hello_signals_from_tls_records(io.captured());
             if signals.ja4 == 0 {
@@ -289,38 +255,31 @@ impl TlsServerEngine {
             })
         })
         .await
-        {
-            Ok(res) => res,
-            Err(_) => Err(TlsError::HandshakeFailed(format!(
+        .map_err(|_| {
+            TlsError::HandshakeFailed(format!(
                 "Downstream TLS handshake timed out after {:?}",
                 timeout
-            ))),
-        }
+            ))
+        })?
     }
 
-    /// Returns a reference to the active parameters.
     pub fn params(&self) -> &TlsServerParams {
         &self.params
     }
 
-    /// Returns a reference to the compiled `ServerConfig`.
     pub fn config(&self) -> &Arc<ServerConfig> {
         &self.config
     }
 
-    /// Compiles a QUIC [`quinn_proto::ServerConfig`] sharing this engine's TLS state,
-    /// certificates, and unified session resumption cache / 0-RTT tickets.
     pub fn build_quic_config(&self) -> Result<quinn_proto::ServerConfig, TlsError> {
         crate::server::quic::build_quic_server_config(self.config.clone())
     }
 
-    /// Extracts negotiated ALPN protocol string with zero heap allocation on the hot path.
     #[inline]
     pub fn extract_alpn<IO>(stream: &TlsStream<IO>) -> Option<std::borrow::Cow<'static, str>> {
         extract_alpn(stream)
     }
 
-    /// Extracts connection metadata after a successful downstream TLS handshake.
     pub fn extract_handshake_info<IO>(stream: &TlsStream<IO>) -> TlsHandshakeInfo {
         extract_handshake_info(stream)
     }

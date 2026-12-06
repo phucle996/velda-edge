@@ -1,14 +1,5 @@
-//! Downstream gRPC Path Parsing and Security Validation over TCP (RFC 9113 / gRPC-over-HTTP2).
-
 use crate::outcome::GrpcOutcome;
 
-/// Parses and validates a gRPC request URI path into `(service, method)` components.
-///
-/// Invariants:
-/// - Path MUST start with `/` (e.g. `/helloworld.Greeter/SayHello`).
-/// - Path MUST contain exactly one separating `/` between service and method (`/{service}/{method}`).
-/// - Service and Method components MUST NOT be empty.
-/// - Rejects directory traversals (`..`), backslashes (`\`), and null bytes (`\0`).
 #[inline]
 pub fn parse_grpc_path(path: &str) -> Result<(&str, &str), GrpcOutcome> {
     let bytes = path.as_bytes();
@@ -24,7 +15,6 @@ pub fn parse_grpc_path(path: &str) -> Result<(&str, &str), GrpcOutcome> {
         ));
     }
 
-    // Strip leading slash
     let remainder = &path[1..];
     let Some(slash_idx) = remainder.find('/') else {
         return Err(GrpcOutcome::Protocol(
@@ -61,38 +51,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_parse_valid_grpc_path() {
-        let (service, method) =
-            parse_grpc_path("/helloworld.Greeter/SayHello").expect("valid path");
-        assert_eq!(service, "helloworld.Greeter");
-        assert_eq!(method, "SayHello");
-    }
-
-    #[test]
-    fn test_parse_grpc_path_rejects_missing_leading_slash() {
-        assert!(parse_grpc_path("helloworld.Greeter/SayHello").is_err());
-    }
-
-    #[test]
-    fn test_parse_grpc_path_rejects_single_segment() {
-        assert!(parse_grpc_path("/helloworld.Greeter").is_err());
-    }
-
-    #[test]
-    fn test_parse_grpc_path_rejects_extra_slashes() {
-        assert!(parse_grpc_path("/service/method/extra").is_err());
-    }
-
-    #[test]
-    fn test_parse_grpc_path_rejects_empty_components() {
-        assert!(parse_grpc_path("//SayHello").is_err());
-        assert!(parse_grpc_path("/service/").is_err());
-    }
-
-    #[test]
-    fn test_parse_grpc_path_rejects_null_byte_and_traversal() {
-        assert!(parse_grpc_path("/service\0/method").is_err());
-        assert!(parse_grpc_path("/../method").is_err());
-        assert!(parse_grpc_path("/service/..").is_err());
+    fn parse_grpc_path_cases() {
+        assert_eq!(
+            parse_grpc_path("/helloworld.Greeter/SayHello").unwrap(),
+            ("helloworld.Greeter", "SayHello")
+        );
+        for invalid in [
+            "helloworld.Greeter/SayHello",
+            "/helloworld.Greeter",
+            "/service/method/extra",
+            "//SayHello",
+            "/service/",
+            "/service\0/method",
+            "/../method",
+            "/service/..",
+        ] {
+            assert!(parse_grpc_path(invalid).is_err());
+        }
     }
 }

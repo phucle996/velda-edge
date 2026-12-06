@@ -1,11 +1,3 @@
-//! Adversarial, Fault-Tolerance & Stress Benchmark Suite for velda-http3.
-//!
-//! Stages:
-//! 1. 1,000,000 Malformed / Random UDP Datagram Flooding Storm (QUIC Ingress Fuzzing)
-//! 2. 500,000 Corrupted HTTP/3 Frame & QPACK Decoder Fuzzing Storm
-//! 3. Oversized Payload Bomb & Buffer Truncation Prevention (OOM Defense)
-//! 4. 64-Worker Concurrent Stream Storm with Aggressive Mid-Flight Cancellation
-
 mod common;
 
 use std::net::SocketAddr;
@@ -59,10 +51,6 @@ fn main() {
     println!("================================================================================\n");
 }
 
-// ============================================================================
-// Stage 1: 1,000,000 Malformed / Random UDP Datagram Flooding Storm
-// ============================================================================
-
 fn bench_malformed_datagram_flooding() {
     println!("### 1. 1,000,000 Malformed / Hostile UDP Datagram Flooding Storm\n");
     println!("> Flooding 1,000,000 pseudo-random corrupted UDP packets into Http3Engine...\n");
@@ -73,7 +61,6 @@ fn bench_malformed_datagram_flooding() {
     let iters = 1_000_000u64;
     let mut rng = FastRng::new(0x1337_c001_dead_beef);
 
-    // Pre-generate pool of hostile payloads with varying corruption patterns
     let hostile_payloads: Vec<Vec<u8>> = (0..10_000)
         .map(|_| {
             let len = (rng.next_usize(1200)) + 1;
@@ -81,7 +68,6 @@ fn bench_malformed_datagram_flooding() {
             for b in &mut buf {
                 *b = (rng.next_u64() & 0xff) as u8;
             }
-            // Artificially inject corrupt QUIC header flags
             if !buf.is_empty() {
                 buf[0] = 0x80 | ((rng.next_u64() & 0x03) as u8) << 4;
             }
@@ -138,10 +124,6 @@ fn bench_malformed_datagram_flooding() {
     );
 }
 
-// ============================================================================
-// Stage 2: 500,000 Corrupted HTTP/3 Frame & QPACK Decoder Fuzzing Storm
-// ============================================================================
-
 fn bench_corrupted_frame_qpack_fuzzing() {
     println!("### 2. 500,000 Corrupted HTTP/3 Frame & QPACK Decoder Fuzzing Storm\n");
     println!(
@@ -151,7 +133,6 @@ fn bench_corrupted_frame_qpack_fuzzing() {
     let iters = 500_000u64;
     let mut rng = FastRng::new(0xfeed_face_cafe_babe);
 
-    // Generate malformed frame buffers
     let malformed_buffers: Vec<Vec<u8>> = (0..5_000)
         .map(|_| {
             let len = rng.next_usize(256) + 1;
@@ -178,7 +159,6 @@ fn bench_corrupted_frame_qpack_fuzzing() {
             }
         }
 
-        // Fuzz QPACK decoder
         let _ = decode_qpack(&malformed_buffers[idx]);
     }
 
@@ -201,24 +181,20 @@ fn bench_corrupted_frame_qpack_fuzzing() {
     );
 }
 
-// ============================================================================
-// Stage 3: Oversized Payload Bomb & Buffer Truncation Prevention (OOM Defense)
-// ============================================================================
-
 fn bench_oversized_payload_bomb_defense() {
     println!("### 3. Oversized Payload Bomb & Buffer Truncation Defense\n");
     println!("> Simulating 100,000 oversized frame validations against max_body_size limits...\n");
 
     let iters = 100_000u64;
-    let max_body_size = 65_536; // 64 KB limit
+    let max_body_size = 65_536;
     let limit_threshold = max_body_size + 65_536;
 
     let test_sizes = [
-        1024,             // Safe 1 KB
-        64 * 1024,        // Exactly at body size
-        128 * 1024,       // Exactly at threshold
-        128 * 1024 + 1,   // 1 byte over threshold (bomb)
-        10 * 1024 * 1024, // 10 MB bomb
+        1024,
+        64 * 1024,
+        128 * 1024,
+        128 * 1024 + 1,
+        10 * 1024 * 1024,
     ];
 
     ALLOCATOR.reset();

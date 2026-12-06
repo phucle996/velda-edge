@@ -1,5 +1,3 @@
-//! Downstream active gRPC stream representation backed by `velda-http2` and [`HeaderWorkspace`].
-
 use bytes::{Bytes, BytesMut};
 use velda_core::HeaderWorkspace;
 use velda_http2::server::request::{Http2ServerRequestHead, Http2StreamReceiver};
@@ -8,19 +6,14 @@ use super::responder::GrpcResponder;
 use crate::frame::{GrpcFrame, decode_grpc_frame};
 use crate::outcome::GrpcOutcome;
 
-/// Downstream gRPC server request head metadata over TCP.
 #[derive(Debug, Clone)]
 pub struct GrpcServerRequestHead {
-    /// Request URI.
     pub uri: http::Uri,
-    /// Target authority (:authority or Host).
     pub authority: Option<String>,
-    /// Request metadata / headers.
     pub headers: HeaderWorkspace,
 }
 
 impl GrpcServerRequestHead {
-    /// Creates a new request head.
     #[inline]
     pub fn new(uri: http::Uri, authority: Option<String>, headers: HeaderWorkspace) -> Self {
         Self {
@@ -31,23 +24,18 @@ impl GrpcServerRequestHead {
     }
 }
 
-/// Downstream protocol-owned gRPC server request over TCP.
 #[derive(Debug, Clone)]
 pub struct GrpcServerRequest {
-    /// Request head metadata.
     pub head: GrpcServerRequestHead,
-    /// Request payload (LPM or raw bytes).
     pub body: velda_core::Body,
 }
 
 impl GrpcServerRequest {
-    /// Creates a new gRPC server request.
     #[inline]
     pub fn new(head: GrpcServerRequestHead, body: velda_core::Body) -> Self {
         Self { head, body }
     }
 
-    /// Constructs from [`Http2ServerRequestHead`] and body.
     pub fn from_head(head: &Http2ServerRequestHead, body: velda_core::Body) -> Self {
         let authority = head
             .headers
@@ -60,7 +48,6 @@ impl GrpcServerRequest {
         Self::new(grpc_head, body)
     }
 
-    /// Converts into canonical [`velda_core::L7Request`].
     pub fn into_l7_request(self) -> velda_core::L7Request {
         velda_core::L7Request::new(
             http::Method::POST,
@@ -72,18 +59,13 @@ impl GrpcServerRequest {
     }
 }
 
-/// An accepted, active downstream gRPC stream.
 pub struct GrpcServerStream {
-    /// Initial HTTP/2 request head (`:path`, `:authority`, enriched [`HeaderWorkspace`]).
     pub head: Http2ServerRequestHead,
-    /// Streaming body reader receiving raw gRPC message frames.
     pub receiver: Http2StreamReceiver,
-    /// Streaming response sender responding to client.
     pub respond: GrpcResponder,
 }
 
 impl GrpcServerStream {
-    /// Reads and parses the full unary request into a [`GrpcServerRequest`].
     pub async fn read_server_request(
         &mut self,
         max_body_size: usize,
@@ -95,7 +77,6 @@ impl GrpcServerStream {
         Ok(GrpcServerRequest::from_head(&self.head, body))
     }
 
-    /// Reads exactly one Length-Prefixed Message from the downstream stream (Unary).
     pub async fn read_unary_message(
         &mut self,
         max_body_size: usize,
@@ -110,7 +91,6 @@ impl GrpcServerStream {
         };
         let first_len = first_chunk.len();
 
-        // Fast-path: single complete LPM frame (typical for Unary RPCs)
         if first_len >= GrpcFrame::HEADER_SIZE {
             let msg_len = u32::from_be_bytes([
                 first_chunk[1],
@@ -132,7 +112,6 @@ impl GrpcServerStream {
             }
         }
 
-        // Multi-chunk fallback
         let mut buf = BytesMut::with_capacity(first_len * 2);
         buf.extend_from_slice(&first_chunk);
 
@@ -174,9 +153,6 @@ impl GrpcServerStream {
         }
     }
 
-    /// Reads and buffers the complete wire Length-Prefixed Message from downstream stream.
-    ///
-    /// Preserves the 5-byte LPM frame header for zero-copy forwarding to upstream backends.
     pub async fn read_raw_message(&mut self, max_body_size: usize) -> Result<Bytes, GrpcOutcome> {
         if self.receiver.is_end_stream() {
             return Ok(Bytes::new());

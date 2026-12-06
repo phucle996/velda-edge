@@ -1,12 +1,3 @@
-//! AWS Secrets Manager ETP Adapter (`secretsmanager.GetSecretValue`) for `api_key_auth`.
-//!
-//! ```text
-//!   AwsSecretsManagerEtp::acquire() ──► SigV4 POST / (GetSecretValue)
-//!     ├─► SecretId = `{key_prefix}/{sha256_hex}`
-//!     ├─► 400 ResourceNotFoundException ──► ColdOutcome::Unauthorized
-//!     └─► 200 OK SecretString/Binary    ──► eval_record_bytes
-//! ```
-
 use std::time::Duration;
 
 use base64::prelude::*;
@@ -17,8 +8,7 @@ use super::super::cache::ColdOutcome;
 use super::http::{build_kv_full_key, send_and_read_http1, sha256_hex_string, sign_sigv4};
 use super::record::eval_record_bytes;
 
-/// Fetches an API key secret from AWS Secrets Manager by SHA-256 hex SecretId.
-pub async fn lookup(
+pub(super) async fn lookup(
     aws: &AwsSecretsManagerEtp,
     key_prefix: &str,
     key_hex: &[u8; 64],
@@ -28,7 +18,7 @@ pub async fn lookup(
     let payload = serde_json::json!({ "SecretId": secret_id }).to_string();
     let payload_hash = sha256_hex_string(payload.as_bytes());
     let now = velda_core::clock::coarse_sec();
-    let (amz_date, _) = crate::wire_baked::format_amz_timestamps_bytes(now);
+    let (_, amz_date) = crate::wire_baked::format_amz_timestamps_bytes(now);
     let amz_date_str = String::from_utf8_lossy(&amz_date);
 
     let token_canon = aws

@@ -1,7 +1,5 @@
-//! StatsD / DogStatsD Push Metrics Provider (`metrics_exporter::providers::statsd`).
-
-pub mod dialect;
-pub mod wire;
+pub(crate) mod dialect;
+mod wire;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,18 +12,18 @@ use crate::error::PluginError;
 
 use self::dialect::{StatsdDialect, format_statsd_snapshot};
 
-pub struct StatsdMetricsProvider {
-    pub etp: Arc<StatsdEtp>,
-    pub prefix: String,
-    pub dialect: StatsdDialect,
-    pub interval: Duration,
-    pub max_packet_size: usize,
+pub(crate) struct StatsdMetricsProvider {
+    pub(crate) etp: Arc<StatsdEtp>,
+    prefix: String,
+    dialect: StatsdDialect,
+    pub(crate) interval: Duration,
+    max_packet_size: usize,
     packet_buffer: Vec<u8>,
     prev_snapshot: MetricsSnapshot,
 }
 
 impl StatsdMetricsProvider {
-    pub fn new(etp: Arc<StatsdEtp>, cfg: &StatsdMetricsPushConfig) -> Self {
+    pub(crate) fn new(etp: Arc<StatsdEtp>, cfg: &StatsdMetricsPushConfig) -> Self {
         let prefix = match cfg.prefix.trim() {
             "" => etp
                 .config
@@ -67,7 +65,7 @@ impl StatsdMetricsProvider {
         }
     }
 
-    pub async fn push_tick(&mut self, store: &MetricsStore) -> Result<usize, PluginError> {
+    pub(crate) async fn push_tick(&mut self, store: &MetricsStore) -> Result<usize, PluginError> {
         let snapshot = store.snapshot();
         let delta = snapshot.delta_since(&self.prev_snapshot);
 

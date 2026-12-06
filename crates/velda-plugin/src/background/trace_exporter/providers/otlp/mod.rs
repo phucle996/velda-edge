@@ -1,8 +1,6 @@
-//! OpenTelemetry OTLP Trace Provider (`trace_exporter::providers::otlp`).
-
-pub mod json;
-pub mod proto;
-pub mod wire;
+mod json;
+mod proto;
+mod wire;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,10 +20,10 @@ enum OtlpTraceEncoder {
     Proto(OtlpTraceProtoEnvelope),
 }
 
-pub struct OtlpTraceProvider {
-    pub etp: Arc<OtlpEtp>,
-    pub flush_interval_ms: u64,
-    pub request_timeout: Duration,
+pub(crate) struct OtlpTraceProvider {
+    etp: Arc<OtlpEtp>,
+    pub(super) flush_interval_ms: u64,
+    request_timeout: Duration,
     wire_template: OtlpTracesWireTemplate,
     encoder: OtlpTraceEncoder,
     head_buf: Vec<u8>,
@@ -35,7 +33,7 @@ pub struct OtlpTraceProvider {
 }
 
 impl OtlpTraceProvider {
-    pub fn new(etp: Arc<OtlpEtp>, cfg: &TraceTargetConfig) -> Result<Self, PluginError> {
+    pub(super) fn new(etp: Arc<OtlpEtp>, cfg: &TraceTargetConfig) -> Result<Self, PluginError> {
         let wire_template = wire::bake_wire_template(&etp.config)?;
         let use_json = matches!(etp.config.protocol, OtlpProtocol::HttpJson);
         let encoder = if use_json {
@@ -56,7 +54,7 @@ impl OtlpTraceProvider {
         })
     }
 
-    pub async fn flush_batches(
+    pub(super) async fn flush_batches(
         &mut self,
         batches: &[TelemetryBatch],
     ) -> Result<usize, PluginError> {

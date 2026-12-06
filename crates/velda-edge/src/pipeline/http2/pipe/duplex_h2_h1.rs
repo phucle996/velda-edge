@@ -1,9 +1,3 @@
-//! Layer 7 HTTP/2 to HTTP/1.1 Duplex Streaming Bridge Pipeline.
-//!
-//! Handles full bidirectional streaming (duplex) between a downstream HTTP/2 client
-//! and an HTTP/1.1 backend, simultaneously uploading chunked data and streaming chunked
-//! responses downstream with cancellation propagation.
-
 use std::sync::Arc;
 
 use http::StatusCode;
@@ -17,8 +11,7 @@ use velda_http2::server::response::Http2Responder;
 use crate::pipeline::{DownstreamMeta, PipeOutcome};
 use crate::upstream::Http1Upstream;
 
-/// Serves a full-duplex HTTP/2 downstream stream bridged to an HTTP/1.1 backend.
-pub async fn serve(
+pub(crate) async fn serve(
     mut req_head: Http2ServerRequestHead,
     mut receiver: Http2StreamReceiver,
     mut responder: Http2Responder,
@@ -27,7 +20,6 @@ pub async fn serve(
     req_state: &velda_core::RequestState,
     plan: &velda_plugin::RoutePluginPlan,
 ) -> PipeOutcome {
-    // 1. Ensure mandatory Host header (RFC 9112 §7.1)
     if (!velda_http2::headers::h2_has_bit(
         req_head.headers.proto_mask(),
         velda_http2::headers::H2_BIT_HOST,
@@ -43,13 +35,11 @@ pub async fn serve(
             .insert_prehashed(&velda_http2::headers::H2_KEY_HOST, hv);
     }
 
-    // 2. Mark request as Chunked transfer encoding towards HTTP/1.1
     req_head
         .headers
         .insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
     req_head.headers.remove(CONTENT_LENGTH);
 
-    // 4. Acquire pooled HTTP/1.1 upstream connection
     let mut lease = match upstream.acquire().await {
         Ok(l) => l,
         Err(e) => {
@@ -83,7 +73,6 @@ pub async fn serve(
         write_buf.reserve(1024 - write_buf.capacity());
     }
 
-    // 5. Send HTTP/1.1 request head
     let h1_req_headers = &req_head.headers;
     velda_http1::client::request::encode_request_head(
         &req_head.method,
@@ -109,10 +98,8 @@ pub async fn serve(
         );
     }
 
-    // 6. Split HTTP/1.1 stream into read and write halves for concurrent duplex execution
     let (mut read_half, mut write_half) = tokio::io::split(upstream_stream);
 
-    // Upload task: pipes downstream H2 DATA frames into upstream H1 chunked encoding
     let coalesce_limit = upstream.config.client_body_buffer_size;
     let upload_fut = async {
         loop {
@@ -149,7 +136,6 @@ pub async fn serve(
         Ok::<(), std::io::Error>(())
     };
 
-    // Download task: reads upstream H1 response and streams H2 DATA frames downstream
     let download_fut = async {
         read_buf.clear();
         let (mut resp_head, framing) = velda_http1::client::response::read_response_head(
@@ -162,8 +148,6 @@ pub async fn serve(
 
         let mut clean_headers = resp_head.headers;
         velda_http1::client::header::sanitize_headers(&mut clean_headers);
-        // Fast-path guard: Bypasses HeaderWorkspace instantiation & plugin dispatch if route has no hooks.
-        // req_head reaches end of life here -> mem::take transfers ownership with zero allocations.
         if let Some(post_hooks) = &plan.post_response_hooks {
             let mut l7_resp = L7Response::new(
                 resp_head.status,
@@ -238,7 +222,6 @@ pub async fn serve(
         Ok::<(), std::io::Error>(())
     };
 
-    // Concurrently drive upload and download, completing as soon as download terminates
     let failed = {
         let mut upload_pinned = std::pin::pin!(upload_fut);
         let mut download_pinned = std::pin::pin!(download_fut);

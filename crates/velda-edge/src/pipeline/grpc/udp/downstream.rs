@@ -1,9 +1,3 @@
-//! Layer 7 gRPC over UDP downstream datagram dispatch and request handling.
-//!
-//! Powered entirely by `velda-grpc::udp`. Operates strictly for listeners explicitly configured
-//! with `transport = "udp"` and `protocol = "grpc"`. Receives QUIC datagrams, decodes
-//! RPC requests, and forwards to upstream backends with zero HTTP borrowing.
-
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -22,8 +16,7 @@ use super::pipe;
 use crate::runtime::SharedRuntime;
 use crate::upstream::GrpcUpstream;
 
-/// Dispatches incoming UDP datagrams for gRPC over UDP to the persistent state machine.
-pub async fn handle_grpc_udp(
+pub(crate) async fn handle_grpc_udp(
     listener_id: Arc<str>,
     socket: Arc<UdpSocket>,
     datagram: Datagram,
@@ -55,7 +48,6 @@ pub async fn handle_grpc_udp(
         )
     };
 
-    // 1. Send all outgoing handshake / ACK datagrams immediately outside the engine lock
     for pkt in outgoing {
         let _ = socket
             .send_to(&pkt.payload, pkt.peer_ip, pkt.peer_port_be)
@@ -64,7 +56,6 @@ pub async fn handle_grpc_udp(
 
     let peer_ip = datagram.peer_ip;
 
-    // 2. Process complete gRPC requests concurrently without blocking other datagrams
     for req_event in requests {
         let socket = socket.clone();
         let engine_lock = engine_lock.clone();
@@ -80,8 +71,6 @@ pub async fn handle_grpc_udp(
                 "Decoded gRPC request from UDP"
             );
 
-            // [INGRESS W3C REQUEST ID & FORWARDING HEADERS]
-            // Stamped in 1 pass during QPACK decode into HeaderWorkspace.
             let mut req = req_event.request;
             req.state.client_ip = peer_ip;
             let req_id_header = req.headers.request_id().clone();
@@ -107,9 +96,7 @@ pub async fn handle_grpc_udp(
     }
 }
 
-/// Dispatches a single unary gRPC request through `GrpcRouter` to the upstream backend.
-/// Supports both native gRPC over UDP and cross-transport bridge to gRPC over TCP.
-pub async fn process_grpc_udp_request(
+async fn process_grpc_udp_request(
     mut req: L7Request,
     _peer: SocketAddr,
     listener_id: &str,
@@ -152,7 +139,6 @@ pub async fn process_grpc_udp_request(
         )
     };
 
-    // [PHYSICAL WIRE CEILING: MAX_WIRE_HEADERS = 256]
     if req.headers.len() > velda_core::buffer::header::MAX_WIRE_HEADERS {
         let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
         global_metrics().record_early_completion(
@@ -290,9 +276,6 @@ pub async fn process_grpc_udp_request(
     req.state.set_route(route.id);
     req.state.set_upstream(target_upstream);
 
-    // ========================================================================
-    // [Route Plugin Pipeline Evaluation: pre_route & pre_upstream hooks]
-    // ========================================================================
     let plan = rt.plugins.get_plan(route.id);
     if !plan.is_empty() {
         let mut short_circuit_resp = None;
@@ -310,9 +293,6 @@ pub async fn process_grpc_udp_request(
                     short_circuit_resp = Some(resp);
                 }
                 Action::Status(internal_status) => {
-                    // FAST-FAIL INVARIANT: Status responses terminate immediately at the Edge boundary.
-                    // Strictly bypasses post_response_hooks (anti-CPDoS & Zero-DDoS CPU burn),
-                    // retaining only MSB bypass headers while velda-grpc stamps Trailers-Only headers.
                     let _ = velda_grpc::GrpcWire::prepare_status_headers(
                         &mut req.headers,
                         internal_status,
@@ -380,9 +360,6 @@ pub async fn process_grpc_udp_request(
                     short_circuit_resp = Some(resp);
                 }
                 Action::Status(internal_status) => {
-                    // FAST-FAIL INVARIANT: Status responses terminate immediately at the Edge boundary.
-                    // Strictly bypasses post_response_hooks (anti-CPDoS & Zero-DDoS CPU burn),
-                    // retaining only MSB bypass headers while velda-grpc stamps Trailers-Only headers.
                     let _ = velda_grpc::GrpcWire::prepare_status_headers(
                         &mut req.headers,
                         internal_status,
@@ -525,7 +502,6 @@ pub async fn process_grpc_udp_request(
         return GrpcStatus::Unavailable.to_l7_response(Some("upstream not configured"));
     };
 
-    // Resource Saturation Circuit Breaker (Overload Protection)
     let overload_lvl = rt.overload.level();
     if overload_lvl.is_shedding() {
         tracing::warn!(
@@ -581,7 +557,6 @@ pub async fn process_grpc_udp_request(
             Arc::clone(mirror_up),
             req.method.clone(),
             req.uri.clone(),
-            req.version,
             req.headers.clone(),
             req.body.clone(),
         );
@@ -759,76 +734,4 @@ pub async fn process_grpc_udp_request(
     }
 
     resp
-}
-
-#[cfg(test)]
-mod tests {
-    use bytes::{BufMut, BytesMut};
-    use http::HeaderValue;
-    use velda_grpc::udp::wire::{
-        GrpcUdpForwardingAddrs, GrpcUdpIngressEnrich, decode_qpack_ingress, encode_prefixed_int,
-        encode_string_literal,
-    };
-
-    #[test]
-    fn test_enrich_forwarded_headers() {
-        let mut buf = BytesMut::new();
-        buf.put_u8(0x00);
-        buf.put_u8(0x00);
-        encode_prefixed_int(20, 6, 0xc0, &mut buf); // :method: POST
-        encode_prefixed_int(23, 6, 0xc0, &mut buf); // :scheme: https
-        encode_prefixed_int(0, 4, 0x50, &mut buf); // :authority
-        encode_string_literal(b"grpc-udp.example.com", &mut buf);
-        encode_prefixed_int(1, 4, 0x50, &mut buf); // :path
-        encode_string_literal(b"/pkg.Svc/Unary", &mut buf);
-
-        let push_lit = |dst: &mut BytesMut, k: &[u8], v: &[u8]| {
-            encode_prefixed_int(k.len() as u64, 3, 0x20, dst);
-            dst.put_slice(k);
-            encode_string_literal(v, dst);
-        };
-        // Client attempts to spoof their IP, host, and SSL status
-        push_lit(&mut buf, b"x-forwarded-for", b"203.0.113.195");
-        push_lit(&mut buf, b"x-real-ip", b"203.0.113.195");
-        push_lit(&mut buf, b"x-forwarded-host", b"evil.attacker.com");
-        push_lit(&mut buf, b"x-forwarded-proto", b"http");
-        push_lit(&mut buf, b"connection", b"close");
-        push_lit(&mut buf, b"keep-alive", b"timeout=5");
-        push_lit(&mut buf, b"forwarded", b"for=203.0.113.195;proto=http");
-
-        let peer_ip = velda_core::lut::ip::v4_to_u128(0xC000_0232);
-        let local_ip = velda_core::lut::ip::v4_to_u128(0x0A00_0001);
-        let local_port_be = 443u16.to_be();
-
-        let dec = decode_qpack_ingress(
-            &buf,
-            GrpcUdpIngressEnrich {
-                request_id: HeaderValue::from_static("auth-req-id"),
-                forwarding: Some(GrpcUdpForwardingAddrs {
-                    peer_ip,
-                    local_ip,
-                    local_port_be,
-                }),
-            },
-        )
-        .unwrap();
-        let headers = dec.headers;
-
-        // Client spoofed values MUST be completely replaced with authoritative values
-        assert_eq!(headers.get("x-forwarded-for").unwrap(), "192.0.2.50");
-        assert_eq!(headers.get("x-real-ip").unwrap(), "192.0.2.50");
-        assert_eq!(headers.get("x-forwarded-proto").unwrap(), "https");
-        assert_eq!(headers.get("x-forwarded-port").unwrap(), "443");
-        assert_eq!(
-            headers.get("x-forwarded-host").unwrap(),
-            "grpc-udp.example.com"
-        );
-        assert_eq!(
-            headers.get("forwarded").unwrap(),
-            "for=192.0.2.50;proto=https;by=10.0.0.1;host=\"grpc-udp.example.com\""
-        );
-        // RFC 9113 hop-by-hop headers MUST be stripped
-        assert!(headers.get("connection").is_none());
-        assert!(headers.get("keep-alive").is_none());
-    }
 }

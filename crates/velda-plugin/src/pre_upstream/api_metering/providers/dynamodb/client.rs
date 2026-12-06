@@ -1,11 +1,3 @@
-//! AWS DynamoDB `api_metering` UpdateItem workflow (`client.rs`).
-//!
-//! ```text
-//!   flush_deltas(&etp, key_prefix, deltas)
-//!     ├─► pre-baked table/expression prefix chunks + JSON-escaped prefix once/batch
-//!     └─► per delta: BakedWire UpdateItem JSON ─► DynamoDbSigV4Signer (kSigning cache)
-//! ```
-
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,8 +16,7 @@ const DDB_UPDATE_MID: &[u8] = br##"","}},"UpdateExpression":"ADD #c :d SET #u = 
 const DDB_UPDATE_U_PRE: &[u8] = br#"","},":u":{"N":""#;
 const DDB_UPDATE_TAIL: &[u8] = br#""}},"ReturnValues":"UPDATED_NEW"}"#;
 
-/// Pushes account credit consumption deltas to DynamoDB `UpdateItem`.
-pub async fn flush_deltas(
+pub(super) async fn flush_deltas(
     etp: &Arc<DynamoDbEtp>,
     key_prefix: &str,
     deltas: &[(u64, i64)],

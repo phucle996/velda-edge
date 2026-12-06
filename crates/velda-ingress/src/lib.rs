@@ -1,11 +1,3 @@
-//! Crate `velda-ingress`
-//!
-//! Top Ingress Orchestration Engine for Velda Edge.
-//!
-//! Coordinates multi-port ingress traffic intake across OS kernel sockets (`velda-sock`)
-//! and kernel-bypass drivers (`velda-xdp`), driving core-local worker runtimes and atomic
-//! declarative reconciliation with strict LKG preservation.
-
 pub mod binding;
 pub mod engine;
 pub mod error;
@@ -18,7 +10,6 @@ pub use error::{IngressError, Result};
 pub use sock::{TcpBinding, TcpIngress, UdpBinding, UdpIngress};
 pub use xdp::XdpIngress;
 
-// Re-export core OS socket primitives and modules so downstream consumers remain ergonomic and unified
 pub use velda_sock::{
     Connection, ConnectionReader, ConnectionWriter, Datagram, TcpListener, TcpListenerConfig,
     TransferStats, UdpSocket, UdpSocketConfig, connection, forward_bidirectional,

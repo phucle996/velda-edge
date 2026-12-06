@@ -1,7 +1,4 @@
-//! Prometheus OpenMetrics Pull Scrape Provider (`metrics_exporter::providers::prometheus`).
+mod server;
+mod template;
 
-pub mod server;
-pub mod template;
-
-pub use server::PrometheusExporter;
-pub use template::{PrometheusTemplate, format_snapshot};
+pub(super) use server::PrometheusExporter;

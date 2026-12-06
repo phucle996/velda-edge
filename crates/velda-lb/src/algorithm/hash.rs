@@ -1,55 +1,47 @@
-//! Modulo-based IP Hash and Generic Request Attribute Hash load balancing.
+use velda_core::Endpoint;
 
 use crate::LoadBalancer;
 use crate::context::SelectionContext;
-use velda_core::Endpoint;
 
 const FNV_OFFSET: u64 = 0xcbf29ce484222325;
 const FNV_PRIME: u64 = 0x100000001b3;
 
-/// 64-bit register word-accelerated FNV-1a mixer (processes 8 bytes per multiplication).
-#[inline]
-fn hash_bytes_64(data: &[u8]) -> u64 {
+#[inline(always)]
+pub fn fnv1a_hash(data: &[u8]) -> u64 {
     let mut hash: u64 = FNV_OFFSET;
-    let len = data.len();
-    let aligned = len & !7;
-    let ptr = data.as_ptr();
-    let mut i = 0;
+    let (chunks, remainder) = data.as_chunks::<8>();
 
-    while i < aligned {
-        let word = unsafe { (ptr.add(i) as *const u64).read_unaligned() }.to_le();
+    for &chunk in chunks {
+        let word = u64::from_le_bytes(chunk);
         hash ^= word;
         hash = hash.wrapping_mul(FNV_PRIME).rotate_left(31);
-        i += 8;
     }
 
-    while i < len {
-        hash ^= data[i] as u64;
+    for &b in remainder {
+        hash ^= b as u64;
         hash = hash.wrapping_mul(FNV_PRIME);
-        i += 1;
     }
     hash ^ (hash >> 32)
 }
 
-/// High-speed 64-bit hash function with zero external dependencies.
-///
-/// Inlined direct execution eliminating indirect function pointer overhead.
-#[inline(always)]
-pub fn fnv1a_hash(data: &[u8]) -> u64 {
-    hash_bytes_64(data)
+pub(crate) fn endpoints_fingerprint(endpoints: &[Endpoint]) -> u64 {
+    let mut fp = FNV_OFFSET;
+    for ep in endpoints {
+        let addr_hash = fnv1a_hash(&ep.ip.to_be_bytes()) ^ (u16::from_be(ep.port_be) as u64);
+        fp ^= addr_hash ^ (ep.weight as u64);
+        fp = fp.wrapping_mul(FNV_PRIME);
+    }
+    fp
 }
 
-/// Hashes the client's IP address to map them consistently to a backend.
 #[derive(Debug, Default)]
 pub struct IpHash;
 
 impl IpHash {
-    /// Creates a new IP Hash balancer.
     pub const fn new() -> Self {
         Self
     }
 
-    /// Computes a 64-bit hash from an RFC 4291 `u128` IP address directly in integer registers.
     #[inline]
     pub fn hash_ip_u128(ip: u128) -> u64 {
         let hi = (ip >> 64) as u64;
@@ -88,12 +80,10 @@ impl LoadBalancer for IpHash {
     }
 }
 
-/// Hashes a generic request attribute (URI, cookie, header value, etc.).
 #[derive(Debug, Default)]
 pub struct GenericHash;
 
 impl GenericHash {
-    /// Creates a new generic hash balancer.
     pub const fn new() -> Self {
         Self
     }
@@ -130,7 +120,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_ip_hash_consistency() {
+    fn ip_hash_consistency() {
         let endpoints = vec![
             Endpoint::from_v4([10, 0, 0, 1], 8080, 1),
             Endpoint::from_v4([10, 0, 0, 2], 8080, 1),
@@ -142,10 +132,8 @@ mod tests {
         let ctx = SelectionContext::with_client_ip(client_ip);
 
         let initial_choice = *balancer.select(&endpoints, &ctx).unwrap();
-
         for _ in 0..100 {
-            let choice = *balancer.select(&endpoints, &ctx).unwrap();
-            assert_eq!(choice, initial_choice);
+            assert_eq!(*balancer.select(&endpoints, &ctx).unwrap(), initial_choice);
         }
     }
 }

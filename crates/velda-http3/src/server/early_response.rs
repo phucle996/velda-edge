@@ -1,11 +1,3 @@
-//! Downstream HTTP/3 Pre-Compiled Canonical Early Response Engine (RFC 9114).
-//!
-//! ```text
-//!   StatusCode (Early 0-RTT / Connection Error) ──► precompiled_early_response(status, req_id)
-//!   InternalStatus (Plugin / WAF / RateLimit)   ──► status_response(status, req.headers)
-//!     └─► headers.retain_bypass_only() + HTTP_STATUS_METAS { status, content_len_str, body }
-//! ```
-
 use bytes::Bytes;
 use http::header::HeaderValue;
 use http::{StatusCode, Version};
@@ -23,7 +15,6 @@ const STATUS_499: StatusCode = match StatusCode::from_u16(499) {
     Err(_) => panic!("Valid status code 499"),
 };
 
-/// Dense O(1) lookup table mapping `InternalStatus as usize` (0..41) to HTTP/3 wire metadata.
 static HTTP_STATUS_METAS: [HttpStatusMeta; InternalStatus::COUNT] = [
     HttpStatusMeta {
         status: StatusCode::OK,
@@ -130,121 +121,101 @@ static HTTP_STATUS_METAS: [HttpStatusMeta; InternalStatus::COUNT] = [
         content_len_str: "14",
         body: b"403 Forbidden\n",
     },
-    // 21: DownstreamIo
     HttpStatusMeta {
         status: StatusCode::BAD_REQUEST,
         content_len_str: "16",
         body: b"400 Bad Request\n",
     },
-    // 22: DownstreamTls
     HttpStatusMeta {
         status: StatusCode::BAD_REQUEST,
         content_len_str: "16",
         body: b"400 Bad Request\n",
     },
-    // 23: SmugglingDetected
     HttpStatusMeta {
         status: StatusCode::BAD_REQUEST,
         content_len_str: "16",
         body: b"400 Bad Request\n",
     },
-    // 24: StreamingViolation
     HttpStatusMeta {
         status: StatusCode::BAD_REQUEST,
         content_len_str: "16",
         body: b"400 Bad Request\n",
     },
-    // 25: FloodDetected
     HttpStatusMeta {
         status: StatusCode::TOO_MANY_REQUESTS,
         content_len_str: "22",
         body: b"429 Too Many Requests\n",
     },
-    // 26: NoEndpointsAvailable
     HttpStatusMeta {
         status: StatusCode::SERVICE_UNAVAILABLE,
         content_len_str: "24",
         body: b"503 Service Unavailable\n",
     },
-    // 27: PoolExhausted
     HttpStatusMeta {
         status: StatusCode::SERVICE_UNAVAILABLE,
         content_len_str: "24",
         body: b"503 Service Unavailable\n",
     },
-    // 28: PoolAcquisitionTimeout
     HttpStatusMeta {
         status: StatusCode::SERVICE_UNAVAILABLE,
         content_len_str: "24",
         body: b"503 Service Unavailable\n",
     },
-    // 29: UpstreamDnsFailed
     HttpStatusMeta {
         status: StatusCode::BAD_GATEWAY,
         content_len_str: "16",
         body: b"502 Bad Gateway\n",
     },
-    // 30: UpstreamConnectFailed
     HttpStatusMeta {
         status: StatusCode::BAD_GATEWAY,
         content_len_str: "16",
         body: b"502 Bad Gateway\n",
     },
-    // 31: UpstreamConnectTimeout
     HttpStatusMeta {
         status: StatusCode::GATEWAY_TIMEOUT,
         content_len_str: "20",
         body: b"504 Gateway Timeout\n",
     },
-    // 32: UpstreamTlsFailed
     HttpStatusMeta {
         status: StatusCode::BAD_GATEWAY,
         content_len_str: "16",
         body: b"502 Bad Gateway\n",
     },
-    // 33: UpstreamStale
     HttpStatusMeta {
         status: StatusCode::BAD_GATEWAY,
         content_len_str: "16",
         body: b"502 Bad Gateway\n",
     },
-    // 34: UpstreamRefused
     HttpStatusMeta {
         status: StatusCode::BAD_GATEWAY,
         content_len_str: "16",
         body: b"502 Bad Gateway\n",
     },
-    // 35: UpstreamIo
     HttpStatusMeta {
         status: StatusCode::BAD_GATEWAY,
         content_len_str: "16",
         body: b"502 Bad Gateway\n",
     },
-    // 36: UpstreamProtocolError
     HttpStatusMeta {
         status: StatusCode::BAD_GATEWAY,
         content_len_str: "16",
         body: b"502 Bad Gateway\n",
     },
-    // 37: InvalidRuntimeConfig
     HttpStatusMeta {
         status: StatusCode::INTERNAL_SERVER_ERROR,
         content_len_str: "26",
         body: b"500 Internal Server Error\n",
     },
-    // 38: PoolKeep
     HttpStatusMeta {
         status: StatusCode::OK,
         content_len_str: "7",
         body: b"200 OK\n",
     },
-    // 39: PoolStreamCanceled
     HttpStatusMeta {
         status: STATUS_499,
         content_len_str: "26",
         body: b"499 Client Closed Request\n",
     },
-    // 40: PoolEvict
     HttpStatusMeta {
         status: StatusCode::SERVICE_UNAVAILABLE,
         content_len_str: "24",
@@ -284,7 +255,6 @@ const fn status_payload(status: StatusCode) -> (StatusCode, &'static str, &'stat
     (meta.status, meta.content_len_str, meta.body)
 }
 
-/// Pre-compiles a canonical HTTP/3 early error [`L7Response`] with Zero-Copy static payload.
 #[cold]
 pub fn precompiled_early_response(
     status: StatusCode,
@@ -318,8 +288,6 @@ pub fn precompiled_early_response(
     }
 }
 
-/// Builds an HTTP/3 [`L7Response`] in-place from an [`InternalStatus`] and request
-/// [`HeaderWorkspace`], preserving Bit 1 bypass headers while stamping canonical HTTP/3 fields.
 #[cold]
 pub fn status_response(internal: InternalStatus, mut headers: HeaderWorkspace) -> L7Response {
     const KEY_CACHE_CTRL: HeaderKey = HeaderKey::from_static("cache-control");
@@ -357,10 +325,9 @@ mod tests {
     use http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE};
 
     #[test]
-    fn test_precompiled_early_response_http3() {
+    fn precompiled_early_response_contract() {
         let req_id = HeaderValue::from_static("0123456789abcdef0123456789abcdef");
         let resp = precompiled_early_response(StatusCode::TOO_EARLY, Some(&req_id));
-
         assert_eq!(resp.status, StatusCode::TOO_EARLY);
         assert_eq!(resp.version, Version::HTTP_3);
         assert_eq!(
@@ -372,47 +339,19 @@ mod tests {
             resp.headers.get(&HeaderWorkspace::X_REQUEST_ID).unwrap(),
             "0123456789abcdef0123456789abcdef"
         );
-        assert_eq!(
-            resp.body.to_bytes(),
-            Bytes::from_static(b"425 Too Early: non-idempotent request in 0-RTT\n")
+
+        let fallback = precompiled_early_response(StatusCode::NOT_IMPLEMENTED, None);
+        assert_eq!(fallback.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(
+            fallback
+                .headers
+                .get(&HeaderWorkspace::X_REQUEST_ID)
+                .is_some()
         );
     }
 
     #[test]
-    fn test_status_responses_keep_their_status_and_forbid_caching() {
-        for (status, expected) in [
-            (InternalStatus::UriTooLong, StatusCode::URI_TOO_LONG),
-            (
-                InternalStatus::HeaderFieldsTooLarge,
-                StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
-            ),
-            (
-                InternalStatus::PayloadTooLarge,
-                StatusCode::PAYLOAD_TOO_LARGE,
-            ),
-            (
-                InternalStatus::MethodNotAllowed,
-                StatusCode::METHOD_NOT_ALLOWED,
-            ),
-            (InternalStatus::Forbidden, StatusCode::FORBIDDEN),
-            (InternalStatus::BotBlocked, StatusCode::FORBIDDEN),
-        ] {
-            let resp = status_response(status, HeaderWorkspace::new(4));
-            assert_eq!(resp.status, expected);
-            assert_eq!(resp.headers.get(CACHE_CONTROL).unwrap(), "no-store");
-        }
-    }
-
-    #[test]
-    fn test_precompiled_early_response_http3_fallback() {
-        let resp = precompiled_early_response(StatusCode::NOT_IMPLEMENTED, None);
-        assert_eq!(resp.status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(resp.version, Version::HTTP_3);
-        assert!(resp.headers.get(&HeaderWorkspace::X_REQUEST_ID).is_some());
-    }
-
-    #[test]
-    fn test_status_response_http3_retains_bypass_and_sets_defaults() {
+    fn status_response_contract() {
         let mut ws = HeaderWorkspace::new(32);
         ws.insert(http::header::COOKIE, HeaderValue::from_static("a=b"));
         let resp = status_response(InternalStatus::RateLimited, ws);

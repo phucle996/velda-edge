@@ -1,11 +1,3 @@
-//! DynamoDB table bootstrap (`schema.rs`) for `openai_token_quota`.
-//!
-//! ```text
-//!   ensure_table(&etp, timeout)
-//!     ├── DescribeTable(const DESCRIBE_BODY)
-//!     └── ResourceNotFoundException ──► CreateTable(const CREATE_BODY)
-//! ```
-
 use std::io::Error;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,7 +10,6 @@ use super::sigv4::{DynamoDbSigV4Signer, read_http1_response};
 const DESCRIBE_BODY: &[u8] = br#"{"TableName":"velda_openai_token_quota"}"#;
 const CREATE_BODY: &[u8] = br#"{"TableName":"velda_openai_token_quota","AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"}],"KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}],"BillingMode":"PAY_PER_REQUEST"}"#;
 
-/// Ensures `velda_openai_token_quota` exists in DynamoDB.
 pub async fn ensure_table(etp: &Arc<DynamoDbEtp>, io_timeout: Duration) -> Result<(), EtpError> {
     let now_unix = velda_core::clock::coarse_sec();
     let mut signer = DynamoDbSigV4Signer::new(&etp.config);

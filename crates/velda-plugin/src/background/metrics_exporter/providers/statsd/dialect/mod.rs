@@ -1,36 +1,26 @@
-//! StatsD Wire Protocol Dialects & Batch Serialization (`statsd_exporter::dialect`).
-//!
-//! Provides protocol implementations for Datadog DogStatsD (tag-based) and
-//! classic Etsy / Graphite StatsD (dot-notation), using pre-baked line skeletons
-//! and single-pass MTU packet chunking.
-
-pub mod dogstatsd;
-pub mod standard;
+mod dogstatsd;
+mod standard;
 
 use std::cell::RefCell;
 use std::str::FromStr;
 
-pub use dogstatsd::DogStatsdTemplate;
-pub use standard::StandardTemplate;
+use dogstatsd::DogStatsdTemplate;
+use standard::StandardTemplate;
 use velda_observability::MetricsSnapshot;
 
 use velda_core::lut::decimal::{
     fast_write_i64, fast_write_i64_slice, fast_write_u64, fast_write_u64_slice,
 };
 
-/// Supported StatsD wire line dialect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StatsdDialect {
-    /// Datadog DogStatsD dialect with tags (`metric:val|c|#tag:val`).
+pub(crate) enum StatsdDialect {
     DogStatsd,
-    /// Classic Etsy StatsD dialect with dot notation (`metric.tag_val:val|c`).
     Standard,
 }
 
 impl FromStr for StatsdDialect {
     type Err = String;
 
-    /// Strict, case-insensitive parse. Unknown values are rejected (no silent fallback).
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_ascii_lowercase().as_str() {
             "dogstatsd" => Ok(Self::DogStatsd),
@@ -42,9 +32,7 @@ impl FromStr for StatsdDialect {
     }
 }
 
-/// Reusable batch collector serializing and chunking metric lines into MTU-safe datagrams
-/// using Direct-to-Packet Single Pass serialization.
-pub struct StatsdBatchWriter<'a, F: FnMut(&[u8])> {
+struct StatsdBatchWriter<'a, F: FnMut(&[u8])> {
     packet_buffer: &'a mut Vec<u8>,
     max_packet_size: usize,
     on_packet: F,
@@ -53,8 +41,7 @@ pub struct StatsdBatchWriter<'a, F: FnMut(&[u8])> {
 }
 
 impl<'a, F: FnMut(&[u8])> StatsdBatchWriter<'a, F> {
-    /// Creates a new batch writer with the target packet buffer and flush callback.
-    pub fn new(packet_buffer: &'a mut Vec<u8>, max_packet_size: usize, on_packet: F) -> Self {
+    fn new(packet_buffer: &'a mut Vec<u8>, max_packet_size: usize, on_packet: F) -> Self {
         packet_buffer.clear();
         Self {
             packet_buffer,
@@ -65,24 +52,8 @@ impl<'a, F: FnMut(&[u8])> StatsdBatchWriter<'a, F> {
         }
     }
 
-    /// Appends a formatted line into the active packet buffer, flushing if MTU would be exceeded.
     #[inline(always)]
-    pub fn append_line(&mut self, line: &[u8]) {
-        if self.packet_buffer.len() + line.len() > self.max_packet_size
-            && !self.packet_buffer.is_empty()
-        {
-            (self.on_packet)(self.packet_buffer);
-            self.packet_buffer.clear();
-            self.packets_emitted += 1;
-        }
-        self.packet_buffer.extend_from_slice(line);
-        self.metrics_emitted += 1;
-    }
-
-    /// Appends an unsigned 64-bit integer metric line directly into the packet buffer (Direct-to-Packet Single Pass).
-    #[inline(always)]
-    pub fn append_metric_u64(&mut self, head: &[u8], val: u64, tail: &[u8]) {
-        // Fast path: if conservative max size fits into current MTU packet, write directly with 0 copies!
+    fn append_metric_u64(&mut self, head: &[u8], val: u64, tail: &[u8]) {
         if self.packet_buffer.len() + head.len() + 21 + tail.len() <= self.max_packet_size {
             self.packet_buffer.extend_from_slice(head);
             fast_write_u64(self.packet_buffer, val);
@@ -106,10 +77,8 @@ impl<'a, F: FnMut(&[u8])> StatsdBatchWriter<'a, F> {
         }
     }
 
-    /// Appends a signed 64-bit integer metric line directly into the packet buffer (Direct-to-Packet Single Pass).
     #[inline(always)]
-    pub fn append_metric_i64(&mut self, head: &[u8], val: i64, tail: &[u8]) {
-        // Fast path: conservative 22 bytes for signed i64 (sign + 20 digits)
+    fn append_metric_i64(&mut self, head: &[u8], val: i64, tail: &[u8]) {
         if self.packet_buffer.len() + head.len() + 22 + tail.len() <= self.max_packet_size {
             self.packet_buffer.extend_from_slice(head);
             fast_write_i64(self.packet_buffer, val);
@@ -133,23 +102,12 @@ impl<'a, F: FnMut(&[u8])> StatsdBatchWriter<'a, F> {
         }
     }
 
-    /// Flushes any remaining bytes in the packet buffer.
-    pub fn flush(&mut self) {
+    fn flush(&mut self) {
         if !self.packet_buffer.is_empty() {
             (self.on_packet)(self.packet_buffer);
             self.packet_buffer.clear();
             self.packets_emitted += 1;
         }
-    }
-
-    /// Returns total packets emitted.
-    pub fn packets_emitted(&self) -> usize {
-        self.packets_emitted
-    }
-
-    /// Returns total metric lines emitted.
-    pub fn metrics_emitted(&self) -> usize {
-        self.metrics_emitted
     }
 }
 
@@ -158,12 +116,8 @@ thread_local! {
     static STANDARD_CACHE: RefCell<Option<(String, StandardTemplate)>> = const { RefCell::new(None) };
 }
 
-/// Serializes all metrics from a [`MetricsSnapshot`] and emits them in MTU-safe packets.
-///
-/// Marked `#[inline(never)]` with `&mut dyn FnMut(&[u8])` so callers across modules/CGUs share
-/// one compiled formatter body instead of monomorphizing ~32k instructions per closure type.
 #[inline(never)]
-pub fn format_statsd_snapshot(
+pub(super) fn format_statsd_snapshot(
     snapshot: &MetricsSnapshot,
     prefix: &str,
     dialect: StatsdDialect,
@@ -185,7 +139,7 @@ pub fn format_statsd_snapshot(
             let mut writer = StatsdBatchWriter::new(packet_buf, max_packet_size, on_packet);
             template.format_with_writer(snapshot, &mut writer);
             writer.flush();
-            (writer.packets_emitted(), writer.metrics_emitted())
+            (writer.packets_emitted, writer.metrics_emitted)
         }),
         StatsdDialect::Standard => STANDARD_CACHE.with(|cell| {
             let mut borrowed = cell.borrow_mut();
@@ -200,7 +154,7 @@ pub fn format_statsd_snapshot(
             let mut writer = StatsdBatchWriter::new(packet_buf, max_packet_size, on_packet);
             template.format_with_writer(snapshot, &mut writer);
             writer.flush();
-            (writer.packets_emitted(), writer.metrics_emitted())
+            (writer.packets_emitted, writer.metrics_emitted)
         }),
     }
 }

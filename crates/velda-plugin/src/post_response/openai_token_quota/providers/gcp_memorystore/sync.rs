@@ -1,11 +1,3 @@
-//! GCP Memorystore Shadow Worker micro-quota synchronization loop (`sync.rs`).
-//!
-//! ```text
-//!   Notify / Interval / Shutdown
-//!         ├─► scan SharedUsageArena slots for (FLAG_NEEDS_REFILL | rem <= watermark)
-//!         └─► batch up to batch_users -> client::flush_batch()
-//! ```
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -19,7 +11,6 @@ use crate::post_response::openai_token_quota::local::{
 };
 use crate::post_response::openai_token_quota::providers::gcp_memorystore::client::flush_batch;
 
-/// Runs the cooperative GCP Memorystore micro-quota sync loop inside the Shadow Worker.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_quota_sync(
     plugin_id: String,

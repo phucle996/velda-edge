@@ -1,10 +1,6 @@
-//! Upstream HTTP/3 Client Header Processing and RFC 9114 Sanitization.
-
 pub use crate::headers::sanitize_headers;
 use velda_core::L7Request;
 
-/// Strips the port component from a host string (e.g., `example.com:8443` -> `example.com`,
-/// `[::1]:8443` -> `::1`).
 #[inline]
 pub fn strip_port(host: &str) -> &str {
     if let Some(stripped) = host.strip_prefix('[')
@@ -24,13 +20,6 @@ pub fn strip_port(host: &str) -> &str {
     }
 }
 
-/// Resolves the upstream TLS SNI / ServerName for an HTTP/3 outbound connection.
-///
-/// Precedence:
-/// 1. Explicit upstream configuration `explicit_sni` (e.g. from upstream TLS target_sni)
-/// 2. Request URI host (`req.uri.host()`)
-/// 3. Request `Host` header (stripping `:port` if present)
-/// 4. Target IP address string
 #[inline]
 pub fn resolve_sni<'a>(
     req: &'a L7Request,
@@ -63,7 +52,7 @@ mod tests {
     use velda_core::{Body, HeaderWorkspace};
 
     #[test]
-    fn test_strip_port() {
+    fn strip_port_cases() {
         assert_eq!(strip_port("example.com"), "example.com");
         assert_eq!(strip_port("example.com:8443"), "example.com");
         assert_eq!(strip_port("192.168.1.100"), "192.168.1.100");
@@ -74,10 +63,9 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_sni_precedence() {
+    fn resolve_sni_precedence() {
         let target_ip = velda_core::lut::ip::v4_to_u128(0x0A00_0001);
 
-        // 1. Explicit SNI overrides everything
         let req1 = L7Request::new(
             Method::GET,
             "https://uri-host.internal/api".parse::<Uri>().unwrap(),
@@ -94,10 +82,8 @@ mod tests {
             "explicit-backend.internal"
         );
 
-        // 2. URI host takes precedence when explicit SNI is None
         assert_eq!(resolve_sni(&req1, target_ip, None), "uri-host.internal");
 
-        // 3. Host header with port stripped takes precedence when URI host is absent
         let req2 = L7Request::new(
             Method::GET,
             "/api/v1/orders".parse::<Uri>().unwrap(),
@@ -114,7 +100,6 @@ mod tests {
         );
         assert_eq!(resolve_sni(&req2, target_ip, None), "my-service.internal");
 
-        // 4. Target IP fallback when no SNI, URI host, or Host header exists
         let req3 = L7Request::new(
             Method::GET,
             "/health".parse::<Uri>().unwrap(),

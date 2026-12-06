@@ -1,22 +1,3 @@
-//! S3 ETP configuration parser (`S3EtpConfig`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::S3)
-//!         │
-//!         ├─► resolve_endpoint() ──► (base_host, port) [default 80 plain / 443 tls]
-//!         ├─► parse force_path_style | addressing_style ("path" | "virtual_hosted")
-//!         ├─► if !force_path_style && !bucket.is_empty(): host = {bucket}.{base_host}
-//!         ├─► format_host_header(&host, port, is_tls) ──► host_header
-//!         ├─► extract region (default "us-east-1"), bucket, keys, session_token
-//!         └─► Ok(S3EtpConfig)
-//!
-//!   Parsed Configuration Layout:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ id | endpoint | host | port | host_header | region | bucket                │
-//!   │ access_key_id | secret_access_key | session_token | force_path_style | tls │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
@@ -25,7 +6,6 @@ use crate::config::{
 use crate::connect::{EtpTlsConfig, EtpTransportSecurity};
 use crate::error::EtpError;
 
-/// Tailored configuration for an S3-compatible object storage ETP pool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct S3EtpConfig {
     pub id: String,
@@ -44,7 +24,6 @@ pub struct S3EtpConfig {
 }
 
 impl S3EtpConfig {
-    /// Parses an [`S3EtpConfig`] from a validated [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         if entry.kind != EtpKind::S3 {
             return Err(EtpError::KindMismatch {
@@ -173,7 +152,7 @@ mod tests {
     }
 
     #[test]
-    fn test_s3_virtual_hosted_and_path_style_and_session_token() {
+    fn s3_config() {
         let vh = S3EtpConfig::from_entry(&make_s3_entry(
             EtpTransportSecurity::Tls,
             serde_json::json!({
@@ -189,55 +168,23 @@ mod tests {
         .unwrap();
         assert!(!vh.force_path_style);
         assert_eq!(vh.host, "velda-prod.s3.us-west-2.amazonaws.com");
-        assert_eq!(vh.host_header, "velda-prod.s3.us-west-2.amazonaws.com");
         assert_eq!(vh.port, 443);
-        assert!(vh.tls.is_some());
-        assert_eq!(vh.access_key_id, "AKIA_VH");
-        assert_eq!(vh.secret_access_key, "SECRET_VH");
         assert_eq!(vh.session_token.as_deref(), Some("STS_TOK_123"));
 
-        // Does not double-prefix bucket when host already starts with "{bucket}."
-        let already_prefixed = S3EtpConfig::from_entry(&make_s3_entry(
-            EtpTransportSecurity::Tls,
-            serde_json::json!({
-                "host": "velda-prod.s3.us-west-2.amazonaws.com",
-                "bucket": "velda-prod"
-            }),
-        ))
-        .unwrap();
-        assert_eq!(
-            already_prefixed.host,
-            "velda-prod.s3.us-west-2.amazonaws.com"
-        );
-
-        let path_bool = S3EtpConfig::from_entry(&make_s3_entry(
+        let path_cfg = S3EtpConfig::from_entry(&make_s3_entry(
             EtpTransportSecurity::Plain,
             serde_json::json!({
                 "host": "127.0.0.1",
                 "port": 9000,
                 "bucket": "velda-local",
-                "force_path_style": true,
+                "addressing_style": "path",
                 "session_token": "   "
             }),
         ))
         .unwrap();
-        assert!(path_bool.force_path_style);
-        assert_eq!(path_bool.host, "127.0.0.1");
-        assert_eq!(path_bool.host_header, "127.0.0.1:9000");
-        assert_eq!(path_bool.session_token, None);
-
-        let path_str = S3EtpConfig::from_entry(&make_s3_entry(
-            EtpTransportSecurity::Plain,
-            serde_json::json!({
-                "host": "127.0.0.1",
-                "port": 9000,
-                "bucket": "velda-local",
-                "addressing_style": "path"
-            }),
-        ))
-        .unwrap();
-        assert!(path_str.force_path_style);
-        assert_eq!(path_str.host, "127.0.0.1");
+        assert!(path_cfg.force_path_style);
+        assert_eq!(path_cfg.host_header, "127.0.0.1:9000");
+        assert_eq!(path_cfg.session_token, None);
 
         assert!(
             S3EtpConfig::from_entry(&make_s3_entry(

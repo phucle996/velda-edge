@@ -1,20 +1,10 @@
-//! Pure-Integer Quota Window Arithmetic (`api_metering::window`).
-//!
-//! ```text
-//! InlineWindowSlot (24B POD: a, b, c)
-//!   ├── FixedWindow   : epoch = now_sec / window_secs  | a=epoch, b=count
-//!   ├── SlidingWindow : bp = (elapsed * 10000) / secs  | a=epoch, b=curr, c=prev
-//!   └── TokenBucket   : refill = (dt_ns * limit) / sec | a=last_ns, b=nano_tokens
-//! ```
-
 use super::arena::{InlineWindowSlot, MAX_WINDOWS_PER_TIER};
 use super::config::{CompiledWindow, QuotaAlgorithm, QuotaWindowConfig};
 
-/// Fixed-point token scaling (1 request token = 1,000,000,000 nano-tokens).
-pub(crate) const NANO_TOKENS_PER_UNIT: u64 = 1_000_000_000;
+const NANO_TOKENS_PER_UNIT: u64 = 1_000_000_000;
 
 #[inline(always)]
-pub(crate) fn init_inline_windows(
+pub(super) fn init_inline_windows(
     slots: &mut [InlineWindowSlot; MAX_WINDOWS_PER_TIER],
     windows: &[CompiledWindow],
     now_sec: u64,
@@ -49,7 +39,7 @@ fn sliding_current_weight_bp(elapsed_in_window: u64, window_seconds: u64) -> u64
     }
 }
 
-pub(crate) fn peek_node_window_capacity(
+pub(super) fn peek_node_window_capacity(
     slot: &mut InlineWindowSlot,
     cfg: &QuotaWindowConfig,
     now_sec: u64,
@@ -150,11 +140,10 @@ pub(crate) fn peek_node_window_capacity(
     }
 }
 
-pub(crate) fn apply_node_window_lease(
+pub(super) fn apply_node_window_lease(
     slot: &mut InlineWindowSlot,
     cfg: &QuotaWindowConfig,
     now_sec: u64,
-    _elapsed_ns: u64,
     count: u64,
     grace_rem: &mut u32,
 ) -> (bool, u64) {

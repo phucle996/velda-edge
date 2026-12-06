@@ -1,15 +1,7 @@
-//! HTTP/1.1 protocol state transitions (`velda_http1::outcome`).
-//!
-//! ```text
-//!  Http1Outcome ──► internal_status() ──► InternalStatus::{BadRequest, PayloadTooLarge, HeaderFieldsTooLarge, UpstreamTimeout, UpstreamError}
-//!               └──► is_stale_connection() ──► Pool eviction / retry decision
-//! ```
-
 use std::fmt;
 
 use velda_core::InternalStatus;
 
-/// Outcome states encountered during HTTP/1.1 protocol processing.
 #[derive(Debug)]
 pub enum Http1Outcome {
     Io(std::io::Error),
@@ -29,8 +21,6 @@ pub enum Http1Outcome {
 }
 
 impl Http1Outcome {
-    /// Returns true if this outcome is caused by a closed or broken connection
-    /// (e.g. stale keep-alive connection race).
     pub fn is_stale_connection(&self) -> bool {
         match self {
             Http1Outcome::ConnectionClosed => true,
@@ -46,7 +36,6 @@ impl Http1Outcome {
         }
     }
 
-    /// Maps this HTTP/1.1 outcome to a canonical protocol-agnostic [`InternalStatus`].
     #[inline]
     pub fn internal_status(&self) -> InternalStatus {
         match self {

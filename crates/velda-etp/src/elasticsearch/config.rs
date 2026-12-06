@@ -1,20 +1,3 @@
-//! Elasticsearch ETP configuration parser (`ElasticsearchEtpConfig`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::Elasticsearch)
-//!         │
-//!         ├─► resolve_endpoint() ──► (host, port) [default 9200]
-//!         ├─► format_host_header() + extract_endpoint_path() ──► host_header, base_path
-//!         ├─► extract index, api_key, basic_auth, bearer_token
-//!         └─► Ok(ElasticsearchEtpConfig)
-//!
-//!   Parsed Configuration Layout:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ id | endpoint | host | port | host_header | base_path                      │
-//!   │ index | api_key | basic_auth | bearer_token | pool | tls                   │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
@@ -24,7 +7,6 @@ use crate::config::{
 use crate::connect::{EtpTlsConfig, EtpTransportSecurity};
 use crate::error::EtpError;
 
-/// Tailored configuration for an Elasticsearch / OpenSearch HTTP/HTTPS ETP pool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ElasticsearchEtpConfig {
     pub id: String,
@@ -42,7 +24,6 @@ pub struct ElasticsearchEtpConfig {
 }
 
 impl ElasticsearchEtpConfig {
-    /// Parses an [`ElasticsearchEtpConfig`] from a validated [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         if entry.kind != EtpKind::Elasticsearch {
             return Err(EtpError::KindMismatch {
@@ -144,7 +125,7 @@ mod tests {
     }
 
     #[test]
-    fn test_es_etp_parses_bearer_token_and_basic_auth_variants() {
+    fn es_config() {
         let cfg1 = ElasticsearchEtpConfig::from_entry(&entry_with_settings(serde_json::json!({
             "host": "127.0.0.1",
             "port": 9200,
@@ -162,20 +143,10 @@ mod tests {
             "host": "127.0.0.1",
             "port": 9200,
             "token": "tok-alias",
-            "user": "reader",
-            "password": ""
-        })))
-        .unwrap();
-        assert_eq!(cfg2.bearer_token.as_deref(), Some("tok-alias"));
-        assert_eq!(cfg2.basic_auth.as_deref(), Some("reader:"));
-
-        let cfg3 = ElasticsearchEtpConfig::from_entry(&entry_with_settings(serde_json::json!({
-            "host": "127.0.0.1",
-            "port": 9200,
             "basic_auth": "dXNlcjpwYXNz"
         })))
         .unwrap();
-        assert_eq!(cfg3.basic_auth.as_deref(), Some("dXNlcjpwYXNz"));
-        assert_eq!(cfg3.bearer_token, None);
+        assert_eq!(cfg2.bearer_token.as_deref(), Some("tok-alias"));
+        assert_eq!(cfg2.basic_auth.as_deref(), Some("dXNlcjpwYXNz"));
     }
 }

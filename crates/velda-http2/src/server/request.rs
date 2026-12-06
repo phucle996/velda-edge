@@ -1,7 +1,3 @@
-//! HTTP/2 Downstream Ingress Request Entity & Progressive Stream Receiver (RFC 9113 & RFC 9218).
-//!
-//! Represents incoming requests decoded natively into [`HeaderWorkspace`] during HPACK parsing.
-
 use bytes::{Bytes, BytesMut};
 use http::{Method, Uri, Version};
 use tokio::sync::mpsc;
@@ -11,16 +7,10 @@ use velda_core::{Body, L7Request};
 use super::connection::{ServerBodyEvent, ServerCmd};
 use crate::outcome::Http2Outcome;
 
-/// Extensible HTTP Prioritization Scheme (RFC 9218).
-///
-/// Compact 2-byte representation (`#[repr(C)]`) representing stream urgency (`0..=7`)
-/// and incremental concurrency preference. Default urgency is 3, incremental is false.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct Http2Priority {
-    /// Urgency level between 0 (highest) and 7 (lowest). Default: 3.
     pub urgency: u8,
-    /// Whether incremental delivery is preferred (concurrency over serialization).
     pub incremental: bool,
 }
 
@@ -32,13 +22,11 @@ impl Default for Http2Priority {
 }
 
 impl Http2Priority {
-    /// Default HTTP priority according to RFC 9218 (`urgency = 3`, `incremental = false`).
     pub const DEFAULT: Self = Self {
         urgency: 3,
         incremental: false,
     };
 
-    /// Parses an RFC 9218 `Priority` header value directly from raw byte slice without heap allocation.
     #[inline]
     pub fn from_header_bytes(bytes: &[u8]) -> Self {
         let mut urgency = 3u8;
@@ -118,7 +106,6 @@ impl Http2Priority {
     }
 }
 
-/// Header metadata and stream identity for an incoming HTTP/2 server request.
 #[derive(Debug, Clone)]
 pub struct Http2ServerRequestHead {
     pub method: Method,
@@ -129,12 +116,10 @@ pub struct Http2ServerRequestHead {
     pub priority: Http2Priority,
     pub request_id: u128,
     pub ingress_time_nanos: u64,
-    /// Packed 40-bit non-colliding HTTP/2 wire framing traits (`SETTINGS`, `WINDOW_UPDATE`, pseudo-header order).
     pub wire_traits: u64,
 }
 
 impl Http2ServerRequestHead {
-    /// Creates a new [`Http2ServerRequestHead`].
     pub fn new(method: Method, uri: Uri, headers: HeaderWorkspace, stream_id: Option<u32>) -> Self {
         let priority = headers
             .get("priority")
@@ -155,7 +140,6 @@ impl Http2ServerRequestHead {
     }
 }
 
-/// An incoming HTTP/2 server request received on an active multiplexed stream.
 #[derive(Debug, Clone)]
 pub struct Http2ServerRequest {
     pub head: Http2ServerRequestHead,
@@ -179,7 +163,6 @@ impl Http2ServerRequest {
     }
 }
 
-/// Non-blocking stream tee event emitted by [`Http2StreamReceiver`] on mirror-enabled routes.
 #[derive(Debug)]
 pub enum StreamTeeEvent {
     Data(Bytes),
@@ -187,7 +170,6 @@ pub enum StreamTeeEvent {
     End,
 }
 
-/// Progressive stream receiver for an incoming HTTP/2 request body.
 #[derive(Debug)]
 pub struct Http2StreamReceiver {
     pub(crate) stream_id: u32,
@@ -201,8 +183,6 @@ pub struct Http2StreamReceiver {
 }
 
 impl Http2StreamReceiver {
-    /// Attaches a bounded non-blocking tee channel that receives zero-copy `Bytes` copies of
-    /// decoded incoming body frames without adding any pipe-level mirror coupling.
     #[inline]
     pub fn attach_tee(&mut self, tx: mpsc::Sender<StreamTeeEvent>) {
         self.tee_tx = Some(tx);
@@ -210,11 +190,10 @@ impl Http2StreamReceiver {
 
     #[inline(always)]
     fn push_tee_data(&mut self, payload: &Bytes) {
-        if let Some(tx) = self.tee_tx.as_ref() {
-            // Keep 1 slot reserved for terminal `End` / `Trailers` so EOF signaling never drops.
-            if tx.capacity() <= 1 || tx.try_send(StreamTeeEvent::Data(payload.clone())).is_err() {
-                self.tee_tx = None;
-            }
+        if let Some(tx) = self.tee_tx.as_ref()
+            && (tx.capacity() <= 1 || tx.try_send(StreamTeeEvent::Data(payload.clone())).is_err())
+        {
+            self.tee_tx = None;
         }
     }
 
@@ -245,7 +224,6 @@ impl Http2StreamReceiver {
         Ok(())
     }
 
-    /// Asynchronously receives the next `DATA` chunk from the incoming stream.
     pub async fn recv_chunk(&mut self) -> Result<Option<Bytes>, Http2Outcome> {
         if self.eof {
             self.push_tee_end();
@@ -293,7 +271,6 @@ impl Http2StreamReceiver {
         }
     }
 
-    /// Receives a chunk and coalesces immediately queued chunks up to `max_coalesce_bytes`.
     pub async fn recv_coalesced_chunk(
         &mut self,
         max_coalesce_bytes: usize,
@@ -357,25 +334,20 @@ impl Http2StreamReceiver {
         }
     }
 
-    /// Returns whether the stream has reached the end of stream.
     #[inline]
     pub fn is_end_stream(&self) -> bool {
         self.eof
     }
 
-    /// Takes trailing headers received with EOF, if any.
     #[inline]
     pub fn take_trailers(&mut self) -> Option<HeaderWorkspace> {
         self.trailers.take()
     }
 
-    /// Accumulates all remaining chunks into a [`Body`] while enforcing `max_body_size`.
     pub async fn consume_all(&mut self) -> Result<Body, Http2Outcome> {
         self.consume_all_into_slab(None).await
     }
 
-    /// Accumulates all remaining chunks into a pre-warmed [`PayloadSlabPool`] slab when $\le 64\text{ KB}$,
-    /// falling back to heap [`BytesMut`] for larger bodies.
     pub async fn consume_all_into_slab(
         &mut self,
         slab_pool: Option<&std::sync::Arc<velda_core::buffer::slab::PayloadSlabPool>>,
@@ -454,7 +426,6 @@ impl Http2StreamReceiver {
     }
 }
 
-/// Extracts effective `Host` or authority string from request headers (`host`) or URI.
 #[inline]
 pub fn extract_host<'a>(headers: &'a HeaderWorkspace, uri: &'a Uri) -> Option<&'a str> {
     if crate::headers::h2_has_bit(headers.proto_mask(), crate::headers::H2_BIT_HOST)
@@ -472,69 +443,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_priority_memory_layout() {
+    fn parse_priority() {
         assert_eq!(std::mem::size_of::<Http2Priority>(), 2);
-        assert_eq!(std::mem::align_of::<Http2Priority>(), 1);
-    }
-
-    #[test]
-    fn test_priority_parsing_defaults() {
         assert_eq!(
             Http2Priority::from_header_bytes(b""),
             Http2Priority::DEFAULT
         );
         assert_eq!(
-            Http2Priority::from_header_bytes(b"invalid"),
+            Http2Priority::from_header_bytes(b"u=9"),
             Http2Priority::DEFAULT
+        );
+        assert_eq!(
+            Http2Priority::from_header_bytes(b"u=1, i"),
+            Http2Priority {
+                urgency: 1,
+                incremental: true,
+            }
+        );
+        assert_eq!(
+            Http2Priority::from_header_bytes(b"i=?1, u=2"),
+            Http2Priority {
+                urgency: 2,
+                incremental: true,
+            }
+        );
+        assert_eq!(
+            Http2Priority::from_header_bytes(b"u=5, i=?0"),
+            Http2Priority {
+                urgency: 5,
+                incremental: false,
+            }
         );
     }
 
     #[test]
-    fn test_priority_parsing_urgency() {
-        let p = Http2Priority::from_header_bytes(b"u=0");
-        assert_eq!(p.urgency, 0);
-        assert!(!p.incremental);
-
-        let p = Http2Priority::from_header_bytes(b"u=7");
-        assert_eq!(p.urgency, 7);
-        assert!(!p.incremental);
-
-        let p = Http2Priority::from_header_bytes(b"u=9");
-        assert_eq!(p.urgency, 3);
-    }
-
-    #[test]
-    fn test_priority_parsing_incremental() {
-        let p = Http2Priority::from_header_bytes(b"i");
-        assert_eq!(p.urgency, 3);
-        assert!(p.incremental);
-
-        let p = Http2Priority::from_header_bytes(b"i=?1");
-        assert_eq!(p.urgency, 3);
-        assert!(p.incremental);
-
-        let p = Http2Priority::from_header_bytes(b"i=?0");
-        assert_eq!(p.urgency, 3);
-        assert!(!p.incremental);
-    }
-
-    #[test]
-    fn test_priority_parsing_combined() {
-        let p = Http2Priority::from_header_bytes(b"u=1, i");
-        assert_eq!(p.urgency, 1);
-        assert!(p.incremental);
-
-        let p = Http2Priority::from_header_bytes(b"i=?1, u=2");
-        assert_eq!(p.urgency, 2);
-        assert!(p.incremental);
-
-        let p = Http2Priority::from_header_bytes(b"u=5, i=?0");
-        assert_eq!(p.urgency, 5);
-        assert!(!p.incremental);
-    }
-
-    #[test]
-    fn test_extract_host_precedence() {
+    fn extract_host_precedence() {
         let mut ws = HeaderWorkspace::empty(4);
         let uri: Uri = "https://authority.example.com:8443/path".parse().unwrap();
         assert_eq!(

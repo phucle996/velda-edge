@@ -1,12 +1,3 @@
-//! Single-Thread Performance, Latency & Zero-Allocation Benchmark Suite for velda-connection-pool.
-//!
-//! Stages:
-//! 1. Connection Pool Acquire (Hit vs Miss & 0-Heap-Allocation Verification)
-//! 2. RAII PoolLease Overhead & Auto-Drop Latency
-//! 3. Subpool LIFO Queue Depth Scaling (O(1) Verification across N = 10 .. 10,000)
-//! 4. Idle Connection Eviction Scaling (O(N) Verification across N = 100 .. 50,000)
-//! 5. Drain Matching Predicate Filtering (Selective Invalidation)
-
 mod common;
 
 use std::sync::Arc;
@@ -20,10 +11,6 @@ use velda_connection_pool::{
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator::new();
 
-// ============================================================================
-// Stage 1: Pool Hit vs Miss & Heap Allocation Verification
-// ============================================================================
-
 fn bench_acquire_hit_vs_miss() {
     println!("### 1. Connection Pool Acquire Hit vs Miss & Zero-Alloc Invariant\n");
 
@@ -32,10 +19,8 @@ fn bench_acquire_hit_vs_miss() {
     let addr = (velda_core::lut::ip::v4_to_u128(0x0a000001), 8080u16.to_be());
     let key = CompactPoolKey::tcp(addr.0, addr.1);
 
-    // Warm-up: insert reusable connection
     pool.release(&key, BenchResource::new(addr), true, false);
 
-    // 1. Measure Hit (acquire + release back)
     ALLOCATOR.reset();
     let start_hit = Instant::now();
     for _ in 0..iters {
@@ -46,7 +31,6 @@ fn bench_acquire_hit_vs_miss() {
     let elapsed_hit = start_hit.elapsed();
     let (_hit_allocs, _) = ALLOCATOR.snapshot();
 
-    // 2. Measure Miss (acquire non-existent key)
     let miss_key =
         CompactPoolKey::tcp(velda_core::lut::ip::v4_to_u128(0x0a000063), 9999u16.to_be());
     ALLOCATOR.reset();
@@ -93,10 +77,6 @@ fn bench_acquire_hit_vs_miss() {
     println!();
 }
 
-// ============================================================================
-// Stage 2: ConnectionProfile RAII Leases Overhead (Sequential, Exclusive, Multiplexed)
-// ============================================================================
-
 fn bench_lease_overhead() {
     println!("### 2. ConnectionProfile RAII Leases Overhead & Zero-Alloc Invariant\n");
 
@@ -126,7 +106,6 @@ fn bench_lease_overhead() {
     let prof_mux = ConnectionProfile::multiplexed(key_mux, Duration::from_secs(60), 10_000);
     let _mux_holder = pool.register_profile(&prof_mux, BenchResource::new(addr_mux));
 
-    // 1. Sequential Lease (HTTP/1.1 RAII auto-return to LIFO)
     ALLOCATOR.reset();
     let start_seq = Instant::now();
     for _ in 0..iters {
@@ -137,7 +116,6 @@ fn bench_lease_overhead() {
     let elapsed_seq = start_seq.elapsed();
     let (allocs_seq, _) = ALLOCATOR.snapshot();
 
-    // 2. Exclusive Lease (TCP explicit release with recycling)
     ALLOCATOR.reset();
     let start_excl = Instant::now();
     for _ in 0..iters {
@@ -149,7 +127,6 @@ fn bench_lease_overhead() {
     let elapsed_excl = start_excl.elapsed();
     let (allocs_excl, _) = ALLOCATOR.snapshot();
 
-    // 3. Multiplexed Stream Lease (HTTP/2 atomic stream checkout & drop)
     ALLOCATOR.reset();
     let start_mux = Instant::now();
     for _ in 0..iters {
@@ -160,7 +137,6 @@ fn bench_lease_overhead() {
     let elapsed_mux = start_mux.elapsed();
     let (allocs_mux, _) = ALLOCATOR.snapshot();
 
-    // 4. Raw SequentialLease (Baseline)
     ALLOCATOR.reset();
     let start_raw = Instant::now();
     for _ in 0..iters {
@@ -200,10 +176,6 @@ fn bench_lease_overhead() {
     print_row("Raw SequentialLease (Baseline)", elapsed_raw, allocs_raw);
     println!();
 }
-
-// ============================================================================
-// Stage 3: Subpool LIFO Queue Depth Scaling (O(1) Verification)
-// ============================================================================
 
 fn bench_subpool_depth_scaling() {
     println!("### 3. Subpool LIFO Queue Depth Scaling (O(1) Invariant)\n");
@@ -267,10 +239,6 @@ fn bench_subpool_depth_scaling() {
     println!();
 }
 
-// ============================================================================
-// Stage 4: Idle Connection Eviction Scaling (O(N) Verification)
-// ============================================================================
-
 fn bench_eviction_scaling() {
     println!("### 4. Idle Connection Eviction Sweep Scaling (O(N) Invariant)\n");
 
@@ -295,7 +263,6 @@ fn bench_eviction_scaling() {
         };
         let pool = PoolManager::<CompactPoolKey, BenchResource>::with_config(config);
 
-        // Populate count connections, half expired, half active
         for i in 0..count {
             let port = 8000 + (i % 2500) as u16;
             let addr = (velda_core::lut::ip::v4_to_u128(0x7F00_0001), port.to_be());
@@ -303,7 +270,6 @@ fn bench_eviction_scaling() {
 
             let mut conn = BenchResource::new(addr);
             if i % 2 == 0 {
-                // Expired: 120s ago
                 conn.last_used = Instant::now() - Duration::from_secs(120);
             }
             pool.release(&key, conn, true, false);
@@ -329,17 +295,12 @@ fn bench_eviction_scaling() {
     println!();
 }
 
-// ============================================================================
-// Stage 5: Drain Matching Predicate Filtering
-// ============================================================================
-
 fn bench_drain_matching() {
     println!("### 5. Drain Matching Predicate Invalidation Benchmark\n");
 
     let pool = PoolManager::<CompactPoolKey, BenchResource>::new();
     let total_conns = 10_000;
 
-    // Populate across 1,000 distinct endpoints
     for i in 0..total_conns {
         let port = 8000 + (i % 1000) as u16;
         let addr = (velda_core::lut::ip::v4_to_u128(0x7F00_0001), port.to_be());
@@ -353,7 +314,6 @@ fn bench_drain_matching() {
     );
     println!("|{:-<26}|{:-<16}|{:-<18}|{:-<16}|", "", "", "", "");
 
-    // 1. Drain 1 specific endpoint (out of 1000)
     let target_addr = (velda_core::lut::ip::v4_to_u128(0x7f000001), 8042u16.to_be());
     let start_single = Instant::now();
     let drained_single = pool.drain_matching(|k| (k.target_ip(), k.port_be) == target_addr);
@@ -366,7 +326,6 @@ fn bench_drain_matching() {
         pool.total_idle_conns()
     );
 
-    // 2. Drain all endpoints on ports 8000..8250 (25%)
     let start_quarter = Instant::now();
     let drained_quarter = pool.drain_matching(|k| u16::from_be(k.port_be) < 8250);
     let elapsed_quarter = start_quarter.elapsed();
@@ -378,7 +337,6 @@ fn bench_drain_matching() {
         pool.total_idle_conns()
     );
 
-    // 3. Drain all remaining
     let start_all = Instant::now();
     let drained_all = pool.drain_matching(|_| true);
     let elapsed_all = start_all.elapsed();
@@ -391,10 +349,6 @@ fn bench_drain_matching() {
     );
     println!();
 }
-
-// ============================================================================
-// Stage 6: Connection Reuse Multiplier & OS Handshake Savings
-// ============================================================================
 
 fn bench_connection_reuse_efficiency() {
     println!("### 6. Connection Reuse Multiplier & OS Handshake Savings\n");
@@ -421,7 +375,6 @@ fn bench_connection_reuse_efficiency() {
     for &volume in &traffic_volumes {
         pool.reset_stats();
         pool.clear();
-        // 1 initial connection established
         pool.release(&key, BenchResource::new(addr), true, false);
 
         for _ in 0..volume {

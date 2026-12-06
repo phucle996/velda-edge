@@ -1,12 +1,3 @@
-//! Auth0 ETP Keep-Alive HTTP Client (`providers::auth0::client`).
-//!
-//! ```text
-//!   Auth0Etp::acquire() ──► StreamLease (Keep-Alive; 1-shot reconnect() on stale socket)
-//!         ├─► Default: GET {path | /userinfo} w/ Authorization: Bearer <token>
-//!         └─► Custom `path` + creds: POST {path} (RFC 7662 form-encoded)
-//!               └─► Returns `(status, payload, used_rfc7662_post)`
-//! ```
-
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -20,8 +11,7 @@ use crate::error::PluginError;
 const DEFAULT_PATH: &str = "/userinfo";
 const MAX_RESP_BYTES: usize = 64 * 1024;
 
-/// Executes an Auth0 `/userinfo` GET or custom RFC 7662 POST request against [`Auth0Etp`].
-pub async fn request_raw(
+pub(super) async fn request_raw(
     auth0: &Auth0Etp,
     params: &IntrospectionCallParams,
     token: &str,

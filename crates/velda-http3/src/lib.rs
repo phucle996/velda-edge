@@ -1,17 +1,3 @@
-//! Crate `velda-http3`
-//!
-//! Dedicated high-performance Layer 7 HTTP/3 Protocol Engine for Velda Edge (RFC 9114).
-//!
-//! Architecture (Transparent Two-Way Ingress Model):
-//! - `server/`: Downstream Ingress (Gateway acting as H3 Server). Manages QUIC connection state
-//!   machine, packet ingestion, stream reassembly, and per-stream response transmission.
-//! - `client/`: Upstream Ingress (Gateway acting as H3 Client). Manages outbound request
-//!   framing, flow-controlled response ingestion, and backend QUIC connection reuse.
-//! - `pipe/`: Wire pipe modules for discrete streaming strategies (buffered, server stream, client stream, duplex).
-//! - `config`: Tunable parameters for QUIC transport, stream receive windows, and timeouts.
-//! - `outcome`: HTTP/3 protocol state transitions.
-//! - `proto/`: Sans-IO HTTP/3 protocol core (`frame`, `qpack`, `huffman`).
-
 pub mod client;
 pub mod config;
 pub mod headers;

@@ -1,5 +1,3 @@
-//! Pre-compiled load balancing algorithm variants supporting zero-vtable static dispatch.
-
 use velda_core::Endpoint;
 use velda_lb::{
     IpHash, LeastConnections, LoadBalancer, PowerOfTwoChoices, Random, RoundRobin,
@@ -7,21 +5,12 @@ use velda_lb::{
 };
 use velda_upstream::Upstream;
 
-/// Pre-compiled load balancing algorithm variants.
-///
-/// Dispatches statically via inline pattern matching without dynamic trait object overhead.
 pub enum LbAlgorithm {
-    /// [PRE-COMPILED]: Monotonic atomic counter round-robin selection.
     RoundRobin(RoundRobin),
-    /// [PRE-COMPILED]: Smooth weighted round-robin with thread-sharded state.
     WeightedRoundRobin(WeightedRoundRobin),
-    /// [PRE-COMPILED]: Lowest active connections selector reading zero-copy metrics slices.
     LeastConnections(LeastConnections),
-    /// [PRE-COMPILED]: Nanosecond thread-local XorShift64 PRNG uniform random selector.
     Random(Random),
-    /// [PRE-COMPILED]: Modulo FNV-1a IP/attribute hash deterministic selector.
     IpHash(IpHash),
-    /// [PRE-COMPILED]: Power-of-Two-Choices (P2C) bounded load balancing.
     PowerOfTwoChoices(PowerOfTwoChoices),
 }
 
@@ -53,12 +42,10 @@ impl LoadBalancer for LbAlgorithm {
 }
 
 impl LbAlgorithm {
-    /// Compiles declarative algorithm string into pre-compiled balancer variant.
     pub fn from_name(name: &str) -> Self {
         Self::from_name_with_capacity(name, 0)
     }
 
-    /// Compiles declarative algorithm string into workload-adaptive pre-compiled balancer variant.
     pub fn from_name_with_capacity(name: &str, endpoint_count: usize) -> Self {
         match name.trim().to_ascii_lowercase().as_str() {
             "least_connections" | "least_conn" => {
@@ -76,7 +63,6 @@ impl LbAlgorithm {
     }
 }
 
-/// Unified Edge upstream pipeline type backed by static LbAlgorithm.
 pub type EdgeUpstream = Upstream<LbAlgorithm>;
 
 #[cfg(test)]
@@ -84,46 +70,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_lb_algorithm_from_name_and_debug() {
-        let rr = LbAlgorithm::from_name("round_robin");
-        assert_eq!(format!("{rr:?}"), "RoundRobin");
+    fn lb_selection() {
+        let endpoints = vec![
+            Endpoint::from_v4([127, 0, 0, 1], 8081, 1),
+            Endpoint::from_v4([127, 0, 0, 1], 8082, 1),
+        ];
 
-        let lc = LbAlgorithm::from_name("least_connections");
-        assert_eq!(format!("{lc:?}"), "LeastConnections");
-
-        let rnd = LbAlgorithm::from_name("random");
-        assert_eq!(format!("{rnd:?}"), "Random");
-
-        let ip = LbAlgorithm::from_name("ip_hash");
-        assert_eq!(format!("{ip:?}"), "IpHash");
-
-        let wrr = LbAlgorithm::from_name("weighted_round_robin");
-        assert_eq!(format!("{wrr:?}"), "WeightedRoundRobin");
-
-        let p2c = LbAlgorithm::from_name("p2c");
-        assert_eq!(format!("{p2c:?}"), "PowerOfTwoChoices");
-
-        let default_fallback = LbAlgorithm::from_name("unknown_algorithm");
-        assert_eq!(format!("{default_fallback:?}"), "RoundRobin");
-    }
-
-    #[test]
-    fn test_lb_algorithm_selection() {
-        let ep1 = Endpoint::from_v4([127, 0, 0, 1], 8081, 1);
-        let ep2 = Endpoint::from_v4([127, 0, 0, 1], 8082, 1);
-        let endpoints = vec![ep1, ep2];
-
-        for name in &[
-            "round_robin",
-            "random",
-            "ip_hash",
-            "p2c",
-            "least_connections",
+        for (name, expected_debug) in [
+            ("round_robin", "RoundRobin"),
+            ("least_connections", "LeastConnections"),
+            ("random", "Random"),
+            ("ip_hash", "IpHash"),
+            ("weighted_round_robin", "WeightedRoundRobin"),
+            ("p2c", "PowerOfTwoChoices"),
+            ("unknown_algorithm", "RoundRobin"),
         ] {
-            let lb = LbAlgorithm::from_name(name);
-            let selected = lb.select_index(&endpoints, &SelectionContext::NONE);
-            assert!(selected.is_some());
-            assert!(selected.unwrap() < endpoints.len());
+            let lb = LbAlgorithm::from_name_with_capacity(name, endpoints.len());
+            assert_eq!(format!("{lb:?}"), expected_debug);
+            let idx = lb
+                .select_index(&endpoints, &SelectionContext::NONE)
+                .unwrap();
+            assert!(idx < endpoints.len());
         }
     }
 }

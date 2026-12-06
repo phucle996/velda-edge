@@ -1,5 +1,3 @@
-//! Shared test fixtures, memory tracking allocator, and mock generators for velda-edge benchmarks.
-
 #![allow(dead_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -23,10 +21,6 @@ use velda_sync::post_sync::upstream::{
     EndpointConfig, LoadBalancerConfig, UpstreamConfig, UpstreamProtocolConfig, UpstreamTimeouts,
     compile_upstreams_to_binary,
 };
-
-// ============================================================================
-// Memory Tracking Allocator
-// ============================================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AllocSnapshot {
@@ -87,12 +81,13 @@ impl CountingAllocator {
     }
 }
 
-#[allow(clippy::all)]
+// SAFETY: delegates directly to std::alloc::System with unchanged layout and pointer semantics.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         self.alloc_count.fetch_add(1, Ordering::Relaxed);
         self.bytes_allocated
             .fetch_add(layout.size() as u64, Ordering::Relaxed);
+        // SAFETY: caller upholds GlobalAlloc::alloc layout preconditions.
         unsafe { System.alloc(layout) }
     }
 
@@ -100,13 +95,10 @@ unsafe impl GlobalAlloc for CountingAllocator {
         self.dealloc_count.fetch_add(1, Ordering::Relaxed);
         self.bytes_deallocated
             .fetch_add(layout.size() as u64, Ordering::Relaxed);
+        // SAFETY: caller upholds GlobalAlloc::dealloc pointer and layout preconditions.
         unsafe { System.dealloc(ptr, layout) }
     }
 }
-
-// ============================================================================
-// Formatting Helpers
-// ============================================================================
 
 pub fn format_bytes(bytes: usize) -> String {
     if bytes < 1024 {
@@ -130,10 +122,6 @@ pub fn format_duration(d: Duration) -> String {
         format!("{:.2} s", d.as_secs_f64())
     }
 }
-
-// ============================================================================
-// Fast Deterministic PRNG for Benchmarks (Zero External Crate Dependencies)
-// ============================================================================
 
 pub struct FastRng {
     state: u64,
@@ -164,10 +152,6 @@ impl FastRng {
         (self.next_u64() as usize) % max
     }
 }
-
-// ============================================================================
-// Fixture Generators
-// ============================================================================
 
 pub fn build_mock_listeners(count: usize) -> Vec<ListenerConfig> {
     let mut listeners = Vec::with_capacity(count);

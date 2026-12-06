@@ -1,58 +1,36 @@
-//! Per-Core Multi-Level Arena & Node-Global 2-Tier Arena (`api_metering::arena`).
-//!
-//! ```text
-//!  Per-Core Lane[core_id] (0 cross-core bounce, lazy-init on first touch)
-//!  ├── Level 0 (tenant): Index(16B, (k+1)*4096B) ─► LocalRecord(128B) ─ bit0=1 ─┐
-//!  ├── Level 1 (team)  : Index(16B, (k+1)*4096B) ─► LocalRecord(128B) ─ bit0=1 ─┼─► leaf
-//!  └── Level 2 (user)  : Index(16B, (k+1)*4096B) ─► LocalRecord(128B) ─ bit0=0 ─┘
-//!
-//!  Refill / Sync on lease depletion -> Node-Global Shards[raw_hash & 63]
-//!  └── Index(16B, 4/cacheline) ─► AccountState(192B, wallet + windows + grace_budget)
-//! ```
-
 use std::alloc::{Layout, alloc_zeroed, dealloc, handle_alloc_error};
 use std::marker::PhantomData;
 use std::mem::{align_of, size_of};
 use std::ptr::NonNull;
 
-/// Standard 4 KiB page-alignment quantum for contiguous user-space jemalloc extents.
-pub const PAGE_SIZE: usize = 4096;
+const PAGE_SIZE: usize = 4096;
 
-/// Maximum inline metering windows per tier (`192B` slot fits 4 windows inline without heap alloc).
 pub const MAX_WINDOWS_PER_TIER: usize = 4;
 
-/// Maximum hierarchical account levels (`Level 0 = tenant`, `Level 1 = team`, `Level 2 = user`).
-pub const MAX_HIERARCHY_LEVELS: usize = 3;
+pub(super) const MAX_HIERARCHY_LEVELS: usize = 3;
 
-/// Maximum tracked accounts per shard (power of 2; ~2M accounts across 64 shards).
-pub const MAX_ACCOUNTS_PER_SHARD: usize = 32_768;
+const MAX_ACCOUNTS_PER_SHARD: usize = 32_768;
 
-/// Maximum accounts tracked per core per level before CLOCK eviction.
 const INITIAL_RECORD_SLOTS: usize = 64;
 const INITIAL_LANE_RECORD_SLOTS: usize = 64;
 
-/// Sentinel `key` indicating an unused table slot.
-pub const SLOT_EMPTY: u64 = 0;
+const SLOT_EMPTY: u64 = 0;
 
-/// Sentinel `key` indicating a lazily reclaimed tombstone slot.
-pub const SLOT_TOMBSTONE: u64 = 1;
+const SLOT_TOMBSTONE: u64 = 1;
 
-/// Bounded CLOCK probe step limit when a shard hits `MAX_ACCOUNTS_PER_SHARD`.
 const MAX_CLOCK_EVICTION_PROBES: usize = 64;
 
-/// 16-byte probe slot (4 slots fit in one 64-byte L1 cache line).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct AccountIndexSlot {
-    pub key: u64,
-    pub record_idx: u32,
-    pub clock_ref: u8,
-    pub _pad: [u8; 3],
+struct AccountIndexSlot {
+    key: u64,
+    record_idx: u32,
+    clock_ref: u8,
+    _pad: [u8; 3],
 }
 
 const _: () = assert!(size_of::<AccountIndexSlot>() == 16);
 
-/// Compact inline state for a single quota window (24 bytes exact, POD, `alloc_zeroed`-safe).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InlineWindowSlot {
@@ -63,7 +41,6 @@ pub struct InlineWindowSlot {
 
 const _: () = assert!(size_of::<InlineWindowSlot>() == 24);
 
-/// Node-global authoritative account state (`192B` = 3 cache lines, `#[repr(C, align(64))]`).
 #[repr(C, align(64))]
 #[derive(Debug, Clone, Copy)]
 pub struct AccountState {
@@ -83,40 +60,40 @@ pub struct AccountState {
 const _: () = assert!(size_of::<AccountState>() == 192);
 const _: () = assert!(align_of::<AccountState>() == 64);
 
-/// Per-core local lease record (`128B` = 2 cache lines, zero Mutex / zero cross-core MESI).
 #[repr(C, align(64))]
 #[derive(Debug, Clone, Copy)]
-pub struct LocalAccountRecord {
-    pub tagged_key: u64,
-    pub raw_hash: u64,
-    pub tier_fingerprint: u64,
-    pub reconcile_epoch: u32,
-    pub window_count: u8,
-    pub _pad0: [u8; 3],
-    pub local_credits_lease: i64,
-    pub local_balance_snapshot: i64,
-    pub local_credits_spent_unflushed: i64,
-    pub local_window_lease: [u32; MAX_WINDOWS_PER_TIER],
-    pub local_window_epoch: [u64; MAX_WINDOWS_PER_TIER],
-    pub local_window_rem_hint: [u32; MAX_WINDOWS_PER_TIER],
+pub(super) struct LocalAccountRecord {
+    pub(super) tagged_key: u64,
+    pub(super) raw_hash: u64,
+    pub(super) tier_fingerprint: u64,
+    pub(super) reconcile_epoch: u32,
+    pub(super) window_count: u8,
+    pub(super) _pad0: [u8; 3],
+    pub(super) local_credits_lease: i64,
+    pub(super) local_balance_snapshot: i64,
+    pub(super) local_credits_spent_unflushed: i64,
+    pub(super) local_window_lease: [u32; MAX_WINDOWS_PER_TIER],
+    pub(super) local_window_epoch: [u64; MAX_WINDOWS_PER_TIER],
+    pub(super) local_window_rem_hint: [u32; MAX_WINDOWS_PER_TIER],
 }
 
 const _: () = assert!(size_of::<LocalAccountRecord>() == 128);
 const _: () = assert!(align_of::<LocalAccountRecord>() == 64);
 
-/// Contiguous `(k + 1) * 4096`-byte allocation aligned to `4096` bytes (`+1` slack page avoids early lazy alloc).
-pub(crate) struct PageSlab<T> {
+struct PageSlab<T> {
     ptr: NonNull<u8>,
     byte_size: usize,
     cap: usize,
     _marker: PhantomData<T>,
 }
 
+// SAFETY: `PageSlab<T>` exclusively owns its backing allocation, mirroring `Box<[T]>`.
 unsafe impl<T: Send> Send for PageSlab<T> {}
+// SAFETY: Shared references only allow immutable reads of owned `T: Sync` elements.
 unsafe impl<T: Sync> Sync for PageSlab<T> {}
 
 impl<T> PageSlab<T> {
-    pub(crate) fn with_slack_page(min_elems: usize) -> Self {
+    fn with_slack_page(min_elems: usize) -> Self {
         assert!(size_of::<T>() > 0);
         assert!(align_of::<T>() <= PAGE_SIZE);
 
@@ -124,7 +101,6 @@ impl<T> PageSlab<T> {
             .max(1)
             .checked_mul(size_of::<T>())
             .expect("PageSlab byte size overflow");
-        // Allocate (k + 1) * 4096 bytes so slack capacity avoids immediate lazy realloc.
         let pages = min_bytes.div_ceil(PAGE_SIZE).saturating_add(1);
         let byte_size = pages
             .checked_mul(PAGE_SIZE)
@@ -132,6 +108,7 @@ impl<T> PageSlab<T> {
         let layout =
             Layout::from_size_align(byte_size, PAGE_SIZE).expect("Invalid PageSlab layout");
 
+        // SAFETY: `byte_size` is nonzero (`>= 2 * PAGE_SIZE`) and `PAGE_SIZE` is a power of two.
         let raw = unsafe { alloc_zeroed(layout) };
         let ptr = NonNull::new(raw).unwrap_or_else(|| handle_alloc_error(layout));
 
@@ -144,12 +121,14 @@ impl<T> PageSlab<T> {
     }
 
     #[inline(always)]
-    pub(crate) fn as_slice(&self) -> &[T] {
+    fn as_slice(&self) -> &[T] {
+        // SAFETY: `self.ptr` is page-aligned (`>= align_of::<T>()`) and points to `self.cap` zero-initialized `T` values.
         unsafe { std::slice::from_raw_parts(self.ptr.as_ptr() as *const T, self.cap) }
     }
 
     #[inline(always)]
-    pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
+    fn as_mut_slice(&mut self) -> &mut [T] {
+        // SAFETY: `&mut self` guarantees exclusive access to the `self.cap` initialized `T` values.
         unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr() as *mut T, self.cap) }
     }
 }
@@ -158,14 +137,14 @@ impl<T> Drop for PageSlab<T> {
     fn drop(&mut self) {
         let layout = Layout::from_size_align(self.byte_size, PAGE_SIZE)
             .expect("Invalid PageSlab drop layout");
+        // SAFETY: `self.ptr` was allocated via `alloc_zeroed` with the identical `(self.byte_size, PAGE_SIZE)` layout.
         unsafe {
             dealloc(self.ptr.as_ptr(), layout);
         }
     }
 }
 
-/// 2-tier Node-Global shard container (`16B` index + dense `192B` `AccountState`).
-pub(crate) struct ShardArena {
+pub(super) struct ShardArena {
     index: PageSlab<AccountIndexSlot>,
     records: PageSlab<AccountState>,
     index_cap: usize,
@@ -178,7 +157,7 @@ pub(crate) struct ShardArena {
 }
 
 impl ShardArena {
-    pub(crate) fn new() -> Self {
+    pub(super) fn new() -> Self {
         let record_cap = INITIAL_RECORD_SLOTS;
         let index_cap = record_cap * 2;
         debug_assert!(index_cap.is_power_of_two());
@@ -201,14 +180,16 @@ impl ShardArena {
     }
 
     #[inline(always)]
-    pub(crate) fn get_mut(&mut self, account_hash: u64) -> Option<&mut AccountState> {
+    pub(super) fn get_mut(&mut self, account_hash: u64) -> Option<&mut AccountState> {
         debug_assert!(account_hash >= 2);
         let mut idx = self.start_slot(account_hash);
         let index_slots = self.index.as_slice();
         for _ in 0..self.index_cap {
+            // SAFETY: `idx` is masked by `self.index_mask = self.index_cap - 1 < index_slots.len()`.
             let slot = unsafe { index_slots.get_unchecked(idx) };
             if slot.key == account_hash {
                 let ridx = slot.record_idx as usize;
+                // SAFETY: Every live index slot stores `record_idx < self.record_cap <= self.records.cap`.
                 return Some(unsafe { self.records.as_mut_slice().get_unchecked_mut(ridx) });
             }
             if slot.key == SLOT_EMPTY {
@@ -220,7 +201,7 @@ impl ShardArena {
     }
 
     #[inline(always)]
-    pub(crate) fn get_or_insert_slot(
+    pub(super) fn get_or_insert_slot(
         &mut self,
         account_hash: u64,
         inactivity_ttl_sec: u64,
@@ -228,6 +209,7 @@ impl ShardArena {
     ) -> (&mut AccountState, bool) {
         debug_assert!(account_hash >= 2);
         match self.find_index_slot(account_hash) {
+            // SAFETY: `find_index_slot` returns `idx_pos < self.index_cap` and `record_idx < self.record_cap`.
             Ok((idx_pos, record_idx)) => unsafe {
                 self.index
                     .as_mut_slice()
@@ -251,6 +233,7 @@ impl ShardArena {
         let slots = self.index.as_slice();
 
         for _ in 0..self.index_cap {
+            // SAFETY: `idx` is masked by `self.index_mask = self.index_cap - 1 < slots.len()`.
             let slot = unsafe { slots.get_unchecked(idx) };
             if slot.key == account_hash {
                 return Ok((idx, slot.record_idx as usize));
@@ -285,13 +268,11 @@ impl ShardArena {
             } else {
                 let (evicted_idx, ridx) = self.evict_one_clock_slot(inactivity_ttl_sec, now_sec);
                 let target_idx = insert_idx.unwrap_or(evicted_idx);
+                let idx_slice = self.index.as_mut_slice();
                 if target_idx != evicted_idx {
-                    unsafe {
-                        self.index.as_mut_slice().get_unchecked_mut(evicted_idx).key =
-                            SLOT_TOMBSTONE;
-                    }
+                    idx_slice[evicted_idx].key = SLOT_TOMBSTONE;
                 }
-                let slot = unsafe { self.index.as_mut_slice().get_unchecked_mut(target_idx) };
+                let slot = &mut idx_slice[target_idx];
                 if slot.key == SLOT_EMPTY {
                     self.occupied_len += 1;
                 }
@@ -300,7 +281,7 @@ impl ShardArena {
                 slot.clock_ref = 1;
                 self.live_len += 1;
 
-                let rec = unsafe { self.records.as_mut_slice().get_unchecked_mut(ridx) };
+                let rec = &mut self.records.as_mut_slice()[ridx];
                 rec.account_hash = account_hash;
                 return (rec, true);
             }
@@ -326,7 +307,7 @@ impl ShardArena {
             r
         };
 
-        let slot = unsafe { self.index.as_mut_slice().get_unchecked_mut(target_idx) };
+        let slot = &mut self.index.as_mut_slice()[target_idx];
         if slot.key == SLOT_EMPTY {
             self.occupied_len += 1;
         }
@@ -335,7 +316,7 @@ impl ShardArena {
         slot.clock_ref = 1;
         self.live_len += 1;
 
-        let rec = unsafe { self.records.as_mut_slice().get_unchecked_mut(ridx) };
+        let rec = &mut self.records.as_mut_slice()[ridx];
         rec.account_hash = account_hash;
         (rec, true)
     }
@@ -347,10 +328,9 @@ impl ShardArena {
         let idx_slice = self.index.as_mut_slice();
         let rec_slice = self.records.as_mut_slice();
 
-        for i in 0..self.index_cap {
-            let slot = unsafe { idx_slice.get_unchecked_mut(i) };
+        for slot in &mut idx_slice[..self.index_cap] {
             if slot.key >= 2 {
-                let rec = unsafe { rec_slice.get_unchecked_mut(slot.record_idx as usize) };
+                let rec = &mut rec_slice[slot.record_idx as usize];
                 if now_sec.saturating_sub(rec.last_access_sec) >= inactivity_ttl_sec {
                     slot.key = SLOT_TOMBSTONE;
                     rec.account_hash = SLOT_TOMBSTONE;
@@ -375,17 +355,13 @@ impl ShardArena {
         let new_rec_slice = new_records.as_mut_slice();
         let mut new_live = 0usize;
 
-        for i in 0..self.index_cap {
-            let old_idx = unsafe { idx_slice.get_unchecked(i) };
+        for old_idx in &idx_slice[..self.index_cap] {
             if old_idx.key >= 2 && new_live < next_record_cap {
-                let old_rec = unsafe { rec_slice.get_unchecked(old_idx.record_idx as usize) };
-                unsafe {
-                    *new_rec_slice.get_unchecked_mut(new_live) = *old_rec;
-                }
+                new_rec_slice[new_live] = rec_slice[old_idx.record_idx as usize];
 
                 let mut pos = ((old_idx.key >> 6) as usize) & next_mask;
                 for _ in 0..next_index_cap {
-                    let dst = unsafe { new_idx_slice.get_unchecked_mut(pos) };
+                    let dst = &mut new_idx_slice[pos];
                     if dst.key == SLOT_EMPTY {
                         dst.key = old_idx.key;
                         dst.record_idx = new_live as u32;
@@ -421,11 +397,11 @@ impl ShardArena {
         for _ in 0..MAX_CLOCK_EVICTION_PROBES.min(cap) {
             let pos = self.clock_hand & self.index_mask;
             self.clock_hand = (self.clock_hand + 1) & self.index_mask;
-            let slot = unsafe { idx_slots.get_unchecked_mut(pos) };
+            let slot = &mut idx_slots[pos];
 
             if slot.key >= 2 {
                 let ridx = slot.record_idx as usize;
-                let rec = unsafe { rec_slots.get_unchecked_mut(ridx) };
+                let rec = &mut rec_slots[ridx];
                 if now_sec.saturating_sub(rec.last_access_sec) >= inactivity_ttl_sec
                     || slot.clock_ref == 0
                 {
@@ -440,26 +416,22 @@ impl ShardArena {
             }
         }
 
-        let slot = unsafe { idx_slots.get_unchecked_mut(fallback_idx) };
+        let slot = &mut idx_slots[fallback_idx];
         if slot.key >= 2 {
             let ridx = slot.record_idx as usize;
             slot.key = SLOT_TOMBSTONE;
-            unsafe {
-                rec_slots.get_unchecked_mut(ridx).account_hash = SLOT_TOMBSTONE;
-            }
+            rec_slots[ridx].account_hash = SLOT_TOMBSTONE;
             self.live_len = self.live_len.saturating_sub(1);
             return (fallback_idx, ridx);
         }
 
         for i in 0..cap {
             let pos = (self.clock_hand + i) & self.index_mask;
-            let s = unsafe { idx_slots.get_unchecked_mut(pos) };
+            let s = &mut idx_slots[pos];
             if s.key >= 2 {
                 let ridx = s.record_idx as usize;
                 s.key = SLOT_TOMBSTONE;
-                unsafe {
-                    rec_slots.get_unchecked_mut(ridx).account_hash = SLOT_TOMBSTONE;
-                }
+                rec_slots[ridx].account_hash = SLOT_TOMBSTONE;
                 self.live_len = self.live_len.saturating_sub(1);
                 return (pos, ridx);
             }
@@ -469,7 +441,8 @@ impl ShardArena {
     }
 
     #[inline(always)]
-    pub(crate) fn records_mut(&mut self) -> &mut [AccountState] {
+    pub(super) fn records_mut(&mut self) -> &mut [AccountState] {
+        // SAFETY: `self.next_record_idx <= self.record_cap <= self.records.cap` is maintained by all inserts/resizes.
         unsafe {
             self.records
                 .as_mut_slice()
@@ -478,8 +451,7 @@ impl ShardArena {
     }
 }
 
-/// Independent `(k + 1) * 4096 B` arena for one hierarchy level inside a single core lane.
-pub(crate) struct LevelArena {
+pub(super) struct LevelArena {
     index: PageSlab<AccountIndexSlot>,
     records: PageSlab<LocalAccountRecord>,
     index_cap: usize,
@@ -491,7 +463,7 @@ pub(crate) struct LevelArena {
 }
 
 impl LevelArena {
-    pub(crate) fn new() -> Self {
+    pub(super) fn new() -> Self {
         let record_cap = INITIAL_LANE_RECORD_SLOTS;
         let index_cap = record_cap * 2;
         Self {
@@ -511,18 +483,16 @@ impl LevelArena {
         ((tagged_key >> 1) as usize) & self.index_mask
     }
 
-    /// Direct O(1) mutable access to a `LocalAccountRecord` by its slab index from Phase 1.
     #[inline(always)]
-    pub(crate) fn record_mut_by_idx(
+    pub(super) fn record_mut_by_idx(
         &mut self,
         record_idx: usize,
     ) -> Option<&mut LocalAccountRecord> {
         self.records.as_mut_slice().get_mut(record_idx)
     }
 
-    /// Probes 16B index (matching `tagged_key`), then jumps directly to `LocalAccountRecord`.
     #[inline(always)]
-    pub(crate) fn get_or_insert_local(
+    pub(super) fn get_or_insert_local(
         &mut self,
         tagged_key: u64,
         raw_hash: u64,
@@ -533,9 +503,11 @@ impl LevelArena {
         let slots = self.index.as_slice();
 
         for _ in 0..self.index_cap {
+            // SAFETY: `idx` is masked by `self.index_mask = self.index_cap - 1 < slots.len()`.
             let slot = unsafe { slots.get_unchecked(idx) };
             if slot.key == tagged_key {
                 let ridx = slot.record_idx as usize;
+                // SAFETY: `idx < self.index_cap` and live slots always hold `ridx < self.record_cap <= self.records.cap`.
                 unsafe {
                     self.index.as_mut_slice().get_unchecked_mut(idx).clock_ref = 1;
                     return (
@@ -576,14 +548,14 @@ impl LevelArena {
             } else {
                 let (ev_idx, ridx) = self.evict_local_clock();
                 let target_idx = insert_idx.unwrap_or(ev_idx);
-                let slot = unsafe { self.index.as_mut_slice().get_unchecked_mut(target_idx) };
+                let slot = &mut self.index.as_mut_slice()[target_idx];
                 if slot.key == SLOT_EMPTY {
                     self.occupied_len += 1;
                 }
                 slot.key = tagged_key;
                 slot.record_idx = ridx as u32;
                 slot.clock_ref = 1;
-                let rec = unsafe { self.records.as_mut_slice().get_unchecked_mut(ridx) };
+                let rec = &mut self.records.as_mut_slice()[ridx];
                 *rec = zero_local_record(tagged_key, raw_hash);
                 return (ridx, rec, true);
             }
@@ -599,14 +571,14 @@ impl LevelArena {
             r
         };
 
-        let slot = unsafe { self.index.as_mut_slice().get_unchecked_mut(target_idx) };
+        let slot = &mut self.index.as_mut_slice()[target_idx];
         if slot.key == SLOT_EMPTY {
             self.occupied_len += 1;
         }
         slot.key = tagged_key;
         slot.record_idx = ridx as u32;
         slot.clock_ref = 1;
-        let rec = unsafe { self.records.as_mut_slice().get_unchecked_mut(ridx) };
+        let rec = &mut self.records.as_mut_slice()[ridx];
         *rec = zero_local_record(tagged_key, raw_hash);
         (ridx, rec, true)
     }
@@ -615,8 +587,7 @@ impl LevelArena {
         let mut idx = self.start_slot(tagged_key);
         let slots = self.index.as_slice();
         for _ in 0..self.index_cap {
-            let slot = unsafe { slots.get_unchecked(idx) };
-            if slot.key < 2 {
+            if slots[idx].key < 2 {
                 return Some(idx);
             }
             idx = (idx + 1) & self.index_mask;
@@ -639,16 +610,12 @@ impl LevelArena {
         let new_rec_slice = new_records.as_mut_slice();
         let mut new_live = 0usize;
 
-        for i in 0..self.index_cap {
-            let old_idx = unsafe { idx_slice.get_unchecked(i) };
+        for old_idx in &idx_slice[..self.index_cap] {
             if old_idx.key >= 2 && new_live < next_record_cap {
-                let old_rec = unsafe { rec_slice.get_unchecked(old_idx.record_idx as usize) };
-                unsafe {
-                    *new_rec_slice.get_unchecked_mut(new_live) = *old_rec;
-                }
+                new_rec_slice[new_live] = rec_slice[old_idx.record_idx as usize];
                 let mut pos = ((old_idx.key >> 1) as usize) & next_mask;
                 for _ in 0..next_index_cap {
-                    let dst = unsafe { new_idx_slice.get_unchecked_mut(pos) };
+                    let dst = &mut new_idx_slice[pos];
                     if dst.key == SLOT_EMPTY {
                         dst.key = old_idx.key;
                         dst.record_idx = new_live as u32;
@@ -682,7 +649,7 @@ impl LevelArena {
         for _ in 0..MAX_CLOCK_EVICTION_PROBES.min(cap) {
             let pos = self.clock_hand & self.index_mask;
             self.clock_hand = (self.clock_hand + 1) & self.index_mask;
-            let slot = unsafe { idx_slots.get_unchecked_mut(pos) };
+            let slot = &mut idx_slots[pos];
             if slot.key >= 2 {
                 let ridx = slot.record_idx as usize;
                 if slot.clock_ref == 0 {
@@ -695,7 +662,7 @@ impl LevelArena {
             }
         }
 
-        let s = unsafe { idx_slots.get_unchecked_mut(fallback_idx) };
+        let s = &mut idx_slots[fallback_idx];
         if s.key >= 2 {
             let ridx = s.record_idx as usize;
             s.key = SLOT_TOMBSTONE;
@@ -705,7 +672,8 @@ impl LevelArena {
     }
 
     #[inline(always)]
-    pub(crate) fn records_mut(&mut self) -> &mut [LocalAccountRecord] {
+    pub(super) fn records_mut(&mut self) -> &mut [LocalAccountRecord] {
+        // SAFETY: `self.next_record_idx <= self.record_cap <= self.records.cap` is maintained by all inserts/resizes.
         unsafe {
             self.records
                 .as_mut_slice()
@@ -732,20 +700,19 @@ fn zero_local_record(tagged_key: u64, raw_hash: u64) -> LocalAccountRecord {
     }
 }
 
-/// Per-core lane holding up to `MAX_HIERARCHY_LEVELS` non-contiguous `(k+1)*4096B` regions.
-pub(crate) struct LaneArena {
-    pub(crate) levels: [Option<LevelArena>; MAX_HIERARCHY_LEVELS],
+pub(super) struct LaneArena {
+    pub(super) levels: [Option<LevelArena>; MAX_HIERARCHY_LEVELS],
 }
 
 impl LaneArena {
-    pub(crate) const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             levels: [None, None, None],
         }
     }
 
     #[inline(always)]
-    pub(crate) fn level_mut(&mut self, level: usize) -> &mut LevelArena {
+    pub(super) fn level_mut(&mut self, level: usize) -> &mut LevelArena {
         self.levels[level].get_or_insert_with(LevelArena::new)
     }
 }

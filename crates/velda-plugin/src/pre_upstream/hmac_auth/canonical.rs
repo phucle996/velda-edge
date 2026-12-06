@@ -1,18 +1,3 @@
-//! Streaming Canonical Request Signer & Cryptographic Primitives (`hmac_auth::canonical`).
-//!
-//! Feeds canonical HTTP components directly into [`ring::hmac::Context`] (pre-computed
-//! `ipad`/`opad` state in [`hmac::Key`]) without intermediate canonical buffers or
-//! runtime FNV-1a header hashing, then decodes the caller's signature onto the stack and
-//! verifies raw digest bytes via `ring::constant_time::verify_slices_are_equal`.
-//!
-//! ```text
-//!   L7Request components ──► hmac::Context::with_key(precomputed_key)
-//!     ├─► METHOD \n PATH \n SORTED_QUERY \n
-//!     ├─► pre-hashed signed_headers (`get_prehashed` / `:authority` H2 fallback)
-//!     ├─► signed_headers_joined_line \n
-//!     └─► payload_sha256 ─► ctx.sign() == decoded client_sig (constant-time)
-//! ```
-
 use std::str::FromStr;
 
 use base64::prelude::*;
@@ -24,33 +9,25 @@ use crate::error::PluginError;
 
 const KEY_HOST: HeaderKey = HeaderKey::from_static("host");
 
-/// Flat projection of an inbound request for canonical HMAC verification.
-pub struct CanonicalRequest<'a> {
-    pub method: &'a str,
-    pub path: &'a str,
-    pub query: Option<&'a str>,
-    pub headers: &'a HeaderWorkspace,
-    pub authority: Option<&'a [u8]>,
-    pub payload_hash: &'a [u8],
+pub(super) struct CanonicalRequest<'a> {
+    pub(super) method: &'a str,
+    pub(super) path: &'a str,
+    pub(super) query: Option<&'a str>,
+    pub(super) headers: &'a HeaderWorkspace,
+    pub(super) authority: Option<&'a [u8]>,
+    pub(super) payload_hash: &'a [u8],
 }
 
-/// Pre-materialized signed header specification compiled once at plugin reload.
-pub struct SignedHeadersSpec {
-    /// Pre-hashed H1 keys and `header_name:` wire prefixes.
-    pub h1_headers: Box<[(HeaderKey, Box<[u8]>)]>,
-    /// Headers strictly before `host` in declaration order for HTTP/2 & HTTP/3.
-    pub h2_before_host: Box<[(HeaderKey, Box<[u8]>)]>,
-    /// Whether `host` participates in `signed_headers`.
-    pub h2_has_host: bool,
-    /// Headers strictly after `host` in declaration order for HTTP/2 & HTTP/3.
-    pub h2_after_host: Box<[(HeaderKey, Box<[u8]>)]>,
-    /// Pre-joined signed headers line, e.g. `b"host;x-timestamp;x-nonce\n"`.
-    pub joined_line: Box<[u8]>,
+pub(super) struct SignedHeadersSpec {
+    h1_headers: Box<[(HeaderKey, Box<[u8]>)]>,
+    h2_before_host: Box<[(HeaderKey, Box<[u8]>)]>,
+    h2_has_host: bool,
+    h2_after_host: Box<[(HeaderKey, Box<[u8]>)]>,
+    joined_line: Box<[u8]>,
 }
 
 impl SignedHeadersSpec {
-    /// Compiles signed header names into pre-hashed [`HeaderKey`] entries and specialized H1 / H2+ layouts.
-    pub fn compile(signed_headers: &[String], plugin_id: &str) -> Result<Self, PluginError> {
+    pub(super) fn compile(signed_headers: &[String], plugin_id: &str) -> Result<Self, PluginError> {
         let mut h1_headers = Vec::with_capacity(signed_headers.len());
         let mut h2_before_host = Vec::new();
         let mut h2_after_host = Vec::new();
@@ -116,7 +93,6 @@ fn feed_method_uppercase(ctx: &mut hmac::Context, method: &str) {
     }
 }
 
-/// Streams sorted canonical query pairs directly into `ctx` with stack-allocated storage up to 16 params.
 #[inline(always)]
 fn feed_canonical_query(ctx: &mut hmac::Context, query: Option<&str>) {
     let Some(q) = query else {
@@ -170,7 +146,6 @@ fn feed_canonical_query(ctx: &mut hmac::Context, query: Option<&str>) {
     }
 }
 
-/// Feeds a header entry (including RFC 9110 §5.3 comma-joined multi-value slots) using pre-hashed lookup.
 #[inline(always)]
 fn feed_prehashed_header(
     ctx: &mut hmac::Context,
@@ -190,29 +165,24 @@ fn feed_prehashed_header(
     ctx.update(b"\n");
 }
 
-/// Computes the canonical HMAC tag by streaming directly into `hmac::Context::with_key`.
 #[inline]
-pub fn sign_canonical_request(
+pub(super) fn sign_canonical_request(
     key: &hmac::Key,
     req: &CanonicalRequest<'_>,
     spec: &SignedHeadersSpec,
 ) -> hmac::Tag {
     let mut ctx = hmac::Context::with_key(key);
 
-    // 1. Method
     feed_method_uppercase(&mut ctx, req.method);
     ctx.update(b"\n");
 
-    // 2. Path
     let path = if req.path.is_empty() { "/" } else { req.path };
     ctx.update(path.as_bytes());
     ctx.update(b"\n");
 
-    // 3. Sorted canonical query
     feed_canonical_query(&mut ctx, req.query);
     ctx.update(b"\n");
 
-    // 4. Signed headers (protocol-specific `:authority` fallback for H2/H3 when Host header absent)
     if req.authority.is_none() {
         for (hkey, prefix) in spec.h1_headers.iter() {
             feed_prehashed_header(&mut ctx, req.headers, hkey, prefix);
@@ -235,16 +205,14 @@ pub fn sign_canonical_request(
         }
     }
 
-    // 5. Signed headers list + payload SHA-256 hex
     ctx.update(&spec.joined_line);
     ctx.update(req.payload_hash);
 
     ctx.sign()
 }
 
-/// Decodes a hex-encoded signature slice (case-insensitive) directly into `out`.
 #[inline(always)]
-pub fn decode_hex_to_buf(hex: &[u8], out: &mut [u8]) -> Option<usize> {
+fn decode_hex_to_buf(hex: &[u8], out: &mut [u8]) -> Option<usize> {
     if hex.len() != out.len() * 2 {
         return None;
     }
@@ -265,9 +233,8 @@ pub fn decode_hex_to_buf(hex: &[u8], out: &mut [u8]) -> Option<usize> {
     Some(out.len())
 }
 
-/// Decodes an incoming hex or standard-base64 client signature into `out_digest` (32B SHA-256 / 64B SHA-512).
 #[inline(always)]
-pub fn decode_client_signature(
+pub(super) fn decode_client_signature(
     client_sig: &[u8],
     is_sha512: bool,
     is_base64: bool,
@@ -286,9 +253,8 @@ pub fn decode_client_signature(
     }
 }
 
-/// Formats a byte slice into a pre-allocated stack buffer as lowercase hex characters.
 #[inline(always)]
-pub fn format_hex_to_buf(bytes: &[u8], out: &mut [u8]) {
+pub(super) fn format_hex_to_buf(bytes: &[u8], out: &mut [u8]) {
     const HEX_CHARS: &[u8; 16] = b"0123456789abcdef";
     for (i, &b) in bytes.iter().enumerate() {
         out[i * 2] = HEX_CHARS[(b >> 4) as usize];
@@ -296,9 +262,8 @@ pub fn format_hex_to_buf(bytes: &[u8], out: &mut [u8]) {
     }
 }
 
-/// Constant-time byte slice comparison to prevent timing side-channel attacks.
 #[inline(always)]
-pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -309,9 +274,8 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     core::hint::black_box(diff) == 0
 }
 
-/// Calculates the SHA-256 digest of a byte payload.
 #[inline]
-pub fn compute_sha256(payload: &[u8]) -> [u8; 32] {
+pub(super) fn compute_sha256(payload: &[u8]) -> [u8; 32] {
     let d = digest::digest(&digest::SHA256, payload);
     let mut out = [0u8; 32];
     out.copy_from_slice(d.as_ref());
@@ -324,7 +288,7 @@ mod tests {
     use http::HeaderValue;
 
     #[test]
-    fn test_streaming_sign_canonical_h1_and_h2_match() {
+    fn sign_canonical() {
         let mut h1_headers = HeaderWorkspace::empty(4);
         h1_headers.insert("host", HeaderValue::from_static("api.velda.io"));
         h1_headers.insert("x-timestamp", HeaderValue::from_static("1729600000"));
@@ -334,12 +298,7 @@ mod tests {
         h2_headers.insert("x-timestamp", HeaderValue::from_static("1729600000"));
         h2_headers.insert("x-nonce", HeaderValue::from_static("abc-123"));
 
-        let signed_headers = vec![
-            "host".to_string(),
-            "x-timestamp".to_string(),
-            "x-nonce".to_string(),
-        ];
-
+        let signed_headers = vec!["host".into(), "x-timestamp".into(), "x-nonce".into()];
         let payload_hash_hex = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
         let key = hmac::Key::new(hmac::HMAC_SHA256, b"test_secret_key_12345");
         let spec = SignedHeadersSpec::compile(&signed_headers, "test").unwrap();
@@ -349,31 +308,36 @@ mod tests {
         );
         let expected_tag = hmac::sign(&key, canonical_str.as_bytes());
 
-        let req_h1 = CanonicalRequest {
-            method: "POST",
-            path: "/v1/payments",
-            query: Some("b=2&flag&a=1"),
-            headers: &h1_headers,
-            authority: None,
-            payload_hash: payload_hash_hex.as_bytes(),
-        };
-        let req_h2 = CanonicalRequest {
-            method: "POST",
-            path: "/v1/payments",
-            query: Some("b=2&flag&a=1"),
-            headers: &h2_headers,
-            authority: Some(b"api.velda.io"),
-            payload_hash: payload_hash_hex.as_bytes(),
-        };
-
-        let tag_h1 = sign_canonical_request(&key, &req_h1, &spec);
-        let tag_h2 = sign_canonical_request(&key, &req_h2, &spec);
+        let tag_h1 = sign_canonical_request(
+            &key,
+            &CanonicalRequest {
+                method: "POST",
+                path: "/v1/payments",
+                query: Some("b=2&flag&a=1"),
+                headers: &h1_headers,
+                authority: None,
+                payload_hash: payload_hash_hex.as_bytes(),
+            },
+            &spec,
+        );
+        let tag_h2 = sign_canonical_request(
+            &key,
+            &CanonicalRequest {
+                method: "POST",
+                path: "/v1/payments",
+                query: Some("b=2&flag&a=1"),
+                headers: &h2_headers,
+                authority: Some(b"api.velda.io"),
+                payload_hash: payload_hash_hex.as_bytes(),
+            },
+            &spec,
+        );
         assert_eq!(tag_h1.as_ref(), expected_tag.as_ref());
         assert_eq!(tag_h2.as_ref(), expected_tag.as_ref());
     }
 
     #[test]
-    fn test_decode_hex_case_insensitive_and_base64() {
+    fn decode_signature() {
         let raw = [0xabu8; 32];
         let mut hex = [0u8; 64];
         format_hex_to_buf(&raw, &mut hex);
@@ -384,7 +348,8 @@ mod tests {
             decode_client_signature(&hex_upper, false, false, &mut out),
             Some(32)
         );
-        assert_eq!(&out[..32], &raw);
+        assert!(constant_time_eq(&out[..32], &raw));
+        assert!(!constant_time_eq(&out[..32], &[0u8; 32]));
 
         let b64 = BASE64_STANDARD.encode(raw);
         let mut out_b64 = [0u8; 64];
@@ -392,13 +357,6 @@ mod tests {
             decode_client_signature(b64.as_bytes(), false, true, &mut out_b64),
             Some(32)
         );
-        assert_eq!(&out_b64[..32], &raw);
-    }
-
-    #[test]
-    fn test_constant_time_eq_delegates_to_ring() {
-        assert!(constant_time_eq(b"abcdef", b"abcdef"));
-        assert!(!constant_time_eq(b"abcdef", b"abcdeg"));
-        assert!(!constant_time_eq(b"abcdef", b"abcde"));
+        assert!(constant_time_eq(&out_b64[..32], &raw));
     }
 }

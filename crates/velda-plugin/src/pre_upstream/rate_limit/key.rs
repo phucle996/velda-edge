@@ -1,55 +1,20 @@
-//! Keyed CSPRNG SWAR key hashing and hierarchical multi-header key extraction (`key.rs`).
-//!
-//! ```text
-//!   L7Request ──► CompiledKeyExtractor::extract(req, &mut KeyDigestSet)
-//!                     │
-//!                     ├─► client_ip     ──► [hash(boot_salt, "ip:" + peer)]
-//!                     ├─► route         ──► [hash(boot_salt, "rt:" + uri.path())]
-//!                     ├─► header        ──► [hash(boot_salt, first_header)]
-//!                     ├─► priority      ──► [hash(boot_salt, first_present_source_or_ip)]
-//!                     ├─► composite     ──► [hash(boot_salt, src0 | src1 | ...)]
-//!                     └─► hierarchical  ──► Cumulative cascade (up to 4 tiers):
-//!                                             tier[0] = hash(salt, 0, src0)
-//!                                             tier[1] = hash(salt, 1, src0|src1)
-//!                                             tier[2] = hash(salt, 2, src0|src1|src2)
-//!                                             tier[3] = hash(salt, 3, src0|src1|src2|src3)
-//!
-//!   HashDoS Defense:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ boot_salt: [u64; 2] seeded via ring::rand::SystemRandom once at startup    │
-//!   │ Mix: 64-bit SWAR unaligned loads + 128-bit golden-ratio folded multiply    │
-//!   │ Stack Workspace: 512B stack buffer, ZERO heap allocation on hot path       │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use ring::rand::{SecureRandom, SystemRandom};
 use velda_core::L7Request;
 
 use crate::pre_upstream::rate_limit::validation::KeyStrategy;
 
-/// Maximum hierarchical tiers evaluated in a single request on stack with zero heap allocations.
-pub const MAX_HIERARCHICAL_TIERS: usize = 4;
+const MAX_HIERARCHICAL_TIERS: usize = 4;
 
-/// Compact 64-bit keyed key digest + fixed-size printable ASCII tag prefix (`<= 32B`)
-/// passed to SoT storage adapters during background synchronization.
 #[derive(Clone, Copy, Debug)]
-pub struct ExtractedKey {
-    pub hash: u64,
-    pub tier: u8,
+pub(super) struct ExtractedKey {
+    pub(super) hash: u64,
+    pub(super) tier: u8,
 }
 
-/// Zero-allocation stack output containing 1..=4 digests extracted for the current request.
 #[derive(Clone, Copy, Debug)]
-pub struct KeyDigestSet {
-    pub items: [ExtractedKey; MAX_HIERARCHICAL_TIERS],
-    pub len: usize,
-}
-
-impl KeyDigestSet {
-    #[inline]
-    pub fn as_slice(&self) -> &[ExtractedKey] {
-        &self.items[..self.len]
-    }
+pub(super) struct KeyDigestSet {
+    pub(super) items: [ExtractedKey; MAX_HIERARCHICAL_TIERS],
+    pub(super) len: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -59,17 +24,15 @@ enum KeySourceKind {
     Header(String),
 }
 
-/// Pre-compiled key extractor owning a per-instance CSPRNG salt and normalized source list.
 #[derive(Clone, Debug)]
-pub struct CompiledKeyExtractor {
+pub(super) struct CompiledKeyExtractor {
     strategy: KeyStrategy,
     sources: Vec<KeySourceKind>,
     salt: [u64; 2],
 }
 
 impl CompiledKeyExtractor {
-    /// Builds a compiled key extractor with a fresh CSPRNG `boot_salt` against HashDoS.
-    pub fn new(strategy: KeyStrategy, raw_headers: &[String]) -> Self {
+    pub(super) fn new(strategy: KeyStrategy, raw_headers: &[String]) -> Self {
         let sources = raw_headers
             .iter()
             .filter_map(|raw| {
@@ -94,9 +57,8 @@ impl CompiledKeyExtractor {
         }
     }
 
-    /// Extracts 1 (or up to 4 cumulative for `Hierarchical`) keyed 64-bit digests into a stack set.
     #[inline]
-    pub fn extract(&self, req: &L7Request) -> KeyDigestSet {
+    pub(super) fn extract(&self, req: &L7Request) -> KeyDigestSet {
         let mut out = KeyDigestSet {
             items: [ExtractedKey { hash: 0, tier: 0 }; MAX_HIERARCHICAL_TIERS],
             len: 0,
@@ -265,10 +227,8 @@ fn generate_boot_salt() -> [u64; 2] {
     [a | 1, b | 1]
 }
 
-/// 64-bit SWAR keyed permutation mixing domain prefix, tier ordinal, and variable payload
-/// without heap allocation.
 #[inline]
-pub fn swar_keyed_hash(salt: [u64; 2], tier: u64, tag: &[u8; 2], data: &[u8]) -> u64 {
+fn swar_keyed_hash(salt: [u64; 2], tier: u64, tag: &[u8; 2], data: &[u8]) -> u64 {
     const P1: u64 = 0x9e37_79b1_85eb_ca87;
     const P2: u64 = 0xc2b2_ae3d_27d4_eb4f;
 
@@ -283,7 +243,6 @@ pub fn swar_keyed_hash(salt: [u64; 2], tier: u64, tag: &[u8; 2], data: &[u8]) ->
         tail_word |= u64::from(b) << (idx * 8);
     }
     acc = mix128(acc ^ tail_word, salt[0] ^ salt[1]);
-    // Ensure 0 is reserved as empty slot sentinel in ShardArena.
     let h = acc ^ (acc >> 31);
     if h == 0 { 1 } else { h }
 }
@@ -320,8 +279,8 @@ mod tests {
     }
 
     #[test]
-    fn test_hierarchical_multi_header_cascading_tiers() {
-        let ext = CompiledKeyExtractor::new(
+    fn extract_keys() {
+        let hier = CompiledKeyExtractor::new(
             KeyStrategy::Hierarchical,
             &["x-tenant-id".into(), "x-api-key".into(), "client_ip".into()],
         );
@@ -341,29 +300,21 @@ mod tests {
             ],
             "/v1/items",
         );
-
-        let d1 = ext.extract(&r1);
-        let d2 = ext.extract(&r2);
+        let d1 = hier.extract(&r1);
+        let d2 = hier.extract(&r2);
         assert_eq!(d1.len, 3);
         assert_eq!(d2.len, 3);
-        // Same tenant -> Tier 0 digest matches even when API key and IP rotate!
         assert_eq!(d1.items[0].hash, d2.items[0].hash);
-        // Different API key -> Tier 1 and Tier 2 differ!
         assert_ne!(d1.items[1].hash, d2.items[1].hash);
         assert_ne!(d1.items[2].hash, d2.items[2].hash);
-    }
 
-    #[test]
-    fn test_composite_distinguishes_tuples() {
-        let ext = CompiledKeyExtractor::new(
+        let comp = CompiledKeyExtractor::new(
             KeyStrategy::Composite,
             &["x-tenant-id".into(), "x-api-key".into()],
         );
-        let r1 = req_with_headers(&[("x-tenant-id", "a"), ("x-api-key", "b")], "/");
-        let r2 = req_with_headers(&[("x-tenant-id", "a"), ("x-api-key", "c")], "/");
         assert_ne!(
-            ext.extract(&r1).items[0].hash,
-            ext.extract(&r2).items[0].hash
+            comp.extract(&r1).items[0].hash,
+            comp.extract(&r2).items[0].hash
         );
     }
 }

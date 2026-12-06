@@ -1,30 +1,3 @@
-//! OpenTelemetry Metrics HTTP/1.1 & HTTP/2 gRPC Wire Exchange (`otlp_metrics_exporter::wire`).
-//!
-//! ```text
-//!   Startup:
-//!     bake_wire_template(&etp.config)
-//!         ├─ OtlpProtocol::HttpJson     ──► HTTP/1.1 POST {base_path}/v1/metrics (application/json)
-//!         ├─ OtlpProtocol::HttpProtobuf ──► HTTP/1.1 POST {base_path}/v1/metrics (application/x-protobuf)
-//!         └─ OtlpProtocol::Grpc         ──► HTTP/2 POST /opentelemetry.proto.collector.metrics.v1.MetricsService/Export
-//!
-//!   Per-Flush Hot Path:
-//!     etp.acquire().await ──► OtlpLease (Slot[idx] in-place)
-//!         ├─ Http(stream)  ──► stamp Content-Length (LUT) + write + flush -> httparse::Response + drain
-//!         └─ Grpc(send_req)──► 5B frame [0x00, len_be32] -> H2 send_request + trailers grpc-status==0
-//!               ├─ transport Io/H2 error (attempt 0) ─► lease.reconnect().await + retry once
-//!               └─ 5xx / Connection: close / timeout / persistent err ─► lease.recreate_in_background()
-//!
-//!   Wire Frame Layouts:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ HTTP/1.1: POST {path} HTTP/1.1\r\nHost: {host_header}\r\n                  │
-//!   │   Content-Type: application/json | application/x-protobuf\r\n              │
-//!   │   {Custom Headers\r\n}Connection: keep-alive\r\nContent-Length: {N}\r\n\r\n│
-//!   ├────────────────────────────────────────────────────────────────────────────┤
-//!   │ gRPC H2: POST /opentelemetry.proto.collector.metrics.v1.MetricsService/Export
-//!   │   Frame: [ 0x00 (1B) | len_u32_be (4B) | ExportMetricsServiceRequest bytes]│
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,12 +9,10 @@ use velda_etp::otlp::{OtlpConn, OtlpEtp, OtlpEtpConfig, OtlpProtocol};
 
 use crate::error::PluginError;
 
-/// Canonical OpenTelemetry Metrics gRPC RPC path.
-pub const OTLP_METRICS_GRPC_PATH: &str =
+const OTLP_METRICS_GRPC_PATH: &str =
     "/opentelemetry.proto.collector.metrics.v1.MetricsService/Export";
 
-/// Pre-baked immutable transport header/URI template for an OTLP Metrics ETP connection.
-pub enum OtlpMetricsWireTemplate {
+pub(super) enum OtlpMetricsWireTemplate {
     Http { prefix: Vec<u8> },
     Grpc { uri: http::Uri, headers: HeaderMap },
 }
@@ -51,8 +22,9 @@ enum GrpcExchangeErr {
     Rejected { http_status_5xx: bool, msg: String },
 }
 
-/// Pre-bakes HTTP/1.1 header prefix or HTTP/2 URI + HeaderMap once at plugin startup.
-pub fn bake_wire_template(etp_cfg: &OtlpEtpConfig) -> Result<OtlpMetricsWireTemplate, PluginError> {
+pub(super) fn bake_wire_template(
+    etp_cfg: &OtlpEtpConfig,
+) -> Result<OtlpMetricsWireTemplate, PluginError> {
     match etp_cfg.protocol {
         OtlpProtocol::HttpJson | OtlpProtocol::HttpProtobuf => {
             let path = if etp_cfg.base_path.ends_with("/v1/metrics") {
@@ -112,9 +84,7 @@ pub fn bake_wire_template(etp_cfg: &OtlpEtpConfig) -> Result<OtlpMetricsWireTemp
     }
 }
 
-/// Acquires an in-place [`OtlpLease`](velda_etp::otlp::OtlpLease) and exports a serialized OTLP
-/// JSON or Protobuf metrics payload over HTTP/1.1 or HTTP/2 gRPC.
-pub async fn push_metrics(
+pub(super) async fn push_metrics(
     etp: &Arc<OtlpEtp>,
     template: &OtlpMetricsWireTemplate,
     head_buf: &mut Vec<u8>,
@@ -312,13 +282,7 @@ pub async fn push_metrics(
                                         pos = 0;
                                     } else if pos > 4096 {
                                         let tail_len = resp_buf.len().saturating_sub(pos);
-                                        for i in 0..tail_len {
-                                            if let Some(&b) = resp_buf.get(pos + i)
-                                                && let Some(dst) = resp_buf.get_mut(i)
-                                            {
-                                                *dst = b;
-                                            }
-                                        }
+                                        resp_buf.copy_within(pos.., 0);
                                         resp_buf.truncate(tail_len);
                                         pos = 0;
                                     }

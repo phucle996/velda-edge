@@ -1,9 +1,3 @@
-//! Upstream gRPC client connector over UDP / QUIC transport.
-//!
-//! Provides [`GrpcUdpClient`], an asynchronous, persistent QUIC client connection
-//! capable of multiplexing concurrent bidirectional gRPC streams over a single
-//! QUIC connection without Head-of-Line blocking.
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,7 +11,6 @@ use super::driver::{ClientCommand, run_client_driver};
 use crate::config::GrpcConfig;
 use crate::outcome::GrpcOutcome;
 
-/// An active, persistent multiplexed gRPC upstream client connection over UDP / QUIC.
 #[derive(Clone)]
 pub struct GrpcUdpClient {
     command_tx: mpsc::Sender<ClientCommand>,
@@ -26,7 +19,6 @@ pub struct GrpcUdpClient {
 }
 
 impl GrpcUdpClient {
-    /// Dispatches an owned [`L7Request`] over a new multiplexed bidirectional stream on this connection.
     pub async fn send_request(&self, req: L7Request) -> Result<L7Response, GrpcOutcome> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.command_tx
@@ -42,25 +34,21 @@ impl GrpcUdpClient {
             .map_err(|_| GrpcOutcome::Protocol("connection closed".into()))?
     }
 
-    /// Returns the target physical `(ip: u128, port_be: u16)` of this client connection.
     #[inline]
     pub fn target(&self) -> (u128, u16) {
         (self.target_ip, self.target_port_be)
     }
 
-    /// Returns `true` if the background driver loop has terminated or connection closed.
     #[inline]
     pub fn is_closed(&self) -> bool {
         self.command_tx.is_closed()
     }
 
-    /// Gracefully closes the underlying QUIC connection.
     pub async fn close(&self) {
         let _ = self.command_tx.send(ClientCommand::Close).await;
     }
 }
 
-/// Builds default QUIC client configuration for gRPC over UDP upstream.
 pub fn default_client_config() -> Result<ClientConfig, GrpcOutcome> {
     let rustls_client = velda_tls::client::build_insecure_tls13_client_config(vec![
         b"grpc-exp".to_vec(),
@@ -70,8 +58,6 @@ pub fn default_client_config() -> Result<ClientConfig, GrpcOutcome> {
         .map_err(|e| GrpcOutcome::Internal(format!("QUIC crypto config error: {e}")))
 }
 
-/// Establishes a persistent, multiplexed gRPC client connection over QUIC / UDP to the target backend endpoint
-/// using explicit QUIC [`ClientConfig`].
 pub async fn connect(
     target_ip: u128,
     target_port_be: u16,
@@ -86,7 +72,6 @@ pub async fn connect(
     } else {
         std::net::SocketAddr::V6(velda_core::lut::ip::v6itoaddr(target_ip, target_port_be))
     };
-    // 1. Bind local UDP egress socket
     let bind_addr: std::net::SocketAddr = if is_v4 {
         "0.0.0.0:0".parse().unwrap()
     } else {
@@ -94,12 +79,11 @@ pub async fn connect(
     };
     let socket = Arc::new(UdpSocket::bind(bind_addr).await.map_err(GrpcOutcome::Io)?);
 
-    // 2. Build QUIC client endpoint and config
     let endpoint_config = Arc::new(EndpointConfig::default());
     let mut endpoint = Endpoint::new(endpoint_config, None, false, None);
 
     let now = Instant::now();
-    let (handle, mut conn) = endpoint
+    let (_, mut conn) = endpoint
         .connect(now, client_cfg, target, server_name)
         .map_err(|e| {
             GrpcOutcome::Internal(format!("Failed to initiate QUIC connect to {target}: {e}"))
@@ -107,8 +91,8 @@ pub async fn connect(
 
     let mut transmit_buf = Vec::with_capacity(65535);
     let mut socket_recv_buf = vec![0u8; 65535];
+    let mut resp_buf = Vec::new();
 
-    // 3. Drive QUIC handshake loop to completion
     let handshake_start = Instant::now();
     let handshake_timeout = Duration::from_millis(config.max_call_duration_ms.max(5000));
 
@@ -117,7 +101,6 @@ pub async fn connect(
             return Err(GrpcOutcome::Timeout);
         }
 
-        // Drain pending transmits
         transmit_buf.clear();
         while let Some(transmit) = conn.poll_transmit(Instant::now(), 1, &mut transmit_buf) {
             if transmit.size > 0 {
@@ -133,7 +116,7 @@ pub async fn connect(
                 let (len, from_addr) = res.map_err(GrpcOutcome::Io)?;
                 let now = Instant::now();
                 let payload = BytesMut::from(&socket_recv_buf[..len]);
-                let mut resp_buf = Vec::new();
+                resp_buf.clear();
                 if let Some(quinn_proto::DatagramEvent::ConnectionEvent(_, ce)) =
                     endpoint.handle(now, from_addr, None, None, payload, &mut resp_buf)
                 {
@@ -150,7 +133,6 @@ pub async fn connect(
             }
         }
 
-        // Poll connection events during handshake to catch failures early
         while let Some(event) = conn.poll() {
             if let Event::ConnectionLost { reason } = event {
                 return Err(GrpcOutcome::Protocol(format!(
@@ -164,7 +146,6 @@ pub async fn connect(
         return Err(GrpcOutcome::Protocol("QUIC connection drained".into()));
     }
 
-    // 4. Drain final handshake transmits
     transmit_buf.clear();
     while let Some(transmit) = conn.poll_transmit(Instant::now(), 1, &mut transmit_buf) {
         if transmit.size > 0 {
@@ -175,16 +156,8 @@ pub async fn connect(
         transmit_buf.clear();
     }
 
-    // 5. Spawn background connection driver task on `driver_runtime` (or current runtime)
     let (command_tx, command_rx) = mpsc::channel(256);
-    let driver = run_client_driver(
-        socket,
-        endpoint,
-        conn,
-        handle,
-        command_rx,
-        config.max_message_size,
-    );
+    let driver = run_client_driver(socket, endpoint, conn, command_rx, config.max_message_size);
     if let Some(rt) = driver_runtime {
         rt.spawn(driver);
     } else {

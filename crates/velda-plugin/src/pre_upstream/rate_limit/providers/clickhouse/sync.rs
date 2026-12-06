@@ -1,14 +1,3 @@
-//! ClickHouse Shadow Worker synchronization loop (`sync.rs`).
-//!
-//! ```text
-//!   Shadow Init: ensure_table() (best-effort CREATE TABLE IF NOT EXISTS)
-//!         │
-//!         ▼ Tick / Shutdown Signal:
-//!     1. Drain up to 512 DirtyKeyDelta entries
-//!     2. SummingMergeTree INSERT + SELECT sum(delta) via providers::clickhouse::client
-//!     3. Reconcile cluster totals and maintain health flag
-//! ```
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,8 +12,7 @@ use crate::pre_upstream::rate_limit::providers::clickhouse::{
 };
 use crate::pre_upstream::rate_limit::validation::{FallbackBehavior, RateLimitConfig};
 
-/// Runs the periodic Shadow SoT sync loop for ClickHouse until shutdown.
-pub async fn run_sot_sync_loop(
+pub(crate) async fn run_sot_sync_loop(
     etp: Arc<ClickHouseEtp>,
     arena: Arc<RateLimitArena>,
     config: RateLimitConfig,

@@ -1,30 +1,3 @@
-//! Elasticsearch / OpenSearch HTTP/1.1 `_bulk` Wire Exchange (`elasticsearch_log_shipper::wire`).
-//!
-//! ```text
-//!   Startup:
-//!     bake_bulk_prefix(&etp.config, &plugin_cfg) ──► immutable POST _bulk HTTP/1.1 header prefix
-//!
-//!   Per-Flush Hot Path:
-//!     head_buf <- prebaked_prefix + fast_write_u64(payload.len()) + "\r\n\r\n"
-//!         │
-//!         ▼
-//!     etp.acquire().await ──► ElasticsearchLease (Slot[idx] in-place)
-//!         │
-//!         ├─► attempt 0..2: write head + body + flush
-//!         ├─► httparse::Response + drain body (streaming "\"errors\":true" scan)
-//!         ├─► Io error (attempt 0) ─► lease.reconnect().await (in-place Slot[idx]) + retry
-//!         ├─► >= 500 / Connection: close / unframed / timeout ─► lease.recreate_in_background()
-//!         └─► Ok((status, has_errors))
-//!
-//!   HTTP/1.1 `_bulk` Request Frame Layout:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ POST {base_path}/_bulk{?pipeline=...} HTTP/1.1\r\n                         │
-//!   │ Host: {host_header}\r\nContent-Type: application/x-ndjson\r\n              │
-//!   │ {Content-Encoding: gzip\r\n}{Authorization: ApiKey|Basic|Bearer\r\n}       │
-//!   │ Connection: keep-alive\r\nContent-Length: {N}\r\n\r\n{NDJSON | Gzip body}  │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,8 +8,7 @@ use velda_etp::elasticsearch::{ElasticsearchEtp, ElasticsearchEtpConfig};
 
 use crate::background::log_exporter::config::{ElasticsearchTargetConfig, EsCompression};
 
-/// Pre-bakes the immutable HTTP/1.1 `_bulk` header prefix once from ETP and plugin config.
-pub fn bake_bulk_prefix(
+pub(super) fn bake_bulk_prefix(
     etp_cfg: &ElasticsearchEtpConfig,
     plugin_cfg: &ElasticsearchTargetConfig,
 ) -> Vec<u8> {
@@ -71,9 +43,7 @@ pub fn bake_bulk_prefix(
     .into_bytes()
 }
 
-/// Stamps `Content-Length`, acquires an in-place `ElasticsearchLease`, writes and drains the
-/// HTTP/1.1 `_bulk` exchange while scanning for `"\"errors\":true"`, and retries once on I/O EOF.
-pub async fn push_bulk_payload(
+pub(super) async fn push_bulk_payload(
     etp: &Arc<ElasticsearchEtp>,
     prebaked_prefix: &[u8],
     head_buf: &mut Vec<u8>,
@@ -313,13 +283,7 @@ pub async fn push_bulk_payload(
                                 pos = 0;
                             } else if pos > 4096 {
                                 let tail_len = resp_buf.len().saturating_sub(pos);
-                                for i in 0..tail_len {
-                                    if let Some(&b) = resp_buf.get(pos + i)
-                                        && let Some(dst) = resp_buf.get_mut(i)
-                                    {
-                                        *dst = b;
-                                    }
-                                }
+                                resp_buf.copy_within(pos.., 0);
                                 resp_buf.truncate(tail_len);
                                 pos = 0;
                             }

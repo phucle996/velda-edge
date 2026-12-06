@@ -1,10 +1,3 @@
-//! Single-Thread Performance, Latency & Zero-Allocation Benchmark Suite for `velda-observability`.
-//!
-//! Evaluates hot-path single-thread performance:
-//! 1. `MetricsStore::record_stream_completion()` Direct O(1) Indexing & Atomic Update (10,000,000 ops)
-//! 2. `PoolMetrics` Reusability, Leasing & Eviction Hot-Path (5,000,000 ops)
-//! 3. `MetricsStore::snapshot()` Point-in-Time Read Latency (100,000 snapshots)
-
 mod common;
 
 use std::time::{Duration, Instant};
@@ -15,10 +8,6 @@ use velda_observability::{EvictionReason, MetricsStore, StreamCompletion};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator::new();
-
-// ============================================================================
-// Stage 1: Direct MetricsStore Slot Lookup & Completion
-// ============================================================================
 
 fn bench_direct_slot_completion() {
     println!(
@@ -40,7 +29,6 @@ fn bench_direct_slot_completion() {
         1_000_000,
     );
 
-    // Warm-up
     for _ in 0..10_000 {
         store.record_stream_completion(PipeKind::BufferedH1H1, completion);
     }
@@ -85,10 +73,6 @@ fn bench_direct_slot_completion() {
     println!();
 }
 
-// ============================================================================
-// Stage 2: PoolMetrics Reusability, Leasing & Eviction Hot-Path
-// ============================================================================
-
 fn bench_pool_metrics_hot_path() {
     println!("### 2. `PoolMetrics` Reusability, Leasing & Eviction Hot-Path (5,000,000 ops)\n");
     println!(
@@ -100,7 +84,6 @@ fn bench_pool_metrics_hot_path() {
     let store = MetricsStore::new();
     let pool = store.pool();
 
-    // 4.1 Lease Hit & Release Pair
     ALLOCATOR.reset();
     let start = Instant::now();
     for _ in 0..iters {
@@ -117,7 +100,6 @@ fn bench_pool_metrics_hot_path() {
         format_throughput(iters, elapsed)
     );
 
-    // 4.2 Lease Miss + Drop Pair
     ALLOCATOR.reset();
     let start = Instant::now();
     for _ in 0..iters {
@@ -134,7 +116,6 @@ fn bench_pool_metrics_hot_path() {
         format_throughput(iters, elapsed)
     );
 
-    // 2.3 Eviction Recording with Lifespan Bucketing
     ALLOCATOR.reset();
     let start = Instant::now();
     let lifespan_ns = 25 * 1_000_000_000u64;
@@ -156,10 +137,6 @@ fn bench_pool_metrics_hot_path() {
     println!();
 }
 
-// ============================================================================
-// Stage 3: MetricsStore::snapshot() Point-in-Time Generation Latency
-// ============================================================================
-
 fn bench_snapshot_generation_latency() {
     println!("### 3. `MetricsStore::snapshot()` Point-in-Time Read Latency (100,000 snapshots)\n");
     println!("| Target Data | Snapshot Content | Latency / op | Throughput | Invariant Status |");
@@ -168,7 +145,6 @@ fn bench_snapshot_generation_latency() {
     let iters = 100_000u64;
     let store = MetricsStore::new();
 
-    // Populate some data
     let mut rng = FastRng::new(42);
     for _ in 0..10_000 {
         let pipe = rng.next_pipe_kind();

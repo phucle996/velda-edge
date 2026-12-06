@@ -1,12 +1,3 @@
-//! Adversarial, Fault-Tolerance & Stress Benchmark Suite for velda-edge.
-//!
-//! Stages:
-//! 1. 100% Unregistered / Random Listener ID Flooding Storm (2,000,000 malicious lookups)
-//! 2. High-Frequency Atomic Hot-Reload Contention under 64 Threads (> 500 reloads/sec)
-//! 3. Corrupted / Hostile `runtime.json` Profile Recovery Stress (Fuzzing & Resilience)
-//! 4. L4 UDP Session Queue Saturation & Backpressure Storm (1,000,000 saturated packets)
-//! 5. Backend Upstream Depletion & Fail-Fast Storm (1,000,000 requests to 0-endpoint backend)
-
 mod common;
 
 use std::fs;
@@ -26,10 +17,6 @@ use velda_upstream::{Upstream, UpstreamTimeouts};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator::new();
-
-// ============================================================================
-// Stage 1: 100% Unregistered / Random Listener ID Flooding Storm
-// ============================================================================
 
 fn bench_unregistered_listener_flooding_storm(rt: &Runtime) {
     println!("### 1. 100% Unregistered / Random Listener ID Flooding Storm\n");
@@ -101,10 +88,6 @@ fn bench_unregistered_listener_flooding_storm(rt: &Runtime) {
     );
 }
 
-// ============================================================================
-// Stage 2: High-Frequency Atomic Hot-Reload Contention under 64 Threads
-// ============================================================================
-
 fn bench_high_frequency_reload_contention() {
     println!("### 2. High-Frequency Atomic Hot-Reload Contention under 64 Reader Threads\n");
     println!("> 64 Reader threads running 300,000 iterations concurrently.");
@@ -118,7 +101,6 @@ fn bench_high_frequency_reload_contention() {
     let stop_writer = Arc::new(AtomicBool::new(false));
     let reload_count = Arc::new(AtomicU64::new(0));
 
-    // Background Reload Task executing tight swaps
     let writer_shared = Arc::clone(&shared);
     let writer_stop = Arc::clone(&stop_writer);
     let writer_reloads = Arc::clone(&reload_count);
@@ -210,10 +192,6 @@ fn bench_high_frequency_reload_contention() {
     );
 }
 
-// ============================================================================
-// Stage 3: Corrupted / Hostile runtime.json Profile Recovery Stress
-// ============================================================================
-
 fn bench_corrupted_profile_recovery_stress() {
     println!("### 3. Corrupted / Hostile `runtime.json` Recovery Stress\n");
     println!(
@@ -263,7 +241,6 @@ fn bench_corrupted_profile_recovery_stress() {
             fs::write(&json_file, payload).unwrap();
             let profile = resolve_runtime_profile(&runtime_dir, &hardware);
 
-            // Invariant: Profile must have valid hardware fallback values
             assert!(profile.discovery.max_dns_cache_capacity >= 1_000);
             assert!(profile.discovery.max_lkg_capacity >= 500);
             assert!(profile.transport.io_workers >= 1);
@@ -289,10 +266,6 @@ fn bench_corrupted_profile_recovery_stress() {
     );
 }
 
-// ============================================================================
-// Stage 4: L4 UDP Session Queue Saturation & Backpressure Storm
-// ============================================================================
-
 fn bench_l4_udp_queue_saturation_storm() {
     println!("### 4. L4 UDP Session Queue Saturation & Backpressure Storm\n");
     println!(
@@ -313,8 +286,6 @@ fn bench_l4_udp_queue_saturation_storm() {
         client_port_be,
     );
 
-    // 1. Establish session and fill channel buffer (capacity = 128)
-    // Retain `_rx` in scope so the channel remains open during the benchmark.
     let cap = table.max_sessions();
     let (_rx, tx) = match table.get_or_create(&key, cap) {
         SessionAcquisition::Created { sender, rx } => (Some(rx), sender),
@@ -404,10 +375,6 @@ fn bench_l4_udp_queue_saturation_storm() {
     table.clear();
 }
 
-// ============================================================================
-// Stage 5: Backend Upstream Depletion & Fail-Fast Storm
-// ============================================================================
-
 fn bench_depleted_upstream_fail_fast_storm() {
     println!("### 5. Backend Upstream Depletion & Fail-Fast Storm\n");
     println!(
@@ -428,7 +395,6 @@ fn bench_depleted_upstream_fail_fast_storm() {
 
     let iters = 1_000_000;
 
-    // Part A: Hot-path endpoint selection on depleted upstream
     ALLOCATOR.reset();
     let start_a = Instant::now();
     let mut fail_count = 0u64;
@@ -480,14 +446,12 @@ fn bench_depleted_upstream_fail_fast_storm() {
         format_duration(elapsed_a)
     );
 
-    // Part B: State Isolation & Orphan Session Prevention in UdpSessionTable
     let table = get_udp_session_table();
     table.clear();
 
     println!("\n#### Part B: State Cleanup & Zero Orphan Sessions Under Backend Outage");
     let listener_id: Arc<str> = Arc::from("listener_depleted");
 
-    // Warm up shard table bucket capacity so we measure steady-state flow allocation & teardown
     let cap_b = table.max_sessions();
     for s in 0..64 {
         let dummy_key = UdpSessionKey::peer(
@@ -516,15 +480,11 @@ fn bench_depleted_upstream_fail_fast_storm() {
             port.to_be(),
         );
 
-        // Mimic hardened handle_l4_udp flow:
-        // 1. Fast path: check existing active session
         if let Some(_sender) = table.get_sender(&key) {
             continue;
         }
 
-        // 2. New session: verify upstream target availability FIRST before allocating session
         if depleted_udp.select_target().is_none() {
-            // Fails fast immediately with 0 allocations and 0 table pollution
             cleaned_count += 1;
             continue;
         }

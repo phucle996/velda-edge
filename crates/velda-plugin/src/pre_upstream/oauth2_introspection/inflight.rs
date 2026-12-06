@@ -1,19 +1,3 @@
-//! Sharded Single-Flight Coordinator (`oauth2_introspection::inflight`).
-//!
-//! ```text
-//!   Cold Miss (`fp: u128`, calling `current_lane_idx()`)
-//!        │
-//!        ▼
-//!   InFlightCoordinator::introspect_coalesced()  [64 Shards x 64 Entries = 4,096 max]
-//!        ├── [Leader]    ──► providers::execute(&call) -> provider fetches, parses & caches Leader lane
-//!        │                     └─ Broadcast `(exp_opt, ColdOutcome)` to Followers
-//!        ├── [Follower]  ──► Await broadcast -> Commit `(exp_opt, ColdOutcome)` on Follower's own lane
-//!        └── [Saturated] ──► Direct `providers::execute(&call)` fallback
-//!
-//!   Stale-While-Revalidate (`velda-shadow-{id}`):
-//!        └──► `providers::revalidate(&call)` (fetches, parses & updates `origin_lane` directly)
-//! ```
-
 use std::sync::Mutex;
 
 use rustc_hash::FxHashMap;
@@ -24,8 +8,8 @@ use velda_etp::EtpBackend;
 use super::cache::{ColdOutcome, IntrospectionCache};
 use super::providers::{self, IntrospectionCall, IntrospectionCallParams};
 
-pub const INFLIGHT_SHARDS: usize = 64;
-pub const MAX_INFLIGHT_PER_SHARD: usize = 64; // 64 * 64 = 4,096 concurrent distinct tokens max
+const INFLIGHT_SHARDS: usize = 64;
+const MAX_INFLIGHT_PER_SHARD: usize = 64;
 
 #[derive(Clone)]
 struct BroadcastResult {
@@ -44,20 +28,12 @@ struct InFlightShard {
     entries: Mutex<FxHashMap<u128, broadcast::Sender<BroadcastResult>>>,
 }
 
-/// Bounded sharded single-flight coordinator deduplicating concurrent IdP/Vault calls per token.
-pub struct InFlightCoordinator {
+pub(super) struct InFlightCoordinator {
     shards: Box<[InFlightShard]>,
 }
 
-impl Default for InFlightCoordinator {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl InFlightCoordinator {
-    /// Allocates 64 cache-line aligned single-flight shards.
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut shards = Vec::with_capacity(INFLIGHT_SHARDS);
         for _ in 0..INFLIGHT_SHARDS {
             shards.push(InFlightShard {
@@ -92,10 +68,8 @@ impl InFlightCoordinator {
         }
     }
 
-    /// Executes single-flight coalesced dispatch into [`providers::execute`], ensuring both
-    /// Leader and any Follower threads warm their local cache lanes.
     #[allow(clippy::too_many_arguments)]
-    pub async fn introspect_coalesced(
+    pub(super) async fn introspect_coalesced(
         &self,
         backend: &EtpBackend,
         params: &IntrospectionCallParams,
@@ -200,9 +174,8 @@ fn commit_follower_lane(
     }
 }
 
-/// Dispatches an asynchronous background revalidation call to the provider for `origin_lane`.
 #[allow(clippy::too_many_arguments)]
-pub async fn revalidate_on_shadow(
+pub(super) async fn revalidate_on_shadow(
     backend: &EtpBackend,
     params: &IntrospectionCallParams,
     cache: &IntrospectionCache,

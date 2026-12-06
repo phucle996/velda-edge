@@ -1,12 +1,3 @@
-//! Self-Contained Amazon S3 / MinIO / R2 Key Fetcher (`jwt_auth::providers::s3`).
-//!
-//! ```text
-//!   S3Etp::acquire() ──► S3Lease
-//!         ├─► AWS4-HMAC-SHA256 GET /{bucket}/{object_key} (or /{object_key})
-//!         ├─► Read HTTP/1.1 response cleanly
-//!         └─► Parse JWKS or `{ alg, secret_key | public_key_pem }` into KeyEntrySpec
-//! ```
-
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,8 +14,7 @@ use crate::error::PluginError;
 
 const MAX_RESP_BYTES: usize = 1024 * 1024;
 
-/// Executes complete AWS SigV4 GET over borrowed `S3Lease` and parses JWKS/secret keys.
-pub async fn fetch_keys(
+pub(super) async fn fetch_keys(
     s3: &Arc<S3Etp>,
     object_key_opt: Option<&str>,
     default_alg: Option<JwtAlgorithm>,

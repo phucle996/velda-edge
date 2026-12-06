@@ -1,21 +1,3 @@
-//! HTTP Cache Store Post-Response Plugin (`http_cache_store`).
-//!
-//! Evaluated on upstream responses during the `post_response` phase. Derives the canonical cache
-//! key hash directly from `(req_state.route_id, req_state.method, key_headers)` via [`HttpCacheStorage`],
-//! enforces upstream `Cache-Control` exclusion (`no-cache`, `no-store`, `private`), streams
-//! eligible payloads into contiguous 2 MiB DRAM slabs via non-temporal stores, and emits
-//! `X-Cache` / `Age` headers.
-//!
-//! ```text
-//!   on_response(req_state, req_headers, resp)
-//!     ├─ X-Cache == "HIT" or non-cacheable method ─────────────► return
-//!     ├─ status / upstream Cache-Control (no-cache/no-store) ──► X-Cache: BYPASS ─► return
-//!     └─► hash = storage.route_key_hash(route_id, req_state.method, req_headers, compiled_keys)
-//!           └─► storage.store_bytes()  [stream_payload_to_dram into 2MB slab]
-//!                 ├─ X-Cache: MISS, Age: 0
-//!                 └─ optional variant precompression (raw & len >= 256 & compressible MIME)
-//! ```
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -39,29 +21,19 @@ const KEY_CACHE_CONTROL: HeaderKey = HeaderKey::from_static("cache-control");
 const KEY_AUTHORIZATION: HeaderKey = HeaderKey::from_static("authorization");
 const KEY_CONTENT_TYPE: HeaderKey = HeaderKey::from_static("content-type");
 const KEY_CONTENT_ENCODING: HeaderKey = HeaderKey::from_static("content-encoding");
+const KEY_AGE: HeaderKey = HeaderKey::from_static("age");
 
-/// Configuration schema for [`HttpCacheStorePlugin`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpCacheStoreConfig {
-    /// Shared cache storage identifier (must match `http_cache_lookup`).
     pub zone: String,
-    /// HTTP methods eligible for caching (default: GET, HEAD).
     pub cacheable_methods: Vec<Method>,
-    /// HTTP status codes eligible for caching (default: 200, 203, 204, 206, 300, 301, 404).
     pub cacheable_status: Vec<StatusCode>,
-    /// Maximum payload size in bytes eligible for caching (default: 2 MiB).
     pub max_payload_bytes: usize,
-    /// Default TTL fallback in seconds when upstream does not emit Cache-Control max-age.
     pub default_ttl_secs: u64,
-    /// Honor upstream `Cache-Control: no-cache` / `no-store` / `private` (default: true).
     pub respect_cache_control: bool,
-    /// Bypass storing responses carrying an `Authorization` header unless public/partitioned.
     pub bypass_authenticated_requests: bool,
-    /// Custom request header names incorporated into the cache key (`x-user-id`, `x-tenant-id`).
     pub key_headers: Vec<String>,
-    /// Whether to offload variant pre-compression (`gzip`, `brotli`, `zstd`) asynchronously.
     pub async_precompression: bool,
-    /// Allocated memory limit for this storage if created here (in megabytes).
     pub max_memory_mb: usize,
 }
 
@@ -90,7 +62,6 @@ impl Default for HttpCacheStoreConfig {
     }
 }
 
-/// HTTP Cache Store Plugin instance.
 pub struct HttpCacheStorePlugin {
     pub id: String,
     pub config: HttpCacheStoreConfig,
@@ -111,7 +82,6 @@ impl std::fmt::Debug for HttpCacheStorePlugin {
 }
 
 impl HttpCacheStorePlugin {
-    /// Constructs a new `HttpCacheStorePlugin` with explicit configuration.
     pub fn new(id: impl Into<String>, config: HttpCacheStoreConfig) -> Self {
         let max_bytes = config.max_memory_mb.max(1) * 1024 * 1024;
         let default_ttl = Duration::from_secs(config.default_ttl_secs.max(1));
@@ -120,7 +90,6 @@ impl HttpCacheStorePlugin {
         Self::with_storage(id, config, storage)
     }
 
-    /// Constructs an instance binding to an existing storage (convenient for testing).
     pub fn with_storage(
         id: impl Into<String>,
         config: HttpCacheStoreConfig,
@@ -149,7 +118,6 @@ impl HttpCacheStorePlugin {
         }
     }
 
-    /// Deserializes and constructs an instance directly from a [`PluginConfig`].
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let cfg = super::validation::validate_http_cache_store_config(&config.id, &config.config)
             .map_err(|e| {
@@ -251,7 +219,6 @@ impl PostResponsePlugin for HttpCacheStorePlugin {
         req_headers: &velda_core::HeaderWorkspace,
         resp: &mut L7Response,
     ) {
-        // 1. Skip responses already served from cache.
         if resp
             .headers
             .get_prehashed(&KEY_X_CACHE)
@@ -260,19 +227,16 @@ impl PostResponsePlugin for HttpCacheStorePlugin {
             return;
         }
 
-        // 2. Method eligibility check via RequestState.
         if (self.method_mask & (1u16 << (req_state.method as u8))) == 0 {
             return;
         }
 
-        // 3. Status eligibility check.
         if !self.config.cacheable_status.contains(&resp.status) {
             resp.headers
                 .insert_prehashed(&KEY_X_CACHE, HeaderValue::from_static("BYPASS"));
             return;
         }
 
-        // 4. Upstream Cache-Control directives check (`no-cache`, `no-store`, `private`, `max-age`).
         let mut computed_ttl = Duration::from_secs(self.config.default_ttl_secs.max(1));
         let mut is_public = false;
 
@@ -300,7 +264,6 @@ impl PostResponsePlugin for HttpCacheStorePlugin {
             }
         }
 
-        // 5. RFC 9111 §3.5 Authentication check.
         let has_auth = req_headers.contains_prehashed(&KEY_AUTHORIZATION);
         if has_auth && self.config.bypass_authenticated_requests && !self.auth_in_key && !is_public
         {
@@ -309,7 +272,6 @@ impl PostResponsePlugin for HttpCacheStorePlugin {
             return;
         }
 
-        // 6. Payload bounds check (fits inside a single 2 MiB contiguous slab).
         if resp.body.is_empty() {
             return;
         }
@@ -320,7 +282,6 @@ impl PostResponsePlugin for HttpCacheStorePlugin {
             return;
         }
 
-        // 7. Compute canonical slot key shared with `http_cache_lookup`.
         let hash = self
             .storage
             .route_key_hash(req_state, req_headers, &self.compiled_key_headers);
@@ -331,21 +292,21 @@ impl PostResponsePlugin for HttpCacheStorePlugin {
             .get_prehashed(&KEY_CONTENT_ENCODING)
             .and_then(|v| v.to_str().ok())
             .map(str::trim);
+        let should_precompress =
+            encoding.is_none() && body_len >= 256 && is_compressible_mime(content_type.as_ref());
 
-        // 8. Stream payload directly into contiguous 2 MiB slab pool (zero intermediate Vec).
         let payload_slice = resp.body.as_slice();
         self.storage.store_bytes(StoreBytesParams {
             hash,
             status: resp.status,
-            content_type: content_type.clone(),
+            content_type,
             ttl: computed_ttl,
             encoding,
             payload: payload_slice,
             is_public,
         });
 
-        // 9. Optional variant pre-compression when stored response is uncompressed canonical payload.
-        if encoding.is_none() && body_len >= 256 && is_compressible_mime(content_type.as_ref()) {
+        if should_precompress {
             if self.config.async_precompression
                 && let Ok(handle) = tokio::runtime::Handle::try_current()
             {
@@ -364,10 +325,10 @@ impl PostResponsePlugin for HttpCacheStorePlugin {
             }
         }
 
-        // 10. Inject response diagnostic headers.
         resp.headers
             .insert_prehashed(&KEY_X_CACHE, HeaderValue::from_static("MISS"));
-        resp.headers.insert("age", HeaderValue::from_static("0"));
+        resp.headers
+            .insert_prehashed(&KEY_AGE, HeaderValue::from_static("0"));
     }
 
     fn capability(&self) -> PluginCapability {
@@ -386,7 +347,7 @@ mod tests {
     use velda_core::{HeaderWorkspace, RequestState};
 
     #[test]
-    fn test_upstream_no_cache_and_non_cacheable_method_bypass() {
+    fn cache_store_bypass() {
         velda_core::clock::init_clock();
         let storage = Arc::new(HttpCacheStorage::new(
             "test_store_rules",
@@ -407,7 +368,6 @@ mod tests {
         req_state.set_route(42);
         let req_headers = HeaderWorkspace::new(4);
 
-        // Upstream Cache-Control: no-cache -> must BYPASS and NOT store.
         let mut resp_no_cache =
             L7Response::from_bytes(StatusCode::OK, b"secret-dynamic".as_slice());
         resp_no_cache.headers.insert(
@@ -420,7 +380,6 @@ mod tests {
         let hash = storage.route_key_hash(&req_state, &req_headers, &[]);
         assert!(storage.get(hash).is_none());
 
-        // Non-cacheable method (POST) -> skipped cleanly without storing.
         req_state.set_method(HttpMethod::Post);
         let mut resp_post = L7Response::from_bytes(StatusCode::OK, b"created".as_slice());
         plugin.on_response(&req_state, &req_headers, &mut resp_post);

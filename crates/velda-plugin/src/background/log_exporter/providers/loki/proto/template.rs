@@ -1,35 +1,3 @@
-//! Wire Protobuf Encoder for Grafana Loki PushRequest (`loki_log_shipper::proto::template`).
-//!
-//! ```text
-//! ┌────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                    LOKI PROTOBUF WIRE SERIALIZATION ARCHITECTURE                       │
-//! │                                                                                        │
-//! │  1. Pre-Baked Prometheus Labels Syntax (LokiProtoLabels):                              │
-//! │     http_labels: {service="velda-edge",protocol="http",...}                            │
-//! │     grpc_labels: {service="velda-edge",protocol="grpc",...}                            │
-//! │     raw_labels:  {service="velda-edge",protocol="raw",...}                             │
-//! │                                                                                        │
-//! │  2. Zero-Allocation Wire Serialization (LokiProtoFormatter):                           │
-//! │     TelemetryRecord (64B SPSC Ring)                                                    │
-//! │           │                                                                            │
-//! │           ▼                                                                            │
-//! │     Format log line text into scratch line_buf (32-hex request_id, RFC 5952 IP)         │
-//! │           │                                                                            │
-//! │           ▼                                                                            │
-//! │     Encode EntryAdapter wire bytes directly into protocol stream buffer:               │
-//! │     ┌────────────┬─────────────────────────────┬────────────────────────────────────┐  │
-//! │     │ Tag 2 0x12 │ entry_len varint            │ EntryAdapter fields:               │  │
-//! │     │            │                             │ ├─ Tag 1: Timestamp (sec, nanos)   │  │
-//! │     │            │                             │ └─ Tag 2: Line (len + ASCII text)  │  │
-//! │     └────────────┴─────────────────────────────┴────────────────────────────────────┘  │
-//! │           │                                                                            │
-//! │           ▼                                                                            │
-//! │  3. Stream Assembly into Output Buffer (PushRequest):                                  │
-//! │     out.extend_from_slice(StreamAdapter { Tag 1: labels, Tag 2: entries })            │
-//! │     Guarantees 0 heap allocations during export flush cycle.                           │
-//! └────────────────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::collections::HashMap;
 
 use velda_core::WireProtocol;
@@ -39,9 +7,8 @@ use velda_core::lut::decimal::fast_write_u64;
 use velda_core::lut::ip::{fast_write_ip, fast_write_ipv4};
 use velda_core::request_id::fast_write_hex32;
 
-/// Fast inline varint encoding for u64.
 #[inline(always)]
-pub fn write_varint(buf: &mut Vec<u8>, mut val: u64) {
+fn write_varint(buf: &mut Vec<u8>, mut val: u64) {
     while val >= 0x80 {
         buf.push((val as u8 & 0x7F) | 0x80);
         val >>= 7;
@@ -49,9 +16,8 @@ pub fn write_varint(buf: &mut Vec<u8>, mut val: u64) {
     buf.push(val as u8);
 }
 
-/// Computes length in bytes of a varint without writing it.
 #[inline(always)]
-pub const fn varint_len(mut val: u64) -> usize {
+const fn varint_len(mut val: u64) -> usize {
     let mut len = 1;
     while val >= 0x80 {
         len += 1;
@@ -60,17 +26,15 @@ pub const fn varint_len(mut val: u64) -> usize {
     len
 }
 
-/// Pre-baked Prometheus label descriptors for HTTP, gRPC, and Raw streams.
 #[derive(Debug, Clone)]
-pub struct LokiProtoLabels {
-    pub http_labels: String,
-    pub grpc_labels: String,
-    pub raw_labels: String,
+struct LokiProtoLabels {
+    http_labels: String,
+    grpc_labels: String,
+    raw_labels: String,
 }
 
 impl LokiProtoLabels {
-    /// Builds Prometheus labels syntax string: `{service="...",protocol="...",k="v"}`.
-    pub fn new(service_name: &str, static_labels: &HashMap<String, String>) -> Self {
+    fn new(service_name: &str, static_labels: &HashMap<String, String>) -> Self {
         fn build_labels(
             service_name: &str,
             protocol: &str,
@@ -107,21 +71,16 @@ impl LokiProtoLabels {
     }
 }
 
-/// High-performance Protobuf wire encoder for Grafana Loki PushRequest.
-///
-/// Encodes `PushRequest` directly into a wire buffer with zero intermediate AST allocation
-/// and persistent scratch buffers.
-pub struct LokiProtoFormatter {
-    pub labels: LokiProtoLabels,
-    pub http_entries_buf: Vec<u8>,
-    pub grpc_entries_buf: Vec<u8>,
-    pub raw_entries_buf: Vec<u8>,
-    pub line_buf: Vec<u8>,
+pub(crate) struct LokiProtoFormatter {
+    labels: LokiProtoLabels,
+    http_entries_buf: Vec<u8>,
+    grpc_entries_buf: Vec<u8>,
+    raw_entries_buf: Vec<u8>,
+    line_buf: Vec<u8>,
 }
 
 impl LokiProtoFormatter {
-    /// Instantiates a new Protobuf formatter with pre-sized persistent scratch buffers.
-    pub fn new(service_name: &str, static_labels: &HashMap<String, String>) -> Self {
+    pub(crate) fn new(service_name: &str, static_labels: &HashMap<String, String>) -> Self {
         Self {
             labels: LokiProtoLabels::new(service_name, static_labels),
             http_entries_buf: Vec::with_capacity(16 * 1024),
@@ -131,22 +90,11 @@ impl LokiProtoFormatter {
         }
     }
 
-    /// Wraps pre-baked [`LokiProtoLabels`] with persistent scratch buffers.
-    pub fn with_labels(labels: LokiProtoLabels) -> Self {
-        Self {
-            labels,
-            http_entries_buf: Vec::with_capacity(16 * 1024),
-            grpc_entries_buf: Vec::with_capacity(8 * 1024),
-            raw_entries_buf: Vec::with_capacity(4 * 1024),
-            line_buf: Vec::with_capacity(512),
-        }
-    }
-
-    /// Serializes batches of reference-counted [`TelemetryRecord`] into a binary Protobuf
-    /// `logproto.PushRequest` wire payload.
-    ///
-    /// Guarantees 0 heap allocations during export flush cycle.
-    pub fn format_batches(&mut self, batches: &[TelemetryBatch], out: &mut Vec<u8>) -> usize {
+    pub(crate) fn format_batches(
+        &mut self,
+        batches: &[TelemetryBatch],
+        out: &mut Vec<u8>,
+    ) -> usize {
         out.clear();
         self.http_entries_buf.clear();
         self.grpc_entries_buf.clear();
@@ -159,6 +107,7 @@ impl LokiProtoFormatter {
             for (idx, rec) in recs.iter().enumerate() {
                 #[cfg(target_arch = "x86_64")]
                 if idx + 4 < recs.len() {
+                    // SAFETY: idx + 4 < recs.len() guarantees the element exists; _mm_prefetch is hint-only.
                     unsafe {
                         use core::arch::x86_64::*;
                         let next_rec =
@@ -245,7 +194,6 @@ impl LokiProtoFormatter {
 
     #[inline(always)]
     fn encode_entry_into(buf: &mut Vec<u8>, seconds: i64, nanos: i32, line: &[u8]) {
-        // Timestamp message length
         let ts_msg_len = 1
             + varint_len(seconds as u64)
             + if nanos != 0 {
@@ -254,19 +202,14 @@ impl LokiProtoFormatter {
                 0
             };
 
-        // EntryAdapter fields length:
-        // Tag 1 (Timestamp field): 0x0A, varint(ts_msg_len), then timestamp payload
         let ts_field_len = 1 + varint_len(ts_msg_len as u64) + ts_msg_len;
-        // Tag 2 (line field): 0x12, varint(line.len()), then line bytes
         let line_field_len = 1 + varint_len(line.len() as u64) + line.len();
 
         let entry_msg_len = ts_field_len + line_field_len;
 
-        // Tag 2 of StreamAdapter (entries repeated): 0x12, varint(entry_msg_len)
         buf.push(0x12);
         write_varint(buf, entry_msg_len as u64);
 
-        // EntryAdapter field 1: Timestamp
         buf.push(0x0A);
         write_varint(buf, ts_msg_len as u64);
         buf.push(0x08);
@@ -276,7 +219,6 @@ impl LokiProtoFormatter {
             write_varint(buf, nanos as u64);
         }
 
-        // EntryAdapter field 2: line
         buf.push(0x12);
         write_varint(buf, line.len() as u64);
         buf.extend_from_slice(line);
@@ -288,28 +230,15 @@ impl LokiProtoFormatter {
         let labels_field_len = 1 + varint_len(labels_bytes.len() as u64) + labels_bytes.len();
         let stream_msg_len = labels_field_len + entries_buf.len();
 
-        // PushRequest field 1: streams repeated (tag 1: 0x0A, varint(stream_msg_len))
         out.push(0x0A);
         write_varint(out, stream_msg_len as u64);
 
-        // StreamAdapter field 1: labels
         out.push(0x0A);
         write_varint(out, labels_bytes.len() as u64);
         out.extend_from_slice(labels_bytes);
 
-        // StreamAdapter field 2: entries
         out.extend_from_slice(entries_buf);
     }
-}
-
-/// Standalone formatting helper for Grafana Loki PushRequest wire format.
-pub fn format_loki_records_proto(
-    batches: &[TelemetryBatch],
-    labels: &LokiProtoLabels,
-    out: &mut Vec<u8>,
-) -> usize {
-    let mut formatter = LokiProtoFormatter::with_labels(labels.clone());
-    formatter.format_batches(batches, out)
 }
 
 #[cfg(test)]
@@ -321,7 +250,7 @@ mod tests {
     use velda_core::{HttpMethod, InternalStatus, PipeKind};
 
     #[test]
-    fn test_loki_proto_decode() {
+    fn encode_proto() {
         let mut labels = HashMap::new();
         labels.insert("env".to_string(), "staging".to_string());
         let mut formatter = LokiProtoFormatter::new("my-service", &labels);
@@ -373,11 +302,9 @@ mod tests {
         assert_eq!(count, 2);
         assert!(!wire_out.is_empty());
 
-        // Decode binary wire_out with Prost PushRequest model!
         let decoded = PushRequest::decode(&wire_out[..]).expect("Valid Protobuf PushRequest");
         assert_eq!(decoded.streams.len(), 2);
 
-        // Verify Stream 1 (HTTP)
         let s0 = &decoded.streams[0];
         assert_eq!(
             s0.labels,
@@ -393,7 +320,6 @@ mod tests {
         );
         assert!(e0.line.contains("client=192.168.1.10"));
 
-        // Verify Stream 2 (gRPC)
         let s1 = &decoded.streams[1];
         assert_eq!(
             s1.labels,

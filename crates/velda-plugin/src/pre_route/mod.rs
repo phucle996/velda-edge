@@ -1,13 +1,3 @@
-//! Pre-Route Execution Stage Plugins (`PreRoutePlugin`).
-//!
-//! Evaluated on downstream requests immediately following L7 protocol decoding
-//! and before route lookup (e.g., JWT authentication, IP blacklisting, WAF inspection).
-//!
-//! # Execution Invariants
-//! - **Fail-Fast**: Unauthorized or malicious requests must be rejected here to avoid
-//!   wasting router table lookups, body streaming, or upstream connection leasing.
-//! - **Bounded Authority**: Returns [`Action::Continue`], [`Action::Respond`] (401/403/429), or [`Action::Reject`].
-
 use std::sync::Arc;
 use velda_core::{Action, L7Request};
 
@@ -27,30 +17,22 @@ pub use method_filter::{MethodFilterConfig, MethodFilterPlugin};
 pub use resource_limit::{ResourceLimitPlugin, ResourceLimits};
 pub use waf_lite::{WafLiteConfig, WafLitePlugin};
 
-/// Contract for plugins evaluated prior to route matching.
 pub trait PreRoutePlugin: Send + Sync {
-    /// Unique identifier of this plugin instance.
     fn id(&self) -> &str;
 
-    /// Evaluated on downstream request head before route lookup.
     fn on_request(&self, req: &mut L7Request) -> Action;
 
-    /// Declares the reverse-permission capabilities required by this plugin.
     fn capability(&self) -> PluginCapability;
 
-    /// Hardcoded network/application protocols supported by this plugin.
     fn supported_protocols(&self) -> SupportedProtocols;
 
-    /// Execution direction. Always [`Direction::Request`] for pre-route plugins.
     #[inline(always)]
     fn direction(&self) -> Direction {
         Direction::Request
     }
 
-    /// Explicit scalar `u8` scheduling weight (`0` = hot-path only, `1..=100` = weighted daemon).
     fn task_weight(&self) -> u8;
 
-    /// Spawns optional background workload directly onto `handle` (`task_weight() > 0`).
     #[inline]
     fn spawn_task(
         self: Arc<Self>,
@@ -61,10 +43,6 @@ pub trait PreRoutePlugin: Send + Sync {
     }
 }
 
-/// Executes a linear chain of pre-route plugins.
-///
-/// Short-circuits immediately on the first non-[`Action::Continue`] result and batch-renders
-/// any pending arithmetic header mutations into `req.headers`.
 #[inline]
 pub fn run_pre_route_plugins(chain: &[Arc<dyn PreRoutePlugin>], req: &mut L7Request) -> Action {
     for plugin in chain {
@@ -76,7 +54,6 @@ pub fn run_pre_route_plugins(chain: &[Arc<dyn PreRoutePlugin>], req: &mut L7Requ
     Action::Continue
 }
 
-/// Compile-time registry check for plugin kinds owned by the `pre_route` stage.
 #[inline]
 pub fn owns_kind(kind: &str) -> bool {
     matches!(
@@ -90,11 +67,6 @@ pub fn owns_kind(kind: &str) -> bool {
     )
 }
 
-/// Sub-dispatcher: instantiates concrete [`PreRoutePlugin`] instances for this stage.
-///
-/// # Open-Closed Principle (OCP)
-/// Adding a new pre-route plugin kind requires adding it to [`owns_kind`] and 1 match arm here,
-/// delegating config extraction and validation to the plugin's own `from_config` implementation.
 pub fn instantiate(
     config: &crate::config::PluginConfig,
 ) -> Result<Arc<dyn PreRoutePlugin>, crate::error::PluginError> {
@@ -119,7 +91,7 @@ mod tests {
     use velda_core::Body;
 
     #[test]
-    fn test_pre_route_ip_filter_execution() {
+    fn run_chain() {
         let config = crate::config::PluginConfig {
             id: "ip-filter-edge".into(),
             kind: "ip_filter".into(),

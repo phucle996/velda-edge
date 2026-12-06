@@ -2,76 +2,50 @@ use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 
 use crate::SyncError;
+use crate::post_sync::trim_in_place;
 
 use super::host_port::{
     HostListeningSocket, L4Protocol, collect_host_listening_sockets, ip_addresses_overlap,
     probe_socket_conflict,
 };
 use super::schema::{
-    GrpcListenerConfig, Http1ListenerConfig, Http2ListenerConfig, Http3ListenerConfig,
-    ListenerConfig, ListenerTelemetrySamplingConfig, RawListenerConfig,
+    AltSvcConfig, GrpcListenerConfig, Http1ListenerConfig, Http2ListenerConfig,
+    Http3ListenerConfig, ListenerConfig, ListenerTelemetrySamplingConfig, RawListenerConfig,
 };
 
-#[inline]
-pub(crate) fn trim_in_place(s: &mut String) {
-    let trimmed_len = s.trim().len();
-    if trimmed_len != s.len() {
-        *s = s.trim().to_string();
+fn validate_alt_svc(id: &str, alt_svc: Option<AltSvcConfig>) -> Result<(), SyncError> {
+    let Some(alt_svc) = alt_svc else {
+        return Ok(());
+    };
+    if alt_svc.port == 0 {
+        return Err(SyncError::Validation {
+            domain: "listeners".into(),
+            reason: format!("Listener '{id}' has invalid alt_svc port 0; must be > 0"),
+        });
     }
+    if alt_svc.max_age == 0 {
+        return Err(SyncError::Validation {
+            domain: "listeners".into(),
+            reason: format!("Listener '{id}' has invalid alt_svc max_age 0; must be > 0"),
+        });
+    }
+    Ok(())
 }
 
-pub(crate) fn validate_http1(id: &str, h1: &Http1ListenerConfig) -> Result<(), SyncError> {
-    if let Some(0) = h1.max_header_size {
-        return Err(SyncError::Validation {
-            domain: "listeners".into(),
-            reason: format!("Listener '{id}' has invalid max_header_size 0; must be > 0"),
-        });
-    }
-    if let Some(0) = h1.idle_timeout_ms {
-        return Err(SyncError::Validation {
-            domain: "listeners".into(),
-            reason: format!(
-                "Listener '{id}' has invalid idle_timeout_ms 0; must be > 0 to prevent indefinite connection hold"
-            ),
-        });
-    }
-    if let Some(0) = h1.max_keepalive_requests {
-        return Err(SyncError::Validation {
-            domain: "listeners".into(),
-            reason: format!("Listener '{id}' has invalid max_keepalive_requests 0; must be > 0"),
-        });
-    }
-    if let Some(0) = h1.header_read_timeout_ms {
-        return Err(SyncError::Validation {
-            domain: "listeners".into(),
-            reason: format!("Listener '{id}' has invalid header_read_timeout_ms 0; must be > 0"),
-        });
-    }
-    if let Some(alt_svc) = h1.effective_alt_svc() {
-        if alt_svc.port == 0 {
+fn check_nonzero_fields(id: &str, fields: &[(&str, bool)]) -> Result<(), SyncError> {
+    for &(field, is_zero) in fields {
+        if is_zero {
             return Err(SyncError::Validation {
                 domain: "listeners".into(),
-                reason: format!("Listener '{id}' has invalid alt_svc port 0; must be > 0"),
-            });
-        }
-        if alt_svc.max_age == 0 {
-            return Err(SyncError::Validation {
-                domain: "listeners".into(),
-                reason: format!("Listener '{id}' has invalid alt_svc max_age 0; must be > 0"),
+                reason: format!("Listener '{id}' has invalid {field} 0; must be > 0"),
             });
         }
     }
     Ok(())
 }
 
-pub(crate) fn validate_http2(id: &str, h2: &Http2ListenerConfig) -> Result<(), SyncError> {
-    if let Some(0) = h2.max_header_size {
-        return Err(SyncError::Validation {
-            domain: "listeners".into(),
-            reason: format!("Listener '{id}' has invalid max_header_size 0; must be > 0"),
-        });
-    }
-    if let Some(0) = h2.idle_timeout_ms {
+fn check_idle_timeout(id: &str, idle_timeout_ms: Option<u64>) -> Result<(), SyncError> {
+    if idle_timeout_ms == Some(0) {
         return Err(SyncError::Validation {
             domain: "listeners".into(),
             reason: format!(
@@ -79,32 +53,53 @@ pub(crate) fn validate_http2(id: &str, h2: &Http2ListenerConfig) -> Result<(), S
             ),
         });
     }
-    if let Some(0) = h2.max_concurrent_streams {
-        return Err(SyncError::Validation {
-            domain: "listeners".into(),
-            reason: format!("Listener '{id}' has invalid max_concurrent_streams 0; must be > 0"),
-        });
-    }
-    if let Some(0) = h2.max_consecutive_resets {
-        return Err(SyncError::Validation {
-            domain: "listeners".into(),
-            reason: format!("Listener '{id}' has invalid max_consecutive_resets 0; must be > 0"),
-        });
-    }
-    if let Some(0) = h2.max_pending_control_frames {
-        return Err(SyncError::Validation {
-            domain: "listeners".into(),
-            reason: format!(
-                "Listener '{id}' has invalid max_pending_control_frames 0; must be > 0"
+    Ok(())
+}
+
+fn validate_http1(id: &str, h1: &Http1ListenerConfig) -> Result<(), SyncError> {
+    check_idle_timeout(id, h1.idle_timeout_ms)?;
+    check_nonzero_fields(
+        id,
+        &[
+            ("max_header_size", h1.max_header_size == Some(0)),
+            (
+                "max_keepalive_requests",
+                h1.max_keepalive_requests == Some(0),
             ),
-        });
-    }
-    if let Some(0) = h2.max_continuation_frames {
-        return Err(SyncError::Validation {
-            domain: "listeners".into(),
-            reason: format!("Listener '{id}' has invalid max_continuation_frames 0; must be > 0"),
-        });
-    }
+            (
+                "header_read_timeout_ms",
+                h1.header_read_timeout_ms == Some(0),
+            ),
+        ],
+    )?;
+    validate_alt_svc(id, h1.effective_alt_svc())
+}
+
+fn validate_http2(id: &str, h2: &Http2ListenerConfig) -> Result<(), SyncError> {
+    check_idle_timeout(id, h2.idle_timeout_ms)?;
+    check_nonzero_fields(
+        id,
+        &[
+            ("max_header_size", h2.max_header_size == Some(0)),
+            (
+                "max_concurrent_streams",
+                h2.max_concurrent_streams == Some(0),
+            ),
+            (
+                "max_consecutive_resets",
+                h2.max_consecutive_resets == Some(0),
+            ),
+            (
+                "max_pending_control_frames",
+                h2.max_pending_control_frames == Some(0),
+            ),
+            (
+                "max_continuation_frames",
+                h2.max_continuation_frames == Some(0),
+            ),
+            ("max_send_buffer_size", h2.max_send_buffer_size == Some(0)),
+        ],
+    )?;
     if let Some(stream_win) = h2.initial_stream_window_size
         && stream_win < 65_535
     {
@@ -125,112 +120,52 @@ pub(crate) fn validate_http2(id: &str, h2: &Http2ListenerConfig) -> Result<(), S
             ),
         });
     }
-    if let Some(0) = h2.max_send_buffer_size {
-        return Err(SyncError::Validation {
-            domain: "listeners".into(),
-            reason: format!("Listener '{id}' has invalid max_send_buffer_size 0; must be > 0"),
-        });
-    }
-    if let Some(alt_svc) = h2.effective_alt_svc() {
-        if alt_svc.port == 0 {
-            return Err(SyncError::Validation {
-                domain: "listeners".into(),
-                reason: format!("Listener '{id}' has invalid alt_svc port 0; must be > 0"),
-            });
-        }
-        if alt_svc.max_age == 0 {
-            return Err(SyncError::Validation {
-                domain: "listeners".into(),
-                reason: format!("Listener '{id}' has invalid alt_svc max_age 0; must be > 0"),
-            });
-        }
-    }
-    Ok(())
+    validate_alt_svc(id, h2.effective_alt_svc())
 }
 
-pub(crate) fn validate_grpc(id: &str, grpc: &GrpcListenerConfig) -> Result<(), SyncError> {
-    if let Some(0) = grpc.max_header_size {
-        return Err(SyncError::Validation {
-            domain: "listeners".into(),
-            reason: format!("Listener '{id}' has invalid max_header_size 0; must be > 0"),
-        });
-    }
-    if let Some(0) = grpc.idle_timeout_ms {
-        return Err(SyncError::Validation {
-            domain: "listeners".into(),
-            reason: format!(
-                "Listener '{id}' has invalid idle_timeout_ms 0; must be > 0 to prevent indefinite connection hold"
+fn validate_grpc(id: &str, grpc: &GrpcListenerConfig) -> Result<(), SyncError> {
+    check_idle_timeout(id, grpc.idle_timeout_ms)?;
+    check_nonzero_fields(
+        id,
+        &[
+            ("max_header_size", grpc.max_header_size == Some(0)),
+            ("max_message_size", grpc.max_message_size == Some(0)),
+            (
+                "keepalive_ping_interval_ms",
+                grpc.keepalive_ping_interval_ms == Some(0),
             ),
-        });
-    }
-    if let Some(0) = grpc.max_message_size {
-        return Err(SyncError::Validation {
-            domain: "listeners".into(),
-            reason: format!("Listener '{id}' has invalid max_message_size 0; must be > 0"),
-        });
-    }
-    if let Some(0) = grpc.keepalive_ping_interval_ms {
-        return Err(SyncError::Validation {
-            domain: "listeners".into(),
-            reason: format!(
-                "Listener '{id}' has invalid keepalive_ping_interval_ms 0; must be > 0"
+            (
+                "keepalive_ping_timeout_ms",
+                grpc.keepalive_ping_timeout_ms == Some(0),
             ),
-        });
-    }
-    if let Some(0) = grpc.keepalive_ping_timeout_ms {
-        return Err(SyncError::Validation {
-            domain: "listeners".into(),
-            reason: format!("Listener '{id}' has invalid keepalive_ping_timeout_ms 0; must be > 0"),
-        });
-    }
-    if let Some(0) = grpc.max_call_duration_ms {
-        return Err(SyncError::Validation {
-            domain: "listeners".into(),
-            reason: format!("Listener '{id}' has invalid max_call_duration_ms 0; must be > 0"),
-        });
-    }
-    Ok(())
+            ("max_call_duration_ms", grpc.max_call_duration_ms == Some(0)),
+        ],
+    )
 }
 
-pub(crate) fn validate_http3(id: &str, h3: &Http3ListenerConfig) -> Result<(), SyncError> {
-    if let Some(0) = h3.max_header_size {
-        return Err(SyncError::Validation {
-            domain: "listeners".into(),
-            reason: format!("Listener '{id}' has invalid max_header_size 0; must be > 0"),
-        });
-    }
-    if let Some(0) = h3.idle_timeout_ms {
-        return Err(SyncError::Validation {
-            domain: "listeners".into(),
-            reason: format!(
-                "Listener '{id}' has invalid idle_timeout_ms 0; must be > 0 to prevent indefinite connection hold"
+fn validate_http3(id: &str, h3: &Http3ListenerConfig) -> Result<(), SyncError> {
+    check_idle_timeout(id, h3.idle_timeout_ms)?;
+    check_nonzero_fields(
+        id,
+        &[
+            ("max_header_size", h3.max_header_size == Some(0)),
+            (
+                "max_concurrent_streams",
+                h3.max_concurrent_streams == Some(0),
             ),
-        });
-    }
-    if let Some(0) = h3.max_concurrent_streams {
-        return Err(SyncError::Validation {
-            domain: "listeners".into(),
-            reason: format!("Listener '{id}' has invalid max_concurrent_streams 0; must be > 0"),
-        });
-    }
-    if let Some(0) = h3.max_concurrent_uni_streams {
-        return Err(SyncError::Validation {
-            domain: "listeners".into(),
-            reason: format!(
-                "Listener '{id}' has invalid max_concurrent_uni_streams 0; must be > 0"
+            (
+                "max_concurrent_uni_streams",
+                h3.max_concurrent_uni_streams == Some(0),
             ),
-        });
-    }
-    if let Some(0) = h3.max_qpack_table_capacity {
-        return Err(SyncError::Validation {
-            domain: "listeners".into(),
-            reason: format!("Listener '{id}' has invalid max_qpack_table_capacity 0; must be > 0"),
-        });
-    }
-    Ok(())
+            (
+                "max_qpack_table_capacity",
+                h3.max_qpack_table_capacity == Some(0),
+            ),
+        ],
+    )
 }
 
-pub(crate) fn validate_telemetry_sampling(
+fn validate_telemetry_sampling(
     id: &str,
     app_protocol: &str,
     telemetry_sampling: Option<ListenerTelemetrySamplingConfig>,
@@ -269,36 +204,15 @@ pub(crate) fn validate_telemetry_sampling(
     Ok(())
 }
 
-pub(crate) fn validate_raw(id: &str, raw: &RawListenerConfig) -> Result<(), SyncError> {
-    if let Some(0) = raw.copy_buffer_size {
-        return Err(SyncError::Validation {
-            domain: "listeners".into(),
-            reason: format!("Listener '{id}' has invalid copy_buffer_size 0; must be > 0"),
-        });
-    }
-    if let Some(0) = raw.idle_timeout_ms {
-        return Err(SyncError::Validation {
-            domain: "listeners".into(),
-            reason: format!(
-                "Listener '{id}' has invalid idle_timeout_ms 0; must be > 0 to prevent indefinite connection hold"
-            ),
-        });
-    }
-    Ok(())
+fn validate_raw(id: &str, raw: &RawListenerConfig) -> Result<(), SyncError> {
+    check_idle_timeout(id, raw.idle_timeout_ms)?;
+    check_nonzero_fields(id, &[("copy_buffer_size", raw.copy_buffer_size == Some(0))])
 }
 
-/// Validates listener rules strictly without silent fallbacks:
-/// 1. Schema integrity & string trimming.
-/// 2. Protocol validity (transport: "tcp" or "udp"; application: "raw", "http", "http1", "http2", "http3", or "grpc").
-/// 3. TLS profile configuration completeness.
-/// 4. Internal port collisions among configured listeners (preventing overlapping bindings).
-/// 5. Host OS port conflict detection (verifying port availability against host services).
 pub fn validate_listeners(listeners: &mut [ListenerConfig]) -> Result<(), SyncError> {
     validate_listeners_with_lkg(listeners, &[])
 }
 
-/// Validates listener rules, skipping host OS port conflict checks for ports already
-/// legitimately bound by the edge data plane as declared in the current LKG artifact.
 pub fn validate_listeners_with_lkg(
     listeners: &mut [ListenerConfig],
     current_lkg: &[ListenerConfig],
@@ -523,7 +437,6 @@ pub fn validate_listeners_with_lkg(
             }
         }
 
-        // Streaming mode protocol invariant: L4 'raw' listeners cannot enable L7 streaming
         if listener.application.protocol == "raw"
             && listener.application.streaming.is_streaming_enabled()
         {
@@ -543,9 +456,6 @@ pub fn validate_listeners_with_lkg(
             listener.telemetry_sampling,
         )?;
 
-        // ====================================================================
-        // Internal Port Conflict Check
-        // ====================================================================
         for &(prev_id, prev_proto, prev_addr) in &parsed_bindings {
             if prev_proto == l4_proto
                 && prev_addr.port() == socket_addr.port()
@@ -564,14 +474,9 @@ pub fn validate_listeners_with_lkg(
         parsed_bindings.push((&listener.id, l4_proto, socket_addr));
     }
 
-    // ========================================================================
-    // Inline Host OS Port Conflict Check
-    // ========================================================================
     let host_sockets = collect_host_listening_sockets();
     let has_proc_data = !host_sockets.is_empty();
 
-    // OPTIMIZATION: Index host sockets by port into a HashMap to turn an O(N * M) nested scan
-    // into an O(1) lookup per listener port.
     let mut host_sockets_by_port: HashMap<u16, Vec<HostListeningSocket>> =
         HashMap::with_capacity(host_sockets.len());
     for s in host_sockets {
@@ -579,28 +484,21 @@ pub fn validate_listeners_with_lkg(
     }
 
     for &(id, proto, socket_addr) in &parsed_bindings {
-        // Skip host OS port conflict check if this port is already held by the running edge gateway in LKG
         if lkg_bindings.contains(&(proto, socket_addr.port())) {
             continue;
         }
 
-        let mut in_use = false;
-
-        if has_proc_data {
-            if let Some(matching) = host_sockets_by_port.get(&socket_addr.port()) {
-                for host in matching {
-                    if host.proto == proto && ip_addresses_overlap(host.ip, socket_addr.ip()) {
-                        in_use = true;
-                        break;
-                    }
-                }
-            }
-        } else if probe_socket_conflict(socket_addr, proto) {
-            // OPTIMIZATION: Only fall back to active socket bind probe if /proc/net is unavailable
-            // (e.g. non-Linux or restricted environment), avoiding hundreds of costly syscalls
-            // for every free port on every validation cycle.
-            in_use = true;
-        }
+        let in_use = if has_proc_data {
+            host_sockets_by_port
+                .get(&socket_addr.port())
+                .is_some_and(|matching| {
+                    matching
+                        .iter()
+                        .any(|h| h.proto == proto && ip_addresses_overlap(h.ip, socket_addr.ip()))
+                })
+        } else {
+            probe_socket_conflict(socket_addr, proto)
+        };
 
         if in_use {
             return Err(SyncError::Validation {

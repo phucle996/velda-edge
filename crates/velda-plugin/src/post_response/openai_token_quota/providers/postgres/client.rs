@@ -1,13 +1,3 @@
-//! PostgreSQL Extended Query + CTE atomic non-negative micro-quota lease (`client.rs`).
-//!
-//! ```text
-//!   flush_batch(&etp, slots, batch, batch_i64)
-//!     CTE: WITH locked AS (SELECT ... FOR UPDATE),
-//!               updated AS (UPDATE SET remaining = GREATEST(0, locked.remaining - $2) RETURNING LEAST(...))
-//!          SELECT leased FROM updated;
-//!     -> Parameterized [$1=key, $2=batch, $3=now], 0 bank overshoot!
-//! ```
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -144,7 +134,7 @@ mod tests {
     use crate::post_response::openai_token_quota::scanner::TokenUsage;
 
     #[tokio::test]
-    async fn test_postgres_quota_extended_cte_partial_and_exhausted() {
+    async fn flush_postgres() {
         init_clock();
         let arena = Arc::new(SharedUsageArena::new(64, 0, 10));
         let usage = TokenUsage {

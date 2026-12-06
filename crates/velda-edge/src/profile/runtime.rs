@@ -1,5 +1,3 @@
-//! Complete runtime profile entity and configuration conversions.
-
 use serde::{Deserialize, Serialize};
 use velda_core::hardware::HardwareTopology;
 use velda_discovery::DnsResolverConfig;
@@ -8,11 +6,9 @@ use velda_sock::{TcpListenerConfig, UdpSocketConfig};
 
 use super::schema::*;
 
-/// Complete runtime profile for the edge node.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RuntimeProfile {
     pub version: u32,
-    /// Dynamically probed physical hardware topology. Never serialized to or deserialized from JSON.
     #[serde(skip)]
     pub hardware: HardwareProfile,
     pub discovery: DiscoveryRuntimeConfig,
@@ -23,7 +19,6 @@ pub struct RuntimeProfile {
 }
 
 impl RuntimeProfile {
-    /// Generates a default runtime profile from the probed hardware topology.
     pub fn from_hardware(hardware: &HardwareTopology) -> Self {
         let dns_config = DnsResolverConfig::for_topology(hardware);
         let mut engine_config = EngineConfig::for_topology(hardware);
@@ -97,7 +92,6 @@ impl RuntimeProfile {
         }
     }
 
-    /// Converts the discovery section into a strongly-typed [`DnsResolverConfig`].
     pub fn to_dns_resolver_config(&self) -> DnsResolverConfig {
         DnsResolverConfig {
             positive_ttl: std::time::Duration::from_secs(self.discovery.positive_ttl_secs),
@@ -110,7 +104,6 @@ impl RuntimeProfile {
         }
     }
 
-    /// Converts the transport section into a strongly-typed [`TcpListenerConfig`].
     pub fn to_tcp_listener_config(&self) -> TcpListenerConfig {
         let mut cfg = TcpListenerConfig::new()
             .with_backlog(self.transport.tcp.backlog)
@@ -160,7 +153,6 @@ impl RuntimeProfile {
         cfg
     }
 
-    /// Converts the transport section into a strongly-typed [`UdpSocketConfig`].
     pub fn to_udp_socket_config(&self) -> UdpSocketConfig {
         let topo = velda_core::hardware::global_hardware_topology();
         let mut cfg = UdpSocketConfig::for_topology(topo);
@@ -196,18 +188,7 @@ impl RuntimeProfile {
         cfg
     }
 
-    /// Converts the TLS section into a strongly-typed [`velda_tls::TlsServerParams`].
     pub fn to_tls_server_params(&self) -> velda_tls::TlsServerParams {
         self.tls.to_tls_server_params()
-    }
-
-    /// Returns the detected memory bytes.
-    pub fn memory_bytes(&self) -> usize {
-        self.hardware.detected_ram_bytes
-    }
-
-    /// Returns the detected CPU cores.
-    pub fn available_cores(&self) -> usize {
-        self.hardware.detected_cores
     }
 }

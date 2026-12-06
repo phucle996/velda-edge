@@ -1,7 +1,5 @@
-//! Local Stream / File Access Log Provider (`log_exporter::providers::local`).
-
-pub mod format;
-pub mod sink;
+mod format;
+mod sink;
 
 use velda_observability::TelemetryBatch;
 
@@ -11,42 +9,33 @@ use crate::error::PluginError;
 use self::format::format_std_log_payload;
 use self::sink::StdLogSink;
 
-pub struct LocalLogProvider {
-    pub config: LocalLogTargetConfig,
-    pub target: TargetStream,
+pub(crate) struct LocalLogProvider {
+    config: LocalLogTargetConfig,
+    target: TargetStream,
+    pub(super) flush_interval_ms: u64,
     sink: Option<StdLogSink>,
     out_buf: Vec<u8>,
 }
 
 impl LocalLogProvider {
-    pub fn new(config: LocalLogTargetConfig) -> Self {
+    pub(super) fn new(config: LocalLogTargetConfig) -> Self {
         let target = TargetStream::parse(&config.target);
+        let flush_interval_ms = config.flush_interval_ms.max(50);
         Self {
             config,
             target,
+            flush_interval_ms,
             sink: None,
             out_buf: Vec::with_capacity(16384),
         }
     }
 
-    pub fn flush_interval_ms(&self) -> u64 {
-        self.config.flush_interval_ms.max(50)
-    }
-
-    pub fn max_drain_batches(&self) -> usize {
-        64
-    }
-
-    pub fn name(&self) -> &'static str {
-        "local"
-    }
-
-    pub async fn prepare(&mut self) -> Result<(), PluginError> {
+    pub(super) async fn prepare(&mut self) -> Result<(), PluginError> {
         self.sink = Some(StdLogSink::init(&self.target).await?);
         Ok(())
     }
 
-    pub async fn flush_batches(
+    pub(super) async fn flush_batches(
         &mut self,
         batches: &[TelemetryBatch],
     ) -> Result<usize, PluginError> {

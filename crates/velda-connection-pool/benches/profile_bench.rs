@@ -1,11 +1,3 @@
-//! Protocol Profile & Reuse Mode Benchmark Suite for velda-connection-pool.
-//!
-//! Stages:
-//! 1. Protocol Profile Direct Comparison (Exclusive vs Sequential vs Multiplexed)
-//! 2. Concurrency Scalability: 1:1 Sequential Checkout vs 1:N Stream Multiplexing
-//! 3. Stream Slot Contention & Rapid Saturation Recovery
-//! 4. GOAWAY Graceful Invalidation & Failover Latency
-
 mod common;
 
 use std::sync::Arc;
@@ -17,17 +9,12 @@ use velda_connection_pool::{CompactPoolKey, ConnectionProfile, PoolManager};
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator::new();
 
-// ============================================================================
-// Stage 1: Profile Direct Comparison (Exclusive vs Sequential vs Multiplexed)
-// ============================================================================
-
 fn bench_profile_direct_comparison() {
     println!("### 1. ConnectionProfile Comparison: Exclusive vs Sequential vs Multiplexed\n");
 
     let iters = 500_000;
     let pool = Arc::new(PoolManager::<CompactPoolKey, BenchResource>::new());
 
-    // Setup 3 profiles
     let addr_seq = (velda_core::lut::ip::v4_to_u128(0x0a000101), 80u16.to_be());
     let key_seq = CompactPoolKey::http1(addr_seq.0, addr_seq.1);
     let prof_seq = ConnectionProfile::sequential(key_seq, Duration::from_secs(60));
@@ -51,7 +38,6 @@ fn bench_profile_direct_comparison() {
     let prof_mux = ConnectionProfile::multiplexed(key_mux, Duration::from_secs(60), 10_000);
     let _conn_mux = pool.register_profile(&prof_mux, BenchResource::new(addr_mux));
 
-    // A. Sequential (HTTP/1.1 Keep-Alive)
     ALLOCATOR.reset();
     let start_seq = Instant::now();
     for _ in 0..iters {
@@ -62,7 +48,6 @@ fn bench_profile_direct_comparison() {
     let elapsed_seq = start_seq.elapsed();
     let (allocs_seq, _) = ALLOCATOR.snapshot();
 
-    // B. Exclusive (Raw TCP / L4 Tunnel)
     ALLOCATOR.reset();
     let start_excl = Instant::now();
     for _ in 0..iters {
@@ -74,7 +59,6 @@ fn bench_profile_direct_comparison() {
     let elapsed_excl = start_excl.elapsed();
     let (allocs_excl, _) = ALLOCATOR.snapshot();
 
-    // C. Multiplexed (HTTP/2 Stream Slot)
     ALLOCATOR.reset();
     let start_mux = Instant::now();
     for _ in 0..iters {
@@ -113,10 +97,6 @@ fn bench_profile_direct_comparison() {
     println!();
 }
 
-// ============================================================================
-// Stage 2: Concurrency Scalability: 1:1 vs 1:N Multiplexing
-// ============================================================================
-
 fn bench_concurrency_sequential_vs_multiplexed() {
     println!("### 2. High-Concurrency Stress: 1:1 Sequential Checkout vs 1:N Multiplexing\n");
 
@@ -135,7 +115,6 @@ fn bench_concurrency_sequential_vs_multiplexed() {
     for &threads in &thread_counts {
         let total_requests = threads * iters_per_thread;
 
-        // --- Scenario 1: Sequential HTTP/1.1 ---
         {
             let pool = Arc::new(PoolManager::<CompactPoolKey, BenchResource>::with_workers(
                 threads,
@@ -144,7 +123,6 @@ fn bench_concurrency_sequential_vs_multiplexed() {
             let key = CompactPoolKey::tcp(addr.0, addr.1);
             let profile = ConnectionProfile::sequential(key, Duration::from_secs(60));
 
-            // Pre-seed connections for concurrent threads
             for _ in 0..threads {
                 pool.register_profile(&profile, BenchResource::new(addr))
                     .release(true);
@@ -184,7 +162,6 @@ fn bench_concurrency_sequential_vs_multiplexed() {
             );
         }
 
-        // --- Scenario 2: Multiplexed HTTP/2 ---
         {
             let pool = Arc::new(PoolManager::<CompactPoolKey, BenchResource>::with_workers(
                 threads,
@@ -193,7 +170,6 @@ fn bench_concurrency_sequential_vs_multiplexed() {
             let key = CompactPoolKey::new(addr.0, addr.1, velda_connection_pool::PROTO_HTTP2, 1, 1);
             let profile = ConnectionProfile::multiplexed(key, Duration::from_secs(60), 10_000);
 
-            // Exactly 1 physical connection shared across all threads
             let _conn = pool.register_profile(&profile, BenchResource::new(addr));
 
             let start = Instant::now();
@@ -233,10 +209,6 @@ fn bench_concurrency_sequential_vs_multiplexed() {
     println!();
 }
 
-// ============================================================================
-// Stage 3: Multiplexed Stream Saturation & Recovery
-// ============================================================================
-
 fn bench_stream_saturation_recovery() {
     println!("### 3. Multiplexed Stream Saturation & Recovery\n");
 
@@ -252,7 +224,6 @@ fn bench_stream_saturation_recovery() {
     let start = Instant::now();
 
     for _ in 0..cycles {
-        // 1. Borrow up to capacity
         let mut active_leases = Vec::with_capacity(max_streams as usize);
         for _ in 0..max_streams {
             if let Some(stream) = pool.acquire_profile(&profile) {
@@ -260,14 +231,11 @@ fn bench_stream_saturation_recovery() {
             }
         }
 
-        // 2. Next acquire should be saturated (None)
         let saturated = pool.acquire_profile(&profile);
         assert!(saturated.is_none());
 
-        // 3. Drop all leases to recover capacity
         drop(active_leases);
 
-        // 4. Verify immediately acquirable again
         let recovered = pool.acquire_profile(&profile);
         assert!(recovered.is_some());
     }

@@ -1,8 +1,5 @@
-//! UDP datagram model.
-
 use velda_core::{L4Request, TransportProtocol};
 
-/// An individual UDP datagram with raw integer network endpoint metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Datagram {
     pub peer_ip: u128,
@@ -13,7 +10,6 @@ pub struct Datagram {
 }
 
 impl Datagram {
-    /// Creates a new UDP datagram.
     #[inline]
     pub fn new(
         peer_ip: u128,
@@ -31,37 +27,31 @@ impl Datagram {
         }
     }
 
-    /// Returns a slice over the datagram payload bytes.
     #[inline]
     pub fn data(&self) -> &[u8] {
         &self.data
     }
 
-    /// Returns the length in bytes of the payload.
     #[inline]
     pub fn len(&self) -> usize {
         self.data.len()
     }
 
-    /// Returns whether the payload is empty.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.data.is_empty()
     }
 
-    /// Consumes the datagram, returning the underlying payload vector.
     #[inline]
     pub fn into_data(self) -> Vec<u8> {
         self.data.to_vec()
     }
 
-    /// Consumes the datagram, returning the underlying [`bytes::Bytes`].
     #[inline]
     pub fn into_bytes(self) -> bytes::Bytes {
         self.data
     }
 
-    /// Converts this datagram into a [`L4Request`] metadata descriptor with [`TransportProtocol::Udp`].
     pub fn to_l4_request(&self, connection_id: u64) -> L4Request {
         L4Request::new(
             connection_id,
@@ -79,7 +69,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_datagram_properties() {
+    fn datagram_roundtrip() {
         let peer_ip = velda_core::lut::ip::v4_to_u128(0xC0A8_0164);
         let peer_port_be = 5353u16.to_be();
         let local_ip = velda_core::lut::ip::v4_to_u128(0x7F00_0001);

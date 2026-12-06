@@ -1,14 +1,8 @@
-//! Pure Metrics Capability Provider for velda-sync daemon.
-//!
-//! Provides thread-safe, atomic telemetry counters, gauges, and Prometheus formatting
-//! for observing reconciliation cycles, delta application, and Control Plane connectivity.
-
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::SyncOutcome;
 
-/// Snapshot of synchronization metrics at a given point in time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MetricsSnapshot {
     pub cycles_total: u64,
@@ -20,7 +14,6 @@ pub struct MetricsSnapshot {
     pub cp_connected: bool,
 }
 
-/// In-memory atomic telemetry collector for the velda-sync agent.
 #[derive(Debug, Default)]
 pub struct SyncMetrics {
     cycles_total: AtomicU64,
@@ -33,12 +26,10 @@ pub struct SyncMetrics {
 }
 
 impl SyncMetrics {
-    /// Creates a new metrics collector with zeroed counters.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Records a successful reconciliation cycle.
     pub fn record_cycle_success(&self, outcome: &SyncOutcome, duration: Duration) {
         self.cycles_total.fetch_add(1, Ordering::Relaxed);
         self.last_duration_ms
@@ -54,7 +45,6 @@ impl SyncMetrics {
         }
     }
 
-    /// Records a failed reconciliation cycle.
     pub fn record_cycle_error(&self, duration: Duration) {
         self.cycles_total.fetch_add(1, Ordering::Relaxed);
         self.errors_total.fetch_add(1, Ordering::Relaxed);
@@ -62,17 +52,14 @@ impl SyncMetrics {
             .store(duration.as_millis() as u64, Ordering::Relaxed);
     }
 
-    /// Updates the active manifest revision gauge.
     pub fn set_manifest_revision(&self, revision: u64) {
         self.manifest_revision.store(revision, Ordering::Relaxed);
     }
 
-    /// Updates the Control Plane connectivity gauge.
     pub fn set_cp_connected(&self, connected: bool) {
         self.cp_connected.store(connected, Ordering::Relaxed);
     }
 
-    /// Captures a point-in-time snapshot of all metric values.
     pub fn snapshot(&self) -> MetricsSnapshot {
         MetricsSnapshot {
             cycles_total: self.cycles_total.load(Ordering::Relaxed),
@@ -85,7 +72,6 @@ impl SyncMetrics {
         }
     }
 
-    /// Renders current metrics in standard Prometheus text exposition format.
     pub fn render_prometheus(&self) -> String {
         let snap = self.snapshot();
         let cp_val = if snap.cp_connected { 1 } else { 0 };
@@ -128,7 +114,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_sync_metrics_recording_and_snapshot() {
+    fn record_and_snapshot() {
         let metrics = SyncMetrics::new();
         metrics.set_cp_connected(true);
         metrics.set_manifest_revision(42);

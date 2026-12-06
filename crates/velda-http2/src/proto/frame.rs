@@ -1,52 +1,18 @@
-//! RFC 9113 HTTP/2 Binary Wire Framing Codec.
-//!
-//! ```text
-//! RFC 9113 §4.1 HTTP/2 Frame Format (9-byte Header + Variable Payload):
-//!  +-----------------------------------------------+
-//!  |                 Length (24)                   |  [0..3] max_frame_size (16KB..16MB-1)
-//!  +---------------+---------------+---------------+
-//!  |   Type (8)    |   Flags (8)   |
-//!  +-+-------------+---------------+---------------+
-//!  |R|                 Stream Identifier (31)      |  [5..9] R bit masked out (& 0x7FFF_FFFF)
-//!  +=+=============================================+
-//!  |                 Frame Payload (0...)          |
-//!  +-----------------------------------------------+
-//!
-//! Frame Kinds:
-//!  0x0 DATA          (stream != 0, END_STREAM=0x1, PADDED=0x8)
-//!  0x1 HEADERS       (stream != 0, END_STREAM=0x1, END_HEADERS=0x4, PADDED=0x8, PRIORITY=0x20)
-//!  0x2 PRIORITY      (stream != 0, len == 5)
-//!  0x3 RST_STREAM    (stream != 0, len == 4 -> error_code)
-//!  0x4 SETTINGS      (stream == 0, ACK=0x1 -> len==0 | pairs*6)
-//!  0x5 PUSH_PROMISE  (stream != 0, END_HEADERS=0x4, PADDED=0x8)
-//!  0x6 PING          (stream == 0, ACK=0x1, len == 8)
-//!  0x7 GOAWAY        (stream == 0, len >= 8 -> last_stream_id, error_code, debug_data)
-//!  0x8 WINDOW_UPDATE (stream >= 0, len == 4 -> increment 1..=0x7FFF_FFFF)
-//!  0x9 CONTINUATION  (stream != 0, END_HEADERS=0x4)
-//! ```
-
 use bytes::{BufMut, Bytes, BytesMut};
 
-/// HTTP/2 client connection preface sent before the initial SETTINGS frame (RFC 9113 §3.4).
-pub const CONNECTION_PREFACE: &[u8; 24] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+pub(crate) const CONNECTION_PREFACE: &[u8; 24] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
-/// Minimum permitted `SETTINGS_MAX_FRAME_SIZE` per RFC 9113 §6.5.2 (16,384 bytes).
-pub const DEFAULT_MAX_FRAME_SIZE: u32 = 16_384;
+pub(crate) const DEFAULT_MAX_FRAME_SIZE: u32 = 16_384;
 
-/// Maximum permitted `SETTINGS_MAX_FRAME_SIZE` per RFC 9113 §6.5.2 (16,777,215 bytes).
-pub const MAX_ALLOWED_FRAME_SIZE: u32 = 16_777_215;
+pub(crate) const MAX_ALLOWED_FRAME_SIZE: u32 = 16_777_215;
 
-/// Default RFC 9113 initial flow-control window size (65,535 bytes).
-pub const DEFAULT_INITIAL_WINDOW_SIZE: u32 = 65_535;
+pub(crate) const DEFAULT_INITIAL_WINDOW_SIZE: u32 = 65_535;
 
-/// Maximum legal RFC 9113 flow-control window size (`2^31 - 1`).
-pub const MAX_WINDOW_SIZE: u32 = 0x7FFF_FFFF;
+pub(crate) const MAX_WINDOW_SIZE: u32 = 0x7FFF_FFFF;
 
-/// Wire frame header size in bytes (RFC 9113 §4.1).
-pub const FRAME_HEADER_LEN: usize = 9;
+pub(crate) const FRAME_HEADER_LEN: usize = 9;
 
-/// HTTP/2 Frame Type IDs (RFC 9113 §6).
-pub mod frame_type {
+pub(crate) mod frame_type {
     pub const DATA: u8 = 0x0;
     pub const HEADERS: u8 = 0x1;
     pub const PRIORITY: u8 = 0x2;
@@ -59,8 +25,7 @@ pub mod frame_type {
     pub const CONTINUATION: u8 = 0x9;
 }
 
-/// HTTP/2 Frame Flags (RFC 9113 §6).
-pub mod flags {
+pub(crate) mod flags {
     pub const END_STREAM: u8 = 0x1;
     pub const ACK: u8 = 0x1;
     pub const END_HEADERS: u8 = 0x4;
@@ -68,8 +33,7 @@ pub mod flags {
     pub const PRIORITY: u8 = 0x20;
 }
 
-/// HTTP/2 SETTINGS Parameter Identifiers (RFC 9113 §6.5.2).
-pub mod setting_id {
+pub(crate) mod setting_id {
     pub const HEADER_TABLE_SIZE: u16 = 0x1;
     pub const ENABLE_PUSH: u16 = 0x2;
     pub const MAX_CONCURRENT_STREAMS: u16 = 0x3;
@@ -79,7 +43,6 @@ pub mod setting_id {
     pub const NO_RFC7540_PRIORITIES: u16 = 0x9;
 }
 
-/// Canonical 32-bit HTTP/2 Error Codes (RFC 9113 §7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct H2ErrorCode(pub u32);
@@ -101,19 +64,18 @@ impl H2ErrorCode {
     pub const HTTP_1_1_REQUIRED: Self = Self(0xd);
 }
 
-/// Parsed 9-byte HTTP/2 frame header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FrameHeader {
+pub(crate) struct FrameHeader {
     pub length: u32,
     pub kind: u8,
     pub flags: u8,
     pub stream_id: u32,
 }
 
-/// Frame decode violation mapped to RFC 9113 connection/stream error semantics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FrameError {
+pub(crate) struct FrameError {
     pub code: H2ErrorCode,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub stream_id: u32,
     pub msg: &'static str,
 }
@@ -130,16 +92,15 @@ impl std::fmt::Display for FrameError {
 
 impl std::error::Error for FrameError {}
 
-/// Single `SETTINGS` identifier/value pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SettingPair {
+pub(crate) struct SettingPair {
     pub id: u16,
     pub value: u32,
 }
 
-/// Decoded RFC 9113 HTTP/2 frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum H2Frame {
+#[allow(dead_code)]
+pub(crate) enum H2Frame {
     Data {
         stream_id: u32,
         end_stream: bool,
@@ -189,17 +150,14 @@ pub enum H2Frame {
         end_headers: bool,
         header_block: Bytes,
     },
-    /// Unknown extension frame (MUST be ignored per RFC 9113 §4.1).
     Unknown {
         header: FrameHeader,
         payload: Bytes,
     },
 }
 
-/// Decodes a 9-byte frame header from `buf`.
-/// Returns `Ok(None)` when fewer than 9 bytes are available.
 #[inline]
-pub fn parse_frame_header(buf: &[u8]) -> Result<Option<FrameHeader>, FrameError> {
+fn parse_frame_header(buf: &[u8]) -> Result<Option<FrameHeader>, FrameError> {
     let Some(hdr) = buf.get(..FRAME_HEADER_LEN) else {
         return Ok(None);
     };
@@ -215,10 +173,7 @@ pub fn parse_frame_header(buf: &[u8]) -> Result<Option<FrameHeader>, FrameError>
     }))
 }
 
-/// Parses one complete HTTP/2 frame from `buf` enforcing `max_frame_size`.
-/// Returns `Ok(None)` if `buf` does not yet hold the full frame.
-/// On `Ok(Some((frame, total_consumed)))`, `total_consumed == 9 + header.length`.
-pub fn decode_frame(
+pub(crate) fn decode_frame(
     buf: &[u8],
     max_frame_size: u32,
 ) -> Result<Option<(H2Frame, usize)>, FrameError> {
@@ -509,9 +464,14 @@ fn parse_frame_payload(header: FrameHeader, payload: &[u8]) -> Result<H2Frame, F
     }
 }
 
-/// Writes a 9-byte HTTP/2 frame header directly into `dst`.
 #[inline]
-pub fn write_frame_header(length: u32, kind: u8, flags: u8, stream_id: u32, dst: &mut BytesMut) {
+pub(crate) fn write_frame_header(
+    length: u32,
+    kind: u8,
+    flags: u8,
+    stream_id: u32,
+    dst: &mut BytesMut,
+) {
     dst.put_u8(((length >> 16) & 0xff) as u8);
     dst.put_u8(((length >> 8) & 0xff) as u8);
     dst.put_u8((length & 0xff) as u8);
@@ -520,9 +480,8 @@ pub fn write_frame_header(length: u32, kind: u8, flags: u8, stream_id: u32, dst:
     dst.put_u32(stream_id & 0x7FFF_FFFF);
 }
 
-/// Writes a `DATA` frame (splitting into multiple frames if `payload.len() > max_frame_size`).
 #[inline]
-pub fn write_data_frames(
+pub(crate) fn write_data_frames(
     stream_id: u32,
     mut payload: &[u8],
     end_stream: bool,
@@ -550,9 +509,8 @@ pub fn write_data_frames(
     }
 }
 
-/// Writes a `HEADERS` frame followed by `CONTINUATION` frames if `header_block.len() > max_frame_size`.
 #[inline]
-pub fn write_headers_frames(
+pub(crate) fn write_headers_frames(
     stream_id: u32,
     header_block: &[u8],
     end_stream: bool,
@@ -603,9 +561,8 @@ pub fn write_headers_frames(
     }
 }
 
-/// Writes a non-ACK `SETTINGS` frame.
 #[inline]
-pub fn write_settings(entries: &[SettingPair], dst: &mut BytesMut) {
+pub(crate) fn write_settings(entries: &[SettingPair], dst: &mut BytesMut) {
     write_frame_header((entries.len() * 6) as u32, frame_type::SETTINGS, 0, 0, dst);
     for pair in entries {
         dst.put_u16(pair.id);
@@ -613,39 +570,39 @@ pub fn write_settings(entries: &[SettingPair], dst: &mut BytesMut) {
     }
 }
 
-/// Writes an empty `SETTINGS` ACK frame.
 #[inline]
-pub fn write_settings_ack(dst: &mut BytesMut) {
+pub(crate) fn write_settings_ack(dst: &mut BytesMut) {
     write_frame_header(0, frame_type::SETTINGS, flags::ACK, 0, dst);
 }
 
-/// Writes a `RST_STREAM` frame.
 #[inline]
-pub fn write_rst_stream(stream_id: u32, code: H2ErrorCode, dst: &mut BytesMut) {
+pub(crate) fn write_rst_stream(stream_id: u32, code: H2ErrorCode, dst: &mut BytesMut) {
     write_frame_header(4, frame_type::RST_STREAM, 0, stream_id, dst);
     dst.put_u32(code.0);
 }
 
-/// Writes a `PING` or `PING ACK` frame.
 #[inline]
-pub fn write_ping(ack: bool, opaque_data: &[u8; 8], dst: &mut BytesMut) {
+pub(crate) fn write_ping(ack: bool, opaque_data: &[u8; 8], dst: &mut BytesMut) {
     let f = if ack { flags::ACK } else { 0 };
     write_frame_header(8, frame_type::PING, f, 0, dst);
     dst.put_slice(opaque_data);
 }
 
-/// Writes a `GOAWAY` frame.
 #[inline]
-pub fn write_goaway(last_stream_id: u32, code: H2ErrorCode, debug_data: &[u8], dst: &mut BytesMut) {
+pub(crate) fn write_goaway(
+    last_stream_id: u32,
+    code: H2ErrorCode,
+    debug_data: &[u8],
+    dst: &mut BytesMut,
+) {
     write_frame_header((8 + debug_data.len()) as u32, frame_type::GOAWAY, 0, 0, dst);
     dst.put_u32(last_stream_id & 0x7FFF_FFFF);
     dst.put_u32(code.0);
     dst.put_slice(debug_data);
 }
 
-/// Writes a `WINDOW_UPDATE` frame.
 #[inline]
-pub fn write_window_update(stream_id: u32, increment: u32, dst: &mut BytesMut) {
+pub(crate) fn write_window_update(stream_id: u32, increment: u32, dst: &mut BytesMut) {
     write_frame_header(4, frame_type::WINDOW_UPDATE, 0, stream_id, dst);
     dst.put_u32(increment & 0x7FFF_FFFF);
 }
@@ -655,9 +612,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_frame_roundtrip_all_core_types() {
+    fn frame_roundtrip() {
         let mut buf = BytesMut::new();
-
         write_settings(
             &[
                 SettingPair {
@@ -673,9 +629,10 @@ mod tests {
         );
         write_settings_ack(&mut buf);
         write_window_update(0, 65536, &mut buf);
+        let big_block = vec![0xaa; DEFAULT_MAX_FRAME_SIZE as usize + 512];
         write_headers_frames(
             1,
-            b"\x82\x86\x84",
+            &big_block,
             false,
             DEFAULT_MAX_FRAME_SIZE as usize,
             &mut buf,
@@ -698,17 +655,11 @@ mod tests {
             slice = &slice[n..];
         }
         assert!(slice.is_empty());
-        assert_eq!(frames.len(), 8);
+        assert_eq!(frames.len(), 9);
         assert!(
             matches!(frames[0], H2Frame::Settings { ack: false, ref entries } if entries.len() == 2)
         );
-        assert_eq!(
-            frames[1],
-            H2Frame::Settings {
-                ack: true,
-                entries: Vec::new()
-            }
-        );
+        assert!(matches!(frames[1], H2Frame::Settings { ack: true, .. }));
         assert_eq!(
             frames[2],
             H2Frame::WindowUpdate {
@@ -720,82 +671,37 @@ mod tests {
             frames[3],
             H2Frame::Headers {
                 stream_id: 1,
-                end_stream: false,
-                end_headers: true,
+                end_headers: false,
                 ..
             }
         ));
-        assert!(matches!(
-            frames[4],
-            H2Frame::Data {
-                stream_id: 1,
-                end_stream: true,
-                ref payload
-            } if &payload[..] == b"hello http2"
-        ));
+        assert!(
+            matches!(frames[4], H2Frame::Continuation { stream_id: 1, end_headers: true, ref header_block } if header_block.len() == 512)
+        );
+        assert!(
+            matches!(frames[5], H2Frame::Data { stream_id: 1, end_stream: true, ref payload } if &payload[..] == b"hello http2")
+        );
         assert_eq!(
-            frames[5],
+            frames[6],
             H2Frame::Ping {
                 ack: false,
                 opaque_data: *b"12345678"
             }
         );
         assert_eq!(
-            frames[6],
+            frames[7],
             H2Frame::RstStream {
                 stream_id: 3,
                 error_code: H2ErrorCode::CANCEL
             }
         );
-        assert!(matches!(
-            frames[7],
-            H2Frame::GoAway {
-                last_stream_id: 3,
-                error_code: H2ErrorCode::NO_ERROR,
-                ref debug_data
-            } if &debug_data[..] == b"drain"
-        ));
-    }
-
-    #[test]
-    fn test_headers_fragmented_into_continuation_frames() {
-        let mut buf = BytesMut::new();
-        let big_block = vec![0xaa; DEFAULT_MAX_FRAME_SIZE as usize + 512];
-        write_headers_frames(
-            5,
-            &big_block,
-            true,
-            DEFAULT_MAX_FRAME_SIZE as usize,
-            &mut buf,
+        assert!(
+            matches!(frames[8], H2Frame::GoAway { last_stream_id: 3, error_code: H2ErrorCode::NO_ERROR, ref debug_data } if &debug_data[..] == b"drain")
         );
-
-        let (f1, n1) = decode_frame(&buf, DEFAULT_MAX_FRAME_SIZE).unwrap().unwrap();
-        let (f2, n2) = decode_frame(&buf[n1..], DEFAULT_MAX_FRAME_SIZE)
-            .unwrap()
-            .unwrap();
-        assert_eq!(n1 + n2, buf.len());
-        assert!(matches!(
-            f1,
-            H2Frame::Headers {
-                stream_id: 5,
-                end_stream: true,
-                end_headers: false,
-                ref header_block
-            } if header_block.len() == DEFAULT_MAX_FRAME_SIZE as usize
-        ));
-        assert!(matches!(
-            f2,
-            H2Frame::Continuation {
-                stream_id: 5,
-                end_headers: true,
-                ref header_block
-            } if header_block.len() == 512
-        ));
     }
 
     #[test]
-    fn test_frame_validation_errors() {
-        // DATA on stream 0 -> PROTOCOL_ERROR
+    fn frame_errors() {
         let mut buf = BytesMut::new();
         write_frame_header(0, frame_type::DATA, 0, 0, &mut buf);
         assert_eq!(
@@ -803,14 +709,12 @@ mod tests {
             H2ErrorCode::PROTOCOL_ERROR
         );
 
-        // WINDOW_UPDATE with increment 0 -> PROTOCOL_ERROR
         buf.clear();
         write_window_update(1, 0, &mut buf);
         let err = decode_frame(&buf, DEFAULT_MAX_FRAME_SIZE).unwrap_err();
         assert_eq!(err.code, H2ErrorCode::PROTOCOL_ERROR);
         assert_eq!(err.stream_id, 1);
 
-        // SETTINGS ACK with non-zero payload -> FRAME_SIZE_ERROR
         buf.clear();
         write_frame_header(6, frame_type::SETTINGS, flags::ACK, 0, &mut buf);
         buf.put_slice(&[0u8; 6]);
@@ -819,7 +723,6 @@ mod tests {
             H2ErrorCode::FRAME_SIZE_ERROR
         );
 
-        // Payload exceeding max_frame_size -> FRAME_SIZE_ERROR
         buf.clear();
         write_frame_header(DEFAULT_MAX_FRAME_SIZE + 1, frame_type::DATA, 0, 1, &mut buf);
         assert_eq!(

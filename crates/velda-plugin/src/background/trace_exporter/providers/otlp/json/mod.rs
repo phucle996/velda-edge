@@ -1,9 +1,3 @@
-//! OTLP Trace JSON Serialization Subsystem (`otlp_trace_exporter::json`).
-//!
-//! ```text
-//!   &[TelemetryBatch] ──► OtlpTraceJsonEnvelope::format_spans_json ──► JSON string buffer
-//! ```
+mod template;
 
-pub mod template;
-
-pub use template::OtlpTraceJsonEnvelope;
+pub(super) use template::OtlpTraceJsonEnvelope;

@@ -1,11 +1,3 @@
-//! Adversarial and extreme condition benchmarks for velda-connection-pool.
-//!
-//! Evaluates resilience, throughput, and latency under hostile operating conditions:
-//! 1. 100% Cache Miss Storm (Cold start / Random Key Pod Churn).
-//! 2. Worker Churn & Restart Storm (Thread termination & re-spawning under load).
-//! 3. High Lease Hold-Time Stalls (Worker holds connection / slow upstream RTT).
-//! 4. Chaos Maintenance Storm (Concurrent traffic + violent mid-flight drain invalidation).
-
 mod common;
 
 use std::sync::Arc;
@@ -33,11 +25,6 @@ fn main() {
     println!("# Adversarial connection pool benchmarks completed successfully.\n");
 }
 
-/// Scenario 1: 100% Cache Miss Storm
-///
-/// Simulates a cold start or massive DDoS / ephemeral pod churn where every incoming
-/// request targets a unique, previously unseen endpoint. Every operation is a MISS
-/// requiring lazy-creation of a new container in the shard table.
 fn bench_100_percent_cache_miss_storm() {
     println!("### 1. 100% Cache Miss Storm (Cold Start & Random Key Churn)\n");
 
@@ -56,7 +43,6 @@ fn bench_100_percent_cache_miss_storm() {
         handles.push(thread::spawn(move || {
             let mut misses = 0;
             for i in 0..requests_per_worker {
-                // Generate a completely distinct IP address for each request
                 let ip_third = (worker_id % 250) as u8;
                 let ip_fourth = (i % 250) as u8;
                 let port = 10000 + (i / 250) as u16;
@@ -68,7 +54,6 @@ fn bench_100_percent_cache_miss_storm() {
                 );
                 let key = CompactPoolKey::tcp(addr.0, addr.1);
 
-                // Acquire with timeout - will ALWAYS miss and lazy-create container
                 if pool.acquire(&key, Duration::from_secs(30)).is_none() {
                     misses += 1;
                 }
@@ -109,7 +94,6 @@ fn bench_100_percent_cache_miss_storm() {
         pool.total_pool_containers()
     );
 
-    // Verify cleanup efficiency under mass miss
     let prune_start = Instant::now();
     let pruned = pool.prune_empty_pools(Duration::ZERO);
     let prune_elapsed = prune_start.elapsed();
@@ -122,11 +106,6 @@ fn bench_100_percent_cache_miss_storm() {
     assert_eq!(pool.total_pool_containers(), 0);
 }
 
-/// Scenario 2: Worker Churn & Worker Restart Storm
-///
-/// Simulates unstable worker runtimes where worker threads are spawned, process a burst
-/// of traffic, and terminate abruptly. Tests lock recovery, thread-local teardown,
-/// and pool stability under 1,600 consecutive worker thread restarts.
 fn bench_worker_churn_and_restart_storm() {
     println!("### 2. Worker Churn & Restart Storm (1,600 Worker Thread Restarts)\n");
 
@@ -138,7 +117,6 @@ fn bench_worker_churn_and_restart_storm() {
     let requests_per_thread = 5_000;
     let total_operations = generations * threads_per_gen * requests_per_thread;
 
-    // Seed pool with 64 endpoints
     for ep in 0..64 {
         let addr = (
             velda_core::lut::ip::v4_to_u128(0xC0A8_0100 | (((ep % 250) + 1) as u32)),
@@ -214,11 +192,6 @@ fn bench_worker_churn_and_restart_storm() {
     println!("| **Lock Poisoning** | **Zero Incidents** | Automatic poison recovery verified |");
 }
 
-/// Scenario 3: High Lease Hold-Time Stalls ("Worker ôm connection")
-///
-/// Simulates realistic high-concurrency contention where workers check out a connection
-/// and hold onto it during an upstream network exchange (simulated via spin loop / stall)
-/// before releasing. Measures pool behavior when idle connections are temporarily drained.
 fn bench_worker_hold_connection_stalls() {
     println!("### 3. Worker Hold-Time Stalls (Worker 'ôm' Connection Under Contention)\n");
 
@@ -227,9 +200,8 @@ fn bench_worker_hold_connection_stalls() {
         workers,
     ));
     let endpoints = 16;
-    let capacity_per_ep = 4; // Total pool capacity = 64 connections
+    let capacity_per_ep = 4;
 
-    // Prepopulate pool with 4 connections per endpoint
     for ep in 0..endpoints {
         let addr = (
             velda_core::lut::ip::v4_to_u128(0xAC10_0000 | ((ep + 1) as u32)),
@@ -263,19 +235,14 @@ fn bench_worker_hold_connection_stalls() {
                 );
                 let key = CompactPoolKey::tcp(addr.0, addr.1);
 
-                // Acquire lease
                 if let Some(conn) = pool.acquire(&key, Duration::from_secs(30)) {
                     hits.fetch_add(1, Ordering::Relaxed);
-                    // Worker "ôm" connection: simulate micro-delay (upstream RPC duration)
                     for _ in 0..50 {
                         std::hint::spin_loop();
                     }
-                    // Return connection to pool
                     pool.release(&key, conn, true, false);
                 } else {
-                    // Pool was temporarily exhausted by concurrent workers holding connections
                     misses.fetch_add(1, Ordering::Relaxed);
-                    // Fast fallback: simulate creating a fresh connection and using it
                     let mut fresh = BenchResource::new(addr);
                     fresh.touch();
                     pool.release(&key, fresh, true, false);
@@ -327,12 +294,6 @@ fn bench_worker_hold_connection_stalls() {
     );
 }
 
-/// Scenario 4: Chaos Maintenance Storm
-///
-/// 32 workers execute continuous checkouts while an aggressive background maintenance
-/// loop runs `drain_matching`, `evict_expired`, and `prune_empty_pools` every 2ms.
-/// Tests whether violent dynamic route invalidation causes deadlocks, latency spikes,
-/// or corrupts the internal shard tables.
 fn bench_chaos_maintenance_storm() {
     println!("### 4. Chaos Maintenance Storm (Concurrent Traffic + Violent Draining)\n");
 
@@ -344,7 +305,6 @@ fn bench_chaos_maintenance_storm() {
     let chaos_cycles = Arc::new(AtomicU64::new(0));
     let drained_connections = Arc::new(AtomicU64::new(0));
 
-    // Prepopulate pool with 128 endpoints
     for ep in 0..128 {
         let addr = (
             velda_core::lut::ip::v4_to_u128(0x0A0A_0100 | ((ep + 1) as u32)),
@@ -357,7 +317,6 @@ fn bench_chaos_maintenance_storm() {
     }
     pool.reset_stats();
 
-    // Rogue background chaos thread
     let chaos_pool = Arc::clone(&pool);
     let chaos_stop = Arc::clone(&stop_signal);
     let chaos_counter = Arc::clone(&chaos_cycles);
@@ -365,11 +324,9 @@ fn bench_chaos_maintenance_storm() {
 
     let chaos_handle = thread::spawn(move || {
         while !chaos_stop.load(Ordering::Relaxed) {
-            // Ruthlessly drain 50% of endpoints matching even ports
             let drained = chaos_pool.drain_matching(|k| (k.target_ip() & 1) == 0);
             drained_counter.fetch_add(drained as u64, Ordering::Relaxed);
 
-            // Evict expired and prune empty containers
             chaos_pool.evict_expired(Duration::from_millis(50));
             chaos_pool.prune_empty_pools(Duration::ZERO);
 
@@ -401,7 +358,6 @@ fn bench_chaos_maintenance_storm() {
                 if let Some(res) = pool.acquire(&key, Duration::from_secs(60)) {
                     pool.release(&key, res, true, false);
                 } else {
-                    // Container was violently drained mid-flight -> re-insert fresh connection
                     pool.release(&key, BenchResource::new(addr), true, false);
                 }
                 local_ops += 1;

@@ -1,8 +1,5 @@
-//! Strongly typed error definitions for TLS subsystem.
-
 use thiserror::Error;
 
-/// Specific errors that can occur during TLS configuration, handshake, or execution.
 #[derive(Debug, Error)]
 pub enum TlsError {
     #[error("Invalid certificate: {0}")]

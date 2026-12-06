@@ -1,13 +1,6 @@
-//! Redis Cluster CRC16 slot hashing, `CLUSTER SLOTS` RESP2 parser, and Hybrid [`SlotMap`].
-//!
-//! ```text
-//!   crc16_slot(key) -> slot (0..=16383)
-//!         └─► SlotMap: Ranges (<= 64, 24..512 B) | #[cold] Dense4Bit (8 KB) / DenseU8 (16 KB)
-//! ```
-
 use std::io::{Error, ErrorKind};
 
-use crate::connect::EtpStream;
+use crate::connect::{EtpStream, read_crlf_line};
 use crate::error::EtpError;
 
 pub const MAX_INLINE_RANGES: usize = 64;
@@ -293,7 +286,6 @@ enum RespValue {
     Array(Vec<RespValue>),
 }
 
-/// Parses Redis `CLUSTER SLOTS` response directly inside `velda-etp::redis`.
 pub async fn fetch_cluster_slots(
     stream: &mut EtpStream,
     fallback_host: &str,
@@ -408,7 +400,7 @@ fn read_resp_value<'a>(
                 "RESP2 CLUSTER SLOTS nesting exceeded max depth",
             )));
         }
-        let line = read_crlf_line(stream).await?;
+        let line = read_crlf_line(stream, 32 * 1024, "Cluster").await?;
         let Some(prefix) = line.as_bytes().first().copied() else {
             return Err(EtpError::Io(Error::new(
                 ErrorKind::InvalidData,
@@ -461,29 +453,58 @@ fn read_resp_value<'a>(
     })
 }
 
-async fn read_crlf_line(stream: &mut EtpStream) -> Result<String, EtpError> {
-    let mut buf = Vec::with_capacity(64);
-    let mut byte = [0u8; 1];
-    loop {
-        let n = stream.read(&mut byte).await?;
-        if n == 0 {
-            return Err(EtpError::Io(Error::new(
-                ErrorKind::UnexpectedEof,
-                "Redis Cluster closed stream during CLUSTER SLOTS",
-            )));
-        }
-        buf.push(byte[0]);
-        if buf.len() >= 2 && buf[buf.len() - 2] == b'\r' && buf[buf.len() - 1] == b'\n' {
-            buf.truncate(buf.len() - 2);
-            return Ok(String::from_utf8_lossy(&buf).into_owned());
-        }
-        if buf.len() > 32 * 1024 {
-            return Err(EtpError::Io(Error::new(
-                ErrorKind::InvalidData,
-                "RESP2 line exceeded 32 KiB",
-            )));
-        }
+pub(crate) fn split_host_port(
+    raw: &str,
+    default_port: u16,
+    id: &str,
+) -> Result<(String, u16), EtpError> {
+    let trimmed = raw.trim();
+    if let Some(after) = trimmed.strip_prefix('[') {
+        let (host, rest) = after.split_once(']').ok_or_else(|| {
+            EtpError::Config(format!("Cluster '{id}' invalid IPv6 node '{trimmed}'"))
+        })?;
+        let port = if let Some(p) = rest.strip_prefix(':') {
+            p.parse::<u16>().map_err(|_| {
+                EtpError::Config(format!("Cluster '{id}' invalid port in '{trimmed}'"))
+            })?
+        } else {
+            default_port
+        };
+        return Ok((host.to_string(), port));
     }
+    if let Some((host, p)) = trimmed.rsplit_once(':')
+        && !host.contains(':')
+    {
+        let port = p
+            .parse::<u16>()
+            .map_err(|_| EtpError::Config(format!("Cluster '{id}' invalid port in '{trimmed}'")))?;
+        return Ok((host.to_string(), port));
+    }
+    Ok((trimmed.to_string(), default_port))
+}
+
+pub(crate) fn encode_resp_auth(username: Option<&str>, password: &str) -> Vec<u8> {
+    match username {
+        Some(user) => format!(
+            "*3\r\n$4\r\nAUTH\r\n${}\r\n{}\r\n${}\r\n{}\r\n",
+            user.len(),
+            user,
+            password.len(),
+            password
+        )
+        .into_bytes(),
+        None => format!(
+            "*2\r\n$4\r\nAUTH\r\n${}\r\n{}\r\n",
+            password.len(),
+            password
+        )
+        .into_bytes(),
+    }
+}
+
+pub(crate) fn encode_resp_select(db: u16) -> Vec<u8> {
+    let db_str = db.to_string();
+    format!("*2\r\n$6\r\nSELECT\r\n${}\r\n{}\r\n", db_str.len(), db_str).into_bytes()
 }
 
 #[cfg(test)]
@@ -491,7 +512,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_crc16_slot_and_hash_tags() {
+    fn crc16_slot_hash_tags() {
         assert_eq!(crc16_slot(b"123456789"), 12739);
         assert_eq!(
             crc16_slot(b"user:{123456789}:a"),
@@ -501,7 +522,7 @@ mod tests {
     }
 
     #[test]
-    fn test_hybrid_slot_map_ranges_and_cold_dense_fallback() {
+    fn slot_map_ranges_and_dense() {
         let map = SlotMap::from_ranges(
             vec![
                 (0, 2000, 0),
@@ -520,10 +541,7 @@ mod tests {
         assert_eq!(moved.lookup(2499), Some(0));
         assert_eq!(moved.lookup(2500), Some(2));
 
-        let mut frag = Vec::new();
-        for i in 0..80u16 {
-            frag.push((i * 10, i * 10 + 5, i % 3));
-        }
+        let frag: Vec<_> = (0..80u16).map(|i| (i * 10, i * 10 + 5, i % 3)).collect();
         let dense4 = SlotMap::from_ranges(frag.clone(), 3);
         assert!(matches!(dense4, SlotMap::Dense4Bit(ref b) if b.len() == 8192));
         let dense8 = SlotMap::from_ranges(frag, 20);

@@ -1,19 +1,3 @@
-//! GCP Memorystore (`velda-etp::gcp_memorystore`) connection pools (`GcpMemorystoreNodePool` &
-//! `GcpMemorystoreClusterPool`) with cached OAuth2 / GCE Metadata / Service Account RS256 JWT
-//! access-token injection (`AUTH <username> <access_token>`).
-//!
-//! ```text
-//!   connect_authenticated():
-//!     1. ColdConnectBlueprint::connect_stream() ──► TLS/TCP stream to Memorystore node
-//!     2. GcpTokenProvider::get_token() (shared across Standalone & all Cluster shards):
-//!          ├─ Cache hit (expires_at > now + 30s)? ──► return cached OAuth2 bearer token
-//!          └─ Cache miss:
-//!               ├─ MetadataEndpoint: GET <url> + Header "Metadata-Flavor: Google"
-//!               └─ ServiceAccount:   RS256 JWT assertion ──► POST <token_uri> (x-www-form-urlencoded)
-//!               └──► Parse JSON { access_token, expires_in } ──► cache & return
-//!     3. Send RESP2 AUTH <username> <access_token> (+ optional SELECT <db>) ──► "+OK"
-//! ```
-
 use std::collections::HashMap;
 use std::fmt;
 use std::io::BufReader;
@@ -30,15 +14,17 @@ use serde_json::json;
 use tokio::sync::{Mutex, Semaphore};
 
 use crate::arena::{EtpPageArena, ReadyAcquire};
-use crate::config::EtpPoolSettings;
-use crate::connect::{ColdConnectBlueprint, EtpStream, EtpTlsConfig, build_tls_target};
+use crate::config::{EtpPoolSettings, format_host_header, format_host_port};
+use crate::connect::{
+    ColdConnectBlueprint, EtpStream, EtpTlsConfig, build_tls_target, read_crlf_line,
+};
 use crate::error::EtpError;
 use crate::gcp_memorystore::config::{
     DEFAULT_GCP_SCOPE, GcpIamAuthSource, GcpMemorystoreEtpConfig,
 };
 use crate::gcp_memorystore::lease::GcpMemorystoreLease;
-use crate::gcp_memorystore::slots::{
-    SlotMap, fetch_cluster_slots, format_host_port, split_host_port,
+use crate::redis::cluster::slots::{
+    SlotMap, encode_resp_auth, encode_resp_select, fetch_cluster_slots, split_host_port,
 };
 
 #[derive(Clone, Debug)]
@@ -64,7 +50,6 @@ enum ResolvedGcpSource {
     },
 }
 
-/// Shared, TTL-cached GCP OAuth2 IAM token provider reused across all cluster shard pools.
 pub struct GcpTokenProvider {
     id: String,
     username: String,
@@ -93,15 +78,11 @@ impl GcpTokenProvider {
         let source = match auth_source {
             GcpIamAuthSource::MetadataEndpoint { endpoint } => {
                 let (host, port, path, use_tls) = parse_http_url(id, endpoint)?;
-                let tls_cfg = if use_tls {
-                    Some(tls_override.cloned().unwrap_or_default())
-                } else {
-                    None
-                };
+                let tls_cfg = use_tls.then(|| tls_override.cloned().unwrap_or_default());
                 let tls_target = build_tls_target(id, &host, tls_cfg.as_ref())?;
                 let blueprint = ColdConnectBlueprint::new(id, &host, port, tls_target, timeout);
                 ResolvedGcpSource::Metadata {
-                    host_header: format_http_host_header(&host, port, use_tls),
+                    host_header: format_host_header(&host, port, use_tls),
                     path,
                     blueprint,
                 }
@@ -129,17 +110,13 @@ impl GcpTokenProvider {
                     ))
                 })?;
                 let (host, port, path, use_tls) = parse_http_url(id, token_uri)?;
-                let tls_cfg = if use_tls {
-                    Some(tls_override.cloned().unwrap_or_default())
-                } else {
-                    None
-                };
+                let tls_cfg = use_tls.then(|| tls_override.cloned().unwrap_or_default());
                 let tls_target = build_tls_target(id, &host, tls_cfg.as_ref())?;
                 let blueprint = ColdConnectBlueprint::new(id, &host, port, tls_target, timeout);
                 ResolvedGcpSource::ServiceAccount {
                     client_email: client_email.clone(),
                     token_uri: token_uri.clone(),
-                    host_header: format_http_host_header(&host, port, use_tls),
+                    host_header: format_host_header(&host, port, use_tls),
                     path,
                     key_pair: Arc::new(key_pair),
                     rng: SystemRandom::new(),
@@ -158,7 +135,7 @@ impl GcpTokenProvider {
     }
 
     pub async fn get_token(&self) -> Result<String, EtpError> {
-        let now = now_unix_secs();
+        let now = velda_core::clock::coarse_sec();
         let mut guard = self.cache.lock().await;
         if let Some(ref cached) = *guard
             && cached.expires_at_unix > now.saturating_add(30)
@@ -252,13 +229,13 @@ impl GcpTokenProvider {
 
 pub struct GcpMemorystoreNodePool {
     pub id: String,
-    pub host: String,
-    pub port: u16,
-    pub db: u16,
-    pub blueprint: ColdConnectBlueprint,
+    host: String,
+    port: u16,
+    db: u16,
+    blueprint: ColdConnectBlueprint,
     token_provider: Arc<GcpTokenProvider>,
-    pub arena: EtpPageArena<EtpStream>,
-    pub semaphore: Semaphore,
+    pub(crate) arena: EtpPageArena<EtpStream>,
+    pub(crate) semaphore: Semaphore,
     connect_timeout: Duration,
     idle_timeout_secs: u64,
 }
@@ -323,19 +300,10 @@ impl GcpMemorystoreNodePool {
     pub async fn connect_authenticated(&self) -> Result<EtpStream, EtpError> {
         let token = self.token_provider.get_token().await?;
         let mut stream = self.blueprint.connect_stream().await?;
-        let mut frame = format!(
-            "*3\r\n$4\r\nAUTH\r\n${}\r\n{}\r\n${}\r\n{token}\r\n",
-            self.token_provider.username.len(),
-            self.token_provider.username,
-            token.len()
-        )
-        .into_bytes();
+        let mut frame = encode_resp_auth(Some(&self.token_provider.username), &token);
         let mut replies_expected = 1u8;
         if self.db > 0 {
-            let db_s = self.db.to_string();
-            frame.extend_from_slice(
-                format!("*2\r\n$6\r\nSELECT\r\n${}\r\n{db_s}\r\n", db_s.len()).as_bytes(),
-            );
+            frame.extend_from_slice(&encode_resp_select(self.db));
             replies_expected = 2;
         }
 
@@ -343,7 +311,7 @@ impl GcpMemorystoreNodePool {
             stream.write_all(&frame).await?;
             stream.flush().await?;
             for step in 0..replies_expected {
-                let reply = read_resp_line(&mut stream).await?;
+                let reply = read_crlf_line(&mut stream, 16 * 1024, "GcpMemorystore").await?;
                 if !reply.starts_with("+OK") {
                     return Err(EtpError::Config(format!(
                         "GcpMemorystore '{}' IAM AUTH step {step} failed: {reply}",
@@ -656,7 +624,7 @@ impl GcpMemorystoreClusterPool {
         let canonical = target_host_port.trim();
         let (host, port) = split_host_port(canonical, self.config.port, &self.config.id)?;
         let current = self.topology.load();
-        let (mut next_nodes, target_idx) =
+        let (next_nodes, target_idx) =
             if let Some(idx) = current.nodes.iter().position(|n| n.addr == canonical) {
                 (current.nodes.clone(), idx)
             } else {
@@ -680,7 +648,7 @@ impl GcpMemorystoreClusterPool {
             .with_moved_slot(slot, target_u16, next_nodes.len());
         self.topology.store(Arc::new(GcpClusterTopology {
             slot_map: next_slot_map,
-            nodes: std::mem::take(&mut next_nodes),
+            nodes: next_nodes,
         }));
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let weak = Arc::downgrade(self);
@@ -714,14 +682,18 @@ impl GcpMemorystoreClusterPool {
                     continue;
                 }
             };
-            match seed.connect_authenticated().await {
-                Ok(mut s) => match fetch_cluster_slots(&mut s, &host, &self.config.id).await {
-                    Ok(r) => {
-                        discovered = Some(r);
-                        break;
-                    }
-                    Err(e) => last_err = Some(e),
-                },
+            let mut s = match seed.connect_authenticated().await {
+                Ok(s) => s,
+                Err(e) => {
+                    last_err = Some(e);
+                    continue;
+                }
+            };
+            match fetch_cluster_slots(&mut s, &host, &self.config.id).await {
+                Ok(r) => {
+                    discovered = Some(r);
+                    break;
+                }
                 Err(e) => last_err = Some(e),
             }
         }
@@ -841,20 +813,6 @@ fn parse_http_url(id: &str, raw: &str) -> Result<(String, u16, String, bool), Et
     Ok((host, port, path, use_tls))
 }
 
-fn format_http_host_header(host: &str, port: u16, use_tls: bool) -> String {
-    let default_port = if use_tls { 443 } else { 80 };
-    let formatted_host = if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]")
-    } else {
-        host.to_string()
-    };
-    if port == default_port {
-        formatted_host
-    } else {
-        format!("{formatted_host}:{port}")
-    }
-}
-
 async fn read_http_response_body(stream: &mut EtpStream) -> Result<Vec<u8>, EtpError> {
     let mut raw = Vec::with_capacity(1024);
     let mut tmp = [0u8; 2048];
@@ -893,66 +851,24 @@ async fn read_http_response_body(stream: &mut EtpStream) -> Result<Vec<u8>, EtpE
     Ok(body.to_vec())
 }
 
-#[inline(always)]
-fn now_unix_secs() -> u64 {
-    velda_core::clock::coarse_sec()
-}
-
-async fn read_resp_line(stream: &mut EtpStream) -> Result<String, EtpError> {
-    let mut buf = Vec::with_capacity(64);
-    let mut byte = [0u8; 1];
-    loop {
-        let n = stream.read(&mut byte).await?;
-        if n == 0 {
-            return Err(EtpError::Io(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "GcpMemorystore closed connection during IAM AUTH",
-            )));
-        }
-        buf.push(byte[0]);
-        if buf.len() >= 2 && buf[buf.len() - 2] == b'\r' && buf[buf.len() - 1] == b'\n' {
-            buf.truncate(buf.len() - 2);
-            return Ok(String::from_utf8_lossy(&buf).into_owned());
-        }
-        if buf.len() > 16 * 1024 {
-            return Err(EtpError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "GcpMemorystore RESP line exceeded 16 KiB",
-            )));
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn test_parse_http_url_variants() {
-        let (h, p, path, tls) =
-            parse_http_url("gcp-test", "http://127.0.0.1:8085/computeMetadata/token").unwrap();
-        assert_eq!(h, "127.0.0.1");
-        assert_eq!(p, 8085);
-        assert_eq!(path, "/computeMetadata/token");
-        assert!(!tls);
-
-        let (h2, p2, path2, tls2) =
-            parse_http_url("gcp-test", "https://oauth2.googleapis.com/token").unwrap();
-        assert_eq!(h2, "oauth2.googleapis.com");
-        assert_eq!(p2, 443);
-        assert_eq!(path2, "/token");
-        assert!(tls2);
-    }
-
-    #[test]
-    fn test_format_http_host_header_port_elision() {
+    fn parse_http_url_basic() {
         assert_eq!(
-            format_http_host_header("oauth2.googleapis.com", 443, true),
-            "oauth2.googleapis.com"
+            parse_http_url("gcp", "http://127.0.0.1:8085/computeMetadata/token").unwrap(),
+            (
+                "127.0.0.1".into(),
+                8085,
+                "/computeMetadata/token".into(),
+                false
+            )
         );
         assert_eq!(
-            format_http_host_header("127.0.0.1", 8085, false),
-            "127.0.0.1:8085"
+            parse_http_url("gcp", "https://oauth2.googleapis.com/token").unwrap(),
+            ("oauth2.googleapis.com".into(), 443, "/token".into(), true)
         );
     }
 }

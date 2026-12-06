@@ -1,7 +1,5 @@
-//! ClickHouse Access Log Provider (`log_exporter::providers::clickhouse`).
-
-pub mod format;
-pub mod wire;
+pub(crate) mod format;
+mod wire;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,12 +12,12 @@ use crate::error::PluginError;
 
 use self::format::{ClickHouseFormat, format_json_each_row, format_row_binary};
 
-pub struct ClickHouseLogProvider {
-    pub etp: Arc<ClickHouseEtp>,
-    pub database: String,
-    pub format: ClickHouseFormat,
-    pub flush_interval_ms: u64,
-    pub request_timeout: Duration,
+pub(crate) struct ClickHouseLogProvider {
+    etp: Arc<ClickHouseEtp>,
+    database: String,
+    format: ClickHouseFormat,
+    pub(super) flush_interval_ms: u64,
+    request_timeout: Duration,
     prebaked_insert_prefix: Vec<u8>,
     ddl_request: Vec<u8>,
     head_buf: Vec<u8>,
@@ -28,7 +26,10 @@ pub struct ClickHouseLogProvider {
 }
 
 impl ClickHouseLogProvider {
-    pub fn new(etp: Arc<ClickHouseEtp>, cfg: &ClickHouseTargetConfig) -> Result<Self, PluginError> {
+    pub(super) fn new(
+        etp: Arc<ClickHouseEtp>,
+        cfg: &ClickHouseTargetConfig,
+    ) -> Result<Self, PluginError> {
         let database = if cfg.database.trim().is_empty() {
             etp.config.database.clone()
         } else {
@@ -58,11 +59,7 @@ impl ClickHouseLogProvider {
         })
     }
 
-    pub fn name(&self) -> &'static str {
-        "clickhouse"
-    }
-
-    pub async fn prepare(&mut self) -> Result<(), PluginError> {
+    pub(super) async fn prepare(&mut self) -> Result<(), PluginError> {
         match wire::ensure_table(
             &self.etp,
             &self.ddl_request,
@@ -98,7 +95,7 @@ impl ClickHouseLogProvider {
         Ok(())
     }
 
-    pub async fn flush_batches(
+    pub(super) async fn flush_batches(
         &mut self,
         batches: &[TelemetryBatch],
     ) -> Result<usize, PluginError> {

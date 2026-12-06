@@ -1,11 +1,3 @@
-//! MySQL multi-row `INSERT ON DUPLICATE KEY UPDATE` & `SELECT IN` batch client (`client.rs`).
-//!
-//! ```text
-//!   push_and_read_totals(&etp, key_prefix, deltas)
-//!     1. COM_QUERY: multi-row INSERT ... VALUES (...), (...) ON DUPLICATE KEY UPDATE
-//!     2. COM_QUERY: SELECT k, CAST(cnt AS UNSIGNED) FROM ... WHERE k IN (...) -> 2 RTT total
-//! ```
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,9 +9,7 @@ use super::wire::{append_mysql_escaped_str, execute_com_query, execute_com_query
 use crate::pre_upstream::rate_limit::arena::{DirtyKeyDelta, ReconciledClusterTotal};
 use crate::wire_baked::BakedWire;
 
-/// Atomically upserts per-key counters into `velda.velda_rate_limit` in 2 batch RTTs
-/// and reads back cluster totals.
-pub async fn push_and_read_totals(
+pub(super) async fn push_and_read_totals(
     etp: &Arc<MysqlEtp>,
     key_prefix: &str,
     deltas: &[DirtyKeyDelta],
@@ -183,7 +173,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_rate_limit_mysql_batch_com_query_and_schema_ddl() {
+    async fn mysql_batch() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
 

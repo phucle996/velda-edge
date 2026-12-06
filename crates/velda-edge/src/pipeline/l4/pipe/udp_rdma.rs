@@ -1,28 +1,4 @@
-//! # Canonical Pipeline Classification: Acceleration Pipe (Hardware Kernel-Bypass)
-//!
-//! ## Architectural Mechanism & Operating Principles
-//!
-//! Unlike **Standard Pipes** (`*_udp_udp`) that route outbound traffic through the Linux kernel
-//! UDP socket stack, this is an **Acceleration Pipe** utilizing `velda-rdma` to bypass the OS kernel
-//! entirely on the upstream transport leg. Outbound datagram payloads are dispatched via RDMA
-//! Work Requests directly between host Memory Region buffers and backend network adapters using RoCEv2
-//! or InfiniBand Reliable Connected (RC) Queue Pairs.
-//!
-//! ### Activation Conditions
-//! 1. **Upstream Configuration**: Route resolves to a raw upstream backend configured with `protocol.transport = "rdma"`.
-//! 2. **Hardware & Driver Availability**: Host possesses an active RDMA NIC (`libibverbs.so.1`) or runs in verified software mock mode.
-//! 3. **Core Lane Shard Leased**: Pre-warmed `RdmaLease` leased directly from the worker core lane shard
-//!    without cross-thread lock contention.
-//! 4. **Transport Bridge**: Adapts discrete UDP datagrams to discrete RDMA message transfers via `RdmaChannel`
-//!    Work Requests (`send` / `recv`).
-//!    - **Unidirectional Forwarding (1-way)**: Fire-and-forget datagram dispatch over an acquired RDMA channel.
-//!    - **Bidirectional Forwarding (2-way)**: Stateful conntrack session tracking via [`UdpSessionTable`] bridging
-//!      downstream UDP datagrams into RDMA Send Work Requests and inbound RDMA completions back as client UDP datagrams.
-//!
-//! Self-contained pipeline adhering to the Hourglass Architecture & Flat Workflow (`AGENTS.md` Sec 2.1–2.3).
-
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use velda_router::UdpRoute;
@@ -32,19 +8,13 @@ use super::super::udp::{SessionAcquisition, UdpSessionKey, get_udp_session_table
 use crate::runtime::pipeline::L4UdpConfig;
 use crate::upstream::rdma::RdmaUpstream;
 
-/// Timeout for RDMA receive polling during bidirectional UDP session pump.
-pub const RDMA_RECV_POLL_TIMEOUT: Duration = Duration::from_millis(100);
-/// Periodic watchdog evaluation interval for UDP session tracking.
-pub const WATCHDOG_INTERVAL: Duration = Duration::from_millis(500);
-/// Time step added to session idle elapsed counters on each watchdog tick.
-pub const WATCHDOG_TICK_STEP: Duration = Duration::from_millis(500);
-/// Maximum datagrams drained opportunistically from channel per loop iteration.
-pub const MAX_OPPORTUNISTIC_DRAIN: usize = 31;
-/// Default session idle timeout when not specified on the UDP route.
-pub const DEFAULT_UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const RDMA_RECV_POLL_TIMEOUT: Duration = Duration::from_millis(100);
+const WATCHDOG_INTERVAL: Duration = Duration::from_millis(500);
+const WATCHDOG_TICK_STEP: Duration = Duration::from_millis(500);
+const MAX_OPPORTUNISTIC_DRAIN: usize = 31;
+const DEFAULT_UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Serves an L4 UDP datagram flow bridged to a hardware RDMA kernel-bypass upstream backend.
-pub async fn serve(
+pub(crate) async fn serve(
     downstream_socket: Arc<UdpSocket>,
     upstream: &Arc<RdmaUpstream>,
     key: UdpSessionKey,
@@ -70,9 +40,6 @@ pub async fn serve(
         "Proxying L4 UDP datagram to RDMA kernel-bypass upstream"
     );
 
-    // Step 1: Unidirectional Mode: Fire-and-forget datagram forwarding over RDMA.
-    // Acquires a pooled RDMA lease, posts a single Send Work Request, and immediately returns
-    // the channel to the core lane pool upon drop.
     if is_unidirectional {
         let lease = match upstream.acquire().await {
             Ok(l) => l,
@@ -87,8 +54,6 @@ pub async fn serve(
             }
         };
 
-        // Zero-copy path: lease pre-registered slot from RDMA arena to avoid intermediate memcpy.
-        // Standard packets (<= 2KB) lease Standard2K; large GRO packets lease Large64K with single SGE.
         let send_res = if let Ok(mut slab) = upstream.lease_slab_for_size(initial_bytes.len()) {
             slab[..initial_bytes.len()].copy_from_slice(&initial_bytes);
             lease.sender.send_lease(&slab, initial_bytes.len()).await
@@ -108,9 +73,6 @@ pub async fn serve(
         return;
     }
 
-    // Step 2: Bidirectional Flow: Allocate or retrieve conntrack session slot.
-    // Concurrency race handling: if another worker initialized the session in parallel,
-    // forward initial bytes to the existing channel directly without re-spawning a task.
     let session_table = get_udp_session_table();
     let (mut rx, initial_bytes) = match session_table.get_or_create(&key, config.max_sessions) {
         SessionAcquisition::Existing(sender) => {
@@ -129,7 +91,6 @@ pub async fn serve(
         }
     };
 
-    // Step 3: Extract shared client peer address handle to support dynamic NAT rebinding.
     let session_peer = session_table
         .get_peer(&key)
         .unwrap_or_else(|| Arc::new(parking_lot::RwLock::new((client_ip, client_port_be))));
@@ -139,7 +100,6 @@ pub async fn serve(
     let unassured_timeout = config.unassured_timeout;
     let idle_timeout = udp_idle_timeout.unwrap_or(DEFAULT_UDP_IDLE_TIMEOUT);
 
-    // Step 4: Spawn background session worker driving bidirectional UDP <-> RDMA bridging.
     tokio::spawn(async move {
         let ingress_nanos = velda_core::clock::now_unix_nanos();
         let (request_id, _) = velda_core::request_id::next_request_id(ingress_nanos);
@@ -186,8 +146,6 @@ pub async fn serve(
                 },
             );
         };
-        // Step 4a: Lease a pre-warmed RDMA channel from the local core lane shard.
-        // Conforms to AGENTS.md Sec 2.9: Frontline worker does not block on warmup.
         let lease = match up_clone.acquire().await {
             Ok(l) => l,
             Err(e) => {
@@ -210,10 +168,8 @@ pub async fn serve(
         };
         let upstream_addr = lease.endpoint();
 
-        // Decouple RDMA send and receive halves ("minh bạch và tách biệt 2 luồng")
         let (rdma_sender, rdma_receiver) = lease.split();
 
-        // Step 4b: Send initial datagram over the RDMA channel to prime the session.
         let send_res = if let Ok(mut slab) = up_clone.lease_slab_for_size(initial_bytes.len()) {
             slab[..initial_bytes.len()].copy_from_slice(&initial_bytes);
             rdma_sender.send_lease(&slab, initial_bytes.len()).await
@@ -242,7 +198,7 @@ pub async fn serve(
         let mut bytes_rx = initial_bytes.len() as u64;
         let mut bytes_tx = 0u64;
         let mut completion = velda_core::InternalStatus::Completed;
-        let has_activity = AtomicBool::new(false);
+        let mut has_activity = false;
         let mut assured = false;
         let mut unassured_elapsed = Duration::ZERO;
         let mut idle_elapsed = Duration::ZERO;
@@ -250,11 +206,8 @@ pub async fn serve(
         let mut watchdog_interval = tokio::time::interval(WATCHDOG_INTERVAL);
         watchdog_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-        // Step 4c: Bidirectional event loop bridging client datagrams, RDMA completions, and watchdog.
         loop {
             tokio::select! {
-                // Leg 1: Client -> Gateway -> RDMA Upstream
-                // Drains incoming client datagrams and posts RDMA Send Work Requests into the Queue Pair.
                 maybe_data = rx.recv() => {
                     match maybe_data {
                         Some(first_data) => {
@@ -277,7 +230,6 @@ pub async fn serve(
                             }
                             bytes_rx += first_data.len() as u64;
 
-                            // Opportunistically drain additional queued datagrams to amortize task wakeups
                             let mut drained = 0;
                             while drained < MAX_OPPORTUNISTIC_DRAIN {
                                 match rx.try_recv() {
@@ -306,13 +258,11 @@ pub async fn serve(
                                 }
                             }
 
-                            has_activity.store(true, Ordering::Relaxed);
+                            has_activity = true;
                         }
                         None => break,
                     }
                 }
-                // Leg 2: RDMA Upstream -> Gateway -> Downstream Client
-                // Awaits RDMA Receive completion with a poll timeout and transmits back via downstream UDP socket.
                 rdma_res = rdma_receiver.recv(RDMA_RECV_POLL_TIMEOUT) => {
                     match rdma_res {
                         Ok(resp_payload) => {
@@ -331,10 +281,9 @@ pub async fn serve(
                             }
                             bytes_tx += resp_payload.len() as u64;
                             assured = true;
-                            has_activity.store(true, Ordering::Relaxed);
+                            has_activity = true;
                         }
                         Err(velda_rdma::RdmaError::Timeout(_)) => {
-                            // Non-fatal receive timeout: allows watchdog tick and cooperative task interleaving
                         }
                         Err(e) => {
                             tracing::warn!(
@@ -349,9 +298,8 @@ pub async fn serve(
                         }
                     }
                 }
-                // Leg 3: Periodic Watchdog: Two-tier conntrack timeout using low-cost AtomicBool
                 _ = watchdog_interval.tick() => {
-                    let active = has_activity.swap(false, Ordering::Relaxed);
+                    let active = std::mem::replace(&mut has_activity, false);
                     if assured && active {
                         idle_elapsed = Duration::ZERO;
                         continue;
@@ -383,8 +331,6 @@ pub async fn serve(
             }
         }
 
-        // Step 5: Evict session key from table on task exit.
-        // Mark channel broken to prevent cross-session datagram bleeding into pooled connections.
         let (final_peer_ip, _) = *session_peer.read();
         lease.mark_broken();
         get_udp_session_table().remove(&session_key);

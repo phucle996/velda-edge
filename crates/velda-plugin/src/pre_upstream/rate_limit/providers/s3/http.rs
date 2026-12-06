@@ -1,9 +1,3 @@
-//! HTTP/1.1 response + ETag header parser (`http.rs`) for `rate_limit` S3 client.
-//!
-//! ```text
-//!   EtpStream ──► header scan ("\r\n\r\n", <= 32 KiB) ──► (status, Option<ETag>, body)
-//! ```
-
 use std::io::{Error, ErrorKind};
 
 use velda_etp::EtpError;

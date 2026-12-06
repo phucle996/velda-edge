@@ -1,11 +1,3 @@
-//! Redis-compatible RESP2 pipelined atomic counter upsert & cluster-total readback (`client.rs`).
-//!
-//! ```text
-//!   push_and_read_totals(&etp, key_prefix, deltas)
-//!     ├─► !is_cluster() ──► standalone::push_standalone()
-//!     └─►  is_cluster() ──► cluster::push_cluster()
-//! ```
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,9 +8,7 @@ use super::cluster::push_cluster;
 use super::standalone::push_standalone;
 use crate::pre_upstream::rate_limit::arena::{DirtyKeyDelta, ReconciledClusterTotal};
 
-/// Atomically initializes (if absent with TTL) and increments each key's epoch counter in
-/// a single pipelined RTT per Master shard, returning authoritative cluster totals.
-pub async fn push_and_read_totals(
+pub(super) async fn push_and_read_totals(
     etp: &Arc<RedisEtp>,
     key_prefix: &str,
     deltas: &[DirtyKeyDelta],
@@ -45,7 +35,7 @@ mod tests {
     use velda_etp::{EtpEntryConfig, EtpKind, EtpPoolSettings, EtpTransportSecurity};
 
     #[tokio::test]
-    async fn test_pipelined_set_nx_incrby_handles_new_and_existing_keys() {
+    async fn redis_standalone() {
         let deltas = vec![
             DirtyKeyDelta {
                 key_hash: 0x0000_0000_0000_0001,
@@ -103,7 +93,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_cluster_multi_shard_batch_with_moved_redirect() {
+    async fn redis_cluster_moved() {
         let l0 = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let p0 = l0.local_addr().unwrap().port();
         let l1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -121,7 +111,6 @@ mod tests {
             delta: 4,
             window_epoch: 100,
         };
-        let slot_a = crc16_slot(b"velda:rl:0:0000000000001111:100");
         let slot_b = crc16_slot(b"velda:rl:0:0000000000002222:100");
 
         let srv0 = tokio::spawn(async move {
@@ -213,7 +202,6 @@ mod tests {
         let t_b = totals.iter().find(|t| t.key_hash == 0x2222).unwrap();
         assert_eq!(t_a.cluster_total, 33);
         assert_eq!(t_b.cluster_total, 77);
-        let _ = (slot_a, slot_b);
 
         srv0.abort();
         srv1.abort();

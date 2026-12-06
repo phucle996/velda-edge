@@ -1,46 +1,6 @@
-//! Plugin Semantic Validation Dispatcher (`velda-plugin::validation`).
-//!
-//! ```text
-//!                         VELDA PLUGIN VALIDATION DISPATCHER
-//!
-//!         +-------------------------------------------------------------+
-//!         |                  PluginConfig (Raw JSON)                    |
-//!         +-------------------------------------------------------------+
-//!                                        |
-//!                                        v
-//!         +-------------------------------------------------------------+
-//!         |   Step 1: Compile-Time Plugin ID Verification               |
-//!         |   - Trim whitespace on `plugin.id`                          |
-//!         |   - Reject empty or unknown compiled-in plugin IDs          |
-//!         +-------------------------------------------------------------+
-//!                                        |
-//!                                        v
-//!         +-------------------------------------------------------------+
-//!         |   Step 2: Modular Semantic Validation Dispatch              |
-//!         |   Dispatches to module-local `validate_*_config` by ID:     |
-//!         |   - Pre-Route: ip_filter, cors_preflight, resource_limit... |
-//!         |   - Pre-Upstream: api_key, jwt_auth, rate_limit, csrf...    |
-//!         |   - Post-Response: cors, security_headers, compression...   |
-//!         |   - Background: health_probe, telemetry exporters           |
-//!         +-------------------------------------------------------------+
-//!                                        |
-//!                                        v
-//!         +-------------------------------------------------------------+
-//!         |   Step 3: Normalized Config Serialization & Sync Ready      |
-//!         |   Serialized back into `plugin.config` for runtime use      |
-//!         +-------------------------------------------------------------+
-//! ```
-//!
-//! # Architectural Invariants
-//! - **Single Source of Truth**: Plugins own both their runtime behavior and validation logic.
-//! - **Compile-Time Stage Binding**: Which stage a plugin runs in is fixed in Rust at compile time (`pre_route`, `pre_upstream`, `post_response`, `background`).
-//! - **Strict Declarative Contracts**: Zero silent fallbacks. Invalid configurations fail fast during sync.
-//! - **Hot-Path Isolation**: Validation occurs strictly at sync / staging time, never on the serving hot path.
-
 use crate::config::PluginConfig;
 use crate::error::PluginError;
 
-/// Returns `true` if `kind` is compiled into one of Velda's plugin stage modules.
 pub fn is_known_plugin_kind(kind: &str) -> bool {
     crate::pre_route::owns_kind(kind)
         || crate::pre_upstream::owns_kind(kind)
@@ -48,7 +8,6 @@ pub fn is_known_plugin_kind(kind: &str) -> bool {
         || crate::background::owns_kind(kind)
 }
 
-/// Returns the restricted protocol family for a known plugin kind, if any.
 pub fn canonical_protocol_family_for_kind(kind: &str) -> Option<&'static str> {
     match kind {
         "fault_injection" => Some("l7"),
@@ -75,7 +34,6 @@ fn trim_in_place(s: &mut String) {
     }
 }
 
-/// Validates and normalizes a single plugin configuration in place.
 pub fn validate_plugin_config(plugin: &mut PluginConfig) -> Result<(), PluginError> {
     trim_in_place(&mut plugin.id);
     trim_in_place(&mut plugin.kind);
@@ -98,7 +56,6 @@ pub fn validate_plugin_config(plugin: &mut PluginConfig) -> Result<(), PluginErr
         )));
     }
 
-    // Modular semantic validation dispatched per plugin kind
     match plugin.kind.as_str() {
         "ip_filter" => {
             let normalized = crate::pre_route::ip_filter::validation::validate_ip_filter_config(
@@ -377,41 +334,45 @@ fn record_zone_policy(
     Ok(())
 }
 
-/// Enforces cross-plugin invariants and dependencies across all active plugins.
 pub fn validate_plugin_dependencies(plugins: &[PluginConfig]) -> Result<(), PluginError> {
     let mut zone_budgets: std::collections::HashMap<String, usize> =
         std::collections::HashMap::new();
     let mut zone_key_headers: std::collections::HashMap<String, (&'static str, Vec<String>)> =
         std::collections::HashMap::new();
 
-    for plugin in plugins.iter() {
-        if plugin.kind == "http_cache_lookup" {
-            if let Ok(cfg) = serde_json::from_value::<
-                crate::pre_upstream::http_cache_lookup::validation::HttpCacheLookupConfig,
-            >(plugin.config.clone())
-            {
-                record_zone_policy(
-                    &cfg.zone,
-                    cfg.max_memory_mb,
-                    &cfg.key_headers,
-                    "http_cache_lookup",
-                    &mut zone_budgets,
-                    &mut zone_key_headers,
-                )?;
+    for plugin in plugins {
+        match plugin.kind.as_str() {
+            "http_cache_lookup" => {
+                if let Ok(cfg) = serde_json::from_value::<
+                    crate::pre_upstream::http_cache_lookup::validation::HttpCacheLookupConfig,
+                >(plugin.config.clone())
+                {
+                    record_zone_policy(
+                        &cfg.zone,
+                        cfg.max_memory_mb,
+                        &cfg.key_headers,
+                        "http_cache_lookup",
+                        &mut zone_budgets,
+                        &mut zone_key_headers,
+                    )?;
+                }
             }
-        } else if plugin.kind == "http_cache_store"
-            && let Ok(cfg) = serde_json::from_value::<
-                crate::post_response::http_cache_store::validation::HttpCacheStoreConfig,
-            >(plugin.config.clone())
-        {
-            record_zone_policy(
-                &cfg.zone,
-                cfg.max_memory_mb,
-                &cfg.key_headers,
-                "http_cache_store",
-                &mut zone_budgets,
-                &mut zone_key_headers,
-            )?;
+            "http_cache_store" => {
+                if let Ok(cfg) = serde_json::from_value::<
+                    crate::post_response::http_cache_store::validation::HttpCacheStoreConfig,
+                >(plugin.config.clone())
+                {
+                    record_zone_policy(
+                        &cfg.zone,
+                        cfg.max_memory_mb,
+                        &cfg.key_headers,
+                        "http_cache_store",
+                        &mut zone_budgets,
+                        &mut zone_key_headers,
+                    )?;
+                }
+            }
+            _ => {}
         }
     }
 
@@ -474,8 +435,7 @@ mod tests {
     }
 
     #[test]
-    fn test_same_zone_key_headers_parity_enforced() {
-        // Order/case differences normalize cleanly and pass.
+    fn cache_zone_key_headers() {
         let matching = cache_pair(
             "api",
             vec!["X-User-ID", "X-Tenant-ID"],
@@ -484,18 +444,16 @@ mod tests {
         );
         assert!(validate_plugin_dependencies(&matching).is_ok());
 
-        // Mismatched key_headers on same zone must fail dependency check.
         let mismatched = cache_pair("api", vec!["x-tenant-id"], "api", vec![]);
         let err = validate_plugin_dependencies(&mismatched).unwrap_err();
         assert!(err.to_string().contains("mismatched key_headers"));
 
-        // Different zones remain independent.
         let distinct_zones = cache_pair("api_a", vec!["x-tenant-id"], "api_b", vec![]);
         assert!(validate_plugin_dependencies(&distinct_zones).is_ok());
     }
 
     #[test]
-    fn test_bot_detection_restricted_to_http_while_ja4_allows_http_and_grpc() {
+    fn canonical_protocol_family() {
         assert_eq!(
             canonical_protocol_family_for_kind("bot_detection"),
             Some("http")

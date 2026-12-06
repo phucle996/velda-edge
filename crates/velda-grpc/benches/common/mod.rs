@@ -1,12 +1,9 @@
-//! Common benchmarking utilities, allocator auditing, and metrics for velda-grpc.
-
 #![allow(dead_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-/// Custom thread-safe `GlobalAlloc` that tracks allocations and deallocations.
 pub struct CountingAllocator {
     alloc_count: AtomicU64,
     dealloc_count: AtomicU64,
@@ -51,8 +48,10 @@ impl CountingAllocator {
     }
 }
 
+// SAFETY: Delegates directly to std::alloc::System with unchanged layout and pointer invariants.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: Caller upholds GlobalAlloc::alloc layout preconditions.
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() {
             self.alloc_count.fetch_add(1, Ordering::Relaxed);
@@ -63,6 +62,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: Caller passes a pointer previously returned by System::alloc with the same layout.
         unsafe { System.dealloc(ptr, layout) };
         self.dealloc_count.fetch_add(1, Ordering::Relaxed);
         self.bytes_deallocated
@@ -77,7 +77,7 @@ pub fn format_duration(d: Duration) -> String {
     } else if nanos < 1_000_000 {
         format!("{:.2} µs", nanos as f64 / 1_000.0)
     } else if nanos < 1_000_000_000 {
-        format!("{:.2} ms", nanos as f64 / 1_000.0)
+        format!("{:.2} ms", nanos as f64 / 1_000_000.0)
     } else {
         format!("{:.2} s", nanos as f64 / 1_000_000_000.0)
     }

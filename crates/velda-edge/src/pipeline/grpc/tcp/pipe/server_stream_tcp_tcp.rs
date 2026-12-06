@@ -1,17 +1,3 @@
-//! # Canonical Pipeline Classification: Standard Pipe (Kernel Network Stack)
-//!
-//! Unlike **Acceleration Pipes** (`*_tcp_rdma`) that bypass the OS kernel via hardware RDMA Verbs,
-//! this is a **Standard Pipe** routing outbound traffic through the Linux kernel TCP network stack
-//! using pre-compiled socket acceleration flags (`TCP_NODELAY`,
-//! `TCP_FASTOPEN_CONNECT`, `TCP_NOTSENT_LOWAT`, `SO_BUSY_POLL`, `TCP_QUICKACK`, `BBR`).
-//!
-//! ### Activation Conditions
-//! 1. **Upstream Configuration**: Route resolves to an upstream backend with `protocol.transport = "tcp"`.
-//! 2. **Transport & Framing**: Standard OS TCP sockets over IPv4/IPv6 with HTTP/2 binary framing.
-//! 3. **Pipe Pattern Match**: Upstream strategy explicitly configured as `ServerStream` (1 request to N response chunks).
-//!
-//! Self-contained pipeline adhering to the Hourglass Architecture & Flat Workflow.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,7 +13,6 @@ use velda_http2::server::request::Http2ServerRequestHead;
 use crate::pipeline::PipeOutcome;
 use crate::upstream::GrpcTcpUpstream;
 
-/// Pipes a server-streaming gRPC call between downstream responder and upstream connector.
 async fn pipe_server_stream_wire(
     head: &Http2ServerRequestHead,
     req_data: &Bytes,
@@ -38,7 +23,6 @@ async fn pipe_server_stream_wire(
     let timeout = Duration::from_millis(config.max_call_duration_ms);
 
     let workflow = async {
-        // Step 1: Validate LPM header on req_data if present
         if !req_data.is_empty() {
             if req_data.len() >= 5 {
                 let declared_len =
@@ -61,7 +45,6 @@ async fn pipe_server_stream_wire(
             }
         }
 
-        // Step 2: Transmit outbound HTTP/2 request frame directly from HeaderWorkspace
         let has_body = !req_data.is_empty();
         let (upstream_resp_fut, mut upstream_send_stream) = connector
             .open_stream(
@@ -79,7 +62,6 @@ async fn pipe_server_stream_wire(
                 .map_err(GrpcOutcome::from_http2)?;
         }
 
-        // Step 3: Await upstream response headers
         let mut response = upstream_resp_fut.await.map_err(GrpcOutcome::from_http2)?;
 
         let mut grpc_status = response
@@ -99,7 +81,6 @@ async fn pipe_server_stream_wire(
 
         let mut resp_len = 0;
 
-        // Step 4: Progressively stream data chunks and trailers downstream
         let mut has_trailers = false;
         while let Some(chunk) = response
             .body
@@ -114,7 +95,6 @@ async fn pipe_server_stream_wire(
                 .map_err(GrpcOutcome::from_http2)?;
         }
 
-        // Step 5: Forward response trailers or synthesize empty frame with END_STREAM.
         if let Some(trailers) = response
             .body
             .trailers()
@@ -159,13 +139,11 @@ async fn pipe_server_stream_wire(
     }
 }
 
-/// Serves a server-streaming gRPC request over TCP forwarded to a gRPC TCP backend.
-pub async fn serve(
+pub(crate) async fn serve(
     mut server_stream: GrpcServerStream,
     upstream: &Arc<GrpcTcpUpstream>,
     config: &GrpcConfig,
 ) -> PipeOutcome {
-    // Stage 1: Ingest downstream initial request payload and validate message size.
     let req_data = match server_stream
         .read_raw_message(config.max_message_size)
         .await
@@ -187,7 +165,6 @@ pub async fn serve(
     };
     let bytes_rx = req_data.len() as u64;
 
-    // Stage 2: Lease pre-warmed connection handle from worker core lane shard.
     let mut client = match upstream.acquire(config).await {
         Ok(c) => c,
         Err(e) => {
@@ -210,7 +187,6 @@ pub async fn serve(
     };
     let mut upstream_addr = client.target();
 
-    // Stage 3: Forward server-streaming call over HTTP/2 wire protocol.
     let mut res = pipe_server_stream_wire(
         &server_stream.head,
         &req_data,
@@ -220,7 +196,6 @@ pub async fn serve(
     )
     .await;
 
-    // Stage 4: Self-Healing Retry (RFC 9113 §8.1.4)
     if let Err(ref e) = res
         && e.is_stale_or_refused()
     {

@@ -1,11 +1,3 @@
-//! S3 / MinIO / R2 SigV4 HTTP/1.1 `GET` + `PUT` object ledger client (`client.rs`).
-//!
-//! ```text
-//!   DirtyKeyDelta -> BakedWire uri_path + S3SigV4Signer (kSigning cache)
-//!     ├─► 1. SigV4 GET -> parse {"cnt": prev} + ETag
-//!     └─► 2. SigV4 PUT (If-Match: ETag) BakedWire {"cnt":prev+delta,"epoch":epoch}
-//! ```
-
 use std::io::Error;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,8 +10,7 @@ use super::sigv4::S3SigV4Signer;
 use crate::pre_upstream::rate_limit::arena::{DirtyKeyDelta, ReconciledClusterTotal};
 use crate::wire_baked::BakedWire;
 
-/// Reads existing epoch object from S3 (if any), merges delta, and puts updated object with SigV4.
-pub async fn push_and_read_totals(
+pub(super) async fn push_and_read_totals(
     etp: &Arc<S3Etp>,
     key_prefix: &str,
     deltas: &[DirtyKeyDelta],

@@ -1,5 +1,3 @@
-//! Post-Response Cross-Origin Resource Sharing (CORS) Submodule (`cors`).
-
 pub mod origin;
 pub mod plugin;
 pub mod validation;

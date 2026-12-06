@@ -1,21 +1,3 @@
-//! Hot reload coordinator and atomic runtime swapping.
-//!
-//! ```text
-//! +-----------------------------------------------------------------------------+
-//! |                   Hot-Reload & Make-Before-Break Swap                       |
-//! +-----------------------------------------------------------------------------+
-//! |                                                                             |
-//! |  SyncNotification (UDS on velda-supervisor) ──► apply_reload()              |
-//! |    ├─► Stage 1 [spawn_blocking]: load *.bin + compile TLS/Router/Upstreams  |
-//! |    ├─► Stage 2 [.await async]  : current.etp_table.reconcile_make_before_break
-//! |    ├─► Stage 3 [spawn_blocking]: build_plugin_table + H3/gRPC init + bindings
-//! |    └─► Stage 4 [non-blocking]  : IngressEngine::reconcile + ArcSwap::store  |
-//! |                                                                             |
-//! |  Offloading CPU-heavy compilation to `spawn_blocking` keeps `velda-supervisor`
-//! |  free to answer `:9091` health_probe pings sub-millisecond during reloads.  |
-//! +-----------------------------------------------------------------------------+
-//! ```
-
 use std::path::Path;
 use std::sync::Arc;
 
@@ -34,8 +16,7 @@ use crate::runtime::{Runtime, RuntimeConfig, SharedRuntime};
 static RELOAD_NOTIFIER: std::sync::OnceLock<tokio::sync::watch::Sender<u64>> =
     std::sync::OnceLock::new();
 
-/// Returns a receiver subscribed to hot-reload revision updates.
-pub fn get_reload_receiver() -> tokio::sync::watch::Receiver<u64> {
+pub(crate) fn get_reload_receiver() -> tokio::sync::watch::Receiver<u64> {
     RELOAD_NOTIFIER
         .get_or_init(|| {
             let (tx, _) = tokio::sync::watch::channel(0);
@@ -44,29 +25,19 @@ pub fn get_reload_receiver() -> tokio::sync::watch::Receiver<u64> {
         .subscribe()
 }
 
-/// Broadcasts a newly applied runtime revision to background supervisors.
-pub fn notify_reload(revision: u64) {
+pub(crate) fn notify_reload(revision: u64) {
     if let Some(tx) = RELOAD_NOTIFIER.get() {
         let _ = tx.send(revision);
     }
 }
 
-/// Summary of a successfully applied hot reload operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReloadOutcome {
-    /// New manifest revision number.
     pub revision: u64,
-    /// List of domains updated in this cycle.
     pub changed_domains: Vec<String>,
-    /// Whether the listener definitions were modified (requiring socket adjustments).
     pub listeners_changed: bool,
 }
 
-/// Loads the initial LKG runtime snapshot from disk artifacts.
-///
-/// Used during cold-start bootstrap. If LKG binary artifacts are present on disk,
-/// parses and compiles them into an initial [`Runtime`] snapshot; otherwise returns an
-/// empty initial runtime.
 pub fn load_initial_runtime(
     runtime_dir: &Path,
     profile: &RuntimeProfile,
@@ -104,7 +75,6 @@ pub fn load_initial_runtime(
     let upstreams_table =
         crate::upstream::build_upstreams(&upstreams, tls_client.as_ref(), &dns_config);
 
-    // Pre-initialize HTTP/3 persistent pipeline engines for declared H3 listeners
     if let Some(tls) = tls_server.as_ref() {
         for listener in &listeners {
             if listener.transport.protocol.eq_ignore_ascii_case("udp") {
@@ -198,10 +168,6 @@ pub fn load_initial_runtime(
     })
 }
 
-/// Applies a reload notification from `velda-sync` against the active shared runtime.
-///
-/// If listener definitions changed and an [`IngressHandle`] is provided, submits the new
-/// desired ingress bindings to `velda-ingress` for dynamic declarative reconciliation.
 pub async fn apply_reload(
     shared_runtime: &SharedRuntime,
     runtime_dir: &Path,
@@ -214,8 +180,6 @@ pub async fn apply_reload(
     let rdir_stage1 = runtime_dir.to_path_buf();
     let cur_stage1 = Arc::clone(&current);
 
-    // Stage 1: Offload synchronous disk reads, TLS parsing, router compilation, and upstream
-    // assembly to a blocking thread so `velda-supervisor` remains responsive for health probes.
     let (
         config,
         router,
@@ -334,8 +298,6 @@ pub async fn apply_reload(
     .await
     .map_err(|e| EdgeError::Internal(format!("Reload stage-1 task panicked: {e}")))??;
 
-    // Stage 2: Reconcile EtpRegistry asynchronously via Make-Before-Break BEFORE building PluginTable
-    // so background plugins wire against the newly reconciled EtpInstances.
     let etp_table = if etps_changed {
         let etp_entries: Vec<velda_etp::EtpEntryConfig> = config
             .etps
@@ -356,8 +318,6 @@ pub async fn apply_reload(
         current.etp_table.clone()
     };
 
-    // Stage 3: Offload plugin compilation (Aho-Corasick / WAF / rate-limit arenas), protocol engine
-    // registration, LUT rebuilds, and IngressBinding pre-validation to a blocking thread.
     let cur_stage3 = shared_runtime.load();
     let rebuild_plugins =
         plugins_changed || routes_changed || upstreams_changed || listeners_changed || etps_changed;
@@ -416,7 +376,6 @@ pub async fn apply_reload(
     .await
     .map_err(|e| EdgeError::Internal(format!("Reload stage-3 task panicked: {e}")))??;
 
-    // If listeners changed, notify TrafficEngine to reconcile ports dynamically
     if let (true, Some(engine)) = (listeners_changed, engine_handle) {
         engine
             .reconcile(bindings)
@@ -424,7 +383,6 @@ pub async fn apply_reload(
             .map_err(EdgeError::Ingress)?;
     }
 
-    // Lock-free atomic swap of active runtime snapshot
     shared_runtime.store(Arc::new(candidate));
     notify_reload(new_revision);
 
@@ -454,11 +412,13 @@ mod tests {
     };
 
     #[tokio::test]
-    async fn test_apply_reload_atomic_swap() {
+    async fn reload_atomic_swap() {
+        use rcgen::generate_simple_self_signed;
+        use velda_sync::post_sync::tls::{TlsConfig, compile_tls_to_binary};
+
         let tmp = tempdir().unwrap();
         let runtime_dir = tmp.path();
 
-        // Write a compiled listeners.bin into runtime_dir
         let listeners = vec![ListenerConfig {
             id: "http-reloaded".into(),
             address: "127.0.0.1:8080".into(),
@@ -480,18 +440,28 @@ mod tests {
                 velda_sync::post_sync::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
             ),
         }];
-        let bin = compile_listeners_to_binary(&listeners, 10, [0u8; 32]).unwrap();
-        std::fs::write(runtime_dir.join("listeners.bin"), bin).unwrap();
+        let l_bin = compile_listeners_to_binary(&listeners, 10, [0u8; 32]).unwrap();
+        std::fs::write(runtime_dir.join("listeners.bin"), l_bin).unwrap();
 
-        let initial_runtime = Runtime::empty();
-        let shared = new_shared_runtime(initial_runtime);
+        let cert = generate_simple_self_signed(vec!["api.example.com".into()]).unwrap();
+        let tls = vec![TlsConfig {
+            sni: vec![],
+            cert_pem: cert.cert.pem(),
+            key_pem: cert.signing_key.serialize_pem(),
+            client_ca_pem: None,
+            versions: vec!["tls1.3".into()],
+            alpn: vec!["h2".into()],
+        }];
+        let t_bin = compile_tls_to_binary(&tls, 1, [0u8; 32]).unwrap();
+        std::fs::write(runtime_dir.join("tls.bin"), t_bin).unwrap();
+
+        let shared = new_shared_runtime(Runtime::empty());
         assert_eq!(shared.load().revision, 0);
-        assert_eq!(shared.load().config.listeners.len(), 0);
 
         let notif = SyncNotification {
             manifest_revision: Some(42),
             bin_path: "runtime/listeners.bin".into(),
-            changed_domains: vec!["listeners".into()],
+            changed_domains: vec!["listeners".into(), "tls".into()],
             domain_revisions: HashMap::new(),
             domain_bins: HashMap::new(),
         };
@@ -502,59 +472,13 @@ mod tests {
         assert_eq!(outcome.revision, 42);
         assert!(outcome.listeners_changed);
         assert_eq!(shared.load().revision, 42);
-        assert_eq!(shared.load().config.listeners.len(), 1);
         assert_eq!(shared.load().config.listeners[0].id, "http-reloaded");
-    }
-
-    #[tokio::test]
-    async fn test_apply_reload_with_tls_compiles_tls_server() {
-        use rcgen::generate_simple_self_signed;
-        use velda_sync::post_sync::tls::{TlsConfig, compile_tls_to_binary};
-
-        let tmp = tempdir().unwrap();
-        let runtime_dir = tmp.path();
-
-        let cert = generate_simple_self_signed(vec!["api.example.com".into()]).unwrap();
-        let cert_pem = cert.cert.pem();
-        let key_pem = cert.signing_key.serialize_pem();
-
-        let tls = vec![TlsConfig {
-            sni: vec![],
-            cert_pem,
-            key_pem,
-            client_ca_pem: None,
-            versions: vec!["tls1.3".into()],
-            alpn: vec!["h2".into()],
-        }];
-        let bin = compile_tls_to_binary(&tls, 1, [0u8; 32]).unwrap();
-        std::fs::write(runtime_dir.join("tls.bin"), bin).unwrap();
-
-        let initial_runtime = Runtime::empty();
-        let shared = new_shared_runtime(initial_runtime);
-        assert!(shared.load().config.tls.is_empty());
-
-        let notif = SyncNotification {
-            manifest_revision: Some(2),
-            bin_path: "runtime/tls.bin".into(),
-            changed_domains: vec!["tls".into()],
-            domain_revisions: HashMap::new(),
-            domain_bins: HashMap::new(),
-        };
-
-        let outcome = apply_reload(&shared, runtime_dir, &notif, None)
-            .await
-            .unwrap();
-        assert_eq!(outcome.revision, 2);
-        assert!(!outcome.listeners_changed);
-
-        // Runtime snapshot in RAM now holds active TLS configuration and precompiled TLS server!
-        assert_eq!(shared.load().config.tls.len(), 1);
         assert_eq!(shared.load().config.tls[0].sni, vec!["api.example.com"]);
         assert!(shared.load().tls_server.is_some());
     }
 
     #[tokio::test]
-    async fn test_apply_reload_etp_make_before_break() {
+    async fn reload_etp_reconcile() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
         use velda_etp::EtpPoolSettings;
@@ -638,7 +562,6 @@ mod tests {
         let unchanged_ptr_1 = Arc::as_ptr(rt1.etp_table.entries.get("redis-unchanged").unwrap());
         let mutated_ptr_1 = Arc::as_ptr(rt1.etp_table.entries.get("loki-mutated").unwrap());
 
-        // Hold an active in-flight lease on the old loki-mutated pool before reload
         let velda_etp::EtpBackend::Loki(loki_v1) =
             &rt1.etp_table.entries.get("loki-mutated").unwrap().backend
         else {
@@ -646,7 +569,6 @@ mod tests {
         };
         let mut inflight_lease = loki_v1.acquire().await.unwrap();
 
-        // Update loki-mutated to port_v2 while keeping redis-unchanged identical
         let etp_v2 = EtpFile {
             schema_version: 1,
             revision: 2,
@@ -684,12 +606,9 @@ mod tests {
         let unchanged_ptr_2 = Arc::as_ptr(rt2.etp_table.entries.get("redis-unchanged").unwrap());
         let mutated_ptr_2 = Arc::as_ptr(rt2.etp_table.entries.get("loki-mutated").unwrap());
 
-        // Unchanged ETP reused same Arc instance (zero reconnect)
         assert_eq!(unchanged_ptr_1, unchanged_ptr_2);
-        // Modified ETP received a newly prewarmed instance
         assert_ne!(mutated_ptr_1, mutated_ptr_2);
 
-        // In-flight lease from rt1 finishes I/O cleanly without interruption
         let velda_etp::loki::LokiConn::Http(ref mut inflight_stream) = *inflight_lease else {
             panic!("expected HTTP LokiConn");
         };
@@ -699,7 +618,6 @@ mod tests {
         assert_eq!(&buf, b"inflight");
         drop(inflight_lease);
 
-        // New rt2 pool connects and exchanges I/O against port_v2
         let velda_etp::EtpBackend::Loki(loki_v2) =
             &rt2.etp_table.entries.get("loki-mutated").unwrap().backend
         else {

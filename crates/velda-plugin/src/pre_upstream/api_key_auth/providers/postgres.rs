@@ -1,16 +1,3 @@
-//! PostgreSQL Wire v3 Single-RTT Extended Query Adapter for `api_key_auth`.
-//!
-//! ```text
-//!   PostgresEtp::acquire() ──► PostgresLease (single 1-RTT P+B+E+S pipeline)
-//!     ├─► Parse ('P'):   SELECT payload::text FROM {table} WHERE key_hash = $1 LIMIT 1
-//!     ├─► Bind  ('B'):   $1 = 64-byte lowercase SHA-256 hex digest
-//!     ├─► Exec  ('E') + Sync ('S')
-//!     └─► Drain frames cleanly until ReadyForQuery ('Z'):
-//!           ├─► No DataRow ('D') / NULL  ──► ColdOutcome::Unauthorized
-//!           ├─► DataRow ('D') JSON bytes ──► eval_record_bytes
-//!           └─► ErrorResponse ('E')      ──► ColdOutcome::Unavailable
-//! ```
-
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,9 +13,7 @@ use crate::wire_baked::PG_EXECUTE_SYNC_TAIL;
 fn encode_pg_1rtt_lookup(table_name: &str, key_hex: &[u8; 64]) -> Vec<u8> {
     let sql = format!("SELECT payload::text FROM {table_name} WHERE key_hash = $1 LIMIT 1");
     let sql_bytes = sql.as_bytes();
-    // 'P' | len(4) | stmt=""\0 | sql\0 | n_types(i16=0)
     let parse_len = 4 + 1 + sql_bytes.len() + 1 + 2;
-    // 'B' | len(4) | portal=""\0 | stmt=""\0 | n_fmts(0) | n_params(1) | p_len(64) | 64B | n_res_fmts(0)
     let bind_len = 4 + 1 + 1 + 2 + 2 + 4 + 64 + 2;
 
     let mut wire = Vec::with_capacity(1 + parse_len + 1 + bind_len + PG_EXECUTE_SYNC_TAIL.len());
@@ -93,8 +78,7 @@ async fn read_pg_lookup_until_ready(stream: &mut EtpStream) -> Result<Option<Vec
     Ok(row_payload)
 }
 
-/// Executes a single-RTT parameterized `SELECT` over PostgreSQL Wire v3.
-pub async fn lookup(
+pub(super) async fn lookup(
     etp: &Arc<PostgresEtp>,
     table_name: &str,
     key_hex: &[u8; 64],

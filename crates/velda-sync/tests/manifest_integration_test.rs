@@ -1,9 +1,3 @@
-//! Purpose: End-to-End happy path reconciliation integration tests.
-//!
-//! Validates the full synchronization lifecycle: multi-domain manifest parsing,
-//! binary compilation, on-disk artifact layout, LKG manifest persistence,
-//! and idempotent re-sync behavior.
-
 mod common;
 
 use std::fs;
@@ -13,7 +7,7 @@ use velda_sync::provider::{LocalFileProvider, Provider};
 use velda_sync::{SyncComposition, SyncOutcome};
 
 #[tokio::test]
-async fn test_end_to_end_manifest_sync_composition() {
+async fn manifest_sync_roundtrip() {
     let dir = common::example_dir();
     assert!(dir.exists(), "Example directory must exist at {:?}", dir);
 
@@ -23,7 +17,6 @@ async fn test_end_to_end_manifest_sync_composition() {
     let provider = Provider::LocalFile(LocalFileProvider::new(&dir));
     let mut composition = SyncComposition::new(provider, storage_dir.path(), &socket_path);
 
-    // 1. Initial reconciliation pass publishes all domains
     let outcome = composition
         .reconcile()
         .await
@@ -45,15 +38,12 @@ async fn test_end_to_end_manifest_sync_composition() {
         SyncOutcome::Unchanged => panic!("First sync must publish updates"),
     }
 
-    // 2. Verify LKG manifest persistence
     let manifest_lkg = storage_dir.path().join("config/manifest.json");
     assert!(
         manifest_lkg.exists(),
         "manifest.json must be persisted to LKG"
     );
 
-    // 3. Verify per-domain binary & JSON artifacts and unpack verification
-    // Routes
     let routes_bin = storage_dir.path().join("runtime/routes.bin");
     assert!(routes_bin.exists());
     let routes_bytes = fs::read(&routes_bin).unwrap();
@@ -61,7 +51,6 @@ async fn test_end_to_end_manifest_sync_composition() {
     assert_eq!(r_header.revision, 42);
     assert_eq!(r_list.len(), 5);
 
-    // Upstreams
     let upstreams_bin = storage_dir.path().join("runtime/upstreams.bin");
     assert!(upstreams_bin.exists());
     let upstreams_bytes = fs::read(&upstreams_bin).unwrap();
@@ -69,7 +58,6 @@ async fn test_end_to_end_manifest_sync_composition() {
     assert_eq!(u_header.revision, 42);
     assert_eq!(u_list.len(), 6);
 
-    // Listeners
     let listeners_bin = storage_dir.path().join("runtime/listeners.bin");
     assert!(listeners_bin.exists());
     let listeners_bytes = fs::read(&listeners_bin).unwrap();
@@ -77,7 +65,6 @@ async fn test_end_to_end_manifest_sync_composition() {
     assert_eq!(l_header.revision, 42);
     assert_eq!(l_list.len(), 5);
 
-    // Plugins
     let plugins_bin = storage_dir.path().join("runtime/plugins.bin");
     assert!(plugins_bin.exists());
     let plugins_bytes = fs::read(&plugins_bin).unwrap();
@@ -85,7 +72,6 @@ async fn test_end_to_end_manifest_sync_composition() {
     assert_eq!(p_header.revision, 42);
     assert_eq!(p_list.len(), 12);
 
-    // TLS
     let tls_bin = storage_dir.path().join("runtime/tls.bin");
     assert!(tls_bin.exists());
     let tls_bytes = fs::read(&tls_bin).unwrap();
@@ -93,7 +79,6 @@ async fn test_end_to_end_manifest_sync_composition() {
     assert_eq!(t_header.revision, 42);
     assert_eq!(t_file.len(), 2);
 
-    // 4. Second sync with identical content must be a no-op
     let second_run = composition
         .reconcile()
         .await
@@ -106,7 +91,7 @@ async fn test_end_to_end_manifest_sync_composition() {
 }
 
 #[tokio::test]
-async fn test_sync_composition_validates_etp_before_plugins_and_rejects_mismatched_kind() {
+async fn etp_mismatch_rejected() {
     let example_dir = common::example_dir();
     let cfg_dir = tempdir().unwrap();
     for name in [
@@ -120,8 +105,6 @@ async fn test_sync_composition_validates_etp_before_plugins_and_rejects_mismatch
         fs::copy(example_dir.join(name), cfg_dir.path().join(name)).unwrap();
     }
 
-    // Add a Redis ETP entry + point oauth2_introspection to it -> sync must validate ETP first
-    // then fail plugin validation on unsupported ETP kind (`redis`).
     let mut etp_val: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(cfg_dir.path().join("etp.json")).unwrap())
             .unwrap();
@@ -172,7 +155,7 @@ async fn test_sync_composition_validates_etp_before_plugins_and_rejects_mismatch
 }
 
 #[tokio::test]
-async fn test_sync_resolves_plugins_by_instance_id_and_validates_canary_upstream_id() {
+async fn plugin_instance_and_canary_upstream() {
     let example_dir = common::example_dir();
     let cfg_dir = tempdir().unwrap();
     for name in [
@@ -185,7 +168,6 @@ async fn test_sync_resolves_plugins_by_instance_id_and_validates_canary_upstream
         fs::copy(example_dir.join(name), cfg_dir.path().join(name)).unwrap();
     }
 
-    // Plugins declare custom instance IDs paired with explicit plugin kinds.
     let plugins_json = serde_json::json!({
         "schema_version": 1,
         "plugins": [
@@ -226,7 +208,6 @@ async fn test_sync_resolves_plugins_by_instance_id_and_validates_canary_upstream
     )
     .unwrap();
 
-    // Routes attach plugin instance IDs (not kinds!) across pre_route, pre_upstream, post_response.
     let routes_json = serde_json::json!({
         "schema_version": 1,
         "routes": [
@@ -259,7 +240,6 @@ async fn test_sync_resolves_plugins_by_instance_id_and_validates_canary_upstream
         SyncOutcome::Updated { .. }
     ));
 
-    // Missing canary_upstream ID must fail cleanly at sync (HTTP v1 -> HTTP/2 v2 above succeeded).
     let mut bad_plugins = plugins_json;
     bad_plugins["plugins"][1]["config"]["canary_upstream"] = serde_json::json!("missing-v2");
     fs::write(

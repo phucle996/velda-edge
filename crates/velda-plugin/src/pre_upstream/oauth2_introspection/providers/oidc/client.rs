@@ -1,12 +1,3 @@
-//! Generic OIDC ETP Keep-Alive HTTP Client (`providers::oidc::client`).
-//!
-//! ```text
-//!   OidcEtp::acquire() ──► StreamLease (Keep-Alive; 1-shot reconnect() on stale socket)
-//!         ├─► POST {path | /oauth2/introspect}
-//!         ├─► Auth: Basic | Post | ETP bearer_token + custom_headers
-//!         └─► Read Content-Length / Chunked / EOF (<= 64 KiB) -> `(path, status, body_bytes)`
-//! ```
-
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -20,8 +11,7 @@ use crate::error::PluginError;
 const DEFAULT_PATH: &str = "/oauth2/introspect";
 const MAX_RESP_BYTES: usize = 64 * 1024;
 
-/// Executes an HTTP/1.1 RFC 7662 POST request against [`OidcEtp`] returning raw body bytes.
-pub async fn request_raw(
+pub(super) async fn request_raw(
     oidc: &OidcEtp,
     params: &IntrospectionCallParams,
     token: &str,

@@ -1,8 +1,3 @@
-//! Purpose: Revision semantics, idempotency, and state lifecycle tests.
-//!
-//! Verifies monotonic revision guards, rollback prevention, duplicate domain
-//! ordering resolution, and consistency across rapid successive updates.
-
 mod common;
 
 use std::fs;
@@ -11,28 +6,24 @@ use velda_sync::SyncOutcome;
 use velda_sync::post_sync::route;
 
 #[tokio::test]
-async fn test_noop_on_identical_checksum() {
+async fn noop_identical_checksum() {
     let dir = common::example_dir();
     let (mut comp, _storage) = common::make_composition(&dir);
 
-    // First sync — publishes everything
     let r1 = comp.reconcile().await.unwrap();
     assert!(matches!(r1, SyncOutcome::Updated { .. }));
 
-    // Second sync with same files — must be Unchanged
     let r2 = comp.reconcile().await.unwrap();
     assert_eq!(r2, SyncOutcome::Unchanged);
 
-    // Third sync — still Unchanged
     let r3 = comp.reconcile().await.unwrap();
     assert_eq!(r3, SyncOutcome::Unchanged);
 }
 
 #[tokio::test]
-async fn test_rollback_triggers_update() {
+async fn rollback_rejected() {
     let tmp = tempdir().unwrap();
 
-    // Rev 10: initial
     common::write_manifest(tmp.path(), 10, &[("routes", "routes.json", true)]);
     fs::write(
         tmp.path().join("routes.json"),
@@ -44,7 +35,6 @@ async fn test_rollback_triggers_update() {
     let r1 = comp.reconcile().await.unwrap();
     assert!(matches!(r1, SyncOutcome::Updated { .. }));
 
-    // Rev 5 (rollback!) with DIFFERENT content — should NOT update because revision is lower.
     common::write_manifest(tmp.path(), 5, &[("routes", "routes.json", true)]);
     fs::write(
         tmp.path().join("routes.json"),
@@ -61,9 +51,8 @@ async fn test_rollback_triggers_update() {
 }
 
 #[tokio::test]
-async fn test_duplicate_domain_entries_processes_first() {
+async fn duplicate_domain_first_wins() {
     let tmp = tempdir().unwrap();
-    // Two entries for "routes" with different paths in the same manifest
     let manifest = r#"{
         "schema_version": 1,
         "revision": 1,
@@ -94,9 +83,6 @@ async fn test_duplicate_domain_entries_processes_first() {
         res.err()
     );
 
-    // Binary contains the FIRST processed entry — the second entry has the same
-    // revision and is skipped by the "is_newer" check (same rev, different checksum
-    // but revision is NOT greater than current).
     let bin = fs::read(storage.path().join("runtime/routes.bin")).unwrap();
     let (_header, list) = route::unpack_routes_from_binary(&bin).unwrap();
     assert_eq!(list.len(), 1);
@@ -107,7 +93,7 @@ async fn test_duplicate_domain_entries_processes_first() {
 }
 
 #[tokio::test]
-async fn test_rapid_reconciliation_cycles_no_stale_state() {
+async fn rapid_revisions() {
     let tmp = tempdir().unwrap();
 
     for rev in 1..=10u64 {
@@ -129,7 +115,6 @@ async fn test_rapid_reconciliation_cycles_no_stale_state() {
         .unwrap();
     }
 
-    // After 10 mutations, reconcile once and verify latest state
     let (mut comp, storage) = common::make_composition(tmp.path());
     let res = comp.reconcile().await.unwrap();
     assert!(matches!(res, SyncOutcome::Updated { .. }));

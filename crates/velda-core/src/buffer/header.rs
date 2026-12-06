@@ -1,59 +1,19 @@
-//! Contiguous Single-Allocation Header Workspace (`velda_core::buffer::header`).
-//!
-//! Replaces `http::HeaderMap` and nested block wrappers with a single flat contiguous
-//! `[tags: [u8; cap] | slots: [HeaderSlot; cap]]` buffer recycled per worker via a
-//! lock-free `thread_local!` LIFO pool:
-//!
-//! ```text
-//!   HeaderWorkspace { ptr, layout, slots_offset, len, cap, ingress_time_nanos }
-//!     └─► Contiguous allocation (default cap = 32, exponential cold grow 32->64->128->256):
-//!           [ tag_0 .. tag_{cap-1} : u8 | padding | slot_0 .. slot_{cap-1} : HeaderSlot ]
-//!               └─ bit 7 (0x80): TAG_BYTE_BYPASS_BIT (0 = Discard, 1 = Preserve-on-Reject)
-//!               └─ bits 0..6   : non-zero 7-bit folded case-insensitive name hash (1..=127)
-//!
-//!   Hot paths:
-//!     ├─ insert / append ──► check len < cap -> write u8 tag + slot (`#[cold] grow_cold` x2)
-//!     ├─ get / contains  ──► SIMD u8 tag scan (`AVX2 32B` / `SSE2 16B` / `NEON 16B` / `SWAR 8B`)
-//!     │                        └─► mask tail to `len` -> exact `HeaderName` verify on tag hit
-//!     ├─ retain_bypass_only   ──► 1-pass in-place compact keeping `(tag & 0x80) != 0`
-//!     └─ Drop / reset    ──► drop slots only (zero memset) -> return cap == 32 to LIFO pool
-//! ```
-
 use std::alloc::{Layout, alloc, dealloc};
 use std::cell::RefCell;
 use std::ptr::NonNull;
 
 use http::header::{AsHeaderName, HeaderName, HeaderValue};
 
-/// Canonical header name for the W3C TraceContext Request Identifier.
 pub const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
-
-/// Default initial capacity for each header workspace (32 slots -> 32B u8 tags + contiguous slots).
 pub const DEFAULT_HEADER_CAPACITY: usize = 32;
-
-/// Hard ceiling on total headers per request/response (Anti-DoS, `0..=256`).
 pub const MAX_WIRE_HEADERS: usize = 256;
-
-/// Public Bit-63 constant preserving legacy `u64` tag polarity (`1 = Preserve-on-Reject`).
 pub const TAG_BYPASS_BIT: u64 = 1u64 << 63;
-
-/// Lower 63 bits mask for 64-bit precomputed header keys.
 const TAG_HASH_MASK: u64 = (1u64 << 63) - 1;
-
-/// Compact 1-byte tag MSB (`bit 7`): `1` = Preserve-on-Reject (Bypass), `0` = Discard-on-Reject.
 pub const TAG_BYTE_BYPASS_BIT: u8 = 1u8 << 7;
-
-/// Lower 7 bits of each `u8` tag storing the non-zero folded header name fingerprint (`1..=127`).
 const TAG_BYTE_HASH_MASK: u8 = 0x7F;
-
-/// Bit 31 of `HeaderWorkspace::proto_mask` reserved as the wire-indexed trust bit.
-/// Generic mutators (`insert`, `append`, `remove`) clear this bit unless explicitly bypassed.
 pub const PROTO_MASK_INDEXED: u32 = 1 << 31;
-
-/// Maximum `DEFAULT_HEADER_CAPACITY` buffers cached per worker thread in the local LIFO pool.
 const LOCAL_POOL_MAX_BUFFERS: usize = 64;
 
-/// Computes a non-zero 63-bit case-insensitive FNV-1a key for an HTTP header name.
 #[inline(always)]
 pub const fn header_key(name: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -69,7 +29,6 @@ pub const fn header_key(name: &[u8]) -> u64 {
     if masked == 0 { 1 } else { masked }
 }
 
-/// Folds a 64-bit header name hash into a non-zero 7-bit SIMD tag fingerprint (`1..=127`).
 #[inline(always)]
 pub const fn fold_tag_hash7(hash64: u64) -> u8 {
     let folded =
@@ -77,7 +36,6 @@ pub const fn fold_tag_hash7(hash64: u64) -> u8 {
     if folded == 0 { 1 } else { folded }
 }
 
-/// Pre-hashed lookup key pairing a compile-time `tag7` fingerprint with an owned [`HeaderName`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeaderKey {
     pub hash64: u64,
@@ -86,9 +44,6 @@ pub struct HeaderKey {
 }
 
 impl HeaderKey {
-    /// Builds a compile-time constant [`HeaderKey`] with zero runtime hashing.
-    ///
-    /// Note: `lower_ascii` must be a valid lowercase HTTP header name (enforced by [`HeaderName::from_static`]).
     #[inline(always)]
     pub const fn from_static(lower_ascii: &'static str) -> Self {
         let hash64 = header_key(lower_ascii.as_bytes());
@@ -99,7 +54,6 @@ impl HeaderKey {
         }
     }
 
-    /// Computes a [`HeaderKey`] at runtime from a [`HeaderName`].
     #[inline(always)]
     pub fn from_name(name: HeaderName) -> Self {
         let hash64 = header_key(name.as_str().as_bytes());
@@ -112,8 +66,6 @@ impl HeaderKey {
 }
 
 const SMALL_U64_DIGITS_STR: &str = {
-    // 10 + 180 + 2700 = 2890 ASCII bytes containing "0".."9", "10".."99", "100".."999".
-    // Using a const byte buffer converted once guarantees static lifetime and zero runtime validation.
     const TOTAL: usize = 10 + 180 + 2700;
     const BUF: [u8; TOTAL] = {
         let mut buf = [0u8; TOTAL];
@@ -152,7 +104,6 @@ const fn const_substr(s: &'static str, start: usize, len: usize) -> &'static str
     }
 }
 
-/// Pre-validated static `HeaderValue` table for `0..1000` (zero runtime validation, zero refcount ops).
 static SMALL_U64_HEADERS: [HeaderValue; 1000] = {
     use std::mem::MaybeUninit;
     let mut table: [MaybeUninit<HeaderValue>; 1000] = [const { MaybeUninit::uninit() }; 1000];
@@ -183,22 +134,8 @@ static SMALL_U64_HEADERS: [HeaderValue; 1000] = {
         )));
         n += 1;
     }
-    // Safety: Every index in 0..1000 is partitioned cleanly across 0..10, 10..100, 100..1000 and initialized.
+    // SAFETY: Every element in `0..1000` is initialized across the three disjoint loops above.
     unsafe { std::mem::transmute::<[MaybeUninit<HeaderValue>; 1000], [HeaderValue; 1000]>(table) }
-};
-
-const DIGITS_1: [u8; 10] = *b"0123456789";
-
-const DIGITS_2: [u8; 180] = {
-    let mut buf = [0u8; 180];
-    let mut n = 10usize;
-    while n < 100 {
-        let idx = (n - 10) * 2;
-        buf[idx] = b'0' + ((n / 10) as u8);
-        buf[idx + 1] = b'0' + ((n % 10) as u8);
-        n += 1;
-    }
-    buf
 };
 
 thread_local! {
@@ -211,7 +148,6 @@ thread_local! {
     };
 }
 
-/// Resolves any unsigned 64-bit integer into an HTTP [`HeaderValue`].
 #[inline(always)]
 pub fn resolve_u64_header_value(val: u64) -> HeaderValue {
     if val < 1000 {
@@ -228,39 +164,15 @@ fn resolve_u64_header_value_cold(val: u64) -> HeaderValue {
         if cache.0 == val {
             return cache.1.clone();
         }
-        let mut buf = [0u8; 20];
-        let mut n = val;
-        let mut pos = 20usize;
-        while n >= 100 {
-            let rem = (n % 100) as usize;
-            n /= 100;
-            pos -= 2;
-            if rem < 10 {
-                buf[pos] = b'0';
-                buf[pos + 1] = DIGITS_1[rem];
-            } else {
-                let d_idx = (rem - 10) * 2;
-                buf[pos] = DIGITS_2[d_idx];
-                buf[pos + 1] = DIGITS_2[d_idx + 1];
-            }
-        }
-        if n < 10 {
-            pos -= 1;
-            buf[pos] = DIGITS_1[n as usize];
-        } else {
-            let d_idx = ((n as usize) - 10) * 2;
-            pos -= 2;
-            buf[pos] = DIGITS_2[d_idx];
-            buf[pos + 1] = DIGITS_2[d_idx + 1];
-        }
-        let hv = HeaderValue::from_bytes(&buf[pos..20])
-            .unwrap_or_else(|_| HeaderValue::from_static("0"));
+        let mut buf = [0u8; 24];
+        let len = crate::lut::decimal::fast_write_u64_slice(&mut buf, val);
+        let hv =
+            HeaderValue::from_bytes(&buf[..len]).unwrap_or_else(|_| HeaderValue::from_static("0"));
         *cache = (val, hv.clone());
         hv
     })
 }
 
-/// Fast 32-character hex parser (`&[u8] -> Option<u128>`).
 #[inline]
 fn parse_hex_128(bytes: &[u8]) -> Option<u128> {
     if bytes.len() != 32 {
@@ -281,14 +193,7 @@ fn parse_hex_128(bytes: &[u8]) -> Option<u128> {
 
 #[inline(always)]
 fn format_u128_hex_header(id: u128) -> HeaderValue {
-    let mut hex = [0u8; 32];
-    let hi = (id >> 64) as u64;
-    let lo = id as u64;
-    let (hi_out, lo_out) = hex.split_at_mut(16);
-    if let (Ok(hi_arr), Ok(lo_arr)) = (hi_out.try_into(), lo_out.try_into()) {
-        crate::request_id::format_hex_16(hi, hi_arr);
-        crate::request_id::format_hex_16(lo, lo_arr);
-    }
+    let hex = crate::request_id::format_hex32_bytes((id >> 64) as u64, id as u64);
     HeaderValue::from_bytes(&hex)
         .unwrap_or_else(|_| HeaderValue::from_static("00000000000000000000000000000000"))
 }
@@ -306,14 +211,12 @@ fn format_ip_header(ip: u128) -> HeaderValue {
     }
 }
 
-/// Single flat header slot stored contiguously right after the `tags` region.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HeaderSlot {
-    pub name: HeaderName,
-    pub value: HeaderValue,
+struct HeaderSlot {
+    name: HeaderName,
+    value: HeaderValue,
 }
 
-/// Owned raw contiguous allocation cached in the worker-local pool (`[tags: [u8; cap] | slots: [HeaderSlot; cap]]`).
 struct PooledHeaderBlock {
     ptr: NonNull<u8>,
     layout: Layout,
@@ -325,20 +228,23 @@ impl Drop for PooledHeaderBlock {
     #[inline]
     fn drop(&mut self) {
         if self.cap > 0 {
+            // SAFETY: `self.ptr` was allocated via `std::alloc::alloc(self.layout)` with `cap > 0`
+            // and ownership has not been transferred (signaled by `self.cap = 0`).
             unsafe { dealloc(self.ptr.as_ptr(), self.layout) };
         }
     }
 }
 
+// SAFETY: `PooledHeaderBlock` uniquely owns its raw heap allocation with no interior mutability.
 unsafe impl Send for PooledHeaderBlock {}
+// SAFETY: Shared references never mutate the owned allocation.
 unsafe impl Sync for PooledHeaderBlock {}
 
 impl PooledHeaderBlock {
     #[inline(always)]
     fn layout_for(cap: usize) -> (Layout, usize) {
         let slot_align = std::mem::align_of::<HeaderSlot>().max(std::mem::align_of::<u64>());
-        let tags_bytes = cap;
-        let slots_offset = (tags_bytes + slot_align - 1) & !(slot_align - 1);
+        let slots_offset = (cap + slot_align - 1) & !(slot_align - 1);
         let slots_bytes = cap * std::mem::size_of::<HeaderSlot>();
         let total = slots_offset + slots_bytes;
         let layout = Layout::from_size_align(total, slot_align).expect("valid header block layout");
@@ -348,11 +254,11 @@ impl PooledHeaderBlock {
     fn alloc_raw(cap: usize) -> Self {
         let clamped_cap = cap.clamp(DEFAULT_HEADER_CAPACITY, MAX_WIRE_HEADERS);
         let (layout, slots_offset) = Self::layout_for(clamped_cap);
-        // Safety: `layout.size() > 0` because `clamped_cap >= 32`.
+        // SAFETY: `layout.size() > 0` because `clamped_cap >= DEFAULT_HEADER_CAPACITY`.
         let ptr = unsafe { alloc(layout) };
         let non_null = NonNull::new(ptr).expect("header workspace block allocation failed");
-        // Zero-initialize `tags[0..clamped_cap]` once at allocation so SIMD chunk reads across
-        // `[0..cap]` never observe uninitialized bytes.
+        // SAFETY: `non_null` owns at least `clamped_cap` bytes at offset 0; zeroing guarantees
+        // SIMD chunk reads across `[0..cap]` never observe uninitialized bytes.
         unsafe { std::ptr::write_bytes(non_null.as_ptr(), 0, clamped_cap) };
         Self {
             ptr: non_null,
@@ -396,13 +302,25 @@ impl PooledHeaderBlock {
     }
 }
 
-/// Iterator over matching header values for [`HeaderWorkspace::get_all`] and [`HeaderWorkspace::get_all_prehashed`].
 pub struct HeaderValues<'a> {
     tags: &'a [u8],
     slots: &'a [HeaderSlot],
     target_tag7: u8,
     match_name: Option<&'a HeaderName>,
     idx: usize,
+}
+
+impl<'a> HeaderValues<'a> {
+    #[inline(always)]
+    fn empty() -> Self {
+        Self {
+            tags: &[],
+            slots: &[],
+            target_tag7: 0,
+            match_name: None,
+            idx: 0,
+        }
+    }
 }
 
 impl<'a> Iterator for HeaderValues<'a> {
@@ -426,7 +344,6 @@ impl<'a> Iterator for HeaderValues<'a> {
     }
 }
 
-/// Iterator over all `(HeaderName, HeaderValue)` entries in insertion order.
 pub struct HeaderIter<'a> {
     inner: std::slice::Iter<'a, HeaderSlot>,
 }
@@ -445,7 +362,6 @@ impl<'a> Iterator for HeaderIter<'a> {
     }
 }
 
-/// Portable 64-bit SWAR scanner (8 `u8` tags per register) used on non-SIMD targets and verified in tests.
 #[cfg(any(
     test,
     not(any(
@@ -457,7 +373,7 @@ impl<'a> Iterator for HeaderIter<'a> {
     ))
 ))]
 #[inline(always)]
-pub(crate) fn find_first_tag7_swar(
+fn find_first_tag7_swar(
     tags_ptr: *const u8,
     len: usize,
     slots: &[HeaderSlot],
@@ -471,12 +387,11 @@ pub(crate) fn find_first_tag7_swar(
     let target_splat = (target7 as u64).wrapping_mul(LO_ONE);
     let mut base = 0usize;
     while base < len {
-        // Safety: `cap` is clamped to powers of two in `32..=256` (multiples of 8), so `base + 8 <= cap`.
+        // SAFETY: `cap` is a power of two in `32..=256` (a multiple of 8) and `tags[0..cap]`
+        // is initialized at allocation, so `base + 8 <= cap`.
         let word =
             u64::from_le(unsafe { std::ptr::read_unaligned(tags_ptr.add(base) as *const u64) });
         let x = (word & HASH_MASK_8) ^ target_splat;
-        // Zero-false-positive 7-bit byte match: for `0 <= x <= 127`, `x + 0x7F` never carries
-        // across lanes and has bit 7 == 0 iff `x == 0`.
         let mut match_mask = !(x.wrapping_add(HASH_MASK_8) | x) & HI_BIT;
         let rem = len - base;
         if rem < 8 {
@@ -497,20 +412,19 @@ pub(crate) fn find_first_tag7_swar(
     None
 }
 
-/// Unified contiguous single-buffer header table (`[u8 tags | HeaderSlot slots]`) with SIMD lookup
-/// and MSB (`bit 7`) Preserve-on-Reject tagging.
 pub struct HeaderWorkspace {
     ptr: NonNull<u8>,
     layout: Layout,
     slots_offset: usize,
     len: u16,
     cap: u16,
-    /// Protocol-owned 32-bit header presence bitmask (set by wire decoders; 0 = unindexed).
     proto_mask: u32,
     pub ingress_time_nanos: u64,
 }
 
+// SAFETY: `HeaderWorkspace` uniquely owns its allocation and all stored `HeaderSlot`s are `Send + Sync`.
 unsafe impl Send for HeaderWorkspace {}
+// SAFETY: Shared references only read initialized `tags` and `slots`.
 unsafe impl Sync for HeaderWorkspace {}
 
 impl Drop for HeaderWorkspace {
@@ -526,7 +440,6 @@ impl Drop for HeaderWorkspace {
             slots_offset: self.slots_offset,
             cap: self.cap,
         };
-        // Mark empty before moving the allocation to the pool or freeing it so `Drop` never double-frees.
         self.cap = 0;
         block.recycle_or_free();
     }
@@ -536,6 +449,8 @@ impl Clone for HeaderWorkspace {
     fn clone(&self) -> Self {
         let len = self.len as usize;
         let mut block = PooledHeaderBlock::acquire_pooled(len.max(DEFAULT_HEADER_CAPACITY));
+        // SAFETY: `block.cap >= len`, `block.ptr` and `self.ptr` are disjoint allocations,
+        // and `block.slots_offset` is aligned for `HeaderSlot` with room for `block.cap` slots.
         unsafe {
             std::ptr::copy_nonoverlapping(self.ptr.as_ptr(), block.ptr.as_ptr(), len);
             let src_slots = self.slots();
@@ -605,11 +520,13 @@ impl HeaderWorkspace {
 
     #[inline(always)]
     fn tags(&self) -> &[u8] {
+        // SAFETY: `self.ptr` owns `self.cap >= self.len` initialized tag bytes at offset 0.
         unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len as usize) }
     }
 
     #[inline(always)]
     fn slots(&self) -> &[HeaderSlot] {
+        // SAFETY: `self.slots_offset` is aligned for `HeaderSlot` and `0..self.len` slots are initialized.
         unsafe {
             std::slice::from_raw_parts(
                 self.ptr.as_ptr().add(self.slots_offset) as *const HeaderSlot,
@@ -620,6 +537,7 @@ impl HeaderWorkspace {
 
     #[inline(always)]
     fn slots_mut(&mut self) -> &mut [HeaderSlot] {
+        // SAFETY: Unique `&mut self` access; `0..self.len` slots at `self.slots_offset` are initialized.
         unsafe {
             std::slice::from_raw_parts_mut(
                 self.ptr.as_ptr().add(self.slots_offset) as *mut HeaderSlot,
@@ -636,6 +554,7 @@ impl HeaderWorkspace {
     #[inline(always)]
     fn set_tag_at(&mut self, idx: usize, tag: u8) {
         if idx < self.cap as usize {
+            // SAFETY: `idx < self.cap` is within the owned tags region.
             unsafe {
                 std::ptr::write(self.ptr.as_ptr().add(idx), tag);
             }
@@ -645,6 +564,7 @@ impl HeaderWorkspace {
     #[inline(always)]
     fn write_entry_at(&mut self, idx: usize, tag: u8, slot: HeaderSlot) {
         if idx < self.cap as usize {
+            // SAFETY: `idx < self.cap` is in bounds for both the tag byte and aligned `HeaderSlot`.
             unsafe {
                 let slots_ptr = self.ptr.as_ptr().add(self.slots_offset) as *mut HeaderSlot;
                 std::ptr::write(self.ptr.as_ptr().add(idx), tag);
@@ -653,7 +573,6 @@ impl HeaderWorkspace {
         }
     }
 
-    /// Grows allocation on the cold path: `32 -> 64 -> 128 -> 256` (capped at `MAX_WIRE_HEADERS`).
     #[cold]
     #[inline(never)]
     fn grow_cold(&mut self) -> bool {
@@ -665,6 +584,8 @@ impl HeaderWorkspace {
         let mut new_block = PooledHeaderBlock::alloc_raw(next_cap);
         let n = self.len as usize;
 
+        // SAFETY: `new_block` is a disjoint allocation with capacity `next_cap >= n`;
+        // moving `n` initialized `HeaderSlot`s transfers ownership without running `Drop` on `old_block`.
         unsafe {
             std::ptr::copy_nonoverlapping(self.ptr.as_ptr(), new_block.ptr.as_ptr(), n);
             std::ptr::copy_nonoverlapping(
@@ -703,6 +624,8 @@ impl HeaderWorkspace {
         let slots = self.slots();
 
         #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+        // SAFETY: `target_feature = "avx2"` is enabled; `cap` is in `{32, 64, 128, 256}` (multiples
+        // of 32) with `tags[0..cap]` initialized, and `m` is masked so `idx < len == slots.len()`.
         unsafe {
             use std::arch::x86_64::{
                 __m256i, _mm256_and_si256, _mm256_cmpeq_epi8, _mm256_loadu_si256,
@@ -711,8 +634,6 @@ impl HeaderWorkspace {
             let target_vec = _mm256_set1_epi8(target7 as i8);
             let mask_vec = _mm256_set1_epi8(TAG_BYTE_HASH_MASK as i8);
             let mut base = 0usize;
-            // Safety: `cap` is in `{32, 64, 128, 256}` (multiples of 32) and `tags[0..cap]` was
-            // zero-initialized at allocation, so 32-byte loads starting at `base < len` stay in bounds.
             while base < len {
                 let v = _mm256_loadu_si256(tags_ptr.add(base) as *const __m256i);
                 let masked = _mm256_and_si256(v, mask_vec);
@@ -739,6 +660,8 @@ impl HeaderWorkspace {
             not(target_feature = "avx2"),
             target_feature = "sse2"
         ))]
+        // SAFETY: `target_feature = "sse2"` is enabled; `cap` is a multiple of 32 >= 16 with
+        // `tags[0..cap]` initialized, and `m` is masked so `idx < len == slots.len()`.
         unsafe {
             use std::arch::x86_64::{
                 __m128i, _mm_and_si128, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8,
@@ -769,6 +692,8 @@ impl HeaderWorkspace {
         }
 
         #[cfg(target_arch = "aarch64")]
+        // SAFETY: NEON is baseline on aarch64; `cap` is a multiple of 32 >= 16 with `tags[0..cap]`
+        // initialized, and `m` is masked so `idx < len == slots.len()`.
         unsafe {
             use std::arch::aarch64::{
                 uint8x16_t, vaddv_u8, vandq_u8, vceqq_u8, vdupq_n_u8, vget_high_u8, vget_low_u8,
@@ -835,6 +760,8 @@ impl HeaderWorkspace {
         if idx >= n {
             return None;
         }
+        // SAFETY: `idx < n <= self.cap`; reading `slots[idx]` and shifting `tail` initialized
+        // trailing entries left by 1 leaves `0..n-1` initialized with no double-drop.
         unsafe {
             let tags_ptr = self.ptr.as_ptr();
             let slots_ptr = self.ptr.as_ptr().add(self.slots_offset) as *mut HeaderSlot;
@@ -866,13 +793,11 @@ impl HeaderWorkspace {
 
         if let Some(first_idx) = self.find_first_name(tag7, &name) {
             self.set_tag_at(first_idx, tag);
-            let old = if let Some(slot) = self.slots_mut().get_mut(first_idx) {
-                Some(std::mem::replace(&mut slot.value, value))
-            } else {
-                None
-            };
+            let old = self
+                .slots_mut()
+                .get_mut(first_idx)
+                .map(|slot| std::mem::replace(&mut slot.value, value));
 
-            // Remove any duplicate slots for the same header name (matching HeaderMap::insert semantics).
             let mut i = first_idx + 1;
             while i < self.len as usize {
                 let cur_tag = self.tag_at(i);
@@ -938,13 +863,11 @@ impl HeaderWorkspace {
         first_val
     }
 
-    /// Returns the ingress timestamp in Unix epoch seconds.
     #[inline(always)]
     pub fn ingress_time_sec(&self) -> u64 {
         self.ingress_time_nanos / 1_000_000_000
     }
 
-    /// Creates and pre-warms a flat header workspace backed by the worker's local pool.
     #[inline]
     pub fn new(capacity: usize) -> Self {
         let ingress_time_nanos = crate::clock::now_unix_nanos();
@@ -958,13 +881,11 @@ impl HeaderWorkspace {
         ws
     }
 
-    /// Creates an empty flat header workspace backed by the worker's local pool without generating a Request ID.
     #[inline(always)]
     pub fn empty(capacity: usize) -> Self {
         Self::from_block(PooledHeaderBlock::acquire_pooled(capacity), 0)
     }
 
-    /// Creates a flat header workspace seeded with an explicit Request ID.
     #[inline]
     pub fn with_request_id(req_id: HeaderValue, capacity: usize) -> Self {
         let ingress_time_nanos = parse_hex_128(req_id.as_bytes())
@@ -980,7 +901,6 @@ impl HeaderWorkspace {
         ws
     }
 
-    /// Issues hardware Tier-2 (`T1` / L2 Cache) Prefetch hints on the flat buffer.
     #[inline(always)]
     pub fn prefetch_l2_keep(&self) {
         let ptr = self.ptr.as_ptr();
@@ -992,6 +912,7 @@ impl HeaderWorkspace {
             use std::arch::x86_64::{_MM_HINT_T1, _mm_prefetch};
             let mut offset = 0usize;
             while offset < total {
+                // SAFETY: `offset < total <= self.layout.size()`; prefetch is a non-faulting hint.
                 unsafe {
                     _mm_prefetch(ptr.add(offset) as *const i8, _MM_HINT_T1);
                 }
@@ -1002,6 +923,7 @@ impl HeaderWorkspace {
         {
             let mut offset = 0usize;
             while offset < total {
+                // SAFETY: `offset < total <= self.layout.size()`; `prfm` is a non-faulting hint.
                 unsafe {
                     std::arch::asm!(
                         "prfm pldl2keep, [{0}]",
@@ -1031,25 +953,21 @@ impl HeaderWorkspace {
         self.cap as usize
     }
 
-    /// Returns the protocol-owned 32-bit header presence bitmask (`0` when unindexed).
     #[inline(always)]
     pub const fn proto_mask(&self) -> u32 {
         self.proto_mask
     }
 
-    /// Sets the entire protocol-owned 32-bit header presence bitmask.
     #[inline(always)]
     pub fn set_proto_mask(&mut self, mask: u32) {
         self.proto_mask = mask;
     }
 
-    /// ORs protocol-owned header presence bits into `proto_mask`.
     #[inline(always)]
     pub fn set_proto_mask_bits(&mut self, bits: u32) {
         self.proto_mask |= bits;
     }
 
-    /// Clears protocol-owned header presence bits in `proto_mask`.
     #[inline(always)]
     pub fn clear_proto_mask_bits(&mut self, bits: u32) {
         self.proto_mask &= !bits;
@@ -1062,6 +980,8 @@ impl HeaderWorkspace {
         if n == 0 {
             return;
         }
+        // SAFETY: `0..n` slots at `self.slots_offset` are initialized and setting `self.len = 0`
+        // prevents them from being read or dropped again.
         unsafe {
             let slots_ptr = self.ptr.as_ptr().add(self.slots_offset) as *mut HeaderSlot;
             let slice = std::ptr::slice_from_raw_parts_mut(slots_ptr, n);
@@ -1088,7 +1008,6 @@ impl HeaderWorkspace {
         self.slots().get(idx).map(|s| &s.value)
     }
 
-    /// Looks up the first header value using a pre-hashed [`HeaderKey`] (zero runtime hash).
     #[inline(always)]
     pub fn get_prehashed(&self, key: &HeaderKey) -> Option<&HeaderValue> {
         let idx = self.find_first_name(key.tag7, &key.name)?;
@@ -1099,42 +1018,29 @@ impl HeaderWorkspace {
     pub fn get_all<K: AsHeaderName>(&self, name: K) -> HeaderValues<'_> {
         let name_str = name.as_str();
         let target_tag7 = fold_tag_hash7(header_key(name_str.as_bytes()));
-        match self.find_first(target_tag7, name_str) {
-            Some(first_idx) => HeaderValues {
-                tags: self.tags(),
-                slots: self.slots(),
-                target_tag7,
-                match_name: self.slots().get(first_idx).map(|s| &s.name),
-                idx: first_idx,
-            },
-            None => HeaderValues {
-                tags: &[],
-                slots: &[],
-                target_tag7: 0,
-                match_name: None,
-                idx: 0,
-            },
+        let Some(first_idx) = self.find_first(target_tag7, name_str) else {
+            return HeaderValues::empty();
+        };
+        HeaderValues {
+            tags: self.tags(),
+            slots: self.slots(),
+            target_tag7,
+            match_name: self.slots().get(first_idx).map(|s| &s.name),
+            idx: first_idx,
         }
     }
 
-    /// Iterates all matching values using a pre-hashed [`HeaderKey`] (zero runtime hash).
     #[inline(always)]
     pub fn get_all_prehashed(&self, key: &HeaderKey) -> HeaderValues<'_> {
-        match self.find_first_name(key.tag7, &key.name) {
-            Some(first_idx) => HeaderValues {
-                tags: self.tags(),
-                slots: self.slots(),
-                target_tag7: key.tag7,
-                match_name: self.slots().get(first_idx).map(|s| &s.name),
-                idx: first_idx,
-            },
-            None => HeaderValues {
-                tags: &[],
-                slots: &[],
-                target_tag7: 0,
-                match_name: None,
-                idx: 0,
-            },
+        let Some(first_idx) = self.find_first_name(key.tag7, &key.name) else {
+            return HeaderValues::empty();
+        };
+        HeaderValues {
+            tags: self.tags(),
+            slots: self.slots(),
+            target_tag7: key.tag7,
+            match_name: self.slots().get(first_idx).map(|s| &s.name),
+            idx: first_idx,
         }
     }
 
@@ -1145,7 +1051,6 @@ impl HeaderWorkspace {
         self.find_first(tag7, name_str).is_some()
     }
 
-    /// Removes all matching entries using a pre-hashed [`HeaderKey`] (zero runtime hash).
     #[inline]
     pub fn remove_prehashed(&mut self, key: &HeaderKey) -> Option<HeaderValue> {
         let first_idx = self.find_first_name(key.tag7, &key.name)?;
@@ -1165,7 +1070,6 @@ impl HeaderWorkspace {
         first_val
     }
 
-    /// Checks header existence using a pre-hashed [`HeaderKey`] (zero runtime hash).
     #[inline(always)]
     pub fn contains_prehashed(&self, key: &HeaderKey) -> bool {
         self.find_first_name(key.tag7, &key.name).is_some()
@@ -1178,7 +1082,6 @@ impl HeaderWorkspace {
         self.insert_internal_tag7(tag7, hname, value, false)
     }
 
-    /// Inserts or overwrites a header using a pre-hashed [`HeaderKey`] (zero runtime hash).
     #[inline(always)]
     pub fn insert_prehashed(&mut self, key: &HeaderKey, value: HeaderValue) -> Option<HeaderValue> {
         self.insert_internal_tag7(key.tag7, key.name.clone(), value, false)
@@ -1201,9 +1104,6 @@ impl HeaderWorkspace {
         true
     }
 
-    /// Appends a header directly using a pre-computed 63-bit case-insensitive FNV-1a key hash.
-    ///
-    /// Intended for protocol wire decoders that compute name hashes alongside SIMD validation.
     #[inline(always)]
     pub fn push_prehashed(&mut self, key_hash: u64, name: HeaderName, value: HeaderValue) -> bool {
         let len = self.len as usize;
@@ -1216,7 +1116,6 @@ impl HeaderWorkspace {
         true
     }
 
-    /// Appends a Bit-7 bypass header directly using a pre-computed 63-bit key hash without scanning.
     #[inline(always)]
     pub fn push_prehashed_bypass(
         &mut self,
@@ -1234,7 +1133,6 @@ impl HeaderWorkspace {
         true
     }
 
-    /// Overwrites the value of an already-populated slot index in place without hashing or scanning.
     #[inline(always)]
     pub fn set_value_at(&mut self, idx: usize, value: HeaderValue) {
         if let Some(slot) = self.slots_mut().get_mut(idx) {
@@ -1312,7 +1210,6 @@ impl HeaderWorkspace {
         }
     }
 
-    /// Parses a header as an unsigned 64-bit integer from the flat slot slice.
     #[inline]
     pub fn get_u64<K: AsHeaderName>(&self, name: K) -> Option<u64> {
         let bytes = self.get(name)?.as_bytes();
@@ -1330,13 +1227,11 @@ impl HeaderWorkspace {
         Some(acc)
     }
 
-    /// Reads a header value parsed as a 128-bit hex identifier.
     #[inline]
     pub fn get_hex128<K: AsHeaderName>(&self, name: K) -> Option<u128> {
         parse_hex_128(self.get(name)?.as_bytes())
     }
 
-    /// Parses a header value as an RFC 4291 `u128` IP integer.
     #[inline]
     pub fn get_ip_u128<K: AsHeaderName>(&self, name: K) -> Option<u128> {
         let bytes = self.get(name)?.as_bytes();
@@ -1359,7 +1254,6 @@ impl HeaderWorkspace {
         self.slots().iter().map(|s| &s.name)
     }
 
-    /// Iterates over all entries marked with MSB bypass bit (`TAG_BYTE_BYPASS_BIT`).
     #[inline]
     pub fn bypass_headers(&self) -> impl Iterator<Item = (&HeaderName, &HeaderValue)> {
         let tags = self.tags();
@@ -1377,12 +1271,11 @@ impl HeaderWorkspace {
     pub fn request_id(&self) -> &HeaderValue {
         const KEY_REQ_ID: HeaderKey = HeaderKey::from_static("x-request-id");
         if let Some(val) = self.get_prehashed(&KEY_REQ_ID) {
-            val
-        } else {
-            static FALLBACK_ID: HeaderValue =
-                HeaderValue::from_static("0000000000000000-0000000000000000");
-            &FALLBACK_ID
+            return val;
         }
+        static FALLBACK_ID: HeaderValue =
+            HeaderValue::from_static("0000000000000000-0000000000000000");
+        &FALLBACK_ID
     }
 
     #[inline]
@@ -1391,11 +1284,12 @@ impl HeaderWorkspace {
         let _ = self.insert_internal_tag7(TAG7_REQ_ID, X_REQUEST_ID, req_id, true);
     }
 
-    /// Compacts entries in place, retaining only slots for which `predicate` returns `true`.
     #[inline]
     pub fn retain<F: FnMut(&HeaderName, &HeaderValue) -> bool>(&mut self, mut predicate: F) {
         let n = self.len as usize;
         let mut write_idx = 0usize;
+        // SAFETY: `write_idx <= read_idx < n <= self.cap`; every slot in `0..n` is either moved
+        // to `write_idx` or dropped in place, leaving `0..write_idx` initialized.
         unsafe {
             let tags_ptr = self.ptr.as_ptr();
             let slots_ptr = self.ptr.as_ptr().add(self.slots_offset) as *mut HeaderSlot;
@@ -1417,13 +1311,12 @@ impl HeaderWorkspace {
         self.len = write_idx as u16;
     }
 
-    /// Compacts entries in place, retaining only slots marked with [`TAG_BYTE_BYPASS_BIT`].
-    ///
-    /// Protocol-blind primitive used by HTTP/gRPC rejection handlers before stamping protocol headers.
     #[inline]
     pub fn retain_bypass_only(&mut self) {
         let n = self.len as usize;
         let mut write_idx = 0usize;
+        // SAFETY: `write_idx <= read_idx < n <= self.cap`; every slot in `0..n` is either moved
+        // to `write_idx` or dropped in place, leaving `0..write_idx` initialized.
         unsafe {
             let tags_ptr = self.ptr.as_ptr();
             let slots_ptr = self.ptr.as_ptr().add(self.slots_offset) as *mut HeaderSlot;
@@ -1445,7 +1338,6 @@ impl HeaderWorkspace {
         self.proto_mask = 0;
     }
 
-    /// Resets workspace for reuse, returning oversized spike buffers to a clean 32-slot block.
     #[inline(always)]
     pub fn reset(&mut self) {
         self.clear();
@@ -1485,9 +1377,7 @@ impl HeaderWorkspace {
     }
 }
 
-/// Zero-allocation header key conversion for [`HeaderWorkspace::insert`] and [`HeaderWorkspace::append`].
 pub trait IntoHeaderKey {
-    /// Converts the key into an owned [`HeaderName`] without allocating a temporary `HeaderMap`.
     fn into_header_name(self) -> HeaderName;
 }
 
@@ -1541,7 +1431,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_simd_swar_parity_and_chunk_boundaries() {
+    fn simd_swar_parity() {
         for n in [
             1usize, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 256,
         ] {

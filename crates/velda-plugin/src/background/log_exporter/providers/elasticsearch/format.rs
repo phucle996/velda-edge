@@ -1,13 +1,3 @@
-//! Direct Pointer-Stamping Elasticsearch `_bulk` NDJSON Formatter.
-//!
-//! ```text
-//! Boot Time:
-//!   prebaked_action = b"{\"create\":{\"_index\":\"velda-logs\"}}\n"  (1-time bake)
-//!
-//! Per-Batch Hot Path (0 serde_json, 0 String allocs, L2 _MM_HINT_T1 prefetch):
-//!   [prebaked_action] + {"@timestamp":<ms>,"timestamp":<ns>,...,"user_agent_os":"..."}\n
-//! ```
-
 use velda_core::lut::decimal::{fast_write_u16_ptr, fast_write_u64_ptr};
 use velda_core::lut::ip::{fast_write_ip_ptr, fast_write_ipv4_ptr};
 use velda_observability::{TelemetryBatch, TelemetryRecord};
@@ -36,8 +26,7 @@ const JSON_UA_FAMILY: &[u8] = b"\",\"user_agent_family\":\"";
 const JSON_UA_OS: &[u8] = b"\",\"user_agent_os\":\"";
 const JSON_SUFFIX: &[u8] = b"\"}\n";
 
-/// Prebakes the immutable `_bulk` action line once at plugin initialization.
-pub fn prebake_bulk_action_line(op_type: EsBulkOpType, index: &str) -> Vec<u8> {
+pub(super) fn prebake_bulk_action_line(op_type: EsBulkOpType, index: &str) -> Vec<u8> {
     let op = match op_type {
         EsBulkOpType::Create => "create",
         EsBulkOpType::Index => "index",
@@ -45,10 +34,12 @@ pub fn prebake_bulk_action_line(op_type: EsBulkOpType, index: &str) -> Vec<u8> {
     format!("{{\"{op}\":{{\"_index\":\"{index}\"}}}}\n").into_bytes()
 }
 
+// SAFETY: Caller must ensure ptr has at least s.len() * 6 writable bytes.
 #[inline]
 unsafe fn write_json_escaped_ptr(ptr: *mut u8, s: &[u8]) -> usize {
     let mut p = ptr;
     for &b in s {
+        // SAFETY: Each input byte writes at most 6 bytes within the caller-reserved region.
         unsafe {
             match b {
                 b'"' | b'\\' => {
@@ -72,9 +63,8 @@ unsafe fn write_json_escaped_ptr(ptr: *mut u8, s: &[u8]) -> usize {
     p as usize - ptr as usize
 }
 
-/// Formats batches into Elasticsearch `_bulk` NDJSON directly into `out` via pointer stamping.
 #[inline(never)]
-pub fn format_bulk_ndjson(
+pub(super) fn format_bulk_ndjson(
     batches: &[TelemetryBatch],
     prebaked_action: &[u8],
     out: &mut Vec<u8>,
@@ -88,6 +78,7 @@ pub fn format_bulk_ndjson(
         for (idx, rec) in recs.iter().enumerate() {
             #[cfg(target_arch = "x86_64")]
             if idx + 4 < recs.len() {
+                // SAFETY: idx + 4 < recs.len() guarantees the element exists; _mm_prefetch is hint-only.
                 unsafe {
                     use core::arch::x86_64::*;
                     let next_rec =
@@ -102,11 +93,11 @@ pub fn format_bulk_ndjson(
             serialized_count += 1;
             out.reserve(prebaked_action.len() + MAX_ROW_BYTES);
 
+            // SAFETY: out has prebaked_action.len() + MAX_ROW_BYTES spare capacity, exceeding the maximum bulk entry size.
             unsafe {
                 let base_ptr = out.as_mut_ptr();
                 let mut ptr = base_ptr.add(out.len());
 
-                // 0. Prebaked `_bulk` action line
                 core::ptr::copy_nonoverlapping(
                     prebaked_action.as_ptr(),
                     ptr,
@@ -114,32 +105,26 @@ pub fn format_bulk_ndjson(
                 );
                 ptr = ptr.add(prebaked_action.len());
 
-                // 1. `{"@timestamp":` (epoch ms for ES native date field)
                 core::ptr::copy_nonoverlapping(JSON_PREFIX.as_ptr(), ptr, JSON_PREFIX.len());
                 ptr = ptr.add(JSON_PREFIX.len());
                 ptr = ptr.add(fast_write_u64_ptr(ptr, rec.ingress_time_nanos / 1_000_000));
 
-                // 2. `,"timestamp":`
                 core::ptr::copy_nonoverlapping(JSON_TS_NS.as_ptr(), ptr, JSON_TS_NS.len());
                 ptr = ptr.add(JSON_TS_NS.len());
                 ptr = ptr.add(fast_write_u64_ptr(ptr, rec.ingress_time_nanos));
 
-                // 3. `,"request_id":`
                 core::ptr::copy_nonoverlapping(JSON_REQ_ID.as_ptr(), ptr, JSON_REQ_ID.len());
                 ptr = ptr.add(JSON_REQ_ID.len());
                 ptr = ptr.add(fast_write_u64_ptr(ptr, rec.request_id));
 
-                // 4. `,"duration_ns":`
                 core::ptr::copy_nonoverlapping(JSON_DURATION.as_ptr(), ptr, JSON_DURATION.len());
                 ptr = ptr.add(JSON_DURATION.len());
                 ptr = ptr.add(fast_write_u64_ptr(ptr, rec.duration_ns));
 
-                // 5. `,"peer_ip":"`
                 core::ptr::copy_nonoverlapping(JSON_PEER_IP.as_ptr(), ptr, JSON_PEER_IP.len());
                 ptr = ptr.add(JSON_PEER_IP.len());
                 ptr = ptr.add(fast_write_ip_ptr(ptr, rec.peer_ip));
 
-                // 6. `","upstream_ip":"`
                 core::ptr::copy_nonoverlapping(
                     JSON_UPSTREAM_IP.as_ptr(),
                     ptr,
@@ -153,7 +138,6 @@ pub fn format_bulk_ndjson(
                     ptr = ptr.add(JSON_NONE.len());
                 }
 
-                // 7. `","upstream_port":`
                 core::ptr::copy_nonoverlapping(
                     JSON_UPSTREAM_PORT.as_ptr(),
                     ptr,
@@ -162,41 +146,34 @@ pub fn format_bulk_ndjson(
                 ptr = ptr.add(JSON_UPSTREAM_PORT.len());
                 ptr = ptr.add(fast_write_u16_ptr(ptr, rec.upstream_port));
 
-                // 8. `,"route_id":`
                 core::ptr::copy_nonoverlapping(JSON_ROUTE_ID.as_ptr(), ptr, JSON_ROUTE_ID.len());
                 ptr = ptr.add(JSON_ROUTE_ID.len());
                 ptr = ptr.add(fast_write_u16_ptr(ptr, rec.route_id));
 
-                // 9. `,"pipe":"`
                 core::ptr::copy_nonoverlapping(JSON_PIPE.as_ptr(), ptr, JSON_PIPE.len());
                 ptr = ptr.add(JSON_PIPE.len());
                 let pipe = rec.pipe.as_bytes();
                 core::ptr::copy_nonoverlapping(pipe.as_ptr(), ptr, pipe.len());
                 ptr = ptr.add(pipe.len());
 
-                // 11. `","method":"`
                 core::ptr::copy_nonoverlapping(JSON_METHOD.as_ptr(), ptr, JSON_METHOD.len());
                 ptr = ptr.add(JSON_METHOD.len());
                 let meth = rec.method.as_bytes();
                 core::ptr::copy_nonoverlapping(meth.as_ptr(), ptr, meth.len());
                 ptr = ptr.add(meth.len());
 
-                // 12. `","url":"`
                 core::ptr::copy_nonoverlapping(JSON_URL.as_ptr(), ptr, JSON_URL.len());
                 ptr = ptr.add(JSON_URL.len());
                 ptr = ptr.add(write_json_escaped_ptr(ptr, rec.url().as_bytes()));
 
-                // 13. `","bytes_rx":`
                 core::ptr::copy_nonoverlapping(JSON_BYTES_RX.as_ptr(), ptr, JSON_BYTES_RX.len());
                 ptr = ptr.add(JSON_BYTES_RX.len());
                 ptr = ptr.add(fast_write_u64_ptr(ptr, rec.bytes_rx as u64));
 
-                // 14. `,"bytes_tx":`
                 core::ptr::copy_nonoverlapping(JSON_BYTES_TX.as_ptr(), ptr, JSON_BYTES_TX.len());
                 ptr = ptr.add(JSON_BYTES_TX.len());
                 ptr = ptr.add(fast_write_u64_ptr(ptr, rec.bytes_tx as u64));
 
-                // 15. `,"internal_status":"`
                 core::ptr::copy_nonoverlapping(
                     JSON_INTERNAL_STATUS.as_ptr(),
                     ptr,
@@ -207,21 +184,18 @@ pub fn format_bulk_ndjson(
                 core::ptr::copy_nonoverlapping(comp.as_ptr(), ptr, comp.len());
                 ptr = ptr.add(comp.len());
 
-                // 17. `","user_agent_family":"`
                 core::ptr::copy_nonoverlapping(JSON_UA_FAMILY.as_ptr(), ptr, JSON_UA_FAMILY.len());
                 ptr = ptr.add(JSON_UA_FAMILY.len());
                 let fam = rec.ua_family.as_bytes();
                 core::ptr::copy_nonoverlapping(fam.as_ptr(), ptr, fam.len());
                 ptr = ptr.add(fam.len());
 
-                // 18. `","user_agent_os":"`
                 core::ptr::copy_nonoverlapping(JSON_UA_OS.as_ptr(), ptr, JSON_UA_OS.len());
                 ptr = ptr.add(JSON_UA_OS.len());
                 let os = rec.ua_os.as_bytes();
                 core::ptr::copy_nonoverlapping(os.as_ptr(), ptr, os.len());
                 ptr = ptr.add(os.len());
 
-                // 19. `"}\n`
                 core::ptr::copy_nonoverlapping(JSON_SUFFIX.as_ptr(), ptr, JSON_SUFFIX.len());
                 ptr = ptr.add(JSON_SUFFIX.len());
 
@@ -240,7 +214,7 @@ mod tests {
     use velda_core::{HttpMethod, InternalStatus, PipeKind, UaFamily, UaOs};
 
     #[test]
-    fn test_bulk_ndjson_formatting() {
+    fn encode_bulk_ndjson() {
         let mut rec = TelemetryRecord::zeroed();
         rec.ingress_time_nanos = 1_732_011_000_123_456_789;
         rec.request_id = 42;

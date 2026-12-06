@@ -1,23 +1,3 @@
-//! Lock-free ClickHouse connection pool (`ClickHouseEtp`) backed by
-//! [`EtpPageArena<EtpStream>`] and 64B-aligned [`ColdConnectBlueprint`].
-//!
-//! ```text
-//!   ClickHouseEtp::new() ──► ColdConnectBlueprint + (N+1)*4096B EtpPageArena<EtpStream>
-//!         │
-//!         ▼
-//!   acquire() / try_acquire() / warm()
-//!         ├─► Ready hit (TZCNT) ──► borrow Slot[idx] in-place ──► ClickHouseLease(idx)
-//!         └─► Miss / Burst      ──► claim_empty_slot(true) -> blueprint.connect_stream()
-//!                                   -> write_leased_slot(idx) -> ClickHouseLease(idx)
-//!
-//!   Cold Blueprint & Page Arena Layout:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ ColdConnectBlueprint (64B aligned, isolated): id | ColdTargetAddr | TLS    │
-//!   ├────────────────────────────────────────────────────────────────────────────┤
-//!   │ Arena: Cache Line 0 (64B) | Slot[idx] at (idx << 6) + 64 | +4096B Spare    │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,14 +11,13 @@ use crate::config::EtpEntryConfig;
 use crate::connect::{ColdConnectBlueprint, EtpStream, build_tls_target};
 use crate::error::EtpError;
 
-/// Lock-free bounded pool of TCP/TLS connections to ClickHouse.
 pub struct ClickHouseEtp {
     pub config: ClickHouseEtpConfig,
-    pub blueprint: ColdConnectBlueprint,
-    pub arena: EtpPageArena<EtpStream>,
-    pub semaphore: Semaphore,
-    pub connect_timeout: Duration,
-    pub idle_timeout_secs: u64,
+    blueprint: ColdConnectBlueprint,
+    pub(crate) arena: EtpPageArena<EtpStream>,
+    pub(crate) semaphore: Semaphore,
+    connect_timeout: Duration,
+    idle_timeout_secs: u64,
 }
 
 impl fmt::Debug for ClickHouseEtp {
@@ -57,13 +36,11 @@ impl fmt::Debug for ClickHouseEtp {
 }
 
 impl ClickHouseEtp {
-    /// Creates a new `ClickHouseEtp` pool from a generic [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         let config = ClickHouseEtpConfig::from_entry(entry)?;
         Self::new(config)
     }
 
-    /// Creates a new `ClickHouseEtp` pool from a parsed [`ClickHouseEtpConfig`].
     pub fn new(config: ClickHouseEtpConfig) -> Result<Self, EtpError> {
         let tls_target = build_tls_target(&config.id, &config.host, config.tls.as_ref())?;
         let connect_timeout = Duration::from_millis(config.pool.connect_timeout_ms.max(1));
@@ -94,7 +71,6 @@ impl ClickHouseEtp {
         self.blueprint.connect_stream().await
     }
 
-    /// Pre-warms up to `baseline_slots` connections to ClickHouse.
     pub async fn warm(&self) -> Result<(), EtpError> {
         let needed = self
             .arena
@@ -139,7 +115,6 @@ impl ClickHouseEtp {
         Ok(())
     }
 
-    /// Non-blocking fast path: borrows a warm ClickHouse lease in-place if available.
     pub fn try_acquire(self: &Arc<Self>) -> Option<ClickHouseLease> {
         let permit = self.semaphore.try_acquire().ok()?;
         match self.arena.try_acquire_ready_slot(self.idle_timeout_secs) {
@@ -157,7 +132,6 @@ impl ClickHouseEtp {
         }
     }
 
-    /// Acquires a ClickHouse connection lease.
     pub async fn acquire(self: &Arc<Self>) -> Result<ClickHouseLease, EtpError> {
         let permit =
             match tokio::time::timeout(self.connect_timeout, self.semaphore.acquire()).await {
@@ -188,7 +162,6 @@ impl ClickHouseEtp {
         Ok(ClickHouseLease::new(Arc::clone(self), slot_idx))
     }
 
-    /// Lock-free `AtomicBool` CAS background replenishment trigger.
     pub(crate) fn trigger_replenish(self: &Arc<Self>) {
         if !self.arena.try_begin_replenish() {
             return;

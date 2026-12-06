@@ -1,5 +1,3 @@
-//! Integration test verifying Shadow Worker connection pre-warming across HTTP/1.1 and HTTP/2 upstreams.
-
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -14,8 +12,7 @@ use velda_rdma::RdmaConfig;
 use velda_upstream::{ActiveHealthConfig, HealthConfig, UpstreamTimeouts};
 
 #[tokio::test]
-async fn test_http1_shadow_worker_warmup_end_to_end() {
-    // 1. Start a simple mock HTTP/1.1 backend server
+async fn http1_warmup() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let backend_addr = listener.local_addr().unwrap();
 
@@ -41,7 +38,6 @@ async fn test_http1_shadow_worker_warmup_end_to_end() {
         }
     });
 
-    // 2. Set current thread lane to Worker 0
     velda_connection_pool::set_current_thread_lane(0);
 
     let (backend_ip, backend_port_be) = velda_sock::socket_addr_to_raw(backend_addr);
@@ -66,20 +62,17 @@ async fn test_http1_shadow_worker_warmup_end_to_end() {
         None,
     );
 
-    // Initial state: lane 0 has 0 idle connections
     assert_eq!(
         h1_upstream.idle_conns_for_lane(&velda_sock::socket_addr_to_raw(backend_addr), 0),
         0
     );
 
-    // 3. Shadow Worker (Logistics) pre-warms 2 connections for Lane 0
     h1_upstream.prewarm_lane(0, 2).await;
     assert_eq!(
         h1_upstream.idle_conns_for_lane(&velda_sock::socket_addr_to_raw(backend_addr), 0),
         2
     );
 
-    // 4. Traffic Worker (Frontline) acquires connection on the hot path -> instant reuse!
     let lease1 = h1_upstream
         .acquire()
         .await
@@ -89,13 +82,11 @@ async fn test_http1_shadow_worker_warmup_end_to_end() {
         "Frontline acquire must hit pre-warmed connection placed by Shadow Worker!"
     );
 
-    // One connection remains in pool
     assert_eq!(
         h1_upstream.idle_conns_for_lane(&velda_sock::socket_addr_to_raw(backend_addr), 0),
         1
     );
 
-    // Second acquire: also an instant hit!
     let lease2 = h1_upstream
         .acquire()
         .await
@@ -105,13 +96,11 @@ async fn test_http1_shadow_worker_warmup_end_to_end() {
         "Second acquire must hit second pre-warmed connection!"
     );
 
-    // Pool for lane 0 is now depleted
     assert_eq!(
         h1_upstream.idle_conns_for_lane(&velda_sock::socket_addr_to_raw(backend_addr), 0),
         0
     );
 
-    // Third acquire: cold fallback (connects fresh on demand)
     let lease3 = h1_upstream
         .acquire()
         .await
@@ -128,8 +117,7 @@ async fn test_http1_shadow_worker_warmup_end_to_end() {
 }
 
 #[tokio::test]
-async fn test_http2_shadow_worker_warmup_end_to_end() {
-    // 1. Start a simple cleartext h2c mock backend server
+async fn http2_warmup() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let backend_addr = listener.local_addr().unwrap();
 
@@ -149,7 +137,6 @@ async fn test_http2_shadow_worker_warmup_end_to_end() {
         }
     });
 
-    // 2. Set current thread lane to Worker 0
     velda_connection_pool::set_current_thread_lane(0);
 
     let (backend_ip, backend_port_be) = velda_sock::socket_addr_to_raw(backend_addr);
@@ -169,20 +156,17 @@ async fn test_http2_shadow_worker_warmup_end_to_end() {
 
     let config = velda_http2::config::Http2Config::auto();
 
-    // Initial state: lane 0 has 0 multiplexed connections
     assert_eq!(
         h2_upstream.connection_count_for_lane(&velda_sock::socket_addr_to_raw(backend_addr), 0),
         0
     );
 
-    // 3. Shadow Worker (Logistics) pre-warms multiplexed connection for Lane 0
     h2_upstream.prewarm_lane(0, &config, None).await;
     assert_eq!(
         h2_upstream.connection_count_for_lane(&velda_sock::socket_addr_to_raw(backend_addr), 0),
         1
     );
 
-    // 4. Traffic Worker (Frontline) acquires multiplexed stream slot on the hot path
     let (ready_client, lease) = h2_upstream
         .acquire(&config)
         .await
@@ -193,7 +177,6 @@ async fn test_http2_shadow_worker_warmup_end_to_end() {
         "Acquire should reuse pre-warmed multiplexed connection"
     );
 
-    // Still exactly 1 physical connection in lane 0 (stream multiplexed on existing conn)
     assert_eq!(
         h2_upstream.connection_count_for_lane(&velda_sock::socket_addr_to_raw(backend_addr), 0),
         1
@@ -205,8 +188,7 @@ async fn test_http2_shadow_worker_warmup_end_to_end() {
 }
 
 #[tokio::test]
-async fn test_rdma_shadow_worker_warmup_end_to_end() {
-    // 1. Set current thread lane to Worker 0
+async fn rdma_warmup() {
     velda_connection_pool::set_current_thread_lane(0);
 
     let mock_addr: std::net::SocketAddr = "127.0.0.1:9999".parse().unwrap();
@@ -224,20 +206,17 @@ async fn test_rdma_shadow_worker_warmup_end_to_end() {
 
     let rdma_upstream = RdmaUpstream::new(edge_upstream, RdmaConfig::mock(), PoolConfig::default());
 
-    // Initial state: lane 0 has 0 idle RDMA connections
     assert_eq!(
         rdma_upstream.idle_conns_for_lane(&velda_sock::socket_addr_to_raw(mock_addr), 0),
         0
     );
 
-    // 2. Shadow Worker (Logistics) pre-warms 2 RDMA connections for Lane 0
     rdma_upstream.prewarm_lane(0, 2).await;
     assert_eq!(
         rdma_upstream.idle_conns_for_lane(&velda_sock::socket_addr_to_raw(mock_addr), 0),
         2
     );
 
-    // 3. Traffic Worker (Frontline) acquires connection on the hot path -> instant reuse!
     let lease1 = rdma_upstream
         .acquire()
         .await
@@ -251,7 +230,6 @@ async fn test_rdma_shadow_worker_warmup_end_to_end() {
         1
     );
 
-    // Second acquire: also an instant hit!
     let lease2 = rdma_upstream
         .acquire()
         .await
@@ -265,7 +243,6 @@ async fn test_rdma_shadow_worker_warmup_end_to_end() {
         0
     );
 
-    // Third acquire: cold fallback (connects fresh on demand)
     let lease3 = rdma_upstream
         .acquire()
         .await
@@ -281,8 +258,7 @@ async fn test_rdma_shadow_worker_warmup_end_to_end() {
 }
 
 #[tokio::test]
-async fn test_http1_active_health_check_circuit_break_and_recovery() {
-    // 1. Start mock HTTP/1.1 backend server responding to /healthz
+async fn http1_active_health() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let backend_addr = listener.local_addr().unwrap();
 
@@ -362,25 +338,20 @@ async fn test_http1_active_health_check_circuit_break_and_recovery() {
         None,
     );
 
-    // Initial state: healthy
     assert!(h1_upstream.is_healthy(&velda_sock::socket_addr_to_raw(backend_addr)));
 
-    // First probe: mock backend is running -> succeeds!
     h1_upstream.check_active_health(0, 12345).await;
     assert!(h1_upstream.is_healthy(&velda_sock::socket_addr_to_raw(backend_addr)));
 
-    // Signal mock server and all client streams to stop immediately
     let _ = shutdown_tx.send(true);
     tokio::time::sleep(Duration::from_millis(50)).await;
 
-    // Trigger consecutive active probes on an unreachable server
     tokio::time::sleep(Duration::from_millis(1100)).await;
     h1_upstream.check_active_health(0, 12346).await;
 
     tokio::time::sleep(Duration::from_millis(1100)).await;
     h1_upstream.check_active_health(0, 12347).await;
 
-    // After 2 consecutive failures exceeding unhealthy_threshold = 2, endpoint is tripped unhealthy!
     assert!(
         !h1_upstream.is_healthy(&velda_sock::socket_addr_to_raw(backend_addr)),
         "Endpoint must be tripped unhealthy after exceeding active failure threshold!"

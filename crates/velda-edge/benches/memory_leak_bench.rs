@@ -1,11 +1,3 @@
-//! Memory Leak & Resource Regression Audit Benchmark Suite for velda-edge.
-//!
-//! Validates zero-leak and steady-state invariants under sustained and adversarial workloads:
-//! 1. Steady-State Request Serving Zero-Allocation Invariant (10,000,000 ops)
-//! 2. High-Frequency Runtime Hot-Reload & Generation Drop Audit (5,000 Swaps)
-//! 3. Multi-Thread Traffic Storm during Live Hot-Reload (64 Workers, 6,400,000 ops)
-//! 4. Repeated Profile Resolution Zero-Retention Audit (5,000 Cycles)
-
 mod common;
 
 use std::fs;
@@ -22,10 +14,6 @@ use velda_edge::runtime::{Runtime, new_shared_runtime};
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator::new();
 
-// ============================================================================
-// Stage 1: Steady-State Request Serving Zero-Allocation Invariant
-// ============================================================================
-
 fn bench_steady_state_serving_zero_leak(rt: &Runtime) {
     println!("### 1. Steady-State Request Serving Zero-Allocation Invariant (10,000,000 Ops)\n");
     println!("> Evaluating 10,000,000 sustained operations on a 1,000-listener runtime...\n");
@@ -41,7 +29,6 @@ fn bench_steady_state_serving_zero_leak(rt: &Runtime) {
         "listener_nonexistent",
     ];
 
-    // Warm-up to ensure thread-local runtime and ArcSwap structures are initialized
     for _ in 0..10_000 {
         let guard = shared.load();
         let _ = std::hint::black_box(
@@ -102,10 +89,6 @@ fn bench_steady_state_serving_zero_leak(rt: &Runtime) {
     );
 }
 
-// ============================================================================
-// Stage 2: High-Frequency Runtime Hot-Reload & Generation Drop Audit (5,000 Swaps)
-// ============================================================================
-
 fn bench_high_frequency_reload_drop_audit() {
     println!("### 2. High-Frequency Runtime Hot-Reload & Generation Drop Audit (1,000 Swaps)\n");
     println!(
@@ -114,7 +97,6 @@ fn bench_high_frequency_reload_drop_audit() {
 
     let swaps = 1_000;
 
-    // Warm-up to initialize thread-locals
     let _ = build_mock_runtime(1, 50, 50, 5);
 
     ALLOCATOR.reset();
@@ -135,7 +117,6 @@ fn bench_high_frequency_reload_drop_audit() {
         drop(old_gen);
     }
 
-    // Retain only empty final state to measure full cleanup
     let final_rt = shared.swap(Arc::new(Runtime::empty()));
     drop(final_rt);
     drop(shared);
@@ -200,10 +181,6 @@ fn bench_high_frequency_reload_drop_audit() {
     );
 }
 
-// ============================================================================
-// Stage 3: Multi-Thread Traffic Storm during Live Hot-Reload (64 Workers)
-// ============================================================================
-
 fn bench_concurrent_storm_live_reload_audit() {
     println!(
         "### 3. Multi-Thread Traffic Storm during Live Hot-Reload (64 Workers, 3,200,000 ops)\n"
@@ -223,7 +200,6 @@ fn bench_concurrent_storm_live_reload_audit() {
     let initial = build_mock_runtime(1, 500, 500, 20);
     let shared = new_shared_runtime(initial);
 
-    // Reloader background thread
     let reloader_shared = Arc::clone(&shared);
     let reloader_stop = Arc::clone(&stop_reloader);
     let reloader_handle = thread::spawn(move || {
@@ -241,7 +217,6 @@ fn bench_concurrent_storm_live_reload_audit() {
         }
     });
 
-    // 64 Worker threads
     let barrier = Arc::new(std::sync::Barrier::new(num_workers + 1));
     let mut worker_handles = Vec::with_capacity(num_workers);
 
@@ -272,7 +247,6 @@ fn bench_concurrent_storm_live_reload_audit() {
     stop_reloader.store(true, Ordering::SeqCst);
     reloader_handle.join().unwrap();
 
-    // Reclaim active generation from shared to verify 100% full memory reclamation
     let final_rt = shared.swap(Arc::new(Runtime::empty()));
     drop(final_rt);
     drop(shared);
@@ -319,10 +293,6 @@ fn bench_concurrent_storm_live_reload_audit() {
         "\n> **Audit Result**: High-concurrency storm under live hot-reload leaves no unbounded memory growth.\n"
     );
 }
-
-// ============================================================================
-// Stage 4: Repeated Profile Resolution Zero-Retention Audit (1,000 Cycles)
-// ============================================================================
 
 fn bench_profile_resolution_zero_retention() {
     println!("### 4. Repeated Profile Resolution Zero-Retention Audit (1,000 Cycles)\n");

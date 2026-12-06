@@ -1,12 +1,3 @@
-//! PostgreSQL Wire v3 framing codec (`wire.rs`) for `api_metering`.
-//!
-//! ```text
-//!   const PG_DDL_WIRE / PG_UPSERT_PARSE_SYNC_WIRE  ──► .rodata (compiled const)
-//!   append_bind_execute_sync_wire(&mut buf, k, d, ts)
-//!     └──► BakedWire SIMD chunks ('B' header + 3 text params + PG_EXECUTE_SYNC_TAIL)
-//!   read_until_ready(&mut stream) ──► 'D' col 0 i64 | 'E' err | 'Z' ready
-//! ```
-
 use std::io::{Error, ErrorKind};
 
 use velda_etp::EtpError;
@@ -14,8 +5,6 @@ use velda_etp::connect::EtpStream;
 
 use crate::wire_baked::{BakedWire, PG_EXECUTE_SYNC_TAIL};
 
-/// Appends Wire v3 Bind (3 text parameters) + Execute + Sync using SIMD `BakedWire`
-/// and the compile-time constant `PG_EXECUTE_SYNC_TAIL`.
 pub(crate) fn append_bind_execute_sync_wire(
     buf: &mut Vec<u8>,
     p1_key: &[u8],
@@ -26,7 +15,6 @@ pub(crate) fn append_bind_execute_sync_wire(
     let bind_start = w.len();
     w.push_byte(b'B');
     let len_slot = w.alloc_slot(4);
-    // unnamed portal + unnamed stmt + 0 param formats (all text) + 3 param values
     w.push_chunk(&[0, 0, 0, 0, 0, 3]);
     w.push_chunk(&(p1_key.len() as i32).to_be_bytes());
     w.push_chunk(p1_key);
@@ -34,7 +22,6 @@ pub(crate) fn append_bind_execute_sync_wire(
     w.push_chunk(p2_delta);
     w.push_chunk(&(p3_now.len() as i32).to_be_bytes());
     w.push_chunk(p3_now);
-    // 0 result format codes (text)
     w.push_chunk(&[0, 0]);
     let bind_len = (w.len() - bind_start - 1) as u32;
     w.patch_bytes_at(len_slot, &bind_len.to_be_bytes());

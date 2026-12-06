@@ -1,10 +1,3 @@
-//! Multi-Thread Performance, Concurrency Scaling & Contention Benchmark Suite for velda-sync.
-//!
-//! Evaluates concurrency invariants under multi-threaded worker pressure:
-//! 1. Parallel Domain Compilation (Routes, Upstreams, Listeners concurrently across worker threads)
-//! 2. Concurrent SHA-256 Payload Integrity Verification under multi-worker fan-out
-//! 3. Concurrent SyncMetrics In-Memory Atomic Contention across escalating thread counts
-
 #[path = "common/mod.rs"]
 mod common;
 
@@ -25,10 +18,6 @@ use velda_sync::provider::metrics::SyncMetrics;
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator::new();
-
-// ============================================================================
-// 1. Parallel Domain Compilation Concurrency Scaling
-// ============================================================================
 
 fn bench_parallel_domain_compilation() {
     println!("### 1. Parallel Domain Compilation Concurrency Scaling\n");
@@ -115,14 +104,10 @@ fn bench_parallel_domain_compilation() {
     println!();
 }
 
-// ============================================================================
-// 2. Concurrent SHA-256 Payload Verification Fan-out
-// ============================================================================
-
 fn bench_concurrent_sha256_fanout() {
     println!("### 2. Concurrent SHA-256 Payload Integrity Fan-out\n");
 
-    let payload_size = 512 * 1024; // 512 KB per payload
+    let payload_size = 512 * 1024;
     let payload = Arc::new(vec![0x7au8; payload_size]);
     let thread_counts = [1, 2, 4, 8, 16];
     let total_hashes = 2000;
@@ -174,10 +159,6 @@ fn bench_concurrent_sha256_fanout() {
     }
     println!();
 }
-
-// ============================================================================
-// 3. Concurrent Metrics Atomic Contention Stress
-// ============================================================================
 
 fn bench_concurrent_metrics_contention() {
     println!("### 3. Concurrent SyncMetrics In-Memory Contention Stress\n");

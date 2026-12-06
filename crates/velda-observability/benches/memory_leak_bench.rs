@@ -1,11 +1,3 @@
-//! Memory Leak, Allocation & Heap Regression Audit Benchmark for `velda-observability`.
-//!
-//! Validates zero-leak and steady-state invariants under sustained and long-running workloads:
-//! 1. Sustained Request Telemetry Zero-Allocation Invariant (10,000,000 ops)
-//! 2. Sustained Connection Pool Leasing Zero-Allocation Invariant (10,000,000 ops)
-//! 3. High-Frequency Snapshot Generation Zero-Retention Audit (50,000 snapshots)
-//! 4. Multi-Threaded Concurrent Zero-Leak Audit (16 Threads, 16,000,000 ops)
-
 mod common;
 
 use std::sync::Arc;
@@ -18,10 +10,6 @@ use velda_observability::{EvictionReason, MetricsStore, StreamCompletion};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator::new();
-
-// ============================================================================
-// Stage 1: Sustained Request Telemetry Zero-Allocation Invariant
-// ============================================================================
 
 fn bench_sustained_request_serving_zero_leak() {
     println!("### 1. Sustained Request Telemetry Zero-Allocation Invariant (10,000,000 Ops)\n");
@@ -38,7 +26,6 @@ fn bench_sustained_request_serving_zero_leak() {
         1_000_000,
     );
 
-    // Warm-up
     for _ in 0..10_000 {
         store.record_stream_completion(PipeKind::BufferedH1H1, completion);
     }
@@ -90,10 +77,6 @@ fn bench_sustained_request_serving_zero_leak() {
     );
 }
 
-// ============================================================================
-// Stage 2: Sustained Connection Pool Leasing Zero-Allocation Invariant
-// ============================================================================
-
 fn bench_sustained_pool_leasing_zero_leak() {
     println!(
         "### 2. Sustained Connection Pool Leasing Zero-Allocation Invariant (10,000,000 Ops)\n"
@@ -104,7 +87,6 @@ fn bench_sustained_pool_leasing_zero_leak() {
     let store = MetricsStore::new();
     let pool = store.pool();
 
-    // Warm-up
     for _ in 0..10_000 {
         pool.record_hit();
         pool.record_release();
@@ -163,10 +145,6 @@ fn bench_sustained_pool_leasing_zero_leak() {
     assert_eq!(net_allocs, 0, "Zero allocations allowed in pool telemetry!");
 }
 
-// ============================================================================
-// Stage 3: High-Frequency Snapshot Generation Zero-Retention Audit
-// ============================================================================
-
 fn bench_snapshot_generation_zero_retention() {
     println!("### 3. High-Frequency Snapshot Generation Zero-Retention Audit (50,000 Snapshots)\n");
     println!("> Repeatedly generating and dropping 50,000 point-in-time snapshots...\n");
@@ -174,13 +152,11 @@ fn bench_snapshot_generation_zero_retention() {
     let iters = 50_000u64;
     let store = MetricsStore::new();
 
-    // Populate initial state
     store.record_stream_completion(
         PipeKind::BufferedH1H1,
         StreamCompletion::new(velda_core::InternalStatus::Completed, 64, 512, 1_000_000, 0),
     );
 
-    // Warm-up
     for _ in 0..100 {
         let _ = store.snapshot();
     }
@@ -230,10 +206,6 @@ fn bench_snapshot_generation_zero_retention() {
     );
     assert_eq!(net_allocs, 0, "No lingering heap allocations allowed!");
 }
-
-// ============================================================================
-// Stage 4: Multi-Threaded Concurrent Zero-Leak Audit
-// ============================================================================
 
 fn bench_multi_threaded_concurrent_zero_leak() {
     println!("### 4. Multi-Threaded Concurrent Zero-Leak Audit (16 Threads, 16,000,000 Ops)\n");

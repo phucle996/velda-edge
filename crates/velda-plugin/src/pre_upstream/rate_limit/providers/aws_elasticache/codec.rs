@@ -1,11 +1,3 @@
-//! RESP2 `SET EX 15 NX` + `INCRBY` SIMD chunk encoder & reply parser (`codec.rs`)
-//! for `rate_limit` AWS ElastiCache client.
-//!
-//! ```text
-//!   write_rl_key() / append_set_nx_incrby_item()
-//!     └──► BakedWire SIMD chunks (*6 SET EX 15 NX + *3 INCRBY) — 0 Vec<String> allocations!
-//! ```
-
 use std::io::{Error, ErrorKind};
 
 use velda_core::lut::decimal::fast_write_u64_slice;
@@ -129,7 +121,6 @@ pub(crate) fn parse_redirect(line: &str) -> Option<KeyRedirect> {
             addr: addr.to_string(),
         })
     } else if kind.eq_ignore_ascii_case("ASK") {
-        let _ = slot;
         Some(KeyRedirect::Ask {
             addr: addr.to_string(),
         })

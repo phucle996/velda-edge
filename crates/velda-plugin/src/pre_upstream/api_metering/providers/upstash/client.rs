@@ -1,11 +1,3 @@
-//! Upstash HTTPS REST (`/pipeline`) `HINCRBY` client for `api_metering` (`client.rs`).
-//!
-//! ```text
-//!   flush_deltas(&etp, key, deltas)
-//!     ├─► pre-bake `["HINCRBY","<escaped_key>","` chunk + HTTP/1.1 head prefix
-//!     └─► BakedWire SIMD body + single write_all(&req_buf) ──► Vec<i64> consumed totals
-//! ```
-
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,8 +8,7 @@ use velda_etp::upstash::UpstashEtp;
 use super::http::read_http1_response;
 use crate::wire_baked::{BakedWire, json_escape_bytes};
 
-/// Pushes account credit deltas via Upstash REST `POST /pipeline` (`HINCRBY`).
-pub async fn flush_deltas(
+pub(super) async fn flush_deltas(
     etp: &Arc<UpstashEtp>,
     key: &str,
     deltas: &[(u64, i64)],
@@ -150,7 +141,7 @@ mod tests {
     use velda_etp::{EtpEntryConfig, EtpKind, EtpPoolSettings, EtpTransportSecurity};
 
     #[tokio::test]
-    async fn test_api_metering_upstash_hincrby_pipeline() {
+    async fn flush_pipeline() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let srv = tokio::spawn(async move {

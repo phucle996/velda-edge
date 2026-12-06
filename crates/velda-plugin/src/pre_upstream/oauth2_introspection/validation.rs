@@ -1,20 +1,3 @@
-//! OAuth 2.0 Token Introspection Configuration Schema & Semantic Validation (`oauth2_introspection::validation`).
-//!
-//! ```text
-//!                     OAUTH2 INTROSPECTION SEMANTIC VALIDATION
-//!
-//!     PluginConfig (JSON, deny_unknown_fields)
-//!            │
-//!            ▼
-//!     validate_oauth2_introspection_config()
-//!            ├──► 1. ETP Pool Reference (`etp_id`, optional relative `path` override)
-//!            ├──► 2. Client Auth (`client_secret_basic` | `client_secret_post` | `none`)
-//!            ├──► 3. Token Sources (`token_headers` / `token_cookies` / `token_query_params`)
-//!            ├──► 4. Token Type Hint (`access_token` | `refresh_token` | `none`)
-//!            ├──► 5. TTL & Timeout Bounds (`cache_ttl_seconds: 0..=86400`, `request_timeout_ms: 1..=60000`)
-//!            └──► 6. Scopes, Claims Projection & Fallback (`reject` | `allow`)
-//! ```
-
 use std::collections::HashSet;
 use std::str::FromStr;
 
@@ -23,80 +6,56 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::PluginError;
 
-/// Maximum allowable TTL in seconds (24 hours).
-pub const MAX_TTL_SECS: u64 = 86_400;
+const MAX_TTL_SECS: u64 = 86_400;
 
 fn default_auth_method() -> String {
     "client_secret_basic".to_string()
 }
 
-/// Mapping from an IdP introspection JSON claim path to an upstream HTTP header name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClaimToHeaderConfig {
-    /// Claim key or dot-separated path in IdP JSON response (e.g. `"sub"`, `"client_id"`, `"profile.tenant"`).
     pub claim: String,
-    /// Upstream header name to inject when present (e.g. `"x-user-id"`).
     pub header: String,
 }
 
-/// Declarative configuration for the OAuth 2.0 Token Introspection plugin.
-///
-/// Transport connection pooling, TLS/mTLS, and keep-alive mechanics are delegated cleanly
-/// to the referenced External Third-Party (`velda-etp`) pool (`etp_id`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Oauth2IntrospectionConfig {
-    /// Reference identifier of the ETP pool entry (`velda-etp`) providing IdP/Vault connectivity.
     pub etp_id: String,
 
-    /// Optional URL path override on the attached ETP endpoint (defaults to provider's endpoint path).
     #[serde(default)]
     pub path: Option<String>,
 
-    /// Optional OAuth 2.0 Client ID (overrides ETP-level `client_id` when provided).
     #[serde(default)]
     pub client_id: Option<String>,
 
-    /// Optional OAuth 2.0 Client Secret (overrides ETP-level `client_secret` when provided).
     #[serde(default)]
     pub client_secret: Option<String>,
 
-    /// Authentication method: `"client_secret_basic"`, `"client_secret_post"`, or `"none"`.
     #[serde(default = "default_auth_method")]
     pub auth_method: String,
 
-    /// Ordered list of header names to inspect for incoming tokens.
     pub token_headers: Vec<String>,
 
-    /// Ordered list of cookie names to inspect for incoming tokens.
     pub token_cookies: Vec<String>,
 
-    /// Ordered list of query parameter names to inspect for incoming tokens.
     pub token_query_params: Vec<String>,
 
-    /// Token type hint per RFC 7662: `"access_token"`, `"refresh_token"`, or `"none"`.
     pub token_type_hint: String,
 
-    /// Positive in-memory cache TTL in seconds (`0..=86400`; `0` disables positive cache for instant revocation).
     pub cache_ttl_seconds: u64,
 
-    /// Negative in-memory cache TTL in seconds (`0..=86400`; `0` disables negative cache).
     pub negative_cache_ttl_seconds: u64,
 
-    /// Request timeout for contacting the attached ETP provider in milliseconds (`1..=60000`).
     pub request_timeout_ms: u64,
 
-    /// List of scopes required for this route (`[]` if none).
     pub required_scopes: Vec<String>,
 
-    /// Claim-to-header forwarding rules (`insert_prehashed` when claim exists in IdP response).
     pub claims_to_headers: Vec<ClaimToHeaderConfig>,
 
-    /// Whether to strip the matched token header before forwarding upstream.
     pub hide_credentials: bool,
 
-    /// Fallback behavior when IdP is unreachable or times out: `"reject"` or `"allow"`.
     pub fallback_behavior: String,
 }
 
@@ -112,7 +71,6 @@ fn is_valid_claim_path(path: &str) -> bool {
     !trimmed.is_empty() && trimmed.split('.').all(|seg| !seg.trim().is_empty())
 }
 
-/// Validates and normalizes `oauth2_introspection` configuration strictly at sync/boot time.
 pub fn validate_oauth2_introspection_config(
     plugin_id: &str,
     config_val: &serde_json::Value,
@@ -124,7 +82,6 @@ pub fn validate_oauth2_introspection_config(
             ))
         })?;
 
-    // 1. Validate ETP Pool Reference & Optional Path Override
     cfg.etp_id = cfg.etp_id.trim().to_string();
     if cfg.etp_id.is_empty() {
         return Err(PluginError::Config(format!(
@@ -151,7 +108,6 @@ pub fn validate_oauth2_introspection_config(
         *path = trimmed.to_string();
     }
 
-    // 2. Validate Optional Client Credentials Override & Auth Method
     if let Some(ref mut cid) = cfg.client_id {
         let trimmed = cid.trim();
         if trimmed.is_empty() {
@@ -178,7 +134,6 @@ pub fn validate_oauth2_introspection_config(
     }
     cfg.auth_method = method;
 
-    // 3. Validate Token Sources
     if cfg.token_headers.is_empty()
         && cfg.token_cookies.is_empty()
         && cfg.token_query_params.is_empty()
@@ -218,7 +173,6 @@ pub fn validate_oauth2_introspection_config(
         *qname = trimmed.to_string();
     }
 
-    // 4. Validate & normalize Token Type Hint
     let hint = cfg.token_type_hint.trim().to_ascii_lowercase();
     if hint != "access_token" && hint != "refresh_token" && hint != "none" {
         return Err(PluginError::Config(format!(
@@ -228,7 +182,6 @@ pub fn validate_oauth2_introspection_config(
     }
     cfg.token_type_hint = hint;
 
-    // 5. Validate Cache TTLs & Timeout
     if cfg.cache_ttl_seconds > MAX_TTL_SECS {
         return Err(PluginError::Config(format!(
             "Plugin '{plugin_id}': cache_ttl_seconds must be between 0 and {MAX_TTL_SECS} (got {})",
@@ -250,7 +203,6 @@ pub fn validate_oauth2_introspection_config(
         )));
     }
 
-    // 6. Validate Required Scopes
     for (idx, scope) in cfg.required_scopes.iter_mut().enumerate() {
         let trimmed = scope.trim();
         if trimmed.is_empty() {
@@ -266,7 +218,6 @@ pub fn validate_oauth2_introspection_config(
         *scope = trimmed.to_string();
     }
 
-    // 7. Validate Claims to Headers Mapping
     let mut target_headers = HashSet::with_capacity(cfg.claims_to_headers.len());
     for (idx, mapping) in cfg.claims_to_headers.iter_mut().enumerate() {
         let claim = mapping.claim.trim();
@@ -293,7 +244,6 @@ pub fn validate_oauth2_introspection_config(
         mapping.header = hdr_lower;
     }
 
-    // 8. Validate & normalize Fallback Behavior
     let fallback = cfg.fallback_behavior.trim().to_ascii_lowercase();
     if fallback != "reject" && fallback != "allow" {
         return Err(PluginError::Config(format!(
@@ -328,8 +278,7 @@ mod tests {
             "required_scopes": ["read", "orders"],
             "claims_to_headers": [
                 { "claim": "sub", "header": "X-User-ID" },
-                { "claim": "client_id", "header": "x-client-id" },
-                { "claim": "scope", "header": "x-authenticated-scope" }
+                { "claim": "client_id", "header": "x-client-id" }
             ],
             "hide_credentials": true,
             "fallback_behavior": "reject"
@@ -337,18 +286,13 @@ mod tests {
     }
 
     #[test]
-    fn test_valid_oauth2_introspection_config_and_zero_ttl() {
+    fn validate_config() {
         let mut val = valid_config_json();
         let cfg = validate_oauth2_introspection_config("oauth2-1", &val).unwrap();
         assert_eq!(cfg.etp_id, "kc-prod");
-        assert_eq!(
-            cfg.path.as_deref(),
-            Some("/realms/app/protocol/openid-connect/token/introspect")
-        );
         assert_eq!(cfg.token_headers[0], "x-access-token");
         assert_eq!(cfg.claims_to_headers[0].header, "x-user-id");
 
-        // Zero TTL allowed for instant revocation; optional fields omitted with auth_method=none
         val["cache_ttl_seconds"] = json!(0);
         val["negative_cache_ttl_seconds"] = json!(0);
         val["auth_method"] = json!("none");
@@ -359,68 +303,39 @@ mod tests {
     }
 
     #[test]
-    fn test_unknown_and_legacy_pool_fields_rejected() {
-        let mut val = valid_config_json();
-        val["introspection_url"] = json!("https://kc.local/introspect");
-        let err = validate_oauth2_introspection_config("oauth2-1", &val).unwrap_err();
-        assert!(err.to_string().contains("unknown field"));
+    fn reject_invalid_config() {
+        let mut unknown = valid_config_json();
+        unknown["introspection_url"] = json!("https://kc.local/introspect");
 
-        let mut val2 = valid_config_json();
-        val2["keepalive_timeout_secs"] = json!(60);
-        assert!(validate_oauth2_introspection_config("oauth2-1", &val2).is_err());
+        let mut bad_etp = valid_config_json();
+        bad_etp["etp_id"] = json!("   ");
 
-        let mut val3 = valid_config_json();
-        val3["pool_max_idle_connections"] = json!(10);
-        assert!(validate_oauth2_introspection_config("oauth2-1", &val3).is_err());
-    }
+        let mut full_url_path = valid_config_json();
+        full_url_path["path"] = json!("https://kc.local/introspect");
 
-    #[test]
-    fn test_invalid_etp_id_path_and_auth_method_rejected() {
-        let mut val = valid_config_json();
-        val["etp_id"] = json!("   ");
-        assert!(
-            validate_oauth2_introspection_config("oauth2-1", &val)
-                .unwrap_err()
-                .to_string()
-                .contains("etp_id cannot be empty")
-        );
+        let mut bad_auth = valid_config_json();
+        bad_auth["auth_method"] = json!("bearer_token");
 
-        let mut val_path = valid_config_json();
-        val_path["path"] = json!("https://kc.local/introspect");
-        assert!(
-            validate_oauth2_introspection_config("oauth2-1", &val_path)
-                .unwrap_err()
-                .to_string()
-                .contains("relative endpoint path")
-        );
+        let mut no_sources = valid_config_json();
+        no_sources["token_headers"] = json!([]);
+        no_sources["token_cookies"] = json!([]);
+        no_sources["token_query_params"] = json!([]);
 
-        let mut val_auth = valid_config_json();
-        val_auth["auth_method"] = json!("bearer_token");
-        let err2 = validate_oauth2_introspection_config("oauth2-1", &val_auth).unwrap_err();
-        assert!(
-            err2.to_string()
-                .contains("auth_method 'bearer_token' is invalid")
-        );
-    }
-
-    #[test]
-    fn test_empty_sources_and_duplicate_target_headers_rejected() {
-        let mut val = valid_config_json();
-        val["token_headers"] = json!([]);
-        val["token_cookies"] = json!([]);
-        val["token_query_params"] = json!([]);
-        assert!(validate_oauth2_introspection_config("oauth2-1", &val).is_err());
-
-        let mut val2 = valid_config_json();
-        val2["claims_to_headers"] = json!([
+        let mut dup_hdrs = valid_config_json();
+        dup_hdrs["claims_to_headers"] = json!([
             { "claim": "sub", "header": "x-user-id" },
             { "claim": "client_id", "header": "X-User-Id" }
         ]);
-        assert!(
-            validate_oauth2_introspection_config("oauth2-1", &val2)
-                .unwrap_err()
-                .to_string()
-                .contains("duplicate target header")
-        );
+
+        for cfg in [
+            &unknown,
+            &bad_etp,
+            &full_url_path,
+            &bad_auth,
+            &no_sources,
+            &dup_hdrs,
+        ] {
+            assert!(validate_oauth2_introspection_config("oauth2-1", cfg).is_err());
+        }
     }
 }

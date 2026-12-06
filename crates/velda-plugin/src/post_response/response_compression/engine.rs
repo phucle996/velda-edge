@@ -1,73 +1,93 @@
-//! Wire Encoding Engines & Payload Compression Dispatchers (`response_compression::engine`).
-//!
-//! ```text
-//!   compress_payload_with_dict(data, algo, levels, zstd_dict)
-//!         │
-//!         ├─► Zstd    ──► thread_local ZSTD_COMPRESSOR (level-keyed) -> SCRATCH_BUF
-//!         ├─► Brotli  ──► brotli::CompressorWriter (quality 0..=11)  -> SCRATCH_BUF
-//!         ├─► Gzip    ──► flate2::GzEncoder (zlib-rs, level 1..=9)   -> SCRATCH_BUF
-//!         └─► Deflate ──► flate2::DeflateEncoder (level 1..=9)       -> SCRATCH_BUF
-//!                                                                          │
-//!                                                                          ▼
-//!                                                            streaming_to_bytes(&scratch)
-//!                                                            (non-temporal WC store -> Bytes)
-//! ```
-
 use bytes::Bytes;
 use std::cell::RefCell;
 use std::io::Write;
 
+use super::dictionary::BUILTIN_COMMON_JSON_REST_DICT;
 use super::negotiation::CompressionAlgorithm;
 use super::streaming_copy::streaming_to_bytes;
 
+struct CachedZstdDict {
+    level: i32,
+    is_builtin_json: bool,
+    dict_bytes: Vec<u8>,
+    compressor: zstd::bulk::Compressor<'static>,
+}
+
 thread_local! {
-    /// Reusable thread-local scratch buffer for in-place compression engines (pre-warmed to 64KB).
     static SCRATCH_BUF: RefCell<Vec<u8>> = RefCell::new(Vec::with_capacity(64 * 1024));
-
-    /// Reusable thread-local `(level, Compressor)` pair so level changes across routes/reloads
-    /// never reuse a stale compression level.
+    static GZIP_COMPRESSOR: RefCell<Option<(u32, flate2::Compress)>> = const { RefCell::new(None) };
+    static DEFLATE_COMPRESSOR: RefCell<Option<(u32, flate2::Compress)>> = const { RefCell::new(None) };
     static ZSTD_COMPRESSOR: RefCell<Option<(i32, zstd::bulk::Compressor<'static>)>> = const { RefCell::new(None) };
+    static ZSTD_DICT_COMPRESSOR: RefCell<Option<CachedZstdDict>> = const { RefCell::new(None) };
 }
 
-/// Compresses a buffer using Gzip (RFC 1952) at the specified compression level (1-9).
-///
-/// Utilizes `zlib-rs` AVX2 vectorization, writes to thread-local scratch buffer,
-/// and streams the result directly to RAM.
+fn compress_flate(
+    compressor: &mut flate2::Compress,
+    data: &[u8],
+    scratch: &mut Vec<u8>,
+) -> std::io::Result<()> {
+    compressor.reset();
+    scratch.clear();
+    let initial_cap = data
+        .len()
+        .saturating_add(data.len() >> 3)
+        .saturating_add(64);
+    scratch.reserve(initial_cap);
+
+    loop {
+        let consumed = compressor.total_in() as usize;
+        let status = compressor
+            .compress_vec(&data[consumed..], scratch, flate2::FlushCompress::Finish)
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        match status {
+            flate2::Status::StreamEnd => return Ok(()),
+            flate2::Status::Ok | flate2::Status::BufError => {
+                if scratch.capacity() - scratch.len() < 1024 {
+                    scratch.reserve(scratch.len().max(4096));
+                }
+            }
+        }
+    }
+}
+
 pub fn encode_gzip(data: &[u8], level: u32) -> std::io::Result<Bytes> {
-    let compression = flate2::Compression::new(level.clamp(1, 9));
-    SCRATCH_BUF.with(|buf| {
-        let mut scratch = buf.borrow_mut();
-        scratch.clear();
-        {
-            let mut encoder = flate2::write::GzEncoder::new(&mut *scratch, compression);
-            encoder.write_all(data)?;
-            encoder.finish()?;
+    let level = level.clamp(1, 9);
+    GZIP_COMPRESSOR.with(|c_cell| {
+        let mut c_opt = c_cell.borrow_mut();
+        if !matches!(&*c_opt, Some((cached_lvl, _)) if *cached_lvl == level) {
+            *c_opt = Some((
+                level,
+                flate2::Compress::new_gzip(flate2::Compression::new(level), 15),
+            ));
         }
-        Ok(streaming_to_bytes(&scratch))
+        let (_, compressor) = c_opt.as_mut().unwrap();
+        SCRATCH_BUF.with(|buf| {
+            let mut scratch = buf.borrow_mut();
+            compress_flate(compressor, data, &mut scratch)?;
+            Ok(streaming_to_bytes(&scratch))
+        })
     })
 }
 
-/// Compresses a buffer using Deflate (RFC 1951) at the specified compression level (1-9).
-///
-/// Utilizes `zlib-rs` AVX2 vectorization, writes to thread-local scratch buffer,
-/// and streams the result directly to RAM.
 pub fn encode_deflate(data: &[u8], level: u32) -> std::io::Result<Bytes> {
-    let compression = flate2::Compression::new(level.clamp(1, 9));
-    SCRATCH_BUF.with(|buf| {
-        let mut scratch = buf.borrow_mut();
-        scratch.clear();
-        {
-            let mut encoder = flate2::write::DeflateEncoder::new(&mut *scratch, compression);
-            encoder.write_all(data)?;
-            encoder.finish()?;
+    let level = level.clamp(1, 9);
+    DEFLATE_COMPRESSOR.with(|c_cell| {
+        let mut c_opt = c_cell.borrow_mut();
+        if !matches!(&*c_opt, Some((cached_lvl, _)) if *cached_lvl == level) {
+            *c_opt = Some((
+                level,
+                flate2::Compress::new(flate2::Compression::new(level), false),
+            ));
         }
-        Ok(streaming_to_bytes(&scratch))
+        let (_, compressor) = c_opt.as_mut().unwrap();
+        SCRATCH_BUF.with(|buf| {
+            let mut scratch = buf.borrow_mut();
+            compress_flate(compressor, data, &mut scratch)?;
+            Ok(streaming_to_bytes(&scratch))
+        })
     })
 }
 
-/// Compresses a buffer using Brotli (RFC 7932) at the specified quality level (0-11).
-///
-/// In-memory buffer size: uses optimal 4096-byte chunk and 22-bit sliding window.
 pub fn encode_brotli(data: &[u8], level: u32) -> std::io::Result<Bytes> {
     let quality = level.clamp(0, 11);
     SCRATCH_BUF.with(|buf| {
@@ -82,87 +102,103 @@ pub fn encode_brotli(data: &[u8], level: u32) -> std::io::Result<Bytes> {
     })
 }
 
-/// Compresses a buffer using Zstandard (RFC 8878) at the specified level (1-22).
-///
-/// Reuses thread-local `zstd::bulk::Compressor` to eliminate per-request `ZSTD_CCtx`
-/// allocation overhead, streaming compressed bytes directly to RAM.
+#[cold]
+#[inline(never)]
+fn encode_zstd_fallback(data: &[u8], level: i32) -> std::io::Result<Bytes> {
+    let compressed = zstd::encode_all(data, level)?;
+    Ok(Bytes::from(compressed))
+}
+
 pub fn encode_zstd(data: &[u8], level: i32) -> std::io::Result<Bytes> {
     let level = level.clamp(1, 22);
 
-    // Fast-path: use thread-local reusable bulk compressor matched to `level`
     ZSTD_COMPRESSOR.with(|c_cell| {
         let mut c_opt = c_cell.borrow_mut();
-        let needs_rebuild = !matches!(&*c_opt, Some((cached_lvl, _)) if *cached_lvl == level);
-        if needs_rebuild {
+        if !matches!(&*c_opt, Some((cached_lvl, _)) if *cached_lvl == level) {
             *c_opt = zstd::bulk::Compressor::new(level).ok().map(|c| (level, c));
         }
 
-        if let Some((_, compressor)) = c_opt.as_mut() {
-            let max_dest_len = zstd::zstd_safe::compress_bound(data.len());
-            SCRATCH_BUF.with(|buf| {
-                let mut scratch = buf.borrow_mut();
-                if scratch.len() < max_dest_len {
-                    scratch.resize(max_dest_len, 0);
-                }
-                match compressor
-                    .compress_to_buffer(data, scratch.get_mut(..max_dest_len).unwrap_or_default())
-                {
-                    Ok(written) => Ok(streaming_to_bytes(
-                        scratch.get(..written).unwrap_or_default(),
-                    )),
-                    Err(_) => {
-                        let compressed = zstd::encode_all(data, level)?;
-                        Ok(streaming_to_bytes(&compressed))
-                    }
-                }
-            })
-        } else {
-            let compressed = zstd::encode_all(data, level)?;
-            Ok(streaming_to_bytes(&compressed))
-        }
+        let Some((_, compressor)) = c_opt.as_mut() else {
+            return encode_zstd_fallback(data, level);
+        };
+
+        let max_dest_len = zstd::zstd_safe::compress_bound(data.len());
+        SCRATCH_BUF.with(|buf| {
+            let mut scratch = buf.borrow_mut();
+            scratch.clear();
+            scratch.reserve(max_dest_len);
+            match compressor.compress_to_buffer(data, &mut *scratch) {
+                Ok(_) => Ok(streaming_to_bytes(&scratch)),
+                Err(_) => encode_zstd_fallback(data, level),
+            }
+        })
     })
 }
 
-/// Compresses a buffer using Zstandard (RFC 8878) with an optional pre-trained dictionary at the specified level (1-22).
 pub fn encode_zstd_with_dict(
     data: &[u8],
     level: i32,
     dict: Option<&[u8]>,
 ) -> std::io::Result<Bytes> {
+    let Some(dict) = dict.filter(|d| !d.is_empty()) else {
+        return encode_zstd(data, level);
+    };
+
     let level = level.clamp(1, 22);
-    match dict {
-        Some(d) if !d.is_empty() => SCRATCH_BUF.with(|buf| {
+    let is_builtin = std::ptr::eq(dict.as_ptr(), BUILTIN_COMMON_JSON_REST_DICT.as_ptr())
+        && dict.len() == BUILTIN_COMMON_JSON_REST_DICT.len();
+
+    ZSTD_DICT_COMPRESSOR.with(|c_cell| {
+        let mut c_opt = c_cell.borrow_mut();
+        let hit = match c_opt.as_ref() {
+            Some(c) if c.level == level => {
+                if is_builtin {
+                    c.is_builtin_json
+                } else {
+                    !c.is_builtin_json && c.dict_bytes.as_slice() == dict
+                }
+            }
+            _ => false,
+        };
+
+        if !hit {
+            if let Some(cached) = c_opt.as_mut() {
+                cached.compressor.set_dictionary(level, dict)?;
+                cached.level = level;
+                cached.is_builtin_json = is_builtin;
+                if is_builtin {
+                    cached.dict_bytes.clear();
+                } else {
+                    cached.dict_bytes.clear();
+                    cached.dict_bytes.extend_from_slice(dict);
+                }
+            } else {
+                let compressor = zstd::bulk::Compressor::with_dictionary(level, dict)?;
+                *c_opt = Some(CachedZstdDict {
+                    level,
+                    is_builtin_json: is_builtin,
+                    dict_bytes: if is_builtin {
+                        Vec::new()
+                    } else {
+                        dict.to_vec()
+                    },
+                    compressor,
+                });
+            }
+        }
+
+        let compressor = &mut c_opt.as_mut().unwrap().compressor;
+        let max_dest_len = zstd::zstd_safe::compress_bound(data.len());
+        SCRATCH_BUF.with(|buf| {
             let mut scratch = buf.borrow_mut();
             scratch.clear();
-            {
-                let mut encoder = zstd::stream::Encoder::with_dictionary(&mut *scratch, level, d)?;
-                encoder.write_all(data)?;
-                encoder.finish()?;
-            }
+            scratch.reserve(max_dest_len);
+            compressor.compress_to_buffer(data, &mut *scratch)?;
             Ok(streaming_to_bytes(&scratch))
-        }),
-        _ => encode_zstd(data, level),
-    }
+        })
+    })
 }
 
-/// Decompresses a buffer using Zstandard (RFC 8878) with an optional pre-trained dictionary.
-pub fn decode_zstd_with_dict(data: &[u8], dict: Option<&[u8]>) -> std::io::Result<Bytes> {
-    match dict {
-        Some(d) if !d.is_empty() => {
-            use std::io::Read;
-            let mut decoder = zstd::stream::Decoder::with_dictionary(data, d)?;
-            let mut output = Vec::with_capacity(data.len() * 2);
-            decoder.read_to_end(&mut output)?;
-            Ok(Bytes::from(output))
-        }
-        _ => {
-            let decompressed = zstd::decode_all(data)?;
-            Ok(Bytes::from(decompressed))
-        }
-    }
-}
-
-/// Dispatches compression using the negotiated algorithm with optional Zstandard dictionary.
 pub fn compress_payload_with_dict(
     data: &[u8],
     algo: CompressionAlgorithm,
@@ -185,67 +221,46 @@ mod tests {
     use std::io::Read;
 
     #[test]
-    fn test_roundtrip_gzip() {
+    fn compress_roundtrip() {
         let original =
-            b"Velda Edge High Performance L7 API Gateway with zero-copy stream processing!"
-                .repeat(20);
-        let compressed = encode_gzip(&original, 6).expect("gzip encode");
-        assert!(compressed.len() < original.len());
+            b"{\"user_id\":1001,\"message\":\"velda-edge post_response compression\"}".repeat(25);
 
-        let mut decoder = flate2::read::GzDecoder::new(&compressed[..]);
-        let mut decompressed = Vec::new();
-        decoder.read_to_end(&mut decompressed).expect("gzip decode");
-        assert_eq!(decompressed, original);
-    }
+        let gz = encode_gzip(&original, 6).unwrap();
+        assert!(gz.len() < original.len());
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(&gz[..])
+            .read_to_end(&mut out)
+            .unwrap();
+        assert_eq!(out, original);
 
-    #[test]
-    fn test_roundtrip_deflate() {
-        let original = b"Velda Edge Deflate Wire Codec Testing Stream Buffer".repeat(30);
-        let compressed = encode_deflate(&original, 6).expect("deflate encode");
-        assert!(compressed.len() < original.len());
+        let df = encode_deflate(&original, 6).unwrap();
+        assert!(df.len() < original.len());
+        out.clear();
+        flate2::read::DeflateDecoder::new(&df[..])
+            .read_to_end(&mut out)
+            .unwrap();
+        assert_eq!(out, original);
 
-        let mut decoder = flate2::read::DeflateDecoder::new(&compressed[..]);
-        let mut decompressed = Vec::new();
-        decoder
-            .read_to_end(&mut decompressed)
-            .expect("deflate decode");
-        assert_eq!(decompressed, original);
-    }
+        let br = encode_brotli(&original, 4).unwrap();
+        assert!(br.len() < original.len());
+        out.clear();
+        brotli::Decompressor::new(&br[..], 4096)
+            .read_to_end(&mut out)
+            .unwrap();
+        assert_eq!(out, original);
 
-    #[test]
-    fn test_roundtrip_brotli() {
-        let original = b"{\"message\":\"hello from velda-edge post_response compression plugin\",\"code\":200}".repeat(25);
-        let compressed = encode_brotli(&original, 4).expect("brotli encode");
-        assert!(compressed.len() < original.len());
+        let zs = encode_zstd(&original, 3).unwrap();
+        assert!(zs.len() < original.len());
+        assert_eq!(zstd::decode_all(&zs[..]).unwrap(), original);
 
-        let mut decompressed = Vec::new();
-        brotli::Decompressor::new(&compressed[..], 4096)
-            .read_to_end(&mut decompressed)
-            .expect("brotli decode");
-        assert_eq!(decompressed, original);
-    }
-
-    #[test]
-    fn test_roundtrip_zstd() {
-        let original =
-            b"Zstandard ultra-fast compression testing with JSON payloads in RAM".repeat(25);
-        let compressed = encode_zstd(&original, 3).expect("zstd encode");
-        assert!(compressed.len() < original.len());
-
-        let decompressed = zstd::decode_all(&compressed[..]).expect("zstd decode");
-        assert_eq!(decompressed, original);
-    }
-
-    #[test]
-    fn test_roundtrip_zstd_with_dict() {
-        let dict = b"{\"user_id\":1001,\"username\":\"test_user\",\"role\":\"developer\",\"timestamp\":1700000000}";
-        let original = b"{\"user_id\":1001,\"username\":\"test_user\",\"role\":\"developer\",\"timestamp\":1700000000,\"data\":\"extra_fields_here\"}".repeat(10);
-
-        let compressed = encode_zstd_with_dict(&original, 1, Some(dict)).expect("zstd with dict");
-        assert!(compressed.len() < original.len());
-
-        let decompressed =
-            decode_zstd_with_dict(&compressed, Some(dict)).expect("zstd decode dict");
-        assert_eq!(decompressed, original[..]);
+        let dict = b"{\"user_id\":1001,\"message\":\"velda-edge";
+        let zsd = encode_zstd_with_dict(&original, 1, Some(dict)).unwrap();
+        assert!(zsd.len() < original.len());
+        out.clear();
+        zstd::stream::Decoder::with_dictionary(&zsd[..], dict)
+            .unwrap()
+            .read_to_end(&mut out)
+            .unwrap();
+        assert_eq!(out, original);
     }
 }

@@ -1,11 +1,3 @@
-//! MySQL schema & table bootstrap (`schema.rs`) for `openai_token_quota`.
-//!
-//! ```text
-//!   ensure_table(&etp, timeout)
-//!     ├── CREATE SCHEMA IF NOT EXISTS velda
-//!     └── CREATE TABLE IF NOT EXISTS velda.velda_openai_token_quota (k VARCHAR(255) PK, remaining BIGINT, updated_at BIGINT)
-//! ```
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,7 +11,6 @@ const MY_TABLE_DDL: &str = "\
 CREATE TABLE IF NOT EXISTS velda.velda_openai_token_quota (\
 k VARCHAR(255) PRIMARY KEY, remaining BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL)";
 
-/// Ensures schema `velda` and table `velda.velda_openai_token_quota` exist in MySQL.
 pub async fn ensure_table(etp: &Arc<MysqlEtp>, io_timeout: Duration) -> Result<(), EtpError> {
     let mut lease = etp.acquire().await?;
     let res = tokio::time::timeout(io_timeout, async {

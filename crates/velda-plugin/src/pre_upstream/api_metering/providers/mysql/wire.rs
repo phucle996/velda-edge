@@ -1,10 +1,3 @@
-//! MySQL binary prepared statement (`COM_STMT_PREPARE` / `COM_STMT_EXECUTE` / `COM_STMT_CLOSE`)
-//! and packet wire codec (`wire.rs`).
-//!
-//! ```text
-//!   stmt_prepare(sql) -> stmt_execute(params) -> stmt_close(stmt_id)
-//! ```
-
 use std::io::{Error, ErrorKind};
 
 use velda_etp::EtpError;
@@ -263,6 +256,12 @@ async fn read_mysql_pkt(stream: &mut EtpStream) -> Result<Vec<u8>, EtpError> {
     let mut hdr = [0u8; 4];
     stream.read_exact(&mut hdr).await?;
     let len = (hdr[0] as usize) | ((hdr[1] as usize) << 8) | ((hdr[2] as usize) << 16);
+    if len > 4 * 1024 * 1024 {
+        return Err(EtpError::Io(Error::new(
+            ErrorKind::InvalidData,
+            format!("MySQL packet too large: {len}"),
+        )));
+    }
     let mut body = vec![0u8; len];
     if len > 0 {
         stream.read_exact(&mut body).await?;

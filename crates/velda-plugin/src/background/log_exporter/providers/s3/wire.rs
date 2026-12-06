@@ -1,33 +1,3 @@
-//! S3 / MinIO / R2 HTTP/1.1 `PUT` & SigV4 Wire Exchange (`s3_log_shipper::wire`).
-//!
-//! ```text
-//!   Startup (once per run):
-//!     S3WireState::new(etp, &config) ──► pre-built SigV4Signer + reusable scratch buffers
-//!
-//!   Per-Flush Hot Path:
-//!     compress_object() ─► build URI in uri_buf (LUT) ─► SHA-256 ─► SigV4 PUT head (LUT)
-//!         │
-//!         ▼
-//!     etp.acquire().await ──► S3Lease (Slot[idx] in-place)
-//!         │
-//!         ├─► attempt 0..2: write head + body + flush
-//!         ├─► httparse::Response + drain body (chunked / Content-Length / close-delimited)
-//!         ├─► Io error (attempt 0) ─► lease.reconnect().await (in-place Slot[idx]) + retry
-//!         ├─► >= 500 / Connection: close / unframed / timeout ─► lease.recreate_in_background()
-//!         └─► Ok(status)
-//!
-//!   HTTP/1.1 S3 `PUT` + AWS SigV4 Request Frame Layout:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ PUT {[/bucket][/prefix]/year=YYYY/month=MM/day=DD/hour=HH/velda-T-S.ext}   │
-//!   │ Host: {etp.host_header}\r\n                                                │
-//!   │ x-amz-date: {YYYYMMDDTHHMMSSZ}\r\n                                         │
-//!   │ x-amz-content-sha256: {64-hex}\r\n                                         │
-//!   │ {x-amz-security-token: {STS}\r\n}                                          │
-//!   │ Authorization: AWS4-HMAC-SHA256 Credential=..., SignedHeaders=..., Sig=... │
-//!   │ Content-Length: {fast_write_u64}\r\nConnection: keep-alive\r\n\r\n{body}   │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -43,27 +13,24 @@ use super::format::compress_object;
 use super::sigv4::{SigV4Signer, unix_secs_to_utc_ymdhms, write_hex_lower};
 use crate::background::log_exporter::config::{S3Compression, S3TargetConfig};
 
-/// Pre-initialized SigV4 signer, routing metadata, and reusable buffers for an S3 uploader task.
-pub struct S3WireState {
-    pub etp: Arc<S3Etp>,
-    pub signer: SigV4Signer,
-    pub bucket: String,
-    pub host_header: String,
-    pub prefix: String,
-    pub force_path_style: bool,
-    pub session_token: Option<String>,
-    pub compression: S3Compression,
-    pub request_timeout: Duration,
-    pub seq: u64,
-    pub uri_buf: Vec<u8>,
-    pub head_buf: Vec<u8>,
-    pub compress_buf: Vec<u8>,
-    pub resp_buf: Vec<u8>,
+pub(super) struct S3WireState {
+    etp: Arc<S3Etp>,
+    signer: SigV4Signer,
+    bucket: String,
+    prefix: String,
+    force_path_style: bool,
+    session_token: Option<String>,
+    compression: S3Compression,
+    request_timeout: Duration,
+    seq: u64,
+    uri_buf: Vec<u8>,
+    head_buf: Vec<u8>,
+    compress_buf: Vec<u8>,
+    resp_buf: Vec<u8>,
 }
 
 impl S3WireState {
-    /// Constructs wire state from an attached [`S3Etp`] pool and validated [`S3TargetConfig`].
-    pub fn new(etp: Arc<S3Etp>, cfg: &S3TargetConfig) -> Self {
+    pub(super) fn new(etp: Arc<S3Etp>, cfg: &S3TargetConfig) -> Self {
         let signer = SigV4Signer::new(
             &etp.config.access_key_id,
             &etp.config.secret_access_key,
@@ -72,7 +39,6 @@ impl S3WireState {
         );
         Self {
             bucket: etp.config.bucket.clone(),
-            host_header: etp.config.host_header.clone(),
             prefix: cfg.prefix.trim_matches('/').to_string(),
             force_path_style: etp.config.force_path_style,
             session_token: etp.config.session_token.clone(),
@@ -89,10 +55,7 @@ impl S3WireState {
     }
 }
 
-/// Compresses `ndjson_payload`, builds the UTC partitioned object key, signs with SigV4,
-/// acquires an in-place [`S3Lease`](velda_etp::s3::S3Lease), executes the `PUT` exchange,
-/// and drains the HTTP/1.1 response cleanly for keep-alive reuse.
-pub async fn upload_batch(
+pub(super) async fn upload_batch(
     state: &mut S3WireState,
     ndjson_payload: &[u8],
 ) -> Result<u16, PluginError> {
@@ -340,13 +303,7 @@ pub async fn upload_batch(
                                 pos = 0;
                             } else if pos > 4096 {
                                 let tail_len = state.resp_buf.len().saturating_sub(pos);
-                                for i in 0..tail_len {
-                                    if let Some(&b) = state.resp_buf.get(pos + i)
-                                        && let Some(dst) = state.resp_buf.get_mut(i)
-                                    {
-                                        *dst = b;
-                                    }
-                                }
+                                state.resp_buf.copy_within(pos.., 0);
                                 state.resp_buf.truncate(tail_len);
                                 pos = 0;
                             }

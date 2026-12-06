@@ -1,24 +1,3 @@
-//! Fire-and-Forget Verbatim Shadow Mirror Dispatcher for All L7 Protocols (`pipeline::mirror`).
-//!
-//! ```text
-//!   Phase 4 ──► target_mask: u32 = [ mirror: u16 | primary: u16 ]
-//!   Phase 5 (`downstream.rs`)
-//!     ├─ primary_id (low u16)  ──► normal serving pipe (zero-copy primary path, untouched)
-//!     └─ mirror_id  (high u16 != 0xFFFF && != primary_id)  [#[cold]]
-//!           ├─ H3 / gRPC-UDP / Empty ──► dispatch_{http,grpc}_mirror() (verbatim L7Request)
-//!           └─ H1 / H2 / gRPC-TCP    ──► attach_*_mirror() attaches tee on ingress reader ──► TeeRx mpsc(65)
-//!                                                                                              │ (non-blocking)
-//!                                                                                              ▼
-//!                                                                                 velda-shadow-{i} (pooled acquire)
-//!                                                                                   ├─ HttpUpstream::{Http1, Http2, Http3}
-//!                                                                                   └─ GrpcUpstream::{Tcp, Udp}
-//!   Phase 6+ ──► primary_id (u16 only; mirror response drained & discarded)
-//! ```
-//!
-//! Enforces complete isolation from client latency and zero pipe coupling: mirrored requests are
-//! cloned verbatim without injecting extra headers, borrow warm pooled upstream connections via
-//! `upstream.acquire()`, and discard errors, timeouts, and response payloads.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -46,13 +25,10 @@ use crate::upstream::{
     HttpUpstream, LeaseGuard,
 };
 
-/// Bounded per-operation timeout for shadow upstream I/O (`1000 ms`).
 const MIRROR_TIMEOUT: Duration = Duration::from_millis(1000);
 
-/// Maximum idle wait between consecutive chunks received from the primary worker.
 const MIRROR_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Bounded stream queue capacity: 64 payload chunks + 1 reserved slot for terminal `End`/`Trailers`.
 const MIRROR_STREAM_QUEUE_CAP: usize = 65;
 
 enum TeeMsg {
@@ -119,10 +95,9 @@ fn dispatch_http_stream_mirror(
     }
 }
 
-/// Cold Phase-5 helper attaching verbatim HTTP/1.1 body/chunk mirroring at downstream ingress.
 #[cold]
 #[inline(never)]
-pub fn attach_h1_mirror<IO: AsyncRead + AsyncWrite + Unpin>(
+pub(super) fn attach_h1_mirror<IO: AsyncRead + AsyncWrite + Unpin>(
     conn: &mut Http1ServerConnection<IO>,
     req_head: &Http1ServerRequestHead,
     framing: Http1BodyFraming,
@@ -133,7 +108,6 @@ pub fn attach_h1_mirror<IO: AsyncRead + AsyncWrite + Unpin>(
             Arc::clone(upstream),
             req_head.method.clone(),
             req_head.uri.clone(),
-            req_head.version,
             req_head.headers.clone(),
             Body::Empty,
         );
@@ -153,10 +127,9 @@ pub fn attach_h1_mirror<IO: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-/// Cold Phase-5 helper attaching verbatim HTTP/2 stream mirroring on `Http2StreamReceiver`.
 #[cold]
 #[inline(never)]
-pub fn attach_h2_mirror(
+pub(super) fn attach_h2_mirror(
     receiver: &mut Http2StreamReceiver,
     req_head: &Http2ServerRequestHead,
     upstream: &Arc<HttpUpstream>,
@@ -166,7 +139,6 @@ pub fn attach_h2_mirror(
             Arc::clone(upstream),
             req_head.method.clone(),
             req_head.uri.clone(),
-            Version::HTTP_2,
             req_head.headers.clone(),
             Body::Empty,
         );
@@ -186,10 +158,9 @@ pub fn attach_h2_mirror(
     }
 }
 
-/// Cold Phase-5 helper attaching verbatim gRPC-TCP stream mirroring on `Http2StreamReceiver`.
 #[cold]
 #[inline(never)]
-pub fn attach_grpc_tcp_mirror(
+pub(super) fn attach_grpc_tcp_mirror(
     receiver: &mut Http2StreamReceiver,
     req_head: &Http2ServerRequestHead,
     upstream: &Arc<GrpcUpstream>,
@@ -199,7 +170,6 @@ pub fn attach_grpc_tcp_mirror(
             Arc::clone(upstream),
             req_head.method.clone(),
             req_head.uri.clone(),
-            Version::HTTP_2,
             req_head.headers.clone(),
             Body::Empty,
         );
@@ -239,14 +209,12 @@ pub fn attach_grpc_tcp_mirror(
     }
 }
 
-/// Cold Phase-5 helper offloading a buffered verbatim L7 HTTP mirror request onto `velda-shadow-{i}`.
 #[cold]
 #[inline(never)]
-pub fn dispatch_http_mirror(
+pub(super) fn dispatch_http_mirror(
     upstream: Arc<HttpUpstream>,
     method: Method,
     uri: Uri,
-    _version: Version,
     headers: HeaderWorkspace,
     body: Body,
 ) {
@@ -296,14 +264,12 @@ pub fn dispatch_http_mirror(
     }
 }
 
-/// Cold Phase-5 helper offloading a buffered verbatim L7 gRPC mirror request onto `velda-shadow-{i}`.
 #[cold]
 #[inline(never)]
-pub fn dispatch_grpc_mirror(
+pub(super) fn dispatch_grpc_mirror(
     upstream: Arc<GrpcUpstream>,
     method: Method,
     uri: Uri,
-    _version: Version,
     headers: HeaderWorkspace,
     body: Body,
 ) {
@@ -948,12 +914,7 @@ mod tests {
 
     async fn spawn_mock_mirror_upstream(
         eof_marker: &'static [u8],
-    ) -> (
-        Arc<HttpUpstream>,
-        oneshot::Receiver<String>,
-        JoinHandle<()>,
-        JoinHandle<()>,
-    ) {
+    ) -> (Arc<HttpUpstream>, oneshot::Receiver<String>, JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let (done_tx, done_rx) = oneshot::channel::<String>();
@@ -1012,15 +973,13 @@ mod tests {
             tokio::runtime::Handle::current(),
             64,
         ));
-        let shadow_runner = tokio::spawn(std::future::pending::<()>());
 
-        (mirror_up, done_rx, shadow_runner, srv)
+        (mirror_up, done_rx, srv)
     }
 
     #[tokio::test]
-    async fn test_dispatch_http1_mirror_delivers_verbatim_body_without_mutating_source() {
-        let (mirror_up, done_rx, shadow_runner, srv) =
-            spawn_mock_mirror_upstream(br#""order":42}"#).await;
+    async fn dispatch_http1_mirror() {
+        let (mirror_up, done_rx, srv) = spawn_mock_mirror_upstream(br#""order":42}"#).await;
 
         let mut primary_headers = HeaderWorkspace::empty(2);
         primary_headers.insert(
@@ -1032,7 +991,6 @@ mod tests {
             mirror_up,
             Method::POST,
             Uri::from_static("/api/v1/orders"),
-            Version::HTTP_11,
             primary_headers.clone(),
             Body::Bytes(Bytes::from_static(br#"{"order":42}"#)),
         );
@@ -1048,16 +1006,14 @@ mod tests {
         assert!(!raw_req.to_ascii_lowercase().contains("x-velda-mirror:"));
         assert!(raw_req.ends_with(r#"{"order":42}"#));
 
-        shadow_runner.abort();
         srv.abort();
     }
 
     #[tokio::test]
-    async fn test_attach_h1_mirror_streams_verbatim_chunked_delivery() {
+    async fn attach_h1_stream_mirror() {
         use velda_http1::server::connection::{tee_chunk, tee_end};
 
-        let (mirror_up, done_rx, shadow_runner, srv) =
-            spawn_mock_mirror_upstream(b"0\r\n\r\n").await;
+        let (mirror_up, done_rx, srv) = spawn_mock_mirror_upstream(b"0\r\n\r\n").await;
 
         let mut primary_headers = HeaderWorkspace::empty(2);
         primary_headers.insert(
@@ -1100,7 +1056,6 @@ mod tests {
         assert!(raw_req.contains("chunk-3"));
         assert!(raw_req.ends_with("0\r\n\r\n"));
 
-        shadow_runner.abort();
         srv.abort();
     }
 }

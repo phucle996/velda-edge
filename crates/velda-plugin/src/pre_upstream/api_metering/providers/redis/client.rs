@@ -1,13 +1,3 @@
-//! Redis RESP2 pipelined `HINCRBY` client (`client.rs`) supporting `standalone` and
-//! `cluster` (`CRC16` + `-MOVED` / `-ASK`) topologies without Lua scripts.
-//!
-//! ```text
-//!   flush_deltas(&etp, key, deltas)
-//!     ├─► !is_cluster() ──► etp.acquire() ──► codec::send_hincrby_on_lease()
-//!     └─►  is_cluster() ──► crc16_slot(key) -> etp.acquire_for_slot(slot)
-//!                             └─ -MOVED / -ASK ──► report_moved() / ASKING & retry
-//! ```
-
 use std::sync::Arc;
 
 use velda_etp::EtpError;
@@ -17,8 +7,7 @@ use super::codec::{BatchReplyOutcome, encode_hincrby_batch, send_hincrby_on_leas
 
 const MAX_CLUSTER_REDIRECTS: usize = 2;
 
-/// Pushes account credit deltas to Redis via pipelined `HINCRBY` and returns global consumed totals.
-pub async fn flush_deltas(
+pub(super) async fn flush_deltas(
     etp: &Arc<RedisEtp>,
     key: &str,
     deltas: &[(u64, i64)],
@@ -94,7 +83,7 @@ mod tests {
     use velda_etp::{EtpEntryConfig, EtpKind, EtpPoolSettings, EtpTransportSecurity};
 
     #[tokio::test]
-    async fn test_api_metering_cluster_hincrby_and_moved_redirect() {
+    async fn flush_cluster_moved() {
         let l0 = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let p0 = l0.local_addr().unwrap().port();
         let l1 = TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -1,23 +1,3 @@
-//! # Canonical Pipeline Classification: Acceleration Pipe (Hardware Kernel-Bypass)
-//!
-//! Unlike **Standard Pipes** (`*_tcp_tcp`) that route outbound traffic through the Linux kernel
-//! network stack (incurring syscall context switches, socket buffer copies, and OS interrupt overhead),
-//! this is an **Acceleration Pipe** utilizing `velda-rdma` to bypass the OS kernel entirely.
-//! Data is DMA-transferred directly between host user-space RAM and backend hardware via RoCEv2 / InfiniBand.
-//!
-//! ### Activation Conditions
-//! 1. **Upstream Configuration**: Route resolves to an upstream backend configured with `protocol.transport = "rdma"`.
-//! 2. **Hardware & Driver Availability**: Host possesses an RDMA-capable NIC (e.g. NVIDIA/Mellanox ConnectX
-//!    with RoCEv2/IB fabric via `libibverbs.so.1`) or runs with verified software mock simulation fallback.
-//! 3. **Backend Target Protocol**: Target physical endpoint responds to Out-of-Band (OOB) QP handshakes and
-//!    supports HTTP/2 binary framing directly over established RDMA Queue Pairs.
-//! 4. **Pre-warmed Core Lane State**: Frontline Traffic Worker (`velda-worker-{id}`) leases an established
-//!    ready connection from the local core lane shard pre-populated by the core-local
-//!    Shadow Logistics Worker (`velda-shadow-{id}`, `SCHED_IDLE`).
-//! 5. **Pipe Pattern Match**: Upstream strategy explicitly configured as `Duplex` (Bidirectional streaming).
-//!
-//! Self-contained pipeline adhering to the Hourglass Architecture & Flat Workflow.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,20 +10,17 @@ use velda_grpc::tcp::server::stream::GrpcServerStream;
 use crate::pipeline::PipeOutcome;
 use crate::upstream::grpc::GrpcRdmaUpstream;
 
-/// Serves a bidirectional duplex streaming gRPC request over TCP forwarded to a gRPC RDMA backend.
-pub async fn serve(
+pub(crate) async fn serve(
     server_stream: GrpcServerStream,
     upstream: &Arc<GrpcRdmaUpstream>,
     config: &GrpcConfig,
 ) -> PipeOutcome {
-    // Step 1: Deconstruct downstream stream into request head, receive body stream, and response handle.
     let GrpcServerStream {
         head,
         mut receiver,
         mut respond,
     } = server_stream;
 
-    // Step 2: Lease pre-warmed RDMA connection handle from worker core lane shard.
     let client = match upstream.acquire(config).await {
         Ok(c) => c,
         Err(e) => {
@@ -67,14 +44,11 @@ pub async fn serve(
 
     let timeout = Duration::from_millis(config.max_call_duration_ms);
 
-    // Step 3: Execute concurrent bidirectional streaming workflow bounded by max_call_duration_ms.
     let workflow = async {
-        // Step 4: Open bidirectional HTTP/2 stream over RDMA directly from HeaderWorkspace.
         let (upstream_resp_fut, mut upstream_send_stream) = client
             .open_stream(head.method, head.uri, head.headers, false)
             .await?;
 
-        // Step 5: Task A (Client-to-Upstream Pump) - Forwards client streaming frames to RDMA.
         let upstream_forward = async {
             let mut bytes_rx: u64 = 0;
             if !receiver.is_end_stream() {
@@ -108,7 +82,6 @@ pub async fn serve(
             Ok::<u64, GrpcOutcome>(bytes_rx)
         };
 
-        // Step 6: Task B (Upstream-to-Client Pump) - Awaits headers and streams RDMA responses downstream.
         let downstream_forward = async {
             let mut response = upstream_resp_fut.await.map_err(GrpcOutcome::from_http2)?;
 
@@ -175,13 +148,11 @@ pub async fn serve(
             Ok::<(u64, velda_grpc::GrpcStatus), GrpcOutcome>((bytes_tx, grpc_status))
         };
 
-        // Step 7: Concurrently join both pump tasks; abort if either fails.
         let (bytes_rx, (bytes_tx, grpc_status)) =
             tokio::try_join!(upstream_forward, downstream_forward)?;
         Ok::<_, GrpcOutcome>((bytes_rx, bytes_tx, grpc_status))
     };
 
-    // Step 8: Catch deadline expiration and emit canonical DeadlineExceeded trailer.
     match tokio::time::timeout(timeout, workflow).await {
         Ok(Ok((rx, tx, status))) => PipeOutcome::grpc(
             status,

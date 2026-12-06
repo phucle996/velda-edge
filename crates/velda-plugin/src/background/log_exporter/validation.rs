@@ -1,14 +1,3 @@
-//! Access Log Exporter Configuration Schema & Validation (`log_exporter::validation`).
-//!
-//! ```text
-//!   serde_json::Value ──► Deserialize LogExporterConfig { targets }
-//!         │
-//!         ├─► targets.is_empty() ──► Err(PluginError::Config)
-//!         └─► For each target:
-//!               ├─► mode == "local" ──► target (stdout|stderr|/abs), format (text|json|clf), bounds
-//!               └─► mode == "etp"   ──► etp_id != "", labels, index, prefix, topic syntax checks
-//! ```
-
 use serde_json::Value;
 
 use super::config::{
@@ -219,8 +208,7 @@ fn validate_etp_target(
     Ok(())
 }
 
-/// Validates [`LogExporterConfig`] at configuration compilation time.
-pub fn validate_log_exporter_config(
+pub(crate) fn validate_log_exporter_config(
     plugin_id: &str,
     config_val: &Value,
 ) -> Result<LogExporterConfig, PluginError> {
@@ -252,7 +240,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn test_validate_mixed_local_and_etp_targets() {
+    fn validate_config() {
         let raw = json!({
             "targets": [
                 {
@@ -282,17 +270,13 @@ mod tests {
 
         let cfg = validate_log_exporter_config("log_exporter", &raw).unwrap();
         assert_eq!(cfg.targets.len(), 3);
-    }
 
-    #[test]
-    fn test_reject_empty_targets_and_missing_etp_id() {
-        assert!(validate_log_exporter_config("log_exporter", &json!({ "targets": [] })).is_err());
-        assert!(
-            validate_log_exporter_config(
-                "log_exporter",
-                &json!({ "targets": [{ "mode": "etp", "etp_id": "" }] })
-            )
-            .is_err()
-        );
+        for bad in [
+            json!({ "targets": [] }),
+            json!({ "targets": [{ "mode": "etp", "etp_id": "" }] }),
+            json!({ "targets": [{ "mode": "etp", "etp_id": "k", "topic": ".." }] }),
+        ] {
+            assert!(validate_log_exporter_config("log_exporter", &bad).is_err());
+        }
     }
 }

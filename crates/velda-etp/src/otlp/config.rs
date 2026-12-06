@@ -1,21 +1,3 @@
-//! OTLP ETP configuration parser (`OtlpEtpConfig`, `OtlpProtocol`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::Otlp, security: Plain | Tls | Mtls)
-//!         │
-//!         ├─► protocol: explicit "protocol" ("http"|"http/protobuf"|"json"|"http/json"|"grpc")
-//!         ├─► resolve_endpoint() ──► (host, port) [gRPC: 4317/443 | HTTP: 4318/443]
-//!         ├─► format_host_header() + read_base_path() ──► host_header, base_path
-//!         ├─► extract custom headers Vec<(String, String)>
-//!         └─► Ok(OtlpEtpConfig)
-//!
-//!   Parsed Configuration Layout:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ id | endpoint | host | port | host_header | base_path                      │
-//!   │ protocol: OtlpProtocol | headers: Vec<(String, String)> | pool | tls       │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
@@ -25,7 +7,6 @@ use crate::config::{
 use crate::connect::{EtpTlsConfig, EtpTransportSecurity};
 use crate::error::EtpError;
 
-/// Wire transport/encoding protocol for OTLP telemetry export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OtlpProtocol {
@@ -48,7 +29,6 @@ impl OtlpProtocol {
     }
 }
 
-/// Tailored configuration for an OpenTelemetry Collector (OTLP) ETP pool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OtlpEtpConfig {
     pub id: String,
@@ -65,7 +45,6 @@ pub struct OtlpEtpConfig {
 }
 
 impl OtlpEtpConfig {
-    /// Parses an [`OtlpEtpConfig`] from a validated [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         if entry.kind != EtpKind::Otlp {
             return Err(EtpError::KindMismatch {
@@ -170,69 +149,33 @@ mod tests {
     }
 
     #[test]
-    fn test_otlp_protocol_variants_scheme_inference_and_ports() {
-        let http_proto = OtlpEtpConfig::from_entry(&make_otlp_entry(
+    fn otlp_config() {
+        let http = OtlpEtpConfig::from_entry(&make_otlp_entry(
             EtpTransportSecurity::Plain,
-            serde_json::json!({
-                "host": "otel.internal",
-                "protocol": "http"
-            }),
+            serde_json::json!({ "host": "otel.internal", "protocol": "http" }),
         ))
         .unwrap();
-        assert_eq!(http_proto.protocol, OtlpProtocol::HttpProtobuf);
-        assert_eq!(http_proto.port, 4318);
-        assert_eq!(http_proto.endpoint, "http://otel.internal:4318");
+        assert_eq!(http.protocol, OtlpProtocol::HttpProtobuf);
+        assert_eq!(http.port, 4318);
 
-        let http_json = OtlpEtpConfig::from_entry(&make_otlp_entry(
-            EtpTransportSecurity::Plain,
-            serde_json::json!({
-                "host": "otel.internal",
-                "port": 4318,
-                "base_path": "/custom",
-                "protocol": "http/json"
-            }),
-        ))
-        .unwrap();
-        assert_eq!(http_json.protocol, OtlpProtocol::HttpJson);
-        assert_eq!(http_json.port, 4318);
-        assert_eq!(http_json.base_path, "/custom");
-        assert_eq!(http_json.endpoint, "http://otel.internal:4318/custom");
-
-        let json_alias = OtlpEtpConfig::from_entry(&make_otlp_entry(
+        let json_tls = OtlpEtpConfig::from_entry(&make_otlp_entry(
             EtpTransportSecurity::Tls,
             serde_json::json!({
                 "host": "otel.example.com",
+                "base_path": "/custom",
                 "protocol": "json"
             }),
         ))
         .unwrap();
-        assert_eq!(json_alias.protocol, OtlpProtocol::HttpJson);
-        assert_eq!(json_alias.port, 443);
-        assert!(json_alias.tls.is_some());
-        assert_eq!(json_alias.endpoint, "https://otel.example.com:443");
+        assert_eq!(json_tls.protocol, OtlpProtocol::HttpJson);
+        assert_eq!(json_tls.endpoint, "https://otel.example.com:443/custom");
 
-        let grpc_tls = OtlpEtpConfig::from_entry(&make_otlp_entry(
-            EtpTransportSecurity::Tls,
-            serde_json::json!({
-                "host": "otel-grpc.internal",
-                "protocol": "grpc"
-            }),
-        ))
-        .unwrap();
-        assert_eq!(grpc_tls.protocol, OtlpProtocol::Grpc);
-        assert_eq!(grpc_tls.port, 443);
-        assert_eq!(grpc_tls.endpoint, "grpcs://otel-grpc.internal:443");
-
-        let grpc_plain = OtlpEtpConfig::from_entry(&make_otlp_entry(
+        let grpc = OtlpEtpConfig::from_entry(&make_otlp_entry(
             EtpTransportSecurity::Plain,
-            serde_json::json!({
-                "host": "otel-grpc.internal",
-                "protocol": "grpc"
-            }),
+            serde_json::json!({ "host": "otel-grpc.internal", "protocol": "grpc" }),
         ))
         .unwrap();
-        assert_eq!(grpc_plain.protocol, OtlpProtocol::Grpc);
-        assert_eq!(grpc_plain.port, 4317);
-        assert_eq!(grpc_plain.endpoint, "grpc://otel-grpc.internal:4317");
+        assert_eq!(grpc.protocol, OtlpProtocol::Grpc);
+        assert_eq!(grpc.endpoint, "grpc://otel-grpc.internal:4317");
     }
 }

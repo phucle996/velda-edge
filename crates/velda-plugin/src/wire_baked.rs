@@ -1,35 +1,8 @@
-//! SIMD Pre-Baked Chunk Concatenation, Fixed-Width Slot Patching & Const Wire Primitives
-//! (`velda_plugin::wire_baked`).
-//!
-//! ```text
-//! ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                     MULTI-TARGET SIMD CHUNK CONCATENATOR & STAMPER                      │
-//! ├──────────────────────┬──────────────────────────────────────────────────────────────────┤
-//! │ Target Arch/Feature  │ Block Move / Overlapping Tail Store Strategy                     │
-//! ├──────────────────────┼──────────────────────────────────────────────────────────────────┤
-//! │ x86_64 + AVX2        │ 32B _mm256_{loadu,storeu}_si256 loop + overlapping 32B/16B tail  │
-//! │ x86_64 + SSE2        │ 16B _mm_{loadu,storeu}_si128 loop + overlapping 16B tail         │
-//! │ aarch64 (NEON)       │ 16B vld1q_u8 / vst1q_u8 loop + overlapping 16B tail              │
-//! │ portable (SWAR)      │ 8B u64 head+tail overlapping copy + ptr::copy_nonoverlapping     │
-//! └──────────────────────┴──────────────────────────────────────────────────────────────────┘
-//!
-//!   BakedWire<'a> over reusable &mut Vec<u8>:
-//!     ├─► push_chunk(&[u8])       ──► reserve + simd_copy_nonoverlapping
-//!     ├─► push_u64(n) / push_i64()──► reserve + velda_core::lut::decimal::fast_write_u64_ptr
-//!     ├─► push_hex16(v)           ──► reserve 16B + velda_core::request_id::format_hex_16
-//!     ├─► push_hex64(&[u8; 32])   ──► reserve 64B + 4x SIMD format_hex_16
-//!     ├─► patch_bytes_at(off, s)  ──► bounds check + simd_copy_nonoverlapping in-place
-//!     └─► const PG frames         ──► build_pg_query_frame / build_pg_parse_sync (.rodata)
-//! ```
-
 use std::fmt::Write as _;
 
 use velda_core::lut::decimal::{DIGIT_PAIRS, fast_write_u64_ptr};
 use velda_core::request_id::format_hex_16;
 
-/// Copies `len` non-overlapping bytes from `src` to `dst` using compile-time selected
-/// SIMD vector loads/stores and branchless overlapping tail stores for short baked chunks.
-///
 /// # Safety
 /// `src` must be valid for reads of `len` bytes, `dst` must be valid for writes of `len` bytes,
 /// and the two memory regions must not overlap.
@@ -41,6 +14,7 @@ pub(crate) unsafe fn simd_copy_nonoverlapping(src: *const u8, dst: *mut u8, len:
 
     if len < 8 {
         if len >= 4 {
+            // SAFETY: Caller guarantees `src`/`dst` are valid and non-overlapping for `len >= 4`.
             unsafe {
                 let head = core::ptr::read_unaligned(src as *const u32);
                 let tail = core::ptr::read_unaligned(src.add(len - 4) as *const u32);
@@ -48,6 +22,7 @@ pub(crate) unsafe fn simd_copy_nonoverlapping(src: *const u8, dst: *mut u8, len:
                 core::ptr::write_unaligned(dst.add(len - 4) as *mut u32, tail);
             }
         } else if len >= 2 {
+            // SAFETY: Caller guarantees `src`/`dst` are valid and non-overlapping for `len >= 2`.
             unsafe {
                 let head = core::ptr::read_unaligned(src as *const u16);
                 let tail = core::ptr::read_unaligned(src.add(len - 2) as *const u16);
@@ -55,6 +30,7 @@ pub(crate) unsafe fn simd_copy_nonoverlapping(src: *const u8, dst: *mut u8, len:
                 core::ptr::write_unaligned(dst.add(len - 2) as *mut u16, tail);
             }
         } else {
+            // SAFETY: Caller guarantees `src`/`dst` are valid for `len == 1`.
             unsafe {
                 *dst = *src;
             }
@@ -63,6 +39,7 @@ pub(crate) unsafe fn simd_copy_nonoverlapping(src: *const u8, dst: *mut u8, len:
     }
 
     if len <= 16 {
+        // SAFETY: Caller guarantees `src`/`dst` are valid and non-overlapping for `8 <= len <= 16`.
         unsafe {
             let head = core::ptr::read_unaligned(src as *const u64);
             let tail = core::ptr::read_unaligned(src.add(len - 8) as *const u64);
@@ -73,6 +50,7 @@ pub(crate) unsafe fn simd_copy_nonoverlapping(src: *const u8, dst: *mut u8, len:
     }
 
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    // SAFETY: `avx2` is enabled at compile time; `src`/`dst` are valid and non-overlapping for `len > 16`.
     unsafe {
         use core::arch::x86_64::*;
         if len <= 32 {
@@ -95,6 +73,7 @@ pub(crate) unsafe fn simd_copy_nonoverlapping(src: *const u8, dst: *mut u8, len:
     }
 
     #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+    // SAFETY: SSE2 is baseline on x86_64; `src`/`dst` are valid and non-overlapping for `len > 16`.
     unsafe {
         use core::arch::x86_64::*;
         if len <= 32 {
@@ -117,6 +96,7 @@ pub(crate) unsafe fn simd_copy_nonoverlapping(src: *const u8, dst: *mut u8, len:
     }
 
     #[cfg(target_arch = "aarch64")]
+    // SAFETY: NEON is baseline on aarch64; `src`/`dst` are valid and non-overlapping for `len > 16`.
     unsafe {
         use core::arch::aarch64::*;
         if len <= 32 {
@@ -139,12 +119,12 @@ pub(crate) unsafe fn simd_copy_nonoverlapping(src: *const u8, dst: *mut u8, len:
     }
 
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    // SAFETY: Caller guarantees `src`/`dst` are valid and non-overlapping for `len` bytes.
     unsafe {
         core::ptr::copy_nonoverlapping(src, dst, len);
     }
 }
 
-/// Formats a 32-byte digest (SHA-256 / HMAC-SHA256) into 64 lowercase ASCII hex bytes via SIMD.
 #[inline(always)]
 pub(crate) fn format_hex64(digest: &[u8; 32], out: &mut [u8; 64]) {
     let w0 = u64::from_be_bytes([
@@ -168,7 +148,6 @@ pub(crate) fn format_hex64(digest: &[u8; 32], out: &mut [u8; 64]) {
     format_hex_16(w3, (&mut out[48..64]).try_into().unwrap());
 }
 
-/// Formats UTC `date_stamp` (`YYYYMMDD`, 8B) and `amz_date` (`YYYYMMDDTHHMMSSZ`, 16B) on stack.
 #[inline]
 pub(crate) fn format_amz_timestamps_bytes(unix_secs: u64) -> ([u8; 8], [u8; 16]) {
     let days = (unix_secs / 86_400) as i64;
@@ -220,8 +199,6 @@ pub(crate) fn format_amz_timestamps_bytes(unix_secs: u64) -> ([u8; 8], [u8; 16])
     (date, full)
 }
 
-/// JSON-escapes a UTF-8 string fragment once at startup/boot for safe direct embedding inside
-/// pre-baked `"..."` JSON string literals.
 pub(crate) fn json_escape_bytes(raw: &str) -> Vec<u8> {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
@@ -240,29 +217,25 @@ pub(crate) fn json_escape_bytes(raw: &str) -> Vec<u8> {
     out.into_bytes()
 }
 
-/// Safe, zero-allocation SIMD chunk writer over a caller-owned reusable `Vec<u8>`.
 pub(crate) struct BakedWire<'a> {
     buf: &'a mut Vec<u8>,
 }
 
 impl<'a> BakedWire<'a> {
-    /// Wraps an existing buffer without clearing prior contents.
     #[inline(always)]
     pub(crate) fn new(buf: &'a mut Vec<u8>) -> Self {
         Self { buf }
     }
 
-    /// Clears `buf`, reserves `reserve_bytes`, and returns a builder ready for assembly.
     #[inline(always)]
     pub(crate) fn cleared(buf: &'a mut Vec<u8>, reserve_bytes: usize) -> Self {
         buf.clear();
         if buf.capacity() < reserve_bytes {
-            buf.reserve(reserve_bytes.saturating_sub(buf.len()));
+            buf.reserve(reserve_bytes);
         }
         Self { buf }
     }
 
-    /// Appends a pre-baked static or runtime byte chunk using SIMD block moves.
     #[inline(always)]
     pub(crate) fn push_chunk(&mut self, chunk: &[u8]) {
         if chunk.is_empty() {
@@ -270,6 +243,7 @@ impl<'a> BakedWire<'a> {
         }
         self.buf.reserve(chunk.len());
         let old_len = self.buf.len();
+        // SAFETY: `reserve(chunk.len())` ensures spare capacity; `chunk` cannot alias `self.buf`.
         unsafe {
             simd_copy_nonoverlapping(
                 chunk.as_ptr(),
@@ -280,29 +254,28 @@ impl<'a> BakedWire<'a> {
         }
     }
 
-    /// Appends a single byte.
     #[inline(always)]
     pub(crate) fn push_byte(&mut self, b: u8) {
         self.buf.push(b);
     }
 
-    /// Formats and appends a `u64` decimal using `velda_core::lut::decimal::fast_write_u64_ptr`.
     #[inline(always)]
     pub(crate) fn push_u64(&mut self, n: u64) {
         self.buf.reserve(20);
         let old_len = self.buf.len();
+        // SAFETY: `reserve(20)` covers max u64 decimal length (20 bytes) written by `fast_write_u64_ptr`.
         unsafe {
             let written = fast_write_u64_ptr(self.buf.as_mut_ptr().add(old_len), n);
             self.buf.set_len(old_len + written);
         }
     }
 
-    /// Formats and appends an `i64` decimal using SIMD LUT formatting.
     #[inline(always)]
     pub(crate) fn push_i64(&mut self, n: i64) {
         if n < 0 {
             self.buf.reserve(21);
             let old_len = self.buf.len();
+            // SAFETY: `reserve(21)` covers '-' plus max u64 decimal length (20 bytes).
             unsafe {
                 *self.buf.as_mut_ptr().add(old_len) = b'-';
                 let written =
@@ -314,31 +287,20 @@ impl<'a> BakedWire<'a> {
         }
     }
 
-    /// Formats and appends a `u64` as 16 lowercase ASCII hex chars via SIMD registers.
     #[inline(always)]
     pub(crate) fn push_hex16(&mut self, val: u64) {
-        self.buf.reserve(16);
-        let old_len = self.buf.len();
-        unsafe {
-            let dst = self.buf.as_mut_ptr().add(old_len) as *mut [u8; 16];
-            format_hex_16(val, &mut *dst);
-            self.buf.set_len(old_len + 16);
-        }
+        let mut tmp = [0u8; 16];
+        format_hex_16(val, &mut tmp);
+        self.push_chunk(&tmp);
     }
 
-    /// Formats and appends a 32-byte digest as 64 lowercase ASCII hex chars via SIMD registers.
     #[inline(always)]
     pub(crate) fn push_hex64(&mut self, digest32: &[u8; 32]) {
-        self.buf.reserve(64);
-        let old_len = self.buf.len();
-        unsafe {
-            let dst = self.buf.as_mut_ptr().add(old_len) as *mut [u8; 64];
-            format_hex64(digest32, &mut *dst);
-            self.buf.set_len(old_len + 64);
-        }
+        let mut tmp = [0u8; 64];
+        format_hex64(digest32, &mut tmp);
+        self.push_chunk(&tmp);
     }
 
-    /// Escapes and appends a runtime string inside `"..."` JSON without heap allocation.
     #[inline]
     pub(crate) fn push_json_escaped_str(&mut self, s: &str) {
         let bytes = s.as_bytes();
@@ -370,7 +332,6 @@ impl<'a> BakedWire<'a> {
         }
     }
 
-    /// Reserves `width` zeroed bytes and returns the start offset for [`Self::patch_bytes_at`].
     #[inline(always)]
     pub(crate) fn alloc_slot(&mut self, width: usize) -> usize {
         let off = self.buf.len();
@@ -378,7 +339,6 @@ impl<'a> BakedWire<'a> {
         off
     }
 
-    /// Overwrites `src.len()` bytes at `offset` in-place via SIMD copy.
     #[inline(always)]
     pub(crate) fn patch_bytes_at(&mut self, offset: usize, src: &[u8]) {
         let end = offset
@@ -388,31 +348,22 @@ impl<'a> BakedWire<'a> {
             end <= self.buf.len(),
             "BakedWire patch_bytes_at out of bounds"
         );
+        // SAFETY: `offset + src.len() <= self.buf.len()` verified above; `src` cannot alias `self.buf`.
         unsafe {
             simd_copy_nonoverlapping(src.as_ptr(), self.buf.as_mut_ptr().add(offset), src.len());
         }
     }
 
-    /// Returns the assembled slice.
-    #[cfg(test)]
-    #[inline(always)]
-    pub(crate) fn as_slice(&self) -> &[u8] {
-        self.buf.as_slice()
-    }
-
-    /// Current assembled byte length.
     #[inline(always)]
     pub(crate) fn len(&self) -> usize {
         self.buf.len()
     }
 }
 
-/// Returns compile-time wire byte length of a PostgreSQL `'Q'` (Simple Query) frame.
 pub(crate) const fn pg_simple_query_len(sql: &str) -> usize {
     1 + 4 + sql.len() + 1
 }
 
-/// Builds a compile-time `const` PostgreSQL `'Q'` (Simple Query) frame array.
 pub(crate) const fn build_pg_simple_query<const N: usize>(sql: &str) -> [u8; N] {
     let mut out = [0u8; N];
     let sql_b = sql.as_bytes();
@@ -432,13 +383,10 @@ pub(crate) const fn build_pg_simple_query<const N: usize>(sql: &str) -> [u8; N] 
     out
 }
 
-/// Returns compile-time wire byte length of a PostgreSQL `'P'` (Parse) + `'S'` (Sync) pair.
 pub(crate) const fn pg_parse_sync_len(sql: &str) -> usize {
-    // 'P' + len(4) + stmt_name("\0") + sql + "\0" + param_types(2) + 'S'(1) + len(4)
     1 + (4 + 1 + sql.len() + 1 + 2) + 5
 }
 
-/// Builds a compile-time `const` PostgreSQL `'P'` (unnamed Parse) + `'S'` (Sync) wire sequence.
 pub(crate) const fn build_pg_parse_sync<const N: usize>(sql: &str) -> [u8; N] {
     let mut out = [0u8; N];
     let sql_b = sql.as_bytes();
@@ -449,16 +397,16 @@ pub(crate) const fn build_pg_parse_sync<const N: usize>(sql: &str) -> [u8; N] {
     out[2] = be[1];
     out[3] = be[2];
     out[4] = be[3];
-    out[5] = 0; // unnamed stmt ""\0
+    out[5] = 0;
     let mut i = 0usize;
     while i < sql_b.len() {
         out[6 + i] = sql_b[i];
         i += 1;
     }
     let off = 6 + sql_b.len();
-    out[off] = 0; // sql terminator \0
-    out[off + 1] = 0; // param_type_count hi
-    out[off + 2] = 0; // param_type_count lo
+    out[off] = 0;
+    out[off + 1] = 0;
+    out[off + 2] = 0;
     out[off + 3] = b'S';
     out[off + 4] = 0;
     out[off + 5] = 0;
@@ -467,21 +415,19 @@ pub(crate) const fn build_pg_parse_sync<const N: usize>(sql: &str) -> [u8; N] {
     out
 }
 
-/// Static 15-byte PostgreSQL Extended Query tail (`'E'` max_rows=0 on unnamed portal + `'S'` Sync).
-pub(crate) const PG_EXECUTE_SYNC_TAIL: [u8; 15] = [
-    b'E', 0, 0, 0, 9, 0, 0, 0, 0, 0, // Execute: len=9, portal=""\0, max_rows=0
-    b'S', 0, 0, 0, 4, // Sync: len=4
-];
+pub(crate) const PG_EXECUTE_SYNC_TAIL: [u8; 15] =
+    [b'E', 0, 0, 0, 9, 0, 0, 0, 0, 0, b'S', 0, 0, 0, 4];
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn test_simd_copy_all_sizes_exact() {
+    fn simd_copy() {
         let src: Vec<u8> = (0..260u16).map(|i| (i % 251) as u8).collect();
         for len in 0..=160 {
             let mut dst = vec![0xAAu8; len + 16];
+            // SAFETY: `src` and `dst` are separate allocations of at least `len` bytes.
             unsafe {
                 simd_copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr(), len);
             }
@@ -494,7 +440,7 @@ mod tests {
     }
 
     #[test]
-    fn test_format_hex64_and_amz_timestamps() {
+    fn format_hex_and_amz() {
         let mut digest = [0u8; 32];
         for (i, b) in digest.iter_mut().enumerate() {
             *b = (i as u8).wrapping_mul(17).wrapping_add(5);
@@ -504,32 +450,33 @@ mod tests {
         let expected: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(std::str::from_utf8(&out).unwrap(), expected);
 
-        // 2026-11-26T12:00:00Z = 1795694400
         let (date, full) = format_amz_timestamps_bytes(1_795_694_400);
         assert_eq!(&date, b"20261126");
         assert_eq!(&full, b"20261126T120000Z");
     }
 
     #[test]
-    fn test_baked_wire_chunks_patch_and_const_pg_frames() {
+    fn baked_wire_and_pg_frames() {
         let mut buf = Vec::new();
-        let mut w = BakedWire::cleared(&mut buf, 128);
-        w.push_chunk(b"{\"pk\":\"");
-        w.push_json_escaped_str("a\"b\\c");
-        w.push_chunk(b"\",\"hash\":\"");
-        let hash_slot = w.alloc_slot(16);
-        w.push_chunk(b"\",\"delta\":");
-        w.push_i64(-42);
-        w.push_chunk(b",\"cnt\":");
-        w.push_u64(987654);
-        w.push_byte(b'}');
+        {
+            let mut w = BakedWire::cleared(&mut buf, 128);
+            w.push_chunk(b"{\"pk\":\"");
+            w.push_json_escaped_str("a\"b\\c");
+            w.push_chunk(b"\",\"hash\":\"");
+            let hash_slot = w.alloc_slot(16);
+            w.push_chunk(b"\",\"delta\":");
+            w.push_i64(-42);
+            w.push_chunk(b",\"cnt\":");
+            w.push_u64(987654);
+            w.push_byte(b'}');
 
-        let mut hex = [0u8; 16];
-        format_hex_16(0x0123_4567_89ab_cdef, &mut hex);
-        w.patch_bytes_at(hash_slot, &hex);
+            let mut hex = [0u8; 16];
+            format_hex_16(0x0123_4567_89ab_cdef, &mut hex);
+            w.patch_bytes_at(hash_slot, &hex);
+        }
 
         assert_eq!(
-            std::str::from_utf8(w.as_slice()).unwrap(),
+            std::str::from_utf8(&buf).unwrap(),
             r#"{"pk":"a\"b\\c","hash":"0123456789abcdef","delta":-42,"cnt":987654}"#
         );
 

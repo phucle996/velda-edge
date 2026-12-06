@@ -1,12 +1,3 @@
-//! AWS ElastiCache (`velda-etp::aws_elasticache`) IAM-authenticated ETP supporting
-//! `standalone` and `cluster` topologies.
-//!
-//! ```text
-//!   AwsElastiCacheEtpConfig (AWS IAM Auth only; static password rejected)
-//!     ├─► Standalone(Arc<AwsElastiCacheNodePool>)
-//!     └─► Cluster(Arc<AwsElastiCacheClusterPool>)
-//! ```
-
 pub mod config;
 pub mod lease;
 pub mod pool;

@@ -1,12 +1,3 @@
-//! MySQL Transaction + Prepared Statement non-negative micro-quota lease (`client.rs`).
-//!
-//! ```text
-//!   flush_batch(&etp, slots, batch, batch_i64)
-//!     PREPARE SELECT remaining ... WHERE k = ? FOR UPDATE
-//!     PREPARE UPDATE ... SET remaining = remaining - ?, updated_at = ? WHERE k = ?
-//!     For each key: START TRANSACTION -> EXECUTE select -> if rem > 0 EXECUTE update + COMMIT else ROLLBACK
-//! ```
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;

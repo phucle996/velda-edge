@@ -1,56 +1,37 @@
-//! W3C TraceContext Request ID Generator & Thread-Local Entropy Pool (`velda_core::request_id`).
-//!
-//! ```text
-//! ┌───────────────────────────────────┬───────────────────────────────────┐
-//! │ Timestamp (High 64 bits)          │ Entropy / Sequence (Low 64 bits)  │
-//! │ Unix Epoch Nanoseconds (Hex 0..16)│ SplitMix64 [WorkerId ^ SeqCounter]│
-//! └───────────────────────────────────┴───────────────────────────────────┘
-//!
-//!   Ingress Intake ──► clock::now_unix_nanos() ──┐
-//!                                                ▼
-//!   Thread-Local Entropy Pool ──► Pop Token ──► Assemble u128 ID & HeaderValue
-//! ```
-
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU16, Ordering};
 
 use http::HeaderValue;
 
-/// Returns the high 64 bits Unix Epoch timestamp in nanoseconds from a 128-bit request ID.
+const ID_POOL_CAPACITY: usize = 64;
+const ID_POOL_LOW_WATERMARK: usize = 16;
+
 #[inline(always)]
 pub const fn timestamp_nanos(id: u128) -> u64 {
     (id >> 64) as u64
 }
 
-/// Returns the high 64 bits Unix Epoch timestamp in seconds from a 128-bit request ID.
 #[inline(always)]
 pub const fn timestamp_secs(id: u128) -> u64 {
     ((id >> 64) as u64) / 1_000_000_000
 }
 
-/// Returns the low 64 bits (Worker ID + Monotonic Sequence Entropy) from a 128-bit request ID.
 #[inline(always)]
 pub const fn entropy(id: u128) -> u64 {
     id as u64
 }
 
-/// Formats a 128-bit request ID as a canonical 32-character lowercase hex byte array.
 #[inline(always)]
 pub fn to_hex_bytes(id: u128) -> [u8; 32] {
     format_hex32_bytes(timestamp_nanos(id), entropy(id))
 }
-
-/// Maximum number of pre-generated entropy tokens cached in the thread-local pool.
-pub const ID_POOL_CAPACITY: usize = 64;
-
-/// Low watermark threshold. When available tokens fall below this count, a batch refill is triggered.
-pub const ID_POOL_LOW_WATERMARK: usize = 16;
 
 #[cfg(target_arch = "x86_64")]
 #[inline]
 fn format_hex_16_simd(val: u64, out: &mut [u8; 16]) {
     use core::arch::x86_64::*;
     let be = val.to_be_bytes();
+    // SAFETY: SSE2 is baseline on x86_64; `be` is 8 readable bytes and `out` is 16 writable bytes.
     unsafe {
         let bytes = _mm_loadl_epi64(be.as_ptr() as *const __m128i);
         let mask_0f = _mm_set1_epi8(0x0f);
@@ -72,6 +53,7 @@ fn format_hex_16_simd(val: u64, out: &mut [u8; 16]) {
 fn format_hex_16_simd(val: u64, out: &mut [u8; 16]) {
     use core::arch::aarch64::*;
     let be = val.to_be_bytes();
+    // SAFETY: NEON is baseline on aarch64; `be` is 8 readable bytes and `out` is 16 writable bytes.
     unsafe {
         let bytes = vld1_u8(be.as_ptr());
         let hi = vshr_n_u8(bytes, 4);
@@ -103,7 +85,6 @@ fn format_hex_16_swar(val: u64, out: &mut [u8; 16]) {
     out[8..16].copy_from_slice(&lo_ascii.to_ne_bytes());
 }
 
-/// Encodes a 64-bit unsigned integer into 16 lowercase hex ASCII bytes.
 #[inline(always)]
 pub fn format_hex_16(val: u64, out: &mut [u8; 16]) {
     #[cfg(target_arch = "x86_64")]
@@ -120,7 +101,6 @@ pub fn format_hex_16(val: u64, out: &mut [u8; 16]) {
     }
 }
 
-/// Formats a 128-bit RequestId (`(high_64, low_64)`) into an exact 32-character lowercase hex string.
 #[inline(always)]
 pub fn format_hex32_bytes(hi: u64, lo: u64) -> [u8; 32] {
     let mut out = [0u8; 32];
@@ -129,26 +109,20 @@ pub fn format_hex32_bytes(hi: u64, lo: u64) -> [u8; 32] {
     out
 }
 
-/// Appends a 128-bit RequestId as exactly 32 lowercase hex characters into `buf`.
 #[inline(always)]
 pub fn fast_write_hex32(buf: &mut Vec<u8>, hi: u64, lo: u64) {
     let bytes = format_hex32_bytes(hi, lo);
     buf.extend_from_slice(&bytes);
 }
 
-/// Stamps a 128-bit RequestId into a pre-allocated template slice at `offset`.
 #[inline(always)]
 pub fn stamp_hex32_at(slice: &mut [u8], offset: usize, hi: u64, lo: u64) {
     let hex = format_hex32_bytes(hi, lo);
-    debug_assert!(offset + 32 <= slice.len());
-    unsafe {
-        core::ptr::copy_nonoverlapping(hex.as_ptr(), slice.as_mut_ptr().add(offset), 32);
-    }
+    slice[offset..offset + 32].copy_from_slice(&hex);
 }
 
-/// 64-bit bijective entropy mixer (SplitMix64) combining worker ID and sequence counter.
 #[inline(always)]
-pub fn mix_entropy(worker_id: u16, seq: u64) -> u64 {
+fn mix_entropy(worker_id: u16, seq: u64) -> u64 {
     let w = ((worker_id as u64) ^ 0x517c_c1b7_2722_0a95).rotate_left(17);
     let mut z = seq.wrapping_add(w).wrapping_add(0x9e37_79b9_7f4a_7c15);
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -156,25 +130,20 @@ pub fn mix_entropy(worker_id: u16, seq: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// Pre-generated entropy suffix token held in the thread-local pool.
-///
-/// Contains entropy and its pre-formatted 16-character lowercase hex ASCII string.
-/// Completely independent of time: tokens never expire or rot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EntropyToken {
-    pub entropy: u64,
-    pub suffix_hex: [u8; 16],
+struct EntropyToken {
+    entropy: u64,
+    suffix_hex: [u8; 16],
 }
 
 impl EntropyToken {
-    pub const ZERO: Self = Self {
+    const ZERO: Self = Self {
         entropy: 0,
         suffix_hex: *b"0000000000000000",
     };
 }
 
-/// Thread-local pool for pre-generating entropy suffix tokens.
-pub struct RequestIdPool {
+struct RequestIdPool {
     worker_id: u16,
     sequence: u64,
     count: usize,
@@ -182,8 +151,7 @@ pub struct RequestIdPool {
 }
 
 impl RequestIdPool {
-    /// Creates a new `RequestIdPool` bound to a specific worker thread.
-    pub fn new(worker_id: u16) -> Self {
+    fn new(worker_id: u16) -> Self {
         let mut pool = Self {
             worker_id,
             sequence: 0,
@@ -194,7 +162,6 @@ impl RequestIdPool {
         pool
     }
 
-    /// Batch refills pre-computed entropy tokens up to [`ID_POOL_CAPACITY`].
     #[inline]
     fn refill(&mut self) {
         while self.count < ID_POOL_CAPACITY {
@@ -211,9 +178,8 @@ impl RequestIdPool {
         }
     }
 
-    /// Retrieves the next Request ID (`u128`) assembled with the given ingress timestamp in nanoseconds.
     #[inline]
-    pub fn next_id(&mut self, ingress_nanos: u64) -> (u128, HeaderValue) {
+    fn next_id(&mut self, ingress_nanos: u64) -> (u128, HeaderValue) {
         if self.count < ID_POOL_LOW_WATERMARK {
             self.refill();
         }
@@ -232,12 +198,6 @@ impl RequestIdPool {
 
         (request_id, header_value)
     }
-
-    /// Returns the current number of cached tokens in the pool.
-    #[inline(always)]
-    pub fn available(&self) -> usize {
-        self.count
-    }
 }
 
 static NEXT_WORKER_ID: AtomicU16 = AtomicU16::new(1);
@@ -248,8 +208,6 @@ thread_local! {
     );
 }
 
-/// Generates the next unique W3C-compliant Request ID (`u128`) and its HTTP [`HeaderValue`]
-/// using the supplied ingress hardware timestamp in nanoseconds.
 #[inline(always)]
 pub fn next_request_id(ingress_nanos: u64) -> (u128, HeaderValue) {
     LOCAL_POOL.with(|pool| pool.borrow_mut().next_id(ingress_nanos))
@@ -278,7 +236,7 @@ mod tests {
     #[test]
     fn pool_refill() {
         let mut pool = RequestIdPool::new(42);
-        assert_eq!(pool.available(), ID_POOL_CAPACITY);
+        assert_eq!(pool.count, ID_POOL_CAPACITY);
 
         for _ in 0..50 {
             let (req_id, header_val) = pool.next_id(1_710_000_000_123_456_789);
@@ -288,7 +246,7 @@ mod tests {
             assert_eq!(hex.as_bytes(), header_val.as_bytes());
         }
 
-        assert!(pool.available() >= ID_POOL_LOW_WATERMARK);
+        assert!(pool.count >= ID_POOL_LOW_WATERMARK);
     }
 
     #[test]
@@ -331,12 +289,14 @@ mod tests {
             h.join().unwrap();
         }
 
-        let total = generated_ids.lock().unwrap().len();
-        assert_eq!(total, THREADS * IDS_PER_THREAD);
+        assert_eq!(
+            generated_ids.lock().unwrap().len(),
+            THREADS * IDS_PER_THREAD
+        );
     }
 
     #[test]
-    fn test_format_hex32_bytes() {
+    fn format_hex32() {
         let hi = 0x4bf9_2f35_77b3_4da6_u64;
         let lo = 0xa3ce_929d_0e0e_4736_u64;
         let bytes = format_hex32_bytes(hi, lo);

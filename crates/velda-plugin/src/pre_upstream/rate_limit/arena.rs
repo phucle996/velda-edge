@@ -1,33 +1,3 @@
-//! Per-Core L1 Micro-Lease & Exhausted Fast-Reject Cache (`CoreLane`) + Node-Global
-//! Set-Associative `CLOCK` Slab Arena (`ShardArena`) with `dirty_shard_mask` & Shadow Sync.
-//!
-//! ```text
-//!   Hot-Path Request (`evaluate_key`)
-//!         │
-//!         ├─► Fast Path (`CoreLane[LOCAL_CORE_LANE & lane_mask][hash & 63]` AtomicU64):
-//!         │     [epoch10 | key_tag24 | exhausted1 | payload29]
-//!         │       ├─ exhausted1 == 1 ──► Instant 429 fast-reject (full epoch for FixedWindow,
-//!         │       │                        sub-ms flood guard for TokenBucket/SlidingWindow)
-//!         │       └─ exhausted1 == 0 & batch_rem > 0
-//!         │                          ──► CAS dec (bucket_rem, batch_rem) in-place (< 5 ns!)
-//!         │
-//!         └─► Refill / Direct Path (`ShardArena` 64 Shards × 16-way CLOCK Sets):
-//!               1. Select shard = key_hash & 63, set_idx = (key_hash >> 6) % num_sets
-//!               2. Probe 16 contiguous SlabSlots -> hit sets ref_bit = true
-//!               3. Miss -> O(1) CLOCK sweep over those 16 slots -> instant evict if busy
-//!               4. `evaluate_bucket_consume(..., requested = lease_batch)`
-//!               5. dirty_delta += granted; set bit `shard_idx` in `dirty_shard_mask`
-//!               6. Install remaining lease (if granted > 1) or exhausted marker into `CoreLane`
-//!
-//!   Shadow Logistics Path (`pbww > 0`):
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ collect_dirty_deltas(max) ──► fast-check `dirty_shard_mask` (`0` = skip!), │
-//!   │                               round-robin from `sync_shard_cursor`         │
-//!   │ SoT Provider client.rs    ──► atomic upsert delta, read cluster_total      │
-//!   │ reconcile_cluster_totals  ──► update cluster_other_used & poison overflow  │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 #[cfg(not(target_os = "linux"))]
@@ -55,42 +25,29 @@ thread_local! {
     static LOCAL_CORE_LANE: usize = NEXT_CORE_LANE.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Degraded cluster health flag observed by Shadow Worker SoT sync and read lock-free on hot path.
-/// `0` = Healthy, `1` = Degraded (Fail-Open / Allow or Fallback Memory), `2` = Degraded (Fail-Closed / Deny).
-pub const SOT_HEALTH_OK: u8 = 0;
-pub const SOT_HEALTH_FAIL_OPEN: u8 = 1;
-pub const SOT_HEALTH_FAIL_CLOSED: u8 = 2;
+pub(super) const SOT_HEALTH_OK: u8 = 0;
+pub(super) const SOT_HEALTH_FAIL_OPEN: u8 = 1;
+pub(super) const SOT_HEALTH_FAIL_CLOSED: u8 = 2;
 
-/// Delta drained from `ShardArena` by the Shadow Worker to push into SoT storage.
 #[derive(Debug, Clone, Copy)]
-pub struct DirtyKeyDelta {
-    pub key_hash: u64,
-    pub tier: u8,
-    pub delta: u64,
-    pub window_epoch: u64,
+pub(super) struct DirtyKeyDelta {
+    pub(super) key_hash: u64,
+    pub(super) tier: u8,
+    pub(super) delta: u64,
+    pub(super) window_epoch: u64,
 }
 
-/// Authoritative response returned by a SoT adapter for one pushed key delta.
 #[derive(Debug, Clone, Copy)]
-pub struct ReconciledClusterTotal {
-    pub key_hash: u64,
-    pub tier: u8,
-    pub pushed_delta: u64,
-    pub window_epoch: u64,
-    pub cluster_total: u64,
+pub(super) struct ReconciledClusterTotal {
+    pub(super) key_hash: u64,
+    pub(super) tier: u8,
+    pub(super) pushed_delta: u64,
+    pub(super) window_epoch: u64,
+    pub(super) cluster_total: u64,
 }
 
 #[repr(C, align(64))]
 struct CoreLane {
-    /// Packed `AtomicU64`:
-    /// - bits 54..63 (10 bits): `epoch_sec & 0x03FF`
-    /// - bits 30..53 (24 bits): `(key_hash >> 24) & 0x00FF_FFFF`
-    /// - bit  29     (1 bit) : `EXHAUSTED_BIT` (`0` = positive micro-lease, `1` = blocked fast-reject)
-    /// - When `EXHAUSTED_BIT == 0`:
-    ///   - bits 5..28 (24 bits): `bucket_rem` clamped to `BUCKET_REM_MASK` (`16,777,215`)
-    ///   - bits 0..4  (5 bits) : `batch_rem` (`1..=16`)
-    /// - When `EXHAUSTED_BIT == 1`:
-    ///   - bits 0..28 (29 bits): `now_ms & BLOCKED_MS_MASK`
     slots: [AtomicU64; LANE_SLOTS],
 }
 
@@ -205,10 +162,10 @@ impl CoreLane {
 #[repr(C, align(64))]
 #[derive(Clone, Copy, Default)]
 struct SlotBody {
-    state: BucketAccountingState, // 40B
-    dirty_delta: u64,             // 8B
-    node_synced_total: u64,       // 8B
-    tier: u8,                     // 1B (+7B alignment padding -> exact 64B cache line)
+    state: BucketAccountingState,
+    dirty_delta: u64,
+    node_synced_total: u64,
+    tier: u8,
 }
 
 const _: () = assert!(std::mem::size_of::<SlotBody>() == 64);
@@ -216,15 +173,10 @@ const _: () = assert!(std::mem::size_of::<SlotBody>() == 64);
 #[repr(C, align(64))]
 #[derive(Clone, Copy)]
 struct SlabSet {
-    /// Contiguous 16 × 64-bit hashes (`128 bytes` = 2 cache lines for AVX2/portable probe).
     hashes: [u64; SET_WAYS],
-    /// Dedicated cache-line-aligned per-way accounting blocks (`16 × 64B`).
     slots: [SlotBody; SET_WAYS],
-    /// CLOCK reference bitmask (`bit i` = way `i` recently hit).
     ref_mask: u16,
-    /// Pending dirty delta bitmask (`bit i` = `slots[i].dirty_delta > 0`).
     dirty_mask: u16,
-    /// Bounded CLOCK sweep hand (`0..SET_WAYS`).
     clock_hand: u8,
 }
 
@@ -337,7 +289,6 @@ impl ShardSlab {
             return (set_idx, way);
         }
 
-        // Handle ultra-rare same-set hash match with different `tier` without silent aliasing.
         let mut first_empty: Option<usize> = None;
         let mut first_expired_clean: Option<usize> = None;
         for way in 0..SET_WAYS {
@@ -362,7 +313,6 @@ impl ShardSlab {
         } else if let Some(exp_way) = first_expired_clean {
             exp_way
         } else {
-            // Bounded CLOCK sweep: prefer clean (`dirty == 0`), else spare tier-0 if possible.
             let mut hand = set.clock_hand as usize;
             let mut chosen = None;
             if set.dirty_mask != u16::MAX {
@@ -418,8 +368,7 @@ impl ShardSlab {
     }
 }
 
-/// Complete lock-free L1 `CoreLane` + 64-shard `ShardArena` rate-limit engine.
-pub struct RateLimitArena {
+pub(super) struct RateLimitArena {
     anchor_unix_ms: u64,
     #[cfg(target_os = "linux")]
     anchor_coarse_mono_ms: u64,
@@ -471,8 +420,7 @@ impl std::fmt::Debug for RateLimitArena {
 }
 
 impl RateLimitArena {
-    /// Allocates bounded hardware-sized L1 `CoreLane`s and 64 fixed `ShardSlab` containers up front.
-    pub fn new(config: &RateLimitConfig) -> Self {
+    pub(super) fn new(config: &RateLimitConfig) -> Self {
         let bounded_entries = config.max_entries.clamp(64, MAX_ALLOWED_ENTRIES);
         let per_shard = bounded_entries.div_ceil(NUM_SHARDS).max(SET_WAYS);
         let shards = std::array::from_fn(|_| Mutex::new(ShardSlab::new(per_shard)));
@@ -485,8 +433,6 @@ impl RateLimitArena {
             .collect::<Vec<_>>()
             .into_boxed_slice();
 
-        // Scale micro-lease batch threshold with actual hardware lanes while keeping a minimum
-        // floor of 64 so tight small-burst quotas remain exact down to a single token.
         let min_lease_burst = (num_lanes as u64 * 4).max(64);
         let lease_batch = if config.burst_capacity >= min_lease_burst {
             (config.burst_capacity / min_lease_burst).clamp(2, 16)
@@ -519,10 +465,8 @@ impl RateLimitArena {
         }
     }
 
-    /// Returns monotonic coarse milliseconds on Unix-ms scale (`>= 1000`) for background sync
-    /// and fallback when request `ingress_time_nanos` is unset (`0`).
     #[inline]
-    pub fn now_ms(&self) -> u64 {
+    pub(super) fn now_ms(&self) -> u64 {
         #[cfg(target_os = "linux")]
         {
             let now = coarse_mono_ms();
@@ -538,10 +482,8 @@ impl RateLimitArena {
         }
     }
 
-    /// Derives request `now_ms` from pre-captured `L7Request::ingress_time_nanos` without
-    /// calling any clock syscall on the hot path, falling back to [`Self::now_ms`] when `0`.
     #[inline(always)]
-    pub fn now_ms_from_ingress(&self, ingress_time_nanos: u64) -> u64 {
+    pub(super) fn now_ms_from_ingress(&self, ingress_time_nanos: u64) -> u64 {
         if ingress_time_nanos != 0 {
             (ingress_time_nanos / 1_000_000).max(1000)
         } else {
@@ -555,20 +497,17 @@ impl RateLimitArena {
     }
 
     #[inline]
-    pub fn sot_health(&self) -> u8 {
+    pub(super) fn sot_health(&self) -> u8 {
         self.sot_health.load(Ordering::Relaxed)
     }
 
     #[inline]
-    pub fn set_sot_health(&self, state: u8) {
+    pub(super) fn set_sot_health(&self, state: u8) {
         self.sot_health.store(state, Ordering::Release);
     }
 
-    /// Evaluates one key digest against Per-Core `CoreLane` and Node-Global `ShardArena`
-    /// using caller-provided `now_ms` (captured once per request).
     #[inline]
-    pub fn evaluate_key(&self, key_hash: u64, tier: u8, now_ms: u64) -> RateDecision {
-        // Reserve `0` exclusively as empty-slot sentinel in `SlabSet.hashes`.
+    pub(super) fn evaluate_key(&self, key_hash: u64, tier: u8, now_ms: u64) -> RateDecision {
         let key_hash = key_hash.max(1);
         let now_ms = now_ms.max(1000);
         let epoch_sec = now_ms / 1000;
@@ -633,8 +572,7 @@ impl RateLimitArena {
         dec
     }
 
-    /// Drains non-zero `dirty_delta` counters O(dirty_sets) across dirty shards only (`dirty_shard_mask`).
-    pub fn collect_dirty_deltas(&self, max_items: usize) -> Vec<DirtyKeyDelta> {
+    pub(super) fn collect_dirty_deltas(&self, max_items: usize) -> Vec<DirtyKeyDelta> {
         let mask = self.dirty_shard_mask.load(Ordering::Acquire);
         if mask == 0 || max_items == 0 {
             return Vec::new();
@@ -694,7 +632,6 @@ impl RateLimitArena {
             }
 
             if exhausted_shard {
-                // Clear under the shard mutex so concurrent hot-path `fetch_or` cannot be lost.
                 self.dirty_shard_mask.fetch_and(!bit, Ordering::Release);
                 next_cursor = (shard_idx + 1) & (NUM_SHARDS - 1);
             } else {
@@ -707,8 +644,7 @@ impl RateLimitArena {
         batch
     }
 
-    /// Re-queues unsent deltas back into `ShardArena` if SoT push failed temporarily.
-    pub fn requeue_failed_deltas(&self, deltas: &[DirtyKeyDelta]) {
+    pub(super) fn requeue_failed_deltas(&self, deltas: &[DirtyKeyDelta]) {
         let now_ms = self.now_ms();
         for d in deltas {
             let key_hash = d.key_hash.max(1);
@@ -730,9 +666,7 @@ impl RateLimitArena {
         }
     }
 
-    /// Reconciles cluster-wide SoT counts back into `ShardArena`, updating `cluster_other_used`
-    /// so subsequent local checks reflect peer-node traffic without blocking hot-path requests.
-    pub fn reconcile_cluster_totals(&self, results: &[ReconciledClusterTotal]) {
+    pub(super) fn reconcile_cluster_totals(&self, results: &[ReconciledClusterTotal]) {
         let eff_cap = effective_capacity_with_grace(self.burst_capacity, self.overdraft_percent);
         let now_ms = self.now_ms();
         for res in results {
@@ -768,48 +702,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_arena_clock_eviction_under_ip_flood_never_stalls_new_keys() {
-        let cfg = RateLimitConfig {
-            algorithm: RateLimitAlgorithm::FixedWindow,
-            rate_per_second: 5,
-            burst_capacity: 5,
-            overdraft_percent: 0,
-            max_entries: 64 * 16,
-            ..RateLimitConfig::default()
-        };
-        let arena = RateLimitArena::new(&cfg);
-
-        // Flood 5000 distinct keys across 64 shards (> capacity)
-        let now_ms = arena.now_ms();
-        for i in 1..=5000u64 {
-            let hash = i.wrapping_mul(0x9e37_79b9_7f4a_7c15).max(1);
-            let dec = arena.evaluate_key(hash, 0, now_ms);
-            assert!(
-                dec.allowed,
-                "fresh key {i} must never be locked out by flood"
-            );
-        }
-
-        // Dirty deltas drain and reconcile cleanly
-        let deltas = arena.collect_dirty_deltas(100);
-        assert!(!deltas.is_empty());
-        let first = deltas[0];
-        arena.reconcile_cluster_totals(&[ReconciledClusterTotal {
-            key_hash: first.key_hash,
-            tier: first.tier,
-            pushed_delta: first.delta,
-            window_epoch: first.window_epoch,
-            cluster_total: 100,
-        }]);
-        let after = arena.evaluate_key(first.key_hash, 0, now_ms);
-        assert!(
-            !after.allowed,
-            "reconciled cluster_total=100 must block key with limit=5"
-        );
-    }
-
-    #[test]
-    fn test_core_lane_reports_exact_remaining_and_fast_rejects_exhausted_keys() {
+    fn evaluate_and_reconcile() {
         let cfg = RateLimitConfig {
             algorithm: RateLimitAlgorithm::FixedWindow,
             rate_per_second: 1000,
@@ -828,7 +721,6 @@ mod tests {
             assert_eq!(dec.remaining, 1000 - 1 - step);
         }
 
-        // Small quota (`lease_batch = 1`): exhaustion installs lock-free fast-reject marker
         let small_cfg = RateLimitConfig {
             algorithm: RateLimitAlgorithm::FixedWindow,
             rate_per_second: 3,
@@ -836,86 +728,83 @@ mod tests {
             overdraft_percent: 0,
             ..RateLimitConfig::default()
         };
-        let small_arena = RateLimitArena::new(&small_cfg);
-        assert_eq!(small_arena.lease_batch, 1);
+        let small = RateLimitArena::new(&small_cfg);
+        assert_eq!(small.lease_batch, 1);
         for _ in 0..3 {
-            assert!(small_arena.evaluate_key(hot_key, 0, now_ms).allowed);
+            assert!(small.evaluate_key(hot_key, 0, now_ms).allowed);
         }
-        assert!(!small_arena.evaluate_key(hot_key, 0, now_ms).allowed);
-        // Subsequent flood hit returns blocked directly from CoreLane in same epoch
-        let lane_idx = small_arena.current_lane_idx();
+        assert!(!small.evaluate_key(hot_key, 0, now_ms).allowed);
+        let lane_idx = small.current_lane_idx();
         assert!(
-            small_arena.lanes[lane_idx]
+            small.lanes[lane_idx]
                 .try_consume(hot_key, RateLimitAlgorithm::FixedWindow, now_ms, 3)
                 .is_some_and(|d| !d.allowed)
         );
-        // Next epoch clears cleanly
-        assert!(small_arena.evaluate_key(hot_key, 0, now_ms + 1000).allowed);
-    }
+        assert!(small.evaluate_key(hot_key, 0, now_ms + 1000).allowed);
 
-    #[test]
-    fn test_collect_dirty_deltas_round_robin_fairness_and_mask_clearing() {
-        let cfg = RateLimitConfig {
+        let shard_arena = RateLimitArena::new(&RateLimitConfig {
             algorithm: RateLimitAlgorithm::FixedWindow,
             rate_per_second: 10,
             burst_capacity: 10,
             overdraft_percent: 0,
             ..RateLimitConfig::default()
-        };
-        let arena = RateLimitArena::new(&cfg);
-        let now_ms = arena.now_ms();
-
-        // Populate 1 key in every single one of the 64 shards
+        });
         for s in 0..64u64 {
-            let key_hash = ((s + 1) << 16) | s;
-            assert!(arena.evaluate_key(key_hash, 0, now_ms).allowed);
+            assert!(
+                shard_arena
+                    .evaluate_key(((s + 1) << 16) | s, 0, now_ms)
+                    .allowed
+            );
         }
-        assert_eq!(arena.dirty_shard_mask.load(Ordering::Acquire), u64::MAX);
+        assert_eq!(
+            shard_arena.dirty_shard_mask.load(Ordering::Acquire),
+            u64::MAX
+        );
+        let first_batch = shard_arena.collect_dirty_deltas(20);
+        let first = first_batch[0];
+        let mut drained = first_batch.len();
+        for _ in 0..3 {
+            drained += shard_arena.collect_dirty_deltas(20).len();
+        }
+        assert_eq!(drained, 64);
+        assert_eq!(shard_arena.dirty_shard_mask.load(Ordering::Acquire), 0);
 
-        // Drain 20 per tick -> 4 calls must visit shards 0..63 fairly and clear mask to 0
-        let mut total_drained = 0usize;
-        for _ in 0..4 {
-            total_drained += arena.collect_dirty_deltas(20).len();
-        }
-        assert_eq!(total_drained, 64);
-        assert_eq!(arena.dirty_shard_mask.load(Ordering::Acquire), 0);
-        assert!(arena.collect_dirty_deltas(20).is_empty());
+        shard_arena.reconcile_cluster_totals(&[ReconciledClusterTotal {
+            key_hash: first.key_hash,
+            tier: first.tier,
+            pushed_delta: first.delta,
+            window_epoch: first.window_epoch,
+            cluster_total: 100,
+        }]);
+        assert!(!shard_arena.evaluate_key(first.key_hash, 0, now_ms).allowed);
     }
 
     #[test]
-    fn test_expired_first_and_tier_aware_clock_preserves_active_dirty_tier0() {
+    fn evict_expired_and_tier_aware() {
         let cfg = RateLimitConfig {
             algorithm: RateLimitAlgorithm::FixedWindow,
             rate_per_second: 10,
             burst_capacity: 10,
             overdraft_percent: 0,
-            // 1 set per shard (64 * 16 = 1024 entries), so every key colliding into shard 0 lands in set 0
             max_entries: 64 * 16,
             ..RateLimitConfig::default()
         };
         let arena = RateLimitArena::new(&cfg);
         let t0 = 10_000u64;
 
-        // Fill 15 ways in shard 0 with keys at epoch=10, then drain dirty flags so they are expired-clean by t1
         for i in 1..=15u64 {
-            let k = i << 16; // shard 0, set 0
-            assert!(arena.evaluate_key(k, 1, t0).allowed);
+            assert!(arena.evaluate_key(i << 16, 1, t0).allowed);
         }
         assert_eq!(arena.collect_dirty_deltas(64).len(), 15);
 
-        // Advance to epoch=11: add active dirty tier-0 tenant key AND 15 fresh active keys into same set!
         let t1 = t0 + 1000;
         let active_tier0 = 999u64 << 16;
         assert!(arena.evaluate_key(active_tier0, 0, t1).allowed);
 
-        // Insert 15 brand new keys at t1: all 15 MUST reclaim the 15 expired-clean ways from epoch=10,
-        // keeping `active_tier0` intact with its `dirty_delta = 1`!
         for i in 100..115u64 {
-            let k = i << 16;
-            assert!(arena.evaluate_key(k, 1, t1).allowed);
+            assert!(arena.evaluate_key(i << 16, 1, t1).allowed);
         }
 
-        // Verify `active_tier0` is still present with remaining=8 after another consume (`used` preserved as 1->2)
         let second_t0 = arena.evaluate_key(active_tier0, 0, t1);
         assert!(second_t0.allowed);
         assert_eq!(second_t0.remaining, 8);

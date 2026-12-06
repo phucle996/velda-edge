@@ -1,10 +1,3 @@
-//! Multi-threaded Concurrency & Scalability Benchmark Suite for velda-discovery.
-//!
-//! Stages:
-//! 1. Multicore Concurrency Scaling (1 .. 64 Workers Cache Read Contention)
-//! 2. Concurrent EndpointSet Lock-Free Read during Background Refresh (ArcSwap contention)
-//! 3. Concurrent Singleflight Deduplication Under Cache Stampede (100 concurrent workers)
-
 mod common;
 
 use std::sync::Arc;
@@ -15,10 +8,6 @@ use common::{BenchDnsTransport, format_duration};
 use velda_discovery::{
     Discovery, DnsCache, DnsResolverProvider, Endpoint, HostsFileSource, StaticServerProvider,
 };
-
-// ============================================================================
-// Stage 1: Multicore Concurrency Scaling (1 .. 64 Workers)
-// ============================================================================
 
 fn bench_multicore_cache_scaling() {
     println!("### 1. Multicore Cache Concurrency Scaling (1 .. 64 Workers)\n");
@@ -74,10 +63,6 @@ fn bench_multicore_cache_scaling() {
     println!();
 }
 
-// ============================================================================
-// Stage 2: EndpointSet Lock-Free Read during Background Refresh
-// ============================================================================
-
 fn bench_concurrent_endpoint_set_readers_during_writer() {
     println!("### 2. Lock-Free EndpointSet Readers During Background Refresh\n");
 
@@ -93,7 +78,6 @@ fn bench_concurrent_endpoint_set_readers_during_writer() {
     let read_ops = Arc::new(AtomicU64::new(0));
     let write_ops = Arc::new(AtomicU64::new(0));
 
-    // Spawn readers
     let mut reader_handles = Vec::with_capacity(num_readers);
     for _ in 0..num_readers {
         let disc_clone = Arc::clone(&discovery);
@@ -111,7 +95,6 @@ fn bench_concurrent_endpoint_set_readers_during_writer() {
         }));
     }
 
-    // Spawn background refresh writer
     let disc_writer = Arc::clone(&discovery);
     let run_writer = Arc::clone(&running);
     let writes_clone = Arc::clone(&write_ops);
@@ -127,7 +110,7 @@ fn bench_concurrent_endpoint_set_readers_during_writer() {
             };
             toggle = !toggle;
             disc_writer.update_endpoints(new_eps, count);
-            std::thread::sleep(Duration::from_micros(200)); // Refresh interval
+            std::thread::sleep(Duration::from_micros(200));
             count += 1;
         }
         writes_clone.store(count, Ordering::Relaxed);
@@ -158,10 +141,6 @@ fn bench_concurrent_endpoint_set_readers_during_writer() {
         "\n> Verification: Readers experience zero lock contention while background updates occur.\n"
     );
 }
-
-// ============================================================================
-// Stage 3: Concurrent Singleflight Coalescing
-// ============================================================================
 
 fn bench_concurrent_singleflight_coalescing() {
     println!("### 3. Concurrent Singleflight Query Deduplication (Stampede Defense)\n");

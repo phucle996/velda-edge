@@ -1,11 +1,3 @@
-//! DragonflyDB RESP2 wire codec & conservation math (`codec.rs`) for `openai_token_quota`.
-//!
-//! ```text
-//!   encode_decrby_batch() / encode_incrby_refunds() -> RESP2 arrays
-//!   read_expected_replies()                         -> Vec<LeaseLineReply>
-//!   compute_lease_and_refund(after, batch)          -> (leased, refund)
-//! ```
-
 use std::io::ErrorKind;
 use std::time::Duration;
 

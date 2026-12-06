@@ -1,12 +1,3 @@
-//! Self-Contained AWS Secrets Manager Fetcher (`jwt_auth::providers::aws_secrets_manager`).
-//!
-//! ```text
-//!   AwsSecretsManagerEtp::acquire() ──► StreamLease
-//!         ├─► SigV4 POST / (X-Amz-Target: secretsmanager.GetSecretValue)
-//!         ├─► Read HTTP/1.1 response cleanly
-//!         └─► Unwrap SecretString / SecretBinary -> extract (kid, alg, VerifierKey)
-//! ```
-
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -22,8 +13,7 @@ use crate::error::PluginError;
 
 const MAX_RESP_BYTES: usize = 1024 * 1024;
 
-/// Executes the complete AWS Secrets Manager `GetSecretValue` request end-to-end.
-pub async fn fetch_keys(
+pub(super) async fn fetch_keys(
     aws: &AwsSecretsManagerEtp,
     secret_id_opt: Option<&str>,
     default_alg: Option<JwtAlgorithm>,

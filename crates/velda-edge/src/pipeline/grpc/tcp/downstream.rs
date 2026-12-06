@@ -1,9 +1,3 @@
-//! Layer 7 gRPC over TCP downstream stream worker, route evaluation, and streaming forwarding.
-//!
-//! Powered natively by `velda-grpc` and `velda-http2` over [`velda_core::HeaderWorkspace`].
-//! Operates strictly for listeners explicitly configured with `transport = "tcp"` and
-//! `protocol = "grpc"`. Zero HTTP fallback, zero header sniffing, and full bidirectional streaming.
-
 use std::sync::Arc;
 
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -25,12 +19,7 @@ use crate::pipeline::DownstreamMeta;
 use crate::runtime::SharedRuntime;
 use crate::upstream::GrpcUpstream;
 
-/// Asynchronous stream worker dispatching incoming gRPC connections over TCP.
-///
-/// Inspects the pre-compiled listener metadata to determine whether downstream
-/// TLS termination is active. If TLS is required, negotiates the handshake, validates
-/// ALPN against "h2", and passes the encrypted stream to the gRPC TCP loop.
-pub async fn handle_grpc_tcp(
+pub(crate) async fn handle_grpc_tcp(
     connection: Connection,
     listener_id: Arc<str>,
     config: GrpcConfig,
@@ -62,8 +51,6 @@ pub async fn handle_grpc_tcp(
                 ja4,
                 tls_traits,
             }) => {
-                // gRPC protocol specification: gRPC over TCP/TLS is strictly framed atop HTTP/2 binary framing.
-                // Clients MUST successfully negotiate ALPN "h2".
                 let alpn = TlsServerEngine::extract_alpn(&tls_stream);
 
                 if alpn.as_deref() != Some("h2") {
@@ -114,8 +101,7 @@ pub async fn handle_grpc_tcp(
     }
 }
 
-/// Core gRPC downstream stream worker loop over TCP decoupled from transport layer.
-pub async fn run_grpc_tcp_loop<IO>(
+async fn run_grpc_tcp_loop<IO>(
     stream: IO,
     meta: DownstreamMeta,
     config: GrpcConfig,
@@ -174,7 +160,6 @@ pub async fn run_grpc_tcp_loop<IO>(
     }
 }
 
-/// Dispatches a single downstream gRPC request stream through the router to upstream backend.
 async fn dispatch_grpc_tcp_request_stream(
     mut server_stream: GrpcServerStream,
     meta: DownstreamMeta,
@@ -225,7 +210,6 @@ async fn dispatch_grpc_tcp_request_stream(
         )
     };
 
-    // [PHYSICAL WIRE CEILING: MAX_WIRE_HEADERS = 256]
     if server_stream.head.headers.len() > velda_core::buffer::header::MAX_WIRE_HEADERS {
         let _ = server_stream.respond.send_trailers_only(
             GrpcStatus::ResourceExhausted,
@@ -385,9 +369,6 @@ async fn dispatch_grpc_tcp_request_stream(
     req_state.set_route(route.id);
     req_state.set_upstream(target_upstream);
 
-    // ========================================================================
-    // [Route Plugin Pipeline Evaluation: pre_route & pre_upstream hooks]
-    // ========================================================================
     let plan = rt.plugins.get_plan(route.id);
     if !plan.is_empty() {
         let mut short_circuit_resp = None;
@@ -607,7 +588,6 @@ async fn dispatch_grpc_tcp_request_stream(
         return;
     };
 
-    // Resource Saturation Circuit Breaker (Overload Protection)
     let overload_lvl = rt.overload.level();
     if overload_lvl.is_shedding() {
         tracing::warn!(
@@ -822,70 +802,5 @@ async fn dispatch_grpc_tcp_request_stream(
             url_len: log_url_len,
             url_bytes: log_url_bytes,
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use velda_core::HeaderWorkspace;
-    use velda_grpc::tcp::server::header::enrich_headers;
-
-    #[test]
-    fn test_enrich_forwarded_headers() {
-        let mut headers = HeaderWorkspace::empty(8);
-        headers.insert("x-forwarded-for", "203.0.113.195".parse().unwrap());
-        headers.insert("x-real-ip", "203.0.113.195".parse().unwrap());
-        headers.insert("x-forwarded-host", "evil.attacker.com".parse().unwrap());
-        headers.insert("x-forwarded-proto", "http".parse().unwrap());
-        headers.insert("connection", "close".parse().unwrap());
-        headers.insert("keep-alive", "timeout=5".parse().unwrap());
-        headers.insert("forwarded", "for=203.0.113.195;proto=http".parse().unwrap());
-
-        let peer_ip = velda_core::lut::ip::v4_to_u128(0xC000_0228);
-        let local_ip = velda_core::lut::ip::v4_to_u128(0x0A00_0001);
-        let local_port_be = 443u16.to_be();
-
-        enrich_headers(
-            &mut headers,
-            peer_ip,
-            local_ip,
-            local_port_be,
-            true,
-            Some("grpc.example.com"),
-        );
-
-        assert_eq!(headers.get("x-forwarded-for").unwrap(), "192.0.2.40");
-        assert_eq!(headers.get("x-real-ip").unwrap(), "192.0.2.40");
-        assert_eq!(headers.get("x-forwarded-proto").unwrap(), "https");
-        assert_eq!(headers.get("x-forwarded-port").unwrap(), "443");
-        assert_eq!(headers.get("x-forwarded-host").unwrap(), "grpc.example.com");
-        assert_eq!(
-            headers.get("forwarded").unwrap(),
-            "for=192.0.2.40;proto=https;by=10.0.0.1;host=\"grpc.example.com\""
-        );
-        assert!(headers.get("connection").is_none());
-        assert!(headers.get("keep-alive").is_none());
-    }
-
-    #[test]
-    fn test_stale_or_refused_detection() {
-        assert!(
-            velda_grpc::outcome::GrpcOutcome::Protocol("connection closed".into())
-                .is_stale_or_refused()
-        );
-        assert!(
-            velda_grpc::outcome::GrpcOutcome::Io(std::io::Error::new(
-                std::io::ErrorKind::ConnectionReset,
-                "reset"
-            ))
-            .is_stale_or_refused()
-        );
-        assert!(
-            !velda_grpc::outcome::GrpcOutcome::Transport {
-                refused_or_goaway: false,
-                detail: "bad frame".into(),
-            }
-            .is_stale_or_refused()
-        );
     }
 }

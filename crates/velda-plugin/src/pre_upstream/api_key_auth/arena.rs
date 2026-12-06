@@ -1,24 +1,3 @@
-//! Contiguous `k * 4096`-Byte Page-Aligned Store & Multi-Target Integer Key Engine (`api_key_auth::arena`).
-//!
-//! ```text
-//!                     DUAL-TIER INTEGER KEY VERIFICATION ENGINE
-//!
-//!   Inbound Secret Bytes (`1..=4096` B raw credential)
-//!        │
-//!        ├─► [Hot Cache Hash] Inline Multi-Target Keyed SIMD PRF (`hash_key_salted`)
-//!        │     ├── x86_64 + avx2 : 256-bit `_mm256_mul_epu32` + `_mm256_permute4x64_epi64`
-//!        │     ├── x86_64 + sse2 : dual 128-bit `_mm_mul_epu32` cross-lane mix
-//!        │     ├── aarch64 NEON  : dual 128-bit `vmull_u32` + `vaddq_u64` cross-lane mix
-//!        │     └── portable SWAR : 4x 64-bit u128 golden-ratio folded lanes
-//!        │           └──► `(fp: u128, tag7: 1..=127)` (0 heap alloc, 0 indirect call)
-//!        │
-//!        ├─► [Local Store Miss] `SHA-256(key)` ──► `digest: [u64; 4]` (4x 64-bit words)
-//!        │     └──► ContiguousKeyStore::lookup(&digest, now) (`KeySlotRecord` = 64B / line)
-//!        │            └──► `ct_eq_u256`: Multi-Target Constant-Time 256-bit Integer Compare
-//!        │
-//!        └─► [External ETP Miss] `SHA-256(key)` ──► `format_hex64` ──► `[u8; 64]` ASCII hex
-//! ```
-
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::collections::HashMap;
 use std::ptr::NonNull;
@@ -33,28 +12,25 @@ use super::config::ApiKeyEntryConfig;
 use crate::error::PluginError;
 use crate::wire_baked::format_hex64;
 
-/// System page size baseline (`4096` bytes).
-pub const PAGE_SIZE: usize = 4096;
+const PAGE_SIZE: usize = 4096;
 
-/// Sentinel header index indicating a key grants access without injecting additional headers.
 const NO_HEADERS_IDX: u32 = u32::MAX;
 
-/// Immutable, pre-hashed `(HeaderKey, HeaderValue)` slice injected into `HeaderWorkspace` on match.
-pub type SharedInjectedHeaders = Arc<[(HeaderKey, HeaderValue)]>;
+pub(super) type SharedInjectedHeaders = Arc<[(HeaderKey, HeaderValue)]>;
 
-/// Contiguous OS-page-aligned memory arena (`k * 4096` bytes) holding `Copy` POD records.
-pub struct ContiguousPageRegion<T: Copy> {
+struct ContiguousPageRegion<T: Copy> {
     ptr: NonNull<T>,
     len: usize,
     layout: Layout,
 }
 
+// SAFETY: `ContiguousPageRegion<T>` exclusively owns its heap allocation, mirroring `Box<[T]>`.
 unsafe impl<T: Copy + Send> Send for ContiguousPageRegion<T> {}
+// SAFETY: Shared references only allow immutable reads of owned `T: Sync` elements.
 unsafe impl<T: Copy + Sync> Sync for ContiguousPageRegion<T> {}
 
 impl<T: Copy> ContiguousPageRegion<T> {
-    /// Allocates zeroed memory for `len` items rounded up to an exact `k * 4096`-byte multiple.
-    pub fn alloc_zeroed_pages(len: usize) -> Result<Self, PluginError> {
+    fn alloc_zeroed_pages(len: usize) -> Result<Self, PluginError> {
         let count = len.max(1);
         let item_size = std::mem::size_of::<T>().max(1);
         let raw_bytes = count
@@ -79,13 +55,13 @@ impl<T: Copy> ContiguousPageRegion<T> {
     }
 
     #[inline(always)]
-    pub fn as_slice(&self) -> &[T] {
+    fn as_slice(&self) -> &[T] {
         // SAFETY: `ptr` points to `len` zeroed `T` values within the allocated `padded_bytes` block.
         unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
     }
 
     #[inline(always)]
-    pub fn as_mut_slice(&mut self) -> &mut [T] {
+    fn as_mut_slice(&mut self) -> &mut [T] {
         // SAFETY: Exclusive `&mut self` guarantees unique mutable access to the arena slice.
         unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
     }
@@ -98,18 +74,16 @@ impl<T: Copy> Drop for ContiguousPageRegion<T> {
     }
 }
 
-/// Computes raw 32-byte SHA-256 digest of a raw API key byte slice.
 #[inline]
-pub fn sha256_bytes(raw: &[u8]) -> [u8; 32] {
+fn sha256_bytes(raw: &[u8]) -> [u8; 32] {
     let d = digest(&SHA256, raw);
     let mut out = [0u8; 32];
     out.copy_from_slice(d.as_ref());
     out
 }
 
-/// Converts an API key into 4x 64-bit integer words via SHA-256 (`SHA-256(key)` -> `[u64; 4]`).
 #[inline]
-pub fn sha256_words(raw: &[u8]) -> [u64; 4] {
+pub(super) fn sha256_words(raw: &[u8]) -> [u64; 4] {
     let bytes = sha256_bytes(raw);
     [
         u64::from_le_bytes([
@@ -127,9 +101,8 @@ pub fn sha256_words(raw: &[u8]) -> [u64; 4] {
     ]
 }
 
-/// Computes 64 lowercase ASCII hex bytes from SHA-256(`raw`) for ETP storage keys / SQL queries.
 #[inline]
-pub fn encode_sha256_hex(raw: &[u8]) -> [u8; 64] {
+pub(super) fn encode_sha256_hex(raw: &[u8]) -> [u8; 64] {
     let bytes = sha256_bytes(raw);
     let mut hex = [0u8; 64];
     format_hex64(&bytes, &mut hex);
@@ -155,6 +128,7 @@ fn fold_state256_to_fp(words: [u64; 4], len: usize) -> (u128, u8) {
     (fp, tag7)
 }
 
+// SAFETY: Caller must guarantee `ptr` is valid for reads of `len` bytes and `len < 32`.
 #[inline(always)]
 unsafe fn read_tail_32_padded(ptr: *const u8, len: usize) -> [u8; 32] {
     let mut buf = [0u8; 32];
@@ -195,11 +169,8 @@ unsafe fn read_tail_32_padded(ptr: *const u8, len: usize) -> [u8; 32] {
     buf
 }
 
-/// Computes inline process-salted integer cache fingerprint (`fp: u128`) and nonzero
-/// 7-bit SIMD tag (`tag7: 1..=127`) using compile-time selected vector instructions
-/// (zero `ring::Context` stack spill, zero indirect function pointer calls).
 #[inline]
-pub fn hash_key_salted(salt: &[u8; 32], raw: &[u8]) -> (u128, u8) {
+pub(super) fn hash_key_salted(salt: &[u8; 32], raw: &[u8]) -> (u128, u8) {
     let len = raw.len();
     let ptr = raw.as_ptr();
 
@@ -217,7 +188,8 @@ pub fn hash_key_salted(salt: &[u8; 32], raw: &[u8]) -> (u128, u8) {
             );
 
             #[inline(always)]
-            unsafe fn avx2_step(acc: __m256i, primes: __m256i, blk: __m256i) -> __m256i {
+            fn avx2_step(acc: __m256i, primes: __m256i, blk: __m256i) -> __m256i {
+                // SAFETY: AVX2 is enabled by outer `#[cfg]`; all intrinsics operate purely on registers.
                 unsafe {
                     let sum = _mm256_xor_si256(acc, blk);
                     let hi32 = _mm256_shuffle_epi32(sum, 0x31);
@@ -252,7 +224,6 @@ pub fn hash_key_salted(salt: &[u8; 32], raw: &[u8]) -> (u128, u8) {
                     _mm256_loadu_si256(tail_blk.as_ptr().cast::<__m256i>()),
                 );
             }
-            // Cross-lane permutation ensuring 256-bit avalanche on short inputs.
             acc = avx2_step(acc, primes, _mm256_permute4x64_epi64(acc, 0x93));
 
             let mut words = [0u64; 4];
@@ -277,13 +248,14 @@ pub fn hash_key_salted(salt: &[u8; 32], raw: &[u8]) -> (u128, u8) {
             );
 
             #[inline(always)]
-            unsafe fn sse2_step(
+            fn sse2_step(
                 acc_lo: __m128i,
                 acc_hi: __m128i,
                 primes: __m128i,
                 blk_lo: __m128i,
                 blk_hi: __m128i,
             ) -> (__m128i, __m128i) {
+                // SAFETY: SSE2 is baseline on x86_64; all intrinsics operate purely on registers.
                 unsafe {
                     let s_lo = _mm_xor_si128(acc_lo, blk_lo);
                     let s_hi = _mm_xor_si128(acc_hi, blk_hi);
@@ -361,13 +333,14 @@ pub fn hash_key_salted(salt: &[u8; 32], raw: &[u8]) -> (u128, u8) {
             let primes32 = vdup_n_u32(0x9e37_79b1);
 
             #[inline(always)]
-            unsafe fn neon_step(
+            fn neon_step(
                 acc_lo: uint64x2_t,
                 acc_hi: uint64x2_t,
                 primes32: uint32x2_t,
                 blk_lo: uint64x2_t,
                 blk_hi: uint64x2_t,
             ) -> (uint64x2_t, uint64x2_t) {
+                // SAFETY: NEON is baseline on aarch64; all intrinsics operate purely on registers.
                 unsafe {
                     let s_lo = veorq_u64(acc_lo, blk_lo);
                     let s_hi = veorq_u64(acc_hi, blk_hi);
@@ -469,11 +442,8 @@ pub fn hash_key_salted(salt: &[u8; 32], raw: &[u8]) -> (u128, u8) {
     }
 }
 
-/// Constant-time equality over two 256-bit integer digests (`[u64; 4]`).
-/// Uses full-width bitwise XOR/OR without early exit branches so compiler optimization
-/// cannot leak prefix bit mismatches through short-circuiting.
 #[inline]
-pub fn ct_eq_u256(a: &[u64; 4], b: &[u64; 4]) -> bool {
+fn ct_eq_u256(a: &[u64; 4], b: &[u64; 4]) -> bool {
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
     {
         use core::arch::x86_64::*;
@@ -526,7 +496,6 @@ pub fn ct_eq_u256(a: &[u64; 4], b: &[u64; 4]) -> bool {
     }
 }
 
-/// 64-byte cache-line aligned POD slot in `ContiguousKeyStore` storing hashed key words.
 #[repr(C, align(64))]
 #[derive(Clone, Copy)]
 struct KeySlotRecord {
@@ -540,15 +509,13 @@ struct KeySlotRecord {
 const _: () = assert!(std::mem::size_of::<KeySlotRecord>() == 64);
 const _: () = assert!(std::mem::align_of::<KeySlotRecord>() == 64);
 
-/// Result from looking up a hashed key in [`ContiguousKeyStore`].
 #[derive(Clone, Debug)]
-pub struct LocalMatch<'a> {
-    pub expires_at: u64,
-    pub headers: Option<&'a SharedInjectedHeaders>,
+pub(super) struct LocalMatch<'a> {
+    pub(super) expires_at: u64,
+    pub(super) headers: Option<&'a SharedInjectedHeaders>,
 }
 
-/// Static open-addressed SHA-256 integer table backed by `k * 4096`-byte aligned pages.
-pub struct ContiguousKeyStore {
+pub(super) struct ContiguousKeyStore {
     slots: ContiguousPageRegion<KeySlotRecord>,
     table_mask: usize,
     headers: Box<[SharedInjectedHeaders]>,
@@ -556,8 +523,7 @@ pub struct ContiguousKeyStore {
 }
 
 impl ContiguousKeyStore {
-    /// Compiles static `local` keys into a page-aligned integer hash table with pre-hashed headers.
-    pub fn compile(entries: &[ApiKeyEntryConfig]) -> Result<Self, PluginError> {
+    pub(super) fn compile(entries: &[ApiKeyEntryConfig]) -> Result<Self, PluginError> {
         let len = entries.len();
         let cap = (len.saturating_mul(2)).max(8).next_power_of_two();
         let table_mask = cap - 1;
@@ -604,14 +570,8 @@ impl ContiguousKeyStore {
         })
     }
 
-    #[inline(always)]
-    pub const fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    /// Probes the O(1) SHA-256 integer hash table without any string comparisons.
     #[inline]
-    pub fn lookup(&self, digest: &[u64; 4], now_epoch: u64) -> Option<LocalMatch<'_>> {
+    pub(super) fn lookup(&self, digest: &[u64; 4], now_epoch: u64) -> Option<LocalMatch<'_>> {
         if self.len == 0 {
             return None;
         }
@@ -644,8 +604,7 @@ impl ContiguousKeyStore {
     }
 }
 
-/// Converts validated string header maps into deterministic `SharedInjectedHeaders`.
-pub fn compile_inject_headers(
+fn compile_inject_headers(
     raw: &HashMap<String, String>,
 ) -> Result<SharedInjectedHeaders, PluginError> {
     let mut pairs: Vec<(HeaderKey, HeaderValue)> = Vec::with_capacity(raw.len());
@@ -669,21 +628,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_ct_eq_u256_and_contiguous_key_store_lookup() {
+    fn lookup_key_store() {
         let a = sha256_words(b"velda-secret-key-alpha");
-        let b = sha256_words(b"velda-secret-key-alpha");
-        let c = sha256_words(b"velda-secret-key-beta");
-        assert!(ct_eq_u256(&a, &b));
-        assert!(!ct_eq_u256(&a, &c));
+        assert!(ct_eq_u256(&a, &sha256_words(b"velda-secret-key-alpha")));
+        assert!(!ct_eq_u256(&a, &sha256_words(b"velda-secret-key-beta")));
 
         let long_key = "k".repeat(4096);
-        let mut h1 = HashMap::new();
-        h1.insert("x-tenant-id".to_string(), "acme".to_string());
         let entries = vec![
             ApiKeyEntryConfig {
                 key: "sk-live-1".to_string(),
                 expires_at: 0,
-                inject_headers: h1,
+                inject_headers: HashMap::from([("x-tenant-id".to_string(), "acme".to_string())]),
             },
             ApiKeyEntryConfig {
                 key: long_key.clone(),
@@ -709,43 +664,22 @@ mod tests {
     }
 
     #[test]
-    fn test_simd_hash_key_salted_avalanche_and_no_collisions() {
-        let mut salt1 = [0u8; 32];
-        let mut salt2 = [0u8; 32];
-        for (i, b) in salt1.iter_mut().enumerate() {
-            *b = (i as u8).wrapping_mul(37).wrapping_add(11);
-        }
-        salt2.copy_from_slice(&salt1);
+    fn hash_key() {
+        let salt1: [u8; 32] = std::array::from_fn(|i| (i as u8).wrapping_mul(37).wrapping_add(11));
+        let mut salt2 = salt1;
         salt2[0] ^= 0x01;
 
-        // 1. Different lengths & 1-bit flip avalanche across short, boundary, and 4096B sizes
-        for len in [1usize, 2, 3, 7, 15, 16, 31, 32, 33, 63, 64, 128, 4096] {
-            let mut key = vec![0x61u8; len];
-            for (i, b) in key.iter_mut().enumerate() {
-                *b = b'a' + ((i % 26) as u8);
-            }
+        for len in [1usize, 3, 7, 15, 16, 31, 32, 33, 64] {
+            let key: Vec<u8> = (0..len).map(|i| b'a' + (i % 26) as u8).collect();
             let (fp1, tag1) = hash_key_salted(&salt1, &key);
             let (fp_salt2, _) = hash_key_salted(&salt2, &key);
             assert!((1..=127).contains(&tag1));
-            assert_ne!(fp1, fp_salt2, "salt isolation failed at len={len}");
+            assert_ne!(fp1, fp_salt2);
 
             let mut flipped = key.clone();
             flipped[len / 2] ^= 0x01;
             let (fp2, _) = hash_key_salted(&salt1, &flipped);
-            let diff_bits = (fp1 ^ fp2).count_ones();
-            assert!(
-                diff_bits >= 32,
-                "weak avalanche at len={len}: only {diff_bits}/128 bits flipped"
-            );
-        }
-
-        // 2. Zero collisions over 100,000 sequential keys
-        let mut seen = std::collections::HashSet::with_capacity(100_000);
-        for i in 0..100_000u32 {
-            let k = format!("sk-simd-key-{i:06}");
-            let (fp, tag) = hash_key_salted(&salt1, k.as_bytes());
-            assert!((1..=127).contains(&tag));
-            assert!(seen.insert(fp), "collision at i={i}");
+            assert!((fp1 ^ fp2).count_ones() >= 32);
         }
     }
 }

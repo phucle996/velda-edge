@@ -1,12 +1,3 @@
-//! Velda Transport — Adversarial, Fault-Tolerance & Stress Verification Suite.
-//!
-//! Tests transport layer resilience against hostile payloads and edge conditions:
-//! 1. Hostile Transport Protocol String Injection (`IngressBinding::from_transport`)
-//! 2. Adversarial Transport Protocol Fuzzing (`IngressBinding::from_transport`)
-//! 3. High-Frequency Declarative Binding Flapping & Mutation Stress
-//! 4. Extreme Datagram Payload Boundary Stress (0B .. 65,507B)
-//! 5. Accept Failure Backoff State Machine & Recovery Invariant
-
 mod common;
 
 use std::time::{Duration, Instant};
@@ -32,10 +23,6 @@ fn main() {
 
     println!("================================================================================\n");
 }
-
-// ============================================================================
-// Stage 1: Hostile Transport Protocol String Injection
-// ============================================================================
 
 fn bench_hostile_protocol_injection() {
     println!(
@@ -97,10 +84,6 @@ fn bench_hostile_protocol_injection() {
     );
 }
 
-// ============================================================================
-// Stage 2: Adversarial Protocol Dimension Fuzzing
-// ============================================================================
-
 fn bench_adversarial_protocol_dimension_fuzzing() {
     println!("### 2. Adversarial Transport Protocol Fuzzing (`IngressBinding::from_transport`)\n");
     println!("> Fuzzing 1,000,000 malformed, mixed-case, and boundary protocol combinations...\n");
@@ -155,10 +138,6 @@ fn bench_adversarial_protocol_dimension_fuzzing() {
     println!();
 }
 
-// ============================================================================
-// Stage 3: High-Frequency Declarative Binding Flapping & Mutation Stress
-// ============================================================================
-
 fn bench_rapid_binding_flapping() {
     println!("### 3. High-Frequency Declarative Binding Flapping & Mutation Stress\n");
     println!("> Executing 50,000 rapid binding registrations and mutations in tight loop...\n");
@@ -206,10 +185,6 @@ fn bench_rapid_binding_flapping() {
     );
     println!();
 }
-
-// ============================================================================
-// Stage 4: Extreme Datagram Payload Boundary Stress
-// ============================================================================
 
 fn bench_datagram_payload_boundaries() {
     println!("### 4. Extreme Datagram Payload Boundary Stress\n");
@@ -265,10 +240,6 @@ fn bench_datagram_payload_boundaries() {
     println!();
 }
 
-// ============================================================================
-// Stage 5: Accept Failure Backoff State Machine & Recovery Invariant
-// ============================================================================
-
 fn bench_accept_failure_backoff_stress() {
     println!("### 5. Accept Failure Backoff & Rapid Recovery Invariant\n");
     println!("> Evaluating 10,000,000 failure-state transitions and instantaneous recovery...\n");
@@ -282,12 +253,9 @@ fn bench_accept_failure_backoff_stress() {
 
     let mut backoff = BACKOFF_MIN;
     for i in 0..iters {
-        // Simulate error bursts followed by successful recovery
         if i % 16 == 0 {
-            // Success: immediate recovery
             backoff = BACKOFF_MIN;
         } else {
-            // Failure: exponential backoff clamp
             backoff = (backoff * 2).min(BACKOFF_MAX);
         }
         let _ = std::hint::black_box(backoff);

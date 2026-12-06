@@ -1,14 +1,3 @@
-//! Amazon DynamoDB ETP Adapter (`DynamoDB_20120810.GetItem`) for `api_key_auth`.
-//!
-//! ```text
-//!   DynamoDbEtp::acquire() ──► StreamLease (HTTP/1.1 keep-alive + AWS SigV4)
-//!        └─► POST /  X-Amz-Target: DynamoDB_20120810.GetItem
-//!              Key: { "pk": { "S": "<key_prefix>:<sha256_hex>" } }
-//!              ├─► Item absent                 ──► ColdOutcome::Unauthorized
-//!              ├─► Item.payload.S (JSON text)  ──► eval_record_bytes
-//!              └─► Native AttributeValue map   ──► active/revoked/expires_at/inject_headers
-//! ```
-
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -19,8 +8,7 @@ use super::super::cache::ColdOutcome;
 use super::http::{build_kv_full_key, send_and_read_http1, sha256_hex_string, sign_sigv4};
 use super::record::{compile_runtime_headers, eval_record_bytes};
 
-/// Fetches an API key record from DynamoDB via SigV4 `GetItem`.
-pub async fn lookup(
+pub(super) async fn lookup(
     etp: &DynamoDbEtp,
     key_prefix: &str,
     table_name: &str,
@@ -36,9 +24,8 @@ pub async fn lookup(
 
     let payload_hash = sha256_hex_string(payload.as_bytes());
     let now = velda_core::clock::coarse_sec();
-    let (amz_date, date_short) = crate::wire_baked::format_amz_timestamps_bytes(now);
+    let (_, amz_date) = crate::wire_baked::format_amz_timestamps_bytes(now);
     let amz_date_str = String::from_utf8_lossy(&amz_date);
-    let _ = date_short;
 
     let token_canon = etp
         .config

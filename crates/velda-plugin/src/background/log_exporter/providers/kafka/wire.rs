@@ -1,34 +1,5 @@
-//! Kafka Binary Wire Protocol Exchange (`kafka_log_shipper::wire`).
-//!
-//! ```text
-//!   Startup:
-//!     KafkaWireState::new(etp, &config)
-//!         ├─► prebake Metadata v4 frame using etp.config.client_id
-//!         └─► prebake Produce v7 prefix ([4B len][2B key][2B ver][4B cid][client_id]...[topic])
-//!
-//!   Runtime Operations:
-//!     refresh_metadata(&mut self) / produce_records(&mut self, records)
-//!         │
-//!         ▼
-//!     etp.acquire().await ──► KafkaLease (DerefMut -> EtpStream at Slot[idx])
-//!         │
-//!         ├─► attempt 0..2: write [frame] + flush; if expect_resp: read [4B BE len] + [payload]
-//!         ├─► Io error (attempt 0) ─► lease.reconnect().await (in-place Slot[idx]) + retry
-//!         ├─► timeout / persistent error ─► lease.recreate_in_background()
-//!         └─► produce response:
-//!               ├─ error_code == 0      ──► accumulate shipped records
-//!               └─ error_code == 3 | 6  ──► schedule refresh_metadata() (leader failover)
-//!
-//!   Kafka TCP Binary Request / Response Frame Layout:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ [0..4] frame_len (i32 BE) | [4..6] api_key (i16 BE) | [6..8] api_ver       │
-//!   │ [8..12] correlation_id (i32 BE) | [12..] client_id + API-specific payload  │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use velda_etp::EtpError;
@@ -43,31 +14,29 @@ use crate::background::log_exporter::config::{
     CompressionCodec, KafkaAckMode, KafkaLogFormat, KafkaTargetConfig, PartitionStrategy,
 };
 
-/// Reusable Kafka wire framing state backed by an attached [`KafkaEtp`] broker pool.
-pub struct KafkaWireState {
-    pub etp: Arc<KafkaEtp>,
-    pub topic: String,
-    pub format: KafkaLogFormat,
-    pub compression: CompressionCodec,
-    pub acks: KafkaAckMode,
-    pub partition_strategy: PartitionStrategy,
-    pub request_timeout: Duration,
-    pub metadata_refresh_interval: Duration,
-    pub last_metadata_refresh: tokio::time::Instant,
-    pub correlation_id: AtomicI32,
-    pub round_robin_counter: AtomicU64,
-    pub produce_version: i16,
-    pub partitions: Vec<i32>,
-    pub prebaked_produce_prefix: Vec<u8>,
-    pub prebaked_metadata_frame: Vec<u8>,
-    pub batch_buf: Vec<u8>,
-    pub req_buf: Vec<u8>,
-    pub resp_buf: Vec<u8>,
+pub(super) struct KafkaWireState {
+    etp: Arc<KafkaEtp>,
+    topic: String,
+    format: KafkaLogFormat,
+    compression: CompressionCodec,
+    acks: KafkaAckMode,
+    partition_strategy: PartitionStrategy,
+    request_timeout: Duration,
+    metadata_refresh_interval: Duration,
+    last_metadata_refresh: tokio::time::Instant,
+    correlation_id: i32,
+    round_robin_counter: u64,
+    produce_version: i16,
+    partitions: Vec<i32>,
+    prebaked_produce_prefix: Vec<u8>,
+    prebaked_metadata_frame: Vec<u8>,
+    batch_buf: Vec<u8>,
+    req_buf: Vec<u8>,
+    resp_buf: Vec<u8>,
 }
 
 impl KafkaWireState {
-    /// Pre-bakes Metadata v4 and Produce v7 wire prefixes from `etp.config.client_id` and plugin config.
-    pub fn new(etp: Arc<KafkaEtp>, cfg: &KafkaTargetConfig) -> Result<Self, PluginError> {
+    pub(super) fn new(etp: Arc<KafkaEtp>, cfg: &KafkaTargetConfig) -> Result<Self, PluginError> {
         let format = cfg.format;
         let compression = cfg.compression;
         let acks = cfg.acks;
@@ -76,7 +45,6 @@ impl KafkaWireState {
         let metadata_refresh_interval = Duration::from_millis(cfg.metadata_refresh_ms);
         let client_id = etp.config.client_id.as_str();
 
-        // Prebake Produce Request v7 prefix up to `partitions_count`.
         let mut prebaked_produce_prefix = Vec::with_capacity(128);
         prebaked_produce_prefix.extend_from_slice(&0i32.to_be_bytes());
         prebaked_produce_prefix.extend_from_slice(&protocol::API_KEY_PRODUCE.to_be_bytes());
@@ -89,7 +57,6 @@ impl KafkaWireState {
         prebaked_produce_prefix.extend_from_slice(&1i32.to_be_bytes());
         protocol::write_string(&mut prebaked_produce_prefix, &cfg.topic);
 
-        // Prebake Metadata Request v4 frame.
         let prebaked_metadata_frame = protocol::encode_metadata_request(0, client_id, &cfg.topic);
 
         let now = tokio::time::Instant::now();
@@ -105,8 +72,8 @@ impl KafkaWireState {
             request_timeout,
             metadata_refresh_interval,
             last_metadata_refresh,
-            correlation_id: AtomicI32::new(1),
-            round_robin_counter: AtomicU64::new(0),
+            correlation_id: 1,
+            round_robin_counter: 0,
             produce_version: protocol::API_VERSION_PRODUCE,
             partitions: Vec::new(),
             prebaked_produce_prefix,
@@ -117,9 +84,9 @@ impl KafkaWireState {
         })
     }
 
-    /// Queries Kafka broker Metadata API v4 using a pooled [`KafkaLease`] and updates `partitions`.
-    pub async fn refresh_metadata(&mut self) -> Result<(), PluginError> {
-        let cid = self.correlation_id.fetch_add(1, Ordering::Relaxed);
+    pub(super) async fn refresh_metadata(&mut self) -> Result<(), PluginError> {
+        let cid = self.correlation_id;
+        self.correlation_id = self.correlation_id.wrapping_add(1);
         self.req_buf.clear();
         self.req_buf
             .extend_from_slice(&self.prebaked_metadata_frame);
@@ -149,16 +116,14 @@ impl KafkaWireState {
 
         tracing::info!(
             topic = %self.topic,
-            brokers = meta.brokers.len(),
+            brokers = meta.broker_count,
             partitions = self.partitions.len(),
             "Refreshed Kafka topic partition topology"
         );
         Ok(())
     }
 
-    /// Encodes `records` into RecordBatch v2 partitions, dispatches Produce v7 over [`KafkaLease`],
-    /// and returns shipped record count (refreshing metadata on leader failover error codes `3 | 6`).
-    pub async fn produce_records(
+    pub(super) async fn produce_records(
         &mut self,
         records: &[TelemetryRecord],
     ) -> Result<usize, PluginError> {
@@ -187,7 +152,9 @@ impl KafkaWireState {
         for rec in records {
             let idx = match self.partition_strategy {
                 PartitionStrategy::RoundRobin => {
-                    (self.round_robin_counter.fetch_add(1, Ordering::Relaxed) as usize) % part_count
+                    let c = self.round_robin_counter;
+                    self.round_robin_counter = c.wrapping_add(1);
+                    (c as usize) % part_count
                 }
                 PartitionStrategy::RouteId => (rec.route_id as usize) % part_count,
                 PartitionStrategy::PeerIp => (rec.peer_ip as usize) % part_count,
@@ -197,7 +164,8 @@ impl KafkaWireState {
             }
         }
 
-        let cid = self.correlation_id.fetch_add(1, Ordering::Relaxed);
+        let cid = self.correlation_id;
+        self.correlation_id = self.correlation_id.wrapping_add(1);
         self.req_buf.clear();
         self.req_buf
             .extend_from_slice(&self.prebaked_produce_prefix);
@@ -301,7 +269,6 @@ impl KafkaWireState {
     }
 }
 
-/// Sends a framed Kafka request over a pooled [`KafkaLease`] and optionally reads the `[4B len BE] + [payload]` response.
 async fn send_kafka_frame(
     etp: &Arc<KafkaEtp>,
     frame: &[u8],

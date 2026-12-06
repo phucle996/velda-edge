@@ -1,9 +1,3 @@
-//! Layer 7 HTTP/2 to HTTP/3 Server-Stream Bridge Pipeline.
-//!
-//! Handles server-streaming RPCs (e.g. Server-Sent Events, LLM token streaming)
-//! where downstream HTTP/2 requests are forwarded over HTTP/3 / QUIC, and responses
-//! are streamed back downstream.
-
 use std::sync::Arc;
 
 use http::StatusCode;
@@ -17,8 +11,7 @@ use velda_http3::outcome::Http3Outcome;
 use crate::pipeline::{DownstreamMeta, PipeOutcome};
 use crate::upstream::Http3Upstream;
 
-/// Serves a server-streaming HTTP/2 downstream stream bridged to an HTTP/3 QUIC backend.
-pub async fn serve(
+pub(crate) async fn serve(
     mut req_head: Http2ServerRequestHead,
     mut receiver: Http2StreamReceiver,
     mut responder: Http2Responder,
@@ -27,7 +20,6 @@ pub async fn serve(
     req_state: &velda_core::RequestState,
     plan: &velda_plugin::RoutePluginPlan,
 ) -> PipeOutcome {
-    // 1. Consume downstream body
     let body = match receiver.consume_all().await {
         Ok(b) => b,
         Err(e) => {
@@ -50,10 +42,8 @@ pub async fn serve(
     };
     let bytes_rx = receiver.bytes_received as u64;
 
-    // 2. Sanitize connection-specific headers forbidden by RFC 9114 §4.2
     sanitize_headers(&mut req_head.headers);
 
-    // 4. Construct canonical L7Request
     let l7_req = L7Request::new(
         req_head.method,
         req_head.uri,
@@ -62,7 +52,6 @@ pub async fn serve(
         body,
     );
 
-    // 5. Acquire pooled HTTP/3 client
     let (client, _lease) = match upstream.acquire(&upstream.config).await {
         Ok(res) => res,
         Err(e) => {
@@ -90,7 +79,6 @@ pub async fn serve(
     };
     let mut upstream_addr = Some(client.target());
 
-    // 5. Pipe server-streaming response with self-healing on connection close
     let mut stream_res = client.send_stream_request(l7_req.clone()).await;
     if let Err(Http3Outcome::ConnectionClosed) = stream_res {
         tracing::debug!(
@@ -168,7 +156,6 @@ pub async fn serve(
         );
     }
 
-    // Immediately open streaming response downstream and transmit headers frame
     let mut stream_sender = match responder.send_stream_response(h3_resp.status, &resp_ws) {
         Ok(s) => s,
         Err(e) => {

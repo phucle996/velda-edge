@@ -1,27 +1,9 @@
-//! NATS ETP configuration parser (`NatsEtpConfig`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::Nats)
-//!         │
-//!         ├─► entry.validate() + resolve_endpoint() ──► (host, port) [default 4222]
-//!         ├─► extract username, password, token, bucket (default "velda_rate_limits")
-//!         └─► Ok(NatsEtpConfig)
-//!
-//!   Parsed Configuration Layout:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ id | host | port | username | password | token | bucket                    │
-//!   │ pool: EtpPoolSettings (pool_size, connect_timeout_ms, idle_timeout_ms)     │
-//!   │ tls: Option<EtpTlsConfig>                                                  │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use serde::{Deserialize, Serialize};
 
 use crate::config::{EtpEntryConfig, EtpKind, EtpPoolSettings};
 use crate::connect::{EtpTlsConfig, EtpTransportSecurity};
 use crate::error::EtpError;
 
-/// Tailored configuration for a NATS / JetStream external third-party pool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NatsEtpConfig {
     pub id: String,
@@ -37,7 +19,6 @@ pub struct NatsEtpConfig {
 }
 
 impl NatsEtpConfig {
-    /// Parses a [`NatsEtpConfig`] from a validated [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         if entry.kind != EtpKind::Nats {
             return Err(EtpError::KindMismatch {

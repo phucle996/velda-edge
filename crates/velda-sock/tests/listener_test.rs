@@ -9,7 +9,7 @@ use velda_sock::{TcpListener, TcpListenerConfig, raw_to_socket_addr};
 const LOOPBACK_V4: u128 = velda_core::lut::ip::v4_to_u128(0x7F00_0001);
 
 #[tokio::test]
-async fn test_tcp_listener_bind_and_accept() {
+async fn bind_and_accept() {
     let config = TcpListenerConfig::new().with_nodelay(true);
     let listener = TcpListener::bind(LOOPBACK_V4, 0, config).unwrap();
 
@@ -30,29 +30,23 @@ async fn test_tcp_listener_bind_and_accept() {
 }
 
 #[tokio::test]
-async fn test_tcp_listener_accept_with_shutdown() {
-    let config = TcpListenerConfig::default();
-    let listener = TcpListener::bind(LOOPBACK_V4, 0, config).unwrap();
+async fn accept_with_shutdown() {
+    let listener = TcpListener::bind(LOOPBACK_V4, 0, TcpListenerConfig::default()).unwrap();
     let bound_addr = raw_to_socket_addr(listener.local_ip, listener.local_port_be);
-
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
-    // Spawn a client that connects
     tokio::spawn(async move {
         let _ = TcpStream::connect(bound_addr).await.unwrap();
     });
 
-    // Accept first connection
     let maybe_conn = listener
         .accept_with_shutdown(&mut shutdown_rx)
         .await
         .unwrap();
     assert!(maybe_conn.is_some());
 
-    // Signal shutdown
     shutdown_tx.send(true).unwrap();
 
-    // Now accept_with_shutdown should return None immediately
     let should_be_none = listener
         .accept_with_shutdown(&mut shutdown_rx)
         .await
@@ -61,9 +55,9 @@ async fn test_tcp_listener_accept_with_shutdown() {
 }
 
 #[tokio::test]
-async fn test_tcp_listener_serve_loop() {
-    let config = TcpListenerConfig::default();
-    let listener = Arc::new(TcpListener::bind(LOOPBACK_V4, 0, config).unwrap());
+async fn serve_loop() {
+    let listener =
+        Arc::new(TcpListener::bind(LOOPBACK_V4, 0, TcpListenerConfig::default()).unwrap());
     let bound_addr = raw_to_socket_addr(listener.local_ip, listener.local_port_be);
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -87,17 +81,15 @@ async fn test_tcp_listener_serve_loop() {
             .await
     });
 
-    // Spawn 5 concurrent clients
     let mut client_handles = Vec::new();
     for _ in 0..5 {
-        let handle = tokio::spawn(async move {
+        client_handles.push(tokio::spawn(async move {
             let mut stream = TcpStream::connect(bound_addr).await.unwrap();
             stream.write_all(b"hello").await.unwrap();
             let mut ack = [0u8; 3];
             stream.read_exact(&mut ack).await.unwrap();
             assert_eq!(&ack, b"ack");
-        });
-        client_handles.push(handle);
+        }));
     }
 
     for h in client_handles {
@@ -106,10 +98,8 @@ async fn test_tcp_listener_serve_loop() {
 
     assert_eq!(counter.load(Ordering::SeqCst), 5);
 
-    // Signal graceful shutdown
     shutdown_tx.send(true).unwrap();
 
-    // Wait for server task to finish cleanly
     tokio::time::timeout(Duration::from_secs(2), server_task)
         .await
         .expect("server did not shut down within timeout")
@@ -118,11 +108,12 @@ async fn test_tcp_listener_serve_loop() {
 }
 
 #[tokio::test]
-async fn test_tcp_listener_reuseport_shards() {
+async fn bind_shards() {
     let config = TcpListenerConfig::new()
         .with_reuseport(true)
         .with_concurrency_shards(4)
-        .with_quickack(true);
+        .with_quickack(true)
+        .with_incoming_cpu(true);
     let shards = TcpListener::bind_shards(LOOPBACK_V4, 0, config).unwrap();
 
     #[cfg(unix)]
@@ -136,21 +127,4 @@ async fn test_tcp_listener_reuseport_shards() {
     for s in &shards {
         assert_eq!(u16::from_be(s.local_port_be), port);
     }
-}
-
-#[tokio::test]
-async fn test_tcp_listener_shards_with_incoming_cpu() {
-    let config = TcpListenerConfig::new()
-        .with_reuseport(true)
-        .with_concurrency_shards(2)
-        .with_incoming_cpu(true);
-    let shards = TcpListener::bind_shards(LOOPBACK_V4, 0, config).unwrap();
-
-    #[cfg(unix)]
-    assert_eq!(shards.len(), 2);
-    #[cfg(not(unix))]
-    assert!(!shards.is_empty());
-
-    let port = u16::from_be(shards[0].local_port_be);
-    assert_ne!(port, 0);
 }

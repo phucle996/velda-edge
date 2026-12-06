@@ -1,9 +1,3 @@
-//! Layer 7 gRPC over UDP to TCP Buffered Bridge Pipeline.
-//!
-//! Handles standard Unary request-response RPCs where downstream gRPC requests
-//! over UDP / QUIC datagrams are bridged and forwarded over upstream
-//! gRPC TCP / HTTP/2 binary framing connections.
-
 use std::sync::Arc;
 
 use velda_core::{L7Request, L7Response};
@@ -13,8 +7,7 @@ use velda_grpc::tcp::client::request::GrpcClientRequest;
 
 use crate::upstream::GrpcTcpUpstream;
 
-/// Serves a buffered gRPC request over UDP bridged to a gRPC TCP backend.
-pub async fn serve(
+pub(crate) async fn serve(
     req: &L7Request,
     upstream: &Arc<GrpcTcpUpstream>,
     config: &GrpcConfig,
@@ -36,9 +29,6 @@ pub async fn serve(
 
     let mut res = client.invoke_client_request(&client_req, config).await;
 
-    // Self-Healing Retry (RFC 9113 §8.1.4):
-    // If upstream connection dropped or remote peer returned REFUSED_STREAM,
-    // retry transparently 1-shot on a fresh connection.
     if let Err(ref e) = res
         && e.is_stale_or_refused()
     {

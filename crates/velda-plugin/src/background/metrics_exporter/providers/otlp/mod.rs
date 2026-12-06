@@ -1,8 +1,6 @@
-//! OpenTelemetry OTLP Metrics Push Provider (`metrics_exporter::providers::otlp`).
-
-pub mod json;
-pub mod proto;
-pub mod wire;
+mod json;
+mod proto;
+mod wire;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,7 +12,7 @@ use crate::background::metrics_exporter::config::{OtlpMetricsPushConfig, OtlpTem
 use crate::error::PluginError;
 
 use self::json::OtlpJsonTemplate;
-use self::proto::{OtlpProtoTemplate, format_otlp_metrics_proto_into};
+use self::proto::OtlpProtoTemplate;
 use self::wire::OtlpMetricsWireTemplate;
 
 enum OtlpMetricsEncoder {
@@ -22,11 +20,11 @@ enum OtlpMetricsEncoder {
     Proto(OtlpProtoTemplate),
 }
 
-pub struct OtlpMetricsProvider {
-    pub etp: Arc<OtlpEtp>,
-    pub interval: Duration,
-    pub request_timeout: Duration,
-    pub temporality: OtlpTemporality,
+pub(crate) struct OtlpMetricsProvider {
+    pub(crate) etp: Arc<OtlpEtp>,
+    pub(crate) interval: Duration,
+    request_timeout: Duration,
+    temporality: OtlpTemporality,
     wire_template: OtlpMetricsWireTemplate,
     encoder: OtlpMetricsEncoder,
     head_buf: Vec<u8>,
@@ -36,7 +34,7 @@ pub struct OtlpMetricsProvider {
 }
 
 impl OtlpMetricsProvider {
-    pub fn new(etp: Arc<OtlpEtp>, cfg: &OtlpMetricsPushConfig) -> Result<Self, PluginError> {
+    pub(crate) fn new(etp: Arc<OtlpEtp>, cfg: &OtlpMetricsPushConfig) -> Result<Self, PluginError> {
         let wire_template = wire::bake_wire_template(&etp.config)?;
         let encoder = if matches!(etp.config.protocol, OtlpProtocol::HttpJson) {
             OtlpMetricsEncoder::Json(OtlpJsonTemplate::new(&cfg.service_name, cfg.temporality))
@@ -57,7 +55,7 @@ impl OtlpMetricsProvider {
         })
     }
 
-    pub async fn push_tick(&mut self, store: &MetricsStore) -> Result<(), PluginError> {
+    pub(crate) async fn push_tick(&mut self, store: &MetricsStore) -> Result<(), PluginError> {
         let snapshot = store.snapshot();
         match self.temporality {
             OtlpTemporality::Delta => {
@@ -86,9 +84,7 @@ impl OtlpMetricsProvider {
     fn encode_snapshot(&mut self, snapshot: &MetricsSnapshot) {
         match &mut self.encoder {
             OtlpMetricsEncoder::Json(t) => t.format_into(snapshot, &mut self.payload_buf),
-            OtlpMetricsEncoder::Proto(t) => {
-                format_otlp_metrics_proto_into(t, snapshot, &mut self.payload_buf)
-            }
+            OtlpMetricsEncoder::Proto(t) => t.update_and_encode(snapshot, &mut self.payload_buf),
         }
     }
 }

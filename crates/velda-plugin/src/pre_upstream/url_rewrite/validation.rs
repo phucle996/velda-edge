@@ -1,21 +1,8 @@
-//! URL Rewrite Configuration Validation (`url_rewrite::validation`).
-//!
-//! ```text
-//!   serde_json::Value
-//!     └──► serde(deny_unknown_fields) -> UrlRewriteConfig
-//!            ├── non-empty effective policy (path_rules | drop | replace | remove_params | query_append)
-//!            ├── path_rules[]: non-empty unique `find`, valid URI path bytes (no '?'/'#'/ctrl)
-//!            └── query policy parity:
-//!                  ├─ drop    -> forbids query_replace, remove_params, query_append
-//!                  ├─ replace -> requires non-empty query_replace; forbids remove_params, query_append
-//!                  └─ keep    -> forbids query_replace; validates remove_params keys & query_append
-//! ```
-
 use std::collections::HashSet;
 
 use http::uri::PathAndQuery;
 
-pub use super::config::{PathRewriteRule, QueryRewriteMode, UrlRewriteConfig};
+use super::config::{QueryRewriteMode, UrlRewriteConfig};
 use crate::error::PluginError;
 
 #[inline]
@@ -67,8 +54,7 @@ fn validate_query_payload(plugin_id: &str, field: &str, q: &str) -> Result<(), P
     Ok(())
 }
 
-/// Validates a typed [`UrlRewriteConfig`] shared by sync validation and plugin compilation.
-pub(crate) fn validate_config_fields(
+pub(super) fn validate_config_fields(
     plugin_id: &str,
     cfg: &UrlRewriteConfig,
 ) -> Result<(), PluginError> {
@@ -164,8 +150,7 @@ pub(crate) fn validate_config_fields(
     Ok(())
 }
 
-/// Validates and parses JSON config for `url_rewrite`.
-pub fn validate_url_rewrite_config(
+pub(crate) fn validate_url_rewrite_config(
     plugin_id: &str,
     config_val: &serde_json::Value,
 ) -> Result<UrlRewriteConfig, PluginError> {
@@ -185,78 +170,34 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn test_valid_url_rewrite_configs() {
-        let val = json!({
-            "path_rules": [
-                { "find": "/api/v1/", "replace": "/" },
-                { "find": "/legacy", "replace": "/v2" }
-            ],
-            "query_mode": "keep",
-            "query_replace": null,
-            "remove_params": ["utm_source", "debug"],
-            "query_append": "edge=velda"
-        });
-        assert!(validate_url_rewrite_config("rw_1", &val).is_ok());
+    fn validate_config() {
+        for valid in [
+            json!({
+                "path_rules": [{ "find": "/api/v1/", "replace": "/" }, { "find": "/legacy", "replace": "/v2" }],
+                "query_mode": "keep",
+                "query_replace": null,
+                "remove_params": ["utm_source", "debug"],
+                "query_append": "edge=velda"
+            }),
+            json!({
+                "path_rules": [],
+                "query_mode": "replace",
+                "query_replace": "v=2",
+                "remove_params": [],
+                "query_append": null
+            }),
+        ] {
+            assert!(validate_url_rewrite_config("rw_ok", &valid).is_ok());
+        }
 
-        let replace_q = json!({
-            "path_rules": [],
-            "query_mode": "replace",
-            "query_replace": "v=2",
-            "remove_params": [],
-            "query_append": null
-        });
-        assert!(validate_url_rewrite_config("rw_2", &replace_q).is_ok());
-    }
-
-    #[test]
-    fn test_rejects_unknown_fields_and_noop_and_invalid_rules() {
-        let unknown = json!({
-            "path_rules": [],
-            "query_mode": "drop",
-            "query_replace": null,
-            "remove_params": [],
-            "query_append": null,
-            "sanitize_path": true
-        });
-        assert!(validate_url_rewrite_config("rw_unknown", &unknown).is_err());
-
-        let noop = json!({
-            "path_rules": [],
-            "query_mode": "keep",
-            "query_replace": null,
-            "remove_params": [],
-            "query_append": null
-        });
-        assert!(validate_url_rewrite_config("rw_noop", &noop).is_err());
-
-        let dup_find = json!({
-            "path_rules": [
-                { "find": "/a", "replace": "/b" },
-                { "find": "/a", "replace": "/c" }
-            ],
-            "query_mode": "keep",
-            "query_replace": null,
-            "remove_params": [],
-            "query_append": null
-        });
-        assert!(validate_url_rewrite_config("rw_dup", &dup_find).is_err());
-
-        let bad_drop = json!({
-            "path_rules": [],
-            "query_mode": "drop",
-            "query_replace": null,
-            "remove_params": ["a"],
-            "query_append": null
-        });
-        assert!(validate_url_rewrite_config("rw_bad_drop", &bad_drop).is_err());
-
-        let bad_query = json!({
-            "path_rules": [],
-            "query_mode": "replace",
-            "query_replace": "?foo=bar",
-            "remove_params": [],
-            "query_append": null
-        });
-        assert!(validate_url_rewrite_config("rw_bad_q", &bad_query).is_err());
+        for bad in [
+            json!({ "path_rules": [], "query_mode": "drop", "query_replace": null, "remove_params": [], "query_append": null, "extra": true }),
+            json!({ "path_rules": [], "query_mode": "keep", "query_replace": null, "remove_params": [], "query_append": null }),
+            json!({ "path_rules": [{ "find": "/a", "replace": "/b" }, { "find": "/a", "replace": "/c" }], "query_mode": "keep", "query_replace": null, "remove_params": [], "query_append": null }),
+            json!({ "path_rules": [], "query_mode": "drop", "query_replace": null, "remove_params": ["a"], "query_append": null }),
+            json!({ "path_rules": [], "query_mode": "replace", "query_replace": "?foo=bar", "remove_params": [], "query_append": null }),
+        ] {
+            assert!(validate_url_rewrite_config("rw_bad", &bad).is_err());
+        }
     }
 }

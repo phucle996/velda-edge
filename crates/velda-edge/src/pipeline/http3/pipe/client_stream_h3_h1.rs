@@ -1,14 +1,3 @@
-//! Layer 7 HTTP/3 to HTTP/1.1 Client Streaming Bridge Pipeline.
-//!
-//! Handles client streaming requests where incoming HTTP/3 QUIC requests
-//! are bridged and forwarded to upstream HTTP/1.1 backends.
-//!
-//! Follows the Velda Edge Hourglass Architecture:
-//! - Contiguous, linear workflow top-to-bottom within `serve`.
-//! - Transparent self-healing retry on stale pooled connections.
-//! - Direct pooled buffer reuse (`split_all()`, `split_read()`) for zero heap allocation.
-//! - Protocol mechanics completely decoupled from plugin logic.
-
 use std::sync::Arc;
 
 use bytes::{Buf, BytesMut};
@@ -21,12 +10,10 @@ use velda_http1::server::response::is_connection_close;
 
 use crate::upstream::Http1Upstream;
 
-/// Serves a client-streaming HTTP/3 downstream request bridged to an HTTP/1.1 backend.
-pub async fn serve(
+pub(crate) async fn serve(
     req: &L7Request,
     upstream: &Arc<Http1Upstream>,
 ) -> (L7Response, Option<(u128, u16)>, velda_core::InternalStatus) {
-    // 1. Ensure mandatory Host header (RFC 9112 §7.1) for upstream HTTP/1.1
     let mut headers = req.headers.clone();
     if !headers.contains_key(http::header::HOST)
         && let Some(host) = velda_http3::server::header::extract_host(&headers, &req.uri)
@@ -35,7 +22,6 @@ pub async fn serve(
         headers.insert(http::header::HOST, hv);
     }
 
-    // 2. Acquire pooled HTTP/1.1 upstream connection
     let mut lease = match upstream.acquire().await {
         Ok(l) => l,
         Err(e) => {
@@ -60,7 +46,6 @@ pub async fn serve(
     };
     let mut upstream_addr = Some(lease.endpoint);
 
-    // 3. Transmit request and read response head with self-healing retry on stale connection
     let (head, framing) = {
         let (stream, read_buf, write_buf) = lease.split_all();
         write_buf.clear();
@@ -182,12 +167,10 @@ pub async fn serve(
         }
     };
 
-    // 4. Mark connection closed if upstream signaled Connection: close
     if is_connection_close(&head.headers) {
         lease.mark_closed();
     }
 
-    // 5. Read bounded response body using pre-allocated pooled buffer
     let (stream, read_buf) = lease.split_read();
     let body = match framing {
         Http1BodyFraming::Empty => velda_core::Body::Empty,
@@ -235,7 +218,6 @@ pub async fn serve(
                         }
                     }
                 }
-                // Preserve buffer uniqueness for high-capacity pool buffers
                 let body_bytes = if body_len <= 4096 && read_buf.capacity() >= 16384 {
                     let b = bytes::Bytes::copy_from_slice(&read_buf[..body_len]);
                     read_buf.advance(body_len);
@@ -288,7 +270,6 @@ pub async fn serve(
         }
     };
 
-    // 6. Reset pooled read buffer and release lease back to connection pool
     read_buf.clear();
     drop(lease);
 

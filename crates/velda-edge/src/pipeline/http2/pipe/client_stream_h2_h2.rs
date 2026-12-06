@@ -1,12 +1,3 @@
-//! Layer 7 HTTP/2 to HTTP/2 Client-Stream Pipeline.
-//!
-//! Handles client-streaming uploads (large file uploads, chunked ingest) where downstream
-//! request body DATA frames are continuously streamed to upstream HTTP/2 connection.
-//!
-//! In accordance with Velda Edge Hourglass Architecture:
-//! Protocol crates (`velda-http2`) strictly provide primitives ("WHAT"),
-//! while this edge pipeline module owns the end-to-end execution workflow ("HOW").
-
 use std::sync::Arc;
 
 use bytes::{Bytes, BytesMut};
@@ -21,9 +12,8 @@ use velda_http2::server::response::Http2Responder;
 use crate::pipeline::{DownstreamMeta, PipeOutcome};
 use crate::upstream::Http2Upstream;
 
-/// Serves a client-streaming HTTP/2 downstream stream forwarded to an HTTP/2 upstream backend.
 #[allow(clippy::too_many_arguments)]
-pub async fn serve(
+pub(crate) async fn serve(
     req_head: Http2ServerRequestHead,
     mut receiver: Http2StreamReceiver,
     mut responder: Http2Responder,
@@ -33,7 +23,6 @@ pub async fn serve(
     req_state: &velda_core::RequestState,
     plan: &velda_plugin::RoutePluginPlan,
 ) -> PipeOutcome {
-    // 1. Fail-fast: Acquire upstream multiplexed connection before streaming
     let (client, lease) = match upstream.acquire(&config).await {
         Ok(res) => res,
         Err(e) => {
@@ -65,7 +54,6 @@ pub async fn serve(
     };
     let upstream_addr = Some(lease.endpoint);
 
-    // 3. Pipe client streaming frames directly
     let pipe_res = async {
         let is_head = req_head.method == http::Method::HEAD;
         let (response_fut, mut send_stream) = client
@@ -161,21 +149,18 @@ pub async fn serve(
             if response.body.is_end_stream() {
                 Body::Bytes(first_chunk)
             } else {
-                if let Some(content_length) = response
+                let content_length = response
                     .headers
                     .get(http::header::CONTENT_LENGTH)
                     .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.parse::<usize>().ok())
-                    && content_length > config.max_body_size
+                    .and_then(|v| v.parse::<usize>().ok());
+                if let Some(cl) = content_length
+                    && cl > config.max_body_size
                 {
-                    return Err(Http2Outcome::PayloadTooLarge(content_length));
+                    return Err(Http2Outcome::PayloadTooLarge(cl));
                 }
 
-                let initial_cap = response
-                    .headers
-                    .get(http::header::CONTENT_LENGTH)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.parse::<usize>().ok())
+                let initial_cap = content_length
                     .unwrap_or_else(|| (len.saturating_mul(2)).clamp(16_384, config.max_body_size))
                     .min(config.max_body_size);
                 let mut body_buf = BytesMut::with_capacity(initial_cap);

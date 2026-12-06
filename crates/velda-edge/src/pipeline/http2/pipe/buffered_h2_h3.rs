@@ -1,9 +1,3 @@
-//! Layer 7 HTTP/2 to HTTP/3 Buffered Bridge Pipeline.
-//!
-//! Standard request-response RPC bridge where downstream HTTP/2 request body is buffered,
-//! forwarded over persistent QUIC / HTTP/3 client multiplexing, and the response is returned
-//! as HTTP/2 HEADERS + DATA frames to the downstream client.
-
 use std::sync::Arc;
 
 use http::StatusCode;
@@ -16,8 +10,7 @@ use velda_http3::headers::sanitize_headers;
 use crate::pipeline::{DownstreamMeta, PipeOutcome};
 use crate::upstream::Http3Upstream;
 
-/// Serves a buffered HTTP/2 downstream stream forwarded to an HTTP/3 QUIC upstream backend.
-pub async fn serve(
+pub(crate) async fn serve(
     mut req_head: Http2ServerRequestHead,
     mut receiver: Http2StreamReceiver,
     mut responder: Http2Responder,
@@ -26,7 +19,6 @@ pub async fn serve(
     req_state: &velda_core::RequestState,
     plan: &velda_plugin::RoutePluginPlan,
 ) -> PipeOutcome {
-    // 1. Consume downstream body
     let body = match receiver.consume_all_into_slab(Some(&meta.slab_pool)).await {
         Ok(b) => b,
         Err(e) => {
@@ -49,10 +41,8 @@ pub async fn serve(
     };
     let bytes_rx = receiver.bytes_received as u64;
 
-    // 2. Sanitize connection-specific headers forbidden by RFC 9114 §4.2
     sanitize_headers(&mut req_head.headers);
 
-    // 4. Construct canonical L7Request
     let l7_req = L7Request::new(
         req_head.method,
         req_head.uri,
@@ -61,7 +51,6 @@ pub async fn serve(
         body,
     );
 
-    // 5. Acquire pooled HTTP/3 client
     let (client, lease) = match upstream.acquire(&upstream.config).await {
         Ok(res) => res,
         Err(e) => {
@@ -89,7 +78,6 @@ pub async fn serve(
     };
     let mut upstream_addr = Some(client.target());
 
-    // 5. Send request directly with self-healing on connection close
     let mut pipe_res = client.send_request(l7_req.clone()).await;
     let mut _fresh_lease_guard = None;
     if pipe_res
@@ -114,7 +102,6 @@ pub async fn serve(
 
     let completion = match pipe_res {
         Ok(mut resp) => {
-            // Fast-path guard: Bypasses post-response plugin chain if route has no hooks.
             if let Some(post_hooks) = &plan.post_response_hooks {
                 velda_plugin::run_post_response_plugins(
                     post_hooks,

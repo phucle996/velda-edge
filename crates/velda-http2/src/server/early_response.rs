@@ -1,24 +1,3 @@
-//! Downstream HTTP/2 Pre-Compiled Canonical Early Response Engine (RFC 9113 & RFC 7541).
-//!
-//! ```text
-//! Server Early Error Fast Path (`send_early_error`):
-//!   StatusCode ──▶ LazyLock Static Table (pre-encoded RFC 7541 Stateless HPACK slices)
-//!                    ├─ :status (Static Index 12/13/14 or Literal Without Indexing)
-//!                    ├─ content-type: text/plain; charset=utf-8   (Without Indexing)
-//!                    ├─ cache-control: no-store                   (Without Indexing)
-//!                    └─ retry-after: 1                            (429 only)
-//!                        │
-//!                        ▼
-//!                  H2Connection::send_stateless_early_response(stream_id, ...)
-//!                    ├─ Write 9-byte HEADERS slot directly into outbound_buf
-//!                    ├─ Copy &'static [u8] HPACK slice
-//!                    ├─ Append optional x-request-id / alt-svc (Without Indexing)
-//!                    └─ Patch frame length & stream_id in-place (zero response HeaderWorkspace)
-//! ```
-//!
-//! Because pre-encoded slices use RFC 7541 Static Indexing and Literal Without Indexing exclusively,
-//! dispatching them on any stream leaves the connection's HPACK dynamic table untouched.
-
 use std::sync::LazyLock;
 
 use bytes::BytesMut;
@@ -81,12 +60,8 @@ static EARLY_HPACK_TABLE: LazyLock<EarlyErrorHpackTable> = LazyLock::new(|| Earl
     s504: compile_early_block(StatusCode::GATEWAY_TIMEOUT),
 });
 
-/// Returns pre-compiled stateless RFC 7541 HPACK bytes for canonical edge error status codes.
-///
-/// The returned slice encodes `:status`, `content-type: text/plain; charset=utf-8`,
-/// `cache-control: no-store`, and `retry-after: 1` (for `429`) without touching any dynamic table.
 #[cold]
-pub fn precompiled_early_hpack(status: StatusCode) -> Option<&'static [u8]> {
+pub(crate) fn precompiled_early_hpack(status: StatusCode) -> Option<&'static [u8]> {
     let t = &*EARLY_HPACK_TABLE;
     match status.as_u16() {
         400 => Some(&t.s400),
@@ -116,9 +91,8 @@ const STATUS_499: StatusCode = match StatusCode::from_u16(499) {
     Err(_) => panic!("Valid status code 499"),
 };
 
-/// Maps an [`velda_core::InternalStatus`] into its canonical HTTP/2 [`StatusCode`].
 #[inline]
-pub const fn internal_status_to_http(internal: velda_core::InternalStatus) -> StatusCode {
+const fn internal_status_to_http(internal: velda_core::InternalStatus) -> StatusCode {
     use velda_core::InternalStatus;
     match internal {
         InternalStatus::Completed | InternalStatus::PoolKeep => StatusCode::OK,
@@ -166,9 +140,6 @@ pub const fn internal_status_to_http(internal: velda_core::InternalStatus) -> St
     }
 }
 
-/// Builds an HTTP/2 Zero-Body [`L7Response`] in-place from an [`velda_core::InternalStatus`]
-/// and request [`HeaderWorkspace`], preserving Bit 1 bypass headers while stamping
-/// canonical HTTP/2 headers (`cache-control: no-store`, `retry-after: 1` on 429).
 #[cold]
 pub fn status_response(
     internal: velda_core::InternalStatus,
@@ -199,7 +170,7 @@ mod tests {
     use http::header::CACHE_CONTROL;
 
     #[test]
-    fn test_precompiled_early_hpack_table_decodes_statelessly() {
+    fn precompiled_early_hpack_table() {
         let codes = [
             400, 401, 403, 404, 405, 408, 409, 413, 414, 415, 425, 429, 431, 499, 500, 502, 503,
             504,
@@ -219,12 +190,11 @@ mod tests {
                 assert_eq!(decoded.headers.get("retry-after").unwrap(), "1");
             }
         }
-        // Unknown status falls back cleanly to None (handled dynamically by H2Connection).
         assert!(precompiled_early_hpack(StatusCode::IM_A_TEAPOT).is_none());
     }
 
     #[test]
-    fn test_status_response_zero_body_and_preserves_plugin_retry_after() {
+    fn status_response_bypass() {
         let mut ws = HeaderWorkspace::new(32);
         ws.insert(http::header::HOST, HeaderValue::from_static("example.com"));
         ws.insert_bypass_u64(http::header::RETRY_AFTER, 42);

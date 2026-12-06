@@ -1,8 +1,3 @@
-//! # Decoupled RDMA Channel, Sender, and Receiver Abstractions
-//!
-//! Provides the unified `RdmaChannel`, `RdmaSender`, and `RdmaReceiver` representations
-//! abstracting over hardware Verbs or pure-Rust mock transports.
-
 use bytes::Bytes;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,17 +7,13 @@ use crate::channel::stream::RdmaStream;
 use crate::error::RdmaError;
 use crate::mock::{MockChannel, MockReceiver, MockSender};
 
-/// Decoupled RDMA sender handle, abstracting over hardware or mock transport.
 #[derive(Clone)]
 pub enum RdmaSender {
-    /// Hardware-backed RDMA sender.
     Hardware(Arc<HardwareSender>),
-    /// In-memory mock sender.
     Mock(MockSender),
 }
 
 impl RdmaSender {
-    /// Sends a payload over the RDMA channel.
     pub async fn send(&self, data: &[u8]) -> Result<(), RdmaError> {
         match self {
             Self::Hardware(hw) => hw.send(data).await,
@@ -30,7 +21,6 @@ impl RdmaSender {
         }
     }
 
-    /// Sends registered memory directly over the RDMA channel.
     pub async fn send_registered(
         &self,
         addr: u64,
@@ -43,7 +33,6 @@ impl RdmaSender {
         }
     }
 
-    /// Sends directly from an `RdmaSlabLease` zero-copy buffer.
     pub async fn send_lease(
         &self,
         lease: &crate::pool::RdmaSlabLease,
@@ -55,7 +44,6 @@ impl RdmaSender {
         }
     }
 
-    /// Performs a One-Sided RDMA Write.
     pub async fn rdma_write(
         &self,
         remote_addr: u64,
@@ -71,7 +59,6 @@ impl RdmaSender {
         }
     }
 
-    /// Sends an explicit EOF shutdown frame to peer (Fixes Scenario 5).
     pub async fn shutdown(&self) -> Result<(), RdmaError> {
         match self {
             Self::Hardware(hw) => hw.shutdown().await,
@@ -79,7 +66,6 @@ impl RdmaSender {
         }
     }
 
-    /// Checks whether the sender's underlying channel is healthy.
     #[inline(always)]
     pub fn is_healthy(&self) -> bool {
         match self {
@@ -88,7 +74,6 @@ impl RdmaSender {
         }
     }
 
-    /// Marks the underlying channel as broken.
     #[inline(always)]
     pub fn mark_broken(&self) {
         match self {
@@ -98,17 +83,13 @@ impl RdmaSender {
     }
 }
 
-/// Decoupled RDMA receiver handle, abstracting over hardware or mock transport.
 #[derive(Clone)]
 pub enum RdmaReceiver {
-    /// Hardware-backed RDMA receiver.
     Hardware(Arc<HardwareReceiver>),
-    /// In-memory mock receiver.
     Mock(Arc<MockReceiver>),
 }
 
 impl RdmaReceiver {
-    /// Receives a payload from the RDMA channel.
     pub async fn recv(&self, timeout: Duration) -> Result<Bytes, RdmaError> {
         match self {
             Self::Hardware(hw) => hw.recv(timeout).await,
@@ -119,7 +100,6 @@ impl RdmaReceiver {
         }
     }
 
-    /// Checks whether the receiver's underlying channel is healthy.
     #[inline(always)]
     pub fn is_healthy(&self) -> bool {
         match self {
@@ -128,7 +108,6 @@ impl RdmaReceiver {
         }
     }
 
-    /// Marks the underlying channel as broken.
     #[inline(always)]
     pub fn mark_broken(&self) {
         match self {
@@ -138,7 +117,6 @@ impl RdmaReceiver {
     }
 }
 
-/// Unified RDMA Channel holding decoupled sender and receiver flows.
 #[derive(Clone)]
 pub struct RdmaChannel {
     pub sender: RdmaSender,
@@ -146,12 +124,10 @@ pub struct RdmaChannel {
 }
 
 impl RdmaChannel {
-    /// Creates a new `RdmaChannel` from sender and receiver halves.
     pub fn new(sender: RdmaSender, receiver: RdmaReceiver) -> Self {
         Self { sender, receiver }
     }
 
-    /// Creates an `RdmaChannel` wrapping an active hardware channel.
     pub fn from_hardware(hw: HardwareChannel) -> Self {
         let (s, r) = hw.into_split();
         Self {
@@ -160,7 +136,6 @@ impl RdmaChannel {
         }
     }
 
-    /// Creates an `RdmaChannel` wrapping an in-memory mock channel.
     pub fn from_mock(mock: MockChannel) -> Self {
         let (s, r) = mock.into_split();
         Self {
@@ -169,28 +144,23 @@ impl RdmaChannel {
         }
     }
 
-    /// Splits the channel into independent sender and receiver handles.
     pub fn split(&self) -> (RdmaSender, RdmaReceiver) {
         (self.sender.clone(), self.receiver.clone())
     }
 
-    /// Consumes the channel, yielding independent sender and receiver handles.
     pub fn into_split(self) -> (RdmaSender, RdmaReceiver) {
         (self.sender, self.receiver)
     }
 
-    /// Converts this channel into a standard Tokio streaming adapter.
     pub fn into_stream(self) -> RdmaStream {
         RdmaStream::new(self)
     }
 
-    /// Checks whether the channel is healthy.
     #[inline(always)]
     pub fn is_healthy(&self) -> bool {
         self.sender.is_healthy() && self.receiver.is_healthy()
     }
 
-    /// Marks the channel as broken.
     #[inline(always)]
     pub fn mark_broken(&self) {
         self.sender.mark_broken();

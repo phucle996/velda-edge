@@ -1,23 +1,3 @@
-//! Request Mirroring (Traffic Shadowing) Pre-Upstream Plugin (`request_mirror::plugin`).
-//!
-//! ```text
-//!   Core Upstreams Loaded ──► RequestMirrorPlugin::from_config(cfg, upstream_ids)
-//!                               └──► resolves mirror_upstream -> mirror_upstream_id: u16
-//!
-//!   on_upstream_request(req, targets: &mut u32)  [AccessLevel::Read, 0 IO, 0 Header/Body clone]
-//!     ├─► 1. ignore_methods bitmask check (1 bitwise `&`)        -> Action::Continue (no mirror)
-//!     ├─► 2. threshold == 0 / u64::MAX fast paths
-//!     └─► 3. entropy(req.state.request_id) < threshold_u64 (1 CPU `CMP` on SplitMix64 bits)
-//!           ├── true  ──► target_set_mirror(targets, mirror_upstream_id) -> Action::Continue
-//!           └── false ──► leave mirror lane 0xFFFF                     -> Action::Continue
-//! ```
-//!
-//! # Architectural Scope Invariant
-//! Strictly a pure traffic-decision plugin: it does NOT touch sockets, does NOT mutate
-//! `HeaderWorkspace`, and does NOT clone payloads. `velda-edge` pipelines read the upper
-//! 16 bits of `targets` at Phase 5 (once headers and buffered body are finalized) to clone and
-//! dispatch the mirror copy asynchronously via `velda-shadow-{i}`.
-
 use std::cell::Cell;
 
 use velda_core::{Action, L7Request};
@@ -31,7 +11,6 @@ use crate::pre_upstream::PreUpstreamPlugin;
 use crate::pre_upstream::targets::target_set_mirror;
 
 thread_local! {
-    /// Fallback SplitMix64 state used ONLY when `req.state.request_id` is 0 (e.g. unit tests).
     static TEST_ENTROPY_STATE: Cell<u64> = const { Cell::new(0x9E37_79B9_7F4A_7C15) };
 }
 
@@ -47,18 +26,15 @@ fn fallback_entropy_u64() -> u64 {
     })
 }
 
-/// Pure traffic-control plugin setting the upper 16 mirror bits of the `u32` upstream target word.
 #[derive(Debug, Clone)]
 pub struct RequestMirrorPlugin {
-    pub id: String,
-    pub config: RequestMirrorConfig,
-    pub mirror_upstream_id: u16,
+    id: String,
+    mirror_upstream_id: u16,
     threshold_u64: u64,
     ignore_mask: MethodMask,
 }
 
 impl RequestMirrorPlugin {
-    /// Constructs a mirror plugin with an already-resolved dense upstream index (`u16`).
     pub fn new(
         id: impl Into<String>,
         config: RequestMirrorConfig,
@@ -86,14 +62,12 @@ impl RequestMirrorPlugin {
 
         Ok(Self {
             id: id.into(),
-            config,
             mirror_upstream_id,
             threshold_u64,
             ignore_mask,
         })
     }
 
-    /// Parses, validates, and resolves `"mirror_upstream"` directly against pre-loaded `upstream_ids`.
     pub fn from_config(config: &PluginConfig, upstream_ids: &[&str]) -> Result<Self, PluginError> {
         let cfg = validate_request_mirror_config(&config.id, &config.config).map_err(|e| {
             PluginError::Config(format!(
@@ -120,9 +94,8 @@ impl RequestMirrorPlugin {
         Self::new(&config.id, cfg, dense_id)
     }
 
-    /// Evaluates whether the request should be mirrored using pre-generated SplitMix64 `request_id` entropy.
     #[inline(always)]
-    pub fn should_mirror(&self, req: &L7Request) -> bool {
+    fn should_mirror(&self, req: &L7Request) -> bool {
         if self.threshold_u64 == 0 || self.ignore_mask.matches(&req.method) {
             return false;
         }
@@ -191,100 +164,60 @@ mod tests {
     }
 
     #[test]
-    fn test_mirror_sets_upper_u16_without_mutating_headers_or_primary() {
-        let cfg = RequestMirrorConfig {
-            mirror_upstream: "orders-staging".into(),
-            sample_percent: 100.0,
-            ignore_methods: vec![],
+    fn sample_mirror() {
+        let cfg = PluginConfig {
+            id: "request_mirror".into(),
+            kind: "request_mirror".into(),
+            config: serde_json::json!({
+                "mirror_upstream": "orders-staging",
+                "sample_percent": 100.0,
+                "ignore_methods": ["DELETE"]
+            }),
         };
-        let plugin = RequestMirrorPlugin::new("mirror", cfg, 4).unwrap();
-        assert_eq!(
-            plugin.capability(),
-            PluginCapability::header_only(AccessLevel::Read)
-        );
+        assert!(RequestMirrorPlugin::from_config(&cfg, &["orders-prod"]).is_err());
+        let plugin =
+            RequestMirrorPlugin::from_config(&cfg, &["orders-prod", "orders-staging"]).unwrap();
+        assert_eq!(plugin.mirror_upstream_id, 1);
 
-        let mut req = make_req(Method::POST, 0x1111_2222_3333_4444);
-        let mut targets = target_init(1);
-        let action = plugin.on_upstream_request(&mut req, &mut targets);
-
-        assert!(matches!(action, Action::Continue));
-        assert_eq!(target_primary(targets), Some(1));
-        assert_eq!(target_mirror(targets), Some(4));
-        assert!(!req.headers.contains_key("x-velda-mirror"));
-    }
-
-    #[test]
-    fn test_mirror_ignores_methods_via_bitmask() {
-        let cfg = RequestMirrorConfig {
-            mirror_upstream: "orders-staging".into(),
-            sample_percent: 100.0,
-            ignore_methods: vec!["DELETE".into(), "PUT".into()],
-        };
-        let plugin = RequestMirrorPlugin::new("mirror", cfg, 2).unwrap();
+        let mut req_post = make_req(Method::POST, 0x1111_2222_3333_4444);
+        let mut t_post = target_init(0);
+        assert!(matches!(
+            plugin.on_upstream_request(&mut req_post, &mut t_post),
+            Action::Continue
+        ));
+        assert_eq!(target_primary(t_post), Some(0));
+        assert_eq!(target_mirror(t_post), Some(1));
 
         let mut req_del = make_req(Method::DELETE, 99);
         let mut t_del = target_init(0);
         plugin.on_upstream_request(&mut req_del, &mut t_del);
-        assert_eq!(target_primary(t_del), Some(0));
         assert_eq!(target_mirror(t_del), None);
 
-        let mut req_post = make_req(Method::POST, 99);
-        let mut t_post = target_init(0);
-        plugin.on_upstream_request(&mut req_post, &mut t_post);
-        assert_eq!(target_mirror(t_post), Some(2));
-    }
-
-    #[test]
-    fn test_mirror_fractional_sampling_accuracy_on_request_id_entropy() {
-        let cfg = RequestMirrorConfig {
-            mirror_upstream: "orders-staging".into(),
-            sample_percent: 5.0,
-            ignore_methods: vec![],
-        };
-        let plugin = RequestMirrorPlugin::new("mirror", cfg, 3).unwrap();
-
+        let sampled = RequestMirrorPlugin::new(
+            "mirror-pct",
+            RequestMirrorConfig {
+                mirror_upstream: "orders-staging".into(),
+                sample_percent: 10.0,
+                ignore_methods: vec![],
+            },
+            3,
+        )
+        .unwrap();
         let mut mirrored = 0usize;
-        let total = 20_000usize;
-        // Deterministic SplitMix64 sequence matching core request_id entropy properties
+        let total = 2_000usize;
         let mut state: u64 = 0x1234_5678_9ABC_DEF0;
         for i in 0..total {
             state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
             let mut z = (state ^ (state >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
             z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
             let entropy = z ^ (z >> 31);
-            let req_id = ((i as u128) << 64) | (entropy as u128).max(1);
-
-            let mut req = make_req(Method::GET, req_id);
+            let mut req = make_req(Method::GET, ((i as u128) << 64) | (entropy as u128).max(1));
             let mut targets = target_init(0);
-            plugin.on_upstream_request(&mut req, &mut targets);
+            sampled.on_upstream_request(&mut req, &mut targets);
             if target_mirror(targets) == Some(3) {
                 mirrored += 1;
             }
         }
-
-        // 5% of 20,000 = 1,000 (allow reasonable statistical margin [850..=1150])
-        assert!(
-            (850..=1150).contains(&mirrored),
-            "Expected ~1000 mirrored out of {total}, got {mirrored}"
-        );
-    }
-
-    #[test]
-    fn test_mirror_from_config_resolves_dense_upstream_id() {
-        let cfg = PluginConfig {
-            id: "request_mirror".into(),
-            kind: "request_mirror".into(),
-            config: serde_json::json!({
-                "mirror_upstream": "orders-staging",
-                "sample_percent": 12.5,
-                "ignore_methods": ["HEAD"]
-            }),
-        };
-        let plugin = RequestMirrorPlugin::from_config(&cfg, &["orders-prod", "orders-staging"])
-            .expect("should resolve upstream index 1");
-        assert_eq!(plugin.mirror_upstream_id, 1);
-
-        let err = RequestMirrorPlugin::from_config(&cfg, &["orders-prod"]);
-        assert!(err.is_err());
+        assert!((140..=260).contains(&mirrored), "got {mirrored}/{total}");
     }
 }

@@ -1,5 +1,3 @@
-//! Unified TLS Engine coordinating Downstream server termination and Upstream client connectors.
-
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::client::TlsStream as ClientTlsStream;
 
@@ -7,7 +5,6 @@ use crate::client::{ClientTlsConfig, TlsClientEngine};
 use crate::error::TlsError;
 use crate::server::{AcceptedTlsStream, ServerTlsConfig, TlsServerEngine, TlsServerParams};
 
-/// Self-contained in-memory TLS engine ready for hot-path zero-IO execution.
 #[derive(Debug, Clone)]
 pub struct TlsEngine {
     server: Option<TlsServerEngine>,
@@ -15,7 +12,6 @@ pub struct TlsEngine {
 }
 
 impl TlsEngine {
-    /// Builds a new `TlsEngine` from server configurations and upstream client configurations using hardware probe.
     pub fn new(
         servers: &[ServerTlsConfig],
         upstreams: &[ClientTlsConfig],
@@ -24,7 +20,6 @@ impl TlsEngine {
         Self::new_with_params(servers, upstreams, &params)
     }
 
-    /// Builds a new `TlsEngine` from server configurations, upstream client configurations, and explicit server parameters.
     pub fn new_with_params(
         servers: &[ServerTlsConfig],
         upstreams: &[ClientTlsConfig],
@@ -35,14 +30,10 @@ impl TlsEngine {
         } else {
             None
         };
-
         let client = TlsClientEngine::new(upstreams)?;
-
         Ok(Self { server, client })
     }
 
-    /// Performs downstream TLS termination with mandatory JA4 extraction on an incoming connection
-    /// bounded by the hardware-tuned handshake timeout (mitigating Slowloris connection exhaustion attacks).
     pub async fn accept<IO>(&self, stream: IO) -> Result<AcceptedTlsStream<IO>, TlsError>
     where
         IO: AsyncRead + AsyncWrite + Unpin,
@@ -53,7 +44,6 @@ impl TlsEngine {
         server.accept(stream).await
     }
 
-    /// Performs upstream TLS connection to a target SNI backend.
     pub async fn connect<IO>(&self, sni: &str, stream: IO) -> Result<ClientTlsStream<IO>, TlsError>
     where
         IO: AsyncRead + AsyncWrite + Unpin,
@@ -61,12 +51,10 @@ impl TlsEngine {
         self.client.connect(sni, stream).await
     }
 
-    /// Returns a reference to the downstream server engine, if configured.
     pub fn server(&self) -> Option<&TlsServerEngine> {
         self.server.as_ref()
     }
 
-    /// Returns a reference to the upstream client engine.
     pub fn client(&self) -> &TlsClientEngine {
         &self.client
     }

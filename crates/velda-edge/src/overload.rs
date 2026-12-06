@@ -1,25 +1,12 @@
-//! Control-plane resource overload sampling and saturation monitoring (`velda_edge::overload`).
-//!
-//! ```text
-//!   velda-supervisor (SCHED_OTHER)
-//!     └─► run_overload_monitor(tracker, 1s, shutdown)
-//!           └─► tracker.sample_and_update() ──► atomic hysteresis read by traffic hot paths
-//! ```
-//!
-//! Executes on `velda-supervisor` (`SCHED_OTHER`) so critical OOM/DDoS memory shedding state
-//! updates reliably even when Data Plane traffic cores saturate CPU and starve `SCHED_IDLE`.
-
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::watch;
 use velda_core::hardware::OverloadTracker;
 
-/// Default sampling interval for resource overload monitoring (1000 ms / 1 second).
-pub const DEFAULT_OVERLOAD_SAMPLE_INTERVAL: Duration = Duration::from_millis(1000);
+pub(crate) const DEFAULT_OVERLOAD_SAMPLE_INTERVAL: Duration = Duration::from_millis(1000);
 
-/// Asynchronous loop sampling host/container memory saturation and updating [`OverloadTracker`].
-pub async fn run_overload_monitor(
+pub(crate) async fn run_overload_monitor(
     tracker: Arc<OverloadTracker>,
     interval: Duration,
     mut shutdown: watch::Receiver<bool>,
@@ -58,7 +45,7 @@ mod tests {
     use velda_core::hardware::OverloadConfig;
 
     #[tokio::test]
-    async fn test_overload_monitor_shutdown() {
+    async fn overload_shutdown() {
         let config = OverloadConfig::default();
         let tracker = Arc::new(OverloadTracker::new(config, 1_000_000_000));
         let (shutdown_tx, shutdown_rx) = watch::channel(false);

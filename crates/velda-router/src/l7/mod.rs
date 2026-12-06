@@ -1,5 +1,3 @@
-//! Layer 7 (HTTP/1.1, HTTP/2, HTTP/3, and gRPC) routing domain models and lookup engines.
-
 pub mod grpc;
 pub mod http1;
 pub mod http2;

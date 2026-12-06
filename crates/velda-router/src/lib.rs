@@ -1,29 +1,7 @@
-//! In-memory, protocol-isolated routing engine (`velda_router`).
-//!
-//! ```text
-//!                          INCOMING REQUEST VIEW
-//!                                    │
-//!                                    ▼
-//!                     ┌─────────────────────────────┐
-//!                     │ Unified Contiguous Arena    │
-//!                     │ IntegerBlockNode (16 Bytes) │
-//!                     │ 1-Cycle ALU (chunk ^ path)  │
-//!                     └──────────────┬──────────────┘
-//!                                    │
-//!                   ┌────────────────┴────────────────┐
-//!                   ▼                                 ▼
-//!              [PATH ENDS]                     [PATH CONTINUES]
-//!              Exact Match                     Prefix Candidate
-//!                   │                                 │
-//!                   └────────────────┬────────────────┘
-//!                                    ▼
-//!                         Match Winning Route / 404
-//! ```
-
-pub mod arena;
+pub(crate) mod arena;
 pub mod catalog;
 pub mod error;
-pub mod host;
+pub(crate) mod host;
 pub mod l4;
 pub mod l7;
 pub mod method;

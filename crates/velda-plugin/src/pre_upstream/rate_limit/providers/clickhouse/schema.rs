@@ -1,10 +1,3 @@
-//! ClickHouse `SummingMergeTree` table bootstrap (`schema.rs`) for `rate_limit`.
-//!
-//! ```text
-//!   ensure_table(&etp, timeout)
-//!     └──► CREATE TABLE IF NOT EXISTS <db>.velda_rate_limits (k String, epoch UInt64, delta UInt64)
-//! ```
-
 use std::io::Error;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,8 +9,10 @@ use super::http::{format_auth_headers, read_http1_response};
 
 pub(crate) const TABLE_NAME: &str = "velda_rate_limits";
 
-/// Ensures the ClickHouse SummingMergeTree table exists idempotently.
-pub async fn ensure_table(etp: &Arc<ClickHouseEtp>, io_timeout: Duration) -> Result<(), EtpError> {
+pub(super) async fn ensure_table(
+    etp: &Arc<ClickHouseEtp>,
+    io_timeout: Duration,
+) -> Result<(), EtpError> {
     let db = &etp.config.database;
     let sql = format!(
         "CREATE TABLE IF NOT EXISTS {db}.{TABLE_NAME} \

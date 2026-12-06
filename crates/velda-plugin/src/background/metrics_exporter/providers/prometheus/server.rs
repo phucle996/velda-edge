@@ -1,17 +1,3 @@
-//! Prometheus Exporter HTTP/1.1 & HTTPS Server (`prometheus_exporter::server`).
-//!
-//! Exposes OpenMetrics / Prometheus scrape endpoints (`GET /metrics`) and liveness probes (`GET /healthz`)
-//! on a management network interface strictly separated from Data Plane traffic workers.
-//!
-//! # Microarchitectural Invariants
-//! 1. **Zero Heap Allocation on Hot Scrape Loop**: Uses pre-allocated [`BufferPool`] and pre-baked
-//!    [`PrometheusTemplate`] skeletons. Scrape bodies and headers require 0 dynamic heap allocations.
-//! 2. **Shadow Worker Execution**: Operates strictly on Shadow Worker runtimes under `SCHED_IDLE`,
-//!    never touching frontline traffic worker pins or causing cacheline invalidations.
-//! 3. **Non-blocking Telemetry**: Extracts point-in-time atomics via lock-free [`MetricsStore::snapshot`].
-//! 4. **Socket Safety Invariant**: Strictly uses [`velda_core::socket::global_socket_manager`] via
-//!    `acquire_shadow_tcp` and `release_shadow_tcp`.
-
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -32,19 +18,13 @@ use super::template::PrometheusTemplate;
 use crate::error::PluginError;
 use velda_core::lut::decimal::fast_write_u64_slice;
 
-// ============================================================================
-// Zero-Allocation Scratch Buffer Pool
-// ============================================================================
-
-/// Pre-allocated reusable scratch buffer pool for zero-allocation scrape processing.
-pub struct BufferPool {
+struct BufferPool {
     pool: std::sync::Mutex<Vec<Vec<u8>>>,
     initial_capacity: usize,
 }
 
 impl BufferPool {
-    /// Pre-allocates `capacity_count` buffers of `buffer_bytes` size each.
-    pub fn new(capacity_count: usize, buffer_bytes: usize) -> Self {
+    fn new(capacity_count: usize, buffer_bytes: usize) -> Self {
         let pool = (0..capacity_count)
             .map(|_| Vec::with_capacity(buffer_bytes))
             .collect();
@@ -54,8 +34,7 @@ impl BufferPool {
         }
     }
 
-    /// Acquires an exclusive scratch buffer from the pool, creating one if empty.
-    pub fn acquire(&self) -> PooledBuffer<'_> {
+    fn acquire(&self) -> PooledBuffer<'_> {
         let mut guard = self.pool.lock().unwrap();
         let buf = guard
             .pop()
@@ -67,8 +46,7 @@ impl BufferPool {
     }
 }
 
-/// RAII handle that automatically clears and returns a buffer to its owning [`BufferPool`] on drop.
-pub struct PooledBuffer<'a> {
+struct PooledBuffer<'a> {
     buf: Option<Vec<u8>>,
     pool: &'a BufferPool,
 }
@@ -99,11 +77,6 @@ impl<'a> Drop for PooledBuffer<'a> {
     }
 }
 
-// ============================================================================
-// Transport Stream Abstraction (Plaintext vs TLS)
-// ============================================================================
-
-/// Unified transport stream for plaintext TCP or TLS connections.
 enum ExporterStream {
     Plain(TcpStream),
     Tls(Box<TlsStream<TcpStream>>),
@@ -153,12 +126,7 @@ impl AsyncWrite for ExporterStream {
     }
 }
 
-// ============================================================================
-// Prometheus Exporter Server
-// ============================================================================
-
-/// Standalone Prometheus Exporter service.
-pub struct PrometheusExporter {
+pub(crate) struct PrometheusExporter {
     config: PrometheusPullConfig,
     metrics: Arc<MetricsStore>,
     tls_acceptor: Option<TlsAcceptor>,
@@ -169,14 +137,12 @@ pub struct PrometheusExporter {
 }
 
 impl PrometheusExporter {
-    /// Constructs and initializes the Prometheus Exporter from validated configuration.
-    pub fn new(
+    pub(crate) fn new(
         config: PrometheusPullConfig,
         metrics: Arc<MetricsStore>,
     ) -> Result<Self, PluginError> {
         let concurrency_limiter = Arc::new(Semaphore::new(config.scrape.max_concurrency));
 
-        // Precompute expected Authorization header to eliminate per-request string formatting/allocations
         let expected_auth_header = match config.auth.mode.to_ascii_lowercase().as_str() {
             "bearer" => {
                 let token = config.auth.token.as_deref().unwrap_or("").trim();
@@ -192,7 +158,6 @@ impl PrometheusExporter {
             _ => None,
         };
 
-        // Initialize TLS engine if configured
         let tls_acceptor = if config.protocol.eq_ignore_ascii_case("https")
             || !config.tls.mode.eq_ignore_ascii_case("none")
         {
@@ -252,8 +217,7 @@ impl PrometheusExporter {
         })
     }
 
-    /// Spawns and drives the Exporter server accept loop until shutdown signal is received.
-    pub async fn run_server(
+    pub(crate) async fn run_server(
         self: Arc<Self>,
         mut shutdown_rx: watch::Receiver<bool>,
     ) -> Result<(), PluginError> {
@@ -301,8 +265,6 @@ impl PrometheusExporter {
                         }
                     };
 
-                    // Acquire concurrency permit BEFORE spawning task or performing TLS handshake.
-                    // This protects against Slowloris attacks, task queue exhaustion, and FD starvation.
                     let permit = match self.concurrency_limiter.clone().try_acquire_owned() {
                         Ok(permit) => permit,
                         Err(_) => {
@@ -340,12 +302,6 @@ impl PrometheusExporter {
         Ok(())
     }
 
-    /// Spawns and drives the Exporter server accept loop until shutdown signal is received.
-    pub async fn run(self, shutdown_rx: watch::Receiver<bool>) -> Result<(), PluginError> {
-        Arc::new(self).run_server(shutdown_rx).await
-    }
-
-    /// Handles a single incoming scrape or health check connection.
     async fn handle_connection(&self, tcp_stream: TcpStream) -> Result<(), PluginError> {
         let timeout_duration = Duration::from_millis(self.config.scrape.timeout_ms);
         let handshake_timeout = Duration::from_millis(self.config.scrape.timeout_ms.min(2000));
@@ -366,7 +322,6 @@ impl PrometheusExporter {
             .map_err(|_| PluginError::ScrapeTimeout(self.config.scrape.timeout_ms))?
     }
 
-    /// Parses HTTP request and writes formatted HTTP/1.1 response.
     async fn serve_stream(&self, stream: &mut ExporterStream) -> Result<(), PluginError> {
         let mut buf = [0u8; 4096];
         let read_timeout = Duration::from_millis(self.config.scrape.timeout_ms.min(2000));
@@ -391,7 +346,6 @@ impl PrometheusExporter {
         let method = req.method.unwrap_or("");
         let path = req.path.unwrap_or("");
 
-        // 1. Extract Headers of interest (Origin, Authorization)
         let mut client_origin = None;
         let mut client_auth = None;
 
@@ -403,7 +357,6 @@ impl PrometheusExporter {
             }
         }
 
-        // 2. Validate CORS Configuration
         let mut cors_headers = String::new();
         let mut origin_allowed = false;
         if self.config.cors.enabled {
@@ -421,7 +374,6 @@ impl PrometheusExporter {
                 ));
             }
 
-            // Handle OPTIONS preflight
             if method.eq_ignore_ascii_case("OPTIONS") {
                 let allow_methods = if self.config.cors.allow_methods.is_empty() {
                     "GET, OPTIONS".to_string()
@@ -447,7 +399,6 @@ impl PrometheusExporter {
             }
         }
 
-        // 3. Health check probe bypasses Auth (standard k8s/monitoring convention)
         if path == "/healthz" {
             let response = b"HTTP/1.1 200 OK\r\n\
                              Content-Type: text/plain; charset=utf-8\r\n\
@@ -459,7 +410,6 @@ impl PrometheusExporter {
             return Ok(());
         }
 
-        // 4. Validate Authentication for Metrics Endpoints
         if let Some(expected_auth) = &self.expected_auth_header {
             let is_authorized = client_auth
                 .map(|auth| auth == expected_auth.as_str())
@@ -486,14 +436,9 @@ impl PrometheusExporter {
             }
         }
 
-        // 5. Route to Metrics Path
         if path == self.config.path {
-            // Concurrency limit is already authoritatively enforced at the connection accept level
-            // Acquire lock-free point-in-time snapshot
             let snapshot = self.metrics.snapshot();
             let max_buffer_bytes = self.config.scrape.max_buffer_size_kb * 1024;
-
-            // Acquire zero-allocation pooled scratch buffer
             let mut body_buf = self.buffer_pool.acquire();
 
             match self
@@ -541,7 +486,6 @@ impl PrometheusExporter {
                 }
             }
         } else {
-            // Not Found
             let response = b"HTTP/1.1 404 Not Found\r\n\
                              Content-Type: text/plain; charset=utf-8\r\n\
                              Content-Length: 9\r\n\
@@ -555,7 +499,6 @@ impl PrometheusExporter {
     }
 }
 
-/// Zero-allocation HTTP 200 response header formatter.
 fn format_http_200_header(out: &mut [u8; 512], content_len: usize, cors_header: &str) -> usize {
     let mut curr = 0;
     let p1 = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4; charset=utf-8\r\nContent-Length: ";

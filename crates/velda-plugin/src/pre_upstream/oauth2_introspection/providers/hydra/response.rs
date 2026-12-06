@@ -1,14 +1,3 @@
-//! Ory Hydra Response Evaluator & Direct Cache Commit (`providers::hydra::response`).
-//!
-//! ```text
-//!   client::request_raw() -> (status, payload)
-//!        ├─ HTTP !2xx        ──► ColdOutcome::Unavailable (preserve or clear SWR flag)
-//!        └─ HTTP 200..300    ──► Parse RFC 7662 JSON
-//!                                  ├─ active=false / expired / nbf -> store_negative_on_lane
-//!                                  ├─ missing required_scopes      -> store_positive_on_lane(false)
-//!                                  └─ valid + claims               -> store_positive_on_lane(true)
-//! ```
-
 use std::sync::Arc;
 
 use http::header::HeaderValue;
@@ -76,8 +65,10 @@ fn decode_response(
     serde_json::from_slice::<HydraResponsePayload>(payload).ok()
 }
 
-/// Fetches, decodes, evaluates, and directly caches an Ory Hydra introspection decision.
-pub async fn execute(hydra: &HydraEtp, call: &IntrospectionCall<'_>) -> (Option<u64>, ColdOutcome) {
+pub(in super::super) async fn execute(
+    hydra: &HydraEtp,
+    call: &IntrospectionCall<'_>,
+) -> (Option<u64>, ColdOutcome) {
     let Ok((_path, status, payload)) = request_raw(hydra, call.params, call.token).await else {
         return (None, ColdOutcome::Unavailable);
     };
@@ -95,8 +86,7 @@ pub async fn execute(hydra: &HydraEtp, call: &IntrospectionCall<'_>) -> (Option<
     (exp_opt, outcome)
 }
 
-/// Refreshes an Ory Hydra stale entry in Shadow and updates `call.target_lane` directly.
-pub async fn revalidate(hydra: &HydraEtp, call: &IntrospectionCall<'_>) {
+pub(in super::super) async fn revalidate(hydra: &HydraEtp, call: &IntrospectionCall<'_>) {
     let Ok((_path, status, payload)) = request_raw(hydra, call.params, call.token).await else {
         call.cache
             .finish_revalidation_on_lane(call.target_lane, call.fp);

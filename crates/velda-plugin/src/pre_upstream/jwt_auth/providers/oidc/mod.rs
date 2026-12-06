@@ -1,9 +1,3 @@
-//! Self-Contained Standard OIDC JWKS Fetch & Parse Adapter (`jwt_auth::providers::oidc`).
-//!
-//! ```text
-//!   OidcEtp::acquire() ──► StreamLease ──► GET {path | /.well-known/jwks.json} ──► JWKS Keys
-//! ```
-
 use std::fmt::Write as _;
 use std::str::FromStr;
 use std::time::Duration;
@@ -19,7 +13,7 @@ use crate::error::PluginError;
 const DEFAULT_PATH: &str = "/.well-known/jwks.json";
 const MAX_RESP_BYTES: usize = 1024 * 1024;
 
-pub async fn fetch_keys(
+pub(super) async fn fetch_keys(
     oidc: &OidcEtp,
     path_override: Option<&str>,
     default_alg: Option<JwtAlgorithm>,

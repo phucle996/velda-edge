@@ -1,19 +1,4 @@
-//! Compile-Time Provenance & ELF `.rodata` Watermark (`velda_core::provenance`).
-//!
-//! ```text
-//! ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                     ELF .rodata WATERMARK (#[used], STRIP-RESISTANT)                    │
-//! ├─────────────────────────────────────────────────────────────────────────────────────────┤
-//! │  build.rs (env vars) ──► VELDA_PROVENANCE_WATERMARK: &str (0x564C4441 "VLDA")           │
-//! │    ├── CARGO_PKG_VERSION │ VELDA_GIT_HASH │ VELDA_RUSTC_VERSION │ VELDA_TARGET_TRIPLE   │
-//! │    └── Inspectable on stripped binaries via: strings <bin> | grep VELDA                 │
-//! └─────────────────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
-/// Raw compile-time watermark embedded in the ELF `.rodata` section.
-///
-/// Marked `#[used]` to prevent dead-code elimination and linker stripping (`strip = "symbols"`).
-/// This constant can be recovered from any stripped binary using `strings <bin> | grep VELDA`.
+// QUIRK: #[used] keeps the ELF .rodata watermark intact under strip = "symbols".
 #[used]
 pub static VELDA_PROVENANCE_WATERMARK: &str = concat!(
     "\n@@@ VELDA PROVENANCE WATERMARK @@@\n",
@@ -40,10 +25,8 @@ pub static VELDA_PROVENANCE_WATERMARK: &str = concat!(
     "@@@ END VELDA PROVENANCE WATERMARK @@@\n"
 );
 
-/// 4-byte magic signature for binary identification (`VLDA`).
 pub const VELDA_MAGIC_SIGNATURE: [u8; 4] = [0x56, 0x4C, 0x44, 0x41];
 
-/// Canonical provenance metadata describing the binary build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Provenance {
     pub name: &'static str,
@@ -58,7 +41,6 @@ pub struct Provenance {
 }
 
 impl Provenance {
-    /// Return the canonical compile-time provenance of this build.
     pub const fn current() -> Self {
         Self {
             name: "Velda Edge",
@@ -73,12 +55,10 @@ impl Provenance {
         }
     }
 
-    /// Return a single-line version identifier.
     pub fn short_version(&self) -> String {
         format!("{}-v{} ({})", self.name, self.version, self.git_hash)
     }
 
-    /// Return a human-readable banner string for CLI `--version`.
     pub fn banner(&self, component: &str) -> String {
         format!(
             "{component} v{version} ({git_hash})\n\
@@ -100,7 +80,6 @@ impl Provenance {
     }
 }
 
-/// Ensure the linker retains the embedded watermark in `.rodata`.
 #[inline(always)]
 pub fn watermark() -> &'static str {
     VELDA_PROVENANCE_WATERMARK
@@ -111,7 +90,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_provenance_metadata() {
+    fn provenance_metadata() {
         let prov = Provenance::current();
         assert_eq!(prov.name, "Velda Edge");
         assert_eq!(prov.license, "Apache-2.0");

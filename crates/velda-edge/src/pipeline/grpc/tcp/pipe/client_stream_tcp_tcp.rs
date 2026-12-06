@@ -1,17 +1,3 @@
-//! # Canonical Pipeline Classification: Standard Pipe (Kernel Network Stack)
-//!
-//! Unlike **Acceleration Pipes** (`*_tcp_rdma`) that bypass the OS kernel via hardware RDMA Verbs,
-//! this is a **Standard Pipe** routing outbound traffic through the Linux kernel TCP network stack
-//! using pre-compiled socket acceleration flags (`TCP_NODELAY`,
-//! `TCP_FASTOPEN_CONNECT`, `TCP_NOTSENT_LOWAT`, `SO_BUSY_POLL`, `TCP_QUICKACK`, `BBR`).
-//!
-//! ### Activation Conditions
-//! 1. **Upstream Configuration**: Route resolves to an upstream backend with `protocol.transport = "tcp"`.
-//! 2. **Transport & Framing**: Standard OS TCP sockets over IPv4/IPv6 with HTTP/2 binary framing.
-//! 3. **Pipe Pattern Match**: Upstream strategy explicitly configured as `ClientStream` (N request chunks to 1 response).
-//!
-//! Self-contained pipeline adhering to the Hourglass Architecture & Flat Workflow.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,13 +10,11 @@ use velda_grpc::tcp::server::stream::GrpcServerStream;
 use crate::pipeline::PipeOutcome;
 use crate::upstream::GrpcTcpUpstream;
 
-/// Serves a client-streaming gRPC request over TCP forwarded to a gRPC TCP backend.
-pub async fn serve(
+pub(crate) async fn serve(
     mut server_stream: GrpcServerStream,
     upstream: &Arc<GrpcTcpUpstream>,
     config: &GrpcConfig,
 ) -> PipeOutcome {
-    // Stage 1: Lease pre-warmed connection handle from worker core lane shard without cross-thread lock contention.
     let client = match upstream.acquire(config).await {
         Ok(c) => c,
         Err(e) => {
@@ -55,11 +39,9 @@ pub async fn serve(
 
     let timeout = Duration::from_millis(config.max_call_duration_ms);
 
-    // Stage 2: Execute client streaming workflow bounded by max_call_duration_ms deadline.
     let workflow = async {
         let mut bytes_rx: u64 = 0;
 
-        // Step 1: Open outbound HTTP/2 stream directly from HeaderWorkspace
         let (upstream_resp_fut, mut upstream_send_stream) = client
             .open_stream(
                 server_stream.head.method,
@@ -69,7 +51,6 @@ pub async fn serve(
             )
             .await?;
 
-        // Step 2: Pump multiple client request chunks to upstream with backpressure
         if !server_stream.receiver.is_end_stream() {
             while let Some(chunk) = server_stream
                 .receiver
@@ -101,7 +82,6 @@ pub async fn serve(
                 .map_err(GrpcOutcome::from_http2)?;
         }
 
-        // Step 3: Await single upstream response headers
         let mut response = upstream_resp_fut.await.map_err(GrpcOutcome::from_http2)?;
 
         let mut grpc_status = response
@@ -124,7 +104,6 @@ pub async fn serve(
 
         let mut resp_len: u64 = 0;
 
-        // Step 4: Forward response chunks and trailers, enforcing max_message_size
         let mut has_trailers = false;
         let mut checked_resp_lpm = false;
         let mut resp_head = BytesMut::new();
@@ -138,7 +117,6 @@ pub async fn serve(
             let len = chunk.len();
             resp_len += len as u64;
 
-            // Early LPM header check: reject on first 5 bytes if declared length exceeds limit
             if !checked_resp_lpm {
                 resp_head.extend_from_slice(&chunk);
                 if resp_head.len() >= 5 {

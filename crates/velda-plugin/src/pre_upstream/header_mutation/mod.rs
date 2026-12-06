@@ -1,6 +1,4 @@
-//! Header Mutation Plugin Module (`header_mutation`).
-
-pub mod plugin;
-pub mod validation;
+mod plugin;
+pub(crate) mod validation;
 
 pub use plugin::{HeaderMutationConfig, HeaderMutationPlugin};

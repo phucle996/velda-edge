@@ -2,13 +2,13 @@ use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum L4Protocol {
+pub(super) enum L4Protocol {
     Tcp,
     Udp,
 }
 
 #[inline]
-pub(crate) fn ip_addresses_overlap(a: IpAddr, b: IpAddr) -> bool {
+pub(super) fn ip_addresses_overlap(a: IpAddr, b: IpAddr) -> bool {
     if a == b {
         return true;
     }
@@ -19,23 +19,20 @@ pub(crate) fn ip_addresses_overlap(a: IpAddr, b: IpAddr) -> bool {
         (IpAddr::V6(v6_a), IpAddr::V6(v6_b)) => {
             v6_a.is_unspecified() || v6_b.is_unspecified() || v6_a == v6_b
         }
-        (IpAddr::V4(v4), IpAddr::V6(v6)) => {
-            v6.is_unspecified() || (v4.is_unspecified() && v6.to_ipv4_mapped().is_some())
-        }
-        (IpAddr::V6(v6), IpAddr::V4(v4)) => {
+        (IpAddr::V4(v4), IpAddr::V6(v6)) | (IpAddr::V6(v6), IpAddr::V4(v4)) => {
             v6.is_unspecified() || (v4.is_unspecified() && v6.to_ipv4_mapped().is_some())
         }
     }
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct HostListeningSocket {
+pub(super) struct HostListeningSocket {
     pub proto: L4Protocol,
     pub ip: IpAddr,
     pub port: u16,
 }
 
-pub(crate) fn parse_proc_net_content(
+fn parse_proc_net_content(
     content: &str,
     proto: L4Protocol,
     is_ipv6: bool,
@@ -43,22 +40,19 @@ pub(crate) fn parse_proc_net_content(
 ) {
     for line in content.lines().skip(1) {
         let mut tokens = line.split_whitespace();
-        // Token 0: sl
         let _ = tokens.next();
-        // Token 1: local_address (HEX_IP:HEX_PORT)
         let Some(local_addr) = tokens.next() else {
             continue;
         };
-        // Token 2: rem_address
         let _ = tokens.next();
-        // Token 3: st
-        let Some(state) = tokens.next() else { continue };
+        let Some(state) = tokens.next() else {
+            continue;
+        };
 
         let is_listening = match proto {
             L4Protocol::Tcp => state.eq_ignore_ascii_case("0A"),
             L4Protocol::Udp => state.eq_ignore_ascii_case("07"),
         };
-
         if !is_listening {
             continue;
         }
@@ -77,12 +71,8 @@ pub(crate) fn parse_proc_net_content(
             let mut octets = [0u8; 16];
             let mut valid = true;
             for i in 0..4 {
-                let chunk = &hex_ip[i * 8..(i + 1) * 8];
-                match u32::from_str_radix(chunk, 16) {
-                    Ok(val) => {
-                        let bytes = val.to_ne_bytes();
-                        octets[i * 4..(i + 1) * 4].copy_from_slice(&bytes);
-                    }
+                match u32::from_str_radix(&hex_ip[i * 8..(i + 1) * 8], 16) {
+                    Ok(val) => octets[i * 4..(i + 1) * 4].copy_from_slice(&val.to_ne_bytes()),
                     Err(_) => {
                         valid = false;
                         break;
@@ -107,37 +97,29 @@ pub(crate) fn parse_proc_net_content(
     }
 }
 
-pub(crate) fn collect_host_listening_sockets() -> Vec<HostListeningSocket> {
+pub(super) fn collect_host_listening_sockets() -> Vec<HostListeningSocket> {
     let mut sockets = Vec::new();
     #[cfg(target_os = "linux")]
-    {
-        if let Ok(content) = fs::read_to_string("/proc/net/tcp") {
-            parse_proc_net_content(&content, L4Protocol::Tcp, false, &mut sockets);
-        }
-        if let Ok(content) = fs::read_to_string("/proc/net/tcp6") {
-            parse_proc_net_content(&content, L4Protocol::Tcp, true, &mut sockets);
-        }
-        if let Ok(content) = fs::read_to_string("/proc/net/udp") {
-            parse_proc_net_content(&content, L4Protocol::Udp, false, &mut sockets);
-        }
-        if let Ok(content) = fs::read_to_string("/proc/net/udp6") {
-            parse_proc_net_content(&content, L4Protocol::Udp, true, &mut sockets);
+    for (path, proto, is_ipv6) in [
+        ("/proc/net/tcp", L4Protocol::Tcp, false),
+        ("/proc/net/tcp6", L4Protocol::Tcp, true),
+        ("/proc/net/udp", L4Protocol::Udp, false),
+        ("/proc/net/udp6", L4Protocol::Udp, true),
+    ] {
+        if let Ok(content) = fs::read_to_string(path) {
+            parse_proc_net_content(&content, proto, is_ipv6, &mut sockets);
         }
     }
     sockets
 }
 
-pub(crate) fn probe_socket_conflict(addr: SocketAddr, proto: L4Protocol) -> bool {
+pub(super) fn probe_socket_conflict(addr: SocketAddr, proto: L4Protocol) -> bool {
     match proto {
-        L4Protocol::Tcp => match TcpListener::bind(addr) {
-            Ok(_) => false,
-            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => true,
-            Err(_) => false,
-        },
-        L4Protocol::Udp => match UdpSocket::bind(addr) {
-            Ok(_) => false,
-            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => true,
-            Err(_) => false,
-        },
+        L4Protocol::Tcp => {
+            matches!(TcpListener::bind(addr), Err(e) if e.kind() == std::io::ErrorKind::AddrInUse)
+        }
+        L4Protocol::Udp => {
+            matches!(UdpSocket::bind(addr), Err(e) if e.kind() == std::io::ErrorKind::AddrInUse)
+        }
     }
 }

@@ -1,27 +1,9 @@
-//! ClickHouse ETP configuration parser (`ClickHouseEtpConfig`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::ClickHouse)
-//!         │
-//!         ├─► resolve_endpoint() ──► (host, port) [default 8123 plain / 8443 tls]
-//!         ├─► format_host_header() + extract_endpoint_path() ──► host_header, base_path
-//!         ├─► extract database (default "default"), user, password/key
-//!         └─► Ok(ClickHouseEtpConfig)
-//!
-//!   Parsed Configuration Layout:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ id | host | port | host_header | base_path | database | user | password    │
-//!   │ pool: EtpPoolSettings | tls: Option<EtpTlsConfig>                          │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use serde::{Deserialize, Serialize};
 
 use crate::config::{EtpEntryConfig, EtpKind, EtpPoolSettings, format_host_header, read_base_path};
 use crate::connect::{EtpTlsConfig, EtpTransportSecurity};
 use crate::error::EtpError;
 
-/// Tailored configuration for a ClickHouse HTTP/HTTPS external third-party pool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClickHouseEtpConfig {
     pub id: String,
@@ -37,7 +19,6 @@ pub struct ClickHouseEtpConfig {
 }
 
 impl ClickHouseEtpConfig {
-    /// Parses a [`ClickHouseEtpConfig`] from a validated [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         if entry.kind != EtpKind::ClickHouse {
             return Err(EtpError::KindMismatch {

@@ -24,7 +24,7 @@ fn udp_binding(id: &str, addr: SocketAddr, tls: bool) -> IngressBinding {
 }
 
 #[tokio::test]
-async fn test_tcp_ingress_carries_listener_id() {
+async fn tcp_carries_listener_id() {
     let http = TcpIngress::bind(TcpBinding::new("http", LOOPBACK_IP, 0, false)).unwrap();
     let (http_ip, http_port_be) = http.local_addr();
     let https = TcpIngress::bind(TcpBinding::new("https", LOOPBACK_IP, 0, true)).unwrap();
@@ -39,7 +39,6 @@ async fn test_tcp_ingress_carries_listener_id() {
     assert_eq!(engine.tcp_listener_count(), 3);
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-
     let web_count = Arc::new(AtomicU32::new(0));
     let raw_count = Arc::new(AtomicU32::new(0));
     let web_clone = Arc::clone(&web_count);
@@ -107,28 +106,24 @@ async fn test_tcp_ingress_carries_listener_id() {
     assert_eq!(raw_count.load(Ordering::SeqCst), 1);
 
     shutdown_tx.send(true).unwrap();
-
     tokio::time::timeout(Duration::from_secs(2), engine_task)
         .await
-        .expect("engine did not shutdown in time")
+        .expect("engine shutdown timeout")
         .unwrap()
         .unwrap();
 }
 
 #[tokio::test]
-async fn test_multi_port_heterogeneous_bindings() {
-    let dummy_ephemeral: SocketAddr = "127.0.0.1:0".parse().unwrap();
-
+async fn heterogeneous_bindings() {
+    let ephemeral: SocketAddr = "127.0.0.1:0".parse().unwrap();
     let mut engine = IngressEngine::new();
 
     for id in ["http-public", "http-internal", "tcp-db-pg", "tcp-redis"] {
-        engine
-            .add_binding(tcp_binding(id, dummy_ephemeral))
-            .unwrap();
+        engine.add_binding(tcp_binding(id, ephemeral)).unwrap();
     }
     for id in ["udp-dns", "udp-metrics"] {
         engine
-            .add_binding(udp_binding(id, dummy_ephemeral, false))
+            .add_binding(udp_binding(id, ephemeral, false))
             .unwrap();
     }
 
@@ -136,68 +131,43 @@ async fn test_multi_port_heterogeneous_bindings() {
     assert_eq!(engine.udp_listener_count(), 2);
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-
     let engine_task = tokio::spawn(async move {
         engine
             .run(
                 shutdown_rx,
-                |_| {
-                    |mut conn| async move {
-                        let mut buf = [0u8; 32];
-                        if let Ok(n) = conn.read(&mut buf).await {
-                            let resp = format!("ack-tcp-{}", String::from_utf8_lossy(&buf[..n]));
-                            let _ = conn.write_all(resp.as_bytes()).await;
-                        }
-                    }
-                },
-                |_| {
-                    |id, socket, dgram| async move {
-                        let resp =
-                            format!("ack-udp-{id}-{}", String::from_utf8_lossy(dgram.data()));
-                        let _ = socket
-                            .send_to(resp.as_bytes(), dgram.peer_ip, dgram.peer_port_be)
-                            .await;
-                    }
-                },
+                |_| |_conn| async move {},
+                |_| |_id, _socket, _dgram| async move {},
             )
             .await
     });
 
-    // Give a brief tick for listeners to initialize
     tokio::time::sleep(Duration::from_millis(50)).await;
-
-    // Shut down gracefully
     shutdown_tx.send(true).unwrap();
-
     tokio::time::timeout(Duration::from_secs(2), engine_task)
         .await
-        .expect("engine did not shutdown in time")
+        .expect("engine shutdown timeout")
         .unwrap()
         .unwrap();
 }
 
 #[tokio::test]
-async fn test_traffic_engine_declarative_reconciliation() {
-    // Determine 2 free ports by binding ephemeral listeners and getting their addresses
-    let free_addr1 = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap()
-    };
-    let free_addr2 = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap()
-    };
+async fn reconcile_add_remove() {
+    let free_addr1 = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let free_addr2 = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
 
     let mut engine = IngressEngine::new();
     let handle = engine.handle();
-
-    // Initial binding: port 1 only
     engine
         .add_binding(tcp_binding("listener-1", free_addr1))
         .unwrap();
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-
     let engine_task = tokio::spawn(async move {
         engine
             .run(
@@ -218,68 +188,51 @@ async fn test_traffic_engine_declarative_reconciliation() {
 
     tokio::time::sleep(Duration::from_millis(50)).await;
 
-    // 1. Connect to Port 1: should succeed
-    {
-        let mut stream = TcpStream::connect(free_addr1)
-            .await
-            .expect("port 1 should be open");
-        stream.write_all(b"p1").await.unwrap();
-        let mut buf = [0u8; 6];
-        stream.read_exact(&mut buf).await.unwrap();
-        assert_eq!(&buf, b"ack-p1");
-    }
+    let mut s1 = TcpStream::connect(free_addr1).await.unwrap();
+    s1.write_all(b"p1").await.unwrap();
+    let mut buf = [0u8; 6];
+    s1.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"ack-p1");
 
-    // 2. Reconcile: remove listener 1, add listener 2
     handle
         .reconcile(vec![tcp_binding("listener-2", free_addr2)])
         .await
-        .expect("reconcile should succeed");
-
+        .unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
 
-    // 3. Connect to Port 2: should succeed (dynamically opened!)
-    {
-        let mut stream = TcpStream::connect(free_addr2)
-            .await
-            .expect("port 2 should be open");
-        stream.write_all(b"p2").await.unwrap();
-        let mut buf = [0u8; 6];
-        stream.read_exact(&mut buf).await.unwrap();
-        assert_eq!(&buf, b"ack-p2");
-    }
+    let mut s2 = TcpStream::connect(free_addr2).await.unwrap();
+    s2.write_all(b"p2").await.unwrap();
+    s2.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"ack-p2");
 
-    // 4. Connect to Port 1: should fail (dynamically closed!)
-    {
-        let connect_res = TcpStream::connect(free_addr1).await;
-        assert!(
-            connect_res.is_err(),
-            "port 1 should be closed after reconcile"
-        );
-    }
+    assert!(TcpStream::connect(free_addr1).await.is_err());
 
-    // 5. Graceful shutdown
     shutdown_tx.send(true).unwrap();
     let _ = engine_task.await.unwrap();
 }
 
 #[tokio::test]
-async fn test_tcp_udp_dispatch_by_listener_id() {
-    let l_tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let free_tcp = l_tcp.local_addr().unwrap();
-    let l_h1 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let free_h1 = l_h1.local_addr().unwrap();
-    let l_h2 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let free_h2 = l_h2.local_addr().unwrap();
-    drop(l_tcp);
-    drop(l_h1);
-    drop(l_h2);
-
-    let s_udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    let free_udp = s_udp.local_addr().unwrap();
-    let s_h3 = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    let free_h3 = s_h3.local_addr().unwrap();
-    drop(s_udp);
-    drop(s_h3);
+async fn dispatch_by_listener_id() {
+    let free_tcp = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let free_h1 = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let free_h2 = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let free_udp = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let free_h3 = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
 
     let tcp_bind = tcp_binding("tcp", free_tcp);
     let h1_bind = tcp_binding("h1", free_h1);
@@ -293,14 +246,11 @@ async fn test_tcp_udp_dispatch_by_listener_id() {
     assert!(!tcp_bind.tls_enabled());
 
     let mut engine = IngressEngine::new();
-    engine.add_binding(tcp_bind).unwrap();
-    engine.add_binding(h1_bind).unwrap();
-    engine.add_binding(h2_bind).unwrap();
-    engine.add_binding(udp_bind).unwrap();
-    engine.add_binding(h3_bind).unwrap();
+    for b in [tcp_bind, h1_bind, h2_bind, udp_bind, h3_bind] {
+        engine.add_binding(b).unwrap();
+    }
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-
     let engine_task = tokio::spawn(async move {
         engine
             .run(
@@ -365,24 +315,21 @@ async fn test_tcp_udp_dispatch_by_listener_id() {
 }
 
 #[tokio::test]
-async fn test_traffic_engine_reconciliation_xdp_fail_fast_preserves_lkg() {
+async fn reconcile_xdp_preserves_lkg() {
     use velda_xdp::{XdpAttachMode, XdpConfig, XdpEngineKind};
 
-    let free_addr = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap()
-    };
+    let free_addr = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
 
     let mut engine = IngressEngine::new();
     let handle = engine.handle();
-
-    // Initial stable binding
     engine
         .add_binding(tcp_binding("active-lkg", free_addr))
         .unwrap();
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-
     let engine_task = tokio::spawn(async move {
         engine
             .run(
@@ -403,41 +350,24 @@ async fn test_traffic_engine_reconciliation_xdp_fail_fast_preserves_lkg() {
 
     tokio::time::sleep(Duration::from_millis(50)).await;
 
-    // Verify initial connection succeeds
-    {
-        let mut stream = TcpStream::connect(free_addr)
-            .await
-            .expect("initial LKG port should be open");
-        stream.write_all(b"live").await.unwrap();
-        let mut buf = [0u8; 8];
-        stream.read_exact(&mut buf).await.unwrap();
-        assert_eq!(&buf, b"ack-live");
-    }
+    let mut s1 = TcpStream::connect(free_addr).await.unwrap();
+    s1.write_all(b"live").await.unwrap();
+    let mut buf = [0u8; 8];
+    s1.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"ack-live");
 
-    // Submit invalid XDP candidate (hardware offload on non-existent NIC or invalid mode)
     let invalid_xdp = XdpConfig::new("non_existent_nic_999", 0)
         .with_engine_kind(XdpEngineKind::AfXdp)
         .with_attach_mode(XdpAttachMode::Hw);
-
-    let candidate_binding = tcp_binding("broken-xdp", free_addr).with_xdp(Some(invalid_xdp));
-
-    handle
-        .reconcile(vec![candidate_binding])
-        .await
-        .expect("reconcile message delivery succeeds");
+    let candidate = tcp_binding("broken-xdp", free_addr).with_xdp(Some(invalid_xdp));
+    handle.reconcile(vec![candidate]).await.unwrap();
 
     tokio::time::sleep(Duration::from_millis(100)).await;
 
-    // LKG Verification: The original listener MUST STILL BE SERVING because candidate was rejected!
-    {
-        let mut stream = TcpStream::connect(free_addr)
-            .await
-            .expect("LKG port must remain open after failed reconciliation");
-        stream.write_all(b"live").await.unwrap();
-        let mut buf = [0u8; 8];
-        stream.read_exact(&mut buf).await.unwrap();
-        assert_eq!(&buf, b"ack-live");
-    }
+    let mut s2 = TcpStream::connect(free_addr).await.unwrap();
+    s2.write_all(b"live").await.unwrap();
+    s2.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"ack-live");
 
     shutdown_tx.send(true).unwrap();
     let _ = engine_task.await.unwrap();

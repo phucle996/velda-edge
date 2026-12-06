@@ -1,9 +1,3 @@
-//! Multi-Thread Concurrency & Scalability Benchmark Suite for velda-tls.
-//!
-//! Evaluates downstream TLS termination scalability under concurrent multi-core load:
-//! 1. Concurrent TLS 1.3 Handshake Scaling across 1, 2, 4, 8, 16, 32 Threads
-//! 2. Concurrent Session Resumption Cache Contention under Parallel Resumption
-
 mod common;
 
 use std::sync::Arc;
@@ -22,7 +16,6 @@ async fn run_concurrent_handshakes(
     let srv_arc = Arc::new(server_engine);
     let client = Arc::new(make_test_client(&cert_pem, resumed));
 
-    // Warm up session cache if testing resumption
     if resumed {
         let (client_io, server_io) = duplex(65536);
         let srv = srv_arc.clone();

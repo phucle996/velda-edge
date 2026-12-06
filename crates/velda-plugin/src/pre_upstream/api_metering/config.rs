@@ -1,12 +1,3 @@
-//! Config Compilation & Validation (`api_metering::config`).
-//!
-//! ```text
-//! PluginConfig (JSON) ──► parse_metering_config()
-//!   ├── windows.len() > 4         -> Err(Config)
-//!   ├── blank/invalid etp_id      -> Err(Config) (`None` = local-only, `Some` = Redis ETP sync)
-//!   └── compile_tiers() ──► Box<[CompiledTier]> + default_tier_idx
-//! ```
-
 use std::hash::{Hash, Hasher};
 
 use http::{HeaderName, HeaderValue};
@@ -16,20 +7,15 @@ use super::arena::MAX_WINDOWS_PER_TIER;
 use crate::config::PluginConfig;
 use crate::error::PluginError;
 
-/// Evaluation algorithm selected for a metering quota window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum QuotaAlgorithm {
-    /// Sliding window counter with smooth basis-point interpolation.
     #[default]
     SlidingWindow,
-    /// Fixed calendar/clock window.
     FixedWindow,
-    /// Token bucket for absorbing bursts while constraining sustained rate.
     TokenBucket,
 }
 
 impl QuotaAlgorithm {
-    /// Parses an algorithm identifier from configuration string.
     pub fn parse(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "fixed" | "fixed_window" => Self::FixedWindow,
@@ -39,33 +25,23 @@ impl QuotaAlgorithm {
     }
 }
 
-/// Static definition of a single quota window within an API metering tier.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuotaWindowConfig {
-    /// Human-readable identifier for this window (e.g. "monthly_cap", "daily_cap").
     pub name: String,
-    /// Window duration strictly in seconds.
     pub window_seconds: u64,
-    /// Maximum allowed request count within this window.
     pub limit: u64,
-    /// Measurement algorithm applied to this window.
     pub algorithm: QuotaAlgorithm,
 }
 
-/// Action taken when an account exhausts its tier quota or credit balance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ExhaustedAction {
-    /// Return HTTP 402 Payment Required (Subscription or wallet exhausted).
     #[default]
     Reject402,
-    /// Return HTTP 429 Too Many Requests (Temporary window cooldown).
     Reject429,
-    /// Allow request through while recording debt (Pay-as-you-go overage billing).
     Passthrough,
 }
 
 impl ExhaustedAction {
-    /// Parses an action from configuration string.
     pub fn parse(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "429" | "reject_429" | "too_many_requests" => Self::Reject429,
@@ -75,20 +51,13 @@ impl ExhaustedAction {
     }
 }
 
-/// Static configuration for an individual service tier (e.g. "free", "pro", "enterprise").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TierConfig {
-    /// Canonical tier identifier (e.g. "free", "pro", "enterprise").
     pub name: String,
-    /// Array of sliding, fixed, or token-bucket quota windows bounding this tier (up to 4).
     pub windows: Vec<QuotaWindowConfig>,
-    /// Base cost deducted per request in micro-credits ($10^{-6}$).
     pub cost_per_req_micro_credits: u64,
-    /// Policy executed when any window or credit balance is exhausted.
     pub exhausted_action: ExhaustedAction,
-    /// Enables bounded node-level grace (`clamp(limit / 200, 2, 1000)`) to avoid false 402/429 under multi-core leases.
     pub grace_enabled: bool,
-    /// Optional explicit node-level grace request budget (overrides `clamp(limit / 200, 2, 1000)` when `Some`).
     pub grace_requests: Option<u64>,
 }
 
@@ -110,16 +79,15 @@ impl Default for TierConfig {
     }
 }
 
-/// Computes node-level grace request budget for a given window limit.
 #[inline(always)]
-pub const fn compute_node_grace(limit: u64, grace_enabled: bool, explicit: Option<u64>) -> u64 {
+const fn compute_node_grace(limit: u64, grace_enabled: bool, explicit: Option<u64>) -> u64 {
     if !grace_enabled && explicit.is_none() {
         return 0;
     }
     if let Some(n) = explicit {
         return n;
     }
-    let pct = limit / 200; // 0.5%
+    let pct = limit / 200;
     if pct < 2 {
         2
     } else if pct > 1000 {
@@ -129,30 +97,27 @@ pub const fn compute_node_grace(limit: u64, grace_enabled: bool, explicit: Optio
     }
 }
 
-/// Precompiled window configuration carrying a pre-validated [`HeaderValue`] and grace ceiling.
 #[derive(Debug, Clone)]
-pub struct CompiledWindow {
-    pub cfg: QuotaWindowConfig,
-    pub name_header_val: Option<HeaderValue>,
-    pub node_grace_limit: u64,
+pub(super) struct CompiledWindow {
+    pub(super) cfg: QuotaWindowConfig,
+    pub(super) name_header_val: Option<HeaderValue>,
+    pub(super) node_grace_limit: u64,
 }
 
-/// Precompiled tier definition for zero-allocation hot-path resolution and evaluation.
 #[derive(Debug, Clone)]
-pub struct CompiledTier {
-    pub name: String,
-    pub tier_header_val: Option<HeaderValue>,
-    pub tier_fingerprint: u64,
-    pub windows: Box<[CompiledWindow]>,
-    pub cost_i64: i64,
-    pub exhausted_action: ExhaustedAction,
-    pub has_token_bucket: bool,
-    pub node_grace_requests: u64,
+pub(super) struct CompiledTier {
+    pub(super) name: String,
+    pub(super) tier_header_val: Option<HeaderValue>,
+    pub(super) tier_fingerprint: u64,
+    pub(super) windows: Box<[CompiledWindow]>,
+    pub(super) cost_i64: i64,
+    pub(super) exhausted_action: ExhaustedAction,
+    pub(super) has_token_bucket: bool,
+    pub(super) node_grace_requests: u64,
 }
 
 impl CompiledTier {
-    /// Compiles a [`TierConfig`] into an allocation-free hot-path descriptor.
-    pub fn compile(cfg: &TierConfig) -> Self {
+    pub(super) fn compile(cfg: &TierConfig) -> Self {
         let count = cfg.windows.len().min(MAX_WINDOWS_PER_TIER);
         if cfg.windows.len() > MAX_WINDOWS_PER_TIER {
             tracing::warn!(
@@ -208,26 +173,16 @@ impl CompiledTier {
     }
 }
 
-/// Static configuration contract for [`super::plugin::ApiMeteringPlugin`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiMeteringConfig {
-    /// Ordered list of header names evaluated as hierarchy levels (`L0 -> L1 -> L2`).
     pub account_headers: Vec<HeaderName>,
-    /// Header name specifying client tier (default: `x-plan-tier`).
     pub tier_header: HeaderName,
-    /// Fallback tier name when header is absent or unrecognized (default: `free`).
     pub default_tier: String,
-    /// Initial wallet micro-credits credited to newly discovered accounts.
     pub initial_balance_micro_credits: i64,
-    /// Tier definitions indexed by lowercase name.
     pub tiers: FxHashMap<String, TierConfig>,
-    /// Identifier of the `redis` ETP entry in `EtpRegistry` (`None` = node-local only).
     pub etp_id: Option<String>,
-    /// Batch reconciliation interval in milliseconds when `etp_id` is set (default: `1000`).
     pub sync_interval_ms: u64,
-    /// Namespace prefix applied to Redis keys when `etp_id` is set (default: `"velda"`).
     pub key_prefix: String,
-    /// Scheduling weight (`0` when local-only, `1..=100` when `etp_id` is set).
     pub task_weight: u32,
 }
 
@@ -301,7 +256,7 @@ impl Default for ApiMeteringConfig {
     }
 }
 
-pub(crate) fn compile_tiers(config: &ApiMeteringConfig) -> (Box<[CompiledTier]>, usize) {
+pub(super) fn compile_tiers(config: &ApiMeteringConfig) -> (Box<[CompiledTier]>, usize) {
     let default_lower = config.default_tier.trim().to_ascii_lowercase();
     let mut list: Vec<CompiledTier> = config.tiers.values().map(CompiledTier::compile).collect();
 
@@ -324,7 +279,7 @@ pub(crate) fn compile_tiers(config: &ApiMeteringConfig) -> (Box<[CompiledTier]>,
     (list.into_boxed_slice(), idx)
 }
 
-pub(crate) fn parse_metering_config(
+pub(super) fn parse_metering_config(
     config: &PluginConfig,
 ) -> Result<ApiMeteringConfig, PluginError> {
     let account_headers = if let Some(arr) = config

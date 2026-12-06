@@ -1,27 +1,9 @@
-//! Self-Contained CORS Origin Matcher & Token Validator (`post_response::cors::origin`).
-//!
-//! ```text
-//!   Incoming `Origin` bytes (`&[u8]`)
-//!     │
-//!     ├── CorsOriginPattern::Any ──────────────────────────────────► true
-//!     ├── CorsOriginPattern::Exact(expected) ──────────────────────► eq_ignore_ascii_case
-//!     └── CorsOriginPattern::Subdomain { prefix, suffix }
-//!           ├─ prefix match & suffix match on &[u8] (no UTF-8 split panic)
-//!           └─ 256-byte `SUBDOMAIN_CHAR_LUT`: rejects '/', '@', '?', '#', ':', '..', '.-', '-.'
-//! ```
-//!
-//! Completely isolated inside `post_response::cors` with zero cross-phase coupling.
-
 use crate::error::PluginError;
 
-/// Compiled CORS origin matching pattern (`*`, exact origin / `null`, or `https://*.domain`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CorsOriginPattern {
-    /// Wildcard matching all origins (`*`).
     Any,
-    /// Exact origin match normalized to ASCII lowercase (e.g. `https://app.velda.io` or `null`).
     Exact(Vec<u8>),
-    /// Subdomain wildcard (e.g. `https://*.velda.io`) split around `*`.
     Subdomain { prefix: Vec<u8>, suffix: Vec<u8> },
 }
 
@@ -52,7 +34,6 @@ static SUBDOMAIN_CHAR_LUT: [u8; 256] = {
     table
 };
 
-/// Validates DNS label grammar strictly on byte slices (`[a-zA-Z0-9.-]`).
 #[inline]
 fn is_valid_subdomain_bytes(bytes: &[u8]) -> bool {
     if bytes.is_empty() {
@@ -83,7 +64,6 @@ fn is_valid_subdomain_bytes(bytes: &[u8]) -> bool {
 }
 
 impl CorsOriginPattern {
-    /// Parses a trimmed origin string into a byte-oriented [`CorsOriginPattern`].
     pub fn parse(s: &str) -> Self {
         let trimmed = s.trim();
         if trimmed == "*" {
@@ -98,9 +78,8 @@ impl CorsOriginPattern {
         }
     }
 
-    /// Returns `true` if this pattern represents the permissive `*` wildcard or `null` literal.
     #[inline(always)]
-    pub fn is_wildcard_or_null(&self) -> bool {
+    pub(crate) fn is_wildcard_or_null(&self) -> bool {
         match self {
             Self::Any => true,
             Self::Exact(bytes) => bytes.eq_ignore_ascii_case(b"null"),
@@ -108,9 +87,8 @@ impl CorsOriginPattern {
         }
     }
 
-    /// Evaluates an incoming `Origin` header byte slice in O(1) without heap allocation.
     #[inline]
-    pub fn matches_bytes(&self, origin: &[u8]) -> bool {
+    pub(crate) fn matches_bytes(&self, origin: &[u8]) -> bool {
         match self {
             Self::Any => true,
             Self::Exact(expected) => expected.eq_ignore_ascii_case(origin),
@@ -135,8 +113,7 @@ impl CorsOriginPattern {
     }
 }
 
-/// Validates RFC 6454 origin pattern syntax and Fetch credential invariants.
-pub fn validate_origin_pattern(
+pub(crate) fn validate_origin_pattern(
     pattern: &str,
     allow_credentials: bool,
     plugin_id: &str,
@@ -215,8 +192,7 @@ pub fn validate_origin_pattern(
     Ok(())
 }
 
-/// Validates RFC 9110 header field-name grammar (`1*tchar` or `*`).
-pub fn is_valid_header_name(h: &str) -> bool {
+pub(crate) fn is_valid_header_name(h: &str) -> bool {
     let trimmed = h.trim();
     if trimmed == "*" {
         return true;
@@ -251,7 +227,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_subdomain_injection_defenses() {
+    fn subdomain_match() {
         let p = CorsOriginPattern::parse("https://*.velda.io");
         assert!(p.matches_bytes(b"https://sub.velda.io"));
         assert!(p.matches_bytes(b"HTTPS://SUB.VELDA.IO"));
@@ -260,7 +236,6 @@ mod tests {
         assert!(!p.matches_bytes(b"https://evil.com:443.velda.io"));
         assert!(!p.matches_bytes(b"https://.velda.io"));
         assert!(!p.matches_bytes(b"https://sub..velda.io"));
-        // Multi-byte UTF-8 slice safety
         assert!(!p.matches_bytes("https://🔥.velda.io".as_bytes()));
     }
 }

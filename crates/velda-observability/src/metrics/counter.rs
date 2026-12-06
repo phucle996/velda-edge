@@ -1,34 +1,9 @@
-//! Hardware-Accelerated Metric Counter Accumulation & Bitmask Reduction (`velda_observability::metrics::counter`).
-//!
-//! ```text
-//! ┌────────────────────────────────────────────────────────────────────────────────────────┐
-//! │         16-COUNTER TRANSPORT/HISTOGRAM SIMD + BITMASK-GATED STATUS REDUCTION           │
-//! ├────────────────────────────────────────────────────────────────────────────────────────┤
-//! │ 1. Transport & Histogram Slice (`PIPELINE_COUNTERS_LEN = 16`, 128B):                   │
-//! │    [ 0..2  : Bytes RX, Bytes TX ]                                                      │
-//! │    [ 2..9  : Duration Buckets (<=1ms, 5ms, 10ms, 50ms, 250ms, 1000ms, >1000ms) ]       │
-//! │    [ 9..15 : TTFB Buckets (<=1ms, 5ms, 10ms, 50ms, 250ms, >250ms) ]                    │
-//! │    [ 15    : Alignment Pad (exact 4x 256-bit AVX2 / 8x 128-bit NEON registers) ]       │
-//! ├────────────────────────────────────────────────────────────────────────────────────────┤
-//! │ 2. InternalStatus Bitmask Scan (`status_mask: u64`, TZCNT + BLSR):                     │
-//! │    while mask != 0 {                                                                   │
-//! │        idx = mask.trailing_zeros();   // Hardware jump directly to next seen status    │
-//! │        mask &= mask - 1;              // Clear lowest set bit in 1 CPU cycle           │
-//! │        dst[idx] += src[idx];                                                           │
-//! │    }                                                                                   │
-//! └────────────────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use velda_core::InternalStatus;
 
-/// Number of contiguous transport & latency histogram 64-bit counters per pipeline slot.
-///
-/// Padded to 16 quadwords (128 bytes = 2 cache lines = 4x 256-bit AVX2 registers).
 pub const PIPELINE_COUNTERS_LEN: usize = 16;
 
-/// Adds 16 contiguous transport/latency 64-bit counters from `src` into `dst`.
 #[inline]
-pub fn add_pipeline_counters(
+pub(crate) fn add_pipeline_counters(
     dst: &mut [u64; PIPELINE_COUNTERS_LEN],
     src: &[u64; PIPELINE_COUNTERS_LEN],
 ) {
@@ -37,9 +12,8 @@ pub fn add_pipeline_counters(
     }
 }
 
-/// Accumulates only active [`InternalStatus`] counters selected by `mask` via hardware bit-scan.
 #[inline]
-pub fn add_status_counts(
+pub(crate) fn add_status_counts(
     dst: &mut [u64; InternalStatus::COUNT],
     src: &[u64; InternalStatus::COUNT],
     mut mask: u64,
@@ -53,13 +27,13 @@ pub fn add_status_counts(
     }
 }
 
-/// Aggregates counter slices of arbitrary length using the optimal path.
 #[inline]
 pub fn add_counters(dst: &mut [u64], src: &[u64]) {
     let len = dst.len().min(src.len());
-    if len >= PIPELINE_COUNTERS_LEN {
-        let dst_arr = unsafe { &mut *(dst.as_mut_ptr() as *mut [u64; PIPELINE_COUNTERS_LEN]) };
-        let src_arr = unsafe { &*(src.as_ptr() as *const [u64; PIPELINE_COUNTERS_LEN]) };
+    if let (Some(dst_arr), Some(src_arr)) = (
+        dst.first_chunk_mut::<PIPELINE_COUNTERS_LEN>(),
+        src.first_chunk::<PIPELINE_COUNTERS_LEN>(),
+    ) {
         add_pipeline_counters(dst_arr, src_arr);
         for i in PIPELINE_COUNTERS_LEN..len {
             dst[i] = dst[i].saturating_add(src[i]);
@@ -71,7 +45,6 @@ pub fn add_counters(dst: &mut [u64], src: &[u64]) {
     }
 }
 
-/// Aggregated metrics totals across multiple pipelines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PipelineMetricsTotals {
     pub status_mask: u64,
@@ -118,13 +91,11 @@ impl Default for PipelineMetricsTotals {
 }
 
 impl PipelineMetricsTotals {
-    /// Returns the total request count recorded for a specific [`InternalStatus`].
     #[inline(always)]
     pub const fn count(&self, status: InternalStatus) -> u64 {
         self.status_counts[status as usize]
     }
 
-    /// Computes total requests across all observed states using hardware bit-scan over `status_mask`.
     #[inline]
     pub fn total_requests(&self) -> u64 {
         let mut sum = 0u64;
@@ -139,7 +110,6 @@ impl PipelineMetricsTotals {
         sum
     }
 
-    /// Computes success rate in basis points (1 bp = 0.01%, 10,000 = 100.00%).
     #[inline]
     pub fn success_rate_basis_points(&self) -> u32 {
         let total = self.total_requests();
@@ -157,7 +127,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_counter_simd_equivalence() {
+    fn add_pipeline_counters_saturating() {
         let mut base_dst = [0u64; PIPELINE_COUNTERS_LEN];
         let mut src = [0u64; PIPELINE_COUNTERS_LEN];
         for i in 0..PIPELINE_COUNTERS_LEN {
@@ -174,7 +144,7 @@ mod tests {
     }
 
     #[test]
-    fn test_bitmask_status_aggregation_and_totals() {
+    fn status_bitmask_totals() {
         let mut a = [0u64; InternalStatus::COUNT];
         let mut b = [0u64; InternalStatus::COUNT];
         a[InternalStatus::Completed as usize] = 100;

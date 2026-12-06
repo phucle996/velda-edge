@@ -1,17 +1,8 @@
-//! HTTP/3 header sanitization and validation per RFC 9114 Section 4.2.
-//!
-//! Enforces HTTP/3 protocol invariants:
-//! - Prohibits connection-specific headers (`Connection`, `Keep-Alive`, `Proxy-Connection`,
-//!   `Transfer-Encoding`, `Upgrade`).
-//! - Validates `TE` header: if present, MUST only contain `"trailers"`.
-
 use http::header::HeaderName;
 use velda_core::HeaderKey;
 use velda_core::HeaderWorkspace;
 use velda_core::buffer::header::PROTO_MASK_INDEXED;
 
-// Protocol-local HTTP/3 presence bits stored in `HeaderWorkspace::proto_mask`.
-// Top 3 bits [31:29] encode `(indexed=1 | proto_id=10)` so HTTP/3 never aliases H1/H2/gRPC bits.
 pub const H3_PROTO_TAG_MASK: u32 = 0xE000_0000;
 pub const H3_BIT_INDEXED: u32 = PROTO_MASK_INDEXED | (2 << 29);
 pub const H3_BIT_HOST: u32 = 1 << 0;
@@ -67,7 +58,6 @@ const fn eq_ignore_ascii_case_const(a: &[u8], b: &[u8]) -> bool {
     true
 }
 
-/// Maps a header name byte slice to its protocol-local `H3_BIT_*` flag (`0` if not tracked).
 #[inline(always)]
 pub const fn h3_bit_for_name_bytes(name: &[u8]) -> u32 {
     match name.len() {
@@ -102,8 +92,6 @@ pub const fn h3_bit_for_name_bytes(name: &[u8]) -> u32 {
     }
 }
 
-/// Sanitizes downstream or upstream headers in-place by removing prohibited
-/// connection-specific header fields according to RFC 9114 Section 4.2.
 #[inline]
 pub fn sanitize_headers(headers: &mut HeaderWorkspace) {
     if headers.is_empty() {
@@ -117,9 +105,8 @@ pub fn sanitize_headers(headers: &mut HeaderWorkspace) {
     headers.clear_proto_mask_bits(H3_DISALLOWED_MASK);
 }
 
-/// Returns true if a header field is prohibited in HTTP/3 according to RFC 9114 Section 4.2.
 #[inline]
-pub fn is_prohibited_header(name: &HeaderName, val: &http::HeaderValue) -> bool {
+pub(crate) fn is_prohibited_header(name: &HeaderName, val: &http::HeaderValue) -> bool {
     if *name == http::header::CONNECTION
         || *name == http::header::TRANSFER_ENCODING
         || *name == http::header::UPGRADE
@@ -143,7 +130,7 @@ mod tests {
     use http::HeaderValue;
 
     #[test]
-    fn test_removes_prohibited_h3_headers() {
+    fn sanitize_headers_contract() {
         let mut headers = HeaderWorkspace::empty(8);
         headers.insert(
             http::header::CONNECTION,
@@ -162,6 +149,7 @@ mod tests {
             HeaderValue::from_static("chunked"),
         );
         headers.insert(http::header::UPGRADE, HeaderValue::from_static("websocket"));
+        headers.insert(http::header::TE, HeaderValue::from_static("trailers"));
         headers.insert(
             http::header::CONTENT_TYPE,
             HeaderValue::from_static("application/json"),
@@ -174,22 +162,15 @@ mod tests {
         assert!(headers.get("proxy-connection").is_none());
         assert!(headers.get(http::header::TRANSFER_ENCODING).is_none());
         assert!(headers.get(http::header::UPGRADE).is_none());
+        assert_eq!(headers.get(http::header::TE).unwrap(), "trailers");
         assert_eq!(
             headers.get(http::header::CONTENT_TYPE).unwrap(),
             "application/json"
         );
-    }
 
-    #[test]
-    fn test_te_trailers_preserved() {
-        let mut headers = HeaderWorkspace::empty(4);
-        headers.insert(http::header::TE, HeaderValue::from_static("trailers"));
-        sanitize_headers(&mut headers);
-        assert_eq!(headers.get(http::header::TE).unwrap(), "trailers");
-
-        let mut invalid_headers = HeaderWorkspace::empty(4);
-        invalid_headers.insert(http::header::TE, HeaderValue::from_static("gzip"));
-        sanitize_headers(&mut invalid_headers);
-        assert!(invalid_headers.get(http::header::TE).is_none());
+        let mut bad_te = HeaderWorkspace::empty(2);
+        bad_te.insert(http::header::TE, HeaderValue::from_static("gzip"));
+        sanitize_headers(&mut bad_te);
+        assert!(bad_te.get(http::header::TE).is_none());
     }
 }

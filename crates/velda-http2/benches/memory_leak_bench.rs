@@ -1,5 +1,3 @@
-//! Velda HTTP/2 — Zero-Leak & Memory Compaction Benchmark Suite.
-
 mod common;
 
 use std::time::Instant;
@@ -37,7 +35,6 @@ async fn bench_heap_leak_detection(iterations: u64) {
             let _ = h2_conn.await;
         });
 
-        // 1. Warmup phase (50 requests) to stabilize initial H2 connection allocations
         for _ in 0..50 {
             let req = http::Request::builder()
                 .method("GET")
@@ -75,7 +72,6 @@ async fn bench_heap_leak_detection(iterations: u64) {
         .await
         .unwrap();
 
-    // Consume warmup requests on server
     for _ in 0..50 {
         if let Ok(Some((_req, mut responder))) = server_conn.accept_request().await {
             let resp = L7Response::from_bytes(StatusCode::OK, vec![]);
@@ -83,7 +79,6 @@ async fn bench_heap_leak_detection(iterations: u64) {
         }
     }
 
-    // Baseline snapshot strictly after warmup, capturing only the steady-state loop
     ALLOCATOR.reset();
     let initial_snapshot = ALLOCATOR.snapshot();
 

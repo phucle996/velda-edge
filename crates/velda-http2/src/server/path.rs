@@ -1,10 +1,7 @@
-//! Downstream HTTP/2 URI Path Normalization and Security Inspection (RFC 9113 / RFC 3986).
-
 use http::Uri;
 
 use crate::outcome::Http2Outcome;
 
-/// Normalizes an HTTP/2 URI path in-place according to RFC 9113 and RFC 3986.
 pub fn normalize_path(uri: &mut Uri) -> Result<(), Http2Outcome> {
     let path = uri.path();
     if is_clean_path(path.as_bytes()) {
@@ -36,7 +33,7 @@ pub fn normalize_path(uri: &mut Uri) -> Result<(), Http2Outcome> {
 }
 
 #[inline(always)]
-pub fn is_clean_path(bytes: &[u8]) -> bool {
+fn is_clean_path(bytes: &[u8]) -> bool {
     if bytes.is_empty() || bytes[0] != b'/' {
         return false;
     }
@@ -146,36 +143,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_normalize_clean_path() {
-        let mut uri: Uri = "/api/v1/users".parse().unwrap();
-        assert!(normalize_path(&mut uri).is_ok());
-        assert_eq!(uri.path(), "/api/v1/users");
-    }
+    fn normalize_path_cases() {
+        let mut clean: Uri = "/api/v1/users".parse().unwrap();
+        assert!(normalize_path(&mut clean).is_ok());
+        assert_eq!(clean.path(), "/api/v1/users");
 
-    #[test]
-    fn test_normalize_traversal_path() {
-        let mut uri: Uri = "/api/v1/../v2/users".parse().unwrap();
-        assert!(normalize_path(&mut uri).is_ok());
-        assert_eq!(uri.path(), "/api/v2/users");
-    }
+        let mut traversal: Uri = "/api//v1/%2e%2e/v2/users?page=1".parse().unwrap();
+        assert!(normalize_path(&mut traversal).is_ok());
+        assert_eq!(traversal.path(), "/api/v2/users");
+        assert_eq!(traversal.query(), Some("page=1"));
 
-    #[test]
-    fn test_normalize_percent_encoded_and_slashes() {
-        let mut uri: Uri = "/api//v1/%2e%2e/v2/users?page=1".parse().unwrap();
-        assert!(normalize_path(&mut uri).is_ok());
-        assert_eq!(uri.path(), "/api/v2/users");
-        assert_eq!(uri.query(), Some("page=1"));
-    }
+        let mut breakout: Uri = "/../../etc/passwd".parse().unwrap();
+        assert!(normalize_path(&mut breakout).is_err());
 
-    #[test]
-    fn test_normalize_root_breakout_rejected() {
-        let mut uri: Uri = "/../../etc/passwd".parse().unwrap();
-        assert!(normalize_path(&mut uri).is_err());
-    }
-
-    #[test]
-    fn test_normalize_null_byte_rejected() {
-        let mut uri: Uri = "/api/v1/%00/admin".parse().unwrap();
-        assert!(normalize_path(&mut uri).is_err());
+        let mut null_byte: Uri = "/api/v1/%00/admin".parse().unwrap();
+        assert!(normalize_path(&mut null_byte).is_err());
     }
 }

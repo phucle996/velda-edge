@@ -1,7 +1,3 @@
-//! Downstream gRPC Header Processing and Proxy Enrichment over TCP (RFC 9113 / RFC 7239).
-//!
-//! Operates directly on [`velda_core::HeaderWorkspace`] with zero `HeaderMap` allocations.
-
 use http::Uri;
 use http::header::{HeaderName, HeaderValue};
 use velda_core::HeaderWorkspace;
@@ -15,8 +11,7 @@ const FORWARDED: HeaderName = HeaderName::from_static("forwarded");
 const PROTO_HTTPS_VAL: HeaderValue = HeaderValue::from_static("https");
 const PROTO_HTTP_VAL: HeaderValue = HeaderValue::from_static("http");
 
-/// Prohibited connection-specific hop-by-hop headers per RFC 9113 Section 8.2.2.
-pub const HOP_BY_HOP: [HeaderName; 5] = [
+const HOP_BY_HOP: [HeaderName; 5] = [
     http::header::CONNECTION,
     HeaderName::from_static("keep-alive"),
     HeaderName::from_static("proxy-connection"),
@@ -24,8 +19,6 @@ pub const HOP_BY_HOP: [HeaderName; 5] = [
     http::header::UPGRADE,
 ];
 
-/// Enriches gRPC headers with authoritative proxy forwarding headers and strips
-/// RFC 9113 hop-by-hop headers directly inside [`HeaderWorkspace`].
 pub fn enrich_headers(
     headers: &mut HeaderWorkspace,
     peer_ip: u128,
@@ -34,7 +27,6 @@ pub fn enrich_headers(
     is_tls: bool,
     authority: Option<&str>,
 ) {
-    // 1. Strip RFC 9113 connection-specific hop-by-hop headers
     for name in &HOP_BY_HOP {
         headers.remove(name);
     }
@@ -47,7 +39,6 @@ pub fn enrich_headers(
         }
     }
 
-    // 2. Inject authoritative client IP (directly overwriting spoofed headers)
     let (proto, proto_val) = if is_tls {
         ("https", PROTO_HTTPS_VAL)
     } else {
@@ -75,7 +66,6 @@ pub fn enrich_headers(
         headers.insert(X_FORWARDED_HOST, val);
     }
 
-    // RFC 7239 Forwarded
     let mut fwd_buf = [0u8; 256];
     let fwd_len = {
         use std::io::Write;
@@ -105,7 +95,6 @@ pub fn enrich_headers(
     }
 }
 
-/// Extracts effective authority from request headers or URI authority.
 #[inline]
 pub fn extract_authority<'a>(headers: &'a HeaderWorkspace, uri: &'a Uri) -> Option<&'a str> {
     headers
@@ -119,7 +108,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_enrich_grpc_forwarded_headers() {
+    fn enrich_headers_contract() {
         let mut headers = HeaderWorkspace::empty(4);
         headers.insert("connection", "keep-alive".parse().unwrap());
         headers.insert("x-forwarded-for", "1.2.3.4".parse().unwrap());

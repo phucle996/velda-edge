@@ -1,24 +1,3 @@
-//! Unified Access Log Exporter Configuration (`log_exporter::config`).
-//!
-//! ```text
-//!   plugins.json ("log_exporter")
-//!         │
-//!         └─► targets: Vec<LogTargetConfig>  (tagged by "mode": "local" | "etp")
-//!               │
-//!               ├─► mode == "local" ──► LocalLogTargetConfig
-//!               │     └─► target ("stdout" | "stderr" | /abs/path), format, flush_interval_ms, max_batch_size
-//!               │
-//!               └─► mode == "etp"   ──► EtpLogTargetConfig
-//!                     ├─► etp_id (mandatory, dispatched by EtpBackend at attach_etp time)
-//!                     └─► optional backend-specific overrides (database, index, topic, prefix, format, ...)
-//! ```
-//!
-//! # Strict Declarative Contract
-//! - `targets` must be non-empty.
-//! - Local targets cannot specify `etp_id`; ETP targets must specify a non-empty `etp_id`.
-//! - Backend-specific string enums (`format`, `compression`, `acks`, `partitioner`) are strictly
-//!   validated against the resolved `EtpBackend` during startup ETP wiring.
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -27,40 +6,29 @@ use serde::{Deserialize, Serialize};
 use super::providers::clickhouse::format::ClickHouseFormat;
 use crate::error::PluginError;
 
-/// Canonical ClickHouse access logs table name managed by Velda Edge.
-pub const VELDA_ACCESS_LOGS_TABLE: &str = "velda_access_logs";
+pub(super) const VELDA_ACCESS_LOGS_TABLE: &str = "velda_access_logs";
 
-/// Top-level configuration for the unified `log_exporter` background plugin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogExporterConfig {
-    /// Ordered list of log export targets (`mode: "local"` or `mode: "etp"`).
     pub targets: Vec<LogTargetConfig>,
 }
 
-/// Discriminated target specification routed either to a local stream/file or an ETP sink.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "lowercase")]
 pub enum LogTargetConfig {
-    /// Local OS stream or file output (`stdout`, `stderr`, or `/abs/path`) without `velda-etp`.
     Local(LocalLogTargetConfig),
-    /// External Third-Party sink resolved by `EtpBackend` from `EtpRegistry`.
     Etp(Box<EtpLogTargetConfig>),
 }
 
-// ============================================================================
-// Local Stream / File Target Config
-// ============================================================================
-
-/// Output destination target for local stream/file log records.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TargetStream {
+pub(super) enum TargetStream {
     Stdout,
     Stderr,
     File(PathBuf),
 }
 
 impl TargetStream {
-    pub fn parse(s: &str) -> Self {
+    pub(super) fn parse(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "stdout" => Self::Stdout,
             "stderr" => Self::Stderr,
@@ -69,58 +37,36 @@ impl TargetStream {
     }
 }
 
-/// Configuration for `mode: "local"` access log targets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalLogTargetConfig {
-    /// Destination output stream (`"stdout"`, `"stderr"`, or an absolute filesystem path).
     pub target: String,
-    /// Serialization format (`"text"`, `"json"`, or `"clf"`).
     pub format: String,
-    /// Periodic batch flush interval in milliseconds (50 to 60,000 ms).
     pub flush_interval_ms: u64,
-    /// Maximum records grouped in a single drain cycle (1 to 10,000).
     pub max_batch_size: usize,
 }
 
-// ============================================================================
-// ETP Target Config & Backend-Specific Resolved Structs
-// ============================================================================
-
-/// Declarative configuration for `mode: "etp"` access log targets.
-///
-/// The concrete backend (`clickhouse`, `elasticsearch`, `loki`, `s3`, `kafka`, `otlp`)
-/// is inferred deterministically from the attached [`velda_etp::EtpInstance::backend`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct EtpLogTargetConfig {
-    /// Identifier of the target entry in `etp.json` / [`velda_etp::EtpRegistry`].
     pub etp_id: String,
-    /// Optional explicit ETP kind assertion checked during `velda-sync`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub etp_kind: Option<String>,
-    /// Periodic batch flush interval in milliseconds (backend-specific bounds).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flush_interval_ms: Option<u64>,
-    /// Maximum records grouped into a single push payload (ClickHouse, Loki, Kafka, OTLP).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_batch_size: Option<usize>,
-    /// Maximum telemetry ring batches drained per cycle (Elasticsearch, S3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_drain_batches: Option<usize>,
-    /// Network request completion timeout in milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_timeout_ms: Option<u64>,
 
-    // ClickHouse
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database: Option<String>,
 
-    // Shared formatting / compression overrides (ClickHouse | Kafka | Elasticsearch | S3)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compression: Option<String>,
 
-    // Elasticsearch
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -128,17 +74,14 @@ pub struct EtpLogTargetConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<String>,
 
-    // Loki & OTLP
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_name: Option<String>,
     #[serde(default)]
     pub labels: HashMap<String, String>,
 
-    // S3
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix: Option<String>,
 
-    // Kafka
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -149,28 +92,24 @@ pub struct EtpLogTargetConfig {
     pub metadata_refresh_ms: Option<u64>,
 }
 
-/// Bulk API operation type for Elasticsearch / OpenSearch documents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EsBulkOpType {
-    /// Append-only (`{"create":{"_index":"..."}}`), required for ES Data Streams.
     #[default]
     Create,
-    /// Standard upsert/index (`{"index":{"_index":"..."}}`).
     Index,
 }
 
-/// Wire compression applied to Elasticsearch `_bulk` HTTP request bodies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum EsCompression {
+pub(super) enum EsCompression {
     #[default]
     Gzip,
     None,
 }
 
 impl EsCompression {
-    pub fn parse(s: &str) -> Result<Self, PluginError> {
+    pub(super) fn parse(s: &str) -> Result<Self, PluginError> {
         match s.trim().to_ascii_lowercase().as_str() {
             "gzip" => Ok(Self::Gzip),
             "none" => Ok(Self::None),
@@ -181,10 +120,9 @@ impl EsCompression {
     }
 }
 
-/// Object compression format for S3 batches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum S3Compression {
+pub(super) enum S3Compression {
     #[default]
     Zstd,
     Gzip,
@@ -192,7 +130,7 @@ pub enum S3Compression {
 }
 
 impl S3Compression {
-    pub fn parse(s: &str) -> Result<Self, PluginError> {
+    pub(super) fn parse(s: &str) -> Result<Self, PluginError> {
         match s.trim().to_ascii_lowercase().as_str() {
             "zstd" => Ok(Self::Zstd),
             "gzip" => Ok(Self::Gzip),
@@ -204,10 +142,9 @@ impl S3Compression {
     }
 }
 
-/// Compression codec for Kafka RecordBatch v2.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum CompressionCodec {
+pub(super) enum CompressionCodec {
     None,
     Gzip,
     #[default]
@@ -215,7 +152,7 @@ pub enum CompressionCodec {
 }
 
 impl CompressionCodec {
-    pub fn parse(s: &str) -> Result<Self, PluginError> {
+    pub(super) fn parse(s: &str) -> Result<Self, PluginError> {
         match s.trim().to_ascii_lowercase().as_str() {
             "none" => Ok(Self::None),
             "gzip" => Ok(Self::Gzip),
@@ -227,7 +164,7 @@ impl CompressionCodec {
     }
 
     #[inline]
-    pub fn attribute_bits(&self) -> i16 {
+    pub(super) fn attribute_bits(&self) -> i16 {
         match self {
             Self::None => 0,
             Self::Gzip => 1,
@@ -236,10 +173,9 @@ impl CompressionCodec {
     }
 }
 
-/// Partition assignment strategy for incoming Kafka access log records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum PartitionStrategy {
+pub(super) enum PartitionStrategy {
     #[default]
     RoundRobin,
     RouteId,
@@ -247,7 +183,7 @@ pub enum PartitionStrategy {
 }
 
 impl PartitionStrategy {
-    pub fn parse(s: &str) -> Result<Self, PluginError> {
+    pub(super) fn parse(s: &str) -> Result<Self, PluginError> {
         match s.trim().to_ascii_lowercase().as_str() {
             "round_robin" => Ok(Self::RoundRobin),
             "route_id" => Ok(Self::RouteId),
@@ -259,9 +195,8 @@ impl PartitionStrategy {
     }
 }
 
-/// Kafka Produce acknowledgment durability mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum KafkaAckMode {
+pub(super) enum KafkaAckMode {
     None,
     #[default]
     Leader,
@@ -269,7 +204,7 @@ pub enum KafkaAckMode {
 }
 
 impl KafkaAckMode {
-    pub fn parse(s: &str) -> Result<Self, PluginError> {
+    pub(super) fn parse(s: &str) -> Result<Self, PluginError> {
         match s.trim().to_ascii_lowercase().as_str() {
             "none" | "0" => Ok(Self::None),
             "leader" | "1" => Ok(Self::Leader),
@@ -281,7 +216,7 @@ impl KafkaAckMode {
     }
 
     #[inline]
-    pub fn to_wire_value(&self) -> i16 {
+    pub(super) fn to_wire_value(self) -> i16 {
         match self {
             Self::None => 0,
             Self::Leader => 1,
@@ -290,10 +225,9 @@ impl KafkaAckMode {
     }
 }
 
-/// Wire payload format for individual Kafka log records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum KafkaLogFormat {
+pub(super) enum KafkaLogFormat {
     #[default]
     Json,
     Text,
@@ -301,7 +235,7 @@ pub enum KafkaLogFormat {
 }
 
 impl KafkaLogFormat {
-    pub fn parse(s: &str) -> Result<Self, PluginError> {
+    pub(super) fn parse(s: &str) -> Result<Self, PluginError> {
         match s.trim().to_ascii_lowercase().as_str() {
             "json" => Ok(Self::Json),
             "text" => Ok(Self::Text),
@@ -313,79 +247,64 @@ impl KafkaLogFormat {
     }
 }
 
-/// Resolved parameters for the ClickHouse log provider.
 #[derive(Debug, Clone)]
-pub struct ClickHouseTargetConfig {
-    pub etp_id: String,
-    pub database: String,
-    pub format: ClickHouseFormat,
-    pub flush_interval_ms: u64,
-    pub max_batch_size: usize,
-    pub request_timeout_ms: u64,
+pub(super) struct ClickHouseTargetConfig {
+    pub(super) database: String,
+    pub(super) format: ClickHouseFormat,
+    pub(super) flush_interval_ms: u64,
+    pub(super) request_timeout_ms: u64,
 }
 
-/// Resolved parameters for the Elasticsearch log provider.
 #[derive(Debug, Clone)]
-pub struct ElasticsearchTargetConfig {
-    pub etp_id: String,
-    pub index: String,
-    pub op_type: EsBulkOpType,
-    pub pipeline: Option<String>,
-    pub compression: EsCompression,
-    pub max_drain_batches: usize,
-    pub flush_interval_ms: u64,
-    pub request_timeout_ms: u64,
+pub(super) struct ElasticsearchTargetConfig {
+    pub(super) index: String,
+    pub(super) op_type: EsBulkOpType,
+    pub(super) pipeline: Option<String>,
+    pub(super) compression: EsCompression,
+    pub(super) max_drain_batches: usize,
+    pub(super) flush_interval_ms: u64,
+    pub(super) request_timeout_ms: u64,
 }
 
-/// Resolved parameters for the Loki log provider.
 #[derive(Debug, Clone)]
-pub struct LokiTargetConfig {
-    pub etp_id: String,
-    pub service_name: String,
-    pub flush_interval_ms: u64,
-    pub max_batch_size: usize,
-    pub request_timeout_ms: u64,
-    pub labels: HashMap<String, String>,
+pub(super) struct LokiTargetConfig {
+    pub(super) service_name: String,
+    pub(super) flush_interval_ms: u64,
+    pub(super) request_timeout_ms: u64,
+    pub(super) labels: HashMap<String, String>,
 }
 
-/// Resolved parameters for the S3 log provider.
 #[derive(Debug, Clone)]
-pub struct S3TargetConfig {
-    pub etp_id: String,
-    pub prefix: String,
-    pub compression: S3Compression,
-    pub max_drain_batches: usize,
-    pub flush_interval_ms: u64,
-    pub request_timeout_ms: u64,
+pub(super) struct S3TargetConfig {
+    pub(super) prefix: String,
+    pub(super) compression: S3Compression,
+    pub(super) max_drain_batches: usize,
+    pub(super) flush_interval_ms: u64,
+    pub(super) request_timeout_ms: u64,
 }
 
-/// Resolved parameters for the Kafka log provider.
 #[derive(Debug, Clone)]
-pub struct KafkaTargetConfig {
-    pub etp_id: String,
-    pub topic: String,
-    pub format: KafkaLogFormat,
-    pub compression: CompressionCodec,
-    pub acks: KafkaAckMode,
-    pub partitioner: PartitionStrategy,
-    pub flush_interval_ms: u64,
-    pub max_batch_size: usize,
-    pub request_timeout_ms: u64,
-    pub metadata_refresh_ms: u64,
+pub(super) struct KafkaTargetConfig {
+    pub(super) topic: String,
+    pub(super) format: KafkaLogFormat,
+    pub(super) compression: CompressionCodec,
+    pub(super) acks: KafkaAckMode,
+    pub(super) partitioner: PartitionStrategy,
+    pub(super) flush_interval_ms: u64,
+    pub(super) max_batch_size: usize,
+    pub(super) request_timeout_ms: u64,
+    pub(super) metadata_refresh_ms: u64,
 }
 
-/// Resolved parameters for the OTLP log provider.
 #[derive(Debug, Clone)]
-pub struct OtlpLogTargetConfig {
-    pub etp_id: String,
-    pub service_name: String,
-    pub flush_interval_ms: u64,
-    pub max_batch_size: usize,
-    pub request_timeout_ms: u64,
+pub(super) struct OtlpLogTargetConfig {
+    pub(super) service_name: String,
+    pub(super) flush_interval_ms: u64,
+    pub(super) request_timeout_ms: u64,
 }
 
 impl EtpLogTargetConfig {
-    pub fn resolve_clickhouse(&self) -> Result<ClickHouseTargetConfig, PluginError> {
+    pub(super) fn resolve_clickhouse(&self) -> Result<ClickHouseTargetConfig, PluginError> {
         let format = match self.format.as_deref() {
             None => ClickHouseFormat::RowBinary,
             Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
@@ -421,16 +340,14 @@ impl EtpLogTargetConfig {
             )));
         }
         Ok(ClickHouseTargetConfig {
-            etp_id: self.etp_id.clone(),
             database: self.database.clone().unwrap_or_default(),
             format,
             flush_interval_ms,
-            max_batch_size,
             request_timeout_ms,
         })
     }
 
-    pub fn resolve_elasticsearch(&self) -> Result<ElasticsearchTargetConfig, PluginError> {
+    pub(super) fn resolve_elasticsearch(&self) -> Result<ElasticsearchTargetConfig, PluginError> {
         let compression = match self.compression.as_deref() {
             None => EsCompression::Gzip,
             Some(raw) => EsCompression::parse(raw)?,
@@ -457,7 +374,6 @@ impl EtpLogTargetConfig {
             )));
         }
         Ok(ElasticsearchTargetConfig {
-            etp_id: self.etp_id.clone(),
             index: self.index.clone().unwrap_or_default(),
             op_type: self.op_type.unwrap_or_default(),
             pipeline: self.pipeline.clone(),
@@ -468,7 +384,7 @@ impl EtpLogTargetConfig {
         })
     }
 
-    pub fn resolve_loki(&self) -> Result<LokiTargetConfig, PluginError> {
+    pub(super) fn resolve_loki(&self) -> Result<LokiTargetConfig, PluginError> {
         let service_name = self
             .service_name
             .clone()
@@ -501,16 +417,14 @@ impl EtpLogTargetConfig {
             )));
         }
         Ok(LokiTargetConfig {
-            etp_id: self.etp_id.clone(),
             service_name,
             flush_interval_ms,
-            max_batch_size,
             request_timeout_ms,
             labels: self.labels.clone(),
         })
     }
 
-    pub fn resolve_s3(&self) -> Result<S3TargetConfig, PluginError> {
+    pub(super) fn resolve_s3(&self) -> Result<S3TargetConfig, PluginError> {
         let compression = match self.compression.as_deref() {
             None => S3Compression::Zstd,
             Some(raw) => S3Compression::parse(raw)?,
@@ -537,7 +451,6 @@ impl EtpLogTargetConfig {
             )));
         }
         Ok(S3TargetConfig {
-            etp_id: self.etp_id.clone(),
             prefix: self
                 .prefix
                 .clone()
@@ -549,7 +462,7 @@ impl EtpLogTargetConfig {
         })
     }
 
-    pub fn resolve_kafka(&self) -> Result<KafkaTargetConfig, PluginError> {
+    pub(super) fn resolve_kafka(&self) -> Result<KafkaTargetConfig, PluginError> {
         let topic = self
             .topic
             .as_deref()
@@ -607,7 +520,6 @@ impl EtpLogTargetConfig {
             )));
         }
         Ok(KafkaTargetConfig {
-            etp_id: self.etp_id.clone(),
             topic,
             format,
             compression,
@@ -620,7 +532,7 @@ impl EtpLogTargetConfig {
         })
     }
 
-    pub fn resolve_otlp(&self) -> Result<OtlpLogTargetConfig, PluginError> {
+    pub(super) fn resolve_otlp(&self) -> Result<OtlpLogTargetConfig, PluginError> {
         let service_name = self
             .service_name
             .clone()
@@ -653,10 +565,8 @@ impl EtpLogTargetConfig {
             )));
         }
         Ok(OtlpLogTargetConfig {
-            etp_id: self.etp_id.clone(),
             service_name,
             flush_interval_ms,
-            max_batch_size,
             request_timeout_ms,
         })
     }

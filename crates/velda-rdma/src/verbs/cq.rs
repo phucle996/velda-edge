@@ -1,20 +1,3 @@
-//! RDMA Completion Queue (CQ) — Hardware Event Queue & Per-Core CQ Sharding.
-//!
-//! ### Hardware Work Completion Mechanism
-//! 1. **Completion Ring Buffer**: When an asynchronous Send, Receive, or RDMA Write/Read operation
-//!    finishes traversing the wire, the HCA hardware automatically writes a Work Completion (`ibv_wc`)
-//!    entry into the associated Completion Queue (CQ).
-//! 2. **Dual-Mode Completion Harvesting**:
-//!    - **Fast-path Busy-Polling (`ibv_poll_cq`)**: Directly inspects the mapped memory ring buffer
-//!      without entering the kernel or incurring context switch overhead.
-//!    - **Slow-path Event Notification (`ibv_req_notify_cq` + `ibv_comp_channel`)**: When idle,
-//!      the channel arms hardware MSI-X interrupts on an event file descriptor (`RawFd`), waking up
-//!      the Tokio event loop via `AsyncFd` and saving 100% CPU when no traffic is present.
-//! 3. **Per-Core CQ Sharding Invariant**:
-//!    Each Frontline Worker Core (`lane = worker_id`) creates and owns its dedicated Completion Queue
-//!    (`ibv_create_cq`). CQs are never shared across cores, eliminating cross-core cache invalidation
-//!    (false sharing) and avoiding all mutex contention during hot-path polling.
-
 use std::os::fd::RawFd;
 use std::os::raw::c_int;
 use std::sync::Arc;
@@ -23,7 +6,6 @@ use crate::error::RdmaError;
 use crate::ffi::{IbvLib, get_ibv_lib, ibv_comp_channel, ibv_cq, ibv_wc};
 use crate::verbs::device::RdmaContext;
 
-/// Completion Queue (CQ) handle for receiving completion notifications from the HCA.
 pub struct CompletionQueue {
     raw: *mut ibv_cq,
     channel: *mut ibv_comp_channel,
@@ -31,14 +13,12 @@ pub struct CompletionQueue {
     lib: &'static IbvLib,
 }
 
+// SAFETY: libibverbs CQ and completion channel handles are thread-safe to transfer across threads.
 unsafe impl Send for CompletionQueue {}
+// SAFETY: libibverbs CQ operations are thread-safe and lifetime is pinned by `_context`.
 unsafe impl Sync for CompletionQueue {}
 
 impl CompletionQueue {
-    /// Creates a new Completion Queue tied to the specified context.
-    ///
-    /// If `with_channel` is true, allocates a completion event channel whose `fd` can be
-    /// integrated with Tokio event loop via `AsyncFd`.
     pub fn new(
         context: Arc<RdmaContext>,
         cqe: u32,
@@ -49,6 +29,7 @@ impl CompletionQueue {
 
         let mut channel_ptr = std::ptr::null_mut();
         if with_channel {
+            // SAFETY: `context.raw()` is a valid open `ibv_context`.
             channel_ptr = unsafe { (lib.create_comp_channel)(context.raw()) };
             if channel_ptr.is_null() {
                 return Err(RdmaError::Verbs(
@@ -57,8 +38,9 @@ impl CompletionQueue {
                 ));
             }
 
-            // Set completion channel FD to non-blocking so AsyncFd and get_cq_event never block worker threads
+            // SAFETY: `channel_ptr` is non-null and points to a valid `ibv_comp_channel`.
             let fd = unsafe { (*channel_ptr).fd };
+            // SAFETY: `fd` is a valid completion-channel file descriptor; `channel_ptr` is destroyed on failure.
             unsafe {
                 let flags = libc::fcntl(fd, libc::F_GETFL);
                 if flags < 0 {
@@ -78,18 +60,20 @@ impl CompletionQueue {
             }
         }
 
+        // SAFETY: `context.raw()` is valid and `channel_ptr` is either null or a valid channel on `context`.
         let cq_ptr = unsafe {
             (lib.create_cq)(
                 context.raw(),
                 cqe as c_int,
                 std::ptr::null_mut(),
                 channel_ptr,
-                0, // comp_vector (typically 0 or pinned per core)
+                0,
             )
         };
 
         if cq_ptr.is_null() {
             if !channel_ptr.is_null() {
+                // SAFETY: `channel_ptr` was created above and has no associated CQ.
                 unsafe { (lib.destroy_comp_channel)(channel_ptr) };
             }
             return Err(RdmaError::Verbs(
@@ -106,27 +90,24 @@ impl CompletionQueue {
         }))
     }
 
-    /// Returns the raw pointer to `ibv_cq`.
     #[inline(always)]
-    pub fn raw(&self) -> *mut ibv_cq {
+    pub(crate) fn raw(&self) -> *mut ibv_cq {
         self.raw
     }
 
-    /// Returns the completion event channel file descriptor if event-driven notification is enabled.
     #[inline(always)]
-    pub fn channel_fd(&self) -> Option<RawFd> {
+    pub(crate) fn channel_fd(&self) -> Option<RawFd> {
         if self.channel.is_null() {
             None
         } else {
+            // SAFETY: `self.channel` is non-null and valid for the lifetime of `self`.
             Some(unsafe { (*self.channel).fd })
         }
     }
 
-    /// Polls the completion queue for completed work requests (hot-path non-blocking).
-    ///
-    /// Returns the number of Work Completions placed into `wc`.
     #[inline(always)]
     pub fn poll(&self, wc: &mut [ibv_wc]) -> Result<usize, RdmaError> {
+        // SAFETY: `self.raw` is a valid CQ and `wc` holds `wc.len()` writable entries.
         let ret = unsafe { crate::ffi::ibv_poll_cq(self.raw, wc.len() as c_int, wc.as_mut_ptr()) };
 
         if ret < 0 {
@@ -139,9 +120,9 @@ impl CompletionQueue {
         }
     }
 
-    /// Arms the completion queue to trigger a hardware notification on the next completion event.
     #[inline(always)]
     pub fn req_notify(&self, solicited_only: bool) -> Result<(), RdmaError> {
+        // SAFETY: `self.raw` is a valid CQ handle.
         let ret = unsafe { crate::ffi::ibv_req_notify_cq(self.raw, solicited_only as c_int) };
         if ret != 0 {
             Err(RdmaError::Verbs(
@@ -153,7 +134,6 @@ impl CompletionQueue {
         }
     }
 
-    /// Reads and acknowledges a pending completion event from the channel.
     pub fn get_and_ack_event(&self) -> Result<(), RdmaError> {
         if self.channel.is_null() {
             return Ok(());
@@ -162,6 +142,7 @@ impl CompletionQueue {
         let mut cq_ptr = std::ptr::null_mut();
         let mut cq_context = std::ptr::null_mut();
 
+        // SAFETY: `self.channel` is non-null and valid; output pointers are valid stack locations.
         let ret = unsafe { (self.lib.get_cq_event)(self.channel, &mut cq_ptr, &mut cq_context) };
         if ret != 0 {
             let err = std::io::Error::last_os_error();
@@ -176,6 +157,7 @@ impl CompletionQueue {
             ));
         }
 
+        // SAFETY: `self.raw` is valid and exactly one event was retrieved above.
         unsafe { (self.lib.ack_cq_events)(self.raw, 1) };
         Ok(())
     }
@@ -184,9 +166,11 @@ impl CompletionQueue {
 impl Drop for CompletionQueue {
     fn drop(&mut self) {
         if !self.raw.is_null() {
+            // SAFETY: `self.raw` is owned by `self` and destroyed before its channel and context.
             unsafe { (self.lib.destroy_cq)(self.raw) };
         }
         if !self.channel.is_null() {
+            // SAFETY: `self.channel` is owned by `self` and the associated CQ is already destroyed.
             unsafe { (self.lib.destroy_comp_channel)(self.channel) };
         }
     }

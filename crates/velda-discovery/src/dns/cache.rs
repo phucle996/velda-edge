@@ -1,42 +1,45 @@
-//! Phase 4: Cache Phase.
-//!
-//! Responsible for providing the Single Source of Truth for DNS resolution in memory:
-//! - Positive TTL caching for valid resolved IP addresses.
-//! - Negative TTL caching (NXDOMAIN) to prevent external query storms.
-//! - Lock-optimized concurrent reads guaranteeing sub-microsecond Zero-IO lookups on hot paths.
-//! - Bounded capacity & auto-purging to prevent memory leaks / OOM attacks.
-
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-/// Default maximum number of cached entries per table before triggering eviction.
-pub const DEFAULT_CACHE_CAPACITY: usize = 50_000;
+use crate::dns::normalize_host;
 
-/// Returns a borrowed slice if `host` is already lowercase,
-/// avoiding heap allocation of a new `String` on the request serving hot path.
-#[inline]
-fn normalize_host<'a>(host: &'a str) -> Cow<'a, str> {
-    if host.bytes().any(|b| b.is_ascii_uppercase()) {
-        Cow::Owned(host.to_lowercase())
-    } else {
-        Cow::Borrowed(host)
+pub(crate) const DEFAULT_CACHE_CAPACITY: usize = 50_000;
+
+fn evict_if_full<V>(
+    map: &mut HashMap<String, V>,
+    key: &str,
+    max_capacity: usize,
+    expires_at: impl Fn(&V) -> Instant,
+) {
+    if map.contains_key(key) || map.len() < max_capacity {
+        return;
+    }
+
+    let now = Instant::now();
+    let expired: Vec<String> = map
+        .iter()
+        .take(32)
+        .filter(|(_, v)| expires_at(v) <= now)
+        .map(|(k, _)| k.clone())
+        .collect();
+
+    for k in expired {
+        map.remove(&k);
+    }
+
+    if map.len() >= max_capacity
+        && let Some(first_key) = map.keys().next().cloned()
+    {
+        map.remove(&first_key);
     }
 }
 
-/// Status of a DNS cache lookup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CacheLookup {
-    /// Valid positive cache entry with resolved IP addresses.
-    ///
-    /// `Arc<[IpAddr]>` rather than `Vec<IpAddr>` so a hit is a refcount bump,
-    /// not an allocation + copy, on the hot path.
     Hit(Arc<[IpAddr]>),
-    /// Valid negative cache entry (NXDOMAIN).
     NegativeHit,
-    /// Cache miss or entry expired.
     Miss,
 }
 
@@ -51,12 +54,10 @@ struct NegativeEntry {
     expires_at: Instant,
 }
 
-/// Thread-safe in-memory cache for DNS responses with bounded capacity.
 #[derive(Debug)]
 pub struct DnsCache {
     positive: RwLock<HashMap<String, PositiveEntry>>,
     negative: RwLock<HashMap<String, NegativeEntry>>,
-    // Hard cap per table: hostnames can be attacker-influenced (Host-derived upstreams, NXDOMAIN floods), so growth must be bounded.
     max_capacity: usize,
 }
 
@@ -67,12 +68,10 @@ impl Default for DnsCache {
 }
 
 impl DnsCache {
-    /// Creates a new DNS cache with default capacity (50,000 entries).
     pub fn new() -> Self {
         Self::with_capacity(DEFAULT_CACHE_CAPACITY)
     }
 
-    /// Creates a new DNS cache with a specified maximum entry capacity per table.
     pub fn with_capacity(max_capacity: usize) -> Self {
         Self {
             positive: RwLock::new(HashMap::new()),
@@ -81,14 +80,11 @@ impl DnsCache {
         }
     }
 
-    /// Looks up a hostname in the cache with zero heap allocations on the hot path.
     pub fn get(&self, host: &str) -> CacheLookup {
         let key = normalize_host(host);
 
-        // 1. Check positive cache
         {
             let pos = self.positive.read().unwrap();
-            // Borrowed lookup; no key allocation on the read path.
             if let Some(entry) = pos.get(key.as_ref())
                 && entry.expires_at > Instant::now()
             {
@@ -96,7 +92,6 @@ impl DnsCache {
             }
         }
 
-        // 2. Check negative cache
         {
             let neg = self.negative.read().unwrap();
             if let Some(entry) = neg.get(key.as_ref())
@@ -109,93 +104,32 @@ impl DnsCache {
         CacheLookup::Miss
     }
 
-    /// Inserts a positive resolution result with TTL.
-    ///
-    /// Automatically enforces bounded capacity and evicts expired/excess entries.
     pub fn insert_positive(&self, host: &str, ips: Vec<IpAddr>, ttl: Duration) {
+        self.insert_positive_arc(host, Arc::from(ips), ttl);
+    }
+
+    pub(crate) fn insert_positive_arc(&self, host: &str, ips: Arc<[IpAddr]>, ttl: Duration) {
         let key = normalize_host(host).into_owned();
         let expires_at = Instant::now() + ttl;
 
-        // Clear negative cache entry if any
         self.negative.write().unwrap().remove(&key);
 
         let mut pos = self.positive.write().unwrap();
-
-        // Bound eviction under write lock: sample up to 32 entries to evict expired ones,
-        // avoiding an O(N) full-table sweep that blocks concurrent readers.
-        if !pos.contains_key(&key) && pos.len() >= self.max_capacity {
-            let now = Instant::now();
-            let expired: Vec<String> = pos
-                .iter()
-                .take(32)
-                .filter(|(_, v)| v.expires_at <= now)
-                .map(|(k, _)| k.clone())
-                .collect();
-
-            for k in expired {
-                pos.remove(&k);
-            }
-
-            // If still full after bounded purge, evict arbitrary entry to strictly enforce invariant
-            if pos.len() >= self.max_capacity
-                && let Some(first_key) = pos.keys().next().cloned()
-            {
-                pos.remove(&first_key);
-            }
-        }
-
-        // Convert Vec to Arc<[IpAddr]> once upon insertion to enable zero-alloc reads
-        pos.insert(
-            key,
-            PositiveEntry {
-                ips: Arc::from(ips),
-                expires_at,
-            },
-        );
+        evict_if_full(&mut pos, &key, self.max_capacity, |v| v.expires_at);
+        pos.insert(key, PositiveEntry { ips, expires_at });
     }
 
-    /// Inserts a negative resolution result (NXDOMAIN) with TTL to prevent query storms.
-    ///
-    /// Automatically enforces bounded capacity and evicts expired/excess entries.
     pub fn insert_negative(&self, host: &str, ttl: Duration) {
         let key = normalize_host(host).into_owned();
         let expires_at = Instant::now() + ttl;
 
-        // Clear positive cache entry if any
         self.positive.write().unwrap().remove(&key);
 
         let mut neg = self.negative.write().unwrap();
-
-        // Bound eviction under write lock: sample up to 32 entries to evict expired ones,
-        // avoiding an O(N) full-table sweep that blocks concurrent readers.
-        if !neg.contains_key(&key) && neg.len() >= self.max_capacity {
-            let now = Instant::now();
-            let expired: Vec<String> = neg
-                .iter()
-                .take(32)
-                .filter(|(_, v)| v.expires_at <= now)
-                .map(|(k, _)| k.clone())
-                .collect();
-
-            for k in expired {
-                neg.remove(&k);
-            }
-
-            // If still full after bounded purge, evict arbitrary entry to strictly enforce invariant
-            if neg.len() >= self.max_capacity
-                && let Some(first_key) = neg.keys().next().cloned()
-            {
-                neg.remove(&first_key);
-            }
-        }
-
+        evict_if_full(&mut neg, &key, self.max_capacity, |v| v.expires_at);
         neg.insert(key, NegativeEntry { expires_at });
     }
 
-    /// Time left before the live entry for `host` (positive, else negative) expires.
-    ///
-    /// Lets the background refresher wake exactly when the cache would go stale
-    /// instead of polling on a fixed period.
     pub fn ttl_remaining(&self, host: &str) -> Option<Duration> {
         let key = normalize_host(host);
         let now = Instant::now();
@@ -209,7 +143,6 @@ impl DnsCache {
             .and_then(|e| e.expires_at.checked_duration_since(now))
     }
 
-    /// Clears expired entries from both caches.
     pub fn sweep_expired(&self) {
         let now = Instant::now();
         self.positive
@@ -222,12 +155,10 @@ impl DnsCache {
             .retain(|_, v| v.expires_at > now);
     }
 
-    /// Returns the count of active entries in the positive cache.
     pub fn positive_len(&self) -> usize {
         self.positive.read().unwrap().len()
     }
 
-    /// Returns the count of active entries in the negative cache.
     pub fn negative_len(&self) -> usize {
         self.negative.read().unwrap().len()
     }
@@ -238,7 +169,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_positive_and_negative_cache() {
+    fn positive_and_negative() {
         let cache = DnsCache::new();
         let ip: IpAddr = "10.0.0.1".parse().unwrap();
 
@@ -251,8 +182,7 @@ mod tests {
     }
 
     #[test]
-    fn test_bounded_capacity_enforcement() {
-        // The cache must never exceed max_capacity.
+    fn bounded_capacity() {
         let cache = DnsCache::with_capacity(3);
 
         cache.insert_positive(
@@ -272,7 +202,6 @@ mod tests {
         );
         assert_eq!(cache.positive_len(), 3);
 
-        // 4th insert must trigger eviction, keeping capacity at 3
         cache.insert_positive(
             "host4.local",
             vec!["10.0.0.4".parse().unwrap()],
@@ -282,17 +211,15 @@ mod tests {
     }
 
     #[test]
-    fn test_case_insensitive_cache_lookup() {
+    fn case_insensitive_lookup() {
         let cache = DnsCache::new();
         let ip: IpAddr = "10.0.0.1".parse().unwrap();
 
-        // Insert lowercase, lookup uppercase and mixed case
         cache.insert_positive("api.velda.io", vec![ip], Duration::from_secs(10));
         assert_eq!(cache.get("API.VELDA.IO"), CacheLookup::Hit(Arc::from([ip])));
         assert_eq!(cache.get("Api.Velda.Io"), CacheLookup::Hit(Arc::from([ip])));
         assert_eq!(cache.get("api.velda.io"), CacheLookup::Hit(Arc::from([ip])));
 
-        // Insert uppercase, lookup lowercase
         let ip2: IpAddr = "10.0.0.2".parse().unwrap();
         cache.insert_positive("UPPER.SERVICE.LOCAL", vec![ip2], Duration::from_secs(10));
         assert_eq!(

@@ -1,19 +1,3 @@
-//! Shadow Logistics Worker Pool (`gateway::shadow`).
-//!
-//! ```text
-//!   Caller / Plugin / Hot-Path
-//!     └─► velda_plugin::spawn_task / try_spawn_task (&shadow, Task<F>) ──► rt_handle.spawn (SCHED_IDLE)
-//!                                                                                │
-//!   velda-shadow-{i} (SCHED_IDLE, pinned to same Core i) ◄───────────────────────┘
-//!     ├─► log_flush_interval (100 ms): drain core-local SPSC telemetry ring into SubPool
-//!     ├─► prewarm_interval   (2 s): slab maintenance, active upstream probes, prewarm_lane
-//!     │                             (passes traffic_handle explicitly to H2/H3/gRPC drivers)
-//!     └─► Worker 0 singleton: global_discovery_scheduler tick (1 s)
-//! ```
-//!
-//! Exposes monomorphized [`ShadowHandle`] directly over the thread's Tokio runtime handle
-//! (zero intermediate SPSC/mpsc task channels, zero `dyn Future` boxing).
-
 use tokio::sync::watch;
 use velda_core::hardware::set_current_thread_idle_priority;
 use velda_core::worker::pin_current_thread_to_core;
@@ -21,18 +5,11 @@ use velda_plugin::TaskHandle;
 
 use crate::runtime::SharedRuntime;
 
-/// Non-blocking monomorphized task dispatch handle targeting a core's Shadow Worker (`SCHED_IDLE`).
 pub type ShadowHandle = TaskHandle;
 
-/// Maximum concurrent one-shot hot-path tasks permitted on a single core's Shadow Worker.
 const SHADOW_MAX_HOTPATH_TASKS: u32 = 1024;
 
-/// Spawns a dedicated Shadow Logistics Worker thread (`velda-shadow-{worker_id}`) pinned to `core_id`.
-///
-/// Synchronously captures the Shadow Worker's Tokio runtime [`Handle`](tokio::runtime::Handle)
-/// during cold start so the returned [`ShadowHandle`] is immediately ready for callers without
-/// channel startup races.
-pub fn spawn_shadow_worker(
+pub(super) fn spawn_shadow_worker(
     worker_id: usize,
     core_id: usize,
     cpu_pinning: bool,
@@ -96,7 +73,6 @@ pub fn spawn_shadow_worker(
                     }));
                 }
 
-                // Initial upstream connection pre-warming and core-local buffer pool maintenance
                 {
                     let rt_snap = shared_runtime.load();
                     rt_snap.buffer_pool.maintain_lane(worker_id);
@@ -179,8 +155,7 @@ pub fn spawn_shadow_worker(
                     velda_plugin::wait_tasks_idle(&shadow_handle),
                 )
                 .await;
-                velda_sock::socket::global_socket_manager()
-                    .release_shadow_udp(&format!("shadow_probe_worker_{worker_id}"));
+                velda_sock::socket::global_socket_manager().release_shadow_udp(&shadow_id);
             });
         })
         .expect("Failed to spawn shadow worker thread");

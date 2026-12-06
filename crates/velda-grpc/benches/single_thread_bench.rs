@@ -1,5 +1,3 @@
-//! Velda gRPC — Single-Thread Latency, Allocation & Framing Benchmark Suite.
-
 mod common;
 
 use std::time::Instant;
@@ -44,7 +42,6 @@ fn bench_frame_encoding_and_decoding() {
         let payload = vec![0xABu8; size];
         const ITERS: u64 = 100_000;
 
-        // 1. Encode into pre-allocated buffer
         let mut buf = BytesMut::with_capacity((size + 5) * ITERS as usize);
         ALLOCATOR.reset();
         let start = Instant::now();
@@ -61,7 +58,6 @@ fn bench_frame_encoding_and_decoding() {
             format_throughput(ITERS, elapsed)
         );
 
-        // 2. Decode from pre-encoded buffer
         ALLOCATOR.reset();
         let start = Instant::now();
         let mut decode_buf = buf;
@@ -115,7 +111,6 @@ async fn bench_unary_roundtrip_turnaround() {
                     .unwrap();
             let uri = Uri::from_static("http://localhost/test.Bench/Echo");
 
-            // Warmup
             let mut warmup_body = BytesMut::new();
             encode_grpc_frame(b"ping", false, &mut warmup_body);
             let mut warmup_ws = HeaderWorkspace::empty(2);

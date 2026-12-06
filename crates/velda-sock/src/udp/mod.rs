@@ -1,5 +1,3 @@
-//! UDP transport implementation.
-
 pub mod config;
 pub mod datagram;
 pub mod socket;

@@ -1,22 +1,3 @@
-//! Crate `velda-edge`
-//!
-//! Composition root and lifecycle owner of the Velda Edge Data Plane.
-//!
-//! Architected as an ultra-thin supervisor:
-//! - [`bootstrap`]: Cold-start initialization, component assembly, and supervisor loop.
-//! - [`config`]: Configuration paths, options, and LKG binary artifact loaders.
-//! - [`gateway`]: Symmetrical worker thread substrate (`Frontline`, `Shadow`, `Supervisor`) and task handles.
-//! - [`ipc`]: Unix Domain Socket hot-reload notification listener wired to Supervisor.
-//! - [`overload`]: Periodic host/container memory saturation monitor wired to Supervisor.
-//! - [`pipeline`]: Streaming protocol ingress pipelines (HTTP/1, HTTP/2, HTTP/3, gRPC, TCP, UDP).
-//! - [`profile`]: Node-local hardware sizing and tuning profile.
-//! - [`reload`]: Hot-reload orchestration and atomic runtime swapping.
-//! - [`runtime`]: In-memory request serving runtime snapshot (Router, Upstreams, TLS, Pipelines).
-//! - [`upstream`]: Upstream dispatchers, connection reuse pools, and load balancing table.
-//!
-//! `velda-edge` does NOT process network requests directly; request handling
-//! is owned by `velda-ingress`, `velda-sock`, and downstream protocol crates.
-
 pub mod banner;
 pub mod bootstrap;
 pub mod config;

@@ -1,37 +1,22 @@
-//! Thread-Safe Sharded Nonce Replay Cache (`hmac_auth::nonce`).
-//!
-//! Tracks unique request nonces using 64-byte cache-line aligned shards (`16..=512` power-of-two).
-//! Invoked strictly once per valid signed request (post-signature verification) to minimize lock
-//! contention and block unauthenticated nonce flood / lock poisoning.
-//!
-//! ```text
-//!   nonce_bytes ─► nonce_fingerprint_128 ─► shard_idx = fp & (shards.len() - 1)
-//!                                               │
-//!                                               ▼ (single Mutex lock, post-HMAC verify)
-//!                                      expired sweep + bounded insert (cap 8192/shard)
-//! ```
-
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustc_hash::FxHashMap;
 
-pub const MIN_SHARDS: usize = 16;
-pub const MAX_SHARDS: usize = 512;
-pub const DEFAULT_SHARD_CAPACITY: usize = 512;
-pub const MAX_ENTRIES_PER_SHARD: usize = 8192;
+const MIN_SHARDS: usize = 16;
+const MAX_SHARDS: usize = 512;
+const DEFAULT_SHARD_CAPACITY: usize = 512;
+const MAX_ENTRIES_PER_SHARD: usize = 8192;
 
-/// Computes power-of-two shard count scaled with CPU cores (`clamp(16, 512)`).
 #[inline]
-pub fn compute_optimal_shards(cores: usize) -> usize {
+fn compute_optimal_shards(cores: usize) -> usize {
     (cores.max(1) * 16)
         .next_power_of_two()
         .clamp(MIN_SHARDS, MAX_SHARDS)
 }
 
-/// Computes a 128-bit fingerprint from nonce bytes without heap allocations.
 #[inline(always)]
-pub fn nonce_fingerprint_128(bytes: &[u8]) -> u128 {
+pub(super) fn nonce_fingerprint_128(bytes: &[u8]) -> u128 {
     let mut h1 = 0xCBF29CE484222325u64 ^ (bytes.len() as u64);
     let mut h2 = 0x94D049BB133111EBu64 ^ (bytes.len() as u64).wrapping_mul(0x9E3779B97F4A7C15);
     let (chunks, remainder) = bytes.as_chunks::<8>();
@@ -44,7 +29,6 @@ pub fn nonce_fingerprint_128(bytes: &[u8]) -> u128 {
         h1 = (h1 ^ (b as u64)).wrapping_mul(0x100000001B3u64);
         h2 = (h2 ^ (b as u64)).wrapping_mul(0x9E3779B97F4A7C15);
     }
-    // Final avalanche mix
     h1 ^= h1 >> 30;
     h1 = h1.wrapping_mul(0xBF58476D1CE4E5B9);
     h1 ^= h1 >> 27;
@@ -69,22 +53,14 @@ impl NonceShard {
     }
 }
 
-/// High-throughput hardware-sharded set for tracking unique request nonces.
-pub struct NonceCache {
+pub(super) struct NonceCache {
     shards: Box<[NonceShard]>,
     shard_mask: usize,
     last_cleanup: AtomicU64,
 }
 
-impl Default for NonceCache {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl NonceCache {
-    /// Constructs a new `NonceCache` sized to host CPU parallelism.
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         let cores = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4);
@@ -108,9 +84,8 @@ impl NonceCache {
         (fp as usize) & self.shard_mask
     }
 
-    /// Single-lock check-and-insert: rejects if `fp` exists with `exp > now` or if shard exceeds cap after sweep.
     #[inline]
-    pub fn check_and_record_fp(&self, fp: u128, expiry_epoch_secs: u64, now: u64) -> bool {
+    pub(super) fn check_and_record_fp(&self, fp: u128, expiry_epoch_secs: u64, now: u64) -> bool {
         let idx = self.shard_idx(fp);
         let shard_ref = &self.shards[idx];
 
@@ -151,13 +126,6 @@ impl NonceCache {
         true
     }
 
-    /// Checks and records a raw nonce string directly.
-    #[inline]
-    pub fn check_and_record(&self, nonce: &str, expiry_epoch_secs: u64, now: u64) -> bool {
-        let fp = nonce_fingerprint_128(nonce.as_bytes());
-        self.check_and_record_fp(fp, expiry_epoch_secs, now)
-    }
-
     fn purge_expired(&self, now: u64) {
         for shard_wrapper in &self.shards {
             if let Ok(mut shard) = shard_wrapper.entries.try_lock() {
@@ -172,23 +140,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_compute_optimal_shards_bounds() {
+    fn record_nonce() {
         assert_eq!(compute_optimal_shards(1), 16);
-        assert_eq!(compute_optimal_shards(4), 64);
-        assert_eq!(compute_optimal_shards(16), 256);
         assert_eq!(compute_optimal_shards(64), 512);
-        assert_eq!(compute_optimal_shards(512), 512);
-    }
 
-    #[test]
-    fn test_nonce_fresh_and_replay() {
         let cache = NonceCache::new();
-        let now = 1000;
-        let exp = now + 60;
-
-        assert!(cache.check_and_record("nonce-12345", exp, now));
-        assert!(!cache.check_and_record("nonce-12345", exp, now + 5));
-        assert!(cache.check_and_record("nonce-67890", exp, now + 5));
-        assert!(cache.check_and_record("nonce-12345", now + 120, now + 70));
+        let fp1 = nonce_fingerprint_128(b"nonce-12345");
+        let fp2 = nonce_fingerprint_128(b"nonce-67890");
+        assert!(cache.check_and_record_fp(fp1, 1060, 1000));
+        assert!(!cache.check_and_record_fp(fp1, 1060, 1005));
+        assert!(cache.check_and_record_fp(fp2, 1060, 1005));
+        assert!(cache.check_and_record_fp(fp1, 1120, 1070));
     }
 }

@@ -1,44 +1,20 @@
-//! Hardware-Optimized SIMD & Non-Temporal Streaming Memory Store (`response_compression::streaming_copy`).
-//!
-//! ```text
-//!   SCRATCH_BUF (&[u8]) ──► streaming_to_bytes() ──► Vec<u8> (RAM) ──► Bytes
-//!                                 │
-//!         ┌───────────────────────┼───────────────────────┐
-//!         ▼ x86_64 + avx2         ▼ x86_64 (sse2)         ▼ non-x86_64
-//!   _mm256_stream_si256     _mm_stream_si128        copy_from_slice
-//!   (32B WC + _mm_sfence)   (16B WC + _mm_sfence)   (portable ALU)
-//!         └───────────────────────┴───────────────────────┘
-//!            Bypasses L1/L2/L3 cache to prevent payload cache pollution
-//! ```
-
 use bytes::Bytes;
 
-/// Scalar fallback for non-temporal streaming copy when SIMD is unavailable.
-#[cfg(any(not(target_arch = "x86_64"), test))]
-fn scalar_streaming_copy(src: &[u8], dst: &mut [u8]) {
-    debug_assert_eq!(src.len(), dst.len());
-    dst.copy_from_slice(src);
-}
+const NT_COPY_THRESHOLD: usize = 256 * 1024;
 
-/// SSE2 (128-bit) Non-Temporal Streaming Store implementation.
-///
-/// Flushes 16-byte chunks directly to RAM via Write-Combining buffers, bypassing L1/L2/L3 cache.
 #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
 #[target_feature(enable = "sse2")]
-unsafe fn sse2_streaming_copy_impl(src: &[u8], dst: &mut [u8]) {
+unsafe fn sse2_streaming_copy_raw(mut src_ptr: *const u8, mut dst_ptr: *mut u8, len: usize) {
     use core::arch::x86_64::*;
-    debug_assert_eq!(src.len(), dst.len());
-    let len = src.len();
     if len == 0 {
         return;
     }
 
+    // SAFETY: Caller guarantees src..src+len and dst..dst+len are valid and non-overlapping,
+    // and dst_ptr is aligned to 16 bytes before `_mm_stream_si128`.
     unsafe {
-        let mut src_ptr = src.as_ptr();
-        let mut dst_ptr = dst.as_mut_ptr();
         let mut remaining = len;
 
-        // Align dst_ptr to 16-byte boundary using scalar copy
         let align_offset = (dst_ptr as usize) & 15;
         if align_offset != 0 {
             let lead = std::cmp::min(16 - align_offset, remaining);
@@ -48,7 +24,6 @@ unsafe fn sse2_streaming_copy_impl(src: &[u8], dst: &mut [u8]) {
             remaining -= lead;
         }
 
-        // Stream 16-byte chunks bypassing CPU cache
         while remaining >= 16 {
             let v = _mm_loadu_si128(src_ptr as *const __m128i);
             _mm_stream_si128(dst_ptr as *mut __m128i, v);
@@ -61,30 +36,24 @@ unsafe fn sse2_streaming_copy_impl(src: &[u8], dst: &mut [u8]) {
             std::ptr::copy_nonoverlapping(src_ptr, dst_ptr, remaining);
         }
 
-        // Memory fence: serializes and drains Write-Combining buffers to RAM
+        // Drain write-combining buffers before readers observe dst.
         _mm_sfence();
     }
 }
 
-/// AVX2 (256-bit) Non-Temporal Streaming Store implementation.
-///
-/// Flushes 32-byte chunks directly to RAM via Write-Combining buffers, bypassing L1/L2/L3 cache.
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
 #[target_feature(enable = "avx2")]
-unsafe fn avx2_streaming_copy_impl(src: &[u8], dst: &mut [u8]) {
+unsafe fn avx2_streaming_copy_raw(mut src_ptr: *const u8, mut dst_ptr: *mut u8, len: usize) {
     use core::arch::x86_64::*;
-    debug_assert_eq!(src.len(), dst.len());
-    let len = src.len();
     if len == 0 {
         return;
     }
 
+    // SAFETY: Caller guarantees src..src+len and dst..dst+len are valid and non-overlapping,
+    // and dst_ptr is aligned to 32 bytes before `_mm256_stream_si256`.
     unsafe {
-        let mut src_ptr = src.as_ptr();
-        let mut dst_ptr = dst.as_mut_ptr();
         let mut remaining = len;
 
-        // Align dst_ptr to 32-byte boundary using scalar copy
         let align_offset = (dst_ptr as usize) & 31;
         if align_offset != 0 {
             let lead = std::cmp::min(32 - align_offset, remaining);
@@ -94,7 +63,6 @@ unsafe fn avx2_streaming_copy_impl(src: &[u8], dst: &mut [u8]) {
             remaining -= lead;
         }
 
-        // Stream 32-byte chunks bypassing CPU cache
         while remaining >= 32 {
             let v = _mm256_loadu_si256(src_ptr as *const __m256i);
             _mm256_stream_si256(dst_ptr as *mut __m256i, v);
@@ -107,40 +75,52 @@ unsafe fn avx2_streaming_copy_impl(src: &[u8], dst: &mut [u8]) {
             std::ptr::copy_nonoverlapping(src_ptr, dst_ptr, remaining);
         }
 
-        // Memory fence: serializes and drains Write-Combining buffers to RAM
+        // Drain write-combining buffers before readers observe dst.
         _mm_sfence();
     }
 }
 
-/// Hardware-optimized non-temporal memory streaming copy (compile-time dispatch).
 #[inline(always)]
-pub fn streaming_copy(src: &[u8], dst: &mut [u8]) {
+unsafe fn streaming_copy_raw(src: *const u8, dst: *mut u8, len: usize) {
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
     {
-        unsafe { avx2_streaming_copy_impl(src, dst) };
+        // SAFETY: Target feature avx2 enabled at compile time; caller guarantees valid non-overlapping ranges.
+        unsafe { avx2_streaming_copy_raw(src, dst, len) };
     }
     #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
     {
-        unsafe { sse2_streaming_copy_impl(src, dst) };
+        // SAFETY: SSE2 is baseline on x86_64; caller guarantees valid non-overlapping ranges.
+        unsafe { sse2_streaming_copy_raw(src, dst, len) };
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
-        scalar_streaming_copy(src, dst);
+        // SAFETY: Caller guarantees valid non-overlapping ranges of length `len`.
+        unsafe { std::ptr::copy_nonoverlapping(src, dst, len) };
     }
 }
 
-/// Writes compressed bytes directly to RAM using hardware-vectorized non-temporal streaming routines.
-///
-/// Bypasses L1/L2/L3 CPU caches, preventing multi-kilobyte compressed payload frames
-/// from displacing critical route tables or connection pool structures.
+#[cold]
+#[inline(never)]
+fn streaming_to_bytes_nt(src: &[u8]) -> Bytes {
+    let len = src.len();
+    let mut out = Vec::<u8>::with_capacity(len);
+    // SAFETY: `out` has capacity >= `len` and does not overlap `src`; `streaming_copy_raw` initializes all `len` bytes.
+    unsafe {
+        streaming_copy_raw(src.as_ptr(), out.as_mut_ptr(), len);
+        out.set_len(len);
+    }
+    Bytes::from(out)
+}
+
 #[inline]
-pub fn streaming_to_bytes(src: &[u8]) -> Bytes {
+pub(crate) fn streaming_to_bytes(src: &[u8]) -> Bytes {
     if src.is_empty() {
         return Bytes::new();
     }
-    let mut out = vec![0u8; src.len()];
-    streaming_copy(src, &mut out);
-    Bytes::from(out)
+    if src.len() >= NT_COPY_THRESHOLD {
+        return streaming_to_bytes_nt(src);
+    }
+    Bytes::copy_from_slice(src)
 }
 
 #[cfg(test)]
@@ -148,26 +128,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_streaming_copy_correctness() {
-        let test_sizes = [
-            0, 1, 7, 15, 16, 17, 31, 32, 33, 64, 127, 256, 1024, 4096, 65536,
-        ];
-        for &size in &test_sizes {
-            let src: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
-            let mut dst = vec![0u8; size];
-            streaming_copy(&src, &mut dst);
-            assert_eq!(src, dst, "Mismatch for size {size}");
-
-            let bytes = streaming_to_bytes(&src);
-            assert_eq!(&bytes[..], &src[..], "Bytes mismatch for size {size}");
+    fn streaming_copy_roundtrip() {
+        for len in [
+            0,
+            1,
+            7,
+            15,
+            16,
+            31,
+            32,
+            33,
+            64,
+            1000,
+            NT_COPY_THRESHOLD + 37,
+        ] {
+            let src: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            assert_eq!(&streaming_to_bytes(&src)[..], &src[..]);
+            if len > 0 {
+                assert_eq!(&streaming_to_bytes_nt(&src)[..], &src[..]);
+            }
         }
-    }
-
-    #[test]
-    fn test_scalar_fallback() {
-        let src = b"hello world scalar test";
-        let mut dst = vec![0u8; src.len()];
-        scalar_streaming_copy(src, &mut dst);
-        assert_eq!(&dst[..], src);
     }
 }

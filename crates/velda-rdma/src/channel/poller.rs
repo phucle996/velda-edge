@@ -1,37 +1,3 @@
-//! # Adaptive Hybrid Completion Queue Poller (Fast-Path Busy-Spin + Slow-Path AsyncFd Sleep)
-//!
-//! ## Architectural Invariants & Hardware Mechanism
-//!
-//! Completion Queue (CQ) polling is the single most critical performance junction in kernel-bypass
-//! RDMA architectures. Traditional network stacks incur substantial kernel interrupt processing,
-//! context switching, and socket buffer copies. While direct RDMA polling interrogates the HCA completion
-//! ring buffer without kernel context switches, a pure busy-poll loop burns 100% CPU on worker cores even during
-//! idle traffic periods.
-//!
-//! To resolve this latency-versus-efficiency tension, `AdaptiveCqPoller` implements a two-stage
-//! hybrid completion harvesting mechanism:
-//!
-//! 1. **Fast-Path Busy-Spin (Direct HCA Interrogation)**:
-//!    - Upon dispatch, the poller immediately interrogates the hardware CQ ring buffer up to
-//!      `spin_count` iterations using `ibv_poll_cq`.
-//!    - Under sustained or bursty edge traffic, completions are harvested instantly on the first
-//!      few spins without yielding the CPU thread or invoking kernel syscalls.
-//!
-//! 2. **Slow-Path Event-Driven Asynchronous Sleep (0% idle CPU burn)**:
-//!    - When the spin count is exhausted without harvesting a completion, the poller arms the
-//!      hardware completion channel via `ibv_req_notify_cq(cq, 0)`.
-//!    - It then registers the completion channel's file descriptor (`ibv_comp_channel.fd`) with
-//!      Tokio's reactor via `tokio::io::unix::AsyncFd`.
-//!    - The worker task yields execution back to the Tokio runtime. When incoming packets arrive,
-//!      the HCA fires an MSI-X hardware interrupt, waking Tokio's epoll driver.
-//!    - The poller acknowledges the event via `ibv_get_cq_event` and `ibv_ack_cq_events`, re-arms
-//!      the channel, and retrieves the Work Completion (`ibv_wc`).
-//!
-//! ## Core Sharding & Thread Affinity
-//! In accordance with `AGENTS.md` Section 2.9, Completion Queues are sharded 1:1 per worker core
-//! (`lane = worker_id`). Because each worker thread polls its own dedicated hardware CQ, there is
-//! zero cross-core cache line bouncing or lock contention.
-
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::unix::AsyncFd;
@@ -40,16 +6,14 @@ use crate::error::RdmaError;
 use crate::ffi::{IBV_WC_SUCCESS, ibv_wc};
 use crate::verbs::cq::CompletionQueue;
 
-/// Adaptive hybrid poller that balances direct completion harvesting under load against zero CPU burn when idle.
-pub struct AdaptiveCqPoller {
+pub(crate) struct AdaptiveCqPoller {
     cq: Arc<CompletionQueue>,
     spin_count: u32,
     async_fd: Option<AsyncFd<std::os::fd::RawFd>>,
 }
 
 impl AdaptiveCqPoller {
-    /// Creates an adaptive poller for the given Completion Queue.
-    pub fn new(cq: Arc<CompletionQueue>, spin_count: u32) -> Result<Self, RdmaError> {
+    pub(crate) fn new(cq: Arc<CompletionQueue>, spin_count: u32) -> Result<Self, RdmaError> {
         let async_fd = match cq.channel_fd() {
             // SAFETY: The RDMA completion queue channel fd remains valid and open for the lifetime of `cq`.
             Some(fd) => match unsafe { AsyncFd::register(fd) } {
@@ -69,97 +33,63 @@ impl AdaptiveCqPoller {
         })
     }
 
-    /// Polls for at least one completed Work Completion matching the given timeout.
-    ///
-    /// 1. Fast-Path: Spins up to `spin_count` iterations directly querying hardware CQ.
-    ///    If a completion is found, returns immediately without entering kernel sleep or yielding the thread.
-    /// 2. Slow-Path: Arms CQ notification (`ibv_req_notify_cq`) and awaits Tokio `AsyncFd`.
-    ///    Wakes up on kernel hardware interrupt, acknowledges the event, and retrieves the completion.
-    pub async fn poll_one(&self, timeout: Duration) -> Result<ibv_wc, RdmaError> {
+    #[inline]
+    fn poll_once(&self, wc_buf: &mut [ibv_wc; 1]) -> Result<Option<ibv_wc>, RdmaError> {
+        if self.cq.poll(wc_buf)? == 0 {
+            return Ok(None);
+        }
+        let wc = wc_buf[0];
+        if wc.status != IBV_WC_SUCCESS {
+            return Err(RdmaError::wc_failed(wc.status));
+        }
+        Ok(Some(wc))
+    }
+
+    pub(crate) async fn poll_one(&self, timeout: Duration) -> Result<ibv_wc, RdmaError> {
         let mut wc_buf = [ibv_wc::default(); 1];
 
-        // 1. Fast-Path: Direct hardware poll without syscalls
         for _ in 0..self.spin_count {
-            let count = self.cq.poll(&mut wc_buf)?;
-            if count > 0 {
-                let wc = wc_buf[0];
-                if wc.status != IBV_WC_SUCCESS {
-                    return Err(RdmaError::wc_failed(wc.status));
-                }
+            if let Some(wc) = self.poll_once(&mut wc_buf)? {
                 return Ok(wc);
             }
             std::hint::spin_loop();
         }
 
-        // If no AsyncFd was configured, fallback to polling loop with non-spinning sleep
-        // to prevent 100% CPU lockup on resource-constrained multi-tenant VMs.
-        let async_fd = match &self.async_fd {
-            Some(fd) => fd,
-            None => {
-                let deadline = tokio::time::Instant::now() + timeout;
-                while tokio::time::Instant::now() < deadline {
-                    let count = self.cq.poll(&mut wc_buf)?;
-                    if count > 0 {
-                        let wc = wc_buf[0];
-                        if wc.status != IBV_WC_SUCCESS {
-                            return Err(RdmaError::wc_failed(wc.status));
-                        }
-                        return Ok(wc);
-                    }
-                    tokio::time::sleep(Duration::from_micros(50)).await;
+        let Some(async_fd) = &self.async_fd else {
+            let deadline = tokio::time::Instant::now() + timeout;
+            while tokio::time::Instant::now() < deadline {
+                if let Some(wc) = self.poll_once(&mut wc_buf)? {
+                    return Ok(wc);
                 }
-                return Err(RdmaError::Timeout("CQ polling timed out".into()));
+                tokio::time::sleep(Duration::from_micros(50)).await;
             }
+            return Err(RdmaError::Timeout("CQ polling timed out".into()));
         };
 
-        // 2. Slow-Path: Arm notification and await hardware interrupt on Tokio event loop
         let timeout_fut = tokio::time::sleep(timeout);
         tokio::pin!(timeout_fut);
 
         loop {
-            // Arm notification before sleeping
             self.cq.req_notify(false)?;
-
-            // Double check CQ in case an event completed between poll and notify
-            let count = self.cq.poll(&mut wc_buf)?;
-            if count > 0 {
-                let wc = wc_buf[0];
-                if wc.status != IBV_WC_SUCCESS {
-                    return Err(RdmaError::wc_failed(wc.status));
-                }
+            if let Some(wc) = self.poll_once(&mut wc_buf)? {
                 return Ok(wc);
             }
 
-            // Await notification event from kernel without burning CPU
-            tokio::select! {
+            let mut guard = tokio::select! {
                 biased;
                 _ = &mut timeout_fut => {
                     return Err(RdmaError::Timeout("CQ event notification timed out".into()));
                 }
-                guard = async_fd.readable() => {
-                    match guard {
-                        Ok(mut g) => {
-                            // Acknowledge event
-                            if let Err(e) = self.cq.get_and_ack_event() {
-                                tracing::trace!(error = %e, "CQ get_and_ack_event returned error");
-                            }
-                            g.clear_ready();
+                res = async_fd.readable() => res.map_err(RdmaError::Io)?,
+            };
 
-                            // Poll completed entry
-                            let count = self.cq.poll(&mut wc_buf)?;
-                            if count > 0 {
-                                let wc = wc_buf[0];
-                                if wc.status != IBV_WC_SUCCESS {
-                                    return Err(RdmaError::wc_failed(wc.status));
-                                }
-                                return Ok(wc);
-                            }
-                        }
-                        Err(e) => {
-                            return Err(RdmaError::Io(e));
-                        }
-                    }
-                }
+            if let Err(e) = self.cq.get_and_ack_event() {
+                tracing::trace!(error = %e, "CQ get_and_ack_event returned error");
+            }
+            guard.clear_ready();
+
+            if let Some(wc) = self.poll_once(&mut wc_buf)? {
+                return Ok(wc);
             }
         }
     }

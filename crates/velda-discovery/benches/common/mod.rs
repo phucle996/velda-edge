@@ -1,5 +1,3 @@
-//! Common benchmarking utilities for velda-discovery.
-
 #![allow(dead_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -70,12 +68,14 @@ impl CountingAllocator {
     }
 }
 
+// SAFETY: Delegates directly to `std::alloc::System` with identical layout and pointer contracts.
 #[allow(clippy::all)]
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         self.alloc_count.fetch_add(1, Ordering::Relaxed);
         self.bytes_allocated
             .fetch_add(layout.size() as u64, Ordering::Relaxed);
+        // SAFETY: Caller guarantees `layout` has non-zero size per `GlobalAlloc::alloc`.
         unsafe { System.alloc(layout) }
     }
 
@@ -83,6 +83,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
         self.dealloc_count.fetch_add(1, Ordering::Relaxed);
         self.bytes_deallocated
             .fetch_add(layout.size() as u64, Ordering::Relaxed);
+        // SAFETY: Caller guarantees `ptr` was allocated by `System` with matching `layout`.
         unsafe { System.dealloc(ptr, layout) }
     }
 }
@@ -171,7 +172,6 @@ impl DnsTransport for BenchDnsTransport {
     }
 }
 
-/// Helper to construct a valid RFC 1035 response packet for benchmarking wire parsing.
 pub fn build_mock_dns_response(
     query_id: u16,
     host: &str,
@@ -180,7 +180,6 @@ pub fn build_mock_dns_response(
 ) -> Vec<u8> {
     let mut resp = Vec::with_capacity(512);
 
-    // 12-byte header: ID, Flags=0x8180 (Response, Recursion Available), QDCOUNT=1, ANCOUNT=ips.len()
     resp.extend_from_slice(&query_id.to_be_bytes());
     resp.extend_from_slice(&0x8180u16.to_be_bytes());
     resp.extend_from_slice(&1u16.to_be_bytes());
@@ -188,20 +187,17 @@ pub fn build_mock_dns_response(
     resp.extend_from_slice(&0u16.to_be_bytes());
     resp.extend_from_slice(&0u16.to_be_bytes());
 
-    // Question section (uncompressed)
     let q_name_offset = resp.len();
     for label in host.trim_end_matches('.').split('.') {
         resp.push(label.len() as u8);
         resp.extend_from_slice(label.as_bytes());
     }
     resp.push(0);
-    resp.extend_from_slice(&1u16.to_be_bytes()); // QTYPE A
-    resp.extend_from_slice(&1u16.to_be_bytes()); // QCLASS IN
+    resp.extend_from_slice(&1u16.to_be_bytes());
+    resp.extend_from_slice(&1u16.to_be_bytes());
 
-    // Answer section
     for ip in ips {
         if use_compression {
-            // Pointer to question name offset
             let ptr = 0xC000u16 | (q_name_offset as u16);
             resp.extend_from_slice(&ptr.to_be_bytes());
         } else {
@@ -214,17 +210,17 @@ pub fn build_mock_dns_response(
 
         match ip {
             IpAddr::V4(v4) => {
-                resp.extend_from_slice(&1u16.to_be_bytes()); // TYPE A
-                resp.extend_from_slice(&1u16.to_be_bytes()); // CLASS IN
-                resp.extend_from_slice(&300u32.to_be_bytes()); // TTL
-                resp.extend_from_slice(&4u16.to_be_bytes()); // RDLENGTH = 4
+                resp.extend_from_slice(&1u16.to_be_bytes());
+                resp.extend_from_slice(&1u16.to_be_bytes());
+                resp.extend_from_slice(&300u32.to_be_bytes());
+                resp.extend_from_slice(&4u16.to_be_bytes());
                 resp.extend_from_slice(&v4.octets());
             }
             IpAddr::V6(v6) => {
-                resp.extend_from_slice(&28u16.to_be_bytes()); // TYPE AAAA
-                resp.extend_from_slice(&1u16.to_be_bytes()); // CLASS IN
-                resp.extend_from_slice(&300u32.to_be_bytes()); // TTL
-                resp.extend_from_slice(&16u16.to_be_bytes()); // RDLENGTH = 16
+                resp.extend_from_slice(&28u16.to_be_bytes());
+                resp.extend_from_slice(&1u16.to_be_bytes());
+                resp.extend_from_slice(&300u32.to_be_bytes());
+                resp.extend_from_slice(&16u16.to_be_bytes());
                 resp.extend_from_slice(&v6.octets());
             }
         }

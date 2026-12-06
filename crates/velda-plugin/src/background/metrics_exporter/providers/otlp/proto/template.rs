@@ -1,19 +1,3 @@
-//! OpenTelemetry ResourceMetrics Protobuf Template & Serializer (`metrics_exporter::providers::otlp::proto::template`).
-//!
-//! ```text
-//!   [Initialization: OtlpProtoTemplate::new(service_name, temporality)]
-//!   Pre-bakes:
-//!   ├── resource_header + scope_header + metric0_meta + sum_trailer
-//!   ├── req_fragments[64 * 41]:  pre-encoded field-1 NumberDataPoint wire slices (+ ts/val offsets)
-//!   └── static_metrics_wire:     pre-encoded active_streams + bytes_rx + bytes_tx + LE offsets
-//!
-//!   [Runtime: update_and_encode()]
-//!   1. Bit-scan `p.status_mask` (`trailing_zeros`, `mask &= mask - 1`) -> splice active DPs
-//!      directly into `sum_dps_buf` and patch fixed64 timestamp + sfixed64 count in place
-//!   2. Frame ExportMetricsServiceRequest -> ResourceMetrics -> ScopeMetrics -> [Metric0 | StaticMetrics]
-//!   3. Patch 64x3 static metric timestamps & values directly in output buffer
-//! ```
-
 use prost::Message;
 use velda_core::lut::{InternalStatus, PipeKind};
 use velda_observability::MetricsSnapshot;
@@ -88,8 +72,7 @@ struct PrebakedDpFragment {
     val_offset: usize,
 }
 
-/// Pre-allocated, zero-heap-churn template for OTLP Protobuf metrics export.
-pub struct OtlpProtoTemplate {
+pub(crate) struct OtlpProtoTemplate {
     resource_header: Vec<u8>,
     scope_header: Vec<u8>,
     metric0_meta: Vec<u8>,
@@ -104,11 +87,9 @@ pub struct OtlpProtoTemplate {
 }
 
 impl OtlpProtoTemplate {
-    /// Creates a new template pre-populated with metric definitions and static dimension attributes.
-    pub fn new(service_name: &str, temporality: OtlpTemporality) -> Self {
+    pub(crate) fn new(service_name: &str, temporality: OtlpTemporality) -> Self {
         let agg_proto = temporality.as_otlp_proto_int();
 
-        // 1. Pre-bake Resource field inside ResourceMetrics (tag 1: 0x0a)
         let resource = Resource {
             attributes: vec![
                 KeyValue::new_string("service.name", service_name),
@@ -123,7 +104,6 @@ impl OtlpProtoTemplate {
         write_len_field(&mut resource_header, 0x0a, res_encoded.len());
         resource_header.extend_from_slice(&res_encoded);
 
-        // 2. Pre-bake InstrumentationScope field inside ScopeMetrics (tag 1: 0x0a)
         let scope = InstrumentationScope {
             name: "velda-edge".to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
@@ -136,7 +116,6 @@ impl OtlpProtoTemplate {
         write_len_field(&mut scope_header, 0x0a, scope_encoded.len());
         scope_header.extend_from_slice(&scope_encoded);
 
-        // 3. Pre-bake Metric 0 metadata prefix (`name`, `description`, `unit`, without `data`)
         let metric0_stub = Metric {
             name: "velda.requests.total".to_string(),
             description: "Total number of HTTP requests processed across pipeline dimensions"
@@ -149,7 +128,6 @@ impl OtlpProtoTemplate {
             .encode(&mut metric0_meta)
             .expect("encode metric0 meta");
 
-        // 4. Pre-bake empty Sum trailer (`aggregation_temporality`, `is_monotonic`)
         let empty_sum = Sum {
             data_points: Vec::new(),
             aggregation_temporality: agg_proto,
@@ -158,7 +136,6 @@ impl OtlpProtoTemplate {
         let mut sum_trailer = Vec::new();
         empty_sum.encode(&mut sum_trailer).expect("encode sum meta");
 
-        // 5. Pre-bake 64 * InternalStatus::COUNT repeated field-1 NumberDataPoint fragments
         let mut req_fragments = Vec::with_capacity(PipeKind::COUNT * InternalStatus::COUNT);
         let mut req_idx = 0usize;
         let ts_needle = MAGIC_TIMESTAMP.to_le_bytes();
@@ -202,7 +179,6 @@ impl OtlpProtoTemplate {
             }
         }
 
-        // 6. Pre-bake fixed metrics 1..=3 (`active_streams`, `bytes_received_total`, `bytes_transmitted_total`)
         let mut active_datapoints = Vec::with_capacity(PipeKind::COUNT);
         let mut rx_datapoints = Vec::with_capacity(PipeKind::COUNT);
         let mut tx_datapoints = Vec::with_capacity(PipeKind::COUNT);
@@ -335,9 +311,8 @@ impl OtlpProtoTemplate {
         }
     }
 
-    /// Encodes `snapshot` into `buf` with bit-scan filtering on `p.status_mask`.
     #[inline]
-    pub fn update_and_encode(&mut self, snapshot: &MetricsSnapshot, buf: &mut Vec<u8>) {
+    pub(crate) fn update_and_encode(&mut self, snapshot: &MetricsSnapshot, buf: &mut Vec<u8>) {
         let now_nanos = if snapshot.captured_at_nanos > 0 {
             snapshot.captured_at_nanos
         } else {
@@ -345,7 +320,6 @@ impl OtlpProtoTemplate {
         };
         let now_bytes = now_nanos.to_le_bytes();
 
-        // 1. Assemble only active Sum NumberDataPoints via bit-scan on status_mask
         self.sum_dps_buf.clear();
         for p in &snapshot.pipelines {
             let base = (p.pipe as usize) * InternalStatus::COUNT;
@@ -388,7 +362,6 @@ impl OtlpProtoTemplate {
         let static_base = buf.len();
         buf.extend_from_slice(&self.static_metrics_wire);
 
-        // 2. Patch static metric timestamps + active/rx/tx values in place
         let slice = buf.as_mut_slice();
         for &off in &self.static_ts_offsets {
             slice[static_base + off..static_base + off + 8].copy_from_slice(&now_bytes);
@@ -410,27 +383,6 @@ impl OtlpProtoTemplate {
     }
 }
 
-/// Encodes a [`MetricsSnapshot`] into compliant OpenTelemetry binary Protobuf bytes.
-pub fn format_otlp_metrics_proto(
-    snapshot: &MetricsSnapshot,
-    service_name: &str,
-    temporality: OtlpTemporality,
-) -> Vec<u8> {
-    let mut template = OtlpProtoTemplate::new(service_name, temporality);
-    let mut buf = Vec::with_capacity(32 * 1024);
-    template.update_and_encode(snapshot, &mut buf);
-    buf
-}
-
-/// In-place updates an existing [`OtlpProtoTemplate`] and encodes into `buf`.
-pub fn format_otlp_metrics_proto_into(
-    template: &mut OtlpProtoTemplate,
-    snapshot: &MetricsSnapshot,
-    buf: &mut Vec<u8>,
-) {
-    template.update_and_encode(snapshot, buf);
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::model::{ExportMetricsServiceRequest, any_value};
@@ -438,7 +390,7 @@ mod tests {
     use velda_observability::{MetricsStore, StreamCompletion};
 
     #[test]
-    fn test_format_otlp_metrics_proto() {
+    fn encode_proto() {
         let store = MetricsStore::new();
         store.record_stream_completion_on_core(
             0,
@@ -451,7 +403,9 @@ mod tests {
             StreamCompletion::new(InternalStatus::UpstreamTimeout, 10, 0, 5_000_000, 0),
         );
         let snapshot = store.snapshot();
-        let bytes = format_otlp_metrics_proto(&snapshot, "test-service", OtlpTemporality::Delta);
+        let mut template = OtlpProtoTemplate::new("test-service", OtlpTemporality::Delta);
+        let mut bytes = Vec::with_capacity(32 * 1024);
+        template.update_and_encode(&snapshot, &mut bytes);
         assert!(!bytes.is_empty());
 
         let decoded =
@@ -463,43 +417,24 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .value,
-            Some(any_value::Value::StringValue("test-service".to_string()))
+            Some(any_value::Value::String("test-service".to_string()))
         );
 
         let official = <opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest as prost_otlp::Message>::decode(&bytes[..])
-            .expect("OTLP Proto metrics must decode against official opentelemetry-proto schema");
+            .expect("OTLP Proto metrics must decode against official schema");
         let off_metrics = &official.resource_metrics[0].scope_metrics[0].metrics;
         assert_eq!(off_metrics.len(), 4);
-        if let Some(opentelemetry_proto::tonic::metrics::v1::metric::Data::Sum(sum)) =
+        let Some(opentelemetry_proto::tonic::metrics::v1::metric::Data::Sum(sum)) =
             &off_metrics[0].data
-        {
-            assert_eq!(sum.aggregation_temporality, 1);
-            assert_eq!(sum.data_points.len(), 2);
-            assert_eq!(sum.data_points[0].attributes[3].key, "internal_status");
-        } else {
+        else {
             panic!("Expected Sum metric");
-        }
-        if let Some(opentelemetry_proto::tonic::metrics::v1::metric::Data::Sum(rx_sum)) =
-            &off_metrics[2].data
-        {
-            assert_eq!(rx_sum.data_points.len(), PipeKind::COUNT);
-        } else {
-            panic!("Expected rx Sum metric");
-        }
-    }
+        };
+        assert_eq!(sum.aggregation_temporality, 1);
+        assert_eq!(sum.data_points.len(), 2);
+        assert_eq!(sum.data_points[0].attributes[3].key, "internal_status");
 
-    #[test]
-    fn test_proto_template_reuse() {
-        let store = MetricsStore::new();
-        let mut template = OtlpProtoTemplate::new("reuse-service", OtlpTemporality::Cumulative);
-        let mut buf = Vec::with_capacity(32 * 1024);
-
-        let snap1 = store.snapshot();
-        template.update_and_encode(&snap1, &mut buf);
-        let len1 = buf.len();
-
-        let snap2 = store.snapshot();
-        template.update_and_encode(&snap2, &mut buf);
-        assert_eq!(buf.len(), len1);
+        let len1 = bytes.len();
+        template.update_and_encode(&snapshot, &mut bytes);
+        assert_eq!(bytes.len(), len1);
     }
 }

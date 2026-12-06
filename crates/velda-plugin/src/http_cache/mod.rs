@@ -1,18 +1,3 @@
-//! HTTP Caching Infrastructure Module (`velda-plugin::http_cache`).
-//!
-//! Shared contiguous 2 MiB slab cache engine, zero-allocation `(route_id, method, key_headers)`
-//! request hashing, RFC 9111 `Cache-Control` tokenizer, priority-ordered variant negotiation,
-//! and hardware DRAM streaming store.
-//!
-//! ```text
-//!   http_cache_lookup ──► storage.route_key_hash(route_id, method, headers, key_headers)
-//!     (pre_upstream)       └─► storage.lookup_variant(..., preferred_encodings)
-//!                                └─ Hit ─► Action::Respond(L7Response + X-Cache: HIT)
-//!
-//!   http_cache_store  ──► storage.route_key_hash(route_id, method, headers, key_headers)
-//!     (post_response)      └─► storage.store_bytes() ─► SlabPool (2MB slab, DRAM non-temporal)
-//! ```
-
 pub mod cache_control;
 pub mod constants;
 pub mod dram;

@@ -1,9 +1,3 @@
-//! Self-Contained Microsoft Entra ID (Azure AD) JWKS Fetch Adapter (`jwt_auth::providers::entra_id`).
-//!
-//! ```text
-//!   EntraIdEtp::acquire() ──► StreamLease ──► GET {path | /common/discovery/v2.0/keys} ──► JWKS
-//! ```
-
 use std::fmt::Write as _;
 use std::str::FromStr;
 use std::time::Duration;
@@ -19,7 +13,7 @@ use crate::error::PluginError;
 const DEFAULT_PATH: &str = "/common/discovery/v2.0/keys";
 const MAX_RESP_BYTES: usize = 1024 * 1024;
 
-pub async fn fetch_keys(
+pub(super) async fn fetch_keys(
     entra: &EntraIdEtp,
     path_override: Option<&str>,
     default_alg: Option<JwtAlgorithm>,

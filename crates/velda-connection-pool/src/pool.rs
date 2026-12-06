@@ -1,20 +1,3 @@
-//! Two-tier page-aligned connection pool manager (`HotPool` + `ColdPool`).
-//!
-//! ```text
-//!  acquire():
-//!    [1] hot.current_lane().pop() ──► Hit? ──► return (0 Mutex, 0 epoll_ctl)
-//!         │ Miss
-//!         ▼
-//!    [2] cold.pop() ──► Hit? ──► on_hot_restore() ──► return
-//!         │ Miss
-//!         ▼
-//!       None (caller dials fresh connection via velda-sock)
-//!
-//!  release():
-//!    push into hot.lane(lane) ──► overflow max_idle_per_key?
-//!                                     └─► pop coldest -> on_cold_store() -> cold.push()
-//! ```
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -28,7 +11,6 @@ use crate::profile::{ConnectionProfile, ReuseMode};
 use crate::resource::PoolableResource;
 use crate::subpool::SubPool;
 
-/// Two-tier connection pool manager generic over key `K` and resource `R`.
 pub struct PoolManager<K = CompactPoolKey, R = Box<dyn PoolableResource>>
 where
     K: Eq + Clone,
@@ -47,16 +29,10 @@ impl<K: Eq + Clone, R: PoolableResource> Default for PoolManager<K, R> {
 }
 
 impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
-    // ------------------------------------------------------------------------
-    // Constructors & Hardware Scaling
-    // ------------------------------------------------------------------------
-
-    /// Creates a new pool manager dynamically scaled to the system's available CPU parallelism.
     pub fn new() -> Self {
         Self::with_config(PoolConfig::default())
     }
 
-    /// Creates a pool manager with custom configuration dynamically scaled to CPU parallelism.
     pub fn with_config(config: PoolConfig) -> Self {
         let workers = std::thread::available_parallelism()
             .map(|p| p.get())
@@ -64,7 +40,6 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         Self::with_config_and_workers(config, workers)
     }
 
-    /// Creates a pool manager dynamically scaled to the number of worker threads.
     pub fn with_workers(workers: usize) -> Self {
         let config = PoolConfig {
             max_idle_per_key: optimal_max_idle_per_key(workers),
@@ -73,15 +48,12 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         Self::with_config_and_workers(config, workers)
     }
 
-    /// Creates a pool manager with custom configuration and dynamic hardware worker lanes.
     pub fn with_config_and_workers(config: PoolConfig, workers: usize) -> Self {
         Self::with_config_and_shards(config, optimal_shard_count(workers))
     }
 
-    /// Creates a pool manager with the specified configuration and exact number of lanes.
     pub fn with_config_and_shards(config: PoolConfig, lane_count: usize) -> Self {
         let lanes = lane_count.max(1).next_power_of_two();
-        // Size shared ColdPool to absorb overflow across lanes cleanly in contiguous 4KB pages.
         let cold_cap = (config.max_idle_per_key.max(16) * 2).clamp(64, 4096);
         Self {
             hot: HotPool::new(lanes),
@@ -91,35 +63,26 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         }
     }
 
-    // ------------------------------------------------------------------------
-    // Inspection & State Queries
-    // ------------------------------------------------------------------------
-
-    /// Returns a reference to the inner multiplexed pool.
     #[inline]
     pub fn multiplexed(&self) -> &MultiplexedPool<K, R> {
         &self.multiplexed
     }
 
-    /// Returns a reference to the shared lock-free Cold Pool.
     #[inline]
     pub fn cold_pool(&self) -> &ColdPool<K, R> {
         &self.cold
     }
 
-    /// Returns the active configuration of this pool manager.
     #[inline]
     pub fn config(&self) -> &PoolConfig {
         &self.config
     }
 
-    /// Returns the active core lane count.
     #[inline]
     pub fn shard_count(&self) -> usize {
         self.hot.lane_count()
     }
 
-    /// Checks whether a hot container has been created for `key`.
     pub fn has_pool(&self, key: &K) -> bool {
         for lane in self.hot.all_lanes() {
             if lane.lock().get(key).is_some() {
@@ -129,7 +92,6 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         self.cold.count_for_key(key) > 0
     }
 
-    /// Pre-registers or ensures that a hot container exists for `key` on the current lane.
     pub fn ensure_pool(&self, key: &K) -> bool {
         let lane = self.hot.current_lane();
         let mut table = lane.lock();
@@ -141,7 +103,6 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         }
     }
 
-    /// Returns the total number of currently idle connections across Hot lanes + Cold Pool.
     pub fn total_idle_conns(&self) -> usize {
         let mut count = self.cold.len();
         for lane in self.hot.all_lanes() {
@@ -151,7 +112,6 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         count
     }
 
-    /// Returns the total number of active key containers across all Hot lanes.
     pub fn total_pool_containers(&self) -> usize {
         let mut count = 0;
         for lane in self.hot.all_lanes() {
@@ -160,7 +120,6 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         count
     }
 
-    /// Returns real-time metrics for pool operations aggregated across all lanes.
     pub fn stats(&self) -> PoolStats {
         let mut total = PoolStats::default();
         for lane in self.hot.all_lanes() {
@@ -172,21 +131,18 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         total
     }
 
-    /// Resets all metrics counters across all lanes to zero.
     pub fn reset_stats(&self) {
         for lane in self.hot.all_lanes() {
             lane.reset_stats();
         }
     }
 
-    /// Returns the number of idle connections for `key` in the specified worker lane.
     #[inline]
     pub fn idle_conns_for_lane(&self, key: &K, lane: usize) -> usize {
         let table = self.hot.lane(lane).lock();
         table.get(key).map_or(0, |s| s.len())
     }
 
-    /// Updates the maximum idle capacity per key across all active containers.
     pub fn set_max_idle_per_key(&mut self, max_idle: usize) {
         self.config.max_idle_per_key = max_idle.max(1);
         for lane in self.hot.all_lanes() {
@@ -197,18 +153,10 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         }
     }
 
-    // ------------------------------------------------------------------------
-    // Low-Level Resource Acquisition & Return (Hot -> Cold 2-Tier)
-    // ------------------------------------------------------------------------
-
-    /// Attempts to acquire an idle reusable connection for `key` using default lifetime limit.
     pub fn acquire(&self, key: &K, idle_timeout: Duration) -> Option<R> {
         self.acquire_with_lifetime(key, idle_timeout, self.config.max_lifetime)
     }
 
-    /// Attempts to acquire an idle connection:
-    /// 1. **Tier 1 (Core-Local HotPool)**: Pure contiguous RAM lookup (`0 Mutex`, `0 HashMap`, `0 epoll_ctl`).
-    /// 2. **Tier 2 (Shared Lock-Free ColdPool)**: O(1) lock-free pull when local HotPool is empty.
     pub fn acquire_with_lifetime(
         &self,
         key: &K,
@@ -218,27 +166,20 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         let now = Instant::now();
         let local_lane = self.hot.current_lane();
 
-        // Tier 1: Core-local HotPool
-        loop {
-            let candidate = local_lane.pop_candidate(key, idle_timeout, max_lifetime, now);
-            match candidate {
-                Some(mut resource) => {
-                    if resource.is_healthy() {
-                        resource.touch_at(now);
-                        local_lane.record_hit();
-                        return Some(resource);
-                    }
-                    resource.close();
-                }
-                None => break,
+        while let Some(mut resource) =
+            local_lane.pop_candidate(key, idle_timeout, max_lifetime, now)
+        {
+            if resource.is_healthy() {
+                resource.touch_at(now);
+                local_lane.record_hit();
+                return Some(resource);
             }
+            resource.close();
         }
 
-        // Tier 2: Shared lock-free ColdPool pull (re-binds resource onto acquiring core)
         if let Some(mut resource) = self.cold.pop(key, idle_timeout, max_lifetime, now) {
             resource.on_hot_restore();
             local_lane.record_hit();
-            local_lane.record_cold_pull();
             return Some(resource);
         }
 
@@ -246,7 +187,6 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         None
     }
 
-    /// Acquires a connection wrapped in a [`SequentialLease`] that auto-returns on drop.
     pub fn acquire_lease(
         self: &Arc<Self>,
         key: &K,
@@ -255,7 +195,6 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         self.acquire_lease_with_lifetime(key, idle_timeout, self.config.max_lifetime)
     }
 
-    /// Acquires a [`SequentialLease`] with explicit maximum lifetime validation.
     pub fn acquire_lease_with_lifetime(
         self: &Arc<Self>,
         key: &K,
@@ -271,8 +210,6 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         ))
     }
 
-    /// Releases a resource into the calling core's HotPool, spilling the coldest connection
-    /// to the shared ColdPool if the local HotPool reaches `max_idle_per_key`.
     pub fn release(&self, key: &K, mut resource: R, is_reusable: bool, is_draining: bool) {
         if !is_reusable || is_draining || !resource.is_healthy() {
             resource.close();
@@ -283,7 +220,6 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         self.push_hot_or_spill(key, lane, resource);
     }
 
-    /// Releases a pre-warmed resource into the designated core lane (spilling excess to ColdPool).
     pub fn release_to_lane(&self, key: &K, lane: usize, mut resource: R) {
         if !resource.is_healthy() {
             resource.close();
@@ -305,15 +241,12 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
 
         if let Some(mut coldest) = spilled {
             coldest.on_cold_store();
-            hot_lane.record_spill();
             if let Err(mut rejected) = self.cold.push(key.clone(), coldest) {
                 rejected.close();
             }
         }
     }
 
-    /// Attempts to acquire an idle connection chosen via pseudo-random sampling (FastRange)
-    /// from the specified worker lane.
     pub fn acquire_random_from_lane(
         &self,
         key: &K,
@@ -323,30 +256,22 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
     ) -> Option<R> {
         let now = Instant::now();
         let hot_lane = self.hot.lane(lane);
-        loop {
-            let candidate = {
-                let mut table = hot_lane.lock();
-                table.get_mut(key).and_then(|subpool| {
-                    subpool.pop_random_candidate(idle_timeout, self.config.max_lifetime, now, seed)
-                })
-            };
-
-            match candidate {
-                Some(mut resource) => {
-                    if resource.is_healthy() {
-                        resource.touch_at(now);
-                        hot_lane.record_hit();
-                        return Some(resource);
-                    }
-                    resource.close();
-                }
-                None => break,
+        while let Some(mut resource) = {
+            let mut table = hot_lane.lock();
+            table.get_mut(key).and_then(|subpool| {
+                subpool.pop_random_candidate(idle_timeout, self.config.max_lifetime, now, seed)
+            })
+        } {
+            if resource.is_healthy() {
+                resource.touch_at(now);
+                hot_lane.record_hit();
+                return Some(resource);
             }
+            resource.close();
         }
         None
     }
 
-    /// Drains and closes all idle connections for `key` in the designated worker lane.
     pub fn drain_endpoint_from_lane(&self, key: &K, lane: usize) -> usize {
         let hot_lane = self.hot.lane(lane);
         let mut table = hot_lane.lock();
@@ -357,11 +282,6 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         }
     }
 
-    // ------------------------------------------------------------------------
-    // Sweeping, Eviction, and Draining Operations
-    // ------------------------------------------------------------------------
-
-    /// Closes and drains all idle connections for `key` across Hot lanes, Cold Pool, and Multiplexed Pool.
     pub fn drain_key(&self, key: &K) -> usize {
         let mut drained = self.cold.drain_key(key);
         for lane in self.hot.all_lanes() {
@@ -374,7 +294,6 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         drained
     }
 
-    /// Drains all idle connections matching a predicate function and prunes their containers.
     pub fn drain_matching(&self, predicate: impl Fn(&K) -> bool) -> usize {
         let mut total_drained = 0;
         for lane in self.hot.all_lanes() {
@@ -392,7 +311,6 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         total_drained
     }
 
-    /// Closes all idle connections across Hot lanes, Cold Pool, and Multiplexed Pool.
     pub fn clear(&self) {
         self.cold.clear();
         for lane in self.hot.all_lanes() {
@@ -401,12 +319,10 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         self.multiplexed.drain_matching(|_| true);
     }
 
-    /// Sweeps all Hot lanes, Cold Pool, and Multiplexed Pool, purging expired or unhealthy connections.
     pub fn evict_expired(&self, idle_timeout: Duration) -> usize {
         self.evict_expired_with_lifetime(idle_timeout, self.config.max_lifetime)
     }
 
-    /// Sweeps all containers with explicit lifetime control.
     pub fn evict_expired_with_lifetime(
         &self,
         idle_timeout: Duration,
@@ -426,7 +342,6 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         total_evicted
     }
 
-    /// Prunes empty Hot containers that have continuously remained empty for longer than `empty_ttl`.
     pub fn prune_empty_pools(&self, empty_ttl: Duration) -> usize {
         let mut pruned = 0;
         for lane in self.hot.all_lanes() {
@@ -444,12 +359,7 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
     }
 }
 
-// ============================================================================
-// High-Level ConnectionProfile Facade (CompactPoolKey-specific)
-// ============================================================================
-
 impl<R: PoolableResource> PoolManager<CompactPoolKey, R> {
-    /// Attempts to acquire an idle connection or stream slot matching the given [`ConnectionProfile`].
     pub fn acquire_profile(
         self: &Arc<Self>,
         profile: &ConnectionProfile,
@@ -493,7 +403,6 @@ impl<R: PoolableResource> PoolManager<CompactPoolKey, R> {
         }
     }
 
-    /// Registers a newly established physical connection under the given [`ConnectionProfile`].
     pub fn register_profile(
         self: &Arc<Self>,
         profile: &ConnectionProfile,
@@ -525,7 +434,6 @@ impl<R: PoolableResource> PoolManager<CompactPoolKey, R> {
         }
     }
 
-    /// Directly acquires a stream slot on an existing multiplexed connection.
     pub fn acquire_stream(&self, profile: &ConnectionProfile) -> Option<StreamLease<R>> {
         let lane = self.hot.current_lane();
         if let Some(stream) = self
@@ -540,7 +448,6 @@ impl<R: PoolableResource> PoolManager<CompactPoolKey, R> {
         }
     }
 
-    /// Registers a new physical connection for multiplexed stream sharing and reserves 1 stream slot.
     pub fn register_multiplexed(&self, profile: &ConnectionProfile, resource: R) -> StreamLease<R> {
         let lane = self.hot.current_lane();
         lane.record_release();
@@ -548,7 +455,6 @@ impl<R: PoolableResource> PoolManager<CompactPoolKey, R> {
             .register(profile.key, resource, profile.max_concurrent_streams)
     }
 
-    /// Acquires an idle connection by value for sequential or exclusive modes.
     pub fn acquire_by_value(&self, profile: &ConnectionProfile) -> Option<R> {
         assert!(
             profile.reuse_mode != ReuseMode::Multiplexed,
@@ -557,7 +463,6 @@ impl<R: PoolableResource> PoolManager<CompactPoolKey, R> {
         self.acquire_with_lifetime(&profile.key, profile.idle_timeout, profile.max_lifetime)
     }
 
-    /// Releases a connection by value according to the specified [`ConnectionProfile`].
     pub fn release_by_value(
         &self,
         profile: &ConnectionProfile,

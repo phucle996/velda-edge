@@ -1,20 +1,3 @@
-//! `https_redirect` Pre-Route Plugin.
-//!
-//! ```text
-//! ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                     HTTPS REDIRECT HOT-PATH EXECUTION                                   │
-//! ├─────────────────────────────────────────────────────────────────────────────────────────┤
-//! │  Inbound L7Request                                                                      │
-//! │    │                                                                                    │
-//! │    ├── x-forwarded-proto == "https" OR uri.scheme == "https" ──► Action::Continue       │
-//! │    │                                                                                    │
-//! │    └── Plaintext HTTP                                                                   │
-//! │          ├── Extract Host / Authority (strip port, reject CRLF/control chars)           │
-//! │          ├── Stack-format: "https://<host>[:port]<path_and_query>"                      │
-//! │          └── Action::Respond(301 | 308, Location, Content-Length: 0)                    │
-//! └─────────────────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use http::header::{CONTENT_LENGTH, HOST, LOCATION};
 use http::{HeaderName, HeaderValue, StatusCode};
 use velda_core::{Action, Body, HeaderWorkspace, InternalStatus, L7Request, L7Response};
@@ -27,10 +10,8 @@ use crate::pre_route::https_redirect::validation::validate_https_redirect_config
 
 const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
 
-/// Stack buffer capacity for zero-heap-allocation `Location` header assembly.
 const STACK_LOCATION_CAP: usize = 2048;
 
-/// Pre-route plugin enforcing HTTPS upgrades at the edge boundary via 301/308 redirects.
 #[derive(Debug, Clone)]
 pub struct HttpsRedirectPlugin {
     id: String,
@@ -39,7 +20,6 @@ pub struct HttpsRedirectPlugin {
 }
 
 impl HttpsRedirectPlugin {
-    /// Creates a new `HttpsRedirectPlugin` with explicit status code and target HTTPS port.
     pub fn new(
         id: impl Into<String>,
         status_code: u16,
@@ -74,14 +54,12 @@ impl HttpsRedirectPlugin {
         })
     }
 
-    /// Instantiates `HttpsRedirectPlugin` from a declarative [`PluginConfig`].
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let cfg = validate_https_redirect_config(&config.id, &config.config)?;
         Self::new(config.id.clone(), cfg.status_code, cfg.https_port)
     }
 }
 
-/// Strips an optional `:port` suffix from a Host/Authority string while preserving IPv6 brackets.
 #[inline(always)]
 fn strip_port(authority: &str) -> Option<&str> {
     let bytes = authority.as_bytes();
@@ -91,7 +69,6 @@ fn strip_port(authority: &str) -> Option<&str> {
     if bytes[0] == b'[' {
         let close = bytes.iter().position(|&b| b == b']')?;
         let hostname = &authority[..=close];
-        // Remainder after ']' must be empty or ':<digits>'
         let rest = &bytes[close + 1..];
         if !rest.is_empty() && rest[0] != b':' {
             return None;
@@ -115,7 +92,6 @@ fn has_unsafe_header_bytes(s: &str) -> bool {
 }
 
 impl HttpsRedirectPlugin {
-    /// Out-of-line redirect builder so the HTTPS fast path stays register-only with zero stack frame.
     #[cold]
     #[inline(never)]
     fn build_redirect_response(&self, req: &L7Request) -> Action {
@@ -198,7 +174,6 @@ impl PreRoutePlugin for HttpsRedirectPlugin {
 
     #[inline]
     fn on_request(&self, req: &mut L7Request) -> Action {
-        // Fast path: already HTTPS -> zero stack frame, immediate Continue.
         if let Some(proto) = req.headers.get(&X_FORWARDED_PROTO)
             && proto.as_bytes().eq_ignore_ascii_case(b"https")
         {
@@ -255,19 +230,19 @@ mod tests {
     }
 
     #[test]
-    fn test_https_redirect_passes_when_already_https() {
-        let plugin = HttpsRedirectPlugin::new("https-redir", 308, 443).unwrap();
-
-        let mut req_hdr = make_req("/login?next=/home", Some("example.com"), Some("https"));
-        assert!(matches!(plugin.on_request(&mut req_hdr), Action::Continue));
-
-        let mut req_uri = make_req("https://example.com/api", None, None);
-        assert!(matches!(plugin.on_request(&mut req_uri), Action::Continue));
-    }
-
-    #[test]
-    fn test_https_redirect_upgrades_http_to_https_308_and_301() {
+    fn redirect_http() {
         let plugin_308 = HttpsRedirectPlugin::new("redir-308", 308, 443).unwrap();
+        let mut req_hdr = make_req("/login?next=/home", Some("example.com"), Some("https"));
+        assert!(matches!(
+            plugin_308.on_request(&mut req_hdr),
+            Action::Continue
+        ));
+        let mut req_uri = make_req("https://example.com/api", None, None);
+        assert!(matches!(
+            plugin_308.on_request(&mut req_uri),
+            Action::Continue
+        ));
+
         let mut req = make_req(
             "/v1/users?active=true",
             Some("api.example.com:80"),
@@ -282,7 +257,7 @@ mod tests {
                 );
                 assert_eq!(resp.headers.get(CONTENT_LENGTH).unwrap(), "0");
             }
-            other => panic!("Expected Action::Respond, got {other:?}"),
+            other => panic!("expected Respond, got {other:?}"),
         }
 
         let plugin_301 = HttpsRedirectPlugin::new("redir-301", 301, 8443).unwrap();
@@ -295,24 +270,30 @@ mod tests {
                     "https://[2001:db8::1]:8443/status"
                 );
             }
-            other => panic!("Expected Action::Respond, got {other:?}"),
+            other => panic!("expected Respond, got {other:?}"),
         }
+
+        let mut no_host = make_req("/health", None, Some("http"));
+        assert!(matches!(
+            plugin_308.on_request(&mut no_host),
+            Action::Status(InternalStatus::BadRequest)
+        ));
     }
 
     #[test]
-    fn test_https_redirect_rejects_missing_host_and_invalid_config() {
-        let plugin = HttpsRedirectPlugin::new("redir", 308, 443).unwrap();
-        let mut req = make_req("/health", None, Some("http"));
-        assert!(matches!(
-            plugin.on_request(&mut req),
-            Action::Status(InternalStatus::BadRequest)
-        ));
-
+    fn from_config() {
         let bad_cfg = PluginConfig {
-            id: "https_redirect".to_string(),
-            kind: "https_redirect".to_string(),
+            id: "https_redirect".into(),
+            kind: "https_redirect".into(),
             config: json!({ "status_code": 302 }),
         };
         assert!(HttpsRedirectPlugin::from_config(&bad_cfg).is_err());
+
+        let ok_cfg = PluginConfig {
+            id: "https_redirect".into(),
+            kind: "https_redirect".into(),
+            config: json!({ "status_code": 301, "https_port": 8443 }),
+        };
+        assert!(HttpsRedirectPlugin::from_config(&ok_cfg).is_ok());
     }
 }

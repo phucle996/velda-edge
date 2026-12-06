@@ -1,13 +1,3 @@
-//! Auth0 Response Evaluator & Direct Cache Commit (`providers::auth0::response`).
-//!
-//! ```text
-//!   client::request_raw() -> (status, payload, used_rfc7662_post)
-//!        ├─ !rfc7662 && (401|403) ──► store_negative_on_lane -> Unauthorized
-//!        ├─ HTTP !2xx             ──► ColdOutcome::Unavailable
-//!        └─ HTTP 200..300         ──► Parse JSON (`active` defaults to `true` on /userinfo)
-//!                                       └─ Evaluate exp/nbf/scopes/claims -> Direct Cache Commit
-//! ```
-
 use std::sync::Arc;
 
 use http::header::HeaderValue;
@@ -77,8 +67,10 @@ fn decode_response(
     serde_json::from_slice::<Auth0ResponsePayload>(payload).ok()
 }
 
-/// Fetches, decodes, evaluates, and directly caches an Auth0 `/userinfo` or introspection decision.
-pub async fn execute(auth0: &Auth0Etp, call: &IntrospectionCall<'_>) -> (Option<u64>, ColdOutcome) {
+pub(in super::super) async fn execute(
+    auth0: &Auth0Etp,
+    call: &IntrospectionCall<'_>,
+) -> (Option<u64>, ColdOutcome) {
     let Ok((status, payload, used_rfc7662)) = request_raw(auth0, call.params, call.token).await
     else {
         return (None, ColdOutcome::Unavailable);
@@ -112,8 +104,7 @@ pub async fn execute(auth0: &Auth0Etp, call: &IntrospectionCall<'_>) -> (Option<
     (exp_opt, outcome)
 }
 
-/// Refreshes an Auth0 stale entry in Shadow and updates `call.target_lane` directly.
-pub async fn revalidate(auth0: &Auth0Etp, call: &IntrospectionCall<'_>) {
+pub(in super::super) async fn revalidate(auth0: &Auth0Etp, call: &IntrospectionCall<'_>) {
     let Ok((status, payload, used_rfc7662)) = request_raw(auth0, call.params, call.token).await
     else {
         call.cache

@@ -1,15 +1,3 @@
-//! Frontline Data Plane Traffic Worker (`gateway::frontline`).
-//!
-//! ```text
-//!   velda-worker-{i} (SCHED_OTHER, 1:1 CPU Core Affinity)
-//!     ├─► Installs core-local Shadow TaskHandle (`set_core_shadow_handle`)
-//!     ├─► Populates TrafficHandleSlot + Notifies paired Shadow Worker
-//!     └─► run_ingress_shard(TCP / UDP / XDP) ──► TCP / UDP protocol pipelines
-//! ```
-//!
-//! Strictly serves downstream Data Plane traffic. Carries no task submission handle, no IPC,
-//! and no background management logic.
-
 use tokio::sync::watch;
 use velda_core::worker::{
     WorkerId, WorkerRole, WorkerState, global_worker_registry, pin_current_thread_to_core,
@@ -21,9 +9,8 @@ use crate::error::EdgeError;
 use crate::pipeline::{build_tcp_pipeline_runner, build_udp_pipeline_runner};
 use crate::runtime::SharedRuntime;
 
-/// Spawns a dedicated Frontline Traffic Worker (`velda-worker-{worker_id}`) pinned to `core_id`.
 #[allow(clippy::too_many_arguments)]
-pub fn spawn_frontline_worker(
+pub(super) fn spawn_frontline_worker(
     worker_id: usize,
     core_id: usize,
     cpu_pinning: bool,

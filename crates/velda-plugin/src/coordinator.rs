@@ -1,16 +1,3 @@
-//! Weight-Aware Background Plugin Task Reconciliation (`velda-plugin::coordinator`).
-//!
-//! ```text
-//!   PluginTable (loaded background plugins) ──► reconcile_plugin_tasks(&mut state, plugins, sup, shadow)
-//!     ├── BackgroundPlane::Management (e.g. health_probe)
-//!     │     └─► fingerprint diff ─► stop old (wait socket release) ─► plugin.spawn_task(sup)
-//!     └── BackgroundPlane::Shadow (exporters, rate_limit, jwt_auth, ...)
-//!           └─► sort desc by task_weight (u8) ─► select_lightest_handle(&shadow) ─► plugin.spawn_task()
-//! ```
-//!
-//! Flat data + functions (zero OOP coordinator objects). Keeps `velda-edge` completely
-//! agnostic of plugin scheduling, weight packing, and reload lifecycles.
-
 use std::time::Duration;
 use tokio::sync::watch;
 
@@ -18,20 +5,17 @@ use crate::background::BackgroundPlane;
 use crate::factory::LoadedPlugin;
 use crate::task::{TaskHandle, select_lightest_handle};
 
-/// Active task entry owned by [`PluginTaskState`].
 pub struct RunningPluginTask {
-    pub stop_tx: watch::Sender<bool>,
-    pub join: tokio::task::JoinHandle<()>,
+    stop_tx: watch::Sender<bool>,
+    join: tokio::task::JoinHandle<()>,
 }
 
-/// Flat container holding active plugin tasks across `Supervisor` and `Shadow` worker lanes.
 pub struct PluginTaskState {
-    pub supervisor_fp: Vec<(String, u64)>,
-    pub supervisor_tasks: Vec<RunningPluginTask>,
-    pub shadow_tasks: Vec<RunningPluginTask>,
+    supervisor_fp: Vec<(String, u64)>,
+    supervisor_tasks: Vec<RunningPluginTask>,
+    shadow_tasks: Vec<RunningPluginTask>,
 }
 
-/// Creates an empty [`PluginTaskState`] with no running tasks.
 #[inline]
 pub fn create_plugin_task_state() -> PluginTaskState {
     PluginTaskState {
@@ -41,8 +25,6 @@ pub fn create_plugin_task_state() -> PluginTaskState {
     }
 }
 
-/// Reconciles active plugin tasks against `plugins`, spawning onto `supervisor` and the
-/// lightest lanes in `shadow` ranked by explicit `task_weight` (`u8`).
 pub async fn reconcile_plugin_tasks(
     state: &mut PluginTaskState,
     plugins: &[LoadedPlugin],
@@ -87,16 +69,16 @@ pub async fn reconcile_plugin_tasks(
 
     desired_shadow.sort_by_key(|p| std::cmp::Reverse(p.task_weight()));
     for plugin in desired_shadow {
-        if let Some(target) = select_lightest_handle(shadow) {
-            let (stop_tx, stop_rx) = watch::channel(false);
-            if let Some(join) = plugin.clone().spawn_task(target, stop_rx) {
-                state.shadow_tasks.push(RunningPluginTask { stop_tx, join });
-            }
+        let Some(target) = select_lightest_handle(shadow) else {
+            continue;
+        };
+        let (stop_tx, stop_rx) = watch::channel(false);
+        if let Some(join) = plugin.clone().spawn_task(target, stop_rx) {
+            state.shadow_tasks.push(RunningPluginTask { stop_tx, join });
         }
     }
 }
 
-/// Stops all active plugin tasks cleanly and awaits bounded drain.
 pub async fn shutdown_plugin_tasks(state: &mut PluginTaskState) {
     stop_and_drain(&mut state.shadow_tasks, Duration::from_millis(650)).await;
     stop_and_drain(&mut state.supervisor_tasks, Duration::from_secs(2)).await;

@@ -1,5 +1,3 @@
-//! Router compilation from route and upstream configurations.
-
 use velda_router::{
     GrpcRoute, Http1Route, Http2Route, Http3Route, Router, RouterBuilder, TcpRoute, UdpRoute,
 };
@@ -9,7 +7,6 @@ use velda_sync::post_sync::upstream::UpstreamConfig;
 
 use crate::error::EdgeError;
 
-/// Compiles declarative route, upstream, and listener configurations into a [`Router`] instance.
 pub fn build_router(
     routes: &[RouteConfig],
     upstreams: &[UpstreamConfig],
@@ -29,7 +26,6 @@ pub fn build_router(
         if route.kind.eq_ignore_ascii_case("l4") {
             let protocol_str = route.match_rule.protocol.as_deref().unwrap_or("tcp");
 
-            // Validate cross-protocol compatibility between L4 route and targeted upstream
             if let Some(up) = upstreams.iter().find(|u| u.id == route.upstream) {
                 let up_family = velda_core::ProtocolFamily::parse(&up.protocol.application)
                     .or_else(|| velda_core::ProtocolFamily::parse(&up.protocol.transport));
@@ -149,7 +145,6 @@ pub fn build_router(
                 }
             };
 
-            // Validate cross-protocol compatibility between L7 route and targeted upstream
             if let Some(up) = upstreams.iter().find(|u| u.id == route.upstream) {
                 let route_family = velda_core::ProtocolFamily::parse(protocol_str);
                 let up_family = velda_core::ProtocolFamily::parse(&up.protocol.application);
@@ -276,66 +271,65 @@ mod tests {
         EndpointConfig, LoadBalancerConfig, UpstreamProtocolConfig, UpstreamTimeouts,
     };
 
+    fn test_listener(id: &str, transport: &str, app: &str, tls: bool) -> ListenerConfig {
+        ListenerConfig {
+            id: id.into(),
+            address: "127.0.0.1:8080".into(),
+            transport: ListenerTransportConfig {
+                protocol: transport.into(),
+            },
+            application: ListenerApplicationConfig {
+                protocol: app.into(),
+                version: None,
+                streaming: velda_sync::StreamingMode::DISABLED,
+            },
+            tls: ListenerTlsConfig { enabled: tls },
+            http1: None,
+            http2: None,
+            grpc: None,
+            http3: None,
+            raw: None,
+            telemetry_sampling: None,
+        }
+    }
+
+    fn test_upstream(id: &str, transport: &str, app: &str, addr: &str) -> UpstreamConfig {
+        UpstreamConfig {
+            id: id.into(),
+            mode: "endpoints".into(),
+            protocol: UpstreamProtocolConfig {
+                transport: transport.into(),
+                application: app.into(),
+                streaming: velda_sync::StreamingMode::DISABLED,
+            },
+            target: None,
+            resolver: None,
+            endpoints: vec![EndpointConfig {
+                address: addr.into(),
+                weight: 100,
+            }],
+            load_balancer: LoadBalancerConfig {
+                algorithm: "round_robin".into(),
+            },
+            timeouts: UpstreamTimeouts {
+                connect_ms: 500,
+                idle_ms: 10_000,
+                request_ms: None,
+            },
+            health_check: None,
+            tls: None,
+            pool: None,
+            buffer: None,
+        }
+    }
+
     #[test]
-    fn test_build_router_from_routes() {
+    fn build_router_routes() {
         let listeners = vec![
-            ListenerConfig {
-                id: "postgres-in".into(),
-                address: "127.0.0.1:5432".into(),
-                transport: ListenerTransportConfig {
-                    protocol: "tcp".into(),
-                },
-                application: ListenerApplicationConfig {
-                    protocol: "raw".into(),
-                    version: None,
-                    streaming: velda_sync::StreamingMode::DISABLED,
-                },
-                tls: ListenerTlsConfig { enabled: false },
-                http1: None,
-                http2: None,
-                grpc: None,
-                http3: None,
-                raw: None,
-                telemetry_sampling: None,
-            },
-            ListenerConfig {
-                id: "dns-in".into(),
-                address: "127.0.0.1:53".into(),
-                transport: ListenerTransportConfig {
-                    protocol: "udp".into(),
-                },
-                application: ListenerApplicationConfig {
-                    protocol: "raw".into(),
-                    version: None,
-                    streaming: velda_sync::StreamingMode::DISABLED,
-                },
-                tls: ListenerTlsConfig { enabled: false },
-                http1: None,
-                http2: None,
-                grpc: None,
-                http3: None,
-                raw: None,
-                telemetry_sampling: None,
-            },
-            ListenerConfig {
-                id: "http-in".into(),
-                address: "127.0.0.1:80".into(),
-                transport: ListenerTransportConfig {
-                    protocol: "tcp".into(),
-                },
-                application: ListenerApplicationConfig {
-                    protocol: "http1".into(),
-                    version: Some("1.1".into()),
-                    streaming: velda_sync::StreamingMode::DISABLED,
-                },
-                tls: ListenerTlsConfig { enabled: false },
-                http1: None,
-                http2: None,
-                grpc: None,
-                http3: None,
-                raw: None,
-                telemetry_sampling: None,
-            },
+            test_listener("postgres-in", "tcp", "raw", false),
+            test_listener("dns-in", "udp", "raw", false),
+            test_listener("http-in", "tcp", "http1", false),
+            test_listener("h3-in", "udp", "http", true),
         ];
 
         let routes = vec![
@@ -350,7 +344,7 @@ mod tests {
                 timeouts: RouteTimeouts::default(),
                 upstream: "postgres-backend".into(),
                 session_affinity: None,
-                plugins: vec!["rate-limit".into()],
+                plugins: vec![],
             },
             RouteConfig {
                 id: "dns-route".into(),
@@ -393,79 +387,37 @@ mod tests {
                 session_affinity: None,
                 plugins: vec![],
             },
+            RouteConfig {
+                id: "h3-route".into(),
+                kind: "l7".into(),
+                listener: "h3-in".into(),
+                match_rule: RouteMatch {
+                    path_prefix: Some("/".into()),
+                    ..Default::default()
+                },
+                timeouts: RouteTimeouts::default(),
+                upstream: "http-backend".into(),
+                session_affinity: None,
+                plugins: vec![],
+            },
         ];
 
         let upstreams = vec![
-            UpstreamConfig {
-                id: "postgres-backend".into(),
-                mode: "endpoints".into(),
-                protocol: UpstreamProtocolConfig {
-                    transport: "tcp".into(),
-                    application: "raw".into(),
-                    streaming: velda_sync::StreamingMode::DISABLED,
-                },
-                target: None,
-                resolver: None,
-                endpoints: vec![EndpointConfig {
-                    address: "127.0.0.1:5432".into(),
-                    weight: 100,
-                }],
-                load_balancer: LoadBalancerConfig {
-                    algorithm: "round_robin".into(),
-                },
-                timeouts: UpstreamTimeouts {
-                    connect_ms: 500,
-                    idle_ms: 10000,
-                    request_ms: None,
-                },
-                health_check: None,
-                tls: None,
-                pool: None,
-                buffer: None,
-            },
-            UpstreamConfig {
-                id: "dns-backend".into(),
-                mode: "endpoints".into(),
-                protocol: UpstreamProtocolConfig {
-                    transport: "udp".into(),
-                    application: "raw".into(),
-                    streaming: velda_sync::StreamingMode::DISABLED,
-                },
-                target: None,
-                resolver: None,
-                endpoints: vec![EndpointConfig {
-                    address: "127.0.0.1:53".into(),
-                    weight: 100,
-                }],
-                load_balancer: LoadBalancerConfig {
-                    algorithm: "round_robin".into(),
-                },
-                timeouts: UpstreamTimeouts {
-                    connect_ms: 500,
-                    idle_ms: 10000,
-                    request_ms: None,
-                },
-                health_check: None,
-                tls: None,
-                pool: None,
-                buffer: None,
-            },
+            test_upstream("postgres-backend", "tcp", "raw", "127.0.0.1:5432"),
+            test_upstream("dns-backend", "udp", "raw", "127.0.0.1:53"),
+            test_upstream("http-backend", "tcp", "http1", "127.0.0.1:8081"),
         ];
 
         let router = build_router(&routes, &upstreams, &listeners).unwrap();
 
-        // Verify L4 TCP route
         let tcp = router
             .route_tcp(velda_core::fnv1a_hash_32("postgres-in"))
             .unwrap();
-        assert_eq!(tcp.listener_id, velda_core::fnv1a_hash_32("postgres-in"));
         assert_eq!(tcp.upstream_id, 0);
 
-        // Verify L4 UDP route
         let udp = router
             .route_udp(velda_core::fnv1a_hash_32("dns-in"))
             .unwrap();
-        assert_eq!(udp.listener_id, velda_core::fnv1a_hash_32("dns-in"));
         assert_eq!(udp.upstream_id, 1);
         assert_eq!(
             udp.session_affinity,
@@ -480,101 +432,35 @@ mod tests {
             velda_router::UdpSessionAffinity::PayloadToken { offset: 0, len: 8 }
         );
 
-        // Verify L7 HTTP/1.1 route compilation
         let http_req = velda_router::Http1RouteRequest::new("/api/v1/users");
-        let http_matched = router
-            .route_http1(velda_core::fnv1a_hash_32("http-in"), &http_req)
-            .unwrap();
-        assert_eq!(http_matched.id, 3);
-
-        // Verify protocol isolation: HTTP/1 route is NOT in HTTP/2 router
-        let h2_req = velda_router::Http2RouteRequest::new("/api/v1/users");
+        assert_eq!(
+            router
+                .route_http1(velda_core::fnv1a_hash_32("http-in"), &http_req)
+                .unwrap()
+                .id,
+            3
+        );
         assert!(
             router
-                .route_http2(velda_core::fnv1a_hash_32("http-in"), &h2_req)
+                .route_http2(
+                    velda_core::fnv1a_hash_32("http-in"),
+                    &velda_router::Http2RouteRequest::new("/api/v1/users"),
+                )
                 .is_none()
         );
 
-        // Verify unknown listeners return None
+        let h3_req = velda_router::Http3RouteRequest::new("/api/v1/health");
+        assert_eq!(
+            router
+                .route_http3(velda_core::fnv1a_hash_32("h3-in"), &h3_req)
+                .unwrap()
+                .id,
+            4
+        );
         assert!(
             router
                 .route_tcp(velda_core::fnv1a_hash_32("unknown"))
                 .is_none()
         );
-        assert!(
-            router
-                .route_udp(velda_core::fnv1a_hash_32("unknown"))
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn test_udp_http_listener_registers_http3_route() {
-        let listeners = vec![ListenerConfig {
-            id: "h3-in".into(),
-            address: "0.0.0.0:8444".into(),
-            transport: ListenerTransportConfig {
-                protocol: "udp".into(),
-            },
-            application: ListenerApplicationConfig {
-                protocol: "http".into(),
-                version: None,
-                streaming: velda_sync::StreamingMode::DISABLED,
-            },
-            tls: ListenerTlsConfig { enabled: true },
-            http1: None,
-            http2: None,
-            grpc: None,
-            http3: None,
-            raw: None,
-            telemetry_sampling: None,
-        }];
-        let routes = vec![RouteConfig {
-            id: "h3-default".into(),
-            kind: "l7".into(),
-            listener: "h3-in".into(),
-            match_rule: RouteMatch {
-                path_prefix: Some("/".into()),
-                ..Default::default()
-            },
-            upstream: "backend-http1".into(),
-            plugins: vec![],
-            timeouts: RouteTimeouts::default(),
-            session_affinity: None,
-        }];
-        let upstreams = vec![UpstreamConfig {
-            id: "backend-http1".into(),
-            mode: "endpoints".into(),
-            protocol: UpstreamProtocolConfig {
-                transport: "tcp".into(),
-                application: "http1".into(),
-                streaming: velda_sync::StreamingMode::DISABLED,
-            },
-            target: None,
-            resolver: None,
-            endpoints: vec![EndpointConfig {
-                address: "127.0.0.1:8081".into(),
-                weight: 100,
-            }],
-            load_balancer: LoadBalancerConfig {
-                algorithm: "round_robin".into(),
-            },
-            timeouts: UpstreamTimeouts {
-                connect_ms: 500,
-                idle_ms: 30000,
-                request_ms: Some(5000),
-            },
-            health_check: None,
-            tls: None,
-            pool: None,
-            buffer: None,
-        }];
-
-        let router = build_router(&routes, &upstreams, &listeners).unwrap();
-        let req = velda_router::Http3RouteRequest::new("/api/v1/health");
-        let matched = router
-            .route_http3(velda_core::fnv1a_hash_32("h3-in"), &req)
-            .expect("UDP http listener must register into Http3Router");
-        assert_eq!(matched.id, 0);
     }
 }

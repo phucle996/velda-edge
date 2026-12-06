@@ -1,36 +1,4 @@
-//! External Third-Party (`etp`) Domain Compiler & Lifecycle Engine (`velda-sync::post_sync::etp`).
-//!
-//! ```text
-//!   Raw etp.json bytes (from Control Plane / LocalFileProvider)
-//!         │
-//!         ▼
-//!   [1] parse_etps(raw_json) ──► EtpFile { schema_version == 1, revision, etps }
-//!         │
-//!         ▼
-//!   [2] validate_etps(&file) ──► unique non-empty id, EtpKind, security, pool > 0, TLS, host/port
-//!         │
-//!         ▼
-//!   [3] validate_plugin_etp_references(&plugins, &etps) ──► verify etp_id & kind match
-//!         │
-//!         ▼
-//!   [4] compile_etps(&file)  ──► bincode(EtpFile) + SHA-256 + DomainHeader(VETP)
-//!         │
-//!         ▼
-//!   [5] persist_etps()       ──► atomic tmp+fsync+rename config/etp.json & runtime/etp.bin
-//!
-//!   Compiled etp.bin Binary Frame Layout (72-Byte DomainHeader + Bincode Payload):
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ Bytes  0..24 : magic ("VETP":4B) | fmt_ver:4B | comp_ver:4B | schema:4B    │
-//!   │                domain_tag ("ETP\0\0\0\0\0":8B)                             │
-//!   │ Bytes 24..72 : revision:8B | payload_size:8B | payload_checksum(SHA256:32B)│
-//!   ├────────────────────────────────────────────────────────────────────────────┤
-//!   │ Bytes 72..   : bincode::serialize(EtpFile) [json_value_bincode for settings│
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File};
-use std::io::Write;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -39,18 +7,14 @@ use velda_etp::config::json_value_bincode;
 use velda_etp::{EtpEntryConfig, EtpKind, EtpPoolSettings, EtpTlsConfig, EtpTransportSecurity};
 use velda_plugin::PluginConfig;
 
+use super::write_atomic;
 use crate::SyncError;
 
-// ============================================================================
-// Binary Protocol Constants & Domain Header
-// ============================================================================
+const DOMAIN_MAGIC: [u8; 4] = *b"VETP";
+const CURRENT_FORMAT_VERSION: u32 = 1;
+const CURRENT_COMPILER_VERSION: u32 = 1;
+const TAG_ETP: [u8; 8] = *b"ETP\0\0\0\0\0";
 
-pub const DOMAIN_MAGIC: [u8; 4] = *b"VETP";
-pub const CURRENT_FORMAT_VERSION: u32 = 1;
-pub const CURRENT_COMPILER_VERSION: u32 = 1;
-pub const TAG_ETP: [u8; 8] = *b"ETP\0\0\0\0\0";
-
-/// Self-describing binary header prepended to `etp.bin`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DomainHeader {
@@ -64,17 +28,12 @@ pub struct DomainHeader {
     pub payload_checksum: [u8; 32],
 }
 
-pub const DOMAIN_HEADER_SIZE: usize = std::mem::size_of::<DomainHeader>();
-
-// ============================================================================
-// Phase 1: Entity & Schema Definitions
-// ============================================================================
+const DOMAIN_HEADER_SIZE: usize = std::mem::size_of::<DomainHeader>();
 
 fn default_settings() -> serde_json::Value {
     serde_json::Value::Object(serde_json::Map::new())
 }
 
-/// Declarative ETP configuration entry persisted in `etp.json` and compiled into `etp.bin`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EtpSyncConfig {
     pub id: String,
@@ -89,7 +48,6 @@ pub struct EtpSyncConfig {
 }
 
 impl EtpSyncConfig {
-    /// Converts this sync configuration entry into a runtime [`EtpEntryConfig`].
     pub fn to_entry_config(&self) -> Result<EtpEntryConfig, SyncError> {
         let trimmed_id = self.id.trim().to_string();
         let kind = EtpKind::from_str(&self.kind).ok_or_else(|| SyncError::Validation {
@@ -107,7 +65,6 @@ impl EtpSyncConfig {
     }
 }
 
-/// Top-level `etp.json` / `etp.bin` payload structure.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EtpFile {
     pub schema_version: u32,
@@ -117,11 +74,6 @@ pub struct EtpFile {
     pub etps: Vec<EtpSyncConfig>,
 }
 
-// ============================================================================
-// Phase 2: Ingest & Parse (JSON -> Typed Struct)
-// ============================================================================
-
-/// Parses raw `etp.json` bytes into a typed [`EtpFile`].
 pub fn parse_etps(raw_json: &[u8]) -> Result<EtpFile, SyncError> {
     let file: EtpFile = serde_json::from_slice(raw_json).map_err(|e| SyncError::InvalidJson {
         domain: "etp".into(),
@@ -141,12 +93,6 @@ pub fn parse_etps(raw_json: &[u8]) -> Result<EtpFile, SyncError> {
     Ok(file)
 }
 
-// ============================================================================
-// Phase 3: Semantic & Cross-Domain Validation
-// ============================================================================
-
-/// Validates ETP entries for unique IDs, supported kinds, transport security, pool bounds,
-/// TLS PEM syntax, and host/port target configuration.
 pub fn validate_etps(file: &EtpFile) -> Result<(), SyncError> {
     if file.schema_version != 1 {
         return Err(SyncError::Validation {
@@ -168,7 +114,7 @@ pub fn validate_etps(file: &EtpFile) -> Result<(), SyncError> {
                 reason: "ETP entry 'id' cannot be empty".into(),
             });
         }
-        if !seen_ids.insert(id.to_string()) {
+        if !seen_ids.insert(id) {
             return Err(SyncError::Validation {
                 domain: "etp".into(),
                 reason: format!("Duplicate ETP id '{id}'"),
@@ -182,7 +128,6 @@ pub fn validate_etps(file: &EtpFile) -> Result<(), SyncError> {
                 domain: "etp".into(),
                 reason: e.to_string(),
             })?;
-        // Run provider-specific settings validation cleanly before writing etp.bin
         let _ = velda_etp::registry::build_instance(&runtime_entry).map_err(|e| {
             SyncError::Validation {
                 domain: "etp".into(),
@@ -369,8 +314,6 @@ fn validate_etp_ref_object(
     Ok(())
 }
 
-/// Validates that every plugin config referencing `"etp_id"` (top-level or inside `targets[]`)
-/// resolves to a valid ETP entry in `etps` and matches declared/allowed ETP kinds.
 pub fn validate_plugin_etp_references(
     plugins: &[PluginConfig],
     etps: &[EtpSyncConfig],
@@ -390,11 +333,12 @@ pub fn validate_plugin_etp_references(
         };
         validate_etp_ref_object(&plugin.id, &plugin.kind, obj, &etp_kinds)?;
 
-        if let Some(targets) = obj.get("targets").and_then(|v| v.as_array()) {
-            for target in targets {
-                if let Some(target_obj) = target.as_object() {
-                    validate_etp_ref_object(&plugin.id, &plugin.kind, target_obj, &etp_kinds)?;
-                }
+        let Some(targets) = obj.get("targets").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for target in targets {
+            if let Some(target_obj) = target.as_object() {
+                validate_etp_ref_object(&plugin.id, &plugin.kind, target_obj, &etp_kinds)?;
             }
         }
     }
@@ -402,11 +346,6 @@ pub fn validate_plugin_etp_references(
     Ok(())
 }
 
-// ============================================================================
-// Phase 4: Binary Compilation & Unpack (DomainHeader + Bincode)
-// ============================================================================
-
-/// Compiles an [`EtpFile`] into a self-describing binary artifact (`etp.bin`).
 pub fn compile_etps(file: &EtpFile) -> Result<Vec<u8>, SyncError> {
     validate_etps(file)?;
 
@@ -441,7 +380,6 @@ pub fn compile_etps(file: &EtpFile) -> Result<Vec<u8>, SyncError> {
     Ok(binary_output)
 }
 
-/// Unpacks and integrity-verifies a compiled `etp.bin` artifact into an [`EtpFile`].
 pub fn unpack_etps(bytes: &[u8]) -> Result<EtpFile, SyncError> {
     if bytes.len() < DOMAIN_HEADER_SIZE {
         return Err(SyncError::Compile {
@@ -502,26 +440,6 @@ pub fn unpack_etps(bytes: &[u8]) -> Result<EtpFile, SyncError> {
     Ok(file)
 }
 
-// ============================================================================
-// Phase 5: Atomic Persistence (Durable LKG)
-// ============================================================================
-
-fn write_atomic(target: &Path, content: &[u8]) -> Result<(), SyncError> {
-    let parent = target.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
-    let file_name = target.file_name().and_then(|n| n.to_str()).unwrap_or("etp");
-    let tmp_path = parent.join(format!(".{file_name}.tmp.{}", std::process::id()));
-    {
-        let mut file = File::create(&tmp_path)?;
-        file.write_all(content)?;
-        file.sync_all()?;
-    }
-    fs::rename(&tmp_path, target)?;
-    Ok(())
-}
-
-/// Parses, validates, compiles, and atomically persists `config_dir/etp.json` and
-/// `runtime_dir/etp.bin`. Returns the parsed file revision.
 pub fn persist_etps(
     config_dir: &Path,
     runtime_dir: &Path,
@@ -543,6 +461,30 @@ mod tests {
     use rcgen::generate_simple_self_signed;
     use tempfile::tempdir;
 
+    fn etp(
+        id: &str,
+        kind: &str,
+        security: EtpTransportSecurity,
+        settings: serde_json::Value,
+    ) -> EtpSyncConfig {
+        EtpSyncConfig {
+            id: id.into(),
+            kind: kind.into(),
+            security,
+            pool: EtpPoolSettings::default(),
+            tls: None,
+            settings,
+        }
+    }
+
+    fn plugin(id: &str, kind: &str, config: serde_json::Value) -> PluginConfig {
+        PluginConfig {
+            id: id.into(),
+            kind: kind.into(),
+            config,
+        }
+    }
+
     fn sample_json() -> Vec<u8> {
         serde_json::to_vec(&serde_json::json!({
             "schema_version": 1,
@@ -557,20 +499,13 @@ mod tests {
                         "connect_timeout_ms": 2000,
                         "idle_timeout_ms": 30000
                     },
-                    "settings": {
-                        "host": "127.0.0.1",
-                        "port": 6379
-                    }
+                    "settings": { "host": "127.0.0.1", "port": 6379 }
                 },
                 {
                     "id": "loki-primary",
                     "kind": "loki",
                     "security": "tls",
-                    "settings": {
-                        "host": "loki.example.com",
-                        "port": 3100,
-                        "base_path": "/loki/api/v1/push"
-                    }
+                    "settings": { "host": "loki.example.com", "port": 3100, "base_path": "/loki/api/v1/push" }
                 }
             ]
         }))
@@ -578,7 +513,7 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_validate_compile_unpack_and_persist_roundtrip() {
+    fn etp_roundtrip() {
         let raw = sample_json();
         let file = parse_etps(&raw).unwrap();
         assert_eq!(file.revision, 7);
@@ -587,21 +522,18 @@ mod tests {
         validate_etps(&file).unwrap();
         let bin = compile_etps(&file).unwrap();
         assert_eq!(&bin[..4], &DOMAIN_MAGIC);
-
-        let unpacked = unpack_etps(&bin).unwrap();
-        assert_eq!(unpacked, file);
+        assert_eq!(unpack_etps(&bin).unwrap(), file);
 
         let tmp = tempdir().unwrap();
         let config_dir = tmp.path().join("config");
         let runtime_dir = tmp.path().join("runtime");
-        let rev = persist_etps(&config_dir, &runtime_dir, &raw).unwrap();
-        assert_eq!(rev, 7);
+        assert_eq!(persist_etps(&config_dir, &runtime_dir, &raw).unwrap(), 7);
         assert!(config_dir.join("etp.json").exists());
         assert!(runtime_dir.join("etp.bin").exists());
     }
 
     #[test]
-    fn test_reject_duplicate_ids_and_invalid_tls_pem() {
+    fn validate_etp_errors() {
         let dup_json = serde_json::to_vec(&serde_json::json!({
             "schema_version": 1,
             "revision": 1,
@@ -611,57 +543,46 @@ mod tests {
             ]
         }))
         .unwrap();
-        let file = parse_etps(&dup_json).unwrap();
-        assert!(validate_etps(&file).is_err());
+        assert!(validate_etps(&parse_etps(&dup_json).unwrap()).is_err());
 
         let bad_pem_json = serde_json::to_vec(&serde_json::json!({
             "schema_version": 1,
             "revision": 1,
-            "etps": [
-                {
-                    "id": "tls-bad",
-                    "kind": "loki",
-                    "security": "tls",
-                    "tls": { "ca_cert_pem": "NOT A PEM" },
-                    "settings": { "host": "127.0.0.1", "port": 3100 }
-                }
-            ]
+            "etps": [{
+                "id": "tls-bad",
+                "kind": "loki",
+                "security": "tls",
+                "tls": { "ca_cert_pem": "NOT A PEM" },
+                "settings": { "host": "127.0.0.1", "port": 3100 }
+            }]
         }))
         .unwrap();
-        let file = parse_etps(&bad_pem_json).unwrap();
-        assert!(validate_etps(&file).is_err());
+        assert!(validate_etps(&parse_etps(&bad_pem_json).unwrap()).is_err());
 
-        // Valid self-signed PEM passes validation
         let cert = generate_simple_self_signed(vec!["loki.local".into()]).unwrap();
         let good_pem_json = serde_json::to_vec(&serde_json::json!({
             "schema_version": 1,
             "revision": 1,
-            "etps": [
-                {
-                    "id": "tls-ok",
-                    "kind": "loki",
-                    "security": "tls",
-                    "tls": { "ca_cert_pem": cert.cert.pem() },
-                    "settings": { "host": "127.0.0.1", "port": 3100 }
-                }
-            ]
+            "etps": [{
+                "id": "tls-ok",
+                "kind": "loki",
+                "security": "tls",
+                "tls": { "ca_cert_pem": cert.cert.pem() },
+                "settings": { "host": "127.0.0.1", "port": 3100 }
+            }]
         }))
         .unwrap();
-        let file = parse_etps(&good_pem_json).unwrap();
-        validate_etps(&file).unwrap();
+        validate_etps(&parse_etps(&good_pem_json).unwrap()).unwrap();
 
-        // Rejects URL-style endpoint key and mismatched plain+tls config at sync validation
         let url_etp_json = serde_json::to_vec(&serde_json::json!({
             "schema_version": 1,
             "revision": 1,
-            "etps": [
-                {
-                    "id": "url-rejected",
-                    "kind": "loki",
-                    "security": "plain",
-                    "settings": { "endpoint": "http://127.0.0.1:3100" }
-                }
-            ]
+            "etps": [{
+                "id": "url-rejected",
+                "kind": "loki",
+                "security": "plain",
+                "settings": { "endpoint": "http://127.0.0.1:3100" }
+            }]
         }))
         .unwrap();
         assert!(validate_etps(&parse_etps(&url_etp_json).unwrap()).is_err());
@@ -669,283 +590,228 @@ mod tests {
         let plain_tls_json = serde_json::to_vec(&serde_json::json!({
             "schema_version": 1,
             "revision": 1,
-            "etps": [
-                {
-                    "id": "plain-tls-rejected",
-                    "kind": "loki",
-                    "security": "plain",
-                    "tls": { "ca_cert_pem": cert.cert.pem() },
-                    "settings": { "host": "127.0.0.1", "port": 3100 }
-                }
-            ]
+            "etps": [{
+                "id": "plain-tls-rejected",
+                "kind": "loki",
+                "security": "plain",
+                "tls": { "ca_cert_pem": cert.cert.pem() },
+                "settings": { "host": "127.0.0.1", "port": 3100 }
+            }]
         }))
         .unwrap();
         assert!(validate_etps(&parse_etps(&plain_tls_json).unwrap()).is_err());
     }
 
     #[test]
-    fn test_validate_plugin_etp_references() {
+    fn plugin_etp_references() {
         let etp_file = parse_etps(&sample_json()).unwrap();
 
-        // Valid target reference
-        let ok_plugins = vec![PluginConfig {
-            id: "log_exporter".into(),
-            kind: "log_exporter".into(),
-            config: serde_json::json!({ "targets": [{ "mode": "etp", "etp_id": "loki-primary" }] }),
-        }];
-        validate_plugin_etp_references(&ok_plugins, &etp_file.etps).unwrap();
+        validate_plugin_etp_references(
+            &[plugin(
+                "log_exporter",
+                "log_exporter",
+                serde_json::json!({ "targets": [{ "mode": "etp", "etp_id": "loki-primary" }] }),
+            )],
+            &etp_file.etps,
+        )
+        .unwrap();
 
-        // Missing etp_id
-        let missing_plugins = vec![PluginConfig {
-            id: "log_exporter".into(),
-            kind: "log_exporter".into(),
-            config: serde_json::json!({ "targets": [{ "mode": "etp", "etp_id": "non-existent" }] }),
-        }];
-        assert!(validate_plugin_etp_references(&missing_plugins, &etp_file.etps).is_err());
+        assert!(
+            validate_plugin_etp_references(
+                &[plugin(
+                    "log_exporter",
+                    "log_exporter",
+                    serde_json::json!({ "targets": [{ "mode": "etp", "etp_id": "non-existent" }] }),
+                )],
+                &etp_file.etps,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_plugin_etp_references(
+                &[plugin(
+                    "log_exporter",
+                    "log_exporter",
+                    serde_json::json!({ "targets": [{ "mode": "etp", "etp_id": "redis-main" }] }),
+                )],
+                &etp_file.etps,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_plugin_etp_references(
+                &[plugin(
+                    "rate_limit",
+                    "rate_limit",
+                    serde_json::json!({ "etp_id": "redis-main", "etp_kind": "s3" }),
+                )],
+                &etp_file.etps,
+            )
+            .is_err()
+        );
 
-        // Incompatible kind for plugin
-        let wrong_kind_plugins = vec![PluginConfig {
-            id: "log_exporter".into(),
-            kind: "log_exporter".into(),
-            config: serde_json::json!({ "targets": [{ "mode": "etp", "etp_id": "redis-main" }] }),
-        }];
-        assert!(validate_plugin_etp_references(&wrong_kind_plugins, &etp_file.etps).is_err());
-
-        // Explicit etp_kind mismatch
-        let explicit_mismatch = vec![PluginConfig {
-            id: "rate_limit".into(),
-            kind: "rate_limit".into(),
-            config: serde_json::json!({ "etp_id": "redis-main", "etp_kind": "s3" }),
-        }];
-        assert!(validate_plugin_etp_references(&explicit_mismatch, &etp_file.etps).is_err());
-
-        // Multi-kind jwt_auth accepts Vault, Keycloak, etc. while rejecting Redis
         let multi_etps = vec![
-            EtpSyncConfig {
-                id: "vault-main".into(),
-                kind: "vault".into(),
-                security: EtpTransportSecurity::Plain,
-                pool: EtpPoolSettings::default(),
-                tls: None,
-                settings: serde_json::json!({ "host": "127.0.0.1", "port": 8200, "token": "root" }),
-            },
-            EtpSyncConfig {
-                id: "kc-main".into(),
-                kind: "keycloak".into(),
-                security: EtpTransportSecurity::Tls,
-                pool: EtpPoolSettings::default(),
-                tls: None,
-                settings: serde_json::json!({ "host": "kc.local", "port": 8443 }),
-            },
+            etp(
+                "vault-main",
+                "vault",
+                EtpTransportSecurity::Plain,
+                serde_json::json!({ "host": "127.0.0.1", "port": 8200, "token": "root" }),
+            ),
+            etp(
+                "kc-main",
+                "keycloak",
+                EtpTransportSecurity::Tls,
+                serde_json::json!({ "host": "kc.local", "port": 8443 }),
+            ),
             etp_file.etps[0].clone(),
         ];
+
+        for kind in ["jwt_auth", "oauth2_introspection"] {
+            for id in ["vault-main", "kc-main"] {
+                validate_plugin_etp_references(
+                    &[plugin(kind, kind, serde_json::json!({ "etp_id": id }))],
+                    &multi_etps,
+                )
+                .unwrap();
+            }
+            assert!(
+                validate_plugin_etp_references(
+                    &[plugin(
+                        kind,
+                        kind,
+                        serde_json::json!({ "etp_id": "redis-main" })
+                    )],
+                    &multi_etps,
+                )
+                .is_err()
+            );
+        }
+
         validate_plugin_etp_references(
-            &[PluginConfig {
-                id: "jwt_auth".into(),
-                kind: "jwt_auth".into(),
-                config: serde_json::json!({ "etp_id": "vault-main" }),
-            }],
+            &[plugin(
+                "jwt_auth",
+                "jwt_auth",
+                serde_json::json!({ "mode": "internal", "etp_id": null }),
+            )],
             &multi_etps,
         )
         .unwrap();
-        validate_plugin_etp_references(
-            &[PluginConfig {
-                id: "jwt_auth".into(),
-                kind: "jwt_auth".into(),
-                config: serde_json::json!({ "etp_id": "kc-main" }),
-            }],
-            &multi_etps,
-        )
-        .unwrap();
-        validate_plugin_etp_references(
-            &[PluginConfig {
-                id: "jwt_auth".into(),
-                kind: "jwt_auth".into(),
-                config: serde_json::json!({ "mode": "internal", "etp_id": null }),
-            }],
-            &multi_etps,
-        )
-        .unwrap();
+
         assert!(
             validate_plugin_etp_references(
-                &[PluginConfig {
-                    id: "jwt_auth".into(),
-                    kind: "jwt_auth".into(),
-                    config: serde_json::json!({ "etp_id": "redis-main" }),
-                }],
-                &multi_etps
-            )
-            .is_err()
-        );
-        validate_plugin_etp_references(
-            &[PluginConfig {
-                id: "oauth2_introspection".into(),
-                kind: "oauth2_introspection".into(),
-                config: serde_json::json!({ "etp_id": "vault-main" }),
-            }],
-            &multi_etps,
-        )
-        .unwrap();
-        validate_plugin_etp_references(
-            &[PluginConfig {
-                id: "oauth2_introspection".into(),
-                kind: "oauth2_introspection".into(),
-                config: serde_json::json!({ "etp_id": "kc-main" }),
-            }],
-            &multi_etps,
-        )
-        .unwrap();
-        assert!(
-            validate_plugin_etp_references(
-                &[PluginConfig {
-                    id: "oauth2_introspection".into(),
-                    kind: "oauth2_introspection".into(),
-                    config: serde_json::json!({ "etp_id": "redis-main" }),
-                }],
-                &multi_etps
-            )
-            .is_err()
-        );
-        // Arbitrary plugin without ETP support cannot silently accept an etp_id
-        assert!(
-            validate_plugin_etp_references(
-                &[PluginConfig {
-                    id: "cors".into(),
-                    kind: "cors".into(),
-                    config: serde_json::json!({ "etp_id": "redis-main" }),
-                }],
-                &multi_etps
+                &[plugin(
+                    "cors",
+                    "cors",
+                    serde_json::json!({ "etp_id": "redis-main" })
+                )],
+                &multi_etps,
             )
             .is_err()
         );
     }
 
     #[test]
-    fn test_rate_limit_accepts_9_sot_storage_etps_and_rejects_kafka() {
-        let sot_etps = vec![
-            EtpSyncConfig {
-                id: "sot-redis".into(),
-                kind: "redis".into(),
-                security: EtpTransportSecurity::Plain,
-                pool: EtpPoolSettings::default(),
-                tls: None,
-                settings: serde_json::json!({ "host": "127.0.0.1" }),
-            },
-            EtpSyncConfig {
-                id: "sot-mc".into(),
-                kind: "memcached".into(),
-                security: EtpTransportSecurity::Plain,
-                pool: EtpPoolSettings::default(),
-                tls: None,
-                settings: serde_json::json!({ "host": "127.0.0.1" }),
-            },
-            EtpSyncConfig {
-                id: "sot-ddb".into(),
-                kind: "dynamodb".into(),
-                security: EtpTransportSecurity::Tls,
-                pool: EtpPoolSettings::default(),
-                tls: None,
-                settings: serde_json::json!({ "region": "us-east-1" }),
-            },
-            EtpSyncConfig {
-                id: "sot-pg".into(),
-                kind: "postgres".into(),
-                security: EtpTransportSecurity::Plain,
-                pool: EtpPoolSettings::default(),
-                tls: None,
-                settings: serde_json::json!({ "host": "127.0.0.1" }),
-            },
-            EtpSyncConfig {
-                id: "sot-mysql".into(),
-                kind: "mysql".into(),
-                security: EtpTransportSecurity::Plain,
-                pool: EtpPoolSettings::default(),
-                tls: None,
-                settings: serde_json::json!({ "host": "127.0.0.1" }),
-            },
-            EtpSyncConfig {
-                id: "sot-nats".into(),
-                kind: "nats".into(),
-                security: EtpTransportSecurity::Plain,
-                pool: EtpPoolSettings::default(),
-                tls: None,
-                settings: serde_json::json!({ "host": "127.0.0.1" }),
-            },
-            EtpSyncConfig {
-                id: "sot-ch".into(),
-                kind: "clickhouse".into(),
-                security: EtpTransportSecurity::Plain,
-                pool: EtpPoolSettings::default(),
-                tls: None,
-                settings: serde_json::json!({ "host": "127.0.0.1", "port": 8123 }),
-            },
-            EtpSyncConfig {
-                id: "sot-es".into(),
-                kind: "elasticsearch".into(),
-                security: EtpTransportSecurity::Plain,
-                pool: EtpPoolSettings::default(),
-                tls: None,
-                settings: serde_json::json!({ "host": "127.0.0.1", "port": 9200 }),
-            },
-            EtpSyncConfig {
-                id: "sot-s3".into(),
-                kind: "s3".into(),
-                security: EtpTransportSecurity::Plain,
-                pool: EtpPoolSettings::default(),
-                tls: None,
-                settings: serde_json::json!({ "host": "127.0.0.1", "port": 9000, "bucket": "rl" }),
-            },
-            EtpSyncConfig {
-                id: "sot-valkey".into(),
-                kind: "valkey".into(),
-                security: EtpTransportSecurity::Plain,
-                pool: EtpPoolSettings::default(),
-                tls: None,
-                settings: serde_json::json!({ "host": "127.0.0.1" }),
-            },
-            EtpSyncConfig {
-                id: "sot-dragonfly".into(),
-                kind: "dragonfly".into(),
-                security: EtpTransportSecurity::Plain,
-                pool: EtpPoolSettings::default(),
-                tls: None,
-                settings: serde_json::json!({ "host": "127.0.0.1" }),
-            },
-            EtpSyncConfig {
-                id: "sot-aws-ec".into(),
-                kind: "aws_elasticache".into(),
-                security: EtpTransportSecurity::Plain,
-                pool: EtpPoolSettings::default(),
-                tls: None,
-                settings: serde_json::json!({ "host": "127.0.0.1" }),
-            },
-            EtpSyncConfig {
-                id: "sot-gcp-ms".into(),
-                kind: "gcp_memorystore".into(),
-                security: EtpTransportSecurity::Plain,
-                pool: EtpPoolSettings::default(),
-                tls: None,
-                settings: serde_json::json!({ "host": "127.0.0.1" }),
-            },
-            EtpSyncConfig {
-                id: "sot-upstash".into(),
-                kind: "upstash".into(),
-                security: EtpTransportSecurity::Tls,
-                pool: EtpPoolSettings::default(),
-                tls: None,
-                settings: serde_json::json!({ "host": "up.local", "token": "t" }),
-            },
-            EtpSyncConfig {
-                id: "delta-kafka".into(),
-                kind: "kafka".into(),
-                security: EtpTransportSecurity::Plain,
-                pool: EtpPoolSettings::default(),
-                tls: None,
-                settings: serde_json::json!({ "brokers": ["127.0.0.1:9092"] }),
-            },
+    fn storage_etp_kinds() {
+        let etps = vec![
+            etp(
+                "sot-redis",
+                "redis",
+                EtpTransportSecurity::Plain,
+                serde_json::json!({ "host": "127.0.0.1" }),
+            ),
+            etp(
+                "sot-mc",
+                "memcached",
+                EtpTransportSecurity::Plain,
+                serde_json::json!({ "host": "127.0.0.1" }),
+            ),
+            etp(
+                "sot-ddb",
+                "dynamodb",
+                EtpTransportSecurity::Tls,
+                serde_json::json!({ "region": "us-east-1" }),
+            ),
+            etp(
+                "sot-pg",
+                "postgres",
+                EtpTransportSecurity::Plain,
+                serde_json::json!({ "host": "127.0.0.1" }),
+            ),
+            etp(
+                "sot-mysql",
+                "mysql",
+                EtpTransportSecurity::Plain,
+                serde_json::json!({ "host": "127.0.0.1" }),
+            ),
+            etp(
+                "sot-nats",
+                "nats",
+                EtpTransportSecurity::Plain,
+                serde_json::json!({ "host": "127.0.0.1" }),
+            ),
+            etp(
+                "sot-ch",
+                "clickhouse",
+                EtpTransportSecurity::Plain,
+                serde_json::json!({ "host": "127.0.0.1", "port": 8123 }),
+            ),
+            etp(
+                "sot-es",
+                "elasticsearch",
+                EtpTransportSecurity::Plain,
+                serde_json::json!({ "host": "127.0.0.1", "port": 9200 }),
+            ),
+            etp(
+                "sot-s3",
+                "s3",
+                EtpTransportSecurity::Plain,
+                serde_json::json!({ "host": "127.0.0.1", "port": 9000, "bucket": "rl" }),
+            ),
+            etp(
+                "sot-valkey",
+                "valkey",
+                EtpTransportSecurity::Plain,
+                serde_json::json!({ "host": "127.0.0.1" }),
+            ),
+            etp(
+                "sot-dragonfly",
+                "dragonfly",
+                EtpTransportSecurity::Plain,
+                serde_json::json!({ "host": "127.0.0.1" }),
+            ),
+            etp(
+                "sot-aws-ec",
+                "aws_elasticache",
+                EtpTransportSecurity::Plain,
+                serde_json::json!({ "host": "127.0.0.1" }),
+            ),
+            etp(
+                "sot-gcp-ms",
+                "gcp_memorystore",
+                EtpTransportSecurity::Plain,
+                serde_json::json!({ "host": "127.0.0.1" }),
+            ),
+            etp(
+                "sot-upstash",
+                "upstash",
+                EtpTransportSecurity::Tls,
+                serde_json::json!({ "host": "up.local", "token": "t" }),
+            ),
+            etp(
+                "kv-vault",
+                "vault",
+                EtpTransportSecurity::Plain,
+                serde_json::json!({ "host": "127.0.0.1" }),
+            ),
+            etp(
+                "delta-kafka",
+                "kafka",
+                EtpTransportSecurity::Plain,
+                serde_json::json!({ "brokers": ["127.0.0.1:9092"] }),
+            ),
         ];
 
-        for sot_id in [
+        for id in [
             "sot-redis",
             "sot-mc",
             "sot-ddb",
@@ -962,17 +828,28 @@ mod tests {
             "sot-upstash",
         ] {
             validate_plugin_etp_references(
-                &[PluginConfig {
-                    id: "rate_limit".into(),
-                    kind: "rate_limit".into(),
-                    config: serde_json::json!({ "etp_id": sot_id }),
-                }],
-                &sot_etps,
+                &[plugin(
+                    "rate_limit",
+                    "rate_limit",
+                    serde_json::json!({ "etp_id": id }),
+                )],
+                &etps,
             )
-            .unwrap_or_else(|e| panic!("rate_limit should accept {sot_id}: {e}"));
+            .unwrap();
         }
+        assert!(
+            validate_plugin_etp_references(
+                &[plugin(
+                    "rate_limit",
+                    "rate_limit",
+                    serde_json::json!({ "etp_id": "delta-kafka" })
+                )],
+                &etps,
+            )
+            .is_err()
+        );
 
-        for sot_id in [
+        for id in [
             "sot-redis",
             "sot-valkey",
             "sot-dragonfly",
@@ -983,98 +860,48 @@ mod tests {
             "sot-mysql",
             "sot-ddb",
         ] {
-            for plugin_id in ["api_metering", "openai_token_quota"] {
+            for kind in ["api_metering", "openai_token_quota"] {
                 validate_plugin_etp_references(
-                    &[PluginConfig {
-                        id: plugin_id.into(),
-                        kind: plugin_id.into(),
-                        config: serde_json::json!({ "etp_id": sot_id }),
-                    }],
-                    &sot_etps,
+                    &[plugin(kind, kind, serde_json::json!({ "etp_id": id }))],
+                    &etps,
                 )
-                .unwrap_or_else(|e| panic!("{plugin_id} should accept {sot_id}: {e}"));
+                .unwrap();
             }
         }
-
-        // Memcached/ClickHouse/S3 must be rejected for billing/token-quota plugins
         for rejected in ["sot-mc", "sot-ch", "sot-s3", "delta-kafka"] {
-            for plugin_id in ["api_metering", "openai_token_quota"] {
+            for kind in ["api_metering", "openai_token_quota"] {
                 assert!(
                     validate_plugin_etp_references(
-                        &[PluginConfig {
-                            id: plugin_id.into(),
-                            kind: plugin_id.into(),
-                            config: serde_json::json!({ "etp_id": rejected }),
-                        }],
-                        &sot_etps,
+                        &[plugin(
+                            kind,
+                            kind,
+                            serde_json::json!({ "etp_id": rejected })
+                        )],
+                        &etps,
                     )
-                    .is_err(),
-                    "{plugin_id} must reject {rejected}"
+                    .is_err()
                 );
             }
         }
 
-        // Kafka is NOT a State-of-Truth storage and must be rejected for rate_limit
-        assert!(
+        for id in ["sot-redis", "kv-vault"] {
             validate_plugin_etp_references(
-                &[PluginConfig {
-                    id: "rate_limit".into(),
-                    kind: "rate_limit".into(),
-                    config: serde_json::json!({ "etp_id": "delta-kafka" }),
-                }],
-                &sot_etps,
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn test_api_key_auth_accepts_storage_etps_and_rejects_kafka() {
-        let etps = vec![
-            EtpSyncConfig {
-                id: "kv-redis".into(),
-                kind: "redis".into(),
-                security: EtpTransportSecurity::Plain,
-                pool: EtpPoolSettings::default(),
-                tls: None,
-                settings: serde_json::json!({ "host": "127.0.0.1" }),
-            },
-            EtpSyncConfig {
-                id: "kv-vault".into(),
-                kind: "vault".into(),
-                security: EtpTransportSecurity::Plain,
-                pool: EtpPoolSettings::default(),
-                tls: None,
-                settings: serde_json::json!({ "host": "127.0.0.1" }),
-            },
-            EtpSyncConfig {
-                id: "bad-kafka".into(),
-                kind: "kafka".into(),
-                security: EtpTransportSecurity::Plain,
-                pool: EtpPoolSettings::default(),
-                tls: None,
-                settings: serde_json::json!({ "brokers": ["127.0.0.1:9092"] }),
-            },
-        ];
-
-        for ok_id in ["kv-redis", "kv-vault"] {
-            validate_plugin_etp_references(
-                &[PluginConfig {
-                    id: "api_key_auth".into(),
-                    kind: "api_key_auth".into(),
-                    config: serde_json::json!({ "mode": "external", "etp_id": ok_id }),
-                }],
+                &[plugin(
+                    "api_key_auth",
+                    "api_key_auth",
+                    serde_json::json!({ "mode": "external", "etp_id": id }),
+                )],
                 &etps,
             )
             .unwrap();
         }
         assert!(
             validate_plugin_etp_references(
-                &[PluginConfig {
-                    id: "api_key_auth".into(),
-                    kind: "api_key_auth".into(),
-                    config: serde_json::json!({ "mode": "external", "etp_id": "bad-kafka" }),
-                }],
+                &[plugin(
+                    "api_key_auth",
+                    "api_key_auth",
+                    serde_json::json!({ "mode": "external", "etp_id": "delta-kafka" }),
+                )],
                 &etps,
             )
             .is_err()

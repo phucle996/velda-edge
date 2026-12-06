@@ -1,22 +1,6 @@
-//! WAF Lite Configuration Schema & Semantic Validation.
-//!
-//! ```text
-//!  +─────────────────────────────────────────────────────────────────────────+
-//!  |                    WAF_LITE DECLARATIVE VALIDATION                      |
-//!  +─────────────────────────────────────────────────────────────────────────+
-//!  |                                                                         |
-//!  |  JSON Config ─► Deserialize WafLiteConfig { patterns }                  |
-//!  |                      │                                                  |
-//!  |                      └─ Validate, lowercase & deduplicate patterns      |
-//!  |                                                                         |
-//!  |  Zero built-in dictionaries: only user-configured patterns are kept.    |
-//!  +─────────────────────────────────────────────────────────────────────────+
-//! ```
-
 use super::config::WafLiteConfig;
 use crate::error::PluginError;
 
-/// Validates WAF Lite configuration strictly and deduplicates configured patterns.
 pub fn validate_waf_lite_config(
     plugin_id: &str,
     config_val: &serde_json::Value,
@@ -50,20 +34,16 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn test_valid_config_normalizes_and_deduplicates() {
-        let raw = json!({
-            "patterns": ["../", "  UNION SELECT  ", "union select", "<Script"]
-        });
-
-        let cfg = validate_waf_lite_config("waf_lite", &raw).unwrap();
+    fn validate_config() {
+        let cfg = validate_waf_lite_config(
+            "waf_lite",
+            &json!({ "patterns": ["../", "  UNION SELECT  ", "union select", "<Script"] }),
+        )
+        .unwrap();
         assert_eq!(cfg.patterns, vec!["../", "<script", "union select"]);
-    }
 
-    #[test]
-    fn test_rejects_empty_pattern_entry() {
-        let raw = json!({
-            "patterns": ["../", "   "]
-        });
-        assert!(validate_waf_lite_config("waf_lite", &raw).is_err());
+        assert!(
+            validate_waf_lite_config("waf_lite", &json!({ "patterns": ["../", "   "] })).is_err()
+        );
     }
 }

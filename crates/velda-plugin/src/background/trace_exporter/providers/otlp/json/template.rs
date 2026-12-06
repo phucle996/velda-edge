@@ -1,20 +1,17 @@
-//! JSON Formatting Template for Unified Trace Span Batches (`otlp_trace_exporter::json::template`).
-
 use velda_observability::{TelemetryBatch, TelemetryRecord};
 
-pub struct OtlpTraceJsonEnvelope {
+pub(crate) struct OtlpTraceJsonEnvelope {
     service_name: String,
 }
 
 impl OtlpTraceJsonEnvelope {
-    pub fn new(service_name: impl Into<String>) -> Self {
+    pub(crate) fn new(service_name: impl Into<String>) -> Self {
         Self {
             service_name: service_name.into(),
         }
     }
 
-    /// Formats batches of unified [`TelemetryRecord`] into an OTLP-compliant JSON string.
-    pub fn format_spans_json(&self, batches: &[TelemetryBatch], buf: &mut String) -> usize {
+    pub(crate) fn format_spans_json(&self, batches: &[TelemetryBatch], buf: &mut String) -> usize {
         buf.clear();
         let mut total_spans = 0;
         for b in batches {
@@ -64,6 +61,7 @@ impl OtlpTraceJsonEnvelope {
             trace_hex[i * 2] = HEX_CHARS[(b >> 4) as usize];
             trace_hex[i * 2 + 1] = HEX_CHARS[(b & 0x0f) as usize];
         }
+        // SAFETY: HEX_CHARS contains only ASCII hex digits.
         let trace_str = unsafe { std::str::from_utf8_unchecked(&trace_hex) };
 
         let span_id = record.span_id_bytes();
@@ -72,6 +70,7 @@ impl OtlpTraceJsonEnvelope {
             span_hex[i * 2] = HEX_CHARS[(b >> 4) as usize];
             span_hex[i * 2 + 1] = HEX_CHARS[(b & 0x0f) as usize];
         }
+        // SAFETY: HEX_CHARS contains only ASCII hex digits.
         let span_str = unsafe { std::str::from_utf8_unchecked(&span_hex) };
 
         buf.push_str("{\"traceId\":\"");
@@ -138,6 +137,7 @@ impl OtlpTraceJsonEnvelope {
         if record.peer_ip != 0 {
             buf.push_str(",{\"key\":\"net.peer.ip\",\"value\":{\"stringValue\":\"");
             let (bytes, len) = velda_core::lut::ip::format_ip_bytes(record.peer_ip);
+            // SAFETY: format_ip_bytes writes strictly ASCII IP characters into bytes[..len].
             buf.push_str(unsafe { std::str::from_utf8_unchecked(&bytes[..len]) });
             buf.push_str("\"}}");
         }

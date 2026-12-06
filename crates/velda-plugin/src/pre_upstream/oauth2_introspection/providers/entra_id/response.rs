@@ -1,13 +1,3 @@
-//! Microsoft Entra ID Response Evaluator & Direct Cache Commit (`providers::entra_id::response`).
-//!
-//! ```text
-//!   client::request_raw() -> (status, payload, used_rfc7662_post)
-//!        ├─ !rfc7662 && (401|403) ──► store_negative_on_lane -> Unauthorized
-//!        ├─ HTTP !2xx             ──► ColdOutcome::Unavailable
-//!        └─ HTTP 200..300         ──► Parse JSON (`active` defaults to `true` on /oidc/userinfo)
-//!                                       └─ Evaluate exp/nbf/scopes/claims -> Direct Cache Commit
-//! ```
-
 use std::sync::Arc;
 
 use http::header::HeaderValue;
@@ -77,8 +67,7 @@ fn decode_response(
     serde_json::from_slice::<EntraResponsePayload>(payload).ok()
 }
 
-/// Fetches, decodes, evaluates, and directly caches a Microsoft Entra ID decision.
-pub async fn execute(
+pub(in super::super) async fn execute(
     entra: &EntraIdEtp,
     call: &IntrospectionCall<'_>,
 ) -> (Option<u64>, ColdOutcome) {
@@ -115,8 +104,7 @@ pub async fn execute(
     (exp_opt, outcome)
 }
 
-/// Refreshes a Microsoft Entra ID stale entry in Shadow and updates `call.target_lane` directly.
-pub async fn revalidate(entra: &EntraIdEtp, call: &IntrospectionCall<'_>) {
+pub(in super::super) async fn revalidate(entra: &EntraIdEtp, call: &IntrospectionCall<'_>) {
     let Ok((status, payload, used_rfc7662)) = request_raw(entra, call.params, call.token).await
     else {
         call.cache

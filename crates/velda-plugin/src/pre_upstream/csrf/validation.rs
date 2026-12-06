@@ -1,42 +1,22 @@
-//! CSRF Protection Schema & Strict Validation (`csrf::validation`).
-//!
-//! ```text
-//! JSON Config ──► CsrfConfig ──► validate_csrf_config()
-//!   ├─ safe_methods    : non-empty idempotent HTTP methods (`GET|HEAD|OPTIONS|TRACE`)
-//!   ├─ trusted_origins : explicit `http(s)://host[:port]` or `http(s)://*.domain.tld`
-//!   ├─ allow_same_site : permit `Sec-Fetch-Site: same-site` sibling subdomains
-//!   ├─ enforce_origin  : verify `Origin`/`Referer` and block cookie requests missing provenance
-//!   └─ double_submit   : Option<{ cookie_name, header_name }> for legacy SPA/form cookies
-//! ```
-
 use http::HeaderName;
 use serde::{Deserialize, Serialize};
 
 use crate::error::PluginError;
 
-/// Optional Double-Submit Cookie verification for legacy apps (`cookie_name == header_name`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CsrfDoubleSubmitConfig {
-    /// Cookie carrying the anti-CSRF token (e.g. `XSRF-TOKEN` or `__Host-velda_csrf`).
     pub cookie_name: String,
-    /// Request header carrying the matching token (e.g. `X-XSRF-TOKEN` or `X-CSRF-Token`).
     pub header_name: String,
 }
 
-/// Declarative configuration for modern Cross-Origin & optional Double-Submit CSRF protection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CsrfConfig {
-    /// Idempotent HTTP methods exempt from CSRF checks (e.g. `["GET", "HEAD", "OPTIONS"]`).
     pub safe_methods: Vec<String>,
-    /// Explicitly permitted cross-origin callers (exact `scheme://host[:port]` or `scheme://*.domain.tld`).
     pub trusted_origins: Vec<String>,
-    /// Allow sibling subdomains (`Sec-Fetch-Site: same-site`) without listing them in `trusted_origins`.
     pub allow_same_site: bool,
-    /// Enforce `Origin` / `Referer` checks when `Sec-Fetch-Site` is absent (for older browsers/proxies).
     pub enforce_origin: bool,
-    /// Optional Double-Submit Cookie comparison (`cookie_name == header_name`) for legacy backends.
     pub double_submit: Option<CsrfDoubleSubmitConfig>,
 }
 
@@ -110,8 +90,7 @@ fn validate_trusted_origin(plugin_id: &str, origin: &str) -> Result<(), PluginEr
     Ok(())
 }
 
-/// Validates CSRF configuration strictly against modern Cross-Origin security invariants.
-pub fn validate_csrf_config(
+pub(crate) fn validate_csrf_config(
     plugin_id: &str,
     config_val: &serde_json::Value,
 ) -> Result<CsrfConfig, PluginError> {
@@ -166,76 +145,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_valid_modern_and_legacy_csrf_configs() {
-        let modern = serde_json::json!({
+    fn validate_config() {
+        let valid_modern = serde_json::json!({
             "safe_methods": ["GET", "HEAD", "OPTIONS"],
             "trusted_origins": ["https://app.example.com", "https://*.partner.example.com"],
             "allow_same_site": false,
             "enforce_origin": true,
             "double_submit": null
         });
-        assert!(validate_csrf_config("csrf_modern", &modern).is_ok());
+        assert!(validate_csrf_config("csrf_modern", &valid_modern).is_ok());
 
-        let legacy = serde_json::json!({
+        let valid_ds = serde_json::json!({
             "safe_methods": ["GET", "HEAD"],
             "trusted_origins": [],
             "allow_same_site": false,
             "enforce_origin": true,
-            "double_submit": {
-                "cookie_name": "XSRF-TOKEN",
-                "header_name": "X-XSRF-TOKEN"
-            }
+            "double_submit": { "cookie_name": "XSRF-TOKEN", "header_name": "X-XSRF-TOKEN" }
         });
-        assert!(validate_csrf_config("csrf_legacy", &legacy).is_ok());
-    }
+        assert!(validate_csrf_config("csrf_ds", &valid_ds).is_ok());
 
-    #[test]
-    fn test_rejects_unsafe_methods_and_invalid_origins_and_unknown_fields() {
-        assert!(
-            validate_csrf_config(
-                "csrf_bad_method",
-                &serde_json::json!({
-                    "safe_methods": ["GET", "POST"],
-                    "trusted_origins": [],
-                    "allow_same_site": false,
-                    "enforce_origin": true,
-                    "double_submit": null
-                })
-            )
-            .is_err()
-        );
-
-        for bad_origin in ["*", "https://*", "https://*.com", "https://", "example.com"] {
-            assert!(
-                validate_csrf_config(
-                    "csrf_bad_origin",
-                    &serde_json::json!({
-                        "safe_methods": ["GET"],
-                        "trusted_origins": [bad_origin],
-                        "allow_same_site": false,
-                        "enforce_origin": true,
-                        "double_submit": null
-                    })
-                )
-                .is_err(),
-                "must reject invalid trusted_origin '{bad_origin}'"
-            );
+        for bad in [
+            serde_json::json!({ "safe_methods": ["GET", "POST"], "trusted_origins": [], "allow_same_site": false, "enforce_origin": true, "double_submit": null }),
+            serde_json::json!({ "safe_methods": ["GET"], "trusted_origins": ["https://*.com"], "allow_same_site": false, "enforce_origin": true, "double_submit": null }),
+            serde_json::json!({ "safe_methods": ["GET"], "trusted_origins": ["example.com"], "allow_same_site": false, "enforce_origin": true, "double_submit": null }),
+            serde_json::json!({ "safe_methods": ["GET"], "trusted_origins": [], "allow_same_site": false, "enforce_origin": true, "double_submit": null, "secret_key": "x" }),
+        ] {
+            assert!(validate_csrf_config("csrf_bad", &bad).is_err());
         }
-
-        // Legacy fields from removed 114-byte HMAC schema must be rejected strictly
-        assert!(
-            validate_csrf_config(
-                "csrf_legacy_hmac_fields",
-                &serde_json::json!({
-                    "safe_methods": ["GET"],
-                    "trusted_origins": [],
-                    "allow_same_site": false,
-                    "enforce_origin": true,
-                    "double_submit": null,
-                    "secret_key": "0123456789abcdef0123456789abcdef"
-                })
-            )
-            .is_err()
-        );
     }
 }

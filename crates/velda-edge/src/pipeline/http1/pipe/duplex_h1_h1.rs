@@ -1,30 +1,3 @@
-//! # Pipeline Strategy: `duplex_h1_h1`
-//! ## L7 HTTP/1.1 Downstream <---> L7 HTTP/1.1 Upstream (Bidirectional Duplex / WebSocket)
-//!
-//! ```text
-//! [ Downstream Client (H1) ]          [ Velda Worker (Local Core) ]          [ Upstream Backend (H1) ]
-//!            │                                      │                                    │
-//!            │── 1. Request Head (Upgrade / Bidi) ─►│                                    │
-//!            │                                      │── 2. acquire() ───────────────────►│ (Lease dedicated backend socket)
-//!            │                                      │── 3. Send Request Head ───────────►│
-//!            │                                      │◄─ 4. Response Head (101 / 200) ────┤
-//!            │◄─ 5. Response Head (101 / 200) ──────┤                                    │
-//!            │                                      │                                    │
-//!            │══════════════════════ 6. Concurrent Full-Duplex Loop ═════════════════════│
-//!            │── Client Frame / Chunk ─────────────►│── Forward to Backend ─────────────►│
-//!            │◄─ Forward to Client ─────────────────│◄─ Backend Frame / Chunk ───────────┤
-//!            │═══════════════════════════════════════════════════════════════════════════│
-//!            │                                      │                                    │
-//!            │── 7. Client or Backend FIN/Close ───►│── 8. Graceful Teardown ───────────►│
-//!            │                                      │── 9. Socket closed/recycled ──────►│
-//!            ▼                                      ▼                                    ▼
-//! ```
-//!
-//! ### Microarchitectural Invariants:
-//! - **Full-Duplex Symmetrical Streaming**: Pumps upstream and downstream traffic concurrently via `tokio::select!`.
-//! - **Bidirectional Teardown Propagation**: Half-close or socket disconnect on either side cleanly terminates the peer.
-//! - **Zero Intermediate Allocation**: Frame payloads are forwarded directly through shared slab buffers without heap allocation.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -46,8 +19,7 @@ use velda_http1::wire::{parse_single_chunk, send_chunk, send_chunked_end};
 use crate::pipeline::DownstreamMeta;
 use crate::upstream::Http1Upstream;
 
-/// Serves a full-duplex HTTP/1.1 transaction forwarded to an HTTP/1.1 backend.
-pub async fn serve<IO>(
+pub(crate) async fn serve<IO>(
     conn: &mut Http1ServerConnection<IO>,
     mut req_head: Http1ServerRequestHead,
     framing: Http1BodyFraming,
@@ -59,7 +31,6 @@ pub async fn serve<IO>(
 where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    // 1. Handle Expect: 100-continue unblocking
     if req_head.is_expect_100_continue() && framing != Http1BodyFraming::Empty {
         if let Err(e) = conn.send_100_continue().await {
             tracing::debug!(error = %e, "Failed to send 100 Continue downstream");
@@ -68,7 +39,6 @@ where
         req_head.headers.remove(http::header::EXPECT);
     }
 
-    // 3. Acquire upstream connection before duplex streaming begins
     let mut upstream_lease = match upstream.acquire().await {
         Ok(lease) => lease,
         Err(e) => {
@@ -101,8 +71,6 @@ where
     let target_reserve = cfg.client_body_buffer_size.max(262144);
     let max_body_size = cfg.max_body_size;
 
-    // Fast-path: If downstream request body is already fully buffered in memory,
-    // dispatch request to upstream and stream response downstream directly on conn without tokio::io::split overhead.
     let mut chunked_coalesced_wire_len = 0usize;
     let mut chunked_coalesced_payload_len = 0usize;
     let is_fully_buffered_request = match framing {
@@ -287,7 +255,6 @@ where
                 }
                 let available = conn.upstream_read_buf.len().min(total_len);
                 if available == total_len {
-                    // [FAST-PATH]: Entire response body is already present in memory.
                     drop(upstream_lease);
 
                     conn.write_buf.clear();
@@ -456,21 +423,18 @@ where
         ..
     } = *conn;
 
-    // Asymmetric coordination channel: Signals upload task when upstream response is fully received
     let (resp_done_tx, mut resp_done_rx) = tokio::sync::oneshot::channel::<()>();
-    let upload_finished = std::sync::atomic::AtomicBool::new(framing == Http1BodyFraming::Empty);
+    let mut upload_finished = framing == Http1BodyFraming::Empty;
     let req_id = req_head
         .headers
         .get(&crate::pipeline::X_REQUEST_ID)
         .cloned();
 
-    // Concurrently pump client upload to upstream and upstream response downstream.
     let upload_task = async {
         let mut early_response = false;
 
         match framing {
             Http1BodyFraming::Chunked => {
-                // Encode chunked request head into upstream_write_buf
                 velda_http1::client::request::encode_request_head_chunked(
                     &req_head,
                     upstream_write_buf,
@@ -479,7 +443,6 @@ where
                 let mut total_req_bytes = 0usize;
                 let mut sent_terminal = false;
 
-                // Opportunistically coalesce already-received chunks into initial write buffer
                 let mut coalesced_wire_len = 0usize;
                 let mut coalesced_payload_bytes = 0usize;
                 while coalesced_wire_len < read_buf.len() {
@@ -517,7 +480,6 @@ where
                     }
                 }
 
-                // Send request head + initial chunks in a single coalesced write
                 up_write
                     .write_all(upstream_write_buf)
                     .await
@@ -526,14 +488,13 @@ where
 
                 if sent_terminal {
                     velda_http1::server::connection::tee_end(&mut body_tee);
-                    upload_finished.store(true, std::sync::atomic::Ordering::Release);
+                    upload_finished = true;
                 } else {
                     loop {
                         if !early_response && resp_done_rx.try_recv().is_ok() {
                             early_response = true;
                         }
 
-                        // Coalesce as many complete valid chunks as possible from read_buf
                         let mut wire_len = 0usize;
                         let mut payload_bytes = 0usize;
                         let mut reached_terminal = false;
@@ -628,7 +589,7 @@ where
 
                     if sent_terminal {
                         velda_http1::server::connection::tee_end(&mut body_tee);
-                        upload_finished.store(true, std::sync::atomic::Ordering::Release);
+                        upload_finished = true;
                     }
                     if !early_response {
                         if !sent_terminal {
@@ -733,7 +694,7 @@ where
 
                 if remaining == 0 {
                     velda_http1::server::connection::tee_end(&mut body_tee);
-                    upload_finished.store(true, std::sync::atomic::Ordering::Release);
+                    upload_finished = true;
                 }
                 if !early_response {
                     up_write
@@ -767,7 +728,6 @@ where
     };
 
     let download_task = async {
-        // Read upstream response head reusing connection read buffer
         let (mut resp_head, resp_framing) =
             read_response_head(&mut up_read, upstream_read_buf, &cfg).await?;
         sanitize_headers(&mut resp_head.headers);
@@ -831,7 +791,6 @@ where
             Http1BodyFraming::ContentLength(total_len) => {
                 let available = upstream_read_buf.len().min(total_len);
                 if available == total_len {
-                    // [FAST-PATH]: Entire response body is already present in memory!
                     let body_slice = if total_len > 0 {
                         Some(&upstream_read_buf[..total_len])
                     } else {
@@ -1000,7 +959,7 @@ where
     };
 
     let duplex_res = tokio::try_join!(upload_task, download_task);
-    if !upload_finished.load(std::sync::atomic::Ordering::Acquire) {
+    if !upload_finished {
         conn.close_requested = true;
     }
     match duplex_res {

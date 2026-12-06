@@ -1,11 +1,3 @@
-//! AWS DynamoDB ETP Connection Pool (`velda-etp::dynamodb`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::DynamoDb)
-//!         └──► DynamoDbEtpConfig (endpoint/region, SigV4 keys, host_header)
-//!                └──► DynamoDbEtp (StreamPool) -> acquire() -> StreamLease
-//! ```
-
 use std::fmt;
 use std::sync::Arc;
 
@@ -18,7 +10,6 @@ use crate::connect::{EtpTlsConfig, EtpTransportSecurity};
 use crate::error::EtpError;
 use crate::stream_pool::{StreamLease, StreamPool};
 
-/// Validated configuration for an AWS DynamoDB (or DynamoDB Local) ETP pool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DynamoDbEtpConfig {
     pub id: String,
@@ -35,7 +26,6 @@ pub struct DynamoDbEtpConfig {
 }
 
 impl DynamoDbEtpConfig {
-    /// Parses a [`DynamoDbEtpConfig`] from a validated [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         if entry.kind != EtpKind::DynamoDb {
             return Err(EtpError::KindMismatch {
@@ -106,7 +96,6 @@ impl DynamoDbEtpConfig {
     }
 }
 
-/// Lock-free pooled connection handle manager for AWS DynamoDB SoT storage.
 pub struct DynamoDbEtp {
     pub config: DynamoDbEtpConfig,
     pub pool: Arc<StreamPool>,
@@ -123,7 +112,6 @@ impl fmt::Debug for DynamoDbEtp {
 }
 
 impl DynamoDbEtp {
-    /// Constructs a [`DynamoDbEtp`] pool from a declarative [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         let config = DynamoDbEtpConfig::from_entry(entry)?;
         let pool = Arc::new(StreamPool::new(

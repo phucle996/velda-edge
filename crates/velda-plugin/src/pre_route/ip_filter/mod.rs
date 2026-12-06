@@ -1,28 +1,3 @@
-//! IP Access Control Plugin Module (`ip_filter`).
-//!
-//! ```text
-//!  IP / CIDR Access Control Subsystem Architecture:
-//!
-//!              ┌──────────────────────────┐
-//!              │     Incoming Request     │
-//!              └────────────┬─────────────┘
-//!                           │
-//!                           ▼
-//!              ┌──────────────────────────┐
-//!              │  stream.rs (Token Stream)│
-//!              │  - Zero stack buffer     │
-//!              │  - Registers: ParsedIp   │
-//!              └────────────┬─────────────┘
-//!                           │
-//!            ┌──────────────┴──────────────┐
-//!            ▼                             ▼
-//!  ┌───────────────────┐         ┌───────────────────┐
-//!  │  engine.rs        │         │  engine.rs        │
-//!  │  (Exact Partition)│         │  (Subnet SWAR)    │
-//!  │  /32, /128 (==)   │         │  /1..=/31, /127   │
-//!  └───────────────────┘         └───────────────────┘
-//! ```
-
 pub mod config;
 pub mod engine;
 pub mod plugin;

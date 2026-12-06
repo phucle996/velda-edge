@@ -1,23 +1,8 @@
-//! Layer 7 HTTP Response Model (`velda_core::l7::response`).
-//!
-//! ```text
-//! ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                           L7Response WIRE REPRESENTATION                                │
-//! ├─────────────────────────────────────────────────────────────────────────────────────────┤
-//! │  L7Response                                                                             │
-//! │    ├── status:  StatusCode       (HTTP status code)                                     │
-//! │    ├── version: Version          (HTTP/1.1 | HTTP/2 | HTTP/3)                           │
-//! │    ├── headers: HeaderWorkspace  (16B register staging + HeaderMap)                     │
-//! │    └── body:    Body             (Empty | Slab | Bytes)                                 │
-//! └─────────────────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use http::{StatusCode, Version};
 
 use super::request::Body;
 use crate::buffer::header::HeaderWorkspace;
 
-/// HTTP response returned by the Velda L7 pipeline or upstream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct L7Response {
     pub status: StatusCode,
@@ -27,7 +12,6 @@ pub struct L7Response {
 }
 
 impl L7Response {
-    /// Creates a new HTTP response.
     #[inline]
     pub fn new(
         status: StatusCode,
@@ -43,7 +27,6 @@ impl L7Response {
         }
     }
 
-    /// Creates an HTTP response with no body (e.g. 204 No Content, 304 Not Modified, or fast 403).
     #[inline]
     pub fn empty(status: StatusCode) -> Self {
         Self {
@@ -54,7 +37,6 @@ impl L7Response {
         }
     }
 
-    /// Creates an HTTP response with in-memory payload bytes.
     #[inline]
     pub fn from_bytes(status: StatusCode, bytes: impl Into<bytes::Bytes>) -> Self {
         Self {
@@ -65,7 +47,6 @@ impl L7Response {
         }
     }
 
-    /// Creates an HTTP response with a pooled payload slab.
     #[inline]
     pub fn from_slab(
         status: StatusCode,
@@ -80,14 +61,12 @@ impl L7Response {
         }
     }
 
-    /// Attaches or replaces headers on the response.
     #[inline]
     pub fn with_headers(mut self, headers: impl Into<HeaderWorkspace>) -> Self {
         self.headers = headers.into();
         self
     }
 
-    /// Appends a header to the response.
     #[inline]
     pub fn with_header(mut self, name: http::header::HeaderName, value: http::HeaderValue) -> Self {
         self.headers.insert(name, value);
@@ -102,7 +81,7 @@ mod tests {
     use http::header::CONTENT_TYPE;
 
     #[test]
-    fn test_l7_response_constructors() {
+    fn l7_response_constructors() {
         let empty_404 = L7Response::empty(StatusCode::NOT_FOUND);
         assert_eq!(empty_404.status, StatusCode::NOT_FOUND);
         assert!(empty_404.body.is_empty());

@@ -1,18 +1,3 @@
-//! Monomorphized Weighted Task Descriptor & Dispatch Functions (`velda-plugin::task`).
-//!
-//! ```text
-//!   Caller (plugin / ipc / reload / overload / mirror)
-//!     └─► Task { name, task_weight: u8, fut: F }
-//!           └─► spawn_task(&handle, task) / try_spawn_task(&handle, task)
-//!                 ├─ velda_core::register_task_weight(&handle.load, task.task_weight)
-//!                 └─ handle.rt_handle.spawn(async move { let _guard = guard; fut.await; })
-//!                       └─► LLVM monomorphizes concrete F directly into Tokio's task frame
-//! ```
-//!
-//! Pure data structs (`Task<F>`, `TaskHandle`) paired with free functions (zero OOP wrappers).
-//! Delegates task-weight accounting directly to `velda-core` (`register_task_weight`,
-//! `try_register_task_weight`, `unregister_task_weight`, `select_lightest_lane`).
-
 use std::future::Future;
 use std::sync::Arc;
 use tokio::sync::Notify;
@@ -22,13 +7,9 @@ use velda_core::{
     try_register_task_weight, unregister_task_weight,
 };
 
-/// Concrete, unboxed task handed off onto a [`TaskHandle`] (`Shadow` or `Supervisor`).
 pub struct Task<F> {
-    /// Static human-readable label for tracing and diagnostics.
     pub name: &'static str,
-    /// Explicit scalar `u8` scheduling weight (`0..=100`; write `0` explicitly when zero).
     pub task_weight: u8,
-    /// Concrete async future (never type-erased until Tokio allocates its task frame).
     pub fut: F,
 }
 
@@ -41,7 +22,6 @@ impl<F> std::fmt::Debug for Task<F> {
     }
 }
 
-/// RAII weight/count release guard calling `velda_core::unregister_task_weight` on drop.
 struct TaskWeightGuard {
     task_weight: u8,
     load: Arc<LaneTaskLoad>,
@@ -57,8 +37,6 @@ impl Drop for TaskWeightGuard {
     }
 }
 
-/// Zero-overhead wrapper polling `fut` directly without async-block state-machine duplication.
-/// Field order (`fut` before `_guard`) ensures `fut` drops before `task_weight` is released.
 struct GuardedFuture<F> {
     fut: F,
     _guard: TaskWeightGuard,
@@ -79,7 +57,6 @@ impl<F: Future<Output = ()>> Future for GuardedFuture<F> {
     }
 }
 
-/// Flat task submission handle targeting a worker's [`tokio::runtime::Handle`].
 #[derive(Clone, Debug)]
 pub struct TaskHandle {
     pub rt_handle: tokio::runtime::Handle,
@@ -88,7 +65,6 @@ pub struct TaskHandle {
     pub max_tasks: u32,
 }
 
-/// Creates a [`TaskHandle`] bound to `rt_handle` with concurrency limit `max_tasks`.
 #[inline]
 pub fn create_task_handle(rt_handle: tokio::runtime::Handle, max_tasks: u32) -> TaskHandle {
     TaskHandle {
@@ -99,20 +75,16 @@ pub fn create_task_handle(rt_handle: tokio::runtime::Handle, max_tasks: u32) -> 
     }
 }
 
-/// Creates an unbounded [`TaskHandle`] bound to the current Tokio runtime (control/tests).
 #[inline]
 pub fn current_task_handle() -> TaskHandle {
     create_task_handle(tokio::runtime::Handle::current(), u32::MAX)
 }
 
-/// Picks the handle with the lowest live `(active_weight, active_tasks)` via `velda-core`.
 #[inline]
 pub fn select_lightest_handle(handles: &[TaskHandle]) -> Option<&TaskHandle> {
     select_lightest_lane(handles, |h| &h.load)
 }
 
-/// Unconditionally registers `task.task_weight` in `velda-core` and spawns `task.fut`
-/// directly onto `handle.rt_handle`.
 #[inline(always)]
 pub fn spawn_task<F>(handle: &TaskHandle, task: Task<F>) -> JoinHandle<()>
 where
@@ -130,7 +102,6 @@ where
     })
 }
 
-/// Lock-free bounded registration in `velda-core` + direct monomorphized spawn on `handle`.
 #[inline(always)]
 pub fn try_spawn_task<F>(handle: &TaskHandle, task: Task<F>) -> Result<JoinHandle<()>, Task<F>>
 where
@@ -150,7 +121,6 @@ where
     }))
 }
 
-/// Waits until every active task registered against `handle.load` completes and unregisters.
 pub async fn wait_tasks_idle(handle: &TaskHandle) {
     use std::sync::atomic::Ordering;
     loop {
@@ -169,7 +139,7 @@ mod tests {
     use tokio::sync::watch;
 
     #[tokio::test]
-    async fn test_task_handle_tracks_weight_cap_and_drains() {
+    async fn task_weight_and_drain() {
         let handle = create_task_handle(tokio::runtime::Handle::current(), 2);
         let (gate_tx, mut g1) = watch::channel(false);
         let mut g2 = gate_tx.subscribe();
@@ -221,7 +191,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_select_lightest_picks_minimum_active_weight() {
+    async fn select_lightest() {
         let rt = tokio::runtime::Handle::current();
         let h0 = create_task_handle(rt.clone(), 16);
         let h1 = create_task_handle(rt, 16);

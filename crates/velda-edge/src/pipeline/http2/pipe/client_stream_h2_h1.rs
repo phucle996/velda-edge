@@ -1,9 +1,3 @@
-//! Layer 7 HTTP/2 to HTTP/1.1 Client-Streaming Bridge Pipeline.
-//!
-//! Handles client-streaming uploads (large file uploads, multi-frame data ingestion)
-//! by transforming incoming HTTP/2 DATA frames into RFC 9112 `Transfer-Encoding: chunked`
-//! byte streams towards the HTTP/1.1 upstream backend.
-
 use std::sync::Arc;
 
 use http::StatusCode;
@@ -17,8 +11,7 @@ use velda_http2::server::response::Http2Responder;
 use crate::pipeline::{DownstreamMeta, PipeOutcome};
 use crate::upstream::Http1Upstream;
 
-/// Serves a client-streaming HTTP/2 downstream stream bridged to an HTTP/1.1 backend.
-pub async fn serve(
+pub(crate) async fn serve(
     mut req_head: Http2ServerRequestHead,
     mut receiver: Http2StreamReceiver,
     mut responder: Http2Responder,
@@ -27,7 +20,6 @@ pub async fn serve(
     req_state: &velda_core::RequestState,
     plan: &velda_plugin::RoutePluginPlan,
 ) -> PipeOutcome {
-    // 1. Ensure mandatory Host header (RFC 9112 §7.1)
     if (!velda_http2::headers::h2_has_bit(
         req_head.headers.proto_mask(),
         velda_http2::headers::H2_BIT_HOST,
@@ -43,7 +35,6 @@ pub async fn serve(
             .insert_prehashed(&velda_http2::headers::H2_KEY_HOST, hv);
     }
 
-    // 2. Opportunistically ingest first chunk (up to 262KB)
     let coalesce_limit = upstream.config.client_body_buffer_size;
     let (first_chunk, is_fin) = match receiver.recv_coalesced_chunk(coalesce_limit).await {
         Ok(Some(c)) => {
@@ -66,7 +57,6 @@ pub async fn serve(
         }
     };
 
-    // 4. Decide framing mode towards HTTP/1.1: Content-Length vs Chunked
     let is_chunked = if velda_http2::headers::h2_has_bit(
         req_head.headers.proto_mask(),
         velda_http2::headers::H2_BIT_CONTENT_LENGTH,
@@ -106,7 +96,6 @@ pub async fn serve(
         true
     };
 
-    // 5. Acquire pooled HTTP/1.1 upstream connection
     let mut lease = match upstream.acquire().await {
         Ok(l) => l,
         Err(e) => {
@@ -134,7 +123,6 @@ pub async fn serve(
     };
     let upstream_addr = Some(lease.endpoint);
 
-    // 6. Borrow pooled buffers from upstream lease
     let (upstream_stream, read_buf, write_buf) = lease.split_all();
     write_buf.clear();
     let initial_cap = 1024
@@ -155,7 +143,6 @@ pub async fn serve(
         write_buf,
     );
 
-    // 7. Split HTTP/1.1 stream into read and write halves for concurrent execution
     let (resp_res, should_close) = {
         let (mut read_half, mut write_half) = tokio::io::split(upstream_stream);
 
@@ -272,14 +259,11 @@ pub async fn serve(
     if should_close {
         lease.mark_closed();
     }
-    // Drop upstream lease immediately to return connection and pooled buffers to upstream pool
     drop(lease);
 
     let bytes_rx = receiver.bytes_received as u64;
     let completion = match resp_res {
         Ok(mut l7_resp) => {
-            // Fast-path guard: Bypasses HeaderWorkspace instantiation & plugin dispatch if route has no hooks.
-            // req_head reaches end of life here -> mem::take transfers ownership with zero allocations.
             if let Some(post_hooks) = &plan.post_response_hooks {
                 velda_plugin::run_post_response_plugins(
                     post_hooks,

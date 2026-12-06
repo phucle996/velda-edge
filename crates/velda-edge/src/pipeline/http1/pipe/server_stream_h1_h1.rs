@@ -1,31 +1,3 @@
-//! # Pipeline Strategy: `server_stream_h1_h1`
-//! ## L7 HTTP/1.1 Downstream ---> L7 HTTP/1.1 Upstream (Server Streaming / SSE / LLM Tokens)
-//!
-//! ```text
-//! [ Downstream Client (H1) ]          [ Velda Worker (Local Core) ]          [ Upstream Backend (H1) ]
-//!            │                                      │                                    │
-//!            │── 1. Request Head (Expect: 100) ────►│                                    │
-//!            │◄─ 2. 100 Continue (unblock) ─────────┤                                    │
-//!            │── 3. Body (buffered into RAM) ──────►│ ──► [ RAM Slab Pool ]              │
-//!            │                                      │                                    │
-//!            │                                      │── 4. acquire() ───────────────────►│ (Lease pooled socket)
-//!            │                                      │── 5. Request Head + Body ─────────►│
-//!            │                                      │◄─ 6. Response Head (Chunked/SSE) ──┤
-//!            │◄─ 7. Response Head (Chunked/SSE) ────┤                                    │
-//!            │                                      │◄─ 8. Chunk / SSE Event ────────────┤
-//!            │◄─ 9. send_chunk(Chunk) ──────────────┤                                    │
-//!            │                      ... progressive streaming ...                        │
-//!            │                                      │◄─ 10. Upstream EOF / Chunk 0 ──────┤
-//!            │◄─ 11. send_chunked_end (0\r\n\r\n) ──┤                                    │
-//!            │                                      │── 12. DROP UPSTREAM LEASE ────────►│ (Socket committed to pool)
-//!            ▼                                      ▼                                    ▼
-//! ```
-//!
-//! ### Microarchitectural Invariants:
-//! - **Progressive Pump**: Forwards SSE events / LLM tokens with zero intermediate buffer bloating.
-//! - **Head-First Unblock**: Response headers dispatched downstream immediately to prime client stream parser.
-//! - **Safe Teardown**: Client disconnect propagates upstream to abort backend generator loop promptly.
-
 use std::sync::Arc;
 
 use bytes::Buf;
@@ -47,8 +19,7 @@ use velda_http1::wire::{send_chunk, send_chunked_end};
 use crate::pipeline::DownstreamMeta;
 use crate::upstream::Http1Upstream;
 
-/// Serves a server-streaming HTTP/1.1 transaction forwarded to an HTTP/1.1 backend.
-pub async fn serve<IO>(
+pub(crate) async fn serve<IO>(
     conn: &mut Http1ServerConnection<IO>,
     mut req_head: Http1ServerRequestHead,
     framing: Http1BodyFraming,
@@ -60,7 +31,6 @@ pub async fn serve<IO>(
 where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    // 1. Handle Expect: 100-continue unblocking
     if req_head.is_expect_100_continue() && framing != Http1BodyFraming::Empty {
         if let Err(e) = conn.send_100_continue().await {
             tracing::debug!(error = %e, "Failed to send 100 Continue downstream");
@@ -69,7 +39,6 @@ where
         req_head.headers.remove(http::header::EXPECT);
     }
 
-    // 3. Read entire downstream body into RAM
     let body = match conn.read_body(framing).await {
         Ok(b) => b,
         Err(Http1Outcome::Timeout) => {
@@ -100,7 +69,6 @@ where
         }
     };
 
-    // 4. Acquire pooled HTTP/1.1 upstream connection
     let mut upstream_lease = match upstream.acquire().await {
         Ok(lease) => lease,
         Err(e) => {
@@ -135,7 +103,6 @@ where
     };
     sanitize_headers(&mut req.headers);
 
-    // 5. Send request and read response head with self-healing retry on stale pooled connection
     let (mut resp_head, resp_framing) = {
         if conn
             .upstream_read_buf
@@ -224,7 +191,6 @@ where
             .insert(crate::pipeline::X_REQUEST_ID, req_id.clone());
     }
 
-    // Fast-path guard: Bypasses plugin dispatch if route has no hooks.
     if let Some(post_hooks) = &plan.post_response_hooks {
         let mut l7_resp = velda_core::L7Response::new(
             resp_head.status,
@@ -238,7 +204,6 @@ where
     }
     meta.inject_response_headers(&mut resp_head.headers);
 
-    // 6. RFC 9110 §6.4.1 & §9.3.2: HEAD, 1xx, 204, 304 have no body
     let is_head = req.method == http::Method::HEAD;
     let is_no_body_status = resp_head.status.is_informational()
         || resp_head.status == StatusCode::NO_CONTENT
@@ -255,8 +220,6 @@ where
         return Ok(());
     }
 
-    // 7. Downstream framing decision:
-    // HTTP/1.0 does not support chunked transfer encoding!
     let is_http10 = req.version == http::Version::HTTP_10;
     if is_http10 {
         resp_head.version = http::Version::HTTP_10;
@@ -323,7 +286,6 @@ where
         return Ok(());
     }
 
-    // 8. Pump response chunks downstream with single-write coalescing and client disconnect detection
     let server_head =
         Http1ServerResponseHead::new(resp_head.status, resp_head.version, resp_head.headers);
     let mut client_disconnected = false;
@@ -349,8 +311,6 @@ where
 
             let available = conn.upstream_read_buf.len().min(total_len);
             if available == total_len {
-                // [FAST-PATH]: Entire response body is already present in memory.
-                // Drop upstream lease immediately before downstream socket write to avoid pool starvation.
                 drop(upstream_lease);
 
                 conn.write_buf.clear();
@@ -401,7 +361,6 @@ where
                 return Ok(());
             }
 
-            // Normal chunked progressive stream
             conn.send_chunked_head(&server_head).await?;
 
             if available > 0 {
@@ -455,9 +414,6 @@ where
             }
         }
         Http1BodyFraming::Chunked => {
-            // [OPPORTUNISTIC CHUNKED COALESCING]:
-            // For micro-SSE ping/heartbeats and low-latency chunked streaming, check if the initial
-            // chunk or the entire stream is already present in `upstream_read_buf`.
             let mut sent_via_coalesced = false;
             if let Some((wire1, payload1, is_term1)) =
                 velda_http1::wire::parse_single_chunk(&conn.upstream_read_buf)?
@@ -497,7 +453,6 @@ where
                 conn.upstream_read_buf.advance(total_wire);
 
                 if is_terminated {
-                    // Entire response was emitted in a single atomic socket write syscall.
                     drop(upstream_lease);
                     if conn.upstream_read_buf.is_empty() {
                         conn.upstream_read_buf.clear();
@@ -505,7 +460,6 @@ where
                     return Ok(());
                 }
 
-                // Stream continues: forward subsequent chunks
                 while let Some(chunk) =
                     read_next_chunk(&mut *upstream_lease, &mut conn.upstream_read_buf).await?
                 {

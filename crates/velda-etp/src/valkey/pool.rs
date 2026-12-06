@@ -1,10 +1,3 @@
-//! Valkey standalone and cluster connection pools (`ValkeyNodePool`, `ValkeyClusterPool`).
-//!
-//! ```text
-//!   ValkeyBranch::Standalone(Arc<ValkeyNodePool>)
-//!   ValkeyBranch::Cluster(Arc<ValkeyClusterPool>) -> ArcSwap<ValkeyClusterTopology> + SlotMap
-//! ```
-
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
@@ -15,24 +8,26 @@ use arc_swap::ArcSwap;
 use tokio::sync::{Mutex, Semaphore};
 
 use crate::arena::{EtpPageArena, ReadyAcquire};
-use crate::config::EtpPoolSettings;
-use crate::connect::{ColdConnectBlueprint, EtpStream, EtpTlsConfig, build_tls_target};
+use crate::config::{EtpPoolSettings, format_host_port};
+use crate::connect::{
+    ColdConnectBlueprint, EtpStream, EtpTlsConfig, build_tls_target, read_crlf_line,
+};
 use crate::error::EtpError;
+use crate::redis::cluster::slots::{
+    SlotMap, encode_resp_auth, encode_resp_select, fetch_cluster_slots, split_host_port,
+};
 use crate::valkey::config::ValkeyEtpConfig;
 use crate::valkey::lease::ValkeyLease;
-use crate::valkey::slots::{SlotMap, fetch_cluster_slots, format_host_port, split_host_port};
 
-/// Single-endpoint Valkey pool storing authenticated connections in [`EtpPageArena`].
 pub struct ValkeyNodePool {
     pub id: String,
-    pub host: String,
-    pub port: u16,
-    pub db: u16,
-    pub blueprint: ColdConnectBlueprint,
+    host: String,
+    port: u16,
+    blueprint: ColdConnectBlueprint,
     prebaked_handshake: Option<Box<[u8]>>,
     handshake_replies: u8,
-    pub arena: EtpPageArena<EtpStream>,
-    pub semaphore: Semaphore,
+    pub(crate) arena: EtpPageArena<EtpStream>,
+    pub(crate) semaphore: Semaphore,
     connect_timeout: Duration,
     idle_timeout_secs: u64,
 }
@@ -81,11 +76,11 @@ impl ValkeyNodePool {
         let mut handshake = Vec::new();
         let mut handshake_replies: u8 = 0;
         if let Some(pw) = password {
-            handshake.extend_from_slice(&build_auth_command(username, pw));
+            handshake.extend_from_slice(&encode_resp_auth(username, pw));
             handshake_replies += 1;
         }
         if db > 0 {
-            handshake.extend_from_slice(&build_select_command(db));
+            handshake.extend_from_slice(&encode_resp_select(db));
             handshake_replies += 1;
         }
         let prebaked_handshake = if handshake.is_empty() {
@@ -101,7 +96,6 @@ impl ValkeyNodePool {
             id: id.to_string(),
             host: host.to_string(),
             port,
-            db,
             blueprint,
             prebaked_handshake,
             handshake_replies,
@@ -122,7 +116,7 @@ impl ValkeyNodePool {
             stream.write_all(frame).await?;
             stream.flush().await?;
             for step in 0..self.handshake_replies {
-                let reply = read_resp_line(&mut stream).await?;
+                let reply = read_crlf_line(&mut stream, 16 * 1024, "Valkey").await?;
                 if !reply.starts_with("+OK") {
                     return Err(EtpError::Config(format!(
                         "Valkey '{}' handshake step {step} failed: {reply}",
@@ -287,7 +281,6 @@ pub struct ValkeyClusterTopology {
     pub nodes: Vec<ValkeyClusterNode>,
 }
 
-/// Multi-shard Valkey Cluster pool with `CLUSTER SLOTS` discovery and wait-free `ArcSwap`.
 pub struct ValkeyClusterPool {
     pub config: ValkeyEtpConfig,
     topology: ArcSwap<ValkeyClusterTopology>,
@@ -443,7 +436,7 @@ impl ValkeyClusterPool {
         let canonical = target_host_port.trim();
         let (host, port) = split_host_port(canonical, self.config.port, &self.config.id)?;
         let current = self.topology.load();
-        let (mut next_nodes, target_idx) =
+        let (next_nodes, target_idx) =
             if let Some(idx) = current.nodes.iter().position(|n| n.addr == canonical) {
                 (current.nodes.clone(), idx)
             } else {
@@ -467,7 +460,7 @@ impl ValkeyClusterPool {
             .with_moved_slot(slot, target_u16, next_nodes.len());
         self.topology.store(Arc::new(ValkeyClusterTopology {
             slot_map: next_slot_map,
-            nodes: std::mem::take(&mut next_nodes),
+            nodes: next_nodes,
         }));
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let weak = Arc::downgrade(self);
@@ -501,14 +494,18 @@ impl ValkeyClusterPool {
                     continue;
                 }
             };
-            match seed.connect_authenticated().await {
-                Ok(mut s) => match fetch_cluster_slots(&mut s, &host, &self.config.id).await {
-                    Ok(r) => {
-                        discovered = Some(r);
-                        break;
-                    }
-                    Err(e) => last_err = Some(e),
-                },
+            let mut s = match seed.connect_authenticated().await {
+                Ok(s) => s,
+                Err(e) => {
+                    last_err = Some(e);
+                    continue;
+                }
+            };
+            match fetch_cluster_slots(&mut s, &host, &self.config.id).await {
+                Ok(r) => {
+                    discovered = Some(r);
+                    break;
+                }
                 Err(e) => last_err = Some(e),
             }
         }
@@ -576,53 +573,4 @@ impl ValkeyClusterPool {
             self.config.tls.as_ref(),
         )
     }
-}
-
-async fn read_resp_line(stream: &mut EtpStream) -> Result<String, EtpError> {
-    let mut buf = Vec::with_capacity(64);
-    let mut byte = [0u8; 1];
-    loop {
-        let n = stream.read(&mut byte).await?;
-        if n == 0 {
-            return Err(EtpError::Io(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "Valkey closed connection before completing RESP line",
-            )));
-        }
-        buf.push(byte[0]);
-        if buf.len() >= 2 && buf[buf.len() - 2] == b'\r' && buf[buf.len() - 1] == b'\n' {
-            buf.truncate(buf.len() - 2);
-            return Ok(String::from_utf8_lossy(&buf).into_owned());
-        }
-        if buf.len() > 16 * 1024 {
-            return Err(EtpError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "Valkey RESP line exceeded 16 KiB limit",
-            )));
-        }
-    }
-}
-
-fn build_auth_command(username: Option<&str>, password: &str) -> Vec<u8> {
-    match username {
-        Some(user) => format!(
-            "*3\r\n$4\r\nAUTH\r\n${}\r\n{}\r\n${}\r\n{}\r\n",
-            user.len(),
-            user,
-            password.len(),
-            password
-        )
-        .into_bytes(),
-        None => format!(
-            "*2\r\n$4\r\nAUTH\r\n${}\r\n{}\r\n",
-            password.len(),
-            password
-        )
-        .into_bytes(),
-    }
-}
-
-fn build_select_command(db: u16) -> Vec<u8> {
-    let db_str = db.to_string();
-    format!("*2\r\n$6\r\nSELECT\r\n${}\r\n{}\r\n", db_str.len(), db_str).into_bytes()
 }

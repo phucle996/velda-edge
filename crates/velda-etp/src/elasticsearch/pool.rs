@@ -1,23 +1,3 @@
-//! Lock-free Elasticsearch ETP connection pool (`ElasticsearchEtp`) backed by
-//! [`EtpPageArena<EtpStream>`] and 64B-aligned [`ColdConnectBlueprint`].
-//!
-//! ```text
-//!   ElasticsearchEtp::new() ──► ColdConnectBlueprint + (N+1)*4096B EtpPageArena<EtpStream>
-//!         │
-//!         ▼
-//!   warm() / acquire() / try_acquire()
-//!         ├─► Ready hit (TZCNT) ──► borrow Slot[idx] in-place ──► ElasticsearchLease(idx)
-//!         └─► Miss / Burst      ──► claim_empty_slot(true) -> blueprint.connect_stream()
-//!                                   -> write_leased_slot(idx) -> ElasticsearchLease(idx)
-//!
-//!   Cold Blueprint & Page Arena Layout:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ ColdConnectBlueprint (64B aligned, isolated): id | ColdTargetAddr | TLS    │
-//!   ├────────────────────────────────────────────────────────────────────────────┤
-//!   │ Arena: Cache Line 0 (64B) | Slot[idx] at (idx << 6) + 64 | +4096B Spare    │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,14 +11,13 @@ use crate::elasticsearch::config::ElasticsearchEtpConfig;
 use crate::elasticsearch::lease::ElasticsearchLease;
 use crate::error::EtpError;
 
-/// Lock-free bounded pool of TCP/TLS connections to Elasticsearch.
 pub struct ElasticsearchEtp {
     pub config: ElasticsearchEtpConfig,
-    pub blueprint: ColdConnectBlueprint,
-    pub arena: EtpPageArena<EtpStream>,
-    pub semaphore: Semaphore,
-    pub connect_timeout: Duration,
-    pub idle_timeout_secs: u64,
+    blueprint: ColdConnectBlueprint,
+    pub(crate) arena: EtpPageArena<EtpStream>,
+    pub(crate) semaphore: Semaphore,
+    connect_timeout: Duration,
+    idle_timeout_secs: u64,
 }
 
 impl fmt::Debug for ElasticsearchEtp {
@@ -56,12 +35,10 @@ impl fmt::Debug for ElasticsearchEtp {
 }
 
 impl ElasticsearchEtp {
-    /// Creates a new `ElasticsearchEtp` pool from a generic [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         Self::new(ElasticsearchEtpConfig::from_entry(entry)?)
     }
 
-    /// Creates a new `ElasticsearchEtp` pool from a parsed [`ElasticsearchEtpConfig`].
     pub fn new(config: ElasticsearchEtpConfig) -> Result<Self, EtpError> {
         let tls_target = build_tls_target(&config.id, &config.host, config.tls.as_ref())?;
         let connect_timeout = Duration::from_millis(config.pool.connect_timeout_ms.max(1));
@@ -92,7 +69,6 @@ impl ElasticsearchEtp {
         self.blueprint.connect_stream().await
     }
 
-    /// Pre-warms up to `baseline_slots` connections to Elasticsearch.
     pub async fn warm(&self) -> Result<(), EtpError> {
         let needed = self
             .arena
@@ -135,7 +111,6 @@ impl ElasticsearchEtp {
         Ok(())
     }
 
-    /// Non-blocking fast path: borrows a warm Elasticsearch lease in-place if available.
     pub fn try_acquire(self: &Arc<Self>) -> Option<ElasticsearchLease> {
         let permit = self.semaphore.try_acquire().ok()?;
         match self.arena.try_acquire_ready_slot(self.idle_timeout_secs) {
@@ -153,7 +128,6 @@ impl ElasticsearchEtp {
         }
     }
 
-    /// Acquires an Elasticsearch connection lease.
     pub async fn acquire(self: &Arc<Self>) -> Result<ElasticsearchLease, EtpError> {
         let permit =
             match tokio::time::timeout(self.connect_timeout, self.semaphore.acquire()).await {
@@ -184,7 +158,6 @@ impl ElasticsearchEtp {
         Ok(ElasticsearchLease::new(Arc::clone(self), slot_idx))
     }
 
-    /// Lock-free `AtomicBool` CAS background replenishment trigger.
     pub(crate) fn trigger_replenish(self: &Arc<Self>) {
         if !self.arena.try_begin_replenish() {
             return;

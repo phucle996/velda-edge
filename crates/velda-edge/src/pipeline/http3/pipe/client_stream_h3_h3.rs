@@ -1,11 +1,3 @@
-//! Layer 7 HTTP/3 to HTTP/3 Client Streaming Pipeline.
-//!
-//! Handles client-streaming RPCs forwarded natively over upstream HTTP/3 QUIC connection.
-//!
-//! In accordance with Velda Edge Hourglass Architecture:
-//! Protocol crates (`velda-http3`) strictly provide primitives ("WHAT"),
-//! while this edge pipeline module owns the end-to-end execution workflow ("HOW").
-
 use std::sync::Arc;
 
 use http::StatusCode;
@@ -17,7 +9,6 @@ use velda_http3::outcome::Http3Outcome;
 
 use crate::upstream::Http3Upstream;
 
-/// Forward a client-streaming request over active HTTP/3 client.
 async fn forward_client_stream(
     client: &Http3Client,
     req: &L7Request,
@@ -64,8 +55,7 @@ async fn forward_client_stream(
     Ok(resp)
 }
 
-/// Serves a client-streaming HTTP/3 downstream request forwarded to an HTTP/3 upstream backend.
-pub async fn serve(
+pub(crate) async fn serve(
     req: &L7Request,
     upstream: &Arc<Http3Upstream>,
 ) -> (L7Response, Option<(u128, u16)>, velda_core::InternalStatus) {

@@ -1,11 +1,3 @@
-//! 8 Canonical Benchmark Routes across 4 Streaming Pipeline Strategies (Plain & TLS).
-//!
-//! 100% in-memory, zero disk I/O, deterministic real streaming backpressure:
-//! - Buffered (Plain/TLS): Micro (64B ping), Medium (12KB JSON), Large (1MB RAM blob).
-//! - ServerStream (Plain/TLS): SSE heartbeat, 64KB chunked, 10MB streaming file.
-//! - ClientStream (Plain/TLS): Consumes 100% of incoming body frames, returns byte count.
-//! - Duplex (Plain/TLS): Bidirectional real-time chunk echo.
-
 use base64::prelude::*;
 use bytes::Bytes;
 use http::{Method, Request, Response, StatusCode, header};
@@ -18,9 +10,8 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub type RespBody = BoxBody<Bytes, Infallible>;
+pub(crate) type RespBody = BoxBody<Bytes, Infallible>;
 
-// Pre-allocated static test payloads (zero allocation in hot path)
 static PING_RESP: Bytes = Bytes::from_static(b"pong");
 static SSE_PING_CHUNK: Bytes = Bytes::from_static(b"event: ping\ndata: heartbeat\n\n");
 static JWT_SECRET: &[u8] = b"velda-secret-key-2026";
@@ -58,7 +49,6 @@ static DYNAMIC_BUFFER: LazyLock<Bytes> = LazyLock::new(|| {
     Bytes::from(data)
 });
 
-/// Signs an RFC 7519 compliant HS256 JWT for testing jwt_auth plugin.
 fn generate_jwt(sub: &str, role: &str, exp_delta_secs: i64, tamper_sig: bool) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -81,7 +71,7 @@ fn generate_jwt(sub: &str, role: &str, exp_delta_secs: i64, tamper_sig: bool) ->
         .as_ref()
         .to_vec();
     if tamper_sig && !sig.is_empty() {
-        sig[0] ^= 0xFF; // Invert first byte to invalidate signature
+        sig[0] ^= 0xFF;
     }
     let s_b64 = BASE64_URL_SAFE_NO_PAD.encode(&sig);
 
@@ -92,15 +82,11 @@ fn full_body(b: Bytes) -> RespBody {
     Full::new(b).map_err(|e| match e {}).boxed()
 }
 
-/// Routes an incoming request to one of the 8 canonical routes based on pipe and TLS mode.
-pub async fn dispatch(req: Request<Incoming>, is_tls: bool) -> Response<RespBody> {
+pub(crate) async fn dispatch(req: Request<Incoming>, is_tls: bool) -> Response<RespBody> {
     let uri = req.uri();
     let path = uri.path();
     let method = req.method().clone();
 
-    // ─────────────────────────────────────────────────────────────────────────
-    // AUTH SERVICE: JWT Issuance & Key Management for jwt_auth & api_key_auth
-    // ─────────────────────────────────────────────────────────────────────────
     if path == "/auth/token" || path.ends_with("/auth/token") {
         let token = generate_jwt("user_velda_996", "admin", 3600, false);
         let resp = format!(
@@ -150,9 +136,6 @@ pub async fn dispatch(req: Request<Incoming>, is_tls: bool) -> Response<RespBody
             .unwrap();
     }
 
-    // ─────────────────────────────────────────────────────────────────────────
-    // INSPECTION & ECHO: Reflects request method, path, and all headers
-    // ─────────────────────────────────────────────────────────────────────────
     if path == "/inspect" || path.ends_with("/inspect") || path.ends_with("/echo/headers") {
         let mut hdrs = serde_json::Map::new();
         for (k, v) in req.headers() {
@@ -176,9 +159,6 @@ pub async fn dispatch(req: Request<Incoming>, is_tls: bool) -> Response<RespBody
             .unwrap();
     }
 
-    // ─────────────────────────────────────────────────────────────────────────
-    // RFC 9111 HTTP CACHING: Cacheable & Non-Cacheable Endpoints
-    // ─────────────────────────────────────────────────────────────────────────
     if path.ends_with("/cacheable") || path.ends_with("/cache/public") {
         if req
             .headers()
@@ -216,9 +196,6 @@ pub async fn dispatch(req: Request<Incoming>, is_tls: bool) -> Response<RespBody
             .unwrap();
     }
 
-    // ─────────────────────────────────────────────────────────────────────────
-    // TRAFFIC MIRRORING: Shadow Target & Counter
-    // ─────────────────────────────────────────────────────────────────────────
     if path == "/mirror" || path.ends_with("/mirror") || path.ends_with("/mirror/target") {
         MIRROR_COUNT.fetch_add(1, Ordering::Relaxed);
         return Response::builder()
@@ -240,9 +217,6 @@ pub async fn dispatch(req: Request<Incoming>, is_tls: bool) -> Response<RespBody
             .unwrap();
     }
 
-    // ─────────────────────────────────────────────────────────────────────────
-    // COMPRESSIBLE LARGE PAYLOAD: For Response Compression Testing
-    // ─────────────────────────────────────────────────────────────────────────
     if path.ends_with("/compress/large") || path.ends_with("/compress/json") {
         return Response::builder()
             .status(StatusCode::OK)
@@ -251,10 +225,6 @@ pub async fn dispatch(req: Request<Incoming>, is_tls: bool) -> Response<RespBody
             .unwrap();
     }
 
-    // ─────────────────────────────────────────────────────────────────────────
-    // DYNAMIC CONTINUOUS SLICE: /bytes/<N> or ?bytes=<N> (1B to 2MB)
-    // Zero allocation, instant O(1) RAM slicing for continuous random production simulation
-    // ─────────────────────────────────────────────────────────────────────────
     let mut dynamic_bytes: Option<usize> = None;
     if let Some(query) = uri.query() {
         for part in query.split('&') {
@@ -283,10 +253,6 @@ pub async fn dispatch(req: Request<Incoming>, is_tls: bool) -> Response<RespBody
             .unwrap();
     }
 
-    // ─────────────────────────────────────────────────────────────────────────
-    // PIPE 3: ClientStream (Upload) — Plain & TLS
-    // Consumes 100% of request body frames before responding!
-    // ─────────────────────────────────────────────────────────────────────────
     if method == Method::POST && (path.contains("upload") || path.ends_with("/upload")) {
         let is_plain_route = !path.contains("/tls/") && !is_tls;
         let pipe_name = if is_plain_route {
@@ -298,12 +264,11 @@ pub async fn dispatch(req: Request<Incoming>, is_tls: bool) -> Response<RespBody
         let mut body = req.into_body();
         let mut total_bytes: u64 = 0;
         while let Some(frame_res) = body.frame().await {
-            if let Ok(frame) = frame_res {
-                if let Some(data) = frame.data_ref() {
-                    total_bytes += data.len() as u64;
-                }
-            } else {
+            let Ok(frame) = frame_res else {
                 break;
+            };
+            if let Some(data) = frame.data_ref() {
+                total_bytes += data.len() as u64;
             }
         }
 
@@ -318,10 +283,6 @@ pub async fn dispatch(req: Request<Incoming>, is_tls: bool) -> Response<RespBody
             .unwrap();
     }
 
-    // ─────────────────────────────────────────────────────────────────────────
-    // PIPE 4: Duplex (Bidirectional Echo) — Plain & TLS
-    // Reads chunks as they arrive and echoes them back in real time!
-    // ─────────────────────────────────────────────────────────────────────────
     if method == Method::POST && (path.contains("duplex") || path.contains("echo")) {
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, Infallible>>(256);
         let mut in_body = req.into_body();
@@ -345,9 +306,6 @@ pub async fn dispatch(req: Request<Incoming>, is_tls: bool) -> Response<RespBody
             .unwrap();
     }
 
-    // ─────────────────────────────────────────────────────────────────────────
-    // PIPE 2: ServerStream (Progressive Streaming) — Plain & TLS
-    // ─────────────────────────────────────────────────────────────────────────
     if path.contains("stream") || path.contains("sse") {
         if path.ends_with("sse-ping") || path.ends_with("sse") {
             let chunk = SSE_PING_CHUNK.clone();
@@ -365,7 +323,6 @@ pub async fn dispatch(req: Request<Incoming>, is_tls: bool) -> Response<RespBody
         }
 
         if path.ends_with("64kb") {
-            // Streams 64KB as 8 x 8KB chunks
             let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, Infallible>>(8);
             tokio::spawn(async move {
                 for _ in 0..8 {
@@ -383,7 +340,6 @@ pub async fn dispatch(req: Request<Incoming>, is_tls: bool) -> Response<RespBody
         }
 
         if path.ends_with("10mb") {
-            // Streams 10MB as 160 x 64KB chunks (zero disk I/O, pure memory backpressure)
             let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, Infallible>>(8);
             tokio::spawn(async move {
                 for _ in 0..160 {
@@ -401,9 +357,6 @@ pub async fn dispatch(req: Request<Incoming>, is_tls: bool) -> Response<RespBody
         }
     }
 
-    // ─────────────────────────────────────────────────────────────────────────
-    // PIPE 1: Buffered (RAM In-Memory Static Payloads) — Plain & TLS
-    // ─────────────────────────────────────────────────────────────────────────
     if path.ends_with("12kb") {
         return Response::builder()
             .status(StatusCode::OK)
@@ -420,7 +373,6 @@ pub async fn dispatch(req: Request<Incoming>, is_tls: bool) -> Response<RespBody
             .unwrap();
     }
 
-    // Default /ping or root
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/plain")

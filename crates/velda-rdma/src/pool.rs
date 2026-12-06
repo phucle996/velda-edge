@@ -1,54 +1,3 @@
-//! # Zero-Copy RDMA Slab Memory Arena
-//!
-//! ## Architectural Mechanism & Operating Principles
-//!
-//! Conventional network socket forwarding incurs substantial CPU and memory overhead due to repeated
-//! data copying (`memcpy`) across user-space buffers and kernel socket buffers (`sk_buff`). Even in
-//! standard RDMA pipelines, dynamically pinning and registering memory via `ibv_reg_mr` on the request
-//! hot path introduces severe kernel transition penalties and thrashing of the Host Channel Adapter's
-//! (HCA) onboard Memory Translation Table (MTT) cache.
-//!
-//! `RdmaSlabArena` solves this by pre-allocating a contiguous, page-aligned block of host memory
-//! (baseline 8MB) and registering it **exactly once** with the RDMA Protection Domain upfront.
-//!
-//! ### Key Architectural Invariants
-//! 1. **Single Registration & MTT Resilience**:
-//!    The entire 8MB slab memory block is registered with a single `ibv_reg_mr` call, generating a single
-//!    `lkey` and occupying exactly 1 contiguous MTT entry in the NIC. This completely prevents MTT cache
-//!    eviction loops during multi-gigabit request bursts.
-//! 2. **Canonical Slot Sizing & Alignment**:
-//!    - **`Standard2K` (2048 bytes)**: Sized for standard Ethernet MTU (1500 bytes) + framing headers
-//!      and metadata. Exactly 2 standard slots fit into a single 4096-byte Linux page with zero fragmentation.
-//!    - **`Large64K` (65536 bytes = 32 x 2048 bytes)**: Sized for Linux UDP Generic Receive Offload (GRO)
-//!      coalesced packets and bulk TCP stream chunks. Because each 64KB slot occupies a contiguous memory span,
-//!      outbound Work Requests are submitted with a single Scatter-Gather Entry (`num_sge = 1`). This eliminates
-//!      PCIe descriptor pressure on the HCA and allows the rNIC DMA engine to execute full-line burst reads.
-//! 3. **Lock-Free Atomic Bitmask Allocation**:
-//!    Slot availability is tracked via arrays of `AtomicU64` words. Slot leasing and recycling operate
-//!    via atomic bit manipulation (`compare_exchange_weak` and `fetch_and`), guaranteeing zero mutex
-//!    contention on frontline worker hot paths.
-//! 4. **RAII Slot Lifecycle (`RdmaSlabLease`)**:
-//!    Buffers are leased as RAII guards implementing `Deref` and `DerefMut` to `[u8]`. Upon drop, the lease
-//!    atomically returns its slot index to the arena's bitmask with a single atomic instruction, without
-//!    deallocating or deregistering memory.
-//! 5. **Dual Operation Mode (Hardware & Mock)**:
-//!    - **Hardware Mode**: Registers memory directly with Mellanox/InfiniBand hardware drivers via `ibv_reg_mr`.
-//!    - **Mock Mode**: Operates on aligned host memory without Verbs syscalls, ensuring tests and non-RDMA
-//!      environments execute reliably.
-//! 6. **Deliberate Hardware Cache Partitioning (Pool Metadata in L2 vs DMA Payload in L3/DRAM)**:
-//!    - **Pool Management Bitmasks (`standard_masks`, `large_masks`) -> L2 Cache (`_MM_HINT_T1`)**:
-//!      Slot allocation bitmasks are tiny (64-256 bytes) and accessed on every request, so they are
-//!      prefetched into L2 (`prefetch_l2_range`) while leaving Core L1D (`_MM_HINT_T0`) exclusively
-//!      for `velda-router`.
-//!    - **RDMA Payload Slots (`Standard2K`, `Large64K`) -> L3 LLC (`_MM_HINT_T2`) & Non-Temporal WC (`NTA`)**:
-//!      PCIe rNIC DMA controllers interact directly with L3 Last-Level Cache (Intel DDIO / AMD SDCI) and DRAM.
-//!      Leased payload slots are prefetched into L3 (`_MM_HINT_T2`)—never L1D/L2—to prevent 64KB buffers
-//!      from evicting routing tables and to avoid PCIe snoop-invalidation stalls on core private caches.
-//!    - **Non-Temporal CWE-226 Zeroing on Drop (`ZERO_NON_TEMPORAL_FN`)**:
-//!      Sanitizing a 64KB slot upon `Drop` uses Non-Temporal Write-Combining streaming stores (`vmovntdq` /
-//!      `movntdq` / `movnti`), flushing zeros directly to L3/DRAM with zero Read-For-Ownership (RFO) traffic
-//!      and zero L1D/L2 cache pollution.
-
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -61,40 +10,27 @@ use crate::verbs::device::RdmaDevice;
 use crate::verbs::mr::MemoryRegion;
 use crate::verbs::pd::ProtectionDomain;
 
-/// Canonical slot size classes for zero-copy RDMA buffer allocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RdmaSlabClass {
-    /// 2048 bytes (2KB): Sized for standard Ethernet MTU 1500 + framing metadata.
-    /// Aligns cleanly into 4KB OS pages (2 slots per 4KB page) with zero internal fragmentation.
     Standard2K = 2048,
-    /// 65536 bytes (64KB = 32 x 2048 bytes): Sized for coalesced Linux UDP GRO datagrams
-    /// and bulk TCP stream chunks. Dispatched as a single contiguous SGE (`num_sge = 1`)
-    /// to eliminate NIC PCIe descriptor pressure.
     Large64K = 65536,
 }
 
-/// Standard 2048-byte (2KB) slot size for Ethernet MTU frames.
 pub const STANDARD_SLOT_SIZE_2K: usize = 2048;
-/// Large 65536-byte (64KB) slot size for coalesced UDP GRO datagrams and bulk TCP stream chunks.
 pub const LARGE_SLOT_SIZE_64K: usize = 65536;
-/// Page alignment boundary (4096 bytes) for RDMA physical memory pinning.
 pub const RDMA_ARENA_PAGE_SIZE: usize = 4096;
-/// Number of bits per AtomicU64 allocation word.
 const BITS_PER_ATOMIC_WORD: usize = 64;
-/// Bitmask for aligning offsets to the 64KB boundary.
 const LARGE_SLOT_ALIGNMENT_MASK: usize = LARGE_SLOT_SIZE_64K - 1;
 
 impl RdmaSlabClass {
     pub const STANDARD_2K_SIZE: usize = STANDARD_SLOT_SIZE_2K;
     pub const LARGE_64K_SIZE: usize = LARGE_SLOT_SIZE_64K;
 
-    /// Returns the exact size in bytes for this slab class.
     #[inline(always)]
     pub const fn byte_size(self) -> usize {
         self as usize
     }
 
-    /// Returns the static label string for this slab class.
     #[inline(always)]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -103,7 +39,6 @@ impl RdmaSlabClass {
         }
     }
 
-    /// Selects the smallest pre-warmed slab class that fits `len` bytes, or `None` if `len > 64KB`.
     #[inline(always)]
     pub const fn for_size(len: usize) -> Option<Self> {
         if len <= Self::STANDARD_2K_SIZE {
@@ -116,17 +51,12 @@ impl RdmaSlabClass {
     }
 }
 
-/// Default number of 2048-byte standard slots (4MB total capacity).
 pub const DEFAULT_STANDARD_SLOT_COUNT: usize = 2048;
-/// Default number of 65536-byte large slots (4MB total capacity).
 pub const DEFAULT_LARGE_SLOT_COUNT: usize = 64;
 
-/// Configuration parameters for pre-registered RDMA slab memory arenas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RdmaSlabConfig {
-    /// Number of 2048-byte (2KB) standard slots. Defaults to 2048 slots (4MB).
     pub standard_count: usize,
-    /// Number of 65536-byte (64KB) large slots. Defaults to 64 slots (4MB).
     pub large_count: usize,
 }
 
@@ -140,16 +70,11 @@ impl Default for RdmaSlabConfig {
 }
 
 impl RdmaSlabConfig {
-    /// Computes the exact contiguous byte capacity required for this arena configuration.
     #[inline]
     pub fn total_bytes(&self) -> usize {
-        let standard_bytes = self.standard_count * STANDARD_SLOT_SIZE_2K;
-        let large_offset =
-            (standard_bytes + LARGE_SLOT_ALIGNMENT_MASK) & !LARGE_SLOT_ALIGNMENT_MASK;
-        large_offset + self.large_count * LARGE_SLOT_SIZE_64K
+        self.large_offset() + self.large_count * LARGE_SLOT_SIZE_64K
     }
 
-    /// Computes the aligned offset within the arena memory where large 64KB slots begin.
     #[inline]
     pub fn large_offset(&self) -> usize {
         let standard_bytes = self.standard_count * STANDARD_SLOT_SIZE_2K;
@@ -157,13 +82,6 @@ impl RdmaSlabConfig {
     }
 }
 
-/// Parallel bitmap scanning function signature for pre-registered RDMA memory arenas.
-///
-/// Dispatched dynamically via cached function pointer resolved at initialization
-/// based on detected CPU capability (AVX2 256-bit, SSE2 128-bit, or SWAR 64-bit integer registers).
-pub type BitmapScanFn = fn(words: &[AtomicU64], start: usize, word_mask: usize) -> Option<usize>;
-
-/// Internal shared state of the RDMA slab arena.
 struct RdmaSlabArenaInner {
     base_ptr: *mut u8,
     layout: Layout,
@@ -180,16 +98,18 @@ struct RdmaSlabArenaInner {
     large_used: AtomicUsize,
 }
 
+// SAFETY: `base_ptr` memory is partitioned into disjoint slots allocated via atomic bitmaps;
+// `RdmaSlabArenaInner` is only dropped after all `RdmaSlabLease` handles release their `Arc`.
 unsafe impl Send for RdmaSlabArenaInner {}
+// SAFETY: Concurrent slot allocation/freeing is synchronized by atomic bitmap CAS/fetch_and.
 unsafe impl Sync for RdmaSlabArenaInner {}
 
 impl Drop for RdmaSlabArenaInner {
     fn drop(&mut self) {
-        // Step 1: Explicitly drop MemoryRegion first to deregister from HCA before freeing memory
         self.mr.take();
 
-        // Step 2: Return contiguous page-aligned virtual memory block to OS allocator
         if !self.base_ptr.is_null() {
+            // SAFETY: MR is deregistered and no leases remain; `base_ptr`/`layout` came from `alloc_zeroed`.
             unsafe {
                 dealloc(self.base_ptr, self.layout);
             }
@@ -197,9 +117,6 @@ impl Drop for RdmaSlabArenaInner {
     }
 }
 
-// ============================================================================
-// Universe 1: AVX2 256-bit Vector Lane Scanning (4x 64-bit words = 256 slots)
-// ============================================================================
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
 #[target_feature(enable = "avx2")]
 unsafe fn scan_avx2_256_inner(
@@ -208,6 +125,7 @@ unsafe fn scan_avx2_256_inner(
     _word_mask: usize,
 ) -> Option<usize> {
     use core::arch::x86_64::*;
+    // SAFETY: Caller ensures `words.len() >= 4` is a power of two and CPU supports AVX2.
     unsafe {
         let num_chunks = words.len() / 4;
         let start_chunk = (start / 4) & (num_chunks - 1);
@@ -231,17 +149,13 @@ unsafe fn scan_avx2_256_inner(
 
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
 fn scan_avx2_256(words: &[AtomicU64], start: usize, word_mask: usize) -> Option<usize> {
-    if words.len() >= 4 {
-        unsafe { scan_avx2_256_inner(words, start, word_mask) }
-    } else {
-        scan_swar_64(words, start, word_mask)
+    if words.len() < 4 {
+        return scan_swar_64(words, start, word_mask);
     }
+    // SAFETY: `words.len() >= 4` and AVX2 is enabled via `target_feature`.
+    unsafe { scan_avx2_256_inner(words, start, word_mask) }
 }
 
-// ============================================================================
-// Universe 2: SSE2 128-bit Vector Lane Scanning (2x 64-bit words = 128 slots)
-// Baseline on 100% of x86_64 CPUs since 2003 (Zero downclocking risk)
-// ============================================================================
 #[cfg(any(
     all(target_arch = "x86_64", not(target_feature = "avx2")),
     all(target_arch = "x86_64", test)
@@ -253,79 +167,65 @@ fn scan_sse2_128(words: &[AtomicU64], start: usize, word_mask: usize) -> Option<
     }
     let num_pairs = words.len() / 2;
     let start_pair = (start / 2) & (num_pairs - 1);
-    let all_ones = unsafe { _mm_set1_epi32(-1) };
-
-    for pair in 0..num_pairs {
-        let pair_idx = (start_pair + pair) & (num_pairs - 1);
-        let base_word = pair_idx * 2;
-        let ptr = unsafe { words.as_ptr().add(base_word) as *const __m128i };
-        let xmm = unsafe { _mm_loadu_si128(ptr) };
-        let cmp = unsafe { _mm_cmpeq_epi32(xmm, all_ones) };
-        let mask = unsafe { _mm_movemask_ps(_mm_castsi128_ps(cmp)) };
-        if mask != 0x0F {
-            if (mask & 0x03) != 0x03 {
-                return Some(base_word);
-            } else {
-                return Some(base_word + 1);
+    // SAFETY: SSE2 is baseline on x86_64; `base_word + 1 < words.len()` for every pair.
+    unsafe {
+        let all_ones = _mm_set1_epi32(-1);
+        for pair in 0..num_pairs {
+            let pair_idx = (start_pair + pair) & (num_pairs - 1);
+            let base_word = pair_idx * 2;
+            let ptr = words.as_ptr().add(base_word) as *const __m128i;
+            let xmm = _mm_loadu_si128(ptr);
+            let cmp = _mm_cmpeq_epi32(xmm, all_ones);
+            let mask = _mm_movemask_ps(_mm_castsi128_ps(cmp));
+            if mask != 0x0F {
+                return Some(if (mask & 0x03) != 0x03 {
+                    base_word
+                } else {
+                    base_word + 1
+                });
             }
         }
     }
     None
 }
 
-// ============================================================================
-// Universe 3: Pure 64-bit SWAR (SIMD-Within-A-Register) Parallel Reduction
-// 100% universal across all CPU architectures (x86_64, aarch64, riscv64)
-// Evaluates 4x 64-bit words (256 slots) in 3 single-cycle ALU bitwise operations
-// ============================================================================
 fn scan_swar_64(words: &[AtomicU64], start: usize, word_mask: usize) -> Option<usize> {
     let len = words.len();
-    if len >= 4 && (len & 3) == 0 {
-        let num_quads = len / 4;
-        let start_quad = (start / 4) & (num_quads - 1);
-
-        for quad in 0..num_quads {
-            let quad_idx = (start_quad + quad) & (num_quads - 1);
-            let b = quad_idx * 4;
-            let w0 = words[b].load(Ordering::Relaxed);
-            let w1 = words[b + 1].load(Ordering::Relaxed);
-            let w2 = words[b + 2].load(Ordering::Relaxed);
-            let w3 = words[b + 3].load(Ordering::Relaxed);
-
-            // SWAR parallel reduction across 4 general-purpose registers
-            let full_01 = w0 & w1;
-            let full_23 = w2 & w3;
-            let all_full = full_01 & full_23;
-
-            if all_full != !0u64 {
-                if full_01 != !0u64 {
-                    if w0 != !0u64 {
-                        return Some(b);
-                    } else {
-                        return Some(b + 1);
-                    }
-                } else if w2 != !0u64 {
-                    return Some(b + 2);
-                } else {
-                    return Some(b + 3);
-                }
-            }
-        }
-        None
-    } else {
+    if len < 4 || (len & 3) != 0 {
         for i in 0..len {
             let idx = (start + i) & word_mask;
             if words[idx].load(Ordering::Relaxed) != !0u64 {
                 return Some(idx);
             }
         }
-        None
+        return None;
     }
+
+    let num_quads = len / 4;
+    let start_quad = (start / 4) & (num_quads - 1);
+
+    for quad in 0..num_quads {
+        let quad_idx = (start_quad + quad) & (num_quads - 1);
+        let b = quad_idx * 4;
+        let w0 = words[b].load(Ordering::Relaxed);
+        let w1 = words[b + 1].load(Ordering::Relaxed);
+        let w2 = words[b + 2].load(Ordering::Relaxed);
+        let w3 = words[b + 3].load(Ordering::Relaxed);
+
+        let full_01 = w0 & w1;
+        if (full_01 & w2 & w3) == !0u64 {
+            continue;
+        }
+        if full_01 != !0u64 {
+            return Some(if w0 != !0u64 { b } else { b + 1 });
+        }
+        return Some(if w2 != !0u64 { b + 2 } else { b + 3 });
+    }
+    None
 }
 
-/// Dispatches bitmap scanning directly through compile-time tiered vector/SWAR acceleration (AVX2 -> SSE2 -> SWAR).
 #[inline]
-pub fn scan_bitmap(words: &[AtomicU64], start: usize, word_mask: usize) -> Option<usize> {
+fn scan_bitmap(words: &[AtomicU64], start: usize, word_mask: usize) -> Option<usize> {
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
     {
         scan_avx2_256(words, start, word_mask)
@@ -340,10 +240,46 @@ pub fn scan_bitmap(words: &[AtomicU64], start: usize, word_mask: usize) -> Optio
     }
 }
 
+fn alloc_arena_pages(total_bytes: usize) -> Result<(*mut u8, Layout), RdmaError> {
+    let layout = Layout::from_size_align(total_bytes, RDMA_ARENA_PAGE_SIZE)
+        .map_err(|e| RdmaError::Library(format!("Invalid memory layout for RDMA arena: {e}")))?;
+
+    // SAFETY: `layout` has non-zero page alignment and valid size.
+    let ptr = unsafe { alloc_zeroed(layout) };
+    if ptr.is_null() {
+        return Err(RdmaError::Library(format!(
+            "Failed allocating {total_bytes} bytes for RDMA arena"
+        )));
+    }
+
+    for offset in (0..total_bytes).step_by(RDMA_ARENA_PAGE_SIZE) {
+        // SAFETY: `offset < total_bytes` within the freshly allocated buffer.
+        unsafe {
+            ptr.add(offset).write_volatile(0);
+        }
+    }
+
+    Ok((ptr, layout))
+}
+
+fn init_bitmap(slot_count: usize) -> (Box<[AtomicU64]>, usize) {
+    let words = slot_count.div_ceil(BITS_PER_ATOMIC_WORD).max(1);
+    let capacity = words.max(4).next_power_of_two();
+    let mut vec = Vec::with_capacity(capacity);
+    for i in 0..capacity {
+        let mut init_mask = 0u64;
+        let start_slot = i * BITS_PER_ATOMIC_WORD;
+        for bit in 0..BITS_PER_ATOMIC_WORD {
+            if start_slot + bit >= slot_count {
+                init_mask |= 1u64 << bit;
+            }
+        }
+        vec.push(AtomicU64::new(init_mask));
+    }
+    (vec.into_boxed_slice(), capacity - 1)
+}
+
 impl RdmaSlabArenaInner {
-    /// Allocates an available slot index from the atomic bitmask for the requested class.
-    ///
-    /// Dispatches directly through inlined tiered vector/SWAR acceleration on the hot path.
     fn alloc_slot(&self, class: RdmaSlabClass) -> Result<u32, RdmaError> {
         let (count, words, word_mask, hint_atom, used_atom) = match class {
             RdmaSlabClass::Standard2K => (
@@ -364,25 +300,19 @@ impl RdmaSlabArenaInner {
 
         let start = hint_atom.load(Ordering::Relaxed) & word_mask;
 
-        // Keep pool management bitmap metadata warm in L2 (_MM_HINT_T1) while payload stays in L3/DRAM.
+        // SAFETY: `start < words.len()` because `word_mask == words.len() - 1`.
+        let prefetch_ptr = unsafe { words.as_ptr().add(start) as *const u8 };
         velda_core::buffer::slab::prefetch_l2_range(
-            unsafe { words.as_ptr().add(start) as *const u8 },
+            prefetch_ptr,
             std::mem::size_of_val(words).min(256),
         );
 
-        // Dispatches directly through inlined tiered vector/SWAR acceleration
-        let candidate_start = scan_bitmap(words, start, word_mask);
-
-        let search_start = match candidate_start {
-            Some(w) => w,
-            None => {
-                return Err(RdmaError::ArenaExhausted {
-                    class: class.as_str(),
-                });
-            }
+        let Some(search_start) = scan_bitmap(words, start, word_mask) else {
+            return Err(RdmaError::ArenaExhausted {
+                class: class.as_str(),
+            });
         };
 
-        // Atomic CAS allocation loop starting at the candidate word
         for i in 0..words.len() {
             let word_idx = (search_start + i) & word_mask;
             let atomic_word = &words[word_idx];
@@ -396,7 +326,6 @@ impl RdmaSlabArenaInner {
 
                 let slot_idx = (word_idx * BITS_PER_ATOMIC_WORD + bit as usize) as u32;
                 if slot_idx as usize >= count {
-                    // Slot index exceeds valid capacity
                     break;
                 }
 
@@ -422,37 +351,24 @@ impl RdmaSlabArenaInner {
         })
     }
 
-    /// Atomically marks a slot as free in the corresponding bitmask.
     fn free_slot(&self, class: RdmaSlabClass, slot_idx: u32) {
-        match class {
-            RdmaSlabClass::Standard2K => {
-                let word_idx = (slot_idx as usize) / BITS_PER_ATOMIC_WORD;
-                let bit = (slot_idx as usize) % BITS_PER_ATOMIC_WORD;
-                if word_idx < self.standard_masks.len() {
-                    self.standard_masks[word_idx].fetch_and(!(1u64 << bit), Ordering::Release);
-                    self.standard_used.fetch_sub(1, Ordering::Relaxed);
-                }
-            }
-            RdmaSlabClass::Large64K => {
-                let word_idx = (slot_idx as usize) / BITS_PER_ATOMIC_WORD;
-                let bit = (slot_idx as usize) % BITS_PER_ATOMIC_WORD;
-                if word_idx < self.large_masks.len() {
-                    self.large_masks[word_idx].fetch_and(!(1u64 << bit), Ordering::Release);
-                    self.large_used.fetch_sub(1, Ordering::Relaxed);
-                }
-            }
+        let (masks, used) = match class {
+            RdmaSlabClass::Standard2K => (&self.standard_masks, &self.standard_used),
+            RdmaSlabClass::Large64K => (&self.large_masks, &self.large_used),
+        };
+        let word_idx = (slot_idx as usize) / BITS_PER_ATOMIC_WORD;
+        let bit = (slot_idx as usize) % BITS_PER_ATOMIC_WORD;
+        if word_idx < masks.len() {
+            masks[word_idx].fetch_and(!(1u64 << bit), Ordering::Release);
+            used.fetch_sub(1, Ordering::Relaxed);
         }
     }
 
-    /// Returns the underlying Protection Domain associated with this arena, if hardware-backed.
-    pub fn pd(&self) -> Option<Arc<ProtectionDomain>> {
+    fn pd(&self) -> Option<Arc<ProtectionDomain>> {
         self.mr.as_ref().map(|m| m.pd().clone())
     }
 }
 
-/// Pre-registered zero-copy memory slab arena.
-///
-/// Manages a single contiguous block of physical RAM pinned and registered with the RDMA HCA upfront.
 #[derive(Clone)]
 pub struct RdmaSlabArena {
     inner: Arc<RdmaSlabArenaInner>,
@@ -466,45 +382,22 @@ impl Default for RdmaSlabArena {
 }
 
 impl RdmaSlabArena {
-    /// Creates a pure-Rust software mock arena without Verbs syscalls.
-    ///
-    /// Ideal for pure-Rust unit tests, CI pipelines, and non-RDMA runtime environments.
     pub fn new_mock(config: RdmaSlabConfig) -> Result<Self, RdmaError> {
-        Self::create_internal(None, 1, config)
+        let (ptr, layout) = alloc_arena_pages(config.total_bytes())?;
+        Self::create_with_ptr(ptr, layout, None, 1, config)
     }
 
-    /// Creates a hardware-backed arena, registering the contiguous memory block with the HCA.
     pub fn new_hardware(
         pd: Arc<ProtectionDomain>,
         config: RdmaSlabConfig,
     ) -> Result<Self, RdmaError> {
         let total_bytes = config.total_bytes();
-        let layout = Layout::from_size_align(total_bytes, RDMA_ARENA_PAGE_SIZE).map_err(|e| {
-            RdmaError::Library(format!("Invalid memory layout for RDMA arena: {e}"))
-        })?;
+        let (ptr, layout) = alloc_arena_pages(total_bytes)?;
 
-        // Step 1: Allocate contiguous page-aligned host memory
-        let ptr = unsafe { alloc_zeroed(layout) };
-        if ptr.is_null() {
-            return Err(RdmaError::Library(format!(
-                "Failed allocating {total_bytes} bytes for RDMA arena"
-            )));
-        }
-
-        // Step 2: Eagerly touch every page to establish MMU mappings upfront
-        for offset in (0..total_bytes).step_by(RDMA_ARENA_PAGE_SIZE) {
-            unsafe {
-                ptr.add(offset).write_volatile(0);
-            }
-        }
-
-        // Step 3: Register the entire contiguous block once with the HCA protection domain.
-        // Grant exclusively LOCAL_WRITE. Remote read/write operations are forbidden to
-        // eliminate unauthorized cross-connection RDMA tampering of slab buffers.
-        let access_flags = IBV_ACCESS_LOCAL_WRITE;
-        let mr = match MemoryRegion::register(pd, ptr, total_bytes, access_flags) {
+        let mr = match MemoryRegion::register(pd, ptr, total_bytes, IBV_ACCESS_LOCAL_WRITE) {
             Ok(region) => region,
             Err(e) => {
+                // SAFETY: Registration failed; `ptr`/`layout` came from `alloc_arena_pages`.
                 unsafe {
                     dealloc(ptr, layout);
                 }
@@ -516,79 +409,37 @@ impl RdmaSlabArena {
         Self::create_with_ptr(ptr, layout, Some(mr), lkey, config)
     }
 
-    /// Automatically discovers RDMA hardware.
-    ///
-    /// In production builds (`cfg(not(test))`), missing hardware immediately fails fast with an error.
-    /// In test mode (`cfg(test)`), falls back to mock arena to allow hermetic local testing.
     pub fn new_auto(config: &RdmaConfig, slab_config: RdmaSlabConfig) -> Result<Self, RdmaError> {
         if config.force_mock {
             return Self::new_mock(slab_config);
         }
 
-        match RdmaDevice::list_all() {
-            Ok(devs) if !devs.is_empty() => {
-                let dev = match &config.device_name {
-                    Some(name) => devs.into_iter().find(|d| d.name() == name),
-                    None => devs.into_iter().next(),
-                };
+        if let Ok(devs) = RdmaDevice::list_all() {
+            let dev = match &config.device_name {
+                Some(name) => devs.into_iter().find(|d| d.name() == name),
+                None => devs.into_iter().next(),
+            };
 
-                if let Some(dev) = dev
-                    && let Ok(ctx) = dev.open()
-                    && let Ok(pd) = ProtectionDomain::new(ctx)
-                    && let Ok(arena) = Self::new_hardware(pd, slab_config)
-                {
-                    return Ok(arena);
-                }
-
-                #[cfg(test)]
-                return Self::new_mock(slab_config);
-
-                #[cfg(not(test))]
-                Err(RdmaError::DeviceNotFound(
-                    "No active RDMA devices found or failed to initialize hardware arena".into(),
-                ))
-            }
-            _ => {
-                #[cfg(test)]
-                return Self::new_mock(slab_config);
-
-                #[cfg(not(test))]
-                Err(RdmaError::DeviceNotFound(
-                    "No active RDMA hardware devices detected on host for slab arena".into(),
-                ))
+            if let Some(dev) = dev
+                && let Ok(ctx) = dev.open()
+                && let Ok(pd) = ProtectionDomain::new(ctx)
+                && let Ok(arena) = Self::new_hardware(pd, slab_config)
+            {
+                return Ok(arena);
             }
         }
+
+        #[cfg(test)]
+        {
+            Self::new_mock(slab_config)
+        }
+
+        #[cfg(not(test))]
+        Err(RdmaError::DeviceNotFound(
+            "No active RDMA hardware devices detected on host for slab arena".into(),
+        ))
     }
 
-    /// Internal constructor allocating host memory and building bitmasks.
-    fn create_internal(
-        mr: Option<MemoryRegion>,
-        lkey: u32,
-        config: RdmaSlabConfig,
-    ) -> Result<Self, RdmaError> {
-        let total_bytes = config.total_bytes();
-        let layout = Layout::from_size_align(total_bytes, RDMA_ARENA_PAGE_SIZE).map_err(|e| {
-            RdmaError::Library(format!("Invalid memory layout for RDMA arena: {e}"))
-        })?;
-
-        let ptr = unsafe { alloc_zeroed(layout) };
-        if ptr.is_null() {
-            return Err(RdmaError::Library(format!(
-                "Failed allocating {total_bytes} bytes for RDMA arena"
-            )));
-        }
-
-        // Eager physical page commitment
-        for offset in (0..total_bytes).step_by(RDMA_ARENA_PAGE_SIZE) {
-            unsafe {
-                ptr.add(offset).write_volatile(0);
-            }
-        }
-
-        Self::create_with_ptr(ptr, layout, mr, lkey, config)
-    }
-
-    /// Internal helper to assemble the arena structure around an initialized memory pointer.
     fn create_with_ptr(
         ptr: *mut u8,
         layout: Layout,
@@ -596,37 +447,8 @@ impl RdmaSlabArena {
         lkey: u32,
         config: RdmaSlabConfig,
     ) -> Result<Self, RdmaError> {
-        let std_words = config.standard_count.div_ceil(BITS_PER_ATOMIC_WORD).max(1);
-        let std_capacity = std_words.max(4).next_power_of_two();
-        let mut std_vec = Vec::with_capacity(std_capacity);
-        for i in 0..std_capacity {
-            let mut init_mask = 0u64;
-            // Mark out-of-range trailing bits as in-use so they are never allocated
-            let start_slot = i * BITS_PER_ATOMIC_WORD;
-            for bit in 0..BITS_PER_ATOMIC_WORD {
-                if start_slot + bit >= config.standard_count {
-                    init_mask |= 1u64 << bit;
-                }
-            }
-            std_vec.push(AtomicU64::new(init_mask));
-        }
-
-        let lrg_words = config.large_count.div_ceil(BITS_PER_ATOMIC_WORD).max(1);
-        let lrg_capacity = lrg_words.max(4).next_power_of_two();
-        let mut lrg_vec = Vec::with_capacity(lrg_capacity);
-        for i in 0..lrg_capacity {
-            let mut init_mask = 0u64;
-            let start_slot = i * BITS_PER_ATOMIC_WORD;
-            for bit in 0..BITS_PER_ATOMIC_WORD {
-                if start_slot + bit >= config.large_count {
-                    init_mask |= 1u64 << bit;
-                }
-            }
-            lrg_vec.push(AtomicU64::new(init_mask));
-        }
-
-        let standard_word_mask = std_capacity - 1;
-        let large_word_mask = lrg_capacity - 1;
+        let (standard_masks, standard_word_mask) = init_bitmap(config.standard_count);
+        let (large_masks, large_word_mask) = init_bitmap(config.large_count);
 
         let inner = RdmaSlabArenaInner {
             base_ptr: ptr,
@@ -634,8 +456,8 @@ impl RdmaSlabArena {
             mr,
             lkey,
             config,
-            standard_masks: std_vec.into_boxed_slice(),
-            large_masks: lrg_vec.into_boxed_slice(),
+            standard_masks,
+            large_masks,
             standard_word_mask,
             large_word_mask,
             standard_hint: AtomicUsize::new(0),
@@ -649,7 +471,6 @@ impl RdmaSlabArena {
         })
     }
 
-    /// Acquires a zero-copy slot lease for the requested slab class.
     pub fn acquire(&self, class: RdmaSlabClass) -> Result<RdmaSlabLease, RdmaError> {
         let slot_idx = self.inner.alloc_slot(class)?;
         let (offset, len) = match class {
@@ -664,26 +485,21 @@ impl RdmaSlabArena {
             ),
         };
 
+        // SAFETY: `slot_idx` was atomically claimed within bounds of `base_ptr..base_ptr+total_bytes`.
         let ptr = unsafe { self.inner.base_ptr.add(offset) };
-
-        // Prefetch into L3 Last-Level Cache (_MM_HINT_T2 / pldl3keep) where PCIe rNIC DMA
-        // (Intel DDIO / AMD SDCI) operates, strictly avoiding L1D/L2 cache pollution.
         velda_core::buffer::slab::prefetch_l3_range(ptr, 64);
-
-        let addr = ptr as u64;
 
         Ok(RdmaSlabLease {
             inner: Arc::clone(&self.inner),
             ptr,
             len,
-            addr,
+            addr: ptr as u64,
             lkey: self.inner.lkey,
             class,
             slot_idx,
         })
     }
 
-    /// Selects the appropriate slab class and acquires a zero-copy slot that fits `size` bytes.
     pub fn acquire_for_size(&self, size: usize) -> Result<RdmaSlabLease, RdmaError> {
         let class = RdmaSlabClass::for_size(size).ok_or(RdmaError::BufferTooSmall {
             capacity: RdmaSlabClass::LARGE_64K_SIZE,
@@ -692,13 +508,11 @@ impl RdmaSlabArena {
         self.acquire(class)
     }
 
-    /// Returns the underlying Protection Domain associated with this hardware arena, if present.
     #[inline(always)]
     pub fn pd(&self) -> Option<Arc<ProtectionDomain>> {
         self.inner.pd()
     }
 
-    /// Returns the number of available (unallocated) slots for the given class.
     #[inline]
     pub fn available_slots(&self, class: RdmaSlabClass) -> usize {
         match class {
@@ -713,7 +527,6 @@ impl RdmaSlabArena {
         }
     }
 
-    /// Returns the total configured slot capacity for the given class.
     #[inline(always)]
     pub fn total_slots(&self, class: RdmaSlabClass) -> usize {
         match class {
@@ -722,51 +535,40 @@ impl RdmaSlabArena {
         }
     }
 
-    /// Hardware local key (`lkey`) authorized to access this memory region.
     #[inline(always)]
     pub fn lkey(&self) -> u32 {
         self.inner.lkey
     }
 
-    /// Virtual memory address of the arena's base buffer.
     #[inline(always)]
     pub fn base_addr(&self) -> u64 {
         self.inner.base_ptr as u64
     }
 
-    /// Total byte capacity of the memory arena.
     #[inline(always)]
     pub fn total_bytes(&self) -> usize {
         self.inner.config.total_bytes()
     }
 
-    /// Returns true if this arena is backed by real RDMA verbs hardware.
     #[inline(always)]
     pub fn is_hardware(&self) -> bool {
         self.inner.mr.is_some()
     }
 }
 
-/// RAII guard representing an acquired slot lease from the RDMA slab arena.
-///
-/// Automatically returns the slot to the arena bitmask on drop without memory deallocation.
 pub struct RdmaSlabLease {
     inner: Arc<RdmaSlabArenaInner>,
-    /// Pointer to the allocated slot memory within the arena.
     pub ptr: *mut u8,
-    /// Byte capacity of this slot.
     pub len: usize,
-    /// Virtual address of this slot buffer, referenced directly in RDMA Work Requests.
     pub addr: u64,
-    /// Hardware local key (`lkey`) authorized to access this memory region.
     pub lkey: u32,
-    /// The slab class (`Standard2K` or `Large64K`) of this lease.
     pub class: RdmaSlabClass,
-    /// The slot index within its slab class partition.
     pub slot_idx: u32,
 }
 
+// SAFETY: `RdmaSlabLease` has exclusive access to its slot until dropped and keeps `inner` alive.
 unsafe impl Send for RdmaSlabLease {}
+// SAFETY: Shared references only allow immutable slice reads of the exclusively leased slot.
 unsafe impl Sync for RdmaSlabLease {}
 
 impl Deref for RdmaSlabLease {
@@ -787,37 +589,29 @@ impl DerefMut for RdmaSlabLease {
 
 impl Drop for RdmaSlabLease {
     fn drop(&mut self) {
-        // Zero memory before releasing slot to prevent cross-tenant memory bleed (CWE-226).
-        // Uses Non-Temporal Streaming Zero (`vmovntdq` / `movntdq` / `movnti`) to flush zeros
-        // directly through Write-Combining (WC) buffers to L3/RAM without triggering
-        // Read-For-Ownership (RFO) or evicting the hot `velda-router` table from L1D/L2.
         velda_core::buffer::slab::zero_non_temporal(self.as_mut_slice());
         self.inner.free_slot(self.class, self.slot_idx);
     }
 }
 
 impl RdmaSlabLease {
-    /// Returns the immutable byte slice of the leased slot.
     #[inline(always)]
     pub fn as_slice(&self) -> &[u8] {
+        // SAFETY: `ptr..ptr+len` is exclusively leased within the live arena backing allocation.
         unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
     }
 
-    /// Returns the mutable byte slice of the leased slot.
     #[inline(always)]
     pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        // SAFETY: `&mut self` grants unique mutable access to the exclusively leased slot.
         unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
     }
 
-    /// Copies `src` into the beginning of this RDMA slot using Register-Adaptive Non-Temporal
-    /// streaming stores (`COPY_NON_TEMPORAL_FN`), bypassing L1D/L2 cache allocation and eliminating
-    /// PCIe snoop-invalidation stalls when the HCA reads the buffer over DMA.
     #[inline(always)]
     pub fn copy_from_non_temporal(&mut self, src: &[u8]) {
         self.write_non_temporal(0, src);
     }
 
-    /// Writes `src` at `offset` into this RDMA slot using Register-Adaptive Non-Temporal streaming stores.
     #[inline]
     pub fn write_non_temporal(&mut self, offset: usize, src: &[u8]) {
         if offset >= self.len {
@@ -831,8 +625,6 @@ impl RdmaSlabLease {
         velda_core::buffer::slab::copy_non_temporal(&src[..to_copy], dst);
     }
 
-    /// Prefetches `[offset .. offset + len)` of this RDMA slot into L3 Cache (`_MM_HINT_T2` / `pldl3keep`),
-    /// matching Intel DDIO / AMD SDCI PCIe DMA residency without touching Core L1D/L2 caches.
     #[inline(always)]
     pub fn prefetch_l3(&self, offset: usize, len: usize) {
         if offset >= self.len {
@@ -840,6 +632,7 @@ impl RdmaSlabLease {
         }
         let to_prefetch = len.min(self.len - offset);
         if to_prefetch > 0 {
+            // SAFETY: `offset < self.len` within the leased slot.
             velda_core::buffer::slab::prefetch_l3_range(
                 unsafe { self.ptr.add(offset) },
                 to_prefetch,
@@ -847,7 +640,6 @@ impl RdmaSlabLease {
         }
     }
 
-    /// Prefetches `[offset .. offset + len)` of this RDMA slot with Non-Temporal hint (`_MM_HINT_NTA` / `pldl1strm`).
     #[inline(always)]
     pub fn prefetch_nta(&self, offset: usize, len: usize) {
         if offset >= self.len {
@@ -855,41 +647,12 @@ impl RdmaSlabLease {
         }
         let to_prefetch = len.min(self.len - offset);
         if to_prefetch > 0 {
+            // SAFETY: `offset < self.len` within the leased slot.
             velda_core::buffer::slab::prefetch_nta_range(
                 unsafe { self.ptr.add(offset) },
                 to_prefetch,
             );
         }
-    }
-
-    /// Virtual address of this slot buffer, referenced directly in RDMA Work Requests.
-    #[inline(always)]
-    pub fn addr(&self) -> u64 {
-        self.addr
-    }
-
-    /// Hardware local key (`lkey`) authorized to access this memory region.
-    #[inline(always)]
-    pub fn lkey(&self) -> u32 {
-        self.lkey
-    }
-
-    /// The slab class (`Standard2K` or `Large64K`) of this lease.
-    #[inline(always)]
-    pub fn slot_class(&self) -> RdmaSlabClass {
-        self.class
-    }
-
-    /// The slot index within its slab class partition.
-    #[inline(always)]
-    pub fn slot_index(&self) -> u32 {
-        self.slot_idx
-    }
-
-    /// Total byte capacity of this slot.
-    #[inline(always)]
-    pub fn capacity(&self) -> usize {
-        self.len
     }
 }
 
@@ -898,7 +661,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_slab_class_selection() {
+    fn slab_class_selection() {
         assert_eq!(
             RdmaSlabClass::for_size(1500),
             Some(RdmaSlabClass::Standard2K)
@@ -916,63 +679,56 @@ mod tests {
     }
 
     #[test]
-    fn test_arena_allocation_and_deref() {
+    fn arena_alloc_deref() {
         let arena = RdmaSlabArena::new_mock(RdmaSlabConfig {
             standard_count: 64,
             large_count: 4,
         })
-        .expect("Arena creation should succeed");
+        .unwrap();
 
-        let mut lease = arena
-            .acquire(RdmaSlabClass::Standard2K)
-            .expect("Should acquire standard slot");
-        assert_eq!(lease.len(), 2048);
-        assert_eq!(lease.slot_class(), RdmaSlabClass::Standard2K);
-        assert_eq!(lease.slot_index(), 0);
-        assert_ne!(lease.addr(), 0);
-        assert_eq!(lease.lkey(), 1);
+        let mut lease = arena.acquire(RdmaSlabClass::Standard2K).unwrap();
+        assert_eq!(lease.len, 2048);
+        assert_eq!(lease.class, RdmaSlabClass::Standard2K);
+        assert_eq!(lease.slot_idx, 0);
+        assert_ne!(lease.addr, 0);
+        assert_eq!(lease.lkey, 1);
 
-        // Write and read via Deref/DerefMut
         lease[0] = 0xAA;
         lease[2047] = 0xBB;
         assert_eq!(lease.as_slice()[0], 0xAA);
         assert_eq!(lease.as_slice()[2047], 0xBB);
+
+        let mut large_lease = arena.acquire(RdmaSlabClass::Large64K).unwrap();
+        assert_eq!(large_lease.len, 65536);
+        assert_eq!(large_lease.class, RdmaSlabClass::Large64K);
+        large_lease[0] = 0x11;
+        large_lease[65535] = 0x99;
+        assert_eq!(large_lease[0], 0x11);
+        assert_eq!(large_lease[65535], 0x99);
     }
 
     #[test]
-    fn test_arena_drop_and_recycle() {
+    fn arena_recycle() {
         let arena = RdmaSlabArena::new_mock(RdmaSlabConfig {
             standard_count: 2,
             large_count: 1,
         })
-        .expect("Arena creation should succeed");
+        .unwrap();
 
         assert_eq!(arena.available_slots(RdmaSlabClass::Standard2K), 2);
-
-        let lease1 = arena
-            .acquire(RdmaSlabClass::Standard2K)
-            .expect("Acquire slot 0");
-        assert_eq!(lease1.slot_index(), 0);
-        assert_eq!(arena.available_slots(RdmaSlabClass::Standard2K), 1);
-
-        let lease2 = arena
-            .acquire(RdmaSlabClass::Standard2K)
-            .expect("Acquire slot 1");
-        assert_eq!(lease2.slot_index(), 1);
+        let lease1 = arena.acquire(RdmaSlabClass::Standard2K).unwrap();
+        let lease2 = arena.acquire(RdmaSlabClass::Standard2K).unwrap();
+        assert_eq!(lease1.slot_idx, 0);
+        assert_eq!(lease2.slot_idx, 1);
         assert_eq!(arena.available_slots(RdmaSlabClass::Standard2K), 0);
+        assert!(matches!(
+            arena.acquire(RdmaSlabClass::Standard2K),
+            Err(RdmaError::ArenaExhausted { .. })
+        ));
 
-        // Third acquisition should fail
-        let err = arena.acquire(RdmaSlabClass::Standard2K);
-        assert!(matches!(err, Err(RdmaError::ArenaExhausted { .. })));
-
-        // Drop lease1: slot 0 should be recycled immediately
         drop(lease1);
-        assert_eq!(arena.available_slots(RdmaSlabClass::Standard2K), 1);
-
-        let lease3 = arena
-            .acquire(RdmaSlabClass::Standard2K)
-            .expect("Acquire recycled slot");
-        assert_eq!(lease3.slot_index(), 0);
+        let lease3 = arena.acquire(RdmaSlabClass::Standard2K).unwrap();
+        assert_eq!(lease3.slot_idx, 0);
 
         drop(lease2);
         drop(lease3);
@@ -980,53 +736,29 @@ mod tests {
     }
 
     #[test]
-    fn test_arena_large_slot_contiguous_span() {
-        let arena = RdmaSlabArena::new_mock(RdmaSlabConfig {
-            standard_count: 64,
-            large_count: 2,
-        })
-        .expect("Arena creation should succeed");
-
-        let mut large_lease = arena
-            .acquire(RdmaSlabClass::Large64K)
-            .expect("Acquire large slot");
-        assert_eq!(large_lease.len(), 65536);
-        assert_eq!(large_lease.capacity(), 65536);
-        assert_eq!(large_lease.slot_class(), RdmaSlabClass::Large64K);
-
-        // Verify contiguous span read/write
-        large_lease.as_mut_slice()[0] = 0x11;
-        large_lease.as_mut_slice()[65535] = 0x99;
-        assert_eq!(large_lease[0], 0x11);
-        assert_eq!(large_lease[65535], 0x99);
-    }
-
-    #[test]
-    fn test_arena_acquire_for_size() {
+    fn arena_acquire_for_size() {
         let arena = RdmaSlabArena::default();
 
-        let l1 = arena
-            .acquire_for_size(1400)
-            .expect("Should fit in Standard2K");
-        assert_eq!(l1.slot_class(), RdmaSlabClass::Standard2K);
+        let l1 = arena.acquire_for_size(1400).unwrap();
+        assert_eq!(l1.class, RdmaSlabClass::Standard2K);
 
-        let l2 = arena
-            .acquire_for_size(32768)
-            .expect("Should fit in Large64K");
-        assert_eq!(l2.slot_class(), RdmaSlabClass::Large64K);
+        let l2 = arena.acquire_for_size(32768).unwrap();
+        assert_eq!(l2.class, RdmaSlabClass::Large64K);
 
-        let l3 = arena.acquire_for_size(70000);
-        assert!(matches!(l3, Err(RdmaError::BufferTooSmall { .. })));
+        assert!(matches!(
+            arena.acquire_for_size(70000),
+            Err(RdmaError::BufferTooSmall { .. })
+        ));
     }
 
     #[test]
-    fn test_arena_multithreaded_concurrency() {
+    fn arena_concurrent() {
         let arena = Arc::new(
             RdmaSlabArena::new_mock(RdmaSlabConfig {
                 standard_count: 128,
                 large_count: 16,
             })
-            .expect("Arena creation should succeed"),
+            .unwrap(),
         );
 
         let mut handles = Vec::new();
@@ -1034,114 +766,68 @@ mod tests {
             let arena_clone = Arc::clone(&arena);
             handles.push(std::thread::spawn(move || {
                 for _ in 0..1000 {
-                    let mut lease = arena_clone
-                        .acquire(RdmaSlabClass::Standard2K)
-                        .expect("Acquire should succeed under load");
+                    let mut lease = arena_clone.acquire(RdmaSlabClass::Standard2K).unwrap();
                     lease[0] = 0x55;
                     assert_eq!(lease[0], 0x55);
-                    // Automatic drop recycles slot
                 }
             }));
         }
 
         for h in handles {
-            h.join().expect("Worker thread panicked");
+            h.join().unwrap();
         }
-
         assert_eq!(arena.available_slots(RdmaSlabClass::Standard2K), 128);
     }
 
     #[test]
-    fn test_avx2_bitmap_scan_and_high_occupancy_saturation() {
+    fn bitmap_saturation() {
         let arena = RdmaSlabArena::new_mock(RdmaSlabConfig {
             standard_count: 512,
             large_count: 64,
         })
-        .expect("Arena creation should succeed");
+        .unwrap();
 
-        // 1. Acquire first 256 slots (fills exactly 4x64-bit words, i.e. 1 full AVX2 256-bit chunk)
         let mut leases = Vec::with_capacity(512);
-        for i in 0..256 {
-            let lease = arena
-                .acquire(RdmaSlabClass::Standard2K)
-                .expect("Acquiring initial 256 slots");
-            assert_eq!(lease.slot_index(), i as u32);
+        for i in 0..512 {
+            let lease = arena.acquire(RdmaSlabClass::Standard2K).unwrap();
+            assert_eq!(lease.slot_idx, i as u32);
             leases.push(lease);
         }
+        assert!(matches!(
+            arena.acquire(RdmaSlabClass::Standard2K),
+            Err(RdmaError::ArenaExhausted { .. })
+        ));
 
-        // 2. The next slot MUST come from chunk 1 (slot index 256)
-        let lease_256 = arena
-            .acquire(RdmaSlabClass::Standard2K)
-            .expect("Acquiring 257th slot across 256-bit boundary");
-        assert_eq!(lease_256.slot_index(), 256);
-        leases.push(lease_256);
-
-        // 3. Acquire remaining slots up to 512
-        for i in 257..512 {
-            let lease = arena
-                .acquire(RdmaSlabClass::Standard2K)
-                .expect("Acquiring remaining slots");
-            assert_eq!(lease.slot_index(), i as u32);
-            leases.push(lease);
-        }
-
-        // 4. Verify fail-fast exhaustion
-        let err = arena.acquire(RdmaSlabClass::Standard2K);
-        assert!(matches!(err, Err(RdmaError::ArenaExhausted { .. })));
-
-        // 5. Drop slot 100 in chunk 0; verify AVX2 vector scan wraps and re-leases slot 100
         leases.remove(100);
-        let recycled = arena
-            .acquire(RdmaSlabClass::Standard2K)
-            .expect("Acquiring recycled slot in chunk 0");
-        assert_eq!(recycled.slot_index(), 100);
+        let recycled = arena.acquire(RdmaSlabClass::Standard2K).unwrap();
+        assert_eq!(recycled.slot_idx, 100);
     }
 
     #[test]
-    fn test_parallel_scan_universes_avx2_sse2_swar_equivalence() {
-        use std::sync::atomic::AtomicU64;
-
-        // 8 words = 512 slots
+    fn bitmap_scan_equivalence() {
         let words = [
-            AtomicU64::new(!0u64),         // word 0: full
-            AtomicU64::new(!0u64),         // word 1: full
-            AtomicU64::new(!0u64),         // word 2: full
-            AtomicU64::new(!0u64),         // word 3: full (slots 0..255 all full)
-            AtomicU64::new(!(1u64 << 12)), // word 4: has bit 12 free!
-            AtomicU64::new(!0u64),         // word 5: full
-            AtomicU64::new(!0u64),         // word 6: full
-            AtomicU64::new(!0u64),         // word 7: full
+            AtomicU64::new(!0u64),
+            AtomicU64::new(!0u64),
+            AtomicU64::new(!0u64),
+            AtomicU64::new(!0u64),
+            AtomicU64::new(!(1u64 << 12)),
+            AtomicU64::new(!0u64),
+            AtomicU64::new(!0u64),
+            AtomicU64::new(!0u64),
         ];
 
-        // 1. SWAR (pure 64-bit GPR)
-        let res_swar = scan_swar_64(&words, 0, 7);
-        assert_eq!(res_swar, Some(4), "SWAR must locate word 4");
-
-        // 2. SSE2 (128-bit XMM)
+        assert_eq!(scan_swar_64(&words, 0, 7), Some(4));
         #[cfg(target_arch = "x86_64")]
-        {
-            let res_sse2 = scan_sse2_128(&words, 0, 7);
-            assert_eq!(res_sse2, Some(4), "SSE2 must locate word 4");
-        }
-
-        // 3. AVX2 (256-bit YMM)
+        assert_eq!(scan_sse2_128(&words, 0, 7), Some(4));
         #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-        {
-            let res_avx2 = scan_avx2_256(&words, 0, 7);
-            assert_eq!(res_avx2, Some(4), "AVX2 must locate word 4");
-        }
+        assert_eq!(scan_avx2_256(&words, 0, 7), Some(4));
 
-        // Fill word 4 so all 512 slots are full
         words[4].store(!0u64, Ordering::Relaxed);
 
         assert_eq!(scan_swar_64(&words, 0, 7), None);
         #[cfg(target_arch = "x86_64")]
-        {
-            assert_eq!(scan_sse2_128(&words, 0, 7), None);
-        }
+        assert_eq!(scan_sse2_128(&words, 0, 7), None);
         #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-        {
-            assert_eq!(scan_avx2_256(&words, 0, 7), None);
-        }
+        assert_eq!(scan_avx2_256(&words, 0, 7), None);
     }
 }

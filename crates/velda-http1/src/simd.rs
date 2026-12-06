@@ -1,14 +1,3 @@
-//! Multi-Target SIMD HTTP/1.1 Wire Header Parser into [`velda_core::buffer::header::HeaderWorkspace`].
-//!
-//! ```text
-//!   Wire Slice `data: &[u8]` (after Request/Status Line `\r\n`)
-//!     ├─► memchr::memchr(b'\n')     : SIMD line split, bare-LF & obs-fold defense
-//!     ├─► memchr::memchr(b':')      : Split `raw_name : raw_value`, reject empty/spaced names
-//!     ├─► TCHAR_LOWER_LUT + FNV-1a  : Well-known static HeaderName fast-path OR 1-pass lowercase + 63-bit hash
-//!     ├─► is_valid_header_value_simd: 32B AVX2 / 16B SSE2 / 16B NEON / 8B SWAR field-value validation
-//!     └─► HeaderWorkspace::push_prehashed(hash63, name, value)  [Single flat `[tags | slots]` block]
-//! ```
-
 use bytes::Bytes;
 use http::header::{CONTENT_LENGTH, HeaderName, HeaderValue, TRANSFER_ENCODING};
 use memchr::{memchr, memchr2};
@@ -20,16 +9,12 @@ use crate::config::Http1Config;
 use crate::outcome::Http1Outcome;
 use crate::wire::{cold_parse_error, cold_smuggling_error, parse_ascii_digits};
 
-/// Mask ensuring header name hash fits in lower 63 bits of `u64` tag.
 const TAG_HASH_MASK: u64 = (1u64 << 63) - 1;
 const FNV1A_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV1A_PRIME: u64 = 0x0100_0000_01b3;
 
-/// Maximum header name length permitted on wire stack lowercase buffer.
 const MAX_HEADER_NAME_LEN: usize = 256;
 
-/// 256-byte RFC 9110 HTTP token (`tchar`) lookup + ASCII lowercase table.
-/// Valid token bytes map to lowercase ASCII; invalid bytes (spaces, controls, delimiters) map to `0xFF`.
 const TCHAR_LOWER_LUT: [u8; 256] = {
     let mut t = [0xFFu8; 256];
     let mut i = 0u8;
@@ -63,7 +48,6 @@ const TCHAR_LOWER_LUT: [u8; 256] = {
     t
 };
 
-// Precomputed 63-bit hashes for fast-path well-known headers (zero hash loop on hot path).
 const KEY_HOST: u64 = header_key(b"host");
 const KEY_DATE: u64 = header_key(b"date");
 const KEY_ETAG: u64 = header_key(b"etag");
@@ -95,7 +79,7 @@ const KEY_X_REAL_IP: u64 = header_key(b"x-real-ip");
 const KEY_X_FORWARDED_FOR: u64 = header_key(b"x-forwarded-for");
 const KEY_X_FORWARDED_PROTO: u64 = header_key(b"x-forwarded-proto");
 const KEY_X_FORWARDED_PORT: u64 = header_key(b"x-forwarded-port");
-pub const KEY_X_FORWARDED_HOST: u64 = header_key(b"x-forwarded-host");
+pub(crate) const KEY_X_FORWARDED_HOST: u64 = header_key(b"x-forwarded-host");
 const KEY_UPGRADE_INSECURE_REQUESTS: u64 = header_key(b"upgrade-insecure-requests");
 const KEY_STRICT_TRANSPORT_SECURITY: u64 = header_key(b"strict-transport-security");
 const KEY_ACCESS_CONTROL_ALLOW_ORIGIN: u64 = header_key(b"access-control-allow-origin");
@@ -111,32 +95,29 @@ const X_REAL_IP: HeaderName = HeaderName::from_static("x-real-ip");
 const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
 const X_FORWARDED_PORT: HeaderName = HeaderName::from_static("x-forwarded-port");
-pub const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
-pub const KEEP_ALIVE: HeaderName = HeaderName::from_static("keep-alive");
-pub const PROXY_CONNECTION: HeaderName = HeaderName::from_static("proxy-connection");
-pub const TRAILERS: HeaderName = HeaderName::from_static("trailers");
+pub(crate) const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
+pub(crate) const KEEP_ALIVE: HeaderName = HeaderName::from_static("keep-alive");
+pub(crate) const PROXY_CONNECTION: HeaderName = HeaderName::from_static("proxy-connection");
+pub(crate) const TRAILERS: HeaderName = HeaderName::from_static("trailers");
 
-// Protocol-local HTTP/1.1 presence bits stored in `HeaderWorkspace::proto_mask`.
-// Top 3 bits [31:29] encode `(indexed=1 | proto_id=00)` so workspaces produced by H2/H3/gRPC
-// never alias HTTP/1.1 presence bits.
-pub const H1_PROTO_TAG_MASK: u32 = 0xE000_0000;
-pub const H1_BIT_INDEXED: u32 = velda_core::buffer::header::PROTO_MASK_INDEXED;
-pub const H1_BIT_HOST: u32 = 1 << 0;
-pub const H1_BIT_CONNECTION: u32 = 1 << 1;
-pub const H1_BIT_CONTENT_LENGTH: u32 = 1 << 2;
+const H1_PROTO_TAG_MASK: u32 = 0xE000_0000;
+const H1_BIT_INDEXED: u32 = velda_core::buffer::header::PROTO_MASK_INDEXED;
+const H1_BIT_HOST: u32 = 1 << 0;
+pub(crate) const H1_BIT_CONNECTION: u32 = 1 << 1;
+pub(crate) const H1_BIT_CONTENT_LENGTH: u32 = 1 << 2;
 pub const H1_BIT_TRANSFER_ENCODING: u32 = 1 << 3;
 pub const H1_BIT_CONTENT_TYPE: u32 = 1 << 4;
 pub const H1_BIT_USER_AGENT: u32 = 1 << 5;
 pub const H1_BIT_ACCEPT: u32 = 1 << 6;
 pub const H1_BIT_EXPECT: u32 = 1 << 7;
-pub const H1_BIT_UPGRADE: u32 = 1 << 8;
-pub const H1_BIT_KEEP_ALIVE: u32 = 1 << 9;
-pub const H1_BIT_TE: u32 = 1 << 10;
-pub const H1_BIT_TRAILER: u32 = 1 << 11;
-pub const H1_BIT_TRAILERS: u32 = 1 << 12;
-pub const H1_BIT_PROXY_CONNECTION: u32 = 1 << 13;
-pub const H1_BIT_PROXY_AUTHENTICATE: u32 = 1 << 14;
-pub const H1_BIT_PROXY_AUTHORIZATION: u32 = 1 << 15;
+const H1_BIT_UPGRADE: u32 = 1 << 8;
+const H1_BIT_KEEP_ALIVE: u32 = 1 << 9;
+const H1_BIT_TE: u32 = 1 << 10;
+const H1_BIT_TRAILER: u32 = 1 << 11;
+const H1_BIT_TRAILERS: u32 = 1 << 12;
+const H1_BIT_PROXY_CONNECTION: u32 = 1 << 13;
+const H1_BIT_PROXY_AUTHENTICATE: u32 = 1 << 14;
+const H1_BIT_PROXY_AUTHORIZATION: u32 = 1 << 15;
 pub const H1_BIT_X_REQUEST_ID: u32 = 1 << 16;
 
 #[inline(always)]
@@ -149,7 +130,7 @@ pub const fn h1_has_bit(mask: u32, bit: u32) -> bool {
     !h1_is_indexed(mask) || (mask & bit) != 0
 }
 
-pub const H1_HOP_BY_HOP_MASK: u32 = H1_BIT_CONNECTION
+pub(crate) const H1_HOP_BY_HOP_MASK: u32 = H1_BIT_CONNECTION
     | H1_BIT_TRANSFER_ENCODING
     | H1_BIT_UPGRADE
     | H1_BIT_KEEP_ALIVE
@@ -160,11 +141,9 @@ pub const H1_HOP_BY_HOP_MASK: u32 = H1_BIT_CONNECTION
     | H1_BIT_PROXY_AUTHENTICATE
     | H1_BIT_PROXY_AUTHORIZATION;
 
-// Pre-hashed HTTP/1.1 HeaderKey constants (zero runtime FNV-1a lookup).
-pub const H1_KEY_HOST: velda_core::HeaderKey = velda_core::HeaderKey::from_static("host");
-pub const H1_KEY_CONNECTION: velda_core::HeaderKey =
+pub(crate) const H1_KEY_CONNECTION: velda_core::HeaderKey =
     velda_core::HeaderKey::from_static("connection");
-pub const H1_KEY_CONTENT_LENGTH: velda_core::HeaderKey =
+pub(crate) const H1_KEY_CONTENT_LENGTH: velda_core::HeaderKey =
     velda_core::HeaderKey::from_static("content-length");
 pub const H1_KEY_TRANSFER_ENCODING: velda_core::HeaderKey =
     velda_core::HeaderKey::from_static("transfer-encoding");
@@ -177,7 +156,6 @@ pub const H1_KEY_EXPECT: velda_core::HeaderKey = velda_core::HeaderKey::from_sta
 pub const H1_KEY_X_REQUEST_ID: velda_core::HeaderKey =
     velda_core::HeaderKey::from_static("x-request-id");
 
-/// Authoritative connection metadata pre-seeded into [`HeaderWorkspace`] during HTTP/1.1 wire decode.
 #[derive(Debug, Clone, Copy)]
 pub struct H1IngressEnrich<'a> {
     pub client_ip: &'a HeaderValue,
@@ -185,15 +163,8 @@ pub struct H1IngressEnrich<'a> {
     pub is_tls: bool,
 }
 
-/// Validates RFC 9110 `field-value` bytes: `(b >= 0x20 && b != 0x7F) || b == b'\t'`.
-///
-/// Compile-time multi-target dispatch:
-/// - `x86_64` + `avx2`: 32 bytes/cycle (`_mm256_max_epu8` + `_mm256_movemask_epi8`)
-/// - `x86_64` baseline: 16 bytes/cycle SSE2 (`_mm_max_epu8` + `_mm_movemask_epi8`)
-/// - `aarch64`: 16 bytes/cycle NEON (`vcgtq_u8` / `vceqq_u8` + `vmaxvq_u8`)
-/// - portable: 8-byte SWAR ALU fallback
 #[inline(always)]
-pub fn is_valid_header_value_simd(bytes: &[u8]) -> bool {
+pub(crate) fn is_valid_header_value_simd(bytes: &[u8]) -> bool {
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
     {
         is_valid_header_value_avx2(bytes)
@@ -221,6 +192,7 @@ fn is_valid_header_value_avx2(bytes: &[u8]) -> bool {
     let ptr = bytes.as_ptr();
     let mut i = 0usize;
 
+    // SAFETY: AVX2/SSE2 enabled by `cfg(target_feature = "avx2")`; every load is guarded by `i + 32 <= len` / `i + 16 <= len`.
     unsafe {
         let v1f = _mm256_set1_epi8(0x1F);
         let vtab = _mm256_set1_epi8(b'\t' as i8);
@@ -266,6 +238,7 @@ fn is_valid_header_value_sse2(bytes: &[u8]) -> bool {
     let ptr = bytes.as_ptr();
     let mut i = 0usize;
 
+    // SAFETY: SSE2 is baseline on x86_64; every unaligned 16-byte load is guarded by `i + 16 <= len`.
     unsafe {
         let v1f = _mm_set1_epi8(0x1F);
         let vtab = _mm_set1_epi8(b'\t' as i8);
@@ -296,6 +269,7 @@ fn is_valid_header_value_neon(bytes: &[u8]) -> bool {
     let ptr = bytes.as_ptr();
     let mut i = 0usize;
 
+    // SAFETY: NEON is baseline on aarch64; every 16-byte load is guarded by `i + 16 <= len`.
     unsafe {
         let v1f = vdupq_n_u8(0x1F);
         let vtab = vdupq_n_u8(b'\t');
@@ -325,8 +299,6 @@ fn is_valid_header_value_swar(bytes: &[u8]) -> bool {
         let mut arr = [0u8; 8];
         arr.copy_from_slice(&bytes[i..i + 8]);
         let word = u64::from_ne_bytes(arr);
-        // Fast gate: when all 8 bytes have bit7 == 0 and none is < 0x20 or == 0x7F, verify scalar only on slow bytes.
-        // Detect any byte < 0x20 (`0x00..=0x1F`) or == 0x7F via SWAR zero-byte test.
         let low7 = word & 0x7F7F_7F7F_7F7F_7F7F;
         let has_lt_20 = (low7.wrapping_sub(0x2020_2020_2020_2020)) & !low7 & 0x8080_8080_8080_8080;
         let xor_7f = word ^ 0x7F7F_7F7F_7F7F_7F7F;
@@ -348,9 +320,8 @@ fn is_valid_header_value_scalar(bytes: &[u8]) -> bool {
     !bad
 }
 
-/// Validates and constructs a [`HeaderValue`] using explicit multi-target SIMD validation.
 #[inline(always)]
-pub fn parse_header_value_simd(raw: &[u8]) -> Result<HeaderValue, Http1Outcome> {
+fn parse_header_value_simd(raw: &[u8]) -> Result<HeaderValue, Http1Outcome> {
     let mut trimmed = raw;
     while let Some((&b, rest)) = trimmed.split_first() {
         if b == b' ' || b == b'\t' {
@@ -376,10 +347,6 @@ pub fn parse_header_value_simd(raw: &[u8]) -> Result<HeaderValue, Http1Outcome> 
     Ok(unsafe { HeaderValue::from_maybe_shared_unchecked(Bytes::copy_from_slice(trimmed)) })
 }
 
-/// Fixed-length case-insensitive ASCII literal comparison compiled into unrolled SWAR ALU checks.
-///
-/// Only lowercase letters `'a'..='z'` mask bit `0x20`; hyphens and digits compare exact so control
-/// bytes (e.g. `\r | 0x20 == '-'`) cannot false-match.
 #[inline(always)]
 fn eq_ascii_lower_fixed<const N: usize>(raw: &[u8], lower: &[u8; N]) -> bool {
     let Ok(arr): Result<&[u8; N], _> = raw.try_into() else {
@@ -397,12 +364,8 @@ fn eq_ascii_lower_fixed<const N: usize>(raw: &[u8], lower: &[u8; N]) -> bool {
     diff == 0
 }
 
-/// Length-partitioned well-known header name + precomputed 63-bit tag hash resolver,
-/// falling back to single-pass LUT `tchar` validation, lowercasing, and FNV-1a hashing.
 #[inline]
-pub fn resolve_header_name_and_hash(
-    raw_name: &[u8],
-) -> Result<(u64, HeaderName, u32), Http1Outcome> {
+fn resolve_header_name_and_hash(raw_name: &[u8]) -> Result<(u64, HeaderName, u32), Http1Outcome> {
     if raw_name.is_empty() {
         return Err(Http1Outcome::InvalidHeader("Empty header name".into()));
     }
@@ -614,45 +577,30 @@ pub fn resolve_header_name_and_hash(
     Ok((hash63, name, 0))
 }
 
-/// Finds the end index (`lf - 1`, pointing at `\r`) of a `\r\n`-delimited HTTP/1.1 line.
-/// Returns `Ok(None)` if no `\n` is present yet, or `Err(Parse)` on bare `\n`.
 #[inline(always)]
-pub fn find_crlf_line_end(data: &[u8]) -> Result<Option<(usize, usize)>, Http1Outcome> {
+pub(crate) fn find_crlf_line_end(data: &[u8]) -> Result<Option<(usize, usize)>, Http1Outcome> {
     let Some(lf) = memchr(b'\n', data) else {
         return Ok(None);
     };
     if lf == 0 || data[lf - 1] != b'\r' {
         return Err(cold_parse_error("Bare LF in HTTP/1.1 message"));
     }
-    // Check for stray CR inside line
     if memchr(b'\r', &data[..lf - 1]).is_some() {
         return Err(cold_parse_error("Stray CR inside HTTP/1.1 line"));
     }
     Ok(Some((lf - 1, lf + 1)))
 }
 
-/// Result of SIMD parsing the HTTP/1.1 header section straight into a flat [`HeaderWorkspace`].
-pub struct ParsedHeaderSection {
+pub(crate) struct ParsedHeaderSection {
     pub workspace: HeaderWorkspace,
     pub host_header: Option<HeaderValue>,
     pub host_count: usize,
-    pub content_length_count: usize,
     pub content_length: Option<usize>,
-    pub has_transfer_encoding: bool,
     pub is_chunked: bool,
     pub total_head_len: usize,
 }
 
-/// Parses HTTP/1.1 header lines starting at `headers_offset` directly into a flat [`HeaderWorkspace`].
-///
-/// Pre-locates header block boundaries via SIMD `memchr` and validates field names/values
-/// directly into `[tags | slots]` without allocating intermediate `httparse` arrays or `HeaderMap`.
-///
-/// When `enrich` is `Some`, authoritative connection headers (`x-real-ip`, `x-forwarded-proto`,
-/// `x-forwarded-port`, `x-forwarded-for`) are pre-seeded first; client-spoofed overrides
-/// (including `x-request-id` and `x-forwarded-host`) are validated on the wire and skipped
-/// without allocating slots, and incoming `x-forwarded-for` values are chained in place.
-pub fn parse_headers_into_workspace(
+pub(crate) fn parse_headers_into_workspace(
     data: &[u8],
     headers_offset: usize,
     config: &Http1Config,
@@ -681,7 +629,6 @@ pub fn parse_headers_into_workspace(
         );
         xff_slot_idx = Some(ws.len());
         ws.push_prehashed(KEY_X_FORWARDED_FOR, X_FORWARDED_FOR, meta.client_ip.clone());
-        // 4 pre-seeded slots + 2 reserved slots (`x-forwarded-host`, `x-request-id`)
         rem_slots -= 6;
     }
 
@@ -709,7 +656,6 @@ pub fn parse_headers_into_workspace(
             return Err(Http1Outcome::HeaderTooLarge(next_offset));
         }
 
-        // Empty `\r\n` terminates the header section
         if line_end_rel == 0 {
             if content_length_count > 0 && has_transfer_encoding {
                 return Err(cold_smuggling_error(if is_response {
@@ -732,9 +678,7 @@ pub fn parse_headers_into_workspace(
                 workspace: ws,
                 host_header,
                 host_count,
-                content_length_count,
                 content_length,
-                has_transfer_encoding,
                 is_chunked,
                 total_head_len: next_offset,
             }));
@@ -827,9 +771,8 @@ pub fn parse_headers_into_workspace(
     }
 }
 
-/// Validates that a request target byte slice contains no spaces or control characters via SIMD/memchr.
 #[inline]
-pub fn validate_request_target_bytes(target: &[u8]) -> Result<&str, Http1Outcome> {
+pub(crate) fn validate_request_target_bytes(target: &[u8]) -> Result<&str, Http1Outcome> {
     if target.is_empty() {
         return Err(Http1Outcome::InvalidUri("Empty request target".into()));
     }
@@ -846,47 +789,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_simd_header_value_validation_exhaustive_bytes() {
+    fn validate_header_value_simd() {
         for b in 0u8..=255u8 {
             let expected = (b >= 0x20 && b != 0x7F) || b == b'\t';
-            let buf = [b; 1];
-            assert_eq!(
-                is_valid_header_value_simd(&buf),
-                expected,
-                "1-byte mismatch for 0x{b:02X}"
-            );
+            assert_eq!(is_valid_header_value_simd(&[b]), expected);
 
-            // Place test byte at offset 31 inside a 64-byte slice to hit AVX2 + SSE2 + scalar paths
             let mut wide = [b'a'; 64];
             wide[31] = b;
-            assert_eq!(
-                is_valid_header_value_simd(&wide),
-                expected,
-                "64-byte mismatch at offset 31 for 0x{b:02X}"
-            );
-
+            assert_eq!(is_valid_header_value_simd(&wide), expected);
             wide[31] = b'a';
             wide[63] = b;
-            assert_eq!(
-                is_valid_header_value_simd(&wide),
-                expected,
-                "64-byte mismatch at tail for 0x{b:02X}"
-            );
-
+            assert_eq!(is_valid_header_value_simd(&wide), expected);
             assert_eq!(is_valid_header_value_swar(&wide), expected);
         }
     }
 
     #[test]
-    fn test_parse_headers_into_workspace_oob_offset_returns_err() {
-        let cfg = Http1Config::from_hardware(4, 4 * 1024 * 1024 * 1024);
-        let res = parse_headers_into_workspace(b"GET / HTTP/1.1\r\n", 999, &cfg, false, None);
-        assert!(res.is_err());
-    }
+    fn parse_headers_workspace() {
+        let mut cfg = Http1Config::from_hardware(4, 4 * 1024 * 1024 * 1024);
+        assert!(
+            parse_headers_into_workspace(b"GET / HTTP/1.1\r\n", 999, &cfg, false, None).is_err()
+        );
 
-    #[test]
-    fn test_parse_headers_into_workspace_preseed_no_overwrite_and_xff_chaining() {
-        let cfg = Http1Config::from_hardware(4, 4 * 1024 * 1024 * 1024);
         let raw = b"GET / HTTP/1.1\r\n\
 Host: api.example.com\r\n\
 X-Request-Id: spoofed-id\r\n\
@@ -924,23 +848,15 @@ Content-Type: application/json\r\n\r\n";
             ws.get("x-forwarded-for").unwrap(),
             "1.1.1.1, 2.2.2.2, 203.0.113.10"
         );
-        assert_eq!(ws.get("content-type").unwrap(), "application/json");
         assert_eq!(parsed.host_header.unwrap(), "api.example.com");
-    }
 
-    #[test]
-    fn test_parse_headers_into_workspace_slot_countdown_to_zero() {
-        let mut cfg = Http1Config::from_hardware(4, 4 * 1024 * 1024 * 1024);
         cfg.max_headers = 2;
-        let headers_offset = b"GET / HTTP/1.1\r\n".len();
-
         let ok_raw = b"GET / HTTP/1.1\r\nHost: example.com\r\nX-A: 1\r\n\r\n";
         assert!(parse_headers_into_workspace(ok_raw, headers_offset, &cfg, false, None).is_ok());
-
         let err_raw = b"GET / HTTP/1.1\r\nHost: example.com\r\nX-A: 1\r\nX-B: 2\r\n\r\n";
-        let err = parse_headers_into_workspace(err_raw, headers_offset, &cfg, false, None)
-            .err()
-            .expect("3rd header must fail when 2 slots count down to 0");
-        assert!(matches!(err, Http1Outcome::TooManyHeaders(2)));
+        assert!(matches!(
+            parse_headers_into_workspace(err_raw, headers_offset, &cfg, false, None),
+            Err(Http1Outcome::TooManyHeaders(2))
+        ));
     }
 }

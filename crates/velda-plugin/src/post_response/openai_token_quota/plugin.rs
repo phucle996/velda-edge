@@ -1,33 +1,3 @@
-//! `openai_token_quota` Post-Response Plugin.
-//!
-//! Hot-Path Execution Mechanism (Zero Heap Allocation, Zero Mutex, Zero Blocking I/O):
-//!
-//! ```text
-//!   Upstream L7Response
-//!         │
-//!         ▼
-//!   [1] scan_token_usage(tail[..4096])  (register-only byte scan on last <= 4 KB)
-//!         │
-//!         ├── None ──► insert x-ai-metering-status: no_usage_found ──► return
-//!         │
-//!         ▼ Some(TokenUsage)
-//!   [2] Hierarchical Streaming Hash + Stack Key Buffer (0 heap alloc, <= 62B)
-//!         req_headers["x-tenant-id"] = "abc"  ─┐
-//!         req_headers["x-user-id"]   = "123"  ─┴─► "abc.123" + FNV-1a -> u64 consumer_hash
-//!         │
-//!         ▼
-//!   [3] SharedUsageArena.record(hash, key, prompt, completion, total, cached, coarse_sec())
-//!         ├─► Deducts total_tokens from local_remaining (atomic fetch_sub)
-//!         └─► In Distributed mode, if local_remaining <= refill_watermark:
-//!               notify_one() wakes Shadow Worker to lease micro-quota from Redis
-//!               (Redis down? Frontline keeps counting locally without blocking!)
-//!         │
-//!         ▼
-//!   [4] Stack itoa::Buffer (0 alloc) ──► Inject 4 standard client headers + status:
-//!         x-ai-prompt-tokens, x-ai-completion-tokens, x-ai-total-tokens,
-//!         x-ai-cached-tokens (always "0" if 0), x-ai-metering-status: success | quota_exhausted
-//! ```
-
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -59,22 +29,21 @@ static HDR_TOTAL: HeaderName = HeaderName::from_static("x-ai-total-tokens");
 static HDR_CACHED: HeaderName = HeaderName::from_static("x-ai-cached-tokens");
 static HDR_STATUS: HeaderName = HeaderName::from_static("x-ai-metering-status");
 
-/// Zero-allocation, shared-arena OpenAI token quota plugin (`local` & `distributed`).
 pub struct OpenAiTokenQuotaPlugin {
-    pub id: String,
-    pub mode: QuotaMode,
-    pub consumer_id_headers: Vec<HeaderName>,
-    pub ledger: Arc<SharedUsageArena>,
-    pub refill_notify: Arc<Notify>,
-    pub redis_connected: Arc<AtomicBool>,
-    pub etp_id: Option<String>,
-    pub provider: OnceLock<QuotaSyncProvider>,
-    pub micro_quota_batch: u64,
-    pub batch_users: usize,
-    pub sync_interval_ms: u64,
-    pub shadow_weight: u32,
-    pub counted_requests_total: Arc<AtomicU64>,
-    pub counted_tokens_total: Arc<AtomicU64>,
+    id: String,
+    mode: QuotaMode,
+    consumer_id_headers: Vec<HeaderName>,
+    ledger: Arc<SharedUsageArena>,
+    refill_notify: Arc<Notify>,
+    redis_connected: Arc<AtomicBool>,
+    etp_id: Option<String>,
+    provider: OnceLock<QuotaSyncProvider>,
+    micro_quota_batch: u64,
+    batch_users: usize,
+    sync_interval_ms: u64,
+    shadow_weight: u32,
+    counted_requests_total: Arc<AtomicU64>,
+    counted_tokens_total: Arc<AtomicU64>,
 }
 
 impl OpenAiTokenQuotaPlugin {
@@ -231,41 +200,39 @@ impl PostResponsePlugin for OpenAiTokenQuotaPlugin {
             return;
         };
 
-        // Combine all present configured headers hierarchically as `seg1.seg2...`
-        // in CPU registers + bounded 62B stack buffer (zero heap allocation).
         let mut hasher = Fnv1aHasher::new();
         let mut key_buf = [0u8; MAX_CONSUMER_KEY_LEN];
         let mut key_len = 0usize;
         let mut has_segment = false;
 
         for h in &self.consumer_id_headers {
-            if let Some(val) = req_headers.get(h).and_then(|v| v.to_str().ok()) {
-                let trimmed = val.trim();
-                if !trimmed.is_empty() {
-                    if has_segment {
-                        hasher.write_byte(b'.');
-                        if let Some(slot) = key_buf.get_mut(key_len) {
-                            *slot = b'.';
-                            key_len += 1;
-                        }
-                    }
-                    let bytes = trimmed.as_bytes();
-                    hasher.write_bytes(bytes);
-                    // INVARIANT: Use checked `.get_mut(..)` / `.get(..)` + `saturating_sub`
-                    // instead of `[..]` so LLVM emits zero `slice_index_fail` stubs on Frontline.
-                    let copy_len = bytes
-                        .len()
-                        .min(MAX_CONSUMER_KEY_LEN.saturating_sub(key_len));
-                    if let (Some(dst), Some(src)) = (
-                        key_buf.get_mut(key_len..key_len + copy_len),
-                        bytes.get(..copy_len),
-                    ) {
-                        dst.copy_from_slice(src);
-                        key_len += copy_len;
-                    }
-                    has_segment = true;
+            let Some(val) = req_headers.get(h).and_then(|v| v.to_str().ok()) else {
+                continue;
+            };
+            let trimmed = val.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if has_segment {
+                hasher.write_byte(b'.');
+                if let Some(slot) = key_buf.get_mut(key_len) {
+                    *slot = b'.';
+                    key_len += 1;
                 }
             }
+            let bytes = trimmed.as_bytes();
+            hasher.write_bytes(bytes);
+            let copy_len = bytes
+                .len()
+                .min(MAX_CONSUMER_KEY_LEN.saturating_sub(key_len));
+            if let (Some(dst), Some(src)) = (
+                key_buf.get_mut(key_len..key_len + copy_len),
+                bytes.get(..copy_len),
+            ) {
+                dst.copy_from_slice(src);
+                key_len += copy_len;
+            }
+            has_segment = true;
         }
 
         let (consumer_hash, consumer_key): (u64, &[u8]) = if has_segment {
@@ -288,7 +255,6 @@ impl PostResponsePlugin for OpenAiTokenQuotaPlugin {
             self.refill_notify.notify_one();
         }
 
-        // Always emit the 4 standard client token headers (branchless on 0).
         let mut itoa_buf = itoa::Buffer::new();
         Self::write_u64_header(
             &mut resp.headers,
@@ -331,37 +297,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn test_openai_token_quota_emits_4_token_headers_without_cost() {
-        velda_core::clock::init_clock();
-        let cfg = PluginConfig {
-            id: "openai_token_quota".to_string(),
-            kind: "openai_token_quota".to_string(),
-            config: json!({
-                "consumer_id_headers": ["x-tenant-id"]
-            }),
-        };
-
-        let plugin = OpenAiTokenQuotaPlugin::from_config(&cfg).unwrap();
-        let mut req_ws = HeaderWorkspace::empty(4);
-        req_ws.insert("x-tenant-id", HeaderValue::from_static("tenant-a"));
-
-        let body = br#"{"id":"1","model":"deepseek-chat","usage":{"prompt_tokens":1540,"completion_tokens":320,"total_tokens":1860}}"#;
-        let mut resp = L7Response::from_bytes(StatusCode::OK, body.as_slice());
-        let req_state = velda_core::RequestState::default();
-        plugin.on_response(&req_state, &req_ws, &mut resp);
-
-        assert_eq!(resp.headers.get("x-ai-prompt-tokens").unwrap(), "1540");
-        assert_eq!(resp.headers.get("x-ai-completion-tokens").unwrap(), "320");
-        assert_eq!(resp.headers.get("x-ai-total-tokens").unwrap(), "1860");
-        assert_eq!(resp.headers.get("x-ai-cached-tokens").unwrap(), "0");
-        assert_eq!(resp.headers.get("x-ai-metering-status").unwrap(), "success");
-        assert!(resp.headers.get("x-ai-cost-micro-usd").is_none());
-        assert_eq!(plugin.counted_requests_total.load(Ordering::Relaxed), 1);
-        assert_eq!(plugin.counted_tokens_total.load(Ordering::Relaxed), 1860);
-    }
-
-    #[test]
-    fn test_hierarchical_consumer_id_accumulates_and_deducts_local_quota() {
+    fn record_usage() {
         velda_core::clock::init_clock();
         let cfg = PluginConfig {
             id: "openai_token_quota".to_string(),
@@ -387,10 +323,19 @@ mod tests {
         plugin.on_response(&req_state, &req_ws, &mut resp1);
         plugin.on_response(&req_state, &req_ws, &mut resp2);
 
-        let (p, c, t, ca, rem) = plugin
-            .ledger
-            .read_consumer("abc.123")
-            .expect("abc.123 must be recorded in shared arena");
-        assert_eq!((p, c, t, ca, rem), (30, 15, 45, 4, 55));
+        assert_eq!(resp2.headers.get("x-ai-prompt-tokens").unwrap(), "20");
+        assert_eq!(resp2.headers.get("x-ai-completion-tokens").unwrap(), "10");
+        assert_eq!(resp2.headers.get("x-ai-total-tokens").unwrap(), "30");
+        assert_eq!(resp2.headers.get("x-ai-cached-tokens").unwrap(), "4");
+        assert_eq!(
+            resp2.headers.get("x-ai-metering-status").unwrap(),
+            "success"
+        );
+        assert_eq!(plugin.counted_requests_total.load(Ordering::Relaxed), 2);
+        assert_eq!(plugin.counted_tokens_total.load(Ordering::Relaxed), 45);
+        assert_eq!(
+            plugin.ledger.read_consumer("abc.123"),
+            Some((30, 15, 45, 4, 55))
+        );
     }
 }

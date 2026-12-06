@@ -1,9 +1,3 @@
-//! Dedicated wire protocol framing and QPACK header codec for Layer 7 gRPC over UDP.
-//!
-//! Provides zero-copy variable-length integer encoding/decoding, RFC 9114 HTTP/3
-//! frame serialization, and RFC 9204 QPACK static-table header encoding/decoding
-//! without borrowing any code or dependencies from HTTP crates.
-
 use std::borrow::Cow;
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
@@ -15,111 +9,109 @@ use velda_core::buffer::header::{
 
 use crate::outcome::GrpcOutcome;
 
-/// RFC 9204 Appendix A Static Table entries relevant for gRPC and HTTP/3.
 #[rustfmt::skip]
 pub static STATIC_TABLE: [(&str, &str); 99] = [
-    (":authority", ""),                              // 0
-    (":path", "/"),                                  // 1
-    ("age", "0"),                                    // 2
-    ("content-disposition", ""),                     // 3
-    ("content-length", "0"),                         // 4
-    ("cookie", ""),                                  // 5
-    ("date", ""),                                    // 6
-    ("etag", ""),                                    // 7
-    ("if-modified-since", ""),                       // 8
-    ("if-none-match", ""),                           // 9
-    ("last-modified", ""),                           // 10
-    ("link", ""),                                    // 11
-    ("location", ""),                                // 12
-    ("referer", ""),                                 // 13
-    ("set-cookie", ""),                              // 14
-    (":method", "CONNECT"),                          // 15
-    (":method", "DELETE"),                           // 16
-    (":method", "GET"),                              // 17
-    (":method", "HEAD"),                             // 18
-    (":method", "OPTIONS"),                          // 19
-    (":method", "POST"),                             // 20
-    (":method", "PUT"),                              // 21
-    (":scheme", "http"),                             // 22
-    (":scheme", "https"),                            // 23
-    (":status", "103"),                              // 24
-    (":status", "200"),                              // 25
-    (":status", "304"),                              // 26
-    (":status", "404"),                              // 27
-    (":status", "503"),                              // 28
-    ("accept", "*/*"),                               // 29
-    ("accept", "application/dns-message"),           // 30
-    ("accept-encoding", "gzip, deflate, br"),        // 31
-    ("accept-ranges", "bytes"),                      // 32
-    ("access-control-allow-headers", "cache-control, content-type"), // 33
-    ("access-control-allow-headers", "content-type"),// 34
-    ("access-control-allow-origin", "*"),            // 35
-    ("cache-control", "max-age=0"),                  // 36
-    ("cache-control", "max-age=2592000"),            // 37
-    ("cache-control", "max-age=604800"),             // 38
-    ("cache-control", "no-cache"),                   // 39
-    ("cache-control", "no-store"),                   // 40
-    ("cache-control", "public, max-age=31536000"),   // 41
-    ("content-encoding", "br"),                      // 42
-    ("content-encoding", "gzip"),                    // 43
-    ("content-type", "application/dns-message"),     // 44
-    ("content-type", "application/javascript"),      // 45
-    ("content-type", "application/json"),            // 46
-    ("content-type", "application/x-www-form-urlencoded"), // 47
-    ("content-type", "image/gif"),                   // 48
-    ("content-type", "image/jpeg"),                  // 49
-    ("content-type", "image/png"),                   // 50
-    ("content-type", "text/css"),                    // 51
-    ("content-type", "text/html; charset=utf-8"),    // 52
-    ("content-type", "text/plain"),                  // 53
-    ("content-type", "text/plain;charset=utf-8"),    // 54
-    ("range", "bytes=0-"),                           // 55
-    ("strict-transport-security", "max-age=31536000"), // 56
-    ("strict-transport-security", "max-age=31536000; includesubdomains; preload"), // 57
-    ("strict-transport-security", "max-age=31536000; includesubdomains"), // 58
-    ("vary", "accept-encoding"),                     // 59
-    ("vary", "origin"),                              // 60
-    (":status", "100"),                              // 61
-    (":status", "204"),                              // 62
-    (":status", "206"),                              // 63
-    (":status", "302"),                              // 64
-    (":status", "400"),                              // 65
-    (":status", "403"),                              // 66
-    (":status", "421"),                              // 67
-    (":status", "425"),                              // 68
-    (":status", "500"),                              // 69
-    ("accept-language", ""),                         // 70
-    ("access-control-allow-credentials", "FALSE"),   // 71
-    ("access-control-allow-credentials", "TRUE"),    // 72
-    ("access-control-allow-headers", "*"),           // 73
-    ("access-control-allow-methods", "get"),         // 74
-    ("access-control-allow-methods", "get, post, options"), // 75
-    ("access-control-allow-methods", "options"),     // 76
-    ("access-control-expose-headers", "content-length"), // 77
-    ("access-control-request-headers", "content-type"), // 78
-    ("access-control-request-method", "get"),        // 79
-    ("access-control-request-method", "post"),       // 80
-    ("alt-svc", "clear"),                            // 81
-    ("authorization", ""),                           // 82
-    ("content-security-policy", "script-src 'none'; object-src 'none'; base-uri 'none'"), // 83
-    ("early-data", "1"),                             // 84
-    ("expect-ct", ""),                               // 85
-    ("forwarded", ""),                               // 86
-    ("if-range", ""),                                // 87
-    ("origin", ""),                                  // 88
-    ("purpose", "prefetch"),                         // 89
-    ("server", ""),                                  // 90
-    ("timing-allow-origin", "*"),                    // 91
-    ("upgrade-insecure-requests", "1"),              // 92
-    ("user-agent", ""),                              // 93
-    ("x-content-type-options", "nosniff"),           // 94
-    ("x-frame-options", "deny"),                     // 95
-    ("x-frame-options", "sameorigin"),               // 96
-    ("x-xss-protection", "1; mode=block"),           // 97
-    (":status", "502"),                              // 98
+    (":authority", ""),
+    (":path", "/"),
+    ("age", "0"),
+    ("content-disposition", ""),
+    ("content-length", "0"),
+    ("cookie", ""),
+    ("date", ""),
+    ("etag", ""),
+    ("if-modified-since", ""),
+    ("if-none-match", ""),
+    ("last-modified", ""),
+    ("link", ""),
+    ("location", ""),
+    ("referer", ""),
+    ("set-cookie", ""),
+    (":method", "CONNECT"),
+    (":method", "DELETE"),
+    (":method", "GET"),
+    (":method", "HEAD"),
+    (":method", "OPTIONS"),
+    (":method", "POST"),
+    (":method", "PUT"),
+    (":scheme", "http"),
+    (":scheme", "https"),
+    (":status", "103"),
+    (":status", "200"),
+    (":status", "304"),
+    (":status", "404"),
+    (":status", "503"),
+    ("accept", "*/*"),
+    ("accept", "application/dns-message"),
+    ("accept-encoding", "gzip, deflate, br"),
+    ("accept-ranges", "bytes"),
+    ("access-control-allow-headers", "cache-control, content-type"),
+    ("access-control-allow-headers", "content-type"),
+    ("access-control-allow-origin", "*"),
+    ("cache-control", "max-age=0"),
+    ("cache-control", "max-age=2592000"),
+    ("cache-control", "max-age=604800"),
+    ("cache-control", "no-cache"),
+    ("cache-control", "no-store"),
+    ("cache-control", "public, max-age=31536000"),
+    ("content-encoding", "br"),
+    ("content-encoding", "gzip"),
+    ("content-type", "application/dns-message"),
+    ("content-type", "application/javascript"),
+    ("content-type", "application/json"),
+    ("content-type", "application/x-www-form-urlencoded"),
+    ("content-type", "image/gif"),
+    ("content-type", "image/jpeg"),
+    ("content-type", "image/png"),
+    ("content-type", "text/css"),
+    ("content-type", "text/html; charset=utf-8"),
+    ("content-type", "text/plain"),
+    ("content-type", "text/plain;charset=utf-8"),
+    ("range", "bytes=0-"),
+    ("strict-transport-security", "max-age=31536000"),
+    ("strict-transport-security", "max-age=31536000; includesubdomains; preload"),
+    ("strict-transport-security", "max-age=31536000; includesubdomains"),
+    ("vary", "accept-encoding"),
+    ("vary", "origin"),
+    (":status", "100"),
+    (":status", "204"),
+    (":status", "206"),
+    (":status", "302"),
+    (":status", "400"),
+    (":status", "403"),
+    (":status", "421"),
+    (":status", "425"),
+    (":status", "500"),
+    ("accept-language", ""),
+    ("access-control-allow-credentials", "FALSE"),
+    ("access-control-allow-credentials", "TRUE"),
+    ("access-control-allow-headers", "*"),
+    ("access-control-allow-methods", "get"),
+    ("access-control-allow-methods", "get, post, options"),
+    ("access-control-allow-methods", "options"),
+    ("access-control-expose-headers", "content-length"),
+    ("access-control-request-headers", "content-type"),
+    ("access-control-request-method", "get"),
+    ("access-control-request-method", "post"),
+    ("alt-svc", "clear"),
+    ("authorization", ""),
+    ("content-security-policy", "script-src 'none'; object-src 'none'; base-uri 'none'"),
+    ("early-data", "1"),
+    ("expect-ct", ""),
+    ("forwarded", ""),
+    ("if-range", ""),
+    ("origin", ""),
+    ("purpose", "prefetch"),
+    ("server", ""),
+    ("timing-allow-origin", "*"),
+    ("upgrade-insecure-requests", "1"),
+    ("user-agent", ""),
+    ("x-content-type-options", "nosniff"),
+    ("x-frame-options", "deny"),
+    ("x-frame-options", "sameorigin"),
+    ("x-xss-protection", "1; mode=block"),
+    (":status", "502"),
 ];
 
-/// Pre-built compile-time [`HeaderName`] LUT for non-pseudo RFC 9204 static table entries.
 static STATIC_HEADER_NAMES: [Option<HeaderName>; 99] = {
     use std::mem::MaybeUninit;
     let mut arr: [MaybeUninit<Option<HeaderName>>; 99] = [const { MaybeUninit::uninit() }; 99];
@@ -140,7 +132,6 @@ static STATIC_HEADER_NAMES: [Option<HeaderName>; 99] = {
     }
 };
 
-/// Pre-built compile-time [`HeaderValue`] LUT for all 99 RFC 9204 static table entries.
 static STATIC_HEADER_VALUES: [HeaderValue; 99] = {
     use std::mem::MaybeUninit;
     let mut arr: [MaybeUninit<HeaderValue>; 99] = [const { MaybeUninit::uninit() }; 99];
@@ -153,7 +144,6 @@ static STATIC_HEADER_VALUES: [HeaderValue; 99] = {
     unsafe { std::mem::transmute::<[MaybeUninit<HeaderValue>; 99], [HeaderValue; 99]>(arr) }
 };
 
-/// Encodes a variable-length integer (RFC 9000 Section 16).
 #[inline]
 pub fn encode_varint(val: u64, dst: &mut BytesMut) {
     if val < 64 {
@@ -167,40 +157,28 @@ pub fn encode_varint(val: u64, dst: &mut BytesMut) {
     }
 }
 
-/// Decodes a variable-length integer (RFC 9000 Section 16).
 #[inline]
-pub fn decode_varint(buf: &mut BytesMut) -> Option<u64> {
-    if buf.is_empty() {
-        return None;
-    }
-    let first = buf[0];
+fn decode_varint_slice(slice: &[u8]) -> Option<(u64, usize)> {
+    let &first = slice.first()?;
     let prefix = first >> 6;
-    let len = 1 << prefix;
-    if buf.len() < len {
+    let len = 1usize << prefix;
+    if slice.len() < len {
         return None;
     }
-    match prefix {
-        0 => {
-            buf.advance(1);
-            Some(first as u64)
-        }
-        1 => {
-            let v = buf.get_u16();
-            Some((v & 0x3fff) as u64)
-        }
-        2 => {
-            let v = buf.get_u32();
-            Some((v & 0x3fff_ffff) as u64)
-        }
-        3 => {
-            let v = buf.get_u64();
-            Some(v & 0x3fff_ffff_ffff_ffff)
-        }
-        _ => unreachable!(),
+    let mut val = (first & 0x3f) as u64;
+    for &b in &slice[1..len] {
+        val = (val << 8) | (b as u64);
     }
+    Some((val, len))
 }
 
-/// Encodes an integer with an N-bit prefix (RFC 7541 / RFC 9204 Section 4.1.1).
+#[inline]
+pub fn decode_varint(buf: &mut BytesMut) -> Option<u64> {
+    let (val, len) = decode_varint_slice(buf)?;
+    buf.advance(len);
+    Some(val)
+}
+
 #[inline]
 pub fn encode_prefixed_int(val: u64, prefix_bits: u8, prefix_mask: u8, dst: &mut BytesMut) {
     let max_prefix = (1u64 << prefix_bits) - 1;
@@ -217,7 +195,6 @@ pub fn encode_prefixed_int(val: u64, prefix_bits: u8, prefix_mask: u8, dst: &mut
     }
 }
 
-/// Decodes an integer with an N-bit prefix.
 #[inline]
 pub fn decode_prefixed_int(slice: &[u8], prefix_bits: u8) -> Option<(u64, usize)> {
     if slice.is_empty() || !(1..=8).contains(&prefix_bits) {
@@ -251,14 +228,12 @@ pub fn decode_prefixed_int(slice: &[u8], prefix_bits: u8) -> Option<(u64, usize)
     None
 }
 
-/// Encodes a raw string literal with a 7-bit prefix.
 #[inline]
 pub fn encode_string_literal(bytes: &[u8], dst: &mut BytesMut) {
     encode_prefixed_int(bytes.len() as u64, 7, 0x00, dst);
     dst.put_slice(bytes);
 }
 
-/// Decodes a string literal (RFC 9204 Section 4.1.2) into raw bytes with an N-bit length prefix.
 #[inline]
 fn decode_string_literal_bytes(slice: &[u8], prefix_bits: u8) -> Option<(Cow<'_, [u8]>, usize)> {
     if slice.is_empty() || prefix_bits >= 8 {
@@ -272,34 +247,22 @@ fn decode_string_literal_bytes(slice: &[u8], prefix_bits: u8) -> Option<(Cow<'_,
     Some((Cow::Borrowed(data), end))
 }
 
-/// Wire frame types for UDP gRPC streaming.
 #[derive(Debug, Clone)]
 pub enum UdpFrame {
-    /// RFC 9114 DATA frame (Type 0x00).
     Data(Bytes),
-    /// RFC 9114 HEADERS frame (Type 0x01).
     Headers(Bytes),
-    /// RFC 9114 SETTINGS frame (Type 0x04).
     Settings(Vec<(u64, u64)>),
-    /// Other frame.
     Other(u64, Bytes),
 }
 
-/// Decodes the next HTTP/3 frame from the buffer.
 pub fn decode_udp_frame(buf: &mut BytesMut) -> Result<Option<UdpFrame>, GrpcOutcome> {
-    if buf.is_empty() {
+    let Some((frame_type, type_len)) = decode_varint_slice(buf) else {
         return Ok(None);
-    }
-    let mut peek = buf.clone();
-    let frame_type = match decode_varint(&mut peek) {
-        Some(t) => t,
-        None => return Ok(None),
     };
-    let length = match decode_varint(&mut peek) {
-        Some(l) => l,
-        None => return Ok(None),
+    let Some((length, len_len)) = decode_varint_slice(&buf[type_len..]) else {
+        return Ok(None);
     };
-    let header_len = buf.len() - peek.len();
+    let header_len = type_len + len_len;
     let Ok(payload_len) = usize::try_from(length) else {
         return Err(GrpcOutcome::Protocol(
             "HTTP/3 gRPC frame payload length exceeds address space".into(),
@@ -320,14 +283,15 @@ pub fn decode_udp_frame(buf: &mut BytesMut) -> Result<Option<UdpFrame>, GrpcOutc
         0x00 => UdpFrame::Data(payload),
         0x01 => UdpFrame::Headers(payload),
         0x04 => {
-            let mut p = BytesMut::from(&payload[..]);
+            let mut rem = &payload[..];
             let mut settings = Vec::new();
-            while !p.is_empty() {
-                if let (Some(id), Some(val)) = (decode_varint(&mut p), decode_varint(&mut p)) {
-                    settings.push((id, val));
-                } else {
+            while let Some((id, id_len)) = decode_varint_slice(rem) {
+                rem = &rem[id_len..];
+                let Some((val, val_len)) = decode_varint_slice(rem) else {
                     break;
-                }
+                };
+                rem = &rem[val_len..];
+                settings.push((id, val));
             }
             UdpFrame::Settings(settings)
         }
@@ -336,7 +300,6 @@ pub fn decode_udp_frame(buf: &mut BytesMut) -> Result<Option<UdpFrame>, GrpcOutc
     Ok(Some(frame))
 }
 
-/// Encodes a UDP frame into the destination buffer.
 pub fn encode_udp_frame(frame: &UdpFrame, dst: &mut BytesMut) {
     match frame {
         UdpFrame::Data(payload) => {
@@ -367,7 +330,6 @@ pub fn encode_udp_frame(frame: &UdpFrame, dst: &mut BytesMut) {
     }
 }
 
-/// Compile-time 63-bit FNV-1a hashes for all 99 gRPC UDP static table header names.
 const STATIC_TABLE_KEYS: [u64; 99] = {
     let mut keys = [0u64; 99];
     let mut i = 0;
@@ -378,7 +340,6 @@ const STATIC_TABLE_KEYS: [u64; 99] = {
     keys
 };
 
-/// Compile-time gRPC well-known header presence bits for all 99 QPACK static table entries.
 const STATIC_TABLE_BITS: [u32; 99] = {
     let mut bits = [0u32; 99];
     let mut i = 0;
@@ -412,7 +373,6 @@ const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host")
 const FORWARDED: HeaderName = HeaderName::from_static("forwarded");
 const PROTO_HTTPS_VAL: HeaderValue = HeaderValue::from_static("https");
 
-/// Network address bundle for 1-pass proxy forwarding enrichment during gRPC UDP QPACK decode.
 #[derive(Debug, Clone, Copy)]
 pub struct GrpcUdpForwardingAddrs {
     pub peer_ip: u128,
@@ -420,22 +380,18 @@ pub struct GrpcUdpForwardingAddrs {
     pub local_port_be: u16,
 }
 
-/// Parameters for 1-pass QPACK ingress decoding with Bit-63 `x-request-id` seeding
-/// and optional proxy forwarding header injection (`x-forwarded-*`, `x-real-ip`, `forwarded`).
 #[derive(Debug, Clone)]
 pub struct GrpcUdpIngressEnrich {
     pub request_id: HeaderValue,
     pub forwarding: Option<GrpcUdpForwardingAddrs>,
 }
 
-/// Decoded request or response headers from QPACK field section directly into [`HeaderWorkspace`].
 #[derive(Debug)]
 pub struct DecodedHeaders {
     pub method: Option<Method>,
     pub uri: Option<Uri>,
     pub status: Option<StatusCode>,
     pub headers: HeaderWorkspace,
-    /// Lossless 5-bit pseudo-header order code.
     pub pseudo_order: u8,
 }
 
@@ -452,14 +408,10 @@ impl Default for DecodedHeaders {
     }
 }
 
-/// Decodes QPACK encoded headers directly into [`HeaderWorkspace`].
 pub fn decode_qpack(slice: &[u8]) -> Result<DecodedHeaders, GrpcOutcome> {
     decode_qpack_internal(slice, None)
 }
 
-/// Single-pass ingress QPACK decode pre-seeding `x-request-id` (Bit-63 bypass) and proxy
-/// forwarding headers (`x-forwarded-*`, `x-real-ip`, `forwarded`) while skipping spoofed client
-/// forwarding headers and RFC 9114/9113 hop-by-hop headers.
 pub fn decode_qpack_ingress(
     slice: &[u8],
     enrich: GrpcUdpIngressEnrich,
@@ -476,7 +428,6 @@ fn decode_qpack_internal(
             "QPACK field section too short for prefix".into(),
         ));
     }
-    // 1. Skip Required Insert Count (RIC) & Base
     let (_ric, ric_consumed) = decode_prefixed_int(slice, 8)
         .ok_or_else(|| GrpcOutcome::Internal("malformed QPACK RIC".into()))?;
     slice = &slice[ric_consumed..];
@@ -537,11 +488,9 @@ fn decode_qpack_internal(
     let mut pseudo_seq = [0u8; 4];
     let mut pseudo_seq_len = 0usize;
 
-    // 2. Process field lines
     while !slice.is_empty() {
         let first = slice[0];
         if (first & 0x80) != 0 {
-            // Indexed Field Line (RFC 9204 §4.5.2)
             let is_static = (first & 0x40) != 0;
             let (idx, consumed) = decode_prefixed_int(slice, 6)
                 .ok_or_else(|| GrpcOutcome::Internal("malformed QPACK index".into()))?;
@@ -569,7 +518,6 @@ fn decode_qpack_internal(
                 )?;
             }
         } else if (first & 0x40) != 0 {
-            // Literal Field Line with Name Reference (RFC 9204 §4.5.4)
             let is_static = (first & 0x10) != 0;
             let (name_idx, consumed) = decode_prefixed_int(slice, 4)
                 .ok_or_else(|| GrpcOutcome::Internal("malformed QPACK name index".into()))?;
@@ -601,7 +549,6 @@ fn decode_qpack_internal(
                 )?;
             }
         } else if (first & 0x20) != 0 {
-            // Literal Field Line with Literal Name (RFC 9204 §4.5.6)
             let (name, name_consumed) = decode_string_literal_bytes(slice, 3)
                 .ok_or_else(|| GrpcOutcome::Internal("malformed QPACK literal name".into()))?;
             slice = &slice[name_consumed..];
@@ -627,7 +574,6 @@ fn decode_qpack_internal(
                 &mut raw_scheme,
             )?;
         } else {
-            // Unhandled or reserved QPACK instruction
             break;
         }
     }
@@ -885,24 +831,18 @@ fn apply_header_pair_bytes(
     Ok(())
 }
 
-/// Encodes QPACK response headers directly from [`HeaderWorkspace`] into the destination buffer.
 pub fn encode_qpack_response(status: StatusCode, headers: &HeaderWorkspace, dst: &mut BytesMut) {
-    // 1. Required Insert Count (RIC) = 0, Base = 0
     dst.put_u8(0x00);
     dst.put_u8(0x00);
 
-    // 2. Encode :status
     if status == StatusCode::OK {
-        // Static table index 25: ":status", "200"
         dst.put_u8(0xc0 | 25);
     } else {
-        // Literal status
-        encode_prefixed_int(24, 4, 0x50, dst); // Name reference index 24 (:status)
+        encode_prefixed_int(24, 4, 0x50, dst);
         let s_str = status.as_str();
         encode_string_literal(s_str.as_bytes(), dst);
     }
 
-    // 3. Encode additional headers (e.g. content-type, grpc-status, grpc-message)
     for (name, val) in headers.iter() {
         let name_str = name.as_str();
         encode_prefixed_int(name_str.len() as u64, 3, 0x20, dst);
@@ -911,18 +851,15 @@ pub fn encode_qpack_response(status: StatusCode, headers: &HeaderWorkspace, dst:
     }
 }
 
-/// Encodes QPACK request headers directly from [`HeaderWorkspace`] into the destination buffer (RFC 9204).
 pub fn encode_qpack_request(
     method: &Method,
     uri: &Uri,
     headers: &HeaderWorkspace,
     dst: &mut BytesMut,
 ) {
-    // 1. Field Section Prefix: RIC = 0, Base = 0
     dst.put_u8(0x00);
     dst.put_u8(0x00);
 
-    // 2. :method
     let method_idx = match *method {
         Method::POST => Some(20),
         Method::GET => Some(17),
@@ -937,7 +874,6 @@ pub fn encode_qpack_request(
         encode_string_literal(method.as_str().as_bytes(), dst);
     }
 
-    // 3. :scheme
     let scheme = uri.scheme_str().unwrap_or("https");
     if scheme == "https" {
         encode_prefixed_int(23, 6, 0xc0, dst);
@@ -948,7 +884,6 @@ pub fn encode_qpack_request(
         encode_string_literal(scheme.as_bytes(), dst);
     }
 
-    // 4. :path
     let path = uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/");
     if path == "/" {
         encode_prefixed_int(1, 6, 0xc0, dst);
@@ -957,7 +892,6 @@ pub fn encode_qpack_request(
         encode_string_literal(path.as_bytes(), dst);
     }
 
-    // 5. :authority
     let mask = headers.proto_mask();
     let check_host = crate::wire::grpc_has_bit(mask, crate::wire::GRPC_BIT_HOST);
     if let Some(auth) = uri.authority() {
@@ -972,7 +906,6 @@ pub fn encode_qpack_request(
         encode_string_literal(host.as_bytes(), dst);
     }
 
-    // 6. Additional headers (content-type, te, grpc-timeout, etc.)
     for (name, val) in headers.iter() {
         if check_host && name == http::header::HOST {
             continue;
@@ -989,15 +922,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_decode_qpack_ingress_single_pass_enrichment_and_anti_spoof() {
+    fn decode_ingress() {
         let mut buf = BytesMut::new();
         buf.put_u8(0x00);
         buf.put_u8(0x00);
-        encode_prefixed_int(20, 6, 0xc0, &mut buf); // :method: POST
-        encode_prefixed_int(23, 6, 0xc0, &mut buf); // :scheme: https
-        encode_prefixed_int(0, 4, 0x50, &mut buf); // :authority
+        encode_prefixed_int(20, 6, 0xc0, &mut buf);
+        encode_prefixed_int(23, 6, 0xc0, &mut buf);
+        encode_prefixed_int(0, 4, 0x50, &mut buf);
         encode_string_literal(b"udp-grpc.internal", &mut buf);
-        encode_prefixed_int(1, 4, 0x50, &mut buf); // :path
+        encode_prefixed_int(1, 4, 0x50, &mut buf);
         encode_string_literal(b"/pkg.Svc/Call", &mut buf);
 
         let push_lit = |dst: &mut BytesMut, k: &[u8], v: &[u8]| {
@@ -1046,7 +979,7 @@ mod tests {
     }
 
     #[test]
-    fn test_udp_qpack_prefixed_int_bounds_and_static_lut() {
+    fn prefixed_int_and_static_table() {
         assert_eq!(decode_prefixed_int(&[0xff, 0x00], 8), Some((255, 2)));
         assert_eq!(decode_prefixed_int(&[0xfe], 8), Some((254, 1)));
         assert_eq!(decode_prefixed_int(&[0x00], 0), None);

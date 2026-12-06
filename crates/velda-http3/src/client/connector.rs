@@ -1,9 +1,3 @@
-//! Upstream HTTP/3 Client Multiplexed Connection & Request Forwarding (RFC 9114).
-//!
-//! Provides [`Http3Client`], an asynchronous, persistent QUIC / HTTP/3 client connection
-//! capable of multiplexing concurrent bidirectional request-response streams over a single
-//! QUIC connection without Head-of-Line blocking.
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -19,7 +13,6 @@ use crate::config::Http3Config;
 use crate::outcome::Http3Outcome;
 use crate::proto::frame::{Http3Frame, encode_frame, encode_varint, settings_id, stream_type};
 
-/// Upstream HTTP/3 progressive request chunk streaming handle.
 #[derive(Clone)]
 pub struct Http3StreamSender {
     pub(crate) stream_id: quinn_proto::StreamId,
@@ -27,19 +20,11 @@ pub struct Http3StreamSender {
 }
 
 impl Http3StreamSender {
-    /// Progressively sends a chunk of request DATA frame to the upstream HTTP/3 stream.
-    ///
-    /// Employs an opportunistic non-blocking fast-path (`try_send`) to dispatch into the
-    /// internal command channel without parking the Tokio task when capacity is available,
-    /// falling back to asynchronous `.send().await` only under channel backpressure.
     #[inline]
     pub async fn send_chunk(&self, chunk: bytes::Bytes) -> Result<(), Http3Outcome> {
         self.send_chunk_fin(chunk, false).await
     }
 
-    /// Progressively sends a chunk of request DATA frame and optionally marks stream FIN.
-    ///
-    /// Eliminates an extra command roundtrip when the final chunk payload is already known.
     #[inline]
     pub async fn send_chunk_fin(
         &self,
@@ -62,17 +47,12 @@ impl Http3StreamSender {
         }
     }
 
-    /// Finishes the upstream HTTP/3 request stream (emits FIN bit).
     #[inline]
     pub async fn finish(&self) -> Result<(), Http3Outcome> {
         self.send_chunk_fin(bytes::Bytes::new(), true).await
     }
 }
 
-/// An active, persistent multiplexed HTTP/3 upstream client connection.
-///
-/// Can be cheaply cloned and shared across Tokio tasks to dispatch concurrent
-/// requests onto the same underlying QUIC connection without Head-of-Line blocking.
 #[derive(Clone)]
 pub struct Http3Client {
     command_tx: mpsc::Sender<ClientCommand>,
@@ -81,10 +61,6 @@ pub struct Http3Client {
 }
 
 impl Http3Client {
-    /// Dispatches an owned [`L7Request`] over a new multiplexed bidirectional stream on this connection.
-    ///
-    /// Consumes `req` with **ZERO cloning and ZERO heap boxing**, transferring ownership
-    /// directly to the background QUIC connection driver loop.
     pub async fn send_request(&self, req: L7Request) -> Result<L7Response, Http3Outcome> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.command_tx
@@ -98,8 +74,6 @@ impl Http3Client {
         reply_rx.await.map_err(|_| Http3Outcome::ConnectionClosed)?
     }
 
-    /// Dispatches an owned [`L7Request`] over a new multiplexed bidirectional stream, returning
-    /// a progressive streaming response handle [`Http3StreamResponse`].
     pub async fn send_stream_request(
         &self,
         req: L7Request,
@@ -116,11 +90,6 @@ impl Http3Client {
         reply_rx.await.map_err(|_| Http3Outcome::ConnectionClosed)?
     }
 
-    /// Initiates a progressive bidirectional stream on this HTTP/3 connection.
-    /// Initiates a progressive bidirectional stream with optional initial payload on this HTTP/3 connection.
-    ///
-    /// When `initial_chunk` is present, encodes HEADERS and DATA frame into the initial stream flight,
-    /// eliminating cross-thread channel roundtrips and enabling zero-RTT payload forwarding.
     pub async fn open_stream(
         &self,
         method: http::Method,
@@ -151,37 +120,24 @@ impl Http3Client {
         reply_rx.await.map_err(|_| Http3Outcome::ConnectionClosed)?
     }
 
-    /// Returns the target physical `(ip: u128, port_be: u16)` of this client connection.
     #[inline]
     pub fn target(&self) -> (u128, u16) {
         (self.target_ip, self.target_port_be)
     }
 
-    /// Returns `true` if the background driver loop has terminated or connection closed.
     #[inline]
     pub fn is_closed(&self) -> bool {
         self.command_tx.is_closed()
     }
 
-    /// Gracefully closes the underlying QUIC connection.
     pub async fn close(&self) {
         let _ = self.command_tx.send(ClientCommand::Close).await;
     }
 }
 
-/// Configures tuned kernel buffers and opportunistic acceleration flags on an egress UDP socket.
-///
-/// Implements safe memory budgeting (clamped between 256KB and 2MB) for upstream client connections,
-/// avoiding socket buffer bloat and kernel `udp_mem` exhaustion when managing many concurrent client sockets.
-///
-/// Opportunistically enables Linux kernel UDP acceleration (`SO_RCVBUFFORCE`).
-/// In all cases, failure (e.g. unprivileged container, older kernel) gracefully falls back
-/// to standard unaccelerated socket options without interrupting connection establishment.
 fn tune_udp_socket(sock: &socket2::Socket) {
     let topology = velda_core::hardware::global_hardware_topology();
     let total_ram = topology.memory.total_bytes;
-    // Upstream client socket: conservative buffer allocation (256KB to 2MB)
-    // to prevent socket memory exhaustion when multiplexing multiple client connections.
     let desired_buf = ((total_ram / 1024) as usize).clamp(256 * 1024, 2 * 1024 * 1024);
 
     #[cfg(target_os = "linux")]
@@ -189,10 +145,8 @@ fn tune_udp_socket(sock: &socket2::Socket) {
         use std::os::fd::AsRawFd;
         let fd = sock.as_raw_fd();
 
-        // 1. Opportunistic privileged force-buffers (SO_RCVBUFFORCE / SO_SNDBUFFORCE)
-        // If CAP_NET_ADMIN is present, bypasses sysctl rmem_max / wmem_max constraints.
-        // Otherwise gracefully falls back to standard SO_RCVBUF / SO_SNDBUF (kernel auto-clamps to rmem_max).
         let buf_size_c = desired_buf as libc::c_int;
+        // SAFETY: fd is a valid open socket owned by sock; buf_size_c is a valid c_int with matching socklen_t.
         unsafe {
             let ret_rcv = libc::setsockopt(
                 fd,
@@ -216,9 +170,6 @@ fn tune_udp_socket(sock: &socket2::Socket) {
                 let _ = sock.set_send_buffer_size(desired_buf);
             }
         }
-
-        // Note: UDP_GRO requires recvmsg with UDP_GRO cmsg segment size parsing to demux packets.
-        // Plain recvfrom receives coalesced blobs which breaks QUIC datagram boundaries.
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -228,8 +179,6 @@ fn tune_udp_socket(sock: &socket2::Socket) {
     }
 }
 
-/// Establishes a persistent, multiplexed HTTP/3 client connection to the target backend endpoint
-/// using explicit QUIC [`ClientConfig`].
 pub async fn connect(
     target_ip: u128,
     target_port_be: u16,
@@ -245,7 +194,6 @@ pub async fn connect(
         std::net::SocketAddr::V6(velda_core::lut::ip::v6itoaddr(target_ip, target_port_be))
     };
 
-    // 1. Bind local UDP egress socket with tuned kernel buffers and graceful acceleration
     let domain = if is_v4 {
         socket2::Domain::IPV4
     } else {
@@ -261,26 +209,23 @@ pub async fn connect(
         "[::]:0".parse().unwrap()
     };
     sock.bind(&bind_addr.into()).map_err(Http3Outcome::Io)?;
-    // RFC 9114 client acceleration: connect UDP socket to upstream target endpoint
-    // to enable Linux kernel 4-tuple route caching and eliminate routing lookups per datagram.
     let _ = sock.connect(&target.into());
     let std_socket: std::net::UdpSocket = sock.into();
     let socket = Arc::new(UdpSocket::from_std(std_socket).map_err(Http3Outcome::Io)?);
 
-    // 2. Build QUIC client endpoint and config
     let endpoint_config = Arc::new(EndpointConfig::default());
     let mut endpoint = Endpoint::new(endpoint_config, None, false, None);
 
     client_cfg.transport_config(Arc::new(config.build_transport_config()));
     let now = Instant::now();
-    let (handle, mut conn) = endpoint
+    let (_, mut conn) = endpoint
         .connect(now, client_cfg, target, server_name)
         .map_err(|e| Http3Outcome::H3(format!("Failed to initiate connect to {target}: {e}")))?;
 
     let mut transmit_buf = Vec::with_capacity(65535);
     let mut socket_recv_buf = vec![0u8; 65535];
+    let mut resp_buf = Vec::new();
 
-    // 3. Drive QUIC handshake loop to completion
     let handshake_start = Instant::now();
     let handshake_timeout = Duration::from_millis(config.idle_timeout_ms.max(5000));
 
@@ -291,7 +236,6 @@ pub async fn connect(
             )));
         }
 
-        // Drain pending transmits
         transmit_buf.clear();
         while let Some(transmit) = conn.poll_transmit(Instant::now(), 1, &mut transmit_buf) {
             if transmit.size > 0 {
@@ -307,7 +251,7 @@ pub async fn connect(
                 let (len, from_addr) = res.map_err(Http3Outcome::Io)?;
                 let now = Instant::now();
                 let payload = BytesMut::from(&socket_recv_buf[..len]);
-                let mut resp_buf = Vec::new();
+                resp_buf.clear();
                 if let Some(quinn_proto::DatagramEvent::ConnectionEvent(_, ce)) =
                     endpoint.handle(now, from_addr, None, None, payload, &mut resp_buf)
                 {
@@ -324,7 +268,6 @@ pub async fn connect(
             }
         }
 
-        // Poll connection events during handshake to catch connection failure fast
         while let Some(event) = conn.poll() {
             if let Event::ConnectionLost { reason } = event {
                 return Err(Http3Outcome::H3(format!(
@@ -338,10 +281,8 @@ pub async fn connect(
         return Err(Http3Outcome::ConnectionClosed);
     }
 
-    // 4. RFC 9114 Section 6.2.1: Open client unidirectional Control Stream and transmit mandatory SETTINGS frame.
     if let Some(ctrl_stream_id) = conn.streams().open(Dir::Uni) {
         let mut ctrl_buf = BytesMut::new();
-        // Stream Type 0x00 = Control Stream
         encode_varint(stream_type::CONTROL, &mut ctrl_buf);
         let settings = vec![
             (
@@ -357,7 +298,6 @@ pub async fn connect(
         encode_frame(&Http3Frame::Settings(settings), &mut ctrl_buf);
         let _ = conn.send_stream(ctrl_stream_id).write(&ctrl_buf);
 
-        // Flush initial control stream packet
         transmit_buf.clear();
         while let Some(transmit) = conn.poll_transmit(Instant::now(), 1, &mut transmit_buf) {
             if transmit.size > 0 {
@@ -369,13 +309,11 @@ pub async fn connect(
         }
     }
 
-    // 5. Spawn background connection driver task on `driver_runtime` (or current runtime)
     let (command_tx, command_rx) = mpsc::channel(4096);
     let driver = run_client_driver(
         socket,
         endpoint,
         conn,
-        handle,
         command_rx,
         command_tx.clone(),
         config.max_body_size,
@@ -395,7 +333,6 @@ pub async fn connect(
 
 pub use super::header::{resolve_sni, strip_port};
 
-/// Builds default QUIC client configuration for HTTP/3 upstream.
 pub fn default_client_config() -> Result<ClientConfig, Http3Outcome> {
     let rustls_client = velda_tls::client::build_insecure_tls13_client_config(vec![b"h3".to_vec()]);
     velda_tls::client::build_quic_client_config(rustls_client)

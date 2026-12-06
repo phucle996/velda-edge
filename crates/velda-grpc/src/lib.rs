@@ -1,12 +1,3 @@
-//! Dedicated high-performance gRPC protocol engine for the Velda Edge Data Plane.
-//!
-//! Protocols & Subsystems:
-//! - `tcp/`: Dedicated gRPC over TCP (HTTP/2 transport): server, client, pipe.
-//! - `udp/`: Dedicated gRPC over UDP (QUIC transport): server, client, pipe, wire.
-//! - `frame`: 5-byte Length-Prefixed Message (LPM) encoder and decoder.
-//! - `status`: Canonical gRPC status codes and trailers formatting.
-//! - `wire`: Standard gRPC header constants and pseudo-header names.
-
 pub mod config;
 pub mod frame;
 pub mod outcome;
@@ -16,7 +7,6 @@ pub mod tcp;
 pub mod udp;
 pub mod wire;
 
-// Common types, framing, config, outcome, status, and wire namespaces
 pub use config::GrpcConfig;
 pub use frame::{GrpcFrame, decode_grpc_frame, encode_grpc_frame};
 pub use outcome::GrpcOutcome;

@@ -1,12 +1,3 @@
-//! MySQL Shadow Worker micro-quota synchronization loop (`sync.rs`).
-//!
-//! ```text
-//!   Shadow Init: ensure_table() -> CREATE SCHEMA velda / TABLE velda.velda_openai_token_quota
-//!         │
-//!         ▼ Notify / Interval / Shutdown:
-//!     scan SharedUsageArena slots -> client::flush_batch()
-//! ```
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -22,7 +13,6 @@ use crate::post_response::openai_token_quota::providers::mysql::{
     client::flush_batch, schema::ensure_table,
 };
 
-/// Runs the cooperative MySQL micro-quota sync loop inside the Shadow Worker until shutdown.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_quota_sync(
     plugin_id: String,

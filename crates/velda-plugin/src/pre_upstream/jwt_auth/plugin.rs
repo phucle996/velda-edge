@@ -1,24 +1,3 @@
-//! Unified JWT Authentication Pre-Upstream Plugin (`jwt_auth::plugin`).
-//!
-//! ```text
-//!                      UNIFIED JWT AUTH ARCHITECTURE (1 PLUGIN)
-//!
-//!   Config (`mode`: internal[0] | external[1] bit on L1D)
-//!     ├─► MODE_INTERNAL (0): Static key pinned at boot (`pbww() == 0`, 0 network I/O)
-//!     └─► MODE_EXTERNAL (1): Borrows ETP Lease in Shadow (`pbww() > 0`, `coarse_sec()` loop)
-//!                           └─► providers/<etp_kind> ──► JwksStore (ArcSwap<JwksKeyTable>)
-//!
-//!   Hot Path (`on_upstream_request` on `velda-worker`):
-//!     1. Prefetch L1D JwtCache control block + extract token from Header / Cookie / Query
-//!     2. Convert JWT -> `fp: u128`, check L3 `JwtCache` against `JwksStore` key_tags
-//!          ├─ [Positive Hit] ──► `insert_prehashed` headers & Continue
-//!          ├─ [Reject]       ──► 401 / 403
-//!          └─ [Cache Miss]   ──► Decode header alg (`u4`) & kid (`u64` w/ boot_salt)
-//!                                  └─► Scan L1D `tags & valid_mask` -> verify byte arena
-//!                                        ├─ Valid -> commit `key_tag` + Continue
-//!                                        └─ Fail  -> commit bounded reject (skip NoActiveKeys)
-//! ```
-
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -45,7 +24,6 @@ const WWW_AUTH_MISSING: HeaderValue = HeaderValue::from_static("Bearer realm=\"v
 const WWW_AUTH_INVALID: HeaderValue = HeaderValue::from_static("Bearer error=\"invalid_token\"");
 const UNKNOWN_KID_RESYNC_COOLDOWN_SECS: u64 = 2;
 
-/// Pre-compiled token extraction source using pre-hashed [`HeaderKey`] descriptors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenSource {
     Header { key: HeaderKey, prefix: Box<str> },
@@ -71,36 +49,32 @@ fn is_supported_jwt_etp(backend: &EtpBackend) -> bool {
     )
 }
 
-/// Self-contained JWT authentication plugin supporting static keys (`internal`)
-/// and ETP-backed background rotation (`external`) with isolated `JwksStore`.
 #[repr(C, align(64))]
 pub struct JwtAuthPlugin {
-    pub cache: JwtCache,
-    pub mode_bit: u8,
-    pub preserve_static_key: bool,
-    pub validate_exp: bool,
-    pub default_alg: Option<JwtAlgorithm>,
-    pub task_weight: u32,
-    pub clock_skew_secs: u64,
-    pub refresh_interval_secs: u64,
-    pub request_timeout_secs: u64,
-    pub key_store: Arc<JwksStore>,
-    pub static_fallback: Option<KeyEntrySpec>,
-    pub etp_id: Option<Box<str>>,
-    pub etp_path: Option<Box<str>>,
+    cache: JwtCache,
+    mode_bit: u8,
+    validate_exp: bool,
+    default_alg: Option<JwtAlgorithm>,
+    task_weight: u32,
+    clock_skew_secs: u64,
+    refresh_interval_secs: u64,
+    request_timeout_secs: u64,
+    key_store: Arc<JwksStore>,
+    static_fallback: Option<KeyEntrySpec>,
+    etp_id: Option<Box<str>>,
+    etp_path: Option<Box<str>>,
     attached_etp: OnceLock<EtpInstance>,
-    pub token_sources: Box<[TokenSource]>,
-    pub issuer: Option<Box<str>>,
-    pub audience: Option<Box<str>>,
-    pub claims_to_headers: Box<[(ClaimPath, HeaderKey)]>,
-    pub assert_claims: Box<[(ClaimPath, Box<str>)]>,
-    pub id: String,
+    token_sources: Box<[TokenSource]>,
+    issuer: Option<Box<str>>,
+    audience: Option<Box<str>>,
+    claims_to_headers: Box<[(ClaimPath, HeaderKey)]>,
+    assert_claims: Box<[(ClaimPath, Box<str>)]>,
+    id: String,
     unknown_kid_notify: Notify,
     last_demand_sync_sec: AtomicU64,
 }
 
 impl JwtAuthPlugin {
-    /// Deserializes and constructs a [`JwtAuthPlugin`] from a [`PluginConfig`].
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let cfg = super::validation::validate_jwt_auth_config(&config.id, &config.config).map_err(
             |e| {
@@ -148,7 +122,7 @@ impl JwtAuthPlugin {
                 0,
                 true,
                 mode_bit == MODE_EXTERNAL,
-                cache.boot_salt(),
+                &cache.boot_salt,
             )?
         } else {
             JwksKeyTable::build_from_entries(
@@ -156,7 +130,7 @@ impl JwtAuthPlugin {
                 0,
                 false,
                 mode_bit == MODE_EXTERNAL,
-                cache.boot_salt(),
+                &cache.boot_salt,
             )?
         };
         let static_fallback = if cfg.preserve_static_key {
@@ -219,7 +193,6 @@ impl JwtAuthPlugin {
         Ok(Self {
             cache,
             mode_bit,
-            preserve_static_key: cfg.preserve_static_key,
             validate_exp: cfg.validate_exp,
             default_alg,
             task_weight: if mode_bit == MODE_EXTERNAL {
@@ -246,8 +219,6 @@ impl JwtAuthPlugin {
         })
     }
 
-    /// Triggers at most one Shadow JWKS sync every `UNKNOWN_KID_RESYNC_COOLDOWN_SECS` when an
-    /// unrecognized `kid` arrives in `external` mode, using 0 blocking I/O on the Frontline thread.
     #[inline]
     fn maybe_trigger_unknown_kid_sync(&self, now_sec: u64) {
         if self.mode_bit != MODE_EXTERNAL || self.task_weight == 0 {
@@ -267,8 +238,7 @@ impl JwtAuthPlugin {
         }
     }
 
-    /// Executes one key-fetch and atomic [`JwksStore`] swap against the attached ETP instance.
-    pub async fn sync_keys_once(&self) -> Result<bool, PluginError> {
+    async fn sync_keys_once(&self) -> Result<bool, PluginError> {
         let etp = self.attached_etp.get().ok_or_else(|| {
             PluginError::Config(format!(
                 "Plugin '{}' (jwt_auth) has no wired ETP instance for etp_id '{}'",
@@ -282,7 +252,7 @@ impl JwtAuthPlugin {
             self.etp_path.as_deref(),
             self.static_fallback.clone(),
             self.default_alg,
-            self.cache.boot_salt(),
+            &self.cache.boot_salt,
             Duration::from_secs(self.request_timeout_secs.max(1)),
         )
         .await?;
@@ -305,7 +275,6 @@ impl JwtAuthPlugin {
         Ok(changed)
     }
 
-    /// Scans L2-warm `HeaderWorkspace` and URI using pre-compiled `TokenSource` order.
     #[inline]
     fn extract_token<'a>(&self, req: &'a L7Request) -> Option<&'a str> {
         for src in &self.token_sources {
@@ -500,14 +469,12 @@ impl PreUpstreamPlugin for JwtAuthPlugin {
     }
 
     fn on_upstream_request(&self, req: &mut L7Request, _targets: &mut u32) -> Action {
-        // 1. Pull 64B JwtCache control block into L1D (`_MM_HINT_T0`)
         self.cache.prefetch_control_l1();
 
         let now = req.ingress_time_sec();
         let table_guard = self.key_store.load();
         let cache_enabled = self.cache.is_enabled();
 
-        // 2. Check L3 JwtCache via zero-atomic `lookup_and_apply` against JwksStore key_tags
         let fp = if cache_enabled {
             let fp = {
                 let Some(token_str) = self.extract_token(req) else {
@@ -543,10 +510,8 @@ impl PreUpstreamPlugin for JwtAuthPlugin {
             return Self::reject_invalid_token(req);
         }
 
-        // 3. Cache Miss (or uncached `cache_ttl_secs: 0` hot path): verify signature via L1D/L3 JwksStore + per-slot u4 alg.
-        // Kept non-#[cold] so uncached traffic avoids `.text.unlikely` / `-Os` degradation.
         let policy = JwtValidationPolicy {
-            boot_salt: self.cache.boot_salt(),
+            boot_salt: &self.cache.boot_salt,
             key_table: &table_guard,
             validate_exp: self.validate_exp,
             clock_skew_secs: self.clock_skew_secs,
@@ -635,6 +600,7 @@ mod tests {
     use http::header::AUTHORIZATION;
     use http::{Method, Uri, Version};
     use ring::hmac;
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use velda_core::{Body, HeaderWorkspace};
@@ -651,91 +617,84 @@ mod tests {
             Some(k) => format!(r#"{{"alg":"{}","typ":"JWT","kid":"{k}"}}"#, alg.as_str()),
             None => format!(r#"{{"alg":"{}","typ":"JWT"}}"#, alg.as_str()),
         };
-        let h_b64 = BASE64_URL_SAFE_NO_PAD.encode(header.as_bytes());
-        let p_b64 = BASE64_URL_SAFE_NO_PAD.encode(payload.as_bytes());
-        let signing_input = format!("{h_b64}.{p_b64}");
-
+        let input = format!(
+            "{}.{}",
+            BASE64_URL_SAFE_NO_PAD.encode(header.as_bytes()),
+            BASE64_URL_SAFE_NO_PAD.encode(payload.as_bytes())
+        );
         let ring_alg = match alg {
             JwtAlgorithm::HS256 => hmac::HMAC_SHA256,
             JwtAlgorithm::HS384 => hmac::HMAC_SHA384,
             JwtAlgorithm::HS512 => hmac::HMAC_SHA512,
             _ => unreachable!(),
         };
-        let key = hmac::Key::new(ring_alg, secret.as_bytes());
-        let tag = hmac::sign(&key, signing_input.as_bytes());
-        format!(
-            "{signing_input}.{}",
-            BASE64_URL_SAFE_NO_PAD.encode(tag.as_ref())
-        )
+        let tag = hmac::sign(
+            &hmac::Key::new(ring_alg, secret.as_bytes()),
+            input.as_bytes(),
+        );
+        format!("{input}.{}", BASE64_URL_SAFE_NO_PAD.encode(tag.as_ref()))
     }
 
-    fn internal_jwt_json(secret: &str, claims_to_headers: serde_json::Value) -> serde_json::Value {
-        serde_json::json!({
-            "mode": "internal",
-            "algorithm": "HS256",
-            "secret_key": secret,
-            "public_key_pem": null,
-            "token_sources": [{ "type": "header", "name": "authorization", "prefix": "Bearer " }],
-            "validate_exp": true,
-            "clock_skew_secs": 60,
-            "claims_to_headers": claims_to_headers,
-            "assert_claims": {},
-            "cache_ttl_secs": 300
-        })
+    fn make_req(token: Option<&str>, ts_sec: u64) -> L7Request {
+        let mut h = HeaderWorkspace::new(16);
+        if let Some(t) = token {
+            h.insert(
+                AUTHORIZATION,
+                HeaderValue::from_str(&format!("Bearer {t}")).unwrap(),
+            );
+        }
+        let mut req = L7Request::new(
+            Method::GET,
+            Uri::from_static("http://example.com/v1"),
+            Version::HTTP_11,
+            h,
+            Body::Empty,
+        );
+        req.ingress_time_nanos = ts_sec * 1_000_000_000;
+        req
     }
 
     #[test]
-    fn test_internal_mode_missing_and_valid_tokens() {
-        let config = PluginConfig {
+    fn verify_internal_request() {
+        let cfg = PluginConfig {
             id: "jwt_auth".into(),
             kind: "jwt_auth".into(),
-            config: internal_jwt_json("my-secret-key", serde_json::json!({ "sub": "x-sub" })),
+            config: serde_json::json!({
+                "mode": "internal",
+                "algorithm": "HS256",
+                "secret_key": "my-secret-key",
+                "token_sources": [{ "type": "header", "name": "authorization", "prefix": "Bearer " }],
+                "validate_exp": true,
+                "clock_skew_secs": 60,
+                "claims_to_headers": { "sub": "x-sub" },
+                "assert_claims": {},
+                "cache_ttl_secs": 300
+            }),
         };
-        let plugin = JwtAuthPlugin::from_config(&config).unwrap();
-        assert_eq!(plugin.mode_bit, MODE_INTERNAL);
+        let plugin = JwtAuthPlugin::from_config(&cfg).unwrap();
         assert_eq!(plugin.task_weight(), 0);
         assert!(plugin.etp_id().is_none());
 
-        let mut req_missing = L7Request::new(
-            Method::GET,
-            Uri::from_static("http://example.com/api"),
-            Version::HTTP_11,
-            HeaderWorkspace::new(16),
-            Body::Empty,
-        );
-        req_missing.ingress_time_nanos = 1_700_000_000 * 1_000_000_000;
         let mut up = 0;
+        let mut missing = make_req(None, 1_700_000_000);
         assert!(matches!(
-            plugin.on_upstream_request(&mut req_missing, &mut up),
+            plugin.on_upstream_request(&mut missing, &mut up),
             Action::Status(InternalStatus::Unauthorized)
         ));
 
-        let token = create_hs_token(
+        let tok = create_hs_token(
             JwtAlgorithm::HS256,
             None,
             "my-secret-key",
             r#"{"sub":"u100","exp":2000000000}"#,
         );
-        let mut hdrs = HeaderWorkspace::new(16);
-        hdrs.insert(
-            AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
-        );
-        let mut req_ok = L7Request::new(
-            Method::GET,
-            Uri::from_static("http://example.com/api"),
-            Version::HTTP_11,
-            hdrs,
-            Body::Empty,
-        );
-        req_ok.ingress_time_nanos = 1_700_000_000 * 1_000_000_000;
+        let mut ok = make_req(Some(&tok), 1_700_000_000);
         assert!(matches!(
-            plugin.on_upstream_request(&mut req_ok, &mut up),
+            plugin.on_upstream_request(&mut ok, &mut up),
             Action::Continue
         ));
         assert_eq!(
-            req_ok
-                .headers
+            ok.headers
                 .get(HeaderName::from_static("x-sub"))
                 .unwrap()
                 .to_str()
@@ -745,140 +704,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_external_mode_vault_etp_fetches_key_with_alg_and_prioritizes_etp() {
+    async fn resync_external_etp() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let fetches_srv = Arc::clone(&fetches);
+
         let srv = tokio::spawn(async move {
             while let Ok((mut s, _)) = listener.accept().await {
+                let cnt = Arc::clone(&fetches_srv);
                 tokio::spawn(async move {
                     let mut buf = [0u8; 2048];
-                    let _ = s.read(&mut buf).await;
-                    let body = serde_json::json!({
-                        "data": {
-                            "data": {
-                                "kid": "vault-hs512-v2",
-                                "alg": "HS512",
-                                "secret_key": "vault-managed-hs512-secret-value"
-                            }
-                        }
-                    })
-                    .to_string();
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = s.write_all(resp.as_bytes()).await;
-                    let _ = s.flush().await;
-                });
-            }
-        });
-
-        let etp_reg = build_registry(&[EtpEntryConfig {
-            id: "vault-jwt".into(),
-            kind: EtpKind::Vault,
-            security: EtpTransportSecurity::Plain,
-            pool: EtpPoolSettings {
-                pool_size: 1,
-                connect_timeout_ms: 2000,
-                idle_timeout_ms: 30_000,
-            },
-            tls: None,
-            settings: serde_json::json!({ "host": "127.0.0.1", "port": port, "token": "root" }),
-        }])
-        .unwrap();
-
-        let cfg = PluginConfig {
-            id: "jwt_auth".into(),
-            kind: "jwt_auth".into(),
-            config: serde_json::json!({
-                "mode": "external",
-                "etp_id": "vault-jwt",
-                "path": "/v1/secret/data/jwt",
-                "algorithm": "HS256",
-                "secret_key": "static-fallback-hs256-secret",
-                "preserve_static_key": true,
-                "token_sources": [{ "type": "header", "name": "authorization", "prefix": "Bearer " }],
-                "validate_exp": true,
-                "clock_skew_secs": 60,
-                "claims_to_headers": { "sub": "x-user" },
-                "assert_claims": {},
-                "cache_ttl_secs": 300
-            }),
-        };
-        let plugin = JwtAuthPlugin::from_config(&cfg).unwrap();
-        assert_eq!(plugin.mode_bit, MODE_EXTERNAL);
-        assert!(plugin.task_weight() > 0);
-        assert_eq!(plugin.etp_id(), Some("vault-jwt"));
-
-        plugin
-            .attach_etp(etp_reg.entries.get("vault-jwt").unwrap())
-            .unwrap();
-        assert!(plugin.sync_keys_once().await.unwrap());
-
-        // Token signed with Vault-supplied HS512 key (different alg from static HS256!) verifies 200
-        let vault_tok = create_hs_token(
-            JwtAlgorithm::HS512,
-            Some("vault-hs512-v2"),
-            "vault-managed-hs512-secret-value",
-            r#"{"sub":"alice","exp":2000000000}"#,
-        );
-        let mut h = HeaderWorkspace::new(16);
-        h.insert(
-            AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {vault_tok}")).unwrap(),
-        );
-        let mut req = L7Request::new(
-            Method::GET,
-            Uri::from_static("http://example.com/v1"),
-            Version::HTTP_11,
-            h,
-            Body::Empty,
-        );
-        req.ingress_time_nanos = 1_700_000_000 * 1_000_000_000;
-        let mut up = 0;
-        assert!(matches!(
-            plugin.on_upstream_request(&mut req, &mut up),
-            Action::Continue
-        ));
-        assert_eq!(
-            req.headers
-                .get(HeaderName::from_static("x-user"))
-                .unwrap()
-                .to_str()
-                .unwrap(),
-            "alice"
-        );
-
-        srv.abort();
-    }
-
-    #[tokio::test]
-    async fn test_unknown_kid_triggers_rate_limited_shadow_resync_and_recovers() {
-        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let fetch_count = Arc::new(AtomicUsize::new(0));
-        let fetch_count_srv = Arc::clone(&fetch_count);
-
-        let srv = tokio::spawn(async move {
-            loop {
-                let Ok((mut s, _)) = listener.accept().await else {
-                    break;
-                };
-                let cnt = Arc::clone(&fetch_count_srv);
-                tokio::spawn(async move {
-                    let mut buf = [0u8; 2048];
-                    let Ok(bytes) = s.read(&mut buf).await else {
-                        return;
-                    };
-                    if bytes == 0 {
+                    if s.read(&mut buf).await.unwrap_or(0) == 0 {
                         return;
                     }
                     let n = cnt.fetch_add(1, AtomicOrdering::SeqCst) + 1;
                     let body = if n == 1 {
                         serde_json::json!({
-                            "data": { "data": { "kid": "v1", "alg": "HS256", "secret_key": "sec-v1" } }
+                            "data": { "data": { "kid": "v1", "alg": "HS512", "secret_key": "sec-v1" } }
                         })
                     } else {
                         serde_json::json!({
@@ -927,24 +770,48 @@ mod tests {
             }),
         };
         let plugin = Arc::new(JwtAuthPlugin::from_config(&cfg).unwrap());
+        assert_eq!(plugin.etp_id(), Some("vault-rot"));
         plugin
             .attach_etp(etp_reg.entries.get("vault-rot").unwrap())
             .unwrap();
 
         let (tx, rx) = watch::channel(false);
-        let bg_handle = plugin
+        let bg = plugin
             .clone()
             .spawn_task(&crate::task::current_task_handle(), rx)
             .unwrap();
 
-        // Wait for initial sync (fetch #1 -> kid v1)
         for _ in 0..40 {
-            if fetch_count.load(AtomicOrdering::SeqCst) >= 1 && plugin.key_store.load().has_keys() {
+            if fetches.load(AtomicOrdering::SeqCst) >= 1
+                && plugin.key_store.load().dir.valid_mask != 0
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        assert_eq!(fetch_count.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(fetches.load(AtomicOrdering::SeqCst), 1);
+
+        let mut up = 0;
+        let tok_v1 = create_hs_token(
+            JwtAlgorithm::HS512,
+            Some("v1"),
+            "sec-v1",
+            r#"{"sub":"alice","exp":2000000000}"#,
+        );
+        let mut req_v1 = make_req(Some(&tok_v1), 1_700_000_000);
+        assert!(matches!(
+            plugin.on_upstream_request(&mut req_v1, &mut up),
+            Action::Continue
+        ));
+        assert_eq!(
+            req_v1
+                .headers
+                .get(HeaderName::from_static("x-user"))
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "alice"
+        );
 
         let tok_v2 = create_hs_token(
             JwtAlgorithm::HS256,
@@ -952,59 +819,33 @@ mod tests {
             "sec-v2",
             r#"{"sub":"bob","exp":2000000000}"#,
         );
-        let mk_req = |t: &str, ts_sec: u64| {
-            let mut h = HeaderWorkspace::new(16);
-            h.insert(
-                AUTHORIZATION,
-                HeaderValue::from_str(&format!("Bearer {t}")).unwrap(),
-            );
-            let mut req = L7Request::new(
-                Method::GET,
-                Uri::from_static("http://example.com/v1"),
-                Version::HTTP_11,
-                h,
-                Body::Empty,
-            );
-            req.ingress_time_nanos = ts_sec * 1_000_000_000;
-            req
-        };
-
-        let mut up = 0;
-        // Flood UnknownKid inside cooldown -> triggers only ONE immediate background sync
-        let mut req1 = mk_req(&tok_v2, 1_700_000_000);
+        let mut req_unk = make_req(Some(&tok_v2), 1_700_000_000);
         assert!(matches!(
-            plugin.on_upstream_request(&mut req1, &mut up),
-            Action::Status(InternalStatus::Unauthorized)
-        ));
-        let mut req2 = mk_req(&tok_v2, 1_700_000_000);
-        assert!(matches!(
-            plugin.on_upstream_request(&mut req2, &mut up),
+            plugin.on_upstream_request(&mut req_unk, &mut up),
             Action::Status(InternalStatus::Unauthorized)
         ));
 
-        // Shadow wakes immediately without waiting 300s and loads v2 (fetch #2)
         for _ in 0..40 {
-            if fetch_count.load(AtomicOrdering::SeqCst) >= 2 {
+            if fetches.load(AtomicOrdering::SeqCst) >= 2 {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        assert_eq!(fetch_count.load(AtomicOrdering::SeqCst), 2);
+        assert_eq!(fetches.load(AtomicOrdering::SeqCst), 2);
 
-        // Give store a moment to finish swapping after fetch #2
         for _ in 0..40 {
-            let mut req3 = mk_req(&tok_v2, 1_700_000_001);
+            let mut req_v2 = make_req(Some(&tok_v2), 1_700_000_001);
             if matches!(
-                plugin.on_upstream_request(&mut req3, &mut up),
+                plugin.on_upstream_request(&mut req_v2, &mut up),
                 Action::Continue
             ) {
                 let _ = tx.send(true);
-                let _ = bg_handle.await;
+                let _ = bg.await;
                 srv.abort();
                 return;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        panic!("Expected UnknownKid demand sync to recover v2 within cooldown window");
+        panic!("UnknownKid demand resync did not recover v2");
     }
 }

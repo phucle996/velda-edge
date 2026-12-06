@@ -1,13 +1,3 @@
-//! Cache Entry, Variant Negotiation & Storage Transfer Structures.
-//!
-//! ```text
-//!   negotiate_variant_kind(variant_mask, has_raw, Accept-Encoding, preferred_encodings)
-//!     ├─ Accept-Encoding: None ──► Raw (if has_raw) | None (Miss -> fill upstream)
-//!     └─ Accept-Encoding: Some ──► filter preferred_encodings by variant_mask (priority order)
-//!                                    ├─ match ─► compressed VariantKind (Zstd / Brotli / Gzip)
-//!                                    └─ none  ─► Raw (if has_raw & identity acceptable) | None
-//! ```
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -24,7 +14,6 @@ pub const VARIANT_BIT_ZSTD: u8 = 1 << 0;
 pub const VARIANT_BIT_BROTLI: u8 = 1 << 1;
 pub const VARIANT_BIT_GZIP: u8 = 1 << 2;
 
-/// Selected payload representation on a cache hit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VariantKind {
     Raw,
@@ -34,7 +23,6 @@ pub enum VariantKind {
 }
 
 impl VariantKind {
-    /// Returns the HTTP `Content-Encoding` header value for compressed variants.
     #[inline(always)]
     pub fn content_encoding_header(self) -> Option<http::HeaderValue> {
         match self {
@@ -46,8 +34,6 @@ impl VariantKind {
     }
 }
 
-/// Zero-allocation smart variant selector operating purely on `variant_mask`, `has_raw`,
-/// client `Accept-Encoding`, and the configured priority-ordered `preferred_encodings`.
 #[inline]
 pub fn negotiate_variant_kind(
     variant_mask: u8,
@@ -102,7 +88,6 @@ pub fn negotiate_variant_kind(
         return None;
     }
 
-    // Absent `Accept-Encoding`: strictly serve plain-text (`raw`) if cached, otherwise miss.
     if has_raw {
         Some(VariantKind::Raw)
     } else {
@@ -110,7 +95,6 @@ pub fn negotiate_variant_kind(
     }
 }
 
-/// Pre-compressed wire payload variants for a cached entry.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CompressedVariants {
     pub gzip: Option<Bytes>,
@@ -119,7 +103,6 @@ pub struct CompressedVariants {
 }
 
 impl CompressedVariants {
-    /// Estimated memory footprint of the compressed variants in bytes.
     #[inline(always)]
     pub fn memory_size(&self) -> usize {
         self.gzip.as_ref().map_or(0, |b| b.len())
@@ -127,7 +110,6 @@ impl CompressedVariants {
             + self.zstd.as_ref().map_or(0, |b| b.len())
     }
 
-    /// Returns the bitmask of populated compressed variants.
     #[inline(always)]
     pub fn mask(&self) -> u8 {
         let mut mask = 0u8;
@@ -144,7 +126,6 @@ impl CompressedVariants {
     }
 }
 
-/// Materialized view of a cached HTTP response entry.
 #[derive(Debug)]
 pub struct CacheEntry {
     pub key: Arc<str>,
@@ -175,7 +156,6 @@ impl Clone for CacheEntry {
 }
 
 impl CacheEntry {
-    /// Constructs a new [`CacheEntry`] using integer coarse timestamps.
     pub fn new(
         key: impl Into<Arc<str>>,
         status: StatusCode,
@@ -198,7 +178,6 @@ impl CacheEntry {
         }
     }
 
-    /// Convenience constructor with raw bytes.
     pub fn with_raw(
         key: impl Into<Arc<str>>,
         status: StatusCode,
@@ -209,47 +188,40 @@ impl CacheEntry {
         Self::new(key, status, content_type, Some(raw_body), ttl)
     }
 
-    /// Attaches explicit integer timestamps.
     pub fn with_timestamps(mut self, created_at_sec: u32, expires_at_sec: u32) -> Self {
         self.created_at_sec = created_at_sec;
         self.expires_at_sec = expires_at_sec;
         self
     }
 
-    /// Attaches pre-computed compressed payload variants to this entry.
     pub fn with_variants(mut self, variants: CompressedVariants) -> Self {
         self.variants = variants;
         self
     }
 
-    /// Attaches public availability marker according to RFC 9111 §3.5.
     pub fn with_public(mut self, is_public: bool) -> Self {
         self.is_public = is_public;
         self
     }
 
-    /// Returns `true` if this entry has not expired (evaluated via integer coarse clock).
     #[inline(always)]
     pub fn is_fresh(&self) -> bool {
         let now = coarse_sec() as u32;
         now < self.expires_at_sec
     }
 
-    /// Returns the age of this entry in seconds.
     #[inline(always)]
     pub fn age_secs(&self) -> u64 {
         let now = coarse_sec() as u32;
         now.saturating_sub(self.created_at_sec) as u64
     }
 
-    /// Estimated memory footprint of this entry in bytes including all compressed variants.
     #[inline(always)]
     pub fn memory_size(&self) -> usize {
         let raw_len = self.raw_body.as_ref().map_or(0, |b| b.len());
         raw_len + self.variants.memory_size() + self.key.len() + 64
     }
 
-    /// Selects the negotiated body bytes and optional `Content-Encoding` header using stack allocation.
     #[inline]
     pub fn negotiate_smart_variant(
         &self,
@@ -272,7 +244,6 @@ impl CacheEntry {
     }
 }
 
-/// Parameters for storing or merging a zero-copy byte slice directly into the slab pool.
 #[derive(Debug, Clone)]
 pub struct StoreBytesParams<'a> {
     pub hash: u64,
@@ -284,7 +255,6 @@ pub struct StoreBytesParams<'a> {
     pub is_public: bool,
 }
 
-/// Parameters for storing or merging a cache variant into a [`HttpCacheStorage`].
 #[derive(Debug, Clone)]
 pub struct StoreVariantParams<'a> {
     pub hash: u64,
@@ -304,64 +274,39 @@ mod tests {
     use http::HeaderValue;
 
     #[test]
-    fn test_negotiate_variant_without_accept_encoding_requires_raw() {
-        let all_variants = VARIANT_BIT_ZSTD | VARIANT_BIT_BROTLI | VARIANT_BIT_GZIP;
+    fn negotiate_variant() {
+        let all = VARIANT_BIT_ZSTD | VARIANT_BIT_BROTLI | VARIANT_BIT_GZIP;
         let prefs = [
-            CompressionAlgorithm::Zstd,
-            CompressionAlgorithm::Brotli,
             CompressionAlgorithm::Gzip,
+            CompressionAlgorithm::Brotli,
+            CompressionAlgorithm::Zstd,
         ];
 
         assert_eq!(
-            negotiate_variant_kind(all_variants, true, None, &prefs),
+            negotiate_variant_kind(all, true, None, &prefs),
             Some(VariantKind::Raw)
         );
-        // Without raw variant, missing Accept-Encoding must miss so upstream can populate plain text.
-        assert_eq!(
-            negotiate_variant_kind(all_variants, false, None, &prefs),
-            None
-        );
-    }
+        assert_eq!(negotiate_variant_kind(all, false, None, &prefs), None);
 
-    #[test]
-    fn test_negotiate_variant_follows_configured_priority_and_whitelist() {
-        let all_variants = VARIANT_BIT_ZSTD | VARIANT_BIT_BROTLI | VARIANT_BIT_GZIP;
         let ae_all = HeaderValue::from_static("gzip, br, zstd");
-
-        // Priority: gzip > br > zstd
         assert_eq!(
-            negotiate_variant_kind(
-                all_variants,
-                true,
-                Some(&ae_all),
-                &[
-                    CompressionAlgorithm::Gzip,
-                    CompressionAlgorithm::Brotli,
-                    CompressionAlgorithm::Zstd
-                ]
-            ),
+            negotiate_variant_kind(all, true, Some(&ae_all), &prefs),
             Some(VariantKind::Gzip)
         );
+        assert_eq!(
+            negotiate_variant_kind(all, true, Some(&ae_all), &[]),
+            Some(VariantKind::Raw)
+        );
+        assert_eq!(negotiate_variant_kind(all, false, Some(&ae_all), &[]), None);
 
-        // Allowlist strictly filters out zstd even when cached & requested by client.
-        let ae_zstd_only = HeaderValue::from_static("zstd");
+        let ae_zstd = HeaderValue::from_static("zstd");
         let allow_br_gzip = [CompressionAlgorithm::Brotli, CompressionAlgorithm::Gzip];
         assert_eq!(
-            negotiate_variant_kind(all_variants, true, Some(&ae_zstd_only), &allow_br_gzip),
+            negotiate_variant_kind(all, true, Some(&ae_zstd), &allow_br_gzip),
             Some(VariantKind::Raw)
         );
         assert_eq!(
-            negotiate_variant_kind(all_variants, false, Some(&ae_zstd_only), &allow_br_gzip),
-            None
-        );
-
-        // Empty preference list disables compressed variants and serves plain text or misses.
-        assert_eq!(
-            negotiate_variant_kind(all_variants, true, Some(&ae_all), &[]),
-            Some(VariantKind::Raw)
-        );
-        assert_eq!(
-            negotiate_variant_kind(all_variants, false, Some(&ae_all), &[]),
+            negotiate_variant_kind(all, false, Some(&ae_zstd), &allow_br_gzip),
             None
         );
     }

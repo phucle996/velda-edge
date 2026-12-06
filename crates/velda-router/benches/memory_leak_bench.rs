@@ -1,11 +1,3 @@
-//! Memory Leak & Resource Regression Audit Benchmark Suite for velda-router.
-//!
-//! Validates zero-leak and steady-state invariants under sustained and adversarial workloads:
-//! 1. Steady-State Request Serving Zero-Allocation Invariant (5,000,000 requests across all protocols)
-//! 2. High-Frequency Route Table Hot-Reload & Drop Audit (1,000 Generation Swaps)
-//! 3. Multi-Thread Concurrency Traffic Storm during Live Hot-Reload (64 Workers, 6,400,000 ops)
-//! 4. Adversarial & Malformed URI Parsing Zero-Retention Stress (1,000,000 malicious inputs)
-
 mod common;
 
 use std::sync::Arc;
@@ -18,10 +10,6 @@ use velda_router::{GrpcRouteRequest, Http1RouteRequest, Router};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator::new();
-
-// ============================================================================
-// Stage 1: Steady-State Request Serving Zero-Allocation Invariant
-// ============================================================================
 
 fn bench_steady_state_request_serving_zero_alloc(router: &Router) {
     println!("### 1. Steady-State Request Serving Zero-Allocation Invariant\n");
@@ -46,29 +34,31 @@ fn bench_steady_state_request_serving_zero_alloc(router: &Router) {
     for i in 0..iters {
         match i % 5 {
             0 => {
-                let r = router.route_tcp(velda_core::fnv1a_hash_32("l4-in-0"));
-                let _ = std::hint::black_box(r);
+                let _ =
+                    std::hint::black_box(router.route_tcp(velda_core::fnv1a_hash_32("l4-in-0")));
             }
             1 => {
                 if let Some(r) = router.route_udp(velda_core::fnv1a_hash_32("l4-in-9")) {
-                    let ep = r.id;
-                    let _ = std::hint::black_box(ep);
+                    let _ = std::hint::black_box(r.id);
                 }
             }
             2 => {
                 let req = Http1RouteRequest::new(paths[i % paths.len()]).with_host(host);
-                let r = router.route_http1(velda_core::fnv1a_hash_32("https-in"), &req);
-                let _ = std::hint::black_box(r);
+                let _ = std::hint::black_box(
+                    router.route_http1(velda_core::fnv1a_hash_32("https-in"), &req),
+                );
             }
             3 => {
                 let req = GrpcRouteRequest::new(grpc_srv, None);
-                let r = router.route_grpc(velda_core::fnv1a_hash_32("https-in"), &req);
-                let _ = std::hint::black_box(r);
+                let _ = std::hint::black_box(
+                    router.route_grpc(velda_core::fnv1a_hash_32("https-in"), &req),
+                );
             }
             _ => {
-                let parsed =
-                    GrpcRouteRequest::from_path("/service.v1.Service_0007/CreateOrder", None);
-                let _ = std::hint::black_box(parsed);
+                let _ = std::hint::black_box(GrpcRouteRequest::from_path(
+                    "/service.v1.Service_0007/CreateOrder",
+                    None,
+                ));
             }
         }
     }
@@ -107,10 +97,6 @@ fn bench_steady_state_request_serving_zero_alloc(router: &Router) {
     );
 }
 
-// ============================================================================
-// Stage 2: High-Frequency Route Table Hot-Reload & Reclamation Audit
-// ============================================================================
-
 fn bench_hot_reload_generation_reclamation_audit() {
     println!("### 2. High-Frequency Route Table Hot-Reload & Drop Reclamation Audit\n");
     println!("> Simulating 1,000 continuous full-table (500 routes) generation swaps in RAM...\n");
@@ -125,14 +111,11 @@ fn bench_hot_reload_generation_reclamation_audit() {
     )));
 
     for i in 0..swaps {
-        // Toggle between two realistic route tables
         let route_count = if i % 2 == 0 { 500 } else { 550 };
-        let next_router = load_router_from_large_dataset(route_count, 100);
-        shared.store(Arc::new(next_router));
+        shared.store(Arc::new(load_router_from_large_dataset(route_count, 100)));
     }
 
     let elapsed = start.elapsed();
-    // After 1,000 swaps, drop shared router and force reclaim
     drop(shared);
 
     let after = ALLOCATOR.detailed_snapshot();
@@ -159,13 +142,9 @@ fn bench_hot_reload_generation_reclamation_audit() {
     );
 
     println!(
-        "\n> **Invariant Verified**: Old routing table generations, Aho-Corasick automata, and hash tables are 100% deallocated upon replacement.\n"
+        "\n> **Invariant Verified**: Old routing table generations are 100% deallocated upon replacement.\n"
     );
 }
-
-// ============================================================================
-// Stage 3: Multi-Thread Concurrency Traffic Storm during Live Hot-Reload
-// ============================================================================
 
 fn bench_concurrent_traffic_storm_under_hot_reload() {
     println!("### 3. Multi-Thread Concurrency Traffic Storm during Live Hot-Reload\n");
@@ -177,7 +156,6 @@ fn bench_concurrent_traffic_storm_under_hot_reload() {
     let shared = Arc::new(ArcSwap::from(initial));
     let is_running = Arc::new(AtomicBool::new(true));
 
-    // Reload thread
     let swap_shared = Arc::clone(&shared);
     let swap_running = Arc::clone(&is_running);
     let reload_handle = std::thread::spawn(move || {
@@ -207,11 +185,13 @@ fn bench_concurrent_traffic_storm_under_hot_reload() {
             for i in 0..ops_per_worker {
                 let current = r.load();
                 if (i + w) % 2 == 0 {
-                    let route = current.route_http1(velda_core::fnv1a_hash_32("https-in"), &req);
-                    let _ = std::hint::black_box(route);
+                    let _ = std::hint::black_box(
+                        current.route_http1(velda_core::fnv1a_hash_32("https-in"), &req),
+                    );
                 } else {
-                    let route = current.route_tcp(velda_core::fnv1a_hash_32("l4-in-0"));
-                    let _ = std::hint::black_box(route);
+                    let _ = std::hint::black_box(
+                        current.route_tcp(velda_core::fnv1a_hash_32("l4-in-0")),
+                    );
                 }
             }
         }));
@@ -219,7 +199,6 @@ fn bench_concurrent_traffic_storm_under_hot_reload() {
 
     barrier.wait();
     let start = Instant::now();
-
     for h in handles {
         h.join().unwrap();
     }
@@ -227,8 +206,6 @@ fn bench_concurrent_traffic_storm_under_hot_reload() {
 
     is_running.store(false, Ordering::Relaxed);
     let total_reloads = reload_handle.join().unwrap();
-
-    // Drop shared router to measure clean reclamation
     drop(shared);
 
     let total_ops = (workers as u64) * (ops_per_worker as u64);
@@ -246,15 +223,10 @@ fn bench_concurrent_traffic_storm_under_hot_reload() {
         format_duration(elapsed),
         throughput
     );
-
     println!(
         "\n> **Invariant Verified**: Zero memory leaks under extreme multi-threaded concurrent table swaps.\n"
     );
 }
-
-// ============================================================================
-// Stage 4: Adversarial & Malformed URI Parsing Zero-Retention Stress
-// ============================================================================
 
 fn bench_adversarial_uri_parsing_zero_leak() {
     println!("### 4. Adversarial & Malformed URI Parsing Zero-Retention Stress\n");
@@ -279,12 +251,9 @@ fn bench_adversarial_uri_parsing_zero_leak() {
     let start = Instant::now();
 
     for i in 0..iters {
-        let uri = &malformed_uris[i % malformed_uris.len()];
-        let parsed_grpc = GrpcRouteRequest::from_path(uri, None);
-        let _ = std::hint::black_box(parsed_grpc);
-
-        let req_http = Http1RouteRequest::new(uri);
-        let _ = std::hint::black_box(req_http);
+        let uri = malformed_uris[i % malformed_uris.len()];
+        let _ = std::hint::black_box(GrpcRouteRequest::from_path(uri, None));
+        let _ = std::hint::black_box(Http1RouteRequest::new(uri));
     }
 
     let elapsed = start.elapsed();
@@ -312,7 +281,6 @@ fn bench_adversarial_uri_parsing_zero_leak() {
         net_leak, 0,
         "FATAL: Memory retention detected on adversarial inputs!"
     );
-
     println!(
         "\n> **Invariant Verified**: Corrupted and adversarial URIs are parsed with 0 allocations and 0 byte retention.\n"
     );
@@ -329,7 +297,7 @@ fn main() {
         "=========================================================================================\n"
     );
 
-    // Warm up thread-local hazard pointer registration in ArcSwap
+    // QUIRK: Pre-register ArcSwap thread-local hazard pointer before resetting ALLOCATOR.
     let warmup_swap = ArcSwap::from_pointee(42);
     let _ = warmup_swap.load();
     drop(warmup_swap);

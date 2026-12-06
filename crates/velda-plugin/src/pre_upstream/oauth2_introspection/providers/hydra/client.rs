@@ -1,12 +1,3 @@
-//! Ory Hydra ETP Keep-Alive HTTP Client (`providers::hydra::client`).
-//!
-//! ```text
-//!   HydraEtp::acquire() ──► StreamLease (Keep-Alive; 1-shot reconnect() on stale socket)
-//!         ├─► POST {path | /admin/oauth2/introspect}
-//!         ├─► Auth: none (admin port) | Basic | Post | ETP bearer_token + custom_headers
-//!         └─► Read Content-Length / Chunked / EOF (<= 64 KiB) -> `(path, status, body_bytes)`
-//! ```
-
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -20,8 +11,7 @@ use crate::error::PluginError;
 const DEFAULT_PATH: &str = "/admin/oauth2/introspect";
 const MAX_RESP_BYTES: usize = 64 * 1024;
 
-/// Executes an HTTP/1.1 RFC 7662 POST request against [`HydraEtp`] returning raw body bytes.
-pub async fn request_raw(
+pub(super) async fn request_raw(
     hydra: &HydraEtp,
     params: &IntrospectionCallParams,
     token: &str,

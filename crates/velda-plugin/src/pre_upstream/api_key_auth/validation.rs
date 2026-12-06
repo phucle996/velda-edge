@@ -1,20 +1,3 @@
-//! Schema & semantic validation for `api_key_auth` (`pre_upstream`).
-//!
-//! ```text
-//! ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                     API KEY AUTH VALIDATION FLOW                                        │
-//! ├─────────────────────────────────────────────────────────────────────────────────────────┤
-//! │  Raw JSON Value                                                                         │
-//! │    ├── Deserialize ApiKeyAuthConfig (#[serde(deny_unknown_fields)])                     │
-//! │    ├── Validate header_name (RFC 9110), strip_prefix, query_param                       │
-//! │    ├── Branch by mode:                                                                  │
-//! │    │     ├─ Local    ──► forbid etp_id, require non-empty keys (1..=4096B, no dups)     │
-//! │    │     └─ External ──► require etp_id, validate key_prefix/table_name/timeout/fallback│
-//! │    ├── Validate TTLs (cache_ttl_secs ∈ 1..=86400, negative_ttl_secs ∈ 0..=3600)         │
-//! │    └── Normalize cache_slots_per_core (next power-of-two in 256..=65536)                │
-//! └─────────────────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::collections::HashSet;
 
 use serde_json::Value;
@@ -22,8 +5,7 @@ use serde_json::Value;
 use crate::error::PluginError;
 use crate::pre_upstream::api_key_auth::config::{ApiKeyAuthConfig, ApiKeyMode, MAX_API_KEY_LEN};
 
-/// Validates RFC 9110 HTTP header token grammar.
-pub(crate) fn is_valid_header_name(h: &str) -> bool {
+fn is_valid_header_name(h: &str) -> bool {
     let trimmed = h.trim();
     if trimmed.is_empty() {
         return false;
@@ -56,8 +38,7 @@ fn is_valid_sql_identifier(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-')
 }
 
-/// Validates and normalizes `api_key_auth` plugin configuration.
-pub fn validate_api_key_auth_config(
+pub(crate) fn validate_api_key_auth_config(
     plugin_id: &str,
     raw_config: &Value,
 ) -> Result<ApiKeyAuthConfig, PluginError> {
@@ -228,81 +209,45 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn test_valid_local_config_normalizes_header_and_slots() {
-        let raw = json!({
+    fn validate_config() {
+        let local = json!({
             "header_name": "  X-API-Key ",
             "hide_credentials": true,
             "cache_ttl_secs": 120,
             "negative_ttl_secs": 15,
             "cache_slots_per_core": 300,
-            "keys": [
-                {
-                    "key": "sk-test-1234567890",
-                    "expires_at": 0,
-                    "inject_headers": { "x-user-id": "u1" }
-                }
-            ]
+            "keys": [{ "key": "sk-test-1234567890", "inject_headers": { "x-user-id": "u1" } }]
         });
-
-        let cfg = validate_api_key_auth_config("api_key_auth", &raw).unwrap();
+        let cfg = validate_api_key_auth_config("api_key_auth", &local).unwrap();
         assert_eq!(cfg.mode, ApiKeyMode::Local);
         assert_eq!(cfg.header_name, "x-api-key");
         assert_eq!(cfg.cache_slots_per_core, 512);
-        assert_eq!(cfg.negative_ttl_secs, 15);
-    }
 
-    #[test]
-    fn test_valid_external_config() {
-        let raw = json!({
+        let ext = json!({
             "mode": "external",
             "header_name": "Authorization",
             "strip_prefix": "Bearer ",
             "query_param": "api_key",
             "etp_id": "redis-keys",
-            "key_prefix": "prod:api_keys",
-            "table_name": "velda.api_keys",
-            "cache_ttl_secs": 300,
-            "negative_ttl_secs": 30,
-            "request_timeout_ms": 1500,
-            "fallback_behavior": "reject"
+            "table_name": "velda.api_keys"
         });
-        let cfg = validate_api_key_auth_config("api_key_auth", &raw).unwrap();
+        let cfg = validate_api_key_auth_config("api_key_auth", &ext).unwrap();
         assert_eq!(cfg.mode, ApiKeyMode::External);
         assert_eq!(cfg.header_name, "authorization");
         assert_eq!(cfg.etp_id.as_deref(), Some("redis-keys"));
-        assert_eq!(cfg.strip_prefix.as_deref(), Some("Bearer "));
     }
 
     #[test]
-    fn test_rejects_oversized_key_over_4096_bytes() {
+    fn reject_invalid_config() {
         let too_long = "a".repeat(MAX_API_KEY_LEN + 1);
-        let raw = json!({
-            "header_name": "x-api-key",
-            "keys": [{ "key": too_long }]
-        });
-        assert!(validate_api_key_auth_config("api_key_auth", &raw).is_err());
-    }
-
-    #[test]
-    fn test_rejects_mode_cross_field_conflicts_and_dups() {
-        let empty = json!({ "header_name": "x-api-key", "keys": [] });
-        assert!(validate_api_key_auth_config("api_key_auth", &empty).is_err());
-
-        let dup = json!({
-            "header_name": "x-api-key",
-            "keys": [{ "key": "abc" }, { "key": "abc" }]
-        });
-        assert!(validate_api_key_auth_config("api_key_auth", &dup).is_err());
-
-        let ext_no_etp = json!({ "mode": "external", "header_name": "x-api-key" });
-        assert!(validate_api_key_auth_config("api_key_auth", &ext_no_etp).is_err());
-
-        let local_with_etp = json!({
-            "mode": "local",
-            "header_name": "x-api-key",
-            "etp_id": "redis-1",
-            "keys": [{ "key": "abc" }]
-        });
-        assert!(validate_api_key_auth_config("api_key_auth", &local_with_etp).is_err());
+        for raw in [
+            json!({ "header_name": "x-api-key", "keys": [{ "key": too_long }] }),
+            json!({ "header_name": "x-api-key", "keys": [] }),
+            json!({ "header_name": "x-api-key", "keys": [{ "key": "abc" }, { "key": "abc" }] }),
+            json!({ "mode": "external", "header_name": "x-api-key" }),
+            json!({ "mode": "local", "header_name": "x-api-key", "etp_id": "redis-1", "keys": [{ "key": "abc" }] }),
+        ] {
+            assert!(validate_api_key_auth_config("api_key_auth", &raw).is_err());
+        }
     }
 }

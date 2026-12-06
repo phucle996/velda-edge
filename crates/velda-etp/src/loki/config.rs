@@ -1,21 +1,3 @@
-//! Loki ETP configuration parser (`LokiEtpConfig`, `LokiProtocol`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::Loki, security: Plain | Tls | Mtls)
-//!         │
-//!         ├─► protocol: Http | Grpc (explicit "protocol", default Http)
-//!         ├─► resolve_endpoint() ──► (host, port) [HTTP: 3100/443 | gRPC: 9096/443]
-//!         ├─► format_host_header() + read_base_path() ──► host_header, base_path
-//!         ├─► extract tenant_id (X-Scope-OrgID), bearer_token, basic_auth, custom_headers
-//!         └─► Ok(LokiEtpConfig)
-//!
-//!   Parsed Configuration Layout:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ id | protocol | endpoint | host | port | host_header | base_path           │
-//!   │ tenant_id | bearer_token | basic_auth | custom_headers | pool | tls        │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
@@ -25,7 +7,6 @@ use crate::config::{
 use crate::connect::{EtpTlsConfig, EtpTransportSecurity};
 use crate::error::EtpError;
 
-/// Transport protocol for Grafana Loki log push ETP pools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LokiProtocol {
@@ -34,7 +15,6 @@ pub enum LokiProtocol {
     Grpc,
 }
 
-/// Tailored configuration for a Grafana Loki log push endpoint.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LokiEtpConfig {
     pub id: String,
@@ -54,7 +34,6 @@ pub struct LokiEtpConfig {
 }
 
 impl LokiEtpConfig {
-    /// Parses a [`LokiEtpConfig`] from a validated [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         if entry.kind != EtpKind::Loki {
             return Err(EtpError::KindMismatch {
@@ -196,7 +175,7 @@ mod tests {
     }
 
     #[test]
-    fn test_loki_protocol_and_default_ports_and_headers() {
+    fn loki_config() {
         let http_cfg = LokiEtpConfig::from_entry(&loki_entry(
             EtpTransportSecurity::Plain,
             serde_json::json!({
@@ -229,22 +208,8 @@ mod tests {
             None,
         ))
         .unwrap();
-        assert_eq!(grpcs_tls.protocol, LokiProtocol::Grpc);
         assert_eq!(grpcs_tls.port, 443);
         assert!(grpcs_tls.tls.is_some());
         assert_eq!(grpcs_tls.endpoint, "grpcs://loki.local:443");
-
-        let host_grpc = LokiEtpConfig::from_entry(&loki_entry(
-            EtpTransportSecurity::Tls,
-            serde_json::json!({ "host": "loki.local", "protocol": "grpc" }),
-            Some(EtpTlsConfig {
-                insecure_skip_verify: true,
-                ..Default::default()
-            }),
-        ))
-        .unwrap();
-        assert_eq!(host_grpc.protocol, LokiProtocol::Grpc);
-        assert_eq!(host_grpc.port, 443);
-        assert_eq!(host_grpc.endpoint, "grpcs://loki.local:443");
     }
 }

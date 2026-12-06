@@ -1,9 +1,3 @@
-//! Layer 7 HTTP/2 to HTTP/1.1 Server-Streaming Bridge Pipeline.
-//!
-//! Handles Server-Sent Events (SSE), AI LLM token generation, and progressive chunked
-//! responses from HTTP/1.1 backends, streaming them immediately as HTTP/2 DATA frames
-//! to downstream clients with flow-control backpressure.
-
 use std::sync::Arc;
 
 use http::StatusCode;
@@ -17,8 +11,7 @@ use velda_http2::server::response::Http2Responder;
 use crate::pipeline::{DownstreamMeta, PipeOutcome};
 use crate::upstream::Http1Upstream;
 
-/// Serves a server-streaming HTTP/2 downstream stream bridged to an HTTP/1.1 backend.
-pub async fn serve(
+pub(crate) async fn serve(
     mut req_head: Http2ServerRequestHead,
     mut receiver: Http2StreamReceiver,
     mut responder: Http2Responder,
@@ -27,7 +20,6 @@ pub async fn serve(
     req_state: &velda_core::RequestState,
     plan: &velda_plugin::RoutePluginPlan,
 ) -> PipeOutcome {
-    // 1. Consume downstream request body
     let body = match receiver.consume_all().await {
         Ok(b) => b,
         Err(e) => {
@@ -50,7 +42,6 @@ pub async fn serve(
     };
     let bytes_rx = receiver.bytes_received as u64;
 
-    // 2. Ensure mandatory Host header (RFC 9112 §7.1)
     if (!velda_http2::headers::h2_has_bit(
         req_head.headers.proto_mask(),
         velda_http2::headers::H2_BIT_HOST,
@@ -66,7 +57,6 @@ pub async fn serve(
             .insert_prehashed(&velda_http2::headers::H2_KEY_HOST, hv);
     }
 
-    // 3. Acquire pooled HTTP/1.1 upstream connection
     let mut lease = match upstream.acquire().await {
         Ok(l) => l,
         Err(e) => {
@@ -94,7 +84,6 @@ pub async fn serve(
     };
     let upstream_addr = Some(lease.endpoint);
 
-    // 5. Send HTTP/1.1 request head and body using pre-allocated pooled write_buf
     let h1_req_headers = &req_head.headers;
     let (stream, write_buf) = lease.split_write();
     let send_res = velda_http1::client::request::send_request_parts(
@@ -131,7 +120,6 @@ pub async fn serve(
         );
     }
 
-    // 6. Read HTTP/1.1 response head from upstream using pre-allocated pooled read_buf
     let (stream, read_buf) = lease.split_read();
     let (mut resp_head, framing) =
         match velda_http1::client::response::read_response_head(stream, read_buf, &upstream.config)
@@ -161,11 +149,8 @@ pub async fn serve(
 
     let conn_close = is_connection_close(&resp_head.headers);
 
-    // 7. Strip hop-by-hop headers before sending over HTTP/2
     let mut clean_headers = resp_head.headers;
     velda_http1::client::header::sanitize_headers(&mut clean_headers);
-    // Fast-path guard: Bypasses HeaderWorkspace instantiation & plugin dispatch if route has no hooks.
-    // req_head reaches end of life here -> mem::take transfers ownership with zero allocations.
     if let Some(post_hooks) = &plan.post_response_hooks {
         let mut l7_resp = L7Response::new(
             resp_head.status,
@@ -184,7 +169,6 @@ pub async fn serve(
     }
     meta.inject_response_headers(&mut clean_headers);
 
-    // 8. Open downstream HTTP/2 streaming response
     let mut stream_sender = match responder.send_stream_response(resp_head.status, &clean_headers) {
         Ok(s) => s,
         Err(e) => {
@@ -203,7 +187,6 @@ pub async fn serve(
         }
     };
 
-    // 9. Stream response chunks based on HTTP/1.1 framing
     let stream_res = match framing {
         Http1BodyFraming::Empty => Ok(()),
         Http1BodyFraming::Chunked => {
@@ -260,7 +243,6 @@ pub async fn serve(
         lease.mark_closed();
     }
 
-    // Drop upstream lease immediately to return connection to the pool
     lease.read_buf.clear();
     drop(lease);
 

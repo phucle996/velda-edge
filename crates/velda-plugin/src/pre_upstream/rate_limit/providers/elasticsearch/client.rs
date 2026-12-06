@@ -1,13 +1,3 @@
-//! Elasticsearch / OpenSearch `_bulk` scripted atomic upsert & `_mget` readback (`client.rs`).
-//!
-//! ```text
-//!   BakedWire chunked NDJSON & _mget JSON assembly (0 serde_json::json! on send):
-//!     bulk_head <- prebaked_bulk_head + fast_write_u64(bulk_body.len()) + "\r\n\r\n"
-//!     bulk_body <- [ {"update":{"_id":"..."}}\n{"script":{"source":...},"upsert":...}\n ]
-//!     mget_head <- prebaked_mget_head + fast_write_u64(mget_body.len()) + "\r\n\r\n"
-//!     mget_body <- {"ids":["...","..."]}
-//! ```
-
 use std::io::Error;
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,9 +17,7 @@ const UPSERT_CNT: &[u8] = b"}},\"upsert\":{\"cnt\":";
 const UPSERT_EPOCH: &[u8] = b",\"epoch\":";
 const ACTION_TAIL: &[u8] = b"},\"scripted_upsert\":false}\n";
 
-/// Executes scripted atomic counter increments in Elasticsearch/OpenSearch `_bulk`
-/// and reads updated cluster totals via `_mget`.
-pub async fn push_and_read_totals(
+pub(super) async fn push_and_read_totals(
     etp: &Arc<ElasticsearchEtp>,
     key_prefix: &str,
     deltas: &[DirtyKeyDelta],

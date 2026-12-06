@@ -1,13 +1,7 @@
-//! Consolidated Trace Exporter Background Plugin (`trace_exporter`).
-//!
-//! Subscribes to [`velda_observability::TelemetryStore`] and exports request span batches
-//! via `velda-etp` backends (`OtlpEtp`).
+mod config;
+mod plugin;
+mod providers;
+pub(crate) mod validation;
 
-pub mod config;
-pub mod plugin;
-pub mod providers;
-pub mod validation;
-
-pub use config::{TraceExporterConfig, TraceTargetConfig};
+pub use config::TraceExporterConfig;
 pub use plugin::TraceExporterPlugin;
-pub use validation::validate_trace_exporter_config;

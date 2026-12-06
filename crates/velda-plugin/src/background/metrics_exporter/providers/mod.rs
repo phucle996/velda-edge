@@ -1,15 +1,6 @@
-//! Static-Dispatch Metrics Providers (`metrics_exporter::providers`).
-//!
-//! ```text
-//!   mode == "pull"                      ──► PrometheusExporter (HTTP/HTTPS GET /metrics + status_mask)
-//!   mode == "push" + EtpInstance.backend
-//!         ├─► EtpBackend::Otlp          ──► OtlpMetricsProvider (delta_since/cumulative + status_mask)
-//!         └─► EtpBackend::Statsd        ──► StatsdMetricsProvider (delta_since + status_mask)
-//! ```
-
-pub mod otlp;
-pub mod prometheus;
-pub mod statsd;
+mod otlp;
+mod prometheus;
+pub(super) mod statsd;
 
 use std::sync::Arc;
 
@@ -28,9 +19,8 @@ use self::otlp::OtlpMetricsProvider;
 use self::prometheus::PrometheusExporter;
 use self::statsd::StatsdMetricsProvider;
 
-/// Validated, pre-bound ETP handle paired with its resolved push metrics target configuration.
 #[derive(Clone)]
-pub enum EtpMetricsAttachment {
+pub(super) enum EtpMetricsAttachment {
     Otlp {
         etp: Arc<OtlpEtp>,
         config: OtlpMetricsPushConfig,
@@ -42,7 +32,7 @@ pub enum EtpMetricsAttachment {
 }
 
 impl EtpMetricsAttachment {
-    pub fn from_etp_instance(
+    pub(super) fn from_etp_instance(
         plugin_id: &str,
         cfg: &MetricsPushTargetConfig,
         instance: &EtpInstance,
@@ -64,22 +54,21 @@ impl EtpMetricsAttachment {
     }
 }
 
-/// Owned metrics provider ready to execute its pull scrape listener or push interval loop.
-pub enum MetricsProvider {
+pub(super) enum MetricsProvider {
     Pull(Arc<PrometheusExporter>),
     Otlp(Box<OtlpMetricsProvider>),
     Statsd(Box<StatsdMetricsProvider>),
 }
 
 impl MetricsProvider {
-    pub fn from_pull(
+    pub(super) fn from_pull(
         cfg: PrometheusPullConfig,
         store: Arc<MetricsStore>,
     ) -> Result<Self, PluginError> {
         Ok(Self::Pull(Arc::new(PrometheusExporter::new(cfg, store)?)))
     }
 
-    pub fn from_attachment(attachment: &EtpMetricsAttachment) -> Result<Self, PluginError> {
+    pub(super) fn from_attachment(attachment: &EtpMetricsAttachment) -> Result<Self, PluginError> {
         match attachment {
             EtpMetricsAttachment::Otlp { etp, config } => Ok(Self::Otlp(Box::new(
                 OtlpMetricsProvider::new(Arc::clone(etp), config)?,

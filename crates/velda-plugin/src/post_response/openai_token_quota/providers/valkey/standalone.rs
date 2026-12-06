@@ -1,9 +1,3 @@
-//! Standalone single-endpoint quota lease executor (`standalone.rs`) for Valkey.
-//!
-//! ```text
-//!   flush_standalone() ──► etp.acquire() ──► codec::execute_lease_group()
-//! ```
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 

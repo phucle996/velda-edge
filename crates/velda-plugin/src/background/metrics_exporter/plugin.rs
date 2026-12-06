@@ -1,17 +1,3 @@
-//! Consolidated Metrics Exporter Coordinator (`metrics_exporter::plugin`).
-//!
-//! ```text
-//!   MetricsExporterPlugin (targets: [Pull | Push])
-//!         │
-//!         ├─► etp_ids()    ──► collects every target's etp_id (mode == "push")
-//!         ├─► attach_etp() ──► resolves matching targets by instance.id + EtpBackend (Otlp | Statsd)
-//!         │
-//!         └─► run(shutdown) ──► JoinSet per target:
-//!               ├─► Pull   ──► PrometheusExporter::run_server() (GET /metrics + status_mask)
-//!               ├─► Otlp   ──► interval tick -> delta_since/cumulative -> status_mask -> OtlpEtp
-//!               └─► Statsd ──► interval tick -> delta_since -> status_mask -> StatsdEtp
-//! ```
-
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -21,12 +7,9 @@ use tokio::task::JoinSet;
 use velda_etp::EtpInstance;
 use velda_observability::{MetricsStore, global_metrics};
 
-use super::config::{
-    MetricsExporterConfig, MetricsPushTargetConfig, MetricsTargetConfig, PrometheusPullConfig,
-};
+use super::config::{MetricsPushTargetConfig, MetricsTargetConfig, PrometheusPullConfig};
 use super::providers::{EtpMetricsAttachment, MetricsProvider};
 use crate::background::BackgroundPlugin;
-use crate::capability::{Direction, PluginCapability, SupportedProtocols};
 use crate::config::PluginConfig;
 use crate::error::PluginError;
 
@@ -38,55 +21,37 @@ enum TargetSlot {
     },
 }
 
-/// Consolidated Metrics Exporter Background Plugin (`metrics_exporter`).
 pub struct MetricsExporterPlugin {
-    pub id: String,
-    pub config: MetricsExporterConfig,
+    id: String,
     slots: Vec<TargetSlot>,
-    pub metrics_store: Arc<MetricsStore>,
-    pub flushed_count: Arc<AtomicU64>,
-    pub failed_count: Arc<AtomicU64>,
+    metrics_store: Arc<MetricsStore>,
+    flushed_count: Arc<AtomicU64>,
+    failed_count: Arc<AtomicU64>,
 }
 
 impl MetricsExporterPlugin {
-    /// Constructs a new `metrics_exporter` bound to the global [`MetricsStore`].
-    pub fn new(id: impl Into<String>, config: MetricsExporterConfig) -> Result<Self, PluginError> {
-        Self::with_store(id, config, global_metrics())
-    }
-
-    /// Constructs a new `metrics_exporter` bound to an explicit [`MetricsStore`].
-    pub fn with_store(
-        id: impl Into<String>,
-        config: MetricsExporterConfig,
-        metrics_store: Arc<MetricsStore>,
-    ) -> Result<Self, PluginError> {
-        let slots = config
+    pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
+        let validated =
+            super::validation::validate_metrics_exporter_config(&config.id, &config.config)?;
+        let slots = validated
             .targets
-            .iter()
+            .into_iter()
             .map(|t| match t {
-                MetricsTargetConfig::Pull(pull) => TargetSlot::Pull(pull.clone()),
+                MetricsTargetConfig::Pull(pull) => TargetSlot::Pull(pull),
                 MetricsTargetConfig::Push(push) => TargetSlot::Push {
-                    config: push.clone(),
+                    config: push,
                     attachment: OnceLock::new(),
                 },
             })
             .collect();
 
         Ok(Self {
-            id: id.into(),
-            config,
+            id: config.id.clone(),
             slots,
-            metrics_store,
+            metrics_store: global_metrics(),
             flushed_count: Arc::new(AtomicU64::new(0)),
             failed_count: Arc::new(AtomicU64::new(0)),
         })
-    }
-
-    /// Deserializes and validates `metrics_exporter` from [`PluginConfig`].
-    pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
-        let validated =
-            super::validation::validate_metrics_exporter_config(&config.id, &config.config)?;
-        Self::with_store(&config.id, validated, global_metrics())
     }
 }
 
@@ -98,21 +63,6 @@ impl BackgroundPlugin for MetricsExporterPlugin {
     #[inline(always)]
     fn task_weight(&self) -> u8 {
         40
-    }
-
-    #[inline(always)]
-    fn direction(&self) -> Direction {
-        Direction::Background
-    }
-
-    #[inline(always)]
-    fn capability(&self) -> PluginCapability {
-        PluginCapability::default()
-    }
-
-    #[inline(always)]
-    fn supported_protocols(&self) -> SupportedProtocols {
-        SupportedProtocols::empty()
     }
 
     fn etp_ids(&self) -> Vec<&str> {
@@ -168,11 +118,7 @@ impl BackgroundPlugin for MetricsExporterPlugin {
 }
 
 impl MetricsExporterPlugin {
-    /// Concrete monomorphized metrics export service loop.
-    pub async fn execute(
-        self: Arc<Self>,
-        shutdown: watch::Receiver<bool>,
-    ) -> Result<(), PluginError> {
+    async fn execute(self: Arc<Self>, shutdown: watch::Receiver<bool>) -> Result<(), PluginError> {
         let mut providers = Vec::with_capacity(self.slots.len());
         for slot in &self.slots {
             let provider = match slot {

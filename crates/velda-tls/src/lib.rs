@@ -1,12 +1,3 @@
-//! Crate `velda-tls`
-//!
-//! Stateless, in-memory TLS Execution Engine for Velda Edge.
-//!
-//! Separates downstream (server termination) and upstream (client initiation)
-//! into pure execution modules operating directly on RAM-allocated data.
-//!
-//! Zero IO on request serving hot path, zero global state.
-
 pub mod client;
 pub mod engine;
 pub mod error;

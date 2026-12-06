@@ -1,10 +1,3 @@
-//! DragonflyDB single-endpoint RESP2 pipelined `HINCRBY` client (`client.rs`).
-//!
-//! ```text
-//!   flush_deltas(&etp, key, deltas)
-//!     └──► etp.acquire() ──► 1 RTT pipelined HINCRBY batch ──► Vec<i64> consumed totals
-//! ```
-
 use std::io::ErrorKind;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,8 +8,7 @@ use velda_etp::dragonfly::DragonflyEtp;
 
 use crate::wire_baked::BakedWire;
 
-/// Pushes account credit deltas to DragonflyDB via pipelined `HINCRBY` without Lua scripts.
-pub async fn flush_deltas(
+pub(super) async fn flush_deltas(
     etp: &Arc<DragonflyEtp>,
     key: &str,
     deltas: &[(u64, i64)],

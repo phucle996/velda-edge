@@ -1,30 +1,3 @@
-//! OpenTelemetry Traces HTTP/1.1 & HTTP/2 gRPC Wire Exchange (`otlp_trace_exporter::wire`).
-//!
-//! ```text
-//!   Startup:
-//!     bake_wire_template(&etp.config)
-//!         ├─ OtlpProtocol::HttpJson     ──► HTTP/1.1 POST {base_path}/v1/traces (application/json)
-//!         ├─ OtlpProtocol::HttpProtobuf ──► HTTP/1.1 POST {base_path}/v1/traces (application/x-protobuf)
-//!         └─ OtlpProtocol::Grpc         ──► HTTP/2 POST /opentelemetry.proto.collector.trace.v1.TraceService/Export
-//!
-//!   Per-Flush Hot Path:
-//!     etp.acquire().await ──► OtlpLease (Slot[idx] in-place)
-//!         ├─ Http(stream)  ──► stamp Content-Length (LUT) + write + flush -> httparse::Response + drain
-//!         └─ Grpc(send_req)──► 5B frame [0x00, len_be32] -> H2 send_request + trailers grpc-status==0
-//!               ├─ transport Io/H2 error (attempt 0) ─► lease.reconnect().await + retry once
-//!               └─ 5xx / Connection: close / timeout / persistent err ─► lease.recreate_in_background()
-//!
-//!   Wire Frame Layouts:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ HTTP/1.1: POST {path} HTTP/1.1\r\nHost: {host_header}\r\n                  │
-//!   │   Content-Type: application/json | application/x-protobuf\r\n              │
-//!   │   {Custom Headers\r\n}Connection: keep-alive\r\nContent-Length: {N}\r\n\r\n│
-//!   ├────────────────────────────────────────────────────────────────────────────┤
-//!   │ gRPC H2: POST /opentelemetry.proto.collector.trace.v1.TraceService/Export  │
-//!   │   Frame: [ 0x00 (1B) | len_u32_be (4B) | ExportTraceServiceRequest bytes ] │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,12 +9,9 @@ use velda_etp::otlp::{OtlpConn, OtlpEtp, OtlpEtpConfig, OtlpProtocol};
 
 use crate::error::PluginError;
 
-/// Canonical OpenTelemetry Traces gRPC RPC path.
-pub const OTLP_TRACES_GRPC_PATH: &str =
-    "/opentelemetry.proto.collector.trace.v1.TraceService/Export";
+const OTLP_TRACES_GRPC_PATH: &str = "/opentelemetry.proto.collector.trace.v1.TraceService/Export";
 
-/// Pre-baked immutable transport header/URI template for an OTLP Traces ETP connection.
-pub enum OtlpTracesWireTemplate {
+pub(super) enum OtlpTracesWireTemplate {
     Http { prefix: Vec<u8> },
     Grpc { uri: http::Uri, headers: HeaderMap },
 }
@@ -51,8 +21,9 @@ enum GrpcExchangeErr {
     Rejected { http_status_5xx: bool, msg: String },
 }
 
-/// Pre-bakes HTTP/1.1 header prefix or HTTP/2 URI + HeaderMap once at plugin startup.
-pub fn bake_wire_template(etp_cfg: &OtlpEtpConfig) -> Result<OtlpTracesWireTemplate, PluginError> {
+pub(super) fn bake_wire_template(
+    etp_cfg: &OtlpEtpConfig,
+) -> Result<OtlpTracesWireTemplate, PluginError> {
     match etp_cfg.protocol {
         OtlpProtocol::HttpJson | OtlpProtocol::HttpProtobuf => {
             let path = if etp_cfg.base_path.ends_with("/v1/traces") {
@@ -112,9 +83,7 @@ pub fn bake_wire_template(etp_cfg: &OtlpEtpConfig) -> Result<OtlpTracesWireTempl
     }
 }
 
-/// Acquires an in-place [`OtlpLease`](velda_etp::otlp::OtlpLease) and exports a serialized OTLP
-/// JSON or Protobuf trace spans payload over HTTP/1.1 or HTTP/2 gRPC.
-pub async fn push_traces(
+pub(super) async fn push_traces(
     etp: &Arc<OtlpEtp>,
     template: &OtlpTracesWireTemplate,
     head_buf: &mut Vec<u8>,
@@ -310,13 +279,7 @@ pub async fn push_traces(
                                         pos = 0;
                                     } else if pos > 4096 {
                                         let tail_len = resp_buf.len().saturating_sub(pos);
-                                        for i in 0..tail_len {
-                                            if let Some(&b) = resp_buf.get(pos + i)
-                                                && let Some(dst) = resp_buf.get_mut(i)
-                                            {
-                                                *dst = b;
-                                            }
-                                        }
+                                        resp_buf.copy_within(pos.., 0);
                                         resp_buf.truncate(tail_len);
                                         pos = 0;
                                     }
@@ -440,7 +403,6 @@ pub async fn push_traces(
                         });
                     }
 
-                    // Trailers-Only response: `grpc-status` arrives in initial HEADERS.
                     if let Some(status_str) = response
                         .headers()
                         .get("grpc-status")

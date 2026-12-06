@@ -1,13 +1,3 @@
-//! Layer 7 HTTP/2 to HTTP/2 Buffered Pipeline.
-//!
-//! Standard request-response strategy where downstream request body is buffered,
-//! sent over an upstream multiplexed HTTP/2 connection, and response is returned
-//! as HTTP/2 HEADERS + DATA frames, with automatic retry on GOAWAY / REFUSED_STREAM.
-//!
-//! In accordance with Velda Edge Hourglass Architecture:
-//! Protocol crates (`velda-http2`) strictly provide primitives ("WHAT"),
-//! while this edge pipeline module owns the end-to-end execution workflow ("HOW").
-
 use std::sync::Arc;
 
 use bytes::BytesMut;
@@ -23,7 +13,6 @@ use velda_http2::server::response::Http2Responder;
 use crate::pipeline::{DownstreamMeta, PipeOutcome};
 use crate::upstream::Http2Upstream;
 
-/// Forward a buffered request over an active H2 client stream and send response downstream.
 #[allow(clippy::too_many_arguments)]
 async fn forward_buffered(
     req_head: &Http2ServerRequestHead,
@@ -51,7 +40,6 @@ async fn forward_buffered(
 
     let mut response = response_fut.await?;
 
-    // Enforce non-streaming invariant: reject SSE if listener has server streaming disabled
     if velda_http2::headers::h2_has_bit(
         response.headers.proto_mask(),
         velda_http2::headers::H2_BIT_CONTENT_TYPE,
@@ -84,21 +72,18 @@ async fn forward_buffered(
         if response.body.is_end_stream() {
             Body::Bytes(first_chunk)
         } else {
-            if let Some(content_length) = response
+            let content_length = response
                 .headers
                 .get(http::header::CONTENT_LENGTH)
                 .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<usize>().ok())
-                && content_length > config.max_body_size
+                .and_then(|v| v.parse::<usize>().ok());
+            if let Some(cl) = content_length
+                && cl > config.max_body_size
             {
-                return Err(Http2Outcome::PayloadTooLarge(content_length));
+                return Err(Http2Outcome::PayloadTooLarge(cl));
             }
 
-            let initial_cap = response
-                .headers
-                .get(http::header::CONTENT_LENGTH)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<usize>().ok())
+            let initial_cap = content_length
                 .unwrap_or_else(|| (len.saturating_mul(2)).clamp(16_384, config.max_body_size))
                 .min(config.max_body_size);
             let mut body_buf = BytesMut::with_capacity(initial_cap);
@@ -138,9 +123,8 @@ async fn forward_buffered(
     Ok(())
 }
 
-/// Serves a buffered HTTP/2 downstream stream forwarded to an HTTP/2 upstream backend.
 #[allow(clippy::too_many_arguments)]
-pub async fn serve(
+pub(crate) async fn serve(
     req_head: Http2ServerRequestHead,
     mut receiver: Http2StreamReceiver,
     mut responder: Http2Responder,
@@ -150,7 +134,6 @@ pub async fn serve(
     req_state: &velda_core::RequestState,
     plan: &velda_plugin::RoutePluginPlan,
 ) -> PipeOutcome {
-    // 1. Consume downstream body
     let body = match receiver.consume_all_into_slab(Some(&meta.slab_pool)).await {
         Ok(b) => b,
         Err(e) => {
@@ -174,7 +157,6 @@ pub async fn serve(
     };
     let bytes_rx = receiver.bytes_received as u64;
 
-    // 2. Acquire upstream multiplexed connection
     let (client, lease) = match upstream.acquire(&config).await {
         Ok(res) => res,
         Err(e) => {
@@ -203,7 +185,6 @@ pub async fn serve(
     };
     let mut upstream_addr = Some(lease.endpoint);
 
-    // 4. Pipe buffered request & response with automatic self-healing on connection reuse failure
     let mut res = forward_buffered(
         &req_head,
         &body,

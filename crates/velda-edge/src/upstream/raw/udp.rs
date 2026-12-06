@@ -1,16 +1,7 @@
-//! Layer 4 UDP Upstream managing backend endpoints and load-balanced target selection.
-//!
-//! Enforces Rule 2.8 by delegating all raw datagram socket creation and Linux setsockopt
-//! offload flags to `super::udp_connector`. Upstream strictly owns endpoint topology
-//! and health tracking.
-
 use super::udp_connector::connect_udp_socket;
 use crate::upstream::lb::EdgeUpstream;
 
-/// Layer 4 UDP Upstream managing physical backend endpoint targets.
 pub struct UdpUpstream {
-    /// [PRE-COMPILED]: Pre-assembled upstream core holding discovery, health tracker,
-    /// timeouts, and the selected `LbAlgorithm` enum variant.
     inner: EdgeUpstream,
     last_probe_sec: std::sync::atomic::AtomicU64,
 }
@@ -24,7 +15,6 @@ impl std::fmt::Debug for UdpUpstream {
 }
 
 impl UdpUpstream {
-    /// Creates a new [`UdpUpstream`] instance.
     pub fn new(inner: EdgeUpstream) -> Self {
         Self {
             inner,
@@ -32,19 +22,16 @@ impl UdpUpstream {
         }
     }
 
-    /// Returns the upstream unique identifier.
     #[inline]
     pub fn id(&self) -> &str {
         self.inner.id()
     }
 
-    /// Selects an eligible backend `(ip: u128, port_be: u16)` via configured load balancing.
     #[inline]
     pub fn select_target(&self) -> Option<(u128, u16)> {
         self.inner.select_endpoint().ok()
     }
 
-    /// Selects an eligible backend `(ip: u128, port_be: u16)` via configured load balancing with contextual affinity attributes.
     #[inline]
     pub fn select_target_with_context(
         &self,
@@ -53,7 +40,6 @@ impl UdpUpstream {
         self.inner.select_endpoint_with_context(ctx).ok()
     }
 
-    /// Connects an ephemeral UDP socket to `(target_ip, target_port_be)` via `velda-sock`.
     #[inline]
     pub fn connect_socket(
         &self,
@@ -63,7 +49,6 @@ impl UdpUpstream {
         connect_udp_socket(target_ip, target_port_be)
     }
 
-    /// Performs periodic active health check across all physical endpoints for `lane`.
     pub async fn check_active_health(
         &self,
         _lane: usize,

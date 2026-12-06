@@ -1,26 +1,10 @@
-//! Concrete Static-Dispatch Log Provider Engine (`log_exporter::providers`).
-//!
-//! ```text
-//!   EtpInstance.backend (attach_etp) ──► EtpLogAttachment (validated Arc<*Etp> + resolved config)
-//!         │
-//!         ▼
-//!   run(shutdown) ──► LogProvider::build(...)
-//!         ├─► Local         (StdLogSink: stdout | stderr | file)
-//!         ├─► ClickHouse    (ClickHouseEtp: RowBinary | JSONEachRow)
-//!         ├─► Elasticsearch (ElasticsearchEtp: _bulk NDJSON + gzip)
-//!         ├─► Loki          (LokiEtp: HTTP JSON | gRPC Proto)
-//!         ├─► S3            (S3Etp: SigV4 PUT NDJSON + zstd/gzip/none)
-//!         ├─► Kafka         (KafkaEtp: RecordBatch v2 Binary TCP)
-//!         └─► Otlp          (OtlpEtp: OTLP HTTP/gRPC Logs)
-//! ```
-
-pub mod clickhouse;
-pub mod elasticsearch;
-pub mod kafka;
-pub mod local;
-pub mod loki;
-pub mod otlp;
-pub mod s3;
+pub(super) mod clickhouse;
+mod elasticsearch;
+mod kafka;
+mod local;
+mod loki;
+mod otlp;
+mod s3;
 
 use std::sync::Arc;
 
@@ -48,9 +32,8 @@ use self::loki::LokiLogProvider;
 use self::otlp::OtlpLogProvider;
 use self::s3::S3LogProvider;
 
-/// Validated, pre-bound ETP pool handle paired with its resolved target configuration.
 #[derive(Clone)]
-pub enum EtpLogAttachment {
+pub(super) enum EtpLogAttachment {
     ClickHouse {
         etp: Arc<ClickHouseEtp>,
         config: ClickHouseTargetConfig,
@@ -78,8 +61,7 @@ pub enum EtpLogAttachment {
 }
 
 impl EtpLogAttachment {
-    /// Resolves target configuration and validates `instance.backend` kind compatibility.
-    pub fn from_etp_instance(
+    pub(super) fn from_etp_instance(
         plugin_id: &str,
         cfg: &EtpLogTargetConfig,
         instance: &EtpInstance,
@@ -117,8 +99,7 @@ impl EtpLogAttachment {
     }
 }
 
-/// Owned, buffer-equipped log provider instance executing inside a target coordinator loop.
-pub enum LogProvider {
+pub(super) enum LogProvider {
     Local(LocalLogProvider),
     ClickHouse(ClickHouseLogProvider),
     Elasticsearch(ElasticsearchLogProvider),
@@ -129,11 +110,11 @@ pub enum LogProvider {
 }
 
 impl LogProvider {
-    pub fn from_local(config: LocalLogTargetConfig) -> Self {
+    pub(super) fn from_local(config: LocalLogTargetConfig) -> Self {
         Self::Local(LocalLogProvider::new(config))
     }
 
-    pub fn from_attachment(attachment: &EtpLogAttachment) -> Result<Self, PluginError> {
+    pub(super) fn from_attachment(attachment: &EtpLogAttachment) -> Result<Self, PluginError> {
         match attachment {
             EtpLogAttachment::ClickHouse { etp, config } => Ok(Self::ClickHouse(
                 ClickHouseLogProvider::new(Arc::clone(etp), config)?,
@@ -157,22 +138,22 @@ impl LogProvider {
     }
 
     #[inline]
-    pub fn name(&self) -> &'static str {
+    pub(super) fn name(&self) -> &'static str {
         match self {
-            Self::Local(p) => p.name(),
-            Self::ClickHouse(p) => p.name(),
-            Self::Elasticsearch(p) => p.name(),
-            Self::Loki(p) => p.name(),
-            Self::S3(p) => p.name(),
-            Self::Kafka(p) => p.name(),
-            Self::Otlp(p) => p.name(),
+            Self::Local(_) => "local",
+            Self::ClickHouse(_) => "clickhouse",
+            Self::Elasticsearch(_) => "elasticsearch",
+            Self::Loki(_) => "loki",
+            Self::S3(_) => "s3",
+            Self::Kafka(_) => "kafka",
+            Self::Otlp(_) => "otlp",
         }
     }
 
     #[inline]
-    pub fn flush_interval_ms(&self) -> u64 {
+    pub(super) fn flush_interval_ms(&self) -> u64 {
         match self {
-            Self::Local(p) => p.flush_interval_ms(),
+            Self::Local(p) => p.flush_interval_ms,
             Self::ClickHouse(p) => p.flush_interval_ms,
             Self::Elasticsearch(p) => p.flush_interval_ms,
             Self::Loki(p) => p.flush_interval_ms,
@@ -183,24 +164,20 @@ impl LogProvider {
     }
 
     #[inline]
-    pub fn max_drain_batches(&self) -> usize {
+    pub(super) fn max_drain_batches(&self) -> usize {
         match self {
-            Self::Local(p) => p.max_drain_batches(),
-            Self::ClickHouse(_) => 64,
             Self::Elasticsearch(p) => p.max_drain_batches,
-            Self::Loki(_) => 64,
             Self::S3(p) => p.max_drain_batches,
-            Self::Kafka(_) => 64,
-            Self::Otlp(_) => 64,
+            _ => 64,
         }
     }
 
     #[inline]
-    pub fn uses_exponential_backoff(&self) -> bool {
+    pub(super) fn uses_exponential_backoff(&self) -> bool {
         matches!(self, Self::Otlp(_))
     }
 
-    pub async fn prepare(&mut self) -> Result<(), PluginError> {
+    pub(super) async fn prepare(&mut self) -> Result<(), PluginError> {
         match self {
             Self::Local(p) => p.prepare().await,
             Self::ClickHouse(p) => p.prepare().await,
@@ -209,7 +186,7 @@ impl LogProvider {
         }
     }
 
-    pub async fn flush_batches(
+    pub(super) async fn flush_batches(
         &mut self,
         batches: &[TelemetryBatch],
     ) -> Result<usize, PluginError> {

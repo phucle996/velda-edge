@@ -1,5 +1,3 @@
-//! Layer 7 gRPC over UDP Upstream managing persistent QUIC client multiplexing and RPC request forwarding.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -11,7 +9,6 @@ use velda_grpc::udp::strategy::GrpcUdpPipeStrategy;
 use super::super::lb::EdgeUpstream;
 use crate::error::EdgeError;
 
-/// Pooled gRPC UDP client resource wrapping [`GrpcUdpClient`].
 #[derive(Clone)]
 pub struct GrpcUdpClientResource {
     pub client: GrpcUdpClient,
@@ -37,28 +34,14 @@ impl PoolableResource for GrpcUdpClientResource {
     fn close(&mut self) {}
 }
 
-/// Layer 7 gRPC over UDP Upstream managing persistent QUIC client multiplexing and RPC request forwarding.
-///
-/// Pre-compiled with static load balancer, streaming strategy, target SNI, and sharded multiplexed client pool.
 pub struct GrpcUdpUpstream {
-    /// [PRE-COMPILED]: Pre-assembled upstream core holding discovery, health tracker,
-    /// timeouts, and the selected `LbAlgorithm` enum variant.
     inner: EdgeUpstream,
-    /// [PRE-COMPILED]: Target TLS SNI for upstream QUIC connection handshake.
     pub target_sni: Arc<str>,
-    /// Declarative streaming mode from upstream configuration.
     pub streaming: StreamingMode,
-    /// [PRE-COMPILED]: Pre-computed wire forwarding strategy (`GrpcUdpPipeStrategy`) derived from
-    /// `streaming` at compile time; eliminates runtime enum branching.
     pub strategy: GrpcUdpPipeStrategy,
-    /// Lock-sharded persistent gRPC QUIC client connection pool.
     pool: Arc<MultiplexedPool<(u128, u16), GrpcUdpClientResource>>,
-    /// Maximum concurrent streams per multiplexed connection.
     pub max_concurrent_streams: u32,
-    /// [PRE-COMPILED]: Pre-compiled QUIC client TLS configuration compiled directly
-    /// from upstream `tls` config (custom CA roots, client mTLS cert, verify settings).
     pub quic_config: Arc<velda_grpc::udp::quinn_proto::ClientConfig>,
-    /// Last active health probe timestamp in seconds from coarse integer clock.
     last_probe_sec: AtomicU64,
 }
 
@@ -75,7 +58,6 @@ impl std::fmt::Debug for GrpcUdpUpstream {
 }
 
 impl GrpcUdpUpstream {
-    /// Creates a new pre-compiled [`GrpcUdpUpstream`].
     pub fn new(
         inner: EdgeUpstream,
         target_sni: Arc<str>,
@@ -97,15 +79,11 @@ impl GrpcUdpUpstream {
         }
     }
 
-    /// Returns the upstream unique identifier.
     #[inline]
     pub fn id(&self) -> &str {
         self.inner.id()
     }
 
-    /// Acquires an active multiplexed gRPC UDP client from the pool or establishes a new connection.
-    ///
-    /// Uses pre-compiled upstream `target_sni` for the TLS handshake inside the connector.
     pub async fn acquire(
         &self,
         config: &velda_grpc::config::GrpcConfig,
@@ -153,9 +131,6 @@ impl GrpcUdpUpstream {
         Ok(fresh)
     }
 
-    /// Connects a brand new gRPC over UDP client directly, bypassing existing pool leases.
-    ///
-    /// Used for transparent 1-shot self-healing when an existing QUIC session drops or closes.
     pub async fn acquire_fresh(
         &self,
         config: &velda_grpc::config::GrpcConfig,
@@ -195,10 +170,6 @@ impl GrpcUdpUpstream {
         Ok(fresh)
     }
 
-    /// Pre-warms gRPC UDP client connections for the specified worker lane.
-    ///
-    /// Executed autonomously by the core-local Shadow Worker (`SCHED_IDLE`) whenever
-    /// lane capacity drops below available headroom.
     pub async fn prewarm_lane(
         &self,
         lane: usize,
@@ -217,42 +188,38 @@ impl GrpcUdpUpstream {
                 continue;
             }
 
-            if !self
+            if self
                 .pool
                 .has_headroom_for_lane(&addr, lane, self.max_concurrent_streams)
             {
-                let sni = Arc::clone(&self.target_sni);
-                let quic_tls = Arc::clone(&self.quic_config);
+                continue;
+            }
+            let sni = Arc::clone(&self.target_sni);
+            let quic_tls = Arc::clone(&self.quic_config);
 
-                match velda_grpc::udp::client::connector::connect(
-                    addr.0,
-                    addr.1,
-                    &sni,
-                    config,
-                    (*quic_tls).clone(),
-                    driver_runtime,
-                )
-                .await
-                {
-                    Ok(fresh) => {
-                        let res = GrpcUdpClientResource::new(fresh);
-                        self.pool.register_warmed_to_lane(
-                            addr,
-                            lane,
-                            res,
-                            self.max_concurrent_streams,
-                        );
-                        tracing::debug!(endpoint = ?addr, lane, "Shadow Worker pre-warmed gRPC UDP connection");
-                    }
-                    Err(e) => {
-                        tracing::debug!(endpoint = ?addr, lane, error = %e, "Shadow Worker pre-warm connect failed for gRPC UDP");
-                    }
+            match velda_grpc::udp::client::connector::connect(
+                addr.0,
+                addr.1,
+                &sni,
+                config,
+                (*quic_tls).clone(),
+                driver_runtime,
+            )
+            .await
+            {
+                Ok(fresh) => {
+                    let res = GrpcUdpClientResource::new(fresh);
+                    self.pool
+                        .register_warmed_to_lane(addr, lane, res, self.max_concurrent_streams);
+                    tracing::debug!(endpoint = ?addr, lane, "Shadow Worker pre-warmed gRPC UDP connection");
+                }
+                Err(e) => {
+                    tracing::debug!(endpoint = ?addr, lane, error = %e, "Shadow Worker pre-warm connect failed for gRPC UDP");
                 }
             }
         }
     }
 
-    /// Performs periodic active health check across all physical endpoints for `lane`.
     pub async fn check_active_health(&self, lane: usize, _seed: u32) {
         let health = self.inner.health();
         let active_cfg = match health.config().active.as_ref() {

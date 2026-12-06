@@ -1,15 +1,3 @@
-//! Division-Free SWAR Multi-Header Hashing & Multiplicative Permille Ratio (`canary::hash`).
-//!
-//! ```text
-//!  for (idx, hdr) in hash_headers:
-//!    HeaderWorkspace::get_all(hdr) -> trimmed non-empty &[u8]
-//!      ├─ None (any configured header missing) ──► return None (stay on baseline, 0 fallback)
-//!      └─ Some(bytes) ─► fold(idx, len, bytes) via SWAR as_chunks::<8>() + SplitMix64
-//!                                │
-//!                                ▼  ((hash64 as u128 * 1000) >> 64) as u32  [1x mulxq, 0 DIV]
-//!                          Some(bucket in 0..=999)
-//! ```
-
 use http::HeaderName;
 use velda_core::L7Request;
 
@@ -24,9 +12,8 @@ fn splitmix64(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// Hashes header value bytes in 8-byte SWAR chunks + SplitMix64 (zero division, stateless).
 #[inline(always)]
-pub(crate) fn swar_hash64(seed: u64, bytes: &[u8]) -> u64 {
+fn swar_hash64(seed: u64, bytes: &[u8]) -> u64 {
     let mut acc = seed ^ (bytes.len() as u64).wrapping_mul(GOLDEN_RATIO_64);
     let (chunks, tail) = bytes.as_chunks::<8>();
     for chunk in chunks {
@@ -43,14 +30,11 @@ pub(crate) fn swar_hash64(seed: u64, bytes: &[u8]) -> u64 {
     acc ^ (acc >> 33)
 }
 
-/// Maps any 64-bit value uniformly into `0..=999` via multiplicative inverse (`* 1000 >> 64`),
-/// using zero division and zero user counters so user cardinality cannot overflow.
 #[inline(always)]
-pub const fn hash_to_permille(hash: u64) -> u32 {
+const fn hash_to_permille(hash: u64) -> u32 {
     (((hash as u128).wrapping_mul(1000)) >> 64) as u32
 }
 
-/// Reads trimmed non-empty header value bytes directly from `HeaderWorkspace`.
 #[inline]
 fn extract_header_bytes<'a>(req: &'a L7Request, hdr: &HeaderName) -> Option<&'a [u8]> {
     for val in req.headers.get_all(hdr) {
@@ -62,12 +46,8 @@ fn extract_header_bytes<'a>(req: &'a L7Request, hdr: &HeaderName) -> Option<&'a 
     None
 }
 
-/// Evaluates stateless permille bucket (`0..=999`) solely from `HeaderWorkspace` headers.
-///
-/// Strict multi-header semantics with zero fallback: all configured `hash_headers` must be present
-/// and non-empty; missing any configured header returns `None` so the caller remains on baseline.
 #[inline]
-pub(crate) fn evaluate_permille(req: &L7Request, hash_headers: &[HeaderName]) -> Option<u32> {
+pub(super) fn evaluate_permille(req: &L7Request, hash_headers: &[HeaderName]) -> Option<u32> {
     if hash_headers.is_empty() {
         return None;
     }

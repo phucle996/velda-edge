@@ -1,10 +1,3 @@
-//! Velda Configuration Reconciler and Domain Composition Engine (velda-sync).
-//!
-//! Organized around three linear stages:
-//! - **Stage 1: Pre-Sync** (`pre_sync`): Candidate configuration acquisition, staging, and LKG fallback.
-//! - **Stage 2: Sync** (`sync`): Delta detection, revision verification, domain delegation, and IPC dispatch.
-//! - **Stage 3: Post-Sync** (`post_sync`): Domain compilers (`route`, `listener`, `upstream`, `plugin`, `tls`).
-
 pub mod ipc;
 pub mod post_sync;
 pub mod pre_sync;
@@ -36,10 +29,6 @@ pub use post_sync::upstream::{
 };
 pub use velda_core::StreamingMode;
 
-// ============================================================================
-// Errors
-// ============================================================================
-
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
     #[error("I/O error: {0}")]
@@ -60,10 +49,6 @@ pub enum SyncError {
     #[error("Notification error: {0}")]
     Notify(String),
 }
-
-// ============================================================================
-// Manifest
-// ============================================================================
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManifestConfig {

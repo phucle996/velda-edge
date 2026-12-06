@@ -1,10 +1,3 @@
-//! Crate `velda-tls` Specialized Cryptography, mTLS Overhead, and PEM Compilation Benchmark.
-//!
-//! Evaluates the unique computational costs specific to TLS:
-//! 1. Standard Downstream TLS 1.3 Handshake vs Mutual TLS (mTLS) Client Auth Overhead.
-//! 2. Upstream Outbound TLS Handshake Throughput (`TlsClientEngine::connect`).
-//! 3. Dynamic In-Memory PEM Parsing & ServerConfig Compilation Latency (Reload Phase).
-
 mod common;
 
 use std::sync::Arc;
@@ -25,7 +18,6 @@ async fn main() {
     bench_pem_compilation_scaling();
 }
 
-/// Stage 1: Standard TLS 1.3 Handshake vs Mutual TLS (mTLS) Client Auth Overhead
 async fn bench_mtls_vs_standard_handshake() {
     println!("### 1. Standard TLS 1.3 vs Mutual TLS (mTLS) Handshake Overhead\n");
 
@@ -46,7 +38,6 @@ async fn bench_mtls_vs_standard_handshake() {
         TlsServerEngine::new_with_params(&[standard_server_cfg], &params).unwrap();
     let standard_connector = make_client_connector(&server_cert, Some(vec!["h2"]));
 
-    // Standard 1-way TLS 1.3
     let start_std = Instant::now();
     for _ in 0..iterations {
         let (client_io, server_io) = duplex(65536);
@@ -70,7 +61,6 @@ async fn bench_mtls_vs_standard_handshake() {
     let avg_std = dur_std / iterations;
     let thput_std = (iterations as f64) / dur_std.as_secs_f64();
 
-    // mTLS (2-way TLS 1.3 with Client Auth verification)
     let mtls_server_cfg = ServerTlsConfig {
         sni: vec!["bench.internal".into()],
         versions: vec!["tls1.3".into()],
@@ -124,7 +114,6 @@ async fn bench_mtls_vs_standard_handshake() {
     println!();
 }
 
-/// Stage 2: Upstream Outbound TLS Handshake (`TlsClientEngine::connect`)
 async fn bench_upstream_egress_handshake() {
     println!("### 2. Upstream Outbound TLS Handshake Throughput (`TlsClientEngine`)\n");
 
@@ -185,7 +174,6 @@ async fn bench_upstream_egress_handshake() {
     );
 }
 
-/// Stage 3: Dynamic In-Memory PEM Parsing & ServerConfig Compilation Latency (Reload Phase)
 fn bench_pem_compilation_scaling() {
     println!("### 3. Dynamic PEM Parsing & `ServerConfig` Compilation Latency (Reload Phase)\n");
 
@@ -198,7 +186,6 @@ fn bench_pem_compilation_scaling() {
     println!("| :--- | :--- | :--- | :--- | :--- |");
 
     for &count in &cert_counts {
-        // Pre-generate certs
         let mut configs = Vec::with_capacity(count);
         for i in 0..count {
             let domain = format!("tenant-{i}.edge.velda");

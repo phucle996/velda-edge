@@ -1,8 +1,3 @@
-//! Layer 7 HTTP/3 response serialization and egress packet generation.
-//!
-//! Serializes [`L7Response`] into RFC 9114 HEADERS (QPACK-encoded) and DATA frames,
-//! writes them to the designated QUIC send stream, and drains outgoing datagrams.
-
 use std::time::Instant;
 
 use bytes::{Bytes, BytesMut};
@@ -15,18 +10,34 @@ use crate::proto::frame::{Http3Frame, encode_frame, encode_varint, encode_varint
 use crate::proto::qpack::encode_qpack_response;
 use crate::server::connection::OutgoingDatagram;
 
-/// Initial buffer capacity for serializing HTTP/3 response HEADERS frames (512 bytes).
-/// Accommodates status code, server, date, and common content headers without resizing.
-pub const INITIAL_RESPONSE_HEADER_CAPACITY: usize = 512;
+const INITIAL_RESPONSE_HEADER_CAPACITY: usize = 512;
+const GSO_TRANSMIT_BATCH_SIZE: usize = 64;
+const MAX_VARINT_FRAME_HEADER_SIZE: usize = 8;
 
-/// Maximum number of datagrams drained per `poll_transmit` invocation (64 datagrams).
-/// Aligns with the Linux kernel GSO (`UDP_SEGMENT`) batching limit.
-pub const GSO_TRANSMIT_BATCH_SIZE: usize = 64;
+#[inline]
+pub(crate) fn drain_transmits(
+    conn: &mut Connection,
+    now: Instant,
+    transmit_buf: &mut Vec<u8>,
+    outgoing: &mut Vec<OutgoingDatagram>,
+) {
+    transmit_buf.clear();
+    while let Some(transmit) = conn.poll_transmit(now, GSO_TRANSMIT_BATCH_SIZE, transmit_buf) {
+        if transmit.size > 0 {
+            outgoing.push(OutgoingDatagram {
+                peer_ip: match transmit.destination.ip() {
+                    std::net::IpAddr::V4(v4) => velda_core::lut::ip::v4_to_u128(v4.to_bits()),
+                    std::net::IpAddr::V6(v6) => v6.to_bits(),
+                },
+                peer_port_be: transmit.destination.port().to_be(),
+                payload: Bytes::copy_from_slice(&transmit_buf[..transmit.size]),
+                segment_size: transmit.segment_size.map(|s| s as u16),
+            });
+        }
+        transmit_buf.clear();
+    }
+}
 
-/// Maximum bytes required to encode an RFC 9000 VarInt frame type and payload length header (8 bytes).
-pub const MAX_VARINT_FRAME_HEADER_SIZE: usize = 8;
-
-/// Serializes status and body into HTTP/3 HEADERS and DATA frames in a buffer.
 pub fn build_edge_response_frames(status: StatusCode, body: &[u8]) -> BytesMut {
     let mut header_payload = BytesMut::new();
     encode_qpack_response(status, &HeaderWorkspace::empty(0), &mut header_payload);
@@ -46,12 +57,6 @@ pub fn build_edge_response_frames(status: StatusCode, body: &[u8]) -> BytesMut {
     write_buf
 }
 
-/// Serializes an [`L7Response`] into HTTP/3 HEADERS and DATA frames, writes them
-/// to the QUIC stream, and drains newly generated outgoing UDP packets.
-///
-/// If the stream flow control window is partially filled, writes as much payload as possible
-/// and returns the remaining unwritten [`Bytes`] slice for subsequent draining on flow-control credit.
-/// If the entire payload is written, closes the stream with `.finish()` and returns `None` for remaining.
 pub fn send_response(
     conn: &mut Connection,
     stream_id: StreamId,
@@ -59,7 +64,6 @@ pub fn send_response(
     transmit_buf: &mut Vec<u8>,
     now: Instant,
 ) -> Result<(Vec<OutgoingDatagram>, Option<Bytes>), Http3Outcome> {
-    // 1. Encode QPACK HEADERS frame with pre-allocated buffer
     let mut header_payload = BytesMut::with_capacity(256);
     encode_qpack_response(response.status, &response.headers, &mut header_payload);
     let mut write_buf = BytesMut::with_capacity(16 + header_payload.len());
@@ -82,7 +86,6 @@ pub fn send_response(
         )));
     }
 
-    // 2. Stream DATA frame directly without copying payload
     let is_no_body = response.status.is_informational()
         || response.status == StatusCode::NO_CONTENT
         || response.status == StatusCode::NOT_MODIFIED;
@@ -129,34 +132,17 @@ pub fn send_response(
         }
     }
 
-    // Finish stream cleanly only if all body bytes have been completely written
     if remaining_body.is_none() {
         let _ = conn.send_stream(stream_id).finish();
     }
 
-    // 4. Drain newly generated packets with GSO batching
     let mut outgoing = Vec::new();
-    transmit_buf.clear();
-    while let Some(transmit) = conn.poll_transmit(now, 64, transmit_buf) {
-        if transmit.size > 0 {
-            outgoing.push(OutgoingDatagram {
-                peer_ip: match transmit.destination.ip() {
-                    std::net::IpAddr::V4(v4) => velda_core::lut::ip::v4_to_u128(v4.to_bits()),
-                    std::net::IpAddr::V6(v6) => v6.to_bits(),
-                },
-                peer_port_be: transmit.destination.port().to_be(),
-                payload: Bytes::copy_from_slice(&transmit_buf[..transmit.size]),
-                segment_size: transmit.segment_size.map(|s| s as u16),
-            });
-        }
-        transmit_buf.clear();
-    }
+    drain_transmits(conn, now, transmit_buf, &mut outgoing);
 
     Ok((outgoing, remaining_body))
 }
 
-/// Sends only the response HEADERS frame (QPACK-encoded) to start a progressive streaming response.
-pub fn send_response_head(
+pub(crate) fn send_response_head(
     conn: &mut Connection,
     stream_id: StreamId,
     status: StatusCode,
@@ -187,28 +173,13 @@ pub fn send_response_head(
     }
 
     let mut outgoing = Vec::new();
-    transmit_buf.clear();
-    while let Some(transmit) = conn.poll_transmit(now, GSO_TRANSMIT_BATCH_SIZE, transmit_buf) {
-        if transmit.size > 0 {
-            outgoing.push(OutgoingDatagram {
-                peer_ip: match transmit.destination.ip() {
-                    std::net::IpAddr::V4(v4) => velda_core::lut::ip::v4_to_u128(v4.to_bits()),
-                    std::net::IpAddr::V6(v6) => v6.to_bits(),
-                },
-                peer_port_be: transmit.destination.port().to_be(),
-                payload: Bytes::copy_from_slice(&transmit_buf[..transmit.size]),
-                segment_size: transmit.segment_size.map(|s| s as u16),
-            });
-        }
-        transmit_buf.clear();
-    }
+    drain_transmits(conn, now, transmit_buf, &mut outgoing);
 
     Ok(outgoing)
 }
 
-/// Encodes an RFC 9114 DATA frame header with varint length prefix for the given chunk.
 #[inline]
-pub fn encode_data_frame(chunk: &Bytes) -> Bytes {
+pub(crate) fn encode_data_frame(chunk: &Bytes) -> Bytes {
     if chunk.is_empty() {
         return Bytes::new();
     }
@@ -219,11 +190,7 @@ pub fn encode_data_frame(chunk: &Bytes) -> Bytes {
     frame_buf.freeze()
 }
 
-/// Sends a progressive response DATA frame chunk to the designated QUIC send stream.
-///
-/// Encodes an RFC 9114 DATA frame header with the chunk length and writes the payload.
-/// If `finish` is true and all bytes are written, closes the stream with `.finish()`.
-pub fn send_data_chunk(
+pub(crate) fn send_data_chunk(
     conn: &mut Connection,
     stream_id: StreamId,
     chunk: &Bytes,
@@ -277,21 +244,7 @@ pub fn send_data_chunk(
     }
 
     let mut outgoing = Vec::new();
-    transmit_buf.clear();
-    while let Some(transmit) = conn.poll_transmit(now, GSO_TRANSMIT_BATCH_SIZE, transmit_buf) {
-        if transmit.size > 0 {
-            outgoing.push(OutgoingDatagram {
-                peer_ip: match transmit.destination.ip() {
-                    std::net::IpAddr::V4(v4) => velda_core::lut::ip::v4_to_u128(v4.to_bits()),
-                    std::net::IpAddr::V6(v6) => v6.to_bits(),
-                },
-                peer_port_be: transmit.destination.port().to_be(),
-                payload: Bytes::copy_from_slice(&transmit_buf[..transmit.size]),
-                segment_size: transmit.segment_size.map(|s| s as u16),
-            });
-        }
-        transmit_buf.clear();
-    }
+    drain_transmits(conn, now, transmit_buf, &mut outgoing);
 
     Ok((outgoing, remaining_frame))
 }

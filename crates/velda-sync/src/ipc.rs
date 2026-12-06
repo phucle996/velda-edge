@@ -1,9 +1,3 @@
-//! IPC Transport Layer for Data Plane Hot Reload.
-//!
-//! Owns Unix Domain Socket (UDS) IPC message definitions and transport
-//! (`velda.sock`), notifying Edge worker processes when compiled domain
-//! binary artifacts (*.bin) have been published to LKG.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -13,7 +7,6 @@ use tokio::net::UnixStream;
 
 use crate::SyncError;
 
-/// Notification payload broadcasted to Velda Edge Data Plane workers via UDS IPC.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SyncNotification {
     #[serde(default)]
@@ -28,30 +21,23 @@ pub struct SyncNotification {
     pub domain_bins: HashMap<String, String>,
 }
 
-/// IPC Transport client for dispatching reload notifications to the Data Plane.
 #[derive(Debug, Clone)]
 pub struct IpcNotifier {
     pub socket_path: PathBuf,
 }
 
 impl IpcNotifier {
-    /// Creates a new IPC transport client targeting the specified UDS socket path.
     pub fn new(socket_path: impl Into<PathBuf>) -> Self {
         Self {
             socket_path: socket_path.into(),
         }
     }
 
-    /// Dispatches a reload notification over the Unix Domain Socket.
-    ///
-    /// If the socket file does not exist (e.g. Data Plane is offline or in testing mode),
-    /// this safely succeeds without error to preserve autonomous operation.
     pub async fn notify(&self, notif: &SyncNotification) -> Result<(), SyncError> {
         send_notification(&self.socket_path, notif).await
     }
 }
 
-/// Dispatches a completion notification directly to the Data Plane upon concluding a sync cycle.
 pub async fn notify_cycle_completed(
     notifier: &IpcNotifier,
     manifest_revision: Option<u64>,
@@ -70,7 +56,6 @@ pub async fn notify_cycle_completed(
     notifier.notify(&notif).await
 }
 
-/// Standalone function to dispatch a reload notification to a given UDS socket path.
 pub async fn send_notification(
     socket_path: &Path,
     notif: &SyncNotification,
@@ -103,7 +88,7 @@ mod tests {
     use tokio::net::UnixListener;
 
     #[tokio::test]
-    async fn test_ipc_notification_roundtrip() {
+    async fn roundtrip() {
         let tmp = tempdir().unwrap();
         let socket_path = tmp.path().join("velda_test.sock");
 
@@ -135,7 +120,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_ipc_non_existent_socket_is_safe() {
+    async fn missing_socket_noop() {
         let notifier = IpcNotifier::new("/tmp/non_existent_velda_test.sock");
         let notif = SyncNotification {
             manifest_revision: None,

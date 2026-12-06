@@ -1,5 +1,3 @@
-//! TCP transport implementation.
-
 pub mod config;
 pub mod forward;
 pub mod listener;

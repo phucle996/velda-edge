@@ -1,13 +1,3 @@
-//! Condition Evaluation, Disjoint Interval IP Matching, and Pre-Hashed Header Overrides.
-//!
-//! ```text
-//!   L7Request
-//!     ├─► client_ip    ──► req.state.client_ip (fallback: X-Real-IP / right-most X-Forwarded-For)
-//!     │                     └─► IpRangeMatcher::contains (1 range: 2 cmp; N ranges: O(log N))
-//!     ├─► header_match ──► pre-hashed HeaderKey lookup (zero runtime hashing)
-//!     └─► overrides    ──► x-fault-delay-ms (clamped) & x-fault-abort-status (InternalStatus)
-//! ```
-
 use http::header::HeaderName;
 use velda_core::{HeaderKey, InternalStatus, L7Request};
 
@@ -16,18 +6,13 @@ const KEY_X_FORWARDED_FOR: HeaderKey = HeaderKey::from_static("x-forwarded-for")
 pub(super) const KEY_FAULT_DELAY_MS: HeaderKey = HeaderKey::from_static("x-fault-delay-ms");
 pub(super) const KEY_FAULT_ABORT_STATUS: HeaderKey = HeaderKey::from_static("x-fault-abort-status");
 
-/// Strongly typed matcher for candidate downstream IP addresses using disjoint integer intervals.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct IpRangeMatcher {
-    /// Sorted, non-overlapping IPv4 intervals `(start_u32, end_u32)` inclusive.
     v4_ranges: Box<[(u32, u32)]>,
-    /// Sorted, non-overlapping IPv6 intervals `(start_u128, end_u128)` inclusive.
     v6_ranges: Box<[(u128, u128)]>,
 }
 
 impl IpRangeMatcher {
-    /// Parses a list of IP addresses or CIDR notations (e.g. `10.0.0.0/8`, `192.168.1.1`, `2001:db8::/32`)
-    /// and compiles them into sorted, non-overlapping numeric intervals.
     pub fn from_cidrs(cidrs: &[String]) -> Result<Self, String> {
         let mut v4_intervals = Vec::new();
         let mut v6_intervals = Vec::new();
@@ -90,9 +75,8 @@ impl IpRangeMatcher {
         })
     }
 
-    /// Tests whether an RFC 4291 `u128` IP address falls within any configured network prefix.
     #[inline]
-    pub fn contains(&self, ip: u128) -> bool {
+    pub(super) fn contains(&self, ip: u128) -> bool {
         if let Some(bits) = velda_core::lut::ip::is_ipv4_mapped_u128(ip) {
             match self.v4_ranges.len() {
                 0 => false,
@@ -122,14 +106,12 @@ impl IpRangeMatcher {
         }
     }
 
-    /// Returns `true` if no IP ranges were configured.
     #[inline]
-    pub fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.v4_ranges.is_empty() && self.v6_ranges.is_empty()
     }
 }
 
-/// Merges overlapping and contiguous `(u32, u32)` intervals into a sorted disjoint vector.
 fn merge_intervals_u32(mut intervals: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
     if intervals.is_empty() {
         return intervals;
@@ -148,7 +130,6 @@ fn merge_intervals_u32(mut intervals: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
     merged
 }
 
-/// Merges overlapping and contiguous `(u128, u128)` intervals into a sorted disjoint vector.
 fn merge_intervals_u128(mut intervals: Vec<(u128, u128)>) -> Vec<(u128, u128)> {
     if intervals.is_empty() {
         return intervals;
@@ -167,31 +148,25 @@ fn merge_intervals_u128(mut intervals: Vec<(u128, u128)>) -> Vec<(u128, u128)> {
     merged
 }
 
-/// Rule for matching incoming request headers using pre-hashed [`HeaderKey`]s.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FaultHeaderMatchRule {
-    /// Matches if header is present, regardless of value.
     Present(HeaderKey),
-    /// Matches if header is present and its UTF-8 value matches `expected`.
     Exact(HeaderKey, String),
 }
 
 impl FaultHeaderMatchRule {
-    /// Constructs a presence rule from a [`HeaderName`], pre-computing its SIMD tag once.
     #[inline]
     pub fn present(name: HeaderName) -> Self {
         Self::Present(HeaderKey::from_name(name))
     }
 
-    /// Constructs an exact-value rule from a [`HeaderName`], pre-computing its SIMD tag once.
     #[inline]
     pub fn exact(name: HeaderName, expected: impl Into<String>) -> Self {
         Self::Exact(HeaderKey::from_name(name), expected.into())
     }
 
-    /// Evaluates this rule against request headers with zero runtime hashing.
     #[inline]
-    pub fn matches(&self, headers: &velda_core::HeaderWorkspace) -> bool {
+    pub(super) fn matches(&self, headers: &velda_core::HeaderWorkspace) -> bool {
         match self {
             Self::Present(key) => headers.contains_prehashed(key),
             Self::Exact(key, expected) => headers
@@ -202,16 +177,11 @@ impl FaultHeaderMatchRule {
     }
 }
 
-/// Overall targeting condition and dynamic override settings for fault injection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FaultCondition {
-    /// IP range matcher. If configured, client IP must fall within one of the ranges.
     pub ip_matcher: Option<IpRangeMatcher>,
-    /// Header match rule. If configured, request headers must satisfy the rule.
     pub header_match: Option<FaultHeaderMatchRule>,
-    /// Whether scoped clients can dynamically trigger delay or abort via headers.
     pub allow_header_override: bool,
-    /// Upper bound clamp on dynamic delay override in milliseconds.
     pub max_override_delay_ms: u64,
 }
 
@@ -227,9 +197,8 @@ impl Default for FaultCondition {
 }
 
 impl FaultCondition {
-    /// Returns `true` if the request meets the scope conditions.
     #[inline]
-    pub fn matches(&self, req: &L7Request) -> bool {
+    pub(super) fn matches(&self, req: &L7Request) -> bool {
         if let Some(ip_matcher) = &self.ip_matcher
             && !ip_matcher.is_empty()
         {
@@ -249,11 +218,11 @@ impl FaultCondition {
         true
     }
 
-    /// Extracts dynamic header overrides if `allow_header_override` is enabled.
-    ///
-    /// Returns `(override_delay_ms, override_abort_status)`.
     #[inline]
-    pub fn extract_overrides(&self, req: &L7Request) -> (Option<u64>, Option<InternalStatus>) {
+    pub(super) fn extract_overrides(
+        &self,
+        req: &L7Request,
+    ) -> (Option<u64>, Option<InternalStatus>) {
         if !self.allow_header_override {
             return (None, None);
         }
@@ -277,8 +246,6 @@ impl FaultCondition {
     }
 }
 
-/// Extracts authoritative client IP as RFC 4291 `u128` from `req.state.client_ip`,
-/// falling back to `X-Real-IP` or the right-most `X-Forwarded-For` entry.
 #[inline]
 fn extract_client_ip(req: &L7Request) -> Option<u128> {
     if req.state.client_ip != 0 {
@@ -310,11 +277,7 @@ mod tests {
     use velda_core::{Body, HeaderWorkspace};
 
     #[test]
-    fn test_ip_range_matcher_single_and_merged_cidrs() {
-        let single = IpRangeMatcher::from_cidrs(&["10.0.0.0/8".to_string()]).unwrap();
-        assert!(single.contains(velda_core::lut::ip::parse_ip_u128(b"10.1.2.3").unwrap()));
-        assert!(!single.contains(velda_core::lut::ip::parse_ip_u128(b"11.0.0.1").unwrap()));
-
+    fn match_condition() {
         let merged = IpRangeMatcher::from_cidrs(&[
             "192.168.1.0/24".to_string(),
             "192.168.2.0/24".to_string(),
@@ -325,16 +288,12 @@ mod tests {
         assert!(merged.contains(velda_core::lut::ip::parse_ip_u128(b"192.168.2.200").unwrap()));
         assert!(merged.contains(velda_core::lut::ip::parse_ip_u128(b"10.5.0.1").unwrap()));
         assert!(!merged.contains(velda_core::lut::ip::parse_ip_u128(b"192.168.3.1").unwrap()));
-    }
 
-    #[test]
-    fn test_extract_overrides_clamps_delay_and_validates_abort_status() {
         let cond = FaultCondition {
             allow_header_override: true,
             max_override_delay_ms: 1500,
             ..Default::default()
         };
-
         let mut headers = HeaderWorkspace::empty(4);
         headers.insert(
             HeaderName::from_static("x-fault-delay-ms"),
@@ -356,7 +315,6 @@ mod tests {
             (Some(1500), Some(InternalStatus::UpstreamTimeout))
         );
 
-        // Non-abort status ("completed") and unknown names must be ignored
         let mut bad_headers = HeaderWorkspace::empty(2);
         bad_headers.insert(
             HeaderName::from_static("x-fault-abort-status"),

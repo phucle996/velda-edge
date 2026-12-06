@@ -1,19 +1,3 @@
-//! Layer 7 HTTP/1.1 Upstream managing endpoint selection, connection establishment, and pipe forwarding.
-//!
-//! ```text
-//!  Http1Upstream::acquire()
-//!    ├─ [Fast Sync Path] try_acquire_pooled():
-//!    │     with_thread_endpoints() ──► LB.select() ──► PoolManager.acquire_with_lifetime()
-//!    │       (0 Future, 0 Arc::clone)      │ HIT
-//!    │                                     ▼
-//!    │                               Http1Lease<'_> (&PoolManager, lazy LIFO buffers)
-//!    └─ [Cold Miss Path] acquire_cold() (Pin<Box<dyn Future>>, #[cold]):
-//!          execute() -> yield_now() -> Pool re-check -> connect() -> Http1Lease<'_>
-//!
-//!  Http1Lease::drop():
-//!    recycle_io_buf(read_buf/write_buf) -> coarse_instant() -> PoolManager.release()
-//! ```
-
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
 use std::pin::Pin;
@@ -33,7 +17,6 @@ use velda_tls::TlsClientEngine;
 use crate::error::EdgeError;
 use crate::upstream::lb::EdgeUpstream;
 
-/// Pooled HTTP/1.1 client connection resource with optional lazy wire buffers.
 #[derive(Debug)]
 pub struct Http1ClientResource {
     pub stream: UpstreamHttp1Stream,
@@ -44,14 +27,11 @@ pub struct Http1ClientResource {
     pub last_used_coarse_ms: u64,
 }
 
-/// Idle age threshold (ms) below which a recently used socket is considered healthy without probing syscalls.
 const RECENT_USAGE_HEALTHY_THRESHOLD_MS: u64 = 500;
 
 impl PoolableResource for Http1ClientResource {
     #[inline]
     fn is_healthy(&self) -> bool {
-        // Fast-path: Sockets utilized within the last 500ms (coarse 100ms tick) are hot in kernel TCP.
-        // Bypasses both try_read() syscall and Instant::now() pvclock read.
         if velda_core::clock::coarse_millis().saturating_sub(self.last_used_coarse_ms)
             < RECENT_USAGE_HEALTHY_THRESHOLD_MS
         {
@@ -89,10 +69,6 @@ impl PoolableResource for Http1ClientResource {
     }
 }
 
-/// RAII lease guard for an acquired HTTP/1.1 upstream stream.
-///
-/// Borrows the owning [`PoolManager`] directly (zero `Arc` refcount bouncing) and returns
-/// healthy connections to the pool on drop while recycling empty buffers to the worker LIFO cache.
 pub struct Http1Lease<'a> {
     stream: Option<UpstreamHttp1Stream>,
     pub read_buf: bytes::BytesMut,
@@ -106,13 +82,11 @@ pub struct Http1Lease<'a> {
 }
 
 impl<'a> Http1Lease<'a> {
-    /// Marks the leased connection as dirty/closed, preventing its return to the pool.
     #[inline]
     pub fn mark_closed(&mut self) {
         self.reusable = false;
     }
 
-    /// Borrows the active stream handle and pooled read buffer simultaneously.
     #[inline]
     pub fn split_read(&mut self) -> (&mut UpstreamHttp1Stream, &mut bytes::BytesMut) {
         ensure_io_buf(&mut self.read_buf, 4096);
@@ -122,7 +96,6 @@ impl<'a> Http1Lease<'a> {
         )
     }
 
-    /// Borrows the active stream handle and pooled write buffer simultaneously.
     #[inline]
     pub fn split_write(&mut self) -> (&mut UpstreamHttp1Stream, &mut bytes::BytesMut) {
         ensure_io_buf(&mut self.write_buf, 4096);
@@ -132,7 +105,6 @@ impl<'a> Http1Lease<'a> {
         )
     }
 
-    /// Borrows the active stream handle, pooled read buffer, and write buffer simultaneously.
     #[inline]
     pub fn split_all(
         &mut self,
@@ -196,23 +168,19 @@ impl Drop for Http1Lease<'_> {
     }
 }
 
-/// RAII guard that automatically marks an [`Http1Lease`] closed if dropped before explicit commit.
 pub struct LeaseGuard<'a>(Option<Http1Lease<'a>>);
 
 impl<'a> LeaseGuard<'a> {
-    /// Wraps an active lease in an auto-closing cancellation guard.
     #[inline]
     pub fn new(lease: Http1Lease<'a>) -> Self {
         Self(Some(lease))
     }
 
-    /// Returns whether this lease was acquired from the pool as a reused connection.
     #[inline]
     pub fn is_reused(&self) -> bool {
         self.0.as_ref().expect("lease must be active").is_reused
     }
 
-    /// Replaces the current lease with a fresh one, safely marking the old lease closed.
     #[inline]
     pub fn replace(&mut self, fresh: Http1Lease<'a>) {
         if let Some(mut old) = self.0.take() {
@@ -221,7 +189,6 @@ impl<'a> LeaseGuard<'a> {
         self.0 = Some(fresh);
     }
 
-    /// Commits the transaction, disarming the guard and returning the clean, reusable lease.
     #[inline]
     pub fn commit(mut self) -> Http1Lease<'a> {
         self.0.take().expect("lease must be active")
@@ -252,29 +219,14 @@ impl Drop for LeaseGuard<'_> {
     }
 }
 
-/// Layer 7 HTTP/1.1 Upstream managing endpoint selection, connection establishment, and pipe forwarding.
-///
-/// Pre-compiled with static TLS engine, load balancer, sequential keep-alive pool, and streaming strategy.
 pub struct Http1Upstream {
-    /// [PRE-COMPILED]: Pre-assembled upstream core holding discovery, health tracker,
-    /// timeouts, and the selected `LbAlgorithm` enum variant.
     inner: EdgeUpstream,
-    /// Lock-sharded persistent HTTP/1.1 sequential client connection pool for keep-alive reuse.
     pool: Arc<PoolManager<(u128, u16), Http1ClientResource>>,
-    /// [PRE-COMPILED]: Upstream TLS identity: client engine plus the static target SNI.
-    /// `None` for plaintext upstreams. A TLS upstream without SNI is rejected at compile time.
     tls: Option<(Arc<TlsClientEngine>, Arc<str>)>,
-    /// Declarative streaming mode from upstream configuration.
     pub streaming: StreamingMode,
-    /// [PRE-COMPILED]: Pre-computed wire forwarding strategy (`Http1PipeStrategy`) derived from
-    /// `streaming` at compile time; enables $O(1)$ zero-cost dispatch on the hot path.
     pub strategy: Http1PipeStrategy,
-    /// [PRE-COMPILED]: Protocol-specific socket acceleration path.
-    /// [PRE-COMPILED]: Pre-computed HTTP/1.1 protocol engine configuration.
     pub config: velda_http1::config::Http1Config,
-    /// Configured buffer capacity for reading upstream responses.
     pub proxy_buffer_size: usize,
-    /// Last active health probe timestamp in seconds from coarse integer clock.
     last_probe_sec: AtomicU64,
 }
 
@@ -291,7 +243,6 @@ impl std::fmt::Debug for Http1Upstream {
 }
 
 impl Http1Upstream {
-    /// Creates a new pre-compiled [`Http1Upstream`].
     pub fn new(
         inner: EdgeUpstream,
         tls: Option<(Arc<TlsClientEngine>, Arc<str>)>,
@@ -341,31 +292,16 @@ impl Http1Upstream {
         }
     }
 
-    /// Returns the upstream unique identifier.
     #[inline]
     pub fn id(&self) -> &str {
         self.inner.id()
     }
 
-    /// Returns whether the specified backend endpoint is healthy.
     #[inline]
     pub fn is_healthy(&self, addr: &(u128, u16)) -> bool {
         self.inner.health().is_healthy(addr)
     }
 
-    /// Records a client-traffic passive success for an endpoint.
-    #[inline]
-    pub fn record_success(&self, addr: &(u128, u16)) {
-        self.inner.health().record_success(addr);
-    }
-
-    /// Records a client-traffic passive failure for an endpoint.
-    #[inline]
-    pub fn record_failure(&self, addr: &(u128, u16)) {
-        self.inner.health().record_failure(addr);
-    }
-
-    /// Returns the request timeout for upstream HTTP/1.1 exchanges (defaults to 60s if unspecified).
     #[inline]
     pub fn request_timeout(&self) -> std::time::Duration {
         self.inner
@@ -374,10 +310,6 @@ impl Http1Upstream {
             .unwrap_or(std::time::Duration::from_secs(60))
     }
 
-    /// Acquires a pooled HTTP/1.1 upstream stream synchronously without allocating a Future.
-    ///
-    /// Executes load balancer selection via worker-local `with_thread_endpoints` (zero `Arc::clone`),
-    /// pulls from `PoolManager`, and returns an [`Http1Lease`] borrowing `&self.pool` directly.
     #[inline]
     pub fn try_acquire_pooled(&self) -> Option<Http1Lease<'_>> {
         let endpoint = self.inner.select_endpoint().ok()?;
@@ -397,11 +329,6 @@ impl Http1Upstream {
         })
     }
 
-    /// Acquires a pooled or fresh HTTP/1.1 upstream stream wrapped in an RAII [`Http1Lease`].
-    ///
-    /// Fast path executes [`try_acquire_pooled`](Self::try_acquire_pooled) synchronously before touching
-    /// any async state; misses fall back to a `#[cold]` boxed failover/connect future so callers keep
-    /// small coroutine frames.
     #[inline]
     pub async fn acquire(&self) -> Result<Http1Lease<'_>, EdgeError> {
         if let Some(lease) = self.try_acquire_pooled() {
@@ -438,9 +365,6 @@ impl Http1Upstream {
                         ));
                     }
 
-                    // Under high burst concurrency, in-flight upstream requests typically return
-                    // their leased connection within 0.5-1ms. Yield once to let completed tasks
-                    // recycle connections before initiating an expensive TCP handshake.
                     tokio::task::yield_now().await;
 
                     if let Some(res) = pool.acquire_with_lifetime(&endpoint, idle_timeout, None) {
@@ -489,9 +413,6 @@ impl Http1Upstream {
         })
     }
 
-    /// Connects a brand new HTTP/1.1 upstream stream directly, bypassing the keep-alive pool.
-    ///
-    /// Used for transparent 1-shot self-healing when a reused connection encounters a stale keep-alive race.
     #[inline]
     pub async fn acquire_fresh(&self) -> Result<Http1Lease<'_>, EdgeError> {
         self.acquire_fresh_cold().await
@@ -540,16 +461,11 @@ impl Http1Upstream {
         })
     }
 
-    /// Returns the number of idle keep-alive connections for `endpoint` in `lane`.
     #[inline]
     pub fn idle_conns_for_lane(&self, endpoint: &(u128, u16), lane: usize) -> usize {
         self.pool.idle_conns_for_lane(endpoint, lane)
     }
 
-    /// Pre-warms idle keep-alive connections for the specified worker lane.
-    ///
-    /// Executed autonomously by the core-local Shadow Worker (`SCHED_IDLE`) to ensure
-    /// the frontline traffic worker always encounters ready connections in its lane.
     pub async fn prewarm_lane(&self, lane: usize, min_idle: usize) {
         let endpoints = self.inner.current_endpoints();
         let all_eps = endpoints.all_endpoints();
@@ -564,50 +480,45 @@ impl Http1Upstream {
             }
 
             let idle = self.pool.idle_conns_for_lane(&addr, lane);
-            if idle < min_idle {
-                let needed = min_idle - idle;
-                for _ in 0..needed {
-                    let tls_ref = self
-                        .tls
-                        .as_ref()
-                        .map(|(engine, sni)| (engine.as_ref(), sni.as_ref()));
-                    let connect_timeout = self.inner.timeouts().connect;
+            if idle >= min_idle {
+                continue;
+            }
+            for _ in 0..(min_idle - idle) {
+                let tls_ref = self
+                    .tls
+                    .as_ref()
+                    .map(|(engine, sni)| (engine.as_ref(), sni.as_ref()));
+                let connect_timeout = self.inner.timeouts().connect;
 
-                    match velda_http1::client::connector::connect(
-                        addr.0,
-                        addr.1,
-                        tls_ref,
-                        Some(connect_timeout),
-                    )
-                    .await
-                    {
-                        Ok(stream) => {
-                            let res = Http1ClientResource {
-                                stream,
-                                read_buf: bytes::BytesMut::new(),
-                                write_buf: bytes::BytesMut::new(),
-                                created_at: velda_core::clock::coarse_instant(),
-                                last_used_at: velda_core::clock::coarse_instant(),
-                                last_used_coarse_ms: velda_core::clock::coarse_millis(),
-                            };
-                            self.pool.release_to_lane(&addr, lane, res);
-                            tracing::debug!(endpoint = ?addr, lane, "Shadow Worker pre-warmed HTTP/1.1 connection");
-                        }
-                        Err(e) => {
-                            tracing::debug!(endpoint = ?addr, lane, error = %e, "Shadow Worker pre-warm connect failed for HTTP/1.1");
-                            break;
-                        }
+                match velda_http1::client::connector::connect(
+                    addr.0,
+                    addr.1,
+                    tls_ref,
+                    Some(connect_timeout),
+                )
+                .await
+                {
+                    Ok(stream) => {
+                        let res = Http1ClientResource {
+                            stream,
+                            read_buf: bytes::BytesMut::new(),
+                            write_buf: bytes::BytesMut::new(),
+                            created_at: velda_core::clock::coarse_instant(),
+                            last_used_at: velda_core::clock::coarse_instant(),
+                            last_used_coarse_ms: velda_core::clock::coarse_millis(),
+                        };
+                        self.pool.release_to_lane(&addr, lane, res);
+                        tracing::debug!(endpoint = ?addr, lane, "Shadow Worker pre-warmed HTTP/1.1 connection");
+                    }
+                    Err(e) => {
+                        tracing::debug!(endpoint = ?addr, lane, error = %e, "Shadow Worker pre-warm connect failed for HTTP/1.1");
+                        break;
                     }
                 }
             }
         }
     }
 
-    /// Performs periodic active health check across all physical endpoints for `lane`.
-    ///
-    /// Borrows an existing connection from the lane pool via FastRange random sampling
-    /// to avoid zombie connections, bounds I/O with strict hard timeouts, and cleans up
-    /// unhealthy endpoints safely.
     pub async fn check_active_health(&self, lane: usize, seed: u32) {
         let health = self.inner.health();
         let active_cfg = match health.config().active.as_ref() {

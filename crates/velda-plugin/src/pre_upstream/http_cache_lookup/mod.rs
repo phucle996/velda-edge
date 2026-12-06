@@ -1,7 +1,4 @@
-//! HTTP Cache Lookup Pre-Upstream Plugin Module (`http_cache_lookup`).
-
-pub mod plugin;
+mod plugin;
+pub(crate) mod validation;
 
 pub use plugin::{HttpCacheLookupConfig, HttpCacheLookupPlugin};
-
-pub mod validation;

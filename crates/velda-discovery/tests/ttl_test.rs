@@ -1,5 +1,3 @@
-//! Resolver honors the TTL reported by the transport, clamped to `[1s, positive_ttl]`.
-
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -10,7 +8,6 @@ use velda_discovery::{
     StaticServerProvider,
 };
 
-/// Always answers with one IP and a fixed record TTL, counting wire queries.
 struct FixedTtlTransport {
     ttl: Option<Duration>,
     queries: Arc<AtomicUsize>,
@@ -52,8 +49,7 @@ fn resolver(
 }
 
 #[tokio::test]
-async fn record_ttl_expires_cache_entry_even_when_cap_is_large() {
-    // Floor of 1s applies, so a 0s record TTL still caches for ~1s then re-resolves.
+async fn ttl_floor_expiry() {
     let (r, queries) = resolver(Some(Duration::ZERO), Duration::from_secs(30));
     r.resolve_ips("svc.internal").await.unwrap();
     r.resolve_ips("svc.internal").await.unwrap();
@@ -73,8 +69,7 @@ async fn record_ttl_expires_cache_entry_even_when_cap_is_large() {
 }
 
 #[tokio::test]
-async fn positive_ttl_caps_a_long_record_ttl() {
-    // Record says 1h, cap is 50ms: the cap wins.
+async fn positive_ttl_cap() {
     let (r, queries) = resolver(Some(Duration::from_secs(3600)), Duration::from_millis(50));
     r.resolve_ips("svc.internal").await.unwrap();
     tokio::time::sleep(Duration::from_millis(80)).await;
@@ -83,7 +78,7 @@ async fn positive_ttl_caps_a_long_record_ttl() {
 }
 
 #[tokio::test]
-async fn transport_without_ttl_uses_positive_ttl() {
+async fn missing_ttl_fallback() {
     let (r, queries) = resolver(None, Duration::from_millis(50));
     r.resolve_ips("svc.internal").await.unwrap();
     tokio::time::sleep(Duration::from_millis(80)).await;

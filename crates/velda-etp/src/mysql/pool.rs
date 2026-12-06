@@ -1,21 +1,3 @@
-//! MySQL / MariaDB connection pool (`MysqlEtp`) backed by [`EtpPageArena`] with MySQL
-//! `HandshakeV10`, optional `SSLRequest` StartTLS upgrade, and `mysql_native_password` /
-//! `caching_sha2_password` / `AuthSwitchRequest` authentication.
-//!
-//! ```text
-//!   MysqlEtp::connect_authenticated()
-//!         │
-//!         ├─► 1. connect_tcp / connect_stream
-//!         ├─► 2. Read Server HandshakeV10 (seq=0) ──► scramble[20] + server_caps + auth_plugin_name
-//!         ├─► 3. If StartTls: check CLIENT_SSL -> send 32B SSLRequest (seq=1) -> upgrade_tls()
-//!         ├─► 4. Send HandshakeResponse41 (seq=next) ──► username + auth_token + database
-//!         └─► 5. Read server reply loop:
-//!               ├─ 0x00 OK                      ──► Ok(EtpStream)
-//!               ├─ 0xFE AuthSwitchRequest       ──► compute switch response -> send seq+1
-//!               ├─ 0x01 AuthMoreData (0x03/0x04)──► fast auth ok OR TLS cleartext password\0
-//!               └─ 0xFF ERR                     ──► Err(EtpError::Config)
-//! ```
-
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,15 +20,13 @@ const CLIENT_SECURE_CONNECTION: u32 = 0x0000_8000;
 const CLIENT_PLUGIN_AUTH: u32 = 0x0008_0000;
 const CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA: u32 = 0x0020_0000;
 
-/// MySQL / MariaDB connection pool with pre-authenticated sessions inside [`EtpPageArena`].
 pub struct MysqlEtp {
     pub config: MysqlEtpConfig,
-    pub(crate) blueprint: ColdConnectBlueprint,
+    blueprint: ColdConnectBlueprint,
     pub(crate) arena: EtpPageArena<EtpStream>,
     pub(crate) semaphore: Semaphore,
     connect_timeout: Duration,
     idle_timeout_secs: u64,
-    has_tls: bool,
 }
 
 impl fmt::Debug for MysqlEtp {
@@ -62,16 +42,13 @@ impl fmt::Debug for MysqlEtp {
 }
 
 impl MysqlEtp {
-    /// Creates a new [`MysqlEtp`] pool from a generic [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         let config = MysqlEtpConfig::from_entry(entry)?;
         Self::new(config)
     }
 
-    /// Creates a new [`MysqlEtp`] pool from a parsed [`MysqlEtpConfig`].
     pub fn new(config: MysqlEtpConfig) -> Result<Self, EtpError> {
         let tls_target = build_tls_target(&config.id, &config.host, config.tls.as_ref())?;
-        let has_tls = tls_target.is_some();
         let connect_timeout = Duration::from_millis(config.pool.connect_timeout_ms.max(1));
         let idle_timeout_secs = config.pool.idle_timeout_ms.div_ceil(1000);
 
@@ -93,18 +70,15 @@ impl MysqlEtp {
             semaphore,
             connect_timeout,
             idle_timeout_secs,
-            has_tls,
         })
     }
 
-    /// Establishes a fresh stream and completes MySQL HandshakeV10 (with optional StartTLS)
-    /// authentication.
     pub(crate) async fn connect_authenticated(&self) -> Result<EtpStream, EtpError> {
         let id = &self.config.id;
         let username = &self.config.username;
         let password = self.config.password.as_deref().unwrap_or("");
         let database = self.config.database.as_deref();
-        let has_tls = self.has_tls;
+        let has_tls = self.blueprint.tls.is_some();
         let timeout_ms = u64::try_from(self.connect_timeout.as_millis()).unwrap_or(u64::MAX);
 
         let (mut stream, mut seq, greeting) = match self.config.security {
@@ -205,7 +179,6 @@ impl MysqlEtp {
                         return Err(EtpError::Config(format!("MySQL '{id}' auth error: {msg}")));
                     }
                     0xFE => {
-                        // AuthSwitchRequest: 0xFE | plugin_name\0 | scramble[...]
                         let rest = &packet[1..];
                         let nul = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
                         active_plugin = String::from_utf8_lossy(&rest[..nul]).into_owned();
@@ -215,13 +188,9 @@ impl MysqlEtp {
                         seq = seq.wrapping_add(1);
                         write_mysql_packet(&mut stream, seq, &reply).await?;
                     }
-                    0x01 => {
-                        // AuthMoreData for caching_sha2_password
-                        if packet.len() >= 2 && packet[1] == 0x03 {
-                            // fast_auth_success; await final 0x00 OK packet
-                            continue;
-                        }
-                        if packet.len() >= 2 && packet[1] == 0x04 {
+                    0x01 => match packet.get(1) {
+                        Some(0x03) => continue,
+                        Some(0x04) => {
                             if !has_tls {
                                 return Err(EtpError::Config(format!(
                                     "MySQL '{id}' requires TLS for caching_sha2_password full auth"
@@ -232,12 +201,13 @@ impl MysqlEtp {
                             pw_buf.push(0);
                             seq = seq.wrapping_add(1);
                             write_mysql_packet(&mut stream, seq, &pw_buf).await?;
-                            continue;
                         }
-                        return Err(EtpError::Config(format!(
-                            "MySQL '{id}' sent unsupported AuthMoreData payload"
-                        )));
-                    }
+                        _ => {
+                            return Err(EtpError::Config(format!(
+                                "MySQL '{id}' sent unsupported AuthMoreData payload"
+                            )));
+                        }
+                    },
                     other => {
                         return Err(EtpError::Config(format!(
                             "MySQL '{id}' unexpected handshake header 0x{other:02x}"
@@ -257,7 +227,6 @@ impl MysqlEtp {
         }
     }
 
-    /// Pre-warms up to `baseline_slots` authenticated MySQL connections into the arena.
     pub async fn warm(&self) -> Result<(), EtpError> {
         let needed = self
             .arena
@@ -303,7 +272,6 @@ impl MysqlEtp {
         Ok(())
     }
 
-    /// Non-blocking fast path: borrows a warm MySQL connection in-place via `TZCNT`.
     pub fn try_acquire(self: &Arc<Self>) -> Option<MysqlLease> {
         let permit = self.semaphore.try_acquire().ok()?;
         match self.arena.try_acquire_ready_slot(self.idle_timeout_secs) {
@@ -321,7 +289,6 @@ impl MysqlEtp {
         }
     }
 
-    /// Acquires an authenticated MySQL session lease.
     pub async fn acquire(self: &Arc<Self>) -> Result<MysqlLease, EtpError> {
         let permit =
             match tokio::time::timeout(self.connect_timeout, self.semaphore.acquire()).await {
@@ -352,7 +319,6 @@ impl MysqlEtp {
         Ok(MysqlLease::new(Arc::clone(self), slot_idx))
     }
 
-    /// Triggers lock-free background replenishment using Cache Line 0 `AtomicBool` CAS.
     pub(crate) fn trigger_replenish(self: &Arc<Self>) {
         if !self.arena.try_begin_replenish() {
             return;
@@ -431,8 +397,6 @@ fn parse_handshake_v10(pkt: &[u8], id: &str) -> Result<HandshakeV10, EtpError> {
         .ok_or_else(|| EtpError::Config(format!("MySQL '{id}' malformed greeting version")))?;
     pos = ver_end + 1;
 
-    // connection_id (4) + auth_plugin_data_part_1 (8) + filler (1) + cap_low (2) + charset (1)
-    // + status (2) + cap_high (2) + auth_plugin_data_len (1) + reserved (10) = 31 bytes
     if pkt.len() < pos + 31 {
         return Err(EtpError::Config(format!(
             "MySQL '{id}' truncated HandshakeV10 packet"
@@ -535,7 +499,7 @@ fn build_ssl_request(caps: u32) -> [u8; 32] {
     let mut buf = [0u8; 32];
     buf[0..4].copy_from_slice(&caps.to_le_bytes());
     buf[4..8].copy_from_slice(&(16 * 1024 * 1024u32).to_le_bytes());
-    buf[8] = 45; // utf8mb4_general_ci
+    buf[8] = 45;
     buf
 }
 
@@ -549,11 +513,10 @@ fn build_handshake_response_41(
     let mut buf = Vec::with_capacity(128);
     buf.extend_from_slice(&caps.to_le_bytes());
     buf.extend_from_slice(&(16 * 1024 * 1024u32).to_le_bytes());
-    buf.push(45); // utf8mb4_general_ci
+    buf.push(45);
     buf.extend_from_slice(&[0u8; 23]);
     buf.extend_from_slice(username.as_bytes());
     buf.push(0);
-    // Lenenc int for auth_token (0..250 fits in 1 byte)
     buf.push(auth_token.len() as u8);
     buf.extend_from_slice(auth_token);
     if let Some(db) = database {
@@ -616,7 +579,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_mysql_native_and_caching_sha2_tokens() {
+    fn mysql_auth_tokens() {
         let scramble = [0x11u8; 20];
         let native = compute_auth_token("mysql_native_password", "pw123", &scramble, "m").unwrap();
         assert_eq!(native.len(), 20);

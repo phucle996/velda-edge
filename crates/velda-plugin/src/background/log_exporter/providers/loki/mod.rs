@@ -1,8 +1,6 @@
-//! Grafana Loki Access Log Provider (`log_exporter::providers::loki`).
-
-pub mod json;
-pub mod proto;
-pub mod wire;
+mod json;
+mod proto;
+mod wire;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,10 +20,10 @@ enum LokiFormatter {
     Proto(LokiProtoFormatter),
 }
 
-pub struct LokiLogProvider {
-    pub etp: Arc<LokiEtp>,
-    pub flush_interval_ms: u64,
-    pub request_timeout: Duration,
+pub(crate) struct LokiLogProvider {
+    etp: Arc<LokiEtp>,
+    pub(super) flush_interval_ms: u64,
+    request_timeout: Duration,
     wire_template: LokiWireTemplate,
     formatter: LokiFormatter,
     head_buf: Vec<u8>,
@@ -34,7 +32,7 @@ pub struct LokiLogProvider {
 }
 
 impl LokiLogProvider {
-    pub fn new(etp: Arc<LokiEtp>, cfg: &LokiTargetConfig) -> Result<Self, PluginError> {
+    pub(super) fn new(etp: Arc<LokiEtp>, cfg: &LokiTargetConfig) -> Result<Self, PluginError> {
         let wire_template = wire::bake_wire_template(&etp.config)?;
         let formatter = match etp.config.protocol {
             LokiProtocol::Http => {
@@ -56,11 +54,7 @@ impl LokiLogProvider {
         })
     }
 
-    pub fn name(&self) -> &'static str {
-        "loki"
-    }
-
-    pub async fn flush_batches(
+    pub(super) async fn flush_batches(
         &mut self,
         batches: &[TelemetryBatch],
     ) -> Result<usize, PluginError> {

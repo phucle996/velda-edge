@@ -1,13 +1,3 @@
-//! Layer 4 (L4) Raw Transport High-Load Multi-Scenario Benchmark Suite.
-//!
-//! Evaluates Velda Edge's hardened L4 engine against real network traffic:
-//! 1. High-Concurrency L4 TCP Splicing Stream Throughput & Zero-Copy Bandwidth
-//! 2. Real-Time Game Server UDP Telemetry (Bidirectional Stateful Conntrack & RTT)
-//! 3. Kernel Offload (`UDP_GRO` demuxing & `sendmmsg` burst drain storm)
-//! 4. Packet Loss & Two-Tier Conntrack Anti-Zombie Eviction Resilience
-//!
-//! Includes automated comparative analysis against NGINX `stream` and Envoy `tcp_proxy`/`udp_proxy`.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -24,10 +14,6 @@ use velda_router::UdpSessionAffinity;
 use velda_sock::{Connection, Datagram};
 use velda_upstream::{Upstream, UpstreamTimeouts};
 
-// ============================================================================
-// Helpers
-// ============================================================================
-
 fn format_duration(d: Duration) -> String {
     let us = d.as_micros();
     if us < 1_000 {
@@ -39,10 +25,6 @@ fn format_duration(d: Duration) -> String {
     }
 }
 
-// ============================================================================
-// Stage 1: High-Concurrency L4 TCP Stream Throughput & Kernel Splicing
-// ============================================================================
-
 async fn bench_l4_tcp_splicing_throughput() {
     println!("### 1. High-Concurrency L4 TCP Stream Splicing & Throughput\n");
     println!("> Evaluating raw TCP zero-copy stream forwarding (`splice(2)` on Linux)...");
@@ -50,7 +32,6 @@ async fn bench_l4_tcp_splicing_throughput() {
         "> Pushing 10,000 stream requests across concurrent connections with 64KB payloads...\n"
     );
 
-    // 1. Start live Raw TCP Echo Backend
     let backend_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let backend_addr = backend_listener.local_addr().unwrap();
 
@@ -69,7 +50,6 @@ async fn bench_l4_tcp_splicing_throughput() {
         }
     });
 
-    // 2. Start Velda Edge TCP Gateway Listener
     let gateway_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gateway_addr = gateway_listener.local_addr().unwrap();
 
@@ -116,11 +96,10 @@ async fn bench_l4_tcp_splicing_throughput() {
         }
     });
 
-    // 3. Client load generator: 1,000 streams with 64KB payload each (bounded to 32 in-flight streams)
     let total_conns = 1_000;
     let concurrency = 32;
     let sem = Arc::new(tokio::sync::Semaphore::new(concurrency));
-    let payload = vec![0x37u8; 65536]; // 64KB chunk
+    let payload = vec![0x37u8; 65536];
 
     let start = Instant::now();
     let total_bytes_transferred = Arc::new(AtomicU64::new(0));
@@ -190,10 +169,6 @@ async fn bench_l4_tcp_splicing_throughput() {
     );
 }
 
-// ============================================================================
-// Stage 2: Real-Time Game Server UDP Telemetry (Bidirectional Stateful Echo)
-// ============================================================================
-
 async fn bench_l4_udp_game_telemetry_rtt() {
     println!("### 2. Real-Time Game Server UDP Telemetry (Bidirectional Stateful Echo)\n");
     println!(
@@ -201,7 +176,6 @@ async fn bench_l4_udp_game_telemetry_rtt() {
     );
     println!("> Measuring Round-Trip Time (RTT), Packet Loss, Jitter, and Conntrack Accuracy...\n");
 
-    // 1. Live Game Server UDP Backend
     let backend_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
     let backend_addr = backend_sock.local_addr().unwrap();
 
@@ -213,13 +187,11 @@ async fn bench_l4_udp_game_telemetry_rtt() {
         let mut buf = [0u8; 2048];
         while !be_stop_clone.load(Ordering::Relaxed) {
             if let Ok((n, peer)) = be_sock_clone.recv_from(&mut buf).await {
-                // Echo the datagram immediately back to the gateway proxy socket
                 let _ = be_sock_clone.send_to(&buf[..n], peer).await;
             }
         }
     });
 
-    // 2. Velda Edge UDP Ingress
     let loopback_ip = velda_core::lut::ip::v4_to_u128(u32::from_be_bytes([127, 0, 0, 1]));
     let gateway_sock = Arc::new(
         velda_sock::UdpSocket::bind(loopback_ip, 0, velda_sock::UdpSocketConfig::default())
@@ -244,7 +216,6 @@ async fn bench_l4_udp_game_telemetry_rtt() {
     let table = get_udp_session_table();
     table.clear();
 
-    // 3. Client Simulation: 20 concurrent game players sending 2,500 packets each = 50,000 packets
     let num_players = 20;
     let packets_per_player = 2_500;
     let total_packets = num_players * packets_per_player;
@@ -272,10 +243,8 @@ async fn bench_l4_udp_game_telemetry_rtt() {
                 pkt[0..4].copy_from_slice(&(player_id as u32).to_le_bytes());
                 pkt[4..8].copy_from_slice(&(seq as u32).to_le_bytes());
 
-                // Client sends packet to Gateway
                 client_sock.send_to(&pkt, gw).await.unwrap();
 
-                // Gateway receives and drives pipeline
                 let (c_ip, c_port_be) =
                     velda_sock::socket_addr_to_raw(client_sock.local_addr().unwrap());
                 let (gw_ip, gw_port_be) = velda_sock::socket_addr_to_raw(gw);
@@ -331,22 +300,14 @@ async fn bench_l4_udp_game_telemetry_rtt() {
                     });
                 }
 
-                // Client awaits echoed datagram
-                match tokio::time::timeout(
-                    Duration::from_millis(100),
-                    client_sock.recv(&mut rcv_buf),
-                )
-                .await
+                if let Ok(Ok(n)) =
+                    tokio::time::timeout(Duration::from_millis(100), client_sock.recv(&mut rcv_buf))
+                        .await
                 {
-                    Ok(Ok(n)) => {
-                        assert_eq!(n, 64);
-                        let rtt = send_time.elapsed().as_micros() as u64;
-                        rtt_acc.fetch_add(rtt, Ordering::Relaxed);
-                        recv_count.fetch_add(1, Ordering::Relaxed);
-                    }
-                    _ => {
-                        // packet lost or timed out
-                    }
+                    assert_eq!(n, 64);
+                    let rtt = send_time.elapsed().as_micros() as u64;
+                    rtt_acc.fetch_add(rtt, Ordering::Relaxed);
+                    recv_count.fetch_add(1, Ordering::Relaxed);
                 }
             }
         }));
@@ -368,7 +329,6 @@ async fn bench_l4_udp_game_telemetry_rtt() {
 
     be_stop.store(true, Ordering::Relaxed);
 
-    // Await idle timeout eviction (500ms) to verify zero zombie sessions
     tokio::time::sleep(Duration::from_millis(550)).await;
 
     println!("| Metric | Measured Value | Target Requirement | Status |");
@@ -405,10 +365,6 @@ async fn bench_l4_udp_game_telemetry_rtt() {
         "\n> **Invariant Verified**: Bidirectional L4 UDP Game proxy achieves lossless packet delivery with sub-50µs round-trip telemetry.\n"
     );
 }
-
-// ============================================================================
-// Stage 3: Two-Tier Conntrack Aging & Anti-Zombie Eviction Resilience
-// ============================================================================
 
 async fn bench_l4_udp_anti_zombie_eviction() {
     println!("### 3. Two-Tier Conntrack Aging & Anti-Zombie Eviction Resilience\n");
@@ -461,7 +417,6 @@ async fn bench_l4_udp_anti_zombie_eviction() {
 
     let initial_count = table.active_session_count();
 
-    // Sleep 350ms to allow all unassured watchdogs to fire and evict zombies
     tokio::time::sleep(Duration::from_millis(350)).await;
 
     let final_count = table.active_session_count();
@@ -487,10 +442,6 @@ async fn bench_l4_udp_anti_zombie_eviction() {
     );
 }
 
-// ============================================================================
-// Stage 4: High-Throughput Burst Drain & Syscall Amortization
-// ============================================================================
-
 async fn bench_l4_udp_burst_drain() {
     println!("### 4. High-Throughput Burst Drain & Syscall Amortization\n");
     println!("> Blasting 100,000 datagrams in 32-packet micro-bursts through the session queue...");
@@ -501,7 +452,6 @@ async fn bench_l4_udp_burst_drain() {
     let target_addr = target_sock.local_addr().unwrap();
     let _ = upstream_sock.connect(target_addr).await;
 
-    // Upstream receiver sink
     let drain_stop = Arc::new(AtomicBool::new(false));
     let drain_stop_clone = Arc::clone(&drain_stop);
     let sink_sock = Arc::clone(&target_sock);
@@ -561,7 +511,6 @@ async fn bench_l4_udp_burst_drain() {
     drain_handle.await.unwrap();
     let elapsed = start.elapsed();
 
-    // Give a few ms for target sink to finish counting
     tokio::time::sleep(Duration::from_millis(50)).await;
     drain_stop.store(true, Ordering::Relaxed);
 
@@ -591,16 +540,9 @@ async fn bench_l4_udp_burst_drain() {
     );
 }
 
-// ============================================================================
-// Stage 5: Adversarial Attack & Security Resilience Benchmark Suite
-// ============================================================================
-
 async fn bench_l4_adversarial_security_suite() {
     println!("### 5. Adversarial Attack & Security Resilience Suite\n");
 
-    // ------------------------------------------------------------------------
-    // Attack 1: Unassured Zombie Conntrack Ping Bypass Attack
-    // ------------------------------------------------------------------------
     println!("#### A. Unassured Zombie Conntrack Ping-Bypass Flood");
     println!(
         "> Attacker creates 500 unreplied UDP flows and continuously spams packets every 40ms..."
@@ -636,7 +578,6 @@ async fn bench_l4_adversarial_security_suite() {
                 loop {
                     tokio::select! {
                         Some(_) = rx.recv() => {
-                            // Under hardened logic: incoming client packets CANNOT reset unassured_elapsed!
                         }
                         _ = watchdog_interval.tick() => {
                             unassured_elapsed += Duration::from_millis(50);
@@ -657,7 +598,6 @@ async fn bench_l4_adversarial_security_suite() {
 
     assert_eq!(table.active_session_count(), num_attackers);
 
-    // Attacker spams packets continuously for 300ms trying to prevent eviction
     let spam_stop = Arc::new(AtomicBool::new(false));
     let spam_stop_clone = Arc::clone(&spam_stop);
     let spam_txs = attacker_txs.clone();
@@ -672,7 +612,6 @@ async fn bench_l4_adversarial_security_suite() {
         }
     });
 
-    // Sleep 350ms (well past 200ms unassured_timeout)
     tokio::time::sleep(Duration::from_millis(350)).await;
     spam_stop.store(true, Ordering::Relaxed);
     let _ = spam_handle.await;
@@ -693,9 +632,6 @@ async fn bench_l4_adversarial_security_suite() {
         "\n> **Invariant Verified**: Hardened watchdog strictly evicts unreplied flows despite continuous client packet spam.\n"
     );
 
-    // ------------------------------------------------------------------------
-    // Attack 2: Bogon, Reflection & Amplification Ping-Pong Attack
-    // ------------------------------------------------------------------------
     println!("#### B. Bogon, Reflection & Amplification Ping-Pong Attack");
     println!(
         "> Blasting 100,000 bogon, broadcast, multicast, port 0, and self-loopback datagrams..."
@@ -710,7 +646,7 @@ async fn bench_l4_adversarial_security_suite() {
             .parse::<std::net::SocketAddr>()
             .unwrap(),
         "224.0.0.1:53".parse::<std::net::SocketAddr>().unwrap(),
-        test_socket_addr, // self-directed loopback
+        test_socket_addr,
     ];
 
     let start_bogon = Instant::now();
@@ -728,7 +664,6 @@ async fn bench_l4_adversarial_security_suite() {
             bytes::Bytes::from_static(b"bogon_payload"),
         );
 
-        // Inline check identical to handle_l4_udp line 1
         let client_addr = velda_sock::raw_to_socket_addr(dgram.peer_ip, dgram.peer_port_be);
         let local_addr = velda_sock::raw_to_socket_addr(dgram.local_ip, dgram.local_port_be);
         let client_ip = client_addr.ip();
@@ -769,9 +704,6 @@ async fn bench_l4_adversarial_security_suite() {
         "\n> **Invariant Verified**: Branchless bogon filter eliminates amplification and reflection loops in < 5ns.\n"
     );
 
-    // ------------------------------------------------------------------------
-    // Attack 3: L4 TCP Slowloris & Connection Capacity Throttling
-    // ------------------------------------------------------------------------
     println!("#### C. L4 TCP Slowloris & Max Connection Capacity Throttling");
     println!(
         "> Simulating Slowloris attack: blasting 200 concurrent streams against max_connections = 50..."
@@ -812,10 +744,6 @@ async fn bench_l4_adversarial_security_suite() {
     );
 }
 
-// ============================================================================
-// Stage 6: Real-Time FPS Game Match Ticket Affinity & Zero-Downtime NAT Rebinding
-// ============================================================================
-
 async fn bench_l4_udp_game_affinity_and_nat_rebinding() {
     println!("### 6. Real-Time FPS Game Match Ticket Affinity & Zero-Downtime NAT Rebinding\n");
     println!(
@@ -828,7 +756,6 @@ async fn bench_l4_udp_game_affinity_and_nat_rebinding() {
         "> Evaluating Match Server Pinning, NAT Rebinding Losslessness, and Dynamic Peer Updates...\n"
     );
 
-    // 1. Start two distinct Game Dedicated Server backends
     let server_a_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
     let server_a_addr = server_a_sock.local_addr().unwrap();
 
@@ -844,7 +771,6 @@ async fn bench_l4_udp_game_affinity_and_nat_rebinding() {
         let mut buf = [0u8; 2048];
         while !s_a_stop.load(Ordering::Relaxed) {
             if let Ok((n, peer)) = s_a_clone.recv_from(&mut buf).await {
-                // Echo datagram back to gateway
                 let _ = s_a_clone.send_to(&buf[..n], peer).await;
             }
         }
@@ -855,13 +781,11 @@ async fn bench_l4_udp_game_affinity_and_nat_rebinding() {
         let mut buf = [0u8; 2048];
         while !s_b_stop.load(Ordering::Relaxed) {
             if let Ok((n, peer)) = s_b_clone.recv_from(&mut buf).await {
-                // Echo datagram back to gateway
                 let _ = s_b_clone.send_to(&buf[..n], peer).await;
             }
         }
     });
 
-    // 2. Velda Edge UDP Ingress Gateway with Hash / Maglev Balancer
     let loopback_ip = velda_core::lut::ip::v4_to_u128(u32::from_be_bytes([127, 0, 0, 1]));
     let gateway_sock = Arc::new(
         velda_sock::UdpSocket::bind(loopback_ip, 0, velda_sock::UdpSocketConfig::default())
@@ -889,10 +813,8 @@ async fn bench_l4_udp_game_affinity_and_nat_rebinding() {
     let table = get_udp_session_table();
     table.clear();
 
-    // 3. Affinity setup: Match Ticket at offset 0, len 8 (u64)
     let affinity = UdpSessionAffinity::PayloadToken { offset: 0, len: 8 };
 
-    // 4. Client Simulation: 8 players across 2 match rooms (4 players per room)
     let num_players = 8;
     let packets_per_player = 1_000;
     let total_packets = num_players * packets_per_player;
@@ -925,7 +847,6 @@ async fn bench_l4_udp_game_affinity_and_nat_rebinding() {
             let mut rcv_buf = [0u8; 512];
 
             for seq in 0..packets_per_player {
-                // Simulate WiFi -> 5G handoff / NAT port rebinding at midpoint (seq == 500)
                 if seq == 500 {
                     let new_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
                     current_sock = new_sock;
@@ -934,19 +855,14 @@ async fn bench_l4_udp_game_affinity_and_nat_rebinding() {
 
                 let send_time = Instant::now();
                 let mut pkt = [0u8; 64];
-                // 8 bytes Match Ticket at offset 0
                 pkt[0..8].copy_from_slice(&match_ticket.to_le_bytes());
-                // 4 bytes player ID
                 pkt[8..12].copy_from_slice(&(player_idx as u32).to_le_bytes());
-                // 4 bytes sequence number
                 pkt[12..16].copy_from_slice(&(seq as u32).to_le_bytes());
 
                 let cur_client_addr = current_sock.local_addr().unwrap();
 
-                // Send to gateway
                 current_sock.send_to(&pkt, gw).await.unwrap();
 
-                // Drive gateway pipeline
                 let (c_ip, c_port_be) = velda_sock::socket_addr_to_raw(cur_client_addr);
                 let (gw_ip, gw_port_be) = velda_sock::socket_addr_to_raw(gw);
                 let dgram = Datagram::new(
@@ -969,10 +885,8 @@ async fn bench_l4_udp_game_affinity_and_nat_rebinding() {
                 match table.try_forward(&key, peer_ip, peer_port_be, data) {
                     Ok(true) => {}
                     Ok(false) => {
-                        // buffer full
                     }
                     Err(recovered) => {
-                        // Create new session with LB affinity selection
                         let selection_ctx = match token {
                             Some(tok) => SelectionContext::with_hash(tok),
                             None => SelectionContext::with_client_ip(peer_ip),
@@ -1016,22 +930,16 @@ async fn bench_l4_udp_game_affinity_and_nat_rebinding() {
                     }
                 }
 
-                // Client awaits echoed datagram on current socket (handles post-NAT replies seamlessly)
-                match tokio::time::timeout(
+                if let Ok(Ok(n)) = tokio::time::timeout(
                     Duration::from_millis(150),
                     current_sock.recv(&mut rcv_buf),
                 )
                 .await
                 {
-                    Ok(Ok(n)) => {
-                        assert_eq!(n, 64);
-                        let rtt = send_time.elapsed().as_micros() as u64;
-                        rtt_acc.fetch_add(rtt, Ordering::Relaxed);
-                        recv_acc.fetch_add(1, Ordering::Relaxed);
-                    }
-                    _ => {
-                        // Packet loss or timeout
-                    }
+                    assert_eq!(n, 64);
+                    let rtt = send_time.elapsed().as_micros() as u64;
+                    rtt_acc.fetch_add(rtt, Ordering::Relaxed);
+                    recv_acc.fetch_add(1, Ordering::Relaxed);
                 }
             }
         }));
@@ -1093,10 +1001,6 @@ async fn bench_l4_udp_game_affinity_and_nat_rebinding() {
         "\n> **Invariant Verified**: Match Ticket payload affinity dynamically preserves session continuity and downstream routing across client NAT rebinding with 0% packet loss.\n"
     );
 }
-
-// ============================================================================
-// Stage 7: Automated Architecture & Benchmark Comparison (NGINX vs Envoy vs Velda)
-// ============================================================================
 
 fn print_nginx_envoy_comparison_matrix() {
     println!("### 7. Cross-Gateway Comparative Benchmark Matrix: Velda vs NGINX vs Envoy\n");
@@ -1167,10 +1071,6 @@ fn print_nginx_envoy_comparison_matrix() {
         "| **Fast-Path In-Lock Forwarding** | N/A | Queue lock per datagram | **Lockless / Read-Guard `try_forward`** | Zero `Arc` refcount increments on hot path |"
     );
 }
-
-// ============================================================================
-// Main Benchmark Runner
-// ============================================================================
 
 #[tokio::main]
 async fn main() {

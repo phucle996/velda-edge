@@ -1,5 +1,3 @@
-//! Layer 7 gRPC over RDMA Upstream managing connection multiplexing and hardware pooling.
-
 use std::sync::Arc;
 
 use velda_connection_pool::MultiplexedPool;
@@ -13,19 +11,12 @@ use super::super::lb::EdgeUpstream;
 use super::tcp::GrpcTcpClientResource;
 use crate::error::EdgeError;
 
-/// Layer 7 gRPC over RDMA Upstream managing multiplexed connections over kernel-bypass RDMA channels.
 pub struct GrpcRdmaUpstream {
-    /// Pre-assembled upstream core holding discovery, health tracking, timeouts, and LB algorithm.
     inner: EdgeUpstream,
-    /// RDMA hardware transport configuration.
     pub rdma_config: RdmaConfig,
-    /// Declarative streaming mode from upstream configuration.
     pub streaming: StreamingMode,
-    /// Pre-computed wire forwarding strategy.
     pub strategy: GrpcPipeStrategy,
-    /// Persistent multiplexed client connection pool.
     pool: Arc<MultiplexedPool<(u128, u16), GrpcTcpClientResource>>,
-    /// Maximum concurrent streams per multiplexed connection.
     pub max_concurrent_streams: u32,
 }
 
@@ -41,7 +32,6 @@ impl std::fmt::Debug for GrpcRdmaUpstream {
 }
 
 impl GrpcRdmaUpstream {
-    /// Creates a new [`GrpcRdmaUpstream`] instance.
     pub fn new(
         inner: EdgeUpstream,
         rdma_config: RdmaConfig,
@@ -60,19 +50,16 @@ impl GrpcRdmaUpstream {
         }
     }
 
-    /// Returns the upstream unique identifier.
     #[inline]
     pub fn id(&self) -> &str {
         self.inner.id()
     }
 
-    /// Returns the number of multiplexed connections currently cached in a specific core lane.
     #[inline(always)]
     pub fn connection_count_for_lane(&self, endpoint: &(u128, u16), lane: usize) -> usize {
         self.pool.connection_count_for_lane(endpoint, lane)
     }
 
-    /// Acquires an active, ready multiplexed gRPC client connector over an RDMA stream.
     pub async fn acquire(&self, config: &GrpcConfig) -> Result<GrpcUpstreamConnector, EdgeError> {
         let max_streams = self.max_concurrent_streams;
         let connect_timeout = self.inner.timeouts().connect;
@@ -97,13 +84,11 @@ impl GrpcRdmaUpstream {
                             }
                         }
 
-                        // Connect RDMA kernel-bypass stream
                         let stream =
                             RdmaConnector::connect_stream(endpoint.0, endpoint.1, &rdma_config)
                                 .await
                                 .map_err(|e| e.to_string())?;
 
-                        // Run gRPC HTTP/2 framing handshake over RDMA stream
                         let mut fresh = GrpcUpstreamConnector::handshake_stream(
                             stream,
                             &grpc_config,
@@ -135,7 +120,6 @@ impl GrpcRdmaUpstream {
         Ok(connector)
     }
 
-    /// Connects a brand new gRPC client connector directly over RDMA, bypassing pool leases.
     pub async fn acquire_fresh(
         &self,
         config: &GrpcConfig,
@@ -178,38 +162,38 @@ impl GrpcRdmaUpstream {
         Ok(connector)
     }
 
-    /// Autonomous background pre-warming for a specific worker core lane (`lane = worker_id`).
     pub async fn prewarm_lane(
         &self,
         lane: usize,
         config: &GrpcConfig,
         driver_runtime: Option<&tokio::runtime::Handle>,
     ) {
-        if let Ok(endpoint) = self.inner.select_endpoint() {
-            let rdma_config = self.rdma_config.clone();
-            let connect_timeout = self.inner.timeouts().connect;
-            let max_streams = self.max_concurrent_streams;
-
-            if let Ok(stream) =
-                RdmaConnector::connect_stream(endpoint.0, endpoint.1, &rdma_config).await
-                && let Ok(connector) = GrpcUpstreamConnector::handshake_stream(
-                    stream,
-                    config,
-                    Some(connect_timeout),
-                    driver_runtime,
-                )
-                .await
-            {
-                let mut connector = connector.with_target(endpoint.0, endpoint.1);
-                if connector.ready().await.is_ok() {
-                    self.pool.register_warmed_to_lane(
-                        endpoint,
-                        lane,
-                        GrpcTcpClientResource { client: connector },
-                        max_streams,
-                    );
-                }
-            }
+        let Ok(endpoint) = self.inner.select_endpoint() else {
+            return;
+        };
+        let Ok(stream) =
+            RdmaConnector::connect_stream(endpoint.0, endpoint.1, &self.rdma_config).await
+        else {
+            return;
+        };
+        let Ok(connector) = GrpcUpstreamConnector::handshake_stream(
+            stream,
+            config,
+            Some(self.inner.timeouts().connect),
+            driver_runtime,
+        )
+        .await
+        else {
+            return;
+        };
+        let mut connector = connector.with_target(endpoint.0, endpoint.1);
+        if connector.ready().await.is_ok() {
+            self.pool.register_warmed_to_lane(
+                endpoint,
+                lane,
+                GrpcTcpClientResource { client: connector },
+                self.max_concurrent_streams,
+            );
         }
     }
 }

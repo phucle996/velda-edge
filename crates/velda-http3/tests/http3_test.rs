@@ -6,7 +6,6 @@ use http::header::CONTENT_TYPE;
 use http::{Method, StatusCode, Uri};
 use quinn_proto::{ClientConfig, ServerConfig};
 use velda_core::{Body, L7Response};
-use velda_http3::proto::frame::{Http3Frame, decode_frame, encode_frame};
 use velda_http3::server::connection::Http3Engine;
 
 fn generate_test_crypto() -> (ServerConfig, ClientConfig) {
@@ -140,24 +139,12 @@ async fn spawn_echo_server(
 }
 
 #[test]
-fn test_http3_frame_roundtrip() {
-    let frame = Http3Frame::Data(Bytes::from_static(b"quic datagram payload"));
-    let mut buf = bytes::BytesMut::new();
-    encode_frame(&frame, &mut buf);
-
-    let decoded = decode_frame(&mut buf).unwrap().unwrap();
-    assert_eq!(decoded, frame);
-    assert!(buf.is_empty());
-}
-
-#[test]
-fn test_http3_engine_adversarial_flood() {
+fn adversarial_flood() {
     let (server_config, _) = generate_test_crypto();
     let mut engine = Http3Engine::new(Arc::new(server_config));
     let remote_ip = velda_core::lut::ip::v4_to_u128(0xC000_0201);
     let remote_port_be = 54321u16.to_be();
 
-    // Flood engine with 5,000 pseudo-random corrupted UDP packets
     for i in 0..5_000 {
         let mut corrupted = vec![0u8; (i % 512) + 1];
         for (idx, b) in corrupted.iter_mut().enumerate() {
@@ -175,7 +162,7 @@ fn test_http3_engine_adversarial_flood() {
 }
 
 #[tokio::test]
-async fn test_http3_roundtrip_requests() {
+async fn roundtrip_requests() {
     let (server_config, _) = generate_test_crypto();
     let engine = Http3Engine::new(Arc::new(server_config));
     let (server_addr, shutdown_tx, server_task) = spawn_echo_server(engine).await;
@@ -199,7 +186,6 @@ async fn test_http3_roundtrip_requests() {
     .await
     .expect("Client failed to connect to HTTP/3 server");
 
-    // 1. Unary GET request
     let get_req = velda_core::L7Request::new(
         Method::GET,
         "/get".parse::<Uri>().unwrap(),
@@ -211,7 +197,6 @@ async fn test_http3_roundtrip_requests() {
     assert_eq!(get_resp.status, StatusCode::OK);
     assert_eq!(get_resp.body, Body::Bytes(Bytes::from_static(b"ok")));
 
-    // 2. POST request with body (multi-chunk streaming upload roundtrip)
     let payload = vec![0xa5u8; 65_536];
     let post_req = velda_core::L7Request::new(
         Method::POST,
@@ -235,7 +220,6 @@ async fn test_http3_roundtrip_requests() {
         panic!("Expected Bytes body");
     }
 
-    // 3. Status invariants: HEAD (no body) & 204 No Content
     let head_req = velda_core::L7Request::new(
         Method::HEAD,
         "/head".parse::<Uri>().unwrap(),
@@ -259,7 +243,6 @@ async fn test_http3_roundtrip_requests() {
     assert_eq!(no_content_resp.status, StatusCode::NO_CONTENT);
     assert_eq!(no_content_resp.body, Body::Empty);
 
-    // 4. Multiplexed concurrent requests across shared client connection
     let mut handles = Vec::new();
     for i in 0..10 {
         let client_clone = client.clone();
@@ -290,7 +273,7 @@ async fn test_http3_roundtrip_requests() {
 }
 
 #[tokio::test]
-async fn test_http3_payload_limit_enforced() {
+async fn payload_limit() {
     let (server_config, _) = generate_test_crypto();
     let mut s_cfg = velda_http3::config::Http3Config::auto();
     s_cfg.max_body_size = 512;
@@ -316,7 +299,6 @@ async fn test_http3_payload_limit_enforced() {
     .await
     .expect("Client failed to connect to HTTP/3 server");
 
-    // 1. Send oversized bomb payload exceeding max_body_size
     let bomb_payload = vec![0x42u8; 128 * 1024];
     let bomb_req = velda_core::L7Request::new(
         Method::POST,
@@ -328,7 +310,6 @@ async fn test_http3_payload_limit_enforced() {
     let bomb_res = client.send_request(bomb_req).await;
     assert!(bomb_res.is_err(), "Oversized body must be rejected");
 
-    // 2. Subsequent valid request over the same connection succeeds cleanly
     let valid_req = velda_core::L7Request::new(
         Method::GET,
         "/valid".parse::<Uri>().unwrap(),

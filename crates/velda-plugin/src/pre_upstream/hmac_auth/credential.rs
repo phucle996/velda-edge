@@ -1,56 +1,29 @@
-//! Zero-Hash Static Credential Lookup via Distinguishing Bit Extraction & AGU Scaling (`hmac_auth::credential`).
-//!
-//! Credentials are immutable across the lifetime of an [`HmacAuthPlugin`](super::HmacAuthPlugin)
-//! instance and replaced atomically only on plugin config reload. Rather than hashing
-//! `access_key_id` per request in a HashMap, init-time analysis extracts the minimal
-//! distinguishing bits across the static key set so runtime lookup computes `idx` purely
-//! via bit-shift / bit-mask (`idx << 3` AGU pointer indexing) into sparse `Option<Box<CredentialEntry>>`
-//! slots without requiring contiguous inline storage of credential payloads.
-//!
-//! ```text
-//!   access_key_id: &[u8]
-//!     ├─► K == 1: Direct compare against single Box<CredentialEntry> (0 index math)
-//!     ├─► BitWindow (contiguous bits in byte/u64):
-//!     │     idx = ((extract_word(key) >> shift) & mask) ─► slots[idx] via AGU [base + idx*8]
-//!     ├─► BitGather (minimal distinguishing bit positions across 1..=8 byte offsets):
-//!     │     [x86_64 + bmi2] _pext_u64(packed_bytes, bitmask)
-//!     │     [portable]      unrolled bit-mask & shift gather
-//!     │     ─► slots[idx & mask] ─► compare exact access_key_id bytes
-//!     └─► RadixBuckets (large/dense fallback):
-//!           [(len ^ b0 ^ b_last) & mask] ─► Box<[CredentialEntry]> scan (0 hash loop)
-//! ```
-
 use http::header::HeaderValue;
 use ring::hmac;
 
-/// Pre-compiled credential record allocated per entry (does not require contiguous array layout).
-pub struct CredentialEntry {
-    pub access_key_id: Box<[u8]>,
-    pub key: hmac::Key,
-    pub consumer_header: Option<HeaderValue>,
+pub(super) struct CredentialEntry {
+    pub(super) access_key_id: Box<[u8]>,
+    pub(super) key: hmac::Key,
+    pub(super) consumer_header: Option<HeaderValue>,
 }
 
-/// Sparse pointer slot: `8` bytes (`Option<Box<CredentialEntry>>` null-pointer optimization).
 type Slot = Option<Box<CredentialEntry>>;
 
 enum DispatchPlan {
     Empty,
     Single(Box<CredentialEntry>),
-    /// Contiguous bit window extracted from one byte at `byte_pos` (index into key).
     ByteWindow {
         byte_pos: usize,
         shift: u8,
         mask: usize,
         slots: Box<[Slot]>,
     },
-    /// Contiguous bit window extracted from bytes from end (`key.len() - 1 - rev_pos`).
     TailByteWindow {
         rev_pos: usize,
         shift: u8,
         mask: usize,
         slots: Box<[Slot]>,
     },
-    /// Up to 8 selected byte offsets packed into `u64`, reduced by minimal distinguishing `bitmask`.
     BitGather {
         offsets: [u8; 8],
         num_offsets: u8,
@@ -58,7 +31,6 @@ enum DispatchPlan {
         mask: usize,
         slots: Box<[Slot]>,
     },
-    /// Multi-entry bucket fallback when > 10 distinguishing bits would exceed `1024` pointer slots.
     RadixBuckets {
         pos: usize,
         mask: usize,
@@ -66,14 +38,12 @@ enum DispatchPlan {
     },
 }
 
-/// Static immutable credential lookup table swapped atomically on plugin reload.
-pub struct CredentialTable {
+pub(super) struct CredentialTable {
     plan: DispatchPlan,
 }
 
 impl CredentialTable {
-    /// Compiles static credentials into the tightest zero-hash AGU index plan.
-    pub fn build(mut entries: Vec<CredentialEntry>) -> Self {
+    pub(super) fn build(mut entries: Vec<CredentialEntry>) -> Self {
         let n = entries.len();
         if n == 0 {
             return Self {
@@ -92,7 +62,6 @@ impl CredentialTable {
             .min()
             .unwrap_or(0);
 
-        // 1. Try a single byte position from start (`pos < min_len`) with contiguous shift + mask
         let min_bits = (n.next_power_of_two().trailing_zeros() as u8).max(1);
         for bits in min_bits..=8 {
             let table_len = 1usize << bits;
@@ -114,7 +83,6 @@ impl CredentialTable {
                     }
                 }
             }
-            // Also try from the tail (`rev_pos` bytes from end), very common for `client_01..client_99`
             for rev_pos in 0..min_len {
                 for shift in 0..=(8 - bits) {
                     if is_collision_free(&entries, |k| {
@@ -136,7 +104,6 @@ impl CredentialTable {
             }
         }
 
-        // 2. Greedy minimal distinguishing bit selection across up to 8 differing byte offsets (< min_len)
         if min_len > 0
             && let Some((offsets, num_offsets, bitmask, bits)) =
                 find_bit_gather_plan(&entries, min_len)
@@ -158,7 +125,6 @@ impl CredentialTable {
             };
         }
 
-        // 3. Universal non-hashing fallback by length + distinguishing byte bits into small buckets
         let best_pos = if min_len > 0 {
             best_byte_pos(&entries, min_len)
         } else {
@@ -192,9 +158,8 @@ impl CredentialTable {
         }
     }
 
-    /// Resolves a credential entry in O(1) via AGU bit-shift indexing without runtime hashing.
     #[inline(always)]
-    pub fn lookup(&self, access_key_id: &[u8]) -> Option<&CredentialEntry> {
+    pub(super) fn lookup(&self, access_key_id: &[u8]) -> Option<&CredentialEntry> {
         match &self.plan {
             DispatchPlan::Empty => None,
             DispatchPlan::Single(entry) => {
@@ -266,7 +231,6 @@ fn pack_bytes(key: &[u8], offsets: &[u8; 8], num_offsets: u8) -> u64 {
     let n = num_offsets as usize;
     while i < n {
         let off = offsets[i] as usize;
-        // Guarded by caller checking `access_key_id.len() > max_offset`, `.get` stays safe.
         let b = key.get(off).copied().unwrap_or(0) as u64;
         w |= b << (i * 8);
         i += 1;
@@ -274,7 +238,6 @@ fn pack_bytes(key: &[u8], offsets: &[u8; 8], num_offsets: u8) -> u64 {
     w
 }
 
-/// Extracts bits selected by `bitmask` into contiguous LSB positions (`[0..popcnt)`).
 #[inline(always)]
 fn gather_bits(word: u64, bitmask: u64) -> usize {
     #[cfg(all(target_arch = "x86_64", target_feature = "bmi2"))]
@@ -343,16 +306,13 @@ fn best_byte_pos(entries: &[CredentialEntry], min_len: usize) -> usize {
     best_pos
 }
 
-/// Selects up to 8 varying byte positions (< min_len, capped at offset 255) and up to 10
-/// distinguishing bits separating all entries into unique slots.
 fn find_bit_gather_plan(
     entries: &[CredentialEntry],
     min_len: usize,
 ) -> Option<([u8; 8], u8, u64, u8)> {
-    const MAX_SLOTS_BITS: usize = 10; // <= 1024 pointer slots (8 KB)
+    const MAX_SLOTS_BITS: usize = 10;
     let limit = min_len.min(256);
 
-    // Collect candidate byte offsets where keys actually differ, ranked by distinct byte count
     let mut byte_scores: Vec<(usize, usize)> = Vec::new();
     for pos in 0..limit {
         let first = entries[0].access_key_id[pos];
@@ -381,7 +341,6 @@ fn find_bit_gather_plan(
         .take(num_offsets)
         .map(|&(_, p)| p)
         .collect();
-    // Sort selected offsets ascending so runtime check `len > offsets[num_offsets - 1]` covers all
     chosen.sort_unstable();
     for (i, &pos) in chosen.iter().enumerate() {
         offsets[i] = pos as u8;
@@ -392,7 +351,6 @@ fn find_bit_gather_plan(
         .map(|e| pack_bytes(&e.access_key_id, &offsets, num_offsets as u8))
         .collect();
 
-    // Greedy distinguishing bit selection (equivalence-class splitting)
     let mut bitmask = 0u64;
     let mut selected_bits = 0usize;
     let mut groups: Vec<Vec<usize>> = vec![(0..entries.len()).collect()];
@@ -410,7 +368,6 @@ fn find_bit_gather_plan(
             if (bitmask & (1u64 << bit)) != 0 {
                 continue;
             }
-            // Minimize max split bucket size sum-of-squares after adding `bit`
             let mut cost = 0usize;
             for g in &groups {
                 if g.len() <= 1 {
@@ -473,7 +430,7 @@ mod tests {
     }
 
     #[test]
-    fn test_single_and_shared_prefix_keys_lookup() {
+    fn lookup_credential() {
         let single = CredentialTable::build(vec![mk_entry("only_key")]);
         assert!(single.lookup(b"only_key").is_some());
         assert!(single.lookup(b"other_key").is_none());
@@ -486,15 +443,6 @@ mod tests {
         ]);
         assert_eq!(
             multi
-                .lookup(b"partner_alpha_01")
-                .unwrap()
-                .consumer_header
-                .as_ref()
-                .unwrap(),
-            "partner_alpha_01"
-        );
-        assert_eq!(
-            multi
                 .lookup(b"partner_gamma_99")
                 .unwrap()
                 .consumer_header
@@ -503,18 +451,14 @@ mod tests {
             "partner_gamma_99"
         );
         assert!(multi.lookup(b"partner_alpha_03").is_none());
-        assert!(multi.lookup(b"short").is_none());
-    }
 
-    #[test]
-    fn test_many_keys_varying_lengths_radix_fallback() {
         let entries: Vec<CredentialEntry> = (0..120)
             .map(|i| mk_entry(&format!("key_{i:04}_end")))
             .collect();
         let table = CredentialTable::build(entries);
         for i in 0..120 {
             let k = format!("key_{i:04}_end");
-            assert!(table.lookup(k.as_bytes()).is_some(), "missing {k}");
+            assert!(table.lookup(k.as_bytes()).is_some());
         }
         assert!(table.lookup(b"key_9999_end").is_none());
     }

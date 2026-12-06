@@ -1,11 +1,3 @@
-//! Velda Transport — High-Intensity Memory Leak & Resource Regression Audit Suite.
-//!
-//! Validates memory safety and zero-leak invariants under sustained high load:
-//! 1. 10,000,000 Connection ID Allocations Steady-State
-//! 2. 1,000,000 UDP Datagram & Handoff Lifecycle Reclamations
-//! 3. Multi-Thread Traffic Storm under Live Handoff Cycles (64 Workers, 6.4M ops)
-//! 4. Adversarial Input Stream Zero-Retention Stress (1,000,000 Hostile Operations)
-
 mod common;
 
 use std::sync::Arc;
@@ -33,10 +25,6 @@ async fn main() {
 
     println!("================================================================================\n");
 }
-
-// ============================================================================
-// Stage 1: Steady-State Connection ID Generation (10,000,000 Ops)
-// ============================================================================
 
 fn bench_connection_id_steady_state() {
     println!("### 1. Steady-State Connection ID Zero-Leak Invariant (10,000,000 Ops)\n");
@@ -86,10 +74,6 @@ fn bench_connection_id_steady_state() {
     );
 }
 
-// ============================================================================
-// Stage 2: UDP Datagram & Handoff Lifecycle Reclamations (1,000,000 Ops)
-// ============================================================================
-
 fn bench_datagram_handoff_reclamation() {
     println!("### 2. UDP Datagram & Handoff Lifecycle Reclamation Audit (1,000,000 Datagrams)\n");
     println!("> Encapsulating, handing off, and decomposing 1,000,000 datagrams...\n");
@@ -107,7 +91,6 @@ fn bench_datagram_handoff_reclamation() {
     for i in 0..iters {
         let payload = vec![0x33u8; 1200];
         let dgram = Datagram::new(peer_ip, peer_port_be, local_ip, local_port_be, payload);
-        // Mirrors the UDP ingress dispatch arguments: (listener_id, socket, datagram)
         let listener_id = format!("listener_{:03}", i % 100);
         let args = (listener_id, Arc::clone(&socket), dgram);
         let _ = std::hint::black_box(args);
@@ -149,10 +132,6 @@ fn bench_datagram_handoff_reclamation() {
         "\n> **Audit Result**: Zero memory retention. Every datagram payload is cleanly reclaimed.\n"
     );
 }
-
-// ============================================================================
-// Stage 3: Multi-Thread Traffic Storm under Live Handoff Cycles (64 Workers)
-// ============================================================================
 
 fn bench_multithread_storm_reclamation() {
     println!("### 3. Multi-Thread Concurrency Traffic Storm (64 Workers, 6,400,000 ops)\n");
@@ -227,10 +206,6 @@ fn bench_multithread_storm_reclamation() {
     println!("\n> **Audit Result**: High-concurrency storm leaves no unbounded memory growth.\n");
 }
 
-// ============================================================================
-// Stage 4: Adversarial Input Stream Zero-Retention Stress (1,000,000 Operations)
-// ============================================================================
-
 fn bench_adversarial_zero_retention() {
     println!(
         "### 4. Adversarial Input Stream Zero-Retention Stress (1,000,000 Hostile Operations)\n"
@@ -258,12 +233,10 @@ fn bench_adversarial_zero_retention() {
     let start = Instant::now();
 
     for i in 0..iters {
-        // 1. Adversarial IngressBinding attempt
         let is_tcp = i % 2 == 0;
         let proto = if is_tcp { "tcp" } else { "sctp_invalid" };
         let _ = IngressBinding::from_transport("fuzz", dummy_ip, 0, proto, false);
 
-        // 2. Dynamic datagram allocation & immediate release
         let payload = &hostile_payloads[i % hostile_payloads.len()];
         let dgram = Datagram::new(peer_ip, peer_port_be, dummy_ip, 0, payload.clone());
         let _ = std::hint::black_box(dgram);

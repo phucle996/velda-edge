@@ -1,25 +1,3 @@
-//! # Hardware RDMA Verification & Real-Payload Benchmark Suite
-//!
-//! High-performance CLI benchmark and probe tool for Reliable Connected (RC) Queue Pairs
-//! over real InfiniBand or RoCEv2 Host Channel Adapters (HCAs) across cluster nodes.
-//!
-//! Evaluates and compares **RDMA (Zero-Copy Slab Arena / RoCEv2)** vs **Non-RDMA (Standard Kernel TCP)**
-//! under identical, realistic payload sizes:
-//! - **Phase 1**: Standard 2KB Payload (2,048 B) Request-Response Latency Benchmark (P50, P90, P99)
-//! - **Phase 2**: Large 64KB Bulk Payload (65,536 B) Discrete Frame DMA Throughput Benchmark
-//! - **Phase 3**: Pipelined Full-Duplex Sustained Stream Throughput Benchmark (52.4 MB bidirectional = 104.8 MB total)
-//!
-//! ### Usage:
-//! ```bash
-//! # RDMA Mode:
-//! rdma_probe server <bind_addr> [device_name] [gid_index] [iters]
-//! rdma_probe client <target_addr> [device_name] [gid_index] [iters]
-//!
-//! # Non-RDMA Mode (Standard Kernel TCP):
-//! rdma_probe tcp-server <bind_addr> [iters]
-//! rdma_probe tcp-client <target_addr> [iters]
-//! ```
-
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -29,7 +7,7 @@ use velda_rdma::{RdmaConfig, RdmaConnector, RdmaListener};
 const STANDARD_2K: usize = 2048;
 const BULK_64K: usize = 65536;
 const STREAM_CHUNK_SIZE: usize = 65536;
-const STREAM_CHUNKS: usize = 800; // 800 * 64KB = 52,428,800 bytes (~52.4 MB)
+const STREAM_CHUNKS: usize = 800;
 
 #[inline(always)]
 fn compute_checksum(data: &[u8]) -> u64 {
@@ -635,7 +613,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ">>> [TCP Client Phase 2] Benchmarking {iters_p2} frames of Bulk 64KB Payloads..."
             );
             let mut bulk_buf = vec![0u8; BULK_64K];
-            let mut ack_buf = [0u8; 18]; // b"ACK_BULK_64K_FRAME".len() == 18
+            let mut ack_buf = [0u8; 18];
             let mut samples_p2 = Vec::with_capacity(iters_p2);
             let start_p2 = Instant::now();
 

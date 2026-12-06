@@ -1,15 +1,3 @@
-//! Sharded In-Memory HTTP Cache Storage Engine & Zone Registry.
-//!
-//! Coordinates concurrent lock-free read pinning across [`CacheShard`] index tables and
-//! contiguous 2 MiB slab writes in [`SlabPool`]:
-//!
-//! ```text
-//!   HttpCacheStorage
-//!     ├─ shards[0..64] : CacheShard   (read lock on lookup; shard-first lock order on write)
-//!     ├─ pool          : SlabPool     (bump-down 2 MiB active slab + free/sealed/draining lists)
-//!     └─ arena         : SlabArena    (contiguous DRAM bytes + atomic reader pins / generations)
-//! ```
-
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
@@ -24,7 +12,6 @@ use crate::http_cache::shard::{CacheShard, LookupOutcome, NUM_SHARDS, SHARD_MASK
 use crate::http_cache::slab::{SLAB_SHIFT, SLAB_SIZE, SlabArena, SlabPool, SlabPoolStats};
 use crate::post_response::response_compression::CompressionAlgorithm;
 
-/// Production In-Memory HTTP Cache Storage Engine backed by a contiguous 2 MiB slab pool.
 pub struct HttpCacheStorage {
     pub name: String,
     pub max_memory_bytes: usize,
@@ -50,8 +37,6 @@ impl std::fmt::Debug for HttpCacheStorage {
 }
 
 impl HttpCacheStorage {
-    /// Creates a new named cache storage backed by at least 2 contiguous 2 MiB slabs,
-    /// clamped strictly to the hardware RAM percentage ceiling from `velda-core`.
     pub fn new(name: impl Into<String>, max_memory_bytes: usize, default_ttl: Duration) -> Self {
         let clamped_bytes = max_memory_bytes
             .min(crate::http_cache::max_cache_memory_bytes())
@@ -81,8 +66,6 @@ impl HttpCacheStorage {
         self.shards.get((hash as usize) & SHARD_MASK)
     }
 
-    /// Computes the canonical 64-bit cache key hash shared by both `pre_upstream` lookup and
-    /// `post_response` store phases (`req_state.route_id + req_state.method + key_headers`).
     #[inline]
     pub fn route_key_hash(
         &self,
@@ -93,8 +76,6 @@ impl HttpCacheStorage {
         hash_route_request(req_state.route_id, req_state.method, headers, key_headers)
     }
 
-    /// Hot-path variant lookup returning only the single negotiated zero-copy payload slice
-    /// within the configured priority-ordered `preferred_encodings` allowlist.
     #[inline]
     pub fn lookup_variant(
         &self,
@@ -125,7 +106,6 @@ impl HttpCacheStorage {
         outcome
     }
 
-    /// Materializes a cached entry view by key hash using a concurrent Read Lock.
     #[inline]
     pub fn get(&self, hash: u64) -> Option<CacheEntry> {
         let res = self.shard(hash)?.get_entry(hash, &self.arena);
@@ -137,7 +117,6 @@ impl HttpCacheStorage {
         res
     }
 
-    /// Stores a full [`CacheEntry`] into the 2 MiB slab pool and flat shard index.
     #[inline]
     pub fn store(&self, hash: u64, entry: CacheEntry) {
         if let Some(shard) = self.shard(hash)
@@ -147,7 +126,6 @@ impl HttpCacheStorage {
         }
     }
 
-    /// Streams raw response bytes directly into the active 2 MiB slab via non-temporal stores.
     #[inline]
     pub fn store_bytes(&self, params: StoreBytesParams<'_>) {
         if let Some(shard) = self.shard(params.hash)
@@ -157,7 +135,6 @@ impl HttpCacheStorage {
         }
     }
 
-    /// Stores or merges a response variant (`StoreVariantParams`) into the storage.
     #[inline]
     pub fn store_variant(&self, params: StoreVariantParams<'_>) {
         if let Some(variants) = params.variants {
@@ -185,7 +162,6 @@ impl HttpCacheStorage {
         });
     }
 
-    /// Merges pre-compressed payload variants into an existing fresh cached entry.
     #[inline]
     pub fn merge_variants(&self, hash: u64, variants: CompressedVariants) -> bool {
         let Some(shard) = self.shard(hash) else {
@@ -198,7 +174,6 @@ impl HttpCacheStorage {
         }
     }
 
-    /// Purges an entry by hash and decrements its slab `live_spans` (recycling at 0).
     pub fn purge(&self, hash: u64) -> bool {
         let Some(shard) = self.shard(hash) else {
             return false;
@@ -210,7 +185,6 @@ impl HttpCacheStorage {
         }
     }
 
-    /// Clears all entries across all shards and returns idle slabs to the pool.
     pub fn clear(&self) {
         for shard in self.shards.iter() {
             shard.clear_slots();
@@ -220,31 +194,26 @@ impl HttpCacheStorage {
         }
     }
 
-    /// Returns a snapshot of the 2 MiB slab pool state.
     pub fn slab_stats(&self) -> Option<SlabPoolStats> {
         self.pool.lock().ok().map(|p| p.stats())
     }
 
-    /// Returns the cumulative number of cache hits.
     #[inline(always)]
     pub fn hit_count(&self) -> u64 {
         self.hit_count.load(Ordering::Relaxed)
     }
 
-    /// Returns the cumulative number of cache misses.
     #[inline(always)]
     pub fn miss_count(&self) -> u64 {
         self.miss_count.load(Ordering::Relaxed)
     }
 }
 
-/// Global registry managing named [`HttpCacheStorage`] instances.
 pub struct HttpCacheRegistry {
     storages: RwLock<FxHashMap<String, Arc<HttpCacheStorage>>>,
 }
 
 impl HttpCacheRegistry {
-    /// Returns the global singleton instance.
     pub fn global() -> &'static Self {
         static REGISTRY: OnceLock<HttpCacheRegistry> = OnceLock::new();
         REGISTRY.get_or_init(|| HttpCacheRegistry {
@@ -252,7 +221,6 @@ impl HttpCacheRegistry {
         })
     }
 
-    /// Gets an existing storage or creates and registers a new one.
     pub fn get_or_create(
         &self,
         name: &str,
@@ -276,7 +244,6 @@ impl HttpCacheRegistry {
         }
     }
 
-    /// Registers a custom pre-allocated storage instance.
     pub fn register(&self, storage: Arc<HttpCacheStorage>) {
         let mut guard = self.storages.write().unwrap_or_else(|p| p.into_inner());
         guard.insert(storage.name.clone(), storage);

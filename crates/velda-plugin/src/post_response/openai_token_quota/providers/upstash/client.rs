@@ -1,13 +1,3 @@
-//! Upstash HTTPS REST (`/pipeline`) Micro-Quota Lease (`DECRBY` + compensating `INCRBY` refund)
-//! client for `openai_token_quota` (`client.rs`).
-//!
-//! ```text
-//!   flush_batch(&etp, slots, batch, batch_i64)
-//!     ├─► 1. BakedWire SIMD POST /pipeline `[["DECRBY","<k>",<batch>],...]` -> Vec<Value>
-//!     ├─► 2. compute_lease_and_refund(after, batch)
-//!     └─► 3. BakedWire SIMD POST /pipeline `[["INCRBY","<k>",<refund>],...]`
-//! ```
-
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -239,7 +229,7 @@ mod tests {
     use crate::post_response::openai_token_quota::scanner::TokenUsage;
 
     #[tokio::test]
-    async fn test_upstash_quota_decrby_and_compensating_incrby_refund() {
+    async fn flush_upstash() {
         init_clock();
         let arena = Arc::new(SharedUsageArena::new(64, 0, 10));
         let usage = TokenUsage {

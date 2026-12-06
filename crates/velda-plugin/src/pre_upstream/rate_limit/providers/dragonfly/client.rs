@@ -1,9 +1,3 @@
-//! DragonflyDB single-endpoint RESP2 pipelined atomic counter upsert & readback (`client.rs`).
-//!
-//! ```text
-//!   DirtyKeyDelta[0..N] ──► BakedWire RESP2 chunks (*6 SET EX 15 NX + *3 INCRBY) -> 1 RTT
-//! ```
-
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,9 +13,7 @@ const SET_HEAD: &[u8] = b"*6\r\n$3\r\nSET\r\n$";
 const SET_EX_AND_INCR_HEAD: &[u8] =
     b"\r\n$1\r\n0\r\n$2\r\nEX\r\n$2\r\n15\r\n$2\r\nNX\r\n*3\r\n$6\r\nINCRBY\r\n$";
 
-/// Atomically initializes (if absent with TTL) and increments each key's epoch counter in
-/// a single pipelined RTT against DragonflyDB without Lua scripts.
-pub async fn push_and_read_totals(
+pub(super) async fn push_and_read_totals(
     etp: &Arc<DragonflyEtp>,
     key_prefix: &str,
     deltas: &[DirtyKeyDelta],

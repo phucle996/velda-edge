@@ -1,5 +1,3 @@
-//! Velda HTTP/3 — Zero-Leak & Memory Compaction Benchmark Suite.
-
 mod common;
 
 use std::time::Instant;
@@ -43,7 +41,6 @@ fn bench_qpack_zero_leak(iterations: u64) {
 
     let mut buf = BytesMut::with_capacity(256);
 
-    // Warmup
     for _ in 0..100 {
         buf.clear();
         encode_qpack_response(StatusCode::OK, &headers, &mut buf);
@@ -94,7 +91,6 @@ fn bench_edge_response_zero_leak(iterations: u64) {
 
     let payload = b"{\"leak_check\":true,\"status\":200}";
 
-    // Warmup
     for _ in 0..100 {
         let _ = build_edge_response_frames(StatusCode::OK, payload);
     }
@@ -145,12 +141,10 @@ fn bench_stream_buffer_reclamation_leak(iterations: u64) {
     let start = Instant::now();
 
     for _ in 0..iterations {
-        // Simulate stream incoming frame assembly and deallocation upon stream completion
         let mut stream_buf = BytesMut::with_capacity(1024);
         let frame = Http3Frame::Data(Bytes::from_static(&[0x42; 128]));
         encode_frame(&frame, &mut stream_buf);
 
-        // Decode frame
         let decoded = decode_frame(&mut stream_buf).unwrap().unwrap();
         if let Http3Frame::Data(data) = decoded {
             assert_eq!(data.len(), 128);
@@ -158,7 +152,6 @@ fn bench_stream_buffer_reclamation_leak(iterations: u64) {
             panic!("Expected Data frame");
         }
 
-        // Stream finish - drop buffer
         drop(stream_buf);
     }
 

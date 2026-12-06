@@ -1,40 +1,10 @@
-//! Standard Stream Access Log Formatting Subsystem (`std_log_shipper::format`).
-//!
-//! ```text
-//! ┌────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                              FORMATTING PIPELINE ARCHITECTURE                          │
-//! │                                                                                        │
-//! │  batches: &[Arc<[TelemetryRecord]>]                                                    │
-//! │        │                                                                               │
-//! │        ├─► Total Records Count Scan (O(batches)) ──► Pre-reserve out buffer capacity   │
-//! │        │                                                                               │
-//! │        ├── format == "json" ──► format_ndjson_records (format/json.rs)                 │
-//! │        │                        ├─ Pre-baked NDJSON key chunks                         │
-//! │        │                        ├─ 128-bit ReqId SSSE3 PSHUFB Hex Stamping (32 chars)  │
-//! │        │                        └─ Zero-Alloc RFC 5952 IPv6 compression                │
-//! │        │                                                                               │
-//! │        ├── format == "clf"  ──► format_clf_records (format/text.rs)                    │
-//! │        │                        └─ NCSA Common Log Format                              │
-//! │        │                                                                               │
-//! │        └── format == "text" ──► format_text_records (format/text.rs)                   │
-//! │            (Extended)           ├─ Pre-baked Text chunks                               │
-//! │                                 ├─ Division-free 2-digit ASCII LUT integer conversions │
-//! │                                 └─ Multi-protocol dispatch (HTTP / gRPC / Raw L4)      │
-//! └────────────────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
-pub mod json;
-pub mod text;
+mod json;
+mod text;
 
 use velda_observability::TelemetryBatch;
 
-pub use json::format_ndjson_records;
-pub use text::{format_clf_records, format_text_records};
-
-/// Formats an exact 20-character ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) into ASCII bytes
-/// directly into `buf` using Howard Hinnant's branchless integer date algorithm (0 heap allocations).
 #[inline(always)]
-pub fn fast_write_iso8601_utc(buf: &mut Vec<u8>, ts: u32) {
+fn fast_write_iso8601_utc(buf: &mut Vec<u8>, ts: u32) {
     let sec = (ts % 60) as u8;
     let min = ((ts / 60) % 60) as u8;
     let hour = ((ts / 3600) % 24) as u8;
@@ -76,9 +46,7 @@ pub fn fast_write_iso8601_utc(buf: &mut Vec<u8>, ts: u32) {
     buf.extend_from_slice(&out);
 }
 
-/// Formats reference-counted 64-byte [`TelemetryRecord`] batches directly into bytes
-/// by splicing static frame chunks and LUT-converted integers (zero runtime format parsing).
-pub fn format_std_log_payload(
+pub(super) fn format_std_log_payload(
     batches: &[TelemetryBatch],
     format: &str,
     out: &mut Vec<u8>,
@@ -108,7 +76,7 @@ mod tests {
     use velda_observability::TelemetryRecord;
 
     #[test]
-    fn test_format_std_log_payload_all_modes() {
+    fn format_std_log() {
         let mut http_rec = TelemetryRecord::zeroed();
         http_rec.request_id = 0x1234_5678;
         http_rec.ingress_time_nanos = 1_710_000_000_000_000_000;
@@ -131,7 +99,6 @@ mod tests {
         let batch: Arc<[TelemetryRecord]> = Arc::from(vec![http_rec]);
         let batches = vec![TelemetryBatch::from_arc(batch)];
 
-        // 1. Text Format
         let mut text_out = Vec::new();
         let count = format_std_log_payload(&batches, "text", &mut text_out);
         assert_eq!(count, 1);
@@ -140,7 +107,6 @@ mod tests {
         assert!(text_str.contains("duration_ns=250 pipe=buffered_h1_h1"));
         assert!(text_str.contains("internal_status=completed"));
 
-        // 2. JSON Format
         let mut json_out = Vec::new();
         let count = format_std_log_payload(&batches, "json", &mut json_out);
         assert_eq!(count, 1);
@@ -151,10 +117,8 @@ mod tests {
         assert!(!json_str.contains("\"upstream_protocol\""));
         assert!(!json_str.contains("\"internal_code\""));
         assert!(json_str.contains("\"internal_status\":\"completed\""));
-        // 32-char hex request ID check (timestamp_nanos 1_710_000_000_000_000_000 = 0x17bb23f0a5eb0000, id = 0x12345678)
         assert!(json_str.contains("\"request_id\":\"17bb23f0a5eb00000000000012345678\""));
 
-        // 3. CLF Format
         let mut clf_out = Vec::new();
         let count = format_std_log_payload(&batches, "clf", &mut clf_out);
         assert_eq!(count, 1);

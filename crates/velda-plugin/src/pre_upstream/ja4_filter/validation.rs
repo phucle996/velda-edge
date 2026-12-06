@@ -1,24 +1,9 @@
-//! Schema & semantic validation for `ja4_filter` (`pre_upstream`).
-//!
-//! ```text
-//! ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                     JA4 FILTER VALIDATION FLOW                                          │
-//! ├─────────────────────────────────────────────────────────────────────────────────────────┤
-//! │  Raw JSON Value                                                                         │
-//! │    ├── Deserialize into Ja4FilterConfig (#[serde(deny_unknown_fields)])                 │
-//! │    ├── Validate each deny entry via parse_ja4_entry()                                   │
-//! │    ├── Reject empty deny list (a filter with 0 rules is a misconfiguration)             │
-//! │    └── Deduplicate & return normalized JSON                                             │
-//! └─────────────────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use serde_json::Value;
 
 use crate::error::PluginError;
 use crate::pre_upstream::ja4_filter::config::{Ja4FilterConfig, parse_ja4_entry};
 
-/// Validates and normalizes `ja4_filter` plugin configuration.
-pub fn validate_ja4_filter_config(
+pub(crate) fn validate_ja4_filter_config(
     plugin_id: &str,
     raw_config: &Value,
 ) -> Result<Value, PluginError> {

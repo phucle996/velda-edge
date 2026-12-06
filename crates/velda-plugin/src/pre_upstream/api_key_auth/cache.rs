@@ -1,30 +1,3 @@
-//! Two-Tier L1D Control + Share-Nothing Per-Core L3 SIMD Integer Key Cache (`api_key_auth::cache`).
-//!
-//! ```text
-//!                     TWO-TIER HARDWARE RESIDENCY KEY CACHE
-//!
-//!   Inbound Key ──► SHA-256(boot_salt || key) ──► fp: u128 + tag7: u8
-//!        │
-//!        ▼
-//!   [L1D Control Header: 64B `ApiKeyCache` (`#[repr(C, align(64))]`)]
-//!   +-----------------------------------------------------------------------+
-//!   | 0x00..0x20  boot_salt: [u8; 32]   (CSPRNG salt preventing hash flood) |
-//!   | 0x20..0x30  lanes: Option<Box<[CoreCacheLane]>> (`&lanes[lane & mask]`)
-//!   | 0x30..0x38  cache_ttl_secs (u32) | negative_ttl_secs (u32)            |
-//!   | 0x38..0x40  lane_mask | hot_group_mask | cold_group_mask | stale | en |
-//!   +-----------------------------------------------------------------------+
-//!        │
-//!        ├──► [Tier 1: Hot L3 Cap (NUMA-Local, <= 4 MiB total across cores)]
-//!        │      ├── `match_tag7_mask64` (AVX2/SSE2/NEON/SWAR) -> `keys[i] == fp`
-//!        │      ├── Hit    ──► Apply `SharedInjectedHeaders` (<10 ns, 0 allocs)
-//!        │      ├── Stale  ──► Apply + 1-shot `try_dispatch_shadow` revalidation
-//!        │      ├── Reject ──► 401 (negative TTL; never demoted to Cold DRAM)
-//!        │      └── Evict  ──► Demote valid (`Allow`) victim to Cold DRAM
-//!        │
-//!        └──► [Tier 2: Cold DRAM Spillover (Lazy, <= 2% RAM, max 256 MiB total)]
-//!               └── Unexpired Hit ──► Promote/swap victim back into Hot L3
-//! ```
-
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
@@ -38,14 +11,11 @@ use crate::pre_upstream::jwt_auth::simd::{
     GROUP_WIDTH, TagLine, empty_slot_mask64, match_tag7_mask64, prefetch_bucket_l3,
 };
 
-/// Maximum aggregate Hot L3 cache budget across all worker cores (`4 MiB`).
-pub const MAX_HOT_L3_TOTAL_BYTES: usize = 4 * 1024 * 1024;
+const MAX_HOT_L3_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 
-/// Maximum aggregate Cold DRAM spillover budget across all cores (`256 MiB`, capped at 2% RAM).
-pub const MAX_COLD_DRAM_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+const MAX_COLD_DRAM_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 
-/// Percentage ceiling (`2%`) of host memory allowed for Cold DRAM spillover.
-pub const COLD_DRAM_MEMORY_PERCENT: usize = 2;
+const COLD_DRAM_MEMORY_PERCENT: usize = 2;
 
 const TAG_HASH_MASK: u8 = 0x7F;
 const TAG_REJECT_BIT: u8 = 0x80;
@@ -54,10 +24,8 @@ const FLAG_VALID_PASS: u8 = 0x01;
 const FLAG_UNAUTHORIZED: u8 = 0x04;
 const FLAG_REVALIDATING: u8 = 0x80;
 
-/// Computes Stale-While-Revalidate pre-expiry window:
-/// `10%` of `cache_ttl_secs` clamped into `[3s ..= 10s]` (`0` when `ttl <= 3s`).
 #[inline]
-pub const fn compute_stale_refresh_secs(cache_ttl_secs: u64) -> u64 {
+const fn compute_stale_refresh_secs(cache_ttl_secs: u64) -> u64 {
     if cache_ttl_secs <= 3 {
         0
     } else {
@@ -72,9 +40,8 @@ pub const fn compute_stale_refresh_secs(cache_ttl_secs: u64) -> u64 {
     }
 }
 
-/// Computes maximum Cold DRAM spillover bytes (`min(2% RAM, 256 MiB)`).
 #[inline]
-pub const fn max_cold_dram_bytes_for(total_memory_bytes: usize) -> usize {
+const fn max_cold_dram_bytes_for(total_memory_bytes: usize) -> usize {
     let pct = (total_memory_bytes / 100).saturating_mul(COLD_DRAM_MEMORY_PERCENT);
     if pct > MAX_COLD_DRAM_TOTAL_BYTES {
         MAX_COLD_DRAM_TOTAL_BYTES
@@ -83,24 +50,21 @@ pub const fn max_cold_dram_bytes_for(total_memory_bytes: usize) -> usize {
     }
 }
 
-/// Outcome returned by fast sync cache lookup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CacheLookupKind {
+pub(super) enum CacheLookupKind {
     Miss,
     Hit,
     Stale,
     Unauthorized,
 }
 
-/// Cold/remote resolution result across `local` and `external` paths.
 #[derive(Clone, Debug)]
-pub enum ColdOutcome {
+pub(super) enum ColdOutcome {
     Allow(Option<SharedInjectedHeaders>),
     Unauthorized,
     Unavailable,
 }
 
-/// Cache-line-aligned 64-entry SIMD integer associative set (3,264 bytes).
 #[repr(C, align(64))]
 struct BucketGroup {
     tags: TagLine,
@@ -280,7 +244,6 @@ fn try_demote_victim_if_valid(
     victim: DisplacedSlot,
     now_epoch: u64,
 ) -> DemoteOutcome {
-    // Unauthorized 401 entries never demote to Cold DRAM so key-spray attacks cannot flush valid sessions.
     let eligible = victim.tag != 0
         && victim.exp > now_epoch
         && (victim.flag & FLAG_UNAUTHORIZED) == 0
@@ -370,7 +333,6 @@ fn lookup_and_promote_cold(
             hot_group.headers[hslot] = hdrs.clone();
             hot_group.ref_mask |= 1u64 << hslot;
 
-            // True 1:1 exchange: demote displaced valid Hot L3 entry into vacated Cold slot.
             let old_eligible = old_tag != 0
                 && old_exp > now_epoch
                 && (old_flag & FLAG_UNAUTHORIZED) == 0
@@ -459,9 +421,8 @@ fn count_cpulist(raw: &str) -> usize {
     cnt
 }
 
-/// Share-Nothing Per-Core Two-Tier Integer Key Cache (`Hot L3 + Cold DRAM`, 64B L1D control).
 #[repr(C, align(64))]
-pub struct ApiKeyCache {
+pub(super) struct ApiKeyCache {
     boot_salt: [u8; 32],
     lanes: Option<Box<[CoreCacheLane]>>,
     cache_ttl_secs: u32,
@@ -482,9 +443,7 @@ const _: () = assert!(std::mem::align_of::<CoreCacheLane>() == 64);
 const _: () = assert!(std::mem::size_of::<CoreCacheLane>().is_multiple_of(64));
 
 impl ApiKeyCache {
-    /// Constructs a hardware-sized Per-Core Two-Tier cache respecting `slots_per_core`,
-    /// L3 LLC cap (`<= 4 MiB`), Cold DRAM cap (`<= 2% RAM`, max `256 MiB`), and stale refresh policy.
-    pub fn new(
+    pub(super) fn new(
         cache_ttl_secs: u64,
         negative_ttl_secs: u64,
         slots_per_core: usize,
@@ -502,7 +461,7 @@ impl ApiKeyCache {
         )
     }
 
-    pub fn hardware_sized(
+    fn hardware_sized(
         lane_count: usize,
         total_memory_bytes: usize,
         cache_ttl_secs: u64,
@@ -540,7 +499,7 @@ impl ApiKeyCache {
         )
     }
 
-    pub fn with_tier_sizes(
+    fn with_tier_sizes(
         lane_count: usize,
         hot_groups_per_core: usize,
         cold_groups_per_core: usize,
@@ -605,35 +564,27 @@ impl ApiKeyCache {
     }
 
     #[inline(always)]
-    pub const fn is_enabled(&self) -> bool {
+    pub(super) const fn is_enabled(&self) -> bool {
         self.enabled != 0
     }
 
     #[inline(always)]
-    pub const fn positive_ttl_secs(&self) -> u64 {
-        self.cache_ttl_secs as u64
-    }
-
-    #[inline(always)]
-    pub fn current_lane_idx(&self) -> usize {
+    pub(super) fn current_lane_idx(&self) -> usize {
         current_worker_lane() & (self.lane_mask as usize)
     }
 
-    /// Prefetches the 64B `ApiKeyCache` control header into L1D (`_MM_HINT_T0` / `prfm`).
     #[inline(always)]
-    pub fn prefetch_control_header(&self) {
+    pub(super) fn prefetch_control_header(&self) {
         prefetch_bucket_l3(self as *const Self as *const u8);
     }
 
-    /// Computes process-salted 128-bit integer cache key and 7-bit SIMD tag (`1..=127`).
     #[inline]
-    pub fn hash_key(&self, raw: &[u8]) -> (u128, u8) {
+    pub(super) fn hash_key(&self, raw: &[u8]) -> (u128, u8) {
         hash_key_salted(&self.boot_salt, raw)
     }
 
-    /// Prefetches the target core's Hot L3 `BucketGroup` tag cache line prior to lookup.
     #[inline(always)]
-    pub fn prefetch_bucket_on_lane(&self, lane_idx: usize, fp: u128) {
+    pub(super) fn prefetch_bucket_on_lane(&self, lane_idx: usize, fp: u128) {
         let Some(lanes) = self.lanes.as_deref() else {
             return;
         };
@@ -647,25 +598,8 @@ impl ApiKeyCache {
         }
     }
 
-    /// Looks up `(fp, tag7)` on the current worker core's L3 + Cold DRAM tiers using purely
-    /// integer comparisons (`tag7` SIMD scan + `u128` equality) and executes `apply` on hit.
     #[inline]
-    pub fn lookup_and_apply<F>(
-        &self,
-        fp: u128,
-        tag7: u8,
-        now_epoch: u64,
-        apply: F,
-    ) -> CacheLookupKind
-    where
-        F: FnOnce(&[(HeaderKey, HeaderValue)]),
-    {
-        self.lookup_and_apply_on_lane(self.current_lane_idx(), fp, tag7, now_epoch, apply)
-    }
-
-    /// Looks up `(fp, tag7)` on an already-resolved `lane_idx` to avoid duplicate TLS resolution.
-    #[inline]
-    pub fn lookup_and_apply_on_lane<F>(
+    pub(super) fn lookup_and_apply_on_lane<F>(
         &self,
         lane_idx: usize,
         fp: u128,
@@ -718,7 +652,6 @@ impl ApiKeyCache {
                             res = Some((CacheLookupKind::Unauthorized, None));
                         }
                     } else {
-                        // Purge expired slot greedily.
                         group.tags.0[idx] = 0;
                         group.flags[idx] = 0;
                         group.keys[idx] = 0;
@@ -780,15 +713,8 @@ impl ApiKeyCache {
         CacheLookupKind::Miss
     }
 
-    /// Atomically claims stale revalidation ownership (`FLAG_REVALIDATING`) so only 1 Shadow task runs.
     #[inline]
-    pub fn mark_revalidating(&self, fp: u128, tag7: u8, now_epoch: u64) -> bool {
-        self.mark_revalidating_on_lane(self.current_lane_idx(), fp, tag7, now_epoch)
-    }
-
-    /// Atomically claims stale revalidation ownership on an explicit `lane_idx`.
-    #[inline]
-    pub fn mark_revalidating_on_lane(
+    pub(super) fn mark_revalidating_on_lane(
         &self,
         lane_idx: usize,
         fp: u128,
@@ -824,9 +750,8 @@ impl ApiKeyCache {
         false
     }
 
-    /// Clears `FLAG_REVALIDATING` when shadow revalidation fails or is aborted.
     #[inline]
-    pub fn finish_revalidation_on_lane(&self, lane_idx: usize, fp: u128, tag7: u8) {
+    pub(super) fn finish_revalidation_on_lane(&self, lane_idx: usize, fp: u128, tag7: u8) {
         let Some(lanes) = self.lanes.as_deref() else {
             return;
         };
@@ -849,28 +774,7 @@ impl ApiKeyCache {
         }
     }
 
-    /// Commits a [`ColdOutcome`] onto the calling worker's cache lane.
-    #[inline]
-    pub fn commit_outcome(
-        &self,
-        fp: u128,
-        tag7: u8,
-        record_exp: Option<u64>,
-        outcome: &ColdOutcome,
-        now_epoch: u64,
-    ) {
-        self.commit_outcome_on_lane(
-            self.current_lane_idx(),
-            fp,
-            tag7,
-            record_exp,
-            outcome,
-            now_epoch,
-        );
-    }
-
-    /// Commits a [`ColdOutcome`] onto an explicit `lane_idx` (e.g. origin core from Shadow task).
-    pub fn commit_outcome_on_lane(
+    pub(super) fn commit_outcome_on_lane(
         &self,
         lane_idx: usize,
         fp: u128,
@@ -990,48 +894,45 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn test_cache_hit_negative_anti_spray_and_stale() {
+    fn cache_lookup_and_stale() {
         let cache = ApiKeyCache::with_tier_sizes(2, 1, 1, 10, 5, true);
         let (fp, tag7) = cache.hash_key(b"secret-key-1");
         let now = 1_000_000;
-
-        let hdr_key = HeaderKey::from_static("x-tenant-id");
-        let hdrs: SharedInjectedHeaders =
-            Arc::from(vec![(hdr_key.clone(), HeaderValue::from_static("acme"))]);
+        let hdrs: SharedInjectedHeaders = Arc::from(vec![(
+            HeaderKey::from_static("x-tenant-id"),
+            HeaderValue::from_static("acme"),
+        )]);
 
         assert_eq!(
-            cache.lookup_and_apply(fp, tag7, now, |_| {}),
+            cache.lookup_and_apply_on_lane(0, fp, tag7, now, |_| {}),
             CacheLookupKind::Miss
         );
 
-        cache.commit_outcome(fp, tag7, None, &ColdOutcome::Allow(Some(hdrs)), now);
+        cache.commit_outcome_on_lane(0, fp, tag7, None, &ColdOutcome::Allow(Some(hdrs)), now);
 
         let mut seen = None;
-        let k = cache.lookup_and_apply(fp, tag7, now + 5, |pairs| {
+        let k = cache.lookup_and_apply_on_lane(0, fp, tag7, now + 5, |pairs| {
             seen = Some(pairs[0].1.to_str().unwrap().to_string());
         });
         assert_eq!(k, CacheLookupKind::Hit);
         assert_eq!(seen.as_deref(), Some("acme"));
 
-        // Stale window (`10%` of 10s = 3s min -> reval_at = now + 7).
         assert_eq!(
-            cache.lookup_and_apply(fp, tag7, now + 8, |_| {}),
+            cache.lookup_and_apply_on_lane(0, fp, tag7, now + 8, |_| {}),
             CacheLookupKind::Stale
         );
-        assert!(cache.mark_revalidating(fp, tag7, now + 8));
-        assert!(!cache.mark_revalidating(fp, tag7, now + 8));
+        assert!(cache.mark_revalidating_on_lane(0, fp, tag7, now + 8));
+        assert!(!cache.mark_revalidating_on_lane(0, fp, tag7, now + 8));
 
-        // Expired past TTL.
         assert_eq!(
-            cache.lookup_and_apply(fp, tag7, now + 11, |_| {}),
+            cache.lookup_and_apply_on_lane(0, fp, tag7, now + 11, |_| {}),
             CacheLookupKind::Miss
         );
 
-        // Negative cache hit.
         let (bad_fp, bad_tag) = cache.hash_key(b"bad-key");
-        cache.commit_outcome(bad_fp, bad_tag, None, &ColdOutcome::Unauthorized, now);
+        cache.commit_outcome_on_lane(0, bad_fp, bad_tag, None, &ColdOutcome::Unauthorized, now);
         assert_eq!(
-            cache.lookup_and_apply(bad_fp, bad_tag, now + 2, |_| {}),
+            cache.lookup_and_apply_on_lane(0, bad_fp, bad_tag, now + 2, |_| {}),
             CacheLookupKind::Unauthorized
         );
     }

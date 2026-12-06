@@ -1,11 +1,11 @@
-use rustls::crypto::CryptoProvider;
 use std::sync::{Arc, LazyLock};
 
-/// Global hardware-tuned [`CryptoProvider`] singleton.
-///
-/// Uses compile-time target features to determine hardware AES support:
-/// - On targets compiled with hardware AES + Carry-less Multiplication, prioritizes AES-GCM suites.
-/// - Otherwise promotes `CHACHA20_POLY1305` to the top of the preference list.
+use rustls::crypto::CryptoProvider;
+use rustls::version::{TLS12, TLS13};
+use rustls::{CipherSuite, DEFAULT_VERSIONS, SupportedProtocolVersion};
+
+use crate::error::TlsError;
+
 static HARDWARE_CRYPTO_PROVIDER: LazyLock<Arc<CryptoProvider>> = LazyLock::new(|| {
     let mut provider = rustls::crypto::aws_lc_rs::default_provider();
 
@@ -30,33 +30,25 @@ static HARDWARE_CRYPTO_PROVIDER: LazyLock<Arc<CryptoProvider>> = LazyLock::new(|
     let has_hw_aes = false;
 
     if !has_hw_aes {
-        // Promote ChaCha20-Poly1305 suites (which execute in pure ARX vector/scalar registers)
-        // ahead of AES-GCM when hardware AES instructions are absent.
         provider.cipher_suites.sort_by_key(|suite| {
-            let name = format!("{:?}", suite.suite());
-            if name.contains("CHACHA20") { 0 } else { 1 }
+            let is_chacha = matches!(
+                suite.suite(),
+                CipherSuite::TLS13_CHACHA20_POLY1305_SHA256
+                    | CipherSuite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
+                    | CipherSuite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
+            );
+            usize::from(!is_chacha)
         });
     }
 
     Arc::new(provider)
 });
 
-/// Returns a clone of the process-wide hardware-tuned [`CryptoProvider`] `Arc`.
 #[inline]
 pub fn hardware_crypto_provider() -> Arc<CryptoProvider> {
     Arc::clone(&HARDWARE_CRYPTO_PROVIDER)
 }
 
-use rustls::version::{TLS12, TLS13};
-use rustls::{DEFAULT_VERSIONS, SupportedProtocolVersion};
-
-use crate::error::TlsError;
-
-/// Resolves user-configured protocol version strings (e.g. "tls1.2", "tls1.3")
-/// into rustls [`SupportedProtocolVersion`] pointers.
-///
-/// If `versions` is empty, returns rustls safe default protocol versions (TLS 1.3 and TLS 1.2).
-/// If any version string is unrecognized or unsupported, returns [`TlsError::UnsupportedProtocolVersion`].
 pub fn resolve_protocol_versions(
     versions: &[String],
 ) -> Result<Vec<&'static SupportedProtocolVersion>, TlsError> {
@@ -68,27 +60,31 @@ pub fn resolve_protocol_versions(
     let mut has_tls13 = false;
 
     for v in versions {
-        let trimmed = v.trim().to_ascii_lowercase();
-        match trimmed.as_str() {
-            "tls1.2" | "tls12" | "1.2" => has_tls12 = true,
-            "tls1.3" | "tls13" | "1.3" => has_tls13 = true,
-            other => return Err(TlsError::UnsupportedProtocolVersion(other.to_string())),
+        let trimmed = v.trim();
+        if trimmed.eq_ignore_ascii_case("tls1.2")
+            || trimmed.eq_ignore_ascii_case("tls12")
+            || trimmed == "1.2"
+        {
+            has_tls12 = true;
+        } else if trimmed.eq_ignore_ascii_case("tls1.3")
+            || trimmed.eq_ignore_ascii_case("tls13")
+            || trimmed == "1.3"
+        {
+            has_tls13 = true;
+        } else {
+            return Err(TlsError::UnsupportedProtocolVersion(
+                trimmed.to_ascii_lowercase(),
+            ));
         }
     }
 
     let mut result = Vec::with_capacity(2);
-    // Prioritize TLS 1.3 first in negotiation order
     if has_tls13 {
         result.push(&TLS13);
     }
     if has_tls12 {
         result.push(&TLS12);
     }
-
-    if result.is_empty() {
-        return Ok(DEFAULT_VERSIONS.to_vec());
-    }
-
     Ok(result)
 }
 
@@ -97,50 +93,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_empty_versions_fallback() {
-        let empty = Vec::new();
-        let resolved = resolve_protocol_versions(&empty).expect("default resolution");
-        assert_eq!(resolved.len(), 2);
-        assert_eq!(resolved[0], &TLS13);
-        assert_eq!(resolved[1], &TLS12);
-    }
-
-    #[test]
-    fn test_resolve_tls13_only() {
-        let v = vec!["tls1.3".to_string()];
-        let resolved = resolve_protocol_versions(&v).expect("tls1.3");
-        assert_eq!(resolved.len(), 1);
-        assert_eq!(resolved[0], &TLS13);
-    }
-
-    #[test]
-    fn test_resolve_tls12_only() {
-        let v = vec!["tls1.2".to_string()];
-        let resolved = resolve_protocol_versions(&v).expect("tls1.2");
-        assert_eq!(resolved.len(), 1);
-        assert_eq!(resolved[0], &TLS12);
-    }
-
-    #[test]
-    fn test_versions_deduplicate() {
-        let v = vec![
-            "tls1.2".to_string(),
-            "TLS1.3".to_string(),
-            "tls1.2".to_string(),
-        ];
-        let resolved = resolve_protocol_versions(&v).expect("both");
-        assert_eq!(resolved.len(), 2);
-        assert_eq!(resolved[0], &TLS13);
-        assert_eq!(resolved[1], &TLS12);
-    }
-
-    #[test]
-    fn test_resolve_unsupported_version_fails() {
-        let v = vec!["tls1.0".to_string()];
-        let err = resolve_protocol_versions(&v).unwrap_err();
-        match err {
-            TlsError::UnsupportedProtocolVersion(v) => assert_eq!(v, "tls1.0"),
-            _ => panic!("Expected UnsupportedProtocolVersion, got {:?}", err),
-        }
+    fn resolve_versions() {
+        assert_eq!(
+            resolve_protocol_versions(&[]).unwrap(),
+            vec![&TLS13, &TLS12]
+        );
+        assert_eq!(
+            resolve_protocol_versions(&["tls1.3".into()]).unwrap(),
+            vec![&TLS13]
+        );
+        assert_eq!(
+            resolve_protocol_versions(&["tls1.2".into()]).unwrap(),
+            vec![&TLS12]
+        );
+        assert_eq!(
+            resolve_protocol_versions(&["tls1.2".into(), "TLS1.3".into(), "tls1.2".into()])
+                .unwrap(),
+            vec![&TLS13, &TLS12]
+        );
+        assert!(matches!(
+            resolve_protocol_versions(&["tls1.0".into()]),
+            Err(TlsError::UnsupportedProtocolVersion(v)) if v == "tls1.0"
+        ));
     }
 }

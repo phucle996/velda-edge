@@ -1,12 +1,3 @@
-//! Single-Thread Performance, Latency & In-Memory Benchmark Suite for velda-tls.
-//!
-//! Evaluates hot-path single-thread performance:
-//! 1. In-Memory SNI Resolver Lookup Latency across 10, 100, 1,000, and 5,000 Certificates
-//! 2. Handshake Metadata Extraction Latency (`extract_handshake_info`)
-//! 3. Downstream TLS 1.3 Handshake Latency & Throughput (In-Memory Duplex)
-//! 4. TLS 1.3 Session Resumption (Tickets) vs Full Handshake
-//! 5. QUIC ServerConfig Bridge Compilation (`build_quic_config`)
-
 mod common;
 
 use std::time::Instant;
@@ -19,10 +10,6 @@ use velda_tls::TlsServerEngine;
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator::new();
 
-// ============================================================================
-// Stage 1: SNI Resolver Lookup Scaling
-// ============================================================================
-
 fn bench_sni_resolver_scaling() {
     println!("### 1. In-Memory SNI Resolver Lookup Latency & Scaling\n");
     println!("| Table Size | Match Kind | Target SNI | Latency / op | Allocs / op | Throughput |");
@@ -34,7 +21,6 @@ fn bench_sni_resolver_scaling() {
     for &size in &sizes {
         let resolver = build_test_sni_resolver(size);
 
-        // 1. Exact match hit
         let exact_sni = format!("service_{:04}.domain.com", size / 2);
         ALLOCATOR.reset();
         let start = Instant::now();
@@ -55,7 +41,6 @@ fn bench_sni_resolver_scaling() {
             ops_sec
         );
 
-        // 2. Wildcard match hit
         let wildcard_sni = format!("api.cluster_{:04}.internal", size / 2);
         ALLOCATOR.reset();
         let start = Instant::now();
@@ -76,7 +61,6 @@ fn bench_sni_resolver_scaling() {
             ops_sec
         );
 
-        // 3. Unknown SNI Miss (Strict Reject)
         let miss_sni = "unknown.attacker.invalid";
         ALLOCATOR.reset();
         let start = Instant::now();
@@ -99,10 +83,6 @@ fn bench_sni_resolver_scaling() {
     }
     println!();
 }
-
-// ============================================================================
-// Stage 2: Handshake Metadata Extraction Latency
-// ============================================================================
 
 async fn bench_metadata_extraction() {
     println!("### 2. Handshake Metadata Extraction Latency\n");
@@ -142,10 +122,6 @@ async fn bench_metadata_extraction() {
     );
 }
 
-// ============================================================================
-// Stage 3 & 4: TLS 1.3 Full Handshake vs Session Resumption
-// ============================================================================
-
 async fn bench_handshake_and_resumption() {
     println!("### 3. Downstream TLS 1.3 Handshake: Full Handshake vs Resumption\n");
     println!(
@@ -156,7 +132,6 @@ async fn bench_handshake_and_resumption() {
     let (server_engine, cert_pem) = make_test_server(8, 16 * 1024 * 1024 * 1024);
     let iters = 2_000;
 
-    // 1. Full Handshake (no session cache)
     let client_no_cache = make_test_client(&cert_pem, false);
     let start_full = Instant::now();
     for _ in 0..iters {
@@ -188,10 +163,8 @@ async fn bench_handshake_and_resumption() {
         iters, full_us_op, full_ops_sec
     );
 
-    // 2. Resumed Handshake (with session cache)
     let client_with_cache = make_test_client(&cert_pem, true);
 
-    // Initial handshake to populate session ticket
     {
         let (client_io, server_io) = duplex(65536);
         let srv = server_engine.clone();
@@ -245,10 +218,6 @@ async fn bench_handshake_and_resumption() {
     println!();
 }
 
-// ============================================================================
-// Stage 5: QUIC Server Config Compilation
-// ============================================================================
-
 fn bench_quic_config_compilation() {
     println!("### 4. QUIC ServerConfig Bridge Compilation Latency\n");
     println!("| Operation | Iterations | Latency / op | Allocs / op | Throughput |");
@@ -276,10 +245,6 @@ fn bench_quic_config_compilation() {
         ops_sec
     );
 }
-
-// ============================================================================
-// Main Benchmark Runner
-// ============================================================================
 
 #[tokio::main]
 async fn main() {

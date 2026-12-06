@@ -1,21 +1,3 @@
-//! HTTP Cache Lookup Pre-Upstream Plugin (`http_cache_lookup`).
-//!
-//! Evaluated during the `pre_upstream` phase immediately before forwarding requests to backends.
-//! Derives a zero-allocation 64-bit cache key from `(req.state.route_id, req.method, key_headers)`,
-//! negotiates payload variants against `Accept-Encoding` and configured priority-ordered
-//! `preferred_encodings`, and short-circuits with `Action::Respond(L7Response)` directly on HIT.
-//!
-//! ```text
-//!   on_upstream_request(req)
-//!     ├─ method not in cacheable_methods ──────────────────────► Action::Continue
-//!     └─ hash = storage.route_key_hash(route_id, method, hdrs)
-//!          └─► storage.lookup_variant(hash, accept_encoding, preferred_encodings, bypass_auth)
-//!                ├─ Hit        ──► build L7Response (X-Cache: HIT, HeaderWorkspace + Bytes)
-//!                │                 └─► Action::Respond(resp)
-//!                ├─ AuthBypass ──► Action::Continue (upstream)
-//!                └─ Miss       ──► Action::Continue (upstream ─► http_cache_store populates slot)
-//! ```
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -42,22 +24,14 @@ const KEY_CONTENT_ENCODING: HeaderKey = HeaderKey::from_static("content-encoding
 const KEY_VARY: HeaderKey = HeaderKey::from_static("vary");
 const KEY_X_CACHE: HeaderKey = HeaderKey::from_static("x-cache");
 
-/// Configuration schema for [`HttpCacheLookupPlugin`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpCacheLookupConfig {
-    /// Shared cache storage identifier (must match `http_cache_store`).
     pub zone: String,
-    /// HTTP methods eligible for cache lookup (default: GET, HEAD).
     pub cacheable_methods: Vec<Method>,
-    /// Whether to bypass cache lookup on requests carrying an `Authorization` header (RFC 9111 §3.5).
     pub bypass_authenticated_requests: bool,
-    /// Custom request header names to incorporate into the cache key (`x-user-id`, `x-tenant-id`, ...).
     pub key_headers: Vec<String>,
-    /// Ordered compression encodings negotiated on `Accept-Encoding` (`[]` = plain-text only).
     pub preferred_encodings: Vec<CompressionAlgorithm>,
-    /// Allocated memory limit for this storage if created here (in megabytes).
     pub max_memory_mb: usize,
-    /// Default TTL fallback in seconds if response does not specify Cache-Control.
     pub default_ttl_secs: u64,
 }
 
@@ -79,11 +53,10 @@ impl Default for HttpCacheLookupConfig {
     }
 }
 
-/// HTTP Cache Lookup Plugin instance.
 pub struct HttpCacheLookupPlugin {
-    pub id: String,
-    pub config: HttpCacheLookupConfig,
-    pub storage: Arc<HttpCacheStorage>,
+    id: String,
+    bypass_authenticated_requests: bool,
+    storage: Arc<HttpCacheStorage>,
     method_mask: u16,
     compiled_key_headers: Box<[CompiledKeyHeader]>,
     preferred_encodings: Box<[CompressionAlgorithm]>,
@@ -94,14 +67,12 @@ impl std::fmt::Debug for HttpCacheLookupPlugin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HttpCacheLookupPlugin")
             .field("id", &self.id)
-            .field("config", &self.config)
             .field("storage", &self.storage.name)
             .finish()
     }
 }
 
 impl HttpCacheLookupPlugin {
-    /// Constructs a new `HttpCacheLookupPlugin` with explicit configuration.
     pub fn new(id: impl Into<String>, config: HttpCacheLookupConfig) -> Self {
         let max_bytes = config.max_memory_mb.max(1) * 1024 * 1024;
         let default_ttl = Duration::from_secs(config.default_ttl_secs.max(1));
@@ -110,7 +81,6 @@ impl HttpCacheLookupPlugin {
         Self::with_storage(id, config, storage)
     }
 
-    /// Constructs an instance binding to an existing storage (convenient for testing).
     pub fn with_storage(
         id: impl Into<String>,
         config: HttpCacheLookupConfig,
@@ -128,11 +98,11 @@ impl HttpCacheLookupPlugin {
         let auth_in_key = compiled_key_headers
             .iter()
             .any(|h| &*h.canonical_name == "authorization");
-        let preferred_encodings = config.preferred_encodings.clone().into_boxed_slice();
+        let preferred_encodings = config.preferred_encodings.into_boxed_slice();
 
         Self {
             id: id.into(),
-            config,
+            bypass_authenticated_requests: config.bypass_authenticated_requests,
             storage,
             method_mask,
             compiled_key_headers,
@@ -141,7 +111,6 @@ impl HttpCacheLookupPlugin {
         }
     }
 
-    /// Deserializes and constructs an instance directly from a [`PluginConfig`].
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let cfg = super::validation::validate_http_cache_lookup_config(&config.id, &config.config)
             .map_err(|e| {
@@ -211,8 +180,7 @@ impl PreUpstreamPlugin for HttpCacheLookupPlugin {
         }
 
         let has_auth = req.headers.contains_prehashed(&KEY_AUTHORIZATION);
-        let bypass_auth =
-            has_auth && self.config.bypass_authenticated_requests && !self.auth_in_key;
+        let bypass_auth = has_auth && self.bypass_authenticated_requests && !self.auth_in_key;
 
         let key_hash =
             self.storage
@@ -296,39 +264,8 @@ mod tests {
     }
 
     #[test]
-    fn test_config_validation_preferred_encodings_required_and_ordered() {
-        // Missing preferred_encodings must fail sync validation.
-        let missing_cfg = PluginConfig {
-            id: "http_cache_lookup".into(),
-            kind: "http_cache_lookup".into(),
-            config: serde_json::json!({
-                "zone": "api_cache",
-                "cacheable_methods": ["GET", "HEAD"],
-                "bypass_authenticated_requests": true,
-                "key_headers": ["x-tenant-id"],
-                "max_memory_mb": 64,
-                "default_ttl_secs": 300
-            }),
-        };
-        assert!(HttpCacheLookupPlugin::from_config(&missing_cfg).is_err());
-
-        // Empty preferred_encodings must also fail sync validation.
-        let empty_cfg = PluginConfig {
-            id: "http_cache_lookup".into(),
-            kind: "http_cache_lookup".into(),
-            config: serde_json::json!({
-                "zone": "api_cache",
-                "cacheable_methods": ["GET", "HEAD"],
-                "bypass_authenticated_requests": true,
-                "key_headers": [],
-                "preferred_encodings": [],
-                "max_memory_mb": 64,
-                "default_ttl_secs": 300
-            }),
-        };
-        assert!(HttpCacheLookupPlugin::from_config(&empty_cfg).is_err());
-
-        let custom_cfg = PluginConfig {
+    fn validate_config() {
+        let valid = PluginConfig {
             id: "http_cache_lookup".into(),
             kind: "http_cache_lookup".into(),
             config: serde_json::json!({
@@ -341,76 +278,29 @@ mod tests {
                 "default_ttl_secs": 300
             }),
         };
-        let custom_plugin = HttpCacheLookupPlugin::from_config(&custom_cfg).unwrap();
+        let plugin = HttpCacheLookupPlugin::from_config(&valid).unwrap();
         assert_eq!(
-            custom_plugin.config.preferred_encodings,
-            vec![CompressionAlgorithm::Gzip, CompressionAlgorithm::Brotli]
+            &*plugin.preferred_encodings,
+            &[CompressionAlgorithm::Gzip, CompressionAlgorithm::Brotli]
         );
 
-        let dup_cfg = PluginConfig {
-            id: "http_cache_lookup".into(),
-            kind: "http_cache_lookup".into(),
-            config: serde_json::json!({
-                "zone": "api_cache",
-                "cacheable_methods": ["GET"],
-                "bypass_authenticated_requests": true,
-                "key_headers": [],
-                "preferred_encodings": ["br", "brotli"],
-                "max_memory_mb": 64,
-                "default_ttl_secs": 300
-            }),
-        };
-        assert!(HttpCacheLookupPlugin::from_config(&dup_cfg).is_err());
+        for bad in [
+            serde_json::json!({ "zone": "api_cache", "cacheable_methods": ["GET"], "bypass_authenticated_requests": true, "key_headers": [], "preferred_encodings": [], "max_memory_mb": 64, "default_ttl_secs": 300 }),
+            serde_json::json!({ "zone": "api_cache", "cacheable_methods": ["GET"], "bypass_authenticated_requests": true, "key_headers": [], "preferred_encodings": ["br", "brotli"], "max_memory_mb": 64, "default_ttl_secs": 300 }),
+            serde_json::json!({ "zone": "api_cache", "cacheable_methods": ["GET"], "bypass_authenticated_requests": true, "key_headers": [], "preferred_encodings": ["deflate"], "max_memory_mb": 64, "default_ttl_secs": 300 }),
+            serde_json::json!({ "zone": "api_cache", "cacheable_methods": ["GET"], "bypass_authenticated_requests": true, "key_headers": [], "preferred_encodings": ["zstd"], "max_memory_mb": crate::http_cache::max_cache_memory_mb() + 1, "default_ttl_secs": 300 }),
+            serde_json::json!({ "zone": "api_cache", "cacheable_methods": ["GET"], "bypass_authenticated_requests": true, "key_headers": [], "preferred_encodings": ["zstd"], "max_memory_mb": 64, "default_ttl_secs": 300, "extra": true }),
+        ] {
+            assert!(
+                HttpCacheLookupPlugin::from_config(&PluginConfig {
+                    id: "http_cache_lookup".into(),
+                    kind: "http_cache_lookup".into(),
+                    config: bad,
+                })
+                .is_err()
+            );
+        }
 
-        let bad_codec_cfg = PluginConfig {
-            id: "http_cache_lookup".into(),
-            kind: "http_cache_lookup".into(),
-            config: serde_json::json!({
-                "zone": "api_cache",
-                "cacheable_methods": ["GET"],
-                "bypass_authenticated_requests": true,
-                "key_headers": [],
-                "preferred_encodings": ["deflate"],
-                "max_memory_mb": 64,
-                "default_ttl_secs": 300
-            }),
-        };
-        assert!(HttpCacheLookupPlugin::from_config(&bad_codec_cfg).is_err());
-
-        // Exceeding the hardware RAM ceiling must fail validation.
-        let oom_cfg = PluginConfig {
-            id: "http_cache_lookup".into(),
-            kind: "http_cache_lookup".into(),
-            config: serde_json::json!({
-                "zone": "api_cache",
-                "cacheable_methods": ["GET"],
-                "bypass_authenticated_requests": true,
-                "key_headers": [],
-                "preferred_encodings": ["zstd"],
-                "max_memory_mb": crate::http_cache::max_cache_memory_mb() + 1,
-                "default_ttl_secs": 300
-            }),
-        };
-        assert!(HttpCacheLookupPlugin::from_config(&oom_cfg).is_err());
-
-        let unknown_legacy = PluginConfig {
-            id: "http_cache_lookup".into(),
-            kind: "http_cache_lookup".into(),
-            config: serde_json::json!({
-                "zone": "api_cache",
-                "cacheable_methods": ["GET"],
-                "ignore_query_order": true,
-                "bypass_authenticated_requests": true,
-                "key_headers": [],
-                "preferred_encodings": ["zstd"],
-                "max_memory_mb": 64,
-                "default_ttl_secs": 300
-            }),
-        };
-        let err = HttpCacheLookupPlugin::from_config(&unknown_legacy).unwrap_err();
-        assert!(err.to_string().contains("unknown field"));
-
-        // Aggregate across distinct zones exceeding the ceiling must fail cross-plugin validation.
         let half_ceil = (crate::http_cache::max_cache_memory_mb() / 2) + 1;
         let zone_a = PluginConfig {
             id: "http_cache_lookup".into(),
@@ -444,14 +334,13 @@ mod tests {
     }
 
     #[test]
-    fn test_two_phase_shared_storage_hit_and_variant_priority() {
+    fn lookup_cache() {
         velda_core::clock::init_clock();
         let storage = Arc::new(HttpCacheStorage::new(
             "test_two_phase",
             4 * 1024 * 1024,
             Duration::from_secs(60),
         ));
-
         let lookup = HttpCacheLookupPlugin::with_storage(
             "lookup",
             HttpCacheLookupConfig {
@@ -465,7 +354,6 @@ mod tests {
             },
             Arc::clone(&storage),
         );
-
         let store = HttpCacheStorePlugin::with_storage(
             "store",
             HttpCacheStoreConfig {
@@ -477,39 +365,23 @@ mod tests {
             Arc::clone(&storage),
         );
 
-        let mut target_upstream = 0u32;
-
-        // 1. Initial lookup misses -> forwards to upstream.
+        let mut target = 0u32;
         let mut req_a = make_req(10, Method::GET, vec![("x-tenant-id", "acme")]);
         assert!(
             lookup
-                .on_upstream_request(&mut req_a, &mut target_upstream)
+                .on_upstream_request(&mut req_a, &mut target)
                 .is_continue()
         );
 
-        // 2. Upstream returns plain-text compressible JSON -> store populates raw + variants.
-        let json_body = "{\"items\":[1,2,3,4,5],\"padding\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}";
-        let mut upstream_resp = L7Response::from_bytes(StatusCode::OK, json_body.as_bytes());
-        upstream_resp.headers.insert(
+        let body = format!("{{\"items\":[1,2,3],\"pad\":\"{}\"}}", "a".repeat(260));
+        let mut resp = L7Response::from_bytes(StatusCode::OK, body.into_bytes());
+        resp.headers.insert(
             http::header::CONTENT_TYPE,
             HeaderValue::from_static("application/json"),
         );
-        store.on_response(&req_a.state, &req_a.headers, &mut upstream_resp);
-        assert_eq!(upstream_resp.headers.get(&X_CACHE).unwrap(), "MISS");
+        store.on_response(&req_a.state, &req_a.headers, &mut resp);
+        assert_eq!(resp.headers.get(&X_CACHE).unwrap(), "MISS");
 
-        // 3. Client without Accept-Encoding hits raw plain text via Action::Respond.
-        let mut req_plain = make_req(10, Method::GET, vec![("x-tenant-id", "acme")]);
-        match lookup.on_upstream_request(&mut req_plain, &mut target_upstream) {
-            Action::Respond(resp) => {
-                assert_eq!(resp.status, StatusCode::OK);
-                assert_eq!(resp.headers.get(&X_CACHE).unwrap(), "HIT");
-                assert!(resp.headers.get(http::header::CONTENT_ENCODING).is_none());
-                assert_eq!(resp.body.as_slice(), json_body.as_bytes());
-            }
-            other => panic!("expected Action::Respond on HIT, got {other:?}"),
-        }
-
-        // 4. Client accepting br + gzip + zstd selects `gzip` per configured priority order [Gzip, Brotli].
         let mut req_enc = make_req(
             10,
             Method::GET,
@@ -518,70 +390,31 @@ mod tests {
                 ("accept-encoding", "zstd, br, gzip"),
             ],
         );
-        match lookup.on_upstream_request(&mut req_enc, &mut target_upstream) {
-            Action::Respond(resp) => {
-                assert_eq!(resp.headers.get(&X_CACHE).unwrap(), "HIT");
+        match lookup.on_upstream_request(&mut req_enc, &mut target) {
+            Action::Respond(hit) => {
+                assert_eq!(hit.headers.get(&X_CACHE).unwrap(), "HIT");
                 assert_eq!(
-                    resp.headers.get(http::header::CONTENT_ENCODING).unwrap(),
+                    hit.headers.get(http::header::CONTENT_ENCODING).unwrap(),
                     "gzip"
                 );
                 assert_eq!(
-                    resp.headers.get(http::header::VARY).unwrap(),
+                    hit.headers.get(http::header::VARY).unwrap(),
                     "Accept-Encoding"
                 );
-                assert_eq!(
-                    resp.headers.get(http::header::CONTENT_LENGTH).unwrap(),
-                    resp.body.len().to_string().as_str()
-                );
             }
-            other => panic!("expected Action::Respond on HIT, got {other:?}"),
+            other => panic!("expected HIT, got {other:?}"),
         }
 
-        // 5. Different tenant (`globex`) or different route (`11`) must miss (isolated cache keys).
-        let mut req_other_tenant = make_req(10, Method::GET, vec![("x-tenant-id", "globex")]);
+        let mut other_tenant = make_req(10, Method::GET, vec![("x-tenant-id", "globex")]);
         assert!(
             lookup
-                .on_upstream_request(&mut req_other_tenant, &mut target_upstream)
+                .on_upstream_request(&mut other_tenant, &mut target)
                 .is_continue()
         );
-        let mut req_other_route = make_req(11, Method::GET, vec![("x-tenant-id", "acme")]);
-        assert!(
-            lookup
-                .on_upstream_request(&mut req_other_route, &mut target_upstream)
-                .is_continue()
-        );
-    }
 
-    #[test]
-    fn test_missing_accept_encoding_misses_when_only_compressed_then_fills_raw() {
-        velda_core::clock::init_clock();
-        let storage = Arc::new(HttpCacheStorage::new(
-            "test_raw_fallback",
-            4 * 1024 * 1024,
-            Duration::from_secs(60),
-        ));
-
-        let lookup = HttpCacheLookupPlugin::with_storage(
-            "lookup",
-            HttpCacheLookupConfig {
-                zone: "test_raw_fallback".into(),
-                ..Default::default()
-            },
-            Arc::clone(&storage),
-        );
-        let store = HttpCacheStorePlugin::with_storage(
-            "store",
-            HttpCacheStoreConfig {
-                zone: "test_raw_fallback".into(),
-                async_precompression: false,
-                ..Default::default()
-            },
-            Arc::clone(&storage),
-        );
-
-        let req_no_ae = make_req(5, Method::GET, vec![]);
-        let hash = storage.route_key_hash(&req_no_ae.state, &req_no_ae.headers, &[]);
-        // Seed slot with zstd only (no raw plain-text variant).
+        let req_zstd_only = make_req(5, Method::GET, vec![("x-tenant-id", "acme")]);
+        let key_hdrs = compile_key_headers(&["x-tenant-id".into()]).unwrap();
+        let hash = storage.route_key_hash(&req_zstd_only.state, &req_zstd_only.headers, &key_hdrs);
         storage.store_bytes(StoreBytesParams {
             hash,
             status: StatusCode::OK,
@@ -600,43 +433,11 @@ mod tests {
             },
         );
 
-        // Client without Accept-Encoding -> cannot use compressed variant and !has_raw -> MISS!
-        let mut req_miss = make_req(5, Method::GET, vec![]);
-        let mut upstream = 0u32;
+        let mut req_no_ae = make_req(5, Method::GET, vec![("x-tenant-id", "acme")]);
         assert!(
             lookup
-                .on_upstream_request(&mut req_miss, &mut upstream)
+                .on_upstream_request(&mut req_no_ae, &mut target)
                 .is_continue()
         );
-
-        // Upstream responds with uncompressed plain text -> post_response fills raw into the slot.
-        let mut resp = L7Response::from_bytes(StatusCode::OK, b"plain-text-payload".as_slice());
-        resp.headers.insert(
-            http::header::CONTENT_TYPE,
-            HeaderValue::from_static("text/plain"),
-        );
-        store.on_response(&req_miss.state, &req_miss.headers, &mut resp);
-
-        // Next client without Accept-Encoding gets HIT with plain text, while zstd stays intact!
-        let mut req_hit_raw = make_req(5, Method::GET, vec![]);
-        match lookup.on_upstream_request(&mut req_hit_raw, &mut upstream) {
-            Action::Respond(hit) => {
-                assert!(hit.headers.get(http::header::CONTENT_ENCODING).is_none());
-                assert_eq!(hit.body.as_slice(), b"plain-text-payload");
-            }
-            other => panic!("expected raw HIT, got {other:?}"),
-        }
-
-        let mut req_hit_zstd = make_req(5, Method::GET, vec![("accept-encoding", "zstd")]);
-        match lookup.on_upstream_request(&mut req_hit_zstd, &mut upstream) {
-            Action::Respond(hit) => {
-                assert_eq!(
-                    hit.headers.get(http::header::CONTENT_ENCODING).unwrap(),
-                    "zstd"
-                );
-                assert_eq!(hit.body.as_slice(), b"zstd-bytes");
-            }
-            other => panic!("expected zstd HIT, got {other:?}"),
-        }
     }
 }

@@ -1,19 +1,3 @@
-//! Single-node Redis pool (`RedisStandalonePool`) backed by [`EtpPageArena<EtpStream>`],
-//! 64B-aligned [`ColdConnectBlueprint`], and pre-baked pipelined RESP2 `AUTH` / `SELECT` handshake.
-//!
-//! ```text
-//!   acquire() / try_acquire() / warm()
-//!         │
-//!         ├─► Fast Path (try_acquire_ready_slot):
-//!         │     TZCNT(ready_bitmap) -> clear ready[idx], set busy[idx] -> RedisLease(idx)
-//!         │
-//!         └─► Connect Path (connect_authenticated):
-//!               1. blueprint.connect_stream().await [integer ColdTargetAddr + TLS]
-//!               2. if prebaked_handshake: write_all(frame) + flush() [1 pipelined RTT!]
-//!               3. read `handshake_replies` RESP lines, verify "+OK"
-//!               4. commit_leased(stream) -> RedisLease(idx)
-//! ```
-
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,25 +6,26 @@ use tokio::sync::Semaphore;
 
 use crate::arena::{EtpPageArena, ReadyAcquire};
 use crate::config::EtpPoolSettings;
-use crate::connect::{ColdConnectBlueprint, EtpStream, EtpTlsConfig, build_tls_target};
+use crate::connect::{
+    ColdConnectBlueprint, EtpStream, EtpTlsConfig, build_tls_target, read_crlf_line,
+};
 use crate::error::EtpError;
+use crate::redis::cluster::slots::{encode_resp_auth, encode_resp_select};
 use crate::redis::config::RedisEtpConfig;
 use crate::redis::lease::RedisLease;
 
-/// Single-endpoint bounded pool of authenticated Redis RESP2 connections stored in-place
-/// inside a page-aligned [`EtpPageArena`].
 pub struct RedisStandalonePool {
     pub id: String,
-    pub host: String,
-    pub port: u16,
-    pub db: u16,
-    pub blueprint: ColdConnectBlueprint,
-    pub(crate) prebaked_handshake: Option<Box<[u8]>>,
-    pub(crate) handshake_replies: u8,
-    pub arena: EtpPageArena<EtpStream>,
-    pub semaphore: Semaphore,
-    pub connect_timeout: Duration,
-    pub idle_timeout_secs: u64,
+    host: String,
+    port: u16,
+    db: u16,
+    blueprint: ColdConnectBlueprint,
+    prebaked_handshake: Option<Box<[u8]>>,
+    handshake_replies: u8,
+    pub(crate) arena: EtpPageArena<EtpStream>,
+    pub(crate) semaphore: Semaphore,
+    connect_timeout: Duration,
+    idle_timeout_secs: u64,
 }
 
 impl fmt::Debug for RedisStandalonePool {
@@ -59,7 +44,6 @@ impl fmt::Debug for RedisStandalonePool {
 }
 
 impl RedisStandalonePool {
-    /// Creates a [`RedisStandalonePool`] directly from a [`RedisEtpConfig`].
     pub fn from_config(config: &RedisEtpConfig) -> Result<Self, EtpError> {
         Self::from_endpoint(
             &config.id,
@@ -73,8 +57,6 @@ impl RedisStandalonePool {
         )
     }
 
-    /// Creates a [`RedisStandalonePool`] targeting one physical `(host, port)` endpoint
-    /// (also used per Master node by the Cluster branch with `db = 0`).
     #[allow(clippy::too_many_arguments)]
     pub fn from_endpoint(
         id: &str,
@@ -95,11 +77,11 @@ impl RedisStandalonePool {
         let mut handshake = Vec::new();
         let mut handshake_replies: u8 = 0;
         if let Some(pw) = password {
-            handshake.extend_from_slice(&build_auth_command(username, pw));
+            handshake.extend_from_slice(&encode_resp_auth(username, pw));
             handshake_replies += 1;
         }
         if db > 0 {
-            handshake.extend_from_slice(&build_select_command(db));
+            handshake.extend_from_slice(&encode_resp_select(db));
             handshake_replies += 1;
         }
         let prebaked_handshake = if handshake.is_empty() {
@@ -126,7 +108,6 @@ impl RedisStandalonePool {
         })
     }
 
-    /// Establishes a fresh TCP/TLS stream and executes pre-baked pipelined RESP2 `AUTH` / `SELECT`.
     pub async fn connect_authenticated(&self) -> Result<EtpStream, EtpError> {
         let mut stream = self.blueprint.connect_stream().await?;
 
@@ -138,7 +119,7 @@ impl RedisStandalonePool {
             stream.write_all(frame).await?;
             stream.flush().await?;
             for step in 0..self.handshake_replies {
-                let reply = read_resp_line(&mut stream).await?;
+                let reply = read_crlf_line(&mut stream, 16 * 1024, "Redis").await?;
                 if !reply.starts_with("+OK") {
                     return Err(EtpError::Config(format!(
                         "Redis '{}' handshake step {step} failed: {reply}",
@@ -159,7 +140,6 @@ impl RedisStandalonePool {
         }
     }
 
-    /// Pre-warms up to `baseline_slots` authenticated Redis connections upfront into the arena.
     pub async fn warm(&self) -> Result<(), EtpError> {
         let needed = self
             .arena
@@ -205,7 +185,6 @@ impl RedisStandalonePool {
         Ok(())
     }
 
-    /// Non-blocking fast path: borrows a warm Redis connection in-place via `TZCNT`.
     pub fn try_acquire(self: &Arc<Self>) -> Option<RedisLease> {
         let permit = self.semaphore.try_acquire().ok()?;
         match self.arena.try_acquire_ready_slot(self.idle_timeout_secs) {
@@ -223,7 +202,6 @@ impl RedisStandalonePool {
         }
     }
 
-    /// Acquires an authenticated Redis session lease.
     pub async fn acquire(self: &Arc<Self>) -> Result<RedisLease, EtpError> {
         let permit =
             match tokio::time::timeout(self.connect_timeout, self.semaphore.acquire()).await {
@@ -254,7 +232,6 @@ impl RedisStandalonePool {
         Ok(RedisLease::new(Arc::clone(self), slot_idx))
     }
 
-    /// Triggers lock-free background replenishment using Cache Line 0 `AtomicBool` CAS.
     pub(crate) fn trigger_replenish(self: &Arc<Self>) {
         if !self.arena.try_begin_replenish() {
             return;
@@ -311,53 +288,4 @@ impl RedisStandalonePool {
             }
         });
     }
-}
-
-async fn read_resp_line(stream: &mut EtpStream) -> Result<String, EtpError> {
-    let mut buf = Vec::with_capacity(64);
-    let mut byte = [0u8; 1];
-    loop {
-        let n = stream.read(&mut byte).await?;
-        if n == 0 {
-            return Err(EtpError::Io(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "Redis closed connection before completing RESP line",
-            )));
-        }
-        buf.push(byte[0]);
-        if buf.len() >= 2 && buf[buf.len() - 2] == b'\r' && buf[buf.len() - 1] == b'\n' {
-            buf.truncate(buf.len() - 2);
-            return Ok(String::from_utf8_lossy(&buf).into_owned());
-        }
-        if buf.len() > 16 * 1024 {
-            return Err(EtpError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "Redis RESP line exceeded 16 KiB limit",
-            )));
-        }
-    }
-}
-
-fn build_auth_command(username: Option<&str>, password: &str) -> Vec<u8> {
-    match username {
-        Some(user) => format!(
-            "*3\r\n$4\r\nAUTH\r\n${}\r\n{}\r\n${}\r\n{}\r\n",
-            user.len(),
-            user,
-            password.len(),
-            password
-        )
-        .into_bytes(),
-        None => format!(
-            "*2\r\n$4\r\nAUTH\r\n${}\r\n{}\r\n",
-            password.len(),
-            password
-        )
-        .into_bytes(),
-    }
-}
-
-fn build_select_command(db: u16) -> Vec<u8> {
-    let db_str = db.to_string();
-    format!("*2\r\n$6\r\nSELECT\r\n${}\r\n{}\r\n", db_str.len(), db_str).into_bytes()
 }

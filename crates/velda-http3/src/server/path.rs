@@ -1,10 +1,7 @@
-//! Downstream HTTP/3 URI Path Normalization and Security Inspection (RFC 9114 / RFC 3986).
-
 use http::Uri;
 
 use crate::outcome::Http3Outcome;
 
-/// Normalizes an HTTP/3 URI path in-place according to RFC 9114 and RFC 3986.
 #[inline]
 pub fn normalize_path(uri: &mut Uri) -> Result<(), Http3Outcome> {
     let path = uri.path();
@@ -31,9 +28,6 @@ pub fn normalize_path(uri: &mut Uri) -> Result<(), Http3Outcome> {
     Ok(())
 }
 
-/// Zero-allocation, single-pass validator for clean HTTP/3 paths.
-/// Returns true if path begins with '/', has no double-slashes, no backslashes,
-/// no dot-segments ('.', '..'), no '%', and no null-bytes.
 #[inline(always)]
 pub fn is_clean_path(bytes: &[u8]) -> bool {
     if bytes.is_empty() || bytes[0] != b'/' {
@@ -54,7 +48,7 @@ pub fn is_clean_path(bytes: &[u8]) -> bool {
 
 #[cold]
 #[inline(never)]
-pub fn normalize_path_cold(path: &str) -> Result<String, Http3Outcome> {
+fn normalize_path_cold(path: &str) -> Result<String, Http3Outcome> {
     let bytes = path.as_bytes();
     if bytes.contains(&b'\0') {
         return Err(Http3Outcome::InvalidPath(
@@ -87,11 +81,10 @@ pub fn normalize_path_cold(path: &str) -> Result<String, Http3Outcome> {
                     match byte {
                         b'.' => decoded.push('.'),
                         b'/' | b'\\' => decoded.push('/'),
-                        other => {
+                        _ => {
                             decoded.push('%');
                             decoded.push(h1 as char);
                             decoded.push(h2 as char);
-                            let _ = other;
                         }
                     }
                     i += 3;
@@ -136,7 +129,7 @@ pub fn normalize_path_cold(path: &str) -> Result<String, Http3Outcome> {
 }
 
 #[inline(always)]
-pub const fn hex_val(b: u8) -> Option<u8> {
+const fn hex_val(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
         b'a'..=b'f' => Some(b - b'a' + 10),
@@ -150,36 +143,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_normalize_clean_path() {
-        let mut uri: Uri = "/api/v1/users".parse().unwrap();
-        assert!(normalize_path(&mut uri).is_ok());
-        assert_eq!(uri.path(), "/api/v1/users");
-    }
+    fn normalize_path_cases() {
+        let mut clean: Uri = "/api/v1/users".parse().unwrap();
+        assert!(normalize_path(&mut clean).is_ok());
+        assert_eq!(clean.path(), "/api/v1/users");
 
-    #[test]
-    fn test_normalize_traversal_path() {
-        let mut uri: Uri = "/api/v1/../v2/users".parse().unwrap();
-        assert!(normalize_path(&mut uri).is_ok());
-        assert_eq!(uri.path(), "/api/v2/users");
-    }
+        let mut encoded: Uri = "/api//v1/%2e%2e/v2/users?page=1".parse().unwrap();
+        assert!(normalize_path(&mut encoded).is_ok());
+        assert_eq!(encoded.path(), "/api/v2/users");
+        assert_eq!(encoded.query(), Some("page=1"));
 
-    #[test]
-    fn test_normalize_percent_encoded_and_slashes() {
-        let mut uri: Uri = "/api//v1/%2e%2e/v2/users?page=1".parse().unwrap();
-        assert!(normalize_path(&mut uri).is_ok());
-        assert_eq!(uri.path(), "/api/v2/users");
-        assert_eq!(uri.query(), Some("page=1"));
-    }
-
-    #[test]
-    fn test_normalize_null_byte_rejected() {
-        let mut uri: Uri = "/api/v1/%00/users".parse().unwrap();
-        assert!(normalize_path(&mut uri).is_err());
-    }
-
-    #[test]
-    fn test_normalize_root_breakout_rejected() {
-        let mut uri: Uri = "/../../etc/passwd".parse().unwrap();
-        assert!(normalize_path(&mut uri).is_err());
+        for invalid in ["/api/v1/%00/users", "/../../etc/passwd"] {
+            let mut uri: Uri = invalid.parse().unwrap();
+            assert!(normalize_path(&mut uri).is_err());
+        }
     }
 }

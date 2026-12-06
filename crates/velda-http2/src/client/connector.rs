@@ -1,20 +1,9 @@
-//! Upstream HTTP/2 Client Connection Establishment (RFC 9113).
-//!
-//! Handles TCP connection establishment, TLS/generic stream handshakes, and background H2
-//! connection driver execution.
-
 use velda_tls::TlsClientEngine;
 
 use crate::client::connection::Http2Client;
 use crate::config::Http2Config;
 use crate::outcome::Http2Outcome;
 
-/// Connects directly to an HTTP/2 backend target `(target_ip, target_port_be)` via `velda-sock`.
-///
-/// TLS ALPN is validated strictly: `h2` must be successfully negotiated
-/// (a negotiated value other than `h2` is rejected), never used to choose the protocol.
-///
-/// Spawns the H2 connection driver onto a background Tokio task.
 pub async fn connect(
     target_ip: u128,
     target_port_be: u16,
@@ -29,7 +18,7 @@ pub async fn connect(
         .map_err(Http2Outcome::Io)?;
 
     let Some((engine, sni)) = tls else {
-        let h2_fut = connect_stream(stream, config, driver_runtime);
+        let h2_fut = Http2Client::handshake(stream, config, driver_runtime);
         return if let Some(to) = timeout {
             tokio::time::timeout(to, h2_fut).await.map_err(|_| {
                 Http2Outcome::Io(std::io::Error::new(
@@ -67,7 +56,7 @@ pub async fn connect(
         )));
     }
 
-    let h2_fut = connect_stream(tls_stream, config, driver_runtime);
+    let h2_fut = Http2Client::handshake(tls_stream, config, driver_runtime);
     if let Some(to) = timeout {
         tokio::time::timeout(to, h2_fut).await.map_err(|_| {
             Http2Outcome::Io(std::io::Error::new(
@@ -78,18 +67,4 @@ pub async fn connect(
     } else {
         h2_fut.await
     }
-}
-
-/// Performs the HTTP/2 client handshake over an arbitrary asynchronous I/O stream (e.g. TLS or TCP).
-///
-/// Spawns the H2 connection driver onto `driver_runtime` (or the current Tokio runtime when `None`).
-pub async fn connect_stream<IO>(
-    stream: IO,
-    config: &Http2Config,
-    driver_runtime: Option<&tokio::runtime::Handle>,
-) -> Result<Http2Client, Http2Outcome>
-where
-    IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-{
-    Http2Client::handshake(stream, config, driver_runtime).await
 }

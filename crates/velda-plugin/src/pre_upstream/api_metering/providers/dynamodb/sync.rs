@@ -1,12 +1,3 @@
-//! AWS DynamoDB Shadow Worker synchronization loop for `api_metering` (`sync.rs`).
-//!
-//! ```text
-//!   Shadow Init: ensure_table() -> DescribeTable / CreateTable "velda_api_metering"
-//!         │
-//!         ▼ Tick / Shutdown:
-//!     state.collect_deltas() -> flush_deltas() -> reconcile_balances() | revert
-//! ```
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,8 +9,7 @@ use crate::pre_upstream::api_metering::algorithm::ShardedMeteringState;
 use crate::pre_upstream::api_metering::providers::dynamodb::client::flush_deltas;
 use crate::pre_upstream::api_metering::providers::dynamodb::schema::ensure_table;
 
-/// Asynchronous Shadow Logistics loop reconciling local credit deltas with DynamoDB.
-pub async fn run_shadow_sync(
+pub(crate) async fn run_shadow_sync(
     etp: Arc<DynamoDbEtp>,
     state: Arc<ShardedMeteringState>,
     sync_interval_ms: u64,

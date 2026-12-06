@@ -1,8 +1,3 @@
-//! Background QUIC connection driver loop for gRPC UDP upstream client.
-//!
-//! Multiplexes concurrent bidirectional RPC streams onto a single QUIC connection,
-//! driving stream reads, writes, timeouts, cancellation, and UDP I/O.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,20 +14,20 @@ use crate::udp::wire::{
     UdpFrame, decode_qpack, decode_udp_frame, encode_qpack_request, encode_udp_frame,
 };
 
-/// Internal command dispatched to the background QUIC connection driver loop.
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum ClientCommand {
-    /// Dispatches an L7 request over a newly opened multiplexed bidirectional stream.
     SendRequest {
         request: L7Request,
         reply_tx: oneshot::Sender<Result<L7Response, GrpcOutcome>>,
     },
-    /// Gracefully closes the QUIC connection.
     Close,
 }
 
-struct ActiveStream {
+struct ActiveStreamSlot {
     reply_tx: oneshot::Sender<Result<L7Response, GrpcOutcome>>,
+    headers: Option<(Option<StatusCode>, HeaderWorkspace)>,
+    raw_buf: BytesMut,
+    data_payload: BytesMut,
 }
 
 async fn flush_conn_transmits(
@@ -51,35 +46,25 @@ async fn flush_conn_transmits(
     }
 }
 
-/// Background QUIC connection driver loop.
-///
-/// Multiplexes concurrent bidirectional RPC streams onto a single QUIC connection,
-/// driving stream reads, writes, timeouts, and datagram ingestion.
 pub(crate) async fn run_client_driver(
     socket: Arc<UdpSocket>,
     mut endpoint: Endpoint,
     mut conn: quinn_proto::Connection,
-    _handle: quinn_proto::ConnectionHandle,
     mut command_rx: mpsc::Receiver<ClientCommand>,
     max_message_size: usize,
 ) {
-    let mut active_streams: HashMap<StreamId, ActiveStream> = HashMap::new();
-    let mut stream_headers: HashMap<StreamId, (Option<StatusCode>, HeaderWorkspace)> =
-        HashMap::new();
-    let mut stream_raw_bufs: HashMap<StreamId, BytesMut> = HashMap::new();
-    let mut stream_data_payloads: HashMap<StreamId, BytesMut> = HashMap::new();
+    let mut streams: HashMap<StreamId, ActiveStreamSlot> = HashMap::with_capacity(64);
     let mut transmit_buf = Vec::with_capacity(65535);
     let mut socket_recv_buf = vec![0u8; 65535];
     let mut chunk_scratch_buf = Vec::with_capacity(65536);
+    let mut cancelled_streams_buf = Vec::with_capacity(32);
+    let mut resp_buf = Vec::with_capacity(2048);
 
     loop {
-        // Step 1: Drain pending transmits immediately
         flush_conn_transmits(&mut conn, &socket, &mut transmit_buf).await;
 
-        // Step 2: Determine next timeout deadline
         let now = Instant::now();
-        let timeout_deadline = conn.poll_timeout();
-        let sleep_duration = match timeout_deadline {
+        let sleep_duration = match conn.poll_timeout() {
             Some(deadline) if deadline <= now => Duration::from_millis(0),
             Some(deadline) => deadline
                 .saturating_duration_since(now)
@@ -87,22 +72,17 @@ pub(crate) async fn run_client_driver(
             None => Duration::from_millis(100),
         };
 
-        // Step 3: Wait for events, commands, or timeouts
         tokio::select! {
             cmd_opt = command_rx.recv() => {
                 match cmd_opt {
                     Some(ClientCommand::SendRequest { request, reply_tx }) => {
-                        let stream_id = match conn.streams().open(Dir::Bi) {
-                            Some(id) => id,
-                            None => {
-                                let _ = reply_tx.send(Err(GrpcOutcome::Protocol(
-                                    "No bidirectional streams available on QUIC connection".into(),
-                                )));
-                                continue;
-                            }
+                        let Some(stream_id) = conn.streams().open(Dir::Bi) else {
+                            let _ = reply_tx.send(Err(GrpcOutcome::Protocol(
+                                "No bidirectional streams available on QUIC connection".into(),
+                            )));
+                            continue;
                         };
 
-                        // 1. Encode request headers into QPACK buffer directly from HeaderWorkspace
                         let mut header_buf = BytesMut::new();
                         encode_qpack_request(
                             &request.method,
@@ -114,7 +94,6 @@ pub(crate) async fn run_client_driver(
                         let mut send_buf = BytesMut::new();
                         encode_udp_frame(&UdpFrame::Headers(header_buf.freeze()), &mut send_buf);
 
-                        // 2. Wrap body frame if present
                         let b = request.body.as_slice();
                         if !b.is_empty() {
                             crate::udp::wire::encode_varint(0x00, &mut send_buf);
@@ -122,17 +101,12 @@ pub(crate) async fn run_client_driver(
                             send_buf.extend_from_slice(b);
                         }
 
-                        // 3. Write all encoded frames to the send stream
                         let mut written = 0;
                         let mut write_err = None;
                         while written < send_buf.len() {
                             match conn.send_stream(stream_id).write(&send_buf[written..]) {
-                                Ok(n) => {
-                                    if n == 0 {
-                                        break;
-                                    }
-                                    written += n;
-                                }
+                                Ok(n) if n > 0 => written += n,
+                                Ok(_) => break,
                                 Err(e) => {
                                     write_err = Some(e);
                                     break;
@@ -141,13 +115,22 @@ pub(crate) async fn run_client_driver(
                         }
 
                         if let Some(e) = write_err {
-                            let _ = reply_tx.send(Err(GrpcOutcome::Internal(format!("Failed to write to stream: {e}"))));
+                            let _ = reply_tx.send(Err(GrpcOutcome::Internal(format!(
+                                "Failed to write to stream: {e}"
+                            ))));
                             continue;
                         }
 
-                        // 4. Finish sending side of stream
                         let _ = conn.send_stream(stream_id).finish();
-                        active_streams.insert(stream_id, ActiveStream { reply_tx });
+                        streams.insert(
+                            stream_id,
+                            ActiveStreamSlot {
+                                reply_tx,
+                                headers: None,
+                                raw_buf: BytesMut::new(),
+                                data_payload: BytesMut::new(),
+                            },
+                        );
                         flush_conn_transmits(&mut conn, &socket, &mut transmit_buf).await;
                     }
                     Some(ClientCommand::Close) | None => {
@@ -167,7 +150,7 @@ pub(crate) async fn run_client_driver(
                     Ok((len, from_addr)) => {
                         let now = Instant::now();
                         let payload = BytesMut::from(&socket_recv_buf[..len]);
-                        let mut resp_buf = Vec::new();
+                        resp_buf.clear();
                         if let Some(quinn_proto::DatagramEvent::ConnectionEvent(_, ce)) =
                             endpoint.handle(now, from_addr, None, None, payload, &mut resp_buf)
                         {
@@ -191,23 +174,15 @@ pub(crate) async fn run_client_driver(
             }
         }
 
-        // Step 4: Cancelled stream cleanup
-        let cancelled_streams: Vec<StreamId> = active_streams
-            .iter()
-            .filter_map(|(&id, active)| {
-                if active.reply_tx.is_closed() {
-                    Some(id)
-                } else {
-                    None
-                }
-            })
-            .collect();
+        cancelled_streams_buf.clear();
+        for (&id, slot) in streams.iter() {
+            if slot.reply_tx.is_closed() {
+                cancelled_streams_buf.push(id);
+            }
+        }
 
-        for id in cancelled_streams {
-            active_streams.remove(&id);
-            stream_headers.remove(&id);
-            stream_raw_bufs.remove(&id);
-            stream_data_payloads.remove(&id);
+        for id in cancelled_streams_buf.drain(..) {
+            streams.remove(&id);
             let _ = conn
                 .send_stream(id)
                 .reset(quinn_proto::VarInt::from_u32(0x10c));
@@ -216,7 +191,6 @@ pub(crate) async fn run_client_driver(
                 .stop(quinn_proto::VarInt::from_u32(0x10c));
         }
 
-        // Step 5: Poll and process internal QUIC connection events
         while let Some(event) = conn.poll() {
             match event {
                 Event::Stream(StreamEvent::Readable { id }) => {
@@ -227,22 +201,18 @@ pub(crate) async fn run_client_driver(
                         continue;
                     }
 
-                    if !active_streams.contains_key(&id) {
+                    let Some(current_raw_len) = streams.get(&id).map(|s| s.raw_buf.len()) else {
                         if let Ok(mut chunks) = conn.recv_stream(id).read(true) {
                             while let Some(_chunk) = chunks.next(65535).ok().flatten() {}
                             let _ = chunks.finalize();
                         }
-                        stream_headers.remove(&id);
-                        stream_raw_bufs.remove(&id);
-                        stream_data_payloads.remove(&id);
                         continue;
-                    }
+                    };
 
                     let mut payload_too_large = false;
                     let mut stream_reset_err = None;
                     chunk_scratch_buf.clear();
 
-                    let current_raw_len = stream_raw_bufs.get(&id).map(|b| b.len()).unwrap_or(0);
                     if let Ok(mut chunks) = conn.recv_stream(id).read(true) {
                         loop {
                             match chunks.next(65535) {
@@ -267,14 +237,11 @@ pub(crate) async fn run_client_driver(
                     }
 
                     if let Some(err) = stream_reset_err {
-                        if let Some(active) = active_streams.remove(&id) {
-                            let _ = active.reply_tx.send(Err(GrpcOutcome::Internal(format!(
+                        if let Some(slot) = streams.remove(&id) {
+                            let _ = slot.reply_tx.send(Err(GrpcOutcome::Internal(format!(
                                 "Stream reset by peer: {err}"
                             ))));
                         }
-                        stream_headers.remove(&id);
-                        stream_raw_bufs.remove(&id);
-                        stream_data_payloads.remove(&id);
                         continue;
                     }
 
@@ -282,61 +249,52 @@ pub(crate) async fn run_client_driver(
                         let _ = conn
                             .recv_stream(id)
                             .stop(quinn_proto::VarInt::from_u32(0x10e));
-                        if let Some(active) = active_streams.remove(&id) {
-                            let _ = active
+                        if let Some(slot) = streams.remove(&id) {
+                            let _ = slot
                                 .reply_tx
                                 .send(Err(GrpcOutcome::PayloadTooLarge(max_message_size + 1)));
                         }
-                        stream_headers.remove(&id);
-                        stream_raw_bufs.remove(&id);
-                        stream_data_payloads.remove(&id);
                         continue;
                     }
 
-                    let raw_buf = stream_raw_bufs.entry(id).or_default();
-                    raw_buf.extend_from_slice(&chunk_scratch_buf);
+                    if let Some(slot) = streams.get_mut(&id) {
+                        slot.raw_buf.extend_from_slice(&chunk_scratch_buf);
 
-                    while let Ok(Some(frame)) = decode_udp_frame(raw_buf) {
-                        match frame {
-                            UdpFrame::Headers(header_bytes) => {
-                                if let Ok(decoded) = decode_qpack(&header_bytes) {
-                                    stream_headers.insert(id, (decoded.status, decoded.headers));
+                        while let Ok(Some(frame)) = decode_udp_frame(&mut slot.raw_buf) {
+                            match frame {
+                                UdpFrame::Headers(header_bytes) => {
+                                    if let Ok(decoded) = decode_qpack(&header_bytes) {
+                                        slot.headers = Some((decoded.status, decoded.headers));
+                                    }
                                 }
+                                UdpFrame::Data(data_bytes) => {
+                                    slot.data_payload.extend_from_slice(&data_bytes);
+                                }
+                                _ => {}
                             }
-                            UdpFrame::Data(data_bytes) => {
-                                let data_buf = stream_data_payloads.entry(id).or_default();
-                                data_buf.extend_from_slice(&data_bytes);
-                            }
-                            _ => {}
                         }
                     }
                 }
 
                 Event::Stream(StreamEvent::Finished { id }) => {
-                    if let Some(stream) = active_streams.remove(&id) {
-                        let (status, headers) = stream_headers
-                            .remove(&id)
+                    if let Some(slot) = streams.remove(&id) {
+                        let (status, headers) = slot
+                            .headers
                             .unwrap_or_else(|| (Some(StatusCode::OK), HeaderWorkspace::empty(0)));
-                        let body_bytes = stream_data_payloads
-                            .remove(&id)
-                            .map(|b| b.freeze())
-                            .unwrap_or_default();
-                        stream_raw_bufs.remove(&id);
-
                         let resp = L7Response::new(
                             status.unwrap_or(StatusCode::OK),
                             Version::HTTP_3,
                             headers,
-                            Body::Bytes(body_bytes),
+                            Body::Bytes(slot.data_payload.freeze()),
                         );
-                        let _ = stream.reply_tx.send(Ok(resp));
+                        let _ = slot.reply_tx.send(Ok(resp));
                     }
                 }
 
                 Event::ConnectionLost { reason } => {
                     tracing::warn!(reason = %reason, "Upstream gRPC QUIC connection terminated");
-                    for (_, stream) in active_streams.drain() {
-                        let _ = stream.reply_tx.send(Err(GrpcOutcome::Protocol(format!(
+                    for (_, slot) in streams.drain() {
+                        let _ = slot.reply_tx.send(Err(GrpcOutcome::Protocol(format!(
                             "QUIC connection lost: {reason}"
                         ))));
                     }

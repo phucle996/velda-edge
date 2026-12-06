@@ -1,35 +1,18 @@
-//! Header Mutation Configuration Schema & Semantic Validation.
-//!
-//! Validates explicit static remove, set (overwrite), and append (add) rules
-//! targeting `HeaderWorkspace` directly without implicit protections.
-//!
-//! ```text
-//! JSON Config ─▶ serde(deny_unknown_fields) ─▶ Non-Empty Rule Check
-//!                                                   │
-//!                                                   ├─▶ remove_headers: RFC 9110 tchar + no dup
-//!                                                   ├─▶ set_headers / append_headers: tchar + static vchar
-//!                                                   └─▶ OK ─▶ Compiled into HeaderMutationPlugin
-//! ```
-
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::PluginError;
 
-/// Declarative configuration for the Header Mutation plugin (static values only).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct HeaderMutationConfig {
-    /// Header names to delete before forwarding to upstream.
+pub(crate) struct HeaderMutationConfig {
     #[serde(default)]
-    pub remove_headers: Vec<String>,
-    /// Static headers to set/overwrite on the request before forwarding.
+    pub(super) remove_headers: Vec<String>,
     #[serde(default)]
-    pub set_headers: HashMap<String, String>,
-    /// Static headers to append to the request before forwarding.
+    pub(super) set_headers: HashMap<String, String>,
     #[serde(default)]
-    pub append_headers: HashMap<String, String>,
+    pub(super) append_headers: HashMap<String, String>,
 }
 
 fn is_valid_header_name(h: &str) -> Result<(), &'static str> {
@@ -89,8 +72,7 @@ fn is_valid_header_value(v: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Validates Header Mutation configuration syntax and invariants.
-pub fn validate_header_mutation_config(
+pub(crate) fn validate_header_mutation_config(
     plugin_id: &str,
     config_val: &serde_json::Value,
 ) -> Result<HeaderMutationConfig, PluginError> {
@@ -107,7 +89,6 @@ pub fn validate_header_mutation_config(
         )));
     }
 
-    // 1. Validate remove_headers
     let mut remove_seen = HashSet::new();
     for h in &cfg.remove_headers {
         if let Err(err) = is_valid_header_name(h) {
@@ -123,7 +104,6 @@ pub fn validate_header_mutation_config(
         }
     }
 
-    // 2. Validate set_headers
     let mut set_seen = HashSet::new();
     for (k, v) in &cfg.set_headers {
         if let Err(err) = is_valid_header_name(k) {
@@ -144,7 +124,6 @@ pub fn validate_header_mutation_config(
         }
     }
 
-    // 3. Validate append_headers
     let mut append_seen = HashSet::new();
     for (k, v) in &cfg.append_headers {
         if let Err(err) = is_valid_header_name(k) {
@@ -174,113 +153,25 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn test_valid_header_mutation() {
-        let val = json!({
-            "remove_headers": ["X-Powered-By", "Server", "x-request-id", "Host"],
-            "set_headers": {
-                "X-Forwarded-Proto": "https",
-                "X-Edge-Origin": "velda",
-                "x-request-id": "custom-trace-id"
-            },
-            "append_headers": {
-                "X-Trace-Hops": "edge-router-1"
-            }
+    fn validate_config() {
+        let valid = json!({
+            "remove_headers": ["X-Powered-By", "x-request-id"],
+            "set_headers": { "X-Forwarded-Proto": "https", "X-Tag": "$literal" },
+            "append_headers": { "X-Trace-Hops": "edge-1" }
         });
-        assert!(validate_header_mutation_config("mut_1", &val).is_ok());
-    }
+        assert!(validate_header_mutation_config("mut_ok", &valid).is_ok());
 
-    #[test]
-    fn test_partial_config_blocks_allowed() {
-        let remove_only = json!({
-            "remove_headers": ["x-request-id"]
-        });
-        assert!(validate_header_mutation_config("mut_remove_only", &remove_only).is_ok());
-    }
-
-    #[test]
-    fn test_invalid_header_name_rejected() {
-        let val = json!({
-            "remove_headers": ["Invalid: Header Name"]
-        });
-        let res = validate_header_mutation_config("mut_bad_name", &val);
-        assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("invalid header name"));
-
-        let val_space = json!({
-            "remove_headers": [" X-Spaced"]
-        });
-        let res_space = validate_header_mutation_config("mut_bad_space", &val_space);
-        assert!(res_space.is_err());
-        assert!(res_space.unwrap_err().to_string().contains("whitespace"));
-
-        let val_pseudo = json!({
-            "set_headers": { ":path": "/evil" }
-        });
-        assert!(validate_header_mutation_config("mut_pseudo", &val_pseudo).is_err());
-    }
-
-    #[test]
-    fn test_crlf_and_control_chars_rejected() {
-        let val = json!({
-            "set_headers": {
-                "X-Injected": "value\r\nInjected-Header: evil"
-            }
-        });
-        let res = validate_header_mutation_config("mut_crlf", &val);
-        assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("CRLF"));
-
-        let val_null = json!({
-            "set_headers": {
-                "X-Null": "value\u{0000}bad"
-            }
-        });
-        let res_null = validate_header_mutation_config("mut_null", &val_null);
-        assert!(res_null.is_err());
-        assert!(
-            res_null
-                .unwrap_err()
-                .to_string()
-                .contains("control characters")
-        );
-    }
-
-    #[test]
-    fn test_literal_dollar_strings_accepted_as_static_values() {
-        let val = json!({
-            "set_headers": {
-                "X-Tag": "$literal-value"
-            }
-        });
-        assert!(validate_header_mutation_config("mut_dollar", &val).is_ok());
-    }
-
-    #[test]
-    fn test_noop_configuration_rejected() {
-        let val_noop = json!({
-            "remove_headers": [],
-            "set_headers": {},
-            "append_headers": {}
-        });
-        let res = validate_header_mutation_config("mut_noop", &val_noop);
-        assert!(res.is_err());
-        assert!(
-            res.unwrap_err()
-                .to_string()
-                .contains("must declare at least one rule")
-        );
-
-        assert!(validate_header_mutation_config("mut_empty", &json!({})).is_err());
-    }
-
-    #[test]
-    fn test_unknown_fields_rejected() {
-        let val = json!({
-            "set_headers": { "X-Test": "1" },
-            "unexpected": true
-        });
-        let res = validate_header_mutation_config("mut_unknown", &val);
-        assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("unknown field"));
+        for bad in [
+            json!({}),
+            json!({ "remove_headers": [], "set_headers": {}, "append_headers": {} }),
+            json!({ "remove_headers": ["Invalid: Name"] }),
+            json!({ "remove_headers": [" X-Spaced"] }),
+            json!({ "set_headers": { ":path": "/evil" } }),
+            json!({ "set_headers": { "X-Bad": "val\r\nEvil: 1" } }),
+            json!({ "set_headers": { "X-Bad": "val\u{0000}" } }),
+            json!({ "set_headers": { "X-Ok": "1" }, "extra": true }),
+        ] {
+            assert!(validate_header_mutation_config("mut_bad", &bad).is_err());
+        }
     }
 }

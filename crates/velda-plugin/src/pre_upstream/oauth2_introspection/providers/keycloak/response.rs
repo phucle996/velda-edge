@@ -1,14 +1,3 @@
-//! Red Hat Keycloak Response Evaluator & Direct Cache Commit (`providers::keycloak::response`).
-//!
-//! ```text
-//!   client::request_raw() -> (status, payload)
-//!        ├─ HTTP !2xx        ──► ColdOutcome::Unavailable (preserve or clear SWR flag)
-//!        └─ HTTP 200..300    ──► Parse RFC 7662 JSON
-//!                                  ├─ active=false / expired / nbf -> store_negative_on_lane
-//!                                  ├─ missing required_scopes      -> store_positive_on_lane(false)
-//!                                  └─ valid + claims               -> store_positive_on_lane(true)
-//! ```
-
 use std::sync::Arc;
 
 use http::header::HeaderValue;
@@ -76,8 +65,10 @@ fn decode_response(
     serde_json::from_slice::<KeycloakResponsePayload>(payload).ok()
 }
 
-/// Fetches, decodes, evaluates, and directly caches a Keycloak introspection decision.
-pub async fn execute(kc: &KeycloakEtp, call: &IntrospectionCall<'_>) -> (Option<u64>, ColdOutcome) {
+pub(in super::super) async fn execute(
+    kc: &KeycloakEtp,
+    call: &IntrospectionCall<'_>,
+) -> (Option<u64>, ColdOutcome) {
     let Ok((_path, status, payload)) = request_raw(kc, call.params, call.token).await else {
         return (None, ColdOutcome::Unavailable);
     };
@@ -95,8 +86,7 @@ pub async fn execute(kc: &KeycloakEtp, call: &IntrospectionCall<'_>) -> (Option<
     (exp_opt, outcome)
 }
 
-/// Refreshes a Keycloak stale entry in Shadow and updates `call.target_lane` directly.
-pub async fn revalidate(kc: &KeycloakEtp, call: &IntrospectionCall<'_>) {
+pub(in super::super) async fn revalidate(kc: &KeycloakEtp, call: &IntrospectionCall<'_>) {
     let Ok((_path, status, payload)) = request_raw(kc, call.params, call.token).await else {
         call.cache
             .finish_revalidation_on_lane(call.target_lane, call.fp);
@@ -275,7 +265,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_numeric_date_float_and_nested_claims() {
+    fn parse_claims() {
         let resp: KeycloakResponsePayload = serde_json::from_str(
             r#"{"active":true,"exp":2500000000.9,"nbf":1600000000.2,"sub":"u1","profile":{"tenant":"acme"}}"#,
         )

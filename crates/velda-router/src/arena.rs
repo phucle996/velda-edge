@@ -1,12 +1,3 @@
-//! 4KB Page-Aligned Contiguous Per-Listener [`RouteArena`] (`velda_router::arena`).
-//!
-//! Separates path radix routing from host pattern matching across two independent 4KB pages:
-//! - **Page 1 ([`HostTable`])**: 4KB page-aligned contiguous array of 64-byte [`HostPattern`] entries.
-//! - **Page 2 ([`RouteArena`])**: 4KB page-aligned contiguous block per `listener_id`:
-//!   - `[0..64)`       [`ArenaMeta`] (64B, 1 L1D cache line)
-//!   - `[nodes_off]`  Region 1: [`ArenaNode`] (16B/node, 4 nodes per 64B cache line)
-//!   - `[entries_off]` Region 2: [`RouteEntry`] (8B/entry, 8 entries per 64B cache line)
-
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::collections::VecDeque;
 use std::ptr::NonNull;
@@ -15,79 +6,62 @@ use crate::error::RouterError;
 use crate::host::{HostPattern, HostTable};
 use crate::path::{LEN_MASKS, common_prefix_len, read_chunk_u64};
 
-/// Physical OS memory page size (4 KiB).
-pub const ARENA_PAGE_SIZE: usize = 4096;
+const ARENA_PAGE_SIZE: usize = 4096;
 
-/// Sentinel index for missing candidates or wildcard host (`host_id = 0xFFFF`).
-pub const ARENA_NONE: u16 = 0xFFFF;
+pub(crate) const ARENA_NONE: u16 = 0xFFFF;
 
-/// Cache-line aligned metadata header at offset 0 of every [`RouteArena`] (64 bytes).
 #[repr(C, align(64))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ArenaMeta {
-    pub listener_id: u32,
-    pub node_count: u16,
-    pub entry_count: u16,
-    pub catch_all_start: u16,
-    pub catch_all_count: u16,
-    pub nodes_offset: u32,
-    pub entries_offset: u32,
-    pub _pad1: [u8; 44],
+pub(crate) struct ArenaMeta {
+    pub(crate) listener_id: u32,
+    pub(crate) node_count: u16,
+    pub(crate) entry_count: u16,
+    pub(crate) catch_all_start: u16,
+    pub(crate) catch_all_count: u16,
+    pub(crate) nodes_offset: u32,
+    pub(crate) entries_offset: u32,
+    pub(crate) _pad1: [u8; 44],
 }
 
 const _: () = assert!(std::mem::size_of::<ArenaMeta>() == 64);
 const _: () = assert!(std::mem::align_of::<ArenaMeta>() == 64);
 
-/// Contiguous 16-byte integer-block radix node (4 nodes per 64B L1D cache line).
 #[repr(C, align(16))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ArenaNode {
-    /// 8-byte chunk of the path/service segment (little-endian `u64`).
-    pub chunk: u64,
-    /// Contiguous start index of child nodes in Region 1.
-    pub children_start: u16,
-    /// Contiguous start index of entries in Region 2 (`ARENA_NONE` = no entries).
-    pub entry_start: u16,
-    /// Byte length of `chunk` (`1..=8`, or `0` for root).
-    pub len: u8,
-    /// Number of child nodes (`0..=255`).
-    pub children_count: u8,
-    /// Number of entries at this node (`0..=255`).
-    pub entry_count: u8,
-    /// Bit `0x01`: `1` if any entry at this node allows prefix matching.
-    pub flags: u8,
+pub(crate) struct ArenaNode {
+    pub(crate) chunk: u64,
+    pub(crate) children_start: u16,
+    pub(crate) entry_start: u16,
+    pub(crate) len: u8,
+    pub(crate) children_count: u8,
+    pub(crate) entry_count: u8,
+    pub(crate) flags: u8,
 }
 
 const _: () = assert!(std::mem::size_of::<ArenaNode>() == 16);
 const _: () = assert!(std::mem::align_of::<ArenaNode>() == 16);
 
-/// Contiguous 8-byte hot-path route descriptor (8 entries per 64B cache line).
 #[repr(C, align(8))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RouteEntry {
-    /// Route ID for `RequestState`.
-    pub route_id: u16,
-    /// 1-cycle HTTP method bitmask (`MethodMask`), or gRPC method tag (`0xFFFF` = any).
-    pub method_mask: u16,
-    /// `0xFFFF` (`ARENA_NONE`) = ANY (skip Host check in 0 cycles); otherwise index into [`HostTable`].
-    pub host_id: u16,
-    /// 2B alignment padding (bit 0: `1` for prefix route, `0` for exact route).
-    pub _pad: u16,
+pub(crate) struct RouteEntry {
+    pub(crate) route_id: u16,
+    pub(crate) method_mask: u16,
+    pub(crate) host_id: u16,
+    pub(crate) _pad: u16,
 }
 
 const _: () = assert!(std::mem::size_of::<RouteEntry>() == 8);
 const _: () = assert!(std::mem::align_of::<RouteEntry>() == 8);
 
-/// Build-time input entry compiled into [`RouteArena`] + [`HostTable`].
 #[derive(Debug, Clone, Copy)]
-pub struct ArenaRouteEntry<'a> {
-    pub pattern: &'a str,
-    pub route_id: u16,
-    pub method_mask: u16,
-    pub host: Option<HostPattern>,
-    pub specificity: u8,
-    pub is_prefix: bool,
-    pub is_catch_all: bool,
+pub(crate) struct ArenaRouteEntry<'a> {
+    pub(crate) pattern: &'a str,
+    pub(crate) route_id: u16,
+    pub(crate) method_mask: u16,
+    pub(crate) host: Option<HostPattern>,
+    pub(crate) specificity: u8,
+    pub(crate) is_prefix: bool,
+    pub(crate) is_catch_all: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -109,58 +83,56 @@ impl BuilderNode {
         }
 
         let target_byte = path.as_bytes()[0];
-        if let Some(child_idx) = self
+        let Some(child_idx) = self
             .children
             .iter()
             .position(|c| c.prefix.as_bytes().first().copied() == Some(target_byte))
-        {
-            let child = &mut self.children[child_idx];
-            let common_len = common_prefix_len(&child.prefix, path);
-
-            if common_len == child.prefix.len() {
-                child.insert(&path[common_len..], entry_start, entry_count, has_prefix);
-            } else {
-                let common_prefix = child.prefix[..common_len].to_string();
-                let child_suffix = child.prefix[common_len..].to_string();
-                let path_suffix = path[common_len..].to_string();
-
-                let split_node = BuilderNode {
-                    prefix: common_prefix,
-                    entry_start: if path_suffix.is_empty() {
-                        entry_start
-                    } else {
-                        ARENA_NONE
-                    },
-                    entry_count: if path_suffix.is_empty() {
-                        entry_count
-                    } else {
-                        0
-                    },
-                    has_prefix: if path_suffix.is_empty() {
-                        has_prefix
-                    } else {
-                        false
-                    },
-                    children: Vec::new(),
-                };
-
-                child.prefix = child_suffix;
-                let old_child = std::mem::replace(child, split_node);
-                self.children[child_idx].children.push(old_child);
-
-                if !path_suffix.is_empty() {
-                    self.children[child_idx].children.push(BuilderNode {
-                        prefix: path_suffix,
-                        entry_start,
-                        entry_count,
-                        has_prefix,
-                        children: Vec::new(),
-                    });
-                }
-            }
-        } else {
+        else {
             self.children.push(BuilderNode {
                 prefix: path.to_string(),
+                entry_start,
+                entry_count,
+                has_prefix,
+                children: Vec::new(),
+            });
+            return;
+        };
+
+        let child = &mut self.children[child_idx];
+        let common_len = common_prefix_len(&child.prefix, path);
+
+        if common_len == child.prefix.len() {
+            child.insert(&path[common_len..], entry_start, entry_count, has_prefix);
+            return;
+        }
+
+        let common_prefix = child.prefix[..common_len].to_string();
+        let child_suffix = child.prefix[common_len..].to_string();
+        let path_suffix = path[common_len..].to_string();
+
+        let split_node = BuilderNode {
+            prefix: common_prefix,
+            entry_start: if path_suffix.is_empty() {
+                entry_start
+            } else {
+                ARENA_NONE
+            },
+            entry_count: if path_suffix.is_empty() {
+                entry_count
+            } else {
+                0
+            },
+            has_prefix: path_suffix.is_empty() && has_prefix,
+            children: Vec::new(),
+        };
+
+        child.prefix = child_suffix;
+        let old_child = std::mem::replace(child, split_node);
+        self.children[child_idx].children.push(old_child);
+
+        if !path_suffix.is_empty() {
+            self.children[child_idx].children.push(BuilderNode {
+                prefix: path_suffix,
                 entry_start,
                 entry_count,
                 has_prefix,
@@ -197,22 +169,23 @@ impl BuilderNode {
     }
 }
 
-/// Contiguous, 4KB page-aligned route arena for a single `listener_id`, paired with
-/// an independent 4KB page-aligned [`HostTable`].
 #[derive(Debug)]
-pub struct RouteArena {
+pub(crate) struct RouteArena {
     ptr: NonNull<u8>,
     capacity: usize,
     host_table: HostTable,
 }
 
+// SAFETY: `RouteArena` owns its immutable page-aligned buffer and `HostTable`; no interior mutability exists.
 unsafe impl Send for RouteArena {}
+// SAFETY: Shared references only read immutable arena bytes within `[ptr, ptr + capacity)`.
 unsafe impl Sync for RouteArena {}
 
 impl Drop for RouteArena {
     fn drop(&mut self) {
         let layout = Layout::from_size_align(self.capacity, ARENA_PAGE_SIZE)
             .expect("RouteArena layout must be valid");
+        // SAFETY: `self.ptr` was allocated via `alloc_zeroed(layout)` and has not been freed.
         unsafe {
             dealloc(self.ptr.as_ptr(), layout);
         }
@@ -223,8 +196,10 @@ impl Clone for RouteArena {
     fn clone(&self) -> Self {
         let layout = Layout::from_size_align(self.capacity, ARENA_PAGE_SIZE)
             .expect("RouteArena layout must be valid");
+        // SAFETY: `self.capacity` is a positive multiple of `ARENA_PAGE_SIZE`.
         let raw = unsafe { alloc_zeroed(layout) };
         let ptr = NonNull::new(raw).expect("RouteArena clone allocation failed");
+        // SAFETY: `self.ptr` and `ptr` are non-overlapping allocations of `self.capacity` bytes.
         unsafe {
             std::ptr::copy_nonoverlapping(self.ptr.as_ptr(), ptr.as_ptr(), self.capacity);
         }
@@ -243,13 +218,10 @@ impl Default for RouteArena {
 }
 
 impl RouteArena {
-    /// Compiles route entries for `listener_id` into a 4KB page-aligned [`RouteArena`]
-    /// and a separate 4KB page-aligned [`HostTable`].
-    ///
-    /// Uses `Vec::sort_by` + linear host deduplication — **0 `HashMap` allocations**.
-    /// Returns [`RouterError::InvalidRoute`] if per-node candidates/children exceed `u8::MAX`
-    /// or total nodes/entries/hosts exceed `u16` index bounds.
-    pub fn build(listener_id: u32, entries: Vec<ArenaRouteEntry<'_>>) -> Result<Self, RouterError> {
+    pub(crate) fn build(
+        listener_id: u32,
+        entries: Vec<ArenaRouteEntry<'_>>,
+    ) -> Result<Self, RouterError> {
         let mut pattern_entries = Vec::with_capacity(entries.len());
         let mut catch_all_entries = Vec::new();
         for e in entries {
@@ -279,20 +251,19 @@ impl RouteArena {
                     return Ok(ARENA_NONE);
                 };
                 if let Some(pos) = hosts.iter().position(|h| *h == pat) {
-                    Ok(pos as u16)
-                } else {
-                    if hosts.len() >= ARENA_NONE as usize {
-                        return Err(RouterError::InvalidRoute {
-                            detail: format!(
-                                "listener {listener_id} exceeds maximum {} unique host patterns",
-                                ARENA_NONE
-                            ),
-                        });
-                    }
-                    let idx = hosts.len() as u16;
-                    hosts.push(pat);
-                    Ok(idx)
+                    return Ok(pos as u16);
                 }
+                if hosts.len() >= ARENA_NONE as usize {
+                    return Err(RouterError::InvalidRoute {
+                        detail: format!(
+                            "listener {listener_id} exceeds maximum {} unique host patterns",
+                            ARENA_NONE
+                        ),
+                    });
+                }
+                let idx = hosts.len() as u16;
+                hosts.push(pat);
+                Ok(idx)
             };
 
         let mut root_builder = BuilderNode {
@@ -373,7 +344,6 @@ impl RouteArena {
             });
         }
 
-        // Compile radix tree into BFS flat ArenaNode array
         root_builder.normalize_chunk_lengths();
         let mut nodes = Vec::new();
         let mut queue = VecDeque::new();
@@ -437,7 +407,7 @@ impl RouteArena {
             }
         }
 
-        let nodes_offset = std::mem::size_of::<ArenaMeta>(); // 64 (16B aligned)
+        let nodes_offset = std::mem::size_of::<ArenaMeta>();
         let entries_offset = nodes_offset + nodes.len() * std::mem::size_of::<ArenaNode>();
         let total_required =
             entries_offset + route_entries.len() * std::mem::size_of::<RouteEntry>();
@@ -447,6 +417,7 @@ impl RouteArena {
 
         let layout = Layout::from_size_align(capacity, ARENA_PAGE_SIZE)
             .expect("RouteArena page layout must succeed");
+        // SAFETY: `capacity >= ARENA_PAGE_SIZE > 0` and `ARENA_PAGE_SIZE` is a power of two.
         let raw_ptr = unsafe { alloc_zeroed(layout) };
         let ptr = NonNull::new(raw_ptr).expect("RouteArena allocation failed");
 
@@ -461,6 +432,8 @@ impl RouteArena {
             _pad1: [0; 44],
         };
 
+        // SAFETY: `base` is 4096-byte aligned with `capacity >= total_required`; offsets 0,
+        // `nodes_offset` (64B, 16B-aligned), and `entries_offset` (8B-aligned) are non-overlapping.
         unsafe {
             let base = ptr.as_ptr();
             std::ptr::write(base as *mut ArenaMeta, header);
@@ -489,25 +462,24 @@ impl RouteArena {
         })
     }
 
-    /// Returns the 64-byte cache-aligned arena metadata.
     #[inline(always)]
-    pub fn header(&self) -> &ArenaMeta {
+    pub(crate) fn header(&self) -> &ArenaMeta {
+        // SAFETY: Offset 0 is 4096-byte aligned (>= 64) and initialized with `ArenaMeta` in `build`.
         unsafe { &*(self.ptr.as_ptr() as *const ArenaMeta) }
     }
 
-    /// Returns the independent 4KB page-aligned [`HostTable`].
     #[inline(always)]
-    pub fn host_table(&self) -> &HostTable {
+    pub(crate) fn host_table(&self) -> &HostTable {
         &self.host_table
     }
 
-    /// Returns the contiguous slice of 16-byte radix nodes (Region 1).
     #[inline(always)]
-    pub fn nodes(&self) -> &[ArenaNode] {
+    pub(crate) fn nodes(&self) -> &[ArenaNode] {
         let h = self.header();
         if h.node_count == 0 {
             return &[];
         }
+        // SAFETY: `nodes_offset` (64) is 16-byte aligned and holds `node_count` initialized `ArenaNode`s.
         unsafe {
             std::slice::from_raw_parts(
                 self.ptr.as_ptr().add(h.nodes_offset as usize) as *const ArenaNode,
@@ -516,13 +488,13 @@ impl RouteArena {
         }
     }
 
-    /// Returns the contiguous slice of 8-byte [`RouteEntry`] descriptors (Region 2).
     #[inline(always)]
-    pub fn entries(&self) -> &[RouteEntry] {
+    pub(crate) fn entries(&self) -> &[RouteEntry] {
         let h = self.header();
         if h.entry_count == 0 {
             return &[];
         }
+        // SAFETY: `entries_offset` is 8-byte aligned and holds `entry_count` initialized `RouteEntry` items.
         unsafe {
             std::slice::from_raw_parts(
                 self.ptr.as_ptr().add(h.entries_offset as usize) as *const RouteEntry,
@@ -531,9 +503,8 @@ impl RouteArena {
         }
     }
 
-    /// Returns the contiguous slice of catch-all entries (`*` / empty service).
     #[inline(always)]
-    pub fn catch_all_entries(&self) -> &[RouteEntry] {
+    pub(crate) fn catch_all_entries(&self) -> &[RouteEntry] {
         let h = self.header();
         if h.catch_all_count == 0 || h.catch_all_start == ARENA_NONE {
             return &[];
@@ -544,9 +515,8 @@ impl RouteArena {
         &all[start..end]
     }
 
-    /// Returns the [`RouteEntry`] slice for a given `(entry_start, entry_count)` pair.
     #[inline(always)]
-    pub fn node_entries(&self, entry_start: u16, entry_count: u8) -> &[RouteEntry] {
+    pub(crate) fn node_entries(&self, entry_start: u16, entry_count: u8) -> &[RouteEntry] {
         if entry_start == ARENA_NONE || entry_count == 0 {
             return &[];
         }
@@ -556,16 +526,8 @@ impl RouteArena {
         &all[start..end]
     }
 
-    /// Returns the allocated page-aligned size of the route arena in bytes (`k * 4096`).
-    #[inline(always)]
-    pub fn allocated_bytes(&self) -> usize {
-        self.capacity
-    }
-
-    /// Traverses the 16-byte radix node arena for `path`, recording `(entry_start, entry_count, is_exact)`
-    /// from root down to the deepest matching node into `out`.
     #[inline]
-    pub fn match_path(&self, path: &str, out: &mut [(u16, u8, bool); 32]) -> usize {
+    pub(crate) fn match_path(&self, path: &str, out: &mut [(u16, u8, bool); 32]) -> usize {
         let nodes = self.nodes();
         if nodes.is_empty() {
             return 0;
@@ -598,12 +560,9 @@ impl RouteArena {
 
             for (offset, child) in nodes[start..start + c_count].iter().enumerate() {
                 let clen = child.len as usize;
-                if rem_len >= clen {
-                    let mask = LEN_MASKS[clen];
-                    if ((chunk ^ child.chunk) & mask) == 0 {
-                        matched_child = Some(start + offset);
-                        break;
-                    }
+                if rem_len >= clen && ((chunk ^ child.chunk) & LEN_MASKS[clen]) == 0 {
+                    matched_child = Some(start + offset);
+                    break;
                 }
             }
 
@@ -627,12 +586,9 @@ impl RouteArena {
         count
     }
 
-    /// Two-stage exact traversal for gRPC `(service, Option<method>)` with zero allocations.
-    ///
-    /// Returns `(method_cands, service_cands)` where each is `Option<(entry_start, entry_count)>`.
     #[inline]
     #[allow(clippy::type_complexity)]
-    pub fn match_grpc(
+    pub(crate) fn match_grpc(
         &self,
         service: &str,
         method: Option<&str>,
@@ -702,18 +658,14 @@ fn walk_exact_segments(nodes: &[ArenaNode], segs: &[&[u8]]) -> Option<usize> {
         }
 
         let (chunk, rem_avail) = read_chunk_from_segments(segs, seg_idx, seg_off);
-        let rem_len = total_len - consumed;
-        let avail = rem_avail.min(rem_len);
+        let avail = rem_avail.min(total_len - consumed);
         let mut matched_child = None;
 
         for (offset, child) in nodes[start..start + c_count].iter().enumerate() {
             let clen = child.len as usize;
-            if avail >= clen {
-                let mask = LEN_MASKS[clen];
-                if ((chunk ^ child.chunk) & mask) == 0 {
-                    matched_child = Some(start + offset);
-                    break;
-                }
+            if avail >= clen && ((chunk ^ child.chunk) & LEN_MASKS[clen]) == 0 {
+                matched_child = Some(start + offset);
+                break;
             }
         }
 
@@ -743,7 +695,7 @@ mod tests {
     use crate::host::HostBlocks;
 
     #[test]
-    fn test_route_arena_and_host_table_separation() {
+    fn build_and_match() {
         let entries = vec![
             ArenaRouteEntry {
                 pattern: "/healthz",
@@ -767,7 +719,7 @@ mod tests {
 
         let arena = RouteArena::build(42, entries).unwrap();
         assert_eq!((arena.ptr.as_ptr() as usize) % ARENA_PAGE_SIZE, 0);
-        assert_eq!(arena.allocated_bytes() % ARENA_PAGE_SIZE, 0);
+        assert_eq!(arena.capacity % ARENA_PAGE_SIZE, 0);
         assert_eq!(arena.header().listener_id, 42);
         assert_eq!(arena.host_table().patterns().len(), 1);
 
@@ -788,7 +740,7 @@ mod tests {
     }
 
     #[test]
-    fn test_route_arena_rejects_candidate_overflow() {
+    fn candidate_overflow() {
         let entries: Vec<ArenaRouteEntry<'_>> = (0..256)
             .map(|i| ArenaRouteEntry {
                 pattern: "/api",

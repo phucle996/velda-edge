@@ -1,84 +1,49 @@
-//! Canonical wire constants and HTTP/2 metadata headers for gRPC.
-//!
-//! Strictly enforces the official [gRPC over HTTP/2 Wire Specification](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-HTTP2.md).
-//! Encapsulated within [`GrpcWire`] to avoid namespace pollution.
-
 use http::HeaderName;
 use http::header::HeaderValue;
 
-/// Canonical gRPC wire headers, content types, and metadata constants.
 pub struct GrpcWire;
 
 impl GrpcWire {
-    /// Standard MIME Content-Type for gRPC requests and responses ("application/grpc").
     pub const CONTENT_TYPE: &'static str = "application/grpc";
 
-    /// Standard static `HeaderValue` for `content-type: application/grpc`.
     pub const CONTENT_TYPE_VALUE: HeaderValue = HeaderValue::from_static(Self::CONTENT_TYPE);
 
-    /// Standard MIME Content-Type for Proto-encoded gRPC requests ("application/grpc+proto").
     pub const CONTENT_TYPE_PROTO: &'static str = "application/grpc+proto";
 
-    /// Standard static `HeaderValue` for `content-type: application/grpc+proto`.
     pub const CONTENT_TYPE_PROTO_VALUE: HeaderValue =
         HeaderValue::from_static(Self::CONTENT_TYPE_PROTO);
 
-    /// Header/Trailer name carrying the canonical gRPC status code (`0`..`16`).
     pub const STATUS_HEADER: &'static str = "grpc-status";
 
-    /// Static `HeaderName` for `grpc-status`.
     pub const STATUS_NAME: HeaderName = HeaderName::from_static(Self::STATUS_HEADER);
 
-    /// Header/Trailer name carrying the human-readable error description.
     pub const MESSAGE_HEADER: &'static str = "grpc-message";
 
-    /// Static `HeaderName` for `grpc-message`.
     pub const MESSAGE_NAME: HeaderName = HeaderName::from_static(Self::MESSAGE_HEADER);
 
-    /// Header name specifying the message compression algorithm (e.g., "gzip", "deflate").
     pub const ENCODING_HEADER: &'static str = "grpc-encoding";
 
-    /// Static `HeaderName` for `grpc-encoding`.
     pub const ENCODING_NAME: HeaderName = HeaderName::from_static(Self::ENCODING_HEADER);
 
-    /// Header name advertising supported compression algorithms to the peer.
     pub const ACCEPT_ENCODING_HEADER: &'static str = "grpc-accept-encoding";
 
-    /// Static `HeaderName` for `grpc-accept-encoding`.
     pub const ACCEPT_ENCODING_NAME: HeaderName =
         HeaderName::from_static(Self::ACCEPT_ENCODING_HEADER);
 
-    /// Header name for specifying RPC call timeout / deadline (e.g., "10S", "500m").
     pub const TIMEOUT_HEADER: &'static str = "grpc-timeout";
 
-    /// Static `HeaderName` for `grpc-timeout`.
     pub const TIMEOUT_NAME: HeaderName = HeaderName::from_static(Self::TIMEOUT_HEADER);
 
-    /// Header name for HTTP/2 TE header ("te").
     pub const TE_HEADER: &'static str = "te";
 
-    /// Required value for gRPC TE header indicating support for trailers ("trailers").
     pub const TE_TRAILERS: &'static str = "trailers";
 
-    /// Static `HeaderValue` for `te: trailers`.
     pub const TE_TRAILERS_VALUE: HeaderValue = HeaderValue::from_static(Self::TE_TRAILERS);
 
-    /// Correlation ID header propagated across gRPC HTTP/2 streams ("x-request-id").
     pub const REQUEST_ID_HEADER: &'static str = "x-request-id";
 
-    /// Static `HeaderName` for `x-request-id`.
     pub const REQUEST_ID_NAME: HeaderName = HeaderName::from_static(Self::REQUEST_ID_HEADER);
 
-    /// Parses a `grpc-timeout` header value into a standard [`std::time::Duration`].
-    ///
-    /// Adheres to the official [gRPC over HTTP/2 Specification](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-HTTP2.md):
-    /// `TimeoutValue` is 1..8 decimal digits followed by a single unit char:
-    /// - `H`: Hours
-    /// - `M`: Minutes
-    /// - `S`: Seconds
-    /// - `m`: Milliseconds
-    /// - `u`: Microseconds
-    /// - `n`: Nanoseconds
     pub fn parse_grpc_timeout(val: &str) -> Option<std::time::Duration> {
         let val = val.trim();
         if val.is_empty() || val.len() > 9 {
@@ -98,7 +63,6 @@ impl GrpcWire {
         }
     }
 
-    /// Formats a [`std::time::Duration`] into standard `grpc-timeout` format (e.g. "500m" or "10S").
     pub fn format_grpc_timeout(duration: std::time::Duration) -> String {
         let millis = duration.as_millis();
         if millis == 0 {
@@ -122,9 +86,6 @@ impl GrpcWire {
         }
     }
 
-    /// Transforms a request [`velda_core::HeaderWorkspace`] in-place into gRPC Trailers-Only
-    /// rejection headers, retaining only bypass headers (e.g. `x-request-id`, `x-ratelimit-*`)
-    /// before stamping `content-type: application/grpc`, `grpc-status`, and optional `grpc-message`.
     #[cold]
     pub fn prepare_rejection_headers(
         headers: &mut velda_core::HeaderWorkspace,
@@ -147,8 +108,6 @@ impl GrpcWire {
         }
     }
 
-    /// Maps an [`velda_core::InternalStatus`] into gRPC Trailers-Only metadata while preserving
-    /// Bit 1 bypass headers (`x-request-id`, `x-velda-fault`, etc.), returning the resolved [`crate::GrpcStatus`].
     #[cold]
     pub fn prepare_status_headers(
         headers: &mut velda_core::HeaderWorkspace,
@@ -161,11 +120,8 @@ impl GrpcWire {
     }
 }
 
-/// Standard correlation ID header propagated across gRPC HTTP/2 streams.
 pub const X_REQUEST_ID: HeaderName = GrpcWire::REQUEST_ID_NAME;
 
-// Protocol-local gRPC presence bits stored in `HeaderWorkspace::proto_mask`.
-// Top 3 bits [31:29] encode `(indexed=1 | proto_id=11)` so gRPC never aliases H1/H2/H3 bits.
 pub const GRPC_PROTO_TAG_MASK: u32 = 0xE000_0000;
 pub const GRPC_BIT_INDEXED: u32 = velda_core::buffer::header::PROTO_MASK_INDEXED | (3 << 29);
 pub const GRPC_BIT_HOST: u32 = 1 << 0;
@@ -219,7 +175,6 @@ const fn eq_ignore_ascii_case_const(a: &[u8], b: &[u8]) -> bool {
     true
 }
 
-/// Maps a header name byte slice to its protocol-local `GRPC_BIT_*` flag (`0` if not tracked).
 #[inline(always)]
 pub const fn grpc_bit_for_name_bytes(name: &[u8]) -> u32 {
     match name.len() {
@@ -252,7 +207,6 @@ pub const fn grpc_bit_for_name_bytes(name: &[u8]) -> u32 {
     }
 }
 
-/// Returns true if a header field is prohibited in upstream gRPC HTTP/2 or HTTP/3 requests.
 #[inline]
 pub fn is_disallowed_hop_by_hop_header(name: &HeaderName, val: &HeaderValue) -> bool {
     let s = name.as_str();
@@ -274,7 +228,7 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn test_grpc_timeout_parsing_and_formatting() {
+    fn grpc_timeout() {
         assert_eq!(
             GrpcWire::parse_grpc_timeout("10S"),
             Some(Duration::from_secs(10))
@@ -300,12 +254,10 @@ mod tests {
             Some(Duration::from_nanos(50))
         );
 
-        // Invalid or malformed
         assert_eq!(GrpcWire::parse_grpc_timeout(""), None);
         assert_eq!(GrpcWire::parse_grpc_timeout("invalid"), None);
         assert_eq!(GrpcWire::parse_grpc_timeout("100X"), None);
 
-        // Formatting
         assert_eq!(
             GrpcWire::format_grpc_timeout(Duration::from_millis(500)),
             "500m"
@@ -317,7 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn test_prepare_rejection_headers_retains_bypass_and_stamps_grpc_trailers() {
+    fn prepare_rejection_headers() {
         let mut ws = velda_core::HeaderWorkspace::new(32);
         let req_id_str = ws.request_id().to_str().unwrap().to_string();
         ws.insert(

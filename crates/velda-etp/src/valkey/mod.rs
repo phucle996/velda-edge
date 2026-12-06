@@ -1,12 +1,3 @@
-//! Valkey External Third-Party (`velda-etp::valkey`) connection pool branched explicitly into
-//! `standalone` and `cluster` topologies.
-//!
-//! ```text
-//!   ValkeyEtpConfig (mode: Standalone | Cluster) ──► ValkeyEtp
-//!     ├─► ValkeyBranch::Standalone(Arc<ValkeyNodePool>)
-//!     └─► ValkeyBranch::Cluster(Arc<ValkeyClusterPool>) ──► SlotMap + CLUSTER SLOTS
-//! ```
-
 pub mod config;
 pub mod lease;
 pub mod pool;

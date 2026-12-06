@@ -1,11 +1,3 @@
-//! Upstash Redis HTTPS REST API ETP (`velda-etp::upstash`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::Upstash)
-//!         └──► UpstashEtpConfig (endpoint, host_header, base_path, token)
-//!                └──► UpstashEtp (StreamPool HTTPS/HTTP keep-alive) -> StreamLease
-//! ```
-
 use std::fmt;
 use std::sync::Arc;
 
@@ -16,7 +8,6 @@ use crate::connect::{EtpTlsConfig, EtpTransportSecurity};
 use crate::error::EtpError;
 use crate::stream_pool::{StreamLease, StreamPool};
 
-/// Configuration for Upstash serverless Redis REST API (`/pipeline`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpstashEtpConfig {
     pub id: String,
@@ -31,7 +22,6 @@ pub struct UpstashEtpConfig {
 }
 
 impl UpstashEtpConfig {
-    /// Parses [`UpstashEtpConfig`] requiring host/port and REST `token`.
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         if entry.kind != EtpKind::Upstash {
             return Err(EtpError::KindMismatch {
@@ -94,7 +84,6 @@ impl UpstashEtpConfig {
     }
 }
 
-/// Pooled HTTPS/HTTP keep-alive transport manager for Upstash REST `/pipeline`.
 pub struct UpstashEtp {
     pub config: UpstashEtpConfig,
     pub pool: Arc<StreamPool>,

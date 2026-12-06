@@ -1,5 +1,3 @@
-//! Unified top-level Router coordinating L4 (TCP, UDP) and L7 (HTTP/1.1, HTTP/2, HTTP/3, and gRPC) routing.
-
 use crate::error::RouterError;
 use crate::l4::tcp::{TcpRoute, TcpRouter};
 use crate::l4::udp::{UdpRoute, UdpRouter};
@@ -8,10 +6,6 @@ use crate::l7::http1::{Http1Route, Http1RouteRequest, Http1RouteRule, Http1Route
 use crate::l7::http2::{Http2Route, Http2RouteRequest, Http2RouteRule, Http2Router};
 use crate::l7::http3::{Http3Route, Http3RouteRequest, Http3RouteRule, Http3Router};
 
-/// Unified runtime router holding dedicated routing structures for each supported protocol.
-///
-/// Designed to be stored in an [`Arc`] or [`ArcSwap`] inside the in-memory runtime snapshot,
-/// supporting lock-free concurrent lookups on the request serving hot path.
 #[derive(Debug, Default, Clone)]
 pub struct Router {
     tcp: TcpRouter,
@@ -23,7 +17,6 @@ pub struct Router {
 }
 
 impl Router {
-    /// Creates a new router from individual protocol routers.
     pub fn new(
         tcp: TcpRouter,
         udp: UdpRouter,
@@ -42,25 +35,21 @@ impl Router {
         }
     }
 
-    /// Resolves an L4 TCP route by `listener_id`.
     #[inline]
     pub fn route_tcp(&self, listener_id: u32) -> Option<&TcpRoute> {
         self.tcp.route(listener_id)
     }
 
-    /// Resolves an L4 UDP route by `listener_id`.
     #[inline]
     pub fn route_udp(&self, listener_id: u32) -> Option<&UdpRoute> {
         self.udp.route(listener_id)
     }
 
-    /// Resolves an HTTP/1.1 route by `listener_id` and request view.
     #[inline]
     pub fn route_http1(&self, listener_id: u32, req: &Http1RouteRequest<'_>) -> Option<Http1Route> {
         self.http1.route(listener_id, req)
     }
 
-    /// Returns the compiled HTTP/1.1 route table for a listener.
     #[inline]
     pub fn http1_listener(
         &self,
@@ -69,62 +58,22 @@ impl Router {
         self.http1.listener(listener_id)
     }
 
-    /// Resolves an HTTP/2 route by `listener_id` and request view.
     #[inline]
     pub fn route_http2(&self, listener_id: u32, req: &Http2RouteRequest<'_>) -> Option<Http2Route> {
         self.http2.route(listener_id, req)
     }
 
-    /// Resolves an HTTP/3 route by `listener_id` and request view.
     #[inline]
     pub fn route_http3(&self, listener_id: u32, req: &Http3RouteRequest<'_>) -> Option<Http3Route> {
         self.http3.route(listener_id, req)
     }
 
-    /// Resolves a gRPC route by `listener_id` and request view.
     #[inline]
     pub fn route_grpc(&self, listener_id: u32, req: &GrpcRouteRequest<'_>) -> Option<GrpcRoute> {
         self.grpc.route(listener_id, req)
     }
-
-    /// Returns a reference to the underlying [`TcpRouter`].
-    #[inline]
-    pub fn tcp(&self) -> &TcpRouter {
-        &self.tcp
-    }
-
-    /// Returns a reference to the underlying [`UdpRouter`].
-    #[inline]
-    pub fn udp(&self) -> &UdpRouter {
-        &self.udp
-    }
-
-    /// Returns a reference to the underlying [`Http1Router`].
-    #[inline]
-    pub fn http1(&self) -> &Http1Router {
-        &self.http1
-    }
-
-    /// Returns a reference to the underlying [`Http2Router`].
-    #[inline]
-    pub fn http2(&self) -> &Http2Router {
-        &self.http2
-    }
-
-    /// Returns a reference to the underlying [`Http3Router`].
-    #[inline]
-    pub fn http3(&self) -> &Http3Router {
-        &self.http3
-    }
-
-    /// Returns a reference to the underlying [`GrpcRouter`].
-    #[inline]
-    pub fn grpc(&self) -> &GrpcRouter {
-        &self.grpc
-    }
 }
 
-/// Builder for constructing a compiled [`Router`].
 #[derive(Debug, Default)]
 pub struct RouterBuilder {
     tcp_routes: Vec<TcpRoute>,
@@ -136,48 +85,40 @@ pub struct RouterBuilder {
 }
 
 impl RouterBuilder {
-    /// Creates a new empty [`RouterBuilder`].
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Adds an L4 TCP route rule.
     pub fn add_tcp_route(mut self, route: TcpRoute) -> Self {
         self.tcp_routes.push(route);
         self
     }
 
-    /// Adds an L4 UDP route rule.
     pub fn add_udp_route(mut self, route: UdpRoute) -> Self {
         self.udp_routes.push(route);
         self
     }
 
-    /// Adds an HTTP/1.1 route rule.
     pub fn add_http1_route(mut self, route: Http1RouteRule) -> Self {
         self.http1_routes.push(route);
         self
     }
 
-    /// Adds an HTTP/2 route rule.
     pub fn add_http2_route(mut self, route: Http2RouteRule) -> Self {
         self.http2_routes.push(route);
         self
     }
 
-    /// Adds an HTTP/3 route rule.
     pub fn add_http3_route(mut self, route: Http3RouteRule) -> Self {
         self.http3_routes.push(route);
         self
     }
 
-    /// Adds a gRPC route rule.
     pub fn add_grpc_route(mut self, route: GrpcRouteRule) -> Self {
         self.grpc_routes.push(route);
         self
     }
 
-    /// Compiles the router into its in-memory lookup representation.
     pub fn build(self) -> Result<Router, RouterError> {
         let tcp = TcpRouter::new(self.tcp_routes)?;
         let udp = UdpRouter::new(self.udp_routes)?;

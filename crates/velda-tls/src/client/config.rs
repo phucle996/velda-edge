@@ -1,5 +1,3 @@
-//! Upstream backend TLS client configuration.
-
 use std::sync::Arc;
 
 use rustls::ClientConfig;
@@ -7,27 +5,18 @@ use rustls::ClientConfig;
 use crate::error::TlsError;
 use crate::pem::{parse_ca_bundle_pem, parse_certs_pem, parse_private_key_pem};
 
-/// Upstream backend TLS configuration for initiating secure outbound connections.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ClientTlsConfig {
-    /// Target SNI hostnames to match and send in the ClientHello.
     pub sni: Vec<String>,
-    /// Allowed TLS protocol versions (e.g. "tls1.2", "tls1.3").
     pub versions: Vec<String>,
-    /// Supported ALPN identifiers (e.g. "h2", "http/1.1").
     pub alpn: Vec<String>,
-    /// Optional custom CA certificate bundle in PEM format to verify backend certificates.
     pub ca_pem: Option<String>,
-    /// Optional client certificate chain in PEM format for upstream mTLS.
     pub client_cert_pem: Option<String>,
-    /// Optional client private key in PEM format for upstream mTLS.
     pub client_key_pem: Option<String>,
-    /// Whether to skip server certificate and SAN verification (for internal/lab backends).
     pub insecure_skip_verify: bool,
 }
 
 impl ClientTlsConfig {
-    /// Compiles this `ClientTlsConfig` definition into an `Arc<ClientConfig>`.
     pub fn build(&self) -> Result<Arc<ClientConfig>, TlsError> {
         let protocol_versions = crate::version::resolve_protocol_versions(&self.versions)?;
 
@@ -41,10 +30,10 @@ impl ClientTlsConfig {
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(crate::client::InsecureCertVerifier))
         } else {
-            let mut root_store = rustls::RootCertStore::empty();
-            if let Some(ca_pem) = &self.ca_pem {
-                root_store = parse_ca_bundle_pem(ca_pem)?;
-            }
+            let root_store = match &self.ca_pem {
+                Some(ca_pem) => parse_ca_bundle_pem(ca_pem)?,
+                None => rustls::RootCertStore::empty(),
+            };
             builder.with_root_certificates(root_store)
         };
 

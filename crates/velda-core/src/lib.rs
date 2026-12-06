@@ -1,17 +1,3 @@
-//! Core Contracts, Primitive Vocabulary & Hardware-Aligned Foundations (`velda_core`).
-//!
-//! ```text
-//! ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                        VELDA-CORE PRIMITIVE & CONTRACT BOUNDARY                         │
-//! ├────────────────┬────────────────────────────────────────────────────────────────────────┤
-//! │ context / l4/7 │ Flat RequestContext, RequestState, L4Request/Response, L7Req/Resp      │
-//! │ endpoint       │ 24B POD Endpoint (ip: u128, weight: u32, port_be: u16, is_v6: u8)      │
-//! │ buffer / lut   │ Pre-warmed HeaderWorkspace/PayloadSlabPool & L1D O(1) lookup tables    │
-//! │ hardware/clock │ CPU/NIC/Memory topology probing, overload guards, dual-tier clock      │
-//! │ lifecycle/lut  │ Narrow hook contracts (Continue/Respond/Status) & L1D InternalStatus  │
-//! └────────────────┴────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 pub mod bitfield;
 pub mod buffer;
 pub mod clock;
@@ -28,30 +14,13 @@ pub mod request_id;
 pub mod streaming;
 pub mod worker;
 
-// -----------------------------------------------------------------------------
-// Core Request Buffer Workspace
-// -----------------------------------------------------------------------------
-
 pub use buffer::header::{
     HeaderKey, HeaderWorkspace, TAG_BYPASS_BIT, TAG_BYTE_BYPASS_BIT, fold_tag_hash7, header_key,
 };
 
-// -----------------------------------------------------------------------------
-// Canonical L1D Vocabulary
-// -----------------------------------------------------------------------------
-
 pub use lut::{HttpMethod, InternalStatus, PipeKind, StatusSpec, UaFamily, UaOs, WireProtocol};
 pub use protocol::ProtocolFamily;
-
-// -----------------------------------------------------------------------------
-// Streaming
-// -----------------------------------------------------------------------------
-
 pub use streaming::StreamingMode;
-
-// -----------------------------------------------------------------------------
-// L4 / L7 Models
-// -----------------------------------------------------------------------------
 
 pub use l4::request::{L4Request, TransportProtocol};
 pub use l4::response::{L4Action, L4Response};
@@ -59,24 +28,12 @@ pub use l7::Body;
 pub use l7::request::L7Request;
 pub use l7::response::L7Response;
 
-// -----------------------------------------------------------------------------
-// Context & Flat Integer Identifiers
-// -----------------------------------------------------------------------------
-
 pub use context::{
     RequestContext, RequestState, UNASSIGNED_UPSTREAM_ID, UNMATCHED_ROUTE_ID, fnv1a_hash_32,
     ja4_fingerprint_id, ja4_fingerprint_id_bytes,
 };
 
-// -----------------------------------------------------------------------------
-// Lifecycle
-// -----------------------------------------------------------------------------
-
 pub use lifecycle::{Action, HookPhase, Phase};
-
-// -----------------------------------------------------------------------------
-// Shared Identifiers & Endpoints
-// -----------------------------------------------------------------------------
 
 pub use endpoint::Endpoint;
 pub use provenance::Provenance;

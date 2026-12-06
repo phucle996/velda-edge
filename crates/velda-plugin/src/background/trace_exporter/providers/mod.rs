@@ -1,11 +1,4 @@
-//! Static-Dispatch Trace Export Providers (`trace_exporter::providers`).
-//!
-//! ```text
-//!   EtpInstance.backend (attach_etp)
-//!         └─► EtpBackend::Otlp ──► EtpTraceAttachment -> OtlpTraceProvider
-//! ```
-
-pub mod otlp;
+mod otlp;
 
 use std::sync::Arc;
 
@@ -18,9 +11,8 @@ use crate::error::PluginError;
 use self::otlp::OtlpTraceProvider;
 use super::config::TraceTargetConfig;
 
-/// Validated, pre-bound ETP handle paired with its trace target configuration.
 #[derive(Clone)]
-pub enum EtpTraceAttachment {
+pub(super) enum EtpTraceAttachment {
     Otlp {
         etp: Arc<OtlpEtp>,
         config: TraceTargetConfig,
@@ -28,7 +20,7 @@ pub enum EtpTraceAttachment {
 }
 
 impl EtpTraceAttachment {
-    pub fn from_etp_instance(
+    pub(super) fn from_etp_instance(
         plugin_id: &str,
         cfg: &TraceTargetConfig,
         instance: &EtpInstance,
@@ -46,13 +38,12 @@ impl EtpTraceAttachment {
     }
 }
 
-/// Owned trace provider ready to consume span records and export over `velda-etp`.
-pub enum TraceProvider {
+pub(super) enum TraceProvider {
     Otlp(OtlpTraceProvider),
 }
 
 impl TraceProvider {
-    pub fn from_attachment(attachment: &EtpTraceAttachment) -> Result<Self, PluginError> {
+    pub(super) fn from_attachment(attachment: &EtpTraceAttachment) -> Result<Self, PluginError> {
         match attachment {
             EtpTraceAttachment::Otlp { etp, config } => {
                 Ok(Self::Otlp(OtlpTraceProvider::new(Arc::clone(etp), config)?))
@@ -60,19 +51,19 @@ impl TraceProvider {
         }
     }
 
-    pub fn name(&self) -> &'static str {
+    pub(super) fn name(&self) -> &'static str {
         match self {
             Self::Otlp(_) => "otlp",
         }
     }
 
-    pub fn flush_interval_ms(&self) -> u64 {
+    pub(super) fn flush_interval_ms(&self) -> u64 {
         match self {
             Self::Otlp(p) => p.flush_interval_ms,
         }
     }
 
-    pub async fn flush_batches(
+    pub(super) async fn flush_batches(
         &mut self,
         batches: &[TelemetryBatch],
     ) -> Result<usize, PluginError> {

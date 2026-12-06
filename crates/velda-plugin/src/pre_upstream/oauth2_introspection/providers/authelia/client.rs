@@ -1,12 +1,3 @@
-//! Authelia ETP Keep-Alive HTTP Client (`providers::authelia::client`).
-//!
-//! ```text
-//!   AutheliaEtp::acquire() ──► StreamLease (Keep-Alive; 1-shot reconnect() on stale socket)
-//!         ├─► POST {path | /api/oidc/introspection}
-//!         ├─► Auth: Basic | Post | ETP bearer_token + custom_headers
-//!         └─► Read Content-Length / Chunked / EOF (<= 64 KiB) -> `(path, status, body_bytes)`
-//! ```
-
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -20,8 +11,7 @@ use crate::error::PluginError;
 const DEFAULT_PATH: &str = "/api/oidc/introspection";
 const MAX_RESP_BYTES: usize = 64 * 1024;
 
-/// Executes an HTTP/1.1 RFC 7662 POST request against [`AutheliaEtp`] returning raw body bytes.
-pub async fn request_raw(
+pub(super) async fn request_raw(
     authelia: &AutheliaEtp,
     params: &IntrospectionCallParams,
     token: &str,

@@ -1,17 +1,3 @@
-//! Distributed Trace Exporter Shadow Coordinator (`trace_exporter::plugin`).
-//!
-//! ```text
-//!   TraceExporterPlugin (targets: Vec<TraceTargetConfig>)
-//!         │
-//!         ├─► etp_ids()    ──► collects every target's etp_id
-//!         ├─► attach_etp() ──► resolves matching targets by instance.id + EtpBackend::Otlp
-//!         │
-//!         └─► run(shutdown) ──► JoinSet per target:
-//!               └─► interval / shutdown select loop:
-//!                     ├─ in 30s cooldown? ──► drain & discard batches (RAM guard)
-//!                     └─ drain_batches(64) -> TraceProvider::flush_batches()
-//! ```
-
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -21,10 +7,9 @@ use tokio::task::JoinSet;
 use velda_etp::EtpInstance;
 use velda_observability::{TelemetryStore, global_telemetry_store};
 
-use super::config::{TraceExporterConfig, TraceTargetConfig};
+use super::config::TraceTargetConfig;
 use super::providers::{EtpTraceAttachment, TraceProvider};
 use crate::background::BackgroundPlugin;
-use crate::capability::{Direction, PluginCapability, SupportedProtocols};
 use crate::config::PluginConfig;
 use crate::error::PluginError;
 
@@ -33,52 +18,34 @@ struct TargetSlot {
     attachment: OnceLock<EtpTraceAttachment>,
 }
 
-/// Consolidated Trace Exporter Background Plugin (`trace_exporter`).
 pub struct TraceExporterPlugin {
-    pub id: String,
-    pub config: TraceExporterConfig,
+    id: String,
     slots: Vec<TargetSlot>,
-    pub telemetry_store: Arc<TelemetryStore>,
-    pub shipped_spans: Arc<AtomicU64>,
-    pub failed_spans: Arc<AtomicU64>,
+    telemetry_store: Arc<TelemetryStore>,
+    shipped_spans: Arc<AtomicU64>,
+    failed_spans: Arc<AtomicU64>,
 }
 
 impl TraceExporterPlugin {
-    /// Constructs a new `trace_exporter` bound to the global [`TelemetryStore`].
-    pub fn new(id: impl Into<String>, config: TraceExporterConfig) -> Result<Self, PluginError> {
-        Self::with_store(id, config, Arc::clone(global_telemetry_store()))
-    }
-
-    /// Constructs a new `trace_exporter` bound to an explicit [`TelemetryStore`].
-    pub fn with_store(
-        id: impl Into<String>,
-        config: TraceExporterConfig,
-        telemetry_store: Arc<TelemetryStore>,
-    ) -> Result<Self, PluginError> {
-        let slots = config
+    pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
+        let validated =
+            super::validation::validate_trace_exporter_config(&config.id, &config.config)?;
+        let slots = validated
             .targets
-            .iter()
-            .map(|t| TargetSlot {
-                config: t.clone(),
+            .into_iter()
+            .map(|config| TargetSlot {
+                config,
                 attachment: OnceLock::new(),
             })
             .collect();
 
         Ok(Self {
-            id: id.into(),
-            config,
+            id: config.id.clone(),
             slots,
-            telemetry_store,
+            telemetry_store: Arc::clone(global_telemetry_store()),
             shipped_spans: Arc::new(AtomicU64::new(0)),
             failed_spans: Arc::new(AtomicU64::new(0)),
         })
-    }
-
-    /// Deserializes and validates `trace_exporter` from [`PluginConfig`].
-    pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
-        let validated =
-            super::validation::validate_trace_exporter_config(&config.id, &config.config)?;
-        Self::with_store(&config.id, validated, Arc::clone(global_telemetry_store()))
     }
 }
 
@@ -90,21 +57,6 @@ impl BackgroundPlugin for TraceExporterPlugin {
     #[inline(always)]
     fn task_weight(&self) -> u8 {
         50
-    }
-
-    #[inline(always)]
-    fn direction(&self) -> Direction {
-        Direction::Background
-    }
-
-    #[inline(always)]
-    fn capability(&self) -> PluginCapability {
-        PluginCapability::default()
-    }
-
-    #[inline(always)]
-    fn supported_protocols(&self) -> SupportedProtocols {
-        SupportedProtocols::empty()
     }
 
     fn etp_ids(&self) -> Vec<&str> {
@@ -156,11 +108,7 @@ impl BackgroundPlugin for TraceExporterPlugin {
 }
 
 impl TraceExporterPlugin {
-    /// Concrete monomorphized trace export service loop.
-    pub async fn execute(
-        self: Arc<Self>,
-        shutdown: watch::Receiver<bool>,
-    ) -> Result<(), PluginError> {
+    async fn execute(self: Arc<Self>, shutdown: watch::Receiver<bool>) -> Result<(), PluginError> {
         let mut providers = Vec::with_capacity(self.slots.len());
         for slot in &self.slots {
             let attached = slot.attachment.get().ok_or_else(|| {

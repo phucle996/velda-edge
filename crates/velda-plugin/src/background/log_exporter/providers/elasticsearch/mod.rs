@@ -1,7 +1,5 @@
-//! Elasticsearch / OpenSearch Access Log Provider (`log_exporter::providers::elasticsearch`).
-
-pub mod format;
-pub mod wire;
+mod format;
+mod wire;
 
 use std::io::Write;
 use std::sync::Arc;
@@ -17,12 +15,12 @@ use crate::error::PluginError;
 
 use self::format::{format_bulk_ndjson, prebake_bulk_action_line};
 
-pub struct ElasticsearchLogProvider {
-    pub etp: Arc<ElasticsearchEtp>,
-    pub compression: EsCompression,
-    pub max_drain_batches: usize,
-    pub flush_interval_ms: u64,
-    pub request_timeout: Duration,
+pub(crate) struct ElasticsearchLogProvider {
+    etp: Arc<ElasticsearchEtp>,
+    compression: EsCompression,
+    pub(super) max_drain_batches: usize,
+    pub(super) flush_interval_ms: u64,
+    request_timeout: Duration,
     prebaked_head_prefix: Vec<u8>,
     prebaked_action: Vec<u8>,
     head_buf: Vec<u8>,
@@ -32,7 +30,7 @@ pub struct ElasticsearchLogProvider {
 }
 
 impl ElasticsearchLogProvider {
-    pub fn new(etp: Arc<ElasticsearchEtp>, cfg: &ElasticsearchTargetConfig) -> Self {
+    pub(super) fn new(etp: Arc<ElasticsearchEtp>, cfg: &ElasticsearchTargetConfig) -> Self {
         let index = match cfg.index.trim() {
             "" => etp
                 .config
@@ -62,11 +60,7 @@ impl ElasticsearchLogProvider {
         }
     }
 
-    pub fn name(&self) -> &'static str {
-        "elasticsearch"
-    }
-
-    pub async fn flush_batches(
+    pub(super) async fn flush_batches(
         &mut self,
         batches: &[TelemetryBatch],
     ) -> Result<usize, PluginError> {

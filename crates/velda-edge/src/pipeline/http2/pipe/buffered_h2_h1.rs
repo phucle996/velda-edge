@@ -1,9 +1,3 @@
-//! Layer 7 HTTP/2 to HTTP/1.1 Buffered Bridge Pipeline.
-//!
-//! Handles standard request-response RPCs where the full downstream request body
-//! is buffered before transmission to the HTTP/1.1 upstream, and the full backend
-//! response is read before returning HTTP/2 HEADERS + DATA frames to the client.
-
 use std::sync::Arc;
 
 use bytes::Buf;
@@ -19,8 +13,7 @@ use velda_http2::server::response::Http2Responder;
 use crate::pipeline::{DownstreamMeta, PipeOutcome};
 use crate::upstream::Http1Upstream;
 
-/// Serves a buffered HTTP/2 downstream stream forwarded to an HTTP/1.1 upstream backend.
-pub async fn serve(
+pub(crate) async fn serve(
     mut req_head: Http2ServerRequestHead,
     mut receiver: Http2StreamReceiver,
     mut responder: Http2Responder,
@@ -29,7 +22,6 @@ pub async fn serve(
     req_state: &velda_core::RequestState,
     plan: &velda_plugin::RoutePluginPlan,
 ) -> PipeOutcome {
-    // 1. Consume downstream body
     let body = match receiver.consume_all_into_slab(Some(&meta.slab_pool)).await {
         Ok(b) => b,
         Err(e) => {
@@ -52,7 +44,6 @@ pub async fn serve(
     };
     let bytes_rx = receiver.bytes_received as u64;
 
-    // 2. Ensure RFC 9112 §7.1 mandatory Host header for HTTP/1.1
     if (!velda_http2::headers::h2_has_bit(
         req_head.headers.proto_mask(),
         velda_http2::headers::H2_BIT_HOST,
@@ -68,7 +59,6 @@ pub async fn serve(
             .insert_prehashed(&velda_http2::headers::H2_KEY_HOST, hv);
     }
 
-    // 3. Acquire pooled HTTP/1.1 upstream connection
     let mut lease = match upstream.acquire().await {
         Ok(l) => l,
         Err(e) => {
@@ -96,7 +86,6 @@ pub async fn serve(
     };
     let upstream_addr = Some(lease.endpoint);
 
-    // 5. Serialize & send HTTP/1.1 request using pre-allocated pooled lease.write_buf
     let h1_req_headers = &req_head.headers;
     let (stream, write_buf) = lease.split_write();
     let send_res = velda_http1::client::request::send_request_parts(
@@ -133,7 +122,6 @@ pub async fn serve(
         );
     }
 
-    // 6. Read and decode HTTP/1.1 response using pre-allocated pooled lease.read_buf (zero heap allocations)
     let (stream, read_buf) = lease.split_read();
     let (resp_head, framing) =
         match velda_http1::client::response::read_response_head(stream, read_buf, &upstream.config)
@@ -261,21 +249,15 @@ pub async fn serve(
         lease.mark_closed();
     }
 
-    // 7. Clear read buffer preserving pool allocation, then DROP LEASE IMMEDIATELY!
-    // Returning the upstream connection to the pool BEFORE sending downstream frames
-    // eliminates pool starvation under high stream concurrency.
     lease.read_buf.clear();
     drop(lease);
 
-    // 8. Send HTTP/2 response downstream
     let mut l7_resp = L7Response::new(
         resp_head.status,
         http::Version::HTTP_2,
         resp_head.headers,
         body,
     );
-    // Fast-path guard: Bypasses HeaderWorkspace instantiation & plugin dispatch if route has no hooks.
-    // req_head reaches end of life here -> mem::take transfers ownership with zero allocations.
     if let Some(post_hooks) = &plan.post_response_hooks {
         velda_plugin::run_post_response_plugins(
             post_hooks,

@@ -1,25 +1,3 @@
-//! Contiguous 2 MiB (`1 << 21`) DRAM Slab Arena & Down-Counting Pool Allocator.
-//!
-//! Eliminates external memory fragmentation by allocating a single contiguous DRAM arena partitioned
-//! into `SLAB_SIZE = 2 MiB` slabs rotated sequentially from a free pool:
-//!
-//! ```text
-//!   Contiguous DRAM Arena: [ Slab 0 (2MB) | Slab 1 (2MB) | ... | Slab N-1 (2MB) ]
-//!
-//!   Alloc (`alloc_and_write`):
-//!     remaining (2_097_152 -> 0) -= len  [offset = new_remaining]
-//!       ├─ Some(offset) ──► packed_pos = (buf_id << 21) | offset ─► Non-Temporal DRAM write
-//!       └─ None         ──► rotate_active_slab() ─► seal current / pop free_pool / reclaim sealed
-//!
-//!   Free / Evict (`release_span`):
-//!     live_spans -= 1
-//!       └─ reaches 0 (ZF=1) ─► bump generation ─► recycle whole 2 MiB slab back to free_pool
-//!
-//!   Reader Pin (`pin_span`):
-//!     buf_id = packed_pos >> 21; readers[buf_id].fetch_add(1) + SeqCst gen check
-//!       └─ Bytes::from_owner(SlabLease) ─► 0-copy payload slice until socket finishes sending
-//! ```
-
 use std::collections::VecDeque;
 use std::ptr::NonNull;
 use std::sync::Arc;
@@ -30,16 +8,12 @@ use velda_core::clock::coarse_sec;
 
 use crate::http_cache::dram::stream_payload_to_dram;
 
-/// Power-of-two bit shift for 2 MiB slabs (`1 << 21 = 2,097,152` bytes).
 pub const SLAB_SHIFT: usize = 21;
 
-/// Fixed slab buffer size (2 MiB).
 pub const SLAB_SIZE: usize = 1 << SLAB_SHIFT;
 
-/// Bitmask for extracting the intra-slab byte offset (`packed_pos & SLAB_OFFSET_MASK`).
 pub const SLAB_OFFSET_MASK: usize = SLAB_SIZE - 1;
 
-/// Snapshot counters for monitoring the 2 MiB slab pool lifecycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlabPoolStats {
     pub num_slabs: usize,
@@ -50,10 +24,8 @@ pub struct SlabPoolStats {
     pub active_remaining_bytes: u32,
 }
 
-/// 16-byte handle encoding an AGU byte offset into the contiguous slab arena.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SpanHandle {
-    /// Packed `(buf_id << SLAB_SHIFT) | offset`.
     pub packed_pos: u64,
     pub len: u32,
     pub generation: u32,
@@ -71,10 +43,6 @@ impl SpanHandle {
     }
 }
 
-/// Contiguous DRAM backing shared across all 2 MiB slabs.
-///
-/// Readers pin `slab_readers[buf_id]` with a `SeqCst` generation check before accessing
-/// `[packed_pos .. packed_pos + len]`; writers only reuse a slab after `slab_readers[buf_id] == 0`.
 #[derive(Debug)]
 pub(crate) struct SlabArena {
     base: NonNull<u8>,
@@ -84,12 +52,15 @@ pub(crate) struct SlabArena {
     slab_generations: Box<[AtomicU32]>,
 }
 
+// SAFETY: `base` owns an immutable-to-readers heap buffer whose slab reuse is synchronized
+// by `slab_readers`/`slab_generations` atomics and `SlabPool`'s external mutex.
 unsafe impl Send for SlabArena {}
+// SAFETY: Shared references only read pinned spans guarded by `slab_readers > 0`.
 unsafe impl Sync for SlabArena {}
 
 impl Drop for SlabArena {
     fn drop(&mut self) {
-        // Safety: `base` was created via `Box::into_raw` from a boxed slice of length `total_bytes`.
+        // SAFETY: `base` was created via `Box::into_raw` from a boxed slice of length `total_bytes`.
         unsafe {
             let slice_ptr =
                 std::ptr::slice_from_raw_parts_mut(self.base.as_ptr(), self.total_bytes);
@@ -130,7 +101,6 @@ impl SlabArena {
             .map_or(0, |g| g.load(Ordering::Acquire))
     }
 
-    /// Pins a cached payload span with zero copy and returns a guard-backed [`Bytes`].
     #[inline]
     pub(crate) fn pin_span(self: &Arc<Self>, span: SpanHandle) -> Option<Bytes> {
         if span.len == 0 {
@@ -154,7 +124,7 @@ impl SlabArena {
             return None;
         }
 
-        // Safety: `end <= self.total_bytes`, generation matches, and `readers > 0` blocks recycling.
+        // SAFETY: `end <= self.total_bytes`, generation matches, and `readers > 0` blocks recycling.
         let ptr = unsafe { NonNull::new_unchecked(self.base.as_ptr().add(start)) };
         Some(Bytes::from_owner(SlabLease {
             arena: Arc::clone(self),
@@ -165,7 +135,6 @@ impl SlabArena {
     }
 }
 
-/// Zero-copy [`Bytes`] owner keeping a slab pinned while a response payload is in flight.
 struct SlabLease {
     arena: Arc<SlabArena>,
     buf_id: usize,
@@ -173,13 +142,16 @@ struct SlabLease {
     len: usize,
 }
 
+// SAFETY: `SlabLease` holds an `Arc<SlabArena>` and a reader pin (`slab_readers > 0`),
+// guaranteeing `ptr..ptr+len` remains immutable and live across threads until drop.
 unsafe impl Send for SlabLease {}
+// SAFETY: Shared access exposes only `&[u8]` over the pinned immutable span.
 unsafe impl Sync for SlabLease {}
 
 impl AsRef<[u8]> for SlabLease {
     #[inline(always)]
     fn as_ref(&self) -> &[u8] {
-        // Safety: `ptr..ptr+len` is immutable and valid for the lifetime of this pinned lease.
+        // SAFETY: `ptr..ptr+len` is immutable and valid for the lifetime of this pinned lease.
         unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
     }
 }
@@ -195,15 +167,12 @@ impl Drop for SlabLease {
 
 #[derive(Debug)]
 struct SlabMeta {
-    /// Down-counting free byte cursor initialized to `SLAB_SIZE` (`2_097_152`).
     remaining: u32,
-    /// Number of active live payload spans inside this slab (recycles at `0`).
     live_spans: u32,
     generation: u32,
     max_expires_at_sec: u32,
 }
 
-/// Pool managing rotation and down-counting recycling of contiguous 2 MiB slabs.
 #[derive(Debug)]
 pub(crate) struct SlabPool {
     pub(crate) arena: Arc<SlabArena>,
@@ -298,7 +267,6 @@ impl SlabPool {
         }
     }
 
-    /// Decrements a slab's live span counter; when it reaches 0, returns the slab to `free_pool`.
     pub(crate) fn release_span(&mut self, span: SpanHandle) {
         if span.len == 0 {
             return;
@@ -384,7 +352,6 @@ impl SlabPool {
         prev_readers_idle && self.bump_slab_generation(prev)
     }
 
-    /// Writes `src` into the active 2 MiB slab by decrementing `remaining -= len`.
     pub(crate) fn alloc_and_write(
         &mut self,
         src: &[u8],
@@ -428,8 +395,8 @@ impl SlabPool {
             meta.generation
         };
 
-        // Safety: `[packed_pos .. packed_pos + len]` lies inside `buf_id`'s exclusive bump-down
-        // range and is not exposed to any reader until slot publication.
+        // SAFETY: `[packed_pos .. packed_pos + len]` lies inside `buf_id`'s exclusive bump-down
+        // region (`packed_pos + len <= arena.total_bytes`) and is disjoint from `src`.
         unsafe {
             let dst = self.arena.base.as_ptr().add(packed_pos as usize);
             stream_payload_to_dram(dst, src.as_ptr(), src.len());

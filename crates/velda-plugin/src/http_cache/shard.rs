@@ -1,16 +1,3 @@
-//! Lock-Striped Flat Shard Index Table (`CacheShard`).
-//!
-//! Each shard owns two flat heap-allocated arrays indexed via AGU bitmask (`hash & SLOT_MASK`):
-//!
-//! ```text
-//!   hash ──► tag = normalize_tag(hash) [0 reserved as empty]
-//!        ──► base = tag & (SLOTS_PER_SHARD - 1)
-//!        ──► probe p in 0..8: tags[(base + p) & SLOT_MASK]
-//!              └─ tag match ──► AGU jump slots[idx]
-//!                                 ├─ lookup_variant ─► negotiate_variant_kind ─► arena.pin_span
-//!                                 └─ insert/evict   ─► release_spans() -> return slabs to pool
-//! ```
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
@@ -25,7 +12,6 @@ use crate::http_cache::entity::{
 use crate::http_cache::slab::{SlabArena, SlabPool, SpanHandle};
 use crate::post_response::response_compression::CompressionAlgorithm;
 
-/// Number of lock-striped index shards (power of two).
 pub const NUM_SHARDS: usize = 64;
 pub(crate) const SHARD_MASK: usize = NUM_SHARDS - 1;
 
@@ -33,7 +19,6 @@ const SLOTS_PER_SHARD: usize = 1024;
 const SLOT_MASK: usize = SLOTS_PER_SHARD - 1;
 const PROBE_WINDOW: usize = 8;
 
-/// Outcome of a fast-path cache variant lookup.
 #[derive(Debug)]
 pub enum LookupOutcome {
     Hit {
@@ -128,7 +113,6 @@ fn normalize_tag(hash: u64) -> u64 {
     if hash == 0 { 1 } else { hash }
 }
 
-/// Open-addressed flat index table inside a single cache shard.
 #[derive(Debug)]
 struct ShardInner {
     tags: Box<[u64]>,
@@ -435,7 +419,6 @@ impl ShardInner {
     }
 }
 
-/// Lock-striped cache shard aligned to 64 bytes to prevent cross-core false sharing.
 #[repr(align(64))]
 #[derive(Debug)]
 pub struct CacheShard {

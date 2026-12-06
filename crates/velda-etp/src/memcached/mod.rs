@@ -1,11 +1,3 @@
-//! Memcached ETP Connection Pool (`velda-etp::memcached`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::Memcached)
-//!         └──► MemcachedEtpConfig (host, port, key_prefix, pool, tls)
-//!                └──► MemcachedEtp (StreamPool) -> acquire() -> StreamLease
-//! ```
-
 use std::fmt;
 use std::sync::Arc;
 
@@ -16,7 +8,6 @@ use crate::connect::{EtpTlsConfig, EtpTransportSecurity};
 use crate::error::EtpError;
 use crate::stream_pool::{StreamLease, StreamPool};
 
-/// Validated configuration for a Memcached / ElastiCache Memcached ETP pool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemcachedEtpConfig {
     pub id: String,
@@ -28,7 +19,6 @@ pub struct MemcachedEtpConfig {
 }
 
 impl MemcachedEtpConfig {
-    /// Parses a [`MemcachedEtpConfig`] from a validated [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         if entry.kind != EtpKind::Memcached {
             return Err(EtpError::KindMismatch {
@@ -69,7 +59,6 @@ impl MemcachedEtpConfig {
     }
 }
 
-/// Lock-free pooled connection handle manager for Memcached SoT storage.
 pub struct MemcachedEtp {
     pub config: MemcachedEtpConfig,
     pub pool: Arc<StreamPool>,
@@ -86,7 +75,6 @@ impl fmt::Debug for MemcachedEtp {
 }
 
 impl MemcachedEtp {
-    /// Constructs a [`MemcachedEtp`] pool from a declarative [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         let config = MemcachedEtpConfig::from_entry(entry)?;
         let pool = Arc::new(StreamPool::new(

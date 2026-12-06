@@ -1,9 +1,3 @@
-//! # Userspace Network Protocol Stack (L2 / L3 / UDP / TCP)
-//!
-//! When running in [`XdpEngineKind::AfXdp`] mode, raw Ethernet frames arrive directly
-//! into [`XdpSlabArena`] slabs from the NIC. This module provides zero-copy packet
-//! decoding, framing, and single-core connection state machines for L2, L3, UDP, and TCP.
-
 pub mod frame;
 pub mod tcp;
 pub mod udp;

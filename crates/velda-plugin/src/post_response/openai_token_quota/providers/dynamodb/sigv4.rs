@@ -1,13 +1,3 @@
-//! AWS DynamoDB SigV4 request signer (with daily `kSigning` cache + SIMD hex/chunk assembly)
-//! and HTTP/1.1 reader (`sigv4.rs`) for `openai_token_quota`.
-//!
-//! ```text
-//!   DynamoDbSigV4Signer::new(&etp.config)
-//!     ├── pre-bakes AWS4{secret} + caches kSigning per UTC day
-//!     └── write_signed_request(target, body, unix_secs, &mut creq_buf, &mut req_buf)
-//!           └── BakedWire chunks + SIMD format_hex64 payload/signature + HTTP/1.1 head
-//! ```
-
 use std::io::{Error, ErrorKind};
 
 use ring::{digest, hmac};
@@ -17,7 +7,6 @@ use velda_etp::dynamodb::DynamoDbEtpConfig;
 
 use crate::wire_baked::{BakedWire, format_amz_timestamps_bytes, format_hex64};
 
-/// Pre-baked AWS DynamoDB SigV4 signer with per-day `kSigning` cache.
 pub(crate) struct DynamoDbSigV4Signer<'a> {
     cfg: &'a DynamoDbEtpConfig,
     aws4_secret: Vec<u8>,
@@ -55,7 +44,6 @@ impl<'a> DynamoDbSigV4Signer<'a> {
         self.cached_signing_key.as_ref().unwrap()
     }
 
-    /// Writes the complete HTTP/1.1 DynamoDB request (headers + body) into `req_buf`.
     pub(crate) fn write_signed_request(
         &mut self,
         target: &[u8],
@@ -89,7 +77,6 @@ impl<'a> DynamoDbSigV4Signer<'a> {
             b"content-type;host;x-amz-date;x-amz-target"
         };
 
-        // 1. Canonical request into creq_buf
         {
             let mut cw = BakedWire::cleared(creq_buf, 320);
             cw.push_chunk(b"POST\n/\n\ncontent-type:application/x-amz-json-1.0\nhost:");
@@ -110,7 +97,6 @@ impl<'a> DynamoDbSigV4Signer<'a> {
         let creq_digest = digest::digest(&digest::SHA256, creq_buf);
         let creq_arr: [u8; 32] = creq_digest.as_ref().try_into().unwrap();
 
-        // 2. String-to-sign reusing creq_buf
         {
             let mut sw = BakedWire::cleared(creq_buf, 160);
             sw.push_chunk(b"AWS4-HMAC-SHA256\n");
@@ -127,7 +113,6 @@ impl<'a> DynamoDbSigV4Signer<'a> {
         let sig_tag = hmac::sign(signing_key, creq_buf);
         let sig_arr: [u8; 32] = sig_tag.as_ref().try_into().unwrap();
 
-        // 3. Complete HTTP/1.1 wire request into req_buf
         let mut rw = BakedWire::cleared(req_buf, 512 + body.len());
         rw.push_chunk(b"POST / HTTP/1.1\r\nHost: ");
         rw.push_chunk(self.cfg.host_header.as_bytes());

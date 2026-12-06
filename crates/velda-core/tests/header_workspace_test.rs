@@ -1,11 +1,9 @@
-//! Integration tests for the flat single-allocation [`HeaderWorkspace`].
-
 use http::header::{AUTHORIZATION, CONTENT_TYPE, HeaderName, HeaderValue};
 use velda_core::buffer::header::{DEFAULT_HEADER_CAPACITY, MAX_WIRE_HEADERS};
 use velda_core::{HeaderWorkspace, TAG_BYPASS_BIT, header_key};
 
 #[test]
-fn test_header_workspace_recycle_and_shrink_from_spike() {
+fn recycle_and_shrink() {
     let mut ws = HeaderWorkspace::new(DEFAULT_HEADER_CAPACITY);
     assert_eq!(ws.capacity(), DEFAULT_HEADER_CAPACITY);
     assert!(ws.get(&HeaderWorkspace::X_REQUEST_ID).is_some());
@@ -18,21 +16,19 @@ fn test_header_workspace_recycle_and_shrink_from_spike() {
     assert!(ws.remove(&HeaderWorkspace::X_REQUEST_ID).is_some());
     assert_eq!(ws.len(), 2);
 
-    // Trigger cold grow 32 -> 64
     for i in 0..40 {
         let name = HeaderName::from_bytes(format!("x-spike-{i}").as_bytes()).unwrap();
         ws.insert(name, HeaderValue::from_static("1"));
     }
     assert_eq!(ws.capacity(), 64);
 
-    // Reset restores clean 32-slot block
     ws.reset();
     assert_eq!(ws.len(), 1);
     assert_eq!(ws.capacity(), DEFAULT_HEADER_CAPACITY);
 }
 
 #[test]
-fn test_header_workspace_hard_ceiling_256() {
+fn hard_ceiling() {
     let mut ws = HeaderWorkspace::default();
     for i in 0..300 {
         let name = HeaderName::from_bytes(format!("x-h-{i}").as_bytes()).unwrap();
@@ -42,7 +38,7 @@ fn test_header_workspace_hard_ceiling_256() {
 }
 
 #[test]
-fn test_header_workspace_direct_reads_and_writes() {
+fn direct_reads_writes() {
     let mut ws = HeaderWorkspace::new(32);
     let req_id_u128 = ws
         .get_hex128(&HeaderWorkspace::X_REQUEST_ID)
@@ -64,7 +60,6 @@ fn test_header_workspace_direct_reads_and_writes() {
     ws.set_u64(h_ts.clone(), ts);
     ws.set_inline_ascii(h_proto.clone(), b"https");
 
-    // Directly readable via both `.get(...)` and `.get_*` with zero render step
     assert_eq!(ws.get(&h_limit).unwrap(), "100");
     assert_eq!(ws.get_u64(&h_limit), Some(100));
     assert_eq!(ws.get_u64(&h_rem), Some(99));
@@ -80,7 +75,7 @@ fn test_header_workspace_direct_reads_and_writes() {
 }
 
 #[test]
-fn test_header_workspace_bypass_bit_and_retain_bypass_only() {
+fn retain_bypass_only() {
     let mut ws = HeaderWorkspace::new(32);
     let req_id_str = ws.request_id().to_str().unwrap().to_string();
 
@@ -112,7 +107,7 @@ fn test_header_workspace_bypass_bit_and_retain_bypass_only() {
 }
 
 #[test]
-fn test_header_workspace_prehashed_key_and_simd_boundaries() {
+fn prehashed_simd_boundaries() {
     use velda_core::HeaderKey;
 
     const KEY_SFS: HeaderKey = HeaderKey::from_static("sec-fetch-site");
@@ -139,12 +134,10 @@ fn test_header_workspace_prehashed_key_and_simd_boundaries() {
     assert!(!ws.contains_prehashed(&KEY_MISS));
     assert!(!ws.contains_prehashed(&KEY_SFS));
 
-    // Overwrite and duplicate cleanup via insert_prehashed
     let prev = ws.insert_prehashed(&KEY_031, HeaderValue::from_static("updated-31"));
     assert_eq!(prev.unwrap(), "v-31");
     assert_eq!(ws.get_prehashed(&KEY_031).unwrap(), "updated-31");
 
-    // Multi-value get_all_prehashed across slots
     let mut multi = HeaderWorkspace::empty(DEFAULT_HEADER_CAPACITY);
     multi.append(http::header::COOKIE, HeaderValue::from_static("a=1"));
     multi.append(http::header::HOST, HeaderValue::from_static("example.com"));
@@ -155,7 +148,6 @@ fn test_header_workspace_prehashed_key_and_simd_boundaries() {
         .collect();
     assert_eq!(cookies, vec!["a=1", "b=2"]);
 
-    // Verify clear() followed by repopulation masks stale tail tags cleanly
     multi.clear();
     assert!(!multi.contains_prehashed(&KEY_COOKIE));
     multi.insert_prehashed(&KEY_SFS, HeaderValue::from_static("same-origin"));
@@ -164,11 +156,9 @@ fn test_header_workspace_prehashed_key_and_simd_boundaries() {
 }
 
 #[test]
-fn test_header_workspace_7bit_collision_safety() {
+fn tag7_collision_safety() {
     use velda_core::HeaderKey;
 
-    // Intentionally craft a bogus HeaderKey whose tag7 matches "authorization"'s tag7
-    // while `name` differs, ensuring exact HeaderName verification rejects false positives.
     let mut ws = HeaderWorkspace::empty(DEFAULT_HEADER_CAPACITY);
     ws.insert(
         HeaderName::from_static("x-decoy"),

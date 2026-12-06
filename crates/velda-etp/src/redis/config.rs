@@ -1,16 +1,3 @@
-//! Redis ETP configuration parser (`RedisEtpConfig`) supporting explicit `standalone` and
-//! `cluster` topologies.
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::Redis)
-//!         │
-//!         ├─► entry.validate() + resolve_endpoint() ──► primary (host, port)
-//!         ├─► parse mode: "standalone" (default) | "cluster"
-//!         │     ├─ Standalone ──► accepts db >= 0, uses host:port
-//!         │     └─ Cluster    ──► rejects db > 0, collects seed_nodes (defaults to host:port)
-//!         └─► Ok(RedisEtpConfig)
-//! ```
-
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
@@ -19,7 +6,6 @@ use crate::config::{
 use crate::connect::{EtpTlsConfig, EtpTransportSecurity};
 use crate::error::EtpError;
 
-/// Explicit Redis topology branch selected by `settings.mode` in `etp.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RedisMode {
@@ -28,7 +14,6 @@ pub enum RedisMode {
     Cluster,
 }
 
-/// Tailored configuration for a Redis external third-party pool (`standalone` or `cluster`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RedisEtpConfig {
     pub id: String,
@@ -45,7 +30,6 @@ pub struct RedisEtpConfig {
 }
 
 impl RedisEtpConfig {
-    /// Parses a [`RedisEtpConfig`] from a validated [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         if entry.kind != EtpKind::Redis {
             return Err(EtpError::KindMismatch {

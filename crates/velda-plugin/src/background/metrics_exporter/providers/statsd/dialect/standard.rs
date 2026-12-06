@@ -1,52 +1,25 @@
-//! Classic Etsy / Graphite StatsD Wire Formatter with Dot-Notation Skeletons (`statsd_exporter::dialect::standard`).
-//!
-//! Pre-bakes all hierarchical dot-paths for 36 pipeline slots, eliminating dynamic string formatting
-//! and streaming directly to MTU packet buffers via single-pass serialization.
-//!
-//! # Microarchitecture: Pre-baked Dot-Paths & Direct-to-Packet Pass
-//!
-//! ```text
-//! ╔══════════════════════════════════════════════════════════════════════════════════════════════════╗
-//! ║                  STANDARD STATSD: PRE-BAKED DOT PATHS & DIRECT-TO-PACKET PASS                    ║
-//! ╚══════════════════════════════════════════════════════════════════════════════════════════════════╝
-//!
-//!  [Initialization: StandardTemplate::new(prefix)]
-//!  Pre-bakes 563 static metric lines:
-//!  ├── Global & Pool Skeletons:  head: b"velda.connections.total:" | tail: b"|c\n"
-//!  └── 36 Pipeline Skeletons:    head: b"velda.requests.total.http1.http1.buffered.completed:"
-//!                                tail: b"|c\n"
-//!
-//!  [Runtime: format_snapshot() — 10,022 CPU Cycles (~4.0 µs, 0 Heap Allocations)]
-//!  Direct-to-Packet Write (Zero Double Copy, Zero String Splitting):
-//!  1. Check MTU capacity: if remaining < head.len() + 21 + tail.len() -> emit packet callback
-//!  2. packet_buffer.extend_from_slice(head);
-//!  3. fast_write_u64_slice(packet_buffer, counter_value); ──► SIMD Itoa (3-7 cycles)
-//!  4. packet_buffer.extend_from_slice(tail);
-//! ```
-
 use velda_core::lut::{InternalStatus, PipeKind};
 use velda_observability::{MetricsSnapshot, PipelineSnapshot};
 
 use super::StatsdBatchWriter;
 
-/// Pre-baked dot-path metric heads for a single pipeline slot.
 #[derive(Clone)]
-pub struct StandardSlotSkeleton {
-    pub status_heads: Box<[Box<[u8]>]>,
-    pub active_streams_head: Box<[u8]>,
-    pub bytes_rx_head: Box<[u8]>,
-    pub bytes_tx_head: Box<[u8]>,
-    pub dur_1ms_head: Box<[u8]>,
-    pub dur_5ms_head: Box<[u8]>,
-    pub dur_10ms_head: Box<[u8]>,
-    pub dur_50ms_head: Box<[u8]>,
-    pub dur_250ms_head: Box<[u8]>,
-    pub dur_1000ms_head: Box<[u8]>,
-    pub dur_inf_head: Box<[u8]>,
+struct StandardSlotSkeleton {
+    status_heads: Box<[Box<[u8]>]>,
+    active_streams_head: Box<[u8]>,
+    bytes_rx_head: Box<[u8]>,
+    bytes_tx_head: Box<[u8]>,
+    dur_1ms_head: Box<[u8]>,
+    dur_5ms_head: Box<[u8]>,
+    dur_10ms_head: Box<[u8]>,
+    dur_50ms_head: Box<[u8]>,
+    dur_250ms_head: Box<[u8]>,
+    dur_1000ms_head: Box<[u8]>,
+    dur_inf_head: Box<[u8]>,
 }
 
 impl StandardSlotSkeleton {
-    pub fn new(prefix: &str, pipe: PipeKind) -> Self {
+    fn new(prefix: &str, pipe: PipeKind) -> Self {
         let pfx = prefix.trim();
         let d = pipe.downstream_protocol().as_str();
         let u = pipe.upstream_protocol().as_str();
@@ -99,45 +72,39 @@ impl StandardSlotSkeleton {
     }
 }
 
-/// Pre-baked Standard StatsD Template for dot-notation serialization.
 #[derive(Clone)]
-pub struct StandardTemplate {
-    // 1. Global Metrics Heads
-    pub conn_total_head: Box<[u8]>,
-    pub conn_active_head: Box<[u8]>,
-    pub conn_rejected_head: Box<[u8]>,
-    pub tls_handshakes_total_head: Box<[u8]>,
-    pub tls_handshake_errors_head: Box<[u8]>,
-    pub h2_rst_stream_total_head: Box<[u8]>,
-    pub config_reloads_total_head: Box<[u8]>,
-    pub config_reload_errors_head: Box<[u8]>,
+pub(super) struct StandardTemplate {
+    conn_total_head: Box<[u8]>,
+    conn_active_head: Box<[u8]>,
+    conn_rejected_head: Box<[u8]>,
+    tls_handshakes_total_head: Box<[u8]>,
+    tls_handshake_errors_head: Box<[u8]>,
+    h2_rst_stream_total_head: Box<[u8]>,
+    config_reloads_total_head: Box<[u8]>,
+    config_reload_errors_head: Box<[u8]>,
 
-    // 2. Pool Metrics Heads
-    pub pool_containers_total_head: Box<[u8]>,
-    pub pool_conn_idle_head: Box<[u8]>,
-    pub pool_conn_leased_head: Box<[u8]>,
-    pub pool_conn_multiplexed_head: Box<[u8]>,
-    pub pool_mux_active_streams_head: Box<[u8]>,
-    pub pool_lease_hits_total_head: Box<[u8]>,
-    pub pool_lease_misses_total_head: Box<[u8]>,
-    pub pool_lease_timeouts_total_head: Box<[u8]>,
-    pub pool_lease_releases_total_head: Box<[u8]>,
-    pub pool_conn_created_total_head: Box<[u8]>,
+    pool_containers_total_head: Box<[u8]>,
+    pool_conn_idle_head: Box<[u8]>,
+    pool_conn_leased_head: Box<[u8]>,
+    pool_conn_multiplexed_head: Box<[u8]>,
+    pool_mux_active_streams_head: Box<[u8]>,
+    pool_lease_hits_total_head: Box<[u8]>,
+    pool_lease_misses_total_head: Box<[u8]>,
+    pool_lease_timeouts_total_head: Box<[u8]>,
+    pool_lease_releases_total_head: Box<[u8]>,
+    pool_conn_created_total_head: Box<[u8]>,
 
-    // Pool Evictions (Dot paths: prefix.pool.evictions.<reason>:)
-    pub eviction_idle_head: Box<[u8]>,
-    pub eviction_lifetime_head: Box<[u8]>,
-    pub eviction_goaway_head: Box<[u8]>,
-    pub eviction_unhealthy_head: Box<[u8]>,
-    pub eviction_capacity_head: Box<[u8]>,
+    eviction_idle_head: Box<[u8]>,
+    eviction_lifetime_head: Box<[u8]>,
+    eviction_goaway_head: Box<[u8]>,
+    eviction_unhealthy_head: Box<[u8]>,
+    eviction_capacity_head: Box<[u8]>,
 
-    // 36 Pipeline Slots Skeletons
-    pub slots: Box<[StandardSlotSkeleton; 64]>,
+    slots: Box<[StandardSlotSkeleton; 64]>,
 }
 
 impl StandardTemplate {
-    /// Pre-bakes all skeletons with the declared metric prefix.
-    pub fn new(prefix: &str) -> Self {
+    pub(super) fn new(prefix: &str) -> Self {
         let pfx = prefix.trim();
 
         let mut slots_vec = Vec::with_capacity(PipeKind::COUNT);
@@ -226,14 +193,12 @@ impl StandardTemplate {
         }
     }
 
-    /// Formats all metrics from a [`MetricsSnapshot`] directly into the batch writer.
     #[inline(always)]
-    pub fn format_with_writer<F: FnMut(&[u8])>(
+    pub(super) fn format_with_writer<F: FnMut(&[u8])>(
         &self,
         snapshot: &MetricsSnapshot,
         writer: &mut StatsdBatchWriter<'_, F>,
     ) {
-        // 1. Global Metrics
         writer.append_metric_u64(
             &self.conn_total_head,
             snapshot.global.connections_total,
@@ -275,7 +240,6 @@ impl StandardTemplate {
             b"|c\n",
         );
 
-        // 2. Pool Metrics
         writer.append_metric_u64(
             &self.pool_containers_total_head,
             snapshot.pool.pool_containers_total,
@@ -327,7 +291,6 @@ impl StandardTemplate {
             b"|c\n",
         );
 
-        // Pool Evictions
         writer.append_metric_u64(
             &self.eviction_idle_head,
             snapshot.pool.evictions_idle_timeout,
@@ -354,7 +317,6 @@ impl StandardTemplate {
             b"|c\n",
         );
 
-        // 3. Pipeline Metrics (36 Slots)
         for p in &snapshot.pipelines {
             self.format_slot(p, writer);
         }
@@ -387,19 +349,5 @@ impl StandardTemplate {
             writer.append_metric_u64(&slot.dur_1000ms_head, p.duration_le_1000ms, b"|c\n");
             writer.append_metric_u64(&slot.dur_inf_head, p.duration_gt_1000ms, b"|c\n");
         }
-    }
-
-    /// Serializes snapshot directly into MTU packets with callback.
-    pub fn format<F: FnMut(&[u8])>(
-        &self,
-        snapshot: &MetricsSnapshot,
-        packet_buf: &mut Vec<u8>,
-        max_packet_size: usize,
-        on_packet: F,
-    ) -> (usize, usize) {
-        let mut writer = StatsdBatchWriter::new(packet_buf, max_packet_size, on_packet);
-        self.format_with_writer(snapshot, &mut writer);
-        writer.flush();
-        (writer.packets_emitted(), writer.metrics_emitted())
     }
 }

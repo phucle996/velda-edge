@@ -1,13 +1,3 @@
-//! Valkey RESP2 pipelined `HINCRBY` client (`client.rs`) supporting `standalone` and
-//! `cluster` (`CRC16` + `-MOVED` / `-ASK`) topologies without Lua scripts.
-//!
-//! ```text
-//!   flush_deltas(&etp, key, deltas)
-//!     ├─► !is_cluster() ──► etp.acquire() ──► codec::send_hincrby_on_lease()
-//!     └─►  is_cluster() ──► crc16_slot(key) -> etp.acquire_for_slot(slot)
-//!                             └─ -MOVED / -ASK ──► report_moved() / ASKING & retry
-//! ```
-
 use std::sync::Arc;
 
 use velda_etp::EtpError;
@@ -17,8 +7,7 @@ use super::codec::{BatchReplyOutcome, encode_hincrby_batch, send_hincrby_on_leas
 
 const MAX_CLUSTER_REDIRECTS: usize = 2;
 
-/// Pushes account credit deltas to Valkey via pipelined `HINCRBY` and returns consumed totals.
-pub async fn flush_deltas(
+pub(super) async fn flush_deltas(
     etp: &Arc<ValkeyEtp>,
     key: &str,
     deltas: &[(u64, i64)],

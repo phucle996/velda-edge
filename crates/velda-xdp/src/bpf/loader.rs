@@ -1,11 +1,3 @@
-//! # XDP Program Loader & Interface Attachment
-//!
-//! Owns attaching and detaching XDP programs to network interfaces according to
-//! the requested [`XdpAttachMode`]:
-//! - `Skb`: `XDP_FLAGS_SKB_MODE`
-//! - `Drv`: `XDP_FLAGS_DRV_MODE`
-//! - `Hw`: `XDP_FLAGS_HW_MODE`
-
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::config::XdpAttachMode;
@@ -14,7 +6,6 @@ use crate::ffi::{
     XDP_FLAGS_DRV_MODE, XDP_FLAGS_HW_MODE, XDP_FLAGS_SKB_MODE, XDP_FLAGS_UPDATE_IF_NOEXIST,
 };
 
-/// RAII handle managing an active XDP program attached to a network interface.
 #[derive(Debug)]
 pub struct XdpProgramAttachment {
     interface: String,
@@ -25,7 +16,6 @@ pub struct XdpProgramAttachment {
 }
 
 impl XdpProgramAttachment {
-    /// Creates a new attachment record.
     pub fn new(
         interface: impl Into<String>,
         ifindex: u32,
@@ -41,37 +31,31 @@ impl XdpProgramAttachment {
         }
     }
 
-    /// Interface name.
     #[inline]
     pub fn interface(&self) -> &str {
         &self.interface
     }
 
-    /// Interface index (`ifindex`).
     #[inline]
     pub fn ifindex(&self) -> u32 {
         self.ifindex
     }
 
-    /// Attachment mode.
     #[inline]
     pub fn mode(&self) -> XdpAttachMode {
         self.mode
     }
 
-    /// Program file descriptor.
     #[inline]
     pub fn prog_fd(&self) -> i32 {
         self.prog_fd
     }
 
-    /// Returns `true` if this attachment is currently active.
     #[inline]
     pub fn is_active(&self) -> bool {
         self.active.load(Ordering::Acquire)
     }
 
-    /// Explicitly detaches the XDP program.
     pub fn detach(&self) -> Result<()> {
         if self.active.swap(false, Ordering::AcqRel) {
             detach_xdp_program(self.ifindex, self.mode)?;
@@ -86,7 +70,6 @@ impl Drop for XdpProgramAttachment {
     }
 }
 
-/// Computes the netlink XDP flags corresponding to the given [`XdpAttachMode`].
 pub fn xdp_attach_flags(mode: XdpAttachMode) -> u32 {
     let mode_flag = match mode {
         XdpAttachMode::Skb => XDP_FLAGS_SKB_MODE,
@@ -96,7 +79,6 @@ pub fn xdp_attach_flags(mode: XdpAttachMode) -> u32 {
     mode_flag | XDP_FLAGS_UPDATE_IF_NOEXIST
 }
 
-/// Attaches an XDP program FD to the specified network interface using netlink/kernel API.
 pub fn attach_xdp_program(
     interface: &str,
     ifindex: u32,
@@ -111,8 +93,6 @@ pub fn attach_xdp_program(
         });
     }
 
-    // In a live Linux environment with root/CAP_NET_ADMIN, this sends an RTM_SETLINK
-    // netlink message with IFLA_XDP_FD = prog_fd and IFLA_XDP_FLAGS = xdp_attach_flags(mode).
     tracing::info!(
         interface = %interface,
         ifindex = ifindex,
@@ -124,7 +104,6 @@ pub fn attach_xdp_program(
     Ok(XdpProgramAttachment::new(interface, ifindex, mode, prog_fd))
 }
 
-/// Detaches any active XDP program from the specified network interface.
 pub fn detach_xdp_program(ifindex: u32, mode: XdpAttachMode) -> Result<()> {
     tracing::info!(
         ifindex = ifindex,

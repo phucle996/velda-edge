@@ -1,11 +1,3 @@
-//! AWS DynamoDB SigV4 `UpdateItem` (`ADD remaining :-batch` + overshoot `ADD remaining :refund`)
-//! micro-quota lease on dedicated table `velda_openai_token_quota` (`client.rs`).
-//!
-//! ```text
-//!   flush_batch(&etp, slots, batch, batch_i64)
-//!     └──► UpdateItem(ADD #r :-batch, ALL_NEW) -> refund if after < 0 -> update UsageSlot
-//! ```
-
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -60,7 +52,6 @@ pub(crate) async fn flush_batch(
     let now_len = fast_write_u64_slice(&mut now_buf, now_unix);
     let now_bytes = &now_buf[..now_len];
 
-    // Pre-bake the invariant UpdateItem suffix (`:d = -batch`, `:u = now`, `ReturnValues = ALL_NEW`) once per batch.
     let mut decr_tail = Vec::with_capacity(64 + DDB_DECR_TAIL_PRE.len() + DDB_DECR_TAIL_POST.len());
     {
         let mut tw = BakedWire::new(&mut decr_tail);
@@ -210,7 +201,7 @@ mod tests {
     use crate::post_response::openai_token_quota::scanner::TokenUsage;
 
     #[tokio::test]
-    async fn test_dynamodb_quota_auto_create_table_and_overshoot_refund() {
+    async fn flush_dynamodb() {
         init_clock();
         let arena = Arc::new(SharedUsageArena::new(64, 0, 10));
         let usage = TokenUsage {
@@ -258,7 +249,6 @@ mod tests {
                             cr.store(true, Ordering::Release);
                             ("200 OK", r#"{"TableDescription":{"TableStatus":"ACTIVE"}}"#)
                         } else if req.contains("\"-50\"") {
-                            // 30 remaining -> -20 after subtracting 50
                             ("200 OK", r#"{"Attributes":{"remaining":{"N":"-20"}}}"#)
                         } else if req.contains("\"20\"") {
                             rf.store(true, Ordering::Release);

@@ -1,16 +1,9 @@
-//! Text & Common Log Format (CLF) Serialization (`kafka_log_shipper::format::text`).
-//!
-//! Emits uniform single-line text access logs across all protocols using canonical
-//! `internal_status` (`snake_case`).
-
 use velda_core::lut::decimal::{DIGIT_PAIRS, fast_write_u64};
 use velda_core::lut::ip::{fast_write_ip, fast_write_ipv4};
 use velda_observability::TelemetryRecord;
 
-/// Formats an exact 20-character ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) into ASCII bytes
-/// directly into `buf` using Howard Hinnant's branchless integer date algorithm and 2-digit decimal LUT.
 #[inline(always)]
-pub fn fast_write_iso8601_utc(buf: &mut Vec<u8>, ts: u32) {
+fn fast_write_iso8601_utc(buf: &mut Vec<u8>, ts: u32) {
     let sec = (ts % 60) as u8;
     let min = ((ts / 60) % 60) as u8;
     let hour = ((ts / 3600) % 24) as u8;
@@ -39,6 +32,7 @@ pub fn fast_write_iso8601_utc(buf: &mut Vec<u8>, ts: u32) {
     let s_idx = (sec as usize) * 2;
 
     let mut out = [0u8; 20];
+    // SAFETY: All indices are 2 * (0..=99) < DIGIT_PAIRS.len() (200), so p.add(idx + 1) is in bounds.
     unsafe {
         let p = DIGIT_PAIRS.as_ptr();
         out[0] = *p.add(y1_idx);
@@ -77,8 +71,7 @@ const TEXT_BYTES_TX: &[u8] = b" bytes_tx=";
 const TEXT_UA: &[u8] = b" ua=\"";
 const TEXT_INTERNAL_STATUS: &[u8] = b"\" internal_status=";
 
-/// Formats an individual [`TelemetryRecord`] into a uniform single-line text representation.
-pub fn format_single_record_text(rec: &TelemetryRecord, out: &mut Vec<u8>) {
+pub(super) fn format_single_record_text(rec: &TelemetryRecord, out: &mut Vec<u8>) {
     fast_write_ip(out, rec.peer_ip);
     out.extend_from_slice(TEXT_OPEN_BRACKET);
     fast_write_iso8601_utc(out, (rec.ingress_time_nanos / 1_000_000_000) as u32);
@@ -132,42 +125,37 @@ mod tests {
     use velda_core::{HttpMethod, InternalStatus, PipeKind, UaFamily, UaOs};
 
     #[test]
-    fn test_format_single_record_text_http() {
-        let mut rec = TelemetryRecord::zeroed();
-        rec.ingress_time_nanos = 1_700_000_000_000_000_000;
-        rec.request_id = 99;
-        rec.duration_ns = 250_000;
-        rec.peer_ip = 0x0000_0000_0000_0000_0000_FFFF_7F00_0001; // 127.0.0.1
-        rec.pipe = PipeKind::BufferedH1H1;
-        rec.method = HttpMethod::Get;
-        rec.internal_status = InternalStatus::Completed;
-        rec.ua_family = UaFamily::Curl;
-        rec.ua_os = UaOs::Linux;
-        rec.set_url("/index.html");
+    fn format_text() {
+        let mut http = TelemetryRecord::zeroed();
+        http.ingress_time_nanos = 1_700_000_000_000_000_000;
+        http.request_id = 99;
+        http.duration_ns = 250_000;
+        http.peer_ip = 0x0000_0000_0000_0000_0000_FFFF_7F00_0001;
+        http.pipe = PipeKind::BufferedH1H1;
+        http.method = HttpMethod::Get;
+        http.internal_status = InternalStatus::Completed;
+        http.ua_family = UaFamily::Curl;
+        http.ua_os = UaOs::Linux;
+        http.set_url("/index.html");
 
         let mut out = Vec::new();
-        format_single_record_text(&rec, &mut out);
-
+        format_single_record_text(&http, &mut out);
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("127.0.0.1"));
         assert!(s.contains("\"GET /index.html http/1.1\" "));
         assert!(s.contains("internal_status=completed"));
         assert!(s.contains("duration_ns=250000"));
-    }
 
-    #[test]
-    fn test_format_single_record_text_grpc() {
-        let mut rec = TelemetryRecord::zeroed();
-        rec.ingress_time_nanos = 1_700_000_000_000_000_000;
-        rec.peer_ip = 0x0000_0000_0000_0000_0000_FFFF_7F00_0001;
-        rec.pipe = PipeKind::BufferedGrpcTcpTcp;
-        rec.method = HttpMethod::Post;
-        rec.internal_status = InternalStatus::RateLimited;
-        rec.set_url("/package.Service/Method");
+        let mut grpc = TelemetryRecord::zeroed();
+        grpc.ingress_time_nanos = 1_700_000_000_000_000_000;
+        grpc.peer_ip = 0x0000_0000_0000_0000_0000_FFFF_7F00_0001;
+        grpc.pipe = PipeKind::BufferedGrpcTcpTcp;
+        grpc.method = HttpMethod::Post;
+        grpc.internal_status = InternalStatus::RateLimited;
+        grpc.set_url("/package.Service/Method");
 
         let mut out = Vec::new();
-        format_single_record_text(&rec, &mut out);
-
+        format_single_record_text(&grpc, &mut out);
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("\"POST /package.Service/Method grpc/tcp\" "));
         assert!(s.contains("internal_status=rate_limited"));

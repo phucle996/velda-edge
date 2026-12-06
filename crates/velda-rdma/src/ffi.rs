@@ -1,26 +1,6 @@
-//! Foreign Function Interface (FFI) bindings for Linux Verbs API (`libibverbs.so.1`).
-//!
-//! ### Zero-Linker-Failure Mechanism (Dynamic Runtime dlopen)
-//! 1. **Traditional Linker Fragility**: Linking `-libverbs` statically or directly at build time causes
-//!    instant linker failures (`cannot find -libverbs`) on developer machines, Docker containers, and CI
-//!    runners lacking `libibverbs-dev` headers or packages.
-//! 2. **Dynamic Runtime Resolution (`dlopen`)**:
-//!    - On startup, the module dynamically probes `libibverbs.so.1` followed by `libibverbs.so`.
-//!    - If found, function symbols (`ibv_open_device`, `ibv_alloc_pd`, `ibv_reg_mr`, `ibv_create_cq`,
-//!      `ibv_create_qp`, `ibv_poll_cq`) are resolved and bound into the static [`IbvLib`] dispatch table.
-//!    - If absent or if physical RDMA devices do not exist, the transport engine transparently falls
-//!      back to pure-Rust software simulation ([`crate::mock::MockChannel`]), allowing the entire monorepo
-//!      workspace to build, compile, and test cleanly anywhere without hardware constraints.
-//! 3. **Memory Safety**: Raw C pointers (`*mut ibv_*`) are strictly encapsulated within RAII wrappers
-//!    inside the `verbs/` subsystem, guaranteeing safe deallocation on drop.
-
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_void};
 use std::sync::OnceLock;
-
-// -----------------------------------------------------------------------------
-// Constants
-// -----------------------------------------------------------------------------
 
 pub const IBV_ACCESS_LOCAL_WRITE: u32 = 1;
 pub const IBV_ACCESS_REMOTE_WRITE: u32 = 1 << 1;
@@ -29,9 +9,9 @@ pub const IBV_ACCESS_REMOTE_ATOMIC: u32 = 1 << 3;
 pub const IBV_ACCESS_MW_BIND: u32 = 1 << 4;
 pub const IBV_ACCESS_ZERO_BASED: u32 = 1 << 5;
 
-pub const IBV_QPT_RC: u32 = 2; // Reliable Connected
-pub const IBV_QPT_UC: u32 = 3; // Unreliable Connected
-pub const IBV_QPT_UD: u32 = 4; // Unreliable Datagram
+pub const IBV_QPT_RC: u32 = 2;
+pub const IBV_QPT_UC: u32 = 3;
+pub const IBV_QPT_UD: u32 = 4;
 
 pub const IBV_QPS_RESET: u32 = 0;
 pub const IBV_QPS_INIT: u32 = 1;
@@ -83,10 +63,6 @@ pub const IBV_WC_WITH_IMM: u32 = 1 << 1;
 pub const IBV_MTU_1024: u32 = 3;
 pub const IBV_MTU_2048: u32 = 4;
 pub const IBV_MTU_4096: u32 = 5;
-
-// -----------------------------------------------------------------------------
-// C Struct Layouts
-// -----------------------------------------------------------------------------
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
@@ -194,63 +170,52 @@ pub struct ibv_context {
     pub num_comp_vectors: c_int,
 }
 
-/// Dispatches a Send WR directly through device-specific hardware operations on `context->ops`.
-///
 /// # Safety
-///
-/// Caller must ensure `qp` is a valid pointer to an initialized `ibv_qp` and `wr` points to
-/// a valid linked list of `ibv_send_wr`.
+/// `qp`, its context, and `wr` (including SGE pointers) must be valid for the duration of the call.
 #[inline(always)]
 pub unsafe fn ibv_post_send(
     qp: *mut ibv_qp,
     wr: *mut ibv_send_wr,
     bad_wr: *mut *mut ibv_send_wr,
 ) -> c_int {
+    // SAFETY: Caller guarantees qp, its context, and wr chain are valid for the FFI call.
     unsafe {
         let ctx = (*qp).context;
         ((*ctx).ops.post_send)(qp, wr, bad_wr)
     }
 }
 
-/// Dispatches a Receive WR directly through device-specific hardware operations on `context->ops`.
-///
 /// # Safety
-///
-/// Caller must ensure `qp` is a valid pointer to an initialized `ibv_qp` and `wr` points to
-/// a valid linked list of `ibv_recv_wr`.
+/// `qp`, its context, and `wr` (including SGE pointers) must be valid for the duration of the call.
 #[inline(always)]
 pub unsafe fn ibv_post_recv(
     qp: *mut ibv_qp,
     wr: *mut ibv_recv_wr,
     bad_wr: *mut *mut ibv_recv_wr,
 ) -> c_int {
+    // SAFETY: Caller guarantees qp, its context, and wr chain are valid for the FFI call.
     unsafe {
         let ctx = (*qp).context;
         ((*ctx).ops.post_recv)(qp, wr, bad_wr)
     }
 }
 
-/// Harvests Work Completions directly through device-specific hardware operations on `context->ops`.
-///
 /// # Safety
-///
-/// Caller must ensure `cq` is a valid pointer to an initialized `ibv_cq` and `wc` points to
-/// a buffer capable of holding at least `num_entries` items.
+/// `cq` must be valid and `wc` must point to at least `num_entries` writable entries.
 #[inline(always)]
 pub unsafe fn ibv_poll_cq(cq: *mut ibv_cq, num_entries: c_int, wc: *mut ibv_wc) -> c_int {
+    // SAFETY: Caller guarantees cq is valid and wc points to at least num_entries elements.
     unsafe {
         let ctx = (*cq).context;
         ((*ctx).ops.poll_cq)(cq, num_entries, wc)
     }
 }
 
-/// Arms Completion Queue interrupts directly through device-specific hardware operations on `context->ops`.
-///
 /// # Safety
-///
-/// Caller must ensure `cq` is a valid pointer to an initialized `ibv_cq`.
+/// `cq` and its parent context must be valid.
 #[inline(always)]
 pub unsafe fn ibv_req_notify_cq(cq: *mut ibv_cq, solicited_only: c_int) -> c_int {
+    // SAFETY: Caller guarantees cq and its context are valid for the FFI call.
     unsafe {
         let ctx = (*cq).context;
         ((*ctx).ops.req_notify_cq)(cq, solicited_only)
@@ -414,10 +379,6 @@ pub struct ibv_port_attr {
     pub link_layer: u8,
 }
 
-// -----------------------------------------------------------------------------
-// Dynamic Loader Table
-// -----------------------------------------------------------------------------
-
 pub struct IbvLib {
     _handle: *mut c_void,
     pub get_device_list: unsafe extern "C" fn(num_devices: *mut c_int) -> *mut *mut ibv_device,
@@ -469,13 +430,13 @@ pub struct IbvLib {
     ) -> c_int,
 }
 
-// Safety: IbvLib holds immutable C function pointers that are safe to share across threads.
+// SAFETY: IbvLib holds immutable C function pointers and a process-lived dlopen handle.
 unsafe impl Send for IbvLib {}
+// SAFETY: IbvLib holds immutable C function pointers and a process-lived dlopen handle.
 unsafe impl Sync for IbvLib {}
 
 static IBV_INSTANCE: OnceLock<Option<IbvLib>> = OnceLock::new();
 
-/// Attempts to dynamically load `libibverbs.so.1` or `libibverbs.so` and resolve all required symbols.
 pub fn get_ibv_lib() -> Option<&'static IbvLib> {
     IBV_INSTANCE
         .get_or_init(|| {
@@ -484,6 +445,7 @@ pub fn get_ibv_lib() -> Option<&'static IbvLib> {
 
             for name in lib_names {
                 let c_name = CString::new(name).ok()?;
+                // SAFETY: c_name is a valid NUL-terminated C string.
                 handle =
                     unsafe { libc::dlopen(c_name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
                 if !handle.is_null() {
@@ -497,6 +459,8 @@ pub fn get_ibv_lib() -> Option<&'static IbvLib> {
                 return None;
             }
 
+            // SAFETY: handle is a valid non-null dlopen handle for libibverbs; every symbol
+            // matches the libibverbs ABI signature and handle stays loaded for process lifetime.
             unsafe {
                 macro_rules! sym {
                     ($name:expr, $ty:ty) => {{
@@ -597,14 +561,10 @@ pub fn get_ibv_lib() -> Option<&'static IbvLib> {
         .as_ref()
 }
 
-/// Helper to convert a raw C string to a Rust String.
-///
-/// # Safety
-///
-/// Caller must ensure that `ptr` is either null or points to a valid, null-terminated C string.
-pub unsafe fn c_str_to_string(ptr: *const c_char) -> String {
+pub(crate) unsafe fn c_str_to_string(ptr: *const c_char) -> String {
     if ptr.is_null() {
         return String::new();
     }
+    // SAFETY: Caller guarantees non-null ptr points to a valid NUL-terminated C string.
     unsafe { CStr::from_ptr(ptr).to_string_lossy().into_owned() }
 }

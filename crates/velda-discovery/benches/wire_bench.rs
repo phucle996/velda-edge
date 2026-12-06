@@ -1,12 +1,3 @@
-//! RFC 1035 Binary DNS Wire Protocol Benchmark Suite for velda-discovery.
-//!
-//! Stages:
-//! 1. RFC 1035 Query Serialization Latency (Short vs Multi-level vs Deep FQDN)
-//! 2. RFC 1035 Response Parsing Scaling (1, 4, 16, 64 A Records)
-//! 3. Dual-Stack Parsing Overhead: IPv4 (Type A) vs IPv6 (Type AAAA)
-//! 4. DNS Name Compression Pointer (0xC0) Resolution Efficiency
-//! 5. Malformed & Adversarial Packet Defense Latency (Loops, Truncation, Mismatch)
-
 mod common;
 
 use std::net::IpAddr;
@@ -17,10 +8,6 @@ use velda_discovery::{build_query_packet, parse_response_packet};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator::new();
-
-// ============================================================================
-// Stage 1: RFC 1035 Query Serialization Latency
-// ============================================================================
 
 fn bench_query_serialization() {
     println!("### 1. RFC 1035 Query Packet Serialization Latency & Allocations\n");
@@ -73,10 +60,6 @@ fn bench_query_serialization() {
     println!();
 }
 
-// ============================================================================
-// Stage 2: RFC 1035 Response Parsing Scaling
-// ============================================================================
-
 fn bench_response_parsing_scaling() {
     println!("### 2. RFC 1035 Response Parsing Scaling (1, 4, 16, 64 A Records)\n");
     println!(
@@ -128,10 +111,6 @@ fn bench_response_parsing_scaling() {
     println!();
 }
 
-// ============================================================================
-// Stage 3: Dual-Stack Parsing Overhead: IPv4 vs IPv6
-// ============================================================================
-
 fn bench_dual_stack_parsing_overhead() {
     println!("### 3. Dual-Stack Parsing Overhead: IPv4 (Type A) vs IPv6 (Type AAAA)\n");
     println!(
@@ -151,7 +130,6 @@ fn bench_dual_stack_parsing_overhead() {
     let pkt_v4 = build_mock_dns_response(0x1001, host, &v4_ips, true);
     let pkt_v6 = build_mock_dns_response(0x1002, host, &v6_ips, true);
 
-    // 1. IPv4 (Type A)
     let start_v4 = Instant::now();
     for _ in 0..iters {
         let res = parse_response_packet(0x1001, host, &pkt_v4);
@@ -159,7 +137,6 @@ fn bench_dual_stack_parsing_overhead() {
     }
     let elapsed_v4 = start_v4.elapsed();
 
-    // 2. IPv6 (Type AAAA)
     let start_v6 = Instant::now();
     for _ in 0..iters {
         let res = parse_response_packet(0x1002, host, &pkt_v6);
@@ -195,10 +172,6 @@ fn bench_dual_stack_parsing_overhead() {
     println!();
 }
 
-// ============================================================================
-// Stage 4: DNS Name Compression Pointer Resolution Efficiency
-// ============================================================================
-
 fn bench_compression_pointer_efficiency() {
     println!("### 4. DNS Name Compression Pointer (0xC0) Resolution Efficiency\n");
     println!(
@@ -214,7 +187,6 @@ fn bench_compression_pointer_efficiency() {
     let pkt_compressed = build_mock_dns_response(0x2001, host, &ips, true);
     let pkt_uncompressed = build_mock_dns_response(0x2002, host, &ips, false);
 
-    // Compressed (0xC00C pointer)
     let start_comp = Instant::now();
     for _ in 0..iters {
         let res = parse_response_packet(0x2001, host, &pkt_compressed);
@@ -222,7 +194,6 @@ fn bench_compression_pointer_efficiency() {
     }
     let elapsed_comp = start_comp.elapsed();
 
-    // Uncompressed (Repeated labels on every record)
     let start_uncomp = Instant::now();
     for _ in 0..iters {
         let res = parse_response_packet(0x2002, host, &pkt_uncompressed);
@@ -262,10 +233,6 @@ fn bench_compression_pointer_efficiency() {
     println!();
 }
 
-// ============================================================================
-// Stage 5: Malformed & Adversarial Packet Defense Latency
-// ============================================================================
-
 fn bench_malformed_packet_defense() {
     println!("### 5. Malformed & Adversarial Packet Defense Latency\n");
     println!("> Benchmarking fast-fail and zero-panic defenses against corrupt wire payloads...\n");
@@ -273,33 +240,27 @@ fn bench_malformed_packet_defense() {
     let iters = 500_000;
     let host = "safe.velda.internal";
 
-    // 1. Truncated header (< 12 bytes)
     let corrupt_header = vec![0x12, 0x34, 0x81, 0x80];
 
-    // 2. ID mismatch
     let mut mismatch_id =
         build_mock_dns_response(0x9999, host, &["1.1.1.1".parse().unwrap()], true);
     mismatch_id[0] = 0xAA;
 
-    // 3. QR bit = 0 (Not a response)
     let mut not_response =
         build_mock_dns_response(0x1234, host, &["1.1.1.1".parse().unwrap()], true);
-    not_response[2] = 0x01; // QR=0
+    not_response[2] = 0x01;
 
-    // 4. NXDOMAIN (RCODE = 3)
     let mut nxdomain = build_mock_dns_response(0x1234, host, &[], true);
     nxdomain[3] = (nxdomain[3] & 0xF0) | 0x03;
 
-    // 5. Corrupted Label Length (Exceeds buffer)
     let mut corrupt_label =
         build_mock_dns_response(0x1234, host, &["1.1.1.1".parse().unwrap()], true);
-    corrupt_label[12] = 250; // Label claims 250 bytes in question section
+    corrupt_label[12] = 250;
 
-    // 6. Overflow RDLENGTH (Claims 5000 bytes answer data)
     let mut overflow_rdlength =
         build_mock_dns_response(0x1234, host, &["1.1.1.1".parse().unwrap()], true);
     let len = overflow_rdlength.len();
-    overflow_rdlength[len - 6] = 0x13; // 0x1388 = 5000 bytes
+    overflow_rdlength[len - 6] = 0x13;
     overflow_rdlength[len - 5] = 0x88;
 
     let scenarios = [

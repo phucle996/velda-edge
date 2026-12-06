@@ -1,8 +1,3 @@
-//! Layer 7 HTTP/3 to HTTP/2 Server-Stream Pipeline.
-//!
-//! Streams upstream HTTP/2 response frames progressively to downstream HTTP/3 clients
-//! with reactive channel-driven flow-control backpressure.
-
 use std::sync::Arc;
 
 use http::header::{CONTENT_TYPE, HeaderValue};
@@ -14,8 +9,7 @@ use crate::pipeline::PipeOutcome;
 use crate::pipeline::http3::engine::Http3Responder;
 use crate::upstream::Http2Upstream;
 
-/// Serves a server-streaming HTTP/3 downstream request forwarded to an HTTP/2 upstream backend.
-pub async fn serve(
+pub(in crate::pipeline::http3) async fn serve(
     req: &L7Request,
     responder: Http3Responder,
     upstream: &Arc<Http2Upstream>,
@@ -177,7 +171,7 @@ pub async fn serve(
         }
     }
 
-    let bytes_tx = stream_sender.bytes_sent();
+    let bytes_tx = stream_sender.bytes_sent;
     let _ = stream_sender.finish().await;
     PipeOutcome::http(
         req.body.len() as u64,

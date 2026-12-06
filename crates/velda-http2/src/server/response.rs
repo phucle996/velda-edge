@@ -1,8 +1,3 @@
-//! Downstream HTTP/2 Server Response Entity and Multiplexed Stream Responder (RFC 9113).
-//!
-//! Dispatches outgoing HTTP/2 `HEADERS`, `DATA`, `TRAILERS`, and `RST_STREAM` frames directly
-//! from [`HeaderWorkspace`] through the connection driver with zero `HeaderMap` conversions.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -18,7 +13,6 @@ use crate::headers::sanitize_workspace_headers;
 use crate::outcome::Http2Outcome;
 use crate::proto::frame::H2ErrorCode;
 
-/// Responder handle for an active HTTP/2 multiplexed stream.
 #[derive(Debug)]
 pub struct Http2Responder {
     pub(crate) cmd_tx: mpsc::UnboundedSender<ServerCmd>,
@@ -26,9 +20,7 @@ pub struct Http2Responder {
     pub stream_id: u32,
     pub request_id: Option<HeaderValue>,
     pub alt_svc: Option<HeaderValue>,
-    /// Status code of the response sent on this stream (`0` if none sent yet).
     pub last_status: u16,
-    /// Total response body bytes sent on this stream (for single-shot responses).
     pub last_bytes_tx: u64,
 }
 
@@ -58,12 +50,10 @@ impl Http2Responder {
         }
     }
 
-    /// Sends a response using the canonical [`L7Response`] type.
     pub fn send_response(&mut self, response: &L7Response) -> Result<(), Http2Outcome> {
         self.send_parts(response.status, &response.headers, &response.body)
     }
 
-    /// Sends a pre-compiled canonical early error response directly over this HTTP/2 stream.
     #[inline]
     pub fn send_early_error(
         &mut self,
@@ -82,12 +72,10 @@ impl Http2Responder {
             .map_err(|_| Http2Outcome::ConnectionClosed)
     }
 
-    /// Sends a response using an owned [`L7Response`].
     pub fn send_response_owned(&mut self, response: L7Response) -> Result<(), Http2Outcome> {
         self.send_parts(response.status, &response.headers, &response.body)
     }
 
-    /// Sends a response and immediately resets the incoming stream to cancel any pending peer upload.
     pub fn send_response_and_cancel_upload(
         &mut self,
         response: &L7Response,
@@ -95,7 +83,6 @@ impl Http2Responder {
         self.send_internal(response.status, &response.headers, &response.body, true)
     }
 
-    /// Aborts the stream immediately with an HTTP/2 `RST_STREAM` frame.
     #[inline]
     pub fn send_reset(&mut self, code: H2ErrorCode) {
         let _ = self.cmd_tx.send(ServerCmd::ResetStream {
@@ -104,7 +91,6 @@ impl Http2Responder {
         });
     }
 
-    /// Sends an HTTP/2 response given discrete parts.
     pub fn send_parts(
         &mut self,
         status: StatusCode,
@@ -149,7 +135,6 @@ impl Http2Responder {
             .map_err(|_| Http2Outcome::ConnectionClosed)
     }
 
-    /// Sends the response head and returns a progressive stream sender for response chunks.
     pub fn send_stream_response(
         &mut self,
         status: StatusCode,
@@ -183,7 +168,6 @@ impl Http2Responder {
     }
 }
 
-/// Progressive stream sender for transmitting HTTP/2 response `DATA` chunks downstream.
 #[derive(Debug)]
 pub struct Http2StreamSender {
     stream_id: u32,
@@ -196,7 +180,6 @@ pub struct Http2StreamSender {
 }
 
 impl Http2StreamSender {
-    /// Sends a `DATA` chunk downstream with bounded driver queue backpressure.
     pub async fn send_chunk(&mut self, chunk: Bytes) -> Result<(), Http2Outcome> {
         if chunk.is_empty() || self.finished {
             return Ok(());
@@ -220,7 +203,6 @@ impl Http2StreamSender {
         Ok(())
     }
 
-    /// Sends trailing headers directly from [`HeaderWorkspace`] to conclude the stream.
     pub fn send_trailers(&mut self, trailers: HeaderWorkspace) -> Result<(), Http2Outcome> {
         if self.finished {
             return Ok(());
@@ -234,7 +216,6 @@ impl Http2StreamSender {
             .map_err(|_| Http2Outcome::ConnectionClosed)
     }
 
-    /// Explicitly closes the stream by sending an empty `DATA` frame with `END_STREAM`.
     pub fn finish(&mut self) -> Result<(), Http2Outcome> {
         if self.finished {
             return Ok(());
@@ -249,7 +230,6 @@ impl Http2StreamSender {
             .map_err(|_| Http2Outcome::ConnectionClosed)
     }
 
-    /// Explicitly resets the stream with an HTTP/2 error code.
     #[inline]
     pub fn reset(&mut self, code: H2ErrorCode) {
         self.finished = true;

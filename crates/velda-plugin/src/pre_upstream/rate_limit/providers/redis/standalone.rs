@@ -1,9 +1,3 @@
-//! Standalone single-endpoint pipelined counter upsert (`standalone.rs`) for Redis.
-//!
-//! ```text
-//!   push_standalone() ──► etp.acquire() ──► BakedWire SET EX 15 NX + INCRBY (1 RTT) -> totals
-//! ```
-
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;
 use std::time::Duration;

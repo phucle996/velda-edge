@@ -1,9 +1,3 @@
-//! Layer 7 HTTP/2 to HTTP/3 Client-Stream Bridge Pipeline.
-//!
-//! Handles progressive client streaming uploads (e.g. file uploads, log batch ingest) where
-//! downstream HTTP/2 DATA frames are progressively streamed to an upstream HTTP/3 QUIC connection,
-//! returning a single response with zero whole-payload buffering in RAM.
-
 use std::sync::Arc;
 
 use bytes::BytesMut;
@@ -17,8 +11,7 @@ use velda_http3::headers::sanitize_headers;
 use crate::pipeline::{DownstreamMeta, PipeOutcome};
 use crate::upstream::Http3Upstream;
 
-/// Serves a client-streaming HTTP/2 downstream stream bridged to an HTTP/3 QUIC backend.
-pub async fn serve(
+pub(crate) async fn serve(
     mut req_head: Http2ServerRequestHead,
     mut receiver: Http2StreamReceiver,
     mut responder: Http2Responder,
@@ -27,10 +20,8 @@ pub async fn serve(
     req_state: &velda_core::RequestState,
     plan: &velda_plugin::RoutePluginPlan,
 ) -> PipeOutcome {
-    // 1. Sanitize connection-specific headers forbidden by RFC 9114 §4.2
     sanitize_headers(&mut req_head.headers);
 
-    // 3. Acquire pooled HTTP/3 client
     let (client, _lease) = match upstream.acquire(&upstream.config).await {
         Ok(res) => res,
         Err(e) => {
@@ -58,7 +49,6 @@ pub async fn serve(
     };
     let upstream_addr = Some(client.target());
 
-    // 4. Fast-path: Ingest initial payload with opportunistic coalescing
     let (first_chunk, mut is_fin) = match receiver
         .recv_coalesced_chunk(upstream.config.stream_receive_window as usize)
         .await
@@ -83,7 +73,6 @@ pub async fn serve(
         }
     };
 
-    // Open progressive HTTP/3 stream with fused initial chunk and optional FIN
     let h3_req_headers = if plan.post_response_hooks.is_some() {
         req_head.headers.clone()
     } else {
@@ -123,7 +112,6 @@ pub async fn serve(
     let mut response_rx = std::pin::pin!(response_rx);
     let mut early_resp = None;
 
-    // 5. Progressively stream any remaining client DATA frames directly to HTTP/3
     if !is_fin {
         let coalesce_limit = (upstream.config.max_body_size / 32).clamp(65_536, 262_144);
         'upload: while !receiver.is_end_stream() {
@@ -171,7 +159,6 @@ pub async fn serve(
         }
     }
 
-    // 6. Await response headers from upstream HTTP/3
     let mut resp_stream = match early_resp {
         Some(res) => match res {
             Ok(Ok(r)) => r,
@@ -235,7 +222,6 @@ pub async fn serve(
         },
     };
 
-    // 6. Consume finite response body and send downstream
     let max_body = upstream.config.max_body_size;
     let mut resp_body = BytesMut::new();
     while let Some(chunk_res) = resp_stream.next_chunk().await {

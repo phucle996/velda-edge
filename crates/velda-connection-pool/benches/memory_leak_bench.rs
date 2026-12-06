@@ -1,11 +1,3 @@
-//! Memory Leak & Resource Regression Audit Benchmark Suite for velda-connection-pool.
-//!
-//! Validates zero-leak and steady-state invariants under sustained and adversarial workloads:
-//! 1. Steady-State Checkout & Return Zero-Leak Audit (5,000,000 Cycles)
-//! 2. Multiplexed Stream Slot Checkout & Auto-Drop Soak (2,000,000 Stream Slots)
-//! 3. Abrupt RAII Lease Drop & Abandoned Connection Audit (100,000 Leases)
-//! 4. Continuous Idle Eviction Sweeper & Subpool Lifecycle Soak (10,000 Sweeps)
-
 mod common;
 
 use std::sync::Arc;
@@ -19,10 +11,6 @@ use velda_connection_pool::{
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator::new();
 
-// ============================================================================
-// 1. Steady-State Checkout & Return Zero-Leak Audit
-// ============================================================================
-
 fn bench_steady_state_checkout_return_zero_leak() {
     println!("### 1. Steady-State Checkout & Return Zero-Leak Audit (5,000,000 Cycles)\n");
     println!("> Evaluating 5,000,000 sustained acquire and release operations on warm pool...\n");
@@ -30,7 +18,6 @@ fn bench_steady_state_checkout_return_zero_leak() {
     let iters = 5_000_000;
     let pool = PoolManager::<CompactPoolKey, BenchResource>::new();
 
-    // Setup 10 diverse connection keys and populate each key with a reusable connection
     let mut keys = Vec::with_capacity(10);
     for i in 0..10 {
         let addr = (
@@ -42,7 +29,6 @@ fn bench_steady_state_checkout_return_zero_leak() {
         keys.push(key);
     }
 
-    // Warm-up to initialize internal hash maps and shard containers
     for _ in 0..10_000 {
         let key = &keys[0];
         if let Some(conn) = pool.acquire(key, Duration::from_secs(60)) {
@@ -93,10 +79,6 @@ fn bench_steady_state_checkout_return_zero_leak() {
     println!();
 }
 
-// ============================================================================
-// 2. Multiplexed Stream Slot Checkout & Auto-Drop Soak
-// ============================================================================
-
 fn bench_multiplexed_stream_soak_audit() {
     println!("### 2. Multiplexed Stream Slot Checkout & Auto-Drop Soak (2,000,000 Ops)\n");
     println!("> Evaluating 2,000,000 stream acquisitions on a shared multiplexed connection...\n");
@@ -115,7 +97,6 @@ fn bench_multiplexed_stream_soak_audit() {
     let prof_mux = ConnectionProfile::multiplexed(key_mux, Duration::from_secs(60), 10_000);
     let _conn = pool.register_profile(&prof_mux, BenchResource::new(addr_mux));
 
-    // Warm-up
     for _ in 0..10_000 {
         if let Some(stream) = pool.acquire_profile(&prof_mux) {
             std::hint::black_box(&*stream);
@@ -129,7 +110,6 @@ fn bench_multiplexed_stream_soak_audit() {
     for _ in 0..iters {
         if let Some(stream) = pool.acquire_profile(&prof_mux) {
             std::hint::black_box(&*stream);
-            // stream is dropped here, auto-releasing the multiplexed slot
         }
     }
 
@@ -165,10 +145,6 @@ fn bench_multiplexed_stream_soak_audit() {
     println!();
 }
 
-// ============================================================================
-// 3. Abrupt RAII Lease Drop & Connection Lifecycle Audit
-// ============================================================================
-
 fn bench_abrupt_lease_drop_lifecycle_audit() {
     println!("### 3. Abrupt RAII Lease Drop & Connection Cancellation Audit (100,000 Leases)\n");
     println!(
@@ -184,7 +160,6 @@ fn bench_abrupt_lease_drop_lifecycle_audit() {
     pool.register_profile(&prof_seq, BenchResource::new(addr_seq))
         .release(true);
 
-    // Warm-up
     for _ in 0..1_000 {
         if let Some(lease) = pool.acquire_profile(&prof_seq) {
             drop(lease);
@@ -197,7 +172,6 @@ fn bench_abrupt_lease_drop_lifecycle_audit() {
 
     for _ in 0..iters {
         if let Some(lease) = pool.acquire_profile(&prof_seq) {
-            // Abrupt drop: simulating task cancellation, client disconnect or panic
             drop(lease);
         }
     }
@@ -234,10 +208,6 @@ fn bench_abrupt_lease_drop_lifecycle_audit() {
     println!();
 }
 
-// ============================================================================
-// 4. Continuous Idle Eviction Sweeper Soak
-// ============================================================================
-
 fn bench_idle_eviction_sweeper_soak() {
     println!("### 4. Continuous Idle Eviction Sweeper Soak (10,000 Sweeps)\n");
     println!("> Evaluating 10,000 continuous eviction sweeps on active subpools...\n");
@@ -251,7 +221,6 @@ fn bench_idle_eviction_sweeper_soak() {
     };
     let pool = PoolManager::<CompactPoolKey, BenchResource>::with_config(config);
 
-    // Warm-up: initialize the 50 subpools in shard containers
     for port in 10000u16..10050 {
         let addr = (velda_core::lut::ip::v4_to_u128(0x7F00_0001), port.to_be());
         let key = CompactPoolKey::tcp(addr.0, addr.1);
@@ -271,7 +240,6 @@ fn bench_idle_eviction_sweeper_soak() {
         let key = CompactPoolKey::tcp(addr.0, addr.1);
 
         let mut conn = BenchResource::new(addr);
-        // Mark expired
         conn.touch_at(Instant::now() - Duration::from_secs(100));
         pool.release(&key, conn, true, false);
 
@@ -280,7 +248,6 @@ fn bench_idle_eviction_sweeper_soak() {
         }
     }
 
-    // Final sweep to clear all remaining expired connections
     let _ = pool.evict_expired(Duration::from_secs(10));
 
     let elapsed = start.elapsed();

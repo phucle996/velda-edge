@@ -1,29 +1,3 @@
-//! Grafana Loki HTTP/1.1 & HTTP/2 gRPC Wire Exchange (`loki_log_shipper::wire`).
-//!
-//! ```text
-//!   Startup:
-//!     bake_wire_template(&etp.config)
-//!         ├─ LokiProtocol::Http ──► HTTP/1.1 POST {base_path}/loki/api/v1/push header prefix
-//!         └─ LokiProtocol::Grpc ──► HTTP/2 POST /logproto.Pusher/Push Uri + HeaderMap
-//!
-//!   Per-Flush Hot Path:
-//!     etp.acquire().await ──► LokiLease (Slot[idx] in-place)
-//!         ├─ Http(stream)  ──► stamp Content-Length + write + flush -> httparse::Response + drain
-//!         └─ Grpc(send_req)──► 5B frame [0x00, len_be32] -> H2 send_request + trailers grpc-status==0
-//!               ├─ transport Io/H2 error (attempt 0) ─► lease.reconnect().await + retry once
-//!               └─ 5xx / Connection: close / timeout / persistent err ─► lease.recreate_in_background()
-//!
-//!   Wire Frame Layouts:
-//!   ┌────────────────────────────────────────────────────────────────────────────┐
-//!   │ HTTP/1.1: POST {path} HTTP/1.1\r\nHost: {host_header}\r\n                  │
-//!   │   Content-Type: application/json\r\n{X-Scope-OrgID\r\n}{Authorization\r\n} │
-//!   │   Connection: keep-alive\r\nContent-Length: {N}\r\n\r\n{JSON payload}      │
-//!   ├────────────────────────────────────────────────────────────────────────────┤
-//!   │ gRPC H2: POST /logproto.Pusher/Push | content-type: application/grpc       │
-//!   │   Frame: [ 0x00 (1B) | len_u32_be (4B) | PushRequest protobuf payload ]    │
-//!   └────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,11 +10,9 @@ use velda_etp::loki::{LokiConn, LokiEtp, LokiEtpConfig, LokiProtocol};
 
 use crate::error::PluginError;
 
-/// Canonical Loki Pusher gRPC RPC path.
-pub const LOKI_GRPC_PATH: &str = "/logproto.Pusher/Push";
+const LOKI_GRPC_PATH: &str = "/logproto.Pusher/Push";
 
-/// Pre-baked immutable transport header/URI template for a Loki ETP connection.
-pub enum LokiWireTemplate {
+pub(super) enum LokiWireTemplate {
     Http { prefix: Vec<u8> },
     Grpc { uri: http::Uri, headers: HeaderMap },
 }
@@ -65,8 +37,7 @@ fn encode_auth_header_value(etp_cfg: &LokiEtpConfig) -> Option<String> {
     }
 }
 
-/// Pre-bakes HTTP/1.1 header prefix or HTTP/2 URI + HeaderMap once at plugin startup.
-pub fn bake_wire_template(etp_cfg: &LokiEtpConfig) -> Result<LokiWireTemplate, PluginError> {
+pub(super) fn bake_wire_template(etp_cfg: &LokiEtpConfig) -> Result<LokiWireTemplate, PluginError> {
     let auth_val = encode_auth_header_value(etp_cfg);
 
     match etp_cfg.protocol {
@@ -145,8 +116,7 @@ pub fn bake_wire_template(etp_cfg: &LokiEtpConfig) -> Result<LokiWireTemplate, P
     }
 }
 
-/// Acquires an in-place [`LokiLease`] and ships a serialized JSON or Protobuf log batch.
-pub async fn push_logs(
+pub(super) async fn push_logs(
     etp: &Arc<LokiEtp>,
     template: &LokiWireTemplate,
     head_buf: &mut Vec<u8>,
@@ -339,13 +309,7 @@ pub async fn push_logs(
                                         pos = 0;
                                     } else if pos > 4096 {
                                         let tail_len = resp_buf.len().saturating_sub(pos);
-                                        for i in 0..tail_len {
-                                            if let Some(&b) = resp_buf.get(pos + i)
-                                                && let Some(dst) = resp_buf.get_mut(i)
-                                            {
-                                                *dst = b;
-                                            }
-                                        }
+                                        resp_buf.copy_within(pos.., 0);
                                         resp_buf.truncate(tail_len);
                                         pos = 0;
                                     }

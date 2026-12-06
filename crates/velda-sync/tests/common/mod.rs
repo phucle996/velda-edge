@@ -10,7 +10,6 @@ pub fn example_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("example")
 }
 
-/// Helper: creates a minimal SyncComposition backed by a temp directory provider.
 pub fn make_composition(config_dir: &Path) -> (SyncComposition, tempfile::TempDir) {
     let storage = tempdir().unwrap();
     let socket = storage.path().join("test.sock");
@@ -19,7 +18,6 @@ pub fn make_composition(config_dir: &Path) -> (SyncComposition, tempfile::TempDi
     (comp, storage)
 }
 
-/// Helper: writes a manifest.json with given file entries.
 pub fn write_manifest(dir: &Path, revision: u64, files: &[(&str, &str, bool)]) {
     let entries: Vec<String> = files
         .iter()

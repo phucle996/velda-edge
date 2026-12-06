@@ -1,29 +1,18 @@
-//! Raw Binary Access Log Formatting (`kafka_log_shipper::format::binary`).
-//!
-//! Emits raw binary byte layout of [`TelemetryRecord`] with zero stringification overhead.
-//!
-//! # Binary Layout
-//! - `0..70`: Fixed primitive header fields in little-endian binary format
-//! - `70..70+url_len`: Raw UTF-8 / ASCII URL bytes (zero delimiter, length-specified)
-
 use velda_observability::TelemetryRecord;
 
-/// Fixed-size binary header length in bytes (excluding variable-length URL).
-pub const BINARY_HEADER_LEN: usize = 70;
+const BINARY_HEADER_LEN: usize = 70;
 
-/// Serializes an [`TelemetryRecord`] into raw binary representation without stringification.
 #[inline]
-pub fn format_single_record_binary(rec: &TelemetryRecord, out: &mut Vec<u8>) {
+pub(super) fn format_single_record_binary(rec: &TelemetryRecord, out: &mut Vec<u8>) {
     let url_len = rec.url_len as usize;
     let total_len = BINARY_HEADER_LEN + url_len;
     out.reserve(total_len);
 
+    // SAFETY: out has at least total_len spare bytes; TelemetryRecord is repr(C) and at least BINARY_HEADER_LEN bytes, and url_len <= url_bytes.len().
     unsafe {
         let base_ptr = rec as *const TelemetryRecord as *const u8;
         let out_ptr = out.as_mut_ptr().add(out.len());
-        // Copy 70 bytes of fixed fields directly
         core::ptr::copy_nonoverlapping(base_ptr, out_ptr, BINARY_HEADER_LEN);
-        // Copy url_bytes[..url_len] directly
         if url_len > 0 {
             let url_src = rec.url_bytes.as_ptr();
             core::ptr::copy_nonoverlapping(url_src, out_ptr.add(BINARY_HEADER_LEN), url_len);
@@ -38,7 +27,7 @@ mod tests {
     use velda_core::{HttpMethod, InternalStatus, PipeKind, UaFamily, UaOs};
 
     #[test]
-    fn test_format_single_record_binary() {
+    fn format_binary() {
         let mut rec = TelemetryRecord::zeroed();
         rec.request_id = 0x0102_0304_0506_0708;
         rec.duration_ns = 50_000;
@@ -55,9 +44,7 @@ mod tests {
         format_single_record_binary(&rec, &mut out);
 
         assert_eq!(out.len(), BINARY_HEADER_LEN + 8);
-        // Verify request_id LE bytes at 0..8
         assert_eq!(&out[0..8], &rec.request_id.to_ne_bytes());
-        // Verify URL string bytes at 70..78
         assert_eq!(&out[70..78], b"/healthz");
     }
 }

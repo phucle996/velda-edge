@@ -1,13 +1,3 @@
-//! Elasticsearch Shadow Worker synchronization loop (`sync.rs`).
-//!
-//! ```text
-//!   Shadow Tick / Shutdown Signal
-//!         │
-//!         ├─► 1. Drain up to 128 DirtyKeyDelta entries
-//!         ├─► 2. _bulk scripted upsert + _mget via providers::elasticsearch::client
-//!         └─► 3. Update SOT_HEALTH_* flag and reconcile cluster totals
-//! ```
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,8 +10,7 @@ use crate::pre_upstream::rate_limit::arena::{
 use crate::pre_upstream::rate_limit::providers::elasticsearch::client::push_and_read_totals;
 use crate::pre_upstream::rate_limit::validation::{FallbackBehavior, RateLimitConfig};
 
-/// Runs the periodic Shadow SoT sync loop for Elasticsearch / OpenSearch until shutdown.
-pub async fn run_sot_sync_loop(
+pub(crate) async fn run_sot_sync_loop(
     etp: Arc<ElasticsearchEtp>,
     arena: Arc<RateLimitArena>,
     config: RateLimitConfig,

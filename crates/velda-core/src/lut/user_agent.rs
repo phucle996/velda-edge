@@ -1,109 +1,44 @@
-//! Finite User-Agent & OS classification and lookup tables (`velda-core::lut::user_agent`).
-//!
-//! ```text
-//! ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                   UA_FAMILY_NAMES & UA_OS_NAMES (672 B L1D RESIDENT)                    │
-//! ├───────────────────────┬───────────────┬────────────────┬───────────────┬────────────────┤
-//! │ LUT Subsystem         │ Value Range   │ Variants Count │ Memory (L1D)  │ O(1) Mechanics │
-//! ├───────────────────────┼───────────────┼────────────────┼───────────────┼────────────────┤
-//! │ UaFamily              │ 0..=33        │ 34 variants    │ 544 bytes     │ Direct Index   │
-//! │ UaOs                  │ 0..=7         │  8 variants    │ 128 bytes     │ Direct Index   │
-//! ├───────────────────────┴───────────────┴────────────────┼───────────────┴────────────────┤
-//! │ Total User-Agent Metadata Footprint:                   │ 672 bytes                      │
-//! └────────────────────────────────────────────────────────┴────────────────────────────────┘
-//!
-//!   User-Agent Header Bytes ──► classify_user_agent()
-//!                                       │
-//!                                       ▼ (Pack into 4-byte scalar)
-//!                 ┌─────────────────────┼─────────────────────┐
-//!                 ▼                     ▼                     ▼
-//!          UaFamily (u8)             UaOs (u8)       ua_major_version (u16)
-//!                 │                     │
-//!                 ▼                     ▼
-//!        UA_FAMILY_NAMES[u8]       UA_OS_NAMES[u8]
-//!        ("chrome", "curl", ...)   ("linux", "macos", ...)
-//! ```
-
 use serde::{Deserialize, Serialize};
 
-/// Finite User-Agent client family discriminant (34 discrete variants).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum UaFamily {
-    /// 0: No User-Agent header present.
     None = 0,
-    /// 1: Google Chrome browser (desktop).
     Chrome = 1,
-    /// 2: Mozilla Firefox browser.
     Firefox = 2,
-    /// 3: Apple Safari browser (desktop).
     Safari = 3,
-    /// 4: Microsoft Edge browser.
     Edge = 4,
-    /// 5: Opera browser.
     Opera = 5,
-    /// 6: Brave browser.
     Brave = 6,
-    /// 7: Samsung Internet mobile browser.
     SamsungInternet = 7,
-    /// 8: Mobile Safari on iOS / iPadOS.
     MobileSafari = 8,
-    /// 9: Chrome Mobile on Android.
     ChromeMobile = 9,
-    /// 10: Android WebView in-app browser.
     AndroidWebView = 10,
-    /// 11: cURL command-line tool.
     Curl = 11,
-    /// 12: GNU Wget tool.
     Wget = 12,
-    /// 13: HTTPie command-line tool.
     Httpie = 13,
-    /// 14: Postman API client.
     Postman = 14,
-    /// 15: Insomnia REST client.
     Insomnia = 15,
-    /// 16: Standard Go `net/http` client.
     GoHttpClient = 16,
-    /// 17: Python `requests` library.
     PythonRequests = 17,
-    /// 18: Python `httpx` library.
     PythonHttpx = 18,
-    /// 19: Python `aiohttp` library.
     PythonAiohttp = 19,
-    /// 20: Node.js `undici` / fetch client.
     NodeUndici = 20,
-    /// 21: Node.js / browser `axios` library.
     Axios = 21,
-    /// 22: Rust `reqwest` crate.
     RustReqwest = 22,
-    /// 23: Rust `hyper` crate.
     RustHyper = 23,
-    /// 24: Java standard `java.net.http.HttpClient`.
     JavaHttpClient = 24,
-    /// 25: Square OkHttp client (Android / Java).
     OkHttp = 25,
-    /// 26: Official gRPC Go client.
     GrpcGo = 26,
-    /// 27: Official gRPC Java client.
     GrpcJava = 27,
-    /// 28: Official gRPC C core / Python client.
     GrpcC = 28,
-    /// 29: Rust `tonic` gRPC client.
     Tonic = 29,
-    /// 30: Kubernetes kubelet / ingress health probe.
     KubeProbe = 30,
-    /// 31: Prometheus metrics scraper.
     Prometheus = 31,
-    /// 32: Googlebot search engine crawler.
     Googlebot = 32,
-    /// 33: Custom or unclassified User-Agent client.
     Custom = 33,
 }
 
-/// Static lookup table mapping each `UaFamily` discriminant (0..33) directly to its
-/// lowercase kebab-case ASCII name.
-///
-/// Resident in CPU L1 Data Cache ($34 \times 16\text{B} = 544\text{B}$).
 pub static UA_FAMILY_NAMES: [&str; 34] = [
     "none",
     "chrome",
@@ -142,10 +77,8 @@ pub static UA_FAMILY_NAMES: [&str; 34] = [
 ];
 
 impl UaFamily {
-    /// Total number of distinct User-Agent family variants.
     pub const COUNT: usize = 34;
 
-    /// Static table containing all `UaFamily` variants in contiguous discriminant order.
     pub const ALL: [Self; 34] = [
         Self::None,
         Self::Chrome,
@@ -183,9 +116,6 @@ impl UaFamily {
         Self::Custom,
     ];
 
-    /// Converts a raw `u8` discriminant into a typed [`UaFamily`].
-    ///
-    /// Returns the matched variant if valid (0..=33), or [`UaFamily::None`] if out of bounds.
     #[inline(always)]
     pub const fn from_u8(v: u8) -> Self {
         if (v as usize) < Self::COUNT {
@@ -195,7 +125,6 @@ impl UaFamily {
         }
     }
 
-    /// Converts a raw `u8` discriminant into `Some(UaFamily)` if valid (0..=33), or `None` if out of bounds.
     #[inline(always)]
     pub const fn try_from_u8(v: u8) -> Option<Self> {
         if (v as usize) < Self::COUNT {
@@ -205,19 +134,16 @@ impl UaFamily {
         }
     }
 
-    /// Resolves the canonical kebab-case string via O(1) direct array indexing.
     #[inline(always)]
     pub const fn as_str(self) -> &'static str {
         UA_FAMILY_NAMES[self as usize]
     }
 
-    /// Resolves the canonical kebab-case ASCII byte slice via O(1) direct array indexing.
     #[inline(always)]
     pub const fn as_bytes(self) -> &'static [u8] {
         UA_FAMILY_NAMES[self as usize].as_bytes()
     }
 
-    /// Returns `true` if this family represents an interactive human web browser.
     #[inline(always)]
     pub const fn is_browser(self) -> bool {
         matches!(
@@ -235,7 +161,6 @@ impl UaFamily {
         )
     }
 
-    /// Returns `true` if this family represents an automated CLI, bot, SDK, or health probe.
     #[inline(always)]
     pub const fn is_bot_or_cli(self) -> bool {
         !self.is_browser() && !matches!(self, Self::None | Self::Custom)
@@ -262,41 +187,26 @@ impl Default for UaFamily {
     }
 }
 
-/// Finite Operating System / Environment discriminant extracted from `User-Agent`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum UaOs {
-    /// 0: Unknown / Unspecified client OS.
     Unknown = 0,
-    /// 1: Microsoft Windows.
     Windows = 1,
-    /// 2: Apple macOS.
     MacOs = 2,
-    /// 3: GNU/Linux.
     Linux = 3,
-    /// 4: Google Android.
     Android = 4,
-    /// 5: Apple iOS / iPadOS.
     Ios = 5,
-    /// 6: Google ChromeOS.
     ChromeOs = 6,
-    /// 7: Non-desktop automated environment (CLI, curl, gRPC, Bot, Probe).
     BotOrCli = 7,
 }
 
-/// Static lookup table mapping each `UaOs` discriminant (0..7) directly to its
-/// lowercase kebab-case ASCII name.
-///
-/// Resident in CPU L1 Data Cache ($8 \times 16\text{B} = 128\text{B}$).
 pub static UA_OS_NAMES: [&str; 8] = [
     "unknown", "windows", "macos", "linux", "android", "ios", "chromeos", "bot-cli",
 ];
 
 impl UaOs {
-    /// Total number of distinct OS variants.
     pub const COUNT: usize = 8;
 
-    /// Static table containing all `UaOs` variants in contiguous discriminant order.
     pub const ALL: [Self; 8] = [
         Self::Unknown,
         Self::Windows,
@@ -308,9 +218,6 @@ impl UaOs {
         Self::BotOrCli,
     ];
 
-    /// Converts a raw `u8` discriminant into a typed [`UaOs`].
-    ///
-    /// Returns the matched variant if valid (0..=7), or [`UaOs::Unknown`] if out of bounds.
     #[inline(always)]
     pub const fn from_u8(v: u8) -> Self {
         if (v as usize) < Self::COUNT {
@@ -320,7 +227,6 @@ impl UaOs {
         }
     }
 
-    /// Converts a raw `u8` discriminant into `Some(UaOs)` if valid (0..=7), or `None` if out of bounds.
     #[inline(always)]
     pub const fn try_from_u8(v: u8) -> Option<Self> {
         if (v as usize) < Self::COUNT {
@@ -330,25 +236,21 @@ impl UaOs {
         }
     }
 
-    /// Resolves the canonical kebab-case string via O(1) direct array indexing.
     #[inline(always)]
     pub const fn as_str(self) -> &'static str {
         UA_OS_NAMES[self as usize]
     }
 
-    /// Resolves the canonical kebab-case ASCII byte slice via O(1) direct array indexing.
     #[inline(always)]
     pub const fn as_bytes(self) -> &'static [u8] {
         UA_OS_NAMES[self as usize].as_bytes()
     }
 
-    /// Returns `true` if this environment represents a mobile platform (Android or iOS).
     #[inline(always)]
     pub const fn is_mobile(self) -> bool {
         matches!(self, Self::Android | Self::Ios)
     }
 
-    /// Returns `true` if this environment represents a desktop workstation (Windows, Mac, Linux, ChromeOS).
     #[inline(always)]
     pub const fn is_desktop(self) -> bool {
         matches!(
@@ -378,10 +280,6 @@ impl Default for UaOs {
     }
 }
 
-/// Single-pass $\mathcal{O}(N)$ branchless-capable classifier converting a raw `User-Agent` byte slice
-/// into compact scalar tokens `(UaFamily, UaOs, ua_major_version)`.
-///
-/// Executes with zero dynamic heap allocations.
 #[inline]
 pub fn classify_user_agent(ua: &[u8]) -> (UaFamily, UaOs, u16) {
     if ua.is_empty() {
@@ -395,30 +293,12 @@ pub fn classify_user_agent(ua: &[u8]) -> (UaFamily, UaOs, u16) {
         while idx < len && bytes[idx] != b'/' {
             idx += 1;
         }
-        idx += 1;
-        let mut acc: u32 = 0;
-        let mut digits = 0;
-        while idx < len {
-            let d = bytes[idx];
-            if d.is_ascii_digit() {
-                acc = acc.saturating_mul(10).saturating_add((d - b'0') as u32);
-                digits += 1;
-                if digits >= 5 {
-                    break;
-                }
-                idx += 1;
-            } else {
-                break;
-            }
+        if idx + 1 >= len {
+            return 0;
         }
-        if acc > u16::MAX as u32 {
-            u16::MAX
-        } else {
-            acc as u16
-        }
+        parse_digits(&bytes[idx + 1..])
     }
 
-    // Fast path for non-Mozilla CLI/SDK/gRPC tokens based on first byte
     match ua[0] {
         b'c' | b'C' if ua.len() >= 5 && ua[..5].eq_ignore_ascii_case(b"curl/") => {
             return (UaFamily::Curl, UaOs::BotOrCli, parse_major_after_slash(ua));
@@ -526,11 +406,8 @@ pub fn classify_user_agent(ua: &[u8]) -> (UaFamily, UaOs, u16) {
         _ => {}
     }
 
-    // Single-pass scan for composite Mozilla/... browser User-Agents.
-    // Phase 1: Extract major browser family via `'/'` anchor jumps (only 3-5 slashes in a UA).
     let (mut family, mut os, version) = classify_composite_browser(ua);
 
-    // Phase 2: Resolve OS only up to the first match (skipped if Googlebot already pinned BotOrCli).
     if os == UaOs::Unknown {
         os = detect_composite_os(ua);
         if family == UaFamily::Chrome && os == UaOs::Android {
@@ -548,13 +425,12 @@ fn parse_digits(bytes: &[u8]) -> u16 {
     let mut acc: u32 = 0;
     let mut digits = 0;
     for &d in bytes {
-        if d.is_ascii_digit() {
-            acc = acc.saturating_mul(10).saturating_add((d - b'0') as u32);
-            digits += 1;
-            if digits >= 5 {
-                break;
-            }
-        } else {
+        if !d.is_ascii_digit() {
+            break;
+        }
+        acc = acc.saturating_mul(10).saturating_add((d - b'0') as u32);
+        digits += 1;
+        if digits >= 5 {
             break;
         }
     }
@@ -565,7 +441,6 @@ fn parse_digits(bytes: &[u8]) -> u16 {
     }
 }
 
-/// Scans `'/'` offsets to classify browser family and major version without per-byte branching.
 #[inline(always)]
 fn classify_composite_browser(ua: &[u8]) -> (UaFamily, UaOs, u16) {
     #[inline(always)]
@@ -575,11 +450,10 @@ fn classify_composite_browser(ua: &[u8]) -> (UaFamily, UaOs, u16) {
         family: &mut UaFamily,
         version: &mut u16,
     ) -> Option<UaOs> {
-        // Check short suffixes backwards from `'/'` with bounded slice comparisons.
         if slash >= 3 && &ua[slash - 3..slash] == b"Edg" {
             *family = UaFamily::Edge;
             *version = parse_digits(&ua[slash + 1..]);
-            return Some(UaOs::Unknown); // Done: Edge overrides Chrome/Safari
+            return Some(UaOs::Unknown);
         }
         if slash >= 4 && &ua[slash - 4..slash] == b"EdgA" {
             *family = UaFamily::Edge;
@@ -619,7 +493,7 @@ fn classify_composite_browser(ua: &[u8]) -> (UaFamily, UaOs, u16) {
     #[cfg(target_arch = "x86_64")]
     {
         if cfg!(target_feature = "avx2") {
-            // SAFETY: Evaluated at compile time when target-feature=+avx2 (x86-64-v3).
+            // SAFETY: `target_feature = "avx2"` is enabled and loop checks `i + 32 <= len`.
             unsafe {
                 use core::arch::x86_64::*;
                 let pat = _mm256_set1_epi8(b'/' as i8);
@@ -641,7 +515,6 @@ fn classify_composite_browser(ua: &[u8]) -> (UaFamily, UaOs, u16) {
         }
     }
 
-    // Portable 64-bit SWAR fallback for remaining bytes / non-x86_64 targets (ARM64, RISC-V, x86-64-v1).
     const SLASH_REP: u64 = 0x2f2f_2f2f_2f2f_2f2f;
     while i + 8 <= len {
         let word = u64::from_le_bytes([
@@ -655,8 +528,7 @@ fn classify_composite_browser(ua: &[u8]) -> (UaFamily, UaOs, u16) {
             ua[i + 7],
         ]);
         let x = word ^ SLASH_REP;
-        let has_zero = (x.wrapping_sub(0x0101_0101_0101_0101)) & !x & 0x8080_8080_8080_8080;
-        let mut m = has_zero;
+        let mut m = (x.wrapping_sub(0x0101_0101_0101_0101)) & !x & 0x8080_8080_8080_8080;
         while m != 0 {
             let bit = (m.trailing_zeros() as usize) >> 3;
             m &= m - 1;
@@ -681,7 +553,6 @@ fn classify_composite_browser(ua: &[u8]) -> (UaFamily, UaOs, u16) {
     (family, UaOs::Unknown, version)
 }
 
-/// Scans for the first OS anchor byte (`W`, `A`, `i`, `M`, `C`, `L`) using SIMD bitmasks.
 #[inline(always)]
 fn detect_composite_os(ua: &[u8]) -> UaOs {
     #[inline(always)]
@@ -708,6 +579,7 @@ fn detect_composite_os(ua: &[u8]) -> UaOs {
     #[cfg(target_arch = "x86_64")]
     {
         if cfg!(target_feature = "avx2") {
+            // SAFETY: `target_feature = "avx2"` is enabled and loop checks `i + 32 <= len`.
             unsafe {
                 use core::arch::x86_64::*;
                 let w = _mm256_set1_epi8(b'W' as i8);
@@ -760,7 +632,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_ua_family_dense_roundtrip() {
+    fn ua_family_roundtrip() {
         for i in 0..34u8 {
             let f = UaFamily::from_u8(i);
             assert_eq!(f as u8, i);
@@ -775,7 +647,7 @@ mod tests {
     }
 
     #[test]
-    fn test_ua_os_dense_roundtrip() {
+    fn ua_os_roundtrip() {
         for i in 0..8u8 {
             let o = UaOs::from_u8(i);
             assert_eq!(o as u8, i);
@@ -790,27 +662,24 @@ mod tests {
     }
 
     #[test]
-    fn test_classify() {
-        let (fam, os, ver) = classify_user_agent(
-            b"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
+    fn classify() {
+        assert_eq!(
+            classify_user_agent(
+                b"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36"
+            ),
+            (UaFamily::Chrome, UaOs::Windows, 126)
         );
-        assert_eq!(fam, UaFamily::Chrome);
-        assert_eq!(os, UaOs::Windows);
-        assert_eq!(ver, 126);
-
-        let (fam, os, ver) = classify_user_agent(b"curl/8.7.1");
-        assert_eq!(fam, UaFamily::Curl);
-        assert_eq!(os, UaOs::BotOrCli);
-        assert_eq!(ver, 8);
-
-        let (fam, os, ver) = classify_user_agent(b"grpc-go/1.64.0");
-        assert_eq!(fam, UaFamily::GrpcGo);
-        assert_eq!(os, UaOs::BotOrCli);
-        assert_eq!(ver, 1);
-
-        let (fam, os, ver) = classify_user_agent(b"MyProprietaryClient/4.2");
-        assert_eq!(fam, UaFamily::Custom);
-        assert_eq!(os, UaOs::Unknown);
-        assert_eq!(ver, 0);
+        assert_eq!(
+            classify_user_agent(b"curl/8.7.1"),
+            (UaFamily::Curl, UaOs::BotOrCli, 8)
+        );
+        assert_eq!(
+            classify_user_agent(b"grpc-go/1.64.0"),
+            (UaFamily::GrpcGo, UaOs::BotOrCli, 1)
+        );
+        assert_eq!(
+            classify_user_agent(b"MyProprietaryClient/4.2"),
+            (UaFamily::Custom, UaOs::Unknown, 0)
+        );
     }
 }

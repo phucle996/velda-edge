@@ -1,6 +1,3 @@
-//! Common utilities, custom counting allocator, and synthetic workload generators
-//! for velda-sync micro-benchmarks.
-
 #![allow(dead_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -11,10 +8,6 @@ use velda_sync::post_sync::listener::{ListenerConfig, ListenersFile};
 use velda_sync::post_sync::route::{RouteConfig, RoutesFile};
 use velda_sync::post_sync::upstream::{UpstreamConfig, UpstreamsFile};
 use velda_sync::{ManifestConfig, ManifestFileEntry, ManifestFiles};
-
-// ============================================================================
-// 1. Precise Heap Allocation Counter & AllocSnapshot
-// ============================================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AllocSnapshot {
@@ -75,12 +68,14 @@ impl CountingAllocator {
     }
 }
 
+// SAFETY: Delegates directly to `std::alloc::System` with identical layout/pointer contracts.
 #[allow(clippy::all)]
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         self.alloc_count.fetch_add(1, Ordering::Relaxed);
         self.bytes_allocated
             .fetch_add(layout.size() as u64, Ordering::Relaxed);
+        // SAFETY: Caller satisfies `GlobalAlloc::alloc` layout preconditions.
         unsafe { System.alloc(layout) }
     }
 
@@ -88,13 +83,10 @@ unsafe impl GlobalAlloc for CountingAllocator {
         self.dealloc_count.fetch_add(1, Ordering::Relaxed);
         self.bytes_deallocated
             .fetch_add(layout.size() as u64, Ordering::Relaxed);
+        // SAFETY: Caller passes a pointer and layout previously returned by `alloc`.
         unsafe { System.dealloc(ptr, layout) }
     }
 }
-
-// ============================================================================
-// Fast Deterministic PRNG for Benchmarks
-// ============================================================================
 
 pub struct FastRng {
     state: u64,
@@ -125,10 +117,6 @@ impl FastRng {
         (self.next_u64() as usize) % max
     }
 }
-
-// ============================================================================
-// 2. Formatting Utilities
-// ============================================================================
 
 pub fn format_bytes(bytes: usize) -> String {
     if bytes >= 1024 * 1024 {
@@ -177,10 +165,6 @@ pub fn calculate_big_o(
     let drift_pct = (growth_ratio / scale_ratio - 1.0) * 100.0;
     (scale_ratio, growth_ratio, drift_pct)
 }
-
-// ============================================================================
-// 3. Real Workload Loaders & Scaled Generators (Backed by crates/velda-sync/example)
-// ============================================================================
 
 pub fn example_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("example")

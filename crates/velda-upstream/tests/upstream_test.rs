@@ -1,5 +1,3 @@
-//! Integration tests for Upstream traffic, lifecycle, discovery, and health failover.
-
 use std::time::Duration;
 
 use velda_core::Endpoint;
@@ -8,7 +6,7 @@ use velda_lb::RoundRobin;
 use velda_upstream::{Upstream, UpstreamTimeouts};
 
 #[tokio::test]
-async fn test_upstream_explicit_discovery_and_round_robin() {
+async fn explicit_round_robin() {
     let ep1 = (
         velda_core::lut::ip::v4_to_u128(0x0A00_0001),
         8080u16.to_be(),
@@ -38,18 +36,13 @@ async fn test_upstream_explicit_discovery_and_round_robin() {
         timeouts,
     );
 
-    // Select 3 times: should round-robin e1, e2, e3
-    let s1 = upstream.select_endpoint().unwrap();
-    let s2 = upstream.select_endpoint().unwrap();
-    let s3 = upstream.select_endpoint().unwrap();
-
-    assert_eq!(s1, ep1);
-    assert_eq!(s2, ep2);
-    assert_eq!(s3, ep3);
+    assert_eq!(upstream.select_endpoint().unwrap(), ep1);
+    assert_eq!(upstream.select_endpoint().unwrap(), ep2);
+    assert_eq!(upstream.select_endpoint().unwrap(), ep3);
 }
 
 #[tokio::test]
-async fn test_upstream_passive_health_and_failover() {
+async fn passive_failover() {
     let ep1 = (
         velda_core::lut::ip::v4_to_u128(0x0A00_0001),
         8080u16.to_be(),
@@ -77,7 +70,6 @@ async fn test_upstream_passive_health_and_failover() {
         Duration::from_secs(10),
     ));
 
-    // Execute with failure on ep1, should failover to ep2
     let res = upstream
         .execute(|ep| async move {
             if ep == ep1 {
@@ -95,7 +87,7 @@ async fn test_upstream_passive_health_and_failover() {
 }
 
 #[tokio::test]
-async fn test_upstream_prune_retired_endpoints() {
+async fn prune_retired() {
     let ep2 = (
         velda_core::lut::ip::v4_to_u128(0x7F00_0001),
         8081u16.to_be(),
@@ -116,11 +108,9 @@ async fn test_upstream_prune_retired_endpoints() {
     )
     .with_health_config(health_config);
 
-    // Record health failure for ep2
     upstream.health().record_failure(&ep2);
     assert!(upstream.health().has_record(&ep2));
 
-    // Update discovery removing ep2
     discovery.update_endpoints(vec![Endpoint::from_v4([127, 0, 0, 1], 8080, 1)], 2);
     upstream.prune_retired_endpoints();
     assert!(!upstream.health().has_record(&ep2));

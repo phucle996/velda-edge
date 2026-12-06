@@ -1,21 +1,3 @@
-//! Compact Non-Colliding Bitmask & Bitfield Codebook (`velda-core::bitfield`).
-//!
-//! Symmetric counterpart to [`crate::lut`]: while `lut` maps discrete domain tokens into dense
-//! integer enums (`0..=N-1`), `bitfield` defines canonical fixed-width bitmask layouts and flags
-//! packed inside [`crate::RequestState`] (and future bit-packed state slots) with zero heap
-//! allocation and zero protocol-parsing logic in `velda-core`.
-//!
-//! ```text
-//! ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                     VELDA EDGE CANONICAL 64B REQUESTSTATE BITFIELDS                     │
-//! ├───────────────────────┬───────────────┬────────────────┬────────────────────────────────┤
-//! │ Bitfield Dictionary   │ Width / Slot  │ Owner Producer │ Hot-Path Semantics             │
-//! ├───────────────────────┼───────────────┼────────────────┼────────────────────────────────┤
-//! │ tls_traits            │ u16  (16 bit) │ velda-tls      │ TLS ver, ALPN, SNI, GREASE...  │
-//! │ wire_traits           │ u40  (40 bit) │ http2/http3    │ Pseudo-order, SETTINGS, WIN... │
-//! └───────────────────────┴───────────────┴────────────────┴────────────────────────────────┘
-//! ```
-
 pub mod tls_traits;
 pub mod wire_traits;
 

@@ -1,33 +1,21 @@
-//! NATS connection pool (`NatsEtp`) backed by [`EtpPageArena`] with `INFO`, optional StartTLS
-//! upgrade, and pre-baked `CONNECT` + `PING`/`PONG` protocol handshake.
-//!
-//! ```text
-//!   NatsEtp::connect_authenticated()
-//!         │
-//!         ├─► 1. Plain    ──► connect_stream() -> read INFO
-//!         │      StartTls ──► connect_tcp() -> read INFO -> upgrade_tls()
-//!         ├─► 2. Send pipelined "CONNECT {...}\r\nPING\r\n"
-//!         └─► 3. Expect "PONG\r\n" (reject "-ERR ...") ──► Ok(EtpStream)
-//! ```
-
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::Semaphore;
 
 use crate::arena::{EtpPageArena, ReadyAcquire};
 use crate::config::EtpEntryConfig;
-use crate::connect::{ColdConnectBlueprint, EtpStream, EtpTransportSecurity, build_tls_target};
+use crate::connect::{
+    ColdConnectBlueprint, EtpStream, EtpTransportSecurity, build_tls_target, read_crlf_line,
+};
 use crate::error::EtpError;
 use crate::nats::config::NatsEtpConfig;
 use crate::nats::lease::NatsLease;
 
-/// NATS / JetStream connection pool with pre-authenticated sessions inside [`EtpPageArena`].
 pub struct NatsEtp {
     pub config: NatsEtpConfig,
-    pub(crate) blueprint: ColdConnectBlueprint,
+    blueprint: ColdConnectBlueprint,
     connect_frame: Box<[u8]>,
     pub(crate) arena: EtpPageArena<EtpStream>,
     pub(crate) semaphore: Semaphore,
@@ -48,13 +36,11 @@ impl fmt::Debug for NatsEtp {
 }
 
 impl NatsEtp {
-    /// Creates a new [`NatsEtp`] pool from a generic [`EtpEntryConfig`].
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         let config = NatsEtpConfig::from_entry(entry)?;
         Self::new(config)
     }
 
-    /// Creates a new [`NatsEtp`] pool from a parsed [`NatsEtpConfig`].
     pub fn new(config: NatsEtpConfig) -> Result<Self, EtpError> {
         let tls_target = build_tls_target(&config.id, &config.host, config.tls.as_ref())?;
         let connect_timeout = Duration::from_millis(config.pool.connect_timeout_ms.max(1));
@@ -84,7 +70,6 @@ impl NatsEtp {
         })
     }
 
-    /// Establishes a fresh stream and completes `INFO` -> (optional StartTLS) -> `CONNECT` + `PING`/`PONG`.
     pub(crate) async fn connect_authenticated(&self) -> Result<EtpStream, EtpError> {
         let frame = &self.connect_frame;
         let id = &self.config.id;
@@ -93,18 +78,15 @@ impl NatsEtp {
         let mut stream = match self.config.security {
             EtpTransportSecurity::Plain => {
                 let mut stream = self.blueprint.connect_stream().await?;
-                let info_line =
-                    match tokio::time::timeout(self.connect_timeout, read_nats_line(&mut stream))
-                        .await
-                    {
-                        Ok(res) => res?,
-                        Err(_) => {
-                            return Err(EtpError::Timeout {
-                                id: id.clone(),
-                                timeout_ms,
-                            });
-                        }
-                    };
+                let info_line = tokio::time::timeout(
+                    self.connect_timeout,
+                    read_crlf_line(&mut stream, 64 * 1024, "NATS"),
+                )
+                .await
+                .map_err(|_| EtpError::Timeout {
+                    id: id.clone(),
+                    timeout_ms,
+                })??;
                 if !info_line.starts_with("INFO ") {
                     return Err(EtpError::Config(format!(
                         "NATS '{id}' expected INFO greeting, got: {info_line}"
@@ -114,20 +96,15 @@ impl NatsEtp {
             }
             EtpTransportSecurity::StartTls => {
                 let mut tcp = self.blueprint.connect_tcp().await?;
-                let info_line = match tokio::time::timeout(
+                let info_line = tokio::time::timeout(
                     self.connect_timeout,
-                    read_nats_line(&mut tcp),
+                    read_crlf_line(&mut tcp, 64 * 1024, "NATS"),
                 )
                 .await
-                {
-                    Ok(res) => res?,
-                    Err(_) => {
-                        return Err(EtpError::Timeout {
-                            id: id.clone(),
-                            timeout_ms,
-                        });
-                    }
-                };
+                .map_err(|_| EtpError::Timeout {
+                    id: id.clone(),
+                    timeout_ms,
+                })??;
                 if !info_line.starts_with("INFO ") {
                     return Err(EtpError::Config(format!(
                         "NATS '{id}' expected INFO greeting, got: {info_line}"
@@ -147,7 +124,7 @@ impl NatsEtp {
             stream.flush().await?;
 
             loop {
-                let line = read_nats_line(&mut stream).await?;
+                let line = read_crlf_line(&mut stream, 64 * 1024, "NATS").await?;
                 if line == "PONG" {
                     return Ok(stream);
                 }
@@ -163,17 +140,14 @@ impl NatsEtp {
             }
         };
 
-        let timeout_ms = u64::try_from(self.connect_timeout.as_millis()).unwrap_or(u64::MAX);
-        match tokio::time::timeout(self.connect_timeout, handshake).await {
-            Ok(res) => res,
-            Err(_) => Err(EtpError::Timeout {
+        tokio::time::timeout(self.connect_timeout, handshake)
+            .await
+            .map_err(|_| EtpError::Timeout {
                 id: self.config.id.clone(),
                 timeout_ms,
-            }),
-        }
+            })?
     }
 
-    /// Pre-warms up to `baseline_slots` authenticated NATS connections into the arena.
     pub async fn warm(&self) -> Result<(), EtpError> {
         let needed = self
             .arena
@@ -219,7 +193,6 @@ impl NatsEtp {
         Ok(())
     }
 
-    /// Non-blocking fast path: borrows a warm NATS connection in-place via `TZCNT`.
     pub fn try_acquire(self: &Arc<Self>) -> Option<NatsLease> {
         let permit = self.semaphore.try_acquire().ok()?;
         match self.arena.try_acquire_ready_slot(self.idle_timeout_secs) {
@@ -237,7 +210,6 @@ impl NatsEtp {
         }
     }
 
-    /// Acquires an authenticated NATS session lease.
     pub async fn acquire(self: &Arc<Self>) -> Result<NatsLease, EtpError> {
         let permit =
             match tokio::time::timeout(self.connect_timeout, self.semaphore.acquire()).await {
@@ -268,7 +240,6 @@ impl NatsEtp {
         Ok(NatsLease::new(Arc::clone(self), slot_idx))
     }
 
-    /// Triggers lock-free background replenishment using Cache Line 0 `AtomicBool` CAS.
     pub(crate) fn trigger_replenish(self: &Arc<Self>) {
         if !self.arena.try_begin_replenish() {
             return;
@@ -356,29 +327,4 @@ fn build_connect_ping_frame(config: &NatsEtpConfig) -> Vec<u8> {
     }
     let json = serde_json::Value::Object(payload).to_string();
     format!("CONNECT {json}\r\nPING\r\n").into_bytes()
-}
-
-async fn read_nats_line<S: AsyncRead + Unpin>(stream: &mut S) -> Result<String, EtpError> {
-    let mut buf = Vec::with_capacity(128);
-    let mut byte = [0u8; 1];
-    loop {
-        let n = stream.read(&mut byte).await?;
-        if n == 0 {
-            return Err(EtpError::Io(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "NATS closed connection before completing line",
-            )));
-        }
-        buf.push(byte[0]);
-        if buf.len() >= 2 && buf[buf.len() - 2] == b'\r' && buf[buf.len() - 1] == b'\n' {
-            buf.truncate(buf.len() - 2);
-            return Ok(String::from_utf8_lossy(&buf).into_owned());
-        }
-        if buf.len() > 64 * 1024 {
-            return Err(EtpError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "NATS control line exceeded 64 KiB limit",
-            )));
-        }
-    }
 }

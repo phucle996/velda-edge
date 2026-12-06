@@ -1,13 +1,3 @@
-//! Lua-Free RESP2 Pipelined Micro-Quota Lease (`DECRBY` + Exact-Conservation `INCRBY`
-//! Compensation) coordinator supporting `standalone` and `cluster` [`ValkeyEtp`] (`client.rs`).
-//!
-//! ```text
-//!   flush_batch(&etp, slots, batch, batch_i64)
-//!     ├─► !is_cluster() ──► standalone::flush_standalone()
-//!     └─►  is_cluster() ──► cluster::flush_cluster()
-//!            └──► update UsageSlot atomics (local_remaining, pending_delta, flags)
-//! ```
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 

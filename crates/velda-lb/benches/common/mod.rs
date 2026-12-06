@@ -1,5 +1,3 @@
-//! Benchmark helper utilities for velda-lb.
-
 #![allow(dead_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -33,15 +31,18 @@ impl CountingAllocator {
 }
 
 #[allow(clippy::all)]
+// SAFETY: Delegates directly to `System` while tracking allocation counts with atomics.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         self.alloc_count.fetch_add(1, Ordering::Relaxed);
         self.bytes_allocated
             .fetch_add(layout.size() as u64, Ordering::Relaxed);
+        // SAFETY: Caller upholds `GlobalAlloc::alloc` layout preconditions.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: Caller passes pointer/layout previously allocated by `System.alloc`.
         unsafe { System.dealloc(ptr, layout) }
     }
 }

@@ -1,7 +1,5 @@
-//! Ingress Engine coordinating arbitrary numbers of TCP, UDP, and XDP ingress listeners.
-
 pub mod config;
-pub mod reconcile;
+mod reconcile;
 pub mod runner;
 
 pub use config::EngineConfig;

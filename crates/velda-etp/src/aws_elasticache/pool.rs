@@ -1,14 +1,3 @@
-//! AWS ElastiCache pools (`AwsElastiCacheNodePool` & `AwsElastiCacheClusterPool`) with
-//! pure-CPU dynamic AWS SigV4 IAM Presigned Token (`Action=connect`, service=`elasticache`).
-//!
-//! ```text
-//!   connect_authenticated():
-//!     1. ColdConnectBlueprint::connect_stream() ──► TLS/TCP stream
-//!     2. generate_iam_auth_token(region, replication_group_id, username, access_key, secret)
-//!        [0 network hops! Pure-CPU ring::hmac SigV4 presigned token valid 900s]
-//!     3. Send AUTH <username> <iam_token> (+ optional SELECT <db>) ──► "+OK"
-//! ```
-
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 use std::sync::Arc;
@@ -22,12 +11,14 @@ use tokio::sync::{Mutex, Semaphore};
 use crate::arena::{EtpPageArena, ReadyAcquire};
 use crate::aws_elasticache::config::AwsElastiCacheEtpConfig;
 use crate::aws_elasticache::lease::AwsElastiCacheLease;
-use crate::aws_elasticache::slots::{
-    SlotMap, fetch_cluster_slots, format_host_port, split_host_port,
+use crate::config::{EtpPoolSettings, format_host_port};
+use crate::connect::{
+    ColdConnectBlueprint, EtpStream, EtpTlsConfig, build_tls_target, read_crlf_line,
 };
-use crate::config::EtpPoolSettings;
-use crate::connect::{ColdConnectBlueprint, EtpStream, EtpTlsConfig, build_tls_target};
 use crate::error::EtpError;
+use crate::redis::cluster::slots::{
+    SlotMap, encode_resp_auth, encode_resp_select, fetch_cluster_slots, split_host_port,
+};
 
 #[derive(Clone)]
 pub struct AwsIamSigner {
@@ -40,7 +31,6 @@ pub struct AwsIamSigner {
 }
 
 impl AwsIamSigner {
-    /// Generates an AWS ElastiCache IAM presigned token in RAM (`elasticache:connect`).
     pub fn sign_auth_token(&self, unix_secs: u64) -> String {
         let (date_stamp, amz_date) = format_amz_timestamps(unix_secs);
         let scope = format!("{date_stamp}/{}/elasticache/aws4_request", self.region);
@@ -79,13 +69,13 @@ impl AwsIamSigner {
 
 pub struct AwsElastiCacheNodePool {
     pub id: String,
-    pub host: String,
-    pub port: u16,
-    pub db: u16,
-    pub blueprint: ColdConnectBlueprint,
+    host: String,
+    port: u16,
+    db: u16,
+    blueprint: ColdConnectBlueprint,
     signer: AwsIamSigner,
-    pub arena: EtpPageArena<EtpStream>,
-    pub semaphore: Semaphore,
+    pub(crate) arena: EtpPageArena<EtpStream>,
+    pub(crate) semaphore: Semaphore,
     connect_timeout: Duration,
     idle_timeout_secs: u64,
 }
@@ -155,19 +145,10 @@ impl AwsElastiCacheNodePool {
         let mut stream = self.blueprint.connect_stream().await?;
         let now_unix = velda_core::clock::coarse_sec();
         let token = self.signer.sign_auth_token(now_unix);
-        let mut frame = format!(
-            "*3\r\n$4\r\nAUTH\r\n${}\r\n{}\r\n${}\r\n{token}\r\n",
-            self.signer.username.len(),
-            self.signer.username,
-            token.len()
-        )
-        .into_bytes();
+        let mut frame = encode_resp_auth(Some(&self.signer.username), &token);
         let mut replies_expected = 1u8;
         if self.db > 0 {
-            let db_s = self.db.to_string();
-            frame.extend_from_slice(
-                format!("*2\r\n$6\r\nSELECT\r\n${}\r\n{db_s}\r\n", db_s.len()).as_bytes(),
-            );
+            frame.extend_from_slice(&encode_resp_select(self.db));
             replies_expected = 2;
         }
 
@@ -175,7 +156,7 @@ impl AwsElastiCacheNodePool {
             stream.write_all(&frame).await?;
             stream.flush().await?;
             for step in 0..replies_expected {
-                let reply = read_resp_line(&mut stream).await?;
+                let reply = read_crlf_line(&mut stream, 16 * 1024, "AwsElastiCache").await?;
                 if !reply.starts_with("+OK") {
                     return Err(EtpError::Config(format!(
                         "AwsElastiCache '{}' IAM AUTH step {step} failed: {reply}",
@@ -486,7 +467,7 @@ impl AwsElastiCacheClusterPool {
         let canonical = target_host_port.trim();
         let (host, port) = split_host_port(canonical, self.config.port, &self.config.id)?;
         let current = self.topology.load();
-        let (mut next_nodes, target_idx) =
+        let (next_nodes, target_idx) =
             if let Some(idx) = current.nodes.iter().position(|n| n.addr == canonical) {
                 (current.nodes.clone(), idx)
             } else {
@@ -510,7 +491,7 @@ impl AwsElastiCacheClusterPool {
             .with_moved_slot(slot, target_u16, next_nodes.len());
         self.topology.store(Arc::new(AwsClusterTopology {
             slot_map: next_slot_map,
-            nodes: std::mem::take(&mut next_nodes),
+            nodes: next_nodes,
         }));
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let weak = Arc::downgrade(self);
@@ -544,14 +525,18 @@ impl AwsElastiCacheClusterPool {
                     continue;
                 }
             };
-            match seed.connect_authenticated().await {
-                Ok(mut s) => match fetch_cluster_slots(&mut s, &host, &self.config.id).await {
-                    Ok(r) => {
-                        discovered = Some(r);
-                        break;
-                    }
-                    Err(e) => last_err = Some(e),
-                },
+            let mut s = match seed.connect_authenticated().await {
+                Ok(s) => s,
+                Err(e) => {
+                    last_err = Some(e);
+                    continue;
+                }
+            };
+            match fetch_cluster_slots(&mut s, &host, &self.config.id).await {
+                Ok(r) => {
+                    discovered = Some(r);
+                    break;
+                }
                 Err(e) => last_err = Some(e),
             }
         }
@@ -627,9 +612,11 @@ impl AwsElastiCacheClusterPool {
     }
 }
 
-fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
+fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     let k = hmac::Key::new(hmac::HMAC_SHA256, key);
-    hmac::sign(&k, data).as_ref().to_vec()
+    let mut out = [0u8; 32];
+    out.copy_from_slice(hmac::sign(&k, data).as_ref());
+    out
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -673,37 +660,12 @@ fn format_amz_timestamps(unix_secs: u64) -> (String, String) {
     (date, full)
 }
 
-async fn read_resp_line(stream: &mut EtpStream) -> Result<String, EtpError> {
-    let mut buf = Vec::with_capacity(64);
-    let mut byte = [0u8; 1];
-    loop {
-        let n = stream.read(&mut byte).await?;
-        if n == 0 {
-            return Err(EtpError::Io(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "AwsElastiCache closed connection during IAM AUTH",
-            )));
-        }
-        buf.push(byte[0]);
-        if buf.len() >= 2 && buf[buf.len() - 2] == b'\r' && buf[buf.len() - 1] == b'\n' {
-            buf.truncate(buf.len() - 2);
-            return Ok(String::from_utf8_lossy(&buf).into_owned());
-        }
-        if buf.len() > 16 * 1024 {
-            return Err(EtpError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "AwsElastiCache RESP line exceeded 16 KiB",
-            )));
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn test_elasticache_iam_presigned_token_format() {
+    fn sign_auth_token() {
         let signer = AwsIamSigner {
             region: "us-east-1".into(),
             replication_group_id: "velda-rl-rg".into(),

@@ -1,12 +1,3 @@
-//! Adversarial, Fault-Tolerance & Stress Benchmark Suite for velda-router.
-//!
-//! Stages:
-//! 1. 100% 404 Route Enumeration & Random Path Flooding Storm
-//! 2. Pathological Deep Common Prefix & Backtracking Stress (Aho-Corasick Resistance)
-//! 3. High-Entropy Wildcard Host Spoofing Storm
-//! 4. Malformed gRPC URI Framing & Path Injection Attack
-//! 5. Concurrent Traffic Storm during Live Atomic Route Table Hot-Reload
-
 mod common;
 
 use std::sync::Arc;
@@ -26,7 +17,6 @@ static ALLOCATOR: CountingAllocator = CountingAllocator::new();
 fn build_baseline_router(prefix_count: usize) -> Router {
     let mut http_routes = Vec::with_capacity(prefix_count + 5);
 
-    // Exact paths
     http_routes.push(Http1Route::new_exact(
         1,
         velda_core::fnv1a_hash_32("https-in"),
@@ -37,8 +27,6 @@ fn build_baseline_router(prefix_count: usize) -> Router {
         velda_core::fnv1a_hash_32("https-in"),
         "/metrics",
     ));
-
-    // Deep nested prefixes
     http_routes.push(Http1Route::new(
         3,
         velda_core::fnv1a_hash_32("https-in"),
@@ -54,14 +42,11 @@ fn build_baseline_router(prefix_count: usize) -> Router {
         velda_core::fnv1a_hash_32("https-in"),
         "/api/v1/clusters",
     ));
-
-    // Host-restricted route
     http_routes.push(
         Http1Route::new(6, velda_core::fnv1a_hash_32("https-in"), "/secure/vault")
             .with_host("*.api.velda.internal"),
     );
 
-    // Dynamic prefixes
     for i in 10..prefix_count + 10 {
         http_routes.push(Http1Route::new(
             i as u16,
@@ -86,11 +71,10 @@ fn build_baseline_router(prefix_count: usize) -> Router {
     ];
     let grpc_router = GrpcRouter::new(grpc_routes).unwrap();
 
-    let tcp_routes = vec![TcpRoute::new(200, velda_core::fnv1a_hash_32("tcp-in"), 200)];
-    let tcp_router = TcpRouter::new(tcp_routes).unwrap();
-
-    let udp_routes = vec![UdpRoute::new(201, velda_core::fnv1a_hash_32("udp-in"), 201)];
-    let udp_router = UdpRouter::new(udp_routes).unwrap();
+    let tcp_router =
+        TcpRouter::new([TcpRoute::new(200, velda_core::fnv1a_hash_32("tcp-in"), 200)]).unwrap();
+    let udp_router =
+        UdpRouter::new([UdpRoute::new(201, velda_core::fnv1a_hash_32("udp-in"), 201)]).unwrap();
 
     Router::new(
         tcp_router,
@@ -101,10 +85,6 @@ fn build_baseline_router(prefix_count: usize) -> Router {
         grpc_router,
     )
 }
-
-// ============================================================================
-// Stage 1: 100% 404 Route Enumeration & Random Path Flooding Storm
-// ============================================================================
 
 fn bench_404_path_flooding_storm() {
     println!("### 1. 100% 404 Route Enumeration & Random Path Flooding Storm\n");
@@ -129,12 +109,11 @@ fn bench_404_path_flooding_storm() {
         let path = malicious_paths[i % malicious_paths.len()];
         let req = Http1RouteRequest::new(path);
         let route = router.route_http1(velda_core::fnv1a_hash_32("https-in"), &req);
-        assert!(route.is_none()); // Strict None invariant
+        assert!(route.is_none());
         let _ = std::hint::black_box(route);
     }
     let elapsed = start.elapsed();
     let (allocs, _) = ALLOCATOR.snapshot();
-
     let ns_op = elapsed.as_nanos() as f64 / iters as f64;
     let ops_sec = (iters as f64 / elapsed.as_secs_f64()) as u64;
 
@@ -149,16 +128,11 @@ fn bench_404_path_flooding_storm() {
         allocs as f64 / iters as f64,
         ops_sec
     );
-
     println!(
         "\n> **Invariant Verified**: Attacking / non-existent paths are rejected deterministically in **{:.2} ns** with **0 heap allocations** and no fallback.\n",
         ns_op
     );
 }
-
-// ============================================================================
-// Stage 2: Pathological Deep Common Prefix & Backtracking Stress
-// ============================================================================
 
 fn bench_pathological_prefix_backtracking() {
     println!("### 2. Pathological Deep Common Prefix & Backtracking Stress\n");
@@ -166,9 +140,6 @@ fn bench_pathological_prefix_backtracking() {
     let router = build_baseline_router(500);
     let iters = 500_000;
 
-    // Configured target:
-    //   /api/v1/clusters/us-east/tenants/corp-alpha/analytics/realtime/events/v2
-    // Adversarial near-misses that match up to 70 characters then differ:
     let near_misses = [
         "/api/v1/clusters/us-east/tenants/corp-alpha/analytics/realtime/events/v2_mismatch",
         "/api/v1/clusters/us-east/tenants/corp-alpha/analytics/realtime/events/v3",
@@ -182,12 +153,11 @@ fn bench_pathological_prefix_backtracking() {
     for i in 0..iters {
         let path = near_misses[i % near_misses.len()];
         let req = Http1RouteRequest::new(path);
-        let route = router.route_http1(velda_core::fnv1a_hash_32("https-in"), &req);
-        let _ = std::hint::black_box(route);
+        let _ =
+            std::hint::black_box(router.route_http1(velda_core::fnv1a_hash_32("https-in"), &req));
     }
     let elapsed = start.elapsed();
     let (allocs, _) = ALLOCATOR.snapshot();
-
     let ns_op = elapsed.as_nanos() as f64 / iters as f64;
     let ops_sec = (iters as f64 / elapsed.as_secs_f64()) as u64;
 
@@ -202,16 +172,11 @@ fn bench_pathological_prefix_backtracking() {
         allocs as f64 / iters as f64,
         ops_sec
     );
-
     println!(
-        "\n> **Invariant Verified**: Aho-Corasick automaton traverses deep pathological prefixes in strictly linear $O(M)$ time (**{:.2} ns**) without backtracking explosion.\n",
+        "\n> **Invariant Verified**: Traverses deep pathological prefixes in strictly linear O(M) time (**{:.2} ns**) without backtracking explosion.\n",
         ns_op
     );
 }
-
-// ============================================================================
-// Stage 3: High-Entropy Wildcard Host Spoofing Storm
-// ============================================================================
 
 fn bench_wildcard_host_spoofing_storm() {
     println!("### 3. High-Entropy Wildcard Host Spoofing Storm\n");
@@ -219,7 +184,6 @@ fn bench_wildcard_host_spoofing_storm() {
     let router = build_baseline_router(500);
     let iters = 500_000;
 
-    // Route requires: *.api.velda.internal
     let spoofed_hosts = [
         "evil.api.velda.internal.attacker.com",
         "attacker.com",
@@ -236,12 +200,11 @@ fn bench_wildcard_host_spoofing_storm() {
     for i in 0..iters {
         let host = spoofed_hosts[i % spoofed_hosts.len()];
         let req = Http1RouteRequest::new("/secure/vault").with_host(host);
-        let route = router.route_http1(velda_core::fnv1a_hash_32("https-in"), &req);
-        let _ = std::hint::black_box(route);
+        let _ =
+            std::hint::black_box(router.route_http1(velda_core::fnv1a_hash_32("https-in"), &req));
     }
     let elapsed = start.elapsed();
     let (allocs, _) = ALLOCATOR.snapshot();
-
     let ns_op = elapsed.as_nanos() as f64 / iters as f64;
     let ops_sec = (iters as f64 / elapsed.as_secs_f64()) as u64;
 
@@ -257,16 +220,11 @@ fn bench_wildcard_host_spoofing_storm() {
         allocs as f64 / iters as f64,
         ops_sec
     );
-
     println!(
         "\n> **Invariant Verified**: Host port stripping and domain suffix validation reject spoofed hosts in **{:.2} ns** with **0 heap allocations**.\n",
         ns_op
     );
 }
-
-// ============================================================================
-// Stage 4: Malformed gRPC URI Framing & Path Injection Attack
-// ============================================================================
 
 fn bench_malformed_grpc_uri_injection() {
     println!("### 4. Malformed gRPC URI Framing & Path Injection Attack\n");
@@ -290,12 +248,10 @@ fn bench_malformed_grpc_uri_injection() {
     let start = Instant::now();
     for i in 0..iters {
         let path = malformed_grpc_paths[i % malformed_grpc_paths.len()];
-        let parsed = GrpcRouteRequest::from_path(path, None);
-        let _ = std::hint::black_box(parsed);
+        let _ = std::hint::black_box(GrpcRouteRequest::from_path(path, None));
     }
     let elapsed = start.elapsed();
     let (allocs, _) = ALLOCATOR.snapshot();
-
     let ns_op = elapsed.as_nanos() as f64 / iters as f64;
     let ops_sec = (iters as f64 / elapsed.as_secs_f64()) as u64;
 
@@ -311,16 +267,11 @@ fn bench_malformed_grpc_uri_injection() {
         allocs as f64 / iters as f64,
         ops_sec
     );
-
     println!(
         "\n> **Invariant Verified**: `GrpcRouteRequest::from_path` neutralizes corrupted/malformed gRPC URI framing in **{:.2} ns** with **0 heap allocations** and zero panics.\n",
         ns_op
     );
 }
-
-// ============================================================================
-// Stage 5: Concurrent Traffic Storm during Live Atomic Route Table Hot-Reload
-// ============================================================================
 
 fn bench_concurrent_traffic_under_hot_reload() {
     println!("### 5. Concurrent Traffic Storm during Live Atomic Route Table Hot-Reload\n");
@@ -331,7 +282,6 @@ fn bench_concurrent_traffic_under_hot_reload() {
     let shared_router = Arc::new(ArcSwap::from(router_small.clone()));
     let is_running = Arc::new(AtomicBool::new(true));
 
-    // Spawn background reloader thread swapping routes table continuously
     let swap_router = Arc::clone(&shared_router);
     let swap_running = Arc::clone(&is_running);
     let reloader_handle = std::thread::spawn(move || {
@@ -351,7 +301,6 @@ fn bench_concurrent_traffic_under_hot_reload() {
         swaps
     });
 
-    // Spawn 64 worker threads hammering the router with 6,400,000 requests
     let workers = 64;
     let ops_per_worker = 100_000;
     let barrier = Arc::new(std::sync::Barrier::new(workers + 1));
@@ -373,15 +322,15 @@ fn bench_concurrent_traffic_under_hot_reload() {
                 let current_table = r.load();
                 match (i + w) % 4 {
                     0..=2 => {
-                        let path = paths[i % 4];
-                        let req = Http1RouteRequest::new(path);
-                        let route =
-                            current_table.route_http1(velda_core::fnv1a_hash_32("https-in"), &req);
-                        let _ = std::hint::black_box(route);
+                        let req = Http1RouteRequest::new(paths[i % 4]);
+                        let _ = std::hint::black_box(
+                            current_table.route_http1(velda_core::fnv1a_hash_32("https-in"), &req),
+                        );
                     }
                     _ => {
-                        let route = current_table.route_udp(velda_core::fnv1a_hash_32("udp-in"));
-                        let _ = std::hint::black_box(route);
+                        let _ = std::hint::black_box(
+                            current_table.route_udp(velda_core::fnv1a_hash_32("udp-in")),
+                        );
                     }
                 }
             }
@@ -390,13 +339,11 @@ fn bench_concurrent_traffic_under_hot_reload() {
 
     barrier.wait();
     let start = Instant::now();
-
     for h in worker_handles {
         h.join().unwrap();
     }
     let elapsed = start.elapsed();
 
-    // Stop reloader
     is_running.store(false, Ordering::Relaxed);
     let total_swaps = reloader_handle.join().unwrap();
 
@@ -412,7 +359,6 @@ fn bench_concurrent_traffic_under_hot_reload() {
         "| **{} Workers** | {} | **{} atomic swaps** | **{:.2} M ops/s** | **{:.2} ns** | **0.00 ns (Zero-Downtime)** |",
         workers, total_ops, total_swaps, agg_m_ops, avg_ns
     );
-
     println!(
         "\n> **Zero-Downtime Invariant Verified**: Continuous atomic table swaps executed concurrently without dropping a single request or incurring mutex lock contention.\n"
     );

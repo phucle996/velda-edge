@@ -1,10 +1,3 @@
-//! Velda Transport — Multi-Thread Concurrency Scaling & Contention Audit Suite.
-//!
-//! Investigates multi-core scalability and potential hardware contentions:
-//! 1. Multi-Thread Connection ID Allocation Scaling across `HardwareTopology`
-//! 2. Concurrent UDP Socket Atomic Accounting & Cache-Line Contention (False Sharing Detection)
-//! 3. Declarative TrafficEngine Reconciler Channel Contention under Live Event Loop
-
 mod common;
 
 use std::sync::Arc;
@@ -28,10 +21,6 @@ async fn main() {
 
     println!("================================================================================\n");
 }
-
-// ============================================================================
-// Stage 1: Multi-Thread Connection ID Allocation Scaling
-// ============================================================================
 
 fn bench_multi_thread_connection_id_scaling() {
     let topo = velda_core::hardware::global_hardware_topology();
@@ -121,10 +110,6 @@ fn bench_multi_thread_connection_id_scaling() {
     println!();
 }
 
-// ============================================================================
-// Stage 2: Concurrent UDP Socket Atomic Accounting (False Sharing Audit)
-// ============================================================================
-
 #[repr(C)]
 struct UnpaddedCounters {
     recv: AtomicU64,
@@ -159,7 +144,6 @@ async fn bench_udp_atomic_counter_contention() {
     let half_workers = (workers / 2).max(1);
     let iters_per_worker = 2_000_000;
 
-    // 1. Live UdpSocket Read Concurrency
     {
         let barrier = Arc::new(std::sync::Barrier::new(half_workers * 2 + 1));
         let mut handles = Vec::with_capacity(half_workers * 2);
@@ -209,7 +193,6 @@ async fn bench_udp_atomic_counter_contention() {
         );
     }
 
-    // 2. Unpadded Adjacent Counters (False Sharing on same 64B cache line)
     {
         let counters = Arc::new(UnpaddedCounters {
             recv: AtomicU64::new(0),
@@ -264,7 +247,6 @@ async fn bench_udp_atomic_counter_contention() {
         );
     }
 
-    // 3. Cache-Line Padded Counters (Zero False Sharing)
     {
         let counters = Arc::new(PaddedCounters {
             recv: PaddedCounter {
@@ -326,10 +308,6 @@ async fn bench_udp_atomic_counter_contention() {
     println!();
 }
 
-// ============================================================================
-// Stage 3: Declarative TrafficEngine Reconciler Channel Contention
-// ============================================================================
-
 async fn bench_reconciler_channel_contention() {
     println!("### 3. TrafficEngine Reconciler Submission Channel Contention\n");
     println!(
@@ -388,7 +366,6 @@ async fn bench_reconciler_channel_contention() {
     let total_elapsed = global_start.elapsed();
     let ops_sec = (total_sent as f64 / total_elapsed.as_secs_f64()) as u64;
 
-    // Gracefully stop the engine
     let _ = shutdown_tx.send(true);
     let _ = engine_task.await;
 

@@ -1,37 +1,22 @@
-//! RFC 9113 Header Sanitization over [`HeaderWorkspace`] for HTTP/2.
-//!
-//! Section 8.2.2 mandates that connection-specific header fields MUST NOT appear
-//! in HTTP/2 requests or responses:
-//! - `connection`
-//! - `keep-alive`
-//! - `proxy-connection`
-//! - `transfer-encoding`
-//! - `upgrade`
-//!
-//! The `TE` header field MAY be present only if its value is `"trailers"`.
-//! Pseudo-headers (starting with `':'`) must also be excluded from regular header maps.
-
 use http::header::{HeaderName, HeaderValue};
 use velda_core::HeaderKey;
 use velda_core::buffer::header::{HeaderWorkspace, PROTO_MASK_INDEXED};
 
-// Protocol-local HTTP/2 presence bits stored in `HeaderWorkspace::proto_mask`.
-// Top 3 bits [31:29] encode `(indexed=1 | proto_id=01)` so HTTP/2 never aliases H1/H3/gRPC bits.
-pub const H2_PROTO_TAG_MASK: u32 = 0xE000_0000;
-pub const H2_BIT_INDEXED: u32 = PROTO_MASK_INDEXED | (1 << 29);
+const H2_PROTO_TAG_MASK: u32 = 0xE000_0000;
+pub(crate) const H2_BIT_INDEXED: u32 = PROTO_MASK_INDEXED | (1 << 29);
 pub const H2_BIT_HOST: u32 = 1 << 0;
-pub const H2_BIT_CONNECTION: u32 = 1 << 1;
-pub const H2_BIT_KEEP_ALIVE: u32 = 1 << 2;
-pub const H2_BIT_PROXY_CONNECTION: u32 = 1 << 3;
+const H2_BIT_CONNECTION: u32 = 1 << 1;
+const H2_BIT_KEEP_ALIVE: u32 = 1 << 2;
+const H2_BIT_PROXY_CONNECTION: u32 = 1 << 3;
 pub const H2_BIT_TRANSFER_ENCODING: u32 = 1 << 4;
-pub const H2_BIT_UPGRADE: u32 = 1 << 5;
-pub const H2_BIT_TE: u32 = 1 << 6;
+const H2_BIT_UPGRADE: u32 = 1 << 5;
+const H2_BIT_TE: u32 = 1 << 6;
 pub const H2_BIT_CONTENT_LENGTH: u32 = 1 << 7;
 pub const H2_BIT_CONTENT_TYPE: u32 = 1 << 8;
 pub const H2_BIT_USER_AGENT: u32 = 1 << 9;
 pub const H2_BIT_ACCEPT: u32 = 1 << 10;
 pub const H2_BIT_X_REQUEST_ID: u32 = 1 << 11;
-pub const H2_BIT_ALT_SVC: u32 = 1 << 12;
+pub(crate) const H2_BIT_ALT_SVC: u32 = 1 << 12;
 
 pub const H2_DISALLOWED_MASK: u32 = H2_BIT_CONNECTION
     | H2_BIT_KEEP_ALIVE
@@ -47,7 +32,7 @@ pub const H2_KEY_CONTENT_TYPE: HeaderKey = HeaderKey::from_static("content-type"
 pub const H2_KEY_USER_AGENT: HeaderKey = HeaderKey::from_static("user-agent");
 pub const H2_KEY_ACCEPT: HeaderKey = HeaderKey::from_static("accept");
 pub const H2_KEY_X_REQUEST_ID: HeaderKey = HeaderKey::from_static("x-request-id");
-pub const H2_KEY_ALT_SVC: HeaderKey = HeaderKey::from_static("alt-svc");
+pub(crate) const H2_KEY_ALT_SVC: HeaderKey = HeaderKey::from_static("alt-svc");
 
 #[inline(always)]
 pub const fn h2_is_indexed(mask: u32) -> bool {
@@ -75,9 +60,8 @@ const fn eq_ignore_ascii_case_const(a: &[u8], b: &[u8]) -> bool {
     true
 }
 
-/// Maps a header name byte slice to its protocol-local `H2_BIT_*` flag (`0` if not tracked).
 #[inline(always)]
-pub const fn h2_bit_for_name_bytes(name: &[u8]) -> u32 {
+pub(crate) const fn h2_bit_for_name_bytes(name: &[u8]) -> u32 {
     match name.len() {
         2 if eq_ignore_ascii_case_const(name, b"te") => H2_BIT_TE,
         4 if eq_ignore_ascii_case_const(name, b"host") => H2_BIT_HOST,
@@ -118,9 +102,8 @@ pub const fn h2_bit_for_name_bytes(name: &[u8]) -> u32 {
     }
 }
 
-/// Returns true if a header field is prohibited under RFC 9113 Section 8.2.2.
 #[inline]
-pub fn is_disallowed_h2_header(name: &HeaderName, value: &HeaderValue) -> bool {
+pub(crate) fn is_disallowed_h2_header(name: &HeaderName, value: &HeaderValue) -> bool {
     let s = name.as_str();
     if s.starts_with(':') {
         return true;
@@ -137,8 +120,6 @@ pub fn is_disallowed_h2_header(name: &HeaderName, value: &HeaderValue) -> bool {
     }
 }
 
-/// Copies all RFC 9113 compliant headers from `headers` into a new sanitized [`HeaderWorkspace`],
-/// preserving duplicate multi-value fields (e.g. `set-cookie`, `cookie`, `via`).
 #[inline]
 pub fn sanitize_workspace_headers(headers: &HeaderWorkspace) -> HeaderWorkspace {
     let mask = headers.proto_mask();
@@ -163,7 +144,7 @@ mod tests {
     use http::header::{CONNECTION, CONTENT_TYPE, TE, TRANSFER_ENCODING, UPGRADE};
 
     #[test]
-    fn test_removes_hop_by_hop_and_keeps_te_trailers() {
+    fn sanitize_headers() {
         let mut ws = HeaderWorkspace::empty(8);
         ws.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         ws.insert(CONNECTION, HeaderValue::from_static("keep-alive"));

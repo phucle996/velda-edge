@@ -1,26 +1,14 @@
-//! GCP Memorystore (`velda-etp::gcp_memorystore`) IAM-authenticated ETP configuration parser.
-//! Static passwords are rejected cleanly (`use 'redis' or 'valkey' for static auth`).
-//!
-//! ```text
-//!   EtpEntryConfig (kind == EtpKind::GcpMemorystore)
-//!         ├──► Reject non-empty settings.password
-//!         ├──► mode: "standalone" (default) | "cluster" (rejects db > 0)
-//!         └──► AuthSource:
-//!                ├─ MetadataEndpoint { url }         (iam_token_endpoint GET)
-//!                └─ ServiceAccount { client_email, private_key_pem, token_uri }
-//! ```
-
 use serde::{Deserialize, Serialize};
 
-use crate::config::{EtpEntryConfig, EtpKind, EtpPoolSettings, parse_host_port_target};
+use crate::config::{
+    EtpEntryConfig, EtpKind, EtpPoolSettings, format_host_port, parse_host_port_target,
+};
 use crate::connect::{EtpTlsConfig, EtpTransportSecurity};
 use crate::error::EtpError;
-use crate::gcp_memorystore::slots::format_host_port;
 
 pub const DEFAULT_GCP_OAUTH_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
 pub const DEFAULT_GCP_SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
 
-/// Explicit GCP Memorystore topology branch selected by `settings.mode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GcpMemorystoreMode {
@@ -29,13 +17,12 @@ pub enum GcpMemorystoreMode {
     Cluster,
 }
 
-/// IAM OAuth2 token acquisition mechanism for GCP Memorystore.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum GcpIamAuthSource {
-    /// Fetches short-lived OAuth2 access tokens from GCE metadata or local IAM proxy.
-    MetadataEndpoint { endpoint: String },
-    /// Mints an RS256 JWT assertion locally and exchanges it at Google OAuth2 `token_uri`.
+    MetadataEndpoint {
+        endpoint: String,
+    },
     ServiceAccount {
         client_email: String,
         private_key_pem: String,
@@ -43,7 +30,6 @@ pub enum GcpIamAuthSource {
     },
 }
 
-/// Validated GCP Memorystore ETP configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GcpMemorystoreEtpConfig {
     pub id: String,
@@ -60,7 +46,6 @@ pub struct GcpMemorystoreEtpConfig {
 }
 
 impl GcpMemorystoreEtpConfig {
-    /// Parses a [`GcpMemorystoreEtpConfig`] and enforces GCP IAM authentication.
     pub fn from_entry(entry: &EtpEntryConfig) -> Result<Self, EtpError> {
         if entry.kind != EtpKind::GcpMemorystore {
             return Err(EtpError::KindMismatch {

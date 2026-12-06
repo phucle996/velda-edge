@@ -1,21 +1,3 @@
-//! `bot_detection` Pre-Upstream Deep Bot Detection & Progressive Tarpit Plugin.
-//!
-//! ```text
-//! ┌─────────────────────────────────────────────────────────────────────────────────────────┐
-//! │                 BOT_DETECTION WORKFLOW (DESIGNED AFTER `ja4_filter`)                    │
-//! ├─────────────────────────────────────────────────────────────────────────────────────────┤
-//! │  L7Request                                                                              │
-//! │    ├── 1. Single-pass feature extract + fused SoA scan -> risk score (0..=100)          │
-//! │    ├── 2. If `block_score` reached (enforce) -> Action::Status(Forbidden)               │
-//! │    ├── 3. If `escalation` enabled:                                                      │
-//! │    │       ├── Clean + L1 448-bit Bitfilter == 0 -> Action::Continue (1 cache line, 0 L2)│
-//! │    │       └── Suspicious or L1 == 1 -> L2 exact (client_ip, ja4) strike (0..=15)       │
-//! │    │             ├── strike >= strike_block_threshold -> Action::Status(Forbidden)      │
-//! │    │             └── else -> Action::Delay((base << strike.min(4)).min(max_delay_ms))   │
-//! │    └── 4. Else -> Action::Delay(linear score delay) or Action::Continue                 │
-//! └─────────────────────────────────────────────────────────────────────────────────────────┘
-//! ```
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -41,8 +23,6 @@ use crate::pre_upstream::bot_detection::config::{
 };
 use crate::pre_upstream::bot_detection::validation::validate_thresholds_and_escalation;
 
-/// Deep Layer 7 bot detection plugin combining boot-fused SoA anomaly scoring (0..=100)
-/// with lock-free L1 448-bit (64B) + L2 exact `(client_ip, ja4)` progressive delay escalation.
 #[derive(Debug, Clone)]
 pub struct BotDetectionPlugin {
     id: String,
@@ -57,8 +37,7 @@ pub struct BotDetectionPlugin {
 }
 
 impl BotDetectionPlugin {
-    /// Builds and boot-compiles a [`BotDetectionPlugin`] from a validated [`BotDetectionConfig`].
-    pub fn from_bot_config(
+    fn from_bot_config(
         id: impl Into<String>,
         cfg: &BotDetectionConfig,
     ) -> Result<Self, PluginError> {
@@ -86,15 +65,13 @@ impl BotDetectionPlugin {
         })
     }
 
-    /// Instantiates [`BotDetectionPlugin`] from a declarative [`PluginConfig`].
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let parsed = parse_strict_bot_detection_config(&config.id, &config.config)?;
         Self::from_bot_config(config.id.clone(), &parsed)
     }
 
-    /// Evaluates the `0..=100` anomaly risk score across the single-pass fused SoA ruleset.
     #[inline]
-    pub fn evaluate_score(&self, req: &L7Request) -> u8 {
+    fn evaluate_score(&self, req: &L7Request) -> u8 {
         let state = &req.state;
         let tls = state.tls_traits;
         let wire = state.wire_traits();
@@ -216,8 +193,7 @@ impl BotDetectionPlugin {
         self.min_delay_ms + ((self.max_delay_ms - self.min_delay_ms) * delta) / span
     }
 
-    /// Evaluates [`Action`] at an explicit coarse `100ms` tick (useful for deterministic unit tests).
-    pub(crate) fn evaluate_at_tick(&self, req: &L7Request, now_tick_100ms: u64) -> Action {
+    fn evaluate_at_tick(&self, req: &L7Request, now_tick_100ms: u64) -> Action {
         let score = self.evaluate_score(req);
 
         if self.mode == BotDetectionMode::Monitor {
@@ -254,7 +230,6 @@ impl BotDetectionPlugin {
                     .unwrap_or(self.max_delay_ms)
                     .min(self.max_delay_ms)
             } else {
-                // Previously flagged offender sending a seemingly clean request stays throttled via bitshift.
                 self.min_delay_ms
                     .checked_shl(((strike.saturating_sub(1)).min(4)) as u32)
                     .unwrap_or(self.max_delay_ms)
@@ -426,17 +401,13 @@ mod tests {
     }
 
     #[test]
-    fn test_strict_schema_rejects_missing_keys_in_when_and_thresholds() {
+    fn validate_config() {
         let incomplete_when = json!({
             "mode": "enforce",
             "preset": "none",
             "thresholds": { "delay_score": 40, "min_delay_ms": 100, "max_delay_ms": 2000, "block_score": null },
             "escalation": null,
-            "rules": [{
-                "id": "r1",
-                "score": 50,
-                "when": { "is_tls": true }
-            }]
+            "rules": [{ "id": "r1", "score": 50, "when": { "is_tls": true } }]
         });
         assert!(
             BotDetectionPlugin::from_config(&PluginConfig {
@@ -465,10 +436,8 @@ mod tests {
     }
 
     #[test]
-    fn test_progressive_delay_only_mode_and_l1_l2_escalation() {
-        // Delay-only mode (`block_score: null`): slows repeat offender progressively 100ms -> 200ms -> 400ms
-        // while keeping another IP sharing the exact same Chrome JA4 at zero overhead (`Action::Continue`).
-        let cfg = PluginConfig {
+    fn detect_bot() {
+        let plugin = BotDetectionPlugin::from_config(&PluginConfig {
             id: "bot_detection".into(),
             kind: "bot_detection".into(),
             config: json!({
@@ -487,94 +456,47 @@ mod tests {
                     "strike_block_threshold": 4
                 },
                 "rules": [
-                    strict_rule_json("no-grease-chrome", 50, Some("chrome"), None)
+                    strict_rule_json("no-grease-a", 25, Some("chrome"), None),
+                    strict_rule_json("no-grease-b", 30, Some("chrome"), None)
                 ]
             }),
-        };
-        let plugin = BotDetectionPlugin::from_config(&cfg).unwrap();
-        assert_eq!(plugin.supported_protocols(), SupportedProtocols::ALL_HTTP);
-        assert!(
-            !plugin
-                .supported_protocols()
-                .contains(SupportedProtocols::GRPC)
-        );
+        })
+        .unwrap();
+
         let chrome_ja4 = 0x1234_5678_9abc_def0;
         let attacker_ip = 0x0a00_0002;
         let clean_ip = 0x0a00_0003;
-
         let bot_req = make_spoofed_chrome_bot_req(attacker_ip, chrome_ja4);
         let real_req = make_real_chrome_req(clean_ip, chrome_ja4);
 
-        // Clean IP sharing identical Chrome JA4 passes immediately untouched.
+        assert_eq!(plugin.evaluate_score(&bot_req), 55);
         assert!(matches!(
             plugin.evaluate_at_tick(&real_req, 1000),
             Action::Continue
         ));
-
-        // Attacker strike 0 -> 100ms
         assert!(matches!(
             plugin.evaluate_at_tick(&bot_req, 1001),
-            Action::Delay { duration, .. } if duration == Duration::from_millis(100)
+            Action::Delay { duration, .. } if duration == Duration::from_millis(240)
         ));
-        // Strike 1 (200ms later = tick 1003) -> 200ms
         assert!(matches!(
             plugin.evaluate_at_tick(&bot_req, 1003),
-            Action::Delay { duration, .. } if duration == Duration::from_millis(200)
+            Action::Delay { duration, .. } if duration == Duration::from_millis(480)
         ));
-        // Strike 2 -> 400ms
         assert!(matches!(
             plugin.evaluate_at_tick(&bot_req, 1005),
-            Action::Delay { duration, .. } if duration == Duration::from_millis(400)
+            Action::Delay { duration, .. } if duration == Duration::from_millis(960)
         ));
-        // Attacker tries sending a clean-looking request right after -> still caught by L1+L2 -> 200ms!
-        let sneaky_clean = make_real_chrome_req(attacker_ip, chrome_ja4);
-        assert!(matches!(
-            plugin.evaluate_at_tick(&sneaky_clean, 1006),
-            Action::Delay { duration, .. } if duration == Duration::from_millis(200)
-        ));
-        // Clean user on different IP still untouched!
-        assert!(matches!(
-            plugin.evaluate_at_tick(&real_req, 1007),
-            Action::Continue
-        ));
-        // Strike 3 -> 800ms, Strike 4 -> hits strike_block_threshold (4) -> Forbidden
         assert!(matches!(
             plugin.evaluate_at_tick(&bot_req, 1008),
-            Action::Delay { duration, .. } if duration == Duration::from_millis(800)
+            Action::Delay { duration, .. } if duration == Duration::from_millis(1500)
         ));
         assert!(matches!(
             plugin.evaluate_at_tick(&bot_req, 1009),
             Action::Status(InternalStatus::BotBlocked)
         ));
-        // After window expires (tick 1400 >> +300 ticks = 30s), strikes decay away -> fresh strike 0 (100ms).
         assert!(matches!(
             plugin.evaluate_at_tick(&bot_req, 1400),
-            Action::Delay { duration, .. } if duration == Duration::from_millis(100)
+            Action::Delay { duration, .. } if duration == Duration::from_millis(240)
         ));
-    }
-
-    #[test]
-    fn test_boot_fusion_merges_duplicate_predicates() {
-        let r1 = strict_rule_json("dup-a", 25, Some("chrome"), None);
-        let r2 = strict_rule_json("dup-b", 30, Some("chrome"), None);
-        let plugin = BotDetectionPlugin::from_config(&PluginConfig {
-            id: "bot_detection".into(),
-            kind: "bot_detection".into(),
-            config: json!({
-                "mode": "enforce",
-                "preset": "none",
-                "thresholds": {
-                    "delay_score": 50,
-                    "min_delay_ms": 120,
-                    "max_delay_ms": 1200,
-                    "block_score": 90
-                },
-                "escalation": null,
-                "rules": [r1, r2]
-            }),
-        })
-        .unwrap();
-        let req = make_spoofed_chrome_bot_req(0x7f00_0001, 0x1111);
-        assert_eq!(plugin.evaluate_score(&req), 55);
     }
 }

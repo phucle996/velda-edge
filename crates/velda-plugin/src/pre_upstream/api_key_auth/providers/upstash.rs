@@ -1,12 +1,3 @@
-//! Upstash Serverless Redis REST API Adapter for `api_key_auth`.
-//!
-//! ```text
-//!   UpstashEtp::acquire() ──► StreamLease (HTTP/1.1 keep-alive + retry)
-//!        └─► GET {base_path}/get/{url_encoded(prefix:sha256_hex)}
-//!              ├─► {"result": null}           ──► ColdOutcome::Unauthorized
-//!              └─► {"result": "<json>"|{...}} ──► eval_record_{bytes,value}
-//! ```
-
 use std::time::Duration;
 
 use serde_json::Value;
@@ -16,8 +7,7 @@ use super::super::cache::ColdOutcome;
 use super::http::{build_kv_full_key, send_and_read_http1, url_encode_segment};
 use super::record::{eval_record_bytes, eval_record_value};
 
-/// Fetches an API key JSON record over Upstash HTTP REST API (`GET /get/<key>`).
-pub async fn lookup(
+pub(super) async fn lookup(
     etp: &UpstashEtp,
     key_prefix: &str,
     key_hex: &[u8; 64],

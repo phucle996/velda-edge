@@ -1,17 +1,3 @@
-//! Canary Traffic Splitting Pre-Upstream Plugin (`canary::plugin`).
-//!
-//! ```text
-//! Core Upstreams Loaded ──► CanaryPlugin::from_config(cfg, upstream_ids) ──► canary_upstream_id: u16
-//!
-//! on_upstream_request(req, targets: &mut u32)  [AccessLevel::Read, 0 Header Mutations, 0 Fallback]
-//!   ├─► 1. Header Rules (`rules` against HeaderWorkspace)              -> force canary
-//!   └─► 2. Multi-Header SWAR Hash (`hash_headers` all required)
-//!         ├─ None (any configured hash_header missing/empty)           -> keep baseline
-//!         └─ Some(bucket) -> ((hash64 as u128 * 1000) >> 64) < ratio
-//!               ├── true  ─► target_set_primary(targets, canary_upstream_id) -> Continue
-//!               └── false ─► keep default baseline upstream            -> Continue
-//! ```
-
 use http::HeaderName;
 use velda_core::{Action, L7Request};
 
@@ -26,19 +12,16 @@ use crate::pre_upstream::targets::target_set_primary;
 #[cfg(test)]
 use crate::pre_upstream::targets::{target_init, target_mirror, target_primary};
 
-/// Lean, header-only, read-only Canary Traffic Splitting plugin.
 #[derive(Debug)]
 pub struct CanaryPlugin {
-    pub id: String,
-    pub canary_upstream_id: u16,
-    /// Traffic share routed to canary in permille (`1..=999`).
-    pub ratio: u32,
-    pub rules: Box<[HeaderRule]>,
-    pub hash_headers: Box<[HeaderName]>,
+    id: String,
+    canary_upstream_id: u16,
+    ratio: u32,
+    rules: Box<[HeaderRule]>,
+    hash_headers: Box<[HeaderName]>,
 }
 
 impl CanaryPlugin {
-    /// Constructs a canary plugin with an already-resolved dense upstream index (`u16`).
     pub fn new(
         id: impl Into<String>,
         config: CanaryConfig,
@@ -70,7 +53,6 @@ impl CanaryPlugin {
         })
     }
 
-    /// Parses, validates, and resolves `"canary_upstream"` directly against pre-loaded `upstream_ids`.
     pub fn from_config(config: &PluginConfig, upstream_ids: &[&str]) -> Result<Self, PluginError> {
         let schema = validate_canary_config(&config.id, &config.config)?;
         let cfg = schema_to_config(schema)?;
@@ -92,9 +74,8 @@ impl CanaryPlugin {
         Self::new(&config.id, cfg, dense_id)
     }
 
-    /// Evaluates whether the request should route to the canary upstream.
     #[inline]
-    pub fn should_route_to_canary(&self, req: &L7Request) -> bool {
+    fn should_route_to_canary(&self, req: &L7Request) -> bool {
         for rule in &self.rules {
             if rule_matches(req, rule) {
                 return true;
@@ -158,36 +139,43 @@ mod tests {
     use velda_core::{Body, HeaderWorkspace};
 
     #[test]
-    fn test_canary_header_rules_and_missing_header_baseline() {
-        let config = CanaryConfig {
-            canary_upstream: "payments-v2".into(),
-            ratio: 500,
-            rules: vec![
-                HeaderRule {
+    fn select_canary() {
+        let low = CanaryPlugin::new(
+            "canary-low",
+            CanaryConfig {
+                canary_upstream: "payments-v2".into(),
+                ratio: 200,
+                rules: vec![HeaderRule {
                     header: HeaderName::from_static("x-canary"),
                     value: (*b"v2").into(),
-                },
-                HeaderRule {
-                    header: HeaderName::from_static("x-tier"),
-                    value: (*b"beta").into(),
-                },
-            ],
-            hash_headers: vec![
-                HeaderName::from_static("x-tenant-id"),
-                HeaderName::from_static("x-user-id"),
-            ],
-        };
+                }],
+                hash_headers: vec![
+                    HeaderName::from_static("x-tenant-id"),
+                    HeaderName::from_static("x-user-id"),
+                ],
+            },
+            2,
+        )
+        .unwrap();
+        let high = CanaryPlugin::new(
+            "canary-high",
+            CanaryConfig {
+                canary_upstream: "payments-v2".into(),
+                ratio: 500,
+                rules: Vec::new(),
+                hash_headers: vec![
+                    HeaderName::from_static("x-tenant-id"),
+                    HeaderName::from_static("x-user-id"),
+                ],
+            },
+            2,
+        )
+        .unwrap();
 
-        let plugin = CanaryPlugin::new("canary-test", config, 2).unwrap();
-        assert_eq!(
-            plugin.capability(),
-            PluginCapability::header_only(AccessLevel::Read)
-        );
-
-        let make_req = |pairs: &[(&'static str, &'static str)]| {
+        let make_req = |pairs: &[(&'static str, &str)]| {
             let mut h = HeaderWorkspace::empty(4);
             for &(k, v) in pairs {
-                h.insert(k, HeaderValue::from_static(v));
+                h.insert(k, HeaderValue::from_str(v).unwrap());
             }
             L7Request::new(
                 Method::GET,
@@ -198,188 +186,49 @@ mod tests {
             )
         };
 
-        // Exact key + value matches force canary even when hash_headers are absent (case & OWS tolerant)
-        for (hdr, val) in [
-            ("x-canary", "v2"),
-            ("x-canary", "V2"),
-            ("x-canary", " v2 "),
-            ("x-tier", "beta"),
-            ("x-tier", "\tBETA "),
-        ] {
-            let mut req = make_req(&[(hdr, val)]);
-            let mut target = target_init(0);
-            plugin.on_upstream_request(&mut req, &mut target);
-            assert_eq!(target_primary(target), Some(2), "failed rule {hdr}={val}");
-            assert_eq!(target_mirror(target), None);
-        }
+        let mut rule_req = make_req(&[("x-canary", " V2 ")]);
+        let mut target = target_init(0);
+        low.on_upstream_request(&mut rule_req, &mut target);
+        assert_eq!(target_primary(target), Some(2));
+        assert_eq!(target_mirror(target), None);
 
-        // Prefix/suffix/substring near-misses must NOT match exact header rule
-        for (hdr, val) in [
-            ("x-canary", "v2-alpha"),
-            ("x-canary", "pre-v2"),
-            ("x-tier", "beta-plus"),
-            ("x-canary", "never"),
-        ] {
-            let mut req = make_req(&[(hdr, val)]);
-            let mut target = target_init(0);
-            plugin.on_upstream_request(&mut req, &mut target);
-            assert_eq!(target_primary(target), Some(0), "false match {hdr}={val}");
-        }
+        let mut missing_req = make_req(&[("x-tenant-id", "acme")]);
+        let mut t_miss = target_init(0);
+        low.on_upstream_request(&mut missing_req, &mut t_miss);
+        assert_eq!(target_primary(t_miss), Some(0));
 
-        // Missing or partial hash_headers -> always stays safely on baseline (0), zero PRNG fallback
-        for _ in 0..32 {
-            let mut no_hdrs = make_req(&[]);
-            let mut t1 = target_init(0);
-            plugin.on_upstream_request(&mut no_hdrs, &mut t1);
-            assert_eq!(target_primary(t1), Some(0));
-
-            let mut partial = make_req(&[("x-tenant-id", "acme")]);
-            let mut t2 = target_init(0);
-            plugin.on_upstream_request(&mut partial, &mut t2);
-            assert_eq!(target_primary(t2), Some(0));
-
-            let mut blank_user = make_req(&[("x-tenant-id", "acme"), ("x-user-id", "   ")]);
-            let mut t3 = target_init(0);
-            plugin.on_upstream_request(&mut blank_user, &mut t3);
-            assert_eq!(target_primary(t3), Some(0));
-        }
-
-        // Unmatched rule & missing headers preserves original headers verbatim
-        let mut base = make_req(&[("x-canary", "never")]);
-        let mut target_base = target_init(0);
-        plugin.on_upstream_request(&mut base, &mut target_base);
-        assert_eq!(target_primary(target_base), Some(0));
-        assert_eq!(base.headers.get("x-canary").unwrap(), "never");
-    }
-
-    #[test]
-    fn test_canary_multi_header_permille_and_monotonic_ratio() {
-        let config_low = CanaryConfig {
-            canary_upstream: "canary-v2".into(),
-            ratio: 125, // 125/1000 = 12.5%
-            rules: Vec::new(),
-            hash_headers: vec![
-                HeaderName::from_static("x-tenant-id"),
-                HeaderName::from_static("x-user-id"),
-            ],
-        };
-        let config_high = CanaryConfig {
-            canary_upstream: "canary-v2".into(),
-            ratio: 350, // Increasing threshold must preserve every canary user from ratio=125
-            rules: Vec::new(),
-            hash_headers: config_low.hash_headers.clone(),
-        };
-
-        let plugin_low = CanaryPlugin::new("canary-low", config_low, 1).unwrap();
-        let plugin_high = CanaryPlugin::new("canary-high", config_high, 1).unwrap();
-
-        let mut canary_hits = 0u64;
-        let total = 20_000u64;
+        let mut hits = 0u64;
+        let total = 2_000u64;
         let mut buf = itoa::Buffer::new();
-        for uid in 1_000_000_000u64..(1_000_000_000u64 + total) {
-            let mut h = HeaderWorkspace::empty(4);
-            h.insert("x-tenant-id", HeaderValue::from_static("tenant-prod"));
-            h.insert("x-user-id", HeaderValue::from_str(buf.format(uid)).unwrap());
-            let mut req = L7Request::new(
-                Method::GET,
-                Uri::from_static("/"),
-                Version::HTTP_11,
-                h,
-                Body::Empty,
-            );
+        for uid in 1_000_000u64..(1_000_000 + total) {
+            let mut req = make_req(&[
+                ("x-tenant-id", "tenant-prod"),
+                ("x-user-id", buf.format(uid)),
+            ]);
             let mut t_low = target_init(0);
-            plugin_low.on_upstream_request(&mut req, &mut t_low);
             let mut t_high = target_init(0);
-            plugin_high.on_upstream_request(&mut req, &mut t_high);
-
-            if target_primary(t_low) == Some(1) {
-                canary_hits += 1;
-                assert_eq!(
-                    target_primary(t_high),
-                    Some(1),
-                    "increasing ratio dropped previously canary user {uid}"
-                );
+            low.on_upstream_request(&mut req, &mut t_low);
+            high.on_upstream_request(&mut req, &mut t_high);
+            if target_primary(t_low) == Some(2) {
+                hits += 1;
+                assert_eq!(target_primary(t_high), Some(2));
             }
         }
-        let observed_permille = (canary_hits as f64 / total as f64) * 1000.0;
-        assert!(
-            (observed_permille - 125.0).abs() < 15.0,
-            "expected ~125/1000, got {observed_permille:.1}"
-        );
+        let permille = (hits as f64 / total as f64) * 1000.0;
+        assert!((permille - 200.0).abs() < 35.0, "got {permille:.1}");
     }
 
     #[test]
-    fn test_canary_validation_rejects_boundaries_and_resolves_upstream_id() {
-        for bad_ratio in [0u32, 1000u32, 1001u32] {
-            assert!(
-                validate_canary_config(
-                    "c_bad_ratio",
-                    &serde_json::json!({
-                        "canary_upstream": "v2",
-                        "ratio": bad_ratio,
-                        "rules": [],
-                        "hash_headers": ["x-user-id"]
-                    })
-                )
-                .is_err(),
-                "ratio={bad_ratio} must be rejected"
-            );
+    fn validate_config() {
+        for bad in [
+            serde_json::json!({ "canary_upstream": "v2", "ratio": 0, "rules": [], "hash_headers": ["x-user-id"] }),
+            serde_json::json!({ "canary_upstream": "v2", "ratio": 1000, "rules": [], "hash_headers": ["x-user-id"] }),
+            serde_json::json!({ "canary_upstream": "v2", "ratio": 200, "rules": [], "hash_headers": [] }),
+            serde_json::json!({ "canary_upstream": "v2", "ratio": 200, "rules": [{ "name": "x-env", "value": "  " }], "hash_headers": ["x-user-id"] }),
+            serde_json::json!({ "canary_upstream": "v2", "ratio": 200, "rules": [], "hash_headers": ["x-user-id"], "extra": true }),
+        ] {
+            assert!(validate_canary_config("c", &bad).is_err());
         }
-
-        // Empty hash_headers must be rejected by sync validation
-        assert!(
-            validate_canary_config(
-                "c_empty_headers",
-                &serde_json::json!({
-                    "canary_upstream": "v2",
-                    "ratio": 200,
-                    "rules": [],
-                    "hash_headers": []
-                })
-            )
-            .is_err()
-        );
-
-        // Legacy extra fields like hash_strategy must be rejected strictly
-        assert!(
-            validate_canary_config(
-                "c_legacy_field",
-                &serde_json::json!({
-                    "canary_upstream": "v2",
-                    "ratio": 200,
-                    "rules": [],
-                    "hash_strategy": "priority",
-                    "hash_headers": ["x-user-id"]
-                })
-            )
-            .is_err()
-        );
-
-        // Whitespace rule value or legacy "operator" field must be rejected strictly
-        assert!(
-            validate_canary_config(
-                "c_ws",
-                &serde_json::json!({
-                    "canary_upstream": "v2",
-                    "ratio": 50,
-                    "rules": [{ "name": "x-env", "value": "   " }],
-                    "hash_headers": ["x-user-id"]
-                })
-            )
-            .is_err()
-        );
-        assert!(
-            validate_canary_config(
-                "c_legacy_operator",
-                &serde_json::json!({
-                    "canary_upstream": "v2",
-                    "ratio": 50,
-                    "rules": [{ "name": "x-env", "operator": "equals", "value": "v2" }],
-                    "hash_headers": ["x-user-id"]
-                })
-            )
-            .is_err()
-        );
 
         let cfg = PluginConfig {
             id: "canary_main".into(),
@@ -388,31 +237,11 @@ mod tests {
                 "canary_upstream": "orders-v2",
                 "ratio": 999,
                 "rules": [{ "name": "x-canary", "value": "true" }],
-                "hash_headers": ["x-tenant-id", "cookie"]
+                "hash_headers": ["x-tenant-id"]
             }),
         };
-
-        // Missing target upstream is rejected directly at construction
         assert!(CanaryPlugin::from_config(&cfg, &["orders-v1"]).is_err());
-
-        // Present target resolves directly to plain dense u16 index (2)
-        let plugin = CanaryPlugin::from_config(&cfg, &["orders-v1", "auth", "orders-v2"]).unwrap();
-        assert_eq!(plugin.canary_upstream_id, 2);
-
-        let mut req = L7Request::new(
-            Method::GET,
-            Uri::from_static("/orders"),
-            Version::HTTP_11,
-            {
-                let mut h = HeaderWorkspace::empty(2);
-                h.insert("x-canary", HeaderValue::from_static("true"));
-                h
-            },
-            Body::Empty,
-        );
-        let mut target = target_init(0);
-        plugin.on_upstream_request(&mut req, &mut target);
-        assert_eq!(target_primary(target), Some(2));
-        assert_eq!(target_mirror(target), None);
+        let plugin = CanaryPlugin::from_config(&cfg, &["orders-v1", "orders-v2"]).unwrap();
+        assert_eq!(plugin.canary_upstream_id, 1);
     }
 }

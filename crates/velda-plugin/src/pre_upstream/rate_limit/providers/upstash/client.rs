@@ -1,12 +1,3 @@
-//! Upstash HTTPS REST (`/pipeline`) atomic counter upsert & readback (`client.rs`).
-//!
-//! ```text
-//!   BakedWire chunked JSON pipeline assembly (0 serde_json::json!, 0 format! body copy):
-//!     head_buf <- prebaked_head + fast_write_u64(body.len()) + "\r\n\r\n"
-//!     body_buf <- [ ["SET", "<prefix><tier>:<16hex>:<epoch>", "0", "EX", 15, "NX"],
-//!                   ["INCRBY", "<prefix><tier>:<16hex>:<epoch>", <delta>], ... ]
-//! ```
-
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,9 +13,7 @@ const SET_PREFIX: &[u8] = b"[\"SET\",\"";
 const SET_TAIL_AND_INCR_PREFIX: &[u8] = b"\",\"0\",\"EX\",15,\"NX\"],[\"INCRBY\",\"";
 const INCR_MID: &[u8] = b"\",";
 
-/// Atomically initializes (if absent with TTL) and increments each key's epoch counter via
-/// Upstash REST `POST /pipeline` over keep-alive HTTPS/HTTP.
-pub async fn push_and_read_totals(
+pub(super) async fn push_and_read_totals(
     etp: &Arc<UpstashEtp>,
     key_prefix: &str,
     deltas: &[DirtyKeyDelta],
@@ -174,7 +163,7 @@ mod tests {
     use velda_etp::{EtpEntryConfig, EtpKind, EtpPoolSettings, EtpTransportSecurity};
 
     #[tokio::test]
-    async fn test_upstash_pipeline_post_parses_increment_totals() {
+    async fn upstash_pipeline() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let srv = tokio::spawn(async move {
