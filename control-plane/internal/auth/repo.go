@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/httpx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
 
 type Repository struct {
@@ -55,7 +55,7 @@ func (r *Repository) CountUsers(ctx context.Context) (int64, error) {
 func (r *Repository) CreateUser(ctx context.Context, id, username, passHash, role string, mustChange bool) (*User, error) {
 	tx, err := r.store.Begin(ctx)
 	if err != nil {
-		return nil, httpx.Internal("begin create user", err)
+		return nil, errx.Internal("begin create user", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -69,9 +69,9 @@ func (r *Repository) CreateUser(ctx context.Context, id, username, passHash, rol
 	)
 	if err != nil {
 		if db.IsUniqueViolation(err) {
-			return nil, httpx.Conflict("duplicate_username", fmt.Sprintf("username %q already exists", username), nil)
+			return nil, errx.Conflict("duplicate_username", fmt.Sprintf("username %q already exists", username), nil)
 		}
-		return nil, httpx.Internal("insert user", err)
+		return nil, errx.Internal("insert user", err)
 	}
 
 	_, _ = tx.Exec(ctx, `
@@ -81,7 +81,7 @@ func (r *Repository) CreateUser(ctx context.Context, id, username, passHash, rol
 	`, u.ID, role)
 
 	if err := tx.Commit(); err != nil {
-		return nil, httpx.Internal("commit create user", err)
+		return nil, errx.Internal("commit create user", err)
 	}
 	u.Roles = []string{role}
 	u.Permissions, _ = r.PermissionsForUser(ctx, u.ID, u.Role)
@@ -99,7 +99,7 @@ func (r *Repository) FindUserByUsername(ctx context.Context, username string) (*
 		return nil, "", nil
 	}
 	if err != nil {
-		return nil, "", httpx.Internal("query user", err)
+		return nil, "", errx.Internal("query user", err)
 	}
 	u.Permissions, _ = r.PermissionsForUser(ctx, u.ID, u.Role)
 	return &u, passHash, nil
@@ -112,10 +112,10 @@ func (r *Repository) GetUser(ctx context.Context, id string) (*User, error) {
 		FROM users WHERE id = ?
 	`, id).Scan(&u.ID, &u.Username, &u.Role, &u.Enabled, &u.MustChangePassword, db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt))
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, httpx.NotFound("user_not_found", fmt.Sprintf("user %q not found", id))
+		return nil, errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", id))
 	}
 	if err != nil {
-		return nil, httpx.Internal("query user", err)
+		return nil, errx.Internal("query user", err)
 	}
 	u.Permissions, _ = r.PermissionsForUser(ctx, u.ID, u.Role)
 	u.Roles, _ = r.RolesForUser(ctx, u.ID, u.Role)
@@ -128,14 +128,14 @@ func (r *Repository) ListUsers(ctx context.Context) ([]User, error) {
 		FROM users ORDER BY username ASC
 	`)
 	if err != nil {
-		return nil, httpx.Internal("list users", err)
+		return nil, errx.Internal("list users", err)
 	}
 	var out []User
 	for rows.Next() {
 		var u User
 		if err := rows.Scan(&u.ID, &u.Username, &u.Role, &u.Enabled, &u.MustChangePassword, db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt)); err != nil {
 			_ = rows.Close()
-			return nil, httpx.Internal("scan user", err)
+			return nil, errx.Internal("scan user", err)
 		}
 		out = append(out, u)
 	}
@@ -154,7 +154,7 @@ func (r *Repository) ListUsers(ctx context.Context) ([]User, error) {
 func (r *Repository) UpdateUser(ctx context.Context, id string, role *string, enabled *bool, passHash *string, mustChange *bool) (*User, error) {
 	tx, err := r.store.Begin(ctx)
 	if err != nil {
-		return nil, httpx.Internal("begin update user", err)
+		return nil, errx.Internal("begin update user", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -164,10 +164,10 @@ func (r *Repository) UpdateUser(ctx context.Context, id string, role *string, en
 	err = tx.QueryRow(ctx, `SELECT role, enabled, password_hash, must_change_password FROM users WHERE id = ?`, id).
 		Scan(&curRole, &curEnabled, &curPassHash, &curMustChange)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, httpx.NotFound("user_not_found", fmt.Sprintf("user %q not found", id))
+		return nil, errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", id))
 	}
 	if err != nil {
-		return nil, httpx.Internal("load user for update", err)
+		return nil, errx.Internal("load user for update", err)
 	}
 
 	if role != nil {
@@ -193,7 +193,7 @@ func (r *Repository) UpdateUser(ctx context.Context, id string, role *string, en
 		&u.ID, &u.Username, &u.Role, &u.Enabled, &u.MustChangePassword, db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt),
 	)
 	if err != nil {
-		return nil, httpx.Internal("update user", err)
+		return nil, errx.Internal("update user", err)
 	}
 
 	if role != nil {
@@ -205,7 +205,7 @@ func (r *Repository) UpdateUser(ctx context.Context, id string, role *string, en
 		`, id, curRole)
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, httpx.Internal("commit update user", err)
+		return nil, errx.Internal("commit update user", err)
 	}
 	u.Roles, _ = r.RolesForUser(ctx, u.ID, u.Role)
 	u.Permissions, _ = r.PermissionsForUser(ctx, u.ID, u.Role)
@@ -215,11 +215,11 @@ func (r *Repository) UpdateUser(ctx context.Context, id string, role *string, en
 func (r *Repository) DeleteUser(ctx context.Context, id string) error {
 	res, err := r.store.Exec(ctx, `DELETE FROM users WHERE id = ?`, id)
 	if err != nil {
-		return httpx.Internal("delete user", err)
+		return errx.Internal("delete user", err)
 	}
 	affected, _ := res.RowsAffected()
 	if affected == 0 {
-		return httpx.NotFound("user_not_found", fmt.Sprintf("user %q not found", id))
+		return errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", id))
 	}
 	return nil
 }
@@ -287,32 +287,41 @@ func (r *Repository) CreateSession(ctx context.Context, tokenHash, userID string
 		INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)
 	`, tokenHash, userID, r.store.TimeArg(expiresAt))
 	if err != nil {
-		return httpx.Internal("create session", err)
+		return errx.Internal("create session", err)
 	}
 	_, _ = r.store.Exec(ctx, `DELETE FROM sessions WHERE expires_at < ?`, r.store.NowArg())
 	return nil
 }
 
-func (r *Repository) GetSessionUser(ctx context.Context, tokenHash string) (*User, error) {
+func (r *Repository) GetSessionUser(ctx context.Context, tokenHash string) (*User, time.Time, error) {
 	var u User
+	var expiresAt time.Time
 	err := r.store.QueryRow(ctx, `
-		SELECT u.id, u.username, u.role, u.enabled, u.must_change_password, u.created_at, u.updated_at
+		SELECT u.id, u.username, u.role, u.enabled, u.must_change_password, u.created_at, u.updated_at, s.expires_at
 		FROM sessions s
 		JOIN users u ON u.id = s.user_id
 		WHERE s.token_hash = ? AND s.expires_at > ? AND u.enabled = TRUE
-	`, tokenHash, r.store.NowArg()).Scan(&u.ID, &u.Username, &u.Role, &u.Enabled, &u.MustChangePassword, db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt))
+	`, tokenHash, r.store.NowArg()).Scan(
+		&u.ID, &u.Username, &u.Role, &u.Enabled, &u.MustChangePassword,
+		db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt), db.ScanTime(&expiresAt),
+	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+		return nil, time.Time{}, nil
 	}
 	if err != nil {
-		return nil, httpx.Internal("lookup session", err)
+		return nil, time.Time{}, errx.Internal("lookup session", err)
 	}
 	u.Permissions, _ = r.PermissionsForUser(ctx, u.ID, u.Role)
-	return &u, nil
+	return &u, expiresAt, nil
 }
 
 func (r *Repository) DeleteSession(ctx context.Context, tokenHash string) error {
 	_, err := r.store.Exec(ctx, `DELETE FROM sessions WHERE token_hash = ?`, tokenHash)
+	return err
+}
+
+func (r *Repository) DeleteSessionsByUser(ctx context.Context, userID string) error {
+	_, err := r.store.Exec(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID)
 	return err
 }
 
@@ -322,14 +331,14 @@ func (r *Repository) ListRoles(ctx context.Context) ([]Role, error) {
 		FROM roles ORDER BY is_system DESC, name ASC
 	`)
 	if err != nil {
-		return nil, httpx.Internal("list roles", err)
+		return nil, errx.Internal("list roles", err)
 	}
 	var out []Role
 	for rows.Next() {
 		var ro Role
 		if err := rows.Scan(&ro.ID, &ro.Name, &ro.Description, &ro.IsSystem, db.ScanTime(&ro.CreatedAt), db.ScanTime(&ro.UpdatedAt)); err != nil {
 			_ = rows.Close()
-			return nil, httpx.Internal("scan role", err)
+			return nil, errx.Internal("scan role", err)
 		}
 		out = append(out, ro)
 	}
@@ -366,7 +375,7 @@ func (r *Repository) rolePermissions(ctx context.Context, roleID string) ([]stri
 func (r *Repository) UpsertRole(ctx context.Context, id, name, desc string, perms []string) (*Role, error) {
 	tx, err := r.store.Begin(ctx)
 	if err != nil {
-		return nil, httpx.Internal("begin upsert role", err)
+		return nil, errx.Internal("begin upsert role", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -381,19 +390,19 @@ func (r *Repository) UpsertRole(ctx context.Context, id, name, desc string, perm
 		RETURNING id, name, description, is_system, created_at, updated_at
 	`, id, name, desc, r.store.NowArg()).Scan(&ro.ID, &ro.Name, &ro.Description, &ro.IsSystem, db.ScanTime(&ro.CreatedAt), db.ScanTime(&ro.UpdatedAt))
 	if err != nil {
-		return nil, httpx.Internal("upsert role", err)
+		return nil, errx.Internal("upsert role", err)
 	}
 
 	if _, err := tx.Exec(ctx, `DELETE FROM role_permissions WHERE role_id = ?`, id); err != nil {
-		return nil, httpx.Internal("clear role perms", err)
+		return nil, errx.Internal("clear role perms", err)
 	}
 	for _, p := range perms {
 		if _, err := tx.Exec(ctx, `INSERT INTO role_permissions (role_id, permission) VALUES (?, ?) ON CONFLICT DO NOTHING`, id, p); err != nil {
-			return nil, httpx.Internal("insert role perm", err)
+			return nil, errx.Internal("insert role perm", err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, httpx.Internal("commit upsert role", err)
+		return nil, errx.Internal("commit upsert role", err)
 	}
 	ro.Permissions = perms
 	return &ro, nil
@@ -403,13 +412,13 @@ func (r *Repository) DeleteRole(ctx context.Context, id string) error {
 	var isSystem bool
 	err := r.store.QueryRow(ctx, `SELECT is_system FROM roles WHERE id = ?`, id).Scan(&isSystem)
 	if errors.Is(err, sql.ErrNoRows) {
-		return httpx.NotFound("role_not_found", fmt.Sprintf("role %q not found", id))
+		return errx.NotFound("role_not_found", fmt.Sprintf("role %q not found", id))
 	}
 	if err != nil {
-		return httpx.Internal("check role", err)
+		return errx.Internal("check role", err)
 	}
 	if isSystem {
-		return httpx.Validation("system_role_immutable", "system roles cannot be deleted")
+		return errx.Validation("system_role_immutable", "system roles cannot be deleted")
 	}
 	_, err = r.store.Exec(ctx, `DELETE FROM roles WHERE id = ?`, id)
 	return err
@@ -430,7 +439,7 @@ func (r *Repository) CreateAPIToken(ctx context.Context, id, name, scope, prefix
 		db.ScanNullTime(&tok.ExpiresAt), db.ScanNullTime(&tok.LastUsedAt), db.ScanTime(&tok.CreatedAt),
 	)
 	if err != nil {
-		return nil, httpx.Internal("create api token", err)
+		return nil, errx.Internal("create api token", err)
 	}
 	return &tok, nil
 }
@@ -441,7 +450,7 @@ func (r *Repository) ListAPITokens(ctx context.Context) ([]APIToken, error) {
 		FROM api_tokens ORDER BY created_at DESC
 	`)
 	if err != nil {
-		return nil, httpx.Internal("list api tokens", err)
+		return nil, errx.Internal("list api tokens", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var out []APIToken
@@ -451,7 +460,7 @@ func (r *Repository) ListAPITokens(ctx context.Context) ([]APIToken, error) {
 			&tok.ID, &tok.Name, &tok.Scope, &tok.Prefix, &tok.CreatedBy,
 			db.ScanNullTime(&tok.ExpiresAt), db.ScanNullTime(&tok.LastUsedAt), db.ScanTime(&tok.CreatedAt),
 		); err != nil {
-			return nil, httpx.Internal("scan api token", err)
+			return nil, errx.Internal("scan api token", err)
 		}
 		out = append(out, tok)
 	}
@@ -484,11 +493,11 @@ func (r *Repository) FindValidAPIToken(ctx context.Context, tokenHash, scope str
 func (r *Repository) DeleteAPIToken(ctx context.Context, id string) error {
 	res, err := r.store.Exec(ctx, `DELETE FROM api_tokens WHERE id = ?`, id)
 	if err != nil {
-		return httpx.Internal("delete api token", err)
+		return errx.Internal("delete api token", err)
 	}
 	affected, _ := res.RowsAffected()
 	if affected == 0 {
-		return httpx.NotFound("token_not_found", fmt.Sprintf("api token %q not found", id))
+		return errx.NotFound("token_not_found", fmt.Sprintf("api token %q not found", id))
 	}
 	return nil
 }

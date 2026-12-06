@@ -20,7 +20,7 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/etp"
 	"github.com/phucle/velda-edge/control-plane/internal/listener"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/httpx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 	"github.com/phucle/velda-edge/control-plane/internal/plugin"
 	"github.com/phucle/velda-edge/control-plane/internal/route"
 	tlspkg "github.com/phucle/velda-edge/control-plane/internal/tls"
@@ -156,28 +156,27 @@ func (s *Service) listenLoop(ctx context.Context) error {
 }
 
 func (s *Service) ReadWorkingDraft(ctx context.Context) (WorkingDraft, error) {
-	all := httpx.PageQuery{Limit: 10_000, Offset: 0}
-	lsns, _, err := s.listeners.List(ctx, all)
+	lsns, _, err := s.listeners.List(ctx, 10_000, 0, nil)
 	if err != nil {
 		return WorkingDraft{}, err
 	}
-	ups, _, err := s.upstreams.List(ctx, all)
+	ups, _, err := s.upstreams.List(ctx, 10_000, 0, nil)
 	if err != nil {
 		return WorkingDraft{}, err
 	}
-	tlsItems, _, err := s.tlsRepo.List(ctx, all)
+	tlsItems, _, err := s.tlsRepo.List(ctx, 10_000, 0, nil)
 	if err != nil {
 		return WorkingDraft{}, err
 	}
-	etpItems, _, err := s.etps.List(ctx, all)
+	etpItems, _, err := s.etps.List(ctx, 10_000, 0, nil)
 	if err != nil {
 		return WorkingDraft{}, err
 	}
-	plgs, _, err := s.plugins.List(ctx, all)
+	plgs, _, err := s.plugins.List(ctx, 10_000, 0, nil)
 	if err != nil {
 		return WorkingDraft{}, err
 	}
-	rts, _, err := s.routes.List(ctx, all)
+	rts, _, err := s.routes.List(ctx, 10_000, 0, nil)
 	if err != nil {
 		return WorkingDraft{}, err
 	}
@@ -218,7 +217,7 @@ func (s *Service) PublishDraft(ctx context.Context, draft WorkingDraft, summary 
 	err := s.store.WithReleaseLock(ctx, func(tx *db.Tx) error {
 		var maxRev uint64
 		if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(revision), 0) FROM releases`).Scan(&maxRev); err != nil {
-			return httpx.Internal("read max release revision", err)
+			return errx.Internal("read max release revision", err)
 		}
 		nextRev := maxRev + 1
 
@@ -232,7 +231,7 @@ func (s *Service) PublishDraft(ctx context.Context, draft WorkingDraft, summary 
 		}
 
 		if _, err := tx.Exec(ctx, `UPDATE releases SET is_active = FALSE WHERE is_active = TRUE`); err != nil {
-			return httpx.Internal("deactivate old release", err)
+			return errx.Internal("deactivate old release", err)
 		}
 
 		err = tx.QueryRow(ctx, `
@@ -246,11 +245,11 @@ func (s *Service) PublishDraft(ctx context.Context, draft WorkingDraft, summary 
 			compiled.BundleJSON, compiled.ZstdPayload, compiled.GzipPayload, summary, sourcePRID, createdBy,
 		).Scan(&rel.Revision, &rel.ConfigHash, db.ScanJSON(&rel.ManifestJSON), db.ScanJSON(&rel.DomainsJSON), &rel.Summary, &rel.SourcePRID, &rel.CreatedBy, &rel.IsActive, db.ScanTime(&rel.CreatedAt))
 		if err != nil {
-			return httpx.Internal("insert release", err)
+			return errx.Internal("insert release", err)
 		}
 
 		if err := s.store.NotifyRelease(ctx, tx, rel.Revision); err != nil {
-			return httpx.Internal("notify release published", err)
+			return errx.Internal("notify release published", err)
 		}
 		return nil
 	})
@@ -280,20 +279,20 @@ func (s *Service) RollbackToRevision(ctx context.Context, targetRev uint64, crea
 		err := tx.QueryRow(ctx, `SELECT domains_json, summary FROM releases WHERE revision = ?`, targetRev).
 			Scan(db.ScanJSON(&domainsRaw), &oldSummary)
 		if errors.Is(err, sql.ErrNoRows) {
-			return httpx.NotFound("release_not_found", fmt.Sprintf("release revision %d not found", targetRev))
+			return errx.NotFound("release_not_found", fmt.Sprintf("release revision %d not found", targetRev))
 		}
 		if err != nil {
-			return httpx.Internal("load target release", err)
+			return errx.Internal("load target release", err)
 		}
 
 		var domains map[string]json.RawMessage
 		if err := json.Unmarshal(domainsRaw, &domains); err != nil {
-			return httpx.Internal("decode target domains", err)
+			return errx.Internal("decode target domains", err)
 		}
 
 		var maxRev uint64
 		if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(revision), 0) FROM releases`).Scan(&maxRev); err != nil {
-			return httpx.Internal("read max revision", err)
+			return errx.Internal("read max revision", err)
 		}
 		nextRev := maxRev + 1
 
@@ -330,7 +329,7 @@ func (s *Service) RollbackToRevision(ctx context.Context, targetRev uint64, crea
 			Domains:       domains,
 		})
 		if err != nil {
-			return httpx.Internal("marshal rollback bundle", err)
+			return errx.Internal("marshal rollback bundle", err)
 		}
 
 		compiled, err = compressPrebuilt(nextRev, manifestBytes, domainsBytes, bundleBytes, fmt.Sprintf("Rollback to rev %d (%s)", targetRev, oldSummary))
@@ -339,7 +338,7 @@ func (s *Service) RollbackToRevision(ctx context.Context, targetRev uint64, crea
 		}
 
 		if _, err := tx.Exec(ctx, `UPDATE releases SET is_active = FALSE WHERE is_active = TRUE`); err != nil {
-			return httpx.Internal("deactivate old release", err)
+			return errx.Internal("deactivate old release", err)
 		}
 
 		err = tx.QueryRow(ctx, `
@@ -353,7 +352,7 @@ func (s *Service) RollbackToRevision(ctx context.Context, targetRev uint64, crea
 			compiled.BundleJSON, compiled.ZstdPayload, compiled.GzipPayload, compiled.Summary, createdBy,
 		).Scan(&rel.Revision, &rel.ConfigHash, db.ScanJSON(&rel.ManifestJSON), db.ScanJSON(&rel.DomainsJSON), &rel.Summary, &rel.SourcePRID, &rel.CreatedBy, &rel.IsActive, db.ScanTime(&rel.CreatedAt))
 		if err != nil {
-			return httpx.Internal("insert rollback release", err)
+			return errx.Internal("insert rollback release", err)
 		}
 
 		_ = s.store.NotifyRelease(ctx, tx, rel.Revision)
@@ -377,7 +376,7 @@ func compressPrebuilt(rev uint64, manifestBytes, domainsBytes, bundleBytes []byt
 	sum := sha256.Sum256(bundleBytes)
 	zstdEnc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedDefault))
 	if err != nil {
-		return nil, httpx.Internal("create zstd encoder", err)
+		return nil, errx.Internal("create zstd encoder", err)
 	}
 	zstdBytes := zstdEnc.EncodeAll(bundleBytes, make([]byte, 0, len(bundleBytes)/2))
 	_ = zstdEnc.Close()
@@ -385,7 +384,7 @@ func compressPrebuilt(rev uint64, manifestBytes, domainsBytes, bundleBytes []byt
 	var gzBuf bytes.Buffer
 	gzW, err := gzip.NewWriterLevel(&gzBuf, gzip.DefaultCompression)
 	if err != nil {
-		return nil, httpx.Internal("create gzip encoder", err)
+		return nil, errx.Internal("create gzip encoder", err)
 	}
 	_, _ = gzW.Write(bundleBytes)
 	_ = gzW.Close()
@@ -412,7 +411,7 @@ func (s *Service) GetActiveRelease(ctx context.Context) (*Release, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, httpx.Internal("get active release", err)
+		return nil, errx.Internal("get active release", err)
 	}
 	return &rel, nil
 }
@@ -426,7 +425,7 @@ func (s *Service) ListReleases(ctx context.Context, limit int) ([]Release, error
 		FROM releases ORDER BY revision DESC LIMIT ?
 	`, limit)
 	if err != nil {
-		return nil, httpx.Internal("list releases", err)
+		return nil, errx.Internal("list releases", err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -434,7 +433,7 @@ func (s *Service) ListReleases(ctx context.Context, limit int) ([]Release, error
 	for rows.Next() {
 		var rel Release
 		if err := rows.Scan(&rel.Revision, &rel.ConfigHash, &rel.Summary, &rel.SourcePRID, &rel.CreatedBy, &rel.IsActive, db.ScanTime(&rel.CreatedAt)); err != nil {
-			return nil, httpx.Internal("scan release", err)
+			return nil, errx.Internal("scan release", err)
 		}
 		out = append(out, rel)
 	}
@@ -451,10 +450,10 @@ func (s *Service) GetRelease(ctx context.Context, rev uint64) (*Release, error) 
 		FROM releases WHERE revision = ?
 	`, rev).Scan(&rel.Revision, &rel.ConfigHash, db.ScanJSON(&rel.ManifestJSON), db.ScanJSON(&rel.DomainsJSON), &rel.Summary, &rel.SourcePRID, &rel.CreatedBy, &rel.IsActive, db.ScanTime(&rel.CreatedAt))
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, httpx.NotFound("release_not_found", fmt.Sprintf("release revision %d not found", rev))
+		return nil, errx.NotFound("release_not_found", fmt.Sprintf("release revision %d not found", rev))
 	}
 	if err != nil {
-		return nil, httpx.Internal("get release", err)
+		return nil, errx.Internal("get release", err)
 	}
 	return &rel, nil
 }

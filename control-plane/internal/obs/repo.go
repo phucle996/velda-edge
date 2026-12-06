@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/httpx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
 
 type Repository struct {
@@ -28,14 +28,14 @@ func (r *Repository) List(ctx context.Context, signal string) ([]Connection, err
 		ORDER BY signal ASC, is_default DESC, name ASC
 	`, sig, sig)
 	if err != nil {
-		return nil, httpx.Internal("list obs connections", err)
+		return nil, errx.Internal("list obs connections", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var out []Connection
 	for rows.Next() {
 		var conn Connection
 		if err := rows.Scan(&conn.ID, &conn.Name, &conn.Signal, &conn.Provider, &conn.Endpoint, db.ScanJSON(&conn.Auth), db.ScanJSON(&conn.TLS), &conn.IsDefault, &conn.Enabled, db.ScanTime(&conn.CreatedAt), db.ScanTime(&conn.UpdatedAt)); err != nil {
-			return nil, httpx.Internal("scan obs connection", err)
+			return nil, errx.Internal("scan obs connection", err)
 		}
 		out = append(out, conn)
 	}
@@ -52,10 +52,10 @@ func (r *Repository) Get(ctx context.Context, id string) (*Connection, error) {
 		FROM obs_connections WHERE id = ?
 	`, id).Scan(&conn.ID, &conn.Name, &conn.Signal, &conn.Provider, &conn.Endpoint, db.ScanJSON(&conn.Auth), db.ScanJSON(&conn.TLS), &conn.IsDefault, &conn.Enabled, db.ScanTime(&conn.CreatedAt), db.ScanTime(&conn.UpdatedAt))
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, httpx.NotFound("obs_connection_not_found", fmt.Sprintf("observability connection %q not found", id))
+		return nil, errx.NotFound("obs_connection_not_found", fmt.Sprintf("observability connection %q not found", id))
 	}
 	if err != nil {
-		return nil, httpx.Internal("get obs connection", err)
+		return nil, errx.Internal("get obs connection", err)
 	}
 	return &conn, nil
 }
@@ -87,7 +87,7 @@ func (r *Repository) Upsert(ctx context.Context, id string, req UpsertConnection
 		&conn.ID, &conn.Name, &conn.Signal, &conn.Provider, &conn.Endpoint, db.ScanJSON(&conn.Auth), db.ScanJSON(&conn.TLS), &conn.IsDefault, &conn.Enabled, db.ScanTime(&conn.CreatedAt), db.ScanTime(&conn.UpdatedAt),
 	)
 	if err != nil {
-		return nil, httpx.Internal("upsert obs connection", err)
+		return nil, errx.Internal("upsert obs connection", err)
 	}
 	return &conn, nil
 }
@@ -95,11 +95,11 @@ func (r *Repository) Upsert(ctx context.Context, id string, req UpsertConnection
 func (r *Repository) Delete(ctx context.Context, id string) error {
 	res, err := r.store.Exec(ctx, `DELETE FROM obs_connections WHERE id = ?`, id)
 	if err != nil {
-		return httpx.Internal("delete obs connection", err)
+		return errx.Internal("delete obs connection", err)
 	}
 	affected, _ := res.RowsAffected()
 	if affected == 0 {
-		return httpx.NotFound("obs_connection_not_found", fmt.Sprintf("observability connection %q not found", id))
+		return errx.NotFound("obs_connection_not_found", fmt.Sprintf("observability connection %q not found", id))
 	}
 	return nil
 }

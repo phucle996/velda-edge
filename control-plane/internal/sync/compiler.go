@@ -12,7 +12,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"github.com/phucle/velda-edge/control-plane/internal/etp"
 	"github.com/phucle/velda-edge/control-plane/internal/listener"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/httpx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 	"github.com/phucle/velda-edge/control-plane/internal/plugin"
 	"github.com/phucle/velda-edge/control-plane/internal/route"
 	tlspkg "github.com/phucle/velda-edge/control-plane/internal/tls"
@@ -73,7 +73,7 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 		}
 		key := l.TransportProtocol + "://" + l.Address
 		if prev, dup := usedAddr[key]; dup {
-			return httpx.Validation("listener_port_conflict", fmt.Sprintf("listeners %q and %q conflict on %s", prev, l.ID, key))
+			return errx.Validation("listener_port_conflict", fmt.Sprintf("listeners %q and %q conflict on %s", prev, l.ID, key))
 		}
 		usedAddr[key] = l.ID
 		listenerMap[l.ID] = l
@@ -105,20 +105,20 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 			if p.Kind == "canary" {
 				if target, ok := cfg["canary_upstream"].(string); ok && strings.TrimSpace(target) != "" {
 					if _, exists := upstreamMap[strings.TrimSpace(target)]; !exists {
-						return httpx.Validation("unknown_canary_upstream", fmt.Sprintf("plugin %q targets canary_upstream %q which does not exist", p.ID, target))
+						return errx.Validation("unknown_canary_upstream", fmt.Sprintf("plugin %q targets canary_upstream %q which does not exist", p.ID, target))
 					}
 				}
 			}
 			if p.Kind == "request_mirror" {
 				if target, ok := cfg["mirror_upstream"].(string); ok && strings.TrimSpace(target) != "" {
 					if _, exists := upstreamMap[strings.TrimSpace(target)]; !exists {
-						return httpx.Validation("unknown_mirror_upstream", fmt.Sprintf("plugin %q targets mirror_upstream %q which does not exist", p.ID, target))
+						return errx.Validation("unknown_mirror_upstream", fmt.Sprintf("plugin %q targets mirror_upstream %q which does not exist", p.ID, target))
 					}
 				}
 			}
 			if etpID, ok := cfg["etp_id"].(string); ok && strings.TrimSpace(etpID) != "" {
 				if _, exists := etpMap[strings.TrimSpace(etpID)]; !exists {
-					return httpx.Validation("unknown_etp_reference", fmt.Sprintf("plugin %q references ETP %q which does not exist", p.ID, etpID))
+					return errx.Validation("unknown_etp_reference", fmt.Sprintf("plugin %q references ETP %q which does not exist", p.ID, etpID))
 				}
 			}
 		}
@@ -130,21 +130,21 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 		}
 		lsn, ok := listenerMap[rt.ListenerID]
 		if !ok {
-			return httpx.Validation("unknown_route_listener", fmt.Sprintf("route %q references unknown or disabled listener %q", rt.ID, rt.ListenerID))
+			return errx.Validation("unknown_route_listener", fmt.Sprintf("route %q references unknown or disabled listener %q", rt.ID, rt.ListenerID))
 		}
 		ups, ok := upstreamMap[rt.UpstreamID]
 		if !ok {
-			return httpx.Validation("unknown_route_upstream", fmt.Sprintf("route %q references unknown or disabled upstream %q", rt.ID, rt.UpstreamID))
+			return errx.Validation("unknown_route_upstream", fmt.Sprintf("route %q references unknown or disabled upstream %q", rt.ID, rt.UpstreamID))
 		}
 
 		// Streaming policy subset invariant: upstream streaming must be allowed by listener streaming.
 		lClient, lServer := hasStreaming(lsn.Streaming)
 		uClient, uServer := hasStreaming(ups.Streaming)
 		if uClient && !lClient {
-			return httpx.Validation("streaming_policy_violation", fmt.Sprintf("route %q: upstream %q requires client streaming, but listener %q disables it", rt.ID, ups.ID, lsn.ID))
+			return errx.Validation("streaming_policy_violation", fmt.Sprintf("route %q: upstream %q requires client streaming, but listener %q disables it", rt.ID, ups.ID, lsn.ID))
 		}
 		if uServer && !lServer {
-			return httpx.Validation("streaming_policy_violation", fmt.Sprintf("route %q: upstream %q requires server streaming, but listener %q disables it", rt.ID, ups.ID, lsn.ID))
+			return errx.Validation("streaming_policy_violation", fmt.Sprintf("route %q: upstream %q requires server streaming, but listener %q disables it", rt.ID, ups.ID, lsn.ID))
 		}
 
 		allRoutePlugins := make([]string, 0, len(rt.Plugins.PreRoute)+len(rt.Plugins.PreUpstream)+len(rt.Plugins.PostResponse))
@@ -154,10 +154,10 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 		for _, pid := range allRoutePlugins {
 			plg, exists := pluginMap[pid]
 			if !exists {
-				return httpx.Validation("unknown_route_plugin", fmt.Sprintf("route %q references unknown or disabled plugin %q", rt.ID, pid))
+				return errx.Validation("unknown_route_plugin", fmt.Sprintf("route %q references unknown or disabled plugin %q", rt.ID, pid))
 			}
 			if plg.Phase == "background" {
-				return httpx.Validation("background_plugin_on_route", fmt.Sprintf("route %q cannot attach background plugin %q", rt.ID, pid))
+				return errx.Validation("background_plugin_on_route", fmt.Sprintf("route %q cannot attach background plugin %q", rt.ID, pid))
 			}
 		}
 	}
@@ -184,27 +184,27 @@ func Compile(draft WorkingDraft, revision uint64) (*CompiledBundle, error) {
 
 	listenersDoc, err := buildListenersDomain(draft.Listeners)
 	if err != nil {
-		return nil, httpx.Internal("marshal listeners domain", err)
+		return nil, errx.Internal("marshal listeners domain", err)
 	}
 	upstreamsDoc, err := buildUpstreamsDomain(draft.Upstreams)
 	if err != nil {
-		return nil, httpx.Internal("marshal upstreams domain", err)
+		return nil, errx.Internal("marshal upstreams domain", err)
 	}
 	tlsDoc, err := buildTLSDomain(draft.TLS)
 	if err != nil {
-		return nil, httpx.Internal("marshal tls domain", err)
+		return nil, errx.Internal("marshal tls domain", err)
 	}
 	etpDoc, err := buildETPDomain(draft.ETPs, revision)
 	if err != nil {
-		return nil, httpx.Internal("marshal etp domain", err)
+		return nil, errx.Internal("marshal etp domain", err)
 	}
 	pluginsDoc, err := buildPluginsDomain(draft.Plugins)
 	if err != nil {
-		return nil, httpx.Internal("marshal plugins domain", err)
+		return nil, errx.Internal("marshal plugins domain", err)
 	}
 	routesDoc, err := buildRoutesDomain(draft.Routes)
 	if err != nil {
-		return nil, httpx.Internal("marshal routes domain", err)
+		return nil, errx.Internal("marshal routes domain", err)
 	}
 
 	domains := map[string]json.RawMessage{
@@ -217,7 +217,7 @@ func Compile(draft WorkingDraft, revision uint64) (*CompiledBundle, error) {
 	}
 	domainsBytes, err := json.Marshal(domains)
 	if err != nil {
-		return nil, httpx.Internal("marshal domains map", err)
+		return nil, errx.Internal("marshal domains map", err)
 	}
 	contentSum := sha256.Sum256(domainsBytes)
 
@@ -237,7 +237,7 @@ func Compile(draft WorkingDraft, revision uint64) (*CompiledBundle, error) {
 	}
 	manifestBytes, err := json.Marshal(manifest)
 	if err != nil {
-		return nil, httpx.Internal("marshal manifest", err)
+		return nil, errx.Internal("marshal manifest", err)
 	}
 
 	env := SnapshotEnvelope{
@@ -248,13 +248,13 @@ func Compile(draft WorkingDraft, revision uint64) (*CompiledBundle, error) {
 	}
 	bundleBytes, err := json.Marshal(env)
 	if err != nil {
-		return nil, httpx.Internal("marshal snapshot bundle", err)
+		return nil, errx.Internal("marshal snapshot bundle", err)
 	}
 	bundleSum := sha256.Sum256(bundleBytes)
 
 	zstdEnc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedDefault))
 	if err != nil {
-		return nil, httpx.Internal("create zstd encoder", err)
+		return nil, errx.Internal("create zstd encoder", err)
 	}
 	zstdBytes := zstdEnc.EncodeAll(bundleBytes, make([]byte, 0, len(bundleBytes)/2))
 	_ = zstdEnc.Close()
@@ -262,13 +262,13 @@ func Compile(draft WorkingDraft, revision uint64) (*CompiledBundle, error) {
 	var gzBuf bytes.Buffer
 	gzW, err := gzip.NewWriterLevel(&gzBuf, gzip.DefaultCompression)
 	if err != nil {
-		return nil, httpx.Internal("create gzip encoder", err)
+		return nil, errx.Internal("create gzip encoder", err)
 	}
 	if _, err := gzW.Write(bundleBytes); err != nil {
-		return nil, httpx.Internal("gzip write", err)
+		return nil, errx.Internal("gzip write", err)
 	}
 	if err := gzW.Close(); err != nil {
-		return nil, httpx.Internal("gzip close", err)
+		return nil, errx.Internal("gzip close", err)
 	}
 
 	summary := fmt.Sprintf(

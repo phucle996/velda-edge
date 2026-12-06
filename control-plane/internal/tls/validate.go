@@ -7,32 +7,32 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/phucle/velda-edge/control-plane/internal/platform/httpx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
 
 func ValidateAndNormalize(id string, req *UpsertRequest) error {
-	if err := httpx.ValidateSlugID(id); err != nil {
+	if err := errx.ValidateSlugID(id); err != nil {
 		return err
 	}
 	req.CertPEM = strings.TrimSpace(req.CertPEM)
 	req.KeyPEM = strings.TrimSpace(req.KeyPEM)
 	if req.CertPEM == "" || req.KeyPEM == "" {
-		return httpx.Validation("missing_pem", "cert_pem and key_pem are required")
+		return errx.Validation("missing_pem", "cert_pem and key_pem are required")
 	}
 
 	if _, err := cryptotls.X509KeyPair([]byte(req.CertPEM), []byte(req.KeyPEM)); err != nil {
-		return httpx.Validation("invalid_keypair", fmt.Sprintf("cert_pem/key_pem mismatch or invalid: %v", err))
+		return errx.Validation("invalid_keypair", fmt.Sprintf("cert_pem/key_pem mismatch or invalid: %v", err))
 	}
 
 	extractedSNIs, err := extractSNIsFromPEM(req.CertPEM)
 	if err != nil {
-		return httpx.Validation("invalid_cert", err.Error())
+		return errx.Validation("invalid_cert", err.Error())
 	}
 	if len(req.SNI) == 0 {
 		req.SNI = extractedSNIs
 	}
 	if len(req.SNI) == 0 {
-		return httpx.Validation("missing_sni", "certificate has no DNS SAN/CN and sni list is empty")
+		return errx.Validation("missing_sni", "certificate has no DNS SAN/CN and sni list is empty")
 	}
 
 	if req.ClientCAPEM != nil {
@@ -42,7 +42,7 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 		} else {
 			pool := x509.NewCertPool()
 			if !pool.AppendCertsFromPEM([]byte(trimmed)) {
-				return httpx.Validation("invalid_client_ca", "client_ca_pem contains no valid PEM certificate")
+				return errx.Validation("invalid_client_ca", "client_ca_pem contains no valid PEM certificate")
 			}
 			req.ClientCAPEM = &trimmed
 		}
@@ -55,7 +55,7 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 		for _, v := range req.Versions {
 			lv := strings.ToLower(strings.TrimSpace(v))
 			if lv != "tls1.2" && lv != "tls1.3" {
-				return httpx.Validation("invalid_tls_version", fmt.Sprintf("unsupported TLS version %q (expected tls1.2 or tls1.3)", v))
+				return errx.Validation("invalid_tls_version", fmt.Sprintf("unsupported TLS version %q (expected tls1.2 or tls1.3)", v))
 			}
 			clean = append(clean, lv)
 		}

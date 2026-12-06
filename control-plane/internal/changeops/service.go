@@ -16,7 +16,7 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/auth"
 	"github.com/phucle/velda-edge/control-plane/internal/configops"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/httpx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 	syncbranch "github.com/phucle/velda-edge/control-plane/internal/sync"
 )
 
@@ -148,7 +148,7 @@ func (s *Service) ComputeDraftDiff(ctx context.Context) (*DiffSummary, *syncbran
 func (s *Service) ComputePayloadDiff(ctx context.Context, mode string, payload json.RawMessage) (*DiffSummary, error) {
 	var parsed configops.ImportRequest
 	if err := json.Unmarshal(payload, &parsed); err != nil {
-		return nil, httpx.Validation("invalid_payload", fmt.Sprintf("invalid declarative payload: %v", err))
+		return nil, errx.Validation("invalid_payload", fmt.Sprintf("invalid declarative payload: %v", err))
 	}
 	active, err := s.syncSvc.GetActiveRelease(ctx)
 	if err != nil {
@@ -335,18 +335,18 @@ func indexDomainItems(raw json.RawMessage, arrayKey string) map[string][]byte {
 func (s *Service) CreateCommit(ctx context.Context, actor auth.Actor, message, mode string, payload json.RawMessage) (*Commit, error) {
 	message = strings.TrimSpace(message)
 	if len(message) < 2 || len(message) > 200 {
-		return nil, httpx.Validation("invalid_message", "commit message must be 2..200 characters")
+		return nil, errx.Validation("invalid_message", "commit message must be 2..200 characters")
 	}
 	mode = strings.ToLower(strings.TrimSpace(mode))
 	if mode == "" {
 		mode = "merge"
 	}
 	if mode != "merge" && mode != "replace" {
-		return nil, httpx.Validation("invalid_mode", "mode must be 'merge' or 'replace'")
+		return nil, errx.Validation("invalid_mode", "mode must be 'merge' or 'replace'")
 	}
 	var parsed configops.ImportRequest
 	if err := json.Unmarshal(payload, &parsed); err != nil {
-		return nil, httpx.Validation("invalid_payload", fmt.Sprintf("invalid declarative payload: %v", err))
+		return nil, errx.Validation("invalid_payload", fmt.Sprintf("invalid declarative payload: %v", err))
 	}
 	parsed.Mode = mode
 	canonical, _ := json.Marshal(parsed)
@@ -365,11 +365,11 @@ func (s *Service) CreateCommit(ctx context.Context, actor auth.Actor, message, m
 		INSERT INTO change_commits (id, author_id, author_name, base_revision, mode, message, payload_json, payload_hash, summary)
 		VALUES (?,?,?,?,?,?,?,?,?)
 		RETURNING id, author_id, author_name, base_revision, mode, message, payload_json, payload_hash, summary, created_at
-	`, httpx.NewID("cmt"), actor.ID, actor.Username, baseRev, mode, message, string(canonical), hex.EncodeToString(sum[:]), summary).Scan(
+	`, errx.NewID("cmt"), actor.ID, actor.Username, baseRev, mode, message, string(canonical), hex.EncodeToString(sum[:]), summary).Scan(
 		&c.ID, &c.AuthorID, &c.AuthorName, &c.BaseRevision, &c.Mode, &c.Message, db.ScanJSON(&c.Payload), &c.PayloadHash, &c.Summary, db.ScanTime(&c.CreatedAt),
 	)
 	if err != nil {
-		return nil, httpx.Internal("create commit", err)
+		return nil, errx.Internal("create commit", err)
 	}
 	return &c, nil
 }
@@ -382,14 +382,14 @@ func (s *Service) ListCommits(ctx context.Context, authorID string) ([]Commit, e
 		ORDER BY created_at DESC LIMIT 100
 	`, authorID, authorID)
 	if err != nil {
-		return nil, httpx.Internal("list commits", err)
+		return nil, errx.Internal("list commits", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var out []Commit
 	for rows.Next() {
 		var c Commit
 		if err := rows.Scan(&c.ID, &c.AuthorID, &c.AuthorName, &c.BaseRevision, &c.Mode, &c.Message, db.ScanJSON(&c.Payload), &c.PayloadHash, &c.Summary, db.ScanTime(&c.CreatedAt)); err != nil {
-			return nil, httpx.Internal("scan commit", err)
+			return nil, errx.Internal("scan commit", err)
 		}
 		out = append(out, c)
 	}
@@ -406,10 +406,10 @@ func (s *Service) GetCommit(ctx context.Context, id string) (*Commit, error) {
 		FROM change_commits WHERE id = ?
 	`, id).Scan(&c.ID, &c.AuthorID, &c.AuthorName, &c.BaseRevision, &c.Mode, &c.Message, db.ScanJSON(&c.Payload), &c.PayloadHash, &c.Summary, db.ScanTime(&c.CreatedAt))
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, httpx.NotFound("commit_not_found", fmt.Sprintf("commit %q not found", id))
+		return nil, errx.NotFound("commit_not_found", fmt.Sprintf("commit %q not found", id))
 	}
 	if err != nil {
-		return nil, httpx.Internal("get commit", err)
+		return nil, errx.Internal("get commit", err)
 	}
 	return &c, nil
 }
@@ -417,11 +417,11 @@ func (s *Service) GetCommit(ctx context.Context, id string) (*Commit, error) {
 func (s *Service) DeleteCommit(ctx context.Context, id string) error {
 	res, err := s.store.Exec(ctx, `DELETE FROM change_commits WHERE id = ?`, id)
 	if err != nil {
-		return httpx.Internal("delete commit", err)
+		return errx.Internal("delete commit", err)
 	}
 	affected, _ := res.RowsAffected()
 	if affected == 0 {
-		return httpx.NotFound("commit_not_found", fmt.Sprintf("commit %q not found", id))
+		return errx.NotFound("commit_not_found", fmt.Sprintf("commit %q not found", id))
 	}
 	return nil
 }
@@ -429,7 +429,7 @@ func (s *Service) DeleteCommit(ctx context.Context, id string) error {
 func (s *Service) CreatePR(ctx context.Context, actor auth.Actor, title, desc, kind string, commitIDs []string) (*ChangeRequest, error) {
 	title = strings.TrimSpace(title)
 	if len(title) < 2 || len(title) > 200 {
-		return nil, httpx.Validation("invalid_title", "PR title must be 2..200 characters")
+		return nil, errx.Validation("invalid_title", "PR title must be 2..200 characters")
 	}
 	kind = strings.ToLower(strings.TrimSpace(kind))
 	if kind == "" {
@@ -462,7 +462,7 @@ func (s *Service) CreatePR(ctx context.Context, actor auth.Actor, title, desc, k
 		commitIDs = []string{}
 	} else if kind == "commit_bundle" {
 		if len(commitIDs) == 0 {
-			return nil, httpx.Validation("missing_commits", "commit_bundle PR requires at least one commit_id")
+			return nil, errx.Validation("missing_commits", "commit_bundle PR requires at least one commit_id")
 		}
 		var merged configops.ImportRequest
 		merged.Mode = "merge"
@@ -471,10 +471,10 @@ func (s *Service) CreatePR(ctx context.Context, actor auth.Actor, title, desc, k
 			var cMode string
 			err := s.store.QueryRow(ctx, `SELECT payload_json, mode FROM change_commits WHERE id = ?`, cid).Scan(db.ScanJSON(&raw), &cMode)
 			if errors.Is(err, sql.ErrNoRows) {
-				return nil, httpx.NotFound("commit_not_found", fmt.Sprintf("commit %q not found", cid))
+				return nil, errx.NotFound("commit_not_found", fmt.Sprintf("commit %q not found", cid))
 			}
 			if err != nil {
-				return nil, httpx.Internal("load commit", err)
+				return nil, errx.Internal("load commit", err)
 			}
 			var part configops.ImportRequest
 			_ = json.Unmarshal(raw, &part)
@@ -503,7 +503,7 @@ func (s *Service) CreatePR(ctx context.Context, actor auth.Actor, title, desc, k
 		summary = fmt.Sprintf("commits=%d listeners=%d upstreams=%d routes=%d plugins=%d",
 			len(commitIDs), len(merged.Listeners), len(merged.Upstreams), len(merged.Routes), len(merged.Plugins))
 	} else {
-		return nil, httpx.Validation("invalid_pr_kind", "kind must be 'draft_release' or 'commit_bundle'")
+		return nil, errx.Validation("invalid_pr_kind", "kind must be 'draft_release' or 'commit_bundle'")
 	}
 
 	cidBytes, _ := json.Marshal(commitIDs)
@@ -519,7 +519,7 @@ func (s *Service) CreatePR(ctx context.Context, actor auth.Actor, title, desc, k
 		          commit_ids_json, payload_json, payload_hash, diff_json, summary,
 		          author_id, author_name, reviewer_id, reviewer_name, review_comment,
 		          applied_revision, created_at, updated_at, reviewed_at, merged_at
-	`, httpx.NewID("pr"), kind, title, strings.TrimSpace(desc), mode, baseRev,
+	`, errx.NewID("pr"), kind, title, strings.TrimSpace(desc), mode, baseRev,
 		string(cidBytes), string(payloadBytes), payloadHash, string(diffBytes), summary,
 		actor.ID, actor.Username,
 	).Scan(
@@ -529,7 +529,7 @@ func (s *Service) CreatePR(ctx context.Context, actor auth.Actor, title, desc, k
 		&pr.AppliedRevision, db.ScanTime(&pr.CreatedAt), db.ScanTime(&pr.UpdatedAt), db.ScanNullTime(&pr.ReviewedAt), db.ScanNullTime(&pr.MergedAt),
 	)
 	if err != nil {
-		return nil, httpx.Internal("create change request", err)
+		return nil, errx.Internal("create change request", err)
 	}
 	_ = json.Unmarshal(cidsRaw, &pr.CommitIDs)
 	return &pr, nil
@@ -548,7 +548,7 @@ func (s *Service) ListPRs(ctx context.Context, status string) ([]ChangeRequest, 
 		ORDER BY cr.created_at DESC LIMIT 100
 	`, status, status)
 	if err != nil {
-		return nil, httpx.Internal("list change requests", err)
+		return nil, errx.Internal("list change requests", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var out []ChangeRequest
@@ -562,7 +562,7 @@ func (s *Service) ListPRs(ctx context.Context, status string) ([]ChangeRequest, 
 			&pr.AppliedRevision, &pr.CommentCount,
 			db.ScanTime(&pr.CreatedAt), db.ScanTime(&pr.UpdatedAt), db.ScanNullTime(&pr.ReviewedAt), db.ScanNullTime(&pr.MergedAt),
 		); err != nil {
-			return nil, httpx.Internal("scan change request", err)
+			return nil, errx.Internal("scan change request", err)
 		}
 		_ = json.Unmarshal(cidsRaw, &pr.CommitIDs)
 		out = append(out, pr)
@@ -592,10 +592,10 @@ func (s *Service) GetPR(ctx context.Context, id string) (*ChangeRequest, error) 
 		db.ScanTime(&pr.CreatedAt), db.ScanTime(&pr.UpdatedAt), db.ScanNullTime(&pr.ReviewedAt), db.ScanNullTime(&pr.MergedAt),
 	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, httpx.NotFound("pr_not_found", fmt.Sprintf("change request %q not found", id))
+		return nil, errx.NotFound("pr_not_found", fmt.Sprintf("change request %q not found", id))
 	}
 	if err != nil {
-		return nil, httpx.Internal("get change request", err)
+		return nil, errx.Internal("get change request", err)
 	}
 	_ = json.Unmarshal(cidsRaw, &pr.CommitIDs)
 	return &pr, nil
@@ -635,14 +635,14 @@ func (s *Service) ListComments(ctx context.Context, prID string) ([]PRComment, e
 		FROM pr_comments WHERE pr_id = ? ORDER BY id ASC
 	`, prID)
 	if err != nil {
-		return nil, httpx.Internal("list pr comments", err)
+		return nil, errx.Internal("list pr comments", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var out []PRComment
 	for rows.Next() {
 		var cm PRComment
 		if err := rows.Scan(&cm.ID, &cm.PRID, &cm.AuthorID, &cm.AuthorName, &cm.Body, db.ScanTime(&cm.CreatedAt)); err != nil {
-			return nil, httpx.Internal("scan pr comment", err)
+			return nil, errx.Internal("scan pr comment", err)
 		}
 		out = append(out, cm)
 	}
@@ -655,7 +655,7 @@ func (s *Service) ListComments(ctx context.Context, prID string) ([]PRComment, e
 func (s *Service) AddComment(ctx context.Context, prID string, actor auth.Actor, body string) (*PRComment, error) {
 	body = strings.TrimSpace(body)
 	if body == "" || len(body) > 4000 {
-		return nil, httpx.Validation("invalid_comment", "comment body must be 1..4000 characters")
+		return nil, errx.Validation("invalid_comment", "comment body must be 1..4000 characters")
 	}
 	if _, err := s.GetPR(ctx, prID); err != nil {
 		return nil, err
@@ -669,7 +669,7 @@ func (s *Service) AddComment(ctx context.Context, prID string, actor auth.Actor,
 		&cm.ID, &cm.PRID, &cm.AuthorID, &cm.AuthorName, &cm.Body, db.ScanTime(&cm.CreatedAt),
 	)
 	if err != nil {
-		return nil, httpx.Internal("add pr comment", err)
+		return nil, errx.Internal("add pr comment", err)
 	}
 	return &cm, nil
 }
@@ -680,10 +680,10 @@ func (s *Service) ReviewPR(ctx context.Context, id string, actor auth.Actor, app
 		return nil, err
 	}
 	if pr.Status != "open" {
-		return nil, httpx.Conflict("pr_not_open", fmt.Sprintf("change request is already %q", pr.Status), nil)
+		return nil, errx.Conflict("pr_not_open", fmt.Sprintf("change request is already %q", pr.Status), nil)
 	}
 	if approve && pr.AuthorID == actor.ID && actor.Role != "admin" && actor.AuthType != "admin_token" {
-		return nil, httpx.Forbidden("self_approval_forbidden", "non-admin authors cannot approve their own change request")
+		return nil, errx.Forbidden("self_approval_forbidden", "non-admin authors cannot approve their own change request")
 	}
 
 	nextStatus := "rejected"
@@ -698,7 +698,7 @@ func (s *Service) ReviewPR(ctx context.Context, id string, actor auth.Actor, app
 		WHERE id = ?
 	`, nextStatus, actor.ID, actor.Username, strings.TrimSpace(comment), now, now, id)
 	if err != nil {
-		return nil, httpx.Internal("update PR review", err)
+		return nil, errx.Internal("update PR review", err)
 	}
 	return s.GetPR(ctx, id)
 }
@@ -709,7 +709,7 @@ func (s *Service) MergePR(ctx context.Context, id string, actor auth.Actor) (*Ch
 		return nil, nil, err
 	}
 	if pr.Status != "approved" {
-		return nil, nil, httpx.Conflict("pr_not_approved", fmt.Sprintf("change request must be 'approved' before merge (current: %q)", pr.Status), nil)
+		return nil, nil, errx.Conflict("pr_not_approved", fmt.Sprintf("change request must be 'approved' before merge (current: %q)", pr.Status), nil)
 	}
 
 	var rel *syncbranch.Release
@@ -717,7 +717,7 @@ func (s *Service) MergePR(ctx context.Context, id string, actor auth.Actor) (*Ch
 	if pr.Kind == "commit_bundle" {
 		var importReq configops.ImportRequest
 		if err := json.Unmarshal(pr.Payload, &importReq); err != nil {
-			return nil, nil, httpx.Internal("decode PR commit payload", err)
+			return nil, nil, errx.Internal("decode PR commit payload", err)
 		}
 		if _, err := s.cfgSvc.ApplyToDraft(ctx, importReq); err != nil {
 			return nil, nil, err
@@ -729,7 +729,7 @@ func (s *Service) MergePR(ctx context.Context, id string, actor auth.Actor) (*Ch
 	} else {
 		var draft syncbranch.WorkingDraft
 		if err := json.Unmarshal(pr.Payload, &draft); err != nil {
-			return nil, nil, httpx.Internal("decode PR draft snapshot", err)
+			return nil, nil, errx.Internal("decode PR draft snapshot", err)
 		}
 		rel, err = s.syncSvc.PublishDraft(ctx, draft, pr.Title, &prID, actor.Username)
 		if err != nil {
@@ -744,7 +744,7 @@ func (s *Service) MergePR(ctx context.Context, id string, actor auth.Actor) (*Ch
 		WHERE id = ?
 	`, rel.Revision, now, now, id)
 	if err != nil {
-		return nil, rel, httpx.Internal("mark PR merged", err)
+		return nil, rel, errx.Internal("mark PR merged", err)
 	}
 	updated, err := s.GetPR(ctx, id)
 	return updated, rel, err

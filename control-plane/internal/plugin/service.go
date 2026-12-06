@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/phucle/velda-edge/control-plane/internal/platform/httpx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
 
 type Service struct {
@@ -15,8 +15,8 @@ func NewService(repo *Repository) *Service {
 	return &Service{repo: repo}
 }
 
-func (s *Service) List(ctx context.Context, q httpx.PageQuery) ([]Plugin, int64, error) {
-	return s.repo.List(ctx, q)
+func (s *Service) List(ctx context.Context, limit, offset int, enabled *bool) ([]Plugin, int64, error) {
+	return s.repo.List(ctx, limit, offset, enabled)
 }
 
 func (s *Service) Get(ctx context.Context, id string) (*Plugin, error) {
@@ -26,7 +26,7 @@ func (s *Service) Get(ctx context.Context, id string) (*Plugin, error) {
 func (s *Service) Create(ctx context.Context, req UpsertRequest) (*Plugin, bool, error) {
 	id := strings.TrimSpace(req.ID)
 	if id == "" {
-		id = httpx.NewID("plg")
+		id = errx.NewID("plg")
 	}
 	phase, err := ValidateAndNormalize(id, &req)
 	if err != nil {

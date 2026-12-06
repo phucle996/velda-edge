@@ -8,7 +8,7 @@ import (
 	"fmt"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/httpx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
 
 type Repository struct {
@@ -19,20 +19,20 @@ func NewRepository(store *db.Store) *Repository {
 	return &Repository{store: store}
 }
 
-func (r *Repository) List(ctx context.Context, q httpx.PageQuery) ([]Upstream, int64, error) {
+func (r *Repository) List(ctx context.Context, limit, offset int, enabled *bool) ([]Upstream, int64, error) {
 	where := ""
 	var args []any
-	if q.Enabled != nil {
+	if enabled != nil {
 		where = " WHERE enabled = ?"
-		args = append(args, *q.Enabled)
+		args = append(args, *enabled)
 	}
 
 	var total int64
 	if err := r.store.QueryRow(ctx, "SELECT COUNT(*) FROM upstreams"+where, args...).Scan(&total); err != nil {
-		return nil, 0, httpx.Internal("count upstreams", err)
+		return nil, 0, errx.Internal("count upstreams", err)
 	}
 
-	listArgs := append(append([]any{}, args...), q.Limit, q.Offset)
+	listArgs := append(append([]any{}, args...), limit, offset)
 	rows, err := r.store.Query(ctx, `
 		SELECT id, mode, transport_protocol, application_protocol, streaming_json,
 		       target_json, resolver_json, endpoints_json, load_balancer_json, timeouts_json,
@@ -43,7 +43,7 @@ func (r *Repository) List(ctx context.Context, q httpx.PageQuery) ([]Upstream, i
 		LIMIT ? OFFSET ?
 	`, listArgs...)
 	if err != nil {
-		return nil, 0, httpx.Internal("list upstreams", err)
+		return nil, 0, errx.Internal("list upstreams", err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -51,7 +51,7 @@ func (r *Repository) List(ctx context.Context, q httpx.PageQuery) ([]Upstream, i
 	for rows.Next() {
 		item, err := scanUpstream(rows)
 		if err != nil {
-			return nil, 0, httpx.Internal("scan upstream", err)
+			return nil, 0, errx.Internal("scan upstream", err)
 		}
 		out = append(out, item)
 	}
@@ -71,10 +71,10 @@ func (r *Repository) Get(ctx context.Context, id string) (*Upstream, error) {
 	`, id)
 	item, err := scanUpstream(row)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, httpx.NotFound("upstream_not_found", fmt.Sprintf("upstream %q not found", id))
+		return nil, errx.NotFound("upstream_not_found", fmt.Sprintf("upstream %q not found", id))
 	}
 	if err != nil {
-		return nil, httpx.Internal("get upstream", err)
+		return nil, errx.Internal("get upstream", err)
 	}
 	return &item, nil
 }
@@ -91,10 +91,10 @@ func (r *Repository) Upsert(ctx context.Context, id string, req UpsertRequest, i
 	err := r.store.QueryRow(ctx, `SELECT version FROM upstreams WHERE id = ?`, id).Scan(&existingVer)
 	exists := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, false, httpx.Internal("check upstream", err)
+		return nil, false, errx.Internal("check upstream", err)
 	}
 	if exists && ifMatch != nil && *ifMatch != existingVer {
-		return nil, false, httpx.PreconditionFailed("version_mismatch", fmt.Sprintf("expected version %d, current is %d", *ifMatch, existingVer))
+		return nil, false, errx.PreconditionFailed("version_mismatch", fmt.Sprintf("expected version %d, current is %d", *ifMatch, existingVer))
 	}
 
 	opt := func(raw json.RawMessage) any {
@@ -150,7 +150,7 @@ func (r *Repository) Upsert(ctx context.Context, id string, req UpsertRequest, i
 
 	item, err := scanUpstream(row)
 	if err != nil {
-		return nil, false, httpx.Internal("upsert upstream", err)
+		return nil, false, errx.Internal("upsert upstream", err)
 	}
 	return &item, !exists, nil
 }
@@ -158,18 +158,18 @@ func (r *Repository) Upsert(ctx context.Context, id string, req UpsertRequest, i
 func (r *Repository) Delete(ctx context.Context, id string) error {
 	var refCount int64
 	if err := r.store.QueryRow(ctx, `SELECT COUNT(*) FROM routes WHERE upstream_id = ?`, id).Scan(&refCount); err != nil {
-		return httpx.Internal("check upstream references", err)
+		return errx.Internal("check upstream references", err)
 	}
 	if refCount > 0 {
-		return httpx.Conflict("upstream_in_use", fmt.Sprintf("upstream %q is referenced by %d route(s)", id, refCount), nil)
+		return errx.Conflict("upstream_in_use", fmt.Sprintf("upstream %q is referenced by %d route(s)", id, refCount), nil)
 	}
 	res, err := r.store.Exec(ctx, `DELETE FROM upstreams WHERE id = ?`, id)
 	if err != nil {
-		return httpx.Internal("delete upstream", err)
+		return errx.Internal("delete upstream", err)
 	}
 	affected, _ := res.RowsAffected()
 	if affected == 0 {
-		return httpx.NotFound("upstream_not_found", fmt.Sprintf("upstream %q not found", id))
+		return errx.NotFound("upstream_not_found", fmt.Sprintf("upstream %q not found", id))
 	}
 	return nil
 }

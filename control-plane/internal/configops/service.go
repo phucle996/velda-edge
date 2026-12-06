@@ -8,7 +8,7 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/etp"
 	"github.com/phucle/velda-edge/control-plane/internal/listener"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/httpx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 	"github.com/phucle/velda-edge/control-plane/internal/plugin"
 	"github.com/phucle/velda-edge/control-plane/internal/route"
 	syncbranch "github.com/phucle/velda-edge/control-plane/internal/sync"
@@ -80,7 +80,7 @@ func (s *Service) ApplyToDraft(ctx context.Context, req ImportRequest) (*ImportR
 		mode = "merge"
 	}
 	if mode != "merge" && mode != "replace" {
-		return nil, httpx.Validation("invalid_mode", "mode must be 'merge' or 'replace'")
+		return nil, errx.Validation("invalid_mode", "mode must be 'merge' or 'replace'")
 	}
 
 	for i := range req.Listeners {
@@ -120,16 +120,16 @@ func (s *Service) ApplyToDraft(ctx context.Context, req ImportRequest) (*ImportR
 	if mode == "replace" {
 		tx, err := s.store.Begin(ctx)
 		if err != nil {
-			return nil, httpx.Internal("begin replace draft tx", err)
+			return nil, errx.Internal("begin replace draft tx", err)
 		}
 		for _, tbl := range []string{"routes", "plugins", "etps", "tls_profiles", "upstreams", "listeners"} {
 			if _, err := tx.Exec(ctx, "DELETE FROM "+tbl); err != nil {
 				_ = tx.Rollback()
-				return nil, httpx.Internal("clear "+tbl, err)
+				return nil, errx.Internal("clear "+tbl, err)
 			}
 		}
 		if err := tx.Commit(); err != nil {
-			return nil, httpx.Internal("commit replace clear", err)
+			return nil, errx.Internal("commit replace clear", err)
 		}
 	}
 

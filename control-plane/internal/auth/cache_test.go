@@ -1,0 +1,248 @@
+package auth_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/phucle/velda-edge/control-plane/internal/audit"
+	"github.com/phucle/velda-edge/control-plane/internal/auth"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
+)
+
+func setupAuthTest(t *testing.T) (*gin.Engine, *gin.Engine, *audit.Repository) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	ctx := context.Background()
+
+	store, err := db.Open(ctx, "", ":memory:")
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(store.Close)
+
+	authRepo := auth.NewRepository(store)
+	authSvc := auth.NewService(authRepo, auth.Options{
+		SessionTTL:            time.Hour,
+		AdminToken:            "static-admin",
+		SyncToken:             "static-sync",
+		DisableLoginRateLimit: true,
+	})
+	if err := authSvc.Bootstrap(ctx, "admin", "admin-pass-123"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+
+	auditRepo := audit.NewRepository(store)
+	mw := middleware.Set{
+		Admin: authSvc.AdminMiddleware(),
+		Sync:  authSvc.SyncMiddleware(),
+		Perm:  authSvc.RequirePermissions,
+	}
+
+	adminR := gin.New()
+	adminR.Use(middleware.AccessLog("admin", func(ctx context.Context, e middleware.AuditEvent) {
+		auditRepo.Insert(ctx, audit.Entry{
+			RequestID:  e.RequestID,
+			ActorID:    e.ActorID,
+			ActorName:  e.ActorName,
+			Method:     e.Method,
+			Path:       e.Path,
+			StatusCode: e.StatusCode,
+			RemoteIP:   e.RemoteIP,
+			DurationMs: e.DurationMs,
+		})
+	}))
+	v1 := adminR.Group("/api/v1")
+	auth.RegisterRoutes(v1, authSvc, mw)
+	audit.RegisterRoutes(v1, auditRepo, mw)
+
+	syncR := gin.New()
+	syncR.Use(middleware.AccessLog("sync", nil))
+	syncR.GET("/api/v1/sync/ping", mw.Sync, func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+
+	return adminR, syncR, auditRepo
+}
+
+func doJSON(r *gin.Engine, method, path string, body any, hdr map[string]string, cookies []*http.Cookie) *httptest.ResponseRecorder {
+	var rdr *bytes.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rdr = bytes.NewReader(b)
+	} else {
+		rdr = bytes.NewReader(nil)
+	}
+	req := httptest.NewRequest(method, path, rdr)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	for _, ck := range cookies {
+		req.AddCookie(ck)
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w
+}
+
+func TestSessionCacheAndLogout(t *testing.T) {
+	adminR, _, auditRepo := setupAuthTest(t)
+
+	w := doJSON(adminR, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"username": "admin",
+		"password": "admin-pass-123",
+	}, nil, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("login failed: %d %s", w.Code, w.Body.String())
+	}
+	cookies := w.Result().Cookies()
+	if len(cookies) == 0 {
+		t.Fatalf("expected session cookie")
+	}
+
+	if w := doJSON(adminR, http.MethodGet, "/api/v1/auth/me", nil, nil, cookies); w.Code != http.StatusOK {
+		t.Fatalf("first /me (cache fill): %d", w.Code)
+	}
+	if w := doJSON(adminR, http.MethodGet, "/api/v1/auth/me", nil, nil, cookies); w.Code != http.StatusOK {
+		t.Fatalf("second /me (cache hit): %d", w.Code)
+	}
+	if w := doJSON(adminR, http.MethodPost, "/api/v1/auth/logout", nil, nil, cookies); w.Code != http.StatusNoContent {
+		t.Fatalf("logout: %d", w.Code)
+	}
+	if w := doJSON(adminR, http.MethodGet, "/api/v1/auth/me", nil, nil, cookies); w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after logout, got %d", w.Code)
+	}
+
+	entries, total, err := auditRepo.List(context.Background(), 20, 0, "", "")
+	if err != nil || total < 2 {
+		t.Fatalf("expected AccessLog audit entries for POST mutations, got total=%d len=%d err=%v", total, len(entries), err)
+	}
+}
+
+func TestDisableUserEvictsCachedSession(t *testing.T) {
+	adminR, _, _ := setupAuthTest(t)
+	adminHdr := map[string]string{"Authorization": "Bearer static-admin"}
+
+	wCreate := doJSON(adminR, http.MethodPost, "/api/v1/users", map[string]any{
+		"username": "alice",
+		"password": "alice-pass-123",
+		"role":     "viewer",
+	}, adminHdr, nil)
+	if wCreate.Code != http.StatusCreated {
+		t.Fatalf("create user: %d %s", wCreate.Code, wCreate.Body.String())
+	}
+	var created auth.User
+	_ = json.Unmarshal(wCreate.Body.Bytes(), &created)
+
+	wLogin := doJSON(adminR, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"username": "alice",
+		"password": "alice-pass-123",
+	}, nil, nil)
+	if wLogin.Code != http.StatusOK {
+		t.Fatalf("alice login: %d %s", wLogin.Code, wLogin.Body.String())
+	}
+	cookies := wLogin.Result().Cookies()
+
+	if w := doJSON(adminR, http.MethodGet, "/api/v1/auth/me", nil, nil, cookies); w.Code != http.StatusOK {
+		t.Fatalf("alice /me before disable: %d", w.Code)
+	}
+
+	f := false
+	if w := doJSON(adminR, http.MethodPut, "/api/v1/users/"+created.ID, map[string]any{"enabled": &f}, adminHdr, nil); w.Code != http.StatusOK {
+		t.Fatalf("disable alice: %d %s", w.Code, w.Body.String())
+	}
+	if w := doJSON(adminR, http.MethodGet, "/api/v1/auth/me", nil, nil, cookies); w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 immediately after disable, got %d", w.Code)
+	}
+}
+
+func TestRevokeAPITokenEvictsCache(t *testing.T) {
+	adminR, syncR, _ := setupAuthTest(t)
+	adminHdr := map[string]string{"Authorization": "Bearer static-admin"}
+
+	for _, scope := range []string{"admin", "sync"} {
+		wTok := doJSON(adminR, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+			"name":  "ci-" + scope,
+			"scope": scope,
+		}, adminHdr, nil)
+		if wTok.Code != http.StatusCreated {
+			t.Fatalf("create %s token: %d %s", scope, wTok.Code, wTok.Body.String())
+		}
+		var resp struct {
+			Token auth.APIToken `json:"token"`
+			Plain string        `json:"plain"`
+		}
+		_ = json.Unmarshal(wTok.Body.Bytes(), &resp)
+		tokHdr := map[string]string{"Authorization": "Bearer " + resp.Plain}
+
+		targetR, path := adminR, "/api/v1/auth/me"
+		if scope == "sync" {
+			targetR, path = syncR, "/api/v1/sync/ping"
+		}
+		if w := doJSON(targetR, http.MethodGet, path, nil, tokHdr, nil); w.Code != http.StatusOK {
+			t.Fatalf("%s token cache fill: %d", scope, w.Code)
+		}
+		if w := doJSON(targetR, http.MethodGet, path, nil, tokHdr, nil); w.Code != http.StatusOK {
+			t.Fatalf("%s token cache hit: %d", scope, w.Code)
+		}
+		if w := doJSON(adminR, http.MethodDelete, "/api/v1/auth/tokens/"+resp.Token.ID, nil, adminHdr, nil); w.Code != http.StatusNoContent {
+			t.Fatalf("delete %s token: %d", scope, w.Code)
+		}
+		if w := doJSON(targetR, http.MethodGet, path, nil, tokHdr, nil); w.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 immediately after revoking %s token, got %d", scope, w.Code)
+		}
+	}
+}
+
+func TestProtectedAdminAccount(t *testing.T) {
+	adminR, _, _ := setupAuthTest(t)
+	adminHdr := map[string]string{"Authorization": "Bearer static-admin"}
+
+	wList := doJSON(adminR, http.MethodGet, "/api/v1/users", nil, adminHdr, nil)
+	if wList.Code != http.StatusOK {
+		t.Fatalf("list users: %d", wList.Code)
+	}
+	var listResp struct {
+		Items []auth.User `json:"items"`
+	}
+	_ = json.Unmarshal(wList.Body.Bytes(), &listResp)
+	var adminID string
+	for _, u := range listResp.Items {
+		if u.Username == "admin" {
+			adminID = u.ID
+		}
+	}
+	if adminID == "" {
+		t.Fatalf("bootstrap admin not found")
+	}
+
+	if w := doJSON(adminR, http.MethodDelete, "/api/v1/users/"+adminID, nil, adminHdr, nil); w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 deleting admin, got %d %s", w.Code, w.Body.String())
+	}
+	if w := doJSON(adminR, http.MethodPost, "/api/v1/users/"+adminID+"/reset-password", map[string]any{
+		"password": "new-password-123",
+	}, adminHdr, nil); w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 resetting admin password, got %d %s", w.Code, w.Body.String())
+	}
+	f := false
+	if w := doJSON(adminR, http.MethodPut, "/api/v1/users/"+adminID, map[string]any{
+		"enabled": &f,
+	}, adminHdr, nil); w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 disabling admin, got %d %s", w.Code, w.Body.String())
+	}
+	viewer := "viewer"
+	if w := doJSON(adminR, http.MethodPut, "/api/v1/users/"+adminID, map[string]any{
+		"role": &viewer,
+	}, adminHdr, nil); w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 changing admin role, got %d %s", w.Code, w.Body.String())
+	}
+}

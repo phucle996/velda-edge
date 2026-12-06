@@ -11,7 +11,7 @@ func RegisterRoutes(v1 *gin.RouterGroup, repo *Repository, mw middleware.Set) {
 	g.GET("/catalog", mw.Perm("config:read"), h.Catalog)
 	g.GET("", mw.Perm("config:read"), h.List)
 	g.GET("/:id", mw.Perm("config:read"), h.Get)
-	g.POST("", mw.Perm("config:write"), mw.Audit, h.Create)
-	g.PUT("/:id", mw.Perm("config:write"), mw.Audit, h.Upsert)
-	g.DELETE("/:id", mw.Perm("config:write"), mw.Audit, h.Delete)
+	g.POST("", mw.Perm("config:write"), h.Create)
+	g.PUT("/:id", mw.Perm("config:write"), h.Upsert)
+	g.DELETE("/:id", mw.Perm("config:write"), h.Delete)
 }

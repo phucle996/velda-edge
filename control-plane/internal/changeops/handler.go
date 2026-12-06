@@ -2,13 +2,17 @@ package changeops
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/phucle/velda-edge/control-plane/internal/auth"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/httpx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
+
+const maxBodyBytes = 4 << 20
 
 type Handler struct {
 	svc *Service
@@ -18,10 +22,29 @@ func NewHandler(svc *Service) *Handler {
 	return &Handler{svc: svc}
 }
 
+func decodeJSON(c *gin.Context, dst any) error {
+	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, maxBodyBytes+1))
+	if err != nil {
+		return errx.Validation("invalid_body", "failed to read request body")
+	}
+	if len(raw) > maxBodyBytes {
+		return errx.Validation("body_too_large", "request body exceeds 4 MiB limit")
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return errx.Validation("invalid_json", fmt.Sprintf("invalid JSON payload: %v", err))
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return errx.Validation("invalid_json", "unexpected trailing tokens in JSON payload")
+	}
+	return nil
+}
+
 func (h *Handler) DraftDiff(c *gin.Context) {
 	diff, compiled, err := h.svc.ComputeDraftDiff(c.Request.Context())
 	if err != nil {
-		httpx.WriteError(c, err)
+		errx.Write(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -36,13 +59,13 @@ func (h *Handler) PayloadDiff(c *gin.Context) {
 		Mode    string          `json:"mode"`
 		Payload json.RawMessage `json:"payload"`
 	}
-	if err := httpx.BindJSON(c, &req); err != nil {
-		httpx.WriteError(c, err)
+	if err := decodeJSON(c, &req); err != nil {
+		errx.Write(c, err)
 		return
 	}
 	diff, err := h.svc.ComputePayloadDiff(c.Request.Context(), req.Mode, req.Payload)
 	if err != nil {
-		httpx.WriteError(c, err)
+		errx.Write(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, diff)
@@ -55,7 +78,7 @@ func (h *Handler) ListCommits(c *gin.Context) {
 	}
 	items, err := h.svc.ListCommits(c.Request.Context(), author)
 	if err != nil {
-		httpx.WriteError(c, err)
+		errx.Write(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
@@ -67,13 +90,13 @@ func (h *Handler) CreateCommit(c *gin.Context) {
 		Mode    string          `json:"mode"`
 		Payload json.RawMessage `json:"payload"`
 	}
-	if err := httpx.BindJSON(c, &req); err != nil {
-		httpx.WriteError(c, err)
+	if err := decodeJSON(c, &req); err != nil {
+		errx.Write(c, err)
 		return
 	}
 	item, err := h.svc.CreateCommit(c.Request.Context(), auth.ActorFromContext(c), req.Message, req.Mode, req.Payload)
 	if err != nil {
-		httpx.WriteError(c, err)
+		errx.Write(c, err)
 		return
 	}
 	c.JSON(http.StatusCreated, item)
@@ -82,12 +105,12 @@ func (h *Handler) CreateCommit(c *gin.Context) {
 func (h *Handler) CommitDiff(c *gin.Context) {
 	cmt, err := h.svc.GetCommit(c.Request.Context(), c.Param("id"))
 	if err != nil {
-		httpx.WriteError(c, err)
+		errx.Write(c, err)
 		return
 	}
 	diff, err := h.svc.ComputePayloadDiff(c.Request.Context(), cmt.Mode, cmt.Payload)
 	if err != nil {
-		httpx.WriteError(c, err)
+		errx.Write(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, diff)
@@ -95,7 +118,7 @@ func (h *Handler) CommitDiff(c *gin.Context) {
 
 func (h *Handler) DeleteCommit(c *gin.Context) {
 	if err := h.svc.DeleteCommit(c.Request.Context(), c.Param("id")); err != nil {
-		httpx.WriteError(c, err)
+		errx.Write(c, err)
 		return
 	}
 	c.Status(http.StatusNoContent)
@@ -104,7 +127,7 @@ func (h *Handler) DeleteCommit(c *gin.Context) {
 func (h *Handler) ListPRs(c *gin.Context) {
 	items, err := h.svc.ListPRs(c.Request.Context(), strings.TrimSpace(c.Query("status")))
 	if err != nil {
-		httpx.WriteError(c, err)
+		errx.Write(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
@@ -113,7 +136,7 @@ func (h *Handler) ListPRs(c *gin.Context) {
 func (h *Handler) GetPR(c *gin.Context) {
 	item, err := h.svc.GetPRDetail(c.Request.Context(), c.Param("id"))
 	if err != nil {
-		httpx.WriteError(c, err)
+		errx.Write(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, item)
@@ -126,13 +149,13 @@ func (h *Handler) CreatePR(c *gin.Context) {
 		Kind        string   `json:"kind"`
 		CommitIDs   []string `json:"commit_ids"`
 	}
-	if err := httpx.BindJSON(c, &req); err != nil {
-		httpx.WriteError(c, err)
+	if err := decodeJSON(c, &req); err != nil {
+		errx.Write(c, err)
 		return
 	}
 	pr, err := h.svc.CreatePR(c.Request.Context(), auth.ActorFromContext(c), req.Title, req.Description, req.Kind, req.CommitIDs)
 	if err != nil {
-		httpx.WriteError(c, err)
+		errx.Write(c, err)
 		return
 	}
 	c.JSON(http.StatusCreated, pr)
@@ -142,13 +165,13 @@ func (h *Handler) AddComment(c *gin.Context) {
 	var req struct {
 		Body string `json:"body"`
 	}
-	if err := httpx.BindJSON(c, &req); err != nil {
-		httpx.WriteError(c, err)
+	if err := decodeJSON(c, &req); err != nil {
+		errx.Write(c, err)
 		return
 	}
 	cm, err := h.svc.AddComment(c.Request.Context(), c.Param("id"), auth.ActorFromContext(c), req.Body)
 	if err != nil {
-		httpx.WriteError(c, err)
+		errx.Write(c, err)
 		return
 	}
 	c.JSON(http.StatusCreated, cm)
@@ -158,10 +181,10 @@ func (h *Handler) ApprovePR(c *gin.Context) {
 	var req struct {
 		Comment string `json:"comment"`
 	}
-	_ = httpx.BindJSON(c, &req)
+	_ = decodeJSON(c, &req)
 	pr, err := h.svc.ReviewPR(c.Request.Context(), c.Param("id"), auth.ActorFromContext(c), true, req.Comment)
 	if err != nil {
-		httpx.WriteError(c, err)
+		errx.Write(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, pr)
@@ -171,10 +194,10 @@ func (h *Handler) RejectPR(c *gin.Context) {
 	var req struct {
 		Comment string `json:"comment"`
 	}
-	_ = httpx.BindJSON(c, &req)
+	_ = decodeJSON(c, &req)
 	pr, err := h.svc.ReviewPR(c.Request.Context(), c.Param("id"), auth.ActorFromContext(c), false, req.Comment)
 	if err != nil {
-		httpx.WriteError(c, err)
+		errx.Write(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, pr)
@@ -183,7 +206,7 @@ func (h *Handler) RejectPR(c *gin.Context) {
 func (h *Handler) MergePR(c *gin.Context) {
 	pr, rel, err := h.svc.MergePR(c.Request.Context(), c.Param("id"), auth.ActorFromContext(c))
 	if err != nil {
-		httpx.WriteError(c, err)
+		errx.Write(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"pr": pr, "release": rel})

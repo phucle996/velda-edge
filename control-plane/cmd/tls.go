@@ -1,4 +1,4 @@
-package httpx
+package main
 
 import (
 	"crypto/tls"
@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-func BuildServerTLSConfig(label, certFile, keyFile, clientCAFile string) (*tls.Config, error) {
+func buildServerTLSConfig(label, certFile, keyFile, clientCAFile string) (*tls.Config, error) {
 	certFile = strings.TrimSpace(certFile)
 	keyFile = strings.TrimSpace(keyFile)
 	clientCAFile = strings.TrimSpace(clientCAFile)

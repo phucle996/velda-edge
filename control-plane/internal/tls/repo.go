@@ -8,7 +8,7 @@ import (
 	"fmt"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/httpx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
 
 type Repository struct {
@@ -19,20 +19,20 @@ func NewRepository(store *db.Store) *Repository {
 	return &Repository{store: store}
 }
 
-func (r *Repository) List(ctx context.Context, q httpx.PageQuery) ([]Profile, int64, error) {
+func (r *Repository) List(ctx context.Context, limit, offset int, enabled *bool) ([]Profile, int64, error) {
 	where := ""
 	var args []any
-	if q.Enabled != nil {
+	if enabled != nil {
 		where = " WHERE enabled = ?"
-		args = append(args, *q.Enabled)
+		args = append(args, *enabled)
 	}
 
 	var total int64
 	if err := r.store.QueryRow(ctx, "SELECT COUNT(*) FROM tls_profiles"+where, args...).Scan(&total); err != nil {
-		return nil, 0, httpx.Internal("count tls_profiles", err)
+		return nil, 0, errx.Internal("count tls_profiles", err)
 	}
 
-	listArgs := append(append([]any{}, args...), q.Limit, q.Offset)
+	listArgs := append(append([]any{}, args...), limit, offset)
 	rows, err := r.store.Query(ctx, `
 		SELECT id, sni_json, cert_pem, key_pem, client_ca_pem, versions_json, alpn_json,
 		       enabled, version, created_at, updated_at
@@ -41,7 +41,7 @@ func (r *Repository) List(ctx context.Context, q httpx.PageQuery) ([]Profile, in
 		LIMIT ? OFFSET ?
 	`, listArgs...)
 	if err != nil {
-		return nil, 0, httpx.Internal("list tls_profiles", err)
+		return nil, 0, errx.Internal("list tls_profiles", err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -49,7 +49,7 @@ func (r *Repository) List(ctx context.Context, q httpx.PageQuery) ([]Profile, in
 	for rows.Next() {
 		item, err := scanProfile(rows)
 		if err != nil {
-			return nil, 0, httpx.Internal("scan tls_profile", err)
+			return nil, 0, errx.Internal("scan tls_profile", err)
 		}
 		out = append(out, item)
 	}
@@ -67,10 +67,10 @@ func (r *Repository) Get(ctx context.Context, id string) (*Profile, error) {
 	`, id)
 	item, err := scanProfile(row)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, httpx.NotFound("tls_not_found", fmt.Sprintf("tls profile %q not found", id))
+		return nil, errx.NotFound("tls_not_found", fmt.Sprintf("tls profile %q not found", id))
 	}
 	if err != nil {
-		return nil, httpx.Internal("get tls_profile", err)
+		return nil, errx.Internal("get tls_profile", err)
 	}
 	return &item, nil
 }
@@ -88,10 +88,10 @@ func (r *Repository) Upsert(ctx context.Context, id string, req UpsertRequest, i
 	err := r.store.QueryRow(ctx, `SELECT version FROM tls_profiles WHERE id = ?`, id).Scan(&existingVer)
 	exists := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, false, httpx.Internal("check tls_profile", err)
+		return nil, false, errx.Internal("check tls_profile", err)
 	}
 	if exists && ifMatch != nil && *ifMatch != existingVer {
-		return nil, false, httpx.PreconditionFailed("version_mismatch", fmt.Sprintf("expected version %d, current is %d", *ifMatch, existingVer))
+		return nil, false, errx.PreconditionFailed("version_mismatch", fmt.Sprintf("expected version %d, current is %d", *ifMatch, existingVer))
 	}
 
 	var row *sql.Row
@@ -122,7 +122,7 @@ func (r *Repository) Upsert(ctx context.Context, id string, req UpsertRequest, i
 
 	item, err := scanProfile(row)
 	if err != nil {
-		return nil, false, httpx.Internal("upsert tls_profile", err)
+		return nil, false, errx.Internal("upsert tls_profile", err)
 	}
 	return &item, !exists, nil
 }
@@ -130,11 +130,11 @@ func (r *Repository) Upsert(ctx context.Context, id string, req UpsertRequest, i
 func (r *Repository) Delete(ctx context.Context, id string) error {
 	res, err := r.store.Exec(ctx, `DELETE FROM tls_profiles WHERE id = ?`, id)
 	if err != nil {
-		return httpx.Internal("delete tls_profile", err)
+		return errx.Internal("delete tls_profile", err)
 	}
 	affected, _ := res.RowsAffected()
 	if affected == 0 {
-		return httpx.NotFound("tls_not_found", fmt.Sprintf("tls profile %q not found", id))
+		return errx.NotFound("tls_not_found", fmt.Sprintf("tls profile %q not found", id))
 	}
 	return nil
 }

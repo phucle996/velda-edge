@@ -21,7 +21,6 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/obs"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/config"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/httpx"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
 	"github.com/phucle/velda-edge/control-plane/internal/plugin"
 	"github.com/phucle/velda-edge/control-plane/internal/route"
@@ -46,11 +45,11 @@ func main() {
 		log.Fatalf("[ControlPlane] failed loading sync token: %v", err)
 	}
 
-	adminTLS, err := httpx.BuildServerTLSConfig("admin", cfg.AdminTLSCertFile, cfg.AdminTLSKeyFile, "")
+	adminTLS, err := buildServerTLSConfig("admin", cfg.AdminTLSCertFile, cfg.AdminTLSKeyFile, "")
 	if err != nil {
 		log.Fatalf("[ControlPlane] invalid admin TLS config: %v", err)
 	}
-	syncTLS, err := httpx.BuildServerTLSConfig("sync", cfg.SyncTLSCertFile, cfg.SyncTLSKeyFile, cfg.SyncTLSClientCA)
+	syncTLS, err := buildServerTLSConfig("sync", cfg.SyncTLSCertFile, cfg.SyncTLSKeyFile, cfg.SyncTLSClientCA)
 	if err != nil {
 		log.Fatalf("[ControlPlane] invalid sync TLS config: %v", err)
 	}
@@ -73,12 +72,11 @@ func main() {
 		AdminToken:   adminToken,
 		SyncToken:    syncToken,
 	})
+	defer authSvc.Close()
 	if err := authSvc.Bootstrap(ctx, cfg.BootstrapUser, cfg.BootstrapPassword); err != nil {
 		log.Fatalf("[ControlPlane] auth bootstrap failed: %v", err)
 	}
-
-	loginRL := auth.NewLoginRateLimiter(10, time.Minute)
-	defer loginRL.Stop()
+	authSvc.StartInvalidationListener(ctx)
 
 	auditRepo := audit.NewRepository(store)
 	listenerRepo := listener.NewRepository(store)
@@ -99,15 +97,26 @@ func main() {
 	obsSvc := obs.NewService(store)
 
 	mw := middleware.Set{
-		Admin:          authSvc.AdminMiddleware(),
-		Sync:           authSvc.SyncMiddleware(),
-		Audit:          audit.Middleware(auditRepo),
-		LoginRateLimit: loginRL.Middleware(),
-		Perm:           authSvc.RequirePermissions,
+		Admin: authSvc.AdminMiddleware(),
+		Sync:  authSvc.SyncMiddleware(),
+		Perm:  authSvc.RequirePermissions,
+	}
+
+	recordAudit := func(ctx context.Context, e middleware.AuditEvent) {
+		auditRepo.Insert(ctx, audit.Entry{
+			RequestID:  e.RequestID,
+			ActorID:    e.ActorID,
+			ActorName:  e.ActorName,
+			Method:     e.Method,
+			Path:       e.Path,
+			StatusCode: e.StatusCode,
+			RemoteIP:   e.RemoteIP,
+			DurationMs: e.DurationMs,
+		})
 	}
 
 	adminRouter := gin.New()
-	adminRouter.Use(gin.Recovery(), httpx.RequestID(), httpx.AccessLogger("admin"))
+	adminRouter.Use(gin.Recovery(), middleware.AccessLog("admin", recordAudit))
 	adminRouter.GET("/healthz", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok", "plane": "admin"})
 	})
@@ -128,7 +137,7 @@ func main() {
 	console.RegisterRoutes(adminRouter)
 
 	syncRouter := gin.New()
-	syncRouter.Use(gin.Recovery(), httpx.RequestID(), httpx.AccessLogger("sync"))
+	syncRouter.Use(gin.Recovery(), middleware.AccessLog("sync", nil))
 	syncbranch.RegisterSyncRoutes(syncRouter, syncSvc, mw.Sync)
 
 	adminSrv := &http.Server{

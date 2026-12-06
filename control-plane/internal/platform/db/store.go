@@ -30,6 +30,7 @@ const (
 	MigrationAdvisoryLockID int64 = 7_482_101
 	ReleaseAdvisoryLockID   int64 = 7_482_102
 	ReleaseNotifyChannel          = "velda_release_published"
+	AuthNotifyChannel             = "velda_auth_invalidate"
 )
 
 type Store struct {

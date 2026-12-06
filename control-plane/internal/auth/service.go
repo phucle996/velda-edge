@@ -8,19 +8,88 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/httpx"
+	"github.com/jackc/pgx/v5"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
 )
 
 type Service struct {
-	repo *Repository
-	opts Options
+	repo    *Repository
+	opts    Options
+	cache   *authCache
+	loginRL *LoginRateLimiter
 }
 
 func NewService(repo *Repository, opts Options) *Service {
 	if opts.SessionTTL <= 0 {
 		opts.SessionTTL = 24 * time.Hour
 	}
-	return &Service{repo: repo, opts: opts}
+	svc := &Service{
+		repo:  repo,
+		opts:  opts,
+		cache: newAuthCache(),
+	}
+	if !opts.DisableLoginRateLimit {
+		svc.loginRL = NewLoginRateLimiter(10, time.Minute)
+	}
+	return svc
+}
+
+func (s *Service) Close() {
+	if s.loginRL != nil {
+		s.loginRL.Stop()
+	}
+}
+
+func (s *Service) StartInvalidationListener(ctx context.Context) {
+	if s.repo == nil || !s.repo.store.IsPostgres() {
+		return
+	}
+	go func() {
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			if err := s.listenLoop(ctx); err != nil && ctx.Err() == nil {
+				log.Printf("[Auth] PG LISTEN error (reconnecting in 2s): %v", err)
+				select {
+				case <-time.After(2 * time.Second):
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+}
+
+func (s *Service) listenLoop(ctx context.Context) error {
+	conn, err := pgx.Connect(ctx, s.repo.store.DSN)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+
+	if _, err := conn.Exec(ctx, "LISTEN "+db.AuthNotifyChannel); err != nil {
+		return err
+	}
+	s.cache.clearSessions()
+	s.cache.clearTokens()
+
+	for {
+		n, err := conn.WaitForNotification(ctx)
+		if err != nil {
+			return err
+		}
+		s.cache.applyInvalidation(n.Payload)
+	}
+}
+
+func (s *Service) invalidate(ctx context.Context, event string) {
+	s.cache.applyInvalidation(event)
+	if s.repo != nil && s.repo.store.IsPostgres() {
+		_, _ = s.repo.store.Exec(ctx, "SELECT pg_notify(?, ?)", db.AuthNotifyChannel, event)
+	}
 }
 
 func (s *Service) Bootstrap(ctx context.Context, defaultUser, defaultPassword string) error {
@@ -49,11 +118,12 @@ func (s *Service) Bootstrap(ctx context.Context, defaultUser, defaultPassword st
 	if err != nil {
 		return err
 	}
-	_, err = s.repo.CreateUser(ctx, httpx.NewID("usr"), user, hash, "admin", mustChange)
+	_, err = s.repo.CreateUser(ctx, errx.NewID("usr"), user, hash, "admin", mustChange)
 	return err
 }
 
 func (s *Service) AuthenticateAdmin(c *gin.Context) (*Actor, error) {
+	now := time.Now()
 	if tok := extractBearerToken(c); tok != "" {
 		if s.opts.AdminToken != "" && constantTimeEquals(tok, s.opts.AdminToken) {
 			return &Actor{
@@ -65,7 +135,18 @@ func (s *Service) AuthenticateAdmin(c *gin.Context) (*Actor, error) {
 			}, nil
 		}
 		if s.repo != nil {
-			if apiTok, err := s.repo.FindValidAPIToken(c.Request.Context(), hashSessionToken(tok), "admin"); err == nil && apiTok != nil {
+			hash := hashSessionToken(tok)
+			if cached, ok := s.cache.getToken(hash, "admin", now); ok {
+				return &Actor{
+					ID:          cached.id,
+					Username:    "token:" + cached.name,
+					Role:        "admin",
+					Permissions: []string{"*"},
+					AuthType:    "admin_token",
+				}, nil
+			}
+			if apiTok, err := s.repo.FindValidAPIToken(c.Request.Context(), hash, "admin"); err == nil && apiTok != nil {
+				s.cache.putToken(hash, apiTok, now)
 				return &Actor{
 					ID:          apiTok.ID,
 					Username:    "token:" + apiTok.Name,
@@ -79,69 +160,94 @@ func (s *Service) AuthenticateAdmin(c *gin.Context) (*Actor, error) {
 
 	cookie, err := c.Cookie(SessionCookieName)
 	if err != nil || strings.TrimSpace(cookie) == "" {
-		return nil, httpx.Unauthorized("unauthorized", "authentication required")
+		return nil, errx.Unauthorized("unauthorized", "authentication required")
 	}
-	u, err := s.repo.GetSessionUser(c.Request.Context(), hashSessionToken(cookie))
+	hash := hashSessionToken(cookie)
+	if actor, ok := s.cache.getSession(hash, now); ok {
+		return &actor, nil
+	}
+	if s.repo == nil {
+		return nil, errx.Unauthorized("session_expired", "session is invalid or expired")
+	}
+	u, expiresAt, err := s.repo.GetSessionUser(c.Request.Context(), hash)
 	if err != nil {
 		return nil, err
 	}
 	if u == nil {
-		return nil, httpx.Unauthorized("session_expired", "session is invalid or expired")
+		return nil, errx.Unauthorized("session_expired", "session is invalid or expired")
 	}
-	return &Actor{
+	actor := Actor{
 		ID:                 u.ID,
 		Username:           u.Username,
 		Role:               u.Role,
 		Permissions:        u.Permissions,
 		MustChangePassword: u.MustChangePassword,
 		AuthType:           "session",
-	}, nil
+	}
+	s.cache.putSession(hash, actor, expiresAt, now)
+	return &actor, nil
 }
 
 func (s *Service) AdminMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		actor, err := s.AuthenticateAdmin(c)
 		if err != nil {
-			httpx.WriteError(c, err)
+			errx.Write(c, err)
 			c.Abort()
 			return
 		}
 		if actor.MustChangePassword && !isPasswordChangeAllowedPath(c.Request.URL.Path) {
-			httpx.WriteError(c, httpx.Forbidden("password_change_required", "must change initial password before accessing API"))
+			errx.Write(c, errx.Forbidden("password_change_required", "must change initial password before accessing API"))
 			c.Abort()
 			return
 		}
 		c.Set(ActorContextKey, *actor)
+		c.Set(middleware.ActorIDContextKey, actor.ID)
+		c.Set(middleware.ActorNameContextKey, actor.Username)
 		c.Next()
 	}
 }
 
 func (s *Service) SyncMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		now := time.Now()
 		tok := extractBearerToken(c)
 		if tok == "" {
 			tok = strings.TrimSpace(c.GetHeader("X-Velda-Sync-Token"))
 		}
 		if s.opts.SyncToken != "" && constantTimeEquals(tok, s.opts.SyncToken) {
-			c.Set(ActorContextKey, Actor{ID: "sync-client", Username: "sync-client", Role: "sync", AuthType: "sync_token"})
+			setSyncActor(c, "sync-client", "sync-client")
 			c.Next()
 			return
 		}
 		if tok != "" && s.repo != nil {
-			if apiTok, err := s.repo.FindValidAPIToken(c.Request.Context(), hashSessionToken(tok), "sync"); err == nil && apiTok != nil {
-				c.Set(ActorContextKey, Actor{ID: apiTok.ID, Username: "sync:" + apiTok.Name, Role: "sync", AuthType: "sync_token"})
+			hash := hashSessionToken(tok)
+			if cached, ok := s.cache.getToken(hash, "sync", now); ok {
+				setSyncActor(c, cached.id, "sync:"+cached.name)
+				c.Next()
+				return
+			}
+			if apiTok, err := s.repo.FindValidAPIToken(c.Request.Context(), hash, "sync"); err == nil && apiTok != nil {
+				s.cache.putToken(hash, apiTok, now)
+				setSyncActor(c, apiTok.ID, "sync:"+apiTok.Name)
 				c.Next()
 				return
 			}
 		}
 		if s.opts.SyncToken == "" {
-			c.Set(ActorContextKey, Actor{ID: "sync-client", Username: "sync-client", Role: "sync", AuthType: "sync_token"})
+			setSyncActor(c, "sync-client", "sync-client")
 			c.Next()
 			return
 		}
-		httpx.WriteError(c, httpx.Unauthorized("invalid_sync_token", "valid sync bearer token is required"))
+		errx.Write(c, errx.Unauthorized("invalid_sync_token", "valid sync bearer token is required"))
 		c.Abort()
 	}
+}
+
+func setSyncActor(c *gin.Context, id, username string) {
+	c.Set(ActorContextKey, Actor{ID: id, Username: username, Role: "sync", AuthType: "sync_token"})
+	c.Set(middleware.ActorIDContextKey, id)
+	c.Set(middleware.ActorNameContextKey, username)
 }
 
 func (s *Service) RequirePermissions(perms ...string) gin.HandlerFunc {
@@ -149,7 +255,7 @@ func (s *Service) RequirePermissions(perms ...string) gin.HandlerFunc {
 		actor := ActorFromContext(c)
 		for _, p := range perms {
 			if !actor.HasPermission(p) {
-				httpx.WriteError(c, httpx.Forbidden("forbidden", "missing required permission: "+p))
+				errx.Write(c, errx.Forbidden("forbidden", "missing required permission: "+p))
 				c.Abort()
 				return
 			}
@@ -230,7 +336,7 @@ func (rl *LoginRateLimiter) Middleware() gin.HandlerFunc {
 		if len(kept) >= rl.limit {
 			rl.attempts[ip] = kept
 			rl.mu.Unlock()
-			httpx.WriteError(c, httpx.TooManyRequests("too_many_login_attempts", "too many login attempts, try again later"))
+			errx.Write(c, errx.TooManyRequests("too_many_login_attempts", "too many login attempts, try again later"))
 			c.Abort()
 			return
 		}

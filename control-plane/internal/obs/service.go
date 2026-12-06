@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/httpx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
 
 type Service struct {
@@ -28,16 +28,16 @@ func validateConn(req *UpsertConnectionRequest) error {
 	req.Endpoint = strings.TrimRight(strings.TrimSpace(req.Endpoint), "/")
 
 	if req.Name == "" {
-		return httpx.Validation("invalid_name", "connection name is required")
+		return errx.Validation("invalid_name", "connection name is required")
 	}
 	if req.Signal != "metrics" && req.Signal != "logs" && req.Signal != "traces" {
-		return httpx.Validation("invalid_signal", "signal must be metrics, logs, or traces")
+		return errx.Validation("invalid_signal", "signal must be metrics, logs, or traces")
 	}
 	if req.Provider != "prometheus" && req.Provider != "loki" && req.Provider != "tempo" && req.Provider != "clickhouse" {
-		return httpx.Validation("invalid_provider", "provider must be prometheus, loki, tempo, or clickhouse")
+		return errx.Validation("invalid_provider", "provider must be prometheus, loki, tempo, or clickhouse")
 	}
 	if _, err := url.ParseRequestURI(req.Endpoint); err != nil {
-		return httpx.Validation("invalid_endpoint", fmt.Sprintf("invalid endpoint URL: %v", err))
+		return errx.Validation("invalid_endpoint", fmt.Sprintf("invalid endpoint URL: %v", err))
 	}
 	if len(req.Auth) == 0 || string(req.Auth) == "null" {
 		req.Auth = json.RawMessage(`{}`)
@@ -82,7 +82,7 @@ func (s *Service) TestConnection(ctx context.Context, conn *Connection) (map[str
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, conn.Endpoint+probePath, nil)
 	if err != nil {
-		return nil, httpx.Validation("invalid_endpoint", err.Error())
+		return nil, errx.Validation("invalid_endpoint", err.Error())
 	}
 	applyAuth(req, conn.Auth)
 	resp, err := client.Do(req)

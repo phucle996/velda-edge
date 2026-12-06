@@ -7,7 +7,7 @@ import (
 	"fmt"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/httpx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
 
 type Repository struct {
@@ -18,20 +18,20 @@ func NewRepository(store *db.Store) *Repository {
 	return &Repository{store: store}
 }
 
-func (r *Repository) List(ctx context.Context, q httpx.PageQuery) ([]Plugin, int64, error) {
+func (r *Repository) List(ctx context.Context, limit, offset int, enabled *bool) ([]Plugin, int64, error) {
 	where := ""
 	var args []any
-	if q.Enabled != nil {
+	if enabled != nil {
 		where = " WHERE enabled = ?"
-		args = append(args, *q.Enabled)
+		args = append(args, *enabled)
 	}
 
 	var total int64
 	if err := r.store.QueryRow(ctx, "SELECT COUNT(*) FROM plugins"+where, args...).Scan(&total); err != nil {
-		return nil, 0, httpx.Internal("count plugins", err)
+		return nil, 0, errx.Internal("count plugins", err)
 	}
 
-	listArgs := append(append([]any{}, args...), q.Limit, q.Offset)
+	listArgs := append(append([]any{}, args...), limit, offset)
 	rows, err := r.store.Query(ctx, `
 		SELECT id, kind, phase, config_json, enabled, version, created_at, updated_at
 		FROM plugins`+where+`
@@ -39,7 +39,7 @@ func (r *Repository) List(ctx context.Context, q httpx.PageQuery) ([]Plugin, int
 		LIMIT ? OFFSET ?
 	`, listArgs...)
 	if err != nil {
-		return nil, 0, httpx.Internal("list plugins", err)
+		return nil, 0, errx.Internal("list plugins", err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -47,7 +47,7 @@ func (r *Repository) List(ctx context.Context, q httpx.PageQuery) ([]Plugin, int
 	for rows.Next() {
 		var p Plugin
 		if err := rows.Scan(&p.ID, &p.Kind, &p.Phase, db.ScanJSON(&p.Config), &p.Enabled, &p.Version, db.ScanTime(&p.CreatedAt), db.ScanTime(&p.UpdatedAt)); err != nil {
-			return nil, 0, httpx.Internal("scan plugin", err)
+			return nil, 0, errx.Internal("scan plugin", err)
 		}
 		out = append(out, p)
 	}
@@ -64,10 +64,10 @@ func (r *Repository) Get(ctx context.Context, id string) (*Plugin, error) {
 		FROM plugins WHERE id = ?
 	`, id).Scan(&p.ID, &p.Kind, &p.Phase, db.ScanJSON(&p.Config), &p.Enabled, &p.Version, db.ScanTime(&p.CreatedAt), db.ScanTime(&p.UpdatedAt))
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, httpx.NotFound("plugin_not_found", fmt.Sprintf("plugin %q not found", id))
+		return nil, errx.NotFound("plugin_not_found", fmt.Sprintf("plugin %q not found", id))
 	}
 	if err != nil {
-		return nil, httpx.Internal("get plugin", err)
+		return nil, errx.Internal("get plugin", err)
 	}
 	return &p, nil
 }
@@ -82,10 +82,10 @@ func (r *Repository) Upsert(ctx context.Context, id, phase string, req UpsertReq
 	err := r.store.QueryRow(ctx, `SELECT version FROM plugins WHERE id = ?`, id).Scan(&existingVer)
 	exists := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, false, httpx.Internal("check plugin", err)
+		return nil, false, errx.Internal("check plugin", err)
 	}
 	if exists && ifMatch != nil && *ifMatch != existingVer {
-		return nil, false, httpx.PreconditionFailed("version_mismatch", fmt.Sprintf("expected version %d, current is %d", *ifMatch, existingVer))
+		return nil, false, errx.PreconditionFailed("version_mismatch", fmt.Sprintf("expected version %d, current is %d", *ifMatch, existingVer))
 	}
 
 	var p Plugin
@@ -113,7 +113,7 @@ func (r *Repository) Upsert(ctx context.Context, id, phase string, req UpsertReq
 		)
 	}
 	if err != nil {
-		return nil, false, httpx.Internal("upsert plugin", err)
+		return nil, false, errx.Internal("upsert plugin", err)
 	}
 	return &p, !exists, nil
 }
@@ -121,11 +121,11 @@ func (r *Repository) Upsert(ctx context.Context, id, phase string, req UpsertReq
 func (r *Repository) Delete(ctx context.Context, id string) error {
 	res, err := r.store.Exec(ctx, `DELETE FROM plugins WHERE id = ?`, id)
 	if err != nil {
-		return httpx.Internal("delete plugin", err)
+		return errx.Internal("delete plugin", err)
 	}
 	affected, _ := res.RowsAffected()
 	if affected == 0 {
-		return httpx.NotFound("plugin_not_found", fmt.Sprintf("plugin %q not found", id))
+		return errx.NotFound("plugin_not_found", fmt.Sprintf("plugin %q not found", id))
 	}
 	return nil
 }

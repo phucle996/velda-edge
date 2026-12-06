@@ -73,10 +73,11 @@ type APIToken struct {
 }
 
 type Options struct {
-	SessionTTL   time.Duration
-	CookieSecure bool
-	AdminToken   string
-	SyncToken    string
+	SessionTTL            time.Duration
+	CookieSecure          bool
+	AdminToken            string
+	SyncToken             string
+	DisableLoginRateLimit bool
 }
 
 var AllPermissions = []string{

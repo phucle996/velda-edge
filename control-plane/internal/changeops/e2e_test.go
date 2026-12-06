@@ -39,9 +39,10 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 
 	authRepo := auth.NewRepository(store)
 	authSvc := auth.NewService(authRepo, auth.Options{
-		SessionTTL: time.Hour,
-		AdminToken: "admin-secret",
-		SyncToken:  "sync-secret",
+		SessionTTL:            time.Hour,
+		AdminToken:            "admin-secret",
+		SyncToken:             "sync-secret",
+		DisableLoginRateLimit: true,
 	})
 	if err := authSvc.Bootstrap(ctx, "admin", "supersecret123"); err != nil {
 		t.Fatalf("auth bootstrap: %v", err)
@@ -61,14 +62,24 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	obsSvc := obs.NewService(store)
 
 	mw := middleware.Set{
-		Admin:          authSvc.AdminMiddleware(),
-		Sync:           authSvc.SyncMiddleware(),
-		Audit:          audit.Middleware(auditRepo),
-		LoginRateLimit: middleware.Noop,
-		Perm:           authSvc.RequirePermissions,
+		Admin: authSvc.AdminMiddleware(),
+		Sync:  authSvc.SyncMiddleware(),
+		Perm:  authSvc.RequirePermissions,
 	}
 
 	adminR := gin.New()
+	adminR.Use(middleware.AccessLog("admin", func(ctx context.Context, e middleware.AuditEvent) {
+		auditRepo.Insert(ctx, audit.Entry{
+			RequestID:  e.RequestID,
+			ActorID:    e.ActorID,
+			ActorName:  e.ActorName,
+			Method:     e.Method,
+			Path:       e.Path,
+			StatusCode: e.StatusCode,
+			RemoteIP:   e.RemoteIP,
+			DurationMs: e.DurationMs,
+		})
+	}))
 	v1 := adminR.Group("/api/v1")
 	auth.RegisterRoutes(v1, authSvc, mw)
 	audit.RegisterRoutes(v1, auditRepo, mw)
@@ -84,6 +95,7 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	obs.RegisterRoutes(v1, obsSvc, mw)
 
 	syncR := gin.New()
+	syncR.Use(middleware.AccessLog("sync", nil))
 	syncbranch.RegisterSyncRoutes(syncR, syncSvc, mw.Sync)
 
 	doAdmin := func(method, path string, body any) *httptest.ResponseRecorder {
@@ -306,7 +318,15 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	}); w.Code != http.StatusCreated {
 		t.Fatalf("create obs conn: %d %s", w.Code, w.Body.String())
 	}
-	if w := doAdmin(http.MethodGet, "/api/v1/audit-logs?limit=20", nil); w.Code != http.StatusOK {
-		t.Fatalf("list audit logs: %d %s", w.Code, w.Body.String())
+	wAudit := doAdmin(http.MethodGet, "/api/v1/audit-logs?limit=20", nil)
+	if wAudit.Code != http.StatusOK {
+		t.Fatalf("list audit logs: %d %s", wAudit.Code, wAudit.Body.String())
+	}
+	var auditResp struct {
+		Items []audit.Entry `json:"items"`
+		Total int64         `json:"total"`
+	}
+	if err := json.Unmarshal(wAudit.Body.Bytes(), &auditResp); err != nil || auditResp.Total == 0 {
+		t.Fatalf("expected AccessLog to record audit entries, got total=%d err=%v", auditResp.Total, err)
 	}
 }

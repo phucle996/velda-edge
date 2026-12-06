@@ -8,7 +8,7 @@ import (
 	"fmt"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/httpx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
 
 type Repository struct {
@@ -19,20 +19,20 @@ func NewRepository(store *db.Store) *Repository {
 	return &Repository{store: store}
 }
 
-func (r *Repository) List(ctx context.Context, q httpx.PageQuery) ([]Route, int64, error) {
+func (r *Repository) List(ctx context.Context, limit, offset int, enabled *bool) ([]Route, int64, error) {
 	where := ""
 	var args []any
-	if q.Enabled != nil {
+	if enabled != nil {
 		where = " WHERE enabled = ?"
-		args = append(args, *q.Enabled)
+		args = append(args, *enabled)
 	}
 
 	var total int64
 	if err := r.store.QueryRow(ctx, "SELECT COUNT(*) FROM routes"+where, args...).Scan(&total); err != nil {
-		return nil, 0, httpx.Internal("count routes", err)
+		return nil, 0, errx.Internal("count routes", err)
 	}
 
-	listArgs := append(append([]any{}, args...), q.Limit, q.Offset)
+	listArgs := append(append([]any{}, args...), limit, offset)
 	rows, err := r.store.Query(ctx, `
 		SELECT id, kind, listener_id, upstream_id, match_json, timeouts_json,
 		       session_affinity_json, plugins_json, enabled, version, created_at, updated_at
@@ -41,7 +41,7 @@ func (r *Repository) List(ctx context.Context, q httpx.PageQuery) ([]Route, int6
 		LIMIT ? OFFSET ?
 	`, listArgs...)
 	if err != nil {
-		return nil, 0, httpx.Internal("list routes", err)
+		return nil, 0, errx.Internal("list routes", err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -49,7 +49,7 @@ func (r *Repository) List(ctx context.Context, q httpx.PageQuery) ([]Route, int6
 	for rows.Next() {
 		item, err := scanRoute(rows)
 		if err != nil {
-			return nil, 0, httpx.Internal("scan route", err)
+			return nil, 0, errx.Internal("scan route", err)
 		}
 		out = append(out, item)
 	}
@@ -67,10 +67,10 @@ func (r *Repository) Get(ctx context.Context, id string) (*Route, error) {
 	`, id)
 	item, err := scanRoute(row)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, httpx.NotFound("route_not_found", fmt.Sprintf("route %q not found", id))
+		return nil, errx.NotFound("route_not_found", fmt.Sprintf("route %q not found", id))
 	}
 	if err != nil {
-		return nil, httpx.Internal("get route", err)
+		return nil, errx.Internal("get route", err)
 	}
 	return &item, nil
 }
@@ -87,10 +87,10 @@ func (r *Repository) Upsert(ctx context.Context, id string, req UpsertRequest, i
 	err := r.store.QueryRow(ctx, `SELECT version FROM routes WHERE id = ?`, id).Scan(&existingVer)
 	exists := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, false, httpx.Internal("check route", err)
+		return nil, false, errx.Internal("check route", err)
 	}
 	if exists && ifMatch != nil && *ifMatch != existingVer {
-		return nil, false, httpx.PreconditionFailed("version_mismatch", fmt.Sprintf("expected version %d, current is %d", *ifMatch, existingVer))
+		return nil, false, errx.PreconditionFailed("version_mismatch", fmt.Sprintf("expected version %d, current is %d", *ifMatch, existingVer))
 	}
 
 	var affinity any
@@ -131,7 +131,7 @@ func (r *Repository) Upsert(ctx context.Context, id string, req UpsertRequest, i
 
 	item, err := scanRoute(row)
 	if err != nil {
-		return nil, false, httpx.Internal("upsert route", err)
+		return nil, false, errx.Internal("upsert route", err)
 	}
 	return &item, !exists, nil
 }
@@ -139,11 +139,11 @@ func (r *Repository) Upsert(ctx context.Context, id string, req UpsertRequest, i
 func (r *Repository) Delete(ctx context.Context, id string) error {
 	res, err := r.store.Exec(ctx, `DELETE FROM routes WHERE id = ?`, id)
 	if err != nil {
-		return httpx.Internal("delete route", err)
+		return errx.Internal("delete route", err)
 	}
 	affected, _ := res.RowsAffected()
 	if affected == 0 {
-		return httpx.NotFound("route_not_found", fmt.Sprintf("route %q not found", id))
+		return errx.NotFound("route_not_found", fmt.Sprintf("route %q not found", id))
 	}
 	return nil
 }

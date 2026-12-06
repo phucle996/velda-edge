@@ -1,0 +1,139 @@
+package auth
+
+import (
+	"strings"
+	"sync"
+	"time"
+)
+
+const authCacheTTL = 60 * time.Second
+
+type cachedSession struct {
+	actor            Actor
+	cachedUntil      time.Time
+	sessionExpiresAt time.Time
+}
+
+type cachedToken struct {
+	id             string
+	scope          string
+	name           string
+	cachedUntil    time.Time
+	tokenExpiresAt *time.Time
+}
+
+type authCache struct {
+	mu       sync.RWMutex
+	sessions map[string]cachedSession
+	tokens   map[string]cachedToken
+}
+
+func newAuthCache() *authCache {
+	return &authCache{
+		sessions: make(map[string]cachedSession),
+		tokens:   make(map[string]cachedToken),
+	}
+}
+
+func (c *authCache) getSession(tokenHash string, now time.Time) (Actor, bool) {
+	c.mu.RLock()
+	entry, ok := c.sessions[tokenHash]
+	c.mu.RUnlock()
+	if !ok || !now.Before(entry.cachedUntil) || !now.Before(entry.sessionExpiresAt) {
+		return Actor{}, false
+	}
+	return entry.actor, true
+}
+
+func (c *authCache) putSession(tokenHash string, actor Actor, sessionExpiresAt, now time.Time) {
+	until := now.Add(authCacheTTL)
+	if sessionExpiresAt.Before(until) {
+		until = sessionExpiresAt
+	}
+	if !until.After(now) {
+		return
+	}
+	c.mu.Lock()
+	c.sessions[tokenHash] = cachedSession{
+		actor:            actor,
+		cachedUntil:      until,
+		sessionExpiresAt: sessionExpiresAt,
+	}
+	c.mu.Unlock()
+}
+
+func (c *authCache) deleteSession(tokenHash string) {
+	c.mu.Lock()
+	delete(c.sessions, tokenHash)
+	c.mu.Unlock()
+}
+
+func (c *authCache) deleteSessionsByUser(userID string) {
+	c.mu.Lock()
+	for hash, entry := range c.sessions {
+		if entry.actor.ID == userID {
+			delete(c.sessions, hash)
+		}
+	}
+	c.mu.Unlock()
+}
+
+func (c *authCache) clearSessions() {
+	c.mu.Lock()
+	clear(c.sessions)
+	c.mu.Unlock()
+}
+
+func (c *authCache) getToken(tokenHash, scope string, now time.Time) (cachedToken, bool) {
+	c.mu.RLock()
+	entry, ok := c.tokens[tokenHash]
+	c.mu.RUnlock()
+	if !ok || entry.scope != scope || !now.Before(entry.cachedUntil) {
+		return cachedToken{}, false
+	}
+	if entry.tokenExpiresAt != nil && !now.Before(*entry.tokenExpiresAt) {
+		return cachedToken{}, false
+	}
+	return entry, true
+}
+
+func (c *authCache) putToken(tokenHash string, tok *APIToken, now time.Time) {
+	until := now.Add(authCacheTTL)
+	if tok.ExpiresAt != nil && tok.ExpiresAt.Before(until) {
+		until = *tok.ExpiresAt
+	}
+	if !until.After(now) {
+		return
+	}
+	c.mu.Lock()
+	c.tokens[tokenHash] = cachedToken{
+		id:             tok.ID,
+		scope:          tok.Scope,
+		name:           tok.Name,
+		cachedUntil:    until,
+		tokenExpiresAt: tok.ExpiresAt,
+	}
+	c.mu.Unlock()
+}
+
+func (c *authCache) clearTokens() {
+	c.mu.Lock()
+	clear(c.tokens)
+	c.mu.Unlock()
+}
+
+func (c *authCache) applyInvalidation(event string) {
+	switch {
+	case strings.HasPrefix(event, "session:"):
+		c.deleteSession(strings.TrimPrefix(event, "session:"))
+	case strings.HasPrefix(event, "user:"):
+		c.deleteSessionsByUser(strings.TrimPrefix(event, "user:"))
+	case strings.HasPrefix(event, "role:"):
+		c.clearSessions()
+	case strings.HasPrefix(event, "token:"):
+		c.clearTokens()
+	default:
+		c.clearSessions()
+		c.clearTokens()
+	}
+}

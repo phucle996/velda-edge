@@ -380,10 +380,16 @@ export function AccessPage() {
                 role: (u) => u.role,
                 status: (u) => u.enabled,
                 created: (u) => Date.parse(u.created_at),
-              }).map((u) => (
+              }).map((u) => {
+                const isSystemAdmin = u.username === 'admin';
+                const isSelf = u.id === currentUser?.id;
+                return (
                 <tr key={u.id} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
                   <td className="py-2.5 px-3 font-medium text-[#24292E] dark:text-[#F0F2F5] mono">
-                    {u.username}
+                    <div className="flex items-center gap-1.5">
+                      <span>{u.username}</span>
+                      {isSystemAdmin && <Badge tone="purple">system</Badge>}
+                    </div>
                   </td>
                   <td className="py-2.5 px-3">
                     <Badge tone={u.role === 'admin' ? 'amber' : 'blue'}>{u.role}</Badge>
@@ -396,33 +402,46 @@ export function AccessPage() {
                   <td className="py-2.5 px-3 text-slate-500 dark:text-[#8E95A5]">
                     {formatRelativeTime(u.created_at)}
                   </td>
-                  <td className="py-2.5 px-3 flex items-center gap-1.5">
-                    <Button
-                      size="sm"
-                      onClick={() => {
-                        setEditUser(u);
-                        setEditRole(u.role);
-                        setEditEnabled(u.enabled);
-                      }}
-                    >
-                      <Pencil className="w-3 h-3" /> Edit
-                    </Button>
-                    <Button
-                      size="sm"
-                      onClick={() => {
-                        setResetUser(u);
-                        setResetPw('');
-                        setResetForce(true);
-                      }}
-                    >
-                      <RotateCcw className="w-3 h-3" /> Reset PW
-                    </Button>
-                    <Button size="sm" variant="danger" onClick={() => setDeleteUserTarget(u)}>
-                      <Trash2 className="w-3 h-3" />
-                    </Button>
+                  <td className="py-2.5 px-3">
+                    {isSystemAdmin ? (
+                      <span className="text-[11.5px] text-slate-400 dark:text-[#8E95A5]">
+                        Protected · manage in My Account
+                      </span>
+                    ) : (
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          size="sm"
+                          onClick={() => {
+                            setEditUser(u);
+                            setEditRole(u.role);
+                            setEditEnabled(u.enabled);
+                          }}
+                        >
+                          <Pencil className="w-3 h-3" /> Edit
+                        </Button>
+                        {!isSelf && (
+                          <>
+                            <Button
+                              size="sm"
+                              onClick={() => {
+                                setResetUser(u);
+                                setResetPw('');
+                                setResetForce(true);
+                              }}
+                            >
+                              <RotateCcw className="w-3 h-3" /> Reset PW
+                            </Button>
+                            <Button size="sm" variant="danger" onClick={() => setDeleteUserTarget(u)}>
+                              <Trash2 className="w-3 h-3" />
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    )}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </Table>
           )}
         </Panel>

@@ -8,7 +8,7 @@ import (
 	"fmt"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/httpx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
 
 type Repository struct {
@@ -19,20 +19,20 @@ func NewRepository(store *db.Store) *Repository {
 	return &Repository{store: store}
 }
 
-func (r *Repository) List(ctx context.Context, q httpx.PageQuery) ([]ETP, int64, error) {
+func (r *Repository) List(ctx context.Context, limit, offset int, enabled *bool) ([]ETP, int64, error) {
 	where := ""
 	var args []any
-	if q.Enabled != nil {
+	if enabled != nil {
 		where = " WHERE enabled = ?"
-		args = append(args, *q.Enabled)
+		args = append(args, *enabled)
 	}
 
 	var total int64
 	if err := r.store.QueryRow(ctx, "SELECT COUNT(*) FROM etps"+where, args...).Scan(&total); err != nil {
-		return nil, 0, httpx.Internal("count etps", err)
+		return nil, 0, errx.Internal("count etps", err)
 	}
 
-	listArgs := append(append([]any{}, args...), q.Limit, q.Offset)
+	listArgs := append(append([]any{}, args...), limit, offset)
 	rows, err := r.store.Query(ctx, `
 		SELECT id, kind, security, pool_json, tls_json, settings_json, enabled, version, created_at, updated_at
 		FROM etps`+where+`
@@ -40,7 +40,7 @@ func (r *Repository) List(ctx context.Context, q httpx.PageQuery) ([]ETP, int64,
 		LIMIT ? OFFSET ?
 	`, listArgs...)
 	if err != nil {
-		return nil, 0, httpx.Internal("list etps", err)
+		return nil, 0, errx.Internal("list etps", err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -48,7 +48,7 @@ func (r *Repository) List(ctx context.Context, q httpx.PageQuery) ([]ETP, int64,
 	for rows.Next() {
 		item, err := scanETP(rows)
 		if err != nil {
-			return nil, 0, httpx.Internal("scan etp", err)
+			return nil, 0, errx.Internal("scan etp", err)
 		}
 		out = append(out, item)
 	}
@@ -65,10 +65,10 @@ func (r *Repository) Get(ctx context.Context, id string) (*ETP, error) {
 	`, id)
 	item, err := scanETP(row)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, httpx.NotFound("etp_not_found", fmt.Sprintf("etp %q not found", id))
+		return nil, errx.NotFound("etp_not_found", fmt.Sprintf("etp %q not found", id))
 	}
 	if err != nil {
-		return nil, httpx.Internal("get etp", err)
+		return nil, errx.Internal("get etp", err)
 	}
 	return &item, nil
 }
@@ -83,10 +83,10 @@ func (r *Repository) Upsert(ctx context.Context, id string, req UpsertRequest, i
 	err := r.store.QueryRow(ctx, `SELECT version FROM etps WHERE id = ?`, id).Scan(&existingVer)
 	exists := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, false, httpx.Internal("check etp", err)
+		return nil, false, errx.Internal("check etp", err)
 	}
 	if exists && ifMatch != nil && *ifMatch != existingVer {
-		return nil, false, httpx.PreconditionFailed("version_mismatch", fmt.Sprintf("expected version %d, current is %d", *ifMatch, existingVer))
+		return nil, false, errx.PreconditionFailed("version_mismatch", fmt.Sprintf("expected version %d, current is %d", *ifMatch, existingVer))
 	}
 
 	var tlsArg any
@@ -119,7 +119,7 @@ func (r *Repository) Upsert(ctx context.Context, id string, req UpsertRequest, i
 
 	item, err := scanETP(row)
 	if err != nil {
-		return nil, false, httpx.Internal("upsert etp", err)
+		return nil, false, errx.Internal("upsert etp", err)
 	}
 	return &item, !exists, nil
 }
@@ -127,11 +127,11 @@ func (r *Repository) Upsert(ctx context.Context, id string, req UpsertRequest, i
 func (r *Repository) Delete(ctx context.Context, id string) error {
 	res, err := r.store.Exec(ctx, `DELETE FROM etps WHERE id = ?`, id)
 	if err != nil {
-		return httpx.Internal("delete etp", err)
+		return errx.Internal("delete etp", err)
 	}
 	affected, _ := res.RowsAffected()
 	if affected == 0 {
-		return httpx.NotFound("etp_not_found", fmt.Sprintf("etp %q not found", id))
+		return errx.NotFound("etp_not_found", fmt.Sprintf("etp %q not found", id))
 	}
 	return nil
 }

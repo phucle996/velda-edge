@@ -19,5 +19,5 @@ func RegisterAdminRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
 	rels := v1.Group("/releases", mw.Admin)
 	rels.GET("", mw.Perm("release:read"), h.ListReleases)
 	rels.GET("/:revision", mw.Perm("release:read"), h.GetRelease)
-	rels.POST("/:revision/rollback", mw.Perm("release:rollback"), mw.Audit, h.RollbackRelease)
+	rels.POST("/:revision/rollback", mw.Perm("release:rollback"), h.RollbackRelease)
 }

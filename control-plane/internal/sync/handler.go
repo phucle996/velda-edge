@@ -8,7 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/phucle/velda-edge/control-plane/internal/auth"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/httpx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
 
 type Handler struct {
@@ -27,7 +27,7 @@ func (h *Handler) Snapshot(c *gin.Context) {
 	snap := h.svc.cached.Load()
 	if snap == nil {
 		if err := h.svc.LoadActiveCache(c.Request.Context()); err != nil {
-			httpx.WriteError(c, err)
+			errx.Write(c, err)
 			return
 		}
 		snap = h.svc.cached.Load()
@@ -70,7 +70,7 @@ func (h *Handler) Snapshot(c *gin.Context) {
 func (h *Handler) Status(c *gin.Context) {
 	active, err := h.svc.GetActiveRelease(c.Request.Context())
 	if err != nil {
-		httpx.WriteError(c, err)
+		errx.Write(c, err)
 		return
 	}
 	hasUnpublished := false
@@ -101,7 +101,7 @@ func (h *Handler) Status(c *gin.Context) {
 func (h *Handler) Validate(c *gin.Context) {
 	compiled, err := h.svc.ValidateDryRun(c.Request.Context())
 	if err != nil {
-		httpx.WriteError(c, err)
+		errx.Write(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -121,7 +121,7 @@ func (h *Handler) ListReleases(c *gin.Context) {
 	}
 	items, err := h.svc.ListReleases(c.Request.Context(), limit)
 	if err != nil {
-		httpx.WriteError(c, err)
+		errx.Write(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
@@ -130,12 +130,12 @@ func (h *Handler) ListReleases(c *gin.Context) {
 func (h *Handler) GetRelease(c *gin.Context) {
 	rev, err := strconv.ParseUint(c.Param("revision"), 10, 64)
 	if err != nil {
-		httpx.WriteError(c, httpx.Validation("invalid_revision", "revision must be a positive integer"))
+		errx.Write(c, errx.Validation("invalid_revision", "revision must be a positive integer"))
 		return
 	}
 	rel, err := h.svc.GetRelease(c.Request.Context(), rev)
 	if err != nil {
-		httpx.WriteError(c, err)
+		errx.Write(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, rel)
@@ -144,13 +144,13 @@ func (h *Handler) GetRelease(c *gin.Context) {
 func (h *Handler) RollbackRelease(c *gin.Context) {
 	rev, err := strconv.ParseUint(c.Param("revision"), 10, 64)
 	if err != nil {
-		httpx.WriteError(c, httpx.Validation("invalid_revision", "revision must be a positive integer"))
+		errx.Write(c, errx.Validation("invalid_revision", "revision must be a positive integer"))
 		return
 	}
 	actor := auth.ActorFromContext(c)
 	rel, err := h.svc.RollbackToRevision(c.Request.Context(), rev, actor.Username)
 	if err != nil {
-		httpx.WriteError(c, err)
+		errx.Write(c, err)
 		return
 	}
 	c.JSON(http.StatusCreated, rel)

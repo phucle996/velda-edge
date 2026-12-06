@@ -3,13 +3,16 @@ package configops
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/httpx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
+
+const maxBodyBytes = 4 << 20
 
 type Handler struct {
 	svc *Service
@@ -23,7 +26,7 @@ func (h *Handler) Export(c *gin.Context) {
 	includeRels := strings.EqualFold(c.Query("include_releases"), "true") || c.Query("include_releases") == "1"
 	bundle, err := h.svc.Export(c.Request.Context(), includeRels)
 	if err != nil {
-		httpx.WriteError(c, err)
+		errx.Write(c, err)
 		return
 	}
 	if strings.EqualFold(c.Query("download"), "true") || c.Query("download") == "1" {
@@ -36,14 +39,29 @@ func (h *Handler) Export(c *gin.Context) {
 }
 
 func (h *Handler) Import(c *gin.Context) {
+	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, maxBodyBytes+1))
+	if err != nil {
+		errx.Write(c, errx.Validation("invalid_body", "failed to read request body"))
+		return
+	}
+	if len(raw) > maxBodyBytes {
+		errx.Write(c, errx.Validation("body_too_large", "request body exceeds 4 MiB limit"))
+		return
+	}
 	var req ImportRequest
-	if err := httpx.BindJSON(c, &req); err != nil {
-		httpx.WriteError(c, err)
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		errx.Write(c, errx.Validation("invalid_json", fmt.Sprintf("invalid JSON payload: %v", err)))
+		return
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		errx.Write(c, errx.Validation("invalid_json", "unexpected trailing tokens in JSON payload"))
 		return
 	}
 	res, err := h.svc.ApplyToDraft(c.Request.Context(), req)
 	if err != nil {
-		httpx.WriteError(c, err)
+		errx.Write(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, res)

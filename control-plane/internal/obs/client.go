@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/phucle/velda-edge/control-plane/internal/platform/httpx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
 
 func buildHTTPClient(tlsRaw json.RawMessage) (*http.Client, error) {
@@ -37,7 +37,7 @@ func buildHTTPClient(tlsRaw json.RawMessage) (*http.Client, error) {
 	if strings.TrimSpace(cfg.ClientCertPEM) != "" && strings.TrimSpace(cfg.ClientKeyPEM) != "" {
 		cert, err := tls.X509KeyPair([]byte(cfg.ClientCertPEM), []byte(cfg.ClientKeyPEM))
 		if err != nil {
-			return nil, httpx.Validation("invalid_obs_mtls", err.Error())
+			return nil, errx.Validation("invalid_obs_mtls", err.Error())
 		}
 		tCfg.Certificates = []tls.Certificate{cert}
 	}
@@ -76,20 +76,20 @@ func proxyGET(ctx context.Context, conn *Connection, fullURL string) (json.RawMe
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
 	if err != nil {
-		return nil, httpx.Validation("invalid_proxy_url", err.Error())
+		return nil, errx.Validation("invalid_proxy_url", err.Error())
 	}
 	applyAuth(req, conn.Auth)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, httpx.BadGateway("obs_upstream_unreachable", err.Error())
+		return nil, errx.BadGateway("obs_upstream_unreachable", err.Error())
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return nil, httpx.BadGateway("obs_read_failed", err.Error())
+		return nil, errx.BadGateway("obs_read_failed", err.Error())
 	}
 	if resp.StatusCode >= 400 {
-		return nil, httpx.BadGateway("obs_upstream_error", fmt.Sprintf("upstream returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body))))
+		return nil, errx.BadGateway("obs_upstream_error", fmt.Sprintf("upstream returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body))))
 	}
 	return json.RawMessage(body), nil
 }

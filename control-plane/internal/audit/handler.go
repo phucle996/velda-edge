@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/httpx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
 
 type Handler struct {
@@ -38,7 +38,7 @@ func (h *Handler) List(c *gin.Context) {
 		strings.ToUpper(strings.TrimSpace(c.Query("method"))),
 	)
 	if err != nil {
-		httpx.WriteError(c, err)
+		errx.Write(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"items": items, "total": total})

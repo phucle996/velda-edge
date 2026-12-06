@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/httpx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
 
 type Repository struct {
@@ -31,7 +31,7 @@ func (r *Repository) List(ctx context.Context, limit, offset int, actor, method 
 		WHERE (? = '' OR LOWER(actor_name) LIKE ?)
 		  AND (? = '' OR method = ?)
 	`, actor, pattern, method, method).Scan(&total); err != nil {
-		return nil, 0, httpx.Internal("count audit logs", err)
+		return nil, 0, errx.Internal("count audit logs", err)
 	}
 
 	rows, err := r.store.Query(ctx, `
@@ -43,7 +43,7 @@ func (r *Repository) List(ctx context.Context, limit, offset int, actor, method 
 		LIMIT ? OFFSET ?
 	`, actor, pattern, method, method, limit, offset)
 	if err != nil {
-		return nil, 0, httpx.Internal("list audit logs", err)
+		return nil, 0, errx.Internal("list audit logs", err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -51,7 +51,7 @@ func (r *Repository) List(ctx context.Context, limit, offset int, actor, method 
 	for rows.Next() {
 		var e Entry
 		if err := rows.Scan(&e.ID, &e.RequestID, &e.ActorID, &e.ActorName, &e.Method, &e.Path, &e.StatusCode, &e.RemoteIP, &e.DurationMs, &e.Detail, db.ScanTime(&e.CreatedAt)); err != nil {
-			return nil, 0, httpx.Internal("scan audit log", err)
+			return nil, 0, errx.Internal("scan audit log", err)
 		}
 		out = append(out, e)
 	}

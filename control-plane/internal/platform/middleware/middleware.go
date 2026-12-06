@@ -1,15 +1,71 @@
 package middleware
 
-import "github.com/gin-gonic/gin"
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"log"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+)
+
+const (
+	RequestIDContextKey = "request_id"
+	ActorIDContextKey   = "velda_actor_id"
+	ActorNameContextKey = "velda_actor_name"
+)
 
 type Set struct {
-	Admin          gin.HandlerFunc
-	Sync           gin.HandlerFunc
-	Audit          gin.HandlerFunc
-	LoginRateLimit gin.HandlerFunc
-	Perm           func(permissions ...string) gin.HandlerFunc
+	Admin gin.HandlerFunc
+	Sync  gin.HandlerFunc
+	Perm  func(permissions ...string) gin.HandlerFunc
 }
 
-func Noop(c *gin.Context) {
-	c.Next()
+type AuditEvent struct {
+	RequestID  string
+	ActorID    string
+	ActorName  string
+	Method     string
+	Path       string
+	StatusCode int
+	RemoteIP   string
+	DurationMs int64
+}
+
+func AccessLog(label string, recordAudit func(ctx context.Context, e AuditEvent)) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		rid := strings.TrimSpace(c.GetHeader("X-Request-ID"))
+		if rid == "" || len(rid) > 128 {
+			var buf [8]byte
+			_, _ = rand.Read(buf[:])
+			rid = hex.EncodeToString(buf[:])
+		}
+		c.Header("X-Request-ID", rid)
+		c.Set(RequestIDContextKey, rid)
+
+		start := time.Now()
+		c.Next()
+		dur := time.Since(start)
+
+		method := c.Request.Method
+		path := c.Request.URL.Path
+		status := c.Writer.Status()
+		log.Printf("[%s] %s %s -> %d (%s)", label, method, path, status, dur.Round(time.Microsecond))
+
+		if recordAudit != nil && (method == http.MethodPost || method == http.MethodPut || method == http.MethodDelete) {
+			recordAudit(context.Background(), AuditEvent{
+				RequestID:  rid,
+				ActorID:    c.GetString(ActorIDContextKey),
+				ActorName:  c.GetString(ActorNameContextKey),
+				Method:     method,
+				Path:       path,
+				StatusCode: status,
+				RemoteIP:   c.ClientIP(),
+				DurationMs: dur.Milliseconds(),
+			})
+		}
+	}
 }
