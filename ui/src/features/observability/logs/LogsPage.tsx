@@ -56,10 +56,12 @@ const RANGES = [
 ] as const;
 
 const PRESETS = [
-  { label: 'All Velda Logs', expr: '{service="velda-edge"}' },
-  { label: 'Errors (5xx / 429)', expr: '{service="velda-edge"} |~ "status=(429|5[0-9][0-9])"' },
-  { label: 'Checkout Flow', expr: '{service="velda-edge"} |= "/api/v1/checkout"' },
-  { label: 'Orders API', expr: '{service="velda-edge"} |= "/api/v1/orders"' },
+  { label: 'All Access Logs', expr: '{service="velda-edge"}' },
+  { label: '5xx Upstream Errors', expr: '{service="velda-edge"} |~ "status=5[0-9][0-9]"' },
+  { label: '429 Rate Limited', expr: '{service="velda-edge"} |= "status=429"' },
+  { label: '4xx Client Errors', expr: '{service="velda-edge"} |~ "status=4[0-9][0-9]"' },
+  { label: 'Slow (> 10ms)', expr: '{service="velda-edge"} | logfmt | duration_ms > 10' },
+  { label: 'Write Methods', expr: '{service="velda-edge"} |~ "method=(POST|PUT|PATCH|DELETE)"' },
 ];
 
 function parseLogfmt(line: string): Record<string, string> {

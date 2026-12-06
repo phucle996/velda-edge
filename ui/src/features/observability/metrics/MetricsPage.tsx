@@ -63,12 +63,14 @@ const RANGES = [
 ] as const;
 
 const PRESETS = [
-  { label: 'RPS by Route', expr: 'rate(velda_http_requests_total[5m])' },
-  { label: 'Total RPS', expr: 'sum(rate(velda_http_requests_total[5m]))' },
+  { label: 'RPS by Pipeline', expr: 'rate(velda_requests_total[5m])' },
+  { label: 'P95 Latency', expr: 'histogram_quantile(0.95, sum by (le) (rate(velda_request_duration_seconds_bucket[5m])))' },
+  { label: 'P95 TTFB', expr: 'histogram_quantile(0.95, sum by (le) (rate(velda_request_ttfb_seconds_bucket[5m])))' },
   { label: 'Error Rate (4xx/5xx)', expr: 'rate(velda_http_requests_total{status=~"4..|5.."}[5m])' },
-  { label: 'Active Connections', expr: 'velda_active_connections' },
-  { label: 'Latency Sum Rate', expr: 'rate(velda_http_request_duration_seconds_sum[5m])' },
-  { label: 'Target Health (up)', expr: 'up' },
+  { label: 'Active Streams', expr: 'velda_active_streams' },
+  { label: 'Pool Lease Hits', expr: 'rate(velda_pool_lease_hits_total[5m])' },
+  { label: 'TLS Handshakes', expr: 'rate(velda_tls_handshakes_total[5m])' },
+  { label: 'Bandwidth TX', expr: 'rate(velda_bytes_tx_total[5m])' },
 ];
 
 function formatNum(v: number): string {

@@ -91,10 +91,12 @@ const RANGES = [
 ] as const;
 
 const PRESETS = [
-  { label: 'All Velda Traces', q: '{ resource.service.name="velda-edge" }' },
+  { label: 'All Edge Traces', q: '{ resource.service.name="velda-edge" }' },
+  { label: '5xx Server Errors', q: '{ resource.service.name="velda-edge" && span.http.status_code >= 500 }' },
+  { label: '429 Rate Limited', q: '{ resource.service.name="velda-edge" && span.http.status_code = 429 }' },
   { label: 'Slow (> 10ms)', q: '{ resource.service.name="velda-edge" && duration > 10ms }' },
-  { label: 'Errors (4xx / 5xx)', q: '{ resource.service.name="velda-edge" && span.http.status_code >= 400 }' },
-  { label: 'Checkout Flow', q: '{ resource.service.name="velda-edge" && span.http.route="/api/v1/checkout" }' },
+  { label: 'Upstream Proxy', q: '{ resource.service.name="velda-edge" && name="upstream.proxy" }' },
+  { label: 'Plugin Pipeline', q: '{ resource.service.name="velda-edge" && name=~"plugin\\..*" }' },
 ];
 
 function decodeIdToHex(raw?: string): string {
