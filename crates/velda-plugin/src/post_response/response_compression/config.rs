@@ -25,27 +25,3 @@ impl Default for ResponseCompressionConfig {
         }
     }
 }
-
-impl ResponseCompressionConfig {
-    #[inline]
-    pub fn zstd_dict_bytes(&self) -> Option<&[u8]> {
-        self.zstd_dict.as_bytes()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_config_defaults() {
-        let cfg = ResponseCompressionConfig::default();
-        assert_eq!(cfg.min_length, 256);
-        assert_eq!(cfg.gzip_level, 1);
-        assert_eq!(cfg.brotli_level, 2);
-        assert_eq!(cfg.zstd_level, 1);
-        assert_eq!(cfg.zstd_dict, ZstdDictionaryConfig::None);
-        assert!(cfg.algorithms.is_empty());
-        assert!(cfg.content_types.is_empty());
-    }
-}

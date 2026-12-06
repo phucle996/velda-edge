@@ -201,7 +201,7 @@ mod tests {
     use crate::post_response::openai_token_quota::scanner::TokenUsage;
 
     #[tokio::test]
-    async fn test_dynamodb_quota_auto_create_table_and_overshoot_refund() {
+    async fn flush_dynamodb() {
         init_clock();
         let arena = Arc::new(SharedUsageArena::new(64, 0, 10));
         let usage = TokenUsage {

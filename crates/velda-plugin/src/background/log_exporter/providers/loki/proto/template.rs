@@ -8,7 +8,7 @@ use velda_core::lut::ip::{fast_write_ip, fast_write_ipv4};
 use velda_core::request_id::fast_write_hex32;
 
 #[inline(always)]
-pub fn write_varint(buf: &mut Vec<u8>, mut val: u64) {
+fn write_varint(buf: &mut Vec<u8>, mut val: u64) {
     while val >= 0x80 {
         buf.push((val as u8 & 0x7F) | 0x80);
         val >>= 7;
@@ -17,7 +17,7 @@ pub fn write_varint(buf: &mut Vec<u8>, mut val: u64) {
 }
 
 #[inline(always)]
-pub const fn varint_len(mut val: u64) -> usize {
+const fn varint_len(mut val: u64) -> usize {
     let mut len = 1;
     while val >= 0x80 {
         len += 1;
@@ -27,14 +27,14 @@ pub const fn varint_len(mut val: u64) -> usize {
 }
 
 #[derive(Debug, Clone)]
-pub struct LokiProtoLabels {
-    pub http_labels: String,
-    pub grpc_labels: String,
-    pub raw_labels: String,
+struct LokiProtoLabels {
+    http_labels: String,
+    grpc_labels: String,
+    raw_labels: String,
 }
 
 impl LokiProtoLabels {
-    pub fn new(service_name: &str, static_labels: &HashMap<String, String>) -> Self {
+    fn new(service_name: &str, static_labels: &HashMap<String, String>) -> Self {
         fn build_labels(
             service_name: &str,
             protocol: &str,
@@ -71,16 +71,16 @@ impl LokiProtoLabels {
     }
 }
 
-pub struct LokiProtoFormatter {
-    pub labels: LokiProtoLabels,
-    pub http_entries_buf: Vec<u8>,
-    pub grpc_entries_buf: Vec<u8>,
-    pub raw_entries_buf: Vec<u8>,
-    pub line_buf: Vec<u8>,
+pub(crate) struct LokiProtoFormatter {
+    labels: LokiProtoLabels,
+    http_entries_buf: Vec<u8>,
+    grpc_entries_buf: Vec<u8>,
+    raw_entries_buf: Vec<u8>,
+    line_buf: Vec<u8>,
 }
 
 impl LokiProtoFormatter {
-    pub fn new(service_name: &str, static_labels: &HashMap<String, String>) -> Self {
+    pub(crate) fn new(service_name: &str, static_labels: &HashMap<String, String>) -> Self {
         Self {
             labels: LokiProtoLabels::new(service_name, static_labels),
             http_entries_buf: Vec::with_capacity(16 * 1024),
@@ -90,17 +90,11 @@ impl LokiProtoFormatter {
         }
     }
 
-    pub fn with_labels(labels: LokiProtoLabels) -> Self {
-        Self {
-            labels,
-            http_entries_buf: Vec::with_capacity(16 * 1024),
-            grpc_entries_buf: Vec::with_capacity(8 * 1024),
-            raw_entries_buf: Vec::with_capacity(4 * 1024),
-            line_buf: Vec::with_capacity(512),
-        }
-    }
-
-    pub fn format_batches(&mut self, batches: &[TelemetryBatch], out: &mut Vec<u8>) -> usize {
+    pub(crate) fn format_batches(
+        &mut self,
+        batches: &[TelemetryBatch],
+        out: &mut Vec<u8>,
+    ) -> usize {
         out.clear();
         self.http_entries_buf.clear();
         self.grpc_entries_buf.clear();
@@ -113,6 +107,7 @@ impl LokiProtoFormatter {
             for (idx, rec) in recs.iter().enumerate() {
                 #[cfg(target_arch = "x86_64")]
                 if idx + 4 < recs.len() {
+                    // SAFETY: idx + 4 < recs.len() guarantees the element exists; _mm_prefetch is hint-only.
                     unsafe {
                         use core::arch::x86_64::*;
                         let next_rec =
@@ -246,15 +241,6 @@ impl LokiProtoFormatter {
     }
 }
 
-pub fn format_loki_records_proto(
-    batches: &[TelemetryBatch],
-    labels: &LokiProtoLabels,
-    out: &mut Vec<u8>,
-) -> usize {
-    let mut formatter = LokiProtoFormatter::with_labels(labels.clone());
-    formatter.format_batches(batches, out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::model::PushRequest;
@@ -264,7 +250,7 @@ mod tests {
     use velda_core::{HttpMethod, InternalStatus, PipeKind};
 
     #[test]
-    fn test_loki_proto_decode() {
+    fn encode_proto() {
         let mut labels = HashMap::new();
         labels.insert("env".to_string(), "staging".to_string());
         let mut formatter = LokiProtoFormatter::new("my-service", &labels);

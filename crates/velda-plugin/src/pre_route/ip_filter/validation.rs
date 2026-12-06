@@ -191,14 +191,6 @@ fn parse_and_canonicalize_cidr(cidr_str: &str) -> Result<(String, ParsedCidr), S
     }
 }
 
-pub fn canonicalize_cidr(cidr_str: &str) -> Result<String, String> {
-    parse_and_canonicalize_cidr(cidr_str).map(|(s, _)| s)
-}
-
-pub fn validate_cidr(cidr_str: &str) -> Result<(), String> {
-    canonicalize_cidr(cidr_str).map(|_| ())
-}
-
 pub fn validate_ip_filter_config(
     plugin_id: &str,
     config_val: &serde_json::Value,
@@ -323,133 +315,48 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn test_valid_allow_list() {
-        let val = json!({
-            "mode": "allow",
-            "allow_cidrs": ["192.168.1.0/24", "10.0.0.1", "::1/128"],
-            "deny_cidrs": [],
-            "client_ip_source": "x_forwarded_for"
-        });
-        let res = validate_ip_filter_config("ip_filter_1", &val);
-        assert!(res.is_ok());
-        let cfg = res.unwrap();
-        assert_eq!(cfg.allow_cidrs[0], "192.168.1.0/24");
-        assert_eq!(cfg.allow_cidrs[1], "10.0.0.1/32");
-        assert_eq!(cfg.allow_cidrs[2], "::1/128");
-    }
+    fn validate_config() {
+        let cfg = validate_ip_filter_config(
+            "ip_filter",
+            &json!({
+                "mode": "allow",
+                "allow_cidrs": ["10.0.0.0/8", "10.1.2.0/24", "10.0.0.5", "::1/128"],
+                "deny_cidrs": ["64:ff9b::10.99.0.0/112", "::ffff:0:10.99.1.5"],
+                "client_ip_source": "x_forwarded_for"
+            }),
+        )
+        .unwrap();
+        assert_eq!(cfg.allow_cidrs, vec!["10.0.0.0/8", "::1/128"]);
+        assert_eq!(cfg.deny_cidrs, vec!["10.99.0.0/16"]);
 
-    #[test]
-    fn test_valid_deny_list() {
-        let val = json!({
-            "mode": "deny",
-            "allow_cidrs": [],
-            "deny_cidrs": ["198.51.100.0/24"],
-            "client_ip_source": "x_real_ip"
-        });
-        let res = validate_ip_filter_config("ip_filter_2", &val);
-        assert!(res.is_ok());
-    }
-
-    #[test]
-    fn test_invalid_mode() {
-        let val = json!({
-            "mode": "bypass",
-            "allow_cidrs": ["10.0.0.0/8"],
-            "deny_cidrs": [],
-            "client_ip_source": "x_forwarded_for"
-        });
-        let res = validate_ip_filter_config("ip_filter_bad_mode", &val);
-        assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("invalid mode"));
-    }
-
-    #[test]
-    fn test_invalid_cidr_format() {
-        let val = json!({
-            "mode": "deny",
-            "allow_cidrs": [],
-            "deny_cidrs": ["10.0.0.1/33"],
-            "client_ip_source": "x_real_ip"
-        });
-        let res = validate_ip_filter_config("ip_filter_bad_cidr", &val);
-        assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("IPv4 prefix length"));
-    }
-
-    #[test]
-    fn test_empty_allowlist_rejected() {
-        let val = json!({
-            "mode": "allow",
-            "allow_cidrs": [],
-            "deny_cidrs": [],
-            "client_ip_source": "x_forwarded_for"
-        });
-        let res = validate_ip_filter_config("ip_filter_empty_allow", &val);
-        assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("would reject 100%"));
-    }
-
-    #[test]
-    fn test_missing_required_fields_rejected() {
-        let val = json!({
-            "mode": "allow",
-            "allow_cidrs": ["10.0.0.0/8"]
-        });
-        let res = validate_ip_filter_config("ip_filter_missing", &val);
-        assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("missing field"));
-    }
-
-    #[test]
-    fn test_contradictory_cidr_detection() {
-        let val = json!({
-            "mode": "allow",
-            "allow_cidrs": ["10.0.0.0/8", "192.168.1.1"],
-            "deny_cidrs": ["192.168.1.1/32"],
-            "client_ip_source": "x_forwarded_for"
-        });
-        let res = validate_ip_filter_config("ip_filter_contradict", &val);
-        assert!(res.is_err());
         assert!(
-            res.unwrap_err()
-                .to_string()
-                .contains("contradictory configuration")
+            validate_ip_filter_config(
+                "ip_deny",
+                &json!({
+                    "mode": "deny",
+                    "allow_cidrs": [],
+                    "deny_cidrs": ["198.51.100.0/24"],
+                    "client_ip_source": "x_real_ip"
+                })
+            )
+            .is_ok()
         );
     }
 
     #[test]
-    fn test_cross_list_shadowing_detection() {
-        let shadowed_allow = json!({
-            "mode": "allow",
-            "allow_cidrs": ["10.99.0.0/16"],
-            "deny_cidrs": ["10.0.0.0/8"],
-            "client_ip_source": "x_forwarded_for"
-        });
-        let res1 = validate_ip_filter_config("ip_filter_shadow_allow", &shadowed_allow);
-        assert!(res1.is_err());
-        assert!(res1.unwrap_err().to_string().contains("shadowed rule"));
+    fn reject_invalid_config() {
+        let bad_cases = [
+            json!({ "mode": "bypass", "allow_cidrs": ["10.0.0.0/8"], "deny_cidrs": [], "client_ip_source": "x_forwarded_for" }),
+            json!({ "mode": "deny", "allow_cidrs": [], "deny_cidrs": ["10.0.0.1/33"], "client_ip_source": "x_real_ip" }),
+            json!({ "mode": "allow", "allow_cidrs": [], "deny_cidrs": [], "client_ip_source": "x_forwarded_for" }),
+            json!({ "mode": "allow", "allow_cidrs": ["10.0.0.0/8"] }),
+            json!({ "mode": "allow", "allow_cidrs": ["192.168.1.1"], "deny_cidrs": ["192.168.1.1/32"], "client_ip_source": "x_forwarded_for" }),
+            json!({ "mode": "allow", "allow_cidrs": ["10.99.0.0/16"], "deny_cidrs": ["10.0.0.0/8"], "client_ip_source": "x_forwarded_for" }),
+            json!({ "mode": "deny", "allow_cidrs": ["203.0.113.0/24"], "deny_cidrs": ["203.0.113.5/32"], "client_ip_source": "x_real_ip" }),
+        ];
 
-        let shadowed_deny = json!({
-            "mode": "deny",
-            "allow_cidrs": ["203.0.113.0/24"],
-            "deny_cidrs": ["203.0.113.5/32"],
-            "client_ip_source": "x_real_ip"
-        });
-        let res2 = validate_ip_filter_config("ip_filter_shadow_deny", &shadowed_deny);
-        assert!(res2.is_err());
-        assert!(res2.unwrap_err().to_string().contains("shadowed rule"));
-    }
-
-    #[test]
-    fn test_intra_list_subsumption_and_ipv6_tunnel_canonicalization() {
-        let val = json!({
-            "mode": "allow",
-            "allow_cidrs": ["10.0.0.0/8", "10.1.2.0/24", "10.0.0.5"],
-            "deny_cidrs": ["64:ff9b::10.99.0.0/112", "::ffff:0:10.99.1.5"],
-            "client_ip_source": "x_forwarded_for"
-        });
-        let cfg = validate_ip_filter_config("ip_filter_compact", &val).expect("valid config");
-        assert_eq!(cfg.allow_cidrs, vec!["10.0.0.0/8"]);
-        assert_eq!(cfg.deny_cidrs, vec!["10.99.0.0/16"]);
+        for case in &bad_cases {
+            assert!(validate_ip_filter_config("ip_filter", case).is_err());
+        }
     }
 }

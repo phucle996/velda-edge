@@ -15,11 +15,11 @@ use crate::post_response::PostResponsePlugin;
 #[derive(Debug, Clone)]
 #[repr(align(64))]
 pub struct ResponseHeaderMutationPlugin {
-    pub id: String,
-    pub config: ResponseHeaderMutationConfig,
-    pub op_mask: u8,
-    pub remove_fingerprints: [u8; 32],
-    pub remove_fingerprint_len: usize,
+    id: String,
+    remove: Vec<HeaderName>,
+    op_mask: u8,
+    remove_fingerprints: [u8; 32],
+    remove_fingerprint_len: usize,
     static_sets: Vec<(HeaderName, HeaderValue)>,
     dynamic_sets: Vec<(HeaderName, ResponseDynamicVar)>,
     static_adds: Vec<(HeaderName, HeaderValue)>,
@@ -51,12 +51,10 @@ impl ResponseHeaderMutationPlugin {
 
         let mut static_sets = Vec::new();
         let mut dynamic_sets = Vec::new();
-        for (name, spec) in &config.set {
+        for (name, spec) in config.set {
             match spec {
-                ResponseHeaderValueSpec::Static(val) => {
-                    static_sets.push((name.clone(), val.clone()))
-                }
-                ResponseHeaderValueSpec::Variable(var) => dynamic_sets.push((name.clone(), *var)),
+                ResponseHeaderValueSpec::Static(val) => static_sets.push((name, val)),
+                ResponseHeaderValueSpec::Variable(var) => dynamic_sets.push((name, var)),
             }
         }
         if !static_sets.is_empty() {
@@ -68,12 +66,10 @@ impl ResponseHeaderMutationPlugin {
 
         let mut static_adds = Vec::new();
         let mut dynamic_adds = Vec::new();
-        for (name, spec) in &config.add {
+        for (name, spec) in config.add {
             match spec {
-                ResponseHeaderValueSpec::Static(val) => {
-                    static_adds.push((name.clone(), val.clone()))
-                }
-                ResponseHeaderValueSpec::Variable(var) => dynamic_adds.push((name.clone(), *var)),
+                ResponseHeaderValueSpec::Static(val) => static_adds.push((name, val)),
+                ResponseHeaderValueSpec::Variable(var) => dynamic_adds.push((name, var)),
             }
         }
         if !static_adds.is_empty() {
@@ -85,14 +81,10 @@ impl ResponseHeaderMutationPlugin {
 
         let mut static_set_if_missing = Vec::new();
         let mut dynamic_set_if_missing = Vec::new();
-        for (name, spec) in &config.set_if_missing {
+        for (name, spec) in config.set_if_missing {
             match spec {
-                ResponseHeaderValueSpec::Static(val) => {
-                    static_set_if_missing.push((name.clone(), val.clone()))
-                }
-                ResponseHeaderValueSpec::Variable(var) => {
-                    dynamic_set_if_missing.push((name.clone(), *var))
-                }
+                ResponseHeaderValueSpec::Static(val) => static_set_if_missing.push((name, val)),
+                ResponseHeaderValueSpec::Variable(var) => dynamic_set_if_missing.push((name, var)),
             }
         }
         if !static_set_if_missing.is_empty() {
@@ -104,7 +96,7 @@ impl ResponseHeaderMutationPlugin {
 
         Self {
             id: id.into(),
-            config,
+            remove: config.remove,
             op_mask,
             remove_fingerprints,
             remove_fingerprint_len,
@@ -141,29 +133,22 @@ impl PostResponsePlugin for ResponseHeaderMutationPlugin {
         resp: &mut L7Response,
     ) {
         if (self.op_mask & OP_REMOVE) != 0 && !resp.headers.is_empty() {
-            if resp.headers.len() <= 4
+            let should_remove = if resp.headers.len() <= 4
                 && self.remove_fingerprint_len > 4
-                && self.config.remove.len() <= 32
+                && self.remove.len() <= 32
             {
-                let mut any_match = false;
-                for key in resp.headers.keys() {
-                    let fp = compute_header_fingerprint(key);
-                    if fingerprint_matches_simd(
+                resp.headers.keys().any(|key| {
+                    fingerprint_matches_simd(
                         &self.remove_fingerprints,
                         self.remove_fingerprint_len,
-                        fp,
-                    ) {
-                        any_match = true;
-                        break;
-                    }
-                }
-                if any_match {
-                    for name in &self.config.remove {
-                        resp.headers.remove(name);
-                    }
-                }
+                        compute_header_fingerprint(key),
+                    )
+                })
             } else {
-                for name in &self.config.remove {
+                true
+            };
+            if should_remove {
+                for name in &self.remove {
                     resp.headers.remove(name);
                 }
             }
@@ -189,74 +174,77 @@ impl PostResponsePlugin for ResponseHeaderMutationPlugin {
             }
         }
 
-        if (self.op_mask & OP_DYNAMIC_ANY) != 0 {
-            if (self.op_mask & OP_DYNAMIC_SET) != 0 {
-                for (name, var) in &self.dynamic_sets {
-                    match *var {
-                        ResponseDynamicVar::RequestId => {
-                            if let Some(val) = req_headers
-                                .get(&velda_core::buffer::header::X_REQUEST_ID)
-                                .cloned()
-                            {
-                                resp.headers.insert(name.clone(), val);
-                            }
+        if (self.op_mask & OP_DYNAMIC_ANY) == 0 {
+            return;
+        }
+
+        if (self.op_mask & OP_DYNAMIC_SET) != 0 {
+            for (name, var) in &self.dynamic_sets {
+                match *var {
+                    ResponseDynamicVar::RequestId => {
+                        if let Some(val) = req_headers
+                            .get(&velda_core::buffer::header::X_REQUEST_ID)
+                            .cloned()
+                        {
+                            resp.headers.insert(name.clone(), val);
                         }
-                        ResponseDynamicVar::Status => {
-                            resp.headers
-                                .set_u64(name.clone(), resp.status.as_u16() as u64);
-                        }
-                        ResponseDynamicVar::TimestampEpoch => {
-                            resp.headers
-                                .set_u64(name.clone(), req_headers.ingress_time_sec());
-                        }
+                    }
+                    ResponseDynamicVar::Status => {
+                        resp.headers
+                            .set_u64(name.clone(), resp.status.as_u16() as u64);
+                    }
+                    ResponseDynamicVar::TimestampEpoch => {
+                        resp.headers
+                            .set_u64(name.clone(), req_headers.ingress_time_sec());
                     }
                 }
             }
+        }
 
-            if (self.op_mask & OP_DYNAMIC_ADD) != 0 {
-                for (name, var) in &self.dynamic_adds {
-                    match *var {
-                        ResponseDynamicVar::RequestId => {
-                            if let Some(val) = req_headers
-                                .get(&velda_core::buffer::header::X_REQUEST_ID)
-                                .cloned()
-                            {
-                                resp.headers.append(name.clone(), val);
-                            }
+        if (self.op_mask & OP_DYNAMIC_ADD) != 0 {
+            for (name, var) in &self.dynamic_adds {
+                match *var {
+                    ResponseDynamicVar::RequestId => {
+                        if let Some(val) = req_headers
+                            .get(&velda_core::buffer::header::X_REQUEST_ID)
+                            .cloned()
+                        {
+                            resp.headers.append(name.clone(), val);
                         }
-                        ResponseDynamicVar::Status => {
-                            resp.headers
-                                .append_u64(name.clone(), resp.status.as_u16() as u64);
-                        }
-                        ResponseDynamicVar::TimestampEpoch => {
-                            resp.headers
-                                .append_u64(name.clone(), req_headers.ingress_time_sec());
-                        }
+                    }
+                    ResponseDynamicVar::Status => {
+                        resp.headers
+                            .append_u64(name.clone(), resp.status.as_u16() as u64);
+                    }
+                    ResponseDynamicVar::TimestampEpoch => {
+                        resp.headers
+                            .append_u64(name.clone(), req_headers.ingress_time_sec());
                     }
                 }
             }
+        }
 
-            if (self.op_mask & OP_DYNAMIC_SET_IF_MISSING) != 0 {
-                for (name, var) in &self.dynamic_set_if_missing {
-                    if !resp.headers.contains_key(name) {
-                        match *var {
-                            ResponseDynamicVar::RequestId => {
-                                if let Some(val) = req_headers
-                                    .get(&velda_core::buffer::header::X_REQUEST_ID)
-                                    .cloned()
-                                {
-                                    resp.headers.insert(name.clone(), val);
-                                }
-                            }
-                            ResponseDynamicVar::Status => {
-                                resp.headers
-                                    .set_u64(name.clone(), resp.status.as_u16() as u64);
-                            }
-                            ResponseDynamicVar::TimestampEpoch => {
-                                resp.headers
-                                    .set_u64(name.clone(), req_headers.ingress_time_sec());
-                            }
+        if (self.op_mask & OP_DYNAMIC_SET_IF_MISSING) != 0 {
+            for (name, var) in &self.dynamic_set_if_missing {
+                if resp.headers.contains_key(name) {
+                    continue;
+                }
+                match *var {
+                    ResponseDynamicVar::RequestId => {
+                        if let Some(val) = req_headers
+                            .get(&velda_core::buffer::header::X_REQUEST_ID)
+                            .cloned()
+                        {
+                            resp.headers.insert(name.clone(), val);
                         }
+                    }
+                    ResponseDynamicVar::Status => {
+                        resp.headers
+                            .set_u64(name.clone(), resp.status.as_u16() as u64);
+                    }
+                    ResponseDynamicVar::TimestampEpoch => {
+                        resp.headers
+                            .set_u64(name.clone(), req_headers.ingress_time_sec());
                     }
                 }
             }

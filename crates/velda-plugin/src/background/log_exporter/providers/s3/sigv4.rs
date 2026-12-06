@@ -3,7 +3,7 @@ use ring::{digest, hmac};
 const HEX: &[u8; 16] = b"0123456789abcdef";
 const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
 
-pub fn encode_s3_canonical_uri(path: &str) -> String {
+fn encode_s3_canonical_uri(path: &str) -> String {
     let bytes = path.as_bytes();
     let needs_encode = bytes
         .iter()
@@ -25,7 +25,7 @@ pub fn encode_s3_canonical_uri(path: &str) -> String {
 }
 
 #[inline]
-pub fn write_hex_lower(bytes: &[u8], out: &mut [u8]) {
+pub(super) fn write_hex_lower(bytes: &[u8], out: &mut [u8]) {
     for (i, &b) in bytes.iter().enumerate() {
         if let Some(dst) = out.get_mut(i * 2..i * 2 + 2) {
             dst[0] = HEX[(b >> 4) as usize];
@@ -34,7 +34,7 @@ pub fn write_hex_lower(bytes: &[u8], out: &mut [u8]) {
     }
 }
 
-pub fn unix_secs_to_utc_ymdhms(secs: u64) -> (u32, u32, u32, u32, u32, u32) {
+pub(super) fn unix_secs_to_utc_ymdhms(secs: u64) -> (u32, u32, u32, u32, u32, u32) {
     let sec = (secs % 60) as u32;
     let total_mins = secs / 60;
     let min = (total_mins % 60) as u32;
@@ -55,7 +55,7 @@ pub fn unix_secs_to_utc_ymdhms(secs: u64) -> (u32, u32, u32, u32, u32, u32) {
     (year, m as u32, d as u32, hour, min, sec)
 }
 
-pub fn format_amz_date(unix_secs: u64) -> ([u8; 16], [u8; 8]) {
+fn format_amz_date(unix_secs: u64) -> ([u8; 16], [u8; 8]) {
     let (y, m, d, hh, mm, ss) = unix_secs_to_utc_ymdhms(unix_secs);
     let mut full = [0u8; 16];
     full[0] = b'0' + ((y / 1000) % 10) as u8;
@@ -80,7 +80,7 @@ pub fn format_amz_date(unix_secs: u64) -> ([u8; 16], [u8; 8]) {
     (full, date)
 }
 
-pub struct SigV4Signer {
+pub(super) struct SigV4Signer {
     access_key_id: String,
     aws4_secret: Vec<u8>,
     region: String,
@@ -90,7 +90,7 @@ pub struct SigV4Signer {
 }
 
 impl SigV4Signer {
-    pub fn new(
+    pub(super) fn new(
         access_key_id: impl Into<String>,
         secret_access_key: &str,
         region: impl Into<String>,
@@ -126,7 +126,7 @@ impl SigV4Signer {
         self.cached_signing_key.as_ref().unwrap()
     }
 
-    pub fn write_signed_put_headers(
+    pub(super) fn write_signed_put_headers(
         &mut self,
         canonical_uri: &str,
         payload_len: usize,
@@ -203,7 +203,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_unix_secs_to_utc_ymdhms() {
+    fn sign_put() {
         assert_eq!(
             unix_secs_to_utc_ymdhms(1_732_015_800),
             (2024, 11, 19, 11, 30, 0)
@@ -211,10 +211,7 @@ mod tests {
         let (full, short) = format_amz_date(1_732_015_800);
         assert_eq!(&full, b"20241119T113000Z");
         assert_eq!(&short, b"20241119");
-    }
 
-    #[test]
-    fn test_sigv4_signing_determinism_and_cache() {
         let mut signer = SigV4Signer::new(
             "AKIAIOSFODNN7EXAMPLE",
             "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",

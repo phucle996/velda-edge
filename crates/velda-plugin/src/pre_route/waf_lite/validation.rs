@@ -34,20 +34,16 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn test_valid_config_normalizes_and_deduplicates() {
-        let raw = json!({
-            "patterns": ["../", "  UNION SELECT  ", "union select", "<Script"]
-        });
-
-        let cfg = validate_waf_lite_config("waf_lite", &raw).unwrap();
+    fn validate_config() {
+        let cfg = validate_waf_lite_config(
+            "waf_lite",
+            &json!({ "patterns": ["../", "  UNION SELECT  ", "union select", "<Script"] }),
+        )
+        .unwrap();
         assert_eq!(cfg.patterns, vec!["../", "<script", "union select"]);
-    }
 
-    #[test]
-    fn test_rejects_empty_pattern_entry() {
-        let raw = json!({
-            "patterns": ["../", "   "]
-        });
-        assert!(validate_waf_lite_config("waf_lite", &raw).is_err());
+        assert!(
+            validate_waf_lite_config("waf_lite", &json!({ "patterns": ["../", "   "] })).is_err()
+        );
     }
 }

@@ -1,13 +1,14 @@
 use velda_observability::TelemetryRecord;
 
-pub const BINARY_HEADER_LEN: usize = 70;
+const BINARY_HEADER_LEN: usize = 70;
 
 #[inline]
-pub fn format_single_record_binary(rec: &TelemetryRecord, out: &mut Vec<u8>) {
+pub(super) fn format_single_record_binary(rec: &TelemetryRecord, out: &mut Vec<u8>) {
     let url_len = rec.url_len as usize;
     let total_len = BINARY_HEADER_LEN + url_len;
     out.reserve(total_len);
 
+    // SAFETY: out has at least total_len spare bytes; TelemetryRecord is repr(C) and at least BINARY_HEADER_LEN bytes, and url_len <= url_bytes.len().
     unsafe {
         let base_ptr = rec as *const TelemetryRecord as *const u8;
         let out_ptr = out.as_mut_ptr().add(out.len());
@@ -26,7 +27,7 @@ mod tests {
     use velda_core::{HttpMethod, InternalStatus, PipeKind, UaFamily, UaOs};
 
     #[test]
-    fn test_format_single_record_binary() {
+    fn format_binary() {
         let mut rec = TelemetryRecord::zeroed();
         rec.request_id = 0x0102_0304_0506_0708;
         rec.duration_ns = 50_000;

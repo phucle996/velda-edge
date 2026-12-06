@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::providers::clickhouse::format::ClickHouseFormat;
 use crate::error::PluginError;
 
-pub const VELDA_ACCESS_LOGS_TABLE: &str = "velda_access_logs";
+pub(super) const VELDA_ACCESS_LOGS_TABLE: &str = "velda_access_logs";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogExporterConfig {
@@ -21,14 +21,14 @@ pub enum LogTargetConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TargetStream {
+pub(super) enum TargetStream {
     Stdout,
     Stderr,
     File(PathBuf),
 }
 
 impl TargetStream {
-    pub fn parse(s: &str) -> Self {
+    pub(super) fn parse(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "stdout" => Self::Stdout,
             "stderr" => Self::Stderr,
@@ -102,14 +102,14 @@ pub enum EsBulkOpType {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum EsCompression {
+pub(super) enum EsCompression {
     #[default]
     Gzip,
     None,
 }
 
 impl EsCompression {
-    pub fn parse(s: &str) -> Result<Self, PluginError> {
+    pub(super) fn parse(s: &str) -> Result<Self, PluginError> {
         match s.trim().to_ascii_lowercase().as_str() {
             "gzip" => Ok(Self::Gzip),
             "none" => Ok(Self::None),
@@ -122,7 +122,7 @@ impl EsCompression {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum S3Compression {
+pub(super) enum S3Compression {
     #[default]
     Zstd,
     Gzip,
@@ -130,7 +130,7 @@ pub enum S3Compression {
 }
 
 impl S3Compression {
-    pub fn parse(s: &str) -> Result<Self, PluginError> {
+    pub(super) fn parse(s: &str) -> Result<Self, PluginError> {
         match s.trim().to_ascii_lowercase().as_str() {
             "zstd" => Ok(Self::Zstd),
             "gzip" => Ok(Self::Gzip),
@@ -144,7 +144,7 @@ impl S3Compression {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum CompressionCodec {
+pub(super) enum CompressionCodec {
     None,
     Gzip,
     #[default]
@@ -152,7 +152,7 @@ pub enum CompressionCodec {
 }
 
 impl CompressionCodec {
-    pub fn parse(s: &str) -> Result<Self, PluginError> {
+    pub(super) fn parse(s: &str) -> Result<Self, PluginError> {
         match s.trim().to_ascii_lowercase().as_str() {
             "none" => Ok(Self::None),
             "gzip" => Ok(Self::Gzip),
@@ -164,7 +164,7 @@ impl CompressionCodec {
     }
 
     #[inline]
-    pub fn attribute_bits(&self) -> i16 {
+    pub(super) fn attribute_bits(&self) -> i16 {
         match self {
             Self::None => 0,
             Self::Gzip => 1,
@@ -175,7 +175,7 @@ impl CompressionCodec {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum PartitionStrategy {
+pub(super) enum PartitionStrategy {
     #[default]
     RoundRobin,
     RouteId,
@@ -183,7 +183,7 @@ pub enum PartitionStrategy {
 }
 
 impl PartitionStrategy {
-    pub fn parse(s: &str) -> Result<Self, PluginError> {
+    pub(super) fn parse(s: &str) -> Result<Self, PluginError> {
         match s.trim().to_ascii_lowercase().as_str() {
             "round_robin" => Ok(Self::RoundRobin),
             "route_id" => Ok(Self::RouteId),
@@ -196,7 +196,7 @@ impl PartitionStrategy {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum KafkaAckMode {
+pub(super) enum KafkaAckMode {
     None,
     #[default]
     Leader,
@@ -204,7 +204,7 @@ pub enum KafkaAckMode {
 }
 
 impl KafkaAckMode {
-    pub fn parse(s: &str) -> Result<Self, PluginError> {
+    pub(super) fn parse(s: &str) -> Result<Self, PluginError> {
         match s.trim().to_ascii_lowercase().as_str() {
             "none" | "0" => Ok(Self::None),
             "leader" | "1" => Ok(Self::Leader),
@@ -216,7 +216,7 @@ impl KafkaAckMode {
     }
 
     #[inline]
-    pub fn to_wire_value(&self) -> i16 {
+    pub(super) fn to_wire_value(self) -> i16 {
         match self {
             Self::None => 0,
             Self::Leader => 1,
@@ -227,7 +227,7 @@ impl KafkaAckMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum KafkaLogFormat {
+pub(super) enum KafkaLogFormat {
     #[default]
     Json,
     Text,
@@ -235,7 +235,7 @@ pub enum KafkaLogFormat {
 }
 
 impl KafkaLogFormat {
-    pub fn parse(s: &str) -> Result<Self, PluginError> {
+    pub(super) fn parse(s: &str) -> Result<Self, PluginError> {
         match s.trim().to_ascii_lowercase().as_str() {
             "json" => Ok(Self::Json),
             "text" => Ok(Self::Text),
@@ -248,72 +248,63 @@ impl KafkaLogFormat {
 }
 
 #[derive(Debug, Clone)]
-pub struct ClickHouseTargetConfig {
-    pub etp_id: String,
-    pub database: String,
-    pub format: ClickHouseFormat,
-    pub flush_interval_ms: u64,
-    pub max_batch_size: usize,
-    pub request_timeout_ms: u64,
+pub(super) struct ClickHouseTargetConfig {
+    pub(super) database: String,
+    pub(super) format: ClickHouseFormat,
+    pub(super) flush_interval_ms: u64,
+    pub(super) request_timeout_ms: u64,
 }
 
 #[derive(Debug, Clone)]
-pub struct ElasticsearchTargetConfig {
-    pub etp_id: String,
-    pub index: String,
-    pub op_type: EsBulkOpType,
-    pub pipeline: Option<String>,
-    pub compression: EsCompression,
-    pub max_drain_batches: usize,
-    pub flush_interval_ms: u64,
-    pub request_timeout_ms: u64,
+pub(super) struct ElasticsearchTargetConfig {
+    pub(super) index: String,
+    pub(super) op_type: EsBulkOpType,
+    pub(super) pipeline: Option<String>,
+    pub(super) compression: EsCompression,
+    pub(super) max_drain_batches: usize,
+    pub(super) flush_interval_ms: u64,
+    pub(super) request_timeout_ms: u64,
 }
 
 #[derive(Debug, Clone)]
-pub struct LokiTargetConfig {
-    pub etp_id: String,
-    pub service_name: String,
-    pub flush_interval_ms: u64,
-    pub max_batch_size: usize,
-    pub request_timeout_ms: u64,
-    pub labels: HashMap<String, String>,
+pub(super) struct LokiTargetConfig {
+    pub(super) service_name: String,
+    pub(super) flush_interval_ms: u64,
+    pub(super) request_timeout_ms: u64,
+    pub(super) labels: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
-pub struct S3TargetConfig {
-    pub etp_id: String,
-    pub prefix: String,
-    pub compression: S3Compression,
-    pub max_drain_batches: usize,
-    pub flush_interval_ms: u64,
-    pub request_timeout_ms: u64,
+pub(super) struct S3TargetConfig {
+    pub(super) prefix: String,
+    pub(super) compression: S3Compression,
+    pub(super) max_drain_batches: usize,
+    pub(super) flush_interval_ms: u64,
+    pub(super) request_timeout_ms: u64,
 }
 
 #[derive(Debug, Clone)]
-pub struct KafkaTargetConfig {
-    pub etp_id: String,
-    pub topic: String,
-    pub format: KafkaLogFormat,
-    pub compression: CompressionCodec,
-    pub acks: KafkaAckMode,
-    pub partitioner: PartitionStrategy,
-    pub flush_interval_ms: u64,
-    pub max_batch_size: usize,
-    pub request_timeout_ms: u64,
-    pub metadata_refresh_ms: u64,
+pub(super) struct KafkaTargetConfig {
+    pub(super) topic: String,
+    pub(super) format: KafkaLogFormat,
+    pub(super) compression: CompressionCodec,
+    pub(super) acks: KafkaAckMode,
+    pub(super) partitioner: PartitionStrategy,
+    pub(super) flush_interval_ms: u64,
+    pub(super) max_batch_size: usize,
+    pub(super) request_timeout_ms: u64,
+    pub(super) metadata_refresh_ms: u64,
 }
 
 #[derive(Debug, Clone)]
-pub struct OtlpLogTargetConfig {
-    pub etp_id: String,
-    pub service_name: String,
-    pub flush_interval_ms: u64,
-    pub max_batch_size: usize,
-    pub request_timeout_ms: u64,
+pub(super) struct OtlpLogTargetConfig {
+    pub(super) service_name: String,
+    pub(super) flush_interval_ms: u64,
+    pub(super) request_timeout_ms: u64,
 }
 
 impl EtpLogTargetConfig {
-    pub fn resolve_clickhouse(&self) -> Result<ClickHouseTargetConfig, PluginError> {
+    pub(super) fn resolve_clickhouse(&self) -> Result<ClickHouseTargetConfig, PluginError> {
         let format = match self.format.as_deref() {
             None => ClickHouseFormat::RowBinary,
             Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
@@ -349,16 +340,14 @@ impl EtpLogTargetConfig {
             )));
         }
         Ok(ClickHouseTargetConfig {
-            etp_id: self.etp_id.clone(),
             database: self.database.clone().unwrap_or_default(),
             format,
             flush_interval_ms,
-            max_batch_size,
             request_timeout_ms,
         })
     }
 
-    pub fn resolve_elasticsearch(&self) -> Result<ElasticsearchTargetConfig, PluginError> {
+    pub(super) fn resolve_elasticsearch(&self) -> Result<ElasticsearchTargetConfig, PluginError> {
         let compression = match self.compression.as_deref() {
             None => EsCompression::Gzip,
             Some(raw) => EsCompression::parse(raw)?,
@@ -385,7 +374,6 @@ impl EtpLogTargetConfig {
             )));
         }
         Ok(ElasticsearchTargetConfig {
-            etp_id: self.etp_id.clone(),
             index: self.index.clone().unwrap_or_default(),
             op_type: self.op_type.unwrap_or_default(),
             pipeline: self.pipeline.clone(),
@@ -396,7 +384,7 @@ impl EtpLogTargetConfig {
         })
     }
 
-    pub fn resolve_loki(&self) -> Result<LokiTargetConfig, PluginError> {
+    pub(super) fn resolve_loki(&self) -> Result<LokiTargetConfig, PluginError> {
         let service_name = self
             .service_name
             .clone()
@@ -429,16 +417,14 @@ impl EtpLogTargetConfig {
             )));
         }
         Ok(LokiTargetConfig {
-            etp_id: self.etp_id.clone(),
             service_name,
             flush_interval_ms,
-            max_batch_size,
             request_timeout_ms,
             labels: self.labels.clone(),
         })
     }
 
-    pub fn resolve_s3(&self) -> Result<S3TargetConfig, PluginError> {
+    pub(super) fn resolve_s3(&self) -> Result<S3TargetConfig, PluginError> {
         let compression = match self.compression.as_deref() {
             None => S3Compression::Zstd,
             Some(raw) => S3Compression::parse(raw)?,
@@ -465,7 +451,6 @@ impl EtpLogTargetConfig {
             )));
         }
         Ok(S3TargetConfig {
-            etp_id: self.etp_id.clone(),
             prefix: self
                 .prefix
                 .clone()
@@ -477,7 +462,7 @@ impl EtpLogTargetConfig {
         })
     }
 
-    pub fn resolve_kafka(&self) -> Result<KafkaTargetConfig, PluginError> {
+    pub(super) fn resolve_kafka(&self) -> Result<KafkaTargetConfig, PluginError> {
         let topic = self
             .topic
             .as_deref()
@@ -535,7 +520,6 @@ impl EtpLogTargetConfig {
             )));
         }
         Ok(KafkaTargetConfig {
-            etp_id: self.etp_id.clone(),
             topic,
             format,
             compression,
@@ -548,7 +532,7 @@ impl EtpLogTargetConfig {
         })
     }
 
-    pub fn resolve_otlp(&self) -> Result<OtlpLogTargetConfig, PluginError> {
+    pub(super) fn resolve_otlp(&self) -> Result<OtlpLogTargetConfig, PluginError> {
         let service_name = self
             .service_name
             .clone()
@@ -581,10 +565,8 @@ impl EtpLogTargetConfig {
             )));
         }
         Ok(OtlpLogTargetConfig {
-            etp_id: self.etp_id.clone(),
             service_name,
             flush_interval_ms,
-            max_batch_size,
             request_timeout_ms,
         })
     }

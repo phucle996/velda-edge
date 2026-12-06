@@ -67,7 +67,7 @@ pub enum OtlpTemporality {
 
 impl OtlpTemporality {
     #[inline]
-    pub const fn as_otlp_proto_int(self) -> i32 {
+    pub(crate) const fn as_otlp_proto_int(self) -> i32 {
         match self {
             Self::Delta => 1,
             Self::Cumulative => 2,
@@ -99,25 +99,23 @@ pub struct MetricsPushTargetConfig {
 }
 
 #[derive(Debug, Clone)]
-pub struct OtlpMetricsPushConfig {
-    pub etp_id: String,
-    pub interval_secs: u64,
-    pub request_timeout_ms: u64,
-    pub service_name: String,
-    pub temporality: OtlpTemporality,
+pub(crate) struct OtlpMetricsPushConfig {
+    pub(crate) interval_secs: u64,
+    pub(crate) request_timeout_ms: u64,
+    pub(crate) service_name: String,
+    pub(crate) temporality: OtlpTemporality,
 }
 
 #[derive(Debug, Clone)]
-pub struct StatsdMetricsPushConfig {
-    pub etp_id: String,
-    pub interval_secs: u64,
-    pub prefix: String,
-    pub dialect: Option<StatsdDialect>,
-    pub max_packet_size: usize,
+pub(crate) struct StatsdMetricsPushConfig {
+    pub(crate) interval_secs: u64,
+    pub(crate) prefix: String,
+    pub(crate) dialect: Option<StatsdDialect>,
+    pub(crate) max_packet_size: usize,
 }
 
 impl MetricsPushTargetConfig {
-    pub fn resolve_otlp(&self) -> Result<OtlpMetricsPushConfig, PluginError> {
+    pub(crate) fn resolve_otlp(&self) -> Result<OtlpMetricsPushConfig, PluginError> {
         let interval_secs = self.interval_secs.unwrap_or(15);
         if !(1..=3600).contains(&interval_secs) {
             return Err(PluginError::Config(format!(
@@ -143,7 +141,6 @@ impl MetricsPushTargetConfig {
             )));
         }
         Ok(OtlpMetricsPushConfig {
-            etp_id: self.etp_id.clone(),
             interval_secs,
             request_timeout_ms,
             service_name,
@@ -151,7 +148,7 @@ impl MetricsPushTargetConfig {
         })
     }
 
-    pub fn resolve_statsd(&self) -> Result<StatsdMetricsPushConfig, PluginError> {
+    pub(crate) fn resolve_statsd(&self) -> Result<StatsdMetricsPushConfig, PluginError> {
         let interval_secs = self.interval_secs.unwrap_or(2);
         if !(1..=3600).contains(&interval_secs) {
             return Err(PluginError::Config(format!(
@@ -176,7 +173,6 @@ impl MetricsPushTargetConfig {
             None => None,
         };
         Ok(StatsdMetricsPushConfig {
-            etp_id: self.etp_id.clone(),
             interval_secs,
             prefix: self.prefix.clone().unwrap_or_default(),
             dialect,

@@ -1,6 +1,6 @@
-pub mod format;
-pub mod sigv4;
-pub mod wire;
+mod format;
+mod sigv4;
+mod wire;
 
 use std::sync::Arc;
 
@@ -13,20 +13,17 @@ use crate::error::PluginError;
 use self::format::format_ndjson;
 use self::wire::S3WireState;
 
-pub struct S3LogProvider {
-    pub etp_id: String,
-    pub max_drain_batches: usize,
-    pub flush_interval_ms: u64,
+pub(crate) struct S3LogProvider {
+    pub(super) max_drain_batches: usize,
+    pub(super) flush_interval_ms: u64,
     wire_state: S3WireState,
     payload_buf: Vec<u8>,
 }
 
 impl S3LogProvider {
-    pub fn new(etp: Arc<S3Etp>, cfg: &S3TargetConfig) -> Self {
-        let etp_id = etp.config.id.clone();
+    pub(super) fn new(etp: Arc<S3Etp>, cfg: &S3TargetConfig) -> Self {
         let wire_state = S3WireState::new(etp, cfg);
         Self {
-            etp_id,
             max_drain_batches: cfg.max_drain_batches.clamp(1, 4096),
             flush_interval_ms: cfg.flush_interval_ms.max(10),
             wire_state,
@@ -34,11 +31,7 @@ impl S3LogProvider {
         }
     }
 
-    pub fn name(&self) -> &'static str {
-        "s3"
-    }
-
-    pub async fn flush_batches(
+    pub(super) async fn flush_batches(
         &mut self,
         batches: &[TelemetryBatch],
     ) -> Result<usize, PluginError> {

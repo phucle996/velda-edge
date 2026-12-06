@@ -1,26 +1,20 @@
 use crate::error::PluginError;
 
-pub const API_KEY_PRODUCE: i16 = 0;
-pub const API_KEY_METADATA: i16 = 3;
-pub const API_KEY_SASL_HANDSHAKE: i16 = 17;
-pub const API_KEY_API_VERSIONS: i16 = 18;
-pub const API_KEY_SASL_AUTHENTICATE: i16 = 36;
+pub(super) const API_KEY_PRODUCE: i16 = 0;
+const API_KEY_METADATA: i16 = 3;
 
-pub const API_VERSION_PRODUCE: i16 = 7;
-pub const API_VERSION_METADATA: i16 = 4;
-pub const API_VERSION_SASL_HANDSHAKE: i16 = 1;
-pub const API_VERSION_API_VERSIONS: i16 = 0;
-pub const API_VERSION_SASL_AUTHENTICATE: i16 = 1;
+pub(super) const API_VERSION_PRODUCE: i16 = 7;
+const API_VERSION_METADATA: i16 = 4;
 
 #[inline]
-pub fn write_string(buf: &mut Vec<u8>, s: &str) {
+pub(super) fn write_string(buf: &mut Vec<u8>, s: &str) {
     let len = s.len() as i16;
     buf.extend_from_slice(&len.to_be_bytes());
     buf.extend_from_slice(s.as_bytes());
 }
 
 #[inline]
-pub fn write_nullable_string(buf: &mut Vec<u8>, s: Option<&str>) {
+pub(super) fn write_nullable_string(buf: &mut Vec<u8>, s: Option<&str>) {
     if let Some(str_val) = s {
         write_string(buf, str_val);
     } else {
@@ -29,14 +23,14 @@ pub fn write_nullable_string(buf: &mut Vec<u8>, s: Option<&str>) {
 }
 
 #[inline]
-pub fn write_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
+pub(super) fn write_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
     let len = bytes.len() as i32;
     buf.extend_from_slice(&len.to_be_bytes());
     buf.extend_from_slice(bytes);
 }
 
 #[inline]
-pub fn write_request_header(
+fn write_request_header(
     buf: &mut Vec<u8>,
     api_key: i16,
     api_version: i16,
@@ -50,7 +44,7 @@ pub fn write_request_header(
 }
 
 #[inline]
-pub fn wrap_framed_request(mut body: Vec<u8>) -> Vec<u8> {
+fn wrap_framed_request(mut body: Vec<u8>) -> Vec<u8> {
     let length = body.len() as i32;
     let mut frame = Vec::with_capacity(4 + body.len());
     frame.extend_from_slice(&length.to_be_bytes());
@@ -59,7 +53,7 @@ pub fn wrap_framed_request(mut body: Vec<u8>) -> Vec<u8> {
 }
 
 #[inline]
-pub fn read_i16(cur: &mut &[u8]) -> Result<i16, PluginError> {
+fn read_i16(cur: &mut &[u8]) -> Result<i16, PluginError> {
     if cur.len() < 2 {
         return Err(PluginError::Io(std::io::Error::new(
             std::io::ErrorKind::UnexpectedEof,
@@ -72,7 +66,7 @@ pub fn read_i16(cur: &mut &[u8]) -> Result<i16, PluginError> {
 }
 
 #[inline]
-pub fn read_i32(cur: &mut &[u8]) -> Result<i32, PluginError> {
+fn read_i32(cur: &mut &[u8]) -> Result<i32, PluginError> {
     if cur.len() < 4 {
         return Err(PluginError::Io(std::io::Error::new(
             std::io::ErrorKind::UnexpectedEof,
@@ -85,7 +79,7 @@ pub fn read_i32(cur: &mut &[u8]) -> Result<i32, PluginError> {
 }
 
 #[inline]
-pub fn read_i64(cur: &mut &[u8]) -> Result<i64, PluginError> {
+fn read_i64(cur: &mut &[u8]) -> Result<i64, PluginError> {
     if cur.len() < 8 {
         return Err(PluginError::Io(std::io::Error::new(
             std::io::ErrorKind::UnexpectedEof,
@@ -100,7 +94,7 @@ pub fn read_i64(cur: &mut &[u8]) -> Result<i64, PluginError> {
 }
 
 #[inline]
-pub fn read_u8(cur: &mut &[u8]) -> Result<u8, PluginError> {
+fn read_u8(cur: &mut &[u8]) -> Result<u8, PluginError> {
     if cur.is_empty() {
         return Err(PluginError::Io(std::io::Error::new(
             std::io::ErrorKind::UnexpectedEof,
@@ -113,7 +107,7 @@ pub fn read_u8(cur: &mut &[u8]) -> Result<u8, PluginError> {
 }
 
 #[inline]
-pub fn read_string(cur: &mut &[u8]) -> Result<String, PluginError> {
+fn skip_string(cur: &mut &[u8]) -> Result<(), PluginError> {
     let len = read_i16(cur)?;
     if len < 0 {
         return Err(PluginError::Io(std::io::Error::new(
@@ -128,16 +122,15 @@ pub fn read_string(cur: &mut &[u8]) -> Result<String, PluginError> {
             "Unexpected end of Kafka wire buffer reading string",
         )));
     }
-    let s = String::from_utf8_lossy(&cur[..usize_len]).to_string();
     *cur = &cur[usize_len..];
-    Ok(s)
+    Ok(())
 }
 
 #[inline]
-pub fn read_nullable_string(cur: &mut &[u8]) -> Result<Option<String>, PluginError> {
+fn skip_nullable_string(cur: &mut &[u8]) -> Result<(), PluginError> {
     let len = read_i16(cur)?;
     if len < 0 {
-        return Ok(None);
+        return Ok(());
     }
     let usize_len = len as usize;
     if cur.len() < usize_len {
@@ -146,50 +139,28 @@ pub fn read_nullable_string(cur: &mut &[u8]) -> Result<Option<String>, PluginErr
             "Unexpected end of Kafka wire buffer reading nullable string",
         )));
     }
-    let s = String::from_utf8_lossy(&cur[..usize_len]).to_string();
     *cur = &cur[usize_len..];
-    Ok(Some(s))
-}
-
-#[inline]
-pub fn read_bytes(cur: &mut &[u8]) -> Result<Vec<u8>, PluginError> {
-    let len = read_i32(cur)?;
-    if len < 0 {
-        return Ok(Vec::new());
-    }
-    let usize_len = len as usize;
-    if cur.len() < usize_len {
-        return Err(PluginError::Io(std::io::Error::new(
-            std::io::ErrorKind::UnexpectedEof,
-            "Unexpected end of Kafka wire buffer reading byte payload",
-        )));
-    }
-    let data = cur[..usize_len].to_vec();
-    *cur = &cur[usize_len..];
-    Ok(data)
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BrokerInfo {
-    pub node_id: i32,
-    pub host: String,
-    pub port: i32,
+pub(super) struct PartitionInfo {
+    pub(super) partition_id: i32,
+    pub(super) leader_id: i32,
+    pub(super) error_code: i16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PartitionInfo {
-    pub partition_id: i32,
-    pub leader_id: i32,
-    pub error_code: i16,
+pub(super) struct MetadataResponse {
+    pub(super) broker_count: usize,
+    pub(super) partitions: Vec<PartitionInfo>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MetadataResponse {
-    pub brokers: Vec<BrokerInfo>,
-    pub partitions: Vec<PartitionInfo>,
-}
-
-pub fn encode_metadata_request(correlation_id: i32, client_id: &str, topic: &str) -> Vec<u8> {
+pub(super) fn encode_metadata_request(
+    correlation_id: i32,
+    client_id: &str,
+    topic: &str,
+) -> Vec<u8> {
     let mut body = Vec::with_capacity(64);
     write_request_header(
         &mut body,
@@ -207,27 +178,19 @@ pub fn encode_metadata_request(correlation_id: i32, client_id: &str, topic: &str
     wrap_framed_request(body)
 }
 
-pub fn decode_metadata_response(mut buf: &[u8]) -> Result<MetadataResponse, PluginError> {
+pub(super) fn decode_metadata_response(mut buf: &[u8]) -> Result<MetadataResponse, PluginError> {
     let _correlation_id = read_i32(&mut buf)?;
-
     let _throttle_time = read_i32(&mut buf)?;
 
     let broker_count = read_i32(&mut buf)?;
-    let mut brokers = Vec::with_capacity(broker_count.max(0) as usize);
     for _ in 0..broker_count {
-        let node_id = read_i32(&mut buf)?;
-        let host = read_string(&mut buf)?;
-        let port = read_i32(&mut buf)?;
-        let _rack = read_nullable_string(&mut buf)?;
-        brokers.push(BrokerInfo {
-            node_id,
-            host,
-            port,
-        });
+        let _node_id = read_i32(&mut buf)?;
+        skip_string(&mut buf)?;
+        let _port = read_i32(&mut buf)?;
+        skip_nullable_string(&mut buf)?;
     }
 
-    let _cluster_id = read_nullable_string(&mut buf)?;
-
+    skip_nullable_string(&mut buf)?;
     let _controller_id = read_i32(&mut buf)?;
 
     let topic_count = read_i32(&mut buf)?;
@@ -235,7 +198,7 @@ pub fn decode_metadata_response(mut buf: &[u8]) -> Result<MetadataResponse, Plug
 
     for _ in 0..topic_count {
         let topic_error = read_i16(&mut buf)?;
-        let _name = read_string(&mut buf)?;
+        skip_string(&mut buf)?;
         let _is_internal = read_u8(&mut buf)?;
 
         let partition_count = read_i32(&mut buf)?;
@@ -267,62 +230,23 @@ pub fn decode_metadata_response(mut buf: &[u8]) -> Result<MetadataResponse, Plug
     }
 
     Ok(MetadataResponse {
-        brokers,
+        broker_count: broker_count.max(0) as usize,
         partitions,
     })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PartitionProduceResponse {
-    pub partition_id: i32,
-    pub error_code: i16,
-    pub base_offset: i64,
+pub(super) struct PartitionProduceResponse {
+    pub(super) partition_id: i32,
+    pub(super) error_code: i16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProduceResponse {
-    pub partitions: Vec<PartitionProduceResponse>,
-    pub throttle_time_ms: i32,
+pub(super) struct ProduceResponse {
+    pub(super) partitions: Vec<PartitionProduceResponse>,
 }
 
-pub fn encode_produce_request(
-    correlation_id: i32,
-    client_id: &str,
-    acks: i16,
-    timeout_ms: i32,
-    topic: &str,
-    partition_batches: &[(i32, &[u8])],
-) -> Vec<u8> {
-    let mut body = Vec::with_capacity(128);
-    write_request_header(
-        &mut body,
-        API_KEY_PRODUCE,
-        API_VERSION_PRODUCE,
-        correlation_id,
-        client_id,
-    );
-
-    write_nullable_string(&mut body, None);
-
-    body.extend_from_slice(&acks.to_be_bytes());
-
-    body.extend_from_slice(&timeout_ms.to_be_bytes());
-
-    body.extend_from_slice(&1i32.to_be_bytes());
-    write_string(&mut body, topic);
-
-    let part_count = partition_batches.len() as i32;
-    body.extend_from_slice(&part_count.to_be_bytes());
-
-    for (part_id, record_bytes) in partition_batches {
-        body.extend_from_slice(&part_id.to_be_bytes());
-        write_bytes(&mut body, record_bytes);
-    }
-
-    wrap_framed_request(body)
-}
-
-pub fn decode_produce_response(
+pub(super) fn decode_produce_response(
     mut buf: &[u8],
     api_version: i16,
 ) -> Result<ProduceResponse, PluginError> {
@@ -332,13 +256,13 @@ pub fn decode_produce_response(
     let mut partitions = Vec::new();
 
     for _ in 0..topic_count {
-        let _topic_name = read_string(&mut buf)?;
+        skip_string(&mut buf)?;
         let partition_count = read_i32(&mut buf)?;
 
         for _ in 0..partition_count {
             let partition_id = read_i32(&mut buf)?;
             let error_code = read_i16(&mut buf)?;
-            let base_offset = read_i64(&mut buf)?;
+            let _base_offset = read_i64(&mut buf)?;
             if api_version >= 2 {
                 let _log_append_time = read_i64(&mut buf)?;
             }
@@ -349,123 +273,19 @@ pub fn decode_produce_response(
                 let rec_err_count = read_i32(&mut buf)?;
                 for _ in 0..rec_err_count {
                     let _batch_index = read_i32(&mut buf)?;
-                    let _error_message = read_nullable_string(&mut buf)?;
+                    skip_nullable_string(&mut buf)?;
                 }
-                let _error_message = read_nullable_string(&mut buf)?;
+                skip_nullable_string(&mut buf)?;
             }
 
             partitions.push(PartitionProduceResponse {
                 partition_id,
                 error_code,
-                base_offset,
             });
         }
     }
 
-    let throttle_time_ms = if api_version >= 1 {
-        read_i32(&mut buf).unwrap_or(0)
-    } else {
-        0
-    };
-
-    Ok(ProduceResponse {
-        partitions,
-        throttle_time_ms,
-    })
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ApiVersionRange {
-    pub api_key: i16,
-    pub min_version: i16,
-    pub max_version: i16,
-}
-
-pub fn encode_api_versions_request(correlation_id: i32, client_id: &str) -> Vec<u8> {
-    let mut body = Vec::with_capacity(24);
-    write_request_header(
-        &mut body,
-        API_KEY_API_VERSIONS,
-        API_VERSION_API_VERSIONS,
-        correlation_id,
-        client_id,
-    );
-    wrap_framed_request(body)
-}
-
-pub fn decode_api_versions_response(
-    mut buf: &[u8],
-) -> Result<(i16, Vec<ApiVersionRange>), PluginError> {
-    let _correlation_id = read_i32(&mut buf)?;
-    let error_code = read_i16(&mut buf)?;
-    let count = read_i32(&mut buf)?.max(0) as usize;
-    let mut ranges = Vec::with_capacity(count.min(128));
-    for _ in 0..count {
-        ranges.push(ApiVersionRange {
-            api_key: read_i16(&mut buf)?,
-            min_version: read_i16(&mut buf)?,
-            max_version: read_i16(&mut buf)?,
-        });
-    }
-    Ok((error_code, ranges))
-}
-
-pub fn encode_sasl_handshake_request(
-    correlation_id: i32,
-    client_id: &str,
-    mechanism: &str,
-) -> Vec<u8> {
-    let mut body = Vec::with_capacity(32);
-    write_request_header(
-        &mut body,
-        API_KEY_SASL_HANDSHAKE,
-        API_VERSION_SASL_HANDSHAKE,
-        correlation_id,
-        client_id,
-    );
-    write_string(&mut body, mechanism);
-    wrap_framed_request(body)
-}
-
-pub fn decode_sasl_handshake_response(mut buf: &[u8]) -> Result<i16, PluginError> {
-    let _correlation_id = read_i32(&mut buf)?;
-    let error_code = read_i16(&mut buf)?;
-    Ok(error_code)
-}
-
-pub fn encode_sasl_authenticate_request(
-    correlation_id: i32,
-    client_id: &str,
-    auth_bytes: &[u8],
-) -> Vec<u8> {
-    let mut body = Vec::with_capacity(64 + auth_bytes.len());
-    write_request_header(
-        &mut body,
-        API_KEY_SASL_AUTHENTICATE,
-        API_VERSION_SASL_AUTHENTICATE,
-        correlation_id,
-        client_id,
-    );
-    write_bytes(&mut body, auth_bytes);
-    wrap_framed_request(body)
-}
-
-pub fn decode_sasl_authenticate_response(mut buf: &[u8]) -> Result<(i16, Vec<u8>), PluginError> {
-    let _correlation_id = read_i32(&mut buf)?;
-    let error_code = read_i16(&mut buf)?;
-    let _error_message = read_nullable_string(&mut buf)?;
-    let auth_bytes = read_bytes(&mut buf)?;
-    Ok((error_code, auth_bytes))
-}
-
-#[inline]
-pub fn generate_sasl_plain_auth(username: &str, password: &str) -> Vec<u8> {
-    let mut payload = Vec::with_capacity(username.len() + password.len() + 2);
-    payload.push(0);
-    payload.extend_from_slice(username.as_bytes());
-    payload.push(0);
-    payload.extend_from_slice(password.as_bytes());
-    payload
+    Ok(ProduceResponse { partitions })
 }
 
 #[cfg(test)]
@@ -473,17 +293,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_sasl_plain_payload() {
-        let auth = generate_sasl_plain_auth("alice", "secret123");
-        assert_eq!(auth, b"\0alice\0secret123");
-    }
-
-    #[test]
-    fn test_produce_request_framing() {
-        let req =
-            encode_produce_request(42, "velda-test", 1, 5000, "test-topic", &[(0, b"batch0")]);
+    fn wire_framing() {
+        let req = encode_metadata_request(42, "velda-test", "test-topic");
         assert!(req.len() > 4);
         let frame_len = i32::from_be_bytes([req[0], req[1], req[2], req[3]]) as usize;
         assert_eq!(frame_len, req.len() - 4);
+
+        let mut resp = Vec::new();
+        resp.extend_from_slice(&42i32.to_be_bytes());
+        resp.extend_from_slice(&1i32.to_be_bytes());
+        write_string(&mut resp, "test-topic");
+        resp.extend_from_slice(&1i32.to_be_bytes());
+        resp.extend_from_slice(&3i32.to_be_bytes());
+        resp.extend_from_slice(&0i16.to_be_bytes());
+        resp.extend_from_slice(&100i64.to_be_bytes());
+        resp.extend_from_slice(&(-1i64).to_be_bytes());
+        resp.extend_from_slice(&0i64.to_be_bytes());
+        resp.extend_from_slice(&0i32.to_be_bytes());
+
+        let decoded = decode_produce_response(&resp, API_VERSION_PRODUCE).unwrap();
+        assert_eq!(decoded.partitions.len(), 1);
+        assert_eq!(decoded.partitions[0].partition_id, 3);
+        assert_eq!(decoded.partitions[0].error_code, 0);
     }
 }

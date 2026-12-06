@@ -8,27 +8,15 @@ use crate::error::PluginError;
 use crate::pre_route::PreRoutePlugin;
 
 pub struct WafLitePlugin {
-    pub id: String,
-    pub patterns: Vec<String>,
-    pub matcher: WafMatcher,
+    id: String,
+    matcher: WafMatcher,
 }
 
 impl WafLitePlugin {
     pub fn try_new(id: impl Into<String>, patterns: Vec<String>) -> Result<Self, PluginError> {
-        let mut deduped = Vec::with_capacity(patterns.len());
-        for p in patterns {
-            let lower = p.trim().to_ascii_lowercase();
-            if !lower.is_empty() {
-                deduped.push(lower);
-            }
-        }
-        deduped.sort_unstable();
-        deduped.dedup();
-
-        let matcher = WafMatcher::new(&deduped)?;
+        let matcher = WafMatcher::new(&patterns)?;
         Ok(Self {
             id: id.into(),
-            patterns: deduped,
             matcher,
         })
     }
@@ -104,85 +92,63 @@ mod tests {
         )
     }
 
-    fn default_plugin(patterns: Vec<&str>) -> WafLitePlugin {
-        WafLitePlugin::try_new("waf_lite", patterns.into_iter().map(String::from).collect())
-            .unwrap()
+    #[test]
+    fn scan_request() {
+        let plugin = WafLitePlugin::try_new(
+            "waf_lite",
+            vec!["../".into(), "union select".into(), "<script".into()],
+        )
+        .unwrap();
+
+        for bad_uri in [
+            "/static/../../etc/passwd",
+            "/assets/%252e%252e%252fconfig.json",
+            "/items?id=1+UNION%2F*evasion*%2FSELECT+1,2",
+            "/search?q=%3Cscript%3Ealert(1)%3C/script%3E",
+        ] {
+            assert!(matches!(
+                plugin.on_request(&mut make_req(bad_uri, Body::Empty)),
+                Action::Status(InternalStatus::WafBlocked)
+            ));
+        }
+
+        let mut body_hit = make_req("/api/login", Body::from_bytes(&b"<script>x</script>"[..]));
+        assert!(matches!(
+            plugin.on_request(&mut body_hit),
+            Action::Status(InternalStatus::WafBlocked)
+        ));
+
+        let mut oversized = vec![b'a'; 40_000];
+        oversized[35_000..35_007].copy_from_slice(b"<script");
+        assert!(matches!(
+            plugin.on_request(&mut make_req("/api/upload", Body::from_bytes(oversized))),
+            Action::Continue
+        ));
+
+        assert!(matches!(
+            plugin.on_request(&mut make_req("/api/clean?q=hello", Body::Empty)),
+            Action::Continue
+        ));
+
+        let empty = WafLitePlugin::try_new("waf_empty", vec![]).unwrap();
+        assert!(matches!(
+            empty.on_request(&mut make_req("/../../etc/passwd", Body::Empty)),
+            Action::Continue
+        ));
     }
 
     #[test]
-    fn test_waf_blocks_path_traversal_with_waf_blocked_reason() {
-        let plugin = default_plugin(vec!["../", "/etc/passwd"]);
-        let mut req = make_req("/static/../../etc/passwd", Body::Empty);
-        let action = plugin.on_request(&mut req);
-        assert!(matches!(action, Action::Status(InternalStatus::WafBlocked)));
-    }
-
-    #[test]
-    fn test_waf_blocks_double_percent_encoded_traversal() {
-        let plugin = default_plugin(vec!["../"]);
-        let mut req = make_req("/assets/%252e%252e%252fconfig.json", Body::Empty);
-        let action = plugin.on_request(&mut req);
-        assert!(matches!(action, Action::Status(InternalStatus::WafBlocked)));
-    }
-
-    #[test]
-    fn test_waf_blocks_sqli_in_query_with_plus_and_comments() {
-        let plugin = default_plugin(vec!["union select"]);
-        let mut req = make_req("/items?id=1+UNION%2F*evasion*%2FSELECT+1,2", Body::Empty);
-        let action = plugin.on_request(&mut req);
-        assert!(matches!(action, Action::Status(InternalStatus::WafBlocked)));
-    }
-
-    #[test]
-    fn test_waf_blocks_xss_in_query() {
-        let plugin = default_plugin(vec!["<script"]);
-        let mut req = make_req("/search?q=%3Cscript%3Ealert(1)%3C/script%3E", Body::Empty);
-        let action = plugin.on_request(&mut req);
-        assert!(matches!(action, Action::Status(InternalStatus::WafBlocked)));
-    }
-
-    #[test]
-    fn test_waf_scans_body_within_32kb_window() {
-        let plugin = default_plugin(vec!["' or '1'='1", "<script"]);
-        let payload = br#"{"username": "admin' or '1'='1", "password": "123"}"#;
-        let mut req = make_req("/api/login", Body::from_bytes(&payload[..]));
-        let action = plugin.on_request(&mut req);
-        assert!(matches!(action, Action::Status(InternalStatus::WafBlocked)));
-    }
-
-    #[test]
-    fn test_waf_caps_body_scan_at_32kb() {
-        let plugin = default_plugin(vec!["<script"]);
-        let mut payload = vec![b'a'; 40_000];
-        payload[35_000..35_007].copy_from_slice(b"<script");
-        let mut req = make_req("/api/upload", Body::from_bytes(payload));
-        assert!(matches!(plugin.on_request(&mut req), Action::Continue));
-    }
-
-    #[test]
-    fn test_waf_allows_clean_request_and_ignores_unconfigured_patterns() {
-        let plugin = default_plugin(vec!["../"]);
-        let mut req = make_req("/search?q=%3Cscript%3E", Body::Empty);
-        assert!(matches!(plugin.on_request(&mut req), Action::Continue));
-    }
-
-    #[test]
-    fn test_waf_empty_patterns_always_continues() {
-        let plugin = default_plugin(vec![]);
-        let mut req = make_req("/../../etc/passwd?q=%3Cscript%3E", Body::Empty);
-        assert!(matches!(plugin.on_request(&mut req), Action::Continue));
-    }
-
-    #[test]
-    fn test_from_config_deserialization() {
+    fn from_config() {
         let cfg = PluginConfig {
-            id: "waf_lite".to_string(),
-            kind: "waf_lite".to_string(),
-            config: json!({
-                "patterns": ["../", "union select", "<script"]
-            }),
+            id: "waf_lite".into(),
+            kind: "waf_lite".into(),
+            config: json!({ "patterns": ["../", "union select", "<script"] }),
         };
         let plugin = WafLitePlugin::from_config(&cfg).unwrap();
-        assert_eq!(plugin.patterns.len(), 3);
+        assert!(!plugin.matcher.is_empty());
+        assert!(matches!(
+            plugin.on_request(&mut make_req("/../../etc/passwd", Body::Empty)),
+            Action::Status(InternalStatus::WafBlocked)
+        ));
     }
 }

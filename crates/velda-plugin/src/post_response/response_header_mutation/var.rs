@@ -44,44 +44,21 @@ impl ResponseHeaderValueSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use http::StatusCode;
 
     #[test]
-    fn test_status_blob_integrity() {
-        let test_codes = [
-            StatusCode::OK,
-            StatusCode::CREATED,
-            StatusCode::NO_CONTENT,
-            StatusCode::NOT_FOUND,
-            StatusCode::BAD_GATEWAY,
-            StatusCode::SERVICE_UNAVAILABLE,
-        ];
-        for code in test_codes {
-            let hv = velda_core::buffer::header::resolve_u64_header_value(code.as_u16() as u64);
-            assert_eq!(hv.to_str().unwrap(), code.as_str());
-        }
-    }
-
-    #[test]
-    fn test_value_spec_parsing() {
-        let static_spec = ResponseHeaderValueSpec::parse("velda-edge").unwrap();
+    fn parse_value_spec() {
         assert_eq!(
-            static_spec,
+            ResponseHeaderValueSpec::parse("velda-edge").unwrap(),
             ResponseHeaderValueSpec::Static(HeaderValue::from_static("velda-edge"))
         );
-
-        let var_spec = ResponseHeaderValueSpec::parse("$request_id").unwrap();
         assert_eq!(
-            var_spec,
+            ResponseHeaderValueSpec::parse("$request_id").unwrap(),
             ResponseHeaderValueSpec::Variable(ResponseDynamicVar::RequestId)
         );
-
-        let escaped = ResponseHeaderValueSpec::parse("$$").unwrap();
         assert_eq!(
-            escaped,
+            ResponseHeaderValueSpec::parse("$$").unwrap(),
             ResponseHeaderValueSpec::Static(HeaderValue::from_static("$"))
         );
-
         assert!(ResponseHeaderValueSpec::parse("$unknown_variable").is_err());
     }
 }

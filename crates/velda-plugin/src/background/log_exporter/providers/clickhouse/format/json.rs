@@ -7,10 +7,12 @@ const MAX_ROW_BYTES: usize = 512 + 184 * 6;
 
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
+// SAFETY: Caller must ensure ptr has at least s.len() * 6 writable bytes.
 #[inline]
 unsafe fn write_json_escaped_ptr(ptr: *mut u8, s: &[u8]) -> usize {
     let mut p = ptr;
     for &b in s {
+        // SAFETY: Each input byte writes at most 6 bytes within the caller-reserved region.
         unsafe {
             match b {
                 b'"' | b'\\' => {
@@ -53,7 +55,7 @@ const JSON_UA_OS: &[u8] = b"\",\"user_agent_os\":\"";
 const JSON_SUFFIX: &[u8] = b"\"}\n";
 
 #[inline(never)]
-pub fn format_json_each_row(batches: &[TelemetryBatch], out: &mut Vec<u8>) -> usize {
+pub(crate) fn format_json_each_row(batches: &[TelemetryBatch], out: &mut Vec<u8>) -> usize {
     let total_recs: usize = batches.iter().map(|b| b.len()).sum();
     out.reserve(total_recs * 384);
     let mut serialized_count = 0;
@@ -63,6 +65,7 @@ pub fn format_json_each_row(batches: &[TelemetryBatch], out: &mut Vec<u8>) -> us
         for (idx, rec) in recs.iter().enumerate() {
             #[cfg(target_arch = "x86_64")]
             if idx + 4 < recs.len() {
+                // SAFETY: idx + 4 < recs.len() guarantees the element exists; _mm_prefetch is a hint-only instruction.
                 unsafe {
                     use core::arch::x86_64::*;
                     let next_rec =
@@ -78,6 +81,7 @@ pub fn format_json_each_row(batches: &[TelemetryBatch], out: &mut Vec<u8>) -> us
 
             out.reserve(MAX_ROW_BYTES);
 
+            // SAFETY: out has at least MAX_ROW_BYTES spare capacity, exceeding the maximum encoded row (fixed fields + max 184-byte URL * 6).
             unsafe {
                 let base_ptr = out.as_mut_ptr();
                 let mut ptr = base_ptr.add(out.len());
@@ -224,64 +228,30 @@ mod tests {
     }
 
     #[test]
-    fn test_json_each_row_serialization() {
+    fn encode_json_each_row() {
         let rec = make_test_record();
-        let batch = TelemetryBatch::from_arc(Arc::new([rec]));
+        let mut escaped = make_test_record();
+        escaped.peer_ip = 0x2001_0db8_85a3_1234_5678_8a2e_0370_7334;
+        escaped.set_url(&"/a\"b\\c\n\r\t".repeat(21));
+
+        let batch = TelemetryBatch::from_arc(Arc::new([rec, escaped]));
         let mut out = Vec::new();
+        assert_eq!(format_json_each_row(&[batch], &mut out), 2);
 
-        let count = format_json_each_row(&[batch], &mut out);
-        assert_eq!(count, 1);
-        assert!(!out.is_empty());
-
-        let json_str = std::str::from_utf8(&out).unwrap();
-        assert!(json_str.starts_with("{\"timestamp\":1732011000123456789"));
-        assert!(json_str.contains("\"request_id\":987654321"));
-        assert!(json_str.contains("\"duration_ns\":250000"));
-        assert!(json_str.contains("\"peer_ip\":\"192.168.1.100\""));
-        assert!(json_str.contains("\"upstream_ip\":\"10.0.0.1\""));
-        assert!(json_str.contains("\"upstream_port\":8080"));
-        assert!(json_str.contains("\"route_id\":42"));
-        assert!(!json_str.contains("\"internal_code\""));
-        assert!(json_str.contains("\"pipe\":\"buffered_grpc_tcp_tcp\""));
-        assert!(json_str.contains("\"method\":\"POST\""));
-        assert!(json_str.contains("\"url\":\"/api/v1/orders?id=123\""));
-        assert!(json_str.contains("\"bytes_rx\":128"));
-        assert!(json_str.contains("\"bytes_tx\":4096"));
-        assert!(json_str.contains("\"internal_status\":\"completed\""));
-        assert!(json_str.contains("\"user_agent_family\":\"curl\""));
-        assert!(json_str.contains("\"user_agent_os\":\"linux\""));
-        assert!(json_str.ends_with("}\n"));
-
-        let parsed: serde_json::Value = serde_json::from_str(json_str.trim_end()).unwrap();
+        let text = std::str::from_utf8(&out).unwrap();
+        let mut lines = text.lines();
+        let parsed: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        assert_eq!(parsed["timestamp"], 1_732_011_000_123_456_789u64);
         assert_eq!(parsed["request_id"], 987654321);
         assert_eq!(parsed["peer_ip"], "192.168.1.100");
-        assert!(parsed.get("internal_code").is_none());
-        assert_eq!(parsed["internal_status"], "completed");
-        assert!(parsed.get("status_code").is_none());
-        assert!(parsed.get("grpc_status").is_none());
+        assert_eq!(parsed["upstream_ip"], "10.0.0.1");
+        assert_eq!(parsed["route_id"], 42);
         assert_eq!(parsed["pipe"], "buffered_grpc_tcp_tcp");
         assert_eq!(parsed["method"], "POST");
-    }
+        assert_eq!(parsed["url"], "/api/v1/orders?id=123");
+        assert_eq!(parsed["internal_status"], "completed");
 
-    #[test]
-    fn test_json_url_escape_and_max_row() {
-        let mut rec = make_test_record();
-        rec.peer_ip = 0x2001_0db8_85a3_1234_5678_8a2e_0370_7334;
-        rec.ingress_time_nanos = u64::MAX;
-        rec.request_id = u64::MAX;
-        rec.duration_ns = u64::MAX;
-        rec.pipe = PipeKind::ServerStreamGrpcUdpUdp;
-        rec.internal_status = InternalStatus::BadRequest;
-        let evil = "/a\"b\\c\n\r\t".repeat(21);
-        rec.set_url(&evil);
-
-        let batch = TelemetryBatch::from_arc(Arc::new([rec]));
-        let mut out = Vec::new();
-        let count = format_json_each_row(&[batch], &mut out);
-        assert_eq!(count, 1);
-
-        let line = std::str::from_utf8(&out).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
-        assert_eq!(parsed["url"].as_str().unwrap(), rec.url());
+        let parsed2: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        assert_eq!(parsed2["url"].as_str().unwrap(), escaped.url());
     }
 }

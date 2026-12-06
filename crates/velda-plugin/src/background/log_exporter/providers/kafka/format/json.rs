@@ -4,6 +4,7 @@ use velda_observability::TelemetryRecord;
 
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
+// SAFETY: Caller must ensure ptr has at least s.len() * 6 writable bytes.
 #[inline]
 unsafe fn write_json_escaped_ptr(ptr: *mut u8, s: &[u8]) -> usize {
     let mut p = ptr;
@@ -11,6 +12,7 @@ unsafe fn write_json_escaped_ptr(ptr: *mut u8, s: &[u8]) -> usize {
     let len = s.len();
 
     while i + 8 <= len {
+        // SAFETY: i + 8 <= len guarantees 8 readable bytes from s.
         let chunk = unsafe { (s.as_ptr().add(i) as *const u64).read_unaligned() };
 
         let sub20 = chunk.wrapping_sub(0x2020_2020_2020_2020);
@@ -25,6 +27,7 @@ unsafe fn write_json_escaped_ptr(ptr: *mut u8, s: &[u8]) -> usize {
             (xor_slash.wrapping_sub(0x0101_0101_0101_0101) & !xor_slash) & 0x8080_8080_8080_8080;
 
         if (has_ctrl | has_quote | has_slash) == 0 {
+            // SAFETY: 8 unescaped bytes fit within the caller-reserved s.len() * 6 region.
             unsafe {
                 (p as *mut u64).write_unaligned(chunk);
                 p = p.add(8);
@@ -36,7 +39,9 @@ unsafe fn write_json_escaped_ptr(ptr: *mut u8, s: &[u8]) -> usize {
     }
 
     while i < len {
+        // SAFETY: i < len guarantees valid read from s.
         let b = unsafe { *s.as_ptr().add(i) };
+        // SAFETY: Each input byte writes at most 6 bytes within the caller-reserved region.
         unsafe {
             match b {
                 b'"' => {
@@ -101,10 +106,13 @@ const JSON_UA_FAMILY: &[u8] = b"\",\"user_agent_family\":\"";
 const JSON_UA_OS: &[u8] = b"\",\"user_agent_os\":\"";
 const JSON_SUFFIX: &[u8] = b"\"}";
 
-pub fn format_single_record_json(rec: &TelemetryRecord, out: &mut Vec<u8>) {
-    let start_len = out.len();
-    out.reserve(512);
+const MAX_ROW_BYTES: usize = 512 + 184 * 6;
 
+pub(super) fn format_single_record_json(rec: &TelemetryRecord, out: &mut Vec<u8>) {
+    let start_len = out.len();
+    out.reserve(MAX_ROW_BYTES);
+
+    // SAFETY: out has at least MAX_ROW_BYTES spare capacity, exceeding the maximum JSON record (fixed fields + max 184-byte URL * 6).
     unsafe {
         let base_ptr = out.as_mut_ptr();
         let mut ptr = base_ptr.add(start_len);
@@ -222,7 +230,7 @@ mod tests {
     use velda_core::{HttpMethod, InternalStatus, PipeKind, UaFamily, UaOs};
 
     #[test]
-    fn test_format_single_record_json() {
+    fn format_json() {
         let mut rec = TelemetryRecord::zeroed();
         rec.request_id = 12345;
         rec.duration_ns = 500_000;

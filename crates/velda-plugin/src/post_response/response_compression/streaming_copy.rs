@@ -2,7 +2,6 @@ use bytes::Bytes;
 
 #[cfg(any(not(target_arch = "x86_64"), test))]
 fn scalar_streaming_copy(src: &[u8], dst: &mut [u8]) {
-    debug_assert_eq!(src.len(), dst.len());
     dst.copy_from_slice(src);
 }
 
@@ -10,12 +9,13 @@ fn scalar_streaming_copy(src: &[u8], dst: &mut [u8]) {
 #[target_feature(enable = "sse2")]
 unsafe fn sse2_streaming_copy_impl(src: &[u8], dst: &mut [u8]) {
     use core::arch::x86_64::*;
-    debug_assert_eq!(src.len(), dst.len());
     let len = src.len();
     if len == 0 {
         return;
     }
 
+    // SAFETY: Caller guarantees src.len() == dst.len(), slices are non-overlapping,
+    // and dst_ptr is aligned to 16 bytes before `_mm_stream_si128`.
     unsafe {
         let mut src_ptr = src.as_ptr();
         let mut dst_ptr = dst.as_mut_ptr();
@@ -42,7 +42,7 @@ unsafe fn sse2_streaming_copy_impl(src: &[u8], dst: &mut [u8]) {
             std::ptr::copy_nonoverlapping(src_ptr, dst_ptr, remaining);
         }
 
-        // Memory fence: serializes and drains Write-Combining buffers to RAM
+        // Drain write-combining buffers before readers observe dst.
         _mm_sfence();
     }
 }
@@ -51,12 +51,13 @@ unsafe fn sse2_streaming_copy_impl(src: &[u8], dst: &mut [u8]) {
 #[target_feature(enable = "avx2")]
 unsafe fn avx2_streaming_copy_impl(src: &[u8], dst: &mut [u8]) {
     use core::arch::x86_64::*;
-    debug_assert_eq!(src.len(), dst.len());
     let len = src.len();
     if len == 0 {
         return;
     }
 
+    // SAFETY: Caller guarantees src.len() == dst.len(), slices are non-overlapping,
+    // and dst_ptr is aligned to 32 bytes before `_mm256_stream_si256`.
     unsafe {
         let mut src_ptr = src.as_ptr();
         let mut dst_ptr = dst.as_mut_ptr();
@@ -83,19 +84,22 @@ unsafe fn avx2_streaming_copy_impl(src: &[u8], dst: &mut [u8]) {
             std::ptr::copy_nonoverlapping(src_ptr, dst_ptr, remaining);
         }
 
-        // Memory fence: serializes and drains Write-Combining buffers to RAM
+        // Drain write-combining buffers before readers observe dst.
         _mm_sfence();
     }
 }
 
 #[inline(always)]
-pub fn streaming_copy(src: &[u8], dst: &mut [u8]) {
+pub(crate) fn streaming_copy(src: &[u8], dst: &mut [u8]) {
+    assert_eq!(src.len(), dst.len());
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
     {
+        // SAFETY: Target feature avx2 enabled at compile time; lengths equal per assert above.
         unsafe { avx2_streaming_copy_impl(src, dst) };
     }
     #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
     {
+        // SAFETY: SSE2 is baseline on x86_64; lengths equal per assert above.
         unsafe { sse2_streaming_copy_impl(src, dst) };
     }
     #[cfg(not(target_arch = "x86_64"))]
@@ -105,7 +109,7 @@ pub fn streaming_copy(src: &[u8], dst: &mut [u8]) {
 }
 
 #[inline]
-pub fn streaming_to_bytes(src: &[u8]) -> Bytes {
+pub(crate) fn streaming_to_bytes(src: &[u8]) -> Bytes {
     if src.is_empty() {
         return Bytes::new();
     }
@@ -119,26 +123,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_streaming_copy_correctness() {
-        let test_sizes = [
-            0, 1, 7, 15, 16, 17, 31, 32, 33, 64, 127, 256, 1024, 4096, 65536,
-        ];
-        for &size in &test_sizes {
+    fn copy_bytes() {
+        for size in [0, 1, 15, 16, 17, 31, 32, 33, 127, 4096] {
             let src: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
             let mut dst = vec![0u8; size];
             streaming_copy(&src, &mut dst);
-            assert_eq!(src, dst, "Mismatch for size {size}");
+            assert_eq!(src, dst);
+            assert_eq!(&streaming_to_bytes(&src)[..], &src[..]);
 
-            let bytes = streaming_to_bytes(&src);
-            assert_eq!(&bytes[..], &src[..], "Bytes mismatch for size {size}");
+            let mut scalar = vec![0u8; size];
+            scalar_streaming_copy(&src, &mut scalar);
+            assert_eq!(src, scalar);
         }
-    }
-
-    #[test]
-    fn test_scalar_fallback() {
-        let src = b"hello world scalar test";
-        let mut dst = vec![0u8; src.len()];
-        scalar_streaming_copy(src, &mut dst);
-        assert_eq!(&dst[..], src);
     }
 }

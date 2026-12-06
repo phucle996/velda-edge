@@ -1,6 +1,6 @@
-pub mod json;
-pub mod proto;
-pub mod wire;
+mod json;
+mod proto;
+mod wire;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,10 +20,10 @@ enum OtlpLogFormatter {
     Proto(OtlpProtoWireEnvelope),
 }
 
-pub struct OtlpLogProvider {
-    pub etp: Arc<OtlpEtp>,
-    pub flush_interval_ms: u64,
-    pub request_timeout: Duration,
+pub(crate) struct OtlpLogProvider {
+    etp: Arc<OtlpEtp>,
+    pub(super) flush_interval_ms: u64,
+    request_timeout: Duration,
     wire_template: OtlpLogsWireTemplate,
     formatter: OtlpLogFormatter,
     head_buf: Vec<u8>,
@@ -33,7 +33,7 @@ pub struct OtlpLogProvider {
 }
 
 impl OtlpLogProvider {
-    pub fn new(etp: Arc<OtlpEtp>, cfg: &OtlpLogTargetConfig) -> Result<Self, PluginError> {
+    pub(super) fn new(etp: Arc<OtlpEtp>, cfg: &OtlpLogTargetConfig) -> Result<Self, PluginError> {
         let wire_template = wire::bake_wire_template(&etp.config)?;
         let formatter = if matches!(etp.config.protocol, OtlpProtocol::HttpJson) {
             OtlpLogFormatter::Json(OtlpJsonEnvelope::new(&cfg.service_name))
@@ -53,11 +53,7 @@ impl OtlpLogProvider {
         })
     }
 
-    pub fn name(&self) -> &'static str {
-        "otlp"
-    }
-
-    pub async fn flush_batches(
+    pub(super) async fn flush_batches(
         &mut self,
         batches: &[TelemetryBatch],
     ) -> Result<usize, PluginError> {

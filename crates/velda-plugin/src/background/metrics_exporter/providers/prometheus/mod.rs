@@ -1,5 +1,4 @@
-pub mod server;
-pub mod template;
+mod server;
+mod template;
 
-pub use server::PrometheusExporter;
-pub use template::{PrometheusTemplate, format_snapshot};
+pub(super) use server::PrometheusExporter;

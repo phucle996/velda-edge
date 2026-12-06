@@ -65,28 +65,24 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn test_valid_config_normalizes_and_deduplicates() {
-        let raw = json!({
-            "allowed_methods": ["get", " POST ", "GET", "options"]
-        });
-
-        let cfg = validate_method_filter_config("method_filter", &raw).unwrap();
+    fn validate_config() {
+        let cfg = validate_method_filter_config(
+            "method_filter",
+            &json!({ "allowed_methods": ["get", " POST ", "GET", "options"] }),
+        )
+        .unwrap();
         assert_eq!(cfg.allowed_methods, vec!["GET", "OPTIONS", "POST"]);
-    }
 
-    #[test]
-    fn test_rejects_empty_allowed_methods() {
-        let raw = json!({
-            "allowed_methods": []
-        });
-        assert!(validate_method_filter_config("method_filter", &raw).is_err());
-    }
-
-    #[test]
-    fn test_rejects_invalid_method_token() {
-        let raw = json!({
-            "allowed_methods": ["GET", "BAD METHOD"]
-        });
-        assert!(validate_method_filter_config("method_filter", &raw).is_err());
+        assert!(
+            validate_method_filter_config("method_filter", &json!({ "allowed_methods": [] }))
+                .is_err()
+        );
+        assert!(
+            validate_method_filter_config(
+                "method_filter",
+                &json!({ "allowed_methods": ["GET", "BAD METHOD"] })
+            )
+            .is_err()
+        );
     }
 }

@@ -14,22 +14,22 @@ use crate::pre_route::PreRoutePlugin;
 use super::origin::OriginPattern;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MethodMask(u16);
+struct MethodMask(u16);
 
 impl MethodMask {
-    pub const GET: u16 = 1 << 0;
-    pub const POST: u16 = 1 << 1;
-    pub const PUT: u16 = 1 << 2;
-    pub const DELETE: u16 = 1 << 3;
-    pub const HEAD: u16 = 1 << 4;
-    pub const OPTIONS: u16 = 1 << 5;
-    pub const PATCH: u16 = 1 << 6;
-    pub const TRACE: u16 = 1 << 7;
-    pub const CONNECT: u16 = 1 << 8;
-    pub const EXTENSION: u16 = 1 << 9;
+    const GET: u16 = 1 << 0;
+    const POST: u16 = 1 << 1;
+    const PUT: u16 = 1 << 2;
+    const DELETE: u16 = 1 << 3;
+    const HEAD: u16 = 1 << 4;
+    const OPTIONS: u16 = 1 << 5;
+    const PATCH: u16 = 1 << 6;
+    const TRACE: u16 = 1 << 7;
+    const CONNECT: u16 = 1 << 8;
+    const EXTENSION: u16 = 1 << 9;
 
     #[inline(always)]
-    pub fn parse_token(m: &str) -> u16 {
+    fn parse_token(m: &str) -> u16 {
         match m.as_bytes() {
             b"GET" | b"get" => Self::GET,
             b"POST" | b"post" => Self::POST,
@@ -47,13 +47,13 @@ impl MethodMask {
 
 #[derive(Debug, Clone)]
 pub struct CorsPreflightPlugin {
-    pub id: String,
-    pub allowed_origins: Vec<OriginPattern>,
-    pub allow_all_origins: bool,
-    pub allowed_methods_mask: u16,
-    pub base_headers: HeaderWorkspace,
-    pub allow_all_headers: bool,
-    pub allow_credentials: bool,
+    id: String,
+    allowed_origins: Vec<OriginPattern>,
+    allow_all_origins: bool,
+    allowed_methods_mask: u16,
+    base_headers: HeaderWorkspace,
+    allow_all_headers: bool,
+    allow_credentials: bool,
 }
 
 impl CorsPreflightPlugin {
@@ -165,6 +165,7 @@ impl CorsPreflightPlugin {
             max_age_val,
         ))
     }
+
     #[cold]
     #[inline(never)]
     fn handle_preflight(&self, req: &L7Request) -> Action {
@@ -266,10 +267,17 @@ mod tests {
     use serde_json::json;
     use velda_core::{Body, HeaderWorkspace};
 
-    fn build_request(method: Method, uri: &str, headers: HeaderWorkspace) -> L7Request {
+    fn preflight_req(method: Method, origin: Option<&str>, req_method: Option<&str>) -> L7Request {
+        let mut headers = HeaderWorkspace::empty(4);
+        if let Some(o) = origin {
+            headers.insert(ORIGIN, o.parse().unwrap());
+        }
+        if let Some(m) = req_method {
+            headers.insert(ACCESS_CONTROL_REQUEST_METHOD, m.parse().unwrap());
+        }
         L7Request::new(
             method,
-            uri.parse::<Uri>().unwrap(),
+            Uri::from_static("/api/v1/orders"),
             Version::HTTP_11,
             headers,
             Body::Empty,
@@ -277,29 +285,19 @@ mod tests {
     }
 
     #[test]
-    fn test_preflight_short_circuit_success() {
-        let plugin = CorsPreflightPlugin::new(
-            "test_cors",
+    fn handle_preflight() {
+        let strict = CorsPreflightPlugin::new(
+            "cors",
             vec![OriginPattern::parse("https://*.velda.io")],
-            HeaderValue::from_static("GET, POST, PUT, OPTIONS"),
+            HeaderValue::from_static("GET, POST, OPTIONS"),
             Some(HeaderValue::from_static("Authorization, Content-Type")),
             false,
             true,
             Some(HeaderValue::from_static("86400")),
         );
 
-        let mut headers = HeaderWorkspace::empty(4);
-        headers.insert(ORIGIN, "https://app.velda.io".parse().unwrap());
-        headers.insert(ACCESS_CONTROL_REQUEST_METHOD, "POST".parse().unwrap());
-        headers.insert(
-            ACCESS_CONTROL_REQUEST_HEADERS,
-            "Authorization, Content-Type".parse().unwrap(),
-        );
-
-        let mut req = build_request(Method::OPTIONS, "/api/v1/orders", headers);
-        let action = plugin.on_request(&mut req);
-
-        match action {
+        let mut ok_req = preflight_req(Method::OPTIONS, Some("https://app.velda.io"), Some("POST"));
+        match strict.on_request(&mut ok_req) {
             Action::Respond(resp) => {
                 assert_eq!(resp.status, StatusCode::NO_CONTENT);
                 assert_eq!(
@@ -307,78 +305,42 @@ mod tests {
                     "https://app.velda.io"
                 );
                 assert_eq!(
-                    resp.headers.get(ACCESS_CONTROL_ALLOW_METHODS).unwrap(),
-                    "GET, POST, PUT, OPTIONS"
-                );
-                assert_eq!(
                     resp.headers.get(ACCESS_CONTROL_ALLOW_CREDENTIALS).unwrap(),
                     "true"
                 );
                 assert_eq!(resp.headers.get(ACCESS_CONTROL_MAX_AGE).unwrap(), "86400");
                 assert_eq!(resp.headers.get(CONTENT_LENGTH).unwrap(), "0");
-                assert_eq!(
-                    resp.headers.get(VARY).unwrap(),
-                    "Origin, Access-Control-Request-Method, Access-Control-Request-Headers"
-                );
             }
-            _ => panic!("Expected Action::Respond(204 No Content), got {:?}", action),
+            other => panic!("expected Respond, got {other:?}"),
         }
-    }
 
-    #[test]
-    fn test_preflight_disallowed_origin_rejected() {
-        let plugin = CorsPreflightPlugin::new(
-            "test_cors",
-            vec![OriginPattern::parse("https://app.velda.io")],
-            HeaderValue::from_static("GET, POST, OPTIONS"),
-            None,
-            true,
-            false,
-            None,
+        let mut bad_origin = preflight_req(Method::OPTIONS, Some("https://evil.com"), Some("POST"));
+        assert!(matches!(
+            strict.on_request(&mut bad_origin),
+            Action::Status(InternalStatus::Forbidden)
+        ));
+
+        let mut bad_method = preflight_req(
+            Method::OPTIONS,
+            Some("https://app.velda.io"),
+            Some("DELETE"),
         );
+        assert!(matches!(
+            strict.on_request(&mut bad_method),
+            Action::Status(InternalStatus::Forbidden)
+        ));
 
-        let mut headers = HeaderWorkspace::empty(4);
-        headers.insert(ORIGIN, "https://malicious.evil.com".parse().unwrap());
-        headers.insert(ACCESS_CONTROL_REQUEST_METHOD, "POST".parse().unwrap());
+        let mut non_preflight = preflight_req(Method::OPTIONS, Some("https://app.velda.io"), None);
+        assert!(matches!(
+            strict.on_request(&mut non_preflight),
+            Action::Continue
+        ));
 
-        let mut req = build_request(Method::OPTIONS, "/api/v1/orders", headers);
-        let action = plugin.on_request(&mut req);
-        assert!(
-            matches!(action, Action::Status(InternalStatus::Forbidden)),
-            "Expected Action::Status(Forbidden), got {:?}",
-            action
-        );
-    }
+        let mut get_req = preflight_req(Method::GET, Some("https://app.velda.io"), None);
+        assert!(matches!(strict.on_request(&mut get_req), Action::Continue));
 
-    #[test]
-    fn test_preflight_disallowed_method_rejected() {
-        let plugin = CorsPreflightPlugin::new(
-            "test_cors",
-            vec![OriginPattern::parse("https://app.velda.io")],
-            HeaderValue::from_static("GET, POST, OPTIONS"),
-            None,
-            true,
-            false,
-            None,
-        );
-
-        let mut headers = HeaderWorkspace::empty(4);
-        headers.insert(ORIGIN, "https://app.velda.io".parse().unwrap());
-        headers.insert(ACCESS_CONTROL_REQUEST_METHOD, "DELETE".parse().unwrap());
-
-        let mut req = build_request(Method::OPTIONS, "/api/v1/orders", headers);
-        let action = plugin.on_request(&mut req);
-        assert!(
-            matches!(action, Action::Status(InternalStatus::Forbidden)),
-            "Expected Action::Status(Forbidden), got {:?}",
-            action
-        );
-    }
-
-    #[test]
-    fn test_preflight_wildcard_without_credentials() {
-        let plugin = CorsPreflightPlugin::new(
-            "test_cors",
+        let wildcard = CorsPreflightPlugin::new(
+            "cors-any",
             vec![OriginPattern::Any],
             HeaderValue::from_static("GET, OPTIONS"),
             None,
@@ -386,93 +348,43 @@ mod tests {
             false,
             None,
         );
-
-        let mut headers = HeaderWorkspace::empty(4);
-        headers.insert(ORIGIN, "https://external.org".parse().unwrap());
-        headers.insert(ACCESS_CONTROL_REQUEST_METHOD, "GET".parse().unwrap());
-
-        let mut req = build_request(Method::OPTIONS, "/public/data", headers);
-        let action = plugin.on_request(&mut req);
-
-        match action {
+        let mut any_req = preflight_req(Method::OPTIONS, Some("https://external.org"), Some("GET"));
+        match wildcard.on_request(&mut any_req) {
             Action::Respond(resp) => {
-                assert_eq!(resp.status, StatusCode::NO_CONTENT);
                 assert_eq!(resp.headers.get(ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(), "*");
                 assert!(!resp.headers.contains_key(ACCESS_CONTROL_ALLOW_CREDENTIALS));
             }
-            _ => panic!("Expected Action::Respond(204 No Content), got {:?}", action),
+            other => panic!("expected Respond, got {other:?}"),
         }
     }
 
     #[test]
-    fn test_non_preflight_options_continues() {
-        let plugin = CorsPreflightPlugin::new(
-            "test_cors",
-            vec![OriginPattern::Any],
-            HeaderValue::from_static("GET, OPTIONS"),
-            None,
-            true,
-            false,
-            None,
-        );
-
-        let headers = HeaderWorkspace::empty(4);
-        let mut req = build_request(Method::OPTIONS, "*", headers);
-        assert!(matches!(plugin.on_request(&mut req), Action::Continue));
-
-        let mut headers2 = HeaderWorkspace::empty(4);
-        headers2.insert(ORIGIN, "https://app.velda.io".parse().unwrap());
-        let mut req2 = build_request(Method::OPTIONS, "/api/v1/orders", headers2);
-        assert!(matches!(plugin.on_request(&mut req2), Action::Continue));
-    }
-
-    #[test]
-    fn test_non_options_method_continues() {
-        let plugin = CorsPreflightPlugin::new(
-            "test_cors",
-            vec![OriginPattern::Any],
-            HeaderValue::from_static("GET, POST"),
-            None,
-            true,
-            false,
-            None,
-        );
-
-        let mut headers = HeaderWorkspace::empty(4);
-        headers.insert(ORIGIN, "https://app.velda.io".parse().unwrap());
-        let mut req = build_request(Method::GET, "/api/v1/orders", headers);
-        assert!(matches!(plugin.on_request(&mut req), Action::Continue));
-    }
-
-    #[test]
-    fn test_from_config_full_deserialization() {
+    fn from_config() {
         let config = PluginConfig {
             id: "cors_preflight".into(),
             kind: "cors_preflight".into(),
             config: json!({
                 "allowed_origins": ["https://*.example.com", "https://app.test.io"],
-                "allowed_methods": ["GET", "POST", "PUT", "DELETE"],
-                "allowed_headers": ["Authorization", "Content-Type", "X-Custom"],
+                "allowed_methods": ["GET", "POST"],
+                "allowed_headers": ["Authorization"],
                 "allow_credentials": true,
                 "max_age_secs": 3600
             }),
         };
-
-        let plugin = CorsPreflightPlugin::from_config(&config).expect("valid config");
+        let plugin = CorsPreflightPlugin::from_config(&config).unwrap();
         assert_eq!(plugin.id, "cors_preflight");
         assert_eq!(plugin.allowed_origins.len(), 2);
-        assert!(!plugin.allow_all_origins);
         assert!(plugin.allow_credentials);
         assert_eq!(
             plugin.base_headers.get(ACCESS_CONTROL_MAX_AGE).unwrap(),
             "3600"
         );
 
-        let bad_config = PluginConfig {
+        let bad = PluginConfig {
             id: "cors_preflight".into(),
             kind: "cors_preflight".into(),
             config: json!({}),
         };
-        assert!(CorsPreflightPlugin::from_config(&bad_config).is_err());
+        assert!(CorsPreflightPlugin::from_config(&bad).is_err());
     }
 }

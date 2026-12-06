@@ -9,11 +9,10 @@ const FNV_PRIME: u64 = 0x100000001b3;
 #[inline(always)]
 pub fn fnv1a_hash(data: &[u8]) -> u64 {
     let mut hash: u64 = FNV_OFFSET;
-    let chunks = data.chunks_exact(8);
-    let remainder = chunks.remainder();
+    let (chunks, remainder) = data.as_chunks::<8>();
 
-    for chunk in chunks {
-        let word = u64::from_le_bytes(chunk.try_into().unwrap());
+    for &chunk in chunks {
+        let word = u64::from_le_bytes(chunk);
         hash ^= word;
         hash = hash.wrapping_mul(FNV_PRIME).rotate_left(31);
     }

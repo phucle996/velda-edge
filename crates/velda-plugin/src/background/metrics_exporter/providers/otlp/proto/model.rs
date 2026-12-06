@@ -1,67 +1,69 @@
 use prost::Message;
 
+#[cfg(test)]
 #[derive(Clone, PartialEq, Message)]
-pub struct ExportMetricsServiceRequest {
+pub(super) struct ExportMetricsServiceRequest {
     #[prost(message, repeated, tag = "1")]
-    pub resource_metrics: Vec<ResourceMetrics>,
+    pub(super) resource_metrics: Vec<ResourceMetrics>,
 }
 
+#[cfg(test)]
 #[derive(Clone, PartialEq, Message)]
-pub struct ResourceMetrics {
+pub(super) struct ResourceMetrics {
     #[prost(message, optional, tag = "1")]
-    pub resource: Option<Resource>,
+    pub(super) resource: Option<Resource>,
     #[prost(message, repeated, tag = "2")]
-    pub scope_metrics: Vec<ScopeMetrics>,
+    pub(super) scope_metrics: Vec<ScopeMetrics>,
     #[prost(string, tag = "3")]
-    pub schema_url: String,
+    pub(super) schema_url: String,
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub struct Resource {
+pub(super) struct Resource {
     #[prost(message, repeated, tag = "1")]
-    pub attributes: Vec<KeyValue>,
+    pub(super) attributes: Vec<KeyValue>,
     #[prost(uint32, tag = "2")]
-    pub dropped_attributes_count: u32,
+    pub(super) dropped_attributes_count: u32,
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub struct ScopeMetrics {
+pub(super) struct ScopeMetrics {
     #[prost(message, optional, tag = "1")]
-    pub scope: Option<InstrumentationScope>,
+    pub(super) scope: Option<InstrumentationScope>,
     #[prost(message, repeated, tag = "2")]
-    pub metrics: Vec<Metric>,
+    pub(super) metrics: Vec<Metric>,
     #[prost(string, tag = "3")]
-    pub schema_url: String,
+    pub(super) schema_url: String,
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub struct InstrumentationScope {
+pub(super) struct InstrumentationScope {
     #[prost(string, tag = "1")]
-    pub name: String,
+    pub(super) name: String,
     #[prost(string, tag = "2")]
-    pub version: String,
+    pub(super) version: String,
     #[prost(message, repeated, tag = "3")]
-    pub attributes: Vec<KeyValue>,
+    pub(super) attributes: Vec<KeyValue>,
     #[prost(uint32, tag = "4")]
-    pub dropped_attributes_count: u32,
+    pub(super) dropped_attributes_count: u32,
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub struct Metric {
+pub(super) struct Metric {
     #[prost(string, tag = "1")]
-    pub name: String,
+    pub(super) name: String,
     #[prost(string, tag = "2")]
-    pub description: String,
+    pub(super) description: String,
     #[prost(string, tag = "3")]
-    pub unit: String,
+    pub(super) unit: String,
     #[prost(oneof = "metric::Data", tags = "5, 7")]
-    pub data: Option<metric::Data>,
+    pub(super) data: Option<metric::Data>,
 }
 
-pub mod metric {
+pub(super) mod metric {
     use prost::Oneof;
     #[derive(Clone, PartialEq, Oneof)]
-    pub enum Data {
+    pub(crate) enum Data {
         #[prost(message, tag = "5")]
         Gauge(super::Gauge),
         #[prost(message, tag = "7")]
@@ -70,39 +72,39 @@ pub mod metric {
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub struct Gauge {
+pub(super) struct Gauge {
     #[prost(message, repeated, tag = "1")]
-    pub data_points: Vec<NumberDataPoint>,
+    pub(super) data_points: Vec<NumberDataPoint>,
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub struct Sum {
+pub(super) struct Sum {
     #[prost(message, repeated, tag = "1")]
-    pub data_points: Vec<NumberDataPoint>,
+    pub(super) data_points: Vec<NumberDataPoint>,
     #[prost(int32, tag = "2")]
-    pub aggregation_temporality: i32,
+    pub(super) aggregation_temporality: i32,
     #[prost(bool, tag = "3")]
-    pub is_monotonic: bool,
+    pub(super) is_monotonic: bool,
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub struct NumberDataPoint {
+pub(super) struct NumberDataPoint {
     #[prost(message, repeated, tag = "7")]
-    pub attributes: Vec<KeyValue>,
+    pub(super) attributes: Vec<KeyValue>,
     #[prost(fixed64, tag = "2")]
-    pub start_time_unix_nano: u64,
+    pub(super) start_time_unix_nano: u64,
     #[prost(fixed64, tag = "3")]
-    pub time_unix_nano: u64,
+    pub(super) time_unix_nano: u64,
     #[prost(oneof = "number_data_point::Value", tags = "4, 6")]
-    pub value: Option<number_data_point::Value>,
+    pub(super) value: Option<number_data_point::Value>,
     #[prost(uint32, tag = "8")]
-    pub flags: u32,
+    pub(super) flags: u32,
 }
 
-pub mod number_data_point {
+pub(super) mod number_data_point {
     use prost::Oneof;
     #[derive(Clone, PartialEq, Oneof)]
-    pub enum Value {
+    pub(crate) enum Value {
         #[prost(double, tag = "4")]
         AsDouble(f64),
         #[prost(sfixed64, tag = "6")]
@@ -111,41 +113,41 @@ pub mod number_data_point {
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub struct KeyValue {
+pub(super) struct KeyValue {
     #[prost(string, tag = "1")]
-    pub key: String,
+    pub(super) key: String,
     #[prost(message, optional, tag = "2")]
-    pub value: Option<AnyValue>,
+    pub(super) value: Option<AnyValue>,
 }
 
 #[derive(Clone, PartialEq, Message)]
-pub struct AnyValue {
+pub(super) struct AnyValue {
     #[prost(oneof = "any_value::Value", tags = "1, 2, 3, 4")]
-    pub value: Option<any_value::Value>,
+    pub(super) value: Option<any_value::Value>,
 }
 
-pub mod any_value {
+pub(super) mod any_value {
     use prost::Oneof;
     #[derive(Clone, PartialEq, Oneof)]
-    pub enum Value {
+    pub(crate) enum Value {
         #[prost(string, tag = "1")]
-        StringValue(String),
+        String(String),
         #[prost(bool, tag = "2")]
-        BoolValue(bool),
+        Bool(bool),
         #[prost(int64, tag = "3")]
-        IntValue(i64),
+        Int(i64),
         #[prost(double, tag = "4")]
-        DoubleValue(f64),
+        Double(f64),
     }
 }
 
 impl KeyValue {
     #[inline]
-    pub fn new_string(key: impl Into<String>, val: impl Into<String>) -> Self {
+    pub(super) fn new_string(key: impl Into<String>, val: impl Into<String>) -> Self {
         Self {
             key: key.into(),
             value: Some(AnyValue {
-                value: Some(any_value::Value::StringValue(val.into())),
+                value: Some(any_value::Value::String(val.into())),
             }),
         }
     }

@@ -134,7 +134,7 @@ mod tests {
     use crate::post_response::openai_token_quota::scanner::TokenUsage;
 
     #[tokio::test]
-    async fn test_postgres_quota_extended_cte_partial_and_exhausted() {
+    async fn flush_postgres() {
         init_clock();
         let arena = Arc::new(SharedUsageArena::new(64, 0, 10));
         let usage = TokenUsage {

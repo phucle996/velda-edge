@@ -1,3 +1,3 @@
-pub mod template;
+mod template;
 
-pub use template::{OTLP_SCHEMA_URL, OtlpJsonEnvelope, format_otlp_records_json};
+pub(super) use template::{OtlpJsonEnvelope, format_otlp_records_json};

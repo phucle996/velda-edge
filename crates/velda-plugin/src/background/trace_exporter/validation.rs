@@ -39,7 +39,7 @@ fn validate_trace_target(
     Ok(())
 }
 
-pub fn validate_trace_exporter_config(
+pub(crate) fn validate_trace_exporter_config(
     plugin_id: &str,
     config_val: &Value,
 ) -> Result<TraceExporterConfig, PluginError> {
@@ -68,7 +68,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn test_validate_trace_exporter_config() {
+    fn validate_config() {
         let raw = json!({
             "targets": [{
                 "etp_id": "otlp-main",
@@ -81,19 +81,13 @@ mod tests {
         let cfg = validate_trace_exporter_config("trace_exporter", &raw).unwrap();
         assert_eq!(cfg.targets.len(), 1);
         assert_eq!(cfg.targets[0].etp_id, "otlp-main");
-    }
 
-    #[test]
-    fn test_reject_invalid_trace_config() {
-        assert!(
-            validate_trace_exporter_config("trace_exporter", &json!({ "targets": [] })).is_err()
-        );
-        assert!(
-            validate_trace_exporter_config(
-                "trace_exporter",
-                &json!({ "targets": [{ "etp_id": "" }] })
-            )
-            .is_err()
-        );
+        for bad in [
+            json!({ "targets": [] }),
+            json!({ "targets": [{ "etp_id": "" }] }),
+            json!({ "targets": [{ "etp_id": "otlp", "flush_interval_ms": 1 }] }),
+        ] {
+            assert!(validate_trace_exporter_config("trace_exporter", &bad).is_err());
+        }
     }
 }

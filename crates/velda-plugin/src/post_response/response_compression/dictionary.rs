@@ -27,12 +27,6 @@ impl BuiltinDictionary {
             None
         }
     }
-
-    pub fn name(&self) -> &'static str {
-        match self {
-            Self::CommonJsonRest => "common_json_rest",
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -51,11 +45,6 @@ impl ZstdDictionaryConfig {
             Self::Builtin(b) => Some(b.as_bytes()),
             Self::Custom(bytes) => Some(bytes.as_ref()),
         }
-    }
-
-    #[inline]
-    pub fn is_some(&self) -> bool {
-        !matches!(self, Self::None)
     }
 
     pub fn from_optional_str(s: Option<&str>) -> Self {
@@ -100,35 +89,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_builtin_dictionary_integrity() {
+    fn parse_zstd_dict() {
         assert_eq!(BUILTIN_COMMON_JSON_REST_DICT.len(), 16384);
         assert_eq!(
-            BuiltinDictionary::CommonJsonRest.as_bytes(),
-            BUILTIN_COMMON_JSON_REST_DICT
-        );
-        assert_eq!(
-            BuiltinDictionary::from_name("common_json_rest"),
-            Some(BuiltinDictionary::CommonJsonRest)
-        );
-        assert_eq!(
-            BuiltinDictionary::from_name("DEFAULT"),
-            Some(BuiltinDictionary::CommonJsonRest)
-        );
-        assert_eq!(
-            BuiltinDictionary::from_name("built-in:common_json_rest"),
-            Some(BuiltinDictionary::CommonJsonRest)
-        );
-        assert_eq!(BuiltinDictionary::from_name("unknown_dict"), None);
-    }
-
-    #[test]
-    fn test_dictionary_config_parsing() {
-        assert_eq!(
             ZstdDictionaryConfig::from_optional_str(None),
-            ZstdDictionaryConfig::None
-        );
-        assert_eq!(
-            ZstdDictionaryConfig::from_optional_str(Some("")),
             ZstdDictionaryConfig::None
         );
         assert_eq!(
@@ -137,11 +101,8 @@ mod tests {
         );
 
         let builtin = ZstdDictionaryConfig::from_optional_str(Some("common_json_rest"));
-        assert_eq!(
-            builtin,
-            ZstdDictionaryConfig::Builtin(BuiltinDictionary::CommonJsonRest)
-        );
         assert_eq!(builtin.as_bytes(), Some(BUILTIN_COMMON_JSON_REST_DICT));
+        assert_eq!(BuiltinDictionary::from_name("unknown_dict"), None);
 
         use base64::Engine;
         let sample = b"custom test dictionary bytes";

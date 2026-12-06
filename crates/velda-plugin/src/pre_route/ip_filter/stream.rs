@@ -5,8 +5,8 @@ use super::config::{ClientIpSource, IpFilterMode, extract_embedded_ipv4};
 use super::engine::IpFilterEngine;
 pub use velda_core::lut::ip::parse_ipv4_bytes;
 
-pub const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
-pub const X_REAL_IP: HeaderName = HeaderName::from_static("x-real-ip");
+const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
+const X_REAL_IP: HeaderName = HeaderName::from_static("x-real-ip");
 
 pub const MAX_XFF_HOPS: usize = 16;
 
@@ -29,7 +29,7 @@ impl ParsedIp {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StreamStatus {
+enum StreamStatus {
     Continue,
     Reject,
     HeaderMissing,
@@ -239,7 +239,7 @@ fn eval_xff(
 }
 
 #[inline]
-pub fn evaluate_stream(
+pub(super) fn evaluate_stream(
     req: &L7Request,
     source: ClientIpSource,
     mode: IpFilterMode,
@@ -272,7 +272,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_parse_ip_bytes_and_adversarial_inputs() {
+    fn parse_ip() {
         assert_eq!(
             parse_ip_bytes(b"192.168.1.1").unwrap(),
             ParsedIp::V4(0xC0A8_0101)

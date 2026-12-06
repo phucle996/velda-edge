@@ -1,7 +1,7 @@
-pub mod compress;
-pub mod format;
-pub mod protocol;
-pub mod wire;
+mod compress;
+mod format;
+mod protocol;
+mod wire;
 
 use std::sync::Arc;
 
@@ -13,17 +13,17 @@ use crate::error::PluginError;
 
 use self::wire::KafkaWireState;
 
-pub struct KafkaLogProvider {
-    pub etp_id: String,
-    pub topic: String,
-    pub flush_interval_ms: u64,
-    pub max_batch_size: usize,
+pub(crate) struct KafkaLogProvider {
+    etp_id: String,
+    topic: String,
+    pub(super) flush_interval_ms: u64,
+    max_batch_size: usize,
     wire_state: KafkaWireState,
     records_buf: Vec<TelemetryRecord>,
 }
 
 impl KafkaLogProvider {
-    pub fn new(etp: Arc<KafkaEtp>, cfg: &KafkaTargetConfig) -> Result<Self, PluginError> {
+    pub(super) fn new(etp: Arc<KafkaEtp>, cfg: &KafkaTargetConfig) -> Result<Self, PluginError> {
         let etp_id = etp.config.id.clone();
         let wire_state = KafkaWireState::new(etp, cfg)?;
         Ok(Self {
@@ -36,11 +36,7 @@ impl KafkaLogProvider {
         })
     }
 
-    pub fn name(&self) -> &'static str {
-        "kafka"
-    }
-
-    pub async fn prepare(&mut self) -> Result<(), PluginError> {
+    pub(super) async fn prepare(&mut self) -> Result<(), PluginError> {
         if let Err(e) = self.wire_state.refresh_metadata().await {
             tracing::warn!(
                 etp_id = %self.etp_id,
@@ -52,7 +48,7 @@ impl KafkaLogProvider {
         Ok(())
     }
 
-    pub async fn flush_batches(
+    pub(super) async fn flush_batches(
         &mut self,
         batches: &[TelemetryBatch],
     ) -> Result<usize, PluginError> {

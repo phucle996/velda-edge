@@ -29,10 +29,12 @@ const JSON_UA_FAMILY: &[u8] = b"\",\"user_agent_family\":\"";
 const JSON_UA_OS: &[u8] = b"\",\"user_agent_os\":\"";
 const JSON_SUFFIX: &[u8] = b"\"}\n";
 
+// SAFETY: Caller must ensure ptr has at least s.len() * 6 writable bytes.
 #[inline]
 unsafe fn write_json_escaped_ptr(ptr: *mut u8, s: &[u8]) -> usize {
     let mut p = ptr;
     for &b in s {
+        // SAFETY: Each input byte writes at most 6 bytes within the caller-reserved region.
         unsafe {
             match b {
                 b'"' | b'\\' => {
@@ -57,7 +59,7 @@ unsafe fn write_json_escaped_ptr(ptr: *mut u8, s: &[u8]) -> usize {
 }
 
 #[inline(never)]
-pub fn format_ndjson(batches: &[TelemetryBatch], out: &mut Vec<u8>) -> usize {
+pub(super) fn format_ndjson(batches: &[TelemetryBatch], out: &mut Vec<u8>) -> usize {
     let total_recs: usize = batches.iter().map(|b| b.len()).sum();
     out.reserve(total_recs * 384);
     let mut count = 0;
@@ -67,6 +69,7 @@ pub fn format_ndjson(batches: &[TelemetryBatch], out: &mut Vec<u8>) -> usize {
         for (idx, rec) in recs.iter().enumerate() {
             #[cfg(target_arch = "x86_64")]
             if idx + 4 < recs.len() {
+                // SAFETY: idx + 4 < recs.len() guarantees the element exists; _mm_prefetch is hint-only.
                 unsafe {
                     use core::arch::x86_64::*;
                     let next_rec =
@@ -79,6 +82,7 @@ pub fn format_ndjson(batches: &[TelemetryBatch], out: &mut Vec<u8>) -> usize {
             count += 1;
             out.reserve(MAX_ROW_BYTES);
 
+            // SAFETY: out has at least MAX_ROW_BYTES spare capacity, exceeding the maximum encoded row (fixed fields + max 184-byte URL * 6).
             unsafe {
                 let base_ptr = out.as_mut_ptr();
                 let mut ptr = base_ptr.add(out.len());
@@ -181,7 +185,7 @@ pub fn format_ndjson(batches: &[TelemetryBatch], out: &mut Vec<u8>) -> usize {
     count
 }
 
-pub fn compress_object<'a>(
+pub(super) fn compress_object<'a>(
     raw: &'a [u8],
     compression: S3Compression,
     out: &'a mut Vec<u8>,

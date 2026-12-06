@@ -1,8 +1,7 @@
-pub mod config;
-pub mod plugin;
-pub mod providers;
-pub mod validation;
+mod config;
+mod plugin;
+mod providers;
+pub(crate) mod validation;
 
-pub use config::{TraceExporterConfig, TraceTargetConfig};
+pub use config::TraceExporterConfig;
 pub use plugin::TraceExporterPlugin;
-pub use validation::validate_trace_exporter_config;

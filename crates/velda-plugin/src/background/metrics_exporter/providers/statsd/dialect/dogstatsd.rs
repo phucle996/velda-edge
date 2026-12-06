@@ -4,22 +4,21 @@ use velda_observability::{MetricsSnapshot, PipelineSnapshot};
 use super::StatsdBatchWriter;
 
 #[derive(Clone)]
-pub struct DogStatsdSlotSkeleton {
-    pub status_tails: Box<[Box<[u8]>]>,
-    pub active_streams_tail: Box<[u8]>,
-    pub bytes_rx_tail: Box<[u8]>,
-    pub bytes_tx_tail: Box<[u8]>,
-    pub dur_1ms_tail: Box<[u8]>,
-    pub dur_5ms_tail: Box<[u8]>,
-    pub dur_10ms_tail: Box<[u8]>,
-    pub dur_50ms_tail: Box<[u8]>,
-    pub dur_250ms_tail: Box<[u8]>,
-    pub dur_1000ms_tail: Box<[u8]>,
-    pub dur_inf_tail: Box<[u8]>,
+struct DogStatsdSlotSkeleton {
+    status_tails: Box<[Box<[u8]>]>,
+    active_streams_tail: Box<[u8]>,
+    bytes_tail: Box<[u8]>,
+    dur_1ms_tail: Box<[u8]>,
+    dur_5ms_tail: Box<[u8]>,
+    dur_10ms_tail: Box<[u8]>,
+    dur_50ms_tail: Box<[u8]>,
+    dur_250ms_tail: Box<[u8]>,
+    dur_1000ms_tail: Box<[u8]>,
+    dur_inf_tail: Box<[u8]>,
 }
 
 impl DogStatsdSlotSkeleton {
-    pub fn new(pipe: PipeKind) -> Self {
+    fn new(pipe: PipeKind) -> Self {
         let d = pipe.downstream_protocol().as_str();
         let u = pipe.upstream_protocol().as_str();
         let p = pipe.strategy_str();
@@ -40,10 +39,7 @@ impl DogStatsdSlotSkeleton {
             active_streams_tail: format!("|g|#downstream:{d},upstream:{u},pipe:{p}\n")
                 .into_bytes()
                 .into_boxed_slice(),
-            bytes_rx_tail: format!("|c|#downstream:{d},upstream:{u},pipe:{p}\n")
-                .into_bytes()
-                .into_boxed_slice(),
-            bytes_tx_tail: format!("|c|#downstream:{d},upstream:{u},pipe:{p}\n")
+            bytes_tail: format!("|c|#downstream:{d},upstream:{u},pipe:{p}\n")
                 .into_bytes()
                 .into_boxed_slice(),
             dur_1ms_tail: format!("|c|#downstream:{d},upstream:{u},pipe:{p},le:1\n")
@@ -72,45 +68,45 @@ impl DogStatsdSlotSkeleton {
 }
 
 #[derive(Clone)]
-pub struct DogStatsdTemplate {
-    pub conn_total_head: Box<[u8]>,
-    pub conn_active_head: Box<[u8]>,
-    pub conn_rejected_head: Box<[u8]>,
-    pub tls_handshakes_total_head: Box<[u8]>,
-    pub tls_handshake_errors_head: Box<[u8]>,
-    pub h2_rst_stream_total_head: Box<[u8]>,
-    pub config_reloads_total_head: Box<[u8]>,
-    pub config_reload_errors_head: Box<[u8]>,
+pub(super) struct DogStatsdTemplate {
+    conn_total_head: Box<[u8]>,
+    conn_active_head: Box<[u8]>,
+    conn_rejected_head: Box<[u8]>,
+    tls_handshakes_total_head: Box<[u8]>,
+    tls_handshake_errors_head: Box<[u8]>,
+    h2_rst_stream_total_head: Box<[u8]>,
+    config_reloads_total_head: Box<[u8]>,
+    config_reload_errors_head: Box<[u8]>,
 
-    pub pool_containers_total_head: Box<[u8]>,
-    pub pool_conn_idle_head: Box<[u8]>,
-    pub pool_conn_leased_head: Box<[u8]>,
-    pub pool_conn_multiplexed_head: Box<[u8]>,
-    pub pool_mux_active_streams_head: Box<[u8]>,
-    pub pool_lease_hits_total_head: Box<[u8]>,
-    pub pool_lease_misses_total_head: Box<[u8]>,
-    pub pool_lease_timeouts_total_head: Box<[u8]>,
-    pub pool_lease_releases_total_head: Box<[u8]>,
-    pub pool_conn_created_total_head: Box<[u8]>,
+    pool_containers_total_head: Box<[u8]>,
+    pool_conn_idle_head: Box<[u8]>,
+    pool_conn_leased_head: Box<[u8]>,
+    pool_conn_multiplexed_head: Box<[u8]>,
+    pool_mux_active_streams_head: Box<[u8]>,
+    pool_lease_hits_total_head: Box<[u8]>,
+    pool_lease_misses_total_head: Box<[u8]>,
+    pool_lease_timeouts_total_head: Box<[u8]>,
+    pool_lease_releases_total_head: Box<[u8]>,
+    pool_conn_created_total_head: Box<[u8]>,
 
-    pub pool_evictions_head: Box<[u8]>,
-    pub eviction_idle_tail: Box<[u8]>,
-    pub eviction_lifetime_tail: Box<[u8]>,
-    pub eviction_goaway_tail: Box<[u8]>,
-    pub eviction_unhealthy_tail: Box<[u8]>,
-    pub eviction_capacity_tail: Box<[u8]>,
+    pool_evictions_head: Box<[u8]>,
+    eviction_idle_tail: Box<[u8]>,
+    eviction_lifetime_tail: Box<[u8]>,
+    eviction_goaway_tail: Box<[u8]>,
+    eviction_unhealthy_tail: Box<[u8]>,
+    eviction_capacity_tail: Box<[u8]>,
 
-    pub requests_head: Box<[u8]>,
-    pub streams_head: Box<[u8]>,
-    pub bytes_rx_head: Box<[u8]>,
-    pub bytes_tx_head: Box<[u8]>,
-    pub duration_head: Box<[u8]>,
+    requests_head: Box<[u8]>,
+    streams_head: Box<[u8]>,
+    bytes_rx_head: Box<[u8]>,
+    bytes_tx_head: Box<[u8]>,
+    duration_head: Box<[u8]>,
 
-    pub slots: Box<[DogStatsdSlotSkeleton; 64]>,
+    slots: Box<[DogStatsdSlotSkeleton; 64]>,
 }
 
 impl DogStatsdTemplate {
-    pub fn new(prefix: &str) -> Self {
+    pub(super) fn new(prefix: &str) -> Self {
         let pfx = prefix.trim();
 
         let mut slots_vec = Vec::with_capacity(PipeKind::COUNT);
@@ -207,7 +203,7 @@ impl DogStatsdTemplate {
     }
 
     #[inline(always)]
-    pub fn format_with_writer<F: FnMut(&[u8])>(
+    pub(super) fn format_with_writer<F: FnMut(&[u8])>(
         &self,
         snapshot: &MetricsSnapshot,
         writer: &mut StatsdBatchWriter<'_, F>,
@@ -359,8 +355,8 @@ impl DogStatsdTemplate {
                 p.active_streams,
                 &slot.active_streams_tail,
             );
-            writer.append_metric_u64(&self.bytes_rx_head, p.bytes_rx, &slot.bytes_rx_tail);
-            writer.append_metric_u64(&self.bytes_tx_head, p.bytes_tx, &slot.bytes_tx_tail);
+            writer.append_metric_u64(&self.bytes_rx_head, p.bytes_rx, &slot.bytes_tail);
+            writer.append_metric_u64(&self.bytes_tx_head, p.bytes_tx, &slot.bytes_tail);
 
             writer.append_metric_u64(&self.duration_head, p.duration_le_1ms, &slot.dur_1ms_tail);
             writer.append_metric_u64(&self.duration_head, p.duration_le_5ms, &slot.dur_5ms_tail);
@@ -382,18 +378,5 @@ impl DogStatsdTemplate {
                 &slot.dur_inf_tail,
             );
         }
-    }
-
-    pub fn format<F: FnMut(&[u8])>(
-        &self,
-        snapshot: &MetricsSnapshot,
-        packet_buf: &mut Vec<u8>,
-        max_packet_size: usize,
-        on_packet: F,
-    ) -> (usize, usize) {
-        let mut writer = StatsdBatchWriter::new(packet_buf, max_packet_size, on_packet);
-        self.format_with_writer(snapshot, &mut writer);
-        writer.flush();
-        (writer.packets_emitted(), writer.metrics_emitted())
     }
 }

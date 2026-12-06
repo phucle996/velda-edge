@@ -1,3 +1,3 @@
-pub mod template;
+mod template;
 
-pub use template::OtlpTraceJsonEnvelope;
+pub(super) use template::OtlpTraceJsonEnvelope;

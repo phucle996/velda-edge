@@ -26,7 +26,7 @@ const JSON_UA_FAMILY: &[u8] = b"\",\"user_agent_family\":\"";
 const JSON_UA_OS: &[u8] = b"\",\"user_agent_os\":\"";
 const JSON_SUFFIX: &[u8] = b"\"}\n";
 
-pub fn prebake_bulk_action_line(op_type: EsBulkOpType, index: &str) -> Vec<u8> {
+pub(super) fn prebake_bulk_action_line(op_type: EsBulkOpType, index: &str) -> Vec<u8> {
     let op = match op_type {
         EsBulkOpType::Create => "create",
         EsBulkOpType::Index => "index",
@@ -34,10 +34,12 @@ pub fn prebake_bulk_action_line(op_type: EsBulkOpType, index: &str) -> Vec<u8> {
     format!("{{\"{op}\":{{\"_index\":\"{index}\"}}}}\n").into_bytes()
 }
 
+// SAFETY: Caller must ensure ptr has at least s.len() * 6 writable bytes.
 #[inline]
 unsafe fn write_json_escaped_ptr(ptr: *mut u8, s: &[u8]) -> usize {
     let mut p = ptr;
     for &b in s {
+        // SAFETY: Each input byte writes at most 6 bytes within the caller-reserved region.
         unsafe {
             match b {
                 b'"' | b'\\' => {
@@ -62,7 +64,7 @@ unsafe fn write_json_escaped_ptr(ptr: *mut u8, s: &[u8]) -> usize {
 }
 
 #[inline(never)]
-pub fn format_bulk_ndjson(
+pub(super) fn format_bulk_ndjson(
     batches: &[TelemetryBatch],
     prebaked_action: &[u8],
     out: &mut Vec<u8>,
@@ -76,6 +78,7 @@ pub fn format_bulk_ndjson(
         for (idx, rec) in recs.iter().enumerate() {
             #[cfg(target_arch = "x86_64")]
             if idx + 4 < recs.len() {
+                // SAFETY: idx + 4 < recs.len() guarantees the element exists; _mm_prefetch is hint-only.
                 unsafe {
                     use core::arch::x86_64::*;
                     let next_rec =
@@ -90,6 +93,7 @@ pub fn format_bulk_ndjson(
             serialized_count += 1;
             out.reserve(prebaked_action.len() + MAX_ROW_BYTES);
 
+            // SAFETY: out has prebaked_action.len() + MAX_ROW_BYTES spare capacity, exceeding the maximum bulk entry size.
             unsafe {
                 let base_ptr = out.as_mut_ptr();
                 let mut ptr = base_ptr.add(out.len());
@@ -210,7 +214,7 @@ mod tests {
     use velda_core::{HttpMethod, InternalStatus, PipeKind, UaFamily, UaOs};
 
     #[test]
-    fn test_bulk_ndjson_formatting() {
+    fn encode_bulk_ndjson() {
         let mut rec = TelemetryRecord::zeroed();
         rec.ingress_time_nanos = 1_732_011_000_123_456_789;
         rec.request_id = 42;

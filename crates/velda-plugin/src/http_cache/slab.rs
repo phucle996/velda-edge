@@ -52,12 +52,15 @@ pub(crate) struct SlabArena {
     slab_generations: Box<[AtomicU32]>,
 }
 
+// SAFETY: `base` owns an immutable-to-readers heap buffer whose slab reuse is synchronized
+// by `slab_readers`/`slab_generations` atomics and `SlabPool`'s external mutex.
 unsafe impl Send for SlabArena {}
+// SAFETY: Shared references only read pinned spans guarded by `slab_readers > 0`.
 unsafe impl Sync for SlabArena {}
 
 impl Drop for SlabArena {
     fn drop(&mut self) {
-        // Safety: `base` was created via `Box::into_raw` from a boxed slice of length `total_bytes`.
+        // SAFETY: `base` was created via `Box::into_raw` from a boxed slice of length `total_bytes`.
         unsafe {
             let slice_ptr =
                 std::ptr::slice_from_raw_parts_mut(self.base.as_ptr(), self.total_bytes);
@@ -121,7 +124,7 @@ impl SlabArena {
             return None;
         }
 
-        // Safety: `end <= self.total_bytes`, generation matches, and `readers > 0` blocks recycling.
+        // SAFETY: `end <= self.total_bytes`, generation matches, and `readers > 0` blocks recycling.
         let ptr = unsafe { NonNull::new_unchecked(self.base.as_ptr().add(start)) };
         Some(Bytes::from_owner(SlabLease {
             arena: Arc::clone(self),
@@ -139,13 +142,16 @@ struct SlabLease {
     len: usize,
 }
 
+// SAFETY: `SlabLease` holds an `Arc<SlabArena>` and a reader pin (`slab_readers > 0`),
+// guaranteeing `ptr..ptr+len` remains immutable and live across threads until drop.
 unsafe impl Send for SlabLease {}
+// SAFETY: Shared access exposes only `&[u8]` over the pinned immutable span.
 unsafe impl Sync for SlabLease {}
 
 impl AsRef<[u8]> for SlabLease {
     #[inline(always)]
     fn as_ref(&self) -> &[u8] {
-        // Safety: `ptr..ptr+len` is immutable and valid for the lifetime of this pinned lease.
+        // SAFETY: `ptr..ptr+len` is immutable and valid for the lifetime of this pinned lease.
         unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
     }
 }
@@ -389,7 +395,8 @@ impl SlabPool {
             meta.generation
         };
 
-        // Safety: `[packed_pos .. packed_pos + len]` lies inside `buf_id`'s exclusive bump-down
+        // SAFETY: `[packed_pos .. packed_pos + len]` lies inside `buf_id`'s exclusive bump-down
+        // region (`packed_pos + len <= arena.total_bytes`) and is disjoint from `src`.
         unsafe {
             let dst = self.arena.base.as_ptr().add(packed_pos as usize);
             stream_payload_to_dram(dst, src.as_ptr(), src.len());

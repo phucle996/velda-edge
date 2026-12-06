@@ -1,7 +1,7 @@
 pub mod config;
 pub mod local;
 pub mod plugin;
-pub mod providers;
+pub(crate) mod providers;
 pub mod scanner;
 pub mod validation;
 

@@ -6,41 +6,41 @@ use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU64, Ordering};
 
 use crate::post_response::openai_token_quota::scanner::TokenUsage;
 
-pub const PAGE_SIZE: usize = 4096;
-pub const MAX_PROBE: usize = 8;
-pub const MAX_CONSUMER_KEY_LEN: usize = 62;
+const PAGE_SIZE: usize = 4096;
+const MAX_PROBE: usize = 8;
+pub(crate) const MAX_CONSUMER_KEY_LEN: usize = 62;
 
-pub const FLAG_EXHAUSTED: u8 = 1 << 0;
-pub const FLAG_NEEDS_REFILL: u8 = 1 << 1;
+pub(crate) const FLAG_EXHAUSTED: u8 = 1 << 0;
+pub(crate) const FLAG_NEEDS_REFILL: u8 = 1 << 1;
 
 #[derive(Clone, Copy)]
-pub struct Fnv1aHasher {
+pub(crate) struct Fnv1aHasher {
     state: u64,
 }
 
 impl Fnv1aHasher {
     #[inline(always)]
-    pub const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             state: 0xcbf2_9ce4_8422_2325,
         }
     }
 
     #[inline(always)]
-    pub fn write_byte(&mut self, b: u8) {
+    pub(crate) fn write_byte(&mut self, b: u8) {
         self.state ^= b as u64;
         self.state = self.state.wrapping_mul(0x0100_0000_01b3);
     }
 
     #[inline(always)]
-    pub fn write_bytes(&mut self, bytes: &[u8]) {
+    pub(crate) fn write_bytes(&mut self, bytes: &[u8]) {
         for &b in bytes {
             self.write_byte(b);
         }
     }
 
     #[inline(always)]
-    pub const fn finish_non_zero(self) -> u64 {
+    pub(crate) const fn finish_non_zero(self) -> u64 {
         if self.state == 0 { 1 } else { self.state }
     }
 }
@@ -53,24 +53,26 @@ impl Default for Fnv1aHasher {
 }
 
 #[inline(always)]
-pub fn fnv1a_64(bytes: &[u8]) -> u64 {
+pub(crate) fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut h = Fnv1aHasher::new();
     h.write_bytes(bytes);
     h.finish_non_zero()
 }
 
-pub struct ContiguousPageRegion<T> {
+struct ContiguousPageRegion<T> {
     ptr: NonNull<u8>,
     byte_size: usize,
     cap: usize,
     _marker: PhantomData<T>,
 }
 
+// SAFETY: `ContiguousPageRegion<T>` owns its heap allocation exclusively; transferring ownership across threads is safe when `T: Send`.
 unsafe impl<T: Send> Send for ContiguousPageRegion<T> {}
+// SAFETY: Shared references only expose `&[T]`; concurrent shared access is safe when `T: Sync`.
 unsafe impl<T: Sync> Sync for ContiguousPageRegion<T> {}
 
 impl<T> ContiguousPageRegion<T> {
-    pub fn with_min_elements(min_elems: usize) -> Self {
+    fn with_min_elements(min_elems: usize) -> Self {
         assert!(size_of::<T>() > 0);
         assert!(align_of::<T>() <= PAGE_SIZE);
 
@@ -83,7 +85,7 @@ impl<T> ContiguousPageRegion<T> {
 
         let layout = Layout::from_size_align(byte_size, PAGE_SIZE)
             .expect("Invalid ContiguousPageRegion layout");
-        // Safety: `byte_size > 0` and `PAGE_SIZE` is a valid power-of-two alignment.
+        // SAFETY: `byte_size > 0` and `PAGE_SIZE` is a valid power-of-two alignment.
         let raw_ptr = unsafe { alloc_zeroed(layout) };
         let ptr = match NonNull::new(raw_ptr) {
             Some(p) => p,
@@ -99,14 +101,9 @@ impl<T> ContiguousPageRegion<T> {
     }
 
     #[inline(always)]
-    pub fn as_slice(&self) -> &[T] {
-        // Safety: `ptr` is `4096`-byte aligned, zero-initialized, and valid for `cap` elements.
+    fn as_slice(&self) -> &[T] {
+        // SAFETY: `ptr` is `PAGE_SIZE`-aligned, zero-initialized, and valid for `cap` elements of `T`.
         unsafe { std::slice::from_raw_parts(self.ptr.as_ptr().cast::<T>(), self.cap) }
-    }
-
-    #[inline(always)]
-    pub fn byte_size(&self) -> usize {
-        self.byte_size
     }
 }
 
@@ -114,42 +111,41 @@ impl<T> Drop for ContiguousPageRegion<T> {
     fn drop(&mut self) {
         let layout = Layout::from_size_align(self.byte_size, PAGE_SIZE)
             .expect("Invalid ContiguousPageRegion layout on drop");
-        // Safety: allocated with identical `layout` in `with_min_elements`.
+        // SAFETY: `ptr` was allocated with identical `layout` in `with_min_elements`.
         unsafe { dealloc(self.ptr.as_ptr(), layout) };
     }
 }
 
 #[repr(C, align(64))]
-pub struct UsageSlot {
-    pub consumer_hash: AtomicU64,
-    pub local_remaining: AtomicI64,
-    pub pending_delta: AtomicU64,
-    pub prompt_tokens: AtomicU64,
-    pub completion_tokens: AtomicU64,
-    pub total_tokens: AtomicU64,
-    pub cached_tokens: AtomicU64,
-    pub last_access_sec: AtomicU64,
+pub(crate) struct UsageSlot {
+    pub(crate) consumer_hash: AtomicU64,
+    pub(crate) local_remaining: AtomicI64,
+    pub(crate) pending_delta: AtomicU64,
+    pub(crate) prompt_tokens: AtomicU64,
+    pub(crate) completion_tokens: AtomicU64,
+    pub(crate) total_tokens: AtomicU64,
+    pub(crate) cached_tokens: AtomicU64,
+    pub(crate) last_access_sec: AtomicU64,
 
-    pub key_len: AtomicU8,
-    pub flags: AtomicU8,
-    pub key_bytes: [AtomicU8; MAX_CONSUMER_KEY_LEN],
+    pub(crate) key_len: AtomicU8,
+    pub(crate) flags: AtomicU8,
+    pub(crate) key_bytes: [AtomicU8; MAX_CONSUMER_KEY_LEN],
 }
 
 const _: () = assert!(size_of::<UsageSlot>() == 128);
 const _: () = assert!(align_of::<UsageSlot>() == 64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RecordOutcome {
-    pub local_remaining: i64,
-    pub needs_refill: bool,
-    pub exhausted: bool,
+pub(crate) struct RecordOutcome {
+    pub(crate) needs_refill: bool,
+    pub(crate) exhausted: bool,
 }
 
 pub struct SharedUsageArena {
     region: ContiguousPageRegion<UsageSlot>,
     slot_mask: usize,
-    pub initial_local_quota: i64,
-    pub refill_watermark: i64,
+    initial_local_quota: i64,
+    pub(crate) refill_watermark: i64,
 }
 
 impl SharedUsageArena {
@@ -165,7 +161,7 @@ impl SharedUsageArena {
     }
 
     #[inline(always)]
-    pub fn slots(&self) -> &[UsageSlot] {
+    pub(crate) fn slots(&self) -> &[UsageSlot] {
         self.region.as_slice()
     }
 
@@ -179,7 +175,7 @@ impl SharedUsageArena {
     }
 
     #[inline]
-    pub fn record(
+    pub(crate) fn record(
         &self,
         consumer_hash: u64,
         consumer_key: &[u8],
@@ -194,7 +190,7 @@ impl SharedUsageArena {
 
         for step in 0..MAX_PROBE {
             let idx = (base + step) & self.slot_mask;
-            // Safety: `idx = (base + step) & self.slot_mask < slots <= slice.len()`.
+            // SAFETY: `idx = (base + step) & self.slot_mask < slots <= slice.len()`.
             let slot = unsafe { slice.get_unchecked(idx) };
             let cur = slot.consumer_hash.load(Ordering::Relaxed);
 
@@ -230,7 +226,7 @@ impl SharedUsageArena {
             }
         }
 
-        // Safety: `victim_idx` was bounded by `& self.slot_mask`.
+        // SAFETY: `victim_idx` is bounded by `& self.slot_mask < slots <= slice.len()`.
         let slot = unsafe { slice.get_unchecked(victim_idx) };
         slot.consumer_hash.store(consumer_hash, Ordering::Relaxed);
         Self::write_cold_key(slot, consumer_key);
@@ -252,7 +248,6 @@ impl SharedUsageArena {
         slot.flags.store(FLAG_NEEDS_REFILL, Ordering::Relaxed);
 
         RecordOutcome {
-            local_remaining: rem,
             needs_refill: rem <= self.refill_watermark,
             exhausted: rem <= 0,
         }
@@ -288,13 +283,13 @@ impl SharedUsageArena {
         let exhausted = new_rem <= 0 && (slot.flags.load(Ordering::Relaxed) & FLAG_EXHAUSTED) != 0;
 
         RecordOutcome {
-            local_remaining: new_rem,
             needs_refill,
             exhausted,
         }
     }
 
-    pub fn read_consumer(&self, consumer_id: &str) -> Option<(u64, u64, u64, u64, i64)> {
+    #[cfg(test)]
+    pub(crate) fn read_consumer(&self, consumer_id: &str) -> Option<(u64, u64, u64, u64, i64)> {
         let hash = fnv1a_64(consumer_id.as_bytes());
         let slice = self.region.as_slice();
         let base = (hash as usize) & self.slot_mask;
@@ -319,16 +314,14 @@ impl SharedUsageArena {
         None
     }
 
-    pub fn read_slot_key<'a>(slot: &UsageSlot, out: &'a mut [u8; MAX_CONSUMER_KEY_LEN]) -> &'a str {
+    pub(crate) fn read_slot_key<'a>(
+        slot: &UsageSlot,
+        out: &'a mut [u8; MAX_CONSUMER_KEY_LEN],
+    ) -> &'a str {
         let len = (slot.key_len.load(Ordering::Acquire) as usize).min(MAX_CONSUMER_KEY_LEN);
         for (i, dst) in out[..len].iter_mut().enumerate() {
             *dst = slot.key_bytes[i].load(Ordering::Relaxed);
         }
         std::str::from_utf8(&out[..len]).unwrap_or("anonymous")
-    }
-
-    #[inline(always)]
-    pub fn byte_size(&self) -> usize {
-        self.region.byte_size()
     }
 }

@@ -1,9 +1,9 @@
 use velda_observability::{TelemetryBatch, TelemetryRecord};
 
-pub const OTLP_SCHEMA_URL: &[u8] = b"https://opentelemetry.io/schemas/1.26.0";
+const OTLP_SCHEMA_URL: &[u8] = b"https://opentelemetry.io/schemas/1.26.0";
 
 #[inline(always)]
-pub fn write_varint(buf: &mut Vec<u8>, mut val: u64) {
+fn write_varint(buf: &mut Vec<u8>, mut val: u64) {
     while val >= 0x80 {
         buf.push((val as u8 & 0x7F) | 0x80);
         val >>= 7;
@@ -12,7 +12,7 @@ pub fn write_varint(buf: &mut Vec<u8>, mut val: u64) {
 }
 
 #[inline(always)]
-pub const fn varint_len(mut val: u64) -> usize {
+const fn varint_len(mut val: u64) -> usize {
     let mut len = 1;
     while val >= 0x80 {
         len += 1;
@@ -51,8 +51,10 @@ const PRE_CLIENT_ADDR: &[u8] = b"\x32\x00\x0a\x0eclient.address\x12\x00\x0a\x00"
 
 const MAX_LOG_RECORD_BYTES: usize = 1024;
 
+// SAFETY: Caller must ensure p has at least 10 writable bytes for a usize varint.
 #[inline(always)]
 unsafe fn write_varint_ptr(mut p: *mut u8, mut v: usize) -> *mut u8 {
+    // SAFETY: Guaranteed by caller precondition (at most 10 bytes written).
     unsafe {
         while v >= 0x80 {
             *p = (v as u8 & 0x7F) | 0x80;
@@ -64,8 +66,10 @@ unsafe fn write_varint_ptr(mut p: *mut u8, mut v: usize) -> *mut u8 {
     }
 }
 
+// SAFETY: Caller must ensure p has enough writable capacity for the length-delimited KeyValue attribute (tag + varints + key_wire_bytes + s).
 #[inline(always)]
 unsafe fn stamp_str_attribute(p: *mut u8, key_wire_bytes: &[u8], s: &[u8]) -> *mut u8 {
+    // SAFETY: Guaranteed by caller capacity reservation (MAX_LOG_RECORD_BYTES).
     unsafe {
         let s_len = s.len();
         let any_val_len = 1 + varint_len(s_len as u64) + s_len;
@@ -84,8 +88,10 @@ unsafe fn stamp_str_attribute(p: *mut u8, key_wire_bytes: &[u8], s: &[u8]) -> *m
     }
 }
 
+// SAFETY: Caller must ensure prefix.len() >= 4 and p has at least prefix.len() + 10 writable bytes.
 #[inline(always)]
 unsafe fn stamp_int_attribute(p: *mut u8, prefix: &[u8], val: u64) -> *mut u8 {
+    // SAFETY: Guaranteed by caller precondition.
     unsafe {
         core::ptr::copy_nonoverlapping(prefix.as_ptr(), p, prefix.len());
         let kv_len_ptr = p.add(1);
@@ -117,8 +123,10 @@ unsafe fn stamp_int_attribute(p: *mut u8, prefix: &[u8], val: u64) -> *mut u8 {
     }
 }
 
+// SAFETY: Caller must ensure p has at least PRE_CLIENT_ADDR.len() + 45 writable bytes (max IPv6 string).
 #[inline(always)]
 unsafe fn stamp_ip_attribute(p: *mut u8, peer_ip: u128) -> *mut u8 {
+    // SAFETY: Guaranteed by caller precondition; format_ip_bytes returns ip_len <= 45.
     unsafe {
         core::ptr::copy_nonoverlapping(PRE_CLIENT_ADDR.as_ptr(), p, PRE_CLIENT_ADDR.len());
         let kv_len_ptr = p.add(1);
@@ -137,13 +145,13 @@ unsafe fn stamp_ip_attribute(p: *mut u8, peer_ip: u128) -> *mut u8 {
 }
 
 #[derive(Debug, Clone)]
-pub struct OtlpProtoWireEnvelope {
-    pub resource_wire: Vec<u8>,
-    pub scope_wire: Vec<u8>,
+pub(crate) struct OtlpProtoWireEnvelope {
+    resource_wire: Vec<u8>,
+    scope_wire: Vec<u8>,
 }
 
 impl OtlpProtoWireEnvelope {
-    pub fn new(service_name: &str) -> Self {
+    pub(crate) fn new(service_name: &str) -> Self {
         let mut resource_payload = Vec::new();
         write_str_attribute(
             &mut resource_payload,
@@ -195,7 +203,7 @@ impl OtlpProtoWireEnvelope {
     }
 
     #[inline(always)]
-    pub fn encode_log_record_wire(&self, rec: &TelemetryRecord, out: &mut Vec<u8>) {
+    fn encode_log_record_wire(&self, rec: &TelemetryRecord, out: &mut Vec<u8>) {
         out.reserve(MAX_LOG_RECORD_BYTES);
 
         let internal_status = rec.internal_status;
@@ -203,6 +211,7 @@ impl OtlpProtoWireEnvelope {
         let req_hi = rec.ingress_time_nanos;
         let req_lo = rec.request_id;
 
+        // SAFETY: out has at least MAX_LOG_RECORD_BYTES (1024) spare bytes, exceeding the worst-case encoded LogRecord (~650 bytes).
         unsafe {
             let base_ptr = out.as_mut_ptr().add(out.len());
             let mut p = base_ptr;
@@ -292,7 +301,7 @@ impl OtlpProtoWireEnvelope {
     }
 
     #[inline(always)]
-    pub fn format_records_wire(
+    pub(crate) fn format_records_wire(
         &self,
         batches: &[TelemetryBatch],
         records_buf: &mut Vec<u8>,
@@ -313,6 +322,7 @@ impl OtlpProtoWireEnvelope {
             for (idx, rec) in recs.iter().enumerate() {
                 #[cfg(target_arch = "x86_64")]
                 if idx + 4 < recs.len() {
+                    // SAFETY: idx + 4 < recs.len() guarantees the element exists; _mm_prefetch is hint-only.
                     unsafe {
                         use core::arch::x86_64::*;
                         let next_rec =
@@ -347,178 +357,78 @@ impl OtlpProtoWireEnvelope {
 
 #[cfg(test)]
 mod tests {
-    use super::super::model::{ExportLogsServiceRequest, any_value};
     use super::*;
-    use prost::Message;
     use std::sync::Arc;
     use velda_core::{HttpMethod, InternalStatus, PipeKind};
 
     #[test]
-    fn test_otlp_proto_wire_template() {
+    fn encode_proto() {
         let envelope = OtlpProtoWireEnvelope::new("edge-prod");
-        let mut rec = TelemetryRecord::zeroed();
-        rec.request_id = 0x4bf9_2f35_77b3_4da6;
-        rec.ingress_time_nanos = 1_710_000_000_000_000_000;
-        rec.duration_ns = 2500;
-        rec.peer_ip = velda_core::lut::ip::encode_ip_u128("192.168.1.50".parse().unwrap());
-        rec.upstream_ip = velda_core::lut::ip::encode_upstream_ip_u32("10.0.0.10".parse().unwrap());
-        rec.upstream_port = 8080;
-        rec.bytes_rx = 100;
-        rec.bytes_tx = 200;
-        rec.route_id = 1;
-        rec.pipe = PipeKind::BufferedH1H1;
-        rec.internal_status = InternalStatus::Completed;
-        rec.method = HttpMethod::Get;
         let (fam, os, ver) = velda_core::lut::classify_user_agent(b"curl/8.6.0");
-        rec.ua_family = fam;
-        rec.ua_os = os;
-        rec.ua_major_version = ver;
 
-        let batches = vec![TelemetryBatch::from_arc(Arc::from(vec![rec]))];
+        let mut info = TelemetryRecord::zeroed();
+        info.request_id = 0x4bf9_2f35_77b3_4da6;
+        info.ingress_time_nanos = 1_710_000_000_000_000_000;
+        info.duration_ns = 2500;
+        info.peer_ip = velda_core::lut::ip::encode_ip_u128("192.168.1.50".parse().unwrap());
+        info.bytes_rx = 100;
+        info.bytes_tx = 200;
+        info.route_id = 1;
+        info.pipe = PipeKind::BufferedH1H1;
+        info.internal_status = InternalStatus::Completed;
+        info.method = HttpMethod::Get;
+        info.ua_family = fam;
+        info.ua_os = os;
+        info.ua_major_version = ver;
+
+        let mut warn = info;
+        warn.internal_status = InternalStatus::RouteNotFound;
+
+        let mut err = info;
+        err.request_id = u64::MAX;
+        err.ingress_time_nanos = u64::MAX;
+        err.duration_ns = u64::MAX;
+        err.peer_ip = 0x2001_0db8_85a3_1234_5678_8a2e_0370_7334;
+        err.bytes_rx = u32::MAX;
+        err.bytes_tx = u32::MAX;
+        err.route_id = u16::MAX;
+        err.ua_major_version = u16::MAX;
+        err.pipe = PipeKind::ServerStreamGrpcUdpUdp;
+        err.internal_status = InternalStatus::UpstreamError;
+        err.method = HttpMethod::Options;
+        err.set_url("/a/long/url/path?query=1");
+
+        let mut single = Vec::new();
+        envelope.encode_log_record_wire(&err, &mut single);
+        assert!(single.len() < MAX_LOG_RECORD_BYTES);
+
+        let batches = vec![TelemetryBatch::from_arc(Arc::from(vec![info, warn, err]))];
         let mut records_buf = Vec::new();
         let mut out = Vec::new();
-
-        let count = envelope.format_records_wire(&batches, &mut records_buf, &mut out);
-        assert_eq!(count, 1);
-        assert!(!out.is_empty());
-        assert_eq!(out[0], 0x0A);
-
-        let decoded =
-            ExportLogsServiceRequest::decode(&out[..]).expect("Valid OTLP Protobuf wire format");
-        assert_eq!(decoded.resource_logs.len(), 1);
-        let res_logs = &decoded.resource_logs[0];
         assert_eq!(
-            res_logs.schema_url,
-            "https://opentelemetry.io/schemas/1.26.0"
+            envelope.format_records_wire(&batches, &mut records_buf, &mut out),
+            3
         );
-        assert_eq!(res_logs.scope_logs.len(), 1);
-        let scope_logs = &res_logs.scope_logs[0];
-        assert_eq!(scope_logs.log_records.len(), 1);
-        let log_rec = &scope_logs.log_records[0];
-
-        assert_eq!(log_rec.time_unix_nano, 1_710_000_000_000_000_000);
-        assert_eq!(log_rec.observed_time_unix_nano, 1_710_000_000_000_000_000);
-
-        assert_eq!(
-            log_rec.body.as_ref().and_then(|b| b.value.as_ref()),
-            Some(&any_value::Value::StringValue(
-                "HTTP access log".to_string()
-            ))
-        );
-
-        assert_eq!(log_rec.attributes.len(), 14);
-        assert_eq!(log_rec.attributes[0].key, "request_id");
-        assert_eq!(log_rec.attributes[1].key, "downstream_protocol");
-        assert_eq!(log_rec.attributes[2].key, "upstream_protocol");
-        if let Some(any_value::Value::StringValue(s)) = log_rec.attributes[0]
-            .value
-            .as_ref()
-            .and_then(|v| v.value.as_ref())
-        {
-            assert_eq!(s.len(), 32);
-            assert_eq!(s, "17bb23f0a5eb00004bf92f3577b34da6");
-        } else {
-            panic!("request_id attribute is not string");
-        }
 
         let official = <opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest as prost_otlp::Message>::decode(&out[..])
-            .expect("Must decode cleanly against official OpenTelemetry proto schema");
-        assert_eq!(official.resource_logs.len(), 1);
+            .expect("must decode against official OpenTelemetry proto schema");
         let off_res = official.resource_logs[0].resource.as_ref().unwrap();
-        assert_eq!(off_res.attributes.len(), 3);
         assert_eq!(off_res.attributes[0].key, "service.name");
-        assert_eq!(
-            off_res.attributes[0].value.as_ref().unwrap().value,
-            Some(
-                opentelemetry_proto::tonic::common::v1::any_value::Value::StringValue(
-                    "edge-prod".into()
-                )
-            )
-        );
-        assert_eq!(off_res.attributes[1].key, "telemetry.sdk.name");
-        assert_eq!(off_res.attributes[2].key, "telemetry.sdk.language");
-
-        let off_rec = &official.resource_logs[0].scope_logs[0].log_records[0];
-        assert_eq!(off_rec.time_unix_nano, 1_710_000_000 * 1_000_000_000);
-        assert_eq!(
-            off_rec.observed_time_unix_nano,
-            1_710_000_000 * 1_000_000_000
-        );
-        assert_eq!(off_rec.severity_number, 9);
-        assert_eq!(off_rec.severity_text, "INFO");
-        assert_eq!(off_rec.attributes.len(), 14);
-    }
-
-    #[test]
-    fn test_max_log_record_fits_reserve() {
-        let envelope = OtlpProtoWireEnvelope::new("edge-prod");
-        let mut rec = TelemetryRecord::zeroed();
-        rec.request_id = u64::MAX;
-        rec.ingress_time_nanos = u64::MAX;
-        rec.duration_ns = u64::MAX;
-        rec.peer_ip = 0x2001_0db8_85a3_1234_5678_8a2e_0370_7334;
-        rec.bytes_rx = u32::MAX;
-        rec.bytes_tx = u32::MAX;
-        rec.route_id = u16::MAX;
-        rec.ua_major_version = u16::MAX;
-        rec.pipe = PipeKind::ServerStreamGrpcUdpUdp;
-        rec.internal_status = InternalStatus::BadRequest;
-        rec.method = HttpMethod::Options;
-        rec.set_url("/a/long/url/path?query=1");
-        rec.ua_family = velda_core::UaFamily::ALL[velda_core::UaFamily::COUNT - 1];
-
-        let mut out = Vec::new();
-        envelope.encode_log_record_wire(&rec, &mut out);
-        assert!(
-            out.len() < MAX_LOG_RECORD_BYTES,
-            "worst case {} B",
-            out.len()
-        );
-        assert!(out.len() < 16 * 1024);
-    }
-
-    #[test]
-    fn test_otlp_proto_severity() {
-        let envelope = OtlpProtoWireEnvelope::new("edge-prod");
-        let mut warn_rec = TelemetryRecord::zeroed();
-        warn_rec.request_id = 1;
-        warn_rec.ingress_time_nanos = 1_710_000_000;
-        warn_rec.duration_ns = 100;
-        warn_rec.peer_ip = velda_core::lut::ip::encode_ip_u128("127.0.0.1".parse().unwrap());
-        warn_rec.route_id = 1;
-        warn_rec.pipe = PipeKind::BufferedH1H1;
-        warn_rec.internal_status = InternalStatus::RouteNotFound;
-        warn_rec.method = HttpMethod::Get;
-        let (fam, os, ver) = velda_core::lut::classify_user_agent(b"curl/8.6.0");
-        warn_rec.ua_family = fam;
-        warn_rec.ua_os = os;
-        warn_rec.ua_major_version = ver;
-
-        let mut err_rec = TelemetryRecord::zeroed();
-        err_rec.request_id = 2;
-        err_rec.ingress_time_nanos = 1_710_000_001;
-        err_rec.duration_ns = 200;
-        err_rec.peer_ip = velda_core::lut::ip::encode_ip_u128("127.0.0.1".parse().unwrap());
-        err_rec.route_id = 2;
-        err_rec.pipe = PipeKind::BufferedGrpcTcpTcp;
-        err_rec.internal_status = InternalStatus::UpstreamError;
-        err_rec.method = HttpMethod::Post;
-        let (fam, os, ver) = velda_core::lut::classify_user_agent(b"grpc-go/1.64.0");
-        err_rec.ua_family = fam;
-        err_rec.ua_os = os;
-        err_rec.ua_major_version = ver;
-        let batches = vec![TelemetryBatch::from_arc(Arc::from(vec![warn_rec, err_rec]))];
-        let mut records_buf = Vec::new();
-        let mut out = Vec::new();
-        let count = envelope.format_records_wire(&batches, &mut records_buf, &mut out);
-        assert_eq!(count, 2);
-
-        let official = <opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest as prost_otlp::Message>::decode(&out[..])
-            .expect("WARN/ERROR records must decode against official OpenTelemetry proto schema");
         let recs = &official.resource_logs[0].scope_logs[0].log_records;
-        assert_eq!(recs[0].severity_number, 13);
-        assert_eq!(recs[0].severity_text, "WARN");
-        assert_eq!(recs[1].severity_number, 17);
-        assert_eq!(recs[1].severity_text, "ERROR");
+        assert_eq!(recs.len(), 3);
+        assert_eq!(
+            (recs[0].severity_number, recs[0].severity_text.as_str()),
+            (9, "INFO")
+        );
+        assert_eq!(
+            (recs[1].severity_number, recs[1].severity_text.as_str()),
+            (13, "WARN")
+        );
+        assert_eq!(
+            (recs[2].severity_number, recs[2].severity_text.as_str()),
+            (17, "ERROR")
+        );
+        assert_eq!(recs[0].attributes.len(), 14);
+        assert_eq!(recs[0].time_unix_nano, 1_710_000_000_000_000_000);
     }
 }

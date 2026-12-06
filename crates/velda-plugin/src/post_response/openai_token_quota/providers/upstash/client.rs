@@ -229,7 +229,7 @@ mod tests {
     use crate::post_response::openai_token_quota::scanner::TokenUsage;
 
     #[tokio::test]
-    async fn test_upstash_quota_decrby_and_compensating_incrby_refund() {
+    async fn flush_upstash() {
         init_clock();
         let arena = Arc::new(SharedUsageArena::new(64, 0, 10));
         let usage = TokenUsage {

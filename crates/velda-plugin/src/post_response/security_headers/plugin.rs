@@ -9,9 +9,7 @@ use crate::post_response::PostResponsePlugin;
 #[derive(Debug, Clone)]
 #[repr(align(64))]
 pub struct SecurityHeadersPlugin {
-    pub id: String,
-    pub config: SecurityHeadersConfig,
-    pub op_mask: u16,
+    id: String,
     headers_len: u8,
     headers: [CompiledHeader; MAX_SECURITY_HEADERS],
 }
@@ -22,12 +20,10 @@ impl SecurityHeadersPlugin {
     }
 
     pub fn with_config(id: impl Into<String>, config: SecurityHeadersConfig) -> Self {
-        let (op_mask, headers_len, headers) = config.compile_headers();
+        let (headers_len, headers) = config.compile_headers();
 
         Self {
             id: id.into(),
-            config,
-            op_mask,
             headers_len,
             headers,
         }
@@ -77,11 +73,6 @@ impl SecurityHeadersPlugin {
         };
 
         Ok(Self::with_config(&config.id, sec_config))
-    }
-
-    #[inline(always)]
-    pub fn compiled_headers(&self) -> &[CompiledHeader] {
-        self.headers.get(..self.headers_len as usize).unwrap_or(&[])
     }
 }
 

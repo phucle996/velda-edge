@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::PluginError;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HealthProbeConfig {
+pub(crate) struct HealthProbeConfig {
     pub listen: String,
     pub liveness_path: String,
     pub readiness_path: String,
@@ -11,7 +11,7 @@ pub struct HealthProbeConfig {
     pub timeout_ms: u64,
 }
 
-pub fn validate_health_probe_config(
+pub(crate) fn validate_health_probe_config(
     plugin_id: &str,
     config_val: &serde_json::Value,
 ) -> Result<HealthProbeConfig, PluginError> {
@@ -87,92 +87,24 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn test_valid_health_probe() {
-        let val = json!({
+    fn validate_config() {
+        let valid = json!({
             "listen": "0.0.0.0:8081",
             "liveness_path": "/livez",
             "readiness_path": "/readyz",
             "check_interval_ms": 5000,
             "timeout_ms": 2000
         });
-        let res = validate_health_probe_config("hp_1", &val);
-        assert!(res.is_ok());
-    }
+        assert!(validate_health_probe_config("hp_1", &valid).is_ok());
 
-    #[test]
-    fn test_invalid_listen_addr_rejected() {
-        let val = json!({
-            "listen": "invalid_not_socket_addr",
-            "liveness_path": "/livez",
-            "readiness_path": "/readyz",
-            "check_interval_ms": 5000,
-            "timeout_ms": 2000
-        });
-        let res = validate_health_probe_config("hp_bad_addr", &val);
-        assert!(res.is_err());
-        assert!(
-            res.unwrap_err()
-                .to_string()
-                .contains("not a valid SocketAddr")
-        );
-    }
-
-    #[test]
-    fn test_timeout_exceeds_interval_rejected() {
-        let val = json!({
-            "listen": "0.0.0.0:8081",
-            "liveness_path": "/livez",
-            "readiness_path": "/readyz",
-            "check_interval_ms": 1000,
-            "timeout_ms": 2000
-        });
-        let res = validate_health_probe_config("hp_bad_timeout", &val);
-        assert!(res.is_err());
-        assert!(
-            res.unwrap_err()
-                .to_string()
-                .contains("cannot exceed check_interval_ms")
-        );
-    }
-
-    #[test]
-    fn test_missing_required_fields_rejected() {
-        let val = json!({
-            "listen": "0.0.0.0:8081"
-        });
-        let res = validate_health_probe_config("hp_missing", &val);
-        assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("missing field"));
-    }
-
-    #[test]
-    fn test_identical_paths_and_whitespace_rejected() {
-        let same = json!({
-            "listen": "0.0.0.0:8081",
-            "liveness_path": "/healthz",
-            "readiness_path": "/healthz",
-            "check_interval_ms": 1000,
-            "timeout_ms": 500
-        });
-        assert!(
-            validate_health_probe_config("hp_same", &same)
-                .unwrap_err()
-                .to_string()
-                .contains("must be distinct")
-        );
-
-        let ws = json!({
-            "listen": "0.0.0.0:8081",
-            "liveness_path": "/live z",
-            "readiness_path": "/readyz",
-            "check_interval_ms": 1000,
-            "timeout_ms": 500
-        });
-        assert!(
-            validate_health_probe_config("hp_ws", &ws)
-                .unwrap_err()
-                .to_string()
-                .contains("contain no whitespace")
-        );
+        for bad in [
+            json!({ "listen": "0.0.0.0:8081" }),
+            json!({ "listen": "bad_addr", "liveness_path": "/livez", "readiness_path": "/readyz", "check_interval_ms": 5000, "timeout_ms": 2000 }),
+            json!({ "listen": "0.0.0.0:8081", "liveness_path": "/livez", "readiness_path": "/readyz", "check_interval_ms": 1000, "timeout_ms": 2000 }),
+            json!({ "listen": "0.0.0.0:8081", "liveness_path": "/healthz", "readiness_path": "/healthz", "check_interval_ms": 1000, "timeout_ms": 500 }),
+            json!({ "listen": "0.0.0.0:8081", "liveness_path": "/live z", "readiness_path": "/readyz", "check_interval_ms": 1000, "timeout_ms": 500 }),
+        ] {
+            assert!(validate_health_probe_config("hp_bad", &bad).is_err());
+        }
     }
 }

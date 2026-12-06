@@ -230,19 +230,19 @@ mod tests {
     }
 
     #[test]
-    fn test_https_redirect_passes_when_already_https() {
-        let plugin = HttpsRedirectPlugin::new("https-redir", 308, 443).unwrap();
-
-        let mut req_hdr = make_req("/login?next=/home", Some("example.com"), Some("https"));
-        assert!(matches!(plugin.on_request(&mut req_hdr), Action::Continue));
-
-        let mut req_uri = make_req("https://example.com/api", None, None);
-        assert!(matches!(plugin.on_request(&mut req_uri), Action::Continue));
-    }
-
-    #[test]
-    fn test_https_redirect_upgrades_http_to_https_308_and_301() {
+    fn redirect_http() {
         let plugin_308 = HttpsRedirectPlugin::new("redir-308", 308, 443).unwrap();
+        let mut req_hdr = make_req("/login?next=/home", Some("example.com"), Some("https"));
+        assert!(matches!(
+            plugin_308.on_request(&mut req_hdr),
+            Action::Continue
+        ));
+        let mut req_uri = make_req("https://example.com/api", None, None);
+        assert!(matches!(
+            plugin_308.on_request(&mut req_uri),
+            Action::Continue
+        ));
+
         let mut req = make_req(
             "/v1/users?active=true",
             Some("api.example.com:80"),
@@ -257,7 +257,7 @@ mod tests {
                 );
                 assert_eq!(resp.headers.get(CONTENT_LENGTH).unwrap(), "0");
             }
-            other => panic!("Expected Action::Respond, got {other:?}"),
+            other => panic!("expected Respond, got {other:?}"),
         }
 
         let plugin_301 = HttpsRedirectPlugin::new("redir-301", 301, 8443).unwrap();
@@ -270,24 +270,30 @@ mod tests {
                     "https://[2001:db8::1]:8443/status"
                 );
             }
-            other => panic!("Expected Action::Respond, got {other:?}"),
+            other => panic!("expected Respond, got {other:?}"),
         }
+
+        let mut no_host = make_req("/health", None, Some("http"));
+        assert!(matches!(
+            plugin_308.on_request(&mut no_host),
+            Action::Status(InternalStatus::BadRequest)
+        ));
     }
 
     #[test]
-    fn test_https_redirect_rejects_missing_host_and_invalid_config() {
-        let plugin = HttpsRedirectPlugin::new("redir", 308, 443).unwrap();
-        let mut req = make_req("/health", None, Some("http"));
-        assert!(matches!(
-            plugin.on_request(&mut req),
-            Action::Status(InternalStatus::BadRequest)
-        ));
-
+    fn from_config() {
         let bad_cfg = PluginConfig {
-            id: "https_redirect".to_string(),
-            kind: "https_redirect".to_string(),
+            id: "https_redirect".into(),
+            kind: "https_redirect".into(),
             config: json!({ "status_code": 302 }),
         };
         assert!(HttpsRedirectPlugin::from_config(&bad_cfg).is_err());
+
+        let ok_cfg = PluginConfig {
+            id: "https_redirect".into(),
+            kind: "https_redirect".into(),
+            config: json!({ "status_code": 301, "https_port": 8443 }),
+        };
+        assert!(HttpsRedirectPlugin::from_config(&ok_cfg).is_ok());
     }
 }

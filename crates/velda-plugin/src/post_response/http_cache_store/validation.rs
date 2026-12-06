@@ -111,7 +111,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn test_store_config_validation_rules_and_deny_unknown_fields() {
+    fn validate_cache_store() {
         let valid = json!({
             "zone": "api_cache",
             "cacheable_methods": ["GET", "HEAD"],

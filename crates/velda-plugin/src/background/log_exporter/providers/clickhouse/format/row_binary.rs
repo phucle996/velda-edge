@@ -3,17 +3,10 @@ use velda_observability::{TelemetryBatch, TelemetryRecord};
 
 const MAX_ROW_BYTES: usize = 512;
 
+// SAFETY: Caller must ensure ptr has at least 10 writable bytes for a usize LEB128 varint.
 #[inline(always)]
-pub fn write_leb128_varint(buf: &mut Vec<u8>, mut value: usize) {
-    while value >= 0x80 {
-        buf.push((value as u8 & 0x7F) | 0x80);
-        value >>= 7;
-    }
-    buf.push(value as u8);
-}
-
-#[inline(always)]
-pub(crate) unsafe fn write_leb128_varint_ptr(mut ptr: *mut u8, mut value: usize) -> usize {
+unsafe fn write_leb128_varint_ptr(mut ptr: *mut u8, mut value: usize) -> usize {
+    // SAFETY: Guaranteed by caller precondition (at most 10 bytes written).
     unsafe {
         let start = ptr;
         while value >= 0x80 {
@@ -27,8 +20,10 @@ pub(crate) unsafe fn write_leb128_varint_ptr(mut ptr: *mut u8, mut value: usize)
     }
 }
 
+// SAFETY: Caller must ensure s.len() < 128 and ptr has at least 1 + s.len() writable bytes.
 #[inline(always)]
-pub(crate) unsafe fn write_fixed_str_ptr(ptr: *mut u8, s: &[u8]) -> usize {
+unsafe fn write_fixed_str_ptr(ptr: *mut u8, s: &[u8]) -> usize {
+    // SAFETY: Guaranteed by caller precondition.
     unsafe {
         *ptr = s.len() as u8;
         core::ptr::copy_nonoverlapping(s.as_ptr(), ptr.add(1), s.len());
@@ -37,7 +32,7 @@ pub(crate) unsafe fn write_fixed_str_ptr(ptr: *mut u8, s: &[u8]) -> usize {
 }
 
 #[inline(never)]
-pub fn format_row_binary(batches: &[TelemetryBatch], out: &mut Vec<u8>) -> usize {
+pub(crate) fn format_row_binary(batches: &[TelemetryBatch], out: &mut Vec<u8>) -> usize {
     let total_recs: usize = batches.iter().map(|b| b.len()).sum();
     out.reserve(total_recs * 256);
     let mut serialized_count = 0;
@@ -47,6 +42,7 @@ pub fn format_row_binary(batches: &[TelemetryBatch], out: &mut Vec<u8>) -> usize
         for (idx, rec) in recs.iter().enumerate() {
             #[cfg(target_arch = "x86_64")]
             if idx + 4 < recs.len() {
+                // SAFETY: idx + 4 < recs.len() guarantees the element exists; _mm_prefetch is hint-only.
                 unsafe {
                     use core::arch::x86_64::*;
                     let next_rec =
@@ -62,6 +58,7 @@ pub fn format_row_binary(batches: &[TelemetryBatch], out: &mut Vec<u8>) -> usize
 
             out.reserve(MAX_ROW_BYTES);
 
+            // SAFETY: out has at least MAX_ROW_BYTES (512) spare capacity, exceeding the maximum binary row size.
             unsafe {
                 let base_ptr = out.as_mut_ptr();
                 let mut ptr = base_ptr.add(out.len());
@@ -148,107 +145,68 @@ mod tests {
     }
 
     #[test]
-    fn test_row_binary_serialization() {
+    fn encode_row_binary() {
         let rec = make_test_record();
         let batch = TelemetryBatch::from_arc(Arc::new([rec]));
         let mut out = Vec::new();
 
-        let count = format_row_binary(&[batch], &mut out);
-        assert_eq!(count, 1);
-        assert!(!out.is_empty());
+        assert_eq!(format_row_binary(&[batch], &mut out), 1);
+        let mut off = 0;
 
-        let mut offset = 0;
+        assert_eq!(
+            u64::from_le_bytes(out[off..off + 8].try_into().unwrap()),
+            1_732_011_000_123_456_789
+        );
+        off += 8;
+        assert_eq!(
+            u64::from_le_bytes(out[off..off + 8].try_into().unwrap()),
+            987654321
+        );
+        off += 8;
+        assert_eq!(
+            u64::from_le_bytes(out[off..off + 8].try_into().unwrap()),
+            250_000
+        );
+        off += 8;
 
-        let ts = u64::from_le_bytes(out[offset..offset + 8].try_into().unwrap());
-        assert_eq!(ts, 1_732_011_000_123_456_789);
-        offset += 8;
+        let read_str = |buf: &[u8], pos: &mut usize| -> String {
+            let len = buf[*pos] as usize;
+            *pos += 1;
+            let s = std::str::from_utf8(&buf[*pos..*pos + len])
+                .unwrap()
+                .to_string();
+            *pos += len;
+            s
+        };
 
-        let req_id = u64::from_le_bytes(out[offset..offset + 8].try_into().unwrap());
-        assert_eq!(req_id, 987654321);
-        offset += 8;
-
-        let dur = u64::from_le_bytes(out[offset..offset + 8].try_into().unwrap());
-        assert_eq!(dur, 250_000);
-        offset += 8;
-
-        let ip_len = out[offset] as usize;
-        offset += 1;
-        let peer_ip_str = std::str::from_utf8(&out[offset..offset + ip_len]).unwrap();
-        assert_eq!(peer_ip_str, "192.168.1.100");
-        offset += ip_len;
-
-        let up_ip_len = out[offset] as usize;
-        offset += 1;
-        let up_ip_str = std::str::from_utf8(&out[offset..offset + up_ip_len]).unwrap();
-        assert_eq!(up_ip_str, "10.0.0.1");
-        offset += up_ip_len;
-
-        let up_port = u16::from_le_bytes(out[offset..offset + 2].try_into().unwrap());
-        assert_eq!(up_port, 8080);
-        offset += 2;
-
-        let route = u16::from_le_bytes(out[offset..offset + 2].try_into().unwrap());
-        assert_eq!(route, 42);
-        offset += 2;
-
-        let pipe_len = out[offset] as usize;
-        offset += 1;
-        let pipe_str = std::str::from_utf8(&out[offset..offset + pipe_len]).unwrap();
-        assert_eq!(pipe_str, PipeKind::BufferedH1H1.as_str());
-        offset += pipe_len;
-
-        let meth_len = out[offset] as usize;
-        offset += 1;
-        let meth_str = std::str::from_utf8(&out[offset..offset + meth_len]).unwrap();
-        assert_eq!(meth_str, HttpMethod::Get.as_str());
-        offset += meth_len;
-
-        let url_len = out[offset] as usize;
-        offset += 1;
-        let url_str = std::str::from_utf8(&out[offset..offset + url_len]).unwrap();
-        assert_eq!(url_str, "/api/v1/orders?id=123");
-        offset += url_len;
-
-        let bytes_rx = u32::from_le_bytes(out[offset..offset + 4].try_into().unwrap());
-        assert_eq!(bytes_rx, 128);
-        offset += 4;
-        let bytes_tx = u32::from_le_bytes(out[offset..offset + 4].try_into().unwrap());
-        assert_eq!(bytes_tx, 4096);
-        offset += 4;
-
-        let comp_len = out[offset] as usize;
-        offset += 1;
-        let comp_str = std::str::from_utf8(&out[offset..offset + comp_len]).unwrap();
-        assert_eq!(comp_str, InternalStatus::Completed.as_str());
-        offset += comp_len;
-
-        let fam_len = out[offset] as usize;
-        offset += 1;
-        let fam_str = std::str::from_utf8(&out[offset..offset + fam_len]).unwrap();
-        assert_eq!(fam_str, UaFamily::Curl.as_str());
-        offset += fam_len;
-
-        let os_len = out[offset] as usize;
-        offset += 1;
-        let os_str = std::str::from_utf8(&out[offset..offset + os_len]).unwrap();
-        assert_eq!(os_str, UaOs::Linux.as_str());
-    }
-
-    #[test]
-    fn test_row_binary_full_serialization() {
-        let mut ok_rec = make_test_record();
-        ok_rec.request_id = 1;
-        ok_rec.internal_status = InternalStatus::Completed;
-
-        let mut err_rec = make_test_record();
-        err_rec.request_id = 2;
-        err_rec.internal_status = InternalStatus::UpstreamError;
-
-        let batch = TelemetryBatch::from_arc(Arc::new([ok_rec, err_rec]));
-        let mut out = Vec::new();
-
-        let count = format_row_binary(std::slice::from_ref(&batch), &mut out);
-        assert_eq!(count, 2);
-        assert!(!out.is_empty());
+        assert_eq!(read_str(&out, &mut off), "192.168.1.100");
+        assert_eq!(read_str(&out, &mut off), "10.0.0.1");
+        assert_eq!(
+            u16::from_le_bytes(out[off..off + 2].try_into().unwrap()),
+            8080
+        );
+        off += 2;
+        assert_eq!(
+            u16::from_le_bytes(out[off..off + 2].try_into().unwrap()),
+            42
+        );
+        off += 2;
+        assert_eq!(read_str(&out, &mut off), PipeKind::BufferedH1H1.as_str());
+        assert_eq!(read_str(&out, &mut off), HttpMethod::Get.as_str());
+        assert_eq!(read_str(&out, &mut off), "/api/v1/orders?id=123");
+        assert_eq!(
+            u32::from_le_bytes(out[off..off + 4].try_into().unwrap()),
+            128
+        );
+        off += 4;
+        assert_eq!(
+            u32::from_le_bytes(out[off..off + 4].try_into().unwrap()),
+            4096
+        );
+        off += 4;
+        assert_eq!(read_str(&out, &mut off), InternalStatus::Completed.as_str());
+        assert_eq!(read_str(&out, &mut off), UaFamily::Curl.as_str());
+        assert_eq!(read_str(&out, &mut off), UaOs::Linux.as_str());
+        assert_eq!(off, out.len());
     }
 }

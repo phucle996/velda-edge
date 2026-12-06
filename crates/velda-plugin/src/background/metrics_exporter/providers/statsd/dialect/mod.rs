@@ -1,11 +1,11 @@
-pub mod dogstatsd;
-pub mod standard;
+mod dogstatsd;
+mod standard;
 
 use std::cell::RefCell;
 use std::str::FromStr;
 
-pub use dogstatsd::DogStatsdTemplate;
-pub use standard::StandardTemplate;
+use dogstatsd::DogStatsdTemplate;
+use standard::StandardTemplate;
 use velda_observability::MetricsSnapshot;
 
 use velda_core::lut::decimal::{
@@ -13,7 +13,7 @@ use velda_core::lut::decimal::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StatsdDialect {
+pub(crate) enum StatsdDialect {
     DogStatsd,
     Standard,
 }
@@ -32,7 +32,7 @@ impl FromStr for StatsdDialect {
     }
 }
 
-pub struct StatsdBatchWriter<'a, F: FnMut(&[u8])> {
+struct StatsdBatchWriter<'a, F: FnMut(&[u8])> {
     packet_buffer: &'a mut Vec<u8>,
     max_packet_size: usize,
     on_packet: F,
@@ -41,7 +41,7 @@ pub struct StatsdBatchWriter<'a, F: FnMut(&[u8])> {
 }
 
 impl<'a, F: FnMut(&[u8])> StatsdBatchWriter<'a, F> {
-    pub fn new(packet_buffer: &'a mut Vec<u8>, max_packet_size: usize, on_packet: F) -> Self {
+    fn new(packet_buffer: &'a mut Vec<u8>, max_packet_size: usize, on_packet: F) -> Self {
         packet_buffer.clear();
         Self {
             packet_buffer,
@@ -53,20 +53,7 @@ impl<'a, F: FnMut(&[u8])> StatsdBatchWriter<'a, F> {
     }
 
     #[inline(always)]
-    pub fn append_line(&mut self, line: &[u8]) {
-        if self.packet_buffer.len() + line.len() > self.max_packet_size
-            && !self.packet_buffer.is_empty()
-        {
-            (self.on_packet)(self.packet_buffer);
-            self.packet_buffer.clear();
-            self.packets_emitted += 1;
-        }
-        self.packet_buffer.extend_from_slice(line);
-        self.metrics_emitted += 1;
-    }
-
-    #[inline(always)]
-    pub fn append_metric_u64(&mut self, head: &[u8], val: u64, tail: &[u8]) {
+    fn append_metric_u64(&mut self, head: &[u8], val: u64, tail: &[u8]) {
         if self.packet_buffer.len() + head.len() + 21 + tail.len() <= self.max_packet_size {
             self.packet_buffer.extend_from_slice(head);
             fast_write_u64(self.packet_buffer, val);
@@ -91,7 +78,7 @@ impl<'a, F: FnMut(&[u8])> StatsdBatchWriter<'a, F> {
     }
 
     #[inline(always)]
-    pub fn append_metric_i64(&mut self, head: &[u8], val: i64, tail: &[u8]) {
+    fn append_metric_i64(&mut self, head: &[u8], val: i64, tail: &[u8]) {
         if self.packet_buffer.len() + head.len() + 22 + tail.len() <= self.max_packet_size {
             self.packet_buffer.extend_from_slice(head);
             fast_write_i64(self.packet_buffer, val);
@@ -115,20 +102,12 @@ impl<'a, F: FnMut(&[u8])> StatsdBatchWriter<'a, F> {
         }
     }
 
-    pub fn flush(&mut self) {
+    fn flush(&mut self) {
         if !self.packet_buffer.is_empty() {
             (self.on_packet)(self.packet_buffer);
             self.packet_buffer.clear();
             self.packets_emitted += 1;
         }
-    }
-
-    pub fn packets_emitted(&self) -> usize {
-        self.packets_emitted
-    }
-
-    pub fn metrics_emitted(&self) -> usize {
-        self.metrics_emitted
     }
 }
 
@@ -138,7 +117,7 @@ thread_local! {
 }
 
 #[inline(never)]
-pub fn format_statsd_snapshot(
+pub(super) fn format_statsd_snapshot(
     snapshot: &MetricsSnapshot,
     prefix: &str,
     dialect: StatsdDialect,
@@ -160,7 +139,7 @@ pub fn format_statsd_snapshot(
             let mut writer = StatsdBatchWriter::new(packet_buf, max_packet_size, on_packet);
             template.format_with_writer(snapshot, &mut writer);
             writer.flush();
-            (writer.packets_emitted(), writer.metrics_emitted())
+            (writer.packets_emitted, writer.metrics_emitted)
         }),
         StatsdDialect::Standard => STANDARD_CACHE.with(|cell| {
             let mut borrowed = cell.borrow_mut();
@@ -175,7 +154,7 @@ pub fn format_statsd_snapshot(
             let mut writer = StatsdBatchWriter::new(packet_buf, max_packet_size, on_packet);
             template.format_with_writer(snapshot, &mut writer);
             writer.flush();
-            (writer.packets_emitted(), writer.metrics_emitted())
+            (writer.packets_emitted, writer.metrics_emitted)
         }),
     }
 }

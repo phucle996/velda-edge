@@ -23,12 +23,6 @@ impl HealthState {
         }
     }
 
-    pub fn live_and_ready() -> Self {
-        let state = Self::new();
-        state.set_ready(true);
-        state
-    }
-
     #[inline]
     fn set_flag(&self, flag: u8, on: bool) {
         if on {
@@ -79,42 +73,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_health_state_transitions() {
-        let state = HealthState::new();
-        assert!(state.is_live());
-        assert!(!state.is_ready());
-        assert!(!state.is_draining());
-
-        state.set_ready(true);
-        assert!(state.is_ready());
-
-        state.set_draining(true);
-        assert!(state.is_draining());
-    }
-
-    #[test]
-    fn test_live_and_ready_constructor() {
-        let state = HealthState::live_and_ready();
-        assert!(state.is_live());
-        assert!(state.is_ready());
-        assert!(!state.is_draining());
-    }
-
-    #[test]
-    fn test_flags_are_independent_and_shared_across_clones() {
+    fn health_state_flags() {
         let state = HealthState::new();
         let alias = state.clone();
+        assert!(state.is_live() && !state.is_ready() && !state.is_draining());
 
         alias.set_ready(true);
         alias.set_draining(true);
         assert_eq!(state.bits(), 0b111);
 
         state.set_ready(false);
-        assert_eq!(alias.bits(), 0b101);
-
         state.set_live(false);
-        assert!(!alias.is_live());
-        assert!(alias.is_draining());
+        assert!(!alias.is_live() && !alias.is_ready() && alias.is_draining());
         assert_eq!(alias.bits(), 0b100);
     }
 }

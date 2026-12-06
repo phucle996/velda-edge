@@ -340,34 +340,39 @@ pub fn validate_plugin_dependencies(plugins: &[PluginConfig]) -> Result<(), Plug
     let mut zone_key_headers: std::collections::HashMap<String, (&'static str, Vec<String>)> =
         std::collections::HashMap::new();
 
-    for plugin in plugins.iter() {
-        if plugin.kind == "http_cache_lookup" {
-            if let Ok(cfg) = serde_json::from_value::<
-                crate::pre_upstream::http_cache_lookup::validation::HttpCacheLookupConfig,
-            >(plugin.config.clone())
-            {
-                record_zone_policy(
-                    &cfg.zone,
-                    cfg.max_memory_mb,
-                    &cfg.key_headers,
-                    "http_cache_lookup",
-                    &mut zone_budgets,
-                    &mut zone_key_headers,
-                )?;
+    for plugin in plugins {
+        match plugin.kind.as_str() {
+            "http_cache_lookup" => {
+                if let Ok(cfg) = serde_json::from_value::<
+                    crate::pre_upstream::http_cache_lookup::validation::HttpCacheLookupConfig,
+                >(plugin.config.clone())
+                {
+                    record_zone_policy(
+                        &cfg.zone,
+                        cfg.max_memory_mb,
+                        &cfg.key_headers,
+                        "http_cache_lookup",
+                        &mut zone_budgets,
+                        &mut zone_key_headers,
+                    )?;
+                }
             }
-        } else if plugin.kind == "http_cache_store"
-            && let Ok(cfg) = serde_json::from_value::<
-                crate::post_response::http_cache_store::validation::HttpCacheStoreConfig,
-            >(plugin.config.clone())
-        {
-            record_zone_policy(
-                &cfg.zone,
-                cfg.max_memory_mb,
-                &cfg.key_headers,
-                "http_cache_store",
-                &mut zone_budgets,
-                &mut zone_key_headers,
-            )?;
+            "http_cache_store" => {
+                if let Ok(cfg) = serde_json::from_value::<
+                    crate::post_response::http_cache_store::validation::HttpCacheStoreConfig,
+                >(plugin.config.clone())
+                {
+                    record_zone_policy(
+                        &cfg.zone,
+                        cfg.max_memory_mb,
+                        &cfg.key_headers,
+                        "http_cache_store",
+                        &mut zone_budgets,
+                        &mut zone_key_headers,
+                    )?;
+                }
+            }
+            _ => {}
         }
     }
 
@@ -430,7 +435,7 @@ mod tests {
     }
 
     #[test]
-    fn test_same_zone_key_headers_parity_enforced() {
+    fn cache_zone_key_headers() {
         let matching = cache_pair(
             "api",
             vec!["X-User-ID", "X-Tenant-ID"],
@@ -448,7 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn test_bot_detection_restricted_to_http_while_ja4_allows_http_and_grpc() {
+    fn canonical_protocol_family() {
         assert_eq!(
             canonical_protocol_family_for_kind("bot_detection"),
             Some("http")

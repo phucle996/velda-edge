@@ -13,8 +13,8 @@ use crate::post_response::PostResponsePlugin;
 
 #[derive(Debug, Clone)]
 pub struct ResponseCompressionPlugin {
-    pub id: String,
-    pub config: ResponseCompressionConfig,
+    id: String,
+    config: ResponseCompressionConfig,
 }
 
 impl ResponseCompressionPlugin {

@@ -112,38 +112,36 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn test_valid_config_normalizes_headers_and_slots() {
-        let raw = json!({
-            "consumer_id_headers": [" X-Tenant-ID ", " X-User-ID "],
-            "ledger_slots": 100
-        });
-        let cfg = validate_openai_token_quota_config("openai_token_quota", &raw).unwrap();
-        assert_eq!(cfg.mode, QuotaMode::Local);
-        assert_eq!(cfg.consumer_id_headers, vec!["x-tenant-id", "x-user-id"]);
-        assert_eq!(cfg.ledger_slots, 128);
-    }
+    fn validate_config() {
+        let local = validate_openai_token_quota_config(
+            "openai_token_quota",
+            &json!({ "consumer_id_headers": [" X-Tenant-ID ", " X-User-ID "], "ledger_slots": 100 }),
+        )
+        .unwrap();
+        assert_eq!(local.mode, QuotaMode::Local);
+        assert_eq!(local.consumer_id_headers, vec!["x-tenant-id", "x-user-id"]);
+        assert_eq!(local.ledger_slots, 128);
 
-    #[test]
-    fn test_rejects_missing_or_empty_consumer_id_headers_and_invalid_distributed() {
-        let missing = json!({});
-        assert!(validate_openai_token_quota_config("ai", &missing).is_err());
+        assert!(
+            validate_openai_token_quota_config(
+                "ai",
+                &json!({
+                    "mode": "distributed",
+                    "consumer_id_headers": ["x-tenant-id", "x-user-id"],
+                    "etp_id": "redis-quota",
+                    "micro_quota_batch": 5000,
+                    "refill_watermark": 1000
+                })
+            )
+            .is_ok()
+        );
 
-        let empty = json!({ "consumer_id_headers": [] });
-        assert!(validate_openai_token_quota_config("ai", &empty).is_err());
-
-        let bad_dist = json!({
-            "mode": "distributed",
-            "consumer_id_headers": ["x-tenant-id"]
-        });
-        assert!(validate_openai_token_quota_config("ai", &bad_dist).is_err());
-
-        let valid_dist = json!({
-            "mode": "distributed",
-            "consumer_id_headers": ["x-tenant-id", "x-user-id"],
-            "etp_id": "redis-quota",
-            "micro_quota_batch": 5000,
-            "refill_watermark": 1000
-        });
-        assert!(validate_openai_token_quota_config("ai", &valid_dist).is_ok());
+        for bad in [
+            json!({}),
+            json!({ "consumer_id_headers": [] }),
+            json!({ "mode": "distributed", "consumer_id_headers": ["x-tenant-id"] }),
+        ] {
+            assert!(validate_openai_token_quota_config("ai", &bad).is_err());
+        }
     }
 }

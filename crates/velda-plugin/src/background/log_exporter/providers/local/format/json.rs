@@ -51,7 +51,11 @@ fn write_json_escaped(out: &mut Vec<u8>, s: &[u8]) {
     out.extend_from_slice(&s[start..]);
 }
 
-pub fn format_ndjson_records(batches: &[TelemetryBatch], total_recs: usize, out: &mut Vec<u8>) {
+pub(super) fn format_ndjson_records(
+    batches: &[TelemetryBatch],
+    total_recs: usize,
+    out: &mut Vec<u8>,
+) {
     out.reserve(total_recs * 320);
 
     for batch in batches {
@@ -59,6 +63,7 @@ pub fn format_ndjson_records(batches: &[TelemetryBatch], total_recs: usize, out:
         for (idx, rec) in recs.iter().enumerate() {
             #[cfg(target_arch = "x86_64")]
             if idx + 4 < recs.len() {
+                // SAFETY: idx + 4 < recs.len() guarantees the element exists; _mm_prefetch is hint-only.
                 unsafe {
                     use core::arch::x86_64::*;
                     let next_rec =

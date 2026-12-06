@@ -1,8 +1,7 @@
-pub mod plugin;
-pub mod response;
-pub mod state;
+mod plugin;
+mod response;
+mod state;
+pub(crate) mod validation;
 
 pub use plugin::{HealthProbeConfig, HealthProbePlugin};
 pub use state::HealthState;
-
-pub mod validation;

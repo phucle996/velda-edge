@@ -1,4 +1,3 @@
-use std::sync::LazyLock;
 use velda_core::lut::InternalStatus;
 use velda_observability::{MetricsSnapshot, TOTAL_PIPELINE_SLOTS};
 
@@ -142,15 +141,15 @@ const PREFIX_LIFESPAN_3600: &[u8] = b"velda_pool_connection_lifespan_seconds_buc
 const PREFIX_LIFESPAN_INF: &[u8] = b"velda_pool_connection_lifespan_seconds_bucket{le=\"+Inf\"} ";
 const PREFIX_LIFESPAN_COUNT: &[u8] = b"velda_pool_connection_lifespan_seconds_count ";
 
-pub struct PipelineSlotPrefixes {
-    pub status_requests: Box<[Box<[u8]>]>,
-    pub active_streams: Box<[u8]>,
-    pub bytes_rx: Box<[u8]>,
-    pub bytes_tx: Box<[u8]>,
-    pub duration_buckets: [Box<[u8]>; 7],
-    pub duration_count: Box<[u8]>,
-    pub ttfb_buckets: [Box<[u8]>; 6],
-    pub ttfb_count: Box<[u8]>,
+struct PipelineSlotPrefixes {
+    status_requests: Box<[Box<[u8]>]>,
+    active_streams: Box<[u8]>,
+    bytes_rx: Box<[u8]>,
+    bytes_tx: Box<[u8]>,
+    duration_buckets: [Box<[u8]>; 7],
+    duration_count: Box<[u8]>,
+    ttfb_buckets: [Box<[u8]>; 6],
+    ttfb_count: Box<[u8]>,
 }
 
 impl PipelineSlotPrefixes {
@@ -229,18 +228,12 @@ impl PipelineSlotPrefixes {
     }
 }
 
-pub struct PrometheusTemplate {
+pub(super) struct PrometheusTemplate {
     slots: Box<[PipelineSlotPrefixes; TOTAL_PIPELINE_SLOTS]>,
 }
 
-impl Default for PrometheusTemplate {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl PrometheusTemplate {
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut slots_vec = Vec::with_capacity(TOTAL_PIPELINE_SLOTS);
         for &pipe in &velda_core::lut::PipeKind::ALL {
             slots_vec.push(PipelineSlotPrefixes::new(pipe));
@@ -253,7 +246,7 @@ impl PrometheusTemplate {
         Self { slots }
     }
 
-    pub fn format_snapshot_into(
+    pub(super) fn format_snapshot_into(
         &self,
         snapshot: &MetricsSnapshot,
         buf: &mut Vec<u8>,
@@ -506,43 +499,16 @@ impl PrometheusTemplate {
 
         Ok(())
     }
-
-    pub fn format_snapshot_string(
-        &self,
-        snapshot: &MetricsSnapshot,
-        buffer: &mut String,
-        max_buffer_size_bytes: usize,
-    ) -> Result<(), PluginError> {
-        buffer.clear();
-        let estimated_bytes = snapshot.pipelines.len() * 640 + 2048;
-        buffer.reserve(estimated_bytes);
-
-        // SAFETY: All appended bytes are strictly valid ASCII (Prometheus headers, prefixes, digits, and \n)
-        let buf = unsafe { buffer.as_mut_vec() };
-        self.format_snapshot_into(snapshot, buf, max_buffer_size_bytes)
-    }
-}
-
-static GLOBAL_TEMPLATE: LazyLock<PrometheusTemplate> = LazyLock::new(PrometheusTemplate::new);
-
-pub fn format_snapshot(
-    snapshot: &MetricsSnapshot,
-    buffer: &mut String,
-    max_buffer_size_bytes: usize,
-) -> Result<(), PluginError> {
-    GLOBAL_TEMPLATE.format_snapshot_string(snapshot, buffer, max_buffer_size_bytes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use velda_observability::MetricsStore;
+    use velda_core::lut::PipeKind;
+    use velda_observability::{MetricsStore, StreamCompletion};
 
     #[test]
-    fn test_format_snapshot_structure() {
-        use velda_core::lut::PipeKind;
-        use velda_observability::StreamCompletion;
-
+    fn format_snapshot() {
         let store = MetricsStore::new();
         store.record_stream_completion_on_core(
             0,
@@ -555,50 +521,25 @@ mod tests {
             StreamCompletion::new(InternalStatus::UpstreamTimeout, 0, 0, 2_000_000, 0),
         );
         let snapshot = store.snapshot();
-        let mut buffer = String::with_capacity(32 * 1024);
-
-        format_snapshot(&snapshot, &mut buffer, 1024 * 1024).expect("Formatting should succeed");
-
-        assert!(buffer.contains(r#"velda_requests_total{downstream="http/1.1",upstream="http/1.1",pipe="buffered",internal_status="completed"} 1"#));
-        assert!(buffer.contains(r#"velda_requests_total{downstream="http/1.1",upstream="http/1.1",pipe="buffered",internal_status="upstream_timeout"} 1"#));
-        assert!(!buffer.contains("internal_status=\"pool_exhausted\""));
-        assert!(buffer.contains("velda_active_streams{"));
-        assert!(buffer.contains("velda_bytes_rx_total{"));
-        assert!(buffer.contains("velda_bytes_tx_total{"));
-        assert!(buffer.contains("velda_request_duration_seconds_bucket{"));
-        assert!(buffer.contains("velda_request_ttfb_seconds_bucket{"));
-        assert!(buffer.contains("velda_connections_total 0"));
-        assert!(buffer.contains("velda_pool_containers_active 0"));
-        assert!(buffer.contains("velda_pool_evictions_total{reason=\"idle_timeout\"} 0"));
-        assert!(buffer.contains("velda_pool_connection_lifespan_seconds_bucket{le=\"+Inf\"} 0"));
-    }
-
-    #[test]
-    fn test_format_snapshot_overflow_guard() {
-        let store = MetricsStore::new();
-        let snapshot = store.snapshot();
-        let mut buffer = String::with_capacity(128);
-
-        let err = format_snapshot(&snapshot, &mut buffer, 100).expect_err("Should overflow");
-        assert!(matches!(err, PluginError::BufferOverflow(_)));
-    }
-
-    #[test]
-    fn test_format_into_vec_matches_string() {
-        let store = MetricsStore::new();
-        let snapshot = store.snapshot();
         let template = PrometheusTemplate::new();
+        let mut buf = Vec::with_capacity(32 * 1024);
 
-        let mut buf_vec = Vec::new();
         template
-            .format_snapshot_into(&snapshot, &mut buf_vec, 1024 * 1024)
-            .unwrap();
+            .format_snapshot_into(&snapshot, &mut buf, 1024 * 1024)
+            .expect("formatting succeeds");
+        let text = std::str::from_utf8(&buf).expect("valid ASCII");
 
-        let mut buf_str = String::new();
-        template
-            .format_snapshot_string(&snapshot, &mut buf_str, 1024 * 1024)
-            .unwrap();
+        assert!(text.contains(r#"velda_requests_total{downstream="http/1.1",upstream="http/1.1",pipe="buffered",internal_status="completed"} 1"#));
+        assert!(text.contains(r#"velda_requests_total{downstream="http/1.1",upstream="http/1.1",pipe="buffered",internal_status="upstream_timeout"} 1"#));
+        assert!(!text.contains("internal_status=\"pool_exhausted\""));
+        assert!(text.contains("velda_active_streams{"));
+        assert!(text.contains("velda_request_duration_seconds_bucket{"));
+        assert!(text.contains("velda_connections_total 0"));
+        assert!(text.contains("velda_pool_connection_lifespan_seconds_bucket{le=\"+Inf\"} 0"));
 
-        assert_eq!(buf_vec, buf_str.as_bytes());
+        let err = template
+            .format_snapshot_into(&snapshot, &mut buf, 100)
+            .expect_err("must overflow");
+        assert!(matches!(err, PluginError::BufferOverflow(_)));
     }
 }

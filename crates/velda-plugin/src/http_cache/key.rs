@@ -89,7 +89,7 @@ mod tests {
     use http::HeaderValue;
 
     #[test]
-    fn test_route_id_method_and_key_headers_partitioning() {
+    fn hash_key() {
         let h_ab = compile_key_headers(&["X-Tenant-ID".into(), "X-User-ID".into()]).unwrap();
         let h_ba = compile_key_headers(&["x-user-id".into(), "x-tenant-id".into()]).unwrap();
 

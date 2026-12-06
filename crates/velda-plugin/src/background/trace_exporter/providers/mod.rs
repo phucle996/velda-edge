@@ -1,4 +1,4 @@
-pub mod otlp;
+mod otlp;
 
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ use self::otlp::OtlpTraceProvider;
 use super::config::TraceTargetConfig;
 
 #[derive(Clone)]
-pub enum EtpTraceAttachment {
+pub(super) enum EtpTraceAttachment {
     Otlp {
         etp: Arc<OtlpEtp>,
         config: TraceTargetConfig,
@@ -20,7 +20,7 @@ pub enum EtpTraceAttachment {
 }
 
 impl EtpTraceAttachment {
-    pub fn from_etp_instance(
+    pub(super) fn from_etp_instance(
         plugin_id: &str,
         cfg: &TraceTargetConfig,
         instance: &EtpInstance,
@@ -38,12 +38,12 @@ impl EtpTraceAttachment {
     }
 }
 
-pub enum TraceProvider {
+pub(super) enum TraceProvider {
     Otlp(OtlpTraceProvider),
 }
 
 impl TraceProvider {
-    pub fn from_attachment(attachment: &EtpTraceAttachment) -> Result<Self, PluginError> {
+    pub(super) fn from_attachment(attachment: &EtpTraceAttachment) -> Result<Self, PluginError> {
         match attachment {
             EtpTraceAttachment::Otlp { etp, config } => {
                 Ok(Self::Otlp(OtlpTraceProvider::new(Arc::clone(etp), config)?))
@@ -51,19 +51,19 @@ impl TraceProvider {
         }
     }
 
-    pub fn name(&self) -> &'static str {
+    pub(super) fn name(&self) -> &'static str {
         match self {
             Self::Otlp(_) => "otlp",
         }
     }
 
-    pub fn flush_interval_ms(&self) -> u64 {
+    pub(super) fn flush_interval_ms(&self) -> u64 {
         match self {
             Self::Otlp(p) => p.flush_interval_ms,
         }
     }
 
-    pub async fn flush_batches(
+    pub(super) async fn flush_batches(
         &mut self,
         batches: &[TelemetryBatch],
     ) -> Result<usize, PluginError> {

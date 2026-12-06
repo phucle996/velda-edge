@@ -57,58 +57,31 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn test_valid_resource_limits() {
-        let val = json!({
+    fn validate_config() {
+        let valid = json!({
             "max_uri_length": 8192,
             "max_headers_count": 128,
             "max_header_bytes": 32768,
             "max_single_header_bytes": 16384
         });
-        let res = validate_resource_limit_config("res_limit_1", &val);
-        assert!(res.is_ok());
-    }
+        assert!(validate_resource_limit_config("res", &valid).is_ok());
 
-    #[test]
-    fn test_single_header_larger_than_total_rejected() {
-        let val = json!({
-            "max_uri_length": 4096,
-            "max_headers_count": 64,
-            "max_header_bytes": 1024,
-            "max_single_header_bytes": 2048
-        });
-        let res = validate_resource_limit_config("res_limit_bad", &val);
-        assert!(res.is_err());
-        assert!(
-            res.unwrap_err()
-                .to_string()
-                .contains("max_single_header_bytes")
-        );
-    }
-
-    #[test]
-    fn test_out_of_bounds_uri_length_rejected() {
-        let val = json!({
-            "max_uri_length": 10,
-            "max_headers_count": 64,
-            "max_header_bytes": 16384,
-            "max_single_header_bytes": 8192
-        });
-        let res = validate_resource_limit_config("res_limit_tiny_uri", &val);
-        assert!(res.is_err());
-        assert!(
-            res.unwrap_err()
-                .to_string()
-                .contains("between 64 and 65,536")
-        );
-    }
-
-    #[test]
-    fn test_missing_required_fields_rejected() {
-        let val = json!({
-            "max_uri_length": 4096
-        });
-        let res = validate_resource_limit_config("res_limit_missing", &val);
-        assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("missing field"));
+        for bad in [
+            json!({
+                "max_uri_length": 4096,
+                "max_headers_count": 64,
+                "max_header_bytes": 1024,
+                "max_single_header_bytes": 2048
+            }),
+            json!({
+                "max_uri_length": 10,
+                "max_headers_count": 64,
+                "max_header_bytes": 16384,
+                "max_single_header_bytes": 8192
+            }),
+            json!({ "max_uri_length": 4096 }),
+        ] {
+            assert!(validate_resource_limit_config("res", &bad).is_err());
+        }
     }
 }

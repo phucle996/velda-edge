@@ -5,12 +5,11 @@ use crate::capability::{Direction, PluginCapability, SupportedProtocols};
 use crate::error::PluginError;
 use crate::task::TaskHandle;
 
-pub mod health_probe;
-pub mod log_exporter;
-pub mod metrics_exporter;
-pub mod trace_exporter;
+pub(crate) mod health_probe;
+pub(crate) mod log_exporter;
+pub(crate) mod metrics_exporter;
+pub(crate) mod trace_exporter;
 
-pub use crate::config::OutboundTlsConfig;
 pub use health_probe::{HealthProbeConfig, HealthProbePlugin, HealthState};
 pub use log_exporter::{LogExporterConfig, LogExporterPlugin};
 pub use metrics_exporter::{MetricsExporterConfig, MetricsExporterPlugin};
@@ -86,7 +85,7 @@ pub fn owns_kind(kind: &str) -> bool {
     )
 }
 
-pub fn instantiate(
+pub(crate) fn instantiate(
     config: &crate::config::PluginConfig,
 ) -> Result<Arc<dyn BackgroundPlugin>, PluginError> {
     match config.kind.as_str() {

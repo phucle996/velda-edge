@@ -4,16 +4,16 @@ use velda_core::lut::decimal::fast_write_u64;
 use velda_core::lut::ip::fast_write_ip;
 use velda_core::request_id::fast_write_hex32;
 
-pub const OTLP_SCHEMA_URL: &[u8] = b"https://opentelemetry.io/schemas/1.26.0";
+const OTLP_SCHEMA_URL: &[u8] = b"https://opentelemetry.io/schemas/1.26.0";
 
 #[derive(Debug, Clone)]
-pub struct OtlpJsonEnvelope {
-    pub prefix: Vec<u8>,
-    pub suffix: &'static [u8],
+pub(crate) struct OtlpJsonEnvelope {
+    prefix: Vec<u8>,
+    suffix: &'static [u8],
 }
 
 impl OtlpJsonEnvelope {
-    pub fn new(service_name: &str) -> Self {
+    pub(crate) fn new(service_name: &str) -> Self {
         let mut prefix = Vec::with_capacity(512);
         prefix.extend_from_slice(b"{\"resourceLogs\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"");
         prefix.extend_from_slice(service_name.as_bytes());
@@ -79,7 +79,7 @@ fn write_json_escaped(out: &mut Vec<u8>, s: &[u8]) {
     out.extend_from_slice(&s[start..]);
 }
 
-pub fn format_otlp_records_json(
+pub(crate) fn format_otlp_records_json(
     batches: &[TelemetryBatch],
     envelope: &OtlpJsonEnvelope,
     out: &mut Vec<u8>,
@@ -99,6 +99,7 @@ pub fn format_otlp_records_json(
         for (idx, rec) in recs.iter().enumerate() {
             #[cfg(target_arch = "x86_64")]
             if idx + 4 < recs.len() {
+                // SAFETY: idx + 4 < recs.len() guarantees the element exists; _mm_prefetch is hint-only.
                 unsafe {
                     use core::arch::x86_64::*;
                     let next_rec =
@@ -196,7 +197,7 @@ mod tests {
     use velda_core::{HttpMethod, InternalStatus, PipeKind};
 
     #[test]
-    fn test_otlp_json_schema() {
+    fn encode_json() {
         let envelope = OtlpJsonEnvelope::new("edge-test");
         let mut rec = TelemetryRecord::zeroed();
         rec.request_id = 0x4bf9_2f35_77b3_4da6;

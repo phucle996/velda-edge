@@ -7,10 +7,9 @@ use tokio::task::JoinSet;
 use velda_etp::EtpInstance;
 use velda_observability::{TelemetryStore, global_telemetry_store};
 
-use super::config::{EtpLogTargetConfig, LocalLogTargetConfig, LogExporterConfig, LogTargetConfig};
+use super::config::{EtpLogTargetConfig, LocalLogTargetConfig, LogTargetConfig};
 use super::providers::{EtpLogAttachment, LogProvider};
 use crate::background::BackgroundPlugin;
-use crate::capability::{Direction, PluginCapability, SupportedProtocols};
 use crate::config::PluginConfig;
 use crate::error::PluginError;
 
@@ -23,50 +22,36 @@ enum TargetSlot {
 }
 
 pub struct LogExporterPlugin {
-    pub id: String,
-    pub config: LogExporterConfig,
+    id: String,
     slots: Vec<TargetSlot>,
-    pub telemetry_store: Arc<TelemetryStore>,
-    pub shipped_records: Arc<AtomicU64>,
-    pub failed_pushes: Arc<AtomicU64>,
+    telemetry_store: Arc<TelemetryStore>,
+    shipped_records: Arc<AtomicU64>,
+    failed_pushes: Arc<AtomicU64>,
 }
 
 impl LogExporterPlugin {
-    pub fn new(id: impl Into<String>, config: LogExporterConfig) -> Result<Self, PluginError> {
-        Self::with_store(id, config, Arc::clone(global_telemetry_store()))
-    }
-
-    pub fn with_store(
-        id: impl Into<String>,
-        config: LogExporterConfig,
-        telemetry_store: Arc<TelemetryStore>,
-    ) -> Result<Self, PluginError> {
-        let slots = config
+    pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
+        let validated =
+            super::validation::validate_log_exporter_config(&config.id, &config.config)?;
+        let slots = validated
             .targets
-            .iter()
+            .into_iter()
             .map(|t| match t {
-                LogTargetConfig::Local(local) => TargetSlot::Local(local.clone()),
+                LogTargetConfig::Local(local) => TargetSlot::Local(local),
                 LogTargetConfig::Etp(etp) => TargetSlot::Etp {
-                    config: etp.clone(),
+                    config: etp,
                     attachment: OnceLock::new(),
                 },
             })
             .collect();
 
         Ok(Self {
-            id: id.into(),
-            config,
+            id: config.id.clone(),
             slots,
-            telemetry_store,
+            telemetry_store: Arc::clone(global_telemetry_store()),
             shipped_records: Arc::new(AtomicU64::new(0)),
             failed_pushes: Arc::new(AtomicU64::new(0)),
         })
-    }
-
-    pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
-        let validated =
-            super::validation::validate_log_exporter_config(&config.id, &config.config)?;
-        Self::with_store(&config.id, validated, Arc::clone(global_telemetry_store()))
     }
 }
 
@@ -78,21 +63,6 @@ impl BackgroundPlugin for LogExporterPlugin {
     #[inline(always)]
     fn task_weight(&self) -> u8 {
         80
-    }
-
-    #[inline(always)]
-    fn direction(&self) -> Direction {
-        Direction::Background
-    }
-
-    #[inline(always)]
-    fn capability(&self) -> PluginCapability {
-        PluginCapability::default()
-    }
-
-    #[inline(always)]
-    fn supported_protocols(&self) -> SupportedProtocols {
-        SupportedProtocols::empty()
     }
 
     fn etp_ids(&self) -> Vec<&str> {
@@ -148,10 +118,7 @@ impl BackgroundPlugin for LogExporterPlugin {
 }
 
 impl LogExporterPlugin {
-    pub async fn execute(
-        self: Arc<Self>,
-        shutdown: watch::Receiver<bool>,
-    ) -> Result<(), PluginError> {
+    async fn execute(self: Arc<Self>, shutdown: watch::Receiver<bool>) -> Result<(), PluginError> {
         let mut providers = Vec::with_capacity(self.slots.len());
         for slot in &self.slots {
             let provider = match slot {

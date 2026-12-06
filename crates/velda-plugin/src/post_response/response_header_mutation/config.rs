@@ -4,15 +4,15 @@ use http::header::HeaderName;
 use super::var::ResponseHeaderValueSpec;
 use crate::error::PluginError;
 
-pub const OP_REMOVE: u8 = 1 << 0;
-pub const OP_STATIC_SET: u8 = 1 << 1;
-pub const OP_STATIC_ADD: u8 = 1 << 2;
-pub const OP_STATIC_SET_IF_MISSING: u8 = 1 << 3;
-pub const OP_DYNAMIC_SET: u8 = 1 << 4;
-pub const OP_DYNAMIC_ADD: u8 = 1 << 5;
-pub const OP_DYNAMIC_SET_IF_MISSING: u8 = 1 << 6;
+pub(super) const OP_REMOVE: u8 = 1 << 0;
+pub(super) const OP_STATIC_SET: u8 = 1 << 1;
+pub(super) const OP_STATIC_ADD: u8 = 1 << 2;
+pub(super) const OP_STATIC_SET_IF_MISSING: u8 = 1 << 3;
+pub(super) const OP_DYNAMIC_SET: u8 = 1 << 4;
+pub(super) const OP_DYNAMIC_ADD: u8 = 1 << 5;
+pub(super) const OP_DYNAMIC_SET_IF_MISSING: u8 = 1 << 6;
 
-pub const OP_DYNAMIC_ANY: u8 = OP_DYNAMIC_SET | OP_DYNAMIC_ADD | OP_DYNAMIC_SET_IF_MISSING;
+pub(super) const OP_DYNAMIC_ANY: u8 = OP_DYNAMIC_SET | OP_DYNAMIC_ADD | OP_DYNAMIC_SET_IF_MISSING;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ResponseHeaderMutationConfig {

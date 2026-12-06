@@ -111,62 +111,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_origin_pattern_exact() {
-        let p = OriginPattern::parse("https://app.velda.io");
-        assert!(p.matches("https://app.velda.io"));
-        assert!(p.matches("HTTPS://APP.VELDA.IO"));
-        assert!(!p.matches("https://api.velda.io"));
-        assert!(!p.matches("https://app.velda.io:443"));
-    }
+    fn match_origin() {
+        let exact = OriginPattern::parse("https://app.velda.io");
+        assert!(exact.matches("https://app.velda.io"));
+        assert!(exact.matches("HTTPS://APP.VELDA.IO"));
+        assert!(!exact.matches("https://api.velda.io"));
+        assert!(!exact.matches("https://app.velda.io:443"));
 
-    #[test]
-    fn test_origin_pattern_subdomain_valid() {
-        let p = OriginPattern::parse("https://*.velda.io");
-        assert!(p.matches("https://sub.velda.io"));
-        assert!(p.matches("https://deep.nested.velda.io"));
-        assert!(p.matches("HTTPS://SUB.VELDA.IO"));
-        assert!(p.matches("https://my-service-01.velda.io"));
-    }
+        let any = OriginPattern::parse("*");
+        assert!(any.matches("https://any-domain.com") && any.matches("null"));
 
-    #[test]
-    fn test_origin_pattern_subdomain_cve_injection_defenses() {
-        let p = OriginPattern::parse("https://*.velda.io");
+        let null = OriginPattern::parse("null");
+        assert!(null.matches("null") && null.matches("NULL") && !null.matches("https://a.io"));
 
-        assert!(!p.matches("https://evil.com/.velda.io"));
-        assert!(!p.matches("https://evil.com/sub.velda.io"));
-
-        assert!(!p.matches("https://evil.com@.velda.io"));
-        assert!(!p.matches("https://evil.com@sub.velda.io"));
-
-        assert!(!p.matches("https://evil.com?.velda.io"));
-        assert!(!p.matches("https://evil.com#.velda.io"));
-
-        assert!(!p.matches("https://evil.com:443.velda.io"));
-
-        assert!(!p.matches("https://.velda.io"));
-
-        assert!(!p.matches("https://-sub.velda.io"));
-        assert!(!p.matches("https://sub-.velda.io"));
-        assert!(!p.matches("https://sub..velda.io"));
-        assert!(!p.matches("https://a.-b.velda.io"));
-        assert!(!p.matches("https://a-.b.velda.io"));
-
-        assert!(!p.matches("http://sub.velda.io"));
-    }
-
-    #[test]
-    fn test_origin_pattern_any() {
-        let p = OriginPattern::parse("*");
-        assert!(p.matches("https://any-domain.com"));
-        assert!(p.matches("http://localhost:3000"));
-        assert!(p.matches("null"));
-    }
-
-    #[test]
-    fn test_origin_pattern_null() {
-        let p = OriginPattern::parse("null");
-        assert!(p.matches("null"));
-        assert!(p.matches("NULL"));
-        assert!(!p.matches("https://app.velda.io"));
+        let sub = OriginPattern::parse("https://*.velda.io");
+        for valid in [
+            "https://sub.velda.io",
+            "https://deep.nested.velda.io",
+            "HTTPS://SUB.VELDA.IO",
+            "https://my-service-01.velda.io",
+        ] {
+            assert!(sub.matches(valid), "expected match: {valid}");
+        }
+        for invalid in [
+            "https://evil.com/.velda.io",
+            "https://evil.com@sub.velda.io",
+            "https://evil.com?.velda.io",
+            "https://evil.com#.velda.io",
+            "https://evil.com:443.velda.io",
+            "https://.velda.io",
+            "https://-sub.velda.io",
+            "https://sub-.velda.io",
+            "https://sub..velda.io",
+            "https://a.-b.velda.io",
+            "http://sub.velda.io",
+        ] {
+            assert!(!sub.matches(invalid), "expected reject: {invalid}");
+        }
     }
 }

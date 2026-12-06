@@ -94,47 +94,31 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn test_valid_response_compression() {
-        let val = json!({
+    fn validate_compression() {
+        let valid = json!({
             "algorithms": ["zstd", "brotli", "gzip"],
             "min_length_bytes": 256,
             "gzip_level": 1,
             "brotli_level": 2,
             "zstd_level": 1,
             "zstd_dict": null,
-            "content_types": ["text/", "application/json", "application/javascript"]
+            "content_types": ["text/", "application/json"]
         });
-        let res = validate_response_compression_config("compress_1", &val);
-        assert!(res.is_ok());
-    }
+        assert!(validate_response_compression_config("compress", &valid).is_ok());
 
-    #[test]
-    fn test_unsupported_algorithm_rejected() {
-        let val = json!({
-            "algorithms": ["snappy"],
-            "min_length_bytes": 256,
-            "gzip_level": 1,
-            "brotli_level": 2,
-            "zstd_level": 1,
-            "zstd_dict": null,
-            "content_types": ["text/"]
-        });
-        let res = validate_response_compression_config("compress_bad_alg", &val);
-        assert!(res.is_err());
-        assert!(
-            res.unwrap_err()
-                .to_string()
-                .contains("unsupported compression algorithm")
-        );
-    }
-
-    #[test]
-    fn test_missing_required_fields_rejected() {
-        let val = json!({
-            "algorithms": ["gzip"]
-        });
-        let res = validate_response_compression_config("compress_missing", &val);
-        assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("missing field"));
+        for bad in [
+            json!({
+                "algorithms": ["snappy"],
+                "min_length_bytes": 256,
+                "gzip_level": 1,
+                "brotli_level": 2,
+                "zstd_level": 1,
+                "zstd_dict": null,
+                "content_types": ["text/"]
+            }),
+            json!({ "algorithms": ["gzip"] }),
+        ] {
+            assert!(validate_response_compression_config("compress", &bad).is_err());
+        }
     }
 }

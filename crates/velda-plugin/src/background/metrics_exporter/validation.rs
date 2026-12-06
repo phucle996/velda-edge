@@ -186,7 +186,7 @@ fn validate_push_target(
     Ok(())
 }
 
-pub fn validate_metrics_exporter_config(
+pub(crate) fn validate_metrics_exporter_config(
     plugin_id: &str,
     config_val: &Value,
 ) -> Result<MetricsExporterConfig, PluginError> {
@@ -218,7 +218,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn test_validate_mixed_pull_and_push_targets() {
+    fn validate_config() {
         let raw = json!({
             "targets": [
                 {
@@ -248,20 +248,13 @@ mod tests {
 
         let cfg = validate_metrics_exporter_config("metrics_exporter", &raw).unwrap();
         assert_eq!(cfg.targets.len(), 3);
-    }
 
-    #[test]
-    fn test_reject_invalid_targets() {
-        assert!(
-            validate_metrics_exporter_config("metrics_exporter", &json!({ "targets": [] }))
-                .is_err()
-        );
-        assert!(
-            validate_metrics_exporter_config(
-                "metrics_exporter",
-                &json!({ "targets": [{ "mode": "push", "etp_id": "" }] })
-            )
-            .is_err()
-        );
+        for bad in [
+            json!({ "targets": [] }),
+            json!({ "targets": [{ "mode": "push", "etp_id": "" }] }),
+            json!({ "targets": [{ "mode": "push", "etp_id": "s", "dialect": "invalid" }] }),
+        ] {
+            assert!(validate_metrics_exporter_config("metrics_exporter", &bad).is_err());
+        }
     }
 }

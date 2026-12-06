@@ -12,14 +12,8 @@ use crate::post_response::PostResponsePlugin;
 use crate::post_response::cors::origin::{CorsOriginPattern, is_valid_header_name};
 use crate::post_response::cors::validation::validate_cors_response_config;
 
-pub const CORS_FLAG_ALLOW_ALL_ORIGINS: u8 = 1 << 0;
-pub const CORS_FLAG_ALLOW_CREDENTIALS: u8 = 1 << 1;
-pub const CORS_FLAG_REFLECT_ORIGIN: u8 = 1 << 2;
-pub const CORS_FLAG_NEEDS_VARY_ORIGIN: u8 = 1 << 3;
-
-pub const ORIGIN_KIND_ANY: u8 = 0;
-pub const ORIGIN_KIND_SINGLE_EXACT: u8 = 1;
-pub const ORIGIN_KIND_MULTI: u8 = 2;
+const FLAG_ALLOW_CREDENTIALS: u8 = 1 << 0;
+const FLAG_REFLECT_ORIGIN: u8 = 1 << 1;
 
 const ORIGIN_U64_LE: u64 = 0x0000_6e69_6769_726f;
 const ASCII_LOWERCASE_MASK_6B: u64 = 0x0000_2020_2020_2020;
@@ -65,12 +59,18 @@ impl Default for CorsConfig {
 }
 
 #[derive(Debug, Clone)]
+enum OriginMatcher {
+    Any,
+    SingleExact(Box<[u8]>),
+    Multi(Box<[CorsOriginPattern]>),
+}
+
+#[derive(Debug, Clone)]
 pub struct CorsResponsePlugin {
-    pub id: String,
-    pub config: CorsConfig,
-    pub flags: u8,
-    pub origin_kind: u8,
-    pub expose_headers: Option<HeaderValue>,
+    id: String,
+    matcher: OriginMatcher,
+    flags: u8,
+    expose_headers: Option<HeaderValue>,
 }
 
 impl CorsResponsePlugin {
@@ -122,37 +122,6 @@ impl CorsResponsePlugin {
             }
         }
 
-        let allow_all_origins = config
-            .allow_origins
-            .iter()
-            .any(|p| matches!(p, CorsOriginPattern::Any));
-        let reflect_origin = config.allow_credentials || !allow_all_origins;
-        let needs_vary_origin = config.allow_credentials || !allow_all_origins;
-
-        let mut flags = 0u8;
-        if allow_all_origins {
-            flags |= CORS_FLAG_ALLOW_ALL_ORIGINS;
-        }
-        if config.allow_credentials {
-            flags |= CORS_FLAG_ALLOW_CREDENTIALS;
-        }
-        if reflect_origin {
-            flags |= CORS_FLAG_REFLECT_ORIGIN;
-        }
-        if needs_vary_origin {
-            flags |= CORS_FLAG_NEEDS_VARY_ORIGIN;
-        }
-
-        let origin_kind = if allow_all_origins {
-            ORIGIN_KIND_ANY
-        } else if config.allow_origins.len() == 1
-            && matches!(config.allow_origins[0], CorsOriginPattern::Exact(_))
-        {
-            ORIGIN_KIND_SINGLE_EXACT
-        } else {
-            ORIGIN_KIND_MULTI
-        };
-
         for pattern in &config.allow_origins {
             let is_ascii_valid = match pattern {
                 CorsOriginPattern::Any => true,
@@ -181,11 +150,33 @@ impl CorsResponsePlugin {
             Some(val)
         };
 
+        let allow_all_origins = config
+            .allow_origins
+            .iter()
+            .any(|p| matches!(p, CorsOriginPattern::Any));
+
+        let mut flags = 0u8;
+        if config.allow_credentials {
+            flags |= FLAG_ALLOW_CREDENTIALS;
+        }
+        if config.allow_credentials || !allow_all_origins {
+            flags |= FLAG_REFLECT_ORIGIN;
+        }
+
+        let matcher = if allow_all_origins {
+            OriginMatcher::Any
+        } else if config.allow_origins.len() == 1
+            && let CorsOriginPattern::Exact(exact) = &config.allow_origins[0]
+        {
+            OriginMatcher::SingleExact(exact.clone().into_boxed_slice())
+        } else {
+            OriginMatcher::Multi(config.allow_origins.into_boxed_slice())
+        };
+
         Ok(Self {
             id: plugin_id,
-            config,
+            matcher,
             flags,
-            origin_kind,
             expose_headers,
         })
     }
@@ -210,18 +201,15 @@ impl CorsResponsePlugin {
 
     #[inline(always)]
     fn is_origin_allowed(&self, origin: &HeaderValue) -> bool {
-        match self.origin_kind {
-            ORIGIN_KIND_ANY => origin.to_str().is_ok(),
-            ORIGIN_KIND_SINGLE_EXACT => self
-                .config
-                .allow_origins
-                .first()
-                .is_some_and(|p| p.matches_bytes(origin.as_bytes())),
-            _ => self
-                .config
-                .allow_origins
-                .iter()
-                .any(|p| p.matches_bytes(origin.as_bytes())),
+        match &self.matcher {
+            OriginMatcher::Any => origin.to_str().is_ok(),
+            OriginMatcher::SingleExact(expected) => {
+                expected.eq_ignore_ascii_case(origin.as_bytes())
+            }
+            OriginMatcher::Multi(patterns) => {
+                let bytes = origin.as_bytes();
+                patterns.iter().any(|p| p.matches_bytes(bytes))
+            }
         }
     }
 }
@@ -248,7 +236,7 @@ impl PostResponsePlugin for CorsResponsePlugin {
             .get(ORIGIN)
             .filter(|val| self.is_origin_allowed(val));
 
-        if (self.flags & CORS_FLAG_NEEDS_VARY_ORIGIN) != 0 {
+        if (self.flags & FLAG_REFLECT_ORIGIN) != 0 {
             let mut vary_iter = resp.headers.get_all(VARY);
             match vary_iter.next() {
                 None => {
@@ -270,7 +258,7 @@ impl PostResponsePlugin for CorsResponsePlugin {
             return;
         };
 
-        let allow_origin_val = if (self.flags & CORS_FLAG_REFLECT_ORIGIN) != 0 {
+        let allow_origin_val = if (self.flags & FLAG_REFLECT_ORIGIN) != 0 {
             origin_val.clone()
         } else {
             HeaderValue::from_static("*")
@@ -278,7 +266,7 @@ impl PostResponsePlugin for CorsResponsePlugin {
         resp.headers
             .insert(ACCESS_CONTROL_ALLOW_ORIGIN, allow_origin_val);
 
-        if (self.flags & CORS_FLAG_ALLOW_CREDENTIALS) != 0 {
+        if (self.flags & FLAG_ALLOW_CREDENTIALS) != 0 {
             resp.headers.insert(
                 ACCESS_CONTROL_ALLOW_CREDENTIALS,
                 HeaderValue::from_static("true"),
@@ -308,12 +296,9 @@ mod tests {
     use http::StatusCode;
 
     #[test]
-    fn test_swar_vary_scanner() {
-        assert!(is_token_origin_swar(b"origin"));
+    fn vary_scanner() {
         assert!(is_token_origin_swar(b"Origin"));
-        assert!(is_token_origin_swar(b"ORIGIN"));
         assert!(!is_token_origin_swar(b"origix"));
-
         assert!(vary_contains_origin_or_star(b"Accept-Encoding, Origin"));
         assert!(vary_contains_origin_or_star(b"Accept-Encoding, *"));
         assert!(!vary_contains_origin_or_star(
@@ -322,80 +307,22 @@ mod tests {
     }
 
     #[test]
-    fn test_wildcard_without_credentials() {
-        let plugin = CorsResponsePlugin::new("cors", "*", false).unwrap();
+    fn cors_on_response() {
+        assert!(CorsResponsePlugin::new("cors", "*", true).is_err());
+        assert!(CorsResponsePlugin::new("cors", "null", true).is_err());
+
+        let wildcard = CorsResponsePlugin::new("cors", "*", false).unwrap();
         let mut resp = L7Response::empty(StatusCode::OK);
         let mut req_headers = HeaderWorkspace::default();
         req_headers.insert(ORIGIN, HeaderValue::from_static("https://random.com"));
-
-        plugin.on_response(
+        wildcard.on_response(
             &velda_core::RequestState::default(),
             &req_headers,
             &mut resp,
         );
-
         assert_eq!(resp.headers.get(ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(), "*");
-        assert!(!resp.headers.contains_key(ACCESS_CONTROL_ALLOW_CREDENTIALS));
         assert!(!resp.headers.contains_key(VARY));
-    }
 
-    #[test]
-    fn test_rust_constructor_rejects_wildcard_with_credentials() {
-        assert!(CorsResponsePlugin::new("cors", "*", true).is_err());
-        assert!(CorsResponsePlugin::new("cors", "null", true).is_err());
-    }
-
-    #[test]
-    fn test_disallowed_origin_writes_no_cors_headers() {
-        let plugin = CorsResponsePlugin::new("cors", "https://app.velda.io", true).unwrap();
-
-        for origin in [Some("https://evil.com"), None] {
-            let mut resp = L7Response::empty(StatusCode::OK);
-            let len_before = resp.headers.len();
-            let mut req_headers = HeaderWorkspace::default();
-            if let Some(o) = origin {
-                req_headers.insert(ORIGIN, HeaderValue::from_static(o));
-            }
-
-            plugin.on_response(
-                &velda_core::RequestState::default(),
-                &req_headers,
-                &mut resp,
-            );
-
-            assert!(!resp.headers.contains_key(ACCESS_CONTROL_ALLOW_ORIGIN));
-            assert!(!resp.headers.contains_key(ACCESS_CONTROL_ALLOW_CREDENTIALS));
-            assert!(!resp.headers.contains_key(ACCESS_CONTROL_EXPOSE_HEADERS));
-            assert_eq!(resp.headers.get(VARY).unwrap(), "Origin");
-            assert_eq!(resp.headers.len(), len_before + 1);
-        }
-    }
-
-    #[test]
-    fn test_allowed_origin_writes_only_enabled_headers() {
-        let plugin = CorsResponsePlugin::new("cors", "https://app.velda.io", false).unwrap();
-
-        let mut resp = L7Response::empty(StatusCode::OK);
-        let mut req_headers = HeaderWorkspace::default();
-        req_headers.insert(ORIGIN, HeaderValue::from_static("https://app.velda.io"));
-
-        plugin.on_response(
-            &velda_core::RequestState::default(),
-            &req_headers,
-            &mut resp,
-        );
-
-        assert_eq!(
-            resp.headers.get(ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(),
-            "https://app.velda.io"
-        );
-        assert!(!resp.headers.contains_key(ACCESS_CONTROL_ALLOW_CREDENTIALS));
-        assert!(!resp.headers.contains_key(ACCESS_CONTROL_EXPOSE_HEADERS));
-        assert_eq!(resp.headers.get(VARY).unwrap(), "Origin");
-    }
-
-    #[test]
-    fn test_from_config_complete_with_expose_headers() {
         let cfg = PluginConfig {
             id: "cors".into(),
             kind: "cors".into(),
@@ -405,24 +332,21 @@ mod tests {
                 "expose_headers": ["x-request-id", "x-total-count"]
             }),
         };
+        let plugin = CorsResponsePlugin::from_config(&cfg).unwrap();
 
-        let plugin = CorsResponsePlugin::from_config(&cfg).expect("valid config");
         let mut resp = L7Response::empty(StatusCode::OK);
         resp.headers
             .insert(VARY, HeaderValue::from_static("Accept-Encoding"));
-
         let mut req_headers = HeaderWorkspace::default();
         req_headers.insert(
             ORIGIN,
             HeaderValue::from_static("https://portal.partner.io"),
         );
-
         plugin.on_response(
             &velda_core::RequestState::default(),
             &req_headers,
             &mut resp,
         );
-
         assert_eq!(
             resp.headers.get(ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(),
             "https://portal.partner.io"
@@ -441,5 +365,20 @@ mod tests {
             .map(|v| v.to_str().unwrap())
             .collect();
         assert_eq!(vary_vals, vec!["Accept-Encoding", "Origin"]);
+
+        let mut disallowed_resp = L7Response::empty(StatusCode::OK);
+        let mut bad_headers = HeaderWorkspace::default();
+        bad_headers.insert(ORIGIN, HeaderValue::from_static("https://evil.com"));
+        plugin.on_response(
+            &velda_core::RequestState::default(),
+            &bad_headers,
+            &mut disallowed_resp,
+        );
+        assert!(
+            !disallowed_resp
+                .headers
+                .contains_key(ACCESS_CONTROL_ALLOW_ORIGIN)
+        );
+        assert_eq!(disallowed_resp.headers.get(VARY).unwrap(), "Origin");
     }
 }

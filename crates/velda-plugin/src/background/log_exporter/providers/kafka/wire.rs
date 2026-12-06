@@ -1,6 +1,5 @@
 use std::io::{Error, ErrorKind};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use velda_etp::EtpError;
@@ -15,29 +14,29 @@ use crate::background::log_exporter::config::{
     CompressionCodec, KafkaAckMode, KafkaLogFormat, KafkaTargetConfig, PartitionStrategy,
 };
 
-pub struct KafkaWireState {
-    pub etp: Arc<KafkaEtp>,
-    pub topic: String,
-    pub format: KafkaLogFormat,
-    pub compression: CompressionCodec,
-    pub acks: KafkaAckMode,
-    pub partition_strategy: PartitionStrategy,
-    pub request_timeout: Duration,
-    pub metadata_refresh_interval: Duration,
-    pub last_metadata_refresh: tokio::time::Instant,
-    pub correlation_id: AtomicI32,
-    pub round_robin_counter: AtomicU64,
-    pub produce_version: i16,
-    pub partitions: Vec<i32>,
-    pub prebaked_produce_prefix: Vec<u8>,
-    pub prebaked_metadata_frame: Vec<u8>,
-    pub batch_buf: Vec<u8>,
-    pub req_buf: Vec<u8>,
-    pub resp_buf: Vec<u8>,
+pub(super) struct KafkaWireState {
+    etp: Arc<KafkaEtp>,
+    topic: String,
+    format: KafkaLogFormat,
+    compression: CompressionCodec,
+    acks: KafkaAckMode,
+    partition_strategy: PartitionStrategy,
+    request_timeout: Duration,
+    metadata_refresh_interval: Duration,
+    last_metadata_refresh: tokio::time::Instant,
+    correlation_id: i32,
+    round_robin_counter: u64,
+    produce_version: i16,
+    partitions: Vec<i32>,
+    prebaked_produce_prefix: Vec<u8>,
+    prebaked_metadata_frame: Vec<u8>,
+    batch_buf: Vec<u8>,
+    req_buf: Vec<u8>,
+    resp_buf: Vec<u8>,
 }
 
 impl KafkaWireState {
-    pub fn new(etp: Arc<KafkaEtp>, cfg: &KafkaTargetConfig) -> Result<Self, PluginError> {
+    pub(super) fn new(etp: Arc<KafkaEtp>, cfg: &KafkaTargetConfig) -> Result<Self, PluginError> {
         let format = cfg.format;
         let compression = cfg.compression;
         let acks = cfg.acks;
@@ -73,8 +72,8 @@ impl KafkaWireState {
             request_timeout,
             metadata_refresh_interval,
             last_metadata_refresh,
-            correlation_id: AtomicI32::new(1),
-            round_robin_counter: AtomicU64::new(0),
+            correlation_id: 1,
+            round_robin_counter: 0,
             produce_version: protocol::API_VERSION_PRODUCE,
             partitions: Vec::new(),
             prebaked_produce_prefix,
@@ -85,8 +84,9 @@ impl KafkaWireState {
         })
     }
 
-    pub async fn refresh_metadata(&mut self) -> Result<(), PluginError> {
-        let cid = self.correlation_id.fetch_add(1, Ordering::Relaxed);
+    pub(super) async fn refresh_metadata(&mut self) -> Result<(), PluginError> {
+        let cid = self.correlation_id;
+        self.correlation_id = self.correlation_id.wrapping_add(1);
         self.req_buf.clear();
         self.req_buf
             .extend_from_slice(&self.prebaked_metadata_frame);
@@ -116,14 +116,14 @@ impl KafkaWireState {
 
         tracing::info!(
             topic = %self.topic,
-            brokers = meta.brokers.len(),
+            brokers = meta.broker_count,
             partitions = self.partitions.len(),
             "Refreshed Kafka topic partition topology"
         );
         Ok(())
     }
 
-    pub async fn produce_records(
+    pub(super) async fn produce_records(
         &mut self,
         records: &[TelemetryRecord],
     ) -> Result<usize, PluginError> {
@@ -152,7 +152,9 @@ impl KafkaWireState {
         for rec in records {
             let idx = match self.partition_strategy {
                 PartitionStrategy::RoundRobin => {
-                    (self.round_robin_counter.fetch_add(1, Ordering::Relaxed) as usize) % part_count
+                    let c = self.round_robin_counter;
+                    self.round_robin_counter = c.wrapping_add(1);
+                    (c as usize) % part_count
                 }
                 PartitionStrategy::RouteId => (rec.route_id as usize) % part_count,
                 PartitionStrategy::PeerIp => (rec.peer_ip as usize) % part_count,
@@ -162,7 +164,8 @@ impl KafkaWireState {
             }
         }
 
-        let cid = self.correlation_id.fetch_add(1, Ordering::Relaxed);
+        let cid = self.correlation_id;
+        self.correlation_id = self.correlation_id.wrapping_add(1);
         self.req_buf.clear();
         self.req_buf
             .extend_from_slice(&self.prebaked_produce_prefix);

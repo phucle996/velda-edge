@@ -16,7 +16,6 @@ pub fn scan_token_usage(body: &[u8]) -> Option<TokenUsage> {
         return None;
     }
 
-    // `core::panicking::slice_index_fail` stubs in release ASM even on truncated/malformed JSON.
     let search_window = body.get(body.len().saturating_sub(4096)..).unwrap_or(body);
 
     let mut search_slice = search_window;
@@ -162,7 +161,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_scan_unary_and_sse_single_pass() {
+    fn scan_usage() {
         let openai = br#"{"id":"1","model":"gpt-4o","usage":{"prompt_tokens":1540,"completion_tokens":320,"total_tokens":1860,"prompt_tokens_details":{"cached_tokens":1024}}}"#;
         let u = scan_token_usage(openai).unwrap();
         assert_eq!(u.prompt_tokens, 1540);

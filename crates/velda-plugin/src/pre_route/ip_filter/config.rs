@@ -132,39 +132,6 @@ impl IpNetwork {
             _ => false,
         }
     }
-
-    #[inline]
-    pub fn prefix_len(&self) -> u8 {
-        match self {
-            Self::V4 { mask, .. } => mask.count_ones() as u8,
-            Self::V6 { mask, .. } => mask.count_ones() as u8,
-        }
-    }
-
-    #[inline]
-    pub fn is_exact_ip(&self) -> bool {
-        match self {
-            Self::V4 { mask, .. } => *mask == !0u32,
-            Self::V6 { mask, .. } => *mask == !0u128,
-        }
-    }
-
-    pub fn to_canonical_string(&self) -> String {
-        match self {
-            Self::V4 { net, mask } => {
-                let (buf, len) = velda_core::lut::ip::format_ipv4_bytes(*net);
-                let ip = std::str::from_utf8(&buf[..len]).unwrap_or("0.0.0.0");
-                let prefix = mask.count_ones();
-                format!("{ip}/{prefix}")
-            }
-            Self::V6 { net, mask } => {
-                let (buf, len) = velda_core::lut::ip::format_ipv6_bytes(*net);
-                let ip = std::str::from_utf8(&buf[..len]).unwrap_or("::");
-                let prefix = mask.count_ones();
-                format!("{ip}/{prefix}")
-            }
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,7 +154,7 @@ impl Default for IpFilterConfig {
 }
 
 #[inline]
-pub const fn extract_embedded_ipv4(bits: u128, raw_str_has_dots: bool) -> Option<u32> {
+pub(super) const fn extract_embedded_ipv4(bits: u128, raw_str_has_dots: bool) -> Option<u32> {
     let upper_96 = bits >> 32;
     let lower_32 = bits as u32;
     if upper_96 == 0x0000_FFFF
@@ -207,43 +174,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_ipv4_cidr_matching() {
-        let net = IpNetwork::from_cidr("192.168.1.0/24").unwrap();
-        assert!(net.contains(velda_core::lut::ip::parse_ip_u128(b"192.168.1.1").unwrap()));
-        assert!(net.contains(velda_core::lut::ip::parse_ip_u128(b"192.168.1.254").unwrap()));
-        assert!(!net.contains(velda_core::lut::ip::parse_ip_u128(b"192.168.2.1").unwrap()));
-        assert!(!net.contains(velda_core::lut::ip::parse_ip_u128(b"10.0.0.1").unwrap()));
+    fn match_cidr() {
+        let v4 = IpNetwork::from_cidr("192.168.1.0/24").unwrap();
+        assert!(v4.contains(velda_core::lut::ip::parse_ip_u128(b"192.168.1.1").unwrap()));
+        assert!(!v4.contains(velda_core::lut::ip::parse_ip_u128(b"192.168.2.1").unwrap()));
+        assert!(v4.contains_parsed(ParsedIp::V4(0xC0A8_0101)));
+        assert!(!v4.contains_parsed(ParsedIp::V4(0xC0A8_0201)));
 
-        assert!(net.contains_parsed(ParsedIp::V4(0xC0A8_0101)));
-        assert!(!net.contains_parsed(ParsedIp::V4(0xC0A8_0201)));
-    }
+        let v6 = IpNetwork::from_cidr("2001:db8::/32").unwrap();
+        assert!(v6.contains(velda_core::lut::ip::parse_ip_u128(b"2001:db8:1234::1").unwrap()));
+        assert!(!v6.contains(velda_core::lut::ip::parse_ip_u128(b"2001:db9::1").unwrap()));
+        assert!(!v6.contains(1));
 
-    #[test]
-    fn test_ipv6_cidr_matching() {
-        let net = IpNetwork::from_cidr("2001:db8::/32").unwrap();
-        assert!(net.contains(velda_core::lut::ip::parse_ip_u128(b"2001:db8:1234::1").unwrap()));
-        assert!(
-            net.contains(velda_core::lut::ip::parse_ip_u128(b"2001:db8:ffff:ffff::1").unwrap())
-        );
-        assert!(!net.contains(velda_core::lut::ip::parse_ip_u128(b"2001:db9::1").unwrap()));
-        assert!(!net.contains(1));
-    }
-
-    #[test]
-    fn test_ipv4_mapped_and_translated_ipv6_matching() {
-        let net = IpNetwork::from_cidr("192.168.1.0/24").unwrap();
-        assert!(net.contains(velda_core::lut::ip::parse_ip_u128(b"::ffff:192.168.1.50").unwrap()));
-        assert!(
-            net.contains(velda_core::lut::ip::parse_ip_u128(b"::ffff:0:192.168.1.50").unwrap())
-        );
-        assert!(
-            net.contains(velda_core::lut::ip::parse_ip_u128(b"64:ff9b::192.168.1.50").unwrap())
-        );
-
-        let net_from_mapped = IpNetwork::from_cidr("::ffff:192.168.1.0/120").unwrap();
-        assert!(
-            net_from_mapped.contains(velda_core::lut::ip::parse_ip_u128(b"192.168.1.50").unwrap())
-        );
-        assert_eq!(net_from_mapped, net);
+        for mapped in [
+            b"::ffff:192.168.1.50".as_slice(),
+            b"::ffff:0:192.168.1.50".as_slice(),
+            b"64:ff9b::192.168.1.50".as_slice(),
+        ] {
+            assert!(v4.contains(velda_core::lut::ip::parse_ip_u128(mapped).unwrap()));
+        }
+        assert_eq!(IpNetwork::from_cidr("::ffff:192.168.1.0/120").unwrap(), v4);
     }
 }

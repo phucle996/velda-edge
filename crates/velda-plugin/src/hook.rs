@@ -93,7 +93,7 @@ mod tests {
     use crate::task::create_task_handle;
 
     #[tokio::test]
-    async fn test_shadow_hook_dispatch() {
+    async fn shadow_dispatch() {
         let handle = create_task_handle(tokio::runtime::Handle::current(), 16);
         set_core_shadow_handle(handle);
 

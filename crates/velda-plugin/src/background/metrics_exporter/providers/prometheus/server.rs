@@ -18,13 +18,13 @@ use super::template::PrometheusTemplate;
 use crate::error::PluginError;
 use velda_core::lut::decimal::fast_write_u64_slice;
 
-pub struct BufferPool {
+struct BufferPool {
     pool: std::sync::Mutex<Vec<Vec<u8>>>,
     initial_capacity: usize,
 }
 
 impl BufferPool {
-    pub fn new(capacity_count: usize, buffer_bytes: usize) -> Self {
+    fn new(capacity_count: usize, buffer_bytes: usize) -> Self {
         let pool = (0..capacity_count)
             .map(|_| Vec::with_capacity(buffer_bytes))
             .collect();
@@ -34,7 +34,7 @@ impl BufferPool {
         }
     }
 
-    pub fn acquire(&self) -> PooledBuffer<'_> {
+    fn acquire(&self) -> PooledBuffer<'_> {
         let mut guard = self.pool.lock().unwrap();
         let buf = guard
             .pop()
@@ -46,7 +46,7 @@ impl BufferPool {
     }
 }
 
-pub struct PooledBuffer<'a> {
+struct PooledBuffer<'a> {
     buf: Option<Vec<u8>>,
     pool: &'a BufferPool,
 }
@@ -126,7 +126,7 @@ impl AsyncWrite for ExporterStream {
     }
 }
 
-pub struct PrometheusExporter {
+pub(crate) struct PrometheusExporter {
     config: PrometheusPullConfig,
     metrics: Arc<MetricsStore>,
     tls_acceptor: Option<TlsAcceptor>,
@@ -137,7 +137,7 @@ pub struct PrometheusExporter {
 }
 
 impl PrometheusExporter {
-    pub fn new(
+    pub(crate) fn new(
         config: PrometheusPullConfig,
         metrics: Arc<MetricsStore>,
     ) -> Result<Self, PluginError> {
@@ -217,7 +217,7 @@ impl PrometheusExporter {
         })
     }
 
-    pub async fn run_server(
+    pub(crate) async fn run_server(
         self: Arc<Self>,
         mut shutdown_rx: watch::Receiver<bool>,
     ) -> Result<(), PluginError> {
@@ -265,7 +265,6 @@ impl PrometheusExporter {
                         }
                     };
 
-                    // Acquire concurrency permit BEFORE spawning task or performing TLS handshake.
                     let permit = match self.concurrency_limiter.clone().try_acquire_owned() {
                         Ok(permit) => permit,
                         Err(_) => {
@@ -301,10 +300,6 @@ impl PrometheusExporter {
 
         velda_sock::socket::global_socket_manager().release_shadow_tcp(&socket_key);
         Ok(())
-    }
-
-    pub async fn run(self, shutdown_rx: watch::Receiver<bool>) -> Result<(), PluginError> {
-        Arc::new(self).run_server(shutdown_rx).await
     }
 
     async fn handle_connection(&self, tcp_stream: TcpStream) -> Result<(), PluginError> {
@@ -442,11 +437,8 @@ impl PrometheusExporter {
         }
 
         if path == self.config.path {
-            // Acquire lock-free point-in-time snapshot
             let snapshot = self.metrics.snapshot();
             let max_buffer_bytes = self.config.scrape.max_buffer_size_kb * 1024;
-
-            // Acquire zero-allocation pooled scratch buffer
             let mut body_buf = self.buffer_pool.acquire();
 
             match self

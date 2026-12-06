@@ -17,7 +17,11 @@ const TEXT_INTERNAL_STATUS: &[u8] = b"\" internal_status=";
 const TEXT_BYTES_RX: &[u8] = b" bytes_rx=";
 const CLF_PREFIX: &[u8] = b" - - [";
 
-pub fn format_text_records(batches: &[TelemetryBatch], total_recs: usize, out: &mut Vec<u8>) {
+pub(super) fn format_text_records(
+    batches: &[TelemetryBatch],
+    total_recs: usize,
+    out: &mut Vec<u8>,
+) {
     out.reserve(total_recs * 340);
 
     for batch in batches {
@@ -25,6 +29,7 @@ pub fn format_text_records(batches: &[TelemetryBatch], total_recs: usize, out: &
         for (idx, rec) in recs.iter().enumerate() {
             #[cfg(target_arch = "x86_64")]
             if idx + 4 < recs.len() {
+                // SAFETY: idx + 4 < recs.len() guarantees the element exists; _mm_prefetch is hint-only.
                 unsafe {
                     use core::arch::x86_64::*;
                     let next_rec =
@@ -84,7 +89,7 @@ pub fn format_text_records(batches: &[TelemetryBatch], total_recs: usize, out: &
     }
 }
 
-pub fn format_clf_records(batches: &[TelemetryBatch], total_recs: usize, out: &mut Vec<u8>) {
+pub(super) fn format_clf_records(batches: &[TelemetryBatch], total_recs: usize, out: &mut Vec<u8>) {
     out.reserve(total_recs * 160);
 
     for batch in batches {
@@ -92,6 +97,7 @@ pub fn format_clf_records(batches: &[TelemetryBatch], total_recs: usize, out: &m
         for (idx, rec) in recs.iter().enumerate() {
             #[cfg(target_arch = "x86_64")]
             if idx + 4 < recs.len() {
+                // SAFETY: idx + 4 < recs.len() guarantees the element exists; _mm_prefetch is hint-only.
                 unsafe {
                     use core::arch::x86_64::*;
                     let next_rec =

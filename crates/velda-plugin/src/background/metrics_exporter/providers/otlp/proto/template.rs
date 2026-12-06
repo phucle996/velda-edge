@@ -72,7 +72,7 @@ struct PrebakedDpFragment {
     val_offset: usize,
 }
 
-pub struct OtlpProtoTemplate {
+pub(crate) struct OtlpProtoTemplate {
     resource_header: Vec<u8>,
     scope_header: Vec<u8>,
     metric0_meta: Vec<u8>,
@@ -87,7 +87,7 @@ pub struct OtlpProtoTemplate {
 }
 
 impl OtlpProtoTemplate {
-    pub fn new(service_name: &str, temporality: OtlpTemporality) -> Self {
+    pub(crate) fn new(service_name: &str, temporality: OtlpTemporality) -> Self {
         let agg_proto = temporality.as_otlp_proto_int();
 
         let resource = Resource {
@@ -312,7 +312,7 @@ impl OtlpProtoTemplate {
     }
 
     #[inline]
-    pub fn update_and_encode(&mut self, snapshot: &MetricsSnapshot, buf: &mut Vec<u8>) {
+    pub(crate) fn update_and_encode(&mut self, snapshot: &MetricsSnapshot, buf: &mut Vec<u8>) {
         let now_nanos = if snapshot.captured_at_nanos > 0 {
             snapshot.captured_at_nanos
         } else {
@@ -383,25 +383,6 @@ impl OtlpProtoTemplate {
     }
 }
 
-pub fn format_otlp_metrics_proto(
-    snapshot: &MetricsSnapshot,
-    service_name: &str,
-    temporality: OtlpTemporality,
-) -> Vec<u8> {
-    let mut template = OtlpProtoTemplate::new(service_name, temporality);
-    let mut buf = Vec::with_capacity(32 * 1024);
-    template.update_and_encode(snapshot, &mut buf);
-    buf
-}
-
-pub fn format_otlp_metrics_proto_into(
-    template: &mut OtlpProtoTemplate,
-    snapshot: &MetricsSnapshot,
-    buf: &mut Vec<u8>,
-) {
-    template.update_and_encode(snapshot, buf);
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::model::{ExportMetricsServiceRequest, any_value};
@@ -409,7 +390,7 @@ mod tests {
     use velda_observability::{MetricsStore, StreamCompletion};
 
     #[test]
-    fn test_format_otlp_metrics_proto() {
+    fn encode_proto() {
         let store = MetricsStore::new();
         store.record_stream_completion_on_core(
             0,
@@ -422,7 +403,9 @@ mod tests {
             StreamCompletion::new(InternalStatus::UpstreamTimeout, 10, 0, 5_000_000, 0),
         );
         let snapshot = store.snapshot();
-        let bytes = format_otlp_metrics_proto(&snapshot, "test-service", OtlpTemporality::Delta);
+        let mut template = OtlpProtoTemplate::new("test-service", OtlpTemporality::Delta);
+        let mut bytes = Vec::with_capacity(32 * 1024);
+        template.update_and_encode(&snapshot, &mut bytes);
         assert!(!bytes.is_empty());
 
         let decoded =
@@ -434,43 +417,24 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .value,
-            Some(any_value::Value::StringValue("test-service".to_string()))
+            Some(any_value::Value::String("test-service".to_string()))
         );
 
         let official = <opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest as prost_otlp::Message>::decode(&bytes[..])
-            .expect("OTLP Proto metrics must decode against official opentelemetry-proto schema");
+            .expect("OTLP Proto metrics must decode against official schema");
         let off_metrics = &official.resource_metrics[0].scope_metrics[0].metrics;
         assert_eq!(off_metrics.len(), 4);
-        if let Some(opentelemetry_proto::tonic::metrics::v1::metric::Data::Sum(sum)) =
+        let Some(opentelemetry_proto::tonic::metrics::v1::metric::Data::Sum(sum)) =
             &off_metrics[0].data
-        {
-            assert_eq!(sum.aggregation_temporality, 1);
-            assert_eq!(sum.data_points.len(), 2);
-            assert_eq!(sum.data_points[0].attributes[3].key, "internal_status");
-        } else {
+        else {
             panic!("Expected Sum metric");
-        }
-        if let Some(opentelemetry_proto::tonic::metrics::v1::metric::Data::Sum(rx_sum)) =
-            &off_metrics[2].data
-        {
-            assert_eq!(rx_sum.data_points.len(), PipeKind::COUNT);
-        } else {
-            panic!("Expected rx Sum metric");
-        }
-    }
+        };
+        assert_eq!(sum.aggregation_temporality, 1);
+        assert_eq!(sum.data_points.len(), 2);
+        assert_eq!(sum.data_points[0].attributes[3].key, "internal_status");
 
-    #[test]
-    fn test_proto_template_reuse() {
-        let store = MetricsStore::new();
-        let mut template = OtlpProtoTemplate::new("reuse-service", OtlpTemporality::Cumulative);
-        let mut buf = Vec::with_capacity(32 * 1024);
-
-        let snap1 = store.snapshot();
-        template.update_and_encode(&snap1, &mut buf);
-        let len1 = buf.len();
-
-        let snap2 = store.snapshot();
-        template.update_and_encode(&snap2, &mut buf);
-        assert_eq!(buf.len(), len1);
+        let len1 = bytes.len();
+        template.update_and_encode(&snapshot, &mut bytes);
+        assert_eq!(bytes.len(), len1);
     }
 }

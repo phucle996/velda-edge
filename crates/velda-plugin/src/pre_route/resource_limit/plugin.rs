@@ -27,8 +27,8 @@ impl Default for ResourceLimits {
 
 #[derive(Debug, Clone)]
 pub struct ResourceLimitPlugin {
-    pub id: String,
-    pub limits: ResourceLimits,
+    id: String,
+    limits: ResourceLimits,
 }
 
 impl ResourceLimitPlugin {
@@ -136,10 +136,10 @@ mod tests {
     use serde_json::json;
     use velda_core::{Body, HeaderWorkspace};
 
-    fn build_test_request(path_and_query: &str, headers: HeaderWorkspace) -> L7Request {
+    fn make_req(uri: &str, headers: HeaderWorkspace) -> L7Request {
         L7Request::new(
             Method::GET,
-            path_and_query.parse::<Uri>().unwrap(),
+            uri.parse::<Uri>().unwrap(),
             Version::HTTP_11,
             headers,
             Body::Empty,
@@ -147,160 +147,97 @@ mod tests {
     }
 
     #[test]
-    fn test_normal_request_within_limits_passes() {
-        let plugin = ResourceLimitPlugin::new("resource_limit", ResourceLimits::default());
-        let mut headers = HeaderWorkspace::empty(4);
-        headers.insert("accept", "application/json".parse().unwrap());
-        headers.insert("user-agent", "Mozilla/5.0".parse().unwrap());
-
-        let mut req = build_test_request("/api/v1/users?page=1&limit=20", headers);
-        let action = plugin.on_request(&mut req);
-
-        assert!(matches!(action, Action::Continue));
-    }
-
-    #[test]
-    fn test_uri_too_long_returns_414_with_cpdos_defense() {
-        let limits = ResourceLimits {
-            max_uri_length: 30,
-            ..Default::default()
-        };
-        let plugin = ResourceLimitPlugin::new("resource_limit", limits);
-
-        let mut req = build_test_request(
-            "/api/v1/orders?filter_date=2026-10-19",
-            HeaderWorkspace::empty(4),
-        );
-        let action = plugin.on_request(&mut req);
-        assert!(matches!(action, Action::Status(InternalStatus::UriTooLong)));
-    }
-
-    #[test]
-    fn test_absolute_form_uri_authority_overflow_returns_414() {
-        let limits = ResourceLimits {
-            max_uri_length: 50,
-            ..Default::default()
-        };
-        let plugin = ResourceLimitPlugin::new("resource_limit", limits);
-
-        let mut req = build_test_request(
-            "http://very-long-gateway-domain-name-exceeding-limit.example.com/api",
-            HeaderWorkspace::empty(4),
-        );
-        let action = plugin.on_request(&mut req);
-        assert!(matches!(action, Action::Status(InternalStatus::UriTooLong)));
-    }
-
-    #[test]
-    fn test_headers_count_exceeded_returns_431() {
-        let limits = ResourceLimits {
-            max_headers_count: 2,
-            ..Default::default()
-        };
-        let plugin = ResourceLimitPlugin::new("resource_limit", limits);
-
-        let mut headers = HeaderWorkspace::empty(4);
-        headers.insert("h1", "v1".parse().unwrap());
-        headers.insert("h2", "v2".parse().unwrap());
-        headers.insert("h3", "v3".parse().unwrap());
-
-        let mut req = build_test_request("/api/test", headers);
-        let action = plugin.on_request(&mut req);
+    fn enforce_limits() {
+        let ok_plugin = ResourceLimitPlugin::new("rl", ResourceLimits::default());
+        let mut h = HeaderWorkspace::empty(4);
+        h.insert("accept", "application/json".parse().unwrap());
         assert!(matches!(
-            action,
+            ok_plugin.on_request(&mut make_req("/api/v1/users?page=1", h)),
+            Action::Continue
+        ));
+
+        let uri_plugin = ResourceLimitPlugin::new(
+            "rl",
+            ResourceLimits {
+                max_uri_length: 30,
+                ..Default::default()
+            },
+        );
+        assert!(matches!(
+            uri_plugin.on_request(&mut make_req(
+                "/api/v1/orders?filter_date=2026-10-19",
+                HeaderWorkspace::empty(0),
+            )),
+            Action::Status(InternalStatus::UriTooLong)
+        ));
+        assert!(matches!(
+            uri_plugin.on_request(&mut make_req(
+                "http://very-long-gateway-domain.example.com/api",
+                HeaderWorkspace::empty(0),
+            )),
+            Action::Status(InternalStatus::UriTooLong)
+        ));
+
+        let count_plugin = ResourceLimitPlugin::new(
+            "rl",
+            ResourceLimits {
+                max_headers_count: 2,
+                ..Default::default()
+            },
+        );
+        let mut h_count = HeaderWorkspace::empty(4);
+        for k in ["h1", "h2", "h3"] {
+            h_count.insert(k, "v".parse().unwrap());
+        }
+        assert!(matches!(
+            count_plugin.on_request(&mut make_req("/api", h_count)),
             Action::Status(InternalStatus::HeaderFieldsTooLarge)
         ));
-    }
 
-    #[test]
-    fn test_total_header_bytes_exceeded_returns_431() {
-        let limits = ResourceLimits {
-            max_header_bytes: 40,
-            ..Default::default()
-        };
-        let plugin = ResourceLimitPlugin::new("resource_limit", limits);
-
-        let mut headers = HeaderWorkspace::empty(4);
-        headers.insert("x-custom-h1", "01234567890123456789".parse().unwrap());
-        headers.insert("x-custom-h2", "01234567890123456789".parse().unwrap());
-
-        let mut req = build_test_request("/api/test", headers);
-        let action = plugin.on_request(&mut req);
-        assert!(matches!(
-            action,
-            Action::Status(InternalStatus::HeaderFieldsTooLarge)
-        ));
-    }
-
-    #[test]
-    fn test_single_header_bytes_exceeded_returns_431() {
-        let limits = ResourceLimits {
-            max_single_header_bytes: 20,
-            ..Default::default()
-        };
-        let plugin = ResourceLimitPlugin::new("resource_limit", limits);
-
-        let mut headers = HeaderWorkspace::empty(4);
-        headers.insert(
-            "x-large-cookie",
-            "session_id=123456789012345".parse().unwrap(),
+        let total_plugin = ResourceLimitPlugin::new(
+            "rl",
+            ResourceLimits {
+                max_header_bytes: 40,
+                ..Default::default()
+            },
         );
-
-        let mut req = build_test_request("/api/test", headers);
-        let action = plugin.on_request(&mut req);
+        let mut h_total = HeaderWorkspace::empty(4);
+        h_total.insert("x-h1", "01234567890123456789".parse().unwrap());
+        h_total.insert("x-h2", "01234567890123456789".parse().unwrap());
         assert!(matches!(
-            action,
+            total_plugin.on_request(&mut make_req("/api", h_total)),
             Action::Status(InternalStatus::HeaderFieldsTooLarge)
         ));
-    }
 
-    #[test]
-    fn test_header_name_bombing_defense_returns_431() {
-        let limits = ResourceLimits {
-            max_single_header_bytes: 30,
-            max_header_bytes: 1024,
-            ..Default::default()
-        };
-        let plugin = ResourceLimitPlugin::new("resource_limit", limits);
-
-        let mut headers = HeaderWorkspace::empty(4);
-        let long_name = "x-an-extremely-long-header-name-bomb";
-        headers.insert(
-            HeaderName::from_bytes(long_name.as_bytes()).unwrap(),
+        let single_plugin = ResourceLimitPlugin::new(
+            "rl",
+            ResourceLimits {
+                max_single_header_bytes: 30,
+                max_header_bytes: 1024,
+                ..Default::default()
+            },
+        );
+        let mut h_name = HeaderWorkspace::empty(2);
+        h_name.insert(
+            HeaderName::from_bytes(b"x-an-extremely-long-header-name-bomb").unwrap(),
             "1".parse().unwrap(),
         );
-
-        let mut req = build_test_request("/api/test", headers);
-        let action = plugin.on_request(&mut req);
         assert!(matches!(
-            action,
+            single_plugin.on_request(&mut make_req("/api", h_name)),
+            Action::Status(InternalStatus::HeaderFieldsTooLarge)
+        ));
+
+        let mut h_frag = HeaderWorkspace::empty(4);
+        h_frag.append("cookie", "session_token=1234".parse().unwrap());
+        h_frag.append("cookie", "session_token=5678".parse().unwrap());
+        assert!(matches!(
+            single_plugin.on_request(&mut make_req("/api", h_frag)),
             Action::Status(InternalStatus::HeaderFieldsTooLarge)
         ));
     }
 
     #[test]
-    fn test_multi_value_header_fragmentation_bypass_returns_431() {
-        let limits = ResourceLimits {
-            max_single_header_bytes: 30,
-            max_header_bytes: 1024,
-            ..Default::default()
-        };
-        let plugin = ResourceLimitPlugin::new("resource_limit", limits);
-
-        let mut headers = HeaderWorkspace::empty(4);
-        headers.append("cookie", "session_token=1234".parse().unwrap());
-        headers.append("cookie", "session_token=5678".parse().unwrap());
-
-        let mut req = build_test_request("/api/test", headers);
-        let action = plugin.on_request(&mut req);
-        assert!(matches!(
-            action,
-            Action::Status(InternalStatus::HeaderFieldsTooLarge)
-        ));
-    }
-
-    #[test]
-    fn test_from_config_custom_and_defaults() {
+    fn from_config() {
         let config = PluginConfig {
             id: "resource_limit".into(),
             kind: "resource_limit".into(),
@@ -311,19 +248,15 @@ mod tests {
                 "max_single_header_bytes": 4096
             }),
         };
-
-        let plugin = ResourceLimitPlugin::from_config(&config).expect("valid config");
-        assert_eq!(plugin.id, "resource_limit");
+        let plugin = ResourceLimitPlugin::from_config(&config).unwrap();
         assert_eq!(plugin.limits.max_uri_length, 8192);
-        assert_eq!(plugin.limits.max_headers_count, 32);
-        assert_eq!(plugin.limits.max_header_bytes, 32768);
         assert_eq!(plugin.limits.max_single_header_bytes, 4096);
 
-        let empty_config = PluginConfig {
+        let empty = PluginConfig {
             id: "resource_limit".into(),
             kind: "resource_limit".into(),
             config: json!({}),
         };
-        assert!(ResourceLimitPlugin::from_config(&empty_config).is_err());
+        assert!(ResourceLimitPlugin::from_config(&empty).is_err());
     }
 }

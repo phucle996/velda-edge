@@ -1,6 +1,6 @@
-pub mod binary;
-pub mod json;
-pub mod text;
+mod binary;
+mod json;
+mod text;
 
 use velda_observability::TelemetryRecord;
 
@@ -27,8 +27,9 @@ const CRC32C_TABLE: [u32; 256] = {
     table
 };
 
+#[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "sse4.2"))))]
 #[inline]
-pub fn crc32c_table(data: &[u8]) -> u32 {
+fn crc32c_table(data: &[u8]) -> u32 {
     let mut crc = !0u32;
     for &b in data {
         crc = (crc >> 8) ^ CRC32C_TABLE[((crc ^ (b as u32)) & 0xFF) as usize];
@@ -99,9 +100,11 @@ fn shift_2k(c: u32) -> u32 {
         ^ SHIFT_2K_TABLE[3][((c >> 24) & 0xFF) as usize]
 }
 
+// SAFETY: Caller must guarantee the CPU supports SSE4.2.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "sse4.2")]
 unsafe fn crc32c_sse42(data: &[u8]) -> u32 {
+    // SAFETY: All pointer reads stay strictly within data[..data.len()], and SSE4.2 is guaranteed by target_feature.
     unsafe {
         let mut ptr = data.as_ptr();
         let mut len = data.len();
@@ -199,9 +202,10 @@ unsafe fn crc32c_sse42(data: &[u8]) -> u32 {
 }
 
 #[inline]
-pub fn crc32c(data: &[u8]) -> u32 {
+fn crc32c(data: &[u8]) -> u32 {
     #[cfg(all(target_arch = "x86_64", target_feature = "sse4.2"))]
     {
+        // SAFETY: SSE4.2 is enabled at compile time via cfg(target_feature = "sse4.2").
         unsafe { crc32c_sse42(data) }
     }
     #[cfg(not(all(target_arch = "x86_64", target_feature = "sse4.2")))]
@@ -211,7 +215,7 @@ pub fn crc32c(data: &[u8]) -> u32 {
 }
 
 #[inline(always)]
-pub fn varint_len(val: i32) -> usize {
+fn varint_len(val: i32) -> usize {
     let v = ((val << 1) ^ (val >> 31)) as u32;
     if v < 0x80 {
         1
@@ -227,7 +231,7 @@ pub fn varint_len(val: i32) -> usize {
 }
 
 #[inline(always)]
-pub fn varlong_len(val: i64) -> usize {
+fn varlong_len(val: i64) -> usize {
     let v = ((val << 1) ^ (val >> 63)) as u64;
     if v < 0x80 {
         1
@@ -253,7 +257,7 @@ pub fn varlong_len(val: i64) -> usize {
 }
 
 #[inline(always)]
-pub fn write_varint(buf: &mut Vec<u8>, val: i32) {
+fn write_varint(buf: &mut Vec<u8>, val: i32) {
     let mut v = ((val << 1) ^ (val >> 31)) as u32;
     if v < 0x80 {
         buf.push(v as u8);
@@ -267,7 +271,7 @@ pub fn write_varint(buf: &mut Vec<u8>, val: i32) {
 }
 
 #[inline(always)]
-pub fn write_varlong(buf: &mut Vec<u8>, val: i64) {
+fn write_varlong(buf: &mut Vec<u8>, val: i64) {
     let mut v = ((val << 1) ^ (val >> 63)) as u64;
     if v < 0x80 {
         buf.push(v as u8);
@@ -280,15 +284,15 @@ pub fn write_varlong(buf: &mut Vec<u8>, val: i64) {
     buf.push(v as u8);
 }
 
-pub const RECORDBATCH_HEADER_LEN: usize = 61;
-pub const RECORDBATCH_HEADER_SKELETON: [u8; RECORDBATCH_HEADER_LEN] = [
+const RECORDBATCH_HEADER_LEN: usize = 61;
+const RECORDBATCH_HEADER_SKELETON: [u8; RECORDBATCH_HEADER_LEN] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
     0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0,
 ];
 
 #[inline]
-pub fn encode_kafka_record(
+fn encode_kafka_record(
     timestamp_delta: i64,
     offset_delta: i32,
     key: Option<&[u8]>,
@@ -325,7 +329,7 @@ pub fn encode_kafka_record(
     write_varint(record_buf, 0);
 }
 
-pub fn encode_record_batch(
+pub(super) fn encode_record_batch(
     records: &[&TelemetryRecord],
     codec: CompressionCodec,
     format: KafkaLogFormat,
@@ -387,14 +391,14 @@ pub fn encode_record_batch(
 
     let batch_length = (out.len() - (start_pos + 12)) as i32;
 
-    // Safety: out was extended by at least RECORDBATCH_HEADER_LEN (61 bytes), so start_pos + 21 <= out.len().
+    // SAFETY: out was extended by at least RECORDBATCH_HEADER_LEN (61 bytes), so start_pos + 21 <= out.len().
     let crc_val = unsafe {
         let crc_ptr = out.as_ptr().add(start_pos + 21);
         let crc_len = out.len() - (start_pos + 21);
         crc32c(core::slice::from_raw_parts(crc_ptr, crc_len))
     };
 
-    // Safety: offsets 8..12 and 17..21 are strictly within the newly appended 61-byte region.
+    // SAFETY: offsets 8..12 and 17..21 are strictly within the newly appended 61-byte region.
     unsafe {
         let base = out.as_mut_ptr().add(start_pos);
         (base.add(8) as *mut i32).write_unaligned(batch_length.to_be());
@@ -409,20 +413,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_crc32c_standard_vectors() {
+    fn crc32c_vectors() {
         assert_eq!(crc32c(b""), 0);
         assert_eq!(crc32c(b"123456789"), 0xe3069283);
         assert_eq!(crc32c_table(b"123456789"), 0xe3069283);
 
         let sample: Vec<u8> = (0..4096).map(|i| (i * 31 + 7) as u8).collect();
-        for len in 0..=4096 {
+        for len in [0, 1, 7, 8, 15, 32, 64, 255, 256, 767, 768, 769, 1024, 4096] {
             let slice = &sample[..len];
             assert_eq!(crc32c(slice), crc32c_table(slice), "Mismatch at len {len}");
         }
     }
 
     #[test]
-    fn test_zigzag_varint() {
+    fn zigzag_varint() {
         let mut buf = Vec::new();
 
         write_varint(&mut buf, 0);

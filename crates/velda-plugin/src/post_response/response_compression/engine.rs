@@ -110,22 +110,6 @@ pub fn encode_zstd_with_dict(
     }
 }
 
-pub fn decode_zstd_with_dict(data: &[u8], dict: Option<&[u8]>) -> std::io::Result<Bytes> {
-    match dict {
-        Some(d) if !d.is_empty() => {
-            use std::io::Read;
-            let mut decoder = zstd::stream::Decoder::with_dictionary(data, d)?;
-            let mut output = Vec::with_capacity(data.len() * 2);
-            decoder.read_to_end(&mut output)?;
-            Ok(Bytes::from(output))
-        }
-        _ => {
-            let decompressed = zstd::decode_all(data)?;
-            Ok(Bytes::from(decompressed))
-        }
-    }
-}
-
 pub fn compress_payload_with_dict(
     data: &[u8],
     algo: CompressionAlgorithm,
@@ -148,67 +132,46 @@ mod tests {
     use std::io::Read;
 
     #[test]
-    fn test_roundtrip_gzip() {
+    fn compress_roundtrip() {
         let original =
-            b"Velda Edge High Performance L7 API Gateway with zero-copy stream processing!"
-                .repeat(20);
-        let compressed = encode_gzip(&original, 6).expect("gzip encode");
-        assert!(compressed.len() < original.len());
+            b"{\"user_id\":1001,\"message\":\"velda-edge post_response compression\"}".repeat(25);
 
-        let mut decoder = flate2::read::GzDecoder::new(&compressed[..]);
-        let mut decompressed = Vec::new();
-        decoder.read_to_end(&mut decompressed).expect("gzip decode");
-        assert_eq!(decompressed, original);
-    }
+        let gz = encode_gzip(&original, 6).unwrap();
+        assert!(gz.len() < original.len());
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(&gz[..])
+            .read_to_end(&mut out)
+            .unwrap();
+        assert_eq!(out, original);
 
-    #[test]
-    fn test_roundtrip_deflate() {
-        let original = b"Velda Edge Deflate Wire Codec Testing Stream Buffer".repeat(30);
-        let compressed = encode_deflate(&original, 6).expect("deflate encode");
-        assert!(compressed.len() < original.len());
+        let df = encode_deflate(&original, 6).unwrap();
+        assert!(df.len() < original.len());
+        out.clear();
+        flate2::read::DeflateDecoder::new(&df[..])
+            .read_to_end(&mut out)
+            .unwrap();
+        assert_eq!(out, original);
 
-        let mut decoder = flate2::read::DeflateDecoder::new(&compressed[..]);
-        let mut decompressed = Vec::new();
-        decoder
-            .read_to_end(&mut decompressed)
-            .expect("deflate decode");
-        assert_eq!(decompressed, original);
-    }
+        let br = encode_brotli(&original, 4).unwrap();
+        assert!(br.len() < original.len());
+        out.clear();
+        brotli::Decompressor::new(&br[..], 4096)
+            .read_to_end(&mut out)
+            .unwrap();
+        assert_eq!(out, original);
 
-    #[test]
-    fn test_roundtrip_brotli() {
-        let original = b"{\"message\":\"hello from velda-edge post_response compression plugin\",\"code\":200}".repeat(25);
-        let compressed = encode_brotli(&original, 4).expect("brotli encode");
-        assert!(compressed.len() < original.len());
+        let zs = encode_zstd(&original, 3).unwrap();
+        assert!(zs.len() < original.len());
+        assert_eq!(zstd::decode_all(&zs[..]).unwrap(), original);
 
-        let mut decompressed = Vec::new();
-        brotli::Decompressor::new(&compressed[..], 4096)
-            .read_to_end(&mut decompressed)
-            .expect("brotli decode");
-        assert_eq!(decompressed, original);
-    }
-
-    #[test]
-    fn test_roundtrip_zstd() {
-        let original =
-            b"Zstandard ultra-fast compression testing with JSON payloads in RAM".repeat(25);
-        let compressed = encode_zstd(&original, 3).expect("zstd encode");
-        assert!(compressed.len() < original.len());
-
-        let decompressed = zstd::decode_all(&compressed[..]).expect("zstd decode");
-        assert_eq!(decompressed, original);
-    }
-
-    #[test]
-    fn test_roundtrip_zstd_with_dict() {
-        let dict = b"{\"user_id\":1001,\"username\":\"test_user\",\"role\":\"developer\",\"timestamp\":1700000000}";
-        let original = b"{\"user_id\":1001,\"username\":\"test_user\",\"role\":\"developer\",\"timestamp\":1700000000,\"data\":\"extra_fields_here\"}".repeat(10);
-
-        let compressed = encode_zstd_with_dict(&original, 1, Some(dict)).expect("zstd with dict");
-        assert!(compressed.len() < original.len());
-
-        let decompressed =
-            decode_zstd_with_dict(&compressed, Some(dict)).expect("zstd decode dict");
-        assert_eq!(decompressed, original[..]);
+        let dict = b"{\"user_id\":1001,\"message\":\"velda-edge";
+        let zsd = encode_zstd_with_dict(&original, 1, Some(dict)).unwrap();
+        assert!(zsd.len() < original.len());
+        out.clear();
+        zstd::stream::Decoder::with_dictionary(&zsd[..], dict)
+            .unwrap()
+            .read_to_end(&mut out)
+            .unwrap();
+        assert_eq!(out, original);
     }
 }

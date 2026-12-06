@@ -10,9 +10,9 @@ use velda_etp::loki::{LokiConn, LokiEtp, LokiEtpConfig, LokiProtocol};
 
 use crate::error::PluginError;
 
-pub const LOKI_GRPC_PATH: &str = "/logproto.Pusher/Push";
+const LOKI_GRPC_PATH: &str = "/logproto.Pusher/Push";
 
-pub enum LokiWireTemplate {
+pub(super) enum LokiWireTemplate {
     Http { prefix: Vec<u8> },
     Grpc { uri: http::Uri, headers: HeaderMap },
 }
@@ -37,7 +37,7 @@ fn encode_auth_header_value(etp_cfg: &LokiEtpConfig) -> Option<String> {
     }
 }
 
-pub fn bake_wire_template(etp_cfg: &LokiEtpConfig) -> Result<LokiWireTemplate, PluginError> {
+pub(super) fn bake_wire_template(etp_cfg: &LokiEtpConfig) -> Result<LokiWireTemplate, PluginError> {
     let auth_val = encode_auth_header_value(etp_cfg);
 
     match etp_cfg.protocol {
@@ -116,7 +116,7 @@ pub fn bake_wire_template(etp_cfg: &LokiEtpConfig) -> Result<LokiWireTemplate, P
     }
 }
 
-pub async fn push_logs(
+pub(super) async fn push_logs(
     etp: &Arc<LokiEtp>,
     template: &LokiWireTemplate,
     head_buf: &mut Vec<u8>,
@@ -309,13 +309,7 @@ pub async fn push_logs(
                                         pos = 0;
                                     } else if pos > 4096 {
                                         let tail_len = resp_buf.len().saturating_sub(pos);
-                                        for i in 0..tail_len {
-                                            if let Some(&b) = resp_buf.get(pos + i)
-                                                && let Some(dst) = resp_buf.get_mut(i)
-                                            {
-                                                *dst = b;
-                                            }
-                                        }
+                                        resp_buf.copy_within(pos.., 0);
                                         resp_buf.truncate(tail_len);
                                         pos = 0;
                                     }

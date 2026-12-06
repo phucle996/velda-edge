@@ -9,10 +9,10 @@ use velda_etp::otlp::{OtlpConn, OtlpEtp, OtlpEtpConfig, OtlpProtocol};
 
 use crate::error::PluginError;
 
-pub const OTLP_METRICS_GRPC_PATH: &str =
+const OTLP_METRICS_GRPC_PATH: &str =
     "/opentelemetry.proto.collector.metrics.v1.MetricsService/Export";
 
-pub enum OtlpMetricsWireTemplate {
+pub(super) enum OtlpMetricsWireTemplate {
     Http { prefix: Vec<u8> },
     Grpc { uri: http::Uri, headers: HeaderMap },
 }
@@ -22,7 +22,9 @@ enum GrpcExchangeErr {
     Rejected { http_status_5xx: bool, msg: String },
 }
 
-pub fn bake_wire_template(etp_cfg: &OtlpEtpConfig) -> Result<OtlpMetricsWireTemplate, PluginError> {
+pub(super) fn bake_wire_template(
+    etp_cfg: &OtlpEtpConfig,
+) -> Result<OtlpMetricsWireTemplate, PluginError> {
     match etp_cfg.protocol {
         OtlpProtocol::HttpJson | OtlpProtocol::HttpProtobuf => {
             let path = if etp_cfg.base_path.ends_with("/v1/metrics") {
@@ -82,7 +84,7 @@ pub fn bake_wire_template(etp_cfg: &OtlpEtpConfig) -> Result<OtlpMetricsWireTemp
     }
 }
 
-pub async fn push_metrics(
+pub(super) async fn push_metrics(
     etp: &Arc<OtlpEtp>,
     template: &OtlpMetricsWireTemplate,
     head_buf: &mut Vec<u8>,
@@ -280,13 +282,7 @@ pub async fn push_metrics(
                                         pos = 0;
                                     } else if pos > 4096 {
                                         let tail_len = resp_buf.len().saturating_sub(pos);
-                                        for i in 0..tail_len {
-                                            if let Some(&b) = resp_buf.get(pos + i)
-                                                && let Some(dst) = resp_buf.get_mut(i)
-                                            {
-                                                *dst = b;
-                                            }
-                                        }
+                                        resp_buf.copy_within(pos.., 0);
                                         resp_buf.truncate(tail_len);
                                         pos = 0;
                                     }

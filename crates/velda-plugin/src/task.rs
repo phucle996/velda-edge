@@ -139,7 +139,7 @@ mod tests {
     use tokio::sync::watch;
 
     #[tokio::test]
-    async fn test_task_handle_tracks_weight_cap_and_drains() {
+    async fn task_weight_and_drain() {
         let handle = create_task_handle(tokio::runtime::Handle::current(), 2);
         let (gate_tx, mut g1) = watch::channel(false);
         let mut g2 = gate_tx.subscribe();
@@ -191,7 +191,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_select_lightest_picks_minimum_active_weight() {
+    async fn select_lightest() {
         let rt = tokio::runtime::Handle::current();
         let h0 = create_task_handle(rt.clone(), 16);
         let h1 = create_task_handle(rt, 16);

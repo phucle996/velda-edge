@@ -21,6 +21,7 @@ const KEY_CACHE_CONTROL: HeaderKey = HeaderKey::from_static("cache-control");
 const KEY_AUTHORIZATION: HeaderKey = HeaderKey::from_static("authorization");
 const KEY_CONTENT_TYPE: HeaderKey = HeaderKey::from_static("content-type");
 const KEY_CONTENT_ENCODING: HeaderKey = HeaderKey::from_static("content-encoding");
+const KEY_AGE: HeaderKey = HeaderKey::from_static("age");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpCacheStoreConfig {
@@ -291,19 +292,21 @@ impl PostResponsePlugin for HttpCacheStorePlugin {
             .get_prehashed(&KEY_CONTENT_ENCODING)
             .and_then(|v| v.to_str().ok())
             .map(str::trim);
+        let should_precompress =
+            encoding.is_none() && body_len >= 256 && is_compressible_mime(content_type.as_ref());
 
         let payload_slice = resp.body.as_slice();
         self.storage.store_bytes(StoreBytesParams {
             hash,
             status: resp.status,
-            content_type: content_type.clone(),
+            content_type,
             ttl: computed_ttl,
             encoding,
             payload: payload_slice,
             is_public,
         });
 
-        if encoding.is_none() && body_len >= 256 && is_compressible_mime(content_type.as_ref()) {
+        if should_precompress {
             if self.config.async_precompression
                 && let Ok(handle) = tokio::runtime::Handle::try_current()
             {
@@ -324,7 +327,8 @@ impl PostResponsePlugin for HttpCacheStorePlugin {
 
         resp.headers
             .insert_prehashed(&KEY_X_CACHE, HeaderValue::from_static("MISS"));
-        resp.headers.insert("age", HeaderValue::from_static("0"));
+        resp.headers
+            .insert_prehashed(&KEY_AGE, HeaderValue::from_static("0"));
     }
 
     fn capability(&self) -> PluginCapability {
@@ -343,7 +347,7 @@ mod tests {
     use velda_core::{HeaderWorkspace, RequestState};
 
     #[test]
-    fn test_upstream_no_cache_and_non_cacheable_method_bypass() {
+    fn cache_store_bypass() {
         velda_core::clock::init_clock();
         let storage = Arc::new(HttpCacheStorage::new(
             "test_store_rules",

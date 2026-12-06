@@ -8,7 +8,7 @@ use velda_etp::elasticsearch::{ElasticsearchEtp, ElasticsearchEtpConfig};
 
 use crate::background::log_exporter::config::{ElasticsearchTargetConfig, EsCompression};
 
-pub fn bake_bulk_prefix(
+pub(super) fn bake_bulk_prefix(
     etp_cfg: &ElasticsearchEtpConfig,
     plugin_cfg: &ElasticsearchTargetConfig,
 ) -> Vec<u8> {
@@ -43,7 +43,7 @@ pub fn bake_bulk_prefix(
     .into_bytes()
 }
 
-pub async fn push_bulk_payload(
+pub(super) async fn push_bulk_payload(
     etp: &Arc<ElasticsearchEtp>,
     prebaked_prefix: &[u8],
     head_buf: &mut Vec<u8>,
@@ -283,13 +283,7 @@ pub async fn push_bulk_payload(
                                 pos = 0;
                             } else if pos > 4096 {
                                 let tail_len = resp_buf.len().saturating_sub(pos);
-                                for i in 0..tail_len {
-                                    if let Some(&b) = resp_buf.get(pos + i)
-                                        && let Some(dst) = resp_buf.get_mut(i)
-                                    {
-                                        *dst = b;
-                                    }
-                                }
+                                resp_buf.copy_within(pos.., 0);
                                 resp_buf.truncate(tail_len);
                                 pos = 0;
                             }

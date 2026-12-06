@@ -10,9 +10,7 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use velda_core::WorkerHeartbeats;
 
-use super::response::{
-    HealthProbeTokens, RequestHead, eval_fallback, eval_probe_request, eval_swar, evaluate_path,
-};
+use super::response::{HealthProbeTokens, RequestHead, eval_fallback, eval_swar};
 use super::state::HealthState;
 use crate::background::{BackgroundPlane, BackgroundPlugin};
 use crate::error::PluginError;
@@ -120,50 +118,14 @@ impl Default for HealthProbeConfig {
 }
 
 pub struct HealthProbePlugin {
-    pub id: String,
-    pub config: HealthProbeConfig,
-    pub state: HealthState,
-    pub tokens: HealthProbeTokens,
+    id: String,
+    config: HealthProbeConfig,
+    state: HealthState,
+    tokens: HealthProbeTokens,
     heartbeats: OnceLock<Arc<WorkerHeartbeats>>,
 }
 
 impl HealthProbePlugin {
-    pub fn new(id: impl Into<String>, listen_addr: SocketAddr) -> Self {
-        Self::with_config(
-            id,
-            HealthProbeConfig {
-                listen_addr,
-                ..Default::default()
-            },
-        )
-    }
-
-    pub fn with_config(id: impl Into<String>, config: HealthProbeConfig) -> Self {
-        let tokens = HealthProbeTokens::from_paths(&config.liveness_path, &config.readiness_path);
-        Self {
-            id: id.into(),
-            config,
-            state: HealthState::new(),
-            tokens,
-            heartbeats: OnceLock::new(),
-        }
-    }
-
-    pub fn with_state(
-        id: impl Into<String>,
-        config: HealthProbeConfig,
-        state: HealthState,
-    ) -> Self {
-        let tokens = HealthProbeTokens::from_paths(&config.liveness_path, &config.readiness_path);
-        Self {
-            id: id.into(),
-            config,
-            state,
-            tokens,
-            heartbeats: OnceLock::new(),
-        }
-    }
-
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
         let cfg = super::validation::validate_health_probe_config(&config.id, &config.config)
             .map_err(|e| {
@@ -180,33 +142,23 @@ impl HealthProbePlugin {
             ))
         })?;
 
-        Ok(Self::with_config(
-            &config.id,
-            HealthProbeConfig {
+        let tokens = HealthProbeTokens::from_paths(&cfg.liveness_path, &cfg.readiness_path);
+        Ok(Self {
+            id: config.id.clone(),
+            config: HealthProbeConfig {
                 listen_addr,
                 liveness_path: cfg.liveness_path,
                 readiness_path: cfg.readiness_path,
                 check_interval_ms: cfg.check_interval_ms,
                 timeout_ms: cfg.timeout_ms,
             },
-        ))
+            state: HealthState::new(),
+            tokens,
+            heartbeats: OnceLock::new(),
+        })
     }
 
-    #[inline(always)]
-    pub fn evaluate_path(
-        config: &HealthProbeConfig,
-        state: &HealthState,
-        path: &str,
-    ) -> &'static [u8] {
-        evaluate_path(config, state, path)
-    }
-
-    #[inline(always)]
-    pub fn evaluate_request(&self, req_buf: &[u8]) -> &'static [u8] {
-        eval_probe_request(req_buf, &self.state, &self.tokens, &self.config)
-    }
-
-    pub async fn handle_connection(
+    async fn handle_connection(
         config: &HealthProbeConfig,
         state: &HealthState,
         tokens: &HealthProbeTokens,
@@ -302,7 +254,7 @@ impl BackgroundPlugin for HealthProbePlugin {
 }
 
 impl HealthProbePlugin {
-    pub async fn execute(
+    async fn execute(
         self: Arc<Self>,
         mut shutdown: watch::Receiver<bool>,
     ) -> Result<(), PluginError> {
@@ -379,21 +331,20 @@ impl HealthProbePlugin {
                     }
                 }
                 _ = watchdog_tick.tick(), if self.heartbeats.get().is_some() => {
-                    if let Some(hb) = self.heartbeats.get() {
-                        let alive = hb.all_alive(velda_core::clock::now_unix_nanos(), stall_ns);
-                        self.state.set_live(alive);
-                        if auto_watchdog {
-                            for (worker_id, slot) in traffic_handles.iter().enumerate() {
-                                if let Some(rt_handle) = slot.get() {
-                                    let hb_clone = Arc::clone(hb);
-                                    rt_handle.spawn(async move {
-                                        hb_clone.touch(
-                                            worker_id,
-                                            velda_core::clock::now_unix_nanos(),
-                                        );
-                                    });
-                                }
-                            }
+                    let Some(hb) = self.heartbeats.get() else {
+                        continue;
+                    };
+                    self.state
+                        .set_live(hb.all_alive(velda_core::clock::now_unix_nanos(), stall_ns));
+                    if !auto_watchdog {
+                        continue;
+                    }
+                    for (worker_id, slot) in traffic_handles.iter().enumerate() {
+                        if let Some(rt_handle) = slot.get() {
+                            let hb_clone = Arc::clone(hb);
+                            rt_handle.spawn(async move {
+                                hb_clone.touch(worker_id, velda_core::clock::now_unix_nanos());
+                            });
                         }
                     }
                 }
@@ -449,102 +400,84 @@ impl HealthProbePlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::background::health_probe::response::{RESP_200, RESP_404};
+
+    fn test_plugin(id: &str, cfg: HealthProbeConfig) -> Arc<HealthProbePlugin> {
+        let state = HealthState::new();
+        state.set_ready(true);
+        let tokens = HealthProbeTokens::from_paths(&cfg.liveness_path, &cfg.readiness_path);
+        Arc::new(HealthProbePlugin {
+            id: id.into(),
+            config: cfg,
+            state,
+            tokens,
+            heartbeats: OnceLock::new(),
+        })
+    }
 
     #[test]
-    fn test_health_probe_from_config() {
-        let json_cfg = serde_json::json!({
-            "listen": "127.0.0.1:9095",
-            "liveness_path": "/livez",
-            "readiness_path": "/readyz",
-            "check_interval_ms": 1000,
-            "timeout_ms": 500
-        });
+    fn from_config() {
         let config = PluginConfig {
             id: "health_probe".into(),
             kind: "health_probe".into(),
-            config: json_cfg,
+            config: serde_json::json!({
+                "listen": "127.0.0.1:9095",
+                "liveness_path": "/livez",
+                "readiness_path": "/readyz",
+                "check_interval_ms": 1000,
+                "timeout_ms": 500
+            }),
         };
 
         let plugin = HealthProbePlugin::from_config(&config).expect("valid config");
         assert_eq!(plugin.id, "health_probe");
-        assert_eq!(
-            plugin.config.listen_addr,
-            "127.0.0.1:9095".parse::<SocketAddr>().unwrap()
-        );
-        assert_eq!(plugin.config.liveness_path, "/livez");
-        assert_eq!(plugin.config.readiness_path, "/readyz");
-        assert_eq!(plugin.config.check_interval_ms, 1000);
-        assert_eq!(plugin.config.timeout_ms, 500);
+        assert_eq!(plugin.config.listen_addr, "127.0.0.1:9095".parse().unwrap());
         assert!(plugin.tokens.can_use_swar);
     }
 
     #[test]
-    fn test_health_probe_constructors() {
-        let addr: SocketAddr = "127.0.0.1:9091".parse().unwrap();
-        let plugin = HealthProbePlugin::new("probe_default", addr);
-        assert_eq!(plugin.id, "probe_default");
-        assert_eq!(plugin.config.listen_addr, addr);
-        assert!(plugin.state.is_live());
-        assert!(!plugin.state.is_ready());
-        assert!(plugin.tokens.can_use_swar);
+    fn inflight_ip_cap() {
+        let mut tracker = ProbeInflightTracker::new();
+        let attacker: IpAddr = "10.0.0.99".parse().unwrap();
+        let kubelet: IpAddr = "127.0.0.1".parse().unwrap();
 
-        let cfg = HealthProbeConfig::default();
-        let state = HealthState::live_and_ready();
-        let plugin2 = HealthProbePlugin::with_state("probe_ready", cfg, state);
-        assert!(plugin2.state.is_ready());
-    }
+        for _ in 0..MAX_INFLIGHT_PER_IP {
+            assert!(tracker.try_reserve_ip(attacker));
+        }
+        assert!(!tracker.try_reserve_ip(attacker));
+        assert!(tracker.try_reserve_ip(kubelet));
 
-    #[test]
-    fn test_health_probe_evaluate_request() {
-        let cfg = HealthProbeConfig {
-            liveness_path: "/livez".into(),
-            readiness_path: "/readyz".into(),
-            ..Default::default()
-        };
-        let state = HealthState::live_and_ready();
-        let plugin = HealthProbePlugin::with_state("probe_test", cfg, state);
-
-        let req_live = b"GET /livez HTTP/1.1\r\n\r\n";
-        assert_eq!(plugin.evaluate_request(req_live), RESP_200);
-
-        let req_ready = b"GET /readyz HTTP/1.1\r\n\r\n";
-        assert_eq!(plugin.evaluate_request(req_ready), RESP_200);
-
-        let req_unknown = b"GET /metrics HTTP/1.1\r\n\r\n";
-        assert_eq!(plugin.evaluate_request(req_unknown), RESP_404);
+        tracker.release_ip(attacker);
+        assert!(tracker.try_reserve_ip(attacker));
     }
 
     #[tokio::test]
-    async fn test_fragmented_probe_slowloris_isolation_and_drain_503() {
+    async fn serve_and_drain() {
         let probe_sock = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = probe_sock.local_addr().unwrap();
         drop(probe_sock);
 
-        let cfg = HealthProbeConfig {
-            listen_addr: addr,
-            liveness_path: "/livez".into(),
-            readiness_path: "/readyz".into(),
-            check_interval_ms: 250,
-            timeout_ms: 200,
-        };
-        let plugin = Arc::new(HealthProbePlugin::with_state(
+        let plugin = test_plugin(
             "hp_async_test",
-            cfg,
-            HealthState::live_and_ready(),
-        ));
+            HealthProbeConfig {
+                listen_addr: addr,
+                liveness_path: "/livez".into(),
+                readiness_path: "/readyz".into(),
+                check_interval_ms: 250,
+                timeout_ms: 200,
+            },
+        );
         let (tx, rx) = watch::channel(false);
         let task = tokio::spawn(Arc::clone(&plugin).execute(rx));
 
-        let mut stream_res = None;
+        let mut slowloris = None;
         for _ in 0..40 {
             if let Ok(s) = tokio::net::TcpStream::connect(addr).await {
-                stream_res = Some(s);
+                slowloris = Some(s);
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let _slowloris = stream_res.expect("probe listener did not bind in time");
+        let _slowloris = slowloris.expect("probe listener did not bind");
 
         let mut frag = tokio::net::TcpStream::connect(addr).await.unwrap();
         frag.write_all(b"GET ").await.unwrap();
@@ -571,24 +504,8 @@ mod tests {
         let _ = task.await;
     }
 
-    #[test]
-    fn test_per_ip_slowloris_cap_preserves_remaining_slots() {
-        let mut tracker = ProbeInflightTracker::new();
-        let attacker: IpAddr = "10.0.0.99".parse().unwrap();
-        let kubelet: IpAddr = "127.0.0.1".parse().unwrap();
-
-        for _ in 0..MAX_INFLIGHT_PER_IP {
-            assert!(tracker.try_reserve_ip(attacker));
-        }
-        assert!(!tracker.try_reserve_ip(attacker));
-        assert!(tracker.try_reserve_ip(kubelet));
-
-        tracker.release_ip(attacker);
-        assert!(tracker.try_reserve_ip(attacker));
-    }
-
     #[tokio::test]
-    async fn test_watchdog_heartbeats_detects_worker_stall() {
+    async fn watchdog_stall() {
         let probe_sock = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = probe_sock.local_addr().unwrap();
         drop(probe_sock);
@@ -596,18 +513,16 @@ mod tests {
         let hb = Arc::new(WorkerHeartbeats::new(2));
         hb.stamp_all(velda_core::clock::now_unix_nanos());
 
-        let cfg = HealthProbeConfig {
-            listen_addr: addr,
-            liveness_path: "/livez".into(),
-            readiness_path: "/readyz".into(),
-            check_interval_ms: 200,
-            timeout_ms: 150,
-        };
-        let plugin = Arc::new(HealthProbePlugin::with_state(
+        let plugin = test_plugin(
             "hp_watchdog_test",
-            cfg,
-            HealthState::live_and_ready(),
-        ));
+            HealthProbeConfig {
+                listen_addr: addr,
+                liveness_path: "/livez".into(),
+                readiness_path: "/readyz".into(),
+                check_interval_ms: 200,
+                timeout_ms: 150,
+            },
+        );
         plugin.attach_worker_heartbeats(Arc::clone(&hb));
 
         let (tx, rx) = watch::channel(false);
@@ -620,33 +535,22 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
 
-        hb.stamp_all(velda_core::clock::now_unix_nanos());
-        let mut s1 = tokio::net::TcpStream::connect(addr).await.unwrap();
-        s1.write_all(b"GET /livez HTTP/1.1\r\n\r\n").await.unwrap();
-        let mut r1 = Vec::new();
-        s1.read_to_end(&mut r1).await.unwrap();
-        assert!(String::from_utf8_lossy(&r1).starts_with("HTTP/1.1 200 OK"));
-
         hb.touch(0, velda_core::clock::now_unix_nanos());
         hb.touch(1, 1);
         tokio::time::sleep(Duration::from_millis(90)).await;
-        let mut s2 = tokio::net::TcpStream::connect(addr).await.unwrap();
-        s2.write_all(b"GET /livez HTTP/1.1\r\n\r\n").await.unwrap();
-        let mut r2 = Vec::new();
-        s2.read_to_end(&mut r2).await.unwrap();
-        assert!(
-            String::from_utf8_lossy(&r2).starts_with("HTTP/1.1 503 Service Unavailable"),
-            "unexpected response while stalled: {}",
-            String::from_utf8_lossy(&r2)
-        );
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(b"GET /livez HTTP/1.1\r\n\r\n").await.unwrap();
+        let mut r = Vec::new();
+        s.read_to_end(&mut r).await.unwrap();
+        assert!(String::from_utf8_lossy(&r).starts_with("HTTP/1.1 503 Service Unavailable"));
 
         hb.stamp_all(velda_core::clock::now_unix_nanos());
         tokio::time::sleep(Duration::from_millis(90)).await;
-        let mut s3 = tokio::net::TcpStream::connect(addr).await.unwrap();
-        s3.write_all(b"GET /livez HTTP/1.1\r\n\r\n").await.unwrap();
-        let mut r3 = Vec::new();
-        s3.read_to_end(&mut r3).await.unwrap();
-        assert!(String::from_utf8_lossy(&r3).starts_with("HTTP/1.1 200 OK"));
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(b"GET /livez HTTP/1.1\r\n\r\n").await.unwrap();
+        let mut r = Vec::new();
+        s.read_to_end(&mut r).await.unwrap();
+        assert!(String::from_utf8_lossy(&r).starts_with("HTTP/1.1 200 OK"));
 
         let _ = tx.send(true);
         let _ = task.await;

@@ -274,60 +274,39 @@ mod tests {
     use http::HeaderValue;
 
     #[test]
-    fn test_negotiate_variant_without_accept_encoding_requires_raw() {
-        let all_variants = VARIANT_BIT_ZSTD | VARIANT_BIT_BROTLI | VARIANT_BIT_GZIP;
+    fn negotiate_variant() {
+        let all = VARIANT_BIT_ZSTD | VARIANT_BIT_BROTLI | VARIANT_BIT_GZIP;
         let prefs = [
-            CompressionAlgorithm::Zstd,
-            CompressionAlgorithm::Brotli,
             CompressionAlgorithm::Gzip,
+            CompressionAlgorithm::Brotli,
+            CompressionAlgorithm::Zstd,
         ];
 
         assert_eq!(
-            negotiate_variant_kind(all_variants, true, None, &prefs),
+            negotiate_variant_kind(all, true, None, &prefs),
             Some(VariantKind::Raw)
         );
-        assert_eq!(
-            negotiate_variant_kind(all_variants, false, None, &prefs),
-            None
-        );
-    }
+        assert_eq!(negotiate_variant_kind(all, false, None, &prefs), None);
 
-    #[test]
-    fn test_negotiate_variant_follows_configured_priority_and_whitelist() {
-        let all_variants = VARIANT_BIT_ZSTD | VARIANT_BIT_BROTLI | VARIANT_BIT_GZIP;
         let ae_all = HeaderValue::from_static("gzip, br, zstd");
-
         assert_eq!(
-            negotiate_variant_kind(
-                all_variants,
-                true,
-                Some(&ae_all),
-                &[
-                    CompressionAlgorithm::Gzip,
-                    CompressionAlgorithm::Brotli,
-                    CompressionAlgorithm::Zstd
-                ]
-            ),
+            negotiate_variant_kind(all, true, Some(&ae_all), &prefs),
             Some(VariantKind::Gzip)
         );
+        assert_eq!(
+            negotiate_variant_kind(all, true, Some(&ae_all), &[]),
+            Some(VariantKind::Raw)
+        );
+        assert_eq!(negotiate_variant_kind(all, false, Some(&ae_all), &[]), None);
 
-        let ae_zstd_only = HeaderValue::from_static("zstd");
+        let ae_zstd = HeaderValue::from_static("zstd");
         let allow_br_gzip = [CompressionAlgorithm::Brotli, CompressionAlgorithm::Gzip];
         assert_eq!(
-            negotiate_variant_kind(all_variants, true, Some(&ae_zstd_only), &allow_br_gzip),
+            negotiate_variant_kind(all, true, Some(&ae_zstd), &allow_br_gzip),
             Some(VariantKind::Raw)
         );
         assert_eq!(
-            negotiate_variant_kind(all_variants, false, Some(&ae_zstd_only), &allow_br_gzip),
-            None
-        );
-
-        assert_eq!(
-            negotiate_variant_kind(all_variants, true, Some(&ae_all), &[]),
-            Some(VariantKind::Raw)
-        );
-        assert_eq!(
-            negotiate_variant_kind(all_variants, false, Some(&ae_all), &[]),
+            negotiate_variant_kind(all, false, Some(&ae_zstd), &allow_br_gzip),
             None
         );
     }

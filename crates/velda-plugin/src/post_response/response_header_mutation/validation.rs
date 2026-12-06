@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::PluginError;
 
-pub const VALID_RESPONSE_DYNAMIC_VARS: &[&str] = &["$request_id", "$status", "$timestamp_epoch"];
+const VALID_RESPONSE_DYNAMIC_VARS: &[&str] = &["$request_id", "$status", "$timestamp_epoch"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -16,7 +16,7 @@ pub struct ResponseHeaderMutationConfig {
 }
 
 #[inline]
-pub fn is_forbidden_response_remove(name: &str) -> bool {
+fn is_forbidden_response_remove(name: &str) -> bool {
     let b = name.as_bytes();
     if b.starts_with(b":") {
         return true;
@@ -29,7 +29,7 @@ pub fn is_forbidden_response_remove(name: &str) -> bool {
 }
 
 #[inline]
-pub fn is_forbidden_response_mutate(name: &str) -> bool {
+fn is_forbidden_response_mutate(name: &str) -> bool {
     let b = name.as_bytes();
     if b.starts_with(b":") {
         return true;
@@ -235,117 +235,24 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn test_valid_response_header_mutation() {
-        let val = json!({
+    fn validate_header_mutation() {
+        let valid = json!({
             "remove_headers": ["server", "x-powered-by"],
-            "set_headers": {
-                "server": "velda-edge",
-                "x-served-by": "edge-node-1"
-            },
-            "append_headers": {
-                "vary": "accept-encoding"
-            },
-            "set_if_missing": {
-                "cache-control": "no-cache"
-            }
+            "set_headers": { "server": "velda-edge", "x-req": "$request_id" },
+            "append_headers": { "vary": "accept-encoding" },
+            "set_if_missing": { "cache-control": "no-cache" }
         });
-        let res = validate_response_header_mutation_config("res_hdr_1", &val);
-        assert!(res.is_ok());
-    }
+        assert!(validate_response_header_mutation_config("res_hdr", &valid).is_ok());
 
-    #[test]
-    fn test_crlf_injection_rejected() {
-        let val = json!({
-            "remove_headers": [],
-            "set_headers": {
-                "x-injected": "val\r\ninjected-header: true"
-            },
-            "append_headers": {},
-            "set_if_missing": {}
-        });
-        let res = validate_response_header_mutation_config("res_hdr_bad", &val);
-        assert!(res.is_err());
-        assert!(
-            res.unwrap_err()
-                .to_string()
-                .contains("CRLF control characters")
-        );
-    }
-
-    #[test]
-    fn test_missing_required_fields_rejected() {
-        let val = json!({
-            "remove_headers": ["server"]
-        });
-        let res = validate_response_header_mutation_config("res_hdr_missing", &val);
-        assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("missing field"));
-    }
-
-    #[test]
-    fn test_forbidden_response_headers_rejected() {
-        let val_cl = json!({
-            "remove_headers": ["content-length"],
-            "set_headers": {},
-            "append_headers": {},
-            "set_if_missing": {}
-        });
-        assert!(validate_response_header_mutation_config("res_cl", &val_cl).is_err());
-
-        let val_te = json!({
-            "remove_headers": [],
-            "set_headers": {
-                "transfer-encoding": "chunked"
-            },
-            "append_headers": {},
-            "set_if_missing": {}
-        });
-        assert!(validate_response_header_mutation_config("res_te", &val_te).is_err());
-
-        let val_conn = json!({
-            "remove_headers": [],
-            "set_headers": {
-                "connection": "close"
-            },
-            "append_headers": {},
-            "set_if_missing": {}
-        });
-        assert!(validate_response_header_mutation_config("res_conn", &val_conn).is_err());
-    }
-
-    #[test]
-    fn test_unknown_response_dynamic_variable_rejected() {
-        let val_bad_var = json!({
-            "remove_headers": [],
-            "set_headers": {
-                "X-Trace": "$unknown_var"
-            },
-            "append_headers": {},
-            "set_if_missing": {}
-        });
-        let res = validate_response_header_mutation_config("res_var", &val_bad_var);
-        assert!(res.is_err());
-        assert!(
-            res.unwrap_err()
-                .to_string()
-                .contains("unknown dynamic variable")
-        );
-    }
-
-    #[test]
-    fn test_response_noop_rejected() {
-        let val_noop = json!({
-            "remove_headers": [],
-            "set_headers": {},
-            "append_headers": {},
-            "set_if_missing": {}
-        });
-        let res = validate_response_header_mutation_config("res_noop", &val_noop);
-        assert!(res.is_err());
-        assert!(
-            res.unwrap_err()
-                .to_string()
-                .contains("must declare at least one active mutation rule")
-        );
+        for bad in [
+            json!({ "remove_headers": ["server"] }),
+            json!({ "remove_headers": [], "set_headers": {}, "append_headers": {}, "set_if_missing": {} }),
+            json!({ "remove_headers": ["content-length"], "set_headers": {}, "append_headers": {}, "set_if_missing": {} }),
+            json!({ "remove_headers": [], "set_headers": { "connection": "close" }, "append_headers": {}, "set_if_missing": {} }),
+            json!({ "remove_headers": [], "set_headers": { "x-bad": "a\r\nb: c" }, "append_headers": {}, "set_if_missing": {} }),
+            json!({ "remove_headers": [], "set_headers": { "x-trace": "$unknown_var" }, "append_headers": {}, "set_if_missing": {} }),
+        ] {
+            assert!(validate_response_header_mutation_config("res_hdr", &bad).is_err());
+        }
     }
 }

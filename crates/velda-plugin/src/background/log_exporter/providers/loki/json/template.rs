@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::collections::HashMap;
 
 use velda_core::WireProtocol;
@@ -37,14 +36,14 @@ fn write_json_escaped(out: &mut Vec<u8>, s: &[u8]) {
 }
 
 #[derive(Debug, Clone)]
-pub struct LokiStreamTemplate {
-    pub http_prefix: Vec<u8>,
-    pub grpc_prefix: Vec<u8>,
-    pub raw_prefix: Vec<u8>,
+struct LokiStreamTemplate {
+    http_prefix: Vec<u8>,
+    grpc_prefix: Vec<u8>,
+    raw_prefix: Vec<u8>,
 }
 
 impl LokiStreamTemplate {
-    pub fn new(service_name: &str, static_labels: &HashMap<String, String>) -> Self {
+    fn new(service_name: &str, static_labels: &HashMap<String, String>) -> Self {
         fn build_header(
             service_name: &str,
             protocol: &str,
@@ -75,15 +74,15 @@ impl LokiStreamTemplate {
     }
 }
 
-pub struct LokiJsonFormatter {
-    pub template: LokiStreamTemplate,
-    pub http_values: Vec<u8>,
-    pub grpc_values: Vec<u8>,
-    pub raw_values: Vec<u8>,
+pub(crate) struct LokiJsonFormatter {
+    template: LokiStreamTemplate,
+    http_values: Vec<u8>,
+    grpc_values: Vec<u8>,
+    raw_values: Vec<u8>,
 }
 
 impl LokiJsonFormatter {
-    pub fn new(service_name: &str, static_labels: &HashMap<String, String>) -> Self {
+    pub(crate) fn new(service_name: &str, static_labels: &HashMap<String, String>) -> Self {
         Self {
             template: LokiStreamTemplate::new(service_name, static_labels),
             http_values: Vec::with_capacity(16 * 1024),
@@ -92,16 +91,11 @@ impl LokiJsonFormatter {
         }
     }
 
-    pub fn with_template(template: LokiStreamTemplate) -> Self {
-        Self {
-            template,
-            http_values: Vec::with_capacity(16 * 1024),
-            grpc_values: Vec::with_capacity(8 * 1024),
-            raw_values: Vec::with_capacity(4 * 1024),
-        }
-    }
-
-    pub fn format_batches(&mut self, batches: &[TelemetryBatch], out: &mut Vec<u8>) -> usize {
+    pub(crate) fn format_batches(
+        &mut self,
+        batches: &[TelemetryBatch],
+        out: &mut Vec<u8>,
+    ) -> usize {
         out.clear();
         self.http_values.clear();
         self.grpc_values.clear();
@@ -114,6 +108,7 @@ impl LokiJsonFormatter {
             for (idx, rec) in recs.iter().enumerate() {
                 #[cfg(target_arch = "x86_64")]
                 if idx + 4 < recs.len() {
+                    // SAFETY: idx + 4 < recs.len() guarantees the element exists; _mm_prefetch is hint-only.
                     unsafe {
                         use core::arch::x86_64::*;
                         let next_rec =
@@ -215,144 +210,20 @@ impl LokiJsonFormatter {
     }
 }
 
-thread_local! {
-    static THREAD_SCRATCH: RefCell<(Vec<u8>, Vec<u8>, Vec<u8>)> = RefCell::new((
-        Vec::with_capacity(16 * 1024),
-        Vec::with_capacity(8 * 1024),
-        Vec::with_capacity(4 * 1024),
-    ));
-}
-
-pub fn format_loki_push_payload(
-    batches: &[TelemetryBatch],
-    template: &LokiStreamTemplate,
-    out: &mut Vec<u8>,
-) -> usize {
-    THREAD_SCRATCH.with(|scratch| {
-        let mut borrow = scratch.borrow_mut();
-        let (ref mut http_values, ref mut grpc_values, ref mut raw_values) = *borrow;
-
-        out.clear();
-        http_values.clear();
-        grpc_values.clear();
-        raw_values.clear();
-
-        let mut total_records = 0usize;
-
-        for batch in batches {
-            let recs = batch.as_ref();
-            for (idx, rec) in recs.iter().enumerate() {
-                #[cfg(target_arch = "x86_64")]
-                if idx + 4 < recs.len() {
-                    unsafe {
-                        use core::arch::x86_64::*;
-                        let next_rec =
-                            recs.get_unchecked(idx + 4) as *const TelemetryRecord as *const i8;
-                        _mm_prefetch(next_rec, _MM_HINT_T1);
-                        _mm_prefetch(next_rec.add(64), _MM_HINT_T1);
-                        _mm_prefetch(next_rec.add(128), _MM_HINT_T1);
-                        _mm_prefetch(next_rec.add(192), _MM_HINT_T1);
-                    }
-                }
-                total_records += 1;
-                let downstream_protocol = rec.downstream_protocol();
-                let internal_status = rec.internal_status;
-                let method = rec.method;
-                let ua_fam = rec.ua_family;
-                let ua_os = rec.ua_os;
-
-                let dst = match downstream_protocol {
-                    WireProtocol::H1 | WireProtocol::H2 | WireProtocol::H3 => &mut *http_values,
-                    WireProtocol::GrpcTcp | WireProtocol::GrpcUdp => &mut *grpc_values,
-                    WireProtocol::RawTcp | WireProtocol::RawUdp => &mut *raw_values,
-                };
-                if !dst.is_empty() {
-                    dst.push(b',');
-                }
-                dst.extend_from_slice(b"[\"");
-                fast_write_u64(dst, rec.ingress_time_nanos);
-                dst.extend_from_slice(b"\",\"request_id=");
-                fast_write_hex32(dst, rec.ingress_time_nanos, rec.request_id);
-                dst.extend_from_slice(b" pipe=");
-                dst.extend_from_slice(rec.pipe_name().as_bytes());
-                dst.extend_from_slice(b" method=");
-                dst.extend_from_slice(method.as_str().as_bytes());
-                dst.extend_from_slice(b" url=");
-                write_json_escaped(dst, rec.url().as_bytes());
-                dst.extend_from_slice(b" internal_status=");
-                dst.extend_from_slice(internal_status.as_str().as_bytes());
-                dst.extend_from_slice(b" route_id=");
-                fast_write_u64(dst, rec.route_id as u64);
-                dst.extend_from_slice(b" duration_ns=");
-                fast_write_u64(dst, rec.duration_ns);
-                dst.extend_from_slice(b" rx=");
-                fast_write_u64(dst, rec.bytes_rx as u64);
-                dst.extend_from_slice(b" tx=");
-                fast_write_u64(dst, rec.bytes_tx as u64);
-                dst.extend_from_slice(b" client=");
-                fast_write_ip(dst, rec.peer_ip);
-                dst.extend_from_slice(b" endpoint=");
-                fast_write_ipv4(dst, rec.upstream_ip);
-                dst.push(b':');
-                fast_write_u64(dst, rec.upstream_port as u64);
-                dst.extend_from_slice(b" ua=");
-                dst.extend_from_slice(ua_fam.as_str().as_bytes());
-                dst.push(b'/');
-                fast_write_u64(dst, rec.ua_major_version as u64);
-                dst.extend_from_slice(b" os=");
-                dst.extend_from_slice(ua_os.as_str().as_bytes());
-                dst.extend_from_slice(b"\"]");
-            }
-        }
-
-        if total_records == 0 {
-            return 0;
-        }
-
-        out.extend_from_slice(b"{\"streams\":[");
-        let mut first_stream = true;
-
-        if !http_values.is_empty() {
-            first_stream = false;
-            out.extend_from_slice(&template.http_prefix);
-            out.extend_from_slice(http_values);
-            out.extend_from_slice(b"]}");
-        }
-
-        if !grpc_values.is_empty() {
-            if !first_stream {
-                out.push(b',');
-            }
-            first_stream = false;
-            out.extend_from_slice(&template.grpc_prefix);
-            out.extend_from_slice(grpc_values);
-            out.extend_from_slice(b"]}");
-        }
-
-        if !raw_values.is_empty() {
-            if !first_stream {
-                out.push(b',');
-            }
-            out.extend_from_slice(&template.raw_prefix);
-            out.extend_from_slice(raw_values);
-            out.extend_from_slice(b"]}");
-        }
-
-        out.extend_from_slice(b"]}");
-        total_records
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use velda_core::{HttpMethod, InternalStatus, PipeKind};
 
     #[test]
-    fn test_loki_json_formatter_hex32_and_ipv6() {
+    fn format_json() {
         let mut labels = HashMap::new();
         labels.insert("env".to_string(), "prod".to_string());
         let mut formatter = LokiJsonFormatter::new("test-service", &labels);
+
+        let mut out = Vec::new();
+        assert_eq!(formatter.format_batches(&[], &mut out), 0);
+        assert!(out.is_empty());
 
         let mut http_rec = TelemetryRecord::zeroed();
         http_rec.request_id = 0xaaaa_bbbb_cccc_dddd;
@@ -396,9 +267,7 @@ mod tests {
         let batches = vec![TelemetryBatch::from_arc(std::sync::Arc::from(vec![
             http_rec, grpc_rec,
         ]))];
-        let mut out = Vec::new();
-        let count = formatter.format_batches(&batches, &mut out);
-        assert_eq!(count, 2);
+        assert_eq!(formatter.format_batches(&batches, &mut out), 2);
 
         let json_str = std::str::from_utf8(&out).expect("Valid JSON");
         assert!(json_str.starts_with("{\"streams\":["));
@@ -406,7 +275,6 @@ mod tests {
         assert!(json_str.contains("\"protocol\":\"http\""));
         assert!(json_str.contains("\"protocol\":\"grpc\""));
         assert!(json_str.contains("\"env\":\"prod\""));
-
         assert!(
             json_str
                 .contains("[\"1710000001123456789\",\"request_id=17bb23f0e8e19715aaaabbbbccccdddd")
@@ -415,18 +283,7 @@ mod tests {
             json_str
                 .contains("[\"1710000002987654321\",\"request_id=17bb23f157fefcb11111222233334444")
         );
-
         assert!(json_str.contains("client=::1"));
         assert!(json_str.contains("client=192.168.1.10"));
-    }
-
-    #[test]
-    fn test_loki_json_empty_batch() {
-        let template = LokiStreamTemplate::new("test", &HashMap::new());
-        let mut out = Vec::new();
-        let batches: Vec<TelemetryBatch> = Vec::new();
-        let count = format_loki_push_payload(&batches, &template, &mut out);
-        assert_eq!(count, 0);
-        assert!(out.is_empty());
     }
 }

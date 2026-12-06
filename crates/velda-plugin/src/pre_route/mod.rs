@@ -91,7 +91,7 @@ mod tests {
     use velda_core::Body;
 
     #[test]
-    fn test_pre_route_ip_filter_execution() {
+    fn run_chain() {
         let config = crate::config::PluginConfig {
             id: "ip-filter-edge".into(),
             kind: "ip_filter".into(),

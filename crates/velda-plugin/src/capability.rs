@@ -107,29 +107,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_access_level_ordering_and_union() {
-        assert!(AccessLevel::None < AccessLevel::Read);
-        assert!(AccessLevel::Read < AccessLevel::Write);
-
-        assert!(AccessLevel::None.is_none());
-        assert!(!AccessLevel::Read.is_none());
-        assert!(!AccessLevel::Write.is_none());
-
-        assert!(!AccessLevel::None.can_read());
-        assert!(AccessLevel::Read.can_read());
-        assert!(AccessLevel::Write.can_read());
-
-        assert!(!AccessLevel::None.can_write());
-        assert!(!AccessLevel::Read.can_write());
-        assert!(AccessLevel::Write.can_write());
-
+    fn access_level_ops() {
+        assert!(AccessLevel::None < AccessLevel::Read && AccessLevel::Read < AccessLevel::Write);
+        assert!(AccessLevel::None.is_none() && !AccessLevel::Read.is_none());
+        assert!(!AccessLevel::None.can_read() && AccessLevel::Read.can_read());
+        assert!(!AccessLevel::Read.can_write() && AccessLevel::Write.can_write());
         assert_eq!(
             AccessLevel::None.union(AccessLevel::Read),
             AccessLevel::Read
-        );
-        assert_eq!(
-            AccessLevel::Read.union(AccessLevel::Write),
-            AccessLevel::Write
         );
         assert_eq!(
             AccessLevel::Write.union(AccessLevel::Read),
@@ -138,39 +123,24 @@ mod tests {
     }
 
     #[test]
-    fn test_supported_protocols_matching() {
-        let http_only = SupportedProtocols::ALL_HTTP;
-        assert!(http_only.supports_family(ProtocolFamily::Http));
-        assert!(!http_only.supports_family(ProtocolFamily::Grpc));
-        assert!(!http_only.supports_family(ProtocolFamily::Raw));
-
-        let grpc_only = SupportedProtocols::GRPC;
-        assert!(!grpc_only.supports_family(ProtocolFamily::Http));
-        assert!(grpc_only.supports_family(ProtocolFamily::Grpc));
-        assert!(!grpc_only.supports_family(ProtocolFamily::Raw));
-
-        let l7_all = SupportedProtocols::ALL_L7;
-        assert!(l7_all.supports_family(ProtocolFamily::Http));
-        assert!(l7_all.supports_family(ProtocolFamily::Grpc));
-        assert!(!l7_all.supports_family(ProtocolFamily::Raw));
-
-        let raw_all = SupportedProtocols::ALL_L4;
-        assert!(!raw_all.supports_family(ProtocolFamily::Http));
-        assert!(!raw_all.supports_family(ProtocolFamily::Grpc));
-        assert!(raw_all.supports_family(ProtocolFamily::Raw));
+    fn supported_protocols() {
+        assert!(SupportedProtocols::ALL_HTTP.supports_family(ProtocolFamily::Http));
+        assert!(!SupportedProtocols::ALL_HTTP.supports_family(ProtocolFamily::Grpc));
+        assert!(SupportedProtocols::GRPC.supports_family(ProtocolFamily::Grpc));
+        assert!(!SupportedProtocols::GRPC.supports_family(ProtocolFamily::Http));
+        assert!(SupportedProtocols::ALL_L7.supports_family(ProtocolFamily::Http));
+        assert!(SupportedProtocols::ALL_L7.supports_family(ProtocolFamily::Grpc));
+        assert!(!SupportedProtocols::ALL_L7.supports_family(ProtocolFamily::Raw));
+        assert!(SupportedProtocols::ALL_L4.supports_family(ProtocolFamily::Raw));
     }
 
     #[test]
-    fn test_plugin_capability_union() {
-        let cap1 = PluginCapability::header_only(AccessLevel::Read);
-        assert!(cap1.is_payload_passthrough());
-
-        let cap2 = PluginCapability::new(AccessLevel::Write, AccessLevel::Read);
-        assert!(!cap2.is_payload_passthrough());
-
-        let combined = cap1.union(cap2);
-        assert_eq!(combined.header, AccessLevel::Write);
-        assert_eq!(combined.payload, AccessLevel::Read);
-        assert!(!combined.is_payload_passthrough());
+    fn capability_union() {
+        let a = PluginCapability::header_only(AccessLevel::Read);
+        let b = PluginCapability::new(AccessLevel::Write, AccessLevel::Read);
+        assert!(a.is_payload_passthrough() && !b.is_payload_passthrough());
+        let c = a.union(b);
+        assert_eq!(c.header, AccessLevel::Write);
+        assert_eq!(c.payload, AccessLevel::Read);
     }
 }

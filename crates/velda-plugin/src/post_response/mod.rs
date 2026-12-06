@@ -117,35 +117,13 @@ mod tests {
     use http::StatusCode;
 
     #[test]
-    fn test_post_response_security_headers_injection() {
-        let plugin = Arc::new(SecurityHeadersPlugin::new("sec-1"));
-        let chain: Vec<Arc<dyn PostResponsePlugin>> = vec![plugin];
+    fn run_post_response() {
+        let chain: Vec<Arc<dyn PostResponsePlugin>> = vec![
+            Arc::new(SecurityHeadersPlugin::new("sec-1")),
+            Arc::new(CorsResponsePlugin::new("cors-1", "https://app.example.com", true).unwrap()),
+        ];
 
         let mut resp = L7Response::from_bytes(StatusCode::OK, "{\"status\":\"ok\"}");
-        let req_state = velda_core::RequestState::default();
-        let req_headers = velda_core::HeaderWorkspace::default();
-
-        run_post_response_plugins(&chain, &req_state, &req_headers, &mut resp);
-
-        assert!(resp.headers.contains_key("strict-transport-security"));
-        assert_eq!(
-            resp.headers.get("x-content-type-options").unwrap(),
-            "nosniff"
-        );
-        assert_eq!(resp.headers.get("x-frame-options").unwrap(), "DENY");
-        assert_eq!(
-            resp.headers.get("referrer-policy").unwrap(),
-            "strict-origin-when-cross-origin"
-        );
-    }
-
-    #[test]
-    fn test_post_response_cors_injection() {
-        let plugin =
-            Arc::new(CorsResponsePlugin::new("cors-1", "https://app.example.com", true).unwrap());
-        let chain: Vec<Arc<dyn PostResponsePlugin>> = vec![plugin];
-
-        let mut resp = L7Response::empty(StatusCode::NO_CONTENT);
         let req_state = velda_core::RequestState::default();
         let mut req_headers = velda_core::HeaderWorkspace::default();
         req_headers.insert(
@@ -155,6 +133,12 @@ mod tests {
 
         run_post_response_plugins(&chain, &req_state, &req_headers, &mut resp);
 
+        assert!(resp.headers.contains_key("strict-transport-security"));
+        assert_eq!(
+            resp.headers.get("x-content-type-options").unwrap(),
+            "nosniff"
+        );
+        assert_eq!(resp.headers.get("x-frame-options").unwrap(), "DENY");
         assert_eq!(
             resp.headers.get("access-control-allow-origin").unwrap(),
             "https://app.example.com"

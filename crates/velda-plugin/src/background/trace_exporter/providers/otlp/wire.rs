@@ -9,10 +9,9 @@ use velda_etp::otlp::{OtlpConn, OtlpEtp, OtlpEtpConfig, OtlpProtocol};
 
 use crate::error::PluginError;
 
-pub const OTLP_TRACES_GRPC_PATH: &str =
-    "/opentelemetry.proto.collector.trace.v1.TraceService/Export";
+const OTLP_TRACES_GRPC_PATH: &str = "/opentelemetry.proto.collector.trace.v1.TraceService/Export";
 
-pub enum OtlpTracesWireTemplate {
+pub(super) enum OtlpTracesWireTemplate {
     Http { prefix: Vec<u8> },
     Grpc { uri: http::Uri, headers: HeaderMap },
 }
@@ -22,7 +21,9 @@ enum GrpcExchangeErr {
     Rejected { http_status_5xx: bool, msg: String },
 }
 
-pub fn bake_wire_template(etp_cfg: &OtlpEtpConfig) -> Result<OtlpTracesWireTemplate, PluginError> {
+pub(super) fn bake_wire_template(
+    etp_cfg: &OtlpEtpConfig,
+) -> Result<OtlpTracesWireTemplate, PluginError> {
     match etp_cfg.protocol {
         OtlpProtocol::HttpJson | OtlpProtocol::HttpProtobuf => {
             let path = if etp_cfg.base_path.ends_with("/v1/traces") {
@@ -82,7 +83,7 @@ pub fn bake_wire_template(etp_cfg: &OtlpEtpConfig) -> Result<OtlpTracesWireTempl
     }
 }
 
-pub async fn push_traces(
+pub(super) async fn push_traces(
     etp: &Arc<OtlpEtp>,
     template: &OtlpTracesWireTemplate,
     head_buf: &mut Vec<u8>,
@@ -278,13 +279,7 @@ pub async fn push_traces(
                                         pos = 0;
                                     } else if pos > 4096 {
                                         let tail_len = resp_buf.len().saturating_sub(pos);
-                                        for i in 0..tail_len {
-                                            if let Some(&b) = resp_buf.get(pos + i)
-                                                && let Some(dst) = resp_buf.get_mut(i)
-                                            {
-                                                *dst = b;
-                                            }
-                                        }
+                                        resp_buf.copy_within(pos.., 0);
                                         resp_buf.truncate(tail_len);
                                         pos = 0;
                                     }

@@ -41,7 +41,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_route_plugin_plan_passthrough_defaults() {
+    fn default_plan() {
         let plan = RoutePluginPlan::default();
         assert!(plan.is_empty());
         assert!(plan.pre_route_hooks.is_none());

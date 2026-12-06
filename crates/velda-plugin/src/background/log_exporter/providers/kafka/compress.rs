@@ -2,7 +2,7 @@ use std::io::Write;
 
 use crate::background::log_exporter::config::CompressionCodec;
 
-pub fn compress_records(raw: &[u8], codec: CompressionCodec) -> Vec<u8> {
+pub(super) fn compress_records(raw: &[u8], codec: CompressionCodec) -> Vec<u8> {
     match codec {
         CompressionCodec::None => raw.to_vec(),
         CompressionCodec::Gzip => {
@@ -25,7 +25,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_compress_records_all_codecs() {
+    fn compress_codecs() {
         let sample = b"hello velda kafka compression test data 1234567890".repeat(20);
 
         let uncompressed = compress_records(&sample, CompressionCodec::None);

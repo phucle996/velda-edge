@@ -181,139 +181,74 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn test_valid_cors_preflight_config() {
-        let val = json!({
+    fn validate_config() {
+        let valid = json!({
             "allowed_origins": ["https://app.velda.io", "https://*.internal"],
             "allowed_methods": ["GET", "POST", "OPTIONS"],
             "allowed_headers": ["Content-Type", "Authorization"],
             "allow_credentials": true,
             "max_age_secs": 3600
         });
-        let res = validate_cors_preflight_config("cors_preflight_1", &val);
-        assert!(res.is_ok());
-    }
+        assert!(validate_cors_preflight_config("cors", &valid).is_ok());
 
-    #[test]
-    fn test_credentials_with_wildcard_rejected() {
-        let val = json!({
-            "allowed_origins": ["*"],
-            "allowed_methods": ["GET", "POST", "OPTIONS"],
-            "allowed_headers": ["Content-Type"],
-            "allow_credentials": true,
-            "max_age_secs": 3600
-        });
-        let res = validate_cors_preflight_config("cors_preflight_bad", &val);
-        assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("RFC 6454"));
-    }
+        let invalid_cases = [
+            json!({
+                "allowed_origins": ["*"],
+                "allowed_methods": ["GET"],
+                "allowed_headers": ["Content-Type"],
+                "allow_credentials": true,
+                "max_age_secs": 3600
+            }),
+            json!({
+                "allowed_origins": ["null"],
+                "allowed_methods": ["GET"],
+                "allowed_headers": ["Content-Type"],
+                "allow_credentials": true,
+                "max_age_secs": 3600
+            }),
+            json!({
+                "allowed_origins": ["https://example.com/api"],
+                "allowed_methods": ["GET"],
+                "allowed_headers": [],
+                "allow_credentials": false,
+                "max_age_secs": 3600
+            }),
+            json!({
+                "allowed_origins": ["https://example.*"],
+                "allowed_methods": ["GET"],
+                "allowed_headers": [],
+                "allow_credentials": false,
+                "max_age_secs": 3600
+            }),
+            json!({
+                "allowed_origins": ["https://example.com"],
+                "allowed_methods": ["BAD METHOD"],
+                "allowed_headers": [],
+                "allow_credentials": false,
+                "max_age_secs": 3600
+            }),
+            json!({
+                "allowed_origins": ["https://example.com"],
+                "allowed_methods": ["GET"],
+                "allowed_headers": ["Bad: Header"],
+                "allow_credentials": false,
+                "max_age_secs": 3600
+            }),
+            json!({
+                "allowed_origins": ["https://example.com"],
+                "allowed_methods": ["GET"],
+                "allowed_headers": [],
+                "allow_credentials": false,
+                "max_age_secs": 100_000
+            }),
+            json!({ "allowed_origins": ["https://example.com"] }),
+        ];
 
-    #[test]
-    fn test_credentials_with_null_rejected() {
-        let val = json!({
-            "allowed_origins": ["null"],
-            "allowed_methods": ["GET", "POST", "OPTIONS"],
-            "allowed_headers": ["Content-Type"],
-            "allow_credentials": true,
-            "max_age_secs": 3600
-        });
-        let res = validate_cors_preflight_config("cors_preflight_null", &val);
-        assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("null"));
-    }
-
-    #[test]
-    fn test_origin_with_path_rejected() {
-        let val = json!({
-            "allowed_origins": ["https://example.com/api"],
-            "allowed_methods": ["GET", "OPTIONS"],
-            "allowed_headers": ["Content-Type"],
-            "allow_credentials": false,
-            "max_age_secs": 3600
-        });
-        let res = validate_cors_preflight_config("cors_bad_path", &val);
-        assert!(res.is_err());
-        assert!(
-            res.unwrap_err()
-                .to_string()
-                .contains("must not contain path")
-        );
-    }
-
-    #[test]
-    fn test_origin_malformed_wildcard_rejected() {
-        let val = json!({
-            "allowed_origins": ["https://example.*"],
-            "allowed_methods": ["GET", "OPTIONS"],
-            "allowed_headers": ["Content-Type"],
-            "allow_credentials": false,
-            "max_age_secs": 3600
-        });
-        let res = validate_cors_preflight_config("cors_bad_wildcard", &val);
-        assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("wildcard origin"));
-    }
-
-    #[test]
-    fn test_invalid_method_rejected() {
-        let val = json!({
-            "allowed_origins": ["https://example.com"],
-            "allowed_methods": ["GET", "INVALID METHOD WITH SPACES"],
-            "allowed_headers": ["Content-Type"],
-            "allow_credentials": false,
-            "max_age_secs": 3600
-        });
-        let res = validate_cors_preflight_config("cors_bad_method", &val);
-        assert!(res.is_err());
-        assert!(
-            res.unwrap_err()
-                .to_string()
-                .contains("invalid HTTP method token")
-        );
-    }
-
-    #[test]
-    fn test_invalid_header_name_rejected() {
-        let val = json!({
-            "allowed_origins": ["https://example.com"],
-            "allowed_methods": ["GET"],
-            "allowed_headers": ["Content Type Bad: Header"],
-            "allow_credentials": false,
-            "max_age_secs": 3600
-        });
-        let res = validate_cors_preflight_config("cors_bad_header", &val);
-        assert!(res.is_err());
-        assert!(
-            res.unwrap_err()
-                .to_string()
-                .contains("invalid HTTP header name")
-        );
-    }
-
-    #[test]
-    fn test_max_age_exceeded_rejected() {
-        let val = json!({
-            "allowed_origins": ["https://example.com"],
-            "allowed_methods": ["GET"],
-            "allowed_headers": ["Content-Type"],
-            "allow_credentials": false,
-            "max_age_secs": 100_000
-        });
-        let res = validate_cors_preflight_config("cors_max_age", &val);
-        assert!(res.is_err());
-        assert!(
-            res.unwrap_err()
-                .to_string()
-                .contains("exceeds maximum limit")
-        );
-    }
-
-    #[test]
-    fn test_missing_required_fields_rejected() {
-        let val = json!({
-            "allowed_origins": ["https://example.com"]
-        });
-        let res = validate_cors_preflight_config("cors_missing", &val);
-        assert!(res.is_err());
-        assert!(res.unwrap_err().to_string().contains("missing field"));
+        for case in &invalid_cases {
+            assert!(
+                validate_cors_preflight_config("cors", case).is_err(),
+                "expected error for {case}"
+            );
+        }
     }
 }

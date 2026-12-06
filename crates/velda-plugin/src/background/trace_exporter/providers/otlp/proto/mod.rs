@@ -1,3 +1,3 @@
-pub mod template;
+mod template;
 
-pub use template::{OtlpTraceProtoEnvelope, varint_len, write_varint};
+pub(super) use template::OtlpTraceProtoEnvelope;

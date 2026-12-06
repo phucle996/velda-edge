@@ -13,25 +13,24 @@ use super::format::compress_object;
 use super::sigv4::{SigV4Signer, unix_secs_to_utc_ymdhms, write_hex_lower};
 use crate::background::log_exporter::config::{S3Compression, S3TargetConfig};
 
-pub struct S3WireState {
-    pub etp: Arc<S3Etp>,
-    pub signer: SigV4Signer,
-    pub bucket: String,
-    pub host_header: String,
-    pub prefix: String,
-    pub force_path_style: bool,
-    pub session_token: Option<String>,
-    pub compression: S3Compression,
-    pub request_timeout: Duration,
-    pub seq: u64,
-    pub uri_buf: Vec<u8>,
-    pub head_buf: Vec<u8>,
-    pub compress_buf: Vec<u8>,
-    pub resp_buf: Vec<u8>,
+pub(super) struct S3WireState {
+    etp: Arc<S3Etp>,
+    signer: SigV4Signer,
+    bucket: String,
+    prefix: String,
+    force_path_style: bool,
+    session_token: Option<String>,
+    compression: S3Compression,
+    request_timeout: Duration,
+    seq: u64,
+    uri_buf: Vec<u8>,
+    head_buf: Vec<u8>,
+    compress_buf: Vec<u8>,
+    resp_buf: Vec<u8>,
 }
 
 impl S3WireState {
-    pub fn new(etp: Arc<S3Etp>, cfg: &S3TargetConfig) -> Self {
+    pub(super) fn new(etp: Arc<S3Etp>, cfg: &S3TargetConfig) -> Self {
         let signer = SigV4Signer::new(
             &etp.config.access_key_id,
             &etp.config.secret_access_key,
@@ -40,7 +39,6 @@ impl S3WireState {
         );
         Self {
             bucket: etp.config.bucket.clone(),
-            host_header: etp.config.host_header.clone(),
             prefix: cfg.prefix.trim_matches('/').to_string(),
             force_path_style: etp.config.force_path_style,
             session_token: etp.config.session_token.clone(),
@@ -57,7 +55,7 @@ impl S3WireState {
     }
 }
 
-pub async fn upload_batch(
+pub(super) async fn upload_batch(
     state: &mut S3WireState,
     ndjson_payload: &[u8],
 ) -> Result<u16, PluginError> {
@@ -305,13 +303,7 @@ pub async fn upload_batch(
                                 pos = 0;
                             } else if pos > 4096 {
                                 let tail_len = state.resp_buf.len().saturating_sub(pos);
-                                for i in 0..tail_len {
-                                    if let Some(&b) = state.resp_buf.get(pos + i)
-                                        && let Some(dst) = state.resp_buf.get_mut(i)
-                                    {
-                                        *dst = b;
-                                    }
-                                }
+                                state.resp_buf.copy_within(pos.., 0);
                                 state.resp_buf.truncate(tail_len);
                                 pos = 0;
                             }

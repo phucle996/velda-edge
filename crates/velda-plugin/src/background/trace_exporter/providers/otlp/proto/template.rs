@@ -1,7 +1,7 @@
 use velda_observability::{TelemetryBatch, TelemetryRecord};
 
 #[inline(always)]
-pub fn write_varint(buf: &mut Vec<u8>, mut val: u64) {
+fn write_varint(buf: &mut Vec<u8>, mut val: u64) {
     while val >= 0x80 {
         buf.push((val as u8 & 0x7F) | 0x80);
         val >>= 7;
@@ -10,7 +10,7 @@ pub fn write_varint(buf: &mut Vec<u8>, mut val: u64) {
 }
 
 #[inline(always)]
-pub const fn varint_len(mut val: u64) -> usize {
+const fn varint_len(mut val: u64) -> usize {
     let mut len = 1;
     while val >= 0x80 {
         len += 1;
@@ -67,7 +67,7 @@ fn write_int_attribute(buf: &mut Vec<u8>, key: &[u8], val: i64) {
     write_varint(buf, val_u64);
 }
 
-pub struct OtlpTraceProtoEnvelope {
+pub(crate) struct OtlpTraceProtoEnvelope {
     resource_wire: Vec<u8>,
     scope_wire: Vec<u8>,
     spans_wire: Vec<u8>,
@@ -75,7 +75,7 @@ pub struct OtlpTraceProtoEnvelope {
 }
 
 impl OtlpTraceProtoEnvelope {
-    pub fn new(service_name: impl Into<String>) -> Self {
+    pub(crate) fn new(service_name: impl Into<String>) -> Self {
         let service_bytes = service_name.into().into_bytes();
 
         let mut kv = Vec::new();
@@ -115,7 +115,7 @@ impl OtlpTraceProtoEnvelope {
         }
     }
 
-    pub fn format_spans_wire(
+    pub(crate) fn format_spans_wire(
         &mut self,
         batches: &[TelemetryBatch],
         out_buf: &mut Vec<u8>,

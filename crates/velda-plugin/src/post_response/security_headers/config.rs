@@ -3,40 +3,22 @@ use http::header::{
     X_FRAME_OPTIONS,
 };
 
-pub const MAX_SECURITY_HEADERS: usize = 12;
+pub(super) const MAX_SECURITY_HEADERS: usize = 12;
 
-pub const FLAG_HSTS: u16 = 1 << 0;
-pub const FLAG_NOSNIFF: u16 = 1 << 1;
-pub const FLAG_FRAME_OPTIONS: u16 = 1 << 2;
-pub const FLAG_REFERRER_POLICY: u16 = 1 << 3;
-pub const FLAG_CSP: u16 = 1 << 4;
-pub const FLAG_PERMISSIONS_POLICY: u16 = 1 << 5;
-pub const FLAG_COOP: u16 = 1 << 6;
-pub const FLAG_COEP: u16 = 1 << 7;
-pub const FLAG_CORP: u16 = 1 << 8;
-pub const FLAG_CROSS_DOMAIN: u16 = 1 << 9;
-pub const FLAG_XSS_PROTECTION: u16 = 1 << 10;
-
-pub static CONTENT_SECURITY_POLICY: HeaderName = HeaderName::from_static("content-security-policy");
-
-pub static PERMISSIONS_POLICY: HeaderName = HeaderName::from_static("permissions-policy");
-
-pub static CROSS_ORIGIN_OPENER_POLICY: HeaderName =
+static CONTENT_SECURITY_POLICY: HeaderName = HeaderName::from_static("content-security-policy");
+static PERMISSIONS_POLICY: HeaderName = HeaderName::from_static("permissions-policy");
+static CROSS_ORIGIN_OPENER_POLICY: HeaderName =
     HeaderName::from_static("cross-origin-opener-policy");
-
-pub static CROSS_ORIGIN_EMBEDDER_POLICY: HeaderName =
+static CROSS_ORIGIN_EMBEDDER_POLICY: HeaderName =
     HeaderName::from_static("cross-origin-embedder-policy");
-
-pub static CROSS_ORIGIN_RESOURCE_POLICY: HeaderName =
+static CROSS_ORIGIN_RESOURCE_POLICY: HeaderName =
     HeaderName::from_static("cross-origin-resource-policy");
-
-pub static X_PERMITTED_CROSS_DOMAIN_POLICIES: HeaderName =
+static X_PERMITTED_CROSS_DOMAIN_POLICIES: HeaderName =
     HeaderName::from_static("x-permitted-cross-domain-policies");
-
-pub static X_XSS_PROTECTION: HeaderName = HeaderName::from_static("x-xss-protection");
+static X_XSS_PROTECTION: HeaderName = HeaderName::from_static("x-xss-protection");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CompiledHeader {
+pub(super) enum CompiledHeader {
     InlineRegister {
         name: HeaderName,
         len: u8,
@@ -58,29 +40,8 @@ impl Default for CompiledHeader {
     }
 }
 
-impl CompiledHeader {
-    #[inline(always)]
-    pub fn name(&self) -> &HeaderName {
-        match self {
-            CompiledHeader::InlineRegister { name, .. } => name,
-            CompiledHeader::StandardPointer { name, .. } => name,
-        }
-    }
-
-    #[inline]
-    pub fn to_header_value(&self) -> HeaderValue {
-        match self {
-            CompiledHeader::InlineRegister { len, raw, .. } => {
-                let slice = raw.get(..*len as usize).unwrap_or(&[]);
-                HeaderValue::from_bytes(slice).unwrap_or_else(|_| HeaderValue::from_static(""))
-            }
-            CompiledHeader::StandardPointer { value, .. } => value.clone(),
-        }
-    }
-}
-
 #[inline]
-pub fn compile_header_entry(name: HeaderName, val_str: &str) -> Option<CompiledHeader> {
+fn compile_header_entry(name: HeaderName, val_str: &str) -> Option<CompiledHeader> {
     let trimmed = val_str.trim();
     if trimmed.is_empty() {
         return None;
@@ -156,17 +117,15 @@ impl Default for SecurityHeadersConfig {
 }
 
 impl SecurityHeadersConfig {
-    pub fn compile_headers(&self) -> (u16, u8, [CompiledHeader; MAX_SECURITY_HEADERS]) {
-        let mut op_mask = 0u16;
+    pub(super) fn compile_headers(&self) -> (u8, [CompiledHeader; MAX_SECURITY_HEADERS]) {
         let mut count = 0usize;
         let mut array: [CompiledHeader; MAX_SECURITY_HEADERS] =
             std::array::from_fn(|_| CompiledHeader::default());
 
-        let mut push_entry = |entry: CompiledHeader, flag: u16| {
+        let mut push_entry = |entry: CompiledHeader| {
             if let Some(slot) = array.get_mut(count) {
                 *slot = entry;
                 count += 1;
-                op_mask |= flag;
             }
         };
 
@@ -180,69 +139,45 @@ impl SecurityHeadersConfig {
             }
 
             if let Some(entry) = compile_header_entry(STRICT_TRANSPORT_SECURITY, &hsts_str) {
-                push_entry(entry, FLAG_HSTS);
+                push_entry(entry);
             }
         }
 
         if self.content_type_nosniff
             && let Some(entry) = compile_header_entry(X_CONTENT_TYPE_OPTIONS, "nosniff")
         {
-            push_entry(entry, FLAG_NOSNIFF);
+            push_entry(entry);
         }
 
-        let directives: [(&Option<String>, HeaderName, u16, bool); 9] = [
-            (
-                &self.frame_options,
-                X_FRAME_OPTIONS,
-                FLAG_FRAME_OPTIONS,
-                true,
-            ),
-            (
-                &self.referrer_policy,
-                REFERRER_POLICY,
-                FLAG_REFERRER_POLICY,
-                true,
-            ),
-            (&self.csp, CONTENT_SECURITY_POLICY.clone(), FLAG_CSP, true),
-            (
-                &self.permissions_policy,
-                PERMISSIONS_POLICY.clone(),
-                FLAG_PERMISSIONS_POLICY,
-                true,
-            ),
+        let directives: [(&Option<String>, HeaderName, bool); 9] = [
+            (&self.frame_options, X_FRAME_OPTIONS, true),
+            (&self.referrer_policy, REFERRER_POLICY, true),
+            (&self.csp, CONTENT_SECURITY_POLICY.clone(), true),
+            (&self.permissions_policy, PERMISSIONS_POLICY.clone(), true),
             (
                 &self.cross_origin_opener_policy,
                 CROSS_ORIGIN_OPENER_POLICY.clone(),
-                FLAG_COOP,
                 true,
             ),
             (
                 &self.cross_origin_embedder_policy,
                 CROSS_ORIGIN_EMBEDDER_POLICY.clone(),
-                FLAG_COEP,
                 true,
             ),
             (
                 &self.cross_origin_resource_policy,
                 CROSS_ORIGIN_RESOURCE_POLICY.clone(),
-                FLAG_CORP,
                 true,
             ),
             (
                 &self.cross_domain_policies,
                 X_PERMITTED_CROSS_DOMAIN_POLICIES.clone(),
-                FLAG_CROSS_DOMAIN,
                 false,
             ),
-            (
-                &self.xss_protection,
-                X_XSS_PROTECTION.clone(),
-                FLAG_XSS_PROTECTION,
-                true,
-            ),
+            (&self.xss_protection, X_XSS_PROTECTION.clone(), true),
         ];
 
-        for (raw_val, header_name, flag, skip_none) in directives {
+        for (raw_val, header_name, skip_none) in directives {
             let Some(val) = raw_val.as_deref() else {
                 continue;
             };
@@ -251,10 +186,10 @@ impl SecurityHeadersConfig {
                 continue;
             }
             if let Some(entry) = compile_header_entry(header_name, trimmed) {
-                push_entry(entry, flag);
+                push_entry(entry);
             }
         }
 
-        (op_mask, count as u8, array)
+        (count as u8, array)
     }
 }

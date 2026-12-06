@@ -7,7 +7,7 @@ use crate::error::PluginError;
 
 use super::dialect::{StatsdDialect, format_statsd_snapshot};
 
-pub async fn send_batch(
+async fn send_batch(
     lease: &mut StatsdLease,
     packets: &[impl AsRef<[u8]>],
 ) -> Result<usize, PluginError> {
@@ -72,6 +72,7 @@ fn try_sendmmsg_chunk(
     chunk: &[impl AsRef<[u8]>],
 ) -> Result<usize, std::io::Error> {
     let chunk_len = chunk.len().min(64);
+    // SAFETY: libc::iovec is a C POD struct where all-zero bits are valid.
     let mut iovecs: [libc::iovec; 64] = unsafe { std::mem::zeroed() };
     for (i, p) in chunk
         .get(..chunk_len)
@@ -86,6 +87,7 @@ fn try_sendmmsg_chunk(
         }
     }
 
+    // SAFETY: libc::mmsghdr is a C POD struct where all-zero bits are valid.
     let mut msgs: [libc::mmsghdr; 64] = unsafe { std::mem::zeroed() };
     for (i, msg) in msgs.iter_mut().take(chunk_len).enumerate() {
         msg.msg_hdr.msg_name = std::ptr::null_mut();
@@ -101,6 +103,7 @@ fn try_sendmmsg_chunk(
         msg.msg_len = 0;
     }
 
+    // SAFETY: fd is an open socket from StatsdLease; msgs holds chunk_len initialized headers whose iovecs point to live slices in chunk.
     let res = unsafe {
         libc::sendmmsg(
             fd,
@@ -117,7 +120,7 @@ fn try_sendmmsg_chunk(
     }
 }
 
-pub async fn flush_snapshot(
+pub(super) async fn flush_snapshot(
     etp: &Arc<StatsdEtp>,
     prefix: &str,
     dialect: StatsdDialect,

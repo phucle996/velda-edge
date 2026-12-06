@@ -79,7 +79,7 @@ impl CorsOriginPattern {
     }
 
     #[inline(always)]
-    pub fn is_wildcard_or_null(&self) -> bool {
+    pub(crate) fn is_wildcard_or_null(&self) -> bool {
         match self {
             Self::Any => true,
             Self::Exact(bytes) => bytes.eq_ignore_ascii_case(b"null"),
@@ -88,7 +88,7 @@ impl CorsOriginPattern {
     }
 
     #[inline]
-    pub fn matches_bytes(&self, origin: &[u8]) -> bool {
+    pub(crate) fn matches_bytes(&self, origin: &[u8]) -> bool {
         match self {
             Self::Any => true,
             Self::Exact(expected) => expected.eq_ignore_ascii_case(origin),
@@ -113,7 +113,7 @@ impl CorsOriginPattern {
     }
 }
 
-pub fn validate_origin_pattern(
+pub(crate) fn validate_origin_pattern(
     pattern: &str,
     allow_credentials: bool,
     plugin_id: &str,
@@ -192,7 +192,7 @@ pub fn validate_origin_pattern(
     Ok(())
 }
 
-pub fn is_valid_header_name(h: &str) -> bool {
+pub(crate) fn is_valid_header_name(h: &str) -> bool {
     let trimmed = h.trim();
     if trimmed == "*" {
         return true;
@@ -227,7 +227,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_subdomain_injection_defenses() {
+    fn subdomain_match() {
         let p = CorsOriginPattern::parse("https://*.velda.io");
         assert!(p.matches_bytes(b"https://sub.velda.io"));
         assert!(p.matches_bytes(b"HTTPS://SUB.VELDA.IO"));

@@ -23,7 +23,7 @@ fn format_auth_headers(etp_cfg: &ClickHouseEtpConfig) -> String {
     auth
 }
 
-pub fn bake_insert_prefix(
+pub(super) fn bake_insert_prefix(
     etp_cfg: &ClickHouseEtpConfig,
     database: &str,
     format: ClickHouseFormat,
@@ -43,7 +43,7 @@ pub fn bake_insert_prefix(
     .into_bytes()
 }
 
-pub fn bake_ddl_request(etp_cfg: &ClickHouseEtpConfig, database: &str) -> Vec<u8> {
+pub(super) fn bake_ddl_request(etp_cfg: &ClickHouseEtpConfig, database: &str) -> Vec<u8> {
     let auth = format_auth_headers(etp_cfg);
     let ddl_body = format!(
         "CREATE TABLE IF NOT EXISTS {database}.{VELDA_ACCESS_LOGS_TABLE} (\
@@ -75,7 +75,7 @@ pub fn bake_ddl_request(etp_cfg: &ClickHouseEtpConfig, database: &str) -> Vec<u8
     ddl_request
 }
 
-pub async fn ensure_table(
+pub(super) async fn ensure_table(
     etp: &Arc<ClickHouseEtp>,
     ddl_request: &[u8],
     resp_buf: &mut Vec<u8>,
@@ -84,7 +84,7 @@ pub async fn ensure_table(
     send_clickhouse_request(etp, ddl_request, &[], resp_buf, request_timeout).await
 }
 
-pub async fn push_batch(
+pub(super) async fn push_batch(
     etp: &Arc<ClickHouseEtp>,
     prebaked_prefix: &[u8],
     head_buf: &mut Vec<u8>,
@@ -99,7 +99,7 @@ pub async fn push_batch(
     send_clickhouse_request(etp, head_buf, payload, resp_buf, request_timeout).await
 }
 
-pub async fn send_clickhouse_request(
+async fn send_clickhouse_request(
     etp: &Arc<ClickHouseEtp>,
     req_head: &[u8],
     req_body: &[u8],
@@ -277,13 +277,7 @@ pub async fn send_clickhouse_request(
                                 pos = 0;
                             } else if pos > 4096 {
                                 let tail_len = resp_buf.len().saturating_sub(pos);
-                                for i in 0..tail_len {
-                                    if let Some(&b) = resp_buf.get(pos + i)
-                                        && let Some(dst) = resp_buf.get_mut(i)
-                                    {
-                                        *dst = b;
-                                    }
-                                }
+                                resp_buf.copy_within(pos.., 0);
                                 resp_buf.truncate(tail_len);
                                 pos = 0;
                             }

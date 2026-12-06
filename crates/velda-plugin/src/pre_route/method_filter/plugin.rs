@@ -8,9 +8,9 @@ use crate::error::PluginError;
 use crate::pre_route::PreRoutePlugin;
 
 pub struct MethodFilterPlugin {
-    pub id: String,
-    pub allowed_mask: u16,
-    pub custom_methods: Vec<String>,
+    id: String,
+    allowed_mask: u16,
+    custom_methods: Vec<String>,
 }
 
 impl MethodFilterPlugin {
@@ -130,7 +130,7 @@ mod tests {
     fn make_req(method: Method) -> L7Request {
         L7Request::new(
             method,
-            "/api/v1/resource".parse::<Uri>().unwrap(),
+            Uri::from_static("/api/v1/resource"),
             Version::HTTP_11,
             HeaderWorkspace::new(0),
             Body::Empty,
@@ -138,78 +138,42 @@ mod tests {
     }
 
     #[test]
-    fn test_allows_configured_standard_methods_and_blocks_others() {
+    fn filter_method() {
         let plugin = MethodFilterPlugin::try_new(
             "method_filter",
-            vec!["GET".to_string(), "POST".to_string(), "OPTIONS".to_string()],
+            vec!["GET".into(), "POST".into(), "PROPFIND".into()],
         )
         .unwrap();
 
-        assert!(matches!(
-            plugin.on_request(&mut make_req(Method::GET)),
-            Action::Continue
-        ));
-        assert!(matches!(
-            plugin.on_request(&mut make_req(Method::POST)),
-            Action::Continue
-        ));
-        assert!(matches!(
-            plugin.on_request(&mut make_req(Method::OPTIONS)),
-            Action::Continue
-        ));
+        for allowed in [
+            Method::GET,
+            Method::POST,
+            Method::from_bytes(b"PROPFIND").unwrap(),
+        ] {
+            assert!(matches!(
+                plugin.on_request(&mut make_req(allowed)),
+                Action::Continue
+            ));
+        }
 
-        assert!(matches!(
-            plugin.on_request(&mut make_req(Method::DELETE)),
-            Action::Status(InternalStatus::MethodNotAllowed)
-        ));
-        assert!(matches!(
-            plugin.on_request(&mut make_req(Method::TRACE)),
-            Action::Status(InternalStatus::MethodNotAllowed)
-        ));
-        assert!(matches!(
-            plugin.on_request(&mut make_req(Method::CONNECT)),
-            Action::Status(InternalStatus::MethodNotAllowed)
-        ));
+        for denied in [
+            Method::DELETE,
+            Method::TRACE,
+            Method::from_bytes(b"MKCOL").unwrap(),
+        ] {
+            assert!(matches!(
+                plugin.on_request(&mut make_req(denied)),
+                Action::Status(InternalStatus::MethodNotAllowed)
+            ));
+        }
     }
 
     #[test]
-    fn test_blocks_unknown_custom_verbs_when_only_standard_methods_configured() {
-        let plugin = MethodFilterPlugin::try_new("method_filter", vec!["GET".to_string()]).unwrap();
-        let propfind = Method::from_bytes(b"PROPFIND").unwrap();
-        assert!(matches!(
-            plugin.on_request(&mut make_req(propfind)),
-            Action::Status(InternalStatus::MethodNotAllowed)
-        ));
-    }
-
-    #[test]
-    fn test_allows_explicit_custom_webdav_methods() {
-        let plugin = MethodFilterPlugin::try_new(
-            "method_filter",
-            vec!["GET".to_string(), "PROPFIND".to_string()],
-        )
-        .unwrap();
-
-        let propfind = Method::from_bytes(b"PROPFIND").unwrap();
-        let mkcol = Method::from_bytes(b"MKCOL").unwrap();
-        assert!(matches!(
-            plugin.on_request(&mut make_req(propfind)),
-            Action::Continue
-        ));
-        assert!(matches!(
-            plugin.on_request(&mut make_req(mkcol)),
-            Action::Status(InternalStatus::MethodNotAllowed)
-        ));
-    }
-
-    #[test]
-    fn test_from_config_deserialization() {
+    fn from_config() {
         let cfg = PluginConfig {
-            id: "method_filter".to_string(),
-            kind: "method_filter".to_string(),
-            config: json!({
-                "allowed_methods": ["GET", "HEAD"]
-            }),
+            id: "method_filter".into(),
+            kind: "method_filter".into(),
+            config: json!({ "allowed_methods": ["GET", "HEAD"] }),
         };
         let plugin = MethodFilterPlugin::from_config(&cfg).unwrap();
         assert!(matches!(

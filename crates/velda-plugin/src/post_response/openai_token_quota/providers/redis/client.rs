@@ -78,7 +78,7 @@ mod tests {
     use crate::post_response::openai_token_quota::scanner::TokenUsage;
 
     #[test]
-    fn test_compute_lease_and_refund_conservation() {
+    fn lease_refund() {
         assert_eq!(compute_lease_and_refund(3000, 5000), (5000, 0));
         assert_eq!(compute_lease_and_refund(0, 5000), (5000, 0));
         assert_eq!(compute_lease_and_refund(-2000, 5000), (3000, 2000));
@@ -87,7 +87,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_cluster_decrby_moved_redirect_and_compensating_incrby_refund() {
+    async fn flush_cluster_moved() {
         init_clock();
         let arena = Arc::new(SharedUsageArena::new(64, 0, 10));
         let usage = TokenUsage {

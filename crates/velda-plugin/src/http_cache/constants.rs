@@ -65,7 +65,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_cache_memory_ceiling_scales_with_core_memory() {
+    fn memory_ceiling() {
         assert_eq!(max_cache_memory_mb_for(1024 * 1024 * 1024), 512);
         assert_eq!(max_cache_memory_mb_for(4 * 1024 * 1024 * 1024), 2048);
         assert_eq!(max_cache_memory_mb_for(2 * 1024 * 1024), 4);
