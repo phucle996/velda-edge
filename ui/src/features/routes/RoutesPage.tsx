@@ -8,6 +8,7 @@ import { JsonEditor } from '../../components/JsonEditor';
 import {
   Badge,
   Button,
+  ConfirmDialog,
   EmptyState,
   Field,
   Input,
@@ -22,6 +23,8 @@ export function RoutesPage() {
   const { can } = useAuth();
   const canWrite = can('config:write');
   const [items, setItems] = useState<Route[]>([]);
+  const [search, setSearch] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<Route | null>(null);
   const [listeners, setListeners] = useState<Listener[]>([]);
   const [upstreams, setUpstreams] = useState<Upstream[]>([]);
   const [plugins, setPlugins] = useState<Plugin[]>([]);
@@ -150,17 +153,26 @@ export function RoutesPage() {
     }
   };
 
-  const remove = async (item: Route) => {
-    if (!confirm(`Delete draft route "${item.id}"?`)) return;
+  const confirmRemove = async () => {
+    if (!deleteTarget) return;
     try {
-      await apiRequest(`/api/v1/routes/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-      toast.success(`Deleted ${item.id}`);
+      await apiRequest(`/api/v1/routes/${encodeURIComponent(deleteTarget.id)}`, { method: 'DELETE' });
+      toast.success(`Deleted ${deleteTarget.id}`);
+      setDeleteTarget(null);
       window.dispatchEvent(new Event('velda:draft-changed'));
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to delete route');
     }
   };
+
+  const filtered = items.filter(
+    (i) =>
+      !search.trim() ||
+      i.id.toLowerCase().includes(search.toLowerCase()) ||
+      i.listener_id.toLowerCase().includes(search.toLowerCase()) ||
+      i.upstream_id.toLowerCase().includes(search.toLowerCase()),
+  );
 
   const byPhase = (phase: Plugin['phase']) => plugins.filter((p) => p.phase === phase);
 
@@ -179,12 +191,22 @@ export function RoutesPage() {
         }
       />
 
-      <Panel>
-        {items.length === 0 ? (
+      <Panel
+        title="Routing Table"
+        actions={
+          <Input
+            className="w-56"
+            placeholder="Filter by ID, listener, upstream…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        }
+      >
+        {filtered.length === 0 ? (
           <EmptyState title="No routes configured" description="Attach an upstream to a listener via a route." />
         ) : (
           <Table headers={['ID', 'Kind', 'Listener → Upstream', 'Match', 'Plugins', 'Status', 'Updated', 'Actions']}>
-            {items.map((item) => {
+            {filtered.map((item) => {
               const plugCount =
                 (item.plugins?.pre_route?.length ?? 0) +
                 (item.plugins?.pre_upstream?.length ?? 0) +
@@ -228,7 +250,7 @@ export function RoutesPage() {
                         <Button size="sm" onClick={() => openEdit(item)}>
                           <Pencil className="w-3 h-3" />
                         </Button>
-                        <Button size="sm" variant="danger" onClick={() => void remove(item)}>
+                        <Button size="sm" variant="danger" onClick={() => setDeleteTarget(item)}>
                           <Trash2 className="w-3 h-3" />
                         </Button>
                       </>
@@ -359,6 +381,15 @@ export function RoutesPage() {
           </div>
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete Draft Route?"
+        message={`Delete route "${deleteTarget?.id}" (${deleteTarget?.listener_id} → ${deleteTarget?.upstream_id}) from the Working Draft?`}
+        confirmLabel="Delete Route"
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void confirmRemove()}
+      />
     </div>
   );
 }

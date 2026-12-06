@@ -8,6 +8,7 @@ import { JsonEditor } from '../../components/JsonEditor';
 import {
   Badge,
   Button,
+  ConfirmDialog,
   EmptyState,
   Field,
   Input,
@@ -22,6 +23,7 @@ export function ConnectionsPage() {
   const { can } = useAuth();
   const canWrite = can('obs:write');
   const [items, setItems] = useState<ObsConnection[]>([]);
+  const [deleteTarget, setDeleteTarget] = useState<ObsConnection | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<ObsConnection | null>(null);
 
@@ -114,11 +116,12 @@ export function ConnectionsPage() {
     }
   };
 
-  const remove = async (item: ObsConnection) => {
-    if (!confirm(`Delete data source "${item.name}"?`)) return;
+  const confirmRemove = async () => {
+    if (!deleteTarget) return;
     try {
-      await apiRequest(`/api/v1/obs/connections/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-      toast.success(`Deleted ${item.name}`);
+      await apiRequest(`/api/v1/obs/connections/${encodeURIComponent(deleteTarget.id)}`, { method: 'DELETE' });
+      toast.success(`Deleted ${deleteTarget.name}`);
+      setDeleteTarget(null);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to delete');
@@ -164,7 +167,7 @@ export function ConnectionsPage() {
                       <Button size="sm" onClick={() => openEdit(item)}>
                         <Pencil className="w-3 h-3" />
                       </Button>
-                      <Button size="sm" variant="danger" onClick={() => void remove(item)}>
+                      <Button size="sm" variant="danger" onClick={() => setDeleteTarget(item)}>
                         <Trash2 className="w-3 h-3" />
                       </Button>
                     </>
@@ -231,6 +234,15 @@ export function ConnectionsPage() {
           </div>
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete Observability Data Source?"
+        message={`Delete connection "${deleteTarget?.name}" (${deleteTarget?.endpoint})?`}
+        confirmLabel="Delete Connection"
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void confirmRemove()}
+      />
     </div>
   );
 }

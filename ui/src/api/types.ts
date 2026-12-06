@@ -205,12 +205,33 @@ export interface DomainDiff {
   removed: string[];
 }
 
+export interface DiffItem {
+  resource: string;
+  id: string;
+  action: 'added' | 'modified' | 'removed';
+  before?: unknown;
+  after?: unknown;
+}
+
 export interface DiffSummary {
   base_revision: number;
   has_changes: boolean;
+  added: number;
+  modified: number;
+  removed: number;
+  items: DiffItem[];
   domains: Record<string, DomainDiff>;
   current_domains_json?: Record<string, unknown>;
   proposed_domains_json?: Record<string, unknown>;
+}
+
+export interface PRComment {
+  id: number;
+  pr_id: string;
+  author_id: string;
+  author_name: string;
+  body: string;
+  created_at: string;
 }
 
 export interface ChangeRequest {
@@ -232,10 +253,18 @@ export interface ChangeRequest {
   reviewer_name?: string | null;
   review_comment: string;
   applied_revision?: number | null;
+  comment_count: number;
   created_at: string;
   updated_at: string;
   reviewed_at?: string | null;
   merged_at?: string | null;
+}
+
+export interface ChangeRequestDetail extends ChangeRequest {
+  live_revision: number;
+  stale_base: boolean;
+  diff_summary?: DiffSummary;
+  comments: PRComment[];
 }
 
 export interface AuditEntry {

@@ -71,7 +71,8 @@ export default function App() {
       <AuthProvider>
         <AppRoutes />
         <Toaster
-          position="bottom-right"
+          position="top-right"
+          richColors
           toastOptions={{ className: 'velda-toast' }}
         />
       </AuthProvider>

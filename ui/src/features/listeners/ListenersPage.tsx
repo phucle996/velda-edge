@@ -8,6 +8,7 @@ import { JsonEditor } from '../../components/JsonEditor';
 import {
   Badge,
   Button,
+  ConfirmDialog,
   EmptyState,
   Field,
   Input,
@@ -22,6 +23,8 @@ export function ListenersPage() {
   const { can } = useAuth();
   const canWrite = can('config:write');
   const [items, setItems] = useState<Listener[]>([]);
+  const [search, setSearch] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<Listener | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Listener | null>(null);
 
@@ -120,17 +123,26 @@ export function ListenersPage() {
     }
   };
 
-  const remove = async (item: Listener) => {
-    if (!confirm(`Delete draft listener "${item.id}"?`)) return;
+  const confirmRemove = async () => {
+    if (!deleteTarget) return;
     try {
-      await apiRequest(`/api/v1/listeners/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-      toast.success(`Deleted ${item.id}`);
+      await apiRequest(`/api/v1/listeners/${encodeURIComponent(deleteTarget.id)}`, { method: 'DELETE' });
+      toast.success(`Deleted ${deleteTarget.id}`);
+      setDeleteTarget(null);
       window.dispatchEvent(new Event('velda:draft-changed'));
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to delete listener');
     }
   };
+
+  const filtered = items.filter(
+    (i) =>
+      !search.trim() ||
+      i.id.toLowerCase().includes(search.toLowerCase()) ||
+      i.address.toLowerCase().includes(search.toLowerCase()) ||
+      i.application_protocol.toLowerCase().includes(search.toLowerCase()),
+  );
 
   return (
     <div className="space-y-4">
@@ -147,12 +159,22 @@ export function ListenersPage() {
         }
       />
 
-      <Panel>
-        {items.length === 0 ? (
+      <Panel
+        title="Ingress Listeners"
+        actions={
+          <Input
+            className="w-56"
+            placeholder="Filter by ID, address, protocol…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        }
+      >
+        {filtered.length === 0 ? (
           <EmptyState title="No listeners configured" description="Create a listener to bind edge ingress ports." />
         ) : (
           <Table headers={['ID', 'Address', 'Transport / App', 'Streaming', 'TLS', 'Status', 'Updated', 'Actions']}>
-            {items.map((item) => (
+            {filtered.map((item) => (
               <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-gf-elevated/60">
                 <td className="py-2.5 px-3 mono font-medium text-slate-900 dark:text-[#f0f2f5]">{item.id}</td>
                 <td className="py-2.5 px-3 mono">{item.address}</td>
@@ -190,7 +212,7 @@ export function ListenersPage() {
                       <Button size="sm" onClick={() => openEdit(item)}>
                         <Pencil className="w-3 h-3" />
                       </Button>
-                      <Button size="sm" variant="danger" onClick={() => void remove(item)}>
+                      <Button size="sm" variant="danger" onClick={() => setDeleteTarget(item)}>
                         <Trash2 className="w-3 h-3" />
                       </Button>
                     </>
@@ -301,6 +323,15 @@ export function ListenersPage() {
           </div>
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete Draft Listener?"
+        message={`Delete listener "${deleteTarget?.id}" (${deleteTarget?.address}) from the Working Draft?`}
+        confirmLabel="Delete Listener"
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void confirmRemove()}
+      />
     </div>
   );
 }

@@ -276,6 +276,7 @@ func RegisterRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
 		users.GET("", h.listUsers)
 		users.POST("", mw.Audit, h.createUser)
 		users.PUT("/:id", mw.Audit, h.updateUser)
+		users.POST("/:id/reset-password", mw.Audit, h.resetUserPassword)
 		users.DELETE("/:id", mw.Audit, h.deleteUser)
 	}
 
@@ -467,7 +468,13 @@ func (h *handler) updateUser(c *gin.Context) {
 		}
 		passHash = &hashed
 	}
-	u, err := h.svc.repo.UpdateUser(c.Request.Context(), c.Param("id"), req.Role, req.Enabled, passHash, req.MustChangePassword)
+	actor := ActorFromContext(c)
+	targetID := c.Param("id")
+	if actor.ID == targetID && req.Enabled != nil && !*req.Enabled {
+		httpx.WriteError(c, httpx.Validation("self_lockout_forbidden", "cannot disable your own account"))
+		return
+	}
+	u, err := h.svc.repo.UpdateUser(c.Request.Context(), targetID, req.Role, req.Enabled, passHash, req.MustChangePassword)
 	if err != nil {
 		httpx.WriteError(c, err)
 		return
@@ -476,11 +483,42 @@ func (h *handler) updateUser(c *gin.Context) {
 }
 
 func (h *handler) deleteUser(c *gin.Context) {
+	actor := ActorFromContext(c)
+	if actor.ID == c.Param("id") {
+		httpx.WriteError(c, httpx.Validation("self_lockout_forbidden", "cannot delete your own account"))
+		return
+	}
 	if err := h.svc.repo.DeleteUser(c.Request.Context(), c.Param("id")); err != nil {
 		httpx.WriteError(c, err)
 		return
 	}
 	c.Status(http.StatusNoContent)
+}
+
+func (h *handler) resetUserPassword(c *gin.Context) {
+	var req struct {
+		Password           string `json:"password"`
+		MustChangePassword bool   `json:"must_change_password"`
+	}
+	if err := httpx.BindJSON(c, &req); err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	if len(req.Password) < 8 {
+		httpx.WriteError(c, httpx.Validation("weak_password", "password must be at least 8 characters"))
+		return
+	}
+	hash, err := hashPassword(req.Password)
+	if err != nil {
+		httpx.WriteError(c, httpx.Internal("hash password", err))
+		return
+	}
+	u, err := h.svc.repo.UpdateUser(c.Request.Context(), c.Param("id"), nil, nil, &hash, &req.MustChangePassword)
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, u)
 }
 
 func (h *handler) listRoles(c *gin.Context) {

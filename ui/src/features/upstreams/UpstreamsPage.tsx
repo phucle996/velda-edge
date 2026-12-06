@@ -8,6 +8,7 @@ import { JsonEditor } from '../../components/JsonEditor';
 import {
   Badge,
   Button,
+  ConfirmDialog,
   EmptyState,
   Field,
   Input,
@@ -35,6 +36,8 @@ export function UpstreamsPage() {
   const { can } = useAuth();
   const canWrite = can('config:write');
   const [items, setItems] = useState<Upstream[]>([]);
+  const [search, setSearch] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<Upstream | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Upstream | null>(null);
 
@@ -148,17 +151,25 @@ export function UpstreamsPage() {
     }
   };
 
-  const remove = async (item: Upstream) => {
-    if (!confirm(`Delete draft upstream "${item.id}"?`)) return;
+  const confirmRemove = async () => {
+    if (!deleteTarget) return;
     try {
-      await apiRequest(`/api/v1/upstreams/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-      toast.success(`Deleted ${item.id}`);
+      await apiRequest(`/api/v1/upstreams/${encodeURIComponent(deleteTarget.id)}`, { method: 'DELETE' });
+      toast.success(`Deleted ${deleteTarget.id}`);
+      setDeleteTarget(null);
       window.dispatchEvent(new Event('velda:draft-changed'));
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to delete upstream');
     }
   };
+
+  const filtered = items.filter(
+    (i) =>
+      !search.trim() ||
+      i.id.toLowerCase().includes(search.toLowerCase()) ||
+      i.application_protocol.toLowerCase().includes(search.toLowerCase()),
+  );
 
   return (
     <div className="space-y-4">
@@ -175,12 +186,22 @@ export function UpstreamsPage() {
         }
       />
 
-      <Panel>
-        {items.length === 0 ? (
+      <Panel
+        title="Backend Upstreams"
+        actions={
+          <Input
+            className="w-56"
+            placeholder="Filter by ID or protocol…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        }
+      >
+        {filtered.length === 0 ? (
           <EmptyState title="No upstreams configured" description="Add backend endpoint pools or DNS targets." />
         ) : (
           <Table headers={['ID', 'Mode / Protocol', 'LB Algorithm', 'Endpoints', 'Status', 'Updated', 'Actions']}>
-            {items.map((item) => (
+            {filtered.map((item) => (
               <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-gf-elevated/60">
                 <td className="py-2.5 px-3 mono font-medium text-slate-900 dark:text-[#f0f2f5]">{item.id}</td>
                 <td className="py-2.5 px-3 space-x-1">
@@ -209,7 +230,7 @@ export function UpstreamsPage() {
                       <Button size="sm" onClick={() => openEdit(item)}>
                         <Pencil className="w-3 h-3" />
                       </Button>
-                      <Button size="sm" variant="danger" onClick={() => void remove(item)}>
+                      <Button size="sm" variant="danger" onClick={() => setDeleteTarget(item)}>
                         <Trash2 className="w-3 h-3" />
                       </Button>
                     </>
@@ -354,6 +375,15 @@ export function UpstreamsPage() {
           </div>
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete Draft Upstream?"
+        message={`Delete upstream "${deleteTarget?.id}" from the Working Draft?`}
+        confirmLabel="Delete Upstream"
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void confirmRemove()}
+      />
     </div>
   );
 }

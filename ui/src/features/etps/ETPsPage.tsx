@@ -8,6 +8,7 @@ import { JsonEditor } from '../../components/JsonEditor';
 import {
   Badge,
   Button,
+  ConfirmDialog,
   EmptyState,
   Field,
   Input,
@@ -22,6 +23,8 @@ export function ETPsPage() {
   const { can } = useAuth();
   const canWrite = can('config:write');
   const [items, setItems] = useState<ETP[]>([]);
+  const [search, setSearch] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<ETP | null>(null);
   const [catalog, setCatalog] = useState<ETPCatalogEntry[]>([]);
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -114,17 +117,25 @@ export function ETPsPage() {
     }
   };
 
-  const remove = async (item: ETP) => {
-    if (!confirm(`Delete draft ETP "${item.id}"?`)) return;
+  const confirmRemove = async () => {
+    if (!deleteTarget) return;
     try {
-      await apiRequest(`/api/v1/etps/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-      toast.success(`Deleted ${item.id}`);
+      await apiRequest(`/api/v1/etps/${encodeURIComponent(deleteTarget.id)}`, { method: 'DELETE' });
+      toast.success(`Deleted ${deleteTarget.id}`);
+      setDeleteTarget(null);
       window.dispatchEvent(new Event('velda:draft-changed'));
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to delete ETP');
     }
   };
+
+  const filtered = items.filter(
+    (i) =>
+      !search.trim() ||
+      i.id.toLowerCase().includes(search.toLowerCase()) ||
+      i.kind.toLowerCase().includes(search.toLowerCase()),
+  );
 
   const selectedMeta = catalog.find((c) => c.kind === kind);
 
@@ -143,12 +154,22 @@ export function ETPsPage() {
         }
       />
 
-      <Panel>
-        {items.length === 0 ? (
+      <Panel
+        title="External Transport Providers"
+        actions={
+          <Input
+            className="w-56"
+            placeholder="Filter by ID or kind…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        }
+      >
+        {filtered.length === 0 ? (
           <EmptyState title="No ETP connections" description="Define external backends used by plugins and exporters." />
         ) : (
           <Table headers={['ID', 'Kind', 'Security', 'Status', 'Updated', 'Actions']}>
-            {items.map((item) => (
+            {filtered.map((item) => (
               <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-gf-elevated/60">
                 <td className="py-2.5 px-3 mono font-medium text-slate-900 dark:text-[#f0f2f5]">{item.id}</td>
                 <td className="py-2.5 px-3 mono">{item.kind}</td>
@@ -169,7 +190,7 @@ export function ETPsPage() {
                       <Button size="sm" onClick={() => openEdit(item)}>
                         <Pencil className="w-3 h-3" />
                       </Button>
-                      <Button size="sm" variant="danger" onClick={() => void remove(item)}>
+                      <Button size="sm" variant="danger" onClick={() => setDeleteTarget(item)}>
                         <Trash2 className="w-3 h-3" />
                       </Button>
                     </>
@@ -229,6 +250,15 @@ export function ETPsPage() {
           </div>
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete Draft ETP?"
+        message={`Delete ETP "${deleteTarget?.id}" (${deleteTarget?.kind}) from the Working Draft?`}
+        confirmLabel="Delete ETP"
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void confirmRemove()}
+      />
     </div>
   );
 }

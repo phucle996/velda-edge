@@ -8,6 +8,7 @@ import { JsonEditor } from '../../components/JsonEditor';
 import {
   Badge,
   Button,
+  ConfirmDialog,
   EmptyState,
   Field,
   Input,
@@ -25,6 +26,8 @@ export function PluginsPage() {
   const { can } = useAuth();
   const canWrite = can('config:write');
   const [items, setItems] = useState<Plugin[]>([]);
+  const [search, setSearch] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<Plugin | null>(null);
   const [catalog, setCatalog] = useState<PluginCatalogEntry[]>([]);
   const [phaseFilter, setPhaseFilter] = useState<(typeof PHASES)[number]>('all');
 
@@ -108,11 +111,12 @@ export function PluginsPage() {
     }
   };
 
-  const remove = async (item: Plugin) => {
-    if (!confirm(`Delete draft plugin "${item.id}"?`)) return;
+  const confirmRemove = async () => {
+    if (!deleteTarget) return;
     try {
-      await apiRequest(`/api/v1/plugins/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-      toast.success(`Deleted ${item.id}`);
+      await apiRequest(`/api/v1/plugins/${encodeURIComponent(deleteTarget.id)}`, { method: 'DELETE' });
+      toast.success(`Deleted ${deleteTarget.id}`);
+      setDeleteTarget(null);
       window.dispatchEvent(new Event('velda:draft-changed'));
       await load();
     } catch (err) {
@@ -120,7 +124,12 @@ export function PluginsPage() {
     }
   };
 
-  const visible = phaseFilter === 'all' ? items : items.filter((i) => i.phase === phaseFilter);
+  const visible = (phaseFilter === 'all' ? items : items.filter((i) => i.phase === phaseFilter)).filter(
+    (i) =>
+      !search.trim() ||
+      i.id.toLowerCase().includes(search.toLowerCase()) ||
+      i.kind.toLowerCase().includes(search.toLowerCase()),
+  );
   const selectedMeta = catalog.find((c) => c.kind === kind);
 
   const phaseTone = (phase: string) =>
@@ -157,7 +166,17 @@ export function PluginsPage() {
         }))}
       />
 
-      <Panel>
+      <Panel
+        title="Plugin Instances"
+        actions={
+          <Input
+            className="w-56"
+            placeholder="Filter by ID or kind…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        }
+      >
         {visible.length === 0 ? (
           <EmptyState title="No plugins in this phase" description="Create a plugin instance from the Velda catalog." />
         ) : (
@@ -183,7 +202,7 @@ export function PluginsPage() {
                       <Button size="sm" onClick={() => openEdit(item)}>
                         <Pencil className="w-3 h-3" />
                       </Button>
-                      <Button size="sm" variant="danger" onClick={() => void remove(item)}>
+                      <Button size="sm" variant="danger" onClick={() => setDeleteTarget(item)}>
                         <Trash2 className="w-3 h-3" />
                       </Button>
                     </>
@@ -244,6 +263,15 @@ export function PluginsPage() {
           </div>
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete Draft Plugin?"
+        message={`Delete plugin "${deleteTarget?.id}" (${deleteTarget?.kind}) from the Working Draft?`}
+        confirmLabel="Delete Plugin"
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void confirmRemove()}
+      />
     </div>
   );
 }

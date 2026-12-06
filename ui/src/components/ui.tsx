@@ -1,5 +1,19 @@
-import type { ComponentType, ReactNode, ButtonHTMLAttributes, InputHTMLAttributes, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react';
-import { X } from 'lucide-react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ButtonHTMLAttributes,
+  type ComponentType,
+  type InputHTMLAttributes,
+  type ReactNode,
+  type SelectHTMLAttributes,
+  type TextareaHTMLAttributes,
+} from 'react';
+import { AlertTriangle, ChevronLeft, ChevronRight, X } from 'lucide-react';
+
+export function cn(...classes: Array<string | false | null | undefined>): string {
+  return classes.filter(Boolean).join(' ');
+}
 
 export function Panel({
   title,
@@ -16,24 +30,40 @@ export function Panel({
 }) {
   return (
     <div
-      className={`rounded-md border border-slate-200 dark:border-gf-border bg-white dark:bg-gf-panel shadow-xs ${className}`}
+      className={cn(
+        'rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#181B1F]',
+        className,
+      )}
     >
       {(title || actions) && (
-        <div className="flex items-center justify-between gap-3 px-4 py-2.5 border-b border-slate-200 dark:border-gf-border">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 border-b border-[#DCE1E7] dark:border-[#2C3235]">
           <div>
             {title && (
-              <h2 className="text-[13px] font-semibold text-slate-900 dark:text-[#f0f2f5]">
+              <h2 className="text-[13px] font-semibold text-[#24292E] dark:text-[#F0F2F5]">
                 {title}
               </h2>
             )}
             {subtitle && (
-              <p className="text-[11px] text-slate-500 dark:text-[#8e95a5] mt-0.5">{subtitle}</p>
+              <p className="text-[11px] text-slate-500 dark:text-[#8E95A5] mt-0.5">{subtitle}</p>
             )}
           </div>
           {actions && <div className="flex items-center gap-2 shrink-0">{actions}</div>}
         </div>
       )}
       <div className="p-4">{children}</div>
+    </div>
+  );
+}
+
+export function Card({ children, className }: { children: ReactNode; className?: string }) {
+  return (
+    <div
+      className={cn(
+        'rounded-md border border-[#DCE1E7] bg-white dark:border-[#2C3235] dark:bg-[#181B1F]',
+        className,
+      )}
+    >
+      {children}
     </div>
   );
 }
@@ -50,16 +80,16 @@ export function PageHeader({
   badge?: ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
+    <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-[#DCE1E7] dark:border-[#2C3235]">
       <div>
         <div className="flex items-center gap-2.5">
-          <h1 className="text-lg font-semibold text-slate-900 dark:text-[#f0f2f5] tracking-tight">
+          <h1 className="text-[20px] font-semibold text-[#24292E] dark:text-[#F0F2F5] leading-snug">
             {title}
           </h1>
           {badge}
         </div>
         {subtitle && (
-          <p className="text-[12px] text-slate-500 dark:text-[#8e95a5] mt-0.5">{subtitle}</p>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-[#8E95A5]">{subtitle}</p>
         )}
       </div>
       {actions && <div className="flex items-center gap-2 flex-wrap">{actions}</div>}
@@ -78,26 +108,70 @@ export function Button({
   variant?: ButtonVariant;
   size?: 'sm' | 'md';
 }) {
-  const base =
-    'inline-flex items-center justify-center gap-1.5 rounded font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer';
   const sizes = {
-    sm: 'px-2.5 py-1 text-[12px]',
-    md: 'px-3 py-1.5 text-[12.5px]',
+    sm: 'px-2.5 py-1 text-xs',
+    md: 'px-3 py-1.5 text-[13px]',
   };
   const variants: Record<ButtonVariant, string> = {
-    primary: 'bg-velda-500 hover:bg-velda-600 text-white border border-transparent',
-    amber: 'bg-ember-500 hover:bg-ember-600 text-white border border-transparent',
+    primary:
+      'bg-[#3871DC] text-white hover:bg-[#3274D9] dark:bg-[#3871DC] dark:hover:bg-[#5794F2]',
+    amber:
+      'bg-[#FF780A] text-white hover:bg-[#F05A28]',
     secondary:
-      'bg-slate-100 hover:bg-slate-200 dark:bg-gf-elevated dark:hover:bg-[#2c3038] text-slate-800 dark:text-[#e6e9ef] border border-slate-300 dark:border-gf-border',
+      'bg-white text-[#24292E] ring-1 ring-inset ring-[#DCE1E7] hover:bg-[#F4F5F5] dark:bg-[#22252B] dark:text-[#CCCCDC] dark:ring-[#343942] dark:hover:bg-[#2B3038]',
     danger:
-      'bg-rose-600/15 hover:bg-rose-600/25 text-rose-700 dark:text-[#ff7383] border border-rose-500/30',
+      'bg-rose-600/15 hover:bg-rose-600/25 text-rose-700 dark:text-[#FF7383] ring-1 ring-inset ring-rose-500/30',
     ghost:
-      'bg-transparent hover:bg-slate-100 dark:hover:bg-gf-elevated text-slate-600 dark:text-[#a6adc8] border border-transparent',
+      'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-[#8E95A5] dark:hover:bg-[#22252B] dark:hover:text-[#F0F2F5]',
   };
-  return <button className={`${base} ${sizes[size]} ${variants[variant]} ${className}`} {...props} />;
+  return (
+    <button
+      className={cn(
+        'inline-flex items-center justify-center gap-1.5 rounded font-medium transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed',
+        sizes[size],
+        variants[variant],
+        className,
+      )}
+      {...props}
+    />
+  );
 }
 
-type BadgeTone = 'neutral' | 'blue' | 'green' | 'amber' | 'red' | 'purple';
+export function Switch({
+  checked,
+  onChange,
+  disabled,
+  label,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  disabled?: boolean;
+  label?: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={cn(
+        'relative inline-flex h-[18px] w-8 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50',
+        checked ? 'bg-[#3871DC] dark:bg-[#5794F2]' : 'bg-slate-300 dark:bg-[#343942]',
+      )}
+    >
+      <span
+        className={cn(
+          'inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform',
+          checked ? 'translate-x-4' : 'translate-x-0.5',
+        )}
+      />
+    </button>
+  );
+}
+
+type BadgeTone = 'neutral' | 'blue' | 'green' | 'amber' | 'red' | 'purple' | 'emerald' | 'rose' | 'cyan';
 
 export function Badge({
   tone = 'neutral',
@@ -110,16 +184,23 @@ export function Badge({
 }) {
   const tones: Record<BadgeTone, string> = {
     neutral:
-      'bg-slate-100 dark:bg-[#262a32] text-slate-700 dark:text-[#c7d0d9] border-slate-200 dark:border-[#343a44]',
-    blue: 'bg-blue-500/12 text-blue-700 dark:text-[#6ea8fe] border-blue-500/25',
-    green: 'bg-emerald-500/12 text-emerald-700 dark:text-[#73bf69] border-emerald-500/25',
-    amber: 'bg-amber-500/15 text-amber-800 dark:text-[#ff9830] border-amber-500/30',
-    red: 'bg-rose-500/12 text-rose-700 dark:text-[#ff7383] border-rose-500/25',
-    purple: 'bg-purple-500/12 text-purple-700 dark:text-[#b877d9] border-purple-500/25',
+      'bg-slate-100 text-slate-700 ring-slate-200 dark:bg-[#22252B] dark:text-[#CCCCDC] dark:ring-[#343942]',
+    blue: 'bg-blue-50 text-blue-700 ring-blue-200 dark:bg-[#5794F2]/12 dark:text-[#73A7FF] dark:ring-[#5794F2]/30',
+    cyan: 'bg-blue-50 text-blue-700 ring-blue-200 dark:bg-[#5794F2]/12 dark:text-[#6E9FFF] dark:ring-[#5794F2]/30',
+    green: 'bg-emerald-50 text-emerald-700 ring-emerald-200 dark:bg-[#73BF69]/12 dark:text-[#73BF69] dark:ring-[#73BF69]/30',
+    emerald: 'bg-emerald-50 text-emerald-700 ring-emerald-200 dark:bg-[#73BF69]/12 dark:text-[#73BF69] dark:ring-[#73BF69]/30',
+    amber: 'bg-amber-50 text-amber-800 ring-amber-200 dark:bg-[#FF9830]/12 dark:text-[#FF9830] dark:ring-[#FF9830]/30',
+    red: 'bg-rose-50 text-rose-700 ring-rose-200 dark:bg-[#F2495C]/12 dark:text-[#FF6B7B] dark:ring-[#F2495C]/30',
+    rose: 'bg-rose-50 text-rose-700 ring-rose-200 dark:bg-[#F2495C]/12 dark:text-[#FF6B7B] dark:ring-[#F2495C]/30',
+    purple: 'bg-purple-50 text-purple-700 ring-purple-200 dark:bg-[#B877D9]/12 dark:text-[#CA95E5] dark:ring-[#B877D9]/30',
   };
   return (
     <span
-      className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium rounded border ${tones[tone]} ${className}`}
+      className={cn(
+        'inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium ring-1 ring-inset',
+        tones[tone],
+        className,
+      )}
     >
       {children}
     </span>
@@ -129,7 +210,10 @@ export function Badge({
 export function Input({ className = '', ...props }: InputHTMLAttributes<HTMLInputElement>) {
   return (
     <input
-      className={`w-full rounded border border-slate-300 dark:border-gf-border bg-white dark:bg-[#111217] px-2.5 py-1.5 text-[12.5px] text-slate-900 dark:text-[#f0f2f5] placeholder:text-slate-400 dark:placeholder:text-[#666d7a] focus:outline-none focus:border-velda-400 ${className}`}
+      className={cn(
+        'w-full rounded border border-[#DCE1E7] bg-white px-2.5 py-1.5 text-[13px] text-[#24292E] placeholder:text-slate-400 focus:border-[#3871DC] focus:outline-none focus:ring-2 focus:ring-[#3871DC]/25 disabled:bg-slate-50 disabled:text-slate-500 dark:border-[#2C3235] dark:bg-[#111217] dark:text-[#CCCCDC] dark:placeholder:text-[#6E7687] dark:focus:border-[#5794F2] dark:disabled:bg-[#141619]',
+        className,
+      )}
       {...props}
     />
   );
@@ -138,7 +222,10 @@ export function Input({ className = '', ...props }: InputHTMLAttributes<HTMLInpu
 export function Select({ className = '', ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
   return (
     <select
-      className={`w-full rounded border border-slate-300 dark:border-gf-border bg-white dark:bg-[#111217] px-2.5 py-1.5 text-[12.5px] text-slate-900 dark:text-[#f0f2f5] focus:outline-none focus:border-velda-400 ${className}`}
+      className={cn(
+        'w-full rounded border border-[#DCE1E7] bg-white px-2.5 py-1.5 text-[13px] text-[#24292E] focus:border-[#3871DC] focus:outline-none focus:ring-2 focus:ring-[#3871DC]/25 dark:border-[#2C3235] dark:bg-[#111217] dark:text-[#CCCCDC] dark:focus:border-[#5794F2]',
+        className,
+      )}
       {...props}
     />
   );
@@ -147,7 +234,10 @@ export function Select({ className = '', ...props }: SelectHTMLAttributes<HTMLSe
 export function Textarea({ className = '', ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
   return (
     <textarea
-      className={`w-full rounded border border-slate-300 dark:border-gf-border bg-white dark:bg-[#111217] px-2.5 py-1.5 text-[12.5px] text-slate-900 dark:text-[#f0f2f5] placeholder:text-slate-400 dark:placeholder:text-[#666d7a] focus:outline-none focus:border-velda-400 ${className}`}
+      className={cn(
+        'w-full rounded border border-[#DCE1E7] bg-white px-2.5 py-1.5 text-[13px] text-[#24292E] placeholder:text-slate-400 focus:border-[#3871DC] focus:outline-none focus:ring-2 focus:ring-[#3871DC]/25 dark:border-[#2C3235] dark:bg-[#111217] dark:text-[#CCCCDC] dark:placeholder:text-[#6E7687] dark:focus:border-[#5794F2]',
+        className,
+      )}
       {...props}
     />
   );
@@ -156,20 +246,25 @@ export function Textarea({ className = '', ...props }: TextareaHTMLAttributes<HT
 export function Field({
   label,
   hint,
+  required,
   children,
 }: {
   label: string;
   hint?: string;
+  required?: boolean;
   children: ReactNode;
 }) {
   return (
-    <label className="block space-y-1">
-      <div className="flex items-center justify-between">
-        <span className="text-[11.5px] font-medium text-slate-700 dark:text-[#c7d0d9]">{label}</span>
-        {hint && <span className="text-[11px] text-slate-400 dark:text-[#7c8496]">{hint}</span>}
+    <div className="space-y-1">
+      <div className="flex items-baseline justify-between gap-2">
+        <label className="text-xs font-medium text-[#24292E] dark:text-[#CCCCDC]">
+          {label}
+          {required && <span className="ml-0.5 text-[#F2495C]">*</span>}
+        </label>
+        {hint && <span className="text-[11px] text-slate-400 dark:text-[#8E95A5]">{hint}</span>}
       </div>
       {children}
-    </label>
+    </div>
   );
 }
 
@@ -185,27 +280,188 @@ export function StatCard({
   tone?: 'blue' | 'green' | 'amber' | 'red' | 'neutral';
 }) {
   const accent: Record<string, string> = {
-    blue: 'border-t-[#5794f2]',
-    green: 'border-t-[#73bf69]',
-    amber: 'border-t-[#ff9830]',
-    red: 'border-t-[#f2495c]',
+    blue: 'border-t-[#5794F2]',
+    green: 'border-t-[#73BF69]',
+    amber: 'border-t-[#FF9830]',
+    red: 'border-t-[#F2495C]',
     neutral: 'border-t-slate-400 dark:border-t-[#4e5563]',
   };
   return (
     <div
-      className={`rounded-md border border-slate-200 dark:border-gf-border border-t-2 ${accent[tone]} bg-white dark:bg-gf-panel px-4 py-3`}
+      className={`rounded-md border border-[#DCE1E7] dark:border-[#2C3235] border-t-2 ${accent[tone]} bg-white dark:bg-[#181B1F] px-4 py-3`}
     >
-      <div className="text-[11px] uppercase tracking-wider text-slate-500 dark:text-[#8e95a5] font-medium">
+      <div className="text-[11px] uppercase tracking-wider text-slate-500 dark:text-[#8E95A5] font-medium">
         {label}
       </div>
-      <div className="text-xl font-semibold text-slate-900 dark:text-[#f0f2f5] tabular-nums mt-1">
+      <div className="text-xl font-semibold text-[#24292E] dark:text-[#F0F2F5] tabular-nums mt-1">
         {value}
       </div>
-      {sub && <div className="text-[11px] text-slate-500 dark:text-[#8e95a5] mt-0.5">{sub}</div>}
+      {sub && <div className="text-[11px] text-slate-500 dark:text-[#8E95A5] mt-0.5">{sub}</div>}
     </div>
   );
 }
 
+export function Drawer({
+  open,
+  onClose,
+  title,
+  subtitle,
+  width = 'max-w-2xl',
+  footer,
+  children,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  subtitle?: string;
+  width?: string;
+  footer?: ReactNode;
+  children: ReactNode;
+}) {
+  const [rendered, setRendered] = useState(open);
+  const [visible, setVisible] = useState(false);
+  const snapshotRef = useRef({ title, subtitle, width, footer, children });
+
+  if (open) {
+    snapshotRef.current = { title, subtitle, width, footer, children };
+  }
+
+  useEffect(() => {
+    if (open) {
+      setRendered(true);
+      let raf2 = 0;
+      const raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => setVisible(true));
+      });
+      return () => {
+        window.cancelAnimationFrame(raf1);
+        window.cancelAnimationFrame(raf2);
+      };
+    }
+    setVisible(false);
+    const timer = window.setTimeout(() => setRendered(false), 240);
+    return () => window.clearTimeout(timer);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  if (!rendered) return null;
+
+  const view = open ? { title, subtitle, width, footer, children } : snapshotRef.current;
+
+  return (
+    <div
+      className={cn(
+        'fixed inset-0 z-50 flex justify-end transition-opacity duration-200 ease-out',
+        visible ? 'opacity-100' : 'opacity-0 pointer-events-none',
+      )}
+    >
+      <div className="fixed inset-0 bg-black/60 backdrop-blur-[1px]" onClick={onClose} />
+      <div
+        className={cn(
+          'relative z-10 flex h-full w-full max-w-[95vw] flex-col border-l border-[#DCE1E7] bg-white shadow-2xl dark:border-[#2C3235] dark:bg-[#181B1F]',
+          'transform transition-transform duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
+          visible ? 'translate-x-0' : 'translate-x-full',
+          view.width,
+        )}
+      >
+        <div className="flex items-start justify-between border-b border-[#DCE1E7] px-5 py-3.5 dark:border-[#2C3235]">
+          <div>
+            <h2 className="text-[15px] font-semibold text-[#24292E] dark:text-[#F0F2F5]">
+              {view.title}
+            </h2>
+            {view.subtitle && (
+              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-[#8E95A5] mono">
+                {view.subtitle}
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:text-[#8E95A5] dark:hover:bg-[#22252B] dark:hover:text-[#F0F2F5] cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">{view.children}</div>
+        {view.footer && (
+          <div className="flex items-center justify-end gap-2 border-t border-[#DCE1E7] bg-[#F4F5F5] px-5 py-3 dark:border-[#2C3235] dark:bg-[#141619]">
+            {view.footer}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function ConfirmDialog({
+  open,
+  title,
+  message,
+  confirmLabel = 'Confirm',
+  danger = true,
+  busy = false,
+  onCancel,
+  onConfirm,
+}: {
+  open: boolean;
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  danger?: boolean;
+  busy?: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  if (!open) return null;
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-[1px]"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) onCancel();
+      }}
+    >
+      <div className="w-full max-w-md rounded-md border border-[#DCE1E7] bg-white p-5 shadow-2xl dark:border-[#2C3235] dark:bg-[#181B1F]">
+        <div className="flex items-start gap-3">
+          <div
+            className={cn(
+              'rounded p-2 shrink-0',
+              danger
+                ? 'bg-rose-50 text-rose-600 dark:bg-[#F2495C]/15 dark:text-[#FF6B7B]'
+                : 'bg-amber-50 text-amber-600 dark:bg-[#FF9830]/15 dark:text-[#FF9830]',
+            )}
+          >
+            <AlertTriangle className="h-5 w-5" />
+          </div>
+          <div className="flex-1">
+            <h3 className="text-[15px] font-semibold text-[#24292E] dark:text-[#F0F2F5]">{title}</h3>
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-[#8E95A5]">
+              {message}
+            </p>
+          </div>
+        </div>
+        <div className="mt-5 flex justify-end gap-2">
+          <Button variant="secondary" onClick={onCancel} disabled={busy}>
+            Cancel
+          </Button>
+          <Button variant={danger ? 'danger' : 'amber'} onClick={onConfirm} disabled={busy}>
+            {busy ? 'Working…' : confirmLabel}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Keep Modal alias wired directly to Drawer so any existing callers render as slide-over Drawers!
 export function Modal({
   open,
   title,
@@ -221,38 +477,78 @@ export function Modal({
   children: ReactNode;
   width?: string;
 }) {
-  if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[1px] p-4">
-      <div
-        className={`w-full ${width} max-h-[90vh] flex flex-col rounded-md border border-slate-200 dark:border-gf-border bg-white dark:bg-gf-panel shadow-2xl`}
-      >
-        <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-gf-border">
-          <div>
-            <h3 className="text-[14px] font-semibold text-slate-900 dark:text-[#f0f2f5]">{title}</h3>
-            {subtitle && (
-              <p className="text-[11.5px] text-slate-500 dark:text-[#8e95a5]">{subtitle}</p>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1 rounded hover:bg-slate-100 dark:hover:bg-gf-elevated text-slate-500 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-        <div className="p-4 overflow-y-auto flex-1">{children}</div>
+    <Drawer open={open} title={title} subtitle={subtitle} onClose={onClose} width={width}>
+      {children}
+    </Drawer>
+  );
+}
+
+export function Pagination({
+  total,
+  limit,
+  offset,
+  onChange,
+}: {
+  total: number;
+  limit: number;
+  offset: number;
+  onChange: (nextOffset: number) => void;
+}) {
+  if (total <= limit && offset === 0) return null;
+  const from = total === 0 ? 0 : offset + 1;
+  const to = Math.min(offset + limit, total);
+  return (
+    <div className="flex items-center justify-between border-t border-[#DCE1E7] px-4 py-2 text-xs text-slate-500 dark:border-[#2C3235] dark:text-[#8E95A5]">
+      <span className="tabular-nums">
+        Showing <strong className="text-[#24292E] dark:text-[#F0F2F5]">{from}–{to}</strong> of{' '}
+        <strong className="text-[#24292E] dark:text-[#F0F2F5]">{total}</strong>
+      </span>
+      <div className="flex items-center gap-1.5">
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={offset === 0}
+          onClick={() => onChange(Math.max(0, offset - limit))}
+        >
+          <ChevronLeft className="h-3.5 w-3.5" /> Prev
+        </Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={offset + limit >= total}
+          onClick={() => onChange(offset + limit)}
+        >
+          Next <ChevronRight className="h-3.5 w-3.5" />
+        </Button>
       </div>
     </div>
   );
 }
 
-export function EmptyState({ title, description }: { title: string; description?: string }) {
+export function EmptyState({
+  title,
+  description,
+  icon,
+  action,
+}: {
+  title: string;
+  description?: string;
+  icon?: ReactNode;
+  action?: ReactNode;
+}) {
   return (
-    <div className="py-10 text-center text-slate-500 dark:text-[#8e95a5]">
-      <div className="text-[13px] font-medium text-slate-700 dark:text-[#c7d0d9]">{title}</div>
-      {description && <div className="text-[12px] mt-1">{description}</div>}
+    <div className="flex flex-col items-center justify-center px-6 py-10 text-center">
+      {icon && (
+        <div className="rounded-md bg-slate-100 p-2.5 text-slate-400 dark:bg-[#22252B] dark:text-[#8E95A5] mb-2.5">
+          {icon}
+        </div>
+      )}
+      <div className="text-[13px] font-medium text-[#24292E] dark:text-[#F0F2F5]">{title}</div>
+      {description && (
+        <div className="mt-1 max-w-sm text-xs text-slate-500 dark:text-[#8E95A5]">{description}</div>
+      )}
+      {action && <div className="mt-3">{action}</div>}
     </div>
   );
 }
@@ -293,9 +589,7 @@ export function TabBar<K extends string>({
               }`}
             >
               {Icon && (
-                <Icon
-                  className={`h-3.5 w-3.5 shrink-0 ${isActive ? 'text-[#FF9830]' : ''}`}
-                />
+                <Icon className={`h-3.5 w-3.5 shrink-0 ${isActive ? 'text-[#FF9830]' : ''}`} />
               )}
               <span>{t.label}</span>
               {t.count !== undefined && (
@@ -319,18 +613,12 @@ export function TabBar<K extends string>({
   );
 }
 
-export function Table({
-  headers,
-  children,
-}: {
-  headers: string[];
-  children: ReactNode;
-}) {
+export function Table({ headers, children }: { headers: string[]; children: ReactNode }) {
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-left border-collapse">
         <thead>
-          <tr className="border-b border-slate-200 dark:border-gf-border text-[11px] uppercase tracking-wider text-slate-500 dark:text-[#8e95a5]">
+          <tr className="border-b border-[#DCE1E7] dark:border-[#2C3235] text-[11px] uppercase tracking-wider text-slate-500 dark:text-[#8E95A5]">
             {headers.map((h) => (
               <th key={h} className="py-2 px-3 font-medium">
                 {h}

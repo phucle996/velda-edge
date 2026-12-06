@@ -42,12 +42,33 @@ type DomainDiff struct {
 	Removed  []string `json:"removed"`
 }
 
+type DiffItem struct {
+	Resource string `json:"resource"`
+	ID       string `json:"id"`
+	Action   string `json:"action"` // "added", "modified", "removed"
+	Before   any    `json:"before,omitempty"`
+	After    any    `json:"after,omitempty"`
+}
+
 type DiffSummary struct {
 	BaseRevision uint64                `json:"base_revision"`
 	HasChanges   bool                  `json:"has_changes"`
+	Added        int                   `json:"added"`
+	Modified     int                   `json:"modified"`
+	Removed      int                   `json:"removed"`
+	Items        []DiffItem            `json:"items"`
 	Domains      map[string]DomainDiff `json:"domains"`
 	CurrentJSON  json.RawMessage       `json:"current_domains_json,omitempty"`
 	ProposedJSON json.RawMessage       `json:"proposed_domains_json,omitempty"`
+}
+
+type PRComment struct {
+	ID         int64     `json:"id"`
+	PRID       string    `json:"pr_id"`
+	AuthorID   string    `json:"author_id"`
+	AuthorName string    `json:"author_name"`
+	Body       string    `json:"body"`
+	CreatedAt  time.Time `json:"created_at"`
 }
 
 type ChangeRequest struct {
@@ -69,10 +90,19 @@ type ChangeRequest struct {
 	ReviewerName    *string         `json:"reviewer_name,omitempty"`
 	ReviewComment   string          `json:"review_comment"`
 	AppliedRevision *uint64         `json:"applied_revision,omitempty"`
+	CommentCount    int             `json:"comment_count"`
 	CreatedAt       time.Time       `json:"created_at"`
 	UpdatedAt       time.Time       `json:"updated_at"`
 	ReviewedAt      *time.Time      `json:"reviewed_at,omitempty"`
 	MergedAt        *time.Time      `json:"merged_at,omitempty"`
+}
+
+type ChangeRequestDetail struct {
+	ChangeRequest
+	LiveRevision uint64       `json:"live_revision"`
+	StaleBase    bool         `json:"stale_base"`
+	DiffSummary  *DiffSummary `json:"diff_summary"`
+	Comments     []PRComment  `json:"comments"`
 }
 
 type Service struct {
@@ -118,46 +148,160 @@ func (s *Service) ComputeDraftDiff(ctx context.Context) (*DiffSummary, *syncbran
 	return &diff, compiled, nil
 }
 
+func (s *Service) ComputePayloadDiff(ctx context.Context, mode string, payload json.RawMessage) (*DiffSummary, error) {
+	var parsed configops.ImportRequest
+	if err := json.Unmarshal(payload, &parsed); err != nil {
+		return nil, httpx.Validation("invalid_payload", fmt.Sprintf("invalid declarative payload: %v", err))
+	}
+	active, err := s.syncSvc.GetActiveRelease(ctx)
+	if err != nil {
+		return nil, err
+	}
+	baseRev := uint64(0)
+	var currentDomains map[string]json.RawMessage
+	if active != nil {
+		baseRev = active.Revision
+		_ = json.Unmarshal(active.DomainsJSON, &currentDomains)
+	}
+
+	proposedDomains := map[string]json.RawMessage{}
+	if mode != "replace" {
+		for k, v := range currentDomains {
+			proposedDomains[k] = v
+		}
+	}
+	mergeRaw := func(domain, key string, items any) {
+		b, _ := json.Marshal(items)
+		var arr []json.RawMessage
+		if json.Unmarshal(b, &arr) != nil || len(arr) == 0 {
+			if mode == "replace" {
+				proposedDomains[domain], _ = json.Marshal(map[string]any{key: []any{}})
+			}
+			return
+		}
+		if mode == "replace" {
+			proposedDomains[domain], _ = json.Marshal(map[string]any{key: arr})
+			return
+		}
+		existing := indexDomainItems(proposedDomains[domain], key)
+		for _, raw := range arr {
+			var m struct {
+				ID string `json:"id"`
+			}
+			_ = json.Unmarshal(raw, &m)
+			if m.ID != "" {
+				existing[m.ID] = raw
+			}
+		}
+		merged := make([]json.RawMessage, 0, len(existing))
+		keys := make([]string, 0, len(existing))
+		for k := range existing {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			merged = append(merged, existing[k])
+		}
+		proposedDomains[domain], _ = json.Marshal(map[string]any{key: merged})
+	}
+
+	mergeRaw("listeners", "listeners", parsed.Listeners)
+	mergeRaw("upstreams", "upstreams", parsed.Upstreams)
+	mergeRaw("tls", "tls", parsed.TLS)
+	mergeRaw("etp", "etps", parsed.ETPs)
+	mergeRaw("plugins", "plugins", parsed.Plugins)
+	mergeRaw("routes", "routes", parsed.Routes)
+
+	diff := diffDomainMaps(baseRev, currentDomains, proposedDomains)
+	return &diff, nil
+}
+
 func diffDomainMaps(baseRev uint64, cur, prop map[string]json.RawMessage) DiffSummary {
 	out := DiffSummary{
 		BaseRevision: baseRev,
 		Domains:      make(map[string]DomainDiff, 6),
+		Items:        []DiffItem{},
 	}
-	domainListKeys := map[string]string{
-		"listeners": "listeners",
-		"upstreams": "upstreams",
-		"routes":    "routes",
-		"plugins":   "plugins",
-		"etp":       "etps",
-		"tls":       "tls",
+	domainOrder := []struct {
+		domain   string
+		arrayKey string
+	}{
+		{"listeners", "listeners"},
+		{"upstreams", "upstreams"},
+		{"routes", "routes"},
+		{"plugins", "plugins"},
+		{"etp", "etps"},
+		{"tls", "tls"},
 	}
 
-	for domain, arrayKey := range domainListKeys {
-		curMap := indexDomainItems(cur[domain], arrayKey)
-		propMap := indexDomainItems(prop[domain], arrayKey)
+	for _, entry := range domainOrder {
+		curMap := indexDomainItems(cur[entry.domain], entry.arrayKey)
+		propMap := indexDomainItems(prop[entry.domain], entry.arrayKey)
 		dd := DomainDiff{Added: []string{}, Modified: []string{}, Removed: []string{}}
-		for id, pBytes := range propMap {
+
+		propIDs := make([]string, 0, len(propMap))
+		for id := range propMap {
+			propIDs = append(propIDs, id)
+		}
+		sort.Strings(propIDs)
+
+		for _, id := range propIDs {
+			pBytes := propMap[id]
 			cBytes, ok := curMap[id]
 			if !ok {
 				dd.Added = append(dd.Added, id)
+				out.Added++
 				out.HasChanges = true
+				out.Items = append(out.Items, DiffItem{
+					Resource: entry.domain,
+					ID:       id,
+					Action:   "added",
+					After:    decodeAny(pBytes),
+				})
 			} else if !bytes.Equal(cBytes, pBytes) {
 				dd.Modified = append(dd.Modified, id)
+				out.Modified++
 				out.HasChanges = true
+				out.Items = append(out.Items, DiffItem{
+					Resource: entry.domain,
+					ID:       id,
+					Action:   "modified",
+					Before:   decodeAny(cBytes),
+					After:    decodeAny(pBytes),
+				})
 			}
 		}
+
+		curIDs := make([]string, 0, len(curMap))
 		for id := range curMap {
+			curIDs = append(curIDs, id)
+		}
+		sort.Strings(curIDs)
+
+		for _, id := range curIDs {
 			if _, ok := propMap[id]; !ok {
 				dd.Removed = append(dd.Removed, id)
+				out.Removed++
 				out.HasChanges = true
+				out.Items = append(out.Items, DiffItem{
+					Resource: entry.domain,
+					ID:       id,
+					Action:   "removed",
+					Before:   decodeAny(curMap[id]),
+				})
 			}
 		}
-		sort.Strings(dd.Added)
-		sort.Strings(dd.Modified)
-		sort.Strings(dd.Removed)
-		out.Domains[domain] = dd
+		out.Domains[entry.domain] = dd
 	}
 	return out
+}
+
+func decodeAny(raw []byte) any {
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return string(raw)
+	}
+	return v
 }
 
 func indexDomainItems(raw json.RawMessage, arrayKey string) map[string][]byte {
@@ -258,6 +402,33 @@ func (s *Service) ListCommits(ctx context.Context, authorID string) ([]Commit, e
 	return out, nil
 }
 
+func (s *Service) GetCommit(ctx context.Context, id string) (*Commit, error) {
+	var c Commit
+	err := s.store.QueryRow(ctx, `
+		SELECT id, author_id, author_name, base_revision, mode, message, payload_json, payload_hash, summary, created_at
+		FROM change_commits WHERE id = ?
+	`, id).Scan(&c.ID, &c.AuthorID, &c.AuthorName, &c.BaseRevision, &c.Mode, &c.Message, db.ScanJSON(&c.Payload), &c.PayloadHash, &c.Summary, db.ScanTime(&c.CreatedAt))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, httpx.NotFound("commit_not_found", fmt.Sprintf("commit %q not found", id))
+	}
+	if err != nil {
+		return nil, httpx.Internal("get commit", err)
+	}
+	return &c, nil
+}
+
+func (s *Service) DeleteCommit(ctx context.Context, id string) error {
+	res, err := s.store.Exec(ctx, `DELETE FROM change_commits WHERE id = ?`, id)
+	if err != nil {
+		return httpx.Internal("delete commit", err)
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return httpx.NotFound("commit_not_found", fmt.Sprintf("commit %q not found", id))
+	}
+	return nil
+}
+
 func (s *Service) CreatePR(ctx context.Context, actor auth.Actor, title, desc, kind string, commitIDs []string) (*ChangeRequest, error) {
 	title = strings.TrimSpace(title)
 	if len(title) < 2 || len(title) > 200 {
@@ -324,13 +495,16 @@ func (s *Service) CreatePR(ctx context.Context, actor auth.Actor, title, desc, k
 		payloadBytes, _ = json.Marshal(merged)
 		sum := sha256.Sum256(payloadBytes)
 		payloadHash = hex.EncodeToString(sum[:])
-		diffBytes = []byte(`{}`)
+		diff, err := s.ComputePayloadDiff(ctx, merged.Mode, payloadBytes)
+		if err == nil && diff != nil {
+			diffBytes, _ = json.Marshal(diff)
+			baseRev = diff.BaseRevision
+		} else {
+			diffBytes = []byte(`{"added":0,"modified":0,"removed":0,"items":[]}`)
+		}
 		mode = merged.Mode
 		summary = fmt.Sprintf("commits=%d listeners=%d upstreams=%d routes=%d plugins=%d",
 			len(commitIDs), len(merged.Listeners), len(merged.Upstreams), len(merged.Routes), len(merged.Plugins))
-		if active, err := s.syncSvc.GetActiveRelease(ctx); err == nil && active != nil {
-			baseRev = active.Revision
-		}
 	} else {
 		return nil, httpx.Validation("invalid_pr_kind", "kind must be 'draft_release' or 'commit_bundle'")
 	}
@@ -366,13 +540,15 @@ func (s *Service) CreatePR(ctx context.Context, actor auth.Actor, title, desc, k
 
 func (s *Service) ListPRs(ctx context.Context, status string) ([]ChangeRequest, error) {
 	rows, err := s.store.Query(ctx, `
-		SELECT id, kind, title, description, status, mode, base_revision,
-		       commit_ids_json, payload_json, payload_hash, diff_json, summary,
-		       author_id, author_name, reviewer_id, reviewer_name, review_comment,
-		       applied_revision, created_at, updated_at, reviewed_at, merged_at
-		FROM change_requests
-		WHERE (? = '' OR status = ?)
-		ORDER BY created_at DESC LIMIT 100
+		SELECT cr.id, cr.kind, cr.title, cr.description, cr.status, cr.mode, cr.base_revision,
+		       cr.commit_ids_json, cr.payload_json, cr.payload_hash, cr.diff_json, cr.summary,
+		       cr.author_id, cr.author_name, cr.reviewer_id, cr.reviewer_name, cr.review_comment,
+		       cr.applied_revision,
+		       (SELECT COUNT(*) FROM pr_comments pc WHERE pc.pr_id = cr.id) AS comment_count,
+		       cr.created_at, cr.updated_at, cr.reviewed_at, cr.merged_at
+		FROM change_requests cr
+		WHERE (? = '' OR cr.status = ?)
+		ORDER BY cr.created_at DESC LIMIT 100
 	`, status, status)
 	if err != nil {
 		return nil, httpx.Internal("list change requests", err)
@@ -386,7 +562,8 @@ func (s *Service) ListPRs(ctx context.Context, status string) ([]ChangeRequest, 
 			&pr.ID, &pr.Kind, &pr.Title, &pr.Description, &pr.Status, &pr.Mode, &pr.BaseRevision,
 			db.ScanJSON(&cidsRaw), db.ScanJSON(&pr.Payload), &pr.PayloadHash, db.ScanJSON(&pr.Diff), &pr.Summary,
 			&pr.AuthorID, &pr.AuthorName, &pr.ReviewerID, &pr.ReviewerName, &pr.ReviewComment,
-			&pr.AppliedRevision, db.ScanTime(&pr.CreatedAt), db.ScanTime(&pr.UpdatedAt), db.ScanNullTime(&pr.ReviewedAt), db.ScanNullTime(&pr.MergedAt),
+			&pr.AppliedRevision, &pr.CommentCount,
+			db.ScanTime(&pr.CreatedAt), db.ScanTime(&pr.UpdatedAt), db.ScanNullTime(&pr.ReviewedAt), db.ScanNullTime(&pr.MergedAt),
 		); err != nil {
 			return nil, httpx.Internal("scan change request", err)
 		}
@@ -403,16 +580,19 @@ func (s *Service) GetPR(ctx context.Context, id string) (*ChangeRequest, error) 
 	var pr ChangeRequest
 	var cidsRaw json.RawMessage
 	err := s.store.QueryRow(ctx, `
-		SELECT id, kind, title, description, status, mode, base_revision,
-		       commit_ids_json, payload_json, payload_hash, diff_json, summary,
-		       author_id, author_name, reviewer_id, reviewer_name, review_comment,
-		       applied_revision, created_at, updated_at, reviewed_at, merged_at
-		FROM change_requests WHERE id = ?
+		SELECT cr.id, cr.kind, cr.title, cr.description, cr.status, cr.mode, cr.base_revision,
+		       cr.commit_ids_json, cr.payload_json, cr.payload_hash, cr.diff_json, cr.summary,
+		       cr.author_id, cr.author_name, cr.reviewer_id, cr.reviewer_name, cr.review_comment,
+		       cr.applied_revision,
+		       (SELECT COUNT(*) FROM pr_comments pc WHERE pc.pr_id = cr.id) AS comment_count,
+		       cr.created_at, cr.updated_at, cr.reviewed_at, cr.merged_at
+		FROM change_requests cr WHERE cr.id = ?
 	`, id).Scan(
 		&pr.ID, &pr.Kind, &pr.Title, &pr.Description, &pr.Status, &pr.Mode, &pr.BaseRevision,
 		db.ScanJSON(&cidsRaw), db.ScanJSON(&pr.Payload), &pr.PayloadHash, db.ScanJSON(&pr.Diff), &pr.Summary,
 		&pr.AuthorID, &pr.AuthorName, &pr.ReviewerID, &pr.ReviewerName, &pr.ReviewComment,
-		&pr.AppliedRevision, db.ScanTime(&pr.CreatedAt), db.ScanTime(&pr.UpdatedAt), db.ScanNullTime(&pr.ReviewedAt), db.ScanNullTime(&pr.MergedAt),
+		&pr.AppliedRevision, &pr.CommentCount,
+		db.ScanTime(&pr.CreatedAt), db.ScanTime(&pr.UpdatedAt), db.ScanNullTime(&pr.ReviewedAt), db.ScanNullTime(&pr.MergedAt),
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, httpx.NotFound("pr_not_found", fmt.Sprintf("change request %q not found", id))
@@ -422,6 +602,79 @@ func (s *Service) GetPR(ctx context.Context, id string) (*ChangeRequest, error) 
 	}
 	_ = json.Unmarshal(cidsRaw, &pr.CommitIDs)
 	return &pr, nil
+}
+
+func (s *Service) GetPRDetail(ctx context.Context, id string) (*ChangeRequestDetail, error) {
+	pr, err := s.GetPR(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	comments, err := s.ListComments(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	liveRev := uint64(0)
+	if active, err := s.syncSvc.GetActiveRelease(ctx); err == nil && active != nil {
+		liveRev = active.Revision
+	}
+	var ds DiffSummary
+	if len(pr.Diff) > 0 && json.Unmarshal(pr.Diff, &ds) == nil && ds.Items != nil {
+		// Use stored diff snapshot.
+	} else {
+		ds.Items = []DiffItem{}
+	}
+	return &ChangeRequestDetail{
+		ChangeRequest: *pr,
+		LiveRevision:  liveRev,
+		StaleBase:     pr.Status == "open" && liveRev > pr.BaseRevision,
+		DiffSummary:   &ds,
+		Comments:      comments,
+	}, nil
+}
+
+func (s *Service) ListComments(ctx context.Context, prID string) ([]PRComment, error) {
+	rows, err := s.store.Query(ctx, `
+		SELECT id, pr_id, author_id, author_name, body, created_at
+		FROM pr_comments WHERE pr_id = ? ORDER BY id ASC
+	`, prID)
+	if err != nil {
+		return nil, httpx.Internal("list pr comments", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []PRComment
+	for rows.Next() {
+		var cm PRComment
+		if err := rows.Scan(&cm.ID, &cm.PRID, &cm.AuthorID, &cm.AuthorName, &cm.Body, db.ScanTime(&cm.CreatedAt)); err != nil {
+			return nil, httpx.Internal("scan pr comment", err)
+		}
+		out = append(out, cm)
+	}
+	if out == nil {
+		out = []PRComment{}
+	}
+	return out, nil
+}
+
+func (s *Service) AddComment(ctx context.Context, prID string, actor auth.Actor, body string) (*PRComment, error) {
+	body = strings.TrimSpace(body)
+	if body == "" || len(body) > 4000 {
+		return nil, httpx.Validation("invalid_comment", "comment body must be 1..4000 characters")
+	}
+	if _, err := s.GetPR(ctx, prID); err != nil {
+		return nil, err
+	}
+	var cm PRComment
+	err := s.store.QueryRow(ctx, `
+		INSERT INTO pr_comments (pr_id, author_id, author_name, body)
+		VALUES (?, ?, ?, ?)
+		RETURNING id, pr_id, author_id, author_name, body, created_at
+	`, prID, actor.ID, actor.Username, body).Scan(
+		&cm.ID, &cm.PRID, &cm.AuthorID, &cm.AuthorName, &cm.Body, db.ScanTime(&cm.CreatedAt),
+	)
+	if err != nil {
+		return nil, httpx.Internal("add pr comment", err)
+	}
+	return &cm, nil
 }
 
 func (s *Service) ReviewPR(ctx context.Context, id string, actor auth.Actor, approve bool, comment string) (*ChangeRequest, error) {
@@ -515,6 +768,23 @@ func RegisterRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
 		})
 	})
 
+	g.POST("/diff", mw.Perm("config:read"), func(c *gin.Context) {
+		var req struct {
+			Mode    string          `json:"mode"`
+			Payload json.RawMessage `json:"payload"`
+		}
+		if err := httpx.BindJSON(c, &req); err != nil {
+			httpx.WriteError(c, err)
+			return
+		}
+		diff, err := svc.ComputePayloadDiff(c.Request.Context(), req.Mode, req.Payload)
+		if err != nil {
+			httpx.WriteError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, diff)
+	})
+
 	g.GET("/commits", mw.Perm("config:read"), func(c *gin.Context) {
 		author := ""
 		if c.Query("mine") == "true" || c.Query("mine") == "1" {
@@ -544,6 +814,26 @@ func RegisterRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
 		}
 		c.JSON(http.StatusCreated, item)
 	})
+	g.GET("/commits/:id/diff", mw.Perm("config:read"), func(c *gin.Context) {
+		cmt, err := svc.GetCommit(c.Request.Context(), c.Param("id"))
+		if err != nil {
+			httpx.WriteError(c, err)
+			return
+		}
+		diff, err := svc.ComputePayloadDiff(c.Request.Context(), cmt.Mode, cmt.Payload)
+		if err != nil {
+			httpx.WriteError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, diff)
+	})
+	g.DELETE("/commits/:id", mw.Perm("change:create"), mw.Audit, func(c *gin.Context) {
+		if err := svc.DeleteCommit(c.Request.Context(), c.Param("id")); err != nil {
+			httpx.WriteError(c, err)
+			return
+		}
+		c.Status(http.StatusNoContent)
+	})
 
 	g.GET("/prs", mw.Perm("config:read"), func(c *gin.Context) {
 		items, err := svc.ListPRs(c.Request.Context(), strings.TrimSpace(c.Query("status")))
@@ -554,7 +844,7 @@ func RegisterRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
 		c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
 	})
 	g.GET("/prs/:id", mw.Perm("config:read"), func(c *gin.Context) {
-		item, err := svc.GetPR(c.Request.Context(), c.Param("id"))
+		item, err := svc.GetPRDetail(c.Request.Context(), c.Param("id"))
 		if err != nil {
 			httpx.WriteError(c, err)
 			return
@@ -578,6 +868,21 @@ func RegisterRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
 			return
 		}
 		c.JSON(http.StatusCreated, pr)
+	})
+	g.POST("/prs/:id/comments", mw.Perm("config:read"), mw.Audit, func(c *gin.Context) {
+		var req struct {
+			Body string `json:"body"`
+		}
+		if err := httpx.BindJSON(c, &req); err != nil {
+			httpx.WriteError(c, err)
+			return
+		}
+		cm, err := svc.AddComment(c.Request.Context(), c.Param("id"), auth.ActorFromContext(c), req.Body)
+		if err != nil {
+			httpx.WriteError(c, err)
+			return
+		}
+		c.JSON(http.StatusCreated, cm)
 	})
 	g.POST("/prs/:id/approve", mw.Perm("change:review"), mw.Audit, func(c *gin.Context) {
 		var req struct {

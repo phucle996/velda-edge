@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { toast } from 'sonner';
 import {
   Plus,
@@ -11,6 +11,8 @@ import {
   Copy,
   Check,
   LockKeyhole,
+  Pencil,
+  RotateCcw,
 } from 'lucide-react';
 import { apiRequest, formatRelativeTime } from '../../api/client';
 import type { APIToken, ListResponse, Role, User } from '../../api/types';
@@ -18,13 +20,15 @@ import { useAuth } from './AuthContext';
 import {
   Badge,
   Button,
+  ConfirmDialog,
+  Drawer,
   EmptyState,
   Field,
   Input,
-  Modal,
   PageHeader,
   Panel,
   Select,
+  Switch,
   TabBar,
   Table,
 } from '../../components/ui';
@@ -42,24 +46,41 @@ export function AccessPage() {
   const [tokens, setTokens] = useState<APIToken[]>([]);
   const [permissions, setPermissions] = useState<string[]>([]);
 
-  const [userModal, setUserModal] = useState(false);
+  /* User Drawers */
+  const [userCreateOpen, setUserCreateOpen] = useState(false);
   const [uName, setUName] = useState('');
   const [uPass, setUPass] = useState('');
   const [uRole, setURole] = useState('editor');
   const [uMustChange, setUMustChange] = useState(true);
 
-  const [roleModal, setRoleModal] = useState(false);
+  const [editUser, setEditUser] = useState<User | null>(null);
+  const [editRole, setEditRole] = useState('viewer');
+  const [editEnabled, setEditEnabled] = useState(true);
+
+  const [resetUser, setResetUser] = useState<User | null>(null);
+  const [resetPw, setResetPw] = useState('');
+  const [resetForce, setResetForce] = useState(true);
+
+  const [deleteUserTarget, setDeleteUserTarget] = useState<User | null>(null);
+
+  /* Role Drawer */
+  const [roleDrawerOpen, setRoleDrawerOpen] = useState(false);
+  const [editingRole, setEditingRole] = useState<Role | null>(null);
   const [rName, setRName] = useState('');
   const [rDesc, setRDesc] = useState('');
   const [rPerms, setRPerms] = useState<string[]>(['config:read', 'release:read']);
+  const [deleteRoleTarget, setDeleteRoleTarget] = useState<Role | null>(null);
 
-  const [tokenModal, setTokenModal] = useState(false);
+  /* Token Drawer */
+  const [tokenDrawerOpen, setTokenDrawerOpen] = useState(false);
   const [tName, setTName] = useState('');
   const [tScope, setTScope] = useState<'sync' | 'admin'>('sync');
   const [tDays, setTDays] = useState('90');
   const [issuedSecret, setIssuedSecret] = useState<{ name: string; scope: string; plain: string } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [revokeTarget, setRevokeTarget] = useState<APIToken | null>(null);
 
+  /* My Account Password */
   const [curPw, setCurPw] = useState('');
   const [newPw, setNewPw] = useState('');
   const [confirmPw, setConfirmPw] = useState('');
@@ -86,19 +107,23 @@ export function AccessPage() {
     void load();
   }, []);
 
+  const groupedPermissions = useMemo(() => {
+    const groups: Record<string, string[]> = {};
+    for (const p of permissions) {
+      const prefix = p.includes(':') ? p.split(':')[0] : 'other';
+      (groups[prefix] ??= []).push(p);
+    }
+    return Object.entries(groups);
+  }, [permissions]);
+
   const createUser = async () => {
     try {
       await apiRequest('/api/v1/users', {
         method: 'POST',
-        body: {
-          username: uName.trim(),
-          password: uPass,
-          role: uRole,
-          must_change_password: uMustChange,
-        },
+        body: { username: uName.trim(), password: uPass, role: uRole, must_change_password: uMustChange },
       });
       toast.success(`Created user ${uName}`);
-      setUserModal(false);
+      setUserCreateOpen(false);
       setUName('');
       setUPass('');
       await load();
@@ -107,51 +132,93 @@ export function AccessPage() {
     }
   };
 
-  const toggleUserEnabled = async (u: User) => {
+  const saveEditUser = async () => {
+    if (!editUser) return;
     try {
-      await apiRequest(`/api/v1/users/${encodeURIComponent(u.id)}`, {
+      await apiRequest(`/api/v1/users/${encodeURIComponent(editUser.id)}`, {
         method: 'PUT',
-        body: { enabled: !u.enabled },
+        body: { role: editRole, enabled: editEnabled },
       });
-      toast.success(`${u.username} ${u.enabled ? 'disabled' : 'enabled'}`);
+      toast.success(`Updated user ${editUser.username}`);
+      setEditUser(null);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to update user');
     }
   };
 
-  const deleteUser = async (u: User) => {
-    if (!confirm(`Delete user "${u.username}"?`)) return;
+  const saveResetPassword = async () => {
+    if (!resetUser) return;
     try {
-      await apiRequest(`/api/v1/users/${encodeURIComponent(u.id)}`, { method: 'DELETE' });
-      toast.success(`Deleted ${u.username}`);
+      await apiRequest(`/api/v1/users/${encodeURIComponent(resetUser.id)}/reset-password`, {
+        method: 'POST',
+        body: { password: resetPw, must_change_password: resetForce },
+      });
+      toast.success(`Reset password for ${resetUser.username}`);
+      setResetUser(null);
+      setResetPw('');
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to reset password');
+    }
+  };
+
+  const confirmDeleteUser = async () => {
+    if (!deleteUserTarget) return;
+    try {
+      await apiRequest(`/api/v1/users/${encodeURIComponent(deleteUserTarget.id)}`, { method: 'DELETE' });
+      toast.success(`Deleted ${deleteUserTarget.username}`);
+      setDeleteUserTarget(null);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to delete user');
     }
   };
 
-  const createRole = async () => {
+  const openCreateRole = () => {
+    setEditingRole(null);
+    setRName('');
+    setRDesc('');
+    setRPerms(['config:read', 'release:read']);
+    setRoleDrawerOpen(true);
+  };
+
+  const openEditRole = (r: Role) => {
+    setEditingRole(r);
+    setRName(r.name);
+    setRDesc(r.description);
+    setRPerms([...r.permissions]);
+    setRoleDrawerOpen(true);
+  };
+
+  const saveRole = async () => {
     try {
-      await apiRequest('/api/v1/roles', {
-        method: 'POST',
-        body: { name: rName.trim(), description: rDesc.trim(), permissions: rPerms },
-      });
-      toast.success(`Created role ${rName}`);
-      setRoleModal(false);
-      setRName('');
-      setRDesc('');
+      if (editingRole) {
+        await apiRequest(`/api/v1/roles/${encodeURIComponent(editingRole.id)}`, {
+          method: 'PUT',
+          body: { name: rName.trim(), description: rDesc.trim(), permissions: rPerms },
+        });
+        toast.success(`Updated role ${rName}`);
+      } else {
+        await apiRequest('/api/v1/roles', {
+          method: 'POST',
+          body: { name: rName.trim(), description: rDesc.trim(), permissions: rPerms },
+        });
+        toast.success(`Created role ${rName}`);
+      }
+      setRoleDrawerOpen(false);
       await load();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to create role');
+      toast.error(err instanceof Error ? err.message : 'Failed to save role');
     }
   };
 
-  const deleteRole = async (r: Role) => {
-    if (!confirm(`Delete custom role "${r.name}"?`)) return;
+  const confirmDeleteRole = async () => {
+    if (!deleteRoleTarget) return;
     try {
-      await apiRequest(`/api/v1/roles/${encodeURIComponent(r.id)}`, { method: 'DELETE' });
-      toast.success(`Deleted role ${r.name}`);
+      await apiRequest(`/api/v1/roles/${encodeURIComponent(deleteRoleTarget.id)}`, { method: 'DELETE' });
+      toast.success(`Deleted role ${deleteRoleTarget.name}`);
+      setDeleteRoleTarget(null);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to delete role');
@@ -170,7 +237,7 @@ export function AccessPage() {
         },
       });
       setIssuedSecret({ name: res.token.name, scope: res.token.scope, plain: res.plain });
-      setTokenModal(false);
+      setTokenDrawerOpen(false);
       setTName('');
       toast.success(`Issued ${res.token.scope} token "${res.token.name}"`);
       await load();
@@ -179,11 +246,12 @@ export function AccessPage() {
     }
   };
 
-  const revokeToken = async (tok: APIToken) => {
-    if (!confirm(`Revoke API token "${tok.name}"? Clients using it will immediately receive 401.`)) return;
+  const confirmRevokeToken = async () => {
+    if (!revokeTarget) return;
     try {
-      await apiRequest(`/api/v1/auth/tokens/${encodeURIComponent(tok.id)}`, { method: 'DELETE' });
-      toast.success(`Revoked token ${tok.name}`);
+      await apiRequest(`/api/v1/auth/tokens/${encodeURIComponent(revokeTarget.id)}`, { method: 'DELETE' });
+      toast.success(`Revoked token ${revokeTarget.name}`);
+      setRevokeTarget(null);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to revoke token');
@@ -235,17 +303,17 @@ export function AccessPage() {
         actions={
           <>
             {tab === 'users' && canUsers && (
-              <Button variant="primary" onClick={() => setUserModal(true)}>
+              <Button variant="primary" onClick={() => setUserCreateOpen(true)}>
                 <UserPlus className="w-3.5 h-3.5" /> New User
               </Button>
             )}
             {tab === 'roles' && canRoles && (
-              <Button variant="primary" onClick={() => setRoleModal(true)}>
+              <Button variant="primary" onClick={openCreateRole}>
                 <Plus className="w-3.5 h-3.5" /> New Role
               </Button>
             )}
             {tab === 'tokens' && canUsers && (
-              <Button variant="primary" onClick={() => setTokenModal(true)}>
+              <Button variant="primary" onClick={() => setTokenDrawerOpen(true)}>
                 <KeyRound className="w-3.5 h-3.5" /> Issue Token
               </Button>
             )}
@@ -275,7 +343,7 @@ export function AccessPage() {
             </Button>
           </div>
           <div className="flex items-center gap-2">
-            <code className="flex-1 rounded border border-slate-300 dark:border-gf-border bg-white dark:bg-[#0d0e12] px-3 py-1.5 text-[12px] break-all">
+            <code className="flex-1 rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#0D0E12] px-3 py-1.5 text-[12px] break-all">
               {issuedSecret.plain}
             </code>
             <Button size="sm" variant="primary" onClick={() => void copyPlain(issuedSecret.plain)}>
@@ -289,31 +357,48 @@ export function AccessPage() {
       {tab === 'users' && canUsers && (
         <Panel title="Operator Accounts">
           {users.length === 0 ? (
-            <EmptyState title="No users found" />
+            <EmptyState icon={<Users className="h-5 w-5" />} title="No users found" />
           ) : (
             <Table headers={['Username', 'Role', 'Status', 'Created', 'Actions']}>
               {users.map((u) => (
-                <tr key={u.id} className="hover:bg-slate-50 dark:hover:bg-gf-elevated/60">
-                  <td className="py-2.5 px-3 font-medium text-slate-900 dark:text-[#f0f2f5] mono">
+                <tr key={u.id} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
+                  <td className="py-2.5 px-3 font-medium text-[#24292E] dark:text-[#F0F2F5] mono">
                     {u.username}
                   </td>
                   <td className="py-2.5 px-3">
                     <Badge tone={u.role === 'admin' ? 'amber' : 'blue'}>{u.role}</Badge>
                   </td>
                   <td className="py-2.5 px-3">
-                    <Badge tone={u.enabled ? 'green' : 'red'}>
+                    <Badge tone={u.enabled ? 'emerald' : 'rose'}>
                       {u.enabled ? 'enabled' : 'disabled'}
                     </Badge>
                   </td>
-                  <td className="py-2.5 px-3 text-slate-500 dark:text-[#8e95a5]">
+                  <td className="py-2.5 px-3 text-slate-500 dark:text-[#8E95A5]">
                     {formatRelativeTime(u.created_at)}
                   </td>
-                  <td className="py-2.5 px-3 flex items-center gap-2">
-                    <Button size="sm" onClick={() => void toggleUserEnabled(u)}>
-                      {u.enabled ? 'Disable' : 'Enable'}
+                  <td className="py-2.5 px-3 flex items-center gap-1.5">
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setEditUser(u);
+                        setEditRole(u.role);
+                        setEditEnabled(u.enabled);
+                      }}
+                    >
+                      <Pencil className="w-3 h-3" /> Edit
                     </Button>
-                    <Button size="sm" variant="danger" onClick={() => void deleteUser(u)}>
-                      <Trash2 className="w-3.5 h-3.5" />
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setResetUser(u);
+                        setResetPw('');
+                        setResetForce(true);
+                      }}
+                    >
+                      <RotateCcw className="w-3 h-3" /> Reset PW
+                    </Button>
+                    <Button size="sm" variant="danger" onClick={() => setDeleteUserTarget(u)}>
+                      <Trash2 className="w-3 h-3" />
                     </Button>
                   </td>
                 </tr>
@@ -327,14 +412,14 @@ export function AccessPage() {
         <Panel title="RBAC Roles & Permissions">
           <Table headers={['Role', 'Type', 'Permissions', 'Actions']}>
             {roles.map((r) => (
-              <tr key={r.id} className="hover:bg-slate-50 dark:hover:bg-gf-elevated/60">
+              <tr key={r.id} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
                 <td className="py-2.5 px-3">
-                  <div className="font-medium text-slate-900 dark:text-[#f0f2f5] flex items-center gap-1.5">
+                  <div className="font-medium text-[#24292E] dark:text-[#F0F2F5] flex items-center gap-1.5">
                     <Shield className="w-3.5 h-3.5 text-[#FF9830]" />
                     {r.name}
                   </div>
                   {r.description && (
-                    <div className="text-[11px] text-slate-500 dark:text-[#8e95a5]">{r.description}</div>
+                    <div className="text-[11px] text-slate-500 dark:text-[#8E95A5]">{r.description}</div>
                   )}
                 </td>
                 <td className="py-2.5 px-3">
@@ -351,11 +436,16 @@ export function AccessPage() {
                     ))}
                   </div>
                 </td>
-                <td className="py-2.5 px-3">
+                <td className="py-2.5 px-3 flex items-center gap-1.5">
                   {!r.is_system && (
-                    <Button size="sm" variant="danger" onClick={() => void deleteRole(r)}>
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </Button>
+                    <>
+                      <Button size="sm" onClick={() => openEditRole(r)}>
+                        <Pencil className="w-3 h-3" />
+                      </Button>
+                      <Button size="sm" variant="danger" onClick={() => setDeleteRoleTarget(r)}>
+                        <Trash2 className="w-3 h-3" />
+                      </Button>
+                    </>
                   )}
                 </td>
               </tr>
@@ -371,27 +461,28 @@ export function AccessPage() {
         >
           {tokens.length === 0 ? (
             <EmptyState
+              icon={<KeyRound className="h-5 w-5" />}
               title="No DB-issued tokens yet"
               description="Click 'Issue Token' to mint a revocable sync or admin bearer token."
             />
           ) : (
             <Table headers={['Name', 'Scope', 'Prefix', 'Created By', 'Expires', 'Last Used', 'Actions']}>
               {tokens.map((tok) => (
-                <tr key={tok.id} className="hover:bg-slate-50 dark:hover:bg-gf-elevated/60">
-                  <td className="py-2.5 px-3 font-medium text-slate-900 dark:text-[#f0f2f5]">{tok.name}</td>
+                <tr key={tok.id} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
+                  <td className="py-2.5 px-3 font-medium text-[#24292E] dark:text-[#F0F2F5]">{tok.name}</td>
                   <td className="py-2.5 px-3">
-                    <Badge tone={tok.scope === 'sync' ? 'green' : 'amber'}>{tok.scope}</Badge>
+                    <Badge tone={tok.scope === 'sync' ? 'emerald' : 'amber'}>{tok.scope}</Badge>
                   </td>
                   <td className="py-2.5 px-3 mono text-[12px]">{tok.prefix}…</td>
                   <td className="py-2.5 px-3 mono text-[12px]">{tok.created_by}</td>
-                  <td className="py-2.5 px-3 text-slate-500 dark:text-[#8e95a5]">
+                  <td className="py-2.5 px-3 text-slate-500 dark:text-[#8E95A5]">
                     {tok.expires_at ? new Date(tok.expires_at).toLocaleDateString() : 'Never'}
                   </td>
-                  <td className="py-2.5 px-3 text-slate-500 dark:text-[#8e95a5]">
+                  <td className="py-2.5 px-3 text-slate-500 dark:text-[#8E95A5]">
                     {formatRelativeTime(tok.last_used_at)}
                   </td>
                   <td className="py-2.5 px-3">
-                    <Button size="sm" variant="danger" onClick={() => void revokeToken(tok)}>
+                    <Button size="sm" variant="danger" onClick={() => setRevokeTarget(tok)}>
                       <Trash2 className="w-3.5 h-3.5" /> Revoke
                     </Button>
                   </td>
@@ -407,21 +498,21 @@ export function AccessPage() {
           <Panel title="Current Principal" subtitle="Your active session identity and effective RBAC permissions">
             <div className="space-y-3 text-[12.5px]">
               <div className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-[#23272e]">
-                <span className="text-slate-500 dark:text-[#8e95a5]">Username</span>
-                <span className="mono font-medium text-slate-900 dark:text-[#f0f2f5]">
+                <span className="text-slate-500 dark:text-[#8E95A5]">Username</span>
+                <span className="mono font-medium text-[#24292E] dark:text-[#F0F2F5]">
                   {currentUser?.username}
                 </span>
               </div>
               <div className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-[#23272e]">
-                <span className="text-slate-500 dark:text-[#8e95a5]">Role</span>
+                <span className="text-slate-500 dark:text-[#8E95A5]">Role</span>
                 <Badge tone="amber">{currentUser?.role}</Badge>
               </div>
               <div className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-[#23272e]">
-                <span className="text-slate-500 dark:text-[#8e95a5]">Auth Method</span>
+                <span className="text-slate-500 dark:text-[#8E95A5]">Auth Method</span>
                 <span className="mono">{currentUser?.auth_type}</span>
               </div>
               <div>
-                <div className="text-[11.5px] text-slate-500 dark:text-[#8e95a5] mb-1.5">
+                <div className="text-[11.5px] text-slate-500 dark:text-[#8E95A5] mb-1.5">
                   Effective Permissions
                 </div>
                 <div className="flex flex-wrap gap-1">
@@ -437,29 +528,14 @@ export function AccessPage() {
 
           <Panel title="Change Password" subtitle="Update your local operator password (min 8 characters)">
             <form onSubmit={handlePasswordChange} className="space-y-3.5">
-              <Field label="Current Password">
-                <Input
-                  type="password"
-                  value={curPw}
-                  onChange={(e) => setCurPw(e.target.value)}
-                  required
-                />
+              <Field label="Current Password" required>
+                <Input type="password" value={curPw} onChange={(e) => setCurPw(e.target.value)} required />
               </Field>
-              <Field label="New Password" hint="min 8 chars">
-                <Input
-                  type="password"
-                  value={newPw}
-                  onChange={(e) => setNewPw(e.target.value)}
-                  required
-                />
+              <Field label="New Password" hint="min 8 chars" required>
+                <Input type="password" value={newPw} onChange={(e) => setNewPw(e.target.value)} required />
               </Field>
-              <Field label="Confirm New Password">
-                <Input
-                  type="password"
-                  value={confirmPw}
-                  onChange={(e) => setConfirmPw(e.target.value)}
-                  required
-                />
+              <Field label="Confirm New Password" required>
+                <Input type="password" value={confirmPw} onChange={(e) => setConfirmPw(e.target.value)} required />
               </Field>
               <div className="flex justify-end pt-1">
                 <Button type="submit" variant="primary" disabled={pwSaving}>
@@ -472,96 +548,206 @@ export function AccessPage() {
         </div>
       )}
 
-      <Modal open={userModal} title="Create User" onClose={() => setUserModal(false)} width="max-w-md">
-        <div className="space-y-3.5">
-          <Field label="Username">
-            <Input value={uName} onChange={(e) => setUName(e.target.value)} placeholder="operator-1" />
-          </Field>
-          <Field label="Initial Password" hint="min 8 chars">
-            <Input type="password" value={uPass} onChange={(e) => setUPass(e.target.value)} />
-          </Field>
-          <Field label="Role">
-            <Select value={uRole} onChange={(e) => setURole(e.target.value)}>
-              {roles.map((r) => (
-                <option key={r.name} value={r.name}>
-                  {r.name}
-                </option>
-              ))}
-            </Select>
-          </Field>
-          <label className="flex items-center gap-2 text-[12px]">
-            <input
-              type="checkbox"
-              checked={uMustChange}
-              onChange={(e) => setUMustChange(e.target.checked)}
-            />
-            <span>Force password change on first login</span>
-          </label>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button onClick={() => setUserModal(false)}>Cancel</Button>
+      {/* Create User Drawer */}
+      <Drawer
+        open={userCreateOpen}
+        onClose={() => setUserCreateOpen(false)}
+        title="Create Operator User"
+        width="max-w-md"
+        footer={
+          <>
+            <Button onClick={() => setUserCreateOpen(false)}>Cancel</Button>
             <Button variant="primary" onClick={() => void createUser()}>
               Create User
             </Button>
-          </div>
+          </>
+        }
+      >
+        <Field label="Username" required>
+          <Input value={uName} onChange={(e) => setUName(e.target.value)} placeholder="operator-1" />
+        </Field>
+        <Field label="Initial Password" hint="min 8 chars" required>
+          <Input type="password" value={uPass} onChange={(e) => setUPass(e.target.value)} />
+        </Field>
+        <Field label="Role">
+          <Select value={uRole} onChange={(e) => setURole(e.target.value)}>
+            {roles.map((r) => (
+              <option key={r.name} value={r.name}>
+                {r.name}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <div className="flex items-center justify-between pt-1">
+          <span className="text-xs text-[#24292E] dark:text-[#CCCCDC]">Force password change on first login</span>
+          <Switch checked={uMustChange} onChange={setUMustChange} />
         </div>
-      </Modal>
+      </Drawer>
 
-      <Modal open={roleModal} title="Create Custom Role" onClose={() => setRoleModal(false)}>
-        <div className="space-y-3.5">
-          <Field label="Role Name">
-            <Input value={rName} onChange={(e) => setRName(e.target.value)} placeholder="release-auditor" />
+      {/* Edit User Drawer */}
+      <Drawer
+        open={Boolean(editUser)}
+        onClose={() => setEditUser(null)}
+        title={editUser ? `Edit User: ${editUser.username}` : ''}
+        width="max-w-md"
+        footer={
+          <>
+            <Button onClick={() => setEditUser(null)}>Cancel</Button>
+            <Button variant="primary" onClick={() => void saveEditUser()}>
+              Save Changes
+            </Button>
+          </>
+        }
+      >
+        <Field label="Assigned Role">
+          <Select value={editRole} onChange={(e) => setEditRole(e.target.value)}>
+            {roles.map((r) => (
+              <option key={r.name} value={r.name}>
+                {r.name}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <div className="flex items-center justify-between pt-1">
+          <span className="text-xs text-[#24292E] dark:text-[#CCCCDC]">Account Enabled</span>
+          <Switch checked={editEnabled} onChange={setEditEnabled} />
+        </div>
+      </Drawer>
+
+      {/* Reset Password Drawer */}
+      <Drawer
+        open={Boolean(resetUser)}
+        onClose={() => setResetUser(null)}
+        title={resetUser ? `Reset Password: ${resetUser.username}` : ''}
+        width="max-w-md"
+        footer={
+          <>
+            <Button onClick={() => setResetUser(null)}>Cancel</Button>
+            <Button variant="amber" onClick={() => void saveResetPassword()}>
+              Reset Password
+            </Button>
+          </>
+        }
+      >
+        <Field label="New Temporary Password" hint="min 8 chars" required>
+          <Input type="password" value={resetPw} onChange={(e) => setResetPw(e.target.value)} />
+        </Field>
+        <div className="flex items-center justify-between pt-1">
+          <span className="text-xs text-[#24292E] dark:text-[#CCCCDC]">Require change at next sign-in</span>
+          <Switch checked={resetForce} onChange={setResetForce} />
+        </div>
+      </Drawer>
+
+      {/* Create / Edit Role Drawer with Grouped Permission Matrix */}
+      <Drawer
+        open={roleDrawerOpen}
+        onClose={() => setRoleDrawerOpen(false)}
+        title={editingRole ? `Edit Role: ${editingRole.name}` : 'Create Custom Role'}
+        width="max-w-2xl"
+        footer={
+          <>
+            <Button onClick={() => setRoleDrawerOpen(false)}>Cancel</Button>
+            <Button variant="primary" onClick={() => void saveRole()}>
+              Save Role
+            </Button>
+          </>
+        }
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Field label="Role Name" required>
+            <Input
+              value={rName}
+              onChange={(e) => setRName(e.target.value)}
+              disabled={Boolean(editingRole)}
+              placeholder="release-auditor"
+            />
           </Field>
           <Field label="Description">
-            <Input value={rDesc} onChange={(e) => setRDesc(e.target.value)} />
+            <Input value={rDesc} onChange={(e) => setRDesc(e.target.value)} placeholder="Read-only release auditor" />
           </Field>
-          <Field label="Permissions">
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1">
-              {permissions.map((p) => (
-                <label
-                  key={p}
-                  className="flex items-center gap-2 px-2.5 py-1.5 rounded border border-slate-200 dark:border-gf-border text-[12px] cursor-pointer"
-                >
-                  <input
-                    type="checkbox"
-                    checked={rPerms.includes(p)}
-                    onChange={() => togglePerm(p)}
-                  />
-                  <span className="mono">{p}</span>
-                </label>
-              ))}
-            </div>
-          </Field>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button onClick={() => setRoleModal(false)}>Cancel</Button>
-            <Button variant="primary" onClick={() => void createRole()}>
-              Create Role
-            </Button>
-          </div>
         </div>
-      </Modal>
 
-      <Modal open={tokenModal} title="Issue API / Sync Token" onClose={() => setTokenModal(false)} width="max-w-md">
-        <div className="space-y-3.5">
-          <Field label="Token Name">
-            <Input value={tName} onChange={(e) => setTName(e.target.value)} placeholder="velda-gw-prod-1" />
-          </Field>
-          <Field label="Scope">
-            <Select value={tScope} onChange={(e) => setTScope(e.target.value as 'sync' | 'admin')}>
-              <option value="sync">sync (velda-sync snapshot port only)</option>
-              <option value="admin">admin (full Control Plane Admin API)</option>
-            </Select>
-          </Field>
-          <Field label="Expires In (Days)" hint="0 = never expires">
-            <Input type="number" min={0} value={tDays} onChange={(e) => setTDays(e.target.value)} />
-          </Field>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button onClick={() => setTokenModal(false)}>Cancel</Button>
+        <div className="space-y-3 pt-1">
+          <div className="text-xs font-semibold text-[#24292E] dark:text-[#F0F2F5]">Permission Matrix</div>
+          {groupedPermissions.map(([group, perms]) => (
+            <div
+              key={group}
+              className="rounded border border-[#DCE1E7] dark:border-[#2C3235] p-3 space-y-2"
+            >
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-[#8E95A5]">
+                {group}
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {perms.map((p) => (
+                  <label
+                    key={p}
+                    className="flex items-center gap-2 rounded bg-slate-50 dark:bg-[#111217] px-2.5 py-1.5 text-xs cursor-pointer"
+                  >
+                    <input type="checkbox" checked={rPerms.includes(p)} onChange={() => togglePerm(p)} />
+                    <span className="mono">{p}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      </Drawer>
+
+      {/* Issue Token Drawer */}
+      <Drawer
+        open={tokenDrawerOpen}
+        onClose={() => setTokenDrawerOpen(false)}
+        title="Issue API / Sync Bearer Token"
+        width="max-w-md"
+        footer={
+          <>
+            <Button onClick={() => setTokenDrawerOpen(false)}>Cancel</Button>
             <Button variant="primary" onClick={() => void issueToken()}>
               Issue Token
             </Button>
-          </div>
-        </div>
-      </Modal>
+          </>
+        }
+      >
+        <Field label="Token Name" required>
+          <Input value={tName} onChange={(e) => setTName(e.target.value)} placeholder="velda-gw-prod-1" />
+        </Field>
+        <Field label="Scope">
+          <Select value={tScope} onChange={(e) => setTScope(e.target.value as 'sync' | 'admin')}>
+            <option value="sync">sync (velda-sync snapshot port only)</option>
+            <option value="admin">admin (full Control Plane Admin API)</option>
+          </Select>
+        </Field>
+        <Field label="Expires In (Days)" hint="0 = never expires">
+          <Input type="number" min={0} value={tDays} onChange={(e) => setTDays(e.target.value)} />
+        </Field>
+      </Drawer>
+
+      <ConfirmDialog
+        open={Boolean(deleteUserTarget)}
+        title="Delete Operator User?"
+        message={`Delete user "${deleteUserTarget?.username}"? All active sessions for this user will be immediately terminated.`}
+        confirmLabel="Delete User"
+        onCancel={() => setDeleteUserTarget(null)}
+        onConfirm={() => void confirmDeleteUser()}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteRoleTarget)}
+        title="Delete Custom Role?"
+        message={`Delete role "${deleteRoleTarget?.name}"?`}
+        confirmLabel="Delete Role"
+        onCancel={() => setDeleteRoleTarget(null)}
+        onConfirm={() => void confirmDeleteRole()}
+      />
+
+      <ConfirmDialog
+        open={Boolean(revokeTarget)}
+        title="Revoke Bearer Token?"
+        message={`Revoke "${revokeTarget?.name}" (${revokeTarget?.prefix}…)? Any client authenticating with this token will receive 401 immediately.`}
+        confirmLabel="Revoke Token"
+        onCancel={() => setRevokeTarget(null)}
+        onConfirm={() => void confirmRevokeToken()}
+      />
     </div>
   );
 }

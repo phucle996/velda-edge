@@ -7,6 +7,7 @@ import { useAuth } from '../auth/AuthContext';
 import {
   Badge,
   Button,
+  ConfirmDialog,
   EmptyState,
   Field,
   Input,
@@ -21,6 +22,7 @@ export function TLSPage() {
   const { can } = useAuth();
   const canWrite = can('config:write');
   const [items, setItems] = useState<TLSProfile[]>([]);
+  const [deleteTarget, setDeleteTarget] = useState<TLSProfile | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<TLSProfile | null>(null);
 
@@ -109,11 +111,12 @@ export function TLSPage() {
     }
   };
 
-  const remove = async (item: TLSProfile) => {
-    if (!confirm(`Delete draft TLS profile "${item.id}"?`)) return;
+  const confirmRemove = async () => {
+    if (!deleteTarget) return;
     try {
-      await apiRequest(`/api/v1/tls/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-      toast.success(`Deleted ${item.id}`);
+      await apiRequest(`/api/v1/tls/${encodeURIComponent(deleteTarget.id)}`, { method: 'DELETE' });
+      toast.success(`Deleted ${deleteTarget.id}`);
+      setDeleteTarget(null);
       window.dispatchEvent(new Event('velda:draft-changed'));
       await load();
     } catch (err) {
@@ -173,7 +176,7 @@ export function TLSPage() {
                       <Button size="sm" onClick={() => openEdit(item)}>
                         <Pencil className="w-3 h-3" />
                       </Button>
-                      <Button size="sm" variant="danger" onClick={() => void remove(item)}>
+                      <Button size="sm" variant="danger" onClick={() => setDeleteTarget(item)}>
                         <Trash2 className="w-3 h-3" />
                       </Button>
                     </>
@@ -248,6 +251,15 @@ export function TLSPage() {
           </div>
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete TLS Profile?"
+        message={`Delete TLS profile "${deleteTarget?.id}" from the Working Draft?`}
+        confirmLabel="Delete TLS Profile"
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void confirmRemove()}
+      />
     </div>
   );
 }
