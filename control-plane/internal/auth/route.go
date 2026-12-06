@@ -22,25 +22,25 @@ func RegisterRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
 	users := v1.Group("/users", mw.Admin)
 	{
 		users.GET("", mw.Perm("users:read"), h.ListUsers)
-		users.POST("", mw.Perm("users:write"), h.CreateUser)
-		users.PUT("/:id", mw.Perm("users:write"), h.UpdateUser)
-		users.POST("/:id/reset-password", mw.Perm("users:write"), h.ResetUserPassword)
-		users.DELETE("/:id", mw.Perm("users:write"), h.DeleteUser)
+		users.POST("", mw.Perm("users:create"), h.CreateUser)
+		users.PUT("/:id", mw.Perm("users:update"), h.UpdateUser)
+		users.POST("/:id/reset-password", mw.Perm("users:update"), h.ResetUserPassword)
+		users.DELETE("/:id", mw.Perm("users:delete"), h.DeleteUser)
 	}
 
 	roles := v1.Group("/roles", mw.Admin)
 	{
-		roles.GET("", mw.Perm("roles:read"), h.ListRoles)
-		roles.GET("/permissions", mw.Perm("roles:read"), h.ListPermissions)
-		roles.POST("", mw.Perm("roles:write"), h.CreateRole)
-		roles.PUT("/:id", mw.Perm("roles:write"), h.UpdateRole)
-		roles.DELETE("/:id", mw.Perm("roles:write"), h.DeleteRole)
+		roles.GET("", svc.requireAnyPermission("roles:read", "users:create", "users:update", "tokens:create"), h.ListRoles)
+		roles.GET("/permissions", svc.requireAnyPermission("roles:read", "roles:create", "roles:update"), h.ListPermissions)
+		roles.POST("", mw.Perm("roles:create"), h.CreateRole)
+		roles.PUT("/:id", mw.Perm("roles:update"), h.UpdateRole)
+		roles.DELETE("/:id", mw.Perm("roles:delete"), h.DeleteRole)
 	}
 
 	tokens := v1.Group("/auth/tokens", mw.Admin)
 	{
-		tokens.GET("", mw.Perm("tokens:read"), h.ListTokens)
-		tokens.POST("", mw.Perm("tokens:write"), h.CreateToken)
-		tokens.DELETE("/:id", mw.Perm("tokens:write"), h.DeleteToken)
+		tokens.GET("", svc.requireAnyPermission("tokens:create", "tokens:delete"), h.ListTokens)
+		tokens.POST("", mw.Perm("tokens:create"), h.CreateToken)
+		tokens.DELETE("/:id", mw.Perm("tokens:delete"), h.DeleteToken)
 	}
 }

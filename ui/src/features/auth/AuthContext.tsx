@@ -41,11 +41,15 @@ const LEGACY_ALIASES: Record<string, string[]> = {
   'observability:connections:read': ['obs:read'],
   'observability:connections:write': ['obs:write'],
   'users:read': ['users:manage'],
-  'users:write': ['users:manage'],
-  'tokens:read': ['users:manage'],
-  'tokens:write': ['users:manage'],
+  'users:create': ['users:write', 'users:manage'],
+  'users:update': ['users:write', 'users:manage'],
+  'users:delete': ['users:write', 'users:manage'],
   'roles:read': ['roles:manage'],
-  'roles:write': ['roles:manage'],
+  'roles:create': ['roles:write', 'roles:manage'],
+  'roles:update': ['roles:write', 'roles:manage'],
+  'roles:delete': ['roles:write', 'roles:manage'],
+  'tokens:create': ['tokens:write', 'users:manage'],
+  'tokens:delete': ['tokens:write', 'users:manage'],
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);

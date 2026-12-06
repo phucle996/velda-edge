@@ -288,6 +288,20 @@ func (s *Service) RequirePermissions(perms ...string) gin.HandlerFunc {
 	}
 }
 
+func (s *Service) requireAnyPermission(perms ...string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		actor := ActorFromContext(c)
+		for _, p := range perms {
+			if actor.HasPermission(p) {
+				c.Next()
+				return
+			}
+		}
+		errx.Write(c, errx.Forbidden("forbidden", "missing required permission: "+strings.Join(perms, " or ")))
+		c.Abort()
+	}
+}
+
 func ActorFromContext(c *gin.Context) Actor {
 	if raw, ok := c.Get(ActorContextKey); ok {
 		if a, ok := raw.(Actor); ok {

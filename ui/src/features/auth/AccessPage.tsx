@@ -77,14 +77,19 @@ function hasSyncPermission(perms: string[] | undefined): boolean {
 export function AccessPage() {
   const { user: currentUser, can } = useAuth();
   const canUsersRead = can('users:read');
-  const canUsersWrite = can('users:write');
+  const canUsersCreate = can('users:create');
+  const canUsersUpdate = can('users:update');
+  const canUsersDelete = can('users:delete');
   const canRolesRead = can('roles:read');
-  const canRolesWrite = can('roles:write');
-  const canTokensRead = can('tokens:read');
-  const canTokensWrite = can('tokens:write');
+  const canRolesCreate = can('roles:create');
+  const canRolesUpdate = can('roles:update');
+  const canRolesDelete = can('roles:delete');
+  const canTokensCreate = can('tokens:create');
+  const canTokensDelete = can('tokens:delete');
+  const canTokensView = canTokensCreate || canTokensDelete;
 
   const [tab, setTab] = useState<TabKey>(
-    canUsersRead ? 'users' : canRolesRead ? 'roles' : canTokensRead ? 'tokens' : 'account',
+    canUsersRead ? 'users' : canRolesRead ? 'roles' : canTokensView ? 'tokens' : 'account',
   );
   const [users, setUsers] = useState<User[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
@@ -134,14 +139,15 @@ export function AccessPage() {
 
   const load = async () => {
     try {
-      const wantRoles = canRolesRead || canUsersWrite || canTokensWrite;
+      const wantRoles = canRolesRead || canUsersCreate || canUsersUpdate || canTokensCreate;
+      const wantPerms = canRolesRead || canRolesCreate || canRolesUpdate;
       const [uRes, rRes, pRes, tRes] = await Promise.all([
         canUsersRead ? apiRequest<ListResponse<User>>('/api/v1/users') : Promise.resolve({ items: [], total: 0 }),
         wantRoles
           ? apiRequest<ListResponse<Role>>('/api/v1/roles').catch(() => ({ items: [], total: 0 }))
           : Promise.resolve({ items: [], total: 0 }),
-        canRolesRead ? apiRequest<{ items: string[] }>('/api/v1/roles/permissions') : Promise.resolve({ items: [] }),
-        canTokensRead ? apiRequest<ListResponse<APIToken>>('/api/v1/auth/tokens') : Promise.resolve({ items: [], total: 0 }),
+        wantPerms ? apiRequest<{ items: string[] }>('/api/v1/roles/permissions') : Promise.resolve({ items: [] }),
+        canTokensView ? apiRequest<ListResponse<APIToken>>('/api/v1/auth/tokens') : Promise.resolve({ items: [], total: 0 }),
       ]);
       const loadedRoles = rRes.items ?? [];
       setUsers(uRes.items ?? []);
@@ -378,17 +384,17 @@ export function AccessPage() {
         subtitle="Manage operator accounts, granular role permissions, and RBAC-scoped API / Data Plane sync tokens"
         actions={
           <>
-            {tab === 'users' && canUsersWrite && (
+            {tab === 'users' && canUsersCreate && (
               <Button variant="primary" onClick={() => setUserCreateOpen(true)}>
                 <UserPlus className="w-3.5 h-3.5" /> New User
               </Button>
             )}
-            {tab === 'roles' && canRolesWrite && (
+            {tab === 'roles' && canRolesCreate && (
               <Button variant="primary" onClick={openCreateRole}>
                 <Plus className="w-3.5 h-3.5" /> New Role
               </Button>
             )}
-            {tab === 'tokens' && canTokensWrite && (
+            {tab === 'tokens' && canTokensCreate && (
               <Button
                 variant="primary"
                 onClick={() => {
@@ -410,7 +416,7 @@ export function AccessPage() {
         tabs={[
           { key: 'users', label: 'Users', icon: Users, count: users.length, visible: canUsersRead },
           { key: 'roles', label: 'Roles & Permissions', icon: Shield, count: roles.length, visible: canRolesRead },
-          { key: 'tokens', label: 'API Tokens', icon: KeyRound, count: tokens.length, visible: canTokensRead },
+          { key: 'tokens', label: 'API Tokens', icon: KeyRound, count: tokens.length, visible: canTokensView },
           { key: 'account', label: 'My Account', icon: UserCog, visible: true },
         ]}
       />
@@ -485,34 +491,36 @@ export function AccessPage() {
                       <span className="text-[11.5px] text-slate-400 dark:text-[#8E95A5]">
                         Protected · manage in My Account
                       </span>
-                    ) : canUsersWrite ? (
+                    ) : canUsersUpdate || canUsersDelete ? (
                       <div className="flex items-center gap-1.5">
-                        <Button
-                          size="sm"
-                          onClick={() => {
-                            setEditUser(u);
-                            setEditRole(u.role);
-                            setEditEnabled(u.enabled);
-                          }}
-                        >
-                          <Pencil className="w-3 h-3" /> Edit
-                        </Button>
-                        {!isSelf && (
-                          <>
-                            <Button
-                              size="sm"
-                              onClick={() => {
-                                setResetUser(u);
-                                setResetPw('');
-                                setResetForce(true);
-                              }}
-                            >
-                              <RotateCcw className="w-3 h-3" /> Reset PW
-                            </Button>
-                            <Button size="sm" variant="danger" onClick={() => setDeleteUserTarget(u)}>
-                              <Trash2 className="w-3 h-3" />
-                            </Button>
-                          </>
+                        {canUsersUpdate && (
+                          <Button
+                            size="sm"
+                            onClick={() => {
+                              setEditUser(u);
+                              setEditRole(u.role);
+                              setEditEnabled(u.enabled);
+                            }}
+                          >
+                            <Pencil className="w-3 h-3" /> Edit
+                          </Button>
+                        )}
+                        {!isSelf && canUsersUpdate && (
+                          <Button
+                            size="sm"
+                            onClick={() => {
+                              setResetUser(u);
+                              setResetPw('');
+                              setResetForce(true);
+                            }}
+                          >
+                            <RotateCcw className="w-3 h-3" /> Reset PW
+                          </Button>
+                        )}
+                        {!isSelf && canUsersDelete && (
+                          <Button size="sm" variant="danger" onClick={() => setDeleteUserTarget(u)}>
+                            <Trash2 className="w-3 h-3" />
+                          </Button>
                         )}
                       </div>
                     ) : (
@@ -571,14 +579,18 @@ export function AccessPage() {
                 <td className="py-2.5 px-3">
                   {r.is_system ? (
                     <span className="text-[11.5px] text-slate-400 dark:text-[#8E95A5]">Protected</span>
-                  ) : canRolesWrite ? (
+                  ) : canRolesUpdate || canRolesDelete ? (
                     <div className="flex items-center gap-1.5">
-                      <Button size="sm" onClick={() => openEditRole(r)}>
-                        <Pencil className="w-3 h-3" />
-                      </Button>
-                      <Button size="sm" variant="danger" onClick={() => setDeleteRoleTarget(r)}>
-                        <Trash2 className="w-3 h-3" />
-                      </Button>
+                      {canRolesUpdate && (
+                        <Button size="sm" onClick={() => openEditRole(r)}>
+                          <Pencil className="w-3 h-3" />
+                        </Button>
+                      )}
+                      {canRolesDelete && (
+                        <Button size="sm" variant="danger" onClick={() => setDeleteRoleTarget(r)}>
+                          <Trash2 className="w-3 h-3" />
+                        </Button>
+                      )}
                     </div>
                   ) : (
                     <span className="text-[11.5px] text-slate-400 dark:text-[#8E95A5]">Read-only</span>
@@ -590,7 +602,7 @@ export function AccessPage() {
         </Panel>
       )}
 
-      {tab === 'tokens' && canTokensRead && (
+      {tab === 'tokens' && canTokensView && (
         <Panel
           title="API & Sync Bearer Tokens"
           subtitle="Any token assigned a role with releases:read can authenticate Data Plane velda-sync against the Sync port."
@@ -647,7 +659,7 @@ export function AccessPage() {
                       {formatRelativeTime(tok.last_used_at)}
                     </td>
                     <td className="py-2.5 px-3">
-                      {canTokensWrite && (
+                      {canTokensDelete && (
                         <Button size="sm" variant="danger" onClick={() => setRevokeTarget(tok)}>
                           <Trash2 className="w-3.5 h-3.5" /> Revoke
                         </Button>
