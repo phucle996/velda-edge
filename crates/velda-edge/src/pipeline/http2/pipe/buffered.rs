@@ -163,98 +163,108 @@ pub(crate) async fn serve_h1(
         };
 
     let conn_close = is_connection_close(&resp_head.headers);
+    let is_no_body = req_head.method == http::Method::HEAD
+        || resp_head.status.is_informational()
+        || resp_head.status == StatusCode::NO_CONTENT
+        || resp_head.status == StatusCode::NOT_MODIFIED;
 
-    let body = match framing {
-        velda_http1::server::request::Http1BodyFraming::Empty => velda_core::Body::Empty,
-        velda_http1::server::request::Http1BodyFraming::ContentLength(body_len) => {
-            if body_len > upstream.config.max_body_size {
-                lease.mark_closed();
-                let err_resp = L7Response::from_bytes(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    b"413 Payload Too Large\n".to_vec(),
-                );
-                let _ = responder.send_response(&err_resp);
-                return PipeOutcome::http(
-                    bytes_rx,
-                    responder.last_bytes_tx,
-                    upstream_addr,
-                    velda_core::InternalStatus::UpstreamError,
-                );
-            }
-            if body_len > 0 {
-                if lease.read_buf.len() < body_len {
-                    let needed = body_len - lease.read_buf.len();
-                    if lease.read_buf.capacity() - lease.read_buf.len() < needed {
-                        lease.read_buf.reserve(needed);
-                    }
+    let body = if is_no_body {
+        velda_core::Body::Empty
+    } else {
+        match framing {
+            velda_http1::server::request::Http1BodyFraming::Empty => velda_core::Body::Empty,
+            velda_http1::server::request::Http1BodyFraming::ContentLength(body_len) => {
+                if body_len > upstream.config.max_body_size {
+                    lease.mark_closed();
+                    let err_resp = L7Response::from_bytes(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        b"413 Payload Too Large\n".to_vec(),
+                    );
+                    let _ = responder.send_response(&err_resp);
+                    return PipeOutcome::http(
+                        bytes_rx,
+                        responder.last_bytes_tx,
+                        upstream_addr,
+                        velda_core::InternalStatus::UpstreamError,
+                    );
                 }
-                let mut read_failed = false;
-                {
-                    let (stream, read_buf) = lease.split_read();
-                    while read_buf.len() < body_len {
-                        match stream.read_buf(read_buf).await {
-                            Ok(0) => break,
-                            Ok(_) => {}
-                            Err(_) => {
-                                read_failed = true;
-                                break;
+                if body_len > 0 {
+                    if lease.read_buf.len() < body_len {
+                        let needed = body_len - lease.read_buf.len();
+                        if lease.read_buf.capacity() - lease.read_buf.len() < needed {
+                            lease.read_buf.reserve(needed);
+                        }
+                    }
+                    let mut read_failed = false;
+                    {
+                        let (stream, read_buf) = lease.split_read();
+                        while read_buf.len() < body_len {
+                            match stream.read_buf(read_buf).await {
+                                Ok(0) => break,
+                                Ok(_) => {}
+                                Err(_) => {
+                                    read_failed = true;
+                                    break;
+                                }
                             }
                         }
                     }
-                }
-                if read_failed {
-                    lease.mark_closed();
-                }
-                let actual_len = lease.read_buf.len().min(body_len);
-                let body_bytes = if actual_len <= 4096 && lease.read_buf.capacity() >= 16384 {
-                    let b = bytes::Bytes::copy_from_slice(&lease.read_buf[..actual_len]);
-                    lease.read_buf.advance(actual_len);
-                    b
+                    if read_failed {
+                        lease.mark_closed();
+                    }
+                    let actual_len = lease.read_buf.len().min(body_len);
+                    let body_bytes = if actual_len <= 4096 && lease.read_buf.capacity() >= 16384 {
+                        let b = bytes::Bytes::copy_from_slice(&lease.read_buf[..actual_len]);
+                        lease.read_buf.advance(actual_len);
+                        b
+                    } else {
+                        lease.read_buf.split_to(actual_len).freeze()
+                    };
+                    velda_core::Body::Bytes(body_bytes)
                 } else {
-                    lease.read_buf.split_to(actual_len).freeze()
-                };
-                velda_core::Body::Bytes(body_bytes)
-            } else {
-                velda_core::Body::Empty
+                    velda_core::Body::Empty
+                }
             }
-        }
-        velda_http1::server::request::Http1BodyFraming::Chunked => {
-            let mut chunked_body = bytes::BytesMut::new();
-            let mut failed = false;
-            {
-                let (stream, read_buf) = lease.split_read();
-                loop {
-                    match velda_http1::client::response::read_next_chunk(stream, read_buf).await {
-                        Ok(Some(chunk)) => {
-                            if chunked_body.len() + chunk.len() > upstream.config.max_body_size {
+            velda_http1::server::request::Http1BodyFraming::Chunked => {
+                let mut chunked_body = bytes::BytesMut::new();
+                let mut failed = false;
+                {
+                    let (stream, read_buf) = lease.split_read();
+                    loop {
+                        match velda_http1::client::response::read_next_chunk(stream, read_buf).await
+                        {
+                            Ok(Some(chunk)) => {
+                                if chunked_body.len() + chunk.len() > upstream.config.max_body_size
+                                {
+                                    failed = true;
+                                    break;
+                                }
+                                chunked_body.extend_from_slice(&chunk);
+                            }
+                            Ok(None) => break,
+                            Err(_) => {
                                 failed = true;
                                 break;
                             }
-                            chunked_body.extend_from_slice(&chunk);
-                        }
-                        Ok(None) => break,
-                        Err(_) => {
-                            failed = true;
-                            break;
                         }
                     }
                 }
+                if failed {
+                    lease.mark_closed();
+                    let err_resp = L7Response::from_bytes(
+                        StatusCode::BAD_GATEWAY,
+                        b"502 Bad Gateway: upstream chunked read failed\n".to_vec(),
+                    );
+                    let _ = responder.send_response(&err_resp);
+                    return PipeOutcome::http(
+                        bytes_rx,
+                        responder.last_bytes_tx,
+                        upstream_addr,
+                        velda_core::InternalStatus::UpstreamError,
+                    );
+                }
+                velda_core::Body::Bytes(chunked_body.freeze())
             }
-            if failed {
-                lease.mark_closed();
-                let err_resp = L7Response::from_bytes(
-                    StatusCode::BAD_GATEWAY,
-                    b"502 Bad Gateway: upstream chunked read failed\n".to_vec(),
-                );
-                let _ = responder.send_response(&err_resp);
-                return PipeOutcome::http(
-                    bytes_rx,
-                    responder.last_bytes_tx,
-                    upstream_addr,
-                    velda_core::InternalStatus::UpstreamError,
-                );
-            }
-            velda_core::Body::Bytes(chunked_body.freeze())
         }
     };
 
