@@ -44,8 +44,9 @@ impl HttpCacheStorage {
         let num_slabs = (clamped_bytes >> SLAB_SHIFT).max(2);
         let arena = Arc::new(SlabArena::new(num_slabs));
         let pool = Mutex::new(SlabPool::new(Arc::clone(&arena)));
+        let owner = arena.owner();
         let shards = (0..NUM_SHARDS)
-            .map(|_| CacheShard::new())
+            .map(|_| CacheShard::new(owner))
             .collect::<Vec<_>>()
             .into_boxed_slice();
 

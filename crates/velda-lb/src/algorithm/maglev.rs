@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use arc_swap::ArcSwap;
 use velda_core::Endpoint;
+use velda_core::memory::{ArenaRegion, FLAG_LOCAL, OwnerId, register_global_owner};
 
 use super::hash::{endpoints_fingerprint, fnv1a_hash};
 use crate::LoadBalancer;
@@ -9,9 +10,9 @@ use crate::context::SelectionContext;
 
 pub const MAGLEV_TABLE_SIZE: usize = 65537;
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct MaglevState {
-    table: Vec<usize>,
+    table: Option<ArenaRegion<u32>>,
     fingerprint: u64,
     endpoints_ptr: usize,
     endpoints_len: usize,
@@ -21,6 +22,7 @@ pub struct Maglev {
     state: ArcSwap<MaglevState>,
     rebuild_lock: Mutex<()>,
     table_size: usize,
+    owner: OwnerId,
 }
 
 impl Default for Maglev {
@@ -70,13 +72,14 @@ impl Maglev {
             state: ArcSwap::from_pointee(MaglevState::default()),
             rebuild_lock: Mutex::new(()),
             table_size: prime_table_size,
+            owner: register_global_owner("lb_maglev"),
         }
     }
 
-    fn build_table(endpoints: &[Endpoint], m: usize) -> Vec<usize> {
+    fn build_table(owner: OwnerId, endpoints: &[Endpoint], m: usize) -> Option<ArenaRegion<u32>> {
         let n = endpoints.len();
         if n == 0 {
-            return Vec::new();
+            return None;
         }
 
         let mut offset = Vec::with_capacity(n);
@@ -90,7 +93,8 @@ impl Maglev {
             skip.push(((h2 as usize) % (m - 1)) + 1);
         }
 
-        let mut table = vec![usize::MAX; m];
+        let mut table = ArenaRegion::<u32>::zeroed(owner, m, FLAG_LOCAL);
+        table.fill(u32::MAX);
         let mut next = vec![0usize; n];
         let mut filled = 0;
 
@@ -108,14 +112,14 @@ impl Maglev {
 
                 let mut c = offset[i].wrapping_add(next[i].wrapping_mul(skip[i])) % m;
                 let mut probes = 0;
-                while table[c] != usize::MAX && probes < m {
+                while table[c] != u32::MAX && probes < m {
                     next[i] += 1;
                     c = offset[i].wrapping_add(next[i].wrapping_mul(skip[i])) % m;
                     probes += 1;
                 }
 
-                if table[c] == usize::MAX {
-                    table[c] = i;
+                if table[c] == u32::MAX {
+                    table[c] = i as u32;
                     next[i] += 1;
                     filled += 1;
                 }
@@ -130,24 +134,24 @@ impl Maglev {
             }
         }
 
-        for entry in &mut table {
-            if *entry == usize::MAX {
+        for entry in table.as_mut_slice() {
+            if *entry == u32::MAX {
                 *entry = 0;
             }
         }
 
-        table
+        Some(table)
     }
 
     #[inline(always)]
-    fn lookup(&self, table: &[usize], key: u64, n: usize) -> Option<usize> {
+    fn lookup(&self, table: &[u32], key: u64, n: usize) -> Option<usize> {
         let key_usize = key as usize;
         let idx = if self.table_size == MAGLEV_TABLE_SIZE {
             key_usize % MAGLEV_TABLE_SIZE
         } else {
             key_usize % self.table_size
         };
-        let ep_idx = table[idx];
+        let ep_idx = table[idx] as usize;
         Some(if ep_idx < n { ep_idx } else { 0 })
     }
 }
@@ -170,17 +174,21 @@ impl LoadBalancer for Maglev {
             || ctx
                 .topology_version
                 .is_some_and(|v| v == current.fingerprint))
-            && current.table.len() == self.table_size
+            && let Some(table) = current.table.as_deref()
+            && table.len() == self.table_size
         {
-            return self.lookup(&current.table, key, n);
+            return self.lookup(table, key, n);
         }
 
         let fp = ctx
             .topology_version
             .unwrap_or_else(|| endpoints_fingerprint(endpoints));
 
-        if current.fingerprint == fp && current.table.len() == self.table_size {
-            return self.lookup(&current.table, key, n);
+        if current.fingerprint == fp
+            && let Some(table) = current.table.as_deref()
+            && table.len() == self.table_size
+        {
+            return self.lookup(table, key, n);
         }
 
         let _guard = self
@@ -189,17 +197,21 @@ impl LoadBalancer for Maglev {
             .unwrap_or_else(|poison_err| poison_err.into_inner());
 
         let current = self.state.load();
-        if current.fingerprint == fp && current.table.len() == self.table_size {
-            return self.lookup(&current.table, key, n);
+        if current.fingerprint == fp
+            && let Some(table) = current.table.as_deref()
+            && table.len() == self.table_size
+        {
+            return self.lookup(table, key, n);
         }
 
+        let table = Self::build_table(self.owner, endpoints, self.table_size);
+        let selected = table.as_deref().and_then(|t| self.lookup(t, key, n));
         let new_state = MaglevState {
-            table: Self::build_table(endpoints, self.table_size),
+            table,
             fingerprint: fp,
             endpoints_ptr: ptr,
             endpoints_len: n,
         };
-        let selected = self.lookup(&new_state.table, key, n);
         self.state.store(Arc::new(new_state));
         selected
     }
