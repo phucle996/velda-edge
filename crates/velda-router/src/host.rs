@@ -1,7 +1,7 @@
-use std::alloc::{Layout, alloc_zeroed, dealloc};
-use std::ptr::NonNull;
-
-const HOST_PAGE_SIZE: usize = 4096;
+use velda_core::memory::{
+    ArenaRegion, FLAG_LOCAL, PAGE_SIZE as HOST_PAGE_SIZE, acquire_or_dedicated,
+    register_global_owner,
+};
 const EMPTY_LABEL: u64 = 0;
 const WILDCARD_LABEL: u64 = u64::MAX;
 const OVERFLOW_LABEL: u64 = u64::MAX - 1;
@@ -255,41 +255,17 @@ const _: () = assert!(std::mem::size_of::<HostTableHeader>() == 64);
 
 #[derive(Debug)]
 pub(crate) struct HostTable {
-    ptr: NonNull<u8>,
-    capacity: usize,
-}
-
-// SAFETY: `HostTable` owns its immutable page-aligned buffer; no interior mutability exists.
-unsafe impl Send for HostTable {}
-// SAFETY: Shared references only read immutable bytes within `[ptr, ptr + capacity)`.
-unsafe impl Sync for HostTable {}
-
-impl Drop for HostTable {
-    fn drop(&mut self) {
-        let layout = Layout::from_size_align(self.capacity, HOST_PAGE_SIZE)
-            .expect("HostTable layout must be valid");
-        // SAFETY: `self.ptr` was allocated via `alloc_zeroed(layout)` and has not been freed.
-        unsafe {
-            dealloc(self.ptr.as_ptr(), layout);
-        }
-    }
+    region: ArenaRegion,
 }
 
 impl Clone for HostTable {
     fn clone(&self) -> Self {
-        let layout = Layout::from_size_align(self.capacity, HOST_PAGE_SIZE)
-            .expect("HostTable layout must be valid");
-        // SAFETY: `self.capacity` is a positive multiple of `HOST_PAGE_SIZE`.
-        let raw = unsafe { alloc_zeroed(layout) };
-        let ptr = NonNull::new(raw).expect("HostTable clone allocation failed");
-        // SAFETY: `self.ptr` and `ptr` are non-overlapping allocations of `self.capacity` bytes.
-        unsafe {
-            std::ptr::copy_nonoverlapping(self.ptr.as_ptr(), ptr.as_ptr(), self.capacity);
-        }
-        Self {
-            ptr,
-            capacity: self.capacity,
-        }
+        let mut region =
+            acquire_or_dedicated(self.region.owner(), self.region.num_pages(), FLAG_LOCAL);
+        region
+            .as_mut_slice()
+            .copy_from_slice(self.region.as_slice());
+        Self { region }
     }
 }
 
@@ -304,13 +280,9 @@ impl HostTable {
         let patterns_offset = std::mem::size_of::<HostTableHeader>();
         let total_required = patterns_offset + std::mem::size_of_val(patterns);
         let pages = total_required.div_ceil(HOST_PAGE_SIZE).max(1);
-        let capacity = pages * HOST_PAGE_SIZE;
-
-        let layout = Layout::from_size_align(capacity, HOST_PAGE_SIZE)
-            .expect("HostTable page layout must succeed");
-        // SAFETY: `capacity >= HOST_PAGE_SIZE > 0` and `HOST_PAGE_SIZE` is a power of two.
-        let raw = unsafe { alloc_zeroed(layout) };
-        let ptr = NonNull::new(raw).expect("HostTable allocation failed");
+        let owner = register_global_owner("router_host_table");
+        let mut region = acquire_or_dedicated(owner, pages, FLAG_LOCAL);
+        region.as_mut_slice()[..total_required].fill(0);
 
         let header = HostTableHeader {
             count: patterns.len() as u32,
@@ -318,10 +290,10 @@ impl HostTable {
             _pad: [0; 56],
         };
 
-        // SAFETY: `base` is 4096-byte aligned with `capacity >= total_required`; header at 0 (64B)
+        // SAFETY: `base` is 4096-byte aligned with `len_bytes() >= total_required`; header at 0 (64B)
         // and `patterns` at `patterns_offset` (64B, 32B-aligned) are non-overlapping.
         unsafe {
-            let base = ptr.as_ptr();
+            let base = region.as_mut_ptr();
             std::ptr::write(base as *mut HostTableHeader, header);
             if !patterns.is_empty() {
                 std::ptr::copy_nonoverlapping(
@@ -332,20 +304,20 @@ impl HostTable {
             }
         }
 
-        Self { ptr, capacity }
+        Self { region }
     }
 
     #[inline(always)]
     pub(crate) fn patterns(&self) -> &[HostPattern] {
         // SAFETY: Offset 0 is 4096-byte aligned (>= 64) and initialized with `HostTableHeader`.
-        let h = unsafe { &*(self.ptr.as_ptr() as *const HostTableHeader) };
+        let h = unsafe { &*(self.region.as_ptr() as *const HostTableHeader) };
         if h.count == 0 {
             return &[];
         }
         // SAFETY: `patterns_offset` (64) is 32-byte aligned and holds `h.count` initialized `HostPattern`s.
         unsafe {
             std::slice::from_raw_parts(
-                self.ptr.as_ptr().add(h.patterns_offset as usize) as *const HostPattern,
+                self.region.as_ptr().add(h.patterns_offset as usize) as *const HostPattern,
                 h.count as usize,
             )
         }
@@ -597,8 +569,8 @@ mod tests {
         let p1 = HostPattern::compile(Some("*.velda.io")).unwrap();
         let table = HostTable::from_patterns(&[p0, p1]);
 
-        assert_eq!((table.ptr.as_ptr() as usize) % HOST_PAGE_SIZE, 0);
-        assert_eq!(table.capacity % HOST_PAGE_SIZE, 0);
+        assert_eq!((table.region.as_ptr() as usize) % HOST_PAGE_SIZE, 0);
+        assert_eq!(table.region.len_bytes() % HOST_PAGE_SIZE, 0);
         assert_eq!(table.patterns().len(), 2);
 
         let req = HostBlocks::parse("api.velda.io");

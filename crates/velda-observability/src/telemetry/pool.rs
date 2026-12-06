@@ -3,7 +3,13 @@ use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+use velda_core::memory::{
+    ArenaRegion, FLAG_LOCAL, OwnerId, PAGE_SIZE, acquire_or_dedicated, register_global_owner,
+};
+
 use super::record::{TelemetryBatchSummary, TelemetryRecord};
+
+const _: () = assert!(!std::mem::needs_drop::<TelemetryRecord>());
 
 pub const SUBPOOL_BATCHES: usize = 64;
 
@@ -26,10 +32,12 @@ struct AlignedBitmap(AtomicU64);
 
 #[repr(C, align(64))]
 pub(crate) struct TelemetryBatchSlot {
-    pub(crate) records: UnsafeCell<Vec<TelemetryRecord>>,
+    pub(crate) records_ptr: *mut TelemetryRecord,
     first_ts_ns: UnsafeCell<u64>,
     last_ts_ns: UnsafeCell<u64>,
     pub(crate) leases: AtomicU32,
+    pub(crate) records_cap: u32,
+    records_len: UnsafeCell<u32>,
     error_count: UnsafeCell<u32>,
     payload_bytes: UnsafeCell<u32>,
     url_bytes_sum: UnsafeCell<u32>,
@@ -46,17 +54,34 @@ unsafe impl Send for TelemetryBatchSlot {}
 unsafe impl Sync for TelemetryBatchSlot {}
 
 impl TelemetryBatchSlot {
-    fn new(batch_capacity: usize) -> Self {
+    fn new(records_ptr: *mut TelemetryRecord, batch_capacity: usize) -> Self {
         Self {
-            records: UnsafeCell::new(Vec::with_capacity(batch_capacity)),
+            records_ptr,
             first_ts_ns: UnsafeCell::new(0),
             last_ts_ns: UnsafeCell::new(0),
             leases: AtomicU32::new(0),
+            records_cap: batch_capacity as u32,
+            records_len: UnsafeCell::new(0),
             error_count: UnsafeCell::new(0),
             payload_bytes: UnsafeCell::new(0),
             url_bytes_sum: UnsafeCell::new(0),
             flags: UnsafeCell::new(0),
         }
+    }
+
+    #[inline]
+    pub(crate) unsafe fn set_len(&self, len: usize) {
+        debug_assert!(len <= self.records_cap as usize);
+        // SAFETY: Caller holds exclusive ownership (producer or final lease Drop).
+        unsafe {
+            *self.records_len.get() = len as u32;
+        }
+    }
+
+    #[inline]
+    pub(crate) unsafe fn records_slice(&self) -> &[TelemetryRecord] {
+        // SAFETY: First `records_len` records were initialized by producer before publishing leases.
+        unsafe { std::slice::from_raw_parts(self.records_ptr, *self.records_len.get() as usize) }
     }
 
     #[inline]
@@ -90,22 +115,33 @@ impl TelemetryBatchSlot {
 
 struct SubPool {
     bitmap: AlignedBitmap,
+    _region: ArenaRegion,
     slots: Box<[TelemetryBatchSlot]>,
 }
 
-// SAFETY: `SubPool` owns `TelemetryBatchSlot`s whose mutable access is gated by atomic `bitmap`.
+// SAFETY: `SubPool` owns `_region` and `TelemetryBatchSlot`s whose mutable access is gated by atomic `bitmap`.
 unsafe impl Send for SubPool {}
 // SAFETY: Slot acquisition and release synchronize via Acquire/Release CAS and fetch_and on `bitmap`.
 unsafe impl Sync for SubPool {}
 
 impl SubPool {
-    fn new(batch_capacity: usize) -> Self {
+    fn new(owner: OwnerId, batch_capacity: usize) -> Self {
+        let total_records = SUBPOOL_BATCHES * batch_capacity;
+        let total_bytes = total_records * RECORD_BYTES;
+        let num_pages = total_bytes.div_ceil(PAGE_SIZE).max(1);
+        let mut region = acquire_or_dedicated(owner, num_pages, FLAG_LOCAL);
+        let base_ptr = region.as_mut_ptr().cast::<TelemetryRecord>();
+        debug_assert!((base_ptr as usize) & 63 == 0);
+
         let mut slots = Vec::with_capacity(SUBPOOL_BATCHES);
-        for _ in 0..SUBPOOL_BATCHES {
-            slots.push(TelemetryBatchSlot::new(batch_capacity));
+        for i in 0..SUBPOOL_BATCHES {
+            // SAFETY: `i * batch_capacity + batch_capacity <= total_records` within `region`.
+            let slot_ptr = unsafe { base_ptr.add(i * batch_capacity) };
+            slots.push(TelemetryBatchSlot::new(slot_ptr, batch_capacity));
         }
         Self {
             bitmap: AlignedBitmap(AtomicU64::new(0)),
+            _region: region,
             slots: slots.into_boxed_slice(),
         }
     }
@@ -232,9 +268,10 @@ impl TelemetryBatchPool {
     pub fn with_subpools(subpool_count: usize, batch_capacity: usize) -> Arc<Self> {
         let count = subpool_count.max(1);
         let cap = batch_capacity.max(64);
+        let owner = register_global_owner("telemetry_batch_pool");
         let mut sub_pools = Vec::with_capacity(count);
         for _ in 0..count {
-            sub_pools.push(SubPool::new(cap));
+            sub_pools.push(SubPool::new(owner, cap));
         }
         Arc::new(Self {
             sub_pools: sub_pools.into_boxed_slice(),
@@ -330,8 +367,9 @@ impl Drop for PooledTelemetryBatch {
         let slot = self.pool.slot(self.subpool_idx, self.slot_bit);
         if slot.leases.fetch_sub(1, Ordering::AcqRel) == 1 {
             // SAFETY: AcqRel fetch_sub returning 1 guarantees we are the sole remaining lease holder.
-            let records = unsafe { &mut *slot.records.get() };
-            records.clear();
+            unsafe {
+                slot.set_len(0);
+            }
             self.pool.release_slot(self.subpool_idx, self.slot_bit);
         }
     }

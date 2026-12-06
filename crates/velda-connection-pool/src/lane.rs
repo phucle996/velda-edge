@@ -1,13 +1,13 @@
 use std::cell::UnsafeCell;
+use std::marker::PhantomData;
 use std::mem::{align_of, size_of};
 use std::ops::{Deref, DerefMut};
-use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use velda_core::clock::coarse_millis;
 use velda_core::memory::{
-    ContiguousRegion, OwnerId, PAGE_SIZE, alloc_contiguous_or_dedicated, register_global_owner,
+    ArenaRegion, FLAG_LOCAL, OwnerId, PAGE_SIZE, acquire_or_dedicated, register_global_owner,
 };
 
 use crate::config::{MAX_CONNS_PER_BUCKET, optimal_shard_count};
@@ -61,11 +61,11 @@ struct ConnBlock<R> {
 }
 
 struct SubPoolPage<R> {
-    _region: ContiguousRegion,
-    ptr: NonNull<ConnBlock<R>>,
+    region: ArenaRegion,
+    _marker: PhantomData<ConnBlock<R>>,
 }
 
-// SAFETY: `SubPoolPage<R>` uniquely owns its backing `ContiguousRegion` and contained `R` values.
+// SAFETY: `SubPoolPage<R>` uniquely owns its backing `ArenaRegion` and contained `R` values.
 unsafe impl<R: Send> Send for SubPoolPage<R> {}
 // SAFETY: Shared references only expose immutable access to `ConnBlock<R>`.
 unsafe impl<R: Sync> Sync for SubPoolPage<R> {}
@@ -74,34 +74,33 @@ impl<R> SubPoolPage<R> {
     fn new(owner: OwnerId) -> Self {
         assert!(align_of::<ConnBlock<R>>() <= PAGE_SIZE);
         let num_pages = size_of::<ConnBlock<R>>().div_ceil(PAGE_SIZE).max(1);
-        let mut region = alloc_contiguous_or_dedicated(owner, num_pages);
-        let ptr = NonNull::new(region.as_mut_ptr().cast::<ConnBlock<R>>())
-            .expect("MemoryArena ContiguousRegion returned null");
+        let mut region = acquire_or_dedicated(owner, num_pages, FLAG_LOCAL);
         // SAFETY: `region` is page-aligned (`PAGE_SIZE >= align_of::<ConnBlock<R>>()`), large enough, and uniquely owned.
         unsafe {
-            let slots_ptr = std::ptr::addr_of_mut!((*ptr.as_ptr()).slots).cast::<Option<R>>();
+            let base = region.as_mut_ptr().cast::<ConnBlock<R>>();
+            let slots_ptr = std::ptr::addr_of_mut!((*base).slots).cast::<Option<R>>();
             for i in 0..MAX_CONNS_PER_BUCKET {
                 slots_ptr.add(i).write(None);
             }
         }
         Self {
-            _region: region,
-            ptr,
+            region,
+            _marker: PhantomData,
         }
     }
 
     #[inline(always)]
     fn slots_mut(&mut self) -> &mut [Option<R>; MAX_CONNS_PER_BUCKET] {
         // SAFETY: `&mut self` guarantees exclusive access to the initialized `ConnBlock<R>`.
-        unsafe { &mut self.ptr.as_mut().slots }
+        unsafe { &mut (*self.region.as_mut_ptr().cast::<ConnBlock<R>>()).slots }
     }
 }
 
 impl<R> Drop for SubPoolPage<R> {
     fn drop(&mut self) {
-        // SAFETY: `ptr` points to an initialized `ConnBlock<R>` owned exclusively until `_region` drops.
+        // SAFETY: `region` holds an initialized `ConnBlock<R>` owned exclusively until `region` drops.
         unsafe {
-            std::ptr::drop_in_place(self.ptr.as_ptr());
+            std::ptr::drop_in_place(self.region.as_mut_ptr().cast::<ConnBlock<R>>());
         }
     }
 }

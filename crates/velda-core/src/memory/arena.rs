@@ -2,7 +2,7 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use super::page::{ContiguousRegion, LocalPage, SharedPage};
+use super::page::ArenaRegion;
 
 pub const PAGE_SIZE: usize = 4096;
 pub const HUGE_PAGE_SIZE: usize = 2 * 1024 * 1024;
@@ -18,11 +18,10 @@ pub const MAX_OWNER_ID: OwnerId = 0x00FF_FFFF;
 const OWNER_MASK: u32 = MAX_OWNER_ID;
 const FLAGS_SHIFT: u32 = 24;
 
-pub(super) const FLAG_LOCAL: u8 = 1 << 0;
-pub(super) const FLAG_SHARED: u8 = 1 << 1;
-pub(super) const FLAG_SEALED: u8 = 1 << 2;
-pub(super) const FLAG_DRAINING: u8 = 1 << 3;
-pub(super) const FLAG_CONTIGUOUS: u8 = 1 << 4;
+pub const FLAG_LOCAL: u8 = 0;
+pub const FLAG_SHARED: u8 = 1 << 0;
+const FLAG_DRAINING: u8 = 1 << 1;
+const FLAG_CONTIGUOUS: u8 = 1 << 2;
 
 const EPOCH_INACTIVE: u64 = u64::MAX;
 
@@ -133,8 +132,9 @@ struct OwnerRecord {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct DrainingPage {
-    page_idx: u32,
+struct DrainingExtent {
+    start_page: u32,
+    num_pages: u32,
     generation: u32,
     retire_epoch: u64,
 }
@@ -185,7 +185,7 @@ struct ArenaState {
     low_committed: usize,
     high_committed: usize,
     ready_pages: Vec<u32>,
-    draining: Vec<DrainingPage>,
+    draining: Vec<DrainingExtent>,
     top_free_extents: Vec<(u32, u32)>,
 }
 
@@ -222,10 +222,10 @@ pub struct MemoryArena {
 }
 
 // SAFETY: `base` points to an OS-reserved virtual region whose disjoint 4 KiB pages and
-// contiguous slices are synchronized by `state` and `epochs` (QSBR) before reuse.
+// contiguous extents are synchronized by `state` and `epochs` (QSBR) before reuse.
 unsafe impl Send for MemoryArena {}
 // SAFETY: Shared references synchronize metadata mutations via `state` and `shrinkers`,
-// while readers access immutable sealed pages under `epochs`.
+// while shared readers access pages under `epochs`.
 unsafe impl Sync for MemoryArena {}
 
 impl std::fmt::Debug for MemoryArena {
@@ -260,6 +260,99 @@ impl Drop for MemoryArena {
 
 fn align_up(value: usize, align: usize) -> usize {
     (value.saturating_add(align - 1)) & !(align - 1)
+}
+
+fn recycle_extent_locked(
+    st: &mut ArenaState,
+    start_page: u32,
+    num_pages: u32,
+    prev_owner: OwnerId,
+) {
+    let start = start_page as usize;
+    let is_contiguous = (st.meta[start].flags() & FLAG_CONTIGUOUS) != 0;
+    if !is_contiguous {
+        let meta = &mut st.meta[start];
+        meta.set(OWNER_READY, 0);
+        meta.generation = meta.generation.wrapping_add(1);
+        st.ready_pages.push(start_page);
+        st.sub_owner_pages(prev_owner, 1);
+        st.add_owner_pages(OWNER_READY, 1);
+        return;
+    }
+
+    let count = num_pages as usize;
+    for idx in start..start + count {
+        let meta = &mut st.meta[idx];
+        meta.set(OWNER_FREE, 0);
+        meta.generation = meta.generation.wrapping_add(1);
+    }
+    st.sub_owner_pages(prev_owner, num_pages);
+
+    let pos = st
+        .top_free_extents
+        .binary_search_by_key(&start_page, |&(s, _)| s)
+        .unwrap_or_else(|p| p);
+    st.top_free_extents.insert(pos, (start_page, num_pages));
+
+    if pos + 1 < st.top_free_extents.len() {
+        let (cur_s, cur_l) = st.top_free_extents[pos];
+        let (next_s, next_l) = st.top_free_extents[pos + 1];
+        if cur_s + cur_l == next_s {
+            st.top_free_extents[pos] = (cur_s, cur_l + next_l);
+            st.top_free_extents.remove(pos + 1);
+        }
+    }
+    if pos > 0 {
+        let (prev_s, prev_l) = st.top_free_extents[pos - 1];
+        let (cur_s, cur_l) = st.top_free_extents[pos];
+        if prev_s + prev_l == cur_s {
+            st.top_free_extents[pos - 1] = (prev_s, prev_l + cur_l);
+            st.top_free_extents.remove(pos);
+        }
+    }
+}
+
+fn take_top_free_extent(
+    st: &mut ArenaState,
+    owner: OwnerId,
+    num_pages: usize,
+    flags: u8,
+) -> Option<(u32, u32)> {
+    let pos = st
+        .top_free_extents
+        .iter()
+        .position(|&(_, len)| (len as usize) >= num_pages)?;
+    let (start, len) = st.top_free_extents[pos];
+    let rem = (len as usize) - num_pages;
+    if rem == 0 {
+        st.top_free_extents.remove(pos);
+    } else {
+        st.top_free_extents[pos] = (start + num_pages as u32, rem as u32);
+    }
+    let generation = mark_extent_meta(
+        &mut st.meta,
+        start as usize,
+        num_pages,
+        owner,
+        flags | FLAG_CONTIGUOUS,
+    );
+    st.add_owner_pages(owner, num_pages as u32);
+    Some((start, generation))
+}
+
+fn mark_extent_meta(
+    meta: &mut [PageMeta],
+    start: usize,
+    num_pages: usize,
+    owner: OwnerId,
+    flags: u8,
+) -> u32 {
+    let generation = meta[start].generation.wrapping_add(1);
+    for m in &mut meta[start..start + num_pages] {
+        m.set(owner, flags);
+        m.generation = generation;
+    }
+    generation
 }
 
 impl MemoryArena {
@@ -313,11 +406,7 @@ impl MemoryArena {
                 pages: 0,
             },
         ];
-        let commit_stride_pages = align_up(
-            config.commit_stride_pages.max(1),
-            PAGES_PER_HUGE_PAGE.min(total_pages),
-        )
-        .min(total_pages);
+        let commit_stride_pages = config.commit_stride_pages.clamp(1, total_pages);
         let ready_low_watermark = config.ready_low_watermark_pages.min(total_pages);
 
         Arc::new(Self {
@@ -394,12 +483,13 @@ impl MemoryArena {
             .iter()
             .map(|(_, len)| *len as usize)
             .sum();
+        let draining_pages = st.draining.iter().map(|e| e.num_pages as usize).sum();
         ArenaStats {
             total_pages: self.total_pages,
             low_committed_pages: st.low_committed,
             high_committed_pages: self.total_pages - st.high_committed,
             ready_pages: st.ready_pages.len(),
-            draining_pages: st.draining.len(),
+            draining_pages,
             top_free_pages,
             reserved_bytes: self.total_pages * PAGE_SIZE,
             registered_owners: st.owners.len().saturating_sub(2),
@@ -455,15 +545,11 @@ impl MemoryArena {
         for read_idx in 0..st.draining.len() {
             let entry = st.draining[read_idx];
             if entry.retire_epoch < min_active {
-                let meta = &mut st.meta[entry.page_idx as usize];
+                let meta = st.meta[entry.start_page as usize];
                 if meta.generation == entry.generation && (meta.flags() & FLAG_DRAINING) != 0 {
                     let prev_owner = meta.owner();
-                    meta.set(OWNER_READY, 0);
-                    meta.generation = meta.generation.wrapping_add(1);
-                    st.sub_owner_pages(prev_owner, 1);
-                    st.add_owner_pages(OWNER_READY, 1);
-                    st.ready_pages.push(entry.page_idx);
-                    reclaimed += 1;
+                    recycle_extent_locked(st, entry.start_page, entry.num_pages, prev_owner);
+                    reclaimed += entry.num_pages as usize;
                 }
             } else {
                 st.draining[write_idx] = entry;
@@ -533,282 +619,82 @@ impl MemoryArena {
         reclaimed
     }
 
-    pub(super) fn alloc_raw_pages(
-        &self,
-        owner: OwnerId,
-        flags: u8,
-        count: usize,
-        out: &mut Vec<(u32, u32)>,
-    ) -> usize {
-        if owner <= OWNER_READY || owner > MAX_OWNER_ID || count == 0 {
-            return 0;
-        }
-
-        let mut acquired = self.try_alloc_raw_pages_once(owner, flags, count, out);
-        if acquired < count {
-            let deficit = count - acquired;
-            if self.reclaim_owner(owner, deficit) > 0 {
-                acquired += self.try_alloc_raw_pages_once(owner, flags, count - acquired, out);
-            }
-        }
-        acquired
-    }
-
-    fn try_alloc_raw_pages_once(
-        &self,
-        owner: OwnerId,
-        flags: u8,
-        count: usize,
-        out: &mut Vec<(u32, u32)>,
-    ) -> usize {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !st.is_valid_owner(owner) {
-            return 0;
-        }
-        if st.ready_pages.len() < count {
-            self.reap_draining_locked(&mut st);
-        }
-        if st.ready_pages.len() < count {
-            let deficit = (count - st.ready_pages.len()).max(self.commit_stride_pages);
-            self.commit_bottom_locked(&mut st, deficit);
-        }
-
-        let take = count.min(st.ready_pages.len());
-        if take == 0 {
-            return 0;
-        }
-
-        out.reserve(take);
-        for _ in 0..take {
-            let page_idx = st.ready_pages.pop().unwrap();
-            let meta = &mut st.meta[page_idx as usize];
-            debug_assert_eq!(meta.owner(), OWNER_READY);
-            meta.set(owner, flags);
-            meta.generation = meta.generation.wrapping_add(1);
-            out.push((page_idx, meta.generation));
-        }
-        st.sub_owner_pages(OWNER_READY, take as u32);
-        st.add_owner_pages(owner, take as u32);
-        take
-    }
-
-    pub fn alloc_page_local(self: &Arc<Self>, owner: OwnerId) -> Option<LocalPage> {
-        let mut tmp = Vec::with_capacity(1);
-        if self.alloc_raw_pages(owner, FLAG_LOCAL, 1, &mut tmp) == 0 {
-            return None;
-        }
-        let (page_idx, generation) = tmp[0];
-        Some(LocalPage::new(
-            Arc::clone(self),
-            page_idx,
-            owner,
-            generation,
-        ))
-    }
-
-    pub fn alloc_page_shared(self: &Arc<Self>, owner: OwnerId) -> Option<SharedPage> {
-        let mut tmp = Vec::with_capacity(1);
-        if self.alloc_raw_pages(owner, FLAG_SHARED, 1, &mut tmp) == 0 {
-            return None;
-        }
-        let (page_idx, generation) = tmp[0];
-        Some(SharedPage::new(
-            Arc::clone(self),
-            page_idx,
-            owner,
-            generation,
-        ))
-    }
-
-    pub fn release_page_with_owner(&self, owner: OwnerId, page_idx: u32, generation: u32) -> bool {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(meta) = st.meta.get_mut(page_idx as usize) else {
-            return false;
-        };
-        if meta.owner() != owner || meta.generation != generation {
-            return false;
-        }
-        let flags = meta.flags();
-        if (flags & FLAG_LOCAL) != 0 {
-            meta.set(OWNER_READY, 0);
-            meta.generation = meta.generation.wrapping_add(1);
-            st.ready_pages.push(page_idx);
-            st.sub_owner_pages(owner, 1);
-            st.add_owner_pages(OWNER_READY, 1);
-            return true;
-        }
-        if (flags & FLAG_SHARED) != 0 {
-            let retire_epoch = self.epochs.advance();
-            if self.epochs.min_active_epoch() > retire_epoch {
-                meta.set(OWNER_READY, 0);
-                meta.generation = meta.generation.wrapping_add(1);
-                st.ready_pages.push(page_idx);
-                st.sub_owner_pages(owner, 1);
-                st.add_owner_pages(OWNER_READY, 1);
-            } else {
-                meta.add_flag(FLAG_DRAINING);
-                st.draining.push(DrainingPage {
-                    page_idx,
-                    generation,
-                    retire_epoch,
-                });
-            }
-            return true;
-        }
-        false
-    }
-
-    pub(super) fn seal_shared_page(&self, page_idx: u32, owner: OwnerId, generation: u32) -> bool {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(meta) = st.meta.get_mut(page_idx as usize) else {
-            return false;
-        };
-        if meta.owner() != owner
-            || meta.generation != generation
-            || (meta.flags() & FLAG_SHARED) == 0
-        {
-            return false;
-        }
-        meta.add_flag(FLAG_SEALED);
-        true
-    }
-
-    pub(super) fn release_local_page(
-        &self,
-        page_idx: u32,
-        owner: OwnerId,
-        generation: u32,
-    ) -> bool {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(meta) = st.meta.get_mut(page_idx as usize) else {
-            return false;
-        };
-        if meta.owner() != owner
-            || meta.generation != generation
-            || (meta.flags() & FLAG_LOCAL) == 0
-        {
-            return false;
-        }
-        meta.set(OWNER_READY, 0);
-        meta.generation = meta.generation.wrapping_add(1);
-        st.ready_pages.push(page_idx);
-        st.sub_owner_pages(owner, 1);
-        st.add_owner_pages(OWNER_READY, 1);
-        true
-    }
-
-    pub(super) fn release_local_pages_batch(&self, owner: OwnerId, pages: &[(u32, u32)]) -> usize {
-        if pages.is_empty() {
-            return 0;
-        }
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.ready_pages.reserve(pages.len());
-        let mut released = 0u32;
-        for &(page_idx, generation) in pages {
-            let Some(meta) = st.meta.get_mut(page_idx as usize) else {
-                continue;
-            };
-            if meta.owner() != owner
-                || meta.generation != generation
-                || (meta.flags() & FLAG_LOCAL) == 0
-            {
-                continue;
-            }
-            meta.set(OWNER_READY, 0);
-            meta.generation = meta.generation.wrapping_add(1);
-            st.ready_pages.push(page_idx);
-            released += 1;
-        }
-        if released > 0 {
-            st.sub_owner_pages(owner, released);
-            st.add_owner_pages(OWNER_READY, released);
-        }
-        released as usize
-    }
-
-    pub(super) fn retire_shared_page(
-        &self,
-        page_idx: u32,
-        owner: OwnerId,
-        generation: u32,
-    ) -> bool {
-        let retire_epoch = self.epochs.advance();
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(meta) = st.meta.get_mut(page_idx as usize) else {
-            return false;
-        };
-        if meta.owner() != owner
-            || meta.generation != generation
-            || (meta.flags() & FLAG_SHARED) == 0
-        {
-            return false;
-        }
-        if self.epochs.min_active_epoch() > retire_epoch {
-            meta.set(OWNER_READY, 0);
-            meta.generation = meta.generation.wrapping_add(1);
-            st.ready_pages.push(page_idx);
-            st.sub_owner_pages(owner, 1);
-            st.add_owner_pages(OWNER_READY, 1);
-            return true;
-        }
-        meta.add_flag(FLAG_DRAINING);
-        st.draining.push(DrainingPage {
-            page_idx,
-            generation,
-            retire_epoch,
-        });
-        true
-    }
-
-    pub fn acquire(self: &Arc<Self>, owner: OwnerId, num_pages: usize) -> Option<ContiguousRegion> {
-        self.alloc_contiguous(owner, num_pages)
-    }
-
-    pub fn alloc_contiguous(
+    pub fn acquire(
         self: &Arc<Self>,
         owner: OwnerId,
         num_pages: usize,
-    ) -> Option<ContiguousRegion> {
+        flags: u8,
+    ) -> Option<ArenaRegion> {
         if owner <= OWNER_READY || owner > MAX_OWNER_ID || num_pages == 0 {
             return None;
         }
-        if let Some(region) = self.try_alloc_contiguous_once(owner, num_pages) {
+        let caller_flags = flags & FLAG_SHARED;
+        if let Some(region) = self.try_acquire_once(owner, num_pages, caller_flags) {
             return Some(region);
         }
         if self.reclaim_owner(owner, num_pages) > 0 {
-            return self.try_alloc_contiguous_once(owner, num_pages);
+            return self.try_acquire_once(owner, num_pages, caller_flags);
         }
         None
     }
 
-    fn try_alloc_contiguous_once(
+    fn try_acquire_once(
         self: &Arc<Self>,
         owner: OwnerId,
         num_pages: usize,
-    ) -> Option<ContiguousRegion> {
+        flags: u8,
+    ) -> Option<ArenaRegion> {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if !st.is_valid_owner(owner) {
             return None;
         }
-        if let Some(pos) = st
-            .top_free_extents
-            .iter()
-            .position(|&(_, len)| (len as usize) >= num_pages)
-        {
-            let (start, len) = st.top_free_extents[pos];
-            let rem = (len as usize) - num_pages;
-            if rem == 0 {
-                st.top_free_extents.remove(pos);
-            } else {
-                st.top_free_extents[pos] = (start + num_pages as u32, rem as u32);
+
+        if num_pages == 1 {
+            if st.ready_pages.is_empty() {
+                self.reap_draining_locked(&mut st);
             }
-            let generation = mark_contiguous_meta(&mut st.meta, start as usize, num_pages, owner);
-            st.add_owner_pages(owner, num_pages as u32);
-            return Some(ContiguousRegion::new(
+            if st.ready_pages.is_empty() {
+                self.commit_bottom_locked(&mut st, self.commit_stride_pages.max(1));
+            }
+            let page_idx = st.ready_pages.pop()?;
+            let meta = &mut st.meta[page_idx as usize];
+            debug_assert_eq!(meta.owner(), OWNER_READY);
+            meta.set(owner, flags);
+            meta.generation = meta.generation.wrapping_add(1);
+            let generation = meta.generation;
+            st.sub_owner_pages(OWNER_READY, 1);
+            st.add_owner_pages(owner, 1);
+            return Some(ArenaRegion::new(
+                Arc::clone(self),
+                page_idx,
+                1,
+                owner,
+                flags,
+                generation,
+            ));
+        }
+
+        if let Some((start, generation)) = take_top_free_extent(&mut st, owner, num_pages, flags) {
+            return Some(ArenaRegion::new(
                 Arc::clone(self),
                 start,
                 num_pages as u32,
                 owner,
+                flags,
+                generation,
+            ));
+        }
+
+        if self.reap_draining_locked(&mut st) > 0
+            && let Some((start, generation)) =
+                take_top_free_extent(&mut st, owner, num_pages, flags)
+        {
+            return Some(ArenaRegion::new(
+                Arc::clone(self),
+                start,
+                num_pages as u32,
+                owner,
+                flags,
                 generation,
             ));
         }
@@ -822,18 +708,25 @@ impl MemoryArena {
             return None;
         }
         st.high_committed = start;
-        let generation = mark_contiguous_meta(&mut st.meta, start, num_pages, owner);
+        let generation = mark_extent_meta(
+            &mut st.meta,
+            start,
+            num_pages,
+            owner,
+            flags | FLAG_CONTIGUOUS,
+        );
         st.add_owner_pages(owner, num_pages as u32);
-        Some(ContiguousRegion::new(
+        Some(ArenaRegion::new(
             Arc::clone(self),
             start as u32,
             num_pages as u32,
             owner,
+            flags,
             generation,
         ))
     }
 
-    pub(super) fn release_contiguous(
+    pub(super) fn release_region(
         &self,
         start_page: u32,
         num_pages: u32,
@@ -843,63 +736,39 @@ impl MemoryArena {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let start = start_page as usize;
         let count = num_pages as usize;
-        if start + count > st.meta.len() {
+        if count == 0 || start + count > st.meta.len() {
             return false;
         }
         for idx in start..start + count {
-            let meta = &st.meta[idx];
+            let meta = st.meta[idx];
             if meta.owner() != owner
                 || meta.generation != generation
-                || (meta.flags() & FLAG_CONTIGUOUS) == 0
+                || (meta.flags() & FLAG_DRAINING) != 0
             {
                 return false;
             }
         }
-        for idx in start..start + count {
-            let meta = &mut st.meta[idx];
-            meta.set(OWNER_FREE, 0);
-            meta.generation = meta.generation.wrapping_add(1);
-        }
-        st.sub_owner_pages(owner, num_pages);
 
-        let pos = st
-            .top_free_extents
-            .binary_search_by_key(&start_page, |&(s, _)| s)
-            .unwrap_or_else(|p| p);
-        st.top_free_extents.insert(pos, (start_page, num_pages));
-
-        if pos + 1 < st.top_free_extents.len() {
-            let (cur_s, cur_l) = st.top_free_extents[pos];
-            let (next_s, next_l) = st.top_free_extents[pos + 1];
-            if cur_s + cur_l == next_s {
-                st.top_free_extents[pos] = (cur_s, cur_l + next_l);
-                st.top_free_extents.remove(pos + 1);
+        let is_shared = (st.meta[start].flags() & FLAG_SHARED) != 0;
+        if is_shared {
+            let retire_epoch = self.epochs.advance();
+            if self.epochs.min_active_epoch() <= retire_epoch {
+                for idx in start..start + count {
+                    st.meta[idx].add_flag(FLAG_DRAINING);
+                }
+                st.draining.push(DrainingExtent {
+                    start_page,
+                    num_pages,
+                    generation,
+                    retire_epoch,
+                });
+                return true;
             }
         }
-        if pos > 0 {
-            let (prev_s, prev_l) = st.top_free_extents[pos - 1];
-            let (cur_s, cur_l) = st.top_free_extents[pos];
-            if prev_s + prev_l == cur_s {
-                st.top_free_extents[pos - 1] = (prev_s, prev_l + cur_l);
-                st.top_free_extents.remove(pos);
-            }
-        }
+
+        recycle_extent_locked(&mut st, start_page, num_pages, owner);
         true
     }
-}
-
-fn mark_contiguous_meta(
-    meta: &mut [PageMeta],
-    start: usize,
-    num_pages: usize,
-    owner: OwnerId,
-) -> u32 {
-    let generation = meta[start].generation.wrapping_add(1);
-    for m in &mut meta[start..start + num_pages] {
-        m.set(owner, FLAG_CONTIGUOUS);
-        m.generation = generation;
-    }
-    generation
 }
 
 static GLOBAL_ARENA: OnceLock<Arc<MemoryArena>> = OnceLock::new();
@@ -917,10 +786,10 @@ pub fn register_global_owner(label: &'static str) -> OwnerId {
     global_memory_arena().register_owner(label)
 }
 
-pub fn alloc_contiguous_or_dedicated(owner: OwnerId, num_pages: usize) -> ContiguousRegion {
+pub fn acquire_or_dedicated(owner: OwnerId, num_pages: usize, flags: u8) -> ArenaRegion {
     let pages = num_pages.max(1);
     let global = global_memory_arena();
-    if let Some(region) = global.alloc_contiguous(owner, pages) {
+    if let Some(region) = global.acquire(owner, pages, flags) {
         return region;
     }
     let label = global.owner_label(owner).unwrap_or("dedicated");
@@ -933,8 +802,8 @@ pub fn alloc_contiguous_or_dedicated(owner: OwnerId, num_pages: usize) -> Contig
     });
     let dedicated_owner = dedicated.register_owner(label);
     dedicated
-        .alloc_contiguous(dedicated_owner, pages)
-        .expect("dedicated MemoryArena contiguous allocation failed")
+        .acquire(dedicated_owner, pages, flags)
+        .expect("dedicated MemoryArena allocation failed")
 }
 
 #[cfg(test)]
@@ -943,7 +812,7 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     #[test]
-    fn alloc_and_release_pages() {
+    fn acquire_local_single_and_owner_isolation() {
         let arena = MemoryArena::new(ArenaConfig {
             max_bytes: 4 * 1024 * 1024,
             num_lanes: 2,
@@ -960,12 +829,12 @@ mod tests {
         assert!(committed >= 16);
         assert_eq!(arena.owner_pages(OWNER_READY), committed as u32);
 
-        let mut p = arena.alloc_page_local(io_owner).unwrap();
-        p.as_mut_slice()[..4].copy_from_slice(b"veld");
-        assert_eq!(&p.as_slice()[..4], b"veld");
+        let mut p = arena.acquire(io_owner, 1, FLAG_LOCAL).unwrap();
+        p[..4].copy_from_slice(b"veld");
+        assert_eq!(&p[..4], b"veld");
         assert_eq!(arena.owner_pages(io_owner), 1);
 
-        assert!(!arena.release_page_with_owner(wrong_owner, p.page_idx(), p.generation()));
+        assert!(!arena.release_region(p.start_page(), 1, wrong_owner, p.generation()));
         assert_eq!(arena.owner_pages(io_owner), 1);
 
         drop(p);
@@ -974,29 +843,34 @@ mod tests {
     }
 
     #[test]
-    fn qsbr_epoch_reclaim() {
+    fn qsbr_epoch_reclaim_single_and_multi() {
         let arena = MemoryArena::new(ArenaConfig {
             max_bytes: 2 * 1024 * 1024,
             num_lanes: 2,
             ready_low_watermark_pages: 4,
             commit_stride_pages: 4,
         });
-        let cache_owner = arena.register_owner("http_cache");
+        let owner = arena.register_owner("http_cache");
 
-        let mut sp = arena.alloc_page_shared(cache_owner).unwrap();
-        assert_eq!(sp.append(b"hello-cache"), 11);
-        let sealed = sp.seal();
-        assert_eq!(sealed.as_slice(), b"hello-cache");
+        let mut single = arena.acquire(owner, 1, FLAG_SHARED).unwrap();
+        single[..11].copy_from_slice(b"hello-cache");
+        single.set_len(11);
+        assert_eq!(single.as_slice(), b"hello-cache");
+
+        let multi = arena.acquire(owner, 4, FLAG_SHARED).unwrap();
+        assert_eq!(arena.owner_pages(owner), 5);
 
         let guard = arena.enter_read_epoch(0);
-        drop(sealed);
-        assert_eq!(arena.stats().draining_pages, 1);
+        drop(single);
+        drop(multi);
+        assert_eq!(arena.stats().draining_pages, 5);
         assert_eq!(arena.reap_draining(), 0);
 
         drop(guard);
-        assert_eq!(arena.reap_draining(), 1);
+        assert_eq!(arena.reap_draining(), 5);
         assert_eq!(arena.stats().draining_pages, 0);
-        assert_eq!(arena.owner_pages(cache_owner), 0);
+        assert_eq!(arena.stats().top_free_pages, 4);
+        assert_eq!(arena.owner_pages(owner), 0);
     }
 
     #[test]
@@ -1010,12 +884,12 @@ mod tests {
         let cache_owner = arena.register_owner("http_cache");
         let other_owner = arena.register_owner("io_burst");
 
-        let cache_held: Arc<Mutex<Vec<LocalPage>>> = Arc::new(Mutex::new(Vec::new()));
+        let cache_held: Arc<Mutex<Vec<ArenaRegion>>> = Arc::new(Mutex::new(Vec::new()));
         for _ in 0..PAGES_PER_HUGE_PAGE {
             cache_held
                 .lock()
                 .unwrap()
-                .push(arena.alloc_page_local(cache_owner).unwrap());
+                .push(arena.acquire(cache_owner, 1, FLAG_LOCAL).unwrap());
         }
 
         let shrink_calls = Arc::new(AtomicUsize::new(0));
@@ -1038,10 +912,10 @@ mod tests {
             }),
         );
 
-        assert!(arena.alloc_page_local(other_owner).is_none());
+        assert!(arena.acquire(other_owner, 1, FLAG_LOCAL).is_none());
         assert_eq!(shrink_calls.load(Ordering::Relaxed), 0);
 
-        let same_owner = arena.alloc_page_local(cache_owner);
+        let same_owner = arena.acquire(cache_owner, 1, FLAG_LOCAL);
         assert!(same_owner.is_some());
         assert_eq!(shrink_calls.load(Ordering::Relaxed), 1);
         assert_eq!(arena.owner_pages(cache_owner), PAGES_PER_HUGE_PAGE as u32);
@@ -1057,9 +931,9 @@ mod tests {
         });
         let owner = arena.register_owner("plugin_arena");
 
-        let mut r1 = arena.acquire(owner, 8).unwrap();
-        let r2 = arena.acquire(owner, 8).unwrap();
-        r1.as_mut_slice()[0] = 0xAA;
+        let mut r1 = arena.acquire(owner, 8, FLAG_LOCAL).unwrap();
+        let r2 = arena.acquire(owner, 8, FLAG_LOCAL).unwrap();
+        r1[0] = 0xAA;
         assert_eq!(r1.len_bytes(), 8 * PAGE_SIZE);
         assert_eq!(arena.owner_pages(owner), 16);
 
@@ -1068,7 +942,7 @@ mod tests {
         assert_eq!(arena.owner_pages(owner), 0);
         assert_eq!(arena.stats().top_free_pages, 16);
 
-        let r3 = arena.acquire(owner, 16).unwrap();
+        let r3 = arena.acquire(owner, 16, FLAG_LOCAL).unwrap();
         assert_eq!(r3.num_pages(), 16);
         assert_eq!(arena.stats().top_free_pages, 0);
     }

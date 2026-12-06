@@ -383,8 +383,11 @@ impl Http2StreamReceiver {
         if !self.eof
             && two_len <= MAX_REGION_BODY
             && let Some((arena, owner)) = arena
-            && let Some(mut region) =
-                arena.alloc_contiguous(owner, MAX_REGION_BODY / velda_core::memory::PAGE_SIZE)
+            && let Some(mut region) = arena.acquire(
+                owner,
+                MAX_REGION_BODY / velda_core::memory::PAGE_SIZE,
+                velda_core::memory::FLAG_LOCAL,
+            )
         {
             let buf = region.as_mut_slice();
             buf[..first_chunk.len()].copy_from_slice(&first_chunk);
@@ -433,16 +436,12 @@ fn copy_chunks_into_arena(
     if total_len == 0 {
         return Some(Body::Empty);
     }
-    if total_len <= velda_core::memory::PAGE_SIZE {
-        let mut page = arena.alloc_page_shared(owner)?;
-        for chunk in chunks {
-            page.append(chunk);
-        }
-        return Some(Body::from_page(page.seal()));
-    }
     if total_len <= 64 * 1024 {
-        let mut region =
-            arena.alloc_contiguous(owner, total_len.div_ceil(velda_core::memory::PAGE_SIZE))?;
+        let mut region = arena.acquire(
+            owner,
+            total_len.div_ceil(velda_core::memory::PAGE_SIZE),
+            velda_core::memory::FLAG_LOCAL,
+        )?;
         let buf = region.as_mut_slice();
         let mut offset = 0;
         for chunk in chunks {

@@ -335,7 +335,7 @@ async fn consume_all_slab() {
         .consume_all_into_slab(Some((&arena, owner)))
         .await
         .unwrap();
-    assert!(matches!(body, Body::Page(_)));
+    assert!(matches!(body, Body::Region(_)));
     assert_eq!(body.as_slice(), payload);
     assert_eq!(arena.owner_pages(owner), 1);
 

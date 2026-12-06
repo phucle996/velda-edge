@@ -493,7 +493,7 @@ impl Http3Engine {
                                         req.body = Body::Bytes(payload);
                                     }
                                 }
-                                Body::Bytes(_) | Body::Page(_) | Body::Region { .. } => {
+                                Body::Bytes(_) | Body::Region(_) => {
                                     let existing = req.body.as_slice();
                                     let mut body_buf = BytesMut::with_capacity(
                                         (existing.len() + payload.len())

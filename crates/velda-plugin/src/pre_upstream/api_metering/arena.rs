@@ -1,10 +1,6 @@
-use std::marker::PhantomData;
 use std::mem::{align_of, size_of};
-use std::ptr::NonNull;
 
-use velda_core::memory::{
-    ContiguousRegion, PAGE_SIZE, alloc_contiguous_or_dedicated, register_global_owner,
-};
+use velda_core::memory::{ArenaRegion, FLAG_LOCAL, OwnerId, register_global_owner};
 
 pub const MAX_WINDOWS_PER_TIER: usize = 4;
 
@@ -81,63 +77,10 @@ pub(super) struct LocalAccountRecord {
 const _: () = assert!(size_of::<LocalAccountRecord>() == 128);
 const _: () = assert!(align_of::<LocalAccountRecord>() == 64);
 
-struct PageSlab<T> {
-    _region: ContiguousRegion,
-    ptr: NonNull<u8>,
-    cap: usize,
-    _marker: PhantomData<T>,
-}
-
-// SAFETY: `PageSlab<T>` exclusively owns its backing `_region`, mirroring `Box<[T]>`.
-unsafe impl<T: Send> Send for PageSlab<T> {}
-// SAFETY: Shared references only allow immutable reads of owned `T: Sync` elements.
-unsafe impl<T: Sync> Sync for PageSlab<T> {}
-
-impl<T> PageSlab<T> {
-    fn with_slack_page(min_elems: usize) -> Self {
-        assert!(size_of::<T>() > 0);
-        assert!(align_of::<T>() <= PAGE_SIZE);
-        assert!(!std::mem::needs_drop::<T>());
-
-        let min_bytes = min_elems
-            .max(1)
-            .checked_mul(size_of::<T>())
-            .expect("PageSlab byte size overflow");
-        let pages = min_bytes.div_ceil(PAGE_SIZE).saturating_add(1);
-        let byte_size = pages
-            .checked_mul(PAGE_SIZE)
-            .expect("PageSlab page overflow");
-
-        let owner = register_global_owner("api_metering");
-        let mut region = alloc_contiguous_or_dedicated(owner, pages);
-        region.as_mut_slice()[..byte_size].fill(0);
-        let ptr =
-            NonNull::new(region.as_mut_ptr()).expect("MemoryArena ContiguousRegion returned null");
-
-        Self {
-            _region: region,
-            ptr,
-            cap: byte_size / size_of::<T>(),
-            _marker: PhantomData,
-        }
-    }
-
-    #[inline(always)]
-    fn as_slice(&self) -> &[T] {
-        // SAFETY: `self.ptr` is page-aligned (`>= align_of::<T>()`) and points to `self.cap` zero-initialized `T` values.
-        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr() as *const T, self.cap) }
-    }
-
-    #[inline(always)]
-    fn as_mut_slice(&mut self) -> &mut [T] {
-        // SAFETY: `&mut self` guarantees exclusive access to the `self.cap` initialized `T` values.
-        unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr() as *mut T, self.cap) }
-    }
-}
-
 pub(super) struct ShardArena {
-    index: PageSlab<AccountIndexSlot>,
-    records: PageSlab<AccountState>,
+    owner: OwnerId,
+    index: ArenaRegion<AccountIndexSlot>,
+    records: ArenaRegion<AccountState>,
     index_cap: usize,
     index_mask: usize,
     record_cap: usize,
@@ -152,9 +95,11 @@ impl ShardArena {
         let record_cap = INITIAL_RECORD_SLOTS;
         let index_cap = record_cap * 2;
         debug_assert!(index_cap.is_power_of_two());
+        let owner = register_global_owner("api_metering:shard");
         Self {
-            index: PageSlab::with_slack_page(index_cap),
-            records: PageSlab::with_slack_page(record_cap),
+            owner,
+            index: ArenaRegion::zeroed_pages(owner, index_cap, 1, FLAG_LOCAL),
+            records: ArenaRegion::zeroed_pages(owner, record_cap, 1, FLAG_LOCAL),
             index_cap,
             index_mask: index_cap - 1,
             record_cap,
@@ -340,8 +285,14 @@ impl ShardArena {
         let next_index_cap = next_record_cap * 2;
         let next_mask = next_index_cap - 1;
 
-        let mut new_index = PageSlab::<AccountIndexSlot>::with_slack_page(next_index_cap);
-        let mut new_records = PageSlab::<AccountState>::with_slack_page(next_record_cap);
+        let mut new_index = ArenaRegion::<AccountIndexSlot>::zeroed_pages(
+            self.owner,
+            next_index_cap,
+            1,
+            FLAG_LOCAL,
+        );
+        let mut new_records =
+            ArenaRegion::<AccountState>::zeroed_pages(self.owner, next_record_cap, 1, FLAG_LOCAL);
         let new_idx_slice = new_index.as_mut_slice();
         let new_rec_slice = new_records.as_mut_slice();
         let mut new_live = 0usize;
@@ -443,8 +394,9 @@ impl ShardArena {
 }
 
 pub(super) struct LevelArena {
-    index: PageSlab<AccountIndexSlot>,
-    records: PageSlab<LocalAccountRecord>,
+    owner: OwnerId,
+    index: ArenaRegion<AccountIndexSlot>,
+    records: ArenaRegion<LocalAccountRecord>,
     index_cap: usize,
     index_mask: usize,
     record_cap: usize,
@@ -457,9 +409,11 @@ impl LevelArena {
     pub(super) fn new() -> Self {
         let record_cap = INITIAL_LANE_RECORD_SLOTS;
         let index_cap = record_cap * 2;
+        let owner = register_global_owner("api_metering:lane");
         Self {
-            index: PageSlab::with_slack_page(index_cap),
-            records: PageSlab::with_slack_page(record_cap),
+            owner,
+            index: ArenaRegion::zeroed_pages(owner, index_cap, 1, FLAG_LOCAL),
+            records: ArenaRegion::zeroed_pages(owner, record_cap, 1, FLAG_LOCAL),
             index_cap,
             index_mask: index_cap - 1,
             record_cap,
@@ -593,8 +547,18 @@ impl LevelArena {
         let next_index_cap = next_record_cap * 2;
         let next_mask = next_index_cap - 1;
 
-        let mut new_index = PageSlab::<AccountIndexSlot>::with_slack_page(next_index_cap);
-        let mut new_records = PageSlab::<LocalAccountRecord>::with_slack_page(next_record_cap);
+        let mut new_index = ArenaRegion::<AccountIndexSlot>::zeroed_pages(
+            self.owner,
+            next_index_cap,
+            1,
+            FLAG_LOCAL,
+        );
+        let mut new_records = ArenaRegion::<LocalAccountRecord>::zeroed_pages(
+            self.owner,
+            next_record_cap,
+            1,
+            FLAG_LOCAL,
+        );
         let idx_slice = self.index.as_slice();
         let rec_slice = self.records.as_slice();
         let new_idx_slice = new_index.as_mut_slice();

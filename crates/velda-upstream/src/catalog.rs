@@ -1,12 +1,11 @@
-use std::alloc::{Layout, alloc_zeroed, dealloc};
-use std::ptr::NonNull;
 use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
+use velda_core::memory::{
+    ArenaRegion, FLAG_LOCAL, PAGE_SIZE, acquire_or_dedicated, register_global_owner,
+};
 
 static GLOBAL_UPSTREAM_CATALOG: ArcSwapOption<UpstreamCatalog> = ArcSwapOption::const_empty();
-
-const PAGE_SIZE: usize = 4096;
 
 pub fn set_global_upstream_catalog(catalog: UpstreamCatalog) {
     GLOBAL_UPSTREAM_CATALOG.store(Some(Arc::new(catalog)));
@@ -27,25 +26,8 @@ pub fn with_upstream_bytes<R>(id: u16, f: impl FnOnce(&[u8]) -> R) -> R {
 
 #[derive(Debug)]
 pub struct UpstreamCatalog {
-    ptr: NonNull<u8>,
-    capacity: usize,
+    region: ArenaRegion,
     entry_count: usize,
-}
-
-// SAFETY: `ptr` owns a read-only page-aligned allocation freed only on Drop.
-unsafe impl Send for UpstreamCatalog {}
-// SAFETY: `UpstreamCatalog` only exposes shared immutable slice reads after construction.
-unsafe impl Sync for UpstreamCatalog {}
-
-impl Drop for UpstreamCatalog {
-    fn drop(&mut self) {
-        let layout = Layout::from_size_align(self.capacity, PAGE_SIZE)
-            .expect("UpstreamCatalog layout must be valid");
-        // SAFETY: `ptr` was allocated with `alloc_zeroed` using the exact same `layout`.
-        unsafe {
-            dealloc(self.ptr.as_ptr(), layout);
-        }
-    }
 }
 
 impl Default for UpstreamCatalog {
@@ -68,41 +50,25 @@ impl UpstreamCatalog {
         );
 
         let pages = total_required.div_ceil(PAGE_SIZE).max(1);
-        let capacity = pages * PAGE_SIZE;
+        let owner = register_global_owner("upstream_catalog");
+        let mut region = acquire_or_dedicated(owner, pages, FLAG_LOCAL);
+        let buf = region.as_mut_slice();
+        buf[..total_required].fill(0);
 
-        let layout = Layout::from_size_align(capacity, PAGE_SIZE)
-            .expect("Page layout creation must succeed");
-
-        // SAFETY: `capacity >= PAGE_SIZE > 0` and `PAGE_SIZE` is a valid power-of-two alignment.
-        let raw_ptr = unsafe { alloc_zeroed(layout) };
-        let ptr = NonNull::new(raw_ptr).expect("Page allocation failed");
-
-        // SAFETY: `ptr` points to `capacity >= total_required` writable bytes; every index slot
-        // lies in `0..data_start` and every copied name slice lies in `data_start..total_required`.
-        unsafe {
-            let base = ptr.as_ptr();
-            let mut current_data_offset = data_start;
-            for (i, name) in names_vec.iter().enumerate() {
-                let name_bytes = name.as_bytes();
-                let name_len = name_bytes.len();
-
-                let index_slot = base.add(i * 4);
-                std::ptr::write_unaligned(index_slot as *mut u16, current_data_offset as u16);
-                std::ptr::write_unaligned(index_slot.add(2) as *mut u16, name_len as u16);
-
-                std::ptr::copy_nonoverlapping(
-                    name_bytes.as_ptr(),
-                    base.add(current_data_offset),
-                    name_len,
-                );
-
-                current_data_offset += name_len;
-            }
+        let mut current_data_offset = data_start;
+        for (i, name) in names_vec.iter().enumerate() {
+            let name_bytes = name.as_bytes();
+            let name_len = name_bytes.len();
+            let slot_offset = i * 4;
+            buf[slot_offset..slot_offset + 2]
+                .copy_from_slice(&(current_data_offset as u16).to_ne_bytes());
+            buf[slot_offset + 2..slot_offset + 4].copy_from_slice(&(name_len as u16).to_ne_bytes());
+            buf[current_data_offset..current_data_offset + name_len].copy_from_slice(name_bytes);
+            current_data_offset += name_len;
         }
 
         Self {
-            ptr,
-            capacity,
+            region,
             entry_count: count,
         }
     }
@@ -114,8 +80,7 @@ impl UpstreamCatalog {
             return None;
         }
 
-        // SAFETY: `ptr` points to `capacity` initialized immutable bytes valid for `&self`.
-        let slice = unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.capacity) };
+        let slice = self.region.as_slice();
         let slot_offset = idx * 4;
         let offset = u16::from_ne_bytes([slice[slot_offset], slice[slot_offset + 1]]) as usize;
         let len = u16::from_ne_bytes([slice[slot_offset + 2], slice[slot_offset + 3]]) as usize;
@@ -133,8 +98,8 @@ mod tests {
         let catalog = UpstreamCatalog::build(["grpc-payment", "http-catalog", "ws-chat", "ai"]);
 
         assert_eq!(catalog.entry_count, 4);
-        assert_eq!(catalog.capacity, PAGE_SIZE);
-        assert_eq!((catalog.ptr.as_ptr() as usize) % PAGE_SIZE, 0);
+        assert_eq!(catalog.region.len_bytes(), PAGE_SIZE);
+        assert_eq!((catalog.region.as_ptr() as usize) % PAGE_SIZE, 0);
 
         assert_eq!(catalog.get_bytes(0), Some(b"grpc-payment".as_slice()));
         assert_eq!(catalog.get_bytes(3), Some(b"ai".as_slice()));

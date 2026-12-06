@@ -224,19 +224,27 @@ impl TelemetryStore {
         let batch = if let Some(token) = self.batch_pool.acquire_slot_for_lane(idx) {
             let slot = self.batch_pool.slot(token.subpool_idx, token.slot_bit);
             // SAFETY: `token` grants exclusive ownership of `slot` until leases are published.
-            let records_vec = unsafe { &mut *slot.records.get() };
-            let (count, summary) = ring.drain_batch_into_with_summary(records_vec, max_batch_size);
+            let dst = unsafe {
+                std::slice::from_raw_parts_mut(
+                    slot.records_ptr
+                        .cast::<std::mem::MaybeUninit<TelemetryRecord>>(),
+                    slot.records_cap as usize,
+                )
+            };
+            let (count, summary) = ring.drain_batch_into_slice_with_summary(dst, max_batch_size);
             if count == 0 {
                 self.batch_pool
                     .release_slot(token.subpool_idx, token.slot_bit);
                 return 0;
             }
             // SAFETY: `token` grants exclusive write access to `slot` prior to publishing leases.
-            unsafe {
+            let slice = unsafe {
+                slot.set_len(count);
                 slot.write_summary(summary);
-            }
+                slot.records_slice()
+            };
             slot.leases.store(1, Ordering::Release);
-            TelemetryBatch::from_pooled(token, records_vec.as_slice(), Arc::clone(&self.batch_pool))
+            TelemetryBatch::from_pooled(token, slice, Arc::clone(&self.batch_pool))
         } else {
             let (records, summary) = ring.drain_batch_with_summary(max_batch_size.max(64));
             if records.is_empty() {

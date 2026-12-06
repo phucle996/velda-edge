@@ -1,14 +1,11 @@
 use std::collections::HashMap;
-use std::ptr::NonNull;
 use std::str::FromStr;
 use std::sync::Arc;
 
 use http::header::{HeaderName, HeaderValue};
 use ring::digest::{SHA256, digest};
 use velda_core::HeaderKey;
-use velda_core::memory::{
-    ContiguousRegion, PAGE_SIZE, alloc_contiguous_or_dedicated, register_global_owner,
-};
+use velda_core::memory::{ArenaRegion, FLAG_LOCAL, register_global_owner};
 
 use super::config::ApiKeyEntryConfig;
 use crate::error::PluginError;
@@ -17,52 +14,6 @@ use crate::wire_baked::format_hex64;
 const NO_HEADERS_IDX: u32 = u32::MAX;
 
 pub(super) type SharedInjectedHeaders = Arc<[(HeaderKey, HeaderValue)]>;
-
-struct ContiguousPageRegion<T: Copy> {
-    _region: ContiguousRegion,
-    ptr: NonNull<T>,
-    len: usize,
-}
-
-// SAFETY: `ContiguousPageRegion<T>` exclusively owns its backing `_region`, mirroring `Box<[T]>`.
-unsafe impl<T: Copy + Send> Send for ContiguousPageRegion<T> {}
-// SAFETY: Shared references only allow immutable reads of owned `T: Sync` elements.
-unsafe impl<T: Copy + Sync> Sync for ContiguousPageRegion<T> {}
-
-impl<T: Copy> ContiguousPageRegion<T> {
-    fn alloc_zeroed_pages(len: usize) -> Result<Self, PluginError> {
-        assert!(std::mem::align_of::<T>() <= PAGE_SIZE);
-        let count = len.max(1);
-        let item_size = std::mem::size_of::<T>().max(1);
-        let raw_bytes = count
-            .checked_mul(item_size)
-            .ok_or_else(|| PluginError::Config("api_key_auth arena byte overflow".to_string()))?;
-        let num_pages = raw_bytes.div_ceil(PAGE_SIZE).max(1);
-        let owner = register_global_owner("api_key_auth");
-        let mut region = alloc_contiguous_or_dedicated(owner, num_pages);
-        region.as_mut_slice()[..raw_bytes].fill(0);
-        let ptr = NonNull::new(region.as_mut_ptr().cast::<T>())
-            .expect("MemoryArena ContiguousRegion returned null");
-
-        Ok(Self {
-            _region: region,
-            ptr,
-            len: count,
-        })
-    }
-
-    #[inline(always)]
-    fn as_slice(&self) -> &[T] {
-        // SAFETY: `ptr` points to `len` zeroed `T` values within the owned `_region`.
-        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
-    }
-
-    #[inline(always)]
-    fn as_mut_slice(&mut self) -> &mut [T] {
-        // SAFETY: Exclusive `&mut self` guarantees unique mutable access to the arena slice.
-        unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
-    }
-}
 
 #[inline]
 fn sha256_bytes(raw: &[u8]) -> [u8; 32] {
@@ -506,7 +457,7 @@ pub(super) struct LocalMatch<'a> {
 }
 
 pub(super) struct ContiguousKeyStore {
-    slots: ContiguousPageRegion<KeySlotRecord>,
+    slots: ArenaRegion<KeySlotRecord>,
     table_mask: usize,
     headers: Box<[SharedInjectedHeaders]>,
     len: usize,
@@ -517,7 +468,8 @@ impl ContiguousKeyStore {
         let len = entries.len();
         let cap = (len.saturating_mul(2)).max(8).next_power_of_two();
         let table_mask = cap - 1;
-        let mut slots = ContiguousPageRegion::<KeySlotRecord>::alloc_zeroed_pages(cap)?;
+        let owner = register_global_owner("api_key_auth");
+        let mut slots = ArenaRegion::<KeySlotRecord>::zeroed(owner, cap, FLAG_LOCAL);
         let mut headers_vec = Vec::new();
 
         {

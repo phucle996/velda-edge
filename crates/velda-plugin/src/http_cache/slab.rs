@@ -45,16 +45,13 @@ impl SpanHandle {
 
 #[derive(Debug)]
 pub(crate) struct SlabArena {
-    _region: velda_core::memory::ContiguousRegion,
-    base: NonNull<u8>,
-    total_bytes: usize,
+    region: velda_core::memory::ArenaRegion,
     pub(crate) num_slabs: usize,
     slab_readers: Box<[AtomicU32]>,
     slab_generations: Box<[AtomicU32]>,
 }
 
-// SAFETY: `base` points into `_region` whose slab reuse is synchronized by
-// `slab_readers`/`slab_generations` atomics and `SlabPool`'s external mutex.
+// SAFETY: `region` slab reuse is synchronized by `slab_readers`/`slab_generations` atomics and `SlabPool`'s mutex.
 unsafe impl Send for SlabArena {}
 // SAFETY: Shared references only read pinned spans guarded by `slab_readers > 0`.
 unsafe impl Sync for SlabArena {}
@@ -64,8 +61,11 @@ impl SlabArena {
         let total_bytes = num_slabs.saturating_mul(SLAB_SIZE);
         let num_pages = (total_bytes / velda_core::memory::PAGE_SIZE).max(1);
         let owner = velda_core::memory::register_global_owner("http_cache");
-        let mut region = velda_core::memory::alloc_contiguous_or_dedicated(owner, num_pages);
-        let base = NonNull::new(region.as_mut_ptr()).expect("slab arena allocation returned null");
+        let region = velda_core::memory::acquire_or_dedicated(
+            owner,
+            num_pages,
+            velda_core::memory::FLAG_LOCAL,
+        );
 
         let slab_readers = (0..num_slabs)
             .map(|_| AtomicU32::new(0))
@@ -77,9 +77,7 @@ impl SlabArena {
             .into_boxed_slice();
 
         Self {
-            _region: region,
-            base,
-            total_bytes,
+            region,
             num_slabs,
             slab_readers,
             slab_generations,
@@ -104,7 +102,7 @@ impl SlabArena {
 
         let start = span.packed_pos as usize;
         let end = start.checked_add(span.len as usize)?;
-        if end > self.total_bytes {
+        if end > self.region.len_bytes() {
             return None;
         }
 
@@ -116,8 +114,8 @@ impl SlabArena {
             return None;
         }
 
-        // SAFETY: `end <= self.total_bytes`, generation matches, and `readers > 0` blocks recycling.
-        let ptr = unsafe { NonNull::new_unchecked(self.base.as_ptr().add(start)) };
+        // SAFETY: `end <= self.region.len_bytes()`, generation matches, and `readers > 0` blocks recycling.
+        let ptr = unsafe { NonNull::new_unchecked(self.region.as_ptr().cast_mut().add(start)) };
         Some(Bytes::from_owner(SlabLease {
             arena: Arc::clone(self),
             buf_id,
@@ -390,7 +388,12 @@ impl SlabPool {
         // SAFETY: `[packed_pos .. packed_pos + len]` lies inside `buf_id`'s exclusive bump-down
         // region (`packed_pos + len <= arena.total_bytes`) and is disjoint from `src`.
         unsafe {
-            let dst = self.arena.base.as_ptr().add(packed_pos as usize);
+            let dst = self
+                .arena
+                .region
+                .as_ptr()
+                .cast_mut()
+                .add(packed_pos as usize);
             stream_payload_to_dram(dst, src.as_ptr(), src.len());
         }
 

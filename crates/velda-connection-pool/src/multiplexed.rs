@@ -1,14 +1,14 @@
 use std::cell::UnsafeCell;
+use std::marker::PhantomData;
 use std::mem::{align_of, size_of};
 use std::ops::{Deref, DerefMut};
-use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::Duration;
 
 use velda_core::clock::coarse_millis;
 use velda_core::memory::{
-    ContiguousRegion, OwnerId, PAGE_SIZE, alloc_contiguous_or_dedicated, register_global_owner,
+    ArenaRegion, FLAG_LOCAL, OwnerId, PAGE_SIZE, acquire_or_dedicated, register_global_owner,
 };
 
 use crate::config::{MAX_STREAMS_PER_CONN, probed_shard_count};
@@ -55,27 +55,28 @@ struct MuxGroupData<R> {
 }
 
 pub(crate) struct MuxGroup<R: PoolableResource> {
-    _region: ContiguousRegion,
-    ptr: NonNull<MuxGroupData<R>>,
+    region: ArenaRegion,
+    _marker: PhantomData<MuxGroupData<R>>,
 }
 
-// SAFETY: `MuxGroup<R>` owns its backing `ContiguousRegion` and contained `R` values (`R: Send + Sync`).
+// SAFETY: `MuxGroup<R>` owns its backing `ArenaRegion` and contained `R` values (`R: Send + Sync`).
 unsafe impl<R: PoolableResource> Send for MuxGroup<R> {}
 // SAFETY: Slot access is synchronized by `MuxBitmap` atomic state transitions (`stream_free_masks[c]` pins live readers).
 unsafe impl<R: PoolableResource> Sync for MuxGroup<R> {}
 
 impl<R: PoolableResource> Drop for MuxGroup<R> {
     fn drop(&mut self) {
+        let ptr = self.region.as_mut_ptr().cast::<MuxGroupData<R>>();
         // SAFETY: `&mut self` guarantees exclusive access; `ptr` points to initialized `MuxGroupData<R>`.
-        let data = unsafe { self.ptr.as_mut() };
+        let data = unsafe { &mut *ptr };
         for slot in &mut data.slots {
             if let Some(mut res) = slot.resource.get_mut().take() {
                 res.close();
             }
         }
-        // SAFETY: All `MuxGroupData<R>` fields are valid and owned exclusively until `_region` drops.
+        // SAFETY: All `MuxGroupData<R>` fields are valid and owned exclusively until `region` drops.
         unsafe {
-            std::ptr::drop_in_place(self.ptr.as_ptr());
+            std::ptr::drop_in_place(ptr);
         }
     }
 }
@@ -85,12 +86,10 @@ impl<R: PoolableResource> MuxGroup<R> {
         assert!(align_of::<MuxGroupData<R>>() <= PAGE_SIZE);
         let bytes = size_of::<MuxGroupData<R>>();
         let num_pages = bytes.div_ceil(PAGE_SIZE).max(1);
-        let mut region = alloc_contiguous_or_dedicated(owner, num_pages);
-        let ptr = NonNull::new(region.as_mut_ptr().cast::<MuxGroupData<R>>())
-            .expect("MemoryArena ContiguousRegion returned null");
+        let mut region = acquire_or_dedicated(owner, num_pages, FLAG_LOCAL);
         // SAFETY: `region` is page-aligned (`PAGE_SIZE >= align_of::<MuxGroupData<R>>()`), large enough, and uniquely owned.
         unsafe {
-            let base = ptr.as_ptr();
+            let base = region.as_mut_ptr().cast::<MuxGroupData<R>>();
             let bitmap_ptr = std::ptr::addr_of_mut!((*base).bitmap);
             bitmap_ptr.write(MuxBitmap {
                 conn_avail_mask: AtomicU64::new(0),
@@ -109,15 +108,15 @@ impl<R: PoolableResource> MuxGroup<R> {
             }
         }
         Arc::new(Self {
-            _region: region,
-            ptr,
+            region,
+            _marker: PhantomData,
         })
     }
 
     #[inline(always)]
     fn data(&self) -> &MuxGroupData<R> {
-        // SAFETY: `ptr` remains valid for the entire lifetime of `MuxGroup<R>`.
-        unsafe { self.ptr.as_ref() }
+        // SAFETY: `region` holds initialized `MuxGroupData<R>` for the entire lifetime of `MuxGroup<R>`.
+        unsafe { &*self.region.as_ptr().cast::<MuxGroupData<R>>() }
     }
 
     #[inline(always)]
