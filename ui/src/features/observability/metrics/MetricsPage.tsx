@@ -185,6 +185,7 @@ export function MetricsPage() {
   const [rawSeries, setRawSeries] = useState<PromSeries[]>([]);
   const [hiddenKeys, setHiddenKeys] = useState<Record<string, boolean>>({});
   const [metricNames, setMetricNames] = useState<string[]>([]);
+  const [metricFilter, setMetricFilter] = useState('');
   const [showBrowser, setShowBrowser] = useState(false);
   const [loading, setLoading] = useState(false);
   const [lastExecMs, setLastExecMs] = useState<number | null>(null);
@@ -223,12 +224,10 @@ export function MetricsPage() {
     if (!connId) return;
     apiRequest<{ data?: string[] }>(`/api/v1/obs/metrics/names?connection_id=${encodeURIComponent(connId)}`)
       .then((res) => {
-        const names = res.data ?? [];
-        const veldaFirst = [
-          ...names.filter((n) => n.startsWith('velda_')),
-          ...names.filter((n) => !n.startsWith('velda_')).slice(0, 30),
-        ];
-        setMetricNames(veldaFirst);
+        const names = (res.data ?? [])
+          .filter((n) => n.startsWith('velda_'))
+          .sort((a, b) => a.localeCompare(b));
+        setMetricNames(names);
       })
       .catch(() => setMetricNames([]));
   }, [connId]);
@@ -469,30 +468,56 @@ export function MetricsPage() {
               onClick={() => setShowBrowser((v) => !v)}
               className="text-[11px] font-medium text-[#3871DC] dark:text-[#5794F2] hover:underline cursor-pointer"
             >
-              {showBrowser ? 'Hide Metric Browser' : `Metric Browser (${metricNames.length})`}
+              {showBrowser ? 'Hide Velda Metrics' : `Velda Metrics (${metricNames.length})`}
             </button>
           )}
         </div>
 
-        {showBrowser && metricNames.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100 dark:border-[#242830] max-h-28 overflow-y-auto">
-            {metricNames.map((name) => (
-              <button
-                key={name}
-                type="button"
-                onClick={() => {
-                  const next = name.endsWith('_total') || name.endsWith('_sum') ? `rate(${name}[5m])` : name;
-                  setQuery(next);
-                  setHiddenKeys({});
-                  void runQuery(next);
-                }}
-                className="px-2 py-0.5 rounded bg-slate-100 dark:bg-[#141619] hover:bg-[#3871DC]/15 text-[11px] mono text-slate-700 dark:text-[#CCCCDC] cursor-pointer"
-              >
-                {name}
-              </button>
-            ))}
-          </div>
-        )}
+        {showBrowser && metricNames.length > 0 && (() => {
+          const needle = metricFilter.trim().toLowerCase();
+          const filtered = needle
+            ? metricNames.filter((n) => n.toLowerCase().includes(needle))
+            : metricNames;
+          return (
+            <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-[#242830]">
+              <div className="flex items-center justify-between gap-2">
+                <Input
+                  className="w-64 mono text-xs"
+                  value={metricFilter}
+                  onChange={(e) => setMetricFilter(e.target.value)}
+                  placeholder="Filter velda_* metrics…"
+                />
+                <span className="text-[11px] mono text-slate-400 dark:text-[#6E7687]">
+                  {filtered.length} / {metricNames.length} velda metrics
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
+                {filtered.map((name) => (
+                  <button
+                    key={name}
+                    type="button"
+                    onClick={() => {
+                      const next = name.endsWith('_bucket')
+                        ? `histogram_quantile(0.95, sum by (le) (rate(${name}[5m])))`
+                        : name.endsWith('_total') || name.endsWith('_sum') || name.endsWith('_count')
+                          ? `rate(${name}[5m])`
+                          : name;
+                      setQuery(next);
+                      setHiddenKeys({});
+                      void runQuery(next);
+                    }}
+                    className="px-2 py-0.5 rounded border border-transparent hover:border-[#3871DC]/40 bg-slate-100 dark:bg-[#141619] hover:bg-[#3871DC]/15 text-[11px] mono text-slate-700 dark:text-[#CCCCDC] cursor-pointer transition-colors"
+                  >
+                    {name}
+                  </button>
+                ))}
+                {filtered.length === 0 && (
+                  <span className="text-xs text-slate-400 dark:text-[#6E7687]">No matching Velda metrics.</span>
+                )}
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* KPI Strip */}
