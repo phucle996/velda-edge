@@ -87,27 +87,91 @@ function formatTimeAxis(tsSec: number): string {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 }
 
-function formatSeriesLabel(metric: Record<string, string>): { label: string; sublabel: string } {
-  const method = metric.method;
-  const route = metric.route || metric.path;
-  const status = metric.status;
-  if (method && route) {
-    return {
-      label: `${method} ${route}${status ? ` [${status}]` : ''}`,
-      sublabel: metric.exported_instance || metric.instance || metric.job || '',
-    };
+function computeNiceYAxis(minVal: number, maxVal: number, tickCount = 4): { minV: number; maxV: number; ticks: number[] } {
+  const minV = Math.min(0, minVal);
+  const rawSpan = maxVal - minV;
+  if (rawSpan <= 0) {
+    const step = 1;
+    const ticks = Array.from({ length: tickCount + 1 }, (_, i) => minV + i * step);
+    return { minV, maxV: minV + tickCount * step, ticks };
   }
-  const name = metric.__name__ || '';
-  const pairs = Object.entries(metric)
-    .filter(([k]) => k !== '__name__' && k !== 'cluster' && k !== 'service')
-    .map(([k, v]) => `${k}="${v}"`);
-  if (pairs.length > 0) {
-    return {
-      label: name ? `${name}{${pairs.join(', ')}}` : pairs.join(', '),
-      sublabel: metric.service || metric.job || '',
-    };
+  const roughStep = rawSpan / tickCount;
+  const pow10 = Math.pow(10, Math.floor(Math.log10(roughStep)));
+  const frac = roughStep / pow10;
+  const niceFrac = frac <= 1 ? 1 : frac <= 2 ? 2 : frac <= 2.5 ? 2.5 : frac <= 5 ? 5 : 10;
+  const step = niceFrac * pow10;
+  const niceMax = Math.ceil((maxVal * 1.04) / step) * step;
+  const steps = Math.max(2, Math.round((niceMax - minV) / step));
+  const ticks = Array.from({ length: steps + 1 }, (_, i) => Number((minV + i * step).toPrecision(12)));
+  return { minV, maxV: minV + steps * step, ticks };
+}
+
+function buildSeriesLabels(series: PromSeries[]): { label: string; sublabel: string }[] {
+  const keyValues = new Map<string, Set<string>>();
+  for (const s of series) {
+    for (const [k, v] of Object.entries(s.metric)) {
+      if (k === '__name__') continue;
+      let set = keyValues.get(k);
+      if (!set) {
+        set = new Set();
+        keyValues.set(k, set);
+      }
+      set.add(v);
+    }
   }
-  return { label: name || 'value', sublabel: '' };
+
+  const varyingKeys = new Set<string>();
+  for (const [k, set] of keyValues.entries()) {
+    if (set.size > 1) varyingKeys.add(k);
+  }
+
+  const infraKeys = new Set(['__name__', 'cluster', 'service', 'job', 'instance', 'exported_instance']);
+
+  return series.map((s) => {
+    const m = s.metric;
+    const name = m.__name__ || '';
+    const method = m.method;
+    const route = m.route || m.path;
+    const status = m.status;
+    if (method && route) {
+      return {
+        label: `${method} ${route}${status ? ` [${status}]` : ''}`,
+        sublabel: m.exported_instance || m.instance || m.job || '',
+      };
+    }
+
+    const diffPairs = Object.entries(m)
+      .filter(([k]) => varyingKeys.has(k))
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${k}="${v}"`);
+
+    if (diffPairs.length > 0) {
+      return {
+        label: diffPairs.join(', '),
+        sublabel: [name, m.exported_instance || m.service || m.job].filter(Boolean).join(' · '),
+      };
+    }
+
+    const domainPairs = Object.entries(m)
+      .filter(([k]) => !infraKeys.has(k))
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${k}="${v}"`);
+
+    if (domainPairs.length > 0) {
+      return {
+        label: name ? `${name}{${domainPairs.join(', ')}}` : domainPairs.join(', '),
+        sublabel: m.exported_instance || m.instance || m.job || '',
+      };
+    }
+
+    const fallback = Object.entries(m)
+      .filter(([k]) => k !== '__name__')
+      .map(([k, v]) => `${k}="${v}"`);
+    return {
+      label: name || (fallback.length ? fallback.join(', ') : 'value'),
+      sublabel: m.exported_instance || m.instance || m.job || '',
+    };
+  });
 }
 
 export function MetricsPage() {
@@ -125,7 +189,22 @@ export function MetricsPage() {
   const [loading, setLoading] = useState(false);
   const [lastExecMs, setLastExecMs] = useState<number | null>(null);
   const [hoverXRatio, setHoverXRatio] = useState<number | null>(null);
+  const [chartWidth, setChartWidth] = useState(960);
+  const chartBoxRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
+
+  useEffect(() => {
+    const el = chartBoxRef.current;
+    if (!el) return;
+    const sync = () => {
+      const next = Math.max(360, Math.floor(el.clientWidth));
+      setChartWidth((prev) => (prev === next ? prev : next));
+    };
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [viewMode, rawSeries.length]);
 
   useEffect(() => {
     apiRequest<ListResponse<ObsConnection>>('/api/v1/obs/connections?signal=metrics')
@@ -200,6 +279,7 @@ export function MetricsPage() {
   }, [connId, refreshSec, runQuery]);
 
   const parsed: ParsedSeries[] = useMemo(() => {
+    const labels = buildSeriesLabels(rawSeries);
     return rawSeries.map((s, idx) => {
       const points = s.values
         .map(([t, v]) => ({ t, v: Number(v) }))
@@ -209,7 +289,7 @@ export function MetricsPage() {
       const max = vals.length ? Math.max(...vals) : 0;
       const avg = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
       const last = vals.length ? vals[vals.length - 1] : 0;
-      const { label, sublabel } = formatSeriesLabel(s.metric);
+      const { label, sublabel } = labels[idx];
       return {
         key: JSON.stringify(s.metric) || String(idx),
         label,
@@ -246,10 +326,10 @@ export function MetricsPage() {
     if (allPts.length === 0) return null;
     const minT = Math.min(...allPts.map((p) => p.t));
     const maxT = Math.max(...allPts.map((p) => p.t));
-    const minV = Math.min(0, ...allPts.map((p) => p.v));
+    const rawMin = Math.min(...allPts.map((p) => p.v));
     const rawMax = Math.max(...allPts.map((p) => p.v));
-    const maxV = rawMax <= minV ? minV + 1 : rawMax * 1.12;
-    return { minT, maxT: maxT > minT ? maxT : minT + 1, minV, maxV };
+    const yAxis = computeNiceYAxis(rawMin, rawMax, 4);
+    return { minT, maxT: maxT > minT ? maxT : minT + 1, minV: yAxis.minV, maxV: yAxis.maxV, yTicks: yAxis.ticks };
   }, [visibleSeries]);
 
   const hoverSnapshot = useMemo(() => {
@@ -272,14 +352,18 @@ export function MetricsPage() {
     return { t: rows[0]?.t ?? targetT, rows };
   }, [hoverXRatio, chartBounds, visibleSeries]);
 
-  const W = 960;
-  const H = 290;
+  const W = chartWidth;
+  const H = 288;
   const PAD_L = 56;
-  const PAD_R = 18;
+  const PAD_R = 20;
   const PAD_T = 18;
   const PAD_B = 30;
-  const plotW = W - PAD_L - PAD_R;
+  const plotW = Math.max(100, W - PAD_L - PAD_R);
   const plotH = H - PAD_T - PAD_B;
+  const xTickFractions = useMemo(() => {
+    const count = W >= 1100 ? 6 : W >= 720 ? 5 : 4;
+    return Array.from({ length: count + 1 }, (_, i) => i / count);
+  }, [W]);
 
   const mapX = (t: number) =>
     chartBounds ? PAD_L + ((t - chartBounds.minT) / (chartBounds.maxT - chartBounds.minT)) * plotW : PAD_L;
@@ -501,15 +585,20 @@ export function MetricsPage() {
           />
         ) : viewMode === 'graph' ? (
           <div className="space-y-4">
-            <div className="relative">
+            <div
+              ref={chartBoxRef}
+              className="relative w-full overflow-hidden rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/70 dark:bg-[#111217]"
+            >
               <svg
                 ref={svgRef}
+                width={W}
+                height={H}
                 viewBox={`0 0 ${W} ${H}`}
-                className="w-full h-72 rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/70 dark:bg-[#111217] select-none"
+                className="block w-full h-72 select-none"
                 onMouseMove={(e) => {
                   const rect = svgRef.current?.getBoundingClientRect();
-                  if (!rect) return;
-                  const svgX = ((e.clientX - rect.left) / rect.width) * W;
+                  if (!rect || rect.width <= 0) return;
+                  const svgX = e.clientX - rect.left;
                   const ratio = (svgX - PAD_L) / plotW;
                   if (ratio >= 0 && ratio <= 1) setHoverXRatio(ratio);
                   else setHoverXRatio(null);
@@ -526,25 +615,24 @@ export function MetricsPage() {
                 </defs>
 
                 {/* Horizontal Grid + Y Axis Labels */}
-                {[0, 0.25, 0.5, 0.75, 1].map((f) => {
-                  const y = PAD_T + plotH * f;
-                  const val = chartBounds.maxV - (chartBounds.maxV - chartBounds.minV) * f;
+                {chartBounds.yTicks.map((val, idx) => {
+                  const y = mapY(val);
                   return (
-                    <g key={f}>
+                    <g key={val}>
                       <line
                         x1={PAD_L}
                         x2={W - PAD_R}
                         y1={y}
                         y2={y}
                         stroke="currentColor"
-                        strokeOpacity={0.1}
-                        strokeDasharray={f === 1 ? undefined : '3 3'}
+                        strokeOpacity={idx === 0 ? 0.16 : 0.09}
+                        strokeDasharray={idx === 0 ? undefined : '3 3'}
                       />
                       <text
-                        x={PAD_L - 8}
+                        x={PAD_L - 10}
                         y={y + 3.5}
                         textAnchor="end"
-                        className="fill-slate-400 dark:fill-[#6E7687] text-[10px] mono"
+                        className="fill-slate-400 dark:fill-[#6E7687] text-[10.5px] mono"
                       >
                         {formatNum(val)}
                       </text>
@@ -553,7 +641,7 @@ export function MetricsPage() {
                 })}
 
                 {/* X Axis Timestamps */}
-                {[0, 0.25, 0.5, 0.75, 1].map((f) => {
+                {xTickFractions.map((f) => {
                   const x = PAD_L + plotW * f;
                   const ts = chartBounds.minT + (chartBounds.maxT - chartBounds.minT) * f;
                   return (
@@ -570,7 +658,7 @@ export function MetricsPage() {
                         x={x}
                         y={H - 8}
                         textAnchor={f === 0 ? 'start' : f === 1 ? 'end' : 'middle'}
-                        className="fill-slate-400 dark:fill-[#6E7687] text-[10px] mono"
+                        className="fill-slate-400 dark:fill-[#6E7687] text-[10.5px] mono"
                       >
                         {formatTimeAxis(ts)}
                       </text>
@@ -615,7 +703,7 @@ export function MetricsPage() {
                       y1={PAD_T}
                       y2={PAD_T + plotH}
                       stroke="#5794F2"
-                      strokeOpacity={0.65}
+                      strokeOpacity={0.7}
                       strokeDasharray="3 3"
                     />
                     {hoverSnapshot.rows.map((r) => (
@@ -634,31 +722,36 @@ export function MetricsPage() {
               </svg>
 
               {/* Floating Grafana Tooltip */}
-              {hoverSnapshot && hoverXRatio !== null && (
-                <div
-                  style={{
-                    left: hoverXRatio > 0.62 ? undefined : `${Math.min(72, hoverXRatio * 100 + 3)}%`,
-                    right: hoverXRatio > 0.62 ? `${Math.min(72, (1 - hoverXRatio) * 100 + 3)}%` : undefined,
-                  }}
-                  className="pointer-events-none absolute top-3 z-20 w-72 rounded-md border border-[#30363D] bg-[#141619]/95 p-2.5 text-[11px] text-[#E6E9F0] shadow-xl backdrop-blur-xs"
-                >
-                  <div className="flex items-center gap-1.5 pb-1.5 mb-1.5 border-b border-[#2C3235] mono text-[#8E95A5]">
-                    <Clock className="w-3 h-3" />
-                    {formatTimeAxis(hoverSnapshot.t)}
+              {hoverSnapshot && hoverXRatio !== null && (() => {
+                const crosshairX = PAD_L + hoverXRatio * plotW;
+                const flipLeft = crosshairX > W * 0.62;
+                return (
+                  <div
+                    style={
+                      flipLeft
+                        ? { right: `${Math.max(12, W - crosshairX + 14)}px` }
+                        : { left: `${Math.min(W - 260, crosshairX + 14)}px` }
+                    }
+                    className="pointer-events-none absolute top-3 z-20 min-w-[240px] max-w-[380px] rounded-md border border-[#30363D] bg-[#141619]/95 p-2.5 text-[11px] text-[#E6E9F0] shadow-xl backdrop-blur-xs"
+                  >
+                    <div className="flex items-center gap-1.5 pb-1.5 mb-1.5 border-b border-[#2C3235] mono text-[#8E95A5]">
+                      <Clock className="w-3 h-3" />
+                      {formatTimeAxis(hoverSnapshot.t)}
+                    </div>
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                      {hoverSnapshot.rows.map((r) => (
+                        <div key={r.key} className="flex items-center justify-between gap-4">
+                          <span className="flex items-center gap-1.5 min-w-0">
+                            <span className="w-2.5 h-2 rounded-xs shrink-0" style={{ backgroundColor: r.color }} />
+                            <span className="truncate mono text-[#D8DEE9]">{r.label}</span>
+                          </span>
+                          <span className="mono font-semibold text-[#F0F2F5] shrink-0">{formatNum(r.v)}</span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                  <div className="space-y-1 max-h-44 overflow-y-auto">
-                    {hoverSnapshot.rows.map((r) => (
-                      <div key={r.key} className="flex items-center justify-between gap-2">
-                        <span className="flex items-center gap-1.5 min-w-0 truncate">
-                          <span className="w-2 h-2 rounded-xs shrink-0" style={{ backgroundColor: r.color }} />
-                          <span className="truncate mono">{r.label}</span>
-                        </span>
-                        <span className="mono font-semibold text-[#F0F2F5] shrink-0">{formatNum(r.v)}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
+                );
+              })()}
             </div>
 
             {/* Interactive Grafana Table Legend */}
