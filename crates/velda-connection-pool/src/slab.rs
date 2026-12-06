@@ -1,25 +1,26 @@
-use std::alloc::{Layout, alloc_zeroed, dealloc, handle_alloc_error, realloc};
 use std::marker::PhantomData;
 use std::mem::{align_of, size_of};
 use std::ptr::NonNull;
 
-pub(crate) const PAGE_SIZE: usize = 4096;
+use velda_core::memory::{ContiguousRegion, OwnerId, PAGE_SIZE, alloc_contiguous_or_dedicated};
 
 pub(crate) struct PageAlignedSlab<T> {
+    region: ContiguousRegion,
     ptr: NonNull<u8>,
+    owner: OwnerId,
     pages: usize,
     cap: usize,
     len: usize,
     _marker: PhantomData<T>,
 }
 
-// SAFETY: `PageAlignedSlab<T>` uniquely owns its heap allocation and contained `T` values.
+// SAFETY: `PageAlignedSlab<T>` uniquely owns its backing `ContiguousRegion` and contained `T` values.
 unsafe impl<T: Send> Send for PageAlignedSlab<T> {}
 // SAFETY: Shared references only expose `&[T]`, which is `Sync` whenever `T: Sync`.
 unsafe impl<T: Sync> Sync for PageAlignedSlab<T> {}
 
 impl<T> PageAlignedSlab<T> {
-    pub fn with_pages(min_pages: usize) -> Self {
+    pub fn with_pages_and_owner(min_pages: usize, owner: OwnerId) -> Self {
         assert!(
             size_of::<T>() > 0,
             "Zero-sized types are not supported in PageAlignedSlab"
@@ -29,20 +30,21 @@ impl<T> PageAlignedSlab<T> {
             "Element alignment cannot exceed PAGE_SIZE"
         );
 
-        let pages = min_pages.max(1);
+        let min_pages_for_one = size_of::<T>().div_ceil(PAGE_SIZE).max(1);
+        let pages = min_pages.max(min_pages_for_one);
         let byte_size = pages
             .checked_mul(PAGE_SIZE)
             .expect("PageAlignedSlab byte size overflow");
-        let layout =
-            Layout::from_size_align(byte_size, PAGE_SIZE).expect("Invalid PageAlignedSlab layout");
-
-        // SAFETY: `byte_size >= PAGE_SIZE > 0` and `PAGE_SIZE` is a valid power-of-two alignment.
-        let raw = unsafe { alloc_zeroed(layout) };
-        let ptr = NonNull::new(raw).unwrap_or_else(|| handle_alloc_error(layout));
+        let mut region = alloc_contiguous_or_dedicated(owner, pages);
+        region.as_mut_slice()[..byte_size].fill(0);
+        let ptr =
+            NonNull::new(region.as_mut_ptr()).expect("MemoryArena ContiguousRegion returned null");
         let cap = byte_size / size_of::<T>();
 
         Self {
+            region,
             ptr,
+            owner,
             pages,
             cap,
             len: 0,
@@ -136,10 +138,6 @@ impl<T> PageAlignedSlab<T> {
     #[cold]
     #[inline(never)]
     fn grow_pages(&mut self) {
-        let old_bytes = self.pages * PAGE_SIZE;
-        let old_layout = Layout::from_size_align(old_bytes, PAGE_SIZE)
-            .expect("Invalid old PageAlignedSlab layout");
-
         let new_pages = self
             .pages
             .checked_mul(2)
@@ -147,12 +145,24 @@ impl<T> PageAlignedSlab<T> {
         let new_bytes = new_pages
             .checked_mul(PAGE_SIZE)
             .expect("PageAlignedSlab byte size overflow");
-        let new_layout = Layout::from_size_align(new_bytes, PAGE_SIZE)
-            .expect("Invalid new PageAlignedSlab layout");
 
-        // SAFETY: `ptr` was allocated with `old_layout` and `new_bytes > 0` matches `new_layout`.
-        let new_raw = unsafe { realloc(self.ptr.as_ptr(), old_layout, new_bytes) };
-        self.ptr = NonNull::new(new_raw).unwrap_or_else(|| handle_alloc_error(new_layout));
+        let mut new_region = alloc_contiguous_or_dedicated(self.owner, new_pages);
+        let new_ptr = NonNull::new(new_region.as_mut_ptr())
+            .expect("MemoryArena ContiguousRegion returned null");
+
+        if self.len > 0 {
+            // SAFETY: `self.ptr` and `new_ptr` are non-overlapping page-aligned regions holding `self.len` initialized `T`s.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    self.ptr.as_ptr() as *const T,
+                    new_ptr.as_ptr() as *mut T,
+                    self.len,
+                );
+            }
+        }
+
+        self.region = new_region;
+        self.ptr = new_ptr;
         self.pages = new_pages;
         self.cap = new_bytes / size_of::<T>();
     }
@@ -161,90 +171,13 @@ impl<T> PageAlignedSlab<T> {
 impl<T> Drop for PageAlignedSlab<T> {
     fn drop(&mut self) {
         self.clear();
-        let bytes = self.pages * PAGE_SIZE;
-        let layout =
-            Layout::from_size_align(bytes, PAGE_SIZE).expect("Invalid PageAlignedSlab drop layout");
-        // SAFETY: All elements were dropped in `clear()` and `ptr` was allocated with `layout`.
-        unsafe {
-            dealloc(self.ptr.as_ptr(), layout);
-        }
-    }
-}
-
-pub(crate) struct FixedPageSlab<T> {
-    ptr: NonNull<u8>,
-    pages: usize,
-    cap: usize,
-    _marker: PhantomData<T>,
-}
-
-// SAFETY: `FixedPageSlab<T>` uniquely owns its fixed page allocation and contained `T` values.
-unsafe impl<T: Send> Send for FixedPageSlab<T> {}
-// SAFETY: Shared references only expose `&[T]`, which is `Sync` whenever `T: Sync`.
-unsafe impl<T: Sync> Sync for FixedPageSlab<T> {}
-
-impl<T> FixedPageSlab<T> {
-    pub fn with_capacity(min_slots: usize) -> Self {
-        assert!(
-            size_of::<T>() > 0,
-            "Zero-sized types are not supported in FixedPageSlab"
-        );
-        assert!(
-            align_of::<T>() <= PAGE_SIZE,
-            "Element alignment cannot exceed PAGE_SIZE"
-        );
-
-        let min_bytes = min_slots
-            .max(1)
-            .checked_mul(size_of::<T>())
-            .expect("FixedPageSlab byte size overflow");
-        let pages = min_bytes.div_ceil(PAGE_SIZE).max(1);
-        let byte_size = pages * PAGE_SIZE;
-        let layout =
-            Layout::from_size_align(byte_size, PAGE_SIZE).expect("Invalid FixedPageSlab layout");
-
-        // SAFETY: `byte_size >= PAGE_SIZE > 0` and `PAGE_SIZE` is a valid power-of-two alignment.
-        let raw = unsafe { alloc_zeroed(layout) };
-        let ptr = NonNull::new(raw).unwrap_or_else(|| handle_alloc_error(layout));
-        let cap = byte_size / size_of::<T>();
-
-        Self {
-            ptr,
-            pages,
-            cap,
-            _marker: PhantomData,
-        }
-    }
-
-    #[inline]
-    pub fn as_slice(&self) -> &[T] {
-        // SAFETY: `ptr` is aligned to `PAGE_SIZE >= align_of::<T>()` and holds `cap` zero-initialized slots.
-        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr() as *const T, self.cap) }
-    }
-}
-
-impl<T> Drop for FixedPageSlab<T> {
-    fn drop(&mut self) {
-        let base = self.ptr.as_ptr() as *mut T;
-        for i in 0..self.cap {
-            // SAFETY: Each slot `0..cap` is valid and uniquely owned on Drop.
-            unsafe {
-                std::ptr::drop_in_place(base.add(i));
-            }
-        }
-        let bytes = self.pages * PAGE_SIZE;
-        let layout =
-            Layout::from_size_align(bytes, PAGE_SIZE).expect("Invalid FixedPageSlab drop layout");
-        // SAFETY: `ptr` was allocated with `alloc_zeroed` using the exact same `layout`.
-        unsafe {
-            dealloc(self.ptr.as_ptr(), layout);
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use velda_core::memory::register_global_owner;
 
     #[test]
     fn slab_growth_and_alignment() {
@@ -252,7 +185,8 @@ mod tests {
         #[derive(Debug, PartialEq)]
         struct Elem([u64; 8]);
 
-        let mut slab = PageAlignedSlab::<Elem>::with_pages(1);
+        let owner = register_global_owner("conn_pool:test");
+        let mut slab = PageAlignedSlab::<Elem>::with_pages_and_owner(1, owner);
         assert_eq!(slab.page_count(), 1);
         assert_eq!(slab.byte_len(), 4096);
         assert_eq!(slab.capacity(), 64);

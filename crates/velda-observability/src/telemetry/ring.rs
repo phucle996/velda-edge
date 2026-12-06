@@ -2,8 +2,10 @@ use std::cell::UnsafeCell;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use velda_core::buffer::slab::ContiguousArena;
 use velda_core::lut::InternalStatus;
+use velda_core::memory::{
+    ContiguousRegion, PAGE_SIZE, alloc_contiguous_or_dedicated, register_global_owner,
+};
 
 use super::record::{BATCH_FLAG_HAS_ERRORS, TelemetryBatchSummary, TelemetryRecord};
 
@@ -30,7 +32,7 @@ struct ConsumerLine {
 }
 
 #[repr(C, align(64))]
-struct ArenaSlot(ContiguousArena);
+struct ArenaSlot(ContiguousRegion);
 
 #[repr(C, align(64))]
 pub(crate) struct SpscTelemetryRing {
@@ -54,10 +56,13 @@ impl SpscTelemetryRing {
         let cap = capacity.max(64).next_power_of_two();
         let mask = cap - 1;
         let total_bytes = cap * std::mem::size_of::<TelemetryRecord>();
-        let arena = ContiguousArena::new(total_bytes);
-        let base_ptr = arena.as_mut_ptr() as *mut UnsafeCell<TelemetryRecord>;
+        let num_pages = total_bytes.div_ceil(PAGE_SIZE);
+        let owner = register_global_owner("telemetry_ring");
+        let mut region = alloc_contiguous_or_dedicated(owner, num_pages);
+        region.as_mut_slice()[..total_bytes].fill(0);
+        let base_ptr = region.as_mut_ptr() as *mut UnsafeCell<TelemetryRecord>;
         debug_assert!((base_ptr as usize) & 63 == 0);
-        let base = NonNull::new(base_ptr).expect("ring ContiguousArena returned null");
+        let base = NonNull::new(base_ptr).expect("ring ContiguousRegion returned null");
 
         Self {
             geo: RingGeometry {
@@ -74,7 +79,7 @@ impl SpscTelemetryRing {
                 tail: AtomicUsize::new(0),
                 cached_head: AtomicUsize::new(0),
             },
-            arena: ArenaSlot(arena),
+            arena: ArenaSlot(region),
         }
     }
 

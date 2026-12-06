@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::Instant;
 
 use velda_connection_pool::{PoolConfig, PoolManager};
+use velda_core::clock::coarse_millis;
 use velda_rdma::{
     RdmaChannel, RdmaConfig, RdmaConnector, RdmaError, RdmaSlabArena, RdmaSlabClass,
     RdmaSlabConfig, RdmaSlabLease,
@@ -29,7 +29,10 @@ impl std::fmt::Debug for RdmaUpstream {
 
 impl RdmaUpstream {
     pub fn new(inner: EdgeUpstream, config: RdmaConfig, pool_config: PoolConfig) -> Self {
-        let pool = Arc::new(PoolManager::with_config(pool_config));
+        let pool = Arc::new(PoolManager::with_config_and_owner(
+            pool_config,
+            velda_core::memory::register_global_owner("conn_pool:rdma"),
+        ));
         let arena = Arc::new(
             RdmaSlabArena::new_auto(&config, RdmaSlabConfig::default()).unwrap_or_else(|e| {
                 if config.force_mock || cfg!(test) {
@@ -71,7 +74,7 @@ impl RdmaUpstream {
         let idle_timeout = self.inner.timeouts().idle;
         let arena_pd = self.arena.pd();
 
-        let (channel, endpoint, created_at, is_reused) = self
+        let (channel, endpoint, created_at_ms, is_reused) = self
             .inner
             .execute(move |endpoint| {
                 let pool = Arc::clone(&pool);
@@ -79,7 +82,7 @@ impl RdmaUpstream {
                 let arena_pd = arena_pd.clone();
                 async move {
                     if let Some(res) = pool.acquire_with_lifetime(&endpoint, idle_timeout, None) {
-                        return Ok::<_, String>((res.channel, endpoint, res.created_at, true));
+                        return Ok::<_, String>((res.channel, endpoint, res.created_at_ms, true));
                     }
 
                     let fresh_channel =
@@ -87,7 +90,7 @@ impl RdmaUpstream {
                             .await
                             .map_err(|e| e.to_string())?;
 
-                    Ok::<_, String>((fresh_channel, endpoint, Instant::now(), false))
+                    Ok::<_, String>((fresh_channel, endpoint, coarse_millis(), false))
                 }
             })
             .await
@@ -99,7 +102,7 @@ impl RdmaUpstream {
             pool: Arc::clone(&self.pool),
             reusable: AtomicBool::new(true),
             is_reused,
-            created_at,
+            created_at_ms,
         })
     }
 
@@ -146,16 +149,26 @@ impl RdmaUpstream {
             )
             .await
             {
+                let now_ms = coarse_millis();
                 self.pool.release_to_lane(
                     &endpoint,
                     lane,
                     RdmaClientResource {
                         channel,
-                        created_at: Instant::now(),
-                        last_used_at: Instant::now(),
+                        created_at_ms: now_ms,
+                        last_used_at_ms: now_ms,
                     },
                 );
             }
         }
+    }
+
+    pub fn reclaim_lane(&self, lane: usize) {
+        let _ = self
+            .pool
+            .evict_expired_lane(lane, self.inner.timeouts().idle);
+        let _ = self
+            .pool
+            .prune_empty_lane(lane, std::time::Duration::from_secs(60));
     }
 }

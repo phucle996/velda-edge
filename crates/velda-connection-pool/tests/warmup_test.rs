@@ -1,27 +1,29 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use velda_connection_pool::{
     CompactPoolKey, MultiplexedPool, PoolManager, PoolableResource, current_thread_lane,
     set_current_thread_lane,
 };
+use velda_core::clock::coarse_millis;
 
 #[derive(Debug)]
 struct MockConnection {
     _peer: (u128, u16),
-    created_at: Instant,
-    last_used: Instant,
+    created_at_ms: u64,
+    last_used_ms: u64,
     healthy: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
 }
 
 impl MockConnection {
     fn new(peer: (u128, u16)) -> Self {
+        let now = coarse_millis();
         Self {
             _peer: peer,
-            created_at: Instant::now(),
-            last_used: Instant::now(),
+            created_at_ms: now,
+            last_used_ms: now,
             healthy: Arc::new(AtomicBool::new(true)),
             closed: Arc::new(AtomicBool::new(false)),
         }
@@ -33,20 +35,20 @@ impl PoolableResource for MockConnection {
         self.healthy.load(Ordering::Acquire) && !self.closed.load(Ordering::Acquire)
     }
 
-    fn created_at(&self) -> Instant {
-        self.created_at
+    fn created_at_ms(&self) -> u64 {
+        self.created_at_ms
     }
 
-    fn last_used_at(&self) -> Instant {
-        self.last_used
+    fn last_used_at_ms(&self) -> u64 {
+        self.last_used_ms
     }
 
     fn touch(&mut self) {
-        self.last_used = Instant::now();
+        self.last_used_ms = coarse_millis();
     }
 
-    fn touch_at(&mut self, now: Instant) {
-        self.last_used = now;
+    fn touch_at_ms(&mut self, now_ms: u64) {
+        self.last_used_ms = now_ms;
     }
 
     fn close(&mut self) {
@@ -94,7 +96,7 @@ fn multiplexed_lane_warmup() {
         MultiplexedPool::<(u128, u16), MockConnection>::new().with_max_connections_per_key(2);
     let addr = (velda_core::lut::ip::v4_to_u128(0x7f000001), 9090u16.to_be());
     let worker_lane = 2;
-    let max_streams = 100;
+    let max_streams = velda_connection_pool::MAX_STREAMS_PER_CONN;
 
     assert_eq!(pool.connection_count_for_lane(&addr, worker_lane), 0);
     assert!(!pool.has_headroom_for_lane(&addr, worker_lane, max_streams));
@@ -105,7 +107,7 @@ fn multiplexed_lane_warmup() {
 
     set_current_thread_lane(worker_lane);
     let mut leases = Vec::new();
-    for _ in 0..75 {
+    for _ in 0..48 {
         let lease = pool.acquire_stream(&addr, Duration::from_secs(30)).unwrap();
         leases.push(lease);
     }
@@ -115,6 +117,14 @@ fn multiplexed_lane_warmup() {
     pool.register_warmed_to_lane(addr, worker_lane, MockConnection::new(addr), max_streams);
     assert_eq!(pool.connection_count_for_lane(&addr, worker_lane), 2);
     assert!(pool.has_headroom_for_lane(&addr, worker_lane, max_streams));
+
+    for _ in 0..16 {
+        let lease = pool.acquire_stream(&addr, Duration::from_secs(30)).unwrap();
+        leases.push(lease);
+    }
+    let overflow_lease = pool.acquire_stream(&addr, Duration::from_secs(30)).unwrap();
+    assert_eq!(overflow_lease.conn_idx(), 1);
+    leases.push(overflow_lease);
 
     drop(leases);
 }

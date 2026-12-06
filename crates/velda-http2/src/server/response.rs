@@ -5,7 +5,7 @@ use bytes::Bytes;
 use http::StatusCode;
 use http::header::HeaderValue;
 use tokio::sync::{Notify, mpsc};
-use velda_core::buffer::header::{HeaderWorkspace, X_REQUEST_ID};
+use velda_core::memory::header::{HeaderWorkspace, X_REQUEST_ID};
 use velda_core::{Body, L7Response};
 
 use super::connection::ServerCmd;
@@ -33,7 +33,7 @@ impl Http2Responder {
                 && (mask & crate::headers::H2_BIT_X_REQUEST_ID) == 0
             {
                 headers.push_prehashed_bypass(
-                    velda_core::buffer::header::header_key(b"x-request-id"),
+                    velda_core::memory::header::header_key(b"x-request-id"),
                     X_REQUEST_ID,
                     req_id.clone(),
                 );

@@ -90,7 +90,7 @@ fn bench_100_percent_cache_miss_storm() {
     );
     println!("| **Reuse Efficiency** | **0.0% (Cold Start)** | 0 handshakes saved (100% Miss) |");
     println!(
-        "| **Active Containers** | {} | Verified in HotPool |",
+        "| **Active Containers** | {} | Verified in CorePool |",
         pool.total_pool_containers()
     );
 

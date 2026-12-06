@@ -1,9 +1,11 @@
-use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use velda_core::buffer::slab::{ArenaBackingKind, HUGE_PAGE_SIZE};
+use velda_core::memory::{
+    ArenaBackingKind, ContiguousRegion, PAGE_SIZE, alloc_contiguous_or_dedicated,
+    register_global_owner,
+};
 
 use crate::config::XdpConfig;
 use crate::error::{Result, XdpError};
@@ -11,22 +13,9 @@ use crate::error::{Result, XdpError};
 const BITS_PER_ATOMIC_WORD: usize = 64;
 
 #[derive(Debug)]
-enum UmemBacking {
-    #[cfg(target_os = "linux")]
-    MmapHuge {
-        len: usize,
-    },
-    #[cfg(target_os = "linux")]
-    MmapStandard {
-        len: usize,
-    },
-    Heap(Layout),
-}
-
-#[derive(Debug)]
 struct XdpSlabArenaInner {
+    _region: ContiguousRegion,
     base_ptr: *mut u8,
-    backing: UmemBacking,
     frame_size: usize,
     frame_count: u32,
     headroom: usize,
@@ -36,36 +25,12 @@ struct XdpSlabArenaInner {
     used: AtomicUsize,
 }
 
-// SAFETY: `base_ptr` owns a dedicated allocation whose disjoint per-frame slices are synchronized
+// SAFETY: `base_ptr` points into `_region` whose disjoint per-frame slices are synchronized
 // via the atomic bitmask in `masks`.
 unsafe impl Send for XdpSlabArenaInner {}
 // SAFETY: Concurrent access to distinct frames is synchronized via `masks`; `base_ptr` is immutable
 // until `Drop` runs when the final `Arc` reference is released.
 unsafe impl Sync for XdpSlabArenaInner {}
-
-impl Drop for XdpSlabArenaInner {
-    fn drop(&mut self) {
-        if self.base_ptr.is_null() {
-            return;
-        }
-        match self.backing {
-            #[cfg(target_os = "linux")]
-            UmemBacking::MmapHuge { len } | UmemBacking::MmapStandard { len } => {
-                // SAFETY: `base_ptr` and `len` came directly from a successful `libc::mmap` call
-                // and no `XdpSlabLease` remains because `Arc<XdpSlabArenaInner>` reached refcount 0.
-                unsafe {
-                    libc::munmap(self.base_ptr as *mut libc::c_void, len);
-                }
-            }
-            UmemBacking::Heap(layout) => {
-                // SAFETY: `base_ptr` was allocated via `alloc_zeroed(layout)` and all leases have dropped.
-                unsafe {
-                    dealloc(self.base_ptr, layout);
-                }
-            }
-        }
-    }
-}
 
 #[derive(Clone, Debug)]
 pub struct XdpSlabArena {
@@ -225,84 +190,19 @@ impl XdpSlabArena {
             )));
         }
 
-        let mut allocated_ptr: *mut u8 = std::ptr::null_mut();
-        let mut allocated_backing: Option<UmemBacking> = None;
-
-        #[cfg(target_os = "linux")]
-        {
-            let huge_bytes = (total_bytes + HUGE_PAGE_SIZE - 1) & !(HUGE_PAGE_SIZE - 1);
-            const MAP_HUGE_2MB: libc::c_int = 21 << 26;
-            let mmap_flags =
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_HUGETLB | MAP_HUGE_2MB;
-            // SAFETY: Anonymous private mmap with valid length `huge_bytes > 0` and fd -1.
-            let ptr = unsafe {
-                libc::mmap(
-                    std::ptr::null_mut(),
-                    huge_bytes,
-                    libc::PROT_READ | libc::PROT_WRITE,
-                    mmap_flags,
-                    -1,
-                    0,
-                )
-            };
-
-            if ptr != libc::MAP_FAILED && !ptr.is_null() {
-                allocated_ptr = ptr as *mut u8;
-                allocated_backing = Some(UmemBacking::MmapHuge { len: huge_bytes });
-            } else {
-                let std_flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
-                // SAFETY: Anonymous private mmap with valid length `huge_bytes > 0` and fd -1.
-                let ptr = unsafe {
-                    libc::mmap(
-                        std::ptr::null_mut(),
-                        huge_bytes,
-                        libc::PROT_READ | libc::PROT_WRITE,
-                        std_flags,
-                        -1,
-                        0,
-                    )
-                };
-
-                if ptr != libc::MAP_FAILED && !ptr.is_null() {
-                    allocated_ptr = ptr as *mut u8;
-                    allocated_backing = Some(UmemBacking::MmapStandard { len: huge_bytes });
-                }
-            }
-        }
-
-        let (base_ptr, backing) = match (allocated_ptr.is_null(), allocated_backing) {
-            (false, Some(b)) => (allocated_ptr, b),
-            _ => {
-                let layout = Layout::from_size_align(total_bytes, 4096)
-                    .map_err(|e| XdpError::UmemAllocation(e.to_string()))?;
-                // SAFETY: `total_bytes > 0` and `4096` is a valid power-of-two alignment.
-                let raw_ptr = unsafe { alloc_zeroed(layout) };
-                if raw_ptr.is_null() {
-                    return Err(XdpError::UmemAllocation(format!(
-                        "Failed to allocate {total_bytes} bytes of contiguous page-aligned memory for UMEM"
-                    )));
-                }
-                (raw_ptr, UmemBacking::Heap(layout))
-            }
-        };
-
-        // QUIRK: Fault every 4KB page eagerly so kernel MMU maps physical frames before DMA/hot-path access.
-        let mut page_offset = 0;
-        while page_offset < total_bytes {
-            // SAFETY: `base_ptr` is uniquely owned and `page_offset < total_bytes` within the allocation.
-            unsafe {
-                std::ptr::write_volatile(base_ptr.add(page_offset), 0);
-            }
-            page_offset += 4096;
-        }
+        let num_pages = total_bytes.div_ceil(PAGE_SIZE);
+        let owner = register_global_owner("xdp_umem");
+        let mut region = alloc_contiguous_or_dedicated(owner, num_pages);
+        region.as_mut_slice()[..total_bytes].fill(0);
+        let base_ptr = region.as_mut_ptr();
 
         let num_words = (frame_count as usize).div_ceil(BITS_PER_ATOMIC_WORD);
         let masks: Vec<AtomicU64> = (0..num_words).map(|_| AtomicU64::new(0)).collect();
 
         Ok(Self {
             inner: Arc::new(XdpSlabArenaInner {
+                _region: region,
                 base_ptr,
-                backing,
                 frame_size,
                 frame_count,
                 headroom: config.headroom,
@@ -316,25 +216,19 @@ impl XdpSlabArena {
 
     #[inline(always)]
     pub fn backing_kind(&self) -> ArenaBackingKind {
-        match self.inner.backing {
-            #[cfg(target_os = "linux")]
-            UmemBacking::MmapHuge { .. } => ArenaBackingKind::HugePages,
-            #[cfg(target_os = "linux")]
-            UmemBacking::MmapStandard { .. } => ArenaBackingKind::ContiguousMmap,
-            UmemBacking::Heap(_) => ArenaBackingKind::Heap,
+        #[cfg(target_os = "linux")]
+        {
+            ArenaBackingKind::ContiguousMmap
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            ArenaBackingKind::Heap
         }
     }
 
     #[inline(always)]
     pub fn is_huge_pages(&self) -> bool {
-        #[cfg(target_os = "linux")]
-        {
-            matches!(self.inner.backing, UmemBacking::MmapHuge { .. })
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            false
-        }
+        false
     }
 
     pub fn lease(&self) -> Result<XdpSlabLease> {
@@ -349,7 +243,7 @@ impl XdpSlabArena {
 
         let mut scan_start = self.inner.hint.load(Ordering::Relaxed) % num_words;
         // SAFETY: `scan_start < num_words` so `words.as_ptr().add(scan_start)` is in-bounds.
-        velda_core::buffer::slab::prefetch_l2_range(
+        velda_core::memory::prefetch_l2_range(
             unsafe { words.as_ptr().add(scan_start) as *const u8 },
             std::mem::size_of_val(words).min(256),
         );
@@ -389,7 +283,7 @@ impl XdpSlabArena {
                                 + self.inner.frame_size
                                 - self.inner.header_workspace;
                             // SAFETY: `frame_idx < frame_count` and `header_workspace <= frame_size`.
-                            velda_core::buffer::slab::prefetch_l2_range(
+                            velda_core::memory::prefetch_l2_range(
                                 unsafe { self.inner.base_ptr.add(ws_offset) },
                                 self.inner.header_workspace,
                             );
@@ -451,14 +345,14 @@ impl XdpSlabArena {
         let frame_base = (frame_idx as usize) * self.inner.frame_size;
         if payload_len > 0 {
             // SAFETY: `frame_idx < frame_count` and `headroom + payload_len <= frame_size`.
-            velda_core::buffer::slab::prefetch_l3_range(
+            velda_core::memory::prefetch_l3_range(
                 unsafe { self.inner.base_ptr.add(frame_base + self.inner.headroom) },
                 payload_len,
             );
         }
         if self.inner.header_workspace > 0 {
             // SAFETY: `frame_idx < frame_count` and `header_workspace <= frame_size`.
-            velda_core::buffer::slab::prefetch_l2_range(
+            velda_core::memory::prefetch_l2_range(
                 unsafe {
                     self.inner
                         .base_ptr
@@ -628,7 +522,7 @@ impl XdpSlabLease {
             return;
         }
         let dst = self.payload_mut();
-        velda_core::buffer::slab::copy_non_temporal(&src[..len], dst);
+        velda_core::memory::copy_non_temporal(&src[..len], dst);
     }
 }
 

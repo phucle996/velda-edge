@@ -250,7 +250,7 @@ pub(crate) fn encode_head_with_req_id_bytes(
                 dst.put_slice(b"connection: close\r\n");
                 continue;
             }
-        } else if *name == velda_core::buffer::header::X_REQUEST_ID {
+        } else if *name == velda_core::memory::header::X_REQUEST_ID {
             has_req_id = true;
         }
         dst.put_slice(name.as_str().as_bytes());
@@ -336,7 +336,7 @@ pub(crate) fn encode_chunked_head_with_req_id_bytes(
                 continue;
             }
         }
-        if *name == velda_core::buffer::header::X_REQUEST_ID {
+        if *name == velda_core::memory::header::X_REQUEST_ID {
             has_req_id = true;
         }
         dst.put_slice(name.as_str().as_bytes());
@@ -578,7 +578,7 @@ mod tests {
 
         let mut headers = HeaderWorkspace::empty(4);
         headers.insert(
-            velda_core::buffer::header::X_REQUEST_ID,
+            velda_core::memory::header::X_REQUEST_ID,
             HeaderValue::from_static("existing-id"),
         );
         dst.clear();

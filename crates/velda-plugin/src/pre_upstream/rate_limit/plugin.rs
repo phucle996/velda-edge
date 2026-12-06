@@ -128,7 +128,7 @@ impl PreUpstreamPlugin for RateLimitPlugin {
             .insert_prehashed(&HDR_LIMIT, self.limit_header_val.clone());
         req.headers.insert_prehashed(
             &HDR_REMAINING,
-            velda_core::buffer::header::resolve_u64_header_value(min_remaining),
+            velda_core::memory::header::resolve_u64_header_value(min_remaining),
         );
         Action::Continue
     }

@@ -8,9 +8,7 @@ use crate::outcome::Http1Outcome;
 
 pub enum UpstreamHttp1Stream {
     Plain(tokio::net::TcpStream),
-    PlainCold(std::net::TcpStream),
     Tls(Box<TlsStream<tokio::net::TcpStream>>),
-    Detached,
 }
 
 impl UpstreamHttp1Stream {
@@ -18,34 +16,9 @@ impl UpstreamHttp1Stream {
         let mut buf = [0u8; 1];
         let res = match self {
             Self::Plain(s) => s.try_read(&mut buf),
-            Self::PlainCold(s) => s.peek(&mut buf),
             Self::Tls(s) => s.get_ref().0.try_read(&mut buf),
-            Self::Detached => return false,
         };
         matches!(res, Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock)
-    }
-
-    pub fn detach_for_cold(&mut self) {
-        if !matches!(self, Self::Plain(_)) {
-            return;
-        }
-        if let Self::Plain(tokio_stream) = std::mem::replace(self, Self::Detached)
-            && let Ok(std_stream) = tokio_stream.into_std()
-        {
-            *self = Self::PlainCold(std_stream);
-        }
-    }
-
-    pub fn attach_for_hot(&mut self) {
-        if !matches!(self, Self::PlainCold(_)) {
-            return;
-        }
-        if let Self::PlainCold(std_stream) = std::mem::replace(self, Self::Detached) {
-            let _ = std_stream.set_nonblocking(true);
-            if let Ok(tokio_stream) = tokio::net::TcpStream::from_std(std_stream) {
-                *self = Self::Plain(tokio_stream);
-            }
-        }
     }
 }
 
@@ -53,9 +26,7 @@ impl std::fmt::Debug for UpstreamHttp1Stream {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Plain(s) => f.debug_tuple("Plain").field(s).finish(),
-            Self::PlainCold(s) => f.debug_tuple("PlainCold").field(s).finish(),
             Self::Tls(_) => f.debug_tuple("Tls").finish(),
-            Self::Detached => f.write_str("Detached"),
         }
     }
 }
@@ -69,10 +40,6 @@ impl AsyncRead for UpstreamHttp1Stream {
         match self.get_mut() {
             Self::Plain(s) => Pin::new(s).poll_read(cx, buf),
             Self::Tls(s) => Pin::new(s.as_mut()).poll_read(cx, buf),
-            Self::PlainCold(_) | Self::Detached => Poll::Ready(Err(std::io::Error::new(
-                std::io::ErrorKind::NotConnected,
-                "stream not attached to tokio reactor",
-            ))),
         }
     }
 }
@@ -86,10 +53,6 @@ impl AsyncWrite for UpstreamHttp1Stream {
         match self.get_mut() {
             Self::Plain(s) => Pin::new(s).poll_write(cx, buf),
             Self::Tls(s) => Pin::new(s.as_mut()).poll_write(cx, buf),
-            Self::PlainCold(_) | Self::Detached => Poll::Ready(Err(std::io::Error::new(
-                std::io::ErrorKind::NotConnected,
-                "stream not attached to tokio reactor",
-            ))),
         }
     }
 
@@ -101,10 +64,6 @@ impl AsyncWrite for UpstreamHttp1Stream {
         match self.get_mut() {
             Self::Plain(s) => Pin::new(s).poll_write_vectored(cx, bufs),
             Self::Tls(s) => Pin::new(s.as_mut()).poll_write_vectored(cx, bufs),
-            Self::PlainCold(_) | Self::Detached => Poll::Ready(Err(std::io::Error::new(
-                std::io::ErrorKind::NotConnected,
-                "stream not attached to tokio reactor",
-            ))),
         }
     }
 
@@ -112,7 +71,6 @@ impl AsyncWrite for UpstreamHttp1Stream {
         match self {
             Self::Plain(s) => s.is_write_vectored(),
             Self::Tls(s) => s.is_write_vectored(),
-            Self::PlainCold(_) | Self::Detached => false,
         }
     }
 
@@ -120,10 +78,6 @@ impl AsyncWrite for UpstreamHttp1Stream {
         match self.get_mut() {
             Self::Plain(s) => Pin::new(s).poll_flush(cx),
             Self::Tls(s) => Pin::new(s.as_mut()).poll_flush(cx),
-            Self::PlainCold(_) | Self::Detached => Poll::Ready(Err(std::io::Error::new(
-                std::io::ErrorKind::NotConnected,
-                "stream not attached to tokio reactor",
-            ))),
         }
     }
 
@@ -131,10 +85,6 @@ impl AsyncWrite for UpstreamHttp1Stream {
         match self.get_mut() {
             Self::Plain(s) => Pin::new(s).poll_shutdown(cx),
             Self::Tls(s) => Pin::new(s.as_mut()).poll_shutdown(cx),
-            Self::PlainCold(_) | Self::Detached => Poll::Ready(Err(std::io::Error::new(
-                std::io::ErrorKind::NotConnected,
-                "stream not attached to tokio reactor",
-            ))),
         }
     }
 }

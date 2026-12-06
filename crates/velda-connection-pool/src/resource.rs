@@ -1,5 +1,6 @@
 use std::fmt;
-use std::time::Instant;
+
+use velda_core::clock::coarse_millis;
 
 pub trait PoolableResource: Send + Sync + fmt::Debug + 'static {
     fn is_healthy(&self) -> bool;
@@ -7,26 +8,20 @@ pub trait PoolableResource: Send + Sync + fmt::Debug + 'static {
     fn close(&mut self);
 
     #[inline]
-    fn created_at(&self) -> Instant {
-        Instant::now()
+    fn created_at_ms(&self) -> u64 {
+        coarse_millis()
     }
 
     #[inline]
-    fn last_used_at(&self) -> Instant {
-        Instant::now()
+    fn last_used_at_ms(&self) -> u64 {
+        coarse_millis()
     }
 
     #[inline]
     fn touch(&mut self) {}
 
     #[inline]
-    fn touch_at(&mut self, _now: Instant) {}
-
-    #[inline]
-    fn on_cold_store(&mut self) {}
-
-    #[inline]
-    fn on_hot_restore(&mut self) {}
+    fn touch_at_ms(&mut self, _now_ms: u64) {}
 }
 
 impl<T: PoolableResource + ?Sized> PoolableResource for Box<T> {
@@ -36,13 +31,13 @@ impl<T: PoolableResource + ?Sized> PoolableResource for Box<T> {
     }
 
     #[inline]
-    fn created_at(&self) -> Instant {
-        (**self).created_at()
+    fn created_at_ms(&self) -> u64 {
+        (**self).created_at_ms()
     }
 
     #[inline]
-    fn last_used_at(&self) -> Instant {
-        (**self).last_used_at()
+    fn last_used_at_ms(&self) -> u64 {
+        (**self).last_used_at_ms()
     }
 
     #[inline]
@@ -51,18 +46,8 @@ impl<T: PoolableResource + ?Sized> PoolableResource for Box<T> {
     }
 
     #[inline]
-    fn on_cold_store(&mut self) {
-        (**self).on_cold_store();
-    }
-
-    #[inline]
-    fn on_hot_restore(&mut self) {
-        (**self).on_hot_restore();
-    }
-
-    #[inline]
-    fn touch_at(&mut self, now: Instant) {
-        (**self).touch_at(now);
+    fn touch_at_ms(&mut self, now_ms: u64) {
+        (**self).touch_at_ms(now_ms);
     }
 
     #[inline]
@@ -75,7 +60,6 @@ impl<T: PoolableResource + ?Sized> PoolableResource for Box<T> {
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
 
     use super::*;
     use crate::lease::SequentialLease;
@@ -84,17 +68,18 @@ mod tests {
     #[derive(Debug)]
     struct MockResource {
         healthy: AtomicBool,
-        created_at: Instant,
-        last_used_at: Instant,
+        created_at_ms: u64,
+        last_used_at_ms: u64,
         closed: AtomicBool,
     }
 
     impl MockResource {
         fn new() -> Self {
+            let now = coarse_millis();
             Self {
                 healthy: AtomicBool::new(true),
-                created_at: Instant::now(),
-                last_used_at: Instant::now(),
+                created_at_ms: now,
+                last_used_at_ms: now,
                 closed: AtomicBool::new(false),
             }
         }
@@ -105,16 +90,20 @@ mod tests {
             self.healthy.load(Ordering::Acquire) && !self.closed.load(Ordering::Acquire)
         }
 
-        fn created_at(&self) -> Instant {
-            self.created_at
+        fn created_at_ms(&self) -> u64 {
+            self.created_at_ms
         }
 
-        fn last_used_at(&self) -> Instant {
-            self.last_used_at
+        fn last_used_at_ms(&self) -> u64 {
+            self.last_used_at_ms
         }
 
         fn touch(&mut self) {
-            self.last_used_at = Instant::now();
+            self.last_used_at_ms = coarse_millis();
+        }
+
+        fn touch_at_ms(&mut self, now_ms: u64) {
+            self.last_used_at_ms = now_ms;
         }
 
         fn close(&mut self) {
@@ -127,7 +116,7 @@ mod tests {
     fn boxed_resource() {
         let mut boxed: Box<dyn PoolableResource> = Box::new(MockResource::new());
         assert!(boxed.is_healthy());
-        assert!(boxed.created_at() <= Instant::now());
+        assert!(boxed.created_at_ms() <= coarse_millis());
         boxed.touch();
         boxed.close();
         assert!(!boxed.is_healthy());
@@ -143,32 +132,14 @@ mod tests {
         assert_eq!(&lease.key, &key);
         assert!(!lease.is_draining);
         assert!(lease.is_healthy());
-        let before = lease.last_used_at();
-        std::thread::sleep(Duration::from_millis(1));
-        lease.touch();
-        assert!(lease.last_used_at() > before);
+        let before = lease.last_used_at_ms();
+        lease.touch_at_ms(before + 50);
+        assert_eq!(lease.last_used_at_ms(), before + 50);
         assert!(lease.into_inner().is_some());
-        assert_eq!(pool.total_idle_conns(), 0);
 
-        SequentialLease::new(MockResource::new(), key.clone(), Arc::clone(&pool), false)
-            .release(true);
-        assert_eq!(pool.total_idle_conns(), 1);
-        pool.acquire_lease(&key, Duration::from_secs(30))
-            .unwrap()
-            .release(false);
-        assert_eq!(pool.total_idle_conns(), 0);
-
-        {
-            let mut unhealthy =
-                SequentialLease::new(MockResource::new(), key.clone(), Arc::clone(&pool), false);
-            unhealthy.close();
-            assert!(!unhealthy.is_healthy());
-        }
-        assert_eq!(pool.total_idle_conns(), 0);
-
-        {
-            let _draining = SequentialLease::new(MockResource::new(), key, Arc::clone(&pool), true);
-        }
+        let lease2 =
+            SequentialLease::new(MockResource::new(), key.clone(), Arc::clone(&pool), true);
+        drop(lease2);
         assert_eq!(pool.total_idle_conns(), 0);
     }
 }

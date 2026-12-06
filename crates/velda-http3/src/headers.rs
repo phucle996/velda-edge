@@ -1,7 +1,7 @@
 use http::header::HeaderName;
 use velda_core::HeaderKey;
 use velda_core::HeaderWorkspace;
-use velda_core::buffer::header::PROTO_MASK_INDEXED;
+use velda_core::memory::header::PROTO_MASK_INDEXED;
 
 pub const H3_PROTO_TAG_MASK: u32 = 0xE000_0000;
 pub const H3_BIT_INDEXED: u32 = PROTO_MASK_INDEXED | (2 << 29);

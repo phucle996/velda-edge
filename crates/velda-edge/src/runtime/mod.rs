@@ -54,7 +54,7 @@ impl RuntimeConfig {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Runtime {
     pub revision: u64,
     pub config: RuntimeConfig,
@@ -66,8 +66,31 @@ pub struct Runtime {
     pub tls_client: Option<TlsClientEngine>,
     pub plugins: Arc<PluginTable>,
     pub overload: Arc<OverloadTracker>,
-    pub buffer_pool: Arc<velda_core::buffer::pool::ShardedBufferPool>,
+    pub memory_arena: Arc<velda_core::memory::MemoryArena>,
+    pub io_owner: velda_core::memory::OwnerId,
     pub etp_table: Arc<velda_etp::EtpRegistry>,
+}
+
+impl Default for Runtime {
+    fn default() -> Self {
+        let memory_arena = Arc::clone(velda_core::memory::global_memory_arena());
+        let io_owner = memory_arena.register_owner("io_body");
+        Self {
+            revision: 0,
+            config: RuntimeConfig::default(),
+            router: Router::default(),
+            pipelines: PipelineTable::default(),
+            upstreams: UpstreamTable::default(),
+            route_to_upstream: Box::default(),
+            tls_server: None,
+            tls_client: None,
+            plugins: Arc::default(),
+            overload: Arc::default(),
+            memory_arena,
+            io_owner,
+            etp_table: Arc::default(),
+        }
+    }
 }
 
 pub type SharedRuntime = Arc<ArcSwap<Runtime>>;

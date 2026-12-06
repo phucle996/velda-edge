@@ -183,7 +183,7 @@ impl PostResponsePlugin for ResponseHeaderMutationPlugin {
                 match *var {
                     ResponseDynamicVar::RequestId => {
                         if let Some(val) = req_headers
-                            .get(&velda_core::buffer::header::X_REQUEST_ID)
+                            .get(&velda_core::memory::header::X_REQUEST_ID)
                             .cloned()
                         {
                             resp.headers.insert(name.clone(), val);
@@ -206,7 +206,7 @@ impl PostResponsePlugin for ResponseHeaderMutationPlugin {
                 match *var {
                     ResponseDynamicVar::RequestId => {
                         if let Some(val) = req_headers
-                            .get(&velda_core::buffer::header::X_REQUEST_ID)
+                            .get(&velda_core::memory::header::X_REQUEST_ID)
                             .cloned()
                         {
                             resp.headers.append(name.clone(), val);
@@ -232,7 +232,7 @@ impl PostResponsePlugin for ResponseHeaderMutationPlugin {
                 match *var {
                     ResponseDynamicVar::RequestId => {
                         if let Some(val) = req_headers
-                            .get(&velda_core::buffer::header::X_REQUEST_ID)
+                            .get(&velda_core::memory::header::X_REQUEST_ID)
                             .cloned()
                         {
                             resp.headers.insert(name.clone(), val);

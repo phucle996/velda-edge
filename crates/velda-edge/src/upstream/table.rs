@@ -145,6 +145,26 @@ impl UpstreamTable {
         self.rdma.get(id)
     }
 
+    pub fn reclaim_lane(&self, lane: usize) {
+        for http_up in self.http.values() {
+            match http_up.as_ref() {
+                HttpUpstream::Http1(u) => u.reclaim_lane(lane),
+                HttpUpstream::Http2(u) => u.reclaim_lane(lane),
+                HttpUpstream::Http3(u) => u.reclaim_lane(lane),
+            }
+        }
+        for grpc_up in self.grpc.values() {
+            match grpc_up.as_ref() {
+                GrpcUpstream::Tcp(u) => u.reclaim_lane(lane),
+                GrpcUpstream::Udp(u) => u.reclaim_lane(lane),
+                GrpcUpstream::Rdma(u) => u.reclaim_lane(lane),
+            }
+        }
+        for rdma_up in self.rdma.values() {
+            rdma_up.reclaim_lane(lane);
+        }
+    }
+
     pub async fn prewarm_lane(&self, lane: usize, driver_runtime: Option<&tokio::runtime::Handle>) {
         for http_up in self.http.values() {
             match http_up.as_ref() {

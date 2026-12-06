@@ -19,7 +19,10 @@ pub(crate) async fn serve(
     req_state: &velda_core::RequestState,
     plan: &velda_plugin::RoutePluginPlan,
 ) -> PipeOutcome {
-    let body = match receiver.consume_all_into_slab(Some(&meta.slab_pool)).await {
+    let body = match receiver
+        .consume_all_into_slab(Some((&meta.memory_arena, meta.io_owner)))
+        .await
+    {
         Ok(b) => b,
         Err(e) => {
             let err_resp = L7Response::from_bytes(

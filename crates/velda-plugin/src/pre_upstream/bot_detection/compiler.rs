@@ -1,7 +1,7 @@
 use velda_core::bitfield::*;
-use velda_core::buffer::header::HeaderKey;
 use velda_core::lut::HttpMethod;
 use velda_core::lut::user_agent::{UA_FAMILY_NAMES, UaFamily};
+use velda_core::memory::header::HeaderKey;
 
 use crate::error::PluginError;
 use crate::pre_upstream::bot_detection::config::{BotDetectionConfig, BotRuleConfig, preset_rules};

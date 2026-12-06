@@ -310,7 +310,10 @@ where
     pub async fn read_body_into_slab(
         &mut self,
         framing: Http1BodyFraming,
-        slab_pool: Option<&std::sync::Arc<velda_core::buffer::slab::PayloadSlabPool>>,
+        arena: Option<(
+            &std::sync::Arc<velda_core::memory::MemoryArena>,
+            velda_core::memory::OwnerId,
+        )>,
     ) -> Result<Body, Http1Outcome> {
         if framing == Http1BodyFraming::Empty {
             tee_end(&mut self.body_tee);
@@ -326,42 +329,83 @@ where
                 return Err(Http1Outcome::PayloadTooLarge(total_len));
             }
 
-            if let Some(pool) = slab_pool
-                && let Some(mut lease) = pool.acquire_for_size(total_len)
-            {
-                let already_buffered = self.read_buf.len().min(total_len);
-                if already_buffered > 0 {
-                    let drained = self.read_buf.split_to(already_buffered);
-                    lease[..already_buffered].copy_from_slice(&drained);
-                }
-
-                let mut current_offset = already_buffered;
+            if let Some((arena, owner)) = arena {
                 let idle_timeout = std::time::Duration::from_millis(self.config.idle_timeout_ms);
-
-                while current_offset < total_len {
-                    let dest = &mut lease[current_offset..total_len];
-                    let n = match tokio::time::timeout(idle_timeout, self.stream.read(dest)).await {
-                        Ok(Ok(n)) => n,
-                        Ok(Err(e)) => return Err(Http1Outcome::Io(e)),
-                        Err(_) => return Err(Http1Outcome::Timeout),
-                    };
-                    if n == 0 {
-                        return Err(Http1Outcome::Parse(
-                            "Unexpected EOF while reading HTTP request body into slab".into(),
-                        ));
+                if total_len <= velda_core::memory::PAGE_SIZE
+                    && let Some(mut page) = arena.alloc_page_shared(owner)
+                {
+                    let buf = page.as_mut_full_slice();
+                    let already_buffered = self.read_buf.len().min(total_len);
+                    if already_buffered > 0 {
+                        let drained = self.read_buf.split_to(already_buffered);
+                        buf[..already_buffered].copy_from_slice(&drained);
                     }
-                    current_offset += n;
+                    let mut current_offset = already_buffered;
+                    while current_offset < total_len {
+                        let dest = &mut buf[current_offset..total_len];
+                        let n = match tokio::time::timeout(idle_timeout, self.stream.read(dest))
+                            .await
+                        {
+                            Ok(Ok(n)) => n,
+                            Ok(Err(e)) => return Err(Http1Outcome::Io(e)),
+                            Err(_) => return Err(Http1Outcome::Timeout),
+                        };
+                        if n == 0 {
+                            return Err(Http1Outcome::Parse(
+                                "Unexpected EOF while reading HTTP request body into page".into(),
+                            ));
+                        }
+                        current_offset += n;
+                    }
+                    page.set_len(total_len);
+                    self.last_bytes_rx += total_len as u64;
+                    if self.body_tee.is_some() {
+                        tee_chunk(
+                            &mut self.body_tee,
+                            Bytes::copy_from_slice(&page.as_mut_full_slice()[..total_len]),
+                        );
+                        tee_end(&mut self.body_tee);
+                    }
+                    return Ok(Body::from_page(page.seal()));
                 }
 
-                self.last_bytes_rx += total_len as u64;
-                if self.body_tee.is_some() {
-                    tee_chunk(
-                        &mut self.body_tee,
-                        Bytes::copy_from_slice(&lease[..total_len]),
-                    );
-                    tee_end(&mut self.body_tee);
+                if total_len <= 64 * 1024
+                    && let Some(mut region) = arena
+                        .alloc_contiguous(owner, total_len.div_ceil(velda_core::memory::PAGE_SIZE))
+                {
+                    let buf = region.as_mut_slice();
+                    let already_buffered = self.read_buf.len().min(total_len);
+                    if already_buffered > 0 {
+                        let drained = self.read_buf.split_to(already_buffered);
+                        buf[..already_buffered].copy_from_slice(&drained);
+                    }
+                    let mut current_offset = already_buffered;
+                    while current_offset < total_len {
+                        let dest = &mut buf[current_offset..total_len];
+                        let n = match tokio::time::timeout(idle_timeout, self.stream.read(dest))
+                            .await
+                        {
+                            Ok(Ok(n)) => n,
+                            Ok(Err(e)) => return Err(Http1Outcome::Io(e)),
+                            Err(_) => return Err(Http1Outcome::Timeout),
+                        };
+                        if n == 0 {
+                            return Err(Http1Outcome::Parse(
+                                "Unexpected EOF while reading HTTP request body into region".into(),
+                            ));
+                        }
+                        current_offset += n;
+                    }
+                    self.last_bytes_rx += total_len as u64;
+                    if self.body_tee.is_some() {
+                        tee_chunk(
+                            &mut self.body_tee,
+                            Bytes::copy_from_slice(&region.as_slice()[..total_len]),
+                        );
+                        tee_end(&mut self.body_tee);
+                    }
+                    return Ok(Body::from_region(region, total_len));
                 }
-                return Ok(Body::from_slab(lease, total_len));
             }
         }
 

@@ -1,4 +1,3 @@
-use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::collections::HashMap;
 use std::ptr::NonNull;
 use std::str::FromStr;
@@ -7,56 +6,54 @@ use std::sync::Arc;
 use http::header::{HeaderName, HeaderValue};
 use ring::digest::{SHA256, digest};
 use velda_core::HeaderKey;
+use velda_core::memory::{
+    ContiguousRegion, PAGE_SIZE, alloc_contiguous_or_dedicated, register_global_owner,
+};
 
 use super::config::ApiKeyEntryConfig;
 use crate::error::PluginError;
 use crate::wire_baked::format_hex64;
-
-const PAGE_SIZE: usize = 4096;
 
 const NO_HEADERS_IDX: u32 = u32::MAX;
 
 pub(super) type SharedInjectedHeaders = Arc<[(HeaderKey, HeaderValue)]>;
 
 struct ContiguousPageRegion<T: Copy> {
+    _region: ContiguousRegion,
     ptr: NonNull<T>,
     len: usize,
-    layout: Layout,
 }
 
-// SAFETY: `ContiguousPageRegion<T>` exclusively owns its heap allocation, mirroring `Box<[T]>`.
+// SAFETY: `ContiguousPageRegion<T>` exclusively owns its backing `_region`, mirroring `Box<[T]>`.
 unsafe impl<T: Copy + Send> Send for ContiguousPageRegion<T> {}
 // SAFETY: Shared references only allow immutable reads of owned `T: Sync` elements.
 unsafe impl<T: Copy + Sync> Sync for ContiguousPageRegion<T> {}
 
 impl<T: Copy> ContiguousPageRegion<T> {
     fn alloc_zeroed_pages(len: usize) -> Result<Self, PluginError> {
+        assert!(std::mem::align_of::<T>() <= PAGE_SIZE);
         let count = len.max(1);
         let item_size = std::mem::size_of::<T>().max(1);
         let raw_bytes = count
             .checked_mul(item_size)
             .ok_or_else(|| PluginError::Config("api_key_auth arena byte overflow".to_string()))?;
-        let padded_bytes = raw_bytes.div_ceil(PAGE_SIZE) * PAGE_SIZE;
-        let align = std::mem::align_of::<T>().max(PAGE_SIZE);
-        let layout = Layout::from_size_align(padded_bytes, align)
-            .map_err(|e| PluginError::Config(format!("Invalid api_key_auth arena layout: {e}")))?;
-
-        // SAFETY: `padded_bytes` is nonzero (`>= 4096`) and `align >= PAGE_SIZE` is a power of two.
-        let raw_ptr = unsafe { alloc_zeroed(layout) };
-        let ptr = NonNull::new(raw_ptr.cast::<T>()).ok_or_else(|| {
-            PluginError::Config("Out of memory allocating api_key_auth page arena".to_string())
-        })?;
+        let num_pages = raw_bytes.div_ceil(PAGE_SIZE).max(1);
+        let owner = register_global_owner("api_key_auth");
+        let mut region = alloc_contiguous_or_dedicated(owner, num_pages);
+        region.as_mut_slice()[..raw_bytes].fill(0);
+        let ptr = NonNull::new(region.as_mut_ptr().cast::<T>())
+            .expect("MemoryArena ContiguousRegion returned null");
 
         Ok(Self {
+            _region: region,
             ptr,
             len: count,
-            layout,
         })
     }
 
     #[inline(always)]
     fn as_slice(&self) -> &[T] {
-        // SAFETY: `ptr` points to `len` zeroed `T` values within the allocated `padded_bytes` block.
+        // SAFETY: `ptr` points to `len` zeroed `T` values within the owned `_region`.
         unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
     }
 
@@ -64,13 +61,6 @@ impl<T: Copy> ContiguousPageRegion<T> {
     fn as_mut_slice(&mut self) -> &mut [T] {
         // SAFETY: Exclusive `&mut self` guarantees unique mutable access to the arena slice.
         unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
-    }
-}
-
-impl<T: Copy> Drop for ContiguousPageRegion<T> {
-    fn drop(&mut self) {
-        // SAFETY: `self.ptr` was allocated with `alloc_zeroed(self.layout)`.
-        unsafe { dealloc(self.ptr.as_ptr().cast::<u8>(), self.layout) };
     }
 }
 

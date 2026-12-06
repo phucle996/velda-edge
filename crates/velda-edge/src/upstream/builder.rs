@@ -166,14 +166,9 @@ pub fn build_upstreams(
         );
 
         let topology = velda_core::hardware::global_hardware_topology();
-        let cores = topology.available_cores().max(1);
-
         let default_shards = topology.concurrency_shards;
-        let default_max_idle = topology.optimal_max_idle_per_key;
-        let default_max_streams = velda_connection_pool::optimal_max_concurrent_streams(
-            cores,
-            topology.memory.total_bytes,
-        );
+        let default_max_idle = velda_connection_pool::MAX_CONNS_PER_BUCKET;
+        let default_max_streams = velda_connection_pool::MAX_STREAMS_PER_CONN;
 
         let pool_opt = config.pool.as_ref();
         let shard_count = pool_opt
@@ -182,14 +177,16 @@ pub fn build_upstreams(
             .unwrap_or(default_shards);
         let max_idle = pool_opt
             .and_then(|p| p.max_idle_per_key)
-            .map(|m| m.max(default_max_idle))
-            .unwrap_or(default_max_idle);
+            .unwrap_or(default_max_idle)
+            .clamp(1, velda_connection_pool::MAX_CONNS_PER_BUCKET);
         let max_streams = pool_opt
             .and_then(|p| p.max_concurrent_streams)
-            .unwrap_or(default_max_streams);
+            .unwrap_or(default_max_streams)
+            .clamp(1, velda_connection_pool::MAX_STREAMS_PER_CONN);
         let mux_conns = pool_opt
             .and_then(|p| p.max_idle_per_key)
-            .unwrap_or_else(|| (cores * 8).clamp(16, 128));
+            .unwrap_or(velda_connection_pool::MAX_MUX_CONNS_PER_KEY)
+            .clamp(1, velda_connection_pool::MAX_MUX_CONNS_PER_KEY);
         let idle_timeout = pool_opt
             .and_then(|p| p.idle_timeout_ms.map(std::time::Duration::from_millis))
             .unwrap_or(timeouts.idle);

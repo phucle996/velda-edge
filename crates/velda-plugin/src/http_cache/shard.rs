@@ -250,7 +250,9 @@ impl ShardInner {
             return LookupOutcome::Miss;
         };
 
-        slot.accessed.store(true, Ordering::Relaxed);
+        if !slot.accessed.load(Ordering::Relaxed) {
+            slot.accessed.store(true, Ordering::Relaxed);
+        }
         LookupOutcome::Hit {
             status: slot.status,
             payload,
@@ -279,7 +281,9 @@ impl ShardInner {
             return None;
         }
 
-        slot.accessed.store(true, Ordering::Relaxed);
+        if !slot.accessed.load(Ordering::Relaxed) {
+            slot.accessed.store(true, Ordering::Relaxed);
+        }
         Some(CacheEntry {
             key: Arc::from(""),
             status: slot.status,
@@ -372,7 +376,9 @@ impl ShardInner {
                 slot.raw = new_span;
             }
         }
-        slot.accessed.store(true, Ordering::Relaxed);
+        if !slot.accessed.load(Ordering::Relaxed) {
+            slot.accessed.store(true, Ordering::Relaxed);
+        }
     }
 
     fn merge_variants(
@@ -394,7 +400,9 @@ impl ShardInner {
 
         let expires_at_sec = slot.expires_at_sec;
         slot.store_variant_spans(variants, expires_at_sec, pool);
-        slot.accessed.store(true, Ordering::Relaxed);
+        if !slot.accessed.load(Ordering::Relaxed) {
+            slot.accessed.store(true, Ordering::Relaxed);
+        }
         true
     }
 

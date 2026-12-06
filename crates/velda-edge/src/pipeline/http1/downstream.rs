@@ -543,7 +543,8 @@ pub async fn handle_http1_stream(
                     local_addr,
                     true,
                     alt_svc,
-                    &rt.buffer_pool,
+                    &rt.memory_arena,
+                    rt.io_owner,
                 )
                 .with_tls_signals(ja4, tls_traits);
                 run_http1_loop(tls_stream, meta, streaming, config, sampling, runtime).await;
@@ -565,7 +566,8 @@ pub async fn handle_http1_stream(
             local_addr,
             false,
             alt_svc,
-            &rt.buffer_pool,
+            &rt.memory_arena,
+            rt.io_owner,
         );
         run_http1_loop(connection, meta, streaming, config, sampling, runtime).await;
     }

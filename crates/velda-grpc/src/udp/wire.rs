@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use http::header::{HeaderName, HeaderValue};
 use http::{Method, StatusCode, Uri};
-use velda_core::buffer::header::{
+use velda_core::memory::header::{
     DEFAULT_HEADER_CAPACITY, HeaderWorkspace, MAX_WIRE_HEADERS, X_REQUEST_ID, header_key,
 };
 
@@ -473,7 +473,7 @@ fn decode_qpack_internal(
             decoded.headers.push_prehashed(
                 KEY_X_FORWARDED_PORT,
                 X_FORWARDED_PORT,
-                velda_core::buffer::header::resolve_u64_header_value(
+                velda_core::memory::header::resolve_u64_header_value(
                     u16::from_be(fwd.local_port_be) as u64,
                 ),
             );

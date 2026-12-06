@@ -123,7 +123,7 @@ impl GrpcWire {
 pub const X_REQUEST_ID: HeaderName = GrpcWire::REQUEST_ID_NAME;
 
 pub const GRPC_PROTO_TAG_MASK: u32 = 0xE000_0000;
-pub const GRPC_BIT_INDEXED: u32 = velda_core::buffer::header::PROTO_MASK_INDEXED | (3 << 29);
+pub const GRPC_BIT_INDEXED: u32 = velda_core::memory::header::PROTO_MASK_INDEXED | (3 << 29);
 pub const GRPC_BIT_HOST: u32 = 1 << 0;
 pub const GRPC_BIT_CONNECTION: u32 = 1 << 1;
 pub const GRPC_BIT_KEEP_ALIVE: u32 = 1 << 2;

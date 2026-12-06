@@ -37,7 +37,7 @@ fn bench_header_sanitization() {
     println!("| Method | Headers Count | Latency / op | Allocs / op | Throughput |");
     println!("| :--- | :--- | :--- | :--- | :--- |");
 
-    let mut headers = velda_core::buffer::header::HeaderWorkspace::empty(8);
+    let mut headers = velda_core::memory::header::HeaderWorkspace::empty(8);
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     headers.insert(
         USER_AGENT,
@@ -261,7 +261,7 @@ async fn bench_streaming_response_turnaround() {
         .unwrap();
 
     while let Ok(Some((_req, mut responder))) = server_conn.accept_request().await {
-        let empty = velda_core::buffer::header::HeaderWorkspace::empty(0);
+        let empty = velda_core::memory::header::HeaderWorkspace::empty(0);
         let mut sender = responder
             .send_stream_response(StatusCode::OK, &empty)
             .unwrap();

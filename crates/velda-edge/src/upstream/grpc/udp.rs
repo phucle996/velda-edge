@@ -72,7 +72,10 @@ impl GrpcUdpUpstream {
             target_sni,
             streaming,
             strategy,
-            pool: Arc::new(MultiplexedPool::with_shards(shard_count)),
+            pool: Arc::new(MultiplexedPool::with_shards_and_owner(
+                shard_count,
+                velda_core::memory::register_global_owner("conn_pool:grpc_udp"),
+            )),
             max_concurrent_streams,
             quic_config,
             last_probe_sec: AtomicU64::new(0),
@@ -288,5 +291,9 @@ impl GrpcUdpUpstream {
             };
             health.record_active_result(&addr, success);
         }
+    }
+
+    pub fn reclaim_lane(&self, lane: usize) {
+        let _ = self.pool.evict_idle_lane(lane, self.inner.timeouts().idle);
     }
 }

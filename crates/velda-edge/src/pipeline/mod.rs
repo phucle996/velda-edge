@@ -8,7 +8,7 @@ mod mirror;
 use l4::tcp;
 pub use l4::udp;
 
-pub(crate) use velda_core::buffer::header::X_REQUEST_ID;
+pub(crate) use velda_core::memory::header::X_REQUEST_ID;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PipeOutcome {
@@ -153,7 +153,8 @@ pub(crate) struct DownstreamMeta {
     pub(crate) client_ip_header: http::HeaderValue,
     pub(crate) listener_port_header: http::HeaderValue,
     pub(crate) alt_svc_header: Option<http::HeaderValue>,
-    pub(crate) slab_pool: Arc<velda_core::buffer::slab::PayloadSlabPool>,
+    pub(crate) memory_arena: Arc<velda_core::memory::MemoryArena>,
+    pub(crate) io_owner: velda_core::memory::OwnerId,
 }
 
 impl DownstreamMeta {
@@ -163,7 +164,8 @@ impl DownstreamMeta {
         local_addr: SocketAddr,
         is_tls: bool,
         alt_svc_header: Option<http::HeaderValue>,
-        buffer_pool: &velda_core::buffer::pool::ShardedBufferPool,
+        memory_arena: &Arc<velda_core::memory::MemoryArena>,
+        io_owner: velda_core::memory::OwnerId,
     ) -> Self {
         let (peer_ip, peer_port_be) = velda_sock::socket_addr_to_raw(peer);
         let (local_ip, local_port_be) = velda_sock::socket_addr_to_raw(local_addr);
@@ -171,11 +173,6 @@ impl DownstreamMeta {
         let client_ip_header = http::HeaderValue::from_bytes(&ip_buf[..ip_len])
             .unwrap_or_else(|_| http::HeaderValue::from_static("127.0.0.1"));
         let listener_port_header = http::HeaderValue::from(local_addr.port());
-        let slab_pool = Arc::clone(
-            &buffer_pool
-                .core_pool(velda_connection_pool::current_thread_lane())
-                .slabs,
-        );
         Self {
             listener_id,
             peer_ip,
@@ -188,7 +185,8 @@ impl DownstreamMeta {
             client_ip_header,
             listener_port_header,
             alt_svc_header,
-            slab_pool,
+            memory_arena: Arc::clone(memory_arena),
+            io_owner,
         }
     }
 
@@ -517,7 +515,8 @@ async fn handle_http_auto_stream(
         local_addr,
         true,
         config.alt_svc,
-        &rt.buffer_pool,
+        &rt.memory_arena,
+        rt.io_owner,
     )
     .with_tls_signals(ja4, tls_traits);
 

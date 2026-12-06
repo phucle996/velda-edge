@@ -1,31 +1,32 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use velda_connection_pool::probed_max_idle_per_key;
 use velda_connection_pool::{
     CompactPoolKey, ConnectionProfile, PROTO_HTTP2, PoolConfig, PoolManager, PoolStats,
     PoolableResource,
 };
+use velda_core::clock::coarse_millis;
 
 #[derive(Debug)]
-struct MockConn(usize, Instant, AtomicBool);
+struct MockConn(usize, u64, AtomicBool);
 
 impl PoolableResource for MockConn {
     fn is_healthy(&self) -> bool {
         self.2.load(Ordering::Acquire)
     }
-    fn created_at(&self) -> Instant {
+    fn created_at_ms(&self) -> u64 {
         self.1
     }
-    fn last_used_at(&self) -> Instant {
+    fn last_used_at_ms(&self) -> u64 {
         self.1
     }
     fn touch(&mut self) {
-        self.1 = Instant::now();
+        self.1 = coarse_millis();
     }
-    fn touch_at(&mut self, now: Instant) {
-        self.1 = now;
+    fn touch_at_ms(&mut self, now_ms: u64) {
+        self.1 = now_ms;
     }
     fn close(&mut self) {
         self.2.store(false, Ordering::Release);
@@ -41,9 +42,9 @@ fn pool_config_defaults() {
     assert_eq!(cfg.max_lifetime, Some(Duration::from_secs(3600)));
 
     let p2 = PoolManager::<String, MockConn>::with_workers(2);
-    assert_eq!(p2.config().max_idle_per_key, 256);
+    assert_eq!(p2.config().max_idle_per_key, 64);
     let p64 = PoolManager::<String, MockConn>::with_workers(64);
-    assert_eq!(p64.config().max_idle_per_key, 256);
+    assert_eq!(p64.config().max_idle_per_key, 64);
 }
 
 #[test]
@@ -67,7 +68,7 @@ fn acquire_miss_then_hit() {
     assert_eq!(pool.stats().misses, 1);
     assert_eq!(pool.stats().hits, 0);
 
-    let conn = MockConn(1, Instant::now(), AtomicBool::new(true));
+    let conn = MockConn(1, coarse_millis(), AtomicBool::new(true));
     pool.release(&key, conn, true, false);
     assert!(pool.has_pool(&key));
     assert_eq!(pool.total_idle_conns(), 1);
@@ -88,13 +89,13 @@ fn drain_key_and_matching() {
 
     pool.release(
         &k1,
-        MockConn(1, Instant::now(), AtomicBool::new(true)),
+        MockConn(1, coarse_millis(), AtomicBool::new(true)),
         true,
         false,
     );
     pool.release(
         &k2,
-        MockConn(2, Instant::now(), AtomicBool::new(true)),
+        MockConn(2, coarse_millis(), AtomicBool::new(true)),
         true,
         false,
     );
@@ -131,7 +132,7 @@ fn acquire_lease_auto_return() {
 
     pool.release(
         &key,
-        MockConn(42, Instant::now(), AtomicBool::new(true)),
+        MockConn(42, coarse_millis(), AtomicBool::new(true)),
         true,
         false,
     );
@@ -164,13 +165,13 @@ fn prune_and_clear() {
 
     pool.release(
         &k1,
-        MockConn(1, Instant::now(), AtomicBool::new(true)),
+        MockConn(1, coarse_millis(), AtomicBool::new(true)),
         true,
         false,
     );
     pool.release(
         &k2,
-        MockConn(2, Instant::now(), AtomicBool::new(true)),
+        MockConn(2, coarse_millis(), AtomicBool::new(true)),
         true,
         false,
     );
@@ -186,15 +187,15 @@ fn reject_unhealthy_or_draining() {
     let pool = PoolManager::<String, MockConn>::new();
     let key = "target".to_string();
 
-    let unhealthy = MockConn(1, Instant::now(), AtomicBool::new(false));
+    let unhealthy = MockConn(1, coarse_millis(), AtomicBool::new(false));
     pool.release(&key, unhealthy, true, false);
     assert_eq!(pool.total_idle_conns(), 0);
 
-    let non_reusable = MockConn(2, Instant::now(), AtomicBool::new(true));
+    let non_reusable = MockConn(2, coarse_millis(), AtomicBool::new(true));
     pool.release(&key, non_reusable, false, false);
     assert_eq!(pool.total_idle_conns(), 0);
 
-    let draining = MockConn(3, Instant::now(), AtomicBool::new(true));
+    let draining = MockConn(3, coarse_millis(), AtomicBool::new(true));
     pool.release(&key, draining, true, true);
     assert_eq!(pool.total_idle_conns(), 0);
 }
@@ -209,7 +210,7 @@ fn profile_sequential() {
     assert!(pool.acquire_profile(&profile).is_none());
     assert_eq!(pool.stats().misses, 1);
 
-    let conn = MockConn(100, Instant::now(), AtomicBool::new(true));
+    let conn = MockConn(100, coarse_millis(), AtomicBool::new(true));
     let lease = pool.register_profile(&profile, conn);
     assert_eq!(lease.0, 100);
 
@@ -236,7 +237,7 @@ fn profile_exclusive() {
 
     assert!(pool.acquire_profile(&profile).is_none());
 
-    let conn = MockConn(200, Instant::now(), AtomicBool::new(true));
+    let conn = MockConn(200, coarse_millis(), AtomicBool::new(true));
     let lease = pool.register_profile(&profile, conn);
     assert_eq!(lease.0, 200);
 
@@ -261,7 +262,7 @@ fn profile_multiplexed() {
     assert!(pool.acquire_profile(&profile).is_none());
     assert_eq!(pool.stats().misses, 1);
 
-    let conn = MockConn(300, Instant::now(), AtomicBool::new(true));
+    let conn = MockConn(300, coarse_millis(), AtomicBool::new(true));
     let stream1 = pool.register_profile(&profile, conn);
     assert_eq!(stream1.0, 300);
 
@@ -293,7 +294,7 @@ fn drain_multiplexed() {
     let key = CompactPoolKey::tcp(addr.0, addr.1);
     let profile = ConnectionProfile::multiplexed(key, Duration::from_millis(10), 10);
 
-    let conn = MockConn(400, Instant::now(), AtomicBool::new(true));
+    let conn = MockConn(400, coarse_millis(), AtomicBool::new(true));
     let stream = pool.register_profile(&profile, conn);
     assert_eq!(pool.multiplexed().total_connections(), 1);
 

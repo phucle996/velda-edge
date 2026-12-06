@@ -10,7 +10,7 @@ use std::pin::Pin;
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use http::{Method, StatusCode, Uri};
 use tokio::io::AsyncWrite;
-use velda_core::buffer::header::HeaderWorkspace;
+use velda_core::memory::header::HeaderWorkspace;
 
 use crate::config::Http2Config;
 

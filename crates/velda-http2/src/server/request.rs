@@ -1,7 +1,7 @@
 use bytes::{Bytes, BytesMut};
 use http::{Method, Uri, Version};
 use tokio::sync::mpsc;
-use velda_core::buffer::header::HeaderWorkspace;
+use velda_core::memory::header::HeaderWorkspace;
 use velda_core::{Body, L7Request};
 
 use super::connection::{ServerBodyEvent, ServerCmd};
@@ -350,70 +350,65 @@ impl Http2StreamReceiver {
 
     pub async fn consume_all_into_slab(
         &mut self,
-        slab_pool: Option<&std::sync::Arc<velda_core::buffer::slab::PayloadSlabPool>>,
+        arena: Option<(
+            &std::sync::Arc<velda_core::memory::MemoryArena>,
+            velda_core::memory::OwnerId,
+        )>,
     ) -> Result<Body, Http2Outcome> {
         let Some(first_chunk) = self.recv_chunk().await? else {
             return Ok(Body::Empty);
         };
         if self.eof {
-            if let Some(pool) = slab_pool
-                && let Some(mut lease) = pool.acquire_for_size(first_chunk.len())
-            {
-                let len = first_chunk.len();
-                lease[..len].copy_from_slice(&first_chunk);
-                return Ok(Body::from_slab(lease, len));
+            if let Some(body) = copy_chunks_into_arena(arena, &[&first_chunk]) {
+                return Ok(body);
             }
             return Ok(Body::Bytes(first_chunk));
         }
 
         let Some(second_chunk) = self.recv_chunk().await? else {
-            if let Some(pool) = slab_pool
-                && let Some(mut lease) = pool.acquire_for_size(first_chunk.len())
-            {
-                let len = first_chunk.len();
-                lease[..len].copy_from_slice(&first_chunk);
-                return Ok(Body::from_slab(lease, len));
+            if let Some(body) = copy_chunks_into_arena(arena, &[&first_chunk]) {
+                return Ok(body);
             }
             return Ok(Body::Bytes(first_chunk));
         };
 
         let two_len = first_chunk.len() + second_chunk.len();
         if self.eof
-            && let Some(pool) = slab_pool
-            && let Some(mut lease) = pool.acquire_for_size(two_len)
+            && let Some(body) = copy_chunks_into_arena(arena, &[&first_chunk, &second_chunk])
         {
-            lease[..first_chunk.len()].copy_from_slice(&first_chunk);
-            lease[first_chunk.len()..two_len].copy_from_slice(&second_chunk);
-            return Ok(Body::from_slab(lease, two_len));
+            return Ok(body);
         }
 
+        const MAX_REGION_BODY: usize = 64 * 1024;
         if !self.eof
-            && two_len <= velda_core::buffer::slab::SlabClass::Large64K.byte_size()
-            && let Some(pool) = slab_pool
-            && let Some(mut lease) = pool.acquire(velda_core::buffer::slab::SlabClass::Large64K)
+            && two_len <= MAX_REGION_BODY
+            && let Some((arena, owner)) = arena
+            && let Some(mut region) =
+                arena.alloc_contiguous(owner, MAX_REGION_BODY / velda_core::memory::PAGE_SIZE)
         {
-            lease[..first_chunk.len()].copy_from_slice(&first_chunk);
-            lease[first_chunk.len()..two_len].copy_from_slice(&second_chunk);
+            let buf = region.as_mut_slice();
+            buf[..first_chunk.len()].copy_from_slice(&first_chunk);
+            buf[first_chunk.len()..two_len].copy_from_slice(&second_chunk);
             drop(first_chunk);
             drop(second_chunk);
             let mut offset = two_len;
 
             while let Some(chunk) = self.recv_chunk().await? {
-                if offset + chunk.len() <= lease.len() {
-                    lease[offset..offset + chunk.len()].copy_from_slice(&chunk);
+                if offset + chunk.len() <= region.len_bytes() {
+                    region.as_mut_slice()[offset..offset + chunk.len()].copy_from_slice(&chunk);
                     offset += chunk.len();
                 } else {
                     let mut body_buf = BytesMut::with_capacity((offset + chunk.len()) * 2);
-                    body_buf.extend_from_slice(&lease[..offset]);
+                    body_buf.extend_from_slice(&region.as_slice()[..offset]);
                     body_buf.extend_from_slice(&chunk);
-                    drop(lease);
+                    drop(region);
                     while let Some(rem) = self.recv_chunk().await? {
                         body_buf.extend_from_slice(&rem);
                     }
                     return Ok(Body::Bytes(body_buf.freeze()));
                 }
             }
-            return Ok(Body::from_slab(lease, offset));
+            return Ok(Body::from_region(region, offset));
         }
 
         let mut body_buf = BytesMut::with_capacity(two_len * 2);
@@ -424,6 +419,39 @@ impl Http2StreamReceiver {
         }
         Ok(Body::Bytes(body_buf.freeze()))
     }
+}
+
+fn copy_chunks_into_arena(
+    arena: Option<(
+        &std::sync::Arc<velda_core::memory::MemoryArena>,
+        velda_core::memory::OwnerId,
+    )>,
+    chunks: &[&[u8]],
+) -> Option<Body> {
+    let (arena, owner) = arena?;
+    let total_len: usize = chunks.iter().map(|c| c.len()).sum();
+    if total_len == 0 {
+        return Some(Body::Empty);
+    }
+    if total_len <= velda_core::memory::PAGE_SIZE {
+        let mut page = arena.alloc_page_shared(owner)?;
+        for chunk in chunks {
+            page.append(chunk);
+        }
+        return Some(Body::from_page(page.seal()));
+    }
+    if total_len <= 64 * 1024 {
+        let mut region =
+            arena.alloc_contiguous(owner, total_len.div_ceil(velda_core::memory::PAGE_SIZE))?;
+        let buf = region.as_mut_slice();
+        let mut offset = 0;
+        for chunk in chunks {
+            buf[offset..offset + chunk.len()].copy_from_slice(chunk);
+            offset += chunk.len();
+        }
+        return Some(Body::from_region(region, total_len));
+    }
+    None
 }
 
 #[inline]

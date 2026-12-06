@@ -4,8 +4,8 @@ use std::time::Duration;
 use http::header::HeaderValue;
 use http::{Method, StatusCode};
 use velda_core::L7Response;
-use velda_core::buffer::header::HeaderKey;
 use velda_core::lut::HttpMethod;
+use velda_core::memory::header::HeaderKey;
 
 use crate::capability::{AccessLevel, PluginCapability, SupportedProtocols};
 use crate::config::PluginConfig;

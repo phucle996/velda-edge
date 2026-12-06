@@ -291,11 +291,16 @@ async fn stream_chunked() {
 
 #[tokio::test]
 async fn read_body_slab() {
-    use velda_core::buffer::slab::{PayloadSlabPool, SlabClass};
+    use velda_core::memory::{ArenaConfig, MemoryArena};
 
     let (mut client, server) = duplex(4096);
     let mut conn = Http1ServerConnection::new(server, TEST_CONFIG);
-    let slab_pool = PayloadSlabPool::new(2, 2, 2, 2);
+    let arena = MemoryArena::new(ArenaConfig {
+        max_bytes: 2 * 1024 * 1024,
+        num_lanes: 1,
+        ready_low_watermark_pages: 4,
+        commit_stride_pages: 4,
+    });
     let payload = b"slab payload verification";
 
     tokio::spawn(async move {
@@ -307,17 +312,18 @@ async fn read_body_slab() {
         client.write_all(payload).await.unwrap();
     });
 
+    let owner = arena.register_owner("test_h1_io");
     let (_head, framing) = conn.next_request_head(None).await.unwrap().unwrap();
-    assert_eq!(slab_pool.active_leases(SlabClass::Small4K), 0);
+    assert_eq!(arena.owner_pages(owner), 0);
 
     let body = conn
-        .read_body_into_slab(framing, Some(&slab_pool))
+        .read_body_into_slab(framing, Some((&arena, owner)))
         .await
         .unwrap();
-    assert!(matches!(body, Body::Slab { .. }));
+    assert!(matches!(body, Body::Page(_)));
     assert_eq!(body.as_slice(), payload);
-    assert_eq!(slab_pool.active_leases(SlabClass::Small4K), 1);
+    assert_eq!(arena.owner_pages(owner), 1);
 
     drop(body);
-    assert_eq!(slab_pool.active_leases(SlabClass::Small4K), 0);
+    assert_eq!(arena.owner_pages(owner), 0);
 }

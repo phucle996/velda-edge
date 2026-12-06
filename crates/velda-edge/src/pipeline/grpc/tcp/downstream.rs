@@ -78,9 +78,16 @@ pub(crate) async fn handle_grpc_tcp(
                     "Downstream TLS handshake succeeded for gRPC"
                 );
 
-                let meta =
-                    DownstreamMeta::new(listener_id, peer, local_addr, true, None, &rt.buffer_pool)
-                        .with_tls_signals(ja4, tls_traits);
+                let meta = DownstreamMeta::new(
+                    listener_id,
+                    peer,
+                    local_addr,
+                    true,
+                    None,
+                    &rt.memory_arena,
+                    rt.io_owner,
+                )
+                .with_tls_signals(ja4, tls_traits);
                 run_grpc_tcp_loop(tls_stream, meta, config, sampling, runtime).await;
             }
             Err(e) => {
@@ -96,7 +103,15 @@ pub(crate) async fn handle_grpc_tcp(
             }
         }
     } else {
-        let meta = DownstreamMeta::new(listener_id, peer, local_addr, false, None, &rt.buffer_pool);
+        let meta = DownstreamMeta::new(
+            listener_id,
+            peer,
+            local_addr,
+            false,
+            None,
+            &rt.memory_arena,
+            rt.io_owner,
+        );
         run_grpc_tcp_loop(connection, meta, config, sampling, runtime).await;
     }
 }
@@ -210,7 +225,7 @@ async fn dispatch_grpc_tcp_request_stream(
         )
     };
 
-    if server_stream.head.headers.len() > velda_core::buffer::header::MAX_WIRE_HEADERS {
+    if server_stream.head.headers.len() > velda_core::memory::header::MAX_WIRE_HEADERS {
         let _ = server_stream.respond.send_trailers_only(
             GrpcStatus::ResourceExhausted,
             Some("too many request headers"),

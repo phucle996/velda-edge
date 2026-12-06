@@ -3,7 +3,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use velda_connection_pool::PoolableResource;
 
@@ -144,17 +144,18 @@ pub fn calculate_big_o(results: &[(usize, Duration)]) -> (String, f64) {
 #[derive(Debug)]
 pub struct BenchResource {
     pub peer: (u128, u16),
-    pub created_at: Instant,
-    pub last_used: Instant,
+    pub created_at_ms: u64,
+    pub last_used_ms: u64,
     pub healthy: Arc<AtomicBool>,
 }
 
 impl BenchResource {
     pub fn new(peer: (u128, u16)) -> Self {
+        let now = velda_core::clock::coarse_millis();
         Self {
             peer,
-            created_at: Instant::now(),
-            last_used: Instant::now(),
+            created_at_ms: now,
+            last_used_ms: now,
             healthy: Arc::new(AtomicBool::new(true)),
         }
     }
@@ -165,20 +166,20 @@ impl PoolableResource for BenchResource {
         self.healthy.load(Ordering::Acquire)
     }
 
-    fn created_at(&self) -> Instant {
-        self.created_at
+    fn created_at_ms(&self) -> u64 {
+        self.created_at_ms
     }
 
-    fn last_used_at(&self) -> Instant {
-        self.last_used
+    fn last_used_at_ms(&self) -> u64 {
+        self.last_used_ms
     }
 
     fn touch(&mut self) {
-        self.last_used = Instant::now();
+        self.last_used_ms = velda_core::clock::coarse_millis();
     }
 
-    fn touch_at(&mut self, now: Instant) {
-        self.last_used = now;
+    fn touch_at_ms(&mut self, now_ms: u64) {
+        self.last_used_ms = now_ms;
     }
 
     fn close(&mut self) {

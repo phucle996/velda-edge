@@ -45,6 +45,7 @@ impl SpanHandle {
 
 #[derive(Debug)]
 pub(crate) struct SlabArena {
+    _region: velda_core::memory::ContiguousRegion,
     base: NonNull<u8>,
     total_bytes: usize,
     pub(crate) num_slabs: usize,
@@ -52,29 +53,19 @@ pub(crate) struct SlabArena {
     slab_generations: Box<[AtomicU32]>,
 }
 
-// SAFETY: `base` owns an immutable-to-readers heap buffer whose slab reuse is synchronized
-// by `slab_readers`/`slab_generations` atomics and `SlabPool`'s external mutex.
+// SAFETY: `base` points into `_region` whose slab reuse is synchronized by
+// `slab_readers`/`slab_generations` atomics and `SlabPool`'s external mutex.
 unsafe impl Send for SlabArena {}
 // SAFETY: Shared references only read pinned spans guarded by `slab_readers > 0`.
 unsafe impl Sync for SlabArena {}
 
-impl Drop for SlabArena {
-    fn drop(&mut self) {
-        // SAFETY: `base` was created via `Box::into_raw` from a boxed slice of length `total_bytes`.
-        unsafe {
-            let slice_ptr =
-                std::ptr::slice_from_raw_parts_mut(self.base.as_ptr(), self.total_bytes);
-            drop(Box::from_raw(slice_ptr));
-        }
-    }
-}
-
 impl SlabArena {
     pub(crate) fn new(num_slabs: usize) -> Self {
         let total_bytes = num_slabs.saturating_mul(SLAB_SIZE);
-        let boxed = vec![0u8; total_bytes].into_boxed_slice();
-        let raw_ptr = Box::into_raw(boxed) as *mut u8;
-        let base = NonNull::new(raw_ptr).expect("slab arena allocation returned null");
+        let num_pages = (total_bytes / velda_core::memory::PAGE_SIZE).max(1);
+        let owner = velda_core::memory::register_global_owner("http_cache");
+        let mut region = velda_core::memory::alloc_contiguous_or_dedicated(owner, num_pages);
+        let base = NonNull::new(region.as_mut_ptr()).expect("slab arena allocation returned null");
 
         let slab_readers = (0..num_slabs)
             .map(|_| AtomicU32::new(0))
@@ -86,6 +77,7 @@ impl SlabArena {
             .into_boxed_slice();
 
         Self {
+            _region: region,
             base,
             total_bytes,
             num_slabs,

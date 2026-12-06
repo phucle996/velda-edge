@@ -8,7 +8,7 @@ use http::header::HeaderValue;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Notify, mpsc};
 use velda_core::L7Request;
-use velda_core::buffer::header::HeaderWorkspace;
+use velda_core::memory::header::HeaderWorkspace;
 
 use super::request::{Http2ServerRequest, Http2ServerRequestHead, Http2StreamReceiver};
 use super::response::Http2Responder;

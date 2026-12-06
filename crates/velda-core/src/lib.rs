@@ -1,5 +1,4 @@
 pub mod bitfield;
-pub mod buffer;
 pub mod clock;
 pub mod context;
 pub mod endpoint;
@@ -8,13 +7,14 @@ pub mod l4;
 pub mod l7;
 pub mod lifecycle;
 pub mod lut;
+pub mod memory;
 pub mod protocol;
 pub mod provenance;
 pub mod request_id;
 pub mod streaming;
 pub mod worker;
 
-pub use buffer::header::{
+pub use memory::header::{
     HeaderKey, HeaderWorkspace, TAG_BYPASS_BIT, TAG_BYTE_BYPASS_BIT, fold_tag_hash7, header_key,
 };
 

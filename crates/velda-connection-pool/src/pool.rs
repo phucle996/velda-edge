@@ -1,23 +1,23 @@
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use crate::cold::ColdPool;
+use velda_core::clock::coarse_millis;
+use velda_core::memory::{OwnerId, register_global_owner};
+
 use crate::config::{PoolConfig, PoolStats, optimal_max_idle_per_key, optimal_shard_count};
-use crate::hot::{HotPool, current_thread_lane};
 use crate::key::CompactPoolKey;
+use crate::lane::{CorePool, current_thread_lane};
 use crate::lease::{ConnectionLease, ExclusiveLease, SequentialLease, StreamLease};
 use crate::multiplexed::MultiplexedPool;
 use crate::profile::{ConnectionProfile, ReuseMode};
 use crate::resource::PoolableResource;
-use crate::subpool::SubPool;
 
 pub struct PoolManager<K = CompactPoolKey, R = Box<dyn PoolableResource>>
 where
     K: Eq + Clone,
     R: PoolableResource,
 {
-    pub(crate) hot: HotPool<K, R>,
-    pub(crate) cold: ColdPool<K, R>,
+    pub(crate) lanes: CorePool<K, R>,
     pub(crate) multiplexed: MultiplexedPool<K, R>,
     pub(crate) config: PoolConfig,
 }
@@ -52,25 +52,38 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         Self::with_config_and_shards(config, optimal_shard_count(workers))
     }
 
+    pub fn with_config_and_owner(config: PoolConfig, owner: OwnerId) -> Self {
+        let workers = std::thread::available_parallelism()
+            .map(|p| p.get())
+            .unwrap_or(1);
+        Self::with_config_shards_and_owner(config, optimal_shard_count(workers), owner)
+    }
+
     pub fn with_config_and_shards(config: PoolConfig, lane_count: usize) -> Self {
+        Self::with_config_shards_and_owner(config, lane_count, register_global_owner("conn_pool"))
+    }
+
+    pub fn with_config_shards_and_owner(
+        config: PoolConfig,
+        lane_count: usize,
+        owner: OwnerId,
+    ) -> Self {
         let lanes = lane_count.max(1).next_power_of_two();
-        let cold_cap = (config.max_idle_per_key.max(16) * 2).clamp(64, 4096);
         Self {
-            hot: HotPool::new(lanes),
-            cold: ColdPool::with_capacity(cold_cap),
-            multiplexed: MultiplexedPool::with_shards(lanes),
+            lanes: CorePool::with_owner(lanes, owner),
+            multiplexed: MultiplexedPool::with_shards_and_owner(lanes, owner),
             config,
         }
     }
 
     #[inline]
-    pub fn multiplexed(&self) -> &MultiplexedPool<K, R> {
-        &self.multiplexed
+    pub fn owner(&self) -> OwnerId {
+        self.lanes.owner()
     }
 
     #[inline]
-    pub fn cold_pool(&self) -> &ColdPool<K, R> {
-        &self.cold
+    pub fn multiplexed(&self) -> &MultiplexedPool<K, R> {
+        &self.multiplexed
     }
 
     #[inline]
@@ -80,41 +93,35 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
 
     #[inline]
     pub fn shard_count(&self) -> usize {
-        self.hot.lane_count()
+        self.lanes.lane_count()
     }
 
     pub fn has_pool(&self, key: &K) -> bool {
-        for lane in self.hot.all_lanes() {
-            if lane.lock().get(key).is_some() {
+        for lane in self.lanes.all_lanes() {
+            if lane.lock().contains_key(key) {
                 return true;
             }
         }
-        self.cold.count_for_key(key) > 0
+        false
     }
 
     pub fn ensure_pool(&self, key: &K) -> bool {
-        let lane = self.hot.current_lane();
-        let mut table = lane.lock();
-        if table.get(key).is_some() {
-            false
-        } else {
-            table.insert(key.clone(), SubPool::new(self.config.max_idle_per_key));
-            true
-        }
+        let lane = self.lanes.current_lane();
+        lane.lock()
+            .ensure_key(key.clone(), self.config.max_idle_per_key)
     }
 
     pub fn total_idle_conns(&self) -> usize {
-        let mut count = self.cold.len();
-        for lane in self.hot.all_lanes() {
-            let table = lane.lock();
-            count += table.iter().map(|(_, s)| s.len()).sum::<usize>();
+        let mut count = 0;
+        for lane in self.lanes.all_lanes() {
+            count += lane.lock().total_idle();
         }
         count
     }
 
     pub fn total_pool_containers(&self) -> usize {
         let mut count = 0;
-        for lane in self.hot.all_lanes() {
+        for lane in self.lanes.all_lanes() {
             count += lane.lock().len();
         }
         count
@@ -122,7 +129,7 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
 
     pub fn stats(&self) -> PoolStats {
         let mut total = PoolStats::default();
-        for lane in self.hot.all_lanes() {
+        for lane in self.lanes.all_lanes() {
             total.hits += lane.hits();
             total.misses += lane.misses();
             total.releases += lane.releases();
@@ -132,24 +139,20 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
     }
 
     pub fn reset_stats(&self) {
-        for lane in self.hot.all_lanes() {
+        for lane in self.lanes.all_lanes() {
             lane.reset_stats();
         }
     }
 
     #[inline]
     pub fn idle_conns_for_lane(&self, key: &K, lane: usize) -> usize {
-        let table = self.hot.lane(lane).lock();
-        table.get(key).map_or(0, |s| s.len())
+        self.lanes.lane(lane).lock().idle_for_key(key)
     }
 
     pub fn set_max_idle_per_key(&mut self, max_idle: usize) {
         self.config.max_idle_per_key = max_idle.max(1);
-        for lane in self.hot.all_lanes() {
-            let mut table = lane.lock();
-            for (_, subpool) in table.iter_mut() {
-                subpool.set_max_idle(self.config.max_idle_per_key);
-            }
+        for lane in self.lanes.all_lanes() {
+            lane.lock().set_max_idle(self.config.max_idle_per_key);
         }
     }
 
@@ -163,24 +166,18 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         idle_timeout: Duration,
         max_lifetime: Option<Duration>,
     ) -> Option<R> {
-        let now = Instant::now();
-        let local_lane = self.hot.current_lane();
+        let now_ms = coarse_millis();
+        let local_lane = self.lanes.current_lane();
 
         while let Some(mut resource) =
-            local_lane.pop_candidate(key, idle_timeout, max_lifetime, now)
+            local_lane.pop_candidate(key, idle_timeout, max_lifetime, now_ms)
         {
             if resource.is_healthy() {
-                resource.touch_at(now);
+                resource.touch_at_ms(now_ms);
                 local_lane.record_hit();
                 return Some(resource);
             }
             resource.close();
-        }
-
-        if let Some(mut resource) = self.cold.pop(key, idle_timeout, max_lifetime, now) {
-            resource.on_hot_restore();
-            local_lane.record_hit();
-            return Some(resource);
         }
 
         local_lane.record_miss();
@@ -217,7 +214,7 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         }
 
         let lane = current_thread_lane();
-        self.push_hot_or_spill(key, lane, resource);
+        self.push_to_lane(key, lane, resource);
     }
 
     pub fn release_to_lane(&self, key: &K, lane: usize, mut resource: R) {
@@ -226,24 +223,19 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
             return;
         }
 
-        self.push_hot_or_spill(key, lane, resource);
+        self.push_to_lane(key, lane, resource);
     }
 
     #[inline]
-    fn push_hot_or_spill(&self, key: &K, lane: usize, resource: R) {
-        let hot_lane = self.hot.lane(lane);
-        let spilled = {
-            let mut table = hot_lane.lock();
-            let subpool = table.get_or_insert_with(key.clone(), self.config.max_idle_per_key);
-            subpool.push_or_spill(resource)
-        };
-        hot_lane.record_release();
-
-        if let Some(mut coldest) = spilled {
-            coldest.on_cold_store();
-            if let Err(mut rejected) = self.cold.push(key.clone(), coldest) {
-                rejected.close();
-            }
+    fn push_to_lane(&self, key: &K, lane: usize, resource: R) {
+        let core_lane = self.lanes.lane(lane);
+        let evicted =
+            core_lane
+                .lock()
+                .push_warm(key.clone(), self.config.max_idle_per_key, resource);
+        core_lane.record_release();
+        if evicted {
+            core_lane.record_evictions(1);
         }
     }
 
@@ -254,17 +246,18 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         idle_timeout: Duration,
         seed: u32,
     ) -> Option<R> {
-        let now = Instant::now();
-        let hot_lane = self.hot.lane(lane);
-        while let Some(mut resource) = {
-            let mut table = hot_lane.lock();
-            table.get_mut(key).and_then(|subpool| {
-                subpool.pop_random_candidate(idle_timeout, self.config.max_lifetime, now, seed)
-            })
-        } {
+        let now_ms = coarse_millis();
+        let core_lane = self.lanes.lane(lane);
+        while let Some(mut resource) = core_lane.lock().pop_random_candidate(
+            key,
+            idle_timeout,
+            self.config.max_lifetime,
+            now_ms,
+            seed,
+        ) {
             if resource.is_healthy() {
-                resource.touch_at(now);
-                hot_lane.record_hit();
+                resource.touch_at_ms(now_ms);
+                core_lane.record_hit();
                 return Some(resource);
             }
             resource.close();
@@ -273,22 +266,13 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
     }
 
     pub fn drain_endpoint_from_lane(&self, key: &K, lane: usize) -> usize {
-        let hot_lane = self.hot.lane(lane);
-        let mut table = hot_lane.lock();
-        if let Some(mut subpool) = table.remove(key) {
-            subpool.drain_all()
-        } else {
-            0
-        }
+        self.lanes.lane(lane).lock().remove_key(key)
     }
 
     pub fn drain_key(&self, key: &K) -> usize {
-        let mut drained = self.cold.drain_key(key);
-        for lane in self.hot.all_lanes() {
-            let mut table = lane.lock();
-            if let Some(mut subpool) = table.remove(key) {
-                drained += subpool.drain_all();
-            }
+        let mut drained = 0;
+        for lane in self.lanes.all_lanes() {
+            drained += lane.lock().remove_key(key);
         }
         drained += self.multiplexed.drain_matching(|k| k == key);
         drained
@@ -296,27 +280,38 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
 
     pub fn drain_matching(&self, predicate: impl Fn(&K) -> bool) -> usize {
         let mut total_drained = 0;
-        for lane in self.hot.all_lanes() {
-            let mut table = lane.lock();
-            table.retain(|k, subpool| {
-                if predicate(k) {
-                    total_drained += subpool.drain_all();
-                    false
-                } else {
-                    true
-                }
-            });
+        for lane in self.lanes.all_lanes() {
+            total_drained += lane.lock().drain_matching(&predicate);
         }
         total_drained += self.multiplexed.drain_matching(&predicate);
         total_drained
     }
 
     pub fn clear(&self) {
-        self.cold.clear();
-        for lane in self.hot.all_lanes() {
+        for lane in self.lanes.all_lanes() {
             lane.lock().clear();
         }
         self.multiplexed.drain_matching(|_| true);
+    }
+
+    pub fn evict_expired_lane(&self, lane: usize, idle_timeout: Duration) -> usize {
+        self.evict_expired_lane_with_lifetime(lane, idle_timeout, self.config.max_lifetime)
+    }
+
+    pub fn evict_expired_lane_with_lifetime(
+        &self,
+        lane: usize,
+        idle_timeout: Duration,
+        max_lifetime: Option<Duration>,
+    ) -> usize {
+        let core_lane = self.lanes.lane(lane);
+        let lane_evicted = core_lane.lock().evict_expired(idle_timeout, max_lifetime);
+        core_lane.record_evictions(lane_evicted as u64);
+        lane_evicted + self.multiplexed.evict_idle_lane(lane, idle_timeout)
+    }
+
+    pub fn prune_empty_lane(&self, lane: usize, empty_ttl: Duration) -> usize {
+        self.lanes.lane(lane).lock().prune_empty(empty_ttl)
     }
 
     pub fn evict_expired(&self, idle_timeout: Duration) -> usize {
@@ -328,13 +323,9 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         idle_timeout: Duration,
         max_lifetime: Option<Duration>,
     ) -> usize {
-        let mut total_evicted = self.cold.evict_expired(idle_timeout, max_lifetime);
-        for lane in self.hot.all_lanes() {
-            let mut table = lane.lock();
-            let mut lane_evicted = 0;
-            for (_, subpool) in table.iter_mut() {
-                lane_evicted += subpool.evict_expired(idle_timeout, max_lifetime);
-            }
+        let mut total_evicted = 0;
+        for lane in self.lanes.all_lanes() {
+            let lane_evicted = lane.lock().evict_expired(idle_timeout, max_lifetime);
             lane.record_evictions(lane_evicted as u64);
             total_evicted += lane_evicted;
         }
@@ -344,16 +335,8 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
 
     pub fn prune_empty_pools(&self, empty_ttl: Duration) -> usize {
         let mut pruned = 0;
-        for lane in self.hot.all_lanes() {
-            let mut table = lane.lock();
-            table.retain(|_, subpool| {
-                if subpool.is_empty() && subpool.empty_duration() >= empty_ttl {
-                    pruned += 1;
-                    false
-                } else {
-                    true
-                }
-            });
+        for lane in self.lanes.all_lanes() {
+            pruned += lane.lock().prune_empty(empty_ttl);
         }
         pruned
     }
@@ -366,7 +349,7 @@ impl<R: PoolableResource> PoolManager<CompactPoolKey, R> {
     ) -> Option<ConnectionLease<CompactPoolKey, R>> {
         match profile.reuse_mode {
             ReuseMode::Multiplexed => {
-                let lane = self.hot.current_lane();
+                let lane = self.lanes.current_lane();
                 if let Some(stream_lease) = self
                     .multiplexed
                     .acquire_stream(&profile.key, profile.idle_timeout)
@@ -408,7 +391,7 @@ impl<R: PoolableResource> PoolManager<CompactPoolKey, R> {
         profile: &ConnectionProfile,
         resource: R,
     ) -> ConnectionLease<CompactPoolKey, R> {
-        let lane = self.hot.current_lane();
+        let lane = self.lanes.current_lane();
         lane.record_release();
 
         match profile.reuse_mode {
@@ -435,7 +418,7 @@ impl<R: PoolableResource> PoolManager<CompactPoolKey, R> {
     }
 
     pub fn acquire_stream(&self, profile: &ConnectionProfile) -> Option<StreamLease<R>> {
-        let lane = self.hot.current_lane();
+        let lane = self.lanes.current_lane();
         if let Some(stream) = self
             .multiplexed
             .acquire_stream(&profile.key, profile.idle_timeout)
@@ -449,7 +432,7 @@ impl<R: PoolableResource> PoolManager<CompactPoolKey, R> {
     }
 
     pub fn register_multiplexed(&self, profile: &ConnectionProfile, resource: R) -> StreamLease<R> {
-        let lane = self.hot.current_lane();
+        let lane = self.lanes.current_lane();
         lane.record_release();
         self.multiplexed
             .register(profile.key, resource, profile.max_concurrent_streams)

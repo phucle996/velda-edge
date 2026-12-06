@@ -328,6 +328,9 @@ pub fn build_mock_runtime(
     let route_to_upstream =
         velda_edge::runtime::build_runtime_luts(&config.routes, &config.upstreams);
 
+    let memory_arena = std::sync::Arc::clone(velda_core::memory::global_memory_arena());
+    let io_owner = memory_arena.register_owner("bench_io");
+
     Runtime {
         revision,
         config,
@@ -339,7 +342,8 @@ pub fn build_mock_runtime(
         tls_server: None,
         tls_client: None,
         overload: std::sync::Arc::new(velda_core::hardware::OverloadTracker::auto()),
-        buffer_pool: std::sync::Arc::new(velda_core::buffer::pool::ShardedBufferPool::default()),
+        memory_arena,
+        io_owner,
         etp_table,
     }
 }
