@@ -129,7 +129,7 @@ pub fn bootstrap(config: EdgeConfig) -> Result<EdgeSupervisor, EdgeError> {
     let runtime_profile = resolve_runtime_profile(&runtime_dir, &hardware);
 
     let arena_budget = (runtime_profile.hardware.detected_ram_bytes / 2)
-        .clamp(64 * 1024 * 1024, 4 * 1024 * 1024 * 1024);
+        .clamp(64 * 1024 * 1024, velda_core::memory::MAX_ARENA_BYTES);
     let arena = velda_core::memory::init_global_memory_arena(velda_core::memory::ArenaConfig {
         max_bytes: arena_budget,
         num_lanes: runtime_profile.hardware.worker_threads.max(1),

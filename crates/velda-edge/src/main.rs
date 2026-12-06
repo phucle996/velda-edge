@@ -39,11 +39,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let worker_threads = runtime_profile.transport.io_workers.max(1);
     let cpu_pinning = runtime_profile.transport.cpu_pinning;
 
-    let listeners = match velda_edge::load_initial_runtime(&config.runtime_dir(), &runtime_profile)
-    {
-        Ok(rt) => rt
-            .config
-            .listeners
+    let listeners = match velda_edge::app::config::load_listeners(&config.runtime_dir()) {
+        Ok(list) => list
             .iter()
             .map(|l| {
                 let tls_suffix = if l.tls.enabled { "+TLS" } else { "" };
