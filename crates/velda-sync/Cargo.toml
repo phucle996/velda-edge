@@ -33,22 +33,11 @@ x509-parser = "0.18.1"
 rustls-pki-types = "1"
 
 [dev-dependencies]
+velda-core = { path = "../velda-core", features = ["bench-harness"] }
 hyper = { version = "1.11", features = ["client", "server", "http1"] }
 rcgen = "0.14.10"
 tempfile = "3"
 
 [[bench]]
-name = "single_thread_bench"
-harness = false
-
-[[bench]]
-name = "multi_thread_bench"
-harness = false
-
-[[bench]]
-name = "adversarial_bench"
-harness = false
-
-[[bench]]
-name = "memory_leak_bench"
+name = "pipeline"
 harness = false

@@ -1,3 +1,5 @@
+#[cfg(feature = "bench-harness")]
+pub mod bench_harness;
 pub mod bitfield;
 pub mod clock;
 pub mod context;

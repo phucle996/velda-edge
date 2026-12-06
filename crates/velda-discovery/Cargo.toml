@@ -14,26 +14,11 @@ getrandom = "0.4"
 tracing = "0.1"
 
 [dev-dependencies]
+velda-core = { path = "../velda-core", features = ["bench-harness"] }
 tokio = { version = "1.43", features = ["full", "test-util"] }
 serde_json = "1.0"
 
 [[bench]]
-name = "single_thread_bench"
-harness = false
-
-[[bench]]
-name = "multi_thread_bench"
-harness = false
-
-[[bench]]
-name = "adversarial_bench"
-harness = false
-
-[[bench]]
-name = "memory_leak_bench"
-harness = false
-
-[[bench]]
-name = "wire_bench"
+name = "hotpath"
 harness = false
 

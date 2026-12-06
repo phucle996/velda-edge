@@ -128,7 +128,7 @@ All disk writes adhere to the atomic sequence: **Write Hidden Temp (`.{file}.tmp
 ## 4. Performance & Benchmark Registry
 
 For complete multi-stage benchmarks, latency percentiles, throughput measurements, and Big-O linearity analysis, see:
-👉 **[benchmark.md](./benchmark.md)**
+👉 **[benchmark.md](./BENCHMARK.md)**
 
 | Subsystem | Latency / Metric | Complexity |
 |---|---|:---:|

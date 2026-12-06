@@ -2048,16 +2048,11 @@ name = "velda-router"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
- "bincode",
  "memchr",
- "serde",
- "serde_json",
- "sha2",
  "thiserror",
  "tokio",
  "tracing",
  "velda-core",
- "velda-sync",
 ]
 
 [[package]]

@@ -56,7 +56,7 @@ In Velda Edge, `velda-lb` intentionally has **zero awareness** of `ConnectionKey
 
 ## 4. Performance Summary
 
-Detailed empirical verification results are documented in [`benchmark.md`](benchmark.md).
+Detailed empirical verification results are documented in [`benchmark.md`](BENCHMARK.md).
 
 Highlights:
 - **Zero Allocations**: 0.00 bytes allocated across all algorithms on request hot paths.

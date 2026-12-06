@@ -40,10 +40,15 @@ libc = "0.2"
 arc-swap = "1.7"
 
 [dev-dependencies]
+velda-core = { path = "../velda-core", features = ["bench-harness"] }
 tempfile = "3"
 rcgen = "0.14.10"
 opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "with-serde", "logs", "metrics", "trace"] }
 prost_otlp = { package = "prost", version = "0.14" }
+
+[[bench]]
+name = "hotpath"
+harness = false
 
 
 
