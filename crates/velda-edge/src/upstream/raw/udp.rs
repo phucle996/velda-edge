@@ -1,4 +1,3 @@
-use super::udp_connector::connect_udp_socket;
 use crate::upstream::lb::EdgeUpstream;
 
 pub struct UdpUpstream {
@@ -46,7 +45,7 @@ impl UdpUpstream {
         target_ip: u128,
         target_port_be: u16,
     ) -> Result<tokio::net::UdpSocket, std::io::Error> {
-        connect_udp_socket(target_ip, target_port_be)
+        velda_sock::connect::connect_udp_u128(target_ip, target_port_be)
     }
 
     pub async fn check_active_health(

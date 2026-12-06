@@ -1,9 +1,7 @@
-use std::sync::Arc;
-
-use velda_sock::Connection;
-
 use crate::runtime::pipeline::L4TcpConfig;
 use crate::upstream::raw::TcpUpstream;
+use std::sync::Arc;
+use velda_sock::Connection;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve(

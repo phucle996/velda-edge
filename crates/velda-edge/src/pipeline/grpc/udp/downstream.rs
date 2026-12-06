@@ -567,16 +567,13 @@ async fn process_grpc_udp_request(
             GrpcUdpPipeStrategy::Buffered => {
                 const PIPE: PipeKind = PipeKind::BufferedGrpcUdpUdp;
                 global_metrics().record_stream_start(PIPE);
-                (
-                    pipe::buffered_udp_udp::serve(&req, upstream, config).await,
-                    PIPE,
-                )
+                (pipe::serve_buffered_udp(&req, upstream, config).await, PIPE)
             }
             GrpcUdpPipeStrategy::ServerStream => {
                 const PIPE: PipeKind = PipeKind::ServerStreamGrpcUdpUdp;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::server_stream_udp_udp::serve(&req, upstream, config).await,
+                    pipe::serve_server_stream_udp(&req, upstream, config).await,
                     PIPE,
                 )
             }
@@ -584,33 +581,27 @@ async fn process_grpc_udp_request(
                 const PIPE: PipeKind = PipeKind::ClientStreamGrpcUdpUdp;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::client_stream_udp_udp::serve(&req, upstream, config).await,
+                    pipe::serve_client_stream_udp(&req, upstream, config).await,
                     PIPE,
                 )
             }
             GrpcUdpPipeStrategy::Duplex => {
                 const PIPE: PipeKind = PipeKind::DuplexGrpcUdpUdp;
                 global_metrics().record_stream_start(PIPE);
-                (
-                    pipe::duplex_udp_udp::serve(&req, upstream, config).await,
-                    PIPE,
-                )
+                (pipe::serve_duplex_udp(&req, upstream, config).await, PIPE)
             }
         },
         GrpcUpstream::Tcp(upstream) => match upstream.strategy {
             GrpcPipeStrategy::Buffered => {
                 const PIPE: PipeKind = PipeKind::BufferedGrpcUdpTcp;
                 global_metrics().record_stream_start(PIPE);
-                (
-                    pipe::buffered_udp_tcp::serve(&req, upstream, config).await,
-                    PIPE,
-                )
+                (pipe::serve_buffered_tcp(&req, upstream, config).await, PIPE)
             }
             GrpcPipeStrategy::ServerStream => {
                 const PIPE: PipeKind = PipeKind::ServerStreamGrpcUdpTcp;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::server_stream_udp_tcp::serve(&req, upstream, config).await,
+                    pipe::serve_server_stream_tcp(&req, upstream, config).await,
                     PIPE,
                 )
             }
@@ -618,17 +609,14 @@ async fn process_grpc_udp_request(
                 const PIPE: PipeKind = PipeKind::ClientStreamGrpcUdpTcp;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::client_stream_udp_tcp::serve(&req, upstream, config).await,
+                    pipe::serve_client_stream_tcp(&req, upstream, config).await,
                     PIPE,
                 )
             }
             GrpcPipeStrategy::Duplex => {
                 const PIPE: PipeKind = PipeKind::DuplexGrpcUdpTcp;
                 global_metrics().record_stream_start(PIPE);
-                (
-                    pipe::duplex_udp_tcp::serve(&req, upstream, config).await,
-                    PIPE,
-                )
+                (pipe::serve_duplex_tcp(&req, upstream, config).await, PIPE)
             }
         },
         GrpcUpstream::Rdma(upstream) => match upstream.strategy {
@@ -636,7 +624,7 @@ async fn process_grpc_udp_request(
                 const PIPE: PipeKind = PipeKind::BufferedGrpcUdpRdma;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::buffered_udp_rdma::serve(&req, upstream, config).await,
+                    pipe::serve_buffered_rdma(&req, upstream, config).await,
                     PIPE,
                 )
             }
@@ -644,7 +632,7 @@ async fn process_grpc_udp_request(
                 const PIPE: PipeKind = PipeKind::ServerStreamGrpcUdpRdma;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::server_stream_udp_rdma::serve(&req, upstream, config).await,
+                    pipe::serve_server_stream_rdma(&req, upstream, config).await,
                     PIPE,
                 )
             }
@@ -652,17 +640,14 @@ async fn process_grpc_udp_request(
                 const PIPE: PipeKind = PipeKind::ClientStreamGrpcUdpRdma;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::client_stream_udp_rdma::serve(&req, upstream, config).await,
+                    pipe::serve_client_stream_rdma(&req, upstream, config).await,
                     PIPE,
                 )
             }
             GrpcPipeStrategy::Duplex => {
                 const PIPE: PipeKind = PipeKind::DuplexGrpcUdpRdma;
                 global_metrics().record_stream_start(PIPE);
-                (
-                    pipe::duplex_udp_rdma::serve(&req, upstream, config).await,
-                    PIPE,
-                )
+                (pipe::serve_duplex_rdma(&req, upstream, config).await, PIPE)
             }
         },
     };

@@ -670,7 +670,7 @@ async fn dispatch_grpc_tcp_request_stream(
                 const PIPE: PipeKind = PipeKind::BufferedGrpcTcpTcp;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::buffered_tcp_tcp::serve(server_stream, upstream, config).await,
+                    pipe::buffered::serve_tcp(server_stream, upstream, config).await,
                     PIPE,
                 )
             }
@@ -678,7 +678,7 @@ async fn dispatch_grpc_tcp_request_stream(
                 const PIPE: PipeKind = PipeKind::ServerStreamGrpcTcpTcp;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::server_stream_tcp_tcp::serve(server_stream, upstream, config).await,
+                    pipe::server_stream::serve_tcp(server_stream, upstream, config).await,
                     PIPE,
                 )
             }
@@ -686,7 +686,7 @@ async fn dispatch_grpc_tcp_request_stream(
                 const PIPE: PipeKind = PipeKind::ClientStreamGrpcTcpTcp;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::client_stream_tcp_tcp::serve(server_stream, upstream, config).await,
+                    pipe::client_stream::serve_tcp(server_stream, upstream, config).await,
                     PIPE,
                 )
             }
@@ -694,7 +694,7 @@ async fn dispatch_grpc_tcp_request_stream(
                 const PIPE: PipeKind = PipeKind::DuplexGrpcTcpTcp;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::duplex_tcp_tcp::serve(server_stream, upstream, config).await,
+                    pipe::duplex::serve_tcp(server_stream, upstream, config).await,
                     PIPE,
                 )
             }
@@ -704,7 +704,7 @@ async fn dispatch_grpc_tcp_request_stream(
                 const PIPE: PipeKind = PipeKind::BufferedGrpcTcpUdp;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::buffered_tcp_udp::serve(server_stream, upstream, config).await,
+                    pipe::buffered::serve_udp(server_stream, upstream, config).await,
                     PIPE,
                 )
             }
@@ -712,7 +712,7 @@ async fn dispatch_grpc_tcp_request_stream(
                 const PIPE: PipeKind = PipeKind::ServerStreamGrpcTcpUdp;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::server_stream_tcp_udp::serve(server_stream, upstream, config).await,
+                    pipe::server_stream::serve_udp(server_stream, upstream, config).await,
                     PIPE,
                 )
             }
@@ -720,7 +720,7 @@ async fn dispatch_grpc_tcp_request_stream(
                 const PIPE: PipeKind = PipeKind::ClientStreamGrpcTcpUdp;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::client_stream_tcp_udp::serve(server_stream, upstream, config).await,
+                    pipe::client_stream::serve_udp(server_stream, upstream, config).await,
                     PIPE,
                 )
             }
@@ -728,7 +728,7 @@ async fn dispatch_grpc_tcp_request_stream(
                 const PIPE: PipeKind = PipeKind::DuplexGrpcTcpUdp;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::duplex_tcp_udp::serve(server_stream, upstream, config).await,
+                    pipe::duplex::serve_udp(server_stream, upstream, config).await,
                     PIPE,
                 )
             }
@@ -738,7 +738,7 @@ async fn dispatch_grpc_tcp_request_stream(
                 const PIPE: PipeKind = PipeKind::BufferedGrpcTcpRdma;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::buffered_tcp_rdma::serve(server_stream, upstream, config).await,
+                    pipe::buffered::serve_rdma(server_stream, upstream, config).await,
                     PIPE,
                 )
             }
@@ -746,7 +746,7 @@ async fn dispatch_grpc_tcp_request_stream(
                 const PIPE: PipeKind = PipeKind::ServerStreamGrpcTcpRdma;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::server_stream_tcp_rdma::serve(server_stream, upstream, config).await,
+                    pipe::server_stream::serve_rdma(server_stream, upstream, config).await,
                     PIPE,
                 )
             }
@@ -754,7 +754,7 @@ async fn dispatch_grpc_tcp_request_stream(
                 const PIPE: PipeKind = PipeKind::ClientStreamGrpcTcpRdma;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::client_stream_tcp_rdma::serve(server_stream, upstream, config).await,
+                    pipe::client_stream::serve_rdma(server_stream, upstream, config).await,
                     PIPE,
                 )
             }
@@ -762,7 +762,7 @@ async fn dispatch_grpc_tcp_request_stream(
                 const PIPE: PipeKind = PipeKind::DuplexGrpcTcpRdma;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::duplex_tcp_rdma::serve(server_stream, upstream, config).await,
+                    pipe::duplex::serve_rdma(server_stream, upstream, config).await,
                     PIPE,
                 )
             }

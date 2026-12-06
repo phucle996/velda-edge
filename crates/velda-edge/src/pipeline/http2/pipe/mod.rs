@@ -1,12 +1,4 @@
-pub(super) mod buffered_h2_h1;
-pub(super) mod buffered_h2_h2;
-pub(super) mod buffered_h2_h3;
-pub(super) mod client_stream_h2_h1;
-pub(super) mod client_stream_h2_h2;
-pub(super) mod client_stream_h2_h3;
-pub(super) mod duplex_h2_h1;
-pub(super) mod duplex_h2_h2;
-pub(super) mod duplex_h2_h3;
-pub(super) mod server_stream_h2_h1;
-pub(super) mod server_stream_h2_h2;
-pub(super) mod server_stream_h2_h3;
+pub(super) mod buffered;
+pub(super) mod client_stream;
+pub(super) mod duplex;
+pub(super) mod server_stream;

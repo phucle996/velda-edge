@@ -934,7 +934,7 @@ async fn serve_http2_stream(
                 const PIPE: PipeKind = PipeKind::BufferedH2H2;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::buffered_h2_h2::serve(
+                    pipe::buffered::serve_h2(
                         req_head, receiver, responder, meta, config, upstream, &req_state, &plan,
                     )
                     .await,
@@ -945,7 +945,7 @@ async fn serve_http2_stream(
                 const PIPE: PipeKind = PipeKind::ServerStreamH2H2;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::server_stream_h2_h2::serve(
+                    pipe::server_stream::serve_h2(
                         req_head, receiver, responder, meta, config, upstream, &req_state, &plan,
                     )
                     .await,
@@ -956,7 +956,7 @@ async fn serve_http2_stream(
                 const PIPE: PipeKind = PipeKind::ClientStreamH2H2;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::client_stream_h2_h2::serve(
+                    pipe::client_stream::serve_h2(
                         req_head, receiver, responder, meta, config, upstream, &req_state, &plan,
                     )
                     .await,
@@ -967,7 +967,7 @@ async fn serve_http2_stream(
                 const PIPE: PipeKind = PipeKind::DuplexH2H2;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::duplex_h2_h2::serve(
+                    pipe::duplex::serve_h2(
                         req_head, receiver, responder, meta, config, upstream, &req_state, &plan,
                     )
                     .await,
@@ -981,7 +981,7 @@ async fn serve_http2_stream(
                 const PIPE: PipeKind = PipeKind::BufferedH2H1;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::buffered_h2_h1::serve(
+                    pipe::buffered::serve_h1(
                         req_head, receiver, responder, meta, upstream, &req_state, &plan,
                     )
                     .await,
@@ -992,7 +992,7 @@ async fn serve_http2_stream(
                 const PIPE: PipeKind = PipeKind::ServerStreamH2H1;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::server_stream_h2_h1::serve(
+                    pipe::server_stream::serve_h1(
                         req_head, receiver, responder, meta, upstream, &req_state, &plan,
                     )
                     .await,
@@ -1003,7 +1003,7 @@ async fn serve_http2_stream(
                 const PIPE: PipeKind = PipeKind::ClientStreamH2H1;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::client_stream_h2_h1::serve(
+                    pipe::client_stream::serve_h1(
                         req_head, receiver, responder, meta, upstream, &req_state, &plan,
                     )
                     .await,
@@ -1014,7 +1014,7 @@ async fn serve_http2_stream(
                 const PIPE: PipeKind = PipeKind::DuplexH2H1;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::duplex_h2_h1::serve(
+                    pipe::duplex::serve_h1(
                         req_head, receiver, responder, meta, upstream, &req_state, &plan,
                     )
                     .await,
@@ -1028,7 +1028,7 @@ async fn serve_http2_stream(
                 const PIPE: PipeKind = PipeKind::BufferedH2H3;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::buffered_h2_h3::serve(
+                    pipe::buffered::serve_h3(
                         req_head, receiver, responder, meta, upstream, &req_state, &plan,
                     )
                     .await,
@@ -1039,7 +1039,7 @@ async fn serve_http2_stream(
                 const PIPE: PipeKind = PipeKind::ServerStreamH2H3;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::server_stream_h2_h3::serve(
+                    pipe::server_stream::serve_h3(
                         req_head, receiver, responder, meta, upstream, &req_state, &plan,
                     )
                     .await,
@@ -1050,7 +1050,7 @@ async fn serve_http2_stream(
                 const PIPE: PipeKind = PipeKind::ClientStreamH2H3;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::client_stream_h2_h3::serve(
+                    pipe::client_stream::serve_h3(
                         req_head, receiver, responder, meta, upstream, &req_state, &plan,
                     )
                     .await,
@@ -1061,7 +1061,7 @@ async fn serve_http2_stream(
                 const PIPE: PipeKind = PipeKind::DuplexH2H3;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::duplex_h2_h3::serve(
+                    pipe::duplex::serve_h3(
                         req_head, receiver, responder, meta, upstream, &req_state, &plan,
                     )
                     .await,

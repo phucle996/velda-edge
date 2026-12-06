@@ -1,6 +1,5 @@
 use tokio::net::TcpStream;
 
-use super::tcp_connector::connect_tcp_stream;
 use crate::error::EdgeError;
 use crate::upstream::lb::EdgeUpstream;
 
@@ -46,7 +45,7 @@ impl TcpUpstream {
         let stream = self
             .inner
             .execute(|(target_ip, target_port_be)| async move {
-                connect_tcp_stream(target_ip, target_port_be, connect_timeout)
+                velda_sock::connect::connect_tcp_u128(target_ip, target_port_be, connect_timeout)
                     .await
                     .map_err(|e| e.to_string())
             })
