@@ -1,99 +1,613 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
-import { Play } from 'lucide-react';
-import { apiRequest } from '../../../api/client';
+import {
+  ArrowDownUp,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  FileText,
+  Filter,
+  GitBranch,
+  Play,
+  Radio,
+  Search,
+  Sparkles,
+  WrapText,
+} from 'lucide-react';
+import { apiRequest, copyToClipboard } from '../../../api/client';
 import type { ListResponse, ObsConnection } from '../../../api/types';
-import { Button, EmptyState, Input, PageHeader, Panel, Select } from '../../../components/ui';
+import {
+  Badge,
+  Button,
+  EmptyState,
+  Input,
+  PageHeader,
+  Panel,
+  Select,
+} from '../../../components/ui';
 
 interface LokiStream {
   stream: Record<string, string>;
   values: [string, string][];
 }
 
+type LogSeverity = 'info' | 'warn' | 'error';
+
+interface ParsedLogLine {
+  id: string;
+  tsMs: number;
+  tsLabel: string;
+  iso: string;
+  raw: string;
+  stream: Record<string, string>;
+  fields: Record<string, string>;
+  severity: LogSeverity;
+  traceId?: string;
+}
+
+const RANGES = [
+  { mins: 5, label: '5m' },
+  { mins: 15, label: '15m' },
+  { mins: 30, label: '30m' },
+  { mins: 60, label: '1h' },
+  { mins: 360, label: '6h' },
+  { mins: 1440, label: '24h' },
+] as const;
+
+const PRESETS = [
+  { label: 'All Velda Logs', expr: '{service="velda-edge"}' },
+  { label: 'Errors (5xx / 429)', expr: '{service="velda-edge"} |~ "status=(429|5[0-9][0-9])"' },
+  { label: 'Checkout Flow', expr: '{service="velda-edge"} |= "/api/v1/checkout"' },
+  { label: 'Orders API', expr: '{service="velda-edge"} |= "/api/v1/orders"' },
+];
+
+function parseLogfmt(line: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const re = /([a-zA-Z0-9_.-]+)=("([^"]*)"|[^\s]+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(line)) !== null) {
+    out[m[1]] = m[3] !== undefined ? m[3] : m[2];
+  }
+  return out;
+}
+
+function classifySeverity(fields: Record<string, string>, raw: string): LogSeverity {
+  const lvl = (fields.level || '').toLowerCase();
+  const status = Number(fields.status || fields.status_code || 0);
+  if (lvl === 'error' || lvl === 'fatal' || status >= 500) return 'error';
+  if (lvl === 'warn' || lvl === 'warning' || (status >= 400 && status < 500)) return 'warn';
+  if (raw.toLowerCase().includes('error')) return 'error';
+  return 'info';
+}
+
+function formatTsCompact(ms: number): string {
+  const d = new Date(ms);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  const mmm = String(d.getMilliseconds()).padStart(3, '0');
+  return `${hh}:${mm}:${ss}.${mmm}`;
+}
+
 export function LogsPage() {
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const initialQuery = searchParams.get('q') || PRESETS[0].expr;
+
   const [conns, setConns] = useState<ObsConnection[]>([]);
   const [connId, setConnId] = useState('');
-  const [query, setQuery] = useState('{service="velda-edge"}');
-  const [lines, setLines] = useState<{ ts: string; line: string; labels: string }[]>([]);
+  const [query, setQuery] = useState(initialQuery);
+  const [rangeMins, setRangeMins] = useState(15);
+  const [limit, setLimit] = useState(200);
+  const [liveTail, setLiveTail] = useState(false);
+  const [sevFilter, setSevFilter] = useState<'all' | LogSeverity>('all');
+  const [textFilter, setTextFilter] = useState('');
+  const [wrapLines, setWrapLines] = useState(false);
+  const [showLabels, setShowLabels] = useState(false);
+  const [newestFirst, setNewestFirst] = useState(true);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [labels, setLabels] = useState<string[]>([]);
+  const [lines, setLines] = useState<ParsedLogLine[]>([]);
   const [loading, setLoading] = useState(false);
+  const [lastExecMs, setLastExecMs] = useState<number | null>(null);
+
+  useEffect(() => {
+    const qParam = searchParams.get('q');
+    if (qParam) setQuery(qParam);
+  }, [searchParams]);
 
   useEffect(() => {
     apiRequest<ListResponse<ObsConnection>>('/api/v1/obs/connections?signal=logs')
       .then((res) => {
-        setConns(res.items);
-        if (res.items.length > 0) setConnId(res.items[0].id);
+        const list = res.items ?? [];
+        setConns(list);
+        if (list.length > 0) {
+          const def = list.find((c) => c.is_default) ?? list[0];
+          setConnId(def.id);
+        }
       })
       .catch(() => {});
   }, []);
 
-  const run = async () => {
-    if (!connId) {
-      toast.error('Configure a Loki data source first');
-      return;
+  useEffect(() => {
+    if (!connId) return;
+    apiRequest<{ data?: string[] }>(`/api/v1/obs/logs/labels?connection_id=${encodeURIComponent(connId)}`)
+      .then((res) => setLabels(res.data ?? []))
+      .catch(() => setLabels([]));
+  }, [connId]);
+
+  const runQuery = useCallback(
+    async (overrideExpr?: string) => {
+      if (!connId) return;
+      const expr = (overrideExpr ?? query).trim();
+      if (!expr) return;
+      setLoading(true);
+      const t0 = performance.now();
+      try {
+        const endNs = BigInt(Date.now()) * 1_000_000n;
+        const startNs = endNs - BigInt(rangeMins) * 60n * 1_000_000_000n;
+        const res = await apiRequest<{ data?: { result?: LokiStream[] } }>('/api/v1/obs/logs/query', {
+          method: 'POST',
+          body: {
+            connection_id: connId,
+            query: expr,
+            start: startNs.toString(),
+            end: endNs.toString(),
+            limit,
+          },
+        });
+        const parsed: ParsedLogLine[] = (res.data?.result ?? []).flatMap((st, sIdx) =>
+          st.values.map(([ts, raw], lIdx) => {
+            const tsMs = Number(BigInt(ts) / 1_000_000n);
+            const fields = parseLogfmt(raw);
+            const traceId = fields.trace_id || fields.traceID || fields.traceId;
+            return {
+              id: `${ts}-${sIdx}-${lIdx}`,
+              tsMs,
+              tsLabel: formatTsCompact(tsMs),
+              iso: new Date(tsMs).toISOString(),
+              raw,
+              stream: st.stream,
+              fields,
+              severity: classifySeverity(fields, raw),
+              traceId,
+            };
+          }),
+        );
+        setLines(parsed);
+        setLastExecMs(Math.round(performance.now() - t0));
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'Loki query failed');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [connId, query, rangeMins, limit],
+  );
+
+  useEffect(() => {
+    if (connId) void runQuery();
+  }, [connId, rangeMins, limit]);
+
+  useEffect(() => {
+    if (!connId || !liveTail) return;
+    const id = setInterval(() => void runQuery(), 3000);
+    return () => clearInterval(id);
+  }, [connId, liveTail, runQuery]);
+
+  const counts = useMemo(() => {
+    let info = 0;
+    let warn = 0;
+    let error = 0;
+    for (const l of lines) {
+      if (l.severity === 'error') error++;
+      else if (l.severity === 'warn') warn++;
+      else info++;
     }
-    setLoading(true);
-    try {
-      const endNs = BigInt(Date.now()) * 1_000_000n;
-      const startNs = endNs - 30n * 60n * 1_000_000_000n;
-      const res = await apiRequest<{ data?: { result?: LokiStream[] } }>('/api/v1/obs/logs/query', {
-        method: 'POST',
-        body: {
-          connection_id: connId,
-          query,
-          start: startNs.toString(),
-          end: endNs.toString(),
-          limit: 200,
-        },
-      });
-      const flat = (res.data?.result ?? []).flatMap((st) =>
-        st.values.map(([ts, line]) => ({
-          ts: new Date(Number(BigInt(ts) / 1_000_000n)).toISOString(),
-          line,
-          labels: JSON.stringify(st.stream),
-        }))
-      );
-      setLines(flat);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Loki query failed');
-    } finally {
-      setLoading(false);
+    return { total: lines.length, info, warn, error };
+  }, [lines]);
+
+  const visibleLines = useMemo(() => {
+    const tf = textFilter.trim().toLowerCase();
+    const filtered = lines.filter((l) => {
+      if (sevFilter !== 'all' && l.severity !== sevFilter) return false;
+      if (tf && !l.raw.toLowerCase().includes(tf)) return false;
+      return true;
+    });
+    return filtered.sort((a, b) => (newestFirst ? b.tsMs - a.tsMs : a.tsMs - b.tsMs));
+  }, [lines, sevFilter, textFilter, newestFirst]);
+
+  // 40-bucket stacked volume histogram
+  const histogram = useMemo(() => {
+    const BUCKETS = 40;
+    const endMs = Date.now();
+    const startMs = endMs - rangeMins * 60 * 1000;
+    const span = Math.max(1, endMs - startMs);
+    const data = Array.from({ length: BUCKETS }, (_, i) => ({
+      idx: i,
+      ts: startMs + ((i + 0.5) / BUCKETS) * span,
+      info: 0,
+      warn: 0,
+      error: 0,
+    }));
+    for (const l of visibleLines) {
+      const ratio = (l.tsMs - startMs) / span;
+      if (ratio < 0 || ratio > 1) continue;
+      const idx = Math.min(BUCKETS - 1, Math.max(0, Math.floor(ratio * BUCKETS)));
+      data[idx][l.severity]++;
     }
+    const maxTotal = Math.max(1, ...data.map((b) => b.info + b.warn + b.error));
+    return { data, maxTotal, startMs, endMs };
+  }, [visibleLines, rangeMins]);
+
+  const appendFilter = (token: string) => {
+    const next = `${query.trim()} |= "${token}"`;
+    setQuery(next);
+    void runQuery(next);
   };
 
   return (
     <div className="space-y-4">
-      <PageHeader title="Logs Explorer (LogQL)" subtitle="Query Loki access and system logs" />
-      <Panel>
-        <div className="flex flex-wrap items-center gap-2 mb-4">
-          <Select className="w-52" value={connId} onChange={(e) => setConnId(e.target.value)}>
-            <option value="">Select Loki…</option>
-            {conns.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
+      <PageHeader
+        title="Logs Explorer"
+        subtitle="Grafana Loki LogQL explorer with volume histogram, parsed field inspector, live tail, and trace correlation"
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Select className="w-44" value={connId} onChange={(e) => setConnId(e.target.value)}>
+              <option value="">Select Loki…</option>
+              {conns.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </Select>
+            <Select className="w-28" value={String(limit)} onChange={(e) => setLimit(Number(e.target.value))}>
+              <option value="100">Limit 100</option>
+              <option value="200">Limit 200</option>
+              <option value="500">Limit 500</option>
+              <option value="1000">Limit 1000</option>
+            </Select>
+            <Button
+              variant={liveTail ? 'amber' : 'secondary'}
+              onClick={() => setLiveTail((v) => !v)}
+            >
+              <Radio className={`w-3.5 h-3.5 ${liveTail ? 'animate-pulse' : ''}`} />
+              {liveTail ? 'Live Tail ON' : 'Live Tail'}
+            </Button>
+            <Button variant="primary" onClick={() => void runQuery()} disabled={loading}>
+              <Play className="w-3.5 h-3.5" /> {loading ? 'Querying…' : 'Run Query'}
+            </Button>
+          </div>
+        }
+      />
+
+      {/* LogQL Query Bar */}
+      <div className="rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#181B1F] p-3.5 space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex-1 min-w-[260px] flex items-center gap-2">
+            <span className="rounded bg-[#3871DC]/15 text-[#3871DC] dark:text-[#73A7FF] px-2 py-1.5 text-[11px] font-semibold mono shrink-0">
+              LogQL
+            </span>
+            <Input
+              className="flex-1 mono"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void runQuery();
+              }}
+              placeholder='{service="velda-edge"}'
+            />
+          </div>
+
+          <div className="inline-flex items-center rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#111217] p-0.5">
+            {RANGES.map((r) => (
+              <button
+                key={r.mins}
+                type="button"
+                onClick={() => setRangeMins(r.mins)}
+                className={`px-2 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+                  rangeMins === r.mins
+                    ? 'bg-[#3871DC] text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-[#8E95A5] dark:hover:text-[#F0F2F5]'
+                }`}
+              >
+                {r.label}
+              </button>
             ))}
-          </Select>
-          <Input
-            className="flex-1 min-w-64 mono"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder='{service="velda-edge"}'
-          />
-          <Button variant="primary" onClick={() => void run()} disabled={loading}>
-            <Play className="w-3.5 h-3.5" /> {loading ? 'Running…' : 'Query Logs'}
-          </Button>
+          </div>
         </div>
 
-        {lines.length === 0 ? (
-          <EmptyState title="No log lines" description="Run a LogQL query against a configured Loki data source." />
-        ) : (
-          <div className="rounded border border-slate-200 dark:border-gf-border bg-slate-50 dark:bg-[#0d0e12] divide-y divide-slate-200 dark:divide-[#1f232a] max-h-[60vh] overflow-y-auto mono text-[11.5px]">
-            {lines.map((l, idx) => (
-              <div key={idx} className="px-3 py-1.5 flex gap-3">
-                <span className="text-slate-400 shrink-0">{l.ts}</span>
-                <span className="text-slate-900 dark:text-[#e6e9ef] break-all">{l.line}</span>
-              </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-[#242830]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-slate-400 dark:text-[#6E7687] mr-0.5 flex items-center gap-1">
+              <Sparkles className="w-3 h-3" /> Presets:
+            </span>
+            {PRESETS.map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                onClick={() => {
+                  setQuery(p.expr);
+                  void runQuery(p.expr);
+                }}
+                className={`px-2 py-0.5 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
+                  query.trim() === p.expr
+                    ? 'border-[#3871DC]/50 bg-[#3871DC]/10 text-[#3871DC] dark:text-[#73A7FF]'
+                    : 'border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] text-slate-600 dark:text-[#A5AEBE] hover:border-[#3871DC]/40'
+                }`}
+              >
+                {p.label}
+              </button>
             ))}
+          </div>
+
+          {labels.length > 0 && (
+            <div className="flex items-center gap-1 text-[11px] text-slate-400 dark:text-[#6E7687] mono">
+              <span>Labels:</span>
+              {labels.slice(0, 6).map((lbl) => (
+                <Badge key={lbl} tone="neutral">
+                  {lbl}
+                </Badge>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Log Volume Histogram */}
+      <Panel
+        title="Log Volume"
+        subtitle={`${visibleLines.length} of ${counts.total} lines shown · last ${rangeMins}m${lastExecMs !== null ? ` · ${lastExecMs}ms` : ''}`}
+        actions={
+          <div className="flex items-center gap-2 text-[11px] mono">
+            <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-[#73BF69]">
+              <span className="w-2 h-2 rounded-xs bg-[#73BF69]" /> info {counts.info}
+            </span>
+            <span className="inline-flex items-center gap-1 text-amber-600 dark:text-[#FF9830]">
+              <span className="w-2 h-2 rounded-xs bg-[#FF9830]" /> warn {counts.warn}
+            </span>
+            <span className="inline-flex items-center gap-1 text-rose-600 dark:text-[#F2495C]">
+              <span className="w-2 h-2 rounded-xs bg-[#F2495C]" /> error {counts.error}
+            </span>
+          </div>
+        }
+      >
+        <div className="space-y-1">
+          <div className="h-20 flex items-end gap-[3px] rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/70 dark:bg-[#111217] px-2 pt-2 pb-1">
+            {histogram.data.map((b) => {
+              const sum = b.info + b.warn + b.error;
+              const pct = (sum / histogram.maxTotal) * 100;
+              const errH = sum ? (b.error / sum) * pct : 0;
+              const warnH = sum ? (b.warn / sum) * pct : 0;
+              const infoH = sum ? (b.info / sum) * pct : 0;
+              return (
+                <div
+                  key={b.idx}
+                  title={`${formatTsCompact(b.ts)} — info:${b.info} warn:${b.warn} error:${b.error}`}
+                  className="flex-1 h-full flex flex-col justify-end"
+                >
+                  {errH > 0 && (
+                    <div
+                      style={{ height: `${Math.max(3, errH)}%` }}
+                      className="w-full bg-[#F2495C] rounded-t-[1px]"
+                    />
+                  )}
+                  {warnH > 0 && (
+                    <div
+                      style={{ height: `${Math.max(3, warnH)}%` }}
+                      className="w-full bg-[#FF9830]"
+                    />
+                  )}
+                  {infoH > 0 && (
+                    <div
+                      style={{ height: `${Math.max(3, infoH)}%` }}
+                      className="w-full bg-[#73BF69]/85 rounded-t-[1px]"
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <div className="flex justify-between text-[10px] mono text-slate-400 dark:text-[#6E7687] px-0.5">
+            <span>{formatTsCompact(histogram.startMs)}</span>
+            <span>{formatTsCompact((histogram.startMs + histogram.endMs) / 2)}</span>
+            <span>{formatTsCompact(histogram.endMs)}</span>
+          </div>
+        </div>
+      </Panel>
+
+      {/* Log Stream Viewer */}
+      <Panel
+        title="Log Stream"
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Input
+                className="w-48 pl-8 py-1 text-xs"
+                placeholder="Filter visible lines…"
+                value={textFilter}
+                onChange={(e) => setTextFilter(e.target.value)}
+              />
+            </div>
+
+            <div className="inline-flex rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#111217] p-0.5 text-[11px]">
+              {(['all', 'info', 'warn', 'error'] as const).map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => setSevFilter(s)}
+                  className={`px-2 py-0.5 rounded capitalize cursor-pointer ${
+                    sevFilter === s ? 'bg-[#3871DC] text-white' : 'text-slate-500 dark:text-[#8E95A5]'
+                  }`}
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
+
+            <Button size="sm" variant={wrapLines ? 'primary' : 'ghost'} onClick={() => setWrapLines((v) => !v)}>
+              <WrapText className="w-3.5 h-3.5" /> Wrap
+            </Button>
+            <Button size="sm" variant={showLabels ? 'primary' : 'ghost'} onClick={() => setShowLabels((v) => !v)}>
+              Labels
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setNewestFirst((v) => !v)}>
+              <ArrowDownUp className="w-3.5 h-3.5" /> {newestFirst ? 'Newest' : 'Oldest'}
+            </Button>
+          </div>
+        }
+      >
+        {visibleLines.length === 0 ? (
+          <EmptyState
+            icon={<FileText className="w-5 h-5" />}
+            title="No matching log lines"
+            description="Adjust your LogQL query, level filter, or expand the time window."
+          />
+        ) : (
+          <div className="rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/40 dark:bg-[#0D0E12] divide-y divide-slate-200/70 dark:divide-[#1F232A] max-h-[62vh] overflow-y-auto mono text-[11.5px]">
+            {visibleLines.map((l) => {
+              const isOpen = expandedId === l.id;
+              const barColor =
+                l.severity === 'error'
+                  ? 'bg-[#F2495C]'
+                  : l.severity === 'warn'
+                    ? 'bg-[#FF9830]'
+                    : 'bg-[#73BF69]';
+              const statusCode = Number(l.fields.status || l.fields.status_code || 0);
+              return (
+                <div key={l.id} className="group">
+                  <div
+                    onClick={() => setExpandedId(isOpen ? null : l.id)}
+                    className={`relative flex items-start gap-2.5 pl-3 pr-3 py-1.5 cursor-pointer transition-colors hover:bg-slate-100/80 dark:hover:bg-[#1B1F27] ${
+                      isOpen ? 'bg-slate-100/90 dark:bg-[#181C24]' : ''
+                    }`}
+                  >
+                    <span className={`absolute left-0 top-0.5 bottom-0.5 w-[3px] rounded-r ${barColor}`} />
+                    <span className="mt-0.5 text-slate-400 dark:text-[#6E7687] shrink-0">
+                      {isOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                    </span>
+                    <span className="text-slate-400 dark:text-[#7D8596] shrink-0 tabular-nums">
+                      {l.tsLabel}
+                    </span>
+
+                    {l.fields.method && (
+                      <Badge
+                        tone={
+                          l.fields.method === 'DELETE'
+                            ? 'red'
+                            : l.fields.method === 'POST'
+                              ? 'green'
+                              : 'blue'
+                        }
+                      >
+                        {l.fields.method}
+                      </Badge>
+                    )}
+
+                    {statusCode > 0 && (
+                      <Badge tone={statusCode >= 500 ? 'red' : statusCode >= 400 ? 'amber' : 'emerald'}>
+                        {statusCode}
+                      </Badge>
+                    )}
+
+                    <div className={`flex-1 min-w-0 text-[#24292E] dark:text-[#E6E9EF] ${wrapLines ? 'break-all whitespace-pre-wrap' : 'truncate'}`}>
+                      {l.raw}
+                      {showLabels && (
+                        <span className="ml-2 text-[10.5px] text-slate-400 dark:text-[#6E7687]">
+                          {JSON.stringify(l.stream)}
+                        </span>
+                      )}
+                    </div>
+
+                    {l.traceId && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          navigate(`/obs/tracing?traceId=${encodeURIComponent(l.traceId!)}`);
+                        }}
+                        title="Open trace waterfall in Tempo"
+                        className="inline-flex items-center gap-1 rounded bg-[#5794F2]/12 hover:bg-[#5794F2]/25 px-1.5 py-0.5 text-[10.5px] font-medium text-[#3871DC] dark:text-[#73A7FF] shrink-0 cursor-pointer"
+                      >
+                        <GitBranch className="w-3 h-3" /> {l.traceId.slice(0, 8)}
+                      </button>
+                    )}
+                  </div>
+
+                  {isOpen && (
+                    <div className="bg-white dark:bg-[#141619] border-t border-slate-200/80 dark:border-[#242830] px-8 py-3 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] text-slate-500 dark:text-[#8E95A5]">
+                          Timestamp: <strong className="text-[#24292E] dark:text-[#F0F2F5]">{l.iso}</strong>
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={async () => {
+                              if (await copyToClipboard(l.raw)) toast.success('Log line copied');
+                            }}
+                          >
+                            <Copy className="w-3 h-3" /> Copy Line
+                          </Button>
+                          {l.traceId && (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              onClick={() => navigate(`/obs/tracing?traceId=${encodeURIComponent(l.traceId!)}`)}
+                            >
+                              <GitBranch className="w-3 h-3" /> View Trace in Tempo
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                        <div className="rounded border border-[#DCE1E7] dark:border-[#2C3235] p-2.5 space-y-1.5">
+                          <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400 dark:text-[#6E7687]">
+                            Detected Fields
+                          </div>
+                          <div className="space-y-1">
+                            {Object.entries(l.fields).map(([k, v]) => (
+                              <div key={k} className="flex items-center justify-between gap-2 text-[11px]">
+                                <span className="text-slate-500 dark:text-[#8E95A5]">{k}</span>
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="text-[#24292E] dark:text-[#F0F2F5] truncate">{v}</span>
+                                  <button
+                                    type="button"
+                                    title={`Filter by ${k}=${v}`}
+                                    onClick={() => appendFilter(`${k}=${v}`)}
+                                    className="p-0.5 rounded hover:bg-[#3871DC]/15 text-slate-400 hover:text-[#3871DC] dark:hover:text-[#73A7FF] cursor-pointer"
+                                  >
+                                    <Filter className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="rounded border border-[#DCE1E7] dark:border-[#2C3235] p-2.5 space-y-1.5">
+                          <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400 dark:text-[#6E7687]">
+                            Stream Labels
+                          </div>
+                          <div className="space-y-1">
+                            {Object.entries(l.stream).map(([k, v]) => (
+                              <div key={k} className="flex items-center justify-between gap-2 text-[11px]">
+                                <span className="text-slate-500 dark:text-[#8E95A5]">{k}</span>
+                                <span className="text-[#24292E] dark:text-[#F0F2F5]">{v}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </Panel>

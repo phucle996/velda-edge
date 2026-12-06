@@ -1,162 +1,748 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { Play } from 'lucide-react';
+import {
+  Activity,
+  BarChart3,
+  Clock,
+  Eye,
+  EyeOff,
+  Play,
+  RefreshCw,
+  Sparkles,
+  Table as TableIcon,
+} from 'lucide-react';
 import { apiRequest } from '../../../api/client';
 import type { ListResponse, ObsConnection } from '../../../api/types';
-import { Button, EmptyState, Input, PageHeader, Panel, Select } from '../../../components/ui';
+import {
+  Badge,
+  Button,
+  EmptyState,
+  Input,
+  PageHeader,
+  Panel,
+  Select,
+  StatCard,
+  Table,
+} from '../../../components/ui';
 
 interface PromSeries {
   metric: Record<string, string>;
   values: [number, string][];
 }
 
-const PALETTE = ['#5794f2', '#73bf69', '#ff9830', '#b877d9', '#f2495c', '#56a64b'];
+interface ParsedSeries {
+  key: string;
+  label: string;
+  sublabel: string;
+  color: string;
+  points: { t: number; v: number }[];
+  min: number;
+  max: number;
+  avg: number;
+  last: number;
+}
+
+const PALETTE = [
+  '#5794F2',
+  '#73BF69',
+  '#FF9830',
+  '#B877D9',
+  '#F2495C',
+  '#56D4E8',
+  '#FADE2A',
+  '#FF780A',
+];
+
+const RANGES = [
+  { mins: 5, label: '5m' },
+  { mins: 15, label: '15m' },
+  { mins: 30, label: '30m' },
+  { mins: 60, label: '1h' },
+  { mins: 360, label: '6h' },
+  { mins: 1440, label: '24h' },
+] as const;
+
+const PRESETS = [
+  { label: 'RPS by Route', expr: 'rate(velda_http_requests_total[5m])' },
+  { label: 'Total RPS', expr: 'sum(rate(velda_http_requests_total[5m]))' },
+  { label: 'Error Rate (4xx/5xx)', expr: 'rate(velda_http_requests_total{status=~"4..|5.."}[5m])' },
+  { label: 'Active Connections', expr: 'velda_active_connections' },
+  { label: 'Latency Sum Rate', expr: 'rate(velda_http_request_duration_seconds_sum[5m])' },
+  { label: 'Target Health (up)', expr: 'up' },
+];
+
+function formatNum(v: number): string {
+  if (!Number.isFinite(v)) return '—';
+  const abs = Math.abs(v);
+  if (abs === 0) return '0';
+  if (abs >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
+  if (abs >= 1_000) return `${(v / 1_000).toFixed(2)}k`;
+  if (abs >= 10) return v.toFixed(1);
+  if (abs >= 1) return v.toFixed(2);
+  return v.toFixed(3);
+}
+
+function formatTimeAxis(tsSec: number): string {
+  const d = new Date(tsSec * 1000);
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+}
+
+function formatSeriesLabel(metric: Record<string, string>): { label: string; sublabel: string } {
+  const method = metric.method;
+  const route = metric.route || metric.path;
+  const status = metric.status;
+  if (method && route) {
+    return {
+      label: `${method} ${route}${status ? ` [${status}]` : ''}`,
+      sublabel: metric.exported_instance || metric.instance || metric.job || '',
+    };
+  }
+  const name = metric.__name__ || '';
+  const pairs = Object.entries(metric)
+    .filter(([k]) => k !== '__name__' && k !== 'cluster' && k !== 'service')
+    .map(([k, v]) => `${k}="${v}"`);
+  if (pairs.length > 0) {
+    return {
+      label: name ? `${name}{${pairs.join(', ')}}` : pairs.join(', '),
+      sublabel: metric.service || metric.job || '',
+    };
+  }
+  return { label: name || 'value', sublabel: '' };
+}
 
 export function MetricsPage() {
   const [conns, setConns] = useState<ObsConnection[]>([]);
   const [connId, setConnId] = useState('');
-  const [query, setQuery] = useState('rate(velda_http_requests_total[5m])');
-  const [rangeMins, setRangeMins] = useState(30);
-  const [series, setSeries] = useState<PromSeries[]>([]);
+  const [query, setQuery] = useState(PRESETS[0].expr);
+  const [rangeMins, setRangeMins] = useState(15);
+  const [refreshSec, setRefreshSec] = useState(0);
+  const [chartStyle, setChartStyle] = useState<'area' | 'line'>('area');
+  const [viewMode, setViewMode] = useState<'graph' | 'table'>('graph');
+  const [rawSeries, setRawSeries] = useState<PromSeries[]>([]);
+  const [hiddenKeys, setHiddenKeys] = useState<Record<string, boolean>>({});
+  const [metricNames, setMetricNames] = useState<string[]>([]);
+  const [showBrowser, setShowBrowser] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [lastExecMs, setLastExecMs] = useState<number | null>(null);
+  const [hoverXRatio, setHoverXRatio] = useState<number | null>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
 
   useEffect(() => {
     apiRequest<ListResponse<ObsConnection>>('/api/v1/obs/connections?signal=metrics')
       .then((res) => {
-        setConns(res.items);
-        if (res.items.length > 0) setConnId(res.items[0].id);
+        const list = res.items ?? [];
+        setConns(list);
+        if (list.length > 0) {
+          const def = list.find((c) => c.is_default) ?? list[0];
+          setConnId(def.id);
+        }
       })
       .catch(() => {});
   }, []);
 
-  const run = async () => {
-    if (!connId) {
-      toast.error('Configure a Prometheus data source first');
-      return;
-    }
-    setLoading(true);
-    try {
-      const end = Math.floor(Date.now() / 1000);
-      const start = end - rangeMins * 60;
-      const step = Math.max(15, Math.floor((rangeMins * 60) / 80));
-      const res = await apiRequest<{ data?: { result?: PromSeries[] } }>('/api/v1/obs/metrics/query', {
-        method: 'POST',
-        body: {
-          connection_id: connId,
-          query,
-          start: String(start),
-          end: String(end),
-          step: `${step}s`,
-        },
-      });
-      setSeries(res.data?.result ?? []);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'PromQL query failed');
-    } finally {
-      setLoading(false);
-    }
+  useEffect(() => {
+    if (!connId) return;
+    apiRequest<{ data?: string[] }>(`/api/v1/obs/metrics/names?connection_id=${encodeURIComponent(connId)}`)
+      .then((res) => {
+        const names = res.data ?? [];
+        const veldaFirst = [
+          ...names.filter((n) => n.startsWith('velda_')),
+          ...names.filter((n) => !n.startsWith('velda_')).slice(0, 30),
+        ];
+        setMetricNames(veldaFirst);
+      })
+      .catch(() => setMetricNames([]));
+  }, [connId]);
+
+  const runQuery = useCallback(
+    async (overrideExpr?: string, overrideMins?: number) => {
+      if (!connId) return;
+      const expr = (overrideExpr ?? query).trim();
+      const mins = overrideMins ?? rangeMins;
+      if (!expr) return;
+      setLoading(true);
+      const t0 = performance.now();
+      try {
+        const end = Math.floor(Date.now() / 1000);
+        const start = end - mins * 60;
+        const step = Math.max(5, Math.floor((mins * 60) / 120));
+        const res = await apiRequest<{ data?: { result?: PromSeries[] } }>('/api/v1/obs/metrics/query', {
+          method: 'POST',
+          body: {
+            connection_id: connId,
+            query: expr,
+            start: String(start),
+            end: String(end),
+            step: `${step}s`,
+          },
+        });
+        setRawSeries(res.data?.result ?? []);
+        setLastExecMs(Math.round(performance.now() - t0));
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'PromQL query failed');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [connId, query, rangeMins],
+  );
+
+  // Auto-run when data source or time range changes
+  useEffect(() => {
+    if (connId) void runQuery();
+  }, [connId, rangeMins]);
+
+  // Auto-refresh timer
+  useEffect(() => {
+    if (!connId || refreshSec <= 0) return;
+    const id = setInterval(() => void runQuery(), refreshSec * 1000);
+    return () => clearInterval(id);
+  }, [connId, refreshSec, runQuery]);
+
+  const parsed: ParsedSeries[] = useMemo(() => {
+    return rawSeries.map((s, idx) => {
+      const points = s.values
+        .map(([t, v]) => ({ t, v: Number(v) }))
+        .filter((p) => Number.isFinite(p.v));
+      const vals = points.map((p) => p.v);
+      const min = vals.length ? Math.min(...vals) : 0;
+      const max = vals.length ? Math.max(...vals) : 0;
+      const avg = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
+      const last = vals.length ? vals[vals.length - 1] : 0;
+      const { label, sublabel } = formatSeriesLabel(s.metric);
+      return {
+        key: JSON.stringify(s.metric) || String(idx),
+        label,
+        sublabel,
+        color: PALETTE[idx % PALETTE.length],
+        points,
+        min,
+        max,
+        avg,
+        last,
+      };
+    });
+  }, [rawSeries]);
+
+  const visibleSeries = useMemo(
+    () => parsed.filter((s) => !hiddenKeys[s.key] && s.points.length > 0),
+    [parsed, hiddenKeys],
+  );
+
+  const summary = useMemo(() => {
+    if (visibleSeries.length === 0) return { totalLast: 0, peak: 0, avg: 0 };
+    const totalLast = visibleSeries.reduce((acc, s) => acc + s.last, 0);
+    const peak = Math.max(...visibleSeries.map((s) => s.max));
+    const avg = visibleSeries.reduce((acc, s) => acc + s.avg, 0) / visibleSeries.length;
+    return { totalLast, peak, avg };
+  }, [visibleSeries]);
+
+  const toggleSeries = (key: string) => {
+    setHiddenKeys((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
-  const renderChart = () => {
-    const allPts = series.flatMap((s) => s.values.map(([t, v]) => ({ t, v: Number(v) }))).filter((p) => Number.isFinite(p.v));
-    if (allPts.length === 0) return <EmptyState title="No data points returned" />;
-
+  const chartBounds = useMemo(() => {
+    const allPts = visibleSeries.flatMap((s) => s.points);
+    if (allPts.length === 0) return null;
     const minT = Math.min(...allPts.map((p) => p.t));
-    const maxT = Math.max(...allPts.map((p) => p.t)) || minT + 1;
+    const maxT = Math.max(...allPts.map((p) => p.t));
     const minV = Math.min(0, ...allPts.map((p) => p.v));
-    const maxV = Math.max(...allPts.map((p) => p.v)) || 1;
-    const w = 900;
-    const h = 260;
-    const pad = 28;
+    const rawMax = Math.max(...allPts.map((p) => p.v));
+    const maxV = rawMax <= minV ? minV + 1 : rawMax * 1.12;
+    return { minT, maxT: maxT > minT ? maxT : minT + 1, minV, maxV };
+  }, [visibleSeries]);
 
-    return (
-      <div className="space-y-3">
-        <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-64 bg-slate-50 dark:bg-[#111217] rounded border border-slate-200 dark:border-gf-border">
-          {[0, 0.25, 0.5, 0.75, 1].map((f) => {
-            const y = pad + (h - 2 * pad) * f;
-            return (
-              <line
-                key={f}
-                x1={pad}
-                x2={w - pad}
-                y1={y}
-                y2={y}
-                stroke="currentColor"
-                strokeOpacity={0.1}
-                strokeWidth={1}
-              />
-            );
-          })}
-          {series.map((s, idx) => {
-            const pts = s.values
-              .map(([t, raw]) => {
-                const v = Number(raw);
-                const x = pad + ((t - minT) / Math.max(1, maxT - minT)) * (w - 2 * pad);
-                const y = h - pad - ((v - minV) / Math.max(1e-9, maxV - minV)) * (h - 2 * pad);
-                return `${x.toFixed(1)},${y.toFixed(1)}`;
-              })
-              .join(' ');
-            return (
-              <polyline
-                key={idx}
-                fill="none"
-                stroke={PALETTE[idx % PALETTE.length]}
-                strokeWidth={2}
-                points={pts}
-              />
-            );
-          })}
-        </svg>
+  const hoverSnapshot = useMemo(() => {
+    if (hoverXRatio === null || !chartBounds || visibleSeries.length === 0) return null;
+    const targetT = chartBounds.minT + hoverXRatio * (chartBounds.maxT - chartBounds.minT);
+    const rows = visibleSeries
+      .map((s) => {
+        let best = s.points[0];
+        let bestDist = Math.abs(best.t - targetT);
+        for (const p of s.points) {
+          const d = Math.abs(p.t - targetT);
+          if (d < bestDist) {
+            best = p;
+            bestDist = d;
+          }
+        }
+        return { key: s.key, label: s.label, color: s.color, t: best.t, v: best.v };
+      })
+      .sort((a, b) => b.v - a.v);
+    return { t: rows[0]?.t ?? targetT, rows };
+  }, [hoverXRatio, chartBounds, visibleSeries]);
 
-        <div className="flex flex-wrap gap-3 text-[11.5px] mono">
-          {series.map((s, idx) => (
-            <div key={idx} className="flex items-center gap-1.5">
-              <span
-                className="w-2.5 h-2.5 rounded-xs inline-block"
-                style={{ backgroundColor: PALETTE[idx % PALETTE.length] }}
-              />
-              <span className="text-slate-600 dark:text-[#a6adc8]">
-                {JSON.stringify(s.metric)}
-              </span>
-            </div>
-          ))}
-        </div>
-      </div>
-    );
-  };
+  const W = 960;
+  const H = 290;
+  const PAD_L = 56;
+  const PAD_R = 18;
+  const PAD_T = 18;
+  const PAD_B = 30;
+  const plotW = W - PAD_L - PAD_R;
+  const plotH = H - PAD_T - PAD_B;
+
+  const mapX = (t: number) =>
+    chartBounds ? PAD_L + ((t - chartBounds.minT) / (chartBounds.maxT - chartBounds.minT)) * plotW : PAD_L;
+  const mapY = (v: number) =>
+    chartBounds ? PAD_T + plotH - ((v - chartBounds.minV) / (chartBounds.maxV - chartBounds.minV)) * plotH : PAD_T;
 
   return (
     <div className="space-y-4">
-      <PageHeader title="Metrics Explorer (PromQL)" subtitle="Query Prometheus data sources directly from the Control Plane" />
+      <PageHeader
+        title="Metrics Explorer"
+        subtitle="PromQL time-series telemetry with interactive crosshair, series isolation, and live auto-refresh"
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Select className="w-48" value={connId} onChange={(e) => setConnId(e.target.value)}>
+              <option value="">Select Metrics Source…</option>
+              {conns.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </Select>
+            <Select
+              className="w-28"
+              value={String(refreshSec)}
+              onChange={(e) => setRefreshSec(Number(e.target.value))}
+            >
+              <option value="0">Auto: Off</option>
+              <option value="5">Every 5s</option>
+              <option value="10">Every 10s</option>
+              <option value="30">Every 30s</option>
+            </Select>
+            <Button variant="primary" onClick={() => void runQuery()} disabled={loading}>
+              <Play className="w-3.5 h-3.5" /> {loading ? 'Running…' : 'Run Query'}
+            </Button>
+          </div>
+        }
+      />
 
-      <Panel>
-        <div className="flex flex-wrap items-center gap-2 mb-4">
-          <Select className="w-52" value={connId} onChange={(e) => setConnId(e.target.value)}>
-            <option value="">Select Prometheus…</option>
-            {conns.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
+      {/* Query Bar + Time Range + Presets */}
+      <div className="rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#181B1F] p-3.5 space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex-1 min-w-[260px] flex items-center gap-2">
+            <span className="rounded bg-[#FF780A]/15 text-[#FF780A] dark:text-[#FF9830] px-2 py-1.5 text-[11px] font-semibold mono shrink-0">
+              PromQL
+            </span>
+            <Input
+              className="flex-1 mono"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void runQuery();
+              }}
+              placeholder="rate(velda_http_requests_total[5m])"
+            />
+          </div>
+
+          <div className="inline-flex items-center rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#111217] p-0.5">
+            {RANGES.map((r) => (
+              <button
+                key={r.mins}
+                type="button"
+                onClick={() => setRangeMins(r.mins)}
+                className={`px-2 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+                  rangeMins === r.mins
+                    ? 'bg-[#3871DC] text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-[#8E95A5] dark:hover:text-[#F0F2F5]'
+                }`}
+              >
+                {r.label}
+              </button>
             ))}
-          </Select>
-          <Input
-            className="flex-1 min-w-64 mono"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="PromQL expression…"
-          />
-          <Select className="w-32" value={rangeMins} onChange={(e) => setRangeMins(Number(e.target.value))}>
-            <option value={15}>Last 15m</option>
-            <option value={30}>Last 30m</option>
-            <option value={60}>Last 1h</option>
-            <option value={360}>Last 6h</option>
-          </Select>
-          <Button variant="primary" onClick={() => void run()} disabled={loading}>
-            <Play className="w-3.5 h-3.5" /> {loading ? 'Running…' : 'Run Query'}
-          </Button>
+          </div>
         </div>
 
-        {renderChart()}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-[#242830]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-slate-400 dark:text-[#6E7687] mr-0.5 flex items-center gap-1">
+              <Sparkles className="w-3 h-3" /> Presets:
+            </span>
+            {PRESETS.map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                onClick={() => {
+                  setQuery(p.expr);
+                  setHiddenKeys({});
+                  void runQuery(p.expr);
+                }}
+                className={`px-2 py-0.5 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
+                  query.trim() === p.expr
+                    ? 'border-[#3871DC]/50 bg-[#3871DC]/10 text-[#3871DC] dark:text-[#73A7FF]'
+                    : 'border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] text-slate-600 dark:text-[#A5AEBE] hover:border-[#3871DC]/40'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+
+          {metricNames.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowBrowser((v) => !v)}
+              className="text-[11px] font-medium text-[#3871DC] dark:text-[#5794F2] hover:underline cursor-pointer"
+            >
+              {showBrowser ? 'Hide Metric Browser' : `Metric Browser (${metricNames.length})`}
+            </button>
+          )}
+        </div>
+
+        {showBrowser && metricNames.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100 dark:border-[#242830] max-h-28 overflow-y-auto">
+            {metricNames.map((name) => (
+              <button
+                key={name}
+                type="button"
+                onClick={() => {
+                  const next = name.endsWith('_total') || name.endsWith('_sum') ? `rate(${name}[5m])` : name;
+                  setQuery(next);
+                  setHiddenKeys({});
+                  void runQuery(next);
+                }}
+                className="px-2 py-0.5 rounded bg-slate-100 dark:bg-[#141619] hover:bg-[#3871DC]/15 text-[11px] mono text-slate-700 dark:text-[#CCCCDC] cursor-pointer"
+              >
+                {name}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <StatCard
+          label="Active Series"
+          value={`${visibleSeries.length} / ${parsed.length}`}
+          sub={lastExecMs !== null ? `query time ${lastExecMs}ms` : 'ready'}
+          tone="blue"
+        />
+        <StatCard
+          label="Total Latest"
+          value={formatNum(summary.totalLast)}
+          sub="sum of latest values"
+          tone="green"
+        />
+        <StatCard
+          label="Peak Value"
+          value={formatNum(summary.peak)}
+          sub={`window last ${rangeMins}m`}
+          tone="amber"
+        />
+        <StatCard
+          label="Series Average"
+          value={formatNum(summary.avg)}
+          sub={refreshSec > 0 ? `auto-refresh ${refreshSec}s` : 'manual refresh'}
+          tone="neutral"
+        />
+      </div>
+
+      {/* Main Chart / Table Panel */}
+      <Panel
+        title="Time Series Visualization"
+        subtitle={query}
+        actions={
+          <div className="flex items-center gap-2">
+            {viewMode === 'graph' && (
+              <div className="inline-flex rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#111217] p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setChartStyle('area')}
+                  className={`px-2 py-0.5 rounded cursor-pointer ${
+                    chartStyle === 'area' ? 'bg-[#3871DC] text-white' : 'text-slate-500 dark:text-[#8E95A5]'
+                  }`}
+                >
+                  Area
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChartStyle('line')}
+                  className={`px-2 py-0.5 rounded cursor-pointer ${
+                    chartStyle === 'line' ? 'bg-[#3871DC] text-white' : 'text-slate-500 dark:text-[#8E95A5]'
+                  }`}
+                >
+                  Line
+                </button>
+              </div>
+            )}
+            <div className="inline-flex rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#111217] p-0.5">
+              <button
+                type="button"
+                onClick={() => setViewMode('graph')}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] cursor-pointer ${
+                  viewMode === 'graph' ? 'bg-[#3871DC] text-white' : 'text-slate-500 dark:text-[#8E95A5]'
+                }`}
+              >
+                <BarChart3 className="w-3 h-3" /> Graph
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('table')}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] cursor-pointer ${
+                  viewMode === 'table' ? 'bg-[#3871DC] text-white' : 'text-slate-500 dark:text-[#8E95A5]'
+                }`}
+              >
+                <TableIcon className="w-3 h-3" /> Table
+              </button>
+            </div>
+            <Button size="sm" variant="ghost" onClick={() => void runQuery()} disabled={loading}>
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </Button>
+          </div>
+        }
+      >
+        {!chartBounds || visibleSeries.length === 0 ? (
+          <EmptyState
+            icon={<Activity className="w-5 h-5" />}
+            title="No data points returned"
+            description="Adjust your PromQL expression, expand the time range, or verify the Prometheus data source."
+          />
+        ) : viewMode === 'graph' ? (
+          <div className="space-y-4">
+            <div className="relative">
+              <svg
+                ref={svgRef}
+                viewBox={`0 0 ${W} ${H}`}
+                className="w-full h-72 rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/70 dark:bg-[#111217] select-none"
+                onMouseMove={(e) => {
+                  const rect = svgRef.current?.getBoundingClientRect();
+                  if (!rect) return;
+                  const svgX = ((e.clientX - rect.left) / rect.width) * W;
+                  const ratio = (svgX - PAD_L) / plotW;
+                  if (ratio >= 0 && ratio <= 1) setHoverXRatio(ratio);
+                  else setHoverXRatio(null);
+                }}
+                onMouseLeave={() => setHoverXRatio(null)}
+              >
+                <defs>
+                  {visibleSeries.map((s, idx) => (
+                    <linearGradient key={s.key} id={`velda-area-${idx}`} x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor={s.color} stopOpacity="0.24" />
+                      <stop offset="100%" stopColor={s.color} stopOpacity="0.01" />
+                    </linearGradient>
+                  ))}
+                </defs>
+
+                {/* Horizontal Grid + Y Axis Labels */}
+                {[0, 0.25, 0.5, 0.75, 1].map((f) => {
+                  const y = PAD_T + plotH * f;
+                  const val = chartBounds.maxV - (chartBounds.maxV - chartBounds.minV) * f;
+                  return (
+                    <g key={f}>
+                      <line
+                        x1={PAD_L}
+                        x2={W - PAD_R}
+                        y1={y}
+                        y2={y}
+                        stroke="currentColor"
+                        strokeOpacity={0.1}
+                        strokeDasharray={f === 1 ? undefined : '3 3'}
+                      />
+                      <text
+                        x={PAD_L - 8}
+                        y={y + 3.5}
+                        textAnchor="end"
+                        className="fill-slate-400 dark:fill-[#6E7687] text-[10px] mono"
+                      >
+                        {formatNum(val)}
+                      </text>
+                    </g>
+                  );
+                })}
+
+                {/* X Axis Timestamps */}
+                {[0, 0.25, 0.5, 0.75, 1].map((f) => {
+                  const x = PAD_L + plotW * f;
+                  const ts = chartBounds.minT + (chartBounds.maxT - chartBounds.minT) * f;
+                  return (
+                    <g key={f}>
+                      <line
+                        x1={x}
+                        x2={x}
+                        y1={PAD_T}
+                        y2={PAD_T + plotH}
+                        stroke="currentColor"
+                        strokeOpacity={0.05}
+                      />
+                      <text
+                        x={x}
+                        y={H - 8}
+                        textAnchor={f === 0 ? 'start' : f === 1 ? 'end' : 'middle'}
+                        className="fill-slate-400 dark:fill-[#6E7687] text-[10px] mono"
+                      >
+                        {formatTimeAxis(ts)}
+                      </text>
+                    </g>
+                  );
+                })}
+
+                {/* Area Fills + Polylines */}
+                {visibleSeries.map((s, idx) => {
+                  const coords = s.points.map((p) => ({ x: mapX(p.t), y: mapY(p.v) }));
+                  const linePts = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
+                  const baseY = PAD_T + plotH;
+                  const areaPath =
+                    coords.length > 1
+                      ? `M ${coords[0].x.toFixed(1)} ${baseY} ` +
+                        coords.map((c) => `L ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ') +
+                        ` L ${coords[coords.length - 1].x.toFixed(1)} ${baseY} Z`
+                      : '';
+                  return (
+                    <g key={s.key}>
+                      {chartStyle === 'area' && areaPath && (
+                        <path d={areaPath} fill={`url(#velda-area-${idx})`} />
+                      )}
+                      <polyline
+                        fill="none"
+                        stroke={s.color}
+                        strokeWidth={2}
+                        strokeLinejoin="round"
+                        strokeLinecap="round"
+                        points={linePts}
+                      />
+                    </g>
+                  );
+                })}
+
+                {/* Hover Crosshair + Active Dots */}
+                {hoverSnapshot && hoverXRatio !== null && (
+                  <g>
+                    <line
+                      x1={PAD_L + hoverXRatio * plotW}
+                      x2={PAD_L + hoverXRatio * plotW}
+                      y1={PAD_T}
+                      y2={PAD_T + plotH}
+                      stroke="#5794F2"
+                      strokeOpacity={0.65}
+                      strokeDasharray="3 3"
+                    />
+                    {hoverSnapshot.rows.map((r) => (
+                      <circle
+                        key={r.key}
+                        cx={mapX(r.t)}
+                        cy={mapY(r.v)}
+                        r={3.5}
+                        fill={r.color}
+                        stroke="#111217"
+                        strokeWidth={1.5}
+                      />
+                    ))}
+                  </g>
+                )}
+              </svg>
+
+              {/* Floating Grafana Tooltip */}
+              {hoverSnapshot && hoverXRatio !== null && (
+                <div
+                  style={{
+                    left: hoverXRatio > 0.62 ? undefined : `${Math.min(72, hoverXRatio * 100 + 3)}%`,
+                    right: hoverXRatio > 0.62 ? `${Math.min(72, (1 - hoverXRatio) * 100 + 3)}%` : undefined,
+                  }}
+                  className="pointer-events-none absolute top-3 z-20 w-72 rounded-md border border-[#30363D] bg-[#141619]/95 p-2.5 text-[11px] text-[#E6E9F0] shadow-xl backdrop-blur-xs"
+                >
+                  <div className="flex items-center gap-1.5 pb-1.5 mb-1.5 border-b border-[#2C3235] mono text-[#8E95A5]">
+                    <Clock className="w-3 h-3" />
+                    {formatTimeAxis(hoverSnapshot.t)}
+                  </div>
+                  <div className="space-y-1 max-h-44 overflow-y-auto">
+                    {hoverSnapshot.rows.map((r) => (
+                      <div key={r.key} className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5 min-w-0 truncate">
+                          <span className="w-2 h-2 rounded-xs shrink-0" style={{ backgroundColor: r.color }} />
+                          <span className="truncate mono">{r.label}</span>
+                        </span>
+                        <span className="mono font-semibold text-[#F0F2F5] shrink-0">{formatNum(r.v)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Interactive Grafana Table Legend */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-[#8E95A5]">
+                <span>Click any series row to toggle visibility</span>
+                {Object.values(hiddenKeys).some(Boolean) && (
+                  <button
+                    type="button"
+                    onClick={() => setHiddenKeys({})}
+                    className="text-[#3871DC] dark:text-[#5794F2] hover:underline cursor-pointer"
+                  >
+                    Show all series
+                  </button>
+                )}
+              </div>
+              <Table headers={['Series', 'Min', 'Max', 'Avg', 'Last']}>
+                {parsed.map((s) => {
+                  const hidden = Boolean(hiddenKeys[s.key]);
+                  return (
+                    <tr
+                      key={s.key}
+                      onClick={() => toggleSeries(s.key)}
+                      className={`cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-[#22252B]/60 ${
+                        hidden ? 'opacity-40' : ''
+                      }`}
+                    >
+                      <td className="py-2 px-3">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className="w-3 h-1.5 rounded-full shrink-0"
+                            style={{ backgroundColor: s.color }}
+                          />
+                          {hidden ? (
+                            <EyeOff className="w-3 h-3 text-slate-400 shrink-0" />
+                          ) : (
+                            <Eye className="w-3 h-3 text-slate-400 shrink-0" />
+                          )}
+                          <span className="mono text-[12px] font-medium text-[#24292E] dark:text-[#F0F2F5]">
+                            {s.label}
+                          </span>
+                          {s.sublabel && <Badge tone="neutral">{s.sublabel}</Badge>}
+                        </div>
+                      </td>
+                      <td className="py-2 px-3 mono text-[12px] text-slate-500 dark:text-[#8E95A5]">
+                        {formatNum(s.min)}
+                      </td>
+                      <td className="py-2 px-3 mono text-[12px] text-slate-500 dark:text-[#8E95A5]">
+                        {formatNum(s.max)}
+                      </td>
+                      <td className="py-2 px-3 mono text-[12px] text-slate-500 dark:text-[#8E95A5]">
+                        {formatNum(s.avg)}
+                      </td>
+                      <td className="py-2 px-3 mono text-[12px] font-semibold text-[#24292E] dark:text-[#F0F2F5]">
+                        {formatNum(s.last)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </Table>
+            </div>
+          </div>
+        ) : (
+          <Table headers={['Series', 'Instance', 'Samples', 'Min', 'Avg', 'Max', 'Latest']}>
+            {parsed.map((s) => (
+              <tr key={s.key} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
+                <td className="py-2 px-3 mono text-[12px] font-medium text-[#24292E] dark:text-[#F0F2F5]">
+                  <span className="inline-flex items-center gap-2">
+                    <span className="w-2.5 h-2.5 rounded-xs" style={{ backgroundColor: s.color }} />
+                    {s.label}
+                  </span>
+                </td>
+                <td className="py-2 px-3 mono text-[11.5px] text-slate-500 dark:text-[#8E95A5]">
+                  {s.sublabel || '—'}
+                </td>
+                <td className="py-2 px-3 mono text-[12px]">{s.points.length}</td>
+                <td className="py-2 px-3 mono text-[12px]">{formatNum(s.min)}</td>
+                <td className="py-2 px-3 mono text-[12px]">{formatNum(s.avg)}</td>
+                <td className="py-2 px-3 mono text-[12px]">{formatNum(s.max)}</td>
+                <td className="py-2 px-3 mono text-[12px] font-semibold">{formatNum(s.last)}</td>
+              </tr>
+            ))}
+          </Table>
+        )}
       </Panel>
     </div>
   );

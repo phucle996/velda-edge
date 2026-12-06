@@ -169,6 +169,10 @@ func (h *Handler) SearchTraces(c *gin.Context) {
 		ConnectionID string `json:"connection_id"`
 		Query        string `json:"q"`
 		Limit        int    `json:"limit"`
+		Start        string `json:"start"`
+		End          string `json:"end"`
+		MinDuration  string `json:"min_duration"`
+		MaxDuration  string `json:"max_duration"`
 	}
 	if err := decodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
@@ -183,7 +187,77 @@ func (h *Handler) SearchTraces(c *gin.Context) {
 		return
 	}
 	params := url.Values{"q": {req.Query}, "limit": {fmt.Sprintf("%d", req.Limit)}}
+	if strings.TrimSpace(req.Start) != "" {
+		params.Set("start", strings.TrimSpace(req.Start))
+	}
+	if strings.TrimSpace(req.End) != "" {
+		params.Set("end", strings.TrimSpace(req.End))
+	}
+	if strings.TrimSpace(req.MinDuration) != "" {
+		params.Set("minDuration", strings.TrimSpace(req.MinDuration))
+	}
+	if strings.TrimSpace(req.MaxDuration) != "" {
+		params.Set("maxDuration", strings.TrimSpace(req.MaxDuration))
+	}
 	raw, err := h.svc.ProxyGET(c.Request.Context(), conn, conn.Endpoint+"/api/search?"+params.Encode())
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	c.Data(http.StatusOK, "application/json", raw)
+}
+
+func (h *Handler) GetTrace(c *gin.Context) {
+	connID := strings.TrimSpace(c.Query("connection_id"))
+	traceID := strings.TrimSpace(c.Param("traceID"))
+	if connID == "" || traceID == "" {
+		errx.Write(c, errx.Validation("missing_params", "connection_id and traceID are required"))
+		return
+	}
+	conn, err := h.svc.GetConnection(c.Request.Context(), connID)
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	raw, err := h.svc.ProxyGET(c.Request.Context(), conn, conn.Endpoint+"/api/traces/"+url.PathEscape(traceID))
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	c.Data(http.StatusOK, "application/json", raw)
+}
+
+func (h *Handler) ListMetricNames(c *gin.Context) {
+	connID := strings.TrimSpace(c.Query("connection_id"))
+	if connID == "" {
+		errx.Write(c, errx.Validation("missing_connection", "connection_id is required"))
+		return
+	}
+	conn, err := h.svc.GetConnection(c.Request.Context(), connID)
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	raw, err := h.svc.ProxyGET(c.Request.Context(), conn, conn.Endpoint+"/api/v1/label/__name__/values")
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	c.Data(http.StatusOK, "application/json", raw)
+}
+
+func (h *Handler) ListLogLabels(c *gin.Context) {
+	connID := strings.TrimSpace(c.Query("connection_id"))
+	if connID == "" {
+		errx.Write(c, errx.Validation("missing_connection", "connection_id is required"))
+		return
+	}
+	conn, err := h.svc.GetConnection(c.Request.Context(), connID)
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	raw, err := h.svc.ProxyGET(c.Request.Context(), conn, conn.Endpoint+"/loki/api/v1/labels")
 	if err != nil {
 		errx.Write(c, err)
 		return
