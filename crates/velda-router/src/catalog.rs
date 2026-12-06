@@ -1,12 +1,11 @@
-use std::alloc::{Layout, alloc_zeroed, dealloc};
-use std::ptr::NonNull;
 use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
+use velda_core::memory::{
+    ArenaRegion, FLAG_LOCAL, PAGE_SIZE, acquire_or_dedicated, register_global_owner,
+};
 
 static GLOBAL_ROUTE_CATALOG: ArcSwapOption<RouteCatalog> = ArcSwapOption::const_empty();
-
-const PAGE_SIZE: usize = 4096;
 
 pub fn set_global_route_catalog(catalog: RouteCatalog) {
     GLOBAL_ROUTE_CATALOG.store(Some(Arc::new(catalog)));
@@ -27,25 +26,8 @@ pub fn with_route_bytes<R>(id: u16, f: impl FnOnce(&[u8]) -> R) -> R {
 
 #[derive(Debug)]
 pub struct RouteCatalog {
-    ptr: NonNull<u8>,
-    capacity: usize,
+    region: ArenaRegion,
     entry_count: usize,
-}
-
-// SAFETY: `RouteCatalog` owns its immutable page-aligned allocation; no interior mutability exists.
-unsafe impl Send for RouteCatalog {}
-// SAFETY: Shared references only read immutable bytes within `[ptr, ptr + capacity)`.
-unsafe impl Sync for RouteCatalog {}
-
-impl Drop for RouteCatalog {
-    fn drop(&mut self) {
-        let layout = Layout::from_size_align(self.capacity, PAGE_SIZE)
-            .expect("RouteCatalog layout must be valid");
-        // SAFETY: `self.ptr` was allocated with `alloc_zeroed(layout)` and has not been freed.
-        unsafe {
-            dealloc(self.ptr.as_ptr(), layout);
-        }
-    }
 }
 
 impl Default for RouteCatalog {
@@ -68,41 +50,25 @@ impl RouteCatalog {
         );
 
         let pages = total_required.div_ceil(PAGE_SIZE).max(1);
-        let capacity = pages * PAGE_SIZE;
+        let owner = register_global_owner("router_catalog");
+        let mut region = acquire_or_dedicated(owner, pages, FLAG_LOCAL);
+        let buf = region.as_mut_slice();
+        buf[..total_required].fill(0);
 
-        let layout = Layout::from_size_align(capacity, PAGE_SIZE)
-            .expect("Page layout creation must succeed");
-
-        // SAFETY: `capacity >= PAGE_SIZE > 0` and `PAGE_SIZE` is a power of two.
-        let raw_ptr = unsafe { alloc_zeroed(layout) };
-        let ptr = NonNull::new(raw_ptr).expect("Page allocation failed");
-
-        // SAFETY: `ptr` owns `capacity >= total_required` writable bytes; index slots occupy
-        // `[0, data_start)` and route bytes occupy `[data_start, total_required)` without overlap.
-        unsafe {
-            let base = ptr.as_ptr();
-            let mut current_data_offset = data_start;
-            for (i, name) in names_vec.iter().enumerate() {
-                let name_bytes = name.as_bytes();
-                let name_len = name_bytes.len();
-
-                let index_slot = base.add(i * 4);
-                std::ptr::write_unaligned(index_slot as *mut u16, current_data_offset as u16);
-                std::ptr::write_unaligned(index_slot.add(2) as *mut u16, name_len as u16);
-
-                std::ptr::copy_nonoverlapping(
-                    name_bytes.as_ptr(),
-                    base.add(current_data_offset),
-                    name_len,
-                );
-
-                current_data_offset += name_len;
-            }
+        let mut current_data_offset = data_start;
+        for (i, name) in names_vec.iter().enumerate() {
+            let name_bytes = name.as_bytes();
+            let name_len = name_bytes.len();
+            let slot_offset = i * 4;
+            buf[slot_offset..slot_offset + 2]
+                .copy_from_slice(&(current_data_offset as u16).to_ne_bytes());
+            buf[slot_offset + 2..slot_offset + 4].copy_from_slice(&(name_len as u16).to_ne_bytes());
+            buf[current_data_offset..current_data_offset + name_len].copy_from_slice(name_bytes);
+            current_data_offset += name_len;
         }
 
         Self {
-            ptr,
-            capacity,
+            region,
             entry_count: count,
         }
     }
@@ -114,8 +80,7 @@ impl RouteCatalog {
             return None;
         }
 
-        // SAFETY: `self.ptr` points to `self.capacity` initialized, immutable bytes for `&self`.
-        let slice = unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.capacity) };
+        let slice = self.region.as_slice();
         let slot_offset = idx * 4;
         let offset = u16::from_ne_bytes([slice[slot_offset], slice[slot_offset + 1]]) as usize;
         let len = u16::from_ne_bytes([slice[slot_offset + 2], slice[slot_offset + 3]]) as usize;
@@ -133,8 +98,8 @@ mod tests {
         let catalog = RouteCatalog::build(["healthz", "api-users", "api-orders", "checkout"]);
 
         assert_eq!(catalog.entry_count, 4);
-        assert_eq!(catalog.capacity, PAGE_SIZE);
-        assert_eq!((catalog.ptr.as_ptr() as usize) % PAGE_SIZE, 0);
+        assert_eq!(catalog.region.len_bytes(), PAGE_SIZE);
+        assert_eq!((catalog.region.as_ptr() as usize) % PAGE_SIZE, 0);
 
         assert_eq!(catalog.get_bytes(0), Some(b"healthz".as_slice()));
         assert_eq!(catalog.get_bytes(3), Some(b"checkout".as_slice()));
@@ -149,9 +114,9 @@ mod tests {
         let catalog = RouteCatalog::build(&routes);
 
         assert_eq!(catalog.entry_count, 250);
-        assert!(catalog.capacity >= PAGE_SIZE * 2);
-        assert_eq!(catalog.capacity % PAGE_SIZE, 0);
-        assert_eq!((catalog.ptr.as_ptr() as usize) % PAGE_SIZE, 0);
+        assert!(catalog.region.len_bytes() >= PAGE_SIZE * 2);
+        assert_eq!(catalog.region.len_bytes() % PAGE_SIZE, 0);
+        assert_eq!((catalog.region.as_ptr() as usize) % PAGE_SIZE, 0);
 
         for (i, name) in routes.iter().enumerate() {
             assert_eq!(catalog.get_bytes(i as u16), Some(name.as_bytes()));

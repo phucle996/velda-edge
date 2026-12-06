@@ -48,21 +48,7 @@ impl L7Response {
     }
 
     #[inline]
-    pub fn from_page(status: StatusCode, page: crate::memory::SealedPage) -> Self {
-        Self {
-            status,
-            version: Version::HTTP_11,
-            headers: HeaderWorkspace::default(),
-            body: Body::from_page(page),
-        }
-    }
-
-    #[inline]
-    pub fn from_region(
-        status: StatusCode,
-        region: crate::memory::ContiguousRegion,
-        len: usize,
-    ) -> Self {
+    pub fn from_region(status: StatusCode, region: crate::memory::ArenaRegion, len: usize) -> Self {
         Self {
             status,
             version: Version::HTTP_11,

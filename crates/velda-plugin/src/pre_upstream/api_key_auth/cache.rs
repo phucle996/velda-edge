@@ -4,6 +4,7 @@ use std::sync::{Mutex, MutexGuard};
 use http::header::HeaderValue;
 use ring::rand::{SecureRandom, SystemRandom};
 use velda_core::HeaderKey;
+use velda_core::memory::{ArenaRegion, FLAG_LOCAL, OwnerId, register_global_owner};
 
 use super::arena::{SharedInjectedHeaders, hash_key_salted};
 use crate::hook::current_worker_lane;
@@ -133,32 +134,30 @@ impl BucketGroup {
 }
 
 struct LaneBuckets {
-    hot: Option<Box<[BucketGroup]>>,
-    cold: Option<Box<[BucketGroup]>>,
+    hot: Option<ArenaRegion<BucketGroup>>,
+    cold: Option<ArenaRegion<BucketGroup>>,
 }
 
 #[cold]
 #[inline(never)]
-fn alloc_bucket_groups(count: usize) -> Box<[BucketGroup]> {
-    let mut vec = Vec::with_capacity(count);
-    for _ in 0..count {
-        vec.push(BucketGroup::new());
-    }
-    vec.into_boxed_slice()
+fn alloc_bucket_groups(owner: OwnerId, count: usize) -> ArenaRegion<BucketGroup> {
+    ArenaRegion::from_fn(owner, count, FLAG_LOCAL, |_| BucketGroup::new())
 }
 
 #[repr(C, align(64))]
 struct CoreCacheLane {
     hot_base: AtomicPtr<BucketGroup>,
+    owner: OwnerId,
     hot_groups_per_core: u16,
     cold_groups_per_core: u16,
     buckets: Mutex<LaneBuckets>,
 }
 
 impl CoreCacheLane {
-    fn new(hot_groups_per_core: u16, cold_groups_per_core: u16) -> Self {
+    fn new(owner: OwnerId, hot_groups_per_core: u16, cold_groups_per_core: u16) -> Self {
         Self {
             hot_base: AtomicPtr::new(std::ptr::null_mut()),
+            owner,
             hot_groups_per_core,
             cold_groups_per_core,
             buckets: Mutex::new(LaneBuckets {
@@ -171,18 +170,21 @@ impl CoreCacheLane {
     #[inline(always)]
     fn acquire_or_init(&self) -> MutexGuard<'_, LaneBuckets> {
         let mut prealloc = if self.hot_base.load(Ordering::Acquire).is_null() {
-            Some(alloc_bucket_groups(self.hot_groups_per_core as usize))
+            Some(alloc_bucket_groups(
+                self.owner,
+                self.hot_groups_per_core as usize,
+            ))
         } else {
             None
         };
         let mut guard = self.buckets.lock().unwrap_or_else(|p| p.into_inner());
         if guard.hot.is_none() {
-            let boxed = prealloc
-                .take()
-                .unwrap_or_else(|| alloc_bucket_groups(self.hot_groups_per_core as usize));
+            let slice = prealloc.take().unwrap_or_else(|| {
+                alloc_bucket_groups(self.owner, self.hot_groups_per_core as usize)
+            });
             self.hot_base
-                .store(boxed.as_ptr() as *mut BucketGroup, Ordering::Release);
-            guard.hot = Some(boxed);
+                .store(slice.as_ptr().cast_mut(), Ordering::Release);
+            guard.hot = Some(slice);
         }
         guard
     }
@@ -238,7 +240,7 @@ fn write_cold_slot(
 
 #[inline]
 fn try_demote_victim_if_valid(
-    cold_opt: &mut Option<Box<[BucketGroup]>>,
+    cold_opt: &mut Option<ArenaRegion<BucketGroup>>,
     cold_groups_per_core: u16,
     cold_group_mask: u16,
     victim: DisplacedSlot,
@@ -270,7 +272,7 @@ fn finish_deferred_cold_demote(
     victim: DisplacedSlot,
     now_epoch: u64,
 ) {
-    let cold_alloc = alloc_bucket_groups(lane.cold_groups_per_core as usize);
+    let cold_alloc = alloc_bucket_groups(lane.owner, lane.cold_groups_per_core as usize);
     let dropped = {
         let mut guard = lane.buckets.lock().unwrap_or_else(|p| p.into_inner());
         let cold_groups = guard.cold.get_or_insert(cold_alloc);
@@ -545,9 +547,14 @@ impl ApiKeyCache {
             cold_groups_per_core.clamp(1, 1024).next_power_of_two()
         };
 
+        let owner = register_global_owner("api_key_auth:cache");
         let mut lanes = Vec::with_capacity(num_lanes);
         for _ in 0..num_lanes {
-            lanes.push(CoreCacheLane::new(hot_groups as u16, cold_groups as u16));
+            lanes.push(CoreCacheLane::new(
+                owner,
+                hot_groups as u16,
+                cold_groups as u16,
+            ));
         }
 
         Self {

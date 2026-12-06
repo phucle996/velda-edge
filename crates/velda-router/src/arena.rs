@@ -1,12 +1,13 @@
-use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::collections::VecDeque;
-use std::ptr::NonNull;
+
+use velda_core::memory::{
+    ArenaRegion, FLAG_LOCAL, PAGE_SIZE as ARENA_PAGE_SIZE, acquire_or_dedicated,
+    register_global_owner,
+};
 
 use crate::error::RouterError;
 use crate::host::{HostPattern, HostTable};
 use crate::path::{LEN_MASKS, common_prefix_len, read_chunk_u64};
-
-const ARENA_PAGE_SIZE: usize = 4096;
 
 pub(crate) const ARENA_NONE: u16 = 0xFFFF;
 
@@ -171,41 +172,19 @@ impl BuilderNode {
 
 #[derive(Debug)]
 pub(crate) struct RouteArena {
-    ptr: NonNull<u8>,
-    capacity: usize,
+    region: ArenaRegion,
     host_table: HostTable,
-}
-
-// SAFETY: `RouteArena` owns its immutable page-aligned buffer and `HostTable`; no interior mutability exists.
-unsafe impl Send for RouteArena {}
-// SAFETY: Shared references only read immutable arena bytes within `[ptr, ptr + capacity)`.
-unsafe impl Sync for RouteArena {}
-
-impl Drop for RouteArena {
-    fn drop(&mut self) {
-        let layout = Layout::from_size_align(self.capacity, ARENA_PAGE_SIZE)
-            .expect("RouteArena layout must be valid");
-        // SAFETY: `self.ptr` was allocated via `alloc_zeroed(layout)` and has not been freed.
-        unsafe {
-            dealloc(self.ptr.as_ptr(), layout);
-        }
-    }
 }
 
 impl Clone for RouteArena {
     fn clone(&self) -> Self {
-        let layout = Layout::from_size_align(self.capacity, ARENA_PAGE_SIZE)
-            .expect("RouteArena layout must be valid");
-        // SAFETY: `self.capacity` is a positive multiple of `ARENA_PAGE_SIZE`.
-        let raw = unsafe { alloc_zeroed(layout) };
-        let ptr = NonNull::new(raw).expect("RouteArena clone allocation failed");
-        // SAFETY: `self.ptr` and `ptr` are non-overlapping allocations of `self.capacity` bytes.
-        unsafe {
-            std::ptr::copy_nonoverlapping(self.ptr.as_ptr(), ptr.as_ptr(), self.capacity);
-        }
+        let mut region =
+            acquire_or_dedicated(self.region.owner(), self.region.num_pages(), FLAG_LOCAL);
+        region
+            .as_mut_slice()
+            .copy_from_slice(self.region.as_slice());
         Self {
-            ptr,
-            capacity: self.capacity,
+            region,
             host_table: self.host_table.clone(),
         }
     }
@@ -413,13 +392,9 @@ impl RouteArena {
             entries_offset + route_entries.len() * std::mem::size_of::<RouteEntry>();
 
         let pages = total_required.div_ceil(ARENA_PAGE_SIZE).max(1);
-        let capacity = pages * ARENA_PAGE_SIZE;
-
-        let layout = Layout::from_size_align(capacity, ARENA_PAGE_SIZE)
-            .expect("RouteArena page layout must succeed");
-        // SAFETY: `capacity >= ARENA_PAGE_SIZE > 0` and `ARENA_PAGE_SIZE` is a power of two.
-        let raw_ptr = unsafe { alloc_zeroed(layout) };
-        let ptr = NonNull::new(raw_ptr).expect("RouteArena allocation failed");
+        let owner = register_global_owner("router_arena");
+        let mut region = acquire_or_dedicated(owner, pages, FLAG_LOCAL);
+        region.as_mut_slice()[..total_required].fill(0);
 
         let header = ArenaMeta {
             listener_id,
@@ -432,10 +407,10 @@ impl RouteArena {
             _pad1: [0; 44],
         };
 
-        // SAFETY: `base` is 4096-byte aligned with `capacity >= total_required`; offsets 0,
+        // SAFETY: `base` is 4096-byte aligned with `len_bytes() >= total_required`; offsets 0,
         // `nodes_offset` (64B, 16B-aligned), and `entries_offset` (8B-aligned) are non-overlapping.
         unsafe {
-            let base = ptr.as_ptr();
+            let base = region.as_mut_ptr();
             std::ptr::write(base as *mut ArenaMeta, header);
             if !nodes.is_empty() {
                 std::ptr::copy_nonoverlapping(
@@ -455,17 +430,13 @@ impl RouteArena {
 
         let host_table = HostTable::from_patterns(&hosts);
 
-        Ok(Self {
-            ptr,
-            capacity,
-            host_table,
-        })
+        Ok(Self { region, host_table })
     }
 
     #[inline(always)]
     pub(crate) fn header(&self) -> &ArenaMeta {
         // SAFETY: Offset 0 is 4096-byte aligned (>= 64) and initialized with `ArenaMeta` in `build`.
-        unsafe { &*(self.ptr.as_ptr() as *const ArenaMeta) }
+        unsafe { &*(self.region.as_ptr() as *const ArenaMeta) }
     }
 
     #[inline(always)]
@@ -482,7 +453,7 @@ impl RouteArena {
         // SAFETY: `nodes_offset` (64) is 16-byte aligned and holds `node_count` initialized `ArenaNode`s.
         unsafe {
             std::slice::from_raw_parts(
-                self.ptr.as_ptr().add(h.nodes_offset as usize) as *const ArenaNode,
+                self.region.as_ptr().add(h.nodes_offset as usize) as *const ArenaNode,
                 h.node_count as usize,
             )
         }
@@ -497,7 +468,7 @@ impl RouteArena {
         // SAFETY: `entries_offset` is 8-byte aligned and holds `entry_count` initialized `RouteEntry` items.
         unsafe {
             std::slice::from_raw_parts(
-                self.ptr.as_ptr().add(h.entries_offset as usize) as *const RouteEntry,
+                self.region.as_ptr().add(h.entries_offset as usize) as *const RouteEntry,
                 h.entry_count as usize,
             )
         }
@@ -718,8 +689,8 @@ mod tests {
         ];
 
         let arena = RouteArena::build(42, entries).unwrap();
-        assert_eq!((arena.ptr.as_ptr() as usize) % ARENA_PAGE_SIZE, 0);
-        assert_eq!(arena.capacity % ARENA_PAGE_SIZE, 0);
+        assert_eq!((arena.region.as_ptr() as usize) % ARENA_PAGE_SIZE, 0);
+        assert_eq!(arena.region.len_bytes() % ARENA_PAGE_SIZE, 0);
         assert_eq!(arena.header().listener_id, 42);
         assert_eq!(arena.host_table().patterns().len(), 1);
 

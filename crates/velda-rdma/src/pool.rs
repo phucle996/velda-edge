@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use velda_core::memory::{
-    ContiguousRegion, PAGE_SIZE, alloc_contiguous_or_dedicated, register_global_owner,
+    ArenaRegion, FLAG_LOCAL, PAGE_SIZE, acquire_or_dedicated, register_global_owner,
 };
 
 use crate::config::RdmaConfig;
@@ -87,7 +87,7 @@ impl RdmaSlabConfig {
 
 struct RdmaSlabArenaInner {
     mr: Option<MemoryRegion>,
-    _region: ContiguousRegion,
+    _region: ArenaRegion,
     base_ptr: *mut u8,
     lkey: u32,
     config: RdmaSlabConfig,
@@ -237,10 +237,10 @@ fn scan_bitmap(words: &[AtomicU64], start: usize, word_mask: usize) -> Option<us
     }
 }
 
-fn alloc_arena_region(total_bytes: usize) -> ContiguousRegion {
+fn alloc_arena_region(total_bytes: usize) -> ArenaRegion {
     let num_pages = total_bytes.div_ceil(PAGE_SIZE).max(1);
     let owner = register_global_owner("rdma_mr");
-    let mut region = alloc_contiguous_or_dedicated(owner, num_pages);
+    let mut region = acquire_or_dedicated(owner, num_pages, FLAG_LOCAL);
     region.as_mut_slice()[..total_bytes].fill(0);
     region
 }
@@ -411,7 +411,7 @@ impl RdmaSlabArena {
     }
 
     fn create_with_region(
-        mut region: ContiguousRegion,
+        mut region: ArenaRegion,
         mr: Option<MemoryRegion>,
         lkey: u32,
         config: RdmaSlabConfig,

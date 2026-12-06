@@ -3,6 +3,8 @@ use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 #[cfg(not(target_os = "linux"))]
 use std::time::Instant;
 
+use velda_core::memory::{ArenaRegion, FLAG_LOCAL, OwnerId, register_global_owner};
+
 use crate::pre_upstream::rate_limit::algorithm::{
     BucketAccountingState, RateDecision, effective_capacity_with_grace, evaluate_bucket_consume,
 };
@@ -52,12 +54,6 @@ struct CoreLane {
 }
 
 impl CoreLane {
-    fn new() -> Self {
-        Self {
-            slots: std::array::from_fn(|_| AtomicU64::new(0)),
-        }
-    }
-
     #[inline(always)]
     fn prefix(key_hash: u64, epoch_sec: u64) -> u64 {
         ((epoch_sec & 0x03FF) << 54) | (((key_hash >> 24) & 0x00FF_FFFF) << 30)
@@ -180,18 +176,6 @@ struct SlabSet {
     clock_hand: u8,
 }
 
-impl Default for SlabSet {
-    fn default() -> Self {
-        Self {
-            hashes: [0u64; SET_WAYS],
-            slots: [SlotBody::default(); SET_WAYS],
-            ref_mask: 0,
-            dirty_mask: 0,
-            clock_hand: 0,
-        }
-    }
-}
-
 #[inline]
 fn find_hash_in_set16(hashes: &[u64; SET_WAYS], key_hash: u64) -> Option<usize> {
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
@@ -239,18 +223,18 @@ fn is_slot_expired(
 
 #[repr(C, align(64))]
 struct ShardSlab {
-    sets: Box<[SlabSet]>,
-    dirty_set_words: Box<[u64]>,
+    sets: ArenaRegion<SlabSet>,
+    dirty_set_words: ArenaRegion<u64>,
     set_mask: usize,
 }
 
 impl ShardSlab {
-    fn new(min_slots: usize) -> Self {
+    fn new(owner: OwnerId, min_slots: usize) -> Self {
         let num_sets = min_slots.div_ceil(SET_WAYS).max(1).next_power_of_two();
         let num_words = num_sets.div_ceil(64);
         Self {
-            sets: vec![SlabSet::default(); num_sets].into_boxed_slice(),
-            dirty_set_words: vec![0u64; num_words].into_boxed_slice(),
+            sets: ArenaRegion::zeroed(owner, num_sets, FLAG_LOCAL),
+            dirty_set_words: ArenaRegion::zeroed(owner, num_words, FLAG_LOCAL),
             set_mask: num_sets - 1,
         }
     }
@@ -374,7 +358,7 @@ pub(super) struct RateLimitArena {
     anchor_coarse_mono_ms: u64,
     #[cfg(not(target_os = "linux"))]
     anchor_instant: Instant,
-    lanes: Box<[CoreLane]>,
+    lanes: ArenaRegion<CoreLane>,
     lane_mask: usize,
     shards: Box<[Mutex<ShardSlab>; NUM_SHARDS]>,
     dirty_shard_mask: AtomicU64,
@@ -421,17 +405,15 @@ impl std::fmt::Debug for RateLimitArena {
 
 impl RateLimitArena {
     pub(super) fn new(config: &RateLimitConfig) -> Self {
+        let owner = register_global_owner("rate_limit");
         let bounded_entries = config.max_entries.clamp(64, MAX_ALLOWED_ENTRIES);
         let per_shard = bounded_entries.div_ceil(NUM_SHARDS).max(SET_WAYS);
-        let shards = std::array::from_fn(|_| Mutex::new(ShardSlab::new(per_shard)));
+        let shards = std::array::from_fn(|_| Mutex::new(ShardSlab::new(owner, per_shard)));
 
         let hw_cores = velda_core::hardware::probe_cpu().available_cores;
         let affine_cores = velda_core::worker::get_allowed_cores().len().max(1);
         let num_lanes = hw_cores.min(affine_cores).max(1).next_power_of_two();
-        let lanes = (0..num_lanes)
-            .map(|_| CoreLane::new())
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
+        let lanes = ArenaRegion::<CoreLane>::zeroed(owner, num_lanes, FLAG_LOCAL);
 
         let min_lease_burst = (num_lanes as u64 * 4).max(64);
         let lease_batch = if config.burst_capacity >= min_lease_burst {

@@ -320,7 +320,7 @@ async fn read_body_slab() {
         .read_body_into_slab(framing, Some((&arena, owner)))
         .await
         .unwrap();
-    assert!(matches!(body, Body::Page(_)));
+    assert!(matches!(body, Body::Region(_)));
     assert_eq!(body.as_slice(), payload);
     assert_eq!(arena.owner_pages(owner), 1);
 

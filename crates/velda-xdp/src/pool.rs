@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use velda_core::memory::{
-    ArenaBackingKind, ContiguousRegion, PAGE_SIZE, alloc_contiguous_or_dedicated,
+    ArenaBackingKind, ArenaRegion, FLAG_LOCAL, PAGE_SIZE, acquire_or_dedicated,
     register_global_owner,
 };
 
@@ -14,8 +14,7 @@ const BITS_PER_ATOMIC_WORD: usize = 64;
 
 #[derive(Debug)]
 struct XdpSlabArenaInner {
-    _region: ContiguousRegion,
-    base_ptr: *mut u8,
+    region: ArenaRegion,
     frame_size: usize,
     frame_count: u32,
     headroom: usize,
@@ -25,11 +24,9 @@ struct XdpSlabArenaInner {
     used: AtomicUsize,
 }
 
-// SAFETY: `base_ptr` points into `_region` whose disjoint per-frame slices are synchronized
-// via the atomic bitmask in `masks`.
+// SAFETY: `region` disjoint per-frame slices are synchronized via the atomic bitmask in `masks`.
 unsafe impl Send for XdpSlabArenaInner {}
-// SAFETY: Concurrent access to distinct frames is synchronized via `masks`; `base_ptr` is immutable
-// until `Drop` runs when the final `Arc` reference is released.
+// SAFETY: Concurrent access to distinct frames is synchronized via `masks`; `region` stays pinned until final `Arc` drop.
 unsafe impl Sync for XdpSlabArenaInner {}
 
 #[derive(Clone, Debug)]
@@ -192,17 +189,15 @@ impl XdpSlabArena {
 
         let num_pages = total_bytes.div_ceil(PAGE_SIZE);
         let owner = register_global_owner("xdp_umem");
-        let mut region = alloc_contiguous_or_dedicated(owner, num_pages);
+        let mut region = acquire_or_dedicated(owner, num_pages, FLAG_LOCAL);
         region.as_mut_slice()[..total_bytes].fill(0);
-        let base_ptr = region.as_mut_ptr();
 
         let num_words = (frame_count as usize).div_ceil(BITS_PER_ATOMIC_WORD);
         let masks: Vec<AtomicU64> = (0..num_words).map(|_| AtomicU64::new(0)).collect();
 
         Ok(Self {
             inner: Arc::new(XdpSlabArenaInner {
-                _region: region,
-                base_ptr,
+                region,
                 frame_size,
                 frame_count,
                 headroom: config.headroom,
@@ -284,7 +279,7 @@ impl XdpSlabArena {
                                 - self.inner.header_workspace;
                             // SAFETY: `frame_idx < frame_count` and `header_workspace <= frame_size`.
                             velda_core::memory::prefetch_l2_range(
-                                unsafe { self.inner.base_ptr.add(ws_offset) },
+                                unsafe { self.inner.region.as_ptr().cast_mut().add(ws_offset) },
                                 self.inner.header_workspace,
                             );
                         }
@@ -346,7 +341,13 @@ impl XdpSlabArena {
         if payload_len > 0 {
             // SAFETY: `frame_idx < frame_count` and `headroom + payload_len <= frame_size`.
             velda_core::memory::prefetch_l3_range(
-                unsafe { self.inner.base_ptr.add(frame_base + self.inner.headroom) },
+                unsafe {
+                    self.inner
+                        .region
+                        .as_ptr()
+                        .cast_mut()
+                        .add(frame_base + self.inner.headroom)
+                },
                 payload_len,
             );
         }
@@ -355,7 +356,9 @@ impl XdpSlabArena {
             velda_core::memory::prefetch_l2_range(
                 unsafe {
                     self.inner
-                        .base_ptr
+                        .region
+                        .as_ptr()
+                        .cast_mut()
                         .add(frame_base + self.inner.frame_size - self.inner.header_workspace)
                 },
                 self.inner.header_workspace,
@@ -378,7 +381,7 @@ impl XdpSlabArena {
 
     #[inline]
     pub fn base_ptr(&self) -> *mut u8 {
-        self.inner.base_ptr
+        self.inner.region.as_ptr().cast_mut()
     }
 
     #[inline]
@@ -457,7 +460,7 @@ impl XdpSlabLease {
         let offset = self.umem_offset() as usize;
         // SAFETY: This lease exclusively owns `frame_idx < frame_count` and `headroom <= frame_size`.
         unsafe {
-            let ptr = self.inner.base_ptr.add(offset);
+            let ptr = self.inner.region.as_ptr().cast_mut().add(offset);
             std::slice::from_raw_parts(ptr, self.inner.headroom)
         }
     }
@@ -467,7 +470,7 @@ impl XdpSlabLease {
         let offset = self.umem_offset() as usize;
         // SAFETY: `&mut self` grants exclusive access to this lease's frame and `headroom <= frame_size`.
         unsafe {
-            let ptr = self.inner.base_ptr.add(offset);
+            let ptr = self.inner.region.as_ptr().cast_mut().add(offset);
             std::slice::from_raw_parts_mut(ptr, self.inner.headroom)
         }
     }
@@ -477,7 +480,7 @@ impl XdpSlabLease {
         let offset = (self.umem_offset() as usize) + self.inner.headroom;
         // SAFETY: `headroom + payload_len <= frame_size` is maintained by construction and `set_payload_len`.
         unsafe {
-            let ptr = self.inner.base_ptr.add(offset);
+            let ptr = self.inner.region.as_ptr().cast_mut().add(offset);
             std::slice::from_raw_parts(ptr, self.payload_len)
         }
     }
@@ -487,7 +490,7 @@ impl XdpSlabLease {
         let offset = (self.umem_offset() as usize) + self.inner.headroom;
         // SAFETY: `&mut self` grants exclusive access and `headroom + payload_len <= frame_size`.
         unsafe {
-            let ptr = self.inner.base_ptr.add(offset);
+            let ptr = self.inner.region.as_ptr().cast_mut().add(offset);
             std::slice::from_raw_parts_mut(ptr, self.payload_len)
         }
     }
@@ -498,7 +501,7 @@ impl XdpSlabLease {
             (self.umem_offset() as usize) + self.inner.frame_size - self.inner.header_workspace;
         // SAFETY: `header_workspace <= frame_size` and this lease owns `frame_idx`.
         unsafe {
-            let ptr = self.inner.base_ptr.add(offset);
+            let ptr = self.inner.region.as_ptr().cast_mut().add(offset);
             std::slice::from_raw_parts(ptr, self.inner.header_workspace)
         }
     }
@@ -509,7 +512,7 @@ impl XdpSlabLease {
             (self.umem_offset() as usize) + self.inner.frame_size - self.inner.header_workspace;
         // SAFETY: `&mut self` grants exclusive access and `header_workspace <= frame_size`.
         unsafe {
-            let ptr = self.inner.base_ptr.add(offset);
+            let ptr = self.inner.region.as_ptr().cast_mut().add(offset);
             std::slice::from_raw_parts_mut(ptr, self.inner.header_workspace)
         }
     }

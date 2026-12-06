@@ -6,6 +6,7 @@ use http::header::HeaderValue;
 use ring::digest::{Context as DigestContext, SHA256};
 use ring::rand::{SecureRandom, SystemRandom};
 use velda_core::HeaderKey;
+use velda_core::memory::{ArenaRegion, FLAG_LOCAL, OwnerId, register_global_owner};
 
 use super::simd::{GROUP_WIDTH, TagLine, empty_slot_mask64, match_tag7_mask64, prefetch_bucket_l3};
 use super::store::JwksKeyTable;
@@ -179,8 +180,8 @@ impl BucketGroup {
 }
 
 struct LaneBuckets {
-    hot: Option<Box<[BucketGroup]>>,
-    cold: Option<Box<[BucketGroup]>>,
+    hot: Option<ArenaRegion<BucketGroup>>,
+    cold: Option<ArenaRegion<BucketGroup>>,
 }
 
 #[repr(C, align(64))]
@@ -188,6 +189,7 @@ struct CoreCacheLane {
     lock: AtomicU8,
     hot_groups_per_core: u16,
     cold_groups_per_core: u16,
+    owner: OwnerId,
     hot_base: AtomicPtr<BucketGroup>,
     buckets: UnsafeCell<LaneBuckets>,
 }
@@ -201,6 +203,7 @@ struct LaneGuard<'a> {
     lock: &'a AtomicU8,
     buckets: &'a mut LaneBuckets,
     cold_groups_per_core: u16,
+    owner: OwnerId,
 }
 
 impl Drop for LaneGuard<'_> {
@@ -211,11 +214,12 @@ impl Drop for LaneGuard<'_> {
 }
 
 impl CoreCacheLane {
-    fn new(hot_groups_per_core: u16, cold_groups_per_core: u16) -> Self {
+    fn new(owner: OwnerId, hot_groups_per_core: u16, cold_groups_per_core: u16) -> Self {
         Self {
             lock: AtomicU8::new(0),
             hot_groups_per_core,
             cold_groups_per_core,
+            owner,
             hot_base: AtomicPtr::new(std::ptr::null_mut()),
             buckets: UnsafeCell::new(LaneBuckets {
                 hot: None,
@@ -237,19 +241,16 @@ impl CoreCacheLane {
         let buckets = unsafe { &mut *self.buckets.get() };
         if buckets.hot.is_none() {
             let n = self.hot_groups_per_core as usize;
-            let mut vec = Vec::with_capacity(n);
-            for _ in 0..n {
-                vec.push(BucketGroup::new());
-            }
-            let boxed = vec.into_boxed_slice();
+            let slice = ArenaRegion::from_fn(self.owner, n, FLAG_LOCAL, |_| BucketGroup::new());
             self.hot_base
-                .store(boxed.as_ptr() as *mut BucketGroup, Ordering::Release);
-            buckets.hot = Some(boxed);
+                .store(slice.as_ptr() as *mut BucketGroup, Ordering::Release);
+            buckets.hot = Some(slice);
         }
         LaneGuard {
             lock: &self.lock,
             buckets,
             cold_groups_per_core: self.cold_groups_per_core,
+            owner: self.owner,
         }
     }
 
@@ -272,6 +273,7 @@ impl CoreCacheLane {
                 lock: &self.lock,
                 buckets,
                 cold_groups_per_core: self.cold_groups_per_core,
+                owner: self.owner,
             })
         } else {
             self.lock.store(0, Ordering::Release);
@@ -290,25 +292,23 @@ struct DisplacedSlot {
 
 #[cold]
 fn ensure_cold_groups(
-    cold_opt: &mut Option<Box<[BucketGroup]>>,
+    owner: OwnerId,
+    cold_opt: &mut Option<ArenaRegion<BucketGroup>>,
     cold_groups_per_core: u16,
-) -> Option<&mut Box<[BucketGroup]>> {
+) -> Option<&mut ArenaRegion<BucketGroup>> {
     if cold_groups_per_core == 0 {
         return None;
     }
     Some(cold_opt.get_or_insert_with(|| {
         let n = cold_groups_per_core as usize;
-        let mut vec = Vec::with_capacity(n);
-        for _ in 0..n {
-            vec.push(BucketGroup::new());
-        }
-        vec.into_boxed_slice()
+        ArenaRegion::from_fn(owner, n, FLAG_LOCAL, |_| BucketGroup::new())
     }))
 }
 
 #[inline]
 fn demote_victim_if_valid(
-    cold_opt: &mut Option<Box<[BucketGroup]>>,
+    owner: OwnerId,
+    cold_opt: &mut Option<ArenaRegion<BucketGroup>>,
     cold_groups_per_core: u16,
     cold_group_mask: u16,
     victim: DisplacedSlot,
@@ -325,7 +325,7 @@ fn demote_victim_if_valid(
     if !eligible {
         return victim.dec;
     }
-    let Some(cold_groups) = ensure_cold_groups(cold_opt, cold_groups_per_core) else {
+    let Some(cold_groups) = ensure_cold_groups(owner, cold_opt, cold_groups_per_core) else {
         return victim.dec;
     };
     let cidx = ((victim.fp >> 16) as usize) & (cold_group_mask as usize);
@@ -435,9 +435,14 @@ impl JwtCache {
             0
         };
 
+        let owner = register_global_owner("jwt_auth");
         let mut lanes = Vec::with_capacity(num_lanes);
         for _ in 0..num_lanes {
-            lanes.push(CoreCacheLane::new(hot_groups as u16, cold_groups as u16));
+            lanes.push(CoreCacheLane::new(
+                owner,
+                hot_groups as u16,
+                cold_groups as u16,
+            ));
         }
 
         Self {
@@ -712,6 +717,7 @@ impl JwtCache {
 
             if old_fp != fp {
                 demote_victim_if_valid(
+                    guard.owner,
                     cold,
                     guard.cold_groups_per_core,
                     self.cold_group_mask,
@@ -779,6 +785,7 @@ impl JwtCache {
 
             if old_fp != fp {
                 demote_victim_if_valid(
+                    guard.owner,
                     cold,
                     guard.cold_groups_per_core,
                     self.cold_group_mask,

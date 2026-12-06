@@ -1,6 +1,8 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use velda_core::memory::{ArenaRegion, FLAG_LOCAL, OwnerId, register_global_owner};
+
 use crate::pre_upstream::bot_detection::config::BotEscalationConfig;
 
 const L1_WORDS: usize = 7;
@@ -96,18 +98,8 @@ struct L2Set {
     clock_hand: u8,
 }
 
-impl Default for L2Set {
-    fn default() -> Self {
-        Self {
-            slots: [L2Slot::default(); SET_WAYS],
-            ref_mask: 0,
-            clock_hand: 0,
-        }
-    }
-}
-
 struct L2Shard {
-    sets: Box<[L2Set]>,
+    sets: ArenaRegion<L2Set>,
     set_mask: usize,
 }
 
@@ -119,10 +111,10 @@ struct L2Timing {
 }
 
 impl L2Shard {
-    fn new(min_slots: usize) -> Self {
+    fn new(owner: OwnerId, min_slots: usize) -> Self {
         let num_sets = min_slots.div_ceil(SET_WAYS).max(1).next_power_of_two();
         Self {
-            sets: vec![L2Set::default(); num_sets].into_boxed_slice(),
+            sets: ArenaRegion::zeroed(owner, num_sets, FLAG_LOCAL),
             set_mask: num_sets - 1,
         }
     }
@@ -240,9 +232,10 @@ impl std::fmt::Debug for EscalationArena {
 impl EscalationArena {
     pub(super) fn new(cfg: &BotEscalationConfig) -> Self {
         let now_tick = monotonic_tick_100ms();
+        let owner = register_global_owner("bot_detection");
         let per_shard = (cfg.max_entries / NUM_SHARDS).max(SET_WAYS);
         let shards = (0..NUM_SHARDS)
-            .map(|_| Mutex::new(L2Shard::new(per_shard)))
+            .map(|_| Mutex::new(L2Shard::new(owner, per_shard)))
             .collect::<Vec<_>>()
             .into_boxed_slice();
         Self {

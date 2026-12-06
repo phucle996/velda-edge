@@ -1,351 +1,191 @@
-use std::cell::Cell;
-use std::io::IoSlice;
-use std::marker::PhantomData;
+use std::mem::{ManuallyDrop, align_of, size_of};
+use std::ops::{Deref, DerefMut};
+use std::ptr::NonNull;
 use std::sync::Arc;
 
-use super::arena::{FLAG_LOCAL, MemoryArena, OwnerId, PAGE_SIZE};
-use super::ops::copy_non_temporal;
+use super::arena::{MAX_OWNER_ID, MemoryArena, OwnerId, PAGE_SIZE, acquire_or_dedicated};
+use super::ops::{copy_non_temporal, zero_non_temporal};
 
-pub struct LocalPage {
+const FLAGS_SHIFT: u32 = 24;
+
+pub struct ArenaRegion<T = u8> {
     arena: Arc<MemoryArena>,
-    page_idx: u32,
-    owner: OwnerId,
-    generation: u32,
-    _not_sync: PhantomData<Cell<()>>,
-}
-
-impl LocalPage {
-    #[inline(always)]
-    pub(super) fn new(
-        arena: Arc<MemoryArena>,
-        page_idx: u32,
-        owner: OwnerId,
-        generation: u32,
-    ) -> Self {
-        Self {
-            arena,
-            page_idx,
-            owner,
-            generation,
-            _not_sync: PhantomData,
-        }
-    }
-
-    #[inline(always)]
-    pub fn page_idx(&self) -> u32 {
-        self.page_idx
-    }
-
-    #[inline(always)]
-    pub fn generation(&self) -> u32 {
-        self.generation
-    }
-
-    #[inline(always)]
-    pub fn owner(&self) -> OwnerId {
-        self.owner
-    }
-
-    #[inline(always)]
-    pub fn as_ptr(&self) -> *const u8 {
-        self.arena.page_ptr(self.page_idx)
-    }
-
-    #[inline(always)]
-    pub fn as_mut_ptr(&mut self) -> *mut u8 {
-        self.arena.page_ptr(self.page_idx)
-    }
-
-    #[inline(always)]
-    pub fn as_slice(&self) -> &[u8] {
-        // SAFETY: `LocalPage` uniquely owns `PAGE_SIZE` committed bytes at `page_idx`.
-        unsafe { std::slice::from_raw_parts(self.arena.page_ptr(self.page_idx), PAGE_SIZE) }
-    }
-
-    #[inline(always)]
-    pub fn as_mut_slice(&mut self) -> &mut [u8] {
-        // SAFETY: `&mut self` guarantees exclusive mutable access to `PAGE_SIZE` bytes at `page_idx`.
-        unsafe { std::slice::from_raw_parts_mut(self.arena.page_ptr(self.page_idx), PAGE_SIZE) }
-    }
-
-    #[inline(always)]
-    pub(super) fn into_raw_parts(self) -> (u32, u32) {
-        let parts = (self.page_idx, self.generation);
-        std::mem::forget(self);
-        parts
-    }
-}
-
-impl Drop for LocalPage {
-    #[inline]
-    fn drop(&mut self) {
-        self.arena
-            .release_local_page(self.page_idx, self.owner, self.generation);
-    }
-}
-
-pub struct SharedPage {
-    arena: Arc<MemoryArena>,
-    page_idx: u32,
-    owner: OwnerId,
-    generation: u32,
-    written: usize,
-    _not_sync: PhantomData<Cell<()>>,
-}
-
-impl SharedPage {
-    #[inline(always)]
-    pub(super) fn new(
-        arena: Arc<MemoryArena>,
-        page_idx: u32,
-        owner: OwnerId,
-        generation: u32,
-    ) -> Self {
-        Self {
-            arena,
-            page_idx,
-            owner,
-            generation,
-            written: 0,
-            _not_sync: PhantomData,
-        }
-    }
-
-    #[inline(always)]
-    pub fn remaining(&self) -> usize {
-        PAGE_SIZE - self.written
-    }
-
-    #[inline(always)]
-    pub fn len(&self) -> usize {
-        self.written
-    }
-
-    #[inline(always)]
-    pub fn is_empty(&self) -> bool {
-        self.written == 0
-    }
-
-    #[inline(always)]
-    pub fn as_mut_full_slice(&mut self) -> &mut [u8] {
-        // SAFETY: All `PAGE_SIZE` bytes were zero-committed on page allocation and `&mut self` has exclusive access.
-        unsafe { std::slice::from_raw_parts_mut(self.arena.page_ptr(self.page_idx), PAGE_SIZE) }
-    }
-
-    #[inline(always)]
-    pub fn set_len(&mut self, len: usize) {
-        assert!(len <= PAGE_SIZE);
-        self.written = len;
-    }
-
-    #[inline]
-    pub fn append(&mut self, src: &[u8]) -> usize {
-        let to_copy = src.len().min(self.remaining());
-        if to_copy == 0 {
-            return 0;
-        }
-        // SAFETY: `written + to_copy <= PAGE_SIZE` and `&mut self` has exclusive write ownership before sealing.
-        let dst = unsafe {
-            std::slice::from_raw_parts_mut(
-                self.arena.page_ptr(self.page_idx).add(self.written),
-                to_copy,
-            )
-        };
-        dst.copy_from_slice(&src[..to_copy]);
-        self.written += to_copy;
-        to_copy
-    }
-
-    #[inline]
-    pub fn append_non_temporal(&mut self, src: &[u8]) -> usize {
-        let to_copy = src.len().min(self.remaining());
-        if to_copy == 0 {
-            return 0;
-        }
-        // SAFETY: `written + to_copy <= PAGE_SIZE` and `&mut self` has exclusive write ownership before sealing.
-        let dst = unsafe {
-            std::slice::from_raw_parts_mut(
-                self.arena.page_ptr(self.page_idx).add(self.written),
-                to_copy,
-            )
-        };
-        copy_non_temporal(&src[..to_copy], dst);
-        self.written += to_copy;
-        to_copy
-    }
-
-    #[inline]
-    pub fn seal(self) -> SealedPage {
-        let arena = Arc::clone(&self.arena);
-        let page_idx = self.page_idx;
-        let owner = self.owner;
-        let generation = self.generation;
-        let len = self.written;
-        std::mem::forget(self);
-        arena.seal_shared_page(page_idx, owner, generation);
-        SealedPage {
-            arena,
-            page_idx,
-            owner,
-            generation,
-            len,
-        }
-    }
-}
-
-impl Drop for SharedPage {
-    #[inline]
-    fn drop(&mut self) {
-        self.arena
-            .retire_shared_page(self.page_idx, self.owner, self.generation);
-    }
-}
-
-pub struct SealedPage {
-    arena: Arc<MemoryArena>,
-    page_idx: u32,
-    owner: OwnerId,
-    generation: u32,
+    ptr: NonNull<T>,
     len: usize,
-}
-
-// SAFETY: `SealedPage` is strictly read-only after `SharedPage::seal`; drop retires via QSBR epochs.
-unsafe impl Send for SealedPage {}
-// SAFETY: Shared references only expose immutable bytes backed by the arena until drop.
-unsafe impl Sync for SealedPage {}
-
-impl SealedPage {
-    #[inline(always)]
-    pub fn len(&self) -> usize {
-        self.len
-    }
-
-    #[inline(always)]
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    #[inline(always)]
-    pub fn owner(&self) -> OwnerId {
-        self.owner
-    }
-
-    #[inline(always)]
-    pub fn as_slice(&self) -> &[u8] {
-        // SAFETY: `len <= PAGE_SIZE` bytes were initialized before sealing and remain immutable until Drop.
-        unsafe { std::slice::from_raw_parts(self.arena.page_ptr(self.page_idx), self.len) }
-    }
-}
-
-impl Drop for SealedPage {
-    #[inline]
-    fn drop(&mut self) {
-        self.arena
-            .retire_shared_page(self.page_idx, self.owner, self.generation);
-    }
-}
-
-pub struct PageChain {
-    pages: Vec<SealedPage>,
-    total_len: usize,
-}
-
-impl PageChain {
-    pub fn from_slice(arena: &Arc<MemoryArena>, owner: OwnerId, data: &[u8]) -> Option<Self> {
-        if data.is_empty() {
-            return Some(Self {
-                pages: Vec::new(),
-                total_len: 0,
-            });
-        }
-        let num_pages = data.len().div_ceil(PAGE_SIZE);
-        let mut pages = Vec::with_capacity(num_pages);
-        let mut offset = 0usize;
-        while offset < data.len() {
-            let mut page = arena.alloc_page_shared(owner)?;
-            let n = page.append_non_temporal(&data[offset..]);
-            offset += n;
-            pages.push(page.seal());
-        }
-        Some(Self {
-            pages,
-            total_len: data.len(),
-        })
-    }
-
-    #[inline(always)]
-    pub fn len(&self) -> usize {
-        self.total_len
-    }
-
-    #[inline(always)]
-    pub fn is_empty(&self) -> bool {
-        self.total_len == 0
-    }
-
-    #[inline(always)]
-    pub fn page_count(&self) -> usize {
-        self.pages.len()
-    }
-
-    #[inline]
-    pub fn fill_io_slices<'a>(&'a self, out: &mut Vec<IoSlice<'a>>) {
-        out.clear();
-        out.reserve(self.pages.len());
-        for page in &self.pages {
-            out.push(IoSlice::new(page.as_slice()));
-        }
-    }
-
-    pub fn copy_to_vec(&self) -> Vec<u8> {
-        let mut buf = Vec::with_capacity(self.total_len);
-        for page in &self.pages {
-            buf.extend_from_slice(page.as_slice());
-        }
-        buf
-    }
-}
-
-pub struct ContiguousRegion {
-    arena: Arc<MemoryArena>,
     start_page: u32,
     num_pages: u32,
-    owner: OwnerId,
+    owner_and_flags: u32,
     generation: u32,
 }
 
-impl std::fmt::Debug for ContiguousRegion {
+const _: () = assert!(size_of::<ArenaRegion>() == 40);
+
+// SAFETY: `ArenaRegion<T>` exclusively owns its backing pages and contained `T` values.
+unsafe impl<T: Send> Send for ArenaRegion<T> {}
+// SAFETY: Shared references only expose `&[T]` to initialized elements.
+unsafe impl<T: Sync> Sync for ArenaRegion<T> {}
+
+impl<T> std::fmt::Debug for ArenaRegion<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ContiguousRegion")
+        f.debug_struct("ArenaRegion")
             .field("start_page", &self.start_page)
             .field("num_pages", &self.num_pages)
-            .field("owner", &self.owner)
+            .field("len", &self.len)
+            .field("owner", &self.owner())
+            .field("flags", &self.flags())
             .field("generation", &self.generation)
             .finish()
     }
 }
 
-// SAFETY: `ContiguousRegion` uniquely owns `[start_page .. start_page + num_pages]` in `arena`.
-unsafe impl Send for ContiguousRegion {}
-// SAFETY: Shared references expose immutable bytes only; mutation requires `&mut self`.
-unsafe impl Sync for ContiguousRegion {}
-
-impl ContiguousRegion {
+impl ArenaRegion<u8> {
     #[inline(always)]
     pub(super) fn new(
         arena: Arc<MemoryArena>,
         start_page: u32,
         num_pages: u32,
         owner: OwnerId,
+        flags: u8,
         generation: u32,
     ) -> Self {
+        let ptr = NonNull::new(arena.page_ptr(start_page))
+            .expect("MemoryArena page pointer must be non-null");
+        let len = (num_pages as usize) * PAGE_SIZE;
         Self {
             arena,
+            ptr,
+            len,
             start_page,
             num_pages,
-            owner,
+            owner_and_flags: (owner & MAX_OWNER_ID) | ((flags as u32) << FLAGS_SHIFT),
             generation,
         }
+    }
+
+    #[inline(always)]
+    pub fn set_len(&mut self, len: usize) {
+        assert!(
+            len <= self.len_bytes(),
+            "ArenaRegion len {len} exceeds capacity {}",
+            self.len_bytes()
+        );
+        self.len = len;
+    }
+
+    #[inline]
+    pub fn zero(&mut self) {
+        let total = self.len_bytes();
+        // SAFETY: `ptr` owns `total` committed writable bytes.
+        let buf = unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), total) };
+        zero_non_temporal(buf);
+    }
+
+    #[inline]
+    pub fn copy_from_non_temporal(&mut self, dst_offset: usize, src: &[u8]) {
+        assert!(
+            dst_offset + src.len() <= self.len_bytes(),
+            "non-temporal copy exceeds ArenaRegion bounds"
+        );
+        // SAFETY: Bounds checked above; `ptr` owns `len_bytes()` writable bytes.
+        let dst =
+            unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr().add(dst_offset), src.len()) };
+        copy_non_temporal(src, dst);
+    }
+}
+
+impl<T> ArenaRegion<T> {
+    fn from_raw_bytes(raw: ArenaRegion<u8>, len: usize) -> Self {
+        let raw = ManuallyDrop::new(raw);
+        // SAFETY: `raw` is wrapped in `ManuallyDrop`, transferring `arena` ownership without double-drop.
+        let arena = unsafe { std::ptr::read(&raw.arena) };
+        Self {
+            arena,
+            ptr: raw.ptr.cast::<T>(),
+            len,
+            start_page: raw.start_page,
+            num_pages: raw.num_pages,
+            owner_and_flags: raw.owner_and_flags,
+            generation: raw.generation,
+        }
+    }
+
+    pub fn zeroed(owner: OwnerId, len: usize, flags: u8) -> Self {
+        assert!(size_of::<T>() > 0, "ArenaRegion does not support ZST");
+        assert!(
+            align_of::<T>() <= PAGE_SIZE,
+            "ArenaRegion element alignment exceeds PAGE_SIZE"
+        );
+        assert!(
+            !std::mem::needs_drop::<T>(),
+            "ArenaRegion::zeroed requires !needs_drop::<T>()"
+        );
+
+        let count = len.max(1);
+        let byte_size = count
+            .checked_mul(size_of::<T>())
+            .expect("ArenaRegion byte size overflow");
+        let num_pages = byte_size.div_ceil(PAGE_SIZE).max(1);
+        let mut raw = acquire_or_dedicated(owner, num_pages, flags);
+        raw.zero();
+        Self::from_raw_bytes(raw, len)
+    }
+
+    pub fn zeroed_pages(owner: OwnerId, min_elems: usize, extra_pages: usize, flags: u8) -> Self {
+        assert!(size_of::<T>() > 0, "ArenaRegion does not support ZST");
+        assert!(
+            align_of::<T>() <= PAGE_SIZE,
+            "ArenaRegion element alignment exceeds PAGE_SIZE"
+        );
+        assert!(
+            !std::mem::needs_drop::<T>(),
+            "ArenaRegion::zeroed_pages requires !needs_drop::<T>()"
+        );
+
+        let min_bytes = min_elems
+            .max(1)
+            .checked_mul(size_of::<T>())
+            .expect("ArenaRegion byte size overflow");
+        let num_pages = min_bytes
+            .div_ceil(PAGE_SIZE)
+            .max(1)
+            .saturating_add(extra_pages);
+        let mut raw = acquire_or_dedicated(owner, num_pages, flags);
+        let total_bytes = raw.len_bytes();
+        raw.zero();
+        let cap = total_bytes / size_of::<T>();
+        Self::from_raw_bytes(raw, cap)
+    }
+
+    pub fn from_fn(owner: OwnerId, len: usize, flags: u8, mut f: impl FnMut(usize) -> T) -> Self {
+        assert!(size_of::<T>() > 0, "ArenaRegion does not support ZST");
+        assert!(
+            align_of::<T>() <= PAGE_SIZE,
+            "ArenaRegion element alignment exceeds PAGE_SIZE"
+        );
+
+        let count = len.max(1);
+        let byte_size = count
+            .checked_mul(size_of::<T>())
+            .expect("ArenaRegion byte size overflow");
+        let num_pages = byte_size.div_ceil(PAGE_SIZE).max(1);
+        let raw = acquire_or_dedicated(owner, num_pages, flags);
+
+        let mut region = Self::from_raw_bytes(raw, 0);
+        let base = region.as_mut_ptr();
+        for i in 0..len {
+            let val = f(i);
+            // SAFETY: `i < len` within the page-aligned region of `byte_size >= len * size_of::<T>()`.
+            unsafe {
+                base.add(i).write(val);
+            }
+            region.len = i + 1;
+        }
+        region
+    }
+
+    #[inline(always)]
+    pub fn start_page(&self) -> u32 {
+        self.start_page
     }
 
     #[inline(always)]
@@ -360,158 +200,115 @@ impl ContiguousRegion {
 
     #[inline(always)]
     pub fn owner(&self) -> OwnerId {
-        self.owner
+        self.owner_and_flags & MAX_OWNER_ID
     }
 
     #[inline(always)]
-    pub fn as_ptr(&self) -> *const u8 {
-        self.arena.page_ptr(self.start_page)
+    pub fn flags(&self) -> u8 {
+        (self.owner_and_flags >> FLAGS_SHIFT) as u8
     }
 
     #[inline(always)]
-    pub fn as_mut_ptr(&mut self) -> *mut u8 {
-        self.arena.page_ptr(self.start_page)
+    pub fn generation(&self) -> u32 {
+        self.generation
     }
 
     #[inline(always)]
-    pub fn as_slice(&self) -> &[u8] {
-        // SAFETY: `ContiguousRegion` owns `len_bytes()` committed contiguous bytes from `start_page`.
-        unsafe { std::slice::from_raw_parts(self.as_ptr(), self.len_bytes()) }
+    pub fn len(&self) -> usize {
+        self.len
     }
 
     #[inline(always)]
-    pub fn as_mut_slice(&mut self) -> &mut [u8] {
-        // SAFETY: `&mut self` has exclusive access to `len_bytes()` committed bytes from `start_page`.
-        unsafe { std::slice::from_raw_parts_mut(self.as_mut_ptr(), self.len_bytes()) }
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[inline(always)]
+    pub fn as_ptr(&self) -> *const T {
+        self.ptr.as_ptr()
+    }
+
+    #[inline(always)]
+    pub fn as_mut_ptr(&mut self) -> *mut T {
+        self.ptr.as_ptr()
+    }
+
+    #[inline(always)]
+    pub fn as_slice(&self) -> &[T] {
+        // SAFETY: `ptr` is `PAGE_SIZE`-aligned (`>= align_of::<T>()`) with `self.len` initialized elements.
+        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
+    }
+
+    #[inline(always)]
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        // SAFETY: `&mut self` grants exclusive access to `self.len` initialized elements.
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
     }
 }
 
-impl Drop for ContiguousRegion {
-    fn drop(&mut self) {
-        self.arena
-            .release_contiguous(self.start_page, self.num_pages, self.owner, self.generation);
-    }
-}
-
-pub struct LocalPageCache {
-    arena: Arc<MemoryArena>,
-    owner: OwnerId,
-    batch_size: usize,
-    max_cached: usize,
-    cached: Vec<(u32, u32)>,
-    _not_sync: PhantomData<Cell<()>>,
-}
-
-impl LocalPageCache {
-    pub fn new(
-        arena: Arc<MemoryArena>,
-        owner: OwnerId,
-        batch_size: usize,
-        max_cached: usize,
-    ) -> Self {
-        let batch = batch_size.max(1);
-        let cap = max_cached.max(batch * 2);
-        Self {
-            arena,
-            owner,
-            batch_size: batch,
-            max_cached: cap,
-            cached: Vec::with_capacity(cap),
-            _not_sync: PhantomData,
-        }
-    }
+impl<T> Deref for ArenaRegion<T> {
+    type Target = [T];
 
     #[inline(always)]
-    pub fn cached_len(&self) -> usize {
-        self.cached.len()
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
     }
+}
 
+impl<T> DerefMut for ArenaRegion<T> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.as_mut_slice()
+    }
+}
+
+impl<T> Drop for ArenaRegion<T> {
     #[inline]
-    pub fn alloc(&mut self) -> Option<LocalPage> {
-        if self.cached.is_empty() {
-            self.arena
-                .alloc_raw_pages(self.owner, FLAG_LOCAL, self.batch_size, &mut self.cached);
-        }
-        let (page_idx, generation) = self.cached.pop()?;
-        Some(LocalPage::new(
-            Arc::clone(&self.arena),
-            page_idx,
-            self.owner,
-            generation,
-        ))
-    }
-
-    #[inline]
-    pub fn free(&mut self, page: LocalPage) {
-        debug_assert_eq!(page.owner, self.owner);
-        let pair = page.into_raw_parts();
-        self.cached.push(pair);
-        if self.cached.len() >= self.max_cached {
-            let drain_start = self.cached.len() - self.batch_size;
-            self.arena
-                .release_local_pages_batch(self.owner, &self.cached[drain_start..]);
-            self.cached.truncate(drain_start);
-        }
-    }
-}
-
-impl Drop for LocalPageCache {
     fn drop(&mut self) {
-        if !self.cached.is_empty() {
-            self.arena
-                .release_local_pages_batch(self.owner, &self.cached);
-            self.cached.clear();
+        if std::mem::needs_drop::<T>() {
+            let base = self.ptr.as_ptr();
+            for i in 0..self.len {
+                // SAFETY: Elements `0..self.len` are initialized and `&mut self` grants exclusive access.
+                unsafe {
+                    std::ptr::drop_in_place(base.add(i));
+                }
+            }
         }
+        self.arena.release_region(
+            self.start_page,
+            self.num_pages,
+            self.owner(),
+            self.generation,
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
-    use crate::memory::arena::ArenaConfig;
+    use crate::memory::arena::{FLAG_LOCAL, register_global_owner};
 
     #[test]
-    fn page_chain_scatter_gather() {
-        let arena = MemoryArena::new(ArenaConfig {
-            max_bytes: 2 * 1024 * 1024,
-            num_lanes: 1,
-            ready_low_watermark_pages: 8,
-            commit_stride_pages: 8,
-        });
-        let owner = arena.register_owner("http_cache");
+    fn typed_drop_and_zeroed() {
+        let owner = register_global_owner("region_test");
+        let zeroed = ArenaRegion::<u64>::zeroed(owner, 16, FLAG_LOCAL);
+        assert_eq!(zeroed.len(), 16);
+        assert!(zeroed.iter().all(|&v| v == 0));
 
-        let payload: Vec<u8> = (0..(PAGE_SIZE * 2 + 137))
-            .map(|i| (i % 251) as u8)
-            .collect();
-        let chain = PageChain::from_slice(&arena, owner, &payload).unwrap();
-        assert_eq!(chain.page_count(), 3);
-        assert_eq!(chain.len(), payload.len());
+        let drops = Arc::new(AtomicUsize::new(0));
+        struct DropCounter(Arc<AtomicUsize>);
+        impl Drop for DropCounter {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
 
-        let mut slices = Vec::new();
-        chain.fill_io_slices(&mut slices);
-        assert_eq!(slices.len(), 3);
-        assert_eq!(chain.copy_to_vec(), payload);
-    }
-
-    #[test]
-    fn local_page_cache() {
-        let arena = MemoryArena::new(ArenaConfig {
-            max_bytes: 2 * 1024 * 1024,
-            num_lanes: 1,
-            ready_low_watermark_pages: 16,
-            commit_stride_pages: 16,
-        });
-        let owner = arena.register_owner("io_burst");
-
-        let mut pcp = LocalPageCache::new(Arc::clone(&arena), owner, 4, 8);
-        let p1 = pcp.alloc().unwrap();
-        assert_eq!(pcp.cached_len(), 3);
-        assert_eq!(arena.owner_pages(owner), 4);
-
-        pcp.free(p1);
-        assert_eq!(pcp.cached_len(), 4);
-
-        drop(pcp);
-        assert_eq!(arena.owner_pages(owner), 0);
+        let region =
+            ArenaRegion::from_fn(owner, 5, FLAG_LOCAL, |_| DropCounter(Arc::clone(&drops)));
+        assert_eq!(region.len(), 5);
+        drop(region);
+        assert_eq!(drops.load(Ordering::Relaxed), 5);
     }
 }

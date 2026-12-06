@@ -1,11 +1,7 @@
-use std::marker::PhantomData;
 use std::mem::{align_of, size_of};
-use std::ptr::NonNull;
 use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU64, Ordering};
 
-use velda_core::memory::{
-    ContiguousRegion, PAGE_SIZE, alloc_contiguous_or_dedicated, register_global_owner,
-};
+use velda_core::memory::{ArenaRegion, FLAG_LOCAL, register_global_owner};
 
 use crate::post_response::openai_token_quota::scanner::TokenUsage;
 
@@ -61,53 +57,6 @@ pub(crate) fn fnv1a_64(bytes: &[u8]) -> u64 {
     h.finish_non_zero()
 }
 
-struct ContiguousPageRegion<T> {
-    _region: ContiguousRegion,
-    ptr: NonNull<u8>,
-    cap: usize,
-    _marker: PhantomData<T>,
-}
-
-// SAFETY: `ContiguousPageRegion<T>` owns its backing `_region` exclusively; transferring ownership across threads is safe when `T: Send`.
-unsafe impl<T: Send> Send for ContiguousPageRegion<T> {}
-// SAFETY: Shared references only expose `&[T]`; concurrent shared access is safe when `T: Sync`.
-unsafe impl<T: Sync> Sync for ContiguousPageRegion<T> {}
-
-impl<T> ContiguousPageRegion<T> {
-    fn with_min_elements(min_elems: usize) -> Self {
-        assert!(size_of::<T>() > 0);
-        assert!(align_of::<T>() <= PAGE_SIZE);
-        assert!(!std::mem::needs_drop::<T>());
-
-        let raw_bytes = min_elems
-            .max(1)
-            .checked_mul(size_of::<T>())
-            .expect("ContiguousPageRegion byte size overflow");
-        let num_pages = raw_bytes.div_ceil(PAGE_SIZE).max(1);
-        let byte_size = num_pages * PAGE_SIZE;
-        let cap = byte_size / size_of::<T>();
-
-        let owner = register_global_owner("openai_token_quota");
-        let mut region = alloc_contiguous_or_dedicated(owner, num_pages);
-        region.as_mut_slice()[..byte_size].fill(0);
-        let ptr =
-            NonNull::new(region.as_mut_ptr()).expect("MemoryArena ContiguousRegion returned null");
-
-        Self {
-            _region: region,
-            ptr,
-            cap,
-            _marker: PhantomData,
-        }
-    }
-
-    #[inline(always)]
-    fn as_slice(&self) -> &[T] {
-        // SAFETY: `ptr` is `PAGE_SIZE`-aligned, zero-initialized, and valid for `cap` elements of `T`.
-        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr().cast::<T>(), self.cap) }
-    }
-}
-
 #[repr(C, align(64))]
 pub(crate) struct UsageSlot {
     pub(crate) consumer_hash: AtomicU64,
@@ -134,7 +83,7 @@ pub(crate) struct RecordOutcome {
 }
 
 pub struct SharedUsageArena {
-    region: ContiguousPageRegion<UsageSlot>,
+    region: ArenaRegion<UsageSlot>,
     slot_mask: usize,
     initial_local_quota: i64,
     pub(crate) refill_watermark: i64,
@@ -143,7 +92,8 @@ pub struct SharedUsageArena {
 impl SharedUsageArena {
     pub fn new(ledger_slots: usize, initial_local_quota: i64, refill_watermark: i64) -> Self {
         let slots = ledger_slots.next_power_of_two().max(64);
-        let region = ContiguousPageRegion::with_min_elements(slots);
+        let owner = register_global_owner("openai_token_quota");
+        let region = ArenaRegion::zeroed_pages(owner, slots, 0, FLAG_LOCAL);
         Self {
             region,
             slot_mask: slots - 1,

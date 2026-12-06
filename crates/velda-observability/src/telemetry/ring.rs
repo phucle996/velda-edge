@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use velda_core::lut::InternalStatus;
 use velda_core::memory::{
-    ContiguousRegion, PAGE_SIZE, alloc_contiguous_or_dedicated, register_global_owner,
+    ArenaRegion, FLAG_LOCAL, PAGE_SIZE, acquire_or_dedicated, register_global_owner,
 };
 
 use super::record::{BATCH_FLAG_HAS_ERRORS, TelemetryBatchSummary, TelemetryRecord};
@@ -32,7 +32,7 @@ struct ConsumerLine {
 }
 
 #[repr(C, align(64))]
-struct ArenaSlot(ContiguousRegion);
+struct ArenaSlot(ArenaRegion);
 
 #[repr(C, align(64))]
 pub(crate) struct SpscTelemetryRing {
@@ -58,11 +58,11 @@ impl SpscTelemetryRing {
         let total_bytes = cap * std::mem::size_of::<TelemetryRecord>();
         let num_pages = total_bytes.div_ceil(PAGE_SIZE);
         let owner = register_global_owner("telemetry_ring");
-        let mut region = alloc_contiguous_or_dedicated(owner, num_pages);
+        let mut region = acquire_or_dedicated(owner, num_pages, FLAG_LOCAL);
         region.as_mut_slice()[..total_bytes].fill(0);
         let base_ptr = region.as_mut_ptr() as *mut UnsafeCell<TelemetryRecord>;
         debug_assert!((base_ptr as usize) & 63 == 0);
-        let base = NonNull::new(base_ptr).expect("ring ContiguousRegion returned null");
+        let base = NonNull::new(base_ptr).expect("ring ArenaRegion returned null");
 
         Self {
             geo: RingGeometry {
@@ -170,9 +170,9 @@ impl SpscTelemetryRing {
         count
     }
 
-    pub(crate) fn drain_batch_into_with_summary(
+    pub(crate) fn drain_batch_into_slice_with_summary(
         &self,
-        target: &mut Vec<TelemetryRecord>,
+        spare: &mut [std::mem::MaybeUninit<TelemetryRecord>],
         max_records: usize,
     ) -> (usize, TelemetryBatchSummary) {
         let tail = self.consumer.tail.load(Ordering::Relaxed);
@@ -188,9 +188,7 @@ impl SpscTelemetryRing {
             }
         }
 
-        let to_take = avail.min(max_records).min(target.capacity());
-        target.clear();
-        let spare = target.spare_capacity_mut();
+        let to_take = avail.min(max_records).min(spare.len());
 
         let mask = self.geo.mask;
         let base = self.geo.base.as_ptr();
@@ -316,11 +314,6 @@ impl SpscTelemetryRing {
             _mm_sfence();
         }
 
-        // SAFETY: All `to_take` elements in `target` were initialized above via direct SIMD/pointer copy.
-        unsafe {
-            target.set_len(to_take);
-        }
-
         self.consumer
             .tail
             .store(tail.wrapping_add(to_take), Ordering::Release);
@@ -346,7 +339,12 @@ impl SpscTelemetryRing {
         max_records: usize,
     ) -> (Vec<TelemetryRecord>, TelemetryBatchSummary) {
         let mut out = Vec::with_capacity(max_records.min(4096));
-        let (_, summary) = self.drain_batch_into_with_summary(&mut out, max_records);
+        let (count, summary) =
+            self.drain_batch_into_slice_with_summary(out.spare_capacity_mut(), max_records);
+        // SAFETY: First `count` elements in `out` were initialized by `drain_batch_into_slice_with_summary`.
+        unsafe {
+            out.set_len(count);
+        }
         (out, summary)
     }
 

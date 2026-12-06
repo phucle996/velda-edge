@@ -1,11 +1,14 @@
-use std::alloc::{Layout, alloc_zeroed, dealloc, handle_alloc_error};
 use std::cell::UnsafeCell;
 use std::fmt;
 use std::mem::{MaybeUninit, align_of, size_of};
-use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-pub(crate) const PAGE_SIZE: usize = 4096;
+use velda_core::memory::{
+    ArenaRegion, FLAG_LOCAL, PAGE_SIZE as ARENA_PAGE_SIZE, acquire_or_dedicated,
+    register_global_owner,
+};
+
+pub(crate) const PAGE_SIZE: usize = ARENA_PAGE_SIZE;
 pub(crate) const MAX_ARENA_SLOTS: usize = 128;
 pub(crate) const MAX_BASELINE_SLOTS: usize = MAX_ARENA_SLOTS - 1;
 const CONTROL_LINE_BYTES: usize = 64;
@@ -136,8 +139,7 @@ fn prefetch_l1_slot(ptr: *const u8, size: usize) {
 }
 
 pub(crate) struct EtpPageArena<C> {
-    base: NonNull<u8>,
-    layout: Layout,
+    region: ArenaRegion,
     pub(crate) baseline_slots: usize,
     pub(crate) total_slots: usize,
     pub(crate) page_count: usize,
@@ -155,10 +157,10 @@ impl<C> fmt::Debug for EtpPageArena<C> {
         f.debug_struct("EtpPageArena")
             .field(
                 "arena_ptr",
-                &format_args!("0x{:x}", self.base.as_ptr() as usize),
+                &format_args!("0x{:x}", self.region.as_ptr() as usize),
             )
             .field("page_count", &self.page_count)
-            .field("byte_len", &self.layout.size())
+            .field("byte_len", &self.region.len_bytes())
             .field("baseline_slots", &self.baseline_slots)
             .field("total_slots", &self.total_slots)
             .finish()
@@ -186,16 +188,12 @@ impl<C> EtpPageArena<C> {
         let total_slots = raw_slots.clamp(baseline_slots + 1, MAX_ARENA_SLOTS);
         debug_assert!(total_slots > baseline_slots);
 
-        let layout =
-            Layout::from_size_align(byte_len, PAGE_SIZE).expect("valid 4096-aligned arena layout");
-        // SAFETY: layout has non-zero size (total_pages >= 2) and power-of-two PAGE_SIZE alignment.
-        let raw_ptr = unsafe { alloc_zeroed(layout) };
-        let Some(base) = NonNull::new(raw_ptr) else {
-            handle_alloc_error(layout);
-        };
+        let owner = register_global_owner("etp_arena");
+        let mut region = acquire_or_dedicated(owner, total_pages, FLAG_LOCAL);
+        region.as_mut_slice()[..byte_len].fill(0);
 
-        let ctrl_ptr = base.as_ptr() as *mut ArenaControlLine;
-        // SAFETY: base is PAGE_SIZE-aligned (>= 64), non-null, and byte_len >= 2 * PAGE_SIZE >= 64.
+        let ctrl_ptr = region.as_mut_ptr() as *mut ArenaControlLine;
+        // SAFETY: `region` is PAGE_SIZE-aligned (>= 64), non-null, and byte_len >= 2 * PAGE_SIZE >= 64.
         unsafe {
             ctrl_ptr.write(ArenaControlLine {
                 ready_bitmap: [AtomicU64::new(0), AtomicU64::new(0)],
@@ -207,8 +205,7 @@ impl<C> EtpPageArena<C> {
         }
 
         Self {
-            base,
-            layout,
+            region,
             baseline_slots,
             total_slots,
             page_count: total_pages,
@@ -220,18 +217,19 @@ impl<C> EtpPageArena<C> {
     #[inline(always)]
     pub(crate) fn control(&self) -> &ArenaControlLine {
         // SAFETY: ArenaControlLine was initialized at base in new() and lives until Drop.
-        unsafe { &*(self.base.as_ptr() as *const ArenaControlLine) }
+        unsafe { &*(self.region.as_ptr() as *const ArenaControlLine) }
     }
 
     #[inline(always)]
     unsafe fn slot_ptr(&self, idx: usize) -> *mut ArenaSlot<C> {
         debug_assert!(idx < self.total_slots);
-        // SAFETY: Caller guarantees idx < total_slots, and layout covers SLOTS_OFFSET + total_slots * size_of::<ArenaSlot<C>>().
+        // SAFETY: Caller guarantees idx < total_slots, and region covers SLOTS_OFFSET + total_slots * size_of::<ArenaSlot<C>>().
         unsafe {
+            let base = self.region.as_ptr().cast_mut();
             if size_of::<ArenaSlot<C>>() == 64 && Self::SLOTS_OFFSET == 64 {
-                self.base.as_ptr().add(idx << 6).add(64) as *mut ArenaSlot<C>
+                base.add(idx << 6).add(64) as *mut ArenaSlot<C>
             } else {
-                let slots_base = self.base.as_ptr().add(Self::SLOTS_OFFSET) as *mut ArenaSlot<C>;
+                let slots_base = base.add(Self::SLOTS_OFFSET) as *mut ArenaSlot<C>;
                 slots_base.add(idx)
             }
         }
@@ -278,7 +276,7 @@ impl<C> EtpPageArena<C> {
     }
 
     pub(crate) fn try_acquire_ready_slot(&self, idle_timeout_secs: u64) -> ReadyAcquire {
-        prefetch_l1_control(self.base.as_ptr());
+        prefetch_l1_control(self.region.as_ptr());
         let ctrl = self.control();
         let mut discarded = false;
 
@@ -336,7 +334,7 @@ impl<C> EtpPageArena<C> {
     }
 
     pub(crate) fn claim_empty_slot(&self, allow_spare: bool) -> Option<ClaimedSlotGuard<'_, C>> {
-        prefetch_l1_control(self.base.as_ptr());
+        prefetch_l1_control(self.region.as_ptr());
         let ctrl = self.control();
         let limit = if allow_spare {
             self.total_slots
@@ -559,10 +557,6 @@ impl<C> Drop for EtpPageArena<C> {
                 ctrl.init_bitmap[w].fetch_and(!bit, Ordering::Release);
             }
         }
-        // SAFETY: base was allocated with self.layout via alloc_zeroed in new().
-        unsafe {
-            dealloc(self.base.as_ptr(), self.layout);
-        }
     }
 }
 
@@ -686,11 +680,11 @@ mod tests {
     fn arena_layout_and_burst() {
         let a1 = EtpPageArena::<u64>::new(2);
         let a2 = EtpPageArena::<u64>::new(2);
-        let p1 = a1.base.as_ptr() as usize;
-        let p2 = a2.base.as_ptr() as usize;
+        let p1 = a1.region.as_ptr() as usize;
+        let p2 = a2.region.as_ptr() as usize;
         assert_eq!(p1 % PAGE_SIZE, 0);
         assert_eq!(p2 % PAGE_SIZE, 0);
-        assert!(p1 + a1.layout.size() <= p2 || p2 + a2.layout.size() <= p1);
+        assert!(p1 + a1.region.len_bytes() <= p2 || p2 + a2.region.len_bytes() <= p1);
         assert!(a1.total_slots > a1.baseline_slots);
 
         let g_drop = a1.claim_empty_slot(false).unwrap();

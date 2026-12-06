@@ -4,17 +4,13 @@ use bytes::Bytes;
 use http::{Method, Uri, Version};
 
 use crate::context::RequestState;
+use crate::memory::ArenaRegion;
 use crate::memory::header::HeaderWorkspace;
-use crate::memory::{ContiguousRegion, SealedPage};
 
 #[derive(Clone)]
 pub enum Body {
     Empty,
-    Page(Arc<SealedPage>),
-    Region {
-        region: Arc<ContiguousRegion>,
-        len: usize,
-    },
+    Region(Arc<ArenaRegion>),
     Bytes(Bytes),
 }
 
@@ -27,17 +23,9 @@ impl Default for Body {
 
 impl Body {
     #[inline]
-    pub fn from_page(page: SealedPage) -> Self {
-        Self::Page(Arc::new(page))
-    }
-
-    #[inline]
-    pub fn from_region(region: ContiguousRegion, len: usize) -> Self {
-        debug_assert!(len <= region.len_bytes());
-        Self::Region {
-            region: Arc::new(region),
-            len,
-        }
+    pub fn from_region(mut region: ArenaRegion, len: usize) -> Self {
+        region.set_len(len);
+        Self::Region(Arc::new(region))
     }
 
     #[inline]
@@ -49,8 +37,7 @@ impl Body {
     pub fn is_empty(&self) -> bool {
         match self {
             Self::Empty => true,
-            Self::Page(page) => page.is_empty(),
-            Self::Region { len, .. } => *len == 0,
+            Self::Region(region) => region.is_empty(),
             Self::Bytes(b) => b.is_empty(),
         }
     }
@@ -59,8 +46,7 @@ impl Body {
     pub fn len(&self) -> usize {
         match self {
             Self::Empty => 0,
-            Self::Page(page) => page.len(),
-            Self::Region { len, .. } => *len,
+            Self::Region(region) => region.len(),
             Self::Bytes(b) => b.len(),
         }
     }
@@ -69,8 +55,7 @@ impl Body {
     pub fn as_slice(&self) -> &[u8] {
         match self {
             Self::Empty => &[],
-            Self::Page(page) => page.as_slice(),
-            Self::Region { region, len } => &region.as_slice()[..*len],
+            Self::Region(region) => region.as_slice(),
             Self::Bytes(b) => b.as_ref(),
         }
     }
@@ -79,8 +64,7 @@ impl Body {
     pub fn to_bytes(&self) -> Bytes {
         match self {
             Self::Empty => Bytes::new(),
-            Self::Page(page) => Bytes::copy_from_slice(page.as_slice()),
-            Self::Region { region, len } => Bytes::copy_from_slice(&region.as_slice()[..*len]),
+            Self::Region(region) => Bytes::copy_from_slice(region.as_slice()),
             Self::Bytes(b) => b.clone(),
         }
     }
@@ -114,8 +98,7 @@ impl std::fmt::Debug for Body {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Empty => write!(f, "Body::Empty"),
-            Self::Page(page) => write!(f, "Body::Page({} bytes)", page.len()),
-            Self::Region { len, .. } => write!(f, "Body::Region({len} bytes)"),
+            Self::Region(region) => write!(f, "Body::Region({} bytes)", region.len()),
             Self::Bytes(b) => write!(f, "Body::Bytes({} bytes)", b.len()),
         }
     }

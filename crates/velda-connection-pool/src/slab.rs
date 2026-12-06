@@ -1,20 +1,17 @@
 use std::marker::PhantomData;
 use std::mem::{align_of, size_of};
-use std::ptr::NonNull;
 
-use velda_core::memory::{ContiguousRegion, OwnerId, PAGE_SIZE, alloc_contiguous_or_dedicated};
+use velda_core::memory::{ArenaRegion, FLAG_LOCAL, OwnerId, PAGE_SIZE, acquire_or_dedicated};
 
 pub(crate) struct PageAlignedSlab<T> {
-    region: ContiguousRegion,
-    ptr: NonNull<u8>,
+    region: ArenaRegion,
     owner: OwnerId,
-    pages: usize,
     cap: usize,
     len: usize,
     _marker: PhantomData<T>,
 }
 
-// SAFETY: `PageAlignedSlab<T>` uniquely owns its backing `ContiguousRegion` and contained `T` values.
+// SAFETY: `PageAlignedSlab<T>` uniquely owns its backing `ArenaRegion` and contained `T` values.
 unsafe impl<T: Send> Send for PageAlignedSlab<T> {}
 // SAFETY: Shared references only expose `&[T]`, which is `Sync` whenever `T: Sync`.
 unsafe impl<T: Sync> Sync for PageAlignedSlab<T> {}
@@ -35,17 +32,13 @@ impl<T> PageAlignedSlab<T> {
         let byte_size = pages
             .checked_mul(PAGE_SIZE)
             .expect("PageAlignedSlab byte size overflow");
-        let mut region = alloc_contiguous_or_dedicated(owner, pages);
+        let mut region = acquire_or_dedicated(owner, pages, FLAG_LOCAL);
         region.as_mut_slice()[..byte_size].fill(0);
-        let ptr =
-            NonNull::new(region.as_mut_ptr()).expect("MemoryArena ContiguousRegion returned null");
         let cap = byte_size / size_of::<T>();
 
         Self {
             region,
-            ptr,
             owner,
-            pages,
             cap,
             len: 0,
             _marker: PhantomData,
@@ -71,25 +64,25 @@ impl<T> PageAlignedSlab<T> {
     #[cfg(test)]
     #[inline]
     pub fn page_count(&self) -> usize {
-        self.pages
+        self.region.num_pages()
     }
 
     #[cfg(test)]
     #[inline]
     pub fn byte_len(&self) -> usize {
-        self.pages * PAGE_SIZE
+        self.region.len_bytes()
     }
 
     #[inline]
     pub fn as_slice(&self) -> &[T] {
-        // SAFETY: `ptr` is aligned to `PAGE_SIZE >= align_of::<T>()` and the first `len` elements are initialized.
-        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr() as *const T, self.len) }
+        // SAFETY: `region` is aligned to `PAGE_SIZE >= align_of::<T>()` and the first `len` elements are initialized.
+        unsafe { std::slice::from_raw_parts(self.region.as_ptr().cast::<T>(), self.len) }
     }
 
     #[inline]
     pub fn as_mut_slice(&mut self) -> &mut [T] {
         // SAFETY: `&mut self` grants exclusive access; the first `len` elements are initialized and properly aligned.
-        unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr() as *mut T, self.len) }
+        unsafe { std::slice::from_raw_parts_mut(self.region.as_mut_ptr().cast::<T>(), self.len) }
     }
 
     #[inline]
@@ -99,7 +92,7 @@ impl<T> PageAlignedSlab<T> {
         }
         // SAFETY: `self.len < self.cap`, so slot `self.len` is within the allocated page buffer and properly aligned.
         unsafe {
-            let dst = (self.ptr.as_ptr() as *mut T).add(self.len);
+            let dst = self.region.as_mut_ptr().cast::<T>().add(self.len);
             dst.write(value);
         }
         self.len += 1;
@@ -113,7 +106,7 @@ impl<T> PageAlignedSlab<T> {
         self.len -= 1;
         // SAFETY: Both `index` and the former last element `self.len` are initialized and in bounds.
         unsafe {
-            let base = self.ptr.as_ptr() as *mut T;
+            let base = self.region.as_mut_ptr().cast::<T>();
             let removed = base.add(index).read();
             if index != self.len {
                 let last = base.add(self.len).read();
@@ -126,7 +119,7 @@ impl<T> PageAlignedSlab<T> {
     pub fn clear(&mut self) {
         let len = self.len;
         self.len = 0;
-        let base = self.ptr.as_ptr() as *mut T;
+        let base = self.region.as_mut_ptr().cast::<T>();
         for i in 0..len {
             // SAFETY: Elements `0..len` are initialized; `self.len` is already zeroed for unwind safety.
             unsafe {
@@ -139,31 +132,27 @@ impl<T> PageAlignedSlab<T> {
     #[inline(never)]
     fn grow_pages(&mut self) {
         let new_pages = self
-            .pages
+            .region
+            .num_pages()
             .checked_mul(2)
             .expect("PageAlignedSlab page count overflow");
         let new_bytes = new_pages
             .checked_mul(PAGE_SIZE)
             .expect("PageAlignedSlab byte size overflow");
 
-        let mut new_region = alloc_contiguous_or_dedicated(self.owner, new_pages);
-        let new_ptr = NonNull::new(new_region.as_mut_ptr())
-            .expect("MemoryArena ContiguousRegion returned null");
-
+        let mut new_region = acquire_or_dedicated(self.owner, new_pages, FLAG_LOCAL);
         if self.len > 0 {
-            // SAFETY: `self.ptr` and `new_ptr` are non-overlapping page-aligned regions holding `self.len` initialized `T`s.
+            // SAFETY: `self.region` and `new_region` are non-overlapping page-aligned regions holding `self.len` initialized `T`s.
             unsafe {
                 std::ptr::copy_nonoverlapping(
-                    self.ptr.as_ptr() as *const T,
-                    new_ptr.as_ptr() as *mut T,
+                    self.region.as_ptr().cast::<T>(),
+                    new_region.as_mut_ptr().cast::<T>(),
                     self.len,
                 );
             }
         }
 
         self.region = new_region;
-        self.ptr = new_ptr;
-        self.pages = new_pages;
         self.cap = new_bytes / size_of::<T>();
     }
 }
