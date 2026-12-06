@@ -73,10 +73,21 @@ pub(crate) fn probed_shard_count() -> usize {
     velda_core::hardware::global_hardware_topology().concurrency_shards
 }
 
+#[inline]
+pub(crate) fn duration_to_ms_sat(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+#[inline]
+pub(crate) fn safe_idle_cutoff_ms(idle_timeout: Duration) -> u64 {
+    // QUIRK: evaluate 3/4 in u128 before narrowing so huge Durations saturate cleanly instead of wrapping or clamping to 25%.
+    u64::try_from(idle_timeout.as_millis().saturating_mul(3) / 4).unwrap_or(u64::MAX)
+}
+
 impl PoolStats {
     #[inline]
     pub fn hit_ratio(&self) -> f64 {
-        let total = self.hits + self.misses;
+        let total = self.hits.saturating_add(self.misses);
         if total == 0 {
             0.0
         } else {
@@ -115,5 +126,23 @@ mod tests {
         assert_eq!(shards, 128);
         assert_eq!(cfg.max_idle_per_key, MAX_CONNS_PER_BUCKET);
         assert_eq!(cfg.max_concurrent_streams, MAX_STREAMS_PER_CONN);
+    }
+
+    #[test]
+    fn cutoff_overflow() {
+        assert_eq!(duration_to_ms_sat(Duration::MAX), u64::MAX);
+        assert_eq!(safe_idle_cutoff_ms(Duration::MAX), u64::MAX);
+
+        let wrap_trigger = Duration::from_secs(u64::MAX / 500);
+        assert_eq!(duration_to_ms_sat(wrap_trigger), u64::MAX);
+        assert_eq!(safe_idle_cutoff_ms(wrap_trigger), u64::MAX);
+
+        let near_u64_max = Duration::from_millis(u64::MAX);
+        assert_eq!(
+            safe_idle_cutoff_ms(near_u64_max),
+            ((u64::MAX as u128 * 3) / 4) as u64
+        );
+        assert_eq!(safe_idle_cutoff_ms(Duration::from_millis(100)), 75);
+        assert!(safe_idle_cutoff_ms(near_u64_max) <= duration_to_ms_sat(near_u64_max));
     }
 }

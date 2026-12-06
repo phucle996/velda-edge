@@ -93,7 +93,7 @@ impl GrpcUdpUpstream {
     ) -> Result<GrpcUdpClient, EdgeError> {
         let max_streams = self.max_concurrent_streams;
         let server_name: &str = &self.target_sni;
-        let idle_timeout = self.inner.timeouts().idle;
+        let safe_idle_ms = self.inner.safe_idle_ms();
         let quic_tls = Arc::clone(&self.quic_config);
 
         let (fresh, _endpoint) = self
@@ -101,7 +101,7 @@ impl GrpcUdpUpstream {
             .execute(|endpoint| {
                 let quic_tls = Arc::clone(&quic_tls);
                 async move {
-                    if let Some(lease) = self.pool.acquire_stream(&endpoint, idle_timeout) {
+                    if let Some(lease) = self.pool.acquire_stream_ms(&endpoint, safe_idle_ms) {
                         if !lease.client.is_closed() {
                             return Ok::<_, String>((lease.client.clone(), endpoint));
                         }
@@ -245,11 +245,11 @@ impl GrpcUdpUpstream {
         }
 
         let timeout = active_cfg.timeout;
-        let idle_timeout = self.inner.timeouts().idle;
+        let safe_idle_ms = self.inner.safe_idle_ms();
 
         for ep in all_eps {
             let addr = (ep.ip, ep.port_be);
-            let leased = self.pool.acquire_stream(&addr, idle_timeout);
+            let leased = self.pool.acquire_stream_ms(&addr, safe_idle_ms);
 
             let success = if let Some(lease) = leased {
                 if !lease.client.is_closed() {

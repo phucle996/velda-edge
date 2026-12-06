@@ -206,7 +206,9 @@ impl HealthTracker {
         if fails < passive_cfg.max_consecutive_failures {
             return;
         }
-        let now_ms = PROCESS_START.elapsed().as_millis() as u64 + 1;
+        let now_ms = u64::try_from(PROCESS_START.elapsed().as_millis())
+            .unwrap_or(u64::MAX)
+            .saturating_add(1);
         if record
             .unhealthy_since_ms
             .compare_exchange(0, now_ms, Ordering::AcqRel, Ordering::Relaxed)
@@ -302,8 +304,11 @@ impl HealthTracker {
             return true;
         }
 
-        let now_ms = PROCESS_START.elapsed().as_millis() as u64 + 1;
-        now_ms.saturating_sub(since_ms) >= passive_cfg.cooldown.as_millis() as u64
+        let now_ms = u64::try_from(PROCESS_START.elapsed().as_millis())
+            .unwrap_or(u64::MAX)
+            .saturating_add(1);
+        let cooldown_ms = u64::try_from(passive_cfg.cooldown.as_millis()).unwrap_or(u64::MAX);
+        now_ms.saturating_sub(since_ms) >= cooldown_ms
     }
 }
 

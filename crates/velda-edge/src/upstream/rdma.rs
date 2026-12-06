@@ -178,7 +178,7 @@ impl RdmaUpstream {
     pub async fn acquire(&self) -> Result<RdmaLease, EdgeError> {
         let pool = Arc::clone(&self.pool);
         let config = self.config.clone();
-        let idle_timeout = self.inner.timeouts().idle;
+        let safe_idle_ms = self.inner.safe_idle_ms();
         let arena_pd = self.arena.pd();
 
         let (channel, endpoint, created_at_ms, is_reused) = self
@@ -188,7 +188,8 @@ impl RdmaUpstream {
                 let config = config.clone();
                 let arena_pd = arena_pd.clone();
                 async move {
-                    if let Some(res) = pool.acquire_with_lifetime(&endpoint, idle_timeout, None) {
+                    if let Some(res) = pool.acquire_with_safe_idle_ms(&endpoint, safe_idle_ms, None)
+                    {
                         return Ok::<_, String>((res.channel, endpoint, res.created_at_ms, true));
                     }
 

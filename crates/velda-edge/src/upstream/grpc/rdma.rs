@@ -66,7 +66,7 @@ impl GrpcRdmaUpstream {
     pub async fn acquire(&self, config: &GrpcConfig) -> Result<GrpcUpstreamConnector, EdgeError> {
         let max_streams = self.max_concurrent_streams;
         let connect_timeout = self.inner.timeouts().connect;
-        let idle_timeout = self.inner.timeouts().idle;
+        let safe_idle_ms = self.inner.safe_idle_ms();
         let rdma_config = self.rdma_config.clone();
         let pool = Arc::clone(&self.pool);
         let grpc_config = *config;
@@ -77,7 +77,7 @@ impl GrpcRdmaUpstream {
                     let pool = Arc::clone(&pool);
                     let rdma_config = rdma_config.clone();
                     async move {
-                        if let Some(lease) = pool.acquire_stream(&endpoint, idle_timeout) {
+                        if let Some(lease) = pool.acquire_stream_ms(&endpoint, safe_idle_ms) {
                             let mut connector = lease.client.clone();
                             match connector.ready().await {
                                 Ok(()) => return Ok::<_, String>((connector, endpoint)),

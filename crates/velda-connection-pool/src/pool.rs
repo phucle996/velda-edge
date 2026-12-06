@@ -20,6 +20,7 @@ where
     pub(crate) lanes: CorePool<K, R>,
     pub(crate) multiplexed: MultiplexedPool<K, R>,
     pub(crate) config: PoolConfig,
+    pub(crate) max_lifetime_ms: Option<u64>,
 }
 
 impl<K: Eq + Clone, R: PoolableResource> Default for PoolManager<K, R> {
@@ -69,10 +70,12 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         owner: OwnerId,
     ) -> Self {
         let lanes = lane_count.max(1).next_power_of_two();
+        let max_lifetime_ms = config.max_lifetime.map(crate::config::duration_to_ms_sat);
         Self {
             lanes: CorePool::with_owner(lanes, owner),
             multiplexed: MultiplexedPool::with_shards_and_owner(lanes, owner),
             config,
+            max_lifetime_ms,
         }
     }
 
@@ -156,21 +159,35 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         }
     }
 
+    #[inline]
     pub fn acquire(&self, key: &K, idle_timeout: Duration) -> Option<R> {
-        self.acquire_with_lifetime(key, idle_timeout, self.config.max_lifetime)
+        let safe_idle_cutoff_ms = crate::config::safe_idle_cutoff_ms(idle_timeout);
+        self.acquire_with_safe_idle_ms(key, safe_idle_cutoff_ms, self.max_lifetime_ms)
     }
 
+    #[inline]
     pub fn acquire_with_lifetime(
         &self,
         key: &K,
         idle_timeout: Duration,
         max_lifetime: Option<Duration>,
     ) -> Option<R> {
+        let safe_idle_cutoff_ms = crate::config::safe_idle_cutoff_ms(idle_timeout);
+        let max_life_ms = max_lifetime.map(crate::config::duration_to_ms_sat);
+        self.acquire_with_safe_idle_ms(key, safe_idle_cutoff_ms, max_life_ms)
+    }
+
+    pub fn acquire_with_safe_idle_ms(
+        &self,
+        key: &K,
+        safe_idle_cutoff_ms: u64,
+        max_life_ms: Option<u64>,
+    ) -> Option<R> {
         let now_ms = coarse_millis();
         let local_lane = self.lanes.current_lane();
 
         while let Some(mut resource) =
-            local_lane.pop_candidate(key, idle_timeout, max_lifetime, now_ms)
+            local_lane.pop_candidate(key, safe_idle_cutoff_ms, max_life_ms, now_ms)
         {
             if resource.is_healthy() {
                 resource.touch_at_ms(now_ms);
@@ -246,12 +263,23 @@ impl<K: Eq + Clone, R: PoolableResource> PoolManager<K, R> {
         idle_timeout: Duration,
         seed: u32,
     ) -> Option<R> {
+        let safe_idle_cutoff_ms = crate::config::safe_idle_cutoff_ms(idle_timeout);
+        self.acquire_random_from_lane_ms(key, lane, safe_idle_cutoff_ms, seed)
+    }
+
+    pub fn acquire_random_from_lane_ms(
+        &self,
+        key: &K,
+        lane: usize,
+        safe_idle_cutoff_ms: u64,
+        seed: u32,
+    ) -> Option<R> {
         let now_ms = coarse_millis();
         let core_lane = self.lanes.lane(lane);
         while let Some(mut resource) = core_lane.lock().pop_random_candidate(
             key,
-            idle_timeout,
-            self.config.max_lifetime,
+            safe_idle_cutoff_ms,
+            self.max_lifetime_ms,
             now_ms,
             seed,
         ) {

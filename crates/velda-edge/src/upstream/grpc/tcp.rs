@@ -82,7 +82,7 @@ impl GrpcTcpUpstream {
     pub async fn acquire(&self, config: &GrpcConfig) -> Result<GrpcUpstreamConnector, EdgeError> {
         let max_streams = self.max_concurrent_streams;
         let connect_timeout = self.inner.timeouts().connect;
-        let idle_timeout = self.inner.timeouts().idle;
+        let safe_idle_ms = self.inner.safe_idle_ms();
         let tls = self
             .tls
             .as_ref()
@@ -91,7 +91,7 @@ impl GrpcTcpUpstream {
         let (connector, _endpoint) = self
             .inner
             .execute(|endpoint| async move {
-                if let Some(lease) = self.pool.acquire_stream(&endpoint, idle_timeout) {
+                if let Some(lease) = self.pool.acquire_stream_ms(&endpoint, safe_idle_ms) {
                     let mut connector = lease.client.clone().with_target(endpoint.0, endpoint.1);
                     match connector.ready().await {
                         Ok(()) => return Ok::<_, String>((connector, endpoint)),
@@ -277,8 +277,8 @@ impl GrpcTcpUpstream {
                     _ => false,
                 }
             } else {
-                let idle_timeout = self.inner.timeouts().idle;
-                let leased = self.pool.acquire_stream(&addr, idle_timeout);
+                let safe_idle_ms = self.inner.safe_idle_ms();
+                let leased = self.pool.acquire_stream_ms(&addr, safe_idle_ms);
 
                 if let Some(lease) = leased {
                     let mut client = lease.client.clone();
