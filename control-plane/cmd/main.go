@@ -67,7 +67,6 @@ func main() {
 
 	authRepo := auth.NewRepository(store)
 	authSvc := auth.NewService(authRepo, auth.Options{
-		SessionTTL:   cfg.SessionTTL,
 		CookieSecure: cfg.CookieSecure,
 		AdminToken:   adminToken,
 		SyncToken:    syncToken,

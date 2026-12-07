@@ -36,14 +36,14 @@ func newAuthCache() *authCache {
 	}
 }
 
-func (c *authCache) getSession(tokenHash string, now time.Time) (Actor, bool) {
+func (c *authCache) getSession(tokenHash string, now time.Time) (Actor, time.Time, bool) {
 	c.mu.RLock()
 	entry, ok := c.sessions[tokenHash]
 	c.mu.RUnlock()
 	if !ok || !now.Before(entry.cachedUntil) || !now.Before(entry.sessionExpiresAt) {
-		return Actor{}, false
+		return Actor{}, time.Time{}, false
 	}
-	return entry.actor, true
+	return entry.actor, entry.sessionExpiresAt, true
 }
 
 func (c *authCache) putSession(tokenHash string, actor Actor, sessionExpiresAt, now time.Time) {

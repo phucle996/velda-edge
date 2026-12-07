@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"log"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,7 +25,7 @@ type Service struct {
 
 func NewService(repo *Repository, opts Options) *Service {
 	if opts.SessionTTL <= 0 {
-		opts.SessionTTL = 24 * time.Hour
+		opts.SessionTTL = DefaultSessionTTL
 	}
 	svc := &Service{
 		repo:    repo,
@@ -165,7 +166,8 @@ func (s *Service) AuthenticateAdmin(c *gin.Context) (*Actor, error) {
 		return nil, errx.Unauthorized("unauthorized", "authentication required")
 	}
 	hash := hashSessionToken(cookie)
-	if actor, ok := s.cache.getSession(hash, now); ok {
+	if actor, expiresAt, ok := s.cache.getSession(hash, now); ok {
+		setSessionExpiresHeader(c, expiresAt, now)
 		return &actor, nil
 	}
 	if s.repo == nil {
@@ -180,7 +182,16 @@ func (s *Service) AuthenticateAdmin(c *gin.Context) (*Actor, error) {
 	}
 	actor := actorFromUser(u)
 	s.cache.putSession(hash, actor, expiresAt, now)
+	setSessionExpiresHeader(c, expiresAt, now)
 	return &actor, nil
+}
+
+func setSessionExpiresHeader(c *gin.Context, expiresAt, now time.Time) {
+	secs := int64(expiresAt.Sub(now).Seconds())
+	if secs < 0 {
+		secs = 0
+	}
+	c.Header(SessionExpiresInHeader, strconv.FormatInt(secs, 10))
 }
 
 func actorFromUser(u *User) Actor {

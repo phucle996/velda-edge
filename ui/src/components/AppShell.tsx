@@ -123,12 +123,15 @@ export function AppShell() {
       }
     };
     void loadSyncStatus();
-    const timer = window.setInterval(() => void loadSyncStatus(), 15000);
     const onChanged = () => void loadSyncStatus();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void loadSyncStatus();
+    };
     window.addEventListener('velda:draft-changed', onChanged);
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
-      window.clearInterval(timer);
       window.removeEventListener('velda:draft-changed', onChanged);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, []);
 

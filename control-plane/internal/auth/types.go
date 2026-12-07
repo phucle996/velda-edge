@@ -14,8 +14,10 @@ import (
 )
 
 const (
-	SessionCookieName = "velda_session"
-	ActorContextKey   = "velda_actor"
+	SessionCookieName      = "velda_session"
+	ActorContextKey        = "velda_actor"
+	SessionExpiresInHeader = "X-Session-Expires-In"
+	DefaultSessionTTL      = 30 * time.Minute
 )
 
 type Actor struct {

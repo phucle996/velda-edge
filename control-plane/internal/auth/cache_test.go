@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -292,5 +293,53 @@ func TestProtectedAdminAccount(t *testing.T) {
 	}
 	if w := doJSON(adminR, http.MethodDelete, "/api/v1/roles/role_viewer", nil, adminHdr, nil); w.Code != http.StatusNoContent {
 		t.Fatalf("expected 204 deleting viewer role, got %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestSessionExpiresHeaderAndRefresh(t *testing.T) {
+	adminR, _, _ := setupAuthTest(t)
+
+	wLogin := doJSON(adminR, http.MethodPost, "/api/v1/auth/login", map[string]any{
+		"username": "admin",
+		"password": "admin-pass-123",
+	}, nil, nil)
+	if wLogin.Code != http.StatusOK {
+		t.Fatalf("login: %d %s", wLogin.Code, wLogin.Body.String())
+	}
+	var sessionCookie *http.Cookie
+	for _, c := range wLogin.Result().Cookies() {
+		if c.Name == auth.SessionCookieName {
+			sessionCookie = c
+		}
+	}
+	if sessionCookie == nil {
+		t.Fatalf("missing session cookie")
+	}
+
+	wMe := doJSON(adminR, http.MethodGet, "/api/v1/auth/me", nil, nil, []*http.Cookie{sessionCookie})
+	if wMe.Code != http.StatusOK {
+		t.Fatalf("me: %d %s", wMe.Code, wMe.Body.String())
+	}
+	expStr := wMe.Header().Get(auth.SessionExpiresInHeader)
+	expSecs, err := strconv.Atoi(expStr)
+	if err != nil || expSecs <= 0 {
+		t.Fatalf("expected positive %s header, got %q", auth.SessionExpiresInHeader, expStr)
+	}
+
+	wRefresh := doJSON(adminR, http.MethodPost, "/api/v1/auth/refresh", nil, nil, []*http.Cookie{sessionCookie})
+	if wRefresh.Code != http.StatusOK {
+		t.Fatalf("refresh: %d %s", wRefresh.Code, wRefresh.Body.String())
+	}
+	if got := wRefresh.Header().Get(auth.SessionExpiresInHeader); got == "" {
+		t.Fatalf("expected %s header on refresh response", auth.SessionExpiresInHeader)
+	}
+
+	wLogout := doJSON(adminR, http.MethodPost, "/api/v1/auth/logout", nil, nil, []*http.Cookie{sessionCookie})
+	if wLogout.Code != http.StatusNoContent {
+		t.Fatalf("logout: %d", wLogout.Code)
+	}
+	wExpiredRefresh := doJSON(adminR, http.MethodPost, "/api/v1/auth/refresh", nil, nil, []*http.Cookie{sessionCookie})
+	if wExpiredRefresh.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 refreshing invalidated session, got %d", wExpiredRefresh.Code)
 	}
 }

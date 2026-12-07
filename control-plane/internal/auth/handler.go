@@ -103,7 +103,44 @@ func (h *Handler) completeSessionLogin(c *gin.Context, u *User) {
 	c.Set(middleware.ActorNameContextKey, u.Username)
 	c.SetSameSite(http.SameSiteLaxMode)
 	c.SetCookie(SessionCookieName, plain, int(h.svc.opts.SessionTTL.Seconds()), "/", "", h.svc.opts.CookieSecure, true)
+	setSessionExpiresHeader(c, expiresAt, time.Now())
 	c.JSON(http.StatusOK, gin.H{"user": actorFromUser(u)})
+}
+
+func (h *Handler) RefreshSession(c *gin.Context) {
+	actor := ActorFromContext(c)
+	if actor.AuthType != "session" {
+		errx.Write(c, errx.Validation("session_required", "session refresh requires a user session"))
+		return
+	}
+	cookie, err := c.Cookie(SessionCookieName)
+	if err != nil || strings.TrimSpace(cookie) == "" {
+		errx.Write(c, errx.Unauthorized("session_expired", "session is invalid or expired"))
+		return
+	}
+	tokenHash := hashSessionToken(cookie)
+	now := time.Now()
+	newExpiresAt := now.Add(h.svc.opts.SessionTTL)
+	extended, err := h.svc.repo.ExtendSession(c.Request.Context(), tokenHash, newExpiresAt)
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	if !extended {
+		h.svc.invalidate(c.Request.Context(), "session:"+tokenHash)
+		errx.Write(c, errx.Unauthorized("session_expired", "session is invalid or expired"))
+		return
+	}
+	h.svc.invalidate(c.Request.Context(), "session:"+tokenHash)
+	h.svc.cache.putSession(tokenHash, actor, newExpiresAt, now)
+
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(SessionCookieName, cookie, int(h.svc.opts.SessionTTL.Seconds()), "/", "", h.svc.opts.CookieSecure, true)
+	setSessionExpiresHeader(c, newExpiresAt, now)
+	c.JSON(http.StatusOK, gin.H{
+		"expires_in": int64(h.svc.opts.SessionTTL.Seconds()),
+		"expires_at": newExpiresAt.UTC().Format(time.RFC3339),
+	})
 }
 
 func (h *Handler) Logout(c *gin.Context) {

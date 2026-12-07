@@ -37,6 +37,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     void refresh();
+    const onUnauthorized = () => setUser(null);
+    window.addEventListener('velda:unauthorized', onUnauthorized);
+    return () => window.removeEventListener('velda:unauthorized', onUnauthorized);
   }, []);
 
   const login = async (username: string, password: string): Promise<LoginResult> => {

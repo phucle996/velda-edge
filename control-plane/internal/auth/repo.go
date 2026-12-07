@@ -388,6 +388,18 @@ func (r *Repository) GetSessionUser(ctx context.Context, tokenHash string) (*Use
 	return &u, expiresAt, nil
 }
 
+func (r *Repository) ExtendSession(ctx context.Context, tokenHash string, newExpiresAt time.Time) (bool, error) {
+	res, err := r.store.Exec(ctx, `
+		UPDATE sessions SET expires_at = ?
+		WHERE token_hash = ? AND expires_at > ?
+	`, r.store.TimeArg(newExpiresAt), tokenHash, r.store.NowArg())
+	if err != nil {
+		return false, errx.Internal("extend session", err)
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
 func (r *Repository) DeleteSession(ctx context.Context, tokenHash string) error {
 	_, err := r.store.Exec(ctx, `DELETE FROM sessions WHERE token_hash = ?`, tokenHash)
 	return err

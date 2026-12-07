@@ -17,6 +17,7 @@ func RegisterRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
 			authGrp.POST("/login/mfa", h.VerifyMFA)
 		}
 		authGrp.POST("/logout", mw.Admin, h.Logout)
+		authGrp.POST("/refresh", mw.Admin, h.RefreshSession)
 		authGrp.GET("/me", mw.Admin, h.Me)
 		authGrp.PUT("/me/profile", mw.Admin, h.UpdateMyProfile)
 		authGrp.GET("/me/avatar", mw.Admin, h.GetMyAvatar)

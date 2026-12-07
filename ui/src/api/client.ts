@@ -18,6 +18,45 @@ export interface RequestOptions {
   etag?: string;
 }
 
+const SESSION_REFRESH_THRESHOLD_SECS = 900;
+let refreshInFlight: Promise<void> | null = null;
+
+function isAuthBootstrapPath(path: string): boolean {
+  return (
+    path.startsWith('/api/v1/auth/login') ||
+    path === '/api/v1/auth/me' ||
+    path.startsWith('/api/v1/auth/logout')
+  );
+}
+
+function triggerSessionRefresh(): void {
+  if (refreshInFlight) return;
+  refreshInFlight = fetch('/api/v1/auth/refresh', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { Accept: 'application/json' },
+  })
+    .then((res) => {
+      if (res.status === 401) {
+        window.dispatchEvent(new Event('velda:unauthorized'));
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      refreshInFlight = null;
+    });
+}
+
+function maybeRefreshSession(path: string, res: Response): void {
+  if (path.startsWith('/api/v1/auth/refresh') || path.startsWith('/api/v1/auth/logout')) return;
+  const raw = res.headers.get('X-Session-Expires-In');
+  if (!raw) return;
+  const remainingSecs = Number(raw);
+  if (Number.isFinite(remainingSecs) && remainingSecs > 0 && remainingSecs <= SESSION_REFRESH_THRESHOLD_SECS) {
+    triggerSessionRefresh();
+  }
+}
+
 export async function apiRequest<T = unknown>(path: string, opts: RequestOptions = {}): Promise<T> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
@@ -40,6 +79,7 @@ export async function apiRequest<T = unknown>(path: string, opts: RequestOptions
   });
 
   if (res.status === 204) {
+    maybeRefreshSession(path, res);
     return undefined as T;
   }
 
@@ -54,6 +94,9 @@ export async function apiRequest<T = unknown>(path: string, opts: RequestOptions
   }
 
   if (!res.ok) {
+    if (res.status === 401 && !isAuthBootstrapPath(path)) {
+      window.dispatchEvent(new Event('velda:unauthorized'));
+    }
     const nestedErr =
       parsed?.error && typeof parsed.error === 'object'
         ? (parsed.error as Record<string, unknown>)
@@ -77,6 +120,7 @@ export async function apiRequest<T = unknown>(path: string, opts: RequestOptions
     throw new ApiError(res.status, code, msg, nestedErr?.details ?? parsed?.details);
   }
 
+  maybeRefreshSession(path, res);
   return (parsed as T) ?? (undefined as T);
 }
 

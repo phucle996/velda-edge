@@ -4,7 +4,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 )
 
 type Config struct {
@@ -24,7 +23,6 @@ type Config struct {
 	SyncTokenFile     string
 	BootstrapUser     string
 	BootstrapPassword string
-	SessionTTL         time.Duration
 	CookieSecure       bool
 	AuditRetentionDays int
 	SecretKey          string
@@ -40,13 +38,6 @@ func Load() Config {
 	}
 	sqlitePath := envOr("VELDA_CP_SQLITE_PATH", "./data/velda-cp.db")
 	ginMode := envOr("GIN_MODE", "release")
-
-	sessionHours := 24
-	if raw := strings.TrimSpace(os.Getenv("VELDA_CP_SESSION_TTL_HOURS")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n >= 1 && n <= 720 {
-			sessionHours = n
-		}
-	}
 
 	adminCert := strings.TrimSpace(os.Getenv("VELDA_CP_ADMIN_TLS_CERT_FILE"))
 	adminKey := strings.TrimSpace(os.Getenv("VELDA_CP_ADMIN_TLS_KEY_FILE"))
@@ -81,7 +72,6 @@ func Load() Config {
 		SyncTokenFile:      strings.TrimSpace(os.Getenv("VELDA_CP_SYNC_TOKEN_FILE")),
 		BootstrapUser:      strings.TrimSpace(os.Getenv("VELDA_CP_ADMIN_USER")),
 		BootstrapPassword:  os.Getenv("VELDA_CP_ADMIN_PASSWORD"),
-		SessionTTL:         time.Duration(sessionHours) * time.Hour,
 		CookieSecure:       cookieSecure,
 		AuditRetentionDays: auditRetentionDays,
 		SecretKey:          strings.TrimSpace(os.Getenv("VELDA_CP_SECRET_KEY")),
