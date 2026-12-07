@@ -17,7 +17,6 @@ import {
   Badge,
   Button,
   EmptyState,
-  Input,
   PageHeader,
   Panel,
   Select,
@@ -176,6 +175,38 @@ function buildSeriesLabels(series: PromSeries[]): { label: string; sublabel: str
   });
 }
 
+function inferMetricKind(name: string): { label: string; color: string } {
+  if (name.endsWith('_bucket') || name.endsWith('_count') || name.endsWith('_sum')) {
+    return { label: 'histogram', color: 'text-purple-600 dark:text-[#CA95E5]' };
+  }
+  if (name.endsWith('_total')) {
+    return { label: 'counter', color: 'text-amber-600 dark:text-[#FF9830]' };
+  }
+  return { label: 'gauge', color: 'text-emerald-600 dark:text-[#73BF69]' };
+}
+
+const PROMQL_FUNCTIONS = [
+  'rate',
+  'irate',
+  'increase',
+  'histogram_quantile',
+  'sum',
+  'avg',
+  'max',
+  'min',
+  'count',
+  'topk',
+  'sum by ()',
+];
+
+function extractTokenAtCursor(text: string, cursor: number): { token: string; start: number; end: number } {
+  const safeCursor = Math.max(0, Math.min(cursor, text.length));
+  const left = text.slice(0, safeCursor);
+  const m = left.match(/[a-zA-Z_:][a-zA-Z0-9_:]*$/);
+  const start = m ? safeCursor - m[0].length : safeCursor;
+  return { token: m ? m[0] : '', start, end: safeCursor };
+}
+
 export function MetricsPage() {
   const [conns, setConns] = useState<ObsConnection[]>([]);
   const [connId, setConnId] = useState('');
@@ -189,8 +220,11 @@ export function MetricsPage() {
   const [rawSeries, setRawSeries] = useState<PromSeries[]>([]);
   const [hiddenKeys, setHiddenKeys] = useState<Record<string, boolean>>({});
   const [metricNames, setMetricNames] = useState<string[]>([]);
-  const [metricFilter, setMetricFilter] = useState('');
-  const [showBrowser, setShowBrowser] = useState(false);
+  const [acOpen, setAcOpen] = useState(false);
+  const [acIdx, setAcIdx] = useState(0);
+  const [cursorPos, setCursorPos] = useState(0);
+  const queryBoxRef = useRef<HTMLDivElement>(null);
+  const queryInputRef = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
   const [lastExecMs, setLastExecMs] = useState<number | null>(null);
   const [hoverXRatio, setHoverXRatio] = useState<number | null>(null);
@@ -200,6 +234,58 @@ export function MetricsPage() {
   const [chartWidth, setChartWidth] = useState(960);
   const chartBoxRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
+
+  useEffect(() => {
+    const onDocDown = (e: MouseEvent) => {
+      if (queryBoxRef.current && !queryBoxRef.current.contains(e.target as Node)) {
+        setAcOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDocDown);
+    return () => window.removeEventListener('mousedown', onDocDown);
+  }, []);
+
+  const tokenSpan = useMemo(() => extractTokenAtCursor(query, cursorPos), [query, cursorPos]);
+
+  const suggestions = useMemo(() => {
+    const needle = tokenSpan.token.toLowerCase();
+    const matchedMetrics = (needle
+      ? metricNames.filter((n) => n.toLowerCase().includes(needle))
+      : metricNames
+    )
+      .slice(0, 12)
+      .map((name) => {
+        const meta = inferMetricKind(name);
+        return { value: name, badge: meta.label, badgeClass: meta.color, isFunc: false };
+      });
+    const matchedFuncs = needle
+      ? PROMQL_FUNCTIONS.filter((f) => f.startsWith(needle) && f !== needle).map((fn) => ({
+          value: fn.endsWith('()') ? fn : `${fn}(`,
+          badge: 'func',
+          badgeClass: 'text-[#3871DC] dark:text-[#73A7FF]',
+          isFunc: true,
+        }))
+      : [];
+    return [...matchedMetrics, ...matchedFuncs].slice(0, 12);
+  }, [metricNames, tokenSpan.token]);
+
+  const applySuggestion = (suggestionValue: string) => {
+    const before = query.slice(0, tokenSpan.start);
+    const after = query.slice(tokenSpan.end);
+    const nextQuery = `${before}${suggestionValue}${after}`;
+    const nextCursor = before.length + suggestionValue.length;
+    setQuery(nextQuery);
+    setCursorPos(nextCursor);
+    setAcOpen(false);
+    setAcIdx(0);
+    requestAnimationFrame(() => {
+      const inp = queryInputRef.current;
+      if (inp) {
+        inp.focus();
+        inp.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  };
 
   useEffect(() => {
     const el = chartBoxRef.current;
@@ -413,19 +499,93 @@ export function MetricsPage() {
       {/* Query Bar + Time Range + Presets */}
       <div className="rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#181B1F] p-3.5 space-y-3">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex-1 min-w-[260px] flex items-center gap-2">
+          <div ref={queryBoxRef} className="relative flex-1 min-w-[260px] flex items-center gap-2">
             <span className="rounded bg-[#FF780A]/15 text-[#FF780A] dark:text-[#FF9830] px-2 py-1.5 text-[11px] font-semibold mono shrink-0">
               {queryLangBadge}
             </span>
-            <Input
-              className="flex-1 mono"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void runQuery();
-              }}
-              placeholder="rate(velda_http_requests_total[5m])"
-            />
+            <div className="relative flex-1">
+              <input
+                ref={queryInputRef}
+                type="text"
+                className="w-full rounded border border-[#DCE1E7] bg-white px-2.5 py-1.5 text-[13px] mono text-[#24292E] placeholder:text-slate-400 focus:border-[#3871DC] focus:outline-none focus:ring-2 focus:ring-[#3871DC]/25 dark:border-[#2C3235] dark:bg-[#111217] dark:text-[#CCCCDC] dark:placeholder:text-[#6E7687] dark:focus:border-[#5794F2]"
+                value={query}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  const pos = e.target.selectionStart ?? val.length;
+                  setQuery(val);
+                  setCursorPos(pos);
+                  setAcIdx(0);
+                  setAcOpen(true);
+                }}
+                onClick={(e) => {
+                  const pos = e.currentTarget.selectionStart ?? query.length;
+                  setCursorPos(pos);
+                  if (query.trim() === '' || extractTokenAtCursor(query, pos).token.length > 0) {
+                    setAcOpen(true);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (acOpen && suggestions.length > 0) {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setAcIdx((i) => (i + 1) % suggestions.length);
+                      return;
+                    }
+                    if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setAcIdx((i) => (i - 1 + suggestions.length) % suggestions.length);
+                      return;
+                    }
+                    if (e.key === 'Tab' || (e.key === 'Enter' && !e.ctrlKey && !e.metaKey)) {
+                      e.preventDefault();
+                      applySuggestion(suggestions[Math.min(acIdx, suggestions.length - 1)].value);
+                      return;
+                    }
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setAcOpen(false);
+                      return;
+                    }
+                  }
+                  if (e.key === ' ' && e.ctrlKey) {
+                    e.preventDefault();
+                    setCursorPos(e.currentTarget.selectionStart ?? query.length);
+                    setAcIdx(0);
+                    setAcOpen(true);
+                    return;
+                  }
+                  if (e.key === 'Enter') {
+                    setAcOpen(false);
+                    void runQuery();
+                  }
+                }}
+                placeholder="Type a Velda metric or PromQL (e.g. rate(velda_requests_total[5m]))"
+              />
+
+              {acOpen && suggestions.length > 0 && (
+                <div className="absolute left-0 right-0 top-full mt-1 z-40 max-h-64 overflow-y-auto rounded-lg border border-[#DCE1E7] dark:border-[#30363D] bg-white dark:bg-[#181B1F] p-1 shadow-xl shadow-black/15 dark:shadow-black/60">
+                  {suggestions.map((s, idx) => (
+                    <button
+                      key={`${s.value}-${idx}`}
+                      type="button"
+                      onMouseEnter={() => setAcIdx(idx)}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        applySuggestion(s.value);
+                      }}
+                      className={`w-full flex items-center justify-between gap-3 rounded-md px-2.5 py-1.5 text-left text-[12px] mono transition-colors cursor-pointer ${
+                        idx === acIdx
+                          ? 'bg-[#3871DC]/12 text-[#3871DC] dark:bg-[#5794F2]/18 dark:text-[#73A7FF]'
+                          : 'text-[#24292E] dark:text-[#D8DEE9] hover:bg-slate-100 dark:hover:bg-[#22252B]'
+                      }`}
+                    >
+                      <span className="truncate">{s.value}</span>
+                      <span className={`text-[10.5px] shrink-0 ${s.badgeClass}`}>{s.badge}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="inline-flex items-center rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#111217] p-0.5">
@@ -449,87 +609,30 @@ export function MetricsPage() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-[#242830]">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] text-slate-400 dark:text-[#6E7687] mr-0.5 flex items-center gap-1">
-              <Sparkles className="w-3 h-3" /> Presets:
-            </span>
-            {PRESETS.map((p) => (
-              <button
-                key={p.label}
-                type="button"
-                onClick={() => {
-                  setQuery(p.expr);
-                  setHiddenKeys({});
-                  void runQuery(p.expr);
-                }}
-                className={`px-2 py-0.5 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
-                  query.trim() === p.expr
-                    ? 'border-[#3871DC]/50 bg-[#3871DC]/10 text-[#3871DC] dark:text-[#73A7FF]'
-                    : 'border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] text-slate-600 dark:text-[#A5AEBE] hover:border-[#3871DC]/40'
-                }`}
-              >
-                {p.label}
-              </button>
-            ))}
-          </div>
-
-          {metricNames.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100 dark:border-[#242830]">
+          <span className="text-[11px] text-slate-400 dark:text-[#6E7687] mr-0.5 flex items-center gap-1">
+            <Sparkles className="w-3 h-3" /> Presets:
+          </span>
+          {PRESETS.map((p) => (
             <button
+              key={p.label}
               type="button"
-              onClick={() => setShowBrowser((v) => !v)}
-              className="text-[11px] font-medium text-[#3871DC] dark:text-[#5794F2] hover:underline cursor-pointer"
+              onClick={() => {
+                setQuery(p.expr);
+                setHiddenKeys({});
+                setAcOpen(false);
+                void runQuery(p.expr);
+              }}
+              className={`px-2 py-0.5 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
+                query.trim() === p.expr
+                  ? 'border-[#3871DC]/50 bg-[#3871DC]/10 text-[#3871DC] dark:text-[#73A7FF]'
+                  : 'border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] text-slate-600 dark:text-[#A5AEBE] hover:border-[#3871DC]/40'
+              }`}
             >
-              {showBrowser ? 'Hide Velda Metrics' : `Velda Metrics (${metricNames.length})`}
+              {p.label}
             </button>
-          )}
+          ))}
         </div>
-
-        {showBrowser && metricNames.length > 0 && (() => {
-          const needle = metricFilter.trim().toLowerCase();
-          const filtered = needle
-            ? metricNames.filter((n) => n.toLowerCase().includes(needle))
-            : metricNames;
-          return (
-            <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-[#242830]">
-              <div className="flex items-center justify-between gap-2">
-                <Input
-                  className="w-64 mono text-xs"
-                  value={metricFilter}
-                  onChange={(e) => setMetricFilter(e.target.value)}
-                  placeholder="Filter velda_* metrics…"
-                />
-                <span className="text-[11px] mono text-slate-400 dark:text-[#6E7687]">
-                  {filtered.length} / {metricNames.length} velda metrics
-                </span>
-              </div>
-              <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
-                {filtered.map((name) => (
-                  <button
-                    key={name}
-                    type="button"
-                    onClick={() => {
-                      const next = name.endsWith('_bucket')
-                        ? `histogram_quantile(0.95, sum by (le) (rate(${name}[5m])))`
-                        : name.endsWith('_total') || name.endsWith('_sum') || name.endsWith('_count')
-                          ? `rate(${name}[5m])`
-                          : name;
-                      setQuery(next);
-                      setHiddenKeys({});
-                      void runQuery(next);
-                    }}
-                    className="px-2 py-0.5 rounded border border-transparent hover:border-[#3871DC]/40 bg-slate-100 dark:bg-[#141619] hover:bg-[#3871DC]/15 text-[11px] mono text-slate-700 dark:text-[#CCCCDC] cursor-pointer transition-colors"
-                  >
-                    {name}
-                  </button>
-                ))}
-                {filtered.length === 0 && (
-                  <span className="text-xs text-slate-400 dark:text-[#6E7687]">No matching Velda metrics.</span>
-                )}
-              </div>
-            </div>
-          );
-        })()}
       </div>
 
       {/* KPI Strip */}
