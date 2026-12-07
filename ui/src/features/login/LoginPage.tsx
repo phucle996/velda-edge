@@ -1,13 +1,16 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import {
   AlertCircle,
   ArrowLeft,
+  Check,
+  ChevronDown,
   Eye,
   EyeOff,
   Globe,
   Lock,
+  Monitor,
   Moon,
   ShieldCheck,
   Sun,
@@ -16,9 +19,9 @@ import {
 import { apiRequest } from '../../api/client';
 import type { ListResponse, PublicOIDCProvider } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
-import { Button, Field, Input, Select } from '../../components/ui';
-import { SUPPORTED_LOCALES, type Locale } from '../../i18n';
-import { useSettings } from '../../settings/SettingsContext';
+import { Button, Field, Input, cn } from '../../components/ui';
+import { SUPPORTED_LOCALES } from '../../i18n';
+import { useSettings, type ThemeMode } from '../../settings/SettingsContext';
 
 function GrafanaWaveBackdrop() {
   return (
@@ -96,17 +99,44 @@ function GrafanaWaveBackdrop() {
 export function LoginPage() {
   const { login, verifyMfa } = useAuth();
   const { t } = useTranslation();
-  const { resolvedTheme, setTheme, locale, setLocale } = useSettings();
+  const { theme, setTheme, locale, setLocale } = useSettings();
 
-  const [username, setUsername] = useState('admin');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [langMenuOpen, setLangMenuOpen] = useState(false);
+  const langMenuRef = useRef<HTMLDivElement>(null);
 
   const [mfaToken, setMfaToken] = useState<string | null>(null);
   const [mfaCode, setMfaCode] = useState('');
   const [providers, setProviders] = useState<PublicOIDCProvider[]>([]);
   const [authError, setAuthError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!langMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!langMenuRef.current?.contains(e.target as Node)) setLangMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLangMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [langMenuOpen]);
+
+  const currentLocale =
+    SUPPORTED_LOCALES.find((l) => l.code === locale) ?? SUPPORTED_LOCALES[0];
+
+  const themeChoices: { value: ThemeMode; label: string; icon: typeof Moon }[] = [
+    { value: 'light', label: t('settings.themeLight'), icon: Sun },
+    { value: 'dark', label: t('settings.themeDark'), icon: Moon },
+    { value: 'system', label: t('settings.themeSystem'), icon: Monitor },
+  ];
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -159,32 +189,89 @@ export function LoginPage() {
     <div className="relative min-h-full flex flex-col justify-between bg-[#F3F5F9] dark:bg-[#0B0D12] text-[#24292E] dark:text-[#CCCCDC] transition-colors">
       <GrafanaWaveBackdrop />
 
-      <header className="relative z-10 flex items-center justify-end gap-2 px-5 py-4">
-        <div className="flex items-center gap-1.5 rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-white/80 dark:bg-[#141619]/80 backdrop-blur-md px-2 py-1 shadow-xs">
-          <Globe className="w-3.5 h-3.5 text-slate-400 dark:text-[#8E95A5] shrink-0" />
-          <Select
-            aria-label={t('settings.language')}
-            value={locale}
-            onChange={(e) => setLocale(e.target.value as Locale)}
-            className="w-32 min-h-[26px] border-0 bg-transparent dark:bg-transparent px-1 py-0.5 text-xs focus:ring-0"
-          >
-            {SUPPORTED_LOCALES.map((item) => (
-              <option key={item.code} value={item.code}>
-                {item.nativeLabel}
-              </option>
-            ))}
-          </Select>
-        </div>
+      <header className="relative z-20 flex items-center justify-end px-5 py-4">
+        <div className="inline-flex items-center rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-white/85 dark:bg-[#14161B]/85 backdrop-blur-md shadow-xs p-0.5">
+          <div ref={langMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setLangMenuOpen((o) => !o)}
+              aria-haspopup="listbox"
+              aria-expanded={langMenuOpen}
+              className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded text-xs font-medium text-[#24292E] dark:text-[#E6E9F0] hover:bg-slate-100 dark:hover:bg-[#22252B] transition-colors cursor-pointer"
+            >
+              <Globe className="w-3.5 h-3.5 text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)] shrink-0" />
+              <span>{currentLocale.nativeLabel}</span>
+              <ChevronDown
+                className={cn(
+                  'w-3 h-3 text-slate-400 dark:text-[#8E95A5] transition-transform duration-150',
+                  langMenuOpen && 'rotate-180',
+                )}
+              />
+            </button>
 
-        <button
-          type="button"
-          onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
-          title={resolvedTheme === 'dark' ? t('settings.themeLight') : t('settings.themeDark')}
-          aria-label={resolvedTheme === 'dark' ? t('settings.themeLight') : t('settings.themeDark')}
-          className="inline-flex items-center justify-center h-[36px] w-[36px] rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-white/80 dark:bg-[#141619]/80 backdrop-blur-md text-slate-600 dark:text-[#CCCCDC] hover:border-[var(--velda-accent)] dark:hover:border-[var(--velda-accent-dark)] hover:text-[var(--velda-accent)] dark:hover:text-[var(--velda-accent-dark)] transition-colors cursor-pointer shadow-xs"
-        >
-          {resolvedTheme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-        </button>
+            {langMenuOpen && (
+              <div
+                role="listbox"
+                className="absolute right-0 top-full mt-2 w-44 rounded-lg border border-[#DCE1E7] dark:border-[#30363D] bg-white dark:bg-[#181B1F] p-1 shadow-xl shadow-black/15 dark:shadow-black/60"
+              >
+                {SUPPORTED_LOCALES.map((item) => {
+                  const active = item.code === locale;
+                  return (
+                    <button
+                      key={item.code}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      onClick={() => {
+                        setLocale(item.code);
+                        setLangMenuOpen(false);
+                      }}
+                      className={cn(
+                        'w-full flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer text-left',
+                        active
+                          ? 'bg-[var(--velda-accent-soft)] text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)]'
+                          : 'text-[#24292E] dark:text-[#CCCCDC] hover:bg-slate-100 dark:hover:bg-[#22252B]',
+                      )}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span className="mono text-[10px] opacity-60 w-5">{item.shortCode}</span>
+                        <span className="truncate">{item.nativeLabel}</span>
+                      </span>
+                      {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <span className="h-4 w-px mx-1 bg-[#DCE1E7] dark:bg-[#2C3235]" />
+
+          <div className="inline-flex items-center gap-0.5" role="group" aria-label={t('settings.theme')}>
+            {themeChoices.map((opt) => {
+              const Icon = opt.icon;
+              const active = theme === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setTheme(opt.value)}
+                  title={opt.label}
+                  aria-label={opt.label}
+                  aria-pressed={active}
+                  className={cn(
+                    'inline-flex items-center justify-center h-7 w-7 rounded transition-colors cursor-pointer',
+                    active
+                      ? 'bg-[var(--velda-accent-soft)] text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)]'
+                      : 'text-slate-500 dark:text-[#8E95A5] hover:bg-slate-100 dark:hover:bg-[#22252B] hover:text-[#24292E] dark:hover:text-[#F0F2F5]',
+                  )}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </header>
 
       <main className="relative z-10 flex-1 flex items-center justify-center px-4 py-6">

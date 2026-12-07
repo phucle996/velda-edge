@@ -54,13 +54,27 @@ export async function apiRequest<T = unknown>(path: string, opts: RequestOptions
   }
 
   if (!res.ok) {
-    const errObj = (parsed?.error as Record<string, unknown> | undefined) ?? parsed;
-    const code = typeof errObj?.code === 'string' ? errObj.code : `http_${res.status}`;
+    const nestedErr =
+      parsed?.error && typeof parsed.error === 'object'
+        ? (parsed.error as Record<string, unknown>)
+        : null;
+    const code =
+      typeof nestedErr?.code === 'string'
+        ? nestedErr.code
+        : typeof parsed?.error === 'string'
+          ? parsed.error
+          : typeof parsed?.code === 'string'
+            ? parsed.code
+            : `http_${res.status}`;
     const msg =
-      typeof errObj?.message === 'string'
-        ? errObj.message
-        : text || `Request failed (${res.status})`;
-    throw new ApiError(res.status, code, msg, errObj?.details);
+      typeof nestedErr?.message === 'string'
+        ? nestedErr.message
+        : typeof parsed?.message === 'string'
+          ? parsed.message
+          : typeof parsed?.error === 'string'
+            ? parsed.error
+            : text || `Request failed (${res.status})`;
+    throw new ApiError(res.status, code, msg, nestedErr?.details ?? parsed?.details);
   }
 
   return (parsed as T) ?? (undefined as T);
