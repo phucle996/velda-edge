@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
@@ -177,6 +177,105 @@ function formatTsCompact(ms: number): string {
   return `${hh}:${mm}:${ss}.${mmm}`;
 }
 
+const LOKI_FIELDS = [
+  'service_name',
+  'protocol',
+  'method',
+  'path',
+  'status_code',
+  'reason',
+  'duration_ns',
+  'route_id',
+  'upstream_id',
+  'client_ip',
+  'trace_id',
+  'request_id',
+  'bytes_rx',
+  'bytes_tx',
+  'level',
+  'plugin_id',
+];
+
+const LOGQL_STAGES = [
+  { value: '|= ""', badge: 'filter' },
+  { value: '!= ""', badge: 'filter' },
+  { value: '|~ ""', badge: 'regex' },
+  { value: '!~ ""', badge: 'regex' },
+  { value: '| logfmt', badge: 'parser' },
+  { value: '| json', badge: 'parser' },
+  { value: '| line_format "{{.path}} {{.status_code}}"', badge: 'format' },
+  { value: 'count_over_time(', badge: 'func' },
+  { value: 'rate(', badge: 'func' },
+  { value: 'sum by (', badge: 'func' },
+];
+
+const SQL_KEYWORDS = [
+  'SELECT',
+  'FROM',
+  'WHERE',
+  'AND',
+  'OR',
+  'IN',
+  'LIKE',
+  'ORDER BY',
+  'GROUP BY',
+  'DESC',
+  'ASC',
+  'LIMIT',
+];
+
+const ES_OPERATORS = ['AND', 'OR', 'NOT'];
+
+const COMMON_FIELD_VALUES: Record<string, string[]> = {
+  service_name: ['velda-edge'],
+  protocol: ['http', 'http1', 'http2', 'http3', 'grpc', 'tcp', 'udp'],
+  level: ['info', 'warn', 'error'],
+  method: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'],
+  reason: [
+    'ok',
+    'rate_limited',
+    'upstream_error',
+    'upstream_timeout',
+    'upstream_connect_failed',
+    'route_not_found',
+    'auth_failed',
+    'waf_blocked',
+    'ip_blocked',
+    'bot_blocked',
+    'internal_error',
+  ],
+};
+
+function extractLogToken(text: string, cursor: number): {
+  token: string;
+  start: number;
+  end: number;
+  valueKey: string | null;
+} {
+  const safeCursor = Math.max(0, Math.min(cursor, text.length));
+  const left = text.slice(0, safeCursor);
+
+  const valMatch = left.match(/([a-zA-Z0-9_.-]+)\s*(?:=|!=|=~|!~|:)\s*"?([a-zA-Z0-9_./:-]*)$/);
+  if (valMatch) {
+    const val = valMatch[2];
+    return { token: val, start: safeCursor - val.length, end: safeCursor, valueKey: valMatch[1] };
+  }
+
+  const pipeMatch = left.match(/\|[=~]?\s*[a-zA-Z_]*$/);
+  if (pipeMatch) {
+    return {
+      token: pipeMatch[0],
+      start: safeCursor - pipeMatch[0].length,
+      end: safeCursor,
+      valueKey: null,
+    };
+  }
+
+  const m = left.match(/[a-zA-Z_][a-zA-Z0-9_.-]*$/);
+  const start = m ? safeCursor - m[0].length : safeCursor;
+  return { token: m ? m[0] : '', start, end: safeCursor, valueKey: null };
+}
+
 export function LogsPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -216,6 +315,150 @@ export function LogsPage() {
   const [lines, setLines] = useState<ParsedLogLine[]>([]);
   const [loading, setLoading] = useState(false);
   const [lastExecMs, setLastExecMs] = useState<number | null>(null);
+  const [acOpen, setAcOpen] = useState(false);
+  const [acIdx, setAcIdx] = useState(0);
+  const [cursorPos, setCursorPos] = useState(0);
+  const queryBoxRef = useRef<HTMLDivElement>(null);
+  const queryInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const onDocDown = (e: MouseEvent) => {
+      if (queryBoxRef.current && !queryBoxRef.current.contains(e.target as Node)) {
+        setAcOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDocDown);
+    return () => window.removeEventListener('mousedown', onDocDown);
+  }, []);
+
+  const observedValues = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    const add = (k: string, v: string) => {
+      if (!v) return;
+      let s = map.get(k);
+      if (!s) {
+        s = new Set();
+        map.set(k, s);
+      }
+      if (s.size < 20) s.add(v);
+    };
+    for (const ln of lines) {
+      for (const [k, v] of Object.entries(ln.stream)) add(k, v);
+      for (const [k, v] of Object.entries(ln.fields)) add(k, v);
+    }
+    return map;
+  }, [lines]);
+
+  const tokenSpan = useMemo(() => extractLogToken(query, cursorPos), [query, cursorPos]);
+
+  const suggestions = useMemo(() => {
+    const needle = tokenSpan.token.toLowerCase();
+
+    if (tokenSpan.valueKey) {
+      const merged = new Set<string>([
+        ...(observedValues.get(tokenSpan.valueKey) ?? []),
+        ...(COMMON_FIELD_VALUES[tokenSpan.valueKey] ?? []),
+      ]);
+      return Array.from(merged)
+        .filter((v) => !needle || v.toLowerCase().includes(needle))
+        .slice(0, 12)
+        .map((v) => ({
+          value: v,
+          badge: 'value',
+          badgeClass: 'text-purple-600 dark:text-[#CA95E5]',
+        }));
+    }
+
+    if (provider === 'clickhouse') {
+      const cols = labels
+        .filter((c) => !needle || c.toLowerCase().includes(needle))
+        .map((c) => ({
+          value: c,
+          badge: 'column',
+          badgeClass: 'text-emerald-600 dark:text-[#73BF69]',
+        }));
+      const kws = SQL_KEYWORDS.filter((k) => !needle || k.toLowerCase().startsWith(needle)).map(
+        (k) => ({
+          value: `${k} `,
+          badge: 'sql',
+          badgeClass: 'text-[#3871DC] dark:text-[#73A7FF]',
+        }),
+      );
+      return [...cols, ...kws].slice(0, 12);
+    }
+
+    if (provider === 'elasticsearch') {
+      const allFields = Array.from(new Set([...labels, ...LOKI_FIELDS]));
+      const fieldItems = allFields
+        .filter((f) => !needle || f.toLowerCase().includes(needle))
+        .map((f) => ({
+          value: `${f}:`,
+          badge: 'field',
+          badgeClass: 'text-emerald-600 dark:text-[#73BF69]',
+        }));
+      const opItems = ES_OPERATORS.filter((op) => !needle || op.toLowerCase().startsWith(needle)).map(
+        (op) => ({
+          value: `${op} `,
+          badge: 'op',
+          badgeClass: 'text-[#3871DC] dark:text-[#73A7FF]',
+        }),
+      );
+      return [...fieldItems, ...opItems].slice(0, 12);
+    }
+
+    if (needle.startsWith('|')) {
+      return LOGQL_STAGES.filter((s) => s.value.toLowerCase().includes(needle))
+        .slice(0, 12)
+        .map((s) => ({
+          value: s.value,
+          badge: s.badge,
+          badgeClass: 'text-[#3871DC] dark:text-[#73A7FF]',
+        }));
+    }
+
+    const labelItems = labels
+      .filter((l) => !needle || l.toLowerCase().includes(needle))
+      .map((l) => ({
+        value: `${l}="`,
+        badge: 'label',
+        badgeClass: 'text-emerald-600 dark:text-[#73BF69]',
+      }));
+    const labelSet = new Set(labels);
+    const fieldItems = LOKI_FIELDS.filter(
+      (f) => !labelSet.has(f) && (!needle || f.toLowerCase().includes(needle)),
+    ).map((f) => ({
+      value: `${f}=`,
+      badge: 'field',
+      badgeClass: 'text-amber-600 dark:text-[#FF9830]',
+    }));
+    const stageItems = LOGQL_STAGES.filter(
+      (s) => !needle || s.value.toLowerCase().includes(needle),
+    ).map((s) => ({
+      value: s.value,
+      badge: s.badge,
+      badgeClass: 'text-[#3871DC] dark:text-[#73A7FF]',
+    }));
+
+    return [...labelItems, ...fieldItems, ...stageItems].slice(0, 12);
+  }, [labels, observedValues, provider, tokenSpan.token, tokenSpan.valueKey]);
+
+  const applySuggestion = (suggestionValue: string) => {
+    const before = query.slice(0, tokenSpan.start);
+    const after = query.slice(tokenSpan.end);
+    const nextQuery = `${before}${suggestionValue}${after}`;
+    const nextCursor = before.length + suggestionValue.length;
+    setQuery(nextQuery);
+    setCursorPos(nextCursor);
+    setAcIdx(0);
+    setAcOpen(suggestionValue.endsWith('="') || suggestionValue.endsWith('=') || suggestionValue.endsWith(':'));
+    requestAnimationFrame(() => {
+      const inp = queryInputRef.current;
+      if (inp) {
+        inp.focus();
+        inp.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  };
 
   useEffect(() => {
     const qParam = searchParams.get('q');
@@ -422,19 +665,91 @@ export function LogsPage() {
       {/* LogQL Query Bar */}
       <div className="rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#181B1F] p-3.5 space-y-3">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex-1 min-w-[260px] flex items-center gap-2">
+          <div ref={queryBoxRef} className="relative flex-1 min-w-[260px] flex items-center gap-2">
             <span className="rounded bg-[var(--velda-accent-soft)] text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)] px-2 py-1.5 text-[11px] font-semibold mono shrink-0">
               {queryLangBadge}
             </span>
-            <Input
-              className="flex-1 mono"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void runQuery();
-              }}
-              placeholder={queryPlaceholder}
-            />
+            <div className="relative flex-1">
+              <input
+                ref={queryInputRef}
+                type="text"
+                className="w-full rounded border border-[#DCE1E7] bg-white px-2.5 py-1.5 text-[13px] mono text-[#24292E] placeholder:text-slate-400 focus:border-[var(--velda-accent)] focus:outline-none focus:ring-2 focus:ring-[var(--velda-accent-ring)] dark:border-[#2C3235] dark:bg-[#111217] dark:text-[#CCCCDC] dark:placeholder:text-[#6E7687] dark:focus:border-[var(--velda-accent-dark)]"
+                value={query}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  const pos = e.target.selectionStart ?? val.length;
+                  setQuery(val);
+                  setCursorPos(pos);
+                  setAcIdx(0);
+                  setAcOpen(true);
+                }}
+                onClick={(e) => {
+                  const pos = e.currentTarget.selectionStart ?? query.length;
+                  setCursorPos(pos);
+                  setAcOpen(true);
+                }}
+                onKeyDown={(e) => {
+                  if (acOpen && suggestions.length > 0) {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setAcIdx((i) => (i + 1) % suggestions.length);
+                      return;
+                    }
+                    if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setAcIdx((i) => (i - 1 + suggestions.length) % suggestions.length);
+                      return;
+                    }
+                    if (e.key === 'Tab' || (e.key === 'Enter' && !e.ctrlKey && !e.metaKey)) {
+                      e.preventDefault();
+                      applySuggestion(suggestions[Math.min(acIdx, suggestions.length - 1)].value);
+                      return;
+                    }
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setAcOpen(false);
+                      return;
+                    }
+                  }
+                  if (e.key === ' ' && e.ctrlKey) {
+                    e.preventDefault();
+                    setCursorPos(e.currentTarget.selectionStart ?? query.length);
+                    setAcIdx(0);
+                    setAcOpen(true);
+                    return;
+                  }
+                  if (e.key === 'Enter') {
+                    setAcOpen(false);
+                    void runQuery();
+                  }
+                }}
+                placeholder={queryPlaceholder}
+              />
+
+              {acOpen && suggestions.length > 0 && (
+                <div className="absolute left-0 right-0 top-full mt-1 z-40 max-h-64 overflow-y-auto rounded-lg border border-[#DCE1E7] dark:border-[#30363D] bg-white dark:bg-[#181B1F] p-1 shadow-xl shadow-black/15 dark:shadow-black/60">
+                  {suggestions.map((s, idx) => (
+                    <button
+                      key={`${s.value}-${idx}`}
+                      type="button"
+                      onMouseEnter={() => setAcIdx(idx)}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        applySuggestion(s.value);
+                      }}
+                      className={`w-full flex items-center justify-between gap-3 rounded-md px-2.5 py-1.5 text-left text-[12px] mono transition-colors cursor-pointer ${
+                        idx === acIdx
+                          ? 'bg-[var(--velda-accent-soft)] text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)]'
+                          : 'text-[#24292E] dark:text-[#D8DEE9] hover:bg-slate-100 dark:hover:bg-[#22252B]'
+                      }`}
+                    >
+                      <span className="truncate">{s.value}</span>
+                      <span className={`text-[10.5px] shrink-0 ${s.badgeClass}`}>{s.badge}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="inline-flex items-center rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#111217] p-0.5">

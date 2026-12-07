@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
@@ -222,6 +222,93 @@ function splitMethodOp(op?: string): { method?: string; path: string } {
   return { path: op };
 }
 
+const TRACEQL_RESOURCE_ATTRS = [
+  'resource.service.name',
+  'resource.service.version',
+  'resource.host.name',
+  'resource.deployment.environment',
+];
+
+const TRACEQL_SPAN_ATTRS = [
+  'span.status_code',
+  'span.http.method',
+  'span.http.route',
+  'span.http.status_code',
+  'span.http.url',
+  'span.reason',
+  'span.route_id',
+  'span.upstream_id',
+  'span.upstream.addr',
+  'span.protocol',
+  'span.plugin.id',
+  'span.client.ip',
+  'span.bytes_rx',
+  'span.bytes_tx',
+];
+
+const TRACEQL_INTRINSICS = [
+  { value: 'status = error', badge: 'intrinsic' },
+  { value: 'status = ok', badge: 'intrinsic' },
+  { value: 'duration > 10ms', badge: 'intrinsic' },
+  { value: 'duration > 100ms', badge: 'intrinsic' },
+  { value: 'name=~"', badge: 'intrinsic' },
+  { value: 'kind = server', badge: 'intrinsic' },
+  { value: 'kind = client', badge: 'intrinsic' },
+  { value: 'rootServiceName="', badge: 'intrinsic' },
+  { value: 'rootName="', badge: 'intrinsic' },
+  { value: 'traceDuration > 50ms', badge: 'intrinsic' },
+  { value: '&& ', badge: 'op' },
+  { value: '|| ', badge: 'op' },
+];
+
+const JAEGER_KEYS = [
+  'service=',
+  'operation=',
+  'status_code=',
+  'reason=',
+  'http.method=',
+  'route_id=',
+  'upstream_id=',
+  'error=true',
+];
+
+const COMMON_TRACE_VALUES: Record<string, string[]> = {
+  'resource.service.name': ['velda-edge'],
+  service: ['velda-edge'],
+  status: ['error', 'ok', 'unset'],
+  kind: ['server', 'client', 'internal', 'producer', 'consumer'],
+  'span.http.method': ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+  'span.protocol': ['http', 'http1', 'http2', 'http3', 'grpc'],
+  'span.reason': [
+    'ok',
+    'rate_limited',
+    'upstream_error',
+    'upstream_timeout',
+    'route_not_found',
+    'auth_failed',
+  ],
+};
+
+function extractTraceToken(text: string, cursor: number): {
+  token: string;
+  start: number;
+  end: number;
+  valueKey: string | null;
+} {
+  const safeCursor = Math.max(0, Math.min(cursor, text.length));
+  const left = text.slice(0, safeCursor);
+
+  const valMatch = left.match(/([a-zA-Z0-9_.-]+)\s*(?:=|!=|=~|!~)\s*"?([a-zA-Z0-9_./:-]*)$/);
+  if (valMatch) {
+    const val = valMatch[2];
+    return { token: val, start: safeCursor - val.length, end: safeCursor, valueKey: valMatch[1] };
+  }
+
+  const m = left.match(/[a-zA-Z_.&|][a-zA-Z0-9_.-]*$/);
+  const start = m ? safeCursor - m[0].length : safeCursor;
+  return { token: m ? m[0] : '', start, end: safeCursor, valueKey: null };
+}
+
 export function TracingPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -246,6 +333,136 @@ export function TracingPage() {
   const [traceLoading, setTraceLoading] = useState(false);
   const [selectedSpanId, setSelectedSpanId] = useState<string | null>(null);
   const [spanSearch, setSpanSearch] = useState('');
+  const [acOpen, setAcOpen] = useState(false);
+  const [acIdx, setAcIdx] = useState(0);
+  const [cursorPos, setCursorPos] = useState(0);
+  const queryBoxRef = useRef<HTMLDivElement>(null);
+  const queryInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const onDocDown = (e: MouseEvent) => {
+      if (queryBoxRef.current && !queryBoxRef.current.contains(e.target as Node)) {
+        setAcOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDocDown);
+    return () => window.removeEventListener('mousedown', onDocDown);
+  }, []);
+
+  const observedTraceData = useMemo(() => {
+    const services = new Set<string>(['velda-edge']);
+    const operations = new Set<string>();
+    const spanAttrs = new Set<string>(TRACEQL_SPAN_ATTRS);
+    const valuesByKey = new Map<string, Set<string>>();
+    const addVal = (k: string, v: string) => {
+      if (!v) return;
+      let s = valuesByKey.get(k);
+      if (!s) {
+        s = new Set();
+        valuesByKey.set(k, s);
+      }
+      if (s.size < 20) s.add(v);
+    };
+    for (const tr of traces) {
+      if (tr.rootServiceName) {
+        services.add(tr.rootServiceName);
+        addVal('resource.service.name', tr.rootServiceName);
+        addVal('service', tr.rootServiceName);
+        addVal('rootServiceName', tr.rootServiceName);
+      }
+      if (tr.rootTraceName) {
+        operations.add(tr.rootTraceName);
+        addVal('name', tr.rootTraceName);
+        addVal('operation', tr.rootTraceName);
+        addVal('rootName', tr.rootTraceName);
+      }
+    }
+    for (const sp of traceSpans) {
+      if (sp.name) {
+        operations.add(sp.name);
+        addVal('name', sp.name);
+      }
+      for (const [k, v] of Object.entries(sp.attributes)) {
+        spanAttrs.add(`span.${k}`);
+        addVal(`span.${k}`, v);
+        addVal(k, v);
+      }
+    }
+    return { services, operations, spanAttrs: Array.from(spanAttrs), valuesByKey };
+  }, [traces, traceSpans]);
+
+  const tokenSpan = useMemo(() => extractTraceToken(query, cursorPos), [query, cursorPos]);
+
+  const suggestions = useMemo(() => {
+    const needle = tokenSpan.token.toLowerCase();
+
+    if (tokenSpan.valueKey) {
+      const merged = new Set<string>([
+        ...(observedTraceData.valuesByKey.get(tokenSpan.valueKey) ?? []),
+        ...(COMMON_TRACE_VALUES[tokenSpan.valueKey] ?? []),
+      ]);
+      return Array.from(merged)
+        .filter((v) => !needle || v.toLowerCase().includes(needle))
+        .slice(0, 12)
+        .map((v) => ({
+          value: v,
+          badge: 'value',
+          badgeClass: 'text-emerald-600 dark:text-[#73BF69]',
+        }));
+    }
+
+    if (provider === 'jaeger') {
+      return JAEGER_KEYS.filter((k) => !needle || k.toLowerCase().includes(needle))
+        .slice(0, 12)
+        .map((k) => ({
+          value: k,
+          badge: 'filter',
+          badgeClass: 'text-[#3871DC] dark:text-[#73A7FF]',
+        }));
+    }
+
+    const resItems = TRACEQL_RESOURCE_ATTRS.filter(
+      (a) => !needle || a.toLowerCase().includes(needle),
+    ).map((a) => ({
+      value: `${a}="`,
+      badge: 'resource',
+      badgeClass: 'text-purple-600 dark:text-[#CA95E5]',
+    }));
+    const spanItems = observedTraceData.spanAttrs
+      .filter((a) => !needle || a.toLowerCase().includes(needle))
+      .map((a) => ({
+        value: `${a}=`,
+        badge: 'span',
+        badgeClass: 'text-amber-600 dark:text-[#FF9830]',
+      }));
+    const intrinsicItems = TRACEQL_INTRINSICS.filter(
+      (i) => !needle || i.value.toLowerCase().includes(needle),
+    ).map((i) => ({
+      value: i.value,
+      badge: i.badge,
+      badgeClass: 'text-[#3871DC] dark:text-[#73A7FF]',
+    }));
+
+    return [...resItems, ...spanItems, ...intrinsicItems].slice(0, 12);
+  }, [observedTraceData, provider, tokenSpan.token, tokenSpan.valueKey]);
+
+  const applySuggestion = (suggestionValue: string) => {
+    const before = query.slice(0, tokenSpan.start);
+    const after = query.slice(tokenSpan.end);
+    const nextQuery = `${before}${suggestionValue}${after}`;
+    const nextCursor = before.length + suggestionValue.length;
+    setQuery(nextQuery);
+    setCursorPos(nextCursor);
+    setAcIdx(0);
+    setAcOpen(suggestionValue.endsWith('="') || suggestionValue.endsWith('='));
+    requestAnimationFrame(() => {
+      const inp = queryInputRef.current;
+      if (inp) {
+        inp.focus();
+        inp.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  };
 
   useEffect(() => {
     apiRequest<ListResponse<ObsConnection>>('/api/v1/obs/connections?signal=traces')
@@ -409,23 +626,95 @@ export function TracingPage() {
       {/* TraceQL Query Bar */}
       <div className="rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#181B1F] p-3.5 space-y-3">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex-1 min-w-[260px] flex items-center gap-2">
+          <div ref={queryBoxRef} className="relative flex-1 min-w-[260px] flex items-center gap-2">
             <span className="rounded bg-[#B877D9]/15 text-purple-700 dark:text-[#CA95E5] px-2 py-1.5 text-[11px] font-semibold mono shrink-0">
               {provider === 'jaeger' ? 'Jaeger' : 'TraceQL'}
             </span>
-            <Input
-              className="flex-1 mono"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void searchTraces();
-              }}
-              placeholder={
-                provider === 'jaeger'
-                  ? 'service=velda-edge operation=upstream.proxy'
-                  : '{ resource.service.name="velda-edge" }'
-              }
-            />
+            <div className="relative flex-1">
+              <input
+                ref={queryInputRef}
+                type="text"
+                className="w-full rounded border border-[#DCE1E7] bg-white px-2.5 py-1.5 text-[13px] mono text-[#24292E] placeholder:text-slate-400 focus:border-[var(--velda-accent)] focus:outline-none focus:ring-2 focus:ring-[var(--velda-accent-ring)] dark:border-[#2C3235] dark:bg-[#111217] dark:text-[#CCCCDC] dark:placeholder:text-[#6E7687] dark:focus:border-[var(--velda-accent-dark)]"
+                value={query}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  const pos = e.target.selectionStart ?? val.length;
+                  setQuery(val);
+                  setCursorPos(pos);
+                  setAcIdx(0);
+                  setAcOpen(true);
+                }}
+                onClick={(e) => {
+                  const pos = e.currentTarget.selectionStart ?? query.length;
+                  setCursorPos(pos);
+                  setAcOpen(true);
+                }}
+                onKeyDown={(e) => {
+                  if (acOpen && suggestions.length > 0) {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setAcIdx((i) => (i + 1) % suggestions.length);
+                      return;
+                    }
+                    if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setAcIdx((i) => (i - 1 + suggestions.length) % suggestions.length);
+                      return;
+                    }
+                    if (e.key === 'Tab' || (e.key === 'Enter' && !e.ctrlKey && !e.metaKey)) {
+                      e.preventDefault();
+                      applySuggestion(suggestions[Math.min(acIdx, suggestions.length - 1)].value);
+                      return;
+                    }
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setAcOpen(false);
+                      return;
+                    }
+                  }
+                  if (e.key === ' ' && e.ctrlKey) {
+                    e.preventDefault();
+                    setCursorPos(e.currentTarget.selectionStart ?? query.length);
+                    setAcIdx(0);
+                    setAcOpen(true);
+                    return;
+                  }
+                  if (e.key === 'Enter') {
+                    setAcOpen(false);
+                    void searchTraces();
+                  }
+                }}
+                placeholder={
+                  provider === 'jaeger'
+                    ? 'service=velda-edge operation=upstream.proxy'
+                    : '{ resource.service.name="velda-edge" }'
+                }
+              />
+
+              {acOpen && suggestions.length > 0 && (
+                <div className="absolute left-0 right-0 top-full mt-1 z-40 max-h-64 overflow-y-auto rounded-lg border border-[#DCE1E7] dark:border-[#30363D] bg-white dark:bg-[#181B1F] p-1 shadow-xl shadow-black/15 dark:shadow-black/60">
+                  {suggestions.map((s, idx) => (
+                    <button
+                      key={`${s.value}-${idx}`}
+                      type="button"
+                      onMouseEnter={() => setAcIdx(idx)}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        applySuggestion(s.value);
+                      }}
+                      className={`w-full flex items-center justify-between gap-3 rounded-md px-2.5 py-1.5 text-left text-[12px] mono transition-colors cursor-pointer ${
+                        idx === acIdx
+                          ? 'bg-[var(--velda-accent-soft)] text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)]'
+                          : 'text-[#24292E] dark:text-[#D8DEE9] hover:bg-slate-100 dark:hover:bg-[#22252B]'
+                      }`}
+                    >
+                      <span className="truncate">{s.value}</span>
+                      <span className={`text-[10.5px] shrink-0 ${s.badgeClass}`}>{s.badge}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="inline-flex items-center rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#111217] p-0.5">
