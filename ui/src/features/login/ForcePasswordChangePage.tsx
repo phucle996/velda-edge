@@ -38,16 +38,25 @@ export function ForcePasswordChangePage() {
   };
 
   return (
-    <div className="min-h-full flex items-center justify-center bg-[#111217] px-4">
-      <div className="w-full max-w-md rounded-md border border-gf-border bg-gf-panel p-6 shadow-2xl">
-        <div className="flex items-center gap-2.5 mb-2">
-          <KeyRound className="w-5 h-5 text-ember-400" />
-          <h1 className="text-base font-semibold text-[#f0f2f5]">Password Change Required</h1>
-        </div>
-        <p className="text-[12px] text-[#8e95a5] mb-4">
-          Account <span className="mono text-[#f0f2f5]">{user?.username}</span> must set a new
-          password before accessing the Control Plane.
-        </p>
+    <div className="min-h-full flex items-center justify-center bg-[#F3F5F9] dark:bg-[#0B0D12] px-4">
+      <div className="w-full max-w-md rounded-xl border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#14161B] overflow-hidden shadow-2xl">
+        <div
+          className="h-[3px] w-full"
+          style={{
+            backgroundImage: 'linear-gradient(to right, var(--velda-rail-from), var(--velda-rail-to))',
+          }}
+        />
+        <div className="p-6">
+          <div className="flex items-center gap-2.5 mb-2">
+            <KeyRound className="w-5 h-5 text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)]" />
+            <h1 className="text-base font-semibold text-[#24292E] dark:text-[#F0F2F5]">
+              Password Change Required
+            </h1>
+          </div>
+          <p className="text-[12px] text-slate-500 dark:text-[#8E95A5] mb-4">
+            Account <span className="mono text-[#24292E] dark:text-[#F0F2F5]">{user?.username}</span> must set a new
+            password before accessing the Control Plane.
+          </p>
 
         <form onSubmit={handleSubmit} className="space-y-3.5">
           <Field label="Current Password">
@@ -84,6 +93,7 @@ export function ForcePasswordChangePage() {
             </Button>
           </div>
         </form>
+        </div>
       </div>
     </div>
   );

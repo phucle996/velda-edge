@@ -33,7 +33,7 @@ function AppRoutes() {
 
   if (loading) {
     return (
-      <div className="h-full flex items-center justify-center bg-[#111217] text-[#8e95a5] text-sm">
+      <div className="h-full flex items-center justify-center bg-[#F3F5F9] dark:bg-[#0B0D12] text-slate-500 dark:text-[#8e95a5] text-sm">
         {t('common.loadingConsole')}
       </div>
     );

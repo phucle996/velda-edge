@@ -1,17 +1,106 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
-import { AlertCircle, ArrowLeft, Globe, Lock, ShieldCheck } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  Eye,
+  EyeOff,
+  Globe,
+  Lock,
+  Moon,
+  ShieldCheck,
+  Sun,
+  User,
+} from 'lucide-react';
 import { apiRequest } from '../../api/client';
 import type { ListResponse, PublicOIDCProvider } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
-import { Button, Field, Input } from '../../components/ui';
+import { Button, Field, Input, Select } from '../../components/ui';
+import { SUPPORTED_LOCALES, type Locale } from '../../i18n';
+import { useSettings } from '../../settings/SettingsContext';
+
+function GrafanaWaveBackdrop() {
+  return (
+    <div className="pointer-events-none fixed inset-0 overflow-hidden select-none" aria-hidden="true">
+      <div
+        className="absolute inset-0 opacity-[0.35] dark:opacity-[0.22]"
+        style={{
+          backgroundImage:
+            'radial-gradient(circle at 1px 1px, rgba(142, 149, 165, 0.35) 1px, transparent 0)',
+          backgroundSize: '28px 28px',
+        }}
+      />
+
+      <div
+        className="absolute -top-40 left-1/2 -translate-x-1/2 h-[480px] w-[860px] rounded-full blur-[130px] opacity-20 dark:opacity-25 transition-colors duration-500"
+        style={{
+          background:
+            'radial-gradient(ellipse at center, var(--velda-rail-from) 0%, var(--velda-rail-to) 45%, transparent 75%)',
+        }}
+      />
+
+      <div
+        className="absolute -bottom-48 -right-32 h-[420px] w-[620px] rounded-full blur-[120px] opacity-15 dark:opacity-20 transition-colors duration-500"
+        style={{
+          background:
+            'radial-gradient(ellipse at center, var(--velda-rail-to) 0%, transparent 72%)',
+        }}
+      />
+
+      <svg
+        className="absolute inset-x-0 bottom-0 w-full h-[55vh] opacity-30 dark:opacity-35"
+        viewBox="0 0 1440 520"
+        preserveAspectRatio="none"
+        fill="none"
+      >
+        <defs>
+          <linearGradient id="velda-wave-stroke" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor="var(--velda-rail-from)" stopOpacity="0" />
+            <stop offset="30%" stopColor="var(--velda-rail-from)" stopOpacity="0.9" />
+            <stop offset="70%" stopColor="var(--velda-rail-to)" stopOpacity="0.9" />
+            <stop offset="100%" stopColor="var(--velda-rail-to)" stopOpacity="0" />
+          </linearGradient>
+          <linearGradient id="velda-wave-fill" x1="0%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stopColor="var(--velda-rail-from)" stopOpacity="0.16" />
+            <stop offset="100%" stopColor="var(--velda-rail-to)" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+
+        <path
+          d="M0 320 C 240 210, 420 410, 720 290 C 1020 170, 1220 350, 1440 240 L 1440 520 L 0 520 Z"
+          fill="url(#velda-wave-fill)"
+        />
+        <path
+          d="M0 320 C 240 210, 420 410, 720 290 C 1020 170, 1220 350, 1440 240"
+          stroke="url(#velda-wave-stroke)"
+          strokeWidth="1.6"
+        />
+        <path
+          d="M0 365 C 280 265, 480 430, 780 330 C 1060 235, 1240 370, 1440 295"
+          stroke="url(#velda-wave-stroke)"
+          strokeWidth="1.1"
+          strokeOpacity="0.65"
+        />
+        <path
+          d="M0 410 C 310 330, 540 465, 840 380 C 1100 305, 1280 405, 1440 350"
+          stroke="url(#velda-wave-stroke)"
+          strokeWidth="0.9"
+          strokeOpacity="0.4"
+        />
+      </svg>
+    </div>
+  );
+}
 
 export function LoginPage() {
   const { login, verifyMfa } = useAuth();
   const { t } = useTranslation();
+  const { resolvedTheme, setTheme, locale, setLocale } = useSettings();
+
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const [mfaToken, setMfaToken] = useState<string | null>(null);
@@ -44,9 +133,9 @@ export function LoginPage() {
         setMfaCode('');
         return;
       }
-      toast.success('Signed in to Velda Edge Control Plane');
+      toast.success(t('pages.login.signedInToast'));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Sign-in failed');
+      toast.error(err instanceof Error ? err.message : t('pages.login.signInFailed'));
     } finally {
       setSubmitting(false);
     }
@@ -58,123 +147,238 @@ export function LoginPage() {
     setSubmitting(true);
     try {
       await verifyMfa(mfaToken, mfaCode.trim());
-      toast.success('Signed in to Velda Edge Control Plane');
+      toast.success(t('pages.login.signedInToast'));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Invalid 2FA code');
+      toast.error(err instanceof Error ? err.message : t('pages.login.mfaInvalid'));
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <div className="min-h-full flex items-center justify-center bg-[#111217] px-4">
-      <div className="w-full max-w-sm rounded-md border border-gf-border bg-gf-panel p-6 shadow-2xl">
-        <div className="flex items-center gap-3 mb-5">
-          <div className="w-9 h-9 rounded bg-gradient-to-br from-ember-500 to-velda-500 flex items-center justify-center text-white font-bold text-base">
-            V
-          </div>
-          <div>
-            <h1 className="text-base font-semibold text-[#f0f2f5]">{t('pages.login.title')}</h1>
-            <p className="text-[11.5px] text-[#8e95a5]">{t('pages.login.subtitle')}</p>
-          </div>
+    <div className="relative min-h-full flex flex-col justify-between bg-[#F3F5F9] dark:bg-[#0B0D12] text-[#24292E] dark:text-[#CCCCDC] transition-colors">
+      <GrafanaWaveBackdrop />
+
+      <header className="relative z-10 flex items-center justify-end gap-2 px-5 py-4">
+        <div className="flex items-center gap-1.5 rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-white/80 dark:bg-[#141619]/80 backdrop-blur-md px-2 py-1 shadow-xs">
+          <Globe className="w-3.5 h-3.5 text-slate-400 dark:text-[#8E95A5] shrink-0" />
+          <Select
+            aria-label={t('settings.language')}
+            value={locale}
+            onChange={(e) => setLocale(e.target.value as Locale)}
+            className="w-32 min-h-[26px] border-0 bg-transparent dark:bg-transparent px-1 py-0.5 text-xs focus:ring-0"
+          >
+            {SUPPORTED_LOCALES.map((item) => (
+              <option key={item.code} value={item.code}>
+                {item.nativeLabel}
+              </option>
+            ))}
+          </Select>
         </div>
 
-        {authError && (
-          <div className="mb-4 flex items-start gap-2 rounded-md border border-[#F2495C]/40 bg-[#F2495C]/10 px-3 py-2 text-xs text-[#FF7383]">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{authError}</span>
-          </div>
-        )}
+        <button
+          type="button"
+          onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
+          title={resolvedTheme === 'dark' ? t('settings.themeLight') : t('settings.themeDark')}
+          aria-label={resolvedTheme === 'dark' ? t('settings.themeLight') : t('settings.themeDark')}
+          className="inline-flex items-center justify-center h-[36px] w-[36px] rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-white/80 dark:bg-[#141619]/80 backdrop-blur-md text-slate-600 dark:text-[#CCCCDC] hover:border-[var(--velda-accent)] dark:hover:border-[var(--velda-accent-dark)] hover:text-[var(--velda-accent)] dark:hover:text-[var(--velda-accent-dark)] transition-colors cursor-pointer shadow-xs"
+        >
+          {resolvedTheme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+        </button>
+      </header>
 
-        {mfaToken ? (
-          <form onSubmit={handleVerifyMfa} className="space-y-4">
-            <div className="rounded border border-[#2C3235] bg-[#141619] px-3 py-2.5 text-xs text-[#CCCCDC]">
-              <div className="flex items-center gap-1.5 font-medium text-[#F0F2F5] mb-0.5">
-                <ShieldCheck className="w-4 h-4 text-[#73BF69]" />
-                Two-Factor Verification Required
-              </div>
-              Enter the 6-digit code from your authenticator app or a one-time recovery code.
-            </div>
-            <Field label="Verification or Recovery Code">
-              <Input
-                autoFocus
-                value={mfaCode}
-                onChange={(e) => setMfaCode(e.target.value)}
-                placeholder="123456 or ABCD-EFGH"
-                className="mono tracking-wider"
-                required
-              />
-            </Field>
-            <Button type="submit" variant="primary" className="w-full py-2" disabled={submitting}>
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>{submitting ? 'Verifying…' : 'Verify & Sign In'}</span>
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              className="w-full"
-              onClick={() => {
-                setMfaToken(null);
-                setMfaCode('');
+      <main className="relative z-10 flex-1 flex items-center justify-center px-4 py-6">
+        <div className="w-full max-w-[420px]">
+          <div className="rounded-xl border border-[#DCE1E7] dark:border-[#2C3235] bg-white/92 dark:bg-[#14161B]/90 backdrop-blur-xl shadow-2xl shadow-slate-900/10 dark:shadow-black/60 overflow-hidden">
+            <div
+              className="h-[3px] w-full"
+              style={{
+                backgroundImage:
+                  'linear-gradient(to right, var(--velda-rail-from), var(--velda-rail-to))',
               }}
-            >
-              <ArrowLeft className="w-3.5 h-3.5" /> Back to Sign In
-            </Button>
-          </form>
-        ) : (
-          <>
-            <form onSubmit={handleSubmit} className="space-y-4">
-              <Field label={t('pages.login.username')}>
-                <Input
-                  autoFocus
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  placeholder="admin"
-                  required
-                />
-              </Field>
-              <Field label={t('pages.login.password')}>
-                <Input
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  required
-                />
-              </Field>
+            />
 
-              <Button type="submit" variant="primary" className="w-full py-2" disabled={submitting}>
-                <Lock className="w-3.5 h-3.5" />
-                <span>{submitting ? t('pages.login.signingIn') : t('pages.login.submit')}</span>
-              </Button>
-            </form>
+            <div className="px-7 pt-8 pb-7">
+              <div className="flex flex-col items-center text-center mb-7">
+                <div className="relative mb-4">
+                  <div
+                    className="absolute -inset-2 rounded-2xl blur-md opacity-45"
+                    style={{
+                      backgroundImage:
+                        'linear-gradient(135deg, var(--velda-rail-from), var(--velda-rail-to))',
+                    }}
+                  />
+                  <div
+                    className="relative w-12 h-12 rounded-xl flex items-center justify-center text-white shadow-lg ring-1 ring-white/20"
+                    style={{
+                      backgroundImage:
+                        'linear-gradient(135deg, var(--velda-rail-from), var(--velda-rail-to))',
+                    }}
+                  >
+                    <svg className="w-6 h-6" viewBox="0 0 24 24" fill="none">
+                      <path
+                        d="M4.5 5.5L12 19L19.5 5.5"
+                        stroke="currentColor"
+                        strokeWidth="2.6"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      <path
+                        d="M9 5.5L12 11L15 5.5"
+                        stroke="currentColor"
+                        strokeOpacity="0.6"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </div>
+                </div>
 
-            {providers.length > 0 && (
-              <div className="mt-5 space-y-2.5">
-                <div className="relative flex items-center justify-center">
-                  <div className="w-full border-t border-[#2C3235]" />
-                  <span className="bg-gf-panel px-2.5 text-[11px] uppercase tracking-wider text-[#6E7687] whitespace-nowrap">
-                    or continue with
-                  </span>
-                  <div className="w-full border-t border-[#2C3235]" />
-                </div>
-                <div className="space-y-2">
-                  {providers.map((p) => (
-                    <a
-                      key={p.id}
-                      href={`/api/v1/auth/oidc/${encodeURIComponent(p.slug)}/login`}
-                      className="w-full inline-flex items-center justify-center gap-2 rounded border border-[#2C3235] bg-[#141619] hover:bg-[#1E2228] hover:border-[#3E4552] px-3 py-2 text-xs font-medium text-[#E6E9F0] transition-colors"
-                    >
-                      <Globe className="w-3.5 h-3.5 text-[var(--velda-accent-dark)]" />
-                      <span>Sign in with {p.name}</span>
-                    </a>
-                  ))}
-                </div>
+                <h1 className="text-[20px] font-semibold tracking-tight text-[#1A1F25] dark:text-[#F4F6FA]">
+                  {t('pages.login.title')}
+                </h1>
+                <p className="mt-1 text-xs text-slate-500 dark:text-[#8E95A5]">
+                  {t('pages.login.subtitle')}
+                </p>
               </div>
-            )}
-          </>
-        )}
-      </div>
+
+              {authError && (
+                <div className="mb-5 flex items-start gap-2 rounded-md border border-[#F2495C]/40 bg-[#F2495C]/10 px-3 py-2.5 text-xs text-rose-700 dark:text-[#FF7383]">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{authError}</span>
+                </div>
+              )}
+
+              {mfaToken ? (
+                <form onSubmit={handleVerifyMfa} className="space-y-4">
+                  <div className="rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#111217] px-3.5 py-3 text-xs text-slate-600 dark:text-[#CCCCDC]">
+                    <div className="flex items-center gap-1.5 font-semibold text-[#24292E] dark:text-[#F0F2F5] mb-1">
+                      <ShieldCheck className="w-4 h-4 text-[#73BF69]" />
+                      {t('pages.login.mfaTitle')}
+                    </div>
+                    {t('pages.login.mfaDesc')}
+                  </div>
+                  <Field label={t('pages.login.mfaCodeLabel')}>
+                    <Input
+                      autoFocus
+                      value={mfaCode}
+                      onChange={(e) => setMfaCode(e.target.value)}
+                      placeholder="123456 or ABCD-EFGH"
+                      className="mono tracking-wider py-2"
+                      required
+                    />
+                  </Field>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    className="w-full py-2.5 text-[13px] shadow-sm"
+                    disabled={submitting}
+                  >
+                    <ShieldCheck className="w-4 h-4" />
+                    <span>{submitting ? t('pages.login.mfaVerifying') : t('pages.login.mfaVerify')}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className="w-full"
+                    onClick={() => {
+                      setMfaToken(null);
+                      setMfaCode('');
+                    }}
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" /> {t('pages.login.mfaBack')}
+                  </Button>
+                </form>
+              ) : (
+                <>
+                  <form onSubmit={handleSubmit} className="space-y-4">
+                    <Field label={t('pages.login.username')}>
+                      <div className="relative">
+                        <User className="w-3.5 h-3.5 text-slate-400 dark:text-[#6E7687] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <Input
+                          autoFocus
+                          value={username}
+                          onChange={(e) => setUsername(e.target.value)}
+                          placeholder={t('pages.login.usernamePlaceholder')}
+                          className="pl-9 py-2"
+                          required
+                        />
+                      </div>
+                    </Field>
+
+                    <Field label={t('pages.login.password')}>
+                      <div className="relative">
+                        <Lock className="w-3.5 h-3.5 text-slate-400 dark:text-[#6E7687] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <Input
+                          type={showPassword ? 'text' : 'password'}
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder={t('pages.login.passwordPlaceholder')}
+                          className="pl-9 pr-9 py-2"
+                          required
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((v) => !v)}
+                          aria-label={
+                            showPassword ? t('pages.login.hidePassword') : t('pages.login.showPassword')
+                          }
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded text-slate-400 hover:text-slate-600 dark:text-[#6E7687] dark:hover:text-[#CCCCDC] cursor-pointer"
+                        >
+                          {showPassword ? (
+                            <EyeOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Eye className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </Field>
+
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      className="w-full py-2.5 mt-1 text-[13px] font-semibold shadow-sm"
+                      disabled={submitting}
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>{submitting ? t('pages.login.signingIn') : t('pages.login.submit')}</span>
+                    </Button>
+                  </form>
+
+                  {providers.length > 0 && (
+                    <div className="mt-6 space-y-3">
+                      <div className="relative flex items-center justify-center">
+                        <div className="w-full border-t border-[#DCE1E7] dark:border-[#2C3235]" />
+                        <span className="bg-white dark:bg-[#14161B] px-3 text-[11px] uppercase tracking-wider text-slate-400 dark:text-[#6E7687] whitespace-nowrap">
+                          {t('pages.login.orContinueWith')}
+                        </span>
+                        <div className="w-full border-t border-[#DCE1E7] dark:border-[#2C3235]" />
+                      </div>
+                      <div className="space-y-2">
+                        {providers.map((p) => (
+                          <a
+                            key={p.id}
+                            href={`/api/v1/auth/oidc/${encodeURIComponent(p.slug)}/login`}
+                            className="w-full inline-flex items-center justify-center gap-2 rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/70 dark:bg-[#181B22] hover:bg-slate-100 dark:hover:bg-[#1F232C] hover:border-[var(--velda-accent)] dark:hover:border-[var(--velda-accent-dark)] px-3 py-2 text-xs font-medium text-[#24292E] dark:text-[#E6E9F0] transition-colors"
+                          >
+                            <Globe className="w-3.5 h-3.5 text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)]" />
+                            <span>{t('pages.login.signInWith', { provider: p.name })}</span>
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <footer className="relative z-10 py-4 px-5 text-center text-[11px] text-slate-400 dark:text-[#6E7687]">
+        {t('pages.login.footer')}
+      </footer>
     </div>
   );
 }
