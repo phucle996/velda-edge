@@ -421,13 +421,13 @@ export function ProtocolConfigFields({
 }) {
   return (
     <>
-      {(appProto === 'http' || appProto === 'http1') && (
-        <Http1Section value={form.http1} onChange={(http1) => onChange({ http1 })} />
+      {appProto === 'http' && form.transport === 'tcp' && (
+        <>
+          <Http1Section value={form.http1} onChange={(http1) => onChange({ http1 })} />
+          <Http2Section value={form.http2} onChange={(http2) => onChange({ http2 })} />
+        </>
       )}
-      {(appProto === 'http' || appProto === 'http2') && (
-        <Http2Section value={form.http2} onChange={(http2) => onChange({ http2 })} />
-      )}
-      {appProto === 'http3' && (
+      {appProto === 'http' && form.transport === 'udp' && (
         <Http3Section value={form.http3} onChange={(http3) => onChange({ http3 })} />
       )}
       {appProto === 'grpc' && (

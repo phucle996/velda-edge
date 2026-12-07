@@ -83,28 +83,32 @@ export function ListenerDrawer({
               <Field label="Transport Protocol" required>
                 <Select
                   value={form.transport}
-                  onChange={(e) => onChange({ transport: e.target.value as 'tcp' | 'udp' })}
+                  onChange={(e) => {
+                    const nextTransport = e.target.value as 'tcp' | 'udp';
+                    onChange({
+                      transport: nextTransport,
+                      ...(nextTransport === 'udp' && form.appProto === 'http' ? { tlsEnabled: true } : {}),
+                    });
+                  }}
                 >
-                  <option value="tcp">tcp</option>
-                  <option value="udp">udp</option>
+                  <option value="tcp">tcp — TCP (ALPN negotiates HTTP/1.1 &amp; HTTP/2)</option>
+                  <option value="udp">udp — UDP / QUIC (HTTP/3 &amp; gRPC over QUIC)</option>
                 </Select>
               </Field>
-              <Field label="Application Protocol" required>
+              <Field label="Protocol Family" required>
                 <Select
                   value={form.appProto}
                   onChange={(e) => {
                     const next = e.target.value as AppProto;
-                    const nextTransport =
-                      next === 'http3' ? 'udp' : next !== 'raw' ? 'tcp' : form.transport;
-                    onChange({ appProto: next, transport: nextTransport });
+                    onChange({
+                      appProto: next,
+                      ...(next === 'http' && form.transport === 'udp' ? { tlsEnabled: true } : {}),
+                    });
                   }}
                 >
-                  <option value="http">http (HTTP/1.1 + HTTP/2)</option>
-                  <option value="http1">http1</option>
-                  <option value="http2">http2</option>
-                  <option value="http3">http3 (QUIC/UDP)</option>
-                  <option value="grpc">grpc</option>
-                  <option value="raw">raw (L4)</option>
+                  <option value="http">http — HTTP (TCP: ALPN h1/h2 · UDP: HTTP/3 QUIC)</option>
+                  <option value="grpc">grpc — gRPC (TCP: HTTP/2 · UDP: HTTP/3 QUIC)</option>
+                  <option value="raw">raw — Raw L4 (TCP / UDP Direct Forward)</option>
                 </Select>
               </Field>
             </div>
@@ -184,7 +188,7 @@ export function ListenerDrawer({
                       key={preset.label}
                       type="button"
                       size="sm"
-                      variant={form.samplingRate === preset.v ? 'amber' : 'secondary'}
+                      variant={form.samplingRate === preset.v ? 'primary' : 'secondary'}
                       onClick={() => onChange({ samplingRate: preset.v })}
                     >
                       {preset.label}

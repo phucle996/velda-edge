@@ -128,7 +128,7 @@ export interface Listener {
   id: string;
   address: string;
   transport_protocol: 'tcp' | 'udp';
-  application_protocol: 'http' | 'http1' | 'http2' | 'http3' | 'grpc' | 'raw';
+  application_protocol: 'http' | 'grpc' | 'raw';
   streaming: ('client' | 'server')[];
   tls_enabled: boolean;
   telemetry_sampling?: { rate: number } | null;

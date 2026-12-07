@@ -97,18 +97,9 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 
 	req.ApplicationProtocol = strings.ToLower(strings.TrimSpace(req.ApplicationProtocol))
 	switch req.ApplicationProtocol {
-	case "http", "http1", "http2", "http3", "grpc", "raw":
+	case "http", "grpc", "raw":
 	default:
-		return errx.Validation("invalid_application", "application_protocol is required and must be http, http1, http2, http3, grpc, or raw")
-	}
-
-	if req.ApplicationProtocol == "http3" && req.TransportProtocol != "udp" {
-		return errx.Validation("protocol_mismatch", "http3 listener requires udp transport")
-	}
-	if (req.ApplicationProtocol == "http" || req.ApplicationProtocol == "http1" ||
-		req.ApplicationProtocol == "http2" || req.ApplicationProtocol == "grpc") &&
-		req.TransportProtocol != "tcp" {
-		return errx.Validation("protocol_mismatch", fmt.Sprintf("%s listener requires tcp transport", req.ApplicationProtocol))
+		return errx.Validation("invalid_application", "application_protocol is required and must be a protocol family: http, grpc, or raw")
 	}
 
 	cleanStreaming := make([]string, 0, len(req.Streaming))
@@ -155,28 +146,20 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 	var normalized ProtocolConfig
 	switch req.ApplicationProtocol {
 	case "http":
-		if err := validateHttp1(pc.Http1); err != nil {
-			return err
+		if req.TransportProtocol == "udp" {
+			if err := validateHttp3(pc.Http3); err != nil {
+				return err
+			}
+			normalized = ProtocolConfig{Http3: pc.Http3}
+		} else {
+			if err := validateHttp1(pc.Http1); err != nil {
+				return err
+			}
+			if err := validateHttp2(pc.Http2); err != nil {
+				return err
+			}
+			normalized = ProtocolConfig{Http1: pc.Http1, Http2: pc.Http2}
 		}
-		if err := validateHttp2(pc.Http2); err != nil {
-			return err
-		}
-		normalized = ProtocolConfig{Http1: pc.Http1, Http2: pc.Http2}
-	case "http1":
-		if err := validateHttp1(pc.Http1); err != nil {
-			return err
-		}
-		normalized = ProtocolConfig{Http1: pc.Http1}
-	case "http2":
-		if err := validateHttp2(pc.Http2); err != nil {
-			return err
-		}
-		normalized = ProtocolConfig{Http2: pc.Http2}
-	case "http3":
-		if err := validateHttp3(pc.Http3); err != nil {
-			return err
-		}
-		normalized = ProtocolConfig{Http3: pc.Http3}
 	case "grpc":
 		if err := validateGrpc(pc.Grpc); err != nil {
 			return err

@@ -277,11 +277,14 @@ export function createDefaultListenerForm(): ListenerFormState {
 export function hydrateListenerForm(item: Listener): ListenerFormState {
   const rate = item.telemetry_sampling?.rate;
   const pc = (item.protocol_config ?? {}) as Record<string, unknown>;
+  const rawProto = item.application_protocol as string;
+  const appProto: AppProto =
+    rawProto === 'grpc' || rawProto === 'raw' ? rawProto : 'http';
   return {
     id: item.id,
     address: item.address,
     transport: item.transport_protocol,
-    appProto: item.application_protocol,
+    appProto,
     streamClient: item.streaming?.includes('client') ?? false,
     streamServer: item.streaming?.includes('server') ?? false,
     tlsEnabled: item.tls_enabled,
@@ -343,14 +346,12 @@ export function buildListenerPayload(form: ListenerFormState) {
   }
   const protocol_config: Record<string, unknown> = {};
   if (form.appProto === 'http') {
-    protocol_config.http1 = serializeHttp1(form.http1);
-    protocol_config.http2 = serializeHttp2(form.http2);
-  } else if (form.appProto === 'http1') {
-    protocol_config.http1 = serializeHttp1(form.http1);
-  } else if (form.appProto === 'http2') {
-    protocol_config.http2 = serializeHttp2(form.http2);
-  } else if (form.appProto === 'http3') {
-    protocol_config.http3 = { ...form.http3 };
+    if (form.transport === 'udp') {
+      protocol_config.http3 = { ...form.http3 };
+    } else {
+      protocol_config.http1 = serializeHttp1(form.http1);
+      protocol_config.http2 = serializeHttp2(form.http2);
+    }
   } else if (form.appProto === 'grpc') {
     protocol_config.grpc = { ...form.grpc };
   } else if (form.appProto === 'raw') {
