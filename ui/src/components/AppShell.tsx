@@ -137,7 +137,9 @@ export function AppShell() {
     ? location.pathname.startsWith('/obs/')
       ? `${t('nav.group.obs')} / ${t(titleKey)}`
       : t(titleKey)
-    : location.pathname.startsWith('/etps/new/')
+    : location.pathname.startsWith('/changes/discussions/')
+      ? `${t('nav.changes')} / Discussion`
+      : location.pathname.startsWith('/etps/new/')
       ? `${t('nav.etps')} / New`
       : location.pathname.startsWith('/etps/')
         ? `${t('nav.etps')} / Configure`

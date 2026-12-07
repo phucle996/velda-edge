@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import {
@@ -12,10 +13,8 @@ import {
   AlertTriangle,
   FileCode2,
   FileDiff,
-  Send,
   CheckCircle2,
   RefreshCw,
-  RotateCcw,
 } from 'lucide-react';
 import { apiRequest, formatRelativeTime, shortHash } from '../../api/client';
 import type {
@@ -24,7 +23,6 @@ import type {
   ChangeRequestDetail,
   DiffSummary,
   Discussion,
-  DiscussionDetail,
   ListResponse,
 } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
@@ -54,6 +52,8 @@ type CommitEditorTab = 'edit' | 'diff';
 
 export function ChangesPage() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { can } = useAuth();
   const canCommit = can('changes:commit');
   const canCreatePR = can('changes:pr:create');
@@ -61,7 +61,12 @@ export function ChangesPage() {
   const canReview = can('changes:pr:review');
   const canMerge = can('changes:pr:merge');
 
-  const [tab, setTab] = useState<MainTab>('prs');
+  const initialTab = (): MainTab => {
+    const raw = searchParams.get('tab');
+    if (raw === 'commits' || raw === 'discussions' || raw === 'prs') return raw;
+    return 'prs';
+  };
+  const [tab, setTab] = useState<MainTab>(initialTab);
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [discStatusFilter, setDiscStatusFilter] = useState<'' | 'open' | 'closed'>('');
   const [prs, setPRs] = useState<ChangeRequest[]>([]);
@@ -109,12 +114,6 @@ export function ChangesPage() {
   const [discBody, setDiscBody] = useState('');
   const [discCreating, setDiscCreating] = useState(false);
 
-  const [activeDisc, setActiveDisc] = useState<DiscussionDetail | null>(null);
-  const [discLoading, setDiscLoading] = useState(false);
-  const [discReply, setDiscReply] = useState('');
-  const [discReplyBusy, setDiscReplyBusy] = useState(false);
-  const [discStatusBusy, setDiscStatusBusy] = useState(false);
-
   const load = useCallback(async () => {
     try {
       const q = statusFilter ? `?status=${encodeURIComponent(statusFilter)}` : '';
@@ -145,7 +144,7 @@ export function ChangesPage() {
     void load();
   }, [load]);
 
-  const openPRDetail = async (id: string, preserveTab = false) => {
+  const openPRDetail = useCallback(async (id: string, preserveTab = false) => {
     setPrLoading(true);
     if (!preserveTab) {
       setDrawerTab('diff');
@@ -159,19 +158,21 @@ export function ChangesPage() {
     } finally {
       setPrLoading(false);
     }
-  };
+  }, []);
 
-  const openDiscussionDetail = async (id: string) => {
-    setDiscLoading(true);
-    try {
-      const detail = await apiRequest<DiscussionDetail>(`/api/v1/changes/discussions/${encodeURIComponent(id)}`);
-      setActiveDisc(detail);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to load discussion');
-    } finally {
-      setDiscLoading(false);
+  useEffect(() => {
+    const rawTab = searchParams.get('tab');
+    if (rawTab === 'prs' || rawTab === 'commits' || rawTab === 'discussions') {
+      setTab(rawTab);
     }
-  };
+    const prId = searchParams.get('pr');
+    if (prId) {
+      void openPRDetail(prId);
+      const next = new URLSearchParams(searchParams);
+      next.delete('pr');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams, openPRDetail]);
 
   const handleCreatePR = async () => {
     setPrCreating(true);
@@ -224,50 +225,11 @@ export function ChangesPage() {
       setDiscLinkedPR('');
       setDiscLabelsRaw('');
       setDiscBody('');
-      setTab('discussions');
-      await load();
-      await openDiscussionDetail(created.id);
+      navigate(`/changes/discussions/${encodeURIComponent(created.id)}`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to create discussion');
     } finally {
       setDiscCreating(false);
-    }
-  };
-
-  const handlePostDiscussionReply = async () => {
-    if (!activeDisc || !discReply.trim()) return;
-    setDiscReplyBusy(true);
-    try {
-      await apiRequest(`/api/v1/changes/discussions/${encodeURIComponent(activeDisc.id)}/comments`, {
-        method: 'POST',
-        body: { body: discReply.trim() },
-      });
-      setDiscReply('');
-      await openDiscussionDetail(activeDisc.id);
-      await load();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to post reply');
-    } finally {
-      setDiscReplyBusy(false);
-    }
-  };
-
-  const handleToggleDiscussionStatus = async () => {
-    if (!activeDisc) return;
-    const nextStatus = activeDisc.status === 'open' ? 'closed' : 'open';
-    setDiscStatusBusy(true);
-    try {
-      await apiRequest(`/api/v1/changes/discussions/${encodeURIComponent(activeDisc.id)}/status`, {
-        method: 'POST',
-        body: { status: nextStatus },
-      });
-      toast.success(nextStatus === 'closed' ? 'Discussion closed' : 'Discussion reopened');
-      await openDiscussionDetail(activeDisc.id);
-      await load();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to update discussion status');
-    } finally {
-      setDiscStatusBusy(false);
     }
   };
 
@@ -800,7 +762,7 @@ export function ChangesPage() {
               }).map((d) => (
                 <tr
                   key={d.id}
-                  onClick={() => void openDiscussionDetail(d.id)}
+                  onClick={() => navigate(`/changes/discussions/${encodeURIComponent(d.id)}`)}
                   className="hover:bg-slate-50 dark:hover:bg-[#22252B]/70 cursor-pointer"
                 >
                   <td className="py-2.5 px-3">
@@ -1187,139 +1149,6 @@ export function ChangesPage() {
             placeholder="Provide context, tradeoffs, or questions for the team…"
           />
         </Field>
-      </Drawer>
-
-      <Drawer
-        open={Boolean(activeDisc)}
-        onClose={() => {
-          setActiveDisc(null);
-          setDiscReply('');
-        }}
-        title={activeDisc ? activeDisc.title : ''}
-        subtitle={
-          activeDisc
-            ? `${activeDisc.id} · started by ${activeDisc.author_name} · updated ${formatRelativeTime(activeDisc.updated_at)}`
-            : ''
-        }
-        width="max-w-3xl"
-        footer={
-          activeDisc && (
-            <div className="flex flex-wrap items-center justify-between gap-3 w-full">
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge tone={activeDisc.status === 'open' ? 'emerald' : 'neutral'}>
-                  {activeDisc.status}
-                </Badge>
-                {activeDisc.linked_pr_id && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => {
-                      const prId = activeDisc.linked_pr_id;
-                      if (!prId) return;
-                      setActiveDisc(null);
-                      void openPRDetail(prId);
-                    }}
-                  >
-                    <GitPullRequest className="h-3.5 w-3.5" /> Open {activeDisc.linked_pr_id}
-                  </Button>
-                )}
-              </div>
-              {canComment && (
-                <Button
-                  size="sm"
-                  variant={activeDisc.status === 'open' ? 'secondary' : 'primary'}
-                  onClick={() => void handleToggleDiscussionStatus()}
-                  disabled={discStatusBusy}
-                >
-                  {activeDisc.status === 'open' ? (
-                    <>
-                      <XCircle className="h-3.5 w-3.5" /> Close Discussion
-                    </>
-                  ) : (
-                    <>
-                      <RotateCcw className="h-3.5 w-3.5" /> Reopen Discussion
-                    </>
-                  )}
-                </Button>
-              )}
-            </div>
-          )
-        }
-      >
-        {discLoading || !activeDisc ? (
-          <div className="py-10 text-center text-xs text-slate-500">Loading discussion…</div>
-        ) : (
-          <div className="space-y-4">
-            {(activeDisc.labels ?? []).length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                {activeDisc.labels.map((lbl) => (
-                  <Badge key={lbl} tone="blue">
-                    {lbl}
-                  </Badge>
-                ))}
-              </div>
-            )}
-
-            {activeDisc.body && (
-              <div className="rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-[#F4F5F5] dark:bg-[#141619] p-3 text-xs whitespace-pre-wrap text-[#24292E] dark:text-[#CCCCDC]">
-                {activeDisc.body}
-              </div>
-            )}
-
-            <div className="space-y-2.5">
-              <div className="text-[11.5px] font-semibold text-[#24292E] dark:text-[#F0F2F5]">
-                Replies ({activeDisc.comments?.length ?? 0})
-              </div>
-              {(activeDisc.comments ?? []).length === 0 ? (
-                <EmptyState
-                  icon={<MessageSquare className="h-4 w-4" />}
-                  title="No replies yet"
-                  description="Add the first reply to continue this thread."
-                />
-              ) : (
-                <div className="space-y-2.5">
-                  {activeDisc.comments.map((cm) => (
-                    <div
-                      key={cm.id}
-                      className="rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-[#F4F5F5] dark:bg-[#141619] p-3 space-y-1"
-                    >
-                      <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-[#8E95A5]">
-                        <span className="mono font-semibold text-[#24292E] dark:text-[#F0F2F5]">
-                          {cm.author_name}
-                        </span>
-                        <span>{formatRelativeTime(cm.created_at)}</span>
-                      </div>
-                      <div className="text-xs whitespace-pre-wrap text-[#24292E] dark:text-[#CCCCDC]">
-                        {cm.body}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {canComment && (
-              <div className="space-y-2 pt-3 border-t border-[#DCE1E7] dark:border-[#2C3235]">
-                <Textarea
-                  rows={3}
-                  value={discReply}
-                  onChange={(e) => setDiscReply(e.target.value)}
-                  placeholder="Write a reply…"
-                />
-                <div className="flex justify-end">
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    onClick={() => void handlePostDiscussionReply()}
-                    disabled={discReplyBusy || !discReply.trim()}
-                  >
-                    <Send className="h-3.5 w-3.5" /> Post Reply
-                  </Button>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
       </Drawer>
 
       <ConfirmDialog
