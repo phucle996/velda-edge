@@ -135,13 +135,6 @@ export function ConnectionsPage() {
       <PageHeader
         title={t('pages.connections.title')}
         subtitle={t('pages.connections.subtitle')}
-        actions={
-          canWrite && (
-            <Button variant="primary" onClick={() => setTab('catalog')}>
-              <Plus className="w-3.5 h-3.5" /> {t('pages.connections.newBtn')}
-            </Button>
-          )
-        }
       />
 
       <TabBar<MainTab>
