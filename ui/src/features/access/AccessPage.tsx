@@ -72,7 +72,7 @@ const PERMISSION_GROUPS: PermissionGroupDef[] = [
 
 function hasSyncPermission(perms: string[] | undefined): boolean {
   if (!perms) return false;
-  return perms.includes('*') || perms.includes('releases:read') || perms.includes('release:read');
+  return perms.includes('*') || perms.includes('releases:read');
 }
 
 export function AccessPage() {

@@ -175,10 +175,6 @@ function loadSettings(): StoredSettings {
             : DEFAULT_SETTINGS.fontSize,
       };
     }
-    const legacyTheme = localStorage.getItem('velda-theme');
-    if (legacyTheme === 'light' || legacyTheme === 'dark') {
-      return { ...DEFAULT_SETTINGS, theme: legacyTheme };
-    }
   } catch {
   }
   return DEFAULT_SETTINGS;
