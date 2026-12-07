@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
-import { Code2, GitCommitHorizontal, Sliders } from 'lucide-react';
+import { Code2, Sliders } from 'lucide-react';
 import type { Listener } from '../../api/types';
-import { Button, Drawer, Field, Input, Select, Switch, TabBar } from '../../components/ui';
+import { Button, CommitButton, Drawer, Field, Input, Select, Switch, TabBar } from '../../components/ui';
 import { ProtocolConfigFields, SectionCard } from './ProtocolConfigFields';
 import { buildListenerPayload, type AppProto, type ListenerFormState } from './schema';
 
@@ -11,8 +11,6 @@ export function ListenerDrawer({
   form,
   saving,
   canCommit,
-  commitMessage,
-  onCommitMessageChange,
   onChange,
   onClose,
   onSave,
@@ -22,11 +20,9 @@ export function ListenerDrawer({
   form: ListenerFormState;
   saving: boolean;
   canCommit: boolean;
-  commitMessage: string;
-  onCommitMessageChange: (v: string) => void;
   onChange: (patch: Partial<ListenerFormState>) => void;
   onClose: () => void;
-  onSave: (payload: ReturnType<typeof buildListenerPayload>) => void;
+  onSave: (payload: ReturnType<typeof buildListenerPayload>, message: string) => void;
 }) {
   const [tab, setTab] = useState<'form' | 'preview'>('form');
   const payload = useMemo(() => buildListenerPayload(form), [form]);
@@ -39,26 +35,16 @@ export function ListenerDrawer({
       width="max-w-3xl"
       onClose={onClose}
       footer={
-        <div className="flex flex-wrap items-center justify-between gap-2 w-full">
-          {canCommit ? (
-            <Input
-              className="flex-1 min-w-[200px] text-xs"
-              value={commitMessage}
-              onChange={(e) => onCommitMessageChange(e.target.value)}
-              placeholder={`listeners: ${editing ? 'update' : 'add'} ${form.id.trim() || 'listener'}`}
-            />
-          ) : (
-            <div />
-          )}
-          <div className="flex items-center gap-2 shrink-0">
-            <Button onClick={onClose} disabled={saving}>
-              Cancel
-            </Button>
-            <Button variant="primary" onClick={() => onSave(payload)} disabled={saving}>
-              <GitCommitHorizontal className="w-3.5 h-3.5" />
-              {saving ? 'Committing…' : 'Commit'}
-            </Button>
-          </div>
+        <div className="flex items-center justify-end gap-2 w-full">
+          <Button onClick={onClose} disabled={saving}>
+            Cancel
+          </Button>
+          <CommitButton
+            canCommit={canCommit}
+            loading={saving}
+            defaultMessage={`listeners: ${editing ? 'update' : 'add'} ${form.id.trim() || 'listener'}`}
+            onCommit={(msg) => onSave(payload, msg)}
+          />
         </div>
       }
     >

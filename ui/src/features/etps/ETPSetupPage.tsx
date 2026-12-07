@@ -4,7 +4,6 @@ import { toast } from 'sonner';
 import {
   ArrowLeft,
   Code2,
-  GitCommitHorizontal,
   Layers,
   Plus,
   Shield,
@@ -18,6 +17,7 @@ import { JsonEditor } from '../../components/JsonEditor';
 import {
   Badge,
   Button,
+  CommitButton,
   ConfirmDialog,
   Field,
   Input,
@@ -235,11 +235,9 @@ export function ETPSetupPage() {
   const [id, setId] = useState('');
   const [kind, setKind] = useState(kindParam ?? 'redis');
   const [security, setSecurity] = useState<'plain' | 'tls' | 'mtls'>('plain');
-  const [enabled, setEnabled] = useState(true);
   const [settings, setSettings] = useState<Record<string, unknown>>({});
   const [pool, setPool] = useState<PoolFormState>({ ...DEFAULT_ETP_POOL });
   const [tls, setTls] = useState<TlsFormState>({ ...DEFAULT_TLS_FORM });
-  const [commitMessage, setCommitMessage] = useState('');
   const [rawJsonDraft, setRawJsonDraft] = useState('');
 
   const spec: EtpProviderSpec | undefined = useMemo(() => findEtpProvider(kind), [kind]);
@@ -259,11 +257,9 @@ export function ETPSetupPage() {
           setId(found.id);
           setKind(found.kind);
           setSecurity(found.security);
-          setEnabled(found.enabled);
           setSettings({ ...(found.settings ?? {}) });
           setPool(hydratePool(found.pool));
           setTls(hydrateTls(found.tls));
-          setCommitMessage(`etp: update ${found.id}`);
         })
         .catch((err) => {
           toast.error(err instanceof Error ? err.message : 'Failed to load ETP');
@@ -283,11 +279,9 @@ export function ETPSetupPage() {
     setId(`${foundSpec.kind.replace(/_/g, '-')}-main`);
     setKind(foundSpec.kind);
     setSecurity(foundSpec.defaultSecurity);
-    setEnabled(true);
     setSettings({ ...foundSpec.defaultSettings });
     setPool({ ...DEFAULT_ETP_POOL });
     setTls({ ...DEFAULT_TLS_FORM });
-    setCommitMessage('');
   }, [idParam, kindParam, navigate]);
 
   const compiledPayload = useMemo(() => {
@@ -303,9 +297,9 @@ export function ETPSetupPage() {
       },
       tls: buildTlsPayload(security, tls),
       settings: cleanedSettings,
-      enabled,
+      enabled: true,
     };
-  }, [id, kind, security, pool, tls, settings, enabled, spec]);
+  }, [id, kind, security, pool, tls, settings, spec]);
 
   // Sync Raw JSON editor whenever entering the JSON tab
   useEffect(() => {
@@ -321,7 +315,6 @@ export function ETPSetupPage() {
       if (parsed.security === 'plain' || parsed.security === 'tls' || parsed.security === 'mtls') {
         setSecurity(parsed.security);
       }
-      if (typeof parsed.enabled === 'boolean') setEnabled(parsed.enabled);
       if (parsed.pool && typeof parsed.pool === 'object') {
         setPool(hydratePool(parsed.pool as Record<string, unknown>));
       }
@@ -339,7 +332,7 @@ export function ETPSetupPage() {
     }
   };
 
-  const commit = async () => {
+  const commit = async (message: string) => {
     let body = compiledPayload;
     if (tab === 'json') {
       try {
@@ -348,6 +341,7 @@ export function ETPSetupPage() {
           ...parsed,
           id: editing ? editing.id : String(parsed.id ?? '').trim(),
           kind: editing ? editing.kind : String(parsed.kind ?? kind).trim(),
+          enabled: true,
         };
       } catch (err) {
         toast.error(err instanceof Error ? err.message : 'Invalid JSON payload');
@@ -371,7 +365,7 @@ export function ETPSetupPage() {
         await apiRequest('/api/v1/etps', { method: 'POST', body });
       }
       if (canCommit) {
-        const msg = commitMessage.trim() || `etp: ${editing ? 'update' : 'add'} ${body.id}`;
+        const msg = message.trim() || `etp: ${editing ? 'update' : 'add'} ${body.id}`;
         await apiRequest('/api/v1/changes/commits', {
           method: 'POST',
           body: { message: msg, mode: 'merge', payload: { etp: [body] } },
@@ -532,24 +526,18 @@ export function ETPSetupPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {canWrite && canCommit && (
-            <Input
-              className="w-56 text-xs"
-              value={commitMessage}
-              onChange={(e) => setCommitMessage(e.target.value)}
-              placeholder={`etp: ${editing ? 'update' : 'add'} ${id.trim() || spec.kind}`}
-            />
-          )}
           {editing && canWrite && (
             <Button variant="danger" onClick={() => setDeleteOpen(true)} disabled={saving}>
               <Trash2 className="w-3.5 h-3.5" /> Delete
             </Button>
           )}
           {canWrite && (
-            <Button variant="primary" onClick={() => void commit()} disabled={saving}>
-              <GitCommitHorizontal className="w-3.5 h-3.5" />
-              {saving ? 'Committing…' : 'Commit'}
-            </Button>
+            <CommitButton
+              canCommit={canCommit}
+              loading={saving}
+              defaultMessage={`etp: ${editing ? 'update' : 'add'} ${id.trim() || spec.kind}`}
+              onCommit={(msg) => void commit(msg)}
+            />
           )}
         </div>
       </div>
@@ -582,15 +570,6 @@ export function ETPSetupPage() {
               <Field label="Provider Kind" hint="fixed by provider">
                 <Input className="mono" value={spec.kind} disabled />
               </Field>
-              <div className="sm:col-span-2 flex items-center justify-between rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/70 dark:bg-[#141619] px-3 py-2.5">
-                <div>
-                  <div className="text-[12.5px] font-medium text-[#24292E] dark:text-[#F0F2F5]">Enabled</div>
-                  <div className="text-[11px] text-slate-500 dark:text-[#8E95A5]">
-                    Compile this transport into etp.bin for Data Plane plugins
-                  </div>
-                </div>
-                <Switch checked={enabled} onChange={setEnabled} disabled={!canWrite} />
-              </div>
             </div>
           </Panel>
 

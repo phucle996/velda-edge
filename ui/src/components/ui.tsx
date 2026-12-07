@@ -9,8 +9,8 @@ import {
   useState,
   type ButtonHTMLAttributes,
   type ChangeEvent,
+  type ComponentProps,
   type ComponentType,
-  type InputHTMLAttributes,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactElement,
   type ReactNode,
@@ -27,6 +27,8 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  GitCommitHorizontal,
+  MessageSquareText,
   X,
 } from 'lucide-react';
 
@@ -226,7 +228,7 @@ export function Badge({
   );
 }
 
-export function Input({ className = '', ...props }: InputHTMLAttributes<HTMLInputElement>) {
+export function Input({ className = '', ...props }: ComponentProps<'input'>) {
   const hasExplicitWidth = /\bw-/.test(className);
   return (
     <input
@@ -1253,5 +1255,215 @@ export function Table({
         </tbody>
       </table>
     </div>
+  );
+}
+
+export function CommitButton({
+  onCommit,
+  defaultMessage,
+  loading = false,
+  disabled = false,
+  canCommit = true,
+}: {
+  onCommit: (message: string) => void | Promise<void>;
+  defaultMessage: string;
+  loading?: boolean;
+  disabled?: boolean;
+  canCommit?: boolean;
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [msgModalOpen, setMsgModalOpen] = useState(false);
+  const [customMsg, setCustomMsg] = useState('');
+  const [menuPos, setMenuPos] = useState<{ top?: number; bottom?: number; right: number } | null>(
+    null,
+  );
+  const groupRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const positionMenu = useCallback(() => {
+    const el = groupRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom - 12;
+    const openUp = spaceBelow < 140 && rect.top > 140;
+    const right = Math.max(8, window.innerWidth - rect.right);
+    setMenuPos(
+      openUp ? { bottom: window.innerHeight - rect.top + 4, right } : { top: rect.bottom + 4, right },
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    positionMenu();
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (groupRef.current?.contains(t) || menuRef.current?.contains(t)) return;
+      setMenuOpen(false);
+    };
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', positionMenu);
+    window.addEventListener('scroll', positionMenu, true);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', positionMenu);
+      window.removeEventListener('scroll', positionMenu, true);
+    };
+  }, [menuOpen, positionMenu]);
+
+  useEffect(() => {
+    if (msgModalOpen) {
+      const t = window.setTimeout(() => {
+        inputRef.current?.focus();
+        inputRef.current?.select();
+      }, 20);
+      return () => window.clearTimeout(t);
+    }
+  }, [msgModalOpen]);
+
+  const isDisabled = disabled || loading;
+
+  if (!canCommit) {
+    return (
+      <Button variant="primary" onClick={() => void onCommit(defaultMessage)} disabled={isDisabled}>
+        <GitCommitHorizontal className="w-3.5 h-3.5" />
+        {loading ? 'Saving…' : 'Save to Draft'}
+      </Button>
+    );
+  }
+
+  const submitCustom = () => {
+    const msg = customMsg.trim() || defaultMessage;
+    setMsgModalOpen(false);
+    void onCommit(msg);
+  };
+
+  return (
+    <>
+      <div
+        ref={groupRef}
+        className="inline-flex items-stretch rounded-md shadow-xs bg-[#3871DC] hover:bg-[#2F63C7] dark:bg-[#5794F2] dark:hover:bg-[#4B87E8] text-white"
+      >
+        <button
+          type="button"
+          disabled={isDisabled}
+          onClick={() => {
+            setMenuOpen(false);
+            void onCommit(defaultMessage);
+          }}
+          className="inline-flex items-center gap-1.5 rounded-l-md px-3 py-1.5 text-[12.5px] font-medium transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed hover:bg-black/10"
+        >
+          <GitCommitHorizontal className="w-3.5 h-3.5" />
+          {loading ? 'Committing…' : 'Commit'}
+        </button>
+        <span className="w-px my-1 bg-white/25" />
+        <button
+          type="button"
+          disabled={isDisabled}
+          aria-label="Commit options"
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen((o) => !o)}
+          className="inline-flex items-center justify-center rounded-r-md px-2 py-1.5 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed hover:bg-black/10"
+        >
+          <ChevronDown
+            className={cn('w-3.5 h-3.5 transition-transform duration-150', menuOpen && 'rotate-180')}
+          />
+        </button>
+      </div>
+
+      {menuOpen &&
+        menuPos &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="menu"
+            style={{
+              position: 'fixed',
+              top: menuPos.top,
+              bottom: menuPos.bottom,
+              right: menuPos.right,
+              zIndex: 95,
+            }}
+            className="w-64 rounded-lg border border-[#DCE1E7] dark:border-[#30363D] bg-white dark:bg-[#181B1F] p-1 shadow-xl shadow-black/15 dark:shadow-black/60"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenuOpen(false);
+                void onCommit(defaultMessage);
+              }}
+              className="w-full flex items-start gap-2 rounded-md px-2.5 py-2 text-left transition-colors cursor-pointer text-[#24292E] dark:text-[#E6E9F0] hover:bg-slate-100 dark:hover:bg-[#22252B]"
+            >
+              <GitCommitHorizontal className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[#3871DC] dark:text-[#5794F2]" />
+              <span className="min-w-0 flex-1">
+                <span className="block text-[12.5px] font-medium leading-snug">Commit</span>
+                <span className="block text-[11px] mono text-slate-500 dark:text-[#8E95A5] truncate mt-0.5">
+                  {defaultMessage}
+                </span>
+              </span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenuOpen(false);
+                setCustomMsg(defaultMessage);
+                setMsgModalOpen(true);
+              }}
+              className="w-full flex items-start gap-2 rounded-md px-2.5 py-2 text-left transition-colors cursor-pointer text-[#24292E] dark:text-[#E6E9F0] hover:bg-slate-100 dark:hover:bg-[#22252B]"
+            >
+              <MessageSquareText className="w-3.5 h-3.5 mt-0.5 shrink-0 text-slate-500 dark:text-[#8E95A5]" />
+              <span className="min-w-0 flex-1">
+                <span className="block text-[12.5px] font-medium leading-snug">
+                  Commit with message…
+                </span>
+                <span className="block text-[11px] text-slate-500 dark:text-[#8E95A5] mt-0.5">
+                  Write a custom commit message
+                </span>
+              </span>
+            </button>
+          </div>,
+          document.body,
+        )}
+
+      <Modal
+        open={msgModalOpen}
+        title="Commit with message"
+        subtitle="Describe what changed in this configuration commit"
+        onClose={() => setMsgModalOpen(false)}
+        width="max-w-md"
+      >
+        <div className="space-y-4">
+          <Field label="Commit Message" hint="leave blank to use auto-generated message">
+            <Input
+              ref={inputRef}
+              value={customMsg}
+              onChange={(e) => setCustomMsg(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  submitCustom();
+                }
+              }}
+              placeholder={defaultMessage}
+            />
+          </Field>
+          <div className="flex justify-end gap-2">
+            <Button onClick={() => setMsgModalOpen(false)}>Cancel</Button>
+            <Button variant="primary" onClick={submitCustom} disabled={isDisabled}>
+              <GitCommitHorizontal className="w-3.5 h-3.5" />
+              Commit
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    </>
   );
 }

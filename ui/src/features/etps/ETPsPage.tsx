@@ -4,7 +4,6 @@ import { toast } from 'sonner';
 import {
   ArrowRight,
   Code2,
-  GitCommitHorizontal,
   Layers,
   Pencil,
   Plug,
@@ -19,6 +18,7 @@ import { JsonEditor } from '../../components/JsonEditor';
 import {
   Badge,
   Button,
+  CommitButton,
   ConfirmDialog,
   EmptyState,
   Field,
@@ -78,7 +78,6 @@ export function ETPsPage() {
   const [jsonModalOpen, setJsonModalOpen] = useState(false);
   const [jsonTemplateKind, setJsonTemplateKind] = useState('redis');
   const [rawJson, setRawJson] = useState(() => buildJsonTemplate('redis'));
-  const [jsonCommitMsg, setJsonCommitMsg] = useState('');
   const [jsonSaving, setJsonSaving] = useState(false);
 
   const load = async () => {
@@ -107,7 +106,7 @@ export function ETPsPage() {
     }
   };
 
-  const commitFromJson = async () => {
+  const commitFromJson = async (message: string) => {
     let parsed: Record<string, unknown>;
     try {
       parsed = JSON.parse(rawJson) as Record<string, unknown>;
@@ -135,7 +134,7 @@ export function ETPsPage() {
         await apiRequest('/api/v1/etps', { method: 'POST', body: parsed });
       }
       if (canCommit) {
-        const msg = jsonCommitMsg.trim() || `etp: ${existing ? 'update' : 'add'} ${id} (json)`;
+        const msg = message.trim() || `etp: ${existing ? 'update' : 'add'} ${id}`;
         await apiRequest('/api/v1/changes/commits', {
           method: 'POST',
           body: { message: msg, mode: 'merge', payload: { etp: [parsed] } },
@@ -145,7 +144,6 @@ export function ETPsPage() {
         toast.success(`Saved ETP ${id} from JSON`);
       }
       setJsonModalOpen(false);
-      setJsonCommitMsg('');
       window.dispatchEvent(new Event('velda:draft-changed'));
       await load();
     } catch (err) {
@@ -203,7 +201,6 @@ export function ETPsPage() {
               variant="secondary"
               onClick={() => {
                 setRawJson(buildJsonTemplate(jsonTemplateKind));
-                setJsonCommitMsg('');
                 setJsonModalOpen(true);
               }}
             >
@@ -470,24 +467,16 @@ export function ETPsPage() {
 
           <JsonEditor label="ETP JSON Payload" value={rawJson} onChange={setRawJson} rows={16} />
 
-          {canCommit && (
-            <Field label="Commit Message" hint="optional — auto-generated if left blank">
-              <Input
-                value={jsonCommitMsg}
-                onChange={(e) => setJsonCommitMsg(e.target.value)}
-                placeholder="etp: add transport from JSON"
-              />
-            </Field>
-          )}
-
           <div className="flex justify-end gap-2 pt-2">
             <Button onClick={() => setJsonModalOpen(false)} disabled={jsonSaving}>
               Cancel
             </Button>
-            <Button variant="primary" onClick={() => void commitFromJson()} disabled={jsonSaving}>
-              <GitCommitHorizontal className="w-3.5 h-3.5" />
-              {jsonSaving ? 'Committing…' : 'Commit'}
-            </Button>
+            <CommitButton
+              canCommit={canCommit}
+              loading={jsonSaving}
+              defaultMessage={`etp: add ${jsonTemplateKind.replace(/_/g, '-')}-main`}
+              onCommit={(msg) => void commitFromJson(msg)}
+            />
           </div>
         </div>
       </Modal>

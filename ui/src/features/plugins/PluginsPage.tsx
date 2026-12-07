@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { GitCommitHorizontal, Plus, Pencil, Trash2 } from 'lucide-react';
+import { Plus, Pencil, Trash2 } from 'lucide-react';
 import { apiRequest, formatRelativeTime } from '../../api/client';
 import type { ListResponse, Plugin, PluginCatalogEntry } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
@@ -8,6 +8,7 @@ import { JsonEditor } from '../../components/JsonEditor';
 import {
   Badge,
   Button,
+  CommitButton,
   ConfirmDialog,
   EmptyState,
   Field,
@@ -37,7 +38,6 @@ export function PluginsPage() {
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Plugin | null>(null);
-  const [commitMessage, setCommitMessage] = useState('');
   const [saving, setSaving] = useState(false);
   const [id, setId] = useState('');
   const [kind, setKind] = useState('');
@@ -90,7 +90,7 @@ export function PluginsPage() {
     }
   };
 
-  const save = async () => {
+  const save = async (message: string) => {
     try {
       const body = {
         id: id.trim(),
@@ -110,7 +110,7 @@ export function PluginsPage() {
         await apiRequest('/api/v1/plugins', { method: 'POST', body });
       }
       if (canCommit) {
-        const msg = commitMessage.trim() || `plugins: ${editing ? 'update' : 'add'} ${targetId}`;
+        const msg = message.trim() || `plugins: ${editing ? 'update' : 'add'} ${targetId}`;
         await apiRequest('/api/v1/changes/commits', {
           method: 'POST',
           body: { message: msg, mode: 'merge', payload: { plugins: [body] } },
@@ -120,7 +120,6 @@ export function PluginsPage() {
         toast.success(`${editing ? 'Updated' : 'Created'} draft plugin ${targetId}`);
       }
       setModalOpen(false);
-      setCommitMessage('');
       window.dispatchEvent(new Event('velda:draft-changed'));
       await load();
     } catch (err) {
@@ -292,24 +291,16 @@ export function PluginsPage() {
             <span>Enabled</span>
           </label>
 
-          {canCommit && (
-            <Field label="Commit Message" hint="optional — auto-generated if left blank">
-              <Input
-                value={commitMessage}
-                onChange={(e) => setCommitMessage(e.target.value)}
-                placeholder={`plugins: ${editing ? 'update' : 'add'} ${id.trim() || 'api-rate-limit'}`}
-              />
-            </Field>
-          )}
-
           <div className="flex justify-end gap-2 pt-2">
             <Button onClick={() => setModalOpen(false)} disabled={saving}>
               Cancel
             </Button>
-            <Button variant="primary" onClick={() => void save()} disabled={saving}>
-              <GitCommitHorizontal className="w-3.5 h-3.5" />
-              {saving ? 'Committing…' : 'Commit'}
-            </Button>
+            <CommitButton
+              canCommit={canCommit}
+              loading={saving}
+              defaultMessage={`plugins: ${editing ? 'update' : 'add'} ${id.trim() || 'api-rate-limit'}`}
+              onCommit={(msg) => void save(msg)}
+            />
           </div>
         </div>
       </Modal>

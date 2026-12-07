@@ -35,7 +35,6 @@ export function ListenersPage() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editing, setEditing] = useState<Listener | null>(null);
   const [form, setForm] = useState<ListenerFormState>(createDefaultListenerForm);
-  const [commitMessage, setCommitMessage] = useState('');
   const [saving, setSaving] = useState(false);
 
   const load = async () => {
@@ -54,18 +53,16 @@ export function ListenersPage() {
   const openCreate = () => {
     setEditing(null);
     setForm(createDefaultListenerForm());
-    setCommitMessage('');
     setDrawerOpen(true);
   };
 
   const openEdit = (item: Listener) => {
     setEditing(item);
     setForm(hydrateListenerForm(item));
-    setCommitMessage(`listeners: update ${item.id}`);
     setDrawerOpen(true);
   };
 
-  const save = async (payload: ReturnType<typeof buildListenerPayload>) => {
+  const save = async (payload: ReturnType<typeof buildListenerPayload>, message: string) => {
     setSaving(true);
     try {
       const targetId = editing ? editing.id : payload.id || 'listener';
@@ -79,7 +76,7 @@ export function ListenersPage() {
         await apiRequest('/api/v1/listeners', { method: 'POST', body: payload });
       }
       if (canCommit) {
-        const msg = commitMessage.trim() || `listeners: ${editing ? 'update' : 'add'} ${targetId}`;
+        const msg = message.trim() || `listeners: ${editing ? 'update' : 'add'} ${targetId}`;
         await apiRequest('/api/v1/changes/commits', {
           method: 'POST',
           body: { message: msg, mode: 'merge', payload: { listeners: [payload] } },
@@ -248,11 +245,9 @@ export function ListenersPage() {
         form={form}
         saving={saving}
         canCommit={canCommit}
-        commitMessage={commitMessage}
-        onCommitMessageChange={setCommitMessage}
         onChange={(patch) => setForm((prev) => ({ ...prev, ...patch }))}
         onClose={() => setDrawerOpen(false)}
-        onSave={(payload) => void save(payload)}
+        onSave={(payload, msg) => void save(payload, msg)}
       />
 
       <ConfirmDialog

@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { GitCommitHorizontal, Plus, Pencil, Trash2 } from 'lucide-react';
+import { Plus, Pencil, Trash2 } from 'lucide-react';
 import { apiRequest, formatRelativeTime } from '../../api/client';
 import type { ListResponse, TLSProfile } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import {
   Badge,
   Button,
+  CommitButton,
   ConfirmDialog,
   EmptyState,
   Field,
@@ -51,7 +52,6 @@ export function TLSPage() {
   const [clientCaPem, setClientCaPem] = useState('');
   const [versions, setVersions] = useState<string[]>(['tls1.3', 'tls1.2']);
   const [alpn, setAlpn] = useState<string[]>(['h2', 'http/1.1']);
-  const [commitMessage, setCommitMessage] = useState('');
 
   const load = async () => {
     try {
@@ -75,7 +75,6 @@ export function TLSPage() {
     setClientCaPem('');
     setVersions(['tls1.3', 'tls1.2']);
     setAlpn(['h2', 'http/1.1']);
-    setCommitMessage('');
     setModalOpen(true);
   };
 
@@ -88,7 +87,6 @@ export function TLSPage() {
     setClientCaPem(item.client_ca_pem ?? '');
     setVersions(item.versions?.length ? item.versions : ['tls1.3']);
     setAlpn(item.alpn?.length ? item.alpn : ['h2', 'http/1.1']);
-    setCommitMessage(`tls: update ${item.id}`);
     setModalOpen(true);
   };
 
@@ -98,7 +96,7 @@ export function TLSPage() {
       .map((s) => s.trim())
       .filter(Boolean);
 
-  const commit = async () => {
+  const commit = async (message: string) => {
     const profileId = id.trim();
     if (!profileId) {
       toast.error('Profile ID is required');
@@ -133,7 +131,7 @@ export function TLSPage() {
         : await apiRequest<TLSProfile>('/api/v1/tls', { method: 'POST', body });
 
       if (canCommit) {
-        const msg = commitMessage.trim() || `tls: ${editing ? 'update' : 'add'} ${saved.id}`;
+        const msg = message.trim() || `tls: ${editing ? 'update' : 'add'} ${saved.id}`;
         await apiRequest('/api/v1/changes/commits', {
           method: 'POST',
           body: {
@@ -340,22 +338,14 @@ export function TLSPage() {
             />
           </Field>
 
-          {canCommit && (
-            <Field label="Commit Message" hint="optional — auto-generated if left blank">
-              <Input
-                value={commitMessage}
-                onChange={(e) => setCommitMessage(e.target.value)}
-                placeholder={`tls: ${editing ? 'update' : 'add'} ${id.trim() || 'edge-wildcard'}`}
-              />
-            </Field>
-          )}
-
           <div className="flex justify-end gap-2 pt-2">
             <Button onClick={() => setModalOpen(false)}>Cancel</Button>
-            <Button variant="primary" onClick={() => void commit()} disabled={saving}>
-              <GitCommitHorizontal className="w-3.5 h-3.5" />
-              {saving ? 'Committing…' : 'Commit'}
-            </Button>
+            <CommitButton
+              canCommit={canCommit}
+              loading={saving}
+              defaultMessage={`tls: ${editing ? 'update' : 'add'} ${id.trim() || 'edge-wildcard'}`}
+              onCommit={(msg) => void commit(msg)}
+            />
           </div>
         </div>
       </Modal>

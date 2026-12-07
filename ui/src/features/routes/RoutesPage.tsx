@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { Code2, GitCommitHorizontal, Plus, Pencil, Sliders, Trash2 } from 'lucide-react';
+import { Code2, Plus, Pencil, Sliders, Trash2 } from 'lucide-react';
 import { apiRequest, formatRelativeTime } from '../../api/client';
 import type { Listener, ListResponse, Plugin, Route, Upstream } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import {
   Badge,
   Button,
+  CommitButton,
   ConfirmDialog,
   Drawer,
   EmptyState,
@@ -59,7 +60,6 @@ export function RoutesPage() {
   const canWrite = can('routes:write');
   const canCommit = can('changes:commit');
   const [items, setItems] = useState<Route[]>([]);
-  const [commitMessage, setCommitMessage] = useState('');
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<SortState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Route | null>(null);
@@ -215,7 +215,7 @@ export function RoutesPage() {
     enabled,
   ]);
 
-  const save = async () => {
+  const save = async (message: string) => {
     setSaving(true);
     try {
       const targetId = editing ? editing.id : payload.id || 'route';
@@ -229,7 +229,7 @@ export function RoutesPage() {
         await apiRequest('/api/v1/routes', { method: 'POST', body: payload });
       }
       if (canCommit) {
-        const msg = commitMessage.trim() || `routes: ${editing ? 'update' : 'add'} ${targetId}`;
+        const msg = message.trim() || `routes: ${editing ? 'update' : 'add'} ${targetId}`;
         await apiRequest('/api/v1/changes/commits', {
           method: 'POST',
           body: { message: msg, mode: 'merge', payload: { routes: [payload] } },
@@ -239,7 +239,6 @@ export function RoutesPage() {
         toast.success(`${editing ? 'Updated' : 'Created'} draft route ${targetId}`);
       }
       setDrawerOpen(false);
-      setCommitMessage('');
       window.dispatchEvent(new Event('velda:draft-changed'));
       await load();
     } catch (err) {
@@ -403,26 +402,16 @@ export function RoutesPage() {
         width="max-w-3xl"
         onClose={() => setDrawerOpen(false)}
         footer={
-          <div className="flex flex-wrap items-center justify-between gap-2 w-full">
-            {canCommit ? (
-              <Input
-                className="flex-1 min-w-[200px] text-xs"
-                value={commitMessage}
-                onChange={(e) => setCommitMessage(e.target.value)}
-                placeholder={`routes: ${editing ? 'update' : 'add'} ${id.trim() || 'route'}`}
-              />
-            ) : (
-              <div />
-            )}
-            <div className="flex items-center gap-2 shrink-0">
-              <Button onClick={() => setDrawerOpen(false)} disabled={saving}>
-                Cancel
-              </Button>
-              <Button variant="primary" onClick={() => void save()} disabled={saving}>
-                <GitCommitHorizontal className="w-3.5 h-3.5" />
-                {saving ? 'Committing…' : 'Commit'}
-              </Button>
-            </div>
+          <div className="flex items-center justify-end gap-2 w-full">
+            <Button onClick={() => setDrawerOpen(false)} disabled={saving}>
+              Cancel
+            </Button>
+            <CommitButton
+              canCommit={canCommit}
+              loading={saving}
+              defaultMessage={`routes: ${editing ? 'update' : 'add'} ${id.trim() || 'route'}`}
+              onCommit={(msg) => void save(msg)}
+            />
           </div>
         }
       >
