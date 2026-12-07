@@ -44,6 +44,7 @@ pub(crate) async fn serve_h1(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
@@ -86,6 +87,7 @@ pub(crate) async fn serve_h1(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 bytes_rx,
                 responder.last_bytes_tx,
                 None,
@@ -124,6 +126,7 @@ pub(crate) async fn serve_h1(
         );
         let _ = responder.send_response(&err_resp);
         return PipeOutcome::http(
+            responder.last_status,
             bytes_rx,
             responder.last_bytes_tx,
             upstream_addr,
@@ -150,6 +153,7 @@ pub(crate) async fn serve_h1(
                 );
                 let _ = responder.send_response(&err_resp);
                 return PipeOutcome::http(
+                    responder.last_status,
                     bytes_rx,
                     responder.last_bytes_tx,
                     upstream_addr,
@@ -190,6 +194,7 @@ pub(crate) async fn serve_h1(
                 "Failed to initiate downstream HTTP/2 streaming response"
             );
             return PipeOutcome::http(
+                responder.last_status,
                 bytes_rx,
                 responder.last_bytes_tx,
                 upstream_addr,
@@ -259,6 +264,7 @@ pub(crate) async fn serve_h1(
 
     let _ = stream_sender.finish();
     PipeOutcome::http(
+        responder.last_status,
         bytes_rx,
         stream_sender.bytes_sent,
         upstream_addr,
@@ -389,6 +395,7 @@ pub(crate) async fn serve_h2(
             meta.inject_response_headers(&mut err_resp.headers);
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
@@ -417,6 +424,7 @@ pub(crate) async fn serve_h2(
             meta.inject_response_headers(&mut err_resp.headers);
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 bytes_rx,
                 responder.last_bytes_tx,
                 None,
@@ -482,7 +490,13 @@ pub(crate) async fn serve_h2(
             velda_core::InternalStatus::UpstreamError
         }
     };
-    PipeOutcome::http(bytes_rx, responder.last_bytes_tx, upstream_addr, completion)
+    PipeOutcome::http(
+        responder.last_status,
+        bytes_rx,
+        responder.last_bytes_tx,
+        upstream_addr,
+        completion,
+    )
 }
 
 pub(crate) async fn serve_h3(
@@ -507,6 +521,7 @@ pub(crate) async fn serve_h3(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
@@ -544,6 +559,7 @@ pub(crate) async fn serve_h3(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 bytes_rx,
                 responder.last_bytes_tx,
                 None,
@@ -583,6 +599,7 @@ pub(crate) async fn serve_h3(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 bytes_rx,
                 responder.last_bytes_tx,
                 upstream_addr,
@@ -623,6 +640,7 @@ pub(crate) async fn serve_h3(
         );
         let _ = responder.send_response(&resp);
         return PipeOutcome::http(
+            responder.last_status,
             bytes_rx,
             responder.last_bytes_tx,
             upstream_addr,
@@ -635,6 +653,7 @@ pub(crate) async fn serve_h3(
         Err(e) => {
             tracing::debug!(error = %e, "Failed to initiate downstream HTTP/2 streaming response");
             return PipeOutcome::http(
+                responder.last_status,
                 bytes_rx,
                 responder.last_bytes_tx,
                 upstream_addr,
@@ -649,6 +668,7 @@ pub(crate) async fn serve_h3(
                 if let Err(e) = stream_sender.send_chunk(chunk).await {
                     tracing::debug!(error = %e, "Downstream HTTP/2 client disconnected");
                     return PipeOutcome::http(
+                        responder.last_status,
                         bytes_rx,
                         stream_sender.bytes_sent,
                         upstream_addr,
@@ -660,6 +680,7 @@ pub(crate) async fn serve_h3(
                 tracing::debug!(error = %e, "Error reading upstream HTTP/3 chunk");
                 responder.send_reset(velda_http2::proto::frame::H2ErrorCode::INTERNAL_ERROR);
                 return PipeOutcome::http(
+                    responder.last_status,
                     bytes_rx,
                     stream_sender.bytes_sent,
                     upstream_addr,
@@ -671,6 +692,7 @@ pub(crate) async fn serve_h3(
 
     let _ = stream_sender.finish();
     PipeOutcome::http(
+        responder.last_status,
         bytes_rx,
         stream_sender.bytes_sent,
         upstream_addr,

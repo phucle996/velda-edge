@@ -41,6 +41,7 @@ const SKELETON_INFO: &[u8] = b"\x10\x09\x1a\x04INFO\x2a\x11\x0a\x0fHTTP access l
 const SKELETON_WARN: &[u8] = b"\x10\x0d\x1a\x04WARN\x2a\x11\x0a\x0fHTTP access log\x32\x30\x0a\x0arequest_id\x12\x22\x0a\x20";
 const SKELETON_ERROR: &[u8] = b"\x10\x11\x1a\x05ERROR\x2a\x11\x0a\x0fHTTP access log\x32\x30\x0a\x0arequest_id\x12\x22\x0a\x20";
 
+const PRE_STATUS_CODE: &[u8] = b"\x32\x00\x0a\x0bstatus_code\x12\x00\x18";
 const PRE_DURATION_NS: &[u8] = b"\x32\x00\x0a\x0bduration_ns\x12\x00\x18";
 const PRE_RESP_BODY_SIZE: &[u8] = b"\x32\x00\x0a\x17http.response.body.size\x12\x00\x18";
 const PRE_REQ_BODY_SIZE: &[u8] = b"\x32\x00\x0a\x16http.request.body.size\x12\x00\x18";
@@ -240,12 +241,10 @@ impl OtlpProtoWireEnvelope {
                 p = p.add(18);
             }
 
-            let skeleton = if internal_status.is_server_error() {
-                SKELETON_ERROR
-            } else if internal_status.is_aborted() {
-                SKELETON_WARN
-            } else {
-                SKELETON_INFO
+            let skeleton = match rec.log_level_str() {
+                "error" => SKELETON_ERROR,
+                "warn" => SKELETON_WARN,
+                _ => SKELETON_INFO,
             };
             core::ptr::copy_nonoverlapping(skeleton.as_ptr(), p, skeleton.len());
             p = p.add(skeleton.len());
@@ -268,6 +267,8 @@ impl OtlpProtoWireEnvelope {
             p = stamp_str_attribute(p, b"\x0a\x13http.request.method", rec.method.as_bytes());
 
             p = stamp_str_attribute(p, b"\x0a\x03url", rec.url().as_bytes());
+
+            p = stamp_int_attribute(p, PRE_STATUS_CODE, rec.status_code as u64);
 
             p = stamp_str_attribute(
                 p,
@@ -375,6 +376,7 @@ mod tests {
         info.bytes_tx = 200;
         info.route_id = 1;
         info.pipe = PipeKind::BufferedH1H1;
+        info.status_code = 200;
         info.internal_status = InternalStatus::Completed;
         info.method = HttpMethod::Get;
         info.ua_family = fam;
@@ -428,7 +430,7 @@ mod tests {
             (recs[2].severity_number, recs[2].severity_text.as_str()),
             (17, "ERROR")
         );
-        assert_eq!(recs[0].attributes.len(), 14);
+        assert_eq!(recs[0].attributes.len(), 15);
         assert_eq!(recs[0].time_unix_nano, 1_710_000_000_000_000_000);
     }
 }

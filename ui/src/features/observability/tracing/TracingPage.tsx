@@ -92,17 +92,17 @@ const RANGES = [
 
 const TEMPO_PRESETS = [
   { label: 'All Edge Traces', q: '{ resource.service.name="velda-edge" }' },
-  { label: '5xx Server Errors', q: '{ resource.service.name="velda-edge" && span.http.status_code >= 500 }' },
-  { label: '429 Rate Limited', q: '{ resource.service.name="velda-edge" && span.http.status_code = 429 }' },
+  { label: '5xx Server Errors', q: '{ resource.service.name="velda-edge" && span.status_code >= 500 }' },
+  { label: '429 Rate Limited', q: '{ resource.service.name="velda-edge" && span.status_code = 429 }' },
+  { label: 'Error Spans', q: '{ resource.service.name="velda-edge" && status = error }' },
   { label: 'Slow (> 10ms)', q: '{ resource.service.name="velda-edge" && duration > 10ms }' },
-  { label: 'Upstream Proxy', q: '{ resource.service.name="velda-edge" && name="upstream.proxy" }' },
   { label: 'Plugin Pipeline', q: '{ resource.service.name="velda-edge" && name=~"plugin\\..*" }' },
 ];
 
 const JAEGER_PRESETS = [
   { label: 'All Edge Traces', q: 'service=velda-edge' },
-  { label: '5xx Server Errors', q: 'service=velda-edge http.status_code=500' },
-  { label: '429 Rate Limited', q: 'service=velda-edge http.status_code=429' },
+  { label: '5xx Server Errors', q: 'service=velda-edge status_code=500' },
+  { label: '429 Rate Limited', q: 'service=velda-edge status_code=429' },
   { label: 'Upstream Proxy', q: 'service=velda-edge operation=upstream.proxy' },
 ];
 
@@ -161,7 +161,7 @@ function parseTempoTrace(raw: { batches?: OtlpBatch[]; resourceSpans?: OtlpBatch
         const attrs = attrMap(sp.attributes);
         const startNs = Number(sp.startTimeUnixNano || 0);
         const endNs = Number(sp.endTimeUnixNano || startNs);
-        const statusNum = Number(attrs['http.status_code'] || 0);
+        const statusNum = Number(attrs['status_code'] || attrs['http.status_code'] || 0);
         const isError =
           sp.status?.code === 'STATUS_CODE_ERROR' || sp.status?.code === 2 || statusNum >= 500;
         flat.push({
@@ -585,7 +585,7 @@ export function TracingPage() {
                   size="sm"
                   variant="primary"
                   onClick={() => {
-                    const q = `{service="velda-edge"} |= "${activeTraceId}"`;
+                    const q = `{service_name="velda-edge"} |= "${activeTraceId}"`;
                     setActiveTraceId(null);
                     navigate(`/obs/logs?q=${encodeURIComponent(q)}`);
                   }}

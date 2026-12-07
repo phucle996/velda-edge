@@ -21,6 +21,7 @@ const JSON_METHOD: &[u8] = b"\",\"method\":\"";
 const JSON_URL: &[u8] = b"\",\"url\":\"";
 const JSON_BYTES_RX: &[u8] = b"\",\"bytes_rx\":";
 const JSON_BYTES_TX: &[u8] = b",\"bytes_tx\":";
+const JSON_STATUS_CODE: &[u8] = b",\"status_code\":";
 const JSON_INTERNAL_STATUS: &[u8] = b",\"internal_status\":\"";
 const JSON_UA_FAMILY: &[u8] = b"\",\"user_agent_family\":\"";
 const JSON_UA_OS: &[u8] = b"\",\"user_agent_os\":\"";
@@ -175,6 +176,14 @@ pub(super) fn format_bulk_ndjson(
                 ptr = ptr.add(fast_write_u64_ptr(ptr, rec.bytes_tx as u64));
 
                 core::ptr::copy_nonoverlapping(
+                    JSON_STATUS_CODE.as_ptr(),
+                    ptr,
+                    JSON_STATUS_CODE.len(),
+                );
+                ptr = ptr.add(JSON_STATUS_CODE.len());
+                ptr = ptr.add(fast_write_u16_ptr(ptr, rec.status_code));
+
+                core::ptr::copy_nonoverlapping(
                     JSON_INTERNAL_STATUS.as_ptr(),
                     ptr,
                     JSON_INTERNAL_STATUS.len(),
@@ -225,6 +234,7 @@ mod tests {
         rec.route_id = 7;
         rec.pipe = PipeKind::BufferedH1H1;
         rec.method = HttpMethod::Get;
+        rec.status_code = 200;
         rec.internal_status = InternalStatus::Completed;
         rec.ua_family = UaFamily::Curl;
         rec.ua_os = UaOs::Linux;
@@ -246,8 +256,8 @@ mod tests {
         assert_eq!(doc["@timestamp"], 1_732_011_000_123u64);
         assert_eq!(doc["request_id"], "42");
         assert!(doc.get("internal_code").is_none());
+        assert_eq!(doc["status_code"], 200);
         assert_eq!(doc["internal_status"], "completed");
-        assert!(doc.get("status_code").is_none());
         assert!(doc.get("grpc_status").is_none());
         assert_eq!(doc["peer_ip"], "192.168.1.10");
         assert_eq!(doc["url"], "/v1/items?a=\"1\"");

@@ -62,6 +62,7 @@ pub(crate) async fn serve_h1(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
@@ -127,6 +128,7 @@ pub(crate) async fn serve_h1(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
@@ -306,7 +308,13 @@ pub(crate) async fn serve_h1(
             velda_core::InternalStatus::UpstreamError
         }
     };
-    PipeOutcome::http(bytes_rx, responder.last_bytes_tx, upstream_addr, completion)
+    PipeOutcome::http(
+        responder.last_status,
+        bytes_rx,
+        responder.last_bytes_tx,
+        upstream_addr,
+        completion,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -342,6 +350,7 @@ pub(crate) async fn serve_h2(
                 let _ = responder.send_response(&err_resp);
             }
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
@@ -525,7 +534,13 @@ pub(crate) async fn serve_h2(
             (0, velda_core::InternalStatus::UpstreamError)
         }
     };
-    PipeOutcome::http(bytes_rx, responder.last_bytes_tx, upstream_addr, completion)
+    PipeOutcome::http(
+        responder.last_status,
+        bytes_rx,
+        responder.last_bytes_tx,
+        upstream_addr,
+        completion,
+    )
 }
 
 pub(crate) async fn serve_h3(
@@ -557,6 +572,7 @@ pub(crate) async fn serve_h3(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
@@ -582,6 +598,7 @@ pub(crate) async fn serve_h3(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 upstream_addr,
@@ -618,6 +635,7 @@ pub(crate) async fn serve_h3(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 upstream_addr,
@@ -648,7 +666,9 @@ pub(crate) async fn serve_h3(
                                     b"502 Bad Gateway: upstream stream disconnected\n".to_vec(),
                                 );
                                 let _ = responder.send_response(&err_resp);
-                                return PipeOutcome::http(receiver.bytes_received as u64,
+                                return PipeOutcome::http(
+                                    responder.last_status,
+                                    receiver.bytes_received as u64,
                                     responder.last_bytes_tx,
                                     upstream_addr,
                                     velda_core::InternalStatus::UpstreamError,
@@ -661,7 +681,9 @@ pub(crate) async fn serve_h3(
                         }
                         Ok(None) => break 'upload,
                         Err(_) => {
-                            return PipeOutcome::http(receiver.bytes_received as u64,
+                            return PipeOutcome::http(
+                                responder.last_status,
+                                receiver.bytes_received as u64,
                                 responder.last_bytes_tx,
                                 upstream_addr,
                                 velda_core::InternalStatus::ClientCanceled,
@@ -687,6 +709,7 @@ pub(crate) async fn serve_h3(
                 );
                 let _ = responder.send_response(&err_resp);
                 return PipeOutcome::http(
+                    responder.last_status,
                     receiver.bytes_received as u64,
                     responder.last_bytes_tx,
                     upstream_addr,
@@ -700,6 +723,7 @@ pub(crate) async fn serve_h3(
                 );
                 let _ = responder.send_response(&err_resp);
                 return PipeOutcome::http(
+                    responder.last_status,
                     receiver.bytes_received as u64,
                     responder.last_bytes_tx,
                     upstream_addr,
@@ -717,6 +741,7 @@ pub(crate) async fn serve_h3(
                 );
                 let _ = responder.send_response(&err_resp);
                 return PipeOutcome::http(
+                    responder.last_status,
                     receiver.bytes_received as u64,
                     responder.last_bytes_tx,
                     upstream_addr,
@@ -730,6 +755,7 @@ pub(crate) async fn serve_h3(
                 );
                 let _ = responder.send_response(&err_resp);
                 return PipeOutcome::http(
+                    responder.last_status,
                     receiver.bytes_received as u64,
                     responder.last_bytes_tx,
                     upstream_addr,
@@ -752,6 +778,7 @@ pub(crate) async fn serve_h3(
                     );
                     let _ = responder.send_response(&err_resp);
                     return PipeOutcome::http(
+                        responder.last_status,
                         receiver.bytes_received as u64,
                         responder.last_bytes_tx,
                         upstream_addr,
@@ -768,6 +795,7 @@ pub(crate) async fn serve_h3(
                 );
                 let _ = responder.send_response(&err_resp);
                 return PipeOutcome::http(
+                    responder.last_status,
                     receiver.bytes_received as u64,
                     responder.last_bytes_tx,
                     upstream_addr,
@@ -804,6 +832,7 @@ pub(crate) async fn serve_h3(
         tokio::spawn(async move { while let Ok(Some(_)) = receiver.recv_chunk().await {} });
     }
     PipeOutcome::http(
+        responder.last_status,
         bytes_rx,
         responder.last_bytes_tx,
         upstream_addr,

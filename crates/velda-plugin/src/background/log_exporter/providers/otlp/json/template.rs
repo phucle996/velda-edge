@@ -40,6 +40,7 @@ const OTLP_K6: &[u8] = b"\"}},{\"key\":\"downstream_protocol\",\"value\":{\"stri
 const OTLP_K6_UP: &[u8] = b"\"}},{\"key\":\"upstream_protocol\",\"value\":{\"stringValue\":\"";
 const OTLP_K7: &[u8] = b"\"}},{\"key\":\"http.request.method\",\"value\":{\"stringValue\":\"";
 const OTLP_K8: &[u8] = b"\"}},{\"key\":\"url\",\"value\":{\"stringValue\":\"";
+const OTLP_K8_STATUS: &[u8] = b"\"}},{\"key\":\"status_code\",\"value\":{\"intValue\":\"";
 const OTLP_K9: &[u8] = b"\"}},{\"key\":\"velda.internal_status\",\"value\":{\"stringValue\":\"";
 const OTLP_K10: &[u8] = b"\"}},{\"key\":\"duration_ns\",\"value\":{\"intValue\":\"";
 const OTLP_K11: &[u8] = b"\"}},{\"key\":\"http.response.body.size\",\"value\":{\"intValue\":\"";
@@ -130,12 +131,10 @@ pub(crate) fn format_otlp_records_json(
             out.extend_from_slice(OTLP_K0);
             fast_write_u64(out, rec.ingress_time_nanos);
 
-            if internal_status.is_server_error() {
-                out.extend_from_slice(JSON_SEV_ERROR_BODY_REQ);
-            } else if internal_status.is_aborted() {
-                out.extend_from_slice(JSON_SEV_WARN_BODY_REQ);
-            } else {
-                out.extend_from_slice(JSON_SEV_INFO_BODY_REQ);
+            match rec.log_level_str() {
+                "error" => out.extend_from_slice(JSON_SEV_ERROR_BODY_REQ),
+                "warn" => out.extend_from_slice(JSON_SEV_WARN_BODY_REQ),
+                _ => out.extend_from_slice(JSON_SEV_INFO_BODY_REQ),
             }
 
             fast_write_hex32(out, req_hi, req_lo);
@@ -151,6 +150,9 @@ pub(crate) fn format_otlp_records_json(
 
             out.extend_from_slice(OTLP_K8);
             write_json_escaped(out, rec.url().as_bytes());
+
+            out.extend_from_slice(OTLP_K8_STATUS);
+            fast_write_u64(out, rec.status_code as u64);
 
             out.extend_from_slice(OTLP_K9);
             out.extend_from_slice(internal_status.as_bytes());
@@ -208,6 +210,7 @@ mod tests {
         rec.bytes_tx = 200;
         rec.route_id = 1;
         rec.pipe = PipeKind::BufferedH1H1;
+        rec.status_code = 200;
         rec.internal_status = InternalStatus::Completed;
         rec.method = HttpMethod::Get;
         let (fam, os, ver) = velda_core::lut::classify_user_agent(b"curl/8.6.0");
@@ -233,7 +236,7 @@ mod tests {
                 "OTLP JSON must deserialize cleanly into official opentelemetry-proto schema",
             );
         let off_rec = &official.resource_logs[0].scope_logs[0].log_records[0];
-        assert_eq!(off_rec.attributes.len(), 14);
+        assert_eq!(off_rec.attributes.len(), 15);
         assert_eq!(off_rec.severity_number, 9);
     }
 }

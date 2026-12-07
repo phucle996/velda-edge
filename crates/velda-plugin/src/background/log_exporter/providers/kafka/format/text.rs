@@ -69,7 +69,8 @@ const TEXT_UPSTREAM: &[u8] = b" upstream=";
 const TEXT_BYTES_RX: &[u8] = b" bytes_rx=";
 const TEXT_BYTES_TX: &[u8] = b" bytes_tx=";
 const TEXT_UA: &[u8] = b" ua=\"";
-const TEXT_INTERNAL_STATUS: &[u8] = b"\" internal_status=";
+const TEXT_STATUS_CODE: &[u8] = b"\" status_code=";
+const TEXT_INTERNAL_STATUS: &[u8] = b" internal_status=";
 
 pub(super) fn format_single_record_text(rec: &TelemetryRecord, out: &mut Vec<u8>) {
     fast_write_ip(out, rec.peer_ip);
@@ -115,6 +116,9 @@ pub(super) fn format_single_record_text(rec: &TelemetryRecord, out: &mut Vec<u8>
     out.push(b'/');
     fast_write_u64(out, rec.ua_major_version as u64);
 
+    out.extend_from_slice(TEXT_STATUS_CODE);
+    rec.write_status_code_text(out);
+
     out.extend_from_slice(TEXT_INTERNAL_STATUS);
     out.extend_from_slice(rec.internal_status.as_bytes());
 }
@@ -133,6 +137,7 @@ mod tests {
         http.peer_ip = 0x0000_0000_0000_0000_0000_FFFF_7F00_0001;
         http.pipe = PipeKind::BufferedH1H1;
         http.method = HttpMethod::Get;
+        http.status_code = 200;
         http.internal_status = InternalStatus::Completed;
         http.ua_family = UaFamily::Curl;
         http.ua_os = UaOs::Linux;
@@ -143,7 +148,7 @@ mod tests {
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("127.0.0.1"));
         assert!(s.contains("\"GET /index.html http/1.1\" "));
-        assert!(s.contains("internal_status=completed"));
+        assert!(s.contains("status_code=200 internal_status=completed"));
         assert!(s.contains("duration_ns=250000"));
 
         let mut grpc = TelemetryRecord::zeroed();
@@ -151,6 +156,7 @@ mod tests {
         grpc.peer_ip = 0x0000_0000_0000_0000_0000_FFFF_7F00_0001;
         grpc.pipe = PipeKind::BufferedGrpcTcpTcp;
         grpc.method = HttpMethod::Post;
+        grpc.status_code = 8;
         grpc.internal_status = InternalStatus::RateLimited;
         grpc.set_url("/package.Service/Method");
 
@@ -158,6 +164,6 @@ mod tests {
         format_single_record_text(&grpc, &mut out);
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("\"POST /package.Service/Method grpc/tcp\" "));
-        assert!(s.contains("internal_status=rate_limited"));
+        assert!(s.contains("status_code=08 internal_status=rate_limited"));
     }
 }

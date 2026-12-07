@@ -130,7 +130,7 @@ pub(crate) async fn serve(
                     bytes_tx: tx.min(u32::MAX as u64) as u32,
                     upstream_ip,
                     upstream_port,
-                    _cl0_pad: 0,
+                    status_code: 0,
                     route_id,
                     upstream_id,
                     ua_major_version: 0,

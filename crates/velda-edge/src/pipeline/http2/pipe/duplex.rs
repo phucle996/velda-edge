@@ -69,6 +69,7 @@ pub(crate) async fn serve_h1(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
@@ -102,6 +103,7 @@ pub(crate) async fn serve_h1(
         );
         let _ = responder.send_response(&err_resp);
         return PipeOutcome::http(
+            responder.last_status,
             receiver.bytes_received as u64,
             responder.last_bytes_tx,
             upstream_addr,
@@ -254,6 +256,7 @@ pub(crate) async fn serve_h1(
         tracing::warn!(upstream = %upstream.id(), "Duplex H2 to H1 bridge encountered error");
     }
     PipeOutcome::http(
+        responder.last_status,
         receiver.bytes_received as u64,
         responder.last_bytes_tx,
         upstream_addr,
@@ -299,6 +302,7 @@ pub(crate) async fn serve_h2(
                 let _ = responder.send_response(&err_resp);
             }
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
@@ -408,9 +412,13 @@ pub(crate) async fn serve_h2(
     .await;
 
     match duplex_res {
-        Ok((_status, rx, tx)) => {
-            PipeOutcome::http(rx, tx, upstream_addr, velda_core::InternalStatus::Completed)
-        }
+        Ok((status, rx, tx)) => PipeOutcome::http(
+            status,
+            rx,
+            tx,
+            upstream_addr,
+            velda_core::InternalStatus::Completed,
+        ),
         Err(e) => {
             tracing::warn!(
                 error = %e,
@@ -418,6 +426,7 @@ pub(crate) async fn serve_h2(
                 "HTTP/2 upstream duplex pipe failed"
             );
             PipeOutcome::http(
+                0,
                 0,
                 0,
                 upstream_addr,
@@ -456,6 +465,7 @@ pub(crate) async fn serve_h3(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
@@ -478,6 +488,7 @@ pub(crate) async fn serve_h3(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 upstream_addr,
@@ -514,6 +525,7 @@ pub(crate) async fn serve_h3(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 upstream_addr,
@@ -608,6 +620,7 @@ pub(crate) async fn serve_h3(
         }
     };
     PipeOutcome::http(
+        responder.last_status,
         receiver.bytes_received as u64,
         responder.last_bytes_tx,
         upstream_addr,

@@ -11,7 +11,7 @@ pub struct TelemetryRecord {
     pub bytes_tx: u32,
     pub upstream_ip: u32,
     pub upstream_port: u16,
-    pub _cl0_pad: u16,
+    pub status_code: u16,
     pub route_id: u16,
     pub upstream_id: u16,
     pub method: HttpMethod,
@@ -35,7 +35,7 @@ const _: () = assert!(std::mem::offset_of!(TelemetryRecord, bytes_rx) == 40);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, bytes_tx) == 44);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, upstream_ip) == 48);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, upstream_port) == 52);
-const _: () = assert!(std::mem::offset_of!(TelemetryRecord, _cl0_pad) == 54);
+const _: () = assert!(std::mem::offset_of!(TelemetryRecord, status_code) == 54);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, route_id) == 56);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, upstream_id) == 58);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, method) == 60);
@@ -112,7 +112,7 @@ impl TelemetryRecord {
             bytes_tx: 0,
             upstream_ip: 0,
             upstream_port: 0,
-            _cl0_pad: 0,
+            status_code: 0,
             route_id: velda_core::UNMATCHED_ROUTE_ID,
             upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
             method: HttpMethod::Unknown,
@@ -212,6 +212,80 @@ impl TelemetryRecord {
     #[inline(always)]
     pub const fn upstream_protocol(&self) -> WireProtocol {
         self.pipe.upstream_protocol()
+    }
+
+    #[inline(always)]
+    pub const fn is_error_status(&self) -> bool {
+        if !matches!(self.internal_status, InternalStatus::Completed) {
+            return true;
+        }
+        match self.downstream_protocol() {
+            WireProtocol::H1 | WireProtocol::H2 | WireProtocol::H3 => self.status_code >= 500,
+            WireProtocol::GrpcTcp | WireProtocol::GrpcUdp => self.status_code != 0,
+            WireProtocol::RawTcp | WireProtocol::RawUdp => false,
+        }
+    }
+
+    #[inline(always)]
+    pub const fn log_level_str(&self) -> &'static str {
+        if matches!(
+            self.internal_status,
+            InternalStatus::UpstreamError
+                | InternalStatus::UpstreamTimeout
+                | InternalStatus::InternalError
+                | InternalStatus::ServiceUnavailable
+        ) {
+            return "error";
+        }
+        match self.downstream_protocol() {
+            WireProtocol::H1 | WireProtocol::H2 | WireProtocol::H3 => {
+                if self.status_code >= 500 {
+                    return "error";
+                }
+                if self.status_code >= 400
+                    || !matches!(self.internal_status, InternalStatus::Completed)
+                {
+                    return "warn";
+                }
+                "info"
+            }
+            WireProtocol::GrpcTcp | WireProtocol::GrpcUdp => match self.status_code {
+                0 => {
+                    if matches!(self.internal_status, InternalStatus::Completed) {
+                        "info"
+                    } else {
+                        "warn"
+                    }
+                }
+                2 | 4 | 13 | 14 | 15 => "error",
+                _ => "warn",
+            },
+            WireProtocol::RawTcp | WireProtocol::RawUdp => {
+                if matches!(self.internal_status, InternalStatus::Completed) {
+                    "info"
+                } else {
+                    "warn"
+                }
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub fn write_status_code_text(&self, out: &mut Vec<u8>) {
+        match self.downstream_protocol() {
+            WireProtocol::GrpcTcp | WireProtocol::GrpcUdp => {
+                let code = self.status_code;
+                if code < 100 {
+                    out.push(b'0' + (code / 10) as u8);
+                    out.push(b'0' + (code % 10) as u8);
+                } else {
+                    velda_core::lut::decimal::fast_write_u64(out, code as u64);
+                }
+            }
+            _ => {
+                velda_core::lut::decimal::fast_write_u64(out, self.status_code as u64);
+            }
+        }
     }
 }
 

@@ -222,7 +222,7 @@ pub(crate) async fn serve(
                 0
             },
             upstream_port: u16::from_be(target_addr.1),
-            _cl0_pad: 0,
+            status_code: 0,
             route_id,
             upstream_id,
             ua_major_version: 0,
@@ -294,7 +294,7 @@ pub(crate) async fn serve(
                             0
                         },
                         upstream_port: u16::from_be(target_addr.1),
-                        _cl0_pad: 0,
+                        status_code: 0,
                         route_id,
                         upstream_id,
                         ua_major_version: 0,

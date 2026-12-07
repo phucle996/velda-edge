@@ -204,6 +204,7 @@ impl OtlpTraceProtoEnvelope {
         buf.push(0x41);
         buf.extend_from_slice(&end_time_unix_nano.to_le_bytes());
 
+        write_int_attribute(buf, b"status_code", record.status_code as i64);
         write_str_attribute(
             buf,
             b"velda.internal_status",
@@ -230,11 +231,7 @@ impl OtlpTraceProtoEnvelope {
             write_str_attribute(buf, b"net.peer.ip", &ip_buf[..ip_len]);
         }
 
-        let status_code = if record.internal_status.is_success() {
-            1
-        } else {
-            2
-        };
+        let status_code = if record.is_error_status() { 2 } else { 1 };
         let status_len = 1 + varint_len(status_code);
         buf.push(0x7A);
         write_varint(buf, status_len as u64);
@@ -261,6 +258,7 @@ mod tests {
         rec.duration_ns = 15_000_000;
         rec.request_id = 0x0a14_1e28_323c_4650;
         rec.internal_status = velda_core::InternalStatus::Completed;
+        rec.status_code = 200;
         rec.route_id = 0;
         rec.upstream_id = 0;
         rec.method = velda_core::HttpMethod::Get;
@@ -298,6 +296,7 @@ mod tests {
         assert_eq!(os.status.as_ref().unwrap().code, 1);
 
         let keys: Vec<&str> = os.attributes.iter().map(|kv| kv.key.as_str()).collect();
+        assert!(keys.contains(&"status_code"));
         assert!(keys.contains(&"velda.internal_status"));
         assert!(keys.contains(&"http.method"));
         assert!(keys.contains(&"http.target"));

@@ -24,6 +24,7 @@ const JSON_METHOD: &[u8] = b"\",\"method\":\"";
 const JSON_URL: &[u8] = b"\",\"url\":\"";
 const JSON_BYTES_RX: &[u8] = b"\",\"bytes_rx\":";
 const JSON_BYTES_TX: &[u8] = b",\"bytes_tx\":";
+const JSON_STATUS_CODE: &[u8] = b",\"status_code\":";
 const JSON_INTERNAL_STATUS: &[u8] = b",\"internal_status\":\"";
 const JSON_UA_FAMILY: &[u8] = b"\",\"user_agent_family\":\"";
 const JSON_UA_OS: &[u8] = b"\",\"user_agent_os\":\"";
@@ -151,6 +152,14 @@ pub(super) fn format_ndjson(batches: &[TelemetryBatch], out: &mut Vec<u8>) -> us
                 core::ptr::copy_nonoverlapping(JSON_BYTES_TX.as_ptr(), ptr, JSON_BYTES_TX.len());
                 ptr = ptr.add(JSON_BYTES_TX.len());
                 ptr = ptr.add(fast_write_u64_ptr(ptr, rec.bytes_tx as u64));
+
+                core::ptr::copy_nonoverlapping(
+                    JSON_STATUS_CODE.as_ptr(),
+                    ptr,
+                    JSON_STATUS_CODE.len(),
+                );
+                ptr = ptr.add(JSON_STATUS_CODE.len());
+                ptr = ptr.add(fast_write_u16_ptr(ptr, rec.status_code));
 
                 core::ptr::copy_nonoverlapping(
                     JSON_INTERNAL_STATUS.as_ptr(),

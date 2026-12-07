@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PipeOutcome {
+    pub(crate) status_code: u16,
     pub(crate) bytes_rx: u64,
     pub(crate) bytes_tx: u64,
     pub(crate) upstream_addr: Option<(u128, u16)>,
@@ -12,12 +13,14 @@ pub(crate) struct PipeOutcome {
 impl PipeOutcome {
     #[inline(always)]
     pub(crate) const fn http(
+        status_code: u16,
         bytes_rx: u64,
         bytes_tx: u64,
         upstream_addr: Option<(u128, u16)>,
         internal_status: velda_core::InternalStatus,
     ) -> Self {
         Self {
+            status_code,
             bytes_rx,
             bytes_tx,
             upstream_addr,
@@ -27,13 +30,14 @@ impl PipeOutcome {
 
     #[inline(always)]
     pub(crate) const fn grpc(
-        _grpc_status: velda_grpc::GrpcStatus,
+        grpc_status: velda_grpc::GrpcStatus,
         bytes_rx: u64,
         bytes_tx: u64,
         upstream_addr: Option<(u128, u16)>,
         internal_status: velda_core::InternalStatus,
     ) -> Self {
         Self {
+            status_code: grpc_status as u16,
             bytes_rx,
             bytes_tx,
             upstream_addr,

@@ -161,7 +161,7 @@ async fn process_grpc_udp_request(
                 bytes_tx: 0,
                 upstream_ip: 0,
                 upstream_port: 0,
-                _cl0_pad: 0,
+                status_code: GrpcStatus::ResourceExhausted as u16,
                 route_id: velda_core::UNMATCHED_ROUTE_ID,
                 upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                 ua_major_version,
@@ -207,7 +207,7 @@ async fn process_grpc_udp_request(
                 bytes_tx: 0,
                 upstream_ip: 0,
                 upstream_port: 0,
-                _cl0_pad: 0,
+                status_code: GrpcStatus::Unimplemented as u16,
                 route_id: velda_core::UNMATCHED_ROUTE_ID,
                 upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                 ua_major_version,
@@ -251,7 +251,7 @@ async fn process_grpc_udp_request(
                 bytes_tx: 0,
                 upstream_ip: 0,
                 upstream_port: 0,
-                _cl0_pad: 0,
+                status_code: GrpcStatus::Unimplemented as u16,
                 route_id: velda_core::UNMATCHED_ROUTE_ID,
                 upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                 ua_major_version,
@@ -293,7 +293,7 @@ async fn process_grpc_udp_request(
                     short_circuit_resp = Some(resp);
                 }
                 Action::Status(internal_status) => {
-                    let _ = velda_grpc::GrpcWire::prepare_status_headers(
+                    let grpc_status = velda_grpc::GrpcWire::prepare_status_headers(
                         &mut req.headers,
                         internal_status,
                     );
@@ -319,7 +319,7 @@ async fn process_grpc_udp_request(
                             bytes_tx: 0,
                             upstream_ip: 0,
                             upstream_port: 0,
-                            _cl0_pad: 0,
+                            status_code: grpc_status as u16,
                             route_id: route.id,
                             upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                             ua_major_version,
@@ -360,7 +360,7 @@ async fn process_grpc_udp_request(
                     short_circuit_resp = Some(resp);
                 }
                 Action::Status(internal_status) => {
-                    let _ = velda_grpc::GrpcWire::prepare_status_headers(
+                    let grpc_status = velda_grpc::GrpcWire::prepare_status_headers(
                         &mut req.headers,
                         internal_status,
                     );
@@ -386,7 +386,7 @@ async fn process_grpc_udp_request(
                             bytes_tx: 0,
                             upstream_ip: 0,
                             upstream_port: 0,
-                            _cl0_pad: 0,
+                            status_code: grpc_status as u16,
                             route_id: route.id,
                             upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                             ua_major_version,
@@ -443,7 +443,7 @@ async fn process_grpc_udp_request(
                     bytes_tx: bytes_tx.min(u32::MAX as u64) as u32,
                     upstream_ip: 0,
                     upstream_port: 0,
-                    _cl0_pad: 0,
+                    status_code: grpc_status as u16,
                     route_id: route.id,
                     upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                     ua_major_version,
@@ -484,7 +484,7 @@ async fn process_grpc_udp_request(
                 bytes_tx: 0,
                 upstream_ip: 0,
                 upstream_port: 0,
-                _cl0_pad: 0,
+                status_code: GrpcStatus::Unavailable as u16,
                 route_id: route.id,
                 upstream_id: target_upstream,
                 ua_major_version,
@@ -531,7 +531,7 @@ async fn process_grpc_udp_request(
                 bytes_tx: 0,
                 upstream_ip: 0,
                 upstream_port: 0,
-                _cl0_pad: 0,
+                status_code: GrpcStatus::ResourceExhausted as u16,
                 route_id: route.id,
                 upstream_id: target_upstream,
                 ua_major_version,
@@ -693,6 +693,13 @@ async fn process_grpc_udp_request(
             ),
             None => (0, 0),
         };
+        let grpc_status = resp
+            .headers
+            .get("grpc-status")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u8>().ok())
+            .map(GrpcStatus::from_u8)
+            .unwrap_or(GrpcStatus::Ok);
         global_telemetry_store().emit(&velda_observability::TelemetryRecord {
             request_id: velda_core::request_id::entropy(req.state.request_id),
             ingress_time_nanos: ingress_nanos,
@@ -702,7 +709,7 @@ async fn process_grpc_udp_request(
             bytes_tx: bytes_tx.min(u32::MAX as u64) as u32,
             upstream_ip,
             upstream_port,
-            _cl0_pad: 0,
+            status_code: grpc_status as u16,
             route_id: route.id,
             upstream_id: target_upstream,
             ua_major_version,

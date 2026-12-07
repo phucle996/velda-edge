@@ -50,7 +50,7 @@ impl LokiStreamTemplate {
             static_labels: &HashMap<String, String>,
         ) -> Vec<u8> {
             let mut buf = Vec::with_capacity(128);
-            buf.extend_from_slice(b"{\"stream\":{\"service\":\"");
+            buf.extend_from_slice(b"{\"stream\":{\"service_name\":\"");
             buf.extend_from_slice(service_name.as_bytes());
             buf.extend_from_slice(b"\",\"protocol\":\"");
             buf.extend_from_slice(protocol.as_bytes());
@@ -136,7 +136,9 @@ impl LokiJsonFormatter {
                 }
                 dst.extend_from_slice(b"[\"");
                 fast_write_u64(dst, rec.ingress_time_nanos);
-                dst.extend_from_slice(b"\",\"request_id=");
+                dst.extend_from_slice(b"\",\"level=");
+                dst.extend_from_slice(rec.log_level_str().as_bytes());
+                dst.extend_from_slice(b" request_id=");
                 fast_write_hex32(dst, rec.ingress_time_nanos, rec.request_id);
                 dst.extend_from_slice(b" pipe=");
                 dst.extend_from_slice(rec.pipe_name().as_bytes());
@@ -148,6 +150,8 @@ impl LokiJsonFormatter {
                 velda_router::with_route_bytes(rec.route_id, |bytes| {
                     dst.extend_from_slice(bytes);
                 });
+                dst.extend_from_slice(b" status_code=");
+                rec.write_status_code_text(dst);
                 dst.extend_from_slice(b" internal_status=");
                 dst.extend_from_slice(internal_status.as_str().as_bytes());
                 dst.extend_from_slice(b" duration_ns=");
@@ -236,6 +240,7 @@ mod tests {
         http_rec.bytes_rx = 128;
         http_rec.bytes_tx = 512;
         http_rec.route_id = 1;
+        http_rec.status_code = 200;
         http_rec.pipe = PipeKind::BufferedH2H1;
         http_rec.internal_status = InternalStatus::Completed;
         http_rec.method = HttpMethod::Get;
@@ -255,6 +260,7 @@ mod tests {
         grpc_rec.bytes_rx = 64;
         grpc_rec.bytes_tx = 256;
         grpc_rec.route_id = 2;
+        grpc_rec.status_code = 0;
         grpc_rec.rpc_msgs_or_flags = 4;
         grpc_rec.pipe = PipeKind::DuplexGrpcTcpTcp;
         grpc_rec.internal_status = InternalStatus::Completed;
@@ -271,18 +277,18 @@ mod tests {
 
         let json_str = std::str::from_utf8(&out).expect("Valid JSON");
         assert!(json_str.starts_with("{\"streams\":["));
-        assert!(json_str.contains("\"service\":\"test-service\""));
+        assert!(json_str.contains("\"service_name\":\"test-service\""));
         assert!(json_str.contains("\"protocol\":\"http\""));
         assert!(json_str.contains("\"protocol\":\"grpc\""));
         assert!(json_str.contains("\"env\":\"prod\""));
-        assert!(
-            json_str
-                .contains("[\"1710000001123456789\",\"request_id=17bb23f0e8e19715aaaabbbbccccdddd")
-        );
-        assert!(
-            json_str
-                .contains("[\"1710000002987654321\",\"request_id=17bb23f157fefcb11111222233334444")
-        );
+        assert!(json_str.contains(
+            "[\"1710000001123456789\",\"level=info request_id=17bb23f0e8e19715aaaabbbbccccdddd"
+        ));
+        assert!(json_str.contains("status_code=200 internal_status=completed"));
+        assert!(json_str.contains(
+            "[\"1710000002987654321\",\"level=info request_id=17bb23f157fefcb11111222233334444"
+        ));
+        assert!(json_str.contains("status_code=00 internal_status=completed"));
         assert!(json_str.contains("client=::1"));
         assert!(json_str.contains("client=192.168.1.10"));
     }

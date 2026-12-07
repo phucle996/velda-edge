@@ -52,6 +52,7 @@ pub(in crate::pipeline::http3) async fn serve_h1(
             );
             let _ = responder.send_response(err_resp).await;
             return PipeOutcome::http(
+                StatusCode::BAD_GATEWAY.as_u16(),
                 req.body.len() as u64,
                 0,
                 None,
@@ -119,6 +120,7 @@ pub(in crate::pipeline::http3) async fn serve_h1(
         );
         let _ = responder.send_response(err_resp).await;
         return PipeOutcome::http(
+            StatusCode::BAD_GATEWAY.as_u16(),
             req.body.len() as u64,
             0,
             upstream_addr,
@@ -150,6 +152,7 @@ pub(in crate::pipeline::http3) async fn serve_h1(
                 );
                 let _ = responder.send_response(err_resp).await;
                 return PipeOutcome::http(
+                    StatusCode::BAD_GATEWAY.as_u16(),
                     req.body.len() as u64,
                     0,
                     upstream_addr,
@@ -185,6 +188,7 @@ pub(in crate::pipeline::http3) async fn serve_h1(
             lease.mark_closed();
         }
         return PipeOutcome::http(
+            status.as_u16(),
             req.body.len() as u64,
             0,
             upstream_addr,
@@ -202,6 +206,7 @@ pub(in crate::pipeline::http3) async fn serve_h1(
                 "Failed to initiate downstream HTTP/3 streaming response for duplex bridge"
             );
             return PipeOutcome::http(
+                0,
                 req.body.len() as u64,
                 0,
                 upstream_addr,
@@ -276,6 +281,7 @@ pub(in crate::pipeline::http3) async fn serve_h1(
     let bytes_tx = stream_sender.bytes_sent;
     let _ = stream_sender.finish().await;
     PipeOutcome::http(
+        status.as_u16(),
         req.body.len() as u64,
         bytes_tx,
         upstream_addr,
@@ -313,6 +319,7 @@ pub(in crate::pipeline::http3) async fn serve_h2(
             );
             let _ = responder.send_response(err_resp).await;
             return PipeOutcome::http(
+                StatusCode::BAD_GATEWAY.as_u16(),
                 req.body.len() as u64,
                 0,
                 None,
@@ -373,6 +380,7 @@ pub(in crate::pipeline::http3) async fn serve_h2(
                             );
                             let _ = responder.send_response(err_resp).await;
                             return PipeOutcome::http(
+                                StatusCode::BAD_GATEWAY.as_u16(),
                                 req.body.len() as u64,
                                 0,
                                 upstream_addr,
@@ -388,6 +396,7 @@ pub(in crate::pipeline::http3) async fn serve_h2(
                     );
                     let _ = responder.send_response(err_resp).await;
                     return PipeOutcome::http(
+                        StatusCode::BAD_GATEWAY.as_u16(),
                         req.body.len() as u64,
                         0,
                         upstream_addr,
@@ -415,6 +424,7 @@ pub(in crate::pipeline::http3) async fn serve_h2(
             );
             let _ = responder.send_response(err_resp).await;
             return PipeOutcome::http(
+                StatusCode::BAD_GATEWAY.as_u16(),
                 req.body.len() as u64,
                 0,
                 upstream_addr,
@@ -448,6 +458,7 @@ pub(in crate::pipeline::http3) async fn serve_h2(
             );
             let _ = responder.send_response(err_resp).await;
             return PipeOutcome::http(
+                StatusCode::BAD_GATEWAY.as_u16(),
                 req.body.len() as u64,
                 0,
                 upstream_addr,
@@ -473,6 +484,7 @@ pub(in crate::pipeline::http3) async fn serve_h2(
         let resp = L7Response::new(response.status, Version::HTTP_3, resp_ws, Body::Empty);
         let _ = responder.send_response(resp).await;
         return PipeOutcome::http(
+            response.status.as_u16(),
             req.body.len() as u64,
             0,
             upstream_addr,
@@ -492,6 +504,7 @@ pub(in crate::pipeline::http3) async fn serve_h2(
                 "Failed to initiate downstream HTTP/3 streaming response for duplex bridge"
             );
             return PipeOutcome::http(
+                0,
                 req.body.len() as u64,
                 0,
                 upstream_addr,
@@ -521,6 +534,7 @@ pub(in crate::pipeline::http3) async fn serve_h2(
     let bytes_tx = stream_sender.bytes_sent;
     let _ = stream_sender.finish().await;
     PipeOutcome::http(
+        response.status.as_u16(),
         req.body.len() as u64,
         bytes_tx,
         upstream_addr,
@@ -556,6 +570,7 @@ pub(in crate::pipeline::http3) async fn serve_h3(
             );
             let _ = responder.send_response(err_resp).await;
             return PipeOutcome::http(
+                StatusCode::BAD_GATEWAY.as_u16(),
                 req.body.len() as u64,
                 0,
                 None,
@@ -606,6 +621,7 @@ pub(in crate::pipeline::http3) async fn serve_h3(
             );
             let _ = responder.send_response(err_resp).await;
             return PipeOutcome::http(
+                StatusCode::BAD_GATEWAY.as_u16(),
                 req.body.len() as u64,
                 0,
                 upstream_addr,
@@ -640,6 +656,7 @@ pub(in crate::pipeline::http3) async fn serve_h3(
         );
         let _ = responder.send_response(resp).await;
         return PipeOutcome::http(
+            stream_resp.status.as_u16(),
             req.body.len() as u64,
             0,
             upstream_addr,
@@ -659,6 +676,7 @@ pub(in crate::pipeline::http3) async fn serve_h3(
                 "Failed to initiate downstream HTTP/3 streaming response for duplex bridge"
             );
             return PipeOutcome::http(
+                0,
                 req.body.len() as u64,
                 0,
                 upstream_addr,
@@ -688,6 +706,7 @@ pub(in crate::pipeline::http3) async fn serve_h3(
     let bytes_tx = stream_sender.bytes_sent;
     let _ = stream_sender.finish().await;
     PipeOutcome::http(
+        stream_resp.status.as_u16(),
         req.body.len() as u64,
         bytes_tx,
         upstream_addr,

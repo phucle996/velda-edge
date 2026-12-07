@@ -366,6 +366,7 @@ where
                             _ => (false, wire1),
                         };
 
+                    conn.last_status = server_head.status.as_u16();
                     conn.last_bytes_tx += payload1.len() as u64;
                     let close = velda_http1::server::response::send_head_coalesced(
                         &mut conn.stream,
@@ -401,6 +402,7 @@ where
                 return Ok(());
             }
             Http1BodyFraming::Empty => {
+                conn.last_status = server_head.status.as_u16();
                 let close = velda_http1::server::response::send_parts(
                     &mut conn.stream,
                     &mut conn.write_buf,

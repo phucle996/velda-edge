@@ -56,12 +56,12 @@ const RANGES = [
 ] as const;
 
 const LOKI_PRESETS = [
-  { label: 'All Velda Logs', expr: '{service="velda-edge"}' },
-  { label: 'HTTP Traffic', expr: '{service="velda-edge", protocol="http"}' },
-  { label: 'gRPC Traffic', expr: '{service="velda-edge", protocol="grpc"}' },
-  { label: 'Errors & Timeouts', expr: '{service="velda-edge"} |~ "internal_status=(upstream_error|upstream_timeout|auth_failed)|status=5[0-9][0-9]"' },
-  { label: 'Rate Limited', expr: '{service="velda-edge"} |~ "internal_status=rate_limited|status=429"' },
-  { label: 'Slow (> 10ms)', expr: '{service="velda-edge"} | logfmt | duration_ns > 10000000' },
+  { label: 'All Velda Logs', expr: '{service_name="velda-edge"}' },
+  { label: 'HTTP Traffic', expr: '{service_name="velda-edge", protocol="http"}' },
+  { label: 'gRPC Traffic', expr: '{service_name="velda-edge", protocol="grpc"}' },
+  { label: 'Errors & Timeouts', expr: '{service_name="velda-edge"} |~ "level=error|internal_status=(upstream_error|upstream_timeout|internal_error)"' },
+  { label: 'Rate Limited', expr: '{service_name="velda-edge"} |~ "internal_status=rate_limited|status_code=(429|08)"' },
+  { label: 'Slow (> 10ms)', expr: '{service_name="velda-edge"} | logfmt | duration_ns > 10000000' },
 ];
 
 const ES_PRESETS = [
@@ -120,12 +120,17 @@ function parseLogfmt(line: string): Record<string, string> {
 
 function classifySeverity(fields: Record<string, string>, raw: string): LogSeverity {
   const lvl = (fields.level || '').toLowerCase();
+  if (lvl === 'error' || lvl === 'fatal') return 'error';
+  if (lvl === 'warn' || lvl === 'warning') return 'warn';
+  if (lvl === 'info') return 'info';
+
   const ist = (fields.internal_status || '').toLowerCase();
-  const status = Number(fields.status || fields.status_code || 0);
+  const rawCode = fields.status_code ?? fields.status ?? '';
+  const status = Number(rawCode || 0);
+  const isGrpcCode = rawCode.length === 2;
   if (
-    lvl === 'error' ||
-    lvl === 'fatal' ||
     status >= 500 ||
+    (isGrpcCode && (status === 2 || status === 4 || status === 13 || status === 14 || status === 15)) ||
     ist === 'upstream_error' ||
     ist === 'upstream_timeout' ||
     ist === 'upstream_connect_failed' ||
@@ -134,9 +139,8 @@ function classifySeverity(fields: Record<string, string>, raw: string): LogSever
     return 'error';
   }
   if (
-    lvl === 'warn' ||
-    lvl === 'warning' ||
     (status >= 400 && status < 500) ||
+    (isGrpcCode && status > 0) ||
     ist === 'rate_limited' ||
     ist === 'route_not_found' ||
     ist === 'auth_failed' ||
@@ -147,6 +151,20 @@ function classifySeverity(fields: Record<string, string>, raw: string): LogSever
   }
   if (raw.toLowerCase().includes('error')) return 'error';
   return 'info';
+}
+
+function statusCodeTone(rawCode: string, proto: string): 'emerald' | 'amber' | 'red' | 'neutral' {
+  const n = Number(rawCode);
+  if (!Number.isFinite(n)) return 'neutral';
+  if (proto === 'GRPC' || rawCode.length === 2) {
+    if (n === 0) return 'emerald';
+    if (n === 2 || n === 4 || n === 13 || n === 14 || n === 15) return 'red';
+    return 'amber';
+  }
+  if (n >= 500) return 'red';
+  if (n >= 400) return 'amber';
+  if (n >= 200 && n < 400) return 'emerald';
+  return 'neutral';
 }
 
 function formatTsCompact(ms: number): string {
@@ -179,7 +197,7 @@ export function LogsPage() {
       ? presets[0].expr
       : provider === 'elasticsearch'
         ? 'internal_status:upstream_error OR {"query":{"match_all":{}}}'
-        : '{service="velda-edge"}';
+        : '{service_name="velda-edge"}';
   const fieldsHeading = provider === 'clickhouse' ? 'Columns:' : provider === 'elasticsearch' ? 'Fields:' : 'Labels:';
   const [rangeMins, setRangeMins] = useState(15);
   const [limit, setLimit] = useState(200);
@@ -626,9 +644,11 @@ export function LogsPage() {
                   : l.severity === 'warn'
                     ? 'bg-[#FF9830]'
                     : 'bg-[#73BF69]';
-              const statusCode = Number(l.fields.status || l.fields.status_code || 0);
-              const internalStatus = l.fields.internal_status;
               const proto = (l.stream.protocol || '').toUpperCase();
+              const statusCodeRaw = l.fields.status_code ?? l.fields.status ?? '';
+              const showStatusCode =
+                statusCodeRaw !== '' && (proto === 'GRPC' || Number(statusCodeRaw) > 0);
+              const internalStatus = l.fields.internal_status;
               const urlVal = l.fields.url || l.fields.path;
               const routeVal = l.fields.route;
               const durLabel = formatDurationField(l.fields);
@@ -676,7 +696,13 @@ export function LogsPage() {
                       </Badge>
                     )}
 
-                    {internalStatus ? (
+                    {showStatusCode && (
+                      <Badge tone={statusCodeTone(statusCodeRaw, proto)}>
+                        {statusCodeRaw}
+                      </Badge>
+                    )}
+
+                    {internalStatus && (!showStatusCode || internalStatus !== 'completed') && (
                       <Badge
                         tone={
                           l.severity === 'error' ? 'red' : l.severity === 'warn' ? 'amber' : 'emerald'
@@ -684,12 +710,6 @@ export function LogsPage() {
                       >
                         {internalStatus}
                       </Badge>
-                    ) : (
-                      statusCode > 0 && (
-                        <Badge tone={statusCode >= 500 ? 'red' : statusCode >= 400 ? 'amber' : 'emerald'}>
-                          {statusCode}
-                        </Badge>
-                      )
                     )}
 
                     {isStructuredVelda ? (

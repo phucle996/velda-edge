@@ -103,6 +103,9 @@ pub(crate) fn format_row_binary(batches: &[TelemetryBatch], out: &mut Vec<u8>) -
                 core::ptr::write_unaligned(ptr as *mut u64, bytes_rx_tx.to_le());
                 ptr = ptr.add(8);
 
+                core::ptr::write_unaligned(ptr as *mut u16, rec.status_code.to_le());
+                ptr = ptr.add(2);
+
                 ptr = ptr.add(write_fixed_str_ptr(ptr, rec.internal_status.as_bytes()));
 
                 ptr = ptr.add(write_fixed_str_ptr(ptr, rec.ua_family.as_bytes()));
@@ -135,6 +138,7 @@ mod tests {
         rec.route_id = 42;
         rec.pipe = PipeKind::BufferedH1H1;
         rec.method = HttpMethod::Get;
+        rec.status_code = 200;
         rec.internal_status = InternalStatus::Completed;
         rec.ua_family = UaFamily::Curl;
         rec.ua_os = UaOs::Linux;
@@ -204,6 +208,11 @@ mod tests {
             4096
         );
         off += 4;
+        assert_eq!(
+            u16::from_le_bytes(out[off..off + 2].try_into().unwrap()),
+            200
+        );
+        off += 2;
         assert_eq!(read_str(&out, &mut off), InternalStatus::Completed.as_str());
         assert_eq!(read_str(&out, &mut off), UaFamily::Curl.as_str());
         assert_eq!(read_str(&out, &mut off), UaOs::Linux.as_str());

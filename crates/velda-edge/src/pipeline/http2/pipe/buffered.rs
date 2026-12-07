@@ -48,6 +48,7 @@ pub(crate) async fn serve_h1(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
@@ -90,6 +91,7 @@ pub(crate) async fn serve_h1(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 bytes_rx,
                 responder.last_bytes_tx,
                 None,
@@ -128,6 +130,7 @@ pub(crate) async fn serve_h1(
         );
         let _ = responder.send_response(&err_resp);
         return PipeOutcome::http(
+            responder.last_status,
             bytes_rx,
             responder.last_bytes_tx,
             upstream_addr,
@@ -154,6 +157,7 @@ pub(crate) async fn serve_h1(
                 );
                 let _ = responder.send_response(&err_resp);
                 return PipeOutcome::http(
+                    responder.last_status,
                     bytes_rx,
                     responder.last_bytes_tx,
                     upstream_addr,
@@ -182,6 +186,7 @@ pub(crate) async fn serve_h1(
                     );
                     let _ = responder.send_response(&err_resp);
                     return PipeOutcome::http(
+                        responder.last_status,
                         bytes_rx,
                         responder.last_bytes_tx,
                         upstream_addr,
@@ -257,6 +262,7 @@ pub(crate) async fn serve_h1(
                     );
                     let _ = responder.send_response(&err_resp);
                     return PipeOutcome::http(
+                        responder.last_status,
                         bytes_rx,
                         responder.last_bytes_tx,
                         upstream_addr,
@@ -292,6 +298,7 @@ pub(crate) async fn serve_h1(
     meta.inject_response_headers(&mut l7_resp.headers);
     let _ = responder.send_response_owned(l7_resp);
     PipeOutcome::http(
+        responder.last_status,
         bytes_rx,
         responder.last_bytes_tx,
         upstream_addr,
@@ -437,6 +444,7 @@ pub(crate) async fn serve_h2(
             meta.inject_response_headers(&mut err_resp.headers);
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
@@ -465,6 +473,7 @@ pub(crate) async fn serve_h2(
             meta.inject_response_headers(&mut err_resp.headers);
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 bytes_rx,
                 responder.last_bytes_tx,
                 None,
@@ -530,7 +539,13 @@ pub(crate) async fn serve_h2(
             velda_core::InternalStatus::UpstreamError
         }
     };
-    PipeOutcome::http(bytes_rx, responder.last_bytes_tx, upstream_addr, completion)
+    PipeOutcome::http(
+        responder.last_status,
+        bytes_rx,
+        responder.last_bytes_tx,
+        upstream_addr,
+        completion,
+    )
 }
 
 pub(crate) async fn serve_h3(
@@ -558,6 +573,7 @@ pub(crate) async fn serve_h3(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
@@ -595,6 +611,7 @@ pub(crate) async fn serve_h3(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 bytes_rx,
                 responder.last_bytes_tx,
                 None,
@@ -659,5 +676,11 @@ pub(crate) async fn serve_h3(
             velda_core::InternalStatus::UpstreamError
         }
     };
-    PipeOutcome::http(bytes_rx, responder.last_bytes_tx, upstream_addr, completion)
+    PipeOutcome::http(
+        responder.last_status,
+        bytes_rx,
+        responder.last_bytes_tx,
+        upstream_addr,
+        completion,
+    )
 }

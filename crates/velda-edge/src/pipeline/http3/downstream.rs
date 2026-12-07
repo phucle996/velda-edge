@@ -239,7 +239,7 @@ pub(crate) async fn handle_http3_udp(
                             bytes_tx: 0,
                             upstream_ip: 0,
                             upstream_port: 0,
-                            _cl0_pad: 0,
+                            status_code: StatusCode::TOO_EARLY.as_u16(),
                             route_id: velda_core::UNMATCHED_ROUTE_ID,
                             upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                             ua_major_version: 0,
@@ -297,7 +297,7 @@ pub(crate) async fn handle_http3_udp(
                             bytes_tx: 0,
                             upstream_ip: 0,
                             upstream_port: 0,
-                            _cl0_pad: 0,
+                            status_code: StatusCode::BAD_REQUEST.as_u16(),
                             route_id: velda_core::UNMATCHED_ROUTE_ID,
                             upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                             ua_major_version: 0,
@@ -402,7 +402,7 @@ async fn process_http3_request(
                     bytes_tx: 0,
                     upstream_ip: 0,
                     upstream_port: 0,
-                    _cl0_pad: 0,
+                    status_code: StatusCode::NOT_FOUND.as_u16(),
                     route_id: velda_core::UNMATCHED_ROUTE_ID,
                     upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                     ua_major_version,
@@ -446,6 +446,7 @@ async fn process_http3_request(
                 }
                 Action::Status(internal_status) => {
                     let resp = velda_http3::status_response(internal_status, req.headers);
+                    let status_code = resp.status.as_u16();
                     let bytes_tx = resp.body.len() as u64;
                     let _ = responder.send_response(resp).await;
                     let duration_ns =
@@ -471,7 +472,7 @@ async fn process_http3_request(
                                 bytes_tx: bytes_tx.min(u32::MAX as u64) as u32,
                                 upstream_ip: 0,
                                 upstream_port: 0,
-                                _cl0_pad: 0,
+                                status_code,
                                 route_id: route.id,
                                 upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                                 ua_major_version,
@@ -514,6 +515,7 @@ async fn process_http3_request(
                 }
                 Action::Status(internal_status) => {
                     let resp = velda_http3::status_response(internal_status, req.headers);
+                    let status_code = resp.status.as_u16();
                     let bytes_tx = resp.body.len() as u64;
                     let _ = responder.send_response(resp).await;
                     let duration_ns =
@@ -539,7 +541,7 @@ async fn process_http3_request(
                                 bytes_tx: bytes_tx.min(u32::MAX as u64) as u32,
                                 upstream_ip: 0,
                                 upstream_port: 0,
-                                _cl0_pad: 0,
+                                status_code,
                                 route_id: route.id,
                                 upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                                 ua_major_version,
@@ -579,6 +581,7 @@ async fn process_http3_request(
                 );
             }
             let internal_status = crate::pipeline::internal_status_from_http(resp.status);
+            let status_code = resp.status.as_u16();
             let bytes_tx = resp.body.len() as u64;
             let _ = responder.send_response(resp).await;
             let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
@@ -603,7 +606,7 @@ async fn process_http3_request(
                         bytes_tx: bytes_tx.min(u32::MAX as u64) as u32,
                         upstream_ip: 0,
                         upstream_port: 0,
-                        _cl0_pad: 0,
+                        status_code,
                         route_id: route.id,
                         upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                         ua_major_version,
@@ -674,7 +677,7 @@ async fn process_http3_request(
                     bytes_tx: 0,
                     upstream_ip: 0,
                     upstream_port: 0,
-                    _cl0_pad: 0,
+                    status_code: StatusCode::SERVICE_UNAVAILABLE.as_u16(),
                     route_id: route.id,
                     upstream_id: target_upstream,
                     ua_major_version,
@@ -731,7 +734,7 @@ async fn process_http3_request(
                     bytes_tx: 0,
                     upstream_ip: 0,
                     upstream_port: 0,
-                    _cl0_pad: 0,
+                    status_code: StatusCode::TOO_MANY_REQUESTS.as_u16(),
                     route_id: route.id,
                     upstream_id: target_upstream,
                     ua_major_version,
@@ -807,10 +810,17 @@ async fn process_http3_request(
                         &mut resp,
                     );
                 }
+                let status_code = resp.status.as_u16();
                 let bytes_tx = resp.body.len() as u64;
                 let _ = responder.send_response(resp).await;
                 (
-                    PipeOutcome::http(req.body.len() as u64, bytes_tx, upstream_addr, completion),
+                    PipeOutcome::http(
+                        status_code,
+                        req.body.len() as u64,
+                        bytes_tx,
+                        upstream_addr,
+                        completion,
+                    ),
                     PIPE,
                 )
             }
@@ -835,10 +845,17 @@ async fn process_http3_request(
                         &mut resp,
                     );
                 }
+                let status_code = resp.status.as_u16();
                 let bytes_tx = resp.body.len() as u64;
                 let _ = responder.send_response(resp).await;
                 (
-                    PipeOutcome::http(req.body.len() as u64, bytes_tx, upstream_addr, completion),
+                    PipeOutcome::http(
+                        status_code,
+                        req.body.len() as u64,
+                        bytes_tx,
+                        upstream_addr,
+                        completion,
+                    ),
                     PIPE,
                 )
             }
@@ -866,10 +883,17 @@ async fn process_http3_request(
                         &mut resp,
                     );
                 }
+                let status_code = resp.status.as_u16();
                 let bytes_tx = resp.body.len() as u64;
                 let _ = responder.send_response(resp).await;
                 (
-                    PipeOutcome::http(req.body.len() as u64, bytes_tx, upstream_addr, completion),
+                    PipeOutcome::http(
+                        status_code,
+                        req.body.len() as u64,
+                        bytes_tx,
+                        upstream_addr,
+                        completion,
+                    ),
                     PIPE,
                 )
             }
@@ -894,10 +918,17 @@ async fn process_http3_request(
                         &mut resp,
                     );
                 }
+                let status_code = resp.status.as_u16();
                 let bytes_tx = resp.body.len() as u64;
                 let _ = responder.send_response(resp).await;
                 (
-                    PipeOutcome::http(req.body.len() as u64, bytes_tx, upstream_addr, completion),
+                    PipeOutcome::http(
+                        status_code,
+                        req.body.len() as u64,
+                        bytes_tx,
+                        upstream_addr,
+                        completion,
+                    ),
                     PIPE,
                 )
             }
@@ -925,10 +956,17 @@ async fn process_http3_request(
                         &mut resp,
                     );
                 }
+                let status_code = resp.status.as_u16();
                 let bytes_tx = resp.body.len() as u64;
                 let _ = responder.send_response(resp).await;
                 (
-                    PipeOutcome::http(req.body.len() as u64, bytes_tx, upstream_addr, completion),
+                    PipeOutcome::http(
+                        status_code,
+                        req.body.len() as u64,
+                        bytes_tx,
+                        upstream_addr,
+                        completion,
+                    ),
                     PIPE,
                 )
             }
@@ -953,10 +991,17 @@ async fn process_http3_request(
                         &mut resp,
                     );
                 }
+                let status_code = resp.status.as_u16();
                 let bytes_tx = resp.body.len() as u64;
                 let _ = responder.send_response(resp).await;
                 (
-                    PipeOutcome::http(req.body.len() as u64, bytes_tx, upstream_addr, completion),
+                    PipeOutcome::http(
+                        status_code,
+                        req.body.len() as u64,
+                        bytes_tx,
+                        upstream_addr,
+                        completion,
+                    ),
                     PIPE,
                 )
             }
@@ -1005,7 +1050,7 @@ async fn process_http3_request(
             bytes_tx: outcome.bytes_tx.min(u32::MAX as u64) as u32,
             upstream_ip,
             upstream_port,
-            _cl0_pad: 0,
+            status_code: outcome.status_code,
             route_id: route.id,
             upstream_id: target_upstream,
             ua_major_version,

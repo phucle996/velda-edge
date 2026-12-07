@@ -251,7 +251,7 @@ async fn dispatch_grpc_tcp_request_stream(
                 bytes_tx: 0,
                 upstream_ip: 0,
                 upstream_port: 0,
-                _cl0_pad: 0,
+                status_code: GrpcStatus::ResourceExhausted as u16,
                 route_id: velda_core::UNMATCHED_ROUTE_ID,
                 upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                 ua_major_version,
@@ -301,7 +301,7 @@ async fn dispatch_grpc_tcp_request_stream(
                 bytes_tx: 0,
                 upstream_ip: 0,
                 upstream_port: 0,
-                _cl0_pad: 0,
+                status_code: GrpcStatus::Unimplemented as u16,
                 route_id: velda_core::UNMATCHED_ROUTE_ID,
                 upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                 ua_major_version,
@@ -349,7 +349,7 @@ async fn dispatch_grpc_tcp_request_stream(
                 bytes_tx: 0,
                 upstream_ip: 0,
                 upstream_port: 0,
-                _cl0_pad: 0,
+                status_code: GrpcStatus::Unimplemented as u16,
                 route_id: velda_core::UNMATCHED_ROUTE_ID,
                 upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                 ua_major_version,
@@ -412,7 +412,7 @@ async fn dispatch_grpc_tcp_request_stream(
                         short_circuit_resp = Some(resp);
                     }
                     Action::Status(internal_status) => {
-                        let _ = velda_grpc::GrpcWire::prepare_status_headers(
+                        let grpc_status = velda_grpc::GrpcWire::prepare_status_headers(
                             &mut l7_req.headers,
                             internal_status,
                         );
@@ -437,7 +437,7 @@ async fn dispatch_grpc_tcp_request_stream(
                                 bytes_tx: 0,
                                 upstream_ip: 0,
                                 upstream_port: 0,
-                                _cl0_pad: 0,
+                                status_code: grpc_status as u16,
                                 route_id: route.id,
                                 upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                                 ua_major_version,
@@ -481,7 +481,7 @@ async fn dispatch_grpc_tcp_request_stream(
                         short_circuit_resp = Some(resp);
                     }
                     Action::Status(internal_status) => {
-                        let _ = velda_grpc::GrpcWire::prepare_status_headers(
+                        let grpc_status = velda_grpc::GrpcWire::prepare_status_headers(
                             &mut l7_req.headers,
                             internal_status,
                         );
@@ -506,7 +506,7 @@ async fn dispatch_grpc_tcp_request_stream(
                                 bytes_tx: 0,
                                 upstream_ip: 0,
                                 upstream_port: 0,
-                                _cl0_pad: 0,
+                                status_code: grpc_status as u16,
                                 route_id: route.id,
                                 upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                                 ua_major_version,
@@ -585,7 +585,7 @@ async fn dispatch_grpc_tcp_request_stream(
                 bytes_tx: 0,
                 upstream_ip: 0,
                 upstream_port: 0,
-                _cl0_pad: 0,
+                status_code: GrpcStatus::Unavailable as u16,
                 route_id: route.id,
                 upstream_id: target_upstream,
                 ua_major_version,
@@ -635,7 +635,7 @@ async fn dispatch_grpc_tcp_request_stream(
                 bytes_tx: 0,
                 upstream_ip: 0,
                 upstream_port: 0,
-                _cl0_pad: 0,
+                status_code: GrpcStatus::ResourceExhausted as u16,
                 route_id: route.id,
                 upstream_id: target_upstream,
                 ua_major_version,
@@ -803,7 +803,7 @@ async fn dispatch_grpc_tcp_request_stream(
             bytes_tx: outcome.bytes_tx.min(u32::MAX as u64) as u32,
             upstream_ip,
             upstream_port,
-            _cl0_pad: 0,
+            status_code: outcome.status_code,
             route_id: route.id,
             upstream_id: target_upstream,
             ua_major_version,

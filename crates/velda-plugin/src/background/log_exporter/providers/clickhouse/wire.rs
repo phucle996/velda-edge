@@ -56,6 +56,7 @@ pub(super) fn bake_ddl_request(etp_cfg: &ClickHouseEtpConfig, database: &str) ->
             pipe LowCardinality(String) CODEC(ZSTD(1)),\
             method LowCardinality(String) CODEC(ZSTD(1)),url String CODEC(ZSTD(3)),\
             bytes_rx UInt32 CODEC(T64, ZSTD(1)),bytes_tx UInt32 CODEC(T64, ZSTD(1)),\
+            status_code UInt16 CODEC(T64, ZSTD(1)),\
             internal_status LowCardinality(String) CODEC(ZSTD(1)),\
             user_agent_family LowCardinality(String) CODEC(ZSTD(1)),\
             user_agent_os LowCardinality(String) CODEC(ZSTD(1))\

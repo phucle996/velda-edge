@@ -95,14 +95,10 @@ impl OtlpTraceJsonEnvelope {
         buf.push_str(",\"endTimeUnixNano\":");
         buf.push_str(itoa_buf.format(end_time_unix_nano));
         buf.push_str(",\"status\":{\"code\":");
-        buf.push_str(if record.internal_status.is_success() {
-            "1"
-        } else {
-            "2"
-        });
-        buf.push_str(
-            "},\"attributes\":[{\"key\":\"velda.internal_status\",\"value\":{\"stringValue\":\"",
-        );
+        buf.push_str(if record.is_error_status() { "2" } else { "1" });
+        buf.push_str("},\"attributes\":[{\"key\":\"status_code\",\"value\":{\"intValue\":");
+        buf.push_str(itoa_buf.format(record.status_code));
+        buf.push_str("}},{\"key\":\"velda.internal_status\",\"value\":{\"stringValue\":\"");
         buf.push_str(record.internal_status.as_str());
         buf.push_str("\"}},{\"key\":\"http.method\",\"value\":{\"stringValue\":\"");
         buf.push_str(record.method.as_str());
@@ -159,6 +155,7 @@ mod tests {
         rec.duration_ns = 15_000_000;
         rec.request_id = 0x090a_0b0c_0d0e_0f10;
         rec.internal_status = velda_core::InternalStatus::Completed;
+        rec.status_code = 200;
         rec.route_id = velda_core::UNMATCHED_ROUTE_ID;
         rec.method = velda_core::HttpMethod::Get;
         rec.peer_ip = velda_core::lut::ip::encode_ipv4_u128(u32::from_be_bytes([192, 168, 1, 10]));
@@ -175,7 +172,9 @@ mod tests {
         assert_eq!(s["traceId"], "0102030405060708090a0b0c0d0e0f10");
         assert_eq!(s["spanId"], "090a0b0c0d0e0f10");
         assert_eq!(s["kind"], 2);
-        assert_eq!(s["attributes"][0]["key"], "velda.internal_status");
-        assert_eq!(s["attributes"][0]["value"]["stringValue"], "completed");
+        assert_eq!(s["attributes"][0]["key"], "status_code");
+        assert_eq!(s["attributes"][0]["value"]["intValue"], 200);
+        assert_eq!(s["attributes"][1]["key"], "velda.internal_status");
+        assert_eq!(s["attributes"][1]["value"]["stringValue"], "completed");
     }
 }

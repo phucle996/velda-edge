@@ -42,7 +42,7 @@ impl LokiProtoLabels {
         ) -> String {
             let mut s = String::with_capacity(128);
             s.push('{');
-            s.push_str("service=\"");
+            s.push_str("service_name=\"");
             s.push_str(service_name);
             s.push_str("\",protocol=\"");
             s.push_str(protocol);
@@ -128,7 +128,10 @@ impl LokiProtoFormatter {
                 let ua_os = rec.ua_os;
 
                 self.line_buf.clear();
-                self.line_buf.extend_from_slice(b"request_id=");
+                self.line_buf.extend_from_slice(b"level=");
+                self.line_buf
+                    .extend_from_slice(rec.log_level_str().as_bytes());
+                self.line_buf.extend_from_slice(b" request_id=");
                 fast_write_hex32(&mut self.line_buf, rec.ingress_time_nanos, rec.request_id);
                 self.line_buf.extend_from_slice(b" pipe=");
                 self.line_buf.extend_from_slice(rec.pipe_name().as_bytes());
@@ -140,6 +143,8 @@ impl LokiProtoFormatter {
                 velda_router::with_route_bytes(rec.route_id, |bytes| {
                     self.line_buf.extend_from_slice(bytes);
                 });
+                self.line_buf.extend_from_slice(b" status_code=");
+                rec.write_status_code_text(&mut self.line_buf);
                 self.line_buf.extend_from_slice(b" internal_status=");
                 self.line_buf
                     .extend_from_slice(internal_status.as_str().as_bytes());
@@ -266,6 +271,7 @@ mod tests {
         http_rec.bytes_rx = 128;
         http_rec.bytes_tx = 512;
         http_rec.route_id = 1;
+        http_rec.status_code = 200;
         http_rec.pipe = PipeKind::BufferedH2H1;
         http_rec.internal_status = InternalStatus::Completed;
         http_rec.method = HttpMethod::Get;
@@ -285,6 +291,7 @@ mod tests {
         grpc_rec.bytes_rx = 64;
         grpc_rec.bytes_tx = 256;
         grpc_rec.route_id = 2;
+        grpc_rec.status_code = 7;
         grpc_rec.rpc_msgs_or_flags = 4;
         grpc_rec.pipe = PipeKind::DuplexGrpcTcpTcp;
         grpc_rec.internal_status = InternalStatus::Completed;
@@ -308,7 +315,7 @@ mod tests {
         let s0 = &decoded.streams[0];
         assert_eq!(
             s0.labels,
-            "{service=\"my-service\",protocol=\"http\",env=\"staging\"}"
+            "{service_name=\"my-service\",protocol=\"http\",env=\"staging\"}"
         );
         assert_eq!(s0.entries.len(), 1);
         let e0 = &s0.entries[0];
@@ -316,14 +323,18 @@ mod tests {
         assert_eq!(e0.timestamp.as_ref().unwrap().nanos, 123_456_789);
         assert!(
             e0.line
-                .contains("request_id=17bb23f0e8e19715aaaabbbbccccdddd")
+                .contains("level=info request_id=17bb23f0e8e19715aaaabbbbccccdddd")
+        );
+        assert!(
+            e0.line
+                .contains("status_code=200 internal_status=completed")
         );
         assert!(e0.line.contains("client=192.168.1.10"));
 
         let s1 = &decoded.streams[1];
         assert_eq!(
             s1.labels,
-            "{service=\"my-service\",protocol=\"grpc\",env=\"staging\"}"
+            "{service_name=\"my-service\",protocol=\"grpc\",env=\"staging\"}"
         );
         assert_eq!(s1.entries.len(), 1);
         let e1 = &s1.entries[0];
@@ -331,10 +342,10 @@ mod tests {
         assert_eq!(e1.timestamp.as_ref().unwrap().nanos, 987_654_321);
         assert!(
             e1.line
-                .contains("request_id=17bb23f157fefcb11111222233334444")
+                .contains("level=warn request_id=17bb23f157fefcb11111222233334444")
         );
         assert!(e1.line.contains("client=::1"));
         assert!(!e1.line.contains("internal_code="));
-        assert!(e1.line.contains("internal_status=completed"));
+        assert!(e1.line.contains("status_code=07 internal_status=completed"));
     }
 }
