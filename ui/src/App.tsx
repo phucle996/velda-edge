@@ -1,6 +1,7 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Toaster } from 'sonner';
 import { AuthProvider, useAuth } from './auth/AuthContext';
+import { SettingsProvider, useSettings } from './settings/SettingsContext';
 import { LoginPage } from './features/login/LoginPage';
 import { ForcePasswordChangePage } from './features/login/ForcePasswordChangePage';
 import { AccessPage } from './features/access/AccessPage';
@@ -73,17 +74,27 @@ function AppRoutes() {
   );
 }
 
+function ThemedToaster() {
+  const { resolvedTheme } = useSettings();
+  return (
+    <Toaster
+      theme={resolvedTheme}
+      position="top-right"
+      richColors
+      toastOptions={{ className: 'velda-toast' }}
+    />
+  );
+}
+
 export default function App() {
   return (
     <BrowserRouter>
-      <AuthProvider>
-        <AppRoutes />
-        <Toaster
-          position="top-right"
-          richColors
-          toastOptions={{ className: 'velda-toast' }}
-        />
-      </AuthProvider>
+      <SettingsProvider>
+        <AuthProvider>
+          <AppRoutes />
+          <ThemedToaster />
+        </AuthProvider>
+      </SettingsProvider>
     </BrowserRouter>
   );
 }

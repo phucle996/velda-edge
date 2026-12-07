@@ -19,7 +19,7 @@ import {
   Plug,
   Sun,
   Moon,
-  LogOut,
+  Settings,
   AlertTriangle,
   RefreshCw,
   UserCog,
@@ -27,12 +27,14 @@ import {
 import { useAuth } from '../auth/AuthContext';
 import { apiRequest, shortHash } from '../api/client';
 import type { SyncStatus } from '../api/types';
+import { useSettings, type MessageKey } from '../settings/SettingsContext';
+import { SettingsModal } from '../settings/SettingsModal';
 
 interface NavGroup {
-  label: string;
+  labelKey: MessageKey;
   items: {
     to: string;
-    label: string;
+    labelKey: MessageKey;
     icon: typeof LayoutDashboard;
     perm?: string;
     anyPerm?: string[];
@@ -41,91 +43,77 @@ interface NavGroup {
 
 const NAV_GROUPS: NavGroup[] = [
   {
-    label: 'Home',
-    items: [{ to: '/', label: 'Dashboard', icon: LayoutDashboard }],
+    labelKey: 'nav.group.home',
+    items: [{ to: '/', labelKey: 'nav.dashboard', icon: LayoutDashboard }],
   },
   {
-    label: 'Gateway Mesh (Draft)',
+    labelKey: 'nav.group.mesh',
     items: [
-      { to: '/listeners', label: 'Listeners', icon: Radio, perm: 'listeners:read' },
-      { to: '/upstreams', label: 'Upstreams', icon: Server, perm: 'upstreams:read' },
-      { to: '/routes', label: 'Routes', icon: RouteIcon, perm: 'routes:read' },
-      { to: '/plugins', label: 'Plugins', icon: Puzzle, perm: 'plugins:read' },
-      { to: '/etps', label: 'ETP Transports', icon: Cable, perm: 'etp:read' },
-      { to: '/tls', label: 'TLS / mTLS', icon: ShieldCheck, perm: 'tls:read' },
+      { to: '/listeners', labelKey: 'nav.listeners', icon: Radio, perm: 'listeners:read' },
+      { to: '/upstreams', labelKey: 'nav.upstreams', icon: Server, perm: 'upstreams:read' },
+      { to: '/routes', labelKey: 'nav.routes', icon: RouteIcon, perm: 'routes:read' },
+      { to: '/plugins', labelKey: 'nav.plugins', icon: Puzzle, perm: 'plugins:read' },
+      { to: '/etps', labelKey: 'nav.etps', icon: Cable, perm: 'etp:read' },
+      { to: '/tls', labelKey: 'nav.tls', icon: ShieldCheck, perm: 'tls:read' },
     ],
   },
   {
-    label: 'Observability',
+    labelKey: 'nav.group.obs',
     items: [
-      { to: '/obs/metrics', label: 'Metrics', icon: Activity, perm: 'observability:metrics:read' },
-      { to: '/obs/logs', label: 'Logs', icon: FileText, perm: 'observability:logs:read' },
-      { to: '/obs/tracing', label: 'Tracing', icon: GitBranch, perm: 'observability:traces:read' },
-      { to: '/obs/connections', label: 'Connections', icon: Plug, perm: 'observability:connections:read' },
+      { to: '/obs/metrics', labelKey: 'nav.obs.metrics', icon: Activity, perm: 'observability:metrics:read' },
+      { to: '/obs/logs', labelKey: 'nav.obs.logs', icon: FileText, perm: 'observability:logs:read' },
+      { to: '/obs/tracing', labelKey: 'nav.obs.tracing', icon: GitBranch, perm: 'observability:traces:read' },
+      { to: '/obs/connections', labelKey: 'nav.obs.connections', icon: Plug, perm: 'observability:connections:read' },
     ],
   },
   {
-    label: 'Administration',
+    labelKey: 'nav.group.admin',
     items: [
-      { to: '/changes', label: 'Change Requests', icon: GitPullRequest, perm: 'changes:read' },
-      { to: '/releases', label: 'Releases', icon: History, perm: 'releases:read' },
-      { to: '/config-ops', label: 'Declarative Config', icon: FileJson, anyPerm: ['config:export', 'config:import'] },
-      { to: '/audit', label: 'Audit Logs', icon: ScrollText, perm: 'audit:read' },
+      { to: '/changes', labelKey: 'nav.changes', icon: GitPullRequest, perm: 'changes:read' },
+      { to: '/releases', labelKey: 'nav.releases', icon: History, perm: 'releases:read' },
+      { to: '/config-ops', labelKey: 'nav.configOps', icon: FileJson, anyPerm: ['config:export', 'config:import'] },
+      { to: '/audit', labelKey: 'nav.audit', icon: ScrollText, perm: 'audit:read' },
       {
         to: '/access',
-        label: 'Users & Access',
+        labelKey: 'nav.access',
         icon: KeyRound,
         anyPerm: ['users:read', 'roles:read', 'tokens:create', 'tokens:delete', 'oidc:read'],
       },
     ],
   },
   {
-    label: 'Me',
-    items: [{ to: '/account', label: 'My Account', icon: UserCog }],
+    labelKey: 'nav.group.me',
+    items: [{ to: '/account', labelKey: 'nav.account', icon: UserCog }],
   },
 ];
 
-const ROUTE_TITLES: Record<string, string> = {
-  '/': 'Dashboard',
-  '/listeners': 'Listeners',
-  '/upstreams': 'Upstreams',
-  '/routes': 'Routes',
-  '/plugins': 'Plugins',
-  '/etps': 'ETP Transports',
-  '/tls': 'TLS / mTLS',
-  '/changes': 'Change Requests',
-  '/releases': 'Releases',
-  '/config-ops': 'Declarative Config',
-  '/audit': 'Audit Logs',
-  '/access': 'Users & Access',
-  '/account': 'My Account',
-  '/obs/metrics': 'Observability / Metrics',
-  '/obs/logs': 'Observability / Logs',
-  '/obs/tracing': 'Observability / Tracing',
-  '/obs/connections': 'Observability / Connections',
+const ROUTE_TITLE_KEYS: Record<string, MessageKey> = {
+  '/': 'nav.dashboard',
+  '/listeners': 'nav.listeners',
+  '/upstreams': 'nav.upstreams',
+  '/routes': 'nav.routes',
+  '/plugins': 'nav.plugins',
+  '/etps': 'nav.etps',
+  '/tls': 'nav.tls',
+  '/changes': 'nav.changes',
+  '/releases': 'nav.releases',
+  '/config-ops': 'nav.configOps',
+  '/audit': 'nav.audit',
+  '/access': 'nav.access',
+  '/account': 'nav.account',
+  '/obs/metrics': 'nav.obs.metrics',
+  '/obs/logs': 'nav.obs.logs',
+  '/obs/tracing': 'nav.obs.tracing',
+  '/obs/connections': 'nav.obs.connections',
 };
 
 export function AppShell() {
-  const { user, logout, can } = useAuth();
+  const { user, can } = useAuth();
+  const { resolvedTheme, setTheme, refreshInterval, setSettingsOpen, t } = useSettings();
   const navigate = useNavigate();
   const location = useLocation();
-  const [dark, setDark] = useState(() => {
-    const saved = localStorage.getItem('velda-theme');
-    return saved ? saved === 'dark' : true;
-  });
   const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-
-  useEffect(() => {
-    const root = document.documentElement;
-    if (dark) {
-      root.classList.add('dark');
-      localStorage.setItem('velda-theme', 'dark');
-    } else {
-      root.classList.remove('dark');
-      localStorage.setItem('velda-theme', 'light');
-    }
-  }, [dark]);
 
   const loadSyncStatus = async () => {
     setRefreshing(true);
@@ -141,31 +129,40 @@ export function AppShell() {
 
   useEffect(() => {
     void loadSyncStatus();
-    const timer = setInterval(() => void loadSyncStatus(), 15000);
+    const timer =
+      refreshInterval > 0 ? window.setInterval(() => void loadSyncStatus(), refreshInterval * 1000) : null;
     const onChanged = () => void loadSyncStatus();
     window.addEventListener('velda:draft-changed', onChanged);
     return () => {
-      clearInterval(timer);
+      if (timer !== null) window.clearInterval(timer);
       window.removeEventListener('velda:draft-changed', onChanged);
     };
-  }, []);
+  }, [refreshInterval]);
 
-  const pageLabel =
-    ROUTE_TITLES[location.pathname] ??
-    (location.pathname.startsWith('/etps/new/')
-      ? 'ETP Transports / New'
+  const titleKey = ROUTE_TITLE_KEYS[location.pathname];
+  const pageLabel = titleKey
+    ? location.pathname.startsWith('/obs/')
+      ? `${t('nav.group.obs')} / ${t(titleKey)}`
+      : t(titleKey)
+    : location.pathname.startsWith('/etps/new/')
+      ? `${t('nav.etps')} / New`
       : location.pathname.startsWith('/etps/')
-        ? 'ETP Transports / Configure'
+        ? `${t('nav.etps')} / Configure`
         : location.pathname.startsWith('/obs/connections/new/')
-          ? 'Observability / Connections / New'
+          ? `${t('nav.group.obs')} / ${t('nav.obs.connections')} / New`
           : location.pathname.startsWith('/obs/connections/')
-            ? 'Observability / Connections / Configure'
-            : 'Console');
+            ? `${t('nav.group.obs')} / ${t('nav.obs.connections')} / Configure`
+            : 'Console';
 
   return (
     <div className="h-full flex bg-[#f4f5f5] dark:bg-gf-canvas text-slate-900 dark:text-[#ccccdc]">
       <aside className="w-[232px] shrink-0 flex flex-col border-r border-[#2C3235] bg-[#141619] text-[#CCCCDC] select-none">
-        <div className="h-[2px] w-full bg-gradient-to-r from-[#FF780A] via-[#FF9830] to-[#3871DC]" />
+        <div
+          className="h-[2px] w-full"
+          style={{
+            backgroundImage: 'linear-gradient(to right, var(--velda-rail-from), var(--velda-rail-to))',
+          }}
+        />
         <div className="h-12 px-3.5 flex items-center gap-2.5 border-b border-[#2C3235]">
           <button
             type="button"
@@ -194,9 +191,9 @@ export function AppShell() {
             );
             if (visible.length === 0) return null;
             return (
-              <div key={group.label}>
+              <div key={group.labelKey}>
                 <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#6E7687]">
-                  {group.label}
+                  {t(group.labelKey)}
                 </div>
                 <div className="space-y-0.5">
                   {visible.map((item) => {
@@ -217,14 +214,22 @@ export function AppShell() {
                         {({ isActive }) => (
                           <>
                             {isActive && (
-                              <span className="absolute left-0 top-1 bottom-1 w-[3px] rounded-r bg-gradient-to-b from-[#FF9830] to-[#FF780A]" />
+                              <span
+                                className="absolute left-0 top-1 bottom-1 w-[3px] rounded-r"
+                                style={{
+                                  backgroundImage:
+                                    'linear-gradient(to bottom, var(--velda-rail-from), var(--velda-rail-to))',
+                                }}
+                              />
                             )}
                             <Icon
                               className={`w-4 h-4 shrink-0 ${
-                                isActive ? 'text-[#FF9830]' : 'text-[#6E7687] group-hover:text-[#CCCCDC]'
+                                isActive
+                                  ? 'text-[var(--velda-accent-dark)]'
+                                  : 'text-[#6E7687] group-hover:text-[#CCCCDC]'
                               }`}
                             />
-                            <span className="truncate">{item.label}</span>
+                            <span className="truncate">{t(item.labelKey)}</span>
                             {item.to === '/changes' && syncStatus?.has_unpublished_changes && (
                               <span className="ml-auto w-2 h-2 rounded-full bg-[#FF9830]" />
                             )}
@@ -245,7 +250,7 @@ export function AppShell() {
               type="button"
               onClick={() => navigate('/account')}
               className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer group"
-              title="Open My Account"
+              title={t('topbar.openAccount')}
             >
               {user?.has_avatar ? (
                 <img
@@ -254,12 +259,17 @@ export function AppShell() {
                   className="w-7 h-7 rounded-full object-cover shrink-0 ring-1 ring-[#30363D]"
                 />
               ) : (
-                <div className="w-7 h-7 rounded-full bg-gradient-to-br from-[#FF780A] to-[#3871DC] flex items-center justify-center text-[11px] font-bold text-white uppercase shrink-0">
+                <div
+                  className="w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-bold text-white uppercase shrink-0"
+                  style={{
+                    backgroundImage: 'linear-gradient(135deg, var(--velda-rail-from), var(--velda-rail-to))',
+                  }}
+                >
                   {(user?.first_name?.[0] || user?.username?.[0] || 'U')}
                 </div>
               )}
               <div className="min-w-0">
-                <div className="text-xs font-medium text-[#F0F2F5] group-hover:text-[#FF9830] transition-colors truncate">
+                <div className="text-xs font-medium text-[#F0F2F5] group-hover:text-[var(--velda-accent-dark)] transition-colors truncate">
                   {[user?.first_name, user?.last_name].filter(Boolean).join(' ') || user?.username}
                 </div>
                 <div className="flex items-center gap-1.5 text-[11px] text-[#8E95A5]">
@@ -270,11 +280,12 @@ export function AppShell() {
             </button>
             <button
               type="button"
-              onClick={() => void logout()}
-              title="Sign out"
-              className="p-1.5 rounded text-[#8E95A5] hover:bg-[#22252B] hover:text-[#FF6B7B] cursor-pointer shrink-0"
+              onClick={() => setSettingsOpen(true)}
+              title={t('topbar.openSettings')}
+              aria-label={t('topbar.openSettings')}
+              className="p-1.5 rounded text-[#8E95A5] hover:bg-[#22252B] hover:text-[#F0F2F5] cursor-pointer shrink-0 transition-colors"
             >
-              <LogOut className="w-3.5 h-3.5" />
+              <Settings className="w-4 h-4" />
             </button>
           </div>
         </div>
@@ -296,7 +307,7 @@ export function AppShell() {
                 className="flex items-center gap-1.5 px-2.5 py-1 rounded text-[11.5px] font-medium bg-[#FF9830]/15 hover:bg-[#FF9830]/25 text-amber-800 dark:text-[#FF9830] border border-[#FF9830]/35 cursor-pointer"
               >
                 <AlertTriangle className="w-3.5 h-3.5" />
-                <span>Unpublished Draft — Open PR</span>
+                <span>{t('topbar.unpublished')}</span>
               </button>
             )}
 
@@ -304,7 +315,7 @@ export function AppShell() {
               <button
                 type="button"
                 onClick={() => navigate('/releases')}
-                className="hidden sm:inline-flex items-center gap-2 rounded border border-[#DCE1E7] bg-[#F4F5F5] px-2.5 py-1 text-xs font-medium text-[#24292E] hover:border-[#3871DC] transition-colors cursor-pointer dark:border-[#2C3235] dark:bg-[#181B1F] dark:text-[#CCCCDC] dark:hover:border-[#5794F2]"
+                className="hidden sm:inline-flex items-center gap-2 rounded border border-[#DCE1E7] bg-[#F4F5F5] px-2.5 py-1 text-xs font-medium text-[#24292E] hover:border-[var(--velda-accent)] transition-colors cursor-pointer dark:border-[#2C3235] dark:bg-[#181B1F] dark:text-[#CCCCDC] dark:hover:border-[var(--velda-accent-dark)]"
               >
                 <Activity className="h-3.5 w-3.5 text-[#73BF69]" />
                 <span className="mono text-[#FF780A] dark:text-[#FF9830]">
@@ -320,18 +331,18 @@ export function AppShell() {
             <button
               type="button"
               onClick={() => void loadSyncStatus()}
-              title="Refresh release status"
+              title={t('topbar.refresh')}
               className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-[#22252B] text-slate-500 dark:text-[#8E95A5] cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             </button>
             <button
               type="button"
-              onClick={() => setDark((v) => !v)}
-              title={dark ? 'Switch to light theme' : 'Switch to dark theme'}
+              onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
+              title={resolvedTheme === 'dark' ? t('topbar.switchLight') : t('topbar.switchDark')}
               className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-[#22252B] text-slate-500 dark:text-[#8E95A5] cursor-pointer"
             >
-              {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              {resolvedTheme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
           </div>
         </header>
@@ -342,6 +353,8 @@ export function AppShell() {
           </div>
         </main>
       </div>
+
+      <SettingsModal />
     </div>
   );
 }

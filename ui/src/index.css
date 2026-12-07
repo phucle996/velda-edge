@@ -28,6 +28,21 @@
 }
 
 @layer base {
+  :root {
+    --velda-accent: #3871dc;
+    --velda-accent-hover: #2f63c7;
+    --velda-accent-dark: #5794f2;
+    --velda-accent-dark-hover: #4b87e8;
+    --velda-rail-from: #5794f2;
+    --velda-rail-to: #3871dc;
+    --velda-accent-soft: rgba(56, 113, 220, 0.12);
+    --velda-accent-ring: rgba(56, 113, 220, 0.25);
+  }
+
+  html.dark {
+    --velda-accent-soft: rgba(87, 148, 242, 0.16);
+  }
+
   html {
     color-scheme: light;
   }
@@ -70,6 +85,23 @@
   .dark body {
     background-color: #111217;
     color: #ccccdc;
+  }
+
+  html[data-density="compact"] body {
+    font-size: 12px;
+    line-height: 1.4;
+  }
+
+  html[data-density="compact"] table th,
+  html[data-density="compact"] table td {
+    padding-top: 0.35rem;
+    padding-bottom: 0.35rem;
+  }
+
+  html[data-density="compact"] aside nav a {
+    padding-top: 0.275rem;
+    padding-bottom: 0.275rem;
+    font-size: 12.5px;
   }
 
   h1,
