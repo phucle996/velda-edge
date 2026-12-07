@@ -199,21 +199,16 @@ export function ETPsPage() {
         badge={<Badge tone="neutral">{items.length} configured</Badge>}
         actions={
           canWrite && (
-            <div className="flex items-center gap-2">
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  setRawJson(buildJsonTemplate(jsonTemplateKind));
-                  setJsonCommitMsg('');
-                  setJsonModalOpen(true);
-                }}
-              >
-                <Code2 className="w-3.5 h-3.5" /> Create from JSON
-              </Button>
-              <Button variant="primary" onClick={() => setTab('catalog')}>
-                <Plus className="w-3.5 h-3.5" /> Add Transport
-              </Button>
-            </div>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setRawJson(buildJsonTemplate(jsonTemplateKind));
+                setJsonCommitMsg('');
+                setJsonModalOpen(true);
+              }}
+            >
+              <Code2 className="w-3.5 h-3.5" /> Create from JSON
+            </Button>
           )
         }
       />
