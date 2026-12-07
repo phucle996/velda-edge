@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import {
   ArrowRight,
+  Cable,
   Globe,
   Layers,
   Plus,
@@ -429,6 +430,11 @@ export function PluginsPage() {
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Badge tone={phaseTone(p.phase)}>{p.phase}</Badge>
                       <Badge tone="neutral">{p.category}</Badge>
+                      {p.allowedEtpKinds && (
+                        <Badge tone="purple">
+                          <Cable className="w-2.5 h-2.5" /> ETP
+                        </Badge>
+                      )}
                     </div>
                     {existing > 0 && <Badge tone="emerald">{existing} configured</Badge>}
                   </div>
