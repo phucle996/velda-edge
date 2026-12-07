@@ -1,6 +1,7 @@
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHasher};
 use velda_core::{ProtocolFamily, StreamingMode};
 use velda_plugin::{
     LoadedPlugin, RoutePluginPlan, build_route_plugin_plan, instantiate_plugin, wire_plugin_etps,
@@ -16,6 +17,7 @@ use crate::error::EdgeError;
 pub struct PluginTable {
     pub routes: FxHashMap<u16, Arc<RoutePluginPlan>>,
     pub background_plugins: Vec<LoadedPlugin>,
+    pub background_fingerprints: Vec<(String, u64)>,
     pub empty_plan: Arc<RoutePluginPlan>,
 }
 
@@ -33,6 +35,7 @@ impl PluginTable {
         Self {
             routes: FxHashMap::default(),
             background_plugins: Vec::new(),
+            background_fingerprints: Vec::new(),
             empty_plan: Arc::new(RoutePluginPlan::default()),
         }
     }
@@ -53,6 +56,7 @@ pub fn build_plugin_table(
     let upstream_ids: Vec<&str> = upstreams.iter().map(|u| u.id.as_str()).collect();
     let mut available_plugins = FxHashMap::default();
     let mut background_plugins = Vec::new();
+    let mut background_fingerprints = Vec::new();
     for plugin_cfg in plugins {
         if available_plugins.contains_key(&plugin_cfg.id) {
             return Err(EdgeError::InvalidConfig {
@@ -74,6 +78,28 @@ pub fn build_plugin_table(
             });
         }
         if weight > 0 {
+            let mut h = FxHasher::default();
+            plugin_cfg.id.hash(&mut h);
+            plugin_cfg.kind.hash(&mut h);
+            match &loaded {
+                LoadedPlugin::Background(bg) => {
+                    if let Ok(bytes) = serde_json::to_vec(&plugin_cfg.config) {
+                        bytes.hash(&mut h);
+                    }
+                    for etp_id in bg.etp_ids() {
+                        etp_id.hash(&mut h);
+                        if let Some(inst) = etp_registry.entries.get(etp_id) {
+                            inst.fingerprint.hash(&mut h);
+                        }
+                    }
+                }
+                LoadedPlugin::PreRoute(p) => (Arc::as_ptr(p) as *const () as usize).hash(&mut h),
+                LoadedPlugin::PreUpstream(p) => (Arc::as_ptr(p) as *const () as usize).hash(&mut h),
+                LoadedPlugin::PostResponse(p) => {
+                    (Arc::as_ptr(p) as *const () as usize).hash(&mut h)
+                }
+            }
+            background_fingerprints.push((plugin_cfg.id.clone(), h.finish()));
             background_plugins.push(loaded.clone());
         }
         available_plugins.insert(plugin_cfg.id.clone(), loaded);
@@ -84,6 +110,7 @@ pub fn build_plugin_table(
     })?;
 
     let socket_manager = velda_sock::socket::global_socket_manager();
+    let mut desired_traffic = Vec::with_capacity(listeners.len());
     for l in listeners {
         if let Ok(addr) = l.address.parse::<std::net::SocketAddr>() {
             let (ip, port_be) = velda_sock::socket_addr_to_raw(addr);
@@ -91,13 +118,14 @@ pub fn build_plugin_table(
                 "udp" => velda_sock::socket::SocketProtocol::Udp,
                 _ => velda_sock::socket::SocketProtocol::Tcp,
             };
-            socket_manager
-                .register_traffic_socket(ip, port_be, proto, &l.id)
-                .map_err(|e| EdgeError::InvalidConfig {
-                    detail: format!("Ingress listener port conflict: {e}"),
-                })?;
+            desired_traffic.push((ip, port_be, proto, l.id.clone()));
         }
     }
+    socket_manager
+        .replace_traffic_sockets(&desired_traffic)
+        .map_err(|e| EdgeError::InvalidConfig {
+            detail: format!("Ingress listener port conflict: {e}"),
+        })?;
 
     let listener_map: FxHashMap<&str, &ListenerConfig> =
         listeners.iter().map(|l| (l.id.as_str(), l)).collect();
@@ -140,6 +168,7 @@ pub fn build_plugin_table(
     Ok(PluginTable {
         routes: route_plans,
         background_plugins,
+        background_fingerprints,
         empty_plan,
     })
 }

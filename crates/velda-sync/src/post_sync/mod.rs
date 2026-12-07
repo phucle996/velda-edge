@@ -9,20 +9,29 @@ use crate::domain::{etp, listener, plugin, route, upstream};
 
 pub use ipc::{IpcNotifier, SyncNotification, notify_cycle_completed, send_notification};
 
+fn io_with_path(op: &str, path: &Path, err: std::io::Error) -> SyncError {
+    SyncError::Io(std::io::Error::new(
+        err.kind(),
+        format!("{op} '{}': {err}", path.display()),
+    ))
+}
+
 pub(crate) fn write_atomic(target: &Path, content: &[u8]) -> Result<(), SyncError> {
     let parent = target.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
+    fs::create_dir_all(parent).map_err(|e| io_with_path("create_dir_all", parent, e))?;
     let file_name = target
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("file");
     let tmp_path = parent.join(format!(".{file_name}.tmp.{}", std::process::id()));
     {
-        let mut file = File::create(&tmp_path)?;
-        file.write_all(content)?;
-        file.sync_all()?;
+        let mut file = File::create(&tmp_path).map_err(|e| io_with_path("create", &tmp_path, e))?;
+        file.write_all(content)
+            .map_err(|e| io_with_path("write", &tmp_path, e))?;
+        file.sync_all()
+            .map_err(|e| io_with_path("sync", &tmp_path, e))?;
     }
-    fs::rename(&tmp_path, target)?;
+    fs::rename(&tmp_path, target).map_err(|e| io_with_path("rename", target, e))?;
     Ok(())
 }
 

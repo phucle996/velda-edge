@@ -2,6 +2,7 @@ use http::Method;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RequestMirrorConfig {
     pub mirror_upstream: String,
     pub sample_percent: f64,

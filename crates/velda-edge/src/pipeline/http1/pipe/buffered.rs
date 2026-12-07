@@ -3,6 +3,7 @@ use crate::upstream::Http1Upstream;
 use crate::upstream::Http2Upstream;
 use crate::upstream::Http3Upstream;
 use crate::upstream::LeaseGuard;
+use bytes::Buf;
 use bytes::BytesMut;
 use http::StatusCode;
 use http::header::CONTENT_TYPE;
@@ -133,6 +134,7 @@ fn retry_stale_exchange<'a, 'g>(
         match upstream.acquire_fresh().await {
             Ok(mut fresh_lease) => {
                 *fresh_endpoint = Some(fresh_lease.endpoint);
+                upstream_read_buf.clear();
                 let retry_res = async {
                     send_request_parts(
                         &req.method,
@@ -202,7 +204,8 @@ fn read_remaining_response_body<'a>(
             }
             Http1BodyFraming::Chunked => loop {
                 match velda_http1::wire::parse_chunked_body(upstream_read_buf, max_body_size)? {
-                    Some((_consumed, body)) => {
+                    Some((consumed, body)) => {
+                        upstream_read_buf.advance(consumed);
                         let bytes = body.to_bytes();
                         return Ok((bytes.len(), Some(bytes)));
                     }
@@ -282,6 +285,7 @@ where
     let req_sleep = &mut conn.req_sleep;
     let req_deadline_sec = &mut conn.req_deadline_sec;
     let upstream_exchange = async {
+        upstream_read_buf.clear();
         let first_res = {
             send_request_parts(
                 &req.method,
@@ -312,6 +316,8 @@ where
             Err(e) => return Err(e),
         };
 
+        let upstream_wants_close =
+            resp_head.version == http::Version::HTTP_10 || is_connection_close(&resp_head.headers);
         sanitize_headers(&mut resp_head.headers);
         if let Some(req_id) = req
             .headers
@@ -395,7 +401,12 @@ where
             }
         };
 
-        Ok((resp_head, body_len, decoded_chunk_bytes))
+        Ok((
+            resp_head,
+            body_len,
+            decoded_chunk_bytes,
+            upstream_wants_close,
+        ))
     };
 
     let exchange_res = velda_http1::server::connection::run_with_conn_timeout(
@@ -409,7 +420,7 @@ where
         conn.last_upstream_ip = ep.0;
         conn.last_upstream_port_be = ep.1;
     }
-    let (mut resp_head, body_len, decoded_chunk_bytes) = match exchange_res {
+    let (mut resp_head, body_len, decoded_chunk_bytes, upstream_wants_close) = match exchange_res {
         Some(Ok(res)) => res,
         Some(Err(e)) => return Err(e),
         None => {
@@ -428,12 +439,22 @@ where
         }
     };
 
-    let upstream_lease = lease_guard.commit();
-
     let is_head = req.method == http::Method::HEAD;
     let is_no_body_status = resp_head.status.is_informational()
         || resp_head.status == http::StatusCode::NO_CONTENT
         || resp_head.status == http::StatusCode::NOT_MODIFIED;
+
+    let can_reuse_upstream = !upstream_wants_close
+        && if is_head || is_no_body_status || decoded_chunk_bytes.is_some() {
+            conn.upstream_read_buf.is_empty()
+        } else {
+            conn.upstream_read_buf.len() == body_len
+        };
+    if can_reuse_upstream {
+        drop(lease_guard.commit());
+    } else {
+        drop(lease_guard);
+    }
 
     if req.version == http::Version::HTTP_10 {
         resp_head.version = http::Version::HTTP_10;
@@ -497,8 +518,6 @@ where
         },
         force_close,
     );
-
-    drop(upstream_lease);
 
     if !is_no_body && actual_body_len > 0 {
         let (mut b1, mut b2) = if let Some(b) = &transformed_body {

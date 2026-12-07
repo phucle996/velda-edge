@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::PluginError;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HstsConfig {
     pub enable: bool,
     pub max_age_secs: u64,
@@ -22,6 +23,7 @@ impl Default for HstsConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SecurityHeadersConfig {
     pub hsts: HstsConfig,
     pub frame_options: String,
@@ -82,10 +84,10 @@ pub fn validate_security_headers_config(
 
     let fo_upper = cfg.frame_options.trim().to_ascii_uppercase();
     match fo_upper.as_str() {
-        "DENY" | "SAMEORIGIN" | "ALLOW-FROM" | "NONE" => {}
+        "DENY" | "SAMEORIGIN" | "NONE" => {}
         other => {
             return Err(PluginError::Config(format!(
-                "Plugin '{plugin_id}': invalid frame_options '{other}' (expected 'DENY', 'SAMEORIGIN', 'ALLOW-FROM', or 'none')"
+                "Plugin '{plugin_id}': invalid frame_options '{other}' (expected 'DENY', 'SAMEORIGIN', or 'none')"
             )));
         }
     }

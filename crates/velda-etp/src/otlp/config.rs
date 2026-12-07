@@ -94,11 +94,25 @@ impl OtlpEtpConfig {
         let host_header = format_host_header(&host, port, is_tls);
 
         let mut headers = Vec::new();
+        let mut push_header = |k: &str, v: &str| -> Result<(), EtpError> {
+            let kt = k.trim();
+            if kt.is_empty()
+                || kt.bytes().any(|b| b == b'\r' || b == b'\n' || b == b':')
+                || v.bytes().any(|b| b == b'\r' || b == b'\n')
+            {
+                return Err(EtpError::Config(format!(
+                    "OTLP ETP '{}' contains invalid custom header '{}'",
+                    entry.id, k
+                )));
+            }
+            headers.push((kt.to_string(), v.to_string()));
+            Ok(())
+        };
         if let Some(hdr_val) = obj.get("headers") {
             if let Some(map) = hdr_val.as_object() {
                 for (k, v) in map {
                     if let Some(vs) = v.as_str() {
-                        headers.push((k.clone(), vs.to_string()));
+                        push_header(k, vs)?;
                     }
                 }
             } else if let Some(arr) = hdr_val.as_array() {
@@ -107,7 +121,7 @@ impl OtlpEtpConfig {
                         && pair.len() == 2
                         && let (Some(k), Some(v)) = (pair[0].as_str(), pair[1].as_str())
                     {
-                        headers.push((k.to_string(), v.to_string()));
+                        push_header(k, v)?;
                     }
                 }
             }

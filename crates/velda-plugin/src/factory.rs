@@ -262,8 +262,12 @@ pub fn wire_plugin_etps(
                 }
             }
             LoadedPlugin::Background(bg) => {
+                let mut seen: Vec<&str> = Vec::new();
                 for etp_id in bg.etp_ids() {
-                    wire_one(etp_id)?;
+                    if !seen.contains(&etp_id) {
+                        seen.push(etp_id);
+                        wire_one(etp_id)?;
+                    }
                 }
             }
             LoadedPlugin::PreRoute(_) => {}

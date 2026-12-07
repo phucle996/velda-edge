@@ -31,11 +31,108 @@ pub(crate) fn notify_reload(revision: u64) {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct ReloadOutcome {
     pub revision: u64,
     pub changed_domains: Vec<String>,
     pub listeners_changed: bool,
+    pub new_etps: Vec<Arc<velda_etp::EtpInstance>>,
+}
+
+const ETP_WARM_MAX_ATTEMPTS: u32 = 8;
+const ETP_WARM_INITIAL_BACKOFF: std::time::Duration = std::time::Duration::from_millis(250);
+const ETP_WARM_MAX_BACKOFF: std::time::Duration = std::time::Duration::from_secs(30);
+
+pub(crate) fn spawn_etp_warm_tasks(
+    instances: Vec<Arc<velda_etp::EtpInstance>>,
+    shared_runtime: SharedRuntime,
+    shadow: &[velda_plugin::TaskHandle],
+    supervisor: &velda_plugin::TaskHandle,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) {
+    if instances.is_empty() {
+        return;
+    }
+    for inst in instances {
+        let target = velda_plugin::select_lightest_handle(shadow).unwrap_or(supervisor);
+        let rt = shared_runtime.clone();
+        let mut rx = shutdown.clone();
+        drop(velda_plugin::spawn_task(
+            target,
+            velda_plugin::Task {
+                name: "etp_warm",
+                task_weight: 1,
+                fut: async move {
+                    let mut delay = ETP_WARM_INITIAL_BACKOFF;
+                    for attempt in 1..=ETP_WARM_MAX_ATTEMPTS {
+                        if *rx.borrow() {
+                            return;
+                        }
+                        let still_active = rt
+                            .load()
+                            .etp_table
+                            .entries
+                            .get(&inst.id)
+                            .is_some_and(|cur| Arc::ptr_eq(cur, &inst));
+                        if !still_active {
+                            return;
+                        }
+                        let res = tokio::select! {
+                            biased;
+                            _ = rx.changed() => {
+                                if *rx.borrow() {
+                                    return;
+                                }
+                                continue;
+                            }
+                            r = velda_etp::registry::warm_instance(&inst) => r,
+                        };
+                        match res {
+                            Ok(()) => {
+                                tracing::info!(
+                                    etp_id = %inst.id,
+                                    etp_kind = %inst.kind,
+                                    attempt = attempt,
+                                    "Warmed ETP connection pool on shadow plane"
+                                );
+                                return;
+                            }
+                            Err(e) => {
+                                if attempt == ETP_WARM_MAX_ATTEMPTS {
+                                    tracing::warn!(
+                                        etp_id = %inst.id,
+                                        etp_kind = %inst.kind,
+                                        attempts = attempt,
+                                        error = %e,
+                                        "ETP background warm exhausted retries; pool will connect lazily on demand"
+                                    );
+                                    return;
+                                }
+                                tracing::warn!(
+                                    etp_id = %inst.id,
+                                    etp_kind = %inst.kind,
+                                    attempt = attempt,
+                                    retry_in_ms = delay.as_millis() as u64,
+                                    error = %e,
+                                    "ETP background warm failed; retrying with exponential backoff"
+                                );
+                                tokio::select! {
+                                    biased;
+                                    _ = rx.changed() => {
+                                        if *rx.borrow() {
+                                            return;
+                                        }
+                                    }
+                                    _ = tokio::time::sleep(delay) => {}
+                                }
+                                delay = delay.saturating_mul(2).min(ETP_WARM_MAX_BACKOFF);
+                            }
+                        }
+                    }
+                },
+            },
+        ));
+    }
 }
 
 pub fn load_initial_runtime(
@@ -52,7 +149,7 @@ pub fn load_initial_runtime(
     if !has_lkg {
         tracing::info!(
             path = %runtime_dir.display(),
-            "Runtime directory does not exist yet; initializing with empty state"
+            "No compiled LKG artifacts found yet; initializing with empty state"
         );
         return Ok(Runtime::empty());
     }
@@ -283,7 +380,7 @@ pub async fn apply_reload(
     .await
     .map_err(|e| EdgeError::Internal(format!("Reload stage-1 task panicked: {e}")))??;
 
-    let etp_table = if etps_changed {
+    let (etp_table, new_etps) = if etps_changed {
         let etp_entries: Vec<velda_etp::EtpEntryConfig> = config
             .etps
             .iter()
@@ -293,14 +390,15 @@ pub async fn apply_reload(
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let reconciled = velda_etp::registry::reconcile(&current.etp_table, &etp_entries, true)
-            .await
-            .map_err(|err| EdgeError::InvalidConfig {
-                detail: err.to_string(),
-            })?;
-        Arc::new(reconciled)
+        let (reconciled, newly_built) =
+            velda_etp::registry::reconcile_with_new(&current.etp_table, &etp_entries).map_err(
+                |err| EdgeError::InvalidConfig {
+                    detail: err.to_string(),
+                },
+            )?;
+        (Arc::new(reconciled), newly_built)
     } else {
-        current.etp_table.clone()
+        (current.etp_table.clone(), Vec::new())
     };
 
     let cur_stage3 = shared_runtime.load();
@@ -384,6 +482,7 @@ pub async fn apply_reload(
         revision: new_revision,
         changed_domains: notif.changed_domains.clone(),
         listeners_changed,
+        new_etps,
     })
 }
 

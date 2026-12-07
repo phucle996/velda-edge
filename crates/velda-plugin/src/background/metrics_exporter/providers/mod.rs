@@ -62,10 +62,13 @@ pub(super) enum MetricsProvider {
 
 impl MetricsProvider {
     pub(super) fn from_pull(
+        socket_key: String,
         cfg: PrometheusPullConfig,
         store: Arc<MetricsStore>,
     ) -> Result<Self, PluginError> {
-        Ok(Self::Pull(Arc::new(PrometheusExporter::new(cfg, store)?)))
+        Ok(Self::Pull(Arc::new(PrometheusExporter::new(
+            socket_key, cfg, store,
+        )?)))
     }
 
     pub(super) fn from_attachment(attachment: &EtpMetricsAttachment) -> Result<Self, PluginError> {

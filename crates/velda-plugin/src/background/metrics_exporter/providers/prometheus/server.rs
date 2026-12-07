@@ -126,7 +126,16 @@ impl AsyncWrite for ExporterStream {
     }
 }
 
+struct ShadowTcpGuard<'a>(&'a str);
+
+impl Drop for ShadowTcpGuard<'_> {
+    fn drop(&mut self) {
+        velda_sock::socket::global_socket_manager().release_shadow_tcp(self.0);
+    }
+}
+
 pub(crate) struct PrometheusExporter {
+    socket_key: String,
     config: PrometheusPullConfig,
     metrics: Arc<MetricsStore>,
     tls_acceptor: Option<TlsAcceptor>,
@@ -138,6 +147,7 @@ pub(crate) struct PrometheusExporter {
 
 impl PrometheusExporter {
     pub(crate) fn new(
+        socket_key: String,
         config: PrometheusPullConfig,
         metrics: Arc<MetricsStore>,
     ) -> Result<Self, PluginError> {
@@ -207,6 +217,7 @@ impl PrometheusExporter {
         let buffer_pool = Arc::new(BufferPool::new(config.scrape.max_concurrency, buffer_bytes));
 
         Ok(Self {
+            socket_key,
             config,
             metrics,
             tls_acceptor,
@@ -231,11 +242,11 @@ impl PrometheusExporter {
                     self.config.listen
                 ))
             })?;
-        let socket_key = format!("metrics_exporter_pull_{}", self.config.listen);
         let (ip, port_be) = velda_sock::socket_addr_to_raw(addr);
         let std_listener = velda_sock::socket::global_socket_manager()
-            .acquire_shadow_tcp(ip, port_be, &socket_key)
+            .acquire_shadow_tcp(ip, port_be, &self.socket_key)
             .map_err(|e| PluginError::Config(format!("Failed to acquire shadow socket: {e}")))?;
+        let _socket_guard = ShadowTcpGuard(&self.socket_key);
         std_listener.set_nonblocking(true).map_err(|e| {
             PluginError::Config(format!(
                 "Failed to set nonblocking on background socket: {e}"
@@ -298,7 +309,6 @@ impl PrometheusExporter {
             }
         }
 
-        velda_sock::socket::global_socket_manager().release_shadow_tcp(&socket_key);
         Ok(())
     }
 

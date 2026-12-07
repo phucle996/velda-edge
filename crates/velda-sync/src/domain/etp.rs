@@ -257,7 +257,7 @@ fn validate_etp_ref_object(
             reason: format!("Plugin '{plugin_id}' references unknown etp_id '{etp_id}'"),
         })?;
 
-    if let Some(declared_kind_val) = obj.get("etp_kind") {
+    if let Some(declared_kind_val) = obj.get("etp_kind").filter(|v| !v.is_null()) {
         let declared_raw = declared_kind_val
             .as_str()
             .ok_or_else(|| SyncError::Validation {
@@ -307,6 +307,22 @@ fn validate_etp_ref_object(
             });
         }
         Some(_) => {}
+    }
+
+    if plugin_kind == "log_exporter" && actual_kind == EtpKind::Kafka {
+        let has_topic = obj
+            .get("topic")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        if !has_topic {
+            return Err(SyncError::Validation {
+                domain: "plugins".into(),
+                reason: format!(
+                    "Plugin '{plugin_id}' Kafka log_exporter target '{etp_id}' requires non-empty 'topic'"
+                ),
+            });
+        }
     }
 
     Ok(())

@@ -279,6 +279,11 @@ pub(super) fn compile_tiers(config: &ApiMeteringConfig) -> (Box<[CompiledTier]>,
     (list.into_boxed_slice(), idx)
 }
 
+pub(crate) fn validate_api_metering_config(config: &PluginConfig) -> Result<(), PluginError> {
+    parse_metering_config(config)?;
+    Ok(())
+}
+
 pub(super) fn parse_metering_config(
     config: &PluginConfig,
 ) -> Result<ApiMeteringConfig, PluginError> {

@@ -2,6 +2,7 @@ use crate::pipeline::DownstreamMeta;
 use crate::upstream::Http1Upstream;
 use crate::upstream::Http2Upstream;
 use crate::upstream::Http3Upstream;
+use crate::upstream::LeaseGuard;
 use bytes::Buf;
 use bytes::Bytes;
 use http::StatusCode;
@@ -26,6 +27,7 @@ use velda_http1::server::response::HeadEncodeOptions;
 use velda_http1::server::response::Http1ServerResponse;
 use velda_http1::server::response::Http1ServerResponseHead;
 use velda_http1::server::response::encode_head;
+use velda_http1::server::response::is_connection_close;
 use velda_http1::server::response::send_chunked_head;
 use velda_http1::wire::ProgressiveChunkDecoder;
 use velda_http1::wire::parse_single_chunk;
@@ -55,7 +57,7 @@ where
         req_head.headers.remove(http::header::EXPECT);
     }
 
-    let mut upstream_lease = match upstream.acquire().await {
+    let upstream_lease = match upstream.acquire().await {
         Ok(lease) => lease,
         Err(e) => {
             tracing::warn!(
@@ -78,6 +80,8 @@ where
     };
     conn.last_upstream_ip = upstream_lease.endpoint.0;
     conn.last_upstream_port_be = upstream_lease.endpoint.1;
+    let mut lease_guard = LeaseGuard::new(upstream_lease);
+    conn.upstream_read_buf.clear();
 
     let cfg = *conn.config();
     sanitize_headers(&mut req_head.headers);
@@ -187,14 +191,16 @@ where
             }
         }
 
-        upstream_lease
+        lease_guard
             .write_all(&conn.upstream_write_buf)
             .await
             .map_err(velda_http1::Http1Outcome::Io)?;
         conn.upstream_write_buf.clear();
 
         let (mut resp_head, resp_framing) =
-            read_response_head(&mut *upstream_lease, &mut conn.upstream_read_buf, &cfg).await?;
+            read_response_head(&mut *lease_guard, &mut conn.upstream_read_buf, &cfg).await?;
+        let upstream_wants_close =
+            resp_head.version == http::Version::HTTP_10 || is_connection_close(&resp_head.headers);
         sanitize_headers(&mut resp_head.headers);
         if let Some(req_id) = req_head.headers.get(&crate::pipeline::X_REQUEST_ID) {
             resp_head
@@ -231,6 +237,12 @@ where
         conn.last_status = server_head.status.as_u16();
 
         if is_no_body {
+            if !upstream_wants_close && conn.upstream_read_buf.is_empty() {
+                drop(lease_guard.commit());
+            } else {
+                drop(lease_guard);
+            }
+            conn.upstream_read_buf.clear();
             let close = velda_http1::server::response::send_parts(
                 &mut conn.stream,
                 &mut conn.write_buf,
@@ -257,12 +269,11 @@ where
                     let needed = total_len - conn.upstream_read_buf.len();
                     conn.upstream_read_buf.reserve(needed);
                     while conn.upstream_read_buf.len() < total_len {
-                        let n = (*upstream_lease)
+                        let n = (*lease_guard)
                             .read_buf(&mut conn.upstream_read_buf)
                             .await
                             .map_err(velda_http1::Http1Outcome::Io)?;
                         if n == 0 {
-                            upstream_lease.mark_closed();
                             return Err(Http1Outcome::Parse(
                                 "Unexpected EOF while reading upstream response body".into(),
                             ));
@@ -271,7 +282,11 @@ where
                 }
                 let available = conn.upstream_read_buf.len().min(total_len);
                 if available == total_len {
-                    drop(upstream_lease);
+                    if !upstream_wants_close && conn.upstream_read_buf.len() == total_len {
+                        drop(lease_guard.commit());
+                    } else {
+                        drop(lease_guard);
+                    }
 
                     conn.write_buf.clear();
                     let force_close = conn.close_requested;
@@ -305,12 +320,10 @@ where
                                 b2 = &b2[rem..];
                             }
                         }
-                        conn.upstream_read_buf.advance(total_len);
-                        if conn.upstream_read_buf.is_empty() {
-                            conn.upstream_read_buf.clear();
-                        }
+                        conn.upstream_read_buf.clear();
                         conn.last_bytes_tx += total_len as u64;
                     } else {
+                        conn.upstream_read_buf.clear();
                         conn.stream
                             .write_all(&conn.write_buf)
                             .await
@@ -329,12 +342,8 @@ where
                 let mut remaining = total_len - available;
                 while remaining > 0 {
                     let to_read = remaining.min(262144);
-                    match read_chunk_sized(
-                        &mut *upstream_lease,
-                        &mut conn.upstream_read_buf,
-                        to_read,
-                    )
-                    .await?
+                    match read_chunk_sized(&mut *lease_guard, &mut conn.upstream_read_buf, to_read)
+                        .await?
                     {
                         Some(chunk) => {
                             remaining = remaining.saturating_sub(chunk.len());
@@ -342,20 +351,33 @@ where
                             conn.last_bytes_tx += chunk.len() as u64;
                         }
                         None => {
-                            upstream_lease.mark_closed();
                             return Err(Http1Outcome::Parse("Unexpected EOF".into()));
                         }
                     }
                 }
+                if !upstream_wants_close && conn.upstream_read_buf.is_empty() {
+                    drop(lease_guard.commit());
+                } else {
+                    drop(lease_guard);
+                }
+                conn.upstream_read_buf.clear();
                 send_chunked_end(&mut conn.stream).await?;
                 return Ok(());
             }
             Http1BodyFraming::Chunked => {
+                let mut sent_via_coalesced = false;
                 if let Some((wire1, payload1, is_term1)) =
                     parse_single_chunk(&conn.upstream_read_buf)?
                 {
+                    sent_via_coalesced = true;
                     if is_term1 {
                         conn.upstream_read_buf.advance(wire1);
+                        if !upstream_wants_close && conn.upstream_read_buf.is_empty() {
+                            drop(lease_guard.commit());
+                        } else {
+                            drop(lease_guard);
+                        }
+                        conn.upstream_read_buf.clear();
                         let _close = conn.send_head_coalesced(&server_head, None, true).await?;
                         return Ok(());
                     }
@@ -387,21 +409,41 @@ where
                     conn.upstream_read_buf.advance(total_wire);
 
                     if is_terminated {
+                        if !upstream_wants_close && conn.upstream_read_buf.is_empty() {
+                            drop(lease_guard.commit());
+                        } else {
+                            drop(lease_guard);
+                        }
+                        conn.upstream_read_buf.clear();
                         return Ok(());
                     }
                 }
 
-                conn.send_chunked_head(&server_head).await?;
+                if !sent_via_coalesced {
+                    conn.send_chunked_head(&server_head).await?;
+                }
                 while let Some(chunk) =
-                    read_next_chunk(&mut *upstream_lease, &mut conn.upstream_read_buf).await?
+                    read_next_chunk(&mut *lease_guard, &mut conn.upstream_read_buf).await?
                 {
                     send_chunk(&mut conn.stream, &chunk).await?;
                     conn.last_bytes_tx += chunk.len() as u64;
                 }
+                if !upstream_wants_close && conn.upstream_read_buf.is_empty() {
+                    drop(lease_guard.commit());
+                } else {
+                    drop(lease_guard);
+                }
+                conn.upstream_read_buf.clear();
                 send_chunked_end(&mut conn.stream).await?;
                 return Ok(());
             }
             Http1BodyFraming::Empty => {
+                if !upstream_wants_close && conn.upstream_read_buf.is_empty() {
+                    drop(lease_guard.commit());
+                } else {
+                    drop(lease_guard);
+                }
+                conn.upstream_read_buf.clear();
                 conn.last_status = server_head.status.as_u16();
                 let close = velda_http1::server::response::send_parts(
                     &mut conn.stream,
@@ -427,7 +469,7 @@ where
 
     let mut body_tee = conn.body_tee.take();
     let (mut down_read, mut down_write) = tokio::io::split(&mut conn.stream);
-    let (mut up_read, mut up_write) = tokio::io::split(&mut *upstream_lease);
+    let (mut up_read, mut up_write) = tokio::io::split(&mut *lease_guard);
 
     let Http1ServerConnection {
         ref mut read_buf,
@@ -748,6 +790,8 @@ where
     let download_task = async {
         let (mut resp_head, resp_framing) =
             read_response_head(&mut up_read, upstream_read_buf, &cfg).await?;
+        let upstream_wants_close =
+            resp_head.version == http::Version::HTTP_10 || is_connection_close(&resp_head.headers);
         sanitize_headers(&mut resp_head.headers);
         if let Some(ref rid) = req_id {
             resp_head
@@ -798,7 +842,7 @@ where
                 *close_requested = true;
             }
             let _ = resp_done_tx.send(());
-            return Ok::<(), Http1Outcome>(());
+            return Ok::<bool, Http1Outcome>(upstream_wants_close);
         }
 
         let server_head =
@@ -833,7 +877,7 @@ where
                         *last_bytes_tx += total_len as u64;
                     }
                     let _ = resp_done_tx.send(());
-                    return Ok(());
+                    return Ok(upstream_wants_close);
                 }
 
                 let close = velda_http1::server::response::send_chunked_head(
@@ -895,7 +939,7 @@ where
                             *close_requested = true;
                         }
                         let _ = resp_done_tx.send(());
-                        return Ok(());
+                        return Ok(upstream_wants_close);
                     }
 
                     let (is_terminated, total_wire) =
@@ -923,7 +967,7 @@ where
 
                     if is_terminated {
                         let _ = resp_done_tx.send(());
-                        return Ok(());
+                        return Ok(upstream_wants_close);
                     }
                 }
 
@@ -973,7 +1017,7 @@ where
             .await
             .map_err(velda_http1::Http1Outcome::Io)?;
         let _ = resp_done_tx.send(());
-        Ok::<(), Http1Outcome>(())
+        Ok::<bool, Http1Outcome>(upstream_wants_close)
     };
 
     let duplex_res = tokio::try_join!(upload_task, download_task);
@@ -981,16 +1025,14 @@ where
         conn.close_requested = true;
     }
     match duplex_res {
-        Ok((early_response, ())) => {
-            if early_response {
-                upstream_lease.mark_closed();
+        Ok((early_response, upstream_wants_close)) => {
+            if !early_response && !upstream_wants_close && conn.upstream_read_buf.is_empty() {
+                drop(lease_guard.commit());
             }
+            conn.upstream_read_buf.clear();
             Ok(())
         }
-        Err(e) => {
-            upstream_lease.mark_closed();
-            Err(e)
-        }
+        Err(e) => Err(e),
     }
 }
 

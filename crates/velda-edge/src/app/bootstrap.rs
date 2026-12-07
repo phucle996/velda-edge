@@ -5,7 +5,7 @@ use velda_ingress::IngressEngine;
 
 use crate::app::config::EdgeConfig;
 use crate::app::profile::{RuntimeProfile, resolve_runtime_profile};
-use crate::app::reload::load_initial_runtime;
+use crate::app::reload::{load_initial_runtime, spawn_etp_warm_tasks};
 use crate::error::EdgeError;
 use crate::runtime::{SharedRuntime, new_shared_runtime};
 
@@ -42,15 +42,27 @@ impl EdgeSupervisor {
             velda_plugin::create_plugin_task_state(),
         ));
         {
-            let plugins = self
-                .shared_runtime
-                .load()
-                .plugins
-                .background_plugins
-                .clone();
+            let rt = self.shared_runtime.load();
+            let initial_etps: Vec<Arc<velda_etp::EtpInstance>> =
+                rt.etp_table.entries.values().cloned().collect();
+            if !initial_etps.is_empty() {
+                spawn_etp_warm_tasks(
+                    initial_etps,
+                    self.shared_runtime.clone(),
+                    &gw.shadow,
+                    &gw.supervisor,
+                    shutdown.clone(),
+                );
+            }
             let mut guard = coordinator.lock().await;
-            velda_plugin::reconcile_plugin_tasks(&mut guard, &plugins, &gw.supervisor, &gw.shadow)
-                .await;
+            velda_plugin::reconcile_plugin_tasks(
+                &mut guard,
+                &rt.plugins.background_plugins,
+                &rt.plugins.background_fingerprints,
+                &gw.supervisor,
+                &gw.shadow,
+            )
+            .await;
         }
 
         let socket_path = self.config.socket_path.clone();
@@ -69,6 +81,7 @@ impl EdgeSupervisor {
             shadow: gw.shadow.clone(),
             coordinator: Some(Arc::clone(&coordinator)),
             reload_lock: Arc::new(tokio::sync::Mutex::new(())),
+            shutdown: shutdown.clone(),
         };
         let ipc_shutdown = shutdown.clone();
         drop(velda_plugin::spawn_task(

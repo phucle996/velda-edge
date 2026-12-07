@@ -185,12 +185,12 @@ pub async fn warm_all(registry: &EtpRegistry) -> Result<(), EtpError> {
     Ok(())
 }
 
-pub async fn reconcile(
+pub fn reconcile_with_new(
     current: &EtpRegistry,
     new_configs: &[EtpEntryConfig],
-    prewarm: bool,
-) -> Result<EtpRegistry, EtpError> {
+) -> Result<(EtpRegistry, Vec<Arc<EtpInstance>>), EtpError> {
     let mut new_entries = HashMap::with_capacity(new_configs.len());
+    let mut newly_built = Vec::new();
 
     for cfg in new_configs {
         if new_entries.contains_key(&cfg.id) {
@@ -209,13 +209,28 @@ pub async fn reconcile(
         }
 
         let instance = Arc::new(build_instance(cfg)?);
-        if prewarm {
-            warm_instance(&instance).await?;
-        }
+        newly_built.push(Arc::clone(&instance));
         new_entries.insert(cfg.id.clone(), instance);
     }
 
-    Ok(EtpRegistry {
-        entries: new_entries,
-    })
+    Ok((
+        EtpRegistry {
+            entries: new_entries,
+        },
+        newly_built,
+    ))
+}
+
+pub async fn reconcile(
+    current: &EtpRegistry,
+    new_configs: &[EtpEntryConfig],
+    prewarm: bool,
+) -> Result<EtpRegistry, EtpError> {
+    let (registry, newly_built) = reconcile_with_new(current, new_configs)?;
+    if prewarm {
+        for instance in &newly_built {
+            warm_instance(instance).await?;
+        }
+    }
+    Ok(registry)
 }

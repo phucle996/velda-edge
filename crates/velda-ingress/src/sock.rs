@@ -158,7 +158,7 @@ impl TcpIngress {
         let local_addr_str = format_raw_addr(local_ip, local_port_be);
         let listener_id = Arc::clone(&ingress.listener_id);
         let total_shards = ingress.listeners.len();
-        tracing::info!(
+        tracing::debug!(
             listener_id = %listener_id,
             listen_addr = %local_addr_str,
             shard = shard_idx,

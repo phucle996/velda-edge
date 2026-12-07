@@ -1,7 +1,6 @@
 use velda_core::lut::HttpMethod;
 use velda_core::{Action, L7Request, Reason};
 
-use super::config::MethodFilterConfig;
 use crate::capability::{AccessLevel, PluginCapability, SupportedProtocols};
 use crate::config::PluginConfig;
 use crate::error::PluginError;
@@ -54,14 +53,7 @@ impl MethodFilterPlugin {
     }
 
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
-        let cfg: MethodFilterConfig =
-            serde_json::from_value(config.config.clone()).map_err(|e| {
-                PluginError::Config(format!(
-                    "Invalid method_filter config for '{}': {e}",
-                    config.id
-                ))
-            })?;
-
+        let cfg = super::validation::validate_method_filter_config(&config.id, &config.config)?;
         Self::try_new(&config.id, cfg.allowed_methods)
     }
 }

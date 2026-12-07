@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::PluginError;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct HealthProbeConfig {
     pub listen: String,
     pub liveness_path: String,

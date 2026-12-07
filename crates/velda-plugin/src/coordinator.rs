@@ -12,6 +12,7 @@ pub struct RunningPluginTask {
 
 pub struct PluginTaskState {
     supervisor_fp: Vec<(String, u64)>,
+    shadow_fp: Vec<(String, u64)>,
     supervisor_tasks: Vec<RunningPluginTask>,
     shadow_tasks: Vec<RunningPluginTask>,
 }
@@ -20,6 +21,7 @@ pub struct PluginTaskState {
 pub fn create_plugin_task_state() -> PluginTaskState {
     PluginTaskState {
         supervisor_fp: Vec::new(),
+        shadow_fp: Vec::new(),
         supervisor_tasks: Vec::new(),
         shadow_tasks: Vec::new(),
     }
@@ -28,6 +30,7 @@ pub fn create_plugin_task_state() -> PluginTaskState {
 pub async fn reconcile_plugin_tasks(
     state: &mut PluginTaskState,
     plugins: &[LoadedPlugin],
+    fingerprints: &[(String, u64)],
     supervisor: &TaskHandle,
     shadow: &[TaskHandle],
 ) {
@@ -62,8 +65,25 @@ pub async fn reconcile_plugin_tasks(
         state.supervisor_fp = next_mgmt_fp;
     }
 
+    let next_shadow_fp: Vec<(String, u64)> = desired_shadow
+        .iter()
+        .map(|p| {
+            let fp = fingerprints
+                .iter()
+                .find(|(id, _)| id == p.id())
+                .map(|(_, fp)| *fp)
+                .unwrap_or(0);
+            (p.id().to_string(), fp)
+        })
+        .collect();
+
+    if next_shadow_fp == state.shadow_fp {
+        return;
+    }
+
     stop_and_drain(&mut state.shadow_tasks, Duration::from_millis(650)).await;
     if shadow.is_empty() {
+        state.shadow_fp.clear();
         return;
     }
 
@@ -77,12 +97,14 @@ pub async fn reconcile_plugin_tasks(
             state.shadow_tasks.push(RunningPluginTask { stop_tx, join });
         }
     }
+    state.shadow_fp = next_shadow_fp;
 }
 
 pub async fn shutdown_plugin_tasks(state: &mut PluginTaskState) {
     stop_and_drain(&mut state.shadow_tasks, Duration::from_millis(650)).await;
     stop_and_drain(&mut state.supervisor_tasks, Duration::from_secs(2)).await;
     state.supervisor_fp.clear();
+    state.shadow_fp.clear();
 }
 
 async fn stop_and_drain(tasks: &mut Vec<RunningPluginTask>, timeout: Duration) {
@@ -90,13 +112,25 @@ async fn stop_and_drain(tasks: &mut Vec<RunningPluginTask>, timeout: Duration) {
         return;
     }
     let drained = std::mem::take(tasks);
+    let abort_handles: Vec<tokio::task::AbortHandle> =
+        drained.iter().map(|e| e.join.abort_handle()).collect();
     for entry in &drained {
         let _ = entry.stop_tx.send(true);
     }
-    let _ = tokio::time::timeout(timeout, async move {
+    let drained_ok = tokio::time::timeout(timeout, async move {
+        let mut set = tokio::task::JoinSet::new();
         for entry in drained {
-            let _ = entry.join.await;
+            set.spawn(async move {
+                let _ = entry.join.await;
+            });
         }
+        while set.join_next().await.is_some() {}
     })
-    .await;
+    .await
+    .is_ok();
+    if !drained_ok {
+        for ah in abort_handles {
+            ah.abort();
+        }
+    }
 }

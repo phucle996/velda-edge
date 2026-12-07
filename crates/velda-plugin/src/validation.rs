@@ -10,18 +10,34 @@ pub fn is_known_plugin_kind(kind: &str) -> bool {
 
 pub fn canonical_protocol_family_for_kind(kind: &str) -> Option<&'static str> {
     match kind {
-        "fault_injection" => Some("l7"),
-        "cors_preflight" => Some("http"),
-        "https_redirect" => Some("http"),
-        "cors" => Some("http"),
-        "http_cache_lookup" => Some("http"),
-        "http_cache_store" => Some("http"),
-        "response_header_mutation" => Some("http"),
-        "response_compression" => Some("http"),
-        "request_termination" => Some("http"),
-        "url_rewrite" => Some("http"),
-        "openai_token_quota" => Some("http"),
-        "bot_detection" => Some("http"),
+        "cors_preflight"
+        | "https_redirect"
+        | "resource_limit"
+        | "waf_lite"
+        | "method_filter"
+        | "hmac_auth"
+        | "csrf"
+        | "bot_detection"
+        | "url_rewrite"
+        | "http_cache_lookup"
+        | "request_termination"
+        | "security_headers"
+        | "cors"
+        | "http_cache_store"
+        | "response_header_mutation"
+        | "response_compression"
+        | "openai_token_quota" => Some("http"),
+        "ip_filter"
+        | "api_key_auth"
+        | "jwt_auth"
+        | "oauth2_introspection"
+        | "ja4_filter"
+        | "rate_limit"
+        | "api_metering"
+        | "header_mutation"
+        | "canary"
+        | "request_mirror"
+        | "fault_injection" => Some("l7"),
         _ => None,
     }
 }
@@ -133,6 +149,9 @@ pub fn validate_plugin_config(plugin: &mut PluginConfig) -> Result<(), PluginErr
                 )?;
             plugin.config =
                 serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
+        }
+        "api_metering" => {
+            crate::pre_upstream::api_metering::validate_api_metering_config(plugin)?;
         }
         "canary" => {
             let normalized = crate::pre_upstream::canary::validation::validate_canary_config(
@@ -458,6 +477,11 @@ mod tests {
             canonical_protocol_family_for_kind("bot_detection"),
             Some("http")
         );
-        assert_eq!(canonical_protocol_family_for_kind("ja4_filter"), None);
+        assert_eq!(
+            canonical_protocol_family_for_kind("security_headers"),
+            Some("http")
+        );
+        assert_eq!(canonical_protocol_family_for_kind("ja4_filter"), Some("l7"));
+        assert_eq!(canonical_protocol_family_for_kind("log_exporter"), None);
     }
 }

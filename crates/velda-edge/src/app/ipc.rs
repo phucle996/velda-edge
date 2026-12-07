@@ -9,7 +9,7 @@ use velda_ingress::IngressHandle;
 use velda_plugin::{PluginTaskState, Task, TaskHandle, reconcile_plugin_tasks, spawn_task};
 use velda_sync::post_sync::ipc::SyncNotification;
 
-use crate::app::reload::apply_reload;
+use crate::app::reload::{apply_reload, spawn_etp_warm_tasks};
 use crate::error::EdgeError;
 use crate::runtime::SharedRuntime;
 
@@ -22,6 +22,7 @@ pub(crate) struct IpcReloadTarget {
     pub(crate) shadow: Vec<TaskHandle>,
     pub(crate) coordinator: Option<Arc<Mutex<PluginTaskState>>>,
     pub(crate) reload_lock: Arc<Mutex<()>>,
+    pub(crate) shutdown: watch::Receiver<bool>,
 }
 
 pub(crate) async fn run_ipc_server(
@@ -38,6 +39,16 @@ pub(crate) async fn run_ipc_server(
     }
 
     let listener = UnixListener::bind(&socket_path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
+        if let Some(parent) = socket_path.parent()
+            && let Ok(meta) = fs::metadata(parent)
+        {
+            let _ = chown(&socket_path, Some(meta.uid()), Some(meta.gid()));
+        }
+        let _ = fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o660));
+    }
     tracing::info!(socket = %socket_path.display(), "IPC UDS server listening for sync notifications");
 
     loop {
@@ -103,7 +114,7 @@ async fn handle_ipc_client(
                 task_weight: 1,
                 fut: async move {
                     let _guard = job.reload_lock.lock().await;
-                    if let Err(e) = apply_reload(
+                    let outcome = match apply_reload(
                         &job.shared_runtime,
                         &job.runtime_dir,
                         &notif,
@@ -111,14 +122,32 @@ async fn handle_ipc_client(
                     )
                     .await
                     {
-                        tracing::error!(error = %e, "Failed to apply runtime reload from IPC notification");
-                        return;
+                        Ok(o) => o,
+                        Err(e) => {
+                            tracing::error!(error = %e, "Failed to apply runtime reload from IPC notification");
+                            return;
+                        }
+                    };
+                    if !outcome.new_etps.is_empty() {
+                        spawn_etp_warm_tasks(
+                            outcome.new_etps,
+                            job.shared_runtime.clone(),
+                            &job.shadow,
+                            &job.supervisor,
+                            job.shutdown.clone(),
+                        );
                     }
                     if let Some(ref coord) = job.coordinator {
-                        let plugins = job.shared_runtime.load().plugins.background_plugins.clone();
+                        let plugin_table = job.shared_runtime.load().plugins.clone();
                         let mut guard = coord.lock().await;
-                        reconcile_plugin_tasks(&mut guard, &plugins, &job.supervisor, &job.shadow)
-                            .await;
+                        reconcile_plugin_tasks(
+                            &mut guard,
+                            &plugin_table.background_plugins,
+                            &plugin_table.background_fingerprints,
+                            &job.supervisor,
+                            &job.shadow,
+                        )
+                        .await;
                     }
                 },
             },
@@ -184,6 +213,7 @@ mod tests {
             shadow: Vec::new(),
             coordinator: None,
             reload_lock: Arc::new(Mutex::new(())),
+            shutdown: shutdown_rx.clone(),
         };
         let s_path = socket_path.clone();
         let server_task =

@@ -1,6 +1,6 @@
 use velda_core::{Action, L7Request, Reason};
 
-use super::config::{MAX_BODY_SCAN_BYTES, WafLiteConfig};
+use super::config::MAX_BODY_SCAN_BYTES;
 use super::scanner::WafMatcher;
 use crate::capability::{AccessLevel, PluginCapability, SupportedProtocols};
 use crate::config::PluginConfig;
@@ -22,10 +22,7 @@ impl WafLitePlugin {
     }
 
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
-        let cfg: WafLiteConfig = serde_json::from_value(config.config.clone()).map_err(|e| {
-            PluginError::Config(format!("Invalid waf_lite config for '{}': {e}", config.id))
-        })?;
-
+        let cfg = super::validation::validate_waf_lite_config(&config.id, &config.config)?;
         Self::try_new(&config.id, cfg.patterns)
     }
 }

@@ -90,11 +90,23 @@ fn validate_kafka_topic_name(plugin_id: &str, idx: usize, topic: &str) -> Result
 fn validate_etp_target(
     plugin_id: &str,
     idx: usize,
-    cfg: &EtpLogTargetConfig,
+    cfg: &mut EtpLogTargetConfig,
 ) -> Result<(), PluginError> {
-    if cfg.etp_id.trim().is_empty() {
+    let trimmed_etp_id = cfg.etp_id.trim();
+    if trimmed_etp_id.is_empty() {
         return Err(PluginError::Config(format!(
             "Plugin '{plugin_id}' target[{idx}]: 'etp_id' cannot be empty when mode is 'etp'"
+        )));
+    }
+    if trimmed_etp_id.len() != cfg.etp_id.len() {
+        cfg.etp_id = trimmed_etp_id.to_string();
+    }
+    if let Some(ref db) = cfg.database
+        && !db.is_empty()
+        && !db.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Err(PluginError::Config(format!(
+            "Plugin '{plugin_id}' target[{idx}]: invalid ClickHouse 'database' '{db}'"
         )));
     }
     if let Some(ref svc) = cfg.service_name
@@ -205,6 +217,33 @@ fn validate_etp_target(
     if let Some(ref part) = cfg.partitioner {
         PartitionStrategy::parse(part)?;
     }
+    if let Some(ref kind) = cfg.etp_kind {
+        match kind.trim().to_ascii_lowercase().as_str() {
+            "clickhouse" => {
+                cfg.resolve_clickhouse()?;
+            }
+            "elasticsearch" => {
+                cfg.resolve_elasticsearch()?;
+            }
+            "loki" => {
+                cfg.resolve_loki()?;
+            }
+            "s3" => {
+                cfg.resolve_s3()?;
+            }
+            "kafka" => {
+                cfg.resolve_kafka()?;
+            }
+            "otlp" => {
+                cfg.resolve_otlp()?;
+            }
+            other => {
+                return Err(PluginError::Config(format!(
+                    "Plugin '{plugin_id}' target[{idx}]: unsupported etp_kind '{other}'"
+                )));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -212,7 +251,7 @@ pub(crate) fn validate_log_exporter_config(
     plugin_id: &str,
     config_val: &Value,
 ) -> Result<LogExporterConfig, PluginError> {
-    let cfg: LogExporterConfig = serde_json::from_value(config_val.clone()).map_err(|e| {
+    let mut cfg: LogExporterConfig = serde_json::from_value(config_val.clone()).map_err(|e| {
         PluginError::Config(format!(
             "Plugin '{plugin_id}' has malformed log_exporter config: {e}"
         ))
@@ -224,7 +263,7 @@ pub(crate) fn validate_log_exporter_config(
         )));
     }
 
-    for (idx, target) in cfg.targets.iter().enumerate() {
+    for (idx, target) in cfg.targets.iter_mut().enumerate() {
         match target {
             LogTargetConfig::Local(local) => validate_local_target(plugin_id, idx, local)?,
             LogTargetConfig::Etp(etp) => validate_etp_target(plugin_id, idx, etp)?,

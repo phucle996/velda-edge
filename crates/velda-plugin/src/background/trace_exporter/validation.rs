@@ -6,12 +6,16 @@ use crate::error::PluginError;
 fn validate_trace_target(
     plugin_id: &str,
     idx: usize,
-    cfg: &TraceTargetConfig,
+    cfg: &mut TraceTargetConfig,
 ) -> Result<(), PluginError> {
-    if cfg.etp_id.trim().is_empty() {
+    let trimmed_etp_id = cfg.etp_id.trim();
+    if trimmed_etp_id.is_empty() {
         return Err(PluginError::Config(format!(
             "Plugin '{plugin_id}' target[{idx}]: 'etp_id' cannot be empty"
         )));
+    }
+    if trimmed_etp_id.len() != cfg.etp_id.len() {
+        cfg.etp_id = trimmed_etp_id.to_string();
     }
     if cfg.service_name.trim().is_empty() {
         return Err(PluginError::Config(format!(
@@ -43,7 +47,7 @@ pub(crate) fn validate_trace_exporter_config(
     plugin_id: &str,
     config_val: &Value,
 ) -> Result<TraceExporterConfig, PluginError> {
-    let cfg: TraceExporterConfig = serde_json::from_value(config_val.clone()).map_err(|e| {
+    let mut cfg: TraceExporterConfig = serde_json::from_value(config_val.clone()).map_err(|e| {
         PluginError::Config(format!(
             "Plugin '{plugin_id}' has malformed trace_exporter config: {e}"
         ))
@@ -55,7 +59,7 @@ pub(crate) fn validate_trace_exporter_config(
         )));
     }
 
-    for (idx, target) in cfg.targets.iter().enumerate() {
+    for (idx, target) in cfg.targets.iter_mut().enumerate() {
         validate_trace_target(plugin_id, idx, target)?;
     }
 
