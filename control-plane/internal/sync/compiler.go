@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 
 	"github.com/klauspost/compress/zstd"
@@ -94,6 +96,10 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 	}
 
 	pluginMap := make(map[string]plugin.Plugin, len(draft.Plugins))
+	cacheZoneKeys := make(map[string]struct {
+		owner string
+		keys  []string
+	})
 	for _, p := range draft.Plugins {
 		if !p.Enabled {
 			continue
@@ -103,22 +109,59 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 		var cfg map[string]any
 		if len(p.Config) > 0 && json.Unmarshal(p.Config, &cfg) == nil {
 			if p.Kind == "canary" {
-				if target, ok := cfg["canary_upstream"].(string); ok && strings.TrimSpace(target) != "" {
-					if _, exists := upstreamMap[strings.TrimSpace(target)]; !exists {
-						return errx.Validation("unknown_canary_upstream", fmt.Sprintf("plugin %q targets canary_upstream %q which does not exist", p.ID, target))
-					}
+				target, _ := cfg["canary_upstream"].(string)
+				target = strings.TrimSpace(target)
+				if target == "" {
+					return errx.Validation("unknown_canary_upstream", fmt.Sprintf("plugin %q requires non-empty canary_upstream", p.ID))
+				}
+				ups, exists := upstreamMap[target]
+				if !exists {
+					return errx.Validation("unknown_canary_upstream", fmt.Sprintf("plugin %q targets canary_upstream %q which does not exist", p.ID, target))
+				}
+				if strings.EqualFold(strings.TrimSpace(ups.ApplicationProtocol), "raw") {
+					return errx.Validation("protocol_mismatch", fmt.Sprintf("plugin %q cannot target raw L4 upstream %q as canary_upstream", p.ID, target))
 				}
 			}
 			if p.Kind == "request_mirror" {
-				if target, ok := cfg["mirror_upstream"].(string); ok && strings.TrimSpace(target) != "" {
-					if _, exists := upstreamMap[strings.TrimSpace(target)]; !exists {
-						return errx.Validation("unknown_mirror_upstream", fmt.Sprintf("plugin %q targets mirror_upstream %q which does not exist", p.ID, target))
+				target, _ := cfg["mirror_upstream"].(string)
+				target = strings.TrimSpace(target)
+				if target == "" {
+					return errx.Validation("unknown_mirror_upstream", fmt.Sprintf("plugin %q requires non-empty mirror_upstream", p.ID))
+				}
+				ups, exists := upstreamMap[target]
+				if !exists {
+					return errx.Validation("unknown_mirror_upstream", fmt.Sprintf("plugin %q targets mirror_upstream %q which does not exist", p.ID, target))
+				}
+				if strings.EqualFold(strings.TrimSpace(ups.ApplicationProtocol), "raw") {
+					return errx.Validation("protocol_mismatch", fmt.Sprintf("plugin %q cannot target raw L4 upstream %q as mirror_upstream", p.ID, target))
+				}
+			}
+			if p.Kind == "http_cache_lookup" || p.Kind == "http_cache_store" {
+				if zoneRaw, ok := cfg["zone"].(string); ok && strings.TrimSpace(zoneRaw) != "" {
+					zone := strings.TrimSpace(zoneRaw)
+					keys := normalizeCacheKeyHeaders(cfg["key_headers"])
+					if prev, exists := cacheZoneKeys[zone]; exists {
+						if !slices.Equal(prev.keys, keys) {
+							return errx.Validation("cache_zone_mismatch", fmt.Sprintf("HTTP cache zone %q has mismatched key_headers between %s (%v) and %s (%v)", zone, prev.owner, prev.keys, p.ID, keys))
+						}
+					} else {
+						cacheZoneKeys[zone] = struct {
+							owner string
+							keys  []string
+						}{owner: p.ID, keys: keys}
 					}
 				}
 			}
-			if etpID, ok := cfg["etp_id"].(string); ok && strings.TrimSpace(etpID) != "" {
-				if _, exists := etpMap[strings.TrimSpace(etpID)]; !exists {
-					return errx.Validation("unknown_etp_reference", fmt.Sprintf("plugin %q references ETP %q which does not exist", p.ID, etpID))
+			if err := validatePluginEtpRef(p.ID, p.Kind, cfg, etpMap); err != nil {
+				return err
+			}
+			if targets, ok := cfg["targets"].([]any); ok {
+				for _, rawTarget := range targets {
+					if targetObj, ok := rawTarget.(map[string]any); ok {
+						if err := validatePluginEtpRef(p.ID, p.Kind, targetObj, etpMap); err != nil {
+							return err
+						}
+					}
 				}
 			}
 		}
@@ -135,6 +178,38 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 		ups, ok := upstreamMap[rt.UpstreamID]
 		if !ok {
 			return errx.Validation("unknown_route_upstream", fmt.Sprintf("route %q references unknown or disabled upstream %q", rt.ID, rt.UpstreamID))
+		}
+
+		lsnProto := strings.ToLower(strings.TrimSpace(lsn.ApplicationProtocol))
+		upsProto := strings.ToLower(strings.TrimSpace(ups.ApplicationProtocol))
+		lsnTrans := strings.ToLower(strings.TrimSpace(lsn.TransportProtocol))
+		upsTrans := strings.ToLower(strings.TrimSpace(ups.TransportProtocol))
+
+		switch lsnProto {
+		case "http", "http1", "http2", "http3":
+			if rt.Kind != "l7" {
+				return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: HTTP listener %q requires route kind 'l7', got %q", rt.ID, lsn.ID, rt.Kind))
+			}
+			if upsProto != "http1" && upsProto != "http2" && upsProto != "http3" {
+				return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: HTTP listener %q cannot route to %q upstream %q (must be http1, http2, or http3)", rt.ID, lsn.ID, upsProto, ups.ID))
+			}
+		case "grpc":
+			if rt.Kind != "l7" {
+				return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: gRPC listener %q requires route kind 'l7', got %q", rt.ID, lsn.ID, rt.Kind))
+			}
+			if upsProto != "grpc" {
+				return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: gRPC listener %q cannot route to %q upstream %q (must be grpc)", rt.ID, lsn.ID, upsProto, ups.ID))
+			}
+		case "raw":
+			if rt.Kind != "l4" {
+				return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: raw L4 listener %q requires route kind 'l4', got %q", rt.ID, lsn.ID, rt.Kind))
+			}
+			if upsProto != "raw" {
+				return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: raw L4 listener %q cannot route to %q upstream %q (must be raw)", rt.ID, lsn.ID, upsProto, ups.ID))
+			}
+			if lsnTrans != upsTrans {
+				return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: raw listener %q transport %q does not match upstream %q transport %q", rt.ID, lsn.ID, lsnTrans, ups.ID, upsTrans))
+			}
 		}
 
 		// Streaming policy subset invariant: upstream streaming must be allowed by listener streaming.
@@ -159,10 +234,126 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 			if plg.Phase == "background" {
 				return errx.Validation("background_plugin_on_route", fmt.Sprintf("route %q cannot attach background plugin %q", rt.ID, pid))
 			}
+			if lsnProto == "grpc" && isHTTPOnlyPlugin(plg.Kind) {
+				return errx.Validation("unsupported_plugin_protocol", fmt.Sprintf("route %q on gRPC listener %q cannot attach HTTP-only plugin %q (kind %q)", rt.ID, lsn.ID, pid, plg.Kind))
+			}
+			if lsnProto == "raw" {
+				return errx.Validation("unsupported_plugin_protocol", fmt.Sprintf("route %q on raw L4 listener %q cannot attach L7 plugin %q", rt.ID, lsn.ID, pid))
+			}
 		}
 	}
 
 	return nil
+}
+
+func normalizeCacheKeyHeaders(raw any) []string {
+	arr, ok := raw.([]any)
+	if !ok || len(arr) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(arr))
+	for _, item := range arr {
+		if s, ok := item.(string); ok {
+			out = append(out, strings.ToLower(strings.TrimSpace(s)))
+		}
+	}
+	sort.Strings(out)
+	return slices.Compact(out)
+}
+
+func allowedEtpKindsForPlugin(pluginKind string) []string {
+	switch pluginKind {
+	case "openai_token_quota", "api_metering":
+		return []string{"redis", "valkey", "dragonfly", "aws_elasticache", "gcp_memorystore", "upstash", "postgres", "mysql", "dynamodb"}
+	case "rate_limit":
+		return []string{"redis", "valkey", "dragonfly", "aws_elasticache", "gcp_memorystore", "upstash", "memcached", "dynamodb", "postgres", "mysql", "nats", "clickhouse", "elasticsearch", "s3"}
+	case "log_exporter":
+		return []string{"clickhouse", "elasticsearch", "loki", "s3", "kafka", "otlp"}
+	case "metrics_exporter":
+		return []string{"otlp", "statsd"}
+	case "trace_exporter":
+		return []string{"otlp"}
+	case "jwt_auth":
+		return []string{"vault", "aws_secrets_manager", "s3", "keycloak", "hydra", "authelia", "okta", "auth0", "entra_id", "cognito", "oidc"}
+	case "oauth2_introspection":
+		return []string{"vault", "keycloak", "hydra", "authelia", "okta", "auth0", "entra_id", "cognito", "oidc"}
+	case "api_key_auth":
+		return []string{"redis", "valkey", "dragonfly", "aws_elasticache", "gcp_memorystore", "upstash", "dynamodb", "postgres", "mysql", "vault", "aws_secrets_manager", "s3"}
+	default:
+		return nil
+	}
+}
+
+func validatePluginEtpRef(pluginID, pluginKind string, obj map[string]any, etpMap map[string]etp.ETP) error {
+	if mode, ok := obj["mode"].(string); ok && (mode == "local" || mode == "pull") {
+		if v, exists := obj["etp_id"]; exists && v != nil {
+			return errx.Validation("invalid_etp_reference", fmt.Sprintf("plugin %q target with mode %q must not reference 'etp_id'", pluginID, mode))
+		}
+		return nil
+	}
+	rawID, exists := obj["etp_id"]
+	if !exists || rawID == nil {
+		return nil
+	}
+	etpID, ok := rawID.(string)
+	if !ok || strings.TrimSpace(etpID) == "" {
+		return errx.Validation("invalid_etp_reference", fmt.Sprintf("plugin %q has empty or non-string 'etp_id'", pluginID))
+	}
+	etpID = strings.TrimSpace(etpID)
+	target, found := etpMap[etpID]
+	if !found {
+		return errx.Validation("unknown_etp_reference", fmt.Sprintf("plugin %q references ETP %q which does not exist", pluginID, etpID))
+	}
+	if rawKind, hasKind := obj["etp_kind"]; hasKind && rawKind != nil {
+		declaredKind, ok := rawKind.(string)
+		if !ok || strings.TrimSpace(declaredKind) == "" {
+			return errx.Validation("etp_kind_mismatch", fmt.Sprintf("plugin %q has empty or non-string 'etp_kind' for ETP %q", pluginID, etpID))
+		}
+		declaredKind = strings.ToLower(strings.TrimSpace(declaredKind))
+		if !strings.EqualFold(target.Kind, declaredKind) {
+			return errx.Validation("etp_kind_mismatch", fmt.Sprintf("plugin %q expects ETP %q to have kind %q, got %q", pluginID, etpID, declaredKind, target.Kind))
+		}
+	}
+	allowed := allowedEtpKindsForPlugin(pluginKind)
+	if len(allowed) == 0 {
+		return errx.Validation("unsupported_etp_reference", fmt.Sprintf("plugin %q (kind %q) does not support 'etp_id' references", pluginID, pluginKind))
+	}
+	targetKind := strings.ToLower(strings.TrimSpace(target.Kind))
+	if !slices.Contains(allowed, targetKind) {
+		return errx.Validation("incompatible_etp_kind", fmt.Sprintf("plugin %q (kind %q) requires ETP kind in [%s], but ETP %q has kind %q", pluginID, pluginKind, strings.Join(allowed, ", "), etpID, targetKind))
+	}
+	if pluginKind == "log_exporter" && targetKind == "kafka" {
+		topic, _ := obj["topic"].(string)
+		if strings.TrimSpace(topic) == "" {
+			return errx.Validation("invalid_config", fmt.Sprintf("plugin %q Kafka log_exporter target %q requires non-empty 'topic'", pluginID, etpID))
+		}
+	}
+	return nil
+}
+
+func isHTTPOnlyPlugin(kind string) bool {
+	switch kind {
+	case "cors_preflight",
+		"https_redirect",
+		"resource_limit",
+		"waf_lite",
+		"method_filter",
+		"hmac_auth",
+		"csrf",
+		"bot_detection",
+		"url_rewrite",
+		"http_cache_lookup",
+		"request_termination",
+		"security_headers",
+		"cors",
+		"http_cache_store",
+		"response_header_mutation",
+		"response_compression",
+		"openai_token_quota":
+		return true
+	default:
+		return false
+	}
 }
 
 func hasStreaming(modes []string) (client, server bool) {

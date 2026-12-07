@@ -53,9 +53,11 @@ func AccessLog(label string, recordAudit func(ctx context.Context, e AuditEvent)
 		method := c.Request.Method
 		path := c.Request.URL.Path
 		status := c.Writer.Status()
-		log.Printf("[%s] %s %s -> %d (%s)", label, method, path, status, dur.Round(time.Microsecond))
+		if !(label == "sync" && status == http.StatusNotModified) {
+			log.Printf("[%s] %s %s -> %d (%s)", label, method, path, status, dur.Round(time.Microsecond))
+		}
 
-		if recordAudit != nil && (method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete) {
+		if recordAudit != nil && isAuditableRequest(method, path) {
 			recordAudit(context.Background(), AuditEvent{
 				RequestID:  rid,
 				ActorID:    c.GetString(ActorIDContextKey),
@@ -68,4 +70,22 @@ func AccessLog(label string, recordAudit func(ctx context.Context, e AuditEvent)
 			})
 		}
 	}
+}
+
+func isAuditableRequest(method, path string) bool {
+	if method != http.MethodPost && method != http.MethodPut && method != http.MethodPatch && method != http.MethodDelete {
+		return false
+	}
+	if method == http.MethodPost {
+		switch path {
+		case "/api/v1/obs/metrics/query",
+			"/api/v1/obs/logs/query",
+			"/api/v1/obs/traces/search":
+			return false
+		}
+		if strings.HasPrefix(path, "/api/v1/obs/connections/") && strings.HasSuffix(path, "/test") {
+			return false
+		}
+	}
+	return true
 }
