@@ -231,8 +231,7 @@ mod tests {
                 config: serde_json::json!({
                     "mode": "allow",
                     "allow_cidrs": ["10.0.0.0/8"],
-                    "deny_cidrs": [],
-                    "client_ip_source": "x_forwarded_for"
+                    "deny_cidrs": []
                 }),
             },
             PluginConfig {
@@ -241,8 +240,7 @@ mod tests {
                 config: serde_json::json!({
                     "mode": "deny",
                     "allow_cidrs": [],
-                    "deny_cidrs": ["203.0.113.0/24"],
-                    "client_ip_source": "x_forwarded_for"
+                    "deny_cidrs": ["203.0.113.0/24"]
                 }),
             },
             PluginConfig {

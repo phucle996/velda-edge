@@ -4,7 +4,6 @@ import { arrLen, asString, asStringArray, type PluginDefinition, type PluginForm
 
 function IpFilterForm({ config, onChange }: PluginFormProps) {
   const mode = asString(config.mode, 'allow');
-  const clientIpSource = asString(config.client_ip_source, 'x_forwarded_for');
   const allowCidrs = asStringArray(config.allow_cidrs);
   const denyCidrs = asStringArray(config.deny_cidrs);
 
@@ -12,20 +11,16 @@ function IpFilterForm({ config, onChange }: PluginFormProps) {
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <Field label="Filter Mode" required>
-          <Select value={mode} onChange={(e) => patch({ mode: e.target.value })}>
-            <option value="allow">allow — Allowlisted CIDRs only</option>
-            <option value="deny">deny — Block denylisted CIDRs</option>
-          </Select>
-        </Field>
-        <Field label="Client IP Source" required>
-          <Select value={clientIpSource} onChange={(e) => patch({ client_ip_source: e.target.value })}>
-            <option value="x_forwarded_for">x_forwarded_for</option>
-            <option value="x_real_ip">x_real_ip</option>
-          </Select>
-        </Field>
-      </div>
+      <Field
+        label="Filter Mode"
+        hint="Evaluated directly against RequestState.client_ip (socket peer IP, zero header parsing)"
+        required
+      >
+        <Select value={mode} onChange={(e) => patch({ mode: e.target.value })}>
+          <option value="allow">allow — Allowlisted CIDRs only</option>
+          <option value="deny">deny — Block denylisted CIDRs</option>
+        </Select>
+      </Field>
 
       <Field
         label="Allow CIDRs"
@@ -55,14 +50,14 @@ export const ipFilterPlugin: PluginDefinition = {
   name: 'IP Filter',
   phase: 'pre_route',
   category: 'Security',
-  description: 'CIDR allow/deny client IP filter evaluated before route matching',
+  description: 'CIDR allow/deny client IP filter evaluated against RequestState.client_ip before route matching',
   defaultId: 'edge-ip-filter',
   defaultConfig: {
     mode: 'allow',
     allow_cidrs: ['10.0.0.0/8'],
     deny_cidrs: [],
-    client_ip_source: 'x_forwarded_for',
   },
-  summarize: (c) => `${asString(c.mode, 'allow')} · ${arrLen(c.allow_cidrs)} allow / ${arrLen(c.deny_cidrs)} deny`,
+  summarize: (c) =>
+    `${asString(c.mode, 'allow')} · ${arrLen(c.allow_cidrs)} allow / ${arrLen(c.deny_cidrs)} deny`,
   Form: IpFilterForm,
 };

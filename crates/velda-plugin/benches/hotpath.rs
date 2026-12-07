@@ -18,13 +18,15 @@ fn sample_request() -> L7Request {
     headers.insert("user-agent", HeaderValue::from_static("Mozilla/5.0"));
     headers.insert("accept", HeaderValue::from_static("application/json"));
 
-    L7Request::new(
+    let mut req = L7Request::new(
         Method::GET,
         Uri::from_static("/api/v1/users/42?fields=name"),
         Version::HTTP_11,
         headers,
         Body::Empty,
-    )
+    );
+    req.state.client_ip = velda_core::lut::ip::parse_ip_u128(b"10.0.1.42").unwrap();
+    req
 }
 
 fn main() {
@@ -37,8 +39,7 @@ fn main() {
         config: json!({
             "mode": "allow",
             "allow_cidrs": ["10.0.0.0/8", "192.168.1.0/24", "2001:db8::/32"],
-            "deny_cidrs": [],
-            "client_ip_source": "x_forwarded_for"
+            "deny_cidrs": []
         }),
     })
     .unwrap();

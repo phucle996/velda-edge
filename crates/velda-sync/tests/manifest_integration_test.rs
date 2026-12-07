@@ -177,8 +177,7 @@ async fn plugin_instance_and_canary_upstream() {
                 "config": {
                     "mode": "allow",
                     "allow_cidrs": ["10.0.0.0/8"],
-                    "deny_cidrs": [],
-                    "client_ip_source": "x_forwarded_for"
+                    "deny_cidrs": []
                 }
             },
             {

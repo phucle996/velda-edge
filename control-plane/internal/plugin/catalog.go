@@ -11,7 +11,7 @@ type CatalogEntry struct {
 }
 
 var Catalog = []CatalogEntry{
-	{Kind: "ip_filter", Phase: "pre_route", Category: "Security", Description: "CIDR allow/deny client IP filter", Default: json.RawMessage(`{"mode":"allow","allow_cidrs":["10.0.0.0/8"],"deny_cidrs":[],"client_ip_source":"x_forwarded_for"}`)},
+	{Kind: "ip_filter", Phase: "pre_route", Category: "Security", Description: "CIDR allow/deny client IP filter", Default: json.RawMessage(`{"mode":"allow","allow_cidrs":["10.0.0.0/8"],"deny_cidrs":[]}`)},
 	{Kind: "cors_preflight", Phase: "pre_route", Category: "Traffic", Description: "Edge CORS preflight (OPTIONS) responder", Default: json.RawMessage(`{"allowed_origins":["*"],"allowed_methods":["GET","POST","PUT","DELETE","OPTIONS"],"allowed_headers":["authorization","content-type"],"allow_credentials":false,"max_age_secs":86400}`)},
 	{Kind: "resource_limit", Phase: "pre_route", Category: "Security", Description: "URI length, header count, and header size limits", Default: json.RawMessage(`{"max_uri_length":8192,"max_headers_count":128,"max_header_bytes":32768,"max_single_header_bytes":8192}`)},
 	{Kind: "waf_lite", Phase: "pre_route", Category: "Security", Description: "Aho-Corasick signature pattern blocker", Default: json.RawMessage(`{"patterns":["../","/etc/passwd","union select","<script","${jndi:"]}`)},

@@ -304,8 +304,7 @@ mod tests {
             config: json!({
                 "mode": "allow",
                 "allow_cidrs": ["127.0.0.1/32"],
-                "deny_cidrs": [],
-                "client_ip_source": "x_forwarded_for"
+                "deny_cidrs": []
             }),
         }
     }

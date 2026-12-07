@@ -1,6 +1,4 @@
-use velda_core::lut::ip::parse_ipv4_bytes;
-
-use super::stream::ParsedIp;
+use velda_core::lut::ip::{encode_ipv4_u128, parse_ipv4_bytes, parse_ipv6_u128};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IpFilterMode {
@@ -8,11 +6,29 @@ pub enum IpFilterMode {
     DenyList,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ClientIpSource {
-    #[default]
-    XForwardedFor,
-    XRealIp,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParsedIp {
+    V4(u32),
+    V6(u128),
+}
+
+impl ParsedIp {
+    #[inline(always)]
+    pub const fn from_u128(bits: u128) -> Self {
+        if let Some(v4) = extract_embedded_ipv4(bits, false) {
+            Self::V4(v4)
+        } else {
+            Self::V6(bits)
+        }
+    }
+
+    #[inline(always)]
+    pub const fn to_u128(self) -> u128 {
+        match self {
+            Self::V4(bits) => encode_ipv4_u128(bits),
+            Self::V6(bits) => bits,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,7 +70,7 @@ impl IpNetwork {
                 };
                 let net = v4_bits & mask;
                 Ok(Self::V4 { net, mask })
-            } else if let Some(v6_bits) = velda_core::lut::ip::parse_ipv6_u128(ip_str.as_bytes()) {
+            } else if let Some(v6_bits) = parse_ipv6_u128(ip_str.as_bytes()) {
                 if let Some(v4_bits) = extract_embedded_ipv4(v6_bits, ip_str.contains('.')) {
                     if prefix < 96 {
                         return Err(format!(
@@ -92,7 +108,7 @@ impl IpNetwork {
                 net: v4_bits,
                 mask: !0u32,
             })
-        } else if let Some(v6_bits) = velda_core::lut::ip::parse_ipv6_u128(s.as_bytes()) {
+        } else if let Some(v6_bits) = parse_ipv6_u128(s.as_bytes()) {
             if let Some(v4_bits) = extract_embedded_ipv4(v6_bits, s.contains('.')) {
                 Ok(Self::V4 {
                     net: v4_bits,
@@ -111,17 +127,7 @@ impl IpNetwork {
 
     #[inline(always)]
     pub fn contains(&self, ip: u128) -> bool {
-        if let Some(v4_bits) = extract_embedded_ipv4(ip, false) {
-            match self {
-                Self::V4 { net, mask } => (v4_bits & mask) == *net,
-                Self::V6 { .. } => false,
-            }
-        } else {
-            match self {
-                Self::V6 { net, mask } => (ip & mask) == *net,
-                Self::V4 { .. } => false,
-            }
-        }
+        self.contains_parsed(ParsedIp::from_u128(ip))
     }
 
     #[inline(always)]
@@ -139,7 +145,6 @@ pub struct IpFilterConfig {
     pub mode: IpFilterMode,
     pub allow_cidrs: Vec<IpNetwork>,
     pub deny_cidrs: Vec<IpNetwork>,
-    pub client_ip_source: ClientIpSource,
 }
 
 impl Default for IpFilterConfig {
@@ -148,12 +153,11 @@ impl Default for IpFilterConfig {
             mode: IpFilterMode::DenyList,
             allow_cidrs: Vec::new(),
             deny_cidrs: Vec::new(),
-            client_ip_source: ClientIpSource::default(),
         }
     }
 }
 
-#[inline]
+#[inline(always)]
 pub(super) const fn extract_embedded_ipv4(bits: u128, raw_str_has_dots: bool) -> Option<u32> {
     let upper_96 = bits >> 32;
     let lower_32 = bits as u32;

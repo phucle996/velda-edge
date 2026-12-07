@@ -1,5 +1,4 @@
-use super::config::IpNetwork;
-use super::stream::ParsedIp;
+use super::config::{IpNetwork, ParsedIp};
 
 #[inline]
 pub fn match_cidr_v4_64(ip: u32, nets: &[u32], masks: &[u32]) -> bool {
