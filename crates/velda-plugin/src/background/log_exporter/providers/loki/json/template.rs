@@ -152,7 +152,7 @@ impl LokiJsonFormatter {
                 });
                 dst.extend_from_slice(b" status_code=");
                 rec.write_status_code_text(dst);
-                dst.extend_from_slice(b" internal_status=");
+                dst.extend_from_slice(b" reason=");
                 dst.extend_from_slice(internal_status.as_str().as_bytes());
                 dst.extend_from_slice(b" duration_ns=");
                 fast_write_u64(dst, rec.duration_ns);
@@ -284,11 +284,11 @@ mod tests {
         assert!(json_str.contains(
             "[\"1710000001123456789\",\"level=info request_id=17bb23f0e8e19715aaaabbbbccccdddd"
         ));
-        assert!(json_str.contains("status_code=200 internal_status=completed"));
+        assert!(json_str.contains("status_code=200 reason=ok"));
         assert!(json_str.contains(
             "[\"1710000002987654321\",\"level=info request_id=17bb23f157fefcb11111222233334444"
         ));
-        assert!(json_str.contains("status_code=00 internal_status=completed"));
+        assert!(json_str.contains("status_code=00 reason=ok"));
         assert!(json_str.contains("client=::1"));
         assert!(json_str.contains("client=192.168.1.10"));
     }

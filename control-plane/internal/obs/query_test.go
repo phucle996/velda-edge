@@ -81,7 +81,7 @@ func TestQueryElasticsearchStringAndDSL(t *testing.T) {
 		lastPath = r.URL.Path
 		b, _ := io.ReadAll(r.Body)
 		lastBody = string(b)
-		_, _ = w.Write([]byte(`{"hits":{"hits":[{"_index":"velda-logs-2026","_source":{"@timestamp":"2026-12-06T16:00:00Z","method":"POST","internal_status":"rate_limited"}}]}}`))
+		_, _ = w.Write([]byte(`{"hits":{"hits":[{"_index":"velda-logs-2026","_source":{"@timestamp":"2026-12-06T16:00:00Z","method":"POST","reason":"rate_limited"}}]}}`))
 	}))
 	defer srv.Close()
 
@@ -92,7 +92,7 @@ func TestQueryElasticsearchStringAndDSL(t *testing.T) {
 		Settings: json.RawMessage(`{"index_pattern":"velda-logs-*","time_field":"@timestamp"}`),
 	}
 	raw, err := svc.QueryLogs(context.Background(), conn, LogsQueryInput{
-		Query: "internal_status:rate_limited",
+		Query: "reason:rate_limited",
 		Limit: 25,
 	})
 	if err != nil {
@@ -101,7 +101,7 @@ func TestQueryElasticsearchStringAndDSL(t *testing.T) {
 	if lastPath != "/velda-logs-*/_search" || !strings.Contains(lastBody, `"query_string"`) {
 		t.Fatalf("unexpected ES query_string request: path=%s body=%s", lastPath, lastBody)
 	}
-	if !strings.Contains(string(raw), "internal_status=rate_limited") {
+	if !strings.Contains(string(raw), "reason=rate_limited") {
 		t.Fatalf("unexpected ES normalized output: %s", string(raw))
 	}
 

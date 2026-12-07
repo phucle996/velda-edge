@@ -102,7 +102,7 @@ const JSON_PIPE: &[u8] = b",\"pipe\":\"";
 const JSON_METHOD: &[u8] = b"\",\"method\":\"";
 const JSON_URL: &[u8] = b"\",\"url\":\"";
 const JSON_STATUS_CODE: &[u8] = b"\",\"status_code\":";
-const JSON_INTERNAL_STATUS: &[u8] = b",\"internal_status\":\"";
+const JSON_REASON: &[u8] = b",\"reason\":\"";
 const JSON_UA_FAMILY: &[u8] = b"\",\"user_agent_family\":\"";
 const JSON_UA_OS: &[u8] = b"\",\"user_agent_os\":\"";
 const JSON_SUFFIX: &[u8] = b"\"}";
@@ -198,12 +198,8 @@ pub(super) fn format_single_record_json(rec: &TelemetryRecord, out: &mut Vec<u8>
         let sc_len = fast_write_u16_ptr(ptr, rec.status_code);
         ptr = ptr.add(sc_len);
 
-        core::ptr::copy_nonoverlapping(
-            JSON_INTERNAL_STATUS.as_ptr(),
-            ptr,
-            JSON_INTERNAL_STATUS.len(),
-        );
-        ptr = ptr.add(JSON_INTERNAL_STATUS.len());
+        core::ptr::copy_nonoverlapping(JSON_REASON.as_ptr(), ptr, JSON_REASON.len());
+        ptr = ptr.add(JSON_REASON.len());
 
         let c_bytes = rec.internal_status.as_bytes();
         core::ptr::copy_nonoverlapping(c_bytes.as_ptr(), ptr, c_bytes.len());
@@ -259,7 +255,7 @@ mod tests {
         assert_eq!(parsed["request_id"], 12345);
         assert!(parsed.get("internal_code").is_none());
         assert_eq!(parsed["status_code"], 200);
-        assert_eq!(parsed["internal_status"], "completed");
+        assert_eq!(parsed["reason"], "ok");
         assert!(parsed.get("grpc_status").is_none());
         assert_eq!(parsed["method"], "GET");
         assert_eq!(parsed["peer_ip"], "127.0.0.1");

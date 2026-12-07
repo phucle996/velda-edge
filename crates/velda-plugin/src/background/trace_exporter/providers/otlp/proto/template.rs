@@ -205,11 +205,7 @@ impl OtlpTraceProtoEnvelope {
         buf.extend_from_slice(&end_time_unix_nano.to_le_bytes());
 
         write_int_attribute(buf, b"status_code", record.status_code as i64);
-        write_str_attribute(
-            buf,
-            b"velda.internal_status",
-            record.internal_status.as_bytes(),
-        );
+        write_str_attribute(buf, b"velda.reason", record.internal_status.as_bytes());
         write_str_attribute(buf, b"http.method", method_bytes);
 
         velda_router::with_route_bytes(record.route_id, |route_bytes| {
@@ -297,7 +293,7 @@ mod tests {
 
         let keys: Vec<&str> = os.attributes.iter().map(|kv| kv.key.as_str()).collect();
         assert!(keys.contains(&"status_code"));
-        assert!(keys.contains(&"velda.internal_status"));
+        assert!(keys.contains(&"velda.reason"));
         assert!(keys.contains(&"http.method"));
         assert!(keys.contains(&"http.target"));
         assert!(keys.contains(&"velda.route_id"));

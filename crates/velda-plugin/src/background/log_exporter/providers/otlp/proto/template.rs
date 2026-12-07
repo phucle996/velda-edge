@@ -270,11 +270,7 @@ impl OtlpProtoWireEnvelope {
 
             p = stamp_int_attribute(p, PRE_STATUS_CODE, rec.status_code as u64);
 
-            p = stamp_str_attribute(
-                p,
-                b"\x0a\x15velda.internal_status",
-                internal_status.as_bytes(),
-            );
+            p = stamp_str_attribute(p, b"\x0a\x0cvelda.reason", internal_status.as_bytes());
 
             p = stamp_int_attribute(p, PRE_DURATION_NS, rec.duration_ns);
 

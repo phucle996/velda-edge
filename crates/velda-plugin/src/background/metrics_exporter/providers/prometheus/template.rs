@@ -162,7 +162,7 @@ impl PipelineSlotPrefixes {
             .iter()
             .map(|status| {
                 let name = status.as_str();
-                format!("velda_requests_total{{downstream=\"{d}\",upstream=\"{u}\",pipe=\"{p}\",internal_status=\"{name}\"}} ")
+                format!("velda_requests_total{{downstream=\"{d}\",upstream=\"{u}\",pipe=\"{p}\",reason=\"{name}\"}} ")
                     .into_bytes()
                     .into_boxed_slice()
             })
@@ -529,9 +529,9 @@ mod tests {
             .expect("formatting succeeds");
         let text = std::str::from_utf8(&buf).expect("valid ASCII");
 
-        assert!(text.contains(r#"velda_requests_total{downstream="http/1.1",upstream="http/1.1",pipe="buffered",internal_status="completed"} 1"#));
-        assert!(text.contains(r#"velda_requests_total{downstream="http/1.1",upstream="http/1.1",pipe="buffered",internal_status="upstream_timeout"} 1"#));
-        assert!(!text.contains("internal_status=\"pool_exhausted\""));
+        assert!(text.contains(r#"velda_requests_total{downstream="http/1.1",upstream="http/1.1",pipe="buffered",reason="ok"} 1"#));
+        assert!(text.contains(r#"velda_requests_total{downstream="http/1.1",upstream="http/1.1",pipe="buffered",reason="upstream_timeout"} 1"#));
+        assert!(!text.contains("reason=\"pool_exhausted\""));
         assert!(text.contains("velda_active_streams{"));
         assert!(text.contains("velda_request_duration_seconds_bucket{"));
         assert!(text.contains("velda_connections_total 0"));

@@ -27,7 +27,7 @@ impl DogStatsdSlotSkeleton {
             .iter()
             .map(|s| {
                 let name = s.as_str();
-                format!("|c|#downstream:{d},upstream:{u},pipe:{p},internal_status:{name}\n")
+                format!("|c|#downstream:{d},upstream:{u},pipe:{p},reason:{name}\n")
                     .into_bytes()
                     .into_boxed_slice()
             })

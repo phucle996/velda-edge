@@ -48,9 +48,7 @@ impl OtlpJsonTemplate {
                 tail.extend_from_slice(up.as_bytes());
                 tail.extend_from_slice(b"\"}},{\"key\":\"pipe\",\"value\":{\"stringValue\":\"");
                 tail.extend_from_slice(strat.as_bytes());
-                tail.extend_from_slice(
-                    b"\"}},{\"key\":\"internal_status\",\"value\":{\"stringValue\":\"",
-                );
+                tail.extend_from_slice(b"\"}},{\"key\":\"reason\",\"value\":{\"stringValue\":\"");
                 tail.extend_from_slice(status.as_bytes());
                 tail.extend_from_slice(b"\"}}]}");
                 req_tails.push(tail);
@@ -210,7 +208,7 @@ mod tests {
         };
         assert_eq!(sum.aggregation_temporality, 1);
         assert_eq!(sum.data_points.len(), 1);
-        assert_eq!(sum.data_points[0].attributes[3].key, "internal_status");
+        assert_eq!(sum.data_points[0].attributes[3].key, "reason");
 
         let len1 = buf.len();
         template.format_into(&snapshot, &mut buf);

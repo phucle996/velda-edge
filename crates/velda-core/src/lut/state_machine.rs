@@ -80,7 +80,7 @@ const fn spec(
 }
 
 pub static INTERNAL_STATUS_NAMES: [&str; 41] = [
-    "completed",
+    "ok",
     "client_canceled",
     "upstream_error",
     "upstream_timeout",
@@ -125,7 +125,7 @@ pub static INTERNAL_STATUS_NAMES: [&str; 41] = [
 
 pub static STATUS_SPECS: [StatusSpec; 41] = [
     spec(
-        "completed",
+        "ok",
         InternalStatus::PoolKeep,
         InternalStatus::PoolKeep,
         false,

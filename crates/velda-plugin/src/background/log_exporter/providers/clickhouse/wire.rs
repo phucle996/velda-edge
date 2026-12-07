@@ -57,11 +57,11 @@ pub(super) fn bake_ddl_request(etp_cfg: &ClickHouseEtpConfig, database: &str) ->
             method LowCardinality(String) CODEC(ZSTD(1)),url String CODEC(ZSTD(3)),\
             bytes_rx UInt32 CODEC(T64, ZSTD(1)),bytes_tx UInt32 CODEC(T64, ZSTD(1)),\
             status_code UInt16 CODEC(T64, ZSTD(1)),\
-            internal_status LowCardinality(String) CODEC(ZSTD(1)),\
+            reason LowCardinality(String) CODEC(ZSTD(1)),\
             user_agent_family LowCardinality(String) CODEC(ZSTD(1)),\
             user_agent_os LowCardinality(String) CODEC(ZSTD(1))\
         ) ENGINE = MergeTree() PARTITION BY toYYYYMM(timestamp) \
-        ORDER BY (route_id, internal_status, timestamp) SETTINGS index_granularity = 8192"
+        ORDER BY (route_id, reason, timestamp) SETTINGS index_granularity = 8192"
     );
     let mut ddl_request = format!(
         "POST {}/ HTTP/1.1\r\nHost: {}\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: keep-alive\r\n{}Content-Length: ",

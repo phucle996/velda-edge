@@ -14,7 +14,7 @@ const TEXT_ROUTE: &[u8] = b" route=";
 const TEXT_UPSTREAM: &[u8] = b" endpoint=";
 const TEXT_UA: &[u8] = b" user_agent=\"";
 const TEXT_STATUS_CODE: &[u8] = b"\" status_code=";
-const TEXT_INTERNAL_STATUS: &[u8] = b" internal_status=";
+const TEXT_REASON: &[u8] = b" reason=";
 const TEXT_BYTES_RX: &[u8] = b" bytes_rx=";
 const CLF_PREFIX: &[u8] = b" - - [";
 
@@ -85,7 +85,7 @@ pub(super) fn format_text_records(
             fast_write_u64(out, rec.ua_major_version as u64);
             out.extend_from_slice(TEXT_STATUS_CODE);
             rec.write_status_code_text(out);
-            out.extend_from_slice(TEXT_INTERNAL_STATUS);
+            out.extend_from_slice(TEXT_REASON);
             out.extend_from_slice(internal_status.as_str().as_bytes());
             out.push(b'\n');
         }

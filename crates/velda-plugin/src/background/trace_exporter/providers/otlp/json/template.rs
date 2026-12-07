@@ -98,7 +98,7 @@ impl OtlpTraceJsonEnvelope {
         buf.push_str(if record.is_error_status() { "2" } else { "1" });
         buf.push_str("},\"attributes\":[{\"key\":\"status_code\",\"value\":{\"intValue\":");
         buf.push_str(itoa_buf.format(record.status_code));
-        buf.push_str("}},{\"key\":\"velda.internal_status\",\"value\":{\"stringValue\":\"");
+        buf.push_str("}},{\"key\":\"velda.reason\",\"value\":{\"stringValue\":\"");
         buf.push_str(record.internal_status.as_str());
         buf.push_str("\"}},{\"key\":\"http.method\",\"value\":{\"stringValue\":\"");
         buf.push_str(record.method.as_str());
@@ -174,7 +174,7 @@ mod tests {
         assert_eq!(s["kind"], 2);
         assert_eq!(s["attributes"][0]["key"], "status_code");
         assert_eq!(s["attributes"][0]["value"]["intValue"], 200);
-        assert_eq!(s["attributes"][1]["key"], "velda.internal_status");
-        assert_eq!(s["attributes"][1]["value"]["stringValue"], "completed");
+        assert_eq!(s["attributes"][1]["key"], "velda.reason");
+        assert_eq!(s["attributes"][1]["value"]["stringValue"], "ok");
     }
 }

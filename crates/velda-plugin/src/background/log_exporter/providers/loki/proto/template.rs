@@ -145,7 +145,7 @@ impl LokiProtoFormatter {
                 });
                 self.line_buf.extend_from_slice(b" status_code=");
                 rec.write_status_code_text(&mut self.line_buf);
-                self.line_buf.extend_from_slice(b" internal_status=");
+                self.line_buf.extend_from_slice(b" reason=");
                 self.line_buf
                     .extend_from_slice(internal_status.as_str().as_bytes());
                 self.line_buf.extend_from_slice(b" duration_ns=");
@@ -325,10 +325,7 @@ mod tests {
             e0.line
                 .contains("level=info request_id=17bb23f0e8e19715aaaabbbbccccdddd")
         );
-        assert!(
-            e0.line
-                .contains("status_code=200 internal_status=completed")
-        );
+        assert!(e0.line.contains("status_code=200 reason=ok"));
         assert!(e0.line.contains("client=192.168.1.10"));
 
         let s1 = &decoded.streams[1];
@@ -346,6 +343,6 @@ mod tests {
         );
         assert!(e1.line.contains("client=::1"));
         assert!(!e1.line.contains("internal_code="));
-        assert!(e1.line.contains("status_code=07 internal_status=completed"));
+        assert!(e1.line.contains("status_code=07 reason=ok"));
     }
 }

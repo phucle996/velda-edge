@@ -22,7 +22,7 @@ const JSON_URL: &[u8] = b"\",\"url\":\"";
 const JSON_BYTES_RX: &[u8] = b"\",\"bytes_rx\":";
 const JSON_BYTES_TX: &[u8] = b",\"bytes_tx\":";
 const JSON_STATUS_CODE: &[u8] = b",\"status_code\":";
-const JSON_INTERNAL_STATUS: &[u8] = b",\"internal_status\":\"";
+const JSON_REASON: &[u8] = b",\"reason\":\"";
 const JSON_UA_FAMILY: &[u8] = b"\",\"user_agent_family\":\"";
 const JSON_UA_OS: &[u8] = b"\",\"user_agent_os\":\"";
 const JSON_SUFFIX: &[u8] = b"\"}\n";
@@ -183,12 +183,8 @@ pub(super) fn format_bulk_ndjson(
                 ptr = ptr.add(JSON_STATUS_CODE.len());
                 ptr = ptr.add(fast_write_u16_ptr(ptr, rec.status_code));
 
-                core::ptr::copy_nonoverlapping(
-                    JSON_INTERNAL_STATUS.as_ptr(),
-                    ptr,
-                    JSON_INTERNAL_STATUS.len(),
-                );
-                ptr = ptr.add(JSON_INTERNAL_STATUS.len());
+                core::ptr::copy_nonoverlapping(JSON_REASON.as_ptr(), ptr, JSON_REASON.len());
+                ptr = ptr.add(JSON_REASON.len());
                 let comp = rec.internal_status.as_bytes();
                 core::ptr::copy_nonoverlapping(comp.as_ptr(), ptr, comp.len());
                 ptr = ptr.add(comp.len());
@@ -257,7 +253,7 @@ mod tests {
         assert_eq!(doc["request_id"], "42");
         assert!(doc.get("internal_code").is_none());
         assert_eq!(doc["status_code"], 200);
-        assert_eq!(doc["internal_status"], "completed");
+        assert_eq!(doc["reason"], "ok");
         assert!(doc.get("grpc_status").is_none());
         assert_eq!(doc["peer_ip"], "192.168.1.10");
         assert_eq!(doc["url"], "/v1/items?a=\"1\"");

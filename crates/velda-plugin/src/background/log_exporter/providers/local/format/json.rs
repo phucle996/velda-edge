@@ -15,7 +15,7 @@ const JSON_METHOD: &[u8] = b"\",\"method\":\"";
 const JSON_URL: &[u8] = b"\",\"url\":\"";
 const JSON_ROUTE: &[u8] = b"\",\"route\":\"";
 const JSON_STATUS_CODE: &[u8] = b"\",\"status_code\":";
-const JSON_INTERNAL_STATUS: &[u8] = b",\"internal_status\":\"";
+const JSON_REASON: &[u8] = b",\"reason\":\"";
 const JSON_DURATION_NS: &[u8] = b"\",\"duration_ns\":";
 const JSON_BYTES_RX: &[u8] = b",\"bytes_rx\":";
 const JSON_BYTES_TX: &[u8] = b",\"bytes_tx\":";
@@ -108,7 +108,7 @@ pub(super) fn format_ndjson_records(
             });
             out.extend_from_slice(JSON_STATUS_CODE);
             fast_write_u64(out, rec.status_code as u64);
-            out.extend_from_slice(JSON_INTERNAL_STATUS);
+            out.extend_from_slice(JSON_REASON);
             out.extend_from_slice(internal_status.as_str().as_bytes());
             out.extend_from_slice(JSON_DURATION_NS);
             fast_write_u64(out, rec.duration_ns);

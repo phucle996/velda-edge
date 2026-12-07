@@ -151,7 +151,7 @@ impl OtlpProtoTemplate {
                         KeyValue::new_string("downstream", down),
                         KeyValue::new_string("upstream", up),
                         KeyValue::new_string("pipe", strat),
-                        KeyValue::new_string("internal_status", status.as_str()),
+                        KeyValue::new_string("reason", status.as_str()),
                     ],
                     start_time_unix_nano: 0,
                     time_unix_nano: MAGIC_TIMESTAMP,
@@ -431,7 +431,7 @@ mod tests {
         };
         assert_eq!(sum.aggregation_temporality, 1);
         assert_eq!(sum.data_points.len(), 2);
-        assert_eq!(sum.data_points[0].attributes[3].key, "internal_status");
+        assert_eq!(sum.data_points[0].attributes[3].key, "reason");
 
         let len1 = bytes.len();
         template.update_and_encode(&snapshot, &mut bytes);

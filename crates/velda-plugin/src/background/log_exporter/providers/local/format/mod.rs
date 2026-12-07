@@ -106,7 +106,7 @@ mod tests {
         let text_str = String::from_utf8(text_out).unwrap();
         assert!(text_str.contains("192.168.1.100"));
         assert!(text_str.contains("duration_ns=250 pipe=buffered_h1_h1"));
-        assert!(text_str.contains("status_code=200 internal_status=completed"));
+        assert!(text_str.contains("status_code=200 reason=ok"));
 
         let mut json_out = Vec::new();
         let count = format_std_log_payload(&batches, "json", &mut json_out);
@@ -118,7 +118,7 @@ mod tests {
         assert!(!json_str.contains("\"upstream_protocol\""));
         assert!(!json_str.contains("\"internal_code\""));
         assert!(json_str.contains("\"status_code\":200"));
-        assert!(json_str.contains("\"internal_status\":\"completed\""));
+        assert!(json_str.contains("\"reason\":\"ok\""));
         assert!(json_str.contains("\"request_id\":\"17bb23f0a5eb00000000000012345678\""));
 
         let mut clf_out = Vec::new();
