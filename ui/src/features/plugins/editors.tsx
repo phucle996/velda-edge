@@ -45,7 +45,7 @@ export function StringListEditor({
           ))}
         </div>
       )}
-      <div className="flex items-center gap-2">
+      <div className="grid grid-cols-[minmax(0,1fr)_76px] gap-2 items-center">
         <Input
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
@@ -58,7 +58,7 @@ export function StringListEditor({
           placeholder={placeholder ?? 'Add value and press Enter…'}
           className="mono"
         />
-        <Button type="button" size="sm" onClick={addItem}>
+        <Button type="button" size="sm" onClick={addItem} className="w-full justify-center h-[34px]">
           <Plus className="w-3.5 h-3.5" /> Add
         </Button>
       </div>
@@ -102,19 +102,25 @@ export function KvMapEditor({
   return (
     <div className="space-y-2">
       {entries.map(([k, v]) => (
-        <div key={k} className="grid grid-cols-[1fr_1fr_auto] gap-2 items-center">
+        <div key={k} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_76px] gap-2 items-center">
           <Input value={k} disabled className="mono text-xs" />
           <Input
             value={v}
             onChange={(e) => updateVal(k, e.target.value)}
             className="mono text-xs"
           />
-          <Button type="button" size="sm" variant="danger" onClick={() => removeKey(k)}>
-            <Trash2 className="w-3 h-3" />
+          <Button
+            type="button"
+            size="sm"
+            variant="danger"
+            onClick={() => removeKey(k)}
+            className="w-full justify-center h-[34px]"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
           </Button>
         </div>
       ))}
-      <div className="grid grid-cols-[1fr_1fr_auto] gap-2 items-center">
+      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_76px] gap-2 items-center">
         <Input
           value={newKey}
           onChange={(e) => setNewKey(e.target.value)}
@@ -133,7 +139,7 @@ export function KvMapEditor({
           placeholder={valPlaceholder}
           className="mono text-xs"
         />
-        <Button type="button" size="sm" onClick={addEntry}>
+        <Button type="button" size="sm" onClick={addEntry} className="w-full justify-center h-[34px]">
           <Plus className="w-3.5 h-3.5" /> Add
         </Button>
       </div>

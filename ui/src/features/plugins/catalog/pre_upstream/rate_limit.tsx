@@ -104,7 +104,7 @@ function RateLimitForm({ config, onChange, etps }: PluginFormProps) {
         {(NEEDS_KEY_HEADERS.has(keyStrategy) || keyStrategy === 'priority') && (
           <Field
             label="Key Headers / Tokens"
-            hint="Header names plus special tokens `client_ip` and `route`"
+            hint="Header names plus special tokens client_ip and route"
             required={NEEDS_KEY_HEADERS.has(keyStrategy)}
           >
             <StringListEditor
