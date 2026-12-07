@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { AlertCircle, ArrowLeft, Globe, Lock, ShieldCheck } from 'lucide-react';
 import { apiRequest } from '../../api/client';
@@ -8,6 +9,7 @@ import { Button, Field, Input } from '../../components/ui';
 
 export function LoginPage() {
   const { login, verifyMfa } = useAuth();
+  const { t } = useTranslation();
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -72,8 +74,8 @@ export function LoginPage() {
             V
           </div>
           <div>
-            <h1 className="text-base font-semibold text-[#f0f2f5]">Velda Edge</h1>
-            <p className="text-[11.5px] text-[#8e95a5]">Control Plane &amp; Sync Governance</p>
+            <h1 className="text-base font-semibold text-[#f0f2f5]">{t('pages.login.title')}</h1>
+            <p className="text-[11.5px] text-[#8e95a5]">{t('pages.login.subtitle')}</p>
           </div>
         </div>
 
@@ -122,7 +124,7 @@ export function LoginPage() {
         ) : (
           <>
             <form onSubmit={handleSubmit} className="space-y-4">
-              <Field label="Username">
+              <Field label={t('pages.login.username')}>
                 <Input
                   autoFocus
                   value={username}
@@ -131,7 +133,7 @@ export function LoginPage() {
                   required
                 />
               </Field>
-              <Field label="Password">
+              <Field label={t('pages.login.password')}>
                 <Input
                   type="password"
                   value={password}
@@ -143,7 +145,7 @@ export function LoginPage() {
 
               <Button type="submit" variant="primary" className="w-full py-2" disabled={submitting}>
                 <Lock className="w-3.5 h-3.5" />
-                <span>{submitting ? 'Signing in…' : 'Sign In'}</span>
+                <span>{submitting ? t('pages.login.signingIn') : t('pages.login.submit')}</span>
               </Button>
             </form>
 
@@ -163,7 +165,7 @@ export function LoginPage() {
                       href={`/api/v1/auth/oidc/${encodeURIComponent(p.slug)}/login`}
                       className="w-full inline-flex items-center justify-center gap-2 rounded border border-[#2C3235] bg-[#141619] hover:bg-[#1E2228] hover:border-[#3E4552] px-3 py-2 text-xs font-medium text-[#E6E9F0] transition-colors"
                     >
-                      <Globe className="w-3.5 h-3.5 text-[#5794F2]" />
+                      <Globe className="w-3.5 h-3.5 text-[var(--velda-accent-dark)]" />
                       <span>Sign in with {p.name}</span>
                     </a>
                   ))}

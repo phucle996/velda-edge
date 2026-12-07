@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useTranslation } from 'react-i18next';
 import QRCode from 'qrcode';
 import { toast } from 'sonner';
 import {
@@ -105,6 +106,7 @@ function summarizeUserAgent(ua: string): string {
 
 export function AccountPage() {
   const { user, refresh } = useAuth();
+  const { t } = useTranslation();
 
   const initialTab = (): AccountTab => {
     const raw = new URLSearchParams(window.location.search).get('tab');
@@ -455,18 +457,18 @@ export function AccountPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="My Account"
-        subtitle="Manage your personal profile, password, active sessions, two-factor authentication, and linked OAuth2/OIDC accounts"
+        title={t('pages.account.title')}
+        subtitle={t('pages.account.subtitle')}
       />
 
       <TabBar<AccountTab>
         active={tab}
         onChange={setTab}
         tabs={[
-          { key: 'profile', label: 'Profile', icon: UserIcon },
-          { key: 'password', label: 'Password', icon: KeyRound },
-          { key: '2fa', label: '2FA', icon: Smartphone },
-          { key: 'oauth2', label: 'OAuth2 / OIDC', icon: Globe },
+          { key: 'profile', label: t('pages.account.tabProfile'), icon: UserIcon },
+          { key: 'password', label: t('pages.account.tabPassword'), icon: KeyRound },
+          { key: '2fa', label: t('pages.account.tab2fa'), icon: Smartphone },
+          { key: 'oauth2', label: t('pages.account.tabOauth2'), icon: Globe },
         ]}
       />
 
@@ -955,7 +957,7 @@ export function AccountPage() {
                   >
                     <div className="space-y-1 min-w-0">
                       <div className="flex items-center gap-2">
-                        <Globe className="w-4 h-4 text-[#5794F2] shrink-0" />
+                        <Globe className="w-4 h-4 text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)] shrink-0" />
                         <span className="text-[13px] font-semibold text-[#24292E] dark:text-[#F0F2F5]">
                           {prov.name}
                         </span>
@@ -986,7 +988,7 @@ export function AccountPage() {
                       ) : (
                         <a
                           href={`/api/v1/auth/oidc/${encodeURIComponent(prov.slug)}/link`}
-                          className="inline-flex items-center gap-1.5 rounded bg-[#3871DC] hover:bg-[#2F63C8] px-3 py-1.5 text-xs font-medium text-white transition-colors"
+                          className="inline-flex items-center gap-1.5 rounded bg-[var(--velda-accent)] hover:bg-[var(--velda-accent-hover)] dark:bg-[var(--velda-accent-dark)] dark:hover:bg-[var(--velda-accent-dark-hover)] px-3 py-1.5 text-xs font-medium text-white transition-colors"
                         >
                           <Link2 className="w-3.5 h-3.5" /> Connect {prov.name}
                         </a>

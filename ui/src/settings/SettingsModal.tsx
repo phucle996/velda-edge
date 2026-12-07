@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import {
   Check,
   Globe,
@@ -7,41 +7,46 @@ import {
   Monitor,
   Moon,
   Palette,
-  RefreshCw,
   RotateCcw,
-  SlidersHorizontal,
+  Square,
   Sun,
-  UserCog,
+  Type,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { Button, Modal, cn } from '../components/ui';
+import { SUPPORTED_LOCALES } from '../i18n';
 import {
   ACCENT_LIST,
+  FONT_STACKS,
   useSettings,
+  type CornerStyle,
   type Density,
-  type Locale,
-  type RefreshInterval,
+  type FontFamily,
+  type FontSize,
   type ThemeMode,
 } from './SettingsContext';
 
 export function SettingsModal() {
   const { user, logout } = useAuth();
-  const navigate = useNavigate();
+  const { t } = useTranslation();
   const {
     theme,
     accent,
+    radius,
     locale,
     density,
-    refreshInterval,
+    fontFamily,
+    fontSize,
     settingsOpen,
     setSettingsOpen,
     setTheme,
     setAccent,
+    setRadius,
     setLocale,
     setDensity,
-    setRefreshInterval,
+    setFontFamily,
+    setFontSize,
     resetDefaults,
-    t,
   } = useSettings();
 
   const [loggingOut, setLoggingOut] = useState(false);
@@ -57,26 +62,32 @@ export function SettingsModal() {
   };
 
   const themeOptions: { value: ThemeMode; label: string; icon: typeof Moon }[] = [
-    { value: 'dark', label: t('settings.theme.dark'), icon: Moon },
-    { value: 'light', label: t('settings.theme.light'), icon: Sun },
-    { value: 'system', label: t('settings.theme.system'), icon: Monitor },
+    { value: 'dark', label: t('settings.themeDark'), icon: Moon },
+    { value: 'light', label: t('settings.themeLight'), icon: Sun },
+    { value: 'system', label: t('settings.themeSystem'), icon: Monitor },
   ];
 
-  const localeOptions: { value: Locale; label: string; code: string }[] = [
-    { value: 'en', label: 'English', code: 'EN' },
-    { value: 'vi', label: 'Tiếng Việt', code: 'VI' },
+  const radiusOptions: { value: CornerStyle; label: string }[] = [
+    { value: 'rounded', label: t('settings.radiusRounded') },
+    { value: 'sharp', label: t('settings.radiusSharp') },
   ];
 
   const densityOptions: { value: Density; label: string }[] = [
-    { value: 'comfortable', label: t('settings.density.comfortable') },
-    { value: 'compact', label: t('settings.density.compact') },
+    { value: 'comfortable', label: t('settings.densityComfortable') },
+    { value: 'compact', label: t('settings.densityCompact') },
   ];
 
-  const refreshOptions: { value: RefreshInterval; label: string }[] = [
-    { value: 0, label: t('settings.refresh.off') },
-    { value: 15, label: '15s' },
-    { value: 30, label: '30s' },
-    { value: 60, label: '60s' },
+  const fontOptions: { value: FontFamily; label: string }[] = [
+    { value: 'inter', label: t('settings.fonts.inter') },
+    { value: 'jakarta', label: t('settings.fonts.jakarta') },
+    { value: 'system', label: t('settings.fonts.system') },
+    { value: 'mono', label: t('settings.fonts.mono') },
+  ];
+
+  const fontSizeOptions: { value: FontSize; label: string }[] = [
+    { value: 'sm', label: t('settings.fontSizes.sm') },
+    { value: 'md', label: t('settings.fontSizes.md') },
+    { value: 'lg', label: t('settings.fontSizes.lg') },
   ];
 
   return (
@@ -139,7 +150,7 @@ export function SettingsModal() {
             <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
               {ACCENT_LIST.map((preset) => {
                 const active = accent === preset.id;
-                const label = locale === 'vi' ? preset.labelVi : preset.labelEn;
+                const label = t(`settings.accents.${preset.id}`);
                 return (
                   <button
                     key={preset.id}
@@ -169,6 +180,40 @@ export function SettingsModal() {
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <div className="flex items-start gap-2">
+              <Square className="w-4 h-4 mt-0.5 text-slate-400 dark:text-[#8E95A5] shrink-0" />
+              <div>
+                <div className="text-xs font-medium text-[#24292E] dark:text-[#F0F2F5]">
+                  {t('settings.radius')}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-[#8E95A5]">
+                  {t('settings.radiusDesc')}
+                </div>
+              </div>
+            </div>
+            <div className="inline-flex rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#111217] p-0.5">
+              {radiusOptions.map((opt) => {
+                const active = radius === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setRadius(opt.value)}
+                    className={cn(
+                      'px-3 py-1 rounded text-xs font-medium transition-colors cursor-pointer',
+                      active
+                        ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white shadow-xs'
+                        : 'text-slate-600 dark:text-[#8E95A5] hover:text-[#24292E] dark:hover:text-[#F0F2F5]',
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="text-xs font-medium text-[#24292E] dark:text-[#F0F2F5]">
                 {t('settings.density')}
@@ -204,39 +249,37 @@ export function SettingsModal() {
 
         <section className="space-y-3.5">
           <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-[#8E95A5]">
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>{t('settings.languageRegion')}</span>
+            <Type className="w-3.5 h-3.5" />
+            <span>{t('settings.typography')}</span>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-start gap-2">
-              <Globe className="w-4 h-4 mt-0.5 text-slate-400 dark:text-[#8E95A5] shrink-0" />
-              <div>
-                <div className="text-xs font-medium text-[#24292E] dark:text-[#F0F2F5]">
-                  {t('settings.language')}
-                </div>
-                <div className="text-[11px] text-slate-500 dark:text-[#8E95A5]">
-                  {t('settings.languageDesc')}
-                </div>
+          <div className="space-y-2">
+            <div>
+              <div className="text-xs font-medium text-[#24292E] dark:text-[#F0F2F5]">
+                {t('settings.fontFamily')}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-[#8E95A5]">
+                {t('settings.fontFamilyDesc')}
               </div>
             </div>
-            <div className="inline-flex rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#111217] p-0.5">
-              {localeOptions.map((opt) => {
-                const active = locale === opt.value;
+            <div className="grid grid-cols-2 gap-2">
+              {fontOptions.map((opt) => {
+                const active = fontFamily === opt.value;
                 return (
                   <button
                     key={opt.value}
                     type="button"
-                    onClick={() => setLocale(opt.value)}
+                    onClick={() => setFontFamily(opt.value)}
+                    style={{ fontFamily: FONT_STACKS[opt.value] }}
                     className={cn(
-                      'inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-medium transition-colors cursor-pointer',
+                      'flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs font-medium transition-colors cursor-pointer text-left',
                       active
-                        ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white shadow-xs'
-                        : 'text-slate-600 dark:text-[#8E95A5] hover:text-[#24292E] dark:hover:text-[#F0F2F5]',
+                        ? 'border-[var(--velda-accent)] dark:border-[var(--velda-accent-dark)] bg-[var(--velda-accent-soft)] text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)]'
+                        : 'border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#141619] text-[#24292E] dark:text-[#CCCCDC] hover:border-slate-300 dark:hover:border-[#3E4552]',
                     )}
                   >
-                    <span className="mono text-[10px] opacity-80">{opt.code}</span>
-                    <span>{opt.label}</span>
+                    <span className="truncate">{opt.label}</span>
+                    <span className="text-[11px] opacity-65 shrink-0">Aa</span>
                   </button>
                 );
               })}
@@ -244,27 +287,24 @@ export function SettingsModal() {
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-start gap-2">
-              <RefreshCw className="w-4 h-4 mt-0.5 text-slate-400 dark:text-[#8E95A5] shrink-0" />
-              <div>
-                <div className="text-xs font-medium text-[#24292E] dark:text-[#F0F2F5]">
-                  {t('settings.refresh')}
-                </div>
-                <div className="text-[11px] text-slate-500 dark:text-[#8E95A5]">
-                  {t('settings.refreshDesc')}
-                </div>
+            <div>
+              <div className="text-xs font-medium text-[#24292E] dark:text-[#F0F2F5]">
+                {t('settings.fontSize')}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-[#8E95A5]">
+                {t('settings.fontSizeDesc')}
               </div>
             </div>
             <div className="inline-flex rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#111217] p-0.5">
-              {refreshOptions.map((opt) => {
-                const active = refreshInterval === opt.value;
+              {fontSizeOptions.map((opt) => {
+                const active = fontSize === opt.value;
                 return (
                   <button
                     key={opt.value}
                     type="button"
-                    onClick={() => setRefreshInterval(opt.value)}
+                    onClick={() => setFontSize(opt.value)}
                     className={cn(
-                      'px-2.5 py-1 rounded text-xs font-medium mono transition-colors cursor-pointer',
+                      'px-3 py-1 rounded text-xs font-medium transition-colors cursor-pointer',
                       active
                         ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white shadow-xs'
                         : 'text-slate-600 dark:text-[#8E95A5] hover:text-[#24292E] dark:hover:text-[#F0F2F5]',
@@ -275,6 +315,44 @@ export function SettingsModal() {
                 );
               })}
             </div>
+          </div>
+        </section>
+
+        <div className="border-t border-[#DCE1E7] dark:border-[#2C3235]" />
+
+        <section className="space-y-2.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-[#8E95A5]">
+            <Globe className="w-3.5 h-3.5" />
+            <span>{t('settings.languageSection')}</span>
+          </div>
+          <div>
+            <div className="text-xs font-medium text-[#24292E] dark:text-[#F0F2F5]">
+              {t('settings.language')}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-[#8E95A5]">
+              {t('settings.languageDesc')}
+            </div>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+            {SUPPORTED_LOCALES.map((item) => {
+              const active = locale === item.code;
+              return (
+                <button
+                  key={item.code}
+                  type="button"
+                  onClick={() => setLocale(item.code)}
+                  className={cn(
+                    'flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer text-left',
+                    active
+                      ? 'border-[var(--velda-accent)] dark:border-[var(--velda-accent-dark)] bg-[var(--velda-accent-soft)] text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)]'
+                      : 'border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#141619] text-[#24292E] dark:text-[#CCCCDC] hover:border-slate-300 dark:hover:border-[#3E4552]',
+                  )}
+                >
+                  <span className="mono text-[10px] opacity-65 shrink-0">{item.shortCode}</span>
+                  <span className="truncate">{item.nativeLabel}</span>
+                </button>
+              );
+            })}
           </div>
         </section>
 
@@ -316,23 +394,10 @@ export function SettingsModal() {
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => {
-                  setSettingsOpen(false);
-                  navigate('/account');
-                }}
-              >
-                <UserCog className="w-3.5 h-3.5" />
-                {t('settings.manageAccount')}
-              </Button>
-              <Button size="sm" variant="danger" disabled={loggingOut} onClick={() => void handleLogout()}>
-                <LogOut className="w-3.5 h-3.5" />
-                {loggingOut ? t('settings.signingOut') : t('settings.signOut')}
-              </Button>
-            </div>
+            <Button size="sm" variant="danger" disabled={loggingOut} onClick={() => void handleLogout()}>
+              <LogOut className="w-3.5 h-3.5" />
+              {loggingOut ? t('settings.signingOut') : t('settings.signOut')}
+            </Button>
           </div>
 
           <div className="flex justify-end">

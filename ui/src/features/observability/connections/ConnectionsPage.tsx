@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import {
   ArrowRight,
@@ -36,6 +37,7 @@ interface QuickProbeState {
 }
 
 export function ConnectionsPage() {
+  const { t } = useTranslation();
   const { can } = useAuth();
   const navigate = useNavigate();
   const canWrite = can('observability:connections:write');
@@ -131,12 +133,12 @@ export function ConnectionsPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="Observability Connections"
-        subtitle="Browse observability data sources and configure Prometheus, VictoriaMetrics, Mimir, Loki, ClickHouse, Elasticsearch, Tempo, and Jaeger"
+        title={t('pages.connections.title')}
+        subtitle={t('pages.connections.subtitle')}
         actions={
           canWrite && (
             <Button variant="primary" onClick={() => setTab('catalog')}>
-              <Plus className="w-3.5 h-3.5" /> Add Data Source
+              <Plus className="w-3.5 h-3.5" /> {t('pages.connections.newBtn')}
             </Button>
           )
         }
@@ -179,7 +181,7 @@ export function ConnectionsPage() {
               onClick={() => setSignalFilter(val)}
               className={`px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
                 signalFilter === val
-                  ? 'bg-[#3871DC] text-white shadow-xs'
+                  ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900 dark:text-[#8E95A5] dark:hover:text-[#F0F2F5]'
               }`}
             >
@@ -215,7 +217,7 @@ export function ConnectionsPage() {
                 <div
                   key={item.id}
                   onClick={() => navigate(`/obs/connections/${encodeURIComponent(item.id)}`)}
-                  className="group flex flex-wrap items-center justify-between gap-4 rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#181B1F] hover:border-[#3871DC]/60 dark:hover:border-[#5794F2]/60 px-4 py-3.5 transition-colors cursor-pointer"
+                  className="group flex flex-wrap items-center justify-between gap-4 rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#181B1F] hover:border-[var(--velda-accent)] dark:hover:border-[var(--velda-accent-dark)] px-4 py-3.5 transition-colors cursor-pointer"
                 >
                   <div className="flex items-center gap-3.5 min-w-0 flex-1">
                     <div className="w-10 h-10 rounded-lg bg-slate-50 dark:bg-[#111217] ring-1 ring-[#DCE1E7] dark:ring-[#2C3235] flex items-center justify-center p-1.5 shrink-0">
@@ -223,7 +225,7 @@ export function ConnectionsPage() {
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[13.5px] font-semibold text-[#24292E] dark:text-[#F0F2F5] group-hover:text-[#3871DC] dark:group-hover:text-[#73A7FF] transition-colors">
+                        <span className="text-[13.5px] font-semibold text-[#24292E] dark:text-[#F0F2F5] group-hover:text-[var(--velda-accent)] dark:group-hover:text-[var(--velda-accent-dark)] transition-colors">
                           {item.name}
                         </span>
                         <Badge tone="blue">{item.signal}</Badge>
@@ -300,7 +302,7 @@ export function ConnectionsPage() {
                   }
                   navigate(`/obs/connections/new/${encodeURIComponent(cat.provider)}`);
                 }}
-                className="group flex flex-col justify-between rounded-lg border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#181B1F] hover:border-[#3871DC] dark:hover:border-[#5794F2] p-4 transition-all cursor-pointer shadow-xs hover:shadow-md"
+                className="group flex flex-col justify-between rounded-lg border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#181B1F] hover:border-[var(--velda-accent)] dark:hover:border-[var(--velda-accent-dark)] p-4 transition-all cursor-pointer shadow-xs hover:shadow-md"
               >
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-3">
@@ -309,7 +311,7 @@ export function ConnectionsPage() {
                         <img src={cat.iconUrl} alt={cat.name} className="w-7 h-7 object-contain" />
                       </div>
                       <div className="min-w-0">
-                        <div className="text-[14px] font-semibold text-[#24292E] dark:text-[#F0F2F5] group-hover:text-[#3871DC] dark:group-hover:text-[#73A7FF] transition-colors truncate">
+                        <div className="text-[14px] font-semibold text-[#24292E] dark:text-[#F0F2F5] group-hover:text-[var(--velda-accent)] dark:group-hover:text-[var(--velda-accent-dark)] transition-colors truncate">
                           {cat.name}
                         </div>
                         <div className="text-[11.5px] text-slate-500 dark:text-[#8E95A5] truncate">
@@ -340,7 +342,7 @@ export function ConnectionsPage() {
                       </Badge>
                     ))}
                   </div>
-                  <span className="inline-flex items-center gap-1 text-xs font-medium text-[#3871DC] dark:text-[#5794F2] group-hover:translate-x-0.5 transition-transform shrink-0">
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)] group-hover:translate-x-0.5 transition-transform shrink-0">
                     Setup <ArrowRight className="w-3.5 h-3.5" />
                   </span>
                 </div>

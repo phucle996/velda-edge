@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { Plus, Pencil, Trash2 } from 'lucide-react';
 import { apiRequest, formatRelativeTime } from '../../api/client';
@@ -26,6 +27,7 @@ import {
 
 export function ListenersPage() {
   const { can } = useAuth();
+  const { t } = useTranslation();
   const canWrite = can('listeners:write');
   const canCommit = can('changes:commit');
   const [items, setItems] = useState<Listener[]>([]);
@@ -134,13 +136,13 @@ export function ListenersPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="Listeners"
-        subtitle="Explicit ingress protocol bindings with mandatory full-transparency protocol configuration."
-        badge={<Badge tone="neutral">{items.length} total</Badge>}
+        title={t('pages.listeners.title')}
+        subtitle={t('pages.listeners.subtitle')}
+        badge={<Badge tone="neutral">{t('common.total', { count: items.length })}</Badge>}
         actions={
           canWrite && (
             <Button variant="primary" onClick={openCreate}>
-              <Plus className="w-3.5 h-3.5" /> New Listener
+              <Plus className="w-3.5 h-3.5" /> {t('pages.listeners.newBtn')}
             </Button>
           )
         }

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { Copy, Download, Upload } from 'lucide-react';
 import { apiRequest, copyToClipboard } from '../../api/client';
@@ -37,6 +38,7 @@ const GATEWAY_KEYS = GATEWAY_SECTIONS.map((s) => s.key);
 const ALL_KEYS = [...GATEWAY_SECTIONS, ...GOVERNANCE_SECTIONS].map((s) => s.key);
 
 export function ConfigOpsPage() {
+  const { t } = useTranslation();
   const { can } = useAuth();
   const canExport = can('config:export');
   const canImport = can('config:import');
@@ -132,7 +134,7 @@ export function ConfigOpsPage() {
               key={item.key}
               className={`flex items-start gap-2 rounded border px-2.5 py-2 text-xs cursor-pointer transition-colors select-none ${
                 checked
-                  ? 'border-[#3871DC]/60 bg-[#3871DC]/8 dark:border-[#5794F2]/50 dark:bg-[#5794F2]/10'
+                  ? 'border-[var(--velda-accent)] bg-[var(--velda-accent-soft)] dark:border-[var(--velda-accent-dark)]'
                   : 'border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#181B1F] hover:border-slate-300 dark:hover:border-[#3c434d]'
               }`}
             >
@@ -160,8 +162,8 @@ export function ConfigOpsPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="Declarative Config (Export / Import)"
-        subtitle="Selective multi-section JSON backup & restore into Working Draft (never auto-publishes)"
+        title={t('pages.configOps.title')}
+        subtitle={t('pages.configOps.subtitle')}
       />
 
       <TabBar<ConfigTab>

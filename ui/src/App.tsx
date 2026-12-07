@@ -1,4 +1,5 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { Toaster } from 'sonner';
 import { AuthProvider, useAuth } from './auth/AuthContext';
 import { SettingsProvider, useSettings } from './settings/SettingsContext';
@@ -27,11 +28,12 @@ import { TracingPage } from './features/observability/tracing/TracingPage';
 
 function AppRoutes() {
   const { user, loading } = useAuth();
+  const { t } = useTranslation();
 
   if (loading) {
     return (
       <div className="h-full flex items-center justify-center bg-[#111217] text-[#8e95a5] text-sm">
-        Loading Velda Edge Control Plane…
+        {t('common.loadingConsole')}
       </div>
     );
   }

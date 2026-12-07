@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { Eye, RotateCcw, RefreshCw, History, FileCode2, Layers } from 'lucide-react';
 import { apiRequest, formatRelativeTime, shortHash } from '../../api/client';
@@ -22,6 +23,7 @@ type InspectTab = 'domains' | 'manifest';
 
 export function ReleasesPage() {
   const { can } = useAuth();
+  const { t } = useTranslation();
   const [items, setItems] = useState<Release[]>([]);
   const [sort, setSort] = useState<SortState | null>(null);
   const [selected, setSelected] = useState<Release | null>(null);
@@ -86,11 +88,11 @@ export function ReleasesPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="Releases & Rollback"
-        subtitle="Immutable compiled snapshots distributed statelessly over the dedicated Sync port (zstd / gzip)"
+        title={t('pages.releases.title')}
+        subtitle={t('pages.releases.subtitle')}
         actions={
           <Button onClick={() => void load()}>
-            <RefreshCw className="w-3.5 h-3.5" /> Refresh
+            <RefreshCw className="w-3.5 h-3.5" /> {t('common.refresh')}
           </Button>
         }
       />

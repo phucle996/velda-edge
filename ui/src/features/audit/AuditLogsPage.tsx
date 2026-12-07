@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import { apiRequest, formatRelativeTime } from '../../api/client';
@@ -25,6 +26,7 @@ interface AuditListResponse extends ListResponse<AuditEntry> {
 const PAGE_SIZE = 50;
 
 export function AuditLogsPage() {
+  const { t } = useTranslation();
   const [items, setItems] = useState<AuditEntry[]>([]);
   const [total, setTotal] = useState(0);
   const [retentionDays, setRetentionDays] = useState(30);
@@ -98,11 +100,11 @@ export function AuditLogsPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="Audit Logs"
-        subtitle={`Compressed batch audit trail of Control Plane mutations (up to ${retentionDays}-day retention)`}
+        title={t('pages.audit.title')}
+        subtitle={t('pages.audit.subtitle', { days: retentionDays })}
         actions={
           <Button onClick={handleApply} disabled={loading}>
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> {t('common.refresh')}
           </Button>
         }
       />
@@ -116,7 +118,7 @@ export function AuditLogsPage() {
               onClick={() => handleRangeChange(r)}
               className={`px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
                 range === r
-                  ? 'bg-[#3871DC] text-white shadow-xs'
+                  ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900 dark:text-[#8E95A5] dark:hover:text-[#F0F2F5]'
               }`}
             >

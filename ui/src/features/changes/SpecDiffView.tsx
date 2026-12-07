@@ -266,7 +266,7 @@ export function SpecDiffView({
             className={cn(
               'inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer',
               mode === 'unified'
-                ? 'bg-[#3871DC] text-white'
+                ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white'
                 : 'text-slate-600 hover:text-slate-900 dark:text-[#8E95A5] dark:hover:text-[#F0F2F5]',
             )}
           >
@@ -278,7 +278,7 @@ export function SpecDiffView({
             className={cn(
               'inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer',
               mode === 'split'
-                ? 'bg-[#3871DC] text-white'
+                ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white'
                 : 'text-slate-600 hover:text-slate-900 dark:text-[#8E95A5] dark:hover:text-[#F0F2F5]',
             )}
           >

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useTranslation } from 'react-i18next';
 import { ChevronDown, GitCommitHorizontal, MessageSquareText } from 'lucide-react';
 import { cn } from './cn';
 import { Field, Input } from './forms';
@@ -19,6 +20,7 @@ export function CommitButton({
   disabled?: boolean;
   canCommit?: boolean;
 }) {
+  const { t } = useTranslation();
   const [menuOpen, setMenuOpen] = useState(false);
   const [msgModalOpen, setMsgModalOpen] = useState(false);
   const [customMsg, setCustomMsg] = useState('');
@@ -80,7 +82,7 @@ export function CommitButton({
     return (
       <Button variant="primary" onClick={() => void onCommit(defaultMessage)} disabled={isDisabled}>
         <GitCommitHorizontal className="w-3.5 h-3.5" />
-        {loading ? 'Saving…' : 'Save to Draft'}
+        {loading ? t('common.saving') : t('common.saveToDraft')}
       </Button>
     );
   }
@@ -107,7 +109,7 @@ export function CommitButton({
           className="inline-flex items-center gap-1.5 rounded-l-md px-3 py-1.5 text-[12.5px] font-medium transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed hover:bg-black/10"
         >
           <GitCommitHorizontal className="w-3.5 h-3.5" />
-          {loading ? 'Committing…' : 'Commit'}
+          {loading ? t('common.committing') : t('common.commit')}
         </button>
         <span className="w-px my-1 bg-white/25" />
         <button
@@ -151,7 +153,7 @@ export function CommitButton({
             >
               <GitCommitHorizontal className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)]" />
               <span className="min-w-0 flex-1">
-                <span className="block text-[12.5px] font-medium leading-snug">Commit</span>
+                <span className="block text-[12.5px] font-medium leading-snug">{t('common.commit')}</span>
                 <span className="block text-[11px] mono text-slate-500 dark:text-[#8E95A5] truncate mt-0.5">
                   {defaultMessage}
                 </span>
@@ -170,10 +172,10 @@ export function CommitButton({
               <MessageSquareText className="w-3.5 h-3.5 mt-0.5 shrink-0 text-slate-500 dark:text-[#8E95A5]" />
               <span className="min-w-0 flex-1">
                 <span className="block text-[12.5px] font-medium leading-snug">
-                  Commit with message…
+                  {t('common.commitWithMessage')}
                 </span>
                 <span className="block text-[11px] text-slate-500 dark:text-[#8E95A5] mt-0.5">
-                  Write a custom commit message
+                  {t('common.commitWithMessageDesc')}
                 </span>
               </span>
             </button>
@@ -183,13 +185,13 @@ export function CommitButton({
 
       <Modal
         open={msgModalOpen}
-        title="Commit with message"
-        subtitle="Describe what changed in this configuration commit"
+        title={t('common.commitWithMessageTitle')}
+        subtitle={t('common.commitWithMessageSubtitle')}
         onClose={() => setMsgModalOpen(false)}
         width="max-w-md"
       >
         <div className="space-y-4">
-          <Field label="Commit Message" hint="leave blank to use auto-generated message">
+          <Field label={t('common.commitMessageLabel')} hint={t('common.commitMessageHint')}>
             <Input
               ref={inputRef}
               value={customMsg}
@@ -204,10 +206,10 @@ export function CommitButton({
             />
           </Field>
           <div className="flex justify-end gap-2">
-            <Button onClick={() => setMsgModalOpen(false)}>Cancel</Button>
+            <Button onClick={() => setMsgModalOpen(false)}>{t('common.cancel')}</Button>
             <Button variant="primary" onClick={submitCustom} disabled={isDisabled}>
               <GitCommitHorizontal className="w-3.5 h-3.5" />
-              Commit
+              {t('common.commit')}
             </Button>
           </div>
         </div>

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import {
   GitPullRequest,
@@ -52,6 +53,7 @@ type DrawerTab = 'diff' | 'payload';
 type CommitEditorTab = 'edit' | 'diff';
 
 export function ChangesPage() {
+  const { t } = useTranslation();
   const { can } = useAuth();
   const canCommit = can('changes:commit');
   const canCreatePR = can('changes:pr:create');
@@ -452,12 +454,12 @@ export function ChangesPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="Change Requests & Commits"
-        subtitle="Git-style declarative commits, side-by-side Spec Diff review, design discussions, and gated Release publishing"
+        title={t('pages.changes.title')}
+        subtitle={t('pages.changes.subtitle')}
         actions={
           <>
             <Button onClick={() => void load()}>
-              <RefreshCw className="w-3.5 h-3.5" /> Refresh
+              <RefreshCw className="w-3.5 h-3.5" /> {t('common.refresh')}
             </Button>
             {tab === 'discussions' && canComment && (
               <Button variant="primary" onClick={() => setNewDiscDrawerOpen(true)}>
@@ -478,14 +480,14 @@ export function ChangesPage() {
             )}
             {canCreatePR && (
               <Button
-                variant="amber"
+                variant="primary"
                 onClick={() => openCreatePRDrawer()}
                 disabled={selectedCommitIds.length === 0 && Boolean(draftDiffError)}
               >
                 <GitPullRequest className="w-3.5 h-3.5" />
                 {selectedCommitIds.length > 0
-                  ? `Create Pull Request (${selectedCommitIds.length})`
-                  : 'Create Pull Request'}
+                  ? `${t('pages.changes.newPrBtn')} (${selectedCommitIds.length})`
+                  : t('pages.changes.newPrBtn')}
               </Button>
             )}
           </>
@@ -526,8 +528,8 @@ export function ChangesPage() {
                 </span>
               </div>
               {canCreatePR && (
-                <Button size="sm" variant="amber" onClick={() => openCreatePRDrawer([])}>
-                  <GitPullRequest className="h-3.5 w-3.5" /> Create Pull Request
+                <Button size="sm" variant="primary" onClick={() => openCreatePRDrawer([])}>
+                  <GitPullRequest className="h-3.5 w-3.5" /> {t('pages.changes.newPrBtn')}
                 </Button>
               )}
             </div>
@@ -863,9 +865,9 @@ export function ChangesPage() {
         footer={
           <>
             <Button onClick={() => setPrDrawerOpen(false)}>Cancel</Button>
-            <Button variant="amber" onClick={() => void handleCreatePR()} disabled={prCreating}>
+            <Button variant="primary" onClick={() => void handleCreatePR()} disabled={prCreating}>
               <GitPullRequest className="h-3.5 w-3.5" />
-              {prCreating ? 'Creating…' : 'Create Pull Request'}
+              {prCreating ? 'Creating…' : t('pages.changes.newPrBtn')}
             </Button>
           </>
         }
@@ -1050,7 +1052,7 @@ export function ChangesPage() {
                   </>
                 )}
                 {activePR.status === 'approved' && canMerge && (
-                  <Button variant="amber" onClick={() => setConfirmMergeOpen(true)} disabled={actionBusy}>
+                  <Button variant="primary" onClick={() => setConfirmMergeOpen(true)} disabled={actionBusy}>
                     <GitMerge className="h-3.5 w-3.5" /> Merge &amp; Publish Release
                   </Button>
                 )}

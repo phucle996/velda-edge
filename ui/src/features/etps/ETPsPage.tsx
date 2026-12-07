@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import {
   ArrowRight,
@@ -61,6 +62,7 @@ function buildJsonTemplate(kind: string): string {
 }
 
 export function ETPsPage() {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const { can } = useAuth();
   const canWrite = can('etp:write');
@@ -192,9 +194,9 @@ export function ETPsPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="ETP Transports"
-        subtitle="External Transport Providers compiled into Data Plane etp.bin for caching, observability, streaming, databases, and identity"
-        badge={<Badge tone="neutral">{items.length} configured</Badge>}
+        title={t('pages.etps.title')}
+        subtitle={t('pages.etps.subtitle')}
+        badge={<Badge tone="neutral">{t('common.configured', { count: items.length })}</Badge>}
         actions={
           canWrite && (
             <Button
@@ -357,7 +359,7 @@ export function ETPsPage() {
                 onClick={() => setCategoryFilter('all')}
                 className={`px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
                   categoryFilter === 'all'
-                    ? 'bg-[#3871DC] text-white'
+                    ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white'
                     : 'bg-slate-100 dark:bg-[#141619] text-slate-600 dark:text-[#8E95A5] hover:text-slate-900 dark:hover:text-[#F0F2F5]'
                 }`}
               >
@@ -372,7 +374,7 @@ export function ETPsPage() {
                     onClick={() => setCategoryFilter(cat)}
                     className={`px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
                       categoryFilter === cat
-                        ? 'bg-[#3871DC] text-white'
+                        ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white'
                         : 'bg-slate-100 dark:bg-[#141619] text-slate-600 dark:text-[#8E95A5] hover:text-slate-900 dark:hover:text-[#F0F2F5]'
                     }`}
                   >
@@ -400,7 +402,7 @@ export function ETPsPage() {
                 key={p.kind}
                 type="button"
                 onClick={() => navigate(`/etps/new/${encodeURIComponent(p.kind)}`)}
-                className="group text-left rounded-lg border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#181B1F] hover:border-[#3871DC]/60 dark:hover:border-[#5794F2]/60 p-4 transition-all cursor-pointer flex flex-col justify-between gap-3"
+                className="group text-left rounded-lg border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#181B1F] hover:border-[var(--velda-accent)] dark:hover:border-[var(--velda-accent-dark)] p-4 transition-all cursor-pointer flex flex-col justify-between gap-3"
               >
                 <div className="space-y-2.5">
                   <div className="flex items-start justify-between gap-3">
@@ -409,13 +411,13 @@ export function ETPsPage() {
                         <img src={p.iconUrl} alt={p.name} className="w-full h-full object-contain" />
                       </div>
                       <div className="min-w-0">
-                        <div className="text-[14px] font-semibold text-[#24292E] dark:text-[#F0F2F5] group-hover:text-[#3871DC] dark:group-hover:text-[#73A7FF] transition-colors truncate">
+                        <div className="text-[14px] font-semibold text-[#24292E] dark:text-[#F0F2F5] group-hover:text-[var(--velda-accent)] dark:group-hover:text-[var(--velda-accent-dark)] transition-colors truncate">
                           {p.name}
                         </div>
                         <div className="text-[11px] mono text-slate-400 dark:text-[#7D8596]">{p.category}</div>
                       </div>
                     </div>
-                    <ArrowRight className="w-4 h-4 text-slate-300 dark:text-[#464D5B] group-hover:text-[#3871DC] dark:group-hover:text-[#73A7FF] group-hover:translate-x-0.5 transition-all shrink-0 mt-1" />
+                    <ArrowRight className="w-4 h-4 text-slate-300 dark:text-[#464D5B] group-hover:text-[var(--velda-accent)] dark:group-hover:text-[var(--velda-accent-dark)] group-hover:translate-x-0.5 transition-all shrink-0 mt-1" />
                   </div>
                   <p className="text-xs text-slate-600 dark:text-[#9DA5B4] leading-relaxed line-clamp-2">
                     {p.description}

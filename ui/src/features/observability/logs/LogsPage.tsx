@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import {
   ArrowDownUp,
@@ -177,6 +178,7 @@ function formatTsCompact(ms: number): string {
 }
 
 export function LogsPage() {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const initialQuery = searchParams.get('q') || LOKI_PRESETS[0].expr;
@@ -385,8 +387,8 @@ export function LogsPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="Logs Explorer"
-        subtitle="Multi-backend log explorer (Loki LogQL, ClickHouse SQL, Elasticsearch Query/DSL) with volume histogram and trace correlation"
+        title={t('pages.logs.title')}
+        subtitle={t('pages.logs.subtitle')}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Select className="w-48" value={connId} onChange={(e) => handleSelectConn(e.target.value)}>
@@ -421,7 +423,7 @@ export function LogsPage() {
       <div className="rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#181B1F] p-3.5 space-y-3">
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex-1 min-w-[260px] flex items-center gap-2">
-            <span className="rounded bg-[#3871DC]/15 text-[#3871DC] dark:text-[#73A7FF] px-2 py-1.5 text-[11px] font-semibold mono shrink-0">
+            <span className="rounded bg-[var(--velda-accent-soft)] text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)] px-2 py-1.5 text-[11px] font-semibold mono shrink-0">
               {queryLangBadge}
             </span>
             <Input
@@ -446,7 +448,7 @@ export function LogsPage() {
                 }}
                 className={`px-2 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
                   rangeMins === r.mins
-                    ? 'bg-[#3871DC] text-white shadow-xs'
+                    ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white shadow-xs'
                     : 'text-slate-600 hover:text-slate-900 dark:text-[#8E95A5] dark:hover:text-[#F0F2F5]'
                 }`}
               >
@@ -471,8 +473,8 @@ export function LogsPage() {
                 }}
                 className={`px-2 py-0.5 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
                   query.trim() === p.expr
-                    ? 'border-[#3871DC]/50 bg-[#3871DC]/10 text-[#3871DC] dark:text-[#73A7FF]'
-                    : 'border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] text-slate-600 dark:text-[#A5AEBE] hover:border-[#3871DC]/40'
+                    ? 'border-[var(--velda-accent)] dark:border-[var(--velda-accent-dark)] bg-[var(--velda-accent-soft)] text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)]'
+                    : 'border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] text-slate-600 dark:text-[#A5AEBE] hover:border-[var(--velda-accent)] dark:hover:border-[var(--velda-accent-dark)]'
                 }`}
               >
                 {p.label}
@@ -500,7 +502,7 @@ export function LogsPage() {
         actions={
           <div className="flex items-center gap-2 text-[11px] mono">
             {zoomWindow && (
-              <Button size="sm" variant="amber" onClick={() => setZoomWindow(null)}>
+              <Button size="sm" variant="primary" onClick={() => setZoomWindow(null)}>
                 Reset Zoom
               </Button>
             )}
@@ -585,7 +587,7 @@ export function LogsPage() {
                   type="button"
                   onClick={() => setSevFilter(s)}
                   className={`px-2 py-0.5 rounded capitalize cursor-pointer ${
-                    sevFilter === s ? 'bg-[#3871DC] text-white' : 'text-slate-500 dark:text-[#8E95A5]'
+                    sevFilter === s ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white' : 'text-slate-500 dark:text-[#8E95A5]'
                   }`}
                 >
                   {s}
@@ -598,7 +600,7 @@ export function LogsPage() {
                 type="button"
                 onClick={() => setViewMode('structured')}
                 className={`px-2 py-0.5 rounded cursor-pointer ${
-                  viewMode === 'structured' ? 'bg-[#3871DC] text-white' : 'text-slate-500 dark:text-[#8E95A5]'
+                  viewMode === 'structured' ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white' : 'text-slate-500 dark:text-[#8E95A5]'
                 }`}
               >
                 Structured
@@ -607,7 +609,7 @@ export function LogsPage() {
                 type="button"
                 onClick={() => setViewMode('raw')}
                 className={`px-2 py-0.5 rounded cursor-pointer ${
-                  viewMode === 'raw' ? 'bg-[#3871DC] text-white' : 'text-slate-500 dark:text-[#8E95A5]'
+                  viewMode === 'raw' ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white' : 'text-slate-500 dark:text-[#8E95A5]'
                 }`}
               >
                 Raw
@@ -778,7 +780,7 @@ export function LogsPage() {
                           navigate(`/obs/tracing?traceId=${encodeURIComponent(l.traceId!)}`);
                         }}
                         title="Open correlated trace waterfall in Tempo"
-                        className="inline-flex items-center gap-1 rounded bg-[#5794F2]/12 hover:bg-[#5794F2]/25 px-1.5 py-0.5 text-[10.5px] font-medium text-[#3871DC] dark:text-[#73A7FF] shrink-0 cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded bg-[var(--velda-accent-soft)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)] shrink-0 cursor-pointer"
                       >
                         <GitBranch className="w-3 h-3" /> {l.traceId.slice(0, 8)}
                       </button>
@@ -835,7 +837,7 @@ export function LogsPage() {
                                     type="button"
                                     title={`Filter by ${k}=${v}`}
                                     onClick={() => appendFilter(k, v)}
-                                    className="p-0.5 rounded hover:bg-[#3871DC]/15 text-slate-400 hover:text-[#3871DC] dark:hover:text-[#73A7FF] cursor-pointer shrink-0"
+                                    className="p-0.5 rounded hover:bg-[var(--velda-accent-soft)] text-slate-400 hover:text-[var(--velda-accent)] dark:hover:text-[var(--velda-accent-dark)] cursor-pointer shrink-0"
                                   >
                                     <Filter className="w-3 h-3" />
                                   </button>

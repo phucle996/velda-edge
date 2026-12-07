@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import {
   Activity,
@@ -28,6 +29,7 @@ interface DomainCounts {
 export function OverviewPage() {
   const navigate = useNavigate();
   const { can } = useAuth();
+  const { t } = useTranslation();
   const [counts, setCounts] = useState<DomainCounts>({
     listeners: 0,
     upstreams: 0,
@@ -144,12 +146,12 @@ export function OverviewPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="Control Plane Overview"
-        subtitle="6-domain Working Draft state, PR release governance, and stateless velda-sync distribution"
+        title={t('pages.overview.title')}
+        subtitle={t('pages.overview.subtitle')}
         actions={
           <>
             <Button onClick={() => void load()}>
-              <RefreshCw className="w-3.5 h-3.5" /> Refresh
+              <RefreshCw className="w-3.5 h-3.5" /> {t('common.refresh')}
             </Button>
             {can('config:validate') && (
               <Button onClick={() => void validateDraft()} disabled={validating}>
@@ -157,8 +159,8 @@ export function OverviewPage() {
               </Button>
             )}
             {can('changes:read') && (
-              <Button variant="amber" onClick={() => navigate('/changes')}>
-                <GitPullRequest className="w-3.5 h-3.5" /> Open Change Request
+              <Button variant="primary" onClick={() => navigate('/changes')}>
+                <GitPullRequest className="w-3.5 h-3.5" /> {t('pages.overview.openPr')}
               </Button>
             )}
           </>
@@ -180,8 +182,8 @@ export function OverviewPage() {
               </div>
             </div>
           </div>
-          <Button variant="amber" size="sm" onClick={() => navigate('/changes')}>
-            Review Diff &amp; Open PR
+          <Button variant="primary" size="sm" onClick={() => navigate('/changes')}>
+            {t('pages.overview.reviewPublish')}
           </Button>
         </div>
       )}

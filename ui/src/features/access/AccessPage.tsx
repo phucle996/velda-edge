@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import {
   Plus,
@@ -75,6 +76,7 @@ function hasSyncPermission(perms: string[] | undefined): boolean {
 }
 
 export function AccessPage() {
+  const { t } = useTranslation();
   const { user: currentUser, can } = useAuth();
   const canUsersRead = can('users:read');
   const canUsersCreate = can('users:create');
@@ -489,8 +491,8 @@ export function AccessPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="Users & Access Control (RBAC)"
-        subtitle="Manage operator accounts, granular role permissions, and RBAC-scoped API / Data Plane sync tokens"
+        title={t('pages.access.title')}
+        subtitle={t('pages.access.subtitle')}
         actions={
           <>
             {tab === 'users' && canUsersCreate && (
@@ -1030,7 +1032,7 @@ export function AccessPage() {
                   <button
                     type="button"
                     onClick={() => toggleGroupPerms(perms)}
-                    className="text-[11px] font-medium text-[#3871DC] dark:text-[#5794F2] hover:underline cursor-pointer"
+                    className="text-[11px] font-medium text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)] hover:underline cursor-pointer"
                   >
                     {allSelected ? 'Clear' : 'Select All'}
                   </button>

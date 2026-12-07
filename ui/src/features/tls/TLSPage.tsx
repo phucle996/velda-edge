@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { Plus, Pencil, Trash2 } from 'lucide-react';
 import { apiRequest, formatRelativeTime } from '../../api/client';
@@ -36,6 +37,7 @@ const ALPN_OPTIONS: MultiSelectOption[] = [
 
 export function TLSPage() {
   const { can } = useAuth();
+  const { t } = useTranslation();
   const canWrite = can('tls:write');
   const canCommit = can('changes:commit');
   const [items, setItems] = useState<TLSProfile[]>([]);
@@ -195,13 +197,13 @@ export function TLSPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="TLS / mTLS Certificates"
-        subtitle="SNI-routed X.509 PEM certificates validated at write time with automatic SAN/CN extraction"
-        badge={<Badge tone="neutral">{items.length} profiles</Badge>}
+        title={t('pages.tls.title')}
+        subtitle={t('pages.tls.subtitle')}
+        badge={<Badge tone="neutral">{t('common.profiles', { count: items.length })}</Badge>}
         actions={
           canWrite && (
             <Button variant="primary" onClick={openCreate}>
-              <Plus className="w-3.5 h-3.5" /> New TLS Profile
+              <Plus className="w-3.5 h-3.5" /> {t('pages.tls.newBtn')}
             </Button>
           )
         }

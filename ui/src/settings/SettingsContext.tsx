@@ -7,17 +7,17 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import i18n, { isSupportedLocale, type Locale } from '../i18n';
 
 export type ThemeMode = 'dark' | 'light' | 'system';
 export type AccentColor = 'blue' | 'ember' | 'emerald' | 'violet' | 'rose' | 'cyan';
-export type Locale = 'en' | 'vi';
+export type CornerStyle = 'rounded' | 'sharp';
 export type Density = 'comfortable' | 'compact';
-export type RefreshInterval = 0 | 15 | 30 | 60;
+export type FontFamily = 'inter' | 'jakarta' | 'system' | 'mono';
+export type FontSize = 'sm' | 'md' | 'lg';
 
 export interface AccentPreset {
   id: AccentColor;
-  labelEn: string;
-  labelVi: string;
   swatch: string;
   light: string;
   lightHover: string;
@@ -33,8 +33,6 @@ export interface AccentPreset {
 export const ACCENT_PRESETS: Record<AccentColor, AccentPreset> = {
   blue: {
     id: 'blue',
-    labelEn: 'Ocean Blue',
-    labelVi: 'Xanh dương',
     swatch: '#3871DC',
     light: '#3871DC',
     lightHover: '#2F63C7',
@@ -48,8 +46,6 @@ export const ACCENT_PRESETS: Record<AccentColor, AccentPreset> = {
   },
   ember: {
     id: 'ember',
-    labelEn: 'Ember Orange',
-    labelVi: 'Cam lửa',
     swatch: '#FF780A',
     light: '#EA580C',
     lightHover: '#C2410C',
@@ -63,8 +59,6 @@ export const ACCENT_PRESETS: Record<AccentColor, AccentPreset> = {
   },
   emerald: {
     id: 'emerald',
-    labelEn: 'Emerald',
-    labelVi: 'Xanh ngọc',
     swatch: '#10B981',
     light: '#059669',
     lightHover: '#047857',
@@ -78,8 +72,6 @@ export const ACCENT_PRESETS: Record<AccentColor, AccentPreset> = {
   },
   violet: {
     id: 'violet',
-    labelEn: 'Violet',
-    labelVi: 'Tím',
     swatch: '#8B5CF6',
     light: '#7C3AED',
     lightHover: '#6D28D9',
@@ -93,8 +85,6 @@ export const ACCENT_PRESETS: Record<AccentColor, AccentPreset> = {
   },
   rose: {
     id: 'rose',
-    labelEn: 'Rose',
-    labelVi: 'Hồng đỏ',
     swatch: '#F43F5E',
     light: '#E11D48',
     lightHover: '#BE123C',
@@ -108,8 +98,6 @@ export const ACCENT_PRESETS: Record<AccentColor, AccentPreset> = {
   },
   cyan: {
     id: 'cyan',
-    labelEn: 'Cyan',
-    labelVi: 'Xanh lơ',
     swatch: '#06B6D4',
     light: '#0891B2',
     lightHover: '#0E7490',
@@ -125,137 +113,31 @@ export const ACCENT_PRESETS: Record<AccentColor, AccentPreset> = {
 
 export const ACCENT_LIST: AccentPreset[] = Object.values(ACCENT_PRESETS);
 
-const MESSAGES = {
-  en: {
-    'nav.group.home': 'Home',
-    'nav.group.mesh': 'Gateway Mesh (Draft)',
-    'nav.group.obs': 'Observability',
-    'nav.group.admin': 'Administration',
-    'nav.group.me': 'Me',
-    'nav.dashboard': 'Dashboard',
-    'nav.listeners': 'Listeners',
-    'nav.upstreams': 'Upstreams',
-    'nav.routes': 'Routes',
-    'nav.plugins': 'Plugins',
-    'nav.etps': 'ETP Transports',
-    'nav.tls': 'TLS / mTLS',
-    'nav.obs.metrics': 'Metrics',
-    'nav.obs.logs': 'Logs',
-    'nav.obs.tracing': 'Tracing',
-    'nav.obs.connections': 'Connections',
-    'nav.changes': 'Change Requests',
-    'nav.releases': 'Releases',
-    'nav.configOps': 'Declarative Config',
-    'nav.audit': 'Audit Logs',
-    'nav.access': 'Users & Access',
-    'nav.account': 'My Account',
-    'topbar.unpublished': 'Unpublished Draft — Open PR',
-    'topbar.refresh': 'Refresh release status',
-    'topbar.switchLight': 'Switch to light theme',
-    'topbar.switchDark': 'Switch to dark theme',
-    'topbar.openAccount': 'Open My Account',
-    'topbar.openSettings': 'Settings',
-    'settings.title': 'Settings',
-    'settings.subtitle': 'Customize appearance, language, console behavior, and session',
-    'settings.appearance': 'Appearance',
-    'settings.theme': 'Theme',
-    'settings.themeDesc': 'Choose how Velda Edge Console looks on this device',
-    'settings.theme.dark': 'Dark',
-    'settings.theme.light': 'Light',
-    'settings.theme.system': 'System',
-    'settings.accent': 'Accent Color',
-    'settings.accentDesc': 'Primary highlight color for buttons, switches, tabs, and active navigation',
-    'settings.density': 'Interface Density',
-    'settings.densityDesc': 'Adjust spacing for tables, forms, and navigation items',
-    'settings.density.comfortable': 'Comfortable',
-    'settings.density.compact': 'Compact',
-    'settings.languageRegion': 'Language & Preferences',
-    'settings.language': 'Language',
-    'settings.languageDesc': 'Display language for navigation, controls, and console preferences',
-    'settings.refresh': 'Sync Status Auto-Refresh',
-    'settings.refreshDesc': 'How often the topbar polls control plane sync and release status',
-    'settings.refresh.off': 'Off',
-    'settings.account': 'Account & Session',
-    'settings.signedInAs': 'Signed in as',
-    'settings.manageAccount': 'My Account',
-    'settings.reset': 'Reset defaults',
-    'settings.signOut': 'Sign out',
-    'settings.signingOut': 'Signing out…',
-  },
-  vi: {
-    'nav.group.home': 'Trang chủ',
-    'nav.group.mesh': 'Gateway Mesh (Bản nháp)',
-    'nav.group.obs': 'Giám sát',
-    'nav.group.admin': 'Quản trị',
-    'nav.group.me': 'Cá nhân',
-    'nav.dashboard': 'Tổng quan',
-    'nav.listeners': 'Listeners',
-    'nav.upstreams': 'Upstreams',
-    'nav.routes': 'Routes',
-    'nav.plugins': 'Plugins',
-    'nav.etps': 'ETP Transports',
-    'nav.tls': 'TLS / mTLS',
-    'nav.obs.metrics': 'Chỉ số (Metrics)',
-    'nav.obs.logs': 'Nhật ký (Logs)',
-    'nav.obs.tracing': 'Truy vết (Tracing)',
-    'nav.obs.connections': 'Kết nối',
-    'nav.changes': 'Yêu cầu thay đổi',
-    'nav.releases': 'Phiên bản phát hành',
-    'nav.configOps': 'Cấu hình khai báo',
-    'nav.audit': 'Nhật ký kiểm toán',
-    'nav.access': 'Người dùng & Quyền',
-    'nav.account': 'Tài khoản của tôi',
-    'topbar.unpublished': 'Có bản nháp chưa phát hành — Mở PR',
-    'topbar.refresh': 'Làm mới trạng thái phát hành',
-    'topbar.switchLight': 'Chuyển sang giao diện sáng',
-    'topbar.switchDark': 'Chuyển sang giao diện tối',
-    'topbar.openAccount': 'Mở Tài khoản của tôi',
-    'topbar.openSettings': 'Cài đặt',
-    'settings.title': 'Cài đặt',
-    'settings.subtitle': 'Tùy chỉnh giao diện, ngôn ngữ, hành vi bảng điều khiển và phiên đăng nhập',
-    'settings.appearance': 'Giao diện',
-    'settings.theme': 'Chế độ hiển thị',
-    'settings.themeDesc': 'Chọn giao diện sáng, tối hoặc theo hệ thống trên thiết bị này',
-    'settings.theme.dark': 'Tối',
-    'settings.theme.light': 'Sáng',
-    'settings.theme.system': 'Hệ thống',
-    'settings.accent': 'Màu nhấn chủ đạo',
-    'settings.accentDesc': 'Màu sắc cho nút bấm, công tắc, tab và thanh điều hướng đang chọn',
-    'settings.density': 'Mật độ hiển thị',
-    'settings.densityDesc': 'Điều chỉnh khoảng cách giữa các hàng bảng, biểu mẫu và menu',
-    'settings.density.comfortable': 'Thoải mái',
-    'settings.density.compact': 'Thu gọn',
-    'settings.languageRegion': 'Ngôn ngữ & Tùy chọn',
-    'settings.language': 'Ngôn ngữ',
-    'settings.languageDesc': 'Ngôn ngữ hiển thị cho thanh điều hướng và các mục cài đặt',
-    'settings.refresh': 'Tự động làm mới trạng thái đồng bộ',
-    'settings.refreshDesc': 'Tần suất thanh trên cập nhật trạng thái bản nháp và bản phát hành',
-    'settings.refresh.off': 'Tắt',
-    'settings.account': 'Tài khoản & Phiên đăng nhập',
-    'settings.signedInAs': 'Đang đăng nhập với',
-    'settings.manageAccount': 'Tài khoản',
-    'settings.reset': 'Khôi phục mặc định',
-    'settings.signOut': 'Đăng xuất',
-    'settings.signingOut': 'Đang đăng xuất…',
-  },
-} as const;
-
-export type MessageKey = keyof (typeof MESSAGES)['en'];
+export const FONT_STACKS: Record<FontFamily, string> = {
+  inter: '"Inter Variable", "Inter", ui-sans-serif, system-ui, sans-serif',
+  jakarta: '"Plus Jakarta Sans Variable", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif',
+  system: 'ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+  mono: '"JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace',
+};
 
 interface StoredSettings {
   theme: ThemeMode;
   accent: AccentColor;
+  radius: CornerStyle;
   locale: Locale;
   density: Density;
-  refreshInterval: RefreshInterval;
+  fontFamily: FontFamily;
+  fontSize: FontSize;
 }
 
 const DEFAULT_SETTINGS: StoredSettings = {
   theme: 'dark',
   accent: 'blue',
+  radius: 'rounded',
   locale: 'en',
   density: 'comfortable',
-  refreshInterval: 15,
+  fontFamily: 'inter',
+  fontSize: 'md',
 };
 
 const STORAGE_KEY = 'velda-settings-v1';
@@ -274,18 +156,23 @@ function loadSettings(): StoredSettings {
           parsed.accent && parsed.accent in ACCENT_PRESETS
             ? parsed.accent
             : DEFAULT_SETTINGS.accent,
-        locale: parsed.locale === 'vi' || parsed.locale === 'en' ? parsed.locale : DEFAULT_SETTINGS.locale,
+        radius:
+          parsed.radius === 'rounded' || parsed.radius === 'sharp'
+            ? parsed.radius
+            : DEFAULT_SETTINGS.radius,
+        locale: isSupportedLocale(parsed.locale) ? parsed.locale : DEFAULT_SETTINGS.locale,
         density:
           parsed.density === 'compact' || parsed.density === 'comfortable'
             ? parsed.density
             : DEFAULT_SETTINGS.density,
-        refreshInterval:
-          parsed.refreshInterval === 0 ||
-          parsed.refreshInterval === 15 ||
-          parsed.refreshInterval === 30 ||
-          parsed.refreshInterval === 60
-            ? parsed.refreshInterval
-            : DEFAULT_SETTINGS.refreshInterval,
+        fontFamily:
+          parsed.fontFamily && parsed.fontFamily in FONT_STACKS
+            ? parsed.fontFamily
+            : DEFAULT_SETTINGS.fontFamily,
+        fontSize:
+          parsed.fontSize === 'sm' || parsed.fontSize === 'md' || parsed.fontSize === 'lg'
+            ? parsed.fontSize
+            : DEFAULT_SETTINGS.fontSize,
       };
     }
     const legacyTheme = localStorage.getItem('velda-theme');
@@ -303,11 +190,12 @@ interface SettingsContextValue extends StoredSettings {
   setSettingsOpen: (open: boolean) => void;
   setTheme: (theme: ThemeMode) => void;
   setAccent: (accent: AccentColor) => void;
+  setRadius: (radius: CornerStyle) => void;
   setLocale: (locale: Locale) => void;
   setDensity: (density: Density) => void;
-  setRefreshInterval: (interval: RefreshInterval) => void;
+  setFontFamily: (fontFamily: FontFamily) => void;
+  setFontSize: (fontSize: FontSize) => void;
   resetDefaults: () => void;
-  t: (key: MessageKey) => string;
 }
 
 const SettingsContext = createContext<SettingsContextValue | null>(null);
@@ -341,6 +229,11 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     }
     root.lang = settings.locale;
     root.dataset.density = settings.density;
+    root.dataset.radius = settings.radius;
+    root.dataset.fontSize = settings.fontSize;
+
+    const stack = FONT_STACKS[settings.fontFamily];
+    root.style.setProperty('--velda-font-sans', stack);
 
     const preset = ACCENT_PRESETS[settings.accent];
     root.style.setProperty('--velda-accent', preset.light);
@@ -351,6 +244,10 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     root.style.setProperty('--velda-rail-to', preset.railTo);
     root.style.setProperty('--velda-accent-soft', resolvedTheme === 'dark' ? preset.softDark : preset.softLight);
     root.style.setProperty('--velda-accent-ring', preset.ring);
+
+    if (i18n.language !== settings.locale) {
+      void i18n.changeLanguage(settings.locale);
+    }
 
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
@@ -367,6 +264,10 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     (accent: AccentColor) => setSettings((s) => ({ ...s, accent })),
     [],
   );
+  const setRadius = useCallback(
+    (radius: CornerStyle) => setSettings((s) => ({ ...s, radius })),
+    [],
+  );
   const setLocale = useCallback(
     (locale: Locale) => setSettings((s) => ({ ...s, locale })),
     [],
@@ -375,16 +276,15 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     (density: Density) => setSettings((s) => ({ ...s, density })),
     [],
   );
-  const setRefreshInterval = useCallback(
-    (refreshInterval: RefreshInterval) => setSettings((s) => ({ ...s, refreshInterval })),
+  const setFontFamily = useCallback(
+    (fontFamily: FontFamily) => setSettings((s) => ({ ...s, fontFamily })),
+    [],
+  );
+  const setFontSize = useCallback(
+    (fontSize: FontSize) => setSettings((s) => ({ ...s, fontSize })),
     [],
   );
   const resetDefaults = useCallback(() => setSettings(DEFAULT_SETTINGS), []);
-
-  const t = useCallback(
-    (key: MessageKey) => MESSAGES[settings.locale][key],
-    [settings.locale],
-  );
 
   const value = useMemo<SettingsContextValue>(
     () => ({
@@ -394,11 +294,12 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       setSettingsOpen,
       setTheme,
       setAccent,
+      setRadius,
       setLocale,
       setDensity,
-      setRefreshInterval,
+      setFontFamily,
+      setFontSize,
       resetDefaults,
-      t,
     }),
     [
       settings,
@@ -406,11 +307,12 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       settingsOpen,
       setTheme,
       setAccent,
+      setRadius,
       setLocale,
       setDensity,
-      setRefreshInterval,
+      setFontFamily,
+      setFontSize,
       resetDefaults,
-      t,
     ],
   );
 

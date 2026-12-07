@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { Code2, Plus, Pencil, Sliders, Trash2 } from 'lucide-react';
 import { apiRequest, formatRelativeTime } from '../../api/client';
@@ -57,6 +58,7 @@ function SectionCard({
 
 export function RoutesPage() {
   const { can } = useAuth();
+  const { t } = useTranslation();
   const canWrite = can('routes:write');
   const canCommit = can('changes:commit');
   const [items, setItems] = useState<Route[]>([]);
@@ -293,13 +295,13 @@ export function RoutesPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="Routes"
-        subtitle="Connect Listeners to Upstreams with explicit match rules, timeouts, UDP affinity, and 3-phase plugin chains."
-        badge={<Badge tone="neutral">{items.length} total</Badge>}
+        title={t('pages.routes.title')}
+        subtitle={t('pages.routes.subtitle')}
+        badge={<Badge tone="neutral">{t('common.total', { count: items.length })}</Badge>}
         actions={
           canWrite && (
             <Button variant="primary" onClick={openCreate}>
-              <Plus className="w-3.5 h-3.5" /> New Route
+              <Plus className="w-3.5 h-3.5" /> {t('pages.routes.newBtn')}
             </Button>
           )
         }

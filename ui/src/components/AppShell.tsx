@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import {
   LayoutDashboard,
   Radio,
@@ -17,24 +18,22 @@ import {
   FileText,
   GitBranch,
   Plug,
-  Sun,
-  Moon,
   Settings,
   AlertTriangle,
-  RefreshCw,
   UserCog,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { apiRequest, shortHash } from '../api/client';
 import type { SyncStatus } from '../api/types';
-import { useSettings, type MessageKey } from '../settings/SettingsContext';
+import { useSettings } from '../settings/SettingsContext';
 import { SettingsModal } from '../settings/SettingsModal';
+import { TopbarSearch } from './TopbarSearch';
 
 interface NavGroup {
-  labelKey: MessageKey;
+  labelKey: string;
   items: {
     to: string;
-    labelKey: MessageKey;
+    labelKey: string;
     icon: typeof LayoutDashboard;
     perm?: string;
     anyPerm?: string[];
@@ -60,10 +59,10 @@ const NAV_GROUPS: NavGroup[] = [
   {
     labelKey: 'nav.group.obs',
     items: [
-      { to: '/obs/metrics', labelKey: 'nav.obs.metrics', icon: Activity, perm: 'observability:metrics:read' },
-      { to: '/obs/logs', labelKey: 'nav.obs.logs', icon: FileText, perm: 'observability:logs:read' },
-      { to: '/obs/tracing', labelKey: 'nav.obs.tracing', icon: GitBranch, perm: 'observability:traces:read' },
-      { to: '/obs/connections', labelKey: 'nav.obs.connections', icon: Plug, perm: 'observability:connections:read' },
+      { to: '/obs/metrics', labelKey: 'nav.metrics', icon: Activity, perm: 'observability:metrics:read' },
+      { to: '/obs/logs', labelKey: 'nav.logs', icon: FileText, perm: 'observability:logs:read' },
+      { to: '/obs/tracing', labelKey: 'nav.tracing', icon: GitBranch, perm: 'observability:traces:read' },
+      { to: '/obs/connections', labelKey: 'nav.connections', icon: Plug, perm: 'observability:connections:read' },
     ],
   },
   {
@@ -87,7 +86,7 @@ const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
-const ROUTE_TITLE_KEYS: Record<string, MessageKey> = {
+const ROUTE_TITLE_KEYS: Record<string, string> = {
   '/': 'nav.dashboard',
   '/listeners': 'nav.listeners',
   '/upstreams': 'nav.upstreams',
@@ -101,43 +100,37 @@ const ROUTE_TITLE_KEYS: Record<string, MessageKey> = {
   '/audit': 'nav.audit',
   '/access': 'nav.access',
   '/account': 'nav.account',
-  '/obs/metrics': 'nav.obs.metrics',
-  '/obs/logs': 'nav.obs.logs',
-  '/obs/tracing': 'nav.obs.tracing',
-  '/obs/connections': 'nav.obs.connections',
+  '/obs/metrics': 'nav.metrics',
+  '/obs/logs': 'nav.logs',
+  '/obs/tracing': 'nav.tracing',
+  '/obs/connections': 'nav.connections',
 };
 
 export function AppShell() {
   const { user, can } = useAuth();
-  const { resolvedTheme, setTheme, refreshInterval, setSettingsOpen, t } = useSettings();
+  const { setSettingsOpen } = useSettings();
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
   const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
-
-  const loadSyncStatus = async () => {
-    setRefreshing(true);
-    try {
-      const data = await apiRequest<SyncStatus>('/api/v1/sync/status');
-      setSyncStatus(data);
-    } catch {
-      // Non-fatal in topbar.
-    } finally {
-      setRefreshing(false);
-    }
-  };
 
   useEffect(() => {
+    const loadSyncStatus = async () => {
+      try {
+        const data = await apiRequest<SyncStatus>('/api/v1/sync/status');
+        setSyncStatus(data);
+      } catch {
+      }
+    };
     void loadSyncStatus();
-    const timer =
-      refreshInterval > 0 ? window.setInterval(() => void loadSyncStatus(), refreshInterval * 1000) : null;
+    const timer = window.setInterval(() => void loadSyncStatus(), 15000);
     const onChanged = () => void loadSyncStatus();
     window.addEventListener('velda:draft-changed', onChanged);
     return () => {
-      if (timer !== null) window.clearInterval(timer);
+      window.clearInterval(timer);
       window.removeEventListener('velda:draft-changed', onChanged);
     };
-  }, [refreshInterval]);
+  }, []);
 
   const titleKey = ROUTE_TITLE_KEYS[location.pathname];
   const pageLabel = titleKey
@@ -149,9 +142,9 @@ export function AppShell() {
       : location.pathname.startsWith('/etps/')
         ? `${t('nav.etps')} / Configure`
         : location.pathname.startsWith('/obs/connections/new/')
-          ? `${t('nav.group.obs')} / ${t('nav.obs.connections')} / New`
+          ? `${t('nav.group.obs')} / ${t('nav.connections')} / New`
           : location.pathname.startsWith('/obs/connections/')
-            ? `${t('nav.group.obs')} / ${t('nav.obs.connections')} / Configure`
+            ? `${t('nav.group.obs')} / ${t('nav.connections')} / Configure`
             : 'Console';
 
   return (
@@ -265,7 +258,7 @@ export function AppShell() {
                     backgroundImage: 'linear-gradient(135deg, var(--velda-rail-from), var(--velda-rail-to))',
                   }}
                 >
-                  {(user?.first_name?.[0] || user?.username?.[0] || 'U')}
+                  {user?.first_name?.[0] || user?.username?.[0] || 'U'}
                 </div>
               )}
               <div className="min-w-0">
@@ -292,22 +285,26 @@ export function AppShell() {
       </aside>
 
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="h-12 shrink-0 px-5 border-b border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#141619] flex items-center justify-between gap-4">
+        <header className="h-12 shrink-0 px-5 border-b border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#141619] grid grid-cols-[1fr_minmax(180px,420px)_1fr] items-center gap-3">
           <div className="flex items-center gap-2 text-xs min-w-0">
-            <span className="text-slate-400 dark:text-[#6E7687]">Velda Edge</span>
-            <span className="text-slate-300 dark:text-[#343942]">/</span>
+            <span className="text-slate-400 dark:text-[#6E7687] shrink-0">Velda Edge</span>
+            <span className="text-slate-300 dark:text-[#343942] shrink-0">/</span>
             <span className="font-medium text-[#24292E] dark:text-[#F0F2F5] truncate">{pageLabel}</span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex justify-center">
+            <TopbarSearch />
+          </div>
+
+          <div className="flex items-center justify-end gap-2 min-w-0">
             {syncStatus?.has_unpublished_changes && (
               <button
                 type="button"
                 onClick={() => navigate('/changes')}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded text-[11.5px] font-medium bg-[#FF9830]/15 hover:bg-[#FF9830]/25 text-amber-800 dark:text-[#FF9830] border border-[#FF9830]/35 cursor-pointer"
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded text-[11.5px] font-medium bg-[#FF9830]/15 hover:bg-[#FF9830]/25 text-amber-800 dark:text-[#FF9830] border border-[#FF9830]/35 cursor-pointer shrink-0"
               >
                 <AlertTriangle className="w-3.5 h-3.5" />
-                <span>{t('topbar.unpublished')}</span>
+                <span className="truncate">{t('topbar.unpublished')}</span>
               </button>
             )}
 
@@ -315,10 +312,10 @@ export function AppShell() {
               <button
                 type="button"
                 onClick={() => navigate('/releases')}
-                className="hidden sm:inline-flex items-center gap-2 rounded border border-[#DCE1E7] bg-[#F4F5F5] px-2.5 py-1 text-xs font-medium text-[#24292E] hover:border-[var(--velda-accent)] transition-colors cursor-pointer dark:border-[#2C3235] dark:bg-[#181B1F] dark:text-[#CCCCDC] dark:hover:border-[var(--velda-accent-dark)]"
+                className="hidden sm:inline-flex items-center gap-2 rounded border border-[#DCE1E7] bg-[#F4F5F5] px-2.5 py-1 text-xs font-medium text-[#24292E] hover:border-[var(--velda-accent)] transition-colors cursor-pointer dark:border-[#2C3235] dark:bg-[#181B1F] dark:text-[#CCCCDC] dark:hover:border-[var(--velda-accent-dark)] shrink-0"
               >
                 <Activity className="h-3.5 w-3.5 text-[#73BF69]" />
-                <span className="mono text-[#FF780A] dark:text-[#FF9830]">
+                <span className="mono text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)]">
                   Rev #{syncStatus.active_release.revision}
                 </span>
                 <span className="text-slate-300 dark:text-[#343942]">|</span>
@@ -327,23 +324,6 @@ export function AppShell() {
                 </span>
               </button>
             )}
-
-            <button
-              type="button"
-              onClick={() => void loadSyncStatus()}
-              title={t('topbar.refresh')}
-              className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-[#22252B] text-slate-500 dark:text-[#8E95A5] cursor-pointer"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            </button>
-            <button
-              type="button"
-              onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
-              title={resolvedTheme === 'dark' ? t('topbar.switchLight') : t('topbar.switchDark')}
-              className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-[#22252B] text-slate-500 dark:text-[#8E95A5] cursor-pointer"
-            >
-              {resolvedTheme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
           </div>
         </header>
 

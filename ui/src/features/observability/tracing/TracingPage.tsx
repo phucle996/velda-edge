@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import {
   ChevronDown,
@@ -222,6 +223,7 @@ function splitMethodOp(op?: string): { method?: string; path: string } {
 }
 
 export function TracingPage() {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -373,8 +375,8 @@ export function TracingPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="Tracing Explorer"
-        subtitle="Distributed trace search (Tempo TraceQL & Jaeger) with interactive span waterfall and log correlation"
+        title={t('pages.tracing.title')}
+        subtitle={t('pages.tracing.subtitle')}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Select className="w-48" value={connId} onChange={(e) => handleSelectConn(e.target.value)}>
@@ -434,7 +436,7 @@ export function TracingPage() {
                 onClick={() => setRangeMins(r.mins)}
                 className={`px-2 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
                   rangeMins === r.mins
-                    ? 'bg-[#3871DC] text-white shadow-xs'
+                    ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white shadow-xs'
                     : 'text-slate-600 hover:text-slate-900 dark:text-[#8E95A5] dark:hover:text-[#F0F2F5]'
                 }`}
               >
@@ -458,8 +460,8 @@ export function TracingPage() {
               }}
               className={`px-2 py-0.5 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
                 query.trim() === p.q
-                  ? 'border-[#3871DC]/50 bg-[#3871DC]/10 text-[#3871DC] dark:text-[#73A7FF]'
-                  : 'border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] text-slate-600 dark:text-[#A5AEBE] hover:border-[#3871DC]/40'
+                  ? 'border-[var(--velda-accent)] dark:border-[var(--velda-accent-dark)] bg-[var(--velda-accent-soft)] text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)]'
+                  : 'border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] text-slate-600 dark:text-[#A5AEBE] hover:border-[var(--velda-accent)] dark:hover:border-[var(--velda-accent-dark)]'
               }`}
             >
               {p.label}
@@ -516,7 +518,7 @@ export function TracingPage() {
                   onClick={() => void openTrace(t.traceID)}
                   className="hover:bg-slate-50 dark:hover:bg-[#22252B]/70 cursor-pointer"
                 >
-                  <td className="py-2.5 px-3 mono text-[12px] text-[#3871DC] dark:text-[#73A7FF] font-medium">
+                  <td className="py-2.5 px-3 mono text-[12px] text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)] font-medium">
                     {t.traceID.slice(0, 16)}…
                   </td>
                   <td className="py-2.5 px-3">
@@ -675,7 +677,7 @@ export function TracingPage() {
                           isMatch
                             ? 'bg-amber-500/12'
                             : isSelected
-                              ? 'bg-[#3871DC]/8 dark:bg-[#5794F2]/10'
+                              ? 'bg-[var(--velda-accent-soft)]'
                               : ''
                         }`}
                       >

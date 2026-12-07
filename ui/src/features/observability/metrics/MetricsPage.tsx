@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import {
   Activity,
@@ -208,6 +209,7 @@ function extractTokenAtCursor(text: string, cursor: number): { token: string; st
 }
 
 export function MetricsPage() {
+  const { t } = useTranslation();
   const [conns, setConns] = useState<ObsConnection[]>([]);
   const [connId, setConnId] = useState('');
   const [query, setQuery] = useState(PRESETS[0].expr);
@@ -467,8 +469,8 @@ export function MetricsPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="Metrics Explorer"
-        subtitle="PromQL time-series telemetry with interactive crosshair, series isolation, and live auto-refresh"
+        title={t('pages.metrics.title')}
+        subtitle={t('pages.metrics.subtitle')}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Select className="w-48" value={connId} onChange={(e) => setConnId(e.target.value)}>
@@ -507,7 +509,7 @@ export function MetricsPage() {
               <input
                 ref={queryInputRef}
                 type="text"
-                className="w-full rounded border border-[#DCE1E7] bg-white px-2.5 py-1.5 text-[13px] mono text-[#24292E] placeholder:text-slate-400 focus:border-[#3871DC] focus:outline-none focus:ring-2 focus:ring-[#3871DC]/25 dark:border-[#2C3235] dark:bg-[#111217] dark:text-[#CCCCDC] dark:placeholder:text-[#6E7687] dark:focus:border-[#5794F2]"
+                className="w-full rounded border border-[#DCE1E7] bg-white px-2.5 py-1.5 text-[13px] mono text-[#24292E] placeholder:text-slate-400 focus:border-[var(--velda-accent)] focus:outline-none focus:ring-2 focus:ring-[var(--velda-accent-ring)] dark:border-[#2C3235] dark:bg-[#111217] dark:text-[#CCCCDC] dark:placeholder:text-[#6E7687] dark:focus:border-[var(--velda-accent-dark)]"
                 value={query}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -575,7 +577,7 @@ export function MetricsPage() {
                       }}
                       className={`w-full flex items-center justify-between gap-3 rounded-md px-2.5 py-1.5 text-left text-[12px] mono transition-colors cursor-pointer ${
                         idx === acIdx
-                          ? 'bg-[#3871DC]/12 text-[#3871DC] dark:bg-[#5794F2]/18 dark:text-[#73A7FF]'
+                          ? 'bg-[var(--velda-accent-soft)] text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)]'
                           : 'text-[#24292E] dark:text-[#D8DEE9] hover:bg-slate-100 dark:hover:bg-[#22252B]'
                       }`}
                     >
@@ -599,7 +601,7 @@ export function MetricsPage() {
                 }}
                 className={`px-2 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
                   rangeMins === r.mins
-                    ? 'bg-[#3871DC] text-white shadow-xs'
+                    ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white shadow-xs'
                     : 'text-slate-600 hover:text-slate-900 dark:text-[#8E95A5] dark:hover:text-[#F0F2F5]'
                 }`}
               >
@@ -625,8 +627,8 @@ export function MetricsPage() {
               }}
               className={`px-2 py-0.5 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
                 query.trim() === p.expr
-                  ? 'border-[#3871DC]/50 bg-[#3871DC]/10 text-[#3871DC] dark:text-[#73A7FF]'
-                  : 'border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] text-slate-600 dark:text-[#A5AEBE] hover:border-[#3871DC]/40'
+                  ? 'border-[var(--velda-accent)] dark:border-[var(--velda-accent-dark)] bg-[var(--velda-accent-soft)] text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)]'
+                  : 'border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] text-slate-600 dark:text-[#A5AEBE] hover:border-[var(--velda-accent)] dark:hover:border-[var(--velda-accent-dark)]'
               }`}
             >
               {p.label}
@@ -672,7 +674,7 @@ export function MetricsPage() {
             {customRange && (
               <Button
                 size="sm"
-                variant="amber"
+                variant="primary"
                 onClick={() => {
                   setCustomRange(null);
                   void runQuery(undefined, undefined, null);
@@ -687,7 +689,7 @@ export function MetricsPage() {
                   type="button"
                   onClick={() => setChartStyle('area')}
                   className={`px-2 py-0.5 rounded cursor-pointer ${
-                    chartStyle === 'area' ? 'bg-[#3871DC] text-white' : 'text-slate-500 dark:text-[#8E95A5]'
+                    chartStyle === 'area' ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white' : 'text-slate-500 dark:text-[#8E95A5]'
                   }`}
                 >
                   Area
@@ -696,7 +698,7 @@ export function MetricsPage() {
                   type="button"
                   onClick={() => setChartStyle('line')}
                   className={`px-2 py-0.5 rounded cursor-pointer ${
-                    chartStyle === 'line' ? 'bg-[#3871DC] text-white' : 'text-slate-500 dark:text-[#8E95A5]'
+                    chartStyle === 'line' ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white' : 'text-slate-500 dark:text-[#8E95A5]'
                   }`}
                 >
                   Line
@@ -708,7 +710,7 @@ export function MetricsPage() {
                 type="button"
                 onClick={() => setViewMode('graph')}
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] cursor-pointer ${
-                  viewMode === 'graph' ? 'bg-[#3871DC] text-white' : 'text-slate-500 dark:text-[#8E95A5]'
+                  viewMode === 'graph' ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white' : 'text-slate-500 dark:text-[#8E95A5]'
                 }`}
               >
                 <BarChart3 className="w-3 h-3" /> Graph
@@ -717,7 +719,7 @@ export function MetricsPage() {
                 type="button"
                 onClick={() => setViewMode('table')}
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] cursor-pointer ${
-                  viewMode === 'table' ? 'bg-[#3871DC] text-white' : 'text-slate-500 dark:text-[#8E95A5]'
+                  viewMode === 'table' ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white' : 'text-slate-500 dark:text-[#8E95A5]'
                 }`}
               >
                 <TableIcon className="w-3 h-3" /> Table
@@ -959,7 +961,7 @@ export function MetricsPage() {
                   <button
                     type="button"
                     onClick={() => setHiddenKeys({})}
-                    className="text-[#3871DC] dark:text-[#5794F2] hover:underline cursor-pointer"
+                    className="text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)] hover:underline cursor-pointer"
                   >
                     Show all series
                   </button>

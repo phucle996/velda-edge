@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { Code2, Plus, Pencil, Sliders, Trash2 } from 'lucide-react';
 import { apiRequest, formatRelativeTime } from '../../api/client';
@@ -225,6 +226,7 @@ function NumInput({
 
 export function UpstreamsPage() {
   const { can } = useAuth();
+  const { t } = useTranslation();
   const canWrite = can('upstreams:write');
   const canCommit = can('changes:commit');
   const [items, setItems] = useState<Upstream[]>([]);
@@ -546,13 +548,13 @@ export function UpstreamsPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="Upstreams"
-        subtitle="Backend endpoint clusters with explicit timeouts, pooling, buffering, health checks, and upstream TLS."
-        badge={<Badge tone="neutral">{items.length} total</Badge>}
+        title={t('pages.upstreams.title')}
+        subtitle={t('pages.upstreams.subtitle')}
+        badge={<Badge tone="neutral">{t('common.total', { count: items.length })}</Badge>}
         actions={
           canWrite && (
             <Button variant="primary" onClick={openCreate}>
-              <Plus className="w-3.5 h-3.5" /> New Upstream
+              <Plus className="w-3.5 h-3.5" /> {t('pages.upstreams.newBtn')}
             </Button>
           )
         }

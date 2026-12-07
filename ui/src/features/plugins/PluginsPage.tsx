@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { Plus, Pencil, Trash2 } from 'lucide-react';
 import { apiRequest, formatRelativeTime } from '../../api/client';
@@ -27,6 +28,7 @@ const PHASES = ['all', 'pre_route', 'pre_upstream', 'post_response', 'background
 
 export function PluginsPage() {
   const { can } = useAuth();
+  const { t } = useTranslation();
   const canWrite = can('plugins:write');
   const canCommit = can('changes:commit');
   const [items, setItems] = useState<Plugin[]>([]);
@@ -169,13 +171,13 @@ export function PluginsPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="Plugins"
-        subtitle="32 built-in Velda Edge plugins across pre_route, pre_upstream, post_response, and background phases"
-        badge={<Badge tone="neutral">{items.length} configured</Badge>}
+        title={t('pages.plugins.title')}
+        subtitle={t('pages.plugins.subtitle')}
+        badge={<Badge tone="neutral">{t('common.configured', { count: items.length })}</Badge>}
         actions={
           canWrite && (
             <Button variant="primary" onClick={openCreate}>
-              <Plus className="w-3.5 h-3.5" /> New Plugin
+              <Plus className="w-3.5 h-3.5" /> {t('pages.plugins.newBtn')}
             </Button>
           )
         }

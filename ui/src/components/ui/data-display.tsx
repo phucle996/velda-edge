@@ -1,4 +1,5 @@
 import type { ComponentType, ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight } from 'lucide-react';
 import { cn } from './cn';
 import { Button } from './primitives';
@@ -14,14 +15,14 @@ export function Pagination({
   offset: number;
   onChange: (nextOffset: number) => void;
 }) {
+  const { t } = useTranslation();
   if (total <= limit && offset === 0) return null;
   const from = total === 0 ? 0 : offset + 1;
   const to = Math.min(offset + limit, total);
   return (
     <div className="flex items-center justify-between border-t border-[#DCE1E7] px-4 py-2 text-xs text-slate-500 dark:border-[#2C3235] dark:text-[#8E95A5]">
       <span className="tabular-nums">
-        Showing <strong className="text-[#24292E] dark:text-[#F0F2F5]">{from}–{to}</strong> of{' '}
-        <strong className="text-[#24292E] dark:text-[#F0F2F5]">{total}</strong>
+        {t('common.showing', { from, to, total })}
       </span>
       <div className="flex items-center gap-1.5">
         <Button
@@ -30,7 +31,7 @@ export function Pagination({
           disabled={offset === 0}
           onClick={() => onChange(Math.max(0, offset - limit))}
         >
-          <ChevronLeft className="h-3.5 w-3.5" /> Prev
+          <ChevronLeft className="h-3.5 w-3.5" /> {t('common.prev')}
         </Button>
         <Button
           size="sm"
@@ -38,7 +39,7 @@ export function Pagination({
           disabled={offset + limit >= total}
           onClick={() => onChange(offset + limit)}
         >
-          Next <ChevronRight className="h-3.5 w-3.5" />
+          {t('common.next')} <ChevronRight className="h-3.5 w-3.5" />
         </Button>
       </div>
     </div>

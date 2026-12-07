@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "@fontsource-variable/inter";
+@import "@fontsource-variable/plus-jakarta-sans";
 @import "@fontsource-variable/jetbrains-mono";
 
 @custom-variant dark (&:where(.dark, .dark *));
@@ -29,6 +30,7 @@
 
 @layer base {
   :root {
+    --velda-font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, sans-serif;
     --velda-accent: #3871dc;
     --velda-accent-hover: #2f63c7;
     --velda-accent-dark: #5794f2;
@@ -72,7 +74,7 @@
   }
 
   body {
-    font-family: var(--font-sans);
+    font-family: var(--velda-font-sans);
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     background-color: #f4f5f5;
     color: #24292e;
@@ -87,8 +89,28 @@
     color: #ccccdc;
   }
 
-  html[data-density="compact"] body {
+  html[data-font-size="sm"] {
+    font-size: 14.5px;
+  }
+
+  html[data-font-size="sm"] body {
     font-size: 12px;
+  }
+
+  html[data-font-size="lg"] {
+    font-size: 17.5px;
+  }
+
+  html[data-font-size="lg"] body {
+    font-size: 14.5px;
+  }
+
+  html[data-radius="sharp"] [class*="rounded"]:not(.rounded-full),
+  html[data-radius="sharp"] .velda-toast {
+    border-radius: 0 !important;
+  }
+
+  html[data-density="compact"] body {
     line-height: 1.4;
   }
 
@@ -107,7 +129,7 @@
   h1,
   h2,
   h3 {
-    font-family: var(--font-display);
+    font-family: var(--velda-font-sans);
     letter-spacing: -0.015em;
   }
 
@@ -178,7 +200,7 @@
 }
 
 .velda-toast {
-  font-family: var(--font-sans) !important;
+  font-family: var(--velda-font-sans) !important;
   font-size: 13px !important;
   border-radius: 6px !important;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28) !important;
