@@ -71,17 +71,18 @@ function MetricsExporterForm({ config, onChange, etps }: PluginFormProps) {
     setTargets([...targets, makeDefaultPullTarget()]);
   };
 
+  const makePushTarget = (selected?: { id: string; kind: string }): Record<string, unknown> => ({
+    mode: 'push',
+    etp_id: selected?.id ?? '',
+    ...(selected ? { etp_kind: selected.kind } : {}),
+    interval_secs: selected?.kind === 'statsd' ? 2 : 15,
+  });
+
   const addPushTarget = () => {
-    const firstEtp = etps.find((e) => (ALLOWED_ETP_KINDS as readonly string[]).includes(e.kind));
-    setTargets([
-      ...targets,
-      {
-        mode: 'push',
-        etp_id: firstEtp?.id ?? '',
-        ...(firstEtp ? { etp_kind: firstEtp.kind } : {}),
-        interval_secs: firstEtp?.kind === 'statsd' ? 2 : 15,
-      },
-    ]);
+    const firstEtp = etps.find(
+      (e) => e.enabled !== false && (ALLOWED_ETP_KINDS as readonly string[]).includes(e.kind),
+    );
+    setTargets([...targets, makePushTarget(firstEtp)]);
   };
 
   return (
@@ -142,15 +143,12 @@ function MetricsExporterForm({ config, onChange, etps }: PluginFormProps) {
                       if (e.target.value === 'pull') {
                         updateTarget(idx, makeDefaultPullTarget());
                       } else {
-                        const firstEtp = etps.find((x) =>
-                          (ALLOWED_ETP_KINDS as readonly string[]).includes(x.kind),
+                        const firstEtp = etps.find(
+                          (x) =>
+                            x.enabled !== false &&
+                            (ALLOWED_ETP_KINDS as readonly string[]).includes(x.kind),
                         );
-                        updateTarget(idx, {
-                          mode: 'push',
-                          etp_id: firstEtp?.id ?? '',
-                          ...(firstEtp ? { etp_kind: firstEtp.kind } : {}),
-                          interval_secs: firstEtp?.kind === 'statsd' ? 2 : 15,
-                        });
+                        updateTarget(idx, makePushTarget(firstEtp));
                       }
                     }}
                   >
@@ -166,12 +164,16 @@ function MetricsExporterForm({ config, onChange, etps }: PluginFormProps) {
                     etps={etps}
                     allowedKinds={ALLOWED_ETP_KINDS}
                     required
-                    onChange={(id, selected) =>
-                      patchTarget(idx, {
-                        etp_id: id ?? '',
-                        etp_kind: selected?.kind ?? undefined,
-                      })
-                    }
+                    onChange={(id, selected) => {
+                      if (selected && selected.kind !== resolvedKind) {
+                        updateTarget(idx, makePushTarget(selected));
+                      } else {
+                        patchTarget(idx, {
+                          etp_id: id ?? '',
+                          etp_kind: selected?.kind ?? undefined,
+                        });
+                      }
+                    }}
                   />
                 ) : (
                   <Field label="Protocol" required>
@@ -189,7 +191,7 @@ function MetricsExporterForm({ config, onChange, etps }: PluginFormProps) {
               {mode === 'pull' ? (
                 <div className="space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <Field label="Listen Address" hint="host:port" required>
+                    <Field label="Listen Address" hint="IP:PORT (e.g. 0.0.0.0:9100)" required>
                       <Input
                         value={asString(target.listen, '0.0.0.0:9100')}
                         onChange={(e) => patchTarget(idx, { listen: e.target.value })}
@@ -244,9 +246,17 @@ function MetricsExporterForm({ config, onChange, etps }: PluginFormProps) {
                     <Field label="TLS Mode" required>
                       <Select
                         value={tlsMode}
-                        onChange={(e) =>
-                          patchTarget(idx, { tls: { ...tls, mode: e.target.value } })
-                        }
+                        onChange={(e) => {
+                          const nextMode = e.target.value;
+                          patchTarget(idx, {
+                            tls:
+                              nextMode === 'none'
+                                ? { mode: 'none', cert_file: null, key_file: null, client_ca_file: null }
+                                : nextMode === 'tls'
+                                  ? { ...tls, mode: 'tls', client_ca_file: null }
+                                  : { ...tls, mode: 'mtls' },
+                          });
+                        }}
                       >
                         <option value="none">none</option>
                         <option value="tls">tls</option>
@@ -256,9 +266,17 @@ function MetricsExporterForm({ config, onChange, etps }: PluginFormProps) {
                     <Field label="Endpoint Auth" required>
                       <Select
                         value={authMode}
-                        onChange={(e) =>
-                          patchTarget(idx, { auth: { ...auth, mode: e.target.value } })
-                        }
+                        onChange={(e) => {
+                          const nextMode = e.target.value;
+                          patchTarget(idx, {
+                            auth:
+                              nextMode === 'none'
+                                ? { mode: 'none', token: null, username: null, password: null }
+                                : nextMode === 'bearer'
+                                  ? { ...auth, mode: 'bearer', username: null, password: null }
+                                  : { ...auth, mode: 'basic', token: null },
+                          });
+                        }}
                       >
                         <option value="none">none</option>
                         <option value="bearer">bearer</option>
@@ -353,13 +371,31 @@ function MetricsExporterForm({ config, onChange, etps }: PluginFormProps) {
                     onChange={(v) => patchTarget(idx, { cors: { ...cors, enabled: v } })}
                   />
                   {asBool(cors.enabled, false) && (
-                    <Field label="CORS Allow Origins" required>
-                      <StringListEditor
-                        value={asStringArray(cors.allow_origins)}
-                        placeholder="https://grafana.internal"
-                        onChange={(v) => patchTarget(idx, { cors: { ...cors, allow_origins: v } })}
-                      />
-                    </Field>
+                    <div className="space-y-3">
+                      <Field label="CORS Allow Origins" required>
+                        <StringListEditor
+                          value={asStringArray(cors.allow_origins)}
+                          placeholder="https://grafana.internal"
+                          onChange={(v) => patchTarget(idx, { cors: { ...cors, allow_origins: v } })}
+                        />
+                      </Field>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <Field label="CORS Allow Methods">
+                          <StringListEditor
+                            value={asStringArray(cors.allow_methods)}
+                            placeholder="GET"
+                            onChange={(v) => patchTarget(idx, { cors: { ...cors, allow_methods: v } })}
+                          />
+                        </Field>
+                        <Field label="CORS Allow Headers">
+                          <StringListEditor
+                            value={asStringArray(cors.allow_headers)}
+                            placeholder="Authorization"
+                            onChange={(v) => patchTarget(idx, { cors: { ...cors, allow_headers: v } })}
+                          />
+                        </Field>
+                      </div>
+                    </div>
                   )}
                 </div>
               ) : (
@@ -389,11 +425,11 @@ function MetricsExporterForm({ config, onChange, etps }: PluginFormProps) {
 
                   {resolvedKind === 'statsd' ? (
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                      <Field label="Metric Prefix">
+                      <Field label="Metric Prefix" hint="without trailing dot">
                         <Input
                           value={asString(target.prefix)}
                           onChange={(e) => patchTarget(idx, { prefix: e.target.value || undefined })}
-                          placeholder="velda."
+                          placeholder="velda"
                           className="mono"
                         />
                       </Field>

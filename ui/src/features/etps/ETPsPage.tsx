@@ -52,7 +52,7 @@ function buildJsonTemplate(kind: string): string {
       kind: spec.kind,
       security: spec.defaultSecurity,
       pool: { ...DEFAULT_ETP_POOL },
-      tls: spec.defaultSecurity === 'plain' ? null : { tls_version: 'tls1.3', insecure_skip_verify: false },
+      tls: spec.defaultSecurity === 'plain' ? null : { tls_version: 'auto', insecure_skip_verify: false },
       settings: { ...spec.defaultSettings },
       enabled: true,
     },
@@ -267,7 +267,7 @@ export function ETPsPage() {
             >
               {filteredConfigured.map((item) => {
                 const spec = findEtpProvider(item.kind);
-                const poolSize = item.pool?.pool_size ?? item.pool?.max_connections ?? DEFAULT_ETP_POOL.pool_size;
+                const poolSize = item.pool?.pool_size ?? DEFAULT_ETP_POOL.pool_size;
                 return (
                   <tr
                     key={item.id}
@@ -302,7 +302,11 @@ export function ETPsPage() {
                     <td className="py-2.5 px-3">
                       <Badge
                         tone={
-                          item.security === 'mtls' ? 'purple' : item.security === 'tls' ? 'green' : 'neutral'
+                          item.security === 'mtls'
+                            ? 'purple'
+                            : item.security === 'tls' || item.security === 'start_tls'
+                              ? 'green'
+                              : 'neutral'
                         }
                       >
                         {item.security}

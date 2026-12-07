@@ -297,7 +297,7 @@ export function PluginsPage() {
                           <Badge tone="neutral">Unattached</Badge>
                         )}
                       </td>
-                      <td className="py-2.5 px-3 mono text-[11.5px] text-slate-600 dark:text-[#9DA5B4] max-w-xs truncate">
+                      <td className="py-2.5 px-3 mono text-[11.5px] text-slate-600 dark:text-[#9DA5B4] max-w-[180px] xl:max-w-xs truncate">
                         {summary}
                       </td>
                       <td className="py-2.5 px-3 text-slate-500 dark:text-[#8E95A5] whitespace-nowrap">

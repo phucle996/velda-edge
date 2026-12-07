@@ -35,10 +35,13 @@ export type EtpCategory =
   | 'Database'
   | 'Secrets / Identity';
 
+import type { EtpSecurityMode } from '../../api/types';
+
 export type EtpFieldType =
   | 'text'
   | 'number'
   | 'password'
+  | 'textarea'
   | 'select'
   | 'boolean'
   | 'string_list'
@@ -50,6 +53,7 @@ export interface EtpFieldSpec {
   type: EtpFieldType;
   section: 'endpoint' | 'auth' | 'options';
   required?: boolean;
+  uiOnly?: boolean;
   placeholder?: string;
   hint?: string;
   options?: { value: string; label: string }[];
@@ -64,7 +68,8 @@ export interface EtpProviderSpec {
   tagline: string;
   description: string;
   tags: string[];
-  defaultSecurity: 'plain' | 'tls' | 'mtls';
+  defaultSecurity: EtpSecurityMode;
+  allowedSecurity?: EtpSecurityMode[];
   defaultSettings: Record<string, unknown>;
   fields: EtpFieldSpec[];
 }
@@ -120,7 +125,7 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
       },
       { key: 'username', label: 'ACL Username', type: 'text', section: 'auth', placeholder: 'default' },
       { key: 'password', label: 'Password', type: 'password', section: 'auth', placeholder: '••••••••' },
-      { key: 'db', label: 'Database Index', type: 'number', section: 'options', placeholder: '0' },
+      { key: 'db', label: 'Database Index', type: 'number', section: 'options', placeholder: '0', showWhen: { key: 'mode', equals: 'standalone' } },
       { key: 'key_prefix', label: 'Key Prefix', type: 'text', section: 'options', placeholder: 'velda:' },
     ],
   },
@@ -158,7 +163,7 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
       },
       { key: 'username', label: 'ACL Username', type: 'text', section: 'auth', placeholder: 'default' },
       { key: 'password', label: 'ACL Password', type: 'password', section: 'auth', placeholder: '••••••••' },
-      { key: 'db', label: 'Logical DB', type: 'number', section: 'options', placeholder: '0' },
+      { key: 'db', label: 'Logical DB', type: 'number', section: 'options', placeholder: '0', showWhen: { key: 'mode', equals: 'standalone' } },
       { key: 'key_prefix', label: 'Namespace Key Prefix', type: 'text', section: 'options', placeholder: 'velda:vk:' },
     ],
   },
@@ -202,14 +207,15 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
     name: 'AWS ElastiCache',
     category: 'Cache / State',
     iconUrl: awsElasticacheIcon,
-    tagline: 'Managed AWS ElastiCache (Standalone, Cluster, Serverless)',
-    description: 'Connect to AWS ElastiCache for Valkey/Redis with replication group or serverless cache awareness.',
-    tags: ['AWS', 'Serverless', 'Cluster'],
+    tagline: 'Managed AWS ElastiCache (Standalone & Cluster with IAM Auth)',
+    description: 'Connect to AWS ElastiCache for Valkey/Redis using SigV4 IAM Authentication (static passwords are disallowed).',
+    tags: ['AWS', 'IAM Auth', 'Cluster'],
     defaultSecurity: 'tls',
-    defaultSettings: { host: 'cache.example.cache.amazonaws.com', port: 6379, mode: 'standalone', db: 0 },
+    defaultSettings: { host: 'cache.example.cache.amazonaws.com', port: 6379, mode: 'standalone', region: 'us-east-1', db: 0 },
     fields: [
       { key: 'host', label: 'Configuration / Primary Endpoint', type: 'text', section: 'endpoint', required: true, placeholder: 'clustercfg.my-cache.us-east-1.cache.amazonaws.com' },
       { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '6379' },
+      { key: 'region', label: 'AWS Region', type: 'text', section: 'endpoint', required: true, placeholder: 'us-east-1' },
       {
         key: 'mode',
         label: 'ElastiCache Mode',
@@ -218,7 +224,6 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
         options: [
           { value: 'standalone', label: 'standalone — Replication Group primary' },
           { value: 'cluster', label: 'cluster — Cluster Mode Enabled' },
-          { value: 'serverless', label: 'serverless — ElastiCache Serverless' },
         ],
       },
       {
@@ -229,18 +234,13 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
         placeholder: 'node-0001:6379, node-0002:6379',
         showWhen: { key: 'mode', equals: 'cluster' },
       },
-      { key: 'replication_group_id', label: 'Replication Group ID', type: 'text', section: 'options', placeholder: 'velda-prod-rg' },
-      {
-        key: 'serverless_cache_name',
-        label: 'Serverless Cache Name',
-        type: 'text',
-        section: 'options',
-        placeholder: 'velda-serverless-cache',
-        showWhen: { key: 'mode', equals: 'serverless' },
-      },
-      { key: 'password', label: 'AUTH Token / Password', type: 'password', section: 'auth', placeholder: '••••••••' },
-      { key: 'session_token', label: 'IAM Session Token', type: 'password', section: 'auth', placeholder: 'optional STS token' },
-      { key: 'db', label: 'DB Index', type: 'number', section: 'options', placeholder: '0' },
+      { key: 'username', label: 'IAM RBAC Username', type: 'text', section: 'auth', required: true, placeholder: 'velda-iam-user' },
+      { key: 'access_key_id', label: 'AWS Access Key ID', type: 'text', section: 'auth', required: true, placeholder: 'AKIA...' },
+      { key: 'secret_access_key', label: 'AWS Secret Access Key', type: 'password', section: 'auth', required: true, placeholder: '••••••••' },
+      { key: 'session_token', label: 'IAM Session Token (STS)', type: 'password', section: 'auth', placeholder: 'optional temporary token' },
+      { key: 'replication_group_id', label: 'Replication Group ID', type: 'text', section: 'options', hint: 'Required unless Serverless Cache Name is set', placeholder: 'velda-prod-rg' },
+      { key: 'serverless_cache_name', label: 'Serverless Cache Name', type: 'text', section: 'options', hint: 'Alternative to Replication Group ID', placeholder: 'velda-serverless-cache' },
+      { key: 'db', label: 'DB Index', type: 'number', section: 'options', placeholder: '0', showWhen: { key: 'mode', equals: 'standalone' } },
       { key: 'key_prefix', label: 'Key Prefix', type: 'text', section: 'options', placeholder: 'velda:' },
     ],
   },
@@ -249,11 +249,11 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
     name: 'GCP Memorystore',
     category: 'Cache / State',
     iconUrl: gcpMemorystoreIcon,
-    tagline: 'Google Cloud Memorystore for Redis / Valkey',
-    description: 'Managed Google Cloud Memorystore transport with IAM access token and cluster support.',
+    tagline: 'Google Cloud Memorystore for Redis / Valkey (IAM Auth)',
+    description: 'Managed Google Cloud Memorystore transport with GCP IAM OAuth token signing (static passwords are disallowed).',
     tags: ['GCP', 'IAM', 'Cluster'],
     defaultSecurity: 'tls',
-    defaultSettings: { host: '10.0.0.10', port: 6379, mode: 'standalone', db: 0 },
+    defaultSettings: { host: '10.0.0.10', port: 6379, mode: 'standalone', _iam_mode: 'service_account', db: 0 },
     fields: [
       { key: 'host', label: 'Memorystore IP / Discovery Host', type: 'text', section: 'endpoint', required: true, placeholder: '10.0.0.10' },
       { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '6379' },
@@ -276,10 +276,23 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
         showWhen: { key: 'mode', equals: 'cluster' },
       },
       { key: 'username', label: 'IAM / ACL Username', type: 'text', section: 'auth', placeholder: 'default' },
-      { key: 'password', label: 'AUTH String', type: 'password', section: 'auth', placeholder: '••••••••' },
-      { key: 'access_token', label: 'GCP OAuth Access Token', type: 'password', section: 'auth', placeholder: 'ya29....' },
-      { key: 'expires_in', label: 'Token TTL (sec)', type: 'number', section: 'auth', placeholder: '3600' },
-      { key: 'db', label: 'Database Index', type: 'number', section: 'options', placeholder: '0' },
+      {
+        key: '_iam_mode',
+        label: 'GCP IAM Credential Source',
+        type: 'select',
+        section: 'auth',
+        uiOnly: true,
+        options: [
+          { value: 'service_account', label: 'Service Account Key (client_email + private_key_pem)' },
+          { value: 'token_endpoint', label: 'IAM Metadata / Token Endpoint' },
+        ],
+      },
+      { key: 'client_email', label: 'Service Account Email', type: 'text', section: 'auth', required: true, placeholder: 'velda@my-project.iam.gserviceaccount.com', showWhen: { key: '_iam_mode', equals: 'service_account' } },
+      { key: 'token_uri', label: 'OAuth Token URI (optional)', type: 'text', section: 'auth', placeholder: 'https://oauth2.googleapis.com/token', showWhen: { key: '_iam_mode', equals: 'service_account' } },
+      { key: 'private_key_pem', label: 'Service Account Private Key PEM', type: 'textarea', section: 'auth', required: true, placeholder: '-----BEGIN PRIVATE KEY-----\n...', showWhen: { key: '_iam_mode', equals: 'service_account' } },
+      { key: 'iam_token_endpoint', label: 'IAM Token Endpoint URL', type: 'text', section: 'auth', required: true, placeholder: 'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token', showWhen: { key: '_iam_mode', equals: 'token_endpoint' } },
+      { key: 'db', label: 'Database Index', type: 'number', section: 'options', placeholder: '0', showWhen: { key: 'mode', equals: 'standalone' } },
+      { key: 'key_prefix', label: 'Key Prefix', type: 'text', section: 'options', placeholder: 'velda:' },
     ],
   },
   {
@@ -287,16 +300,16 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
     name: 'Upstash',
     category: 'Cache / State',
     iconUrl: upstashIcon,
-    tagline: 'Serverless global Redis with TLS & Bearer token auth',
-    description: 'Upstash serverless edge Redis transport designed for low-overhead global rate limiting.',
-    tags: ['Serverless', 'Global Edge', 'TLS'],
+    tagline: 'Serverless global Redis over HTTPS REST with Bearer token auth',
+    description: 'Upstash serverless edge Redis REST transport designed for low-overhead global rate limiting.',
+    tags: ['Serverless', 'REST', 'TLS'],
     defaultSecurity: 'tls',
-    defaultSettings: { host: 'example.upstash.io', port: 6379 },
+    defaultSettings: { host: 'example.upstash.io', port: 443 },
     fields: [
-      { key: 'host', label: 'Upstash Endpoint Host', type: 'text', section: 'endpoint', required: true, placeholder: 'us1-merry-owl-12345.upstash.io' },
-      { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '6379' },
-      { key: 'bearer_token', label: 'Bearer / REST Token', type: 'password', section: 'auth', placeholder: 'AX...==' },
-      { key: 'password', label: 'Redis Password', type: 'password', section: 'auth', placeholder: '••••••••' },
+      { key: 'host', label: 'Upstash REST Host', type: 'text', section: 'endpoint', required: true, placeholder: 'us1-merry-owl-12345.upstash.io' },
+      { key: 'port', label: 'HTTPS Port', type: 'number', section: 'endpoint', placeholder: '443' },
+      { key: 'base_path', label: 'Base Path', type: 'text', section: 'endpoint', placeholder: 'optional proxy prefix' },
+      { key: 'token', label: 'Upstash REST Token', type: 'password', section: 'auth', required: true, placeholder: 'AX...==' },
       { key: 'key_prefix', label: 'Key Prefix', type: 'text', section: 'options', placeholder: 'velda:' },
     ],
   },
@@ -406,9 +419,10 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
     category: 'Observability',
     iconUrl: statsdIcon,
     tagline: 'UDP fire-and-forget metrics transport',
-    description: 'Low-overhead UDP StatsD / DogStatsD / Telegraf datagram transport for metrics_exporter.',
-    tags: ['UDP', 'DogStatsD', 'Telegraf'],
+    description: 'Low-overhead UDP StatsD / DogStatsD datagram transport for metrics_exporter.',
+    tags: ['UDP', 'DogStatsD', 'StatsD'],
     defaultSecurity: 'plain',
+    allowedSecurity: ['plain'],
     defaultSettings: { host: '127.0.0.1', port: 8125, dialect: 'dogstatsd', prefix: 'velda' },
     fields: [
       { key: 'host', label: 'StatsD Agent Host', type: 'text', section: 'endpoint', required: true, placeholder: '127.0.0.1' },
@@ -421,7 +435,6 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
         options: [
           { value: 'dogstatsd', label: 'dogstatsd — Datadog tagged syntax (#tag:val)' },
           { value: 'statsd', label: 'statsd — Classic Etsy StatsD' },
-          { value: 'telegraf', label: 'telegraf — InfluxDB Telegraf tagged syntax' },
         ],
       },
       { key: 'prefix', label: 'Metric Prefix', type: 'text', section: 'options', placeholder: 'velda' },
@@ -475,6 +488,7 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
     description: 'Lightweight NATS transport for real-time event streaming and JetStream Key-Value buckets.',
     tags: ['CNCF', 'JetStream', 'KV'],
     defaultSecurity: 'plain',
+    allowedSecurity: ['plain', 'start_tls'],
     defaultSettings: { host: '127.0.0.1', port: 4222 },
     fields: [
       { key: 'host', label: 'NATS Server Host', type: 'text', section: 'endpoint', required: true, placeholder: '127.0.0.1' },
@@ -496,7 +510,7 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
     description: 'AWS S3, Cloudflare R2, and MinIO object storage transport with native SigV4 signing.',
     tags: ['SigV4', 'Object Archive', 'MinIO / R2'],
     defaultSecurity: 'tls',
-    defaultSettings: { host: 's3.us-east-1.amazonaws.com', port: 443, region: 'us-east-1', bucket: 'velda-archive', addressing_style: 'virtual_host' },
+    defaultSettings: { host: 's3.us-east-1.amazonaws.com', port: 443, region: 'us-east-1', bucket: 'velda-archive', addressing_style: 'virtual_hosted' },
     fields: [
       { key: 'host', label: 'S3 Endpoint Host', type: 'text', section: 'endpoint', required: true, placeholder: 's3.us-east-1.amazonaws.com' },
       { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '443' },
@@ -508,11 +522,10 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
         type: 'select',
         section: 'options',
         options: [
-          { value: 'virtual_host', label: 'virtual_host — bucket.s3.region.amazonaws.com' },
-          { value: 'path', label: 'path — host/bucket (MinIO / self-hosted)' },
+          { value: 'virtual_hosted', label: 'virtual_hosted — bucket.s3.region.amazonaws.com' },
+          { value: 'path', label: 'path — host/bucket (MinIO / LocalStack)' },
         ],
       },
-      { key: 'force_path_style', label: 'Force Path Style', type: 'boolean', section: 'options', hint: 'Enable for MinIO / LocalStack' },
       { key: 'access_key_id', label: 'Access Key ID', type: 'text', section: 'auth', required: true, placeholder: 'AKIA...' },
       { key: 'secret_access_key', label: 'Secret Access Key', type: 'password', section: 'auth', required: true, placeholder: '••••••••' },
       { key: 'session_token', label: 'Session Token (STS)', type: 'password', section: 'auth', placeholder: 'optional temporary token' },
@@ -529,6 +542,7 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
     description: 'Direct PostgreSQL backend transport for API key registries, metering, and audit sinks.',
     tags: ['SQL', 'Wire v3', 'SCRAM-SHA-256'],
     defaultSecurity: 'plain',
+    allowedSecurity: ['plain', 'start_tls'],
     defaultSettings: { host: '127.0.0.1', port: 5432, database: 'velda', username: 'velda', application_name: 'velda-edge' },
     fields: [
       { key: 'host', label: 'PostgreSQL Host', type: 'text', section: 'endpoint', required: true, placeholder: '127.0.0.1' },
@@ -548,6 +562,7 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
     description: 'Direct MySQL / MariaDB transport for edge lookup tables and policy storage.',
     tags: ['SQL', 'MySQL 8', 'MariaDB'],
     defaultSecurity: 'plain',
+    allowedSecurity: ['plain', 'start_tls'],
     defaultSettings: { host: '127.0.0.1', port: 3306, database: 'velda', username: 'velda' },
     fields: [
       { key: 'host', label: 'MySQL Host', type: 'text', section: 'endpoint', required: true, placeholder: '127.0.0.1' },
@@ -584,28 +599,29 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
     category: 'Secrets / Identity',
     iconUrl: vaultIcon,
     tagline: 'Secrets engine, dynamic credentials & PKI',
-    description: 'Vault / OpenBao HTTP transport with Token or AppRole login and enterprise namespace isolation.',
+    description: 'Vault / OpenBao HTTP transport with Token, AppRole, or mTLS-only authentication and namespace isolation.',
     tags: ['Secrets', 'AppRole', 'PKI'],
     defaultSecurity: 'tls',
-    defaultSettings: { host: 'vault.internal', port: 8200, auth: 'token', auth_mount: 'approle' },
+    defaultSettings: { host: 'vault.internal', port: 8200, _auth_mode: 'none', auth_mount: 'approle' },
     fields: [
       { key: 'host', label: 'Vault Host', type: 'text', section: 'endpoint', required: true, placeholder: 'vault.internal' },
       { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '8200' },
-      { key: 'base_path', label: 'Base Path', type: 'text', section: 'endpoint', placeholder: 'optional proxy prefix' },
       {
-        key: 'auth',
+        key: '_auth_mode',
         label: 'Auth Method',
         type: 'select',
         section: 'auth',
+        uiOnly: true,
         options: [
+          { value: 'none', label: 'none — Unauthenticated / mTLS only' },
           { value: 'token', label: 'token — Static / Periodic Vault Token' },
           { value: 'approle', label: 'approle — AppRole Role ID + Secret ID' },
         ],
       },
-      { key: 'token', label: 'Vault Token', type: 'password', section: 'auth', placeholder: 'hvs....', showWhen: { key: 'auth', equals: 'token' } },
-      { key: 'role_id', label: 'AppRole Role ID', type: 'text', section: 'auth', placeholder: 'role-uuid', showWhen: { key: 'auth', equals: 'approle' } },
-      { key: 'secret_id', label: 'AppRole Secret ID', type: 'password', section: 'auth', placeholder: 'secret-uuid', showWhen: { key: 'auth', equals: 'approle' } },
-      { key: 'auth_mount', label: 'AppRole Mount Path', type: 'text', section: 'options', placeholder: 'approle', showWhen: { key: 'auth', equals: 'approle' } },
+      { key: 'token', label: 'Vault Token', type: 'password', section: 'auth', required: true, placeholder: 'hvs....', showWhen: { key: '_auth_mode', equals: 'token' } },
+      { key: 'role_id', label: 'AppRole Role ID', type: 'text', section: 'auth', required: true, placeholder: 'role-uuid', showWhen: { key: '_auth_mode', equals: 'approle' } },
+      { key: 'secret_id', label: 'AppRole Secret ID', type: 'password', section: 'auth', required: true, placeholder: 'secret-uuid', showWhen: { key: '_auth_mode', equals: 'approle' } },
+      { key: 'auth_mount', label: 'AppRole Mount Path', type: 'text', section: 'options', placeholder: 'approle', showWhen: { key: '_auth_mode', equals: 'approle' } },
       { key: 'namespace', label: 'Vault Namespace', type: 'text', section: 'options', placeholder: 'optional enterprise namespace' },
     ],
   },
@@ -634,14 +650,13 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
     category: 'Secrets / Identity',
     iconUrl: keycloakIcon,
     tagline: 'Open-source IAM, JWKS & OAuth2 token introspection',
-    description: 'Connect Velda Edge jwt_auth and oauth2_introspection plugins directly to a Keycloak realm.',
+    description: 'Connect Velda Edge jwt_auth and oauth2_introspection plugins directly to a Keycloak server. Configure custom realm paths via each plugin Override Path.',
     tags: ['CNCF', 'OIDC', 'Introspection'],
     defaultSecurity: 'tls',
-    defaultSettings: { host: 'keycloak.internal', port: 8443, base_path: '/realms/master' },
+    defaultSettings: { host: 'keycloak.internal', port: 8443 },
     fields: [
       { key: 'host', label: 'Keycloak Host', type: 'text', section: 'endpoint', required: true, placeholder: 'keycloak.internal' },
       { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '8443' },
-      { key: 'base_path', label: 'Realm Base Path', type: 'text', section: 'endpoint', placeholder: '/realms/master' },
       { key: 'client_id', label: 'Introspection Client ID', type: 'text', section: 'auth', placeholder: 'velda-gateway' },
       { key: 'client_secret', label: 'Introspection Client Secret', type: 'password', section: 'auth', placeholder: '••••••••' },
       { key: 'bearer_token', label: 'Bearer Token (optional)', type: 'password', section: 'auth', placeholder: 'optional' },
@@ -661,7 +676,6 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
     fields: [
       { key: 'host', label: 'Hydra Admin Host', type: 'text', section: 'endpoint', required: true, placeholder: 'hydra.internal' },
       { key: 'port', label: 'Admin Port', type: 'number', section: 'endpoint', placeholder: '4445' },
-      { key: 'base_path', label: 'Base Path', type: 'text', section: 'endpoint', placeholder: '/admin' },
       { key: 'client_id', label: 'Client ID', type: 'text', section: 'auth', placeholder: 'velda-edge' },
       { key: 'client_secret', label: 'Client Secret', type: 'password', section: 'auth', placeholder: '••••••••' },
       { key: 'bearer_token', label: 'Bearer Token', type: 'password', section: 'auth', placeholder: 'optional' },
@@ -681,7 +695,6 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
     fields: [
       { key: 'host', label: 'Authelia Host', type: 'text', section: 'endpoint', required: true, placeholder: 'authelia.internal' },
       { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '9091' },
-      { key: 'base_path', label: 'Base Path', type: 'text', section: 'endpoint', placeholder: 'optional sub-path' },
       { key: 'client_id', label: 'OIDC Client ID', type: 'text', section: 'auth', placeholder: 'velda-edge' },
       { key: 'client_secret', label: 'OIDC Client Secret', type: 'password', section: 'auth', placeholder: '••••••••' },
       { key: 'bearer_token', label: 'Bearer Token', type: 'password', section: 'auth', placeholder: 'optional' },
@@ -697,11 +710,10 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
     description: 'Okta OAuth2/OIDC transport for enterprise JWT verification and RFC 7662 introspection.',
     tags: ['Enterprise', 'OIDC', 'JWKS'],
     defaultSecurity: 'tls',
-    defaultSettings: { host: 'example.okta.com', port: 443, base_path: '/oauth2/default' },
+    defaultSettings: { host: 'example.okta.com', port: 443 },
     fields: [
       { key: 'host', label: 'Okta Domain', type: 'text', section: 'endpoint', required: true, placeholder: 'dev-123456.okta.com' },
       { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '443' },
-      { key: 'base_path', label: 'Authorization Server Path', type: 'text', section: 'endpoint', placeholder: '/oauth2/default' },
       { key: 'client_id', label: 'Okta Client ID', type: 'text', section: 'auth', placeholder: '0oa...' },
       { key: 'client_secret', label: 'Okta Client Secret', type: 'password', section: 'auth', placeholder: '••••••••' },
       { key: 'bearer_token', label: 'SSWS / Bearer Token', type: 'password', section: 'auth', placeholder: 'optional' },
@@ -721,7 +733,6 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
     fields: [
       { key: 'host', label: 'Auth0 Tenant Domain', type: 'text', section: 'endpoint', required: true, placeholder: 'my-tenant.us.auth0.com' },
       { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '443' },
-      { key: 'base_path', label: 'Base Path', type: 'text', section: 'endpoint', placeholder: 'optional' },
       { key: 'client_id', label: 'Application Client ID', type: 'text', section: 'auth', placeholder: 'auth0-client-id' },
       { key: 'client_secret', label: 'Application Client Secret', type: 'password', section: 'auth', placeholder: '••••••••' },
       { key: 'bearer_token', label: 'Management Bearer Token', type: 'password', section: 'auth', placeholder: 'optional' },
@@ -737,11 +748,10 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
     description: 'Microsoft Entra ID transport for Azure enterprise JWT / JWKS verification at the edge.',
     tags: ['Azure', 'Enterprise', 'OIDC'],
     defaultSecurity: 'tls',
-    defaultSettings: { host: 'login.microsoftonline.com', port: 443, base_path: '/common/v2.0' },
+    defaultSettings: { host: 'login.microsoftonline.com', port: 443 },
     fields: [
       { key: 'host', label: 'Entra ID Host', type: 'text', section: 'endpoint', required: true, placeholder: 'login.microsoftonline.com' },
       { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '443' },
-      { key: 'base_path', label: 'Tenant Path', type: 'text', section: 'endpoint', placeholder: '/<tenant-id>/v2.0' },
       { key: 'client_id', label: 'Application (Client) ID', type: 'text', section: 'auth', placeholder: 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx' },
       { key: 'client_secret', label: 'Client Secret Value', type: 'password', section: 'auth', placeholder: '••••••••' },
       { key: 'bearer_token', label: 'Bearer Token', type: 'password', section: 'auth', placeholder: 'optional' },
@@ -757,11 +767,10 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
     description: 'Amazon Cognito User Pool transport for edge JWT validation and token introspection.',
     tags: ['AWS', 'User Pool', 'JWT'],
     defaultSecurity: 'tls',
-    defaultSettings: { host: 'cognito-idp.us-east-1.amazonaws.com', port: 443, base_path: '/us-east-1_example' },
+    defaultSettings: { host: 'cognito-idp.us-east-1.amazonaws.com', port: 443 },
     fields: [
       { key: 'host', label: 'Cognito IDP Host', type: 'text', section: 'endpoint', required: true, placeholder: 'cognito-idp.us-east-1.amazonaws.com' },
       { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '443' },
-      { key: 'base_path', label: 'User Pool Path', type: 'text', section: 'endpoint', placeholder: '/us-east-1_XXXXXXXXX' },
       { key: 'client_id', label: 'App Client ID', type: 'text', section: 'auth', placeholder: 'cognito-app-client-id' },
       { key: 'client_secret', label: 'App Client Secret', type: 'password', section: 'auth', placeholder: '••••••••' },
       { key: 'bearer_token', label: 'Bearer Token', type: 'password', section: 'auth', placeholder: 'optional' },
@@ -781,7 +790,6 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
     fields: [
       { key: 'host', label: 'Identity Provider Host', type: 'text', section: 'endpoint', required: true, placeholder: 'idp.example.com' },
       { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '443' },
-      { key: 'base_path', label: 'Issuer Base Path', type: 'text', section: 'endpoint', placeholder: '/oauth2' },
       { key: 'client_id', label: 'Client ID', type: 'text', section: 'auth', placeholder: 'velda-edge' },
       { key: 'client_secret', label: 'Client Secret', type: 'password', section: 'auth', placeholder: '••••••••' },
       { key: 'bearer_token', label: 'Bearer Token', type: 'password', section: 'auth', placeholder: 'optional' },

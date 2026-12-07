@@ -22,14 +22,17 @@ function SecurityHeadersForm({ config, onChange }: PluginFormProps) {
   const csp = typeof config.content_security_policy === 'string' ? config.content_security_policy : '';
   const permissionsPolicy =
     typeof config.permissions_policy === 'string' ? config.permissions_policy : '';
-  const coop = typeof config.cross_origin_opener_policy === 'string' ? config.cross_origin_opener_policy : '';
-  const coep =
-    typeof config.cross_origin_embedder_policy === 'string' ? config.cross_origin_embedder_policy : '';
-  const corp =
-    typeof config.cross_origin_resource_policy === 'string' ? config.cross_origin_resource_policy : '';
+  const normOpt = (v: unknown) => {
+    if (typeof v !== 'string') return '';
+    const t = v.trim();
+    return t.toLowerCase() === 'none' ? '' : t;
+  };
+  const coop = normOpt(config.cross_origin_opener_policy);
+  const coep = normOpt(config.cross_origin_embedder_policy);
+  const corp = normOpt(config.cross_origin_resource_policy);
   const crossDomain =
     typeof config.cross_domain_policies === 'string' ? config.cross_domain_policies : '';
-  const xss = typeof config.xss_protection === 'string' ? config.xss_protection : '';
+  const xss = normOpt(config.xss_protection);
 
   const baseObject = () => ({
     hsts: {
@@ -99,7 +102,6 @@ function SecurityHeadersForm({ config, onChange }: PluginFormProps) {
             <Select value={frameOptions} onChange={(e) => patch({ frame_options: e.target.value })}>
               <option value="DENY">DENY</option>
               <option value="SAMEORIGIN">SAMEORIGIN</option>
-              <option value="ALLOW-FROM">ALLOW-FROM</option>
               <option value="none">none (omit header)</option>
             </Select>
           </Field>

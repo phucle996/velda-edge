@@ -16,6 +16,7 @@ function RequestTerminationForm({ config, onChange }: PluginFormProps) {
   const body = asString(config.body);
   const headers = asStringMap(config.headers);
   const bodyless = BODYLESS_STATUSES.has(statusCode);
+  const emptyBody = bodyless || body.trim() === '';
 
   const patch = (next: Partial<Record<string, unknown>>) => onChange({ ...config, ...next });
 
@@ -39,12 +40,12 @@ function RequestTerminationForm({ config, onChange }: PluginFormProps) {
         </Field>
         <Field
           label="Content-Type"
-          hint={bodyless || !body ? 'must be empty when body is empty' : 'required when body is non-empty'}
-          required={!bodyless && Boolean(body)}
+          hint={emptyBody ? 'must be empty when body is empty' : 'required when body is non-empty'}
+          required={!emptyBody}
         >
           <Input
-            value={bodyless ? '' : contentType}
-            disabled={bodyless}
+            value={emptyBody ? '' : contentType}
+            disabled={emptyBody}
             onChange={(e) => patch({ content_type: e.target.value })}
             placeholder="text/plain"
             className="mono"
@@ -59,8 +60,8 @@ function RequestTerminationForm({ config, onChange }: PluginFormProps) {
           disabled={bodyless}
           onChange={(e) => {
             const nextBody = e.target.value;
-            if (!nextBody) {
-              patch({ body: '', content_type: '' });
+            if (!nextBody.trim()) {
+              patch({ body: nextBody, content_type: '' });
             } else {
               patch({ body: nextBody, content_type: contentType || 'text/plain' });
             }

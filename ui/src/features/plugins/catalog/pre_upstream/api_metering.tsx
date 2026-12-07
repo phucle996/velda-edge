@@ -226,7 +226,13 @@ function ApiMeteringForm({ config, onChange, etps }: PluginFormProps) {
                 <ToggleRow
                   label="Grace Allowance"
                   checked={spec.grace_enabled}
-                  onChange={(v) => updateTier(tierName, { ...spec, grace_enabled: v })}
+                  onChange={(v) =>
+                    updateTier(tierName, {
+                      ...spec,
+                      grace_enabled: v,
+                      grace_requests: v ? spec.grace_requests : null,
+                    })
+                  }
                 />
                 {spec.grace_enabled && (
                   <Field label="Grace Requests">

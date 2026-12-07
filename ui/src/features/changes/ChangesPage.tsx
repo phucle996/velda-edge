@@ -27,7 +27,7 @@ import type {
 } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { JsonEditor } from '../../components/JsonEditor';
-import { SpecDiffView } from './SpecDiffView';
+import { SpecDiffView, type DiffViewMode } from './SpecDiffView';
 import {
   Badge,
   Button,
@@ -103,6 +103,7 @@ export function ChangesPage() {
   const [activePR, setActivePR] = useState<ChangeRequestDetail | null>(null);
   const [prLoading, setPrLoading] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('diff');
+  const [prDiffMode, setPrDiffMode] = useState<DiffViewMode>('unified');
   const [reviewNote, setReviewNote] = useState('');
   const [confirmMergeOpen, setConfirmMergeOpen] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
@@ -166,13 +167,25 @@ export function ChangesPage() {
       setTab(rawTab);
     }
     const prId = searchParams.get('pr');
-    if (prId) {
-      void openPRDetail(prId);
+    const openPr = searchParams.get('openPr');
+    if (prId || openPr) {
       const next = new URLSearchParams(searchParams);
-      next.delete('pr');
+      if (prId) {
+        void openPRDetail(prId);
+        next.delete('pr');
+      }
+      if (openPr === '1') {
+        if (canCreatePR) {
+          setPrCommitIds([]);
+          setPrTitle('');
+          setPrDesc('');
+          setPrDrawerOpen(true);
+        }
+        next.delete('openPr');
+      }
       setSearchParams(next, { replace: true });
     }
-  }, [searchParams, setSearchParams, openPRDetail]);
+  }, [searchParams, setSearchParams, openPRDetail, canCreatePR]);
 
   const handleCreatePR = async () => {
     setPrCreating(true);
@@ -329,7 +342,7 @@ export function ChangesPage() {
         },
       );
       toast.success(approve ? `Approved ${activePR.id}` : `Rejected ${activePR.id}`);
-      await openPRDetail(activePR.id);
+      await openPRDetail(activePR.id, true);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Review action failed');
@@ -399,7 +412,7 @@ export function ChangesPage() {
       toast.success(`Merged & published Release rev #${res.release.revision}`);
       setConfirmMergeOpen(false);
       window.dispatchEvent(new Event('velda:draft-changed'));
-      await openPRDetail(activePR.id);
+      await openPRDetail(activePR.id, true);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Merge failed');
@@ -673,7 +686,14 @@ export function ChangesPage() {
                       />
                     </td>
                     <td className="py-2.5 px-3">
-                      <div className="font-medium text-[#24292E] dark:text-[#F0F2F5]">{c.message}</div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium text-[#24292E] dark:text-[#F0F2F5]">{c.message}</span>
+                        {draftDiff && c.base_revision < draftDiff.base_revision && (
+                          <Badge tone="neutral" className="text-[10px]">
+                            historical
+                          </Badge>
+                        )}
+                      </div>
                       <div className="text-[11px] mono text-slate-500 dark:text-[#8E95A5]">
                         {c.id} · {shortHash(c.payload_hash, 10)} · base rev #{c.base_revision}
                       </div>
@@ -1023,9 +1043,9 @@ export function ChangesPage() {
           )
         }
       >
-        {prLoading || !activePR ? (
+        {!activePR && prLoading ? (
           <div className="py-10 text-center text-xs text-slate-500">Loading pull request…</div>
-        ) : (
+        ) : !activePR ? null : (
           <div className="space-y-4">
             {activePR.stale_base && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#FF9830]/40 bg-[#FF9830]/10 px-3 py-2 text-xs text-amber-900 dark:text-[#FF9830]">
@@ -1079,6 +1099,8 @@ export function ChangesPage() {
 
             {drawerTab === 'diff' && (
               <SpecDiffView
+                mode={prDiffMode}
+                onModeChange={setPrDiffMode}
                 diff={{
                   added: activePR.diff_summary?.added ?? 0,
                   modified: activePR.diff_summary?.modified ?? 0,

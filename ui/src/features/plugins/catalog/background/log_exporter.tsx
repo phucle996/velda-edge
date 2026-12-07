@@ -54,17 +54,19 @@ function LogExporterForm({ config, onChange, etps }: PluginFormProps) {
     ]);
   };
 
+  const makeEtpTarget = (selected?: { id: string; kind: string }): Record<string, unknown> => ({
+    mode: 'etp',
+    etp_id: selected?.id ?? '',
+    ...(selected ? { etp_kind: selected.kind } : {}),
+    flush_interval_ms: selected?.kind === 's3' ? 10000 : 1000,
+    ...(selected?.kind === 'kafka' ? { topic: 'velda-access-logs' } : {}),
+  });
+
   const addEtpTarget = () => {
-    const firstEtp = etps.find((e) => (ALLOWED_ETP_KINDS as readonly string[]).includes(e.kind));
-    setTargets([
-      ...targets,
-      {
-        mode: 'etp',
-        etp_id: firstEtp?.id ?? '',
-        ...(firstEtp ? { etp_kind: firstEtp.kind } : {}),
-        flush_interval_ms: 1000,
-      },
-    ]);
+    const firstEtp = etps.find(
+      (e) => e.enabled !== false && (ALLOWED_ETP_KINDS as readonly string[]).includes(e.kind),
+    );
+    setTargets([...targets, makeEtpTarget(firstEtp)]);
   };
 
   return (
@@ -125,15 +127,12 @@ function LogExporterForm({ config, onChange, etps }: PluginFormProps) {
                           max_batch_size: 1000,
                         });
                       } else {
-                        const firstEtp = etps.find((x) =>
-                          (ALLOWED_ETP_KINDS as readonly string[]).includes(x.kind),
+                        const firstEtp = etps.find(
+                          (x) =>
+                            x.enabled !== false &&
+                            (ALLOWED_ETP_KINDS as readonly string[]).includes(x.kind),
                         );
-                        updateTarget(idx, {
-                          mode: 'etp',
-                          etp_id: firstEtp?.id ?? '',
-                          ...(firstEtp ? { etp_kind: firstEtp.kind } : {}),
-                          flush_interval_ms: 1000,
-                        });
+                        updateTarget(idx, makeEtpTarget(firstEtp));
                       }
                     }}
                   >
@@ -160,12 +159,16 @@ function LogExporterForm({ config, onChange, etps }: PluginFormProps) {
                     etps={etps}
                     allowedKinds={ALLOWED_ETP_KINDS}
                     required
-                    onChange={(id, selected) =>
-                      patchTarget(idx, {
-                        etp_id: id ?? '',
-                        etp_kind: selected?.kind ?? undefined,
-                      })
-                    }
+                    onChange={(id, selected) => {
+                      if (selected && selected.kind !== resolvedKind) {
+                        updateTarget(idx, makeEtpTarget(selected));
+                      } else {
+                        patchTarget(idx, {
+                          etp_id: id ?? '',
+                          etp_kind: selected?.kind ?? undefined,
+                        });
+                      }
+                    }}
                   />
                 )}
               </div>
@@ -200,20 +203,36 @@ function LogExporterForm({ config, onChange, etps }: PluginFormProps) {
               ) : (
                 <div className="space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <Field label="Flush Interval (ms)" hint="10 – 600,000">
+                    <Field
+                      label="Flush Interval (ms)"
+                      hint={
+                        resolvedKind === 'elasticsearch'
+                          ? '10 – 60,000'
+                          : resolvedKind === 's3'
+                            ? '100 – 600,000'
+                            : '100 – 60,000'
+                      }
+                    >
                       <NumberInput
                         value={asOptionalNumber(target.flush_interval_ms)}
-                        min={10}
-                        max={600000}
+                        min={resolvedKind === 'elasticsearch' ? 10 : 100}
+                        max={resolvedKind === 's3' ? 600000 : 60000}
                         placeholder={resolvedKind === 's3' ? '10000' : '1000'}
                         onChange={(v) => patchTarget(idx, { flush_interval_ms: v })}
                       />
                     </Field>
-                    <Field label="Request Timeout (ms)" hint="100 – 120,000">
+                    <Field
+                      label="Request Timeout (ms)"
+                      hint={
+                        resolvedKind === 'elasticsearch' || resolvedKind === 's3'
+                          ? '100 – 120,000'
+                          : '100 – 60,000'
+                      }
+                    >
                       <NumberInput
                         value={asOptionalNumber(target.request_timeout_ms)}
                         min={100}
-                        max={120000}
+                        max={resolvedKind === 'elasticsearch' || resolvedKind === 's3' ? 120000 : 60000}
                         placeholder={resolvedKind === 's3' ? '10000' : '5000'}
                         onChange={(v) => patchTarget(idx, { request_timeout_ms: v })}
                       />
@@ -229,11 +248,18 @@ function LogExporterForm({ config, onChange, etps }: PluginFormProps) {
                         />
                       </Field>
                     ) : (
-                      <Field label="Max Batch Size" hint="1 – 50,000">
+                      <Field
+                        label="Max Batch Size"
+                        hint={
+                          resolvedKind === 'clickhouse' || resolvedKind === 'kafka'
+                            ? '1 – 50,000'
+                            : '1 – 10,000'
+                        }
+                      >
                         <NumberInput
                           value={asOptionalNumber(target.max_batch_size)}
                           min={1}
-                          max={50000}
+                          max={resolvedKind === 'clickhouse' || resolvedKind === 'kafka' ? 50000 : 10000}
                           placeholder={resolvedKind === 'clickhouse' || resolvedKind === 'kafka' ? '8000' : '1000'}
                           onChange={(v) => patchTarget(idx, { max_batch_size: v })}
                         />
@@ -314,11 +340,12 @@ function LogExporterForm({ config, onChange, etps }: PluginFormProps) {
                           className="mono"
                         />
                       </Field>
-                      <Field label="Static Stream Labels" hint="Loki label keys matching [A-Za-z_][A-Za-z0-9_]*">
+                      <Field label="Static Stream Labels" hint="Loki label keys [A-Za-z_][A-Za-z0-9_]* with non-empty values">
                         <KvMapEditor
                           value={asStringMap(target.labels)}
                           keyPlaceholder="env"
-                          valPlaceholder="prod"
+                          valPlaceholder="prod (required)"
+                          requireValue
                           onChange={(m) => patchTarget(idx, { labels: m })}
                         />
                       </Field>

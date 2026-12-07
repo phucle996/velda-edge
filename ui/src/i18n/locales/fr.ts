@@ -2,7 +2,7 @@ const fr = {
   nav: {
     group: {
       home: 'Accueil',
-      mesh: 'Maillage Gateway (Brouillon)',
+      mesh: 'Maillage Gateway',
       obs: 'Observabilité',
       admin: 'Administration',
       me: 'Moi',
@@ -20,7 +20,7 @@ const fr = {
     connections: 'Connexions',
     changes: 'Demandes de changement',
     releases: 'Versions',
-    configOps: 'Config. déclarative',
+    configOps: 'Import / Export',
     audit: "Journaux d'audit",
     access: 'Utilisateurs & Accès',
     account: 'Mon compte',
@@ -177,7 +177,7 @@ const fr = {
       subtitle: 'Instantanés compilés immuables distribués sur le port Sync (zstd / gzip)',
     },
     configOps: {
-      title: 'Configuration déclarative (Export / Import)',
+      title: 'Import / Export',
       subtitle: 'Sauvegarde et restauration JSON sélective vers le brouillon (sans publication auto)',
     },
     audit: {

@@ -72,7 +72,7 @@ function JwtAuthForm({ config, onChange, etps }: PluginFormProps) {
 
   const switchMode = (nextMode: string) => {
     if (nextMode === 'external') {
-      onChange({
+      const next: Record<string, unknown> = {
         ...config,
         mode: 'external',
         etp_id: etpId ?? '',
@@ -80,7 +80,12 @@ function JwtAuthForm({ config, onChange, etps }: PluginFormProps) {
         request_timeout_secs: requestTimeout,
         preserve_static_key: preserveStaticKey,
         task_weight: taskWeight || 20,
-      });
+      };
+      if (!algorithm) {
+        delete next.secret_key;
+        delete next.public_key_pem;
+      }
+      onChange(next);
     } else {
       const next: Record<string, unknown> = {
         ...config,
@@ -95,9 +100,12 @@ function JwtAuthForm({ config, onChange, etps }: PluginFormProps) {
 
   const handleAlgorithmChange = (nextAlg: string) => {
     const next: Record<string, unknown> = { ...config, algorithm: nextAlg || null };
-    if (nextAlg.startsWith('HS')) {
+    if (!nextAlg) {
+      delete next.secret_key;
       delete next.public_key_pem;
-    } else if (nextAlg) {
+    } else if (nextAlg.startsWith('HS')) {
+      delete next.public_key_pem;
+    } else {
       delete next.secret_key;
     }
     onChange(next);

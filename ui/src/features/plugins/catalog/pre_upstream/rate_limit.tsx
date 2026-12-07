@@ -131,8 +131,12 @@ function RateLimitForm({ config, onChange, etps }: PluginFormProps) {
               const next: Record<string, unknown> = { ...config, etp_id: null };
               delete next.etp_kind;
               onChange(next);
+            } else if (selected?.kind) {
+              patch({ etp_id: id, etp_kind: selected.kind });
             } else {
-              patch({ etp_id: id, etp_kind: selected?.kind ?? null });
+              const next: Record<string, unknown> = { ...config, etp_id: id };
+              delete next.etp_kind;
+              onChange(next);
             }
           }}
         />

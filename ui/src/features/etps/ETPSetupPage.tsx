@@ -11,7 +11,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
-import type { ETP, ListResponse } from '../../api/types';
+import type { ETP, EtpSecurityMode, ListResponse } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { JsonEditor } from '../../components/JsonEditor';
 import {
@@ -42,8 +42,10 @@ interface PoolFormState {
   idle_timeout_ms: number;
 }
 
+type EtpTlsVersion = 'auto' | '1.2' | '1.3';
+
 interface TlsFormState {
-  tls_version: 'tls1.3' | 'tls1.2';
+  tls_version: EtpTlsVersion;
   server_name: string;
   pinned_cert_sha256: string;
   insecure_skip_verify: boolean;
@@ -53,7 +55,7 @@ interface TlsFormState {
 }
 
 const DEFAULT_TLS_FORM: TlsFormState = {
-  tls_version: 'tls1.3',
+  tls_version: 'auto',
   server_name: '',
   pinned_cert_sha256: '',
   insecure_skip_verify: false,
@@ -61,6 +63,68 @@ const DEFAULT_TLS_FORM: TlsFormState = {
   client_cert_pem: '',
   client_key_pem: '',
 };
+
+const SECURITY_OPTIONS: Record<EtpSecurityMode, string> = {
+  plain: 'plain — Cleartext TCP/UDP',
+  tls: 'tls — TLS with server verification',
+  mtls: 'mtls — Mutual TLS client certificate',
+  start_tls: 'start_tls — Protocol-level STARTTLS upgrade',
+};
+
+function normalizeTlsVersion(raw: unknown): EtpTlsVersion {
+  if (typeof raw !== 'string') return 'auto';
+  const v = raw.trim().toLowerCase();
+  if (v === '1.2' || v === 'tls1.2' || v === 'tls12') return '1.2';
+  if (v === '1.3' || v === 'tls1.3' || v === 'tls13') return '1.3';
+  return 'auto';
+}
+
+function hydrateSettingsForKind(kind: string, raw?: Record<string, unknown>): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...(raw ?? {}) };
+  if (kind === 'vault') {
+    const authObj = next.auth && typeof next.auth === 'object' ? (next.auth as Record<string, unknown>) : null;
+    if (authObj) {
+      const authType = String(authObj.type ?? '').toLowerCase();
+      if (authType === 'token') {
+        next._auth_mode = 'token';
+        if (typeof authObj.token === 'string') next.token = authObj.token;
+      } else if (authType === 'app_role' || authType === 'approle') {
+        next._auth_mode = 'approle';
+        if (typeof authObj.role_id === 'string') next.role_id = authObj.role_id;
+        if (typeof authObj.secret_id === 'string') next.secret_id = authObj.secret_id;
+        if (typeof authObj.auth_mount === 'string') next.auth_mount = authObj.auth_mount;
+      } else {
+        next._auth_mode = 'none';
+      }
+      delete next.auth;
+    } else if (typeof next.token === 'string' && next.token.trim()) {
+      next._auth_mode = 'token';
+    } else if (typeof next.role_id === 'string' && next.role_id.trim()) {
+      next._auth_mode = 'approle';
+    } else {
+      next._auth_mode = 'none';
+    }
+  } else if (kind === 'gcp_memorystore') {
+    if (typeof next.iam_token_endpoint === 'string' && next.iam_token_endpoint.trim()) {
+      next._iam_mode = 'token_endpoint';
+    } else {
+      next._iam_mode = 'service_account';
+    }
+  } else if (kind === 's3') {
+    if (typeof next.force_path_style === 'boolean') {
+      next.addressing_style = next.force_path_style ? 'path' : 'virtual_hosted';
+      delete next.force_path_style;
+    } else if (next.addressing_style === 'virtual_host') {
+      next.addressing_style = 'virtual_hosted';
+    }
+  } else if (kind === 'upstash') {
+    if (!next.token && typeof next.bearer_token === 'string' && next.bearer_token.trim()) {
+      next.token = next.bearer_token;
+      delete next.bearer_token;
+    }
+  }
+  return next;
+}
 
 function numOr(raw: unknown, fallback: number): number {
   const n = typeof raw === 'number' ? raw : Number(raw);
@@ -70,7 +134,7 @@ function numOr(raw: unknown, fallback: number): number {
 function hydratePool(raw?: Record<string, unknown>): PoolFormState {
   if (!raw) return { ...DEFAULT_ETP_POOL };
   return {
-    pool_size: numOr(raw.pool_size ?? raw.max_connections, DEFAULT_ETP_POOL.pool_size),
+    pool_size: numOr(raw.pool_size, DEFAULT_ETP_POOL.pool_size),
     connect_timeout_ms: numOr(raw.connect_timeout_ms, DEFAULT_ETP_POOL.connect_timeout_ms),
     idle_timeout_ms: numOr(raw.idle_timeout_ms, DEFAULT_ETP_POOL.idle_timeout_ms),
   };
@@ -79,7 +143,7 @@ function hydratePool(raw?: Record<string, unknown>): PoolFormState {
 function hydrateTls(raw?: Record<string, unknown> | null): TlsFormState {
   if (!raw) return { ...DEFAULT_TLS_FORM };
   return {
-    tls_version: raw.tls_version === 'tls1.2' ? 'tls1.2' : 'tls1.3',
+    tls_version: normalizeTlsVersion(raw.tls_version),
     server_name: typeof raw.server_name === 'string' ? raw.server_name : '',
     pinned_cert_sha256: typeof raw.pinned_cert_sha256 === 'string' ? raw.pinned_cert_sha256 : '',
     insecure_skip_verify: Boolean(raw.insecure_skip_verify),
@@ -89,7 +153,7 @@ function hydrateTls(raw?: Record<string, unknown> | null): TlsFormState {
   };
 }
 
-function buildTlsPayload(security: 'plain' | 'tls' | 'mtls', tls: TlsFormState): Record<string, unknown> | null {
+function buildTlsPayload(security: EtpSecurityMode, tls: TlsFormState): Record<string, unknown> | null {
   if (security === 'plain') return null;
   const out: Record<string, unknown> = {
     tls_version: tls.tls_version,
@@ -113,12 +177,13 @@ function cleanSettingsForPayload(
   const knownKeys = new Set(spec.fields.map((f) => f.key));
 
   for (const field of spec.fields) {
+    if (field.uiOnly) continue;
     if (field.showWhen && String(rawSettings[field.showWhen.key] ?? '') !== field.showWhen.equals) {
       continue;
     }
     const v = rawSettings[field.key];
     if (v === undefined || v === null) continue;
-    if (field.type === 'text' || field.type === 'password' || field.type === 'select') {
+    if (field.type === 'text' || field.type === 'password' || field.type === 'textarea' || field.type === 'select') {
       const s = String(v).trim();
       if (s !== '') out[field.key] = s;
     } else if (field.type === 'number') {
@@ -144,9 +209,8 @@ function cleanSettingsForPayload(
     }
   }
 
-  // Preserve any extra custom settings edited in Raw JSON mode
   for (const [k, v] of Object.entries(rawSettings)) {
-    if (!knownKeys.has(k) && v !== undefined && v !== null) {
+    if (!knownKeys.has(k) && !k.startsWith('_') && v !== undefined && v !== null) {
       out[k] = v;
     }
   }
@@ -234,13 +298,17 @@ export function ETPSetupPage() {
 
   const [id, setId] = useState('');
   const [kind, setKind] = useState(kindParam ?? 'redis');
-  const [security, setSecurity] = useState<'plain' | 'tls' | 'mtls'>('plain');
+  const [security, setSecurity] = useState<EtpSecurityMode>('plain');
   const [settings, setSettings] = useState<Record<string, unknown>>({});
   const [pool, setPool] = useState<PoolFormState>({ ...DEFAULT_ETP_POOL });
   const [tls, setTls] = useState<TlsFormState>({ ...DEFAULT_TLS_FORM });
   const [rawJsonDraft, setRawJsonDraft] = useState('');
 
   const spec: EtpProviderSpec | undefined = useMemo(() => findEtpProvider(kind), [kind]);
+  const allowedSecurity: EtpSecurityMode[] = useMemo(
+    () => spec?.allowedSecurity ?? ['plain', 'tls', 'mtls'],
+    [spec],
+  );
 
   useEffect(() => {
     if (idParam) {
@@ -257,7 +325,7 @@ export function ETPSetupPage() {
           setId(found.id);
           setKind(found.kind);
           setSecurity(found.security);
-          setSettings({ ...(found.settings ?? {}) });
+          setSettings(hydrateSettingsForKind(found.kind, found.settings));
           setPool(hydratePool(found.pool));
           setTls(hydrateTls(found.tls));
         })
@@ -286,14 +354,17 @@ export function ETPSetupPage() {
 
   const compiledPayload = useMemo(() => {
     const cleanedSettings = spec ? cleanSettingsForPayload(spec, settings) : settings;
+    const poolSize = Number(pool.pool_size);
+    const connTimeout = Number(pool.connect_timeout_ms);
+    const idleTimeout = Number(pool.idle_timeout_ms);
     return {
       id: id.trim(),
       kind,
       security,
       pool: {
-        pool_size: Number(pool.pool_size) || DEFAULT_ETP_POOL.pool_size,
-        connect_timeout_ms: Number(pool.connect_timeout_ms) || DEFAULT_ETP_POOL.connect_timeout_ms,
-        idle_timeout_ms: Number(pool.idle_timeout_ms) || DEFAULT_ETP_POOL.idle_timeout_ms,
+        pool_size: Number.isFinite(poolSize) && poolSize > 0 ? poolSize : DEFAULT_ETP_POOL.pool_size,
+        connect_timeout_ms: Number.isFinite(connTimeout) && connTimeout > 0 ? connTimeout : DEFAULT_ETP_POOL.connect_timeout_ms,
+        idle_timeout_ms: Number.isFinite(idleTimeout) && idleTimeout >= 0 ? idleTimeout : DEFAULT_ETP_POOL.idle_timeout_ms,
       },
       tls: buildTlsPayload(security, tls),
       settings: cleanedSettings,
@@ -312,7 +383,12 @@ export function ETPSetupPage() {
     try {
       const parsed = JSON.parse(rawJsonDraft) as Record<string, unknown>;
       if (typeof parsed.id === 'string' && !editing) setId(parsed.id);
-      if (parsed.security === 'plain' || parsed.security === 'tls' || parsed.security === 'mtls') {
+      if (
+        parsed.security === 'plain' ||
+        parsed.security === 'tls' ||
+        parsed.security === 'mtls' ||
+        parsed.security === 'start_tls'
+      ) {
         setSecurity(parsed.security);
       }
       if (parsed.pool && typeof parsed.pool === 'object') {
@@ -324,7 +400,7 @@ export function ETPSetupPage() {
         setTls({ ...DEFAULT_TLS_FORM });
       }
       if (parsed.settings && typeof parsed.settings === 'object') {
-        setSettings(parsed.settings as Record<string, unknown>);
+        setSettings(hydrateSettingsForKind(kind, parsed.settings as Record<string, unknown>));
       }
       toast.success('Applied JSON changes to form');
     } catch (err) {
@@ -345,6 +421,31 @@ export function ETPSetupPage() {
         };
       } catch (err) {
         toast.error(err instanceof Error ? err.message : 'Invalid JSON payload');
+        return;
+      }
+    } else if (spec) {
+      for (const field of spec.fields) {
+        if (field.uiOnly || !field.required) continue;
+        if (field.showWhen && String(settings[field.showWhen.key] ?? '') !== field.showWhen.equals) {
+          continue;
+        }
+        const val = body.settings[field.key];
+        const empty =
+          val === undefined ||
+          val === null ||
+          (typeof val === 'string' && val.trim() === '') ||
+          (Array.isArray(val) && val.length === 0);
+        if (empty) {
+          toast.error(`${field.label} is required`);
+          return;
+        }
+      }
+      if (body.pool.pool_size < 1 || body.pool.pool_size > 127) {
+        toast.error('Pool Size must be between 1 and 127');
+        return;
+      }
+      if (body.security === 'mtls' && (!tls.client_cert_pem.trim() || !tls.client_key_pem.trim())) {
+        toast.error('mTLS requires both Client Certificate PEM and Client Private Key PEM');
         return;
       }
     }
@@ -465,6 +566,23 @@ export function ETPSetupPage() {
                     .filter(Boolean),
                 )
               }
+              placeholder={field.placeholder}
+              disabled={!canWrite}
+            />
+          </Field>
+        </div>
+      );
+    }
+
+    if (field.type === 'textarea') {
+      return (
+        <div key={field.key} className="sm:col-span-2">
+          <Field label={field.label} hint={field.hint} required={field.required}>
+            <Textarea
+              className="mono text-xs"
+              rows={4}
+              value={val === undefined || val === null ? '' : String(val)}
+              onChange={(e) => setVal(e.target.value)}
               placeholder={field.placeholder}
               disabled={!canWrite}
             />
@@ -614,11 +732,12 @@ export function ETPSetupPage() {
           subtitle="Arena-backed connection pool limits compiled into velda-etp"
         >
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-            <Field label="Pool Size" hint="slots per ETP pool">
+            <Field label="Pool Size" hint="1 – 127 slots per pool">
               <Input
                 type="number"
                 className="mono"
                 min={1}
+                max={127}
                 value={pool.pool_size}
                 onChange={(e) => setPool((p) => ({ ...p, pool_size: Number(e.target.value) }))}
                 disabled={!canWrite}
@@ -658,24 +777,27 @@ export function ETPSetupPage() {
               <Field label="Transport Security">
                 <Select
                   value={security}
-                  onChange={(e) => setSecurity(e.target.value as 'plain' | 'tls' | 'mtls')}
-                  disabled={!canWrite}
+                  onChange={(e) => setSecurity(e.target.value as EtpSecurityMode)}
+                  disabled={!canWrite || allowedSecurity.length <= 1}
                 >
-                  <option value="plain">plain — Cleartext TCP/UDP</option>
-                  <option value="tls">tls — TLS with server verification</option>
-                  <option value="mtls">mtls — Mutual TLS client certificate</option>
+                  {allowedSecurity.map((mode) => (
+                    <option key={mode} value={mode}>
+                      {SECURITY_OPTIONS[mode]}
+                    </option>
+                  ))}
                 </Select>
               </Field>
               {security !== 'plain' && (
                 <>
-                  <Field label="Minimum TLS Version">
+                  <Field label="TLS Version">
                     <Select
                       value={tls.tls_version}
-                      onChange={(e) => setTls((t) => ({ ...t, tls_version: e.target.value as 'tls1.3' | 'tls1.2' }))}
+                      onChange={(e) => setTls((t) => ({ ...t, tls_version: e.target.value as EtpTlsVersion }))}
                       disabled={!canWrite}
                     >
-                      <option value="tls1.3">tls1.3 — TLS 1.3 only</option>
-                      <option value="tls1.2">tls1.2 — TLS 1.2 & 1.3</option>
+                      <option value="auto">auto — TLS 1.3 &amp; 1.2 (Recommended)</option>
+                      <option value="1.3">1.3 — TLS 1.3 only</option>
+                      <option value="1.2">1.2 — TLS 1.2 only</option>
                     </Select>
                   </Field>
                   <Field label="SNI / Server Name" hint="optional override">

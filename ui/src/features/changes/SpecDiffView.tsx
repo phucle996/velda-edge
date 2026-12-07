@@ -238,11 +238,17 @@ function DiffItemCard({ item, mode }: { item: DiffItem; mode: DiffViewMode }) {
 export function SpecDiffView({
   diff,
   emptyText = 'No differences against current active release.',
+  mode: controlledMode,
+  onModeChange,
 }: {
   diff: { added: number; modified: number; removed: number; items: DiffItem[] };
   emptyText?: string;
+  mode?: DiffViewMode;
+  onModeChange?: (mode: DiffViewMode) => void;
 }) {
-  const [mode, setMode] = useState<DiffViewMode>('unified');
+  const [internalMode, setInternalMode] = useState<DiffViewMode>('unified');
+  const mode = controlledMode ?? internalMode;
+  const setMode = onModeChange ?? setInternalMode;
 
   return (
     <div className="space-y-3">

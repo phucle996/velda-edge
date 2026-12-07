@@ -6,9 +6,12 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
   FileText,
+  Flame,
   GitBranch,
   Layers,
+  PlusCircle,
   Search,
   Sparkles,
 } from 'lucide-react';
@@ -28,6 +31,13 @@ import {
   sortRows,
   type SortState,
 } from '../../../components/ui';
+import {
+  TimeRangePicker,
+  resolveTimeBoundsMs,
+  type TimeWindow,
+} from '../shared/TimeRangePicker';
+import { QueryHistoryPopover, useQueryHistory } from '../shared/QueryHistoryPopover';
+import { downloadTextFile } from '../shared/export';
 
 interface TempoSearchTrace {
   traceID: string;
@@ -76,6 +86,8 @@ interface ParsedSpan {
   startNs: number;
   endNs: number;
   durationUs: number;
+  selfDurationUs: number;
+  childCount: number;
   isError: boolean;
   attributes: Record<string, string>;
   resourceAttrs: Record<string, string>;
@@ -84,12 +96,69 @@ interface ParsedSpan {
 
 const SERVICE_COLORS = ['#5794F2', '#73BF69', '#FF9830', '#B877D9', '#56D4E8', '#F2495C'];
 
-const RANGES = [
-  { mins: 15, label: '15m' },
-  { mins: 60, label: '1h' },
-  { mins: 360, label: '6h' },
-  { mins: 1440, label: '24h' },
-] as const;
+function computeSelfDurationUs(
+  span: { startNs: number; endNs: number },
+  children: { startNs: number; endNs: number }[],
+): number {
+  const totalNs = Math.max(0, span.endNs - span.startNs);
+  if (children.length === 0 || totalNs === 0) return totalNs / 1000;
+  const intervals = children
+    .map((c) => [Math.max(span.startNs, c.startNs), Math.min(span.endNs, c.endNs)] as [number, number])
+    .filter(([s, e]) => e > s)
+    .sort((a, b) => a[0] - b[0]);
+  let covered = 0;
+  let curS = -1;
+  let curE = -1;
+  for (const [s, e] of intervals) {
+    if (curS < 0) {
+      curS = s;
+      curE = e;
+    } else if (s <= curE) {
+      curE = Math.max(curE, e);
+    } else {
+      covered += curE - curS;
+      curS = s;
+      curE = e;
+    }
+  }
+  if (curS >= 0) covered += curE - curS;
+  return Math.max(0, totalNs - covered) / 1000;
+}
+
+function computeCriticalPathIds(spans: ParsedSpan[]): Set<string> {
+  const crit = new Set<string>();
+  if (spans.length === 0) return crit;
+  const byParent = new Map<string, ParsedSpan[]>();
+  const byId = new Map(spans.map((s) => [s.spanId, s]));
+  const roots: ParsedSpan[] = [];
+  for (const s of spans) {
+    if (s.parentSpanId && byId.has(s.parentSpanId)) {
+      const list = byParent.get(s.parentSpanId) ?? [];
+      list.push(s);
+      byParent.set(s.parentSpanId, list);
+    } else {
+      roots.push(s);
+    }
+  }
+  const walk = (node: ParsedSpan) => {
+    crit.add(node.spanId);
+    const kids = byParent.get(node.spanId) ?? [];
+    if (kids.length === 0) return;
+    // Latest-finishing child defines the blocking critical path
+    const sorted = [...kids].sort((a, b) => b.endNs - a.endNs);
+    let cursorStart = node.endNs;
+    for (const ch of sorted) {
+      if (ch.endNs <= cursorStart && ch.startNs < cursorStart) {
+        walk(ch);
+        cursorStart = ch.startNs;
+      }
+    }
+    if (crit.size === 1 && sorted[0]) walk(sorted[0]);
+  };
+  const mainRoot = [...roots].sort((a, b) => b.endNs - a.endNs)[0];
+  if (mainRoot) walk(mainRoot);
+  return crit;
+}
 
 const TEMPO_PRESETS = [
   { label: 'All Edge Traces', q: '{ resource.service.name="velda-edge" }' },
@@ -152,7 +221,7 @@ function formatDurationUs(us: number): string {
 
 function parseTempoTrace(raw: { batches?: OtlpBatch[]; resourceSpans?: OtlpBatch[] }): ParsedSpan[] {
   const batches = raw.batches ?? raw.resourceSpans ?? [];
-  const flat: Omit<ParsedSpan, 'depth'>[] = [];
+  const flat: Omit<ParsedSpan, 'depth' | 'selfDurationUs' | 'childCount'>[] = [];
   for (const b of batches) {
     const resAttrs = attrMap(b.resource?.attributes);
     const service = resAttrs['service.name'] || 'unknown';
@@ -185,8 +254,8 @@ function parseTempoTrace(raw: { batches?: OtlpBatch[]; resourceSpans?: OtlpBatch
   if (flat.length === 0) return [];
 
   const byId = new Map(flat.map((s) => [s.spanId, s]));
-  const children = new Map<string, Omit<ParsedSpan, 'depth'>[]>();
-  const roots: Omit<ParsedSpan, 'depth'>[] = [];
+  const children = new Map<string, Omit<ParsedSpan, 'depth' | 'selfDurationUs' | 'childCount'>[]>();
+  const roots: Omit<ParsedSpan, 'depth' | 'selfDurationUs' | 'childCount'>[] = [];
 
   for (const s of flat) {
     if (s.parentSpanId && byId.has(s.parentSpanId)) {
@@ -198,14 +267,21 @@ function parseTempoTrace(raw: { batches?: OtlpBatch[]; resourceSpans?: OtlpBatch
     }
   }
 
-  const sortByStart = (arr: Omit<ParsedSpan, 'depth'>[]) => arr.sort((a, b) => a.startNs - b.startNs);
+  const sortByStart = (arr: Omit<ParsedSpan, 'depth' | 'selfDurationUs' | 'childCount'>[]) =>
+    arr.sort((a, b) => a.startNs - b.startNs);
   sortByStart(roots);
   for (const list of children.values()) sortByStart(list);
 
   const ordered: ParsedSpan[] = [];
-  const walk = (node: Omit<ParsedSpan, 'depth'>, depth: number) => {
-    ordered.push({ ...node, depth });
-    for (const ch of children.get(node.spanId) ?? []) {
+  const walk = (node: Omit<ParsedSpan, 'depth' | 'selfDurationUs' | 'childCount'>, depth: number) => {
+    const kids = children.get(node.spanId) ?? [];
+    ordered.push({
+      ...node,
+      depth,
+      childCount: kids.length,
+      selfDurationUs: computeSelfDurationUs(node, kids),
+    });
+    for (const ch of kids) {
       walk(ch, depth + 1);
     }
   };
@@ -320,19 +396,25 @@ export function TracingPage() {
   const activeConn = useMemo(() => conns.find((c) => c.id === connId), [conns, connId]);
   const provider = activeConn?.provider ?? 'tempo';
   const presets = provider === 'jaeger' ? JAEGER_PRESETS : TEMPO_PRESETS;
-  const [rangeMins, setRangeMins] = useState(60);
+  const [timeWindow, setTimeWindow] = useState<TimeWindow>({ mode: 'relative', rangeMins: 60 });
   const [limit, setLimit] = useState(50);
   const [minDuration, setMinDuration] = useState('');
+  const [maxDuration, setMaxDuration] = useState('');
   const [traces, setTraces] = useState<TempoSearchTrace[]>([]);
   const [sort, setSort] = useState<SortState | null>(null);
   const [loading, setLoading] = useState(false);
+  const [hoverTrace, setHoverTrace] = useState<TempoSearchTrace | null>(null);
+  const history = useQueryHistory('velda_obs_traces_history_v1');
 
   // Waterfall drawer state
   const [activeTraceId, setActiveTraceId] = useState<string | null>(null);
   const [traceSpans, setTraceSpans] = useState<ParsedSpan[]>([]);
+  const [rawTracePayload, setRawTracePayload] = useState<unknown>(null);
   const [traceLoading, setTraceLoading] = useState(false);
   const [selectedSpanId, setSelectedSpanId] = useState<string | null>(null);
   const [spanSearch, setSpanSearch] = useState('');
+  const [showCriticalPath, setShowCriticalPath] = useState(false);
+  const [foldedSpans, setFoldedSpans] = useState<Record<string, boolean>>({});
   const [acOpen, setAcOpen] = useState(false);
   const [acIdx, setAcIdx] = useState(0);
   const [cursorPos, setCursorPos] = useState(0);
@@ -478,47 +560,21 @@ export function TracingPage() {
       .catch(() => {});
   }, []);
 
-  const searchTraces = useCallback(
-    async (overrideQ?: string) => {
-      if (!connId) return;
-      const q = (overrideQ ?? query).trim();
-      setLoading(true);
-      try {
-        const end = Math.floor(Date.now() / 1000);
-        const start = end - rangeMins * 60;
-        const res = await apiRequest<{ traces?: TempoSearchTrace[] }>('/api/v1/obs/traces/search', {
-          method: 'POST',
-          body: {
-            connection_id: connId,
-            q,
-            limit,
-            start: String(start),
-            end: String(end),
-            min_duration: minDuration,
-          },
-        });
-        setTraces(res.traces ?? []);
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : 'Tempo trace search failed');
-      } finally {
-        setLoading(false);
-      }
-    },
-    [connId, query, rangeMins, limit, minDuration],
-  );
-
   const openTrace = useCallback(
     async (traceId: string) => {
       if (!connId || !traceId) return;
       setActiveTraceId(traceId);
       setTraceSpans([]);
+      setRawTracePayload(null);
       setSelectedSpanId(null);
       setSpanSearch('');
+      setFoldedSpans({});
       setTraceLoading(true);
       try {
         const raw = await apiRequest<{ batches?: OtlpBatch[]; resourceSpans?: OtlpBatch[] }>(
           `/api/v1/obs/traces/${encodeURIComponent(traceId)}?connection_id=${encodeURIComponent(connId)}`,
         );
+        setRawTracePayload(raw);
         const parsed = parseTempoTrace(raw);
         setTraceSpans(parsed);
         if (parsed.length > 0) setSelectedSpanId(parsed[0].spanId);
@@ -531,9 +587,45 @@ export function TracingPage() {
     [connId],
   );
 
+  const searchTraces = useCallback(
+    async (overrideQ?: string, overrideWindow?: TimeWindow) => {
+      if (!connId) return;
+      const q = (overrideQ ?? query).trim();
+      if (/^[0-9a-fA-F]{16,32}$/.test(q)) {
+        void openTrace(q.toLowerCase());
+        return;
+      }
+      const { startMs, endMs } = resolveTimeBoundsMs(overrideWindow ?? timeWindow);
+      setLoading(true);
+      try {
+        const start = Math.floor(startMs / 1000);
+        const end = Math.floor(endMs / 1000);
+        const res = await apiRequest<{ traces?: TempoSearchTrace[] }>('/api/v1/obs/traces/search', {
+          method: 'POST',
+          body: {
+            connection_id: connId,
+            q,
+            limit,
+            start: String(start),
+            end: String(end),
+            min_duration: minDuration,
+            max_duration: maxDuration,
+          },
+        });
+        if (q) history.record(q);
+        setTraces(res.traces ?? []);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'Tempo trace search failed');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [connId, query, timeWindow, limit, minDuration, maxDuration, openTrace],
+  );
+
   useEffect(() => {
     if (connId) void searchTraces();
-  }, [connId, rangeMins, limit, minDuration]);
+  }, [connId, timeWindow, limit, minDuration, maxDuration]);
 
   // Auto-open trace when navigated from Logs Explorer (?traceId=...)
   useEffect(() => {
@@ -577,8 +669,67 @@ export function TracingPage() {
     const totalUs = Math.max(1, (maxNs - minNs) / 1000);
     const services = Array.from(new Set(traceSpans.map((s) => s.service)));
     const svcColor = new Map(services.map((s, i) => [s, SERVICE_COLORS[i % SERVICE_COLORS.length]]));
-    return { minNs, maxNs, totalUs, services, svcColor };
+    const svcSelfUs = new Map<string, number>();
+    let sumSelfUs = 0;
+    for (const sp of traceSpans) {
+      svcSelfUs.set(sp.service, (svcSelfUs.get(sp.service) ?? 0) + sp.selfDurationUs);
+      sumSelfUs += sp.selfDurationUs;
+    }
+    const svcShare = services.map((svc) => ({
+      service: svc,
+      color: svcColor.get(svc) || '#5794F2',
+      pct: sumSelfUs > 0 ? Math.round(((svcSelfUs.get(svc) ?? 0) / sumSelfUs) * 100) : 0,
+      us: svcSelfUs.get(svc) ?? 0,
+    }));
+    const criticalIds = computeCriticalPathIds(traceSpans);
+    return { minNs, maxNs, totalUs, services, svcColor, svcShare, criticalIds };
   }, [traceSpans]);
+
+  const visibleSpans = useMemo(() => {
+    const out: ParsedSpan[] = [];
+    let hiddenDepth: number | null = null;
+    for (const sp of traceSpans) {
+      if (hiddenDepth !== null) {
+        if (sp.depth > hiddenDepth) continue;
+        hiddenDepth = null;
+      }
+      out.push(sp);
+      if (foldedSpans[sp.spanId]) {
+        hiddenDepth = sp.depth;
+      }
+    }
+    return out;
+  }, [traceSpans, foldedSpans]);
+
+  const scatterPoints = useMemo(() => {
+    const valid = traces
+      .map((tr) => ({
+        trace: tr,
+        startMs: tr.startTimeUnixNano ? Number(BigInt(tr.startTimeUnixNano) / 1_000_000n) : 0,
+        dur: tr.durationMs ?? 0,
+      }))
+      .filter((p) => p.startMs > 0);
+    if (valid.length === 0) return null;
+    const minT = Math.min(...valid.map((p) => p.startMs));
+    const maxT = Math.max(...valid.map((p) => p.startMs));
+    const maxD = Math.max(1, ...valid.map((p) => p.dur));
+    return {
+      points: valid,
+      minT,
+      maxT: maxT > minT ? maxT : minT + 1000,
+      maxD,
+    };
+  }, [traces]);
+
+  const filterByAttr = (scope: 'span' | 'resource', key: string, val: string) => {
+    const nextQ =
+      provider === 'jaeger'
+        ? `${key}=${val}`
+        : `{ ${scope}.${key}="${val.replace(/"/g, '\\"')}" }`;
+    setActiveTraceId(null);
+    setQuery(nextQ);
+    void searchTraces(nextQ);
+  };
 
   const handleSelectConn = (nextId: string) => {
     const nextConn = conns.find((c) => c.id === nextId);
@@ -596,7 +747,7 @@ export function TracingPage() {
         subtitle={t('pages.tracing.subtitle')}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Select className="w-48" value={connId} onChange={(e) => handleSelectConn(e.target.value)}>
+            <Select className="w-44" value={connId} onChange={(e) => handleSelectConn(e.target.value)}>
               <option value="">Select Tracing Source…</option>
               {conns.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -604,18 +755,36 @@ export function TracingPage() {
                 </option>
               ))}
             </Select>
-            <Select className="w-32" value={minDuration} onChange={(e) => setMinDuration(e.target.value)}>
+            <Select className="w-28" value={minDuration} onChange={(e) => setMinDuration(e.target.value)}>
               <option value="">Min: Any</option>
               <option value="5ms">Min: 5ms</option>
               <option value="10ms">Min: 10ms</option>
               <option value="25ms">Min: 25ms</option>
               <option value="100ms">Min: 100ms</option>
+              <option value="500ms">Min: 500ms</option>
             </Select>
-            <Select className="w-28" value={String(limit)} onChange={(e) => setLimit(Number(e.target.value))}>
+            <Select className="w-28" value={maxDuration} onChange={(e) => setMaxDuration(e.target.value)}>
+              <option value="">Max: Any</option>
+              <option value="50ms">Max: 50ms</option>
+              <option value="200ms">Max: 200ms</option>
+              <option value="1s">Max: 1s</option>
+              <option value="5s">Max: 5s</option>
+            </Select>
+            <Select className="w-26" value={String(limit)} onChange={(e) => setLimit(Number(e.target.value))}>
               <option value="20">Limit 20</option>
               <option value="50">Limit 50</option>
               <option value="100">Limit 100</option>
             </Select>
+            <QueryHistoryPopover
+              entries={history.entries}
+              onSelect={(q) => {
+                setQuery(q);
+                void searchTraces(q);
+              }}
+              onToggleStar={history.toggleStar}
+              onRemove={history.remove}
+              onClear={history.clearUnstarred}
+            />
             <Button variant="primary" onClick={() => void searchTraces()} disabled={loading}>
               <Search className="w-3.5 h-3.5" /> {loading ? 'Searching…' : 'Search Traces'}
             </Button>
@@ -686,8 +855,8 @@ export function TracingPage() {
                 }}
                 placeholder={
                   provider === 'jaeger'
-                    ? 'service=velda-edge operation=upstream.proxy'
-                    : '{ resource.service.name="velda-edge" }'
+                    ? 'service=velda-edge operation=upstream.proxy or paste Trace ID'
+                    : '{ resource.service.name="velda-edge" } or paste 32-char Trace ID'
                 }
               />
 
@@ -717,22 +886,11 @@ export function TracingPage() {
             </div>
           </div>
 
-          <div className="inline-flex items-center rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#111217] p-0.5">
-            {RANGES.map((r) => (
-              <button
-                key={r.mins}
-                type="button"
-                onClick={() => setRangeMins(r.mins)}
-                className={`px-2 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
-                  rangeMins === r.mins
-                    ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-[#8E95A5] dark:hover:text-[#F0F2F5]'
-                }`}
-              >
-                {r.label}
-              </button>
-            ))}
-          </div>
+          <TimeRangePicker
+            value={timeWindow}
+            onChange={setTimeWindow}
+            quickRanges={[15, 60, 360, 1440]}
+          />
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100 dark:border-[#242830]">
@@ -761,16 +919,124 @@ export function TracingPage() {
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <StatCard label="Traces Matched" value={traces.length} sub={`last ${rangeMins}m`} tone="blue" />
+        <StatCard label="Traces Matched" value={traces.length} sub={`last ${timeWindow.rangeMins}m`} tone="blue" />
         <StatCard label="Avg Duration" value={`${stats.avg.toFixed(1)}ms`} sub="mean latency" tone="green" />
         <StatCard label="P95 Duration" value={`${stats.p95.toFixed(1)}ms`} sub="95th percentile" tone="amber" />
         <StatCard label="Max Duration" value={`${stats.max}ms`} sub="slowest trace" tone="red" />
       </div>
 
+      {/* Interactive Latency Scatter Plot */}
+      {scatterPoints && scatterPoints.points.length > 0 && (
+        <Panel
+          title="Latency Distribution (Scatter)"
+          subtitle="Click any dot to inspect its full OTLP span waterfall"
+          actions={
+            hoverTrace ? (
+              <span className="mono text-[11px] text-slate-500 dark:text-[#9DA5B4]">
+                {hoverTrace.rootServiceName ?? 'svc'} · {hoverTrace.rootTraceName ?? hoverTrace.traceID.slice(0, 12)} ·{' '}
+                <strong className="text-[#24292E] dark:text-[#F0F2F5]">{hoverTrace.durationMs ?? 0}ms</strong>
+              </span>
+            ) : (
+              <span className="text-[11px] text-slate-400 dark:text-[#6E7687]">
+                Hover or click outlier dots
+              </span>
+            )
+          }
+        >
+          <div className="w-full overflow-hidden rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/70 dark:bg-[#111217]">
+            <svg viewBox="0 0 900 132" className="block w-full h-32 select-none">
+              {[0, 0.5, 1].map((f) => {
+                const y = 14 + (1 - f) * 92;
+                return (
+                  <g key={f}>
+                    <line
+                      x1={52}
+                      x2={884}
+                      y1={y}
+                      y2={y}
+                      stroke="currentColor"
+                      strokeOpacity={f === 0 ? 0.14 : 0.08}
+                      strokeDasharray={f === 0 ? undefined : '3 3'}
+                    />
+                    <text
+                      x={46}
+                      y={y + 3}
+                      textAnchor="end"
+                      className="fill-slate-400 dark:fill-[#6E7687] text-[10px] mono"
+                    >
+                      {Math.round(scatterPoints.maxD * f)}ms
+                    </text>
+                  </g>
+                );
+              })}
+              {scatterPoints.points.map((pt) => {
+                const x =
+                  52 +
+                  ((pt.startMs - scatterPoints.minT) / (scatterPoints.maxT - scatterPoints.minT)) *
+                    832;
+                const y = 14 + (1 - pt.dur / scatterPoints.maxD) * 92;
+                const fill =
+                  pt.dur >= stats.p95 && stats.p95 > 0
+                    ? '#F2495C'
+                    : pt.dur >= stats.avg
+                      ? '#FF9830'
+                      : '#73BF69';
+                const isHover = hoverTrace?.traceID === pt.trace.traceID;
+                return (
+                  <circle
+                    key={pt.trace.traceID}
+                    cx={x}
+                    cy={y}
+                    r={isHover ? 6 : 4}
+                    fill={fill}
+                    fillOpacity={isHover ? 1 : 0.8}
+                    stroke={isHover ? '#FFFFFF' : 'none'}
+                    strokeWidth={1.5}
+                    className="cursor-pointer transition-all"
+                    onMouseEnter={() => setHoverTrace(pt.trace)}
+                    onMouseLeave={() => setHoverTrace(null)}
+                    onClick={() => void openTrace(pt.trace.traceID)}
+                  />
+                );
+              })}
+              <text x={52} y={124} className="fill-slate-400 dark:fill-[#6E7687] text-[10px] mono">
+                {new Date(scatterPoints.minT).toLocaleTimeString([], { hour12: false })}
+              </text>
+              <text
+                x={884}
+                y={124}
+                textAnchor="end"
+                className="fill-slate-400 dark:fill-[#6E7687] text-[10px] mono"
+              >
+                {new Date(scatterPoints.maxT).toLocaleTimeString([], { hour12: false })}
+              </text>
+            </svg>
+          </div>
+        </Panel>
+      )}
+
       {/* Traces Table */}
       <Panel
         title="Trace Results"
         subtitle="Click any trace row to inspect its full OTLP span waterfall and attributes"
+        actions={
+          traces.length > 0 && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                downloadTextFile(
+                  `velda-traces-${Date.now()}.json`,
+                  JSON.stringify(traces, null, 2),
+                  'application/json;charset=utf-8',
+                );
+                toast.success('Exported trace list JSON');
+              }}
+            >
+              <Download className="w-3 h-3" /> Export JSON
+            </Button>
+          )
+        }
       >
         {traces.length === 0 ? (
           <EmptyState
@@ -872,6 +1138,22 @@ export function TracingPage() {
                 >
                   <Copy className="w-3.5 h-3.5" /> Copy Trace ID
                 </Button>
+                {rawTracePayload !== null && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      downloadTextFile(
+                        `trace-${activeTraceId.slice(0, 12)}.json`,
+                        JSON.stringify(rawTracePayload, null, 2),
+                        'application/json;charset=utf-8',
+                      );
+                      toast.success('Exported OTLP trace JSON');
+                    }}
+                  >
+                    <Download className="w-3.5 h-3.5" /> Export OTLP JSON
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant="primary"
@@ -900,32 +1182,58 @@ export function TracingPage() {
           />
         ) : (
           <div className="space-y-4">
-            {/* Service Legend + Span Search */}
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex flex-wrap items-center gap-2">
-                {waterfallMeta.services.map((svc) => (
-                  <span
-                    key={svc}
-                    className="inline-flex items-center gap-1.5 rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] px-2 py-0.5 mono text-[11px]"
-                  >
-                    <span
-                      className="w-2.5 h-2.5 rounded-xs"
-                      style={{ backgroundColor: waterfallMeta.svcColor.get(svc) }}
-                    />
-                    {svc}
-                  </span>
-                ))}
+            {/* Service Time Breakdown Bar */}
+            {waterfallMeta.svcShare.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="flex h-2 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-[#22252B]">
+                  {waterfallMeta.svcShare.map((s) =>
+                    s.pct > 0 ? (
+                      <div
+                        key={s.service}
+                        style={{ width: `${s.pct}%`, backgroundColor: s.color }}
+                        title={`${s.service}: ${formatDurationUs(s.us)} (${s.pct}%)`}
+                      />
+                    ) : null,
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {waterfallMeta.svcShare.map((s) => (
+                      <span
+                        key={s.service}
+                        className="inline-flex items-center gap-1.5 rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] px-2 py-0.5 mono text-[11px]"
+                      >
+                        <span
+                          className="w-2.5 h-2.5 rounded-xs"
+                          style={{ backgroundColor: s.color }}
+                        />
+                        <span>{s.service}</span>
+                        <span className="text-slate-400 dark:text-[#6E7687]">{s.pct}%</span>
+                      </span>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant={showCriticalPath ? 'amber' : 'secondary'}
+                      onClick={() => setShowCriticalPath((v) => !v)}
+                      title="Highlight blocking critical path spans"
+                    >
+                      <Flame className="w-3.5 h-3.5" /> Critical Path
+                    </Button>
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <Input
+                        className="w-52 pl-8 py-1 text-xs"
+                        placeholder="Find span or attribute…"
+                        value={spanSearch}
+                        onChange={(e) => setSpanSearch(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <Input
-                  className="w-56 pl-8 py-1 text-xs"
-                  placeholder="Find span or attribute…"
-                  value={spanSearch}
-                  onChange={(e) => setSpanSearch(e.target.value)}
-                />
-              </div>
-            </div>
+            )}
 
             {/* Gantt Waterfall */}
             <div className="rounded-md border border-[#DCE1E7] dark:border-[#2C3235] overflow-hidden">
@@ -942,8 +1250,10 @@ export function TracingPage() {
               </div>
 
               <div className="divide-y divide-slate-200/70 dark:divide-[#242830] bg-white dark:bg-[#111217]">
-                {traceSpans.map((sp) => {
+                {visibleSpans.map((sp) => {
                   const isSelected = selectedSpanId === sp.spanId;
+                  const isFolded = Boolean(foldedSpans[sp.spanId]);
+                  const isCritical = waterfallMeta.criticalIds.has(sp.spanId);
                   const needle = spanSearch.trim().toLowerCase();
                   const isMatch =
                     needle !== '' &&
@@ -952,14 +1262,15 @@ export function TracingPage() {
                       Object.entries(sp.attributes).some(
                         ([k, v]) => k.toLowerCase().includes(needle) || v.toLowerCase().includes(needle),
                       ));
-                  const dimmed = needle !== '' && !isMatch;
+                  const dimmed =
+                    (needle !== '' && !isMatch) || (showCriticalPath && !isCritical);
                   const offsetUs = (sp.startNs - waterfallMeta.minNs) / 1000;
                   const leftPct = Math.max(0, Math.min(99, (offsetUs / waterfallMeta.totalUs) * 100));
                   const widthPct = Math.max(1.2, Math.min(100 - leftPct, (sp.durationUs / waterfallMeta.totalUs) * 100));
                   const color = sp.isError ? '#F2495C' : waterfallMeta.svcColor.get(sp.service) || '#5794F2';
 
                   return (
-                    <div key={sp.spanId} className={dimmed ? 'opacity-35' : ''}>
+                    <div key={sp.spanId} className={dimmed ? 'opacity-30' : ''}>
                       <div
                         onClick={() => setSelectedSpanId(isSelected ? null : sp.spanId)}
                         className={`grid grid-cols-[minmax(220px,38%)_1fr] items-center px-3 py-2 cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-[#1B1F27] ${
@@ -974,22 +1285,40 @@ export function TracingPage() {
                           className="flex items-center gap-1.5 min-w-0 pr-3"
                           style={{ paddingLeft: `${sp.depth * 16}px` }}
                         >
-                          <span className="text-slate-400 shrink-0">
-                            {isSelected ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                          </span>
+                          {sp.childCount > 0 ? (
+                            <button
+                              type="button"
+                              title={isFolded ? 'Expand child spans' : 'Collapse child spans'}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setFoldedSpans((prev) => ({ ...prev, [sp.spanId]: !prev[sp.spanId] }));
+                              }}
+                              className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-[#2C3235] text-slate-400 shrink-0 cursor-pointer"
+                            >
+                              {isFolded ? (
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              ) : (
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          ) : (
+                            <span className="w-4 shrink-0" />
+                          )}
                           <span className="w-1.5 h-4 rounded-full shrink-0" style={{ backgroundColor: color }} />
                           <div className="min-w-0">
-                            <div className="text-[12px] font-medium text-[#24292E] dark:text-[#F0F2F5] truncate mono">
-                              {sp.name}
+                            <div className="flex items-center gap-1.5 text-[12px] font-medium text-[#24292E] dark:text-[#F0F2F5] truncate mono">
+                              <span className="truncate">{sp.name}</span>
+                              {isFolded && (
+                                <Badge tone="neutral">+{sp.childCount}</Badge>
+                              )}
                             </div>
                             <div className="text-[10.5px] text-slate-500 dark:text-[#8E95A5] truncate">
-                              {sp.service} · {sp.kind}
+                              {sp.service} · {sp.kind} · self {formatDurationUs(sp.selfDurationUs)}
                             </div>
                           </div>
                         </div>
 
                         <div className="relative h-6 flex items-center">
-                          {/* Faint quarter gridlines */}
                           {[25, 50, 75].map((p) => (
                             <span
                               key={p}
@@ -999,7 +1328,11 @@ export function TracingPage() {
                           ))}
                           <div
                             style={{ left: `${leftPct}%`, width: `${widthPct}%`, backgroundColor: color }}
-                            className="absolute h-3.5 rounded-[3px] shadow-xs"
+                            className={`absolute h-3.5 rounded-[3px] shadow-xs ${
+                              showCriticalPath && isCritical
+                                ? 'ring-2 ring-amber-400 dark:ring-amber-300'
+                                : ''
+                            }`}
                           />
                           <span
                             style={{
@@ -1028,7 +1361,10 @@ export function TracingPage() {
                               offset=<strong className="text-[#24292E] dark:text-[#F0F2F5]">+{formatDurationUs(offsetUs)}</strong>
                             </span>
                             <span>
-                              duration=<strong className="text-[#24292E] dark:text-[#F0F2F5]">{formatDurationUs(sp.durationUs)}</strong>
+                              total=<strong className="text-[#24292E] dark:text-[#F0F2F5]">{formatDurationUs(sp.durationUs)}</strong>
+                            </span>
+                            <span>
+                              self=<strong className="text-[#3871DC] dark:text-[#73A7FF]">{formatDurationUs(sp.selfDurationUs)}</strong>
                             </span>
                             {sp.scope && (
                               <span>
@@ -1046,9 +1382,19 @@ export function TracingPage() {
                                 <div className="text-[11px] text-slate-400">No attributes</div>
                               ) : (
                                 Object.entries(sp.attributes).map(([k, v]) => (
-                                  <div key={k} className="flex justify-between gap-2 mono text-[11px]">
-                                    <span className="text-slate-500 dark:text-[#8E95A5]">{k}</span>
-                                    <span className="text-[#24292E] dark:text-[#F0F2F5] truncate">{v}</span>
+                                  <div key={k} className="flex items-center justify-between gap-2 mono text-[11px]">
+                                    <span className="text-slate-500 dark:text-[#8E95A5] shrink-0">{k}</span>
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <span className="text-[#24292E] dark:text-[#F0F2F5] truncate" title={v}>{v}</span>
+                                      <button
+                                        type="button"
+                                        title={`Search traces with span.${k}="${v}"`}
+                                        onClick={() => filterByAttr('span', k, v)}
+                                        className="text-slate-400 hover:text-[var(--velda-accent)] dark:hover:text-[var(--velda-accent-dark)] cursor-pointer shrink-0"
+                                      >
+                                        <PlusCircle className="w-3 h-3" />
+                                      </button>
+                                    </div>
                                   </div>
                                 ))
                               )}
@@ -1059,9 +1405,19 @@ export function TracingPage() {
                                 Resource Tags
                               </div>
                               {Object.entries(sp.resourceAttrs).map(([k, v]) => (
-                                <div key={k} className="flex justify-between gap-2 mono text-[11px]">
-                                  <span className="text-slate-500 dark:text-[#8E95A5]">{k}</span>
-                                  <span className="text-[#24292E] dark:text-[#F0F2F5] truncate">{v}</span>
+                                <div key={k} className="flex items-center justify-between gap-2 mono text-[11px]">
+                                  <span className="text-slate-500 dark:text-[#8E95A5] shrink-0">{k}</span>
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <span className="text-[#24292E] dark:text-[#F0F2F5] truncate" title={v}>{v}</span>
+                                    <button
+                                      type="button"
+                                      title={`Search traces with resource.${k}="${v}"`}
+                                      onClick={() => filterByAttr('resource', k, v)}
+                                      className="text-slate-400 hover:text-[var(--velda-accent)] dark:hover:text-[var(--velda-accent-dark)] cursor-pointer shrink-0"
+                                    >
+                                      <PlusCircle className="w-3 h-3" />
+                                    </button>
+                                  </div>
                                 </div>
                               ))}
                             </div>

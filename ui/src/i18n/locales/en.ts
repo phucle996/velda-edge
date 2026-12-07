@@ -2,7 +2,7 @@ const en = {
   nav: {
     group: {
       home: 'Home',
-      mesh: 'Gateway Mesh (Draft)',
+      mesh: 'Gateway Mesh',
       obs: 'Observability',
       admin: 'Administration',
       me: 'Me',
@@ -20,7 +20,7 @@ const en = {
     connections: 'Connections',
     changes: 'Change Requests',
     releases: 'Releases',
-    configOps: 'Declarative Config',
+    configOps: 'Import / Export',
     audit: 'Audit Logs',
     access: 'Users & Access',
     account: 'My Account',
@@ -177,7 +177,7 @@ const en = {
       subtitle: 'Immutable compiled snapshots distributed statelessly over the dedicated Sync port (zstd / gzip)',
     },
     configOps: {
-      title: 'Declarative Config (Export / Import)',
+      title: 'Import / Export',
       subtitle: 'Selective multi-section JSON backup & restore into Working Draft (never auto-publishes)',
     },
     audit: {

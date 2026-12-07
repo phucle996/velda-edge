@@ -1,108 +1,191 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
-import { Code2, Plus, Pencil, Sliders, Trash2 } from 'lucide-react';
+import {
+  ArrowRight,
+  Clock,
+  Copy,
+  CornerDownRight,
+  Layers,
+  List,
+  Pencil,
+  Plus,
+  Puzzle,
+  Radio,
+  Route as RouteIcon,
+  Search,
+  Server,
+  Trash2,
+} from 'lucide-react';
 import { apiRequest, formatRelativeTime } from '../../api/client';
-import type { Listener, ListResponse, Plugin, Route, Upstream } from '../../api/types';
+import type { Listener, ListResponse, Route, Upstream } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import {
   Badge,
   Button,
-  CommitButton,
   ConfirmDialog,
-  Drawer,
   EmptyState,
-  Field,
   Input,
   PageHeader,
   Panel,
   Select,
-  Switch,
-  TabBar,
   Table,
   sortRows,
   type SortState,
 } from '../../components/ui';
+import {
+  formatDurationMs,
+  getAttachedPlugins,
+  getIdleTimeoutMs,
+  protocolLabel,
+  protocolTone,
+  resolveRouteProtocol,
+  type RouteProtocol,
+} from './schema';
 
-function num(raw: unknown, fallback: number): number {
-  const n = typeof raw === 'number' ? raw : Number(raw);
-  return Number.isFinite(n) && n > 0 ? n : fallback;
-}
+type ProtocolFilter = 'all' | RouteProtocol | 'disabled';
+type ViewMode = 'table' | 'grouped';
 
-function SectionCard({
-  title,
-  badge,
-  description,
-  children,
-}: {
-  title: string;
-  badge?: string;
-  description?: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/60 dark:bg-[#111217]/60 p-3.5 space-y-3">
-      <div className="flex items-start justify-between gap-2 border-b border-[#DCE1E7]/70 dark:border-[#2C3235] pb-2">
-        <div>
-          <h3 className="text-[12.5px] font-semibold text-[#24292E] dark:text-[#F0F2F5]">{title}</h3>
-          {description && (
-            <p className="text-[11px] text-slate-500 dark:text-[#8E95A5] mt-0.5">{description}</p>
-          )}
-        </div>
-        {badge && <Badge tone="amber">{badge}</Badge>}
+function MatchRuleBadges({ route, proto }: { route: Route; proto: RouteProtocol }) {
+  if (proto === 'tcp' || proto === 'udp') {
+    const affType =
+      typeof (route.session_affinity as { type?: unknown } | null)?.type === 'string'
+        ? String((route.session_affinity as { type?: string }).type)
+        : null;
+    return (
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Badge tone={protocolTone(proto)} className="mono">
+          DIRECT {proto.toUpperCase()}
+        </Badge>
+        {proto === 'udp' && affType && (
+          <span className="text-[11px] mono text-slate-500 dark:text-[#8E95A5]">
+            affinity:{affType}
+          </span>
+        )}
       </div>
-      {children}
+    );
+  }
+
+  const parts: { tag: string; value: string; cls: string }[] = [];
+  if (route.match?.host) {
+    parts.push({
+      tag: proto === 'grpc' ? 'AUTH' : 'HOST',
+      value: route.match.host,
+      cls: 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-[#B877D9]/12 dark:text-[#CA95E5] dark:border-[#B877D9]/30',
+    });
+  }
+  if (route.match?.path) {
+    parts.push({
+      tag: proto === 'grpc' ? 'METHOD' : 'EXACT',
+      value: route.match.path,
+      cls: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-[#73BF69]/12 dark:text-[#73BF69] dark:border-[#73BF69]/30',
+    });
+  }
+  if (route.match?.path_prefix) {
+    parts.push({
+      tag: proto === 'grpc' ? 'SERVICE' : 'PREFIX',
+      value: route.match.path_prefix,
+      cls:
+        proto === 'grpc'
+          ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-[#73BF69]/12 dark:text-[#73BF69] dark:border-[#73BF69]/30'
+          : 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-[#5794F2]/12 dark:text-[#73A7FF] dark:border-[#5794F2]/30',
+    });
+  }
+
+  if (parts.length === 0) {
+    return <span className="text-xs text-slate-400">—</span>;
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {parts.map((p) => (
+        <span
+          key={`${p.tag}:${p.value}`}
+          className="inline-flex items-center rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#14171D] overflow-hidden max-w-full"
+        >
+          <span
+            className={`px-1.5 py-0.5 text-[9.5px] font-semibold tracking-wider border-r ${p.cls}`}
+          >
+            {p.tag}
+          </span>
+          <span className="px-2 py-0.5 mono text-[11.5px] text-[#24292E] dark:text-[#E6E9F0] truncate max-w-[260px]">
+            {p.value}
+          </span>
+        </span>
+      ))}
     </div>
   );
+}
+
+function PluginSummaryCell({ route, proto }: { route: Route; proto: RouteProtocol }) {
+  if (proto === 'tcp' || proto === 'udp') {
+    return <span className="text-xs text-slate-400 dark:text-[#6E7687]">—</span>;
+  }
+  const { preRoute, preUpstream, postResponse, all } = getAttachedPlugins(route);
+  if (all.length === 0) {
+    return <span className="text-xs text-slate-400 dark:text-[#6E7687]">None</span>;
+  }
+
+  const tooltip = [
+    preRoute.length ? `pre_route: ${preRoute.join(', ')}` : '',
+    preUpstream.length ? `pre_upstream: ${preUpstream.join(', ')}` : '',
+    postResponse.length ? `post_response: ${postResponse.join(', ')}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  return (
+    <div className="flex items-center gap-1 flex-wrap" title={tooltip}>
+      <Badge tone="amber" className="mono max-w-[180px]">
+        <Puzzle className="w-3 h-3 shrink-0" />
+        <span className="truncate">{all[0]}</span>
+      </Badge>
+      {all.length > 1 && (
+        <Badge tone="neutral" className="mono shrink-0">
+          +{all.length - 1}
+        </Badge>
+      )}
+    </div>
+  );
+}
+
+function routePrecedenceKey(r: Route): string {
+  if (r.kind === 'l4') return `2:${r.match?.protocol ?? ''}:${r.id}`;
+  if (r.match?.path) return `0:${r.match.host ?? ''}:${r.match.path}`;
+  const pref = r.match?.path_prefix ?? '';
+  const invLen = String(9999 - pref.length).padStart(4, '0');
+  return `1:${r.match?.host ?? ''}:${invLen}:${pref}`;
 }
 
 export function RoutesPage() {
   const { can } = useAuth();
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const canWrite = can('routes:write');
-  const canCommit = can('changes:commit');
+
   const [items, setItems] = useState<Route[]>([]);
-  const [search, setSearch] = useState('');
-  const [sort, setSort] = useState<SortState | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<Route | null>(null);
   const [listeners, setListeners] = useState<Listener[]>([]);
   const [upstreams, setUpstreams] = useState<Upstream[]>([]);
-  const [plugins, setPlugins] = useState<Plugin[]>([]);
 
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [drawerTab, setDrawerTab] = useState<'form' | 'preview'>('form');
-  const [editing, setEditing] = useState<Route | null>(null);
-  const [saving, setSaving] = useState(false);
-
-  const [id, setId] = useState('');
-  const [kind, setKind] = useState<'l7' | 'l4'>('l7');
-  const [listenerId, setListenerId] = useState('');
-  const [upstreamId, setUpstreamId] = useState('');
-  const [host, setHost] = useState('');
-  const [path, setPath] = useState('');
-  const [pathPrefix, setPathPrefix] = useState('/');
-  const [l4Proto, setL4Proto] = useState<'tcp' | 'udp'>('tcp');
-  const [preRoute, setPreRoute] = useState<string[]>([]);
-  const [preUpstream, setPreUpstream] = useState<string[]>([]);
-  const [postResponse, setPostResponse] = useState<string[]>([]);
-  const [downstreamIdleMs, setDownstreamIdleMs] = useState(60_000);
-  const [affinityType, setAffinityType] = useState<'client_ip' | 'token'>('client_ip');
-  const [affinityOffset, setAffinityOffset] = useState(0);
-  const [affinityLen, setAffinityLen] = useState(8);
-  const [enabled, setEnabled] = useState(true);
+  const [protocolFilter, setProtocolFilter] = useState<ProtocolFilter>('all');
+  const [listenerFilter, setListenerFilter] = useState('all');
+  const [upstreamFilter, setUpstreamFilter] = useState('all');
+  const [search, setSearch] = useState('');
+  const [viewMode, setViewMode] = useState<ViewMode>('table');
+  const [sort, setSort] = useState<SortState | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Route | null>(null);
 
   const load = async () => {
     try {
-      const [rRes, lRes, uRes, pRes] = await Promise.all([
+      const [rRes, lRes, uRes] = await Promise.all([
         apiRequest<ListResponse<Route>>('/api/v1/routes?limit=500'),
         apiRequest<ListResponse<Listener>>('/api/v1/listeners?limit=500'),
         apiRequest<ListResponse<Upstream>>('/api/v1/upstreams?limit=500'),
-        apiRequest<ListResponse<Plugin>>('/api/v1/plugins?limit=500'),
       ]);
-      setItems(rRes.items);
-      setListeners(lRes.items);
-      setUpstreams(uRes.items);
-      setPlugins(pRes.items);
+      setItems(rRes.items ?? []);
+      setListeners(lRes.items ?? []);
+      setUpstreams(uRes.items ?? []);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load routes');
     }
@@ -112,148 +195,50 @@ export function RoutesPage() {
     void load();
   }, []);
 
-  const openCreate = () => {
-    setEditing(null);
-    setDrawerTab('form');
-    setId('');
-    setKind('l7');
-    setListenerId(listeners[0]?.id ?? '');
-    setUpstreamId(upstreams[0]?.id ?? '');
-    setHost('');
-    setPath('');
-    setPathPrefix('/');
-    setL4Proto('tcp');
-    setPreRoute([]);
-    setPreUpstream([]);
-    setPostResponse([]);
-    setDownstreamIdleMs(60_000);
-    setAffinityType('client_ip');
-    setAffinityOffset(0);
-    setAffinityLen(8);
-    setEnabled(true);
-    setDrawerOpen(true);
+  const listenerMap = useMemo(() => {
+    const map = new Map<string, Listener>();
+    for (const l of listeners) map.set(l.id, l);
+    return map;
+  }, [listeners]);
+
+  const upstreamMap = useMemo(() => {
+    const map = new Map<string, Upstream>();
+    for (const u of upstreams) map.set(u.id, u);
+    return map;
+  }, [upstreams]);
+
+  const counts = useMemo(() => {
+    const c = { total: items.length, http: 0, grpc: 0, tcp: 0, udp: 0, disabled: 0 };
+    for (const r of items) {
+      const p = resolveRouteProtocol(r, listenerMap.get(r.listener_id));
+      c[p] += 1;
+      if (!r.enabled) c.disabled += 1;
+    }
+    return c;
+  }, [items, listenerMap]);
+
+  const openCreate = (presetListenerId?: string) => {
+    if (presetListenerId) {
+      navigate(`/routes/new?listener=${encodeURIComponent(presetListenerId)}`);
+    } else {
+      navigate('/routes/new');
+    }
   };
 
   const openEdit = (item: Route) => {
-    setEditing(item);
-    setDrawerTab('form');
-    setId(item.id);
-    setKind(item.kind);
-    setListenerId(item.listener_id);
-    setUpstreamId(item.upstream_id);
-    setHost(item.match?.host ?? '');
-    setPath(item.match?.path ?? '');
-    setPathPrefix(item.match?.path_prefix ?? '');
-    setL4Proto(item.match?.protocol === 'udp' ? 'udp' : 'tcp');
-    setPreRoute(item.plugins?.pre_route ?? []);
-    setPreUpstream(item.plugins?.pre_upstream ?? []);
-    setPostResponse(item.plugins?.post_response ?? []);
-
-    const to = (item.timeouts ?? {}) as Record<string, unknown>;
-    setDownstreamIdleMs(num(to.downstream_idle_ms, 60_000));
-
-    const aff = (item.session_affinity ?? {}) as Record<string, unknown>;
-    setAffinityType(aff.type === 'token' ? 'token' : 'client_ip');
-    setAffinityOffset(typeof aff.offset === 'number' && aff.offset >= 0 ? aff.offset : 0);
-    setAffinityLen(num(aff.len, 8));
-
-    setEnabled(item.enabled);
-    setDrawerOpen(true);
+    navigate(`/routes/${encodeURIComponent(item.id)}`);
   };
 
-  const toggleItem = (list: string[], setList: (v: string[]) => void, val: string) => {
-    setList(list.includes(val) ? list.filter((x) => x !== val) : [...list, val]);
-  };
-
-  const payload = useMemo(() => {
-    const match =
-      kind === 'l7'
-        ? {
-            ...(host.trim() ? { host: host.trim() } : {}),
-            ...(path.trim() ? { path: path.trim() } : {}),
-            ...(pathPrefix.trim() ? { path_prefix: pathPrefix.trim() } : {}),
-          }
-        : { protocol: l4Proto };
-
-    return {
-      id: id.trim(),
-      kind,
-      listener_id: listenerId,
-      upstream_id: upstreamId,
-      match,
-      timeouts: {
-        downstream_idle_ms: downstreamIdleMs,
-      },
-      session_affinity:
-        kind === 'l4' && l4Proto === 'udp'
-          ? {
-              type: affinityType,
-              offset: affinityType === 'token' ? affinityOffset : 0,
-              len: affinityType === 'token' ? affinityLen : 8,
-            }
-          : null,
-      plugins:
-        kind === 'l7'
-          ? { pre_route: preRoute, pre_upstream: preUpstream, post_response: postResponse }
-          : {},
-      enabled,
-    };
-  }, [
-    id,
-    kind,
-    listenerId,
-    upstreamId,
-    host,
-    path,
-    pathPrefix,
-    l4Proto,
-    downstreamIdleMs,
-    affinityType,
-    affinityOffset,
-    affinityLen,
-    preRoute,
-    preUpstream,
-    postResponse,
-    enabled,
-  ]);
-
-  const save = async (message: string) => {
-    setSaving(true);
-    try {
-      const targetId = editing ? editing.id : payload.id || 'route';
-      if (editing) {
-        await apiRequest(`/api/v1/routes/${encodeURIComponent(editing.id)}`, {
-          method: 'PUT',
-          body: payload,
-          etag: `"${editing.version}"`,
-        });
-      } else {
-        await apiRequest('/api/v1/routes', { method: 'POST', body: payload });
-      }
-      if (canCommit) {
-        const msg = message.trim() || `routes: ${editing ? 'update' : 'add'} ${targetId}`;
-        await apiRequest('/api/v1/changes/commits', {
-          method: 'POST',
-          body: { message: msg, mode: 'merge', payload: { routes: [payload] } },
-        });
-        toast.success(`Committed route ${targetId} ("${msg}")`);
-      } else {
-        toast.success(`${editing ? 'Updated' : 'Created'} draft route ${targetId}`);
-      }
-      setDrawerOpen(false);
-      window.dispatchEvent(new Event('velda:draft-changed'));
-      await load();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to commit route');
-    } finally {
-      setSaving(false);
-    }
+  const openDuplicate = (item: Route) => {
+    navigate(`/routes/new?duplicate=${encodeURIComponent(item.id)}`);
   };
 
   const confirmRemove = async () => {
     if (!deleteTarget) return;
     try {
-      await apiRequest(`/api/v1/routes/${encodeURIComponent(deleteTarget.id)}`, { method: 'DELETE' });
+      await apiRequest(`/api/v1/routes/${encodeURIComponent(deleteTarget.id)}`, {
+        method: 'DELETE',
+      });
       toast.success(`Deleted ${deleteTarget.id}`);
       setDeleteTarget(null);
       window.dispatchEvent(new Event('velda:draft-changed'));
@@ -265,32 +250,68 @@ export function RoutesPage() {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const list = items.filter(
-      (i) =>
-        !q ||
+    const list = items.filter((i) => {
+      const proto = resolveRouteProtocol(i, listenerMap.get(i.listener_id));
+      if (protocolFilter === 'disabled' && i.enabled) return false;
+      if (
+        protocolFilter !== 'all' &&
+        protocolFilter !== 'disabled' &&
+        proto !== protocolFilter
+      ) {
+        return false;
+      }
+      if (listenerFilter !== 'all' && i.listener_id !== listenerFilter) return false;
+      if (upstreamFilter !== 'all' && i.upstream_id !== upstreamFilter) return false;
+      if (!q) return true;
+
+      const attached = getAttachedPlugins(i).all;
+      return (
         i.id.toLowerCase().includes(q) ||
+        proto.includes(q) ||
         i.listener_id.toLowerCase().includes(q) ||
-        i.upstream_id.toLowerCase().includes(q),
-    );
+        i.upstream_id.toLowerCase().includes(q) ||
+        (i.match?.host?.toLowerCase().includes(q) ?? false) ||
+        (i.match?.path?.toLowerCase().includes(q) ?? false) ||
+        (i.match?.path_prefix?.toLowerCase().includes(q) ?? false) ||
+        (i.match?.protocol?.toLowerCase().includes(q) ?? false) ||
+        attached.some((pid) => pid.toLowerCase().includes(q))
+      );
+    });
+
     return sortRows(list, sort, {
       id: (i) => i.id,
-      kind: (i) => i.kind,
-      binding: (i) => `${i.listener_id}->${i.upstream_id}`,
       match: (i) =>
         i.kind === 'l4'
           ? (i.match?.protocol ?? '')
           : [i.match?.host, i.match?.path, i.match?.path_prefix].filter(Boolean).join(' '),
-      idle: (i) => Number((i.timeouts as { downstream_idle_ms?: number })?.downstream_idle_ms ?? 0),
-      plugins: (i) =>
-        (i.plugins?.pre_route?.length ?? 0) +
-        (i.plugins?.pre_upstream?.length ?? 0) +
-        (i.plugins?.post_response?.length ?? 0),
-      status: (i) => i.enabled,
-      updated: (i) => Date.parse(i.updated_at),
+      binding: (i) => `${i.listener_id}->${i.upstream_id}`,
+      plugins: (i) => getAttachedPlugins(i).all.length,
     });
-  }, [items, search, sort]);
+  }, [items, listenerMap, protocolFilter, listenerFilter, upstreamFilter, search, sort]);
 
-  const byPhase = (phase: Plugin['phase']) => plugins.filter((p) => p.phase === phase);
+  const groupedByListener = useMemo(() => {
+    const groups = new Map<string, Route[]>();
+    for (const r of filtered) {
+      const list = groups.get(r.listener_id);
+      if (list) list.push(r);
+      else groups.set(r.listener_id, [r]);
+    }
+    return Array.from(groups.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([listenerId, routes]) => ({
+        listenerId,
+        listener: listenerMap.get(listenerId),
+        routes: [...routes].sort((a, b) =>
+          routePrecedenceKey(a).localeCompare(routePrecedenceKey(b)),
+        ),
+      }));
+  }, [filtered, listenerMap]);
+
+  const hasActiveFilters =
+    protocolFilter !== 'all' ||
+    listenerFilter !== 'all' ||
+    upstreamFilter !== 'all' ||
+    search.trim().length > 0;
 
   return (
     <div className="space-y-4">
@@ -300,334 +321,381 @@ export function RoutesPage() {
         badge={<Badge tone="neutral">{t('common.total', { count: items.length })}</Badge>}
         actions={
           canWrite && (
-            <Button variant="primary" onClick={openCreate}>
+            <Button variant="primary" onClick={() => openCreate()}>
               <Plus className="w-3.5 h-3.5" /> {t('pages.routes.newBtn')}
             </Button>
           )
         }
       />
 
-      <Panel
-        title="Routing Table"
-        actions={
-          <Input
-            className="w-56"
-            placeholder="Filter by ID, listener, upstream…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#181B1F] px-3.5 py-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { key: 'all', label: 'All', count: counts.total },
+              { key: 'http', label: 'HTTP', count: counts.http },
+              { key: 'grpc', label: 'gRPC', count: counts.grpc },
+              { key: 'tcp', label: 'TCP', count: counts.tcp },
+              { key: 'udp', label: 'UDP', count: counts.udp },
+              ...(counts.disabled > 0
+                ? [{ key: 'disabled' as const, label: 'Disabled', count: counts.disabled }]
+                : []),
+            ] as const
+          ).map((pill) => {
+            const active = protocolFilter === pill.key;
+            return (
+              <button
+                key={pill.key}
+                type="button"
+                onClick={() => setProtocolFilter(pill.key)}
+                className={`px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white shadow-xs'
+                    : 'bg-slate-100 dark:bg-[#141619] text-slate-600 dark:text-[#8E95A5] hover:text-slate-900 dark:hover:text-[#F0F2F5]'
+                }`}
+              >
+                {pill.label} ({pill.count})
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Select
+            className="w-40 text-xs"
+            value={listenerFilter}
+            onChange={(e) => setListenerFilter(e.target.value)}
+            aria-label="Filter by listener"
+          >
+            <option value="all">All listeners</option>
+            {listeners.map((l) => (
+              <option key={l.id} value={l.id}>
+                {l.id}
+              </option>
+            ))}
+          </Select>
+
+          <Select
+            className="w-40 text-xs"
+            value={upstreamFilter}
+            onChange={(e) => setUpstreamFilter(e.target.value)}
+            aria-label="Filter by upstream"
+          >
+            <option value="all">All upstreams</option>
+            {upstreams.map((u) => (
+              <option key={u.id} value={u.id}>
+                {u.id}
+              </option>
+            ))}
+          </Select>
+
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Input
+              className="w-52 pl-8"
+              placeholder="Search route, path, plugin…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+
+          <div className="inline-flex items-center rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] p-0.5">
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              title="Flat routing table"
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11.5px] font-medium transition-colors cursor-pointer ${
+                viewMode === 'table'
+                  ? 'bg-white dark:bg-[#22252B] text-[#24292E] dark:text-[#F0F2F5] shadow-xs'
+                  : 'text-slate-500 dark:text-[#8E95A5] hover:text-slate-800 dark:hover:text-[#CCCCDC]'
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Table</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('grouped')}
+              title="Group routes by listener"
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11.5px] font-medium transition-colors cursor-pointer ${
+                viewMode === 'grouped'
+                  ? 'bg-white dark:bg-[#22252B] text-[#24292E] dark:text-[#F0F2F5] shadow-xs'
+                  : 'text-slate-500 dark:text-[#8E95A5] hover:text-slate-800 dark:hover:text-[#CCCCDC]'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">By Listener</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {filtered.length === 0 ? (
+        <Panel>
+          <EmptyState
+            icon={<RouteIcon className="w-5 h-5" />}
+            title={items.length === 0 ? 'No routes configured' : 'No matching routes'}
+            description={
+              items.length === 0
+                ? 'Connect a Listener to an Upstream with explicit match rules and phased plugins.'
+                : 'Try adjusting your search or filter criteria.'
+            }
+            action={
+              hasActiveFilters ? (
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setProtocolFilter('all');
+                    setListenerFilter('all');
+                    setUpstreamFilter('all');
+                    setSearch('');
+                  }}
+                >
+                  Reset filters
+                </Button>
+              ) : (
+                canWrite && (
+                  <Button variant="primary" size="sm" onClick={() => openCreate()}>
+                    <Plus className="w-3.5 h-3.5" /> {t('pages.routes.newBtn')}
+                  </Button>
+                )
+              )
+            }
           />
-        }
-      >
-        {filtered.length === 0 ? (
-          <EmptyState title="No routes configured" description="Attach an upstream to a listener via a route." />
-        ) : (
+        </Panel>
+      ) : viewMode === 'table' ? (
+        <Panel
+          title="Routing Table"
+          subtitle="Click any route to inspect or edit match rules, timeouts, and ordered plugin chains."
+        >
           <Table
             sort={sort}
             onSort={setSort}
             headers={[
-              { label: 'ID', sortKey: 'id' },
-              { label: 'Kind', sortKey: 'kind' },
-              { label: 'Listener → Upstream', sortKey: 'binding' },
-              { label: 'Match', sortKey: 'match' },
-              { label: 'Idle Timeout', sortKey: 'idle' },
+              { label: 'Route', sortKey: 'id' },
+              { label: 'Match Rule', sortKey: 'match' },
+              { label: 'Binding', sortKey: 'binding' },
               { label: 'Plugins', sortKey: 'plugins' },
-              { label: 'Status', sortKey: 'status' },
-              { label: 'Updated', sortKey: 'updated' },
               'Actions',
             ]}
           >
             {filtered.map((item) => {
-              const plugCount =
-                (item.plugins?.pre_route?.length ?? 0) +
-                (item.plugins?.pre_upstream?.length ?? 0) +
-                (item.plugins?.post_response?.length ?? 0);
-              const idleMs = (item.timeouts as { downstream_idle_ms?: number })?.downstream_idle_ms;
+              const listener = listenerMap.get(item.listener_id);
+              const upstream = upstreamMap.get(item.upstream_id);
+              const proto = resolveRouteProtocol(item, listener);
+              const idleMs = getIdleTimeoutMs(item);
               return (
-                <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
-                  <td className="py-2.5 px-3 mono font-medium text-slate-900 dark:text-[#f0f2f5]">
-                    {item.id}
+                <tr
+                  key={item.id}
+                  onClick={() => openEdit(item)}
+                  className={`hover:bg-slate-50 dark:hover:bg-[#22252B]/70 transition-colors cursor-pointer ${
+                    !item.enabled ? 'opacity-60' : ''
+                  }`}
+                >
+                  <td className="py-2.5 px-3 align-middle">
+                    <div className="flex items-center gap-2 whitespace-nowrap">
+                      <span
+                        title={item.enabled ? 'Enabled' : 'Disabled'}
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          item.enabled ? 'bg-emerald-500' : 'bg-rose-500'
+                        }`}
+                      />
+                      <span className="mono font-medium text-[#24292E] dark:text-[#F0F2F5]">
+                        {item.id}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 mt-1 pl-4 whitespace-nowrap">
+                      <Badge tone={protocolTone(proto)} className="text-[10px]">
+                        {protocolLabel(proto)}
+                      </Badge>
+                      <span
+                        className="inline-flex items-center gap-0.5 text-[10.5px] mono text-slate-400 dark:text-[#7D8596]"
+                        title={`Downstream idle timeout: ${idleMs ?? 'unset'} ms · Updated ${formatRelativeTime(item.updated_at)}`}
+                      >
+                        <Clock className="w-2.5 h-2.5" /> {formatDurationMs(idleMs)}
+                      </span>
+                    </div>
                   </td>
-                  <td className="py-2.5 px-3">
-                    <Badge tone={item.kind === 'l7' ? 'blue' : 'purple'}>{item.kind.toUpperCase()}</Badge>
+
+                  <td className="py-2.5 px-3 align-middle">
+                    <MatchRuleBadges route={item} proto={proto} />
                   </td>
-                  <td className="py-2.5 px-3 mono text-[12px]">
-                    {item.listener_id} → {item.upstream_id}
+
+                  <td className="py-2.5 px-3 align-middle">
+                    <div className="space-y-0.5 whitespace-nowrap">
+                      <div className="flex items-center gap-1.5 text-[12px] mono text-slate-600 dark:text-[#B8BFCC]">
+                        <Radio className="w-3 h-3 text-blue-500 shrink-0" />
+                        <span>{item.listener_id}</span>
+                        {listener?.address && (
+                          <span className="text-[10.5px] text-slate-400 dark:text-[#6E7687]">
+                            {listener.address.includes(':')
+                              ? `:${listener.address.split(':').pop()}`
+                              : listener.address}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 text-[12px] mono text-[#24292E] dark:text-[#F0F2F5] pl-1">
+                        <CornerDownRight className="w-3 h-3 text-emerald-500 shrink-0" />
+                        <span>{item.upstream_id}</span>
+                        {upstream && (
+                          <span className="text-[10.5px] text-slate-400 dark:text-[#6E7687]">
+                            {upstream.application_protocol}
+                          </span>
+                        )}
+                      </div>
+                    </div>
                   </td>
-                  <td className="py-2.5 px-3 mono text-[12px]">
-                    {item.kind === 'l4'
-                      ? `proto=${item.match?.protocol ?? 'tcp'}`
-                      : [
-                          item.match?.host && `host=${item.match.host}`,
-                          item.match?.path && `path=${item.match.path}`,
-                          item.match?.path_prefix && `prefix=${item.match.path_prefix}`,
-                        ]
-                          .filter(Boolean)
-                          .join(' ')}
+
+                  <td className="py-2.5 px-3 align-middle">
+                    <PluginSummaryCell route={item} proto={proto} />
                   </td>
-                  <td className="py-2.5 px-3 mono text-[12px]">
-                    {idleMs ? `${idleMs} ms` : 'unset'}
-                  </td>
-                  <td className="py-2.5 px-3">
-                    <Badge tone={plugCount > 0 ? 'amber' : 'neutral'}>{plugCount} attached</Badge>
-                  </td>
-                  <td className="py-2.5 px-3">
-                    <Badge tone={item.enabled ? 'green' : 'red'}>
-                      {item.enabled ? 'enabled' : 'disabled'}
-                    </Badge>
-                  </td>
-                  <td className="py-2.5 px-3 text-slate-500 dark:text-[#8e95a5]">
-                    {formatRelativeTime(item.updated_at)}
-                  </td>
-                  <td className="py-2.5 px-3 flex items-center gap-1.5">
+
+                  <td
+                    className="py-2.5 px-3 align-middle whitespace-nowrap"
+                    onClick={(e) => e.stopPropagation()}
+                  >
                     {canWrite && (
-                      <>
-                        <Button size="sm" onClick={() => openEdit(item)}>
+                      <div className="flex items-center gap-1">
+                        <Button size="sm" title="Edit route" onClick={() => openEdit(item)}>
                           <Pencil className="w-3 h-3" />
                         </Button>
-                        <Button size="sm" variant="danger" onClick={() => setDeleteTarget(item)}>
+                        <Button
+                          size="sm"
+                          title="Duplicate route"
+                          onClick={() => openDuplicate(item)}
+                        >
+                          <Copy className="w-3 h-3" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          title="Delete route"
+                          onClick={() => setDeleteTarget(item)}
+                        >
                           <Trash2 className="w-3 h-3" />
                         </Button>
-                      </>
+                      </div>
                     )}
                   </td>
                 </tr>
               );
             })}
           </Table>
-        )}
-      </Panel>
-
-      <Drawer
-        open={drawerOpen}
-        title={editing ? `Edit Route: ${editing.id}` : 'New Route'}
-        subtitle="Explicit route bindings, match rules, downstream idle timeout, and phased plugin pipelines."
-        width="max-w-3xl"
-        onClose={() => setDrawerOpen(false)}
-        footer={
-          <div className="flex items-center justify-end gap-2 w-full">
-            <Button onClick={() => setDrawerOpen(false)} disabled={saving}>
-              Cancel
-            </Button>
-            <CommitButton
-              canCommit={canCommit}
-              loading={saving}
-              defaultMessage={`routes: ${editing ? 'update' : 'add'} ${id.trim() || 'route'}`}
-              onCommit={(msg) => void save(msg)}
-            />
-          </div>
-        }
-      >
-        <TabBar
-          active={drawerTab}
-          onChange={setDrawerTab}
-          tabs={[
-            { key: 'form', label: 'Explicit Configuration', icon: Sliders },
-            { key: 'preview', label: 'Compiled JSON Preview', icon: Code2 },
-          ]}
-        />
-
-        {drawerTab === 'preview' ? (
-          <pre className="rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-[#111217] text-[#CCCCDC] p-3.5 text-[12px] mono overflow-x-auto leading-relaxed">
-            {JSON.stringify(payload, null, 2)}
-          </pre>
-        ) : (
-          <div className="space-y-4">
-            <SectionCard title="Route Binding" badge="REQUIRED">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <Field label="Route ID" hint="slug" required>
-                  <Input
-                    value={id}
-                    onChange={(e) => setId(e.target.value)}
-                    disabled={Boolean(editing)}
-                    placeholder="api-v1"
-                  />
-                </Field>
-                <Field label="Kind" required>
-                  <Select value={kind} onChange={(e) => setKind(e.target.value as 'l7' | 'l4')}>
-                    <option value="l7">l7 (HTTP / gRPC)</option>
-                    <option value="l4">l4 (Raw TCP / UDP)</option>
-                  </Select>
-                </Field>
-                <Field label="Listener" required>
-                  <Select value={listenerId} onChange={(e) => setListenerId(e.target.value)}>
-                    <option value="">Select listener…</option>
-                    {listeners.map((l) => (
-                      <option key={l.id} value={l.id}>
-                        {l.id} ({l.address} · {l.application_protocol})
-                      </option>
-                    ))}
-                  </Select>
-                </Field>
-                <Field label="Upstream" required>
-                  <Select value={upstreamId} onChange={(e) => setUpstreamId(e.target.value)}>
-                    <option value="">Select upstream…</option>
-                    {upstreams.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.id} ({u.application_protocol})
-                      </option>
-                    ))}
-                  </Select>
-                </Field>
-              </div>
-              <div className="pt-1 border-t border-[#DCE1E7]/60 dark:border-[#2C3235]">
-                <label className="flex items-center gap-2 text-xs text-[#24292E] dark:text-[#CCCCDC]">
-                  <Switch checked={enabled} onChange={setEnabled} label="Route Enabled" />
-                  <span>Enabled</span>
-                </label>
-              </div>
-            </SectionCard>
-
-            <SectionCard
-              title="Match Rules"
-              badge="REQUIRED"
-              description={
-                kind === 'l7'
-                  ? 'Declare at least one host, exact path, or path prefix rule.'
-                  : 'Explicit L4 transport protocol matching.'
-              }
+        </Panel>
+      ) : (
+        <div className="space-y-3">
+          {groupedByListener.map(({ listenerId, listener, routes }) => (
+            <div
+              key={listenerId}
+              className="rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#181B1F] overflow-hidden"
             >
-              {kind === 'l7' ? (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <Field label="Host" hint="e.g. api.velda.io">
-                    <Input
-                      className="mono"
-                      value={host}
-                      onChange={(e) => setHost(e.target.value)}
-                      placeholder="api.velda.io"
-                    />
-                  </Field>
-                  <Field label="Exact Path" hint="starts with /">
-                    <Input
-                      className="mono"
-                      value={path}
-                      onChange={(e) => setPath(e.target.value)}
-                      placeholder="/healthz"
-                    />
-                  </Field>
-                  <Field label="Path Prefix" hint="starts with /">
-                    <Input
-                      className="mono"
-                      value={pathPrefix}
-                      onChange={(e) => setPathPrefix(e.target.value)}
-                      placeholder="/v1/"
-                    />
-                  </Field>
-                </div>
-              ) : (
-                <Field label="L4 Protocol" required>
-                  <Select
-                    value={l4Proto}
-                    onChange={(e) => setL4Proto(e.target.value as 'tcp' | 'udp')}
-                  >
-                    <option value="tcp">tcp</option>
-                    <option value="udp">udp</option>
-                  </Select>
-                </Field>
-              )}
-            </SectionCard>
-
-            <SectionCard
-              title="Route Timeouts"
-              badge="REQUIRED"
-              description="Explicit downstream idle timeout applied to this route (> 0 ms)."
-            >
-              <Field label="Downstream Idle Timeout (downstream_idle_ms)" hint="ms" required>
-                <Input
-                  type="number"
-                  className="mono"
-                  min={1}
-                  value={downstreamIdleMs}
-                  onChange={(e) => setDownstreamIdleMs(e.target.value === '' ? 0 : Number(e.target.value))}
-                />
-              </Field>
-            </SectionCard>
-
-            {kind === 'l4' && l4Proto === 'udp' && (
-              <SectionCard
-                title="UDP Session Affinity"
-                badge="REQUIRED"
-                description="Explicit datagram session pinning strategy for L4 UDP routes."
-              >
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <Field label="Affinity Type" required>
-                    <Select
-                      value={affinityType}
-                      onChange={(e) => setAffinityType(e.target.value as 'client_ip' | 'token')}
-                    >
-                      <option value="client_ip">client_ip (5-tuple)</option>
-                      <option value="token">token (datagram payload slice)</option>
-                    </Select>
-                  </Field>
-                  {affinityType === 'token' && (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/70 dark:bg-[#14171D]">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <Radio className="w-4 h-4 text-blue-500 shrink-0" />
+                  <span className="mono text-[13px] font-semibold text-[#24292E] dark:text-[#F0F2F5]">
+                    {listenerId}
+                  </span>
+                  {listener && (
                     <>
-                      <Field label="Byte Offset" hint="0–65534" required>
-                        <Input
-                          type="number"
-                          className="mono"
-                          min={0}
-                          max={65534}
-                          value={affinityOffset}
-                          onChange={(e) => setAffinityOffset(Number(e.target.value) || 0)}
-                        />
-                      </Field>
-                      <Field label="Token Length" hint="1–16 bytes" required>
-                        <Input
-                          type="number"
-                          className="mono"
-                          min={1}
-                          max={16}
-                          value={affinityLen}
-                          onChange={(e) => setAffinityLen(Number(e.target.value) || 0)}
-                        />
-                      </Field>
+                      <span className="mono text-xs text-slate-500 dark:text-[#8E95A5]">
+                        {listener.address}
+                      </span>
+                      <Badge tone="neutral">{listener.transport_protocol.toUpperCase()}</Badge>
+                      <Badge tone="blue">{listener.application_protocol}</Badge>
+                      {listener.tls_enabled && <Badge tone="green">TLS</Badge>}
                     </>
                   )}
+                  <Badge tone="neutral">
+                    {routes.length} {routes.length === 1 ? 'route' : 'routes'}
+                  </Badge>
                 </div>
-              </SectionCard>
-            )}
 
-            {kind === 'l7' && (
-              <SectionCard
-                title="Phased Plugin Pipeline"
-                description="Attach ordered L7 plugins to pre_route, pre_upstream, and post_response phases."
-              >
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  {(
-                    [
-                      ['pre_route', preRoute, setPreRoute],
-                      ['pre_upstream', preUpstream, setPreUpstream],
-                      ['post_response', postResponse, setPostResponse],
-                    ] as const
-                  ).map(([phase, selected, setter]) => (
+                {canWrite && (
+                  <Button size="sm" onClick={() => openCreate(listenerId)}>
+                    <Plus className="w-3 h-3" /> Add Route
+                  </Button>
+                )}
+              </div>
+
+              <div className="divide-y divide-slate-100 dark:divide-[#23272e]">
+                {routes.map((item) => {
+                  const upstream = upstreamMap.get(item.upstream_id);
+                  const proto = resolveRouteProtocol(item, listener);
+                  const idleMs = getIdleTimeoutMs(item);
+                  return (
                     <div
-                      key={phase}
-                      className="rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#181B1F] p-2.5 space-y-1.5"
+                      key={item.id}
+                      onClick={() => openEdit(item)}
+                      className={`flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 hover:bg-slate-50 dark:hover:bg-[#22252B]/70 transition-colors cursor-pointer ${
+                        !item.enabled ? 'opacity-60' : ''
+                      }`}
                     >
-                      <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-[#8E95A5]">
-                        {phase}
+                      <div className="flex flex-wrap items-center gap-2.5 min-w-0 flex-1">
+                        <div className="flex items-center gap-2 min-w-[130px]">
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              item.enabled ? 'bg-emerald-500' : 'bg-rose-500'
+                            }`}
+                          />
+                          <span className="mono text-[12.5px] font-medium text-[#24292E] dark:text-[#F0F2F5] whitespace-nowrap">
+                            {item.id}
+                          </span>
+                        </div>
+
+                        <MatchRuleBadges route={item} proto={proto} />
+
+                        <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+
+                        <span className="inline-flex items-center gap-1.5 rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#14171D] px-2 py-0.5 mono text-[12px] text-[#24292E] dark:text-[#F0F2F5] whitespace-nowrap">
+                          <Server className="w-3 h-3 text-emerald-500" />
+                          {item.upstream_id}
+                          {upstream && (
+                            <span className="text-[10.5px] text-slate-400 dark:text-[#6E7687]">
+                              · {upstream.application_protocol}
+                            </span>
+                          )}
+                        </span>
                       </div>
-                      {byPhase(phase).length === 0 ? (
-                        <div className="text-[11px] text-slate-400">No {phase} plugins</div>
-                      ) : (
-                        byPhase(phase).map((p) => (
-                          <label key={p.id} className="flex items-center gap-1.5 text-[12px] cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={selected.includes(p.id)}
-                              onChange={() => toggleItem(selected, setter, p.id)}
-                            />
-                            <span className="mono truncate">{p.id}</span>
-                          </label>
-                        ))
-                      )}
+
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <PluginSummaryCell route={item} proto={proto} />
+                        <span className="text-[11px] mono text-slate-400 dark:text-[#7D8596] whitespace-nowrap">
+                          {formatDurationMs(idleMs)}
+                        </span>
+                        {canWrite && (
+                          <div
+                            className="flex items-center gap-1"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <Button size="sm" title="Edit route" onClick={() => openEdit(item)}>
+                              <Pencil className="w-3 h-3" />
+                            </Button>
+                            <Button
+                              size="sm"
+                              title="Duplicate route"
+                              onClick={() => openDuplicate(item)}
+                            >
+                              <Copy className="w-3 h-3" />
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              title="Delete route"
+                              onClick={() => setDeleteTarget(item)}
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </Button>
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  ))}
-                </div>
-              </SectionCard>
-            )}
-          </div>
-        )}
-      </Drawer>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}

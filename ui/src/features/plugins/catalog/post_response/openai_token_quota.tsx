@@ -38,7 +38,7 @@ function OpenAiTokenQuotaForm({ config, onChange, etps }: PluginFormProps) {
     if (nextMode === 'distributed') {
       patch({
         mode: 'distributed',
-        etp_id: etpId ?? '',
+        etp_id: etpId ?? null,
         micro_quota_batch: microQuotaBatch,
         batch_users: batchUsers,
         refill_watermark: refillWatermark,
@@ -108,7 +108,7 @@ function OpenAiTokenQuotaForm({ config, onChange, etps }: PluginFormProps) {
             etps={etps}
             allowedKinds={ALLOWED_ETP_KINDS}
             required
-            onChange={(id) => patch({ etp_id: id ?? '' })}
+            onChange={(id) => patch({ etp_id: id ?? null })}
           />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Field label="Micro-Quota Batch (tokens)" hint=">= 1" required>

@@ -14,7 +14,7 @@ function HealthProbeForm({ config, onChange }: PluginFormProps) {
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <Field label="Listen Socket Address" hint="host:port (e.g. 0.0.0.0:8081)" required>
+        <Field label="Listen Socket Address" hint="IP:PORT (e.g. 0.0.0.0:8081)" required>
           <Input
             value={listen}
             onChange={(e) => patch({ listen: e.target.value })}

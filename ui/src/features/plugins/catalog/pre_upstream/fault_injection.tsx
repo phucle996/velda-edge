@@ -175,7 +175,12 @@ function FaultInjectionForm({ config, onChange }: PluginFormProps) {
         <ToggleRow
           label="Enable Fixed Delay"
           checked={delayEnabled}
-          onChange={(v) => patchDelay({ enabled: v })}
+          onChange={(v) =>
+            patchDelay({
+              enabled: v,
+              ...(v && delayPercentage === 0 && !allowHeaderOverride ? { percentage: 10 } : {}),
+            })
+          }
         />
         {delayEnabled && (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -203,7 +208,12 @@ function FaultInjectionForm({ config, onChange }: PluginFormProps) {
         <ToggleRow
           label="Enable Request Abort"
           checked={abortEnabled}
-          onChange={(v) => patchAbort({ enabled: v })}
+          onChange={(v) =>
+            patchAbort({
+              enabled: v,
+              ...(v && abortPercentage === 0 && !allowHeaderOverride ? { percentage: 10 } : {}),
+            })
+          }
         />
         {abortEnabled && (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

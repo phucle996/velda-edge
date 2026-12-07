@@ -2,7 +2,7 @@ const vi = {
   nav: {
     group: {
       home: 'Trang chủ',
-      mesh: 'Gateway Mesh (Bản nháp)',
+      mesh: 'Gateway Mesh',
       obs: 'Giám sát',
       admin: 'Quản trị',
       me: 'Cá nhân',
@@ -20,7 +20,7 @@ const vi = {
     connections: 'Kết nối',
     changes: 'Yêu cầu thay đổi',
     releases: 'Phiên bản phát hành',
-    configOps: 'Cấu hình khai báo',
+    configOps: 'Nhập / Xuất',
     audit: 'Nhật ký kiểm toán',
     access: 'Người dùng & Quyền',
     account: 'Tài khoản của tôi',
@@ -177,7 +177,7 @@ const vi = {
       subtitle: 'Bản chụp biên dịch bất biến phân phối qua cổng Sync chuyên biệt (zstd / gzip)',
     },
     configOps: {
-      title: 'Cấu hình khai báo (Xuất / Nhập)',
+      title: 'Nhập / Xuất cấu hình',
       subtitle: 'Sao lưu và khôi phục JSON chọn lọc nhiều miền vào bản nháp (không tự động phát hành)',
     },
     audit: {

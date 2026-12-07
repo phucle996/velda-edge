@@ -129,8 +129,15 @@ function BotDetectionForm({ config, onChange }: PluginFormProps) {
   };
 
   const insertSampleRule = () => {
-    const next = [...rules, structuredClone(EMPTY_BOT_RULE_TEMPLATE)];
-    patch({ rules: next });
+    const existingIds = new Set(rules.map((r) => asString(asRecord(r).id)));
+    let idx = rules.length + 1;
+    let id = `custom-headless-rule-${idx}`;
+    while (existingIds.has(id)) {
+      idx += 1;
+      id = `custom-headless-rule-${idx}`;
+    }
+    const nextRule = { ...structuredClone(EMPTY_BOT_RULE_TEMPLATE), id };
+    patch({ rules: [...rules, nextRule] });
   };
 
   return (

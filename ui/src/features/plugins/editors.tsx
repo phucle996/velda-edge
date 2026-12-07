@@ -70,11 +70,13 @@ export function KvMapEditor({
   value,
   keyPlaceholder = 'key',
   valPlaceholder = 'value',
+  requireValue = false,
   onChange,
 }: {
   value: Record<string, string>;
   keyPlaceholder?: string;
   valPlaceholder?: string;
+  requireValue?: boolean;
   onChange: (next: Record<string, string>) => void;
 }) {
   const entries = Object.entries(value);
@@ -84,6 +86,7 @@ export function KvMapEditor({
   const addEntry = () => {
     const k = newKey.trim();
     if (!k) return;
+    if (requireValue && !newVal.trim()) return;
     onChange({ ...value, [k]: newVal });
     setNewKey('');
     setNewVal('');
@@ -223,7 +226,7 @@ export function EtpPicker({
   onChange: (etpId: string | null, selectedEtp?: ETP) => void;
 }) {
   const cur = typeof value === 'string' ? value : '';
-  const compatible = etps.filter((e) => allowedKinds.includes(e.kind));
+  const compatible = etps.filter((e) => e.enabled !== false && allowedKinds.includes(e.kind));
   const selectedExists = cur ? compatible.some((e) => e.id === cur) : false;
 
   return (
@@ -284,6 +287,7 @@ export function UpstreamPicker({
   value,
   upstreams,
   required,
+  excludeRaw = true,
   onChange,
 }: {
   label: string;
@@ -291,19 +295,23 @@ export function UpstreamPicker({
   value: string;
   upstreams: Upstream[];
   required?: boolean;
+  excludeRaw?: boolean;
   onChange: (upstreamId: string) => void;
 }) {
-  const exists = value ? upstreams.some((u) => u.id === value) : false;
+  const compatible = upstreams.filter(
+    (u) => u.enabled !== false && (!excludeRaw || u.application_protocol !== 'raw'),
+  );
+  const exists = value ? compatible.some((u) => u.id === value) : false;
   return (
     <Field label={label} hint={hint} required={required}>
       <Select value={value} onChange={(e) => onChange(e.target.value)}>
         <option value="">Select upstream…</option>
-        {upstreams.map((u) => (
+        {compatible.map((u) => (
           <option key={u.id} value={u.id}>
             {u.id} ({u.application_protocol})
           </option>
         ))}
-        {value && !exists && <option value={value}>{value} (custom)</option>}
+        {value && !exists && <option value={value}>{value} (incompatible or disabled)</option>}
       </Select>
     </Field>
   );

@@ -7,10 +7,13 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
   FileText,
-  Filter,
   GitBranch,
+  MinusCircle,
+  PanelLeft,
   Play,
+  PlusCircle,
   Radio,
   Search,
   Sparkles,
@@ -27,6 +30,13 @@ import {
   Panel,
   Select,
 } from '../../../components/ui';
+import {
+  TimeRangePicker,
+  resolveTimeBoundsMs,
+  type TimeWindow,
+} from '../shared/TimeRangePicker';
+import { QueryHistoryPopover, useQueryHistory } from '../shared/QueryHistoryPopover';
+import { csvEscape, downloadTextFile } from '../shared/export';
 
 interface LokiStream {
   stream: Record<string, string>;
@@ -46,15 +56,6 @@ interface ParsedLogLine {
   severity: LogSeverity;
   traceId?: string;
 }
-
-const RANGES = [
-  { mins: 5, label: '5m' },
-  { mins: 15, label: '15m' },
-  { mins: 30, label: '30m' },
-  { mins: 60, label: '1h' },
-  { mins: 360, label: '6h' },
-  { mins: 1440, label: '24h' },
-] as const;
 
 const LOKI_PRESETS = [
   { label: 'All Velda Logs', expr: '{service_name="velda-edge"}' },
@@ -276,6 +277,49 @@ function extractLogToken(text: string, cursor: number): {
   return { token: m ? m[0] : '', start, end: safeCursor, valueKey: null };
 }
 
+const FACET_FIELDS = [
+  { key: 'status_code', label: 'Status Code' },
+  { key: 'method', label: 'Method' },
+  { key: 'reason', label: 'Reason' },
+  { key: 'protocol', label: 'Protocol' },
+  { key: 'route', label: 'Route' },
+  { key: 'upstream', label: 'Upstream' },
+  { key: 'client', label: 'Client IP' },
+  { key: 'user_agent', label: 'User Agent' },
+] as const;
+
+function renderHighlighted(text: string, matcher: RegExp | null) {
+  if (!matcher) return text;
+  const parts: (string | { m: string; i: number })[] = [];
+  let last = 0;
+  let match: RegExpExecArray | null;
+  const re = new RegExp(matcher.source, matcher.flags.includes('g') ? matcher.flags : `${matcher.flags}g`);
+  let guard = 0;
+  while ((match = re.exec(text)) !== null && guard++ < 60) {
+    if (match[0].length === 0) {
+      re.lastIndex++;
+      continue;
+    }
+    if (match.index > last) parts.push(text.slice(last, match.index));
+    parts.push({ m: match[0], i: match.index });
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  if (parts.length === 0) return text;
+  return parts.map((p, idx) =>
+    typeof p === 'string' ? (
+      <span key={idx}>{p}</span>
+    ) : (
+      <mark
+        key={idx}
+        className="rounded-xs bg-amber-300/70 dark:bg-amber-400/35 text-inherit px-0.5"
+      >
+        {p.m}
+      </mark>
+    ),
+  );
+}
+
 export function LogsPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -300,11 +344,13 @@ export function LogsPage() {
         ? 'reason:upstream_error OR {"query":{"match_all":{}}}'
         : '{service_name="velda-edge"}';
   const fieldsHeading = provider === 'clickhouse' ? 'Columns:' : provider === 'elasticsearch' ? 'Fields:' : 'Labels:';
-  const [rangeMins, setRangeMins] = useState(15);
+  const [timeWindow, setTimeWindow] = useState<TimeWindow>({ mode: 'relative', rangeMins: 15 });
   const [limit, setLimit] = useState(200);
   const [liveTail, setLiveTail] = useState(false);
   const [sevFilter, setSevFilter] = useState<'all' | LogSeverity>('all');
   const [textFilter, setTextFilter] = useState('');
+  const [regexFilter, setRegexFilter] = useState(false);
+  const [showFacets, setShowFacets] = useState(true);
   const [wrapLines, setWrapLines] = useState(false);
   const [viewMode, setViewMode] = useState<'structured' | 'raw'>('structured');
   const [showLabels, setShowLabels] = useState(false);
@@ -315,6 +361,7 @@ export function LogsPage() {
   const [lines, setLines] = useState<ParsedLogLine[]>([]);
   const [loading, setLoading] = useState(false);
   const [lastExecMs, setLastExecMs] = useState<number | null>(null);
+  const history = useQueryHistory('velda_obs_logs_history_v1');
   const [acOpen, setAcOpen] = useState(false);
   const [acIdx, setAcIdx] = useState(0);
   const [cursorPos, setCursorPos] = useState(0);
@@ -490,15 +537,16 @@ export function LogsPage() {
   }, [connId]);
 
   const runQuery = useCallback(
-    async (overrideExpr?: string) => {
+    async (overrideExpr?: string, overrideWindow?: TimeWindow) => {
       if (!connId) return;
       const expr = (overrideExpr ?? query).trim();
       if (!expr) return;
+      const { startMs, endMs } = resolveTimeBoundsMs(overrideWindow ?? timeWindow);
       setLoading(true);
       const t0 = performance.now();
       try {
-        const endNs = BigInt(Date.now()) * 1_000_000n;
-        const startNs = endNs - BigInt(rangeMins) * 60n * 1_000_000_000n;
+        const startNs = BigInt(Math.floor(startMs)) * 1_000_000n;
+        const endNs = BigInt(Math.floor(endMs)) * 1_000_000n;
         const res = await apiRequest<{ data?: { result?: LokiStream[] } }>('/api/v1/obs/logs/query', {
           method: 'POST',
           body: {
@@ -509,6 +557,7 @@ export function LogsPage() {
             limit,
           },
         });
+        history.record(expr);
         const parsed: ParsedLogLine[] = (res.data?.result ?? []).flatMap((st, sIdx) =>
           st.values.map(([ts, raw], lIdx) => {
             const tsMs = Number(BigInt(ts) / 1_000_000n);
@@ -535,12 +584,12 @@ export function LogsPage() {
         setLoading(false);
       }
     },
-    [connId, query, rangeMins, limit],
+    [connId, query, timeWindow, limit],
   );
 
   useEffect(() => {
     if (connId) void runQuery();
-  }, [connId, rangeMins, limit]);
+  }, [connId, timeWindow, limit]);
 
   useEffect(() => {
     if (!connId || !liveTail) return;
@@ -560,22 +609,58 @@ export function LogsPage() {
     return { total: lines.length, info, warn, error };
   }, [lines]);
 
+  const highlightMatcher = useMemo(() => {
+    const raw = textFilter.trim();
+    if (!raw) return null;
+    try {
+      const pattern = regexFilter ? raw : raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(pattern, 'gi');
+    } catch {
+      return null;
+    }
+  }, [textFilter, regexFilter]);
+
   const visibleLines = useMemo(() => {
-    const tf = textFilter.trim().toLowerCase();
+    const tf = textFilter.trim();
     const filtered = lines.filter((l) => {
       if (sevFilter !== 'all' && l.severity !== sevFilter) return false;
       if (zoomWindow && (l.tsMs < zoomWindow.startMs || l.tsMs > zoomWindow.endMs)) return false;
-      if (tf && !l.raw.toLowerCase().includes(tf)) return false;
+      if (tf) {
+        if (regexFilter && highlightMatcher) {
+          highlightMatcher.lastIndex = 0;
+          if (!highlightMatcher.test(l.raw)) return false;
+        } else if (!l.raw.toLowerCase().includes(tf.toLowerCase())) {
+          return false;
+        }
+      }
       return true;
     });
     return filtered.sort((a, b) => (newestFirst ? b.tsMs - a.tsMs : a.tsMs - b.tsMs));
-  }, [lines, sevFilter, zoomWindow, textFilter, newestFirst]);
+  }, [lines, sevFilter, zoomWindow, textFilter, regexFilter, highlightMatcher, newestFirst]);
 
-  // 40-bucket stacked volume histogram
+  const facets = useMemo(() => {
+    const total = visibleLines.length;
+    if (total === 0) return [];
+    return FACET_FIELDS.map((f) => {
+      const countsMap = new Map<string, number>();
+      for (const l of visibleLines) {
+        const val = l.fields[f.key] ?? l.stream[f.key];
+        if (!val) continue;
+        countsMap.set(val, (countsMap.get(val) ?? 0) + 1);
+      }
+      const top = Array.from(countsMap.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 5)
+        .map(([value, count]) => ({ value, count, pct: Math.round((count / total) * 100) }));
+      return { key: f.key, label: f.label, top };
+    }).filter((f) => f.top.length > 0);
+  }, [visibleLines]);
+
   const histogram = useMemo(() => {
     const BUCKETS = 40;
-    const endMs = zoomWindow ? zoomWindow.endMs : Date.now();
-    const startMs = zoomWindow ? zoomWindow.startMs : endMs - rangeMins * 60 * 1000;
+    const bounds = zoomWindow ?? resolveTimeBoundsMs(timeWindow);
+    const startMs = bounds.startMs;
+    const endMs = bounds.endMs;
     const span = Math.max(1, endMs - startMs);
     const bucketMs = span / BUCKETS;
     const data = Array.from({ length: BUCKETS }, (_, i) => ({
@@ -595,21 +680,60 @@ export function LogsPage() {
     }
     const maxTotal = Math.max(1, ...data.map((b) => b.info + b.warn + b.error));
     return { data, maxTotal, startMs, endMs };
-  }, [visibleLines, rangeMins, zoomWindow]);
+  }, [visibleLines, timeWindow, zoomWindow]);
 
-  const appendFilter = (key: string, val: string) => {
+  const appendFilter = (key: string, val: string, mode: 'include' | 'exclude' = 'include') => {
     let next: string;
     if (provider === 'clickhouse') {
       const safe = val.replace(/'/g, "''");
-      next = `${query.trim().replace(/\s+ORDER\s+BY[\s\S]*$/i, '')} WHERE ${key} = '${safe}' LIMIT ${limit}`;
+      const op = mode === 'exclude' ? '<>' : '=';
+      const base = query.trim().replace(/\s+ORDER\s+BY[\s\S]*$/i, '').replace(/\s+LIMIT\s+\d+$/i, '');
+      const hasWhere = /\bWHERE\b/i.test(base);
+      next = `${base} ${hasWhere ? 'AND' : 'WHERE'} ${key} ${op} '${safe}' LIMIT ${limit}`;
     } else if (provider === 'elasticsearch') {
       const cur = query.trim();
-      next = cur === '*' || cur === '' ? `${key}:"${val}"` : `(${cur}) AND ${key}:"${val}"`;
+      const clause = mode === 'exclude' ? `NOT ${key}:"${val}"` : `${key}:"${val}"`;
+      next = cur === '*' || cur === '' ? clause : `(${cur}) AND ${clause}`;
     } else {
-      next = `${query.trim()} |= "${key}=${val}"`;
+      const op = mode === 'exclude' ? '!=' : '|=';
+      next = `${query.trim()} ${op} "${key}=${val}"`;
     }
     setQuery(next);
     void runQuery(next);
+  };
+
+  const exportNdjson = () => {
+    if (visibleLines.length === 0) return;
+    const body = visibleLines
+      .map((l) => JSON.stringify({ timestamp: l.iso, severity: l.severity, stream: l.stream, fields: l.fields, raw: l.raw }))
+      .join('\n');
+    downloadTextFile(`velda-logs-${Date.now()}.ndjson`, body, 'application/x-ndjson;charset=utf-8');
+    toast.success(`Exported ${visibleLines.length} lines (NDJSON)`);
+  };
+
+  const exportCsv = () => {
+    if (visibleLines.length === 0) return;
+    const rows = ['timestamp,severity,protocol,method,status_code,reason,url,duration_ns,trace_id,raw'];
+    for (const l of visibleLines) {
+      rows.push(
+        [
+          l.iso,
+          l.severity,
+          l.stream.protocol ?? '',
+          l.fields.method ?? '',
+          l.fields.status_code ?? l.fields.status ?? '',
+          l.fields.reason ?? '',
+          l.fields.url ?? l.fields.path ?? '',
+          l.fields.duration_ns ?? '',
+          l.traceId ?? '',
+          l.raw,
+        ]
+          .map(csvEscape)
+          .join(','),
+      );
+    }
+    downloadTextFile(`velda-logs-${Date.now()}.csv`, rows.join('\n'), 'text/csv;charset=utf-8');
+    toast.success(`Exported ${visibleLines.length} lines (CSV)`);
   };
 
   const handleSelectConn = (nextId: string) => {
@@ -655,6 +779,16 @@ export function LogsPage() {
               <Radio className={`w-3.5 h-3.5 ${liveTail ? 'animate-pulse' : ''}`} />
               {liveTail ? 'Live Tail ON' : 'Live Tail'}
             </Button>
+            <QueryHistoryPopover
+              entries={history.entries}
+              onSelect={(expr) => {
+                setQuery(expr);
+                void runQuery(expr);
+              }}
+              onToggleStar={history.toggleStar}
+              onRemove={history.remove}
+              onClear={history.clearUnstarred}
+            />
             <Button variant="primary" onClick={() => void runQuery()} disabled={loading}>
               <Play className="w-3.5 h-3.5" /> {loading ? 'Querying…' : 'Run Query'}
             </Button>
@@ -752,25 +886,13 @@ export function LogsPage() {
             </div>
           </div>
 
-          <div className="inline-flex items-center rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#111217] p-0.5">
-            {RANGES.map((r) => (
-              <button
-                key={r.mins}
-                type="button"
-                onClick={() => {
-                  setZoomWindow(null);
-                  setRangeMins(r.mins);
-                }}
-                className={`px-2 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
-                  rangeMins === r.mins
-                    ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-[#8E95A5] dark:hover:text-[#F0F2F5]'
-                }`}
-              >
-                {r.label}
-              </button>
-            ))}
-          </div>
+          <TimeRangePicker
+            value={timeWindow}
+            onChange={(next) => {
+              setZoomWindow(null);
+              setTimeWindow(next);
+            }}
+          />
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-[#242830]">
@@ -813,7 +935,7 @@ export function LogsPage() {
       {/* Log Volume Histogram */}
       <Panel
         title="Log Volume"
-        subtitle={`${visibleLines.length} of ${counts.total} lines shown · last ${rangeMins}m${lastExecMs !== null ? ` · ${lastExecMs}ms` : ''}`}
+        subtitle={`${visibleLines.length} of ${counts.total} lines shown · last ${timeWindow.rangeMins}m${lastExecMs !== null ? ` · ${lastExecMs}ms` : ''}`}
         actions={
           <div className="flex items-center gap-2 text-[11px] mono">
             {zoomWindow && (
@@ -884,15 +1006,27 @@ export function LogsPage() {
       <Panel
         title="Log Stream"
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="relative flex items-center gap-1">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <Input
-                className="w-48 pl-8 py-1 text-xs"
-                placeholder="Filter visible lines…"
+                className="w-44 pl-8 py-1 text-xs"
+                placeholder={regexFilter ? 'Regex filter…' : 'Filter visible lines…'}
                 value={textFilter}
                 onChange={(e) => setTextFilter(e.target.value)}
               />
+              <button
+                type="button"
+                title="Toggle Regular Expression filter"
+                onClick={() => setRegexFilter((v) => !v)}
+                className={`px-1.5 py-1 rounded border text-[10.5px] mono font-semibold cursor-pointer transition-colors ${
+                  regexFilter
+                    ? 'border-[var(--velda-accent)] dark:border-[var(--velda-accent-dark)] bg-[var(--velda-accent-soft)] text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)]'
+                    : 'border-[#DCE1E7] dark:border-[#2C3235] text-slate-500 dark:text-[#8E95A5]'
+                }`}
+              >
+                .*
+              </button>
             </div>
 
             <div className="inline-flex rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#111217] p-0.5 text-[11px]">
@@ -936,11 +1070,20 @@ export function LogsPage() {
                 <WrapText className="w-3.5 h-3.5" /> Wrap
               </Button>
             )}
+            <Button size="sm" variant={showFacets ? 'primary' : 'ghost'} onClick={() => setShowFacets((v) => !v)} title="Toggle Field Facets panel">
+              <PanelLeft className="w-3.5 h-3.5" /> Fields
+            </Button>
             <Button size="sm" variant={showLabels ? 'primary' : 'ghost'} onClick={() => setShowLabels((v) => !v)}>
               Labels
             </Button>
             <Button size="sm" variant="ghost" onClick={() => setNewestFirst((v) => !v)}>
               <ArrowDownUp className="w-3.5 h-3.5" /> {newestFirst ? 'Newest' : 'Oldest'}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={exportNdjson} disabled={visibleLines.length === 0} title="Export NDJSON">
+              <Download className="w-3 h-3" /> NDJSON
+            </Button>
+            <Button size="sm" variant="ghost" onClick={exportCsv} disabled={visibleLines.length === 0} title="Export CSV">
+              CSV
             </Button>
           </div>
         }
@@ -952,7 +1095,67 @@ export function LogsPage() {
             description="Adjust your LogQL query, level filter, or expand the time window."
           />
         ) : (
-          <div className="rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/40 dark:bg-[#0D0E12] divide-y divide-slate-200/70 dark:divide-[#1F232A] max-h-[62vh] overflow-y-auto mono text-[11.5px]">
+          <div className={showFacets && facets.length > 0 ? 'grid grid-cols-1 lg:grid-cols-[230px_minmax(0,1fr)] gap-3 items-start' : ''}>
+            {showFacets && facets.length > 0 && (
+              <aside className="rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/50 dark:bg-[#111217] p-2.5 space-y-3 max-h-[62vh] overflow-y-auto">
+                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400 dark:text-[#6E7687] px-1">
+                  Field Breakdown ({visibleLines.length})
+                </div>
+                {facets.map((facet) => (
+                  <div key={facet.key} className="space-y-1">
+                    <div className="text-[11px] font-semibold text-[#24292E] dark:text-[#E6E9F0] px-1">
+                      {facet.label}
+                    </div>
+                    <div className="space-y-1">
+                      {facet.top.map((item) => (
+                        <div
+                          key={item.value}
+                          className="group rounded px-1.5 py-1 hover:bg-slate-100 dark:hover:bg-[#1C2027] transition-colors space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-1 text-[11px] mono">
+                            <span
+                              className="truncate text-[#24292E] dark:text-[#CCCCDC]"
+                              title={item.value}
+                            >
+                              {item.value}
+                            </span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <span className="text-[10px] text-slate-400 dark:text-[#6E7687] tabular-nums">
+                                {item.pct}%
+                              </span>
+                              <button
+                                type="button"
+                                title={`Include ${facet.key}=${item.value}`}
+                                onClick={() => appendFilter(facet.key, item.value, 'include')}
+                                className="opacity-70 hover:opacity-100 text-emerald-600 dark:text-[#73BF69] cursor-pointer"
+                              >
+                                <PlusCircle className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                title={`Exclude ${facet.key}=${item.value}`}
+                                onClick={() => appendFilter(facet.key, item.value, 'exclude')}
+                                className="opacity-70 hover:opacity-100 text-rose-500 dark:text-[#F2495C] cursor-pointer"
+                              >
+                                <MinusCircle className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                          <div className="h-1 rounded-full bg-slate-200/80 dark:bg-[#242830] overflow-hidden">
+                            <div
+                              style={{ width: `${Math.max(4, item.pct)}%` }}
+                              className="h-full bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] rounded-full"
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </aside>
+            )}
+
+            <div className="rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/40 dark:bg-[#0D0E12] divide-y divide-slate-200/70 dark:divide-[#1F232A] max-h-[62vh] overflow-y-auto mono text-[11.5px] min-w-0">
             {visibleLines.map((l) => {
               const isOpen = expandedId === l.id;
               const barColor =
@@ -1032,7 +1235,7 @@ export function LogsPage() {
                     {isStructuredVelda ? (
                       <div className="flex-1 min-w-0 flex items-center gap-2.5 overflow-hidden">
                         <span className="font-medium text-[#24292E] dark:text-[#F0F2F5] truncate">
-                          {urlVal || '—'}
+                          {urlVal ? renderHighlighted(urlVal, highlightMatcher) : '—'}
                         </span>
                         {routeVal && (
                           <span className="hidden xl:inline text-[10.5px] text-slate-400 dark:text-[#6E7687] shrink-0">
@@ -1078,7 +1281,7 @@ export function LogsPage() {
                       </div>
                     ) : (
                       <div className={`flex-1 min-w-0 text-[#24292E] dark:text-[#E6E9EF] ${wrapLines ? 'break-all whitespace-pre-wrap' : 'truncate'}`}>
-                        {l.raw}
+                        {renderHighlighted(l.raw, highlightMatcher)}
                         {showLabels && (
                           <span className="ml-2 text-[10.5px] text-slate-400 dark:text-[#6E7687]">
                             {JSON.stringify(l.stream)}
@@ -1150,11 +1353,19 @@ export function LogsPage() {
                                   </span>
                                   <button
                                     type="button"
-                                    title={`Filter by ${k}=${v}`}
-                                    onClick={() => appendFilter(k, v)}
-                                    className="p-0.5 rounded hover:bg-[var(--velda-accent-soft)] text-slate-400 hover:text-[var(--velda-accent)] dark:hover:text-[var(--velda-accent-dark)] cursor-pointer shrink-0"
+                                    title={`Include ${k}=${v}`}
+                                    onClick={() => appendFilter(k, v, 'include')}
+                                    className="p-0.5 rounded hover:bg-emerald-500/15 text-slate-400 hover:text-emerald-600 dark:hover:text-[#73BF69] cursor-pointer shrink-0"
                                   >
-                                    <Filter className="w-3 h-3" />
+                                    <PlusCircle className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title={`Exclude ${k}=${v}`}
+                                    onClick={() => appendFilter(k, v, 'exclude')}
+                                    className="p-0.5 rounded hover:bg-rose-500/15 text-slate-400 hover:text-rose-500 dark:hover:text-[#F2495C] cursor-pointer shrink-0"
+                                  >
+                                    <MinusCircle className="w-3 h-3" />
                                   </button>
                                 </div>
                               </div>
@@ -1169,8 +1380,26 @@ export function LogsPage() {
                           <div className="space-y-1">
                             {Object.entries(l.stream).map(([k, v]) => (
                               <div key={k} className="flex items-center justify-between gap-2 text-[11px] py-0.5 border-b border-slate-100 dark:border-[#1E222A]/80 last:border-b-0">
-                                <span className="text-slate-500 dark:text-[#8E95A5]">{k}</span>
-                                <span className="text-[#24292E] dark:text-[#F0F2F5]">{v}</span>
+                                <span className="text-slate-500 dark:text-[#8E95A5] shrink-0">{k}</span>
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="text-[#24292E] dark:text-[#F0F2F5] truncate">{v}</span>
+                                  <button
+                                    type="button"
+                                    title={`Include ${k}=${v}`}
+                                    onClick={() => appendFilter(k, v, 'include')}
+                                    className="p-0.5 rounded hover:bg-emerald-500/15 text-slate-400 hover:text-emerald-600 dark:hover:text-[#73BF69] cursor-pointer shrink-0"
+                                  >
+                                    <PlusCircle className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title={`Exclude ${k}=${v}`}
+                                    onClick={() => appendFilter(k, v, 'exclude')}
+                                    className="p-0.5 rounded hover:bg-rose-500/15 text-slate-400 hover:text-rose-500 dark:hover:text-[#F2495C] cursor-pointer shrink-0"
+                                  >
+                                    <MinusCircle className="w-3 h-3" />
+                                  </button>
+                                </div>
                               </div>
                             ))}
                           </div>
@@ -1181,6 +1410,7 @@ export function LogsPage() {
                 </div>
               );
             })}
+            </div>
           </div>
         )}
       </Panel>

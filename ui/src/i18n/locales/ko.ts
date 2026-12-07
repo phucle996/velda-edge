@@ -2,7 +2,7 @@ const ko = {
   nav: {
     group: {
       home: '홈',
-      mesh: '게이트웨이 메시 (초안)',
+      mesh: '게이트웨이 메시',
       obs: '관측성',
       admin: '관리',
       me: '내 정보',
@@ -20,7 +20,7 @@ const ko = {
     connections: '연결',
     changes: '변경 요청',
     releases: '릴리스',
-    configOps: '선언적 구성',
+    configOps: '가져오기 / 내보내기',
     audit: '감사 로그',
     access: '사용자 및 권한',
     account: '내 계정',
@@ -177,7 +177,7 @@ const ko = {
       subtitle: '전용 Sync 포트로 무상태 배포되는 불변 컴파일 스냅샷 (zstd / gzip)',
     },
     configOps: {
-      title: '선언적 구성 (내보내기 / 가져오기)',
+      title: '가져오기 / 내보내기',
       subtitle: '선택적 다중 섹션 JSON 백업 및 작업 초안 복원 (자동 배포 안 함)',
     },
     audit: {

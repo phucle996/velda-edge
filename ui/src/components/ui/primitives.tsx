@@ -66,9 +66,9 @@ export function PageHeader({
   badge?: ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-[#DCE1E7] dark:border-[#2C3235]">
-      <div>
-        <div className="flex items-center gap-2.5">
+    <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#DCE1E7] dark:border-[#2C3235]">
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2.5 flex-wrap">
           <h1 className="text-[20px] font-semibold text-[#24292E] dark:text-[#F0F2F5] leading-snug">
             {title}
           </h1>
@@ -78,7 +78,7 @@ export function PageHeader({
           <p className="mt-0.5 text-xs text-slate-500 dark:text-[#8E95A5]">{subtitle}</p>
         )}
       </div>
-      {actions && <div className="flex items-center gap-2 flex-wrap">{actions}</div>}
+      {actions && <div className="flex items-center gap-2 flex-wrap shrink-0">{actions}</div>}
     </div>
   );
 }

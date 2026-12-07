@@ -338,6 +338,87 @@ function serializeHttp2(h: Http2Form) {
   return out;
 }
 
+export function formatDurationMs(ms?: number | null): string {
+  if (!ms || !Number.isFinite(ms) || ms <= 0) return 'unset';
+  if (ms < 1000) return `${ms}ms`;
+  if (ms % 60_000 === 0) return `${ms / 60_000}m`;
+  if (ms % 1000 === 0) return `${ms / 1000}s`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+export function formatDurationSecs(secs?: number | null): string {
+  if (!secs || !Number.isFinite(secs) || secs <= 0) return 'unset';
+  if (secs % 86400 === 0) return `${secs / 86400}d`;
+  if (secs % 3600 === 0) return `${secs / 3600}h`;
+  if (secs % 60 === 0) return `${secs / 60}m`;
+  return `${secs}s`;
+}
+
+export function formatBytes(bytes?: number | null): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes >= 1024 * 1024 && bytes % (1024 * 1024) === 0) return `${bytes / (1024 * 1024)} MiB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  if (bytes >= 1024 && bytes % 1024 === 0) return `${bytes / 1024} KiB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${bytes} B`;
+}
+
+export function listenerProtoLabel(transport: 'tcp' | 'udp', appProto: AppProto): string {
+  if (appProto === 'http') return transport === 'udp' ? 'HTTP/3' : 'HTTP';
+  if (appProto === 'grpc') return transport === 'udp' ? 'gRPC/H3' : 'gRPC';
+  return transport === 'udp' ? 'RAW UDP' : 'RAW TCP';
+}
+
+export function listenerProtoTone(
+  transport: 'tcp' | 'udp',
+  appProto: AppProto,
+): 'blue' | 'emerald' | 'purple' | 'amber' {
+  if (appProto === 'http') return 'blue';
+  if (appProto === 'grpc') return 'emerald';
+  return transport === 'udp' ? 'amber' : 'purple';
+}
+
+export function duplicateListenerForm(
+  item: Listener,
+  existingIds: Set<string>,
+): ListenerFormState {
+  const base = hydrateListenerForm(item);
+  let candidate = `${item.id}-copy`;
+  let idx = 2;
+  while (existingIds.has(candidate)) {
+    candidate = `${item.id}-copy-${idx}`;
+    idx += 1;
+  }
+  return { ...base, id: candidate };
+}
+
+export function getListenerValidationWarnings(form: ListenerFormState): string[] {
+  const warnings: string[] = [];
+  const addr = form.address.trim();
+  const lastColon = addr.lastIndexOf(':');
+  const portNum = lastColon >= 0 ? Number(addr.slice(lastColon + 1)) : NaN;
+  if (!addr || lastColon <= 0 || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+    warnings.push('Bind address must be a valid host:port with port 1–65535 (e.g. 0.0.0.0:8080).');
+  }
+  if (form.transport === 'udp' && (form.appProto === 'http' || form.appProto === 'grpc') && !form.tlsEnabled) {
+    warnings.push(
+      `${listenerProtoLabel(form.transport, form.appProto)} runs over QUIC and requires TLS Termination enabled.`,
+    );
+  }
+  if (form.appProto !== 'raw' && (!Number.isFinite(form.samplingRate) || form.samplingRate < 0 || form.samplingRate > 1)) {
+    warnings.push('Telemetry sampling rate must be between 0.0 and 1.0.');
+  }
+  if (form.appProto === 'http' && form.transport === 'tcp') {
+    if (form.http2.initial_connection_window_size < 65535 || form.http2.initial_stream_window_size < 65535) {
+      warnings.push('HTTP/2 initial connection and stream window sizes must be >= 65535 bytes.');
+    }
+    if (form.http2.max_frame_size < 16384 || form.http2.max_frame_size > 16777215) {
+      warnings.push('HTTP/2 max_frame_size must be between 16384 and 16777215 bytes.');
+    }
+  }
+  return warnings;
+}
+
 export function buildListenerPayload(form: ListenerFormState) {
   const streaming: string[] = [];
   if (form.appProto !== 'raw') {

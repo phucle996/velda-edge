@@ -10,8 +10,11 @@ import { AccountPage } from './features/me/AccountPage';
 import { AppShell } from './components/AppShell';
 import { OverviewPage } from './features/overview/OverviewPage';
 import { ListenersPage } from './features/listeners/ListenersPage';
+import { ListenerSetupPage } from './features/listeners/ListenerSetupPage';
 import { UpstreamsPage } from './features/upstreams/UpstreamsPage';
+import { UpstreamSetupPage } from './features/upstreams/UpstreamSetupPage';
 import { RoutesPage } from './features/routes/RoutesPage';
+import { RouteSetupPage } from './features/routes/RouteSetupPage';
 import { PluginsPage } from './features/plugins/PluginsPage';
 import { PluginSetupPage } from './features/plugins/PluginSetupPage';
 import { ETPsPage } from './features/etps/ETPsPage';
@@ -53,8 +56,14 @@ function AppRoutes() {
       <Route element={<AppShell />}>
         <Route index element={<OverviewPage />} />
         <Route path="listeners" element={<ListenersPage />} />
+        <Route path="listeners/new" element={<ListenerSetupPage />} />
+        <Route path="listeners/:id" element={<ListenerSetupPage />} />
         <Route path="upstreams" element={<UpstreamsPage />} />
+        <Route path="upstreams/new" element={<UpstreamSetupPage />} />
+        <Route path="upstreams/:id" element={<UpstreamSetupPage />} />
         <Route path="routes" element={<RoutesPage />} />
+        <Route path="routes/new" element={<RouteSetupPage />} />
+        <Route path="routes/:id" element={<RouteSetupPage />} />
         <Route path="plugins" element={<PluginsPage />} />
         <Route path="plugins/new/:kind" element={<PluginSetupPage />} />
         <Route path="plugins/:id" element={<PluginSetupPage />} />
@@ -86,7 +95,7 @@ function ThemedToaster() {
   return (
     <Toaster
       theme={resolvedTheme}
-      position="top-right"
+      position="bottom-right"
       richColors
       toastOptions={{ className: 'velda-toast' }}
     />

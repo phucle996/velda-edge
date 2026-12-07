@@ -2,7 +2,7 @@ const zh = {
   nav: {
     group: {
       home: '首页',
-      mesh: '网关网格 (草稿)',
+      mesh: '网关网格',
       obs: '可观测性',
       admin: '系统管理',
       me: '个人',
@@ -20,7 +20,7 @@ const zh = {
     connections: '数据源连接',
     changes: '变更请求',
     releases: '版本发布',
-    configOps: '声明式配置',
+    configOps: '导入 / 导出',
     audit: '审计日志',
     access: '用户与权限',
     account: '我的账户',
@@ -177,7 +177,7 @@ const zh = {
       subtitle: '通过专用 Sync 端口无状态分发的不可变编译快照 (zstd / gzip)',
     },
     configOps: {
-      title: '声明式配置 (导出 / 导入)',
+      title: '导入 / 导出配置',
       subtitle: '选择性多模块 JSON 备份并恢复至工作草稿（不会自动发布）',
     },
     audit: {

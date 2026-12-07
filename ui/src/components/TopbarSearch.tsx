@@ -136,7 +136,7 @@ export function TopbarSearch() {
   };
 
   return (
-    <div ref={containerRef} className="relative w-full max-w-md mx-2">
+    <div ref={containerRef} className="relative w-full max-w-[380px] min-w-0">
       <div
         className={cn(
           'flex items-center gap-2 rounded-md border px-2.5 h-8 transition-colors',
@@ -178,7 +178,7 @@ export function TopbarSearch() {
             }
           }}
           placeholder={t('topbar.searchPlaceholder')}
-          className="w-full bg-transparent text-xs text-[#24292E] dark:text-[#F0F2F5] placeholder:text-slate-400 dark:placeholder:text-[#6E7687] focus:outline-none"
+          className="w-full min-w-0 bg-transparent text-xs text-[#24292E] dark:text-[#F0F2F5] placeholder:text-slate-400 dark:placeholder:text-[#6E7687] truncate focus:outline-none"
         />
         {query ? (
           <button
@@ -192,14 +192,14 @@ export function TopbarSearch() {
             <X className="w-3.5 h-3.5" />
           </button>
         ) : (
-          <kbd className="hidden sm:inline-flex items-center rounded border border-[#DCE1E7] dark:border-[#30363D] bg-white dark:bg-[#141619] px-1.5 py-0.5 text-[10px] mono text-slate-400 dark:text-[#6E7687] shrink-0">
+          <kbd className="hidden md:inline-flex items-center rounded border border-[#DCE1E7] dark:border-[#30363D] bg-white dark:bg-[#141619] px-1.5 py-0.5 text-[10px] mono text-slate-400 dark:text-[#6E7687] shrink-0">
             Ctrl K
           </kbd>
         )}
       </div>
 
       {open && (
-        <div className="absolute left-0 right-0 top-full mt-1.5 z-50 max-h-80 overflow-y-auto rounded-lg border border-[#DCE1E7] dark:border-[#30363D] bg-white dark:bg-[#181B1F] p-1 shadow-xl shadow-black/15 dark:shadow-black/60">
+        <div className="absolute left-0 right-0 min-w-[260px] top-full mt-1.5 z-50 max-h-80 overflow-y-auto rounded-lg border border-[#DCE1E7] dark:border-[#30363D] bg-white dark:bg-[#181B1F] p-1 shadow-xl shadow-black/15 dark:shadow-black/60">
           {filtered.length === 0 ? (
             <div className="px-3 py-5 text-center text-xs text-slate-500 dark:text-[#8E95A5]">
               {t('topbar.searchEmpty')}

@@ -159,8 +159,14 @@ export function OverviewPage() {
               </Button>
             )}
             {can('changes:read') && (
-              <Button variant="primary" onClick={() => navigate('/changes')}>
-                <GitPullRequest className="w-3.5 h-3.5" /> {t('pages.overview.openPr')}
+              <Button
+                variant={syncStatus?.has_unpublished_changes ? 'primary' : 'secondary'}
+                onClick={() =>
+                  navigate(syncStatus?.has_unpublished_changes ? '/changes?openPr=1' : '/changes')
+                }
+              >
+                <GitPullRequest className="w-3.5 h-3.5" />{' '}
+                {syncStatus?.has_unpublished_changes ? t('pages.overview.openPr') : t('nav.changes')}
               </Button>
             )}
           </>
@@ -182,7 +188,7 @@ export function OverviewPage() {
               </div>
             </div>
           </div>
-          <Button variant="primary" size="sm" onClick={() => navigate('/changes')}>
+          <Button variant="primary" size="sm" onClick={() => navigate('/changes?openPr=1')}>
             {t('pages.overview.reviewPublish')}
           </Button>
         </div>

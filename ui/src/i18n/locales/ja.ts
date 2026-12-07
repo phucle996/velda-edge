@@ -2,7 +2,7 @@ const ja = {
   nav: {
     group: {
       home: 'ホーム',
-      mesh: 'ゲートウェイメッシュ (下書き)',
+      mesh: 'ゲートウェイメッシュ',
       obs: 'オブザーバビリティ',
       admin: '管理',
       me: '個人',
@@ -20,7 +20,7 @@ const ja = {
     connections: '接続設定',
     changes: '変更リクエスト',
     releases: 'リリース',
-    configOps: '宣言的設定',
+    configOps: 'インポート / エクスポート',
     audit: '監査ログ',
     access: 'ユーザーとアクセス',
     account: 'マイアカウント',
@@ -177,7 +177,7 @@ const ja = {
       subtitle: '専用 Sync ポート経由で配信されるイミュータブルなコンパイル済みスナップショット',
     },
     configOps: {
-      title: '宣言的設定 (エクスポート / インポート)',
+      title: 'インポート / エクスポート',
       subtitle: 'セクション選択式の JSON バックアップと下書きへの復元（自動公開なし）',
     },
     audit: {

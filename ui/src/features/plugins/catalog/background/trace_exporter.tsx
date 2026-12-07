@@ -36,7 +36,7 @@ function TraceExporterForm({ config, onChange, etps }: PluginFormProps) {
   };
 
   const addTarget = () => {
-    const firstOtlp = etps.find((e) => e.kind === 'otlp');
+    const firstOtlp = etps.find((e) => e.enabled !== false && e.kind === 'otlp');
     setTargets([...targets, makeDefaultTraceTarget(firstOtlp?.id ?? '')]);
   };
 
@@ -135,7 +135,7 @@ export const traceExporterPlugin: PluginDefinition = {
   allowedEtpKinds: ALLOWED_ETP_KINDS,
   etpRequired: true,
   defaultConfig: {
-    targets: [makeDefaultTraceTarget('otlp-main')],
+    targets: [makeDefaultTraceTarget('')],
   },
   summarize: (c) => {
     if (!Array.isArray(c.targets) || c.targets.length === 0) return '0 targets';

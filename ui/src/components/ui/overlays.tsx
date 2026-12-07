@@ -80,6 +80,9 @@ export function Drawer({
     >
       <div className="fixed inset-0 bg-black/60 backdrop-blur-[1px]" onClick={onClose} />
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={view.title}
         style={{ maxWidth: drawerMaxWidth }}
         className={cn(
           'relative z-10 flex h-full w-full flex-col border-l border-[#DCE1E7] bg-white shadow-2xl dark:border-[#2C3235] dark:bg-[#181B1F]',
@@ -100,6 +103,7 @@ export function Drawer({
           </div>
           <button
             type="button"
+            aria-label="Close drawer"
             onClick={onClose}
             className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:text-[#8E95A5] dark:hover:bg-[#22252B] dark:hover:text-[#F0F2F5] cursor-pointer"
           >
@@ -145,7 +149,12 @@ export function ConfirmDialog({
         if (e.target === e.currentTarget && !busy) onCancel();
       }}
     >
-      <div className="w-full max-w-md rounded-md border border-[#DCE1E7] bg-white p-5 shadow-2xl dark:border-[#2C3235] dark:bg-[#181B1F]">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        className="w-full max-w-md rounded-md border border-[#DCE1E7] bg-white p-5 shadow-2xl dark:border-[#2C3235] dark:bg-[#181B1F]"
+      >
         <div className="flex items-start gap-3">
           <div
             className={cn(

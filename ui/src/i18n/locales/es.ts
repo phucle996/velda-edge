@@ -2,7 +2,7 @@ const es = {
   nav: {
     group: {
       home: 'Inicio',
-      mesh: 'Malla Gateway (Borrador)',
+      mesh: 'Malla Gateway',
       obs: 'Observabilidad',
       admin: 'Administración',
       me: 'Yo',
@@ -20,7 +20,7 @@ const es = {
     connections: 'Conexiones',
     changes: 'Solicitudes de cambio',
     releases: 'Versiones',
-    configOps: 'Config. declarativa',
+    configOps: 'Importar / Exportar',
     audit: 'Auditoría',
     access: 'Usuarios y acceso',
     account: 'Mi cuenta',
@@ -177,7 +177,7 @@ const es = {
       subtitle: 'Instantáneas compiladas inmutables distribuidas por el puerto Sync (zstd / gzip)',
     },
     configOps: {
-      title: 'Configuración declarativa (Exportar / Importar)',
+      title: 'Importar / Exportar',
       subtitle: 'Copia de seguridad y restauración JSON selectiva al borrador (sin autopublicación)',
     },
     audit: {

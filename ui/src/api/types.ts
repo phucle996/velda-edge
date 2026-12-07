@@ -219,10 +219,12 @@ export interface ETPCatalogEntry {
   default_settings: Record<string, unknown>;
 }
 
+export type EtpSecurityMode = 'plain' | 'tls' | 'mtls' | 'start_tls';
+
 export interface ETP {
   id: string;
   kind: string;
-  security: 'plain' | 'tls' | 'mtls';
+  security: EtpSecurityMode;
   pool: Record<string, unknown>;
   tls?: Record<string, unknown> | null;
   settings: Record<string, unknown>;

@@ -2,7 +2,7 @@ const de = {
   nav: {
     group: {
       home: 'Start',
-      mesh: 'Gateway Mesh (Entwurf)',
+      mesh: 'Gateway Mesh',
       obs: 'Observability',
       admin: 'Verwaltung',
       me: 'Mein Bereich',
@@ -20,7 +20,7 @@ const de = {
     connections: 'Verbindungen',
     changes: 'Änderungsanträge',
     releases: 'Releases',
-    configOps: 'Deklarative Konfig.',
+    configOps: 'Import / Export',
     audit: 'Audit-Logs',
     access: 'Benutzer & Zugriff',
     account: 'Mein Konto',
@@ -177,7 +177,7 @@ const de = {
       subtitle: 'Unveränderliche kompilierte Snapshots über den dedizierten Sync-Port (zstd / gzip)',
     },
     configOps: {
-      title: 'Deklarative Konfiguration (Export / Import)',
+      title: 'Import / Export',
       subtitle: 'Selektives JSON-Backup & Wiederherstellung in den Entwurf (kein Auto-Publish)',
     },
     audit: {

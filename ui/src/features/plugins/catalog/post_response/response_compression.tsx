@@ -125,8 +125,8 @@ function ResponseCompressionForm({ config, onChange }: PluginFormProps) {
       </Field>
 
       <SubSection title="Per-Codec Compression Levels">
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <Field label="Gzip Level" hint="1 – 9" required>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <Field label="Gzip" hint="1 – 9" required>
             <NumberInput
               value={gzipLevel}
               min={1}
@@ -134,7 +134,7 @@ function ResponseCompressionForm({ config, onChange }: PluginFormProps) {
               onChange={(v) => patch({ gzip_level: v ?? 4 })}
             />
           </Field>
-          <Field label="Brotli Level" hint="0 – 11" required>
+          <Field label="Brotli" hint="0 – 11" required>
             <NumberInput
               value={brotliLevel}
               min={0}
@@ -142,7 +142,7 @@ function ResponseCompressionForm({ config, onChange }: PluginFormProps) {
               onChange={(v) => patch({ brotli_level: v ?? 4 })}
             />
           </Field>
-          <Field label="Zstd Level" hint="1 – 22" required>
+          <Field label="Zstd" hint="1 – 22" required>
             <NumberInput
               value={zstdLevel}
               min={1}
