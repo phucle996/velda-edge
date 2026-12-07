@@ -124,7 +124,7 @@ function classifySeverity(fields: Record<string, string>, raw: string): LogSever
   if (lvl === 'warn' || lvl === 'warning') return 'warn';
   if (lvl === 'info') return 'info';
 
-  const ist = (fields.reason || fields.internal_status || '').toLowerCase();
+  const ist = (fields.reason || '').toLowerCase();
   const rawCode = fields.status_code ?? fields.status ?? '';
   const status = Number(rawCode || 0);
   const isGrpcCode = rawCode.length === 2;
@@ -648,7 +648,7 @@ export function LogsPage() {
               const statusCodeRaw = l.fields.status_code ?? l.fields.status ?? '';
               const showStatusCode =
                 statusCodeRaw !== '' && (proto === 'GRPC' || Number(statusCodeRaw) > 0);
-              const reason = l.fields.reason ?? l.fields.internal_status;
+              const reason = l.fields.reason;
               const urlVal = l.fields.url || l.fields.path;
               const routeVal = l.fields.route;
               const durLabel = formatDurationField(l.fields);
@@ -702,7 +702,7 @@ export function LogsPage() {
                       </Badge>
                     )}
 
-                    {reason && (!showStatusCode || (reason !== 'ok' && reason !== 'completed')) && (
+                    {reason && (!showStatusCode || reason !== 'ok') && (
                       <Badge
                         tone={
                           l.severity === 'error' ? 'red' : l.severity === 'warn' ? 'amber' : 'emerald'

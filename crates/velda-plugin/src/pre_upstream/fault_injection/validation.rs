@@ -24,7 +24,6 @@ pub(super) struct FaultInjectionDelayConfig {
 #[serde(deny_unknown_fields)]
 pub(super) struct FaultInjectionAbortConfig {
     pub(super) enabled: bool,
-    #[serde(alias = "internal_status")]
     pub(super) reason: String,
     pub(super) percentage: u32,
 }
