@@ -2,7 +2,7 @@ use bytes::{BufMut, Bytes, BytesMut};
 use http::header::HeaderValue;
 use http::{StatusCode, Version};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
-use velda_core::{Body, HeaderKey, HeaderWorkspace, InternalStatus, L7Response};
+use velda_core::{Body, HeaderKey, HeaderWorkspace, L7Response, Reason};
 
 use crate::outcome::Http1Outcome;
 
@@ -18,7 +18,7 @@ const STATUS_499: StatusCode = match StatusCode::from_u16(499) {
     Err(_) => panic!("Valid status code 499"),
 };
 
-static HTTP_STATUS_METAS: [HttpStatusMeta; InternalStatus::COUNT] = [
+static HTTP_STATUS_METAS: [HttpStatusMeta; Reason::COUNT] = [
     HttpStatusMeta {
         status: StatusCode::OK,
         content_len_str: "7",
@@ -229,31 +229,31 @@ static HTTP_STATUS_METAS: [HttpStatusMeta; InternalStatus::COUNT] = [
 #[inline]
 const fn status_payload(status: StatusCode) -> (&'static str, &'static [u8]) {
     let internal = match status {
-        StatusCode::BAD_REQUEST => InternalStatus::BadRequest,
-        StatusCode::UNAUTHORIZED => InternalStatus::Unauthorized,
-        StatusCode::FORBIDDEN => InternalStatus::Forbidden,
-        StatusCode::NOT_FOUND => InternalStatus::RouteNotFound,
-        StatusCode::METHOD_NOT_ALLOWED => InternalStatus::MethodNotAllowed,
-        StatusCode::REQUEST_TIMEOUT => InternalStatus::RequestTimeout,
-        StatusCode::CONFLICT => InternalStatus::Conflict,
-        StatusCode::PAYLOAD_TOO_LARGE => InternalStatus::PayloadTooLarge,
-        StatusCode::URI_TOO_LONG => InternalStatus::UriTooLong,
-        StatusCode::UNSUPPORTED_MEDIA_TYPE => InternalStatus::UnsupportedMediaType,
+        StatusCode::BAD_REQUEST => Reason::BadRequest,
+        StatusCode::UNAUTHORIZED => Reason::Unauthorized,
+        StatusCode::FORBIDDEN => Reason::Forbidden,
+        StatusCode::NOT_FOUND => Reason::RouteNotFound,
+        StatusCode::METHOD_NOT_ALLOWED => Reason::MethodNotAllowed,
+        StatusCode::REQUEST_TIMEOUT => Reason::RequestTimeout,
+        StatusCode::CONFLICT => Reason::Conflict,
+        StatusCode::PAYLOAD_TOO_LARGE => Reason::PayloadTooLarge,
+        StatusCode::URI_TOO_LONG => Reason::UriTooLong,
+        StatusCode::UNSUPPORTED_MEDIA_TYPE => Reason::UnsupportedMediaType,
         StatusCode::TOO_EARLY => return ("14", b"425 Too Early\n"),
-        StatusCode::TOO_MANY_REQUESTS => InternalStatus::RateLimited,
-        StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE => InternalStatus::HeaderFieldsTooLarge,
-        s if s.as_u16() == 499 => InternalStatus::ClientCanceled,
-        StatusCode::BAD_GATEWAY => InternalStatus::UpstreamError,
-        StatusCode::SERVICE_UNAVAILABLE => InternalStatus::ServiceUnavailable,
-        StatusCode::GATEWAY_TIMEOUT => InternalStatus::UpstreamTimeout,
-        _ => InternalStatus::InternalError,
+        StatusCode::TOO_MANY_REQUESTS => Reason::RateLimited,
+        StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE => Reason::HeaderFieldsTooLarge,
+        s if s.as_u16() == 499 => Reason::ClientCanceled,
+        StatusCode::BAD_GATEWAY => Reason::UpstreamError,
+        StatusCode::SERVICE_UNAVAILABLE => Reason::ServiceUnavailable,
+        StatusCode::GATEWAY_TIMEOUT => Reason::UpstreamTimeout,
+        _ => Reason::InternalError,
     };
     let meta = &HTTP_STATUS_METAS[internal as usize];
     (meta.content_len_str, meta.body)
 }
 
 #[cold]
-pub fn status_response(internal: InternalStatus, mut headers: HeaderWorkspace) -> L7Response {
+pub fn status_response(internal: Reason, mut headers: HeaderWorkspace) -> L7Response {
     const KEY_CACHE_CTRL: HeaderKey = HeaderKey::from_static("cache-control");
     const KEY_CONTENT_TYPE: HeaderKey = HeaderKey::from_static("content-type");
     const KEY_CONTENT_LEN: HeaderKey = HeaderKey::from_static("content-length");
@@ -410,7 +410,7 @@ mod tests {
             0,
         );
 
-        let resp = status_response(InternalStatus::RateLimited, ws);
+        let resp = status_response(Reason::RateLimited, ws);
         assert_eq!(resp.status, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(resp.version, Version::HTTP_11);
         assert!(!resp.headers.contains_key(http::header::HOST));

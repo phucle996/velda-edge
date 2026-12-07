@@ -205,7 +205,7 @@ impl OtlpTraceProtoEnvelope {
         buf.extend_from_slice(&end_time_unix_nano.to_le_bytes());
 
         write_int_attribute(buf, b"status_code", record.status_code as i64);
-        write_str_attribute(buf, b"velda.reason", record.internal_status.as_bytes());
+        write_str_attribute(buf, b"velda.reason", record.reason.as_bytes());
         write_str_attribute(buf, b"http.method", method_bytes);
 
         velda_router::with_route_bytes(record.route_id, |route_bytes| {
@@ -253,7 +253,7 @@ mod tests {
         rec.ingress_time_nanos = 0x1798_09b1_5174_0000;
         rec.duration_ns = 15_000_000;
         rec.request_id = 0x0a14_1e28_323c_4650;
-        rec.internal_status = velda_core::InternalStatus::Completed;
+        rec.reason = velda_core::Reason::Ok;
         rec.status_code = 200;
         rec.route_id = 0;
         rec.upstream_id = 0;

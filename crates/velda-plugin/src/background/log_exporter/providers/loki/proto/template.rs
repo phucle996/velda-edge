@@ -120,7 +120,7 @@ impl LokiProtoFormatter {
                 }
                 total_records += 1;
                 let downstream_protocol = rec.downstream_protocol();
-                let internal_status = rec.internal_status;
+                let reason = rec.reason;
                 let seconds = (rec.ingress_time_nanos / 1_000_000_000) as i64;
                 let nanos = (rec.ingress_time_nanos % 1_000_000_000) as i32;
                 let method = rec.method;
@@ -146,8 +146,7 @@ impl LokiProtoFormatter {
                 self.line_buf.extend_from_slice(b" status_code=");
                 rec.write_status_code_text(&mut self.line_buf);
                 self.line_buf.extend_from_slice(b" reason=");
-                self.line_buf
-                    .extend_from_slice(internal_status.as_str().as_bytes());
+                self.line_buf.extend_from_slice(reason.as_str().as_bytes());
                 self.line_buf.extend_from_slice(b" duration_ns=");
                 fast_write_u64(&mut self.line_buf, rec.duration_ns);
                 self.line_buf.extend_from_slice(b" bytes_rx=");
@@ -252,7 +251,7 @@ mod tests {
     use super::*;
     use prost::Message;
     use std::sync::Arc;
-    use velda_core::{HttpMethod, InternalStatus, PipeKind};
+    use velda_core::{HttpMethod, PipeKind, Reason};
 
     #[test]
     fn encode_proto() {
@@ -273,7 +272,7 @@ mod tests {
         http_rec.route_id = 1;
         http_rec.status_code = 200;
         http_rec.pipe = PipeKind::BufferedH2H1;
-        http_rec.internal_status = InternalStatus::Completed;
+        http_rec.reason = Reason::Ok;
         http_rec.method = HttpMethod::Get;
         let (fam, os, ver) = velda_core::lut::classify_user_agent(b"curl/8.6.0");
         http_rec.ua_family = fam;
@@ -294,7 +293,7 @@ mod tests {
         grpc_rec.status_code = 7;
         grpc_rec.rpc_msgs_or_flags = 4;
         grpc_rec.pipe = PipeKind::DuplexGrpcTcpTcp;
-        grpc_rec.internal_status = InternalStatus::Completed;
+        grpc_rec.reason = Reason::Ok;
         grpc_rec.method = HttpMethod::Post;
         let (fam, os, ver) = velda_core::lut::classify_user_agent(b"grpc-go/1.64.0");
         grpc_rec.ua_family = fam;

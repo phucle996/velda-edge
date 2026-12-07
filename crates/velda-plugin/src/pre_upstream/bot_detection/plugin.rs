@@ -4,7 +4,7 @@ use std::time::Duration;
 use http::Version;
 use velda_core::bitfield::*;
 use velda_core::lut::{HttpMethod, classify_user_agent};
-use velda_core::{Action, InternalStatus, L7Request};
+use velda_core::{Action, L7Request, Reason};
 
 use crate::capability::{AccessLevel, PluginCapability, SupportedProtocols};
 use crate::config::PluginConfig;
@@ -203,7 +203,7 @@ impl BotDetectionPlugin {
         if let Some(block) = self.block_score
             && score >= block
         {
-            return Action::Status(InternalStatus::BotBlocked);
+            return Action::Status(Reason::BotBlocked);
         }
 
         let suspicious = self.delay_score.is_some_and(|ds| score >= ds);
@@ -222,7 +222,7 @@ impl BotDetectionPlugin {
             if let Some(sb) = self.strike_block_threshold
                 && strike >= sb
             {
-                return Action::Status(InternalStatus::BotBlocked);
+                return Action::Status(Reason::BotBlocked);
             }
             let effective_ms = if suspicious {
                 base_delay
@@ -492,7 +492,7 @@ mod tests {
         ));
         assert!(matches!(
             plugin.evaluate_at_tick(&bot_req, 1009),
-            Action::Status(InternalStatus::BotBlocked)
+            Action::Status(Reason::BotBlocked)
         ));
         assert!(matches!(
             plugin.evaluate_at_tick(&bot_req, 1400),

@@ -209,7 +209,7 @@ pub(crate) async fn run_http2_loop<IO>(
                         global_metrics().record_early_completion(
                             PipeKind::BufferedH2H1,
                             StreamCompletion::new(
-                                velda_core::InternalStatus::BadRequest,
+                                velda_core::Reason::BadRequest,
                                 0,
                                 responder.last_bytes_tx,
                                 duration_ns,
@@ -251,7 +251,7 @@ pub(crate) async fn run_http2_loop<IO>(
                                     ua_major_version: 0,
                                     rpc_msgs_or_flags: 0,
                                     pipe: velda_core::PipeKind::BufferedH2H1,
-                                    internal_status: velda_core::InternalStatus::BadRequest,
+                                    reason: velda_core::Reason::BadRequest,
                                     method: log_method,
                                     _reserved: 0,
                                     ua_family: velda_core::UaFamily::None,
@@ -310,7 +310,7 @@ pub(crate) async fn run_http2_loop<IO>(
                         global_metrics().record_early_completion(
                             PipeKind::BufferedH2H1,
                             StreamCompletion::new(
-                                velda_core::InternalStatus::RouteNotFound,
+                                velda_core::Reason::RouteNotFound,
                                 0,
                                 responder.last_bytes_tx,
                                 duration_ns,
@@ -337,7 +337,7 @@ pub(crate) async fn run_http2_loop<IO>(
                                     ua_major_version: 0,
                                     rpc_msgs_or_flags: 0,
                                     pipe: velda_core::PipeKind::BufferedH2H1,
-                                    internal_status: velda_core::InternalStatus::RouteNotFound,
+                                    reason: velda_core::Reason::RouteNotFound,
                                     method: log_method,
                                     _reserved: 0,
                                     ua_family: velda_core::UaFamily::None,
@@ -373,7 +373,7 @@ pub(crate) async fn run_http2_loop<IO>(
                         global_metrics().record_early_completion(
                             PipeKind::BufferedH2H1,
                             StreamCompletion::new(
-                                velda_core::InternalStatus::ServiceUnavailable,
+                                velda_core::Reason::ServiceUnavailable,
                                 0,
                                 responder.last_bytes_tx,
                                 duration_ns,
@@ -400,7 +400,7 @@ pub(crate) async fn run_http2_loop<IO>(
                                     ua_major_version: 0,
                                     rpc_msgs_or_flags: 0,
                                     pipe: velda_core::PipeKind::BufferedH2H1,
-                                    internal_status: velda_core::InternalStatus::ServiceUnavailable,
+                                    reason: velda_core::Reason::ServiceUnavailable,
                                     method: log_method,
                                     _reserved: 0,
                                     ua_family: velda_core::UaFamily::None,
@@ -430,7 +430,7 @@ pub(crate) async fn run_http2_loop<IO>(
                         global_metrics().record_early_completion(
                             PipeKind::BufferedH2H1,
                             StreamCompletion::new(
-                                velda_core::InternalStatus::RateLimited,
+                                velda_core::Reason::RateLimited,
                                 0,
                                 responder.last_bytes_tx,
                                 duration_ns,
@@ -457,7 +457,7 @@ pub(crate) async fn run_http2_loop<IO>(
                                     ua_major_version: 0,
                                     rpc_msgs_or_flags: 0,
                                     pipe: velda_core::PipeKind::BufferedH2H1,
-                                    internal_status: velda_core::InternalStatus::RateLimited,
+                                    reason: velda_core::Reason::RateLimited,
                                     method: log_method,
                                     _reserved: 0,
                                     ua_family: velda_core::UaFamily::None,
@@ -628,9 +628,9 @@ async fn serve_http2_stream(
                     Action::Respond(resp) => {
                         short_circuit_resp = Some(resp);
                     }
-                    Action::Status(internal_status) => {
+                    Action::Status(reason) => {
                         let mut resp = velda_http2::server::early_response::status_response(
-                            internal_status,
+                            reason,
                             l7_req.headers,
                         );
                         meta.inject_response_headers(&mut resp.headers);
@@ -645,7 +645,7 @@ async fn serve_http2_stream(
                         global_metrics().record_early_completion(
                             PipeKind::BufferedH2H1,
                             StreamCompletion::new(
-                                internal_status,
+                                reason,
                                 0,
                                 responder.last_bytes_tx,
                                 duration_ns,
@@ -669,7 +669,7 @@ async fn serve_http2_stream(
                                     ua_major_version,
                                     rpc_msgs_or_flags: 0,
                                     pipe: velda_core::PipeKind::BufferedH2H1,
-                                    internal_status,
+                                    reason,
                                     method: log_method,
                                     _reserved: 0,
                                     ua_family,
@@ -707,9 +707,9 @@ async fn serve_http2_stream(
                     Action::Respond(resp) => {
                         short_circuit_resp = Some(resp);
                     }
-                    Action::Status(internal_status) => {
+                    Action::Status(reason) => {
                         let mut resp = velda_http2::server::early_response::status_response(
-                            internal_status,
+                            reason,
                             l7_req.headers,
                         );
                         meta.inject_response_headers(&mut resp.headers);
@@ -724,7 +724,7 @@ async fn serve_http2_stream(
                         global_metrics().record_early_completion(
                             PipeKind::BufferedH2H1,
                             StreamCompletion::new(
-                                internal_status,
+                                reason,
                                 0,
                                 responder.last_bytes_tx,
                                 duration_ns,
@@ -748,7 +748,7 @@ async fn serve_http2_stream(
                                     ua_major_version,
                                     rpc_msgs_or_flags: 0,
                                     pipe: velda_core::PipeKind::BufferedH2H1,
-                                    internal_status,
+                                    reason,
                                     method: log_method,
                                     _reserved: 0,
                                     ua_family,
@@ -782,7 +782,7 @@ async fn serve_http2_stream(
                     );
                 }
                 meta.inject_response_headers(&mut resp.headers);
-                let internal_status = crate::pipeline::internal_status_from_http(resp.status);
+                let reason = crate::pipeline::reason_from_http(resp.status);
                 let mut responder = responder;
                 if !receiver.is_end_stream() {
                     let _ = responder.send_response_and_cancel_upload(&resp);
@@ -793,13 +793,7 @@ async fn serve_http2_stream(
                     velda_core::clock::now_unix_nanos().saturating_sub(ingress_time_nanos);
                 global_metrics().record_early_completion(
                     PipeKind::BufferedH2H1,
-                    StreamCompletion::new(
-                        internal_status,
-                        0,
-                        responder.last_bytes_tx,
-                        duration_ns,
-                        0,
-                    ),
+                    StreamCompletion::new(reason, 0, responder.last_bytes_tx, duration_ns, 0),
                 );
                 if emit_telemetry {
                     velda_observability::global_telemetry_store().emit(
@@ -818,7 +812,7 @@ async fn serve_http2_stream(
                             ua_major_version,
                             rpc_msgs_or_flags: 0,
                             pipe: velda_core::PipeKind::BufferedH2H1,
-                            internal_status,
+                            reason,
                             method: log_method,
                             _reserved: 0,
                             ua_family,
@@ -871,7 +865,7 @@ async fn serve_http2_stream(
         global_metrics().record_early_completion(
             PipeKind::BufferedH2H1,
             StreamCompletion::new(
-                velda_core::InternalStatus::ServiceUnavailable,
+                velda_core::Reason::ServiceUnavailable,
                 0,
                 responder.last_bytes_tx,
                 duration_ns,
@@ -895,7 +889,7 @@ async fn serve_http2_stream(
                     ua_major_version,
                     rpc_msgs_or_flags: 0,
                     pipe: velda_core::PipeKind::BufferedH2H1,
-                    internal_status: velda_core::InternalStatus::ServiceUnavailable,
+                    reason: velda_core::Reason::ServiceUnavailable,
                     method: log_method,
                     _reserved: 0,
                     ua_family,
@@ -1075,7 +1069,7 @@ async fn serve_http2_stream(
     global_metrics().record_stream_completion(
         pipe_kind,
         StreamCompletion::new(
-            outcome.internal_status,
+            outcome.reason,
             outcome.bytes_rx,
             outcome.bytes_tx,
             duration_ns,
@@ -1111,7 +1105,7 @@ async fn serve_http2_stream(
             ua_major_version,
             rpc_msgs_or_flags: 0,
             pipe: pipe_kind,
-            internal_status: outcome.internal_status,
+            reason: outcome.reason,
             method: log_method,
             _reserved: 0,
             ua_family,

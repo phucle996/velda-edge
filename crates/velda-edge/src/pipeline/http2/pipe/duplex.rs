@@ -73,7 +73,7 @@ pub(crate) async fn serve_h1(
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -107,7 +107,7 @@ pub(crate) async fn serve_h1(
             receiver.bytes_received as u64,
             responder.last_bytes_tx,
             upstream_addr,
-            velda_core::InternalStatus::UpstreamError,
+            velda_core::Reason::UpstreamError,
         );
     }
 
@@ -261,9 +261,9 @@ pub(crate) async fn serve_h1(
         responder.last_bytes_tx,
         upstream_addr,
         if failed {
-            velda_core::InternalStatus::UpstreamError
+            velda_core::Reason::UpstreamError
         } else {
-            velda_core::InternalStatus::Completed
+            velda_core::Reason::Ok
         },
     )
 }
@@ -306,7 +306,7 @@ pub(crate) async fn serve_h2(
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -412,26 +412,16 @@ pub(crate) async fn serve_h2(
     .await;
 
     match duplex_res {
-        Ok((status, rx, tx)) => PipeOutcome::http(
-            status,
-            rx,
-            tx,
-            upstream_addr,
-            velda_core::InternalStatus::Completed,
-        ),
+        Ok((status, rx, tx)) => {
+            PipeOutcome::http(status, rx, tx, upstream_addr, velda_core::Reason::Ok)
+        }
         Err(e) => {
             tracing::warn!(
                 error = %e,
                 upstream = %upstream.id(),
                 "HTTP/2 upstream duplex pipe failed"
             );
-            PipeOutcome::http(
-                0,
-                0,
-                0,
-                upstream_addr,
-                velda_core::InternalStatus::UpstreamError,
-            )
+            PipeOutcome::http(0, 0, 0, upstream_addr, velda_core::Reason::UpstreamError)
         }
     }
 }
@@ -469,7 +459,7 @@ pub(crate) async fn serve_h3(
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -492,7 +482,7 @@ pub(crate) async fn serve_h3(
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 upstream_addr,
-                velda_core::InternalStatus::BadRequest,
+                velda_core::Reason::BadRequest,
             );
         }
     };
@@ -529,7 +519,7 @@ pub(crate) async fn serve_h3(
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 upstream_addr,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -625,9 +615,9 @@ pub(crate) async fn serve_h3(
         responder.last_bytes_tx,
         upstream_addr,
         if failed {
-            velda_core::InternalStatus::UpstreamError
+            velda_core::Reason::UpstreamError
         } else {
-            velda_core::InternalStatus::Completed
+            velda_core::Reason::Ok
         },
     )
 }

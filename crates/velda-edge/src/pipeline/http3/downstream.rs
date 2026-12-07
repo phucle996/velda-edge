@@ -219,7 +219,7 @@ pub(crate) async fn handle_http3_udp(
                 global_metrics().record_early_completion(
                     PipeKind::BufferedH3H1,
                     StreamCompletion::new(
-                        velda_core::InternalStatus::BadRequest,
+                        velda_core::Reason::BadRequest,
                         req.body.len() as u64,
                         0,
                         duration_ns,
@@ -245,7 +245,7 @@ pub(crate) async fn handle_http3_udp(
                             ua_major_version: 0,
                             rpc_msgs_or_flags: 0,
                             pipe: velda_core::PipeKind::BufferedH3H1,
-                            internal_status: velda_core::InternalStatus::BadRequest,
+                            reason: velda_core::Reason::BadRequest,
                             method: log_method,
                             _reserved: 0,
                             ua_family: velda_core::UaFamily::None,
@@ -277,7 +277,7 @@ pub(crate) async fn handle_http3_udp(
                 global_metrics().record_early_completion(
                     PipeKind::BufferedH3H1,
                     StreamCompletion::new(
-                        velda_core::InternalStatus::BadRequest,
+                        velda_core::Reason::BadRequest,
                         req.body.len() as u64,
                         0,
                         duration_ns,
@@ -303,7 +303,7 @@ pub(crate) async fn handle_http3_udp(
                             ua_major_version: 0,
                             rpc_msgs_or_flags: 0,
                             pipe: velda_core::PipeKind::BufferedH3H1,
-                            internal_status: velda_core::InternalStatus::BadRequest,
+                            reason: velda_core::Reason::BadRequest,
                             method: log_method,
                             _reserved: 0,
                             ua_family: velda_core::UaFamily::None,
@@ -384,7 +384,7 @@ async fn process_http3_request(
         global_metrics().record_early_completion(
             PipeKind::BufferedH3H1,
             StreamCompletion::new(
-                velda_core::InternalStatus::RouteNotFound,
+                velda_core::Reason::RouteNotFound,
                 req.body.len() as u64,
                 0,
                 duration_ns,
@@ -408,7 +408,7 @@ async fn process_http3_request(
                     ua_major_version,
                     rpc_msgs_or_flags: 0,
                     pipe: velda_core::PipeKind::BufferedH3H1,
-                    internal_status: velda_core::InternalStatus::RouteNotFound,
+                    reason: velda_core::Reason::RouteNotFound,
                     method: log_method,
                     _reserved: 0,
                     ua_family,
@@ -444,8 +444,8 @@ async fn process_http3_request(
                 Action::Respond(resp) => {
                     short_circuit_resp = Some(resp);
                 }
-                Action::Status(internal_status) => {
-                    let resp = velda_http3::status_response(internal_status, req.headers);
+                Action::Status(reason) => {
+                    let resp = velda_http3::status_response(reason, req.headers);
                     let status_code = resp.status.as_u16();
                     let bytes_tx = resp.body.len() as u64;
                     let _ = responder.send_response(resp).await;
@@ -454,7 +454,7 @@ async fn process_http3_request(
                     global_metrics().record_early_completion(
                         PipeKind::BufferedH3H1,
                         StreamCompletion::new(
-                            internal_status,
+                            reason,
                             req.body.len() as u64,
                             bytes_tx,
                             duration_ns,
@@ -478,7 +478,7 @@ async fn process_http3_request(
                                 ua_major_version,
                                 rpc_msgs_or_flags: 0,
                                 pipe: velda_core::PipeKind::BufferedH3H1,
-                                internal_status,
+                                reason,
                                 method: log_method,
                                 _reserved: 0,
                                 ua_family,
@@ -513,8 +513,8 @@ async fn process_http3_request(
                 Action::Respond(resp) => {
                     short_circuit_resp = Some(resp);
                 }
-                Action::Status(internal_status) => {
-                    let resp = velda_http3::status_response(internal_status, req.headers);
+                Action::Status(reason) => {
+                    let resp = velda_http3::status_response(reason, req.headers);
                     let status_code = resp.status.as_u16();
                     let bytes_tx = resp.body.len() as u64;
                     let _ = responder.send_response(resp).await;
@@ -523,7 +523,7 @@ async fn process_http3_request(
                     global_metrics().record_early_completion(
                         PipeKind::BufferedH3H1,
                         StreamCompletion::new(
-                            internal_status,
+                            reason,
                             req.body.len() as u64,
                             bytes_tx,
                             duration_ns,
@@ -547,7 +547,7 @@ async fn process_http3_request(
                                 ua_major_version,
                                 rpc_msgs_or_flags: 0,
                                 pipe: velda_core::PipeKind::BufferedH3H1,
-                                internal_status,
+                                reason,
                                 method: log_method,
                                 _reserved: 0,
                                 ua_family,
@@ -580,20 +580,14 @@ async fn process_http3_request(
                     &mut resp,
                 );
             }
-            let internal_status = crate::pipeline::internal_status_from_http(resp.status);
+            let reason = crate::pipeline::reason_from_http(resp.status);
             let status_code = resp.status.as_u16();
             let bytes_tx = resp.body.len() as u64;
             let _ = responder.send_response(resp).await;
             let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
             global_metrics().record_early_completion(
                 PipeKind::BufferedH3H1,
-                StreamCompletion::new(
-                    internal_status,
-                    req.body.len() as u64,
-                    bytes_tx,
-                    duration_ns,
-                    0,
-                ),
+                StreamCompletion::new(reason, req.body.len() as u64, bytes_tx, duration_ns, 0),
             );
             if emit_telemetry {
                 velda_observability::global_telemetry_store().emit(
@@ -612,7 +606,7 @@ async fn process_http3_request(
                         ua_major_version,
                         rpc_msgs_or_flags: 0,
                         pipe: velda_core::PipeKind::BufferedH3H1,
-                        internal_status,
+                        reason,
                         method: log_method,
                         _reserved: 0,
                         ua_family,
@@ -659,7 +653,7 @@ async fn process_http3_request(
         global_metrics().record_early_completion(
             PipeKind::BufferedH3H1,
             StreamCompletion::new(
-                velda_core::InternalStatus::ServiceUnavailable,
+                velda_core::Reason::ServiceUnavailable,
                 req.body.len() as u64,
                 0,
                 duration_ns,
@@ -683,7 +677,7 @@ async fn process_http3_request(
                     ua_major_version,
                     rpc_msgs_or_flags: 0,
                     pipe: velda_core::PipeKind::BufferedH3H1,
-                    internal_status: velda_core::InternalStatus::ServiceUnavailable,
+                    reason: velda_core::Reason::ServiceUnavailable,
                     method: log_method,
                     _reserved: 0,
                     ua_family,
@@ -716,7 +710,7 @@ async fn process_http3_request(
         global_metrics().record_early_completion(
             PipeKind::BufferedH3H1,
             StreamCompletion::new(
-                velda_core::InternalStatus::RateLimited,
+                velda_core::Reason::RateLimited,
                 req.body.len() as u64,
                 0,
                 duration_ns,
@@ -740,7 +734,7 @@ async fn process_http3_request(
                     ua_major_version,
                     rpc_msgs_or_flags: 0,
                     pipe: velda_core::PipeKind::BufferedH3H1,
-                    internal_status: velda_core::InternalStatus::RateLimited,
+                    reason: velda_core::Reason::RateLimited,
                     method: log_method,
                     _reserved: 0,
                     ua_family,
@@ -1020,7 +1014,7 @@ async fn process_http3_request(
     global_metrics().record_stream_completion(
         pipe_kind,
         StreamCompletion::new(
-            outcome.internal_status,
+            outcome.reason,
             outcome.bytes_rx,
             outcome.bytes_tx,
             duration_ns,
@@ -1056,7 +1050,7 @@ async fn process_http3_request(
             ua_major_version,
             rpc_msgs_or_flags: 0,
             pipe: pipe_kind,
-            internal_status: outcome.internal_status,
+            reason: outcome.reason,
             method: log_method,
             _reserved: 0,
             ua_family,

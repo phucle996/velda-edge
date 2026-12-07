@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use velda_core::{HttpMethod, InternalStatus, PipeKind, UaFamily};
+use velda_core::{HttpMethod, PipeKind, Reason, UaFamily};
 use velda_observability::*;
 
 #[test]
@@ -23,7 +23,7 @@ fn multi_exporter_fanout() {
     rec.bytes_tx = 1024;
     rec.route_id = 7;
     rec.pipe = PipeKind::BufferedH2H1;
-    rec.internal_status = InternalStatus::Completed;
+    rec.reason = Reason::Ok;
     rec.method = HttpMethod::Get;
     let (fam, os, ver) = velda_core::lut::classify_user_agent(b"curl/8.5.0");
     rec.ua_family = fam;
@@ -38,7 +38,7 @@ fn multi_exporter_fanout() {
 
     assert_eq!(batch1.lease_count(), 2);
     assert_eq!(batch1[0].request_id, 0x1234_5678_9abc_def0);
-    assert_eq!(batch2[0].internal_status, InternalStatus::Completed);
+    assert_eq!(batch2[0].reason, Reason::Ok);
     assert_eq!(batch2[0].ua_family, UaFamily::Curl);
 
     drop(batch1);
@@ -112,7 +112,7 @@ fn subpool_isolation_and_summary() {
         r.bytes_tx = 256;
         r.set_url("/api/test");
         if i % 2 == 1 {
-            r.internal_status = InternalStatus::UpstreamError;
+            r.reason = Reason::UpstreamError;
         }
         assert!(store.emit_on_core(0, &r));
         assert_eq!(store.flush_lane(0, 64), 1);

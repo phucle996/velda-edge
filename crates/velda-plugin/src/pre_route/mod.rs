@@ -121,7 +121,7 @@ mod tests {
         let action = run_pre_route_plugins(&chain, &mut req);
         match action {
             Action::Status(reason) => {
-                assert_eq!(reason, velda_core::InternalStatus::IpBlocked);
+                assert_eq!(reason, velda_core::Reason::IpBlocked);
             }
             _ => panic!("Expected Action::Status(IpBlocked)"),
         }

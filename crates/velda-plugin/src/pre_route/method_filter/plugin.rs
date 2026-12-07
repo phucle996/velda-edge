@@ -1,5 +1,5 @@
 use velda_core::lut::HttpMethod;
-use velda_core::{Action, InternalStatus, L7Request};
+use velda_core::{Action, L7Request, Reason};
 
 use super::config::MethodFilterConfig;
 use crate::capability::{AccessLevel, PluginCapability, SupportedProtocols};
@@ -108,7 +108,7 @@ impl PreRoutePlugin for MethodFilterPlugin {
             }
         }
 
-        Action::Status(InternalStatus::MethodNotAllowed)
+        Action::Status(Reason::MethodNotAllowed)
     }
 
     fn capability(&self) -> PluginCapability {
@@ -163,7 +163,7 @@ mod tests {
         ] {
             assert!(matches!(
                 plugin.on_request(&mut make_req(denied)),
-                Action::Status(InternalStatus::MethodNotAllowed)
+                Action::Status(Reason::MethodNotAllowed)
             ));
         }
     }
@@ -182,7 +182,7 @@ mod tests {
         ));
         assert!(matches!(
             plugin.on_request(&mut make_req(Method::POST)),
-            Action::Status(InternalStatus::MethodNotAllowed)
+            Action::Status(Reason::MethodNotAllowed)
         ));
     }
 }

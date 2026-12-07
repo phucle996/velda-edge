@@ -1,4 +1,4 @@
-use velda_core::lut::{HttpMethod, InternalStatus, PipeKind, UaFamily, UaOs, WireProtocol};
+use velda_core::lut::{HttpMethod, PipeKind, Reason, UaFamily, UaOs, WireProtocol};
 
 #[repr(C, align(64))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,7 +16,7 @@ pub struct TelemetryRecord {
     pub upstream_id: u16,
     pub method: HttpMethod,
     pub pipe: PipeKind,
-    pub internal_status: InternalStatus,
+    pub reason: Reason,
     pub _reserved: u8,
     pub ua_major_version: u16,
     pub rpc_msgs_or_flags: u16,
@@ -40,7 +40,7 @@ const _: () = assert!(std::mem::offset_of!(TelemetryRecord, route_id) == 56);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, upstream_id) == 58);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, method) == 60);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, pipe) == 61);
-const _: () = assert!(std::mem::offset_of!(TelemetryRecord, internal_status) == 62);
+const _: () = assert!(std::mem::offset_of!(TelemetryRecord, reason) == 62);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, _reserved) == 63);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, ua_major_version) == 64);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, rpc_msgs_or_flags) == 66);
@@ -70,7 +70,7 @@ impl TelemetryBatchSummary {
         let mut payload_bytes: u32 = 0;
         let mut url_bytes_sum: u32 = 0;
         for rec in records {
-            if rec.internal_status != velda_core::lut::InternalStatus::Completed {
+            if rec.reason != velda_core::lut::Reason::Ok {
                 error_count += 1;
             }
             payload_bytes = payload_bytes.saturating_add(rec.bytes_rx.saturating_add(rec.bytes_tx));
@@ -117,7 +117,7 @@ impl TelemetryRecord {
             upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
             method: HttpMethod::Unknown,
             pipe: PipeKind::BufferedH1H1,
-            internal_status: InternalStatus::Completed,
+            reason: Reason::Ok,
             _reserved: 0,
             ua_major_version: 0,
             rpc_msgs_or_flags: 0,
@@ -216,7 +216,7 @@ impl TelemetryRecord {
 
     #[inline(always)]
     pub const fn is_error_status(&self) -> bool {
-        if !matches!(self.internal_status, InternalStatus::Completed) {
+        if !matches!(self.reason, Reason::Ok) {
             return true;
         }
         match self.downstream_protocol() {
@@ -229,11 +229,11 @@ impl TelemetryRecord {
     #[inline(always)]
     pub const fn log_level_str(&self) -> &'static str {
         if matches!(
-            self.internal_status,
-            InternalStatus::UpstreamError
-                | InternalStatus::UpstreamTimeout
-                | InternalStatus::InternalError
-                | InternalStatus::ServiceUnavailable
+            self.reason,
+            Reason::UpstreamError
+                | Reason::UpstreamTimeout
+                | Reason::InternalError
+                | Reason::ServiceUnavailable
         ) {
             return "error";
         }
@@ -242,16 +242,14 @@ impl TelemetryRecord {
                 if self.status_code >= 500 {
                     return "error";
                 }
-                if self.status_code >= 400
-                    || !matches!(self.internal_status, InternalStatus::Completed)
-                {
+                if self.status_code >= 400 || !matches!(self.reason, Reason::Ok) {
                     return "warn";
                 }
                 "info"
             }
             WireProtocol::GrpcTcp | WireProtocol::GrpcUdp => match self.status_code {
                 0 => {
-                    if matches!(self.internal_status, InternalStatus::Completed) {
+                    if matches!(self.reason, Reason::Ok) {
                         "info"
                     } else {
                         "warn"
@@ -261,7 +259,7 @@ impl TelemetryRecord {
                 _ => "warn",
             },
             WireProtocol::RawTcp | WireProtocol::RawUdp => {
-                if matches!(self.internal_status, InternalStatus::Completed) {
+                if matches!(self.reason, Reason::Ok) {
                     "info"
                 } else {
                     "warn"

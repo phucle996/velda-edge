@@ -1,11 +1,11 @@
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
-use velda_core::InternalStatus;
+use velda_core::Reason;
 
 use super::counter::PIPELINE_COUNTERS_LEN;
 use super::types::StreamCompletion;
 
-const _: () = assert!(InternalStatus::COUNT <= 64);
+const _: () = assert!(Reason::COUNT <= 64);
 
 pub(crate) const IDX_BYTES_RX: usize = 0;
 pub(crate) const IDX_BYTES_TX: usize = 1;
@@ -27,7 +27,7 @@ pub(crate) const IDX_TTFB_INF: usize = 14;
 pub struct PipelineSlot {
     pub(crate) status_mask: AtomicU64,
     pub(crate) active_streams: AtomicI64,
-    pub(crate) status_counts: [AtomicU64; InternalStatus::COUNT],
+    pub(crate) status_counts: [AtomicU64; Reason::COUNT],
     pub(crate) counters: [AtomicU64; PIPELINE_COUNTERS_LEN],
 }
 
@@ -42,7 +42,7 @@ impl PipelineSlot {
         Self {
             status_mask: AtomicU64::new(0),
             active_streams: AtomicI64::new(0),
-            status_counts: [const { AtomicU64::new(0) }; InternalStatus::COUNT],
+            status_counts: [const { AtomicU64::new(0) }; Reason::COUNT],
             counters: [const { AtomicU64::new(0) }; PIPELINE_COUNTERS_LEN],
         }
     }
@@ -59,7 +59,7 @@ impl PipelineSlot {
 
     #[inline(always)]
     pub fn record_completion(&self, completion: &StreamCompletion) {
-        let idx = completion.internal_status as usize;
+        let idx = completion.reason as usize;
         self.status_counts[idx].fetch_add(1, Ordering::Relaxed);
         let bit = 1u64 << idx;
         if (self.status_mask.load(Ordering::Relaxed) & bit) == 0 {
@@ -109,11 +109,11 @@ impl PipelineSlot {
     }
 
     #[inline(always)]
-    pub fn accumulate_status_counts(&self, mut mask: u64, dst: &mut [u64; InternalStatus::COUNT]) {
+    pub fn accumulate_status_counts(&self, mut mask: u64, dst: &mut [u64; Reason::COUNT]) {
         while mask != 0 {
             let idx = mask.trailing_zeros() as usize;
             mask &= mask - 1;
-            if idx < InternalStatus::COUNT {
+            if idx < Reason::COUNT {
                 dst[idx] = dst[idx].saturating_add(self.status_counts[idx].load(Ordering::Relaxed));
             }
         }

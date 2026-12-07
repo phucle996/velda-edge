@@ -1,4 +1,4 @@
-use velda_core::lut::InternalStatus;
+use velda_core::lut::Reason;
 use velda_observability::{MetricsSnapshot, TOTAL_PIPELINE_SLOTS};
 
 use crate::error::PluginError;
@@ -158,7 +158,7 @@ impl PipelineSlotPrefixes {
         let u = pipe.upstream_protocol().as_str();
         let p = pipe.strategy_str();
 
-        let status_requests: Box<[Box<[u8]>]> = InternalStatus::ALL
+        let status_requests: Box<[Box<[u8]>]> = Reason::ALL
             .iter()
             .map(|status| {
                 let name = status.as_str();
@@ -513,12 +513,12 @@ mod tests {
         store.record_stream_completion_on_core(
             0,
             PipeKind::BufferedH1H1,
-            StreamCompletion::new(InternalStatus::Completed, 10, 20, 1_000_000, 500_000),
+            StreamCompletion::new(Reason::Ok, 10, 20, 1_000_000, 500_000),
         );
         store.record_stream_completion_on_core(
             0,
             PipeKind::BufferedH1H1,
-            StreamCompletion::new(InternalStatus::UpstreamTimeout, 0, 0, 2_000_000, 0),
+            StreamCompletion::new(Reason::UpstreamTimeout, 0, 0, 2_000_000, 0),
         );
         let snapshot = store.snapshot();
         let template = PrometheusTemplate::new();

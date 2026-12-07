@@ -75,7 +75,7 @@ pub(super) fn format_ndjson_records(
                     _mm_prefetch(next_rec.add(192), _MM_HINT_T1);
                 }
             }
-            let internal_status = rec.internal_status;
+            let reason = rec.reason;
             let ua_fam = rec.ua_family;
             let ua_os = rec.ua_os;
             let method = rec.method;
@@ -109,7 +109,7 @@ pub(super) fn format_ndjson_records(
             out.extend_from_slice(JSON_STATUS_CODE);
             fast_write_u64(out, rec.status_code as u64);
             out.extend_from_slice(JSON_REASON);
-            out.extend_from_slice(internal_status.as_str().as_bytes());
+            out.extend_from_slice(reason.as_str().as_bytes());
             out.extend_from_slice(JSON_DURATION_NS);
             fast_write_u64(out, rec.duration_ns);
             out.extend_from_slice(JSON_BYTES_RX);

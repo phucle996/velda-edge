@@ -1,4 +1,4 @@
-use velda_core::lut::{InternalStatus, PipeKind};
+use velda_core::lut::{PipeKind, Reason};
 use velda_observability::{MetricsSnapshot, PipelineSnapshot};
 
 use super::StatsdBatchWriter;
@@ -25,7 +25,7 @@ impl StandardSlotSkeleton {
         let u = pipe.upstream_protocol().as_str();
         let p = pipe.strategy_str();
 
-        let status_heads: Box<[Box<[u8]>]> = InternalStatus::ALL
+        let status_heads: Box<[Box<[u8]>]> = Reason::ALL
             .iter()
             .map(|s| {
                 let name = s.as_str();

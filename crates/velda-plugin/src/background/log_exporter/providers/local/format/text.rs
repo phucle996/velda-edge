@@ -42,7 +42,7 @@ pub(super) fn format_text_records(
                 }
             }
             let downstream_protocol = rec.downstream_protocol();
-            let internal_status = rec.internal_status;
+            let reason = rec.reason;
             let method = rec.method;
             let ua_fam = rec.ua_family;
 
@@ -86,7 +86,7 @@ pub(super) fn format_text_records(
             out.extend_from_slice(TEXT_STATUS_CODE);
             rec.write_status_code_text(out);
             out.extend_from_slice(TEXT_REASON);
-            out.extend_from_slice(internal_status.as_str().as_bytes());
+            out.extend_from_slice(reason.as_str().as_bytes());
             out.push(b'\n');
         }
     }

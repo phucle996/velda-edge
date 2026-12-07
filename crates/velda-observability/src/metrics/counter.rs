@@ -1,4 +1,4 @@
-use velda_core::InternalStatus;
+use velda_core::Reason;
 
 pub const PIPELINE_COUNTERS_LEN: usize = 16;
 
@@ -14,14 +14,14 @@ pub(crate) fn add_pipeline_counters(
 
 #[inline]
 pub(crate) fn add_status_counts(
-    dst: &mut [u64; InternalStatus::COUNT],
-    src: &[u64; InternalStatus::COUNT],
+    dst: &mut [u64; Reason::COUNT],
+    src: &[u64; Reason::COUNT],
     mut mask: u64,
 ) {
     while mask != 0 {
         let idx = mask.trailing_zeros() as usize;
         mask &= mask - 1;
-        if idx < InternalStatus::COUNT {
+        if idx < Reason::COUNT {
             dst[idx] = dst[idx].saturating_add(src[idx]);
         }
     }
@@ -48,7 +48,7 @@ pub fn add_counters(dst: &mut [u64], src: &[u64]) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PipelineMetricsTotals {
     pub status_mask: u64,
-    pub status_counts: [u64; InternalStatus::COUNT],
+    pub status_counts: [u64; Reason::COUNT],
     pub bytes_rx: u64,
     pub bytes_tx: u64,
     pub duration_le_1ms: u64,
@@ -70,7 +70,7 @@ impl Default for PipelineMetricsTotals {
     fn default() -> Self {
         Self {
             status_mask: 0,
-            status_counts: [0; InternalStatus::COUNT],
+            status_counts: [0; Reason::COUNT],
             bytes_rx: 0,
             bytes_tx: 0,
             duration_le_1ms: 0,
@@ -92,7 +92,7 @@ impl Default for PipelineMetricsTotals {
 
 impl PipelineMetricsTotals {
     #[inline(always)]
-    pub const fn count(&self, status: InternalStatus) -> u64 {
+    pub const fn count(&self, status: Reason) -> u64 {
         self.status_counts[status as usize]
     }
 
@@ -103,7 +103,7 @@ impl PipelineMetricsTotals {
         while mask != 0 {
             let idx = mask.trailing_zeros() as usize;
             mask &= mask - 1;
-            if idx < InternalStatus::COUNT {
+            if idx < Reason::COUNT {
                 sum = sum.saturating_add(self.status_counts[idx]);
             }
         }
@@ -116,7 +116,7 @@ impl PipelineMetricsTotals {
         if total == 0 {
             10_000
         } else {
-            let completed = self.status_counts[InternalStatus::Completed as usize];
+            let completed = self.status_counts[Reason::Ok as usize];
             ((completed as u128 * 10_000) / total as u128) as u32
         }
     }
@@ -145,27 +145,26 @@ mod tests {
 
     #[test]
     fn status_bitmask_totals() {
-        let mut a = [0u64; InternalStatus::COUNT];
-        let mut b = [0u64; InternalStatus::COUNT];
-        a[InternalStatus::Completed as usize] = 100;
-        a[InternalStatus::ClientCanceled as usize] = 20;
-        b[InternalStatus::RouteNotFound as usize] = 5;
-        b[InternalStatus::UpstreamStale as usize] = 2;
+        let mut a = [0u64; Reason::COUNT];
+        let mut b = [0u64; Reason::COUNT];
+        a[Reason::Ok as usize] = 100;
+        a[Reason::ClientCanceled as usize] = 20;
+        b[Reason::RouteNotFound as usize] = 5;
+        b[Reason::UpstreamStale as usize] = 2;
 
         let mut totals = PipelineMetricsTotals::default();
-        let mask_a = (1u64 << InternalStatus::Completed as u64)
-            | (1u64 << InternalStatus::ClientCanceled as u64);
-        let mask_b = (1u64 << InternalStatus::RouteNotFound as u64)
-            | (1u64 << InternalStatus::UpstreamStale as u64);
+        let mask_a = (1u64 << Reason::Ok as u64) | (1u64 << Reason::ClientCanceled as u64);
+        let mask_b =
+            (1u64 << Reason::RouteNotFound as u64) | (1u64 << Reason::UpstreamStale as u64);
 
         add_status_counts(&mut totals.status_counts, &a, mask_a);
         add_status_counts(&mut totals.status_counts, &b, mask_b);
         totals.status_mask = mask_a | mask_b;
 
-        assert_eq!(totals.count(InternalStatus::Completed), 100);
-        assert_eq!(totals.count(InternalStatus::ClientCanceled), 20);
-        assert_eq!(totals.count(InternalStatus::RouteNotFound), 5);
-        assert_eq!(totals.count(InternalStatus::UpstreamStale), 2);
+        assert_eq!(totals.count(Reason::Ok), 100);
+        assert_eq!(totals.count(Reason::ClientCanceled), 20);
+        assert_eq!(totals.count(Reason::RouteNotFound), 5);
+        assert_eq!(totals.count(Reason::UpstreamStale), 2);
         assert_eq!(totals.total_requests(), 127);
     }
 }

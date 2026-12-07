@@ -20,7 +20,7 @@ pub use memory::header::{
     HeaderKey, HeaderWorkspace, TAG_BYPASS_BIT, TAG_BYTE_BYPASS_BIT, fold_tag_hash7, header_key,
 };
 
-pub use lut::{HttpMethod, InternalStatus, PipeKind, StatusSpec, UaFamily, UaOs, WireProtocol};
+pub use lut::{HttpMethod, PipeKind, Reason, ReasonSpec, UaFamily, UaOs, WireProtocol};
 pub use protocol::ProtocolFamily;
 pub use streaming::StreamingMode;
 

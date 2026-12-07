@@ -24,7 +24,7 @@ pub(super) fn format_single_record_binary(rec: &TelemetryRecord, out: &mut Vec<u
 #[cfg(test)]
 mod tests {
     use super::*;
-    use velda_core::{HttpMethod, InternalStatus, PipeKind, UaFamily, UaOs};
+    use velda_core::{HttpMethod, PipeKind, Reason, UaFamily, UaOs};
 
     #[test]
     fn format_binary() {
@@ -35,7 +35,7 @@ mod tests {
         rec.ingress_time_nanos = 1_732_000_000_000_000_000;
         rec.pipe = PipeKind::BufferedH1H1;
         rec.method = HttpMethod::Get;
-        rec.internal_status = InternalStatus::Completed;
+        rec.reason = Reason::Ok;
         rec.ua_family = UaFamily::Curl;
         rec.ua_os = UaOs::Linux;
         rec.set_url("/healthz");

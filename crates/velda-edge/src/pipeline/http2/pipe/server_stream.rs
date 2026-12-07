@@ -48,7 +48,7 @@ pub(crate) async fn serve_h1(
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
-                velda_core::InternalStatus::BadRequest,
+                velda_core::Reason::BadRequest,
             );
         }
     };
@@ -91,7 +91,7 @@ pub(crate) async fn serve_h1(
                 bytes_rx,
                 responder.last_bytes_tx,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -130,7 +130,7 @@ pub(crate) async fn serve_h1(
             bytes_rx,
             responder.last_bytes_tx,
             upstream_addr,
-            velda_core::InternalStatus::UpstreamError,
+            velda_core::Reason::UpstreamError,
         );
     }
 
@@ -157,7 +157,7 @@ pub(crate) async fn serve_h1(
                     bytes_rx,
                     responder.last_bytes_tx,
                     upstream_addr,
-                    velda_core::InternalStatus::UpstreamError,
+                    velda_core::Reason::UpstreamError,
                 );
             }
         };
@@ -198,7 +198,7 @@ pub(crate) async fn serve_h1(
                 bytes_rx,
                 responder.last_bytes_tx,
                 upstream_addr,
-                velda_core::InternalStatus::ClientCanceled,
+                velda_core::Reason::ClientCanceled,
             );
         }
     };
@@ -268,7 +268,7 @@ pub(crate) async fn serve_h1(
         bytes_rx,
         stream_sender.bytes_sent,
         upstream_addr,
-        velda_core::InternalStatus::Completed,
+        velda_core::Reason::Ok,
     )
 }
 
@@ -399,7 +399,7 @@ pub(crate) async fn serve_h2(
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
-                velda_core::InternalStatus::BadRequest,
+                velda_core::Reason::BadRequest,
             );
         }
     };
@@ -428,7 +428,7 @@ pub(crate) async fn serve_h2(
                 bytes_rx,
                 responder.last_bytes_tx,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -470,7 +470,7 @@ pub(crate) async fn serve_h2(
     }
 
     let completion = match res {
-        Ok(()) => velda_core::InternalStatus::Completed,
+        Ok(()) => velda_core::Reason::Ok,
         Err(e) => {
             tracing::warn!(
                 error = %e,
@@ -487,7 +487,7 @@ pub(crate) async fn serve_h2(
             );
             meta.inject_response_headers(&mut err_resp.headers);
             let _ = responder.send_response(&err_resp);
-            velda_core::InternalStatus::UpstreamError
+            velda_core::Reason::UpstreamError
         }
     };
     PipeOutcome::http(
@@ -525,7 +525,7 @@ pub(crate) async fn serve_h3(
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
-                velda_core::InternalStatus::BadRequest,
+                velda_core::Reason::BadRequest,
             );
         }
     };
@@ -563,7 +563,7 @@ pub(crate) async fn serve_h3(
                 bytes_rx,
                 responder.last_bytes_tx,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -603,7 +603,7 @@ pub(crate) async fn serve_h3(
                 bytes_rx,
                 responder.last_bytes_tx,
                 upstream_addr,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -644,7 +644,7 @@ pub(crate) async fn serve_h3(
             bytes_rx,
             responder.last_bytes_tx,
             upstream_addr,
-            velda_core::InternalStatus::Completed,
+            velda_core::Reason::Ok,
         );
     }
 
@@ -657,7 +657,7 @@ pub(crate) async fn serve_h3(
                 bytes_rx,
                 responder.last_bytes_tx,
                 upstream_addr,
-                velda_core::InternalStatus::ClientCanceled,
+                velda_core::Reason::ClientCanceled,
             );
         }
     };
@@ -672,7 +672,7 @@ pub(crate) async fn serve_h3(
                         bytes_rx,
                         stream_sender.bytes_sent,
                         upstream_addr,
-                        velda_core::InternalStatus::ClientCanceled,
+                        velda_core::Reason::ClientCanceled,
                     );
                 }
             }
@@ -684,7 +684,7 @@ pub(crate) async fn serve_h3(
                     bytes_rx,
                     stream_sender.bytes_sent,
                     upstream_addr,
-                    velda_core::InternalStatus::UpstreamError,
+                    velda_core::Reason::UpstreamError,
                 );
             }
         }
@@ -696,6 +696,6 @@ pub(crate) async fn serve_h3(
         bytes_rx,
         stream_sender.bytes_sent,
         upstream_addr,
-        velda_core::InternalStatus::Completed,
+        velda_core::Reason::Ok,
     )
 }

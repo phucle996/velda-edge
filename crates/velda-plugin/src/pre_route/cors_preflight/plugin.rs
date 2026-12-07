@@ -5,7 +5,7 @@ use http::header::{
     ACCESS_CONTROL_REQUEST_METHOD, CONTENT_LENGTH, ORIGIN, VARY,
 };
 use http::{HeaderValue, Method, StatusCode, Version};
-use velda_core::{Action, Body, HeaderWorkspace, InternalStatus, L7Request, L7Response};
+use velda_core::{Action, Body, HeaderWorkspace, L7Request, L7Response, Reason};
 
 use crate::capability::{AccessLevel, Direction, PluginCapability, SupportedProtocols};
 use crate::error::PluginError;
@@ -189,14 +189,14 @@ impl CorsPreflightPlugin {
 
         let req_mask = MethodMask::parse_token(req_method_str);
         if (self.allowed_methods_mask & req_mask) == 0 {
-            return Action::Status(InternalStatus::Forbidden);
+            return Action::Status(Reason::Forbidden);
         }
 
         let is_allowed =
             self.allow_all_origins || self.allowed_origins.iter().any(|p| p.matches(origin_str));
 
         if !is_allowed {
-            return Action::Status(InternalStatus::Forbidden);
+            return Action::Status(Reason::Forbidden);
         }
 
         let mut resp = L7Response::new(
@@ -317,7 +317,7 @@ mod tests {
         let mut bad_origin = preflight_req(Method::OPTIONS, Some("https://evil.com"), Some("POST"));
         assert!(matches!(
             strict.on_request(&mut bad_origin),
-            Action::Status(InternalStatus::Forbidden)
+            Action::Status(Reason::Forbidden)
         ));
 
         let mut bad_method = preflight_req(
@@ -327,7 +327,7 @@ mod tests {
         );
         assert!(matches!(
             strict.on_request(&mut bad_method),
-            Action::Status(InternalStatus::Forbidden)
+            Action::Status(Reason::Forbidden)
         ));
 
         let mut non_preflight = preflight_req(Method::OPTIONS, Some("https://app.velda.io"), None);

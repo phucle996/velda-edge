@@ -234,7 +234,7 @@ async fn dispatch_grpc_tcp_request_stream(
         global_metrics().record_early_completion(
             PipeKind::BufferedGrpcTcpTcp,
             StreamCompletion::new(
-                velda_core::InternalStatus::HeaderFieldsTooLarge,
+                velda_core::Reason::HeaderFieldsTooLarge,
                 0,
                 0,
                 duration_ns,
@@ -257,7 +257,7 @@ async fn dispatch_grpc_tcp_request_stream(
                 ua_major_version,
                 rpc_msgs_or_flags: 1,
                 pipe: PipeKind::BufferedGrpcTcpTcp,
-                internal_status: velda_core::InternalStatus::HeaderFieldsTooLarge,
+                reason: velda_core::Reason::HeaderFieldsTooLarge,
                 method: velda_core::HttpMethod::Post,
                 _reserved: 0,
                 ua_family,
@@ -283,13 +283,7 @@ async fn dispatch_grpc_tcp_request_stream(
         let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
         global_metrics().record_early_completion(
             PipeKind::BufferedGrpcTcpTcp,
-            StreamCompletion::new(
-                velda_core::InternalStatus::RouteNotFound,
-                0,
-                0,
-                duration_ns,
-                0,
-            ),
+            StreamCompletion::new(velda_core::Reason::RouteNotFound, 0, 0, duration_ns, 0),
         );
         if emit_telemetry {
             global_telemetry_store().emit(&velda_observability::TelemetryRecord {
@@ -307,7 +301,7 @@ async fn dispatch_grpc_tcp_request_stream(
                 ua_major_version,
                 rpc_msgs_or_flags: 1,
                 pipe: PipeKind::BufferedGrpcTcpTcp,
-                internal_status: velda_core::InternalStatus::RouteNotFound,
+                reason: velda_core::Reason::RouteNotFound,
                 method: velda_core::HttpMethod::Post,
                 _reserved: 0,
                 ua_family,
@@ -331,13 +325,7 @@ async fn dispatch_grpc_tcp_request_stream(
         let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
         global_metrics().record_early_completion(
             PipeKind::BufferedGrpcTcpTcp,
-            StreamCompletion::new(
-                velda_core::InternalStatus::RouteNotFound,
-                0,
-                0,
-                duration_ns,
-                0,
-            ),
+            StreamCompletion::new(velda_core::Reason::RouteNotFound, 0, 0, duration_ns, 0),
         );
         if emit_telemetry {
             global_telemetry_store().emit(&velda_observability::TelemetryRecord {
@@ -355,7 +343,7 @@ async fn dispatch_grpc_tcp_request_stream(
                 ua_major_version,
                 rpc_msgs_or_flags: 1,
                 pipe: PipeKind::BufferedGrpcTcpTcp,
-                internal_status: velda_core::InternalStatus::RouteNotFound,
+                reason: velda_core::Reason::RouteNotFound,
                 method: velda_core::HttpMethod::Post,
                 _reserved: 0,
                 ua_family,
@@ -411,10 +399,10 @@ async fn dispatch_grpc_tcp_request_stream(
                     Action::Respond(resp) => {
                         short_circuit_resp = Some(resp);
                     }
-                    Action::Status(internal_status) => {
+                    Action::Status(reason) => {
                         let grpc_status = velda_grpc::GrpcWire::prepare_status_headers(
                             &mut l7_req.headers,
-                            internal_status,
+                            reason,
                         );
                         let _ = server_stream.respond.send_response_headers(
                             http::StatusCode::OK,
@@ -425,7 +413,7 @@ async fn dispatch_grpc_tcp_request_stream(
                             velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
                         global_metrics().record_early_completion(
                             PipeKind::BufferedGrpcTcpTcp,
-                            StreamCompletion::new(internal_status, 0, 0, duration_ns, 0),
+                            StreamCompletion::new(reason, 0, 0, duration_ns, 0),
                         );
                         if emit_telemetry {
                             global_telemetry_store().emit(&velda_observability::TelemetryRecord {
@@ -443,7 +431,7 @@ async fn dispatch_grpc_tcp_request_stream(
                                 ua_major_version,
                                 rpc_msgs_or_flags: 1,
                                 pipe: PipeKind::BufferedGrpcTcpTcp,
-                                internal_status,
+                                reason,
                                 method: velda_core::HttpMethod::Post,
                                 _reserved: 0,
                                 ua_family,
@@ -480,10 +468,10 @@ async fn dispatch_grpc_tcp_request_stream(
                     Action::Respond(resp) => {
                         short_circuit_resp = Some(resp);
                     }
-                    Action::Status(internal_status) => {
+                    Action::Status(reason) => {
                         let grpc_status = velda_grpc::GrpcWire::prepare_status_headers(
                             &mut l7_req.headers,
-                            internal_status,
+                            reason,
                         );
                         let _ = server_stream.respond.send_response_headers(
                             http::StatusCode::OK,
@@ -494,7 +482,7 @@ async fn dispatch_grpc_tcp_request_stream(
                             velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
                         global_metrics().record_early_completion(
                             PipeKind::BufferedGrpcTcpTcp,
-                            StreamCompletion::new(internal_status, 0, 0, duration_ns, 0),
+                            StreamCompletion::new(reason, 0, 0, duration_ns, 0),
                         );
                         if emit_telemetry {
                             global_telemetry_store().emit(&velda_observability::TelemetryRecord {
@@ -512,7 +500,7 @@ async fn dispatch_grpc_tcp_request_stream(
                                 ua_major_version,
                                 rpc_msgs_or_flags: 1,
                                 pipe: PipeKind::BufferedGrpcTcpTcp,
-                                internal_status,
+                                reason,
                                 method: velda_core::HttpMethod::Post,
                                 _reserved: 0,
                                 ua_family,
@@ -567,13 +555,7 @@ async fn dispatch_grpc_tcp_request_stream(
         let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
         global_metrics().record_early_completion(
             PipeKind::BufferedGrpcTcpTcp,
-            StreamCompletion::new(
-                velda_core::InternalStatus::ServiceUnavailable,
-                0,
-                0,
-                duration_ns,
-                0,
-            ),
+            StreamCompletion::new(velda_core::Reason::ServiceUnavailable, 0, 0, duration_ns, 0),
         );
         if emit_telemetry {
             global_telemetry_store().emit(&velda_observability::TelemetryRecord {
@@ -591,7 +573,7 @@ async fn dispatch_grpc_tcp_request_stream(
                 ua_major_version,
                 rpc_msgs_or_flags: 1,
                 pipe: PipeKind::BufferedGrpcTcpTcp,
-                internal_status: velda_core::InternalStatus::ServiceUnavailable,
+                reason: velda_core::Reason::ServiceUnavailable,
                 method: velda_core::HttpMethod::Post,
                 _reserved: 0,
                 ua_family,
@@ -617,13 +599,7 @@ async fn dispatch_grpc_tcp_request_stream(
         let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
         global_metrics().record_early_completion(
             PipeKind::BufferedGrpcTcpTcp,
-            StreamCompletion::new(
-                velda_core::InternalStatus::RateLimited,
-                0,
-                0,
-                duration_ns,
-                0,
-            ),
+            StreamCompletion::new(velda_core::Reason::RateLimited, 0, 0, duration_ns, 0),
         );
         if emit_telemetry {
             global_telemetry_store().emit(&velda_observability::TelemetryRecord {
@@ -641,7 +617,7 @@ async fn dispatch_grpc_tcp_request_stream(
                 ua_major_version,
                 rpc_msgs_or_flags: 1,
                 pipe: PipeKind::BufferedGrpcTcpTcp,
-                internal_status: velda_core::InternalStatus::RateLimited,
+                reason: velda_core::Reason::RateLimited,
                 method: velda_core::HttpMethod::Post,
                 _reserved: 0,
                 ua_family,
@@ -774,7 +750,7 @@ async fn dispatch_grpc_tcp_request_stream(
     global_metrics().record_stream_completion(
         pipe_kind,
         StreamCompletion::new(
-            outcome.internal_status,
+            outcome.reason,
             outcome.bytes_rx,
             outcome.bytes_tx,
             duration_ns,
@@ -809,7 +785,7 @@ async fn dispatch_grpc_tcp_request_stream(
             ua_major_version,
             rpc_msgs_or_flags: 1,
             pipe: pipe_kind,
-            internal_status: outcome.internal_status,
+            reason: outcome.reason,
             method: velda_core::HttpMethod::Post,
             _reserved: 0,
             ua_family,

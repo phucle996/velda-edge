@@ -207,7 +207,7 @@ impl OtlpProtoWireEnvelope {
     fn encode_log_record_wire(&self, rec: &TelemetryRecord, out: &mut Vec<u8>) {
         out.reserve(MAX_LOG_RECORD_BYTES);
 
-        let internal_status = rec.internal_status;
+        let reason = rec.reason;
         let ts_nano = rec.ingress_time_nanos;
         let req_hi = rec.ingress_time_nanos;
         let req_lo = rec.request_id;
@@ -270,7 +270,7 @@ impl OtlpProtoWireEnvelope {
 
             p = stamp_int_attribute(p, PRE_STATUS_CODE, rec.status_code as u64);
 
-            p = stamp_str_attribute(p, b"\x0a\x0cvelda.reason", internal_status.as_bytes());
+            p = stamp_str_attribute(p, b"\x0a\x0cvelda.reason", reason.as_bytes());
 
             p = stamp_int_attribute(p, PRE_DURATION_NS, rec.duration_ns);
 
@@ -356,7 +356,7 @@ impl OtlpProtoWireEnvelope {
 mod tests {
     use super::*;
     use std::sync::Arc;
-    use velda_core::{HttpMethod, InternalStatus, PipeKind};
+    use velda_core::{HttpMethod, PipeKind, Reason};
 
     #[test]
     fn encode_proto() {
@@ -373,14 +373,14 @@ mod tests {
         info.route_id = 1;
         info.pipe = PipeKind::BufferedH1H1;
         info.status_code = 200;
-        info.internal_status = InternalStatus::Completed;
+        info.reason = Reason::Ok;
         info.method = HttpMethod::Get;
         info.ua_family = fam;
         info.ua_os = os;
         info.ua_major_version = ver;
 
         let mut warn = info;
-        warn.internal_status = InternalStatus::RouteNotFound;
+        warn.reason = Reason::RouteNotFound;
 
         let mut err = info;
         err.request_id = u64::MAX;
@@ -392,7 +392,7 @@ mod tests {
         err.route_id = u16::MAX;
         err.ua_major_version = u16::MAX;
         err.pipe = PipeKind::ServerStreamGrpcUdpUdp;
-        err.internal_status = InternalStatus::UpstreamError;
+        err.reason = Reason::UpstreamError;
         err.method = HttpMethod::Options;
         err.set_url("/a/long/url/path?query=1");
 

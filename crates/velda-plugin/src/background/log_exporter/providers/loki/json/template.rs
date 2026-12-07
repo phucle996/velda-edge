@@ -121,7 +121,7 @@ impl LokiJsonFormatter {
                 }
                 total_records += 1;
                 let downstream_protocol = rec.downstream_protocol();
-                let internal_status = rec.internal_status;
+                let reason = rec.reason;
                 let method = rec.method;
                 let ua_fam = rec.ua_family;
                 let ua_os = rec.ua_os;
@@ -153,7 +153,7 @@ impl LokiJsonFormatter {
                 dst.extend_from_slice(b" status_code=");
                 rec.write_status_code_text(dst);
                 dst.extend_from_slice(b" reason=");
-                dst.extend_from_slice(internal_status.as_str().as_bytes());
+                dst.extend_from_slice(reason.as_str().as_bytes());
                 dst.extend_from_slice(b" duration_ns=");
                 fast_write_u64(dst, rec.duration_ns);
                 dst.extend_from_slice(b" bytes_rx=");
@@ -217,7 +217,7 @@ impl LokiJsonFormatter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use velda_core::{HttpMethod, InternalStatus, PipeKind};
+    use velda_core::{HttpMethod, PipeKind, Reason};
 
     #[test]
     fn format_json() {
@@ -242,7 +242,7 @@ mod tests {
         http_rec.route_id = 1;
         http_rec.status_code = 200;
         http_rec.pipe = PipeKind::BufferedH2H1;
-        http_rec.internal_status = InternalStatus::Completed;
+        http_rec.reason = Reason::Ok;
         http_rec.method = HttpMethod::Get;
         let (fam, os, ver) = velda_core::lut::classify_user_agent(b"curl/8.6.0");
         http_rec.ua_family = fam;
@@ -263,7 +263,7 @@ mod tests {
         grpc_rec.status_code = 0;
         grpc_rec.rpc_msgs_or_flags = 4;
         grpc_rec.pipe = PipeKind::DuplexGrpcTcpTcp;
-        grpc_rec.internal_status = InternalStatus::Completed;
+        grpc_rec.reason = Reason::Ok;
         grpc_rec.method = HttpMethod::Post;
         let (fam, os, ver) = velda_core::lut::classify_user_agent(b"grpc-go/1.64.0");
         grpc_rec.ua_family = fam;

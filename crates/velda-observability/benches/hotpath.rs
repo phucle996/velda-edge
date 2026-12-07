@@ -1,4 +1,4 @@
-use velda_core::InternalStatus;
+use velda_core::Reason;
 use velda_core::bench_harness::{BenchAllocator, measure, pin_to_core, print_markdown_table};
 use velda_core::lut::PipeKind;
 use velda_observability::{
@@ -13,8 +13,7 @@ fn main() {
     set_current_worker_lane(0);
 
     let store = MetricsStore::with_cores(6);
-    let completion =
-        StreamCompletion::new(InternalStatus::Completed, 256, 4096, 2_500_000, 800_000);
+    let completion = StreamCompletion::new(Reason::Ok, 256, 4096, 2_500_000, 800_000);
 
     store.record_stream_completion(PipeKind::BufferedH1H1, completion);
     let prev = store.snapshot();

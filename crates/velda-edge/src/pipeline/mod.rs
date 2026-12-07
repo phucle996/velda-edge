@@ -15,8 +15,7 @@ use std::sync::Arc;
 use velda_sock::{Connection, Datagram, UdpSocket};
 
 pub(crate) use outcome::{
-    ConnMetricGuard, DownstreamMeta, PipeOutcome, internal_status_from_grpc,
-    internal_status_from_http,
+    ConnMetricGuard, DownstreamMeta, PipeOutcome, reason_from_grpc, reason_from_http,
 };
 pub(crate) use velda_core::memory::header::X_REQUEST_ID;
 

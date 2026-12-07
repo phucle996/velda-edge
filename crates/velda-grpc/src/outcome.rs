@@ -1,6 +1,6 @@
 use std::fmt;
 
-use velda_core::InternalStatus;
+use velda_core::Reason;
 
 #[derive(Debug)]
 pub enum GrpcOutcome {
@@ -50,16 +50,14 @@ impl GrpcOutcome {
     }
 
     #[inline]
-    pub fn internal_status(&self) -> InternalStatus {
+    pub fn reason(&self) -> Reason {
         match self {
-            Self::PayloadTooLarge(_) => InternalStatus::PayloadTooLarge,
-            Self::Timeout => InternalStatus::UpstreamTimeout,
-            Self::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => {
-                InternalStatus::UpstreamTimeout
-            }
-            Self::Http(_) | Self::Protocol(_) => InternalStatus::BadRequest,
-            Self::Internal(_) => InternalStatus::InternalError,
-            Self::Io(_) | Self::Tls(_) | Self::Transport { .. } => InternalStatus::UpstreamError,
+            Self::PayloadTooLarge(_) => Reason::PayloadTooLarge,
+            Self::Timeout => Reason::UpstreamTimeout,
+            Self::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => Reason::UpstreamTimeout,
+            Self::Http(_) | Self::Protocol(_) => Reason::BadRequest,
+            Self::Internal(_) => Reason::InternalError,
+            Self::Io(_) | Self::Tls(_) | Self::Transport { .. } => Reason::UpstreamError,
         }
     }
 }

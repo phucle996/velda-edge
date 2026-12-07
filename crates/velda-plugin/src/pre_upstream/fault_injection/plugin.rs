@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use http::header::{HeaderName, HeaderValue};
-use velda_core::{Action, InternalStatus, L7Request};
+use velda_core::{Action, L7Request, Reason};
 
 use crate::capability::{AccessLevel, PluginCapability, SupportedProtocols};
 use crate::config::PluginConfig;
@@ -114,11 +114,11 @@ impl FaultDelayConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FaultAbortConfig {
     threshold: u32,
-    status: InternalStatus,
+    status: Reason,
 }
 
 impl FaultAbortConfig {
-    pub fn new(percentage: f64, status: InternalStatus) -> Result<Self, String> {
+    pub fn new(percentage: f64, status: Reason) -> Result<Self, String> {
         if !(0.0..=100.0).contains(&percentage) {
             return Err(format!(
                 "Abort percentage must be between 0.0 and 100.0, got {percentage}"
@@ -126,7 +126,7 @@ impl FaultAbortConfig {
         }
         if !status.is_aborted() {
             return Err(format!(
-                "Abort InternalStatus must be an aborted state, got '{}'",
+                "Abort Reason must be an aborted state, got '{}'",
                 status.as_str()
             ));
         }
@@ -137,11 +137,7 @@ impl FaultAbortConfig {
     }
 
     #[inline]
-    fn evaluate_with_roll(
-        &self,
-        override_status: Option<InternalStatus>,
-        roll32: u32,
-    ) -> Option<InternalStatus> {
+    fn evaluate_with_roll(&self, override_status: Option<Reason>, roll32: u32) -> Option<Reason> {
         if let Some(status) = override_status.filter(|s| s.is_aborted()) {
             return Some(status);
         }
@@ -246,22 +242,21 @@ impl FaultInjectionPlugin {
         };
 
         let abort_cfg = if cfg.abort.enabled && cfg.abort.percentage > 0 {
-            let status =
-                InternalStatus::from_name(&cfg.abort.internal_status).ok_or_else(|| {
-                    PluginError::Config(format!(
-                        "Plugin '{}': invalid abort.internal_status '{}'",
-                        config.id, cfg.abort.internal_status
-                    ))
-                })?;
+            let status = Reason::from_name(&cfg.abort.reason).ok_or_else(|| {
+                PluginError::Config(format!(
+                    "Plugin '{}': invalid abort.reason '{}'",
+                    config.id, cfg.abort.reason
+                ))
+            })?;
             Some(
                 FaultAbortConfig::new(cfg.abort.percentage as f64, status).map_err(|e| {
                     PluginError::Config(format!("Plugin '{}': abort error: {e}", config.id))
                 })?,
             )
         } else if cfg.scope.allow_header_override {
-            let default_status = InternalStatus::from_name(&cfg.abort.internal_status)
+            let default_status = Reason::from_name(&cfg.abort.reason)
                 .filter(|s| s.is_aborted())
-                .unwrap_or(InternalStatus::ServiceUnavailable);
+                .unwrap_or(Reason::ServiceUnavailable);
             Some(FaultAbortConfig::new(0.0, default_status).map_err(|e| {
                 PluginError::Config(format!(
                     "Plugin '{}': abort override init error: {e}",
@@ -385,7 +380,7 @@ mod tests {
                     "max_override_delay_ms": 500
                 },
                 "delay": { "enabled": true, "fixed_delay_ms": 150, "percentage": 100 },
-                "abort": { "enabled": true, "internal_status": "upstream_timeout", "percentage": 100 }
+                "abort": { "enabled": true, "reason": "upstream_timeout", "percentage": 100 }
             }),
         })
         .unwrap();
@@ -435,10 +430,7 @@ mod tests {
         match scoped.on_upstream_request(&mut req_match, &mut target) {
             Action::Delay { duration, and_then } => {
                 assert_eq!(duration, Duration::from_millis(500));
-                assert!(matches!(
-                    *and_then,
-                    Action::Status(InternalStatus::RateLimited)
-                ));
+                assert!(matches!(*and_then, Action::Status(Reason::RateLimited)));
             }
             other => panic!("expected Delay(RateLimited), got {other:?}"),
         }

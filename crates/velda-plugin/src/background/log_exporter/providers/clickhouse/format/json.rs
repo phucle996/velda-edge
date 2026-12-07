@@ -179,7 +179,7 @@ pub(crate) fn format_json_each_row(batches: &[TelemetryBatch], out: &mut Vec<u8>
 
                 core::ptr::copy_nonoverlapping(JSON_REASON.as_ptr(), ptr, JSON_REASON.len());
                 ptr = ptr.add(JSON_REASON.len());
-                let comp = rec.internal_status.as_bytes();
+                let comp = rec.reason.as_bytes();
                 core::ptr::copy_nonoverlapping(comp.as_ptr(), ptr, comp.len());
                 ptr = ptr.add(comp.len());
 
@@ -210,7 +210,7 @@ pub(crate) fn format_json_each_row(batches: &[TelemetryBatch], out: &mut Vec<u8>
 mod tests {
     use super::*;
     use std::sync::Arc;
-    use velda_core::{HttpMethod, InternalStatus, PipeKind, UaFamily, UaOs};
+    use velda_core::{HttpMethod, PipeKind, Reason, UaFamily, UaOs};
     use velda_observability::TelemetryRecord;
 
     fn make_test_record() -> TelemetryRecord {
@@ -225,7 +225,7 @@ mod tests {
         rec.pipe = PipeKind::BufferedGrpcTcpTcp;
         rec.method = HttpMethod::Post;
         rec.status_code = 0;
-        rec.internal_status = InternalStatus::Completed;
+        rec.reason = Reason::Ok;
         rec.ua_family = UaFamily::Curl;
         rec.ua_os = UaOs::Linux;
         rec.bytes_rx = 128;

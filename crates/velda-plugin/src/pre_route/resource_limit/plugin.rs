@@ -1,6 +1,6 @@
 use crate::config::PluginConfig;
 use http::header::HeaderName;
-use velda_core::{Action, InternalStatus, L7Request};
+use velda_core::{Action, L7Request, Reason};
 
 use crate::capability::{AccessLevel, PluginCapability, SupportedProtocols};
 use crate::error::PluginError;
@@ -79,12 +79,12 @@ impl PreRoutePlugin for ResourceLimitPlugin {
             + req.uri.authority().map_or(0, |a| a.as_str().len());
 
         if uri_len > self.limits.max_uri_length {
-            return Action::Status(InternalStatus::UriTooLong);
+            return Action::Status(Reason::UriTooLong);
         }
 
         let header_count = req.headers.len();
         if header_count > self.limits.max_headers_count {
-            return Action::Status(InternalStatus::HeaderFieldsTooLarge);
+            return Action::Status(Reason::HeaderFieldsTooLarge);
         }
 
         let mut prev_name: Option<&HeaderName> = None;
@@ -112,7 +112,7 @@ impl PreRoutePlugin for ResourceLimitPlugin {
         if (max_single_header_seen > self.limits.max_single_header_bytes)
             | (total_header_bytes > self.limits.max_header_bytes)
         {
-            return Action::Status(InternalStatus::HeaderFieldsTooLarge);
+            return Action::Status(Reason::HeaderFieldsTooLarge);
         }
 
         Action::Continue
@@ -168,14 +168,14 @@ mod tests {
                 "/api/v1/orders?filter_date=2026-10-19",
                 HeaderWorkspace::empty(0),
             )),
-            Action::Status(InternalStatus::UriTooLong)
+            Action::Status(Reason::UriTooLong)
         ));
         assert!(matches!(
             uri_plugin.on_request(&mut make_req(
                 "http://very-long-gateway-domain.example.com/api",
                 HeaderWorkspace::empty(0),
             )),
-            Action::Status(InternalStatus::UriTooLong)
+            Action::Status(Reason::UriTooLong)
         ));
 
         let count_plugin = ResourceLimitPlugin::new(
@@ -191,7 +191,7 @@ mod tests {
         }
         assert!(matches!(
             count_plugin.on_request(&mut make_req("/api", h_count)),
-            Action::Status(InternalStatus::HeaderFieldsTooLarge)
+            Action::Status(Reason::HeaderFieldsTooLarge)
         ));
 
         let total_plugin = ResourceLimitPlugin::new(
@@ -206,7 +206,7 @@ mod tests {
         h_total.insert("x-h2", "01234567890123456789".parse().unwrap());
         assert!(matches!(
             total_plugin.on_request(&mut make_req("/api", h_total)),
-            Action::Status(InternalStatus::HeaderFieldsTooLarge)
+            Action::Status(Reason::HeaderFieldsTooLarge)
         ));
 
         let single_plugin = ResourceLimitPlugin::new(
@@ -224,7 +224,7 @@ mod tests {
         );
         assert!(matches!(
             single_plugin.on_request(&mut make_req("/api", h_name)),
-            Action::Status(InternalStatus::HeaderFieldsTooLarge)
+            Action::Status(Reason::HeaderFieldsTooLarge)
         ));
 
         let mut h_frag = HeaderWorkspace::empty(4);
@@ -232,7 +232,7 @@ mod tests {
         h_frag.append("cookie", "session_token=5678".parse().unwrap());
         assert!(matches!(
             single_plugin.on_request(&mut make_req("/api", h_frag)),
-            Action::Status(InternalStatus::HeaderFieldsTooLarge)
+            Action::Status(Reason::HeaderFieldsTooLarge)
         ));
     }
 

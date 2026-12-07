@@ -35,7 +35,7 @@ pub(crate) async fn serve_tcp(
                 0,
                 0,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -162,26 +162,22 @@ pub(crate) async fn serve_tcp(
     };
 
     match tokio::time::timeout(timeout, workflow).await {
-        Ok(Ok((rx, tx, status))) => PipeOutcome::grpc(
-            status,
-            rx,
-            tx,
-            upstream_addr,
-            velda_core::InternalStatus::Completed,
-        ),
+        Ok(Ok((rx, tx, status))) => {
+            PipeOutcome::grpc(status, rx, tx, upstream_addr, velda_core::Reason::Ok)
+        }
         Ok(Err(_)) => PipeOutcome::grpc(
             velda_grpc::GrpcStatus::Unavailable,
             0,
             0,
             upstream_addr,
-            velda_core::InternalStatus::UpstreamError,
+            velda_core::Reason::UpstreamError,
         ),
         Err(_) => PipeOutcome::grpc(
             velda_grpc::GrpcStatus::DeadlineExceeded,
             0,
             0,
             upstream_addr,
-            velda_core::InternalStatus::UpstreamTimeout,
+            velda_core::Reason::UpstreamTimeout,
         ),
     }
 }
@@ -232,7 +228,7 @@ pub(crate) async fn serve_udp(
                 0,
                 0,
                 None,
-                velda_core::InternalStatus::BadRequest,
+                velda_core::Reason::BadRequest,
             );
         }
     };
@@ -262,7 +258,7 @@ pub(crate) async fn serve_udp(
                 bytes_rx,
                 0,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -310,7 +306,7 @@ pub(crate) async fn serve_udp(
                 bytes_rx,
                 bytes_tx,
                 upstream_addr,
-                velda_core::InternalStatus::Completed,
+                velda_core::Reason::Ok,
             )
         }
         Err(_) => {
@@ -322,7 +318,7 @@ pub(crate) async fn serve_udp(
                 bytes_rx,
                 0,
                 upstream_addr,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             )
         }
     }
@@ -354,7 +350,7 @@ pub(crate) async fn serve_rdma(
                 0,
                 0,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -472,19 +468,15 @@ pub(crate) async fn serve_rdma(
     };
 
     match tokio::time::timeout(timeout, workflow).await {
-        Ok(Ok((rx, tx, status))) => PipeOutcome::grpc(
-            status,
-            rx,
-            tx,
-            upstream_addr,
-            velda_core::InternalStatus::Completed,
-        ),
+        Ok(Ok((rx, tx, status))) => {
+            PipeOutcome::grpc(status, rx, tx, upstream_addr, velda_core::Reason::Ok)
+        }
         Ok(Err(_)) => PipeOutcome::grpc(
             velda_grpc::GrpcStatus::Unavailable,
             0,
             0,
             upstream_addr,
-            velda_core::InternalStatus::UpstreamError,
+            velda_core::Reason::UpstreamError,
         ),
         Err(_) => {
             let _ = respond.send_trailers_only(
@@ -496,7 +488,7 @@ pub(crate) async fn serve_rdma(
                 0,
                 0,
                 upstream_addr,
-                velda_core::InternalStatus::UpstreamTimeout,
+                velda_core::Reason::UpstreamTimeout,
             )
         }
     }

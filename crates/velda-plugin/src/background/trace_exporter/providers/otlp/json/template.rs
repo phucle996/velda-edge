@@ -99,7 +99,7 @@ impl OtlpTraceJsonEnvelope {
         buf.push_str("},\"attributes\":[{\"key\":\"status_code\",\"value\":{\"intValue\":");
         buf.push_str(itoa_buf.format(record.status_code));
         buf.push_str("}},{\"key\":\"velda.reason\",\"value\":{\"stringValue\":\"");
-        buf.push_str(record.internal_status.as_str());
+        buf.push_str(record.reason.as_str());
         buf.push_str("\"}},{\"key\":\"http.method\",\"value\":{\"stringValue\":\"");
         buf.push_str(record.method.as_str());
         buf.push_str("\"}},{\"key\":\"http.target\",\"value\":{\"stringValue\":\"");
@@ -154,7 +154,7 @@ mod tests {
         rec.ingress_time_nanos = 0x0102_0304_0506_0708;
         rec.duration_ns = 15_000_000;
         rec.request_id = 0x090a_0b0c_0d0e_0f10;
-        rec.internal_status = velda_core::InternalStatus::Completed;
+        rec.reason = velda_core::Reason::Ok;
         rec.status_code = 200;
         rec.route_id = velda_core::UNMATCHED_ROUTE_ID;
         rec.method = velda_core::HttpMethod::Get;

@@ -106,7 +106,7 @@ pub(crate) fn format_row_binary(batches: &[TelemetryBatch], out: &mut Vec<u8>) -
                 core::ptr::write_unaligned(ptr as *mut u16, rec.status_code.to_le());
                 ptr = ptr.add(2);
 
-                ptr = ptr.add(write_fixed_str_ptr(ptr, rec.internal_status.as_bytes()));
+                ptr = ptr.add(write_fixed_str_ptr(ptr, rec.reason.as_bytes()));
 
                 ptr = ptr.add(write_fixed_str_ptr(ptr, rec.ua_family.as_bytes()));
 
@@ -124,7 +124,7 @@ pub(crate) fn format_row_binary(batches: &[TelemetryBatch], out: &mut Vec<u8>) -
 mod tests {
     use super::*;
     use std::sync::Arc;
-    use velda_core::{HttpMethod, InternalStatus, PipeKind, UaFamily, UaOs};
+    use velda_core::{HttpMethod, PipeKind, Reason, UaFamily, UaOs};
     use velda_observability::TelemetryRecord;
 
     fn make_test_record() -> TelemetryRecord {
@@ -139,7 +139,7 @@ mod tests {
         rec.pipe = PipeKind::BufferedH1H1;
         rec.method = HttpMethod::Get;
         rec.status_code = 200;
-        rec.internal_status = InternalStatus::Completed;
+        rec.reason = Reason::Ok;
         rec.ua_family = UaFamily::Curl;
         rec.ua_os = UaOs::Linux;
         rec.bytes_rx = 128;
@@ -213,7 +213,7 @@ mod tests {
             200
         );
         off += 2;
-        assert_eq!(read_str(&out, &mut off), InternalStatus::Completed.as_str());
+        assert_eq!(read_str(&out, &mut off), Reason::Ok.as_str());
         assert_eq!(read_str(&out, &mut off), UaFamily::Curl.as_str());
         assert_eq!(read_str(&out, &mut off), UaOs::Linux.as_str());
         assert_eq!(off, out.len());

@@ -72,7 +72,7 @@ pub(super) fn format_std_log_payload(
 mod tests {
     use super::*;
     use std::sync::Arc;
-    use velda_core::{HttpMethod, InternalStatus, PipeKind};
+    use velda_core::{HttpMethod, PipeKind, Reason};
     use velda_observability::TelemetryRecord;
 
     #[test]
@@ -90,7 +90,7 @@ mod tests {
         http_rec.route_id = 1;
         http_rec.pipe = PipeKind::BufferedH1H1;
         http_rec.status_code = 200;
-        http_rec.internal_status = InternalStatus::Completed;
+        http_rec.reason = Reason::Ok;
         http_rec.method = HttpMethod::Get;
         let (fam, os, ver) = velda_core::lut::classify_user_agent(b"curl/8.6.0");
         http_rec.ua_family = fam;

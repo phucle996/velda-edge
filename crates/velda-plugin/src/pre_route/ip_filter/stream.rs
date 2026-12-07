@@ -1,5 +1,5 @@
 use http::header::HeaderName;
-use velda_core::{Action, InternalStatus, L7Request};
+use velda_core::{Action, L7Request, Reason};
 
 use super::config::{ClientIpSource, IpFilterMode, extract_embedded_ipv4};
 use super::engine::IpFilterEngine;
@@ -259,9 +259,9 @@ pub(super) fn evaluate_stream(
 
     match status {
         StreamStatus::Continue => Action::Continue,
-        StreamStatus::Reject => Action::Status(InternalStatus::IpBlocked),
+        StreamStatus::Reject => Action::Status(Reason::IpBlocked),
         StreamStatus::HeaderMissing => match mode {
-            IpFilterMode::AllowList => Action::Status(InternalStatus::IpBlocked),
+            IpFilterMode::AllowList => Action::Status(Reason::IpBlocked),
             IpFilterMode::DenyList => Action::Continue,
         },
     }

@@ -56,7 +56,7 @@ pub(in crate::pipeline::http3) async fn serve_h1(
                 req.body.len() as u64,
                 0,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -124,7 +124,7 @@ pub(in crate::pipeline::http3) async fn serve_h1(
             req.body.len() as u64,
             0,
             upstream_addr,
-            velda_core::InternalStatus::UpstreamError,
+            velda_core::Reason::UpstreamError,
         );
     }
 
@@ -156,7 +156,7 @@ pub(in crate::pipeline::http3) async fn serve_h1(
                     req.body.len() as u64,
                     0,
                     upstream_addr,
-                    velda_core::InternalStatus::UpstreamError,
+                    velda_core::Reason::UpstreamError,
                 );
             }
         }
@@ -192,7 +192,7 @@ pub(in crate::pipeline::http3) async fn serve_h1(
             req.body.len() as u64,
             0,
             upstream_addr,
-            velda_core::InternalStatus::Completed,
+            velda_core::Reason::Ok,
         );
     }
 
@@ -210,7 +210,7 @@ pub(in crate::pipeline::http3) async fn serve_h1(
                 req.body.len() as u64,
                 0,
                 upstream_addr,
-                velda_core::InternalStatus::ClientCanceled,
+                velda_core::Reason::ClientCanceled,
             );
         }
     };
@@ -286,11 +286,11 @@ pub(in crate::pipeline::http3) async fn serve_h1(
         bytes_tx,
         upstream_addr,
         if stream_res.is_err() {
-            velda_core::InternalStatus::ClientCanceled
+            velda_core::Reason::ClientCanceled
         } else if lease_closed {
-            velda_core::InternalStatus::UpstreamError
+            velda_core::Reason::UpstreamError
         } else {
-            velda_core::InternalStatus::Completed
+            velda_core::Reason::Ok
         },
     )
 }
@@ -323,7 +323,7 @@ pub(in crate::pipeline::http3) async fn serve_h2(
                 req.body.len() as u64,
                 0,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -384,7 +384,7 @@ pub(in crate::pipeline::http3) async fn serve_h2(
                                 req.body.len() as u64,
                                 0,
                                 upstream_addr,
-                                velda_core::InternalStatus::UpstreamError,
+                                velda_core::Reason::UpstreamError,
                             );
                         }
                     }
@@ -400,7 +400,7 @@ pub(in crate::pipeline::http3) async fn serve_h2(
                         req.body.len() as u64,
                         0,
                         upstream_addr,
-                        velda_core::InternalStatus::UpstreamError,
+                        velda_core::Reason::UpstreamError,
                     );
                 }
             }
@@ -428,7 +428,7 @@ pub(in crate::pipeline::http3) async fn serve_h2(
                 req.body.len() as u64,
                 0,
                 upstream_addr,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -462,7 +462,7 @@ pub(in crate::pipeline::http3) async fn serve_h2(
                 req.body.len() as u64,
                 0,
                 upstream_addr,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -488,7 +488,7 @@ pub(in crate::pipeline::http3) async fn serve_h2(
             req.body.len() as u64,
             0,
             upstream_addr,
-            velda_core::InternalStatus::Completed,
+            velda_core::Reason::Ok,
         );
     }
 
@@ -508,7 +508,7 @@ pub(in crate::pipeline::http3) async fn serve_h2(
                 req.body.len() as u64,
                 0,
                 upstream_addr,
-                velda_core::InternalStatus::ClientCanceled,
+                velda_core::Reason::ClientCanceled,
             );
         }
     };
@@ -539,9 +539,9 @@ pub(in crate::pipeline::http3) async fn serve_h2(
         bytes_tx,
         upstream_addr,
         if failed {
-            velda_core::InternalStatus::UpstreamError
+            velda_core::Reason::UpstreamError
         } else {
-            velda_core::InternalStatus::Completed
+            velda_core::Reason::Ok
         },
     )
 }
@@ -574,7 +574,7 @@ pub(in crate::pipeline::http3) async fn serve_h3(
                 req.body.len() as u64,
                 0,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -625,7 +625,7 @@ pub(in crate::pipeline::http3) async fn serve_h3(
                 req.body.len() as u64,
                 0,
                 upstream_addr,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -660,7 +660,7 @@ pub(in crate::pipeline::http3) async fn serve_h3(
             req.body.len() as u64,
             0,
             upstream_addr,
-            velda_core::InternalStatus::Completed,
+            velda_core::Reason::Ok,
         );
     }
 
@@ -680,7 +680,7 @@ pub(in crate::pipeline::http3) async fn serve_h3(
                 req.body.len() as u64,
                 0,
                 upstream_addr,
-                velda_core::InternalStatus::ClientCanceled,
+                velda_core::Reason::ClientCanceled,
             );
         }
     };
@@ -711,9 +711,9 @@ pub(in crate::pipeline::http3) async fn serve_h3(
         bytes_tx,
         upstream_addr,
         if failed {
-            velda_core::InternalStatus::UpstreamError
+            velda_core::Reason::UpstreamError
         } else {
-            velda_core::InternalStatus::Completed
+            velda_core::Reason::Ok
         },
     )
 }

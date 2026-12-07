@@ -151,7 +151,7 @@ impl PreRoutePlugin for IpFilterPlugin {
 mod tests {
     use super::*;
     use http::{HeaderValue, Method, Uri, Version};
-    use velda_core::{Body, InternalStatus};
+    use velda_core::{Body, Reason};
 
     fn make_req(xff: &str) -> L7Request {
         let mut req = L7Request::new(
@@ -192,7 +192,7 @@ mod tests {
         for blocked in ["172.16.0.1", "10.1.2.3, 203.0.113.5", "10.1.2.3, 10.99.1.5"] {
             assert!(matches!(
                 allow.on_request(&mut make_req(blocked)),
-                Action::Status(InternalStatus::IpBlocked)
+                Action::Status(Reason::IpBlocked)
             ));
         }
 
@@ -219,7 +219,7 @@ mod tests {
         ] {
             assert!(matches!(
                 deny.on_request(&mut make_req(blocked)),
-                Action::Status(InternalStatus::IpBlocked)
+                Action::Status(Reason::IpBlocked)
             ));
         }
     }
@@ -249,7 +249,7 @@ mod tests {
         ] {
             assert!(matches!(
                 allow.on_request(&mut make_req(bad)),
-                Action::Status(InternalStatus::IpBlocked)
+                Action::Status(Reason::IpBlocked)
             ));
         }
 
@@ -259,7 +259,7 @@ mod tests {
             .insert("x-real-ip", HeaderValue::from_static("10.0.0.1"));
         assert!(matches!(
             allow.on_request(&mut cross_hdr),
-            Action::Status(InternalStatus::IpBlocked)
+            Action::Status(Reason::IpBlocked)
         ));
 
         let real_ip = IpFilterPlugin::with_config(
@@ -284,7 +284,7 @@ mod tests {
             .append("x-real-ip", HeaderValue::from_static("203.0.113.5"));
         assert!(matches!(
             real_ip.on_request(&mut dup),
-            Action::Status(InternalStatus::IpBlocked)
+            Action::Status(Reason::IpBlocked)
         ));
     }
 

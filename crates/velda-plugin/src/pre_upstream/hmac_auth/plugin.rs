@@ -2,7 +2,7 @@ use std::str::FromStr;
 
 use http::header::{HeaderName, HeaderValue};
 use ring::hmac;
-use velda_core::{Action, HeaderKey, InternalStatus, L7Request};
+use velda_core::{Action, HeaderKey, L7Request, Reason};
 
 use super::canonical::{
     CanonicalRequest, SignedHeadersSpec, compute_sha256, constant_time_eq, decode_client_signature,
@@ -155,7 +155,7 @@ impl HmacAuthPlugin {
         const WWW_AUTH_HMAC: HeaderValue = HeaderValue::from_static("HMAC realm=\"velda-edge\"");
         req.headers
             .insert_bypass(http::header::WWW_AUTHENTICATE, WWW_AUTH_HMAC);
-        Action::Status(InternalStatus::Unauthorized)
+        Action::Status(Reason::Unauthorized)
     }
 
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
@@ -536,7 +536,7 @@ mod tests {
             .insert("x-signature", HeaderValue::from_static("forged_bad_sig"));
         assert!(matches!(
             plugin.on_upstream_request(&mut forged, &mut target),
-            Action::Status(InternalStatus::Unauthorized)
+            Action::Status(Reason::Unauthorized)
         ));
 
         let mut valid = make_signed_req(
@@ -553,7 +553,7 @@ mod tests {
         ));
         assert!(matches!(
             plugin.on_upstream_request(&mut valid, &mut target),
-            Action::Status(InternalStatus::Unauthorized)
+            Action::Status(Reason::Unauthorized)
         ));
 
         let mut tampered = make_signed_req(
@@ -572,7 +572,7 @@ mod tests {
         tampered.body = Body::Bytes(bytes::Bytes::from_static(b"{\"amount\":999999}"));
         assert!(matches!(
             plugin.on_upstream_request(&mut tampered, &mut target),
-            Action::Status(InternalStatus::Unauthorized)
+            Action::Status(Reason::Unauthorized)
         ));
     }
 }

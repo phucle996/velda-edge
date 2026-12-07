@@ -1,6 +1,6 @@
 use std::sync::atomic::Ordering;
 
-use velda_core::InternalStatus;
+use velda_core::Reason;
 use velda_core::lut::PipeKind;
 use velda_core::memory::{ArenaRegion, FLAG_LOCAL, PAGE_SIZE, register_global_owner};
 
@@ -157,7 +157,7 @@ impl MetricsStore {
     pub fn snapshot(&self) -> MetricsSnapshot {
         let mut slot_totals = [[0u64; PIPELINE_COUNTERS_LEN]; TOTAL_PIPELINE_SLOTS];
         let mut status_masks = [0u64; TOTAL_PIPELINE_SLOTS];
-        let mut status_totals = [[0u64; InternalStatus::COUNT]; TOTAL_PIPELINE_SLOTS];
+        let mut status_totals = [[0u64; Reason::COUNT]; TOTAL_PIPELINE_SLOTS];
         let mut active_streams = [0i64; TOTAL_PIPELINE_SLOTS];
 
         for core_shard in self.core_slots() {

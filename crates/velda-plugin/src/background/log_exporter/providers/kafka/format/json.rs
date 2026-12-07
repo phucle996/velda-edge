@@ -201,7 +201,7 @@ pub(super) fn format_single_record_json(rec: &TelemetryRecord, out: &mut Vec<u8>
         core::ptr::copy_nonoverlapping(JSON_REASON.as_ptr(), ptr, JSON_REASON.len());
         ptr = ptr.add(JSON_REASON.len());
 
-        let c_bytes = rec.internal_status.as_bytes();
+        let c_bytes = rec.reason.as_bytes();
         core::ptr::copy_nonoverlapping(c_bytes.as_ptr(), ptr, c_bytes.len());
         ptr = ptr.add(c_bytes.len());
 
@@ -230,7 +230,7 @@ pub(super) fn format_single_record_json(rec: &TelemetryRecord, out: &mut Vec<u8>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use velda_core::{HttpMethod, InternalStatus, PipeKind, UaFamily, UaOs};
+    use velda_core::{HttpMethod, PipeKind, Reason, UaFamily, UaOs};
 
     #[test]
     fn format_json() {
@@ -242,7 +242,7 @@ mod tests {
         rec.pipe = PipeKind::BufferedH1H1;
         rec.method = HttpMethod::Get;
         rec.status_code = 200;
-        rec.internal_status = InternalStatus::Completed;
+        rec.reason = Reason::Ok;
         rec.ua_family = UaFamily::Curl;
         rec.ua_os = UaOs::Linux;
         rec.set_url("/api/v1/resource?id=10&name=\"test\"");

@@ -121,7 +121,7 @@ pub(crate) fn format_otlp_records_json(
             let downstream_protocol = rec.downstream_protocol();
             let upstream_protocol = rec.upstream_protocol();
             let method = rec.method;
-            let internal_status = rec.internal_status;
+            let reason = rec.reason;
             let ua_fam = rec.ua_family;
             let ua_os = rec.ua_os;
 
@@ -155,7 +155,7 @@ pub(crate) fn format_otlp_records_json(
             fast_write_u64(out, rec.status_code as u64);
 
             out.extend_from_slice(OTLP_K9);
-            out.extend_from_slice(internal_status.as_bytes());
+            out.extend_from_slice(reason.as_bytes());
 
             out.extend_from_slice(OTLP_K10);
             fast_write_u64(out, rec.duration_ns);
@@ -196,7 +196,7 @@ pub(crate) fn format_otlp_records_json(
 mod tests {
     use super::*;
     use std::sync::Arc;
-    use velda_core::{HttpMethod, InternalStatus, PipeKind};
+    use velda_core::{HttpMethod, PipeKind, Reason};
 
     #[test]
     fn encode_json() {
@@ -211,7 +211,7 @@ mod tests {
         rec.route_id = 1;
         rec.pipe = PipeKind::BufferedH1H1;
         rec.status_code = 200;
-        rec.internal_status = InternalStatus::Completed;
+        rec.reason = Reason::Ok;
         rec.method = HttpMethod::Get;
         let (fam, os, ver) = velda_core::lut::classify_user_agent(b"curl/8.6.0");
         rec.ua_family = fam;

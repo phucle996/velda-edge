@@ -1,4 +1,4 @@
-use velda_core::InternalStatus;
+use velda_core::Reason;
 use velda_core::lut::PipeKind;
 
 use super::counter::{PIPELINE_COUNTERS_LEN, PipelineMetricsTotals, add_status_counts};
@@ -8,7 +8,7 @@ pub struct PipelineSnapshot {
     pub pipe: PipeKind,
 
     pub status_mask: u64,
-    pub status_counts: [u64; InternalStatus::COUNT],
+    pub status_counts: [u64; Reason::COUNT],
 
     pub active_streams: i64,
 
@@ -33,7 +33,7 @@ pub struct PipelineSnapshot {
 
 impl PipelineSnapshot {
     #[inline(always)]
-    pub const fn count(&self, status: InternalStatus) -> u64 {
+    pub const fn count(&self, status: Reason) -> u64 {
         self.status_counts[status as usize]
     }
 
@@ -44,7 +44,7 @@ impl PipelineSnapshot {
         while mask != 0 {
             let idx = mask.trailing_zeros() as usize;
             mask &= mask - 1;
-            if idx < InternalStatus::COUNT {
+            if idx < Reason::COUNT {
                 sum = sum.saturating_add(self.status_counts[idx]);
             }
         }
@@ -57,7 +57,7 @@ impl PipelineSnapshot {
         if total == 0 {
             10_000
         } else {
-            let completed = self.status_counts[InternalStatus::Completed as usize];
+            let completed = self.status_counts[Reason::Ok as usize];
             ((completed as u128 * 10_000) / total as u128) as u32
         }
     }
@@ -178,7 +178,7 @@ impl MetricsSnapshot {
     #[inline]
     pub fn aggregate_pipelines(&self) -> PipelineMetricsTotals {
         let mut status_mask = 0u64;
-        let mut status_counts = [0u64; InternalStatus::COUNT];
+        let mut status_counts = [0u64; Reason::COUNT];
         let mut total_counters = [0u64; PIPELINE_COUNTERS_LEN];
         for p in &self.pipelines {
             if p.status_mask == 0 && p.bytes_rx == 0 && p.bytes_tx == 0 {
@@ -249,7 +249,7 @@ impl MetricsSnapshot {
             pipelines.push(PipelineSnapshot {
                 pipe,
                 status_mask: 0,
-                status_counts: [0; InternalStatus::COUNT],
+                status_counts: [0; Reason::COUNT],
                 active_streams: 0,
                 bytes_rx: 0,
                 bytes_tx: 0,
@@ -285,13 +285,13 @@ impl MetricsSnapshot {
                 let Some(prev_p) = prev.pipelines.get(i).filter(|p| p.pipe == curr.pipe) else {
                     return *curr;
                 };
-                let mut delta_counts = [0u64; InternalStatus::COUNT];
+                let mut delta_counts = [0u64; Reason::COUNT];
                 let mut delta_mask = 0u64;
                 let mut m = curr.status_mask;
                 while m != 0 {
                     let idx = m.trailing_zeros() as usize;
                     m &= m - 1;
-                    if idx < InternalStatus::COUNT {
+                    if idx < Reason::COUNT {
                         let d = curr.status_counts[idx].saturating_sub(prev_p.status_counts[idx]);
                         if d > 0 {
                             delta_counts[idx] = d;
@@ -454,13 +454,7 @@ mod tests {
         store.record_stream_start(PipeKind::BufferedH1H1);
         store.record_stream_completion(
             PipeKind::BufferedH1H1,
-            crate::metrics::StreamCompletion::new(
-                velda_core::InternalStatus::Completed,
-                100,
-                250,
-                2_000_000,
-                0,
-            ),
+            crate::metrics::StreamCompletion::new(velda_core::Reason::Ok, 100, 250, 2_000_000, 0),
         );
 
         let snap1 = store.snapshot();
@@ -468,8 +462,8 @@ mod tests {
         assert_eq!(d1.global.connections_total, 1);
         assert_eq!(d1.global.connections_active, 1);
         let p1 = d1.find_pipeline(PipeKind::BufferedH1H1).unwrap();
-        assert_eq!(p1.count(InternalStatus::Completed), 1);
-        assert_eq!(p1.status_mask, 1u64 << InternalStatus::Completed as u64);
+        assert_eq!(p1.count(Reason::Ok), 1);
+        assert_eq!(p1.status_mask, 1u64 << Reason::Ok as u64);
         assert_eq!(p1.bytes_rx, 100);
         assert_eq!(p1.bytes_tx, 250);
 
@@ -479,7 +473,7 @@ mod tests {
         assert_eq!(d2.global.connections_active, 1);
         let p2 = d2.find_pipeline(PipeKind::BufferedH1H1).unwrap();
         assert_eq!(p2.status_mask, 0);
-        assert_eq!(p2.count(InternalStatus::Completed), 0);
+        assert_eq!(p2.count(Reason::Ok), 0);
         assert_eq!(p2.bytes_rx, 0);
         assert_eq!(p2.bytes_tx, 0);
 
@@ -488,7 +482,7 @@ mod tests {
         store.record_stream_completion(
             PipeKind::BufferedH1H1,
             crate::metrics::StreamCompletion::new(
-                velda_core::InternalStatus::RouteNotFound,
+                velda_core::Reason::RouteNotFound,
                 50,
                 75,
                 3_000_000,
@@ -499,9 +493,9 @@ mod tests {
         let d3 = snap3.delta_since(&snap2);
         assert_eq!(d3.global.connections_active, 0);
         let p3 = d3.find_pipeline(PipeKind::BufferedH1H1).unwrap();
-        assert_eq!(p3.status_mask, 1u64 << InternalStatus::RouteNotFound as u64);
-        assert_eq!(p3.count(InternalStatus::Completed), 0);
-        assert_eq!(p3.count(InternalStatus::RouteNotFound), 1);
+        assert_eq!(p3.status_mask, 1u64 << Reason::RouteNotFound as u64);
+        assert_eq!(p3.count(Reason::Ok), 0);
+        assert_eq!(p3.count(Reason::RouteNotFound), 1);
         assert_eq!(p3.bytes_rx, 50);
         assert_eq!(p3.bytes_tx, 75);
     }

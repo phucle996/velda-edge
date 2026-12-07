@@ -1,7 +1,7 @@
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
-use velda_core::InternalStatus;
+use velda_core::Reason;
 
 use crate::error::PluginError;
 
@@ -24,7 +24,8 @@ pub(super) struct FaultInjectionDelayConfig {
 #[serde(deny_unknown_fields)]
 pub(super) struct FaultInjectionAbortConfig {
     pub(super) enabled: bool,
-    pub(super) internal_status: String,
+    #[serde(alias = "internal_status")]
+    pub(super) reason: String,
     pub(super) percentage: u32,
 }
 
@@ -201,23 +202,23 @@ pub(crate) fn validate_fault_injection_config(
         )));
     }
 
-    let trimmed_status = cfg.abort.internal_status.trim();
+    let trimmed_status = cfg.abort.reason.trim();
     if cfg.abort.enabled || !trimmed_status.is_empty() {
-        let parsed = InternalStatus::from_name(trimmed_status).ok_or_else(|| {
+        let parsed = Reason::from_name(trimmed_status).ok_or_else(|| {
             PluginError::Config(format!(
-                "Plugin '{plugin_id}': abort.internal_status '{}' is not a valid InternalStatus",
-                cfg.abort.internal_status
+                "Plugin '{plugin_id}': abort.reason '{}' is not a valid Reason",
+                cfg.abort.reason
             ))
         })?;
         if !parsed.is_aborted() {
             return Err(PluginError::Config(format!(
-                "Plugin '{plugin_id}': abort.internal_status '{}' is not an aborted fault status",
-                cfg.abort.internal_status
+                "Plugin '{plugin_id}': abort.reason '{}' is not an aborted fault status",
+                cfg.abort.reason
             )));
         }
-        cfg.abort.internal_status = parsed.as_str().to_string();
+        cfg.abort.reason = parsed.as_str().to_string();
     } else if cfg.scope.allow_header_override {
-        cfg.abort.internal_status = InternalStatus::ServiceUnavailable.as_str().to_string();
+        cfg.abort.reason = Reason::ServiceUnavailable.as_str().to_string();
     }
 
     if cfg.abort.enabled && cfg.abort.percentage == 0 && !cfg.scope.allow_header_override {
@@ -244,32 +245,32 @@ mod tests {
                 "max_override_delay_ms": 3000
             },
             "delay": { "enabled": true, "fixed_delay_ms": 100, "percentage": 10 },
-            "abort": { "enabled": true, "internal_status": "service_unavailable", "percentage": 2 }
+            "abort": { "enabled": true, "reason": "service_unavailable", "percentage": 2 }
         });
         let cfg = validate_fault_injection_config("fault_ok", &valid).unwrap();
-        assert_eq!(cfg.abort.internal_status, "service_unavailable");
+        assert_eq!(cfg.abort.reason, "service_unavailable");
 
         for bad in [
             json!({
                 "scope": { "allow_header_override": true },
                 "delay": { "enabled": true, "fixed_delay_ms": 100, "percentage": 10 },
-                "abort": { "enabled": false, "internal_status": "service_unavailable", "percentage": 0 }
+                "abort": { "enabled": false, "reason": "service_unavailable", "percentage": 0 }
             }),
             json!({
                 "delay": { "enabled": false, "fixed_delay_ms": 0, "percentage": 0 },
-                "abort": { "enabled": true, "internal_status": "completed", "percentage": 10 }
+                "abort": { "enabled": true, "reason": "ok", "percentage": 10 }
             }),
             json!({
                 "delay": { "enabled": true, "fixed_delay_ms": 120_000, "percentage": 10 },
-                "abort": { "enabled": false, "internal_status": "service_unavailable", "percentage": 0 }
+                "abort": { "enabled": false, "reason": "service_unavailable", "percentage": 0 }
             }),
             json!({
                 "delay": { "enabled": false, "fixed_delay_ms": 0, "percentage": 0 },
-                "abort": { "enabled": false, "internal_status": "service_unavailable", "percentage": 0 }
+                "abort": { "enabled": false, "reason": "service_unavailable", "percentage": 0 }
             }),
             json!({
                 "delay": { "enabled": true, "fixed_delay_ms": 100, "percentage": 10, "extra": true },
-                "abort": { "enabled": false, "internal_status": "service_unavailable", "percentage": 0 }
+                "abort": { "enabled": false, "reason": "service_unavailable", "percentage": 0 }
             }),
         ] {
             assert!(validate_fault_injection_config("fault_bad", &bad).is_err());

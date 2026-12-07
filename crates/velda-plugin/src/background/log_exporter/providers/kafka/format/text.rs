@@ -120,13 +120,13 @@ pub(super) fn format_single_record_text(rec: &TelemetryRecord, out: &mut Vec<u8>
     rec.write_status_code_text(out);
 
     out.extend_from_slice(TEXT_REASON);
-    out.extend_from_slice(rec.internal_status.as_bytes());
+    out.extend_from_slice(rec.reason.as_bytes());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use velda_core::{HttpMethod, InternalStatus, PipeKind, UaFamily, UaOs};
+    use velda_core::{HttpMethod, PipeKind, Reason, UaFamily, UaOs};
 
     #[test]
     fn format_text() {
@@ -138,7 +138,7 @@ mod tests {
         http.pipe = PipeKind::BufferedH1H1;
         http.method = HttpMethod::Get;
         http.status_code = 200;
-        http.internal_status = InternalStatus::Completed;
+        http.reason = Reason::Ok;
         http.ua_family = UaFamily::Curl;
         http.ua_os = UaOs::Linux;
         http.set_url("/index.html");
@@ -157,7 +157,7 @@ mod tests {
         grpc.pipe = PipeKind::BufferedGrpcTcpTcp;
         grpc.method = HttpMethod::Post;
         grpc.status_code = 8;
-        grpc.internal_status = InternalStatus::RateLimited;
+        grpc.reason = Reason::RateLimited;
         grpc.set_url("/package.Service/Method");
 
         let mut out = Vec::new();

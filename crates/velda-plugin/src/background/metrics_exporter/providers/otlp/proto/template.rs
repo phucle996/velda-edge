@@ -1,5 +1,5 @@
 use prost::Message;
-use velda_core::lut::{InternalStatus, PipeKind};
+use velda_core::lut::{PipeKind, Reason};
 use velda_observability::MetricsSnapshot;
 
 use super::model::{
@@ -136,7 +136,7 @@ impl OtlpProtoTemplate {
         let mut sum_trailer = Vec::new();
         empty_sum.encode(&mut sum_trailer).expect("encode sum meta");
 
-        let mut req_fragments = Vec::with_capacity(PipeKind::COUNT * InternalStatus::COUNT);
+        let mut req_fragments = Vec::with_capacity(PipeKind::COUNT * Reason::COUNT);
         let mut req_idx = 0usize;
         let ts_needle = MAGIC_TIMESTAMP.to_le_bytes();
         let mut dp_tmp = Vec::with_capacity(128);
@@ -145,7 +145,7 @@ impl OtlpProtoTemplate {
             let down = pipe.downstream_protocol().as_str();
             let up = pipe.upstream_protocol().as_str();
             let strat = pipe.strategy_str();
-            for &status in &InternalStatus::ALL {
+            for &status in &Reason::ALL {
                 let dp = NumberDataPoint {
                     attributes: vec![
                         KeyValue::new_string("downstream", down),
@@ -322,7 +322,7 @@ impl OtlpProtoTemplate {
 
         self.sum_dps_buf.clear();
         for p in &snapshot.pipelines {
-            let base = (p.pipe as usize) * InternalStatus::COUNT;
+            let base = (p.pipe as usize) * Reason::COUNT;
             let mut mask = p.status_mask;
             while mask != 0 {
                 let status_idx = mask.trailing_zeros() as usize;
@@ -395,12 +395,12 @@ mod tests {
         store.record_stream_completion_on_core(
             0,
             PipeKind::BufferedH1H1,
-            StreamCompletion::new(InternalStatus::Completed, 120, 240, 1_000_000, 200_000),
+            StreamCompletion::new(Reason::Ok, 120, 240, 1_000_000, 200_000),
         );
         store.record_stream_completion_on_core(
             0,
             PipeKind::BufferedH1H1,
-            StreamCompletion::new(InternalStatus::UpstreamTimeout, 10, 0, 5_000_000, 0),
+            StreamCompletion::new(Reason::UpstreamTimeout, 10, 0, 5_000_000, 0),
         );
         let snapshot = store.snapshot();
         let mut template = OtlpProtoTemplate::new("test-service", OtlpTemporality::Delta);

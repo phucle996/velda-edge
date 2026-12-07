@@ -185,7 +185,7 @@ pub(super) fn format_bulk_ndjson(
 
                 core::ptr::copy_nonoverlapping(JSON_REASON.as_ptr(), ptr, JSON_REASON.len());
                 ptr = ptr.add(JSON_REASON.len());
-                let comp = rec.internal_status.as_bytes();
+                let comp = rec.reason.as_bytes();
                 core::ptr::copy_nonoverlapping(comp.as_ptr(), ptr, comp.len());
                 ptr = ptr.add(comp.len());
 
@@ -216,7 +216,7 @@ pub(super) fn format_bulk_ndjson(
 mod tests {
     use super::*;
     use std::sync::Arc;
-    use velda_core::{HttpMethod, InternalStatus, PipeKind, UaFamily, UaOs};
+    use velda_core::{HttpMethod, PipeKind, Reason, UaFamily, UaOs};
 
     #[test]
     fn encode_bulk_ndjson() {
@@ -231,7 +231,7 @@ mod tests {
         rec.pipe = PipeKind::BufferedH1H1;
         rec.method = HttpMethod::Get;
         rec.status_code = 200;
-        rec.internal_status = InternalStatus::Completed;
+        rec.reason = Reason::Ok;
         rec.ua_family = UaFamily::Curl;
         rec.ua_os = UaOs::Linux;
         rec.set_url("/v1/items?a=\"1\"");

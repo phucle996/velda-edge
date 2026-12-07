@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
-pub enum InternalStatus {
-    Completed = 0,
+pub enum Reason {
+    Ok = 0,
     ClientCanceled = 1,
     UpstreamError = 2,
     UpstreamTimeout = 3,
@@ -49,10 +49,10 @@ pub enum InternalStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StatusSpec {
+pub struct ReasonSpec {
     pub name: &'static str,
-    pub on_pool_seq: InternalStatus,
-    pub on_pool_mux: InternalStatus,
+    pub on_pool_seq: Reason,
+    pub on_pool_mux: Reason,
     pub penalize_endpoint: bool,
     pub retry_on_fresh: bool,
     pub close_downstream: bool,
@@ -61,14 +61,14 @@ pub struct StatusSpec {
 
 const fn spec(
     name: &'static str,
-    on_pool_seq: InternalStatus,
-    on_pool_mux: InternalStatus,
+    on_pool_seq: Reason,
+    on_pool_mux: Reason,
     penalize_endpoint: bool,
     retry_on_fresh: bool,
     close_downstream: bool,
     is_server_error: bool,
-) -> StatusSpec {
-    StatusSpec {
+) -> ReasonSpec {
+    ReasonSpec {
         name,
         on_pool_seq,
         on_pool_mux,
@@ -79,7 +79,7 @@ const fn spec(
     }
 }
 
-pub static INTERNAL_STATUS_NAMES: [&str; 41] = [
+pub static REASON_NAMES: [&str; 41] = [
     "ok",
     "client_canceled",
     "upstream_error",
@@ -123,11 +123,11 @@ pub static INTERNAL_STATUS_NAMES: [&str; 41] = [
     "pool_evict",
 ];
 
-pub static STATUS_SPECS: [StatusSpec; 41] = [
+pub static REASON_SPECS: [ReasonSpec; 41] = [
     spec(
         "ok",
-        InternalStatus::PoolKeep,
-        InternalStatus::PoolKeep,
+        Reason::PoolKeep,
+        Reason::PoolKeep,
         false,
         false,
         false,
@@ -135,8 +135,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "client_canceled",
-        InternalStatus::PoolEvict,
-        InternalStatus::PoolStreamCanceled,
+        Reason::PoolEvict,
+        Reason::PoolStreamCanceled,
         false,
         false,
         true,
@@ -144,8 +144,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "upstream_error",
-        InternalStatus::PoolEvict,
-        InternalStatus::PoolEvict,
+        Reason::PoolEvict,
+        Reason::PoolEvict,
         true,
         false,
         false,
@@ -153,8 +153,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "upstream_timeout",
-        InternalStatus::PoolEvict,
-        InternalStatus::PoolEvict,
+        Reason::PoolEvict,
+        Reason::PoolEvict,
         true,
         false,
         false,
@@ -162,8 +162,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "request_timeout",
-        InternalStatus::PoolKeep,
-        InternalStatus::PoolKeep,
+        Reason::PoolKeep,
+        Reason::PoolKeep,
         false,
         false,
         true,
@@ -171,8 +171,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "route_not_found",
-        InternalStatus::PoolKeep,
-        InternalStatus::PoolKeep,
+        Reason::PoolKeep,
+        Reason::PoolKeep,
         false,
         false,
         false,
@@ -180,8 +180,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "internal_error",
-        InternalStatus::PoolEvict,
-        InternalStatus::PoolEvict,
+        Reason::PoolEvict,
+        Reason::PoolEvict,
         false,
         false,
         true,
@@ -189,8 +189,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "service_unavailable",
-        InternalStatus::PoolKeep,
-        InternalStatus::PoolKeep,
+        Reason::PoolKeep,
+        Reason::PoolKeep,
         false,
         false,
         false,
@@ -198,8 +198,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "bad_request",
-        InternalStatus::PoolKeep,
-        InternalStatus::PoolKeep,
+        Reason::PoolKeep,
+        Reason::PoolKeep,
         false,
         false,
         false,
@@ -207,8 +207,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "unauthorized",
-        InternalStatus::PoolKeep,
-        InternalStatus::PoolKeep,
+        Reason::PoolKeep,
+        Reason::PoolKeep,
         false,
         false,
         false,
@@ -216,8 +216,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "forbidden",
-        InternalStatus::PoolKeep,
-        InternalStatus::PoolKeep,
+        Reason::PoolKeep,
+        Reason::PoolKeep,
         false,
         false,
         false,
@@ -225,8 +225,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "method_not_allowed",
-        InternalStatus::PoolKeep,
-        InternalStatus::PoolKeep,
+        Reason::PoolKeep,
+        Reason::PoolKeep,
         false,
         false,
         false,
@@ -234,8 +234,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "conflict",
-        InternalStatus::PoolKeep,
-        InternalStatus::PoolKeep,
+        Reason::PoolKeep,
+        Reason::PoolKeep,
         false,
         false,
         false,
@@ -243,8 +243,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "payload_too_large",
-        InternalStatus::PoolEvict,
-        InternalStatus::PoolStreamCanceled,
+        Reason::PoolEvict,
+        Reason::PoolStreamCanceled,
         false,
         false,
         true,
@@ -252,8 +252,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "uri_too_long",
-        InternalStatus::PoolKeep,
-        InternalStatus::PoolKeep,
+        Reason::PoolKeep,
+        Reason::PoolKeep,
         false,
         false,
         true,
@@ -261,8 +261,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "unsupported_media_type",
-        InternalStatus::PoolKeep,
-        InternalStatus::PoolKeep,
+        Reason::PoolKeep,
+        Reason::PoolKeep,
         false,
         false,
         false,
@@ -270,8 +270,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "header_fields_too_large",
-        InternalStatus::PoolKeep,
-        InternalStatus::PoolKeep,
+        Reason::PoolKeep,
+        Reason::PoolKeep,
         false,
         false,
         true,
@@ -279,8 +279,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "rate_limited",
-        InternalStatus::PoolKeep,
-        InternalStatus::PoolKeep,
+        Reason::PoolKeep,
+        Reason::PoolKeep,
         false,
         false,
         false,
@@ -288,8 +288,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "waf_blocked",
-        InternalStatus::PoolKeep,
-        InternalStatus::PoolKeep,
+        Reason::PoolKeep,
+        Reason::PoolKeep,
         false,
         false,
         true,
@@ -297,8 +297,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "ip_blocked",
-        InternalStatus::PoolKeep,
-        InternalStatus::PoolKeep,
+        Reason::PoolKeep,
+        Reason::PoolKeep,
         false,
         false,
         true,
@@ -306,8 +306,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "bot_blocked",
-        InternalStatus::PoolKeep,
-        InternalStatus::PoolKeep,
+        Reason::PoolKeep,
+        Reason::PoolKeep,
         false,
         false,
         true,
@@ -315,8 +315,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "downstream_io",
-        InternalStatus::PoolEvict,
-        InternalStatus::PoolStreamCanceled,
+        Reason::PoolEvict,
+        Reason::PoolStreamCanceled,
         false,
         false,
         true,
@@ -324,8 +324,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "downstream_tls",
-        InternalStatus::PoolKeep,
-        InternalStatus::PoolKeep,
+        Reason::PoolKeep,
+        Reason::PoolKeep,
         false,
         false,
         true,
@@ -333,8 +333,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "smuggling_detected",
-        InternalStatus::PoolKeep,
-        InternalStatus::PoolKeep,
+        Reason::PoolKeep,
+        Reason::PoolKeep,
         false,
         false,
         true,
@@ -342,8 +342,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "streaming_violation",
-        InternalStatus::PoolEvict,
-        InternalStatus::PoolStreamCanceled,
+        Reason::PoolEvict,
+        Reason::PoolStreamCanceled,
         false,
         false,
         true,
@@ -351,8 +351,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "flood_detected",
-        InternalStatus::PoolEvict,
-        InternalStatus::PoolStreamCanceled,
+        Reason::PoolEvict,
+        Reason::PoolStreamCanceled,
         false,
         false,
         true,
@@ -360,8 +360,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "no_endpoints_available",
-        InternalStatus::PoolKeep,
-        InternalStatus::PoolKeep,
+        Reason::PoolKeep,
+        Reason::PoolKeep,
         false,
         false,
         false,
@@ -369,8 +369,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "pool_exhausted",
-        InternalStatus::PoolKeep,
-        InternalStatus::PoolKeep,
+        Reason::PoolKeep,
+        Reason::PoolKeep,
         false,
         false,
         false,
@@ -378,8 +378,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "pool_acquisition_timeout",
-        InternalStatus::PoolKeep,
-        InternalStatus::PoolKeep,
+        Reason::PoolKeep,
+        Reason::PoolKeep,
         false,
         false,
         false,
@@ -387,8 +387,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "upstream_dns_failed",
-        InternalStatus::PoolKeep,
-        InternalStatus::PoolKeep,
+        Reason::PoolKeep,
+        Reason::PoolKeep,
         true,
         false,
         false,
@@ -396,8 +396,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "upstream_connect_failed",
-        InternalStatus::PoolEvict,
-        InternalStatus::PoolEvict,
+        Reason::PoolEvict,
+        Reason::PoolEvict,
         true,
         false,
         false,
@@ -405,8 +405,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "upstream_connect_timeout",
-        InternalStatus::PoolEvict,
-        InternalStatus::PoolEvict,
+        Reason::PoolEvict,
+        Reason::PoolEvict,
         true,
         false,
         false,
@@ -414,8 +414,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "upstream_tls_failed",
-        InternalStatus::PoolEvict,
-        InternalStatus::PoolEvict,
+        Reason::PoolEvict,
+        Reason::PoolEvict,
         true,
         false,
         false,
@@ -423,8 +423,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "upstream_stale",
-        InternalStatus::PoolEvict,
-        InternalStatus::PoolEvict,
+        Reason::PoolEvict,
+        Reason::PoolEvict,
         false,
         true,
         false,
@@ -432,8 +432,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "upstream_refused",
-        InternalStatus::PoolEvict,
-        InternalStatus::PoolEvict,
+        Reason::PoolEvict,
+        Reason::PoolEvict,
         false,
         true,
         false,
@@ -441,8 +441,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "upstream_io",
-        InternalStatus::PoolEvict,
-        InternalStatus::PoolEvict,
+        Reason::PoolEvict,
+        Reason::PoolEvict,
         true,
         false,
         false,
@@ -450,8 +450,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "upstream_protocol_error",
-        InternalStatus::PoolEvict,
-        InternalStatus::PoolEvict,
+        Reason::PoolEvict,
+        Reason::PoolEvict,
         true,
         false,
         false,
@@ -459,8 +459,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "invalid_runtime_config",
-        InternalStatus::PoolKeep,
-        InternalStatus::PoolKeep,
+        Reason::PoolKeep,
+        Reason::PoolKeep,
         false,
         false,
         false,
@@ -468,8 +468,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "pool_keep",
-        InternalStatus::PoolKeep,
-        InternalStatus::PoolKeep,
+        Reason::PoolKeep,
+        Reason::PoolKeep,
         false,
         false,
         false,
@@ -477,8 +477,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "pool_stream_canceled",
-        InternalStatus::PoolEvict,
-        InternalStatus::PoolStreamCanceled,
+        Reason::PoolEvict,
+        Reason::PoolStreamCanceled,
         false,
         false,
         true,
@@ -486,8 +486,8 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
     spec(
         "pool_evict",
-        InternalStatus::PoolEvict,
-        InternalStatus::PoolEvict,
+        Reason::PoolEvict,
+        Reason::PoolEvict,
         false,
         false,
         false,
@@ -495,11 +495,11 @@ pub static STATUS_SPECS: [StatusSpec; 41] = [
     ),
 ];
 
-impl InternalStatus {
+impl Reason {
     pub const COUNT: usize = 41;
 
     pub const ALL: [Self; 41] = [
-        Self::Completed,
+        Self::Ok,
         Self::ClientCanceled,
         Self::UpstreamError,
         Self::UpstreamTimeout,
@@ -547,7 +547,7 @@ impl InternalStatus {
         if (v as usize) < Self::COUNT {
             Self::ALL[v as usize]
         } else {
-            Self::Completed
+            Self::Ok
         }
     }
 
@@ -562,7 +562,7 @@ impl InternalStatus {
 
     pub fn from_name(name: &str) -> Option<Self> {
         let trimmed = name.trim();
-        for (idx, &canonical) in INTERNAL_STATUS_NAMES.iter().enumerate() {
+        for (idx, &canonical) in REASON_NAMES.iter().enumerate() {
             if trimmed.eq_ignore_ascii_case(canonical) {
                 return Some(Self::ALL[idx]);
             }
@@ -571,73 +571,73 @@ impl InternalStatus {
     }
 
     #[inline(always)]
-    pub const fn spec(self) -> &'static StatusSpec {
-        &STATUS_SPECS[self as usize]
+    pub const fn spec(self) -> &'static ReasonSpec {
+        &REASON_SPECS[self as usize]
     }
 
     #[inline(always)]
     pub const fn as_str(self) -> &'static str {
-        INTERNAL_STATUS_NAMES[self as usize]
+        REASON_NAMES[self as usize]
     }
 
     #[inline(always)]
     pub const fn as_bytes(self) -> &'static [u8] {
-        INTERNAL_STATUS_NAMES[self as usize].as_bytes()
+        REASON_NAMES[self as usize].as_bytes()
     }
 
     #[inline(always)]
     pub const fn on_pool_release(self, is_multiplexed: bool) -> Self {
         if is_multiplexed {
-            STATUS_SPECS[self as usize].on_pool_mux
+            REASON_SPECS[self as usize].on_pool_mux
         } else {
-            STATUS_SPECS[self as usize].on_pool_seq
+            REASON_SPECS[self as usize].on_pool_seq
         }
     }
 
     #[inline(always)]
     pub const fn penalizes_endpoint(self) -> bool {
-        STATUS_SPECS[self as usize].penalize_endpoint
+        REASON_SPECS[self as usize].penalize_endpoint
     }
 
     #[inline(always)]
     pub const fn is_retryable_on_fresh(self) -> bool {
-        STATUS_SPECS[self as usize].retry_on_fresh
+        REASON_SPECS[self as usize].retry_on_fresh
     }
 
     #[inline(always)]
     pub const fn should_close_downstream(self) -> bool {
-        STATUS_SPECS[self as usize].close_downstream
+        REASON_SPECS[self as usize].close_downstream
     }
 
     #[inline(always)]
     pub const fn is_server_error(self) -> bool {
-        STATUS_SPECS[self as usize].is_server_error
+        REASON_SPECS[self as usize].is_server_error
     }
 
     #[inline(always)]
     pub const fn is_success(self) -> bool {
-        matches!(self, Self::Completed)
+        matches!(self, Self::Ok)
     }
 
     #[inline(always)]
     pub const fn is_aborted(self) -> bool {
-        !matches!(self, Self::Completed)
+        !matches!(self, Self::Ok)
     }
 }
 
-impl fmt::Display for InternalStatus {
+impl fmt::Display for Reason {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
 }
 
-const _: () = assert!(InternalStatus::COUNT == INTERNAL_STATUS_NAMES.len());
-const _: () = assert!(InternalStatus::COUNT == STATUS_SPECS.len());
-const _: () = assert!(InternalStatus::COUNT == InternalStatus::ALL.len());
-const _: () = assert!(std::mem::size_of::<InternalStatus>() == 1);
+const _: () = assert!(Reason::COUNT == REASON_NAMES.len());
+const _: () = assert!(Reason::COUNT == REASON_SPECS.len());
+const _: () = assert!(Reason::COUNT == Reason::ALL.len());
+const _: () = assert!(std::mem::size_of::<Reason>() == 1);
 
-impl TryFrom<u8> for InternalStatus {
+impl TryFrom<u8> for Reason {
     type Error = ();
 
     #[inline(always)]
@@ -646,10 +646,10 @@ impl TryFrom<u8> for InternalStatus {
     }
 }
 
-impl Default for InternalStatus {
+impl Default for Reason {
     #[inline(always)]
     fn default() -> Self {
-        Self::Completed
+        Self::Ok
     }
 }
 
@@ -659,85 +659,73 @@ mod tests {
 
     #[test]
     fn dense_roundtrip() {
-        for i in 0..InternalStatus::COUNT as u8 {
-            let s = InternalStatus::from_u8(i);
+        for i in 0..Reason::COUNT as u8 {
+            let s = Reason::from_u8(i);
             assert_eq!(s as u8, i);
-            assert_eq!(InternalStatus::ALL[i as usize], s);
-            assert_eq!(s.as_str(), INTERNAL_STATUS_NAMES[i as usize]);
-            assert_eq!(s.as_str(), STATUS_SPECS[i as usize].name);
-            assert_eq!(s.as_bytes(), INTERNAL_STATUS_NAMES[i as usize].as_bytes());
-            assert_eq!(InternalStatus::try_from_u8(i), Some(s));
-            assert_eq!(InternalStatus::from_name(s.as_str()), Some(s));
+            assert_eq!(Reason::ALL[i as usize], s);
+            assert_eq!(s.as_str(), REASON_NAMES[i as usize]);
+            assert_eq!(s.as_str(), REASON_SPECS[i as usize].name);
+            assert_eq!(s.as_bytes(), REASON_NAMES[i as usize].as_bytes());
+            assert_eq!(Reason::try_from_u8(i), Some(s));
+            assert_eq!(Reason::from_name(s.as_str()), Some(s));
             assert_eq!(format!("{s}"), s.as_str());
         }
 
-        assert_eq!(
-            InternalStatus::from_u8(InternalStatus::COUNT as u8),
-            InternalStatus::Completed
-        );
-        assert_eq!(InternalStatus::from_u8(255), InternalStatus::Completed);
-        assert!(InternalStatus::try_from_u8(InternalStatus::COUNT as u8).is_none());
-        assert!(InternalStatus::try_from_u8(255).is_none());
-        assert!(InternalStatus::from_name("unknown").is_none());
+        assert_eq!(Reason::from_u8(Reason::COUNT as u8), Reason::Ok);
+        assert_eq!(Reason::from_u8(255), Reason::Ok);
+        assert!(Reason::try_from_u8(Reason::COUNT as u8).is_none());
+        assert!(Reason::try_from_u8(255).is_none());
+        assert!(Reason::from_name("unknown").is_none());
     }
 
     #[test]
     fn policy_invariants() {
-        assert!(InternalStatus::Completed.is_success());
-        assert!(!InternalStatus::Completed.is_aborted());
-        assert_eq!(
-            InternalStatus::Completed.on_pool_release(false),
-            InternalStatus::PoolKeep
-        );
-        assert_eq!(
-            InternalStatus::Completed.on_pool_release(true),
-            InternalStatus::PoolKeep
-        );
+        assert!(Reason::Ok.is_success());
+        assert!(!Reason::Ok.is_aborted());
+        assert_eq!(Reason::Ok.on_pool_release(false), Reason::PoolKeep);
+        assert_eq!(Reason::Ok.on_pool_release(true), Reason::PoolKeep);
 
         assert_eq!(
-            InternalStatus::ClientCanceled.on_pool_release(false),
-            InternalStatus::PoolEvict
+            Reason::ClientCanceled.on_pool_release(false),
+            Reason::PoolEvict
         );
         assert_eq!(
-            InternalStatus::ClientCanceled.on_pool_release(true),
-            InternalStatus::PoolStreamCanceled
+            Reason::ClientCanceled.on_pool_release(true),
+            Reason::PoolStreamCanceled
         );
 
         for s in [
-            InternalStatus::ClientCanceled,
-            InternalStatus::DownstreamIo,
-            InternalStatus::BadRequest,
-            InternalStatus::WafBlocked,
-            InternalStatus::IpBlocked,
-            InternalStatus::RateLimited,
+            Reason::ClientCanceled,
+            Reason::DownstreamIo,
+            Reason::BadRequest,
+            Reason::WafBlocked,
+            Reason::IpBlocked,
+            Reason::RateLimited,
         ] {
             assert!(!s.penalizes_endpoint());
             assert!(!s.is_retryable_on_fresh());
             assert!(!s.is_server_error());
         }
 
-        for s in [
-            InternalStatus::UpstreamStale,
-            InternalStatus::UpstreamRefused,
-        ] {
-            assert_eq!(s.on_pool_release(false), InternalStatus::PoolEvict);
-            assert_eq!(s.on_pool_release(true), InternalStatus::PoolEvict);
+        for s in [Reason::UpstreamStale, Reason::UpstreamRefused] {
+            assert_eq!(s.on_pool_release(false), Reason::PoolEvict);
+            assert_eq!(s.on_pool_release(true), Reason::PoolEvict);
             assert!(!s.penalizes_endpoint());
             assert!(s.is_retryable_on_fresh());
             assert!(s.is_server_error());
         }
 
         for s in [
-            InternalStatus::UpstreamConnectFailed,
-            InternalStatus::UpstreamConnectTimeout,
-            InternalStatus::UpstreamTlsFailed,
-            InternalStatus::UpstreamTimeout,
-            InternalStatus::UpstreamIo,
-            InternalStatus::UpstreamProtocolError,
-            InternalStatus::UpstreamError,
+            Reason::UpstreamConnectFailed,
+            Reason::UpstreamConnectTimeout,
+            Reason::UpstreamTlsFailed,
+            Reason::UpstreamTimeout,
+            Reason::UpstreamIo,
+            Reason::UpstreamProtocolError,
+            Reason::UpstreamError,
         ] {
-            assert_eq!(s.on_pool_release(false), InternalStatus::PoolEvict);
-            assert_eq!(s.on_pool_release(true), InternalStatus::PoolEvict);
+            assert_eq!(s.on_pool_release(false), Reason::PoolEvict);
+            assert_eq!(s.on_pool_release(true), Reason::PoolEvict);
             assert!(s.penalizes_endpoint());
             assert!(!s.is_retryable_on_fresh());
             assert!(s.is_server_error());

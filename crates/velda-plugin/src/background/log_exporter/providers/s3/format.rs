@@ -163,7 +163,7 @@ pub(super) fn format_ndjson(batches: &[TelemetryBatch], out: &mut Vec<u8>) -> us
 
                 core::ptr::copy_nonoverlapping(JSON_REASON.as_ptr(), ptr, JSON_REASON.len());
                 ptr = ptr.add(JSON_REASON.len());
-                let comp = rec.internal_status.as_bytes();
+                let comp = rec.reason.as_bytes();
                 core::ptr::copy_nonoverlapping(comp.as_ptr(), ptr, comp.len());
                 ptr = ptr.add(comp.len());
 

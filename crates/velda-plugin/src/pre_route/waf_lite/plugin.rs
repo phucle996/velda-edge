@@ -1,4 +1,4 @@
-use velda_core::{Action, InternalStatus, L7Request};
+use velda_core::{Action, L7Request, Reason};
 
 use super::config::{MAX_BODY_SCAN_BYTES, WafLiteConfig};
 use super::scanner::WafMatcher;
@@ -47,19 +47,19 @@ impl PreRoutePlugin for WafLitePlugin {
         }
 
         if self.matcher.check_bytes(req.uri.path().as_bytes(), false) {
-            return Action::Status(InternalStatus::WafBlocked);
+            return Action::Status(Reason::WafBlocked);
         }
         if let Some(query) = req.uri.query()
             && self.matcher.check_bytes(query.as_bytes(), true)
         {
-            return Action::Status(InternalStatus::WafBlocked);
+            return Action::Status(Reason::WafBlocked);
         }
 
         if !req.body.is_empty() {
             let body_slice = req.body.as_slice();
             let cap = body_slice.len().min(MAX_BODY_SCAN_BYTES);
             if self.matcher.check_bytes(&body_slice[..cap], false) {
-                return Action::Status(InternalStatus::WafBlocked);
+                return Action::Status(Reason::WafBlocked);
             }
         }
 
@@ -108,14 +108,14 @@ mod tests {
         ] {
             assert!(matches!(
                 plugin.on_request(&mut make_req(bad_uri, Body::Empty)),
-                Action::Status(InternalStatus::WafBlocked)
+                Action::Status(Reason::WafBlocked)
             ));
         }
 
         let mut body_hit = make_req("/api/login", Body::from_bytes(&b"<script>x</script>"[..]));
         assert!(matches!(
             plugin.on_request(&mut body_hit),
-            Action::Status(InternalStatus::WafBlocked)
+            Action::Status(Reason::WafBlocked)
         ));
 
         let mut oversized = vec![b'a'; 40_000];
@@ -148,7 +148,7 @@ mod tests {
         assert!(!plugin.matcher.is_empty());
         assert!(matches!(
             plugin.on_request(&mut make_req("/../../etc/passwd", Body::Empty)),
-            Action::Status(InternalStatus::WafBlocked)
+            Action::Status(Reason::WafBlocked)
         ));
     }
 }

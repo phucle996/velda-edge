@@ -1,5 +1,5 @@
 use http::header::HeaderName;
-use velda_core::{HeaderKey, InternalStatus, L7Request};
+use velda_core::{HeaderKey, L7Request, Reason};
 
 const KEY_X_REAL_IP: HeaderKey = HeaderKey::from_static("x-real-ip");
 const KEY_X_FORWARDED_FOR: HeaderKey = HeaderKey::from_static("x-forwarded-for");
@@ -219,10 +219,7 @@ impl FaultCondition {
     }
 
     #[inline]
-    pub(super) fn extract_overrides(
-        &self,
-        req: &L7Request,
-    ) -> (Option<u64>, Option<InternalStatus>) {
+    pub(super) fn extract_overrides(&self, req: &L7Request) -> (Option<u64>, Option<Reason>) {
         if !self.allow_header_override {
             return (None, None);
         }
@@ -239,7 +236,7 @@ impl FaultCondition {
             .headers
             .get_prehashed(&KEY_FAULT_ABORT_STATUS)
             .and_then(|v| v.to_str().ok())
-            .and_then(|s| InternalStatus::from_name(s.trim()))
+            .and_then(|s| Reason::from_name(s.trim()))
             .filter(|s| s.is_aborted());
 
         (delay_override, abort_override)
@@ -312,7 +309,7 @@ mod tests {
         );
         assert_eq!(
             cond.extract_overrides(&req),
-            (Some(1500), Some(InternalStatus::UpstreamTimeout))
+            (Some(1500), Some(Reason::UpstreamTimeout))
         );
 
         let mut bad_headers = HeaderWorkspace::empty(2);
