@@ -17,6 +17,9 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/user/auth"
 	"github.com/phucle/velda-edge/control-plane/internal/user/rbac"
 	"github.com/phucle/velda-edge/control-plane/internal/changeops"
+	"github.com/phucle/velda-edge/control-plane/internal/changeops/commit"
+	"github.com/phucle/velda-edge/control-plane/internal/changeops/discussion"
+	"github.com/phucle/velda-edge/control-plane/internal/changeops/pr"
 	"github.com/phucle/velda-edge/control-plane/internal/configops"
 	"github.com/phucle/velda-edge/control-plane/internal/etp"
 	"github.com/phucle/velda-edge/control-plane/internal/listener"
@@ -64,7 +67,10 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	syncSvc.SetSecrets(secrets)
 	cfgSvc := configops.NewService(store, syncSvc, lsnRepo, upsRepo, tlsRepo, etpRepo, plgRepo, rtRepo)
 	cfgSvc.SetSecrets(secrets)
-	chgSvc := changeops.NewService(store, syncSvc, cfgSvc)
+	commitRepo := commit.NewRepository(store)
+	commitSvc := commit.NewService(commitRepo, syncSvc)
+	prSvc := pr.NewService(pr.NewRepository(store), commitRepo, syncSvc, cfgSvc, secrets)
+	discSvc := discussion.NewService(discussion.NewRepository(store))
 	obsSvc := obs.NewService(store, secrets)
 
 	mw := middleware.Set{
@@ -99,7 +105,9 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	etp.RegisterRoutes(v1, etpRepo, secrets, mw)
 	syncbranch.RegisterAdminRoutes(v1, syncSvc, mw)
 	configops.RegisterRoutes(v1, cfgSvc, mw)
-	changeops.RegisterRoutes(v1, chgSvc, mw)
+	commit.RegisterRoutes(v1, commitSvc, mw)
+	pr.RegisterRoutes(v1, prSvc, mw)
+	discussion.RegisterRoutes(v1, discSvc, mw)
 	obs.RegisterRoutes(v1, obsSvc, mw)
 
 	syncR := gin.New()

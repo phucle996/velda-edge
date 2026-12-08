@@ -1,7 +1,6 @@
-package changeops
+package workspace
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,134 +8,25 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/phucle/velda-edge/control-plane/internal/changeops"
 	"github.com/phucle/velda-edge/control-plane/internal/configops"
 	"github.com/phucle/velda-edge/control-plane/internal/etp"
 	"github.com/phucle/velda-edge/control-plane/internal/listener"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 	"github.com/phucle/velda-edge/control-plane/internal/plugin"
 	"github.com/phucle/velda-edge/control-plane/internal/route"
-	syncbranch "github.com/phucle/velda-edge/control-plane/internal/sync"
 	tlspkg "github.com/phucle/velda-edge/control-plane/internal/tls"
 	"github.com/phucle/velda-edge/control-plane/internal/upstream"
 	"github.com/phucle/velda-edge/control-plane/internal/user"
 )
 
-func (s *Service) LoadActorWorkspace(ctx context.Context, actorID string) (syncbranch.WorkingDraft, error) {
-	base, err := s.syncSvc.ReadWorkingDraft(ctx)
-	if err != nil {
-		return syncbranch.WorkingDraft{}, err
-	}
-	if strings.TrimSpace(actorID) == "" {
-		return base, nil
-	}
-	rows, err := s.store.Query(ctx, `
-		SELECT mode, payload_json
-		FROM change_commits
-		WHERE author_id = ? AND merged_pr_id IS NULL
-		ORDER BY created_at ASC, id ASC
-	`, actorID)
-	if err != nil {
-		return syncbranch.WorkingDraft{}, errx.Internal("load actor commits", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var parts []commitPayloadPart
-	for rows.Next() {
-		var p commitPayloadPart
-		if err := rows.Scan(&p.Mode, db.ScanJSON(&p.Payload)); err != nil {
-			return syncbranch.WorkingDraft{}, errx.Internal("scan actor commit", err)
-		}
-		parts = append(parts, p)
-	}
-	if len(parts) == 0 {
-		return base, nil
-	}
-	merged := mergeCommitPayloads(parts)
-	return applyImportToWorkingDraft(base, merged, s.secrets)
-}
-
-func (s *Service) stageCommit(ctx context.Context, actor user.Actor, message string, req configops.ImportRequest) (*Commit, error) {
-	req.Mode = "merge"
-	raw, err := json.Marshal(req)
-	if err != nil {
-		return nil, errx.Internal("marshal commit payload", err)
-	}
-	return s.CreateCommit(ctx, actor, message, "merge", raw)
-}
-
-func (s *Service) StageImportCommit(ctx context.Context, actor user.Actor, req configops.ImportRequest) (string, error) {
-	mode := strings.ToLower(strings.TrimSpace(req.Mode))
-	if mode == "" {
-		mode = "merge"
-	}
-	raw, err := json.Marshal(req)
-	if err != nil {
-		return "", errx.Internal("marshal import commit payload", err)
-	}
-	cmt, err := s.CreateCommit(ctx, actor, fmt.Sprintf("import config bundle (mode=%s)", mode), mode, raw)
-	if err != nil {
-		return "", err
-	}
-	return cmt.ID, nil
-}
-
-func RegisterResourceRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
-	w := &workspaceHandler{svc: svc}
-
-	lsn := v1.Group("/listeners", mw.Admin)
-	lsn.GET("", mw.Perm("listeners:read"), w.listListeners)
-	lsn.GET("/:id", mw.Perm("listeners:read"), w.getListener)
-	lsn.POST("", mw.Perm("listeners:write"), w.createListener)
-	lsn.PUT("/:id", mw.Perm("listeners:write"), w.upsertListener)
-	lsn.DELETE("/:id", mw.Perm("listeners:write"), w.deleteListener)
-
-	ups := v1.Group("/upstreams", mw.Admin)
-	ups.GET("", mw.Perm("upstreams:read"), w.listUpstreams)
-	ups.GET("/:id", mw.Perm("upstreams:read"), w.getUpstream)
-	ups.POST("", mw.Perm("upstreams:write"), w.createUpstream)
-	ups.PUT("/:id", mw.Perm("upstreams:write"), w.upsertUpstream)
-	ups.DELETE("/:id", mw.Perm("upstreams:write"), w.deleteUpstream)
-
-	rt := v1.Group("/routes", mw.Admin)
-	rt.GET("", mw.Perm("routes:read"), w.listRoutes)
-	rt.GET("/:id", mw.Perm("routes:read"), w.getRoute)
-	rt.POST("", mw.Perm("routes:write"), w.createRoute)
-	rt.PUT("/:id", mw.Perm("routes:write"), w.upsertRoute)
-	rt.DELETE("/:id", mw.Perm("routes:write"), w.deleteRoute)
-
-	plg := v1.Group("/plugins", mw.Admin)
-	plg.GET("/catalog", mw.Perm("plugins:read"), func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"items": plugin.Catalog, "total": len(plugin.Catalog)})
-	})
-	plg.GET("", mw.Perm("plugins:read"), w.listPlugins)
-	plg.GET("/:id", mw.Perm("plugins:read"), w.getPlugin)
-	plg.POST("", mw.Perm("plugins:write"), w.createPlugin)
-	plg.PUT("/:id", mw.Perm("plugins:write"), w.upsertPlugin)
-	plg.DELETE("/:id", mw.Perm("plugins:write"), w.deletePlugin)
-
-	tlsGrp := v1.Group("/tls", mw.Admin)
-	tlsGrp.GET("", mw.Perm("tls:read"), w.listTLS)
-	tlsGrp.GET("/:id", mw.Perm("tls:read"), w.getTLS)
-	tlsGrp.POST("", mw.Perm("tls:write"), w.createTLS)
-	tlsGrp.PUT("/:id", mw.Perm("tls:write"), w.upsertTLS)
-	tlsGrp.DELETE("/:id", mw.Perm("tls:write"), w.deleteTLS)
-
-	etpGrp := v1.Group("/etps", mw.Admin)
-	etpGrp.GET("/catalog", mw.Perm("etp:read"), func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"items": etp.Catalog, "total": len(etp.Catalog)})
-	})
-	etpGrp.GET("", mw.Perm("etp:read"), w.listETPs)
-	etpGrp.GET("/:id", mw.Perm("etp:read"), w.getETP)
-	etpGrp.POST("", mw.Perm("etp:write"), w.createETP)
-	etpGrp.PUT("/:id", mw.Perm("etp:write"), w.upsertETP)
-	etpGrp.DELETE("/:id", mw.Perm("etp:write"), w.deleteETP)
-}
-
-type workspaceHandler struct {
+type Handler struct {
 	svc *Service
+}
+
+func NewHandler(svc *Service) *Handler {
+	return &Handler{svc: svc}
 }
 
 func parseListParams(c *gin.Context) (limit, offset int, enabled *bool, err error) {
@@ -189,15 +79,13 @@ func commitMessageHeader(c *gin.Context, fallback string) string {
 	return fallback
 }
 
-// --- Listeners ---
-
-func (w *workspaceHandler) listListeners(c *gin.Context) {
+func (h *Handler) ListListeners(c *gin.Context) {
 	limit, offset, enabled, err := parseListParams(c)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	ws, err := w.svc.LoadActorWorkspace(c.Request.Context(), user.ActorFromContext(c).ID)
+	ws, err := h.svc.LoadActorWorkspace(c.Request.Context(), user.ActorFromContext(c).ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -213,8 +101,8 @@ func (w *workspaceHandler) listListeners(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"items": page, "total": total})
 }
 
-func (w *workspaceHandler) getListener(c *gin.Context) {
-	ws, err := w.svc.LoadActorWorkspace(c.Request.Context(), user.ActorFromContext(c).ID)
+func (h *Handler) GetListener(c *gin.Context) {
+	ws, err := h.svc.LoadActorWorkspace(c.Request.Context(), user.ActorFromContext(c).ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -230,9 +118,9 @@ func (w *workspaceHandler) getListener(c *gin.Context) {
 	errx.Write(c, errx.NotFound("listener_not_found", fmt.Sprintf("listener %q not found", id)))
 }
 
-func (w *workspaceHandler) createListener(c *gin.Context) {
+func (h *Handler) CreateListener(c *gin.Context) {
 	var req listener.UpsertRequest
-	if err := decodeJSON(c, &req); err != nil {
+	if err := changeops.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -242,12 +130,12 @@ func (w *workspaceHandler) createListener(c *gin.Context) {
 		return
 	}
 	req.ID = id
-	w.saveListener(c, id, req, true)
+	h.saveListener(c, id, req, true)
 }
 
-func (w *workspaceHandler) upsertListener(c *gin.Context) {
+func (h *Handler) UpsertListener(c *gin.Context) {
 	var req listener.UpsertRequest
-	if err := decodeJSON(c, &req); err != nil {
+	if err := changeops.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -257,25 +145,23 @@ func (w *workspaceHandler) upsertListener(c *gin.Context) {
 		return
 	}
 	req.ID = id
-	w.saveListener(c, id, req, false)
+	h.saveListener(c, id, req, false)
 }
 
-func (w *workspaceHandler) saveListener(c *gin.Context, id string, req listener.UpsertRequest, isCreate bool) {
+func (h *Handler) saveListener(c *gin.Context, id string, req listener.UpsertRequest, isCreate bool) {
 	actor := user.ActorFromContext(c)
-	action := "update"
-	code := http.StatusOK
+	action, code := "update", http.StatusOK
 	if isCreate {
-		action = "create"
-		code = http.StatusCreated
+		action, code = "create", http.StatusCreated
 	}
-	cmt, err := w.svc.stageCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("%s listener %s", action, id)), configops.ImportRequest{
+	cmt, err := h.svc.StageCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("%s listener %s", action, id)), configops.ImportRequest{
 		Listeners: []listener.UpsertRequest{req},
 	})
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	ws, err := w.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
+	ws, err := h.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -291,10 +177,10 @@ func (w *workspaceHandler) saveListener(c *gin.Context, id string, req listener.
 	c.JSON(code, req)
 }
 
-func (w *workspaceHandler) deleteListener(c *gin.Context) {
+func (h *Handler) DeleteListener(c *gin.Context) {
 	actor := user.ActorFromContext(c)
 	id := strings.TrimSpace(c.Param("id"))
-	ws, err := w.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
+	ws, err := h.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -310,7 +196,7 @@ func (w *workspaceHandler) deleteListener(c *gin.Context) {
 		errx.Write(c, errx.NotFound("listener_not_found", fmt.Sprintf("listener %q not found", id)))
 		return
 	}
-	cmt, err := w.svc.stageCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("delete listener %s", id)), configops.ImportRequest{
+	cmt, err := h.svc.StageCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("delete listener %s", id)), configops.ImportRequest{
 		Deletes: &configops.ResourceDeletes{Listeners: []string{id}},
 	})
 	if err != nil {
@@ -321,8 +207,6 @@ func (w *workspaceHandler) deleteListener(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-// --- Upstreams ---
-
 func redactUpstream(it upstream.Upstream) upstream.Upstream {
 	if len(it.TLS) > 0 {
 		it.TLS = secretbox.RedactJSON(it.TLS, secretbox.TLSSecretKeys)
@@ -330,13 +214,13 @@ func redactUpstream(it upstream.Upstream) upstream.Upstream {
 	return it
 }
 
-func (w *workspaceHandler) listUpstreams(c *gin.Context) {
+func (h *Handler) ListUpstreams(c *gin.Context) {
 	limit, offset, enabled, err := parseListParams(c)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	ws, err := w.svc.LoadActorWorkspace(c.Request.Context(), user.ActorFromContext(c).ID)
+	ws, err := h.svc.LoadActorWorkspace(c.Request.Context(), user.ActorFromContext(c).ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -352,8 +236,8 @@ func (w *workspaceHandler) listUpstreams(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"items": page, "total": total})
 }
 
-func (w *workspaceHandler) getUpstream(c *gin.Context) {
-	ws, err := w.svc.LoadActorWorkspace(c.Request.Context(), user.ActorFromContext(c).ID)
+func (h *Handler) GetUpstream(c *gin.Context) {
+	ws, err := h.svc.LoadActorWorkspace(c.Request.Context(), user.ActorFromContext(c).ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -369,9 +253,9 @@ func (w *workspaceHandler) getUpstream(c *gin.Context) {
 	errx.Write(c, errx.NotFound("upstream_not_found", fmt.Sprintf("upstream %q not found", id)))
 }
 
-func (w *workspaceHandler) createUpstream(c *gin.Context) {
+func (h *Handler) CreateUpstream(c *gin.Context) {
 	var req upstream.UpsertRequest
-	if err := decodeJSON(c, &req); err != nil {
+	if err := changeops.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -381,12 +265,12 @@ func (w *workspaceHandler) createUpstream(c *gin.Context) {
 		return
 	}
 	req.ID = id
-	w.saveUpstream(c, id, req, true)
+	h.saveUpstream(c, id, req, true)
 }
 
-func (w *workspaceHandler) upsertUpstream(c *gin.Context) {
+func (h *Handler) UpsertUpstream(c *gin.Context) {
 	var req upstream.UpsertRequest
-	if err := decodeJSON(c, &req); err != nil {
+	if err := changeops.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -396,12 +280,12 @@ func (w *workspaceHandler) upsertUpstream(c *gin.Context) {
 		return
 	}
 	req.ID = id
-	w.saveUpstream(c, id, req, false)
+	h.saveUpstream(c, id, req, false)
 }
 
-func (w *workspaceHandler) saveUpstream(c *gin.Context, id string, req upstream.UpsertRequest, isCreate bool) {
+func (h *Handler) saveUpstream(c *gin.Context, id string, req upstream.UpsertRequest, isCreate bool) {
 	actor := user.ActorFromContext(c)
-	wsPrev, err := w.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
+	wsPrev, err := h.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -413,26 +297,24 @@ func (w *workspaceHandler) saveUpstream(c *gin.Context, id string, req upstream.
 			break
 		}
 	}
-	if sealedTLS, sealErr := w.svc.secrets.SealJSON(req.TLS, existingTLS, secretbox.TLSSecretKeys); sealErr != nil {
+	sealedTLS, sealErr := h.svc.secrets.SealJSON(req.TLS, existingTLS, secretbox.TLSSecretKeys)
+	if sealErr != nil {
 		errx.Write(c, errx.Internal("seal upstream tls", sealErr))
 		return
-	} else {
-		req.TLS = sealedTLS
 	}
-	action := "update"
-	code := http.StatusOK
+	req.TLS = sealedTLS
+	action, code := "update", http.StatusOK
 	if isCreate {
-		action = "create"
-		code = http.StatusCreated
+		action, code = "create", http.StatusCreated
 	}
-	cmt, err := w.svc.stageCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("%s upstream %s", action, id)), configops.ImportRequest{
+	cmt, err := h.svc.StageCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("%s upstream %s", action, id)), configops.ImportRequest{
 		Upstreams: []upstream.UpsertRequest{req},
 	})
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	ws, err := w.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
+	ws, err := h.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -448,10 +330,10 @@ func (w *workspaceHandler) saveUpstream(c *gin.Context, id string, req upstream.
 	c.JSON(code, req)
 }
 
-func (w *workspaceHandler) deleteUpstream(c *gin.Context) {
+func (h *Handler) DeleteUpstream(c *gin.Context) {
 	actor := user.ActorFromContext(c)
 	id := strings.TrimSpace(c.Param("id"))
-	ws, err := w.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
+	ws, err := h.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -467,7 +349,7 @@ func (w *workspaceHandler) deleteUpstream(c *gin.Context) {
 		errx.Write(c, errx.NotFound("upstream_not_found", fmt.Sprintf("upstream %q not found", id)))
 		return
 	}
-	cmt, err := w.svc.stageCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("delete upstream %s", id)), configops.ImportRequest{
+	cmt, err := h.svc.StageCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("delete upstream %s", id)), configops.ImportRequest{
 		Deletes: &configops.ResourceDeletes{Upstreams: []string{id}},
 	})
 	if err != nil {
@@ -478,15 +360,13 @@ func (w *workspaceHandler) deleteUpstream(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-// --- Routes ---
-
-func (w *workspaceHandler) listRoutes(c *gin.Context) {
+func (h *Handler) ListRoutes(c *gin.Context) {
 	limit, offset, enabled, err := parseListParams(c)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	ws, err := w.svc.LoadActorWorkspace(c.Request.Context(), user.ActorFromContext(c).ID)
+	ws, err := h.svc.LoadActorWorkspace(c.Request.Context(), user.ActorFromContext(c).ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -502,8 +382,8 @@ func (w *workspaceHandler) listRoutes(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"items": page, "total": total})
 }
 
-func (w *workspaceHandler) getRoute(c *gin.Context) {
-	ws, err := w.svc.LoadActorWorkspace(c.Request.Context(), user.ActorFromContext(c).ID)
+func (h *Handler) GetRoute(c *gin.Context) {
+	ws, err := h.svc.LoadActorWorkspace(c.Request.Context(), user.ActorFromContext(c).ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -519,9 +399,9 @@ func (w *workspaceHandler) getRoute(c *gin.Context) {
 	errx.Write(c, errx.NotFound("route_not_found", fmt.Sprintf("route %q not found", id)))
 }
 
-func (w *workspaceHandler) createRoute(c *gin.Context) {
+func (h *Handler) CreateRoute(c *gin.Context) {
 	var req route.UpsertRequest
-	if err := decodeJSON(c, &req); err != nil {
+	if err := changeops.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -531,12 +411,12 @@ func (w *workspaceHandler) createRoute(c *gin.Context) {
 		return
 	}
 	req.ID = id
-	w.saveRoute(c, id, req, true)
+	h.saveRoute(c, id, req, true)
 }
 
-func (w *workspaceHandler) upsertRoute(c *gin.Context) {
+func (h *Handler) UpsertRoute(c *gin.Context) {
 	var req route.UpsertRequest
-	if err := decodeJSON(c, &req); err != nil {
+	if err := changeops.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -546,25 +426,23 @@ func (w *workspaceHandler) upsertRoute(c *gin.Context) {
 		return
 	}
 	req.ID = id
-	w.saveRoute(c, id, req, false)
+	h.saveRoute(c, id, req, false)
 }
 
-func (w *workspaceHandler) saveRoute(c *gin.Context, id string, req route.UpsertRequest, isCreate bool) {
+func (h *Handler) saveRoute(c *gin.Context, id string, req route.UpsertRequest, isCreate bool) {
 	actor := user.ActorFromContext(c)
-	action := "update"
-	code := http.StatusOK
+	action, code := "update", http.StatusOK
 	if isCreate {
-		action = "create"
-		code = http.StatusCreated
+		action, code = "create", http.StatusCreated
 	}
-	cmt, err := w.svc.stageCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("%s route %s", action, id)), configops.ImportRequest{
+	cmt, err := h.svc.StageCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("%s route %s", action, id)), configops.ImportRequest{
 		Routes: []route.UpsertRequest{req},
 	})
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	ws, err := w.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
+	ws, err := h.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -580,10 +458,10 @@ func (w *workspaceHandler) saveRoute(c *gin.Context, id string, req route.Upsert
 	c.JSON(code, req)
 }
 
-func (w *workspaceHandler) deleteRoute(c *gin.Context) {
+func (h *Handler) DeleteRoute(c *gin.Context) {
 	actor := user.ActorFromContext(c)
 	id := strings.TrimSpace(c.Param("id"))
-	ws, err := w.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
+	ws, err := h.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -599,7 +477,7 @@ func (w *workspaceHandler) deleteRoute(c *gin.Context) {
 		errx.Write(c, errx.NotFound("route_not_found", fmt.Sprintf("route %q not found", id)))
 		return
 	}
-	cmt, err := w.svc.stageCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("delete route %s", id)), configops.ImportRequest{
+	cmt, err := h.svc.StageCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("delete route %s", id)), configops.ImportRequest{
 		Deletes: &configops.ResourceDeletes{Routes: []string{id}},
 	})
 	if err != nil {
@@ -610,8 +488,6 @@ func (w *workspaceHandler) deleteRoute(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-// --- Plugins ---
-
 func redactPlugin(it plugin.Plugin) plugin.Plugin {
 	if len(it.Config) > 0 {
 		it.Config = secretbox.RedactJSON(it.Config, secretbox.PluginSecretKeys(it.Kind))
@@ -619,13 +495,13 @@ func redactPlugin(it plugin.Plugin) plugin.Plugin {
 	return it
 }
 
-func (w *workspaceHandler) listPlugins(c *gin.Context) {
+func (h *Handler) ListPlugins(c *gin.Context) {
 	limit, offset, enabled, err := parseListParams(c)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	ws, err := w.svc.LoadActorWorkspace(c.Request.Context(), user.ActorFromContext(c).ID)
+	ws, err := h.svc.LoadActorWorkspace(c.Request.Context(), user.ActorFromContext(c).ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -641,8 +517,8 @@ func (w *workspaceHandler) listPlugins(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"items": page, "total": total})
 }
 
-func (w *workspaceHandler) getPlugin(c *gin.Context) {
-	ws, err := w.svc.LoadActorWorkspace(c.Request.Context(), user.ActorFromContext(c).ID)
+func (h *Handler) GetPlugin(c *gin.Context) {
+	ws, err := h.svc.LoadActorWorkspace(c.Request.Context(), user.ActorFromContext(c).ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -658,9 +534,9 @@ func (w *workspaceHandler) getPlugin(c *gin.Context) {
 	errx.Write(c, errx.NotFound("plugin_not_found", fmt.Sprintf("plugin %q not found", id)))
 }
 
-func (w *workspaceHandler) createPlugin(c *gin.Context) {
+func (h *Handler) CreatePlugin(c *gin.Context) {
 	var req plugin.UpsertRequest
-	if err := decodeJSON(c, &req); err != nil {
+	if err := changeops.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -670,12 +546,12 @@ func (w *workspaceHandler) createPlugin(c *gin.Context) {
 		return
 	}
 	req.ID = id
-	w.savePlugin(c, id, req, true)
+	h.savePlugin(c, id, req, true)
 }
 
-func (w *workspaceHandler) upsertPlugin(c *gin.Context) {
+func (h *Handler) UpsertPlugin(c *gin.Context) {
 	var req plugin.UpsertRequest
-	if err := decodeJSON(c, &req); err != nil {
+	if err := changeops.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -685,12 +561,12 @@ func (w *workspaceHandler) upsertPlugin(c *gin.Context) {
 		return
 	}
 	req.ID = id
-	w.savePlugin(c, id, req, false)
+	h.savePlugin(c, id, req, false)
 }
 
-func (w *workspaceHandler) savePlugin(c *gin.Context, id string, req plugin.UpsertRequest, isCreate bool) {
+func (h *Handler) savePlugin(c *gin.Context, id string, req plugin.UpsertRequest, isCreate bool) {
 	actor := user.ActorFromContext(c)
-	wsPrev, err := w.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
+	wsPrev, err := h.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -702,26 +578,24 @@ func (w *workspaceHandler) savePlugin(c *gin.Context, id string, req plugin.Upse
 			break
 		}
 	}
-	if sealedCfg, sealErr := w.svc.secrets.SealJSON(req.Config, existingCfg, secretbox.PluginSecretKeys(req.Kind)); sealErr != nil {
+	sealedCfg, sealErr := h.svc.secrets.SealJSON(req.Config, existingCfg, secretbox.PluginSecretKeys(req.Kind))
+	if sealErr != nil {
 		errx.Write(c, errx.Internal("seal plugin config", sealErr))
 		return
-	} else {
-		req.Config = sealedCfg
 	}
-	action := "update"
-	code := http.StatusOK
+	req.Config = sealedCfg
+	action, code := "update", http.StatusOK
 	if isCreate {
-		action = "create"
-		code = http.StatusCreated
+		action, code = "create", http.StatusCreated
 	}
-	cmt, err := w.svc.stageCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("%s plugin %s", action, id)), configops.ImportRequest{
+	cmt, err := h.svc.StageCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("%s plugin %s", action, id)), configops.ImportRequest{
 		Plugins: []plugin.UpsertRequest{req},
 	})
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	ws, err := w.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
+	ws, err := h.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -737,10 +611,10 @@ func (w *workspaceHandler) savePlugin(c *gin.Context, id string, req plugin.Upse
 	c.JSON(code, req)
 }
 
-func (w *workspaceHandler) deletePlugin(c *gin.Context) {
+func (h *Handler) DeletePlugin(c *gin.Context) {
 	actor := user.ActorFromContext(c)
 	id := strings.TrimSpace(c.Param("id"))
-	ws, err := w.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
+	ws, err := h.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -756,7 +630,7 @@ func (w *workspaceHandler) deletePlugin(c *gin.Context) {
 		errx.Write(c, errx.NotFound("plugin_not_found", fmt.Sprintf("plugin %q not found", id)))
 		return
 	}
-	cmt, err := w.svc.stageCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("delete plugin %s", id)), configops.ImportRequest{
+	cmt, err := h.svc.StageCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("delete plugin %s", id)), configops.ImportRequest{
 		Deletes: &configops.ResourceDeletes{Plugins: []string{id}},
 	})
 	if err != nil {
@@ -767,15 +641,13 @@ func (w *workspaceHandler) deletePlugin(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-// --- TLS ---
-
-func (w *workspaceHandler) listTLS(c *gin.Context) {
+func (h *Handler) ListTLS(c *gin.Context) {
 	limit, offset, enabled, err := parseListParams(c)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	ws, err := w.svc.LoadActorWorkspace(c.Request.Context(), user.ActorFromContext(c).ID)
+	ws, err := h.svc.LoadActorWorkspace(c.Request.Context(), user.ActorFromContext(c).ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -791,8 +663,8 @@ func (w *workspaceHandler) listTLS(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"items": page, "total": total})
 }
 
-func (w *workspaceHandler) getTLS(c *gin.Context) {
-	ws, err := w.svc.LoadActorWorkspace(c.Request.Context(), user.ActorFromContext(c).ID)
+func (h *Handler) GetTLS(c *gin.Context) {
+	ws, err := h.svc.LoadActorWorkspace(c.Request.Context(), user.ActorFromContext(c).ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -808,9 +680,9 @@ func (w *workspaceHandler) getTLS(c *gin.Context) {
 	errx.Write(c, errx.NotFound("tls_not_found", fmt.Sprintf("tls profile %q not found", id)))
 }
 
-func (w *workspaceHandler) createTLS(c *gin.Context) {
+func (h *Handler) CreateTLS(c *gin.Context) {
 	var req tlspkg.UpsertRequest
-	if err := decodeJSON(c, &req); err != nil {
+	if err := changeops.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -820,12 +692,12 @@ func (w *workspaceHandler) createTLS(c *gin.Context) {
 		return
 	}
 	req.ID = id
-	w.saveTLS(c, id, req, true)
+	h.saveTLS(c, id, req, true)
 }
 
-func (w *workspaceHandler) upsertTLS(c *gin.Context) {
+func (h *Handler) UpsertTLS(c *gin.Context) {
 	var req tlspkg.UpsertRequest
-	if err := decodeJSON(c, &req); err != nil {
+	if err := changeops.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -835,12 +707,12 @@ func (w *workspaceHandler) upsertTLS(c *gin.Context) {
 		return
 	}
 	req.ID = id
-	w.saveTLS(c, id, req, false)
+	h.saveTLS(c, id, req, false)
 }
 
-func (w *workspaceHandler) saveTLS(c *gin.Context, id string, req tlspkg.UpsertRequest, isCreate bool) {
+func (h *Handler) saveTLS(c *gin.Context, id string, req tlspkg.UpsertRequest, isCreate bool) {
 	actor := user.ActorFromContext(c)
-	wsPrev, err := w.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
+	wsPrev, err := h.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -852,26 +724,24 @@ func (w *workspaceHandler) saveTLS(c *gin.Context, id string, req tlspkg.UpsertR
 			break
 		}
 	}
-	if sealedKey, sealErr := w.svc.secrets.SealString(req.KeyPEM, existingKey); sealErr != nil {
+	sealedKey, sealErr := h.svc.secrets.SealString(req.KeyPEM, existingKey)
+	if sealErr != nil {
 		errx.Write(c, errx.Internal("seal tls key", sealErr))
 		return
-	} else {
-		req.KeyPEM = sealedKey
 	}
-	action := "update"
-	code := http.StatusOK
+	req.KeyPEM = sealedKey
+	action, code := "update", http.StatusOK
 	if isCreate {
-		action = "create"
-		code = http.StatusCreated
+		action, code = "create", http.StatusCreated
 	}
-	cmt, err := w.svc.stageCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("%s tls %s", action, id)), configops.ImportRequest{
+	cmt, err := h.svc.StageCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("%s tls %s", action, id)), configops.ImportRequest{
 		TLS: []tlspkg.UpsertRequest{req},
 	})
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	ws, err := w.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
+	ws, err := h.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -887,10 +757,10 @@ func (w *workspaceHandler) saveTLS(c *gin.Context, id string, req tlspkg.UpsertR
 	c.JSON(code, req)
 }
 
-func (w *workspaceHandler) deleteTLS(c *gin.Context) {
+func (h *Handler) DeleteTLS(c *gin.Context) {
 	actor := user.ActorFromContext(c)
 	id := strings.TrimSpace(c.Param("id"))
-	ws, err := w.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
+	ws, err := h.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -906,7 +776,7 @@ func (w *workspaceHandler) deleteTLS(c *gin.Context) {
 		errx.Write(c, errx.NotFound("tls_not_found", fmt.Sprintf("tls profile %q not found", id)))
 		return
 	}
-	cmt, err := w.svc.stageCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("delete tls %s", id)), configops.ImportRequest{
+	cmt, err := h.svc.StageCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("delete tls %s", id)), configops.ImportRequest{
 		Deletes: &configops.ResourceDeletes{TLS: []string{id}},
 	})
 	if err != nil {
@@ -916,8 +786,6 @@ func (w *workspaceHandler) deleteTLS(c *gin.Context) {
 	c.Header("X-Velda-Commit-ID", cmt.ID)
 	c.Status(http.StatusNoContent)
 }
-
-// --- ETPs ---
 
 func redactETP(it etp.ETP) etp.ETP {
 	if len(it.TLS) > 0 {
@@ -929,13 +797,13 @@ func redactETP(it etp.ETP) etp.ETP {
 	return it
 }
 
-func (w *workspaceHandler) listETPs(c *gin.Context) {
+func (h *Handler) ListETPs(c *gin.Context) {
 	limit, offset, enabled, err := parseListParams(c)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	ws, err := w.svc.LoadActorWorkspace(c.Request.Context(), user.ActorFromContext(c).ID)
+	ws, err := h.svc.LoadActorWorkspace(c.Request.Context(), user.ActorFromContext(c).ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -951,8 +819,8 @@ func (w *workspaceHandler) listETPs(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"items": page, "total": total})
 }
 
-func (w *workspaceHandler) getETP(c *gin.Context) {
-	ws, err := w.svc.LoadActorWorkspace(c.Request.Context(), user.ActorFromContext(c).ID)
+func (h *Handler) GetETP(c *gin.Context) {
+	ws, err := h.svc.LoadActorWorkspace(c.Request.Context(), user.ActorFromContext(c).ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -968,9 +836,9 @@ func (w *workspaceHandler) getETP(c *gin.Context) {
 	errx.Write(c, errx.NotFound("etp_not_found", fmt.Sprintf("etp %q not found", id)))
 }
 
-func (w *workspaceHandler) createETP(c *gin.Context) {
+func (h *Handler) CreateETP(c *gin.Context) {
 	var req etp.UpsertRequest
-	if err := decodeJSON(c, &req); err != nil {
+	if err := changeops.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -980,12 +848,12 @@ func (w *workspaceHandler) createETP(c *gin.Context) {
 		return
 	}
 	req.ID = id
-	w.saveETP(c, id, req, true)
+	h.saveETP(c, id, req, true)
 }
 
-func (w *workspaceHandler) upsertETP(c *gin.Context) {
+func (h *Handler) UpsertETP(c *gin.Context) {
 	var req etp.UpsertRequest
-	if err := decodeJSON(c, &req); err != nil {
+	if err := changeops.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -995,12 +863,12 @@ func (w *workspaceHandler) upsertETP(c *gin.Context) {
 		return
 	}
 	req.ID = id
-	w.saveETP(c, id, req, false)
+	h.saveETP(c, id, req, false)
 }
 
-func (w *workspaceHandler) saveETP(c *gin.Context, id string, req etp.UpsertRequest, isCreate bool) {
+func (h *Handler) saveETP(c *gin.Context, id string, req etp.UpsertRequest, isCreate bool) {
 	actor := user.ActorFromContext(c)
-	wsPrev, err := w.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
+	wsPrev, err := h.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -1013,32 +881,30 @@ func (w *workspaceHandler) saveETP(c *gin.Context, id string, req etp.UpsertRequ
 			break
 		}
 	}
-	if sealedTLS, sealErr := w.svc.secrets.SealJSON(req.TLS, existingTLS, secretbox.TLSSecretKeys); sealErr != nil {
+	sealedTLS, sealErr := h.svc.secrets.SealJSON(req.TLS, existingTLS, secretbox.TLSSecretKeys)
+	if sealErr != nil {
 		errx.Write(c, errx.Internal("seal etp tls", sealErr))
 		return
-	} else {
-		req.TLS = sealedTLS
 	}
-	if sealedSettings, sealErr := w.svc.secrets.SealJSON(req.Settings, existingSettings, secretbox.ETPSecretKeys); sealErr != nil {
+	req.TLS = sealedTLS
+	sealedSettings, sealErr := h.svc.secrets.SealJSON(req.Settings, existingSettings, secretbox.ETPSecretKeys)
+	if sealErr != nil {
 		errx.Write(c, errx.Internal("seal etp settings", sealErr))
 		return
-	} else {
-		req.Settings = sealedSettings
 	}
-	action := "update"
-	code := http.StatusOK
+	req.Settings = sealedSettings
+	action, code := "update", http.StatusOK
 	if isCreate {
-		action = "create"
-		code = http.StatusCreated
+		action, code = "create", http.StatusCreated
 	}
-	cmt, err := w.svc.stageCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("%s etp %s", action, id)), configops.ImportRequest{
+	cmt, err := h.svc.StageCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("%s etp %s", action, id)), configops.ImportRequest{
 		ETPs: []etp.UpsertRequest{req},
 	})
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	ws, err := w.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
+	ws, err := h.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -1054,10 +920,10 @@ func (w *workspaceHandler) saveETP(c *gin.Context, id string, req etp.UpsertRequ
 	c.JSON(code, req)
 }
 
-func (w *workspaceHandler) deleteETP(c *gin.Context) {
+func (h *Handler) DeleteETP(c *gin.Context) {
 	actor := user.ActorFromContext(c)
 	id := strings.TrimSpace(c.Param("id"))
-	ws, err := w.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
+	ws, err := h.svc.LoadActorWorkspace(c.Request.Context(), actor.ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -1073,7 +939,7 @@ func (w *workspaceHandler) deleteETP(c *gin.Context) {
 		errx.Write(c, errx.NotFound("etp_not_found", fmt.Sprintf("etp %q not found", id)))
 		return
 	}
-	cmt, err := w.svc.stageCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("delete etp %s", id)), configops.ImportRequest{
+	cmt, err := h.svc.StageCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("delete etp %s", id)), configops.ImportRequest{
 		Deletes: &configops.ResourceDeletes{ETPs: []string{id}},
 	})
 	if err != nil {

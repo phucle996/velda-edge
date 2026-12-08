@@ -17,12 +17,12 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/upstream"
 )
 
-type commitPayloadPart struct {
+type CommitPayloadPart struct {
 	Mode    string
 	Payload json.RawMessage
 }
 
-func mergeCommitPayloads(parts []commitPayloadPart) configops.ImportRequest {
+func MergeCommitPayloads(parts []CommitPayloadPart) configops.ImportRequest {
 	mode := "merge"
 	lsns := map[string]listener.UpsertRequest{}
 	ups := map[string]upstream.UpsertRequest{}
@@ -173,7 +173,7 @@ func mergeCommitPayloads(parts []commitPayloadPart) configops.ImportRequest {
 	return out
 }
 
-func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.ImportRequest, secrets *secretbox.Box) (syncbranch.WorkingDraft, error) {
+func ApplyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.ImportRequest, secrets *secretbox.Box) (syncbranch.WorkingDraft, error) {
 	replace := strings.EqualFold(strings.TrimSpace(req.Mode), "replace")
 	now := time.Now().UTC()
 
