@@ -132,7 +132,17 @@ func main() {
 	adminRouter := gin.New()
 	adminRouter.Use(gin.Recovery(), middleware.AccessLog("admin", recordAudit))
 	adminRouter.GET("/healthz", func(c *gin.Context) {
-		c.Status(http.StatusNoContent)
+		if ctx.Err() != nil {
+			c.Status(http.StatusServiceUnavailable)
+			return
+		}
+		pingCtx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+		defer cancel()
+		if err := store.Ping(pingCtx); err != nil {
+			c.Status(http.StatusServiceUnavailable)
+			return
+		}
+		c.Status(http.StatusOK)
 	})
 	adminRouter.GET("/metrics", func(c *gin.Context) {
 		c.Data(http.StatusOK, "text/plain; version=0.0.4; charset=utf-8", []byte(syncSvc.RenderMetrics(c.Request.Context())))

@@ -153,6 +153,19 @@ func (s *Store) Close() {
 	}
 }
 
+func (s *Store) Ping(ctx context.Context) error {
+	if s == nil {
+		return errors.New("store not initialized")
+	}
+	if s.Pool != nil {
+		return s.Pool.Ping(ctx)
+	}
+	if s.SQL == nil {
+		return errors.New("database not initialized")
+	}
+	return s.SQL.PingContext(ctx)
+}
+
 func (s *Store) IsPostgres() bool {
 	return s != nil && s.Dialect == DialectPostgres
 }

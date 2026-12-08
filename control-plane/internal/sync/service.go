@@ -71,6 +71,16 @@ func (s *Service) SetSecrets(box *secretbox.Box) {
 	s.secrets = box
 }
 
+func (s *Service) Healthy(ctx context.Context) bool {
+	if s == nil {
+		return false
+	}
+	if s.store != nil {
+		return s.store.Ping(ctx) == nil
+	}
+	return s.cached.Load() != nil
+}
+
 func (s *Service) decryptDraft(draft WorkingDraft) (WorkingDraft, error) {
 	if s.secrets == nil {
 		return draft, nil
