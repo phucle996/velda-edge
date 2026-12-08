@@ -36,7 +36,6 @@ func setupAccountTest(t *testing.T) *gin.Engine {
 	authRepo := auth.NewRepository(store)
 	authSvc := auth.NewService(authRepo, auth.Options{
 		SessionTTL:            time.Hour,
-		AdminToken:            "static-admin",
 		Secrets:               secretbox.New("test-secret-key-32-bytes-minimum"),
 		DisableLoginRateLimit: true,
 	})
@@ -190,7 +189,25 @@ func TestProfileAvatarSessionsAnd2FA(t *testing.T) {
 
 func TestOIDCStrictExplicitLinkAndLogin(t *testing.T) {
 	r := setupAccountTest(t)
-	adminHdr := map[string]string{"Authorization": "Bearer static-admin"}
+	wLoginAdmin := doJSON(r, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"username": "admin",
+		"password": "admin-pass-123",
+	}, nil, nil)
+	if wLoginAdmin.Code != http.StatusOK {
+		t.Fatalf("admin login: %d %s", wLoginAdmin.Code, wLoginAdmin.Body.String())
+	}
+	wTok := doJSON(r, http.MethodPost, "/api/v1/auth/tokens", map[string]string{
+		"name": "test-admin",
+		"role": "admin",
+	}, nil, wLoginAdmin.Result().Cookies())
+	if wTok.Code != http.StatusCreated {
+		t.Fatalf("create admin token: %d %s", wTok.Code, wTok.Body.String())
+	}
+	var tokResp struct {
+		Plain string `json:"plain"`
+	}
+	_ = json.Unmarshal(wTok.Body.Bytes(), &tokResp)
+	adminHdr := map[string]string{"Authorization": "Bearer " + tokResp.Plain}
 
 	var idp *httptest.Server
 	idp = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

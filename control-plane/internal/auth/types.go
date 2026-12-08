@@ -40,7 +40,7 @@ type Actor struct {
 }
 
 func (a Actor) HasPermission(perm string) bool {
-	if a.Role == "admin" || a.AuthType == "admin_token" {
+	if a.Role == "admin" {
 		return true
 	}
 	return permissionsSatisfy(a.Permissions, perm)
@@ -166,7 +166,6 @@ type APIToken struct {
 type Options struct {
 	SessionTTL            time.Duration
 	CookieSecure          bool
-	AdminToken            string
 	SyncToken             string
 	Secrets               *secretbox.Box
 	DisableLoginRateLimit bool

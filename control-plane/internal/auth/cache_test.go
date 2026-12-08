@@ -31,7 +31,6 @@ func setupAuthTest(t *testing.T) (*gin.Engine, *gin.Engine, *audit.Repository) {
 	authRepo := auth.NewRepository(store)
 	authSvc := auth.NewService(authRepo, auth.Options{
 		SessionTTL:            time.Hour,
-		AdminToken:            "static-admin",
 		SyncToken:             "static-sync",
 		DisableLoginRateLimit: true,
 	})
@@ -130,9 +129,32 @@ func TestSessionCacheAndLogout(t *testing.T) {
 	}
 }
 
+func mintAdminTokenHeader(t *testing.T, adminR *gin.Engine) map[string]string {
+	t.Helper()
+	wLogin := doJSON(adminR, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"username": "admin",
+		"password": "admin-pass-123",
+	}, nil, nil)
+	if wLogin.Code != http.StatusOK {
+		t.Fatalf("admin login: %d %s", wLogin.Code, wLogin.Body.String())
+	}
+	wTok := doJSON(adminR, http.MethodPost, "/api/v1/auth/tokens", map[string]string{
+		"name": "test-admin",
+		"role": "admin",
+	}, nil, wLogin.Result().Cookies())
+	if wTok.Code != http.StatusCreated {
+		t.Fatalf("create admin api token: %d %s", wTok.Code, wTok.Body.String())
+	}
+	var resp struct {
+		Plain string `json:"plain"`
+	}
+	_ = json.Unmarshal(wTok.Body.Bytes(), &resp)
+	return map[string]string{"Authorization": "Bearer " + resp.Plain}
+}
+
 func TestDisableUserEvictsCachedSession(t *testing.T) {
 	adminR, _, _ := setupAuthTest(t)
-	adminHdr := map[string]string{"Authorization": "Bearer static-admin"}
+	adminHdr := mintAdminTokenHeader(t, adminR)
 
 	wCreate := doJSON(adminR, http.MethodPost, "/api/v1/users", map[string]any{
 		"username": "alice",
@@ -169,7 +191,7 @@ func TestDisableUserEvictsCachedSession(t *testing.T) {
 
 func TestRevokeAPITokenEvictsCache(t *testing.T) {
 	adminR, syncR, _ := setupAuthTest(t)
-	adminHdr := map[string]string{"Authorization": "Bearer static-admin"}
+	adminHdr := mintAdminTokenHeader(t, adminR)
 
 	if w := doJSON(adminR, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
 		"name": "bad-role-tok",
@@ -217,7 +239,7 @@ func TestRevokeAPITokenEvictsCache(t *testing.T) {
 
 func TestProtectedAdminAccount(t *testing.T) {
 	adminR, _, _ := setupAuthTest(t)
-	adminHdr := map[string]string{"Authorization": "Bearer static-admin"}
+	adminHdr := mintAdminTokenHeader(t, adminR)
 
 	wList := doJSON(adminR, http.MethodGet, "/api/v1/users", nil, adminHdr, nil)
 	if wList.Code != http.StatusOK {

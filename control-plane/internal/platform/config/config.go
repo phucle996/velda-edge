@@ -17,8 +17,6 @@ type Config struct {
 	DatabaseURL       string
 	SQLitePath        string
 	GinMode           string
-	AdminToken        string
-	AdminTokenFile    string
 	SyncToken         string
 	SyncTokenFile     string
 	BootstrapUser     string
@@ -76,8 +74,6 @@ func Load() Config {
 		DatabaseURL:        dbURL,
 		SQLitePath:         sqlitePath,
 		GinMode:            ginMode,
-		AdminToken:         strings.TrimSpace(os.Getenv("VELDA_CP_ADMIN_TOKEN")),
-		AdminTokenFile:     strings.TrimSpace(os.Getenv("VELDA_CP_ADMIN_TOKEN_FILE")),
 		SyncToken:          strings.TrimSpace(os.Getenv("VELDA_CP_SYNC_TOKEN")),
 		SyncTokenFile:      strings.TrimSpace(os.Getenv("VELDA_CP_SYNC_TOKEN_FILE")),
 		BootstrapUser:      strings.TrimSpace(os.Getenv("VELDA_CP_ADMIN_USER")),

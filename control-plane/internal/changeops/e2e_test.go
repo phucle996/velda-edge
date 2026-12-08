@@ -41,7 +41,6 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	authRepo := auth.NewRepository(store)
 	authSvc := auth.NewService(authRepo, auth.Options{
 		SessionTTL:            time.Hour,
-		AdminToken:            "admin-secret",
 		SyncToken:             "sync-secret",
 		DisableLoginRateLimit: true,
 	})
@@ -103,6 +102,30 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	syncR.Use(middleware.AccessLog("sync", nil))
 	syncbranch.RegisterSyncRoutes(syncR, syncSvc, mw.Sync)
 
+	loginBody, _ := json.Marshal(map[string]string{"username": "admin", "password": "supersecret123"})
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(loginBody))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginW := httptest.NewRecorder()
+	adminR.ServeHTTP(loginW, loginReq)
+	if loginW.Code != http.StatusOK {
+		t.Fatalf("admin login: %d %s", loginW.Code, loginW.Body.String())
+	}
+	tokBody, _ := json.Marshal(map[string]string{"name": "e2e-admin", "role": "admin"})
+	tokReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/tokens", bytes.NewReader(tokBody))
+	tokReq.Header.Set("Content-Type", "application/json")
+	for _, c := range loginW.Result().Cookies() {
+		tokReq.AddCookie(c)
+	}
+	tokW := httptest.NewRecorder()
+	adminR.ServeHTTP(tokW, tokReq)
+	if tokW.Code != http.StatusCreated {
+		t.Fatalf("create e2e admin api token: %d %s", tokW.Code, tokW.Body.String())
+	}
+	var tokResp struct {
+		Plain string `json:"plain"`
+	}
+	_ = json.Unmarshal(tokW.Body.Bytes(), &tokResp)
+
 	doAdmin := func(method, path string, body any) *httptest.ResponseRecorder {
 		var rdr *bytes.Reader
 		if body != nil {
@@ -112,7 +135,7 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 			rdr = bytes.NewReader(nil)
 		}
 		req := httptest.NewRequest(method, path, rdr)
-		req.Header.Set("Authorization", "Bearer admin-secret")
+		req.Header.Set("Authorization", "Bearer "+tokResp.Plain)
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}

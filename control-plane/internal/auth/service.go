@@ -132,37 +132,26 @@ func (s *Service) Bootstrap(ctx context.Context, defaultUser, defaultPassword st
 
 func (s *Service) AuthenticateAdmin(c *gin.Context) (*Actor, error) {
 	now := time.Now()
-	if tok := extractBearerToken(c); tok != "" {
-		if s.opts.AdminToken != "" && constantTimeEquals(tok, s.opts.AdminToken) {
+	if tok := extractBearerToken(c); tok != "" && s.repo != nil {
+		hash := hashSessionToken(tok)
+		if cached, ok := s.cache.getToken(hash, now); ok {
 			return &Actor{
-				ID:          "admin-token",
-				Username:    "admin-token",
-				Role:        "admin",
-				Permissions: []string{"*"},
-				AuthType:    "admin_token",
+				ID:          cached.id,
+				Username:    "token:" + cached.name,
+				Role:        cached.role,
+				Permissions: cached.permissions,
+				AuthType:    "api_token",
 			}, nil
 		}
-		if s.repo != nil {
-			hash := hashSessionToken(tok)
-			if cached, ok := s.cache.getToken(hash, now); ok {
-				return &Actor{
-					ID:          cached.id,
-					Username:    "token:" + cached.name,
-					Role:        cached.role,
-					Permissions: cached.permissions,
-					AuthType:    "api_token",
-				}, nil
-			}
-			if apiTok, err := s.repo.FindValidAPIToken(c.Request.Context(), hash); err == nil && apiTok != nil {
-				s.cache.putToken(hash, apiTok, now)
-				return &Actor{
-					ID:          apiTok.ID,
-					Username:    "token:" + apiTok.Name,
-					Role:        apiTok.Role,
-					Permissions: apiTok.Permissions,
-					AuthType:    "api_token",
-				}, nil
-			}
+		if apiTok, err := s.repo.FindValidAPIToken(c.Request.Context(), hash); err == nil && apiTok != nil {
+			s.cache.putToken(hash, apiTok, now)
+			return &Actor{
+				ID:          apiTok.ID,
+				Username:    "token:" + apiTok.Name,
+				Role:        apiTok.Role,
+				Permissions: apiTok.Permissions,
+				AuthType:    "api_token",
+			}, nil
 		}
 	}
 

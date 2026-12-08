@@ -38,10 +38,6 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	adminToken, err := auth.LoadStaticToken(cfg.AdminToken, cfg.AdminTokenFile)
-	if err != nil {
-		log.Fatalf("[ControlPlane] failed loading admin token: %v", err)
-	}
 	syncToken, err := auth.LoadStaticToken(cfg.SyncToken, cfg.SyncTokenFile)
 	if err != nil {
 		log.Fatalf("[ControlPlane] failed loading sync token: %v", err)
@@ -72,7 +68,6 @@ func main() {
 	authRepo := auth.NewRepository(store)
 	authSvc := auth.NewService(authRepo, auth.Options{
 		CookieSecure: cfg.CookieSecure,
-		AdminToken:   adminToken,
 		SyncToken:    syncToken,
 		Secrets:      secrets,
 	})

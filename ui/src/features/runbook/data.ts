@@ -35,7 +35,6 @@ export const ENV_VARS_CP: EnvVarDoc[] = [
   { name: 'VELDA_CP_SYNC_TLS_CERT_FILE', defaultVal: '(plain HTTP)', description: 'PEM certificate chain for Sync port HTTPS.' },
   { name: 'VELDA_CP_SYNC_TLS_KEY_FILE', defaultVal: '(plain HTTP)', description: 'PEM private key matching VELDA_CP_SYNC_TLS_CERT_FILE.' },
   { name: 'VELDA_CP_SYNC_TLS_CLIENT_CA_FILE', defaultVal: '(none)', description: 'Client CA PEM on Sync port — enables mandatory mTLS authentication for velda-sync.' },
-  { name: 'VELDA_CP_ADMIN_TOKEN / _FILE', defaultVal: '(none)', description: 'Static admin Bearer token (or path to secret file) for CI/CD automation.' },
   { name: 'VELDA_CP_SYNC_TOKEN / _FILE', defaultVal: '(none)', description: 'Static sync Bearer token (or path to secret file) required by velda-sync polls.' },
   { name: 'VELDA_CP_ADMIN_USER', defaultVal: 'admin', description: 'Initial bootstrap super-admin username (only used when users table is empty).' },
   { name: 'VELDA_CP_ADMIN_PASSWORD', defaultVal: 'velda-admin', description: 'Initial bootstrap password. If omitted, forces password change on first login.' },
@@ -171,7 +170,7 @@ export const INCIDENT_PLAYBOOKS: PlaybookItem[] = [
       'Rollback atomically publishes a new monotonic revision with the previous snapshot AND restores the Working Draft tables so draft matches live.',
       'All velda-sync nodes detect the new X-Velda-Config-Hash on the next poll (≤ poll_interval_ms) and hot-reload velda-edge with zero dropped connections.',
     ],
-    command: 'curl -sf -X POST -H "Authorization: Bearer $ADMIN_TOKEN" https://cp.internal:8080/api/v1/releases/42/rollback',
+    command: 'curl -sf -X POST -H "Authorization: Bearer $API_TOKEN" https://cp.internal:8080/api/v1/releases/42/rollback',
   },
   {
     id: 'cp-offline',
@@ -210,7 +209,7 @@ export const INCIDENT_PLAYBOOKS: PlaybookItem[] = [
       'Click "Rebase on rev #N" to recompute the diff against the latest active release.',
       'Review the updated Spec Diff, approve if required, and click Merge & Publish Release.',
     ],
-    command: 'curl -sf -X POST -H "Authorization: Bearer $ADMIN_TOKEN" https://cp.internal:8080/api/v1/changes/prs/$PR_ID/rebase',
+    command: 'curl -sf -X POST -H "Authorization: Bearer $API_TOKEN" https://cp.internal:8080/api/v1/changes/prs/$PR_ID/rebase',
   },
   {
     id: 'tls-expiry',

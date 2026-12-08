@@ -900,19 +900,21 @@ export function RunbookPage() {
                 </div>
               </div>
               <CodeBlock
-                title="CLI Example — Validate, Open PR, Approve, Merge & Rollback"
-                code={`# 1. Validate Working Draft without publishing
-curl -sf -X POST -H "Authorization: Bearer $ADMIN_TOKEN" https://cp.internal:8080/api/v1/sync/validate
+                title="CLI Example — Validate, Open PR, Approve, Merge & Rollback (API Token from /access)"
+                code={`# $API_TOKEN = RBAC-scoped API Token created under Users & Access (/access) with operator/admin role
+
+# 1. Validate Working Draft without publishing
+curl -sf -X POST -H "Authorization: Bearer $API_TOKEN" https://cp.internal:8080/api/v1/sync/validate
 
 # 2. Open, approve, and merge a Draft PR
-PR_ID=$(curl -sf -X POST -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \\
+PR_ID=$(curl -sf -X POST -H "Authorization: Bearer $API_TOKEN" -H "Content-Type: application/json" \\
   -d '{"title":"Enable rate-limit on /api","kind":"draft_release"}' \\
   https://cp.internal:8080/api/v1/changes/prs | jq -r .id)
-curl -sf -X POST -H "Authorization: Bearer $ADMIN_TOKEN" -d '{"comment":"LGTM"}' https://cp.internal:8080/api/v1/changes/prs/$PR_ID/approve
-curl -sf -X POST -H "Authorization: Bearer $ADMIN_TOKEN" https://cp.internal:8080/api/v1/changes/prs/$PR_ID/merge
+curl -sf -X POST -H "Authorization: Bearer $API_TOKEN" -d '{"comment":"LGTM"}' https://cp.internal:8080/api/v1/changes/prs/$PR_ID/approve
+curl -sf -X POST -H "Authorization: Bearer $API_TOKEN" https://cp.internal:8080/api/v1/changes/prs/$PR_ID/merge
 
 # 3. Instant atomic rollback to revision #42
-curl -sf -X POST -H "Authorization: Bearer $ADMIN_TOKEN" https://cp.internal:8080/api/v1/releases/42/rollback`}
+curl -sf -X POST -H "Authorization: Bearer $API_TOKEN" https://cp.internal:8080/api/v1/releases/42/rollback`}
               />
             </div>
           </Panel>
@@ -943,8 +945,8 @@ VELDA_CP_SECRET_KEY_PREV="<OLD_32B_KEY>"
 # Step 2: Rolling-restart velda-cp (reads decrypt seamlessly via fallback)
 sudo systemctl restart velda-cp
 
-# Step 3: Re-encrypt all stored secrets under the new primary key atomically
-curl -sf -X POST -H "Authorization: Bearer $ADMIN_TOKEN" https://cp.internal:8080/api/v1/config/rekey
+# Step 3: Re-encrypt all stored secrets under the new primary key atomically (requires admin API Token from /access)
+curl -sf -X POST -H "Authorization: Bearer $API_TOKEN" https://cp.internal:8080/api/v1/config/rekey
 
 # Step 4: Remove VELDA_CP_SECRET_KEY_PREV and restart velda-cp`}
               />
@@ -976,19 +978,19 @@ curl -sf -X POST -H "Authorization: Bearer $ADMIN_TOKEN" https://cp.internal:808
               </p>
               <CodeBlock
                 title="Example — Selective Export, Dry-Run Check & DR Restore"
-                code={`# Export all 6 gateway domains + active release
-curl -sf -H "Authorization: Bearer $ADMIN_TOKEN" \\
+                code={`# Export all 6 gateway domains + active release (using RBAC API Token from /access)
+curl -sf -H "Authorization: Bearer $API_TOKEN" \\
   "https://cp.internal:8080/api/v1/config/export?include=listeners,upstreams,routes,plugins,etp,tls,active_release" \\
   -o velda-backup.json
 
 # Dry-run validate before mutating Working Draft (0 DB writes)
 jq '. + {mode: "merge"}' velda-backup.json | \\
-  curl -sf -X POST -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \\
+  curl -sf -X POST -H "Authorization: Bearer $API_TOKEN" -H "Content-Type: application/json" \\
   --data-binary @- "https://cp.internal:8080/api/v1/config/import?dry_run=true"
 
 # Apply to Working Draft (merge = upsert by ID, replace = wipe draft and load bundle)
 jq '. + {mode: "replace"}' velda-backup.json | \\
-  curl -sf -X POST -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \\
+  curl -sf -X POST -H "Authorization: Bearer $API_TOKEN" -H "Content-Type: application/json" \\
   --data-binary @- "https://cp.internal:8080/api/v1/config/import"`}
               />
             </div>

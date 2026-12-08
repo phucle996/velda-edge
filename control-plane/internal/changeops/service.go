@@ -804,7 +804,7 @@ func (s *Service) ReviewPR(ctx context.Context, id string, actor auth.Actor, app
 	if pr.Status != "open" {
 		return nil, errx.Conflict("pr_not_open", fmt.Sprintf("change request is already %q", pr.Status), nil)
 	}
-	if approve && pr.AuthorID == actor.ID && actor.Role != "admin" && actor.AuthType != "admin_token" {
+	if approve && pr.AuthorID == actor.ID && actor.Role != "admin" {
 		return nil, errx.Forbidden("self_approval_forbidden", "non-admin authors cannot approve their own change request")
 	}
 
