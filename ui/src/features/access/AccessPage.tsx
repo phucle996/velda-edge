@@ -1221,85 +1221,52 @@ export function AccessPage() {
         </div>
 
         <div className="space-y-3 pt-1">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div className="text-xs font-semibold text-[#24292E] dark:text-[#F0F2F5]">
-                Permissions ({tPerms.includes('*') ? 'all (*)' : `${tPerms.length} / ${grantablePermissions.length} selected`})
-              </div>
-              <div className="text-[11px] text-slate-500 dark:text-[#8E95A5]">
-                Only permissions held by your account can be granted. Authenticated via <code className="mono">X-Velda-Api-Key</code> + <code className="mono">X-Velda-Api-Secret</code>.
-              </div>
+          <div>
+            <div className="text-xs font-semibold text-[#24292E] dark:text-[#F0F2F5]">
+              Permissions ({tPerms.length} / {grantablePermissions.length} selected)
             </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {grantablePermissions.includes('releases:read') && (
-                <Button size="sm" variant="ghost" onClick={() => setTPerms(['releases:read'])}>
-                  DP Sync
-                </Button>
-              )}
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => setTPerms(grantablePermissions.filter((p) => p.endsWith(':read')))}
-              >
-                Read-Only
-              </Button>
-              {isWildcardActor && (
-                <Button size="sm" variant="ghost" onClick={() => setTPerms(['*'])}>
-                  Full (*)
-                </Button>
-              )}
-              <Button size="sm" variant="ghost" onClick={() => setTPerms([])}>
-                Clear
-              </Button>
+            <div className="text-[11px] text-slate-500 dark:text-[#8E95A5]">
+              Only permissions held by your account can be granted.
             </div>
           </div>
 
-          {tPerms.includes('*') ? (
-            <div className="rounded border border-[#FF9830]/40 bg-[#FF9830]/10 p-3 flex items-center justify-between gap-2 text-xs text-amber-900 dark:text-[#FF9830]">
-              <span>Full wildcard access (<code className="mono">*</code>) selected — grants every permission on this Control Plane.</span>
-              <Button size="sm" variant="ghost" onClick={() => setTPerms([])}>
-                Choose specific permissions
-              </Button>
-            </div>
-          ) : (
-            groupedGrantablePermissions.map(([group, perms]) => {
-              const selectedCount = perms.filter((p) => tPerms.includes(p)).length;
-              const allSelected = selectedCount === perms.length;
-              return (
-                <div
-                  key={group}
-                  className="rounded border border-[#DCE1E7] dark:border-[#2C3235] p-3 space-y-2"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-[#8E95A5]">
-                      {group}{' '}
-                      <span className="mono font-normal">
-                        ({selectedCount}/{perms.length})
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => toggleTokenGroupPerms(perms)}
-                      className="text-[11px] font-medium text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)] hover:underline cursor-pointer"
-                    >
-                      {allSelected ? 'Clear' : 'Select All'}
-                    </button>
+          {groupedGrantablePermissions.map(([group, perms]) => {
+            const selectedCount = perms.filter((p) => tPerms.includes(p)).length;
+            const allSelected = selectedCount === perms.length;
+            return (
+              <div
+                key={group}
+                className="rounded border border-[#DCE1E7] dark:border-[#2C3235] p-3 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-[#8E95A5]">
+                    {group}{' '}
+                    <span className="mono font-normal">
+                      ({selectedCount}/{perms.length})
+                    </span>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {perms.map((p) => (
-                      <label
-                        key={p}
-                        className="flex items-center gap-2 rounded bg-slate-50 dark:bg-[#111217] px-2.5 py-1.5 text-xs cursor-pointer"
-                      >
-                        <input type="checkbox" checked={tPerms.includes(p)} onChange={() => toggleTokenPerm(p)} />
-                        <span className="mono truncate">{p}</span>
-                      </label>
-                    ))}
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => toggleTokenGroupPerms(perms)}
+                    className="text-[11px] font-medium text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)] hover:underline cursor-pointer"
+                  >
+                    {allSelected ? 'Clear' : 'Select All'}
+                  </button>
                 </div>
-              );
-            })
-          )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {perms.map((p) => (
+                    <label
+                      key={p}
+                      className="flex items-center gap-2 rounded bg-slate-50 dark:bg-[#111217] px-2.5 py-1.5 text-xs cursor-pointer"
+                    >
+                      <input type="checkbox" checked={tPerms.includes(p)} onChange={() => toggleTokenPerm(p)} />
+                      <span className="mono truncate">{p}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
         </div>
       </Drawer>
 
