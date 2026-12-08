@@ -345,7 +345,7 @@ export function AccountPage() {
         method: 'POST',
       });
       const dataUrl = await QRCode.toDataURL(res.otpauth_uri, {
-        width: 200,
+        width: 240,
         margin: 1,
         color: { dark: '#111217', light: '#FFFFFF' },
       });
@@ -455,7 +455,7 @@ export function AccountPage() {
   const otherSessionCount = sessions.filter((s) => !s.current).length;
 
   return (
-    <div className="max-w-5xl space-y-4">
+    <div className="space-y-4">
       <PageHeader
         title={t('pages.account.title')}
         subtitle={t('pages.account.subtitle')}
@@ -621,12 +621,12 @@ export function AccountPage() {
 
       {tab === 'password' && (
         <div className="space-y-4">
-          <div className="max-w-2xl">
-            <Panel
-              title="Change Password"
-              subtitle="Updating your password keeps this browser signed in and immediately revokes all other active sessions."
-            >
-              <form onSubmit={handleChangePassword} className="space-y-3.5">
+          <Panel
+            title="Change Password"
+            subtitle="Updating your password keeps this browser signed in and immediately revokes all other active sessions."
+          >
+            <form onSubmit={handleChangePassword} className="space-y-3.5">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <Field label="Current Password" required>
                   <Input
                     type="password"
@@ -636,34 +636,32 @@ export function AccountPage() {
                     required
                   />
                 </Field>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <Field label="New Password" hint="min 8 chars" required>
-                    <Input
-                      type="password"
-                      value={newPw}
-                      onChange={(e) => setNewPw(e.target.value)}
-                      autoComplete="new-password"
-                      required
-                    />
-                  </Field>
-                  <Field label="Confirm New Password" required>
-                    <Input
-                      type="password"
-                      value={confirmPw}
-                      onChange={(e) => setConfirmPw(e.target.value)}
-                      autoComplete="new-password"
-                      required
-                    />
-                  </Field>
-                </div>
-                <div className="flex justify-end pt-1">
-                  <Button type="submit" variant="primary" disabled={pwSaving} className="w-full sm:w-auto justify-center">
-                    {pwSaving ? 'Updating…' : 'Update Password'}
-                  </Button>
-                </div>
-              </form>
-            </Panel>
-          </div>
+                <Field label="New Password" hint="min 8 chars" required>
+                  <Input
+                    type="password"
+                    value={newPw}
+                    onChange={(e) => setNewPw(e.target.value)}
+                    autoComplete="new-password"
+                    required
+                  />
+                </Field>
+                <Field label="Confirm New Password" required>
+                  <Input
+                    type="password"
+                    value={confirmPw}
+                    onChange={(e) => setConfirmPw(e.target.value)}
+                    autoComplete="new-password"
+                    required
+                  />
+                </Field>
+              </div>
+              <div className="flex justify-end pt-1">
+                <Button type="submit" variant="primary" disabled={pwSaving} className="w-full sm:w-auto justify-center">
+                  {pwSaving ? 'Updating…' : 'Update Password'}
+                </Button>
+              </div>
+            </form>
+          </Panel>
 
           <Panel
             title="Active Sessions"
@@ -758,7 +756,7 @@ export function AccountPage() {
       )}
 
       {tab === '2fa' && (
-        <div className="max-w-3xl space-y-4">
+        <div className="space-y-4">
           {freshRecoveryCodes && (
             <div className="rounded-md border border-[#FF9830]/40 bg-[#FF9830]/10 p-4 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -832,32 +830,29 @@ export function AccountPage() {
                 </div>
               ) : (
                 <div className="flex flex-col sm:flex-row gap-6 items-center sm:items-start">
-                  <div className="w-full sm:w-[228px] shrink-0 flex flex-col items-center gap-2 rounded-lg border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/60 dark:bg-[#111217] p-4">
-                    <span className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-[#8E95A5]">
-                      Step 1 · Scan QR Code
-                    </span>
-                    <div className="rounded-md bg-white p-2.5 border border-[#DCE1E7] shadow-xs">
-                      {setupQrUrl && <img src={setupQrUrl} alt="TOTP QR Code" className="w-40 h-40 sm:w-44 sm:h-44 block" />}
-                    </div>
-                    <span className="text-[11px] text-slate-500 dark:text-[#8E95A5] text-center">
-                      Google Authenticator, 1Password, Bitwarden
+                  <div className="shrink-0 flex flex-col items-center gap-1.5">
+                    {setupQrUrl && (
+                      <img
+                        src={setupQrUrl}
+                        alt="TOTP QR Code"
+                        className="w-52 h-52 sm:w-56 sm:h-56 rounded-md bg-white p-1.5 block"
+                      />
+                    )}
+                    <span className="text-[11px] text-slate-500 dark:text-[#8E95A5]">
+                      Scan with your authenticator app
                     </span>
                   </div>
 
-                  <form onSubmit={handleConfirm2FA} className="w-full flex-1 min-w-0 space-y-4">
-                    <div className="space-y-1.5">
-                      <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-[#8E95A5]">
-                        Step 2 · Or Enter Key Manually
-                      </div>
-                      <div className="flex flex-col xs:flex-row sm:flex-row items-stretch sm:items-center gap-2">
-                        <code className="flex-1 min-w-0 rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#0D0E12] px-3 py-2 text-xs mono font-medium tracking-[0.12em] text-[#24292E] dark:text-[#F0F2F5] break-all select-all">
+                  <form onSubmit={handleConfirm2FA} className="w-full flex-1 min-w-0 max-w-md space-y-4">
+                    <Field label="Manual setup key">
+                      <div className="flex items-stretch gap-2">
+                        <code className="flex-1 min-w-0 h-9 flex items-center rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#0D0E12] px-3 text-xs mono font-medium tracking-[0.08em] text-[#24292E] dark:text-[#F0F2F5] overflow-x-auto whitespace-nowrap select-all">
                           {setupSecret}
                         </code>
                         <Button
                           type="button"
-                          size="sm"
                           variant="secondary"
-                          className="shrink-0 justify-center"
+                          className="h-9 px-3 shrink-0 justify-center"
                           onClick={async () => {
                             const ok = await copyToClipboard(setupSecret);
                             if (ok) {
@@ -871,41 +866,37 @@ export function AccountPage() {
                           {copiedSecret ? 'Copied' : 'Copy'}
                         </Button>
                       </div>
-                    </div>
+                    </Field>
 
-                    <div className="pt-1 border-t border-slate-100 dark:border-[#23272e] space-y-3">
-                      <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-[#8E95A5]">
-                        Step 3 · Confirm Verification Code
-                      </div>
-                      <Field label="Enter 6-digit verification code" hint="rotates every 30s" required>
-                        <Input
-                          value={setupCode}
-                          onChange={(e) => setSetupCode(e.target.value.replace(/\s+/g, ''))}
-                          placeholder="000000"
-                          inputMode="numeric"
-                          autoComplete="one-time-code"
-                          maxLength={6}
-                          className="mono text-center text-sm tracking-[0.35em] max-w-[200px]"
-                          required
-                        />
-                      </Field>
-                      <div className="flex flex-wrap items-center gap-2 pt-1">
-                        <Button type="submit" variant="primary" disabled={mfaBusy} className="w-full sm:w-auto justify-center">
-                          <ShieldCheck className="w-3.5 h-3.5" />
-                          {mfaBusy ? 'Verifying…' : 'Verify & Activate 2FA'}
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          className="w-full sm:w-auto justify-center"
-                          onClick={() => {
-                            setSetupSecret(null);
-                            setSetupQrUrl(null);
-                          }}
-                        >
-                          Cancel
-                        </Button>
-                      </div>
+                    <Field label="6-digit verification code" hint="rotates every 30s" required>
+                      <Input
+                        value={setupCode}
+                        onChange={(e) => setSetupCode(e.target.value.replace(/\s+/g, ''))}
+                        placeholder="000000"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        maxLength={6}
+                        className="h-9 w-full mono tracking-[0.25em]"
+                        required
+                      />
+                    </Field>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <Button type="submit" variant="primary" disabled={mfaBusy} className="w-full sm:w-auto justify-center">
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        {mfaBusy ? 'Verifying…' : 'Verify & Activate 2FA'}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        className="w-full sm:w-auto justify-center"
+                        onClick={() => {
+                          setSetupSecret(null);
+                          setSetupQrUrl(null);
+                        }}
+                      >
+                        Cancel
+                      </Button>
                     </div>
                   </form>
                 </div>
@@ -1000,77 +991,75 @@ export function AccountPage() {
       )}
 
       {tab === 'oauth2' && (
-        <div className="max-w-3xl">
-          <Panel
-            title="Linked OAuth2 / OIDC Accounts"
-            subtitle="Connect an external identity provider to sign in directly to this provisioned account without creating new users."
-          >
-            {oidcProviders.length === 0 ? (
-              <EmptyState
-                icon={<Globe className="w-5 h-5" />}
-                title="No OAuth2 / OIDC providers configured"
-                description="Ask an administrator to configure an OIDC provider (Keycloak, Google, GitHub, Authentik) under Users & Access -> OIDC Providers."
-              />
-            ) : (
-              <div className="space-y-3">
-                {oidcProviders.map((prov) => {
-                  const linked = identities.find((i) => i.provider_id === prov.id);
-                  return (
-                    <div
-                      key={prov.id}
-                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/50 dark:bg-[#141619] px-4 py-3"
-                    >
-                      <div className="space-y-1 min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Globe className="w-4 h-4 text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)] shrink-0" />
-                          <span className="text-[13px] font-semibold text-[#24292E] dark:text-[#F0F2F5]">
-                            {prov.name}
-                          </span>
-                          <Badge tone="neutral">{prov.provider_type}</Badge>
-                          {linked ? (
-                            <Badge tone="emerald">Connected</Badge>
-                          ) : (
-                            <Badge tone="neutral">Not connected</Badge>
-                          )}
+        <Panel
+          title="Linked OAuth2 / OIDC Accounts"
+          subtitle="Connect an external identity provider to sign in directly to this provisioned account without creating new users."
+        >
+          {oidcProviders.length === 0 ? (
+            <EmptyState
+              icon={<Globe className="w-5 h-5" />}
+              title="No OAuth2 / OIDC providers configured"
+              description="Ask an administrator to configure an OIDC provider (Keycloak, Google, GitHub, Authentik) under Users & Access -> OIDC Providers."
+            />
+          ) : (
+            <div className="space-y-3">
+              {oidcProviders.map((prov) => {
+                const linked = identities.find((i) => i.provider_id === prov.id);
+                return (
+                  <div
+                    key={prov.id}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/50 dark:bg-[#141619] px-4 py-3"
+                  >
+                    <div className="space-y-1 min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Globe className="w-4 h-4 text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)] shrink-0" />
+                        <span className="text-[13px] font-semibold text-[#24292E] dark:text-[#F0F2F5]">
+                          {prov.name}
+                        </span>
+                        <Badge tone="neutral">{prov.provider_type}</Badge>
+                        {linked ? (
+                          <Badge tone="emerald">Connected</Badge>
+                        ) : (
+                          <Badge tone="neutral">Not connected</Badge>
+                        )}
+                      </div>
+                      {linked ? (
+                        <div className="text-[11.5px] text-slate-500 dark:text-[#8E95A5] mono break-words">
+                          {linked.external_email || linked.external_name || linked.subject} · sub={linked.subject} ·
+                          linked {formatRelativeTime(linked.linked_at)}
+                          {linked.last_login_at ? ` · last sign-in ${formatRelativeTime(linked.last_login_at)}` : ''}
                         </div>
-                        {linked ? (
-                          <div className="text-[11.5px] text-slate-500 dark:text-[#8E95A5] mono break-words">
-                            {linked.external_email || linked.external_name || linked.subject} · sub={linked.subject} ·
-                            linked {formatRelativeTime(linked.linked_at)}
-                            {linked.last_login_at ? ` · last sign-in ${formatRelativeTime(linked.last_login_at)}` : ''}
-                          </div>
-                        ) : (
-                          <div className="text-[11.5px] text-slate-500 dark:text-[#8E95A5]">
-                            Link your {prov.name} identity to sign in directly to "{user?.username}".
-                          </div>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        {linked ? (
-                          <Button
-                            size="sm"
-                            variant="danger"
-                            className="w-full sm:w-auto justify-center"
-                            onClick={() => setUnlinkTarget(linked)}
-                          >
-                            <Unlink className="w-3.5 h-3.5" /> Disconnect
-                          </Button>
-                        ) : (
-                          <a
-                            href={`/api/v1/auth/oidc/${encodeURIComponent(prov.slug)}/link`}
-                            className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded bg-[var(--velda-accent)] hover:bg-[var(--velda-accent-hover)] dark:bg-[var(--velda-accent-dark)] dark:hover:bg-[var(--velda-accent-dark-hover)] px-3 py-1.5 text-xs font-medium text-white transition-colors"
-                          >
-                            <Link2 className="w-3.5 h-3.5" /> Connect {prov.name}
-                          </a>
-                        )}
-                      </div>
+                      ) : (
+                        <div className="text-[11.5px] text-slate-500 dark:text-[#8E95A5]">
+                          Link your {prov.name} identity to sign in directly to "{user?.username}".
+                        </div>
+                      )}
                     </div>
-                  );
-                })}
-              </div>
-            )}
-          </Panel>
-        </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {linked ? (
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          className="w-full sm:w-auto justify-center"
+                          onClick={() => setUnlinkTarget(linked)}
+                        >
+                          <Unlink className="w-3.5 h-3.5" /> Disconnect
+                        </Button>
+                      ) : (
+                        <a
+                          href={`/api/v1/auth/oidc/${encodeURIComponent(prov.slug)}/link`}
+                          className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded bg-[var(--velda-accent)] hover:bg-[var(--velda-accent-hover)] dark:bg-[var(--velda-accent-dark)] dark:hover:bg-[var(--velda-accent-dark-hover)] px-3 py-1.5 text-xs font-medium text-white transition-colors"
+                        >
+                          <Link2 className="w-3.5 h-3.5" /> Connect {prov.name}
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Panel>
       )}
 
       <ConfirmDialog
