@@ -76,7 +76,8 @@ func (h *Handler) ListCommits(c *gin.Context) {
 	if c.Query("mine") == "true" || c.Query("mine") == "1" {
 		author = user.ActorFromContext(c).ID
 	}
-	items, err := h.svc.ListCommits(c.Request.Context(), author)
+	unmergedOnly := c.Query("unmerged") == "true" || c.Query("unmerged") == "1"
+	items, err := h.svc.ListCommits(c.Request.Context(), author, unmergedOnly)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -140,6 +141,22 @@ func (h *Handler) GetPR(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, item)
+}
+
+func (h *Handler) PreviewPR(c *gin.Context) {
+	var req struct {
+		CommitIDs []string `json:"commit_ids"`
+	}
+	if err := decodeJSON(c, &req); err != nil {
+		errx.Write(c, err)
+		return
+	}
+	preview, err := h.svc.PreviewCommits(c.Request.Context(), req.CommitIDs)
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, preview)
 }
 
 func (h *Handler) CreatePR(c *gin.Context) {

@@ -31,7 +31,25 @@ type Commit struct {
 	Payload      json.RawMessage `json:"payload"`
 	PayloadHash  string          `json:"payload_hash"`
 	Summary      string          `json:"summary"`
+	MergedPRID   *string         `json:"merged_pr_id,omitempty"`
 	CreatedAt    time.Time       `json:"created_at"`
+}
+
+type PRCheck struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Status string `json:"status"` // "pass", "warn", "fail"
+	Detail string `json:"detail"`
+}
+
+type PRPreview struct {
+	BaseRevision uint64       `json:"base_revision"`
+	Diff         *DiffSummary `json:"diff"`
+	Commits      []Commit     `json:"commits"`
+	Checks       []PRCheck    `json:"checks"`
+	CanCreate    bool         `json:"can_create"`
+	Summary      string       `json:"summary"`
+	ContentHash  string       `json:"content_hash,omitempty"`
 }
 
 type DomainDiff struct {
@@ -101,6 +119,8 @@ type ChangeRequestDetail struct {
 	StaleBase    bool         `json:"stale_base"`
 	DiffSummary  *DiffSummary `json:"diff_summary"`
 	Comments     []PRComment  `json:"comments"`
+	Commits      []Commit     `json:"commits"`
+	Checks       []PRCheck    `json:"checks"`
 }
 
 type Discussion struct {
@@ -136,10 +156,15 @@ type Service struct {
 	store   *db.Store
 	syncSvc *syncbranch.Service
 	cfgSvc  *configops.Service
+	secrets *secretbox.Box
 }
 
 func NewService(store *db.Store, syncSvc *syncbranch.Service, cfgSvc *configops.Service) *Service {
 	return &Service{store: store, syncSvc: syncSvc, cfgSvc: cfgSvc}
+}
+
+func (s *Service) SetSecrets(box *secretbox.Box) {
+	s.secrets = box
 }
 
 func (s *Service) ComputeDraftDiff(ctx context.Context) (*DiffSummary, *syncbranch.CompiledBundle, error) {
@@ -199,20 +224,25 @@ func (s *Service) ComputePayloadDiff(ctx context.Context, mode string, payload j
 			proposedDomains[k] = v
 		}
 	}
-	mergeRaw := func(domain, key string, items any) {
+	mergeRaw := func(domain, key string, items any, delIDs []string) {
 		b, _ := json.Marshal(items)
 		var arr []json.RawMessage
-		if json.Unmarshal(b, &arr) != nil || len(arr) == 0 {
-			if mode == "replace" {
+		_ = json.Unmarshal(b, &arr)
+		if mode == "replace" {
+			if len(arr) == 0 {
 				proposedDomains[domain], _ = json.Marshal(map[string]any{key: []any{}})
+			} else {
+				proposedDomains[domain], _ = json.Marshal(map[string]any{key: arr})
 			}
 			return
 		}
-		if mode == "replace" {
-			proposedDomains[domain], _ = json.Marshal(map[string]any{key: arr})
+		if len(arr) == 0 && len(delIDs) == 0 {
 			return
 		}
 		existing := indexDomainItems(proposedDomains[domain], key)
+		for _, id := range delIDs {
+			delete(existing, strings.TrimSpace(id))
+		}
 		for _, raw := range arr {
 			var m struct {
 				ID string `json:"id"`
@@ -234,12 +264,21 @@ func (s *Service) ComputePayloadDiff(ctx context.Context, mode string, payload j
 		proposedDomains[domain], _ = json.Marshal(map[string]any{key: merged})
 	}
 
-	mergeRaw("listeners", "listeners", parsed.Listeners)
-	mergeRaw("upstreams", "upstreams", parsed.Upstreams)
-	mergeRaw("tls", "tls", parsed.TLS)
-	mergeRaw("etp", "etps", parsed.ETPs)
-	mergeRaw("plugins", "plugins", parsed.Plugins)
-	mergeRaw("routes", "routes", parsed.Routes)
+	var delLsn, delUps, delTLS, delETP, delPlg, delRt []string
+	if parsed.Deletes != nil {
+		delLsn = parsed.Deletes.Listeners
+		delUps = parsed.Deletes.Upstreams
+		delTLS = parsed.Deletes.TLS
+		delETP = parsed.Deletes.ETPs
+		delPlg = parsed.Deletes.Plugins
+		delRt = parsed.Deletes.Routes
+	}
+	mergeRaw("listeners", "listeners", parsed.Listeners, delLsn)
+	mergeRaw("upstreams", "upstreams", parsed.Upstreams, delUps)
+	mergeRaw("tls", "tls", parsed.TLS, delTLS)
+	mergeRaw("etp", "etps", parsed.ETPs, delETP)
+	mergeRaw("plugins", "plugins", parsed.Plugins, delPlg)
+	mergeRaw("routes", "routes", parsed.Routes, delRt)
 
 	diff := diffDomainMaps(baseRev, currentDomains, proposedDomains)
 	return &diff, nil
@@ -395,9 +434,17 @@ func (s *Service) CreateCommit(ctx context.Context, actor user.Actor, message, m
 	parsed.Mode = mode
 	canonical, _ := json.Marshal(parsed)
 	sum := sha256.Sum256(canonical)
+	delCount := 0
+	if parsed.Deletes != nil {
+		delCount = len(parsed.Deletes.Listeners) + len(parsed.Deletes.Upstreams) + len(parsed.Deletes.Routes) +
+			len(parsed.Deletes.Plugins) + len(parsed.Deletes.TLS) + len(parsed.Deletes.ETPs)
+	}
 	summary := fmt.Sprintf("listeners=%d upstreams=%d routes=%d plugins=%d tls=%d etp=%d",
 		len(parsed.Listeners), len(parsed.Upstreams), len(parsed.Routes),
 		len(parsed.Plugins), len(parsed.TLS), len(parsed.ETPs))
+	if delCount > 0 {
+		summary += fmt.Sprintf(" deletes=%d", delCount)
+	}
 
 	baseRev := uint64(0)
 	if active, err := s.syncSvc.GetActiveRelease(ctx); err == nil && active != nil {
@@ -408,9 +455,9 @@ func (s *Service) CreateCommit(ctx context.Context, actor user.Actor, message, m
 	err := s.store.QueryRow(ctx, `
 		INSERT INTO change_commits (id, author_id, author_name, base_revision, mode, message, payload_json, payload_hash, summary)
 		VALUES (?,?,?,?,?,?,?,?,?)
-		RETURNING id, author_id, author_name, base_revision, mode, message, payload_json, payload_hash, summary, created_at
+		RETURNING id, author_id, author_name, base_revision, mode, message, payload_json, payload_hash, summary, merged_pr_id, created_at
 	`, errx.NewID("cmt"), actor.ID, actor.Username, baseRev, mode, message, string(canonical), hex.EncodeToString(sum[:]), summary).Scan(
-		&c.ID, &c.AuthorID, &c.AuthorName, &c.BaseRevision, &c.Mode, &c.Message, db.ScanJSON(&c.Payload), &c.PayloadHash, &c.Summary, db.ScanTime(&c.CreatedAt),
+		&c.ID, &c.AuthorID, &c.AuthorName, &c.BaseRevision, &c.Mode, &c.Message, db.ScanJSON(&c.Payload), &c.PayloadHash, &c.Summary, &c.MergedPRID, db.ScanTime(&c.CreatedAt),
 	)
 	if err != nil {
 		return nil, errx.Internal("create commit", err)
@@ -419,13 +466,18 @@ func (s *Service) CreateCommit(ctx context.Context, actor user.Actor, message, m
 	return &c, nil
 }
 
-func (s *Service) ListCommits(ctx context.Context, authorID string) ([]Commit, error) {
+func (s *Service) ListCommits(ctx context.Context, authorID string, unmergedOnly bool) ([]Commit, error) {
+	unmergedFlag := 0
+	if unmergedOnly {
+		unmergedFlag = 1
+	}
 	rows, err := s.store.Query(ctx, `
-		SELECT id, author_id, author_name, base_revision, mode, message, payload_json, payload_hash, summary, created_at
+		SELECT id, author_id, author_name, base_revision, mode, message, payload_json, payload_hash, summary, merged_pr_id, created_at
 		FROM change_commits
 		WHERE (? = '' OR author_id = ?)
-		ORDER BY created_at DESC LIMIT 100
-	`, authorID, authorID)
+		  AND (? = 0 OR merged_pr_id IS NULL)
+		ORDER BY created_at DESC LIMIT 200
+	`, authorID, authorID, unmergedFlag)
 	if err != nil {
 		return nil, errx.Internal("list commits", err)
 	}
@@ -433,7 +485,7 @@ func (s *Service) ListCommits(ctx context.Context, authorID string) ([]Commit, e
 	var out []Commit
 	for rows.Next() {
 		var c Commit
-		if err := rows.Scan(&c.ID, &c.AuthorID, &c.AuthorName, &c.BaseRevision, &c.Mode, &c.Message, db.ScanJSON(&c.Payload), &c.PayloadHash, &c.Summary, db.ScanTime(&c.CreatedAt)); err != nil {
+		if err := rows.Scan(&c.ID, &c.AuthorID, &c.AuthorName, &c.BaseRevision, &c.Mode, &c.Message, db.ScanJSON(&c.Payload), &c.PayloadHash, &c.Summary, &c.MergedPRID, db.ScanTime(&c.CreatedAt)); err != nil {
 			return nil, errx.Internal("scan commit", err)
 		}
 		c.Payload = secretbox.RedactJSON(c.Payload, secretbox.AllConfigSecretKeys())
@@ -448,9 +500,9 @@ func (s *Service) ListCommits(ctx context.Context, authorID string) ([]Commit, e
 func (s *Service) GetCommit(ctx context.Context, id string) (*Commit, error) {
 	var c Commit
 	err := s.store.QueryRow(ctx, `
-		SELECT id, author_id, author_name, base_revision, mode, message, payload_json, payload_hash, summary, created_at
+		SELECT id, author_id, author_name, base_revision, mode, message, payload_json, payload_hash, summary, merged_pr_id, created_at
 		FROM change_commits WHERE id = ?
-	`, id).Scan(&c.ID, &c.AuthorID, &c.AuthorName, &c.BaseRevision, &c.Mode, &c.Message, db.ScanJSON(&c.Payload), &c.PayloadHash, &c.Summary, db.ScanTime(&c.CreatedAt))
+	`, id).Scan(&c.ID, &c.AuthorID, &c.AuthorName, &c.BaseRevision, &c.Mode, &c.Message, db.ScanJSON(&c.Payload), &c.PayloadHash, &c.Summary, &c.MergedPRID, db.ScanTime(&c.CreatedAt))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errx.NotFound("commit_not_found", fmt.Sprintf("commit %q not found", id))
 	}
@@ -459,6 +511,194 @@ func (s *Service) GetCommit(ctx context.Context, id string) (*Commit, error) {
 	}
 	c.Payload = secretbox.RedactJSON(c.Payload, secretbox.AllConfigSecretKeys())
 	return &c, nil
+}
+
+func (s *Service) loadCommitsRaw(ctx context.Context, commitIDs []string) ([]Commit, []commitPayloadPart, error) {
+	seen := make(map[string]bool, len(commitIDs))
+	commits := make([]Commit, 0, len(commitIDs))
+	parts := make([]commitPayloadPart, 0, len(commitIDs))
+	for _, cid := range commitIDs {
+		cid = strings.TrimSpace(cid)
+		if cid == "" || seen[cid] {
+			continue
+		}
+		seen[cid] = true
+		var c Commit
+		var raw json.RawMessage
+		err := s.store.QueryRow(ctx, `
+			SELECT id, author_id, author_name, base_revision, mode, message, payload_json, payload_hash, summary, merged_pr_id, created_at
+			FROM change_commits WHERE id = ?
+		`, cid).Scan(&c.ID, &c.AuthorID, &c.AuthorName, &c.BaseRevision, &c.Mode, &c.Message, db.ScanJSON(&raw), &c.PayloadHash, &c.Summary, &c.MergedPRID, db.ScanTime(&c.CreatedAt))
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, errx.NotFound("commit_not_found", fmt.Sprintf("commit %q not found", cid))
+		}
+		if err != nil {
+			return nil, nil, errx.Internal("load commit", err)
+		}
+		parts = append(parts, commitPayloadPart{Mode: c.Mode, Payload: raw})
+		c.Payload = secretbox.RedactJSON(raw, secretbox.AllConfigSecretKeys())
+		commits = append(commits, c)
+	}
+	sort.SliceStable(commits, func(i, j int) bool {
+		return commits[i].CreatedAt.Before(commits[j].CreatedAt)
+	})
+	byID := make(map[string]commitPayloadPart, len(commits))
+	for i, c := range commits {
+		_ = i
+		byID[c.ID] = commitPayloadPart{}
+	}
+	orderedParts := make([]commitPayloadPart, 0, len(commits))
+	for _, c := range commits {
+		var raw json.RawMessage
+		var cMode string
+		_ = s.store.QueryRow(ctx, `SELECT payload_json, mode FROM change_commits WHERE id = ?`, c.ID).Scan(db.ScanJSON(&raw), &cMode)
+		orderedParts = append(orderedParts, commitPayloadPart{Mode: cMode, Payload: raw})
+	}
+	_ = parts
+	_ = byID
+	return commits, orderedParts, nil
+}
+
+func (s *Service) PreviewCommits(ctx context.Context, commitIDs []string) (*PRPreview, error) {
+	liveRev := uint64(0)
+	if active, err := s.syncSvc.GetActiveRelease(ctx); err == nil && active != nil {
+		liveRev = active.Revision
+	}
+	commits, parts, err := s.loadCommitsRaw(ctx, commitIDs)
+	if err != nil {
+		return nil, err
+	}
+	checks := make([]PRCheck, 0, 4)
+	if len(commits) == 0 {
+		checks = append(checks, PRCheck{
+			ID:     "commits",
+			Name:   "Commits selected",
+			Status: "fail",
+			Detail: "Select at least one commit to compare and open a Pull Request.",
+		})
+		return &PRPreview{
+			BaseRevision: liveRev,
+			Diff:         &DiffSummary{BaseRevision: liveRev, Items: []DiffItem{}, Domains: map[string]DomainDiff{}},
+			Commits:      []Commit{},
+			Checks:       checks,
+			CanCreate:    false,
+		}, nil
+	}
+
+	mergedCount := 0
+	staleCount := 0
+	for _, c := range commits {
+		if c.MergedPRID != nil && *c.MergedPRID != "" {
+			mergedCount++
+		}
+		if c.BaseRevision < liveRev {
+			staleCount++
+		}
+	}
+	if mergedCount > 0 {
+		checks = append(checks, PRCheck{
+			ID:     "commits",
+			Name:   "Commits selected",
+			Status: "warn",
+			Detail: fmt.Sprintf("%d commit(s) selected (%d already merged in an earlier PR)", len(commits), mergedCount),
+		})
+	} else {
+		checks = append(checks, PRCheck{
+			ID:     "commits",
+			Name:   "Commits selected",
+			Status: "pass",
+			Detail: fmt.Sprintf("%d unmerged commit(s) ready to bundle", len(commits)),
+		})
+	}
+
+	if staleCount > 0 {
+		checks = append(checks, PRCheck{
+			ID:     "base_sync",
+			Name:   "Base revision sync",
+			Status: "warn",
+			Detail: fmt.Sprintf("%d commit(s) were created against an older revision than live rev #%d — review diff carefully for conflicts", staleCount, liveRev),
+		})
+	} else {
+		checks = append(checks, PRCheck{
+			ID:     "base_sync",
+			Name:   "Base revision sync",
+			Status: "pass",
+			Detail: fmt.Sprintf("All commits align with live Release rev #%d", liveRev),
+		})
+	}
+
+	merged := mergeCommitPayloads(parts)
+	payloadBytes, _ := json.Marshal(merged)
+	diff, err := s.ComputePayloadDiff(ctx, merged.Mode, payloadBytes)
+	if err != nil {
+		return nil, err
+	}
+
+	baseDraft, err := s.syncSvc.ReadWorkingDraft(ctx)
+	if err != nil {
+		return nil, err
+	}
+	canCreate := true
+	summary := fmt.Sprintf("commits=%d listeners=%d upstreams=%d routes=%d plugins=%d",
+		len(commits), len(merged.Listeners), len(merged.Upstreams), len(merged.Routes), len(merged.Plugins))
+	contentHash := ""
+
+	targetDraft, applyErr := applyImportToWorkingDraft(baseDraft, merged, s.secrets)
+	if applyErr != nil {
+		canCreate = false
+		checks = append(checks, PRCheck{
+			ID:     "compiler",
+			Name:   "Schema & reference compiler",
+			Status: "fail",
+			Detail: applyErr.Error(),
+		})
+	} else {
+		compiled, compErr := s.syncSvc.CompilePreview(ctx, targetDraft, liveRev+1)
+		if compErr != nil {
+			canCreate = false
+			checks = append(checks, PRCheck{
+				ID:     "compiler",
+				Name:   "Schema & reference compiler",
+				Status: "fail",
+				Detail: compErr.Error(),
+			})
+		} else {
+			summary = compiled.Summary
+			contentHash = compiled.ContentHash
+			checks = append(checks, PRCheck{
+				ID:     "compiler",
+				Name:   "Schema & reference compiler",
+				Status: "pass",
+				Detail: fmt.Sprintf("Compiled cleanly (%s) · hash %s", compiled.Summary, compiled.ContentHash[:12]),
+			})
+		}
+	}
+
+	if diff.HasChanges {
+		checks = append(checks, PRCheck{
+			ID:     "diff",
+			Name:   "Effective config diff",
+			Status: "pass",
+			Detail: fmt.Sprintf("+%d added · ~%d modified · -%d removed vs live rev #%d", diff.Added, diff.Modified, diff.Removed, liveRev),
+		})
+	} else {
+		checks = append(checks, PRCheck{
+			ID:     "diff",
+			Name:   "Effective config diff",
+			Status: "warn",
+			Detail: fmt.Sprintf("No net difference against live rev #%d", liveRev),
+		})
+	}
+
+	return &PRPreview{
+		BaseRevision: liveRev,
+		Diff:         diff,
+		Commits:      commits,
+		Checks:       checks,
+		CanCreate:    canCreate,
+		Summary:      summary,
+		ContentHash:  contentHash,
+	}, nil
 }
 
 func (s *Service) DeleteCommit(ctx context.Context, id string) error {
@@ -511,44 +751,39 @@ func (s *Service) CreatePR(ctx context.Context, actor user.Actor, title, desc, k
 		if len(commitIDs) == 0 {
 			return nil, errx.Validation("missing_commits", "commit_bundle PR requires at least one commit_id")
 		}
-		var merged configops.ImportRequest
-		merged.Mode = "merge"
-		for _, cid := range commitIDs {
-			var raw json.RawMessage
-			var cMode string
-			err := s.store.QueryRow(ctx, `SELECT payload_json, mode FROM change_commits WHERE id = ?`, cid).Scan(db.ScanJSON(&raw), &cMode)
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil, errx.NotFound("commit_not_found", fmt.Sprintf("commit %q not found", cid))
-			}
-			if err != nil {
-				return nil, errx.Internal("load commit", err)
-			}
-			var part configops.ImportRequest
-			_ = json.Unmarshal(raw, &part)
-			if cMode == "replace" {
-				merged = part
-			} else {
-				merged.Listeners = append(merged.Listeners, part.Listeners...)
-				merged.Upstreams = append(merged.Upstreams, part.Upstreams...)
-				merged.TLS = append(merged.TLS, part.TLS...)
-				merged.ETPs = append(merged.ETPs, part.ETPs...)
-				merged.Plugins = append(merged.Plugins, part.Plugins...)
-				merged.Routes = append(merged.Routes, part.Routes...)
-			}
+		commits, parts, err := s.loadCommitsRaw(ctx, commitIDs)
+		if err != nil {
+			return nil, err
 		}
+		commitIDs = make([]string, 0, len(commits))
+		for _, c := range commits {
+			commitIDs = append(commitIDs, c.ID)
+		}
+		merged := mergeCommitPayloads(parts)
 		payloadBytes, _ = json.Marshal(merged)
 		sum := sha256.Sum256(payloadBytes)
 		payloadHash = hex.EncodeToString(sum[:])
+
 		diff, err := s.ComputePayloadDiff(ctx, merged.Mode, payloadBytes)
-		if err == nil && diff != nil {
-			diffBytes, _ = json.Marshal(diff)
-			baseRev = diff.BaseRevision
-		} else {
-			diffBytes = []byte(`{"added":0,"modified":0,"removed":0,"items":[]}`)
+		if err != nil {
+			return nil, err
 		}
+		baseDraft, err := s.syncSvc.ReadWorkingDraft(ctx)
+		if err != nil {
+			return nil, err
+		}
+		targetDraft, err := applyImportToWorkingDraft(baseDraft, merged, s.secrets)
+		if err != nil {
+			return nil, err
+		}
+		compiled, err := s.syncSvc.CompilePreview(ctx, targetDraft, diff.BaseRevision+1)
+		if err != nil {
+			return nil, err
+		}
+		diffBytes, _ = json.Marshal(diff)
+		baseRev = diff.BaseRevision
 		mode = merged.Mode
-		summary = fmt.Sprintf("commits=%d listeners=%d upstreams=%d routes=%d plugins=%d",
-			len(commitIDs), len(merged.Listeners), len(merged.Upstreams), len(merged.Routes), len(merged.Plugins))
+		summary = compiled.Summary
 	} else {
 		return nil, errx.Validation("invalid_pr_kind", "kind must be 'draft_release' or 'commit_bundle'")
 	}
@@ -663,7 +898,7 @@ func (s *Service) GetPR(ctx context.Context, id string) (*ChangeRequest, error) 
 }
 
 func (s *Service) GetPRDetail(ctx context.Context, id string) (*ChangeRequestDetail, error) {
-	pr, err := s.GetPR(ctx, id)
+	rawPR, err := s.getPRRaw(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -675,18 +910,81 @@ func (s *Service) GetPRDetail(ctx context.Context, id string) (*ChangeRequestDet
 	if active, err := s.syncSvc.GetActiveRelease(ctx); err == nil && active != nil {
 		liveRev = active.Revision
 	}
+	staleBase := (rawPR.Status == "open" || rawPR.Status == "approved") && liveRev > rawPR.BaseRevision
+
+	commits := []Commit{}
+	if len(rawPR.CommitIDs) > 0 {
+		if loaded, _, err := s.loadCommitsRaw(ctx, rawPR.CommitIDs); err == nil {
+			commits = loaded
+		}
+	}
+
+	checks := make([]PRCheck, 0, 3)
+	if staleBase {
+		checks = append(checks, PRCheck{
+			ID:     "base_sync",
+			Name:   "Base revision sync",
+			Status: "fail",
+			Detail: fmt.Sprintf("Base rev #%d is behind live rev #%d — rebase and re-approve required", rawPR.BaseRevision, liveRev),
+		})
+	} else {
+		checks = append(checks, PRCheck{
+			ID:     "base_sync",
+			Name:   "Base revision sync",
+			Status: "pass",
+			Detail: fmt.Sprintf("Up to date with live Release rev #%d", liveRev),
+		})
+	}
+
+	if rawPR.Status == "open" || rawPR.Status == "approved" {
+		if rawPR.Kind == "commit_bundle" {
+			var importReq configops.ImportRequest
+			if json.Unmarshal(rawPR.Payload, &importReq) == nil {
+				if baseDraft, err := s.syncSvc.ReadWorkingDraft(ctx); err == nil {
+					if targetDraft, err := applyImportToWorkingDraft(baseDraft, importReq, s.secrets); err != nil {
+						checks = append(checks, PRCheck{ID: "compiler", Name: "Schema & reference compiler", Status: "fail", Detail: err.Error()})
+					} else if compiled, err := s.syncSvc.CompilePreview(ctx, targetDraft, liveRev+1); err != nil {
+						checks = append(checks, PRCheck{ID: "compiler", Name: "Schema & reference compiler", Status: "fail", Detail: err.Error()})
+					} else {
+						checks = append(checks, PRCheck{ID: "compiler", Name: "Schema & reference compiler", Status: "pass", Detail: fmt.Sprintf("Compiled cleanly (%s)", compiled.Summary)})
+					}
+				}
+			}
+		} else {
+			checks = append(checks, PRCheck{ID: "compiler", Name: "Schema & reference compiler", Status: "pass", Detail: rawPR.Summary})
+		}
+	}
+
+	switch rawPR.Status {
+	case "approved", "merged":
+		reviewer := "reviewer"
+		if rawPR.ReviewerName != nil && *rawPR.ReviewerName != "" {
+			reviewer = *rawPR.ReviewerName
+		}
+		checks = append(checks, PRCheck{ID: "review", Name: "Peer review approval", Status: "pass", Detail: fmt.Sprintf("Approved by %s", reviewer)})
+	case "rejected":
+		checks = append(checks, PRCheck{ID: "review", Name: "Peer review approval", Status: "fail", Detail: "Changes requested / rejected"})
+	default:
+		checks = append(checks, PRCheck{ID: "review", Name: "Peer review approval", Status: "warn", Detail: "Waiting for peer review approval before merge"})
+	}
+
 	var ds DiffSummary
-	if len(pr.Diff) > 0 && json.Unmarshal(pr.Diff, &ds) == nil && ds.Items != nil {
+	if len(rawPR.Diff) > 0 && json.Unmarshal(rawPR.Diff, &ds) == nil && ds.Items != nil {
 		// Use stored diff snapshot.
 	} else {
 		ds.Items = []DiffItem{}
 	}
+	redacted := *rawPR
+	redacted.Payload = secretbox.RedactJSON(redacted.Payload, secretbox.AllConfigSecretKeys())
+	redacted.Diff = secretbox.RedactJSON(redacted.Diff, secretbox.AllConfigSecretKeys())
 	return &ChangeRequestDetail{
-		ChangeRequest: *pr,
+		ChangeRequest: redacted,
 		LiveRevision:  liveRev,
-		StaleBase:     (pr.Status == "open" || pr.Status == "approved") && liveRev > pr.BaseRevision,
+		StaleBase:     staleBase,
 		DiffSummary:   &ds,
 		Comments:      comments,
+		Commits:       commits,
+		Checks:        checks,
 	}, nil
 }
 
@@ -918,6 +1216,9 @@ func (s *Service) MergePR(ctx context.Context, id string, actor user.Actor) (*Ch
 	`, rel.Revision, mergedAt, mergedAt, id)
 	if err != nil {
 		return nil, rel, errx.Internal("mark PR merged", err)
+	}
+	for _, cid := range pr.CommitIDs {
+		_, _ = s.store.Exec(ctx, `UPDATE change_commits SET merged_pr_id = ? WHERE id = ? AND merged_pr_id IS NULL`, id, cid)
 	}
 	updated, err := s.GetPR(ctx, id)
 	return updated, rel, err

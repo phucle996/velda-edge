@@ -98,6 +98,8 @@ func main() {
 	configSvc := configops.NewService(store, syncSvc, listenerRepo, upstreamRepo, tlsRepo, etpRepo, pluginRepo, routeRepo)
 	configSvc.SetSecrets(secrets)
 	changeSvc := changeops.NewService(store, syncSvc, configSvc)
+	changeSvc.SetSecrets(secrets)
+	configSvc.SetImportStager(changeSvc.StageImportCommit)
 	obsSvc := obs.NewService(store, secrets)
 	copilotSvc := copilot.NewService(store, secrets, copilot.EnvDefaults{
 		Provider: cfg.AIProvider,
@@ -139,12 +141,7 @@ func main() {
 	rbac.RegisterRoutes(v1, rbacSvc, mw, authSvc.RequireAnyPermission)
 	account.RegisterRoutes(v1, accountSvc, mw)
 	audit.RegisterRoutes(v1, auditRepo, mw)
-	listener.RegisterRoutes(v1, listenerRepo, mw)
-	upstream.RegisterRoutes(v1, upstreamRepo, secrets, mw)
-	route.RegisterRoutes(v1, routeRepo, mw)
-	plugin.RegisterRoutes(v1, pluginRepo, secrets, mw)
-	tlspkg.RegisterRoutes(v1, tlsRepo, secrets, mw)
-	etp.RegisterRoutes(v1, etpRepo, secrets, mw)
+	changeops.RegisterResourceRoutes(v1, changeSvc, mw)
 	syncbranch.RegisterAdminRoutes(v1, syncSvc, mw)
 	configops.RegisterRoutes(v1, configSvc, mw)
 	changeops.RegisterRoutes(v1, changeSvc, mw)

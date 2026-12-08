@@ -35,6 +35,8 @@ const ETPsPage = lazy(() => import('./features/etps/ETPsPage').then((m) => ({ de
 const ETPSetupPage = lazy(() => import('./features/etps/ETPSetupPage').then((m) => ({ default: m.ETPSetupPage })));
 const TLSPage = lazy(() => import('./features/tls/TLSPage').then((m) => ({ default: m.TLSPage })));
 const ChangesPage = lazy(() => import('./features/changes/ChangesPage').then((m) => ({ default: m.ChangesPage })));
+const NewPRPage = lazy(() => import('./features/changes/NewPRPage').then((m) => ({ default: m.NewPRPage })));
+const PRDetailPage = lazy(() => import('./features/changes/PRDetailPage').then((m) => ({ default: m.PRDetailPage })));
 const DiscussionDetailPage = lazy(() =>
   import('./features/changes/DiscussionDetailPage').then((m) => ({ default: m.DiscussionDetailPage })),
 );
@@ -127,6 +129,8 @@ function AppRoutes() {
         <Route path="etps/:id" element={<ETPSetupPage />} />
         <Route path="tls" element={<TLSPage />} />
         <Route path="changes" element={<ChangesPage />} />
+        <Route path="changes/prs/new" element={<NewPRPage />} />
+        <Route path="changes/prs/:id" element={<PRDetailPage />} />
         <Route path="changes/discussions/:id" element={<DiscussionDetailPage />} />
         <Route path="releases" element={<ReleasesPage />} />
         <Route path="config-ops" element={<ConfigOpsPage />} />

@@ -116,7 +116,25 @@ export interface ChangeCommit {
   payload?: unknown;
   payload_hash: string;
   summary: string;
+  merged_pr_id?: string | null;
   created_at: string;
+}
+
+export interface PRCheck {
+  id: string;
+  name: string;
+  status: 'pass' | 'warn' | 'fail';
+  detail: string;
+}
+
+export interface PRPreview {
+  base_revision: number;
+  diff: DiffSummary;
+  commits: ChangeCommit[];
+  checks: PRCheck[];
+  can_create: boolean;
+  summary: string;
+  content_hash?: string;
 }
 
 export interface ListResponse<T> {
@@ -342,6 +360,8 @@ export interface ChangeRequestDetail extends ChangeRequest {
   stale_base: boolean;
   diff_summary?: DiffSummary;
   comments: PRComment[];
+  commits?: ChangeCommit[];
+  checks?: PRCheck[];
 }
 
 export interface DiscussionComment {

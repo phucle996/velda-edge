@@ -193,8 +193,12 @@ export function AppShell() {
     ? location.pathname.startsWith('/obs/')
       ? `${t('nav.group.obs')} / ${t(titleKey)}`
       : t(titleKey)
-    : location.pathname.startsWith('/changes/discussions/')
-      ? `${t('nav.changes')} / Discussion`
+    : location.pathname === '/changes/prs/new'
+      ? `${t('nav.changes')} / New Pull Request`
+      : location.pathname.startsWith('/changes/prs/')
+        ? `${t('nav.changes')} / Pull Request`
+        : location.pathname.startsWith('/changes/discussions/')
+          ? `${t('nav.changes')} / Discussion`
       : location.pathname === '/listeners/new'
         ? `${t('nav.listeners')} / New`
         : location.pathname.startsWith('/listeners/')

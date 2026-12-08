@@ -174,12 +174,9 @@ export function OverviewPage() {
             {can('changes:read') && (
               <Button
                 variant={syncStatus?.has_unpublished_changes ? 'primary' : 'secondary'}
-                onClick={() =>
-                  navigate(syncStatus?.has_unpublished_changes ? '/changes?openPr=1' : '/changes')
-                }
+                onClick={() => navigate('/changes/prs/new')}
               >
-                <GitPullRequest className="w-3.5 h-3.5" />{' '}
-                {syncStatus?.has_unpublished_changes ? t('pages.overview.openPr') : t('nav.changes')}
+                <GitPullRequest className="w-3.5 h-3.5" /> New Pull Request
               </Button>
             )}
           </>
@@ -192,17 +189,17 @@ export function OverviewPage() {
             <AlertTriangle className="w-4 h-4 text-ember-400 shrink-0 mt-0.5" />
             <div>
               <div className="text-[13px] font-medium text-amber-900 dark:text-ember-400">
-                Working Draft has unpublished changes
+                Staged changes pending Pull Request
               </div>
               <div className="text-[12px] text-slate-600 dark:text-[#a6adc8]">
                 {syncStatus.draft_validation_error
                   ? `Validation warning: ${syncStatus.draft_validation_error}`
-                  : 'Edits are stored in the Working Draft only. Create, approve, and merge a PR to publish a new snapshot to velda-sync.'}
+                  : 'Compare your staged commits, run pre-flight compiler checks, and open a PR to publish a new release.'}
               </div>
             </div>
           </div>
-          <Button variant="primary" size="sm" onClick={() => navigate('/changes?openPr=1')}>
-            {t('pages.overview.reviewPublish')}
+          <Button variant="primary" size="sm" onClick={() => navigate('/changes/prs/new')}>
+            Compare &amp; Create PR
           </Button>
         </div>
       )}

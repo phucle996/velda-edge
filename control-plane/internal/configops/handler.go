@@ -10,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
+	"github.com/phucle/velda-edge/control-plane/internal/user"
 )
 
 const maxBodyBytes = 4 << 20
@@ -66,6 +67,17 @@ func (h *Handler) Import(c *gin.Context) {
 	var res *ImportResult
 	if dryRun {
 		res, err = h.svc.DryRunApply(c.Request.Context(), req)
+	} else if h.svc.importStager != nil {
+		if res, err = h.svc.DryRunApply(c.Request.Context(), req); err == nil {
+			cid, stageErr := h.svc.importStager(c.Request.Context(), user.ActorFromContext(c), req)
+			if stageErr != nil {
+				err = stageErr
+			} else {
+				res.DryRun = false
+				res.CommitID = cid
+				res.Note = fmt.Sprintf("Staged as personal commit %s. Open a Pull Request to validate and publish.", cid)
+			}
+		}
 	} else {
 		res, err = h.svc.ApplyToDraft(c.Request.Context(), req)
 	}

@@ -116,6 +116,15 @@ type ExportBundle struct {
 	ObsConnections *[]ExportObsConnection `json:"obs_connections,omitempty"`
 }
 
+type ResourceDeletes struct {
+	Listeners []string `json:"listeners,omitempty"`
+	Upstreams []string `json:"upstreams,omitempty"`
+	TLS       []string `json:"tls,omitempty"`
+	ETPs      []string `json:"etp,omitempty"`
+	Plugins   []string `json:"plugins,omitempty"`
+	Routes    []string `json:"routes,omitempty"`
+}
+
 type ImportRequest struct {
 	Mode      string                   `json:"mode"`
 	Listeners []listener.UpsertRequest `json:"listeners,omitempty"`
@@ -124,11 +133,13 @@ type ImportRequest struct {
 	ETPs      []etp.UpsertRequest      `json:"etp,omitempty"`
 	Plugins   []plugin.UpsertRequest   `json:"plugins,omitempty"`
 	Routes    []route.UpsertRequest    `json:"routes,omitempty"`
+	Deletes   *ResourceDeletes         `json:"deletes,omitempty"`
 }
 
 type ImportResult struct {
 	Mode      string `json:"mode"`
 	DryRun    bool   `json:"dry_run,omitempty"`
+	CommitID  string `json:"commit_id,omitempty"`
 	Listeners int    `json:"listeners"`
 	Upstreams int    `json:"upstreams"`
 	TLS       int    `json:"tls"`

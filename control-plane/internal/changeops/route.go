@@ -17,6 +17,7 @@ func RegisterRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
 	g.DELETE("/commits/:id", mw.Perm("changes:commit"), h.DeleteCommit)
 
 	g.GET("/prs", mw.Perm("changes:read"), h.ListPRs)
+	g.POST("/prs/preview", mw.Perm("changes:read"), h.PreviewPR)
 	g.GET("/prs/:id", mw.Perm("changes:read"), h.GetPR)
 	g.POST("/prs", mw.Perm("changes:pr:create"), h.CreatePR)
 	g.POST("/prs/:id/comments", mw.Perm("changes:pr:comment"), h.AddComment)

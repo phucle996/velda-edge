@@ -151,7 +151,7 @@ export function ConfigOpsPage() {
       setDryRunResult({
         ok: true,
         title: `Dry-run passed (${res.mode})${counts ? ` · ${counts}` : ''}`,
-        detail: res.note || 'Validation succeeded; Working Draft was not modified.',
+        detail: res.note || 'Validation succeeded; no commit was created.',
       });
       toast.success('Dry-run validation passed (no changes written)');
     } catch (err) {
@@ -167,12 +167,12 @@ export function ConfigOpsPage() {
     setBusy(true);
     try {
       const parsed = JSON.parse(importPayload);
-      const res = await apiRequest<{ note: string }>('/api/v1/config/import', {
+      const res = await apiRequest<{ note: string; commit_id?: string }>('/api/v1/config/import', {
         method: 'POST',
         body: { ...parsed, mode: importMode },
       });
       setDryRunResult(null);
-      toast.success(res.note || 'Imported into Working Draft');
+      toast.success(res.note || 'Staged imported configuration as a personal commit');
       window.dispatchEvent(new Event('velda:draft-changed'));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Import failed');
@@ -308,8 +308,8 @@ export function ConfigOpsPage() {
         </Panel>
       ) : (
         <Panel
-          title="Import Into Working Draft"
-          subtitle="Validates every item fail-fast before writing to Working Draft tables"
+          title="Import as Staged Commit"
+          subtitle="Validates every item fail-fast before staging as an isolated personal commit"
         >
           <div className="space-y-3">
             <Field label="Import Mode">

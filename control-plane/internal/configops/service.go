@@ -17,22 +17,30 @@ import (
 	syncbranch "github.com/phucle/velda-edge/control-plane/internal/sync"
 	tlspkg "github.com/phucle/velda-edge/control-plane/internal/tls"
 	"github.com/phucle/velda-edge/control-plane/internal/upstream"
+	"github.com/phucle/velda-edge/control-plane/internal/user"
 )
 
+type ImportStager func(ctx context.Context, actor user.Actor, req ImportRequest) (string, error)
+
 type Service struct {
-	store     *db.Store
-	syncSvc   *syncbranch.Service
-	listeners *listener.Repository
-	upstreams *upstream.Repository
-	tlsRepo   *tlspkg.Repository
-	etps      *etp.Repository
-	plugins   *plugin.Repository
-	routes    *route.Repository
-	secrets   *secretbox.Box
+	store        *db.Store
+	syncSvc      *syncbranch.Service
+	listeners    *listener.Repository
+	upstreams    *upstream.Repository
+	tlsRepo      *tlspkg.Repository
+	etps         *etp.Repository
+	plugins      *plugin.Repository
+	routes       *route.Repository
+	secrets      *secretbox.Box
+	importStager ImportStager
 }
 
 func (s *Service) SetSecrets(box *secretbox.Box) {
 	s.secrets = box
+}
+
+func (s *Service) SetImportStager(fn ImportStager) {
+	s.importStager = fn
 }
 
 func NewService(
@@ -452,6 +460,29 @@ func (s *Service) applyDraft(ctx context.Context, req ImportRequest, dryRun bool
 		for _, tbl := range []string{"routes", "plugins", "etps", "tls_profiles", "upstreams", "listeners"} {
 			if _, err := tx.Exec(ctx, "DELETE FROM "+tbl); err != nil {
 				return nil, errx.Internal("clear "+tbl, err)
+			}
+		}
+	} else if req.Deletes != nil {
+		delBatch := []struct {
+			tbl string
+			ids []string
+		}{
+			{"routes", req.Deletes.Routes},
+			{"plugins", req.Deletes.Plugins},
+			{"etps", req.Deletes.ETPs},
+			{"tls_profiles", req.Deletes.TLS},
+			{"upstreams", req.Deletes.Upstreams},
+			{"listeners", req.Deletes.Listeners},
+		}
+		for _, d := range delBatch {
+			for _, id := range d.ids {
+				id = strings.TrimSpace(id)
+				if id == "" {
+					continue
+				}
+				if _, err := tx.Exec(ctx, "DELETE FROM "+d.tbl+" WHERE id = ?", id); err != nil {
+					return nil, errx.Internal("delete "+d.tbl+" "+id, err)
+				}
 			}
 		}
 	}

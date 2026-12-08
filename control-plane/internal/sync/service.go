@@ -258,6 +258,14 @@ func (s *Service) ReadWorkingDraft(ctx context.Context) (WorkingDraft, error) {
 	}, nil
 }
 
+func (s *Service) CompilePreview(ctx context.Context, draft WorkingDraft, nextRev uint64) (*CompiledBundle, error) {
+	dec, err := s.decryptDraft(draft)
+	if err != nil {
+		return nil, err
+	}
+	return Compile(dec, nextRev)
+}
+
 func (s *Service) ValidateDryRun(ctx context.Context) (*CompiledBundle, error) {
 	draft, err := s.ReadWorkingDraft(ctx)
 	if err != nil {
