@@ -17,6 +17,7 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/route"
 	"github.com/phucle/velda-edge/control-plane/internal/upstream"
+	"github.com/phucle/velda-edge/control-plane/internal/user"
 	"github.com/phucle/velda-edge/control-plane/internal/user/auth"
 )
 
@@ -78,14 +79,15 @@ func TestSyncSnapshotHandlerContract(t *testing.T) {
 	if err := authSvc.Bootstrap(context.Background(), "admin", "admin-pass-123"); err != nil {
 		t.Fatalf("auth bootstrap: %v", err)
 	}
-	sum := sha256.Sum256([]byte("secret-sync-token"))
-	if _, err := authRepo.CreateAPIToken(context.Background(), "tok-sync-1", "edge-sync", "sync-agent", "secret-s", hex.EncodeToString(sum[:]), "admin", nil); err != nil {
+	const testAPIKey = "vld_ak_test_sync_0001"
+	const testAPISecret = "vld_sk_secret_sync_token"
+	sum := sha256.Sum256([]byte(testAPISecret))
+	if _, err := authRepo.CreateAPIToken(context.Background(), "tok-sync-1", "edge-sync", testAPIKey, hex.EncodeToString(sum[:]), []string{"releases:read"}, "admin", nil); err != nil {
 		t.Fatalf("create sync api token: %v", err)
 	}
 	r := gin.New()
 	RegisterSyncRoutes(r, svc, authSvc.SyncMiddleware())
 
-	// 1. Unauthorized without token.
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/sync/snapshot", nil)
 	r.ServeHTTP(w, req)
@@ -93,10 +95,10 @@ func TestSyncSnapshotHandlerContract(t *testing.T) {
 		t.Fatalf("expected 401 without token, got %d", w.Code)
 	}
 
-	// 2. 200 OK with zstd compression & X-Velda-Config-Hash.
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/sync/snapshot", nil)
-	req.Header.Set("Authorization", "Bearer secret-sync-token")
+	req.Header.Set(user.HeaderAPIKey, testAPIKey)
+	req.Header.Set(user.HeaderAPISecret, testAPISecret)
 	req.Header.Set("Accept-Encoding", "zstd, gzip")
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
@@ -132,20 +134,20 @@ func TestSyncSnapshotHandlerContract(t *testing.T) {
 		t.Fatalf("missing listeners domain in envelope")
 	}
 
-	// 3. 304 Not Modified when X-Velda-Config-Hash matches.
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/sync/snapshot", nil)
-	req.Header.Set("Authorization", "Bearer secret-sync-token")
+	req.Header.Set(user.HeaderAPIKey, testAPIKey)
+	req.Header.Set(user.HeaderAPISecret, testAPISecret)
 	req.Header.Set(HeaderConfigHash, compiled.ConfigHash)
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusNotModified {
 		t.Fatalf("expected 304, got %d", w.Code)
 	}
 
-	// 4. Gzip fallback.
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/sync/snapshot", nil)
-	req.Header.Set("Authorization", "Bearer secret-sync-token")
+	req.Header.Set(user.HeaderAPIKey, testAPIKey)
+	req.Header.Set(user.HeaderAPISecret, testAPISecret)
 	req.Header.Set("Accept-Encoding", "gzip")
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK || w.Header().Get("Content-Encoding") != "gzip" {

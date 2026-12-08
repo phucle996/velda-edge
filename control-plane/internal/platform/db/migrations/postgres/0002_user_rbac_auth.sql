@@ -56,18 +56,17 @@ CREATE TABLE IF NOT EXISTS user_roles (
 );
 
 CREATE TABLE IF NOT EXISTS api_tokens (
-    id           TEXT PRIMARY KEY,
-    name         TEXT NOT NULL,
-    scope        TEXT NOT NULL,
-    role         TEXT NOT NULL DEFAULT 'viewer',
-    prefix       TEXT NOT NULL,
-    token_hash   TEXT NOT NULL UNIQUE,
-    created_by   TEXT NOT NULL DEFAULT 'admin',
-    expires_at   TIMESTAMPTZ,
-    last_used_at TIMESTAMPTZ,
-    created_at   TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    id               TEXT PRIMARY KEY,
+    name             TEXT NOT NULL,
+    api_key          TEXT NOT NULL UNIQUE,
+    secret_hash      TEXT NOT NULL,
+    permissions_json TEXT NOT NULL DEFAULT '[]',
+    created_by       TEXT NOT NULL DEFAULT 'admin',
+    expires_at       TIMESTAMPTZ,
+    last_used_at     TIMESTAMPTZ,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
-CREATE INDEX IF NOT EXISTS idx_api_tokens_hash ON api_tokens (token_hash);
+CREATE INDEX IF NOT EXISTS idx_api_tokens_api_key ON api_tokens (api_key);
 
 CREATE TABLE IF NOT EXISTS oidc_providers (
     id            TEXT PRIMARY KEY,

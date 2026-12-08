@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"crypto/subtle"
 	"log"
 	"strconv"
 	"strings"
@@ -139,29 +140,40 @@ func (s *Service) Bootstrap(ctx context.Context, defaultUser, defaultPassword st
 	return s.repo.CreateBootstrapUser(ctx, errx.NewID("usr"), username, hash, "admin", mustChange)
 }
 
+func (s *Service) authenticateAPIToken(c *gin.Context, apiKey, apiSecret string, now time.Time) (*user.Actor, error) {
+	if apiKey == "" || apiSecret == "" || s.repo == nil {
+		return nil, errx.Unauthorized("invalid_api_credentials", "valid X-Velda-Api-Key and X-Velda-Api-Secret headers are required")
+	}
+	secretHash := user.HashToken(apiSecret)
+	if cached, ok := s.cache.getToken(apiKey, now); ok {
+		if subtle.ConstantTimeCompare([]byte(cached.secretHash), []byte(secretHash)) != 1 {
+			return nil, errx.Unauthorized("invalid_api_credentials", "invalid API key or secret")
+		}
+		return &user.Actor{
+			ID:          cached.id,
+			Username:    "apikey:" + cached.name,
+			Permissions: cached.permissions,
+			AuthType:    "api_token",
+		}, nil
+	}
+	apiTok, storedHash, err := s.repo.FindValidAPITokenByKey(c.Request.Context(), apiKey)
+	if err != nil || apiTok == nil || subtle.ConstantTimeCompare([]byte(storedHash), []byte(secretHash)) != 1 {
+		return nil, errx.Unauthorized("invalid_api_credentials", "invalid API key or secret")
+	}
+	s.cache.putToken(apiTok, storedHash, now)
+	s.repo.TouchAPITokenUsage(c.Request.Context(), apiTok.ID)
+	return &user.Actor{
+		ID:          apiTok.ID,
+		Username:    "apikey:" + apiTok.Name,
+		Permissions: apiTok.Permissions,
+		AuthType:    "api_token",
+	}, nil
+}
+
 func (s *Service) AuthenticateAdmin(c *gin.Context) (*user.Actor, error) {
 	now := time.Now()
-	if tok := extractBearerToken(c); tok != "" && s.repo != nil {
-		hash := user.HashToken(tok)
-		if cached, ok := s.cache.getToken(hash, now); ok {
-			return &user.Actor{
-				ID:          cached.id,
-				Username:    "token:" + cached.name,
-				Role:        cached.role,
-				Permissions: cached.permissions,
-				AuthType:    "api_token",
-			}, nil
-		}
-		if apiTok, err := s.repo.FindValidAPIToken(c.Request.Context(), hash); err == nil && apiTok != nil {
-			s.cache.putToken(hash, apiTok, now)
-			return &user.Actor{
-				ID:          apiTok.ID,
-				Username:    "token:" + apiTok.Name,
-				Role:        apiTok.Role,
-				Permissions: apiTok.Permissions,
-				AuthType:    "api_token",
-			}, nil
-		}
+	if apiKey, apiSecret, provided := extractAPICredentials(c); provided {
+		return s.authenticateAPIToken(c, apiKey, apiSecret, now)
 	}
 
 	cookie, err := c.Cookie(user.SessionCookieName)
@@ -233,51 +245,25 @@ func (s *Service) AdminMiddleware() gin.HandlerFunc {
 
 func (s *Service) SyncMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		now := time.Now()
-		tok := extractBearerToken(c)
-		if tok == "" {
-			tok = strings.TrimSpace(c.GetHeader("X-Velda-Sync-Token"))
+		apiKey, apiSecret, provided := extractAPICredentials(c)
+		if !provided {
+			errx.Write(c, errx.Unauthorized("invalid_sync_token", "valid X-Velda-Api-Key and X-Velda-Api-Secret headers with releases:read permission are required"))
+			c.Abort()
+			return
 		}
-		if tok != "" && s.repo != nil {
-			hash := user.HashToken(tok)
-			if cached, ok := s.cache.getToken(hash, now); ok {
-				actor := user.Actor{
-					ID:          cached.id,
-					Username:    "token:" + cached.name,
-					Role:        cached.role,
-					Permissions: cached.permissions,
-					AuthType:    "api_token",
-				}
-				if !actor.HasPermission("releases:read") {
-					errx.Write(c, errx.Forbidden("forbidden", "token missing required permission: releases:read"))
-					c.Abort()
-					return
-				}
-				setSyncActor(c, actor)
-				c.Next()
-				return
-			}
-			if apiTok, err := s.repo.FindValidAPIToken(c.Request.Context(), hash); err == nil && apiTok != nil {
-				s.cache.putToken(hash, apiTok, now)
-				actor := user.Actor{
-					ID:          apiTok.ID,
-					Username:    "token:" + apiTok.Name,
-					Role:        apiTok.Role,
-					Permissions: apiTok.Permissions,
-					AuthType:    "api_token",
-				}
-				if !actor.HasPermission("releases:read") {
-					errx.Write(c, errx.Forbidden("forbidden", "token missing required permission: releases:read"))
-					c.Abort()
-					return
-				}
-				setSyncActor(c, actor)
-				c.Next()
-				return
-			}
+		actor, err := s.authenticateAPIToken(c, apiKey, apiSecret, time.Now())
+		if err != nil {
+			errx.Write(c, errx.Unauthorized("invalid_sync_token", "valid X-Velda-Api-Key and X-Velda-Api-Secret headers with releases:read permission are required"))
+			c.Abort()
+			return
 		}
-		errx.Write(c, errx.Unauthorized("invalid_sync_token", "valid sync API token with releases:read permission is required"))
-		c.Abort()
+		if !actor.HasPermission("releases:read") {
+			errx.Write(c, errx.Forbidden("forbidden", "API token missing required permission: releases:read"))
+			c.Abort()
+			return
+		}
+		setSyncActor(c, *actor)
+		c.Next()
 	}
 }
 
@@ -323,12 +309,10 @@ func setSessionExpiresHeader(c *gin.Context, expiresAt, now time.Time) {
 	c.Header(user.SessionExpiresInHeader, strconv.FormatInt(secs, 10))
 }
 
-func extractBearerToken(c *gin.Context) string {
-	authz := strings.TrimSpace(c.GetHeader("Authorization"))
-	if len(authz) > 7 && strings.EqualFold(authz[:7], "Bearer ") {
-		return strings.TrimSpace(authz[7:])
-	}
-	return ""
+func extractAPICredentials(c *gin.Context) (apiKey, apiSecret string, provided bool) {
+	apiKey = strings.TrimSpace(c.GetHeader(user.HeaderAPIKey))
+	apiSecret = strings.TrimSpace(c.GetHeader(user.HeaderAPISecret))
+	return apiKey, apiSecret, apiKey != "" || apiSecret != ""
 }
 
 func isPasswordChangeAllowedPath(path string) bool {

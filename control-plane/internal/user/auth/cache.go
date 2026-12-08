@@ -19,7 +19,8 @@ type cachedSession struct {
 type cachedToken struct {
 	id             string
 	name           string
-	role           string
+	apiKey         string
+	secretHash     string
 	permissions    []string
 	cachedUntil    time.Time
 	tokenExpiresAt *time.Time
@@ -87,9 +88,9 @@ func (c *authCache) clearSessions() {
 	c.mu.Unlock()
 }
 
-func (c *authCache) getToken(tokenHash string, now time.Time) (cachedToken, bool) {
+func (c *authCache) getToken(apiKey string, now time.Time) (cachedToken, bool) {
 	c.mu.RLock()
-	entry, ok := c.tokens[tokenHash]
+	entry, ok := c.tokens[apiKey]
 	c.mu.RUnlock()
 	if !ok || !now.Before(entry.cachedUntil) {
 		return cachedToken{}, false
@@ -100,7 +101,7 @@ func (c *authCache) getToken(tokenHash string, now time.Time) (cachedToken, bool
 	return entry, true
 }
 
-func (c *authCache) putToken(tokenHash string, tok *user.APIToken, now time.Time) {
+func (c *authCache) putToken(tok *user.APIToken, secretHash string, now time.Time) {
 	until := now.Add(authCacheTTL)
 	if tok.ExpiresAt != nil && tok.ExpiresAt.Before(until) {
 		until = *tok.ExpiresAt
@@ -111,10 +112,11 @@ func (c *authCache) putToken(tokenHash string, tok *user.APIToken, now time.Time
 	perms := make([]string, len(tok.Permissions))
 	copy(perms, tok.Permissions)
 	c.mu.Lock()
-	c.tokens[tokenHash] = cachedToken{
+	c.tokens[tok.APIKey] = cachedToken{
 		id:             tok.ID,
 		name:           tok.Name,
-		role:           tok.Role,
+		apiKey:         tok.APIKey,
+		secretHash:     secretHash,
 		permissions:    perms,
 		cachedUntil:    until,
 		tokenExpiresAt: tok.ExpiresAt,
@@ -136,7 +138,6 @@ func (c *authCache) applyInvalidation(event string) {
 		c.deleteSessionsByUser(strings.TrimPrefix(event, "user:"))
 	case strings.HasPrefix(event, "role:"):
 		c.clearSessions()
-		c.clearTokens()
 	case strings.HasPrefix(event, "token:"):
 		c.clearTokens()
 	default:

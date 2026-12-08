@@ -15,6 +15,8 @@ const (
 	SessionCookieName      = "velda_session"
 	ActorContextKey        = "velda_actor"
 	SessionExpiresInHeader = "X-Session-Expires-In"
+	HeaderAPIKey           = "X-Velda-Api-Key"
+	HeaderAPISecret        = "X-Velda-Api-Secret"
 	DefaultSessionTTL      = 30 * time.Minute
 )
 
@@ -40,12 +42,24 @@ type Actor struct {
 	AuthType           string   `json:"auth_type"`
 }
 
-func (a Actor) HasPermission(perm string) bool {
+func (a Actor) IsAdmin() bool {
 	if a.Role == "admin" {
 		return true
 	}
 	for _, p := range a.Permissions {
-		if p == "*" || p == perm {
+		if p == "*" {
+			return true
+		}
+	}
+	return false
+}
+
+func (a Actor) HasPermission(perm string) bool {
+	if a.IsAdmin() {
+		return true
+	}
+	for _, p := range a.Permissions {
+		if p == perm {
 			return true
 		}
 	}
@@ -180,9 +194,8 @@ type Role struct {
 type APIToken struct {
 	ID          string     `json:"id"`
 	Name        string     `json:"name"`
-	Role        string     `json:"role"`
+	APIKey      string     `json:"api_key"`
 	Permissions []string   `json:"permissions"`
-	Prefix      string     `json:"prefix"`
 	CreatedBy   string     `json:"created_by"`
 	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
 	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
@@ -231,6 +244,32 @@ var AllPermissions = []string{
 	"tokens:delete",
 	"oidc:read",
 	"oidc:write",
+}
+
+func IsKnownPermission(perm string) bool {
+	for _, p := range AllPermissions {
+		if p == perm {
+			return true
+		}
+	}
+	return false
+}
+
+func NewAPIKey() (string, error) {
+	var buf [12]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	return "vld_ak_" + hex.EncodeToString(buf[:]), nil
+}
+
+func NewAPISecret() (plain string, secretHash string, err error) {
+	raw, _, err := NewToken()
+	if err != nil {
+		return "", "", err
+	}
+	plain = "vld_sk_" + raw
+	return plain, HashToken(plain), nil
 }
 
 func HashPassword(plain string) (string, error) {

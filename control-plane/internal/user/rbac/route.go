@@ -20,8 +20,8 @@ func RegisterRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set, requir
 
 	roles := v1.Group("/roles", mw.Admin)
 	{
-		roles.GET("", requireAny("roles:read", "users:create", "users:update", "tokens:create"), h.ListRoles)
-		roles.GET("/permissions", requireAny("roles:read", "roles:create", "roles:update"), h.ListPermissions)
+		roles.GET("", requireAny("roles:read", "users:create", "users:update"), h.ListRoles)
+		roles.GET("/permissions", requireAny("roles:read", "roles:create", "roles:update", "tokens:create"), h.ListPermissions)
 		roles.POST("", mw.Perm("roles:create"), h.CreateRole)
 		roles.PUT("/:id", mw.Perm("roles:update"), h.UpdateRole)
 		roles.DELETE("/:id", mw.Perm("roles:delete"), h.DeleteRole)

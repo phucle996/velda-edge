@@ -111,7 +111,7 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	if loginW.Code != http.StatusOK {
 		t.Fatalf("admin login: %d %s", loginW.Code, loginW.Body.String())
 	}
-	tokBody, _ := json.Marshal(map[string]string{"name": "e2e-admin", "role": "admin"})
+	tokBody, _ := json.Marshal(map[string]any{"name": "e2e-admin", "permissions": []string{"*"}})
 	tokReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/tokens", bytes.NewReader(tokBody))
 	tokReq.Header.Set("Content-Type", "application/json")
 	for _, c := range loginW.Result().Cookies() {
@@ -123,7 +123,8 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 		t.Fatalf("create e2e admin api token: %d %s", tokW.Code, tokW.Body.String())
 	}
 	var tokResp struct {
-		Plain string `json:"plain"`
+		APIKey    string `json:"api_key"`
+		APISecret string `json:"api_secret"`
 	}
 	_ = json.Unmarshal(tokW.Body.Bytes(), &tokResp)
 
@@ -136,7 +137,8 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 			rdr = bytes.NewReader(nil)
 		}
 		req := httptest.NewRequest(method, path, rdr)
-		req.Header.Set("Authorization", "Bearer "+tokResp.Plain)
+		req.Header.Set(user.HeaderAPIKey, tokResp.APIKey)
+		req.Header.Set(user.HeaderAPISecret, tokResp.APISecret)
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
@@ -279,20 +281,22 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	commitIDs = append(commitIDs, wRt.Header().Get("X-Velda-Commit-ID"))
 
 	wInitSyncTok := doAdmin(http.MethodPost, "/api/v1/auth/tokens", map[string]any{
-		"name": "e2e-sync-agent",
-		"role": "sync-agent",
+		"name":        "e2e-sync-agent",
+		"permissions": []string{"releases:read"},
 	})
 	if wInitSyncTok.Code != http.StatusCreated {
-		t.Fatalf("create sync-agent token: %d %s", wInitSyncTok.Code, wInitSyncTok.Body.String())
+		t.Fatalf("create sync token: %d %s", wInitSyncTok.Code, wInitSyncTok.Body.String())
 	}
 	var initSyncTok struct {
-		Plain string `json:"plain"`
+		APIKey    string `json:"api_key"`
+		APISecret string `json:"api_secret"`
 	}
 	_ = json.Unmarshal(wInitSyncTok.Body.Bytes(), &initSyncTok)
 
 	wSync := httptest.NewRecorder()
 	reqSync := httptest.NewRequest(http.MethodGet, "/api/v1/sync/snapshot", nil)
-	reqSync.Header.Set("Authorization", "Bearer "+initSyncTok.Plain)
+	reqSync.Header.Set(user.HeaderAPIKey, initSyncTok.APIKey)
+	reqSync.Header.Set(user.HeaderAPISecret, initSyncTok.APISecret)
 	syncR.ServeHTTP(wSync, reqSync)
 	if wSync.Code != http.StatusNotModified {
 		t.Fatalf("expected 304 before PR merge, got %d", wSync.Code)
@@ -325,7 +329,8 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 
 	wSync = httptest.NewRecorder()
 	reqSync = httptest.NewRequest(http.MethodGet, "/api/v1/sync/snapshot", nil)
-	reqSync.Header.Set("Authorization", "Bearer "+initSyncTok.Plain)
+	reqSync.Header.Set(user.HeaderAPIKey, initSyncTok.APIKey)
+	reqSync.Header.Set(user.HeaderAPISecret, initSyncTok.APISecret)
 	reqSync.Header.Set("Accept-Encoding", "zstd, gzip")
 	syncR.ServeHTTP(wSync, reqSync)
 	if wSync.Code != http.StatusOK || wSync.Header().Get("Content-Encoding") != "zstd" || wSync.Header().Get(syncbranch.HeaderRevision) != "1" {
@@ -341,7 +346,8 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 
 	w304 := httptest.NewRecorder()
 	req304 := httptest.NewRequest(http.MethodGet, "/api/v1/sync/snapshot", nil)
-	req304.Header.Set("Authorization", "Bearer "+initSyncTok.Plain)
+	req304.Header.Set(user.HeaderAPIKey, initSyncTok.APIKey)
+	req304.Header.Set(user.HeaderAPISecret, initSyncTok.APISecret)
 	req304.Header.Set(syncbranch.HeaderConfigHash, rev1Hash)
 	syncR.ServeHTTP(w304, req304)
 	if w304.Code != http.StatusNotModified {
@@ -381,7 +387,7 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 		t.Fatalf("expected AccessLog to record audit entries, got total=%d err=%v", auditResp.Total, err)
 	}
 
-	doWithToken := func(r *gin.Engine, tok, method, path string, body any) *httptest.ResponseRecorder {
+	doWithToken := func(r *gin.Engine, apiKey, apiSecret, method, path string, body any) *httptest.ResponseRecorder {
 		var rdr *bytes.Reader
 		if body != nil {
 			b, _ := json.Marshal(body)
@@ -390,7 +396,8 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 			rdr = bytes.NewReader(nil)
 		}
 		req := httptest.NewRequest(method, path, rdr)
-		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set(user.HeaderAPIKey, apiKey)
+		req.Header.Set(user.HeaderAPISecret, apiSecret)
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
@@ -400,60 +407,54 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	}
 
 	wSyncTok := doAdmin(http.MethodPost, "/api/v1/auth/tokens", map[string]any{
-		"name": "dp-sync-node",
-		"role": "sync-agent",
+		"name":        "dp-sync-node",
+		"permissions": []string{"releases:read"},
 	})
 	if wSyncTok.Code != http.StatusCreated {
-		t.Fatalf("issue sync-agent token: %d %s", wSyncTok.Code, wSyncTok.Body.String())
+		t.Fatalf("issue sync token: %d %s", wSyncTok.Code, wSyncTok.Body.String())
 	}
 	var syncTokResp struct {
-		Token user.APIToken `json:"token"`
-		Plain string        `json:"plain"`
+		Token     user.APIToken `json:"token"`
+		APIKey    string        `json:"api_key"`
+		APISecret string        `json:"api_secret"`
 	}
 	_ = json.Unmarshal(wSyncTok.Body.Bytes(), &syncTokResp)
 
-	if w := doWithToken(syncR, syncTokResp.Plain, http.MethodGet, "/api/v1/sync/snapshot", nil); w.Code != http.StatusOK && w.Code != http.StatusNotModified {
-		t.Fatalf("expected sync-agent token to pull snapshot, got %d %s", w.Code, w.Body.String())
+	if w := doWithToken(syncR, syncTokResp.APIKey, syncTokResp.APISecret, http.MethodGet, "/api/v1/sync/snapshot", nil); w.Code != http.StatusOK && w.Code != http.StatusNotModified {
+		t.Fatalf("expected sync token to pull snapshot, got %d %s", w.Code, w.Body.String())
 	}
-	if w := doWithToken(adminR, syncTokResp.Plain, http.MethodPost, "/api/v1/listeners", map[string]any{"id": "x"}); w.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for sync-agent POST /listeners, got %d %s", w.Code, w.Body.String())
+	if w := doWithToken(adminR, syncTokResp.APIKey, syncTokResp.APISecret, http.MethodPost, "/api/v1/listeners", map[string]any{"id": "x"}); w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for sync token POST /listeners, got %d %s", w.Code, w.Body.String())
 	}
 	if w := doAdmin(http.MethodDelete, "/api/v1/auth/tokens/"+syncTokResp.Token.ID, nil); w.Code != http.StatusNoContent {
-		t.Fatalf("revoke sync-agent token: %d", w.Code)
+		t.Fatalf("revoke sync token: %d", w.Code)
 	}
-	if w := doWithToken(syncR, syncTokResp.Plain, http.MethodGet, "/api/v1/sync/snapshot", nil); w.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 after revoking sync-agent token, got %d", w.Code)
+	if w := doWithToken(syncR, syncTokResp.APIKey, syncTokResp.APISecret, http.MethodGet, "/api/v1/sync/snapshot", nil); w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after revoking sync token, got %d", w.Code)
 	}
 
-	wCustomRole := doAdmin(http.MethodPost, "/api/v1/roles", map[string]any{
-		"name":        "logs-reader",
-		"description": "Logs only",
+	wLogsTok := doAdmin(http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+		"name":        "logs-bot",
 		"permissions": []string{"observability:logs:read"},
 	})
-	if wCustomRole.Code != http.StatusCreated {
-		t.Fatalf("create custom role: %d %s", wCustomRole.Code, wCustomRole.Body.String())
-	}
-	wLogsTok := doAdmin(http.MethodPost, "/api/v1/auth/tokens", map[string]any{
-		"name": "logs-bot",
-		"role": "logs-reader",
-	})
 	if wLogsTok.Code != http.StatusCreated {
-		t.Fatalf("issue logs-reader token: %d %s", wLogsTok.Code, wLogsTok.Body.String())
+		t.Fatalf("issue logs token: %d %s", wLogsTok.Code, wLogsTok.Body.String())
 	}
 	var logsTokResp struct {
-		Token user.APIToken `json:"token"`
-		Plain string        `json:"plain"`
+		Token     user.APIToken `json:"token"`
+		APIKey    string        `json:"api_key"`
+		APISecret string        `json:"api_secret"`
 	}
 	_ = json.Unmarshal(wLogsTok.Body.Bytes(), &logsTokResp)
 
-	if w := doWithToken(syncR, logsTokResp.Plain, http.MethodGet, "/api/v1/sync/snapshot", nil); w.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for logs-reader on sync snapshot, got %d %s", w.Code, w.Body.String())
+	if w := doWithToken(syncR, logsTokResp.APIKey, logsTokResp.APISecret, http.MethodGet, "/api/v1/sync/snapshot", nil); w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for logs token on sync snapshot, got %d %s", w.Code, w.Body.String())
 	}
-	if w := doWithToken(adminR, logsTokResp.Plain, http.MethodGet, "/api/v1/listeners", nil); w.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for logs-reader on listeners, got %d %s", w.Code, w.Body.String())
+	if w := doWithToken(adminR, logsTokResp.APIKey, logsTokResp.APISecret, http.MethodGet, "/api/v1/listeners", nil); w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for logs token on listeners, got %d %s", w.Code, w.Body.String())
 	}
-	if w := doWithToken(adminR, logsTokResp.Plain, http.MethodPost, "/api/v1/obs/logs/query", map[string]any{"query": "{job=\"velda\"}"}); w.Code == http.StatusUnauthorized || w.Code == http.StatusForbidden {
-		t.Fatalf("expected logs-reader to pass RBAC on /obs/logs/query, got %d %s", w.Code, w.Body.String())
+	if w := doWithToken(adminR, logsTokResp.APIKey, logsTokResp.APISecret, http.MethodPost, "/api/v1/obs/logs/query", map[string]any{"query": "{job=\"velda\"}"}); w.Code == http.StatusUnauthorized || w.Code == http.StatusForbidden {
+		t.Fatalf("expected logs token to pass RBAC on /obs/logs/query, got %d %s", w.Code, w.Body.String())
 	}
 
 	wDisc := doAdmin(http.MethodPost, "/api/v1/changes/discussions", map[string]any{

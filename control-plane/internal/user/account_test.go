@@ -203,18 +203,22 @@ func TestOIDCStrictExplicitLinkAndLogin(t *testing.T) {
 	if wLoginAdmin.Code != http.StatusOK {
 		t.Fatalf("admin login: %d %s", wLoginAdmin.Code, wLoginAdmin.Body.String())
 	}
-	wTok := doJSON(r, http.MethodPost, "/api/v1/auth/tokens", map[string]string{
-		"name": "test-admin",
-		"role": "admin",
+	wTok := doJSON(r, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+		"name":        "test-admin",
+		"permissions": []string{"*"},
 	}, nil, wLoginAdmin.Result().Cookies())
 	if wTok.Code != http.StatusCreated {
 		t.Fatalf("create admin token: %d %s", wTok.Code, wTok.Body.String())
 	}
 	var tokResp struct {
-		Plain string `json:"plain"`
+		APIKey    string `json:"api_key"`
+		APISecret string `json:"api_secret"`
 	}
 	_ = json.Unmarshal(wTok.Body.Bytes(), &tokResp)
-	adminHdr := map[string]string{"Authorization": "Bearer " + tokResp.Plain}
+	adminHdr := map[string]string{
+		user.HeaderAPIKey:    tokResp.APIKey,
+		user.HeaderAPISecret: tokResp.APISecret,
+	}
 
 	var idp *httptest.Server
 	idp = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

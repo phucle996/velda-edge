@@ -547,7 +547,7 @@ func (s *Service) reviewPR(c *gin.Context, approve bool) {
 		errx.Write(c, errx.Conflict("pr_not_open", fmt.Sprintf("change request is already %q", pr.Status), nil))
 		return
 	}
-	if approve && pr.AuthorID == actor.ID && actor.Role != "admin" {
+	if approve && pr.AuthorID == actor.ID && !actor.IsAdmin() {
 		errx.Write(c, errx.Forbidden("self_approval_forbidden", "non-admin authors cannot approve their own change request"))
 		return
 	}

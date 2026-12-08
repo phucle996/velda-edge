@@ -142,18 +142,22 @@ func mintAdminTokenHeader(t *testing.T, adminR *gin.Engine) map[string]string {
 	if wLogin.Code != http.StatusOK {
 		t.Fatalf("admin login: %d %s", wLogin.Code, wLogin.Body.String())
 	}
-	wTok := doJSON(adminR, http.MethodPost, "/api/v1/auth/tokens", map[string]string{
-		"name": "test-admin",
-		"role": "admin",
+	wTok := doJSON(adminR, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+		"name":        "test-admin",
+		"permissions": []string{"*"},
 	}, nil, wLogin.Result().Cookies())
 	if wTok.Code != http.StatusCreated {
 		t.Fatalf("create admin api token: %d %s", wTok.Code, wTok.Body.String())
 	}
 	var resp struct {
-		Plain string `json:"plain"`
+		APIKey    string `json:"api_key"`
+		APISecret string `json:"api_secret"`
 	}
 	_ = json.Unmarshal(wTok.Body.Bytes(), &resp)
-	return map[string]string{"Authorization": "Bearer " + resp.Plain}
+	return map[string]string{
+		user.HeaderAPIKey:    resp.APIKey,
+		user.HeaderAPISecret: resp.APISecret,
+	}
 }
 
 func TestDisableUserEvictsCachedSession(t *testing.T) {
@@ -198,46 +202,109 @@ func TestRevokeAPITokenEvictsCache(t *testing.T) {
 	adminHdr := mintAdminTokenHeader(t, adminR)
 
 	if w := doJSON(adminR, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
-		"name": "bad-role-tok",
-		"role": "nonexistent-role",
+		"name":        "empty-perms-tok",
+		"permissions": []string{},
 	}, adminHdr, nil); w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for unknown role, got %d %s", w.Code, w.Body.String())
+		t.Fatalf("expected 400 for empty permissions, got %d %s", w.Code, w.Body.String())
+	}
+	if w := doJSON(adminR, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+		"name":        "unknown-perm-tok",
+		"permissions": []string{"nonexistent:perm"},
+	}, adminHdr, nil); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown permission, got %d %s", w.Code, w.Body.String())
 	}
 
-	for _, role := range []string{"admin", "sync-agent"} {
+	cases := []struct {
+		name   string
+		perms  []string
+		isSync bool
+	}{
+		{name: "ci-admin", perms: []string{"*"}, isSync: false},
+		{name: "ci-sync", perms: []string{"releases:read"}, isSync: true},
+	}
+	for _, tc := range cases {
 		wTok := doJSON(adminR, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
-			"name": "ci-" + role,
-			"role": role,
+			"name":        tc.name,
+			"permissions": tc.perms,
 		}, adminHdr, nil)
 		if wTok.Code != http.StatusCreated {
-			t.Fatalf("create %s token: %d %s", role, wTok.Code, wTok.Body.String())
+			t.Fatalf("create %s token: %d %s", tc.name, wTok.Code, wTok.Body.String())
 		}
 		var resp struct {
-			Token user.APIToken `json:"token"`
-			Plain string        `json:"plain"`
+			Token     user.APIToken `json:"token"`
+			APIKey    string        `json:"api_key"`
+			APISecret string        `json:"api_secret"`
 		}
 		_ = json.Unmarshal(wTok.Body.Bytes(), &resp)
-		if resp.Token.Role != role || len(resp.Token.Permissions) == 0 {
-			t.Fatalf("unexpected token metadata: %+v", resp.Token)
+		if resp.APIKey == "" || resp.APISecret == "" || resp.Token.APIKey != resp.APIKey || len(resp.Token.Permissions) == 0 {
+			t.Fatalf("unexpected token metadata: %+v", resp)
 		}
-		tokHdr := map[string]string{"Authorization": "Bearer " + resp.Plain}
+		tokHdr := map[string]string{
+			user.HeaderAPIKey:    resp.APIKey,
+			user.HeaderAPISecret: resp.APISecret,
+		}
 
 		targetR, path := adminR, "/api/v1/auth/me"
-		if role == "sync-agent" {
+		if tc.isSync {
 			targetR, path = syncR, "/api/v1/sync/ping"
 		}
-		if w := doJSON(targetR, http.MethodGet, path, nil, tokHdr, nil); w.Code != http.StatusOK {
-			t.Fatalf("%s token cache fill: %d", role, w.Code)
+		if w := doJSON(targetR, http.MethodGet, path, nil, map[string]string{"Authorization": "Bearer " + resp.APISecret}, nil); w.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 when using Bearer instead of 2 headers, got %d", w.Code)
+		}
+		if w := doJSON(targetR, http.MethodGet, path, nil, map[string]string{user.HeaderAPIKey: resp.APIKey, user.HeaderAPISecret: "wrong-secret"}, nil); w.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 for wrong secret, got %d", w.Code)
 		}
 		if w := doJSON(targetR, http.MethodGet, path, nil, tokHdr, nil); w.Code != http.StatusOK {
-			t.Fatalf("%s token cache hit: %d", role, w.Code)
+			t.Fatalf("%s token cache fill: %d", tc.name, w.Code)
+		}
+		if w := doJSON(targetR, http.MethodGet, path, nil, tokHdr, nil); w.Code != http.StatusOK {
+			t.Fatalf("%s token cache hit: %d", tc.name, w.Code)
 		}
 		if w := doJSON(adminR, http.MethodDelete, "/api/v1/auth/tokens/"+resp.Token.ID, nil, adminHdr, nil); w.Code != http.StatusNoContent {
-			t.Fatalf("delete %s token: %d", role, w.Code)
+			t.Fatalf("delete %s token: %d", tc.name, w.Code)
 		}
 		if w := doJSON(targetR, http.MethodGet, path, nil, tokHdr, nil); w.Code != http.StatusUnauthorized {
-			t.Fatalf("expected 401 immediately after revoking %s token, got %d", role, w.Code)
+			t.Fatalf("expected 401 immediately after revoking %s token, got %d", tc.name, w.Code)
 		}
+	}
+
+	// Non-admin with tokens:create cannot escalate beyond their own permissions.
+	if w := doJSON(adminR, http.MethodPost, "/api/v1/roles", map[string]any{
+		"name":        "token-issuer",
+		"description": "Limited token issuer",
+		"permissions": []string{"tokens:create", "routes:read"},
+	}, adminHdr, nil); w.Code != http.StatusCreated {
+		t.Fatalf("create token-issuer role: %d %s", w.Code, w.Body.String())
+	}
+	if w := doJSON(adminR, http.MethodPost, "/api/v1/users", map[string]any{
+		"username": "bob",
+		"password": "bob-pass-123",
+		"role":     "token-issuer",
+	}, adminHdr, nil); w.Code != http.StatusCreated {
+		t.Fatalf("create bob: %d %s", w.Code, w.Body.String())
+	}
+	wBobLogin := doJSON(adminR, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"username": "bob",
+		"password": "bob-pass-123",
+	}, nil, nil)
+	bobCookies := wBobLogin.Result().Cookies()
+	if w := doJSON(adminR, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+		"name":        "escalate-wildcard",
+		"permissions": []string{"*"},
+	}, nil, bobCookies); w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for wildcard escalation, got %d %s", w.Code, w.Body.String())
+	}
+	if w := doJSON(adminR, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+		"name":        "escalate-users",
+		"permissions": []string{"routes:read", "users:delete"},
+	}, nil, bobCookies); w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for permission escalation, got %d %s", w.Code, w.Body.String())
+	}
+	if w := doJSON(adminR, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+		"name":        "subset-ok",
+		"permissions": []string{"routes:read"},
+	}, nil, bobCookies); w.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for valid subset token, got %d %s", w.Code, w.Body.String())
 	}
 }
 

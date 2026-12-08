@@ -366,9 +366,9 @@ func (h *Handler) ListTokens(c *gin.Context) {
 
 func (h *Handler) CreateToken(c *gin.Context) {
 	var req struct {
-		Name          string `json:"name"`
-		Role          string `json:"role"`
-		ExpiresInDays int    `json:"expires_in_days"`
+		Name          string   `json:"name"`
+		Permissions   []string `json:"permissions"`
+		ExpiresInDays int      `json:"expires_in_days"`
 	}
 	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
@@ -379,42 +379,72 @@ func (h *Handler) CreateToken(c *gin.Context) {
 		errx.Write(c, errx.Validation("invalid_name", "token name must be 2..64 characters"))
 		return
 	}
-	req.Role = strings.TrimSpace(req.Role)
-	if req.Role == "" {
-		errx.Write(c, errx.Validation("invalid_role", "token role is required"))
+
+	actor := user.ActorFromContext(c)
+	callerWildcard := actor.IsAdmin()
+
+	seen := make(map[string]struct{}, len(req.Permissions))
+	perms := make([]string, 0, len(req.Permissions))
+	hasWildcard := false
+	for _, raw := range req.Permissions {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		if p == "*" {
+			if !callerWildcard {
+				errx.Write(c, errx.Forbidden("privilege_escalation", "cannot grant wildcard permission that you do not hold"))
+				return
+			}
+			hasWildcard = true
+		} else {
+			if !user.IsKnownPermission(p) {
+				errx.Write(c, errx.Validation("unknown_permission", fmt.Sprintf("unknown permission %q", p)))
+				return
+			}
+			if !actor.HasPermission(p) {
+				errx.Write(c, errx.Forbidden("privilege_escalation", fmt.Sprintf("cannot grant permission %q that you do not hold", p)))
+				return
+			}
+		}
+		seen[p] = struct{}{}
+		perms = append(perms, p)
+	}
+	if len(perms) == 0 {
+		errx.Write(c, errx.Validation("empty_permissions", "select at least one permission for the API token"))
 		return
 	}
-	exists, err := h.svc.repo.RoleExists(c.Request.Context(), req.Role)
+	if hasWildcard {
+		perms = []string{"*"}
+	}
+
+	apiKey, err := user.NewAPIKey()
 	if err != nil {
-		errx.Write(c, err)
+		errx.Write(c, errx.Internal("generate api key", err))
 		return
 	}
-	if !exists {
-		errx.Write(c, errx.Validation("unknown_role", fmt.Sprintf("role %q does not exist", req.Role)))
-		return
-	}
-	plainRaw, _, err := user.NewToken()
+	apiSecret, secretHash, err := user.NewAPISecret()
 	if err != nil {
-		errx.Write(c, errx.Internal("generate api token", err))
+		errx.Write(c, errx.Internal("generate api secret", err))
 		return
 	}
-	plain := "vld_tok_" + plainRaw
-	prefix := plain[:16]
-	tokenHash := user.HashToken(plain)
 	var exp *time.Time
 	if req.ExpiresInDays > 0 {
 		t := time.Now().UTC().Add(time.Duration(req.ExpiresInDays) * 24 * time.Hour)
 		exp = &t
 	}
-	actor := user.ActorFromContext(c)
-	tok, err := h.svc.repo.CreateAPIToken(c.Request.Context(), errx.NewID("tok"), req.Name, req.Role, prefix, tokenHash, actor.Username, exp)
+	tok, err := h.svc.repo.CreateAPIToken(c.Request.Context(), errx.NewID("tok"), req.Name, apiKey, secretHash, perms, actor.Username, exp)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{
-		"token": tok,
-		"plain": plain,
+		"token":      tok,
+		"api_key":    apiKey,
+		"api_secret": apiSecret,
 	})
 }
 

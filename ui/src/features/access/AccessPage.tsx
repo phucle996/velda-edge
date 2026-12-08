@@ -132,10 +132,15 @@ export function AccessPage() {
 
   const [tokenDrawerOpen, setTokenDrawerOpen] = useState(false);
   const [tName, setTName] = useState('');
-  const [tRole, setTRole] = useState('sync-agent');
+  const [tPerms, setTPerms] = useState<string[]>(['releases:read']);
   const [tDays, setTDays] = useState('90');
-  const [issuedSecret, setIssuedSecret] = useState<{ name: string; role: string; plain: string } | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [issuedSecret, setIssuedSecret] = useState<{
+    name: string;
+    apiKey: string;
+    apiSecret: string;
+    permissions: string[];
+  } | null>(null);
+  const [copiedField, setCopiedField] = useState<'key' | 'secret' | 'curl' | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<APIToken | null>(null);
 
   /* OIDC Provider Drawer */
@@ -156,27 +161,24 @@ export function AccessPage() {
 
   const load = async () => {
     try {
-      const wantRoles = canRolesRead || canUsersCreate || canUsersUpdate || canTokensCreate;
-      const wantPerms = canRolesRead || canRolesCreate || canRolesUpdate;
+      const wantRoles = canRolesRead || canUsersCreate || canUsersUpdate;
+      const wantPerms = canRolesRead || canRolesCreate || canRolesUpdate || canTokensCreate;
       const [uRes, rRes, pRes, tRes, oRes] = await Promise.all([
         canUsersRead ? apiRequest<ListResponse<User>>('/api/v1/users') : Promise.resolve({ items: [], total: 0 }),
         wantRoles
           ? apiRequest<ListResponse<Role>>('/api/v1/roles').catch(() => ({ items: [], total: 0 }))
           : Promise.resolve({ items: [], total: 0 }),
-        wantPerms ? apiRequest<{ items: string[] }>('/api/v1/roles/permissions') : Promise.resolve({ items: [] }),
+        wantPerms
+          ? apiRequest<{ items: string[] }>('/api/v1/roles/permissions').catch(() => ({ items: [] }))
+          : Promise.resolve({ items: [] }),
         canTokensView ? apiRequest<ListResponse<APIToken>>('/api/v1/auth/tokens') : Promise.resolve({ items: [], total: 0 }),
         canOidcRead ? apiRequest<ListResponse<OIDCProvider>>('/api/v1/oidc/providers') : Promise.resolve({ items: [], total: 0 }),
       ]);
-      const loadedRoles = rRes.items ?? [];
       setUsers(uRes.items ?? []);
-      setRoles(loadedRoles);
+      setRoles(rRes.items ?? []);
       setPermissions(pRes.items ?? []);
       setTokens(tRes.items ?? []);
       setOidcProviders(oRes.items ?? []);
-      if (loadedRoles.length > 0 && !loadedRoles.some((r) => r.name === tRole)) {
-        const defaultRole = loadedRoles.find((r) => r.name === 'sync-agent') ?? loadedRoles[0];
-        setTRole(defaultRole.name);
-      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load access control data');
     }
@@ -185,6 +187,31 @@ export function AccessPage() {
   useEffect(() => {
     void load();
   }, []);
+
+  const isWildcardActor = useMemo(
+    () => currentUser?.role === 'admin' || (currentUser?.permissions ?? []).includes('*'),
+    [currentUser],
+  );
+
+  const grantablePermissions = useMemo(
+    () => (isWildcardActor ? permissions : permissions.filter((p) => can(p))),
+    [permissions, isWildcardActor, can],
+  );
+
+  const groupedGrantablePermissions = useMemo(() => {
+    const claimed = new Set<string>();
+    const out: [string, string[]][] = [];
+    for (const def of PERMISSION_GROUPS) {
+      const matched = grantablePermissions.filter((p) => def.prefixes.some((pre) => p.startsWith(pre)));
+      if (matched.length > 0) {
+        matched.forEach((p) => claimed.add(p));
+        out.push([def.label, matched]);
+      }
+    }
+    const rest = grantablePermissions.filter((p) => !claimed.has(p));
+    if (rest.length > 0) out.push(['Other', rest]);
+    return out;
+  }, [grantablePermissions]);
 
   const groupedPermissions = useMemo(() => {
     const claimed = new Set<string>();
@@ -322,23 +349,32 @@ export function AccessPage() {
   };
 
   const issueToken = async () => {
+    if (tPerms.length === 0) {
+      toast.error('Select at least one permission');
+      return;
+    }
     try {
       const days = Number(tDays);
-      const res = await apiRequest<{ token: APIToken; plain: string }>('/api/v1/auth/tokens', {
+      const res = await apiRequest<{ token: APIToken; api_key: string; api_secret: string }>('/api/v1/auth/tokens', {
         method: 'POST',
         body: {
           name: tName.trim(),
-          role: tRole,
+          permissions: tPerms,
           expires_in_days: Number.isFinite(days) && days > 0 ? days : 0,
         },
       });
-      setIssuedSecret({ name: res.token.name, role: res.token.role, plain: res.plain });
+      setIssuedSecret({
+        name: res.token.name,
+        apiKey: res.api_key,
+        apiSecret: res.api_secret,
+        permissions: res.token.permissions,
+      });
       setTokenDrawerOpen(false);
       setTName('');
-      toast.success(`Issued "${res.token.role}" token "${res.token.name}"`);
+      toast.success(`Created API token "${res.token.name}"`);
       await load();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to issue token');
+      toast.error(err instanceof Error ? err.message : 'Failed to create API token');
     }
   };
 
@@ -354,15 +390,31 @@ export function AccessPage() {
     }
   };
 
-  const copyPlain = async (val: string) => {
+  const copyCredential = async (field: 'key' | 'secret' | 'curl', val: string, label: string) => {
     const ok = await copyToClipboard(val);
     if (ok) {
-      setCopied(true);
-      toast.success('Copied token to clipboard');
-      setTimeout(() => setCopied(false), 1800);
+      setCopiedField(field);
+      toast.success(`Copied ${label}`);
+      setTimeout(() => setCopiedField(null), 1800);
     } else {
-      toast.error('Copy failed — please select and copy the token manually');
+      toast.error('Copy failed — please select and copy manually');
     }
+  };
+
+  const toggleTokenPerm = (p: string) => {
+    setTPerms((prev) => {
+      const clean = prev.filter((x) => x !== '*');
+      return clean.includes(p) ? clean.filter((x) => x !== p) : [...clean, p];
+    });
+  };
+
+  const toggleTokenGroupPerms = (perms: string[]) => {
+    setTPerms((prev) => {
+      const clean = prev.filter((x) => x !== '*');
+      const allSelected = perms.every((p) => clean.includes(p));
+      if (allSelected) return clean.filter((p) => !perms.includes(p));
+      return Array.from(new Set([...clean, ...perms]));
+    });
   };
 
   const confirmReset2FA = async () => {
@@ -518,12 +570,14 @@ export function AccessPage() {
               <Button
                 variant="primary"
                 onClick={() => {
-                  const defaultRole = roles.find((r) => r.name === 'sync-agent') ?? roles[0];
-                  if (defaultRole) setTRole(defaultRole.name);
+                  const defaultPerms = grantablePermissions.includes('releases:read')
+                    ? ['releases:read']
+                    : grantablePermissions.slice(0, 1);
+                  setTPerms(defaultPerms);
                   setTokenDrawerOpen(true);
                 }}
               >
-                <KeyRound className="w-3.5 h-3.5" /> Issue Token
+                <KeyRound className="w-3.5 h-3.5" /> New API Token
               </Button>
             )}
             {tab === 'oidc' && canOidcWrite && (
@@ -547,23 +601,70 @@ export function AccessPage() {
       />
 
       {issuedSecret && (
-        <div className="rounded-md border border-[#FF9830]/40 bg-[#FF9830]/10 p-4 space-y-2">
+        <div className="rounded-md border border-[#FF9830]/40 bg-[#FF9830]/10 p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="text-[13px] font-semibold text-amber-900 dark:text-[#FF9830]">
-              Copy your new "{issuedSecret.role}" token "{issuedSecret.name}" now — it will not be shown again
+              Save the API Secret for "{issuedSecret.name}" now — it will not be shown again
             </div>
             <Button size="sm" variant="ghost" onClick={() => setIssuedSecret(null)}>
               Dismiss
             </Button>
           </div>
-          <div className="flex items-center gap-2">
-            <code className="flex-1 rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#0D0E12] px-3 py-1.5 text-[12px] break-all">
-              {issuedSecret.plain}
-            </code>
-            <Button size="sm" variant="primary" onClick={() => void copyPlain(issuedSecret.plain)}>
-              {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-              {copied ? 'Copied' : 'Copy'}
-            </Button>
+          <div className="grid grid-cols-1 gap-2">
+            <div className="space-y-1">
+              <div className="text-[11px] font-medium uppercase tracking-wider text-slate-600 dark:text-[#8E95A5]">
+                API Key (<span className="mono">X-Velda-Api-Key</span>)
+              </div>
+              <div className="flex items-center gap-2">
+                <code className="flex-1 rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#0D0E12] px-3 py-1.5 text-[12px] break-all">
+                  {issuedSecret.apiKey}
+                </code>
+                <Button
+                  size="sm"
+                  onClick={() => void copyCredential('key', issuedSecret.apiKey, 'API Key')}
+                >
+                  {copiedField === 'key' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedField === 'key' ? 'Copied' : 'Copy Key'}
+                </Button>
+              </div>
+            </div>
+            <div className="space-y-1">
+              <div className="text-[11px] font-medium uppercase tracking-wider text-amber-900 dark:text-[#FF9830]">
+                API Secret (<span className="mono">X-Velda-Api-Secret</span> · shown once)
+              </div>
+              <div className="flex items-center gap-2">
+                <code className="flex-1 rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#0D0E12] px-3 py-1.5 text-[12px] break-all">
+                  {issuedSecret.apiSecret}
+                </code>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => void copyCredential('secret', issuedSecret.apiSecret, 'API Secret')}
+                >
+                  {copiedField === 'secret' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedField === 'secret' ? 'Copied' : 'Copy Secret'}
+                </Button>
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <code className="text-[11px] text-slate-700 dark:text-[#CCCCDC] truncate">
+                curl -H "X-Velda-Api-Key: {issuedSecret.apiKey}" -H "X-Velda-Api-Secret: {issuedSecret.apiSecret}" {window.location.origin}/api/v1/auth/me
+              </code>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() =>
+                  void copyCredential(
+                    'curl',
+                    `curl -H "X-Velda-Api-Key: ${issuedSecret.apiKey}" -H "X-Velda-Api-Secret: ${issuedSecret.apiSecret}" ${window.location.origin}/api/v1/auth/me`,
+                    'curl command',
+                  )
+                }
+              >
+                {copiedField === 'curl' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                Copy curl
+              </Button>
+            </div>
           </div>
         </div>
       )}
@@ -735,14 +836,14 @@ export function AccessPage() {
 
       {tab === 'tokens' && canTokensView && (
         <Panel
-          title="API & Sync Bearer Tokens"
-          subtitle="Any token assigned a role with releases:read can authenticate Data Plane velda-sync against the Sync port."
+          title="API Tokens"
+          subtitle="Fine-grained API key & secret pairs authenticated with X-Velda-Api-Key and X-Velda-Api-Secret headers. Tokens with releases:read can pull snapshots on the Sync port."
         >
           {tokens.length === 0 ? (
             <EmptyState
               icon={<KeyRound className="h-5 w-5" />}
-              title="No DB-issued tokens yet"
-              description="Click 'Issue Token' to mint a revocable RBAC bearer token."
+              title="No API tokens yet"
+              description="Click 'New API Token' to create a fine-grained API key & secret scoped to your permissions."
             />
           ) : (
             <Table
@@ -750,8 +851,8 @@ export function AccessPage() {
               onSort={setTokenSort}
               headers={[
                 { label: 'Name', sortKey: 'name' },
-                { label: 'Role', sortKey: 'role' },
-                { label: 'Prefix', sortKey: 'prefix' },
+                { label: 'API Key', sortKey: 'key' },
+                { label: 'Permissions', sortKey: 'perms' },
                 { label: 'Created By', sortKey: 'by' },
                 { label: 'Expires', sortKey: 'expires' },
                 { label: 'Last Used', sortKey: 'used' },
@@ -760,28 +861,58 @@ export function AccessPage() {
             >
               {sortRows(tokens, tokenSort, {
                 name: (t) => t.name,
-                role: (t) => t.role,
-                prefix: (t) => t.prefix,
+                key: (t) => t.api_key,
+                perms: (t) => t.permissions.length,
                 by: (t) => t.created_by,
                 expires: (t) => (t.expires_at ? Date.parse(t.expires_at) : Number.MAX_SAFE_INTEGER),
                 used: (t) => (t.last_used_at ? Date.parse(t.last_used_at) : 0),
               }).map((tok) => {
                 const perms = tok.permissions ?? [];
                 const canSync = hasSyncPermission(perms);
-                const permLabel = perms.includes('*')
-                  ? 'all'
-                  : `${perms.length} ${perms.length === 1 ? 'perm' : 'perms'}`;
+                const isWildcard = perms.includes('*');
+                const preview = perms.slice(0, 3);
+                const extra = perms.length - preview.length;
                 return (
                   <tr key={tok.id} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
                     <td className="py-2.5 px-3 font-medium text-[#24292E] dark:text-[#F0F2F5]">{tok.name}</td>
                     <td className="py-2.5 px-3">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge tone={tok.role === 'admin' ? 'amber' : 'blue'}>{tok.role}</Badge>
-                        <span className="text-[11px] mono text-slate-500 dark:text-[#8E95A5]">{permLabel}</span>
+                      <div className="inline-flex items-center gap-1.5">
+                        <code className="mono text-[11.5px] text-slate-700 dark:text-[#CCCCDC]">{tok.api_key}</code>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (await copyToClipboard(tok.api_key)) toast.success('Copied API Key');
+                          }}
+                          className="text-slate-400 hover:text-slate-700 dark:hover:text-[#F0F2F5] cursor-pointer"
+                          title="Copy API Key"
+                        >
+                          <Copy className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <div className="flex flex-wrap items-center gap-1">
+                        {isWildcard ? (
+                          <Badge tone="amber" className="mono">* (all)</Badge>
+                        ) : (
+                          <>
+                            {preview.map((p) => (
+                              <Badge key={p} tone="blue" className="mono text-[10.5px]">
+                                {p}
+                              </Badge>
+                            ))}
+                            {extra > 0 && (
+                              <span title={perms.join(', ')}>
+                                <Badge tone="neutral" className="mono text-[10.5px]">
+                                  +{extra} more
+                                </Badge>
+                              </span>
+                            )}
+                          </>
+                        )}
                         {canSync && <Badge tone="emerald">DP Sync ✓</Badge>}
                       </div>
                     </td>
-                    <td className="py-2.5 px-3 mono text-[12px]">{tok.prefix}…</td>
                     <td className="py-2.5 px-3 mono text-[12px]">{tok.created_by}</td>
                     <td className="py-2.5 px-3 text-slate-500 dark:text-[#8E95A5]">
                       {tok.expires_at ? new Date(tok.expires_at).toLocaleDateString() : 'Never'}
@@ -1069,36 +1200,107 @@ export function AccessPage() {
       <Drawer
         open={tokenDrawerOpen}
         onClose={() => setTokenDrawerOpen(false)}
-        title="Issue RBAC API / Sync Bearer Token"
-        width="max-w-md"
+        title="New API Token"
+        width="max-w-2xl"
         footer={
           <>
             <Button onClick={() => setTokenDrawerOpen(false)}>Cancel</Button>
-            <Button variant="primary" onClick={() => void issueToken()}>
-              Issue Token
+            <Button variant="primary" disabled={tPerms.length === 0 || tName.trim().length < 2} onClick={() => void issueToken()}>
+              Create API Token
             </Button>
           </>
         }
       >
-        <Field label="Token Name" required>
-          <Input value={tName} onChange={(e) => setTName(e.target.value)} placeholder="velda-gw-prod-1" />
-        </Field>
-        <Field
-          label="Role"
-          hint="Any token assigned a role with releases:read can authenticate Data Plane velda-sync against the Sync port."
-          required
-        >
-          <Select value={tRole} onChange={(e) => setTRole(e.target.value)}>
-            {roles.map((r) => (
-              <option key={r.name} value={r.name}>
-                {r.description ? `${r.name} — ${r.description}` : r.name}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <Field label="Expires In (Days)" hint="0 = never expires">
-          <Input type="number" min={0} value={tDays} onChange={(e) => setTDays(e.target.value)} />
-        </Field>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Field label="Token Name" required>
+            <Input value={tName} onChange={(e) => setTName(e.target.value)} placeholder="velda-gw-prod-1" />
+          </Field>
+          <Field label="Expires In (Days)" hint="0 = never expires">
+            <Input type="number" min={0} value={tDays} onChange={(e) => setTDays(e.target.value)} />
+          </Field>
+        </div>
+
+        <div className="space-y-3 pt-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-semibold text-[#24292E] dark:text-[#F0F2F5]">
+                Permissions ({tPerms.includes('*') ? 'all (*)' : `${tPerms.length} / ${grantablePermissions.length} selected`})
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-[#8E95A5]">
+                Only permissions held by your account can be granted. Authenticated via <code className="mono">X-Velda-Api-Key</code> + <code className="mono">X-Velda-Api-Secret</code>.
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {grantablePermissions.includes('releases:read') && (
+                <Button size="sm" variant="ghost" onClick={() => setTPerms(['releases:read'])}>
+                  DP Sync
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setTPerms(grantablePermissions.filter((p) => p.endsWith(':read')))}
+              >
+                Read-Only
+              </Button>
+              {isWildcardActor && (
+                <Button size="sm" variant="ghost" onClick={() => setTPerms(['*'])}>
+                  Full (*)
+                </Button>
+              )}
+              <Button size="sm" variant="ghost" onClick={() => setTPerms([])}>
+                Clear
+              </Button>
+            </div>
+          </div>
+
+          {tPerms.includes('*') ? (
+            <div className="rounded border border-[#FF9830]/40 bg-[#FF9830]/10 p-3 flex items-center justify-between gap-2 text-xs text-amber-900 dark:text-[#FF9830]">
+              <span>Full wildcard access (<code className="mono">*</code>) selected — grants every permission on this Control Plane.</span>
+              <Button size="sm" variant="ghost" onClick={() => setTPerms([])}>
+                Choose specific permissions
+              </Button>
+            </div>
+          ) : (
+            groupedGrantablePermissions.map(([group, perms]) => {
+              const selectedCount = perms.filter((p) => tPerms.includes(p)).length;
+              const allSelected = selectedCount === perms.length;
+              return (
+                <div
+                  key={group}
+                  className="rounded border border-[#DCE1E7] dark:border-[#2C3235] p-3 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-[#8E95A5]">
+                      {group}{' '}
+                      <span className="mono font-normal">
+                        ({selectedCount}/{perms.length})
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => toggleTokenGroupPerms(perms)}
+                      className="text-[11px] font-medium text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)] hover:underline cursor-pointer"
+                    >
+                      {allSelected ? 'Clear' : 'Select All'}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {perms.map((p) => (
+                      <label
+                        key={p}
+                        className="flex items-center gap-2 rounded bg-slate-50 dark:bg-[#111217] px-2.5 py-1.5 text-xs cursor-pointer"
+                      >
+                        <input type="checkbox" checked={tPerms.includes(p)} onChange={() => toggleTokenPerm(p)} />
+                        <span className="mono truncate">{p}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
       </Drawer>
 
       <ConfirmDialog
@@ -1249,7 +1451,7 @@ export function AccessPage() {
       <ConfirmDialog
         open={Boolean(revokeTarget)}
         title="Revoke Bearer Token?"
-        message={`Revoke "${revokeTarget?.name}" (${revokeTarget?.prefix}…)? Any client authenticating with this token will receive 401 immediately.`}
+        message={`Revoke "${revokeTarget?.name}" (${revokeTarget?.api_key})? Any client authenticating with this API key will receive 401 immediately.`}
         confirmLabel="Revoke Token"
         onCancel={() => setRevokeTarget(null)}
         onConfirm={() => void confirmRevokeToken()}

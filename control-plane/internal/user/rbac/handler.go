@@ -1,6 +1,7 @@
 package rbac
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -219,6 +220,25 @@ func (h *Handler) ListPermissions(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"items": user.AllPermissions})
 }
 
+func checkRolePermSubset(actor user.Actor, perms []string) error {
+	for _, p := range perms {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if p == "*" {
+			if !actor.IsAdmin() {
+				return errx.Forbidden("privilege_escalation", "cannot assign wildcard permission that you do not hold")
+			}
+			continue
+		}
+		if !actor.HasPermission(p) {
+			return errx.Forbidden("privilege_escalation", fmt.Sprintf("cannot assign permission %q that you do not hold", p))
+		}
+	}
+	return nil
+}
+
 func (h *Handler) CreateRole(c *gin.Context) {
 	var req struct {
 		Name        string   `json:"name"`
@@ -231,6 +251,10 @@ func (h *Handler) CreateRole(c *gin.Context) {
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	if err := errx.ValidateSlugID(req.Name); err != nil {
+		errx.Write(c, err)
+		return
+	}
+	if err := checkRolePermSubset(user.ActorFromContext(c), req.Permissions); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -255,6 +279,10 @@ func (h *Handler) UpdateRole(c *gin.Context) {
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	if err := errx.ValidateSlugID(req.Name); err != nil {
+		errx.Write(c, err)
+		return
+	}
+	if err := checkRolePermSubset(user.ActorFromContext(c), req.Permissions); err != nil {
 		errx.Write(c, err)
 		return
 	}

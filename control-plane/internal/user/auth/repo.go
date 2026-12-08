@@ -155,46 +155,6 @@ func (r *Repository) permissionsForUser(ctx context.Context, userID, primaryRole
 	return perms, nil
 }
 
-func (r *Repository) permissionsForRole(ctx context.Context, roleName string) ([]string, error) {
-	if roleName == "admin" {
-		return []string{"*"}, nil
-	}
-	rows, err := r.store.Query(ctx, `
-		SELECT rp.permission
-		FROM role_permissions rp
-		JOIN roles ro ON ro.id = rp.role_id
-		WHERE ro.name = ?
-		ORDER BY rp.permission ASC
-	`, roleName)
-	if err != nil {
-		return []string{}, err
-	}
-	defer func() { _ = rows.Close() }()
-	var perms []string
-	for rows.Next() {
-		var p string
-		if err := rows.Scan(&p); err == nil {
-			perms = append(perms, p)
-		}
-	}
-	if perms == nil {
-		perms = []string{}
-	}
-	return perms, nil
-}
-
-func (r *Repository) RoleExists(ctx context.Context, name string) (bool, error) {
-	var exists int
-	err := r.store.QueryRow(ctx, `SELECT 1 FROM roles WHERE name = ?`, name).Scan(&exists)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, errx.Internal("check role exists", err)
-	}
-	return true, nil
-}
-
 func (r *Repository) CreateSession(ctx context.Context, tokenHash, userID, remoteIP, userAgent string, expiresAt time.Time) error {
 	if len(userAgent) > 256 {
 		userAgent = userAgent[:256]
@@ -411,83 +371,89 @@ func (r *Repository) TouchIdentityLogin(ctx context.Context, identityID string) 
 	_, _ = r.store.Exec(ctx, `UPDATE user_identities SET last_login_at = ? WHERE id = ?`, r.store.NowArg(), identityID)
 }
 
-func (r *Repository) CreateAPIToken(ctx context.Context, id, name, role, prefix, tokenHash, createdBy string, expiresAt *time.Time) (*user.APIToken, error) {
+func (r *Repository) CreateAPIToken(ctx context.Context, id, name, apiKey, secretHash string, permissions []string, createdBy string, expiresAt *time.Time) (*user.APIToken, error) {
 	var expArg any
 	if expiresAt != nil {
 		expArg = r.store.TimeArg(*expiresAt)
 	}
+	permsJSON, err := json.Marshal(permissions)
+	if err != nil {
+		return nil, errx.Internal("marshal api token permissions", err)
+	}
 	var tok user.APIToken
-	err := r.store.QueryRow(ctx, `
-		INSERT INTO api_tokens (id, name, scope, role, prefix, token_hash, created_by, expires_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		RETURNING id, name, role, prefix, created_by, expires_at, last_used_at, created_at
-	`, id, name, role, role, prefix, tokenHash, createdBy, expArg).Scan(
-		&tok.ID, &tok.Name, &tok.Role, &tok.Prefix, &tok.CreatedBy,
+	var rawPerms string
+	err = r.store.QueryRow(ctx, `
+		INSERT INTO api_tokens (id, name, api_key, secret_hash, permissions_json, created_by, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		RETURNING id, name, api_key, permissions_json, created_by, expires_at, last_used_at, created_at
+	`, id, name, apiKey, secretHash, string(permsJSON), createdBy, expArg).Scan(
+		&tok.ID, &tok.Name, &tok.APIKey, &rawPerms, &tok.CreatedBy,
 		db.ScanNullTime(&tok.ExpiresAt), db.ScanNullTime(&tok.LastUsedAt), db.ScanTime(&tok.CreatedAt),
 	)
 	if err != nil {
 		return nil, errx.Internal("create api token", err)
 	}
-	tok.Permissions, _ = r.permissionsForRole(ctx, tok.Role)
+	_ = json.Unmarshal([]byte(rawPerms), &tok.Permissions)
+	if tok.Permissions == nil {
+		tok.Permissions = []string{}
+	}
 	return &tok, nil
 }
 
 func (r *Repository) ListAPITokens(ctx context.Context) ([]user.APIToken, error) {
 	rows, err := r.store.Query(ctx, `
-		SELECT id, name, role, prefix, created_by, expires_at, last_used_at, created_at
+		SELECT id, name, api_key, permissions_json, created_by, expires_at, last_used_at, created_at
 		FROM api_tokens ORDER BY created_at DESC
 	`)
 	if err != nil {
 		return nil, errx.Internal("list api tokens", err)
 	}
-	var out []user.APIToken
+	defer rows.Close()
+	out := []user.APIToken{}
 	for rows.Next() {
 		var tok user.APIToken
+		var rawPerms string
 		if err := rows.Scan(
-			&tok.ID, &tok.Name, &tok.Role, &tok.Prefix, &tok.CreatedBy,
+			&tok.ID, &tok.Name, &tok.APIKey, &rawPerms, &tok.CreatedBy,
 			db.ScanNullTime(&tok.ExpiresAt), db.ScanNullTime(&tok.LastUsedAt), db.ScanTime(&tok.CreatedAt),
 		); err != nil {
-			_ = rows.Close()
 			return nil, errx.Internal("scan api token", err)
 		}
-		out = append(out, tok)
-	}
-	_ = rows.Close()
-
-	rolePerms := map[string][]string{}
-	for i := range out {
-		perms, ok := rolePerms[out[i].Role]
-		if !ok {
-			perms, _ = r.permissionsForRole(ctx, out[i].Role)
-			rolePerms[out[i].Role] = perms
+		_ = json.Unmarshal([]byte(rawPerms), &tok.Permissions)
+		if tok.Permissions == nil {
+			tok.Permissions = []string{}
 		}
-		out[i].Permissions = perms
-	}
-	if out == nil {
-		out = []user.APIToken{}
+		out = append(out, tok)
 	}
 	return out, nil
 }
 
-func (r *Repository) FindValidAPIToken(ctx context.Context, tokenHash string) (*user.APIToken, error) {
+func (r *Repository) FindValidAPITokenByKey(ctx context.Context, apiKey string) (*user.APIToken, string, error) {
 	var tok user.APIToken
+	var secretHash, rawPerms string
 	err := r.store.QueryRow(ctx, `
-		SELECT id, name, role, prefix, created_by, expires_at, last_used_at, created_at
+		SELECT id, name, api_key, secret_hash, permissions_json, created_by, expires_at, last_used_at, created_at
 		FROM api_tokens
-		WHERE token_hash = ? AND (expires_at IS NULL OR expires_at > ?)
-	`, tokenHash, r.store.NowArg()).Scan(
-		&tok.ID, &tok.Name, &tok.Role, &tok.Prefix, &tok.CreatedBy,
+		WHERE api_key = ? AND (expires_at IS NULL OR expires_at > ?)
+	`, apiKey, r.store.NowArg()).Scan(
+		&tok.ID, &tok.Name, &tok.APIKey, &secretHash, &rawPerms, &tok.CreatedBy,
 		db.ScanNullTime(&tok.ExpiresAt), db.ScanNullTime(&tok.LastUsedAt), db.ScanTime(&tok.CreatedAt),
 	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+		return nil, "", nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	tok.Permissions, _ = r.permissionsForRole(ctx, tok.Role)
-	_, _ = r.store.Exec(ctx, `UPDATE api_tokens SET last_used_at = ? WHERE id = ?`, r.store.NowArg(), tok.ID)
-	return &tok, nil
+	_ = json.Unmarshal([]byte(rawPerms), &tok.Permissions)
+	if tok.Permissions == nil {
+		tok.Permissions = []string{}
+	}
+	return &tok, secretHash, nil
+}
+
+func (r *Repository) TouchAPITokenUsage(ctx context.Context, id string) {
+	_, _ = r.store.Exec(ctx, `UPDATE api_tokens SET last_used_at = ? WHERE id = ?`, r.store.NowArg(), id)
 }
 
 func (r *Repository) DeleteAPIToken(ctx context.Context, id string) error {

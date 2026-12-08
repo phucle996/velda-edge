@@ -97,9 +97,8 @@ export interface Role {
 export interface APIToken {
   id: string;
   name: string;
-  role: string;
+  api_key: string;
   permissions: string[];
-  prefix: string;
   created_by: string;
   expires_at?: string | null;
   last_used_at?: string | null;
