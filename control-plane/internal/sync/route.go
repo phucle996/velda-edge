@@ -1,13 +1,15 @@
 package sync
 
 import (
+	"net/http"
+
 	"github.com/gin-gonic/gin"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
 )
 
 func RegisterSyncRoutes(r *gin.Engine, svc *Service, syncAuth gin.HandlerFunc) {
 	h := NewHandler(svc)
-	r.GET("/healthz", h.SyncHealth)
+	r.GET("/healthz", func(c *gin.Context) { c.Status(http.StatusNoContent) })
 	r.GET("/metrics", h.Metrics)
 	r.GET("/api/v1/sync/snapshot", syncAuth, h.Snapshot)
 }

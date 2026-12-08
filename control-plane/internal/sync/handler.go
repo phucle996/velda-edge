@@ -33,10 +33,6 @@ func NewHandler(svc *Service) *Handler {
 	return &Handler{svc: svc}
 }
 
-func (h *Handler) SyncHealth(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"status": "ok", "plane": "sync"})
-}
-
 func (h *Handler) Snapshot(c *gin.Context) {
 	reqHash := strings.TrimSpace(c.GetHeader(HeaderConfigHash))
 	if reqHash == "" {

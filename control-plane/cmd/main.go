@@ -132,7 +132,7 @@ func main() {
 	adminRouter := gin.New()
 	adminRouter.Use(gin.Recovery(), middleware.AccessLog("admin", recordAudit))
 	adminRouter.GET("/healthz", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"status": "ok", "plane": "admin"})
+		c.Status(http.StatusNoContent)
 	})
 	adminRouter.GET("/metrics", func(c *gin.Context) {
 		c.Data(http.StatusOK, "text/plain; version=0.0.4; charset=utf-8", []byte(syncSvc.RenderMetrics(c.Request.Context())))
