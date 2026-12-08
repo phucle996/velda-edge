@@ -81,9 +81,6 @@ func (s *Service) StageImportCommit(ctx context.Context, actor user.Actor, req c
 }
 
 func checkPayloadWritePerms(actor user.Actor, parsed configops.ImportRequest) error {
-	if actor.IsAdmin() {
-		return nil
-	}
 	check := func(perm string) error {
 		if !actor.HasPermission(perm) {
 			return errx.Forbidden("forbidden", "missing required permission: "+perm)

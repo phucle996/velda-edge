@@ -48,17 +48,21 @@ func (h *Handler) CreateUser(c *gin.Context) {
 		return
 	}
 	req.Role = strings.TrimSpace(req.Role)
-	if req.Role == "" {
-		req.Role = "viewer"
-	}
-	rolePerms, err := h.svc.repo.RolePermissionsByName(c.Request.Context(), req.Role)
-	if err != nil {
-		errx.Write(c, err)
-		return
-	}
-	if err := checkRolePermSubset(user.ActorFromContext(c), rolePerms); err != nil {
-		errx.Write(c, err)
-		return
+	if req.Role != "" {
+		actor := user.ActorFromContext(c)
+		if !actor.HasPermission("roles:assign") {
+			errx.Write(c, errx.Forbidden("forbidden", "missing required permission: roles:assign"))
+			return
+		}
+		rolePerms, err := h.svc.repo.RolePermissionsByName(c.Request.Context(), req.Role)
+		if err != nil {
+			errx.Write(c, err)
+			return
+		}
+		if err := checkRolePermSubset(actor, rolePerms); err != nil {
+			errx.Write(c, err)
+			return
+		}
 	}
 	hash, err := user.HashPassword(req.Password)
 	if err != nil {
@@ -109,15 +113,31 @@ func (h *Handler) UpdateUser(c *gin.Context) {
 			return
 		}
 	}
-	if req.Role != nil && strings.TrimSpace(*req.Role) != "" {
-		rolePerms, err := h.svc.repo.RolePermissionsByName(c.Request.Context(), strings.TrimSpace(*req.Role))
-		if err != nil {
-			errx.Write(c, err)
-			return
-		}
-		if err := checkRolePermSubset(actor, rolePerms); err != nil {
-			errx.Write(c, err)
-			return
+	wantsAccountUpdate := req.Enabled != nil || (req.Password != nil && *req.Password != "") || req.MustChangePassword != nil
+	if wantsAccountUpdate && !actor.HasPermission("users:update") {
+		errx.Write(c, errx.Forbidden("forbidden", "missing required permission: users:update"))
+		return
+	}
+	var normalizedRole *string
+	if req.Role != nil {
+		trimmed := strings.TrimSpace(*req.Role)
+		if trimmed != target.Role {
+			if !actor.HasPermission("roles:assign") {
+				errx.Write(c, errx.Forbidden("forbidden", "missing required permission: roles:assign"))
+				return
+			}
+			if trimmed != "" {
+				rolePerms, err := h.svc.repo.RolePermissionsByName(c.Request.Context(), trimmed)
+				if err != nil {
+					errx.Write(c, err)
+					return
+				}
+				if err := checkRolePermSubset(actor, rolePerms); err != nil {
+					errx.Write(c, err)
+					return
+				}
+			}
+			normalizedRole = &trimmed
 		}
 	}
 	var passHash *string
@@ -133,7 +153,7 @@ func (h *Handler) UpdateUser(c *gin.Context) {
 		}
 		passHash = &hashed
 	}
-	u, err := h.svc.repo.UpdateUser(c.Request.Context(), targetID, req.Role, req.Enabled, passHash, req.MustChangePassword)
+	u, err := h.svc.repo.UpdateUser(c.Request.Context(), targetID, normalizedRole, req.Enabled, passHash, req.MustChangePassword)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -246,11 +266,8 @@ func checkRolePermSubset(actor user.Actor, perms []string) error {
 		if p == "" {
 			continue
 		}
-		if p == "*" {
-			if !actor.IsAdmin() {
-				return errx.Forbidden("privilege_escalation", "cannot assign wildcard permission that you do not hold")
-			}
-			continue
+		if !user.IsKnownPermission(p) {
+			return errx.Validation("unknown_permission", fmt.Sprintf("unknown permission %q", p))
 		}
 		if !actor.HasPermission(p) {
 			return errx.Forbidden("privilege_escalation", fmt.Sprintf("cannot assign permission %q that you do not hold", p))

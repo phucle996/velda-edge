@@ -98,7 +98,7 @@ const NAV_GROUPS: NavGroup[] = [
         to: '/access',
         labelKey: 'nav.access',
         icon: KeyRound,
-        anyPerm: ['users:read', 'roles:read', 'tokens:create', 'tokens:delete', 'oidc:read'],
+        anyPerm: ['users:read', 'roles:read', 'roles:assign', 'tokens:create', 'tokens:delete', 'oidc:read'],
       },
     ],
   },
@@ -138,6 +138,7 @@ export function AppShell() {
   const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
   const [copilotOpen, setCopilotOpen] = useState(false);
   const canReadReleases = can('releases:sync');
+  const hasAnyAccess = (user?.permissions?.length ?? 0) > 0;
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem('velda_sidebar_collapsed') === '1';
@@ -272,9 +273,10 @@ export function AppShell() {
           }`}
         >
           {NAV_GROUPS.map((group, groupIdx) => {
-            const visible = group.items.filter(
-              (i) => (!i.perm || can(i.perm)) && (!i.anyPerm || i.anyPerm.some((p) => can(p))),
-            );
+            const visible = group.items.filter((i) => {
+              if (!hasAnyAccess) return i.to === '/account';
+              return (!i.perm || can(i.perm)) && (!i.anyPerm || i.anyPerm.some((p) => can(p)));
+            });
             if (visible.length === 0) return null;
             return (
               <div key={group.labelKey}>
@@ -410,8 +412,8 @@ export function AppShell() {
                     {[user?.first_name, user?.last_name].filter(Boolean).join(' ') || user?.username}
                   </div>
                   <div className="flex items-center gap-1.5 text-[11px] text-[#8E95A5]">
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#73BF69]" />
-                    <span className="mono truncate">{user?.role}</span>
+                    <span className={`h-1.5 w-1.5 rounded-full ${hasAnyAccess ? 'bg-[#73BF69]' : 'bg-[#FF9830]'}`} />
+                    <span className="mono truncate">{user?.role || 'unassigned'}</span>
                   </div>
                 </div>
               </button>
@@ -455,19 +457,21 @@ export function AppShell() {
           </div>
 
           <div className="flex-1 min-w-0 flex justify-center">
-            <TopbarSearch />
+            {hasAnyAccess && <TopbarSearch />}
           </div>
 
           <div className="flex items-center justify-end gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setCopilotOpen(true)}
-              title="Open AI Config Copilot"
-              className="inline-flex items-center gap-1.5 rounded border border-[#DCE1E7] bg-[#F4F5F5] px-2.5 py-1 text-xs font-medium text-[#24292E] hover:border-[var(--velda-accent)] hover:text-[var(--velda-accent)] transition-colors cursor-pointer dark:border-[#2C3235] dark:bg-[#181B1F] dark:text-[#CCCCDC] dark:hover:border-[var(--velda-accent-dark)] dark:hover:text-[var(--velda-accent-dark)] shrink-0"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-[#FF9830] shrink-0" />
-              <span className="hidden md:inline">AI Copilot</span>
-            </button>
+            {hasAnyAccess && (
+              <button
+                type="button"
+                onClick={() => setCopilotOpen(true)}
+                title="Open AI Config Copilot"
+                className="inline-flex items-center gap-1.5 rounded border border-[#DCE1E7] bg-[#F4F5F5] px-2.5 py-1 text-xs font-medium text-[#24292E] hover:border-[var(--velda-accent)] hover:text-[var(--velda-accent)] transition-colors cursor-pointer dark:border-[#2C3235] dark:bg-[#181B1F] dark:text-[#CCCCDC] dark:hover:border-[var(--velda-accent-dark)] dark:hover:text-[var(--velda-accent-dark)] shrink-0"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[#FF9830] shrink-0" />
+                <span className="hidden md:inline">AI Copilot</span>
+              </button>
+            )}
 
             {syncStatus?.has_unpublished_changes && (
               <button

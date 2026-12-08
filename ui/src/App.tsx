@@ -1,6 +1,7 @@
 import { Suspense, lazy } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Link, Navigate, Route, Routes } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { ShieldOff, UserCog } from 'lucide-react';
 import { Toaster } from 'sonner';
 import { AuthProvider, useAuth } from './auth/AuthContext';
 import { SettingsProvider, useSettings } from './settings/SettingsContext';
@@ -78,6 +79,32 @@ function RouteFallback() {
   );
 }
 
+function NoAccessPage() {
+  return (
+    <div className="py-16 flex items-center justify-center">
+      <div className="max-w-md w-full rounded-lg border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#141619] p-6 text-center space-y-3">
+        <div className="mx-auto w-10 h-10 rounded-full bg-amber-500/10 text-amber-600 dark:text-[#FF9830] flex items-center justify-center">
+          <ShieldOff className="w-5 h-5" />
+        </div>
+        <h2 className="text-base font-semibold text-[#24292E] dark:text-[#F0F2F5]">No role assigned yet</h2>
+        <p className="text-xs text-slate-600 dark:text-[#8E95A5] leading-relaxed">
+          Your account currently has no role or permissions. Contact an administrator with{' '}
+          <code className="mono">roles:assign</code> to grant access. You can still manage your password, 2FA, and OAuth2
+          links under My Account.
+        </p>
+        <div className="pt-1">
+          <Link
+            to="/account"
+            className="inline-flex items-center gap-1.5 rounded bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-95"
+          >
+            <UserCog className="w-3.5 h-3.5" /> Open My Account
+          </Link>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function AppRoutes() {
   const { user, loading } = useAuth();
   const { t } = useTranslation();
@@ -103,6 +130,18 @@ function AppRoutes() {
       <Suspense fallback={<RouteFallback />}>
         <ForcePasswordChangePage />
       </Suspense>
+    );
+  }
+
+  const hasAnyAccess = (user.permissions?.length ?? 0) > 0;
+  if (!hasAnyAccess) {
+    return (
+      <Routes>
+        <Route element={<AppShell />}>
+          <Route path="account" element={<AccountPage />} />
+          <Route path="*" element={<NoAccessPage />} />
+        </Route>
+      </Routes>
     );
   }
 

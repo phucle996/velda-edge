@@ -70,11 +70,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
   };
 
-  const can = (perm: string) => {
-    if (!user) return false;
-    if (user.role === 'admin') return true;
-    return user.permissions.includes('*') || user.permissions.includes(perm);
-  };
+  const can = (perm: string) => Boolean(user?.permissions.includes(perm));
 
   return (
     <AuthContext.Provider value={{ user, loading, login, verifyMfa, logout, refresh, can }}>

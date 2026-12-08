@@ -43,16 +43,22 @@ func (r *Repository) CreateUser(ctx context.Context, id, username, passHash, rol
 		return nil, errx.Internal("insert user", err)
 	}
 
-	_, _ = tx.Exec(ctx, `
-		INSERT INTO user_roles (user_id, role_id)
-		SELECT ?, id FROM roles WHERE name = ?
-		ON CONFLICT DO NOTHING
-	`, u.ID, role)
+	if role != "" {
+		_, _ = tx.Exec(ctx, `
+			INSERT INTO user_roles (user_id, role_id)
+			SELECT ?, id FROM roles WHERE name = ?
+			ON CONFLICT DO NOTHING
+		`, u.ID, role)
+	}
 
 	if err := tx.Commit(); err != nil {
 		return nil, errx.Internal("commit create user", err)
 	}
-	u.Roles = []string{role}
+	if role != "" {
+		u.Roles = []string{role}
+	} else {
+		u.Roles = []string{}
+	}
 	u.Permissions, _ = r.permissionsForUser(ctx, u.ID, u.Role)
 	return &u, nil
 }
@@ -162,11 +168,13 @@ func (r *Repository) UpdateUser(ctx context.Context, id string, role *string, en
 
 	if role != nil {
 		_, _ = tx.Exec(ctx, `DELETE FROM user_roles WHERE user_id = ?`, id)
-		_, _ = tx.Exec(ctx, `
-			INSERT INTO user_roles (user_id, role_id)
-			SELECT ?, id FROM roles WHERE name = ?
-			ON CONFLICT DO NOTHING
-		`, id, curRole)
+		if curRole != "" {
+			_, _ = tx.Exec(ctx, `
+				INSERT INTO user_roles (user_id, role_id)
+				SELECT ?, id FROM roles WHERE name = ?
+				ON CONFLICT DO NOTHING
+			`, id, curRole)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, errx.Internal("commit update user", err)
@@ -233,9 +241,6 @@ func (r *Repository) rolesForUser(ctx context.Context, userID, primaryRole strin
 }
 
 func (r *Repository) permissionsForUser(ctx context.Context, userID, primaryRole string) ([]string, error) {
-	if primaryRole == "admin" {
-		return []string{"*"}, nil
-	}
 	rows, err := r.store.Query(ctx, `
 		SELECT DISTINCT rp.permission
 		FROM role_permissions rp
@@ -290,9 +295,6 @@ func (r *Repository) ListRoles(ctx context.Context) ([]user.Role, error) {
 }
 
 func (r *Repository) RolePermissionsByName(ctx context.Context, roleName string) ([]string, error) {
-	if roleName == "admin" {
-		return []string{"*"}, nil
-	}
 	var roleID string
 	err := r.store.QueryRow(ctx, `SELECT id FROM roles WHERE name = ?`, roleName).Scan(&roleID)
 	if errors.Is(err, sql.ErrNoRows) {

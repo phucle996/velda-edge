@@ -381,11 +381,8 @@ func (h *Handler) CreateToken(c *gin.Context) {
 	}
 
 	actor := user.ActorFromContext(c)
-	callerWildcard := actor.IsAdmin()
-
 	seen := make(map[string]struct{}, len(req.Permissions))
 	perms := make([]string, 0, len(req.Permissions))
-	hasWildcard := false
 	for _, raw := range req.Permissions {
 		p := strings.TrimSpace(raw)
 		if p == "" {
@@ -394,21 +391,13 @@ func (h *Handler) CreateToken(c *gin.Context) {
 		if _, dup := seen[p]; dup {
 			continue
 		}
-		if p == "*" {
-			if !callerWildcard {
-				errx.Write(c, errx.Forbidden("privilege_escalation", "cannot grant wildcard permission that you do not hold"))
-				return
-			}
-			hasWildcard = true
-		} else {
-			if !user.IsKnownPermission(p) {
-				errx.Write(c, errx.Validation("unknown_permission", fmt.Sprintf("unknown permission %q", p)))
-				return
-			}
-			if !actor.HasPermission(p) {
-				errx.Write(c, errx.Forbidden("privilege_escalation", fmt.Sprintf("cannot grant permission %q that you do not hold", p)))
-				return
-			}
+		if !user.IsKnownPermission(p) {
+			errx.Write(c, errx.Validation("unknown_permission", fmt.Sprintf("unknown permission %q", p)))
+			return
+		}
+		if !actor.HasPermission(p) {
+			errx.Write(c, errx.Forbidden("privilege_escalation", fmt.Sprintf("cannot grant permission %q that you do not hold", p)))
+			return
 		}
 		seen[p] = struct{}{}
 		perms = append(perms, p)
@@ -416,9 +405,6 @@ func (h *Handler) CreateToken(c *gin.Context) {
 	if len(perms) == 0 {
 		errx.Write(c, errx.Validation("empty_permissions", "select at least one permission for the API token"))
 		return
-	}
-	if hasWildcard {
-		perms = []string{"*"}
 	}
 
 	apiKey, err := user.NewAPIKey()

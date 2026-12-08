@@ -42,28 +42,25 @@ type Actor struct {
 	AuthType           string   `json:"auth_type"`
 }
 
-func (a Actor) IsAdmin() bool {
-	if a.Role == "admin" {
-		return true
-	}
-	for _, p := range a.Permissions {
-		if p == "*" {
-			return true
-		}
-	}
-	return false
-}
-
 func (a Actor) HasPermission(perm string) bool {
-	if a.IsAdmin() {
-		return true
-	}
 	for _, p := range a.Permissions {
 		if p == perm {
 			return true
 		}
 	}
 	return false
+}
+
+func (a Actor) IsAdmin() bool {
+	if len(a.Permissions) < len(AllPermissions) {
+		return false
+	}
+	for _, p := range AllPermissions {
+		if !a.HasPermission(p) {
+			return false
+		}
+	}
+	return len(AllPermissions) > 0
 }
 
 func ActorFromContext(c *gin.Context) Actor {
@@ -240,6 +237,7 @@ var AllPermissions = []string{
 	"roles:create",
 	"roles:update",
 	"roles:delete",
+	"roles:assign",
 	"tokens:create",
 	"tokens:delete",
 	"oidc:read",

@@ -111,7 +111,7 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	if loginW.Code != http.StatusOK {
 		t.Fatalf("admin login: %d %s", loginW.Code, loginW.Body.String())
 	}
-	tokBody, _ := json.Marshal(map[string]any{"name": "e2e-admin", "permissions": []string{"*"}})
+	tokBody, _ := json.Marshal(map[string]any{"name": "e2e-admin", "permissions": user.AllPermissions})
 	tokReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/tokens", bytes.NewReader(tokBody))
 	tokReq.Header.Set("Content-Type", "application/json")
 	for _, c := range loginW.Result().Cookies() {

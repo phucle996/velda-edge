@@ -589,7 +589,7 @@ export function AccountPage() {
                 </div>
                 <div className="flex items-center justify-between gap-3 py-1.5 border-b border-slate-100 dark:border-[#23272e]">
                   <span className="text-slate-500 dark:text-[#8E95A5] shrink-0">Role</span>
-                  <Badge tone={user?.role === 'admin' ? 'amber' : 'blue'}>{user?.role}</Badge>
+                  <Badge tone={user?.role === 'admin' ? 'amber' : user?.role ? 'blue' : 'neutral'}>{user?.role || 'unassigned'}</Badge>
                 </div>
                 <div className="flex items-center justify-between gap-3 py-1.5 border-b border-slate-100 dark:border-[#23272e]">
                   <span className="text-slate-500 dark:text-[#8E95A5] shrink-0">Auth Method</span>

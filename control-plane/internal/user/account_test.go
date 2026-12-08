@@ -205,7 +205,7 @@ func TestOIDCStrictExplicitLinkAndLogin(t *testing.T) {
 	}
 	wTok := doJSON(r, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
 		"name":        "test-admin",
-		"permissions": []string{"*"},
+		"permissions": user.AllPermissions,
 	}, nil, wLoginAdmin.Result().Cookies())
 	if wTok.Code != http.StatusCreated {
 		t.Fatalf("create admin token: %d %s", wTok.Code, wTok.Body.String())

@@ -6,7 +6,9 @@ import {
   Trash2,
   Shield,
   ShieldOff,
+  UserCheck,
   UserPlus,
+  UserX,
   Users,
   KeyRound,
   Globe,
@@ -71,8 +73,7 @@ const PERMISSION_GROUPS: PermissionGroupDef[] = [
 ];
 
 function hasSyncPermission(perms: string[] | undefined): boolean {
-  if (!perms) return false;
-  return perms.includes('*') || perms.includes('releases:sync');
+  return Boolean(perms?.includes('releases:sync'));
 }
 
 export function AccessPage() {
@@ -86,6 +87,7 @@ export function AccessPage() {
   const canRolesCreate = can('roles:create');
   const canRolesUpdate = can('roles:update');
   const canRolesDelete = can('roles:delete');
+  const canRolesAssign = can('roles:assign');
   const canTokensCreate = can('tokens:create');
   const canTokensDelete = can('tokens:delete');
   const canTokensView = canTokensCreate || canTokensDelete;
@@ -109,12 +111,13 @@ export function AccessPage() {
   const [userCreateOpen, setUserCreateOpen] = useState(false);
   const [uName, setUName] = useState('');
   const [uPass, setUPass] = useState('');
-  const [uRole, setURole] = useState('editor');
+  const [uRole, setURole] = useState('');
   const [uMustChange, setUMustChange] = useState(true);
 
   const [editUser, setEditUser] = useState<User | null>(null);
-  const [editRole, setEditRole] = useState('viewer');
+  const [editRole, setEditRole] = useState('');
   const [editEnabled, setEditEnabled] = useState(true);
+  const [disableTarget, setDisableTarget] = useState<User | null>(null);
 
   const [resetUser, setResetUser] = useState<User | null>(null);
   const [resetPw, setResetPw] = useState('');
@@ -161,7 +164,7 @@ export function AccessPage() {
 
   const load = async () => {
     try {
-      const wantRoles = canRolesRead || canUsersCreate || canUsersUpdate;
+      const wantRoles = canRolesRead || canRolesAssign;
       const wantPerms = canRolesRead || canRolesCreate || canRolesUpdate || canTokensCreate;
       const [uRes, rRes, pRes, tRes, oRes] = await Promise.all([
         canUsersRead ? apiRequest<ListResponse<User>>('/api/v1/users') : Promise.resolve({ items: [], total: 0 }),
@@ -188,14 +191,14 @@ export function AccessPage() {
     void load();
   }, []);
 
-  const isWildcardActor = useMemo(
-    () => currentUser?.role === 'admin' || (currentUser?.permissions ?? []).includes('*'),
-    [currentUser],
+  const assignableRoles = useMemo(
+    () => roles.filter((r) => r.permissions.every((p) => can(p))),
+    [roles, can],
   );
 
   const grantablePermissions = useMemo(
-    () => (isWildcardActor ? permissions : permissions.filter((p) => can(p))),
-    [permissions, isWildcardActor, can],
+    () => permissions.filter((p) => can(p)),
+    [permissions, can],
   );
 
   const groupedGrantablePermissions = useMemo(() => {
@@ -243,12 +246,18 @@ export function AccessPage() {
     try {
       await apiRequest('/api/v1/users', {
         method: 'POST',
-        body: { username: trimmed, password: uPass, role: uRole, must_change_password: uMustChange },
+        body: {
+          username: trimmed,
+          password: uPass,
+          role: canRolesAssign ? uRole : '',
+          must_change_password: uMustChange,
+        },
       });
       toast.success(`Created user ${trimmed}`);
       setUserCreateOpen(false);
       setUName('');
       setUPass('');
+      setURole('');
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to create user');
@@ -257,16 +266,37 @@ export function AccessPage() {
 
   const saveEditUser = async () => {
     if (!editUser) return;
+    const body: Record<string, unknown> = {};
+    if (canRolesAssign && editRole !== editUser.role) body.role = editRole;
+    if (canUsersUpdate && editEnabled !== editUser.enabled) body.enabled = editEnabled;
+    if (Object.keys(body).length === 0) {
+      setEditUser(null);
+      return;
+    }
     try {
       await apiRequest(`/api/v1/users/${encodeURIComponent(editUser.id)}`, {
         method: 'PUT',
-        body: { role: editRole, enabled: editEnabled },
+        body,
       });
       toast.success(`Updated user ${editUser.username}`);
       setEditUser(null);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to update user');
+    }
+  };
+
+  const setUserEnabled = async (u: User, enabled: boolean) => {
+    try {
+      await apiRequest(`/api/v1/users/${encodeURIComponent(u.id)}`, {
+        method: 'PUT',
+        body: { enabled },
+      });
+      toast.success(enabled ? `Enabled account ${u.username}` : `Disabled account ${u.username}`);
+      setDisableTarget(null);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to update account status');
     }
   };
 
@@ -402,18 +432,14 @@ export function AccessPage() {
   };
 
   const toggleTokenPerm = (p: string) => {
-    setTPerms((prev) => {
-      const clean = prev.filter((x) => x !== '*');
-      return clean.includes(p) ? clean.filter((x) => x !== p) : [...clean, p];
-    });
+    setTPerms((prev) => (prev.includes(p) ? prev.filter((x) => x !== p) : [...prev, p]));
   };
 
   const toggleTokenGroupPerms = (perms: string[]) => {
     setTPerms((prev) => {
-      const clean = prev.filter((x) => x !== '*');
-      const allSelected = perms.every((p) => clean.includes(p));
-      if (allSelected) return clean.filter((p) => !perms.includes(p));
-      return Array.from(new Set([...clean, ...perms]));
+      const allSelected = perms.every((p) => prev.includes(p));
+      if (allSelected) return prev.filter((p) => !perms.includes(p));
+      return Array.from(new Set([...prev, ...perms]));
     });
   };
 
@@ -704,7 +730,11 @@ export function AccessPage() {
                     </div>
                   </td>
                   <td className="py-2.5 px-3">
-                    <Badge tone={u.role === 'admin' ? 'amber' : 'blue'}>{u.role}</Badge>
+                    {u.role ? (
+                      <Badge tone={u.role === 'admin' ? 'amber' : 'blue'}>{u.role}</Badge>
+                    ) : (
+                      <Badge tone="neutral">unassigned</Badge>
+                    )}
                   </td>
                   <td className="py-2.5 px-3">
                     <Badge tone={u.enabled ? 'emerald' : 'rose'}>
@@ -719,9 +749,9 @@ export function AccessPage() {
                       <span className="text-[11.5px] text-slate-400 dark:text-[#8E95A5]">
                         Protected · manage in My Account
                       </span>
-                    ) : canUsersUpdate || canUsersDelete ? (
-                      <div className="flex items-center gap-1.5">
-                        {canUsersUpdate && (
+                    ) : canUsersUpdate || canRolesAssign || canUsersDelete ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(canUsersUpdate || canRolesAssign) && (
                           <Button
                             size="sm"
                             onClick={() => {
@@ -732,6 +762,17 @@ export function AccessPage() {
                           >
                             <Pencil className="w-3 h-3" /> Edit
                           </Button>
+                        )}
+                        {!isSelf && canUsersUpdate && (
+                          u.enabled ? (
+                            <Button size="sm" variant="secondary" onClick={() => setDisableTarget(u)}>
+                              <UserX className="w-3 h-3" /> Disable
+                            </Button>
+                          ) : (
+                            <Button size="sm" variant="primary" onClick={() => void setUserEnabled(u, true)}>
+                              <UserCheck className="w-3 h-3" /> Enable
+                            </Button>
+                          )
                         )}
                         {!isSelf && canUsersUpdate && (
                           <Button
@@ -802,11 +843,18 @@ export function AccessPage() {
                 </td>
                 <td className="py-2.5 px-3">
                   <div className="flex flex-wrap gap-1">
-                    {r.permissions.map((p) => (
+                    {r.permissions.slice(0, 6).map((p) => (
                       <Badge key={p} tone="blue">
                         {p}
                       </Badge>
                     ))}
+                    {r.permissions.length > 6 && (
+                      <span title={r.permissions.join(', ')}>
+                        <Badge tone="neutral" className="mono">
+                          +{r.permissions.length - 6} more ({r.permissions.length} total)
+                        </Badge>
+                      </span>
+                    )}
                   </div>
                 </td>
                 <td className="py-2.5 px-3">
@@ -870,7 +918,6 @@ export function AccessPage() {
               }).map((tok) => {
                 const perms = tok.permissions ?? [];
                 const canSync = hasSyncPermission(perms);
-                const isWildcard = perms.includes('*');
                 const preview = perms.slice(0, 3);
                 const extra = perms.length - preview.length;
                 return (
@@ -893,23 +940,17 @@ export function AccessPage() {
                     </td>
                     <td className="py-2.5 px-3">
                       <div className="flex flex-wrap items-center gap-1">
-                        {isWildcard ? (
-                          <Badge tone="amber" className="mono">* (all)</Badge>
-                        ) : (
-                          <>
-                            {preview.map((p) => (
-                              <Badge key={p} tone="blue" className="mono text-[10.5px]">
-                                {p}
-                              </Badge>
-                            ))}
-                            {extra > 0 && (
-                              <span title={perms.join(', ')}>
-                                <Badge tone="neutral" className="mono text-[10.5px]">
-                                  +{extra} more
-                                </Badge>
-                              </span>
-                            )}
-                          </>
+                        {preview.map((p) => (
+                          <Badge key={p} tone="blue" className="mono text-[10.5px]">
+                            {p}
+                          </Badge>
+                        ))}
+                        {extra > 0 && (
+                          <span title={perms.join(', ')}>
+                            <Badge tone="neutral" className="mono text-[10.5px]">
+                              +{extra} more
+                            </Badge>
+                          </span>
                         )}
                         {canSync && <Badge tone="emerald">DP Sync ✓</Badge>}
                       </div>
@@ -1043,18 +1084,25 @@ export function AccessPage() {
         <Field label="Initial Password" hint="min 8 chars" required>
           <Input type="password" value={uPass} onChange={(e) => setUPass(e.target.value)} />
         </Field>
-        <Field
-          label="Role"
-          hint={roles.find((r) => r.name === uRole)?.description || undefined}
-        >
-          <Select value={uRole} onChange={(e) => setURole(e.target.value)}>
-            {roles.map((r) => (
-              <option key={r.name} value={r.name}>
-                {r.name}
-              </option>
-            ))}
-          </Select>
-        </Field>
+        {canRolesAssign ? (
+          <Field
+            label="Role"
+            hint={uRole ? roles.find((r) => r.name === uRole)?.description || undefined : 'Unassigned accounts sign in with zero permissions until a role is granted.'}
+          >
+            <Select value={uRole} onChange={(e) => setURole(e.target.value)}>
+              <option value="">No role (unassigned — 0 permissions)</option>
+              {assignableRoles.map((r) => (
+                <option key={r.name} value={r.name}>
+                  {r.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        ) : (
+          <div className="rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#111217] px-3 py-2 text-[11.5px] text-slate-600 dark:text-[#8E95A5]">
+            Account will be created without a role (0 permissions). An operator with <code className="mono">roles:assign</code> can grant access later.
+          </div>
+        )}
         <div className="flex items-center justify-between pt-1">
           <span className="text-xs text-[#24292E] dark:text-[#CCCCDC]">Force password change on first login</span>
           <Switch checked={uMustChange} onChange={setUMustChange} />
@@ -1076,19 +1124,28 @@ export function AccessPage() {
           </>
         }
       >
-        <Field label="Assigned Role">
-          <Select value={editRole} onChange={(e) => setEditRole(e.target.value)}>
-            {roles.map((r) => (
+        <Field
+          label="Assigned Role"
+          hint={canRolesAssign ? undefined : 'Requires roles:assign permission to change.'}
+        >
+          <Select value={editRole} onChange={(e) => setEditRole(e.target.value)} disabled={!canRolesAssign}>
+            <option value="">No role (unassigned — 0 permissions)</option>
+            {editUser?.role && !assignableRoles.some((r) => r.name === editUser.role) && (
+              <option value={editUser.role}>{editUser.role}</option>
+            )}
+            {assignableRoles.map((r) => (
               <option key={r.name} value={r.name}>
                 {r.description ? `${r.name} — ${r.description}` : r.name}
               </option>
             ))}
           </Select>
         </Field>
-        <div className="flex items-center justify-between pt-1">
-          <span className="text-xs text-[#24292E] dark:text-[#CCCCDC]">Account Enabled</span>
-          <Switch checked={editEnabled} onChange={setEditEnabled} />
-        </div>
+        {canUsersUpdate && (
+          <div className="flex items-center justify-between pt-1">
+            <span className="text-xs text-[#24292E] dark:text-[#CCCCDC]">Account Enabled</span>
+            <Switch checked={editEnabled} onChange={setEditEnabled} />
+          </div>
+        )}
       </Drawer>
 
       {/* Reset Password Drawer */}
@@ -1270,6 +1327,17 @@ export function AccessPage() {
           })}
         </div>
       </Drawer>
+
+      <ConfirmDialog
+        open={Boolean(disableTarget)}
+        title="Disable Operator Account?"
+        message={`Disable "${disableTarget?.username}"? All active sessions for this account will be terminated immediately and sign-in will be blocked until re-enabled.`}
+        confirmLabel="Disable Account"
+        onCancel={() => setDisableTarget(null)}
+        onConfirm={() => {
+          if (disableTarget) void setUserEnabled(disableTarget, false);
+        }}
+      />
 
       <ConfirmDialog
         open={Boolean(deleteUserTarget)}

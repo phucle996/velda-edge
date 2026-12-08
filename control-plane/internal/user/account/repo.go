@@ -66,9 +66,6 @@ func (r *Repository) GetUser(ctx context.Context, id string) (*user.User, error)
 }
 
 func (r *Repository) permissionsForUser(ctx context.Context, userID, primaryRole string) ([]string, error) {
-	if primaryRole == "admin" {
-		return []string{"*"}, nil
-	}
 	rows, err := r.store.Query(ctx, `
 		SELECT DISTINCT rp.permission
 		FROM role_permissions rp

@@ -42,12 +42,14 @@ func (r *Repository) EnsureAdminRole(ctx context.Context) error {
 	if _, err := tx.Exec(ctx, `DELETE FROM role_permissions WHERE role_id = 'role_admin'`); err != nil {
 		return fmt.Errorf("clear admin perms: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO role_permissions (role_id, permission)
-		VALUES ('role_admin', '*')
-		ON CONFLICT DO NOTHING
-	`); err != nil {
-		return fmt.Errorf("ensure admin wildcard perm: %w", err)
+	for _, perm := range user.AllPermissions {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO role_permissions (role_id, permission)
+			VALUES ('role_admin', ?)
+			ON CONFLICT DO NOTHING
+		`, perm); err != nil {
+			return fmt.Errorf("ensure admin perm %q: %w", perm, err)
+		}
 	}
 	return tx.Commit()
 }
@@ -127,9 +129,6 @@ func (r *Repository) GetUserByID(ctx context.Context, id string) (*user.User, er
 }
 
 func (r *Repository) permissionsForUser(ctx context.Context, userID, primaryRole string) ([]string, error) {
-	if primaryRole == "admin" {
-		return []string{"*"}, nil
-	}
 	rows, err := r.store.Query(ctx, `
 		SELECT DISTINCT rp.permission
 		FROM role_permissions rp

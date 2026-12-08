@@ -144,7 +144,7 @@ func mintAdminTokenHeader(t *testing.T, adminR *gin.Engine) map[string]string {
 	}
 	wTok := doJSON(adminR, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
 		"name":        "test-admin",
-		"permissions": []string{"*"},
+		"permissions": user.AllPermissions,
 	}, nil, wLogin.Result().Cookies())
 	if wTok.Code != http.StatusCreated {
 		t.Fatalf("create admin api token: %d %s", wTok.Code, wTok.Body.String())
@@ -219,7 +219,7 @@ func TestRevokeAPITokenEvictsCache(t *testing.T) {
 		perms  []string
 		isSync bool
 	}{
-		{name: "ci-admin", perms: []string{"*"}, isSync: false},
+		{name: "ci-admin", perms: user.AllPermissions, isSync: false},
 		{name: "ci-sync", perms: []string{"releases:sync"}, isSync: true},
 	}
 	for _, tc := range cases {
@@ -291,8 +291,8 @@ func TestRevokeAPITokenEvictsCache(t *testing.T) {
 	if w := doJSON(adminR, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
 		"name":        "escalate-wildcard",
 		"permissions": []string{"*"},
-	}, nil, bobCookies); w.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for wildcard escalation, got %d %s", w.Code, w.Body.String())
+	}, nil, bobCookies); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting wildcard permission '*', got %d %s", w.Code, w.Body.String())
 	}
 	if w := doJSON(adminR, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
 		"name":        "escalate-users",
@@ -434,5 +434,98 @@ func TestSessionExpiresHeaderAndRefresh(t *testing.T) {
 	wExpiredRefresh := doJSON(adminR, http.MethodPost, "/api/v1/auth/refresh", nil, nil, []*http.Cookie{sessionCookie})
 	if wExpiredRefresh.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 refreshing invalidated session, got %d", wExpiredRefresh.Code)
+	}
+}
+
+func TestUnassignedUserAndRolesAssignSeparation(t *testing.T) {
+	adminR, _, _ := setupAuthTest(t)
+	adminHdr := mintAdminTokenHeader(t, adminR)
+
+	wUserMgrTok := doJSON(adminR, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+		"name":        "user-provisioner",
+		"permissions": []string{"users:read", "users:create", "users:update"},
+	}, adminHdr, nil)
+	if wUserMgrTok.Code != http.StatusCreated {
+		t.Fatalf("mint user-provisioner token: %d %s", wUserMgrTok.Code, wUserMgrTok.Body.String())
+	}
+	var userMgrResp struct {
+		APIKey    string `json:"api_key"`
+		APISecret string `json:"api_secret"`
+	}
+	_ = json.Unmarshal(wUserMgrTok.Body.Bytes(), &userMgrResp)
+	userMgrHdr := map[string]string{user.HeaderAPIKey: userMgrResp.APIKey, user.HeaderAPISecret: userMgrResp.APISecret}
+
+	if w := doJSON(adminR, http.MethodPost, "/api/v1/users", map[string]any{
+		"username": "nope_role",
+		"password": "Password123!",
+		"role":     "viewer",
+	}, userMgrHdr, nil); w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 creating user with role without roles:assign, got %d %s", w.Code, w.Body.String())
+	}
+
+	wNew := doJSON(adminR, http.MethodPost, "/api/v1/users", map[string]any{
+		"username": "fresh_unassigned",
+		"password": "Password123!",
+	}, userMgrHdr, nil)
+	if wNew.Code != http.StatusCreated {
+		t.Fatalf("create unassigned user: %d %s", wNew.Code, wNew.Body.String())
+	}
+	var created user.User
+	_ = json.Unmarshal(wNew.Body.Bytes(), &created)
+	if created.Role != "" || len(created.Permissions) != 0 {
+		t.Fatalf("expected unassigned user with 0 perms, got role=%q perms=%v", created.Role, created.Permissions)
+	}
+
+	wFreshLogin := doJSON(adminR, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"username": "fresh_unassigned",
+		"password": "Password123!",
+	}, nil, nil)
+	if wFreshLogin.Code != http.StatusOK {
+		t.Fatalf("unassigned login: %d %s", wFreshLogin.Code, wFreshLogin.Body.String())
+	}
+	freshCookies := wFreshLogin.Result().Cookies()
+	if w := doJSON(adminR, http.MethodGet, "/api/v1/auth/me", nil, nil, freshCookies); w.Code != http.StatusOK {
+		t.Fatalf("unassigned /me: %d", w.Code)
+	}
+	if w := doJSON(adminR, http.MethodGet, "/api/v1/users", nil, nil, freshCookies); w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for unassigned user on /users, got %d", w.Code)
+	}
+
+	if w := doJSON(adminR, http.MethodPut, "/api/v1/users/"+created.ID, map[string]any{"role": "viewer"}, userMgrHdr, nil); w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 assigning role without roles:assign, got %d %s", w.Code, w.Body.String())
+	}
+	f, tr := false, true
+	if w := doJSON(adminR, http.MethodPut, "/api/v1/users/"+created.ID, map[string]any{"enabled": &f}, userMgrHdr, nil); w.Code != http.StatusOK {
+		t.Fatalf("disable unassigned user: %d %s", w.Code, w.Body.String())
+	}
+	if w := doJSON(adminR, http.MethodGet, "/api/v1/auth/me", nil, nil, freshCookies); w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after disable, got %d", w.Code)
+	}
+	if w := doJSON(adminR, http.MethodPut, "/api/v1/users/"+created.ID, map[string]any{"enabled": &tr}, userMgrHdr, nil); w.Code != http.StatusOK {
+		t.Fatalf("re-enable unassigned user: %d %s", w.Code, w.Body.String())
+	}
+
+	wRoleAssignTok := doJSON(adminR, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+		"name":        "role-assigner",
+		"permissions": []string{"roles:assign", "releases:sync"},
+	}, adminHdr, nil)
+	var assignerResp struct {
+		APIKey    string `json:"api_key"`
+		APISecret string `json:"api_secret"`
+	}
+	_ = json.Unmarshal(wRoleAssignTok.Body.Bytes(), &assignerResp)
+	assignerHdr := map[string]string{user.HeaderAPIKey: assignerResp.APIKey, user.HeaderAPISecret: assignerResp.APISecret}
+
+	if w := doJSON(adminR, http.MethodPut, "/api/v1/users/"+created.ID, map[string]any{"enabled": &f}, assignerHdr, nil); w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 disabling user without users:update, got %d %s", w.Code, w.Body.String())
+	}
+	if w := doJSON(adminR, http.MethodPut, "/api/v1/users/"+created.ID, map[string]any{"role": "admin"}, assignerHdr, nil); w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 escalating to admin via roles:assign, got %d %s", w.Code, w.Body.String())
+	}
+	if w := doJSON(adminR, http.MethodPut, "/api/v1/users/"+created.ID, map[string]any{"role": "sync-agent"}, assignerHdr, nil); w.Code != http.StatusOK {
+		t.Fatalf("expected 200 assigning subset role sync-agent, got %d %s", w.Code, w.Body.String())
+	}
+	if w := doJSON(adminR, http.MethodPut, "/api/v1/users/"+created.ID, map[string]any{"role": ""}, assignerHdr, nil); w.Code != http.StatusOK {
+		t.Fatalf("expected 200 unassigning role back to empty, got %d %s", w.Code, w.Body.String())
 	}
 }
