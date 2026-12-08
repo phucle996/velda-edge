@@ -28,7 +28,7 @@ func TestBatchEncodeListAndFilter(t *testing.T) {
 	entries := []Entry{
 		{RequestID: "r1", ActorName: "alice", Method: "POST", Path: "/api/v1/listeners", StatusCode: 201, RemoteIP: "10.0.0.1", DurationMs: 4, CreatedAt: now.Add(-48 * time.Hour)},
 		{RequestID: "r2", ActorName: "bob", Method: "PUT", Path: "/api/v1/routes/rt_1", StatusCode: 200, RemoteIP: "10.0.0.2", DurationMs: 7, CreatedAt: now.Add(-2 * time.Hour)},
-		{RequestID: "r3", ActorName: "alice", Method: "PATCH", Path: "/api/v1/users/u1", StatusCode: 200, RemoteIP: "10.0.0.1", DurationMs: 2, CreatedAt: now.Add(-1 * time.Hour)},
+		{RequestID: "r3", ActorName: "alice", Method: "PATCH", Path: "/api/v1/users/u1", StatusCode: 200, RemoteIP: "10.0.0.1", DurationUs: 245, DurationMs: 0.245, CreatedAt: now.Add(-1 * time.Hour)},
 		{RequestID: "r4", ActorName: "admin", Method: "DELETE", Path: "/api/v1/tokens/t1", StatusCode: 204, RemoteIP: "10.0.0.3", DurationMs: 1, CreatedAt: now.Add(-5 * time.Minute)},
 	}
 	if err := repo.InsertBatch(ctx, entries); err != nil {
@@ -41,6 +41,9 @@ func TestBatchEncodeListAndFilter(t *testing.T) {
 	}
 	if total != 4 || len(items) != 2 || items[0].RequestID != "r3" || items[1].RequestID != "r2" {
 		t.Fatalf("unexpected page: total=%d items=%+v", total, items)
+	}
+	if items[0].DurationUs != 245 || items[0].DurationMs != 0.245 {
+		t.Fatalf("expected sub-ms duration preserved, got us=%d ms=%v", items[0].DurationUs, items[0].DurationMs)
 	}
 
 	items, total, err = repo.List(ctx, ListQuery{Limit: 10, Actor: "ali", Method: "PATCH", Since: now.Add(-24 * time.Hour)})

@@ -57,4 +57,19 @@ func TestWithTimeoutPropagatesContextDeadline(t *testing.T) {
 	if wDirect.Code != http.StatusGatewayTimeout {
 		t.Fatalf("direct DeadlineExceeded: got %d, want 504", wDirect.Code)
 	}
+
+	var recorded []AuditEvent
+	ar := gin.New()
+	ar.Use(AccessLog(PlaneConsole, func(_ context.Context, e AuditEvent) {
+		recorded = append(recorded, e)
+	}))
+	ar.POST("/api/v1/auth/refresh", func(c *gin.Context) {
+		time.Sleep(150 * time.Microsecond)
+		c.Status(http.StatusOK)
+	})
+	aw := httptest.NewRecorder()
+	ar.ServeHTTP(aw, httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil))
+	if len(recorded) != 1 || recorded[0].DurationUs < 100 || recorded[0].DurationMs <= 0 {
+		t.Fatalf("expected sub-ms duration recorded, got %+v", recorded)
+	}
 }

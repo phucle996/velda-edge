@@ -400,6 +400,7 @@ export interface AuditEntry {
   path: string;
   status_code: number;
   remote_ip: string;
+  duration_us?: number;
   duration_ms: number;
   detail: string;
   created_at: string;

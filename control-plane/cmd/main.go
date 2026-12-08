@@ -125,6 +125,7 @@ func main() {
 			Path:       e.Path,
 			StatusCode: e.StatusCode,
 			RemoteIP:   e.RemoteIP,
+			DurationUs: e.DurationUs,
 			DurationMs: e.DurationMs,
 		})
 	}

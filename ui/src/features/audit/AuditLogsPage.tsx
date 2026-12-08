@@ -25,6 +25,20 @@ interface AuditListResponse extends ListResponse<AuditEntry> {
 
 const PAGE_SIZE = 50;
 
+function entryDurationUs(e: AuditEntry): number {
+  if (typeof e.duration_us === 'number' && e.duration_us > 0) return e.duration_us;
+  if (typeof e.duration_ms === 'number' && e.duration_ms > 0) return Math.round(e.duration_ms * 1000);
+  return 0;
+}
+
+function formatAuditDuration(e: AuditEntry): string {
+  const us = entryDurationUs(e);
+  if (us === 0) return '<1ms';
+  if (us >= 1_000_000) return `${(us / 1_000_000).toFixed(2)}s`;
+  if (us >= 1_000) return `${(us / 1_000).toFixed(us >= 10_000 ? 1 : 2)}ms`;
+  return `${us}µs`;
+}
+
 export function AuditLogsPage() {
   const { t } = useTranslation();
   const [items, setItems] = useState<AuditEntry[]>([]);
@@ -86,7 +100,7 @@ export function AuditLogsPage() {
         method: (e) => e.method,
         path: (e) => e.path,
         status: (e) => e.status_code,
-        duration: (e) => e.duration_ms,
+        duration: entryDurationUs,
         ip: (e) => e.remote_ip,
       }),
     [items, sort],
@@ -193,7 +207,7 @@ export function AuditLogsPage() {
                   <td className="py-2 px-3">
                     <Badge tone={e.status_code < 400 ? 'green' : 'red'}>{e.status_code}</Badge>
                   </td>
-                  <td className="py-2 px-3 mono text-[12px]">{e.duration_ms}ms</td>
+                  <td className="py-2 px-3 mono text-[12px] whitespace-nowrap">{formatAuditDuration(e)}</td>
                   <td className="py-2 px-3 mono text-[12px] text-slate-500">{e.remote_ip}</td>
                 </tr>
               ))}

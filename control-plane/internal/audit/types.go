@@ -30,7 +30,8 @@ type Entry struct {
 	Path       string    `json:"path"`
 	StatusCode int       `json:"status_code"`
 	RemoteIP   string    `json:"remote_ip"`
-	DurationMs int64     `json:"duration_ms"`
+	DurationUs int64     `json:"duration_us"`
+	DurationMs float64   `json:"duration_ms"`
 	Detail     string    `json:"detail"`
 	CreatedAt  time.Time `json:"created_at"`
 }
@@ -61,6 +62,7 @@ type wireEntry struct {
 	S int    `json:"s"`
 	C string `json:"c,omitempty"`
 	D int64  `json:"d,omitempty"`
+	U int64  `json:"u,omitempty"`
 	X string `json:"x,omitempty"`
 }
 

@@ -58,6 +58,7 @@ func setupAuthTest(t *testing.T) (*gin.Engine, *gin.Engine, *audit.Repository) {
 			Path:       e.Path,
 			StatusCode: e.StatusCode,
 			RemoteIP:   e.RemoteIP,
+			DurationUs: e.DurationUs,
 			DurationMs: e.DurationMs,
 		})
 	}))

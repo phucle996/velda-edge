@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -281,6 +282,10 @@ func (r *Repository) encodeBatch(entries []Entry) (int64, int64, string, int16, 
 		if name := strings.ToLower(strings.TrimSpace(e.ActorName)); name != "" {
 			actorSet[name] = struct{}{}
 		}
+		us := e.DurationUs
+		if us == 0 && e.DurationMs > 0 {
+			us = int64(math.Round(e.DurationMs * 1000))
+		}
 		wire[i] = wireEntry{
 			T: tsMs,
 			R: e.RequestID,
@@ -290,7 +295,7 @@ func (r *Repository) encodeBatch(entries []Entry) (int64, int64, string, int16, 
 			P: e.Path,
 			S: e.StatusCode,
 			C: e.RemoteIP,
-			D: e.DurationMs,
+			U: us,
 			X: e.Detail,
 		}
 	}
@@ -396,6 +401,14 @@ func (r *Repository) List(ctx context.Context, q ListQuery) ([]Entry, int64, err
 			idx := total
 			total++
 			if idx >= int64(q.Offset) && len(out) < q.Limit {
+				us := w.U
+				var ms float64
+				if us > 0 {
+					ms = float64(us) / 1000.0
+				} else if w.D > 0 {
+					us = w.D * 1000
+					ms = float64(w.D)
+				}
 				out = append(out, Entry{
 					ID:         (batchID << 12) | int64(i&0xfff),
 					RequestID:  w.R,
@@ -405,7 +418,8 @@ func (r *Repository) List(ctx context.Context, q ListQuery) ([]Entry, int64, err
 					Path:       w.P,
 					StatusCode: w.S,
 					RemoteIP:   w.C,
-					DurationMs: w.D,
+					DurationUs: us,
+					DurationMs: ms,
 					Detail:     w.X,
 					CreatedAt:  time.UnixMilli(w.T).UTC(),
 				})

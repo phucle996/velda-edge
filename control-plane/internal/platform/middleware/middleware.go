@@ -35,7 +35,8 @@ type AuditEvent struct {
 	Path       string
 	StatusCode int
 	RemoteIP   string
-	DurationMs int64
+	DurationUs int64
+	DurationMs float64
 }
 
 func AccessLog(label string, recordAudit func(ctx context.Context, e AuditEvent)) gin.HandlerFunc {
@@ -61,6 +62,10 @@ func AccessLog(label string, recordAudit func(ctx context.Context, e AuditEvent)
 		}
 
 		if recordAudit != nil && isAuditableRequest(method, path) {
+			us := dur.Round(time.Microsecond).Microseconds()
+			if dur > 0 && us == 0 {
+				us = 1
+			}
 			recordAudit(context.Background(), AuditEvent{
 				RequestID:  rid,
 				ActorID:    c.GetString(ActorIDContextKey),
@@ -69,7 +74,8 @@ func AccessLog(label string, recordAudit func(ctx context.Context, e AuditEvent)
 				Path:       path,
 				StatusCode: status,
 				RemoteIP:   c.ClientIP(),
-				DurationMs: dur.Milliseconds(),
+				DurationUs: us,
+				DurationMs: float64(us) / 1000.0,
 			})
 		}
 	}
