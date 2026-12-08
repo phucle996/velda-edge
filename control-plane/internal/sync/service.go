@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	gosync "sync"
 	"sync/atomic"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/listener"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 	"github.com/phucle/velda-edge/control-plane/internal/plugin"
 	"github.com/phucle/velda-edge/control-plane/internal/route"
 	tlspkg "github.com/phucle/velda-edge/control-plane/internal/tls"
@@ -59,8 +61,75 @@ type Service struct {
 	tlsRepo   *tlspkg.Repository
 	etps      *etp.Repository
 	plugins   *plugin.Repository
-	routes    *route.Repository
-	cached    atomic.Pointer[cachedSnapshot]
+	routes               *route.Repository
+	secrets              *secretbox.Box
+	cached               atomic.Pointer[cachedSnapshot]
+	fleetMu              gosync.RWMutex
+	nodes                map[string]*nodeRecord
+	syncPollsOK          atomic.Uint64
+	syncPollsNotModified atomic.Uint64
+	syncPollsError       atomic.Uint64
+}
+
+func (s *Service) SetSecrets(box *secretbox.Box) {
+	s.secrets = box
+}
+
+func (s *Service) decryptDraft(draft WorkingDraft) (WorkingDraft, error) {
+	if s.secrets == nil {
+		return draft, nil
+	}
+	out := draft
+	if len(draft.Upstreams) > 0 {
+		out.Upstreams = make([]upstream.Upstream, len(draft.Upstreams))
+		copy(out.Upstreams, draft.Upstreams)
+		for i := range out.Upstreams {
+			opened, err := s.secrets.OpenJSON(out.Upstreams[i].TLS)
+			if err != nil {
+				return WorkingDraft{}, errx.Internal("decrypt upstream tls secret", err)
+			}
+			out.Upstreams[i].TLS = opened
+		}
+	}
+	if len(draft.TLS) > 0 {
+		out.TLS = make([]tlspkg.Profile, len(draft.TLS))
+		copy(out.TLS, draft.TLS)
+		for i := range out.TLS {
+			opened, err := s.secrets.Open(out.TLS[i].KeyPEM)
+			if err != nil {
+				return WorkingDraft{}, errx.Internal("decrypt tls key_pem", err)
+			}
+			out.TLS[i].KeyPEM = opened
+		}
+	}
+	if len(draft.ETPs) > 0 {
+		out.ETPs = make([]etp.ETP, len(draft.ETPs))
+		copy(out.ETPs, draft.ETPs)
+		for i := range out.ETPs {
+			sOpened, err := s.secrets.OpenJSON(out.ETPs[i].Settings)
+			if err != nil {
+				return WorkingDraft{}, errx.Internal("decrypt etp settings", err)
+			}
+			out.ETPs[i].Settings = sOpened
+			tOpened, err := s.secrets.OpenJSON(out.ETPs[i].TLS)
+			if err != nil {
+				return WorkingDraft{}, errx.Internal("decrypt etp tls", err)
+			}
+			out.ETPs[i].TLS = tOpened
+		}
+	}
+	if len(draft.Plugins) > 0 {
+		out.Plugins = make([]plugin.Plugin, len(draft.Plugins))
+		copy(out.Plugins, draft.Plugins)
+		for i := range out.Plugins {
+			opened, err := s.secrets.OpenJSON(out.Plugins[i].Config)
+			if err != nil {
+				return WorkingDraft{}, errx.Internal("decrypt plugin config", err)
+			}
+			out.Plugins[i].Config = opened
+		}
+	}
+	return out, nil
 }
 
 func NewService(
@@ -195,6 +264,10 @@ func (s *Service) ValidateDryRun(ctx context.Context) (*CompiledBundle, error) {
 	if err != nil {
 		return nil, err
 	}
+	draft, err = s.decryptDraft(draft)
+	if err != nil {
+		return nil, err
+	}
 	nextRev := uint64(1)
 	if cur := s.cached.Load(); cur != nil {
 		nextRev = cur.Revision + 1
@@ -214,7 +287,13 @@ func (s *Service) PublishDraft(ctx context.Context, draft WorkingDraft, summary 
 	var rel Release
 	var compiled *CompiledBundle
 
-	err := s.store.WithReleaseLock(ctx, func(tx *db.Tx) error {
+	var err error
+	draft, err = s.decryptDraft(draft)
+	if err != nil {
+		return nil, err
+	}
+
+	err = s.store.WithReleaseLock(ctx, func(tx *db.Tx) error {
 		var maxRev uint64
 		if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(revision), 0) FROM releases`).Scan(&maxRev); err != nil {
 			return errx.Internal("read max release revision", err)
@@ -264,6 +343,7 @@ func (s *Service) PublishDraft(ctx context.Context, draft WorkingDraft, summary 
 		ZstdPayload: compiled.ZstdPayload,
 		GzipPayload: compiled.GzipPayload,
 	})
+	rel.DomainsJSON = secretbox.RedactJSON(rel.DomainsJSON, secretbox.AllConfigSecretKeys())
 	return &rel, nil
 }
 
@@ -299,7 +379,7 @@ func (s *Service) RollbackToRevision(ctx context.Context, targetRev uint64, crea
 		if etpRaw, ok := domains["etp"]; ok {
 			var etpMap map[string]any
 			if json.Unmarshal(etpRaw, &etpMap) == nil {
-				etpMap["revision"] = nextRev
+				delete(etpMap, "revision")
 				if updated, err := json.Marshal(etpMap); err == nil {
 					domains["etp"] = updated
 				}
@@ -332,7 +412,7 @@ func (s *Service) RollbackToRevision(ctx context.Context, targetRev uint64, crea
 			return errx.Internal("marshal rollback bundle", err)
 		}
 
-		compiled, err = compressPrebuilt(nextRev, manifestBytes, domainsBytes, bundleBytes, fmt.Sprintf("Rollback to rev %d (%s)", targetRev, oldSummary))
+		compiled, err = compressPrebuilt(nextRev, manifestBytes, domainsBytes, bundleBytes, fmt.Sprintf("Rollback to rev %d (%s)", targetRev, unwrapRollbackSummary(oldSummary)))
 		if err != nil {
 			return err
 		}
@@ -355,7 +435,13 @@ func (s *Service) RollbackToRevision(ctx context.Context, targetRev uint64, crea
 			return errx.Internal("insert rollback release", err)
 		}
 
-		_ = s.store.NotifyRelease(ctx, tx, rel.Revision)
+		if err := s.restoreDraftFromDomainsTx(ctx, tx, domains); err != nil {
+			return err
+		}
+
+		if err := s.store.NotifyRelease(ctx, tx, rel.Revision); err != nil {
+			return errx.Internal("notify release rollback", err)
+		}
 		return nil
 	})
 	if err != nil {
@@ -369,7 +455,276 @@ func (s *Service) RollbackToRevision(ctx context.Context, targetRev uint64, crea
 		ZstdPayload: compiled.ZstdPayload,
 		GzipPayload: compiled.GzipPayload,
 	})
+	rel.DomainsJSON = secretbox.RedactJSON(rel.DomainsJSON, secretbox.AllConfigSecretKeys())
 	return &rel, nil
+}
+
+func (s *Service) restoreDraftFromDomainsTx(ctx context.Context, tx *db.Tx, domains map[string]json.RawMessage) error {
+	for _, tbl := range []string{"routes", "plugins", "etps", "tls_profiles", "upstreams", "listeners"} {
+		if _, err := tx.Exec(ctx, "DELETE FROM "+tbl); err != nil {
+			return errx.Internal("clear "+tbl+" during rollback", err)
+		}
+	}
+
+	if raw, ok := domains["listeners"]; ok && len(raw) > 0 {
+		var doc struct {
+			Listeners []map[string]any `json:"listeners"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return errx.Internal("decode rollback listeners", err)
+		}
+		for _, item := range doc.Listeners {
+			id, _ := item["id"].(string)
+			addr, _ := item["address"].(string)
+			tr, _ := item["transport"].(map[string]any)
+			trProto, _ := tr["protocol"].(string)
+			app, _ := item["application"].(map[string]any)
+			appProto, _ := app["protocol"].(string)
+			streamingBytes, _ := json.Marshal(app["streaming"])
+			if string(streamingBytes) == "null" {
+				streamingBytes = []byte("[]")
+			}
+			tlsObj, _ := item["tls"].(map[string]any)
+			tlsEnabled, _ := tlsObj["enabled"].(bool)
+			var tsArg any
+			if ts, ok := item["telemetry_sampling"]; ok && ts != nil {
+				b, _ := json.Marshal(ts)
+				tsArg = string(b)
+			}
+			pc := map[string]any{}
+			for _, k := range []string{"http1", "http2", "http3", "grpc", "raw"} {
+				if v, ok := item[k]; ok && v != nil {
+					pc[k] = v
+				}
+			}
+			pcBytes, _ := json.Marshal(pc)
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO listeners (id, address, transport_protocol, application_protocol, streaming_json, tls_enabled, telemetry_sampling_json, protocol_config_json, enabled, version)
+				VALUES (?,?,?,?,?,?,?,?,TRUE,1)
+			`, id, addr, trProto, appProto, string(streamingBytes), tlsEnabled, tsArg, string(pcBytes)); err != nil {
+				return errx.Internal("restore listener "+id, err)
+			}
+		}
+	}
+
+	if raw, ok := domains["upstreams"]; ok && len(raw) > 0 {
+		var doc struct {
+			Upstreams []map[string]any `json:"upstreams"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return errx.Internal("decode rollback upstreams", err)
+		}
+		for _, item := range doc.Upstreams {
+			id, _ := item["id"].(string)
+			mode, _ := item["mode"].(string)
+			proto, _ := item["protocol"].(map[string]any)
+			trProto, _ := proto["transport"].(string)
+			appProto, _ := proto["application"].(string)
+			streamingBytes, _ := json.Marshal(proto["streaming"])
+			if string(streamingBytes) == "null" {
+				streamingBytes = []byte("[]")
+			}
+			epBytes, _ := json.Marshal(item["endpoints"])
+			if string(epBytes) == "null" {
+				epBytes = []byte("[]")
+			}
+			lbBytes, _ := json.Marshal(item["load_balancer"])
+			toBytes, _ := json.Marshal(item["timeouts"])
+			optJSON := func(key string) any {
+				v, ok := item[key]
+				if !ok || v == nil {
+					return nil
+				}
+				b, _ := json.Marshal(v)
+				return string(b)
+			}
+			var tlsArg any
+			if v, ok := item["tls"]; ok && v != nil {
+				b, _ := json.Marshal(v)
+				sealed, err := s.secrets.SealJSON(b, nil, secretbox.TLSSecretKeys)
+				if err != nil {
+					return errx.Internal("seal rollback upstream tls", err)
+				}
+				tlsArg = string(sealed)
+			}
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO upstreams (id, mode, transport_protocol, application_protocol, streaming_json, target_json, resolver_json, endpoints_json, load_balancer_json, timeouts_json, health_check_json, tls_json, pool_json, buffer_json, enabled, version)
+				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,TRUE,1)
+			`, id, mode, trProto, appProto, string(streamingBytes), optJSON("target"), optJSON("resolver"), string(epBytes), string(lbBytes), string(toBytes), optJSON("health_check"), tlsArg, optJSON("pool"), optJSON("buffer")); err != nil {
+				return errx.Internal("restore upstream "+id, err)
+			}
+		}
+	}
+
+	if raw, ok := domains["tls"]; ok && len(raw) > 0 {
+		var doc struct {
+			TLS []struct {
+				ID          string   `json:"id"`
+				SNI         []string `json:"sni"`
+				CertPEM     string   `json:"cert_pem"`
+				KeyPEM      string   `json:"key_pem"`
+				ClientCAPEM *string  `json:"client_ca_pem"`
+				Versions    []string `json:"versions"`
+				ALPN        []string `json:"alpn"`
+			} `json:"tls"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return errx.Internal("decode rollback tls", err)
+		}
+		for idx, item := range doc.TLS {
+			id := strings.TrimSpace(item.ID)
+			if id == "" {
+				if len(item.SNI) > 0 {
+					clean := strings.NewReplacer("*", "wild", ".", "-", "_", "-").Replace(strings.ToLower(item.SNI[0]))
+					id = fmt.Sprintf("tls-%s", clean)
+				} else {
+					id = fmt.Sprintf("tls-%d", idx+1)
+				}
+			}
+			keyPEM := item.KeyPEM
+			if s.secrets != nil {
+				sealed, err := s.secrets.Seal(keyPEM)
+				if err != nil {
+					return errx.Internal("seal rollback tls key_pem", err)
+				}
+				keyPEM = sealed
+			}
+			sniBytes, _ := json.Marshal(item.SNI)
+			verBytes, _ := json.Marshal(item.Versions)
+			alpnBytes, _ := json.Marshal(item.ALPN)
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO tls_profiles (id, sni_json, cert_pem, key_pem, client_ca_pem, versions_json, alpn_json, enabled, version)
+				VALUES (?,?,?,?,?,?,?,TRUE,1)
+			`, id, string(sniBytes), item.CertPEM, keyPEM, item.ClientCAPEM, string(verBytes), string(alpnBytes)); err != nil {
+				return errx.Internal("restore tls "+id, err)
+			}
+		}
+	}
+
+	if raw, ok := domains["etp"]; ok && len(raw) > 0 {
+		var doc struct {
+			ETPs []struct {
+				ID       string          `json:"id"`
+				Kind     string          `json:"kind"`
+				Security string          `json:"security"`
+				Pool     json.RawMessage `json:"pool"`
+				TLS      json.RawMessage `json:"tls"`
+				Settings json.RawMessage `json:"settings"`
+			} `json:"etps"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return errx.Internal("decode rollback etp", err)
+		}
+		for _, item := range doc.ETPs {
+			sealedSettings, err := s.secrets.SealJSON(item.Settings, nil, secretbox.ETPSecretKeys)
+			if err != nil {
+				return errx.Internal("seal rollback etp settings", err)
+			}
+			var tlsArg any
+			if len(bytes.TrimSpace(item.TLS)) > 0 && string(bytes.TrimSpace(item.TLS)) != "null" {
+				sealedTLS, err := s.secrets.SealJSON(item.TLS, nil, secretbox.TLSSecretKeys)
+				if err != nil {
+					return errx.Internal("seal rollback etp tls", err)
+				}
+				tlsArg = string(sealedTLS)
+			}
+			poolStr := string(item.Pool)
+			if strings.TrimSpace(poolStr) == "" || strings.TrimSpace(poolStr) == "null" {
+				poolStr = `{"pool_size":4,"connect_timeout_ms":2000,"idle_timeout_ms":60000}`
+			}
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO etps (id, kind, security, pool_json, tls_json, settings_json, enabled, version)
+				VALUES (?,?,?,?,?,?,TRUE,1)
+			`, item.ID, item.Kind, item.Security, poolStr, tlsArg, string(sealedSettings)); err != nil {
+				return errx.Internal("restore etp "+item.ID, err)
+			}
+		}
+	}
+
+	if raw, ok := domains["plugins"]; ok && len(raw) > 0 {
+		var doc struct {
+			Plugins []struct {
+				ID     string          `json:"id"`
+				Kind   string          `json:"kind"`
+				Config json.RawMessage `json:"config"`
+			} `json:"plugins"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return errx.Internal("decode rollback plugins", err)
+		}
+		for _, item := range doc.Plugins {
+			phase, _ := plugin.PhaseForKind(item.Kind)
+			if phase == "" {
+				phase = "pre_upstream"
+			}
+			cfg := item.Config
+			if keys := secretbox.PluginSecretKeys(item.Kind); len(keys) > 0 {
+				var err error
+				cfg, err = s.secrets.SealJSON(cfg, nil, keys)
+				if err != nil {
+					return errx.Internal("seal rollback plugin config", err)
+				}
+			}
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO plugins (id, kind, phase, config_json, enabled, version)
+				VALUES (?,?,?,?,TRUE,1)
+			`, item.ID, item.Kind, phase, string(cfg)); err != nil {
+				return errx.Internal("restore plugin "+item.ID, err)
+			}
+		}
+	}
+
+	if raw, ok := domains["routes"]; ok && len(raw) > 0 {
+		var doc struct {
+			Routes []struct {
+				ID              string          `json:"id"`
+				Kind            string          `json:"kind"`
+				Listener        string          `json:"listener"`
+				Upstream        string          `json:"upstream"`
+				Match           json.RawMessage `json:"match"`
+				Timeouts        json.RawMessage `json:"timeouts"`
+				SessionAffinity json.RawMessage `json:"session_affinity"`
+				Plugins         json.RawMessage `json:"plugins"`
+			} `json:"routes"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return errx.Internal("decode rollback routes", err)
+		}
+		for _, item := range doc.Routes {
+			toStr := string(item.Timeouts)
+			if strings.TrimSpace(toStr) == "" || strings.TrimSpace(toStr) == "null" {
+				toStr = `{"downstream_idle_ms":60000}`
+			}
+			var affArg any
+			if len(bytes.TrimSpace(item.SessionAffinity)) > 0 && string(bytes.TrimSpace(item.SessionAffinity)) != "null" {
+				affArg = string(item.SessionAffinity)
+			}
+			plgStr := string(item.Plugins)
+			if strings.TrimSpace(plgStr) == "" || strings.TrimSpace(plgStr) == "null" {
+				plgStr = `{}`
+			}
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO routes (id, kind, listener_id, upstream_id, match_json, timeouts_json, session_affinity_json, plugins_json, enabled, version)
+				VALUES (?,?,?,?,?,?,?,?,TRUE,1)
+			`, item.ID, item.Kind, item.Listener, item.Upstream, string(item.Match), toStr, affArg, plgStr); err != nil {
+				return errx.Internal("restore route "+item.ID, err)
+			}
+		}
+	}
+
+	return nil
+}
+
+func unwrapRollbackSummary(s string) string {
+	cur := strings.TrimSpace(s)
+	for strings.HasPrefix(cur, "Rollback to rev ") && strings.HasSuffix(cur, ")") {
+		open := strings.IndexByte(cur, '(')
+		if open < 0 || open+1 >= len(cur)-1 {
+			break
+		}
+		cur = strings.TrimSpace(cur[open+1 : len(cur)-1])
+	}
+	return cur
 }
 
 func compressPrebuilt(rev uint64, manifestBytes, domainsBytes, bundleBytes []byte, summary string) (*CompiledBundle, error) {
@@ -413,6 +768,7 @@ func (s *Service) GetActiveRelease(ctx context.Context) (*Release, error) {
 	if err != nil {
 		return nil, errx.Internal("get active release", err)
 	}
+	rel.DomainsJSON = secretbox.RedactJSON(rel.DomainsJSON, secretbox.AllConfigSecretKeys())
 	return &rel, nil
 }
 
@@ -455,5 +811,6 @@ func (s *Service) GetRelease(ctx context.Context, rev uint64) (*Release, error) 
 	if err != nil {
 		return nil, errx.Internal("get release", err)
 	}
+	rel.DomainsJSON = secretbox.RedactJSON(rel.DomainsJSON, secretbox.AllConfigSecretKeys())
 	return &rel, nil
 }

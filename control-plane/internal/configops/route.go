@@ -10,4 +10,5 @@ func RegisterRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
 	g := v1.Group("/config", mw.Admin)
 	g.GET("/export", mw.Perm("config:export"), h.Export)
 	g.POST("/import", mw.Perm("config:import"), h.Import)
+	g.POST("/rekey", mw.Perm("config:import"), h.Rekey)
 }

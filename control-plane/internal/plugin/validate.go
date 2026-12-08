@@ -148,19 +148,33 @@ func validatePluginConfig(kind string, cfg map[string]any) error {
 				return errx.Validation("invalid_config", fmt.Sprintf("trace_exporter targets[%d] requires non-empty 'etp_id'", i))
 			}
 		}
-	case "api_key_auth", "jwt_auth":
+	case "api_key_auth":
 		mode, _ := cfg["mode"].(string)
 		mode = strings.ToLower(strings.TrimSpace(mode))
 		if mode == "external" {
 			if !nonEmptyString(cfg, "etp_id") {
-				return errx.Validation("invalid_config", fmt.Sprintf("%s mode 'external' requires non-empty 'etp_id'", kind))
+				return errx.Validation("invalid_config", "api_key_auth mode 'external' requires non-empty 'etp_id'")
+			}
+		} else if mode == "" || mode == "local" {
+			if hasNonNullField(cfg, "etp_id") {
+				return errx.Validation("invalid_config", "api_key_auth mode 'local' must not set 'etp_id'")
+			}
+		} else {
+			return errx.Validation("invalid_config", fmt.Sprintf("api_key_auth mode must be 'local' or 'external', got %q", mode))
+		}
+	case "jwt_auth":
+		mode, _ := cfg["mode"].(string)
+		mode = strings.ToLower(strings.TrimSpace(mode))
+		if mode == "external" {
+			if !nonEmptyString(cfg, "etp_id") {
+				return errx.Validation("invalid_config", "jwt_auth mode 'external' requires non-empty 'etp_id'")
 			}
 		} else if mode == "" || mode == "internal" {
 			if hasNonNullField(cfg, "etp_id") {
-				return errx.Validation("invalid_config", fmt.Sprintf("%s mode 'internal' must not set 'etp_id'", kind))
+				return errx.Validation("invalid_config", "jwt_auth mode 'internal' must not set 'etp_id'")
 			}
 		} else {
-			return errx.Validation("invalid_config", fmt.Sprintf("%s mode must be 'internal' or 'external', got %q", kind, mode))
+			return errx.Validation("invalid_config", fmt.Sprintf("jwt_auth mode must be 'internal' or 'external', got %q", mode))
 		}
 	case "oauth2_introspection":
 		if !nonEmptyString(cfg, "etp_id") {
@@ -242,6 +256,125 @@ func validatePluginConfig(kind string, cfg map[string]any) error {
 					}
 				}
 			}
+		}
+	case "https_redirect":
+		sc, okSC := cfg["status_code"].(float64)
+		if okSC && sc != 301 && sc != 308 {
+			return errx.Validation("invalid_config", "https_redirect status_code must be 301 or 308")
+		}
+		if port, okP := cfg["https_port"].(float64); okP && (port < 1 || port > 65535) {
+			return errx.Validation("invalid_config", "https_redirect https_port must be between 1 and 65535")
+		}
+	case "method_filter":
+		methods, ok := cfg["allowed_methods"].([]any)
+		if !ok || len(methods) == 0 {
+			return errx.Validation("invalid_config", "method_filter allowed_methods must be a non-empty array")
+		}
+		for _, m := range methods {
+			s, ok := m.(string)
+			if !ok || strings.TrimSpace(s) == "" || strings.ContainsAny(strings.TrimSpace(s), " \t\r\n") {
+				return errx.Validation("invalid_config", "method_filter allowed_methods contains invalid HTTP method token")
+			}
+		}
+	case "waf_lite":
+		if pats, ok := cfg["patterns"].([]any); ok {
+			for _, raw := range pats {
+				s, ok := raw.(string)
+				if !ok || strings.TrimSpace(s) == "" {
+					return errx.Validation("invalid_config", "waf_lite patterns cannot contain empty or whitespace-only entries")
+				}
+			}
+		}
+	case "ip_filter":
+		mode, _ := cfg["mode"].(string)
+		mode = strings.ToLower(strings.TrimSpace(mode))
+		if mode != "allow" && mode != "deny" {
+			return errx.Validation("invalid_config", fmt.Sprintf("ip_filter mode must be 'allow' or 'deny', got %q", mode))
+		}
+		for _, field := range []string{"allow_cidrs", "deny_cidrs"} {
+			if list, ok := cfg[field].([]any); ok {
+				for _, raw := range list {
+					s, ok := raw.(string)
+					if !ok || strings.TrimSpace(s) == "" {
+						return errx.Validation("invalid_config", fmt.Sprintf("ip_filter %s contains empty CIDR entry", field))
+					}
+					trimmed := strings.TrimSpace(s)
+					if _, _, err := net.ParseCIDR(trimmed); err != nil && net.ParseIP(trimmed) == nil {
+						return errx.Validation("invalid_config", fmt.Sprintf("ip_filter %s has invalid IP/CIDR %q", field, trimmed))
+					}
+				}
+			}
+		}
+	case "hmac_auth":
+		if algo, ok := cfg["signature_algorithm"].(string); ok && strings.TrimSpace(algo) != "" {
+			a := strings.ToLower(strings.TrimSpace(algo))
+			if a != "hmac-sha256" && a != "hmac-sha512" {
+				return errx.Validation("invalid_config", fmt.Sprintf("hmac_auth signature_algorithm must be 'hmac-sha256' or 'hmac-sha512', got %q", algo))
+			}
+		}
+		if enc, ok := cfg["signature_encoding"].(string); ok && strings.TrimSpace(enc) != "" {
+			e := strings.ToLower(strings.TrimSpace(enc))
+			if e != "hex" && e != "base64" {
+				return errx.Validation("invalid_config", fmt.Sprintf("hmac_auth signature_encoding must be 'hex' or 'base64', got %q", enc))
+			}
+		}
+		if skew, ok := cfg["clock_skew_seconds"].(float64); ok && (skew < 1 || skew > 86400) {
+			return errx.Validation("invalid_config", "hmac_auth clock_skew_seconds must be between 1 and 86400")
+		}
+		if sh, ok := cfg["signed_headers"].([]any); ok && len(sh) == 0 {
+			return errx.Validation("invalid_config", "hmac_auth signed_headers cannot be empty")
+		}
+	case "csrf":
+		if sm, ok := cfg["safe_methods"].([]any); ok {
+			for _, raw := range sm {
+				if s, ok := raw.(string); ok {
+					switch strings.ToUpper(strings.TrimSpace(s)) {
+					case "GET", "HEAD", "OPTIONS", "TRACE":
+					default:
+						return errx.Validation("invalid_config", fmt.Sprintf("csrf non-idempotent method %q cannot be in safe_methods", s))
+					}
+				}
+			}
+		}
+	case "bot_detection":
+		if mode, ok := cfg["mode"].(string); ok && strings.TrimSpace(mode) != "" {
+			switch strings.ToLower(strings.TrimSpace(mode)) {
+			case "monitor", "enforce", "off":
+			default:
+				return errx.Validation("invalid_config", fmt.Sprintf("bot_detection mode must be 'monitor', 'enforce', or 'off', got %q", mode))
+			}
+		}
+		if th, ok := cfg["thresholds"].(map[string]any); ok {
+			d, okD := th["delay_score"].(float64)
+			b, okB := th["block_score"].(float64)
+			if okD && okB && d > b {
+				return errx.Validation("invalid_config", "bot_detection thresholds.delay_score cannot exceed block_score")
+			}
+		}
+	case "fault_injection":
+		for _, sec := range []string{"delay", "abort"} {
+			if obj, ok := cfg[sec].(map[string]any); ok {
+				if pct, okP := obj["percentage"].(float64); okP && (pct < 0 || pct > 100) {
+					return errx.Validation("invalid_config", fmt.Sprintf("fault_injection %s.percentage must be between 0 and 100", sec))
+				}
+			}
+		}
+	case "resource_limit":
+		uriLen, okURI := cfg["max_uri_length"].(float64)
+		hdrCnt, okCnt := cfg["max_headers_count"].(float64)
+		hdrBytes, okBytes := cfg["max_header_bytes"].(float64)
+		singleBytes, okSingle := cfg["max_single_header_bytes"].(float64)
+		if !okURI || uriLen < 64 || uriLen > 65536 {
+			return errx.Validation("invalid_config", "resource_limit max_uri_length must be between 64 and 65536 bytes")
+		}
+		if !okCnt || hdrCnt < 8 || hdrCnt > 1024 {
+			return errx.Validation("invalid_config", "resource_limit max_headers_count must be between 8 and 1024")
+		}
+		if !okBytes || hdrBytes < 512 || hdrBytes > 1048576 {
+			return errx.Validation("invalid_config", "resource_limit max_header_bytes must be between 512 and 1048576 bytes")
+		}
+		if !okSingle || singleBytes < 64 || singleBytes > hdrBytes {
+			return errx.Validation("invalid_config", "resource_limit max_single_header_bytes must be between 64 and max_header_bytes")
 		}
 	case "security_headers":
 		if fo, ok := cfg["frame_options"].(string); ok && strings.TrimSpace(fo) != "" {

@@ -128,6 +128,7 @@ type ImportRequest struct {
 
 type ImportResult struct {
 	Mode      string `json:"mode"`
+	DryRun    bool   `json:"dry_run,omitempty"`
 	Listeners int    `json:"listeners"`
 	Upstreams int    `json:"upstreams"`
 	TLS       int    `json:"tls"`
@@ -135,4 +136,13 @@ type ImportResult struct {
 	Plugins   int    `json:"plugins"`
 	Routes    int    `json:"routes"`
 	Note      string `json:"note"`
+}
+
+type RekeyResult struct {
+	TLS            int    `json:"tls"`
+	ETPs           int    `json:"etp"`
+	Plugins        int    `json:"plugins"`
+	Upstreams      int    `json:"upstreams"`
+	ObsConnections int    `json:"obs_connections"`
+	Note           string `json:"note"`
 }

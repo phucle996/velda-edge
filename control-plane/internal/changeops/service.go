@@ -17,6 +17,7 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/configops"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 	syncbranch "github.com/phucle/velda-edge/control-plane/internal/sync"
 )
 
@@ -161,8 +162,9 @@ func (s *Service) ComputeDraftDiff(ctx context.Context) (*DiffSummary, *syncbran
 	if err != nil {
 		return nil, nil, err
 	}
+	proposedJSON := secretbox.RedactJSON(compiled.DomainsJSON, secretbox.AllConfigSecretKeys())
 	var proposedDomains map[string]json.RawMessage
-	_ = json.Unmarshal(compiled.DomainsJSON, &proposedDomains)
+	_ = json.Unmarshal(proposedJSON, &proposedDomains)
 
 	diff := diffDomainMaps(baseRev, currentDomains, proposedDomains)
 	if active != nil {
@@ -170,11 +172,12 @@ func (s *Service) ComputeDraftDiff(ctx context.Context) (*DiffSummary, *syncbran
 	} else {
 		diff.CurrentJSON = json.RawMessage(`{}`)
 	}
-	diff.ProposedJSON = compiled.DomainsJSON
+	diff.ProposedJSON = proposedJSON
 	return &diff, compiled, nil
 }
 
 func (s *Service) ComputePayloadDiff(ctx context.Context, mode string, payload json.RawMessage) (*DiffSummary, error) {
+	payload = secretbox.RedactJSON(payload, secretbox.AllConfigSecretKeys())
 	var parsed configops.ImportRequest
 	if err := json.Unmarshal(payload, &parsed); err != nil {
 		return nil, errx.Validation("invalid_payload", fmt.Sprintf("invalid declarative payload: %v", err))
@@ -284,7 +287,7 @@ func diffDomainMaps(baseRev uint64, cur, prop map[string]json.RawMessage) DiffSu
 					Action:   "added",
 					After:    decodeAny(pBytes),
 				})
-			} else if !bytes.Equal(cBytes, pBytes) {
+			} else if !bytes.Equal(canonicalJSON(cBytes), canonicalJSON(pBytes)) {
 				dd.Modified = append(dd.Modified, id)
 				out.Modified++
 				out.HasChanges = true
@@ -320,6 +323,18 @@ func diffDomainMaps(baseRev uint64, cur, prop map[string]json.RawMessage) DiffSu
 		out.Domains[entry.domain] = dd
 	}
 	return out
+}
+
+func canonicalJSON(raw []byte) []byte {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return raw
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return raw
+	}
+	return b
 }
 
 func decodeAny(raw []byte) any {
@@ -400,6 +415,7 @@ func (s *Service) CreateCommit(ctx context.Context, actor auth.Actor, message, m
 	if err != nil {
 		return nil, errx.Internal("create commit", err)
 	}
+	c.Payload = secretbox.RedactJSON(c.Payload, secretbox.AllConfigSecretKeys())
 	return &c, nil
 }
 
@@ -420,6 +436,7 @@ func (s *Service) ListCommits(ctx context.Context, authorID string) ([]Commit, e
 		if err := rows.Scan(&c.ID, &c.AuthorID, &c.AuthorName, &c.BaseRevision, &c.Mode, &c.Message, db.ScanJSON(&c.Payload), &c.PayloadHash, &c.Summary, db.ScanTime(&c.CreatedAt)); err != nil {
 			return nil, errx.Internal("scan commit", err)
 		}
+		c.Payload = secretbox.RedactJSON(c.Payload, secretbox.AllConfigSecretKeys())
 		out = append(out, c)
 	}
 	if out == nil {
@@ -440,6 +457,7 @@ func (s *Service) GetCommit(ctx context.Context, id string) (*Commit, error) {
 	if err != nil {
 		return nil, errx.Internal("get commit", err)
 	}
+	c.Payload = secretbox.RedactJSON(c.Payload, secretbox.AllConfigSecretKeys())
 	return &c, nil
 }
 
@@ -561,6 +579,8 @@ func (s *Service) CreatePR(ctx context.Context, actor auth.Actor, title, desc, k
 		return nil, errx.Internal("create change request", err)
 	}
 	_ = json.Unmarshal(cidsRaw, &pr.CommitIDs)
+	pr.Payload = secretbox.RedactJSON(pr.Payload, secretbox.AllConfigSecretKeys())
+	pr.Diff = secretbox.RedactJSON(pr.Diff, secretbox.AllConfigSecretKeys())
 	return &pr, nil
 }
 
@@ -594,6 +614,8 @@ func (s *Service) ListPRs(ctx context.Context, status string) ([]ChangeRequest, 
 			return nil, errx.Internal("scan change request", err)
 		}
 		_ = json.Unmarshal(cidsRaw, &pr.CommitIDs)
+		pr.Payload = secretbox.RedactJSON(pr.Payload, secretbox.AllConfigSecretKeys())
+		pr.Diff = secretbox.RedactJSON(pr.Diff, secretbox.AllConfigSecretKeys())
 		out = append(out, pr)
 	}
 	if out == nil {
@@ -602,7 +624,7 @@ func (s *Service) ListPRs(ctx context.Context, status string) ([]ChangeRequest, 
 	return out, nil
 }
 
-func (s *Service) GetPR(ctx context.Context, id string) (*ChangeRequest, error) {
+func (s *Service) getPRRaw(ctx context.Context, id string) (*ChangeRequest, error) {
 	var pr ChangeRequest
 	var cidsRaw json.RawMessage
 	err := s.store.QueryRow(ctx, `
@@ -628,6 +650,16 @@ func (s *Service) GetPR(ctx context.Context, id string) (*ChangeRequest, error) 
 	}
 	_ = json.Unmarshal(cidsRaw, &pr.CommitIDs)
 	return &pr, nil
+}
+
+func (s *Service) GetPR(ctx context.Context, id string) (*ChangeRequest, error) {
+	pr, err := s.getPRRaw(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	pr.Payload = secretbox.RedactJSON(pr.Payload, secretbox.AllConfigSecretKeys())
+	pr.Diff = secretbox.RedactJSON(pr.Diff, secretbox.AllConfigSecretKeys())
+	return pr, nil
 }
 
 func (s *Service) GetPRDetail(ctx context.Context, id string) (*ChangeRequestDetail, error) {
@@ -659,7 +691,7 @@ func (s *Service) GetPRDetail(ctx context.Context, id string) (*ChangeRequestDet
 }
 
 func (s *Service) RebasePR(ctx context.Context, id string) (*ChangeRequestDetail, error) {
-	pr, err := s.GetPR(ctx, id)
+	pr, err := s.getPRRaw(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -794,7 +826,7 @@ func (s *Service) ReviewPR(ctx context.Context, id string, actor auth.Actor, app
 }
 
 func (s *Service) MergePR(ctx context.Context, id string, actor auth.Actor) (*ChangeRequest, *syncbranch.Release, error) {
-	pr, err := s.GetPR(ctx, id)
+	pr, err := s.getPRRaw(ctx, id)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -802,37 +834,66 @@ func (s *Service) MergePR(ctx context.Context, id string, actor auth.Actor) (*Ch
 		return nil, nil, errx.Conflict("pr_not_approved", fmt.Sprintf("change request must be 'approved' before merge (current: %q)", pr.Status), nil)
 	}
 
+	if active, err := s.syncSvc.GetActiveRelease(ctx); err == nil && active != nil && active.Revision > pr.BaseRevision {
+		return nil, nil, errx.Conflict(
+			"stale_pr_base",
+			fmt.Sprintf("change request base revision (%d) is behind live revision (%d); rebase and re-approve before merging", pr.BaseRevision, active.Revision),
+			nil,
+		)
+	}
+
+	now := s.store.NowArg()
+	claimRes, err := s.store.Exec(ctx, `
+		UPDATE change_requests SET status = 'merging', updated_at = ?
+		WHERE id = ? AND status = 'approved'
+	`, now, id)
+	if err != nil {
+		return nil, nil, errx.Internal("claim PR merge", err)
+	}
+	if affected, _ := claimRes.RowsAffected(); affected == 0 {
+		return nil, nil, errx.Conflict("pr_not_approved", "change request is no longer in 'approved' state (already merging or merged)", nil)
+	}
+
+	revertClaim := func() {
+		_, _ = s.store.Exec(ctx, `UPDATE change_requests SET status = 'approved', updated_at = ? WHERE id = ? AND status = 'merging'`, s.store.NowArg(), id)
+	}
+
 	var rel *syncbranch.Release
 	prID := pr.ID
 	if pr.Kind == "commit_bundle" {
 		var importReq configops.ImportRequest
 		if err := json.Unmarshal(pr.Payload, &importReq); err != nil {
+			revertClaim()
 			return nil, nil, errx.Internal("decode PR commit payload", err)
 		}
 		if _, err := s.cfgSvc.ApplyToDraft(ctx, importReq); err != nil {
+			revertClaim()
 			return nil, nil, err
 		}
 		rel, err = s.syncSvc.PublishWorkingDraft(ctx, pr.Title, &prID, actor.Username)
 		if err != nil {
+			revertClaim()
 			return nil, nil, err
 		}
 	} else {
 		var draft syncbranch.WorkingDraft
 		if err := json.Unmarshal(pr.Payload, &draft); err != nil {
+			revertClaim()
 			return nil, nil, errx.Internal("decode PR draft snapshot", err)
 		}
 		rel, err = s.syncSvc.PublishDraft(ctx, draft, pr.Title, &prID, actor.Username)
 		if err != nil {
+			revertClaim()
 			return nil, nil, err
 		}
 	}
 
-	now := s.store.NowArg()
+	mergedAt := s.store.NowArg()
 	_, err = s.store.Exec(ctx, `
 		UPDATE change_requests
 		SET status = 'merged', applied_revision = ?, merged_at = ?, updated_at = ?
 		WHERE id = ?
-	`, rel.Revision, now, now, id)
+	`, rel.Revision, mergedAt, mergedAt, id)
 	if err != nil {
 		return nil, rel, errx.Internal("mark PR merged", err)
 	}

@@ -55,7 +55,6 @@ func (h *Handler) Import(c *gin.Context) {
 	}
 	var req ImportRequest
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		errx.Write(c, errx.Validation("invalid_json", fmt.Sprintf("invalid JSON payload: %v", err)))
 		return
@@ -64,7 +63,22 @@ func (h *Handler) Import(c *gin.Context) {
 		errx.Write(c, errx.Validation("invalid_json", "unexpected trailing tokens in JSON payload"))
 		return
 	}
-	res, err := h.svc.ApplyToDraft(c.Request.Context(), req)
+	dryRun := strings.EqualFold(c.Query("dry_run"), "true") || c.Query("dry_run") == "1"
+	var res *ImportResult
+	if dryRun {
+		res, err = h.svc.DryRunApply(c.Request.Context(), req)
+	} else {
+		res, err = h.svc.ApplyToDraft(c.Request.Context(), req)
+	}
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}
+
+func (h *Handler) Rekey(c *gin.Context) {
+	res, err := h.svc.RekeySecrets(c.Request.Context())
 	if err != nil {
 		errx.Write(c, err)
 		return

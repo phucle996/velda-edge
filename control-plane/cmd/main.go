@@ -22,6 +22,7 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/platform/config"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 	"github.com/phucle/velda-edge/control-plane/internal/plugin"
 	"github.com/phucle/velda-edge/control-plane/internal/route"
 	syncbranch "github.com/phucle/velda-edge/control-plane/internal/sync"
@@ -90,13 +91,16 @@ func main() {
 	pluginRepo := plugin.NewRepository(store)
 	routeRepo := route.NewRepository(store)
 
+	secrets := secretbox.NewWithFallbacks(cfg.SecretKey, cfg.SecretKeyPrev)
 	syncSvc := syncbranch.NewService(store, listenerRepo, upstreamRepo, tlsRepo, etpRepo, pluginRepo, routeRepo)
+	syncSvc.SetSecrets(secrets)
 	if err := syncSvc.LoadActiveCache(ctx); err != nil {
 		log.Fatalf("[ControlPlane] load active release cache failed: %v", err)
 	}
 	syncSvc.StartReplicaListener(ctx)
 
 	configSvc := configops.NewService(store, syncSvc, listenerRepo, upstreamRepo, tlsRepo, etpRepo, pluginRepo, routeRepo)
+	configSvc.SetSecrets(secrets)
 	changeSvc := changeops.NewService(store, syncSvc, configSvc)
 	obsSvc := obs.NewService(store, cfg.SecretKey)
 
@@ -124,16 +128,19 @@ func main() {
 	adminRouter.GET("/healthz", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok", "plane": "admin"})
 	})
+	adminRouter.GET("/metrics", func(c *gin.Context) {
+		c.Data(http.StatusOK, "text/plain; version=0.0.4; charset=utf-8", []byte(syncSvc.RenderMetrics(c.Request.Context())))
+	})
 
 	v1 := adminRouter.Group("/api/v1")
 	auth.RegisterRoutes(v1, authSvc, mw)
 	audit.RegisterRoutes(v1, auditRepo, mw)
 	listener.RegisterRoutes(v1, listenerRepo, mw)
-	upstream.RegisterRoutes(v1, upstreamRepo, mw)
+	upstream.RegisterRoutes(v1, upstreamRepo, secrets, mw)
 	route.RegisterRoutes(v1, routeRepo, mw)
-	plugin.RegisterRoutes(v1, pluginRepo, mw)
-	tlspkg.RegisterRoutes(v1, tlsRepo, mw)
-	etp.RegisterRoutes(v1, etpRepo, mw)
+	plugin.RegisterRoutes(v1, pluginRepo, secrets, mw)
+	tlspkg.RegisterRoutes(v1, tlsRepo, secrets, mw)
+	etp.RegisterRoutes(v1, etpRepo, secrets, mw)
 	syncbranch.RegisterAdminRoutes(v1, syncSvc, mw)
 	configops.RegisterRoutes(v1, configSvc, mw)
 	changeops.RegisterRoutes(v1, changeSvc, mw)

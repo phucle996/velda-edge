@@ -55,13 +55,24 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 	if len(bytes.TrimSpace(req.Pool)) == 0 || string(bytes.TrimSpace(req.Pool)) == "null" {
 		req.Pool = json.RawMessage(`{"pool_size":4,"connect_timeout_ms":2000,"idle_timeout_ms":60000}`)
 	} else {
+		var rawPool map[string]any
+		if err := json.Unmarshal(req.Pool, &rawPool); err != nil || rawPool == nil {
+			return errx.Validation("invalid_pool", "pool must be a valid JSON object")
+		}
+		for k := range rawPool {
+			switch k {
+			case "pool_size", "connect_timeout_ms", "idle_timeout_ms":
+			default:
+				return errx.Validation("invalid_pool", fmt.Sprintf("unsupported pool field %q (allowed: pool_size, connect_timeout_ms, idle_timeout_ms)", k))
+			}
+		}
 		var pool struct {
 			PoolSize         *int `json:"pool_size"`
 			ConnectTimeoutMs *int `json:"connect_timeout_ms"`
 			IdleTimeoutMs    *int `json:"idle_timeout_ms"`
 		}
 		if err := json.Unmarshal(req.Pool, &pool); err != nil {
-			return errx.Validation("invalid_pool", "pool must be a valid JSON object")
+			return errx.Validation("invalid_pool", "pool must be a valid JSON object with integer fields")
 		}
 		if pool.PoolSize != nil && (*pool.PoolSize < 1 || *pool.PoolSize > 127) {
 			return errx.Validation("invalid_pool", "pool.pool_size must be between 1 and 127")

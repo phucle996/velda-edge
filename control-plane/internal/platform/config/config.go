@@ -26,6 +26,7 @@ type Config struct {
 	CookieSecure       bool
 	AuditRetentionDays int
 	SecretKey          string
+	SecretKeyPrev      []string
 }
 
 func Load() Config {
@@ -55,6 +56,15 @@ func Load() Config {
 		}
 	}
 
+	var prevKeys []string
+	if rawPrev := strings.TrimSpace(os.Getenv("VELDA_CP_SECRET_KEY_PREV")); rawPrev != "" {
+		for _, part := range strings.Split(rawPrev, ",") {
+			if k := strings.TrimSpace(part); k != "" {
+				prevKeys = append(prevKeys, k)
+			}
+		}
+	}
+
 	return Config{
 		AdminAddr:          adminAddr,
 		AdminTLSCertFile:   adminCert,
@@ -75,6 +85,7 @@ func Load() Config {
 		CookieSecure:       cookieSecure,
 		AuditRetentionDays: auditRetentionDays,
 		SecretKey:          strings.TrimSpace(os.Getenv("VELDA_CP_SECRET_KEY")),
+		SecretKeyPrev:      prevKeys,
 	}
 }
 

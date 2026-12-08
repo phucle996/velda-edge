@@ -3,6 +3,8 @@ package upstream
 import (
 	"encoding/json"
 	"fmt"
+	"net"
+	"strconv"
 	"strings"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
@@ -87,6 +89,14 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 			req.Endpoints[i].Address = strings.TrimSpace(req.Endpoints[i].Address)
 			if req.Endpoints[i].Address == "" {
 				return errx.Validation("invalid_endpoint", "endpoint address cannot be empty")
+			}
+			host, portStr, err := net.SplitHostPort(req.Endpoints[i].Address)
+			if err != nil || net.ParseIP(host) == nil {
+				return errx.Validation("invalid_endpoint", fmt.Sprintf("endpoint %q must be a numeric IP:PORT (use mode 'dns' for hostnames)", req.Endpoints[i].Address))
+			}
+			port, err := strconv.Atoi(portStr)
+			if err != nil || port < 1 || port > 65535 {
+				return errx.Validation("invalid_endpoint", fmt.Sprintf("endpoint %q port must be between 1 and 65535", req.Endpoints[i].Address))
 			}
 			if req.Endpoints[i].Weight == 0 {
 				return errx.Validation("invalid_endpoint_weight", fmt.Sprintf("endpoint %q weight must be explicitly declared (> 0)", req.Endpoints[i].Address))

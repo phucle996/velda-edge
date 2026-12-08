@@ -20,6 +20,7 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/obs"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 	"github.com/phucle/velda-edge/control-plane/internal/plugin"
 	"github.com/phucle/velda-edge/control-plane/internal/route"
 	syncbranch "github.com/phucle/velda-edge/control-plane/internal/sync"
@@ -57,8 +58,11 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	plgRepo := plugin.NewRepository(store)
 	rtRepo := route.NewRepository(store)
 
+	secrets := secretbox.New("velda-e2e-test-secret-key")
 	syncSvc := syncbranch.NewService(store, lsnRepo, upsRepo, tlsRepo, etpRepo, plgRepo, rtRepo)
+	syncSvc.SetSecrets(secrets)
 	cfgSvc := configops.NewService(store, syncSvc, lsnRepo, upsRepo, tlsRepo, etpRepo, plgRepo, rtRepo)
+	cfgSvc.SetSecrets(secrets)
 	chgSvc := changeops.NewService(store, syncSvc, cfgSvc)
 	obsSvc := obs.NewService(store)
 
@@ -85,11 +89,11 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	auth.RegisterRoutes(v1, authSvc, mw)
 	audit.RegisterRoutes(v1, auditRepo, mw)
 	listener.RegisterRoutes(v1, lsnRepo, mw)
-	upstream.RegisterRoutes(v1, upsRepo, mw)
+	upstream.RegisterRoutes(v1, upsRepo, secrets, mw)
 	route.RegisterRoutes(v1, rtRepo, mw)
-	plugin.RegisterRoutes(v1, plgRepo, mw)
-	tlspkg.RegisterRoutes(v1, tlsRepo, mw)
-	etp.RegisterRoutes(v1, etpRepo, mw)
+	plugin.RegisterRoutes(v1, plgRepo, secrets, mw)
+	tlspkg.RegisterRoutes(v1, tlsRepo, secrets, mw)
+	etp.RegisterRoutes(v1, etpRepo, secrets, mw)
 	syncbranch.RegisterAdminRoutes(v1, syncSvc, mw)
 	configops.RegisterRoutes(v1, cfgSvc, mw)
 	changeops.RegisterRoutes(v1, chgSvc, mw)

@@ -69,9 +69,16 @@ type SnapshotEnvelope struct {
 func ValidateCrossDomain(draft WorkingDraft) error {
 	listenerMap := make(map[string]listener.Listener, len(draft.Listeners))
 	usedAddr := make(map[string]string, len(draft.Listeners))
+	hasTLSListener := false
 	for _, l := range draft.Listeners {
 		if !l.Enabled {
 			continue
+		}
+		if l.TransportProtocol == "udp" && (l.ApplicationProtocol == "http" || l.ApplicationProtocol == "grpc") && !l.TLSEnabled {
+			return errx.Validation("missing_tls", fmt.Sprintf("listener %q: udp/%s (QUIC) requires tls.enabled = true", l.ID, l.ApplicationProtocol))
+		}
+		if l.TLSEnabled {
+			hasTLSListener = true
 		}
 		key := l.TransportProtocol + "://" + l.Address
 		if prev, dup := usedAddr[key]; dup {
@@ -79,6 +86,28 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 		}
 		usedAddr[key] = l.ID
 		listenerMap[l.ID] = l
+	}
+
+	enabledTLS := 0
+	seenSNI := make(map[string]string, len(draft.TLS))
+	for _, t := range draft.TLS {
+		if !t.Enabled {
+			continue
+		}
+		enabledTLS++
+		for _, rawSNI := range t.SNI {
+			sni := strings.ToLower(strings.TrimSpace(rawSNI))
+			if sni == "" {
+				continue
+			}
+			if prev, dup := seenSNI[sni]; dup {
+				return errx.Validation("duplicate_tls_sni", fmt.Sprintf("TLS profiles %q and %q both declare SNI %q", prev, t.ID, sni))
+			}
+			seenSNI[sni] = t.ID
+		}
+	}
+	if hasTLSListener && enabledTLS == 0 {
+		return errx.Validation("missing_tls_profile", "at least one enabled TLS profile is required when a listener has tls.enabled = true")
 	}
 
 	upstreamMap := make(map[string]upstream.Upstream, len(draft.Upstreams))
@@ -385,7 +414,7 @@ func Compile(draft WorkingDraft, revision uint64) (*CompiledBundle, error) {
 	if err != nil {
 		return nil, errx.Internal("marshal tls domain", err)
 	}
-	etpDoc, err := buildETPDomain(draft.ETPs, revision)
+	etpDoc, err := buildETPDomain(draft.ETPs)
 	if err != nil {
 		return nil, errx.Internal("marshal etp domain", err)
 	}
@@ -582,7 +611,7 @@ func buildTLSDomain(items []tlspkg.Profile) (json.RawMessage, error) {
 	return json.Marshal(map[string]any{"schema_version": 1, "tls": out})
 }
 
-func buildETPDomain(items []etp.ETP, revision uint64) (json.RawMessage, error) {
+func buildETPDomain(items []etp.ETP) (json.RawMessage, error) {
 	out := make([]map[string]any, 0, len(items))
 	for _, e := range items {
 		if !e.Enabled {
@@ -600,7 +629,7 @@ func buildETPDomain(items []etp.ETP, revision uint64) (json.RawMessage, error) {
 		}
 		out = append(out, entry)
 	}
-	return json.Marshal(map[string]any{"schema_version": 1, "revision": revision, "etps": out})
+	return json.Marshal(map[string]any{"schema_version": 1, "etps": out})
 }
 
 func buildPluginsDomain(items []plugin.Plugin) (json.RawMessage, error) {

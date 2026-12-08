@@ -11,6 +11,7 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/listener"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 	"github.com/phucle/velda-edge/control-plane/internal/plugin"
 	"github.com/phucle/velda-edge/control-plane/internal/route"
 	syncbranch "github.com/phucle/velda-edge/control-plane/internal/sync"
@@ -27,6 +28,11 @@ type Service struct {
 	etps      *etp.Repository
 	plugins   *plugin.Repository
 	routes    *route.Repository
+	secrets   *secretbox.Box
+}
+
+func (s *Service) SetSecrets(box *secretbox.Box) {
+	s.secrets = box
 }
 
 func NewService(
@@ -124,30 +130,30 @@ func (s *Service) Export(ctx context.Context, include map[string]bool) (*ExportB
 			bundle.Listeners = &v
 		}
 		if include["upstreams"] {
-			v := draft.Upstreams
-			if v == nil {
-				v = []upstream.Upstream{}
+			v := make([]upstream.Upstream, len(draft.Upstreams))
+			for i, u := range draft.Upstreams {
+				v[i] = upstream.Redact(u)
 			}
 			bundle.Upstreams = &v
 		}
 		if include["tls"] {
-			v := draft.TLS
-			if v == nil {
-				v = []tlspkg.Profile{}
+			v := make([]tlspkg.Profile, len(draft.TLS))
+			for i, t := range draft.TLS {
+				v[i] = tlspkg.Redact(t)
 			}
 			bundle.TLS = &v
 		}
 		if include["etp"] {
-			v := draft.ETPs
-			if v == nil {
-				v = []etp.ETP{}
+			v := make([]etp.ETP, len(draft.ETPs))
+			for i, e := range draft.ETPs {
+				v[i] = etp.Redact(e)
 			}
 			bundle.ETPs = &v
 		}
 		if include["plugins"] {
-			v := draft.Plugins
-			if v == nil {
-				v = []plugin.Plugin{}
+			v := make([]plugin.Plugin, len(draft.Plugins))
+			for i, p := range draft.Plugins {
+				v[i] = plugin.Redact(p)
 			}
 			bundle.Plugins = &v
 		}
@@ -228,6 +234,7 @@ func (s *Service) exportCommits(ctx context.Context) ([]ExportCommit, error) {
 		if err := rows.Scan(&c.ID, &c.AuthorID, &c.AuthorName, &c.BaseRevision, &c.Mode, &c.Message, db.ScanJSON(&c.Payload), &c.PayloadHash, &c.Summary, db.ScanTime(&c.CreatedAt)); err != nil {
 			return nil, errx.Internal("scan export commit", err)
 		}
+		c.Payload = secretbox.RedactJSON(c.Payload, secretbox.AllConfigSecretKeys())
 		out = append(out, c)
 	}
 	return out, nil
@@ -261,6 +268,8 @@ func (s *Service) exportPRs(ctx context.Context) ([]ExportPR, error) {
 		if pr.CommitIDs == nil {
 			pr.CommitIDs = []string{}
 		}
+		pr.Payload = secretbox.RedactJSON(pr.Payload, secretbox.AllConfigSecretKeys())
+		pr.Diff = secretbox.RedactJSON(pr.Diff, secretbox.AllConfigSecretKeys())
 		out = append(out, pr)
 	}
 	return out, nil
@@ -379,12 +388,22 @@ func (s *Service) exportObsConnections(ctx context.Context) ([]ExportObsConnecti
 		if err := rows.Scan(&conn.ID, &conn.Name, &conn.Signal, &conn.Provider, &conn.Endpoint, db.ScanJSON(&conn.Auth), db.ScanJSON(&conn.TLS), &conn.IsDefault, &conn.Enabled, db.ScanTime(&conn.CreatedAt), db.ScanTime(&conn.UpdatedAt)); err != nil {
 			return nil, errx.Internal("scan export obs connection", err)
 		}
+		conn.Auth = secretbox.RedactJSON(conn.Auth, secretbox.ObsSecretKeys)
+		conn.TLS = secretbox.RedactJSON(conn.TLS, secretbox.TLSSecretKeys)
 		out = append(out, conn)
 	}
 	return out, nil
 }
 
 func (s *Service) ApplyToDraft(ctx context.Context, req ImportRequest) (*ImportResult, error) {
+	return s.applyDraft(ctx, req, false)
+}
+
+func (s *Service) DryRunApply(ctx context.Context, req ImportRequest) (*ImportResult, error) {
+	return s.applyDraft(ctx, req, true)
+}
+
+func (s *Service) applyDraft(ctx context.Context, req ImportRequest, dryRun bool) (*ImportResult, error) {
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	if mode == "" {
 		mode = "merge"
@@ -427,51 +446,237 @@ func (s *Service) ApplyToDraft(ctx context.Context, req ImportRequest) (*ImportR
 		}
 	}
 
+	tx, err := s.store.Begin(ctx)
+	if err != nil {
+		return nil, errx.Internal("begin apply draft tx", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	if mode == "replace" {
-		tx, err := s.store.Begin(ctx)
-		if err != nil {
-			return nil, errx.Internal("begin replace draft tx", err)
-		}
 		for _, tbl := range []string{"routes", "plugins", "etps", "tls_profiles", "upstreams", "listeners"} {
 			if _, err := tx.Exec(ctx, "DELETE FROM "+tbl); err != nil {
-				_ = tx.Rollback()
 				return nil, errx.Internal("clear "+tbl, err)
 			}
 		}
-		if err := tx.Commit(); err != nil {
-			return nil, errx.Internal("commit replace clear", err)
+	}
+
+	now := s.store.NowArg()
+	for _, item := range req.Listeners {
+		id := strings.TrimSpace(item.ID)
+		enabled := item.Enabled == nil || *item.Enabled
+		streamBytes, _ := json.Marshal(item.Streaming)
+		var tsArg any
+		if len(item.TelemetrySampling) > 0 && string(item.TelemetrySampling) != "null" {
+			tsArg = string(item.TelemetrySampling)
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO listeners (id, address, transport_protocol, application_protocol, streaming_json, tls_enabled, telemetry_sampling_json, protocol_config_json, enabled, version, updated_at)
+			VALUES (?,?,?,?,?,?,?,?,?,1,?)
+			ON CONFLICT(id) DO UPDATE SET
+				address = excluded.address,
+				transport_protocol = excluded.transport_protocol,
+				application_protocol = excluded.application_protocol,
+				streaming_json = excluded.streaming_json,
+				tls_enabled = excluded.tls_enabled,
+				telemetry_sampling_json = excluded.telemetry_sampling_json,
+				protocol_config_json = excluded.protocol_config_json,
+				enabled = excluded.enabled,
+				version = listeners.version + 1,
+				updated_at = excluded.updated_at
+		`, id, item.Address, item.TransportProtocol, item.ApplicationProtocol, string(streamBytes), item.TLSEnabled, tsArg, string(item.ProtocolConfig), enabled, now); err != nil {
+			return nil, errx.Internal("upsert listener "+id, err)
 		}
 	}
 
-	for _, item := range req.Listeners {
-		if _, _, err := s.listeners.Upsert(ctx, strings.TrimSpace(item.ID), item, nil); err != nil {
-			return nil, err
-		}
-	}
 	for _, item := range req.Upstreams {
-		if _, _, err := s.upstreams.Upsert(ctx, strings.TrimSpace(item.ID), item, nil); err != nil {
-			return nil, err
+		id := strings.TrimSpace(item.ID)
+		enabled := item.Enabled == nil || *item.Enabled
+		streamBytes, _ := json.Marshal(item.Streaming)
+		epBytes, _ := json.Marshal(item.Endpoints)
+		var existingTLS json.RawMessage
+		if mode == "merge" {
+			_ = tx.QueryRow(ctx, `SELECT tls_json FROM upstreams WHERE id = ?`, id).Scan(db.ScanJSON(&existingTLS))
+		}
+		tlsRaw, err := s.secrets.SealJSON(item.TLS, existingTLS, secretbox.TLSSecretKeys)
+		if err != nil {
+			return nil, errx.Internal("seal upstream tls "+id, err)
+		}
+		nullIfEmpty := func(raw json.RawMessage) any {
+			if len(raw) == 0 || string(raw) == "null" {
+				return nil
+			}
+			return string(raw)
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO upstreams (id, mode, transport_protocol, application_protocol, streaming_json, target_json, resolver_json, endpoints_json, load_balancer_json, timeouts_json, health_check_json, tls_json, pool_json, buffer_json, enabled, version, updated_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)
+			ON CONFLICT(id) DO UPDATE SET
+				mode = excluded.mode,
+				transport_protocol = excluded.transport_protocol,
+				application_protocol = excluded.application_protocol,
+				streaming_json = excluded.streaming_json,
+				target_json = excluded.target_json,
+				resolver_json = excluded.resolver_json,
+				endpoints_json = excluded.endpoints_json,
+				load_balancer_json = excluded.load_balancer_json,
+				timeouts_json = excluded.timeouts_json,
+				health_check_json = excluded.health_check_json,
+				tls_json = excluded.tls_json,
+				pool_json = excluded.pool_json,
+				buffer_json = excluded.buffer_json,
+				enabled = excluded.enabled,
+				version = upstreams.version + 1,
+				updated_at = excluded.updated_at
+		`, id, item.Mode, item.TransportProtocol, item.ApplicationProtocol, string(streamBytes),
+			nullIfEmpty(item.Target), nullIfEmpty(item.Resolver), string(epBytes),
+			string(item.LoadBalancer), string(item.Timeouts), nullIfEmpty(item.HealthCheck),
+			nullIfEmpty(tlsRaw), nullIfEmpty(item.Pool), nullIfEmpty(item.Buffer), enabled, now); err != nil {
+			return nil, errx.Internal("upsert upstream "+id, err)
 		}
 	}
+
 	for _, item := range req.TLS {
-		if _, _, err := s.tlsRepo.Upsert(ctx, strings.TrimSpace(item.ID), item, nil); err != nil {
-			return nil, err
+		id := strings.TrimSpace(item.ID)
+		enabled := item.Enabled == nil || *item.Enabled
+		sniBytes, _ := json.Marshal(item.SNI)
+		verBytes, _ := json.Marshal(item.Versions)
+		alpnBytes, _ := json.Marshal(item.ALPN)
+		var existingKey string
+		if mode == "merge" {
+			_ = tx.QueryRow(ctx, `SELECT key_pem FROM tls_profiles WHERE id = ?`, id).Scan(&existingKey)
+		}
+		sealedKey, err := s.secrets.SealString(item.KeyPEM, existingKey)
+		if err != nil {
+			return nil, errx.Internal("seal tls key "+id, err)
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO tls_profiles (id, sni_json, cert_pem, key_pem, client_ca_pem, versions_json, alpn_json, enabled, version, updated_at)
+			VALUES (?,?,?,?,?,?,?,?,1,?)
+			ON CONFLICT(id) DO UPDATE SET
+				sni_json = excluded.sni_json,
+				cert_pem = excluded.cert_pem,
+				key_pem = excluded.key_pem,
+				client_ca_pem = excluded.client_ca_pem,
+				versions_json = excluded.versions_json,
+				alpn_json = excluded.alpn_json,
+				enabled = excluded.enabled,
+				version = tls_profiles.version + 1,
+				updated_at = excluded.updated_at
+		`, id, string(sniBytes), item.CertPEM, sealedKey, item.ClientCAPEM, string(verBytes), string(alpnBytes), enabled, now); err != nil {
+			return nil, errx.Internal("upsert tls "+id, err)
 		}
 	}
+
 	for _, item := range req.ETPs {
-		if _, _, err := s.etps.Upsert(ctx, strings.TrimSpace(item.ID), item, nil); err != nil {
-			return nil, err
+		id := strings.TrimSpace(item.ID)
+		enabled := item.Enabled == nil || *item.Enabled
+		var existingSettings, existingTLS json.RawMessage
+		if mode == "merge" {
+			_ = tx.QueryRow(ctx, `SELECT settings_json, tls_json FROM etps WHERE id = ?`, id).Scan(db.ScanJSON(&existingSettings), db.ScanJSON(&existingTLS))
+		}
+		sealedSettings, err := s.secrets.SealJSON(item.Settings, existingSettings, secretbox.ETPSecretKeys)
+		if err != nil {
+			return nil, errx.Internal("seal etp settings "+id, err)
+		}
+		sealedTLS, err := s.secrets.SealJSON(item.TLS, existingTLS, secretbox.TLSSecretKeys)
+		if err != nil {
+			return nil, errx.Internal("seal etp tls "+id, err)
+		}
+		var tlsArg any
+		if len(sealedTLS) > 0 && string(sealedTLS) != "null" {
+			tlsArg = string(sealedTLS)
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO etps (id, kind, security, pool_json, tls_json, settings_json, enabled, version, updated_at)
+			VALUES (?,?,?,?,?,?,?,1,?)
+			ON CONFLICT(id) DO UPDATE SET
+				kind = excluded.kind,
+				security = excluded.security,
+				pool_json = excluded.pool_json,
+				tls_json = excluded.tls_json,
+				settings_json = excluded.settings_json,
+				enabled = excluded.enabled,
+				version = etps.version + 1,
+				updated_at = excluded.updated_at
+		`, id, item.Kind, item.Security, string(item.Pool), tlsArg, string(sealedSettings), enabled, now); err != nil {
+			return nil, errx.Internal("upsert etp "+id, err)
 		}
 	}
+
 	for i, item := range req.Plugins {
-		if _, _, err := s.plugins.Upsert(ctx, strings.TrimSpace(item.ID), phases[i], item, nil); err != nil {
-			return nil, err
+		id := strings.TrimSpace(item.ID)
+		enabled := item.Enabled == nil || *item.Enabled
+		cfg := item.Config
+		if keys := secretbox.PluginSecretKeys(item.Kind); len(keys) > 0 {
+			var existingCfg json.RawMessage
+			if mode == "merge" {
+				_ = tx.QueryRow(ctx, `SELECT config_json FROM plugins WHERE id = ?`, id).Scan(db.ScanJSON(&existingCfg))
+			}
+			var err error
+			cfg, err = s.secrets.SealJSON(cfg, existingCfg, keys)
+			if err != nil {
+				return nil, errx.Internal("seal plugin config "+id, err)
+			}
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO plugins (id, kind, phase, config_json, enabled, version, updated_at)
+			VALUES (?,?,?,?,?,1,?)
+			ON CONFLICT(id) DO UPDATE SET
+				kind = excluded.kind,
+				phase = excluded.phase,
+				config_json = excluded.config_json,
+				enabled = excluded.enabled,
+				version = plugins.version + 1,
+				updated_at = excluded.updated_at
+		`, id, item.Kind, phases[i], string(cfg), enabled, now); err != nil {
+			return nil, errx.Internal("upsert plugin "+id, err)
 		}
 	}
+
 	for _, item := range req.Routes {
-		if _, _, err := s.routes.Upsert(ctx, strings.TrimSpace(item.ID), item, nil); err != nil {
-			return nil, err
+		id := strings.TrimSpace(item.ID)
+		enabled := item.Enabled == nil || *item.Enabled
+		matchBytes, _ := json.Marshal(item.Match)
+		pluginsBytes, _ := json.Marshal(item.Plugins)
+		var affArg any
+		if len(item.SessionAffinity) > 0 && string(item.SessionAffinity) != "null" {
+			affArg = string(item.SessionAffinity)
 		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO routes (id, kind, listener_id, upstream_id, match_json, timeouts_json, session_affinity_json, plugins_json, enabled, version, updated_at)
+			VALUES (?,?,?,?,?,?,?,?,?,1,?)
+			ON CONFLICT(id) DO UPDATE SET
+				kind = excluded.kind,
+				listener_id = excluded.listener_id,
+				upstream_id = excluded.upstream_id,
+				match_json = excluded.match_json,
+				timeouts_json = excluded.timeouts_json,
+				session_affinity_json = excluded.session_affinity_json,
+				plugins_json = excluded.plugins_json,
+				enabled = excluded.enabled,
+				version = routes.version + 1,
+				updated_at = excluded.updated_at
+		`, id, item.Kind, item.ListenerID, item.UpstreamID, string(matchBytes), string(item.Timeouts), affArg, string(pluginsBytes), enabled, now); err != nil {
+			return nil, errx.Internal("upsert route "+id, err)
+		}
+	}
+
+	if dryRun {
+		return &ImportResult{
+			Mode:      mode,
+			DryRun:    true,
+			Listeners: len(req.Listeners),
+			Upstreams: len(req.Upstreams),
+			TLS:       len(req.TLS),
+			ETPs:      len(req.ETPs),
+			Plugins:   len(req.Plugins),
+			Routes:    len(req.Routes),
+			Note:      "Dry-run validation passed (no changes written to working draft).",
+		}, nil
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, errx.Internal("commit apply draft tx", err)
 	}
 
 	return &ImportResult{
@@ -484,4 +689,161 @@ func (s *Service) ApplyToDraft(ctx context.Context, req ImportRequest) (*ImportR
 		Routes:    len(req.Routes),
 		Note:      "Imported into working draft. Open and approve a Change Request (PR) to publish to velda-sync.",
 	}, nil
+}
+
+func (s *Service) RekeySecrets(ctx context.Context) (*RekeyResult, error) {
+	if s.secrets == nil || !s.secrets.Enabled() {
+		return nil, errx.Validation("secret_key_not_configured", "VELDA_CP_SECRET_KEY must be set before rekeying secrets")
+	}
+
+	tx, err := s.store.Begin(ctx)
+	if err != nil {
+		return nil, errx.Internal("begin rekey tx", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res := &RekeyResult{}
+	now := s.store.NowArg()
+
+	type row2 struct {
+		id string
+		a  string
+		b  string
+	}
+	var tlsRows []row2
+	if rows, err := tx.Query(ctx, `SELECT id, key_pem FROM tls_profiles`); err == nil {
+		for rows.Next() {
+			var r row2
+			if rows.Scan(&r.id, &r.a) == nil {
+				tlsRows = append(tlsRows, r)
+			}
+		}
+		_ = rows.Close()
+	}
+	for _, r := range tlsRows {
+		next, changed, err := s.secrets.ReSeal(r.a)
+		if err != nil {
+			return nil, errx.Internal("rekey tls "+r.id, err)
+		}
+		if changed {
+			if _, err := tx.Exec(ctx, `UPDATE tls_profiles SET key_pem = ?, updated_at = ? WHERE id = ?`, next, now, r.id); err != nil {
+				return nil, errx.Internal("update rekeyed tls "+r.id, err)
+			}
+			res.TLS++
+		}
+	}
+
+	var etpRows []row2
+	if rows, err := tx.Query(ctx, `SELECT id, settings_json, COALESCE(tls_json, '') FROM etps`); err == nil {
+		for rows.Next() {
+			var r row2
+			if rows.Scan(&r.id, &r.a, &r.b) == nil {
+				etpRows = append(etpRows, r)
+			}
+		}
+		_ = rows.Close()
+	}
+	for _, r := range etpRows {
+		sNext, sChanged, err := s.secrets.ReSealJSON(json.RawMessage(r.a), secretbox.ETPSecretKeys)
+		if err != nil {
+			return nil, errx.Internal("rekey etp settings "+r.id, err)
+		}
+		tNext, tChanged, err := s.secrets.ReSealJSON(json.RawMessage(r.b), secretbox.TLSSecretKeys)
+		if err != nil {
+			return nil, errx.Internal("rekey etp tls "+r.id, err)
+		}
+		if sChanged || tChanged {
+			var tArg any
+			if len(tNext) > 0 && string(tNext) != "null" {
+				tArg = string(tNext)
+			}
+			if _, err := tx.Exec(ctx, `UPDATE etps SET settings_json = ?, tls_json = ?, updated_at = ? WHERE id = ?`, string(sNext), tArg, now, r.id); err != nil {
+				return nil, errx.Internal("update rekeyed etp "+r.id, err)
+			}
+			res.ETPs++
+		}
+	}
+
+	var plgRows []row2
+	if rows, err := tx.Query(ctx, `SELECT id, kind, config_json FROM plugins`); err == nil {
+		for rows.Next() {
+			var r row2
+			if rows.Scan(&r.id, &r.a, &r.b) == nil {
+				plgRows = append(plgRows, r)
+			}
+		}
+		_ = rows.Close()
+	}
+	for _, r := range plgRows {
+		keys := secretbox.PluginSecretKeys(r.a)
+		if len(keys) == 0 {
+			continue
+		}
+		cNext, changed, err := s.secrets.ReSealJSON(json.RawMessage(r.b), keys)
+		if err != nil {
+			return nil, errx.Internal("rekey plugin "+r.id, err)
+		}
+		if changed {
+			if _, err := tx.Exec(ctx, `UPDATE plugins SET config_json = ?, updated_at = ? WHERE id = ?`, string(cNext), now, r.id); err != nil {
+				return nil, errx.Internal("update rekeyed plugin "+r.id, err)
+			}
+			res.Plugins++
+		}
+	}
+
+	var upsRows []row2
+	if rows, err := tx.Query(ctx, `SELECT id, COALESCE(tls_json, '') FROM upstreams`); err == nil {
+		for rows.Next() {
+			var r row2
+			if rows.Scan(&r.id, &r.a) == nil && r.a != "" {
+				upsRows = append(upsRows, r)
+			}
+		}
+		_ = rows.Close()
+	}
+	for _, r := range upsRows {
+		tNext, changed, err := s.secrets.ReSealJSON(json.RawMessage(r.a), secretbox.TLSSecretKeys)
+		if err != nil {
+			return nil, errx.Internal("rekey upstream "+r.id, err)
+		}
+		if changed {
+			if _, err := tx.Exec(ctx, `UPDATE upstreams SET tls_json = ?, updated_at = ? WHERE id = ?`, string(tNext), now, r.id); err != nil {
+				return nil, errx.Internal("update rekeyed upstream "+r.id, err)
+			}
+			res.Upstreams++
+		}
+	}
+
+	var obsRows []row2
+	if rows, err := tx.Query(ctx, `SELECT id, COALESCE(auth_json, ''), COALESCE(tls_json, '') FROM obs_connections`); err == nil {
+		for rows.Next() {
+			var r row2
+			if rows.Scan(&r.id, &r.a, &r.b) == nil {
+				obsRows = append(obsRows, r)
+			}
+		}
+		_ = rows.Close()
+	}
+	for _, r := range obsRows {
+		aNext, aChanged, err := s.secrets.ReSealJSON(json.RawMessage(r.a), secretbox.ObsSecretKeys)
+		if err != nil {
+			return nil, errx.Internal("rekey obs auth "+r.id, err)
+		}
+		tNext, tChanged, err := s.secrets.ReSealJSON(json.RawMessage(r.b), secretbox.TLSSecretKeys)
+		if err != nil {
+			return nil, errx.Internal("rekey obs tls "+r.id, err)
+		}
+		if aChanged || tChanged {
+			if _, err := tx.Exec(ctx, `UPDATE obs_connections SET auth_json = ?, tls_json = ?, updated_at = ? WHERE id = ?`, string(aNext), string(tNext), now, r.id); err != nil {
+				return nil, errx.Internal("update rekeyed obs "+r.id, err)
+			}
+			res.ObsConnections++
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, errx.Internal("commit rekey tx", err)
+	}
+	res.Note = "All stored secrets re-encrypted under current VELDA_CP_SECRET_KEY."
+	return res, nil
 }

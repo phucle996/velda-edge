@@ -2,6 +2,15 @@ package tls
 
 import "time"
 
+type CertInfo struct {
+	Subject       string    `json:"subject"`
+	Issuer        string    `json:"issuer"`
+	NotBefore     time.Time `json:"not_before"`
+	NotAfter      time.Time `json:"not_after"`
+	DaysRemaining int       `json:"days_remaining"`
+	Status        string    `json:"status"`
+}
+
 type Profile struct {
 	ID          string    `json:"id"`
 	SNI         []string  `json:"sni"`
@@ -12,6 +21,7 @@ type Profile struct {
 	ALPN        []string  `json:"alpn"`
 	Enabled     bool      `json:"enabled"`
 	Version     int64     `json:"version"`
+	CertInfo    *CertInfo `json:"cert_info,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }

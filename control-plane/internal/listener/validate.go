@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"strconv"
 	"strings"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
@@ -86,8 +87,16 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 		return err
 	}
 	req.Address = strings.TrimSpace(req.Address)
-	if _, _, err := net.SplitHostPort(req.Address); err != nil {
-		return errx.Validation("invalid_address", fmt.Sprintf("invalid host:port %q: %v", req.Address, err))
+	host, portStr, err := net.SplitHostPort(req.Address)
+	if err != nil {
+		return errx.Validation("invalid_address", fmt.Sprintf("invalid IP:PORT %q: %v", req.Address, err))
+	}
+	if net.ParseIP(host) == nil {
+		return errx.Validation("invalid_address", fmt.Sprintf("listener address %q must use a numeric IP (not hostname %q)", req.Address, host))
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return errx.Validation("invalid_address", fmt.Sprintf("listener port %q must be between 1 and 65535", portStr))
 	}
 
 	req.TransportProtocol = strings.ToLower(strings.TrimSpace(req.TransportProtocol))
@@ -100,6 +109,10 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 	case "http", "grpc", "raw":
 	default:
 		return errx.Validation("invalid_application", "application_protocol is required and must be a protocol family: http, grpc, or raw")
+	}
+
+	if req.TransportProtocol == "udp" && (req.ApplicationProtocol == "http" || req.ApplicationProtocol == "grpc") && !req.TLSEnabled {
+		return errx.Validation("missing_tls", fmt.Sprintf("udp/%s listener requires tls_enabled = true (QUIC mandates TLS 1.3)", req.ApplicationProtocol))
 	}
 
 	cleanStreaming := make([]string, 0, len(req.Streaming))

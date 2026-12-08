@@ -2,6 +2,7 @@ package sync
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -9,7 +10,20 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/phucle/velda-edge/control-plane/internal/auth"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 )
+
+func canonicalJSON(raw []byte) []byte {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return raw
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return raw
+	}
+	return b
+}
 
 type Handler struct {
 	svc *Service
@@ -24,22 +38,31 @@ func (h *Handler) SyncHealth(c *gin.Context) {
 }
 
 func (h *Handler) Snapshot(c *gin.Context) {
+	reqHash := strings.TrimSpace(c.GetHeader(HeaderConfigHash))
+	if reqHash == "" {
+		reqHash = parseIfNoneMatch(c.GetHeader("If-None-Match"))
+	}
+	var appliedRev uint64
+	if rawRev := strings.TrimSpace(c.GetHeader(HeaderRevision)); rawRev != "" {
+		if parsed, err := strconv.ParseUint(rawRev, 10, 64); err == nil {
+			appliedRev = parsed
+		}
+	}
+	h.svc.RecordNodePoll(c.GetHeader(HeaderNodeID), c.ClientIP(), appliedRev, reqHash, c.GetHeader(HeaderSyncError))
+
 	snap := h.svc.cached.Load()
 	if snap == nil {
 		if err := h.svc.LoadActiveCache(c.Request.Context()); err != nil {
+			h.svc.syncPollsError.Add(1)
 			errx.Write(c, err)
 			return
 		}
 		snap = h.svc.cached.Load()
 	}
 	if snap == nil {
+		h.svc.syncPollsNotModified.Add(1)
 		c.Status(http.StatusNotModified)
 		return
-	}
-
-	reqHash := strings.TrimSpace(c.GetHeader(HeaderConfigHash))
-	if reqHash == "" {
-		reqHash = parseIfNoneMatch(c.GetHeader("If-None-Match"))
 	}
 
 	c.Header("ETag", `"`+snap.ConfigHash+`"`)
@@ -49,10 +72,12 @@ func (h *Handler) Snapshot(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 
 	if reqHash != "" && strings.EqualFold(reqHash, snap.ConfigHash) {
+		h.svc.syncPollsNotModified.Add(1)
 		c.Status(http.StatusNotModified)
 		return
 	}
 
+	h.svc.syncPollsOK.Add(1)
 	ae := strings.ToLower(c.GetHeader("Accept-Encoding"))
 	if strings.Contains(ae, "zstd") && len(snap.ZstdPayload) > 0 {
 		c.Header("Content-Encoding", "zstd")
@@ -88,14 +113,29 @@ func (h *Handler) Status(c *gin.Context) {
 		} else if active == nil {
 			hasUnpublished = len(draft.Listeners)+len(draft.Upstreams)+len(draft.Routes)+len(draft.Plugins)+len(draft.TLS)+len(draft.ETPs) > 0
 		} else {
-			hasUnpublished = !bytes.Equal(compiled.DomainsJSON, active.DomainsJSON)
+			compiledRedacted := secretbox.RedactJSON(compiled.DomainsJSON, secretbox.AllConfigSecretKeys())
+			hasUnpublished = !bytes.Equal(canonicalJSON(compiledRedacted), canonicalJSON(active.DomainsJSON))
 		}
 	}
+	_, fleet := h.svc.ListNodes()
 	c.JSON(http.StatusOK, gin.H{
 		"active_release":          active,
 		"has_unpublished_changes": hasUnpublished,
 		"draft_validation_error":  validationErr,
+		"fleet":                   fleet,
 	})
+}
+
+func (h *Handler) ListNodes(c *gin.Context) {
+	nodes, summary := h.svc.ListNodes()
+	c.JSON(http.StatusOK, gin.H{
+		"items":   nodes,
+		"summary": summary,
+	})
+}
+
+func (h *Handler) Metrics(c *gin.Context) {
+	c.Data(http.StatusOK, "text/plain; version=0.0.4; charset=utf-8", []byte(h.svc.RenderMetrics(c.Request.Context())))
 }
 
 func (h *Handler) Validate(c *gin.Context) {
