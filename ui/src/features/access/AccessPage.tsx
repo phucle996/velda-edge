@@ -72,10 +72,6 @@ const PERMISSION_GROUPS: PermissionGroupDef[] = [
   },
 ];
 
-function hasSyncPermission(perms: string[] | undefined): boolean {
-  return Boolean(perms?.includes('releases:sync'));
-}
-
 export function AccessPage() {
   const { t } = useTranslation();
   const { user: currentUser, can } = useAuth();
@@ -397,7 +393,7 @@ export function AccessPage() {
         name: res.token.name,
         apiKey: res.api_key,
         apiSecret: res.api_secret,
-        permissions: res.token.permissions,
+        permissions: res.token.permissions ?? [],
       });
       setTokenDrawerOpen(false);
       setTName('');
@@ -886,7 +882,7 @@ export function AccessPage() {
       {tab === 'tokens' && canTokensView && (
         <Panel
           title="API Tokens"
-          subtitle="Fine-grained API key & secret pairs authenticated with X-Velda-Api-Key and X-Velda-Api-Secret headers. Tokens with releases:sync can pull snapshots on the Sync port."
+          subtitle="Revocable API keys scoped to fine-grained permissions. Permissions are hidden from listings to prevent scope disclosure."
         >
           {tokens.length === 0 ? (
             <EmptyState
@@ -901,7 +897,6 @@ export function AccessPage() {
               headers={[
                 { label: 'Name', sortKey: 'name' },
                 { label: 'API Key', sortKey: 'key' },
-                { label: 'Permissions', sortKey: 'perms' },
                 { label: 'Created By', sortKey: 'by' },
                 { label: 'Expires', sortKey: 'expires' },
                 { label: 'Last Used', sortKey: 'used' },
@@ -911,67 +906,43 @@ export function AccessPage() {
               {sortRows(tokens, tokenSort, {
                 name: (t) => t.name,
                 key: (t) => t.api_key,
-                perms: (t) => t.permissions.length,
                 by: (t) => t.created_by,
                 expires: (t) => (t.expires_at ? Date.parse(t.expires_at) : Number.MAX_SAFE_INTEGER),
                 used: (t) => (t.last_used_at ? Date.parse(t.last_used_at) : 0),
-              }).map((tok) => {
-                const perms = tok.permissions ?? [];
-                const canSync = hasSyncPermission(perms);
-                const preview = perms.slice(0, 3);
-                const extra = perms.length - preview.length;
-                return (
-                  <tr key={tok.id} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
-                    <td className="py-2.5 px-3 font-medium text-[#24292E] dark:text-[#F0F2F5]">{tok.name}</td>
-                    <td className="py-2.5 px-3">
-                      <div className="inline-flex items-center gap-1.5">
-                        <code className="mono text-[11.5px] text-slate-700 dark:text-[#CCCCDC]">{tok.api_key}</code>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            if (await copyToClipboard(tok.api_key)) toast.success('Copied API Key');
-                          }}
-                          className="text-slate-400 hover:text-slate-700 dark:hover:text-[#F0F2F5] cursor-pointer"
-                          title="Copy API Key"
-                        >
-                          <Copy className="w-3 h-3" />
-                        </button>
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <div className="flex flex-wrap items-center gap-1">
-                        {preview.map((p) => (
-                          <Badge key={p} tone="blue" className="mono text-[10.5px]">
-                            {p}
-                          </Badge>
-                        ))}
-                        {extra > 0 && (
-                          <span title={perms.join(', ')}>
-                            <Badge tone="neutral" className="mono text-[10.5px]">
-                              +{extra} more
-                            </Badge>
-                          </span>
-                        )}
-                        {canSync && <Badge tone="emerald">DP Sync ✓</Badge>}
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3 mono text-[12px]">{tok.created_by}</td>
-                    <td className="py-2.5 px-3 text-slate-500 dark:text-[#8E95A5]">
-                      {tok.expires_at ? new Date(tok.expires_at).toLocaleDateString() : 'Never'}
-                    </td>
-                    <td className="py-2.5 px-3 text-slate-500 dark:text-[#8E95A5]">
-                      {formatRelativeTime(tok.last_used_at)}
-                    </td>
-                    <td className="py-2.5 px-3">
-                      {canTokensDelete && (
-                        <Button size="sm" variant="danger" onClick={() => setRevokeTarget(tok)}>
-                          <Trash2 className="w-3.5 h-3.5" /> Revoke
-                        </Button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
+              }).map((tok) => (
+                <tr key={tok.id} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
+                  <td className="py-2.5 px-3 font-medium text-[#24292E] dark:text-[#F0F2F5]">{tok.name}</td>
+                  <td className="py-2.5 px-3">
+                    <div className="inline-flex items-center gap-1.5">
+                      <code className="mono text-[11.5px] text-slate-700 dark:text-[#CCCCDC]">{tok.api_key}</code>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (await copyToClipboard(tok.api_key)) toast.success('Copied API Key');
+                        }}
+                        className="text-slate-400 hover:text-slate-700 dark:hover:text-[#F0F2F5] cursor-pointer"
+                        title="Copy API Key"
+                      >
+                        <Copy className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </td>
+                  <td className="py-2.5 px-3 mono text-[12px]">{tok.created_by}</td>
+                  <td className="py-2.5 px-3 text-slate-500 dark:text-[#8E95A5]">
+                    {tok.expires_at ? new Date(tok.expires_at).toLocaleDateString() : 'Never'}
+                  </td>
+                  <td className="py-2.5 px-3 text-slate-500 dark:text-[#8E95A5]">
+                    {formatRelativeTime(tok.last_used_at)}
+                  </td>
+                  <td className="py-2.5 px-3">
+                    {canTokensDelete && (
+                      <Button size="sm" variant="danger" onClick={() => setRevokeTarget(tok)}>
+                        <Trash2 className="w-3.5 h-3.5" /> Revoke
+                      </Button>
+                    )}
+                  </td>
+                </tr>
+              ))}
             </Table>
           )}
         </Panel>

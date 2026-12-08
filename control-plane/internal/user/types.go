@@ -192,7 +192,7 @@ type APIToken struct {
 	ID          string     `json:"id"`
 	Name        string     `json:"name"`
 	APIKey      string     `json:"api_key"`
-	Permissions []string   `json:"permissions"`
+	Permissions []string   `json:"permissions,omitempty"`
 	CreatedBy   string     `json:"created_by"`
 	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
 	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`

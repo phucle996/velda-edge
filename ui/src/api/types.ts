@@ -98,7 +98,7 @@ export interface APIToken {
   id: string;
   name: string;
   api_key: string;
-  permissions: string[];
+  permissions?: string[];
   created_by: string;
   expires_at?: string | null;
   last_used_at?: string | null;

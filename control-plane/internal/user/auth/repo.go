@@ -401,7 +401,7 @@ func (r *Repository) CreateAPIToken(ctx context.Context, id, name, apiKey, secre
 
 func (r *Repository) ListAPITokens(ctx context.Context) ([]user.APIToken, error) {
 	rows, err := r.store.Query(ctx, `
-		SELECT id, name, api_key, permissions_json, created_by, expires_at, last_used_at, created_at
+		SELECT id, name, api_key, created_by, expires_at, last_used_at, created_at
 		FROM api_tokens ORDER BY created_at DESC
 	`)
 	if err != nil {
@@ -411,16 +411,11 @@ func (r *Repository) ListAPITokens(ctx context.Context) ([]user.APIToken, error)
 	out := []user.APIToken{}
 	for rows.Next() {
 		var tok user.APIToken
-		var rawPerms string
 		if err := rows.Scan(
-			&tok.ID, &tok.Name, &tok.APIKey, &rawPerms, &tok.CreatedBy,
+			&tok.ID, &tok.Name, &tok.APIKey, &tok.CreatedBy,
 			db.ScanNullTime(&tok.ExpiresAt), db.ScanNullTime(&tok.LastUsedAt), db.ScanTime(&tok.CreatedAt),
 		); err != nil {
 			return nil, errx.Internal("scan api token", err)
-		}
-		_ = json.Unmarshal([]byte(rawPerms), &tok.Permissions)
-		if tok.Permissions == nil {
-			tok.Permissions = []string{}
 		}
 		out = append(out, tok)
 	}
