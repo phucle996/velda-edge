@@ -68,6 +68,18 @@ CREATE TABLE IF NOT EXISTS api_tokens (
 );
 CREATE INDEX IF NOT EXISTS idx_api_tokens_api_key ON api_tokens (api_key);
 
+CREATE OR REPLACE FUNCTION notify_api_token_change() RETURNS TRIGGER AS $$
+BEGIN
+    PERFORM pg_notify('velda_auth_invalidate', 'token:' || OLD.api_key);
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_api_tokens_invalidate ON api_tokens;
+CREATE TRIGGER trg_api_tokens_invalidate
+AFTER DELETE OR UPDATE OF secret_hash, permissions_json, expires_at ON api_tokens
+FOR EACH ROW EXECUTE FUNCTION notify_api_token_change();
+
 CREATE TABLE IF NOT EXISTS oidc_providers (
     id            TEXT PRIMARY KEY,
     slug          TEXT NOT NULL UNIQUE,

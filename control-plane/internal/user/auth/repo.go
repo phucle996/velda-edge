@@ -450,14 +450,14 @@ func (r *Repository) TouchAPITokenUsage(ctx context.Context, id string) {
 	_, _ = r.store.Exec(ctx, `UPDATE api_tokens SET last_used_at = ? WHERE id = ?`, r.store.NowArg(), id)
 }
 
-func (r *Repository) DeleteAPIToken(ctx context.Context, id string) error {
-	res, err := r.store.Exec(ctx, `DELETE FROM api_tokens WHERE id = ?`, id)
+func (r *Repository) DeleteAPIToken(ctx context.Context, id string) (string, error) {
+	var apiKey string
+	err := r.store.QueryRow(ctx, `DELETE FROM api_tokens WHERE id = ? RETURNING api_key`, id).Scan(&apiKey)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", errx.NotFound("token_not_found", fmt.Sprintf("api token %q not found", id))
+	}
 	if err != nil {
-		return errx.Internal("delete api token", err)
+		return "", errx.Internal("delete api token", err)
 	}
-	affected, _ := res.RowsAffected()
-	if affected == 0 {
-		return errx.NotFound("token_not_found", fmt.Sprintf("api token %q not found", id))
-	}
-	return nil
+	return apiKey, nil
 }

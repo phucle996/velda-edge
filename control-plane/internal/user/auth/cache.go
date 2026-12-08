@@ -124,6 +124,12 @@ func (c *authCache) putToken(tok *user.APIToken, secretHash string, now time.Tim
 	c.mu.Unlock()
 }
 
+func (c *authCache) deleteToken(apiKey string) {
+	c.mu.Lock()
+	delete(c.tokens, apiKey)
+	c.mu.Unlock()
+}
+
 func (c *authCache) clearTokens() {
 	c.mu.Lock()
 	clear(c.tokens)
@@ -139,7 +145,12 @@ func (c *authCache) applyInvalidation(event string) {
 	case strings.HasPrefix(event, "role:"):
 		c.clearSessions()
 	case strings.HasPrefix(event, "token:"):
-		c.clearTokens()
+		key := strings.TrimPrefix(event, "token:")
+		if key == "" || key == "*" {
+			c.clearTokens()
+		} else {
+			c.deleteToken(key)
+		}
 	default:
 		c.clearSessions()
 		c.clearTokens()

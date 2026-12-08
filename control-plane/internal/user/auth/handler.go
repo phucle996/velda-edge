@@ -435,10 +435,11 @@ func (h *Handler) CreateToken(c *gin.Context) {
 }
 
 func (h *Handler) DeleteToken(c *gin.Context) {
-	if err := h.svc.repo.DeleteAPIToken(c.Request.Context(), c.Param("id")); err != nil {
+	apiKey, err := h.svc.repo.DeleteAPIToken(c.Request.Context(), c.Param("id"))
+	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	h.svc.Invalidate(c.Request.Context(), "token:*")
+	h.svc.Invalidate(c.Request.Context(), "token:"+apiKey)
 	c.Status(http.StatusNoContent)
 }
