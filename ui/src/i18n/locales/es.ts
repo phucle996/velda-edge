@@ -133,6 +133,8 @@ const es = {
       subtitle: 'Estado del borrador de 6 dominios, gobernanza PR y distribución velda-sync sin estado',
       reviewPublish: 'Revisar y publicar',
       openPr: 'Abrir PR',
+      liveTelemetry: 'Telemetría Edge en vivo',
+      liveTelemetrySub: 'Métricas del gateway en tiempo real desde {{source}} (ventana 2m)',
     },
     listeners: {
       title: 'Listeners',

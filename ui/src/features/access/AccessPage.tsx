@@ -204,12 +204,21 @@ export function AccessPage() {
   }, [permissions]);
 
   const createUser = async () => {
+    const trimmed = uName.trim();
+    if (trimmed.length < 2 || trimmed.length > 64) {
+      toast.error('Username must be between 2 and 64 characters');
+      return;
+    }
+    if (uPass.length < 8) {
+      toast.error('Initial password must be at least 8 characters');
+      return;
+    }
     try {
       await apiRequest('/api/v1/users', {
         method: 'POST',
-        body: { username: uName.trim(), password: uPass, role: uRole, must_change_password: uMustChange },
+        body: { username: trimmed, password: uPass, role: uRole, must_change_password: uMustChange },
       });
-      toast.success(`Created user ${uName}`);
+      toast.success(`Created user ${trimmed}`);
       setUserCreateOpen(false);
       setUName('');
       setUPass('');
@@ -902,11 +911,14 @@ export function AccessPage() {
         <Field label="Initial Password" hint="min 8 chars" required>
           <Input type="password" value={uPass} onChange={(e) => setUPass(e.target.value)} />
         </Field>
-        <Field label="Role">
+        <Field
+          label="Role"
+          hint={roles.find((r) => r.name === uRole)?.description || undefined}
+        >
           <Select value={uRole} onChange={(e) => setURole(e.target.value)}>
             {roles.map((r) => (
               <option key={r.name} value={r.name}>
-                {r.description ? `${r.name} — ${r.description}` : r.name}
+                {r.name}
               </option>
             ))}
           </Select>

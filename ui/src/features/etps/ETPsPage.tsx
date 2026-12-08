@@ -274,8 +274,8 @@ export function ETPsPage() {
                     onClick={() => navigate(`/etps/${encodeURIComponent(item.id)}`)}
                     className="hover:bg-slate-50 dark:hover:bg-gf-elevated/60 cursor-pointer"
                   >
-                    <td className="py-2.5 px-3">
-                      <div className="flex items-center gap-2.5">
+                    <td className="py-2.5 px-2.5 align-middle">
+                      <div className="flex items-center gap-2">
                         <div className="w-7 h-7 rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#1E222A] p-1 flex items-center justify-center shrink-0">
                           {spec ? (
                             <img src={spec.iconUrl} alt={spec.name} className="w-full h-full object-contain" />
@@ -283,23 +283,28 @@ export function ETPsPage() {
                             <Plug className="w-3.5 h-3.5 text-slate-400" />
                           )}
                         </div>
-                        <span className="mono font-medium text-slate-900 dark:text-[#f0f2f5]">{item.id}</span>
+                        <span className="mono font-medium text-slate-900 dark:text-[#f0f2f5] max-w-[150px] truncate" title={item.id}>
+                          {item.id}
+                        </span>
                       </div>
                     </td>
-                    <td className="py-2.5 px-3">
-                      <div className="flex flex-col">
-                        <span className="text-[12.5px] font-medium text-[#24292E] dark:text-[#E6E9F0]">
+                    <td className="py-2.5 px-2.5 align-middle">
+                      <div className="flex flex-col max-w-[160px]">
+                        <span className="text-[12.5px] font-medium text-[#24292E] dark:text-[#E6E9F0] truncate">
                           {spec?.name ?? item.kind}
                         </span>
-                        <span className="text-[10.5px] text-slate-400 dark:text-[#7D8596] mono">
+                        <span className="text-[10.5px] text-slate-400 dark:text-[#7D8596] mono truncate">
                           {item.kind} · {spec?.category ?? 'External'}
                         </span>
                       </div>
                     </td>
-                    <td className="py-2.5 px-3 mono text-[12px] text-slate-600 dark:text-[#A5AEBE] max-w-[260px] truncate">
+                    <td
+                      className="py-2.5 px-2.5 align-middle mono text-[12px] text-slate-600 dark:text-[#A5AEBE] max-w-[175px] truncate"
+                      title={summarizeEtpEndpoint(item.kind, item.settings)}
+                    >
                       {summarizeEtpEndpoint(item.kind, item.settings)}
                     </td>
-                    <td className="py-2.5 px-3">
+                    <td className="py-2.5 px-2.5 align-middle whitespace-nowrap">
                       <Badge
                         tone={
                           item.security === 'mtls'
@@ -312,27 +317,28 @@ export function ETPsPage() {
                         {item.security}
                       </Badge>
                     </td>
-                    <td className="py-2.5 px-3 mono text-[12px] text-slate-500 dark:text-[#8E95A5]">
+                    <td className="py-2.5 px-2.5 align-middle mono text-[12px] text-slate-500 dark:text-[#8E95A5] whitespace-nowrap">
                       {String(poolSize)} slots
                     </td>
-                    <td className="py-2.5 px-3">
+                    <td className="py-2.5 px-2.5 align-middle whitespace-nowrap">
                       <Badge tone={item.enabled ? 'green' : 'red'}>
                         {item.enabled ? 'enabled' : 'disabled'}
                       </Badge>
                     </td>
-                    <td className="py-2.5 px-3 text-slate-500 dark:text-[#8e95a5] whitespace-nowrap">
+                    <td className="py-2.5 px-2.5 align-middle text-slate-500 dark:text-[#8e95a5] whitespace-nowrap">
                       {formatRelativeTime(item.updated_at)}
                     </td>
                     <td
-                      className="py-2.5 px-3 flex items-center gap-1.5"
+                      className="py-2.5 px-2.5 align-middle whitespace-nowrap"
                       onClick={(e) => e.stopPropagation()}
                     >
                       {canWrite && (
-                        <>
+                        <div className="flex items-center gap-1">
                           <Button
                             size="sm"
                             onClick={() => navigate(`/etps/${encodeURIComponent(item.id)}`)}
-                            title="Configure"
+                            title="Configure transport"
+                            aria-label={`Configure ${item.id}`}
                           >
                             <Pencil className="w-3 h-3" />
                           </Button>
@@ -340,11 +346,12 @@ export function ETPsPage() {
                             size="sm"
                             variant="danger"
                             onClick={() => setDeleteTarget(item)}
-                            title="Delete"
+                            title="Delete transport"
+                            aria-label={`Delete ${item.id}`}
                           >
                             <Trash2 className="w-3 h-3" />
                           </Button>
-                        </>
+                        </div>
                       )}
                     </td>
                   </tr>

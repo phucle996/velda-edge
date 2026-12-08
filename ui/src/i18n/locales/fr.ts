@@ -133,6 +133,8 @@ const fr = {
       subtitle: 'État du brouillon sur 6 domaines, gouvernance PR et distribution velda-sync',
       reviewPublish: 'Vérifier & Publier',
       openPr: 'Ouvrir PR',
+      liveTelemetry: 'Télémétrie Edge en direct',
+      liveTelemetrySub: 'Métriques passerelle en temps réel depuis {{source}} (fenêtre 2m)',
     },
     listeners: {
       title: 'Listeners',

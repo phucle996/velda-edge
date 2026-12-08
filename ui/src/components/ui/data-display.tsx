@@ -175,7 +175,7 @@ export function Table({
               const sortKey = typeof h === 'string' ? undefined : h.sortKey;
               if (!sortKey || !onSort) {
                 return (
-                  <th key={label} className="py-2 px-3 font-medium select-none">
+                  <th key={label} className="py-2 px-2.5 font-medium select-none whitespace-nowrap">
                     {label}
                   </th>
                 );
@@ -188,7 +188,7 @@ export function Table({
                     ? 'Sorted descending — click to clear sort'
                     : 'Click to sort ascending';
               return (
-                <th key={label} className="py-2 px-3 font-medium select-none">
+                <th key={label} className="py-2 px-2.5 font-medium select-none whitespace-nowrap">
                   <button
                     type="button"
                     title={tooltip}

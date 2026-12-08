@@ -234,6 +234,15 @@ export interface ETP {
   updated_at: string;
 }
 
+export interface TLSCertInfo {
+  subject: string;
+  issuer: string;
+  not_before: string;
+  not_after: string;
+  days_remaining: number;
+  status: 'valid' | 'expiring_soon' | 'critical' | 'expired';
+}
+
 export interface TLSProfile {
   id: string;
   sni: string[];
@@ -244,6 +253,7 @@ export interface TLSProfile {
   alpn: string[];
   enabled: boolean;
   version: number;
+  cert_info?: TLSCertInfo;
   created_at: string;
   updated_at: string;
 }
@@ -260,10 +270,32 @@ export interface Release {
   created_at: string;
 }
 
+export interface FleetSummary {
+  total: number;
+  synced: number;
+  drifted: number;
+  errored: number;
+  stale: number;
+}
+
+export interface EdgeNodeStatus {
+  node_id: string;
+  remote_ip: string;
+  applied_revision: number;
+  target_revision: number;
+  config_hash: string;
+  last_error?: string;
+  state: 'synced' | 'drifted' | 'error' | 'stale';
+  last_seen_at: string;
+  seen_ago_seconds: number;
+  poll_count: number;
+}
+
 export interface SyncStatus {
   active_release: Release | null;
   has_unpublished_changes: boolean;
   draft_validation_error?: string;
+  fleet?: FleetSummary;
 }
 
 export interface DomainDiff {

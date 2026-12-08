@@ -133,6 +133,8 @@ const ja = {
       subtitle: '6 ドメイン下書き状態、PR リリース管理、ステートレス velda-sync 配信',
       reviewPublish: 'レビューと公開',
       openPr: 'PR を開く',
+      liveTelemetry: 'ライブ Edge テレメトリ',
+      liveTelemetrySub: '{{source}} からのリアルタイムゲートウェイメトリクス (2分間)',
     },
     listeners: {
       title: 'リスナー',

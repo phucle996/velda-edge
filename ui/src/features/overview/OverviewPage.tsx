@@ -10,10 +10,21 @@ import {
   CheckCircle2,
   AlertTriangle,
   ShieldCheck,
+  ShieldAlert,
+  Server,
   RefreshCw,
 } from 'lucide-react';
 import { apiRequest, formatRelativeTime, shortHash } from '../../api/client';
-import type { ChangeRequest, ListResponse, ObsConnection, Release, SyncStatus } from '../../api/types';
+import type {
+  ChangeRequest,
+  EdgeNodeStatus,
+  FleetSummary,
+  ListResponse,
+  ObsConnection,
+  Release,
+  SyncStatus,
+  TLSProfile,
+} from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { Badge, Button, PageHeader, Panel, StatCard, Table } from '../../components/ui';
 
@@ -39,6 +50,9 @@ export function OverviewPage() {
     tls: 0,
   });
   const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
+  const [fleetNodes, setFleetNodes] = useState<EdgeNodeStatus[]>([]);
+  const [fleetSummary, setFleetSummary] = useState<FleetSummary | null>(null);
+  const [expiringCerts, setExpiringCerts] = useState<TLSProfile[]>([]);
   const [releases, setReleases] = useState<Release[]>([]);
   const [prs, setPRs] = useState<ChangeRequest[]>([]);
   const [validating, setValidating] = useState(false);
@@ -96,14 +110,17 @@ export function OverviewPage() {
   const load = async () => {
     const emptyList = { items: [], total: 0 };
     try {
-      const [lsn, ups, rts, plg, etps, tls, st, rels, prList] = await Promise.all([
+      const [lsn, ups, rts, plg, etps, tls, st, nodesRes, rels, prList] = await Promise.all([
         can('listeners:read') ? apiRequest<ListResponse<unknown>>('/api/v1/listeners?limit=1').catch(() => emptyList) : Promise.resolve(emptyList),
         can('upstreams:read') ? apiRequest<ListResponse<unknown>>('/api/v1/upstreams?limit=1').catch(() => emptyList) : Promise.resolve(emptyList),
         can('routes:read') ? apiRequest<ListResponse<unknown>>('/api/v1/routes?limit=1').catch(() => emptyList) : Promise.resolve(emptyList),
         can('plugins:read') ? apiRequest<ListResponse<unknown>>('/api/v1/plugins?limit=1').catch(() => emptyList) : Promise.resolve(emptyList),
         can('etp:read') ? apiRequest<ListResponse<unknown>>('/api/v1/etps?limit=1').catch(() => emptyList) : Promise.resolve(emptyList),
-        can('tls:read') ? apiRequest<ListResponse<unknown>>('/api/v1/tls?limit=1').catch(() => emptyList) : Promise.resolve(emptyList),
+        can('tls:read') ? apiRequest<ListResponse<TLSProfile>>('/api/v1/tls?limit=200').catch(() => ({ items: [] as TLSProfile[], total: 0 })) : Promise.resolve({ items: [] as TLSProfile[], total: 0 }),
         can('releases:read') ? apiRequest<SyncStatus>('/api/v1/sync/status').catch(() => null) : Promise.resolve(null),
+        can('releases:read')
+          ? apiRequest<{ items: EdgeNodeStatus[]; summary: FleetSummary }>('/api/v1/sync/nodes').catch(() => null)
+          : Promise.resolve(null),
         can('releases:read') ? apiRequest<ListResponse<Release>>('/api/v1/releases?limit=6').catch(() => ({ items: [] as Release[], total: 0 })) : Promise.resolve({ items: [] as Release[], total: 0 }),
         can('changes:read') ? apiRequest<ListResponse<ChangeRequest>>('/api/v1/changes/prs').catch(() => ({ items: [] as ChangeRequest[], total: 0 })) : Promise.resolve({ items: [] as ChangeRequest[], total: 0 }),
       ]);
@@ -115,7 +132,14 @@ export function OverviewPage() {
         etps: etps.total,
         tls: tls.total,
       });
+      setExpiringCerts(
+        (tls.items ?? []).filter(
+          (p) => p.enabled && p.cert_info && p.cert_info.status !== 'valid',
+        ),
+      );
       setSyncStatus(st);
+      setFleetNodes(nodesRes?.items ?? []);
+      setFleetSummary(nodesRes?.summary ?? st?.fleet ?? null);
       setReleases(rels.items);
       setPRs(prList.items.slice(0, 6));
     } catch (err) {
@@ -194,6 +218,43 @@ export function OverviewPage() {
         </div>
       )}
 
+      {expiringCerts.length > 0 && (
+        <div
+          className={`rounded-md border px-4 py-3 flex flex-wrap items-center justify-between gap-3 ${
+            expiringCerts.some((c) => c.cert_info?.status === 'expired' || c.cert_info?.status === 'critical')
+              ? 'border-rose-500/40 bg-rose-500/10'
+              : 'border-amber-500/35 bg-amber-500/10'
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            <ShieldAlert
+              className={`w-4 h-4 shrink-0 mt-0.5 ${
+                expiringCerts.some((c) => c.cert_info?.status === 'expired' || c.cert_info?.status === 'critical')
+                  ? 'text-rose-500'
+                  : 'text-ember-400'
+              }`}
+            />
+            <div>
+              <div className="text-[13px] font-medium text-slate-900 dark:text-[#f0f2f5]">
+                TLS certificate expiry attention required ({expiringCerts.length})
+              </div>
+              <div className="text-[12px] text-slate-600 dark:text-[#a6adc8]">
+                {expiringCerts
+                  .map((c) =>
+                    c.cert_info?.status === 'expired'
+                      ? `${c.id} (expired)`
+                      : `${c.id} (${c.cert_info?.days_remaining}d left)`,
+                  )
+                  .join(', ')}
+              </div>
+            </div>
+          </div>
+          <Button size="sm" onClick={() => navigate('/tls')}>
+            Manage TLS
+          </Button>
+        </div>
+      )}
+
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <StatCard label="Listeners" value={counts.listeners} tone="blue" />
         <StatCard label="Upstreams" value={counts.upstreams} tone="blue" />
@@ -205,18 +266,18 @@ export function OverviewPage() {
 
       {liveTelemetry && (
         <Panel
-          title="Live Edge Telemetry"
-          subtitle={`Real-time gateway metrics from ${liveTelemetry.sourceName} (2m window)`}
+          title={t('pages.overview.liveTelemetry')}
+          subtitle={t('pages.overview.liveTelemetrySub', { source: liveTelemetry.sourceName })}
           actions={
             <div className="flex items-center gap-1.5">
               <Button size="sm" variant="ghost" onClick={() => navigate('/obs/metrics')}>
-                <Activity className="w-3.5 h-3.5" /> Metrics
+                <Activity className="w-3.5 h-3.5" /> {t('nav.metrics')}
               </Button>
               <Button size="sm" variant="ghost" onClick={() => navigate('/obs/logs')}>
-                <FileText className="w-3.5 h-3.5" /> Logs
+                <FileText className="w-3.5 h-3.5" /> {t('nav.logs')}
               </Button>
               <Button size="sm" variant="ghost" onClick={() => navigate('/obs/tracing')}>
-                <GitBranch className="w-3.5 h-3.5" /> Traces
+                <GitBranch className="w-3.5 h-3.5" /> {t('nav.tracing')}
               </Button>
             </div>
           }
@@ -335,6 +396,70 @@ export function OverviewPage() {
           )}
         </Panel>
       </div>
+
+      {can('releases:read') && (
+        <Panel
+          title="Connected Edge Nodes (Fleet)"
+          subtitle="Live Data Plane convergence reported by velda-sync polls"
+          actions={
+            fleetSummary ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge tone="green">{fleetSummary.synced} synced</Badge>
+                {fleetSummary.drifted > 0 && <Badge tone="amber">{fleetSummary.drifted} drifted</Badge>}
+                {fleetSummary.errored > 0 && <Badge tone="red">{fleetSummary.errored} error</Badge>}
+                {fleetSummary.stale > 0 && <Badge tone="neutral">{fleetSummary.stale} stale</Badge>}
+              </div>
+            ) : undefined
+          }
+        >
+          {fleetNodes.length === 0 ? (
+            <div className="py-5 text-center text-slate-500 dark:text-[#8e95a5] text-[12.5px] flex items-center justify-center gap-2">
+              <Server className="w-4 h-4 opacity-60" />
+              No velda-sync nodes have polled this Control Plane yet.
+            </div>
+          ) : (
+            <Table headers={['Node ID', 'Remote IP', 'Applied / Target', 'State', 'Last Seen', 'Last Error']}>
+              {fleetNodes.map((node) => (
+                <tr key={node.node_id} className="hover:bg-slate-50 dark:hover:bg-gf-elevated/60">
+                  <td className="py-2 px-3 mono font-medium text-slate-900 dark:text-[#f0f2f5]">
+                    {node.node_id}
+                  </td>
+                  <td className="py-2 px-3 mono text-[12px] text-slate-600 dark:text-[#a6adc8]">
+                    {node.remote_ip}
+                  </td>
+                  <td className="py-2 px-3 mono text-[12px]">
+                    #{node.applied_revision} / #{node.target_revision}
+                  </td>
+                  <td className="py-2 px-3">
+                    <Badge
+                      tone={
+                        node.state === 'synced'
+                          ? 'green'
+                          : node.state === 'drifted'
+                            ? 'amber'
+                            : node.state === 'error'
+                              ? 'red'
+                              : 'neutral'
+                      }
+                    >
+                      {node.state}
+                    </Badge>
+                  </td>
+                  <td className="py-2 px-3 text-slate-500 dark:text-[#8e95a5]">
+                    {formatRelativeTime(node.last_seen_at)}
+                  </td>
+                  <td
+                    className="py-2 px-3 text-[12px] text-rose-600 dark:text-rose-400 max-w-xs truncate"
+                    title={node.last_error || undefined}
+                  >
+                    {node.last_error || <span className="text-slate-400">—</span>}
+                  </td>
+                </tr>
+              ))}
+            </Table>
+          )}
+        </Panel>
+      )}
 
       <Panel title="Recent Releases">
         {releases.length === 0 ? (

@@ -551,17 +551,23 @@ export function RoutesPage() {
                   </td>
 
                   <td
-                    className="py-2.5 px-3 align-middle whitespace-nowrap"
+                    className="py-2.5 px-2.5 align-middle whitespace-nowrap"
                     onClick={(e) => e.stopPropagation()}
                   >
                     {canWrite && (
                       <div className="flex items-center gap-1">
-                        <Button size="sm" title="Edit route" onClick={() => openEdit(item)}>
+                        <Button
+                          size="sm"
+                          title="Edit route"
+                          aria-label={`Edit ${item.id}`}
+                          onClick={() => openEdit(item)}
+                        >
                           <Pencil className="w-3 h-3" />
                         </Button>
                         <Button
                           size="sm"
                           title="Duplicate route"
+                          aria-label={`Duplicate ${item.id}`}
                           onClick={() => openDuplicate(item)}
                         >
                           <Copy className="w-3 h-3" />
@@ -570,6 +576,7 @@ export function RoutesPage() {
                           size="sm"
                           variant="danger"
                           title="Delete route"
+                          aria-label={`Delete ${item.id}`}
                           onClick={() => setDeleteTarget(item)}
                         >
                           <Trash2 className="w-3 h-3" />

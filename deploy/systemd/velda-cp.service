@@ -1,0 +1,24 @@
+[Unit]
+Description=Velda Edge Control Plane
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=velda
+Group=velda
+EnvironmentFile=/etc/velda/velda-cp.env
+ExecStart=/usr/local/bin/velda-cp
+Restart=on-failure
+RestartSec=3s
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+StateDirectory=velda-cp
+StateDirectoryMode=0750
+ReadWritePaths=/var/lib/velda-cp
+
+[Install]
+WantedBy=multi-user.target

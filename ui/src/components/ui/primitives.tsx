@@ -23,17 +23,17 @@ export function Panel({
     >
       {(title || actions) && (
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 border-b border-[#DCE1E7] dark:border-[#2C3235]">
-          <div>
+          <div className={subtitle ? 'min-w-0 flex-1' : 'shrink-0'}>
             {title && (
-              <h2 className="text-[13px] font-semibold text-[#24292E] dark:text-[#F0F2F5]">
+              <h2 className="text-[13px] font-semibold text-[#24292E] dark:text-[#F0F2F5] whitespace-nowrap">
                 {title}
               </h2>
             )}
             {subtitle && (
-              <p className="text-[11px] text-slate-500 dark:text-[#8E95A5] mt-0.5">{subtitle}</p>
+              <p className="text-[11px] text-slate-500 dark:text-[#8E95A5] mt-0.5 break-words">{subtitle}</p>
             )}
           </div>
-          {actions && <div className="flex items-center gap-2 shrink-0">{actions}</div>}
+          {actions && <div className="flex flex-wrap items-center gap-2 max-w-full">{actions}</div>}
         </div>
       )}
       <div className="p-4">{children}</div>
@@ -78,7 +78,7 @@ export function PageHeader({
           <p className="mt-0.5 text-xs text-slate-500 dark:text-[#8E95A5]">{subtitle}</p>
         )}
       </div>
-      {actions && <div className="flex items-center gap-2 flex-wrap shrink-0">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2 max-w-full">{actions}</div>}
     </div>
   );
 }

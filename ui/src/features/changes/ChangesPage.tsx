@@ -46,7 +46,7 @@ import {
   type SortState,
 } from '../../components/ui';
 
-type MainTab = 'prs' | 'commits' | 'discussions';
+type MainTab = 'prs' | 'draft' | 'commits' | 'discussions';
 type DrawerTab = 'diff' | 'payload';
 type CommitEditorTab = 'edit' | 'diff';
 
@@ -63,7 +63,7 @@ export function ChangesPage() {
 
   const initialTab = (): MainTab => {
     const raw = searchParams.get('tab');
-    if (raw === 'commits' || raw === 'discussions' || raw === 'prs') return raw;
+    if (raw === 'draft' || raw === 'commits' || raw === 'discussions' || raw === 'prs') return raw;
     return 'prs';
   };
   const [tab, setTab] = useState<MainTab>(initialTab);
@@ -79,6 +79,7 @@ export function ChangesPage() {
   const [draftDiff, setDraftDiff] = useState<DiffSummary | null>(null);
   const [draftDiffSummary, setDraftDiffSummary] = useState('');
   const [draftDiffError, setDraftDiffError] = useState<string | null>(null);
+  const [draftDiffMode, setDraftDiffMode] = useState<DiffViewMode>('unified');
 
   const [prDrawerOpen, setPrDrawerOpen] = useState(false);
   const [prTitle, setPrTitle] = useState('');
@@ -163,7 +164,7 @@ export function ChangesPage() {
 
   useEffect(() => {
     const rawTab = searchParams.get('tab');
-    if (rawTab === 'prs' || rawTab === 'commits' || rawTab === 'discussions') {
+    if (rawTab === 'prs' || rawTab === 'draft' || rawTab === 'commits' || rawTab === 'discussions') {
       setTab(rawTab);
     }
     const prId = searchParams.get('pr');
@@ -474,6 +475,12 @@ export function ChangesPage() {
         onChange={setTab}
         tabs={[
           { key: 'prs', label: 'Pull Requests', icon: GitPullRequest, count: prs.length },
+          {
+            key: 'draft',
+            label: 'Working Draft',
+            icon: FileDiff,
+            count: draftDiff ? draftDiff.added + draftDiff.modified + draftDiff.removed : undefined,
+          },
           { key: 'commits', label: 'Private Commits', icon: GitCommitHorizontal, count: commits.length },
           { key: 'discussions', label: 'Discussions', icon: MessageSquare, count: openDiscussionsCount },
         ]}
@@ -502,11 +509,16 @@ export function ChangesPage() {
                   )}
                 </span>
               </div>
-              {canCreatePR && (
-                <Button size="sm" variant="primary" onClick={() => openCreatePRDrawer([])}>
-                  <GitPullRequest className="h-3.5 w-3.5" /> {t('pages.changes.newPrBtn')}
+              <div className="flex items-center gap-1.5">
+                <Button size="sm" variant="secondary" onClick={() => setTab('draft')}>
+                  <FileDiff className="h-3.5 w-3.5" /> View Diff
                 </Button>
-              )}
+                {canCreatePR && (
+                  <Button size="sm" variant="primary" onClick={() => openCreatePRDrawer([])}>
+                    <GitPullRequest className="h-3.5 w-3.5" /> {t('pages.changes.newPrBtn')}
+                  </Button>
+                )}
+              </div>
             </div>
           )}
 
@@ -603,6 +615,44 @@ export function ChangesPage() {
             )}
           </Panel>
         </div>
+      )}
+
+      {tab === 'draft' && (
+        <Panel
+          title="Working Draft vs Active Release"
+          subtitle={
+            draftDiff
+              ? `Comparing unpublished draft against rev #${draftDiff.base_revision}${draftDiffSummary ? ` · ${draftDiffSummary}` : ''}`
+              : 'Live diff of Working Draft tables against active published snapshot'
+          }
+          actions={
+            canCreatePR && !draftDiffError && draftDiff?.has_changes ? (
+              <Button size="sm" variant="primary" onClick={() => openCreatePRDrawer([])}>
+                <GitPullRequest className="h-3.5 w-3.5" /> {t('pages.changes.newPrBtn')}
+              </Button>
+            ) : undefined
+          }
+        >
+          {draftDiffError ? (
+            <div className="rounded-md border border-rose-500/30 bg-rose-500/10 px-3.5 py-3 text-xs text-rose-700 dark:text-[#FF7383]">
+              Working Draft validation error: {draftDiffError}
+            </div>
+          ) : draftDiff ? (
+            <SpecDiffView
+              mode={draftDiffMode}
+              onModeChange={setDraftDiffMode}
+              diff={{
+                added: draftDiff.added,
+                modified: draftDiff.modified,
+                removed: draftDiff.removed,
+                items: draftDiff.items ?? [],
+              }}
+              emptyText={`Working Draft matches Active Release (rev #${draftDiff.base_revision}).`}
+            />
+          ) : (
+            <div className="py-10 text-center text-xs text-slate-500">Computing Working Draft diff…</div>
+          )}
+        </Panel>
       )}
 
       {tab === 'commits' && (

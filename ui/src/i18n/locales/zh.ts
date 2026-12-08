@@ -133,6 +133,8 @@ const zh = {
       subtitle: '6 域工作草稿状态、PR 发布治理与无状态 velda-sync 分发',
       reviewPublish: '审核并发布',
       openPr: '打开 PR',
+      liveTelemetry: '实时 Edge 遥测',
+      liveTelemetrySub: '来自 {{source}} 的实时网关指标（2 分钟窗口）',
     },
     listeners: {
       title: '监听器',

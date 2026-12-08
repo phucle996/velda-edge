@@ -133,6 +133,8 @@ const ko = {
       subtitle: '6개 도메인 작업 초안 상태, PR 릴리스 거버넌스 및 무상태 velda-sync 배포',
       reviewPublish: '검토 및 배포',
       openPr: 'PR 열기',
+      liveTelemetry: '실시간 Edge 텔레메트리',
+      liveTelemetrySub: '{{source}}의 실시간 게이트웨이 메트릭 (2분 창)',
     },
     listeners: {
       title: '리스너',

@@ -133,6 +133,8 @@ const en = {
       subtitle: '6-domain Working Draft state, PR release governance, and stateless velda-sync distribution',
       reviewPublish: 'Review & Publish',
       openPr: 'Open PR',
+      liveTelemetry: 'Live Edge Telemetry',
+      liveTelemetrySub: 'Real-time gateway metrics from {{source}} (2m window)',
     },
     listeners: {
       title: 'Listeners',

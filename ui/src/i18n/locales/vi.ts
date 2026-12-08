@@ -133,6 +133,8 @@ const vi = {
       subtitle: 'Trạng thái bản nháp 6 miền, quy trình duyệt PR và phân phối velda-sync không trạng thái',
       reviewPublish: 'Duyệt & Phát hành',
       openPr: 'Mở PR',
+      liveTelemetry: 'Giám sát Edge trực tiếp',
+      liveTelemetrySub: 'Số liệu gateway thời gian thực từ {{source}} (cửa sổ 2 phút)',
     },
     listeners: {
       title: 'Listeners',

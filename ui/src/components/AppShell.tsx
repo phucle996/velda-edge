@@ -153,7 +153,7 @@ export function AppShell() {
       window.removeEventListener('velda:draft-changed', onChanged);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, []);
+  }, [location.pathname]);
 
   const titleKey = ROUTE_TITLE_KEYS[location.pathname];
   const pageLabel = titleKey

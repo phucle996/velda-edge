@@ -133,6 +133,8 @@ const de = {
       subtitle: '6-Domänen-Entwurf, PR-Release-Governance und zustandslose velda-sync-Verteilung',
       reviewPublish: 'Prüfen & Veröffentlichen',
       openPr: 'PR öffnen',
+      liveTelemetry: 'Live-Edge-Telemetrie',
+      liveTelemetrySub: 'Echtzeit-Gateway-Metriken von {{source}} (2m-Fenster)',
     },
     listeners: {
       title: 'Listener',

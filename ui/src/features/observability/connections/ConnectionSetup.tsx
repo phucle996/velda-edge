@@ -967,7 +967,7 @@ export function ConnectionSetup({
             subtitle="Verifies DNS/network reachability, TLS/mTLS handshake, auth headers, and provider readiness endpoint"
             actions={
               <Button variant="primary" size="sm" onClick={() => void handleSaveAndTest()} disabled={saving || testing}>
-                <Zap className="w-3.5 h-3.5" /> {testing ? 'Probing…' : 'Save & Run Probe'}
+                <Zap className="w-3.5 h-3.5" /> {testing ? 'Testing…' : 'Save & Test'}
               </Button>
             }
           >
@@ -1019,7 +1019,7 @@ export function ConnectionSetup({
                 )
               ) : (
                 <div className="rounded border border-dashed border-[#DCE1E7] dark:border-[#2C3235] py-8 text-center text-xs text-slate-500 dark:text-[#8E95A5]">
-                  Click <strong>Save &amp; Run Probe</strong> to verify live connectivity to {probePreview}.
+                  Click <strong>Save &amp; Test</strong> to verify live connectivity to {probePreview}.
                 </div>
               )}
             </div>

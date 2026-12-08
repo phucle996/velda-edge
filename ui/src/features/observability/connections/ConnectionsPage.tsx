@@ -269,7 +269,13 @@ export function ConnectionsPage() {
                       <Settings2 className="w-3 h-3" /> Configure
                     </Button>
                     {canWrite && (
-                      <Button size="sm" variant="danger" onClick={() => setDeleteTarget(item)}>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        title="Delete connection"
+                        aria-label={`Delete ${item.name}`}
+                        onClick={() => setDeleteTarget(item)}
+                      >
                         <Trash2 className="w-3 h-3" />
                       </Button>
                     )}

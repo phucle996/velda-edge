@@ -189,6 +189,7 @@ export function TLSPage() {
         sni: (i) => i.sni.join(','),
         versions: (i) => i.versions.join(','),
         mtls: (i) => Boolean(i.client_ca_pem),
+        expiry: (i) => (i.cert_info ? Date.parse(i.cert_info.not_after) : Number.MAX_SAFE_INTEGER),
         updated: (i) => Date.parse(i.updated_at),
       }),
     [items, sort],
@@ -224,6 +225,7 @@ export function TLSPage() {
               { label: 'SNI Hosts', sortKey: 'sni' },
               { label: 'Versions / ALPN', sortKey: 'versions' },
               { label: 'mTLS', sortKey: 'mtls' },
+              { label: 'Expiry', sortKey: 'expiry' },
               { label: 'Updated', sortKey: 'updated' },
               'Actions',
             ]}
@@ -248,19 +250,53 @@ export function TLSPage() {
                     {item.client_ca_pem ? 'mTLS' : 'TLS'}
                   </Badge>
                 </td>
+                <td className="py-2.5 px-3 whitespace-nowrap">
+                  {item.cert_info ? (
+                    <span
+                      title={`Expires ${item.cert_info.not_after}${item.cert_info.issuer ? ` · Issuer: ${item.cert_info.issuer}` : ''}`}
+                    >
+                      <Badge
+                        tone={
+                          item.cert_info.status === 'expired' || item.cert_info.status === 'critical'
+                            ? 'red'
+                            : item.cert_info.status === 'expiring_soon'
+                              ? 'amber'
+                              : 'green'
+                        }
+                      >
+                        {item.cert_info.status === 'expired'
+                          ? 'Expired'
+                          : `${item.cert_info.days_remaining}d`}
+                      </Badge>
+                    </span>
+                  ) : (
+                    <span className="text-slate-400">—</span>
+                  )}
+                </td>
                 <td className="py-2.5 px-3 text-slate-500 dark:text-[#8e95a5]">
                   {formatRelativeTime(item.updated_at)}
                 </td>
-                <td className="py-2.5 px-3 flex items-center gap-1.5">
+                <td className="py-2.5 px-2.5 align-middle whitespace-nowrap">
                   {canWrite && (
-                    <>
-                      <Button size="sm" onClick={() => openEdit(item)}>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        title="Edit TLS profile"
+                        aria-label={`Edit ${item.id}`}
+                        onClick={() => openEdit(item)}
+                      >
                         <Pencil className="w-3 h-3" />
                       </Button>
-                      <Button size="sm" variant="danger" onClick={() => setDeleteTarget(item)}>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        title="Delete TLS profile"
+                        aria-label={`Delete ${item.id}`}
+                        onClick={() => setDeleteTarget(item)}
+                      >
                         <Trash2 className="w-3 h-3" />
                       </Button>
-                    </>
+                    </div>
                   )}
                 </td>
               </tr>
@@ -321,7 +357,10 @@ export function TLSPage() {
               placeholder="-----BEGIN CERTIFICATE-----"
             />
           </Field>
-          <Field label="Private Key PEM">
+          <Field
+            label="Private Key PEM"
+            hint={editing ? 'leave •••••••• to keep existing private key' : undefined}
+          >
             <Textarea
               rows={5}
               className="font-mono text-[11.5px]"

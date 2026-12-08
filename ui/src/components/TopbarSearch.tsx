@@ -136,7 +136,7 @@ export function TopbarSearch() {
   };
 
   return (
-    <div ref={containerRef} className="relative w-full max-w-[380px] min-w-0">
+    <div ref={containerRef} className="relative w-full max-w-[440px] min-w-0">
       <div
         className={cn(
           'flex items-center gap-2 rounded-md border px-2.5 h-8 transition-colors',
@@ -183,6 +183,7 @@ export function TopbarSearch() {
         {query ? (
           <button
             type="button"
+            aria-label="Clear search"
             onClick={() => {
               setQuery('');
               inputRef.current?.focus();

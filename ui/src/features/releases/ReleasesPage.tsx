@@ -120,7 +120,7 @@ export function ReleasesPage() {
           >
             {sorted.map((r) => (
               <tr key={r.revision} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
-                <td className="py-2.5 px-3 mono font-medium">
+                <td className="py-2.5 px-2.5 align-middle mono font-medium whitespace-nowrap">
                   #{r.revision}{' '}
                   {r.is_active && (
                     <Badge tone="emerald" className="ml-1">
@@ -128,22 +128,32 @@ export function ReleasesPage() {
                     </Badge>
                   )}
                 </td>
-                <td className="py-2.5 px-3 mono text-[12px]">{shortHash(r.config_hash, 18)}</td>
-                <td className="py-2.5 px-3">{r.summary}</td>
-                <td className="py-2.5 px-3 mono text-[12px]">{r.source_pr_id ?? '—'}</td>
-                <td className="py-2.5 px-3 mono text-[12px]">{r.created_by}</td>
-                <td className="py-2.5 px-3 text-slate-500 dark:text-[#8E95A5]">
+                <td className="py-2.5 px-2.5 align-middle mono text-[12px] whitespace-nowrap" title={r.config_hash}>
+                  {shortHash(r.config_hash, 12)}
+                </td>
+                <td className="py-2.5 px-2.5 align-middle max-w-[260px] truncate" title={r.summary}>
+                  {r.summary}
+                </td>
+                <td className="py-2.5 px-2.5 align-middle mono text-[12px] whitespace-nowrap">
+                  {r.source_pr_id ?? '—'}
+                </td>
+                <td className="py-2.5 px-2.5 align-middle mono text-[12px] whitespace-nowrap">
+                  {r.created_by}
+                </td>
+                <td className="py-2.5 px-2.5 align-middle text-slate-500 dark:text-[#8E95A5] whitespace-nowrap">
                   {formatRelativeTime(r.created_at)}
                 </td>
-                <td className="py-2.5 px-3 flex items-center gap-1.5">
-                  <Button size="sm" onClick={() => void inspect(r.revision)}>
-                    <Eye className="w-3 h-3" /> Inspect
-                  </Button>
-                  {!r.is_active && can('releases:rollback') && (
-                    <Button size="sm" variant="amber" onClick={() => setRollbackTarget(r)}>
-                      <RotateCcw className="w-3 h-3" /> Rollback
+                <td className="py-2.5 px-2.5 align-middle whitespace-nowrap">
+                  <div className="flex items-center gap-1.5">
+                    <Button size="sm" onClick={() => void inspect(r.revision)}>
+                      <Eye className="w-3 h-3" /> Inspect
                     </Button>
-                  )}
+                    {!r.is_active && can('releases:rollback') && (
+                      <Button size="sm" variant="amber" onClick={() => setRollbackTarget(r)}>
+                        <RotateCcw className="w-3 h-3" /> Rollback
+                      </Button>
+                    )}
+                  </div>
                 </td>
               </tr>
             ))}

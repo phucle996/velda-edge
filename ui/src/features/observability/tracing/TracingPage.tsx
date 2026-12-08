@@ -1240,7 +1240,7 @@ export function TracingPage() {
               {/* Timeline Ruler Header */}
               <div className="grid grid-cols-[minmax(220px,38%)_1fr] border-b border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] px-3 py-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-[#8E95A5]">
                 <div>Service &amp; Span</div>
-                <div className="flex justify-between mono font-normal">
+                <div className="flex justify-between mono font-normal normal-case">
                   <span>0ms</span>
                   <span>{formatDurationUs(waterfallMeta.totalUs * 0.25)}</span>
                   <span>{formatDurationUs(waterfallMeta.totalUs * 0.5)}</span>

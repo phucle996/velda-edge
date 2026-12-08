@@ -346,7 +346,7 @@ export function ListenersPage() {
                   </td>
 
                   <td
-                    className="py-2.5 px-3 align-middle whitespace-nowrap"
+                    className="py-2.5 px-2.5 align-middle whitespace-nowrap"
                     onClick={(e) => e.stopPropagation()}
                   >
                     {canWrite && (
@@ -354,6 +354,7 @@ export function ListenersPage() {
                         <Button
                           size="sm"
                           title="Edit listener"
+                          aria-label={`Edit ${item.id}`}
                           onClick={() => navigate(`/listeners/${encodeURIComponent(item.id)}`)}
                         >
                           <Pencil className="w-3 h-3" />
@@ -361,6 +362,7 @@ export function ListenersPage() {
                         <Button
                           size="sm"
                           title="Duplicate listener"
+                          aria-label={`Duplicate ${item.id}`}
                           onClick={() =>
                             navigate(`/listeners/new?duplicate=${encodeURIComponent(item.id)}`)
                           }
@@ -371,6 +373,7 @@ export function ListenersPage() {
                           size="sm"
                           variant="danger"
                           title="Delete listener"
+                          aria-label={`Delete ${item.id}`}
                           onClick={() => setDeleteTarget(item)}
                         >
                           <Trash2 className="w-3 h-3" />

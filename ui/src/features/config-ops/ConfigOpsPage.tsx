@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
-import { Copy, Download, Upload } from 'lucide-react';
+import { Copy, Download, ShieldCheck, Upload } from 'lucide-react';
 import { apiRequest, copyToClipboard } from '../../api/client';
 import { useAuth } from '../../auth/AuthContext';
 import { JsonEditor } from '../../components/JsonEditor';
@@ -61,6 +61,7 @@ export function ConfigOpsPage() {
     ),
   );
   const [busy, setBusy] = useState(false);
+  const [dryRunResult, setDryRunResult] = useState<{ ok: boolean; title: string; detail: string } | null>(null);
 
   const toggleSection = (key: string) => {
     setSelected((prev) =>
@@ -84,9 +85,28 @@ export function ConfigOpsPage() {
     }
   };
 
-  const downloadFile = () => {
+  const downloadFile = async () => {
     if (selected.length === 0) return;
-    window.location.href = `/api/v1/config/export?download=true&include=${includeParam}`;
+    setBusy(true);
+    try {
+      const data = await apiRequest(`/api/v1/config/export?include=${includeParam}`);
+      const json = JSON.stringify(data, null, 2);
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `velda-config-${stamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast.success(`Downloaded export (${selected.length} section${selected.length > 1 ? 's' : ''})`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Download failed');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleCopyJson = async () => {
@@ -99,6 +119,50 @@ export function ConfigOpsPage() {
     }
   };
 
+  const dryRunValidate = async () => {
+    setBusy(true);
+    setDryRunResult(null);
+    try {
+      const parsed = JSON.parse(importPayload);
+      const res = await apiRequest<{
+        mode: string;
+        dry_run?: boolean;
+        listeners: number;
+        upstreams: number;
+        tls: number;
+        etp: number;
+        plugins: number;
+        routes: number;
+        note: string;
+      }>('/api/v1/config/import?dry_run=true', {
+        method: 'POST',
+        body: { ...parsed, mode: importMode },
+      });
+      const counts = [
+        res.listeners ? `${res.listeners} listeners` : '',
+        res.upstreams ? `${res.upstreams} upstreams` : '',
+        res.tls ? `${res.tls} tls` : '',
+        res.etp ? `${res.etp} etp` : '',
+        res.plugins ? `${res.plugins} plugins` : '',
+        res.routes ? `${res.routes} routes` : '',
+      ]
+        .filter(Boolean)
+        .join(', ');
+      setDryRunResult({
+        ok: true,
+        title: `Dry-run passed (${res.mode})${counts ? ` · ${counts}` : ''}`,
+        detail: res.note || 'Validation succeeded; Working Draft was not modified.',
+      });
+      toast.success('Dry-run validation passed (no changes written)');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Dry-run validation failed';
+      setDryRunResult({ ok: false, title: 'Dry-run validation failed', detail: msg });
+      toast.error(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const importNow = async () => {
     setBusy(true);
     try {
@@ -107,6 +171,7 @@ export function ConfigOpsPage() {
         method: 'POST',
         body: { ...parsed, mode: importMode },
       });
+      setDryRunResult(null);
       toast.success(res.note || 'Imported into Working Draft');
       window.dispatchEvent(new Event('velda:draft-changed'));
     } catch (err) {
@@ -248,14 +313,43 @@ export function ConfigOpsPage() {
         >
           <div className="space-y-3">
             <Field label="Import Mode">
-              <Select value={importMode} onChange={(e) => setImportMode(e.target.value as 'merge' | 'replace')}>
+              <Select
+                value={importMode}
+                onChange={(e) => {
+                  setImportMode(e.target.value as 'merge' | 'replace');
+                  setDryRunResult(null);
+                }}
+              >
                 <option value="merge">merge (upsert by ID, keep existing)</option>
                 <option value="replace">replace (wipe draft tables and load bundle)</option>
               </Select>
             </Field>
-            <JsonEditor label="Bundle Payload (JSON)" value={importPayload} onChange={setImportPayload} rows={16} />
+            <JsonEditor
+              label="Bundle Payload (JSON)"
+              value={importPayload}
+              onChange={(v) => {
+                setImportPayload(v);
+                setDryRunResult(null);
+              }}
+              rows={16}
+            />
+            {dryRunResult && (
+              <div
+                className={`rounded-md border px-3.5 py-2.5 text-xs ${
+                  dryRunResult.ok
+                    ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
+                    : 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-[#FF7383]'
+                }`}
+              >
+                <div className="font-semibold">{dryRunResult.title}</div>
+                <div className="mt-0.5 opacity-90">{dryRunResult.detail}</div>
+              </div>
+            )}
             {canImport && (
-              <div className="flex justify-end">
+              <div className="flex justify-end gap-2">
+                <Button variant="secondary" onClick={() => void dryRunValidate()} disabled={busy}>
+                  <ShieldCheck className="w-3.5 h-3.5" /> Dry-Run Validate
+                </Button>
                 <Button variant="amber" onClick={() => void importNow()} disabled={busy}>
                   <Upload className="w-3.5 h-3.5" /> Import Into Draft
                 </Button>

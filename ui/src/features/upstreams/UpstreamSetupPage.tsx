@@ -96,6 +96,7 @@ export function UpstreamSetupPage() {
   const [editingUpstream, setEditingUpstream] = useState<Upstream | null>(null);
   const [routes, setRoutes] = useState<Route[]>([]);
   const [form, setForm] = useState<UpstreamFormState>(createDefaultUpstreamForm);
+  const [autoTlsEnabled, setAutoTlsEnabled] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -173,16 +174,29 @@ export function UpstreamSetupPage() {
 
   const handleAppProtoChange = (nextApp: UpstreamAppProto) => {
     const allowed = allowedTransportsForApp(nextApp);
-    const nextTransport = allowed.includes(form.transport) ? form.transport : allowed[0];
+    const nextTransport =
+      nextApp === 'grpc' && form.appProto === 'http3'
+        ? 'tcp'
+        : allowed.includes(form.transport)
+          ? form.transport
+          : allowed[0];
     const nextAlpn = defaultAlpnForApp(nextApp, nextTransport);
     const needsQuicTls =
       nextApp === 'http3' || (nextApp === 'grpc' && nextTransport === 'quic');
+    let nextTlsEnabled = form.tls.enabled;
+    if (needsQuicTls && !form.tls.enabled) {
+      nextTlsEnabled = true;
+      setAutoTlsEnabled(true);
+    } else if (!needsQuicTls && autoTlsEnabled) {
+      nextTlsEnabled = false;
+      setAutoTlsEnabled(false);
+    }
     updateForm({
       appProto: nextApp,
       transport: nextTransport,
       tls: {
         ...form.tls,
-        enabled: needsQuicTls ? true : form.tls.enabled,
+        enabled: nextTlsEnabled,
         alpn: nextAlpn,
         tls13: needsQuicTls ? true : form.tls.tls13,
       },
@@ -192,11 +206,19 @@ export function UpstreamSetupPage() {
   const handleTransportChange = (nextTransport: UpstreamTransport) => {
     const needsQuicTls =
       form.appProto === 'http3' || (form.appProto === 'grpc' && nextTransport === 'quic');
+    let nextTlsEnabled = form.tls.enabled;
+    if (needsQuicTls && !form.tls.enabled) {
+      nextTlsEnabled = true;
+      setAutoTlsEnabled(true);
+    } else if (!needsQuicTls && autoTlsEnabled) {
+      nextTlsEnabled = false;
+      setAutoTlsEnabled(false);
+    }
     updateForm({
       transport: nextTransport,
       tls: {
         ...form.tls,
-        enabled: needsQuicTls ? true : form.tls.enabled,
+        enabled: nextTlsEnabled,
         alpn: defaultAlpnForApp(form.appProto, nextTransport),
         tls13: needsQuicTls ? true : form.tls.tls13,
       },
@@ -1025,7 +1047,8 @@ export function UpstreamSetupPage() {
                     <Switch
                       checked={form.tls.enabled}
                       disabled={!canWrite}
-                      onChange={(en) =>
+                      onChange={(en) => {
+                        setAutoTlsEnabled(false);
                         updateForm({
                           tls: {
                             ...form.tls,
@@ -1035,8 +1058,8 @@ export function UpstreamSetupPage() {
                                 ? defaultAlpnForApp(form.appProto, form.transport)
                                 : form.tls.alpn,
                           },
-                        })
-                      }
+                        });
+                      }}
                       label="Enable Upstream TLS"
                     />
                     <span>{form.tls.enabled ? 'TLS Enabled' : 'Plaintext'}</span>
@@ -1134,7 +1157,10 @@ export function UpstreamSetupPage() {
                           placeholder="-----BEGIN CERTIFICATE-----"
                         />
                       </Field>
-                      <Field label="mTLS Client Key PEM" hint="optional">
+                      <Field
+                        label="mTLS Client Key PEM"
+                        hint={isEdit ? 'leave •••••••• to keep existing key' : 'optional'}
+                      >
                         <Textarea
                           rows={3}
                           className="mono text-[11.5px]"

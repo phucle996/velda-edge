@@ -261,7 +261,7 @@ export function PluginsPage() {
                       onClick={() => navigate(`/plugins/${encodeURIComponent(item.id)}`)}
                       className="hover:bg-slate-50 dark:hover:bg-[#22252B]/70 cursor-pointer"
                     >
-                      <td className="py-2.5 px-3">
+                      <td className="py-2.5 px-2.5 align-middle max-w-[240px]">
                         <div className="flex items-center gap-2.5 min-w-0">
                           <div className="w-8 h-8 rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] flex items-center justify-center shrink-0 text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)]">
                             <Icon className="w-4 h-4" />
@@ -277,10 +277,10 @@ export function PluginsPage() {
                           </div>
                         </div>
                       </td>
-                      <td className="py-2.5 px-3">
+                      <td className="py-2.5 px-2.5 align-middle whitespace-nowrap">
                         <Badge tone={phaseTone(item.phase)}>{item.phase}</Badge>
                       </td>
-                      <td className="py-2.5 px-3">
+                      <td className="py-2.5 px-2.5 align-middle whitespace-nowrap">
                         {item.phase === 'background' ? (
                           <Badge tone="purple">
                             <Globe className="w-3 h-3" /> Global
@@ -297,18 +297,27 @@ export function PluginsPage() {
                           <Badge tone="neutral">Unattached</Badge>
                         )}
                       </td>
-                      <td className="py-2.5 px-3 mono text-[11.5px] text-slate-600 dark:text-[#9DA5B4] max-w-[180px] xl:max-w-xs truncate">
+                      <td
+                        className="py-2.5 px-2.5 align-middle mono text-[11.5px] text-slate-600 dark:text-[#9DA5B4] max-w-[200px] truncate"
+                        title={summary}
+                      >
                         {summary}
                       </td>
-                      <td className="py-2.5 px-3 text-slate-500 dark:text-[#8E95A5] whitespace-nowrap">
+                      <td className="py-2.5 px-2.5 align-middle text-slate-500 dark:text-[#8E95A5] whitespace-nowrap">
                         {formatRelativeTime(item.updated_at)}
                       </td>
                       <td
-                        className="py-2.5 px-3"
+                        className="py-2.5 px-2.5 align-middle whitespace-nowrap"
                         onClick={(e) => e.stopPropagation()}
                       >
                         {canWrite && (
-                          <Button size="sm" variant="danger" onClick={() => setDeleteTarget(item)}>
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            title="Delete plugin"
+                            aria-label={`Delete ${item.id}`}
+                            onClick={() => setDeleteTarget(item)}
+                          >
                             <Trash2 className="w-3 h-3" />
                           </Button>
                         )}

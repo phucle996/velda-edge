@@ -389,7 +389,7 @@ export function UpstreamsPage() {
                   </td>
 
                   <td
-                    className="py-2.5 px-3 align-middle whitespace-nowrap"
+                    className="py-2.5 px-2.5 align-middle whitespace-nowrap"
                     onClick={(e) => e.stopPropagation()}
                   >
                     {canWrite && (
@@ -397,6 +397,7 @@ export function UpstreamsPage() {
                         <Button
                           size="sm"
                           title="Edit upstream"
+                          aria-label={`Edit ${item.id}`}
                           onClick={() => navigate(`/upstreams/${encodeURIComponent(item.id)}`)}
                         >
                           <Pencil className="w-3 h-3" />
@@ -404,6 +405,7 @@ export function UpstreamsPage() {
                         <Button
                           size="sm"
                           title="Duplicate upstream"
+                          aria-label={`Duplicate ${item.id}`}
                           onClick={() =>
                             navigate(`/upstreams/new?duplicate=${encodeURIComponent(item.id)}`)
                           }
@@ -414,6 +416,7 @@ export function UpstreamsPage() {
                           size="sm"
                           variant="danger"
                           title="Delete upstream"
+                          aria-label={`Delete ${item.id}`}
                           onClick={() => setDeleteTarget(item)}
                         >
                           <Trash2 className="w-3 h-3" />

@@ -65,9 +65,11 @@ function AppRoutes() {
         <Route path="routes/new" element={<RouteSetupPage />} />
         <Route path="routes/:id" element={<RouteSetupPage />} />
         <Route path="plugins" element={<PluginsPage />} />
+        <Route path="plugins/new" element={<Navigate to="/plugins" replace />} />
         <Route path="plugins/new/:kind" element={<PluginSetupPage />} />
         <Route path="plugins/:id" element={<PluginSetupPage />} />
         <Route path="etps" element={<ETPsPage />} />
+        <Route path="etps/new" element={<Navigate to="/etps" replace />} />
         <Route path="etps/new/:kind" element={<ETPSetupPage />} />
         <Route path="etps/:id" element={<ETPSetupPage />} />
         <Route path="tls" element={<TLSPage />} />
@@ -79,6 +81,7 @@ function AppRoutes() {
         <Route path="access" element={<AccessPage />} />
         <Route path="account" element={<AccountPage />} />
         <Route path="obs/connections" element={<ConnectionsPage />} />
+        <Route path="obs/connections/new" element={<Navigate to="/obs/connections" replace />} />
         <Route path="obs/connections/new/:provider" element={<ConnectionSetupPage />} />
         <Route path="obs/connections/:id" element={<ConnectionSetupPage />} />
         <Route path="obs/metrics" element={<MetricsPage />} />
@@ -95,7 +98,7 @@ function ThemedToaster() {
   return (
     <Toaster
       theme={resolvedTheme}
-      position="bottom-right"
+      position="top-right"
       richColors
       toastOptions={{ className: 'velda-toast' }}
     />

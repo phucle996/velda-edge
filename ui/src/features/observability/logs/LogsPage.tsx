@@ -1233,12 +1233,15 @@ export function LogsPage() {
                     )}
 
                     {isStructuredVelda ? (
-                      <div className="flex-1 min-w-0 flex items-center gap-2.5 overflow-hidden">
-                        <span className="font-medium text-[#24292E] dark:text-[#F0F2F5] truncate">
+                      <div className="flex-1 min-w-0 flex items-center gap-2 overflow-hidden">
+                        <span
+                          className="flex-1 min-w-0 font-medium text-[#24292E] dark:text-[#F0F2F5] truncate"
+                          title={urlVal || undefined}
+                        >
                           {urlVal ? renderHighlighted(urlVal, highlightMatcher) : '—'}
                         </span>
                         {routeVal && (
-                          <span className="hidden xl:inline text-[10.5px] text-slate-400 dark:text-[#6E7687] shrink-0">
+                          <span className="hidden 2xl:inline text-[10.5px] text-slate-400 dark:text-[#6E7687] shrink-0">
                             route={routeVal}
                           </span>
                         )}
@@ -1253,28 +1256,28 @@ export function LogsPage() {
                           </span>
                         )}
                         {(rx || tx) && (
-                          <span className="hidden lg:inline text-[10.5px] text-slate-400 dark:text-[#7D8596] shrink-0 tabular-nums">
+                          <span className={`${showFacets ? 'hidden 2xl:inline' : 'hidden xl:inline'} text-[10.5px] text-slate-400 dark:text-[#7D8596] shrink-0 tabular-nums`}>
                             ↑{rx ?? '0B'} ↓{tx ?? '0B'}
                           </span>
                         )}
                         {clientIp && (
-                          <span className="hidden md:inline text-[10.5px] text-slate-500 dark:text-[#8E95A5] shrink-0 tabular-nums">
+                          <span className={`${showFacets ? 'hidden xl:inline' : 'hidden lg:inline'} text-[10.5px] text-slate-500 dark:text-[#8E95A5] shrink-0 tabular-nums`}>
                             {clientIp}
                           </span>
                         )}
                         {ua && (
-                          <span className="hidden sm:inline rounded border border-slate-200 dark:border-[#2C3235] bg-white dark:bg-[#16191F] px-1.5 py-0.5 text-[10.5px] text-slate-600 dark:text-[#B8C0CC] shrink-0">
+                          <span className={`${showFacets ? 'hidden 2xl:inline' : 'hidden xl:inline'} rounded border border-slate-200 dark:border-[#2C3235] bg-white dark:bg-[#16191F] px-1.5 py-0.5 text-[10.5px] text-slate-600 dark:text-[#B8C0CC] shrink-0`}>
                             {ua}
                             {clientOs && clientOs !== 'Unknown' ? ` · ${clientOs}` : ''}
                           </span>
                         )}
                         {endpoint && !ua && (
-                          <span className="hidden md:inline text-[10.5px] text-slate-400 dark:text-[#6E7687] shrink-0">
+                          <span className="hidden xl:inline text-[10.5px] text-slate-400 dark:text-[#6E7687] shrink-0">
                             → {endpoint}
                           </span>
                         )}
                         {showLabels && (
-                          <span className="text-[10px] text-slate-400 dark:text-[#6E7687] truncate">
+                          <span className="text-[10px] text-slate-400 dark:text-[#6E7687] truncate max-w-[240px]">
                             {JSON.stringify(l.stream)}
                           </span>
                         )}
