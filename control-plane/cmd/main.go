@@ -40,13 +40,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	adminTLS, err := buildServerTLSConfig("admin", cfg.AdminTLSCertFile, cfg.AdminTLSKeyFile, "")
+	adminTLS, err := buildServerTLSConfig(middleware.PlaneConsole, cfg.AdminTLSCertFile, cfg.AdminTLSKeyFile, "")
 	if err != nil {
-		log.Fatalf("[ControlPlane] invalid admin TLS config: %v", err)
+		log.Fatalf("[ControlPlane] invalid %s TLS config: %v", middleware.PlaneConsole, err)
 	}
-	syncTLS, err := buildServerTLSConfig("sync", cfg.SyncTLSCertFile, cfg.SyncTLSKeyFile, cfg.SyncTLSClientCA)
+	syncTLS, err := buildServerTLSConfig(middleware.PlaneSync, cfg.SyncTLSCertFile, cfg.SyncTLSKeyFile, cfg.SyncTLSClientCA)
 	if err != nil {
-		log.Fatalf("[ControlPlane] invalid sync TLS config: %v", err)
+		log.Fatalf("[ControlPlane] invalid %s TLS config: %v", middleware.PlaneSync, err)
 	}
 
 	store, err := db.Open(ctx, cfg.DatabaseURL, cfg.SQLitePath)
@@ -129,21 +129,8 @@ func main() {
 		})
 	}
 
-	adminTimeout := cfg.RequestTimeout
-	if adminTimeout <= 0 {
-		adminTimeout = 15 * time.Second
-	}
 	adminRouter := gin.New()
-	adminRouter.Use(
-		gin.Recovery(),
-		middleware.RequestTimeout(
-			adminTimeout,
-			middleware.RouteTimeout{Prefix: "/api/v1/copilot/", Timeout: 65 * time.Second},
-			middleware.RouteTimeout{Prefix: "/api/v1/obs/", Timeout: 35 * time.Second},
-			middleware.RouteTimeout{Prefix: "/api/v1/config/", Timeout: 30 * time.Second},
-		),
-		middleware.AccessLog("admin", recordAudit),
-	)
+	adminRouter.Use(gin.Recovery(), middleware.AccessLog(middleware.PlaneConsole, recordAudit))
 	adminRouter.GET("/healthz", func(c *gin.Context) {
 		if ctx.Err() != nil {
 			c.Status(http.StatusServiceUnavailable)
@@ -157,7 +144,7 @@ func main() {
 		}
 		c.Status(http.StatusOK)
 	})
-	adminRouter.GET("/metrics", func(c *gin.Context) {
+	adminRouter.GET("/metrics", middleware.WithTimeout(5*time.Second), func(c *gin.Context) {
 		c.Data(http.StatusOK, "text/plain; version=0.0.4; charset=utf-8", []byte(syncSvc.RenderMetrics(c.Request.Context())))
 	})
 
@@ -174,12 +161,8 @@ func main() {
 	copilot.RegisterRoutes(v1, copilotSvc, mw)
 	console.RegisterRoutes(adminRouter)
 
-	syncTimeout := cfg.RequestTimeout
-	if syncTimeout <= 0 || syncTimeout > 15*time.Second {
-		syncTimeout = 15 * time.Second
-	}
 	syncRouter := gin.New()
-	syncRouter.Use(gin.Recovery(), middleware.RequestTimeout(syncTimeout), middleware.AccessLog("sync", nil))
+	syncRouter.Use(gin.Recovery(), middleware.AccessLog(middleware.PlaneSync, nil))
 	syncbranch.RegisterSyncRoutes(syncRouter, syncSvc, mw.Sync)
 
 	adminSrv := &http.Server{
@@ -202,8 +185,8 @@ func main() {
 	}
 
 	errCh := make(chan error, 2)
-	go servePlane("admin+ui", adminSrv, adminTLS, errCh)
-	go servePlane("sync", syncSrv, syncTLS, errCh)
+	go servePlane(middleware.PlaneConsole, adminSrv, adminTLS, errCh)
+	go servePlane(middleware.PlaneSync, syncSrv, syncTLS, errCh)
 
 	if syncTLS == nil {
 		log.Printf("[ControlPlane] WARNING: Sync port %s running without TLS (enable mTLS in production)", cfg.SyncAddr)

@@ -76,7 +76,7 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	}
 
 	adminR := gin.New()
-	adminR.Use(middleware.AccessLog("admin", func(ctx context.Context, e middleware.AuditEvent) {
+	adminR.Use(middleware.AccessLog(middleware.PlaneConsole, func(ctx context.Context, e middleware.AuditEvent) {
 		auditRepo.Insert(ctx, audit.Entry{
 			RequestID:  e.RequestID,
 			ActorID:    e.ActorID,
@@ -100,7 +100,7 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	obs.RegisterRoutes(v1, obsSvc, mw)
 
 	syncR := gin.New()
-	syncR.Use(middleware.AccessLog("sync", nil))
+	syncR.Use(middleware.AccessLog(middleware.PlaneSync, nil))
 	syncbranch.RegisterSyncRoutes(syncR, syncSvc, mw.Sync)
 
 	loginBody, _ := json.Marshal(map[string]string{"username": "admin", "password": "supersecret123"})

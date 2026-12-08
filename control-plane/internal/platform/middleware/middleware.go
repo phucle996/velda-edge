@@ -16,6 +16,9 @@ const (
 	RequestIDContextKey = "request_id"
 	ActorIDContextKey   = "velda_actor_id"
 	ActorNameContextKey = "velda_actor_name"
+
+	PlaneConsole = "console"
+	PlaneSync    = "sync"
 )
 
 type Set struct {
@@ -53,7 +56,7 @@ func AccessLog(label string, recordAudit func(ctx context.Context, e AuditEvent)
 		method := c.Request.Method
 		path := c.Request.URL.Path
 		status := c.Writer.Status()
-		if !(label == "sync" && status == http.StatusNotModified) {
+		if !(label == PlaneSync && status == http.StatusNotModified) {
 			log.Printf("[%s] %s %s -> %d (%s)", label, method, path, status, dur.Round(time.Microsecond))
 		}
 
@@ -72,28 +75,13 @@ func AccessLog(label string, recordAudit func(ctx context.Context, e AuditEvent)
 	}
 }
 
-type RouteTimeout struct {
-	Prefix  string
-	Timeout time.Duration
-}
-
-// RequestTimeout attaches a per-request deadline onto c.Request.Context().
-// Matching overrides are evaluated up-front so longer routes (e.g. LLM/obs) are not clamped by a shorter default.
-func RequestTimeout(defaultTimeout time.Duration, overrides ...RouteTimeout) gin.HandlerFunc {
+func WithTimeout(d time.Duration) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		timeout := defaultTimeout
-		path := c.Request.URL.Path
-		for _, ov := range overrides {
-			if strings.HasPrefix(path, ov.Prefix) && ov.Timeout > 0 {
-				timeout = ov.Timeout
-				break
-			}
-		}
-		if timeout <= 0 {
+		if d <= 0 {
 			c.Next()
 			return
 		}
-		ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
+		ctx, cancel := context.WithTimeout(c.Request.Context(), d)
 		defer cancel()
 		c.Request = c.Request.WithContext(ctx)
 		c.Next()

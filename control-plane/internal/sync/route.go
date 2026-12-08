@@ -20,17 +20,17 @@ func RegisterSyncRoutes(r *gin.Engine, svc *Service, syncAuth gin.HandlerFunc) {
 		}
 		c.Status(http.StatusOK)
 	})
-	r.GET("/metrics", h.Metrics)
-	r.GET("/api/v1/sync/snapshot", syncAuth, h.Snapshot)
+	r.GET("/metrics", middleware.WithTimeout(5*time.Second), h.Metrics)
+	r.GET("/api/v1/sync/snapshot", middleware.WithTimeout(15*time.Second), syncAuth, h.Snapshot)
 }
 
 func RegisterAdminRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
 	h := NewHandler(svc)
-	v1.GET("/sync/status", mw.Admin, mw.Perm("releases:sync"), h.Status)
-	v1.POST("/sync/validate", mw.Admin, mw.Perm("config:validate"), h.Validate)
+	v1.GET("/sync/status", middleware.WithTimeout(15*time.Second), mw.Admin, mw.Perm("releases:sync"), h.Status)
+	v1.POST("/sync/validate", middleware.WithTimeout(20*time.Second), mw.Admin, mw.Perm("config:validate"), h.Validate)
 
 	rels := v1.Group("/releases", mw.Admin)
-	rels.GET("", mw.Perm("releases:sync"), h.ListReleases)
-	rels.GET("/:revision", mw.Perm("releases:sync"), h.GetRelease)
-	rels.POST("/:revision/rollback", mw.Perm("releases:rollback"), h.RollbackRelease)
+	rels.GET("", middleware.WithTimeout(15*time.Second), mw.Perm("releases:sync"), h.ListReleases)
+	rels.GET("/:revision", middleware.WithTimeout(15*time.Second), mw.Perm("releases:sync"), h.GetRelease)
+	rels.POST("/:revision/rollback", middleware.WithTimeout(25*time.Second), mw.Perm("releases:rollback"), h.RollbackRelease)
 }

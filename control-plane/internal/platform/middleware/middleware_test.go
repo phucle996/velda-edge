@@ -11,29 +11,21 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
 
-func TestRequestTimeoutPropagatesContextDeadline(t *testing.T) {
+func TestWithTimeoutPropagatesContextDeadline(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(RequestTimeout(
-		30*time.Millisecond,
-		RouteTimeout{Prefix: "/api/v1/copilot/", Timeout: 150 * time.Millisecond},
-	))
-	r.GET("/api/v1/fast", func(c *gin.Context) {
+	r.GET("/api/v1/fast", WithTimeout(30*time.Millisecond), func(c *gin.Context) {
 		dl, ok := c.Request.Context().Deadline()
 		if !ok || time.Until(dl) > 35*time.Millisecond {
 			t.Fatalf("expected ~30ms deadline, got ok=%v remaining=%v", ok, time.Until(dl))
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
-	r.GET("/api/v1/slow-db", func(c *gin.Context) {
+	r.GET("/api/v1/slow-db", WithTimeout(25*time.Millisecond), func(c *gin.Context) {
 		<-c.Request.Context().Done()
 		errx.Write(c, errx.Internal("db query", c.Request.Context().Err()))
 	})
-	r.GET("/api/v1/copilot/chat", func(c *gin.Context) {
-		dl, ok := c.Request.Context().Deadline()
-		if !ok || time.Until(dl) <= 50*time.Millisecond {
-			t.Fatalf("expected ~150ms override deadline, got ok=%v remaining=%v", ok, time.Until(dl))
-		}
+	r.GET("/api/v1/copilot/chat", WithTimeout(150*time.Millisecond), func(c *gin.Context) {
 		time.Sleep(60 * time.Millisecond)
 		if c.Request.Context().Err() != nil {
 			t.Fatalf("unexpected context cancellation: %v", c.Request.Context().Err())
@@ -56,7 +48,7 @@ func TestRequestTimeoutPropagatesContextDeadline(t *testing.T) {
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/copilot/chat", nil))
 	if w.Code != http.StatusOK {
-		t.Fatalf("copilot override route: got %d, want 200 (%s)", w.Code, w.Body.String())
+		t.Fatalf("copilot route: got %d, want 200 (%s)", w.Code, w.Body.String())
 	}
 
 	wDirect := httptest.NewRecorder()

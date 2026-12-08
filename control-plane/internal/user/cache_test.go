@@ -49,7 +49,7 @@ func setupAuthTest(t *testing.T) (*gin.Engine, *gin.Engine, *audit.Repository) {
 	}
 
 	adminR := gin.New()
-	adminR.Use(middleware.AccessLog("admin", func(ctx context.Context, e middleware.AuditEvent) {
+	adminR.Use(middleware.AccessLog(middleware.PlaneConsole, func(ctx context.Context, e middleware.AuditEvent) {
 		auditRepo.Insert(ctx, audit.Entry{
 			RequestID:  e.RequestID,
 			ActorID:    e.ActorID,
@@ -68,7 +68,7 @@ func setupAuthTest(t *testing.T) (*gin.Engine, *gin.Engine, *audit.Repository) {
 	audit.RegisterRoutes(v1, auditRepo, mw)
 
 	syncR := gin.New()
-	syncR.Use(middleware.AccessLog("sync", nil))
+	syncR.Use(middleware.AccessLog(middleware.PlaneSync, nil))
 	syncR.GET("/api/v1/sync/ping", mw.Sync, func(c *gin.Context) {
 		c.Status(http.StatusOK)
 	})

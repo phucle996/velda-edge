@@ -4,7 +4,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 )
 
 type Config struct {
@@ -22,7 +21,6 @@ type Config struct {
 	BootstrapPassword  string
 	CookieSecure       bool
 	AuditRetentionDays int
-	RequestTimeout     time.Duration
 	SecretKey          string
 	SecretKeyPrev      []string
 	AIProvider         string
@@ -54,13 +52,6 @@ func Load() Config {
 		}
 	}
 
-	reqTimeout := 15 * time.Second
-	if raw := strings.TrimSpace(os.Getenv("VELDA_CP_REQUEST_TIMEOUT_SEC")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n >= 1 && n <= 300 {
-			reqTimeout = time.Duration(n) * time.Second
-		}
-	}
-
 	var prevKeys []string
 	if rawPrev := strings.TrimSpace(os.Getenv("VELDA_CP_SECRET_KEY_PREV")); rawPrev != "" {
 		for _, part := range strings.Split(rawPrev, ",") {
@@ -85,7 +76,6 @@ func Load() Config {
 		BootstrapPassword:  os.Getenv("VELDA_CP_ADMIN_PASSWORD"),
 		CookieSecure:       cookieSecure,
 		AuditRetentionDays: auditRetentionDays,
-		RequestTimeout:     reqTimeout,
 		SecretKey:          strings.TrimSpace(os.Getenv("VELDA_CP_SECRET_KEY")),
 		SecretKeyPrev:      prevKeys,
 		AIProvider:         strings.TrimSpace(os.Getenv("VELDA_CP_AI_PROVIDER")),

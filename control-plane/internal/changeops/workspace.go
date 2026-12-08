@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/phucle/velda-edge/control-plane/internal/configops"
@@ -25,28 +26,29 @@ import (
 )
 
 func RegisterResourceRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
-	lsn := v1.Group("/listeners", mw.Admin)
+	resTimeout := middleware.WithTimeout(15 * time.Second)
+	lsn := v1.Group("/listeners", resTimeout, mw.Admin)
 	lsn.GET("", mw.Perm("listeners:read"), listHandler(svc, func(ws syncbranch.WorkingDraft) []listener.Listener { return ws.Listeners }, func(v listener.Listener) bool { return v.Enabled }, nil))
 	lsn.GET("/:id", mw.Perm("listeners:read"), getHandler(svc, "listener", func(ws syncbranch.WorkingDraft) []listener.Listener { return ws.Listeners }, func(v listener.Listener) (string, int64) { return v.ID, v.Version }, nil))
 	lsn.POST("", mw.Perm("listeners:write"), svc.saveListener(true))
 	lsn.PUT("/:id", mw.Perm("listeners:write"), svc.saveListener(false))
 	lsn.DELETE("/:id", mw.Perm("listeners:write"), deleteHandler(svc, "listener", func(ws syncbranch.WorkingDraft) []listener.Listener { return ws.Listeners }, func(v listener.Listener) string { return v.ID }, func(id string) *configops.ResourceDeletes { return &configops.ResourceDeletes{Listeners: []string{id}} }))
 
-	ups := v1.Group("/upstreams", mw.Admin)
+	ups := v1.Group("/upstreams", resTimeout, mw.Admin)
 	ups.GET("", mw.Perm("upstreams:read"), listHandler(svc, func(ws syncbranch.WorkingDraft) []upstream.Upstream { return ws.Upstreams }, func(v upstream.Upstream) bool { return v.Enabled }, upstream.Redact))
 	ups.GET("/:id", mw.Perm("upstreams:read"), getHandler(svc, "upstream", func(ws syncbranch.WorkingDraft) []upstream.Upstream { return ws.Upstreams }, func(v upstream.Upstream) (string, int64) { return v.ID, v.Version }, upstream.Redact))
 	ups.POST("", mw.Perm("upstreams:write"), svc.saveUpstream(true))
 	ups.PUT("/:id", mw.Perm("upstreams:write"), svc.saveUpstream(false))
 	ups.DELETE("/:id", mw.Perm("upstreams:write"), deleteHandler(svc, "upstream", func(ws syncbranch.WorkingDraft) []upstream.Upstream { return ws.Upstreams }, func(v upstream.Upstream) string { return v.ID }, func(id string) *configops.ResourceDeletes { return &configops.ResourceDeletes{Upstreams: []string{id}} }))
 
-	rt := v1.Group("/routes", mw.Admin)
+	rt := v1.Group("/routes", resTimeout, mw.Admin)
 	rt.GET("", mw.Perm("routes:read"), listHandler(svc, func(ws syncbranch.WorkingDraft) []route.Route { return ws.Routes }, func(v route.Route) bool { return v.Enabled }, nil))
 	rt.GET("/:id", mw.Perm("routes:read"), getHandler(svc, "route", func(ws syncbranch.WorkingDraft) []route.Route { return ws.Routes }, func(v route.Route) (string, int64) { return v.ID, v.Version }, nil))
 	rt.POST("", mw.Perm("routes:write"), svc.saveRoute(true))
 	rt.PUT("/:id", mw.Perm("routes:write"), svc.saveRoute(false))
 	rt.DELETE("/:id", mw.Perm("routes:write"), deleteHandler(svc, "route", func(ws syncbranch.WorkingDraft) []route.Route { return ws.Routes }, func(v route.Route) string { return v.ID }, func(id string) *configops.ResourceDeletes { return &configops.ResourceDeletes{Routes: []string{id}} }))
 
-	plg := v1.Group("/plugins", mw.Admin)
+	plg := v1.Group("/plugins", resTimeout, mw.Admin)
 	plg.GET("/catalog", mw.Perm("plugins:read"), func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"items": plugin.Catalog, "total": len(plugin.Catalog)})
 	})
@@ -56,14 +58,14 @@ func RegisterResourceRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set
 	plg.PUT("/:id", mw.Perm("plugins:write"), svc.savePlugin(false))
 	plg.DELETE("/:id", mw.Perm("plugins:write"), deleteHandler(svc, "plugin", func(ws syncbranch.WorkingDraft) []plugin.Plugin { return ws.Plugins }, func(v plugin.Plugin) string { return v.ID }, func(id string) *configops.ResourceDeletes { return &configops.ResourceDeletes{Plugins: []string{id}} }))
 
-	tlsGrp := v1.Group("/tls", mw.Admin)
+	tlsGrp := v1.Group("/tls", resTimeout, mw.Admin)
 	tlsGrp.GET("", mw.Perm("tls:read"), listHandler(svc, func(ws syncbranch.WorkingDraft) []tlspkg.Profile { return ws.TLS }, func(v tlspkg.Profile) bool { return v.Enabled }, tlspkg.Redact))
 	tlsGrp.GET("/:id", mw.Perm("tls:read"), getHandler(svc, "tls", func(ws syncbranch.WorkingDraft) []tlspkg.Profile { return ws.TLS }, func(v tlspkg.Profile) (string, int64) { return v.ID, v.Version }, tlspkg.Redact))
 	tlsGrp.POST("", mw.Perm("tls:write"), svc.saveTLS(true))
 	tlsGrp.PUT("/:id", mw.Perm("tls:write"), svc.saveTLS(false))
 	tlsGrp.DELETE("/:id", mw.Perm("tls:write"), deleteHandler(svc, "tls", func(ws syncbranch.WorkingDraft) []tlspkg.Profile { return ws.TLS }, func(v tlspkg.Profile) string { return v.ID }, func(id string) *configops.ResourceDeletes { return &configops.ResourceDeletes{TLS: []string{id}} }))
 
-	etpGrp := v1.Group("/etps", mw.Admin)
+	etpGrp := v1.Group("/etps", resTimeout, mw.Admin)
 	etpGrp.GET("/catalog", mw.Perm("etp:read"), func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"items": etp.Catalog, "total": len(etp.Catalog)})
 	})

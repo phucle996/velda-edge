@@ -1,13 +1,15 @@
 package account
 
 import (
+	"time"
+
 	"github.com/gin-gonic/gin"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
 )
 
 func RegisterRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
 	h := NewHandler(svc)
-	authGrp := v1.Group("/auth", mw.Admin)
+	authGrp := v1.Group("/auth", middleware.WithTimeout(15*time.Second), mw.Admin)
 	{
 		authGrp.PUT("/me/profile", h.UpdateMyProfile)
 		authGrp.GET("/me/avatar", h.GetMyAvatar)

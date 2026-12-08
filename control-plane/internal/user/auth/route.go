@@ -1,13 +1,15 @@
 package auth
 
 import (
+	"time"
+
 	"github.com/gin-gonic/gin"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
 )
 
 func RegisterRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
 	h := NewHandler(svc)
-	authGrp := v1.Group("/auth")
+	authGrp := v1.Group("/auth", middleware.WithTimeout(15*time.Second))
 	{
 		if svc.loginRL != nil {
 			authGrp.POST("/login", svc.loginRL.Middleware(), h.Login)
@@ -26,7 +28,7 @@ func RegisterRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
 		authGrp.GET("/oidc/:slug/callback", h.OIDCCallback)
 	}
 
-	tokens := v1.Group("/auth/tokens", mw.Admin)
+	tokens := v1.Group("/auth/tokens", middleware.WithTimeout(15*time.Second), mw.Admin)
 	{
 		tokens.GET("", svc.RequireAnyPermission("tokens:create", "tokens:delete"), h.ListTokens)
 		tokens.POST("", mw.Perm("tokens:create"), h.CreateToken)

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/phucle/velda-edge/control-plane/internal/configops"
@@ -39,29 +40,29 @@ func (s *Service) SetSecrets(box *secretbox.Box) {
 
 func RegisterRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
 	g := v1.Group("/changes", mw.Admin)
-	g.GET("/draft-diff", mw.Perm("changes:read"), svc.handleDraftDiff)
-	g.POST("/diff", mw.Perm("changes:read"), svc.handlePayloadDiff)
+	g.GET("/draft-diff", middleware.WithTimeout(15*time.Second), mw.Perm("changes:read"), svc.handleDraftDiff)
+	g.POST("/diff", middleware.WithTimeout(15*time.Second), mw.Perm("changes:read"), svc.handlePayloadDiff)
 
-	g.GET("/commits", mw.Perm("changes:read"), svc.handleListCommits)
-	g.POST("/commits", mw.Perm("changes:commit"), svc.handleCreateCommit)
-	g.GET("/commits/:id/diff", mw.Perm("changes:read"), svc.handleCommitDiff)
-	g.DELETE("/commits/:id", mw.Perm("changes:commit"), svc.handleDeleteCommit)
+	g.GET("/commits", middleware.WithTimeout(15*time.Second), mw.Perm("changes:read"), svc.handleListCommits)
+	g.POST("/commits", middleware.WithTimeout(15*time.Second), mw.Perm("changes:commit"), svc.handleCreateCommit)
+	g.GET("/commits/:id/diff", middleware.WithTimeout(15*time.Second), mw.Perm("changes:read"), svc.handleCommitDiff)
+	g.DELETE("/commits/:id", middleware.WithTimeout(15*time.Second), mw.Perm("changes:commit"), svc.handleDeleteCommit)
 
-	g.GET("/prs", mw.Perm("changes:read"), svc.handleListPRs)
-	g.POST("/prs/preview", mw.Perm("changes:read"), svc.handlePreviewPR)
-	g.GET("/prs/:id", mw.Perm("changes:read"), svc.handleGetPR)
-	g.POST("/prs", mw.Perm("changes:pr:create"), svc.handleCreatePR)
-	g.POST("/prs/:id/comments", mw.Perm("changes:pr:comment"), svc.handleAddPRComment)
-	g.POST("/prs/:id/approve", mw.Perm("changes:pr:review"), svc.handleApprovePR)
-	g.POST("/prs/:id/reject", mw.Perm("changes:pr:review"), svc.handleRejectPR)
-	g.POST("/prs/:id/rebase", mw.Perm("changes:pr:create"), svc.handleRebasePR)
-	g.POST("/prs/:id/merge", mw.Perm("changes:pr:merge"), svc.handleMergePR)
+	g.GET("/prs", middleware.WithTimeout(15*time.Second), mw.Perm("changes:read"), svc.handleListPRs)
+	g.POST("/prs/preview", middleware.WithTimeout(20*time.Second), mw.Perm("changes:read"), svc.handlePreviewPR)
+	g.GET("/prs/:id", middleware.WithTimeout(15*time.Second), mw.Perm("changes:read"), svc.handleGetPR)
+	g.POST("/prs", middleware.WithTimeout(20*time.Second), mw.Perm("changes:pr:create"), svc.handleCreatePR)
+	g.POST("/prs/:id/comments", middleware.WithTimeout(15*time.Second), mw.Perm("changes:pr:comment"), svc.handleAddPRComment)
+	g.POST("/prs/:id/approve", middleware.WithTimeout(15*time.Second), mw.Perm("changes:pr:review"), svc.handleApprovePR)
+	g.POST("/prs/:id/reject", middleware.WithTimeout(15*time.Second), mw.Perm("changes:pr:review"), svc.handleRejectPR)
+	g.POST("/prs/:id/rebase", middleware.WithTimeout(20*time.Second), mw.Perm("changes:pr:create"), svc.handleRebasePR)
+	g.POST("/prs/:id/merge", middleware.WithTimeout(30*time.Second), mw.Perm("changes:pr:merge"), svc.handleMergePR)
 
-	g.GET("/discussions", mw.Perm("changes:read"), svc.handleListDiscussions)
-	g.GET("/discussions/:id", mw.Perm("changes:read"), svc.handleGetDiscussion)
-	g.POST("/discussions", mw.Perm("changes:pr:comment"), svc.handleCreateDiscussion)
-	g.POST("/discussions/:id/comments", mw.Perm("changes:pr:comment"), svc.handleAddDiscussionComment)
-	g.POST("/discussions/:id/status", mw.Perm("changes:pr:comment"), svc.handleSetDiscussionStatus)
+	g.GET("/discussions", middleware.WithTimeout(15*time.Second), mw.Perm("changes:read"), svc.handleListDiscussions)
+	g.GET("/discussions/:id", middleware.WithTimeout(15*time.Second), mw.Perm("changes:read"), svc.handleGetDiscussion)
+	g.POST("/discussions", middleware.WithTimeout(15*time.Second), mw.Perm("changes:pr:comment"), svc.handleCreateDiscussion)
+	g.POST("/discussions/:id/comments", middleware.WithTimeout(15*time.Second), mw.Perm("changes:pr:comment"), svc.handleAddDiscussionComment)
+	g.POST("/discussions/:id/status", middleware.WithTimeout(15*time.Second), mw.Perm("changes:pr:comment"), svc.handleSetDiscussionStatus)
 }
 
 func (s *Service) StageImportCommit(ctx context.Context, actor user.Actor, req configops.ImportRequest) (string, error) {
