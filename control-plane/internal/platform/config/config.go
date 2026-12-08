@@ -7,18 +7,18 @@ import (
 )
 
 type Config struct {
-	AdminAddr         string
-	AdminTLSCertFile  string
-	AdminTLSKeyFile   string
-	SyncAddr          string
-	SyncTLSCertFile   string
-	SyncTLSKeyFile    string
-	SyncTLSClientCA   string
-	DatabaseURL       string
-	SQLitePath        string
-	GinMode           string
-	BootstrapUser     string
-	BootstrapPassword string
+	AdminAddr          string
+	AdminTLSCertFile   string
+	AdminTLSKeyFile    string
+	SyncAddr           string
+	SyncTLSCertFile    string
+	SyncTLSKeyFile     string
+	SyncTLSClientCA    string
+	DatabaseURL        string
+	SQLitePath         string
+	GinMode            string
+	BootstrapUser      string
+	BootstrapPassword  string
 	CookieSecure       bool
 	AuditRetentionDays int
 	SecretKey          string

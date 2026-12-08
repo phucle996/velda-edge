@@ -26,7 +26,7 @@ func (h *Handler) Login(c *gin.Context) {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
-	if err := user.DecodeJSON(c, &req); err != nil {
+	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -71,7 +71,7 @@ func (h *Handler) VerifyMFA(c *gin.Context) {
 		MFAToken string `json:"mfa_token"`
 		Code     string `json:"code"`
 	}
-	if err := user.DecodeJSON(c, &req); err != nil {
+	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -370,7 +370,7 @@ func (h *Handler) CreateToken(c *gin.Context) {
 		Role          string `json:"role"`
 		ExpiresInDays int    `json:"expires_in_days"`
 	}
-	if err := user.DecodeJSON(c, &req); err != nil {
+	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}

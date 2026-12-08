@@ -1,9 +1,6 @@
 package obs
 
 import (
-	"encoding/json"
-	"fmt"
-	"io"
 	"net/http"
 	"strings"
 
@@ -11,33 +8,12 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
 
-const maxBodyBytes = 4 << 20
-
 type Handler struct {
 	svc *Service
 }
 
 func NewHandler(svc *Service) *Handler {
 	return &Handler{svc: svc}
-}
-
-func decodeJSON(c *gin.Context, dst any) error {
-	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, maxBodyBytes+1))
-	if err != nil {
-		return errx.Validation("invalid_body", "failed to read request body")
-	}
-	if len(raw) > maxBodyBytes {
-		return errx.Validation("body_too_large", "request body exceeds 4 MiB limit")
-	}
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		return errx.Validation("invalid_json", fmt.Sprintf("invalid JSON payload: %v", err))
-	}
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return errx.Validation("invalid_json", "unexpected trailing tokens in JSON payload")
-	}
-	return nil
 }
 
 func (h *Handler) ListConnections(c *gin.Context) {
@@ -51,7 +27,7 @@ func (h *Handler) ListConnections(c *gin.Context) {
 
 func (h *Handler) CreateConnection(c *gin.Context) {
 	var req UpsertConnectionRequest
-	if err := decodeJSON(c, &req); err != nil {
+	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -69,7 +45,7 @@ func (h *Handler) CreateConnection(c *gin.Context) {
 
 func (h *Handler) UpdateConnection(c *gin.Context) {
 	var req UpsertConnectionRequest
-	if err := decodeJSON(c, &req); err != nil {
+	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -111,7 +87,7 @@ func (h *Handler) QueryMetrics(c *gin.Context) {
 		End          string `json:"end"`
 		Step         string `json:"step"`
 	}
-	if err := decodeJSON(c, &req); err != nil {
+	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -141,7 +117,7 @@ func (h *Handler) QueryLogs(c *gin.Context) {
 		End          string `json:"end"`
 		Limit        int    `json:"limit"`
 	}
-	if err := decodeJSON(c, &req); err != nil {
+	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -173,7 +149,7 @@ func (h *Handler) SearchTraces(c *gin.Context) {
 		MinDuration  string `json:"min_duration"`
 		MaxDuration  string `json:"max_duration"`
 	}
-	if err := decodeJSON(c, &req); err != nil {
+	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}

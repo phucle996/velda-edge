@@ -28,7 +28,7 @@ func (h *Handler) UpdateMyProfile(c *gin.Context) {
 		return
 	}
 	var req user.ProfileUpdate
-	if err := user.DecodeJSON(c, &req); err != nil {
+	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -133,7 +133,7 @@ func (h *Handler) ChangePassword(c *gin.Context) {
 		CurrentPassword string `json:"current_password"`
 		NewPassword     string `json:"new_password"`
 	}
-	if err := user.DecodeJSON(c, &req); err != nil {
+	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -287,7 +287,7 @@ func (h *Handler) Confirm2FA(c *gin.Context) {
 	var req struct {
 		Code string `json:"code"`
 	}
-	if err := user.DecodeJSON(c, &req); err != nil {
+	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -339,7 +339,7 @@ func (h *Handler) Disable2FA(c *gin.Context) {
 		CurrentPassword string `json:"current_password"`
 		Code            string `json:"code"`
 	}
-	if err := user.DecodeJSON(c, &req); err != nil {
+	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -370,7 +370,7 @@ func (h *Handler) RegenerateRecoveryCodes(c *gin.Context) {
 		CurrentPassword string `json:"current_password"`
 		Code            string `json:"code"`
 	}
-	if err := user.DecodeJSON(c, &req); err != nil {
+	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}

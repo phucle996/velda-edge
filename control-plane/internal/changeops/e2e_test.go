@@ -12,14 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
 	"github.com/phucle/velda-edge/control-plane/internal/audit"
-	"github.com/phucle/velda-edge/control-plane/internal/user"
-	"github.com/phucle/velda-edge/control-plane/internal/user/account"
-	"github.com/phucle/velda-edge/control-plane/internal/user/auth"
-	"github.com/phucle/velda-edge/control-plane/internal/user/rbac"
 	"github.com/phucle/velda-edge/control-plane/internal/changeops"
-	"github.com/phucle/velda-edge/control-plane/internal/changeops/commit"
-	"github.com/phucle/velda-edge/control-plane/internal/changeops/discussion"
-	"github.com/phucle/velda-edge/control-plane/internal/changeops/pr"
 	"github.com/phucle/velda-edge/control-plane/internal/configops"
 	"github.com/phucle/velda-edge/control-plane/internal/etp"
 	"github.com/phucle/velda-edge/control-plane/internal/listener"
@@ -32,6 +25,10 @@ import (
 	syncbranch "github.com/phucle/velda-edge/control-plane/internal/sync"
 	tlspkg "github.com/phucle/velda-edge/control-plane/internal/tls"
 	"github.com/phucle/velda-edge/control-plane/internal/upstream"
+	"github.com/phucle/velda-edge/control-plane/internal/user"
+	"github.com/phucle/velda-edge/control-plane/internal/user/account"
+	"github.com/phucle/velda-edge/control-plane/internal/user/auth"
+	"github.com/phucle/velda-edge/control-plane/internal/user/rbac"
 )
 
 func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
@@ -65,12 +62,11 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	secrets := secretbox.New("velda-e2e-test-secret-key")
 	syncSvc := syncbranch.NewService(store, lsnRepo, upsRepo, tlsRepo, etpRepo, plgRepo, rtRepo)
 	syncSvc.SetSecrets(secrets)
-	cfgSvc := configops.NewService(store, syncSvc, lsnRepo, upsRepo, tlsRepo, etpRepo, plgRepo, rtRepo)
+	cfgSvc := configops.NewService(store, syncSvc)
 	cfgSvc.SetSecrets(secrets)
-	commitRepo := commit.NewRepository(store)
-	commitSvc := commit.NewService(commitRepo, syncSvc)
-	prSvc := pr.NewService(pr.NewRepository(store), commitRepo, syncSvc, cfgSvc, secrets)
-	discSvc := discussion.NewService(discussion.NewRepository(store))
+	chgSvc := changeops.NewService(store, syncSvc, cfgSvc)
+	chgSvc.SetSecrets(secrets)
+	cfgSvc.SetImportStager(chgSvc.StageImportCommit)
 	obsSvc := obs.NewService(store, secrets)
 
 	mw := middleware.Set{
@@ -97,17 +93,10 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	rbac.RegisterRoutes(v1, rbac.NewService(rbac.NewRepository(store), secrets, authSvc), mw, authSvc.RequireAnyPermission)
 	account.RegisterRoutes(v1, account.NewService(account.NewRepository(store), secrets, authSvc), mw)
 	audit.RegisterRoutes(v1, auditRepo, mw)
-	listener.RegisterRoutes(v1, lsnRepo, mw)
-	upstream.RegisterRoutes(v1, upsRepo, secrets, mw)
-	route.RegisterRoutes(v1, rtRepo, mw)
-	plugin.RegisterRoutes(v1, plgRepo, secrets, mw)
-	tlspkg.RegisterRoutes(v1, tlsRepo, secrets, mw)
-	etp.RegisterRoutes(v1, etpRepo, secrets, mw)
+	changeops.RegisterResourceRoutes(v1, chgSvc, mw)
 	syncbranch.RegisterAdminRoutes(v1, syncSvc, mw)
 	configops.RegisterRoutes(v1, cfgSvc, mw)
-	commit.RegisterRoutes(v1, commitSvc, mw)
-	pr.RegisterRoutes(v1, prSvc, mw)
-	discussion.RegisterRoutes(v1, discSvc, mw)
+	changeops.RegisterRoutes(v1, chgSvc, mw)
 	obs.RegisterRoutes(v1, obsSvc, mw)
 
 	syncR := gin.New()
@@ -156,7 +145,6 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 		return w
 	}
 
-	// 0. Verify fail-fast rejection of partial/implicit configs (zero silent defaults).
 	if w := doAdmin(http.MethodPost, "/api/v1/listeners", map[string]any{
 		"id":                   "incomplete-lsn",
 		"address":              "0.0.0.0:8080",
@@ -178,8 +166,8 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 		t.Fatalf("expected 400 for incomplete upstream, got %d %s", w.Code, w.Body.String())
 	}
 
-	// 1. Seed Working Draft across listener, upstream, plugin, route with full explicit configs.
-	if w := doAdmin(http.MethodPost, "/api/v1/listeners", map[string]any{
+	var commitIDs []string
+	wLsn := doAdmin(http.MethodPost, "/api/v1/listeners", map[string]any{
 		"id":                   "http-8080",
 		"address":              "0.0.0.0:8080",
 		"transport_protocol":   "tcp",
@@ -214,11 +202,13 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 				"max_connection_duration_secs":   3600,
 			},
 		},
-	}); w.Code != http.StatusCreated {
-		t.Fatalf("create listener: %d %s", w.Code, w.Body.String())
+	})
+	if wLsn.Code != http.StatusCreated {
+		t.Fatalf("create listener: %d %s", wLsn.Code, wLsn.Body.String())
 	}
+	commitIDs = append(commitIDs, wLsn.Header().Get("X-Velda-Commit-ID"))
 
-	if w := doAdmin(http.MethodPost, "/api/v1/upstreams", map[string]any{
+	wUps := doAdmin(http.MethodPost, "/api/v1/upstreams", map[string]any{
 		"id":                   "api-v1",
 		"mode":                 "endpoints",
 		"transport_protocol":   "tcp",
@@ -258,19 +248,23 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 				"expected_statuses":   []int{200},
 			},
 		},
-	}); w.Code != http.StatusCreated {
-		t.Fatalf("create upstream: %d %s", w.Code, w.Body.String())
+	})
+	if wUps.Code != http.StatusCreated {
+		t.Fatalf("create upstream: %d %s", wUps.Code, wUps.Body.String())
 	}
+	commitIDs = append(commitIDs, wUps.Header().Get("X-Velda-Commit-ID"))
 
-	if w := doAdmin(http.MethodPost, "/api/v1/plugins", map[string]any{
+	wPlg := doAdmin(http.MethodPost, "/api/v1/plugins", map[string]any{
 		"id":     "rl-main",
 		"kind":   "rate_limit",
 		"config": map[string]any{"rate_per_second": 500},
-	}); w.Code != http.StatusCreated {
-		t.Fatalf("create plugin: %d %s", w.Code, w.Body.String())
+	})
+	if wPlg.Code != http.StatusCreated {
+		t.Fatalf("create plugin: %d %s", wPlg.Code, wPlg.Body.String())
 	}
+	commitIDs = append(commitIDs, wPlg.Header().Get("X-Velda-Commit-ID"))
 
-	if w := doAdmin(http.MethodPost, "/api/v1/routes", map[string]any{
+	wRt := doAdmin(http.MethodPost, "/api/v1/routes", map[string]any{
 		"id":          "r-api",
 		"kind":        "l7",
 		"listener_id": "http-8080",
@@ -278,11 +272,12 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 		"match":       map[string]any{"path_prefix": "/v1/"},
 		"timeouts":    map[string]any{"downstream_idle_ms": 60000},
 		"plugins":     map[string]any{"pre_upstream": []string{"rl-main"}},
-	}); w.Code != http.StatusCreated {
-		t.Fatalf("create route: %d %s", w.Code, w.Body.String())
+	})
+	if wRt.Code != http.StatusCreated {
+		t.Fatalf("create route: %d %s", wRt.Code, wRt.Body.String())
 	}
+	commitIDs = append(commitIDs, wRt.Header().Get("X-Velda-Commit-ID"))
 
-	// Mint a real RBAC sync-agent API Token (zero static env sync tokens).
 	wInitSyncTok := doAdmin(http.MethodPost, "/api/v1/auth/tokens", map[string]any{
 		"name": "e2e-sync-agent",
 		"role": "sync-agent",
@@ -295,7 +290,6 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	}
 	_ = json.Unmarshal(wInitSyncTok.Body.Bytes(), &initSyncTok)
 
-	// 2. Verify NO auto-release: Sync port still returns 304 (no published release).
 	wSync := httptest.NewRecorder()
 	reqSync := httptest.NewRequest(http.MethodGet, "/api/v1/sync/snapshot", nil)
 	reqSync.Header.Set("Authorization", "Bearer "+initSyncTok.Plain)
@@ -304,10 +298,17 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 		t.Fatalf("expected 304 before PR merge, got %d", wSync.Code)
 	}
 
-	// 3. Open PR -> Approve -> Merge (publishes rev #1).
+	wPrev := doAdmin(http.MethodPost, "/api/v1/changes/prs/preview", map[string]any{
+		"commit_ids": commitIDs,
+	})
+	if wPrev.Code != http.StatusOK {
+		t.Fatalf("preview PR: %d %s", wPrev.Code, wPrev.Body.String())
+	}
+
 	wPR := doAdmin(http.MethodPost, "/api/v1/changes/prs", map[string]any{
-		"title": "Initial edge release",
-		"kind":  "draft_release",
+		"title":      "Initial edge release",
+		"kind":       "commit_bundle",
+		"commit_ids": commitIDs,
 	})
 	if wPR.Code != http.StatusCreated {
 		t.Fatalf("create PR: %d %s", wPR.Code, wPR.Body.String())
@@ -322,7 +323,6 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 		t.Fatalf("merge PR: %d %s", w.Code, w.Body.String())
 	}
 
-	// 4. Sync port now serves rev #1 compressed with zstd, then 304 on matching hash.
 	wSync = httptest.NewRecorder()
 	reqSync = httptest.NewRequest(http.MethodGet, "/api/v1/sync/snapshot", nil)
 	reqSync.Header.Set("Authorization", "Bearer "+initSyncTok.Plain)
@@ -348,7 +348,6 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 		t.Fatalf("expected 304 on matching hash, got %d", w304.Code)
 	}
 
-	// 5. Rollback to rev #1 creates monotonic rev #2.
 	wRb := doAdmin(http.MethodPost, "/api/v1/releases/1/rollback", nil)
 	if wRb.Code != http.StatusCreated {
 		t.Fatalf("rollback failed: %d %s", wRb.Code, wRb.Body.String())
@@ -359,7 +358,6 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 		t.Fatalf("expected rollback revision 2, got %d", rbRel.Revision)
 	}
 
-	// 6. Export, Obs connection, and Audit trail work on SQLite.
 	if w := doAdmin(http.MethodGet, "/api/v1/config/export?include=listeners,upstreams,tls,etp,plugins,routes,active_release,releases", nil); w.Code != http.StatusOK {
 		t.Fatalf("config export: %d %s", w.Code, w.Body.String())
 	}
@@ -383,7 +381,6 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 		t.Fatalf("expected AccessLog to record audit entries, got total=%d err=%v", auditResp.Total, err)
 	}
 
-	// 7. Role-based API tokens: sync-agent succeeds on sync snapshot, gets 403 on listeners write, 401 after revocation.
 	doWithToken := func(r *gin.Engine, tok, method, path string, body any) *httptest.ResponseRecorder {
 		var rdr *bytes.Reader
 		if body != nil {
@@ -428,7 +425,6 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 		t.Fatalf("expected 401 after revoking sync-agent token, got %d", w.Code)
 	}
 
-	// 8. Custom role with observability:logs:read only: rejected on sync snapshot & listeners, permitted through RBAC on logs query.
 	wCustomRole := doAdmin(http.MethodPost, "/api/v1/roles", map[string]any{
 		"name":        "logs-reader",
 		"description": "Logs only",
@@ -460,7 +456,6 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 		t.Fatalf("expected logs-reader to pass RBAC on /obs/logs/query, got %d %s", w.Code, w.Body.String())
 	}
 
-	// 9. Discussions lifecycle: create, comment, close, reopen, and verify detail.
 	wDisc := doAdmin(http.MethodPost, "/api/v1/changes/discussions", map[string]any{
 		"title":        "mTLS rollout plan",
 		"body":         "Should /v1/ require client certs?",
@@ -501,7 +496,6 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 		t.Fatalf("unexpected discussion detail: status=%q comments=%d", discDetail.Status, len(discDetail.Comments))
 	}
 
-	// 10. Selective multi-section export returns only requested keys and rejects unknown sections.
 	if w := doAdmin(http.MethodPost, "/api/v1/changes/commits", map[string]any{
 		"message": "stage canary",
 		"mode":    "merge",

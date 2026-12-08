@@ -3,7 +3,16 @@ package upstream
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 )
+
+func Redact(item Upstream) Upstream {
+	if len(item.TLS) > 0 {
+		item.TLS = secretbox.RedactJSON(item.TLS, secretbox.TLSSecretKeys)
+	}
+	return item
+}
 
 var ValidAlgorithms = map[string]bool{
 	"round_robin":          true,

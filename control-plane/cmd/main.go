@@ -12,10 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/phucle/velda-edge/control-plane/internal/audit"
-	"github.com/phucle/velda-edge/control-plane/internal/changeops/commit"
-	"github.com/phucle/velda-edge/control-plane/internal/changeops/discussion"
-	"github.com/phucle/velda-edge/control-plane/internal/changeops/pr"
-	"github.com/phucle/velda-edge/control-plane/internal/changeops/workspace"
+	"github.com/phucle/velda-edge/control-plane/internal/changeops"
 	"github.com/phucle/velda-edge/control-plane/internal/configops"
 	"github.com/phucle/velda-edge/control-plane/internal/console"
 	"github.com/phucle/velda-edge/control-plane/internal/copilot"
@@ -98,15 +95,12 @@ func main() {
 	}
 	syncSvc.StartReplicaListener(ctx)
 
-	configSvc := configops.NewService(store, syncSvc, listenerRepo, upstreamRepo, tlsRepo, etpRepo, pluginRepo, routeRepo)
+	configSvc := configops.NewService(store, syncSvc)
 	configSvc.SetSecrets(secrets)
 
-	commitRepo := commit.NewRepository(store)
-	commitSvc := commit.NewService(commitRepo, syncSvc)
-	prSvc := pr.NewService(pr.NewRepository(store), commitRepo, syncSvc, configSvc, secrets)
-	discSvc := discussion.NewService(discussion.NewRepository(store))
-	wsSvc := workspace.NewService(commitSvc, syncSvc, secrets)
-	configSvc.SetImportStager(commitSvc.StageImport)
+	changeSvc := changeops.NewService(store, syncSvc, configSvc)
+	changeSvc.SetSecrets(secrets)
+	configSvc.SetImportStager(changeSvc.StageImportCommit)
 
 	obsSvc := obs.NewService(store, secrets)
 	copilotSvc := copilot.NewService(store, secrets, copilot.EnvDefaults{
@@ -149,12 +143,10 @@ func main() {
 	rbac.RegisterRoutes(v1, rbacSvc, mw, authSvc.RequireAnyPermission)
 	account.RegisterRoutes(v1, accountSvc, mw)
 	audit.RegisterRoutes(v1, auditRepo, mw)
-	workspace.RegisterRoutes(v1, wsSvc, mw)
+	changeops.RegisterResourceRoutes(v1, changeSvc, mw)
 	syncbranch.RegisterAdminRoutes(v1, syncSvc, mw)
 	configops.RegisterRoutes(v1, configSvc, mw)
-	commit.RegisterRoutes(v1, commitSvc, mw)
-	pr.RegisterRoutes(v1, prSvc, mw)
-	discussion.RegisterRoutes(v1, discSvc, mw)
+	changeops.RegisterRoutes(v1, changeSvc, mw)
 	obs.RegisterRoutes(v1, obsSvc, mw)
 	copilot.RegisterRoutes(v1, copilotSvc, mw)
 	console.RegisterRoutes(adminRouter)

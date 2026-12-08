@@ -8,9 +8,9 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	"github.com/phucle/velda-edge/control-plane/internal/user"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
+	"github.com/phucle/velda-edge/control-plane/internal/user"
 )
 
 func canonicalJSON(raw []byte) []byte {

@@ -14,7 +14,7 @@ import (
 	syncbranch "github.com/phucle/velda-edge/control-plane/internal/sync"
 )
 
-func ComputeDraftDiff(ctx context.Context, syncSvc *syncbranch.Service) (*DiffSummary, *syncbranch.CompiledBundle, error) {
+func computeDraftDiff(ctx context.Context, syncSvc *syncbranch.Service) (*DiffSummary, *syncbranch.CompiledBundle, error) {
 	active, err := syncSvc.GetActiveRelease(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -38,7 +38,7 @@ func ComputeDraftDiff(ctx context.Context, syncSvc *syncbranch.Service) (*DiffSu
 	var proposedDomains map[string]json.RawMessage
 	_ = json.Unmarshal(proposedJSON, &proposedDomains)
 
-	diff := DiffDomainMaps(baseRev, currentDomains, proposedDomains)
+	diff := diffDomainMaps(baseRev, currentDomains, proposedDomains)
 	if active != nil {
 		diff.CurrentJSON = active.DomainsJSON
 	} else {
@@ -48,7 +48,7 @@ func ComputeDraftDiff(ctx context.Context, syncSvc *syncbranch.Service) (*DiffSu
 	return &diff, compiled, nil
 }
 
-func ComputePayloadDiff(ctx context.Context, syncSvc *syncbranch.Service, mode string, payload json.RawMessage) (*DiffSummary, error) {
+func computePayloadDiff(ctx context.Context, syncSvc *syncbranch.Service, mode string, payload json.RawMessage) (*DiffSummary, error) {
 	payload = secretbox.RedactJSON(payload, secretbox.AllConfigSecretKeys())
 	var parsed configops.ImportRequest
 	if err := json.Unmarshal(payload, &parsed); err != nil {
@@ -127,11 +127,11 @@ func ComputePayloadDiff(ctx context.Context, syncSvc *syncbranch.Service, mode s
 	mergeRaw("plugins", "plugins", parsed.Plugins, delPlg)
 	mergeRaw("routes", "routes", parsed.Routes, delRt)
 
-	diff := DiffDomainMaps(baseRev, currentDomains, proposedDomains)
+	diff := diffDomainMaps(baseRev, currentDomains, proposedDomains)
 	return &diff, nil
 }
 
-func DiffDomainMaps(baseRev uint64, cur, prop map[string]json.RawMessage) DiffSummary {
+func diffDomainMaps(baseRev uint64, cur, prop map[string]json.RawMessage) DiffSummary {
 	out := DiffSummary{
 		BaseRevision: baseRev,
 		Domains:      make(map[string]DomainDiff, 6),

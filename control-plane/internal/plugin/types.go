@@ -3,7 +3,16 @@ package plugin
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 )
+
+func Redact(item Plugin) Plugin {
+	if len(item.Config) > 0 {
+		item.Config = secretbox.RedactJSON(item.Config, secretbox.PluginSecretKeys(item.Kind))
+	}
+	return item
+}
 
 type Plugin struct {
 	ID        string          `json:"id"`

@@ -33,7 +33,7 @@ func (h *Handler) CreateUser(c *gin.Context) {
 		Role               string `json:"role"`
 		MustChangePassword bool   `json:"must_change_password"`
 	}
-	if err := user.DecodeJSON(c, &req); err != nil {
+	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -70,7 +70,7 @@ func (h *Handler) UpdateUser(c *gin.Context) {
 		Password           *string `json:"password"`
 		MustChangePassword *bool   `json:"must_change_password"`
 	}
-	if err := user.DecodeJSON(c, &req); err != nil {
+	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -154,7 +154,7 @@ func (h *Handler) ResetUserPassword(c *gin.Context) {
 		Password           string `json:"password"`
 		MustChangePassword bool   `json:"must_change_password"`
 	}
-	if err := user.DecodeJSON(c, &req); err != nil {
+	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -225,7 +225,7 @@ func (h *Handler) CreateRole(c *gin.Context) {
 		Description string   `json:"description"`
 		Permissions []string `json:"permissions"`
 	}
-	if err := user.DecodeJSON(c, &req); err != nil {
+	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -249,7 +249,7 @@ func (h *Handler) UpdateRole(c *gin.Context) {
 		Description string   `json:"description"`
 		Permissions []string `json:"permissions"`
 	}
-	if err := user.DecodeJSON(c, &req); err != nil {
+	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -299,7 +299,7 @@ func (h *Handler) CreateOIDCProvider(c *gin.Context) {
 		Scopes       string `json:"scopes"`
 		Enabled      *bool  `json:"enabled"`
 	}
-	if err := user.DecodeJSON(c, &req); err != nil {
+	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -377,7 +377,7 @@ func (h *Handler) UpdateOIDCProvider(c *gin.Context) {
 		Scopes       string  `json:"scopes"`
 		Enabled      bool    `json:"enabled"`
 	}
-	if err := user.DecodeJSON(c, &req); err != nil {
+	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}

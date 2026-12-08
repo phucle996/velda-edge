@@ -3,7 +3,19 @@ package etp
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 )
+
+func Redact(item ETP) ETP {
+	if len(item.TLS) > 0 {
+		item.TLS = secretbox.RedactJSON(item.TLS, secretbox.TLSSecretKeys)
+	}
+	if len(item.Settings) > 0 {
+		item.Settings = secretbox.RedactJSON(item.Settings, secretbox.ETPSecretKeys)
+	}
+	return item
+}
 
 type ETP struct {
 	ID        string          `json:"id"`

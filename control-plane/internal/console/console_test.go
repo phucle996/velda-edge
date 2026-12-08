@@ -16,9 +16,9 @@ func TestGzipStaticAssets(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	bigJS := strings.Repeat("export const velda = 'edge';\n", 100)
 	memFS := fstest.MapFS{
-		"index.html":          &fstest.MapFile{Data: []byte("<!doctype html><html><body>ok</body></html>")},
-		"assets/app-1234.js":  &fstest.MapFile{Data: []byte(bigJS)},
-		"assets/font.woff2":   &fstest.MapFile{Data: []byte(strings.Repeat("x", 1024))},
+		"index.html":         &fstest.MapFile{Data: []byte("<!doctype html><html><body>ok</body></html>")},
+		"assets/app-1234.js": &fstest.MapFile{Data: []byte(bigJS)},
+		"assets/font.woff2":  &fstest.MapFile{Data: []byte(strings.Repeat("x", 1024))},
 	}
 
 	r := gin.New()

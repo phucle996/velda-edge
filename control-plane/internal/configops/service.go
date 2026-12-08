@@ -25,12 +25,6 @@ type ImportStager func(ctx context.Context, actor user.Actor, req ImportRequest)
 type Service struct {
 	store        *db.Store
 	syncSvc      *syncbranch.Service
-	listeners    *listener.Repository
-	upstreams    *upstream.Repository
-	tlsRepo      *tlspkg.Repository
-	etps         *etp.Repository
-	plugins      *plugin.Repository
-	routes       *route.Repository
 	secrets      *secretbox.Box
 	importStager ImportStager
 }
@@ -43,25 +37,10 @@ func (s *Service) SetImportStager(fn ImportStager) {
 	s.importStager = fn
 }
 
-func NewService(
-	store *db.Store,
-	syncSvc *syncbranch.Service,
-	listeners *listener.Repository,
-	upstreams *upstream.Repository,
-	tlsRepo *tlspkg.Repository,
-	etps *etp.Repository,
-	plugins *plugin.Repository,
-	routes *route.Repository,
-) *Service {
+func NewService(store *db.Store, syncSvc *syncbranch.Service) *Service {
 	return &Service{
-		store:     store,
-		syncSvc:   syncSvc,
-		listeners: listeners,
-		upstreams: upstreams,
-		tlsRepo:   tlsRepo,
-		etps:      etps,
-		plugins:   plugins,
-		routes:    routes,
+		store:   store,
+		syncSvc: syncSvc,
 	}
 }
 

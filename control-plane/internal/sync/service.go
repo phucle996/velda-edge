@@ -53,12 +53,12 @@ type cachedSnapshot struct {
 }
 
 type Service struct {
-	store     *db.Store
-	listeners *listener.Repository
-	upstreams *upstream.Repository
-	tlsRepo   *tlspkg.Repository
-	etps      *etp.Repository
-	plugins   *plugin.Repository
+	store                *db.Store
+	listeners            *listener.Repository
+	upstreams            *upstream.Repository
+	tlsRepo              *tlspkg.Repository
+	etps                 *etp.Repository
+	plugins              *plugin.Repository
 	routes               *route.Repository
 	secrets              *secretbox.Box
 	cached               atomic.Pointer[cachedSnapshot]
@@ -171,9 +171,6 @@ func (s *Service) LoadActiveCache(ctx context.Context) error {
 	return nil
 }
 
-// StartReplicaListener subscribes to PostgreSQL LISTEN/NOTIFY so every replica refreshes its
-// pre-compressed zstd/gzip snapshot cache immediately when any instance publishes a release.
-// In embedded SQLite (single-node) mode this is a no-op.
 func (s *Service) StartReplicaListener(ctx context.Context) {
 	if !s.store.IsPostgres() {
 		return
@@ -369,8 +366,6 @@ func (s *Service) PublishDraftAtBase(ctx context.Context, draft WorkingDraft, ex
 	return &rel, nil
 }
 
-// RollbackToRevision publishes a new monotonically increasing revision whose domain content
-// matches targetRev so velda-sync accepts the rollback cleanly without violating anti-rollback checks.
 func (s *Service) RollbackToRevision(ctx context.Context, targetRev uint64, createdBy string) (*Release, error) {
 	var rel Release
 	var compiled *CompiledBundle

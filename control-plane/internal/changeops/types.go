@@ -2,16 +2,8 @@ package changeops
 
 import (
 	"encoding/json"
-	"fmt"
-	"io"
-	"strings"
 	"time"
-
-	"github.com/gin-gonic/gin"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
-
-const maxBodyBytes = 4 << 20
 
 type Commit struct {
 	ID           string          `json:"id"`
@@ -142,23 +134,4 @@ type DiscussionComment struct {
 type DiscussionDetail struct {
 	Discussion
 	Comments []DiscussionComment `json:"comments"`
-}
-
-func DecodeJSON(c *gin.Context, dst any) error {
-	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, maxBodyBytes+1))
-	if err != nil {
-		return errx.Validation("invalid_body", "failed to read request body")
-	}
-	if len(raw) > maxBodyBytes {
-		return errx.Validation("body_too_large", "request body exceeds 4 MiB limit")
-	}
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		return errx.Validation("invalid_json", fmt.Sprintf("invalid JSON payload: %v", err))
-	}
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return errx.Validation("invalid_json", "unexpected trailing tokens in JSON payload")
-	}
-	return nil
 }

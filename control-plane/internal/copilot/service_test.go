@@ -41,7 +41,7 @@ func openTestService(t *testing.T) *Service {
 
 	syncSvc := syncbranch.NewService(store, lsn, ups, tlsR, etpR, plg, rt)
 	syncSvc.SetSecrets(secrets)
-	cfgSvc := configops.NewService(store, syncSvc, lsn, ups, tlsR, etpR, plg, rt)
+	cfgSvc := configops.NewService(store, syncSvc)
 	cfgSvc.SetSecrets(secrets)
 
 	return NewService(store, secrets, EnvDefaults{}, syncSvc, cfgSvc)
