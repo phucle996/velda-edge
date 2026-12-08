@@ -1,35 +1,80 @@
+import { Suspense, lazy } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Toaster } from 'sonner';
 import { AuthProvider, useAuth } from './auth/AuthContext';
 import { SettingsProvider, useSettings } from './settings/SettingsContext';
-import { LoginPage } from './features/login/LoginPage';
-import { ForcePasswordChangePage } from './features/login/ForcePasswordChangePage';
-import { AccessPage } from './features/access/AccessPage';
-import { AccountPage } from './features/me/AccountPage';
 import { AppShell } from './components/AppShell';
-import { OverviewPage } from './features/overview/OverviewPage';
-import { ListenersPage } from './features/listeners/ListenersPage';
-import { ListenerSetupPage } from './features/listeners/ListenerSetupPage';
-import { UpstreamsPage } from './features/upstreams/UpstreamsPage';
-import { UpstreamSetupPage } from './features/upstreams/UpstreamSetupPage';
-import { RoutesPage } from './features/routes/RoutesPage';
-import { RouteSetupPage } from './features/routes/RouteSetupPage';
-import { PluginsPage } from './features/plugins/PluginsPage';
-import { PluginSetupPage } from './features/plugins/PluginSetupPage';
-import { ETPsPage } from './features/etps/ETPsPage';
-import { ETPSetupPage } from './features/etps/ETPSetupPage';
-import { TLSPage } from './features/tls/TLSPage';
-import { ChangesPage } from './features/changes/ChangesPage';
-import { DiscussionDetailPage } from './features/changes/DiscussionDetailPage';
-import { ReleasesPage } from './features/releases/ReleasesPage';
-import { ConfigOpsPage } from './features/config-ops/ConfigOpsPage';
-import { AuditLogsPage } from './features/audit/AuditLogsPage';
-import { ConnectionsPage } from './features/observability/connections/ConnectionsPage';
-import { ConnectionSetupPage } from './features/observability/connections/ConnectionSetupPage';
-import { MetricsPage } from './features/observability/metrics/MetricsPage';
-import { LogsPage } from './features/observability/logs/LogsPage';
-import { TracingPage } from './features/observability/tracing/TracingPage';
+
+const LoginPage = lazy(() => import('./features/login/LoginPage').then((m) => ({ default: m.LoginPage })));
+const ForcePasswordChangePage = lazy(() =>
+  import('./features/login/ForcePasswordChangePage').then((m) => ({ default: m.ForcePasswordChangePage })),
+);
+const OverviewPage = lazy(() => import('./features/overview/OverviewPage').then((m) => ({ default: m.OverviewPage })));
+const ListenersPage = lazy(() =>
+  import('./features/listeners/ListenersPage').then((m) => ({ default: m.ListenersPage })),
+);
+const ListenerSetupPage = lazy(() =>
+  import('./features/listeners/ListenerSetupPage').then((m) => ({ default: m.ListenerSetupPage })),
+);
+const UpstreamsPage = lazy(() =>
+  import('./features/upstreams/UpstreamsPage').then((m) => ({ default: m.UpstreamsPage })),
+);
+const UpstreamSetupPage = lazy(() =>
+  import('./features/upstreams/UpstreamSetupPage').then((m) => ({ default: m.UpstreamSetupPage })),
+);
+const RoutesPage = lazy(() => import('./features/routes/RoutesPage').then((m) => ({ default: m.RoutesPage })));
+const RouteSetupPage = lazy(() =>
+  import('./features/routes/RouteSetupPage').then((m) => ({ default: m.RouteSetupPage })),
+);
+const PluginsPage = lazy(() => import('./features/plugins/PluginsPage').then((m) => ({ default: m.PluginsPage })));
+const PluginSetupPage = lazy(() =>
+  import('./features/plugins/PluginSetupPage').then((m) => ({ default: m.PluginSetupPage })),
+);
+const ETPsPage = lazy(() => import('./features/etps/ETPsPage').then((m) => ({ default: m.ETPsPage })));
+const ETPSetupPage = lazy(() => import('./features/etps/ETPSetupPage').then((m) => ({ default: m.ETPSetupPage })));
+const TLSPage = lazy(() => import('./features/tls/TLSPage').then((m) => ({ default: m.TLSPage })));
+const ChangesPage = lazy(() => import('./features/changes/ChangesPage').then((m) => ({ default: m.ChangesPage })));
+const DiscussionDetailPage = lazy(() =>
+  import('./features/changes/DiscussionDetailPage').then((m) => ({ default: m.DiscussionDetailPage })),
+);
+const ReleasesPage = lazy(() => import('./features/releases/ReleasesPage').then((m) => ({ default: m.ReleasesPage })));
+const ConfigOpsPage = lazy(() =>
+  import('./features/config-ops/ConfigOpsPage').then((m) => ({ default: m.ConfigOpsPage })),
+);
+const AuditLogsPage = lazy(() => import('./features/audit/AuditLogsPage').then((m) => ({ default: m.AuditLogsPage })));
+const AccessPage = lazy(() => import('./features/access/AccessPage').then((m) => ({ default: m.AccessPage })));
+const AccountPage = lazy(() => import('./features/me/AccountPage').then((m) => ({ default: m.AccountPage })));
+const ConnectionsPage = lazy(() =>
+  import('./features/observability/connections/ConnectionsPage').then((m) => ({ default: m.ConnectionsPage })),
+);
+const ConnectionSetupPage = lazy(() =>
+  import('./features/observability/connections/ConnectionSetupPage').then((m) => ({
+    default: m.ConnectionSetupPage,
+  })),
+);
+const MetricsPage = lazy(() =>
+  import('./features/observability/metrics/MetricsPage').then((m) => ({ default: m.MetricsPage })),
+);
+const LogsPage = lazy(() => import('./features/observability/logs/LogsPage').then((m) => ({ default: m.LogsPage })));
+const TracingPage = lazy(() =>
+  import('./features/observability/tracing/TracingPage').then((m) => ({ default: m.TracingPage })),
+);
+const RunbookPage = lazy(() =>
+  import('./features/runbook/RunbookPage').then((m) => ({ default: m.RunbookPage })),
+);
+const NotFoundPage = lazy(() =>
+  import('./features/not-found/NotFoundPage').then((m) => ({ default: m.NotFoundPage })),
+);
+
+function RouteFallback() {
+  const { t } = useTranslation();
+  return (
+    <div className="py-20 flex items-center justify-center text-slate-500 dark:text-[#8e95a5] text-sm">
+      {t('common.loadingConsole')}
+    </div>
+  );
+}
 
 function AppRoutes() {
   const { user, loading } = useAuth();
@@ -44,11 +89,19 @@ function AppRoutes() {
   }
 
   if (!user) {
-    return <LoginPage />;
+    return (
+      <Suspense fallback={<RouteFallback />}>
+        <LoginPage />
+      </Suspense>
+    );
   }
 
   if (user.must_change_password) {
-    return <ForcePasswordChangePage />;
+    return (
+      <Suspense fallback={<RouteFallback />}>
+        <ForcePasswordChangePage />
+      </Suspense>
+    );
   }
 
   return (
@@ -87,7 +140,8 @@ function AppRoutes() {
         <Route path="obs/metrics" element={<MetricsPage />} />
         <Route path="obs/logs" element={<LogsPage />} />
         <Route path="obs/tracing" element={<TracingPage />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
+        <Route path="runbook" element={<RunbookPage />} />
+        <Route path="*" element={<NotFoundPage />} />
       </Route>
     </Routes>
   );

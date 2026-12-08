@@ -1,13 +1,6 @@
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import en from './locales/en';
-import vi from './locales/vi';
-import zh from './locales/zh';
-import ja from './locales/ja';
-import ko from './locales/ko';
-import es from './locales/es';
-import fr from './locales/fr';
-import de from './locales/de';
 
 export type Locale = 'en' | 'vi' | 'zh' | 'ja' | 'ko' | 'es' | 'fr' | 'de';
 
@@ -41,6 +34,26 @@ export function isSupportedLocale(val: unknown): val is Locale {
   );
 }
 
+const localeLoaders: Record<Exclude<Locale, 'en'>, () => Promise<{ default: Record<string, unknown> }>> = {
+  vi: () => import('./locales/vi'),
+  zh: () => import('./locales/zh'),
+  ja: () => import('./locales/ja'),
+  ko: () => import('./locales/ko'),
+  es: () => import('./locales/es'),
+  fr: () => import('./locales/fr'),
+  de: () => import('./locales/de'),
+};
+
+export async function setActiveLocale(locale: Locale): Promise<void> {
+  if (locale !== 'en' && !i18n.hasResourceBundle(locale, 'translation')) {
+    const mod = await localeLoaders[locale]();
+    i18n.addResourceBundle(locale, 'translation', mod.default, true, true);
+  }
+  if (i18n.language !== locale) {
+    await i18n.changeLanguage(locale);
+  }
+}
+
 function detectInitialLocale(): Locale {
   try {
     const raw = localStorage.getItem('velda-settings-v1');
@@ -53,20 +66,19 @@ function detectInitialLocale(): Locale {
   return 'en';
 }
 
+const initialLocale = detectInitialLocale();
+
 void i18n.use(initReactI18next).init({
   resources: {
     en: { translation: en },
-    vi: { translation: vi },
-    zh: { translation: zh },
-    ja: { translation: ja },
-    ko: { translation: ko },
-    es: { translation: es },
-    fr: { translation: fr },
-    de: { translation: de },
   },
-  lng: detectInitialLocale(),
+  lng: 'en',
   fallbackLng: 'en',
   interpolation: { escapeValue: false },
 });
+
+if (initialLocale !== 'en') {
+  void setActiveLocale(initialLocale);
+}
 
 export default i18n;

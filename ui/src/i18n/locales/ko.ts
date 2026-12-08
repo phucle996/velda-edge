@@ -8,6 +8,7 @@ const ko = {
       me: '내 정보',
     },
     dashboard: '대시보드',
+    runbook: '운영 런북',
     listeners: '리스너',
     upstreams: '업스트림',
     routes: '라우트',

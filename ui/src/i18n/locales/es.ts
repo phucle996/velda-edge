@@ -8,6 +8,7 @@ const es = {
       me: 'Yo',
     },
     dashboard: 'Panel',
+    runbook: 'Runbook y Guía',
     listeners: 'Listeners',
     upstreams: 'Upstreams',
     routes: 'Rutas',

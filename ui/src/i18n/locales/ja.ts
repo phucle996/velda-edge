@@ -8,6 +8,7 @@ const ja = {
       me: '個人',
     },
     dashboard: 'ダッシュボード',
+    runbook: '運用ランブック',
     listeners: 'リスナー',
     upstreams: 'アップストリーム',
     routes: 'ルート',

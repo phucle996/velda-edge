@@ -8,6 +8,7 @@ const fr = {
       me: 'Moi',
     },
     dashboard: 'Tableau de bord',
+    runbook: 'Runbook & Guide',
     listeners: 'Listeners',
     upstreams: 'Upstreams',
     routes: 'Routes',

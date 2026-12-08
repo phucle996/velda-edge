@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import i18n, { isSupportedLocale, type Locale } from '../i18n';
+import { isSupportedLocale, setActiveLocale, type Locale } from '../i18n';
 
 export type ThemeMode = 'dark' | 'light' | 'system';
 export type AccentColor = 'blue' | 'ember' | 'emerald' | 'violet' | 'rose' | 'cyan';
@@ -230,6 +230,9 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
     const stack = FONT_STACKS[settings.fontFamily];
     root.style.setProperty('--velda-font-sans', stack);
+    if (settings.fontFamily === 'jakarta') {
+      void import('@fontsource-variable/plus-jakarta-sans');
+    }
 
     const preset = ACCENT_PRESETS[settings.accent];
     root.style.setProperty('--velda-accent', preset.light);
@@ -241,9 +244,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     root.style.setProperty('--velda-accent-soft', resolvedTheme === 'dark' ? preset.softDark : preset.softLight);
     root.style.setProperty('--velda-accent-ring', preset.ring);
 
-    if (i18n.language !== settings.locale) {
-      void i18n.changeLanguage(settings.locale);
-    }
+    void setActiveLocale(settings.locale);
 
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));

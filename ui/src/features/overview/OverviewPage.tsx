@@ -19,10 +19,10 @@ import type {
   ListResponse,
   ObsConnection,
   Release,
-  SyncStatus,
   TLSProfile,
 } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
+import { useShellOutlet } from '../../components/AppShell';
 import { Badge, Button, PageHeader, Panel, StatCard, Table } from '../../components/ui';
 
 interface DomainCounts {
@@ -46,7 +46,7 @@ export function OverviewPage() {
     etps: 0,
     tls: 0,
   });
-  const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
+  const { syncStatus, refreshSyncStatus } = useShellOutlet();
   const [expiringCerts, setExpiringCerts] = useState<TLSProfile[]>([]);
   const [releases, setReleases] = useState<Release[]>([]);
   const [prs, setPRs] = useState<ChangeRequest[]>([]);
@@ -102,19 +102,19 @@ export function OverviewPage() {
     }
   };
 
-  const load = async () => {
+  const load = async (includeSyncStatus = false) => {
     const emptyList = { items: [], total: 0 };
     try {
-      const [lsn, ups, rts, plg, etps, tls, st, rels, prList] = await Promise.all([
+      const [lsn, ups, rts, plg, etps, tls, rels, prList] = await Promise.all([
         can('listeners:read') ? apiRequest<ListResponse<unknown>>('/api/v1/listeners?limit=1').catch(() => emptyList) : Promise.resolve(emptyList),
         can('upstreams:read') ? apiRequest<ListResponse<unknown>>('/api/v1/upstreams?limit=1').catch(() => emptyList) : Promise.resolve(emptyList),
         can('routes:read') ? apiRequest<ListResponse<unknown>>('/api/v1/routes?limit=1').catch(() => emptyList) : Promise.resolve(emptyList),
         can('plugins:read') ? apiRequest<ListResponse<unknown>>('/api/v1/plugins?limit=1').catch(() => emptyList) : Promise.resolve(emptyList),
         can('etp:read') ? apiRequest<ListResponse<unknown>>('/api/v1/etps?limit=1').catch(() => emptyList) : Promise.resolve(emptyList),
         can('tls:read') ? apiRequest<ListResponse<TLSProfile>>('/api/v1/tls?limit=200').catch(() => ({ items: [] as TLSProfile[], total: 0 })) : Promise.resolve({ items: [] as TLSProfile[], total: 0 }),
-        can('releases:read') ? apiRequest<SyncStatus>('/api/v1/sync/status').catch(() => null) : Promise.resolve(null),
         can('releases:read') ? apiRequest<ListResponse<Release>>('/api/v1/releases?limit=6').catch(() => ({ items: [] as Release[], total: 0 })) : Promise.resolve({ items: [] as Release[], total: 0 }),
         can('changes:read') ? apiRequest<ListResponse<ChangeRequest>>('/api/v1/changes/prs').catch(() => ({ items: [] as ChangeRequest[], total: 0 })) : Promise.resolve({ items: [] as ChangeRequest[], total: 0 }),
+        ...(includeSyncStatus ? [refreshSyncStatus()] : []),
       ]);
       setCounts({
         listeners: lsn.total,
@@ -129,7 +129,6 @@ export function OverviewPage() {
           (p) => p.enabled && p.cert_info && p.cert_info.status !== 'valid',
         ),
       );
-      setSyncStatus(st);
       setReleases(rels.items);
       setPRs(prList.items.slice(0, 6));
     } catch (err) {
@@ -164,7 +163,7 @@ export function OverviewPage() {
         subtitle={t('pages.overview.subtitle')}
         actions={
           <>
-            <Button onClick={() => void load()}>
+            <Button onClick={() => void load(true)}>
               <RefreshCw className="w-3.5 h-3.5" /> {t('common.refresh')}
             </Button>
             {can('config:validate') && (

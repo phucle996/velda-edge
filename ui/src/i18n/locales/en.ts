@@ -8,6 +8,7 @@ const en = {
       me: 'Me',
     },
     dashboard: 'Dashboard',
+    runbook: 'Runbook & Docs',
     listeners: 'Listeners',
     upstreams: 'Upstreams',
     routes: 'Routes',

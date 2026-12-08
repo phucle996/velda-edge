@@ -8,6 +8,7 @@ const de = {
       me: 'Mein Bereich',
     },
     dashboard: 'Dashboard',
+    runbook: 'Runbook & Doku',
     listeners: 'Listener',
     upstreams: 'Upstreams',
     routes: 'Routen',

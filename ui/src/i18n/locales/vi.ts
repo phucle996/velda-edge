@@ -8,6 +8,7 @@ const vi = {
       me: 'Cá nhân',
     },
     dashboard: 'Tổng quan',
+    runbook: 'Runbook & Hướng dẫn',
     listeners: 'Listeners',
     upstreams: 'Upstreams',
     routes: 'Routes',

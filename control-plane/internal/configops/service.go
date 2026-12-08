@@ -883,6 +883,29 @@ func (s *Service) RekeySecrets(ctx context.Context) (*RekeyResult, error) {
 		}
 	}
 
+	var copilotRows []row2
+	if rows, err := tx.Query(ctx, `SELECT id, COALESCE(api_key, '') FROM copilot_settings`); err == nil {
+		for rows.Next() {
+			var r row2
+			if rows.Scan(&r.id, &r.a) == nil && r.a != "" {
+				copilotRows = append(copilotRows, r)
+			}
+		}
+		_ = rows.Close()
+	}
+	for _, r := range copilotRows {
+		next, changed, err := s.secrets.ReSeal(r.a)
+		if err != nil {
+			return nil, errx.Internal("rekey copilot "+r.id, err)
+		}
+		if changed {
+			if _, err := tx.Exec(ctx, `UPDATE copilot_settings SET api_key = ?, updated_at = ? WHERE id = ?`, next, now, r.id); err != nil {
+				return nil, errx.Internal("update rekeyed copilot "+r.id, err)
+			}
+			res.Copilot++
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		return nil, errx.Internal("commit rekey tx", err)
 	}

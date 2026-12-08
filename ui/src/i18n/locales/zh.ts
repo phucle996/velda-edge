@@ -8,6 +8,7 @@ const zh = {
       me: '个人',
     },
     dashboard: '仪表盘',
+    runbook: '运维手册',
     listeners: '监听器',
     upstreams: '上游集群',
     routes: '路由规则',

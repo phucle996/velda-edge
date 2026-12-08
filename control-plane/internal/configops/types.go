@@ -146,5 +146,6 @@ type RekeyResult struct {
 	ObsConnections int    `json:"obs_connections"`
 	OIDCProviders  int    `json:"oidc_providers"`
 	UsersTOTP      int    `json:"users_totp"`
+	Copilot        int    `json:"copilot"`
 	Note           string `json:"note"`
 }

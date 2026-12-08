@@ -16,6 +16,7 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/changeops"
 	"github.com/phucle/velda-edge/control-plane/internal/configops"
 	"github.com/phucle/velda-edge/control-plane/internal/console"
+	"github.com/phucle/velda-edge/control-plane/internal/copilot"
 	"github.com/phucle/velda-edge/control-plane/internal/etp"
 	"github.com/phucle/velda-edge/control-plane/internal/listener"
 	"github.com/phucle/velda-edge/control-plane/internal/obs"
@@ -104,6 +105,12 @@ func main() {
 	configSvc.SetSecrets(secrets)
 	changeSvc := changeops.NewService(store, syncSvc, configSvc)
 	obsSvc := obs.NewService(store, secrets)
+	copilotSvc := copilot.NewService(store, secrets, copilot.EnvDefaults{
+		Provider: cfg.AIProvider,
+		Endpoint: cfg.AIEndpoint,
+		Model:    cfg.AIModel,
+		APIKey:   cfg.AIAPIKey,
+	}, syncSvc, configSvc)
 
 	mw := middleware.Set{
 		Admin: authSvc.AdminMiddleware(),
@@ -146,6 +153,7 @@ func main() {
 	configops.RegisterRoutes(v1, configSvc, mw)
 	changeops.RegisterRoutes(v1, changeSvc, mw)
 	obs.RegisterRoutes(v1, obsSvc, mw)
+	copilot.RegisterRoutes(v1, copilotSvc, mw)
 	console.RegisterRoutes(adminRouter)
 
 	syncRouter := gin.New()

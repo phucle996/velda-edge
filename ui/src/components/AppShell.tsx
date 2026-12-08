@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { NavLink, Outlet, useLocation, useNavigate, useOutletContext } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   LayoutDashboard,
+  BookOpen,
   Radio,
   Server,
   Route as RouteIcon,
@@ -19,6 +20,7 @@ import {
   GitBranch,
   Plug,
   Settings,
+  Sparkles,
   AlertTriangle,
   UserCog,
   PanelLeftClose,
@@ -28,8 +30,23 @@ import { useAuth } from '../auth/AuthContext';
 import { apiRequest, shortHash } from '../api/client';
 import type { SyncStatus } from '../api/types';
 import { useSettings } from '../settings/SettingsContext';
-import { SettingsModal } from '../settings/SettingsModal';
 import { TopbarSearch } from './TopbarSearch';
+
+const SettingsModal = lazy(() =>
+  import('../settings/SettingsModal').then((m) => ({ default: m.SettingsModal })),
+);
+const CopilotDrawer = lazy(() =>
+  import('../features/copilot/CopilotDrawer').then((m) => ({ default: m.CopilotDrawer })),
+);
+
+export interface ShellOutletContext {
+  syncStatus: SyncStatus | null;
+  refreshSyncStatus: () => Promise<void>;
+}
+
+export function useShellOutlet(): ShellOutletContext {
+  return useOutletContext<ShellOutletContext>();
+}
 
 interface NavGroup {
   labelKey: string;
@@ -45,7 +62,10 @@ interface NavGroup {
 const NAV_GROUPS: NavGroup[] = [
   {
     labelKey: 'nav.group.home',
-    items: [{ to: '/', labelKey: 'nav.dashboard', icon: LayoutDashboard }],
+    items: [
+      { to: '/', labelKey: 'nav.dashboard', icon: LayoutDashboard },
+      { to: '/runbook', labelKey: 'nav.runbook', icon: BookOpen },
+    ],
   },
   {
     labelKey: 'nav.group.mesh',
@@ -90,6 +110,7 @@ const NAV_GROUPS: NavGroup[] = [
 
 const ROUTE_TITLE_KEYS: Record<string, string> = {
   '/': 'nav.dashboard',
+  '/runbook': 'nav.runbook',
   '/listeners': 'nav.listeners',
   '/upstreams': 'nav.upstreams',
   '/routes': 'nav.routes',
@@ -110,11 +131,13 @@ const ROUTE_TITLE_KEYS: Record<string, string> = {
 
 export function AppShell() {
   const { user, can } = useAuth();
-  const { setSettingsOpen } = useSettings();
+  const { settingsOpen, setSettingsOpen } = useSettings();
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
   const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
+  const [copilotOpen, setCopilotOpen] = useState(false);
+  const canReadReleases = can('releases:read');
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem('velda_sidebar_collapsed') === '1';
@@ -134,26 +157,36 @@ export function AppShell() {
     });
   };
 
+  const refreshSyncStatus = useCallback(async () => {
+    if (!canReadReleases) return;
+    try {
+      const data = await apiRequest<SyncStatus>('/api/v1/sync/status');
+      setSyncStatus(data);
+    } catch {
+    }
+  }, [canReadReleases]);
+
   useEffect(() => {
-    const loadSyncStatus = async () => {
-      try {
-        const data = await apiRequest<SyncStatus>('/api/v1/sync/status');
-        setSyncStatus(data);
-      } catch {
-      }
-    };
-    void loadSyncStatus();
-    const onChanged = () => void loadSyncStatus();
+    void refreshSyncStatus();
+    const onChanged = () => void refreshSyncStatus();
     const onVisible = () => {
-      if (document.visibilityState === 'visible') void loadSyncStatus();
+      if (document.visibilityState === 'visible') void refreshSyncStatus();
     };
     window.addEventListener('velda:draft-changed', onChanged);
     document.addEventListener('visibilitychange', onVisible);
+    const onOpenCopilot = () => setCopilotOpen(true);
+    window.addEventListener('velda:open-copilot', onOpenCopilot);
     return () => {
       window.removeEventListener('velda:draft-changed', onChanged);
       document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('velda:open-copilot', onOpenCopilot);
     };
-  }, [location.pathname]);
+  }, [location.pathname, refreshSyncStatus]);
+
+  const outletCtx = useMemo<ShellOutletContext>(
+    () => ({ syncStatus, refreshSyncStatus }),
+    [syncStatus, refreshSyncStatus],
+  );
 
   const titleKey = ROUTE_TITLE_KEYS[location.pathname];
   const pageLabel = titleKey
@@ -186,7 +219,7 @@ export function AppShell() {
           ? `${t('nav.group.obs')} / ${t('nav.connections')} / New`
           : location.pathname.startsWith('/obs/connections/')
             ? `${t('nav.group.obs')} / ${t('nav.connections')} / Configure`
-            : 'Console';
+            : 'Not Found';
 
   return (
     <div className="h-full flex bg-[#f4f5f5] dark:bg-gf-canvas text-slate-900 dark:text-[#ccccdc]">
@@ -422,6 +455,16 @@ export function AppShell() {
           </div>
 
           <div className="flex items-center justify-end gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setCopilotOpen(true)}
+              title="Open AI Config Copilot"
+              className="inline-flex items-center gap-1.5 rounded border border-[#DCE1E7] bg-[#F4F5F5] px-2.5 py-1 text-xs font-medium text-[#24292E] hover:border-[var(--velda-accent)] hover:text-[var(--velda-accent)] transition-colors cursor-pointer dark:border-[#2C3235] dark:bg-[#181B1F] dark:text-[#CCCCDC] dark:hover:border-[var(--velda-accent-dark)] dark:hover:text-[var(--velda-accent-dark)] shrink-0"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#FF9830] shrink-0" />
+              <span className="hidden md:inline">AI Copilot</span>
+            </button>
+
             {syncStatus?.has_unpublished_changes && (
               <button
                 type="button"
@@ -455,12 +498,29 @@ export function AppShell() {
 
         <main className="flex-1 overflow-y-auto px-5 py-5">
           <div className="mx-auto max-w-[1440px]">
-            <Outlet />
+            <Suspense
+              fallback={
+                <div className="py-20 flex items-center justify-center text-slate-500 dark:text-[#8e95a5] text-sm">
+                  {t('common.loadingConsole')}
+                </div>
+              }
+            >
+              <Outlet context={outletCtx} />
+            </Suspense>
           </div>
         </main>
       </div>
 
-      <SettingsModal />
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsModal />
+        </Suspense>
+      )}
+      {copilotOpen && (
+        <Suspense fallback={null}>
+          <CopilotDrawer open={copilotOpen} onClose={() => setCopilotOpen(false)} />
+        </Suspense>
+      )}
     </div>
   );
 }

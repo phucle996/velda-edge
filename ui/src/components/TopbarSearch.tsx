@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Activity,
+  BookOpen,
   Cable,
   CornerDownLeft,
   FileJson,
@@ -22,6 +23,7 @@ import {
   Server,
   Settings,
   ShieldCheck,
+  Sparkles,
   Sun,
   UserCog,
   X,
@@ -58,6 +60,7 @@ export function TopbarSearch() {
     const go = (to: string) => () => navigate(to);
     const all: SearchEntry[] = [
       { id: 'p-home', label: t('nav.dashboard'), group: 'pages', keywords: 'home dashboard overview status summary', path: '/', icon: LayoutDashboard, action: go('/') },
+      { id: 'p-runbook', label: t('nav.runbook'), group: 'pages', keywords: 'runbook docs documentation guide reference env playbooks troubleshooting rekey backup', path: '/runbook', icon: BookOpen, action: go('/runbook') },
       { id: 'p-listeners', label: t('nav.listeners'), group: 'pages', keywords: 'listeners ports tcp udp http grpc ingress', path: '/listeners', icon: Radio, perm: 'listeners:read', action: go('/listeners') },
       { id: 'p-upstreams', label: t('nav.upstreams'), group: 'pages', keywords: 'upstreams backends endpoints load balancer pool', path: '/upstreams', icon: Server, perm: 'upstreams:read', action: go('/upstreams') },
       { id: 'p-routes', label: t('nav.routes'), group: 'pages', keywords: 'routes path host match proxy rules', path: '/routes', icon: RouteIcon, perm: 'routes:read', action: go('/routes') },
@@ -74,6 +77,7 @@ export function TopbarSearch() {
       { id: 'p-audit', label: t('nav.audit'), group: 'pages', keywords: 'audit logs history compliance security', path: '/audit', icon: ScrollText, perm: 'audit:read', action: go('/audit') },
       { id: 'p-access', label: t('nav.access'), group: 'pages', keywords: 'users access rbac roles permissions tokens oidc', path: '/access', icon: KeyRound, anyPerm: ['users:read', 'roles:read', 'tokens:create', 'tokens:delete', 'oidc:read'], action: go('/access') },
       { id: 'p-account', label: t('nav.account'), group: 'pages', keywords: 'account profile password 2fa totp sessions avatar', path: '/account', icon: UserCog, action: go('/account') },
+      { id: 'a-copilot', label: 'Open AI Config Copilot', group: 'actions', keywords: 'ai llm chatbot copilot generate config assistant openai gemini claude ollama', icon: Sparkles, action: () => window.dispatchEvent(new Event('velda:open-copilot')) },
       { id: 'a-settings', label: t('topbar.searchActionSettings'), group: 'actions', keywords: 'settings theme language accent color font size radius sharp logout', icon: Settings, action: () => setSettingsOpen(true) },
       {
         id: 'a-theme',
