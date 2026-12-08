@@ -32,6 +32,12 @@ func NewService(store *db.Store, secretKey ...string) *Service {
 	}
 }
 
+func (s *Service) SetSecrets(box *secretbox.Box) {
+	if box != nil {
+		s.secrets = box
+	}
+}
+
 func isValidProvider(p string) bool {
 	switch p {
 	case "prometheus", "victoriametrics", "mimir", "loki", "tempo", "jaeger", "clickhouse", "elasticsearch":

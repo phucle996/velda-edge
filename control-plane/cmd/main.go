@@ -66,12 +66,15 @@ func main() {
 		log.Printf("[ControlPlane] storage=sqlite path=%q (single-node embedded mode; set VELDA_CP_DATABASE_URL=postgres://... for multi-replica HA)", store.DSN)
 	}
 
+	secrets := secretbox.NewWithFallbacks(cfg.SecretKey, cfg.SecretKeyPrev)
+
 	authRepo := auth.NewRepository(store)
 	authSvc := auth.NewService(authRepo, auth.Options{
 		CookieSecure: cfg.CookieSecure,
 		AdminToken:   adminToken,
 		SyncToken:    syncToken,
 		SecretKey:    cfg.SecretKey,
+		Secrets:      secrets,
 	})
 	defer authSvc.Close()
 	if err := authSvc.Bootstrap(ctx, cfg.BootstrapUser, cfg.BootstrapPassword); err != nil {
@@ -91,7 +94,6 @@ func main() {
 	pluginRepo := plugin.NewRepository(store)
 	routeRepo := route.NewRepository(store)
 
-	secrets := secretbox.NewWithFallbacks(cfg.SecretKey, cfg.SecretKeyPrev)
 	syncSvc := syncbranch.NewService(store, listenerRepo, upstreamRepo, tlsRepo, etpRepo, pluginRepo, routeRepo)
 	syncSvc.SetSecrets(secrets)
 	if err := syncSvc.LoadActiveCache(ctx); err != nil {
@@ -103,6 +105,7 @@ func main() {
 	configSvc.SetSecrets(secrets)
 	changeSvc := changeops.NewService(store, syncSvc, configSvc)
 	obsSvc := obs.NewService(store, cfg.SecretKey)
+	obsSvc.SetSecrets(secrets)
 
 	mw := middleware.Set{
 		Admin: authSvc.AdminMiddleware(),

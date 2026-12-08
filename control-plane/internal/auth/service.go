@@ -27,11 +27,15 @@ func NewService(repo *Repository, opts Options) *Service {
 	if opts.SessionTTL <= 0 {
 		opts.SessionTTL = DefaultSessionTTL
 	}
+	box := opts.Secrets
+	if box == nil {
+		box = newSecretBox(opts.SecretKey)
+	}
 	svc := &Service{
 		repo:    repo,
 		opts:    opts,
 		cache:   newAuthCache(),
-		secrets: newSecretBox(opts.SecretKey),
+		secrets: box,
 	}
 	if !opts.DisableLoginRateLimit {
 		svc.loginRL = NewLoginRateLimiter(10, time.Minute)

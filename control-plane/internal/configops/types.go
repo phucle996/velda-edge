@@ -144,5 +144,7 @@ type RekeyResult struct {
 	Plugins        int    `json:"plugins"`
 	Upstreams      int    `json:"upstreams"`
 	ObsConnections int    `json:"obs_connections"`
+	OIDCProviders  int    `json:"oidc_providers"`
+	UsersTOTP      int    `json:"users_totp"`
 	Note           string `json:"note"`
 }

@@ -48,7 +48,7 @@ func (h *Handler) Snapshot(c *gin.Context) {
 			appliedRev = parsed
 		}
 	}
-	h.svc.RecordNodePoll(c.GetHeader(HeaderNodeID), c.ClientIP(), appliedRev, reqHash, c.GetHeader(HeaderSyncError))
+	h.svc.RecordNodePoll(c.Request.Context(), c.GetHeader(HeaderNodeID), c.ClientIP(), appliedRev, reqHash, c.GetHeader(HeaderSyncError))
 
 	snap := h.svc.cached.Load()
 	if snap == nil {
@@ -117,7 +117,7 @@ func (h *Handler) Status(c *gin.Context) {
 			hasUnpublished = !bytes.Equal(canonicalJSON(compiledRedacted), canonicalJSON(active.DomainsJSON))
 		}
 	}
-	_, fleet := h.svc.ListNodes()
+	_, fleet := h.svc.ListNodes(c.Request.Context())
 	c.JSON(http.StatusOK, gin.H{
 		"active_release":          active,
 		"has_unpublished_changes": hasUnpublished,
@@ -127,7 +127,7 @@ func (h *Handler) Status(c *gin.Context) {
 }
 
 func (h *Handler) ListNodes(c *gin.Context) {
-	nodes, summary := h.svc.ListNodes()
+	nodes, summary := h.svc.ListNodes(c.Request.Context())
 	c.JSON(http.StatusOK, gin.H{
 		"items":   nodes,
 		"summary": summary,

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -168,6 +169,7 @@ type Options struct {
 	AdminToken            string
 	SyncToken             string
 	SecretKey             string
+	Secrets               *secretbox.Box
 	DisableLoginRateLimit bool
 }
 

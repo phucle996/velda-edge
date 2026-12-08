@@ -8,12 +8,15 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 )
 
 const (
-	HeaderNodeID    = "X-Velda-Node-Id"
-	HeaderSyncError = "X-Velda-Sync-Error"
-	staleThreshold  = 30 * time.Second
+	HeaderNodeID         = "X-Velda-Node-Id"
+	HeaderSyncError      = "X-Velda-Sync-Error"
+	staleThreshold       = 30 * time.Second
+	heartbeatFlushWindow = 5 * time.Second
 )
 
 type nodeRecord struct {
@@ -23,6 +26,7 @@ type nodeRecord struct {
 	ConfigHash      string
 	LastError       string
 	LastSeenAt      time.Time
+	LastPersistedAt time.Time
 	PollCount       uint64
 }
 
@@ -47,7 +51,7 @@ type FleetSummary struct {
 	Stale   int `json:"stale"`
 }
 
-func (s *Service) RecordNodePoll(nodeID, remoteIP string, appliedRev uint64, configHash, syncErr string) {
+func (s *Service) RecordNodePoll(ctx context.Context, nodeID, remoteIP string, appliedRev uint64, configHash, syncErr string) {
 	nodeID = strings.TrimSpace(nodeID)
 	if nodeID == "" {
 		nodeID = strings.TrimSpace(remoteIP)
@@ -68,37 +72,109 @@ func (s *Service) RecordNodePoll(nodeID, remoteIP string, appliedRev uint64, con
 	if s.nodes == nil {
 		s.nodes = make(map[string]*nodeRecord, 8)
 	}
+	dropFallback := false
 	if remoteIP != "" && nodeID != remoteIP {
-		delete(s.nodes, remoteIP)
+		if _, had := s.nodes[remoteIP]; had {
+			delete(s.nodes, remoteIP)
+			dropFallback = true
+		}
 	}
 	rec, ok := s.nodes[nodeID]
+	isNew := !ok
 	if !ok {
 		rec = &nodeRecord{NodeID: nodeID}
 		s.nodes[nodeID] = rec
 	}
+	effectiveHash := rec.ConfigHash
+	if configHash != "" {
+		effectiveHash = configHash
+	}
+	stateChanged := rec.RemoteIP != remoteIP ||
+		rec.AppliedRevision != appliedRev ||
+		rec.ConfigHash != effectiveHash ||
+		rec.LastError != syncErr
 	rec.RemoteIP = remoteIP
 	rec.AppliedRevision = appliedRev
-	if configHash != "" {
-		rec.ConfigHash = configHash
-	}
+	rec.ConfigHash = effectiveHash
 	rec.LastError = syncErr
 	rec.LastSeenAt = now
 	rec.PollCount++
+
+	shouldPersist := isNew || stateChanged || dropFallback || now.Sub(rec.LastPersistedAt) >= heartbeatFlushWindow
+	var snap nodeRecord
+	if shouldPersist {
+		rec.LastPersistedAt = now
+		snap = *rec
+	}
 	s.fleetMu.Unlock()
+
+	if !shouldPersist || s.store == nil {
+		return
+	}
+	if dropFallback {
+		_, _ = s.store.Exec(ctx, `DELETE FROM fleet_nodes WHERE node_id = ?`, remoteIP)
+	}
+	_, _ = s.store.Exec(ctx, `
+		INSERT INTO fleet_nodes (node_id, remote_ip, applied_revision, config_hash, last_error, poll_count, last_seen_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(node_id) DO UPDATE SET
+			remote_ip = excluded.remote_ip,
+			applied_revision = excluded.applied_revision,
+			config_hash = excluded.config_hash,
+			last_error = excluded.last_error,
+			poll_count = CASE
+				WHEN excluded.poll_count > fleet_nodes.poll_count THEN excluded.poll_count
+				ELSE fleet_nodes.poll_count + 1
+			END,
+			last_seen_at = excluded.last_seen_at
+	`, snap.NodeID, snap.RemoteIP, int64(snap.AppliedRevision), snap.ConfigHash, snap.LastError, int64(snap.PollCount), s.store.TimeArg(snap.LastSeenAt))
 }
 
-func (s *Service) ListNodes() ([]NodeStatus, FleetSummary) {
+func (s *Service) ListNodes(ctx context.Context) ([]NodeStatus, FleetSummary) {
 	var activeRev uint64
 	if snap := s.cached.Load(); snap != nil {
 		activeRev = snap.Revision
 	}
 	now := time.Now().UTC()
 
+	merged := make(map[string]nodeRecord, 8)
+	if s.store != nil {
+		if rows, err := s.store.Query(ctx, `
+			SELECT node_id, remote_ip, applied_revision, config_hash, last_error, poll_count, last_seen_at
+			FROM fleet_nodes
+		`); err == nil {
+			for rows.Next() {
+				var rec nodeRecord
+				var appliedRev, pollCount int64
+				if rows.Scan(&rec.NodeID, &rec.RemoteIP, &appliedRev, &rec.ConfigHash, &rec.LastError, &pollCount, db.ScanTime(&rec.LastSeenAt)) == nil {
+					if appliedRev > 0 {
+						rec.AppliedRevision = uint64(appliedRev)
+					}
+					if pollCount > 0 {
+						rec.PollCount = uint64(pollCount)
+					}
+					merged[rec.NodeID] = rec
+				}
+			}
+			_ = rows.Close()
+		}
+	}
+
 	s.fleetMu.RLock()
-	out := make([]NodeStatus, 0, len(s.nodes))
+	for id, rec := range s.nodes {
+		if prev, ok := merged[id]; !ok || rec.LastSeenAt.After(prev.LastSeenAt) {
+			merged[id] = *rec
+		}
+	}
+	s.fleetMu.RUnlock()
+
+	out := make([]NodeStatus, 0, len(merged))
 	var summary FleetSummary
-	for _, rec := range s.nodes {
+	for _, rec := range merged {
 		age := now.Sub(rec.LastSeenAt)
+		if age < 0 {
+			age = 0
+		}
 		state := "synced"
 		if age > staleThreshold {
 			state = "stale"
@@ -126,7 +202,6 @@ func (s *Service) ListNodes() ([]NodeStatus, FleetSummary) {
 			PollCount:       rec.PollCount,
 		})
 	}
-	s.fleetMu.RUnlock()
 
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].NodeID < out[j].NodeID
@@ -154,7 +229,7 @@ func (s *Service) RenderMetrics(ctx context.Context) string {
 	fmt.Fprintf(&sb, "velda_cp_sync_polls_total{result=\"not_modified\"} %d\n", s.syncPollsNotModified.Load())
 	fmt.Fprintf(&sb, "velda_cp_sync_polls_total{result=\"error\"} %d\n", s.syncPollsError.Load())
 
-	_, fleet := s.ListNodes()
+	_, fleet := s.ListNodes(ctx)
 	sb.WriteString("# HELP velda_cp_fleet_nodes Connected Data Plane nodes by sync state.\n")
 	sb.WriteString("# TYPE velda_cp_fleet_nodes gauge\n")
 	fmt.Fprintf(&sb, "velda_cp_fleet_nodes{state=\"synced\"} %d\n", fleet.Synced)
