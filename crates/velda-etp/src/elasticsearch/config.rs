@@ -75,7 +75,6 @@ impl ElasticsearchEtpConfig {
             .or_else(|| {
                 let user = obj
                     .get("username")
-                    .or_else(|| obj.get("user"))
                     .and_then(|v| v.as_str())
                     .map(str::trim)
                     .filter(|s| !s.is_empty())?;
@@ -85,7 +84,6 @@ impl ElasticsearchEtpConfig {
 
         let bearer_token = obj
             .get("bearer_token")
-            .or_else(|| obj.get("token"))
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -142,11 +140,10 @@ mod tests {
         let cfg2 = ElasticsearchEtpConfig::from_entry(&entry_with_settings(serde_json::json!({
             "host": "127.0.0.1",
             "port": 9200,
-            "token": "tok-alias",
             "basic_auth": "dXNlcjpwYXNz"
         })))
         .unwrap();
-        assert_eq!(cfg2.bearer_token.as_deref(), Some("tok-alias"));
+        assert_eq!(cfg2.bearer_token, None);
         assert_eq!(cfg2.basic_auth.as_deref(), Some("dXNlcjpwYXNz"));
     }
 }

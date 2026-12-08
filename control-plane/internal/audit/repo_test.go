@@ -88,38 +88,3 @@ func TestAsyncFlushAndPrune(t *testing.T) {
 		t.Fatalf("expected only fresh entry, got total=%d items=%+v", total, items)
 	}
 }
-
-func TestMigrateLegacy(t *testing.T) {
-	ctx := context.Background()
-	store, repo := openTestRepo(t, Options{RetentionDays: 30, BatchSize: 2})
-
-	if _, err := store.Exec(ctx, `
-		INSERT INTO audit_logs (request_id, actor_id, actor_name, method, path, status_code, remote_ip, duration_ms, detail)
-		VALUES ('leg1', 'u1', 'admin', 'POST', '/api/v1/listeners', 201, '127.0.0.1', 5, ''),
-		       ('leg2', 'u1', 'admin', 'DELETE', '/api/v1/routes/r1', 204, '127.0.0.1', 3, ''),
-		       ('leg3', 'u2', 'ops', 'PUT', '/api/v1/upstreams/up1', 200, '127.0.0.1', 8, '')
-	`); err != nil {
-		t.Fatalf("seed legacy audit_logs: %v", err)
-	}
-
-	n, err := repo.MigrateLegacy(ctx)
-	if err != nil {
-		t.Fatalf("MigrateLegacy: %v", err)
-	}
-	if n != 3 {
-		t.Fatalf("expected 3 migrated rows, got %d", n)
-	}
-
-	n2, err := repo.MigrateLegacy(ctx)
-	if err != nil || n2 != 0 {
-		t.Fatalf("second MigrateLegacy expected (0, nil), got (%d, %v)", n2, err)
-	}
-
-	items, total, err := repo.List(ctx, ListQuery{Limit: 10})
-	if err != nil {
-		t.Fatalf("List after migrate: %v", err)
-	}
-	if total != 3 || len(items) != 3 {
-		t.Fatalf("expected 3 entries after migrate, got total=%d len=%d", total, len(items))
-	}
-}

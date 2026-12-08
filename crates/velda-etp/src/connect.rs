@@ -22,7 +22,6 @@ pub enum EtpTransportSecurity {
     Plain,
     Tls,
     Mtls,
-    #[serde(alias = "starttls")]
     StartTls,
 }
 
@@ -47,11 +46,11 @@ impl std::fmt::Display for EtpTransportSecurity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum EtpTlsVersion {
     #[default]
-    #[serde(rename = "auto", alias = "all")]
+    #[serde(rename = "auto")]
     Auto,
-    #[serde(rename = "1.2", alias = "tls1.2", alias = "tls12")]
+    #[serde(rename = "1.2")]
     Tls12,
-    #[serde(rename = "1.3", alias = "tls1.3", alias = "tls13")]
+    #[serde(rename = "1.3")]
     Tls13,
 }
 

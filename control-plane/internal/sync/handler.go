@@ -42,13 +42,6 @@ func (h *Handler) Snapshot(c *gin.Context) {
 	if reqHash == "" {
 		reqHash = parseIfNoneMatch(c.GetHeader("If-None-Match"))
 	}
-	var appliedRev uint64
-	if rawRev := strings.TrimSpace(c.GetHeader(HeaderRevision)); rawRev != "" {
-		if parsed, err := strconv.ParseUint(rawRev, 10, 64); err == nil {
-			appliedRev = parsed
-		}
-	}
-	h.svc.RecordNodePoll(c.Request.Context(), c.GetHeader(HeaderNodeID), c.ClientIP(), appliedRev, reqHash, c.GetHeader(HeaderSyncError))
 
 	snap := h.svc.cached.Load()
 	if snap == nil {
@@ -117,20 +110,10 @@ func (h *Handler) Status(c *gin.Context) {
 			hasUnpublished = !bytes.Equal(canonicalJSON(compiledRedacted), canonicalJSON(active.DomainsJSON))
 		}
 	}
-	_, fleet := h.svc.ListNodes(c.Request.Context())
 	c.JSON(http.StatusOK, gin.H{
 		"active_release":          active,
 		"has_unpublished_changes": hasUnpublished,
 		"draft_validation_error":  validationErr,
-		"fleet":                   fleet,
-	})
-}
-
-func (h *Handler) ListNodes(c *gin.Context) {
-	nodes, summary := h.svc.ListNodes(c.Request.Context())
-	c.JSON(http.StatusOK, gin.H{
-		"items":   nodes,
-		"summary": summary,
 	})
 }
 

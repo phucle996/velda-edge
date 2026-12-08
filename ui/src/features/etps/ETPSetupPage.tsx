@@ -72,10 +72,7 @@ const SECURITY_OPTIONS: Record<EtpSecurityMode, string> = {
 };
 
 function normalizeTlsVersion(raw: unknown): EtpTlsVersion {
-  if (typeof raw !== 'string') return 'auto';
-  const v = raw.trim().toLowerCase();
-  if (v === '1.2' || v === 'tls1.2' || v === 'tls12') return '1.2';
-  if (v === '1.3' || v === 'tls1.3' || v === 'tls13') return '1.3';
+  if (raw === '1.2' || raw === '1.3' || raw === 'auto') return raw;
   return 'auto';
 }
 
@@ -109,18 +106,6 @@ function hydrateSettingsForKind(kind: string, raw?: Record<string, unknown>): Re
       next._iam_mode = 'token_endpoint';
     } else {
       next._iam_mode = 'service_account';
-    }
-  } else if (kind === 's3') {
-    if (typeof next.force_path_style === 'boolean') {
-      next.addressing_style = next.force_path_style ? 'path' : 'virtual_hosted';
-      delete next.force_path_style;
-    } else if (next.addressing_style === 'virtual_host') {
-      next.addressing_style = 'virtual_hosted';
-    }
-  } else if (kind === 'upstash') {
-    if (!next.token && typeof next.bearer_token === 'string' && next.bearer_token.trim()) {
-      next.token = next.bearer_token;
-      delete next.bearer_token;
     }
   }
   return next;

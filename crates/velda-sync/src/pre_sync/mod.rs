@@ -58,12 +58,6 @@ impl PreSyncStage {
         &self.staging_dir
     }
 
-    pub fn set_last_error(&self, err: Option<&str>) {
-        if let Provider::ControlPlane(cp) = &self.provider {
-            cp.set_last_error(err);
-        }
-    }
-
     pub async fn acquire_candidate(
         &self,
         current_revision: u64,

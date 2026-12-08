@@ -71,11 +71,6 @@ func (r *Repository) Start(ctx context.Context) {
 	if !r.started.CompareAndSwap(false, true) {
 		return
 	}
-	if migrated, err := r.MigrateLegacy(ctx); err != nil {
-		log.Printf("[Audit] legacy migration failed: %v", err)
-	} else if migrated > 0 {
-		log.Printf("[Audit] migrated %d legacy audit_logs rows into compressed audit_log_batches", migrated)
-	}
 	if pruned, err := r.PruneExpired(ctx); err != nil {
 		log.Printf("[Audit] initial retention prune failed: %v", err)
 	} else if pruned > 0 {
@@ -463,63 +458,4 @@ func (r *Repository) PruneExpired(ctx context.Context) (int64, error) {
 		}
 	}
 	return totalDeleted, nil
-}
-
-func (r *Repository) MigrateLegacy(ctx context.Context) (int, error) {
-	var exists bool
-	var checkQuery string
-	if r.store.IsPostgres() {
-		checkQuery = `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'audit_logs')`
-	} else {
-		checkQuery = `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'audit_logs')`
-	}
-	if err := r.store.QueryRow(ctx, checkQuery).Scan(&exists); err != nil || !exists {
-		return 0, err
-	}
-
-	rows, err := r.store.Query(ctx, `
-		SELECT request_id, actor_id, actor_name, method, path, status_code, remote_ip, duration_ms, detail, created_at
-		FROM audit_logs
-		ORDER BY created_at ASC, id ASC
-	`)
-	if err != nil {
-		return 0, err
-	}
-	var legacy []Entry
-	for rows.Next() {
-		var e Entry
-		if err := rows.Scan(&e.RequestID, &e.ActorID, &e.ActorName, &e.Method, &e.Path, &e.StatusCode, &e.RemoteIP, &e.DurationMs, &e.Detail, db.ScanTime(&e.CreatedAt)); err != nil {
-			_ = rows.Close()
-			return 0, err
-		}
-		legacy = append(legacy, e)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return 0, err
-	}
-	_ = rows.Close()
-
-	tx, err := r.store.Begin(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	for start := 0; start < len(legacy); start += r.opts.BatchSize {
-		end := start + r.opts.BatchSize
-		if end > len(legacy) {
-			end = len(legacy)
-		}
-		if err := r.writeEncodedBatch(ctx, tx, legacy[start:end]); err != nil {
-			return 0, err
-		}
-	}
-	if _, err := tx.Exec(ctx, `DROP TABLE audit_logs`); err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return len(legacy), nil
 }

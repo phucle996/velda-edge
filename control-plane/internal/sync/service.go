@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"log"
 	"strings"
-	gosync "sync"
 	"sync/atomic"
 	"time"
 
@@ -64,8 +63,6 @@ type Service struct {
 	routes               *route.Repository
 	secrets              *secretbox.Box
 	cached               atomic.Pointer[cachedSnapshot]
-	fleetMu              gosync.RWMutex
-	nodes                map[string]*nodeRecord
 	syncPollsOK          atomic.Uint64
 	syncPollsNotModified atomic.Uint64
 	syncPollsError       atomic.Uint64

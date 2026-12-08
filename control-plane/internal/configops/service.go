@@ -73,10 +73,10 @@ var validExportSections = map[string]bool{
 	"obs_connections": true,
 }
 
-func ParseExportInclude(raw string, includeReleases bool) (map[string]bool, error) {
+func ParseExportInclude(raw string) (map[string]bool, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		out := map[string]bool{
+		return map[string]bool{
 			"active_release": true,
 			"listeners":      true,
 			"upstreams":      true,
@@ -84,11 +84,7 @@ func ParseExportInclude(raw string, includeReleases bool) (map[string]bool, erro
 			"etp":            true,
 			"plugins":        true,
 			"routes":         true,
-		}
-		if includeReleases {
-			out["releases"] = true
-		}
-		return out, nil
+		}, nil
 	}
 
 	out := map[string]bool{}
@@ -110,7 +106,7 @@ func ParseExportInclude(raw string, includeReleases bool) (map[string]bool, erro
 
 func (s *Service) Export(ctx context.Context, include map[string]bool) (*ExportBundle, error) {
 	if len(include) == 0 {
-		include, _ = ParseExportInclude("", false)
+		include, _ = ParseExportInclude("")
 	}
 	bundle := &ExportBundle{
 		SchemaVersion: 1,

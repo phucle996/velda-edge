@@ -100,7 +100,7 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 		}
 		if ver, ok := tlsObj["tls_version"].(string); ok && strings.TrimSpace(ver) != "" {
 			switch strings.ToLower(strings.TrimSpace(ver)) {
-			case "auto", "all", "1.2", "tls1.2", "tls12", "1.3", "tls1.3", "tls13":
+			case "auto", "1.2", "1.3":
 			default:
 				return errx.Validation("invalid_tls", fmt.Sprintf("invalid tls_version %q (expected 'auto', '1.2', or '1.3')", ver))
 			}
@@ -142,11 +142,11 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 			}
 		}
 	case "statsd":
-		if d, ok := settingsObj["dialect"].(string); ok && strings.TrimSpace(d) != "" {
-			switch strings.ToLower(strings.TrimSpace(d)) {
-			case "standard", "statsd", "dogstatsd", "dog_statsd", "datadog":
+		if f, ok := settingsObj["flavor"].(string); ok && strings.TrimSpace(f) != "" {
+			switch strings.ToLower(strings.TrimSpace(f)) {
+			case "standard", "dogstatsd":
 			default:
-				return errx.Validation("invalid_settings", fmt.Sprintf("statsd dialect must be 'standard' or 'dogstatsd', got %q", d))
+				return errx.Validation("invalid_settings", fmt.Sprintf("statsd flavor must be 'standard' or 'dogstatsd', got %q", f))
 			}
 		}
 	case "aws_elasticache":

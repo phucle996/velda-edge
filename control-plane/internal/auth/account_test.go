@@ -19,6 +19,7 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/auth"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 )
 
 func setupAccountTest(t *testing.T) *gin.Engine {
@@ -36,7 +37,7 @@ func setupAccountTest(t *testing.T) *gin.Engine {
 	authSvc := auth.NewService(authRepo, auth.Options{
 		SessionTTL:            time.Hour,
 		AdminToken:            "static-admin",
-		SecretKey:             "test-secret-key-32-bytes-minimum",
+		Secrets:               secretbox.New("test-secret-key-32-bytes-minimum"),
 		DisableLoginRateLimit: true,
 	})
 	if err := authSvc.Bootstrap(ctx, "admin", "admin-pass-123"); err != nil {

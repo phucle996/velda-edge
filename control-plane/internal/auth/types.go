@@ -168,7 +168,6 @@ type Options struct {
 	CookieSecure          bool
 	AdminToken            string
 	SyncToken             string
-	SecretKey             string
 	Secrets               *secretbox.Box
 	DisableLoginRateLimit bool
 }

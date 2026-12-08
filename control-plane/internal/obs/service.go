@@ -21,20 +21,13 @@ type Service struct {
 	secrets *secretbox.Box
 }
 
-func NewService(store *db.Store, secretKey ...string) *Service {
-	key := ""
-	if len(secretKey) > 0 {
-		key = secretKey[0]
+func NewService(store *db.Store, secrets *secretbox.Box) *Service {
+	if secrets == nil {
+		secrets = secretbox.New("")
 	}
 	return &Service{
 		repo:    NewRepository(store),
-		secrets: secretbox.New(key),
-	}
-}
-
-func (s *Service) SetSecrets(box *secretbox.Box) {
-	if box != nil {
-		s.secrets = box
+		secrets: secrets,
 	}
 }
 

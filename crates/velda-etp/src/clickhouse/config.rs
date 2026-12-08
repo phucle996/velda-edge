@@ -54,8 +54,7 @@ impl ClickHouseEtpConfig {
             .to_string();
 
         let user = obj
-            .get("user")
-            .or_else(|| obj.get("username"))
+            .get("username")
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -63,7 +62,6 @@ impl ClickHouseEtpConfig {
 
         let password = obj
             .get("password")
-            .or_else(|| obj.get("key"))
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);

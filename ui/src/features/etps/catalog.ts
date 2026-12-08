@@ -423,18 +423,18 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
     tags: ['UDP', 'DogStatsD', 'StatsD'],
     defaultSecurity: 'plain',
     allowedSecurity: ['plain'],
-    defaultSettings: { host: '127.0.0.1', port: 8125, dialect: 'dogstatsd', prefix: 'velda' },
+    defaultSettings: { host: '127.0.0.1', port: 8125, flavor: 'dogstatsd', prefix: 'velda' },
     fields: [
       { key: 'host', label: 'StatsD Agent Host', type: 'text', section: 'endpoint', required: true, placeholder: '127.0.0.1' },
       { key: 'port', label: 'UDP Port', type: 'number', section: 'endpoint', placeholder: '8125' },
       {
-        key: 'dialect',
-        label: 'Metrics Dialect',
+        key: 'flavor',
+        label: 'StatsD Flavor',
         type: 'select',
         section: 'options',
         options: [
           { value: 'dogstatsd', label: 'dogstatsd — Datadog tagged syntax (#tag:val)' },
-          { value: 'statsd', label: 'statsd — Classic Etsy StatsD' },
+          { value: 'standard', label: 'standard — Classic Etsy StatsD' },
         ],
       },
       { key: 'prefix', label: 'Metric Prefix', type: 'text', section: 'options', placeholder: 'velda' },

@@ -50,8 +50,6 @@ impl UpstashEtpConfig {
 
         let token = obj
             .get("token")
-            .or_else(|| obj.get("bearer_token"))
-            .or_else(|| obj.get("password"))
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())

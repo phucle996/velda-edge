@@ -13,6 +13,7 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 )
 
 type Service struct {
@@ -20,7 +21,7 @@ type Service struct {
 	opts    Options
 	cache   *authCache
 	loginRL *LoginRateLimiter
-	secrets *secretBox
+	secrets *secretbox.Box
 }
 
 func NewService(repo *Repository, opts Options) *Service {
@@ -29,7 +30,7 @@ func NewService(repo *Repository, opts Options) *Service {
 	}
 	box := opts.Secrets
 	if box == nil {
-		box = newSecretBox(opts.SecretKey)
+		box = secretbox.New("")
 	}
 	svc := &Service{
 		repo:    repo,

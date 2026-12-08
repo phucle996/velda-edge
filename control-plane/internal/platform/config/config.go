@@ -32,11 +32,7 @@ type Config struct {
 func Load() Config {
 	adminAddr := envOr("VELDA_CP_ADMIN_ADDR", ":8080")
 	syncAddr := envOr("VELDA_CP_SYNC_ADDR", ":8443")
-	// Empty DatabaseURL defaults to embedded SQLite; set postgres://... to use external PostgreSQL.
 	dbURL := strings.TrimSpace(os.Getenv("VELDA_CP_DATABASE_URL"))
-	if dbURL == "" {
-		dbURL = strings.TrimSpace(os.Getenv("DATABASE_URL"))
-	}
 	sqlitePath := envOr("VELDA_CP_SQLITE_PATH", "./data/velda-cp.db")
 	ginMode := envOr("GIN_MODE", "release")
 

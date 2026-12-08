@@ -73,7 +73,6 @@ func main() {
 		CookieSecure: cfg.CookieSecure,
 		AdminToken:   adminToken,
 		SyncToken:    syncToken,
-		SecretKey:    cfg.SecretKey,
 		Secrets:      secrets,
 	})
 	defer authSvc.Close()
@@ -104,8 +103,7 @@ func main() {
 	configSvc := configops.NewService(store, syncSvc, listenerRepo, upstreamRepo, tlsRepo, etpRepo, pluginRepo, routeRepo)
 	configSvc.SetSecrets(secrets)
 	changeSvc := changeops.NewService(store, syncSvc, configSvc)
-	obsSvc := obs.NewService(store, cfg.SecretKey)
-	obsSvc.SetSecrets(secrets)
+	obsSvc := obs.NewService(store, secrets)
 
 	mw := middleware.Set{
 		Admin: authSvc.AdminMiddleware(),

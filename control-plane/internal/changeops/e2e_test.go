@@ -64,7 +64,7 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	cfgSvc := configops.NewService(store, syncSvc, lsnRepo, upsRepo, tlsRepo, etpRepo, plgRepo, rtRepo)
 	cfgSvc.SetSecrets(secrets)
 	chgSvc := changeops.NewService(store, syncSvc, cfgSvc)
-	obsSvc := obs.NewService(store)
+	obsSvc := obs.NewService(store, secrets)
 
 	mw := middleware.Set{
 		Admin: authSvc.AdminMiddleware(),
@@ -312,7 +312,7 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	}
 
 	// 6. Export, Obs connection, and Audit trail work on SQLite.
-	if w := doAdmin(http.MethodGet, "/api/v1/config/export?include_releases=true", nil); w.Code != http.StatusOK {
+	if w := doAdmin(http.MethodGet, "/api/v1/config/export?include=listeners,upstreams,tls,etp,plugins,routes,active_release,releases", nil); w.Code != http.StatusOK {
 		t.Fatalf("config export: %d %s", w.Code, w.Body.String())
 	}
 	if w := doAdmin(http.MethodPost, "/api/v1/obs/connections", map[string]any{
