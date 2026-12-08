@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Columns2, Rows3 } from 'lucide-react';
+import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Columns2, Rows3 } from 'lucide-react';
 import type { DiffItem } from '../../api/types';
 import { Badge, cn } from '../../components/ui';
 
@@ -101,38 +101,61 @@ function toSplitRows(lines: DiffLine[]): SplitRow[] {
   return rows;
 }
 
-function DiffItemCard({ item, mode }: { item: DiffItem; mode: DiffViewMode }) {
+function DiffItemCard({
+  item,
+  mode,
+  collapsed,
+  onToggle,
+}: {
+  item: DiffItem;
+  mode: DiffViewMode;
+  collapsed: boolean;
+  onToggle: () => void;
+}) {
   const lines = useMemo(() => {
     const beforeStr = item.before !== undefined ? JSON.stringify(item.before, null, 2) : '';
     const afterStr = item.after !== undefined ? JSON.stringify(item.after, null, 2) : '';
     return computeLineDiff(beforeStr, afterStr);
   }, [item]);
 
-  const splitRows = useMemo(() => (mode === 'split' ? toSplitRows(lines) : []), [lines, mode]);
+  const splitRows = useMemo(() => (mode === 'split' && !collapsed ? toSplitRows(lines) : []), [lines, mode, collapsed]);
   const addedCount = useMemo(() => lines.filter((l) => l.kind === 'add').length, [lines]);
   const deletedCount = useMemo(() => lines.filter((l) => l.kind === 'del').length, [lines]);
 
   return (
     <div className="overflow-hidden rounded border border-[#DCE1E7] bg-white dark:border-[#2C3235] dark:bg-[#141619]">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#DCE1E7] bg-[#F4F5F5] px-3 py-1.5 text-xs dark:border-[#2C3235] dark:bg-[#181B1F]">
-        <div className="flex items-center gap-2">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={!collapsed}
+        className={cn(
+          'flex w-full flex-wrap items-center justify-between gap-2 bg-[#F4F5F5] px-3 py-1.5 text-left text-xs transition-colors hover:bg-[#EAECEF] dark:bg-[#181B1F] dark:hover:bg-[#1E2228] cursor-pointer',
+          !collapsed && 'border-b border-[#DCE1E7] dark:border-[#2C3235]',
+        )}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          {collapsed ? (
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-[#8E95A5]" />
+          ) : (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-[#8E95A5]" />
+          )}
           <Badge
             tone={item.action === 'added' ? 'emerald' : item.action === 'modified' ? 'amber' : 'rose'}
-            className="uppercase text-[10px]"
+            className="uppercase text-[10px] shrink-0"
           >
             {item.action}
           </Badge>
-          <span className="mono font-semibold text-[#24292E] dark:text-[#F0F2F5]">
+          <span className="mono font-semibold text-[#24292E] dark:text-[#F0F2F5] truncate">
             {item.resource}/{item.id}
           </span>
         </div>
-        <div className="flex items-center gap-2 mono text-[11px]">
+        <div className="flex items-center gap-2 mono text-[11px] shrink-0">
           {addedCount > 0 && <span className="text-emerald-700 dark:text-[#73BF69]">+{addedCount}</span>}
           {deletedCount > 0 && <span className="text-rose-700 dark:text-[#FF7383]">-{deletedCount}</span>}
         </div>
-      </div>
+      </button>
 
-      {mode === 'unified' ? (
+      {!collapsed && (mode === 'unified' ? (
         <div className="overflow-x-auto mono text-[11px] leading-[1.55]">
           <table className="w-full border-collapse">
             <tbody>
@@ -230,7 +253,7 @@ function DiffItemCard({ item, mode }: { item: DiffItem; mode: DiffViewMode }) {
             </tbody>
           </table>
         </div>
-      )}
+      ))}
     </div>
   );
 }
@@ -247,8 +270,29 @@ export function SpecDiffView({
   onModeChange?: (mode: DiffViewMode) => void;
 }) {
   const [internalMode, setInternalMode] = useState<DiffViewMode>('unified');
+  const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>({});
   const mode = controlledMode ?? internalMode;
   const setMode = onModeChange ?? setInternalMode;
+
+  const itemKeys = useMemo(
+    () => diff.items.map((d, i) => `${d.resource}-${d.id}-${i}`),
+    [diff.items],
+  );
+  const allCollapsed = itemKeys.length > 0 && itemKeys.every((k) => collapsedMap[k]);
+
+  const toggleItem = (key: string) => {
+    setCollapsedMap((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const toggleAll = () => {
+    if (allCollapsed) {
+      setCollapsedMap({});
+      return;
+    }
+    const next: Record<string, boolean> = {};
+    for (const k of itemKeys) next[k] = true;
+    setCollapsedMap(next);
+  };
 
   return (
     <div className="space-y-3">
@@ -265,31 +309,51 @@ export function SpecDiffView({
           </Badge>
         </div>
 
-        <div className="inline-flex items-center rounded border border-[#DCE1E7] bg-white p-0.5 dark:border-[#2C3235] dark:bg-[#111217]">
-          <button
-            type="button"
-            onClick={() => setMode('unified')}
-            className={cn(
-              'inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer',
-              mode === 'unified'
-                ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white'
-                : 'text-slate-600 hover:text-slate-900 dark:text-[#8E95A5] dark:hover:text-[#F0F2F5]',
-            )}
-          >
-            <Rows3 className="h-3 w-3" /> Unified
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('split')}
-            className={cn(
-              'inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer',
-              mode === 'split'
-                ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white'
-                : 'text-slate-600 hover:text-slate-900 dark:text-[#8E95A5] dark:hover:text-[#F0F2F5]',
-            )}
-          >
-            <Columns2 className="h-3 w-3" /> Split
-          </button>
+        <div className="flex items-center gap-2">
+          {diff.items.length > 0 && (
+            <button
+              type="button"
+              onClick={toggleAll}
+              className="inline-flex items-center gap-1 rounded border border-[#DCE1E7] bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-[#2C3235] dark:bg-[#111217] dark:text-[#8E95A5] dark:hover:bg-[#181B1F] dark:hover:text-[#F0F2F5] cursor-pointer"
+            >
+              {allCollapsed ? (
+                <>
+                  <ChevronsUpDown className="h-3 w-3" /> Expand all
+                </>
+              ) : (
+                <>
+                  <ChevronsDownUp className="h-3 w-3" /> Collapse all
+                </>
+              )}
+            </button>
+          )}
+
+          <div className="inline-flex items-center rounded border border-[#DCE1E7] bg-white p-0.5 dark:border-[#2C3235] dark:bg-[#111217]">
+            <button
+              type="button"
+              onClick={() => setMode('unified')}
+              className={cn(
+                'inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer',
+                mode === 'unified'
+                  ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-[#8E95A5] dark:hover:text-[#F0F2F5]',
+              )}
+            >
+              <Rows3 className="h-3 w-3" /> Unified
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('split')}
+              className={cn(
+                'inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer',
+                mode === 'split'
+                  ? 'bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] text-white'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-[#8E95A5] dark:hover:text-[#F0F2F5]',
+              )}
+            >
+              <Columns2 className="h-3 w-3" /> Split
+            </button>
+          </div>
         </div>
       </div>
 
@@ -299,9 +363,18 @@ export function SpecDiffView({
         </div>
       ) : (
         <div className="space-y-3">
-          {diff.items.map((d, i) => (
-            <DiffItemCard key={`${d.resource}-${d.id}-${i}`} item={d} mode={mode} />
-          ))}
+          {diff.items.map((d, i) => {
+            const key = itemKeys[i];
+            return (
+              <DiffItemCard
+                key={key}
+                item={d}
+                mode={mode}
+                collapsed={!!collapsedMap[key]}
+                onToggle={() => toggleItem(key)}
+              />
+            );
+          })}
         </div>
       )}
     </div>

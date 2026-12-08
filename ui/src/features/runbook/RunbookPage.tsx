@@ -4,7 +4,6 @@ import { toast } from 'sonner';
 import {
   Activity,
   AlertTriangle,
-  ArrowRight,
   Check,
   CheckSquare,
   ChevronDown,
@@ -16,6 +15,8 @@ import {
   ShieldCheck,
   Square,
 } from 'lucide-react';
+import compilePublishGraphImg from '../../assets/runbook/compile-publish-graph.webp';
+import requestPipelineImg from '../../assets/runbook/request-pipeline.webp';
 import { apiRequest, copyToClipboard } from '../../api/client';
 import type { ListResponse, PluginCatalogEntry } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
@@ -276,38 +277,32 @@ export function RunbookPage() {
                 <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-[#8E95A5]">
                   Flat Request Pipeline Execution Order
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] mono">
-                  {[
-                    { label: 'Ingress Decode', tone: 'neutral' as const },
-                    { label: 'pre_route', tone: 'blue' as const },
-                    { label: 'Router Match', tone: 'neutral' as const },
-                    { label: 'pre_upstream', tone: 'amber' as const },
-                    { label: 'Upstream Pool & Forward', tone: 'neutral' as const },
-                    { label: 'post_response', tone: 'green' as const },
-                    { label: 'Encode Response', tone: 'neutral' as const },
-                  ].map((step, i) => (
-                    <span key={step.label} className="inline-flex items-center gap-1.5">
-                      {i > 0 && <ArrowRight className="w-3 h-3 text-slate-400" />}
-                      <Badge tone={step.tone}>{step.label}</Badge>
-                    </span>
-                  ))}
-                </div>
+                <figure className="overflow-hidden rounded-lg border border-[#DCE1E7] dark:border-[#2C3235] bg-[#F8FAFC]">
+                  <img
+                    src={requestPipelineImg}
+                    alt="Flat Request Pipeline — Zero-IO Hot Path: Ingress Decode, pre_route, Router Match, pre_upstream, Upstream Pool, post_response, Encode Response, and Shadow Worker background lane"
+                    className="w-full h-auto block"
+                    loading="lazy"
+                  />
+                </figure>
                 <p className="text-[12px] text-slate-600 dark:text-[#8E95A5] leading-relaxed">
                   <strong>Why each stage exists:</strong> <code>pre_route</code> blocks malicious or malformed requests (IP allow/deny, WAF, URI limits, HTTPS redirect) before routing overhead; <code>pre_upstream</code> runs authentication, rate limiting, header/URL transforms, canary splits, and cache lookup; <code>post_response</code> hardens headers, compresses payloads, and stores cache entries; <code>background</code> exporters run asynchronously on shadow workers.
                 </p>
               </div>
 
-              <CodeBlock
-                title="6-Domain Compile & Publish Dependency Graph"
-                code={`[TLS Profiles] ──► [Listeners] ──┐
-                                 ├──► [Routes] ──► PR Approve & Merge
-[ETP Transports] ─► [Plugins] ───┤                        │
-                   [Upstreams] ──┘                        ▼
-                                          Stateless Snapshot (zstd + SHA-256)
-                                                          │
-                                                          ▼
-                                 velda-sync validate ─► LKG ─► IPC ─► velda-edge`}
-              />
+              <div className="space-y-2">
+                <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-[#8E95A5]">
+                  6-Domain Compile &amp; Publish Dependency Graph
+                </div>
+                <figure className="overflow-hidden rounded-lg border border-[#DCE1E7] dark:border-[#2C3235] bg-[#F8FAFC]">
+                  <img
+                    src={compilePublishGraphImg}
+                    alt="6-Domain Compile & Publish Pipeline: TLS Profiles, ETP Transports, Listeners, Plugins, Upstreams, Routes -> PR Approve & Merge -> Stateless Snapshot -> velda-sync -> LKG Artifact -> IPC Reload -> velda-edge"
+                    className="w-full h-auto block"
+                    loading="lazy"
+                  />
+                </figure>
+              </div>
             </div>
           </Panel>
 
@@ -323,7 +318,7 @@ export function RunbookPage() {
                   { step: 'Step 3', title: 'TLS & ETPs', desc: 'Upload HTTPS/mTLS certs and external connectors (Redis, Loki, OTLP, IdP).', to: '/tls' },
                   { step: 'Step 4', title: 'Plugins', desc: 'Configure phased guards (WAF, rate limit, JWT) and global background exporters.', to: '/plugins' },
                   { step: 'Step 5', title: 'Routes', desc: 'Bind listener → upstream with host/path matchers, timeouts, and plugin chains.', to: '/routes' },
-                  { step: 'Step 6', title: 'PR & Publish', desc: 'Inspect Working Draft diff, open PR, approve, and merge to release atomically.', to: '/changes?tab=draft' },
+                  { step: 'Step 6', title: 'PR & Publish', desc: 'Review aggregated commit diff & compiler checks, open PR, approve, and merge atomically.', to: '/changes/prs/new' },
                 ].map((item) => (
                   <div
                     key={item.step}
