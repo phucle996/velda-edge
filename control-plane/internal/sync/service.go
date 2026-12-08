@@ -275,14 +275,22 @@ func (s *Service) ValidateDryRun(ctx context.Context) (*CompiledBundle, error) {
 }
 
 func (s *Service) PublishWorkingDraft(ctx context.Context, summary string, sourcePRID *string, createdBy string) (*Release, error) {
+	return s.PublishWorkingDraftAtBase(ctx, nil, summary, sourcePRID, createdBy)
+}
+
+func (s *Service) PublishWorkingDraftAtBase(ctx context.Context, expectedBaseRev *uint64, summary string, sourcePRID *string, createdBy string) (*Release, error) {
 	draft, err := s.ReadWorkingDraft(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return s.PublishDraft(ctx, draft, summary, sourcePRID, createdBy)
+	return s.PublishDraftAtBase(ctx, draft, expectedBaseRev, summary, sourcePRID, createdBy)
 }
 
 func (s *Service) PublishDraft(ctx context.Context, draft WorkingDraft, summary string, sourcePRID *string, createdBy string) (*Release, error) {
+	return s.PublishDraftAtBase(ctx, draft, nil, summary, sourcePRID, createdBy)
+}
+
+func (s *Service) PublishDraftAtBase(ctx context.Context, draft WorkingDraft, expectedBaseRev *uint64, summary string, sourcePRID *string, createdBy string) (*Release, error) {
 	var rel Release
 	var compiled *CompiledBundle
 
@@ -296,6 +304,13 @@ func (s *Service) PublishDraft(ctx context.Context, draft WorkingDraft, summary 
 		var maxRev uint64
 		if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(revision), 0) FROM releases`).Scan(&maxRev); err != nil {
 			return errx.Internal("read max release revision", err)
+		}
+		if expectedBaseRev != nil && maxRev > *expectedBaseRev {
+			return errx.Conflict(
+				"stale_pr_base",
+				fmt.Sprintf("change request base revision (%d) is behind live revision (%d); rebase and re-approve before merging", *expectedBaseRev, maxRev),
+				nil,
+			)
 		}
 		nextRev := maxRev + 1
 

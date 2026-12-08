@@ -730,7 +730,7 @@ func (s *Service) RebasePR(ctx context.Context, id string) (*ChangeRequestDetail
 	}
 
 	now := s.store.NowArg()
-	_, err = s.store.Exec(ctx, `
+	res, err := s.store.Exec(ctx, `
 		UPDATE change_requests
 		SET status = 'open',
 		    base_revision = ?,
@@ -743,10 +743,13 @@ func (s *Service) RebasePR(ctx context.Context, id string) (*ChangeRequestDetail
 		    review_comment = '',
 		    reviewed_at = NULL,
 		    updated_at = ?
-		WHERE id = ?
-	`, baseRev, string(payloadBytes), payloadHash, string(diffBytes), summary, now, id)
+		WHERE id = ? AND status = ? AND base_revision = ?
+	`, baseRev, string(payloadBytes), payloadHash, string(diffBytes), summary, now, id, pr.Status, pr.BaseRevision)
 	if err != nil {
 		return nil, errx.Internal("rebase change request", err)
+	}
+	if affected, _ := res.RowsAffected(); affected == 0 {
+		return nil, errx.Conflict("pr_state_changed", "change request was updated concurrently by another user; refresh and try again", nil)
 	}
 	return s.GetPRDetail(ctx, id)
 }
@@ -813,14 +816,17 @@ func (s *Service) ReviewPR(ctx context.Context, id string, actor user.Actor, app
 		nextStatus = "approved"
 	}
 	now := s.store.NowArg()
-	_, err = s.store.Exec(ctx, `
+	res, err := s.store.Exec(ctx, `
 		UPDATE change_requests
 		SET status = ?, reviewer_id = ?, reviewer_name = ?, review_comment = ?,
 		    reviewed_at = ?, updated_at = ?
-		WHERE id = ?
+		WHERE id = ? AND status = 'open'
 	`, nextStatus, actor.ID, actor.Username, strings.TrimSpace(comment), now, now, id)
 	if err != nil {
 		return nil, errx.Internal("update PR review", err)
+	}
+	if affected, _ := res.RowsAffected(); affected == 0 {
+		return nil, errx.Conflict("pr_state_changed", "change request was already reviewed, rebased, or updated concurrently", nil)
 	}
 	return s.GetPR(ctx, id)
 }
@@ -834,24 +840,39 @@ func (s *Service) MergePR(ctx context.Context, id string, actor user.Actor) (*Ch
 		return nil, nil, errx.Conflict("pr_not_approved", fmt.Sprintf("change request must be 'approved' before merge (current: %q)", pr.Status), nil)
 	}
 
-	if active, err := s.syncSvc.GetActiveRelease(ctx); err == nil && active != nil && active.Revision > pr.BaseRevision {
-		return nil, nil, errx.Conflict(
-			"stale_pr_base",
-			fmt.Sprintf("change request base revision (%d) is behind live revision (%d); rebase and re-approve before merging", pr.BaseRevision, active.Revision),
-			nil,
-		)
-	}
-
-	now := s.store.NowArg()
-	claimRes, err := s.store.Exec(ctx, `
-		UPDATE change_requests SET status = 'merging', updated_at = ?
-		WHERE id = ? AND status = 'approved'
-	`, now, id)
-	if err != nil {
-		return nil, nil, errx.Internal("claim PR merge", err)
-	}
-	if affected, _ := claimRes.RowsAffected(); affected == 0 {
-		return nil, nil, errx.Conflict("pr_not_approved", "change request is no longer in 'approved' state (already merging or merged)", nil)
+	if err := s.store.WithReleaseLock(ctx, func(tx *db.Tx) error {
+		var maxRev uint64
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(revision), 0) FROM releases`).Scan(&maxRev); err != nil {
+			return errx.Internal("read live revision", err)
+		}
+		if maxRev > pr.BaseRevision {
+			return errx.Conflict(
+				"stale_pr_base",
+				fmt.Sprintf("change request base revision (%d) is behind live revision (%d); rebase and re-approve before merging", pr.BaseRevision, maxRev),
+				nil,
+			)
+		}
+		var mergingCount int
+		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM change_requests WHERE status = 'merging'`).Scan(&mergingCount); err != nil {
+			return errx.Internal("check active merge", err)
+		}
+		if mergingCount > 0 {
+			return errx.Conflict("merge_in_progress", "another change request is currently merging; refresh and retry", nil)
+		}
+		now := s.store.NowArg()
+		claimRes, err := tx.Exec(ctx, `
+			UPDATE change_requests SET status = 'merging', updated_at = ?
+			WHERE id = ? AND status = 'approved'
+		`, now, id)
+		if err != nil {
+			return errx.Internal("claim PR merge", err)
+		}
+		if affected, _ := claimRes.RowsAffected(); affected == 0 {
+			return errx.Conflict("pr_not_approved", "change request is no longer in 'approved' state (already merging or merged)", nil)
+		}
+		return nil
+	}); err != nil {
+		return nil, nil, err
 	}
 
 	revertClaim := func() {
@@ -860,6 +881,7 @@ func (s *Service) MergePR(ctx context.Context, id string, actor user.Actor) (*Ch
 
 	var rel *syncbranch.Release
 	prID := pr.ID
+	expectedBase := pr.BaseRevision
 	if pr.Kind == "commit_bundle" {
 		var importReq configops.ImportRequest
 		if err := json.Unmarshal(pr.Payload, &importReq); err != nil {
@@ -870,7 +892,7 @@ func (s *Service) MergePR(ctx context.Context, id string, actor user.Actor) (*Ch
 			revertClaim()
 			return nil, nil, err
 		}
-		rel, err = s.syncSvc.PublishWorkingDraft(ctx, pr.Title, &prID, actor.Username)
+		rel, err = s.syncSvc.PublishWorkingDraftAtBase(ctx, &expectedBase, pr.Title, &prID, actor.Username)
 		if err != nil {
 			revertClaim()
 			return nil, nil, err
@@ -881,7 +903,7 @@ func (s *Service) MergePR(ctx context.Context, id string, actor user.Actor) (*Ch
 			revertClaim()
 			return nil, nil, errx.Internal("decode PR draft snapshot", err)
 		}
-		rel, err = s.syncSvc.PublishDraft(ctx, draft, pr.Title, &prID, actor.Username)
+		rel, err = s.syncSvc.PublishDraftAtBase(ctx, draft, &expectedBase, pr.Title, &prID, actor.Username)
 		if err != nil {
 			revertClaim()
 			return nil, nil, err

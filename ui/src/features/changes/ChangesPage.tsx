@@ -347,6 +347,8 @@ export function ChangesPage() {
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Review action failed');
+      await openPRDetail(activePR.id, true);
+      await load();
     } finally {
       setActionBusy(false);
     }
@@ -365,6 +367,8 @@ export function ChangesPage() {
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Rebase failed');
+      await openPRDetail(activePR.id, true);
+      await load();
     } finally {
       setActionBusy(false);
     }
@@ -417,6 +421,9 @@ export function ChangesPage() {
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Merge failed');
+      setConfirmMergeOpen(false);
+      await openPRDetail(activePR.id, true);
+      await load();
     } finally {
       setActionBusy(false);
     }
@@ -1084,7 +1091,12 @@ export function ChangesPage() {
                   </>
                 )}
                 {activePR.status === 'approved' && canMerge && (
-                  <Button variant="primary" onClick={() => setConfirmMergeOpen(true)} disabled={actionBusy}>
+                  <Button
+                    variant="primary"
+                    onClick={() => setConfirmMergeOpen(true)}
+                    disabled={actionBusy || activePR.stale_base}
+                    title={activePR.stale_base ? 'Rebase onto latest live revision before merging' : undefined}
+                  >
                     <GitMerge className="h-3.5 w-3.5" /> Merge &amp; Publish Release
                   </Button>
                 )}
