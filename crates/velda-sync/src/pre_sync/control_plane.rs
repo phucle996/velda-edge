@@ -29,8 +29,41 @@ use crate::domain::is_valid_domain;
 
 pub const HEADER_CONFIG_HASH: &str = "x-velda-config-hash";
 pub const HEADER_REVISION: &str = "x-velda-revision";
+pub const HEADER_NODE_ID: &str = "x-velda-node-id";
+pub const HEADER_SYNC_ERROR: &str = "x-velda-sync-error";
 pub const DEFAULT_SYNC_PATH: &str = "/api/v1/sync/snapshot";
 pub const MAX_DECOMPRESSED_PAYLOAD_SIZE: usize = 64 * 1024 * 1024;
+
+fn default_node_id() -> String {
+    if let Ok(v) = std::env::var("VELDA_NODE_ID") {
+        let t = v.trim();
+        if !t.is_empty() {
+            return sanitize_header_str(t, 128);
+        }
+    }
+    if let Ok(h) = fs::read_to_string("/etc/hostname") {
+        let t = h.trim();
+        if !t.is_empty() {
+            return sanitize_header_str(t, 128);
+        }
+    }
+    "velda-edge-node".to_string()
+}
+
+fn sanitize_header_str(raw: &str, max_len: usize) -> String {
+    let mut out = String::with_capacity(raw.len().min(max_len));
+    for b in raw.bytes() {
+        if out.len() >= max_len {
+            break;
+        }
+        if (0x20..=0x7E).contains(&b) {
+            out.push(b as char);
+        } else if matches!(b, b'\r' | b'\n' | b'\t') {
+            out.push(' ');
+        }
+    }
+    out.trim().to_string()
+}
 
 pub fn encode_hex_sha256(bytes: &[u8; 32]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -183,6 +216,8 @@ pub struct ControlPlaneProvider {
     endpoint: String,
     timeout: Duration,
     sync_token: Option<String>,
+    node_id: String,
+    last_error: Arc<std::sync::Mutex<Option<String>>>,
     ca_cert_path: Option<PathBuf>,
     client_cert_path: Option<PathBuf>,
     client_key_path: Option<PathBuf>,
@@ -210,12 +245,30 @@ impl ControlPlaneProvider {
             endpoint: endpoint.into(),
             timeout: Duration::from_secs(10),
             sync_token: None,
+            node_id: default_node_id(),
+            last_error: Arc::new(std::sync::Mutex::new(None)),
             ca_cert_path: None,
             client_cert_path: None,
             client_key_path: None,
             insecure_skip_verify: false,
             tls_cache: Arc::new(OnceLock::new()),
             conn: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn with_node_id(mut self, node_id: impl Into<String>) -> Self {
+        let s = sanitize_header_str(&node_id.into(), 128);
+        if !s.is_empty() {
+            self.node_id = s;
+        }
+        self
+    }
+
+    pub fn set_last_error(&self, err: Option<&str>) {
+        if let Ok(mut guard) = self.last_error.lock() {
+            *guard = err
+                .map(|s| sanitize_header_str(s, 256))
+                .filter(|s| !s.is_empty());
         }
     }
 
@@ -404,7 +457,14 @@ impl ControlPlaneProvider {
                 .header(header::HOST, &target.host_header)
                 .header(header::ACCEPT, "application/json")
                 .header(header::ACCEPT_ENCODING, "zstd, gzip")
-                .header(HEADER_REVISION, current_revision.to_string());
+                .header(HEADER_REVISION, current_revision.to_string())
+                .header(HEADER_NODE_ID, &self.node_id);
+
+            if let Ok(guard) = self.last_error.lock()
+                && let Some(err_msg) = guard.as_deref()
+            {
+                builder = builder.header(HEADER_SYNC_ERROR, err_msg);
+            }
 
             if let Some(tok) = &self.sync_token {
                 builder = builder.header(header::AUTHORIZATION, format!("Bearer {tok}"));

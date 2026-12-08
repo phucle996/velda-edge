@@ -6,13 +6,14 @@ use crate::factory::LoadedPlugin;
 use crate::task::{TaskHandle, select_lightest_handle};
 
 pub struct RunningPluginTask {
+    id: String,
+    fingerprint: u64,
     stop_tx: watch::Sender<bool>,
     join: tokio::task::JoinHandle<()>,
 }
 
 pub struct PluginTaskState {
     supervisor_fp: Vec<(String, u64)>,
-    shadow_fp: Vec<(String, u64)>,
     supervisor_tasks: Vec<RunningPluginTask>,
     shadow_tasks: Vec<RunningPluginTask>,
 }
@@ -21,7 +22,6 @@ pub struct PluginTaskState {
 pub fn create_plugin_task_state() -> PluginTaskState {
     PluginTaskState {
         supervisor_fp: Vec::new(),
-        shadow_fp: Vec::new(),
         supervisor_tasks: Vec::new(),
         shadow_tasks: Vec::new(),
     }
@@ -35,7 +35,7 @@ pub async fn reconcile_plugin_tasks(
     shadow: &[TaskHandle],
 ) {
     let mut desired_mgmt: Vec<&LoadedPlugin> = Vec::new();
-    let mut desired_shadow: Vec<&LoadedPlugin> = Vec::new();
+    let mut desired_shadow: Vec<(&LoadedPlugin, u64)> = Vec::new();
 
     for plugin in plugins {
         if plugin.task_weight() == 0 {
@@ -43,7 +43,14 @@ pub async fn reconcile_plugin_tasks(
         }
         match plugin.background_plane() {
             BackgroundPlane::Management => desired_mgmt.push(plugin),
-            BackgroundPlane::Shadow => desired_shadow.push(plugin),
+            BackgroundPlane::Shadow => {
+                let fp = fingerprints
+                    .iter()
+                    .find(|(id, _)| id == plugin.id())
+                    .map(|(_, fp)| *fp)
+                    .unwrap_or(0);
+                desired_shadow.push((plugin, fp));
+            }
         }
     }
 
@@ -57,54 +64,71 @@ pub async fn reconcile_plugin_tasks(
         for plugin in desired_mgmt {
             let (stop_tx, stop_rx) = watch::channel(false);
             if let Some(join) = plugin.clone().spawn_task(supervisor, stop_rx) {
-                state
-                    .supervisor_tasks
-                    .push(RunningPluginTask { stop_tx, join });
+                state.supervisor_tasks.push(RunningPluginTask {
+                    id: plugin.id().to_string(),
+                    fingerprint: plugin.mgmt_config_fingerprint(),
+                    stop_tx,
+                    join,
+                });
             }
         }
         state.supervisor_fp = next_mgmt_fp;
     }
 
-    let next_shadow_fp: Vec<(String, u64)> = desired_shadow
-        .iter()
-        .map(|p| {
-            let fp = fingerprints
+    if shadow.is_empty() {
+        stop_and_drain(&mut state.shadow_tasks, Duration::from_millis(650)).await;
+        return;
+    }
+
+    let mut kept: Vec<RunningPluginTask> = Vec::with_capacity(state.shadow_tasks.len());
+    let mut to_stop: Vec<RunningPluginTask> = Vec::new();
+    for task in std::mem::take(&mut state.shadow_tasks) {
+        let unchanged = desired_shadow
+            .iter()
+            .any(|(p, fp)| p.id() == task.id && *fp == task.fingerprint);
+        if unchanged {
+            kept.push(task);
+        } else {
+            to_stop.push(task);
+        }
+    }
+    state.shadow_tasks = kept;
+
+    if !to_stop.is_empty() {
+        stop_and_drain(&mut to_stop, Duration::from_millis(650)).await;
+    }
+
+    let mut to_spawn: Vec<(&LoadedPlugin, u64)> = desired_shadow
+        .into_iter()
+        .filter(|(p, fp)| {
+            !state
+                .shadow_tasks
                 .iter()
-                .find(|(id, _)| id == p.id())
-                .map(|(_, fp)| *fp)
-                .unwrap_or(0);
-            (p.id().to_string(), fp)
+                .any(|t| t.id == p.id() && t.fingerprint == *fp)
         })
         .collect();
 
-    if next_shadow_fp == state.shadow_fp {
-        return;
-    }
-
-    stop_and_drain(&mut state.shadow_tasks, Duration::from_millis(650)).await;
-    if shadow.is_empty() {
-        state.shadow_fp.clear();
-        return;
-    }
-
-    desired_shadow.sort_by_key(|p| std::cmp::Reverse(p.task_weight()));
-    for plugin in desired_shadow {
+    to_spawn.sort_by_key(|(p, _)| std::cmp::Reverse(p.task_weight()));
+    for (plugin, fp) in to_spawn {
         let Some(target) = select_lightest_handle(shadow) else {
             continue;
         };
         let (stop_tx, stop_rx) = watch::channel(false);
         if let Some(join) = plugin.clone().spawn_task(target, stop_rx) {
-            state.shadow_tasks.push(RunningPluginTask { stop_tx, join });
+            state.shadow_tasks.push(RunningPluginTask {
+                id: plugin.id().to_string(),
+                fingerprint: fp,
+                stop_tx,
+                join,
+            });
         }
     }
-    state.shadow_fp = next_shadow_fp;
 }
 
 pub async fn shutdown_plugin_tasks(state: &mut PluginTaskState) {
     stop_and_drain(&mut state.shadow_tasks, Duration::from_millis(650)).await;
     stop_and_drain(&mut state.supervisor_tasks, Duration::from_secs(2)).await;
     state.supervisor_fp.clear();
-    state.shadow_fp.clear();
 }
 
 async fn stop_and_drain(tasks: &mut Vec<RunningPluginTask>, timeout: Duration) {

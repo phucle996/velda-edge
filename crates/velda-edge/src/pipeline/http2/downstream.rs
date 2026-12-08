@@ -195,6 +195,18 @@ pub(crate) async fn run_http2_loop<IO>(
                     responder.alt_svc = meta.alt_svc_header.clone();
                     let emit_telemetry = sampling.should_sample();
 
+                    let raw_uri_before_norm = if req_head
+                        .uri
+                        .path()
+                        .as_bytes()
+                        .windows(2)
+                        .any(|w| w == b"..")
+                    {
+                        Some(req_head.uri.clone())
+                    } else {
+                        None
+                    };
+
                     if let Err(e) = velda_http2::server::path::normalize_path(&mut req_head.uri) {
                         tracing::warn!(
                             listener = %meta.listener_id,
@@ -485,6 +497,7 @@ pub(crate) async fn run_http2_loop<IO>(
                         route_id: route.id,
                         ingress_time_nanos: ingress_nanos,
                         emit_telemetry,
+                        raw_uri_before_norm,
                     };
                     tokio::spawn(async move {
                         serve_http2_stream(req_head, receiver, responder, ctx).await;
@@ -537,6 +550,7 @@ struct Http2StreamContext {
     route_id: u16,
     ingress_time_nanos: u64,
     emit_telemetry: bool,
+    raw_uri_before_norm: Option<http::Uri>,
 }
 
 async fn serve_http2_stream(
@@ -556,6 +570,7 @@ async fn serve_http2_stream(
         route_id,
         ingress_time_nanos,
         emit_telemetry,
+        raw_uri_before_norm,
     } = ctx;
     let mut target_mask: u32 = velda_plugin::target_init(default_upstream_id);
     let mut target_upstream = default_upstream_id;
@@ -617,10 +632,15 @@ async fn serve_http2_stream(
             l7_req.state = req_state.clone();
 
             if let Some(hooks) = &plan.pre_route_hooks {
+                let saved_norm_uri =
+                    raw_uri_before_norm.map(|raw_uri| std::mem::replace(&mut l7_req.uri, raw_uri));
                 let mut action = velda_plugin::run_pre_route_plugins(hooks, &mut l7_req);
                 while let Action::Delay { duration, and_then } = action {
                     tokio::time::sleep(duration).await;
                     action = *and_then;
+                }
+                if let Some(norm_uri) = saved_norm_uri {
+                    l7_req.uri = norm_uri;
                 }
 
                 match action {

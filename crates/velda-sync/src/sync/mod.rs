@@ -116,6 +116,15 @@ impl SyncComposition {
     }
 
     pub async fn reconcile(&mut self) -> Result<SyncOutcome, SyncError> {
+        let res = self.reconcile_inner().await;
+        match &res {
+            Ok(_) => self.stage.set_last_error(None),
+            Err(err) => self.stage.set_last_error(Some(&err.to_string())),
+        }
+        res
+    }
+
+    async fn reconcile_inner(&mut self) -> Result<SyncOutcome, SyncError> {
         let acquired = self
             .stage
             .acquire_candidate(

@@ -175,7 +175,9 @@ pub fn load_initial_runtime(
     if let Some(tls) = tls_server.as_ref() {
         for listener in &listeners {
             if listener.transport.protocol.eq_ignore_ascii_case("udp") {
-                if listener.application.protocol.eq_ignore_ascii_case("http3") {
+                if listener.application.protocol.eq_ignore_ascii_case("http3")
+                    || listener.application.protocol.eq_ignore_ascii_case("http")
+                {
                     let _ = crate::pipeline::http3::init_h3_engine(&listener.id, tls);
                 } else if listener.application.protocol.eq_ignore_ascii_case("grpc") {
                     let _ = crate::pipeline::grpc::udp::init_grpc_udp_engine(&listener.id, tls);
@@ -420,7 +422,9 @@ pub async fn apply_reload(
         if let Some(tls) = tls_server.as_ref() {
             for listener in &config.listeners {
                 if listener.transport.protocol.eq_ignore_ascii_case("udp") {
-                    if listener.application.protocol.eq_ignore_ascii_case("http3") {
+                    if listener.application.protocol.eq_ignore_ascii_case("http3")
+                        || listener.application.protocol.eq_ignore_ascii_case("http")
+                    {
                         let _ = crate::pipeline::http3::init_h3_engine(&listener.id, tls);
                     } else if listener.application.protocol.eq_ignore_ascii_case("grpc") {
                         let _ = crate::pipeline::grpc::udp::init_grpc_udp_engine(&listener.id, tls);

@@ -257,6 +257,11 @@ pub(crate) async fn handle_http3_udp(
                 }
                 return;
             }
+            let raw_uri_before_norm = if req.uri.path().as_bytes().windows(2).any(|w| w == b"..") {
+                Some(req.uri.clone())
+            } else {
+                None
+            };
             if let Err(e) = velda_http3::server::path::normalize_path(&mut req.uri) {
                 tracing::warn!(
                     listener = %lid,
@@ -316,13 +321,22 @@ pub(crate) async fn handle_http3_udp(
                 return;
             }
 
-            process_http3_request(req, &lid, emit_telemetry, &runtime, responder).await;
+            process_http3_request(
+                req,
+                raw_uri_before_norm,
+                &lid,
+                emit_telemetry,
+                &runtime,
+                responder,
+            )
+            .await;
         });
     }
 }
 
 async fn process_http3_request(
     mut req: L7Request,
+    raw_uri_before_norm: Option<http::Uri>,
     listener_id: &str,
     emit_telemetry: bool,
     runtime: &SharedRuntime,
@@ -433,10 +447,15 @@ async fn process_http3_request(
         let mut short_circuit_resp = None;
 
         if let Some(hooks) = &plan.pre_route_hooks {
+            let saved_norm_uri =
+                raw_uri_before_norm.map(|raw_uri| std::mem::replace(&mut req.uri, raw_uri));
             let mut action = velda_plugin::run_pre_route_plugins(hooks, &mut req);
             while let Action::Delay { duration, and_then } = action {
                 tokio::time::sleep(duration).await;
                 action = *and_then;
+            }
+            if let Some(norm_uri) = saved_norm_uri {
+                req.uri = norm_uri;
             }
 
             match action {

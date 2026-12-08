@@ -743,6 +743,18 @@ pub(crate) async fn run_http1_loop<IO>(
             break;
         }
 
+        let raw_uri_before_norm = if req_head
+            .uri
+            .path()
+            .as_bytes()
+            .windows(2)
+            .any(|w| w == b"..")
+        {
+            Some(req_head.uri.clone())
+        } else {
+            None
+        };
+
         if let Err(e) = velda_http1::server::path::normalize_path(&mut req_head.uri) {
             tracing::warn!(
                 listener = %meta.listener_id,
@@ -851,9 +863,14 @@ pub(crate) async fn run_http1_loop<IO>(
                 l7_req.state = req_state.clone();
 
                 if let Some(hooks) = &plan.pre_route_hooks {
+                    let saved_norm_uri = raw_uri_before_norm
+                        .map(|raw_uri| std::mem::replace(&mut l7_req.uri, raw_uri));
                     let mut action = velda_plugin::run_pre_route_plugins(hooks, &mut l7_req);
                     while let Action::Delay { duration, and_then } = action {
                         action = sleep_and_unwrap_action(duration, and_then).await;
+                    }
+                    if let Some(norm_uri) = saved_norm_uri {
+                        l7_req.uri = norm_uri;
                     }
 
                     match action {

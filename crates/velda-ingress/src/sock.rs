@@ -54,6 +54,7 @@ pub struct TcpIngress {
     listeners: Vec<TcpListener>,
     binding: TcpBinding,
     listener_id: Arc<str>,
+    shard_id: Option<usize>,
 }
 
 impl TcpIngress {
@@ -65,6 +66,7 @@ impl TcpIngress {
             listeners,
             binding,
             listener_id,
+            shard_id: None,
         })
     }
 
@@ -80,6 +82,7 @@ impl TcpIngress {
             listeners: vec![listener],
             binding,
             listener_id,
+            shard_id: Some(shard_id),
         })
     }
 
@@ -157,12 +160,11 @@ impl TcpIngress {
         let (local_ip, local_port_be) = ingress.local_addr();
         let local_addr_str = format_raw_addr(local_ip, local_port_be);
         let listener_id = Arc::clone(&ingress.listener_id);
-        let total_shards = ingress.listeners.len();
+        let log_shard = ingress.shard_id.unwrap_or(shard_idx);
         tracing::debug!(
             listener_id = %listener_id,
             listen_addr = %local_addr_str,
-            shard = shard_idx,
-            total_shards,
+            shard = log_shard,
             "TCP ingress listener shard bound and serving"
         );
 
@@ -178,7 +180,7 @@ impl TcpIngress {
                     tracing::debug!(
                         listener_id = %listener_id,
                         conn_id = %conn.id(),
-                        shard = shard_idx,
+                        shard = log_shard,
                         peer = %format_raw_addr(conn.peer_ip, conn.peer_port_be),
                         "TCP ingress accepted connection"
                     );
@@ -192,7 +194,7 @@ impl TcpIngress {
                                 tracing::debug!(
                                     listener_id = %listener_id,
                                     conn_id = %conn.id(),
-                                    shard = shard_idx,
+                                    shard = log_shard,
                                     peer = %format_raw_addr(conn.peer_ip, conn.peer_port_be),
                                     batch,
                                     "TCP ingress batch-accepted connection"
@@ -205,7 +207,7 @@ impl TcpIngress {
                             Err(err) => {
                                 tracing::warn!(
                                     listener_id = %listener_id,
-                                    shard = shard_idx,
+                                    shard = log_shard,
                                     error = %err,
                                     "TCP try_accept error during batch drain"
                                 );
@@ -218,7 +220,7 @@ impl TcpIngress {
                     tracing::info!(
                         listener_id = %listener_id,
                         listen_addr = %local_addr_str,
-                        shard = shard_idx,
+                        shard = log_shard,
                         "TCP ingress loop shutting down"
                     );
                     break;
@@ -227,7 +229,7 @@ impl TcpIngress {
                     tracing::error!(
                         listener_id = %listener_id,
                         listen_addr = %local_addr_str,
-                        shard = shard_idx,
+                        shard = log_shard,
                         error = %err,
                         backoff_ms = backoff.as_millis() as u64,
                         "TCP accept error"
@@ -283,6 +285,7 @@ pub struct UdpIngress {
     sockets: Vec<Arc<UdpSocket>>,
     binding: UdpBinding,
     listener_id: Arc<str>,
+    shard_id: Option<usize>,
 }
 
 impl UdpIngress {
@@ -296,6 +299,7 @@ impl UdpIngress {
             sockets,
             binding,
             listener_id,
+            shard_id: None,
         })
     }
 
@@ -311,6 +315,7 @@ impl UdpIngress {
             sockets: vec![Arc::new(socket)],
             binding,
             listener_id,
+            shard_id: Some(shard_id),
         })
     }
 
@@ -377,12 +382,11 @@ impl UdpIngress {
         let (local_ip, local_port_be) = ingress.local_addr();
         let local_addr_str = format_raw_addr(local_ip, local_port_be);
         let listener_id = Arc::clone(&ingress.listener_id);
-        let total_shards = ingress.sockets.len();
+        let log_shard = ingress.shard_id.unwrap_or(shard_idx);
         tracing::info!(
             listener_id = %listener_id,
             listen_addr = %local_addr_str,
-            shard = shard_idx,
-            total_shards,
+            shard = log_shard,
             "UDP ingress socket shard bound and receiving"
         );
 
@@ -400,7 +404,7 @@ impl UdpIngress {
                         tracing::info!(
                             listener_id = %listener_id,
                             listen_addr = %local_addr_str,
-                            shard = shard_idx,
+                            shard = log_shard,
                             "UDP ingress loop shutting down"
                         );
                         break;
@@ -411,7 +415,7 @@ impl UdpIngress {
                         tracing::error!(
                             listener_id = %listener_id,
                             listen_addr = %local_addr_str,
-                            shard = shard_idx,
+                            shard = log_shard,
                             error = %err,
                             "UDP socket readiness error"
                         );
