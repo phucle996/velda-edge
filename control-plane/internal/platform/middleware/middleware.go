@@ -72,6 +72,34 @@ func AccessLog(label string, recordAudit func(ctx context.Context, e AuditEvent)
 	}
 }
 
+type RouteTimeout struct {
+	Prefix  string
+	Timeout time.Duration
+}
+
+// RequestTimeout attaches a per-request deadline onto c.Request.Context().
+// Matching overrides are evaluated up-front so longer routes (e.g. LLM/obs) are not clamped by a shorter default.
+func RequestTimeout(defaultTimeout time.Duration, overrides ...RouteTimeout) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		timeout := defaultTimeout
+		path := c.Request.URL.Path
+		for _, ov := range overrides {
+			if strings.HasPrefix(path, ov.Prefix) && ov.Timeout > 0 {
+				timeout = ov.Timeout
+				break
+			}
+		}
+		if timeout <= 0 {
+			c.Next()
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
+		defer cancel()
+		c.Request = c.Request.WithContext(ctx)
+		c.Next()
+	}
+}
+
 func isAuditableRequest(method, path string) bool {
 	if method != http.MethodPost && method != http.MethodPut && method != http.MethodPatch && method != http.MethodDelete {
 		return false

@@ -129,8 +129,21 @@ func main() {
 		})
 	}
 
+	adminTimeout := cfg.RequestTimeout
+	if adminTimeout <= 0 {
+		adminTimeout = 15 * time.Second
+	}
 	adminRouter := gin.New()
-	adminRouter.Use(gin.Recovery(), middleware.AccessLog("admin", recordAudit))
+	adminRouter.Use(
+		gin.Recovery(),
+		middleware.RequestTimeout(
+			adminTimeout,
+			middleware.RouteTimeout{Prefix: "/api/v1/copilot/", Timeout: 65 * time.Second},
+			middleware.RouteTimeout{Prefix: "/api/v1/obs/", Timeout: 35 * time.Second},
+			middleware.RouteTimeout{Prefix: "/api/v1/config/", Timeout: 30 * time.Second},
+		),
+		middleware.AccessLog("admin", recordAudit),
+	)
 	adminRouter.GET("/healthz", func(c *gin.Context) {
 		if ctx.Err() != nil {
 			c.Status(http.StatusServiceUnavailable)
@@ -161,8 +174,12 @@ func main() {
 	copilot.RegisterRoutes(v1, copilotSvc, mw)
 	console.RegisterRoutes(adminRouter)
 
+	syncTimeout := cfg.RequestTimeout
+	if syncTimeout <= 0 || syncTimeout > 15*time.Second {
+		syncTimeout = 15 * time.Second
+	}
 	syncRouter := gin.New()
-	syncRouter.Use(gin.Recovery(), middleware.AccessLog("sync", nil))
+	syncRouter.Use(gin.Recovery(), middleware.RequestTimeout(syncTimeout), middleware.AccessLog("sync", nil))
 	syncbranch.RegisterSyncRoutes(syncRouter, syncSvc, mw.Sync)
 
 	adminSrv := &http.Server{
@@ -170,6 +187,8 @@ func main() {
 		Handler:           adminRouter,
 		TLSConfig:         adminTLS,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      75 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 	syncSrv := &http.Server{
@@ -177,6 +196,8 @@ func main() {
 		Handler:           syncRouter,
 		TLSConfig:         syncTLS,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 

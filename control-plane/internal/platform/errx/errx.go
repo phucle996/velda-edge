@@ -1,6 +1,7 @@
 package errx
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -19,6 +20,7 @@ const (
 	KindPreconditionFailed
 	KindTooManyRequests
 	KindBadGateway
+	KindGatewayTimeout
 	KindInternal
 )
 
@@ -63,8 +65,15 @@ func BadGateway(code, msg string) error {
 	return &APIError{Kind: KindBadGateway, Code: code, Message: msg}
 }
 
+func GatewayTimeout(code, msg string) error {
+	return &APIError{Kind: KindGatewayTimeout, Code: code, Message: msg}
+}
+
 func Internal(msg string, err error) error {
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return GatewayTimeout("request_timeout", fmt.Sprintf("%s: request timed out", msg))
+		}
 		return &APIError{Kind: KindInternal, Code: "internal_error", Message: fmt.Sprintf("%s: %v", msg, err)}
 	}
 	return &APIError{Kind: KindInternal, Code: "internal_error", Message: msg}
@@ -79,6 +88,7 @@ var kindStatus = [...]int{
 	KindPreconditionFailed: http.StatusPreconditionFailed,
 	KindTooManyRequests:    http.StatusTooManyRequests,
 	KindBadGateway:         http.StatusBadGateway,
+	KindGatewayTimeout:     http.StatusGatewayTimeout,
 	KindInternal:           http.StatusInternalServerError,
 }
 
@@ -94,6 +104,10 @@ func Write(c *gin.Context, err error) {
 			payload["details"] = ae.Details
 		}
 		c.JSON(status, payload)
+		return
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		c.JSON(http.StatusGatewayTimeout, gin.H{"error": "request_timeout", "message": "request timed out"})
 		return
 	}
 	c.JSON(http.StatusInternalServerError, gin.H{"error": "internal_error", "message": err.Error()})
