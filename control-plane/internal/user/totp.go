@@ -1,4 +1,4 @@
-package auth
+package user
 
 import (
 	"crypto/hmac"
@@ -20,7 +20,7 @@ const (
 	totpPeriod = 30
 )
 
-func generateTOTPSecret() (string, error) {
+func GenerateTOTPSecret() (string, error) {
 	var raw [20]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", err
@@ -28,7 +28,7 @@ func generateTOTPSecret() (string, error) {
 	return base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(raw[:]), nil
 }
 
-func buildOTPAuthURI(issuer, account, secret string) string {
+func BuildOTPAuthURI(issuer, account, secret string) string {
 	label := url.PathEscape(issuer) + ":" + url.PathEscape(account)
 	q := url.Values{}
 	q.Set("secret", secret)
@@ -55,7 +55,7 @@ func computeTOTP(secret string, counter uint64) (string, error) {
 	return fmt.Sprintf("%06d", code), nil
 }
 
-func verifyTOTPCode(secret, candidate string, now time.Time) bool {
+func VerifyTOTPCode(secret, candidate string, now time.Time) bool {
 	code := strings.ReplaceAll(strings.TrimSpace(candidate), " ", "")
 	if len(code) != totpDigits {
 		return false
@@ -86,7 +86,7 @@ func hashRecoveryCode(code string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func generateRecoveryCodes(count int) ([]string, []string, error) {
+func GenerateRecoveryCodes(count int) ([]string, []string, error) {
 	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 	plain := make([]string, count)
 	hashes := make([]string, count)
@@ -110,7 +110,7 @@ func generateRecoveryCodes(count int) ([]string, []string, error) {
 	return plain, hashes, nil
 }
 
-func consumeRecoveryCode(hashes []string, candidate string) ([]string, bool) {
+func ConsumeRecoveryCode(hashes []string, candidate string) ([]string, bool) {
 	norm := normalizeRecoveryCode(candidate)
 	if len(norm) < 6 {
 		return hashes, false

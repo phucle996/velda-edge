@@ -9,12 +9,19 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/jackc/pgx/v5"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
+	"github.com/phucle/velda-edge/control-plane/internal/user"
 )
+
+type Options struct {
+	SessionTTL            time.Duration
+	CookieSecure          bool
+	Secrets               *secretbox.Box
+	DisableLoginRateLimit bool
+}
 
 type Service struct {
 	repo    *Repository
@@ -26,7 +33,7 @@ type Service struct {
 
 func NewService(repo *Repository, opts Options) *Service {
 	if opts.SessionTTL <= 0 {
-		opts.SessionTTL = DefaultSessionTTL
+		opts.SessionTTL = user.DefaultSessionTTL
 	}
 	box := opts.Secrets
 	if box == nil {
@@ -72,11 +79,14 @@ func (s *Service) StartInvalidationListener(ctx context.Context) {
 }
 
 func (s *Service) listenLoop(ctx context.Context) error {
-	conn, err := pgx.Connect(ctx, s.repo.store.DSN)
+	if s.repo.store.Pool == nil {
+		return nil
+	}
+	conn, err := s.repo.store.Pool.Acquire(ctx)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = conn.Close(context.Background()) }()
+	defer conn.Release()
 
 	if _, err := conn.Exec(ctx, "LISTEN "+db.AuthNotifyChannel); err != nil {
 		return err
@@ -85,7 +95,7 @@ func (s *Service) listenLoop(ctx context.Context) error {
 	s.cache.clearTokens()
 
 	for {
-		n, err := conn.WaitForNotification(ctx)
+		n, err := conn.Conn().WaitForNotification(ctx)
 		if err != nil {
 			return err
 		}
@@ -93,7 +103,7 @@ func (s *Service) listenLoop(ctx context.Context) error {
 	}
 }
 
-func (s *Service) invalidate(ctx context.Context, event string) {
+func (s *Service) Invalidate(ctx context.Context, event string) {
 	s.cache.applyInvalidation(event)
 	if s.repo != nil && s.repo.store.IsPostgres() {
 		_, _ = s.repo.store.Exec(ctx, "SELECT pg_notify(?, ?)", db.AuthNotifyChannel, event)
@@ -111,31 +121,30 @@ func (s *Service) Bootstrap(ctx context.Context, defaultUser, defaultPassword st
 	if count > 0 {
 		return nil
 	}
-	user := strings.TrimSpace(defaultUser)
-	if user == "" {
-		user = "admin"
+	username := strings.TrimSpace(defaultUser)
+	if username == "" {
+		username = "admin"
 	}
 	pass := defaultPassword
 	mustChange := false
 	if pass == "" {
 		pass = "velda-admin"
 		mustChange = true
-		log.Printf("[Auth] bootstrapped default admin user=%q (must change password on first login)", user)
+		log.Printf("[Auth] bootstrapped default admin user=%q (must change password on first login)", username)
 	}
-	hash, err := hashPassword(pass)
+	hash, err := user.HashPassword(pass)
 	if err != nil {
 		return err
 	}
-	_, err = s.repo.CreateUser(ctx, errx.NewID("usr"), user, hash, "admin", mustChange)
-	return err
+	return s.repo.CreateBootstrapUser(ctx, errx.NewID("usr"), username, hash, "admin", mustChange)
 }
 
-func (s *Service) AuthenticateAdmin(c *gin.Context) (*Actor, error) {
+func (s *Service) AuthenticateAdmin(c *gin.Context) (*user.Actor, error) {
 	now := time.Now()
 	if tok := extractBearerToken(c); tok != "" && s.repo != nil {
-		hash := hashSessionToken(tok)
+		hash := user.HashToken(tok)
 		if cached, ok := s.cache.getToken(hash, now); ok {
-			return &Actor{
+			return &user.Actor{
 				ID:          cached.id,
 				Username:    "token:" + cached.name,
 				Role:        cached.role,
@@ -145,7 +154,7 @@ func (s *Service) AuthenticateAdmin(c *gin.Context) (*Actor, error) {
 		}
 		if apiTok, err := s.repo.FindValidAPIToken(c.Request.Context(), hash); err == nil && apiTok != nil {
 			s.cache.putToken(hash, apiTok, now)
-			return &Actor{
+			return &user.Actor{
 				ID:          apiTok.ID,
 				Username:    "token:" + apiTok.Name,
 				Role:        apiTok.Role,
@@ -155,11 +164,11 @@ func (s *Service) AuthenticateAdmin(c *gin.Context) (*Actor, error) {
 		}
 	}
 
-	cookie, err := c.Cookie(SessionCookieName)
+	cookie, err := c.Cookie(user.SessionCookieName)
 	if err != nil || strings.TrimSpace(cookie) == "" {
 		return nil, errx.Unauthorized("unauthorized", "authentication required")
 	}
-	hash := hashSessionToken(cookie)
+	hash := user.HashToken(cookie)
 	if actor, expiresAt, ok := s.cache.getSession(hash, now); ok {
 		setSessionExpiresHeader(c, expiresAt, now)
 		return &actor, nil
@@ -174,38 +183,32 @@ func (s *Service) AuthenticateAdmin(c *gin.Context) (*Actor, error) {
 	if u == nil {
 		return nil, errx.Unauthorized("session_expired", "session is invalid or expired")
 	}
-	actor := actorFromUser(u)
+	actor := user.ActorFromUser(u)
 	s.cache.putSession(hash, actor, expiresAt, now)
 	setSessionExpiresHeader(c, expiresAt, now)
 	return &actor, nil
 }
 
-func setSessionExpiresHeader(c *gin.Context, expiresAt, now time.Time) {
-	secs := int64(expiresAt.Sub(now).Seconds())
-	if secs < 0 {
-		secs = 0
+func (s *Service) verifySecondFactor(ctx context.Context, userID, code string) error {
+	sealed, enabled, hashes, err := s.repo.GetTOTPState(ctx, userID)
+	if err != nil {
+		return err
 	}
-	c.Header(SessionExpiresInHeader, strconv.FormatInt(secs, 10))
-}
-
-func actorFromUser(u *User) Actor {
-	return Actor{
-		ID:                 u.ID,
-		Username:           u.Username,
-		FirstName:          u.FirstName,
-		LastName:           u.LastName,
-		Email:              u.Email,
-		Phone:              u.Phone,
-		Department:         u.Department,
-		Bio:                u.Bio,
-		HasAvatar:          u.HasAvatar,
-		AvatarETag:         u.AvatarETag,
-		TOTPEnabled:        u.TOTPEnabled,
-		Role:               u.Role,
-		Permissions:        u.Permissions,
-		MustChangePassword: u.MustChangePassword,
-		AuthType:           "session",
+	if !enabled {
+		return errx.Validation("totp_not_enabled", "2FA is not enabled for this account")
 	}
+	secret, err := s.secrets.Open(sealed)
+	if err != nil {
+		return errx.Internal("decrypt totp secret", err)
+	}
+	if user.VerifyTOTPCode(secret, code, time.Now()) {
+		return nil
+	}
+	remaining, ok := user.ConsumeRecoveryCode(hashes, code)
+	if !ok {
+		return errx.Unauthorized("invalid_totp", "invalid 2FA code or recovery code")
+	}
+	return s.repo.UpdateTOTPRecoveryHashes(ctx, userID, remaining)
 }
 
 func (s *Service) AdminMiddleware() gin.HandlerFunc {
@@ -217,11 +220,11 @@ func (s *Service) AdminMiddleware() gin.HandlerFunc {
 			return
 		}
 		if actor.MustChangePassword && !isPasswordChangeAllowedPath(c.Request.URL.Path) {
-			errx.Write(c, errx.Forbidden("password_change_required", "must change initial password before accessing API"))
+			errx.Write(c, errx.Forbidden("password_change_required", "you must change the bootstrap password before performing other actions"))
 			c.Abort()
 			return
 		}
-		c.Set(ActorContextKey, *actor)
+		c.Set(user.ActorContextKey, *actor)
 		c.Set(middleware.ActorIDContextKey, actor.ID)
 		c.Set(middleware.ActorNameContextKey, actor.Username)
 		c.Next()
@@ -236,9 +239,9 @@ func (s *Service) SyncMiddleware() gin.HandlerFunc {
 			tok = strings.TrimSpace(c.GetHeader("X-Velda-Sync-Token"))
 		}
 		if tok != "" && s.repo != nil {
-			hash := hashSessionToken(tok)
+			hash := user.HashToken(tok)
 			if cached, ok := s.cache.getToken(hash, now); ok {
-				actor := Actor{
+				actor := user.Actor{
 					ID:          cached.id,
 					Username:    "token:" + cached.name,
 					Role:        cached.role,
@@ -250,13 +253,13 @@ func (s *Service) SyncMiddleware() gin.HandlerFunc {
 					c.Abort()
 					return
 				}
-				setSyncActor(c, actor.ID, actor.Username, actor.Role, actor.Permissions, actor.AuthType)
+				setSyncActor(c, actor)
 				c.Next()
 				return
 			}
 			if apiTok, err := s.repo.FindValidAPIToken(c.Request.Context(), hash); err == nil && apiTok != nil {
 				s.cache.putToken(hash, apiTok, now)
-				actor := Actor{
+				actor := user.Actor{
 					ID:          apiTok.ID,
 					Username:    "token:" + apiTok.Name,
 					Role:        apiTok.Role,
@@ -268,7 +271,7 @@ func (s *Service) SyncMiddleware() gin.HandlerFunc {
 					c.Abort()
 					return
 				}
-				setSyncActor(c, actor.ID, actor.Username, actor.Role, actor.Permissions, actor.AuthType)
+				setSyncActor(c, actor)
 				c.Next()
 				return
 			}
@@ -278,15 +281,15 @@ func (s *Service) SyncMiddleware() gin.HandlerFunc {
 	}
 }
 
-func setSyncActor(c *gin.Context, id, username, role string, perms []string, authType string) {
-	c.Set(ActorContextKey, Actor{ID: id, Username: username, Role: role, Permissions: perms, AuthType: authType})
-	c.Set(middleware.ActorIDContextKey, id)
-	c.Set(middleware.ActorNameContextKey, username)
+func setSyncActor(c *gin.Context, actor user.Actor) {
+	c.Set(user.ActorContextKey, actor)
+	c.Set(middleware.ActorIDContextKey, actor.ID)
+	c.Set(middleware.ActorNameContextKey, actor.Username)
 }
 
 func (s *Service) RequirePermissions(perms ...string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		actor := ActorFromContext(c)
+		actor := user.ActorFromContext(c)
 		for _, p := range perms {
 			if !actor.HasPermission(p) {
 				errx.Write(c, errx.Forbidden("forbidden", "missing required permission: "+p))
@@ -298,9 +301,9 @@ func (s *Service) RequirePermissions(perms ...string) gin.HandlerFunc {
 	}
 }
 
-func (s *Service) requireAnyPermission(perms ...string) gin.HandlerFunc {
+func (s *Service) RequireAnyPermission(perms ...string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		actor := ActorFromContext(c)
+		actor := user.ActorFromContext(c)
 		for _, p := range perms {
 			if actor.HasPermission(p) {
 				c.Next()
@@ -312,13 +315,12 @@ func (s *Service) requireAnyPermission(perms ...string) gin.HandlerFunc {
 	}
 }
 
-func ActorFromContext(c *gin.Context) Actor {
-	if raw, ok := c.Get(ActorContextKey); ok {
-		if a, ok := raw.(Actor); ok {
-			return a
-		}
+func setSessionExpiresHeader(c *gin.Context, expiresAt, now time.Time) {
+	secs := int64(expiresAt.Sub(now).Seconds())
+	if secs < 0 {
+		secs = 0
 	}
-	return Actor{}
+	c.Header(user.SessionExpiresInHeader, strconv.FormatInt(secs, 10))
 }
 
 func extractBearerToken(c *gin.Context) string {

@@ -16,7 +16,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db/migrations"
 	_ "modernc.org/sqlite"
 )
@@ -36,6 +37,7 @@ const (
 
 type Store struct {
 	SQL     *sql.DB
+	Pool    *pgxpool.Pool
 	Dialect Dialect
 	DSN     string
 	writeMu sync.Mutex
@@ -65,23 +67,30 @@ func isPostgresURL(dsn string) bool {
 }
 
 func openPostgres(ctx context.Context, dsn string) (*Store, error) {
-	sqlDB, err := sql.Open("pgx", dsn)
+	poolCfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
-		return nil, fmt.Errorf("open postgres: %w", err)
+		return nil, fmt.Errorf("parse postgres config: %w", err)
 	}
-	sqlDB.SetMaxOpenConns(25)
-	sqlDB.SetMaxIdleConns(5)
-	sqlDB.SetConnMaxLifetime(30 * time.Minute)
-	sqlDB.SetConnMaxIdleTime(5 * time.Minute)
+	poolCfg.MaxConns = 25
+	poolCfg.MinConns = 5
+	poolCfg.MaxConnLifetime = 30 * time.Minute
+	poolCfg.MaxConnIdleTime = 5 * time.Minute
+	poolCfg.HealthCheckPeriod = time.Minute
 
-	if err := sqlDB.PingContext(ctx); err != nil {
-		_ = sqlDB.Close()
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
+	if err != nil {
+		return nil, fmt.Errorf("open pgxpool: %w", err)
+	}
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
 		return nil, fmt.Errorf("ping postgres: %w", err)
 	}
 
-	s := &Store{SQL: sqlDB, Dialect: DialectPostgres, DSN: dsn}
+	sqlDB := stdlib.OpenDBFromPool(pool)
+	s := &Store{SQL: sqlDB, Pool: pool, Dialect: DialectPostgres, DSN: dsn}
 	if err := s.Migrate(ctx); err != nil {
 		_ = sqlDB.Close()
+		pool.Close()
 		return nil, err
 	}
 	return s, nil
@@ -133,8 +142,14 @@ func openSQLite(ctx context.Context, dbPath string) (*Store, error) {
 }
 
 func (s *Store) Close() {
-	if s != nil && s.SQL != nil {
+	if s == nil {
+		return
+	}
+	if s.SQL != nil {
 		_ = s.SQL.Close()
+	}
+	if s.Pool != nil {
+		s.Pool.Close()
 	}
 }
 
@@ -235,16 +250,16 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 
 	if s.IsPostgres() {
-		conn, err := s.SQL.Conn(ctx)
+		conn, err := s.Pool.Acquire(ctx)
 		if err != nil {
 			return fmt.Errorf("acquire migration conn: %w", err)
 		}
-		defer func() { _ = conn.Close() }()
-		if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", MigrationAdvisoryLockID); err != nil {
+		defer conn.Release()
+		if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", MigrationAdvisoryLockID); err != nil {
 			return fmt.Errorf("acquire migration advisory lock: %w", err)
 		}
 		defer func() {
-			_, _ = conn.ExecContext(context.Background(), "SELECT pg_advisory_unlock($1)", MigrationAdvisoryLockID)
+			_, _ = conn.Exec(context.Background(), "SELECT pg_advisory_unlock($1)", MigrationAdvisoryLockID)
 		}()
 	}
 

@@ -15,7 +15,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/klauspost/compress/zstd"
 	"github.com/phucle/velda-edge/control-plane/internal/etp"
 	"github.com/phucle/velda-edge/control-plane/internal/listener"
@@ -197,11 +196,14 @@ func (s *Service) StartReplicaListener(ctx context.Context) {
 }
 
 func (s *Service) listenLoop(ctx context.Context) error {
-	conn, err := pgx.Connect(ctx, s.store.DSN)
+	if s.store.Pool == nil {
+		return nil
+	}
+	conn, err := s.store.Pool.Acquire(ctx)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = conn.Close(context.Background()) }()
+	defer conn.Release()
 
 	if _, err := conn.Exec(ctx, "LISTEN "+db.ReleaseNotifyChannel); err != nil {
 		return err
@@ -211,7 +213,7 @@ func (s *Service) listenLoop(ctx context.Context) error {
 	}
 
 	for {
-		_, err := conn.WaitForNotification(ctx)
+		_, err := conn.Conn().WaitForNotification(ctx)
 		if err != nil {
 			return err
 		}

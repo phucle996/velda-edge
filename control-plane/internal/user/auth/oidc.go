@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/phucle/velda-edge/control-plane/internal/user"
 )
 
 type oidcEndpoints struct {
@@ -38,7 +40,7 @@ func generatePKCE() (verifier, challenge string, err error) {
 	return verifier, challenge, nil
 }
 
-func resolveOIDCEndpoints(ctx context.Context, p OIDCProvider) (oidcEndpoints, error) {
+func resolveOIDCEndpoints(ctx context.Context, p user.OIDCProvider) (oidcEndpoints, error) {
 	ep := oidcEndpoints{
 		AuthURL:     strings.TrimSpace(p.AuthURL),
 		TokenURL:    strings.TrimSpace(p.TokenURL),
@@ -99,7 +101,7 @@ func resolveOIDCEndpoints(ctx context.Context, p OIDCProvider) (oidcEndpoints, e
 	return ep, nil
 }
 
-func exchangeOIDCCode(ctx context.Context, p OIDCProvider, clientSecret string, ep oidcEndpoints, code, redirectURI, verifier string) (oidcIdentity, error) {
+func exchangeOIDCCode(ctx context.Context, p user.OIDCProvider, clientSecret string, ep oidcEndpoints, code, redirectURI, verifier string) (oidcIdentity, error) {
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
 	form.Set("code", code)

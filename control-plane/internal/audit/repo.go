@@ -421,21 +421,21 @@ func (r *Repository) List(ctx context.Context, q ListQuery) ([]Entry, int64, err
 func (r *Repository) PruneExpired(ctx context.Context) (int64, error) {
 	cutoffMs := time.Now().UTC().AddDate(0, 0, -r.opts.RetentionDays).UnixMilli()
 
-	if r.store.IsPostgres() {
-		conn, err := r.store.SQL.Conn(ctx)
+	if r.store.IsPostgres() && r.store.Pool != nil {
+		conn, err := r.store.Pool.Acquire(ctx)
 		if err != nil {
 			return 0, err
 		}
-		defer func() { _ = conn.Close() }()
+		defer conn.Release()
 		var locked bool
-		if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", db.AuditPruneAdvisoryLockID).Scan(&locked); err != nil {
+		if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", db.AuditPruneAdvisoryLockID).Scan(&locked); err != nil {
 			return 0, err
 		}
 		if !locked {
 			return 0, nil
 		}
 		defer func() {
-			_, _ = conn.ExecContext(context.Background(), "SELECT pg_advisory_unlock($1)", db.AuditPruneAdvisoryLockID)
+			_, _ = conn.Exec(context.Background(), "SELECT pg_advisory_unlock($1)", db.AuditPruneAdvisoryLockID)
 		}()
 	}
 

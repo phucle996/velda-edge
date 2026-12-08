@@ -1,4 +1,4 @@
-package auth_test
+package user_test
 
 import (
 	"bytes"
@@ -12,9 +12,12 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/phucle/velda-edge/control-plane/internal/audit"
-	"github.com/phucle/velda-edge/control-plane/internal/auth"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
+	"github.com/phucle/velda-edge/control-plane/internal/user"
+	"github.com/phucle/velda-edge/control-plane/internal/user/account"
+	"github.com/phucle/velda-edge/control-plane/internal/user/auth"
+	"github.com/phucle/velda-edge/control-plane/internal/user/rbac"
 )
 
 func setupAuthTest(t *testing.T) (*gin.Engine, *gin.Engine, *audit.Repository) {
@@ -60,6 +63,8 @@ func setupAuthTest(t *testing.T) (*gin.Engine, *gin.Engine, *audit.Repository) {
 	}))
 	v1 := adminR.Group("/api/v1")
 	auth.RegisterRoutes(v1, authSvc, mw)
+	rbac.RegisterRoutes(v1, rbac.NewService(rbac.NewRepository(store), nil, authSvc), mw, authSvc.RequireAnyPermission)
+	account.RegisterRoutes(v1, account.NewService(account.NewRepository(store), nil, authSvc), mw)
 	audit.RegisterRoutes(v1, auditRepo, mw)
 
 	syncR := gin.New()
@@ -163,7 +168,7 @@ func TestDisableUserEvictsCachedSession(t *testing.T) {
 	if wCreate.Code != http.StatusCreated {
 		t.Fatalf("create user: %d %s", wCreate.Code, wCreate.Body.String())
 	}
-	var created auth.User
+	var created user.User
 	_ = json.Unmarshal(wCreate.Body.Bytes(), &created)
 
 	wLogin := doJSON(adminR, http.MethodPost, "/api/v1/auth/login", map[string]string{
@@ -208,7 +213,7 @@ func TestRevokeAPITokenEvictsCache(t *testing.T) {
 			t.Fatalf("create %s token: %d %s", role, wTok.Code, wTok.Body.String())
 		}
 		var resp struct {
-			Token auth.APIToken `json:"token"`
+			Token user.APIToken `json:"token"`
 			Plain string        `json:"plain"`
 		}
 		_ = json.Unmarshal(wTok.Body.Bytes(), &resp)
@@ -245,7 +250,7 @@ func TestProtectedAdminAccount(t *testing.T) {
 		t.Fatalf("list users: %d", wList.Code)
 	}
 	var listResp struct {
-		Items []auth.User `json:"items"`
+		Items []user.User `json:"items"`
 	}
 	_ = json.Unmarshal(wList.Body.Bytes(), &listResp)
 	var adminID string
@@ -284,7 +289,7 @@ func TestProtectedAdminAccount(t *testing.T) {
 		t.Fatalf("list roles: %d", wRoles.Code)
 	}
 	var rolesResp struct {
-		Items []auth.Role `json:"items"`
+		Items []user.Role `json:"items"`
 	}
 	_ = json.Unmarshal(wRoles.Body.Bytes(), &rolesResp)
 	for _, r := range rolesResp.Items {
@@ -329,7 +334,7 @@ func TestSessionExpiresHeaderAndRefresh(t *testing.T) {
 	}
 	var sessionCookie *http.Cookie
 	for _, c := range wLogin.Result().Cookies() {
-		if c.Name == auth.SessionCookieName {
+		if c.Name == user.SessionCookieName {
 			sessionCookie = c
 		}
 	}
@@ -341,18 +346,18 @@ func TestSessionExpiresHeaderAndRefresh(t *testing.T) {
 	if wMe.Code != http.StatusOK {
 		t.Fatalf("me: %d %s", wMe.Code, wMe.Body.String())
 	}
-	expStr := wMe.Header().Get(auth.SessionExpiresInHeader)
+	expStr := wMe.Header().Get(user.SessionExpiresInHeader)
 	expSecs, err := strconv.Atoi(expStr)
 	if err != nil || expSecs <= 0 {
-		t.Fatalf("expected positive %s header, got %q", auth.SessionExpiresInHeader, expStr)
+		t.Fatalf("expected positive %s header, got %q", user.SessionExpiresInHeader, expStr)
 	}
 
 	wRefresh := doJSON(adminR, http.MethodPost, "/api/v1/auth/refresh", nil, nil, []*http.Cookie{sessionCookie})
 	if wRefresh.Code != http.StatusOK {
 		t.Fatalf("refresh: %d %s", wRefresh.Code, wRefresh.Body.String())
 	}
-	if got := wRefresh.Header().Get(auth.SessionExpiresInHeader); got == "" {
-		t.Fatalf("expected %s header on refresh response", auth.SessionExpiresInHeader)
+	if got := wRefresh.Header().Get(user.SessionExpiresInHeader); got == "" {
+		t.Fatalf("expected %s header on refresh response", user.SessionExpiresInHeader)
 	}
 
 	wLogout := doJSON(adminR, http.MethodPost, "/api/v1/auth/logout", nil, nil, []*http.Cookie{sessionCookie})

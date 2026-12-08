@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/phucle/velda-edge/control-plane/internal/auth"
+	"github.com/phucle/velda-edge/control-plane/internal/user"
 	"github.com/phucle/velda-edge/control-plane/internal/configops"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
@@ -376,7 +376,7 @@ func indexDomainItems(raw json.RawMessage, arrayKey string) map[string][]byte {
 	return res
 }
 
-func (s *Service) CreateCommit(ctx context.Context, actor auth.Actor, message, mode string, payload json.RawMessage) (*Commit, error) {
+func (s *Service) CreateCommit(ctx context.Context, actor user.Actor, message, mode string, payload json.RawMessage) (*Commit, error) {
 	message = strings.TrimSpace(message)
 	if len(message) < 2 || len(message) > 200 {
 		return nil, errx.Validation("invalid_message", "commit message must be 2..200 characters")
@@ -473,7 +473,7 @@ func (s *Service) DeleteCommit(ctx context.Context, id string) error {
 	return nil
 }
 
-func (s *Service) CreatePR(ctx context.Context, actor auth.Actor, title, desc, kind string, commitIDs []string) (*ChangeRequest, error) {
+func (s *Service) CreatePR(ctx context.Context, actor user.Actor, title, desc, kind string, commitIDs []string) (*ChangeRequest, error) {
 	title = strings.TrimSpace(title)
 	if len(title) < 2 || len(title) > 200 {
 		return nil, errx.Validation("invalid_title", "PR title must be 2..200 characters")
@@ -774,7 +774,7 @@ func (s *Service) ListComments(ctx context.Context, prID string) ([]PRComment, e
 	return out, nil
 }
 
-func (s *Service) AddComment(ctx context.Context, prID string, actor auth.Actor, body string) (*PRComment, error) {
+func (s *Service) AddComment(ctx context.Context, prID string, actor user.Actor, body string) (*PRComment, error) {
 	body = strings.TrimSpace(body)
 	if body == "" || len(body) > 4000 {
 		return nil, errx.Validation("invalid_comment", "comment body must be 1..4000 characters")
@@ -796,7 +796,7 @@ func (s *Service) AddComment(ctx context.Context, prID string, actor auth.Actor,
 	return &cm, nil
 }
 
-func (s *Service) ReviewPR(ctx context.Context, id string, actor auth.Actor, approve bool, comment string) (*ChangeRequest, error) {
+func (s *Service) ReviewPR(ctx context.Context, id string, actor user.Actor, approve bool, comment string) (*ChangeRequest, error) {
 	pr, err := s.GetPR(ctx, id)
 	if err != nil {
 		return nil, err
@@ -825,7 +825,7 @@ func (s *Service) ReviewPR(ctx context.Context, id string, actor auth.Actor, app
 	return s.GetPR(ctx, id)
 }
 
-func (s *Service) MergePR(ctx context.Context, id string, actor auth.Actor) (*ChangeRequest, *syncbranch.Release, error) {
+func (s *Service) MergePR(ctx context.Context, id string, actor user.Actor) (*ChangeRequest, *syncbranch.Release, error) {
 	pr, err := s.getPRRaw(ctx, id)
 	if err != nil {
 		return nil, nil, err
@@ -996,7 +996,7 @@ func (s *Service) GetDiscussionDetail(ctx context.Context, id string) (*Discussi
 	}, nil
 }
 
-func (s *Service) CreateDiscussion(ctx context.Context, actor auth.Actor, title, body string, labels []string, linkedPRID string) (*Discussion, error) {
+func (s *Service) CreateDiscussion(ctx context.Context, actor user.Actor, title, body string, labels []string, linkedPRID string) (*Discussion, error) {
 	title = strings.TrimSpace(title)
 	if len(title) < 2 || len(title) > 200 {
 		return nil, errx.Validation("invalid_title", "discussion title must be 2..200 characters")
@@ -1053,7 +1053,7 @@ func (s *Service) CreateDiscussion(ctx context.Context, actor auth.Actor, title,
 	return &d, nil
 }
 
-func (s *Service) AddDiscussionComment(ctx context.Context, id string, actor auth.Actor, body string) (*DiscussionComment, error) {
+func (s *Service) AddDiscussionComment(ctx context.Context, id string, actor user.Actor, body string) (*DiscussionComment, error) {
 	body = strings.TrimSpace(body)
 	if body == "" || len(body) > 4000 {
 		return nil, errx.Validation("invalid_comment", "comment body must be 1..4000 characters")

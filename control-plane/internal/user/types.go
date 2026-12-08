@@ -1,12 +1,18 @@
-package auth
+package user
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
 	"time"
 
-	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
+	"github.com/gin-gonic/gin"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -15,7 +21,12 @@ const (
 	ActorContextKey        = "velda_actor"
 	SessionExpiresInHeader = "X-Session-Expires-In"
 	DefaultSessionTTL      = 30 * time.Minute
+	maxBodyBytes           = 4 << 20
 )
+
+type Invalidator interface {
+	Invalidate(ctx context.Context, event string)
+}
 
 type Actor struct {
 	ID                 string   `json:"id"`
@@ -39,16 +50,41 @@ func (a Actor) HasPermission(perm string) bool {
 	if a.Role == "admin" {
 		return true
 	}
-	return permissionsSatisfy(a.Permissions, perm)
-}
-
-func permissionsSatisfy(perms []string, want string) bool {
-	for _, p := range perms {
-		if p == "*" || p == want {
+	for _, p := range a.Permissions {
+		if p == "*" || p == perm {
 			return true
 		}
 	}
 	return false
+}
+
+func ActorFromContext(c *gin.Context) Actor {
+	if raw, ok := c.Get(ActorContextKey); ok {
+		if a, ok := raw.(Actor); ok {
+			return a
+		}
+	}
+	return Actor{}
+}
+
+func ActorFromUser(u *User) Actor {
+	return Actor{
+		ID:                 u.ID,
+		Username:           u.Username,
+		FirstName:          u.FirstName,
+		LastName:           u.LastName,
+		Email:              u.Email,
+		Phone:              u.Phone,
+		Department:         u.Department,
+		Bio:                u.Bio,
+		HasAvatar:          u.HasAvatar,
+		AvatarETag:         u.AvatarETag,
+		TOTPEnabled:        u.TOTPEnabled,
+		Role:               u.Role,
+		Permissions:        u.Permissions,
+		MustChangePassword: u.MustChangePassword,
+		AuthType:           "session",
+	}
 }
 
 type User struct {
@@ -128,7 +164,7 @@ type UserIdentity struct {
 	LastLoginAt   *time.Time `json:"last_login_at,omitempty"`
 }
 
-type authFlow struct {
+type AuthFlow struct {
 	TokenHash    string
 	Kind         string
 	UserID       string
@@ -157,13 +193,6 @@ type APIToken struct {
 	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
 	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
 	CreatedAt   time.Time  `json:"created_at"`
-}
-
-type Options struct {
-	SessionTTL            time.Duration
-	CookieSecure          bool
-	Secrets               *secretbox.Box
-	DisableLoginRateLimit bool
 }
 
 var AllPermissions = []string{
@@ -210,7 +239,26 @@ var AllPermissions = []string{
 	"oidc:write",
 }
 
-func hashPassword(plain string) (string, error) {
+func DecodeJSON(c *gin.Context, dst any) error {
+	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, maxBodyBytes+1))
+	if err != nil {
+		return errx.Validation("invalid_body", "failed to read request body")
+	}
+	if len(raw) > maxBodyBytes {
+		return errx.Validation("body_too_large", "request body exceeds 4 MiB limit")
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return errx.Validation("invalid_json", fmt.Sprintf("invalid JSON payload: %v", err))
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return errx.Validation("invalid_json", "unexpected trailing tokens in JSON payload")
+	}
+	return nil
+}
+
+func HashPassword(plain string) (string, error) {
 	h, err := bcrypt.GenerateFromPassword([]byte(plain), bcrypt.DefaultCost)
 	if err != nil {
 		return "", err
@@ -218,11 +266,11 @@ func hashPassword(plain string) (string, error) {
 	return string(h), nil
 }
 
-func verifyPassword(hash, plain string) bool {
+func VerifyPassword(hash, plain string) bool {
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(plain)) == nil
 }
 
-func newSessionToken() (plain string, tokenHash string, err error) {
+func NewToken() (plain string, tokenHash string, err error) {
 	var buf [32]byte
 	if _, err = rand.Read(buf[:]); err != nil {
 		return "", "", err
@@ -233,7 +281,7 @@ func newSessionToken() (plain string, tokenHash string, err error) {
 	return plain, tokenHash, nil
 }
 
-func hashSessionToken(plain string) string {
+func HashToken(plain string) string {
 	sum := sha256.Sum256([]byte(plain))
 	return hex.EncodeToString(sum[:])
 }

@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	"github.com/phucle/velda-edge/control-plane/internal/auth"
+	"github.com/phucle/velda-edge/control-plane/internal/user"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
 
@@ -74,7 +74,7 @@ func (h *Handler) PayloadDiff(c *gin.Context) {
 func (h *Handler) ListCommits(c *gin.Context) {
 	author := ""
 	if c.Query("mine") == "true" || c.Query("mine") == "1" {
-		author = auth.ActorFromContext(c).ID
+		author = user.ActorFromContext(c).ID
 	}
 	items, err := h.svc.ListCommits(c.Request.Context(), author)
 	if err != nil {
@@ -94,7 +94,7 @@ func (h *Handler) CreateCommit(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	item, err := h.svc.CreateCommit(c.Request.Context(), auth.ActorFromContext(c), req.Message, req.Mode, req.Payload)
+	item, err := h.svc.CreateCommit(c.Request.Context(), user.ActorFromContext(c), req.Message, req.Mode, req.Payload)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -153,7 +153,7 @@ func (h *Handler) CreatePR(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	pr, err := h.svc.CreatePR(c.Request.Context(), auth.ActorFromContext(c), req.Title, req.Description, req.Kind, req.CommitIDs)
+	pr, err := h.svc.CreatePR(c.Request.Context(), user.ActorFromContext(c), req.Title, req.Description, req.Kind, req.CommitIDs)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -169,7 +169,7 @@ func (h *Handler) AddComment(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	cm, err := h.svc.AddComment(c.Request.Context(), c.Param("id"), auth.ActorFromContext(c), req.Body)
+	cm, err := h.svc.AddComment(c.Request.Context(), c.Param("id"), user.ActorFromContext(c), req.Body)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -182,7 +182,7 @@ func (h *Handler) ApprovePR(c *gin.Context) {
 		Comment string `json:"comment"`
 	}
 	_ = decodeJSON(c, &req)
-	pr, err := h.svc.ReviewPR(c.Request.Context(), c.Param("id"), auth.ActorFromContext(c), true, req.Comment)
+	pr, err := h.svc.ReviewPR(c.Request.Context(), c.Param("id"), user.ActorFromContext(c), true, req.Comment)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -195,7 +195,7 @@ func (h *Handler) RejectPR(c *gin.Context) {
 		Comment string `json:"comment"`
 	}
 	_ = decodeJSON(c, &req)
-	pr, err := h.svc.ReviewPR(c.Request.Context(), c.Param("id"), auth.ActorFromContext(c), false, req.Comment)
+	pr, err := h.svc.ReviewPR(c.Request.Context(), c.Param("id"), user.ActorFromContext(c), false, req.Comment)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -213,7 +213,7 @@ func (h *Handler) RebasePR(c *gin.Context) {
 }
 
 func (h *Handler) MergePR(c *gin.Context) {
-	pr, rel, err := h.svc.MergePR(c.Request.Context(), c.Param("id"), auth.ActorFromContext(c))
+	pr, rel, err := h.svc.MergePR(c.Request.Context(), c.Param("id"), user.ActorFromContext(c))
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -250,7 +250,7 @@ func (h *Handler) CreateDiscussion(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	item, err := h.svc.CreateDiscussion(c.Request.Context(), auth.ActorFromContext(c), req.Title, req.Body, req.Labels, req.LinkedPRID)
+	item, err := h.svc.CreateDiscussion(c.Request.Context(), user.ActorFromContext(c), req.Title, req.Body, req.Labels, req.LinkedPRID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -266,7 +266,7 @@ func (h *Handler) AddDiscussionComment(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	cm, err := h.svc.AddDiscussionComment(c.Request.Context(), c.Param("id"), auth.ActorFromContext(c), req.Body)
+	cm, err := h.svc.AddDiscussionComment(c.Request.Context(), c.Param("id"), user.ActorFromContext(c), req.Body)
 	if err != nil {
 		errx.Write(c, err)
 		return

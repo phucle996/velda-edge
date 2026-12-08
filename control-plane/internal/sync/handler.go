@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	"github.com/phucle/velda-edge/control-plane/internal/auth"
+	"github.com/phucle/velda-edge/control-plane/internal/user"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 )
@@ -170,7 +170,7 @@ func (h *Handler) RollbackRelease(c *gin.Context) {
 		errx.Write(c, errx.Validation("invalid_revision", "revision must be a positive integer"))
 		return
 	}
-	actor := auth.ActorFromContext(c)
+	actor := user.ActorFromContext(c)
 	rel, err := h.svc.RollbackToRevision(c.Request.Context(), rev, actor.Username)
 	if err != nil {
 		errx.Write(c, err)

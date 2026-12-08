@@ -4,12 +4,14 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/phucle/velda-edge/control-plane/internal/user"
 )
 
 const authCacheTTL = 60 * time.Second
 
 type cachedSession struct {
-	actor            Actor
+	actor            user.Actor
 	cachedUntil      time.Time
 	sessionExpiresAt time.Time
 }
@@ -36,17 +38,17 @@ func newAuthCache() *authCache {
 	}
 }
 
-func (c *authCache) getSession(tokenHash string, now time.Time) (Actor, time.Time, bool) {
+func (c *authCache) getSession(tokenHash string, now time.Time) (user.Actor, time.Time, bool) {
 	c.mu.RLock()
 	entry, ok := c.sessions[tokenHash]
 	c.mu.RUnlock()
 	if !ok || !now.Before(entry.cachedUntil) || !now.Before(entry.sessionExpiresAt) {
-		return Actor{}, time.Time{}, false
+		return user.Actor{}, time.Time{}, false
 	}
 	return entry.actor, entry.sessionExpiresAt, true
 }
 
-func (c *authCache) putSession(tokenHash string, actor Actor, sessionExpiresAt, now time.Time) {
+func (c *authCache) putSession(tokenHash string, actor user.Actor, sessionExpiresAt, now time.Time) {
 	until := now.Add(authCacheTTL)
 	if sessionExpiresAt.Before(until) {
 		until = sessionExpiresAt
@@ -98,7 +100,7 @@ func (c *authCache) getToken(tokenHash string, now time.Time) (cachedToken, bool
 	return entry, true
 }
 
-func (c *authCache) putToken(tokenHash string, tok *APIToken, now time.Time) {
+func (c *authCache) putToken(tokenHash string, tok *user.APIToken, now time.Time) {
 	until := now.Add(authCacheTTL)
 	if tok.ExpiresAt != nil && tok.ExpiresAt.Before(until) {
 		until = *tok.ExpiresAt

@@ -1,4 +1,4 @@
-package auth_test
+package user_test
 
 import (
 	"bytes"
@@ -16,10 +16,13 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/phucle/velda-edge/control-plane/internal/auth"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
+	"github.com/phucle/velda-edge/control-plane/internal/user"
+	"github.com/phucle/velda-edge/control-plane/internal/user/account"
+	"github.com/phucle/velda-edge/control-plane/internal/user/auth"
+	"github.com/phucle/velda-edge/control-plane/internal/user/rbac"
 )
 
 func setupAccountTest(t *testing.T) *gin.Engine {
@@ -33,10 +36,11 @@ func setupAccountTest(t *testing.T) *gin.Engine {
 	}
 	t.Cleanup(store.Close)
 
+	secrets := secretbox.New("test-secret-key-32-bytes-minimum")
 	authRepo := auth.NewRepository(store)
 	authSvc := auth.NewService(authRepo, auth.Options{
 		SessionTTL:            time.Hour,
-		Secrets:               secretbox.New("test-secret-key-32-bytes-minimum"),
+		Secrets:               secrets,
 		DisableLoginRateLimit: true,
 	})
 	if err := authSvc.Bootstrap(ctx, "admin", "admin-pass-123"); err != nil {
@@ -48,7 +52,10 @@ func setupAccountTest(t *testing.T) *gin.Engine {
 		Perm:  authSvc.RequirePermissions,
 	}
 	r := gin.New()
-	auth.RegisterRoutes(r.Group("/api/v1"), authSvc, mw)
+	v1 := r.Group("/api/v1")
+	auth.RegisterRoutes(v1, authSvc, mw)
+	rbac.RegisterRoutes(v1, rbac.NewService(rbac.NewRepository(store), secrets, authSvc), mw, authSvc.RequireAnyPermission)
+	account.RegisterRoutes(v1, account.NewService(account.NewRepository(store), secrets, authSvc), mw)
 	return r
 }
 
@@ -121,7 +128,7 @@ func TestProfileAvatarSessionsAnd2FA(t *testing.T) {
 		t.Fatalf("list sessions: %d", wSess.Code)
 	}
 	var sessResp struct {
-		Items []auth.SessionInfo `json:"items"`
+		Items []user.SessionInfo `json:"items"`
 	}
 	_ = json.Unmarshal(wSess.Body.Bytes(), &sessResp)
 	if len(sessResp.Items) != 2 {

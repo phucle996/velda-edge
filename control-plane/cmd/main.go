@@ -12,7 +12,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/phucle/velda-edge/control-plane/internal/audit"
-	"github.com/phucle/velda-edge/control-plane/internal/auth"
 	"github.com/phucle/velda-edge/control-plane/internal/changeops"
 	"github.com/phucle/velda-edge/control-plane/internal/configops"
 	"github.com/phucle/velda-edge/control-plane/internal/console"
@@ -29,6 +28,9 @@ import (
 	syncbranch "github.com/phucle/velda-edge/control-plane/internal/sync"
 	tlspkg "github.com/phucle/velda-edge/control-plane/internal/tls"
 	"github.com/phucle/velda-edge/control-plane/internal/upstream"
+	"github.com/phucle/velda-edge/control-plane/internal/user/account"
+	"github.com/phucle/velda-edge/control-plane/internal/user/auth"
+	"github.com/phucle/velda-edge/control-plane/internal/user/rbac"
 )
 
 func main() {
@@ -70,6 +72,9 @@ func main() {
 		log.Fatalf("[ControlPlane] auth bootstrap failed: %v", err)
 	}
 	authSvc.StartInvalidationListener(ctx)
+
+	rbacSvc := rbac.NewService(rbac.NewRepository(store), secrets, authSvc)
+	accountSvc := account.NewService(account.NewRepository(store), secrets, authSvc)
 
 	auditRepo := audit.NewRepository(store, audit.Options{
 		RetentionDays: cfg.AuditRetentionDays,
@@ -131,6 +136,8 @@ func main() {
 
 	v1 := adminRouter.Group("/api/v1")
 	auth.RegisterRoutes(v1, authSvc, mw)
+	rbac.RegisterRoutes(v1, rbacSvc, mw, authSvc.RequireAnyPermission)
+	account.RegisterRoutes(v1, accountSvc, mw)
 	audit.RegisterRoutes(v1, auditRepo, mw)
 	listener.RegisterRoutes(v1, listenerRepo, mw)
 	upstream.RegisterRoutes(v1, upstreamRepo, secrets, mw)

@@ -12,7 +12,10 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
 	"github.com/phucle/velda-edge/control-plane/internal/audit"
-	"github.com/phucle/velda-edge/control-plane/internal/auth"
+	"github.com/phucle/velda-edge/control-plane/internal/user"
+	"github.com/phucle/velda-edge/control-plane/internal/user/account"
+	"github.com/phucle/velda-edge/control-plane/internal/user/auth"
+	"github.com/phucle/velda-edge/control-plane/internal/user/rbac"
 	"github.com/phucle/velda-edge/control-plane/internal/changeops"
 	"github.com/phucle/velda-edge/control-plane/internal/configops"
 	"github.com/phucle/velda-edge/control-plane/internal/etp"
@@ -85,6 +88,8 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	}))
 	v1 := adminR.Group("/api/v1")
 	auth.RegisterRoutes(v1, authSvc, mw)
+	rbac.RegisterRoutes(v1, rbac.NewService(rbac.NewRepository(store), secrets, authSvc), mw, authSvc.RequireAnyPermission)
+	account.RegisterRoutes(v1, account.NewService(account.NewRepository(store), secrets, authSvc), mw)
 	audit.RegisterRoutes(v1, auditRepo, mw)
 	listener.RegisterRoutes(v1, lsnRepo, mw)
 	upstream.RegisterRoutes(v1, upsRepo, secrets, mw)
@@ -397,7 +402,7 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 		t.Fatalf("issue sync-agent token: %d %s", wSyncTok.Code, wSyncTok.Body.String())
 	}
 	var syncTokResp struct {
-		Token auth.APIToken `json:"token"`
+		Token user.APIToken `json:"token"`
 		Plain string        `json:"plain"`
 	}
 	_ = json.Unmarshal(wSyncTok.Body.Bytes(), &syncTokResp)
@@ -432,7 +437,7 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 		t.Fatalf("issue logs-reader token: %d %s", wLogsTok.Code, wLogsTok.Body.String())
 	}
 	var logsTokResp struct {
-		Token auth.APIToken `json:"token"`
+		Token user.APIToken `json:"token"`
 		Plain string        `json:"plain"`
 	}
 	_ = json.Unmarshal(wLogsTok.Body.Bytes(), &logsTokResp)
