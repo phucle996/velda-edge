@@ -236,8 +236,11 @@ func TestRevokeAPITokenEvictsCache(t *testing.T) {
 			APISecret string        `json:"api_secret"`
 		}
 		_ = json.Unmarshal(wTok.Body.Bytes(), &resp)
-		if resp.APIKey == "" || resp.APISecret == "" || resp.Token.APIKey != resp.APIKey || len(resp.Token.Permissions) == 0 {
-			t.Fatalf("unexpected token metadata: %+v", resp)
+		if resp.APIKey == "" || resp.APISecret == "" || resp.Token.APIKey != resp.APIKey || len(resp.Token.Permissions) != 0 {
+			t.Fatalf("unexpected token metadata (must not leak permissions): %+v", resp)
+		}
+		if wList := doJSON(adminR, http.MethodGet, "/api/v1/auth/tokens", nil, adminHdr, nil); wList.Code != http.StatusOK || bytes.Contains(wList.Body.Bytes(), []byte(`"permissions"`)) {
+			t.Fatalf("token list must not leak permissions: %d %s", wList.Code, wList.Body.String())
 		}
 		tokHdr := map[string]string{
 			user.HeaderAPIKey:    resp.APIKey,
@@ -316,6 +319,9 @@ func TestProtectedAdminAccount(t *testing.T) {
 	if wList.Code != http.StatusOK {
 		t.Fatalf("list users: %d", wList.Code)
 	}
+	if bytes.Contains(wList.Body.Bytes(), []byte(`"permissions"`)) {
+		t.Fatalf("GET /users must not leak permissions: %s", wList.Body.String())
+	}
 	var listResp struct {
 		Items []user.User `json:"items"`
 	}
@@ -354,6 +360,9 @@ func TestProtectedAdminAccount(t *testing.T) {
 	wRoles := doJSON(adminR, http.MethodGet, "/api/v1/roles", nil, adminHdr, nil)
 	if wRoles.Code != http.StatusOK {
 		t.Fatalf("list roles: %d", wRoles.Code)
+	}
+	if bytes.Contains(wRoles.Body.Bytes(), []byte(`"permissions"`)) {
+		t.Fatalf("GET /roles must not leak permissions: %s", wRoles.Body.String())
 	}
 	var rolesResp struct {
 		Items []user.Role `json:"items"`

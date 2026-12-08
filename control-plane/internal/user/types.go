@@ -106,7 +106,7 @@ type User struct {
 	TOTPEnabled        bool      `json:"totp_enabled"`
 	Role               string    `json:"role"`
 	Roles              []string  `json:"roles"`
-	Permissions        []string  `json:"permissions"`
+	Permissions        []string  `json:"permissions,omitempty"`
 	Enabled            bool      `json:"enabled"`
 	MustChangePassword bool      `json:"must_change_password"`
 	CreatedAt          time.Time `json:"created_at"`
@@ -183,7 +183,8 @@ type Role struct {
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
 	IsSystem    bool      `json:"is_system"`
-	Permissions []string  `json:"permissions"`
+	Assignable  bool      `json:"assignable,omitempty"`
+	Permissions []string  `json:"permissions,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
@@ -192,7 +193,7 @@ type APIToken struct {
 	ID          string     `json:"id"`
 	Name        string     `json:"name"`
 	APIKey      string     `json:"api_key"`
-	Permissions []string   `json:"permissions,omitempty"`
+	Permissions []string   `json:"-"`
 	CreatedBy   string     `json:"created_by"`
 	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
 	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`

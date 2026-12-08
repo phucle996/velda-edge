@@ -59,7 +59,6 @@ func (r *Repository) CreateUser(ctx context.Context, id, username, passHash, rol
 	} else {
 		u.Roles = []string{}
 	}
-	u.Permissions, _ = r.permissionsForUser(ctx, u.ID, u.Role)
 	return &u, nil
 }
 
@@ -81,7 +80,6 @@ func (r *Repository) GetUser(ctx context.Context, id string) (*user.User, error)
 	if err != nil {
 		return nil, errx.Internal("query user", err)
 	}
-	u.Permissions, _ = r.permissionsForUser(ctx, u.ID, u.Role)
 	u.Roles, _ = r.rolesForUser(ctx, u.ID, u.Role)
 	return &u, nil
 }
@@ -113,7 +111,6 @@ func (r *Repository) ListUsers(ctx context.Context) ([]user.User, error) {
 
 	for i := range out {
 		out[i].Roles, _ = r.rolesForUser(ctx, out[i].ID, out[i].Role)
-		out[i].Permissions, _ = r.permissionsForUser(ctx, out[i].ID, out[i].Role)
 	}
 	if out == nil {
 		out = []user.User{}
@@ -180,7 +177,6 @@ func (r *Repository) UpdateUser(ctx context.Context, id string, role *string, en
 		return nil, errx.Internal("commit update user", err)
 	}
 	u.Roles, _ = r.rolesForUser(ctx, u.ID, u.Role)
-	u.Permissions, _ = r.permissionsForUser(ctx, u.ID, u.Role)
 	return &u, nil
 }
 
@@ -240,30 +236,20 @@ func (r *Repository) rolesForUser(ctx context.Context, userID, primaryRole strin
 	return out, nil
 }
 
-func (r *Repository) permissionsForUser(ctx context.Context, userID, primaryRole string) ([]string, error) {
-	rows, err := r.store.Query(ctx, `
-		SELECT DISTINCT rp.permission
-		FROM role_permissions rp
-		JOIN roles ro ON ro.id = rp.role_id
-		LEFT JOIN user_roles ur ON ur.role_id = ro.id AND ur.user_id = ?
-		WHERE ur.user_id IS NOT NULL OR ro.name = ?
-		ORDER BY rp.permission ASC
-	`, userID, primaryRole)
+func (r *Repository) GetRole(ctx context.Context, id string) (*user.Role, error) {
+	var ro user.Role
+	err := r.store.QueryRow(ctx, `
+		SELECT id, name, description, is_system, created_at, updated_at
+		FROM roles WHERE id = ?
+	`, id).Scan(&ro.ID, &ro.Name, &ro.Description, &ro.IsSystem, db.ScanTime(&ro.CreatedAt), db.ScanTime(&ro.UpdatedAt))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errx.NotFound("role_not_found", fmt.Sprintf("role %q not found", id))
+	}
 	if err != nil {
-		return []string{}, err
+		return nil, errx.Internal("get role", err)
 	}
-	defer func() { _ = rows.Close() }()
-	var perms []string
-	for rows.Next() {
-		var p string
-		if err := rows.Scan(&p); err == nil {
-			perms = append(perms, p)
-		}
-	}
-	if perms == nil {
-		perms = []string{}
-	}
-	return perms, nil
+	ro.Permissions, _ = r.rolePermissions(ctx, ro.ID)
+	return &ro, nil
 }
 
 func (r *Repository) ListRoles(ctx context.Context) ([]user.Role, error) {

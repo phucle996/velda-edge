@@ -89,7 +89,8 @@ export interface Role {
   name: string;
   description: string;
   is_system: boolean;
-  permissions: string[];
+  assignable?: boolean;
+  permissions?: string[];
   created_at: string;
   updated_at: string;
 }
@@ -98,7 +99,6 @@ export interface APIToken {
   id: string;
   name: string;
   api_key: string;
-  permissions?: string[];
   created_by: string;
   expires_at?: string | null;
   last_used_at?: string | null;

@@ -253,11 +253,40 @@ func (h *Handler) ListRoles(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
+	actor := user.ActorFromContext(c)
+	for i := range items {
+		items[i].Assignable = checkRolePermSubset(actor, items[i].Permissions) == nil
+		items[i].Permissions = nil
+	}
 	c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
 }
 
+func (h *Handler) GetRole(c *gin.Context) {
+	ro, err := h.svc.repo.GetRole(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	if ro.IsSystem {
+		errx.Write(c, errx.Forbidden("system_role_protected", "system role permissions are protected"))
+		return
+	}
+	if err := checkRolePermSubset(user.ActorFromContext(c), ro.Permissions); err != nil {
+		errx.Write(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, ro)
+}
+
 func (h *Handler) ListPermissions(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"items": user.AllPermissions})
+	actor := user.ActorFromContext(c)
+	allowed := make([]string, 0, len(actor.Permissions))
+	for _, p := range user.AllPermissions {
+		if actor.HasPermission(p) {
+			allowed = append(allowed, p)
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"items": allowed})
 }
 
 func checkRolePermSubset(actor user.Actor, perms []string) error {
@@ -301,6 +330,7 @@ func (h *Handler) CreateRole(c *gin.Context) {
 		return
 	}
 	h.svc.invalidate(c.Request.Context(), "role:*")
+	ro.Permissions = nil
 	c.JSON(http.StatusCreated, ro)
 }
 
@@ -329,6 +359,7 @@ func (h *Handler) UpdateRole(c *gin.Context) {
 		return
 	}
 	h.svc.invalidate(c.Request.Context(), "role:*")
+	ro.Permissions = nil
 	c.JSON(http.StatusOK, ro)
 }
 

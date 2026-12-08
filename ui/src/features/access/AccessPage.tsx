@@ -137,7 +137,6 @@ export function AccessPage() {
     name: string;
     apiKey: string;
     apiSecret: string;
-    permissions: string[];
   } | null>(null);
   const [copiedField, setCopiedField] = useState<'key' | 'secret' | 'curl' | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<APIToken | null>(null);
@@ -188,8 +187,8 @@ export function AccessPage() {
   }, []);
 
   const assignableRoles = useMemo(
-    () => roles.filter((r) => r.permissions.every((p) => can(p))),
-    [roles, can],
+    () => roles.filter((r) => r.assignable),
+    [roles],
   );
 
   const grantablePermissions = useMemo(
@@ -332,12 +331,17 @@ export function AccessPage() {
     setRoleDrawerOpen(true);
   };
 
-  const openEditRole = (r: Role) => {
-    setEditingRole(r);
-    setRName(r.name);
-    setRDesc(r.description);
-    setRPerms([...r.permissions]);
-    setRoleDrawerOpen(true);
+  const openEditRole = async (r: Role) => {
+    try {
+      const detail = await apiRequest<Role>(`/api/v1/roles/${encodeURIComponent(r.id)}`);
+      setEditingRole(detail);
+      setRName(detail.name);
+      setRDesc(detail.description);
+      setRPerms([...(detail.permissions ?? [])]);
+      setRoleDrawerOpen(true);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to load role for editing');
+    }
   };
 
   const saveRole = async () => {
@@ -393,7 +397,6 @@ export function AccessPage() {
         name: res.token.name,
         apiKey: res.api_key,
         apiSecret: res.api_secret,
-        permissions: res.token.permissions ?? [],
       });
       setTokenDrawerOpen(false);
       setTName('');
@@ -806,21 +809,19 @@ export function AccessPage() {
       )}
 
       {tab === 'roles' && canRolesRead && (
-        <Panel title="RBAC Roles & Permissions">
+        <Panel title="RBAC Roles">
           <Table
             sort={roleSort}
             onSort={setRoleSort}
             headers={[
               { label: 'Role', sortKey: 'name' },
               { label: 'Type', sortKey: 'type' },
-              { label: 'Permissions', sortKey: 'perms' },
               'Actions',
             ]}
           >
             {sortRows(roles, roleSort, {
               name: (r) => r.name,
               type: (r) => r.is_system,
-              perms: (r) => r.permissions.length,
             }).map((r) => (
               <tr key={r.id} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
                 <td className="py-2.5 px-3">
@@ -838,28 +839,12 @@ export function AccessPage() {
                   </Badge>
                 </td>
                 <td className="py-2.5 px-3">
-                  <div className="flex flex-wrap gap-1">
-                    {r.permissions.slice(0, 6).map((p) => (
-                      <Badge key={p} tone="blue">
-                        {p}
-                      </Badge>
-                    ))}
-                    {r.permissions.length > 6 && (
-                      <span title={r.permissions.join(', ')}>
-                        <Badge tone="neutral" className="mono">
-                          +{r.permissions.length - 6} more ({r.permissions.length} total)
-                        </Badge>
-                      </span>
-                    )}
-                  </div>
-                </td>
-                <td className="py-2.5 px-3">
                   {r.is_system ? (
                     <span className="text-[11.5px] text-slate-400 dark:text-[#8E95A5]">Protected</span>
                   ) : canRolesUpdate || canRolesDelete ? (
                     <div className="flex items-center gap-1.5">
-                      {canRolesUpdate && (
-                        <Button size="sm" onClick={() => openEditRole(r)}>
+                      {canRolesUpdate && r.assignable && (
+                        <Button size="sm" onClick={() => void openEditRole(r)}>
                           <Pencil className="w-3 h-3" />
                         </Button>
                       )}
