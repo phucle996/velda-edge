@@ -29,6 +29,8 @@ use crate::domain::is_valid_domain;
 
 pub const HEADER_CONFIG_HASH: &str = "x-velda-config-hash";
 pub const HEADER_REVISION: &str = "x-velda-revision";
+pub const HEADER_API_KEY: &str = "x-velda-api-key";
+pub const HEADER_API_SECRET: &str = "x-velda-api-secret";
 pub const DEFAULT_SYNC_PATH: &str = "/api/v1/sync/snapshot";
 pub const MAX_DECOMPRESSED_PAYLOAD_SIZE: usize = 64 * 1024 * 1024;
 
@@ -182,7 +184,8 @@ struct ParsedTarget {
 pub struct ControlPlaneProvider {
     endpoint: String,
     timeout: Duration,
-    sync_token: Option<String>,
+    api_key: Option<String>,
+    api_secret: Option<String>,
     ca_cert_path: Option<PathBuf>,
     client_cert_path: Option<PathBuf>,
     client_key_path: Option<PathBuf>,
@@ -196,7 +199,10 @@ impl std::fmt::Debug for ControlPlaneProvider {
         f.debug_struct("ControlPlaneProvider")
             .field("endpoint", &self.endpoint)
             .field("timeout", &self.timeout)
-            .field("has_sync_token", &self.sync_token.is_some())
+            .field(
+                "has_api_credentials",
+                &(self.api_key.is_some() && self.api_secret.is_some()),
+            )
             .field("ca_cert_path", &self.ca_cert_path)
             .field("client_cert_path", &self.client_cert_path)
             .field("client_key_path", &self.client_key_path)
@@ -209,7 +215,8 @@ impl ControlPlaneProvider {
         Self {
             endpoint: endpoint.into(),
             timeout: Duration::from_secs(10),
-            sync_token: None,
+            api_key: None,
+            api_secret: None,
             ca_cert_path: None,
             client_cert_path: None,
             client_key_path: None,
@@ -224,10 +231,16 @@ impl ControlPlaneProvider {
         self
     }
 
-    pub fn with_sync_token(mut self, token: impl Into<String>) -> Self {
-        let trimmed = token.into().trim().to_string();
-        if !trimmed.is_empty() {
-            self.sync_token = Some(trimmed);
+    pub fn with_api_credentials(
+        mut self,
+        api_key: impl Into<String>,
+        api_secret: impl Into<String>,
+    ) -> Self {
+        let key = api_key.into().trim().to_string();
+        let secret = api_secret.into().trim().to_string();
+        if !key.is_empty() && !secret.is_empty() {
+            self.api_key = Some(key);
+            self.api_secret = Some(secret);
         }
         self
     }
@@ -406,8 +419,10 @@ impl ControlPlaneProvider {
                 .header(header::ACCEPT_ENCODING, "zstd, gzip")
                 .header(HEADER_REVISION, current_revision.to_string());
 
-            if let Some(tok) = &self.sync_token {
-                builder = builder.header(header::AUTHORIZATION, format!("Bearer {tok}"));
+            if let (Some(key), Some(secret)) = (&self.api_key, &self.api_secret) {
+                builder = builder
+                    .header(HEADER_API_KEY, key.as_str())
+                    .header(HEADER_API_SECRET, secret.as_str());
             }
 
             if let Some(h) = current_hash

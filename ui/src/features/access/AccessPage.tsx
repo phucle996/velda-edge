@@ -653,6 +653,7 @@ export function AccessPage() {
               <Button
                 size="sm"
                 variant="ghost"
+                className="shrink-0 whitespace-nowrap"
                 onClick={() =>
                   void copyCredential(
                     'curl',
@@ -1417,7 +1418,7 @@ export function AccessPage() {
 
       <ConfirmDialog
         open={Boolean(revokeTarget)}
-        title="Revoke Bearer Token?"
+        title="Revoke API Token?"
         message={`Revoke "${revokeTarget?.name}" (${revokeTarget?.api_key})? Any client authenticating with this API key will receive 401 immediately.`}
         confirmLabel="Revoke Token"
         onCancel={() => setRevokeTarget(null)}

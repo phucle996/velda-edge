@@ -80,6 +80,57 @@ func (s *Service) StageImportCommit(ctx context.Context, actor user.Actor, req c
 	return cmt.ID, nil
 }
 
+func checkPayloadWritePerms(actor user.Actor, parsed configops.ImportRequest) error {
+	if actor.IsAdmin() {
+		return nil
+	}
+	check := func(perm string) error {
+		if !actor.HasPermission(perm) {
+			return errx.Forbidden("forbidden", "missing required permission: "+perm)
+		}
+		return nil
+	}
+	if parsed.Mode == "replace" {
+		for _, p := range []string{"listeners:write", "upstreams:write", "routes:write", "plugins:write", "tls:write", "etp:write"} {
+			if err := check(p); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if len(parsed.Listeners) > 0 || (parsed.Deletes != nil && len(parsed.Deletes.Listeners) > 0) {
+		if err := check("listeners:write"); err != nil {
+			return err
+		}
+	}
+	if len(parsed.Upstreams) > 0 || (parsed.Deletes != nil && len(parsed.Deletes.Upstreams) > 0) {
+		if err := check("upstreams:write"); err != nil {
+			return err
+		}
+	}
+	if len(parsed.Routes) > 0 || (parsed.Deletes != nil && len(parsed.Deletes.Routes) > 0) {
+		if err := check("routes:write"); err != nil {
+			return err
+		}
+	}
+	if len(parsed.Plugins) > 0 || (parsed.Deletes != nil && len(parsed.Deletes.Plugins) > 0) {
+		if err := check("plugins:write"); err != nil {
+			return err
+		}
+	}
+	if len(parsed.TLS) > 0 || (parsed.Deletes != nil && len(parsed.Deletes.TLS) > 0) {
+		if err := check("tls:write"); err != nil {
+			return err
+		}
+	}
+	if len(parsed.ETPs) > 0 || (parsed.Deletes != nil && len(parsed.Deletes.ETPs) > 0) {
+		if err := check("etp:write"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Service) createCommit(ctx context.Context, actor user.Actor, message, mode string, payload json.RawMessage) (*Commit, error) {
 	message = strings.TrimSpace(message)
 	if len(message) < 2 || len(message) > 200 {
@@ -97,6 +148,9 @@ func (s *Service) createCommit(ctx context.Context, actor user.Actor, message, m
 		return nil, errx.Validation("invalid_payload", fmt.Sprintf("invalid declarative payload: %v", err))
 	}
 	parsed.Mode = mode
+	if err := checkPayloadWritePerms(actor, parsed); err != nil {
+		return nil, err
+	}
 	canonical, _ := json.Marshal(parsed)
 	sum := sha256.Sum256(canonical)
 	delCount := 0
@@ -306,13 +360,28 @@ func (s *Service) handleCommitDiff(c *gin.Context) {
 }
 
 func (s *Service) handleDeleteCommit(c *gin.Context) {
-	res, err := s.store.Exec(c.Request.Context(), `DELETE FROM change_commits WHERE id = ?`, c.Param("id"))
+	ctx := c.Request.Context()
+	actor := user.ActorFromContext(c)
+	cmt, err := s.getCommit(ctx, c.Param("id"))
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	if cmt.MergedPRID != nil && *cmt.MergedPRID != "" {
+		errx.Write(c, errx.Conflict("commit_already_merged", "cannot delete a commit that has already been merged into a release", nil))
+		return
+	}
+	if cmt.AuthorID != actor.ID && !actor.IsAdmin() {
+		errx.Write(c, errx.Forbidden("commit_owner_required", "only the commit author or an admin can delete an unmerged commit"))
+		return
+	}
+	res, err := s.store.Exec(ctx, `DELETE FROM change_commits WHERE id = ? AND merged_pr_id IS NULL`, cmt.ID)
 	if err != nil {
 		errx.Write(c, errx.Internal("delete commit", err))
 		return
 	}
 	if affected, _ := res.RowsAffected(); affected == 0 {
-		errx.Write(c, errx.NotFound("commit_not_found", fmt.Sprintf("commit %q not found", c.Param("id"))))
+		errx.Write(c, errx.Conflict("commit_already_merged", "commit was merged concurrently and can no longer be deleted", nil))
 		return
 	}
 	c.Status(http.StatusNoContent)

@@ -51,6 +51,15 @@ func (h *Handler) CreateUser(c *gin.Context) {
 	if req.Role == "" {
 		req.Role = "viewer"
 	}
+	rolePerms, err := h.svc.repo.RolePermissionsByName(c.Request.Context(), req.Role)
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	if err := checkRolePermSubset(user.ActorFromContext(c), rolePerms); err != nil {
+		errx.Write(c, err)
+		return
+	}
 	hash, err := user.HashPassword(req.Password)
 	if err != nil {
 		errx.Write(c, errx.Internal("hash password", err))
@@ -97,6 +106,17 @@ func (h *Handler) UpdateUser(c *gin.Context) {
 		}
 		if req.Password != nil && *req.Password != "" {
 			errx.Write(c, errx.Forbidden("protected_admin_forbidden", "the system admin password must be changed via My Account / change-password"))
+			return
+		}
+	}
+	if req.Role != nil && strings.TrimSpace(*req.Role) != "" {
+		rolePerms, err := h.svc.repo.RolePermissionsByName(c.Request.Context(), strings.TrimSpace(*req.Role))
+		if err != nil {
+			errx.Write(c, err)
+			return
+		}
+		if err := checkRolePermSubset(actor, rolePerms); err != nil {
+			errx.Write(c, err)
 			return
 		}
 	}

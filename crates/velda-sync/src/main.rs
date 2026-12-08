@@ -122,8 +122,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut control_plane = ControlPlaneProvider::new(endpoint.clone())
                 .with_timeout(Duration::from_millis(control_plane_timeout_ms));
 
-            if let Ok(token) = env::var("VELDA_SYNC_TOKEN") {
-                control_plane = control_plane.with_sync_token(token);
+            if let (Ok(api_key), Ok(api_secret)) = (
+                env::var("VELDA_SYNC_API_KEY"),
+                env::var("VELDA_SYNC_API_SECRET"),
+            ) {
+                control_plane = control_plane.with_api_credentials(api_key, api_secret);
             }
 
             if let (Ok(cert), Ok(key)) =

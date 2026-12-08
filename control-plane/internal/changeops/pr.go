@@ -422,8 +422,20 @@ func (s *Service) handleCreatePR(c *gin.Context) {
 			errx.Write(c, err)
 			return
 		}
+		if len(commits) == 0 {
+			errx.Write(c, errx.Validation("missing_commits", "commit_bundle PR requires at least one valid commit_id"))
+			return
+		}
 		commitIDs = make([]string, len(commits))
 		for i, cm := range commits {
+			if cm.MergedPRID != nil && *cm.MergedPRID != "" {
+				errx.Write(c, errx.Conflict("commit_already_merged", fmt.Sprintf("commit %q was already merged in PR %q", cm.ID, *cm.MergedPRID), nil))
+				return
+			}
+			if cm.AuthorID != actor.ID && !actor.IsAdmin() {
+				errx.Write(c, errx.Forbidden("commit_owner_required", fmt.Sprintf("cannot bundle commit %q authored by %q", cm.ID, cm.AuthorName)))
+				return
+			}
 			commitIDs[i] = cm.ID
 		}
 		merged := mergeCommitPayloads(parts)
@@ -547,9 +559,21 @@ func (s *Service) reviewPR(c *gin.Context, approve bool) {
 		errx.Write(c, errx.Conflict("pr_not_open", fmt.Sprintf("change request is already %q", pr.Status), nil))
 		return
 	}
-	if approve && pr.AuthorID == actor.ID && !actor.IsAdmin() {
-		errx.Write(c, errx.Forbidden("self_approval_forbidden", "non-admin authors cannot approve their own change request"))
-		return
+	if approve && !actor.IsAdmin() {
+		if pr.AuthorID == actor.ID {
+			errx.Write(c, errx.Forbidden("self_approval_forbidden", "non-admin authors cannot approve their own change request"))
+			return
+		}
+		if len(pr.CommitIDs) > 0 {
+			if commits, _, lerr := s.loadCommitsRaw(ctx, pr.CommitIDs); lerr == nil {
+				for _, cm := range commits {
+					if cm.AuthorID == actor.ID {
+						errx.Write(c, errx.Forbidden("self_approval_forbidden", "non-admin authors cannot approve a change request containing their own commits"))
+						return
+					}
+				}
+			}
+		}
 	}
 
 	nextStatus := "rejected"
@@ -582,9 +606,14 @@ func (s *Service) reviewPR(c *gin.Context, approve bool) {
 func (s *Service) handleRebasePR(c *gin.Context) {
 	ctx := c.Request.Context()
 	id := c.Param("id")
+	actor := user.ActorFromContext(c)
 	pr, err := s.getPRRaw(ctx, id)
 	if err != nil {
 		errx.Write(c, err)
+		return
+	}
+	if pr.AuthorID != actor.ID && !actor.HasPermission("changes:pr:merge") && !actor.IsAdmin() {
+		errx.Write(c, errx.Forbidden("pr_owner_required", "only the PR author, a release merger, or an admin can rebase this change request"))
 		return
 	}
 	if pr.Status != "open" && pr.Status != "approved" {

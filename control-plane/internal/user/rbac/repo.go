@@ -289,6 +289,21 @@ func (r *Repository) ListRoles(ctx context.Context) ([]user.Role, error) {
 	return out, nil
 }
 
+func (r *Repository) RolePermissionsByName(ctx context.Context, roleName string) ([]string, error) {
+	if roleName == "admin" {
+		return []string{"*"}, nil
+	}
+	var roleID string
+	err := r.store.QueryRow(ctx, `SELECT id FROM roles WHERE name = ?`, roleName).Scan(&roleID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errx.Validation("unknown_role", fmt.Sprintf("role %q does not exist", roleName))
+	}
+	if err != nil {
+		return nil, errx.Internal("lookup role", err)
+	}
+	return r.rolePermissions(ctx, roleID)
+}
+
 func (r *Repository) rolePermissions(ctx context.Context, roleID string) ([]string, error) {
 	rows, err := r.store.Query(ctx, `SELECT permission FROM role_permissions WHERE role_id = ? ORDER BY permission ASC`, roleID)
 	if err != nil {
