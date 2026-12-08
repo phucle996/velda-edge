@@ -101,7 +101,7 @@ func (s *Service) invalidate(ctx context.Context, event string) {
 }
 
 func (s *Service) Bootstrap(ctx context.Context, defaultUser, defaultPassword string) error {
-	if err := s.repo.EnsureSystemRoles(ctx); err != nil {
+	if err := s.repo.EnsureAdminRole(ctx); err != nil {
 		return err
 	}
 	count, err := s.repo.CountUsers(ctx)

@@ -210,64 +210,6 @@ var AllPermissions = []string{
 	"oidc:write",
 }
 
-var SystemRoleDescriptions = map[string]string{
-	"admin":      "Full administrative access to all control plane resources",
-	"operator":   "Manage gateway config, PR lifecycle, releases, observability, and audit logs",
-	"editor":     "Edit gateway config, author commits/PRs, and read observability signals",
-	"reviewer":   "Review PRs, inspect gateway config, audit logs, and observability signals",
-	"viewer":     "Read-only access to gateway config, releases, and observability signals",
-	"sync-agent": "Data Plane velda-sync snapshot pull (releases:read)",
-}
-
-var SystemRoles = map[string][]string{
-	"admin": {"*"},
-	"operator": {
-		"listeners:read", "listeners:write",
-		"upstreams:read", "upstreams:write",
-		"routes:read", "routes:write",
-		"plugins:read", "plugins:write",
-		"etp:read", "etp:write",
-		"tls:read", "tls:write",
-		"config:export", "config:import", "config:validate",
-		"changes:read", "changes:commit", "changes:pr:create", "changes:pr:comment", "changes:pr:review", "changes:pr:merge",
-		"releases:read", "releases:rollback",
-		"observability:metrics:read", "observability:logs:read", "observability:traces:read",
-		"observability:connections:read", "observability:connections:write",
-		"audit:read",
-	},
-	"editor": {
-		"listeners:read", "listeners:write",
-		"upstreams:read", "upstreams:write",
-		"routes:read", "routes:write",
-		"plugins:read", "plugins:write",
-		"etp:read", "etp:write",
-		"tls:read", "tls:write",
-		"config:export", "config:import", "config:validate",
-		"changes:read", "changes:commit", "changes:pr:create", "changes:pr:comment",
-		"releases:read",
-		"observability:metrics:read", "observability:logs:read", "observability:traces:read",
-		"observability:connections:read",
-	},
-	"reviewer": {
-		"listeners:read", "upstreams:read", "routes:read", "plugins:read", "etp:read", "tls:read",
-		"config:export", "config:validate",
-		"changes:read", "changes:pr:comment", "changes:pr:review",
-		"releases:read",
-		"observability:metrics:read", "observability:logs:read", "observability:traces:read",
-		"observability:connections:read",
-		"audit:read",
-	},
-	"viewer": {
-		"listeners:read", "upstreams:read", "routes:read", "plugins:read", "etp:read", "tls:read",
-		"config:export",
-		"changes:read",
-		"releases:read",
-		"observability:metrics:read", "observability:logs:read", "observability:traces:read",
-		"observability:connections:read",
-	},
-	"sync-agent": {"releases:read"},
-}
-
 func hashPassword(plain string) (string, error) {
 	h, err := bcrypt.GenerateFromPassword([]byte(plain), bcrypt.DefaultCost)
 	if err != nil {

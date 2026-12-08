@@ -21,72 +21,32 @@ func NewRepository(store *db.Store) *Repository {
 	return &Repository{store: store}
 }
 
-func (r *Repository) EnsureSystemRoles(ctx context.Context) error {
+func (r *Repository) EnsureAdminRole(ctx context.Context) error {
 	tx, err := r.store.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("begin seed system roles: %w", err)
+		return fmt.Errorf("begin ensure admin role: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var adminExists int
-	err = tx.QueryRow(ctx, `SELECT 1 FROM roles WHERE id = 'role_admin'`).Scan(&adminExists)
-	freshBootstrap := errors.Is(err, sql.ErrNoRows)
-	if err != nil && !freshBootstrap {
-		return fmt.Errorf("check admin role: %w", err)
-	}
-
 	now := r.store.NowArg()
-	adminDesc := SystemRoleDescriptions["admin"]
-	if adminDesc == "" {
-		adminDesc = "Full administrative access to all control plane resources"
-	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO roles (id, name, description, is_system)
-		VALUES ('role_admin', 'admin', ?, TRUE)
+		VALUES ('role_admin', 'admin', 'Full administrative access to all control plane resources', TRUE)
 		ON CONFLICT (id) DO UPDATE SET
-			description = EXCLUDED.description,
 			is_system = TRUE,
 			updated_at = ?
-	`, adminDesc, now); err != nil {
-		return fmt.Errorf("seed role admin: %w", err)
+	`, now); err != nil {
+		return fmt.Errorf("ensure admin role: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM role_permissions WHERE role_id = 'role_admin'`); err != nil {
 		return fmt.Errorf("clear admin perms: %w", err)
 	}
-	for _, p := range SystemRoles["admin"] {
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO role_permissions (role_id, permission)
-			VALUES ('role_admin', ?)
-			ON CONFLICT DO NOTHING
-		`, p); err != nil {
-			return fmt.Errorf("seed admin perm %s: %w", p, err)
-		}
-	}
-
-	if freshBootstrap {
-		for name, perms := range SystemRoles {
-			if name == "admin" {
-				continue
-			}
-			roleID := "role_" + name
-			desc := SystemRoleDescriptions[name]
-			if _, err := tx.Exec(ctx, `
-				INSERT INTO roles (id, name, description, is_system)
-				VALUES (?, ?, ?, FALSE)
-				ON CONFLICT (id) DO NOTHING
-			`, roleID, name, desc); err != nil {
-				return fmt.Errorf("seed starter role %s: %w", name, err)
-			}
-			for _, p := range perms {
-				if _, err := tx.Exec(ctx, `
-					INSERT INTO role_permissions (role_id, permission)
-					VALUES (?, ?)
-					ON CONFLICT DO NOTHING
-				`, roleID, p); err != nil {
-					return fmt.Errorf("seed starter role perm %s/%s: %w", name, p, err)
-				}
-			}
-		}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO role_permissions (role_id, permission)
+		VALUES ('role_admin', '*')
+		ON CONFLICT DO NOTHING
+	`); err != nil {
+		return fmt.Errorf("ensure admin wildcard perm: %w", err)
 	}
 	return tx.Commit()
 }

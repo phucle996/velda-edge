@@ -455,7 +455,7 @@ export function AccountPage() {
   const otherSessionCount = sessions.filter((s) => !s.current).length;
 
   return (
-    <div className="space-y-4">
+    <div className="max-w-5xl space-y-4">
       <PageHeader
         title={t('pages.account.title')}
         subtitle={t('pages.account.subtitle')}
@@ -473,18 +473,18 @@ export function AccountPage() {
       />
 
       {tab === 'profile' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <div className="lg:col-span-2 space-y-4">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
+          <div className="lg:col-span-2 space-y-4 min-w-0">
             <Panel title="Personal Profile" subtitle="Stored in Control Plane database; displayed in the sidebar and audit views">
-              <div className="flex flex-wrap items-center gap-4 pb-4 mb-4 border-b border-[#DCE1E7] dark:border-[#2C3235]">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-4 pb-4 mb-4 border-b border-[#DCE1E7] dark:border-[#2C3235]">
                 {user?.has_avatar ? (
                   <img
                     src={`/api/v1/auth/me/avatar?v=${encodeURIComponent(user.avatar_etag || '1')}`}
                     alt={fullName}
-                    className="w-16 h-16 rounded-full object-cover ring-2 ring-[#DCE1E7] dark:ring-[#30363D]"
+                    className="w-16 h-16 rounded-full object-cover ring-2 ring-[#DCE1E7] dark:ring-[#30363D] shrink-0"
                   />
                 ) : (
-                  <div className="w-16 h-16 rounded-full bg-gradient-to-br from-[#FF780A] to-[#3871DC] flex items-center justify-center text-xl font-bold text-white shadow-sm">
+                  <div className="w-16 h-16 rounded-full bg-gradient-to-br from-[#FF780A] to-[#3871DC] flex items-center justify-center text-xl font-bold text-white shadow-sm shrink-0">
                     {initialLetter}
                   </div>
                 )}
@@ -495,7 +495,7 @@ export function AccountPage() {
                   <div className="text-[11.5px] text-slate-500 dark:text-[#8E95A5]">
                     PNG, JPEG, or WebP · automatically cropped &amp; compressed to 128×128 in DB (≤ 64 KiB)
                   </div>
-                  <div className="flex items-center gap-2 pt-0.5">
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
                     <input
                       ref={fileInputRef}
                       type="file"
@@ -572,7 +572,7 @@ export function AccountPage() {
                   />
                 </Field>
                 <div className="flex justify-end pt-1">
-                  <Button type="submit" variant="primary" disabled={profileSaving}>
+                  <Button type="submit" variant="primary" disabled={profileSaving} className="w-full sm:w-auto justify-center">
                     {profileSaving ? 'Saving…' : 'Save Profile'}
                   </Button>
                 </div>
@@ -580,23 +580,23 @@ export function AccountPage() {
             </Panel>
           </div>
 
-          <div>
+          <div className="min-w-0">
             <Panel title="Access Identity" subtitle="Your active Control Plane principal and effective RBAC permissions">
               <div className="space-y-3 text-[12.5px]">
-                <div className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-[#23272e]">
-                  <span className="text-slate-500 dark:text-[#8E95A5]">Username</span>
-                  <span className="mono font-medium text-[#24292E] dark:text-[#F0F2F5]">{user?.username}</span>
+                <div className="flex items-center justify-between gap-3 py-1.5 border-b border-slate-100 dark:border-[#23272e]">
+                  <span className="text-slate-500 dark:text-[#8E95A5] shrink-0">Username</span>
+                  <span className="mono font-medium text-[#24292E] dark:text-[#F0F2F5] truncate">{user?.username}</span>
                 </div>
-                <div className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-[#23272e]">
-                  <span className="text-slate-500 dark:text-[#8E95A5]">Role</span>
+                <div className="flex items-center justify-between gap-3 py-1.5 border-b border-slate-100 dark:border-[#23272e]">
+                  <span className="text-slate-500 dark:text-[#8E95A5] shrink-0">Role</span>
                   <Badge tone={user?.role === 'admin' ? 'amber' : 'blue'}>{user?.role}</Badge>
                 </div>
-                <div className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-[#23272e]">
-                  <span className="text-slate-500 dark:text-[#8E95A5]">Auth Method</span>
-                  <span className="mono">{user?.auth_type}</span>
+                <div className="flex items-center justify-between gap-3 py-1.5 border-b border-slate-100 dark:border-[#23272e]">
+                  <span className="text-slate-500 dark:text-[#8E95A5] shrink-0">Auth Method</span>
+                  <span className="mono truncate">{user?.auth_type}</span>
                 </div>
-                <div className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-[#23272e]">
-                  <span className="text-slate-500 dark:text-[#8E95A5]">2FA Protection</span>
+                <div className="flex items-center justify-between gap-3 py-1.5 border-b border-slate-100 dark:border-[#23272e]">
+                  <span className="text-slate-500 dark:text-[#8E95A5] shrink-0">2FA Protection</span>
                   <Badge tone={totpEnabled ? 'emerald' : 'neutral'}>
                     {totpEnabled ? 'Enabled' : 'Not enabled'}
                   </Badge>
@@ -605,7 +605,7 @@ export function AccountPage() {
                   <div className="text-[11.5px] text-slate-500 dark:text-[#8E95A5] mb-1.5">
                     Effective Permissions
                   </div>
-                  <div className="flex flex-wrap gap-1">
+                  <div className="flex flex-wrap gap-1 max-h-48 overflow-y-auto pr-0.5">
                     {(user?.permissions ?? []).map((p) => (
                       <Badge key={p} tone="blue">
                         {p}
@@ -621,7 +621,7 @@ export function AccountPage() {
 
       {tab === 'password' && (
         <div className="space-y-4">
-          <div className="max-w-xl">
+          <div className="max-w-2xl">
             <Panel
               title="Change Password"
               subtitle="Updating your password keeps this browser signed in and immediately revokes all other active sessions."
@@ -632,27 +632,32 @@ export function AccountPage() {
                     type="password"
                     value={curPw}
                     onChange={(e) => setCurPw(e.target.value)}
+                    autoComplete="current-password"
                     required
                   />
                 </Field>
-                <Field label="New Password" hint="min 8 chars" required>
-                  <Input
-                    type="password"
-                    value={newPw}
-                    onChange={(e) => setNewPw(e.target.value)}
-                    required
-                  />
-                </Field>
-                <Field label="Confirm New Password" required>
-                  <Input
-                    type="password"
-                    value={confirmPw}
-                    onChange={(e) => setConfirmPw(e.target.value)}
-                    required
-                  />
-                </Field>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <Field label="New Password" hint="min 8 chars" required>
+                    <Input
+                      type="password"
+                      value={newPw}
+                      onChange={(e) => setNewPw(e.target.value)}
+                      autoComplete="new-password"
+                      required
+                    />
+                  </Field>
+                  <Field label="Confirm New Password" required>
+                    <Input
+                      type="password"
+                      value={confirmPw}
+                      onChange={(e) => setConfirmPw(e.target.value)}
+                      autoComplete="new-password"
+                      required
+                    />
+                  </Field>
+                </div>
                 <div className="flex justify-end pt-1">
-                  <Button type="submit" variant="primary" disabled={pwSaving}>
+                  <Button type="submit" variant="primary" disabled={pwSaving} className="w-full sm:w-auto justify-center">
                     {pwSaving ? 'Updating…' : 'Update Password'}
                   </Button>
                 </div>
@@ -664,13 +669,13 @@ export function AccountPage() {
             title="Active Sessions"
             subtitle="All active browser sessions currently authenticated to your account"
             actions={
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Button size="sm" onClick={() => void loadSessions()} disabled={sessionsLoading}>
                   <RefreshCw className="w-3.5 h-3.5" /> Refresh
                 </Button>
                 {otherSessionCount > 0 && (
                   <Button size="sm" variant="danger" onClick={() => void handleRevokeOtherSessions()}>
-                    <LogOut className="w-3.5 h-3.5" /> Sign Out Other Sessions ({otherSessionCount})
+                    <LogOut className="w-3.5 h-3.5" /> Sign Out Others ({otherSessionCount})
                   </Button>
                 )}
               </div>
@@ -679,53 +684,88 @@ export function AccountPage() {
             {sessions.length === 0 ? (
               <EmptyState title="No active cookie sessions" />
             ) : (
-              <Table headers={['Client / Device', 'Remote IP', 'Created', 'Expires', 'Actions']}>
-                {sessions.map((s) => (
-                  <tr key={s.id} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
-                    <td className="py-2.5 px-3">
-                      <div className="flex items-center gap-2">
-                        <span className="font-medium text-[#24292E] dark:text-[#F0F2F5]">
-                          {summarizeUserAgent(s.user_agent)}
-                        </span>
-                        {s.current && <Badge tone="emerald">Current</Badge>}
+              <>
+                <div className="hidden md:block">
+                  <Table headers={['Client / Device', 'Remote IP', 'Created', 'Expires', 'Actions']}>
+                    {sessions.map((s) => (
+                      <tr key={s.id} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
+                        <td className="py-2.5 px-3">
+                          <div className="flex items-center gap-2">
+                            <span className="font-medium text-[#24292E] dark:text-[#F0F2F5]">
+                              {summarizeUserAgent(s.user_agent)}
+                            </span>
+                            {s.current && <Badge tone="emerald">Current</Badge>}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-[#8E95A5] truncate max-w-sm mono">
+                            {s.user_agent || s.id}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 mono text-[12px] whitespace-nowrap">{s.remote_ip || '—'}</td>
+                        <td className="py-2.5 px-3 text-slate-500 dark:text-[#8E95A5] whitespace-nowrap">
+                          {formatRelativeTime(s.created_at)}
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-500 dark:text-[#8E95A5] whitespace-nowrap">
+                          {new Date(s.expires_at).toLocaleString()}
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          {s.current ? (
+                            <span className="text-[11.5px] text-slate-400 dark:text-[#8E95A5]">This session</span>
+                          ) : (
+                            <Button size="sm" variant="danger" onClick={() => void handleRevokeSession(s.id)}>
+                              <Trash2 className="w-3 h-3" /> Revoke
+                            </Button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </Table>
+                </div>
+
+                <div className="md:hidden space-y-2.5">
+                  {sessions.map((s) => (
+                    <div
+                      key={s.id}
+                      className="rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/50 dark:bg-[#141619] p-3 space-y-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-xs font-semibold text-[#24292E] dark:text-[#F0F2F5]">
+                              {summarizeUserAgent(s.user_agent)}
+                            </span>
+                            {s.current && <Badge tone="emerald">Current</Badge>}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-[#8E95A5] mono break-all mt-0.5">
+                            {s.remote_ip || '—'} · {formatRelativeTime(s.created_at)}
+                          </div>
+                        </div>
+                        {!s.current && (
+                          <Button size="sm" variant="danger" onClick={() => void handleRevokeSession(s.id)}>
+                            <Trash2 className="w-3 h-3" /> Revoke
+                          </Button>
+                        )}
                       </div>
-                      <div className="text-[11px] text-slate-500 dark:text-[#8E95A5] truncate max-w-md mono">
-                        {s.user_agent || s.id}
+                      <div className="text-[11px] text-slate-500 dark:text-[#8E95A5] truncate mono">
+                        Expires: {new Date(s.expires_at).toLocaleString()}
                       </div>
-                    </td>
-                    <td className="py-2.5 px-3 mono text-[12px]">{s.remote_ip || '—'}</td>
-                    <td className="py-2.5 px-3 text-slate-500 dark:text-[#8E95A5]">
-                      {formatRelativeTime(s.created_at)}
-                    </td>
-                    <td className="py-2.5 px-3 text-slate-500 dark:text-[#8E95A5]">
-                      {new Date(s.expires_at).toLocaleString()}
-                    </td>
-                    <td className="py-2.5 px-3">
-                      {s.current ? (
-                        <span className="text-[11.5px] text-slate-400 dark:text-[#8E95A5]">This session</span>
-                      ) : (
-                        <Button size="sm" variant="danger" onClick={() => void handleRevokeSession(s.id)}>
-                          <Trash2 className="w-3 h-3" /> Revoke
-                        </Button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </Table>
+                    </div>
+                  ))}
+                </div>
+              </>
             )}
           </Panel>
         </div>
       )}
 
       {tab === '2fa' && (
-        <div className="space-y-4">
+        <div className="max-w-3xl space-y-4">
           {freshRecoveryCodes && (
             <div className="rounded-md border border-[#FF9830]/40 bg-[#FF9830]/10 p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div className="text-[13px] font-semibold text-amber-900 dark:text-[#FF9830]">
                   Save your one-time 2FA Recovery Codes now — they will not be shown again
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                   <Button
                     size="sm"
                     variant="secondary"
@@ -768,42 +808,56 @@ export function AccountPage() {
               subtitle="Protect your account with a 6-digit authenticator code (Google Authenticator, 1Password, Bitwarden, Authy)"
             >
               {!setupSecret ? (
-                <div className="flex flex-wrap items-center justify-between gap-4">
-                  <div className="flex items-start gap-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-start gap-3 min-w-0">
                     <ShieldAlert className="w-5 h-5 text-[#FF9830] shrink-0 mt-0.5" />
                     <div className="text-xs text-slate-600 dark:text-[#CCCCDC] space-y-1">
                       <div className="font-semibold text-[#24292E] dark:text-[#F0F2F5]">
                         2FA is currently disabled
                       </div>
-                      <p>
+                      <p className="leading-relaxed">
                         Enabling TOTP requires a 6-digit rotating code on password sign-in and generates 8 single-use
                         recovery codes in case you lose your device.
                       </p>
                     </div>
                   </div>
-                  <Button variant="primary" disabled={mfaBusy} onClick={() => void handleStart2FASetup()}>
+                  <Button
+                    variant="primary"
+                    disabled={mfaBusy}
+                    onClick={() => void handleStart2FASetup()}
+                    className="w-full sm:w-auto justify-center shrink-0"
+                  >
                     <Smartphone className="w-3.5 h-3.5" /> Enable 2FA
                   </Button>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-[220px_1fr] gap-5 items-start">
-                  <div className="flex flex-col items-center gap-2 rounded-lg border border-[#DCE1E7] dark:border-[#2C3235] bg-white p-3">
-                    {setupQrUrl && <img src={setupQrUrl} alt="TOTP QR Code" className="w-48 h-48" />}
-                    <span className="text-[11px] text-slate-500">Scan with authenticator app</span>
+                <div className="flex flex-col sm:flex-row gap-6 items-center sm:items-start">
+                  <div className="w-full sm:w-[228px] shrink-0 flex flex-col items-center gap-2 rounded-lg border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/60 dark:bg-[#111217] p-4">
+                    <span className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-[#8E95A5]">
+                      Step 1 · Scan QR Code
+                    </span>
+                    <div className="rounded-md bg-white p-2.5 border border-[#DCE1E7] shadow-xs">
+                      {setupQrUrl && <img src={setupQrUrl} alt="TOTP QR Code" className="w-40 h-40 sm:w-44 sm:h-44 block" />}
+                    </div>
+                    <span className="text-[11px] text-slate-500 dark:text-[#8E95A5] text-center">
+                      Google Authenticator, 1Password, Bitwarden
+                    </span>
                   </div>
-                  <form onSubmit={handleConfirm2FA} className="space-y-4">
+
+                  <form onSubmit={handleConfirm2FA} className="w-full flex-1 min-w-0 space-y-4">
                     <div className="space-y-1.5">
-                      <div className="text-xs font-medium text-[#24292E] dark:text-[#F0F2F5]">
-                        Or enter this setup key manually:
+                      <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-[#8E95A5]">
+                        Step 2 · Or Enter Key Manually
                       </div>
-                      <div className="flex items-center gap-2">
-                        <code className="flex-1 rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#0D0E12] px-3 py-1.5 text-xs mono tracking-wider break-all">
+                      <div className="flex flex-col xs:flex-row sm:flex-row items-stretch sm:items-center gap-2">
+                        <code className="flex-1 min-w-0 rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#0D0E12] px-3 py-2 text-xs mono font-medium tracking-[0.12em] text-[#24292E] dark:text-[#F0F2F5] break-all select-all">
                           {setupSecret}
                         </code>
                         <Button
                           type="button"
                           size="sm"
                           variant="secondary"
+                          className="shrink-0 justify-center"
                           onClick={async () => {
                             const ok = await copyToClipboard(setupSecret);
                             if (ok) {
@@ -813,35 +867,45 @@ export function AccountPage() {
                             }
                           }}
                         >
-                          {copiedSecret ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                          {copiedSecret ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
                           {copiedSecret ? 'Copied' : 'Copy'}
                         </Button>
                       </div>
                     </div>
-                    <Field label="Enter 6-digit verification code" required>
-                      <Input
-                        value={setupCode}
-                        onChange={(e) => setSetupCode(e.target.value)}
-                        placeholder="123456"
-                        className="mono max-w-xs tracking-widest"
-                        required
-                      />
-                    </Field>
-                    <div className="flex items-center gap-2">
-                      <Button type="submit" variant="primary" disabled={mfaBusy}>
-                        <ShieldCheck className="w-3.5 h-3.5" />
-                        {mfaBusy ? 'Verifying…' : 'Verify & Activate 2FA'}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        onClick={() => {
-                          setSetupSecret(null);
-                          setSetupQrUrl(null);
-                        }}
-                      >
-                        Cancel
-                      </Button>
+
+                    <div className="pt-1 border-t border-slate-100 dark:border-[#23272e] space-y-3">
+                      <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-[#8E95A5]">
+                        Step 3 · Confirm Verification Code
+                      </div>
+                      <Field label="Enter 6-digit verification code" hint="rotates every 30s" required>
+                        <Input
+                          value={setupCode}
+                          onChange={(e) => setSetupCode(e.target.value.replace(/\s+/g, ''))}
+                          placeholder="000000"
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          maxLength={6}
+                          className="mono text-center text-sm tracking-[0.35em] max-w-[200px]"
+                          required
+                        />
+                      </Field>
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <Button type="submit" variant="primary" disabled={mfaBusy} className="w-full sm:w-auto justify-center">
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          {mfaBusy ? 'Verifying…' : 'Verify & Activate 2FA'}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          className="w-full sm:w-auto justify-center"
+                          onClick={() => {
+                            setSetupSecret(null);
+                            setSetupQrUrl(null);
+                          }}
+                        >
+                          Cancel
+                        </Button>
+                      </div>
                     </div>
                   </form>
                 </div>
@@ -851,9 +915,9 @@ export function AccountPage() {
             <div className="space-y-4">
               <Panel title="Two-Factor Authentication Status">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <ShieldCheck className="w-5 h-5 text-[#73BF69]" />
-                    <div className="text-xs">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <ShieldCheck className="w-5 h-5 text-[#73BF69] shrink-0" />
+                    <div className="text-xs min-w-0">
                       <div className="font-semibold text-[#24292E] dark:text-[#F0F2F5]">
                         2FA is active on your account
                       </div>
@@ -869,7 +933,7 @@ export function AccountPage() {
                 </div>
               </Panel>
 
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <Panel
                   title="Regenerate Recovery Codes"
                   subtitle="Invalidates all previous recovery codes and issues 8 new one-time codes."
@@ -892,8 +956,8 @@ export function AccountPage() {
                         required
                       />
                     </Field>
-                    <div className="flex justify-end">
-                      <Button type="submit" variant="secondary" disabled={mfaBusy}>
+                    <div className="flex justify-end pt-1">
+                      <Button type="submit" variant="secondary" disabled={mfaBusy} className="w-full sm:w-auto justify-center">
                         <RefreshCw className="w-3.5 h-3.5" /> Regenerate Codes
                       </Button>
                     </div>
@@ -922,8 +986,8 @@ export function AccountPage() {
                         required
                       />
                     </Field>
-                    <div className="flex justify-end">
-                      <Button type="submit" variant="danger" disabled={mfaBusy}>
+                    <div className="flex justify-end pt-1">
+                      <Button type="submit" variant="danger" disabled={mfaBusy} className="w-full sm:w-auto justify-center">
                         Disable 2FA
                       </Button>
                     </div>
@@ -936,70 +1000,77 @@ export function AccountPage() {
       )}
 
       {tab === 'oauth2' && (
-        <Panel
-          title="Linked OAuth2 / OIDC Accounts"
-          subtitle="Connect an external identity provider to sign in directly to this provisioned account without creating new users."
-        >
-          {oidcProviders.length === 0 ? (
-            <EmptyState
-              icon={<Globe className="w-5 h-5" />}
-              title="No OAuth2 / OIDC providers configured"
-              description="Ask an administrator to configure an OIDC provider (Keycloak, Google, GitHub, Authentik) under Users & Access -> OIDC Providers."
-            />
-          ) : (
-            <div className="space-y-3">
-              {oidcProviders.map((prov) => {
-                const linked = identities.find((i) => i.provider_id === prov.id);
-                return (
-                  <div
-                    key={prov.id}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/50 dark:bg-[#141619] px-4 py-3"
-                  >
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex items-center gap-2">
-                        <Globe className="w-4 h-4 text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)] shrink-0" />
-                        <span className="text-[13px] font-semibold text-[#24292E] dark:text-[#F0F2F5]">
-                          {prov.name}
-                        </span>
-                        <Badge tone="neutral">{prov.provider_type}</Badge>
+        <div className="max-w-3xl">
+          <Panel
+            title="Linked OAuth2 / OIDC Accounts"
+            subtitle="Connect an external identity provider to sign in directly to this provisioned account without creating new users."
+          >
+            {oidcProviders.length === 0 ? (
+              <EmptyState
+                icon={<Globe className="w-5 h-5" />}
+                title="No OAuth2 / OIDC providers configured"
+                description="Ask an administrator to configure an OIDC provider (Keycloak, Google, GitHub, Authentik) under Users & Access -> OIDC Providers."
+              />
+            ) : (
+              <div className="space-y-3">
+                {oidcProviders.map((prov) => {
+                  const linked = identities.find((i) => i.provider_id === prov.id);
+                  return (
+                    <div
+                      key={prov.id}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/50 dark:bg-[#141619] px-4 py-3"
+                    >
+                      <div className="space-y-1 min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Globe className="w-4 h-4 text-[var(--velda-accent)] dark:text-[var(--velda-accent-dark)] shrink-0" />
+                          <span className="text-[13px] font-semibold text-[#24292E] dark:text-[#F0F2F5]">
+                            {prov.name}
+                          </span>
+                          <Badge tone="neutral">{prov.provider_type}</Badge>
+                          {linked ? (
+                            <Badge tone="emerald">Connected</Badge>
+                          ) : (
+                            <Badge tone="neutral">Not connected</Badge>
+                          )}
+                        </div>
                         {linked ? (
-                          <Badge tone="emerald">Connected</Badge>
+                          <div className="text-[11.5px] text-slate-500 dark:text-[#8E95A5] mono break-words">
+                            {linked.external_email || linked.external_name || linked.subject} · sub={linked.subject} ·
+                            linked {formatRelativeTime(linked.linked_at)}
+                            {linked.last_login_at ? ` · last sign-in ${formatRelativeTime(linked.last_login_at)}` : ''}
+                          </div>
                         ) : (
-                          <Badge tone="neutral">Not connected</Badge>
+                          <div className="text-[11.5px] text-slate-500 dark:text-[#8E95A5]">
+                            Link your {prov.name} identity to sign in directly to "{user?.username}".
+                          </div>
                         )}
                       </div>
-                      {linked ? (
-                        <div className="text-[11.5px] text-slate-500 dark:text-[#8E95A5] mono">
-                          {linked.external_email || linked.external_name || linked.subject} · sub={linked.subject} ·
-                          linked {formatRelativeTime(linked.linked_at)}
-                          {linked.last_login_at ? ` · last sign-in ${formatRelativeTime(linked.last_login_at)}` : ''}
-                        </div>
-                      ) : (
-                        <div className="text-[11.5px] text-slate-500 dark:text-[#8E95A5]">
-                          Link your {prov.name} identity to sign in directly to "{user?.username}".
-                        </div>
-                      )}
+                      <div className="flex items-center gap-2 shrink-0">
+                        {linked ? (
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            className="w-full sm:w-auto justify-center"
+                            onClick={() => setUnlinkTarget(linked)}
+                          >
+                            <Unlink className="w-3.5 h-3.5" /> Disconnect
+                          </Button>
+                        ) : (
+                          <a
+                            href={`/api/v1/auth/oidc/${encodeURIComponent(prov.slug)}/link`}
+                            className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded bg-[var(--velda-accent)] hover:bg-[var(--velda-accent-hover)] dark:bg-[var(--velda-accent-dark)] dark:hover:bg-[var(--velda-accent-dark-hover)] px-3 py-1.5 text-xs font-medium text-white transition-colors"
+                          >
+                            <Link2 className="w-3.5 h-3.5" /> Connect {prov.name}
+                          </a>
+                        )}
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      {linked ? (
-                        <Button size="sm" variant="danger" onClick={() => setUnlinkTarget(linked)}>
-                          <Unlink className="w-3.5 h-3.5" /> Disconnect
-                        </Button>
-                      ) : (
-                        <a
-                          href={`/api/v1/auth/oidc/${encodeURIComponent(prov.slug)}/link`}
-                          className="inline-flex items-center gap-1.5 rounded bg-[var(--velda-accent)] hover:bg-[var(--velda-accent-hover)] dark:bg-[var(--velda-accent-dark)] dark:hover:bg-[var(--velda-accent-dark-hover)] px-3 py-1.5 text-xs font-medium text-white transition-colors"
-                        >
-                          <Link2 className="w-3.5 h-3.5" /> Connect {prov.name}
-                        </a>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </Panel>
+                  );
+                })}
+              </div>
+            )}
+          </Panel>
+        </div>
       )}
 
       <ConfirmDialog
