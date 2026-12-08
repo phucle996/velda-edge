@@ -247,18 +247,18 @@ func (s *Service) SyncMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		apiKey, apiSecret, provided := extractAPICredentials(c)
 		if !provided {
-			errx.Write(c, errx.Unauthorized("invalid_sync_token", "valid X-Velda-Api-Key and X-Velda-Api-Secret headers with releases:read permission are required"))
+			errx.Write(c, errx.Unauthorized("invalid_sync_token", "valid X-Velda-Api-Key and X-Velda-Api-Secret headers with releases:sync permission are required"))
 			c.Abort()
 			return
 		}
 		actor, err := s.authenticateAPIToken(c, apiKey, apiSecret, time.Now())
 		if err != nil {
-			errx.Write(c, errx.Unauthorized("invalid_sync_token", "valid X-Velda-Api-Key and X-Velda-Api-Secret headers with releases:read permission are required"))
+			errx.Write(c, errx.Unauthorized("invalid_sync_token", "valid X-Velda-Api-Key and X-Velda-Api-Secret headers with releases:sync permission are required"))
 			c.Abort()
 			return
 		}
-		if !actor.HasPermission("releases:read") {
-			errx.Write(c, errx.Forbidden("forbidden", "API token missing required permission: releases:read"))
+		if !actor.HasPermission("releases:sync") {
+			errx.Write(c, errx.Forbidden("forbidden", "API token missing required permission: releases:sync"))
 			c.Abort()
 			return
 		}

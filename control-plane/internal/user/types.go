@@ -224,7 +224,7 @@ var AllPermissions = []string{
 	"changes:pr:comment",
 	"changes:pr:review",
 	"changes:pr:merge",
-	"releases:read",
+	"releases:sync",
 	"releases:rollback",
 	"observability:metrics:read",
 	"observability:logs:read",

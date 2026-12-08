@@ -116,7 +116,7 @@ INSERT INTO roles (id, name, description, is_system) VALUES
     ('role_editor',     'editor',     'Edit gateway config, author commits/PRs, and read observability signals', 0),
     ('role_reviewer',   'reviewer',   'Review PRs, inspect gateway config, audit logs, and observability signals', 0),
     ('role_viewer',     'viewer',     'Read-only access to gateway config, releases, and observability signals', 0),
-    ('role_sync-agent', 'sync-agent', 'Data Plane velda-sync snapshot pull (releases:read)', 0)
+    ('role_sync-agent', 'sync-agent', 'Data Plane velda-sync snapshot pull (releases:sync)', 0)
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO role_permissions (role_id, permission) VALUES
@@ -132,7 +132,7 @@ INSERT INTO role_permissions (role_id, permission) VALUES
     ('role_operator', 'changes:read'), ('role_operator', 'changes:commit'),
     ('role_operator', 'changes:pr:create'), ('role_operator', 'changes:pr:comment'),
     ('role_operator', 'changes:pr:review'), ('role_operator', 'changes:pr:merge'),
-    ('role_operator', 'releases:read'), ('role_operator', 'releases:rollback'),
+    ('role_operator', 'releases:sync'), ('role_operator', 'releases:rollback'),
     ('role_operator', 'observability:metrics:read'), ('role_operator', 'observability:logs:read'),
     ('role_operator', 'observability:traces:read'), ('role_operator', 'observability:connections:read'),
     ('role_operator', 'observability:connections:write'), ('role_operator', 'audit:read'),
@@ -146,7 +146,7 @@ INSERT INTO role_permissions (role_id, permission) VALUES
     ('role_editor', 'config:export'), ('role_editor', 'config:import'), ('role_editor', 'config:validate'),
     ('role_editor', 'changes:read'), ('role_editor', 'changes:commit'),
     ('role_editor', 'changes:pr:create'), ('role_editor', 'changes:pr:comment'),
-    ('role_editor', 'releases:read'),
+    ('role_editor', 'releases:sync'),
     ('role_editor', 'observability:metrics:read'), ('role_editor', 'observability:logs:read'),
     ('role_editor', 'observability:traces:read'), ('role_editor', 'observability:connections:read'),
 
@@ -155,7 +155,7 @@ INSERT INTO role_permissions (role_id, permission) VALUES
     ('role_reviewer', 'etp:read'), ('role_reviewer', 'tls:read'),
     ('role_reviewer', 'config:export'), ('role_reviewer', 'config:validate'),
     ('role_reviewer', 'changes:read'), ('role_reviewer', 'changes:pr:comment'), ('role_reviewer', 'changes:pr:review'),
-    ('role_reviewer', 'releases:read'),
+    ('role_reviewer', 'releases:sync'),
     ('role_reviewer', 'observability:metrics:read'), ('role_reviewer', 'observability:logs:read'),
     ('role_reviewer', 'observability:traces:read'), ('role_reviewer', 'observability:connections:read'),
     ('role_reviewer', 'audit:read'),
@@ -163,9 +163,9 @@ INSERT INTO role_permissions (role_id, permission) VALUES
     ('role_viewer', 'listeners:read'), ('role_viewer', 'upstreams:read'),
     ('role_viewer', 'routes:read'), ('role_viewer', 'plugins:read'),
     ('role_viewer', 'etp:read'), ('role_viewer', 'tls:read'),
-    ('role_viewer', 'config:export'), ('role_viewer', 'changes:read'), ('role_viewer', 'releases:read'),
+    ('role_viewer', 'config:export'), ('role_viewer', 'changes:read'), ('role_viewer', 'releases:sync'),
     ('role_viewer', 'observability:metrics:read'), ('role_viewer', 'observability:logs:read'),
     ('role_viewer', 'observability:traces:read'), ('role_viewer', 'observability:connections:read'),
 
-    ('role_sync-agent', 'releases:read')
+    ('role_sync-agent', 'releases:sync')
 ON CONFLICT DO NOTHING;

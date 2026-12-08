@@ -112,7 +112,7 @@ export function OverviewPage() {
         can('plugins:read') ? apiRequest<ListResponse<unknown>>('/api/v1/plugins?limit=1').catch(() => emptyList) : Promise.resolve(emptyList),
         can('etp:read') ? apiRequest<ListResponse<unknown>>('/api/v1/etps?limit=1').catch(() => emptyList) : Promise.resolve(emptyList),
         can('tls:read') ? apiRequest<ListResponse<TLSProfile>>('/api/v1/tls?limit=200').catch(() => ({ items: [] as TLSProfile[], total: 0 })) : Promise.resolve({ items: [] as TLSProfile[], total: 0 }),
-        can('releases:read') ? apiRequest<ListResponse<Release>>('/api/v1/releases?limit=6').catch(() => ({ items: [] as Release[], total: 0 })) : Promise.resolve({ items: [] as Release[], total: 0 }),
+        can('releases:sync') ? apiRequest<ListResponse<Release>>('/api/v1/releases?limit=6').catch(() => ({ items: [] as Release[], total: 0 })) : Promise.resolve({ items: [] as Release[], total: 0 }),
         can('changes:read') ? apiRequest<ListResponse<ChangeRequest>>('/api/v1/changes/prs').catch(() => ({ items: [] as ChangeRequest[], total: 0 })) : Promise.resolve({ items: [] as ChangeRequest[], total: 0 }),
         ...(includeSyncStatus ? [refreshSyncStatus()] : []),
       ]);

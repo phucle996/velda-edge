@@ -220,7 +220,7 @@ func TestRevokeAPITokenEvictsCache(t *testing.T) {
 		isSync bool
 	}{
 		{name: "ci-admin", perms: []string{"*"}, isSync: false},
-		{name: "ci-sync", perms: []string{"releases:read"}, isSync: true},
+		{name: "ci-sync", perms: []string{"releases:sync"}, isSync: true},
 	}
 	for _, tc := range cases {
 		wTok := doJSON(adminR, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
@@ -370,7 +370,7 @@ func TestProtectedAdminAccount(t *testing.T) {
 	if w := doJSON(adminR, http.MethodPut, "/api/v1/roles/role_admin", map[string]any{
 		"name":        "admin",
 		"description": "hacked",
-		"permissions": []string{"releases:read"},
+		"permissions": []string{"releases:sync"},
 	}, adminHdr, nil); w.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 updating admin role, got %d %s", w.Code, w.Body.String())
 	}
@@ -380,7 +380,7 @@ func TestProtectedAdminAccount(t *testing.T) {
 	if w := doJSON(adminR, http.MethodPut, "/api/v1/roles/role_viewer", map[string]any{
 		"name":        "viewer",
 		"description": "custom viewer",
-		"permissions": []string{"releases:read"},
+		"permissions": []string{"releases:sync"},
 	}, adminHdr, nil); w.Code != http.StatusOK {
 		t.Fatalf("expected 200 updating viewer role, got %d %s", w.Code, w.Body.String())
 	}

@@ -143,7 +143,7 @@ export const SYSTEM_ROLES = [
   { role: 'editor', scope: 'Config write + Commits + Open PR + Obs read', notes: 'Developer role: edits Working Draft and opens PRs, but cannot self-approve or merge.' },
   { role: 'reviewer', scope: 'Read-only config + PR review + Obs + Audit', notes: 'Security/Lead reviewer: inspects diffs and approves/rejects PRs without editing drafts.' },
   { role: 'viewer', scope: 'Read-only config + Releases + Obs', notes: 'Read-only visibility for dashboards, metrics, logs, and traces.' },
-  { role: 'sync-agent', scope: 'releases:read (Sync port only)', notes: 'Scoped exclusively for velda-sync snapshot polling.' },
+  { role: 'sync-agent', scope: 'releases:sync (Sync port only)', notes: 'Scoped exclusively for velda-sync snapshot polling.' },
 ];
 
 export const PROMETHEUS_METRICS = [

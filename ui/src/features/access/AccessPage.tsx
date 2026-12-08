@@ -72,7 +72,7 @@ const PERMISSION_GROUPS: PermissionGroupDef[] = [
 
 function hasSyncPermission(perms: string[] | undefined): boolean {
   if (!perms) return false;
-  return perms.includes('*') || perms.includes('releases:read');
+  return perms.includes('*') || perms.includes('releases:sync');
 }
 
 export function AccessPage() {
@@ -127,12 +127,12 @@ export function AccessPage() {
   const [editingRole, setEditingRole] = useState<Role | null>(null);
   const [rName, setRName] = useState('');
   const [rDesc, setRDesc] = useState('');
-  const [rPerms, setRPerms] = useState<string[]>(['listeners:read', 'upstreams:read', 'routes:read', 'releases:read']);
+  const [rPerms, setRPerms] = useState<string[]>(['listeners:read', 'upstreams:read', 'routes:read', 'releases:sync']);
   const [deleteRoleTarget, setDeleteRoleTarget] = useState<Role | null>(null);
 
   const [tokenDrawerOpen, setTokenDrawerOpen] = useState(false);
   const [tName, setTName] = useState('');
-  const [tPerms, setTPerms] = useState<string[]>(['releases:read']);
+  const [tPerms, setTPerms] = useState<string[]>(['releases:sync']);
   const [tDays, setTDays] = useState('90');
   const [issuedSecret, setIssuedSecret] = useState<{
     name: string;
@@ -302,7 +302,7 @@ export function AccessPage() {
     setEditingRole(null);
     setRName('');
     setRDesc('');
-    setRPerms(['listeners:read', 'upstreams:read', 'routes:read', 'releases:read']);
+    setRPerms(['listeners:read', 'upstreams:read', 'routes:read', 'releases:sync']);
     setRoleDrawerOpen(true);
   };
 
@@ -570,8 +570,8 @@ export function AccessPage() {
               <Button
                 variant="primary"
                 onClick={() => {
-                  const defaultPerms = grantablePermissions.includes('releases:read')
-                    ? ['releases:read']
+                  const defaultPerms = grantablePermissions.includes('releases:sync')
+                    ? ['releases:sync']
                     : grantablePermissions.slice(0, 1);
                   setTPerms(defaultPerms);
                   setTokenDrawerOpen(true);
@@ -837,7 +837,7 @@ export function AccessPage() {
       {tab === 'tokens' && canTokensView && (
         <Panel
           title="API Tokens"
-          subtitle="Fine-grained API key & secret pairs authenticated with X-Velda-Api-Key and X-Velda-Api-Secret headers. Tokens with releases:read can pull snapshots on the Sync port."
+          subtitle="Fine-grained API key & secret pairs authenticated with X-Velda-Api-Key and X-Velda-Api-Secret headers. Tokens with releases:sync can pull snapshots on the Sync port."
         >
           {tokens.length === 0 ? (
             <EmptyState

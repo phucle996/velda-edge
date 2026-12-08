@@ -82,7 +82,7 @@ func TestSyncSnapshotHandlerContract(t *testing.T) {
 	const testAPIKey = "vld_ak_test_sync_0001"
 	const testAPISecret = "vld_sk_secret_sync_token"
 	sum := sha256.Sum256([]byte(testAPISecret))
-	if _, err := authRepo.CreateAPIToken(context.Background(), "tok-sync-1", "edge-sync", testAPIKey, hex.EncodeToString(sum[:]), []string{"releases:read"}, "admin", nil); err != nil {
+	if _, err := authRepo.CreateAPIToken(context.Background(), "tok-sync-1", "edge-sync", testAPIKey, hex.EncodeToString(sum[:]), []string{"releases:sync"}, "admin", nil); err != nil {
 		t.Fatalf("create sync api token: %v", err)
 	}
 	r := gin.New()

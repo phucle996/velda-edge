@@ -91,7 +91,7 @@ const NAV_GROUPS: NavGroup[] = [
     labelKey: 'nav.group.admin',
     items: [
       { to: '/changes', labelKey: 'nav.changes', icon: GitPullRequest, perm: 'changes:read' },
-      { to: '/releases', labelKey: 'nav.releases', icon: History, perm: 'releases:read' },
+      { to: '/releases', labelKey: 'nav.releases', icon: History, perm: 'releases:sync' },
       { to: '/config-ops', labelKey: 'nav.configOps', icon: FileJson, anyPerm: ['config:export', 'config:import'] },
       { to: '/audit', labelKey: 'nav.audit', icon: ScrollText, perm: 'audit:read' },
       {
@@ -137,7 +137,7 @@ export function AppShell() {
   const location = useLocation();
   const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
   const [copilotOpen, setCopilotOpen] = useState(false);
-  const canReadReleases = can('releases:read');
+  const canReadReleases = can('releases:sync');
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem('velda_sidebar_collapsed') === '1';

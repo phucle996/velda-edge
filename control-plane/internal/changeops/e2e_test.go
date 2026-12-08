@@ -282,7 +282,7 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 
 	wInitSyncTok := doAdmin(http.MethodPost, "/api/v1/auth/tokens", map[string]any{
 		"name":        "e2e-sync-agent",
-		"permissions": []string{"releases:read"},
+		"permissions": []string{"releases:sync"},
 	})
 	if wInitSyncTok.Code != http.StatusCreated {
 		t.Fatalf("create sync token: %d %s", wInitSyncTok.Code, wInitSyncTok.Body.String())
@@ -408,7 +408,7 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 
 	wSyncTok := doAdmin(http.MethodPost, "/api/v1/auth/tokens", map[string]any{
 		"name":        "dp-sync-node",
-		"permissions": []string{"releases:read"},
+		"permissions": []string{"releases:sync"},
 	})
 	if wSyncTok.Code != http.StatusCreated {
 		t.Fatalf("issue sync token: %d %s", wSyncTok.Code, wSyncTok.Body.String())
