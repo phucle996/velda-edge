@@ -77,32 +77,11 @@ interface StoredMessageDTO {
   model?: string;
 }
 
-const PROVIDER_PRESETS = [
-  {
-    label: 'OpenAI',
-    provider: 'openai' as const,
-    endpoint: 'https://api.openai.com/v1',
-    model: 'gpt-4o-mini',
-  },
-  {
-    label: 'Ollama (Local)',
-    provider: 'openai' as const,
-    endpoint: 'http://127.0.0.1:11434/v1',
-    model: 'qwen2.5-coder:14b',
-  },
-  {
-    label: 'Google Gemini',
-    provider: 'gemini' as const,
-    endpoint: 'https://generativelanguage.googleapis.com',
-    model: 'gemini-2.5-flash',
-  },
-  {
-    label: 'Anthropic Claude',
-    provider: 'anthropic' as const,
-    endpoint: 'https://api.anthropic.com',
-    model: 'claude-sonnet-4-20250514',
-  },
-];
+const PROVIDER_DEFAULTS: Record<'openai' | 'gemini' | 'anthropic', { endpoint: string; model: string }> = {
+  openai: { endpoint: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+  gemini: { endpoint: 'https://generativelanguage.googleapis.com', model: 'gemini-2.5-flash' },
+  anthropic: { endpoint: 'https://api.anthropic.com', model: 'claude-sonnet-4-20250514' },
+};
 
 function stripVeldaConfigBlock(text: string): string {
   return text.replace(/```(?:velda-config|json)?\s*\n\{[\s\S]*?\}\s*```/g, '').trim();
@@ -665,34 +644,22 @@ export function CopilotDrawer({ open, onClose }: { open: boolean; onClose: () =>
           </>
         ) : (
           <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400 dark:text-[#6E7687]">
-                Quick Provider Presets
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {PROVIDER_PRESETS.map((p) => (
-                  <Button
-                    key={p.label}
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => {
-                      setProvider(p.provider);
-                      setEndpoint(p.endpoint);
-                      setModel(p.model);
-                      setEnabled(true);
-                      setTestResult(null);
-                    }}
-                  >
-                    {p.label}
-                  </Button>
-                ))}
-              </div>
-            </div>
-
             <Field label="Provider Protocol">
               <Select
                 value={provider}
-                onChange={(e) => setProvider(e.target.value as 'openai' | 'gemini' | 'anthropic')}
+                onChange={(e) => {
+                  const next = e.target.value as 'openai' | 'gemini' | 'anthropic';
+                  const prevDef = PROVIDER_DEFAULTS[provider];
+                  const nextDef = PROVIDER_DEFAULTS[next];
+                  setProvider(next);
+                  if (!endpoint.trim() || endpoint.trim() === prevDef.endpoint) {
+                    setEndpoint(nextDef.endpoint);
+                  }
+                  if (!model.trim() || model.trim() === prevDef.model) {
+                    setModel(nextDef.model);
+                  }
+                  setTestResult(null);
+                }}
               >
                 <option value="openai">OpenAI / Compatible (OpenAI, Ollama, vLLM, DeepSeek, Groq)</option>
                 <option value="gemini">Google Gemini (generativelanguage API)</option>
@@ -704,12 +671,16 @@ export function CopilotDrawer({ open, onClose }: { open: boolean; onClose: () =>
               <Input
                 value={endpoint}
                 onChange={(e) => setEndpoint(e.target.value)}
-                placeholder="https://api.openai.com/v1"
+                placeholder={PROVIDER_DEFAULTS[provider].endpoint}
               />
             </Field>
 
             <Field label="Model ID">
-              <Input value={model} onChange={(e) => setModel(e.target.value)} placeholder="gpt-4o-mini" />
+              <Input
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                placeholder={PROVIDER_DEFAULTS[provider].model}
+              />
             </Field>
 
             <Field label="API Key" hint="Encrypted at rest · optional for Ollama · leave •••••••• to keep">
