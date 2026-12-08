@@ -41,7 +41,6 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	authRepo := auth.NewRepository(store)
 	authSvc := auth.NewService(authRepo, auth.Options{
 		SessionTTL:            time.Hour,
-		SyncToken:             "sync-secret",
 		DisableLoginRateLimit: true,
 	})
 	if err := authSvc.Bootstrap(ctx, "admin", "supersecret123"); err != nil {
@@ -270,10 +269,23 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 		t.Fatalf("create route: %d %s", w.Code, w.Body.String())
 	}
 
+	// Mint a real RBAC sync-agent API Token (zero static env sync tokens).
+	wInitSyncTok := doAdmin(http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+		"name": "e2e-sync-agent",
+		"role": "sync-agent",
+	})
+	if wInitSyncTok.Code != http.StatusCreated {
+		t.Fatalf("create sync-agent token: %d %s", wInitSyncTok.Code, wInitSyncTok.Body.String())
+	}
+	var initSyncTok struct {
+		Plain string `json:"plain"`
+	}
+	_ = json.Unmarshal(wInitSyncTok.Body.Bytes(), &initSyncTok)
+
 	// 2. Verify NO auto-release: Sync port still returns 304 (no published release).
 	wSync := httptest.NewRecorder()
 	reqSync := httptest.NewRequest(http.MethodGet, "/api/v1/sync/snapshot", nil)
-	reqSync.Header.Set("Authorization", "Bearer sync-secret")
+	reqSync.Header.Set("Authorization", "Bearer "+initSyncTok.Plain)
 	syncR.ServeHTTP(wSync, reqSync)
 	if wSync.Code != http.StatusNotModified {
 		t.Fatalf("expected 304 before PR merge, got %d", wSync.Code)
@@ -300,7 +312,7 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	// 4. Sync port now serves rev #1 compressed with zstd, then 304 on matching hash.
 	wSync = httptest.NewRecorder()
 	reqSync = httptest.NewRequest(http.MethodGet, "/api/v1/sync/snapshot", nil)
-	reqSync.Header.Set("Authorization", "Bearer sync-secret")
+	reqSync.Header.Set("Authorization", "Bearer "+initSyncTok.Plain)
 	reqSync.Header.Set("Accept-Encoding", "zstd, gzip")
 	syncR.ServeHTTP(wSync, reqSync)
 	if wSync.Code != http.StatusOK || wSync.Header().Get("Content-Encoding") != "zstd" || wSync.Header().Get(syncbranch.HeaderRevision) != "1" {
@@ -316,7 +328,7 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 
 	w304 := httptest.NewRecorder()
 	req304 := httptest.NewRequest(http.MethodGet, "/api/v1/sync/snapshot", nil)
-	req304.Header.Set("Authorization", "Bearer sync-secret")
+	req304.Header.Set("Authorization", "Bearer "+initSyncTok.Plain)
 	req304.Header.Set(syncbranch.HeaderConfigHash, rev1Hash)
 	syncR.ServeHTTP(w304, req304)
 	if w304.Code != http.StatusNotModified {

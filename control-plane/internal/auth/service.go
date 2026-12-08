@@ -235,11 +235,6 @@ func (s *Service) SyncMiddleware() gin.HandlerFunc {
 		if tok == "" {
 			tok = strings.TrimSpace(c.GetHeader("X-Velda-Sync-Token"))
 		}
-		if s.opts.SyncToken != "" && constantTimeEquals(tok, s.opts.SyncToken) {
-			setSyncActor(c, "sync-client", "sync-client", "sync-agent", []string{"releases:read"}, "sync_token")
-			c.Next()
-			return
-		}
 		if tok != "" && s.repo != nil {
 			hash := hashSessionToken(tok)
 			if cached, ok := s.cache.getToken(hash, now); ok {
@@ -278,12 +273,7 @@ func (s *Service) SyncMiddleware() gin.HandlerFunc {
 				return
 			}
 		}
-		if tok == "" && s.opts.SyncToken == "" {
-			setSyncActor(c, "sync-client", "sync-client", "sync-agent", []string{"releases:read"}, "sync_token")
-			c.Next()
-			return
-		}
-		errx.Write(c, errx.Unauthorized("invalid_sync_token", "valid sync bearer token is required"))
+		errx.Write(c, errx.Unauthorized("invalid_sync_token", "valid sync API token with releases:read permission is required"))
 		c.Abort()
 	}
 }

@@ -3,11 +3,7 @@ package auth
 import (
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
-	"fmt"
-	"os"
-	"strings"
 	"time"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
@@ -166,7 +162,6 @@ type APIToken struct {
 type Options struct {
 	SessionTTL            time.Duration
 	CookieSecure          bool
-	SyncToken             string
 	Secrets               *secretbox.Box
 	DisableLoginRateLimit bool
 }
@@ -273,17 +268,6 @@ var SystemRoles = map[string][]string{
 	"sync-agent": {"releases:read"},
 }
 
-func LoadStaticToken(inline, filePath string) (string, error) {
-	if p := strings.TrimSpace(filePath); p != "" {
-		raw, err := os.ReadFile(p)
-		if err != nil {
-			return "", fmt.Errorf("read token file %q: %w", p, err)
-		}
-		return strings.TrimSpace(string(raw)), nil
-	}
-	return strings.TrimSpace(inline), nil
-}
-
 func hashPassword(plain string) (string, error) {
 	h, err := bcrypt.GenerateFromPassword([]byte(plain), bcrypt.DefaultCost)
 	if err != nil {
@@ -310,11 +294,4 @@ func newSessionToken() (plain string, tokenHash string, err error) {
 func hashSessionToken(plain string) string {
 	sum := sha256.Sum256([]byte(plain))
 	return hex.EncodeToString(sum[:])
-}
-
-func constantTimeEquals(a, b string) bool {
-	if len(a) == 0 || len(a) != len(b) {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }

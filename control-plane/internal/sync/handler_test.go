@@ -2,6 +2,9 @@ package sync
 
 import (
 	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,6 +15,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"github.com/phucle/velda-edge/control-plane/internal/auth"
 	"github.com/phucle/velda-edge/control-plane/internal/listener"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/route"
 	"github.com/phucle/velda-edge/control-plane/internal/upstream"
 )
@@ -64,7 +68,20 @@ func TestSyncSnapshotHandlerContract(t *testing.T) {
 		GzipPayload: compiled.GzipPayload,
 	})
 
-	authSvc := auth.NewService(nil, auth.Options{SyncToken: "secret-sync-token"})
+	store, err := db.Open(context.Background(), "", ":memory:")
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(store.Close)
+	authRepo := auth.NewRepository(store)
+	authSvc := auth.NewService(authRepo, auth.Options{DisableLoginRateLimit: true})
+	if err := authSvc.Bootstrap(context.Background(), "admin", "admin-pass-123"); err != nil {
+		t.Fatalf("auth bootstrap: %v", err)
+	}
+	sum := sha256.Sum256([]byte("secret-sync-token"))
+	if _, err := authRepo.CreateAPIToken(context.Background(), "tok-sync-1", "edge-sync", "sync-agent", "secret-s", hex.EncodeToString(sum[:]), "admin", nil); err != nil {
+		t.Fatalf("create sync api token: %v", err)
+	}
 	r := gin.New()
 	RegisterSyncRoutes(r, svc, authSvc.SyncMiddleware())
 

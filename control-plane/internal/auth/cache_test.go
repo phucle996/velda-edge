@@ -31,7 +31,6 @@ func setupAuthTest(t *testing.T) (*gin.Engine, *gin.Engine, *audit.Repository) {
 	authRepo := auth.NewRepository(store)
 	authSvc := auth.NewService(authRepo, auth.Options{
 		SessionTTL:            time.Hour,
-		SyncToken:             "static-sync",
 		DisableLoginRateLimit: true,
 	})
 	if err := authSvc.Bootstrap(ctx, "admin", "admin-pass-123"); err != nil {

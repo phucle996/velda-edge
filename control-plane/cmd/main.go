@@ -38,11 +38,6 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	syncToken, err := auth.LoadStaticToken(cfg.SyncToken, cfg.SyncTokenFile)
-	if err != nil {
-		log.Fatalf("[ControlPlane] failed loading sync token: %v", err)
-	}
-
 	adminTLS, err := buildServerTLSConfig("admin", cfg.AdminTLSCertFile, cfg.AdminTLSKeyFile, "")
 	if err != nil {
 		log.Fatalf("[ControlPlane] invalid admin TLS config: %v", err)
@@ -68,7 +63,6 @@ func main() {
 	authRepo := auth.NewRepository(store)
 	authSvc := auth.NewService(authRepo, auth.Options{
 		CookieSecure: cfg.CookieSecure,
-		SyncToken:    syncToken,
 		Secrets:      secrets,
 	})
 	defer authSvc.Close()
@@ -174,8 +168,8 @@ func main() {
 	go servePlane("admin+ui", adminSrv, adminTLS, errCh)
 	go servePlane("sync", syncSrv, syncTLS, errCh)
 
-	if syncToken == "" && syncTLS == nil {
-		log.Printf("[ControlPlane] WARNING: Sync port %s running without TLS or VELDA_CP_SYNC_TOKEN (dev mode only)", cfg.SyncAddr)
+	if syncTLS == nil {
+		log.Printf("[ControlPlane] WARNING: Sync port %s running without TLS (enable mTLS in production)", cfg.SyncAddr)
 	}
 
 	select {

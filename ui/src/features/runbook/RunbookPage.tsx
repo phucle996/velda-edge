@@ -1051,7 +1051,6 @@ VELDA_CP_ADMIN_TLS_KEY_FILE=/etc/velda/tls/cp-admin.key
 VELDA_CP_SYNC_TLS_CERT_FILE=/etc/velda/tls/cp-sync.crt
 VELDA_CP_SYNC_TLS_KEY_FILE=/etc/velda/tls/cp-sync.key
 VELDA_CP_SYNC_TLS_CLIENT_CA_FILE=/etc/velda/tls/sync-client-ca.crt
-VELDA_CP_SYNC_TOKEN_FILE=/etc/velda/secrets/sync.token
 VELDA_CP_AUDIT_RETENTION_DAYS=90`
                     : envTab === 'sync'
                       ? `VELDA_SYNC_MODE=control_plane
@@ -1060,7 +1059,7 @@ VELDA_STORAGE_DIR=/var/lib/velda
 VELDA_STAGING_DIR=/var/lib/velda/staging
 VELDA_SOCKET_PATH=/run/velda/edge.sock
 VELDA_POLL_INTERVAL_MS=2000
-VELDA_SYNC_TOKEN_FILE=/etc/velda/secrets/sync.token
+VELDA_SYNC_TOKEN=<sync-agent-api-token-from-/access>
 VELDA_CA_CERT=/etc/velda/tls/cp-ca.crt
 VELDA_CLIENT_CERT=/etc/velda/tls/sync-client.crt
 VELDA_CLIENT_KEY=/etc/velda/tls/sync-client.key

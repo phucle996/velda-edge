@@ -35,7 +35,6 @@ export const ENV_VARS_CP: EnvVarDoc[] = [
   { name: 'VELDA_CP_SYNC_TLS_CERT_FILE', defaultVal: '(plain HTTP)', description: 'PEM certificate chain for Sync port HTTPS.' },
   { name: 'VELDA_CP_SYNC_TLS_KEY_FILE', defaultVal: '(plain HTTP)', description: 'PEM private key matching VELDA_CP_SYNC_TLS_CERT_FILE.' },
   { name: 'VELDA_CP_SYNC_TLS_CLIENT_CA_FILE', defaultVal: '(none)', description: 'Client CA PEM on Sync port — enables mandatory mTLS authentication for velda-sync.' },
-  { name: 'VELDA_CP_SYNC_TOKEN / _FILE', defaultVal: '(none)', description: 'Static sync Bearer token (or path to secret file) required by velda-sync polls.' },
   { name: 'VELDA_CP_ADMIN_USER', defaultVal: 'admin', description: 'Initial bootstrap super-admin username (only used when users table is empty).' },
   { name: 'VELDA_CP_ADMIN_PASSWORD', defaultVal: 'velda-admin', description: 'Initial bootstrap password. If omitted, forces password change on first login.' },
   { name: 'VELDA_CP_COOKIE_SECURE', defaultVal: 'auto (true with TLS)', description: 'Force Secure flag on velda_session cookie (set true behind HTTPS reverse proxy).' },
@@ -55,7 +54,7 @@ export const ENV_VARS_SYNC: EnvVarDoc[] = [
   { name: 'VELDA_SOCKET_PATH', defaultVal: '/run/velda/edge.sock', required: true, description: 'Unix Domain Socket used to signal velda-edge for atomic zero-downtime hot reload.' },
   { name: 'VELDA_POLL_INTERVAL_MS', defaultVal: '5000', description: 'Control Plane poll cadence in milliseconds (e.g. 1000–5000ms). 304 Not Modified costs zero DB I/O.' },
   { name: 'VELDA_CONTROL_PLANE_TIMEOUT_MS', defaultVal: '10000', description: 'HTTP timeout in ms when fetching snapshots from Control Plane.' },
-  { name: 'VELDA_SYNC_TOKEN / _FILE', defaultVal: '(none)', description: 'Bearer token (or file path) matching VELDA_CP_SYNC_TOKEN on Control Plane.' },
+  { name: 'VELDA_SYNC_TOKEN', defaultVal: '(none)', required: true, description: 'RBAC API Token (role: sync-agent, created under Users & Access) sent on Sync polls. Rotate zero-downtime by minting a new token before revoking the old one; if sync fails, LKG is preserved.' },
   { name: 'VELDA_CA_CERT', defaultVal: '(system CAs)', description: 'Custom CA PEM path to verify Control Plane Sync TLS certificate.' },
   { name: 'VELDA_CLIENT_CERT', defaultVal: '(none)', description: 'Client certificate PEM path for mTLS with Control Plane Sync port.' },
   { name: 'VELDA_CLIENT_KEY', defaultVal: '(none)', description: 'Client private key PEM path for mTLS with Control Plane Sync port.' },
@@ -240,7 +239,7 @@ export const INCIDENT_PLAYBOOKS: PlaybookItem[] = [
 
 export const PROD_CHECKLIST = [
   { id: 'tls-admin', label: 'Enable HTTPS on Admin/Console port (VELDA_CP_ADMIN_TLS_CERT_FILE & KEY_FILE) so Secure cookies are enforced.' },
-  { id: 'mtls-sync', label: 'Enable mTLS on Sync port (VELDA_CP_SYNC_TLS_CERT_FILE, KEY_FILE, CLIENT_CA_FILE) + strong VELDA_CP_SYNC_TOKEN.' },
+  { id: 'mtls-sync', label: 'Enable mTLS on Sync port (VELDA_CP_SYNC_TLS_CERT_FILE, KEY_FILE, CLIENT_CA_FILE) + dedicated sync-agent API Token created in /access.' },
   { id: 'secret-key', label: 'Set a 32+ byte random VELDA_CP_SECRET_KEY before creating TLS profiles, ETPs, or OIDC providers.' },
   { id: 'admin-auth', label: 'Change bootstrap admin password, enable TOTP 2FA + save recovery codes, and assign least-privilege RBAC roles.' },
   { id: 'metrics-fw', label: 'Restrict /metrics on :8080 and :8443 via firewall / NetworkPolicy to internal Prometheus scrapers only.' },
