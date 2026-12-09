@@ -189,7 +189,7 @@ const de = {
     },
     access: {
       title: 'Benutzer & Zugriffskontrolle (RBAC)',
-      subtitle: 'Verwalten Sie Konten, granulare Rollenberechtigungen und API- / Sync-Tokens',
+      subtitle: 'Verwalten Sie Konten, granulare Rollenberechtigungen und API-Tokens',
     },
     account: {
       title: 'Mein Konto',

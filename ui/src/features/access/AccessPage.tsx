@@ -1439,22 +1439,20 @@ export function AccessPage() {
             />
           </Field>
         )}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <Field label="Client ID" required>
-            <Input value={oClientId} onChange={(e) => setOClientId(e.target.value)} className="mono" />
-          </Field>
-          <Field
-            label="Client Secret"
-            hint={editingOidc?.has_client_secret ? 'leave blank to keep existing' : 'encrypted when secret key set'}
-          >
-            <Input
-              type="password"
-              value={oClientSecret}
-              onChange={(e) => setOClientSecret(e.target.value)}
-              placeholder={editingOidc?.has_client_secret ? '••••••••' : ''}
-            />
-          </Field>
-        </div>
+        <Field label="Client ID" required>
+          <Input value={oClientId} onChange={(e) => setOClientId(e.target.value)} className="mono" />
+        </Field>
+        <Field
+          label="Client Secret"
+          hint={editingOidc?.has_client_secret ? 'leave blank to keep existing' : 'encrypted when secret key set'}
+        >
+          <Input
+            type="password"
+            value={oClientSecret}
+            onChange={(e) => setOClientSecret(e.target.value)}
+            placeholder={editingOidc?.has_client_secret ? '••••••••' : ''}
+          />
+        </Field>
         <Field label="Scopes">
           <Input value={oScopes} onChange={(e) => setOScopes(e.target.value)} className="mono" />
         </Field>

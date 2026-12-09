@@ -189,7 +189,7 @@ const es = {
     },
     access: {
       title: 'Usuarios y control de acceso (RBAC)',
-      subtitle: 'Administra cuentas de operadores, permisos granulares y tokens de API / Sync',
+      subtitle: 'Administra cuentas de operadores, permisos granulares y tokens de API',
     },
     account: {
       title: 'Mi cuenta',

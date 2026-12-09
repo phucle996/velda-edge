@@ -39,13 +39,17 @@ export function Field({
   children: ReactNode;
 }) {
   return (
-    <div className="space-y-1">
-      <div className="flex items-baseline justify-between gap-2">
-        <label className="text-xs font-medium text-[#24292E] dark:text-[#CCCCDC]">
+    <div className="min-w-0 space-y-1">
+      <div className="flex min-w-0 items-baseline justify-between gap-2">
+        <label className="shrink-0 whitespace-nowrap text-xs font-medium text-[#24292E] dark:text-[#CCCCDC]">
           {label}
           {required && <span className="ml-0.5 text-[#F2495C]">*</span>}
         </label>
-        {hint && <span className="text-[11px] text-slate-400 dark:text-[#8E95A5]">{hint}</span>}
+        {hint && (
+          <span className="min-w-0 truncate text-[11px] text-slate-400 dark:text-[#8E95A5]" title={hint}>
+            {hint}
+          </span>
+        )}
       </div>
       {children}
     </div>

@@ -189,7 +189,7 @@ const vi = {
     },
     access: {
       title: 'Người dùng & Phân quyền (RBAC)',
-      subtitle: 'Quản lý tài khoản vận hành, phân quyền vai trò chi tiết và token API / đồng bộ Data Plane',
+      subtitle: 'Quản lý tài khoản vận hành, phân quyền vai trò chi tiết và API token',
     },
     account: {
       title: 'Tài khoản của tôi',

@@ -189,7 +189,7 @@ const zh = {
     },
     access: {
       title: '用户与访问控制 (RBAC)',
-      subtitle: '管理运维账户、细粒度角色权限及 API / 数据平面同步令牌',
+      subtitle: '管理运维账户、细粒度角色权限及 API 令牌',
     },
     account: {
       title: '我的账户',

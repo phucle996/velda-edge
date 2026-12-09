@@ -189,7 +189,7 @@ const fr = {
     },
     access: {
       title: "Utilisateurs & Contrôle d'accès (RBAC)",
-      subtitle: 'Gérez comptes opérateurs, permissions de rôles et jetons API / Sync',
+      subtitle: 'Gérez comptes opérateurs, permissions de rôles et jetons API',
     },
     account: {
       title: 'Mon compte',

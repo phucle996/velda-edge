@@ -189,7 +189,7 @@ const en = {
     },
     access: {
       title: 'Users & Access Control (RBAC)',
-      subtitle: 'Manage operator accounts, granular role permissions, and RBAC-scoped API / Data Plane sync tokens',
+      subtitle: 'Manage operator accounts, granular role permissions, and RBAC-scoped API tokens',
     },
     account: {
       title: 'My Account',

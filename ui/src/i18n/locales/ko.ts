@@ -189,7 +189,7 @@ const ko = {
     },
     access: {
       title: '사용자 및 접근 제어 (RBAC)',
-      subtitle: '운영자 계정, 세분화된 역할 권한, API / Sync 토큰 관리',
+      subtitle: '운영자 계정, 세분화된 역할 권한, API 토큰 관리',
     },
     account: {
       title: '내 계정',

@@ -189,7 +189,7 @@ const ja = {
     },
     access: {
       title: 'ユーザーとアクセス制御 (RBAC)',
-      subtitle: 'オペレーターアカウント、詳細なロール権限、API / Sync トークンの管理',
+      subtitle: 'オペレーターアカウント、詳細なロール権限、API トークンの管理',
     },
     account: {
       title: 'マイアカウント',
