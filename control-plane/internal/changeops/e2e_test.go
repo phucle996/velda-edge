@@ -41,9 +41,11 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	}
 	defer store.Close()
 
-	authRepo := auth.NewRepository(store)
+	secrets := secretbox.New("velda-e2e-test-secret-key")
+	authRepo := auth.NewRepository(store, secrets)
 	authSvc := auth.NewService(authRepo, auth.Options{
 		SessionTTL:            time.Hour,
+		Secrets:               secrets,
 		DisableLoginRateLimit: true,
 	})
 	if err := authSvc.Bootstrap(ctx, "admin", "supersecret123"); err != nil {
@@ -59,7 +61,6 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	plgRepo := plugin.NewRepository(store)
 	rtRepo := route.NewRepository(store)
 
-	secrets := secretbox.New("velda-e2e-test-secret-key")
 	syncSvc := syncbranch.NewService(store, lsnRepo, upsRepo, tlsRepo, etpRepo, plgRepo, rtRepo)
 	syncSvc.SetSecrets(secrets)
 	cfgSvc := configops.NewService(store, syncSvc)
@@ -91,8 +92,8 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 	}))
 	v1 := adminR.Group("/api/v1")
 	auth.RegisterRoutes(v1, authSvc, mw)
-	rbac.RegisterRoutes(v1, rbac.NewService(rbac.NewRepository(store), secrets, authSvc), mw, authSvc.RequireAnyPermission)
-	account.RegisterRoutes(v1, account.NewService(account.NewRepository(store), secrets, authSvc), mw)
+	rbac.RegisterRoutes(v1, rbac.NewService(rbac.NewRepository(store, secrets), secrets, authSvc), mw, authSvc.RequireAnyPermission)
+	account.RegisterRoutes(v1, account.NewService(account.NewRepository(store, secrets), secrets, authSvc), mw)
 	audit.RegisterRoutes(v1, auditRepo, mw)
 	changeops.RegisterResourceRoutes(v1, chgSvc, mw)
 	syncbranch.RegisterAdminRoutes(v1, syncSvc, mw)

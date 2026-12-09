@@ -15,6 +15,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"github.com/phucle/velda-edge/control-plane/internal/listener"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 	"github.com/phucle/velda-edge/control-plane/internal/route"
 	"github.com/phucle/velda-edge/control-plane/internal/upstream"
 	"github.com/phucle/velda-edge/control-plane/internal/user"
@@ -74,8 +75,9 @@ func TestSyncSnapshotHandlerContract(t *testing.T) {
 		t.Fatalf("db.Open: %v", err)
 	}
 	t.Cleanup(store.Close)
-	authRepo := auth.NewRepository(store)
-	authSvc := auth.NewService(authRepo, auth.Options{DisableLoginRateLimit: true})
+	secrets := secretbox.New("test-sync-handler-secret-key")
+	authRepo := auth.NewRepository(store, secrets)
+	authSvc := auth.NewService(authRepo, auth.Options{Secrets: secrets, DisableLoginRateLimit: true})
 	if err := authSvc.Bootstrap(context.Background(), "admin", "admin-pass-123"); err != nil {
 		t.Fatalf("auth bootstrap: %v", err)
 	}

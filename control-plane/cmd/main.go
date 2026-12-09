@@ -49,6 +49,11 @@ func main() {
 		log.Fatalf("[ControlPlane] invalid %s TLS config: %v", middleware.PlaneSync, err)
 	}
 
+	secrets := secretbox.NewWithFallbacks(cfg.SecretKey, cfg.SecretKeyPrev)
+	if !secrets.Enabled() {
+		log.Fatalf("[ControlPlane] VELDA_CP_SECRET_KEY is required")
+	}
+
 	store, err := db.Open(ctx, cfg.DatabaseURL, cfg.SQLitePath)
 	if err != nil {
 		log.Fatalf("[ControlPlane] storage initialization failed: %v", err)
@@ -60,9 +65,7 @@ func main() {
 		log.Printf("[ControlPlane] storage=sqlite path=%q (single-node embedded mode; set VELDA_CP_DATABASE_URL=postgres://... for multi-replica HA)", store.DSN)
 	}
 
-	secrets := secretbox.NewWithFallbacks(cfg.SecretKey, cfg.SecretKeyPrev)
-
-	authRepo := auth.NewRepository(store)
+	authRepo := auth.NewRepository(store, secrets)
 	authSvc := auth.NewService(authRepo, auth.Options{
 		CookieSecure: cfg.CookieSecure,
 		Secrets:      secrets,
@@ -73,8 +76,8 @@ func main() {
 	}
 	authSvc.StartInvalidationListener(ctx)
 
-	rbacSvc := rbac.NewService(rbac.NewRepository(store), secrets, authSvc)
-	accountSvc := account.NewService(account.NewRepository(store), secrets, authSvc)
+	rbacSvc := rbac.NewService(rbac.NewRepository(store, secrets), secrets, authSvc)
+	accountSvc := account.NewService(account.NewRepository(store, secrets), secrets, authSvc)
 
 	auditRepo := audit.NewRepository(store, audit.Options{
 		RetentionDays: cfg.AuditRetentionDays,

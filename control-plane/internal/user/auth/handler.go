@@ -435,7 +435,7 @@ func (h *Handler) CreateToken(c *gin.Context) {
 		t := time.Now().UTC().Add(time.Duration(req.ExpiresInDays) * 24 * time.Hour)
 		exp = &t
 	}
-	tok, err := h.svc.repo.CreateAPIToken(c.Request.Context(), errx.NewID("tok"), req.Name, apiKey, secretHash, tokLevel, perms, actor.Username, exp)
+	tok, err := h.svc.repo.CreateAPIToken(c.Request.Context(), errx.NewUUIDv7(), req.Name, apiKey, secretHash, tokLevel, perms, actor.Username, exp)
 	if err != nil {
 		errx.Write(c, err)
 		return

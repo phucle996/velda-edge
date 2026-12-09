@@ -3,46 +3,89 @@ package secretbox
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"strings"
 )
 
-const encPrefix = "enc:v1:"
+const (
+	encPrefix            = "enc:v1:"
+	blobVersionV1   byte = 1
+	blobDomainLabel      = "velda:blob-aead:v1"
+	idxDomainLabel       = "velda:blind-index:v1"
+)
 
-type Box struct {
-	aead cipher.AEAD
-	prev []cipher.AEAD
+type keyMaterial struct {
+	aead     cipher.AEAD
+	blobAEAD cipher.AEAD
+	idxKey   []byte
 }
 
-func makeAEAD(rawKey string) cipher.AEAD {
+type Box struct {
+	aead     cipher.AEAD
+	prev     []cipher.AEAD
+	blobAEAD cipher.AEAD
+	prevBlob []cipher.AEAD
+	idxKey   []byte
+	prevIdx  [][]byte
+}
+
+func deriveSubkey(rawKey, label string) []byte {
+	mac := hmac.New(sha256.New, []byte(rawKey))
+	mac.Write([]byte(label))
+	return mac.Sum(nil)
+}
+
+func makeKeyMaterial(rawKey string) (keyMaterial, bool) {
 	rawKey = strings.TrimSpace(rawKey)
 	if rawKey == "" {
-		return nil
+		return keyMaterial{}, false
 	}
-	key := sha256.Sum256([]byte(rawKey))
-	block, err := aes.NewCipher(key[:])
+	legacyKey := sha256.Sum256([]byte(rawKey))
+	legacyBlock, err := aes.NewCipher(legacyKey[:])
 	if err != nil {
-		return nil
+		return keyMaterial{}, false
 	}
-	aead, err := cipher.NewGCM(block)
+	legacyAEAD, err := cipher.NewGCM(legacyBlock)
 	if err != nil {
-		return nil
+		return keyMaterial{}, false
 	}
-	return aead
+	blobKey := deriveSubkey(rawKey, blobDomainLabel)
+	blobBlock, err := aes.NewCipher(blobKey)
+	if err != nil {
+		return keyMaterial{}, false
+	}
+	blobAEAD, err := cipher.NewGCM(blobBlock)
+	if err != nil {
+		return keyMaterial{}, false
+	}
+	return keyMaterial{
+		aead:     legacyAEAD,
+		blobAEAD: blobAEAD,
+		idxKey:   deriveSubkey(rawKey, idxDomainLabel),
+	}, true
 }
 
 func New(rawKey string) *Box {
-	return &Box{aead: makeAEAD(rawKey)}
+	return NewWithFallbacks(rawKey, nil)
 }
 
 func NewWithFallbacks(primary string, fallbacks []string) *Box {
-	b := &Box{aead: makeAEAD(primary)}
+	b := &Box{}
+	if km, ok := makeKeyMaterial(primary); ok {
+		b.aead = km.aead
+		b.blobAEAD = km.blobAEAD
+		b.idxKey = km.idxKey
+	}
 	for _, k := range fallbacks {
-		if a := makeAEAD(k); a != nil {
-			b.prev = append(b.prev, a)
+		if km, ok := makeKeyMaterial(k); ok {
+			b.prev = append(b.prev, km.aead)
+			b.prevBlob = append(b.prevBlob, km.blobAEAD)
+			b.prevIdx = append(b.prevIdx, km.idxKey)
 		}
 	}
 	return b
@@ -128,4 +171,93 @@ func (b *Box) Open(stored string) (string, error) {
 		}
 	}
 	return "", errors.New("failed to decrypt secret with configured master keys")
+}
+
+func (b *Box) SealBlob(plain, aad []byte) ([]byte, error) {
+	if b == nil || b.blobAEAD == nil {
+		return nil, errors.New("VELDA_CP_SECRET_KEY is required to seal blobs")
+	}
+	ns := b.blobAEAD.NonceSize()
+	out := make([]byte, 1+ns, 1+ns+len(plain)+b.blobAEAD.Overhead())
+	out[0] = blobVersionV1
+	if _, err := rand.Read(out[1 : 1+ns]); err != nil {
+		return nil, err
+	}
+	return b.blobAEAD.Seal(out, out[1:1+ns], plain, aad), nil
+}
+
+func (b *Box) OpenBlob(blob, aad []byte) ([]byte, error) {
+	if b == nil || (b.blobAEAD == nil && len(b.prevBlob) == 0) {
+		return nil, errors.New("VELDA_CP_SECRET_KEY is required to open sealed blobs")
+	}
+	if len(blob) < 2 || blob[0] != blobVersionV1 {
+		return nil, errors.New("corrupted sealed blob")
+	}
+	if b.blobAEAD != nil {
+		ns := b.blobAEAD.NonceSize()
+		if len(blob) >= 1+ns {
+			if plain, err := b.blobAEAD.Open(nil, blob[1:1+ns], blob[1+ns:], aad); err == nil {
+				return plain, nil
+			}
+		}
+	}
+	for _, fb := range b.prevBlob {
+		ns := fb.NonceSize()
+		if len(blob) >= 1+ns {
+			if plain, err := fb.Open(nil, blob[1:1+ns], blob[1+ns:], aad); err == nil {
+				return plain, nil
+			}
+		}
+	}
+	return nil, errors.New("failed to authenticate or decrypt sealed blob")
+}
+
+func (b *Box) ReSealBlob(blob, aad []byte) ([]byte, bool, error) {
+	if len(blob) == 0 || b == nil || b.blobAEAD == nil {
+		return blob, false, nil
+	}
+	if len(blob) >= 1+b.blobAEAD.NonceSize() && blob[0] == blobVersionV1 {
+		ns := b.blobAEAD.NonceSize()
+		if _, err := b.blobAEAD.Open(nil, blob[1:1+ns], blob[1+ns:], aad); err == nil {
+			return blob, false, nil
+		}
+	}
+	plain, err := b.OpenBlob(blob, aad)
+	if err != nil {
+		return nil, false, err
+	}
+	next, err := b.SealBlob(plain, aad)
+	if err != nil {
+		return nil, false, err
+	}
+	return next, true, nil
+}
+
+func computeBlindIndex(key []byte, domain, value string) string {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(domain))
+	mac.Write([]byte{0})
+	mac.Write([]byte(strings.ToLower(strings.TrimSpace(value))))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (b *Box) BlindIndex(domain, value string) string {
+	if b == nil || len(b.idxKey) == 0 {
+		return ""
+	}
+	return computeBlindIndex(b.idxKey, domain, value)
+}
+
+func (b *Box) BlindIndexes(domain, value string) []string {
+	if b == nil {
+		return nil
+	}
+	out := make([]string, 0, 1+len(b.prevIdx))
+	if len(b.idxKey) > 0 {
+		out = append(out, computeBlindIndex(b.idxKey, domain, value))
+	}
+	for _, pk := range b.prevIdx {
+		out = append(out, computeBlindIndex(pk, domain, value))
+	}
+	return out
 }

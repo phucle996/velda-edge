@@ -847,51 +847,15 @@ func (s *Service) RekeySecrets(ctx context.Context) (*RekeyResult, error) {
 		}
 	}
 
-	var oidcRows []row2
-	if rows, err := tx.Query(ctx, `SELECT id, COALESCE(client_secret, '') FROM oidc_providers`); err == nil {
-		for rows.Next() {
-			var r row2
-			if rows.Scan(&r.id, &r.a) == nil && r.a != "" {
-				oidcRows = append(oidcRows, r)
-			}
-		}
-		_ = rows.Close()
+	iamStats, err := user.RekeyIAM(ctx, tx, s.secrets)
+	if err != nil {
+		return nil, errx.Internal("rekey iam vault", err)
 	}
-	for _, r := range oidcRows {
-		next, changed, err := s.secrets.ReSeal(r.a)
-		if err != nil {
-			return nil, errx.Internal("rekey oidc_provider "+r.id, err)
-		}
-		if changed {
-			if _, err := tx.Exec(ctx, `UPDATE oidc_providers SET client_secret = ?, updated_at = ? WHERE id = ?`, next, now, r.id); err != nil {
-				return nil, errx.Internal("update rekeyed oidc_provider "+r.id, err)
-			}
-			res.OIDCProviders++
-		}
-	}
-
-	var userRows []row2
-	if rows, err := tx.Query(ctx, `SELECT id, COALESCE(totp_secret, '') FROM users`); err == nil {
-		for rows.Next() {
-			var r row2
-			if rows.Scan(&r.id, &r.a) == nil && r.a != "" {
-				userRows = append(userRows, r)
-			}
-		}
-		_ = rows.Close()
-	}
-	for _, r := range userRows {
-		next, changed, err := s.secrets.ReSeal(r.a)
-		if err != nil {
-			return nil, errx.Internal("rekey user totp "+r.id, err)
-		}
-		if changed {
-			if _, err := tx.Exec(ctx, `UPDATE users SET totp_secret = ?, updated_at = ? WHERE id = ?`, next, now, r.id); err != nil {
-				return nil, errx.Internal("update rekeyed user totp "+r.id, err)
-			}
-			res.UsersTOTP++
-		}
-	}
+	res.IAMRoles = iamStats.Roles
+	res.IAMUsers = iamStats.Users
+	res.IAMAPITokens = iamStats.APITokens
+	res.OIDCProviders = iamStats.OIDCProviders
+	res.UsersTOTP = iamStats.Users
 
 	var copilotRows []row2
 	if rows, err := tx.Query(ctx, `SELECT id, COALESCE(api_key, '') FROM copilot_settings`); err == nil {

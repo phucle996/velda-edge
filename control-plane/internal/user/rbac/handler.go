@@ -82,7 +82,7 @@ func (h *Handler) CreateUser(c *gin.Context) {
 		errx.Write(c, errx.Internal("hash password", err))
 		return
 	}
-	u, err := h.svc.repo.CreateUser(c.Request.Context(), errx.NewID("usr"), req.Username, hash, req.Role, req.MustChangePassword)
+	u, err := h.svc.repo.CreateUser(c.Request.Context(), errx.NewUUIDv7(), req.Username, hash, req.Role, req.MustChangePassword)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -136,7 +136,7 @@ func (h *Handler) UpdateUser(c *gin.Context) {
 					return
 				}
 				if !actor.CanManageLevel(ro.Level) {
-					errx.Write(c, errx.Forbidden("insufficient_role_level", "cannot assign a role of equal or higher rank"))
+					errx.Write(c, errx.Forbidden("forbidden", "insufficient permissions"))
 					return
 				}
 				if err := checkRolePermSubset(actor, ro.Permissions); err != nil {
@@ -350,7 +350,7 @@ func (h *Handler) CreateRole(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	ro, err := h.svc.repo.CreateRole(c.Request.Context(), "role_"+req.Name, req.Name, req.Description, level, req.Permissions)
+	ro, err := h.svc.repo.CreateRole(c.Request.Context(), errx.NewUUIDv7(), req.Name, req.Description, level, req.Permissions)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -495,11 +495,6 @@ func (h *Handler) CreateOIDCProvider(c *gin.Context) {
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
-	sealed, err := h.svc.secrets.Seal(strings.TrimSpace(req.ClientSecret))
-	if err != nil {
-		errx.Write(c, errx.Internal("encrypt client secret", err))
-		return
-	}
 	out, err := h.svc.repo.CreateOIDCProvider(c.Request.Context(), user.OIDCProvider{
 		Slug:         req.Slug,
 		Name:         req.Name,
@@ -511,7 +506,7 @@ func (h *Handler) CreateOIDCProvider(c *gin.Context) {
 		ClientID:     req.ClientID,
 		Scopes:       scopes,
 		Enabled:      enabled,
-	}, sealed)
+	}, strings.TrimSpace(req.ClientSecret))
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -550,14 +545,10 @@ func (h *Handler) UpdateOIDCProvider(c *gin.Context) {
 	if scopes == "" {
 		scopes = "openid profile email"
 	}
-	var sealedPtr *string
+	var secretPtr *string
 	if req.ClientSecret != nil && strings.TrimSpace(*req.ClientSecret) != "" {
-		sealed, err := h.svc.secrets.Seal(strings.TrimSpace(*req.ClientSecret))
-		if err != nil {
-			errx.Write(c, errx.Internal("encrypt client secret", err))
-			return
-		}
-		sealedPtr = &sealed
+		trimmed := strings.TrimSpace(*req.ClientSecret)
+		secretPtr = &trimmed
 	}
 	out, err := h.svc.repo.UpdateOIDCProvider(c.Request.Context(), c.Param("id"), user.OIDCProvider{
 		Name:         req.Name,
@@ -569,7 +560,7 @@ func (h *Handler) UpdateOIDCProvider(c *gin.Context) {
 		ClientID:     req.ClientID,
 		Scopes:       scopes,
 		Enabled:      req.Enabled,
-	}, sealedPtr)
+	}, secretPtr)
 	if err != nil {
 		errx.Write(c, err)
 		return

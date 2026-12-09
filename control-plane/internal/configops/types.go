@@ -155,6 +155,9 @@ type RekeyResult struct {
 	Plugins        int    `json:"plugins"`
 	Upstreams      int    `json:"upstreams"`
 	ObsConnections int    `json:"obs_connections"`
+	IAMRoles       int    `json:"iam_roles"`
+	IAMUsers       int    `json:"iam_users"`
+	IAMAPITokens   int    `json:"iam_api_tokens"`
 	OIDCProviders  int    `json:"oidc_providers"`
 	UsersTOTP      int    `json:"users_totp"`
 	Copilot        int    `json:"copilot"`

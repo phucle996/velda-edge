@@ -6,210 +6,195 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 	"github.com/phucle/velda-edge/control-plane/internal/user"
 )
 
 type Repository struct {
-	store *db.Store
+	store   *db.Store
+	secrets *secretbox.Box
 }
 
-func NewRepository(store *db.Store) *Repository {
-	return &Repository{store: store}
+func NewRepository(store *db.Store, secrets *secretbox.Box) *Repository {
+	return &Repository{store: store, secrets: secrets}
 }
 
-func (r *Repository) CreateUser(ctx context.Context, id, username, passHash, role string, mustChange bool) (*user.User, error) {
-	tx, err := r.store.Begin(ctx)
-	if err != nil {
-		return nil, errx.Internal("begin create user", err)
+func (r *Repository) CreateUser(ctx context.Context, id, username, passHash, roleName string, mustChange bool) (*user.User, error) {
+	var ro *user.Role
+	if roleName != "" {
+		var err error
+		ro, err = r.GetRoleByName(ctx, roleName)
+		if err != nil {
+			return nil, err
+		}
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	var u user.User
-	err = tx.QueryRow(ctx, `
-		INSERT INTO users (id, username, password_hash, role, enabled, must_change_password)
-		VALUES (?, ?, ?, ?, TRUE, ?)
-		RETURNING id, username, role, enabled, must_change_password, created_at, updated_at
-	`, id, username, passHash, role, mustChange).Scan(
-		&u.ID, &u.Username, &u.Role, &u.Enabled, &u.MustChangePassword, db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt),
-	)
+	rec := user.UserRecord{
+		Username:           username,
+		PasswordHash:       passHash,
+		Enabled:            true,
+		MustChangePassword: mustChange,
+	}
+	if ro != nil {
+		rec.RoleID = ro.ID
+	}
+	blob, err := user.SealRecord(r.secrets, user.TableUsers, id, rec)
+	if err != nil {
+		return nil, errx.Internal("seal user", err)
+	}
+	userIdx := r.secrets.BlindIndex(user.IdxDomainUser, username)
+	var createdAt, updatedAt time.Time
+	err = r.store.QueryRow(ctx, `
+		INSERT INTO iam_users (id, username_idx, payload)
+		VALUES (?, ?, ?)
+		RETURNING created_at, updated_at
+	`, id, userIdx, blob).Scan(db.ScanTime(&createdAt), db.ScanTime(&updatedAt))
 	if err != nil {
 		if db.IsUniqueViolation(err) {
 			return nil, errx.Conflict("duplicate_username", fmt.Sprintf("username %q already exists", username), nil)
 		}
 		return nil, errx.Internal("insert user", err)
 	}
-
-	if role != "" {
-		_, _ = tx.Exec(ctx, `
-			INSERT INTO user_roles (user_id, role_id)
-			SELECT ?, id FROM roles WHERE name = ?
-			ON CONFLICT DO NOTHING
-		`, u.ID, role)
-		var lvl int
-		if err := tx.QueryRow(ctx, `SELECT level FROM roles WHERE name = ?`, role).Scan(&lvl); err == nil {
-			u.RoleLevel = &lvl
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		return nil, errx.Internal("commit create user", err)
-	}
-	if role != "" {
-		u.Roles = []string{role}
-	} else {
-		u.Roles = []string{}
-	}
+	u := user.BuildUserFromRecord(id, rec, createdAt, updatedAt, ro)
+	u.Permissions = nil
 	return &u, nil
 }
 
 func (r *Repository) GetUser(ctx context.Context, id string) (*user.User, error) {
-	var u user.User
-	var roleLevel sql.NullInt64
+	var payload []byte
+	var createdAt, updatedAt time.Time
 	err := r.store.QueryRow(ctx, `
-		SELECT u.id, u.username, u.first_name, u.last_name, u.email, u.phone, u.department, u.bio,
-		       (u.avatar_etag <> ''), u.avatar_etag, u.totp_enabled,
-		       u.role,
-		       (SELECT MIN(ro.level) FROM roles ro
-		        LEFT JOIN user_roles ur ON ur.role_id = ro.id AND ur.user_id = u.id
-		        WHERE ur.user_id IS NOT NULL OR ro.name = u.role),
-		       u.enabled, u.must_change_password, u.created_at, u.updated_at
-		FROM users u WHERE u.id = ?
-	`, id).Scan(
-		&u.ID, &u.Username, &u.FirstName, &u.LastName, &u.Email, &u.Phone, &u.Department, &u.Bio,
-		&u.HasAvatar, &u.AvatarETag, &u.TOTPEnabled,
-		&u.Role, &roleLevel, &u.Enabled, &u.MustChangePassword, db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt),
-	)
+		SELECT payload, created_at, updated_at FROM iam_users WHERE id = ?
+	`, id).Scan(&payload, db.ScanTime(&createdAt), db.ScanTime(&updatedAt))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", id))
 	}
 	if err != nil {
 		return nil, errx.Internal("query user", err)
 	}
-	if roleLevel.Valid {
-		v := int(roleLevel.Int64)
-		u.RoleLevel = &v
+	rec, err := user.OpenRecord[user.UserRecord](r.secrets, user.TableUsers, id, payload)
+	if err != nil {
+		return nil, errx.Internal("decrypt user", err)
 	}
-	u.Roles, _ = r.rolesForUser(ctx, u.ID, u.Role)
+	ro, err := user.LoadRoleByID(ctx, r.store, r.secrets, rec.RoleID)
+	if err != nil {
+		return nil, err
+	}
+	u := user.BuildUserFromRecord(id, rec, createdAt, updatedAt, ro)
+	u.Permissions = nil
 	return &u, nil
 }
 
 func (r *Repository) ListUsers(ctx context.Context) ([]user.User, error) {
+	rolesByID, err := user.LoadAllRoles(ctx, r.store, r.secrets)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := r.store.Query(ctx, `
-		SELECT u.id, u.username, u.first_name, u.last_name, u.email, u.phone, u.department, u.bio,
-		       (u.avatar_etag <> ''), u.avatar_etag, u.totp_enabled,
-		       u.role,
-		       (SELECT MIN(ro.level) FROM roles ro
-		        LEFT JOIN user_roles ur ON ur.role_id = ro.id AND ur.user_id = u.id
-		        WHERE ur.user_id IS NOT NULL OR ro.name = u.role) AS role_level,
-		       u.enabled, u.must_change_password, u.created_at, u.updated_at
-		FROM users u
-		ORDER BY COALESCE(role_level, 1000000) ASC, u.username ASC
+		SELECT id, payload, created_at, updated_at FROM iam_users
 	`)
 	if err != nil {
 		return nil, errx.Internal("list users", err)
 	}
-	var out []user.User
+	defer func() { _ = rows.Close() }()
+
+	out := []user.User{}
 	for rows.Next() {
-		var u user.User
-		var roleLevel sql.NullInt64
-		if err := rows.Scan(
-			&u.ID, &u.Username, &u.FirstName, &u.LastName, &u.Email, &u.Phone, &u.Department, &u.Bio,
-			&u.HasAvatar, &u.AvatarETag, &u.TOTPEnabled,
-			&u.Role, &roleLevel, &u.Enabled, &u.MustChangePassword, db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt),
-		); err != nil {
-			_ = rows.Close()
+		var id string
+		var payload []byte
+		var createdAt, updatedAt time.Time
+		if err := rows.Scan(&id, &payload, db.ScanTime(&createdAt), db.ScanTime(&updatedAt)); err != nil {
 			return nil, errx.Internal("scan user", err)
 		}
-		if roleLevel.Valid {
-			v := int(roleLevel.Int64)
-			u.RoleLevel = &v
+		rec, err := user.OpenRecord[user.UserRecord](r.secrets, user.TableUsers, id, payload)
+		if err != nil {
+			return nil, errx.Internal("decrypt user", err)
 		}
+		u := user.BuildUserFromRecord(id, rec, createdAt, updatedAt, rolesByID[rec.RoleID])
+		u.Permissions = nil
 		out = append(out, u)
 	}
-	_ = rows.Close()
-
-	for i := range out {
-		out[i].Roles, _ = r.rolesForUser(ctx, out[i].ID, out[i].Role)
-	}
-	if out == nil {
-		out = []user.User{}
-	}
+	sort.Slice(out, func(i, j int) bool {
+		li, lj := out[i].EffectiveLevel(), out[j].EffectiveLevel()
+		if li != lj {
+			return li < lj
+		}
+		return out[i].Username < out[j].Username
+	})
 	return out, nil
 }
 
-func (r *Repository) UpdateUser(ctx context.Context, id string, role *string, enabled *bool, passHash *string, mustChange *bool) (*user.User, error) {
+func (r *Repository) UpdateUser(ctx context.Context, id string, roleName *string, enabled *bool, passHash *string, mustChange *bool) (*user.User, error) {
 	tx, err := r.store.Begin(ctx)
 	if err != nil {
 		return nil, errx.Internal("begin update user", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var curRole string
-	var curEnabled, curMustChange bool
-	var curPassHash string
-	err = tx.QueryRow(ctx, `SELECT role, enabled, password_hash, must_change_password FROM users WHERE id = ?`, id).
-		Scan(&curRole, &curEnabled, &curPassHash, &curMustChange)
+	var payload []byte
+	var createdAt time.Time
+	err = tx.QueryRow(ctx, `SELECT payload, created_at FROM iam_users WHERE id = ?`, id).Scan(&payload, db.ScanTime(&createdAt))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", id))
 	}
 	if err != nil {
 		return nil, errx.Internal("load user for update", err)
 	}
+	rec, err := user.OpenRecord[user.UserRecord](r.secrets, user.TableUsers, id, payload)
+	if err != nil {
+		return nil, errx.Internal("decrypt user for update", err)
+	}
 
-	if role != nil {
-		curRole = *role
+	if roleName != nil {
+		if *roleName == "" {
+			rec.RoleID = ""
+		} else {
+			cond, args := user.MatchIndexSQL("name_idx", r.secrets.BlindIndexes(user.IdxDomainRole, *roleName))
+			var roleID string
+			if err := tx.QueryRow(ctx, `SELECT id FROM iam_roles WHERE `+cond, args...).Scan(&roleID); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return nil, errx.Validation("unknown_role", fmt.Sprintf("role %q does not exist", *roleName))
+				}
+				return nil, errx.Internal("lookup role for user update", err)
+			}
+			rec.RoleID = roleID
+		}
 	}
 	if enabled != nil {
-		curEnabled = *enabled
+		rec.Enabled = *enabled
 	}
 	if passHash != nil {
-		curPassHash = *passHash
+		rec.PasswordHash = *passHash
 	}
 	if mustChange != nil {
-		curMustChange = *mustChange
+		rec.MustChangePassword = *mustChange
 	}
 
-	var u user.User
+	nextBlob, err := user.SealRecord(r.secrets, user.TableUsers, id, rec)
+	if err != nil {
+		return nil, errx.Internal("seal updated user", err)
+	}
+	var updatedAt time.Time
 	err = tx.QueryRow(ctx, `
-		UPDATE users
-		SET role = ?, enabled = ?, password_hash = ?, must_change_password = ?, updated_at = ?
-		WHERE id = ?
-		RETURNING id, username, role, enabled, must_change_password, created_at, updated_at
-	`, curRole, curEnabled, curPassHash, curMustChange, r.store.NowArg(), id).Scan(
-		&u.ID, &u.Username, &u.Role, &u.Enabled, &u.MustChangePassword, db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt),
-	)
+		UPDATE iam_users SET payload = ?, updated_at = ? WHERE id = ? RETURNING updated_at
+	`, nextBlob, r.store.NowArg(), id).Scan(db.ScanTime(&updatedAt))
 	if err != nil {
 		return nil, errx.Internal("update user", err)
-	}
-
-	if role != nil {
-		_, _ = tx.Exec(ctx, `DELETE FROM user_roles WHERE user_id = ?`, id)
-		if curRole != "" {
-			_, _ = tx.Exec(ctx, `
-				INSERT INTO user_roles (user_id, role_id)
-				SELECT ?, id FROM roles WHERE name = ?
-				ON CONFLICT DO NOTHING
-			`, id, curRole)
-		}
-	}
-	if curRole != "" {
-		var lvl int
-		if err := tx.QueryRow(ctx, `SELECT level FROM roles WHERE name = ?`, curRole).Scan(&lvl); err == nil {
-			u.RoleLevel = &lvl
-		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, errx.Internal("commit update user", err)
 	}
-	u.Roles, _ = r.rolesForUser(ctx, u.ID, u.Role)
+	ro, _ := user.LoadRoleByID(ctx, r.store, r.secrets, rec.RoleID)
+	u := user.BuildUserFromRecord(id, rec, createdAt, updatedAt, ro)
+	u.Permissions = nil
 	return &u, nil
 }
 
 func (r *Repository) DeleteUser(ctx context.Context, id string) error {
-	res, err := r.store.Exec(ctx, `DELETE FROM users WHERE id = ?`, id)
+	res, err := r.store.Exec(ctx, `DELETE FROM iam_users WHERE id = ?`, id)
 	if err != nil {
 		return errx.Internal("delete user", err)
 	}
@@ -221,157 +206,142 @@ func (r *Repository) DeleteUser(ctx context.Context, id string) error {
 }
 
 func (r *Repository) DeleteSessionsByUser(ctx context.Context, userID string) error {
-	_, err := r.store.Exec(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID)
+	_, err := r.store.Exec(ctx, `DELETE FROM iam_sessions WHERE user_id = ?`, userID)
 	return err
 }
 
 func (r *Repository) DisableUserTOTP(ctx context.Context, userID string) error {
-	_, err := r.store.Exec(ctx, `
-		UPDATE users SET totp_secret = '', totp_enabled = FALSE, totp_recovery_hashes = '[]', updated_at = ? WHERE id = ?
-	`, r.store.NowArg(), userID)
+	tx, err := r.store.Begin(ctx)
 	if err != nil {
+		return errx.Internal("begin disable totp", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var payload []byte
+	if err := tx.QueryRow(ctx, `SELECT payload FROM iam_users WHERE id = ?`, userID).Scan(&payload); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", userID))
+		}
+		return errx.Internal("load user for totp reset", err)
+	}
+	rec, err := user.OpenRecord[user.UserRecord](r.secrets, user.TableUsers, userID, payload)
+	if err != nil {
+		return errx.Internal("decrypt user for totp reset", err)
+	}
+	rec.TOTPSecret = ""
+	rec.TOTPEnabled = false
+	rec.TOTPRecoveryHashes = nil
+	nextBlob, err := user.SealRecord(r.secrets, user.TableUsers, userID, rec)
+	if err != nil {
+		return errx.Internal("seal totp reset", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE iam_users SET payload = ?, updated_at = ? WHERE id = ?`, nextBlob, r.store.NowArg(), userID); err != nil {
 		return errx.Internal("disable totp", err)
 	}
-	return nil
-}
-
-func (r *Repository) rolesForUser(ctx context.Context, userID, primaryRole string) ([]string, error) {
-	rows, err := r.store.Query(ctx, `
-		SELECT ro.name FROM user_roles ur
-		JOIN roles ro ON ro.id = ur.role_id
-		WHERE ur.user_id = ?
-		ORDER BY ro.name ASC
-	`, userID)
-	if err != nil {
-		return []string{primaryRole}, err
-	}
-	defer func() { _ = rows.Close() }()
-	set := map[string]struct{}{}
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err == nil {
-			set[name] = struct{}{}
-		}
-	}
-	if primaryRole != "" {
-		set[primaryRole] = struct{}{}
-	}
-	out := make([]string, 0, len(set))
-	for k := range set {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out, nil
+	return tx.Commit()
 }
 
 func (r *Repository) GetRole(ctx context.Context, id string) (*user.Role, error) {
-	var ro user.Role
-	err := r.store.QueryRow(ctx, `
-		SELECT id, name, description, level, is_system, created_at, updated_at
-		FROM roles WHERE id = ?
-	`, id).Scan(&ro.ID, &ro.Name, &ro.Description, &ro.Level, &ro.IsSystem, db.ScanTime(&ro.CreatedAt), db.ScanTime(&ro.UpdatedAt))
-	if errors.Is(err, sql.ErrNoRows) {
+	ro, err := user.LoadRoleByID(ctx, r.store, r.secrets, id)
+	if err != nil {
+		return nil, err
+	}
+	if ro == nil {
 		return nil, errx.NotFound("role_not_found", fmt.Sprintf("role %q not found", id))
 	}
-	if err != nil {
-		return nil, errx.Internal("get role", err)
-	}
-	ro.Permissions, _ = r.rolePermissions(ctx, ro.ID)
-	return &ro, nil
+	return ro, nil
 }
 
 func (r *Repository) ListRoles(ctx context.Context) ([]user.Role, error) {
-	rows, err := r.store.Query(ctx, `
-		SELECT id, name, description, level, is_system, created_at, updated_at
-		FROM roles ORDER BY level ASC, name ASC
-	`)
+	m, err := user.LoadAllRoles(ctx, r.store, r.secrets)
 	if err != nil {
-		return nil, errx.Internal("list roles", err)
+		return nil, err
 	}
-	var out []user.Role
-	for rows.Next() {
-		var ro user.Role
-		if err := rows.Scan(&ro.ID, &ro.Name, &ro.Description, &ro.Level, &ro.IsSystem, db.ScanTime(&ro.CreatedAt), db.ScanTime(&ro.UpdatedAt)); err != nil {
-			_ = rows.Close()
-			return nil, errx.Internal("scan role", err)
+	out := make([]user.Role, 0, len(m))
+	for _, ro := range m {
+		out = append(out, *ro)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Level != out[j].Level {
+			return out[i].Level < out[j].Level
 		}
-		out = append(out, ro)
-	}
-	_ = rows.Close()
-
-	for i := range out {
-		out[i].Permissions, _ = r.rolePermissions(ctx, out[i].ID)
-	}
-	if out == nil {
-		out = []user.Role{}
-	}
+		return out[i].Name < out[j].Name
+	})
 	return out, nil
 }
 
 func (r *Repository) GetRoleByName(ctx context.Context, roleName string) (*user.Role, error) {
-	var ro user.Role
+	cond, args := user.MatchIndexSQL("name_idx", r.secrets.BlindIndexes(user.IdxDomainRole, roleName))
+	var id string
+	var payload []byte
+	var createdAt, updatedAt time.Time
 	err := r.store.QueryRow(ctx, `
-		SELECT id, name, description, level, is_system, created_at, updated_at
-		FROM roles WHERE name = ?
-	`, roleName).Scan(&ro.ID, &ro.Name, &ro.Description, &ro.Level, &ro.IsSystem, db.ScanTime(&ro.CreatedAt), db.ScanTime(&ro.UpdatedAt))
+		SELECT id, payload, created_at, updated_at FROM iam_roles WHERE `+cond, args...,
+	).Scan(&id, &payload, db.ScanTime(&createdAt), db.ScanTime(&updatedAt))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errx.Validation("unknown_role", fmt.Sprintf("role %q does not exist", roleName))
 	}
 	if err != nil {
 		return nil, errx.Internal("lookup role", err)
 	}
-	ro.Permissions, _ = r.rolePermissions(ctx, ro.ID)
-	return &ro, nil
-}
-
-func (r *Repository) rolePermissions(ctx context.Context, roleID string) ([]string, error) {
-	rows, err := r.store.Query(ctx, `SELECT permission FROM role_permissions WHERE role_id = ? ORDER BY permission ASC`, roleID)
+	rec, err := user.OpenRecord[user.RoleRecord](r.secrets, user.TableRoles, id, payload)
 	if err != nil {
-		return []string{}, err
+		return nil, errx.Internal("decrypt role", err)
 	}
-	defer func() { _ = rows.Close() }()
-	var perms []string
-	for rows.Next() {
-		var p string
-		if err := rows.Scan(&p); err == nil {
-			perms = append(perms, p)
-		}
-	}
+	perms := rec.Permissions
 	if perms == nil {
 		perms = []string{}
 	}
-	return perms, nil
+	return &user.Role{
+		ID:          id,
+		Name:        rec.Name,
+		Description: rec.Description,
+		Level:       rec.Level,
+		IsSystem:    rec.IsSystem,
+		Permissions: perms,
+		CreatedAt:   createdAt,
+		UpdatedAt:   updatedAt,
+	}, nil
 }
 
 func (r *Repository) CreateRole(ctx context.Context, id, name, desc string, level int, perms []string) (*user.Role, error) {
-	tx, err := r.store.Begin(ctx)
-	if err != nil {
-		return nil, errx.Internal("begin create role", err)
+	if perms == nil {
+		perms = []string{}
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	var ro user.Role
-	err = tx.QueryRow(ctx, `
-		INSERT INTO roles (id, name, description, level, is_system)
-		VALUES (?, ?, ?, ?, FALSE)
-		RETURNING id, name, description, level, is_system, created_at, updated_at
-	`, id, name, desc, level).Scan(&ro.ID, &ro.Name, &ro.Description, &ro.Level, &ro.IsSystem, db.ScanTime(&ro.CreatedAt), db.ScanTime(&ro.UpdatedAt))
+	rec := user.RoleRecord{
+		Name:        name,
+		Description: desc,
+		Level:       level,
+		IsSystem:    false,
+		Permissions: perms,
+	}
+	blob, err := user.SealRecord(r.secrets, user.TableRoles, id, rec)
+	if err != nil {
+		return nil, errx.Internal("seal role", err)
+	}
+	nameIdx := r.secrets.BlindIndex(user.IdxDomainRole, name)
+	var createdAt, updatedAt time.Time
+	err = r.store.QueryRow(ctx, `
+		INSERT INTO iam_roles (id, name_idx, payload)
+		VALUES (?, ?, ?)
+		RETURNING created_at, updated_at
+	`, id, nameIdx, blob).Scan(db.ScanTime(&createdAt), db.ScanTime(&updatedAt))
 	if err != nil {
 		if db.IsUniqueViolation(err) {
 			return nil, errx.Conflict("duplicate_role", fmt.Sprintf("role %q already exists", name), nil)
 		}
 		return nil, errx.Internal("create role", err)
 	}
-	for _, p := range perms {
-		if _, err := tx.Exec(ctx, `INSERT INTO role_permissions (role_id, permission) VALUES (?, ?) ON CONFLICT DO NOTHING`, id, p); err != nil {
-			return nil, errx.Internal("insert role perm", err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, errx.Internal("commit create role", err)
-	}
-	ro.Permissions = perms
-	return &ro, nil
+	return &user.Role{
+		ID:          id,
+		Name:        name,
+		Description: desc,
+		Level:       level,
+		IsSystem:    false,
+		Permissions: perms,
+		CreatedAt:   createdAt,
+		UpdatedAt:   updatedAt,
+	}, nil
 }
 
 func (r *Repository) UpdateRole(ctx context.Context, id, name, desc string, level int, perms []string) (*user.Role, error) {
@@ -381,46 +351,57 @@ func (r *Repository) UpdateRole(ctx context.Context, id, name, desc string, leve
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var oldName string
-	err = tx.QueryRow(ctx, `SELECT name FROM roles WHERE id = ?`, id).Scan(&oldName)
+	var payload []byte
+	var createdAt time.Time
+	err = tx.QueryRow(ctx, `SELECT payload, created_at FROM iam_roles WHERE id = ?`, id).Scan(&payload, db.ScanTime(&createdAt))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errx.NotFound("role_not_found", fmt.Sprintf("role %q not found", id))
 	}
 	if err != nil {
 		return nil, errx.Internal("load role for update", err)
 	}
-
-	var ro user.Role
+	existing, err := user.OpenRecord[user.RoleRecord](r.secrets, user.TableRoles, id, payload)
+	if err != nil {
+		return nil, errx.Internal("decrypt role for update", err)
+	}
+	if perms == nil {
+		perms = []string{}
+	}
+	nextRec := user.RoleRecord{
+		Name:        name,
+		Description: desc,
+		Level:       level,
+		IsSystem:    existing.IsSystem,
+		Permissions: perms,
+	}
+	nextBlob, err := user.SealRecord(r.secrets, user.TableRoles, id, nextRec)
+	if err != nil {
+		return nil, errx.Internal("seal updated role", err)
+	}
+	nameIdx := r.secrets.BlindIndex(user.IdxDomainRole, name)
+	var updatedAt time.Time
 	err = tx.QueryRow(ctx, `
-		UPDATE roles
-		SET name = ?, description = ?, level = ?, updated_at = ?
-		WHERE id = ?
-		RETURNING id, name, description, level, is_system, created_at, updated_at
-	`, name, desc, level, r.store.NowArg(), id).Scan(&ro.ID, &ro.Name, &ro.Description, &ro.Level, &ro.IsSystem, db.ScanTime(&ro.CreatedAt), db.ScanTime(&ro.UpdatedAt))
+		UPDATE iam_roles SET name_idx = ?, payload = ?, updated_at = ? WHERE id = ? RETURNING updated_at
+	`, nameIdx, nextBlob, r.store.NowArg(), id).Scan(db.ScanTime(&updatedAt))
 	if err != nil {
 		if db.IsUniqueViolation(err) {
 			return nil, errx.Conflict("duplicate_role", fmt.Sprintf("role %q already exists", name), nil)
 		}
 		return nil, errx.Internal("update role", err)
 	}
-	if oldName != name {
-		if _, err := tx.Exec(ctx, `UPDATE users SET role = ? WHERE role = ?`, name, oldName); err != nil {
-			return nil, errx.Internal("sync renamed role on users", err)
-		}
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM role_permissions WHERE role_id = ?`, id); err != nil {
-		return nil, errx.Internal("clear role perms", err)
-	}
-	for _, p := range perms {
-		if _, err := tx.Exec(ctx, `INSERT INTO role_permissions (role_id, permission) VALUES (?, ?) ON CONFLICT DO NOTHING`, id, p); err != nil {
-			return nil, errx.Internal("insert role perm", err)
-		}
-	}
 	if err := tx.Commit(); err != nil {
 		return nil, errx.Internal("commit update role", err)
 	}
-	ro.Permissions = perms
-	return &ro, nil
+	return &user.Role{
+		ID:          id,
+		Name:        name,
+		Description: desc,
+		Level:       level,
+		IsSystem:    existing.IsSystem,
+		Permissions: perms,
+		CreatedAt:   createdAt,
+		UpdatedAt:   updatedAt,
+	}, nil
 }
 
 func (r *Repository) DeleteRole(ctx context.Context, id string) error {
@@ -430,120 +411,202 @@ func (r *Repository) DeleteRole(ctx context.Context, id string) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var name string
-	err = tx.QueryRow(ctx, `SELECT name FROM roles WHERE id = ?`, id).Scan(&name)
-	if errors.Is(err, sql.ErrNoRows) {
+	res, err := tx.Exec(ctx, `DELETE FROM iam_roles WHERE id = ?`, id)
+	if err != nil {
+		return errx.Internal("delete role", err)
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
 		return errx.NotFound("role_not_found", fmt.Sprintf("role %q not found", id))
 	}
+
+	// Clear dangling role_id references on sealed users.
+	type uRow struct {
+		id      string
+		payload []byte
+	}
+	var users []uRow
+	rows, err := tx.Query(ctx, `SELECT id, payload FROM iam_users`)
 	if err != nil {
-		return errx.Internal("check role", err)
+		return errx.Internal("scan users on role delete", err)
 	}
-	if _, err := tx.Exec(ctx, `UPDATE users SET role = '' WHERE role = ?`, name); err != nil {
-		return errx.Internal("clear deleted role from users", err)
+	for rows.Next() {
+		var u uRow
+		if err := rows.Scan(&u.id, &u.payload); err == nil {
+			users = append(users, u)
+		}
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM roles WHERE id = ?`, id); err != nil {
-		return errx.Internal("delete role", err)
+	_ = rows.Close()
+
+	now := r.store.NowArg()
+	for _, u := range users {
+		rec, err := user.OpenRecord[user.UserRecord](r.secrets, user.TableUsers, u.id, u.payload)
+		if err != nil || rec.RoleID != id {
+			continue
+		}
+		rec.RoleID = ""
+		nextBlob, err := user.SealRecord(r.secrets, user.TableUsers, u.id, rec)
+		if err != nil {
+			return errx.Internal("seal user after role delete", err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE iam_users SET payload = ?, updated_at = ? WHERE id = ?`, nextBlob, now, u.id); err != nil {
+			return errx.Internal("clear deleted role from user", err)
+		}
 	}
 	return tx.Commit()
 }
 
 func (r *Repository) ListOIDCProviders(ctx context.Context) ([]user.OIDCProvider, error) {
-	rows, err := r.store.Query(ctx, `
-		SELECT id, slug, name, provider_type, issuer_url, auth_url, token_url, userinfo_url,
-		       client_id, (client_secret <> ''), scopes, enabled, created_at, updated_at
-		FROM oidc_providers
-		ORDER BY name ASC
-	`)
+	rows, err := r.store.Query(ctx, `SELECT id, payload, created_at, updated_at FROM iam_oidc_providers`)
 	if err != nil {
 		return nil, errx.Internal("list oidc providers", err)
 	}
 	defer func() { _ = rows.Close() }()
 
-	var out []user.OIDCProvider
+	out := []user.OIDCProvider{}
 	for rows.Next() {
-		var p user.OIDCProvider
-		if err := rows.Scan(
-			&p.ID, &p.Slug, &p.Name, &p.ProviderType, &p.IssuerURL, &p.AuthURL, &p.TokenURL, &p.UserInfoURL,
-			&p.ClientID, &p.HasClientSecret, &p.Scopes, &p.Enabled, db.ScanTime(&p.CreatedAt), db.ScanTime(&p.UpdatedAt),
-		); err != nil {
+		var id string
+		var payload []byte
+		var createdAt, updatedAt time.Time
+		if err := rows.Scan(&id, &payload, db.ScanTime(&createdAt), db.ScanTime(&updatedAt)); err != nil {
 			return nil, errx.Internal("scan oidc provider", err)
 		}
-		out = append(out, p)
+		rec, err := user.OpenRecord[user.OIDCProviderRecord](r.secrets, user.TableOIDCProviders, id, payload)
+		if err != nil {
+			return nil, errx.Internal("decrypt oidc provider", err)
+		}
+		out = append(out, user.OIDCProvider{
+			ID:              id,
+			Slug:            rec.Slug,
+			Name:            rec.Name,
+			ProviderType:    rec.ProviderType,
+			IssuerURL:       rec.IssuerURL,
+			AuthURL:         rec.AuthURL,
+			TokenURL:        rec.TokenURL,
+			UserInfoURL:     rec.UserInfoURL,
+			ClientID:        rec.ClientID,
+			HasClientSecret: rec.ClientSecret != "",
+			Scopes:          rec.Scopes,
+			Enabled:         rec.Enabled,
+			CreatedAt:       createdAt,
+			UpdatedAt:       updatedAt,
+		})
 	}
-	if out == nil {
-		out = []user.OIDCProvider{}
-	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
 }
 
-func (r *Repository) CreateOIDCProvider(ctx context.Context, p user.OIDCProvider, sealedSecret string) (*user.OIDCProvider, error) {
-	var out user.OIDCProvider
-	var storedSecret string
-	err := r.store.QueryRow(ctx, `
-		INSERT INTO oidc_providers (
-			id, slug, name, provider_type, issuer_url, auth_url, token_url, userinfo_url,
-			client_id, client_secret, scopes, enabled
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		RETURNING id, slug, name, provider_type, issuer_url, auth_url, token_url, userinfo_url,
-		          client_id, client_secret, scopes, enabled, created_at, updated_at
-	`, errx.NewID("idp"), p.Slug, p.Name, p.ProviderType, p.IssuerURL, p.AuthURL, p.TokenURL, p.UserInfoURL,
-		p.ClientID, sealedSecret, p.Scopes, p.Enabled).Scan(
-		&out.ID, &out.Slug, &out.Name, &out.ProviderType, &out.IssuerURL, &out.AuthURL, &out.TokenURL, &out.UserInfoURL,
-		&out.ClientID, &storedSecret, &out.Scopes, &out.Enabled, db.ScanTime(&out.CreatedAt), db.ScanTime(&out.UpdatedAt),
-	)
+func (r *Repository) CreateOIDCProvider(ctx context.Context, p user.OIDCProvider, clientSecret string) (*user.OIDCProvider, error) {
+	id := errx.NewUUIDv7()
+	rec := user.OIDCProviderRecord{
+		Slug:         p.Slug,
+		Name:         p.Name,
+		ProviderType: p.ProviderType,
+		IssuerURL:    p.IssuerURL,
+		AuthURL:      p.AuthURL,
+		TokenURL:     p.TokenURL,
+		UserInfoURL:  p.UserInfoURL,
+		ClientID:     p.ClientID,
+		ClientSecret: clientSecret,
+		Scopes:       p.Scopes,
+		Enabled:      p.Enabled,
+	}
+	blob, err := user.SealRecord(r.secrets, user.TableOIDCProviders, id, rec)
+	if err != nil {
+		return nil, errx.Internal("seal oidc provider", err)
+	}
+	slugIdx := r.secrets.BlindIndex(user.IdxDomainOIDCSlug, p.Slug)
+	var createdAt, updatedAt time.Time
+	err = r.store.QueryRow(ctx, `
+		INSERT INTO iam_oidc_providers (id, slug_idx, payload)
+		VALUES (?, ?, ?)
+		RETURNING created_at, updated_at
+	`, id, slugIdx, blob).Scan(db.ScanTime(&createdAt), db.ScanTime(&updatedAt))
 	if err != nil {
 		if db.IsUniqueViolation(err) {
 			return nil, errx.Conflict("duplicate_slug", fmt.Sprintf("provider slug %q already exists", p.Slug), nil)
 		}
 		return nil, errx.Internal("create oidc provider", err)
 	}
-	out.HasClientSecret = storedSecret != ""
+	out := p
+	out.ID = id
+	out.HasClientSecret = clientSecret != ""
+	out.CreatedAt = createdAt
+	out.UpdatedAt = updatedAt
 	return &out, nil
 }
 
-func (r *Repository) UpdateOIDCProvider(ctx context.Context, id string, p user.OIDCProvider, sealedSecret *string) (*user.OIDCProvider, error) {
-	var out user.OIDCProvider
-	var storedSecret string
-	var err error
-	if sealedSecret != nil {
-		err = r.store.QueryRow(ctx, `
-			UPDATE oidc_providers
-			SET name = ?, provider_type = ?, issuer_url = ?, auth_url = ?, token_url = ?, userinfo_url = ?,
-			    client_id = ?, client_secret = ?, scopes = ?, enabled = ?, updated_at = ?
-			WHERE id = ?
-			RETURNING id, slug, name, provider_type, issuer_url, auth_url, token_url, userinfo_url,
-			          client_id, client_secret, scopes, enabled, created_at, updated_at
-		`, p.Name, p.ProviderType, p.IssuerURL, p.AuthURL, p.TokenURL, p.UserInfoURL,
-			p.ClientID, *sealedSecret, p.Scopes, p.Enabled, r.store.NowArg(), id).Scan(
-			&out.ID, &out.Slug, &out.Name, &out.ProviderType, &out.IssuerURL, &out.AuthURL, &out.TokenURL, &out.UserInfoURL,
-			&out.ClientID, &storedSecret, &out.Scopes, &out.Enabled, db.ScanTime(&out.CreatedAt), db.ScanTime(&out.UpdatedAt),
-		)
-	} else {
-		err = r.store.QueryRow(ctx, `
-			UPDATE oidc_providers
-			SET name = ?, provider_type = ?, issuer_url = ?, auth_url = ?, token_url = ?, userinfo_url = ?,
-			    client_id = ?, scopes = ?, enabled = ?, updated_at = ?
-			WHERE id = ?
-			RETURNING id, slug, name, provider_type, issuer_url, auth_url, token_url, userinfo_url,
-			          client_id, client_secret, scopes, enabled, created_at, updated_at
-		`, p.Name, p.ProviderType, p.IssuerURL, p.AuthURL, p.TokenURL, p.UserInfoURL,
-			p.ClientID, p.Scopes, p.Enabled, r.store.NowArg(), id).Scan(
-			&out.ID, &out.Slug, &out.Name, &out.ProviderType, &out.IssuerURL, &out.AuthURL, &out.TokenURL, &out.UserInfoURL,
-			&out.ClientID, &storedSecret, &out.Scopes, &out.Enabled, db.ScanTime(&out.CreatedAt), db.ScanTime(&out.UpdatedAt),
-		)
+func (r *Repository) UpdateOIDCProvider(ctx context.Context, id string, p user.OIDCProvider, clientSecret *string) (*user.OIDCProvider, error) {
+	tx, err := r.store.Begin(ctx)
+	if err != nil {
+		return nil, errx.Internal("begin update oidc provider", err)
 	}
+	defer func() { _ = tx.Rollback() }()
+
+	var payload []byte
+	var createdAt time.Time
+	err = tx.QueryRow(ctx, `SELECT payload, created_at FROM iam_oidc_providers WHERE id = ?`, id).Scan(&payload, db.ScanTime(&createdAt))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errx.NotFound("provider_not_found", fmt.Sprintf("oidc provider %q not found", id))
 	}
 	if err != nil {
+		return nil, errx.Internal("load oidc provider", err)
+	}
+	existing, err := user.OpenRecord[user.OIDCProviderRecord](r.secrets, user.TableOIDCProviders, id, payload)
+	if err != nil {
+		return nil, errx.Internal("decrypt oidc provider", err)
+	}
+	secret := existing.ClientSecret
+	if clientSecret != nil {
+		secret = *clientSecret
+	}
+	nextRec := user.OIDCProviderRecord{
+		Slug:         existing.Slug,
+		Name:         p.Name,
+		ProviderType: p.ProviderType,
+		IssuerURL:    p.IssuerURL,
+		AuthURL:      p.AuthURL,
+		TokenURL:     p.TokenURL,
+		UserInfoURL:  p.UserInfoURL,
+		ClientID:     p.ClientID,
+		ClientSecret: secret,
+		Scopes:       p.Scopes,
+		Enabled:      p.Enabled,
+	}
+	nextBlob, err := user.SealRecord(r.secrets, user.TableOIDCProviders, id, nextRec)
+	if err != nil {
+		return nil, errx.Internal("seal oidc provider", err)
+	}
+	var updatedAt time.Time
+	err = tx.QueryRow(ctx, `
+		UPDATE iam_oidc_providers SET payload = ?, updated_at = ? WHERE id = ? RETURNING updated_at
+	`, nextBlob, r.store.NowArg(), id).Scan(db.ScanTime(&updatedAt))
+	if err != nil {
 		return nil, errx.Internal("update oidc provider", err)
 	}
-	out.HasClientSecret = storedSecret != ""
-	return &out, nil
+	if err := tx.Commit(); err != nil {
+		return nil, errx.Internal("commit update oidc provider", err)
+	}
+	return &user.OIDCProvider{
+		ID:              id,
+		Slug:            existing.Slug,
+		Name:            nextRec.Name,
+		ProviderType:    nextRec.ProviderType,
+		IssuerURL:       nextRec.IssuerURL,
+		AuthURL:         nextRec.AuthURL,
+		TokenURL:        nextRec.TokenURL,
+		UserInfoURL:     nextRec.UserInfoURL,
+		ClientID:        nextRec.ClientID,
+		HasClientSecret: nextRec.ClientSecret != "",
+		Scopes:          nextRec.Scopes,
+		Enabled:         nextRec.Enabled,
+		CreatedAt:       createdAt,
+		UpdatedAt:       updatedAt,
+	}, nil
 }
 
 func (r *Repository) DeleteOIDCProvider(ctx context.Context, id string) error {
-	res, err := r.store.Exec(ctx, `DELETE FROM oidc_providers WHERE id = ?`, id)
+	res, err := r.store.Exec(ctx, `DELETE FROM iam_oidc_providers WHERE id = ?`, id)
 	if err != nil {
 		return errx.Internal("delete oidc provider", err)
 	}

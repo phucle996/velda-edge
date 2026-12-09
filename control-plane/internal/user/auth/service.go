@@ -137,7 +137,7 @@ func (s *Service) Bootstrap(ctx context.Context, defaultUser, defaultPassword st
 	if err != nil {
 		return err
 	}
-	return s.repo.CreateBootstrapUser(ctx, errx.NewID("usr"), username, hash, "admin", mustChange)
+	return s.repo.CreateBootstrapUser(ctx, errx.NewUUIDv7(), username, hash, "admin", mustChange)
 }
 
 func (s *Service) authenticateAPIToken(c *gin.Context, apiKey, apiSecret string, now time.Time) (*user.Actor, error) {

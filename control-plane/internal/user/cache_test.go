@@ -14,6 +14,7 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/audit"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 	"github.com/phucle/velda-edge/control-plane/internal/user"
 	"github.com/phucle/velda-edge/control-plane/internal/user/account"
 	"github.com/phucle/velda-edge/control-plane/internal/user/auth"
@@ -31,9 +32,11 @@ func setupAuthTest(t *testing.T) (*gin.Engine, *gin.Engine, *audit.Repository) {
 	}
 	t.Cleanup(store.Close)
 
-	authRepo := auth.NewRepository(store)
+	secrets := secretbox.New("test-cache-secret-key-32-bytes-min")
+	authRepo := auth.NewRepository(store, secrets)
 	authSvc := auth.NewService(authRepo, auth.Options{
 		SessionTTL:            time.Hour,
+		Secrets:               secrets,
 		DisableLoginRateLimit: true,
 	})
 	if err := authSvc.Bootstrap(ctx, "admin", "admin-pass-123"); err != nil {
@@ -64,8 +67,8 @@ func setupAuthTest(t *testing.T) (*gin.Engine, *gin.Engine, *audit.Repository) {
 	}))
 	v1 := adminR.Group("/api/v1")
 	auth.RegisterRoutes(v1, authSvc, mw)
-	rbac.RegisterRoutes(v1, rbac.NewService(rbac.NewRepository(store), nil, authSvc), mw, authSvc.RequireAnyPermission)
-	account.RegisterRoutes(v1, account.NewService(account.NewRepository(store), nil, authSvc), mw)
+	rbac.RegisterRoutes(v1, rbac.NewService(rbac.NewRepository(store, secrets), secrets, authSvc), mw, authSvc.RequireAnyPermission)
+	account.RegisterRoutes(v1, account.NewService(account.NewRepository(store, secrets), secrets, authSvc), mw)
 	audit.RegisterRoutes(v1, auditRepo, mw)
 
 	syncR := gin.New()
@@ -391,12 +394,25 @@ func TestProtectedAdminAccount(t *testing.T) {
 		Items []user.Role `json:"items"`
 	}
 	_ = json.Unmarshal(wRoles.Body.Bytes(), &rolesResp)
+	var adminRoleID, viewerRoleID string
 	for _, r := range rolesResp.Items {
-		if r.Name == "admin" && r.Assignable {
-			t.Fatalf("expected admin role assignable=false")
+		if len(r.ID) != 36 || r.ID[14] != '7' {
+			t.Fatalf("expected UUIDv7 role id for %q, got %q", r.Name, r.ID)
+		}
+		if r.Name == "admin" {
+			adminRoleID = r.ID
+			if r.Assignable {
+				t.Fatalf("expected admin role assignable=false")
+			}
+		}
+		if r.Name == "viewer" {
+			viewerRoleID = r.ID
 		}
 	}
-	if w := doJSON(adminR, http.MethodPut, "/api/v1/roles/role_admin", map[string]any{
+	if adminRoleID == "" || viewerRoleID == "" {
+		t.Fatalf("missing admin or viewer role UUIDs")
+	}
+	if w := doJSON(adminR, http.MethodPut, "/api/v1/roles/"+adminRoleID, map[string]any{
 		"name":        "admin",
 		"description": "hacked",
 		"permissions": []string{"releases:sync"},
@@ -405,17 +421,17 @@ func TestProtectedAdminAccount(t *testing.T) {
 	} else if bytes.Contains(bytes.ToLower(w.Body.Bytes()), []byte("level")) || bytes.Contains(bytes.ToLower(w.Body.Bytes()), []byte("rank")) {
 		t.Fatalf("403 response must not leak level/rank terminology: %s", w.Body.String())
 	}
-	if w := doJSON(adminR, http.MethodDelete, "/api/v1/roles/role_admin", nil, nil, rootCookies); w.Code != http.StatusForbidden {
+	if w := doJSON(adminR, http.MethodDelete, "/api/v1/roles/"+adminRoleID, nil, nil, rootCookies); w.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 deleting L0 role, got %d %s", w.Code, w.Body.String())
 	}
-	if w := doJSON(adminR, http.MethodPut, "/api/v1/roles/role_viewer", map[string]any{
+	if w := doJSON(adminR, http.MethodPut, "/api/v1/roles/"+viewerRoleID, map[string]any{
 		"name":        "viewer",
 		"description": "custom viewer",
 		"permissions": []string{"releases:sync"},
 	}, adminHdr, nil); w.Code != http.StatusOK {
 		t.Fatalf("expected 200 updating viewer role from L1 token, got %d %s", w.Code, w.Body.String())
 	}
-	if w := doJSON(adminR, http.MethodDelete, "/api/v1/roles/role_viewer", nil, adminHdr, nil); w.Code != http.StatusNoContent {
+	if w := doJSON(adminR, http.MethodDelete, "/api/v1/roles/"+viewerRoleID, nil, adminHdr, nil); w.Code != http.StatusNoContent {
 		t.Fatalf("expected 204 deleting viewer role from L1 token, got %d %s", w.Code, w.Body.String())
 	}
 }
@@ -595,7 +611,7 @@ func TestRoleLevelHierarchy(t *testing.T) {
 		t.Fatalf("expected 400 rejecting unknown field level on POST /auth/tokens, got %d %s", w.Code, w.Body.String())
 	}
 
-	createRole := func(name string, cookies []*http.Cookie) {
+	createRole := func(name string, cookies []*http.Cookie) user.Role {
 		w := doJSON(adminR, http.MethodPost, "/api/v1/roles", map[string]any{
 			"name":        name,
 			"permissions": iamPerms,
@@ -606,6 +622,9 @@ func TestRoleLevelHierarchy(t *testing.T) {
 		if bytes.Contains(w.Body.Bytes(), []byte(`"level"`)) {
 			t.Fatalf("POST /roles must not leak level: %s", w.Body.String())
 		}
+		var ro user.Role
+		_ = json.Unmarshal(w.Body.Bytes(), &ro)
+		return ro
 	}
 	createUser := func(username, role string, cookies []*http.Cookie) user.User {
 		w := doJSON(adminR, http.MethodPost, "/api/v1/users", map[string]any{
@@ -632,16 +651,16 @@ func TestRoleLevelHierarchy(t *testing.T) {
 	}
 
 	// Delegation tree: L0 -> sub-admin (L1) -> team-lead (L2) -> junior-op (L3).
-	createRole("sub-admin", rootCookies)
+	subAdminRole := createRole("sub-admin", rootCookies)
 	l1a := createUser("l1-alice", "sub-admin", rootCookies)
 	l1b := createUser("l1-bob", "sub-admin", rootCookies)
 	l1aCookies := loginUser("l1-alice")
 
-	createRole("team-lead", l1aCookies)
+	_ = createRole("team-lead", l1aCookies)
 	l2 := createUser("l2-carol", "team-lead", l1aCookies)
 	l2Cookies := loginUser("l2-carol")
 
-	createRole("junior-op", l2Cookies)
+	_ = createRole("junior-op", l2Cookies)
 	l3 := createUser("l3-dave", "junior-op", l2Cookies)
 
 	wL2Users := doJSON(adminR, http.MethodGet, "/api/v1/users", nil, nil, l2Cookies)
@@ -668,7 +687,7 @@ func TestRoleLevelHierarchy(t *testing.T) {
 	if w := doJSON(adminR, http.MethodDelete, "/api/v1/users/"+l1b.ID, nil, nil, l1aCookies); w.Code != http.StatusForbidden {
 		t.Fatalf("L1 must not delete L1 peer: got %d", w.Code)
 	}
-	if w := doJSON(adminR, http.MethodPut, "/api/v1/roles/role_sub-admin", map[string]any{
+	if w := doJSON(adminR, http.MethodPut, "/api/v1/roles/"+subAdminRole.ID, map[string]any{
 		"name":        "sub-admin",
 		"permissions": []string{"releases:sync"},
 	}, nil, l1aCookies); w.Code != http.StatusForbidden {
@@ -714,5 +733,97 @@ func TestRoleLevelHierarchy(t *testing.T) {
 	}
 	if w := doJSON(adminR, http.MethodDelete, "/api/v1/users/"+l2.ID, nil, nil, l1aCookies); w.Code != http.StatusNoContent {
 		t.Fatalf("L1 should delete L2 subordinate: got %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestZeroTrustDBSealedEnvelopes(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.Open(ctx, "", ":memory:")
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(store.Close)
+
+	// Missing secret key must fail fast (no insecure fallback).
+	if err := auth.NewRepository(store, secretbox.New("")).EnsureAdminRole(ctx); err == nil {
+		t.Fatalf("expected EnsureAdminRole to fail when secret key is empty")
+	}
+
+	keyV1 := secretbox.New("zero-trust-master-key-v1")
+	authRepo := auth.NewRepository(store, keyV1)
+	authSvc := auth.NewService(authRepo, auth.Options{
+		SessionTTL:            time.Hour,
+		Secrets:               keyV1,
+		DisableLoginRateLimit: true,
+	})
+	if err := authSvc.Bootstrap(ctx, "admin", "admin-pass-123"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+
+	// Legacy plaintext tables must be completely dropped.
+	for _, legacy := range []string{"roles", "role_permissions", "users", "user_roles", "api_tokens", "oidc_providers", "sessions", "user_identities"} {
+		var name string
+		if err := store.QueryRow(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name = ?`, legacy).Scan(&name); err == nil {
+			t.Fatalf("legacy plaintext table %q must be dropped", legacy)
+		}
+	}
+
+	// Raw sealed blobs must contain zero plaintext and use UUIDv7 IDs.
+	rows, err := store.Query(ctx, `SELECT id, name_idx, payload FROM iam_roles`)
+	if err != nil {
+		t.Fatalf("query iam_roles: %v", err)
+	}
+	type rawRow struct {
+		id      string
+		payload []byte
+	}
+	var roleRows []rawRow
+	for rows.Next() {
+		var id, idx string
+		var payload []byte
+		if err := rows.Scan(&id, &idx, &payload); err != nil {
+			t.Fatalf("scan iam_roles: %v", err)
+		}
+		if len(id) != 36 || id[14] != '7' {
+			t.Fatalf("expected UUIDv7 id in iam_roles, got %q", id)
+		}
+		if bytes.Contains(payload, []byte("admin")) || bytes.Contains(payload, []byte("releases:sync")) {
+			t.Fatalf("iam_roles payload leaked plaintext!")
+		}
+		roleRows = append(roleRows, rawRow{id: id, payload: payload})
+	}
+	_ = rows.Close()
+	if len(roleRows) < 2 {
+		t.Fatalf("expected seeded roles, got %d", len(roleRows))
+	}
+
+	// Cross-row blob swap attack must fail AAD authentication.
+	if _, err := user.OpenRecord[user.RoleRecord](keyV1, user.TableRoles, roleRows[1].id, roleRows[0].payload); err == nil {
+		t.Fatalf("expected cross-row AAD swap attack to fail")
+	}
+
+	// Rotate master key and verify login + lookup work with new-key-only box.
+	rotBox := secretbox.NewWithFallbacks("zero-trust-master-key-v2", []string{"zero-trust-master-key-v1"})
+	tx, err := store.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin rekey: %v", err)
+	}
+	stats, err := user.RekeyIAM(ctx, tx, rotBox)
+	if err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("RekeyIAM: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit rekey: %v", err)
+	}
+	if stats.Roles < 6 || stats.Users < 1 {
+		t.Fatalf("expected rekeyed IAM rows, got %+v", stats)
+	}
+
+	keyV2Only := secretbox.New("zero-trust-master-key-v2")
+	authRepoV2 := auth.NewRepository(store, keyV2Only)
+	u, _, err := authRepoV2.FindUserByUsername(ctx, "admin")
+	if err != nil || u == nil || u.Username != "admin" || u.Role != "admin" {
+		t.Fatalf("expected admin lookup under v2-only key after rekey, got u=%+v err=%v", u, err)
 	}
 }

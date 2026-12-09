@@ -48,3 +48,44 @@ func TestKeyRotationReSeal(t *testing.T) {
 		t.Fatalf("open resealed json: out=%s err=%v", openedJSON, err)
 	}
 }
+
+func TestSealedBlobAADAndBlindIndex(t *testing.T) {
+	oldBox := New("old-master-key")
+	aadA := []byte("iam_roles:01900000-0000-7000-8000-000000000001")
+	aadB := []byte("iam_roles:01900000-0000-7000-8000-000000000002")
+
+	blob, err := oldBox.SealBlob([]byte(`{"name":"admin","level":0}`), aadA)
+	if err != nil {
+		t.Fatalf("SealBlob: %v", err)
+	}
+	if strings.Contains(string(blob), "admin") {
+		t.Fatalf("sealed blob leaked plaintext")
+	}
+	if _, err := oldBox.OpenBlob(blob, aadB); err == nil {
+		t.Fatalf("expected AAD mismatch to fail swap attack")
+	}
+	tampered := append([]byte(nil), blob...)
+	tampered[len(tampered)-1] ^= 0xff
+	if _, err := oldBox.OpenBlob(tampered, aadA); err == nil {
+		t.Fatalf("expected bit-flip tamper to fail GCM auth")
+	}
+
+	rotBox := NewWithFallbacks("new-master-key", []string{"old-master-key"})
+	oldIdx := oldBox.BlindIndex("role", "Admin")
+	allIdx := rotBox.BlindIndexes("role", " admin ")
+	if len(allIdx) != 2 || allIdx[1] != oldIdx || allIdx[0] == oldIdx {
+		t.Fatalf("unexpected blind indexes during rotation: %v (old=%s)", allIdx, oldIdx)
+	}
+	nextBlob, changed, err := rotBox.ReSealBlob(blob, aadA)
+	if err != nil || !changed {
+		t.Fatalf("ReSealBlob: changed=%v err=%v", changed, err)
+	}
+	newOnly := New("new-master-key")
+	plain, err := newOnly.OpenBlob(nextBlob, aadA)
+	if err != nil || string(plain) != `{"name":"admin","level":0}` {
+		t.Fatalf("OpenBlob after rekey: plain=%q err=%v", plain, err)
+	}
+	if _, err := New("").SealBlob([]byte("x"), aadA); err == nil {
+		t.Fatalf("expected SealBlob to fail without secret key")
+	}
+}
