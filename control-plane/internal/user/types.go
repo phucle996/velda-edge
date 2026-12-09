@@ -41,7 +41,7 @@ type Actor struct {
 	AvatarETag         string   `json:"avatar_etag,omitempty"`
 	TOTPEnabled        bool     `json:"totp_enabled"`
 	Role               string   `json:"role"`
-	RoleLevel          *int     `json:"role_level"`
+	RoleLevel          *int     `json:"-"`
 	Permissions        []string `json:"permissions"`
 	MustChangePassword bool     `json:"must_change_password"`
 	AuthType           string   `json:"auth_type"`
@@ -131,9 +131,10 @@ type User struct {
 	AvatarETag         string    `json:"avatar_etag,omitempty"`
 	TOTPEnabled        bool      `json:"totp_enabled"`
 	Role               string    `json:"role"`
-	RoleLevel          *int      `json:"role_level"`
+	RoleLevel          *int      `json:"-"`
 	Roles              []string  `json:"roles"`
 	Permissions        []string  `json:"permissions,omitempty"`
+	Manageable         bool      `json:"manageable,omitempty"`
 	Enabled            bool      `json:"enabled"`
 	MustChangePassword bool      `json:"must_change_password"`
 	CreatedAt          time.Time `json:"created_at"`
@@ -216,7 +217,7 @@ type Role struct {
 	ID          string    `json:"id"`
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
-	Level       int       `json:"level"`
+	Level       int       `json:"-"`
 	IsSystem    bool      `json:"is_system"`
 	Assignable  bool      `json:"assignable,omitempty"`
 	Permissions []string  `json:"permissions,omitempty"`
@@ -228,7 +229,8 @@ type APIToken struct {
 	ID          string     `json:"id"`
 	Name        string     `json:"name"`
 	APIKey      string     `json:"api_key"`
-	Level       int        `json:"level"`
+	Level       int        `json:"-"`
+	Manageable  bool       `json:"manageable,omitempty"`
 	Permissions []string   `json:"-"`
 	CreatedBy   string     `json:"created_by"`
 	ExpiresAt   *time.Time `json:"expires_at,omitempty"`

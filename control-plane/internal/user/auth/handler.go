@@ -365,6 +365,7 @@ func (h *Handler) ListTokens(c *gin.Context) {
 	visible := make([]user.APIToken, 0, len(items))
 	for _, tok := range items {
 		if actor.CanViewLevel(tok.Level) {
+			tok.Manageable = actor.CanManageLevel(tok.Level)
 			visible = append(visible, tok)
 		}
 	}
@@ -374,7 +375,6 @@ func (h *Handler) ListTokens(c *gin.Context) {
 func (h *Handler) CreateToken(c *gin.Context) {
 	var req struct {
 		Name          string   `json:"name"`
-		Level         *int     `json:"level"`
 		Permissions   []string `json:"permissions"`
 		ExpiresInDays int      `json:"expires_in_days"`
 	}
@@ -389,17 +389,9 @@ func (h *Handler) CreateToken(c *gin.Context) {
 	}
 
 	actor := user.ActorFromContext(c)
-	actorLevel := actor.EffectiveLevel()
-	tokLevel := actorLevel + 1
-	if req.Level != nil {
-		tokLevel = *req.Level
-	}
-	if tokLevel < 1 || !actor.CanManageLevel(tokLevel) {
-		errx.Write(c, errx.Forbidden("insufficient_role_level", fmt.Sprintf("token level must be strictly lower rank (> %d)", actorLevel)))
-		return
-	}
-	if tokLevel > user.MaxRoleLevel {
-		errx.Write(c, errx.Validation("invalid_level", fmt.Sprintf("level must be between 1 and %d", user.MaxRoleLevel)))
+	tokLevel := actor.EffectiveLevel() + 1
+	if tokLevel < 1 || tokLevel > user.MaxRoleLevel {
+		errx.Write(c, errx.Forbidden("forbidden", "insufficient permissions"))
 		return
 	}
 	seen := make(map[string]struct{}, len(req.Permissions))
@@ -463,7 +455,7 @@ func (h *Handler) DeleteToken(c *gin.Context) {
 		return
 	}
 	if !actor.CanManageLevel(tok.Level) {
-		errx.Write(c, errx.Forbidden("insufficient_role_level", "cannot revoke an API token of equal or higher rank"))
+		errx.Write(c, errx.Forbidden("forbidden", "insufficient permissions"))
 		return
 	}
 	apiKey, err := h.svc.repo.DeleteAPIToken(c.Request.Context(), tok.ID)

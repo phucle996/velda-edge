@@ -328,8 +328,8 @@ func TestProtectedAdminAccount(t *testing.T) {
 	if wList.Code != http.StatusOK {
 		t.Fatalf("list users: %d", wList.Code)
 	}
-	if bytes.Contains(wList.Body.Bytes(), []byte(`"permissions"`)) {
-		t.Fatalf("GET /users must not leak permissions: %s", wList.Body.String())
+	if bytes.Contains(wList.Body.Bytes(), []byte(`"permissions"`)) || bytes.Contains(wList.Body.Bytes(), []byte(`"role_level"`)) {
+		t.Fatalf("GET /users must not leak permissions or role_level: %s", wList.Body.String())
 	}
 	var listResp struct {
 		Items []user.User `json:"items"`
@@ -339,8 +339,8 @@ func TestProtectedAdminAccount(t *testing.T) {
 	for _, u := range listResp.Items {
 		if u.Username == "admin" {
 			adminID = u.ID
-			if u.RoleLevel == nil || *u.RoleLevel != 0 {
-				t.Fatalf("expected root user level=0, got %v", u.RoleLevel)
+			if u.Manageable {
+				t.Fatalf("expected root self manageable=false")
 			}
 		}
 	}
@@ -384,31 +384,17 @@ func TestProtectedAdminAccount(t *testing.T) {
 	if wRoles.Code != http.StatusOK {
 		t.Fatalf("list roles: %d", wRoles.Code)
 	}
-	if bytes.Contains(wRoles.Body.Bytes(), []byte(`"permissions"`)) {
-		t.Fatalf("GET /roles must not leak permissions: %s", wRoles.Body.String())
+	if bytes.Contains(wRoles.Body.Bytes(), []byte(`"permissions"`)) || bytes.Contains(wRoles.Body.Bytes(), []byte(`"level"`)) {
+		t.Fatalf("GET /roles must not leak permissions or level: %s", wRoles.Body.String())
 	}
 	var rolesResp struct {
 		Items []user.Role `json:"items"`
 	}
 	_ = json.Unmarshal(wRoles.Body.Bytes(), &rolesResp)
 	for _, r := range rolesResp.Items {
-		if r.Name == "admin" && (r.Level != 0 || r.Assignable) {
-			t.Fatalf("expected admin role level=0 assignable=false, got level=%d assignable=%v", r.Level, r.Assignable)
+		if r.Name == "admin" && r.Assignable {
+			t.Fatalf("expected admin role assignable=false")
 		}
-	}
-	if w := doJSON(adminR, http.MethodPost, "/api/v1/roles", map[string]any{
-		"name":        "shadow-king",
-		"level":       0,
-		"permissions": []string{"releases:sync"},
-	}, nil, rootCookies); w.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 creating level 0 role even by L0, got %d %s", w.Code, w.Body.String())
-	}
-	if w := doJSON(adminR, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
-		"name":        "shadow-king-tok",
-		"level":       0,
-		"permissions": []string{"releases:sync"},
-	}, nil, rootCookies); w.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 creating level 0 token even by L0, got %d %s", w.Code, w.Body.String())
 	}
 	if w := doJSON(adminR, http.MethodPut, "/api/v1/roles/role_admin", map[string]any{
 		"name":        "admin",
@@ -416,6 +402,8 @@ func TestProtectedAdminAccount(t *testing.T) {
 		"permissions": []string{"releases:sync"},
 	}, nil, rootCookies); w.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 updating L0 role, got %d %s", w.Code, w.Body.String())
+	} else if bytes.Contains(bytes.ToLower(w.Body.Bytes()), []byte("level")) || bytes.Contains(bytes.ToLower(w.Body.Bytes()), []byte("rank")) {
+		t.Fatalf("403 response must not leak level/rank terminology: %s", w.Body.String())
 	}
 	if w := doJSON(adminR, http.MethodDelete, "/api/v1/roles/role_admin", nil, nil, rootCookies); w.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 deleting L0 role, got %d %s", w.Code, w.Body.String())
@@ -581,34 +569,50 @@ func TestRoleLevelHierarchy(t *testing.T) {
 	}, nil, nil)
 	rootCookies := wLogin.Result().Cookies()
 
+	wMe := doJSON(adminR, http.MethodGet, "/api/v1/auth/me", nil, nil, rootCookies)
+	if bytes.Contains(wMe.Body.Bytes(), []byte(`"role_level"`)) || bytes.Contains(wMe.Body.Bytes(), []byte(`"level"`)) {
+		t.Fatalf("GET /auth/me must not leak level: %s", wMe.Body.String())
+	}
+
 	iamPerms := []string{
 		"users:read", "users:create", "users:update", "users:delete",
 		"roles:read", "roles:create", "roles:update", "roles:delete", "roles:assign",
 		"tokens:create", "tokens:delete", "releases:sync",
 	}
-	for _, spec := range []struct {
-		name  string
-		level int
-	}{
-		{"sub-admin", 1},
-		{"team-lead", 2},
-		{"junior-op", 3},
-	} {
-		if w := doJSON(adminR, http.MethodPost, "/api/v1/roles", map[string]any{
-			"name":        spec.name,
-			"level":       spec.level,
-			"permissions": iamPerms,
-		}, nil, rootCookies); w.Code != http.StatusCreated {
-			t.Fatalf("create role %s: %d %s", spec.name, w.Code, w.Body.String())
-		}
+
+	if w := doJSON(adminR, http.MethodPost, "/api/v1/roles", map[string]any{
+		"name":        "inject-level",
+		"level":       0,
+		"permissions": iamPerms,
+	}, nil, rootCookies); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting unknown field level on POST /roles, got %d %s", w.Code, w.Body.String())
+	}
+	if w := doJSON(adminR, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+		"name":        "inject-level-tok",
+		"level":       0,
+		"permissions": []string{"releases:sync"},
+	}, nil, rootCookies); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting unknown field level on POST /auth/tokens, got %d %s", w.Code, w.Body.String())
 	}
 
-	createUser := func(username, role string) user.User {
+	createRole := func(name string, cookies []*http.Cookie) {
+		w := doJSON(adminR, http.MethodPost, "/api/v1/roles", map[string]any{
+			"name":        name,
+			"permissions": iamPerms,
+		}, nil, cookies)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("create role %s: %d %s", name, w.Code, w.Body.String())
+		}
+		if bytes.Contains(w.Body.Bytes(), []byte(`"level"`)) {
+			t.Fatalf("POST /roles must not leak level: %s", w.Body.String())
+		}
+	}
+	createUser := func(username, role string, cookies []*http.Cookie) user.User {
 		w := doJSON(adminR, http.MethodPost, "/api/v1/users", map[string]any{
 			"username": username,
 			"password": "Password123!",
 			"role":     role,
-		}, nil, rootCookies)
+		}, nil, cookies)
 		if w.Code != http.StatusCreated {
 			t.Fatalf("create user %s: %d %s", username, w.Code, w.Body.String())
 		}
@@ -627,13 +631,18 @@ func TestRoleLevelHierarchy(t *testing.T) {
 		return w.Result().Cookies()
 	}
 
-	l1a := createUser("l1-alice", "sub-admin")
-	l1b := createUser("l1-bob", "sub-admin")
-	l2 := createUser("l2-carol", "team-lead")
-	l3 := createUser("l3-dave", "junior-op")
-
+	// Delegation tree: L0 -> sub-admin (L1) -> team-lead (L2) -> junior-op (L3).
+	createRole("sub-admin", rootCookies)
+	l1a := createUser("l1-alice", "sub-admin", rootCookies)
+	l1b := createUser("l1-bob", "sub-admin", rootCookies)
 	l1aCookies := loginUser("l1-alice")
+
+	createRole("team-lead", l1aCookies)
+	l2 := createUser("l2-carol", "team-lead", l1aCookies)
 	l2Cookies := loginUser("l2-carol")
+
+	createRole("junior-op", l2Cookies)
+	l3 := createUser("l3-dave", "junior-op", l2Cookies)
 
 	wL2Users := doJSON(adminR, http.MethodGet, "/api/v1/users", nil, nil, l2Cookies)
 	var l2Users struct {
@@ -641,14 +650,16 @@ func TestRoleLevelHierarchy(t *testing.T) {
 	}
 	_ = json.Unmarshal(wL2Users.Body.Bytes(), &l2Users)
 	seen := map[string]bool{}
+	manageable := map[string]bool{}
 	for _, u := range l2Users.Items {
 		seen[u.Username] = true
+		manageable[u.Username] = u.Manageable
 	}
 	if seen["admin"] || seen["l1-alice"] || seen["l1-bob"] {
 		t.Fatalf("L2 user must not see L0 or L1 users, got %v", seen)
 	}
-	if !seen["l2-carol"] || !seen["l3-dave"] {
-		t.Fatalf("L2 user should see L2 peers and L3 subordinates, got %v", seen)
+	if !seen["l2-carol"] || !seen["l3-dave"] || manageable["l2-carol"] || !manageable["l3-dave"] {
+		t.Fatalf("unexpected L2 visibility/manageable: seen=%v manageable=%v", seen, manageable)
 	}
 
 	if w := doJSON(adminR, http.MethodDelete, "/api/v1/users/"+l1a.ID, nil, nil, l2Cookies); w.Code != http.StatusForbidden {
@@ -657,19 +668,11 @@ func TestRoleLevelHierarchy(t *testing.T) {
 	if w := doJSON(adminR, http.MethodDelete, "/api/v1/users/"+l1b.ID, nil, nil, l1aCookies); w.Code != http.StatusForbidden {
 		t.Fatalf("L1 must not delete L1 peer: got %d", w.Code)
 	}
-	if w := doJSON(adminR, http.MethodPost, "/api/v1/roles", map[string]any{
-		"name":        "peer-role",
-		"level":       1,
+	if w := doJSON(adminR, http.MethodPut, "/api/v1/roles/role_sub-admin", map[string]any{
+		"name":        "sub-admin",
 		"permissions": []string{"releases:sync"},
 	}, nil, l1aCookies); w.Code != http.StatusForbidden {
-		t.Fatalf("L1 must not create L1 role: got %d", w.Code)
-	}
-	if w := doJSON(adminR, http.MethodPut, "/api/v1/roles/role_junior-op", map[string]any{
-		"name":        "junior-op",
-		"level":       2,
-		"permissions": []string{"releases:sync"},
-	}, nil, l2Cookies); w.Code != http.StatusForbidden {
-		t.Fatalf("L2 must not promote L3 role to L2: got %d", w.Code)
+		t.Fatalf("L1 must not modify same-level role: got %d", w.Code)
 	}
 
 	wRootTok := doJSON(adminR, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
@@ -679,23 +682,16 @@ func TestRoleLevelHierarchy(t *testing.T) {
 	if wRootTok.Code != http.StatusCreated {
 		t.Fatalf("mint L1 token from L0: %d %s", wRootTok.Code, wRootTok.Body.String())
 	}
+	if bytes.Contains(wRootTok.Body.Bytes(), []byte(`"level"`)) {
+		t.Fatalf("POST /auth/tokens must not leak level: %s", wRootTok.Body.String())
+	}
 	var rootTokResp struct {
 		Token user.APIToken `json:"token"`
 	}
 	_ = json.Unmarshal(wRootTok.Body.Bytes(), &rootTokResp)
-	if rootTokResp.Token.Level != 1 {
-		t.Fatalf("expected default token level=1 for L0 creator, got %d", rootTokResp.Token.Level)
-	}
 
 	if w := doJSON(adminR, http.MethodDelete, "/api/v1/auth/tokens/"+rootTokResp.Token.ID, nil, nil, l1aCookies); w.Code != http.StatusForbidden {
 		t.Fatalf("L1 must not revoke L1 token created by L0: got %d", w.Code)
-	}
-	if w := doJSON(adminR, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
-		"name":        "l2-trying-l2",
-		"level":       2,
-		"permissions": []string{"releases:sync"},
-	}, nil, l2Cookies); w.Code != http.StatusForbidden {
-		t.Fatalf("L2 must not mint L2 token: got %d", w.Code)
 	}
 	wL2Tok := doJSON(adminR, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
 		"name":        "l3-worker-tok",
@@ -708,15 +704,13 @@ func TestRoleLevelHierarchy(t *testing.T) {
 		Token user.APIToken `json:"token"`
 	}
 	_ = json.Unmarshal(wL2Tok.Body.Bytes(), &l2TokResp)
-	if l2TokResp.Token.Level != 3 {
-		t.Fatalf("expected default token level=3 for L2 creator, got %d", l2TokResp.Token.Level)
-	}
-	if w := doJSON(adminR, http.MethodDelete, "/api/v1/auth/tokens/"+l2TokResp.Token.ID, nil, nil, l2Cookies); w.Code != http.StatusNoContent {
-		t.Fatalf("L2 should revoke L3 token: got %d", w.Code)
+	if w := doJSON(adminR, http.MethodDelete, "/api/v1/auth/tokens/"+l2TokResp.Token.ID, nil, nil, l1aCookies); w.Code != http.StatusNoContent {
+		t.Fatalf("L1 grandparent should revoke L3 token: got %d", w.Code)
 	}
 
-	if w := doJSON(adminR, http.MethodDelete, "/api/v1/users/"+l3.ID, nil, nil, l2Cookies); w.Code != http.StatusNoContent {
-		t.Fatalf("L2 should delete L3 subordinate: got %d %s", w.Code, w.Body.String())
+	// Grandparent L1 can delete L3 grandchild directly, and also L2 child.
+	if w := doJSON(adminR, http.MethodDelete, "/api/v1/users/"+l3.ID, nil, nil, l1aCookies); w.Code != http.StatusNoContent {
+		t.Fatalf("L1 grandparent should delete L3 grandchild: got %d %s", w.Code, w.Body.String())
 	}
 	if w := doJSON(adminR, http.MethodDelete, "/api/v1/users/"+l2.ID, nil, nil, l1aCookies); w.Code != http.StatusNoContent {
 		t.Fatalf("L1 should delete L2 subordinate: got %d %s", w.Code, w.Body.String())

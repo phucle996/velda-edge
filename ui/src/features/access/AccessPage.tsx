@@ -76,13 +76,7 @@ const PERMISSION_GROUPS: PermissionGroupDef[] = [
 export function AccessPage() {
   const { t } = useTranslation();
   const { user: currentUser, can } = useAuth();
-  const UNRANKED_LEVEL = 1_000_000;
   const ROLE_DESC_MAX = 256;
-  const actorLevel = currentUser?.role_level ?? UNRANKED_LEVEL;
-  const minChildLevel = actorLevel < 1000 ? actorLevel + 1 : 1000;
-  const canManageRank = (targetLevel: number | null | undefined) => (targetLevel ?? UNRANKED_LEVEL) > actorLevel;
-  const levelTone = (lvl: number | null | undefined): 'purple' | 'amber' | 'blue' | 'neutral' =>
-    lvl === 0 ? 'purple' : lvl === 1 ? 'amber' : lvl != null ? 'blue' : 'neutral';
 
   const canUsersRead = can('users:read');
   const canUsersCreate = can('users:create');
@@ -135,13 +129,11 @@ export function AccessPage() {
   const [editingRole, setEditingRole] = useState<Role | null>(null);
   const [rName, setRName] = useState('');
   const [rDesc, setRDesc] = useState('');
-  const [rLevel, setRLevel] = useState('1');
   const [rPerms, setRPerms] = useState<string[]>(['listeners:read', 'upstreams:read', 'routes:read', 'releases:sync']);
   const [deleteRoleTarget, setDeleteRoleTarget] = useState<Role | null>(null);
 
   const [tokenDrawerOpen, setTokenDrawerOpen] = useState(false);
   const [tName, setTName] = useState('');
-  const [tLevel, setTLevel] = useState('1');
   const [tPerms, setTPerms] = useState<string[]>(['releases:sync']);
   const [tDays, setTDays] = useState('90');
   const [issuedSecret, setIssuedSecret] = useState<{
@@ -338,7 +330,6 @@ export function AccessPage() {
     setEditingRole(null);
     setRName('');
     setRDesc('');
-    setRLevel(String(minChildLevel));
     setRPerms(['listeners:read', 'upstreams:read', 'routes:read', 'releases:sync'].filter((p) => can(p)));
     setRoleDrawerOpen(true);
   };
@@ -349,7 +340,6 @@ export function AccessPage() {
       setEditingRole(detail);
       setRName(detail.name);
       setRDesc(detail.description);
-      setRLevel(String(detail.level));
       setRPerms([...(detail.permissions ?? [])]);
       setRoleDrawerOpen(true);
     } catch (err) {
@@ -358,22 +348,17 @@ export function AccessPage() {
   };
 
   const saveRole = async () => {
-    const levelNum = Number(rLevel);
-    if (!Number.isInteger(levelNum) || levelNum <= actorLevel || levelNum > 1000) {
-      toast.error(`Role level must be an integer between ${minChildLevel} and 1000`);
-      return;
-    }
     try {
       if (editingRole) {
         await apiRequest(`/api/v1/roles/${encodeURIComponent(editingRole.id)}`, {
           method: 'PUT',
-          body: { name: rName.trim(), description: rDesc.trim(), level: levelNum, permissions: rPerms },
+          body: { name: rName.trim(), description: rDesc.trim(), permissions: rPerms },
         });
         toast.success(`Updated role ${rName}`);
       } else {
         await apiRequest('/api/v1/roles', {
           method: 'POST',
-          body: { name: rName.trim(), description: rDesc.trim(), level: levelNum, permissions: rPerms },
+          body: { name: rName.trim(), description: rDesc.trim(), permissions: rPerms },
         });
         toast.success(`Created role ${rName}`);
       }
@@ -401,18 +386,12 @@ export function AccessPage() {
       toast.error('Select at least one permission');
       return;
     }
-    const levelNum = Number(tLevel);
-    if (!Number.isInteger(levelNum) || levelNum <= actorLevel || levelNum > 1000) {
-      toast.error(`Token level must be an integer between ${minChildLevel} and 1000`);
-      return;
-    }
     try {
       const days = Number(tDays);
       const res = await apiRequest<{ token: APIToken; api_key: string; api_secret: string }>('/api/v1/auth/tokens', {
         method: 'POST',
         body: {
           name: tName.trim(),
-          level: levelNum,
           permissions: tPerms,
           expires_in_days: Number.isFinite(days) && days > 0 ? days : 0,
         },
@@ -622,7 +601,6 @@ export function AccessPage() {
                   const defaultPerms = grantablePermissions.includes('releases:sync')
                     ? ['releases:sync']
                     : grantablePermissions.slice(0, 1);
-                  setTLevel(String(minChildLevel));
                   setTPerms(defaultPerms);
                   setTokenDrawerOpen(true);
                 }}
@@ -731,7 +709,6 @@ export function AccessPage() {
               headers={[
                 { label: 'Username', sortKey: 'username' },
                 { label: 'Role', sortKey: 'role' },
-                { label: 'Level', sortKey: 'level' },
                 { label: 'Status', sortKey: 'status' },
                 { label: 'Created', sortKey: 'created' },
                 'Actions',
@@ -740,12 +717,11 @@ export function AccessPage() {
               {sortRows(users, userSort, {
                 username: (u) => u.username,
                 role: (u) => u.role,
-                level: (u) => u.role_level ?? UNRANKED_LEVEL,
                 status: (u) => u.enabled,
                 created: (u) => Date.parse(u.created_at),
               }).map((u) => {
                 const isSelf = u.id === currentUser?.id;
-                const manageable = !isSelf && canManageRank(u.role_level);
+                const manageable = Boolean(u.manageable);
                 return (
                 <tr key={u.id} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
                   <td className="py-2.5 px-3 font-medium text-[#24292E] dark:text-[#F0F2F5] mono">
@@ -757,16 +733,9 @@ export function AccessPage() {
                   </td>
                   <td className="py-2.5 px-3">
                     {u.role ? (
-                      <Badge tone={levelTone(u.role_level)}>{u.role}</Badge>
+                      <Badge tone="blue">{u.role}</Badge>
                     ) : (
                       <Badge tone="neutral">unassigned</Badge>
-                    )}
-                  </td>
-                  <td className="py-2.5 px-3 mono">
-                    {u.role_level !== null && u.role_level !== undefined ? (
-                      <Badge tone={levelTone(u.role_level)}>L{u.role_level}</Badge>
-                    ) : (
-                      <span className="text-slate-400 dark:text-[#6E7687]">—</span>
                     )}
                   </td>
                   <td className="py-2.5 px-3">
@@ -843,16 +812,12 @@ export function AccessPage() {
             onSort={setRoleSort}
             headers={[
               { label: 'Role', sortKey: 'name' },
-              { label: 'Level', sortKey: 'level' },
               'Actions',
             ]}
           >
             {sortRows(roles, roleSort, {
               name: (r) => r.name,
-              level: (r) => r.level,
-            }).map((r) => {
-              const manageable = canManageRank(r.level);
-              return (
+            }).map((r) => (
               <tr key={r.id} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
                 <td className="py-2.5 px-3">
                   <div className="font-medium text-[#24292E] dark:text-[#F0F2F5] flex items-center gap-1.5">
@@ -863,11 +828,8 @@ export function AccessPage() {
                     <div className="text-[11px] text-slate-500 dark:text-[#8E95A5]">{r.description}</div>
                   )}
                 </td>
-                <td className="py-2.5 px-3 mono">
-                  <Badge tone={levelTone(r.level)}>L{r.level}</Badge>
-                </td>
                 <td className="py-2.5 px-3">
-                  {manageable && (canRolesUpdate || canRolesDelete) && r.assignable ? (
+                  {r.assignable && (canRolesUpdate || canRolesDelete) ? (
                     <div className="flex items-center gap-1.5">
                       {canRolesUpdate && (
                         <Button size="sm" onClick={() => void openEditRole(r)}>
@@ -883,8 +845,7 @@ export function AccessPage() {
                   ) : null}
                 </td>
               </tr>
-              );
-            })}
+            ))}
           </Table>
         </Panel>
       )}
@@ -906,7 +867,6 @@ export function AccessPage() {
               onSort={setTokenSort}
               headers={[
                 { label: 'Name', sortKey: 'name' },
-                { label: 'Level', sortKey: 'level' },
                 { label: 'API Key', sortKey: 'key' },
                 { label: 'Created By', sortKey: 'by' },
                 { label: 'Expires', sortKey: 'expires' },
@@ -916,7 +876,6 @@ export function AccessPage() {
             >
               {sortRows(tokens, tokenSort, {
                 name: (t) => t.name,
-                level: (t) => t.level,
                 key: (t) => t.api_key,
                 by: (t) => t.created_by,
                 expires: (t) => (t.expires_at ? Date.parse(t.expires_at) : Number.MAX_SAFE_INTEGER),
@@ -924,9 +883,6 @@ export function AccessPage() {
               }).map((tok) => (
                 <tr key={tok.id} className="hover:bg-slate-50 dark:hover:bg-[#22252B]/60">
                   <td className="py-2.5 px-3 font-medium text-[#24292E] dark:text-[#F0F2F5]">{tok.name}</td>
-                  <td className="py-2.5 px-3 mono">
-                    <Badge tone={levelTone(tok.level)}>L{tok.level}</Badge>
-                  </td>
                   <td className="py-2.5 px-3">
                     <div className="inline-flex items-center gap-1.5">
                       <code className="mono text-[11.5px] text-slate-700 dark:text-[#CCCCDC]">{tok.api_key}</code>
@@ -950,7 +906,7 @@ export function AccessPage() {
                     {formatRelativeTime(tok.last_used_at)}
                   </td>
                   <td className="py-2.5 px-3">
-                    {canTokensDelete && canManageRank(tok.level) ? (
+                    {canTokensDelete && tok.manageable ? (
                       <Button size="sm" variant="danger" onClick={() => setRevokeTarget(tok)}>
                         <Trash2 className="w-3.5 h-3.5" /> Revoke
                       </Button>
@@ -1079,7 +1035,7 @@ export function AccessPage() {
               <option value="">No role (unassigned — 0 permissions)</option>
               {assignableRoles.map((r) => (
                 <option key={r.name} value={r.name}>
-                  {r.name} (L{r.level})
+                  {r.name}
                 </option>
               ))}
             </Select>
@@ -1121,7 +1077,7 @@ export function AccessPage() {
             )}
             {assignableRoles.map((r) => (
               <option key={r.name} value={r.name}>
-                {r.description ? `${r.name} (L${r.level}) — ${r.description}` : `${r.name} (L${r.level})`}
+                {r.description ? `${r.name} — ${r.description}` : r.name}
               </option>
             ))}
           </Select>
@@ -1173,25 +1129,14 @@ export function AccessPage() {
           </>
         }
       >
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <Field label="Role Name" required>
-            <Input
-              value={rName}
-              onChange={(e) => setRName(e.target.value)}
-              disabled={Boolean(editingRole)}
-              placeholder="release-auditor"
-            />
-          </Field>
-          <Field label="Hierarchy Level" hint={`min ${minChildLevel} (smaller = higher)`} required>
-            <Input
-              type="number"
-              min={minChildLevel}
-              max={1000}
-              value={rLevel}
-              onChange={(e) => setRLevel(e.target.value)}
-            />
-          </Field>
-        </div>
+        <Field label="Role Name" required>
+          <Input
+            value={rName}
+            onChange={(e) => setRName(e.target.value)}
+            disabled={Boolean(editingRole)}
+            placeholder="release-auditor"
+          />
+        </Field>
         <Field label="Description" hint={`${rDesc.length}/${ROLE_DESC_MAX}`}>
           <Textarea
             value={rDesc}
@@ -1271,18 +1216,9 @@ export function AccessPage() {
           </>
         }
       >
-        <Field label="Token Name" required>
-          <Input value={tName} onChange={(e) => setTName(e.target.value)} placeholder="velda-gw-prod-1" />
-        </Field>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <Field label="Hierarchy Level" hint={`min ${minChildLevel} (smaller = higher)`} required>
-            <Input
-              type="number"
-              min={minChildLevel}
-              max={1000}
-              value={tLevel}
-              onChange={(e) => setTLevel(e.target.value)}
-            />
+          <Field label="Token Name" required>
+            <Input value={tName} onChange={(e) => setTName(e.target.value)} placeholder="velda-gw-prod-1" />
           </Field>
           <Field label="Expires In (Days)" hint="0 = never expires">
             <Input type="number" min={0} value={tDays} onChange={(e) => setTDays(e.target.value)} />
