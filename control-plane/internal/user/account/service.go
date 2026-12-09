@@ -20,18 +20,14 @@ func NewService(repo *Repository, invalidator user.Invalidator) *Service {
 	}
 }
 
-func (s *Service) invalidate(ctx context.Context, event string) {
-	if s.invalidator != nil {
-		s.invalidator.Invalidate(ctx, event)
-	}
-}
-
 func (s *Service) UpdateProfile(ctx context.Context, userID string, p user.ProfileUpdate) (*user.User, error) {
 	u, err := s.repo.UpdateProfile(ctx, userID, p)
 	if err != nil {
 		return nil, err
 	}
-	s.invalidate(ctx, "user:"+userID)
+	if s.invalidator != nil {
+		s.invalidator.Invalidate(ctx, "user:"+userID)
+	}
 	return u, nil
 }
 
@@ -40,7 +36,9 @@ func (s *Service) UploadAvatar(ctx context.Context, userID string, data []byte, 
 	if err != nil {
 		return "", err
 	}
-	s.invalidate(ctx, "user:"+userID)
+	if s.invalidator != nil {
+		s.invalidator.Invalidate(ctx, "user:"+userID)
+	}
 	return etag, nil
 }
 
@@ -48,7 +46,9 @@ func (s *Service) ClearAvatar(ctx context.Context, userID string) error {
 	if err := s.repo.ClearAvatar(ctx, userID); err != nil {
 		return err
 	}
-	s.invalidate(ctx, "user:"+userID)
+	if s.invalidator != nil {
+		s.invalidator.Invalidate(ctx, "user:"+userID)
+	}
 	return nil
 }
 
@@ -72,13 +72,15 @@ func (s *Service) ChangePassword(ctx context.Context, userID, currentPassword, n
 		return err
 	}
 	if currentCookie != "" {
-		if revoked, err := s.repo.DeleteOtherSessions(ctx, userID, user.HashToken(currentCookie)); err == nil {
+		if revoked, err := s.repo.DeleteOtherSessions(ctx, userID, user.HashToken(currentCookie)); err == nil && s.invalidator != nil {
 			for _, rh := range revoked {
-				s.invalidate(ctx, "session:"+rh)
+				s.invalidator.Invalidate(ctx, "session:"+rh)
 			}
 		}
 	}
-	s.invalidate(ctx, "user:"+userID)
+	if s.invalidator != nil {
+		s.invalidator.Invalidate(ctx, "user:"+userID)
+	}
 	return nil
 }
 
@@ -95,7 +97,9 @@ func (s *Service) RevokeSession(ctx context.Context, userID, sessionID string) e
 	if err != nil {
 		return err
 	}
-	s.invalidate(ctx, "session:"+tokHash)
+	if s.invalidator != nil {
+		s.invalidator.Invalidate(ctx, "session:"+tokHash)
+	}
 	return nil
 }
 
@@ -104,8 +108,10 @@ func (s *Service) RevokeOtherSessions(ctx context.Context, userID, currentCookie
 	if err != nil {
 		return 0, err
 	}
-	for _, rh := range revoked {
-		s.invalidate(ctx, "session:"+rh)
+	if s.invalidator != nil {
+		for _, rh := range revoked {
+			s.invalidator.Invalidate(ctx, "session:"+rh)
+		}
 	}
 	return len(revoked), nil
 }
@@ -157,7 +163,9 @@ func (s *Service) Confirm2FA(ctx context.Context, userID, code string) ([]string
 	if err := s.repo.EnableTOTP(ctx, userID, state.TOTPSecret, hashes); err != nil {
 		return nil, err
 	}
-	s.invalidate(ctx, "user:"+userID)
+	if s.invalidator != nil {
+		s.invalidator.Invalidate(ctx, "user:"+userID)
+	}
 	return plainCodes, nil
 }
 
@@ -166,13 +174,24 @@ func (s *Service) Disable2FA(ctx context.Context, userID, currentPassword, code 
 	if err != nil || !user.VerifyPassword(state.PasswordHash, currentPassword) {
 		return errx.Unauthorized("invalid_password", "current password is incorrect")
 	}
-	if err := s.verifySecondFactor(ctx, userID, state, code); err != nil {
-		return err
+	if !state.TOTPEnabled {
+		return errx.Validation("totp_not_enabled", "2FA is not enabled for this account")
+	}
+	if !user.VerifyTOTPCode(state.TOTPSecret, code, time.Now()) {
+		remaining, ok := user.ConsumeRecoveryCode(state.RecoveryHashes, code)
+		if !ok {
+			return errx.Unauthorized("invalid_totp", "invalid 2FA code or recovery code")
+		}
+		if err := s.repo.UpdateTOTPRecoveryHashes(ctx, userID, remaining); err != nil {
+			return err
+		}
 	}
 	if err := s.repo.DisableTOTP(ctx, userID); err != nil {
 		return err
 	}
-	s.invalidate(ctx, "user:"+userID)
+	if s.invalidator != nil {
+		s.invalidator.Invalidate(ctx, "user:"+userID)
+	}
 	return nil
 }
 
@@ -181,8 +200,13 @@ func (s *Service) RegenerateRecoveryCodes(ctx context.Context, userID, currentPa
 	if err != nil || !user.VerifyPassword(state.PasswordHash, currentPassword) {
 		return nil, errx.Unauthorized("invalid_password", "current password is incorrect")
 	}
-	if err := s.verifySecondFactor(ctx, userID, state, code); err != nil {
-		return nil, err
+	if !state.TOTPEnabled {
+		return nil, errx.Validation("totp_not_enabled", "2FA is not enabled for this account")
+	}
+	if !user.VerifyTOTPCode(state.TOTPSecret, code, time.Now()) {
+		if _, ok := user.ConsumeRecoveryCode(state.RecoveryHashes, code); !ok {
+			return nil, errx.Unauthorized("invalid_totp", "invalid 2FA code or recovery code")
+		}
 	}
 	plainCodes, hashes, err := user.GenerateRecoveryCodes(8)
 	if err != nil {
@@ -200,18 +224,4 @@ func (s *Service) ListIdentities(ctx context.Context, userID string) ([]user.Pub
 
 func (s *Service) UnlinkIdentity(ctx context.Context, userID, identityID string) error {
 	return s.repo.UnlinkUserIdentity(ctx, userID, identityID)
-}
-
-func (s *Service) verifySecondFactor(ctx context.Context, userID string, state *UserAuthState, code string) error {
-	if !state.TOTPEnabled {
-		return errx.Validation("totp_not_enabled", "2FA is not enabled for this account")
-	}
-	if user.VerifyTOTPCode(state.TOTPSecret, code, time.Now()) {
-		return nil
-	}
-	remaining, ok := user.ConsumeRecoveryCode(state.RecoveryHashes, code)
-	if !ok {
-		return errx.Unauthorized("invalid_totp", "invalid 2FA code or recovery code")
-	}
-	return s.repo.UpdateTOTPRecoveryHashes(ctx, userID, remaining)
 }

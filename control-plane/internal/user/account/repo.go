@@ -65,10 +65,33 @@ func (r *Repository) GetUserAuthState(ctx context.Context, userID string) (*User
 }
 
 func (r *Repository) UpdatePassword(ctx context.Context, userID, passHash string) error {
-	return r.mutateUser(ctx, userID, func(rec *user.UserRecord) {
-		rec.PasswordHash = passHash
-		rec.MustChangePassword = false
-	})
+	tx, err := r.store.Begin(ctx)
+	if err != nil {
+		return errx.Internal("begin update password", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var payload []byte
+	if err := tx.QueryRow(ctx, `SELECT payload FROM iam_users WHERE id = ?`, userID).Scan(&payload); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return errx.NotFound("user_not_found", "user not found")
+		}
+		return errx.Internal("load user", err)
+	}
+	rec, err := user.OpenRecord[user.UserRecord](r.secrets, user.TableUsers, userID, payload)
+	if err != nil {
+		return errx.Internal("decrypt user", err)
+	}
+	rec.PasswordHash = passHash
+	rec.MustChangePassword = false
+	nextBlob, err := user.SealRecord(r.secrets, user.TableUsers, userID, rec)
+	if err != nil {
+		return errx.Internal("seal user", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE iam_users SET payload = ?, updated_at = ? WHERE id = ?`, nextBlob, r.store.NowArg(), userID); err != nil {
+		return errx.Internal("update password", err)
+	}
+	return tx.Commit()
 }
 
 func (r *Repository) GetUser(ctx context.Context, id string) (*user.User, error) {
@@ -360,33 +383,125 @@ func (r *Repository) DeleteOtherSessions(ctx context.Context, userID, keepTokenH
 }
 
 func (r *Repository) SetPendingTOTPSecret(ctx context.Context, userID, secret string) error {
-	return r.mutateUser(ctx, userID, func(rec *user.UserRecord) {
-		if !rec.TOTPEnabled {
-			rec.TOTPSecret = secret
+	tx, err := r.store.Begin(ctx)
+	if err != nil {
+		return errx.Internal("begin set totp secret", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var payload []byte
+	if err := tx.QueryRow(ctx, `SELECT payload FROM iam_users WHERE id = ?`, userID).Scan(&payload); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return errx.NotFound("user_not_found", "user not found")
 		}
-	})
+		return errx.Internal("load user", err)
+	}
+	rec, err := user.OpenRecord[user.UserRecord](r.secrets, user.TableUsers, userID, payload)
+	if err != nil {
+		return errx.Internal("decrypt user", err)
+	}
+	if !rec.TOTPEnabled {
+		rec.TOTPSecret = secret
+	}
+	nextBlob, err := user.SealRecord(r.secrets, user.TableUsers, userID, rec)
+	if err != nil {
+		return errx.Internal("seal user", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE iam_users SET payload = ?, updated_at = ? WHERE id = ?`, nextBlob, r.store.NowArg(), userID); err != nil {
+		return errx.Internal("save pending totp secret", err)
+	}
+	return tx.Commit()
 }
 
 func (r *Repository) EnableTOTP(ctx context.Context, userID, secret string, recoveryHashes []string) error {
-	return r.mutateUser(ctx, userID, func(rec *user.UserRecord) {
-		rec.TOTPSecret = secret
-		rec.TOTPEnabled = true
-		rec.TOTPRecoveryHashes = recoveryHashes
-	})
+	tx, err := r.store.Begin(ctx)
+	if err != nil {
+		return errx.Internal("begin enable totp", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var payload []byte
+	if err := tx.QueryRow(ctx, `SELECT payload FROM iam_users WHERE id = ?`, userID).Scan(&payload); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return errx.NotFound("user_not_found", "user not found")
+		}
+		return errx.Internal("load user", err)
+	}
+	rec, err := user.OpenRecord[user.UserRecord](r.secrets, user.TableUsers, userID, payload)
+	if err != nil {
+		return errx.Internal("decrypt user", err)
+	}
+	rec.TOTPSecret = secret
+	rec.TOTPEnabled = true
+	rec.TOTPRecoveryHashes = recoveryHashes
+	nextBlob, err := user.SealRecord(r.secrets, user.TableUsers, userID, rec)
+	if err != nil {
+		return errx.Internal("seal user", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE iam_users SET payload = ?, updated_at = ? WHERE id = ?`, nextBlob, r.store.NowArg(), userID); err != nil {
+		return errx.Internal("enable totp", err)
+	}
+	return tx.Commit()
 }
 
 func (r *Repository) UpdateTOTPRecoveryHashes(ctx context.Context, userID string, recoveryHashes []string) error {
-	return r.mutateUser(ctx, userID, func(rec *user.UserRecord) {
-		rec.TOTPRecoveryHashes = recoveryHashes
-	})
+	tx, err := r.store.Begin(ctx)
+	if err != nil {
+		return errx.Internal("begin update recovery hashes", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var payload []byte
+	if err := tx.QueryRow(ctx, `SELECT payload FROM iam_users WHERE id = ?`, userID).Scan(&payload); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return errx.NotFound("user_not_found", "user not found")
+		}
+		return errx.Internal("load user", err)
+	}
+	rec, err := user.OpenRecord[user.UserRecord](r.secrets, user.TableUsers, userID, payload)
+	if err != nil {
+		return errx.Internal("decrypt user", err)
+	}
+	rec.TOTPRecoveryHashes = recoveryHashes
+	nextBlob, err := user.SealRecord(r.secrets, user.TableUsers, userID, rec)
+	if err != nil {
+		return errx.Internal("seal user", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE iam_users SET payload = ?, updated_at = ? WHERE id = ?`, nextBlob, r.store.NowArg(), userID); err != nil {
+		return errx.Internal("update recovery hashes", err)
+	}
+	return tx.Commit()
 }
 
 func (r *Repository) DisableTOTP(ctx context.Context, userID string) error {
-	return r.mutateUser(ctx, userID, func(rec *user.UserRecord) {
-		rec.TOTPSecret = ""
-		rec.TOTPEnabled = false
-		rec.TOTPRecoveryHashes = nil
-	})
+	tx, err := r.store.Begin(ctx)
+	if err != nil {
+		return errx.Internal("begin disable totp", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var payload []byte
+	if err := tx.QueryRow(ctx, `SELECT payload FROM iam_users WHERE id = ?`, userID).Scan(&payload); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return errx.NotFound("user_not_found", "user not found")
+		}
+		return errx.Internal("load user", err)
+	}
+	rec, err := user.OpenRecord[user.UserRecord](r.secrets, user.TableUsers, userID, payload)
+	if err != nil {
+		return errx.Internal("decrypt user", err)
+	}
+	rec.TOTPSecret = ""
+	rec.TOTPEnabled = false
+	rec.TOTPRecoveryHashes = nil
+	nextBlob, err := user.SealRecord(r.secrets, user.TableUsers, userID, rec)
+	if err != nil {
+		return errx.Internal("seal user", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE iam_users SET payload = ?, updated_at = ? WHERE id = ?`, nextBlob, r.store.NowArg(), userID); err != nil {
+		return errx.Internal("disable totp", err)
+	}
+	return tx.Commit()
 }
 
 func (r *Repository) ListProvidersAndIdentities(ctx context.Context, userID string) ([]user.PublicOIDCProvider, []user.UserIdentity, error) {
@@ -487,33 +602,4 @@ func (r *Repository) UnlinkUserIdentity(ctx context.Context, userID, identityID 
 		return errx.NotFound("identity_not_found", "linked account not found")
 	}
 	return nil
-}
-
-func (r *Repository) mutateUser(ctx context.Context, userID string, fn func(rec *user.UserRecord)) error {
-	tx, err := r.store.Begin(ctx)
-	if err != nil {
-		return errx.Internal("begin update user", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var payload []byte
-	if err := tx.QueryRow(ctx, `SELECT payload FROM iam_users WHERE id = ?`, userID).Scan(&payload); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return errx.NotFound("user_not_found", "user not found")
-		}
-		return errx.Internal("load user", err)
-	}
-	rec, err := user.OpenRecord[user.UserRecord](r.secrets, user.TableUsers, userID, payload)
-	if err != nil {
-		return errx.Internal("decrypt user", err)
-	}
-	fn(&rec)
-	nextBlob, err := user.SealRecord(r.secrets, user.TableUsers, userID, rec)
-	if err != nil {
-		return errx.Internal("seal user", err)
-	}
-	if _, err := tx.Exec(ctx, `UPDATE iam_users SET payload = ?, updated_at = ? WHERE id = ?`, nextBlob, r.store.NowArg(), userID); err != nil {
-		return errx.Internal("update user", err)
-	}
-	return tx.Commit()
 }

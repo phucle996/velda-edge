@@ -20,21 +20,6 @@ func NewService(repo *Repository, invalidator user.Invalidator) *Service {
 	}
 }
 
-func (s *Service) invalidate(ctx context.Context, event string) {
-	if s.invalidator != nil {
-		s.invalidator.Invalidate(ctx, event)
-	}
-}
-
-func checkRolePermSubset(actor user.Actor, perms []string) error {
-	for _, p := range perms {
-		if !actor.HasPermission(p) {
-			return errx.Forbidden("privilege_escalation", fmt.Sprintf("cannot assign permission %q that you do not hold", p))
-		}
-	}
-	return nil
-}
-
 func (s *Service) ListUsers(ctx context.Context, actor user.Actor) ([]user.User, error) {
 	items, err := s.repo.ListUsers(ctx)
 	if err != nil {
@@ -64,8 +49,10 @@ func (s *Service) CreateUser(ctx context.Context, actor user.Actor, username, pa
 		if !actor.CanManageLevel(ro.Level) {
 			return nil, errx.Forbidden("forbidden", "insufficient permissions")
 		}
-		if err := checkRolePermSubset(actor, ro.Permissions); err != nil {
-			return nil, err
+		for _, p := range ro.Permissions {
+			if !actor.HasPermission(p) {
+				return nil, errx.Forbidden("privilege_escalation", fmt.Sprintf("cannot assign permission %q that you do not hold", p))
+			}
 		}
 	}
 	hash, err := user.HashPassword(password)
@@ -105,8 +92,10 @@ func (s *Service) UpdateUser(ctx context.Context, actor user.Actor, targetID str
 			if !actor.CanManageLevel(ro.Level) {
 				return nil, errx.Forbidden("forbidden", "insufficient permissions")
 			}
-			if err := checkRolePermSubset(actor, ro.Permissions); err != nil {
-				return nil, err
+			for _, p := range ro.Permissions {
+				if !actor.HasPermission(p) {
+					return nil, errx.Forbidden("privilege_escalation", fmt.Sprintf("cannot assign permission %q that you do not hold", p))
+				}
 			}
 			newRole = ro
 		}
@@ -126,7 +115,9 @@ func (s *Service) UpdateUser(ctx context.Context, actor user.Actor, targetID str
 	if err != nil {
 		return nil, err
 	}
-	s.invalidate(ctx, "user:"+targetID)
+	if s.invalidator != nil {
+		s.invalidator.Invalidate(ctx, "user:"+targetID)
+	}
 	return u, nil
 }
 
@@ -144,7 +135,9 @@ func (s *Service) DeleteUser(ctx context.Context, actor user.Actor, targetID str
 	if err := s.repo.DeleteUser(ctx, targetID); err != nil {
 		return err
 	}
-	s.invalidate(ctx, "user:"+targetID)
+	if s.invalidator != nil {
+		s.invalidator.Invalidate(ctx, "user:"+targetID)
+	}
 	return nil
 }
 
@@ -164,7 +157,9 @@ func (s *Service) ResetUserPassword(ctx context.Context, actor user.Actor, targe
 	if err != nil {
 		return nil, err
 	}
-	s.invalidate(ctx, "user:"+targetID)
+	if s.invalidator != nil {
+		s.invalidator.Invalidate(ctx, "user:"+targetID)
+	}
 	return u, nil
 }
 
@@ -179,7 +174,9 @@ func (s *Service) ResetUser2FA(ctx context.Context, actor user.Actor, targetID s
 	if err := s.repo.DisableUserTOTP(ctx, targetID); err != nil {
 		return err
 	}
-	s.invalidate(ctx, "user:"+targetID)
+	if s.invalidator != nil {
+		s.invalidator.Invalidate(ctx, "user:"+targetID)
+	}
 	return nil
 }
 
@@ -193,7 +190,16 @@ func (s *Service) ListRoles(ctx context.Context, actor user.Actor) ([]user.Role,
 		if !actor.CanViewLevel(r.Level) {
 			continue
 		}
-		r.Assignable = actor.CanManageLevel(r.Level) && checkRolePermSubset(actor, r.Permissions) == nil
+		assignable := actor.CanManageLevel(r.Level)
+		if assignable {
+			for _, p := range r.Permissions {
+				if !actor.HasPermission(p) {
+					assignable = false
+					break
+				}
+			}
+		}
+		r.Assignable = assignable
 		r.Permissions = nil
 		visible = append(visible, r)
 	}
@@ -208,8 +214,10 @@ func (s *Service) GetRole(ctx context.Context, actor user.Actor, id string) (*us
 	if !actor.CanManageLevel(ro.Level) {
 		return nil, errx.Forbidden("forbidden", "insufficient permissions")
 	}
-	if err := checkRolePermSubset(actor, ro.Permissions); err != nil {
-		return nil, err
+	for _, p := range ro.Permissions {
+		if !actor.HasPermission(p) {
+			return nil, errx.Forbidden("privilege_escalation", fmt.Sprintf("cannot assign permission %q that you do not hold", p))
+		}
 	}
 	return ro, nil
 }
@@ -229,14 +237,18 @@ func (s *Service) CreateRole(ctx context.Context, actor user.Actor, name, desc s
 	if level < 1 || level > user.MaxRoleLevel {
 		return nil, errx.Forbidden("forbidden", "insufficient permissions")
 	}
-	if err := checkRolePermSubset(actor, perms); err != nil {
-		return nil, err
+	for _, p := range perms {
+		if !actor.HasPermission(p) {
+			return nil, errx.Forbidden("privilege_escalation", fmt.Sprintf("cannot assign permission %q that you do not hold", p))
+		}
 	}
 	ro, err := s.repo.CreateRole(ctx, errx.NewUUIDv7(), name, desc, level, perms)
 	if err != nil {
 		return nil, err
 	}
-	s.invalidate(ctx, "role:*")
+	if s.invalidator != nil {
+		s.invalidator.Invalidate(ctx, "role:*")
+	}
 	ro.Permissions = nil
 	return ro, nil
 }
@@ -249,17 +261,23 @@ func (s *Service) UpdateRole(ctx context.Context, actor user.Actor, id, name, de
 	if !actor.CanManageLevel(existing.Level) {
 		return nil, errx.Forbidden("forbidden", "insufficient permissions")
 	}
-	if err := checkRolePermSubset(actor, existing.Permissions); err != nil {
-		return nil, err
+	for _, p := range existing.Permissions {
+		if !actor.HasPermission(p) {
+			return nil, errx.Forbidden("privilege_escalation", fmt.Sprintf("cannot assign permission %q that you do not hold", p))
+		}
 	}
-	if err := checkRolePermSubset(actor, perms); err != nil {
-		return nil, err
+	for _, p := range perms {
+		if !actor.HasPermission(p) {
+			return nil, errx.Forbidden("privilege_escalation", fmt.Sprintf("cannot assign permission %q that you do not hold", p))
+		}
 	}
 	ro, err := s.repo.UpdateRole(ctx, existing.ID, name, desc, existing.Level, perms)
 	if err != nil {
 		return nil, err
 	}
-	s.invalidate(ctx, "role:*")
+	if s.invalidator != nil {
+		s.invalidator.Invalidate(ctx, "role:*")
+	}
 	ro.Permissions = nil
 	return ro, nil
 }
@@ -272,13 +290,17 @@ func (s *Service) DeleteRole(ctx context.Context, actor user.Actor, id string) e
 	if !actor.CanManageLevel(existing.Level) {
 		return errx.Forbidden("forbidden", "insufficient permissions")
 	}
-	if err := checkRolePermSubset(actor, existing.Permissions); err != nil {
-		return err
+	for _, p := range existing.Permissions {
+		if !actor.HasPermission(p) {
+			return errx.Forbidden("privilege_escalation", fmt.Sprintf("cannot assign permission %q that you do not hold", p))
+		}
 	}
 	if err := s.repo.DeleteRole(ctx, existing.ID); err != nil {
 		return err
 	}
-	s.invalidate(ctx, "role:*")
+	if s.invalidator != nil {
+		s.invalidator.Invalidate(ctx, "role:*")
+	}
 	return nil
 }
 

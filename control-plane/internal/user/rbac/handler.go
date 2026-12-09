@@ -19,26 +19,6 @@ func NewHandler(svc *Service) *Handler {
 	return &Handler{svc: svc}
 }
 
-func normalizePermissions(raw []string) ([]string, error) {
-	seen := make(map[string]struct{}, len(raw))
-	out := make([]string, 0, len(raw))
-	for _, p := range raw {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
-		}
-		if !user.IsKnownPermission(p) {
-			return nil, errx.Validation("unknown_permission", fmt.Sprintf("unknown permission %q", p))
-		}
-		if _, dup := seen[p]; dup {
-			continue
-		}
-		seen[p] = struct{}{}
-		out = append(out, p)
-	}
-	return out, nil
-}
-
 func (h *Handler) ListUsers(c *gin.Context) {
 	visible, err := h.svc.ListUsers(c.Request.Context(), user.ActorFromContext(c))
 	if err != nil {
@@ -184,10 +164,22 @@ func (h *Handler) CreateRole(c *gin.Context) {
 		errx.Write(c, errx.Validation("description_too_long", "description must be at most 256 characters"))
 		return
 	}
-	perms, err := normalizePermissions(req.Permissions)
-	if err != nil {
-		errx.Write(c, err)
-		return
+	seen := make(map[string]struct{}, len(req.Permissions))
+	perms := make([]string, 0, len(req.Permissions))
+	for _, p := range req.Permissions {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if !user.IsKnownPermission(p) {
+			errx.Write(c, errx.Validation("unknown_permission", fmt.Sprintf("unknown permission %q", p)))
+			return
+		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		perms = append(perms, p)
 	}
 	ro, err := h.svc.CreateRole(c.Request.Context(), user.ActorFromContext(c), req.Name, req.Description, perms)
 	if err != nil {
@@ -217,10 +209,22 @@ func (h *Handler) UpdateRole(c *gin.Context) {
 		errx.Write(c, errx.Validation("description_too_long", "description must be at most 256 characters"))
 		return
 	}
-	perms, err := normalizePermissions(req.Permissions)
-	if err != nil {
-		errx.Write(c, err)
-		return
+	seen := make(map[string]struct{}, len(req.Permissions))
+	perms := make([]string, 0, len(req.Permissions))
+	for _, p := range req.Permissions {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if !user.IsKnownPermission(p) {
+			errx.Write(c, errx.Validation("unknown_permission", fmt.Sprintf("unknown permission %q", p)))
+			return
+		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		perms = append(perms, p)
 	}
 	ro, err := h.svc.UpdateRole(c.Request.Context(), user.ActorFromContext(c), c.Param("id"), req.Name, req.Description, perms)
 	if err != nil {

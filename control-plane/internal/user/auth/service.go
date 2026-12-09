@@ -160,11 +160,21 @@ func (s *Service) Login(ctx context.Context, username, password, clientIP, userA
 		}
 		return &LoginResult{MFARequired: true, MFAToken: plain}, nil
 	}
-	sess, err := s.issueSession(ctx, u, clientIP, userAgent)
+	plain, tokenHash, err := user.NewToken()
 	if err != nil {
+		return nil, errx.Internal("generate session token", err)
+	}
+	expiresAt := time.Now().Add(s.opts.SessionTTL)
+	if err := s.repo.CreateSession(ctx, tokenHash, u.ID, clientIP, userAgent, expiresAt); err != nil {
 		return nil, err
 	}
-	return &LoginResult{Session: sess}, nil
+	return &LoginResult{
+		Session: &SessionResult{
+			Cookie:    plain,
+			ExpiresAt: expiresAt,
+			Actor:     user.ActorFromUser(u),
+		},
+	}, nil
 }
 
 func (s *Service) VerifyMFA(ctx context.Context, mfaToken, code, clientIP, userAgent string) (*SessionResult, error) {
@@ -179,14 +189,26 @@ func (s *Service) VerifyMFA(ctx context.Context, mfaToken, code, clientIP, userA
 	if err != nil || u == nil || !u.Enabled {
 		return nil, errx.Unauthorized("unauthorized", "account unavailable")
 	}
-	if err := s.verifySecondFactor(ctx, u.ID, code); err != nil {
+	secret, enabled, hashes, err := s.repo.GetTOTPState(ctx, u.ID)
+	if err != nil {
 		_ = s.repo.CreateAuthFlow(ctx, *flow)
 		return nil, err
 	}
-	return s.issueSession(ctx, u, clientIP, userAgent)
-}
-
-func (s *Service) issueSession(ctx context.Context, u *user.User, clientIP, userAgent string) (*SessionResult, error) {
+	if !enabled {
+		_ = s.repo.CreateAuthFlow(ctx, *flow)
+		return nil, errx.Validation("totp_not_enabled", "2FA is not enabled for this account")
+	}
+	if !user.VerifyTOTPCode(secret, code, time.Now()) {
+		remaining, ok := user.ConsumeRecoveryCode(hashes, code)
+		if !ok {
+			_ = s.repo.CreateAuthFlow(ctx, *flow)
+			return nil, errx.Unauthorized("invalid_totp", "invalid 2FA code or recovery code")
+		}
+		if err := s.repo.UpdateTOTPRecoveryHashes(ctx, u.ID, remaining); err != nil {
+			_ = s.repo.CreateAuthFlow(ctx, *flow)
+			return nil, err
+		}
+	}
 	plain, tokenHash, err := user.NewToken()
 	if err != nil {
 		return nil, errx.Internal("generate session token", err)
@@ -316,12 +338,24 @@ func (s *Service) CompleteOIDCCallback(ctx context.Context, slug, state, code, c
 	if !u.Enabled {
 		return OIDCCallbackResult{FlowKind: flow.Kind, ErrMsg: "This Velda account is disabled"}
 	}
-	sess, err := s.issueSession(ctx, u, clientIP, userAgent)
+	plain, tokenHash, err := user.NewToken()
 	if err != nil {
+		return OIDCCallbackResult{FlowKind: flow.Kind, ErrMsg: "failed to create session"}
+	}
+	expiresAt := time.Now().Add(s.opts.SessionTTL)
+	if err := s.repo.CreateSession(ctx, tokenHash, u.ID, clientIP, userAgent, expiresAt); err != nil {
 		return OIDCCallbackResult{FlowKind: flow.Kind, ErrMsg: "failed to persist session"}
 	}
 	s.repo.TouchIdentityLogin(ctx, identityID)
-	return OIDCCallbackResult{FlowKind: flow.Kind, ProviderName: p.Name, Session: sess}
+	return OIDCCallbackResult{
+		FlowKind:     flow.Kind,
+		ProviderName: p.Name,
+		Session: &SessionResult{
+			Cookie:    plain,
+			ExpiresAt: expiresAt,
+			Actor:     user.ActorFromUser(u),
+		},
+	}
 }
 
 func (s *Service) ListTokens(ctx context.Context, actor user.Actor) ([]user.APIToken, error) {
@@ -421,7 +455,9 @@ func (s *Service) authenticateAPIToken(c *gin.Context, apiKey, apiSecret string,
 
 func (s *Service) AuthenticateAdmin(c *gin.Context) (*user.Actor, error) {
 	now := time.Now()
-	if apiKey, apiSecret, provided := extractAPICredentials(c); provided {
+	apiKey := strings.TrimSpace(c.GetHeader(user.HeaderAPIKey))
+	apiSecret := strings.TrimSpace(c.GetHeader(user.HeaderAPISecret))
+	if apiKey != "" || apiSecret != "" {
 		return s.authenticateAPIToken(c, apiKey, apiSecret, now)
 	}
 
@@ -431,7 +467,8 @@ func (s *Service) AuthenticateAdmin(c *gin.Context) (*user.Actor, error) {
 	}
 	hash := user.HashToken(cookie)
 	if actor, expiresAt, ok := s.cache.getSession(hash, now); ok {
-		setSessionExpiresHeader(c, expiresAt, now)
+		secs := max(int64(expiresAt.Sub(now).Seconds()), 0)
+		c.Header(user.SessionExpiresInHeader, strconv.FormatInt(secs, 10))
 		return &actor, nil
 	}
 	if s.repo == nil {
@@ -446,26 +483,9 @@ func (s *Service) AuthenticateAdmin(c *gin.Context) (*user.Actor, error) {
 	}
 	actor := user.ActorFromUser(u)
 	s.cache.putSession(hash, actor, expiresAt, now)
-	setSessionExpiresHeader(c, expiresAt, now)
+	secs := max(int64(expiresAt.Sub(now).Seconds()), 0)
+	c.Header(user.SessionExpiresInHeader, strconv.FormatInt(secs, 10))
 	return &actor, nil
-}
-
-func (s *Service) verifySecondFactor(ctx context.Context, userID, code string) error {
-	secret, enabled, hashes, err := s.repo.GetTOTPState(ctx, userID)
-	if err != nil {
-		return err
-	}
-	if !enabled {
-		return errx.Validation("totp_not_enabled", "2FA is not enabled for this account")
-	}
-	if user.VerifyTOTPCode(secret, code, time.Now()) {
-		return nil
-	}
-	remaining, ok := user.ConsumeRecoveryCode(hashes, code)
-	if !ok {
-		return errx.Unauthorized("invalid_totp", "invalid 2FA code or recovery code")
-	}
-	return s.repo.UpdateTOTPRecoveryHashes(ctx, userID, remaining)
 }
 
 func (s *Service) AdminMiddleware() gin.HandlerFunc {
@@ -476,7 +496,8 @@ func (s *Service) AdminMiddleware() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		if actor.MustChangePassword && !isPasswordChangeAllowedPath(c.Request.URL.Path) {
+		path := c.Request.URL.Path
+		if actor.MustChangePassword && path != "/api/v1/auth/me" && path != "/api/v1/auth/logout" && path != "/api/v1/auth/change-password" {
 			errx.Write(c, errx.Forbidden("password_change_required", "you must change the bootstrap password before performing other actions"))
 			c.Abort()
 			return
@@ -490,8 +511,9 @@ func (s *Service) AdminMiddleware() gin.HandlerFunc {
 
 func (s *Service) SyncMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		apiKey, apiSecret, provided := extractAPICredentials(c)
-		if !provided {
+		apiKey := strings.TrimSpace(c.GetHeader(user.HeaderAPIKey))
+		apiSecret := strings.TrimSpace(c.GetHeader(user.HeaderAPISecret))
+		if apiKey == "" && apiSecret == "" {
 			errx.Write(c, errx.Unauthorized("invalid_sync_token", "valid X-Velda-Api-Key and X-Velda-Api-Secret headers with releases:sync permission are required"))
 			c.Abort()
 			return
@@ -507,15 +529,11 @@ func (s *Service) SyncMiddleware() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		setSyncActor(c, *actor)
+		c.Set(user.ActorContextKey, *actor)
+		c.Set(middleware.ActorIDContextKey, actor.ID)
+		c.Set(middleware.ActorNameContextKey, actor.Username)
 		c.Next()
 	}
-}
-
-func setSyncActor(c *gin.Context, actor user.Actor) {
-	c.Set(user.ActorContextKey, actor)
-	c.Set(middleware.ActorIDContextKey, actor.ID)
-	c.Set(middleware.ActorNameContextKey, actor.Username)
 }
 
 func (s *Service) RequirePermissions(perms ...string) gin.HandlerFunc {
@@ -546,24 +564,6 @@ func (s *Service) RequireAnyPermission(perms ...string) gin.HandlerFunc {
 	}
 }
 
-func setSessionExpiresHeader(c *gin.Context, expiresAt, now time.Time) {
-	secs := int64(expiresAt.Sub(now).Seconds())
-	if secs < 0 {
-		secs = 0
-	}
-	c.Header(user.SessionExpiresInHeader, strconv.FormatInt(secs, 10))
-}
-
-func extractAPICredentials(c *gin.Context) (apiKey, apiSecret string, provided bool) {
-	apiKey = strings.TrimSpace(c.GetHeader(user.HeaderAPIKey))
-	apiSecret = strings.TrimSpace(c.GetHeader(user.HeaderAPISecret))
-	return apiKey, apiSecret, apiKey != "" || apiSecret != ""
-}
-
-func isPasswordChangeAllowedPath(path string) bool {
-	return path == "/api/v1/auth/me" || path == "/api/v1/auth/logout" || path == "/api/v1/auth/change-password"
-}
-
 type LoginRateLimiter struct {
 	mu       sync.Mutex
 	attempts map[string][]time.Time
@@ -585,7 +585,22 @@ func NewLoginRateLimiter(limit int, window time.Duration) *LoginRateLimiter {
 		for {
 			select {
 			case <-ticker.C:
-				rl.prune()
+				cutoff := time.Now().Add(-rl.window)
+				rl.mu.Lock()
+				for ip, list := range rl.attempts {
+					kept := list[:0]
+					for _, t := range list {
+						if t.After(cutoff) {
+							kept = append(kept, t)
+						}
+					}
+					if len(kept) == 0 {
+						delete(rl.attempts, ip)
+					} else {
+						rl.attempts[ip] = kept
+					}
+				}
+				rl.mu.Unlock()
 			case <-rl.stopCh:
 				return
 			}
@@ -622,24 +637,5 @@ func (rl *LoginRateLimiter) Middleware() gin.HandlerFunc {
 		rl.attempts[ip] = append(kept, now)
 		rl.mu.Unlock()
 		c.Next()
-	}
-}
-
-func (rl *LoginRateLimiter) prune() {
-	cutoff := time.Now().Add(-rl.window)
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-	for ip, list := range rl.attempts {
-		kept := list[:0]
-		for _, t := range list {
-			if t.After(cutoff) {
-				kept = append(kept, t)
-			}
-		}
-		if len(kept) == 0 {
-			delete(rl.attempts, ip)
-		} else {
-			rl.attempts[ip] = kept
-		}
 	}
 }

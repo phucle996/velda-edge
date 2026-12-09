@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,13 +22,6 @@ func NewHandler(svc *Service) *Handler {
 	return &Handler{svc: svc}
 }
 
-func clampUserAgent(ua string) string {
-	if len(ua) > 256 {
-		return ua[:256]
-	}
-	return ua
-}
-
 func (h *Handler) Login(c *gin.Context) {
 	var req struct {
 		Username string `json:"username"`
@@ -38,7 +32,11 @@ func (h *Handler) Login(c *gin.Context) {
 		return
 	}
 	req.Username = strings.TrimSpace(req.Username)
-	res, err := h.svc.Login(c.Request.Context(), req.Username, req.Password, c.ClientIP(), clampUserAgent(c.Request.UserAgent()))
+	ua := c.Request.UserAgent()
+	if len(ua) > 256 {
+		ua = ua[:256]
+	}
+	res, err := h.svc.Login(c.Request.Context(), req.Username, req.Password, c.ClientIP(), ua)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -50,7 +48,14 @@ func (h *Handler) Login(c *gin.Context) {
 		})
 		return
 	}
-	h.writeSessionResponse(c, res.Session)
+	sess := res.Session
+	c.Set(middleware.ActorIDContextKey, sess.Actor.ID)
+	c.Set(middleware.ActorNameContextKey, sess.Actor.Username)
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(user.SessionCookieName, sess.Cookie, int(h.svc.opts.SessionTTL.Seconds()), "/", "", h.svc.opts.CookieSecure, true)
+	secs := max(int64(time.Until(sess.ExpiresAt).Seconds()), 0)
+	c.Header(user.SessionExpiresInHeader, strconv.FormatInt(secs, 10))
+	c.JSON(http.StatusOK, gin.H{"user": sess.Actor})
 }
 
 func (h *Handler) VerifyMFA(c *gin.Context) {
@@ -67,20 +72,21 @@ func (h *Handler) VerifyMFA(c *gin.Context) {
 		errx.Write(c, errx.Unauthorized("invalid_mfa_token", "MFA session has expired; sign in again"))
 		return
 	}
-	sess, err := h.svc.VerifyMFA(c.Request.Context(), req.MFAToken, req.Code, c.ClientIP(), clampUserAgent(c.Request.UserAgent()))
+	ua := c.Request.UserAgent()
+	if len(ua) > 256 {
+		ua = ua[:256]
+	}
+	sess, err := h.svc.VerifyMFA(c.Request.Context(), req.MFAToken, req.Code, c.ClientIP(), ua)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	h.writeSessionResponse(c, sess)
-}
-
-func (h *Handler) writeSessionResponse(c *gin.Context, sess *SessionResult) {
 	c.Set(middleware.ActorIDContextKey, sess.Actor.ID)
 	c.Set(middleware.ActorNameContextKey, sess.Actor.Username)
 	c.SetSameSite(http.SameSiteLaxMode)
 	c.SetCookie(user.SessionCookieName, sess.Cookie, int(h.svc.opts.SessionTTL.Seconds()), "/", "", h.svc.opts.CookieSecure, true)
-	setSessionExpiresHeader(c, sess.ExpiresAt, time.Now())
+	secs := max(int64(time.Until(sess.ExpiresAt).Seconds()), 0)
+	c.Header(user.SessionExpiresInHeader, strconv.FormatInt(secs, 10))
 	c.JSON(http.StatusOK, gin.H{"user": sess.Actor})
 }
 
@@ -102,7 +108,8 @@ func (h *Handler) RefreshSession(c *gin.Context) {
 	}
 	c.SetSameSite(http.SameSiteLaxMode)
 	c.SetCookie(user.SessionCookieName, cookie, int(h.svc.opts.SessionTTL.Seconds()), "/", "", h.svc.opts.CookieSecure, true)
-	setSessionExpiresHeader(c, newExpiresAt, time.Now())
+	secs := max(int64(time.Until(newExpiresAt).Seconds()), 0)
+	c.Header(user.SessionExpiresInHeader, strconv.FormatInt(secs, 10))
 	c.JSON(http.StatusOK, gin.H{
 		"expires_in": int64(h.svc.opts.SessionTTL.Seconds()),
 		"expires_at": newExpiresAt.UTC().Format(time.RFC3339),
@@ -130,16 +137,19 @@ func (h *Handler) ListPublicOIDCProviders(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
 }
 
-func buildCallbackURL(c *gin.Context, slug string) string {
+func (h *Handler) StartOIDCLogin(c *gin.Context) {
+	slug := strings.ToLower(strings.TrimSpace(c.Param("slug")))
 	scheme := "http"
 	if c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https") {
 		scheme = "https"
 	}
-	return scheme + "://" + c.Request.Host + "/api/v1/auth/oidc/" + url.PathEscape(slug) + "/callback"
-}
-
-func (h *Handler) StartOIDCLogin(c *gin.Context) {
-	h.startOIDCFlow(c, "oidc_login", "")
+	callbackURL := scheme + "://" + c.Request.Host + "/api/v1/auth/oidc/" + url.PathEscape(slug) + "/callback"
+	authURL, err := h.svc.StartOIDCFlow(c.Request.Context(), slug, "oidc_login", "", callbackURL)
+	if err != nil {
+		c.Redirect(http.StatusFound, "/?auth_error="+url.QueryEscape(err.Error()))
+		return
+	}
+	c.Redirect(http.StatusFound, authURL)
 }
 
 func (h *Handler) StartOIDCLink(c *gin.Context) {
@@ -148,14 +158,15 @@ func (h *Handler) StartOIDCLink(c *gin.Context) {
 		c.Redirect(http.StatusFound, "/account?tab=oauth2&oidc_error="+url.QueryEscape("active user session required to link OAuth2 account"))
 		return
 	}
-	h.startOIDCFlow(c, "oidc_link", actor.ID)
-}
-
-func (h *Handler) startOIDCFlow(c *gin.Context, kind, userID string) {
 	slug := strings.ToLower(strings.TrimSpace(c.Param("slug")))
-	authURL, err := h.svc.StartOIDCFlow(c.Request.Context(), slug, kind, userID, buildCallbackURL(c, slug))
+	scheme := "http"
+	if c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	callbackURL := scheme + "://" + c.Request.Host + "/api/v1/auth/oidc/" + url.PathEscape(slug) + "/callback"
+	authURL, err := h.svc.StartOIDCFlow(c.Request.Context(), slug, "oidc_link", actor.ID, callbackURL)
 	if err != nil {
-		h.redirectOIDCError(c, kind, err.Error())
+		c.Redirect(http.StatusFound, "/account?tab=oauth2&oidc_error="+url.QueryEscape(err.Error()))
 		return
 	}
 	c.Redirect(http.StatusFound, authURL)
@@ -177,10 +188,23 @@ func (h *Handler) OIDCCallback(c *gin.Context) {
 		c.Redirect(http.StatusFound, "/?auth_error="+url.QueryEscape("missing OAuth2 code or state"))
 		return
 	}
+	scheme := "http"
+	if c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	callbackURL := scheme + "://" + c.Request.Host + "/api/v1/auth/oidc/" + url.PathEscape(slug) + "/callback"
+	ua := c.Request.UserAgent()
+	if len(ua) > 256 {
+		ua = ua[:256]
+	}
 
-	res := h.svc.CompleteOIDCCallback(c.Request.Context(), slug, state, code, buildCallbackURL(c, slug), c.ClientIP(), clampUserAgent(c.Request.UserAgent()))
+	res := h.svc.CompleteOIDCCallback(c.Request.Context(), slug, state, code, callbackURL, c.ClientIP(), ua)
 	if res.ErrMsg != "" {
-		h.redirectOIDCError(c, res.FlowKind, res.ErrMsg)
+		if res.FlowKind == "oidc_link" {
+			c.Redirect(http.StatusFound, "/account?tab=oauth2&oidc_error="+url.QueryEscape(res.ErrMsg))
+			return
+		}
+		c.Redirect(http.StatusFound, "/?auth_error="+url.QueryEscape(res.ErrMsg))
 		return
 	}
 	if res.FlowKind == "oidc_link" {
@@ -192,14 +216,6 @@ func (h *Handler) OIDCCallback(c *gin.Context) {
 	c.SetSameSite(http.SameSiteLaxMode)
 	c.SetCookie(user.SessionCookieName, res.Session.Cookie, int(h.svc.opts.SessionTTL.Seconds()), "/", "", h.svc.opts.CookieSecure, true)
 	c.Redirect(http.StatusFound, "/")
-}
-
-func (h *Handler) redirectOIDCError(c *gin.Context, kind, msg string) {
-	if kind == "oidc_link" {
-		c.Redirect(http.StatusFound, "/account?tab=oauth2&oidc_error="+url.QueryEscape(msg))
-		return
-	}
-	c.Redirect(http.StatusFound, "/?auth_error="+url.QueryEscape(msg))
 }
 
 func (h *Handler) ListTokens(c *gin.Context) {

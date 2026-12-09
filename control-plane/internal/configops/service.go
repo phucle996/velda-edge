@@ -847,15 +847,183 @@ func (s *Service) RekeySecrets(ctx context.Context) (*RekeyResult, error) {
 		}
 	}
 
-	iamStats, err := rekeyIAM(ctx, tx, s.secrets, now)
-	if err != nil {
-		return nil, errx.Internal("rekey iam vault", err)
+	type blobRow struct {
+		id string
+		b  []byte
+		b2 []byte
+		s  string
 	}
-	res.IAMRoles = iamStats.Roles
-	res.IAMUsers = iamStats.Users
-	res.IAMAPITokens = iamStats.APITokens
-	res.OIDCProviders = iamStats.OIDCProviders
-	res.UsersTOTP = iamStats.Users
+
+	var iamRoles []blobRow
+	if rows, err := tx.Query(ctx, `SELECT id, payload FROM iam_roles`); err == nil {
+		for rows.Next() {
+			var r blobRow
+			if rows.Scan(&r.id, &r.b) == nil {
+				iamRoles = append(iamRoles, r)
+			}
+		}
+		_ = rows.Close()
+	}
+	for _, r := range iamRoles {
+		rec, err := user.OpenRecord[user.RoleRecord](s.secrets, user.TableRoles, r.id, r.b)
+		if err != nil {
+			return nil, errx.Internal("rekey role "+r.id, err)
+		}
+		nextBlob, err := user.SealRecord(s.secrets, user.TableRoles, r.id, rec)
+		if err != nil {
+			return nil, errx.Internal("seal rekeyed role "+r.id, err)
+		}
+		idx := s.secrets.BlindIndex(user.IdxDomainRole, rec.Name)
+		if _, err := tx.Exec(ctx, `UPDATE iam_roles SET name_idx = ?, payload = ?, updated_at = ? WHERE id = ?`, idx, nextBlob, now, r.id); err != nil {
+			return nil, errx.Internal("update rekeyed role "+r.id, err)
+		}
+		res.IAMRoles++
+	}
+
+	var iamUsers []blobRow
+	if rows, err := tx.Query(ctx, `SELECT id, payload, avatar_payload FROM iam_users`); err == nil {
+		for rows.Next() {
+			var r blobRow
+			if rows.Scan(&r.id, &r.b, &r.b2) == nil {
+				iamUsers = append(iamUsers, r)
+			}
+		}
+		_ = rows.Close()
+	}
+	for _, r := range iamUsers {
+		rec, err := user.OpenRecord[user.UserRecord](s.secrets, user.TableUsers, r.id, r.b)
+		if err != nil {
+			return nil, errx.Internal("rekey user "+r.id, err)
+		}
+		if rec.TOTPSecret != "" {
+			if plain, err := s.secrets.Open(rec.TOTPSecret); err == nil {
+				rec.TOTPSecret = plain
+			}
+		}
+		nextBlob, err := user.SealRecord(s.secrets, user.TableUsers, r.id, rec)
+		if err != nil {
+			return nil, errx.Internal("seal rekeyed user "+r.id, err)
+		}
+		var nextAvatar []byte
+		if len(r.b2) > 0 {
+			plain, err := s.secrets.OpenBlob(r.b2, user.AAD(user.TableUsersAvatar, r.id))
+			if err != nil {
+				return nil, errx.Internal("rekey user avatar "+r.id, err)
+			}
+			nextAvatar, err = s.secrets.SealBlob(plain, user.AAD(user.TableUsersAvatar, r.id))
+			if err != nil {
+				return nil, errx.Internal("seal rekeyed user avatar "+r.id, err)
+			}
+		}
+		idx := s.secrets.BlindIndex(user.IdxDomainUser, rec.Username)
+		if _, err := tx.Exec(ctx, `UPDATE iam_users SET username_idx = ?, payload = ?, avatar_payload = ?, updated_at = ? WHERE id = ?`, idx, nextBlob, nextAvatar, now, r.id); err != nil {
+			return nil, errx.Internal("update rekeyed user "+r.id, err)
+		}
+		res.IAMUsers++
+		res.UsersTOTP++
+	}
+
+	var iamTokens []blobRow
+	if rows, err := tx.Query(ctx, `SELECT id, payload FROM iam_api_tokens`); err == nil {
+		for rows.Next() {
+			var r blobRow
+			if rows.Scan(&r.id, &r.b) == nil {
+				iamTokens = append(iamTokens, r)
+			}
+		}
+		_ = rows.Close()
+	}
+	for _, r := range iamTokens {
+		rec, err := user.OpenRecord[user.APITokenRecord](s.secrets, user.TableAPITokens, r.id, r.b)
+		if err != nil {
+			return nil, errx.Internal("rekey api token "+r.id, err)
+		}
+		nextBlob, err := user.SealRecord(s.secrets, user.TableAPITokens, r.id, rec)
+		if err != nil {
+			return nil, errx.Internal("seal rekeyed api token "+r.id, err)
+		}
+		idx := s.secrets.BlindIndex(user.IdxDomainAPIKey, rec.APIKey)
+		if _, err := tx.Exec(ctx, `UPDATE iam_api_tokens SET key_idx = ?, payload = ? WHERE id = ?`, idx, nextBlob, r.id); err != nil {
+			return nil, errx.Internal("update rekeyed api token "+r.id, err)
+		}
+		res.IAMAPITokens++
+	}
+
+	var iamProviders []blobRow
+	if rows, err := tx.Query(ctx, `SELECT id, payload FROM iam_oidc_providers`); err == nil {
+		for rows.Next() {
+			var r blobRow
+			if rows.Scan(&r.id, &r.b) == nil {
+				iamProviders = append(iamProviders, r)
+			}
+		}
+		_ = rows.Close()
+	}
+	for _, r := range iamProviders {
+		rec, err := user.OpenRecord[user.OIDCProviderRecord](s.secrets, user.TableOIDCProviders, r.id, r.b)
+		if err != nil {
+			return nil, errx.Internal("rekey oidc provider "+r.id, err)
+		}
+		if rec.ClientSecret != "" {
+			if plain, err := s.secrets.Open(rec.ClientSecret); err == nil {
+				rec.ClientSecret = plain
+			}
+		}
+		nextBlob, err := user.SealRecord(s.secrets, user.TableOIDCProviders, r.id, rec)
+		if err != nil {
+			return nil, errx.Internal("seal rekeyed oidc provider "+r.id, err)
+		}
+		idx := s.secrets.BlindIndex(user.IdxDomainOIDCSlug, rec.Slug)
+		if _, err := tx.Exec(ctx, `UPDATE iam_oidc_providers SET slug_idx = ?, payload = ?, updated_at = ? WHERE id = ?`, idx, nextBlob, now, r.id); err != nil {
+			return nil, errx.Internal("update rekeyed oidc provider "+r.id, err)
+		}
+		res.OIDCProviders++
+	}
+
+	var iamSessions []blobRow
+	if rows, err := tx.Query(ctx, `SELECT id, payload FROM iam_sessions`); err == nil {
+		for rows.Next() {
+			var r blobRow
+			if rows.Scan(&r.id, &r.b) == nil {
+				iamSessions = append(iamSessions, r)
+			}
+		}
+		_ = rows.Close()
+	}
+	for _, r := range iamSessions {
+		nextBlob, _, err := s.secrets.ReSealBlob(r.b, user.AAD(user.TableSessions, r.id))
+		if err != nil {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `UPDATE iam_sessions SET payload = ? WHERE id = ?`, nextBlob, r.id); err != nil {
+			return nil, errx.Internal("update rekeyed session "+r.id, err)
+		}
+	}
+
+	var iamIdents []blobRow
+	if rows, err := tx.Query(ctx, `SELECT id, provider_id, payload FROM iam_user_identities`); err == nil {
+		for rows.Next() {
+			var r blobRow
+			if rows.Scan(&r.id, &r.s, &r.b) == nil {
+				iamIdents = append(iamIdents, r)
+			}
+		}
+		_ = rows.Close()
+	}
+	for _, r := range iamIdents {
+		rec, err := user.OpenRecord[user.UserIdentityRecord](s.secrets, user.TableUserIdentities, r.id, r.b)
+		if err != nil {
+			return nil, errx.Internal("rekey identity "+r.id, err)
+		}
+		nextBlob, err := user.SealRecord(s.secrets, user.TableUserIdentities, r.id, rec)
+		if err != nil {
+			return nil, errx.Internal("seal rekeyed identity "+r.id, err)
+		}
+		idx := s.secrets.BlindIndex(user.IdxDomainOIDCSub, r.s+":"+rec.Subject)
+		if _, err := tx.Exec(ctx, `UPDATE iam_user_identities SET subject_idx = ?, payload = ? WHERE id = ?`, idx, nextBlob, r.id); err != nil {
+			return nil, errx.Internal("update rekeyed identity "+r.id, err)
+		}
+	}
 
 	var copilotRows []row2
 	if rows, err := tx.Query(ctx, `SELECT id, COALESCE(api_key, '') FROM copilot_settings`); err == nil {
