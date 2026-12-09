@@ -214,7 +214,7 @@ export interface Route {
 
 export interface PluginCatalogEntry {
   kind: string;
-  phase: 'pre_route' | 'pre_upstream' | 'post_response' | 'background';
+  phase: 'pre_route' | 'pre_upstream' | 'post_response' | 'background' | 'custom';
   category: string;
   description: string;
   default_config: Record<string, unknown>;
@@ -223,7 +223,7 @@ export interface PluginCatalogEntry {
 export interface Plugin {
   id: string;
   kind: string;
-  phase: 'pre_route' | 'pre_upstream' | 'post_response' | 'background';
+  phase: 'pre_route' | 'pre_upstream' | 'post_response' | 'background' | 'custom';
   config: Record<string, unknown>;
   enabled: boolean;
   version: number;

@@ -468,6 +468,69 @@ impl ControlPlaneProvider {
         Ok(resp)
     }
 
+    pub async fn fetch_artifact(&self, sha256: &str) -> Result<Vec<u8>, SyncError> {
+        let mut target = self.parse_target()?;
+        let base_path = target.path_and_query.split('?').next().unwrap_or("");
+        let artifact_path = if let Some(prefix) = base_path.strip_suffix("/snapshot") {
+            format!("{prefix}/artifacts/{sha256}")
+        } else {
+            format!("/api/v1/sync/artifacts/{sha256}")
+        };
+        target.path_and_query = artifact_path;
+
+        let mut builder = Request::builder()
+            .method(http::Method::GET)
+            .uri(&target.path_and_query)
+            .header(header::HOST, &target.host_header)
+            .header(header::ACCEPT, "application/zstd, application/wasm, */*")
+            .header(header::ACCEPT_ENCODING, "zstd");
+
+        if let (Some(key), Some(secret)) = (&self.api_key, &self.api_secret) {
+            builder = builder
+                .header(HEADER_API_KEY, key.as_str())
+                .header(HEADER_API_SECRET, secret.as_str());
+        }
+
+        let req = builder.body(Empty::new()).map_err(|e| {
+            SyncError::Manifest(format!("Failed to build artifact fetch request: {e}"))
+        })?;
+
+        let mut sender = self.open_sender(&target).await?;
+        let resp = tokio::time::timeout(self.timeout, sender.send_request(req))
+            .await
+            .map_err(|_| {
+                SyncError::Manifest(format!(
+                    "Control Plane artifact fetch timed out for '{sha256}'"
+                ))
+            })?
+            .map_err(|e| {
+                SyncError::Manifest(format!(
+                    "Control Plane artifact fetch failed for '{sha256}': {e}"
+                ))
+            })?;
+
+        let status = resp.status();
+        if status != StatusCode::OK {
+            return Err(SyncError::Manifest(format!(
+                "Control Plane artifact fetch '{sha256}' returned HTTP {status}"
+            )));
+        }
+
+        let body_bytes = tokio::time::timeout(self.timeout, resp.into_body().collect())
+            .await
+            .map_err(|_| {
+                SyncError::Manifest(format!("Timed out reading artifact body '{sha256}'"))
+            })?
+            .map_err(|e| {
+                SyncError::Manifest(format!("Failed reading artifact body '{sha256}': {e}"))
+            })?
+            .to_bytes();
+
+        decompress_payload(&body_bytes).map_err(|e| {
+            SyncError::Manifest(format!("Failed decompressing artifact '{sha256}': {e}"))
+        })
+    }
+
     pub async fn fetch_snapshot(
         &self,
         current_revision: u64,

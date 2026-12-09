@@ -7,22 +7,22 @@ use http::StatusCode;
 use http::header::HeaderValue;
 use tokio::sync::{mpsc, watch};
 use velda_core::{Action, L7Request, L7Response};
-use velda_etp::{EtpBackend, EtpInstance, FaasEtpConfig, StreamPool};
+use velda_etp::{EtpBackend, EtpInstance, StreamPool};
 
 use crate::capability::{AccessLevel, PluginCapability, SupportedProtocols};
 use crate::config::PluginConfig;
-use crate::error::PluginError;
-use crate::pre_upstream::PreUpstreamPlugin;
-use crate::pre_upstream::serverless_invoke::config::{
+use crate::custom::serverless_invoke::config::{
     InvocationMode, ServerlessFallback, ServerlessInvokeConfig,
 };
-use crate::pre_upstream::serverless_invoke::invoke::{
-    FaasInvocationInput, decode_faas_response, invoke_faas,
+use crate::custom::serverless_invoke::providers::{
+    BakedProvider, FaasInvocationInput, decode_faas_response, invoke_baked,
 };
+use crate::error::PluginError;
+use crate::pre_upstream::PreUpstreamPlugin;
 use crate::task::TaskHandle;
 
 struct AttachedFaas {
-    config: FaasEtpConfig,
+    provider: BakedProvider,
     pool: Arc<StreamPool>,
 }
 
@@ -39,7 +39,7 @@ pub struct ServerlessInvokePlugin {
 impl ServerlessInvokePlugin {
     pub fn from_config(plugin: &PluginConfig) -> Result<Self, PluginError> {
         let mut raw = plugin.config.clone();
-        crate::pre_upstream::serverless_invoke::validation::validate_serverless_invoke_config(
+        crate::custom::serverless_invoke::validation::validate_serverless_invoke_config(
             &plugin.id, &mut raw,
         )?;
         let config: ServerlessInvokeConfig = serde_json::from_value(raw).map_err(|e| {
@@ -138,6 +138,201 @@ impl ServerlessInvokePlugin {
             }
         }
     }
+
+    #[inline]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    #[inline]
+    pub fn code_task_weight(&self) -> u8 {
+        if self.config.invocation_mode == InvocationMode::Async {
+            10
+        } else {
+            0
+        }
+    }
+
+    #[inline]
+    pub fn input_task_weight(&self) -> u8 {
+        self.config.task_weight
+    }
+
+    #[inline]
+    pub fn run_in_background(&self) -> bool {
+        self.config.run_in_background
+    }
+
+    #[inline]
+    pub fn etp_id_str(&self) -> Option<&str> {
+        Some(&self.config.etp_id)
+    }
+
+    pub fn compute_capability(&self) -> PluginCapability {
+        if self.config.forward_request_body {
+            PluginCapability::new(AccessLevel::Read, AccessLevel::Read)
+        } else {
+            PluginCapability::header_only(AccessLevel::Read)
+        }
+    }
+
+    fn extract_response_input(
+        &self,
+        req_state: &velda_core::RequestState,
+        resp: &L7Response,
+    ) -> Option<FaasInvocationInput> {
+        let body_bytes = if self.config.forward_request_body {
+            if resp.body.len() > self.config.max_request_body_bytes {
+                return None;
+            }
+            resp.body.to_bytes()
+        } else {
+            bytes::Bytes::new()
+        };
+
+        let mut headers = Vec::with_capacity(16);
+        headers.push((
+            "x-velda-response-status".to_string(),
+            resp.status.as_u16().to_string(),
+        ));
+        for (name, value) in resp.headers.iter() {
+            let key = name.as_str();
+            let key_lower = key.to_ascii_lowercase();
+            if self.strip_lower.iter().any(|s| s == &key_lower) {
+                continue;
+            }
+            if !self.forward_allow_lower.is_empty()
+                && !self.forward_allow_lower.iter().any(|a| a == &key_lower)
+            {
+                continue;
+            }
+            if let Ok(vs) = value.to_str() {
+                headers.push((key.to_string(), vs.to_string()));
+            }
+        }
+
+        Some(FaasInvocationInput {
+            method: req_state.method.as_str().to_string(),
+            path: "/".to_string(),
+            query: String::new(),
+            headers,
+            body: body_bytes,
+            client_ip: req_state.client_ip.to_string(),
+            epoch_sec: 0,
+        })
+    }
+
+    pub fn try_on_response(
+        &self,
+        req_state: &velda_core::RequestState,
+        resp: &mut L7Response,
+    ) -> Option<()> {
+        if self.config.invocation_mode != InvocationMode::Async {
+            return None;
+        }
+        let Some(input) = self.extract_response_input(req_state, resp) else {
+            return Some(());
+        };
+        if let Some(tx) = &self.async_tx {
+            let _ = tx.try_send(input);
+        }
+        Some(())
+    }
+
+    pub async fn on_response_async(
+        &self,
+        req_state: &velda_core::RequestState,
+        resp: &mut L7Response,
+    ) {
+        if self.try_on_response(req_state, resp).is_some() {
+            return;
+        }
+        let Some(input) = self.extract_response_input(req_state, resp) else {
+            return;
+        };
+        let Some(attached) = self.attached.get() else {
+            return;
+        };
+        let timeout = Duration::from_millis(self.config.timeout_ms);
+        if let Ok(Ok(wire_resp)) = tokio::time::timeout(
+            timeout,
+            invoke_baked(
+                &attached.pool,
+                &attached.provider,
+                self.config.max_response_body_bytes,
+                &input,
+            ),
+        )
+        .await
+        {
+            *resp = decode_faas_response(&self.config, &attached.provider, wire_resp);
+        }
+    }
+
+    pub fn spawn_task_with_weight(
+        self: Arc<Self>,
+        handle: &TaskHandle,
+        mut shutdown: watch::Receiver<bool>,
+        weight: u8,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        if weight == 0 {
+            return None;
+        }
+        let maybe_rx = if self.config.invocation_mode == InvocationMode::Async {
+            self.async_rx.lock().ok()?.take()
+        } else {
+            None
+        };
+        let plugin = self;
+        Some(crate::task::spawn_task(
+            handle,
+            crate::task::Task {
+                name: "serverless_invoke_bg",
+                task_weight: weight,
+                fut: async move {
+                    let Some(mut rx) = maybe_rx else {
+                        while shutdown.changed().await.is_ok() {
+                            if *shutdown.borrow() {
+                                break;
+                            }
+                        }
+                        return;
+                    };
+                    let timeout = Duration::from_millis(plugin.config.timeout_ms);
+                    loop {
+                        tokio::select! {
+                            biased;
+                            changed = shutdown.changed() => {
+                                if changed.is_err() || *shutdown.borrow() {
+                                    break;
+                                }
+                            }
+                            maybe_job = rx.recv() => {
+                                let Some(job) = maybe_job else { break; };
+                                let Some(attached) = plugin.attached.get() else { continue; };
+                                if let Err(err) = tokio::time::timeout(
+                                    timeout,
+                                    invoke_baked(
+                                        &attached.pool,
+                                        &attached.provider,
+                                        plugin.config.max_response_body_bytes,
+                                        &job,
+                                    ),
+                                ).await {
+                                    tracing::warn!(
+                                        plugin = %plugin.id,
+                                        etp = %plugin.config.etp_id,
+                                        error = %err,
+                                        "serverless_invoke async invocation timed out"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                },
+            },
+        ))
+    }
 }
 
 impl PreUpstreamPlugin for ServerlessInvokePlugin {
@@ -203,13 +398,18 @@ impl PreUpstreamPlugin for ServerlessInvokePlugin {
             let timeout = Duration::from_millis(self.config.timeout_ms);
             match tokio::time::timeout(
                 timeout,
-                invoke_faas(&attached.pool, &attached.config, &self.config, &input),
+                invoke_baked(
+                    &attached.pool,
+                    &attached.provider,
+                    self.config.max_response_body_bytes,
+                    &input,
+                ),
             )
             .await
             {
                 Ok(Ok(wire_resp)) => Action::Respond(decode_faas_response(
                     &self.config,
-                    &attached.config,
+                    &attached.provider,
                     wire_resp,
                 )),
                 Ok(Err(err)) => {
@@ -250,11 +450,7 @@ impl PreUpstreamPlugin for ServerlessInvokePlugin {
     }
 
     fn task_weight(&self) -> u8 {
-        if self.config.invocation_mode == InvocationMode::Async {
-            10
-        } else {
-            0
-        }
+        self.code_task_weight()
     }
 
     fn etp_id(&self) -> Option<&str> {
@@ -270,8 +466,9 @@ impl PreUpstreamPlugin for ServerlessInvokePlugin {
                 instance.kind.as_str()
             )));
         };
+        let provider = BakedProvider::bake(&self.config, cfg)?;
         let _ = self.attached.set(AttachedFaas {
-            config: cfg.clone(),
+            provider,
             pool: Arc::clone(pool),
         });
         Ok(())
@@ -280,48 +477,10 @@ impl PreUpstreamPlugin for ServerlessInvokePlugin {
     fn spawn_task(
         self: Arc<Self>,
         handle: &TaskHandle,
-        mut shutdown: watch::Receiver<bool>,
+        shutdown: watch::Receiver<bool>,
     ) -> Option<tokio::task::JoinHandle<()>> {
-        if self.config.invocation_mode != InvocationMode::Async {
-            return None;
-        }
-        let mut rx = self.async_rx.lock().ok()?.take()?;
-        let plugin = self;
-        Some(crate::task::spawn_task(
-            handle,
-            crate::task::Task {
-                name: "serverless_invoke_async",
-                task_weight: 10,
-                fut: async move {
-                    let timeout = Duration::from_millis(plugin.config.timeout_ms);
-                    loop {
-                        tokio::select! {
-                            biased;
-                            changed = shutdown.changed() => {
-                                if changed.is_err() || *shutdown.borrow() {
-                                    break;
-                                }
-                            }
-                            maybe_job = rx.recv() => {
-                                let Some(job) = maybe_job else { break; };
-                                let Some(attached) = plugin.attached.get() else { continue; };
-                                if let Err(err) = tokio::time::timeout(
-                                    timeout,
-                                    invoke_faas(&attached.pool, &attached.config, &plugin.config, &job),
-                                ).await {
-                                    tracing::warn!(
-                                        plugin = %plugin.id,
-                                        etp = %plugin.config.etp_id,
-                                        error = %err,
-                                        "serverless_invoke async invocation timed out"
-                                    );
-                                }
-                            }
-                        }
-                    }
-                },
-            },
-        ))
+        let w = self.code_task_weight();
+        self.spawn_task_with_weight(handle, shutdown, w)
     }
 }
 
@@ -386,8 +545,22 @@ mod tests {
             kind: "serverless_invoke".into(),
             config: serde_json::json!({
                 "etp_id": "etp-lambda",
+                "task_weight": 0,
+                "run_in_background": false,
+                "function_name": null,
                 "qualifier": "prod",
-                "payload_format": "api_gateway_v2"
+                "path_override": null,
+                "invocation_mode": "sync",
+                "payload_format": "api_gateway_v2",
+                "timeout_ms": 5000,
+                "max_request_body_bytes": 1048576,
+                "max_response_body_bytes": 4194304,
+                "forward_request_body": true,
+                "forward_headers": [],
+                "strip_headers": [],
+                "extra_headers": {},
+                "fallback_behavior": "fail_closed",
+                "async_queue_capacity": 1024
             }),
         })
         .unwrap();
@@ -456,8 +629,22 @@ mod tests {
                 kind: "serverless_invoke".into(),
                 config: serde_json::json!({
                     "etp_id": "etp-openfaas",
+                    "task_weight": 0,
+                    "run_in_background": false,
                     "function_name": "image-resize",
-                    "invocation_mode": "async"
+                    "qualifier": null,
+                    "path_override": null,
+                    "invocation_mode": "async",
+                    "payload_format": "raw_http",
+                    "timeout_ms": 5000,
+                    "max_request_body_bytes": 1048576,
+                    "max_response_body_bytes": 4194304,
+                    "forward_request_body": true,
+                    "forward_headers": [],
+                    "strip_headers": [],
+                    "extra_headers": {},
+                    "fallback_behavior": "fail_closed",
+                    "async_queue_capacity": 1024
                 }),
             })
             .unwrap(),

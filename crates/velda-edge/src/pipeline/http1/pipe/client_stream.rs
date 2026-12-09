@@ -128,12 +128,12 @@ where
                     std::mem::take(&mut resp_head.headers),
                     velda_core::Body::Empty,
                 );
-                velda_plugin::run_post_response_plugins(
+                velda_plugin::run_post_response_plan(&plan.arena,
                     post_hooks,
                     req_state,
                     &req.headers,
                     &mut l7_resp,
-                );
+                ).await;
                 resp_head.status = l7_resp.status;
                 resp_head.headers = l7_resp.headers;
             }
@@ -343,12 +343,12 @@ where
                 std::mem::take(&mut resp_head.headers),
                 velda_core::Body::Empty,
             );
-            velda_plugin::run_post_response_plugins(
+            velda_plugin::run_post_response_plan(&plan.arena,
                 post_hooks,
                 req_state,
                 &req_head.headers,
                 &mut l7_resp,
-            );
+            ).await;
             resp_head.status = l7_resp.status;
             resp_head.headers = l7_resp.headers;
         }
@@ -669,12 +669,14 @@ where
     if let Some(post_hooks) = &plan.post_response_hooks {
         let mut l7_resp =
             velda_core::L7Response::new(status, http::Version::HTTP_11, h1_headers, initial_body);
-        velda_plugin::run_post_response_plugins(
+        velda_plugin::run_post_response_plan(
+            &plan.arena,
             post_hooks,
             req_state,
             &req_head.headers,
             &mut l7_resp,
-        );
+        )
+        .await;
         status = l7_resp.status;
         h1_headers = l7_resp.headers;
         if !matches!(l7_resp.body, velda_core::Body::Empty) {
@@ -979,12 +981,14 @@ where
             resp_headers,
             velda_core::Body::Empty,
         );
-        velda_plugin::run_post_response_plugins(
+        velda_plugin::run_post_response_plan(
+            &plan.arena,
             post_hooks,
             req_state,
             &req_head.headers,
             &mut l7_resp,
-        );
+        )
+        .await;
         resp_status = l7_resp.status;
         resp_headers = l7_resp.headers;
     }

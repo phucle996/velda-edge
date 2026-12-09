@@ -635,7 +635,8 @@ async fn serve_http2_stream(
             if let Some(hooks) = &plan.pre_route_hooks {
                 let saved_norm_uri =
                     raw_uri_before_norm.map(|raw_uri| std::mem::replace(&mut l7_req.uri, raw_uri));
-                let mut action = velda_plugin::run_pre_route_plugins(hooks, &mut l7_req);
+                let mut action =
+                    velda_plugin::run_pre_route_plan(&plan.arena, hooks, &mut l7_req).await;
                 while let Action::Delay { duration, and_then } = action {
                     tokio::time::sleep(duration).await;
                     action = *and_then;
@@ -739,7 +740,8 @@ async fn serve_http2_stream(
             if short_circuit_resp.is_none()
                 && let Some(hooks) = &plan.pre_upstream_hooks
             {
-                let mut action = velda_plugin::run_pre_upstream_plugins_async(
+                let mut action = velda_plugin::run_pre_upstream_plan(
+                    &plan.arena,
                     hooks,
                     &mut l7_req,
                     &mut target_mask,
@@ -825,12 +827,14 @@ async fn serve_http2_stream(
                     );
                 }
                 if let Some(post_hooks) = &plan.post_response_hooks {
-                    velda_plugin::run_post_response_plugins(
+                    velda_plugin::run_post_response_plan(
+                        &plan.arena,
                         post_hooks,
                         &l7_req.state,
                         &l7_req.headers,
                         &mut resp,
-                    );
+                    )
+                    .await;
                 }
                 meta.inject_response_headers(&mut resp.headers);
                 let reason = crate::pipeline::reason_from_http(resp.status);

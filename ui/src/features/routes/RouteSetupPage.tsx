@@ -748,7 +748,7 @@ export function RouteSetupPage() {
                       const selected = form[phase.field];
                       const available = plugins.filter(
                         (p) =>
-                          p.phase === phase.key &&
+                          (p.phase === phase.key || p.phase === 'custom') &&
                           isPluginCompatible(p, proto) &&
                           !selected.includes(p.id),
                       );

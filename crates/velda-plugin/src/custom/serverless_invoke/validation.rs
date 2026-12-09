@@ -1,11 +1,30 @@
 use serde_json::Value;
 
-use crate::error::PluginError;
-use crate::pre_upstream::serverless_invoke::config::{
-    DEFAULT_ASYNC_QUEUE_CAPACITY, DEFAULT_MAX_REQUEST_BODY_BYTES, DEFAULT_MAX_RESPONSE_BODY_BYTES,
-    DEFAULT_TIMEOUT_MS, MAX_ALLOWED_BODY_BYTES, MAX_ASYNC_QUEUE_CAPACITY, MAX_TIMEOUT_MS,
-    MIN_RESPONSE_BODY_BYTES, MIN_TIMEOUT_MS, ServerlessInvokeConfig,
+use crate::custom::serverless_invoke::config::{
+    MAX_ALLOWED_BODY_BYTES, MAX_ASYNC_QUEUE_CAPACITY, MAX_TIMEOUT_MS, MIN_RESPONSE_BODY_BYTES,
+    MIN_TIMEOUT_MS, ServerlessInvokeConfig,
 };
+use crate::error::PluginError;
+
+const REQUIRED_KEYS: &[&str] = &[
+    "etp_id",
+    "task_weight",
+    "run_in_background",
+    "function_name",
+    "qualifier",
+    "path_override",
+    "invocation_mode",
+    "payload_format",
+    "timeout_ms",
+    "max_request_body_bytes",
+    "max_response_body_bytes",
+    "forward_request_body",
+    "forward_headers",
+    "strip_headers",
+    "extra_headers",
+    "fallback_behavior",
+    "async_queue_capacity",
+];
 
 pub fn validate_serverless_invoke_config(
     plugin_id: &str,
@@ -16,6 +35,14 @@ pub fn validate_serverless_invoke_config(
             "serverless_invoke plugin '{plugin_id}' config must be a JSON object"
         )));
     };
+
+    for &key in REQUIRED_KEYS {
+        if !obj.contains_key(key) {
+            return Err(PluginError::Config(format!(
+                "serverless_invoke plugin '{plugin_id}' is missing required field '{key}'"
+            )));
+        }
+    }
 
     if let Some(etp_id) = obj.get("etp_id").and_then(|v| v.as_str()) {
         let trimmed = etp_id.trim().to_string();
@@ -37,31 +64,16 @@ pub fn validate_serverless_invoke_config(
         obj.insert("extra_headers".to_string(), Value::Array(pairs));
     }
 
-    if !obj.contains_key("timeout_ms") {
-        obj.insert("timeout_ms".to_string(), Value::from(DEFAULT_TIMEOUT_MS));
-    }
-    if !obj.contains_key("max_request_body_bytes") {
-        obj.insert(
-            "max_request_body_bytes".to_string(),
-            Value::from(DEFAULT_MAX_REQUEST_BODY_BYTES),
-        );
-    }
-    if !obj.contains_key("max_response_body_bytes") {
-        obj.insert(
-            "max_response_body_bytes".to_string(),
-            Value::from(DEFAULT_MAX_RESPONSE_BODY_BYTES),
-        );
-    }
-    if !obj.contains_key("async_queue_capacity") {
-        obj.insert(
-            "async_queue_capacity".to_string(),
-            Value::from(DEFAULT_ASYNC_QUEUE_CAPACITY),
-        );
-    }
-
     let parsed: ServerlessInvokeConfig = serde_json::from_value(config.clone())
         .map_err(|e| PluginError::Config(format!("serverless_invoke plugin '{plugin_id}': {e}")))?;
 
+    if parsed.task_weight > crate::task::MAX_TASK_WEIGHT {
+        return Err(PluginError::Config(format!(
+            "serverless_invoke plugin '{plugin_id}' task_weight {} out of bounds (0..={})",
+            parsed.task_weight,
+            crate::task::MAX_TASK_WEIGHT
+        )));
+    }
     if parsed.etp_id.trim().is_empty() {
         return Err(PluginError::Config(format!(
             "serverless_invoke plugin '{plugin_id}' requires non-empty 'etp_id'"

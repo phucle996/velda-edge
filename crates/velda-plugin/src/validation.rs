@@ -6,6 +6,7 @@ pub fn is_known_plugin_kind(kind: &str) -> bool {
         || crate::pre_upstream::owns_kind(kind)
         || crate::post_response::owns_kind(kind)
         || crate::background::owns_kind(kind)
+        || crate::custom::owns_kind(kind)
 }
 
 pub fn canonical_protocol_family_for_kind(kind: &str) -> Option<&'static str> {
@@ -27,7 +28,8 @@ pub fn canonical_protocol_family_for_kind(kind: &str) -> Option<&'static str> {
         | "http_cache_store"
         | "response_header_mutation"
         | "response_compression"
-        | "openai_token_quota" => Some("http"),
+        | "openai_token_quota"
+        | "custom_wasm" => Some("http"),
         "ip_filter"
         | "api_key_auth"
         | "jwt_auth"
@@ -288,12 +290,6 @@ pub fn validate_plugin_config(plugin: &mut PluginConfig) -> Result<(), PluginErr
             plugin.config =
                 serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
         }
-        "serverless_invoke" => {
-            crate::pre_upstream::serverless_invoke::validation::validate_serverless_invoke_config(
-                &plugin.id,
-                &mut plugin.config,
-            )?;
-        }
         "log_exporter" => {
             let normalized =
                 crate::background::log_exporter::validation::validate_log_exporter_config(
@@ -320,6 +316,18 @@ pub fn validate_plugin_config(plugin: &mut PluginConfig) -> Result<(), PluginErr
                 )?;
             plugin.config =
                 serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
+        }
+        "custom_wasm" => {
+            let normalized =
+                crate::custom::wasm_aot::validate_custom_wasm_config(&plugin.id, &plugin.config)?;
+            plugin.config =
+                serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
+        }
+        "serverless_invoke" => {
+            crate::custom::serverless_invoke::validation::validate_serverless_invoke_config(
+                &plugin.id,
+                &mut plugin.config,
+            )?;
         }
         _ => {}
     }

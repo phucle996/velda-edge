@@ -16,7 +16,8 @@ pub use domain::listener::{
 };
 pub use domain::plugin::*;
 pub use domain::route::{
-    DomainHeader as RouteDomainHeader, RouteConfig, RouteMatch, RouteTimeouts, RoutesFile,
+    DomainHeader as RouteDomainHeader, RouteConfig, RouteMatch, RoutePhasePlugins, RouteTimeouts,
+    RoutesFile,
 };
 pub use domain::tls::{DomainHeader as TlsDomainHeader, TlsConfig, TlsFile};
 pub use domain::upstream::{

@@ -79,6 +79,7 @@ mod tests {
                 upstream: "srv-orders".into(),
                 session_affinity: None,
                 plugins: vec![],
+                phase_plugins: Default::default(),
             },
             RouteConfig {
                 id: "route-payments".into(),
@@ -92,6 +93,7 @@ mod tests {
                 upstream: "srv-payments".into(),
                 session_affinity: None,
                 plugins: vec![],
+                phase_plugins: Default::default(),
             },
         ];
 

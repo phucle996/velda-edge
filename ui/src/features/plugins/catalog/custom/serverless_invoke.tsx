@@ -233,15 +233,17 @@ function ServerlessInvokeForm({ config, onChange, etps }: PluginFormProps) {
 export const serverlessInvokePlugin: PluginDefinition = {
   kind: 'serverless_invoke',
   name: 'Serverless Invoke (FaaS)',
-  phase: 'pre_upstream',
+  phase: 'custom',
   category: 'Serverless',
   description:
-    'Invoke any Cloud FaaS / Serverless ETP (AWS Lambda, GCP Cloud Functions/Run, Azure Functions, Cloudflare Workers, Vercel, Supabase, Deno, Fastly, Netlify, OpenWhisk, OpenFaaS, Knative, Alibaba FC, Tencent SCF, HTTP FaaS) in sync or async mode.',
+    'Invoke any Cloud FaaS / Serverless ETP (AWS Lambda, GCP Cloud Functions/Run, Azure Functions, Cloudflare Workers, Vercel, Supabase, Deno, Fastly, Netlify, OpenWhisk, OpenFaaS, Knative, Alibaba FC, Tencent SCF, HTTP FaaS) across any phase (pre_route, pre_upstream, post_response, or background).',
   defaultId: 'serverless-invoke',
   allowedEtpKinds: SERVERLESS_ETP_KINDS,
   etpRequired: true,
   defaultConfig: {
     etp_id: '',
+    task_weight: 0,
+    run_in_background: false,
     function_name: null,
     qualifier: null,
     path_override: null,

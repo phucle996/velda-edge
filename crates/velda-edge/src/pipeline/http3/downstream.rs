@@ -443,7 +443,7 @@ async fn process_http3_request(
         if let Some(hooks) = &plan.pre_route_hooks {
             let saved_norm_uri =
                 raw_uri_before_norm.map(|raw_uri| std::mem::replace(&mut req.uri, raw_uri));
-            let mut action = velda_plugin::run_pre_route_plugins(hooks, &mut req);
+            let mut action = velda_plugin::run_pre_route_plan(&plan.arena, hooks, &mut req).await;
             while let Action::Delay { duration, and_then } = action {
                 tokio::time::sleep(duration).await;
                 action = *and_then;
@@ -511,7 +511,7 @@ async fn process_http3_request(
             && let Some(hooks) = &plan.pre_upstream_hooks
         {
             let mut action =
-                velda_plugin::run_pre_upstream_plugins_async(hooks, &mut req, &mut target_mask)
+                velda_plugin::run_pre_upstream_plan(&plan.arena, hooks, &mut req, &mut target_mask)
                     .await;
             target_upstream = velda_plugin::target_primary(target_mask)
                 .unwrap_or(velda_core::UNASSIGNED_UPSTREAM_ID);
@@ -586,12 +586,14 @@ async fn process_http3_request(
                 );
             }
             if let Some(post_hooks) = &plan.post_response_hooks {
-                velda_plugin::run_post_response_plugins(
+                velda_plugin::run_post_response_plan(
+                    &plan.arena,
                     post_hooks,
                     &req.state,
                     &req.headers,
                     &mut resp,
-                );
+                )
+                .await;
             }
             let reason = crate::pipeline::reason_from_http(resp.status);
             let status_code = resp.status.as_u16();
@@ -810,12 +812,14 @@ async fn process_http3_request(
                 let (mut resp, upstream_addr, completion) =
                     pipe::buffered::serve_h3(&req, upstream).await;
                 if let Some(post_hooks) = &plan.post_response_hooks {
-                    velda_plugin::run_post_response_plugins(
+                    velda_plugin::run_post_response_plan(
+                        &plan.arena,
                         post_hooks,
                         &req.state,
                         &req.headers,
                         &mut resp,
-                    );
+                    )
+                    .await;
                 }
                 let status_code = resp.status.as_u16();
                 let bytes_tx = resp.body.len() as u64;
@@ -845,12 +849,14 @@ async fn process_http3_request(
                 let (mut resp, upstream_addr, completion) =
                     pipe::client_stream::serve_h3(&req, upstream).await;
                 if let Some(post_hooks) = &plan.post_response_hooks {
-                    velda_plugin::run_post_response_plugins(
+                    velda_plugin::run_post_response_plan(
+                        &plan.arena,
                         post_hooks,
                         &req.state,
                         &req.headers,
                         &mut resp,
-                    );
+                    )
+                    .await;
                 }
                 let status_code = resp.status.as_u16();
                 let bytes_tx = resp.body.len() as u64;
@@ -883,12 +889,14 @@ async fn process_http3_request(
                 let (mut resp, upstream_addr, completion) =
                     pipe::buffered::serve_h2(&mut req, upstream).await;
                 if let Some(post_hooks) = &plan.post_response_hooks {
-                    velda_plugin::run_post_response_plugins(
+                    velda_plugin::run_post_response_plan(
+                        &plan.arena,
                         post_hooks,
                         &req.state,
                         &req.headers,
                         &mut resp,
-                    );
+                    )
+                    .await;
                 }
                 let status_code = resp.status.as_u16();
                 let bytes_tx = resp.body.len() as u64;
@@ -918,12 +926,14 @@ async fn process_http3_request(
                 let (mut resp, upstream_addr, completion) =
                     pipe::client_stream::serve_h2(&mut req, upstream).await;
                 if let Some(post_hooks) = &plan.post_response_hooks {
-                    velda_plugin::run_post_response_plugins(
+                    velda_plugin::run_post_response_plan(
+                        &plan.arena,
                         post_hooks,
                         &req.state,
                         &req.headers,
                         &mut resp,
-                    );
+                    )
+                    .await;
                 }
                 let status_code = resp.status.as_u16();
                 let bytes_tx = resp.body.len() as u64;
@@ -956,12 +966,14 @@ async fn process_http3_request(
                 let (mut resp, upstream_addr, completion) =
                     pipe::buffered::serve_h1(&mut req, upstream).await;
                 if let Some(post_hooks) = &plan.post_response_hooks {
-                    velda_plugin::run_post_response_plugins(
+                    velda_plugin::run_post_response_plan(
+                        &plan.arena,
                         post_hooks,
                         &req.state,
                         &req.headers,
                         &mut resp,
-                    );
+                    )
+                    .await;
                 }
                 let status_code = resp.status.as_u16();
                 let bytes_tx = resp.body.len() as u64;
@@ -991,12 +1003,14 @@ async fn process_http3_request(
                 let (mut resp, upstream_addr, completion) =
                     pipe::client_stream::serve_h1(&mut req, upstream).await;
                 if let Some(post_hooks) = &plan.post_response_hooks {
-                    velda_plugin::run_post_response_plugins(
+                    velda_plugin::run_post_response_plan(
+                        &plan.arena,
                         post_hooks,
                         &req.state,
                         &req.headers,
                         &mut resp,
-                    );
+                    )
+                    .await;
                 }
                 let status_code = resp.status.as_u16();
                 let bytes_tx = resp.body.len() as u64;

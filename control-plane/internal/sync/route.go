@@ -24,6 +24,10 @@ func RegisterSyncRoutes(r *gin.Engine, svc *Service, syncAuth gin.HandlerFunc) {
 	r.GET("/api/v1/sync/snapshot", middleware.WithTimeout(15*time.Second), syncAuth, h.Snapshot)
 }
 
+func RegisterSyncArtifactRoute(r *gin.Engine, syncAuth gin.HandlerFunc, handler gin.HandlerFunc) {
+	r.GET("/api/v1/sync/artifacts/:sha256", middleware.WithTimeout(30*time.Second), syncAuth, handler)
+}
+
 func RegisterAdminRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
 	h := NewHandler(svc)
 	v1.GET("/sync/status", middleware.WithTimeout(15*time.Second), mw.Admin, mw.Perm("releases:sync"), h.Status)

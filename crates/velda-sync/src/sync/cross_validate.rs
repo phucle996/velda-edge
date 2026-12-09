@@ -142,6 +142,7 @@ mod tests {
             upstream: upstream.into(),
             session_affinity: None,
             plugins: vec![],
+            phase_plugins: Default::default(),
         }
     }
 

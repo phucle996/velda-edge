@@ -94,7 +94,16 @@ export function PluginSetupPage() {
           if (!active) return;
           setPluginId(found.id);
           setKind(found.kind);
-          const cfg = found.config ?? {};
+          const foundSpec = findPluginSpec(found.kind);
+          const cfg = { ...(found.config ?? {}) };
+          if (foundSpec?.phase === 'custom') {
+            if (typeof cfg.task_weight !== 'number' || !Number.isInteger(cfg.task_weight)) {
+              cfg.task_weight = 0;
+            }
+            if (typeof cfg.run_in_background !== 'boolean') {
+              cfg.run_in_background = false;
+            }
+          }
           setConfig(cfg);
           setRawJson(JSON.stringify(cfg, null, 2));
         } else if (kindParam) {
@@ -102,6 +111,10 @@ export function PluginSetupPage() {
           setKind(kindParam);
           setPluginId(spec?.defaultId ?? kindParam.replace(/_/g, '-'));
           const def = structuredClone(spec?.defaultConfig ?? {});
+          if (spec?.phase === 'custom') {
+            if (typeof def.task_weight !== 'number') def.task_weight = 0;
+            if (typeof def.run_in_background !== 'boolean') def.run_in_background = false;
+          }
           setConfig(def);
           setRawJson(JSON.stringify(def, null, 2));
         }
@@ -307,6 +320,76 @@ export function PluginSetupPage() {
               { key: 'json', label: 'Raw JSON', icon: Code2 },
             ]}
           />
+
+          {spec?.phase === 'custom' && tab === 'form' && (() => {
+            const wInput = typeof config.task_weight === 'number' && Number.isFinite(config.task_weight) ? Math.trunc(config.task_weight) : 0;
+            const runBg = Boolean(config.run_in_background);
+            const wCode =
+              kind === 'serverless_invoke' &&
+              typeof config.invocation_mode === 'string' &&
+              config.invocation_mode.toLowerCase() === 'async'
+                ? 10
+                : 0;
+            const effectiveBgWeight = wCode + wInput;
+            const bgWeightInvalid = runBg && (effectiveBgWeight <= 0 || effectiveBgWeight > 100);
+            return (
+              <Panel
+                title="Custom Phase Task Scheduling"
+                subtitle="Generic scheduling contract for all custom plugins (max 64 plugins/phase, 256/gateway)"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+                  <Field
+                    label="Task Weight (0–100)"
+                    hint="mandatory · applied when attached to Background phase (0 + w_code + w_input)"
+                    required
+                  >
+                    <Input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={String(wInput)}
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
+                        const parsed = raw === '' ? 0 : Math.max(0, Math.min(100, Math.trunc(Number(raw) || 0)));
+                        updateConfig({ ...config, task_weight: parsed });
+                      }}
+                      className="mono"
+                    />
+                  </Field>
+                  <Field label="Background Phase Placement" hint="runs as Dynamic task on Shadow worker">
+                    <label className="flex items-center gap-2.5 h-9 px-3 rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={runBg}
+                        onChange={(e) => updateConfig({ ...config, run_in_background: e.target.checked })}
+                        className="rounded border-slate-300 text-[var(--velda-accent)]"
+                      />
+                      <span className="text-xs font-medium text-[#24292E] dark:text-[#F0F2F5]">
+                        Attach to Background Phase
+                      </span>
+                    </label>
+                  </Field>
+                </div>
+                <div className="mt-3 flex flex-wrap items-center gap-2 text-[11.5px]">
+                  {runBg ? (
+                    <Badge tone={bgWeightInvalid ? 'red' : 'purple'}>
+                      Dynamic · Shadow · weight = 0 + {wCode} + {wInput} = {effectiveBgWeight}
+                    </Badge>
+                  ) : (
+                    <Badge tone="blue">
+                      Hot-Path Dynamic · Frontline{wCode > 0 ? ` + Shadow drainer (weight ${wCode})` : ' · weight 0'}
+                    </Badge>
+                  )}
+                  {bgWeightInvalid && (
+                    <span className="text-red-600 dark:text-red-400">
+                      Background phase requires effective task_weight in 1..=100
+                    </span>
+                  )}
+                </div>
+              </Panel>
+            );
+          })()}
 
           {tab === 'form' && spec && PluginForm ? (
             <Panel title={`${spec.name} Configuration`} subtitle={`Dedicated configuration schema for ${spec.kind}`}>

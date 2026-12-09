@@ -53,6 +53,19 @@ pub(super) fn spawn_frontline_worker(
 
             reg.set_state(w_id, WorkerRole::Traffic, WorkerState::Running);
 
+            {
+                let initial_rt = shared_runtime.load();
+                for cp in &initial_rt.plugins.custom_plugins {
+                    if let Err(e) = cp.prewarm_current_core() {
+                        tracing::warn!(
+                            worker = worker_id,
+                            error = %e,
+                            "Failed to prewarm custom Wasm plugin slots on core"
+                        );
+                    }
+                }
+            }
+
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .event_interval(61)

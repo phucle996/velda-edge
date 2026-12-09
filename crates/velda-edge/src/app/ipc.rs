@@ -142,7 +142,8 @@ async fn handle_ipc_client(
                         let mut guard = coord.lock().await;
                         reconcile_plugin_tasks(
                             &mut guard,
-                            &plugin_table.background_plugins,
+                            &plugin_table.arena,
+                            &plugin_table.task_plan,
                             &plugin_table.background_fingerprints,
                             &job.supervisor,
                             &job.shadow,

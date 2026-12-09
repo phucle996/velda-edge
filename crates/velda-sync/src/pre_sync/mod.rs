@@ -120,6 +120,28 @@ impl PreSyncStage {
         Ok(())
     }
 
+    pub async fn fetch_artifact_bytes(&self, sha256: &str) -> Result<Vec<u8>, SyncError> {
+        match &self.provider {
+            Provider::ControlPlane(cp) => cp.fetch_artifact(sha256).await,
+            Provider::LocalFile(local) => {
+                let zst_rel = format!("artifacts/{sha256}.wasm.zst");
+                if let Ok(zst_bytes) = local.read_file(&zst_rel).await {
+                    return decompress_payload(&zst_bytes).map_err(|e| {
+                        SyncError::Manifest(format!(
+                            "Failed decompressing local artifact '{zst_rel}': {e}"
+                        ))
+                    });
+                }
+                let raw_rel = format!("artifacts/{sha256}.wasm");
+                local.read_file(&raw_rel).await.map_err(|e| {
+                    SyncError::Manifest(format!(
+                        "Missing local custom_wasm artifact '{raw_rel}' (or '{zst_rel}'): {e}"
+                    ))
+                })
+            }
+        }
+    }
+
     async fn acquire_local_manifest(
         &self,
         local: &LocalFileProvider,

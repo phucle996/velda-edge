@@ -22,6 +22,7 @@ members = [
     "crates/velda-rdma",
     "crates/velda-xdp",
     "crates/velda-bench-backend",
+    "crates/velda-plugin-sim",
 ]
 
 [workspace.package]

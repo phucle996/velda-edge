@@ -389,7 +389,8 @@ async fn dispatch_grpc_tcp_request_stream(
             l7_req.state = req_state;
 
             if let Some(hooks) = &plan.pre_route_hooks {
-                let mut action = velda_plugin::run_pre_route_plugins(hooks, &mut l7_req);
+                let mut action =
+                    velda_plugin::run_pre_route_plan(&plan.arena, hooks, &mut l7_req).await;
                 while let Action::Delay { duration, and_then } = action {
                     tokio::time::sleep(duration).await;
                     action = *and_then;
@@ -450,7 +451,8 @@ async fn dispatch_grpc_tcp_request_stream(
             if short_circuit_resp.is_none()
                 && let Some(hooks) = &plan.pre_upstream_hooks
             {
-                let mut action = velda_plugin::run_pre_upstream_plugins_async(
+                let mut action = velda_plugin::run_pre_upstream_plan(
+                    &plan.arena,
                     hooks,
                     &mut l7_req,
                     &mut target_mask,
@@ -520,12 +522,14 @@ async fn dispatch_grpc_tcp_request_stream(
                 resp.headers
                     .set_request_id(l7_req.headers.request_id().clone());
                 if let Some(post_hooks) = &plan.post_response_hooks {
-                    velda_plugin::run_post_response_plugins(
+                    velda_plugin::run_post_response_plan(
+                        &plan.arena,
                         post_hooks,
                         &l7_req.state,
                         &l7_req.headers,
                         &mut resp,
-                    );
+                    )
+                    .await;
                 }
                 let _ = server_stream.respond.inner.send_parts(
                     http::StatusCode::OK,

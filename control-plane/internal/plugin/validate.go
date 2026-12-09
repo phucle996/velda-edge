@@ -28,10 +28,67 @@ func ValidateAndNormalize(id string, req *UpsertRequest) (string, error) {
 	if err := json.Unmarshal(req.Config, &cfg); err != nil || cfg == nil {
 		return "", errx.Validation("invalid_config", "plugin config must be a JSON object")
 	}
+	if phase == "custom" {
+		if err := validateCustomGenericConfig(req.Kind, cfg); err != nil {
+			return "", err
+		}
+	}
 	if err := validatePluginConfig(req.Kind, cfg); err != nil {
 		return "", err
 	}
 	return phase, nil
+}
+
+func CodeTaskWeight(kind string, cfg map[string]any) int {
+	switch kind {
+	case "health_probe":
+		return 1
+	case "metrics_exporter":
+		return 40
+	case "trace_exporter":
+		return 50
+	case "log_exporter":
+		return 80
+	case "serverless_invoke":
+		if mode, ok := cfg["invocation_mode"].(string); ok && strings.EqualFold(strings.TrimSpace(mode), "async") {
+			return 10
+		}
+		return 0
+	default:
+		return 0
+	}
+}
+
+func validateCustomGenericConfig(kind string, cfg map[string]any) error {
+	rawW, exists := cfg["task_weight"]
+	if !exists || rawW == nil {
+		return errx.Validation("invalid_config", "custom plugin requires mandatory 'task_weight' (0..=100)")
+	}
+	wf, ok := rawW.(float64)
+	if !ok || wf != float64(int(wf)) || wf < 0 || wf > 100 {
+		return errx.Validation("invalid_config", "custom plugin 'task_weight' must be an integer between 0 and 100")
+	}
+	wInput := int(wf)
+
+	rawBg, hasBg := cfg["run_in_background"]
+	if !hasBg || rawBg == nil {
+		return errx.Validation("invalid_config", "custom plugin requires mandatory boolean 'run_in_background'")
+	}
+	runBg, ok := rawBg.(bool)
+	if !ok {
+		return errx.Validation("invalid_config", "custom plugin 'run_in_background' must be a boolean")
+	}
+	if runBg {
+		wCode := CodeTaskWeight(kind, cfg)
+		effective := wCode + wInput
+		if effective <= 0 {
+			return errx.Validation("invalid_config", fmt.Sprintf("custom plugin attached to background phase requires effective task_weight > 0 (got 0 + %d + %d)", wCode, wInput))
+		}
+		if effective > 100 {
+			return errx.Validation("invalid_config", fmt.Sprintf("custom plugin effective task_weight (%d = 0 + %d + %d) exceeds max 100", effective, wCode, wInput))
+		}
+	}
+	return nil
 }
 
 func isValidSocketAddr(raw string) bool {
@@ -384,36 +441,95 @@ func validatePluginConfig(kind string, cfg map[string]any) error {
 			}
 		}
 	case "serverless_invoke":
+		for _, k := range []string{
+			"etp_id", "task_weight", "run_in_background",
+			"function_name", "qualifier", "path_override",
+			"invocation_mode", "payload_format", "timeout_ms",
+			"max_request_body_bytes", "max_response_body_bytes",
+			"forward_request_body", "forward_headers", "strip_headers",
+			"extra_headers", "fallback_behavior", "async_queue_capacity",
+		} {
+			if _, ok := cfg[k]; !ok {
+				return errx.Validation("invalid_config", fmt.Sprintf("serverless_invoke is missing required field %q", k))
+			}
+		}
 		etpID, _ := cfg["etp_id"].(string)
 		if strings.TrimSpace(etpID) == "" {
 			return errx.Validation("invalid_config", "serverless_invoke requires non-empty 'etp_id'")
 		}
-		if mode, ok := cfg["invocation_mode"].(string); ok && strings.TrimSpace(mode) != "" {
-			switch strings.ToLower(strings.TrimSpace(mode)) {
-			case "sync", "async":
-			default:
-				return errx.Validation("invalid_config", fmt.Sprintf("serverless_invoke invocation_mode must be 'sync' or 'async', got %q", mode))
-			}
+		mode, okMode := cfg["invocation_mode"].(string)
+		if !okMode || (strings.ToLower(strings.TrimSpace(mode)) != "sync" && strings.ToLower(strings.TrimSpace(mode)) != "async") {
+			return errx.Validation("invalid_config", fmt.Sprintf("serverless_invoke invocation_mode must be 'sync' or 'async', got %q", mode))
 		}
-		if fmtVal, ok := cfg["payload_format"].(string); ok && strings.TrimSpace(fmtVal) != "" {
-			switch strings.ToLower(strings.TrimSpace(fmtVal)) {
-			case "raw_http", "api_gateway_v2", "json_envelope":
-			default:
-				return errx.Validation("invalid_config", fmt.Sprintf("serverless_invoke payload_format must be 'raw_http', 'api_gateway_v2', or 'json_envelope', got %q", fmtVal))
+		fmtVal, okFmt := cfg["payload_format"].(string)
+		switch strings.ToLower(strings.TrimSpace(fmtVal)) {
+		case "raw_http", "api_gateway_v2", "json_envelope":
+			if !okFmt {
+				return errx.Validation("invalid_config", "serverless_invoke requires 'payload_format'")
 			}
+		default:
+			return errx.Validation("invalid_config", fmt.Sprintf("serverless_invoke payload_format must be 'raw_http', 'api_gateway_v2', or 'json_envelope', got %q", fmtVal))
 		}
-		if fb, ok := cfg["fallback_behavior"].(string); ok && strings.TrimSpace(fb) != "" {
-			switch strings.ToLower(strings.TrimSpace(fb)) {
-			case "fail_closed", "fail_open":
-			default:
-				return errx.Validation("invalid_config", fmt.Sprintf("serverless_invoke fallback_behavior must be 'fail_closed' or 'fail_open', got %q", fb))
-			}
+		fb, okFB := cfg["fallback_behavior"].(string)
+		if !okFB || (strings.ToLower(strings.TrimSpace(fb)) != "fail_closed" && strings.ToLower(strings.TrimSpace(fb)) != "fail_open") {
+			return errx.Validation("invalid_config", fmt.Sprintf("serverless_invoke fallback_behavior must be 'fail_closed' or 'fail_open', got %q", fb))
 		}
-		if t, ok := cfg["timeout_ms"].(float64); ok && (t < 50 || t > 120000) {
+		t, okT := cfg["timeout_ms"].(float64)
+		if !okT || t < 50 || t > 120000 {
 			return errx.Validation("invalid_config", "serverless_invoke timeout_ms must be between 50 and 120000")
+		}
+		reqMax, okReq := cfg["max_request_body_bytes"].(float64)
+		if !okReq || reqMax < 0 || reqMax > 16777216 {
+			return errx.Validation("invalid_config", "serverless_invoke max_request_body_bytes must be between 0 and 16777216")
+		}
+		respMax, okResp := cfg["max_response_body_bytes"].(float64)
+		if !okResp || respMax < 1024 || respMax > 16777216 {
+			return errx.Validation("invalid_config", "serverless_invoke max_response_body_bytes must be between 1024 and 16777216")
+		}
+		if _, ok := cfg["forward_request_body"].(bool); !ok {
+			return errx.Validation("invalid_config", "serverless_invoke forward_request_body must be a boolean")
+		}
+		qCap, okQ := cfg["async_queue_capacity"].(float64)
+		if !okQ || qCap < 1 || qCap > 65536 {
+			return errx.Validation("invalid_config", "serverless_invoke async_queue_capacity must be between 1 and 65536")
 		}
 		if p, ok := cfg["path_override"].(string); ok && strings.TrimSpace(p) != "" && !strings.HasPrefix(strings.TrimSpace(p), "/") {
 			return errx.Validation("invalid_config", "serverless_invoke path_override must start with '/'")
+		}
+	case "custom_wasm":
+		for _, k := range []string{
+			"artifact_sha256", "task_weight", "run_in_background",
+			"fuel_limit", "fail_mode", "params", "warm_slots_per_core",
+		} {
+			if _, ok := cfg[k]; !ok {
+				return errx.Validation("invalid_config", fmt.Sprintf("custom_wasm is missing required field %q", k))
+			}
+		}
+		sha, _ := cfg["artifact_sha256"].(string)
+		sha = strings.ToLower(strings.TrimSpace(sha))
+		if len(sha) != 64 {
+			return errx.Validation("invalid_config", "custom_wasm requires a 64-char hex 'artifact_sha256'")
+		}
+		for i := 0; i < len(sha); i++ {
+			c := sha[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+				return errx.Validation("invalid_config", "custom_wasm 'artifact_sha256' must be lowercase hex")
+			}
+		}
+		fl, okFL := cfg["fuel_limit"].(float64)
+		if !okFL || fl < 1000 || fl > 50000000 {
+			return errx.Validation("invalid_config", "custom_wasm fuel_limit must be between 1000 and 50000000")
+		}
+		fm, okFM := cfg["fail_mode"].(string)
+		if !okFM || (strings.ToLower(strings.TrimSpace(fm)) != "fail_closed" && strings.ToLower(strings.TrimSpace(fm)) != "fail_open") {
+			return errx.Validation("invalid_config", fmt.Sprintf("custom_wasm fail_mode must be 'fail_closed' or 'fail_open', got %q", fm))
+		}
+		if _, ok := cfg["params"].(map[string]any); !ok {
+			return errx.Validation("invalid_config", "custom_wasm params must be a JSON object")
+		}
+		ws, okWS := cfg["warm_slots_per_core"].(float64)
+		if !okWS || ws < 1 || ws > 8 {
+			return errx.Validation("invalid_config", "custom_wasm warm_slots_per_core must be between 1 and 8")
 		}
 	}
 	return nil

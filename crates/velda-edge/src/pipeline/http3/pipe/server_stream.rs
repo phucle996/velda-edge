@@ -145,7 +145,14 @@ pub(in crate::pipeline::http3) async fn serve_h1(
             clean_headers,
             velda_core::Body::Empty,
         );
-        velda_plugin::run_post_response_plugins(post_hooks, &req.state, &req.headers, &mut l7_resp);
+        velda_plugin::run_post_response_plan(
+            &plan.arena,
+            post_hooks,
+            &req.state,
+            &req.headers,
+            &mut l7_resp,
+        )
+        .await;
         status = l7_resp.status;
         clean_headers = l7_resp.headers;
     }
@@ -348,7 +355,14 @@ pub(in crate::pipeline::http3) async fn serve_h2(
     let mut resp_ws = response.headers;
     if let Some(post_hooks) = &plan.post_response_hooks {
         let mut l7_resp = L7Response::new(response.status, Version::HTTP_3, resp_ws, Body::Empty);
-        velda_plugin::run_post_response_plugins(post_hooks, &req.state, &req.headers, &mut l7_resp);
+        velda_plugin::run_post_response_plan(
+            &plan.arena,
+            post_hooks,
+            &req.state,
+            &req.headers,
+            &mut l7_resp,
+        )
+        .await;
         response.status = l7_resp.status;
         resp_ws = l7_resp.headers;
     }
@@ -498,7 +512,14 @@ pub(in crate::pipeline::http3) async fn serve_h3(
             stream_resp.headers,
             Body::Empty,
         );
-        velda_plugin::run_post_response_plugins(post_hooks, &req.state, &req.headers, &mut l7_resp);
+        velda_plugin::run_post_response_plan(
+            &plan.arena,
+            post_hooks,
+            &req.state,
+            &req.headers,
+            &mut l7_resp,
+        )
+        .await;
         stream_resp.status = l7_resp.status;
         stream_resp.headers = l7_resp.headers;
     }

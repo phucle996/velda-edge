@@ -21,7 +21,6 @@ import { requestMirrorPlugin } from './pre_upstream/request_mirror';
 import { httpCacheLookupPlugin } from './pre_upstream/http_cache_lookup';
 import { faultInjectionPlugin } from './pre_upstream/fault_injection';
 import { requestTerminationPlugin } from './pre_upstream/request_termination';
-import { serverlessInvokePlugin } from './pre_upstream/serverless_invoke';
 
 import { securityHeadersPlugin } from './post_response/security_headers';
 import { corsPlugin } from './post_response/cors';
@@ -34,6 +33,9 @@ import { healthProbePlugin } from './background/health_probe';
 import { logExporterPlugin } from './background/log_exporter';
 import { metricsExporterPlugin } from './background/metrics_exporter';
 import { traceExporterPlugin } from './background/trace_exporter';
+
+import { customWasmPlugin } from './custom/custom_wasm';
+import { serverlessInvokePlugin } from './custom/serverless_invoke';
 
 import type { PluginDefinition } from './types';
 
@@ -63,7 +65,6 @@ export const PLUGIN_CATALOG: PluginDefinition[] = [
   httpCacheLookupPlugin,
   faultInjectionPlugin,
   requestTerminationPlugin,
-  serverlessInvokePlugin,
 
   securityHeadersPlugin,
   corsPlugin,
@@ -76,6 +77,9 @@ export const PLUGIN_CATALOG: PluginDefinition[] = [
   logExporterPlugin,
   metricsExporterPlugin,
   traceExporterPlugin,
+
+  customWasmPlugin,
+  serverlessInvokePlugin,
 ];
 
 export function findPluginSpec(kind: string): PluginDefinition | undefined {

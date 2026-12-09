@@ -345,6 +345,7 @@ mod tests {
                 upstream: "postgres-backend".into(),
                 session_affinity: None,
                 plugins: vec![],
+                phase_plugins: Default::default(),
             },
             RouteConfig {
                 id: "dns-route".into(),
@@ -358,6 +359,7 @@ mod tests {
                 upstream: "dns-backend".into(),
                 session_affinity: None,
                 plugins: vec![],
+                phase_plugins: Default::default(),
             },
             RouteConfig {
                 id: "game-route".into(),
@@ -373,6 +375,7 @@ mod tests {
                     0, 8,
                 )),
                 plugins: vec![],
+                phase_plugins: Default::default(),
             },
             RouteConfig {
                 id: "http-route".into(),
@@ -386,6 +389,7 @@ mod tests {
                 upstream: "http-backend".into(),
                 session_affinity: None,
                 plugins: vec![],
+                phase_plugins: Default::default(),
             },
             RouteConfig {
                 id: "h3-route".into(),
@@ -399,6 +403,7 @@ mod tests {
                 upstream: "http-backend".into(),
                 session_affinity: None,
                 plugins: vec![],
+                phase_plugins: Default::default(),
             },
         ];
 

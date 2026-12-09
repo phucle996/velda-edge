@@ -85,6 +85,41 @@ pub fn owns_kind(kind: &str) -> bool {
     )
 }
 
+pub fn task_descriptor(config: &crate::config::PluginConfig) -> crate::task::PluginTaskDescriptor {
+    use crate::task::{PluginTaskDescriptor, TaskPlane};
+    match config.kind.as_str() {
+        "health_probe" => PluginTaskDescriptor {
+            is_custom: false,
+            is_background_phase: true,
+            plane: TaskPlane::Supervisor,
+            code_weight: 1,
+            input_weight: 0,
+        },
+        "metrics_exporter" => PluginTaskDescriptor {
+            is_custom: false,
+            is_background_phase: true,
+            plane: TaskPlane::Shadow,
+            code_weight: 40,
+            input_weight: 0,
+        },
+        "trace_exporter" => PluginTaskDescriptor {
+            is_custom: false,
+            is_background_phase: true,
+            plane: TaskPlane::Shadow,
+            code_weight: 50,
+            input_weight: 0,
+        },
+        "log_exporter" => PluginTaskDescriptor {
+            is_custom: false,
+            is_background_phase: true,
+            plane: TaskPlane::Shadow,
+            code_weight: 80,
+            input_weight: 0,
+        },
+        _ => PluginTaskDescriptor::default(),
+    }
+}
+
 pub(crate) fn instantiate(
     config: &crate::config::PluginConfig,
 ) -> Result<Arc<dyn BackgroundPlugin>, PluginError> {

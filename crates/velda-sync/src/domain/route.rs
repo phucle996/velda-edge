@@ -6,7 +6,7 @@ pub use super::DomainHeader;
 use super::{compile_vlda_artifact, trim_in_place, unpack_vlda_artifact};
 use crate::SyncError;
 
-const CURRENT_COMPILER_VERSION: u32 = 1;
+const CURRENT_COMPILER_VERSION: u32 = 2;
 const TAG_ROUTES: [u8; 8] = *b"ROUTES\0\0";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +49,23 @@ pub struct RoutesFile {
     pub routes: Vec<RouteConfig>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RoutePhasePlugins {
+    #[serde(default)]
+    pub pre_route: Vec<String>,
+    #[serde(default)]
+    pub pre_upstream: Vec<String>,
+    #[serde(default)]
+    pub post_response: Vec<String>,
+}
+
+impl RoutePhasePlugins {
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.pre_route.is_empty() && self.pre_upstream.is_empty() && self.post_response.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteConfig {
     pub id: String,
@@ -63,6 +80,8 @@ pub struct RouteConfig {
     pub session_affinity: Option<SessionAffinityConfig>,
     #[serde(default)]
     pub plugins: Vec<String>,
+    #[serde(default)]
+    pub phase_plugins: RoutePhasePlugins,
 }
 
 impl RouteConfig {
@@ -91,21 +110,23 @@ struct IngestRouteConfig {
     #[serde(default)]
     session_affinity: Option<SessionAffinityConfig>,
     #[serde(default, deserialize_with = "deserialize_route_plugins")]
-    plugins: Vec<String>,
+    plugins: (Vec<String>, RoutePhasePlugins),
 }
 
-fn deserialize_route_plugins<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+fn deserialize_route_plugins<'de, D>(
+    deserializer: D,
+) -> Result<(Vec<String>, RoutePhasePlugins), D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     struct RoutePluginsVisitor;
 
     impl<'de> serde::de::Visitor<'de> for RoutePluginsVisitor {
-        type Value = Vec<String>;
+        type Value = (Vec<String>, RoutePhasePlugins);
 
         fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
             formatter.write_str(
-                "a list of plugin names or a phased object { pre_upstream: [...], post_response: [...] }",
+                "a list of plugin names or a phased object { pre_route: [...], pre_upstream: [...], post_response: [...] }",
             )
         }
 
@@ -117,7 +138,7 @@ where
             while let Some(item) = seq.next_element::<String>()? {
                 list.push(item);
             }
-            Ok(list)
+            Ok((list, RoutePhasePlugins::default()))
         }
 
         fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
@@ -147,10 +168,17 @@ where
 
             let mut result =
                 Vec::with_capacity(pre_route.len() + pre_upstream.len() + post_response.len());
-            result.extend(pre_route);
-            result.extend(pre_upstream);
-            result.extend(post_response);
-            Ok(result)
+            result.extend(pre_route.iter().cloned());
+            result.extend(pre_upstream.iter().cloned());
+            result.extend(post_response.iter().cloned());
+            Ok((
+                result,
+                RoutePhasePlugins {
+                    pre_route,
+                    pre_upstream,
+                    post_response,
+                },
+            ))
         }
     }
 
@@ -198,7 +226,8 @@ pub fn parse_routes(payload: &[u8]) -> Result<Vec<RouteConfig>, SyncError> {
             timeouts: r.timeouts,
             upstream: r.upstream,
             session_affinity: r.session_affinity,
-            plugins: r.plugins,
+            plugins: r.plugins.0,
+            phase_plugins: r.plugins.1,
         })
         .collect())
 }
@@ -491,6 +520,19 @@ pub fn validate_routes_with_plugins(
         listeners.iter().map(|l| (l.id.as_str(), l)).collect();
 
     for route in routes {
+        if route.phase_plugins.pre_route.len() > velda_plugin::MAX_PHASE_PLUGINS
+            || route.phase_plugins.pre_upstream.len() > velda_plugin::MAX_PHASE_PLUGINS
+            || route.phase_plugins.post_response.len() > velda_plugin::MAX_PHASE_PLUGINS
+        {
+            return Err(SyncError::Validation {
+                domain: "routes".into(),
+                reason: format!(
+                    "Route '{}' exceeds max {} plugins per phase",
+                    route.id,
+                    velda_plugin::MAX_PHASE_PLUGINS
+                ),
+            });
+        }
         let listener_proto = listener_map
             .get(route.listener.as_str())
             .map(|l| l.application.protocol.as_str());
@@ -562,6 +604,7 @@ mod tests {
             upstream: "users".into(),
             session_affinity: None,
             plugins: vec![],
+            phase_plugins: RoutePhasePlugins::default(),
         }
     }
 
@@ -634,6 +677,7 @@ mod tests {
             upstream: "backend".into(),
             session_affinity: None,
             plugins: vec!["rate-limit".into()],
+            phase_plugins: RoutePhasePlugins::default(),
         }];
 
         let binary = compile_routes_to_binary(&routes, 42, [0x22u8; 32]).unwrap();

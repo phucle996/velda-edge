@@ -288,12 +288,14 @@ pub(crate) async fn serve_h1(
         body,
     );
     if let Some(post_hooks) = &plan.post_response_hooks {
-        velda_plugin::run_post_response_plugins(
+        velda_plugin::run_post_response_plan(
+            &plan.arena,
             post_hooks,
             req_state,
             h1_req_headers,
             &mut l7_resp,
-        );
+        )
+        .await;
     }
     meta.inject_response_headers(&mut l7_resp.headers);
     let _ = responder.send_response_owned(l7_resp);
@@ -403,12 +405,14 @@ async fn forward_buffered(
         resp_body,
     );
     if let Some(post_hooks) = &plan.post_response_hooks {
-        velda_plugin::run_post_response_plugins(
+        velda_plugin::run_post_response_plan(
+            &plan.arena,
             post_hooks,
             req_state,
             &req_head.headers,
             &mut resp,
-        );
+        )
+        .await;
     }
     meta.inject_response_headers(&mut resp.headers);
     responder.send_response_owned(resp)?;
@@ -646,12 +650,14 @@ pub(crate) async fn serve_h3(
     let completion = match pipe_res {
         Ok(mut resp) => {
             if let Some(post_hooks) = &plan.post_response_hooks {
-                velda_plugin::run_post_response_plugins(
+                velda_plugin::run_post_response_plan(
+                    &plan.arena,
                     post_hooks,
                     req_state,
                     &l7_req.headers,
                     &mut resp,
-                );
+                )
+                .await;
             }
             meta.inject_response_headers(&mut resp.headers);
             let _ = responder.send_response(&resp);

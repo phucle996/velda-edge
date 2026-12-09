@@ -2,6 +2,7 @@ import type { ComponentType } from 'react';
 import {
   Activity,
   Bot,
+  Code2,
   Cpu,
   Flame,
   Gauge,
@@ -27,13 +28,15 @@ export type PluginCategory =
   | 'Observability'
   | 'AI'
   | 'Chaos'
-  | 'Serverless';
+  | 'Serverless'
+  | 'Custom';
 
 export const PLUGIN_PHASES: PluginPhase[] = [
   'pre_route',
   'pre_upstream',
   'post_response',
   'background',
+  'custom',
 ];
 
 export const PLUGIN_CATEGORIES: PluginCategory[] = [
@@ -47,6 +50,7 @@ export const PLUGIN_CATEGORIES: PluginCategory[] = [
   'AI',
   'Chaos',
   'Serverless',
+  'Custom',
 ];
 
 export interface PluginFormProps {
@@ -70,10 +74,11 @@ export interface PluginDefinition {
   Form: ComponentType<PluginFormProps>;
 }
 
-export function phaseTone(phase: string): 'blue' | 'amber' | 'green' | 'purple' {
+export function phaseTone(phase: string): 'blue' | 'amber' | 'green' | 'purple' | 'emerald' {
   if (phase === 'pre_route') return 'blue';
   if (phase === 'pre_upstream') return 'amber';
   if (phase === 'post_response') return 'green';
+  if (phase === 'custom') return 'emerald';
   return 'purple';
 }
 
@@ -87,6 +92,8 @@ export function phaseDescription(phase: PluginPhase): string {
       return 'Executes on the upstream response before sending to the client. Ideal for security headers, compression, CORS, and cache storage.';
     case 'background':
       return 'Runs asynchronously on background workers across all Data Plane nodes (zero hot-path blocking). Active globally once published.';
+    case 'custom':
+      return 'In-process Wasm AOT plugin compiled to native machine code per edge core. Attachable to any traffic phase (pre_route, pre_upstream, post_response) in strict FIFO order.';
   }
 }
 
@@ -112,6 +119,8 @@ export function categoryIcon(category: string): ComponentType<{ className?: stri
       return Flame;
     case 'Serverless':
       return Zap;
+    case 'Custom':
+      return Code2;
     case 'Protection':
       return Bot;
     default:

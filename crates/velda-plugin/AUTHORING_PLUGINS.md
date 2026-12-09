@@ -1,298 +1,89 @@
 # Authoring Plugins for Velda Edge
 
-A step-by-step developer guide for designing, scheduling (**PBWW**), registering, and verifying plugins in the **Velda Edge Data Plane**.
+A step-by-step developer guide for designing, scheduling (**`task.rs` / `PluginTaskDescriptor`**), registering, and verifying plugins in the **Velda Edge Data Plane**.
 
 ---
 
 ## 1. Engineering Mindset & Non-Negotiables
 
-Before writing code, review the core invariants in `AGENTS.md` and `.agent/rules/code-architecture-rules.md`:
+Before writing code, review `AGENTS.md` and `.agent/rules/coding-style.md`:
 
 1. **Flat Workflows (`AGENTS.md §2.2 & §2.3`)**:
-   - Keep request evaluation linear and readable top-to-bottom within a single cohesive function.
-   - Include an ASCII mechanism diagram in the top-level module doc (`//!`) of every core implementation file.
+   - Keep request evaluation linear and readable top-to-bottom within its workflow owner.
+   - Prefer static dispatch (`enum`) and contiguous memory layouts (`Box<[T]>`, `u8` indices) over pointer-chasing graphs.
 2. **Zero-IO Hot Path (`AGENTS.md §2.4`)**:
-   - **NEVER** parse JSON, perform disk I/O, acquire coarse locks across threads, allocate unbounded heap memory, or open network connections in `on_request`, `on_upstream_request`, or `on_response`.
-   - All JSON parsing, validation, regex/CIDR compilation, and arena allocation happen **once** inside `from_config`.
+   - **NEVER** parse JSON config, perform disk I/O, or compile regexes/CIDRs/keys on the request hot path.
+   - Pre-compile and pre-bake all static state (wire header slabs, HMAC keys, Wasm `.cwasm` AOT modules, arenas) inside `from_config` and `attach_etp`.
 3. **Never Spawn Detached OS Threads or Tasks**:
    - **NEVER** call `std::thread::spawn` or `tokio::spawn` inside `from_config`.
-   - Persistent background loops (Redis sync, exporters, key rotators) **MUST** be scheduled through the unified **PBWW** scheduler (`pbww()` + `run_background()`) so Velda places them on `SCHED_IDLE` Shadow Workers and shuts them down cleanly on hot-reload.
-4. **Module Ownership**:
-   - Each plugin owns its `config.rs`, `validation.rs`, and `plugin.rs`. Central dispatchers never inspect plugin-specific JSON fields.
+   - Persistent background loops **MUST** go through `task_weight()` + `spawn_task()` / `spawn_task_with_weight()` so [`coordinator.rs`](src/coordinator.rs) reconciles them cleanly onto `Supervisor` or `Shadow` (`SCHED_IDLE`) and drains them on hot-reload.
+4. **Strict Explicit Config (Fail-Fast)**:
+   - Each plugin owns its `config.rs`, `validation.rs`, and `plugin.rs`. Reject incomplete or invalid configurations at compile/load time instead of silently falling back.
+5. **Hard Arena & Phase Bounds**:
+   - `MAX_GATEWAY_PLUGINS = 256` (dense `u8` index into [`PluginArena`](src/plan.rs)).
+   - `MAX_PHASE_PLUGINS = 64` (`u8` indices per phase = 64 bytes = 1 L1d cache line).
 
 ---
 
-## 2. Step 1: Choose Traffic Phase & Background Scheduling Mode
+## 2. Step 1: Separate Phase Placement from Task Scheduling
 
-First, pick the earliest **Traffic Phase** (where it intercepts live traffic):
+### Axis 1 — Choose the Plugin Phase (`plan.rs`)
 
-| Phase | Trait | Directory | Primary Purpose |
+| Phase | Owner Module | Directory | Primary Purpose |
 | :--- | :--- | :--- | :--- |
-| **`pre_route`** | [`PreRoutePlugin`](src/pre_route/mod.rs) | `src/pre_route/` | Auth, IP filtering, WAF checks, URI/header bounds. Runs **before** router lookup. |
-| **`pre_upstream`** | [`PreUpstreamPlugin`](src/pre_upstream/mod.rs) | `src/pre_upstream/` | Header injection/mutation, rate limiting, canary rerouting. Runs **after** endpoint selection. |
-| **`post_response`** | [`PostResponsePlugin`](src/post_response/mod.rs) | `src/post_response/` | Response token metering, security headers, CORS, compression. Mutates [`L7Response`](../velda-core/src/l7/response.rs). |
-| **`background`** | [`BackgroundPlugin`](src/background/mod.rs) | `src/background/` | Standalone daemons with no traffic hook (telemetry exporters, ACME/JWKS rotators, probes). |
+| **`pre_route`** | [`src/pre_route/mod.rs`](src/pre_route/mod.rs) | `src/pre_route/` | IP filtering, WAF, CORS preflight, method/resource limits. Runs before upstream dispatch. |
+| **`pre_upstream`** | [`src/pre_upstream/mod.rs`](src/pre_upstream/mod.rs) | `src/pre_upstream/` | Auth, rate limiting, metering, header/URL rewrite, canary/mirror target selection. |
+| **`post_response`** | [`src/post_response/mod.rs`](src/post_response/mod.rs) | `src/post_response/` | Response headers, CORS, cache store, compression, LLM token quota. |
+| **`background`** | [`src/background/mod.rs`](src/background/mod.rs) | `src/background/` | Node-global standalone daemons (`health_probe`, telemetry/log exporters). |
+| **`custom`** | [`src/custom/mod.rs`](src/custom/mod.rs) | `src/custom/` | Multi-phase extensible plugins (`wasm_aot`, `serverless_invoke`) attachable to any traffic phase and/or `background`, with mandatory generic `task_weight` (`0..=100`). |
 
-Second, determine your plugin's **Shadow Logistics Model**:
+### Axis 2 — Declare Your `PluginTaskDescriptor` (`task.rs`)
 
-- **Hot-Path Only (`pbww() == 0`)**: Does zero work off the request path. Simply return `0` from `pbww()`.
-- **Hybrid Hot-Path + Background Daemon (`pbww() ∈ 1..=100`)**: Hot path updates lock-free atomics/arenas on RAM; a persistent loop syncs with Redis or external systems in the background. Return `0` if background sync is disabled in config (e.g. `local` mode), or `1..=100` when active, and implement `run_background()`.
-- **Per-Request One-Shot Offload (`pbww() == 0` + [`try_dispatch_shadow`](src/hook.rs))**: For sporadic tasks triggered by an individual request (e.g., `request_mirror`, stale token refresh in `oauth2_introspection`), dispatch a one-shot `ShadowTask` to the core-local paired Shadow Worker via `crate::hook::try_dispatch_shadow(task)`.
+`task.rs` is **completely blind to plugin kinds**. Every plugin declares its own `code_weight` (`0..=100`) and static `TaskPlane` (`Frontline` / `Shadow` / `Supervisor`) inside its owning phase module's `task_descriptor(config)`:
 
----
-
-## 3. Step 2: Implement Struct & `from_config`
-
-Create a module folder under your chosen phase (e.g., `src/pre_route/api_key/plugin.rs`). Keep `from_config` strictly CPU-only (zero socket creation):
-
-```rust
-use std::collections::HashSet;
-use http::header::HeaderName;
-use velda_core::{Action, L7Request, RejectReason};
-
-use crate::capability::{AccessLevel, PluginCapability, SupportedProtocols};
-use crate::config::PluginConfig;
-use crate::error::PluginError;
-use crate::pre_route::PreRoutePlugin;
-
-/// Example API Key Authentication Plugin.
-#[derive(Debug, Clone)]
-pub struct ApiKeyPlugin {
-    pub id: String,
-    pub header_name: HeaderName,
-    pub valid_keys: HashSet<String>,
-}
-
-impl ApiKeyPlugin {
-    pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
-        let header_str = config
-            .config
-            .get("header_name")
-            .and_then(|v| v.as_str())
-            .unwrap_or("x-api-key");
-
-        let header_name = HeaderName::from_bytes(header_str.as_bytes()).map_err(|e| {
-            PluginError::Config(format!(
-                "Invalid header_name '{header_str}' for plugin '{}': {e}",
-                config.id
-            ))
-        })?;
-
-        let mut valid_keys = HashSet::new();
-        if let Some(arr) = config.config.get("keys").and_then(|v| v.as_array()) {
-            for item in arr {
-                if let Some(s) = item.as_str() {
-                    let trimmed = s.trim();
-                    if !trimmed.is_empty() {
-                        valid_keys.insert(trimmed.to_string());
-                    }
-                }
-            }
-        }
-
-        if valid_keys.is_empty() {
-            return Err(PluginError::Config(format!(
-                "Plugin '{}' must specify at least one valid key in 'keys'",
-                config.id
-            )));
-        }
-
-        Ok(Self {
-            id: config.id.clone(),
-            header_name,
-            valid_keys,
-        })
-    }
-}
-```
+- **Non-custom plugins (`is_custom = false`, `w_input = 0`)**:
+  - `code_weight == 0` → `TaskKind::None` on `TaskPlane::Frontline`.
+  - `code_weight ∈ 1..=100` → `TaskKind::Static` directly on the declared `TaskPlane` (`Supervisor` for `health_probe`, `Shadow` for exporters & ETP sync loops).
+- **Custom plugins (`is_custom = true`, mandatory `task_weight` `w_input ∈ 0..=100`)**:
+  - Attached to `background` (`run_in_background: true`): `weight = 0 + w_code + w_input` (must be `1..=100`) → `TaskKind::Dynamic` on `TaskPlane::Shadow`.
+  - Attached to hot-path phases only (`run_in_background: false`): `w_input` is **not** added (`weight = 0 + w_code`) → `TaskKind::Dynamic` on `TaskPlane::Frontline` (if `w_code == 0`) or `TaskPlane::Shadow` (if `w_code > 0`, e.g., async FaaS drainer).
+- **Per-Request One-Shot Offload**: For sporadic fire-and-forget work triggered by a request (`request_mirror`, `oauth2_introspection`), use [`try_dispatch_shadow`](src/hook.rs) onto the core-local Shadow lane.
 
 ---
 
-## 4. Step 3: Implement the Phase Trait & Declare `pbww()`
+## 3. Step 2: Implement Plugin & Phase Trait
 
-### Option A: Pure Hot-Path Plugin (`pbww() == 0`)
+Create a dedicated subfolder under the owning phase (`src/<phase>/<plugin_name>/{mod.rs, config.rs, validation.rs, plugin.rs}`). For multi-ETP plugins (such as `serverless_invoke` or exporters), add a `providers/` directory with one file per provider that pre-bakes wire slabs and crypto keys during `attach_etp()`.
 
-Notice `pbww(&self) -> u32` has **no default implementation** — the compiler requires every plugin to explicitly declare its background weight:
-
-```rust
-impl PreRoutePlugin for ApiKeyPlugin {
-    #[inline(always)]
-    fn id(&self) -> &str {
-        &self.id
-    }
-
-    #[inline(always)]
-    fn pbww(&self) -> u32 {
-        0
-    }
-
-    fn on_request(&self, req: &mut L7Request) -> Action {
-        let Some(key_val) = req.headers.get(&self.header_name) else {
-            return Action::Reject(RejectReason::Unauthorized);
-        };
-        let Ok(key_str) = key_val.to_str() else {
-            return Action::Reject(RejectReason::Unauthorized);
-        };
-
-        if self.valid_keys.contains(key_str) {
-            Action::Continue
-        } else {
-            Action::Reject(RejectReason::Unauthorized)
-        }
-    }
-
-    #[inline(always)]
-    fn capability(&self) -> PluginCapability {
-        PluginCapability::header_only(AccessLevel::Read)
-    }
-
-    #[inline(always)]
-    fn supported_protocols(&self) -> SupportedProtocols {
-        SupportedProtocols::ALL_HTTP
-    }
-}
-```
-
-### Option B: Hybrid Plugin with Background Sync Loop (`pbww() > 0`)
-
-If a traffic-phase plugin also maintains a persistent background loop (e.g., Redis lease synchronization):
-
-1. Return `0` when the background feature is disabled in config, or `1..=100` (e.g. `self.shadow_weight`) when enabled.
-2. Override `run_background(self: Arc<Self>, shutdown: watch::Receiver<bool>)`.
-3. Open outbound sockets (TCP/TLS/Redis) **lazily inside the returned future** — they will execute directly on whichever `velda-shadow-{i}` core the Greedy LPT scheduler assigns to this plugin.
-4. Select cleanly on `shutdown.changed()` so hot-reloads tear down old connections immediately.
-
-```rust
-impl PostResponsePlugin for MyDistributedCounterPlugin {
-    fn id(&self) -> &str {
-        &self.id
-    }
-
-    #[inline(always)]
-    fn pbww(&self) -> u32 {
-        if self.distributed_enabled {
-            self.shadow_weight.clamp(1, 100)
-        } else {
-            0
-        }
-    }
-
-    fn run_background(
-        self: Arc<Self>,
-        mut shutdown: tokio::sync::watch::Receiver<bool>,
-    ) -> Option<crate::BackgroundTaskFuture> {
-        if !self.distributed_enabled {
-            return None;
-        }
-        Some(Box::pin(async move {
-            // Open Redis / remote client HERE on the assigned Shadow Worker runtime.
-            let mut interval = tokio::time::interval(std::time::Duration::from_millis(250));
-            loop {
-                tokio::select! {
-                    _ = interval.tick() => {
-                        // Sync lock-free shared state deltas
-                    }
-                    _ = shutdown.changed() => {
-                        if *shutdown.borrow() {
-                            break;
-                        }
-                    }
-                }
-            }
-            Ok(())
-        }))
-    }
-
-    // on_response(), capability(), supported_protocols() ...
-}
-```
-
-### Understanding `Action` Contracts (`velda-core`)
-
-- **`Action::Continue`**: Pass to the next plugin or stage.
-- **`Action::Respond(L7Response)`**: Short-circuit immediately with a custom [`L7Response`](../velda-core/src/l7/response.rs).
-- **`Action::Reject(RejectReason)`**: Protocol-agnostic rejection (`Unauthorized`, `Forbidden`, `TooManyRequests`, etc.). The ingress protocol engine renders the native HTTP or gRPC error response.
-  - All Bit-0 headers in `req.headers` are stripped on rejection.
-  - Use `req.headers.insert_bypass(name, val)` / `insert_bypass_u64(...)` for client-facing rejection headers (`Retry-After`, `WWW-Authenticate`).
-- **`Action::Delay { duration, and_then }`**: Non-blocking async delay before applying `and_then`.
+Key trait methods every traffic plugin implements:
+- `id(&self) -> &str`
+- `on_request` / `on_upstream_request` (`try_on_upstream_request` + `on_upstream_request_async`) / `on_response`
+- `capability(&self) -> PluginCapability`
+- `supported_protocols(&self) -> SupportedProtocols`
+- `task_weight(&self) -> u8` (returns the plugin's `w_code`, `0..=100`)
+- `spawn_task(self: Arc<Self>, handle: &TaskHandle, shutdown: watch::Receiver<bool>) -> Option<JoinHandle<()>>` (use `crate::task::spawn_task` with `Task { name, task_weight, fut }` so `TaskWeightGuard` tracks lane load automatically)
 
 ---
 
-## 5. Step 4: Register in Your Stage Sub-Dispatcher
+## 4. Step 3: Register in Phase Module & Validation
 
-Each plugin's execution stage (`pre_route`, `pre_upstream`, `post_response`, or `background`) is fixed at compile time by the module and trait it implements.
-
-1. **Register in your Stage Sub-Dispatcher** (e.g., [`crates/velda-plugin/src/pre_route/mod.rs`](src/pre_route/mod.rs)):
-   ```rust
-   pub mod api_key;
-   pub use api_key::ApiKeyPlugin;
-
-   // 1. Add to owns_kind(kind):
-   pub fn owns_kind(kind: &str) -> bool {
-       matches!(kind, "ip_filter" | "waf_lite" | "api_key" /* ... */)
-   }
-
-   // 2. Inside instantiate(config):
-   "api_key" => Ok(Arc::new(ApiKeyPlugin::from_config(config)?)),
-   ```
-2. *(Optional)* If your plugin has a standalone schema validator (`validate_*_config`), wire its match arm inside [`crates/velda-plugin/src/validation.rs`](src/validation.rs).
-
-   You do **not** need to modify [`factory.rs`](src/factory.rs) or [`velda-edge/src/runtime/plugin.rs`](../velda-edge/src/runtime/plugin.rs) — [`LoadedPlugin`](src/factory.rs) automatically discovers `owns_kind()`, `task_weight()`, and `spawn_task()` across all stages.
+1. **Register in your phase sub-dispatcher** (`src/<phase>/mod.rs`):
+   - Add `pub mod <plugin_name>;`
+   - Add `"<plugin_kind>"` to `owns_kind(kind)`
+   - Add `"<plugin_kind>"` to `instantiate(...)`
+   - Add `"<plugin_kind>"` to `task_descriptor(config)` if `w_code > 0` or `custom` / `background`.
+2. **Wire dedicated validation in [`src/validation.rs`](src/validation.rs)**:
+   - Add an explicit `"<plugin_kind>"` match arm calling your plugin's own validator (`validate_<plugin_name>_config`) and add `"<plugin_kind>"` to `canonical_protocol_family_for_kind`.
+3. **Register in Control Plane & Console UI**:
+   - Go CP: `control-plane/internal/plugin/{catalog.go, validate.go}` and `control-plane/internal/sync/compiler.go` (ETP allowlist & HTTP-only guard if applicable).
+   - React UI: `ui/src/features/plugins/catalog/<phase>/<plugin_name>.tsx` and register in `catalog/index.ts`.
 
 ---
 
-## 6. Step 5: Write Unit & Integration Tests
-
-Every plugin should include tests covering:
-1. Valid traffic execution (`Action::Continue` / response header mutations).
-2. Rejection / bypass header behavior (`Action::Reject`).
-3. Invalid configuration rejection (`from_config` / validator errors).
-4. If `pbww() > 0`: verify `pbww()` returns `0` when disabled and `1..=100` when enabled, and verify `run_background(shutdown)` exits cleanly when `shutdown_tx.send(true)` fires.
-
-```rust
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use http::{HeaderValue, Method};
-    use serde_json::json;
-
-    #[test]
-    fn test_api_key_flow() {
-        let cfg = PluginConfig {
-            id: "api-key-main".into(),
-            kind: "api_key".into(),
-            config: json!({
-                "header_name": "x-api-key",
-                "keys": ["secret-key-123"]
-            }),
-        };
-
-        let plugin = ApiKeyPlugin::from_config(&cfg).expect("valid config");
-        assert_eq!(plugin.pbww(), 0);
-
-        let mut req = L7Request::new(Method::GET, "/api/data");
-        assert_eq!(plugin.on_request(&mut req), Action::Reject(RejectReason::Unauthorized));
-
-        req.headers.insert("x-api-key", HeaderValue::from_static("secret-key-123"));
-        assert_eq!(plugin.on_request(&mut req), Action::Continue);
-    }
-}
-```
-
----
-
-## 7. Step 6: Verification Commands
+## 5. Step 4: Verification Commands
 
 ```bash
-# 1. Check formatting
 cargo fmt --check
-
-# 2. Strict linting across plugin & edge crates (zero warnings)
-cargo clippy -p velda-plugin -p velda-edge -p velda-sync --all-targets -- -D warnings
-
-# 3. Run velda-plugin unit & integration tests
-cargo test -p velda-plugin
-
-# 4. Run velda-edge scheduler & runtime tests
-cargo test -p velda-edge --lib
+cargo clippy -p velda-plugin -p velda-sync -p velda-edge --all-targets -- -D warnings
+cargo test -p velda-plugin -p velda-sync -p velda-edge
 ```

@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::sync::Arc;
 use tokio::sync::Notify;
@@ -6,6 +7,217 @@ use velda_core::{
     LaneTaskLoad, create_lane_task_load, register_task_weight, select_lightest_lane,
     try_register_task_weight, unregister_task_weight,
 };
+
+use crate::background::BackgroundPlane;
+use crate::error::PluginError;
+use crate::plan::{MAX_GATEWAY_PLUGINS, MAX_PHASE_PLUGINS, PluginArena};
+
+pub const MAX_TASK_WEIGHT: u8 = 100;
+
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TaskKind {
+    #[default]
+    None = 0,
+    Static = 1,
+    Dynamic = 2,
+}
+
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TaskPlane {
+    #[default]
+    Frontline = 0,
+    Shadow = 1,
+    Supervisor = 2,
+}
+
+impl From<BackgroundPlane> for TaskPlane {
+    #[inline(always)]
+    fn from(p: BackgroundPlane) -> Self {
+        match p {
+            BackgroundPlane::Management => Self::Supervisor,
+            BackgroundPlane::Shadow => Self::Shadow,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PluginTaskSpec {
+    pub plugin_idx: u8,
+    pub kind: TaskKind,
+    pub plane: TaskPlane,
+    pub weight: u8,
+}
+
+const _: () = assert!(std::mem::size_of::<PluginTaskSpec>() == 4);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PluginTaskDescriptor {
+    pub is_custom: bool,
+    pub is_background_phase: bool,
+    pub plane: TaskPlane,
+    pub code_weight: u8,
+    pub input_weight: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TaskPlan {
+    pub specs: Vec<PluginTaskSpec>,
+}
+
+impl TaskPlan {
+    #[inline]
+    pub fn spec_for(&self, plugin_idx: u8) -> Option<PluginTaskSpec> {
+        self.specs.get(plugin_idx as usize).copied()
+    }
+}
+
+pub fn compute_plugin_task_spec(
+    plugin_id: &str,
+    plugin_idx: u8,
+    desc: PluginTaskDescriptor,
+) -> Result<PluginTaskSpec, PluginError> {
+    if desc.is_custom {
+        if desc.is_background_phase {
+            let weight = desc
+                .code_weight
+                .checked_add(desc.input_weight)
+                .ok_or_else(|| {
+                    PluginError::Config(format!(
+                        "Plugin '{plugin_id}' effective task_weight ({} + {}) overflowed u8",
+                        desc.code_weight, desc.input_weight
+                    ))
+                })?;
+            if weight == 0 {
+                return Err(PluginError::Config(format!(
+                    "Plugin '{plugin_id}' attached to background phase requires effective task_weight > 0 (got 0 + {} + {})",
+                    desc.code_weight, desc.input_weight
+                )));
+            }
+            if weight > MAX_TASK_WEIGHT {
+                return Err(PluginError::Config(format!(
+                    "Plugin '{plugin_id}' effective task_weight ({weight} = 0 + {} + {}) exceeds max {MAX_TASK_WEIGHT}",
+                    desc.code_weight, desc.input_weight
+                )));
+            }
+            return Ok(PluginTaskSpec {
+                plugin_idx,
+                kind: TaskKind::Dynamic,
+                plane: TaskPlane::Shadow,
+                weight,
+            });
+        }
+
+        if desc.code_weight > MAX_TASK_WEIGHT {
+            return Err(PluginError::Config(format!(
+                "Plugin '{plugin_id}' baseline code task_weight ({}) exceeds max {MAX_TASK_WEIGHT}",
+                desc.code_weight
+            )));
+        }
+        let plane = if desc.code_weight > 0 {
+            TaskPlane::Shadow
+        } else {
+            TaskPlane::Frontline
+        };
+        return Ok(PluginTaskSpec {
+            plugin_idx,
+            kind: TaskKind::Dynamic,
+            plane,
+            weight: desc.code_weight,
+        });
+    }
+
+    if desc.code_weight > MAX_TASK_WEIGHT {
+        return Err(PluginError::Config(format!(
+            "Plugin '{plugin_id}' task_weight ({}) exceeds max {MAX_TASK_WEIGHT}",
+            desc.code_weight
+        )));
+    }
+    if desc.is_background_phase && desc.code_weight == 0 {
+        return Err(PluginError::Config(format!(
+            "Plugin '{plugin_id}' in background phase requires task_weight > 0"
+        )));
+    }
+    if desc.code_weight == 0 {
+        return Ok(PluginTaskSpec {
+            plugin_idx,
+            kind: TaskKind::None,
+            plane: TaskPlane::Frontline,
+            weight: 0,
+        });
+    }
+    Ok(PluginTaskSpec {
+        plugin_idx,
+        kind: TaskKind::Static,
+        plane: desc.plane,
+        weight: desc.code_weight,
+    })
+}
+
+pub fn plan_tasks_from_descriptors(
+    items: &[(&str, PluginTaskDescriptor)],
+) -> Result<(Vec<u8>, TaskPlan), PluginError> {
+    if items.len() > MAX_GATEWAY_PLUGINS {
+        return Err(PluginError::Config(format!(
+            "Gateway declares {} plugins, exceeding hard u8 arena limit ({MAX_GATEWAY_PLUGINS})",
+            items.len()
+        )));
+    }
+    let mut background_indices = Vec::new();
+    let mut specs = Vec::with_capacity(items.len());
+    for (i, &(plugin_id, desc)) in items.iter().enumerate() {
+        let idx = i as u8;
+        if desc.is_background_phase {
+            if background_indices.len() >= MAX_PHASE_PLUGINS {
+                return Err(PluginError::Config(format!(
+                    "Background phase exceeds max {MAX_PHASE_PLUGINS} plugins"
+                )));
+            }
+            background_indices.push(idx);
+        }
+        specs.push(compute_plugin_task_spec(plugin_id, idx, desc)?);
+    }
+    Ok((background_indices, TaskPlan { specs }))
+}
+
+pub fn build_task_plan(
+    arena: &PluginArena,
+    background_indices: &[u8],
+) -> Result<TaskPlan, PluginError> {
+    if background_indices.len() > MAX_PHASE_PLUGINS {
+        return Err(PluginError::Config(format!(
+            "Background phase declares {} plugins, exceeding max {MAX_PHASE_PLUGINS}",
+            background_indices.len()
+        )));
+    }
+    let mut bg_bitmap = [false; MAX_GATEWAY_PLUGINS];
+    for &idx in background_indices {
+        if (idx as usize) >= arena.len() {
+            return Err(PluginError::Config(format!(
+                "Background phase index {idx} out of bounds for {} plugins",
+                arena.len()
+            )));
+        }
+        bg_bitmap[idx as usize] = true;
+    }
+
+    let mut specs = Vec::with_capacity(arena.len());
+    for (i, plugin) in arena.plugins.iter().enumerate() {
+        let idx = i as u8;
+        let desc = PluginTaskDescriptor {
+            is_custom: plugin.is_custom(),
+            is_background_phase: bg_bitmap[i],
+            plane: TaskPlane::from(plugin.background_plane()),
+            code_weight: plugin.code_task_weight(),
+            input_weight: plugin.input_task_weight(),
+        };
+        specs.push(compute_plugin_task_spec(plugin.id(), idx, desc)?);
+    }
+
+    Ok(TaskPlan { specs })
+}
 
 pub struct Task<F> {
     pub name: &'static str,

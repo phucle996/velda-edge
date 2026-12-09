@@ -92,6 +92,39 @@ pub fn owns_kind(kind: &str) -> bool {
     )
 }
 
+pub fn task_descriptor(config: &crate::config::PluginConfig) -> crate::task::PluginTaskDescriptor {
+    use crate::task::{MAX_TASK_WEIGHT, PluginTaskDescriptor, TaskPlane};
+    let obj = config.config.as_object();
+    let code_weight = match config.kind.as_str() {
+        "openai_token_quota" => {
+            let is_dist = obj
+                .and_then(|m| m.get("mode"))
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case("distributed"));
+            if is_dist {
+                obj.and_then(|m| m.get("shadow_weight"))
+                    .and_then(|v| v.as_u64())
+                    .map(|w| w.clamp(1, MAX_TASK_WEIGHT as u64) as u8)
+                    .unwrap_or(25)
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    };
+    PluginTaskDescriptor {
+        is_custom: false,
+        is_background_phase: false,
+        plane: if code_weight > 0 {
+            TaskPlane::Shadow
+        } else {
+            TaskPlane::Frontline
+        },
+        code_weight,
+        input_weight: 0,
+    }
+}
+
 pub fn instantiate(
     config: &crate::config::PluginConfig,
 ) -> Result<Arc<dyn PostResponsePlugin>, crate::error::PluginError> {

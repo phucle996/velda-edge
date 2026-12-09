@@ -35,6 +35,7 @@ fn sample_routes_json(count: usize) -> Vec<u8> {
             upstream: format!("up-{:03}", i % 64),
             session_affinity: None,
             plugins: vec![],
+            phase_plugins: Default::default(),
         })
         .collect();
     serde_json::to_vec(&RoutesFile {

@@ -541,6 +541,11 @@ impl HeaderWorkspace {
     }
 
     #[inline(always)]
+    pub fn tags_raw(&self) -> &[u8] {
+        self.tags()
+    }
+
+    #[inline(always)]
     fn slots(&self) -> &[HeaderSlot] {
         // SAFETY: `self.slots_offset` is aligned for `HeaderSlot` and `0..self.len` slots are initialized.
         unsafe {

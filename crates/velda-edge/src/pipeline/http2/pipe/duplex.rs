@@ -168,12 +168,14 @@ pub(crate) async fn serve_h1(
                 clean_headers,
                 velda_core::Body::Empty,
             );
-            velda_plugin::run_post_response_plugins(
+            velda_plugin::run_post_response_plan(
+                &plan.arena,
                 post_hooks,
                 req_state,
                 h1_req_headers,
                 &mut l7_resp,
-            );
+            )
+            .await;
             resp_head.status = l7_resp.status;
             clean_headers = l7_resp.headers;
         }
@@ -364,12 +366,14 @@ pub(crate) async fn serve_h2(
             if let Some(post_hooks) = &plan.post_response_hooks {
                 let mut l7_resp =
                     L7Response::new(response.status, Version::HTTP_2, resp_ws, Body::Empty);
-                velda_plugin::run_post_response_plugins(
+                velda_plugin::run_post_response_plan(
+                    &plan.arena,
                     post_hooks,
                     req_state,
                     &req_head.headers,
                     &mut l7_resp,
-                );
+                )
+                .await;
                 response.status = l7_resp.status;
                 resp_ws = l7_resp.headers;
             }
@@ -554,12 +558,14 @@ pub(crate) async fn serve_h3(
                     resp_ws,
                     velda_core::Body::Empty,
                 );
-                velda_plugin::run_post_response_plugins(
+                velda_plugin::run_post_response_plan(
+                    &plan.arena,
                     post_hooks,
                     req_state,
                     &req_head.headers,
                     &mut l7_resp,
-                );
+                )
+                .await;
                 resp_stream.status = l7_resp.status;
                 resp_ws = l7_resp.headers;
             }

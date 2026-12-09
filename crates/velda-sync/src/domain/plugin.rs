@@ -9,8 +9,15 @@ use crate::SyncError;
 
 pub use velda_plugin::PluginConfig;
 
-const CURRENT_COMPILER_VERSION: u32 = 1;
+const CURRENT_COMPILER_VERSION: u32 = 2;
 const TAG_PLUGINS: [u8; 8] = *b"PLUGINS\0";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompiledPluginsBundle {
+    pub plugins: Vec<PluginConfig>,
+    pub background_indices: Vec<u8>,
+    pub task_plan: velda_plugin::TaskPlan,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginsFile {
@@ -39,6 +46,16 @@ pub fn parse_plugins(payload: &[u8]) -> Result<Vec<PluginConfig>, SyncError> {
 }
 
 pub fn validate_plugins(plugins: &mut [PluginConfig]) -> Result<(), SyncError> {
+    if plugins.len() > velda_plugin::MAX_GATEWAY_PLUGINS {
+        return Err(SyncError::Validation {
+            domain: "plugins".into(),
+            reason: format!(
+                "Gateway declares {} plugins, exceeding hard u8 arena limit ({})",
+                plugins.len(),
+                velda_plugin::MAX_GATEWAY_PLUGINS
+            ),
+        });
+    }
     let mut seen_ids = HashSet::with_capacity(plugins.len());
 
     for plugin in &mut *plugins {
@@ -87,6 +104,11 @@ pub fn validate_plugins(plugins: &mut [PluginConfig]) -> Result<(), SyncError> {
         reason: e.to_string(),
     })?;
 
+    let _ = velda_plugin::plan_tasks_from_configs(plugins).map_err(|e| SyncError::Validation {
+        domain: "plugins".into(),
+        reason: e.to_string(),
+    })?;
+
     Ok(())
 }
 
@@ -104,6 +126,16 @@ pub fn compile_plugins_to_binary(
     revision: u64,
     source_checksum: [u8; 32],
 ) -> Result<Vec<u8>, SyncError> {
+    let (background_indices, task_plan) =
+        velda_plugin::plan_tasks_from_configs(plugins).map_err(|e| SyncError::Validation {
+            domain: "plugins".into(),
+            reason: e.to_string(),
+        })?;
+    let bundle = CompiledPluginsBundle {
+        plugins: plugins.to_vec(),
+        background_indices,
+        task_plan,
+    };
     compile_vlda_artifact(
         "plugins",
         TAG_PLUGINS,
@@ -111,14 +143,21 @@ pub fn compile_plugins_to_binary(
         revision,
         source_checksum,
         0,
-        plugins,
+        &bundle,
     )
+}
+
+pub fn unpack_plugins_bundle_from_binary(
+    bytes: &[u8],
+) -> Result<(DomainHeader, CompiledPluginsBundle), SyncError> {
+    unpack_vlda_artifact("plugins", TAG_PLUGINS, None, bytes)
 }
 
 pub fn unpack_plugins_from_binary(
     bytes: &[u8],
 ) -> Result<(DomainHeader, Vec<PluginConfig>), SyncError> {
-    unpack_vlda_artifact("plugins", TAG_PLUGINS, None, bytes)
+    let (header, bundle) = unpack_plugins_bundle_from_binary(bytes)?;
+    Ok((header, bundle.plugins))
 }
 
 #[cfg(test)]

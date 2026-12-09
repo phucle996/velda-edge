@@ -57,7 +57,8 @@ impl EdgeSupervisor {
             let mut guard = coordinator.lock().await;
             velda_plugin::reconcile_plugin_tasks(
                 &mut guard,
-                &rt.plugins.background_plugins,
+                &rt.plugins.arena,
+                &rt.plugins.task_plan,
                 &rt.plugins.background_fingerprints,
                 &gw.supervisor,
                 &gw.shadow,
@@ -138,6 +139,7 @@ pub fn bootstrap(config: EdgeConfig) -> Result<EdgeSupervisor, EdgeError> {
     velda_core::clock::init_clock();
 
     let runtime_dir = config.runtime_dir();
+    velda_plugin::custom::set_artifacts_dir(config.storage_dir.join("artifacts"));
 
     let runtime_profile = resolve_runtime_profile(&runtime_dir, &hardware);
 

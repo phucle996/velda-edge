@@ -269,7 +269,7 @@ async fn process_grpc_udp_request(
         let mut short_circuit_resp = None;
 
         if let Some(hooks) = &plan.pre_route_hooks {
-            let mut action = velda_plugin::run_pre_route_plugins(hooks, &mut req);
+            let mut action = velda_plugin::run_pre_route_plan(&plan.arena, hooks, &mut req).await;
             while let Action::Delay { duration, and_then } = action {
                 tokio::time::sleep(duration).await;
                 action = *and_then;
@@ -330,7 +330,7 @@ async fn process_grpc_udp_request(
             && let Some(hooks) = &plan.pre_upstream_hooks
         {
             let mut action =
-                velda_plugin::run_pre_upstream_plugins_async(hooks, &mut req, &mut target_mask)
+                velda_plugin::run_pre_upstream_plan(&plan.arena, hooks, &mut req, &mut target_mask)
                     .await;
             target_upstream = velda_plugin::target_primary(target_mask)
                 .unwrap_or(velda_core::UNASSIGNED_UPSTREAM_ID);
@@ -395,12 +395,14 @@ async fn process_grpc_udp_request(
             resp.headers
                 .set_request_id(req.headers.request_id().clone());
             if let Some(post_hooks) = &plan.post_response_hooks {
-                velda_plugin::run_post_response_plugins(
+                velda_plugin::run_post_response_plan(
+                    &plan.arena,
                     post_hooks,
                     &req.state,
                     &req.headers,
                     &mut resp,
-                );
+                )
+                .await;
             }
             let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
             let bytes_rx = req.body.len() as u64;
@@ -641,7 +643,14 @@ async fn process_grpc_udp_request(
     };
 
     if let Some(post_hooks) = &plan.post_response_hooks {
-        velda_plugin::run_post_response_plugins(post_hooks, &req.state, &req.headers, &mut resp);
+        velda_plugin::run_post_response_plan(
+            &plan.arena,
+            post_hooks,
+            &req.state,
+            &req.headers,
+            &mut resp,
+        )
+        .await;
     }
 
     let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);

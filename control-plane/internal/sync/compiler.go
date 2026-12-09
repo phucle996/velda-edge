@@ -124,7 +124,13 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 		}
 	}
 
+	const (
+		maxGatewayPlugins = 256
+		maxPhasePlugins   = 64
+	)
+
 	pluginMap := make(map[string]plugin.Plugin, len(draft.Plugins))
+	backgroundCount := 0
 	cacheZoneKeys := make(map[string]struct {
 		owner string
 		keys  []string
@@ -134,9 +140,34 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 			continue
 		}
 		pluginMap[p.ID] = p
+		if len(pluginMap) > maxGatewayPlugins {
+			return errx.Validation("plugin_limit_exceeded", fmt.Sprintf("gateway declares more than %d enabled plugins (hard u8 arena limit)", maxGatewayPlugins))
+		}
 
 		var cfg map[string]any
 		if len(p.Config) > 0 && json.Unmarshal(p.Config, &cfg) == nil {
+			if p.Phase == "background" {
+				backgroundCount++
+			} else if p.Phase == "custom" {
+				rawW, hasW := cfg["task_weight"]
+				if !hasW || rawW == nil {
+					return errx.Validation("invalid_config", fmt.Sprintf("custom plugin %q requires mandatory 'task_weight' (0..=100)", p.ID))
+				}
+				wf, ok := rawW.(float64)
+				if !ok || wf != float64(int(wf)) || wf < 0 || wf > 100 {
+					return errx.Validation("invalid_config", fmt.Sprintf("custom plugin %q 'task_weight' must be an integer in 0..=100", p.ID))
+				}
+				if runBg, ok := cfg["run_in_background"].(bool); ok && runBg {
+					backgroundCount++
+					eff := plugin.CodeTaskWeight(p.Kind, cfg) + int(wf)
+					if eff <= 0 || eff > 100 {
+						return errx.Validation("invalid_config", fmt.Sprintf("custom plugin %q in background phase requires effective task_weight in 1..=100 (got %d)", p.ID, eff))
+					}
+				}
+			}
+			if backgroundCount > maxPhasePlugins {
+				return errx.Validation("phase_plugin_limit_exceeded", fmt.Sprintf("background phase exceeds max %d plugins", maxPhasePlugins))
+			}
 			if p.Kind == "canary" {
 				target, _ := cfg["canary_upstream"].(string)
 				target = strings.TrimSpace(target)
@@ -251,6 +282,9 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 			return errx.Validation("streaming_policy_violation", fmt.Sprintf("route %q: upstream %q requires server streaming, but listener %q disables it", rt.ID, ups.ID, lsn.ID))
 		}
 
+		if len(rt.Plugins.PreRoute) > maxPhasePlugins || len(rt.Plugins.PreUpstream) > maxPhasePlugins || len(rt.Plugins.PostResponse) > maxPhasePlugins {
+			return errx.Validation("phase_plugin_limit_exceeded", fmt.Sprintf("route %q exceeds max %d plugins per phase", rt.ID, maxPhasePlugins))
+		}
 		allRoutePlugins := make([]string, 0, len(rt.Plugins.PreRoute)+len(rt.Plugins.PreUpstream)+len(rt.Plugins.PostResponse))
 		allRoutePlugins = append(allRoutePlugins, rt.Plugins.PreRoute...)
 		allRoutePlugins = append(allRoutePlugins, rt.Plugins.PreUpstream...)
@@ -398,7 +432,8 @@ func isHTTPOnlyPlugin(kind string) bool {
 		"http_cache_store",
 		"response_header_mutation",
 		"response_compression",
-		"openai_token_quota":
+		"openai_token_quota",
+		"custom_wasm":
 		return true
 	default:
 		return false

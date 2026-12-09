@@ -482,7 +482,14 @@ where
             std::mem::take(&mut resp_head.headers),
             initial_body,
         );
-        velda_plugin::run_post_response_plugins(post_hooks, req_state, &req.headers, &mut l7_resp);
+        velda_plugin::run_post_response_plan(
+            &plan.arena,
+            post_hooks,
+            req_state,
+            &req.headers,
+            &mut l7_resp,
+        )
+        .await;
         resp_head.status = l7_resp.status;
         resp_head.headers = l7_resp.headers;
         if l7_resp.body.is_empty() {
@@ -698,12 +705,14 @@ where
                     std::mem::take(&mut resp.headers),
                     initial_body,
                 );
-                velda_plugin::run_post_response_plugins(
+                velda_plugin::run_post_response_plan(
+                    &plan.arena,
                     post_hooks,
                     req_state,
                     &req_head.headers,
                     &mut l7_resp,
-                );
+                )
+                .await;
                 resp.status = l7_resp.status;
                 resp.headers = l7_resp.headers;
                 if !matches!(l7_resp.body, velda_core::Body::Empty) {
@@ -929,12 +938,14 @@ where
                     .insert(crate::pipeline::X_REQUEST_ID, req_id.clone());
             }
             if let Some(post_hooks) = &plan.post_response_hooks {
-                velda_plugin::run_post_response_plugins(
+                velda_plugin::run_post_response_plan(
+                    &plan.arena,
                     post_hooks,
                     req_state,
                     &l7_req.headers,
                     &mut l7_resp,
-                );
+                )
+                .await;
             }
             meta.inject_response_headers(&mut l7_resp.headers);
             let server_resp = Http1ServerResponse::new(
