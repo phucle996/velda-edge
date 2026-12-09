@@ -195,14 +195,7 @@ pub(crate) async fn handle_http3_udp(
                 "Decoded HTTP/3 request from UDP"
             );
 
-            let is_mutation = matches!(
-                req.method,
-                velda_core::HttpMethod::Post
-                    | velda_core::HttpMethod::Put
-                    | velda_core::HttpMethod::Delete
-                    | velda_core::HttpMethod::Patch
-            );
-            if req_event.is_early_data && is_mutation {
+            if req_event.is_early_data && !req.method.is_safe() {
                 tracing::warn!(
                     listener = %lid,
                     method = %req.method,

@@ -461,8 +461,19 @@ impl Http3Engine {
                             },
                         ) {
                             Ok(decoded) => {
+                                let Some(method) = decoded.method else {
+                                    tracing::warn!(
+                                        "Rejecting HTTP/3 request missing required :method pseudo-header"
+                                    );
+                                    let _ =
+                                        conn.recv_stream(id).stop(quinn_proto::VarInt::from_u32(
+                                            error_code::H3_MESSAGE_ERROR as u32,
+                                        ));
+                                    streams.remove(&(handle, id));
+                                    return;
+                                };
                                 let mut req = L7Request::new(
-                                    decoded.method.unwrap_or(velda_core::HttpMethod::Get),
+                                    method,
                                     decoded.uri.unwrap_or_else(|| http::Uri::from_static("/")),
                                     http::Version::HTTP_3,
                                     decoded.headers,

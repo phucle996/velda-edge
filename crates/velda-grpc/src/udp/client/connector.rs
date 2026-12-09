@@ -23,9 +23,11 @@ impl GrpcUdpClient {
     pub async fn send_request(&self, req: &L7Request) -> Result<L7Response, GrpcOutcome> {
         let mut header_buf = BytesMut::new();
         encode_qpack_request(&req.method, &req.uri, &req.headers, &mut header_buf);
+        let header_len = header_buf.len();
 
         let b = req.body.as_slice();
-        let mut wire_buf = BytesMut::with_capacity(64 + b.len());
+        let mut wire_buf =
+            BytesMut::with_capacity(header_len.saturating_add(b.len()).saturating_add(24));
         encode_udp_frame(&UdpFrame::Headers(header_buf.freeze()), &mut wire_buf);
         if !b.is_empty() {
             encode_varint(0x00, &mut wire_buf);

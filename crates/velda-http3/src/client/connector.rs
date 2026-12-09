@@ -67,10 +67,12 @@ pub struct Http3Client {
 fn encode_h3_request_wire(req: &L7Request) -> BytesMut {
     let mut header_buf = BytesMut::new();
     encode_qpack_request(&req.method, &req.uri, &req.headers, &mut header_buf);
+    let header_len = header_buf.len();
     let header_frame = Http3Frame::Headers(header_buf.freeze());
 
     let b = req.body.as_slice();
-    let mut wire_buf = BytesMut::with_capacity(64 + b.len());
+    let mut wire_buf =
+        BytesMut::with_capacity(header_len.saturating_add(b.len()).saturating_add(24));
     encode_frame(&header_frame, &mut wire_buf);
     if !b.is_empty() {
         encode_varint(frame_id::DATA, &mut wire_buf);
@@ -131,10 +133,12 @@ impl Http3Client {
         let method = method.into();
         let mut header_buf = BytesMut::new();
         encode_qpack_request(&method, uri, headers, &mut header_buf);
+        let header_len = header_buf.len();
         let header_frame = Http3Frame::Headers(header_buf.freeze());
 
         let chunk_len = initial_chunk.map_or(0, <[u8]>::len);
-        let mut wire_buf = BytesMut::with_capacity(64 + chunk_len);
+        let mut wire_buf =
+            BytesMut::with_capacity(header_len.saturating_add(chunk_len).saturating_add(24));
         encode_frame(&header_frame, &mut wire_buf);
         if let Some(chunk) = initial_chunk
             && !chunk.is_empty()
