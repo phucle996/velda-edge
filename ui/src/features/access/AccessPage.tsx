@@ -34,6 +34,7 @@ import {
   Switch,
   TabBar,
   Table,
+  Textarea,
   sortRows,
   type SortState,
 } from '../../components/ui';
@@ -76,6 +77,7 @@ export function AccessPage() {
   const { t } = useTranslation();
   const { user: currentUser, can } = useAuth();
   const UNRANKED_LEVEL = 1_000_000;
+  const ROLE_DESC_MAX = 256;
   const actorLevel = currentUser?.role_level ?? UNRANKED_LEVEL;
   const minChildLevel = actorLevel < 1000 ? actorLevel + 1 : 1000;
   const canManageRank = (targetLevel: number | null | undefined) => (targetLevel ?? UNRANKED_LEVEL) > actorLevel;
@@ -776,15 +778,7 @@ export function AccessPage() {
                     {formatRelativeTime(u.created_at)}
                   </td>
                   <td className="py-2.5 px-3">
-                    {isSelf ? (
-                      <span className="text-[11.5px] text-slate-400 dark:text-[#8E95A5]">
-                        Your account · My Account
-                      </span>
-                    ) : !manageable ? (
-                      <span className="text-[11.5px] text-slate-400 dark:text-[#8E95A5]">
-                        Same rank · read-only
-                      </span>
-                    ) : canUsersUpdate || canRolesAssign || canUsersDelete ? (
+                    {manageable && (canUsersUpdate || canRolesAssign || canUsersDelete) ? (
                       <div className="flex flex-wrap items-center gap-1.5">
                         {(canUsersUpdate || canRolesAssign) && (
                           <Button
@@ -832,9 +826,7 @@ export function AccessPage() {
                           </Button>
                         )}
                       </div>
-                    ) : (
-                      <span className="text-[11.5px] text-slate-400 dark:text-[#8E95A5]">Read-only</span>
-                    )}
+                    ) : null}
                   </td>
                 </tr>
                 );
@@ -872,14 +864,10 @@ export function AccessPage() {
                   )}
                 </td>
                 <td className="py-2.5 px-3 mono">
-                  <Badge tone={levelTone(r.level)}>
-                    {r.level === 0 ? 'L0 · root' : `L${r.level}`}
-                  </Badge>
+                  <Badge tone={levelTone(r.level)}>L{r.level}</Badge>
                 </td>
                 <td className="py-2.5 px-3">
-                  {!manageable ? (
-                    <span className="text-[11.5px] text-slate-400 dark:text-[#8E95A5]">Same / higher rank</span>
-                  ) : (canRolesUpdate || canRolesDelete) && r.assignable ? (
+                  {manageable && (canRolesUpdate || canRolesDelete) && r.assignable ? (
                     <div className="flex items-center gap-1.5">
                       {canRolesUpdate && (
                         <Button size="sm" onClick={() => void openEditRole(r)}>
@@ -892,11 +880,7 @@ export function AccessPage() {
                         </Button>
                       )}
                     </div>
-                  ) : canRolesUpdate || canRolesDelete ? (
-                    <span className="text-[11.5px] text-slate-400 dark:text-[#8E95A5]">Outside your permissions</span>
-                  ) : (
-                    <span className="text-[11.5px] text-slate-400 dark:text-[#8E95A5]">Read-only</span>
-                  )}
+                  ) : null}
                 </td>
               </tr>
               );
@@ -970,8 +954,6 @@ export function AccessPage() {
                       <Button size="sm" variant="danger" onClick={() => setRevokeTarget(tok)}>
                         <Trash2 className="w-3.5 h-3.5" /> Revoke
                       </Button>
-                    ) : canTokensDelete ? (
-                      <span className="text-[11.5px] text-slate-400 dark:text-[#8E95A5]">Same / higher rank</span>
                     ) : null}
                   </td>
                 </tr>
@@ -1191,7 +1173,7 @@ export function AccessPage() {
           </>
         }
       >
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="Role Name" required>
             <Input
               value={rName}
@@ -1209,10 +1191,17 @@ export function AccessPage() {
               onChange={(e) => setRLevel(e.target.value)}
             />
           </Field>
-          <Field label="Description">
-            <Input value={rDesc} onChange={(e) => setRDesc(e.target.value)} placeholder="Read-only release auditor" />
-          </Field>
         </div>
+        <Field label="Description" hint={`${rDesc.length}/${ROLE_DESC_MAX}`}>
+          <Textarea
+            value={rDesc}
+            onChange={(e) => setRDesc(e.target.value.slice(0, ROLE_DESC_MAX))}
+            maxLength={ROLE_DESC_MAX}
+            rows={2}
+            className="min-h-[68px] max-h-[160px] resize-y"
+            placeholder="Read-only release auditor"
+          />
+        </Field>
 
         <div className="space-y-3 pt-1">
           <div className="flex items-center justify-between">
@@ -1282,10 +1271,10 @@ export function AccessPage() {
           </>
         }
       >
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <Field label="Token Name" required>
-            <Input value={tName} onChange={(e) => setTName(e.target.value)} placeholder="velda-gw-prod-1" />
-          </Field>
+        <Field label="Token Name" required>
+          <Input value={tName} onChange={(e) => setTName(e.target.value)} placeholder="velda-gw-prod-1" />
+        </Field>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="Hierarchy Level" hint={`min ${minChildLevel} (smaller = higher)`} required>
             <Input
               type="number"

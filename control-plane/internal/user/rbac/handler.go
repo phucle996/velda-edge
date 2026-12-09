@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
@@ -334,6 +335,11 @@ func (h *Handler) CreateRole(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
+	req.Description = strings.TrimSpace(req.Description)
+	if utf8.RuneCountInString(req.Description) > 256 {
+		errx.Write(c, errx.Validation("description_too_long", "description must be at most 256 characters"))
+		return
+	}
 	actor := user.ActorFromContext(c)
 	actorLevel := actor.EffectiveLevel()
 	level := actorLevel + 1
@@ -352,7 +358,7 @@ func (h *Handler) CreateRole(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	ro, err := h.svc.repo.CreateRole(c.Request.Context(), "role_"+req.Name, req.Name, strings.TrimSpace(req.Description), level, req.Permissions)
+	ro, err := h.svc.repo.CreateRole(c.Request.Context(), "role_"+req.Name, req.Name, req.Description, level, req.Permissions)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -376,6 +382,11 @@ func (h *Handler) UpdateRole(c *gin.Context) {
 	req.Name = strings.TrimSpace(req.Name)
 	if err := errx.ValidateSlugID(req.Name); err != nil {
 		errx.Write(c, err)
+		return
+	}
+	req.Description = strings.TrimSpace(req.Description)
+	if utf8.RuneCountInString(req.Description) > 256 {
+		errx.Write(c, errx.Validation("description_too_long", "description must be at most 256 characters"))
 		return
 	}
 	actor := user.ActorFromContext(c)
@@ -408,7 +419,7 @@ func (h *Handler) UpdateRole(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	ro, err := h.svc.repo.UpdateRole(c.Request.Context(), existing.ID, req.Name, strings.TrimSpace(req.Description), nextLevel, req.Permissions)
+	ro, err := h.svc.repo.UpdateRole(c.Request.Context(), existing.ID, req.Name, req.Description, nextLevel, req.Permissions)
 	if err != nil {
 		errx.Write(c, err)
 		return
