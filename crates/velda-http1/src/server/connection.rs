@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use bytes::{Bytes, BytesMut};
 use http::StatusCode;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -87,28 +89,23 @@ pub fn recycle_io_buf(buf: &mut BytesMut, shrink_threshold: usize) {
     }
 }
 
-#[repr(align(64))]
 pub struct Http1ServerConnection<IO> {
     pub stream: IO,
     pub read_buf: BytesMut,
     pub write_buf: BytesMut,
     pub upstream_read_buf: BytesMut,
     pub upstream_write_buf: BytesMut,
-    pub close_requested: bool,
     pub current_request_id: Option<http::header::HeaderValue>,
-    pub alt_svc: Option<http::header::HeaderValue>,
-    pub last_status: u16,
+    pub last_upstream_ip: u128,
     pub last_bytes_rx: u64,
     pub last_bytes_tx: u64,
-    pub last_upstream_ip: u128,
-    pub last_upstream_port_be: u16,
+    pub timer_deadline_sec: u64,
+    pub timer_sleep: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
     pub body_tee: Option<mpsc::Sender<Http1BodyTeeEvent>>,
-    pub prebuffered_body: Option<Body>,
-    config: Http1Config,
-    idle_sleep: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
-    idle_deadline_sec: u64,
-    pub req_sleep: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
-    pub req_deadline_sec: u64,
+    config: Arc<Http1Config>,
+    pub last_status: u16,
+    pub last_upstream_port_be: u16,
+    pub close_requested: bool,
 }
 
 impl<IO> Drop for Http1ServerConnection<IO> {
@@ -134,28 +131,26 @@ impl<IO> Http1ServerConnection<IO>
 where
     IO: AsyncRead + AsyncWrite + Unpin,
 {
-    pub fn new(stream: IO, config: Http1Config) -> Self {
+    pub fn new(stream: IO, config: impl Into<Arc<Http1Config>>) -> Self {
+        let config = config.into();
+        let initial_cap = config.initial_buffer_capacity;
         Self {
             stream,
-            read_buf: acquire_io_buf(config.initial_buffer_capacity),
+            read_buf: acquire_io_buf(initial_cap),
             write_buf: BytesMut::new(),
             upstream_read_buf: BytesMut::new(),
             upstream_write_buf: BytesMut::new(),
-            close_requested: false,
             current_request_id: None,
-            alt_svc: None,
-            last_status: 0,
+            last_upstream_ip: 0,
             last_bytes_rx: 0,
             last_bytes_tx: 0,
-            last_upstream_ip: 0,
-            last_upstream_port_be: 0,
+            timer_deadline_sec: 0,
+            timer_sleep: None,
             body_tee: None,
-            prebuffered_body: None,
             config,
-            idle_sleep: None,
-            idle_deadline_sec: 0,
-            req_sleep: None,
-            req_deadline_sec: 0,
+            last_status: 0,
+            last_upstream_port_be: 0,
+            close_requested: false,
         }
     }
 
@@ -173,7 +168,7 @@ where
     }
 
     #[inline]
-    pub const fn config(&self) -> &Http1Config {
+    pub fn config(&self) -> &Http1Config {
         &self.config
     }
 
@@ -238,8 +233,8 @@ where
                 &mut self.stream,
                 &mut self.read_buf,
                 timeout_duration,
-                &mut self.idle_sleep,
-                &mut self.idle_deadline_sec,
+                &mut self.timer_sleep,
+                &mut self.timer_deadline_sec,
             )
             .await
             {
@@ -297,8 +292,8 @@ where
                 &mut self.stream,
                 &mut self.read_buf,
                 idle_timeout,
-                &mut self.idle_sleep,
-                &mut self.idle_deadline_sec,
+                &mut self.timer_sleep,
+                &mut self.timer_deadline_sec,
             )
             .await?;
             if bytes_read == 0 {
@@ -317,10 +312,6 @@ where
             velda_core::memory::OwnerId,
         )>,
     ) -> Result<Body, Http1Outcome> {
-        if let Some(body) = self.prebuffered_body.take() {
-            tee_end(&mut self.body_tee);
-            return Ok(body);
-        }
         if framing == Http1BodyFraming::Empty {
             tee_end(&mut self.body_tee);
             return Ok(Body::Empty);
@@ -431,8 +422,8 @@ where
                 &mut self.stream,
                 &mut self.read_buf,
                 timeout_duration,
-                &mut self.idle_sleep,
-                &mut self.idle_deadline_sec,
+                &mut self.timer_sleep,
+                &mut self.timer_deadline_sec,
             )
             .await
             {
@@ -531,7 +522,11 @@ where
         Ok(())
     }
 
-    pub async fn send_early_error(&mut self, status: StatusCode) -> Result<(), Http1Outcome> {
+    pub async fn send_early_error(
+        &mut self,
+        status: StatusCode,
+        alt_svc: Option<&http::header::HeaderValue>,
+    ) -> Result<(), Http1Outcome> {
         self.last_status = status.as_u16();
         ensure_io_buf(&mut self.write_buf, self.config.initial_buffer_capacity);
         let res = super::early_response::send_early_error(
@@ -539,7 +534,7 @@ where
             &mut self.write_buf,
             status,
             self.current_request_id.as_ref(),
-            self.alt_svc.as_ref(),
+            alt_svc,
             self.close_requested,
         )
         .await;

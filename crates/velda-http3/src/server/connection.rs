@@ -37,7 +37,7 @@ pub struct Http3RequestEvent {
 struct StreamSlot {
     wire_buf: BytesMut,
     body_buf: Option<BytesMut>,
-    request: Option<L7Request>,
+    request: Option<Box<L7Request>>,
 }
 
 struct PendingStreamWrite {
@@ -471,7 +471,7 @@ impl Http3Engine {
                                 req.ingress_time_nanos = ingress_nanos;
                                 req.state.ingress_time_nanos = ingress_nanos;
                                 req.state.set_wire_traits(decoded.pseudo_order as u64);
-                                slot.request = Some(req);
+                                slot.request = Some(Box::new(req));
                             }
                             Err(e) => {
                                 tracing::warn!(error = %e, "Failed to decode QPACK headers");
@@ -532,7 +532,7 @@ impl Http3Engine {
                     ready_requests.push(Http3RequestEvent {
                         handle,
                         stream_id: id,
-                        request: req,
+                        request: *req,
                         is_early_data,
                     });
                 } else {

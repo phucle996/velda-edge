@@ -27,7 +27,7 @@ use crate::upstream::HttpUpstream;
 pub(crate) async fn handle_http2_stream(
     connection: Connection,
     listener_id: Arc<str>,
-    config: Http2Config,
+    config: Arc<Http2Config>,
     tls_enabled: bool,
     alt_svc: Option<http::HeaderValue>,
     sampling: TelemetrySampling,
@@ -116,7 +116,7 @@ pub(crate) async fn handle_http2_stream(
 pub(crate) async fn run_http2_loop<IO>(
     stream: IO,
     meta: DownstreamMeta,
-    config: Http2Config,
+    config: Arc<Http2Config>,
     sampling: TelemetrySampling,
     runtime: SharedRuntime,
 ) where
@@ -139,7 +139,9 @@ pub(crate) async fn run_http2_loop<IO>(
         is_tls: meta.is_tls,
     };
 
-    match Http2ServerConnection::handshake_with_forwarding(stream, config, forwarding).await {
+    match Http2ServerConnection::handshake_with_forwarding(stream, Arc::clone(&config), forwarding)
+        .await
+    {
         Ok(mut conn) => loop {
             let accept_result = if let Some(res) = conn.try_accept_streaming_request() {
                 Ok(res)
@@ -192,7 +194,6 @@ pub(crate) async fn run_http2_loop<IO>(
                     {
                         responder.request_id = Some(hdr);
                     }
-                    responder.alt_svc = meta.alt_svc_header.clone();
                     let emit_telemetry = sampling.should_sample();
 
                     let raw_uri_before_norm = if req_head
@@ -214,8 +215,11 @@ pub(crate) async fn run_http2_loop<IO>(
                             path = %req_head.uri.path(),
                             "Rejecting HTTP/2 request with unsafe URI path"
                         );
-                        let _ = responder
-                            .send_early_error(StatusCode::BAD_REQUEST, !receiver.is_end_stream());
+                        let _ = responder.send_early_error(
+                            StatusCode::BAD_REQUEST,
+                            meta.alt_svc_header.as_ref(),
+                            !receiver.is_end_stream(),
+                        );
                         let duration_ns =
                             velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
                         global_metrics().record_early_completion(
@@ -315,8 +319,11 @@ pub(crate) async fn run_http2_loop<IO>(
                             break;
                         }
 
-                        let _ = responder
-                            .send_early_error(StatusCode::NOT_FOUND, !receiver.is_end_stream());
+                        let _ = responder.send_early_error(
+                            StatusCode::NOT_FOUND,
+                            meta.alt_svc_header.as_ref(),
+                            !receiver.is_end_stream(),
+                        );
                         let duration_ns =
                             velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
                         global_metrics().record_early_completion(
@@ -378,6 +385,7 @@ pub(crate) async fn run_http2_loop<IO>(
                         );
                         let _ = responder.send_early_error(
                             StatusCode::SERVICE_UNAVAILABLE,
+                            meta.alt_svc_header.as_ref(),
                             !receiver.is_end_stream(),
                         );
                         let duration_ns =
@@ -435,6 +443,7 @@ pub(crate) async fn run_http2_loop<IO>(
                         );
                         let _ = responder.send_early_error(
                             StatusCode::TOO_MANY_REQUESTS,
+                            meta.alt_svc_header.as_ref(),
                             !receiver.is_end_stream(),
                         );
                         let duration_ns =
@@ -488,7 +497,7 @@ pub(crate) async fn run_http2_loop<IO>(
 
                     let ctx = Http2StreamContext {
                         meta: Arc::clone(&meta),
-                        config,
+                        config: Arc::clone(&config),
                         default_upstream: upstream_target,
                         default_upstream_id: target_upstream_id,
                         http_upstreams: Arc::clone(&rt.upstreams.http),
@@ -541,7 +550,7 @@ pub(crate) async fn run_http2_loop<IO>(
 
 struct Http2StreamContext {
     meta: Arc<DownstreamMeta>,
-    config: Http2Config,
+    config: Arc<Http2Config>,
     default_upstream: Arc<HttpUpstream>,
     default_upstream_id: u16,
     http_upstreams: Arc<crate::upstream::SubUpstreamTable<HttpUpstream>>,
@@ -912,8 +921,11 @@ async fn serve_http2_stream(
             "No HTTP upstream configured"
         );
         let mut responder = responder;
-        let _ =
-            responder.send_early_error(StatusCode::SERVICE_UNAVAILABLE, !receiver.is_end_stream());
+        let _ = responder.send_early_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            meta.alt_svc_header.as_ref(),
+            !receiver.is_end_stream(),
+        );
         let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_time_nanos);
         global_metrics().record_early_completion(
             PipeKind::BufferedH2H1,
@@ -982,7 +994,7 @@ async fn serve_http2_stream(
                 global_metrics().record_stream_start(PIPE);
                 (
                     pipe::buffered::serve_h2(
-                        req_head, receiver, responder, meta, config, upstream, &req_state, &plan,
+                        req_head, receiver, responder, meta, *config, upstream, &req_state, &plan,
                     )
                     .await,
                     PIPE,
@@ -993,7 +1005,7 @@ async fn serve_http2_stream(
                 global_metrics().record_stream_start(PIPE);
                 (
                     pipe::server_stream::serve_h2(
-                        req_head, receiver, responder, meta, config, upstream, &req_state, &plan,
+                        req_head, receiver, responder, meta, *config, upstream, &req_state, &plan,
                     )
                     .await,
                     PIPE,
@@ -1004,7 +1016,7 @@ async fn serve_http2_stream(
                 global_metrics().record_stream_start(PIPE);
                 (
                     pipe::client_stream::serve_h2(
-                        req_head, receiver, responder, meta, config, upstream, &req_state, &plan,
+                        req_head, receiver, responder, meta, *config, upstream, &req_state, &plan,
                     )
                     .await,
                     PIPE,
@@ -1015,7 +1027,7 @@ async fn serve_http2_stream(
                 global_metrics().record_stream_start(PIPE);
                 (
                     pipe::duplex::serve_h2(
-                        req_head, receiver, responder, meta, config, upstream, &req_state, &plan,
+                        req_head, receiver, responder, meta, *config, upstream, &req_state, &plan,
                     )
                     .await,
                     PIPE,

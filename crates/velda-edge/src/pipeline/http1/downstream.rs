@@ -69,7 +69,9 @@ where
         };
 
         conn.close_requested = true;
-        let _ = conn.send_early_error(status).await;
+        let _ = conn
+            .send_early_error(status, meta.alt_svc_header.as_ref())
+            .await;
         let duration_ns = tel.override_duration_ns.unwrap_or_else(|| {
             velda_core::clock::now_unix_nanos().saturating_sub(tel.ingress_nanos)
         });
@@ -451,12 +453,15 @@ where
 #[inline(never)]
 fn send_bad_gateway_cold<'a, IO>(
     conn: &'a mut Http1ServerConnection<IO>,
+    alt_svc: Option<&'a http::HeaderValue>,
 ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>
 where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     Box::pin(async move {
-        let _ = conn.send_early_error(StatusCode::BAD_GATEWAY).await;
+        let _ = conn
+            .send_early_error(StatusCode::BAD_GATEWAY, alt_svc)
+            .await;
     })
 }
 
@@ -475,7 +480,7 @@ where
 
 #[derive(Clone)]
 pub struct Http1IngressConfig {
-    pub config: Http1Config,
+    pub config: Arc<Http1Config>,
     pub tls_enabled: bool,
     pub streaming: velda_core::StreamingMode,
     pub alt_svc: Option<http::HeaderValue>,
@@ -579,14 +584,13 @@ pub(crate) async fn run_http1_loop<IO>(
     stream: IO,
     meta: DownstreamMeta,
     streaming: velda_core::StreamingMode,
-    config: Http1Config,
+    config: Arc<Http1Config>,
     sampling: TelemetrySampling,
     runtime: SharedRuntime,
 ) where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let mut conn = Http1ServerConnection::new(stream, config);
-    conn.alt_svc = meta.alt_svc_header.clone();
+    let mut conn = Http1ServerConnection::new(stream, Arc::clone(&config));
     let mut requests_served: u32 = 0;
 
     loop {
@@ -1029,8 +1033,16 @@ pub(crate) async fn run_http1_loop<IO>(
                 }
 
                 if !l7_req.body.is_empty() {
-                    framing = Http1BodyFraming::ContentLength(l7_req.body.len());
-                    conn.prebuffered_body = Some(l7_req.body);
+                    let slice = l7_req.body.as_slice();
+                    framing = Http1BodyFraming::ContentLength(slice.len());
+                    if conn.read_buf.is_empty() {
+                        conn.read_buf.extend_from_slice(slice);
+                    } else {
+                        let rest = conn.read_buf.split();
+                        conn.read_buf.reserve(slice.len() + rest.len());
+                        conn.read_buf.extend_from_slice(slice);
+                        conn.read_buf.extend_from_slice(&rest);
+                    }
                 }
                 req_state = l7_req.state;
                 req_head.headers = l7_req.headers;
@@ -1170,7 +1182,7 @@ pub(crate) async fn run_http1_loop<IO>(
             );
             conn.close_requested = true;
             if conn.last_status == 0 {
-                send_bad_gateway_cold(&mut conn).await;
+                send_bad_gateway_cold(&mut conn, meta.alt_svc_header.as_ref()).await;
             }
         }
 

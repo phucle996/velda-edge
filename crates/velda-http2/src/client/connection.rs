@@ -190,7 +190,7 @@ pub struct Http2ClientRecvStream {
     stream_id: u32,
     body_rx: mpsc::UnboundedReceiver<Result<BodyEvent, Http2Outcome>>,
     cmd_tx: mpsc::UnboundedSender<ClientCmd>,
-    trailers: Option<HeaderWorkspace>,
+    trailers: Option<Box<HeaderWorkspace>>,
     eof: bool,
     max_body_size: usize,
     bytes_received: usize,
@@ -219,7 +219,7 @@ impl Http2ClientRecvStream {
                     }
                 }
                 Some(Ok(BodyEvent::Trailers(tr))) => {
-                    self.trailers = Some(tr);
+                    self.trailers = Some(Box::new(tr));
                     self.eof = true;
                     return Ok(None);
                 }
@@ -258,7 +258,7 @@ impl Http2ClientRecvStream {
                     }
                 }
                 Ok(Ok(BodyEvent::Trailers(tr))) => {
-                    self.trailers = Some(tr);
+                    self.trailers = Some(Box::new(tr));
                     self.eof = true;
                     return Ok(Some(None));
                 }
@@ -286,12 +286,12 @@ impl Http2ClientRecvStream {
 
     #[inline]
     pub fn take_trailers(&mut self) -> Option<HeaderWorkspace> {
-        self.trailers.take()
+        self.trailers.take().map(|b| *b)
     }
 
     pub async fn trailers(&mut self) -> Result<Option<HeaderWorkspace>, Http2Outcome> {
         if let Some(tr) = self.trailers.take() {
-            return Ok(Some(tr));
+            return Ok(Some(*tr));
         }
         if self.eof {
             return Ok(None);

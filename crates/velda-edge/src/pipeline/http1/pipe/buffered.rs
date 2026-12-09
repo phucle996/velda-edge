@@ -282,8 +282,8 @@ where
     let mut fresh_endpoint = None;
     let upstream_write_buf = &mut conn.upstream_write_buf;
     let upstream_read_buf = &mut conn.upstream_read_buf;
-    let req_sleep = &mut conn.req_sleep;
-    let req_deadline_sec = &mut conn.req_deadline_sec;
+    let req_sleep = &mut conn.timer_sleep;
+    let req_deadline_sec = &mut conn.timer_deadline_sec;
     let upstream_exchange = async {
         upstream_read_buf.clear();
         let first_res = {

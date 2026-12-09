@@ -178,15 +178,15 @@ pub struct Http2StreamReceiver {
     pub(crate) max_body_size: usize,
     pub bytes_received: usize,
     pub(crate) eof: bool,
-    pub(crate) trailers: Option<HeaderWorkspace>,
+    pub(crate) trailers: Option<Box<HeaderWorkspace>>,
     pub(crate) tee_tx: Option<mpsc::Sender<StreamTeeEvent>>,
-    pub(crate) prebuffered_body: Option<Body>,
+    pub(crate) prebuffered_body: Option<Box<Body>>,
 }
 
 impl Http2StreamReceiver {
     #[inline]
     pub fn set_prebuffered_body(&mut self, body: Body) {
-        self.prebuffered_body = Some(body);
+        self.prebuffered_body = Some(Box::new(body));
     }
 
     #[inline]
@@ -266,7 +266,7 @@ impl Http2StreamReceiver {
                 }
                 Some(Ok(ServerBodyEvent::Trailers(tr))) => {
                     self.push_tee_trailers(&tr);
-                    self.trailers = Some(tr);
+                    self.trailers = Some(Box::new(tr));
                     self.eof = true;
                     return Ok(None);
                 }
@@ -323,7 +323,7 @@ impl Http2StreamReceiver {
                 }
                 Ok(Ok(ServerBodyEvent::Trailers(tr))) => {
                     self.push_tee_trailers(&tr);
-                    self.trailers = Some(tr);
+                    self.trailers = Some(Box::new(tr));
                     self.eof = true;
                     break;
                 }
@@ -354,7 +354,7 @@ impl Http2StreamReceiver {
 
     #[inline]
     pub fn take_trailers(&mut self) -> Option<HeaderWorkspace> {
-        self.trailers.take()
+        self.trailers.take().map(|b| *b)
     }
 
     pub async fn consume_all(&mut self) -> Result<Body, Http2Outcome> {
@@ -369,7 +369,7 @@ impl Http2StreamReceiver {
         )>,
     ) -> Result<Body, Http2Outcome> {
         if let Some(body) = self.prebuffered_body.take() {
-            return Ok(body);
+            return Ok(*body);
         }
         let Some(first_chunk) = self.recv_chunk().await? else {
             return Ok(Body::Empty);
