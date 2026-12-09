@@ -22,7 +22,83 @@ const (
 	RootLevel     = 0
 	MaxRoleLevel  = 1000
 	UnrankedLevel = 1_000_000
+
+	TableRoles          = "iam_roles"
+	TableUsers          = "iam_users"
+	TableUsersAvatar    = "iam_users_avatar"
+	TableAPITokens      = "iam_api_tokens"
+	TableOIDCProviders  = "iam_oidc_providers"
+	TableSessions       = "iam_sessions"
+	TableUserIdentities = "iam_user_identities"
+
+	IdxDomainRole     = "role"
+	IdxDomainUser     = "user"
+	IdxDomainAPIKey   = "apikey"
+	IdxDomainOIDCSlug = "oidc_slug"
+	IdxDomainOIDCSub  = "oidc_sub"
 )
+
+type RoleRecord struct {
+	Name        string   `json:"n"`
+	Description string   `json:"d,omitempty"`
+	Level       int      `json:"l"`
+	IsSystem    bool     `json:"s,omitempty"`
+	Permissions []string `json:"p,omitempty"`
+}
+
+type UserRecord struct {
+	Username           string   `json:"u"`
+	PasswordHash       string   `json:"ph"`
+	RoleID             string   `json:"rid,omitempty"`
+	Enabled            bool     `json:"en"`
+	MustChangePassword bool     `json:"mc,omitempty"`
+	FirstName          string   `json:"fn,omitempty"`
+	LastName           string   `json:"ln,omitempty"`
+	Email              string   `json:"em,omitempty"`
+	Phone              string   `json:"mo,omitempty"`
+	Department         string   `json:"dp,omitempty"`
+	Bio                string   `json:"bi,omitempty"`
+	AvatarMime         string   `json:"am,omitempty"`
+	AvatarETag         string   `json:"ae,omitempty"`
+	TOTPSecret         string   `json:"ts,omitempty"`
+	TOTPEnabled        bool     `json:"te,omitempty"`
+	TOTPRecoveryHashes []string `json:"tr,omitempty"`
+}
+
+type APITokenRecord struct {
+	Name        string     `json:"n"`
+	APIKey      string     `json:"k"`
+	SecretHash  string     `json:"sh"`
+	Level       int        `json:"l"`
+	Permissions []string   `json:"p,omitempty"`
+	CreatedBy   string     `json:"cb,omitempty"`
+	ExpiresAt   *time.Time `json:"ex,omitempty"`
+}
+
+type OIDCProviderRecord struct {
+	Slug         string `json:"s"`
+	Name         string `json:"n"`
+	ProviderType string `json:"pt"`
+	IssuerURL    string `json:"iu,omitempty"`
+	AuthURL      string `json:"au,omitempty"`
+	TokenURL     string `json:"tu,omitempty"`
+	UserInfoURL  string `json:"uu,omitempty"`
+	ClientID     string `json:"ci"`
+	ClientSecret string `json:"cs,omitempty"`
+	Scopes       string `json:"sc,omitempty"`
+	Enabled      bool   `json:"en"`
+}
+
+type SessionRecord struct {
+	RemoteIP  string `json:"ip,omitempty"`
+	UserAgent string `json:"ua,omitempty"`
+}
+
+type UserIdentityRecord struct {
+	Subject       string `json:"sub"`
+	ExternalEmail string `json:"em,omitempty"`
+	ExternalName  string `json:"nm,omitempty"`
+}
 
 type Invalidator interface {
 	Invalidate(ctx context.Context, event string)
@@ -148,24 +224,6 @@ func (u User) EffectiveLevel() int {
 	return *u.RoleLevel
 }
 
-type ProfileUpdate struct {
-	FirstName  string `json:"first_name"`
-	LastName   string `json:"last_name"`
-	Email      string `json:"email"`
-	Phone      string `json:"phone"`
-	Department string `json:"department"`
-	Bio        string `json:"bio"`
-}
-
-type SessionInfo struct {
-	ID        string    `json:"id"`
-	RemoteIP  string    `json:"remote_ip"`
-	UserAgent string    `json:"user_agent"`
-	Current   bool      `json:"current"`
-	CreatedAt time.Time `json:"created_at"`
-	ExpiresAt time.Time `json:"expires_at"`
-}
-
 type OIDCProvider struct {
 	ID              string    `json:"id"`
 	Slug            string    `json:"slug"`
@@ -190,29 +248,6 @@ type PublicOIDCProvider struct {
 	ProviderType string `json:"provider_type"`
 }
 
-type UserIdentity struct {
-	ID            string     `json:"id"`
-	UserID        string     `json:"user_id"`
-	ProviderID    string     `json:"provider_id"`
-	ProviderSlug  string     `json:"provider_slug"`
-	ProviderName  string     `json:"provider_name"`
-	ProviderType  string     `json:"provider_type"`
-	Subject       string     `json:"subject"`
-	ExternalEmail string     `json:"external_email"`
-	ExternalName  string     `json:"external_name"`
-	LinkedAt      time.Time  `json:"linked_at"`
-	LastLoginAt   *time.Time `json:"last_login_at,omitempty"`
-}
-
-type AuthFlow struct {
-	TokenHash    string
-	Kind         string
-	UserID       string
-	ProviderID   string
-	CodeVerifier string
-	ExpiresAt    time.Time
-}
-
 type Role struct {
 	ID          string    `json:"id"`
 	Name        string    `json:"name"`
@@ -223,19 +258,6 @@ type Role struct {
 	Permissions []string  `json:"permissions,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
-}
-
-type APIToken struct {
-	ID          string     `json:"id"`
-	Name        string     `json:"name"`
-	APIKey      string     `json:"api_key"`
-	Level       int        `json:"-"`
-	Manageable  bool       `json:"manageable,omitempty"`
-	Permissions []string   `json:"-"`
-	CreatedBy   string     `json:"created_by"`
-	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
-	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
 }
 
 var AllPermissions = []string{

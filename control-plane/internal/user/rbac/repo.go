@@ -50,8 +50,17 @@ func (r *Repository) CreateUser(ctx context.Context, id, username, passHash stri
 		}
 		return nil, errx.Internal("insert user", err)
 	}
-	u := user.BuildUserFromRecord(id, rec, createdAt, updatedAt, ro)
-	u.Permissions = nil
+	u := user.User{
+		ID: id, Username: rec.Username, Roles: []string{},
+		Enabled: rec.Enabled, MustChangePassword: rec.MustChangePassword,
+		CreatedAt: createdAt, UpdatedAt: updatedAt,
+	}
+	if ro != nil {
+		lvl := ro.Level
+		u.Role = ro.Name
+		u.RoleLevel = &lvl
+		u.Roles = []string{ro.Name}
+	}
 	return &u, nil
 }
 
@@ -94,15 +103,32 @@ func (r *Repository) GetUser(ctx context.Context, id string) (*user.User, error)
 			if err != nil {
 				return nil, errx.Internal("decrypt role", err)
 			}
-			ro := user.RoleFromRecord(rowID, rec, cAt, uAt)
-			roles[rowID] = &ro
+			perms := rec.Permissions
+			if perms == nil {
+				perms = []string{}
+			}
+			roles[rowID] = &user.Role{
+				ID: rowID, Name: rec.Name, Description: rec.Description, Level: rec.Level,
+				IsSystem: rec.IsSystem, Permissions: perms, CreatedAt: cAt, UpdatedAt: uAt,
+			}
 		}
 	}
 	if !foundUser {
 		return nil, errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", id))
 	}
-	u := user.BuildUserFromRecord(uID, uRec, uCreated, uUpdated, roles[uRec.RoleID])
-	u.Permissions = nil
+	u := user.User{
+		ID: uID, Username: uRec.Username, FirstName: uRec.FirstName, LastName: uRec.LastName,
+		Email: uRec.Email, Phone: uRec.Phone, Department: uRec.Department, Bio: uRec.Bio,
+		HasAvatar: uRec.AvatarETag != "", AvatarETag: uRec.AvatarETag, TOTPEnabled: uRec.TOTPEnabled,
+		Roles: []string{}, Enabled: uRec.Enabled, MustChangePassword: uRec.MustChangePassword,
+		CreatedAt: uCreated, UpdatedAt: uUpdated,
+	}
+	if ro := roles[uRec.RoleID]; ro != nil {
+		lvl := ro.Level
+		u.Role = ro.Name
+		u.RoleLevel = &lvl
+		u.Roles = []string{ro.Name}
+	}
 	return &u, nil
 }
 
@@ -143,15 +169,32 @@ func (r *Repository) ListUsers(ctx context.Context) ([]user.User, error) {
 			if err != nil {
 				return nil, errx.Internal("decrypt role", err)
 			}
-			ro := user.RoleFromRecord(id, rec, cAt, uAt)
-			roles[id] = &ro
+			perms := rec.Permissions
+			if perms == nil {
+				perms = []string{}
+			}
+			roles[id] = &user.Role{
+				ID: id, Name: rec.Name, Description: rec.Description, Level: rec.Level,
+				IsSystem: rec.IsSystem, Permissions: perms, CreatedAt: cAt, UpdatedAt: uAt,
+			}
 		}
 	}
 
 	out := make([]user.User, 0, len(rawUsers))
 	for _, ru := range rawUsers {
-		u := user.BuildUserFromRecord(ru.id, ru.rec, ru.createdAt, ru.updatedAt, roles[ru.rec.RoleID])
-		u.Permissions = nil
+		u := user.User{
+			ID: ru.id, Username: ru.rec.Username, FirstName: ru.rec.FirstName, LastName: ru.rec.LastName,
+			Email: ru.rec.Email, Phone: ru.rec.Phone, Department: ru.rec.Department, Bio: ru.rec.Bio,
+			HasAvatar: ru.rec.AvatarETag != "", AvatarETag: ru.rec.AvatarETag, TOTPEnabled: ru.rec.TOTPEnabled,
+			Roles: []string{}, Enabled: ru.rec.Enabled, MustChangePassword: ru.rec.MustChangePassword,
+			CreatedAt: ru.createdAt, UpdatedAt: ru.updatedAt,
+		}
+		if ro := roles[ru.rec.RoleID]; ro != nil {
+			lvl := ro.Level
+			u.Role = ro.Name
+			u.RoleLevel = &lvl
+			u.Roles = []string{ro.Name}
+		}
 		out = append(out, u)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -209,8 +252,14 @@ func (r *Repository) UpdateUser(ctx context.Context, id string, roleSet bool, ne
 				_ = rows.Close()
 				return nil, errx.Internal("decrypt role for update", err)
 			}
-			ro := user.RoleFromRecord(rowID, rRec, cAt, uAt)
-			roles[rowID] = &ro
+			perms := rRec.Permissions
+			if perms == nil {
+				perms = []string{}
+			}
+			roles[rowID] = &user.Role{
+				ID: rowID, Name: rRec.Name, Description: rRec.Description, Level: rRec.Level,
+				IsSystem: rRec.IsSystem, Permissions: perms, CreatedAt: cAt, UpdatedAt: uAt,
+			}
 		}
 	}
 	_ = rows.Close()
@@ -253,8 +302,19 @@ func (r *Repository) UpdateUser(ctx context.Context, id string, roleSet bool, ne
 	if err := tx.Commit(); err != nil {
 		return nil, errx.Internal("commit update user", err)
 	}
-	u := user.BuildUserFromRecord(id, rec, createdAt, updatedAt, roles[rec.RoleID])
-	u.Permissions = nil
+	u := user.User{
+		ID: id, Username: rec.Username, FirstName: rec.FirstName, LastName: rec.LastName,
+		Email: rec.Email, Phone: rec.Phone, Department: rec.Department, Bio: rec.Bio,
+		HasAvatar: rec.AvatarETag != "", AvatarETag: rec.AvatarETag, TOTPEnabled: rec.TOTPEnabled,
+		Roles: []string{}, Enabled: rec.Enabled, MustChangePassword: rec.MustChangePassword,
+		CreatedAt: createdAt, UpdatedAt: updatedAt,
+	}
+	if ro := roles[rec.RoleID]; ro != nil {
+		lvl := ro.Level
+		u.Role = ro.Name
+		u.RoleLevel = &lvl
+		u.Roles = []string{ro.Name}
+	}
 	return &u, nil
 }
 
@@ -324,8 +384,14 @@ func (r *Repository) GetRole(ctx context.Context, id string) (*user.Role, error)
 	if err != nil {
 		return nil, errx.Internal("decrypt role", err)
 	}
-	ro := user.RoleFromRecord(id, rec, createdAt, updatedAt)
-	return &ro, nil
+	perms := rec.Permissions
+	if perms == nil {
+		perms = []string{}
+	}
+	return &user.Role{
+		ID: id, Name: rec.Name, Description: rec.Description, Level: rec.Level,
+		IsSystem: rec.IsSystem, Permissions: perms, CreatedAt: createdAt, UpdatedAt: updatedAt,
+	}, nil
 }
 
 func (r *Repository) ListRoles(ctx context.Context) ([]user.Role, error) {
@@ -347,7 +413,14 @@ func (r *Repository) ListRoles(ctx context.Context) ([]user.Role, error) {
 		if err != nil {
 			return nil, errx.Internal("decrypt role", err)
 		}
-		out = append(out, user.RoleFromRecord(id, rec, createdAt, updatedAt))
+		perms := rec.Permissions
+		if perms == nil {
+			perms = []string{}
+		}
+		out = append(out, user.Role{
+			ID: id, Name: rec.Name, Description: rec.Description, Level: rec.Level,
+			IsSystem: rec.IsSystem, Permissions: perms, CreatedAt: createdAt, UpdatedAt: updatedAt,
+		})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Level != out[j].Level {
@@ -359,7 +432,7 @@ func (r *Repository) ListRoles(ctx context.Context) ([]user.Role, error) {
 }
 
 func (r *Repository) GetRoleByName(ctx context.Context, roleName string) (*user.Role, error) {
-	cond, args := user.MatchIndexSQL("name_idx", r.secrets.BlindIndexes(user.IdxDomainRole, roleName))
+	cond, args := db.MatchIn("name_idx", r.secrets.BlindIndexes(user.IdxDomainRole, roleName))
 	var id string
 	var payload []byte
 	var createdAt, updatedAt time.Time
@@ -376,8 +449,14 @@ func (r *Repository) GetRoleByName(ctx context.Context, roleName string) (*user.
 	if err != nil {
 		return nil, errx.Internal("decrypt role", err)
 	}
-	ro := user.RoleFromRecord(id, rec, createdAt, updatedAt)
-	return &ro, nil
+	perms := rec.Permissions
+	if perms == nil {
+		perms = []string{}
+	}
+	return &user.Role{
+		ID: id, Name: rec.Name, Description: rec.Description, Level: rec.Level,
+		IsSystem: rec.IsSystem, Permissions: perms, CreatedAt: createdAt, UpdatedAt: updatedAt,
+	}, nil
 }
 
 func (r *Repository) CreateRole(ctx context.Context, id, name, desc string, level int, perms []string) (*user.Role, error) {
@@ -405,8 +484,10 @@ func (r *Repository) CreateRole(ctx context.Context, id, name, desc string, leve
 		}
 		return nil, errx.Internal("create role", err)
 	}
-	ro := user.RoleFromRecord(id, rec, createdAt, updatedAt)
-	return &ro, nil
+	return &user.Role{
+		ID: id, Name: name, Description: desc, Level: level,
+		IsSystem: false, Permissions: perms, CreatedAt: createdAt, UpdatedAt: updatedAt,
+	}, nil
 }
 
 func (r *Repository) UpdateRole(ctx context.Context, id, name, desc string, level int, perms []string) (*user.Role, error) {
@@ -454,8 +535,10 @@ func (r *Repository) UpdateRole(ctx context.Context, id, name, desc string, leve
 	if err := tx.Commit(); err != nil {
 		return nil, errx.Internal("commit update role", err)
 	}
-	ro := user.RoleFromRecord(id, nextRec, createdAt, updatedAt)
-	return &ro, nil
+	return &user.Role{
+		ID: id, Name: name, Description: desc, Level: level,
+		IsSystem: existing.IsSystem, Permissions: perms, CreatedAt: createdAt, UpdatedAt: updatedAt,
+	}, nil
 }
 
 func (r *Repository) DeleteRole(ctx context.Context, id string) error {

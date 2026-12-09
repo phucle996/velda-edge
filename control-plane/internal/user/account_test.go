@@ -127,7 +127,7 @@ func TestProfileAvatarSessionsAnd2FA(t *testing.T) {
 		t.Fatalf("list sessions: %d", wSess.Code)
 	}
 	var sessResp struct {
-		Items []user.SessionInfo `json:"items"`
+		Items []account.SessionInfo `json:"items"`
 	}
 	_ = json.Unmarshal(wSess.Body.Bytes(), &sessResp)
 	if len(sessResp.Items) != 2 {

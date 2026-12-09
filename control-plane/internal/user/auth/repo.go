@@ -2,7 +2,9 @@ package auth
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"sort"
@@ -18,6 +20,28 @@ import (
 type Repository struct {
 	store   *db.Store
 	secrets *secretbox.Box
+}
+
+type AuthFlow struct {
+	TokenHash    string
+	Kind         string
+	UserID       string
+	ProviderID   string
+	CodeVerifier string
+	ExpiresAt    time.Time
+}
+
+type APIToken struct {
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
+	APIKey      string     `json:"api_key"`
+	Level       int        `json:"-"`
+	Manageable  bool       `json:"manageable,omitempty"`
+	Permissions []string   `json:"-"`
+	CreatedBy   string     `json:"created_by"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
 }
 
 func NewRepository(store *db.Store, secrets *secretbox.Box) *Repository {
@@ -69,8 +93,90 @@ func (r *Repository) EnsureAdminRole(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("count iam_roles: %w", err)
 	}
 	if count == 0 {
-		defaults := user.DefaultRoleRecords()
-		user.Shuffle(defaults)
+		defaults := []user.RoleRecord{
+			{
+				Name:        "admin",
+				Description: "Full administrative access to all control plane resources",
+				Level:       user.RootLevel,
+				IsSystem:    true,
+				Permissions: append([]string(nil), user.AllPermissions...),
+			},
+			{
+				Name:        "operator",
+				Description: "Manage gateway config, PR lifecycle, releases, observability, and audit logs",
+				Level:       2,
+				Permissions: []string{
+					"listeners:read", "listeners:write",
+					"upstreams:read", "upstreams:write",
+					"routes:read", "routes:write",
+					"plugins:read", "plugins:write",
+					"etp:read", "etp:write",
+					"tls:read", "tls:write",
+					"config:export", "config:import", "config:validate",
+					"changes:read", "changes:commit",
+					"changes:pr:create", "changes:pr:comment", "changes:pr:review", "changes:pr:merge",
+					"releases:sync", "releases:rollback",
+					"observability:metrics:read", "observability:logs:read",
+					"observability:traces:read", "observability:connections:read",
+					"observability:connections:write", "audit:read",
+				},
+			},
+			{
+				Name:        "editor",
+				Description: "Edit gateway config, author commits/PRs, and read observability signals",
+				Level:       3,
+				Permissions: []string{
+					"listeners:read", "listeners:write",
+					"upstreams:read", "upstreams:write",
+					"routes:read", "routes:write",
+					"plugins:read", "plugins:write",
+					"etp:read", "etp:write",
+					"tls:read", "tls:write",
+					"config:export", "config:import", "config:validate",
+					"changes:read", "changes:commit", "changes:pr:create", "changes:pr:comment",
+					"releases:sync",
+					"observability:metrics:read", "observability:logs:read",
+					"observability:traces:read", "observability:connections:read",
+				},
+			},
+			{
+				Name:        "reviewer",
+				Description: "Review PRs, inspect gateway config, audit logs, and observability signals",
+				Level:       3,
+				Permissions: []string{
+					"listeners:read", "upstreams:read", "routes:read", "plugins:read", "etp:read", "tls:read",
+					"config:export", "config:validate",
+					"changes:read", "changes:pr:comment", "changes:pr:review",
+					"releases:sync",
+					"observability:metrics:read", "observability:logs:read",
+					"observability:traces:read", "observability:connections:read",
+					"audit:read",
+				},
+			},
+			{
+				Name:        "viewer",
+				Description: "Read-only access to gateway config, releases, and observability signals",
+				Level:       4,
+				Permissions: []string{
+					"listeners:read", "upstreams:read", "routes:read", "plugins:read", "etp:read", "tls:read",
+					"config:export", "changes:read", "releases:sync",
+					"observability:metrics:read", "observability:logs:read",
+					"observability:traces:read", "observability:connections:read",
+				},
+			},
+			{
+				Name:        "sync-agent",
+				Description: "Data Plane velda-sync snapshot pull (releases:sync)",
+				Level:       5,
+				Permissions: []string{"releases:sync"},
+			},
+		}
+		var randBuf [8]byte
+		for i := len(defaults) - 1; i > 0; i-- {
+			_, _ = rand.Read(randBuf[:])
+			j := int(binary.LittleEndian.Uint64(randBuf[:]) % uint64(i+1))
+			defaults[i], defaults[j] = defaults[j], defaults[i]
+		}
 		tx, err := r.store.Begin(ctx)
 		if err != nil {
 			return "", fmt.Errorf("begin seed iam_roles: %w", err)
@@ -99,7 +205,7 @@ func (r *Repository) EnsureAdminRole(ctx context.Context) (string, error) {
 		return adminID, nil
 	}
 
-	cond, args := user.MatchIndexSQL("name_idx", r.secrets.BlindIndexes(user.IdxDomainRole, "admin"))
+	cond, args := db.MatchIn("name_idx", r.secrets.BlindIndexes(user.IdxDomainRole, "admin"))
 	var existingID string
 	err := r.store.QueryRow(ctx, `SELECT id FROM iam_roles WHERE `+cond, args...).Scan(&existingID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -170,7 +276,7 @@ func (r *Repository) CreateBootstrapUser(ctx context.Context, id, username, pass
 }
 
 func (r *Repository) FindUserByUsername(ctx context.Context, username string) (*user.User, string, error) {
-	cond, args := user.MatchIndexSQL("username_idx", r.secrets.BlindIndexes(user.IdxDomainUser, username))
+	cond, args := db.MatchIn("username_idx", r.secrets.BlindIndexes(user.IdxDomainUser, username))
 	rows, err := r.store.Query(ctx, `
 		WITH target AS (
 			SELECT id, payload, created_at, updated_at
@@ -209,14 +315,35 @@ func (r *Repository) FindUserByUsername(ctx context.Context, username string) (*
 			if err != nil {
 				return nil, "", errx.Internal("decrypt role", err)
 			}
-			ro := user.RoleFromRecord(id, rec, cAt, uAt)
-			roles[id] = &ro
+			perms := rec.Permissions
+			if perms == nil {
+				perms = []string{}
+			}
+			roles[id] = &user.Role{
+				ID: id, Name: rec.Name, Description: rec.Description, Level: rec.Level,
+				IsSystem: rec.IsSystem, Permissions: perms, CreatedAt: cAt, UpdatedAt: uAt,
+			}
 		}
 	}
 	if !foundUser {
 		return nil, "", nil
 	}
-	u := user.BuildUserFromRecord(uID, uRec, uCreated, uUpdated, roles[uRec.RoleID])
+	u := user.User{
+		ID: uID, Username: uRec.Username, FirstName: uRec.FirstName, LastName: uRec.LastName,
+		Email: uRec.Email, Phone: uRec.Phone, Department: uRec.Department, Bio: uRec.Bio,
+		HasAvatar: uRec.AvatarETag != "", AvatarETag: uRec.AvatarETag, TOTPEnabled: uRec.TOTPEnabled,
+		Roles: []string{}, Permissions: []string{}, Enabled: uRec.Enabled,
+		MustChangePassword: uRec.MustChangePassword, CreatedAt: uCreated, UpdatedAt: uUpdated,
+	}
+	if ro := roles[uRec.RoleID]; ro != nil {
+		lvl := ro.Level
+		u.Role = ro.Name
+		u.RoleLevel = &lvl
+		u.Roles = []string{ro.Name}
+		if len(ro.Permissions) > 0 {
+			u.Permissions = append([]string(nil), ro.Permissions...)
+		}
+	}
 	return &u, uRec.PasswordHash, nil
 }
 
@@ -259,14 +386,35 @@ func (r *Repository) GetUserByID(ctx context.Context, id string) (*user.User, er
 			if err != nil {
 				return nil, errx.Internal("decrypt role", err)
 			}
-			ro := user.RoleFromRecord(rowID, rec, cAt, uAt)
-			roles[rowID] = &ro
+			perms := rec.Permissions
+			if perms == nil {
+				perms = []string{}
+			}
+			roles[rowID] = &user.Role{
+				ID: rowID, Name: rec.Name, Description: rec.Description, Level: rec.Level,
+				IsSystem: rec.IsSystem, Permissions: perms, CreatedAt: cAt, UpdatedAt: uAt,
+			}
 		}
 	}
 	if !foundUser {
 		return nil, errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", id))
 	}
-	u := user.BuildUserFromRecord(uID, uRec, uCreated, uUpdated, roles[uRec.RoleID])
+	u := user.User{
+		ID: uID, Username: uRec.Username, FirstName: uRec.FirstName, LastName: uRec.LastName,
+		Email: uRec.Email, Phone: uRec.Phone, Department: uRec.Department, Bio: uRec.Bio,
+		HasAvatar: uRec.AvatarETag != "", AvatarETag: uRec.AvatarETag, TOTPEnabled: uRec.TOTPEnabled,
+		Roles: []string{}, Permissions: []string{}, Enabled: uRec.Enabled,
+		MustChangePassword: uRec.MustChangePassword, CreatedAt: uCreated, UpdatedAt: uUpdated,
+	}
+	if ro := roles[uRec.RoleID]; ro != nil {
+		lvl := ro.Level
+		u.Role = ro.Name
+		u.RoleLevel = &lvl
+		u.Roles = []string{ro.Name}
+		if len(ro.Permissions) > 0 {
+			u.Permissions = append([]string(nil), ro.Permissions...)
+		}
+	}
 	return &u, nil
 }
 
@@ -335,14 +483,35 @@ func (r *Repository) GetSessionUser(ctx context.Context, tokenHash string) (*use
 			if err != nil {
 				return nil, time.Time{}, errx.Internal("decrypt role", err)
 			}
-			ro := user.RoleFromRecord(rowID, rec, cAt, uAt)
-			roles[rowID] = &ro
+			perms := rec.Permissions
+			if perms == nil {
+				perms = []string{}
+			}
+			roles[rowID] = &user.Role{
+				ID: rowID, Name: rec.Name, Description: rec.Description, Level: rec.Level,
+				IsSystem: rec.IsSystem, Permissions: perms, CreatedAt: cAt, UpdatedAt: uAt,
+			}
 		}
 	}
 	if !foundUser || !uRec.Enabled {
 		return nil, time.Time{}, nil
 	}
-	u := user.BuildUserFromRecord(uID, uRec, uCreated, uUpdated, roles[uRec.RoleID])
+	u := user.User{
+		ID: uID, Username: uRec.Username, FirstName: uRec.FirstName, LastName: uRec.LastName,
+		Email: uRec.Email, Phone: uRec.Phone, Department: uRec.Department, Bio: uRec.Bio,
+		HasAvatar: uRec.AvatarETag != "", AvatarETag: uRec.AvatarETag, TOTPEnabled: uRec.TOTPEnabled,
+		Roles: []string{}, Permissions: []string{}, Enabled: uRec.Enabled,
+		MustChangePassword: uRec.MustChangePassword, CreatedAt: uCreated, UpdatedAt: uUpdated,
+	}
+	if ro := roles[uRec.RoleID]; ro != nil {
+		lvl := ro.Level
+		u.Role = ro.Name
+		u.RoleLevel = &lvl
+		u.Roles = []string{ro.Name}
+		if len(ro.Permissions) > 0 {
+			u.Permissions = append([]string(nil), ro.Permissions...)
+		}
+	}
 	return &u, expiresAt, nil
 }
 
@@ -418,7 +587,7 @@ func (r *Repository) UpdateTOTPRecoveryHashes(ctx context.Context, userID string
 	return tx.Commit()
 }
 
-func (r *Repository) CreateAuthFlow(ctx context.Context, f user.AuthFlow) error {
+func (r *Repository) CreateAuthFlow(ctx context.Context, f AuthFlow) error {
 	_, err := r.store.Exec(ctx, `
 		INSERT INTO auth_flows (token_hash, kind, user_id, provider_id, code_verifier, expires_at)
 		VALUES (?, ?, ?, ?, ?, ?)
@@ -430,7 +599,7 @@ func (r *Repository) CreateAuthFlow(ctx context.Context, f user.AuthFlow) error 
 	return nil
 }
 
-func (r *Repository) ConsumeAuthFlow(ctx context.Context, tokenHash string, kinds ...string) (*user.AuthFlow, error) {
+func (r *Repository) ConsumeAuthFlow(ctx context.Context, tokenHash string, kinds ...string) (*AuthFlow, error) {
 	ph := make([]string, len(kinds))
 	args := make([]any, 0, len(kinds)+2)
 	args = append(args, tokenHash)
@@ -440,7 +609,7 @@ func (r *Repository) ConsumeAuthFlow(ctx context.Context, tokenHash string, kind
 	}
 	args = append(args, r.store.NowArg())
 
-	var f user.AuthFlow
+	var f AuthFlow
 	err := r.store.QueryRow(ctx, `
 		DELETE FROM auth_flows
 		WHERE token_hash = ? AND kind IN (`+strings.Join(ph, ",")+`) AND expires_at > ?
@@ -490,7 +659,7 @@ func (r *Repository) ListPublicOIDCProviders(ctx context.Context) ([]user.Public
 }
 
 func (r *Repository) GetOIDCProviderBySlug(ctx context.Context, slug string) (*user.OIDCProvider, string, error) {
-	cond, args := user.MatchIndexSQL("slug_idx", r.secrets.BlindIndexes(user.IdxDomainOIDCSlug, slug))
+	cond, args := db.MatchIn("slug_idx", r.secrets.BlindIndexes(user.IdxDomainOIDCSlug, slug))
 	var id string
 	var payload []byte
 	var createdAt, updatedAt time.Time
@@ -535,7 +704,7 @@ func (r *Repository) GetOIDCProviderBySlug(ctx context.Context, slug string) (*u
 
 func (r *Repository) LinkUserIdentity(ctx context.Context, userID, providerID, subject, email, name string) error {
 	subIndexes := r.secrets.BlindIndexes(user.IdxDomainOIDCSub, providerID+":"+subject)
-	cond, args := user.MatchIndexSQL("subject_idx", subIndexes)
+	cond, args := db.MatchIn("subject_idx", subIndexes)
 	qArgs := append([]any{providerID, userID}, args...)
 	rows, err := r.store.Query(ctx, `
 		SELECT id, user_id FROM iam_user_identities
@@ -592,7 +761,7 @@ func (r *Repository) LinkUserIdentity(ctx context.Context, userID, providerID, s
 
 func (r *Repository) FindUserByIdentity(ctx context.Context, providerID, subject string) (*user.User, string, error) {
 	subIndexes := r.secrets.BlindIndexes(user.IdxDomainOIDCSub, providerID+":"+subject)
-	cond, args := user.MatchIndexSQL("ui.subject_idx", subIndexes)
+	cond, args := db.MatchIn("ui.subject_idx", subIndexes)
 	qArgs := append([]any{providerID}, args...)
 	rows, err := r.store.Query(ctx, `
 		WITH target AS (
@@ -634,14 +803,35 @@ func (r *Repository) FindUserByIdentity(ctx context.Context, providerID, subject
 			if err != nil {
 				return nil, "", errx.Internal("decrypt role", err)
 			}
-			ro := user.RoleFromRecord(rowID, rec, cAt, uAt)
-			roles[rowID] = &ro
+			perms := rec.Permissions
+			if perms == nil {
+				perms = []string{}
+			}
+			roles[rowID] = &user.Role{
+				ID: rowID, Name: rec.Name, Description: rec.Description, Level: rec.Level,
+				IsSystem: rec.IsSystem, Permissions: perms, CreatedAt: cAt, UpdatedAt: uAt,
+			}
 		}
 	}
 	if !foundUser {
 		return nil, "", nil
 	}
-	u := user.BuildUserFromRecord(uID, uRec, uCreated, uUpdated, roles[uRec.RoleID])
+	u := user.User{
+		ID: uID, Username: uRec.Username, FirstName: uRec.FirstName, LastName: uRec.LastName,
+		Email: uRec.Email, Phone: uRec.Phone, Department: uRec.Department, Bio: uRec.Bio,
+		HasAvatar: uRec.AvatarETag != "", AvatarETag: uRec.AvatarETag, TOTPEnabled: uRec.TOTPEnabled,
+		Roles: []string{}, Permissions: []string{}, Enabled: uRec.Enabled,
+		MustChangePassword: uRec.MustChangePassword, CreatedAt: uCreated, UpdatedAt: uUpdated,
+	}
+	if ro := roles[uRec.RoleID]; ro != nil {
+		lvl := ro.Level
+		u.Role = ro.Name
+		u.RoleLevel = &lvl
+		u.Roles = []string{ro.Name}
+		if len(ro.Permissions) > 0 {
+			u.Permissions = append([]string(nil), ro.Permissions...)
+		}
+	}
 	return &u, identityID, nil
 }
 
@@ -649,7 +839,7 @@ func (r *Repository) TouchIdentityLogin(ctx context.Context, identityID string) 
 	_, _ = r.store.Exec(ctx, `UPDATE iam_user_identities SET last_login_at = ? WHERE id = ?`, r.store.NowArg(), identityID)
 }
 
-func (r *Repository) CreateAPIToken(ctx context.Context, id, name, apiKey, secretHash string, level int, permissions []string, createdBy string, expiresAt *time.Time) (*user.APIToken, error) {
+func (r *Repository) CreateAPIToken(ctx context.Context, id, name, apiKey, secretHash string, level int, permissions []string, createdBy string, expiresAt *time.Time) (*APIToken, error) {
 	rec := user.APITokenRecord{
 		Name:        name,
 		APIKey:      apiKey,
@@ -673,7 +863,7 @@ func (r *Repository) CreateAPIToken(ctx context.Context, id, name, apiKey, secre
 	if err != nil {
 		return nil, errx.Internal("create api token", err)
 	}
-	return &user.APIToken{
+	return &APIToken{
 		ID:          id,
 		Name:        name,
 		APIKey:      apiKey,
@@ -685,14 +875,14 @@ func (r *Repository) CreateAPIToken(ctx context.Context, id, name, apiKey, secre
 	}, nil
 }
 
-func (r *Repository) ListAPITokens(ctx context.Context) ([]user.APIToken, error) {
+func (r *Repository) ListAPITokens(ctx context.Context) ([]APIToken, error) {
 	rows, err := r.store.Query(ctx, `SELECT id, payload, last_used_at, created_at FROM iam_api_tokens`)
 	if err != nil {
 		return nil, errx.Internal("list api tokens", err)
 	}
 	defer func() { _ = rows.Close() }()
 
-	out := []user.APIToken{}
+	out := []APIToken{}
 	for rows.Next() {
 		var id string
 		var payload []byte
@@ -705,7 +895,7 @@ func (r *Repository) ListAPITokens(ctx context.Context) ([]user.APIToken, error)
 		if err != nil {
 			return nil, errx.Internal("decrypt api token", err)
 		}
-		out = append(out, user.APIToken{
+		out = append(out, APIToken{
 			ID:         id,
 			Name:       rec.Name,
 			APIKey:     rec.APIKey,
@@ -725,7 +915,7 @@ func (r *Repository) ListAPITokens(ctx context.Context) ([]user.APIToken, error)
 	return out, nil
 }
 
-func (r *Repository) GetAPITokenByID(ctx context.Context, id string) (*user.APIToken, error) {
+func (r *Repository) GetAPITokenByID(ctx context.Context, id string) (*APIToken, error) {
 	var payload []byte
 	var lastUsed *time.Time
 	var createdAt time.Time
@@ -742,7 +932,7 @@ func (r *Repository) GetAPITokenByID(ctx context.Context, id string) (*user.APIT
 	if err != nil {
 		return nil, errx.Internal("decrypt api token", err)
 	}
-	return &user.APIToken{
+	return &APIToken{
 		ID:         id,
 		Name:       rec.Name,
 		APIKey:     rec.APIKey,
@@ -754,8 +944,8 @@ func (r *Repository) GetAPITokenByID(ctx context.Context, id string) (*user.APIT
 	}, nil
 }
 
-func (r *Repository) FindValidAPITokenByKey(ctx context.Context, apiKey string) (*user.APIToken, string, error) {
-	cond, args := user.MatchIndexSQL("key_idx", r.secrets.BlindIndexes(user.IdxDomainAPIKey, apiKey))
+func (r *Repository) FindValidAPITokenByKey(ctx context.Context, apiKey string) (*APIToken, string, error) {
+	cond, args := db.MatchIn("key_idx", r.secrets.BlindIndexes(user.IdxDomainAPIKey, apiKey))
 	var id string
 	var payload []byte
 	var lastUsed *time.Time
@@ -783,7 +973,7 @@ func (r *Repository) FindValidAPITokenByKey(ctx context.Context, apiKey string) 
 	if perms == nil {
 		perms = []string{}
 	}
-	return &user.APIToken{
+	return &APIToken{
 		ID:          id,
 		Name:        rec.Name,
 		APIKey:      rec.APIKey,

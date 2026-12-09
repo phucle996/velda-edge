@@ -343,6 +343,22 @@ func IsUniqueViolation(err error) bool {
 		strings.Contains(msg, "duplicate key value")
 }
 
+func MatchIn(col string, vals []string) (string, []any) {
+	if len(vals) == 0 {
+		return "1 = 0", nil
+	}
+	if len(vals) == 1 {
+		return col + " = ?", []any{vals[0]}
+	}
+	qs := make([]string, len(vals))
+	args := make([]any, len(vals))
+	for i, v := range vals {
+		qs[i] = "?"
+		args[i] = v
+	}
+	return col + " IN (" + strings.Join(qs, ",") + ")", args
+}
+
 func rebind(dialect Dialect, query string) string {
 	if dialect != DialectPostgres || !strings.ContainsRune(query, '?') {
 		return query

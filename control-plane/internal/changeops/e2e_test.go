@@ -415,7 +415,7 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 		t.Fatalf("issue sync token: %d %s", wSyncTok.Code, wSyncTok.Body.String())
 	}
 	var syncTokResp struct {
-		Token     user.APIToken `json:"token"`
+		Token     auth.APIToken `json:"token"`
 		APIKey    string        `json:"api_key"`
 		APISecret string        `json:"api_secret"`
 	}
@@ -442,7 +442,7 @@ func TestSQLiteFullControlPlaneLifecycle(t *testing.T) {
 		t.Fatalf("issue logs token: %d %s", wLogsTok.Code, wLogsTok.Body.String())
 	}
 	var logsTokResp struct {
-		Token     user.APIToken `json:"token"`
+		Token     auth.APIToken `json:"token"`
 		APIKey    string        `json:"api_key"`
 		APISecret string        `json:"api_secret"`
 	}

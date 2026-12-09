@@ -49,7 +49,7 @@ type OIDCCallbackResult struct {
 }
 
 type CreatedToken struct {
-	Token     *user.APIToken
+	Token     *APIToken
 	APIKey    string
 	APISecret string
 }
@@ -150,7 +150,7 @@ func (s *Service) Login(ctx context.Context, username, password, clientIP, userA
 		if err != nil {
 			return nil, errx.Internal("generate mfa challenge", err)
 		}
-		if err := s.repo.CreateAuthFlow(ctx, user.AuthFlow{
+		if err := s.repo.CreateAuthFlow(ctx, AuthFlow{
 			TokenHash: flowHash,
 			Kind:      "mfa",
 			UserID:    u.ID,
@@ -271,7 +271,7 @@ func (s *Service) StartOIDCFlow(ctx context.Context, slug, kind, userID, callbac
 	if err != nil {
 		return "", errx.Internal("failed to initialize PKCE challenge", err)
 	}
-	if err := s.repo.CreateAuthFlow(ctx, user.AuthFlow{
+	if err := s.repo.CreateAuthFlow(ctx, AuthFlow{
 		TokenHash:    stateHash,
 		Kind:         kind,
 		UserID:       userID,
@@ -358,12 +358,12 @@ func (s *Service) CompleteOIDCCallback(ctx context.Context, slug, state, code, c
 	}
 }
 
-func (s *Service) ListTokens(ctx context.Context, actor user.Actor) ([]user.APIToken, error) {
+func (s *Service) ListTokens(ctx context.Context, actor user.Actor) ([]APIToken, error) {
 	items, err := s.repo.ListAPITokens(ctx)
 	if err != nil {
 		return nil, err
 	}
-	visible := make([]user.APIToken, 0, len(items))
+	visible := make([]APIToken, 0, len(items))
 	for _, tok := range items {
 		if actor.CanViewLevel(tok.Level) {
 			tok.Manageable = actor.CanManageLevel(tok.Level)

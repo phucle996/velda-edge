@@ -26,7 +26,14 @@ func (h *Handler) UpdateMyProfile(c *gin.Context) {
 		errx.Write(c, errx.Validation("session_required", "profile update requires a user session"))
 		return
 	}
-	var req user.ProfileUpdate
+	var req struct {
+		FirstName  string `json:"first_name"`
+		LastName   string `json:"last_name"`
+		Email      string `json:"email"`
+		Phone      string `json:"phone"`
+		Department string `json:"department"`
+		Bio        string `json:"bio"`
+	}
 	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
@@ -51,7 +58,7 @@ func (h *Handler) UpdateMyProfile(c *gin.Context) {
 		return
 	}
 
-	u, err := h.svc.UpdateProfile(c.Request.Context(), actor.ID, req)
+	u, err := h.svc.UpdateProfile(c.Request.Context(), actor.ID, req.FirstName, req.LastName, req.Email, req.Phone, req.Department, req.Bio)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -148,7 +155,7 @@ func (h *Handler) ChangePassword(c *gin.Context) {
 func (h *Handler) ListMySessions(c *gin.Context) {
 	actor := user.ActorFromContext(c)
 	if actor.AuthType != "session" {
-		c.JSON(http.StatusOK, gin.H{"items": []user.SessionInfo{}, "total": 0})
+		c.JSON(http.StatusOK, gin.H{"items": []SessionInfo{}, "total": 0})
 		return
 	}
 	cookie, _ := c.Cookie(user.SessionCookieName)

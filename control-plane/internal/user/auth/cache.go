@@ -102,7 +102,7 @@ func (c *authCache) getToken(apiKey string, now time.Time) (cachedToken, bool) {
 	return entry, true
 }
 
-func (c *authCache) putToken(tok *user.APIToken, secretHash string, now time.Time) {
+func (c *authCache) putToken(tok *APIToken, secretHash string, now time.Time) {
 	until := now.Add(authCacheTTL)
 	if tok.ExpiresAt != nil && tok.ExpiresAt.Before(until) {
 		until = *tok.ExpiresAt

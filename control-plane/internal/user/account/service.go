@@ -20,8 +20,8 @@ func NewService(repo *Repository, invalidator user.Invalidator) *Service {
 	}
 }
 
-func (s *Service) UpdateProfile(ctx context.Context, userID string, p user.ProfileUpdate) (*user.User, error) {
-	u, err := s.repo.UpdateProfile(ctx, userID, p)
+func (s *Service) UpdateProfile(ctx context.Context, userID, firstName, lastName, email, phone, department, bio string) (*user.User, error) {
+	u, err := s.repo.UpdateProfile(ctx, userID, firstName, lastName, email, phone, department, bio)
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +84,7 @@ func (s *Service) ChangePassword(ctx context.Context, userID, currentPassword, n
 	return nil
 }
 
-func (s *Service) ListSessions(ctx context.Context, userID, currentCookie string) ([]user.SessionInfo, error) {
+func (s *Service) ListSessions(ctx context.Context, userID, currentCookie string) ([]SessionInfo, error) {
 	var currentHash string
 	if currentCookie != "" {
 		currentHash = user.HashToken(currentCookie)
@@ -218,7 +218,7 @@ func (s *Service) RegenerateRecoveryCodes(ctx context.Context, userID, currentPa
 	return plainCodes, nil
 }
 
-func (s *Service) ListIdentities(ctx context.Context, userID string) ([]user.PublicOIDCProvider, []user.UserIdentity, error) {
+func (s *Service) ListIdentities(ctx context.Context, userID string) ([]user.PublicOIDCProvider, []UserIdentity, error) {
 	return s.repo.ListProvidersAndIdentities(ctx, userID)
 }
 

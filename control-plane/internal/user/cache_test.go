@@ -235,7 +235,7 @@ func TestRevokeAPITokenEvictsCache(t *testing.T) {
 			t.Fatalf("create %s token: %d %s", tc.name, wTok.Code, wTok.Body.String())
 		}
 		var resp struct {
-			Token     user.APIToken `json:"token"`
+			Token     auth.APIToken `json:"token"`
 			APIKey    string        `json:"api_key"`
 			APISecret string        `json:"api_secret"`
 		}
@@ -705,7 +705,7 @@ func TestRoleLevelHierarchy(t *testing.T) {
 		t.Fatalf("POST /auth/tokens must not leak level: %s", wRootTok.Body.String())
 	}
 	var rootTokResp struct {
-		Token user.APIToken `json:"token"`
+		Token auth.APIToken `json:"token"`
 	}
 	_ = json.Unmarshal(wRootTok.Body.Bytes(), &rootTokResp)
 
@@ -720,7 +720,7 @@ func TestRoleLevelHierarchy(t *testing.T) {
 		t.Fatalf("L2 mint L3 token: %d %s", wL2Tok.Code, wL2Tok.Body.String())
 	}
 	var l2TokResp struct {
-		Token user.APIToken `json:"token"`
+		Token auth.APIToken `json:"token"`
 	}
 	_ = json.Unmarshal(wL2Tok.Body.Bytes(), &l2TokResp)
 	if w := doJSON(adminR, http.MethodDelete, "/api/v1/auth/tokens/"+l2TokResp.Token.ID, nil, nil, l1aCookies); w.Code != http.StatusNoContent {

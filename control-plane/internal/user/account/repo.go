@@ -28,6 +28,29 @@ type UserAuthState struct {
 	RecoveryHashes []string
 }
 
+type SessionInfo struct {
+	ID        string    `json:"id"`
+	RemoteIP  string    `json:"remote_ip"`
+	UserAgent string    `json:"user_agent"`
+	Current   bool      `json:"current"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+type UserIdentity struct {
+	ID            string     `json:"id"`
+	UserID        string     `json:"user_id"`
+	ProviderID    string     `json:"provider_id"`
+	ProviderSlug  string     `json:"provider_slug"`
+	ProviderName  string     `json:"provider_name"`
+	ProviderType  string     `json:"provider_type"`
+	Subject       string     `json:"subject"`
+	ExternalEmail string     `json:"external_email"`
+	ExternalName  string     `json:"external_name"`
+	LinkedAt      time.Time  `json:"linked_at"`
+	LastLoginAt   *time.Time `json:"last_login_at,omitempty"`
+}
+
 func NewRepository(store *db.Store, secrets *secretbox.Box) *Repository {
 	return &Repository{store: store, secrets: secrets}
 }
@@ -133,18 +156,39 @@ func (r *Repository) GetUser(ctx context.Context, id string) (*user.User, error)
 			if err != nil {
 				return nil, errx.Internal("decrypt role", err)
 			}
-			ro := user.RoleFromRecord(rowID, rec, cAt, uAt)
-			roles[rowID] = &ro
+			perms := rec.Permissions
+			if perms == nil {
+				perms = []string{}
+			}
+			roles[rowID] = &user.Role{
+				ID: rowID, Name: rec.Name, Description: rec.Description, Level: rec.Level,
+				IsSystem: rec.IsSystem, Permissions: perms, CreatedAt: cAt, UpdatedAt: uAt,
+			}
 		}
 	}
 	if !foundUser {
 		return nil, errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", id))
 	}
-	u := user.BuildUserFromRecord(uID, uRec, uCreated, uUpdated, roles[uRec.RoleID])
+	u := user.User{
+		ID: uID, Username: uRec.Username, FirstName: uRec.FirstName, LastName: uRec.LastName,
+		Email: uRec.Email, Phone: uRec.Phone, Department: uRec.Department, Bio: uRec.Bio,
+		HasAvatar: uRec.AvatarETag != "", AvatarETag: uRec.AvatarETag, TOTPEnabled: uRec.TOTPEnabled,
+		Roles: []string{}, Permissions: []string{}, Enabled: uRec.Enabled,
+		MustChangePassword: uRec.MustChangePassword, CreatedAt: uCreated, UpdatedAt: uUpdated,
+	}
+	if ro := roles[uRec.RoleID]; ro != nil {
+		lvl := ro.Level
+		u.Role = ro.Name
+		u.RoleLevel = &lvl
+		u.Roles = []string{ro.Name}
+		if len(ro.Permissions) > 0 {
+			u.Permissions = append([]string(nil), ro.Permissions...)
+		}
+	}
 	return &u, nil
 }
 
-func (r *Repository) UpdateProfile(ctx context.Context, userID string, p user.ProfileUpdate) (*user.User, error) {
+func (r *Repository) UpdateProfile(ctx context.Context, userID, firstName, lastName, email, phone, department, bio string) (*user.User, error) {
 	tx, err := r.store.Begin(ctx)
 	if err != nil {
 		return nil, errx.Internal("begin update profile", err)
@@ -189,8 +233,14 @@ func (r *Repository) UpdateProfile(ctx context.Context, userID string, p user.Pr
 				_ = rows.Close()
 				return nil, errx.Internal("decrypt role for profile", err)
 			}
-			ro := user.RoleFromRecord(rowID, rRec, cAt, uAt)
-			roles[rowID] = &ro
+			perms := rRec.Permissions
+			if perms == nil {
+				perms = []string{}
+			}
+			roles[rowID] = &user.Role{
+				ID: rowID, Name: rRec.Name, Description: rRec.Description, Level: rRec.Level,
+				IsSystem: rRec.IsSystem, Permissions: perms, CreatedAt: cAt, UpdatedAt: uAt,
+			}
 		}
 	}
 	_ = rows.Close()
@@ -198,12 +248,12 @@ func (r *Repository) UpdateProfile(ctx context.Context, userID string, p user.Pr
 		return nil, errx.NotFound("user_not_found", "user not found")
 	}
 
-	rec.FirstName = p.FirstName
-	rec.LastName = p.LastName
-	rec.Email = p.Email
-	rec.Phone = p.Phone
-	rec.Department = p.Department
-	rec.Bio = p.Bio
+	rec.FirstName = firstName
+	rec.LastName = lastName
+	rec.Email = email
+	rec.Phone = phone
+	rec.Department = department
+	rec.Bio = bio
 
 	nextBlob, err := user.SealRecord(r.secrets, user.TableUsers, userID, rec)
 	if err != nil {
@@ -219,7 +269,22 @@ func (r *Repository) UpdateProfile(ctx context.Context, userID string, p user.Pr
 	if err := tx.Commit(); err != nil {
 		return nil, errx.Internal("commit profile", err)
 	}
-	u := user.BuildUserFromRecord(userID, rec, createdAt, updatedAt, roles[rec.RoleID])
+	u := user.User{
+		ID: userID, Username: rec.Username, FirstName: rec.FirstName, LastName: rec.LastName,
+		Email: rec.Email, Phone: rec.Phone, Department: rec.Department, Bio: rec.Bio,
+		HasAvatar: rec.AvatarETag != "", AvatarETag: rec.AvatarETag, TOTPEnabled: rec.TOTPEnabled,
+		Roles: []string{}, Permissions: []string{}, Enabled: rec.Enabled,
+		MustChangePassword: rec.MustChangePassword, CreatedAt: createdAt, UpdatedAt: updatedAt,
+	}
+	if ro := roles[rec.RoleID]; ro != nil {
+		lvl := ro.Level
+		u.Role = ro.Name
+		u.RoleLevel = &lvl
+		u.Roles = []string{ro.Name}
+		if len(ro.Permissions) > 0 {
+			u.Permissions = append([]string(nil), ro.Permissions...)
+		}
+	}
 	return &u, nil
 }
 
@@ -319,7 +384,7 @@ func (r *Repository) GetAvatar(ctx context.Context, userID string) ([]byte, stri
 	return data, rec.AvatarMime, rec.AvatarETag, nil
 }
 
-func (r *Repository) ListUserSessions(ctx context.Context, userID, currentHash string) ([]user.SessionInfo, error) {
+func (r *Repository) ListUserSessions(ctx context.Context, userID, currentHash string) ([]SessionInfo, error) {
 	rows, err := r.store.Query(ctx, `
 		SELECT id, token_hash, payload, created_at, expires_at
 		FROM iam_sessions
@@ -331,9 +396,9 @@ func (r *Repository) ListUserSessions(ctx context.Context, userID, currentHash s
 	}
 	defer func() { _ = rows.Close() }()
 
-	out := []user.SessionInfo{}
+	out := []SessionInfo{}
 	for rows.Next() {
-		var s user.SessionInfo
+		var s SessionInfo
 		var tokHash string
 		var payload []byte
 		if err := rows.Scan(&s.ID, &tokHash, &payload, db.ScanTime(&s.CreatedAt), db.ScanTime(&s.ExpiresAt)); err != nil {
@@ -504,7 +569,7 @@ func (r *Repository) DisableTOTP(ctx context.Context, userID string) error {
 	return tx.Commit()
 }
 
-func (r *Repository) ListProvidersAndIdentities(ctx context.Context, userID string) ([]user.PublicOIDCProvider, []user.UserIdentity, error) {
+func (r *Repository) ListProvidersAndIdentities(ctx context.Context, userID string) ([]user.PublicOIDCProvider, []UserIdentity, error) {
 	rows, err := r.store.Query(ctx, `
 		SELECT 'i' AS kind, id, user_id, provider_id, payload, linked_at AS ts, last_login_at
 		FROM iam_user_identities WHERE user_id = ?
@@ -567,13 +632,13 @@ func (r *Repository) ListProvidersAndIdentities(ctx context.Context, userID stri
 		}
 	}
 
-	identities := make([]user.UserIdentity, 0, len(rawIdents))
+	identities := make([]UserIdentity, 0, len(rawIdents))
 	for _, ri := range rawIdents {
 		prov, ok := providersByID[ri.providerID]
 		if !ok {
 			continue
 		}
-		identities = append(identities, user.UserIdentity{
+		identities = append(identities, UserIdentity{
 			ID:            ri.id,
 			UserID:        ri.userID,
 			ProviderID:    ri.providerID,
