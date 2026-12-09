@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -113,47 +112,12 @@ func (s *Service) GetSettings(ctx context.Context) (*Settings, error) {
 	return &cfg, nil
 }
 
-func (s *Service) UpdateSettings(ctx context.Context, req UpdateSettingsRequest) (*Settings, error) {
-	provider := strings.ToLower(strings.TrimSpace(req.Provider))
-	if !isValidProvider(provider) {
-		return nil, errx.Validation("invalid_provider", fmt.Sprintf("provider must be 'openai', 'gemini', or 'anthropic', got %q", req.Provider))
-	}
-	endpoint := strings.TrimRight(strings.TrimSpace(req.Endpoint), "/")
-	if endpoint == "" {
-		endpoint = defaultEndpointFor(provider)
-	}
-	u, err := url.ParseRequestURI(endpoint)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, errx.Validation("invalid_endpoint", "endpoint must be a valid http:// or https:// URL")
-	}
-	model := strings.TrimSpace(req.Model)
-	if model == "" {
-		model = defaultModelFor(provider)
-	}
-	temp := 0.2
-	if req.Temperature != nil {
-		if *req.Temperature < 0 || *req.Temperature > 2 {
-			return nil, errx.Validation("invalid_temperature", "temperature must be between 0.0 and 2.0")
-		}
-		temp = *req.Temperature
-	}
-	maxTokens := 2048
-	if req.MaxTokens != nil {
-		if *req.MaxTokens < 128 || *req.MaxTokens > 16384 {
-			return nil, errx.Validation("invalid_max_tokens", "max_tokens must be between 128 and 16384")
-		}
-		maxTokens = *req.MaxTokens
-	}
-	enabled := true
-	if req.Enabled != nil {
-		enabled = *req.Enabled
-	}
-
+func (s *Service) UpdateSettings(ctx context.Context, provider, endpoint, model, apiKey string, temp float64, maxTokens int, enabled bool) (*Settings, error) {
 	var existingSealed string
 	if prev, err := s.repo.Get(ctx); err == nil && prev != nil {
 		existingSealed = prev.APIKey
 	}
-	sealedKey, err := s.secrets.SealString(strings.TrimSpace(req.APIKey), existingSealed)
+	sealedKey, err := s.secrets.SealString(apiKey, existingSealed)
 	if err != nil {
 		return nil, errx.Internal("seal copilot api_key", err)
 	}
@@ -226,47 +190,13 @@ func (s *Service) MarkApplied(ctx context.Context, userID string, messageID int6
 	return nil
 }
 
-func (s *Service) Chat(ctx context.Context, userID string, req ChatRequest) (*ChatResponse, error) {
-	if len(req.Messages) == 0 {
-		return nil, errx.Validation("empty_messages", "messages must contain at least one message")
-	}
-	if len(req.Messages) > 40 {
-		req.Messages = req.Messages[len(req.Messages)-40:]
-	}
-	cleanMsgs := make([]ChatMessage, 0, len(req.Messages))
-	for _, m := range req.Messages {
-		role := strings.ToLower(strings.TrimSpace(m.Role))
-		if role != "user" && role != "assistant" {
-			return nil, errx.Validation("invalid_role", fmt.Sprintf("invalid message role %q", m.Role))
-		}
-		content := strings.TrimSpace(m.Content)
-		if content == "" {
-			continue
-		}
-		if len(content) > 16000 {
-			content = content[:16000]
-		}
-		cleanMsgs = append(cleanMsgs, ChatMessage{Role: role, Content: content})
-	}
-	if len(cleanMsgs) == 0 {
-		return nil, errx.Validation("empty_messages", "messages cannot all be empty")
-	}
-
+func (s *Service) Chat(ctx context.Context, userID string, cleanMsgs []ChatMessage, includeDraft, autoFix bool, currentPath string) (*ChatResponse, error) {
 	cfg, plainKey, err := s.resolveRuntime(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if !cfg.Enabled {
 		return nil, errx.Validation("copilot_disabled", "AI Copilot is not configured or disabled. Open Copilot Settings to configure a provider (OpenAI, Ollama, Gemini, or Anthropic).")
-	}
-
-	includeDraft := true
-	if req.IncludeDraftContext != nil {
-		includeDraft = *req.IncludeDraftContext
-	}
-	autoFix := true
-	if req.AutoFix != nil {
-		autoFix = *req.AutoFix
 	}
 
 	var draft *syncbranch.WorkingDraft
@@ -276,8 +206,8 @@ func (s *Service) Chat(ctx context.Context, userID string, req ChatRequest) (*Ch
 		}
 	}
 
-	initialDocs := selectInitialDocs(req.CurrentPath, cleanMsgs)
-	turnContext, loaded := buildTurnContextSuffix(draft, req.CurrentPath, initialDocs)
+	initialDocs := selectInitialDocs(currentPath, cleanMsgs)
+	turnContext, loaded := buildTurnContextSuffix(draft, currentPath, initialDocs)
 
 	workingMsgs := append([]ChatMessage(nil), cleanMsgs...)
 	if turnContext != "" {

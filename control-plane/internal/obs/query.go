@@ -14,40 +14,12 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
 
-type MetricsQueryInput struct {
-	Query string
-	Start string
-	End   string
-	Step  string
-}
-
-type LogsQueryInput struct {
-	Query string
-	Start string
-	End   string
-	Limit int
-}
-
-type TracesSearchInput struct {
-	Query       string
-	Limit       int
-	Start       string
-	End         string
-	MinDuration string
-	MaxDuration string
-}
-
-func (s *Service) QueryMetrics(ctx context.Context, conn *Connection, in MetricsQueryInput) (json.RawMessage, error) {
-	q := strings.TrimSpace(in.Query)
-	if q == "" {
-		return nil, errx.Validation("empty_query", "metrics query is required")
-	}
+func (s *Service) QueryMetrics(ctx context.Context, conn *Connection, query, start, end, step string) (json.RawMessage, error) {
 	cfg := parseSettings(conn.Settings)
-	step := strings.TrimSpace(in.Step)
 	if step == "" {
 		step = strings.TrimSpace(cfg.DefaultStep)
 	}
-	params := url.Values{"query": {q}, "start": {in.Start}, "end": {in.End}}
+	params := url.Values{"query": {query}, "start": {start}, "end": {end}}
 	if step != "" {
 		params.Set("step", step)
 	}
@@ -72,13 +44,8 @@ func (s *Service) ListMetricNames(ctx context.Context, conn *Connection) (json.R
 	return proxyGET(ctx, conn, conn.Endpoint+"/api/v1/label/__name__/values")
 }
 
-func (s *Service) QueryLogs(ctx context.Context, conn *Connection, in LogsQueryInput) (json.RawMessage, error) {
-	q := strings.TrimSpace(in.Query)
-	if q == "" {
-		return nil, errx.Validation("empty_query", "log query is required")
-	}
+func (s *Service) QueryLogs(ctx context.Context, conn *Connection, query, start, end string, limit int) (json.RawMessage, error) {
 	cfg := parseSettings(conn.Settings)
-	limit := in.Limit
 	if limit <= 0 {
 		if cfg.MaxLines > 0 {
 			limit = cfg.MaxLines
@@ -89,14 +56,14 @@ func (s *Service) QueryLogs(ctx context.Context, conn *Connection, in LogsQueryI
 
 	switch conn.Provider {
 	case "clickhouse":
-		return queryClickHouseLogs(ctx, conn, cfg, q)
+		return queryClickHouseLogs(ctx, conn, cfg, query)
 	case "elasticsearch":
-		return queryElasticsearchLogs(ctx, conn, cfg, q, in.Start, in.End, limit)
+		return queryElasticsearchLogs(ctx, conn, cfg, query, start, end, limit)
 	default:
 		params := url.Values{
-			"query": {q},
-			"start": {in.Start},
-			"end":   {in.End},
+			"query": {query},
+			"start": {start},
+			"end":   {end},
 			"limit": {strconv.Itoa(limit)},
 		}
 		return proxyGET(ctx, conn, conn.Endpoint+"/loki/api/v1/query_range?"+params.Encode())
@@ -115,9 +82,8 @@ func (s *Service) ListLogLabels(ctx context.Context, conn *Connection) (json.Raw
 	}
 }
 
-func (s *Service) SearchTraces(ctx context.Context, conn *Connection, in TracesSearchInput) (json.RawMessage, error) {
+func (s *Service) SearchTraces(ctx context.Context, conn *Connection, query string, limit int, start, end, minDuration, maxDuration string) (json.RawMessage, error) {
 	cfg := parseSettings(conn.Settings)
-	limit := in.Limit
 	if limit <= 0 {
 		if cfg.SearchLimit > 0 {
 			limit = cfg.SearchLimit
@@ -127,20 +93,20 @@ func (s *Service) SearchTraces(ctx context.Context, conn *Connection, in TracesS
 	}
 	switch conn.Provider {
 	case "jaeger":
-		return searchJaegerTraces(ctx, conn, in, limit)
+		return searchJaegerTraces(ctx, conn, query, limit, start, end, minDuration, maxDuration)
 	default:
-		params := url.Values{"q": {in.Query}, "limit": {strconv.Itoa(limit)}}
-		if v := strings.TrimSpace(in.Start); v != "" {
-			params.Set("start", v)
+		params := url.Values{"q": {query}, "limit": {strconv.Itoa(limit)}}
+		if start != "" {
+			params.Set("start", start)
 		}
-		if v := strings.TrimSpace(in.End); v != "" {
-			params.Set("end", v)
+		if end != "" {
+			params.Set("end", end)
 		}
-		if v := strings.TrimSpace(in.MinDuration); v != "" {
-			params.Set("minDuration", v)
+		if minDuration != "" {
+			params.Set("minDuration", minDuration)
 		}
-		if v := strings.TrimSpace(in.MaxDuration); v != "" {
-			params.Set("maxDuration", v)
+		if maxDuration != "" {
+			params.Set("maxDuration", maxDuration)
 		}
 		return proxyGET(ctx, conn, conn.Endpoint+"/api/search?"+params.Encode())
 	}
@@ -344,23 +310,23 @@ type jaegerTrace struct {
 	} `json:"processes"`
 }
 
-func searchJaegerTraces(ctx context.Context, conn *Connection, in TracesSearchInput, limit int) (json.RawMessage, error) {
-	params := parseJaegerQueryParams(in.Query)
+func searchJaegerTraces(ctx context.Context, conn *Connection, query string, limit int, start, end, minDuration, maxDuration string) (json.RawMessage, error) {
+	params := parseJaegerQueryParams(query)
 	if params.Get("service") == "" {
 		return nil, errx.Validation("missing_service", "Jaeger search requires a service name (e.g. service=velda-edge)")
 	}
 	params.Set("limit", strconv.Itoa(limit))
-	if v := unixSecToMicros(in.Start); v != "" {
+	if v := unixSecToMicros(start); v != "" {
 		params.Set("start", v)
 	}
-	if v := unixSecToMicros(in.End); v != "" {
+	if v := unixSecToMicros(end); v != "" {
 		params.Set("end", v)
 	}
-	if v := strings.TrimSpace(in.MinDuration); v != "" {
-		params.Set("minDuration", v)
+	if minDuration != "" {
+		params.Set("minDuration", minDuration)
 	}
-	if v := strings.TrimSpace(in.MaxDuration); v != "" {
-		params.Set("maxDuration", v)
+	if maxDuration != "" {
+		params.Set("maxDuration", maxDuration)
 	}
 
 	raw, err := proxyGET(ctx, conn, conn.Endpoint+"/api/traces?"+params.Encode())

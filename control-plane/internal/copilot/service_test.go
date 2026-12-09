@@ -69,14 +69,7 @@ func TestChatAutoRepairAndSettingsRedaction(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	enabled := true
-	saved, err := svc.UpdateSettings(ctx, UpdateSettingsRequest{
-		Provider: "openai",
-		Endpoint: srv.URL,
-		Model:    "gpt-4o-mini",
-		APIKey:   "sk-secret-123",
-		Enabled:  &enabled,
-	})
+	saved, err := svc.UpdateSettings(ctx, "openai", srv.URL, "gpt-4o-mini", "sk-secret-123", 0.2, 2048, true)
 	if err != nil {
 		t.Fatalf("UpdateSettings: %v", err)
 	}
@@ -85,19 +78,11 @@ func TestChatAutoRepairAndSettingsRedaction(t *testing.T) {
 	}
 
 	// Updating with mask must preserve existing encrypted key.
-	if _, err := svc.UpdateSettings(ctx, UpdateSettingsRequest{
-		Provider: "openai",
-		Endpoint: srv.URL,
-		Model:    "gpt-4o-mini",
-		APIKey:   secretbox.Mask,
-		Enabled:  &enabled,
-	}); err != nil {
+	if _, err := svc.UpdateSettings(ctx, "openai", srv.URL, "gpt-4o-mini", secretbox.Mask, 0.2, 2048, true); err != nil {
 		t.Fatalf("UpdateSettings mask preserve: %v", err)
 	}
 
-	resp, err := svc.Chat(ctx, "user-alice", ChatRequest{
-		Messages: []ChatMessage{{Role: "user", Content: "Add HTTPS redirect plugin"}},
-	})
+	resp, err := svc.Chat(ctx, "user-alice", []ChatMessage{{Role: "user", Content: "Add HTTPS redirect plugin"}}, true, true, "")
 	if err != nil {
 		t.Fatalf("Chat: %v", err)
 	}
@@ -280,20 +265,11 @@ func TestHarnessCompactTOCAndLookupLoop(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	enabled := true
-	if _, err := svc.UpdateSettings(ctx, UpdateSettingsRequest{
-		Provider: "openai",
-		Endpoint: srv.URL,
-		Model:    "test-model",
-		Enabled:  &enabled,
-	}); err != nil {
+	if _, err := svc.UpdateSettings(ctx, "openai", srv.URL, "test-model", "", 0.2, 2048, true); err != nil {
 		t.Fatalf("UpdateSettings: %v", err)
 	}
 
-	resp, err := svc.Chat(ctx, "user-alice", ChatRequest{
-		CurrentPath: "/plugins",
-		Messages:    []ChatMessage{{Role: "user", Content: "Help secure my API"}},
-	})
+	resp, err := svc.Chat(ctx, "user-alice", []ChatMessage{{Role: "user", Content: "Help secure my API"}}, true, true, "/plugins")
 	if err != nil {
 		t.Fatalf("Chat: %v", err)
 	}

@@ -27,26 +27,9 @@ type Settings struct {
 	UpdatedAt   time.Time `json:"updated_at,omitempty"`
 }
 
-type UpdateSettingsRequest struct {
-	Provider    string   `json:"provider"`
-	Endpoint    string   `json:"endpoint"`
-	Model       string   `json:"model"`
-	APIKey      string   `json:"api_key"`
-	Temperature *float64 `json:"temperature,omitempty"`
-	MaxTokens   *int     `json:"max_tokens,omitempty"`
-	Enabled     *bool    `json:"enabled,omitempty"`
-}
-
 type ChatMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
-}
-
-type ChatRequest struct {
-	Messages            []ChatMessage `json:"messages"`
-	IncludeDraftContext *bool         `json:"include_draft_context,omitempty"`
-	AutoFix             *bool         `json:"auto_fix,omitempty"`
-	CurrentPath         string        `json:"current_path,omitempty"`
 }
 
 type ValidationReport struct {

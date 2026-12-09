@@ -3,6 +3,7 @@ package obs
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -68,13 +69,9 @@ func (r *Repository) Get(ctx context.Context, id string) (*Connection, error) {
 	return &conn, nil
 }
 
-func (r *Repository) Upsert(ctx context.Context, id string, req UpsertConnectionRequest) (*Connection, error) {
-	enabled := true
-	if req.Enabled != nil {
-		enabled = *req.Enabled
-	}
-	if req.IsDefault {
-		_, _ = r.store.Exec(ctx, `UPDATE obs_connections SET is_default = FALSE WHERE signal = ? AND id <> ?`, req.Signal, id)
+func (r *Repository) Upsert(ctx context.Context, id, name, signal, provider, endpoint string, auth, tlsCfg, settings json.RawMessage, isDefault, enabled bool) (*Connection, error) {
+	if isDefault {
+		_, _ = r.store.Exec(ctx, `UPDATE obs_connections SET is_default = FALSE WHERE signal = ? AND id <> ?`, signal, id)
 	}
 	var conn Connection
 	err := r.store.QueryRow(ctx, `
@@ -92,9 +89,9 @@ func (r *Repository) Upsert(ctx context.Context, id string, req UpsertConnection
 			enabled = EXCLUDED.enabled,
 			updated_at = ?
 		RETURNING id, name, signal, provider, endpoint, auth_json, tls_json, settings_json, is_default, enabled, created_at, updated_at
-	`, id, req.Name, req.Signal, req.Provider, req.Endpoint,
-		string(req.Auth), string(req.TLS), string(req.Settings),
-		req.IsDefault, enabled, r.store.NowArg()).Scan(
+	`, id, name, signal, provider, endpoint,
+		string(auth), string(tlsCfg), string(settings),
+		isDefault, enabled, r.store.NowArg()).Scan(
 		&conn.ID, &conn.Name, &conn.Signal, &conn.Provider, &conn.Endpoint,
 		db.ScanJSON(&conn.Auth), db.ScanJSON(&conn.TLS), db.ScanJSON(&conn.Settings),
 		&conn.IsDefault, &conn.Enabled, db.ScanTime(&conn.CreatedAt), db.ScanTime(&conn.UpdatedAt),

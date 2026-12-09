@@ -1,7 +1,10 @@
 package obs
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -26,16 +29,60 @@ func (h *Handler) ListConnections(c *gin.Context) {
 }
 
 func (h *Handler) CreateConnection(c *gin.Context) {
-	var req UpsertConnectionRequest
+	var req struct {
+		ID        string          `json:"id,omitempty"`
+		Name      string          `json:"name"`
+		Signal    string          `json:"signal"`
+		Provider  string          `json:"provider"`
+		Endpoint  string          `json:"endpoint"`
+		Auth      json.RawMessage `json:"auth,omitempty"`
+		TLS       json.RawMessage `json:"tls,omitempty"`
+		Settings  json.RawMessage `json:"settings,omitempty"`
+		IsDefault bool            `json:"is_default"`
+		Enabled   *bool           `json:"enabled,omitempty"`
+	}
 	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	req.Signal = strings.ToLower(strings.TrimSpace(req.Signal))
+	req.Provider = strings.ToLower(strings.TrimSpace(req.Provider))
+	req.Endpoint = strings.TrimRight(strings.TrimSpace(req.Endpoint), "/")
+	if req.Name == "" {
+		errx.Write(c, errx.Validation("invalid_name", "connection name is required"))
+		return
+	}
+	if req.Signal != "metrics" && req.Signal != "logs" && req.Signal != "traces" {
+		errx.Write(c, errx.Validation("invalid_signal", "signal must be metrics, logs, or traces"))
+		return
+	}
+	if !isValidProvider(req.Provider) {
+		errx.Write(c, errx.Validation("invalid_provider", "unsupported provider: "+req.Provider))
+		return
+	}
+	if _, err := url.ParseRequestURI(req.Endpoint); err != nil {
+		errx.Write(c, errx.Validation("invalid_endpoint", fmt.Sprintf("invalid endpoint URL: %v", err)))
+		return
+	}
+	if len(req.Auth) == 0 || string(req.Auth) == "null" {
+		req.Auth = json.RawMessage(`{}`)
+	}
+	if len(req.TLS) == 0 || string(req.TLS) == "null" {
+		req.TLS = json.RawMessage(`{}`)
+	}
+	if len(req.Settings) == 0 || string(req.Settings) == "null" {
+		req.Settings = json.RawMessage(`{}`)
+	}
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
 	}
 	id := strings.TrimSpace(req.ID)
 	if id == "" {
 		id = errx.NewUUIDv7()
 	}
-	item, err := h.svc.UpsertConnection(c.Request.Context(), id, req)
+	item, err := h.svc.UpsertConnection(c.Request.Context(), id, req.Name, req.Signal, req.Provider, req.Endpoint, req.Auth, req.TLS, req.Settings, req.IsDefault, enabled)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -44,12 +91,56 @@ func (h *Handler) CreateConnection(c *gin.Context) {
 }
 
 func (h *Handler) UpdateConnection(c *gin.Context) {
-	var req UpsertConnectionRequest
+	var req struct {
+		ID        string          `json:"id,omitempty"`
+		Name      string          `json:"name"`
+		Signal    string          `json:"signal"`
+		Provider  string          `json:"provider"`
+		Endpoint  string          `json:"endpoint"`
+		Auth      json.RawMessage `json:"auth,omitempty"`
+		TLS       json.RawMessage `json:"tls,omitempty"`
+		Settings  json.RawMessage `json:"settings,omitempty"`
+		IsDefault bool            `json:"is_default"`
+		Enabled   *bool           `json:"enabled,omitempty"`
+	}
 	if err := errx.DecodeJSON(c, &req); err != nil {
 		errx.Write(c, err)
 		return
 	}
-	item, err := h.svc.UpsertConnection(c.Request.Context(), c.Param("id"), req)
+	req.Name = strings.TrimSpace(req.Name)
+	req.Signal = strings.ToLower(strings.TrimSpace(req.Signal))
+	req.Provider = strings.ToLower(strings.TrimSpace(req.Provider))
+	req.Endpoint = strings.TrimRight(strings.TrimSpace(req.Endpoint), "/")
+	if req.Name == "" {
+		errx.Write(c, errx.Validation("invalid_name", "connection name is required"))
+		return
+	}
+	if req.Signal != "metrics" && req.Signal != "logs" && req.Signal != "traces" {
+		errx.Write(c, errx.Validation("invalid_signal", "signal must be metrics, logs, or traces"))
+		return
+	}
+	if !isValidProvider(req.Provider) {
+		errx.Write(c, errx.Validation("invalid_provider", "unsupported provider: "+req.Provider))
+		return
+	}
+	if _, err := url.ParseRequestURI(req.Endpoint); err != nil {
+		errx.Write(c, errx.Validation("invalid_endpoint", fmt.Sprintf("invalid endpoint URL: %v", err)))
+		return
+	}
+	if len(req.Auth) == 0 || string(req.Auth) == "null" {
+		req.Auth = json.RawMessage(`{}`)
+	}
+	if len(req.TLS) == 0 || string(req.TLS) == "null" {
+		req.TLS = json.RawMessage(`{}`)
+	}
+	if len(req.Settings) == 0 || string(req.Settings) == "null" {
+		req.Settings = json.RawMessage(`{}`)
+	}
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	item, err := h.svc.UpsertConnection(c.Request.Context(), c.Param("id"), req.Name, req.Signal, req.Provider, req.Endpoint, req.Auth, req.TLS, req.Settings, req.IsDefault, enabled)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -91,17 +182,17 @@ func (h *Handler) QueryMetrics(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
+	req.Query = strings.TrimSpace(req.Query)
+	if req.Query == "" {
+		errx.Write(c, errx.Validation("empty_query", "metrics query is required"))
+		return
+	}
 	conn, err := h.svc.GetConnection(c.Request.Context(), req.ConnectionID)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	raw, err := h.svc.QueryMetrics(c.Request.Context(), conn, MetricsQueryInput{
-		Query: req.Query,
-		Start: req.Start,
-		End:   req.End,
-		Step:  req.Step,
-	})
+	raw, err := h.svc.QueryMetrics(c.Request.Context(), conn, req.Query, req.Start, req.End, strings.TrimSpace(req.Step))
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -121,17 +212,17 @@ func (h *Handler) QueryLogs(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
+	req.Query = strings.TrimSpace(req.Query)
+	if req.Query == "" {
+		errx.Write(c, errx.Validation("empty_query", "log query is required"))
+		return
+	}
 	conn, err := h.svc.GetConnection(c.Request.Context(), req.ConnectionID)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	raw, err := h.svc.QueryLogs(c.Request.Context(), conn, LogsQueryInput{
-		Query: req.Query,
-		Start: req.Start,
-		End:   req.End,
-		Limit: req.Limit,
-	})
+	raw, err := h.svc.QueryLogs(c.Request.Context(), conn, req.Query, req.Start, req.End, req.Limit)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -158,14 +249,7 @@ func (h *Handler) SearchTraces(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	raw, err := h.svc.SearchTraces(c.Request.Context(), conn, TracesSearchInput{
-		Query:       req.Query,
-		Limit:       req.Limit,
-		Start:       req.Start,
-		End:         req.End,
-		MinDuration: req.MinDuration,
-		MaxDuration: req.MaxDuration,
-	})
+	raw, err := h.svc.SearchTraces(c.Request.Context(), conn, req.Query, req.Limit, strings.TrimSpace(req.Start), strings.TrimSpace(req.End), strings.TrimSpace(req.MinDuration), strings.TrimSpace(req.MaxDuration))
 	if err != nil {
 		errx.Write(c, err)
 		return

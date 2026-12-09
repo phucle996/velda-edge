@@ -29,11 +29,7 @@ func TestQueryMetricsPostAndSettings(t *testing.T) {
 		Endpoint: srv.URL,
 		Settings: json.RawMessage(`{"http_method":"POST","default_step":"30s","custom_query_params":"timeout=5s"}`),
 	}
-	_, err := svc.QueryMetrics(context.Background(), conn, MetricsQueryInput{
-		Query: "rate(velda_requests_total[5m])",
-		Start: "100",
-		End:   "200",
-	})
+	_, err := svc.QueryMetrics(context.Background(), conn, "rate(velda_requests_total[5m])", "100", "200", "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -63,7 +59,7 @@ func TestQueryClickHouseUserSQL(t *testing.T) {
 		Settings: json.RawMessage(`{"database":"velda_analytics","table":"velda_access_logs","time_column":"timestamp"}`),
 	}
 	userSQL := "SELECT * FROM velda_access_logs WHERE method = 'GET' LIMIT 10"
-	raw, err := svc.QueryLogs(context.Background(), conn, LogsQueryInput{Query: userSQL})
+	raw, err := svc.QueryLogs(context.Background(), conn, userSQL, "", "", 0)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -91,10 +87,7 @@ func TestQueryElasticsearchStringAndDSL(t *testing.T) {
 		Endpoint: srv.URL,
 		Settings: json.RawMessage(`{"index_pattern":"velda-logs-*","time_field":"@timestamp"}`),
 	}
-	raw, err := svc.QueryLogs(context.Background(), conn, LogsQueryInput{
-		Query: "reason:rate_limited",
-		Limit: 25,
-	})
+	raw, err := svc.QueryLogs(context.Background(), conn, "reason:rate_limited", "", "", 25)
 	if err != nil {
 		t.Fatalf("query_string failed: %v", err)
 	}
@@ -106,7 +99,7 @@ func TestQueryElasticsearchStringAndDSL(t *testing.T) {
 	}
 
 	rawDSL := `{"size":5,"query":{"match_all":{}}}`
-	if _, err := svc.QueryLogs(context.Background(), conn, LogsQueryInput{Query: rawDSL}); err != nil {
+	if _, err := svc.QueryLogs(context.Background(), conn, rawDSL, "", "", 0); err != nil {
 		t.Fatalf("raw DSL failed: %v", err)
 	}
 	if lastBody != rawDSL {
@@ -132,7 +125,7 @@ func TestJaegerSearchAndWaterfall(t *testing.T) {
 	svc := &Service{}
 	conn := &Connection{Provider: "jaeger", Endpoint: srv.URL}
 
-	searchRaw, err := svc.SearchTraces(context.Background(), conn, TracesSearchInput{Query: "service=velda-edge"})
+	searchRaw, err := svc.SearchTraces(context.Background(), conn, "service=velda-edge", 0, "", "", "", "")
 	if err != nil {
 		t.Fatalf("jaeger search failed: %v", err)
 	}

@@ -3,10 +3,7 @@ package obs
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
-	"net/url"
-	"strings"
 	"time"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
@@ -57,36 +54,6 @@ func probePathForProvider(p string) string {
 	default:
 		return "/-/ready"
 	}
-}
-
-func validateConn(req *UpsertConnectionRequest) error {
-	req.Name = strings.TrimSpace(req.Name)
-	req.Signal = strings.ToLower(strings.TrimSpace(req.Signal))
-	req.Provider = strings.ToLower(strings.TrimSpace(req.Provider))
-	req.Endpoint = strings.TrimRight(strings.TrimSpace(req.Endpoint), "/")
-
-	if req.Name == "" {
-		return errx.Validation("invalid_name", "connection name is required")
-	}
-	if req.Signal != "metrics" && req.Signal != "logs" && req.Signal != "traces" {
-		return errx.Validation("invalid_signal", "signal must be metrics, logs, or traces")
-	}
-	if !isValidProvider(req.Provider) {
-		return errx.Validation("invalid_provider", "unsupported provider: "+req.Provider)
-	}
-	if _, err := url.ParseRequestURI(req.Endpoint); err != nil {
-		return errx.Validation("invalid_endpoint", fmt.Sprintf("invalid endpoint URL: %v", err))
-	}
-	if len(req.Auth) == 0 || string(req.Auth) == "null" {
-		req.Auth = json.RawMessage(`{}`)
-	}
-	if len(req.TLS) == 0 || string(req.TLS) == "null" {
-		req.TLS = json.RawMessage(`{}`)
-	}
-	if len(req.Settings) == 0 || string(req.Settings) == "null" {
-		req.Settings = json.RawMessage(`{}`)
-	}
-	return nil
 }
 
 func (s *Service) sealJSONFields(raw, existing json.RawMessage, keys ...string) (json.RawMessage, error) {
@@ -220,25 +187,22 @@ func (s *Service) GetConnection(ctx context.Context, id string) (*Connection, er
 	return conn, nil
 }
 
-func (s *Service) UpsertConnection(ctx context.Context, id string, req UpsertConnectionRequest) (*Connection, error) {
-	if err := validateConn(&req); err != nil {
-		return nil, err
-	}
+func (s *Service) UpsertConnection(ctx context.Context, id, name, signal, provider, endpoint string, auth, tlsCfg, settings json.RawMessage, isDefault, enabled bool) (*Connection, error) {
 	var existingAuth, existingTLS json.RawMessage
 	if prev, err := s.repo.Get(ctx, id); err == nil && prev != nil {
 		existingAuth = prev.Auth
 		existingTLS = prev.TLS
 	}
 	var err error
-	req.Auth, err = s.sealJSONFields(req.Auth, existingAuth, "token", "password", "api_key")
+	auth, err = s.sealJSONFields(auth, existingAuth, "token", "password", "api_key")
 	if err != nil {
 		return nil, err
 	}
-	req.TLS, err = s.sealJSONFields(req.TLS, existingTLS, "client_key_pem")
+	tlsCfg, err = s.sealJSONFields(tlsCfg, existingTLS, "client_key_pem")
 	if err != nil {
 		return nil, err
 	}
-	saved, err := s.repo.Upsert(ctx, id, req)
+	saved, err := s.repo.Upsert(ctx, id, name, signal, provider, endpoint, auth, tlsCfg, settings, isDefault, enabled)
 	if err != nil {
 		return nil, err
 	}
