@@ -358,7 +358,7 @@ async fn send_h3_mirror(
         return;
     };
     let l7_req = L7Request::new(method, uri, Version::HTTP_3, headers, body);
-    let _ = client.send_request(l7_req).await;
+    let _ = client.send_request(&l7_req).await;
 }
 
 async fn stream_h1_mirror(
@@ -552,7 +552,7 @@ async fn stream_h3_mirror(
 
     let open_res = match tokio::time::timeout(
         MIRROR_TIMEOUT,
-        client.open_stream(method, uri.clone(), headers.clone(), None, false),
+        client.open_stream(method, &uri, &headers, None, false),
     )
     .await
     {
@@ -567,7 +567,7 @@ async fn stream_h3_mirror(
                 _held_lease = Some(fresh_lease);
                 tokio::time::timeout(
                     MIRROR_TIMEOUT,
-                    fresh_client.open_stream(method, uri, headers, None, false),
+                    fresh_client.open_stream(method, &uri, &headers, None, false),
                 )
                 .await
                 .ok()

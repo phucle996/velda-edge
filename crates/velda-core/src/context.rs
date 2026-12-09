@@ -53,7 +53,7 @@ impl RequestContext {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RequestState {
     pub request_id: u128,
     pub ingress_time_nanos: u64,

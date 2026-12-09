@@ -855,7 +855,10 @@ pub(crate) async fn run_http1_loop<IO>(
             if plan.pre_route_hooks.is_some() || plan.pre_upstream_hooks.is_some() {
                 let method = req_head.method;
                 let uri = std::mem::take(&mut req_head.uri);
-                let headers = std::mem::take(&mut req_head.headers);
+                let headers = std::mem::replace(
+                    &mut req_head.headers,
+                    velda_core::HeaderWorkspace::detached(),
+                );
                 let mut l7_req = L7Request::new(
                     method,
                     uri,
@@ -864,7 +867,7 @@ pub(crate) async fn run_http1_loop<IO>(
                     velda_core::Body::Empty,
                 );
                 l7_req.ingress_time_nanos = ingress_nanos;
-                l7_req.state = req_state.clone();
+                l7_req.state = req_state;
 
                 if let Some(hooks) = &plan.pre_route_hooks {
                     let saved_norm_uri = raw_uri_before_norm

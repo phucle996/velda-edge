@@ -888,7 +888,7 @@ async fn process_http3_request(
                 const PIPE: PipeKind = PipeKind::BufferedH3H2;
                 global_metrics().record_stream_start(PIPE);
                 let (mut resp, upstream_addr, completion) =
-                    pipe::buffered::serve_h2(&req, upstream).await;
+                    pipe::buffered::serve_h2(&mut req, upstream).await;
                 if let Some(post_hooks) = &plan.post_response_hooks {
                     velda_plugin::run_post_response_plugins(
                         post_hooks,
@@ -915,7 +915,7 @@ async fn process_http3_request(
                 const PIPE: PipeKind = PipeKind::ServerStreamH3H2;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::server_stream::serve_h2(&req, responder, upstream, plan).await,
+                    pipe::server_stream::serve_h2(&mut req, responder, upstream, plan).await,
                     PIPE,
                 )
             }
@@ -923,7 +923,7 @@ async fn process_http3_request(
                 const PIPE: PipeKind = PipeKind::ClientStreamH3H2;
                 global_metrics().record_stream_start(PIPE);
                 let (mut resp, upstream_addr, completion) =
-                    pipe::client_stream::serve_h2(&req, upstream).await;
+                    pipe::client_stream::serve_h2(&mut req, upstream).await;
                 if let Some(post_hooks) = &plan.post_response_hooks {
                     velda_plugin::run_post_response_plugins(
                         post_hooks,
@@ -950,7 +950,7 @@ async fn process_http3_request(
                 const PIPE: PipeKind = PipeKind::DuplexH3H2;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::duplex::serve_h2(&req, responder, upstream, plan).await,
+                    pipe::duplex::serve_h2(&mut req, responder, upstream, plan).await,
                     PIPE,
                 )
             }
@@ -961,7 +961,7 @@ async fn process_http3_request(
                 const PIPE: PipeKind = PipeKind::BufferedH3H1;
                 global_metrics().record_stream_start(PIPE);
                 let (mut resp, upstream_addr, completion) =
-                    pipe::buffered::serve_h1(&req, upstream).await;
+                    pipe::buffered::serve_h1(&mut req, upstream).await;
                 if let Some(post_hooks) = &plan.post_response_hooks {
                     velda_plugin::run_post_response_plugins(
                         post_hooks,
@@ -988,7 +988,7 @@ async fn process_http3_request(
                 const PIPE: PipeKind = PipeKind::ServerStreamH3H1;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::server_stream::serve_h1(&req, responder, upstream, plan).await,
+                    pipe::server_stream::serve_h1(&mut req, responder, upstream, plan).await,
                     PIPE,
                 )
             }
@@ -996,7 +996,7 @@ async fn process_http3_request(
                 const PIPE: PipeKind = PipeKind::ClientStreamH3H1;
                 global_metrics().record_stream_start(PIPE);
                 let (mut resp, upstream_addr, completion) =
-                    pipe::client_stream::serve_h1(&req, upstream).await;
+                    pipe::client_stream::serve_h1(&mut req, upstream).await;
                 if let Some(post_hooks) = &plan.post_response_hooks {
                     velda_plugin::run_post_response_plugins(
                         post_hooks,
@@ -1023,7 +1023,7 @@ async fn process_http3_request(
                 const PIPE: PipeKind = PipeKind::DuplexH3H1;
                 global_metrics().record_stream_start(PIPE);
                 (
-                    pipe::duplex::serve_h1(&req, responder, upstream, plan).await,
+                    pipe::duplex::serve_h1(&mut req, responder, upstream, plan).await,
                     PIPE,
                 )
             }

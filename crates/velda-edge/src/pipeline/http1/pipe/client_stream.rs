@@ -507,7 +507,7 @@ where
         .path_and_query()
         .map(|pq| pq.as_str())
         .unwrap_or("/");
-    let uri = http::Uri::builder()
+    let mut uri = http::Uri::builder()
         .scheme(scheme)
         .authority(authority)
         .path_and_query(path_and_query)
@@ -515,7 +515,7 @@ where
         .unwrap_or_else(|_| req_head.uri.clone());
 
     let (response_future, mut send_stream) = match client
-        .send_request(req_head.method, uri, req_head.headers.clone(), false)
+        .send_request_reusable(req_head.method, &mut uri, &mut req_head.headers, false)
         .await
     {
         Ok(parts) => parts,
@@ -781,9 +781,9 @@ where
     let (sender, response_rx) = match client
         .open_stream(
             req_head.method,
-            req_head.uri.clone(),
-            req_head.headers.clone(),
-            initial_chunk.clone(),
+            &req_head.uri,
+            &req_head.headers,
+            initial_chunk.as_deref(),
             initial_is_fin,
         )
         .await
@@ -821,9 +821,9 @@ where
             match fresh_client
                 .open_stream(
                     req_head.method,
-                    req_head.uri.clone(),
-                    req_head.headers.clone(),
-                    initial_chunk.clone(),
+                    &req_head.uri,
+                    &req_head.headers,
+                    initial_chunk.as_deref(),
                     initial_is_fin,
                 )
                 .await

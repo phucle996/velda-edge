@@ -25,7 +25,10 @@ enum BodyEvent {
 type ClientHeadAck = (
     u32,
     oneshot::Receiver<Result<Http2ClientResponse, Http2Outcome>>,
+    Uri,
+    HeaderWorkspace,
 );
+type ClientHeadReply = Result<ClientHeadAck, (Http2Outcome, Uri, HeaderWorkspace)>;
 
 enum ClientCmd {
     SendRequest {
@@ -33,7 +36,7 @@ enum ClientCmd {
         uri: Uri,
         headers: HeaderWorkspace,
         end_stream: bool,
-        sid_tx: oneshot::Sender<Result<ClientHeadAck, Http2Outcome>>,
+        sid_tx: oneshot::Sender<ClientHeadReply>,
         queued_send_bytes: Arc<AtomicUsize>,
         send_notify: Arc<Notify>,
         stream_max_body: usize,
@@ -125,8 +128,19 @@ impl Http2Client {
     pub async fn send_request(
         &self,
         method: impl Into<velda_core::HttpMethod>,
-        uri: Uri,
-        headers: HeaderWorkspace,
+        mut uri: Uri,
+        mut headers: HeaderWorkspace,
+        end_stream: bool,
+    ) -> Result<(Http2ResponseFuture, Http2ClientSendStream), Http2Outcome> {
+        self.send_request_reusable(method, &mut uri, &mut headers, end_stream)
+            .await
+    }
+
+    pub async fn send_request_reusable(
+        &self,
+        method: impl Into<velda_core::HttpMethod>,
+        uri: &mut Uri,
+        headers: &mut HeaderWorkspace,
         end_stream: bool,
     ) -> Result<(Http2ResponseFuture, Http2ClientSendStream), Http2Outcome> {
         let method = method.into();
@@ -136,20 +150,40 @@ impl Http2Client {
         let (sid_tx, sid_rx) = oneshot::channel();
         let queued_send_bytes = Arc::new(AtomicUsize::new(0));
         let send_notify = Arc::new(Notify::new());
-        self.cmd_tx
-            .send(ClientCmd::SendRequest {
-                method,
-                uri,
-                headers,
-                end_stream,
-                sid_tx,
-                queued_send_bytes: Arc::clone(&queued_send_bytes),
-                send_notify: Arc::clone(&send_notify),
-                stream_max_body: self.default_max_body_size,
-            })
-            .map_err(|_| Http2Outcome::ConnectionClosed)?;
+        let owned_uri = std::mem::take(uri);
+        let owned_headers = std::mem::replace(headers, HeaderWorkspace::detached());
+        if let Err(mpsc::error::SendError(ClientCmd::SendRequest {
+            uri: returned_uri,
+            headers: returned_headers,
+            ..
+        })) = self.cmd_tx.send(ClientCmd::SendRequest {
+            method,
+            uri: owned_uri,
+            headers: owned_headers,
+            end_stream,
+            sid_tx,
+            queued_send_bytes: Arc::clone(&queued_send_bytes),
+            send_notify: Arc::clone(&send_notify),
+            stream_max_body: self.default_max_body_size,
+        }) {
+            *uri = returned_uri;
+            *headers = returned_headers;
+            return Err(Http2Outcome::ConnectionClosed);
+        }
 
-        let (stream_id, head_rx) = sid_rx.await.map_err(|_| Http2Outcome::ConnectionClosed)??;
+        let (stream_id, head_rx) = match sid_rx.await {
+            Ok(Ok((stream_id, head_rx, returned_uri, returned_headers))) => {
+                *uri = returned_uri;
+                *headers = returned_headers;
+                (stream_id, head_rx)
+            }
+            Ok(Err((err, returned_uri, returned_headers))) => {
+                *uri = returned_uri;
+                *headers = returned_headers;
+                return Err(err);
+            }
+            Err(_) => return Err(Http2Outcome::ConnectionClosed),
+        };
 
         let send_stream = Http2ClientSendStream {
             stream_id,
@@ -437,6 +471,22 @@ async fn run_client_driver<IO>(
                                     &mut streams,
                                     Http2Outcome::Protocol(proto_err),
                                 );
+                                cmd_rx.close();
+                                while let Ok(cmd) = cmd_rx.try_recv() {
+                                    if let ClientCmd::SendRequest {
+                                        uri,
+                                        headers,
+                                        sid_tx,
+                                        ..
+                                    } = cmd
+                                    {
+                                        let _ = sid_tx.send(Err((
+                                            Http2Outcome::ConnectionClosed,
+                                            uri,
+                                            headers,
+                                        )));
+                                    }
+                                }
                                 return;
                             }
                         }
@@ -465,6 +515,18 @@ async fn run_client_driver<IO>(
         let _ = wr.flush().await;
     }
     fail_all_client_streams(&mut streams, Http2Outcome::ConnectionClosed);
+    cmd_rx.close();
+    while let Ok(cmd) = cmd_rx.try_recv() {
+        if let ClientCmd::SendRequest {
+            uri,
+            headers,
+            sid_tx,
+            ..
+        } = cmd
+        {
+            let _ = sid_tx.send(Err((Http2Outcome::ConnectionClosed, uri, headers)));
+        }
+    }
 }
 
 fn handle_client_cmd(
@@ -501,7 +563,7 @@ fn handle_client_cmd(
                             max_body_size: stream_max_body,
                         },
                     );
-                    let _ = sid_tx.send(Ok((stream_id, head_rx)));
+                    let _ = sid_tx.send(Ok((stream_id, head_rx, uri, headers)));
                 }
                 Err(pe) => {
                     let err = if pe.code == H2ErrorCode::REFUSED_STREAM {
@@ -516,7 +578,7 @@ fn handle_client_cmd(
                     } else {
                         Http2Outcome::Protocol(pe)
                     };
-                    let _ = sid_tx.send(Err(err));
+                    let _ = sid_tx.send(Err((err, uri, headers)));
                 }
             }
         }

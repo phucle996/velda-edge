@@ -270,7 +270,7 @@ pub(crate) async fn serve_h1(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve_h2(
-    req_head: Http2ServerRequestHead,
+    mut req_head: Http2ServerRequestHead,
     mut receiver: Http2StreamReceiver,
     responder: Http2Responder,
     meta: Arc<DownstreamMeta>,
@@ -313,13 +313,13 @@ pub(crate) async fn serve_h2(
     let upstream_addr = Some(lease.endpoint);
 
     let duplex_res = async {
-        let is_head = req_head.method == http::Method::HEAD;
+        let is_head = req_head.method == velda_core::HttpMethod::Head;
         let is_empty_upload = receiver.is_end_stream();
         let (response_fut, mut send_stream) = client
-            .send_request(
+            .send_request_reusable(
                 req_head.method,
-                req_head.uri.clone(),
-                req_head.headers.clone(),
+                &mut req_head.uri,
+                &mut req_head.headers,
                 is_empty_upload,
             )
             .await?;
@@ -487,17 +487,12 @@ pub(crate) async fn serve_h3(
         }
     };
 
-    let h3_req_headers = if plan.post_response_hooks.is_some() {
-        req_head.headers.clone()
-    } else {
-        std::mem::take(&mut req_head.headers)
-    };
     let (sender, response_rx) = match client
         .open_stream(
             req_head.method,
-            req_head.uri,
-            h3_req_headers,
-            first_chunk,
+            &req_head.uri,
+            &req_head.headers,
+            first_chunk.as_deref(),
             is_fin,
         )
         .await

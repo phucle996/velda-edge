@@ -377,13 +377,16 @@ async fn dispatch_grpc_tcp_request_stream(
         if plan.pre_route_hooks.is_some() || plan.pre_upstream_hooks.is_some() {
             let mut l7_req = L7Request::new(
                 server_stream.head.method,
-                server_stream.head.uri.clone(),
+                std::mem::take(&mut server_stream.head.uri),
                 http::Version::HTTP_2,
-                std::mem::take(&mut server_stream.head.headers),
+                std::mem::replace(
+                    &mut server_stream.head.headers,
+                    velda_core::HeaderWorkspace::detached(),
+                ),
                 velda_core::Body::Empty,
             );
             l7_req.ingress_time_nanos = ingress_nanos;
-            l7_req.state = req_state.clone();
+            l7_req.state = req_state;
 
             if let Some(hooks) = &plan.pre_route_hooks {
                 let mut action = velda_plugin::run_pre_route_plugins(hooks, &mut l7_req);

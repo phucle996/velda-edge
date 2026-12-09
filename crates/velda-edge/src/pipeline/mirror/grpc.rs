@@ -140,7 +140,7 @@ async fn send_grpc_udp_mirror(
         return;
     };
     let l7_req = L7Request::new(method, uri, Version::HTTP_3, headers, body);
-    let _ = client.send_request(l7_req).await;
+    let _ = client.send_request(&l7_req).await;
 }
 
 async fn stream_grpc_tcp_mirror(
@@ -240,5 +240,5 @@ async fn stream_grpc_udp_mirror(
         headers,
         Body::Bytes(acc.freeze()),
     );
-    let _ = tokio::time::timeout(MIRROR_TIMEOUT, client.send_request(l7_req)).await;
+    let _ = tokio::time::timeout(MIRROR_TIMEOUT, client.send_request(&l7_req)).await;
 }

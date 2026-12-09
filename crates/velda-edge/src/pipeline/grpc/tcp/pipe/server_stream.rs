@@ -18,7 +18,7 @@ use velda_grpc::udp::client::connector::GrpcUdpClient;
 use velda_http2::server::request::Http2ServerRequestHead;
 
 async fn pipe_server_stream_tcp(
-    head: &Http2ServerRequestHead,
+    head: &mut Http2ServerRequestHead,
     req_data: &Bytes,
     respond: &mut GrpcResponder,
     connector: &mut GrpcUpstreamConnector,
@@ -51,12 +51,7 @@ async fn pipe_server_stream_tcp(
 
         let has_body = !req_data.is_empty();
         let (upstream_resp_fut, mut upstream_send_stream) = connector
-            .open_stream(
-                head.method,
-                head.uri.clone(),
-                head.headers.clone(),
-                !has_body,
-            )
+            .open_stream_reusable(head.method, &mut head.uri, &mut head.headers, !has_body)
             .await?;
 
         if has_body {
@@ -192,7 +187,7 @@ pub(crate) async fn serve_tcp(
     let mut upstream_addr = client.target();
 
     let mut res = pipe_server_stream_tcp(
-        &server_stream.head,
+        &mut server_stream.head,
         &req_data,
         &mut server_stream.respond,
         &mut client,
@@ -211,7 +206,7 @@ pub(crate) async fn serve_tcp(
         if let Ok(mut fresh_client) = upstream.acquire_fresh(config).await {
             upstream_addr = fresh_client.target();
             res = pipe_server_stream_tcp(
-                &server_stream.head,
+                &mut server_stream.head,
                 &req_data,
                 &mut server_stream.respond,
                 &mut fresh_client,
@@ -255,7 +250,7 @@ async fn pipe_server_stream_udp(
             }
         }
 
-        client.send_request(req.clone()).await
+        client.send_request(req).await
     };
 
     tokio::time::timeout(timeout, workflow)
@@ -291,9 +286,9 @@ pub(crate) async fn serve_udp(
 
     let l7_req = L7Request::new(
         server_stream.head.method,
-        server_stream.head.uri.clone(),
+        server_stream.head.uri,
         http::Version::HTTP_3,
-        server_stream.head.headers.clone(),
+        server_stream.head.headers,
         Body::Bytes(req_data),
     );
 
@@ -380,7 +375,7 @@ pub(crate) async fn serve_udp(
 }
 
 async fn pipe_server_stream_rdma(
-    head: &Http2ServerRequestHead,
+    head: &mut Http2ServerRequestHead,
     req_data: &Bytes,
     respond: &mut GrpcResponder,
     connector: &mut GrpcUpstreamConnector,
@@ -413,12 +408,7 @@ async fn pipe_server_stream_rdma(
 
         let has_body = !req_data.is_empty();
         let (upstream_resp_fut, mut upstream_send_stream) = connector
-            .open_stream(
-                head.method,
-                head.uri.clone(),
-                head.headers.clone(),
-                !has_body,
-            )
+            .open_stream_reusable(head.method, &mut head.uri, &mut head.headers, !has_body)
             .await?;
 
         if has_body {
@@ -554,7 +544,7 @@ pub(crate) async fn serve_rdma(
     let mut upstream_addr = client.target();
 
     let mut res = pipe_server_stream_rdma(
-        &server_stream.head,
+        &mut server_stream.head,
         &req_data,
         &mut server_stream.respond,
         &mut client,
@@ -573,7 +563,7 @@ pub(crate) async fn serve_rdma(
         if let Ok(mut fresh_client) = upstream.acquire_fresh(config).await {
             upstream_addr = fresh_client.target();
             res = pipe_server_stream_rdma(
-                &server_stream.head,
+                &mut server_stream.head,
                 &req_data,
                 &mut server_stream.respond,
                 &mut fresh_client,

@@ -620,7 +620,7 @@ async fn serve_http2_stream(
             let uri = std::mem::take(&mut req_head.uri);
             let headers = std::mem::replace(
                 &mut req_head.headers,
-                velda_core::memory::header::HeaderWorkspace::empty(0),
+                velda_core::memory::header::HeaderWorkspace::detached(),
             );
             let mut l7_req = L7Request::new(
                 method,
@@ -630,7 +630,7 @@ async fn serve_http2_stream(
                 velda_core::Body::Empty,
             );
             l7_req.ingress_time_nanos = ingress_time_nanos;
-            l7_req.state = req_state.clone();
+            l7_req.state = req_state;
 
             if let Some(hooks) = &plan.pre_route_hooks {
                 let saved_norm_uri =

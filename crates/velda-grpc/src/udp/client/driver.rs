@@ -7,17 +7,14 @@ use http::{StatusCode, Version};
 use quinn_proto::{Dir, Endpoint, Event, StreamEvent, StreamId};
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot};
-use velda_core::{Body, HeaderWorkspace, L7Request, L7Response};
+use velda_core::{Body, HeaderWorkspace, L7Response};
 
 use crate::outcome::GrpcOutcome;
-use crate::udp::wire::{
-    UdpFrame, decode_qpack, decode_udp_frame, encode_qpack_request, encode_udp_frame,
-};
+use crate::udp::wire::{UdpFrame, decode_qpack, decode_udp_frame};
 
-#[allow(clippy::large_enum_variant)]
 pub(crate) enum ClientCommand {
     SendRequest {
-        request: L7Request,
+        wire_buf: BytesMut,
         reply_tx: oneshot::Sender<Result<L7Response, GrpcOutcome>>,
     },
     Close,
@@ -75,7 +72,7 @@ pub(crate) async fn run_client_driver(
         tokio::select! {
             cmd_opt = command_rx.recv() => {
                 match cmd_opt {
-                    Some(ClientCommand::SendRequest { request, reply_tx }) => {
+                    Some(ClientCommand::SendRequest { wire_buf, reply_tx }) => {
                         let Some(stream_id) = conn.streams().open(Dir::Bi) else {
                             let _ = reply_tx.send(Err(GrpcOutcome::Protocol(
                                 "No bidirectional streams available on QUIC connection".into(),
@@ -83,28 +80,10 @@ pub(crate) async fn run_client_driver(
                             continue;
                         };
 
-                        let mut header_buf = BytesMut::new();
-                        encode_qpack_request(
-                            &request.method,
-                            &request.uri,
-                            &request.headers,
-                            &mut header_buf,
-                        );
-
-                        let mut send_buf = BytesMut::new();
-                        encode_udp_frame(&UdpFrame::Headers(header_buf.freeze()), &mut send_buf);
-
-                        let b = request.body.as_slice();
-                        if !b.is_empty() {
-                            crate::udp::wire::encode_varint(0x00, &mut send_buf);
-                            crate::udp::wire::encode_varint(b.len() as u64, &mut send_buf);
-                            send_buf.extend_from_slice(b);
-                        }
-
                         let mut written = 0;
                         let mut write_err = None;
-                        while written < send_buf.len() {
-                            match conn.send_stream(stream_id).write(&send_buf[written..]) {
+                        while written < wire_buf.len() {
+                            match conn.send_stream(stream_id).write(&wire_buf[written..]) {
                                 Ok(n) if n > 0 => written += n,
                                 Ok(_) => break,
                                 Err(e) => {

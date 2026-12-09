@@ -651,7 +651,7 @@ where
     let max_body_size = h2_config.max_body_size.min(conn.config().max_body_size);
     let mut pipe_res = send_h2_buffered(
         &client,
-        &req_head,
+        &mut req_head,
         &body_bytes,
         is_tls,
         upstream_host,
@@ -670,7 +670,7 @@ where
             conn.last_upstream_port_be = fresh_lease.endpoint.1;
             pipe_res = send_h2_buffered(
                 &fresh_client,
-                &req_head,
+                &mut req_head,
                 &body_bytes,
                 is_tls,
                 upstream_host,
@@ -738,7 +738,7 @@ where
 
 async fn send_h2_buffered(
     client: &velda_http2::client::connection::Http2Client,
-    req_head: &Http1ServerRequestHead,
+    req_head: &mut Http1ServerRequestHead,
     body: &bytes::Bytes,
     is_tls: bool,
     upstream_host: &str,
@@ -756,7 +756,7 @@ async fn send_h2_buffered(
         .path_and_query()
         .map(|pq| pq.as_str())
         .unwrap_or("/");
-    let uri = http::Uri::builder()
+    let mut uri = http::Uri::builder()
         .scheme(scheme)
         .authority(authority)
         .path_and_query(path_and_query)
@@ -765,7 +765,7 @@ async fn send_h2_buffered(
 
     let has_body = !body.is_empty();
     let (response_future, mut send_stream) = client
-        .send_request(req_head.method, uri, req_head.headers.clone(), !has_body)
+        .send_request_reusable(req_head.method, &mut uri, &mut req_head.headers, !has_body)
         .await?;
     if has_body {
         send_stream.send_data(body.clone(), true)?;
@@ -897,7 +897,7 @@ where
     conn.last_upstream_ip = __u_ip;
     conn.last_upstream_port_be = __u_port;
 
-    let mut pipe_res = client.send_request(l7_req.clone()).await;
+    let mut pipe_res = client.send_request(&l7_req).await;
     let mut _fresh_lease_guard = None;
     if pipe_res
         .as_ref()
@@ -914,7 +914,7 @@ where
             let (__u_ip, __u_port) = fresh_client.target();
             conn.last_upstream_ip = __u_ip;
             conn.last_upstream_port_be = __u_port;
-            pipe_res = fresh_client.send_request(l7_req.clone()).await;
+            pipe_res = fresh_client.send_request(&l7_req).await;
             _fresh_lease_guard = Some(fresh_lease);
         }
     } else {

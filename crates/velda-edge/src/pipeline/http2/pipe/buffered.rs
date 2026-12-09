@@ -308,7 +308,7 @@ pub(crate) async fn serve_h1(
 
 #[allow(clippy::too_many_arguments)]
 async fn forward_buffered(
-    req_head: &Http2ServerRequestHead,
+    req_head: &mut Http2ServerRequestHead,
     body: &Body,
     responder: &mut Http2Responder,
     client: &Http2Client,
@@ -317,13 +317,13 @@ async fn forward_buffered(
     req_state: &velda_core::RequestState,
     plan: &velda_plugin::RoutePluginPlan,
 ) -> Result<(), Http2Outcome> {
-    let is_head = req_head.method == http::Method::HEAD;
+    let is_head = req_head.method == velda_core::HttpMethod::Head;
     let has_body = !body.is_empty();
     let (response_fut, mut send_stream) = client
-        .send_request(
+        .send_request_reusable(
             req_head.method,
-            req_head.uri.clone(),
-            req_head.headers.clone(),
+            &mut req_head.uri,
+            &mut req_head.headers,
             !has_body,
         )
         .await?;
@@ -418,7 +418,7 @@ async fn forward_buffered(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve_h2(
-    req_head: Http2ServerRequestHead,
+    mut req_head: Http2ServerRequestHead,
     mut receiver: Http2StreamReceiver,
     mut responder: Http2Responder,
     meta: Arc<DownstreamMeta>,
@@ -484,7 +484,7 @@ pub(crate) async fn serve_h2(
     let mut upstream_addr = Some(lease.endpoint);
 
     let mut res = forward_buffered(
-        &req_head,
+        &mut req_head,
         &body,
         &mut responder,
         &client,
@@ -505,7 +505,7 @@ pub(crate) async fn serve_h2(
         if let Ok((fresh_client, fresh_lease)) = upstream.acquire_fresh(&config).await {
             upstream_addr = Some(fresh_lease.endpoint);
             res = forward_buffered(
-                &req_head,
+                &mut req_head,
                 &body,
                 &mut responder,
                 &fresh_client,
@@ -621,7 +621,7 @@ pub(crate) async fn serve_h3(
     };
     let mut upstream_addr = Some(client.target());
 
-    let mut pipe_res = client.send_request(l7_req.clone()).await;
+    let mut pipe_res = client.send_request(&l7_req).await;
     let mut _fresh_lease_guard = None;
     if pipe_res
         .as_ref()
@@ -636,7 +636,7 @@ pub(crate) async fn serve_h3(
         );
         if let Ok((fresh_client, fresh_lease)) = upstream.acquire_fresh(&upstream.config).await {
             upstream_addr = Some(fresh_client.target());
-            pipe_res = fresh_client.send_request(l7_req.clone()).await;
+            pipe_res = fresh_client.send_request(&l7_req).await;
             _fresh_lease_guard = Some(fresh_lease);
         }
     } else {

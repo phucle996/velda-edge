@@ -169,6 +169,19 @@ impl GrpcUpstreamConnector {
             .map_err(GrpcOutcome::from_http2)
     }
 
+    pub async fn open_stream_reusable(
+        &self,
+        method: impl Into<HttpMethod>,
+        uri: &mut Uri,
+        headers: &mut HeaderWorkspace,
+        end_of_stream: bool,
+    ) -> Result<(Http2ResponseFuture, Http2ClientSendStream), GrpcOutcome> {
+        self.client
+            .send_request_reusable(method.into(), uri, headers, end_of_stream)
+            .await
+            .map_err(GrpcOutcome::from_http2)
+    }
+
     pub async fn invoke_client_request(
         &mut self,
         req: &super::request::GrpcClientRequest,

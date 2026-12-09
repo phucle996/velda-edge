@@ -31,7 +31,7 @@ async fn pipe_buffered_udp(
             }
         }
 
-        let resp = client.send_request(req.clone()).await?;
+        let resp = client.send_request(req).await?;
 
         let b = resp.body.as_slice();
         if !b.is_empty() {
@@ -70,7 +70,7 @@ async fn pipe_server_stream_udp(
             }
         }
 
-        client.send_request(req.clone()).await
+        client.send_request(req).await
     };
 
     tokio::time::timeout(timeout, workflow)
@@ -86,7 +86,7 @@ async fn pipe_client_stream_udp(
     let timeout = Duration::from_millis(config.max_call_duration_ms);
 
     let workflow = async {
-        let resp = client.send_request(req.clone()).await?;
+        let resp = client.send_request(req).await?;
 
         let b = resp.body.as_slice();
         if !b.is_empty() && b.len() >= 5 {
@@ -112,7 +112,7 @@ async fn pipe_duplex_udp(
     let timeout = Duration::from_millis(config.max_call_duration_ms);
 
     let workflow = async {
-        let resp = client.send_request(req.clone()).await?;
+        let resp = client.send_request(req).await?;
 
         let b = resp.body.as_slice();
         if !b.is_empty() && b.len() >= 5 {

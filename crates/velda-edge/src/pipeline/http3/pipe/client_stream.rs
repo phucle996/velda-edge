@@ -18,16 +18,16 @@ use velda_http3::config::Http3Config;
 use velda_http3::outcome::Http3Outcome;
 
 pub(crate) async fn serve_h1(
-    req: &L7Request,
+    req: &mut L7Request,
     upstream: &Arc<Http1Upstream>,
 ) -> (L7Response, Option<(u128, u16)>, velda_core::Reason) {
-    let mut headers = req.headers.clone();
-    if !headers.contains_key(http::header::HOST)
-        && let Some(host) = velda_http3::server::header::extract_host(&headers, &req.uri)
-        && let Ok(hv) = HeaderValue::from_str(host)
+    if !req.headers.contains_key(http::header::HOST)
+        && let Some(hv) = velda_http3::server::header::extract_host(&req.headers, &req.uri)
+            .and_then(|host| HeaderValue::from_str(host).ok())
     {
-        headers.insert(http::header::HOST, hv);
+        req.headers.insert(http::header::HOST, hv);
     }
+    let headers = &req.headers;
 
     let mut lease = match upstream.acquire().await {
         Ok(l) => l,
@@ -61,7 +61,7 @@ pub(crate) async fn serve_h1(
             velda_http1::client::request::send_request_parts(
                 &req.method,
                 &req.uri,
-                &headers,
+                headers,
                 &req.body,
                 stream,
                 write_buf,
@@ -88,7 +88,7 @@ pub(crate) async fn serve_h1(
                             velda_http1::client::request::send_request_parts(
                                 &req.method,
                                 &req.uri,
-                                &headers,
+                                headers,
                                 &req.body,
                                 f_stream,
                                 f_write_buf,
@@ -288,7 +288,7 @@ pub(crate) async fn serve_h1(
 }
 
 pub(crate) async fn serve_h2(
-    req: &L7Request,
+    req: &mut L7Request,
     upstream: &Arc<Http2Upstream>,
 ) -> (L7Response, Option<(u128, u16)>, velda_core::Reason) {
     let body_bytes = req.body.to_bytes();
@@ -364,12 +364,12 @@ pub(crate) async fn serve_h2(
 
 async fn send_h2_client_stream(
     client: &velda_http2::client::connection::Http2Client,
-    req: &L7Request,
+    req: &mut L7Request,
     body: &bytes::Bytes,
 ) -> Result<L7Response, velda_http2::outcome::Http2Outcome> {
     let has_body = !body.is_empty();
     let (response_future, mut send_stream) = client
-        .send_request(req.method, req.uri.clone(), req.headers.clone(), !has_body)
+        .send_request_reusable(req.method, &mut req.uri, &mut req.headers, !has_body)
         .await?;
     if has_body {
         send_stream.send_data(body.clone(), true)?;
@@ -406,7 +406,7 @@ async fn forward_client_stream(
         return Err(Http3Outcome::PayloadTooLarge(b.len()));
     }
 
-    let resp = client.send_request(req.clone()).await?;
+    let resp = client.send_request(req).await?;
 
     if let Some(content_type) = resp.headers.get(http::header::CONTENT_TYPE)
         && let Ok(ct_str) = content_type.to_str()

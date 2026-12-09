@@ -266,7 +266,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 while retries < 3 {
                     let client = &clients[client_idx];
                     let t0 = Instant::now();
-                    let send_fut = client.send_request(req.clone());
+                    let send_fut = client.send_request(&req);
                     match tokio::time::timeout(
                         std::time::Duration::from_secs(timeout_secs),
                         send_fut,

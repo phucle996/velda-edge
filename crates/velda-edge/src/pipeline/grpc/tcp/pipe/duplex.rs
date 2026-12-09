@@ -190,7 +190,7 @@ async fn pipe_duplex_udp(
     let timeout = Duration::from_millis(config.max_call_duration_ms);
 
     let workflow = async {
-        let resp = client.send_request(req.clone()).await?;
+        let resp = client.send_request(req).await?;
 
         let b = resp.body.as_slice();
         if !b.is_empty() && b.len() >= 5 {
@@ -236,9 +236,9 @@ pub(crate) async fn serve_udp(
 
     let l7_req = L7Request::new(
         server_stream.head.method,
-        server_stream.head.uri.clone(),
+        server_stream.head.uri,
         http::Version::HTTP_3,
-        server_stream.head.headers.clone(),
+        server_stream.head.headers,
         Body::Bytes(req_data),
     );
 

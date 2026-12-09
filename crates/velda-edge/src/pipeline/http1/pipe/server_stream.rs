@@ -624,7 +624,7 @@ where
         .path_and_query()
         .map(|pq| pq.as_str())
         .unwrap_or("/");
-    let uri = http::Uri::builder()
+    let mut uri = http::Uri::builder()
         .scheme(scheme)
         .authority(authority)
         .path_and_query(path_and_query)
@@ -633,7 +633,7 @@ where
 
     let has_body = !body_bytes.is_empty();
     let (response_future, mut send_stream) = match client
-        .send_request(req_head.method, uri, req_head.headers.clone(), !has_body)
+        .send_request_reusable(req_head.method, &mut uri, &mut req_head.headers, !has_body)
         .await
     {
         Ok(parts) => parts,
@@ -883,7 +883,7 @@ where
     conn.last_upstream_ip = __u_ip;
     conn.last_upstream_port_be = __u_port;
 
-    let mut stream_res = client.send_stream_request(l7_req.clone()).await;
+    let mut stream_res = client.send_stream_request(&l7_req).await;
     if let Err(Http3Outcome::ConnectionClosed) = stream_res {
         tracing::debug!(
             upstream = %upstream.id(),
@@ -893,7 +893,7 @@ where
             let (__u_ip, __u_port) = fresh_client.target();
             conn.last_upstream_ip = __u_ip;
             conn.last_upstream_port_be = __u_port;
-            stream_res = fresh_client.send_stream_request(l7_req.clone()).await;
+            stream_res = fresh_client.send_stream_request(&l7_req).await;
         }
     }
 
