@@ -1,8 +1,8 @@
 use bytes::{Bytes, BytesMut};
-use http::{Method, Uri, Version};
+use http::{Uri, Version};
 use tokio::sync::mpsc;
 use velda_core::memory::header::HeaderWorkspace;
-use velda_core::{Body, L7Request};
+use velda_core::{Body, HttpMethod, L7Request};
 
 use super::connection::{ServerBodyEvent, ServerCmd};
 use crate::outcome::Http2Outcome;
@@ -108,34 +108,41 @@ impl Http2Priority {
 
 #[derive(Debug, Clone)]
 pub struct Http2ServerRequestHead {
-    pub method: Method,
     pub uri: Uri,
-    pub version: Version,
     pub headers: HeaderWorkspace,
-    pub stream_id: Option<u32>,
-    pub priority: Http2Priority,
     pub request_id: u128,
     pub ingress_time_nanos: u64,
     pub wire_traits: u64,
+    pub stream_id: Option<u32>,
+    pub priority: Http2Priority,
+    pub method: HttpMethod,
+    pub version: Version,
 }
 
+const _: () = assert!(std::mem::size_of::<Http2ServerRequestHead>() == 192);
+
 impl Http2ServerRequestHead {
-    pub fn new(method: Method, uri: Uri, headers: HeaderWorkspace, stream_id: Option<u32>) -> Self {
+    pub fn new(
+        method: impl Into<HttpMethod>,
+        uri: Uri,
+        headers: HeaderWorkspace,
+        stream_id: Option<u32>,
+    ) -> Self {
         let priority = headers
             .get("priority")
             .map(|val| Http2Priority::from_header_bytes(val.as_bytes()))
             .unwrap_or(Http2Priority::DEFAULT);
 
         Self {
-            method,
             uri,
-            version: Version::HTTP_2,
             headers,
-            stream_id,
-            priority,
             request_id: 0,
             ingress_time_nanos: 0,
             wire_traits: 0,
+            stream_id,
+            priority,
+            method: method.into(),
+            version: Version::HTTP_2,
         }
     }
 }

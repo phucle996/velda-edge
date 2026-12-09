@@ -1,8 +1,8 @@
 use bytes::BytesMut;
 use http::header::{CONTENT_TYPE, HeaderValue, USER_AGENT};
-use http::{Method, StatusCode, Uri};
-use velda_core::HeaderWorkspace;
+use http::{StatusCode, Uri};
 use velda_core::bench_harness::{BenchAllocator, measure, pin_to_core, print_markdown_table};
+use velda_core::{HeaderWorkspace, HttpMethod};
 use velda_http2::headers::sanitize_workspace_headers;
 use velda_http2::proto::hpack::{HpackDecoder, HpackEncoder};
 
@@ -27,7 +27,7 @@ fn main() {
     let mut block = BytesMut::with_capacity(512);
     let uri = Uri::from_static("https://api.velda.io/api/v1/users/42?fields=name");
 
-    enc.encode_request(&Method::GET, &uri, &headers, &mut block);
+    enc.encode_request(&HttpMethod::Get, &uri, &headers, &mut block);
     let encoded_req = block.clone().freeze();
 
     block.clear();
@@ -44,7 +44,7 @@ fn main() {
             5_000,
             || {
                 block.clear();
-                enc.encode_request(&Method::GET, &uri, &headers, &mut block);
+                enc.encode_request(&HttpMethod::Get, &uri, &headers, &mut block);
                 block.len()
             },
         ),

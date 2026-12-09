@@ -527,7 +527,7 @@ async fn process_grpc_udp_request(
     {
         crate::pipeline::mirror::dispatch_grpc_mirror(
             Arc::clone(mirror_up),
-            req.method.clone(),
+            req.method,
             req.uri.clone(),
             req.headers.clone(),
             req.body.clone(),

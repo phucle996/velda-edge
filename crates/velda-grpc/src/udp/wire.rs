@@ -2,7 +2,8 @@ use std::borrow::Cow;
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use http::header::{HeaderName, HeaderValue};
-use http::{Method, StatusCode, Uri};
+use http::{StatusCode, Uri};
+use velda_core::HttpMethod;
 use velda_core::memory::header::{
     DEFAULT_HEADER_CAPACITY, HeaderWorkspace, MAX_WIRE_HEADERS, X_REQUEST_ID, header_key,
 };
@@ -388,7 +389,7 @@ pub struct GrpcUdpIngressEnrich {
 
 #[derive(Debug)]
 pub struct DecodedHeaders {
-    pub method: Option<Method>,
+    pub method: Option<HttpMethod>,
     pub uri: Option<Uri>,
     pub status: Option<StatusCode>,
     pub headers: HeaderWorkspace,
@@ -597,7 +598,7 @@ fn decode_qpack_internal(
         decoded.uri = Some(u);
     }
     if decoded.method.is_none() {
-        decoded.method = Some(Method::POST);
+        decoded.method = Some(HttpMethod::Post);
     }
 
     if let Some(fwd) = forwarding {
@@ -703,9 +704,10 @@ fn apply_header_pair_bytes(
                     pseudo_seq[*pseudo_seq_len] = velda_core::bitfield::PSEUDO_METHOD;
                     *pseudo_seq_len += 1;
                 }
-                if let Ok(m) = Method::from_bytes(val) {
-                    decoded.method = Some(m);
-                }
+                let Some(m) = HttpMethod::from_bytes_strict(val) else {
+                    return Err(GrpcOutcome::Protocol("unsupported HTTP method".into()));
+                };
+                decoded.method = Some(m);
             }
             b":path" => {
                 if *pseudo_seq_len < 4 {
@@ -852,7 +854,7 @@ pub fn encode_qpack_response(status: StatusCode, headers: &HeaderWorkspace, dst:
 }
 
 pub fn encode_qpack_request(
-    method: &Method,
+    method: &HttpMethod,
     uri: &Uri,
     headers: &HeaderWorkspace,
     dst: &mut BytesMut,
@@ -861,10 +863,10 @@ pub fn encode_qpack_request(
     dst.put_u8(0x00);
 
     let method_idx = match *method {
-        Method::POST => Some(20),
-        Method::GET => Some(17),
-        Method::PUT => Some(21),
-        Method::DELETE => Some(16),
+        HttpMethod::Post => Some(20),
+        HttpMethod::Get => Some(17),
+        HttpMethod::Put => Some(21),
+        HttpMethod::Delete => Some(16),
         _ => None,
     };
     if let Some(idx) = method_idx {

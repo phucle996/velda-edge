@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::pin::Pin;
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
-use http::{Method, StatusCode, Uri};
+use http::{StatusCode, Uri};
 use tokio::io::AsyncWrite;
 use velda_core::memory::header::HeaderWorkspace;
 
@@ -390,7 +390,7 @@ impl H2Connection {
 
     pub fn send_request(
         &mut self,
-        method: &Method,
+        method: &velda_core::HttpMethod,
         uri: &Uri,
         headers: &HeaderWorkspace,
         end_stream: bool,
@@ -1069,7 +1069,8 @@ impl H2Connection {
             });
         } else {
             if decoded.method.is_none()
-                || (decoded.method != Some(Method::CONNECT) && decoded.uri.is_none())
+                || (decoded.method != Some(velda_core::HttpMethod::Connect)
+                    && decoded.uri.is_none())
             {
                 return Err(self.fail_connection(
                     H2ErrorCode::PROTOCOL_ERROR,
@@ -1380,7 +1381,7 @@ mod tests {
         );
         let uri: Uri = "https://velda.test/upload".parse().unwrap();
         let sid = client
-            .send_request(&Method::POST, &uri, &req_headers, false)
+            .send_request(&velda_core::HttpMethod::Post, &uri, &req_headers, false)
             .unwrap();
         assert_eq!(sid, 1);
 
@@ -1469,7 +1470,12 @@ mod tests {
         let mut client = H2Connection::new(H2Role::Client, cfg);
         let uri: Uri = "https://velda.test/".parse().unwrap();
         let sid = client
-            .send_request(&Method::GET, &uri, &HeaderWorkspace::empty(0), true)
+            .send_request(
+                &velda_core::HttpMethod::Get,
+                &uri,
+                &HeaderWorkspace::empty(0),
+                true,
+            )
             .unwrap();
 
         let mut srv_bytes = BytesMut::new();
@@ -1490,7 +1496,12 @@ mod tests {
         for i in 0..4u32 {
             let stream_id = 1 + i * 2;
             let mut hblock = BytesMut::new();
-            c_enc.encode_request(&Method::GET, &uri, &HeaderWorkspace::empty(0), &mut hblock);
+            c_enc.encode_request(
+                &velda_core::HttpMethod::Get,
+                &uri,
+                &HeaderWorkspace::empty(0),
+                &mut hblock,
+            );
             write_headers_frames(stream_id, &hblock, false, 16384, &mut req_buf);
             write_rst_stream(stream_id, H2ErrorCode::CANCEL, &mut req_buf);
         }
@@ -1513,7 +1524,12 @@ mod tests {
         let mut c_enc2 = HpackEncoder::default();
         let mut w1 = BytesMut::from(&CONNECTION_PREFACE[..]);
         let mut hb = BytesMut::new();
-        c_enc2.encode_request(&Method::GET, &uri, &HeaderWorkspace::empty(0), &mut hb);
+        c_enc2.encode_request(
+            &velda_core::HttpMethod::Get,
+            &uri,
+            &HeaderWorkspace::empty(0),
+            &mut hb,
+        );
         write_headers_frames(1, &hb, true, 16384, &mut w1);
         assert_eq!(server2.feed_bytes(&w1).unwrap().len(), 1);
         let _ = server2.take_outbound();
@@ -1521,7 +1537,12 @@ mod tests {
         server2.initiate_graceful_shutdown();
         let mut w2 = BytesMut::new();
         hb.clear();
-        c_enc2.encode_request(&Method::GET, &uri, &HeaderWorkspace::empty(0), &mut hb);
+        c_enc2.encode_request(
+            &velda_core::HttpMethod::Get,
+            &uri,
+            &HeaderWorkspace::empty(0),
+            &mut hb,
+        );
         write_headers_frames(3, &hb, true, 16384, &mut w2);
         assert!(server2.feed_bytes(&w2).unwrap().is_empty());
 
@@ -1695,7 +1716,7 @@ mod tests {
         );
         let s1 = cli
             .send_request(
-                &Method::POST,
+                &velda_core::HttpMethod::Post,
                 &"https://grpc.velda.dev/svc.Echo/Say".parse().unwrap(),
                 &hws,
                 false,
@@ -1703,7 +1724,7 @@ mod tests {
             .unwrap();
         let s2 = cli
             .send_request(
-                &Method::POST,
+                &velda_core::HttpMethod::Post,
                 &"https://grpc.velda.dev/svc.Echo/Two".parse().unwrap(),
                 &hws,
                 false,
@@ -1796,13 +1817,13 @@ mod tests {
         let empty_ws = HeaderWorkspace::empty(2);
 
         let s1 = client
-            .send_request(&Method::GET, &uri1, &empty_ws, true)
+            .send_request(&velda_core::HttpMethod::Get, &uri1, &empty_ws, true)
             .unwrap();
         let s2 = client
-            .send_request(&Method::GET, &uri2, &empty_ws, true)
+            .send_request(&velda_core::HttpMethod::Get, &uri2, &empty_ws, true)
             .unwrap();
         let s3 = client
-            .send_request(&Method::GET, &uri3, &empty_ws, true)
+            .send_request(&velda_core::HttpMethod::Get, &uri3, &empty_ws, true)
             .unwrap();
         let _ = server.feed_bytes(&client.take_outbound()).unwrap();
 

@@ -35,7 +35,7 @@ pub(crate) enum ClientCommand {
         reply_tx: oneshot::Sender<Result<Http3StreamResponse, Http3Outcome>>,
     },
     OpenStream {
-        method: http::Method,
+        method: velda_core::HttpMethod,
         uri: http::Uri,
         headers: HeaderWorkspace,
         initial_chunk: Option<bytes::Bytes>,
@@ -67,7 +67,7 @@ enum StreamReply {
 }
 
 struct ActiveStreamSlot {
-    method: http::Method,
+    method: velda_core::HttpMethod,
     reply: StreamReply,
     headers: Option<(Option<StatusCode>, HeaderWorkspace)>,
     raw_buf: BytesMut,
@@ -157,7 +157,7 @@ fn dispatch_open_command(
 ) {
     match cmd {
         ClientCommand::SendRequest { request, reply_tx } => {
-            let req_method = request.method.clone();
+            let req_method = request.method;
 
             let mut header_buf = BytesMut::new();
             encode_qpack_request(
@@ -193,7 +193,7 @@ fn dispatch_open_command(
             streams.insert(stream_id, slot);
         }
         ClientCommand::SendStreamRequest { request, reply_tx } => {
-            let req_method = request.method.clone();
+            let req_method = request.method;
 
             let mut header_buf = BytesMut::new();
             encode_qpack_request(
@@ -237,7 +237,7 @@ fn dispatch_open_command(
             is_fin,
             reply_tx,
         } => {
-            let req_method = method.clone();
+            let req_method = method;
 
             let mut header_buf = BytesMut::new();
             encode_qpack_request(&method, &uri, &headers, &mut header_buf);
@@ -645,7 +645,7 @@ pub(crate) async fn run_client_driver(
                                 reply_tx,
                                 data_payload,
                             } => {
-                                let is_no_body = slot.method == http::Method::HEAD
+                                let is_no_body = slot.method == velda_core::HttpMethod::Head
                                     || status_code.is_informational()
                                     || status_code == StatusCode::NO_CONTENT
                                     || status_code == StatusCode::NOT_MODIFIED;

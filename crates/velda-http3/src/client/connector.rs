@@ -92,7 +92,7 @@ impl Http3Client {
 
     pub async fn open_stream(
         &self,
-        method: http::Method,
+        method: impl Into<velda_core::HttpMethod>,
         uri: http::Uri,
         headers: velda_core::HeaderWorkspace,
         initial_chunk: Option<bytes::Bytes>,
@@ -107,7 +107,7 @@ impl Http3Client {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.command_tx
             .send(ClientCommand::OpenStream {
-                method,
+                method: method.into(),
                 uri,
                 headers,
                 initial_chunk,

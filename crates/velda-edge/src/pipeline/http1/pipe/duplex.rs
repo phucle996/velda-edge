@@ -85,7 +85,7 @@ where
 
     let cfg = *conn.config();
     sanitize_headers(&mut req_head.headers);
-    let req_method = req_head.method.clone();
+    let req_method = req_head.method;
 
     let idle_timeout = Duration::from_millis(cfg.idle_timeout_ms);
     let target_reserve = cfg.client_body_buffer_size.max(262144);
@@ -1105,12 +1105,7 @@ where
 
     let is_eos = framing == Http1BodyFraming::Empty;
     let (response_future, mut send_stream) = match client
-        .send_request(
-            req_head.method.clone(),
-            uri,
-            req_head.headers.clone(),
-            is_eos,
-        )
+        .send_request(req_head.method, uri, req_head.headers.clone(), is_eos)
         .await
     {
         Ok(parts) => parts,
@@ -1512,7 +1507,7 @@ where
     let mut _lease_guard = Some(lease);
     let (sender, response_rx) = match client
         .open_stream(
-            req_head.method.clone(),
+            req_head.method,
             req_head.uri.clone(),
             req_head.headers.clone(),
             initial_chunk.clone(),
@@ -1552,7 +1547,7 @@ where
             _lease_guard = Some(fresh_lease);
             match fresh_client
                 .open_stream(
-                    req_head.method.clone(),
+                    req_head.method,
                     req_head.uri.clone(),
                     req_head.headers.clone(),
                     initial_chunk.clone(),

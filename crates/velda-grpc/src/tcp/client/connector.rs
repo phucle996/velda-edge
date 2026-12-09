@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use http::{Method, Uri};
-use velda_core::{HeaderWorkspace, L7Request, L7Response};
+use http::Uri;
+use velda_core::{HeaderWorkspace, HttpMethod, L7Request, L7Response};
 use velda_http2::client::connection::{Http2Client, Http2ClientSendStream, Http2ResponseFuture};
 use velda_tls::TlsClientEngine;
 
@@ -158,13 +158,13 @@ impl GrpcUpstreamConnector {
 
     pub async fn open_stream(
         &self,
-        method: Method,
+        method: impl Into<HttpMethod>,
         uri: Uri,
         headers: HeaderWorkspace,
         end_of_stream: bool,
     ) -> Result<(Http2ResponseFuture, Http2ClientSendStream), GrpcOutcome> {
         self.client
-            .send_request(method, uri, headers, end_of_stream)
+            .send_request(method.into(), uri, headers, end_of_stream)
             .await
             .map_err(GrpcOutcome::from_http2)
     }

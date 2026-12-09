@@ -1,10 +1,10 @@
 use bytes::{Bytes, BytesMut};
 use http::header::{CONTENT_TYPE, USER_AGENT};
-use http::{HeaderValue, Method, StatusCode, Uri, Version};
+use http::{HeaderValue, StatusCode, Uri, Version};
 use velda_core::bench_harness::{
     BenchAllocator, measure, measure_batched, pin_to_core, print_markdown_table,
 };
-use velda_core::{Body, HeaderWorkspace};
+use velda_core::{Body, HeaderWorkspace, HttpMethod};
 use velda_http1::client::request::encode_request_head;
 use velda_http1::client::response::decode_response;
 use velda_http1::config::Http1Config;
@@ -73,7 +73,7 @@ fn main() {
         ),
         measure("encode_request_head (reused buf)", 50, 5_000, || {
             enc_buf.clear();
-            encode_request_head(&Method::GET, &uri, &req_headers, None, &mut enc_buf);
+            encode_request_head(&HttpMethod::Get, &uri, &req_headers, None, &mut enc_buf);
             enc_buf.len()
         }),
         measure(

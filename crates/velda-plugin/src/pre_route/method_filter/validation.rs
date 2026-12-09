@@ -1,29 +1,7 @@
+use velda_core::HttpMethod;
+
 use super::config::MethodFilterConfig;
 use crate::error::PluginError;
-
-fn is_valid_method_token(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes().all(|b| {
-            b.is_ascii_alphanumeric()
-                || matches!(
-                    b,
-                    b'!' | b'#'
-                        | b'$'
-                        | b'%'
-                        | b'&'
-                        | b'\''
-                        | b'*'
-                        | b'+'
-                        | b'-'
-                        | b'.'
-                        | b'^'
-                        | b'_'
-                        | b'`'
-                        | b'|'
-                        | b'~'
-                )
-        })
-}
 
 pub fn validate_method_filter_config(
     plugin_id: &str,
@@ -43,13 +21,13 @@ pub fn validate_method_filter_config(
 
     let mut normalized = Vec::with_capacity(cfg.allowed_methods.len());
     for method in &cfg.allowed_methods {
-        let upper = method.trim().to_ascii_uppercase();
-        if !is_valid_method_token(&upper) {
+        let parsed = HttpMethod::from_str_ascii_case(method.trim());
+        if parsed == HttpMethod::Unknown {
             return Err(PluginError::Config(format!(
-                "Plugin '{plugin_id}': invalid HTTP method token '{method}'"
+                "Plugin '{plugin_id}': unsupported HTTP method '{method}'"
             )));
         }
-        normalized.push(upper);
+        normalized.push(parsed.as_str().to_owned());
     }
 
     normalized.sort_unstable();

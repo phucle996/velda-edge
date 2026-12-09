@@ -515,12 +515,7 @@ where
         .unwrap_or_else(|_| req_head.uri.clone());
 
     let (response_future, mut send_stream) = match client
-        .send_request(
-            req_head.method.clone(),
-            uri,
-            req_head.headers.clone(),
-            false,
-        )
+        .send_request(req_head.method, uri, req_head.headers.clone(), false)
         .await
     {
         Ok(parts) => parts,
@@ -785,7 +780,7 @@ where
     let mut _lease_guard = Some(lease);
     let (sender, response_rx) = match client
         .open_stream(
-            req_head.method.clone(),
+            req_head.method,
             req_head.uri.clone(),
             req_head.headers.clone(),
             initial_chunk.clone(),
@@ -825,7 +820,7 @@ where
             _lease_guard = Some(fresh_lease);
             match fresh_client
                 .open_stream(
-                    req_head.method.clone(),
+                    req_head.method,
                     req_head.uri.clone(),
                     req_head.headers.clone(),
                     initial_chunk.clone(),

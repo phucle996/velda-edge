@@ -333,12 +333,7 @@ pub(in crate::pipeline::http3) async fn serve_h2(
     let has_body = !req.body.is_empty();
 
     let (response_fut, mut send_stream) = match client
-        .send_request(
-            req.method.clone(),
-            req.uri.clone(),
-            req.headers.clone(),
-            !has_body,
-        )
+        .send_request(req.method, req.uri.clone(), req.headers.clone(), !has_body)
         .await
     {
         Ok(res) => res,
@@ -355,12 +350,7 @@ pub(in crate::pipeline::http3) async fn serve_h2(
                     upstream_addr = Some(fresh_lease.endpoint);
                     lease = Some(fresh_lease);
                     match fresh_client
-                        .send_request(
-                            req.method.clone(),
-                            req.uri.clone(),
-                            req.headers.clone(),
-                            !has_body,
-                        )
+                        .send_request(req.method, req.uri.clone(), req.headers.clone(), !has_body)
                         .await
                     {
                         Ok(res) => res,

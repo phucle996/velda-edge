@@ -1,13 +1,13 @@
 use bytes::{BufMut, BytesMut};
-use http::{Method, Uri};
+use http::Uri;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
-use velda_core::{Body, HeaderWorkspace};
+use velda_core::{Body, HeaderWorkspace, HttpMethod};
 
 use crate::outcome::Http1Outcome;
 use crate::server::request::Http1ServerRequestHead;
 
-fn encode_request_line(method: &Method, uri: &Uri, dst: &mut BytesMut) {
-    dst.put_slice(method.as_str().as_bytes());
+fn encode_request_line(method: HttpMethod, uri: &Uri, dst: &mut BytesMut) {
+    dst.put_slice(method.as_bytes());
     dst.put_slice(b" ");
     let path_and_query = uri
         .path_and_query()
@@ -19,7 +19,7 @@ fn encode_request_line(method: &Method, uri: &Uri, dst: &mut BytesMut) {
 
 #[inline]
 pub fn encode_request_head(
-    method: &Method,
+    method: &HttpMethod,
     uri: &Uri,
     headers: &HeaderWorkspace,
     body_len: Option<usize>,
@@ -28,7 +28,7 @@ pub fn encode_request_head(
     let needed = 128 + headers.len() * 48;
     crate::server::connection::ensure_io_buf(dst, needed.max(4096));
 
-    encode_request_line(method, uri, dst);
+    encode_request_line(*method, uri, dst);
     for (name, val) in headers.iter() {
         dst.put_slice(name.as_str().as_bytes());
         dst.put_slice(b": ");
@@ -51,7 +51,7 @@ pub fn encode_request_head(
 }
 
 pub async fn send_request_parts<IO>(
-    method: &Method,
+    method: &HttpMethod,
     uri: &Uri,
     headers: &HeaderWorkspace,
     body: &Body,
@@ -183,7 +183,7 @@ where
 pub fn encode_request_head_chunked(head: &Http1ServerRequestHead, write_buf: &mut BytesMut) {
     write_buf.clear();
     write_buf.reserve(128 + head.headers.len() * 48);
-    encode_request_line(&head.method, &head.uri, write_buf);
+    encode_request_line(head.method, &head.uri, write_buf);
 
     let mut has_te = false;
     for (name, val) in head.headers.iter() {

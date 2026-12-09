@@ -235,7 +235,7 @@ pub(crate) async fn serve_udp(
     let bytes_rx = req_data.len() as u64;
 
     let l7_req = L7Request::new(
-        server_stream.head.method.clone(),
+        server_stream.head.method,
         server_stream.head.uri.clone(),
         http::Version::HTTP_3,
         server_stream.head.headers.clone(),

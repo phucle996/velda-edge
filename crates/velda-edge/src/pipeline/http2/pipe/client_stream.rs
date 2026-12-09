@@ -364,7 +364,7 @@ pub(crate) async fn serve_h2(
         let is_head = req_head.method == http::Method::HEAD;
         let (response_fut, mut send_stream) = client
             .send_request(
-                req_head.method.clone(),
+                req_head.method,
                 req_head.uri.clone(),
                 req_head.headers.clone(),
                 false,

@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use http::Version;
 use velda_core::bitfield::*;
-use velda_core::lut::{HttpMethod, classify_user_agent};
+use velda_core::lut::classify_user_agent;
 use velda_core::{Action, L7Request, Reason};
 
 use crate::capability::{AccessLevel, PluginCapability, SupportedProtocols};
@@ -16,7 +16,7 @@ use crate::pre_upstream::bot_detection::compiler::{
     BOOL_TLS_HAS_SNI, BOOL_WIRE_NO_RFC7540, BOOL_WIRE_ODD_SETTINGS, CompiledRuleSet,
     GRP_CIPHER_BKT_SHIFT, GRP_CONN_WIN_SHIFT, GRP_EXT_BKT_SHIFT, GRP_HTTP_VER_SHIFT,
     GRP_INIT_WIN_SHIFT, GRP_METHOD_SHIFT, GRP_PSEUDO_SHIFT, GRP_TLS_ALPN_SHIFT, GRP_TLS_VER_SHIFT,
-    Ja4SetMatcher, compile_ruleset, pseudo_code_to_slot,
+    Ja4SetMatcher, compile_ruleset, method_to_slot, pseudo_code_to_slot,
 };
 use crate::pre_upstream::bot_detection::config::{
     BotDetectionConfig, BotDetectionMode, parse_strict_bot_detection_config,
@@ -112,7 +112,7 @@ impl BotDetectionPlugin {
         let pseudo_slot = pseudo_code_to_slot((wire & WIRE_PSEUDO_ORDER_MASK) as u8);
         let init_win_slot = ((wire & WIRE_INIT_WIN_MASK) >> WIRE_INIT_WIN_SHIFT) as u32;
         let conn_win_slot = ((wire & WIRE_CONN_WIN_MASK) >> WIRE_CONN_WIN_SHIFT) as u32;
-        let method_slot = HttpMethod::from_http_method(&req.method) as u32;
+        let method_slot = method_to_slot(req.method);
 
         let group_bit = (1u64 << (GRP_HTTP_VER_SHIFT + http_slot))
             | (1u64 << (GRP_TLS_VER_SHIFT + tls_ver_slot))

@@ -361,9 +361,7 @@ async fn dispatch_grpc_tcp_request_stream(
     let mut target_upstream: u16 = default_upstream;
     let mut req_state = velda_core::RequestState::new(request_id)
         .with_ingress_time(ingress_nanos)
-        .with_method(velda_core::lut::HttpMethod::from_http_method(
-            &server_stream.head.method,
-        ));
+        .with_method(server_stream.head.method);
     req_state.client_ip = meta.peer_ip;
     req_state.is_tls = meta.is_tls;
     req_state.ja4 = meta.ja4;
@@ -378,7 +376,7 @@ async fn dispatch_grpc_tcp_request_stream(
 
         if plan.pre_route_hooks.is_some() || plan.pre_upstream_hooks.is_some() {
             let mut l7_req = L7Request::new(
-                server_stream.head.method.clone(),
+                server_stream.head.method,
                 server_stream.head.uri.clone(),
                 http::Version::HTTP_2,
                 std::mem::take(&mut server_stream.head.headers),

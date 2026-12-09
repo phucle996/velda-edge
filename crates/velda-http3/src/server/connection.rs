@@ -462,7 +462,7 @@ impl Http3Engine {
                         ) {
                             Ok(decoded) => {
                                 let mut req = L7Request::new(
-                                    decoded.method.unwrap_or(http::Method::GET),
+                                    decoded.method.unwrap_or(velda_core::HttpMethod::Get),
                                     decoded.uri.unwrap_or_else(|| http::Uri::from_static("/")),
                                     http::Version::HTTP_3,
                                     decoded.headers,

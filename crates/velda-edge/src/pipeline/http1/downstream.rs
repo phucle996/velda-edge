@@ -704,7 +704,7 @@ pub(crate) async fn run_http1_loop<IO>(
             .set_proto_mask_bits(velda_http1::simd::H1_BIT_X_REQUEST_ID);
 
         let emit_telemetry = sampling.should_sample();
-        let log_method = velda_core::HttpMethod::from_bytes(req_head.method.as_str().as_bytes());
+        let log_method = req_head.method;
         let (ua_family, ua_os, ua_major_version) = if emit_telemetry
             && velda_http1::simd::h1_has_bit(
                 req_head.headers.proto_mask(),
@@ -853,7 +853,7 @@ pub(crate) async fn run_http1_loop<IO>(
             let mut short_circuit_resp = None;
 
             if plan.pre_route_hooks.is_some() || plan.pre_upstream_hooks.is_some() {
-                let method = std::mem::replace(&mut req_head.method, http::Method::GET);
+                let method = req_head.method;
                 let uri = std::mem::take(&mut req_head.uri);
                 let headers = std::mem::take(&mut req_head.headers);
                 let mut l7_req = L7Request::new(

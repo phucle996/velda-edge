@@ -309,7 +309,7 @@ fn dispatch_server_events(
                 decoded,
                 end_stream,
             } => {
-                let method = decoded.method.unwrap_or(http::Method::GET);
+                let method = decoded.method.unwrap_or(velda_core::HttpMethod::Get);
                 let uri = decoded.uri.unwrap_or_else(|| http::Uri::from_static("/"));
                 let mut head =
                     Http2ServerRequestHead::new(method, uri, decoded.headers, Some(stream_id));

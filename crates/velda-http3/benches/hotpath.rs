@@ -1,10 +1,10 @@
 use bytes::{Bytes, BytesMut};
 use http::header::{CONTENT_TYPE, HeaderValue, USER_AGENT};
-use http::{Method, StatusCode, Uri};
-use velda_core::HeaderWorkspace;
+use http::{StatusCode, Uri};
 use velda_core::bench_harness::{
     BenchAllocator, measure, measure_batched, pin_to_core, print_markdown_table,
 };
+use velda_core::{HeaderWorkspace, HttpMethod};
 use velda_http3::proto::frame::{Http3Frame, decode_frame, decode_varint_slice, encode_frame};
 use velda_http3::proto::huffman::{decode_huffman, encode_huffman};
 use velda_http3::proto::qpack::{decode_qpack, encode_qpack_request, encode_qpack_response};
@@ -27,7 +27,7 @@ fn main() {
 
     let uri = Uri::from_static("https://api.velda.io/api/v1/users/42?fields=name");
     let mut qpack_buf = BytesMut::with_capacity(512);
-    encode_qpack_request(&Method::GET, &uri, &headers, &mut qpack_buf);
+    encode_qpack_request(&HttpMethod::Get, &uri, &headers, &mut qpack_buf);
     let qpack_req = qpack_buf.clone().freeze();
 
     qpack_buf.clear();
@@ -62,7 +62,7 @@ fn main() {
             5_000,
             || {
                 qpack_buf.clear();
-                encode_qpack_request(&Method::GET, &uri, &headers, &mut qpack_buf);
+                encode_qpack_request(&HttpMethod::Get, &uri, &headers, &mut qpack_buf);
                 qpack_buf.len()
             },
         ),

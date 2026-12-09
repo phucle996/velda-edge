@@ -379,12 +379,7 @@ async fn send_h2_buffered(
 ) -> Result<L7Response, velda_http2::outcome::Http2Outcome> {
     let has_body = !body.is_empty();
     let (response_future, mut send_stream) = client
-        .send_request(
-            req.method.clone(),
-            req.uri.clone(),
-            req.headers.clone(),
-            !has_body,
-        )
+        .send_request(req.method, req.uri.clone(), req.headers.clone(), !has_body)
         .await?;
     if has_body {
         send_stream.send_data(body.clone(), true)?;

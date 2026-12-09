@@ -8,8 +8,7 @@ use crate::pre_route::PreRoutePlugin;
 
 pub struct MethodFilterPlugin {
     id: String,
-    allowed_mask: u16,
-    custom_methods: Vec<String>,
+    allowed_mask: u32,
 }
 
 impl MethodFilterPlugin {
@@ -24,32 +23,25 @@ impl MethodFilterPlugin {
             )));
         }
 
-        let mut allowed_mask: u16 = 0;
-        let mut custom_methods: Vec<String> = Vec::new();
+        let mut allowed_mask: u32 = 0;
 
         for raw in allowed_methods {
-            let upper = raw.trim().to_ascii_uppercase();
-            if upper.is_empty() {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
                 return Err(PluginError::Config(format!(
                     "Plugin '{id}': allowed_methods cannot contain empty entries"
                 )));
             }
-            let method = HttpMethod::from_bytes(upper.as_bytes());
-            if method != HttpMethod::Unknown {
-                allowed_mask |= 1u16 << (method as u8);
-            } else {
-                custom_methods.push(upper);
+            let method = HttpMethod::from_str_ascii_case(trimmed);
+            if method == HttpMethod::Unknown {
+                return Err(PluginError::Config(format!(
+                    "Plugin '{id}': unsupported HTTP method '{raw}'"
+                )));
             }
+            allowed_mask |= 1u32 << (method as u8);
         }
 
-        custom_methods.sort_unstable();
-        custom_methods.dedup();
-
-        Ok(Self {
-            id,
-            allowed_mask,
-            custom_methods,
-        })
+        Ok(Self { id, allowed_mask })
     }
 
     pub fn from_config(config: &PluginConfig) -> Result<Self, PluginError> {
@@ -71,35 +63,9 @@ impl PreRoutePlugin for MethodFilterPlugin {
 
     #[inline]
     fn on_request(&self, req: &mut L7Request) -> Action {
-        let method_id: u8 = match req.method {
-            http::Method::GET => HttpMethod::Get as u8,
-            http::Method::POST => HttpMethod::Post as u8,
-            http::Method::PUT => HttpMethod::Put as u8,
-            http::Method::DELETE => HttpMethod::Delete as u8,
-            http::Method::HEAD => HttpMethod::Head as u8,
-            http::Method::OPTIONS => HttpMethod::Options as u8,
-            http::Method::PATCH => HttpMethod::Patch as u8,
-            http::Method::CONNECT => HttpMethod::Connect as u8,
-            http::Method::TRACE => HttpMethod::Trace as u8,
-            _ => HttpMethod::Unknown as u8,
-        };
-        let bit = 1u16 << method_id;
-
-        if (self.allowed_mask & bit) != 0 {
+        if (self.allowed_mask & (1u32 << (req.method as u8))) != 0 {
             return Action::Continue;
         }
-
-        if method_id == 0 && !self.custom_methods.is_empty() {
-            let raw = req.method.as_str();
-            if self
-                .custom_methods
-                .iter()
-                .any(|m| m.eq_ignore_ascii_case(raw))
-            {
-                return Action::Continue;
-            }
-        }
-
         Action::Status(Reason::MethodNotAllowed)
     }
 

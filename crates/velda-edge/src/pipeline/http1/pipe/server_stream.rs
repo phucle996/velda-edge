@@ -633,12 +633,7 @@ where
 
     let has_body = !body_bytes.is_empty();
     let (response_future, mut send_stream) = match client
-        .send_request(
-            req_head.method.clone(),
-            uri,
-            req_head.headers.clone(),
-            !has_body,
-        )
+        .send_request(req_head.method, uri, req_head.headers.clone(), !has_body)
         .await
     {
         Ok(parts) => parts,
@@ -845,7 +840,7 @@ where
         }
     };
 
-    let req_method = req_head.method.clone();
+    let req_method = req_head.method;
 
     sanitize_h3_headers(&mut req_head.headers);
     let req_id = req_head

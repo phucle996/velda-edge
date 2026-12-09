@@ -321,7 +321,7 @@ async fn forward_buffered(
     let has_body = !body.is_empty();
     let (response_fut, mut send_stream) = client
         .send_request(
-            req_head.method.clone(),
+            req_head.method,
             req_head.uri.clone(),
             req_head.headers.clone(),
             !has_body,

@@ -248,9 +248,7 @@ pub(crate) async fn run_http2_loop<IO>(
                                     host,
                                     pq,
                                 );
-                            let log_method = velda_core::HttpMethod::from_bytes(
-                                req_head.method.as_str().as_bytes(),
-                            );
+                            let log_method = req_head.method;
                             velda_observability::global_telemetry_store().emit(
                                 &velda_observability::TelemetryRecord {
                                     request_id: velda_core::request_id::entropy(request_id),
@@ -337,9 +335,7 @@ pub(crate) async fn run_http2_loop<IO>(
                             ),
                         );
                         if emit_telemetry {
-                            let log_method = velda_core::HttpMethod::from_bytes(
-                                req_head.method.as_str().as_bytes(),
-                            );
+                            let log_method = req_head.method;
                             velda_observability::global_telemetry_store().emit(
                                 &velda_observability::TelemetryRecord {
                                     request_id: velda_core::request_id::entropy(request_id),
@@ -401,9 +397,7 @@ pub(crate) async fn run_http2_loop<IO>(
                             ),
                         );
                         if emit_telemetry {
-                            let log_method = velda_core::HttpMethod::from_bytes(
-                                req_head.method.as_str().as_bytes(),
-                            );
+                            let log_method = req_head.method;
                             velda_observability::global_telemetry_store().emit(
                                 &velda_observability::TelemetryRecord {
                                     request_id: velda_core::request_id::entropy(request_id),
@@ -459,9 +453,7 @@ pub(crate) async fn run_http2_loop<IO>(
                             ),
                         );
                         if emit_telemetry {
-                            let log_method = velda_core::HttpMethod::from_bytes(
-                                req_head.method.as_str().as_bytes(),
-                            );
+                            let log_method = req_head.method;
                             velda_observability::global_telemetry_store().emit(
                                 &velda_observability::TelemetryRecord {
                                     request_id: velda_core::request_id::entropy(request_id),
@@ -584,7 +576,7 @@ async fn serve_http2_stream(
     let mut target_mask: u32 = velda_plugin::target_init(default_upstream_id);
     let mut target_upstream = default_upstream_id;
     let peer_ip = meta.peer_ip;
-    let log_method = velda_core::HttpMethod::from_bytes(req_head.method.as_str().as_bytes());
+    let log_method = req_head.method;
     let mut req_state = velda_core::RequestState::new(request_id)
         .with_ingress_time(ingress_time_nanos)
         .with_method(log_method);
@@ -624,7 +616,7 @@ async fn serve_http2_stream(
         let mut short_circuit_resp = None;
 
         if plan.pre_route_hooks.is_some() || plan.pre_upstream_hooks.is_some() {
-            let method = std::mem::replace(&mut req_head.method, http::Method::GET);
+            let method = req_head.method;
             let uri = std::mem::take(&mut req_head.uri);
             let headers = std::mem::replace(
                 &mut req_head.headers,

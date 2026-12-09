@@ -765,12 +765,7 @@ async fn send_h2_buffered(
 
     let has_body = !body.is_empty();
     let (response_future, mut send_stream) = client
-        .send_request(
-            req_head.method.clone(),
-            uri,
-            req_head.headers.clone(),
-            !has_body,
-        )
+        .send_request(req_head.method, uri, req_head.headers.clone(), !has_body)
         .await?;
     if has_body {
         send_stream.send_data(body.clone(), true)?;

@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use bytes::{Bytes, BytesMut};
 use http::header::HeaderValue;
-use http::{Method, Uri, Version};
+use http::{Uri, Version};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
-use velda_core::{Body, HeaderWorkspace, L7Request};
+use velda_core::{Body, HeaderWorkspace, HttpMethod, L7Request};
 use velda_http1::client::header::sanitize_headers as sanitize_h1_headers;
 use velda_http1::client::request::{
     encode_request_head_chunked, send_chunk_vectored, send_request_parts,
@@ -25,7 +25,7 @@ use crate::upstream::{Http1Upstream, Http2Upstream, Http3Upstream, HttpUpstream,
 fn dispatch_http_stream_mirror(
     upstream: &Arc<HttpUpstream>,
     name: &'static str,
-    method: Method,
+    method: HttpMethod,
     uri: Uri,
     headers: HeaderWorkspace,
     rx: TeeRx,
@@ -63,7 +63,7 @@ pub(in crate::pipeline) fn attach_h1_mirror<IO: AsyncRead + AsyncWrite + Unpin>(
     if framing == Http1BodyFraming::Empty {
         dispatch_http_mirror(
             Arc::clone(upstream),
-            req_head.method.clone(),
+            req_head.method,
             req_head.uri.clone(),
             req_head.headers.clone(),
             Body::Empty,
@@ -75,7 +75,7 @@ pub(in crate::pipeline) fn attach_h1_mirror<IO: AsyncRead + AsyncWrite + Unpin>(
     if dispatch_http_stream_mirror(
         upstream,
         "mirror_h1_stream",
-        req_head.method.clone(),
+        req_head.method,
         req_head.uri.clone(),
         req_head.headers.clone(),
         TeeRx::Http1(rx),
@@ -94,7 +94,7 @@ pub(in crate::pipeline) fn attach_h2_mirror(
     if receiver.is_end_stream() {
         dispatch_http_mirror(
             Arc::clone(upstream),
-            req_head.method.clone(),
+            req_head.method,
             req_head.uri.clone(),
             req_head.headers.clone(),
             Body::Empty,
@@ -106,7 +106,7 @@ pub(in crate::pipeline) fn attach_h2_mirror(
     if dispatch_http_stream_mirror(
         upstream,
         "mirror_h2_stream",
-        req_head.method.clone(),
+        req_head.method,
         req_head.uri.clone(),
         req_head.headers.clone(),
         TeeRx::Http2(rx),
@@ -119,7 +119,7 @@ pub(in crate::pipeline) fn attach_h2_mirror(
 #[inline(never)]
 pub(in crate::pipeline) fn dispatch_http_mirror(
     upstream: Arc<HttpUpstream>,
-    method: Method,
+    method: HttpMethod,
     uri: Uri,
     headers: HeaderWorkspace,
     body: Body,
@@ -234,7 +234,7 @@ async fn drain_h1_response_body(
 
 async fn send_h1_mirror(
     upstream: Arc<Http1Upstream>,
-    method: Method,
+    method: HttpMethod,
     uri: Uri,
     mut headers: HeaderWorkspace,
     body: Body,
@@ -301,7 +301,7 @@ async fn send_h1_mirror(
 
 async fn send_h2_mirror(
     upstream: Arc<Http2Upstream>,
-    method: Method,
+    method: HttpMethod,
     uri: Uri,
     headers: HeaderWorkspace,
     body: Body,
@@ -315,12 +315,7 @@ async fn send_h2_mirror(
     let has_body = !body.is_empty();
     let mut _held_lease = Some(lease);
     let res = match client
-        .send_request(
-            method.clone(),
-            built_uri.clone(),
-            headers.clone(),
-            !has_body,
-        )
+        .send_request(method, built_uri.clone(), headers.clone(), !has_body)
         .await
     {
         Ok(pair) => Some(pair),
@@ -353,7 +348,7 @@ async fn send_h2_mirror(
 
 async fn send_h3_mirror(
     upstream: Arc<Http3Upstream>,
-    method: Method,
+    method: HttpMethod,
     uri: Uri,
     mut headers: HeaderWorkspace,
     body: Body,
@@ -368,7 +363,7 @@ async fn send_h3_mirror(
 
 async fn stream_h1_mirror(
     upstream: Arc<Http1Upstream>,
-    method: Method,
+    method: HttpMethod,
     uri: Uri,
     mut headers: HeaderWorkspace,
     mut rx: TeeRx,
@@ -462,7 +457,7 @@ async fn stream_h1_mirror(
 
 async fn stream_h2_mirror(
     upstream: Arc<Http2Upstream>,
-    method: Method,
+    method: HttpMethod,
     uri: Uri,
     headers: HeaderWorkspace,
     mut rx: TeeRx,
@@ -476,7 +471,7 @@ async fn stream_h2_mirror(
     let mut _held_lease = Some(lease);
     let open_res = match tokio::time::timeout(
         MIRROR_TIMEOUT,
-        client.send_request(method.clone(), built_uri.clone(), headers.clone(), false),
+        client.send_request(method, built_uri.clone(), headers.clone(), false),
     )
     .await
     {
@@ -542,7 +537,7 @@ async fn stream_h2_mirror(
 
 async fn stream_h3_mirror(
     upstream: Arc<Http3Upstream>,
-    method: Method,
+    method: HttpMethod,
     uri: Uri,
     mut headers: HeaderWorkspace,
     mut rx: TeeRx,
@@ -557,7 +552,7 @@ async fn stream_h3_mirror(
 
     let open_res = match tokio::time::timeout(
         MIRROR_TIMEOUT,
-        client.open_stream(method.clone(), uri.clone(), headers.clone(), None, false),
+        client.open_stream(method, uri.clone(), headers.clone(), None, false),
     )
     .await
     {
@@ -715,7 +710,7 @@ mod tests {
 
         dispatch_http_mirror(
             mirror_up,
-            Method::POST,
+            HttpMethod::Post,
             Uri::from_static("/api/v1/orders"),
             primary_headers.clone(),
             Body::Bytes(Bytes::from_static(br#"{"order":42}"#)),
@@ -750,7 +745,7 @@ mod tests {
         let (client_io, _peer_io) = tokio::io::duplex(64);
         let mut conn = Http1ServerConnection::new(client_io, Http1Config::auto());
         let req_head = Http1ServerRequestHead::new(
-            Method::POST,
+            HttpMethod::Post,
             Uri::from_static("/upload"),
             Version::HTTP_11,
             primary_headers.clone(),

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 
 use bytes::{Bytes, BytesMut};
-use http::{Method, StatusCode, Uri};
+use http::{StatusCode, Uri};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Notify, mpsc, oneshot};
 use velda_core::memory::header::HeaderWorkspace;
@@ -29,7 +29,7 @@ type ClientHeadAck = (
 
 enum ClientCmd {
     SendRequest {
-        method: Method,
+        method: velda_core::HttpMethod,
         uri: Uri,
         headers: HeaderWorkspace,
         end_stream: bool,
@@ -124,11 +124,12 @@ impl Http2Client {
 
     pub async fn send_request(
         &self,
-        method: Method,
+        method: impl Into<velda_core::HttpMethod>,
         uri: Uri,
         headers: HeaderWorkspace,
         end_stream: bool,
     ) -> Result<(Http2ResponseFuture, Http2ClientSendStream), Http2Outcome> {
+        let method = method.into();
         if !self.is_healthy() {
             return Err(Http2Outcome::ConnectionClosed);
         }

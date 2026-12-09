@@ -197,7 +197,10 @@ pub(crate) async fn handle_http3_udp(
 
             let is_mutation = matches!(
                 req.method,
-                http::Method::POST | http::Method::PUT | http::Method::DELETE | http::Method::PATCH
+                velda_core::HttpMethod::Post
+                    | velda_core::HttpMethod::Put
+                    | velda_core::HttpMethod::Delete
+                    | velda_core::HttpMethod::Patch
             );
             if req_event.is_early_data && is_mutation {
                 tracing::warn!(
@@ -227,8 +230,7 @@ pub(crate) async fn handle_http3_udp(
                     ),
                 );
                 if emit_telemetry {
-                    let log_method =
-                        velda_core::HttpMethod::from_bytes(req.method.as_str().as_bytes());
+                    let log_method = req.method;
                     velda_observability::global_telemetry_store().emit(
                         &velda_observability::TelemetryRecord {
                             request_id: velda_core::request_id::entropy(req.state.request_id),
@@ -290,8 +292,7 @@ pub(crate) async fn handle_http3_udp(
                     ),
                 );
                 if emit_telemetry {
-                    let log_method =
-                        velda_core::HttpMethod::from_bytes(req.method.as_str().as_bytes());
+                    let log_method = req.method;
                     velda_observability::global_telemetry_store().emit(
                         &velda_observability::TelemetryRecord {
                             request_id: velda_core::request_id::entropy(req.state.request_id),
@@ -362,7 +363,7 @@ async fn process_http3_request(
     } else {
         (velda_core::UaFamily::None, velda_core::UaOs::Unknown, 0)
     };
-    let log_method = velda_core::HttpMethod::from_bytes(req.method.as_str().as_bytes());
+    let log_method = req.method;
     let (mut log_url_len, mut log_url_bytes) = if emit_telemetry {
         let pq = req
             .uri
@@ -800,7 +801,7 @@ async fn process_http3_request(
     {
         crate::pipeline::mirror::dispatch_http_mirror(
             Arc::clone(mirror_up),
-            req.method.clone(),
+            req.method,
             req.uri.clone(),
             req.headers.clone(),
             req.body.clone(),

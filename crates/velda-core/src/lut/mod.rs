@@ -39,6 +39,15 @@ mod tests {
 
     #[test]
     fn l1_footprint() {
-        assert_eq!(TOTAL_LUT_BYTES, (64 + 10 + 7 + 41 + 34 + 8) * 16);
+        assert_eq!(
+            TOTAL_LUT_BYTES,
+            (PipeKind::COUNT
+                + HttpMethod::COUNT
+                + WireProtocol::COUNT
+                + Reason::COUNT
+                + UaFamily::COUNT
+                + UaOs::COUNT)
+                * 16
+        );
     }
 }
