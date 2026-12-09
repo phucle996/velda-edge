@@ -91,6 +91,10 @@ func NewWithFallbacks(primary string, fallbacks []string) *Box {
 	return b
 }
 
+func IsSealed(stored string) bool {
+	return strings.HasPrefix(stored, encPrefix)
+}
+
 func (b *Box) Enabled() bool {
 	return b != nil && b.aead != nil
 }

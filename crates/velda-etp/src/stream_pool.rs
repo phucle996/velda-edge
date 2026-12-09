@@ -55,6 +55,11 @@ impl StreamPool {
     }
 
     #[inline]
+    pub async fn connect_fresh_stream(&self) -> Result<EtpStream, EtpError> {
+        self.blueprint.connect_stream().await
+    }
+
+    #[inline]
     pub(crate) async fn connect_fresh(&self) -> Result<EtpStream, EtpError> {
         self.blueprint.connect_stream().await
     }

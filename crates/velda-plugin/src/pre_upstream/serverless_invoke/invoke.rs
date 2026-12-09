@@ -685,6 +685,20 @@ fn append_generic_auth_headers(
     }
 }
 
+fn is_stale_keepalive_error(err: &EtpError) -> bool {
+    matches!(
+        err,
+        EtpError::Io(io_err)
+            if matches!(
+                io_err.kind(),
+                ErrorKind::UnexpectedEof
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::BrokenPipe
+                    | ErrorKind::ConnectionAborted
+            )
+    )
+}
+
 pub async fn invoke_faas(
     pool: &std::sync::Arc<StreamPool>,
     etp_cfg: &FaasEtpConfig,
@@ -693,13 +707,33 @@ pub async fn invoke_faas(
 ) -> Result<FaasWireResponse, EtpError> {
     let req_bytes = build_faas_http1_request(plugin_cfg, etp_cfg, input);
     let mut lease = pool.acquire().await?;
-    let res =
-        send_and_read_faas_http1(&mut lease, &req_bytes, plugin_cfg.max_response_body_bytes).await;
-    match res {
+    let mut received_any_byte = false;
+    match send_and_read_faas_http1(
+        &mut lease,
+        &req_bytes,
+        plugin_cfg.max_response_body_bytes,
+        &mut received_any_byte,
+    )
+    .await
+    {
         Ok((wire_resp, keep_alive)) => {
             if !keep_alive {
                 lease.recreate_in_background();
             }
+            Ok(wire_resp)
+        }
+        Err(err) if !received_any_byte && is_stale_keepalive_error(&err) => {
+            lease.recreate_in_background();
+            drop(lease);
+            let mut fresh = pool.connect_fresh_stream().await?;
+            let mut fresh_rx = false;
+            let (wire_resp, _) = send_and_read_faas_http1(
+                &mut fresh,
+                &req_bytes,
+                plugin_cfg.max_response_body_bytes,
+                &mut fresh_rx,
+            )
+            .await?;
             Ok(wire_resp)
         }
         Err(err) => {
@@ -713,6 +747,7 @@ async fn send_and_read_faas_http1(
     stream: &mut EtpStream,
     req_bytes: &[u8],
     max_body_bytes: usize,
+    received_any_byte: &mut bool,
 ) -> Result<(FaasWireResponse, bool), EtpError> {
     stream.write_all(req_bytes).await?;
     stream.flush().await?;
@@ -730,6 +765,7 @@ async fn send_and_read_faas_http1(
                 "FaaS peer closed before HTTP headers",
             )));
         }
+        *received_any_byte = true;
         buf.extend_from_slice(&tmp[..n]);
         if buf.len() > MAX_RESPONSE_HEADER_BYTES {
             return Err(EtpError::Io(Error::new(
@@ -909,16 +945,25 @@ pub fn decode_faas_response(
     etp_cfg: &FaasEtpConfig,
     wire: FaasWireResponse,
 ) -> L7Response {
-    if etp_cfg.kind == EtpKind::AwsLambda
-        && wire
+    if etp_cfg.kind == EtpKind::AwsLambda {
+        let has_fn_err_header = wire
             .headers
             .iter()
-            .any(|(k, _)| k.eq_ignore_ascii_case("x-amz-function-error"))
-    {
-        return L7Response::from_bytes(StatusCode::BAD_GATEWAY, wire.body).with_header(
-            http::header::CONTENT_TYPE,
-            HeaderValue::from_static("application/json"),
-        );
+            .any(|(k, _)| k.eq_ignore_ascii_case("x-amz-function-error"));
+        let has_lambda_err_envelope = serde_json::from_slice::<serde_json::Value>(&wire.body)
+            .ok()
+            .and_then(|v| v.as_object().cloned())
+            .is_some_and(|obj| {
+                obj.contains_key("errorMessage")
+                    && obj.contains_key("errorType")
+                    && !obj.contains_key("statusCode")
+            });
+        if has_fn_err_header || has_lambda_err_envelope {
+            return L7Response::from_bytes(StatusCode::BAD_GATEWAY, wire.body).with_header(
+                http::header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+        }
     }
 
     if plugin_cfg.payload_format == PayloadFormat::ApiGatewayV2
