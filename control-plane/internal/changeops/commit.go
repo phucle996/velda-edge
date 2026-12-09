@@ -173,7 +173,7 @@ func (s *Service) createCommit(ctx context.Context, actor user.Actor, message, m
 		INSERT INTO change_commits (id, author_id, author_name, base_revision, mode, message, payload_json, payload_hash, summary)
 		VALUES (?,?,?,?,?,?,?,?,?)
 		RETURNING id, author_id, author_name, base_revision, mode, message, payload_json, payload_hash, summary, merged_pr_id, created_at
-	`, errx.NewID("cmt"), actor.ID, actor.Username, baseRev, mode, message, string(canonical), hex.EncodeToString(sum[:]), summary).Scan(
+	`, errx.NewUUIDv7(), actor.ID, actor.Username, baseRev, mode, message, string(canonical), hex.EncodeToString(sum[:]), summary).Scan(
 		&c.ID, &c.AuthorID, &c.AuthorName, &c.BaseRevision, &c.Mode, &c.Message,
 		db.ScanJSON(&c.Payload), &c.PayloadHash, &c.Summary, &c.MergedPRID, db.ScanTime(&c.CreatedAt),
 	)

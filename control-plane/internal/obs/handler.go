@@ -33,7 +33,7 @@ func (h *Handler) CreateConnection(c *gin.Context) {
 	}
 	id := strings.TrimSpace(req.ID)
 	if id == "" {
-		id = errx.NewID("obs")
+		id = errx.NewUUIDv7()
 	}
 	item, err := h.svc.UpsertConnection(c.Request.Context(), id, req)
 	if err != nil {

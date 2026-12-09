@@ -485,7 +485,7 @@ func (s *Service) handleCreatePR(c *gin.Context) {
 		          commit_ids_json, payload_json, payload_hash, diff_json, summary,
 		          author_id, author_name, reviewer_id, reviewer_name, review_comment,
 		          applied_revision, created_at, updated_at, reviewed_at, merged_at
-	`, errx.NewID("pr"), kind, title, strings.TrimSpace(req.Description), mode, baseRev,
+	`, errx.NewUUIDv7(), kind, title, strings.TrimSpace(req.Description), mode, baseRev,
 		string(cidBytes), string(payloadBytes), payloadHash, string(diffBytes), summary,
 		actor.ID, actor.Username,
 	).Scan(

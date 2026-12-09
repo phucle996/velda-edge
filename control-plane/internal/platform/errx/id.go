@@ -7,12 +7,6 @@ import (
 	"time"
 )
 
-func NewID(prefix string) string {
-	var buf [6]byte
-	_, _ = rand.Read(buf[:])
-	return prefix + "_" + hex.EncodeToString(buf[:])
-}
-
 func NewUUIDv7() string {
 	var u [16]byte
 	ms := uint64(time.Now().UnixMilli())

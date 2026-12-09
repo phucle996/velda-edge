@@ -171,7 +171,7 @@ func (s *Service) handleCreateDiscussion(c *gin.Context) {
 		INSERT INTO discussions (id, title, body, status, labels_json, linked_pr_id, author_id, author_name)
 		VALUES (?, ?, ?, 'open', ?, ?, ?, ?)
 		RETURNING id, title, body, status, labels_json, linked_pr_id, author_id, author_name, created_at, updated_at, closed_at
-	`, errx.NewID("dsc"), title, body, string(labelsBytes), linkedPR, actor.ID, actor.Username).Scan(
+	`, errx.NewUUIDv7(), title, body, string(labelsBytes), linkedPR, actor.ID, actor.Username).Scan(
 		&d.ID, &d.Title, &d.Body, &d.Status, db.ScanJSON(&labelsRaw), &d.LinkedPRID,
 		&d.AuthorID, &d.AuthorName, db.ScanTime(&d.CreatedAt), db.ScanTime(&d.UpdatedAt), db.ScanNullTime(&d.ClosedAt),
 	)
