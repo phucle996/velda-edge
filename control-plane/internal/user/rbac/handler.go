@@ -24,7 +24,14 @@ func (h *Handler) ListUsers(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
+	actor := user.ActorFromContext(c)
+	visible := make([]user.User, 0, len(items))
+	for _, u := range items {
+		if actor.CanViewLevel(u.EffectiveLevel()) {
+			visible = append(visible, u)
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"items": visible, "total": len(visible)})
 }
 
 func (h *Handler) CreateUser(c *gin.Context) {
@@ -54,12 +61,16 @@ func (h *Handler) CreateUser(c *gin.Context) {
 			errx.Write(c, errx.Forbidden("forbidden", "missing required permission: roles:assign"))
 			return
 		}
-		rolePerms, err := h.svc.repo.RolePermissionsByName(c.Request.Context(), req.Role)
+		ro, err := h.svc.repo.GetRoleByName(c.Request.Context(), req.Role)
 		if err != nil {
 			errx.Write(c, err)
 			return
 		}
-		if err := checkRolePermSubset(actor, rolePerms); err != nil {
+		if !actor.CanManageLevel(ro.Level) {
+			errx.Write(c, errx.Forbidden("insufficient_role_level", "cannot assign a role of equal or higher rank"))
+			return
+		}
+		if err := checkRolePermSubset(actor, ro.Permissions); err != nil {
 			errx.Write(c, err)
 			return
 		}
@@ -90,8 +101,8 @@ func (h *Handler) UpdateUser(c *gin.Context) {
 	}
 	actor := user.ActorFromContext(c)
 	targetID := c.Param("id")
-	if actor.ID == targetID && req.Enabled != nil && !*req.Enabled {
-		errx.Write(c, errx.Validation("self_lockout_forbidden", "cannot disable your own account"))
+	if actor.ID == targetID {
+		errx.Write(c, errx.Forbidden("self_manage_forbidden", "manage your own account via My Account"))
 		return
 	}
 	target, err := h.svc.repo.GetUser(c.Request.Context(), targetID)
@@ -99,19 +110,9 @@ func (h *Handler) UpdateUser(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	if target.Username == "admin" {
-		if req.Enabled != nil && !*req.Enabled {
-			errx.Write(c, errx.Forbidden("protected_admin_forbidden", "the system admin user cannot be disabled"))
-			return
-		}
-		if req.Role != nil && strings.TrimSpace(*req.Role) != "admin" {
-			errx.Write(c, errx.Forbidden("protected_admin_forbidden", "the system admin role cannot be changed"))
-			return
-		}
-		if req.Password != nil && *req.Password != "" {
-			errx.Write(c, errx.Forbidden("protected_admin_forbidden", "the system admin password must be changed via My Account / change-password"))
-			return
-		}
+	if !actor.CanManageLevel(target.EffectiveLevel()) {
+		errx.Write(c, errx.Forbidden("insufficient_role_level", "cannot modify a user of equal or higher rank"))
+		return
 	}
 	wantsAccountUpdate := req.Enabled != nil || (req.Password != nil && *req.Password != "") || req.MustChangePassword != nil
 	if wantsAccountUpdate && !actor.HasPermission("users:update") {
@@ -127,12 +128,16 @@ func (h *Handler) UpdateUser(c *gin.Context) {
 				return
 			}
 			if trimmed != "" {
-				rolePerms, err := h.svc.repo.RolePermissionsByName(c.Request.Context(), trimmed)
+				ro, err := h.svc.repo.GetRoleByName(c.Request.Context(), trimmed)
 				if err != nil {
 					errx.Write(c, err)
 					return
 				}
-				if err := checkRolePermSubset(actor, rolePerms); err != nil {
+				if !actor.CanManageLevel(ro.Level) {
+					errx.Write(c, errx.Forbidden("insufficient_role_level", "cannot assign a role of equal or higher rank"))
+					return
+				}
+				if err := checkRolePermSubset(actor, ro.Permissions); err != nil {
 					errx.Write(c, err)
 					return
 				}
@@ -169,7 +174,7 @@ func (h *Handler) DeleteUser(c *gin.Context) {
 	actor := user.ActorFromContext(c)
 	targetID := c.Param("id")
 	if actor.ID == targetID {
-		errx.Write(c, errx.Validation("self_lockout_forbidden", "cannot delete your own account"))
+		errx.Write(c, errx.Forbidden("self_manage_forbidden", "cannot delete your own account"))
 		return
 	}
 	target, err := h.svc.repo.GetUser(c.Request.Context(), targetID)
@@ -177,8 +182,8 @@ func (h *Handler) DeleteUser(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	if target.Username == "admin" {
-		errx.Write(c, errx.Forbidden("protected_admin_forbidden", "the system admin user cannot be deleted"))
+	if !actor.CanManageLevel(target.EffectiveLevel()) {
+		errx.Write(c, errx.Forbidden("insufficient_role_level", "cannot delete a user of equal or higher rank"))
 		return
 	}
 	_ = h.svc.repo.DeleteSessionsByUser(c.Request.Context(), targetID)
@@ -203,14 +208,15 @@ func (h *Handler) ResetUserPassword(c *gin.Context) {
 		errx.Write(c, errx.Validation("weak_password", "password must be at least 8 characters"))
 		return
 	}
+	actor := user.ActorFromContext(c)
 	targetID := c.Param("id")
 	target, err := h.svc.repo.GetUser(c.Request.Context(), targetID)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	if target.Username == "admin" {
-		errx.Write(c, errx.Forbidden("protected_admin_forbidden", "the system admin password must be changed via My Account / change-password"))
+	if !actor.CanManageLevel(target.EffectiveLevel()) {
+		errx.Write(c, errx.Forbidden("insufficient_role_level", "cannot reset password for a user of equal or higher rank"))
 		return
 	}
 	hash, err := user.HashPassword(req.Password)
@@ -229,14 +235,15 @@ func (h *Handler) ResetUserPassword(c *gin.Context) {
 }
 
 func (h *Handler) ResetUser2FA(c *gin.Context) {
+	actor := user.ActorFromContext(c)
 	targetID := c.Param("id")
 	target, err := h.svc.repo.GetUser(c.Request.Context(), targetID)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	if target.Username == "admin" {
-		errx.Write(c, errx.Forbidden("protected_admin_forbidden", "the system admin 2FA cannot be reset from the Users table"))
+	if !actor.CanManageLevel(target.EffectiveLevel()) {
+		errx.Write(c, errx.Forbidden("insufficient_role_level", "cannot reset 2FA for a user of equal or higher rank"))
 		return
 	}
 	if err := h.svc.repo.DisableUserTOTP(c.Request.Context(), targetID); err != nil {
@@ -254,24 +261,30 @@ func (h *Handler) ListRoles(c *gin.Context) {
 		return
 	}
 	actor := user.ActorFromContext(c)
-	for i := range items {
-		items[i].Assignable = checkRolePermSubset(actor, items[i].Permissions) == nil
-		items[i].Permissions = nil
+	visible := make([]user.Role, 0, len(items))
+	for _, r := range items {
+		if !actor.CanViewLevel(r.Level) {
+			continue
+		}
+		r.Assignable = actor.CanManageLevel(r.Level) && checkRolePermSubset(actor, r.Permissions) == nil
+		r.Permissions = nil
+		visible = append(visible, r)
 	}
-	c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
+	c.JSON(http.StatusOK, gin.H{"items": visible, "total": len(visible)})
 }
 
 func (h *Handler) GetRole(c *gin.Context) {
+	actor := user.ActorFromContext(c)
 	ro, err := h.svc.repo.GetRole(c.Request.Context(), c.Param("id"))
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	if ro.IsSystem {
-		errx.Write(c, errx.Forbidden("system_role_protected", "system role permissions are protected"))
+	if !actor.CanManageLevel(ro.Level) {
+		errx.Write(c, errx.Forbidden("insufficient_role_level", "cannot inspect or modify a role of equal or higher rank"))
 		return
 	}
-	if err := checkRolePermSubset(user.ActorFromContext(c), ro.Permissions); err != nil {
+	if err := checkRolePermSubset(actor, ro.Permissions); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -309,6 +322,7 @@ func (h *Handler) CreateRole(c *gin.Context) {
 	var req struct {
 		Name        string   `json:"name"`
 		Description string   `json:"description"`
+		Level       *int     `json:"level"`
 		Permissions []string `json:"permissions"`
 	}
 	if err := errx.DecodeJSON(c, &req); err != nil {
@@ -320,11 +334,25 @@ func (h *Handler) CreateRole(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	if err := checkRolePermSubset(user.ActorFromContext(c), req.Permissions); err != nil {
+	actor := user.ActorFromContext(c)
+	actorLevel := actor.EffectiveLevel()
+	level := actorLevel + 1
+	if req.Level != nil {
+		level = *req.Level
+	}
+	if level < 1 || !actor.CanManageLevel(level) {
+		errx.Write(c, errx.Forbidden("insufficient_role_level", fmt.Sprintf("role level must be strictly lower rank (> %d)", actorLevel)))
+		return
+	}
+	if level > user.MaxRoleLevel {
+		errx.Write(c, errx.Validation("invalid_level", fmt.Sprintf("level must be between 1 and %d", user.MaxRoleLevel)))
+		return
+	}
+	if err := checkRolePermSubset(actor, req.Permissions); err != nil {
 		errx.Write(c, err)
 		return
 	}
-	ro, err := h.svc.repo.UpsertRole(c.Request.Context(), "role_"+req.Name, req.Name, strings.TrimSpace(req.Description), req.Permissions)
+	ro, err := h.svc.repo.CreateRole(c.Request.Context(), "role_"+req.Name, req.Name, strings.TrimSpace(req.Description), level, req.Permissions)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -338,6 +366,7 @@ func (h *Handler) UpdateRole(c *gin.Context) {
 	var req struct {
 		Name        string   `json:"name"`
 		Description string   `json:"description"`
+		Level       *int     `json:"level"`
 		Permissions []string `json:"permissions"`
 	}
 	if err := errx.DecodeJSON(c, &req); err != nil {
@@ -349,11 +378,37 @@ func (h *Handler) UpdateRole(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	if err := checkRolePermSubset(user.ActorFromContext(c), req.Permissions); err != nil {
+	actor := user.ActorFromContext(c)
+	existing, err := h.svc.repo.GetRole(c.Request.Context(), c.Param("id"))
+	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	ro, err := h.svc.repo.UpsertRole(c.Request.Context(), c.Param("id"), req.Name, strings.TrimSpace(req.Description), req.Permissions)
+	if !actor.CanManageLevel(existing.Level) {
+		errx.Write(c, errx.Forbidden("insufficient_role_level", "cannot modify a role of equal or higher rank"))
+		return
+	}
+	if err := checkRolePermSubset(actor, existing.Permissions); err != nil {
+		errx.Write(c, err)
+		return
+	}
+	nextLevel := existing.Level
+	if req.Level != nil {
+		nextLevel = *req.Level
+	}
+	if nextLevel < 1 || !actor.CanManageLevel(nextLevel) {
+		errx.Write(c, errx.Forbidden("insufficient_role_level", fmt.Sprintf("role level must be strictly lower rank (> %d)", actor.EffectiveLevel())))
+		return
+	}
+	if nextLevel > user.MaxRoleLevel {
+		errx.Write(c, errx.Validation("invalid_level", fmt.Sprintf("level must be between 1 and %d", user.MaxRoleLevel)))
+		return
+	}
+	if err := checkRolePermSubset(actor, req.Permissions); err != nil {
+		errx.Write(c, err)
+		return
+	}
+	ro, err := h.svc.repo.UpdateRole(c.Request.Context(), existing.ID, req.Name, strings.TrimSpace(req.Description), nextLevel, req.Permissions)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -364,7 +419,21 @@ func (h *Handler) UpdateRole(c *gin.Context) {
 }
 
 func (h *Handler) DeleteRole(c *gin.Context) {
-	if err := h.svc.repo.DeleteRole(c.Request.Context(), c.Param("id")); err != nil {
+	actor := user.ActorFromContext(c)
+	existing, err := h.svc.repo.GetRole(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	if !actor.CanManageLevel(existing.Level) {
+		errx.Write(c, errx.Forbidden("insufficient_role_level", "cannot delete a role of equal or higher rank"))
+		return
+	}
+	if err := checkRolePermSubset(actor, existing.Permissions); err != nil {
+		errx.Write(c, err)
+		return
+	}
+	if err := h.svc.repo.DeleteRole(c.Request.Context(), existing.ID); err != nil {
 		errx.Write(c, err)
 		return
 	}

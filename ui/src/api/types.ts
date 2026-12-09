@@ -11,6 +11,7 @@ export interface Actor {
   avatar_etag?: string;
   totp_enabled?: boolean;
   role: string;
+  role_level: number | null;
   permissions: string[];
   must_change_password: boolean;
   auth_type: string;
@@ -29,6 +30,7 @@ export interface User {
   avatar_etag?: string;
   totp_enabled?: boolean;
   role: string;
+  role_level: number | null;
   roles: string[];
   permissions: string[];
   enabled: boolean;
@@ -88,6 +90,7 @@ export interface Role {
   id: string;
   name: string;
   description: string;
+  level: number;
   is_system: boolean;
   assignable?: boolean;
   permissions?: string[];
@@ -99,6 +102,7 @@ export interface APIToken {
   id: string;
   name: string;
   api_key: string;
+  level: number;
   created_by: string;
   expires_at?: string | null;
   last_used_at?: string | null;

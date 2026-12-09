@@ -21,6 +21,7 @@ type cachedToken struct {
 	name           string
 	apiKey         string
 	secretHash     string
+	level          int
 	permissions    []string
 	cachedUntil    time.Time
 	tokenExpiresAt *time.Time
@@ -117,6 +118,7 @@ func (c *authCache) putToken(tok *user.APIToken, secretHash string, now time.Tim
 		name:           tok.Name,
 		apiKey:         tok.APIKey,
 		secretHash:     secretHash,
+		level:          tok.Level,
 		permissions:    perms,
 		cachedUntil:    until,
 		tokenExpiresAt: tok.ExpiresAt,

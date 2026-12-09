@@ -18,6 +18,10 @@ const (
 	HeaderAPIKey           = "X-Velda-Api-Key"
 	HeaderAPISecret        = "X-Velda-Api-Secret"
 	DefaultSessionTTL      = 30 * time.Minute
+
+	RootLevel     = 0
+	MaxRoleLevel  = 1000
+	UnrankedLevel = 1_000_000
 )
 
 type Invalidator interface {
@@ -37,9 +41,25 @@ type Actor struct {
 	AvatarETag         string   `json:"avatar_etag,omitempty"`
 	TOTPEnabled        bool     `json:"totp_enabled"`
 	Role               string   `json:"role"`
+	RoleLevel          *int     `json:"role_level"`
 	Permissions        []string `json:"permissions"`
 	MustChangePassword bool     `json:"must_change_password"`
 	AuthType           string   `json:"auth_type"`
+}
+
+func (a Actor) EffectiveLevel() int {
+	if a.RoleLevel == nil {
+		return UnrankedLevel
+	}
+	return *a.RoleLevel
+}
+
+func (a Actor) CanViewLevel(targetLevel int) bool {
+	return targetLevel >= a.EffectiveLevel()
+}
+
+func (a Actor) CanManageLevel(targetLevel int) bool {
+	return targetLevel > a.EffectiveLevel()
 }
 
 func (a Actor) HasPermission(perm string) bool {
@@ -73,6 +93,11 @@ func ActorFromContext(c *gin.Context) Actor {
 }
 
 func ActorFromUser(u *User) Actor {
+	var lvl *int
+	if u.RoleLevel != nil {
+		v := *u.RoleLevel
+		lvl = &v
+	}
 	return Actor{
 		ID:                 u.ID,
 		Username:           u.Username,
@@ -86,6 +111,7 @@ func ActorFromUser(u *User) Actor {
 		AvatarETag:         u.AvatarETag,
 		TOTPEnabled:        u.TOTPEnabled,
 		Role:               u.Role,
+		RoleLevel:          lvl,
 		Permissions:        u.Permissions,
 		MustChangePassword: u.MustChangePassword,
 		AuthType:           "session",
@@ -105,12 +131,20 @@ type User struct {
 	AvatarETag         string    `json:"avatar_etag,omitempty"`
 	TOTPEnabled        bool      `json:"totp_enabled"`
 	Role               string    `json:"role"`
+	RoleLevel          *int      `json:"role_level"`
 	Roles              []string  `json:"roles"`
 	Permissions        []string  `json:"permissions,omitempty"`
 	Enabled            bool      `json:"enabled"`
 	MustChangePassword bool      `json:"must_change_password"`
 	CreatedAt          time.Time `json:"created_at"`
 	UpdatedAt          time.Time `json:"updated_at"`
+}
+
+func (u User) EffectiveLevel() int {
+	if u.RoleLevel == nil {
+		return UnrankedLevel
+	}
+	return *u.RoleLevel
 }
 
 type ProfileUpdate struct {
@@ -182,6 +216,7 @@ type Role struct {
 	ID          string    `json:"id"`
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
+	Level       int       `json:"level"`
 	IsSystem    bool      `json:"is_system"`
 	Assignable  bool      `json:"assignable,omitempty"`
 	Permissions []string  `json:"permissions,omitempty"`
@@ -193,6 +228,7 @@ type APIToken struct {
 	ID          string     `json:"id"`
 	Name        string     `json:"name"`
 	APIKey      string     `json:"api_key"`
+	Level       int        `json:"level"`
 	Permissions []string   `json:"-"`
 	CreatedBy   string     `json:"created_by"`
 	ExpiresAt   *time.Time `json:"expires_at,omitempty"`

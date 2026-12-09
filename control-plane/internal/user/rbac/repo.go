@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
@@ -49,6 +48,10 @@ func (r *Repository) CreateUser(ctx context.Context, id, username, passHash, rol
 			SELECT ?, id FROM roles WHERE name = ?
 			ON CONFLICT DO NOTHING
 		`, u.ID, role)
+		var lvl int
+		if err := tx.QueryRow(ctx, `SELECT level FROM roles WHERE name = ?`, role).Scan(&lvl); err == nil {
+			u.RoleLevel = &lvl
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -64,15 +67,20 @@ func (r *Repository) CreateUser(ctx context.Context, id, username, passHash, rol
 
 func (r *Repository) GetUser(ctx context.Context, id string) (*user.User, error) {
 	var u user.User
+	var roleLevel sql.NullInt64
 	err := r.store.QueryRow(ctx, `
-		SELECT id, username, first_name, last_name, email, phone, department, bio,
-		       (avatar_etag <> ''), avatar_etag, totp_enabled,
-		       role, enabled, must_change_password, created_at, updated_at
-		FROM users WHERE id = ?
+		SELECT u.id, u.username, u.first_name, u.last_name, u.email, u.phone, u.department, u.bio,
+		       (u.avatar_etag <> ''), u.avatar_etag, u.totp_enabled,
+		       u.role,
+		       (SELECT MIN(ro.level) FROM roles ro
+		        LEFT JOIN user_roles ur ON ur.role_id = ro.id AND ur.user_id = u.id
+		        WHERE ur.user_id IS NOT NULL OR ro.name = u.role),
+		       u.enabled, u.must_change_password, u.created_at, u.updated_at
+		FROM users u WHERE u.id = ?
 	`, id).Scan(
 		&u.ID, &u.Username, &u.FirstName, &u.LastName, &u.Email, &u.Phone, &u.Department, &u.Bio,
 		&u.HasAvatar, &u.AvatarETag, &u.TOTPEnabled,
-		&u.Role, &u.Enabled, &u.MustChangePassword, db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt),
+		&u.Role, &roleLevel, &u.Enabled, &u.MustChangePassword, db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt),
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", id))
@@ -80,16 +88,25 @@ func (r *Repository) GetUser(ctx context.Context, id string) (*user.User, error)
 	if err != nil {
 		return nil, errx.Internal("query user", err)
 	}
+	if roleLevel.Valid {
+		v := int(roleLevel.Int64)
+		u.RoleLevel = &v
+	}
 	u.Roles, _ = r.rolesForUser(ctx, u.ID, u.Role)
 	return &u, nil
 }
 
 func (r *Repository) ListUsers(ctx context.Context) ([]user.User, error) {
 	rows, err := r.store.Query(ctx, `
-		SELECT id, username, first_name, last_name, email, phone, department, bio,
-		       (avatar_etag <> ''), avatar_etag, totp_enabled,
-		       role, enabled, must_change_password, created_at, updated_at
-		FROM users ORDER BY username ASC
+		SELECT u.id, u.username, u.first_name, u.last_name, u.email, u.phone, u.department, u.bio,
+		       (u.avatar_etag <> ''), u.avatar_etag, u.totp_enabled,
+		       u.role,
+		       (SELECT MIN(ro.level) FROM roles ro
+		        LEFT JOIN user_roles ur ON ur.role_id = ro.id AND ur.user_id = u.id
+		        WHERE ur.user_id IS NOT NULL OR ro.name = u.role) AS role_level,
+		       u.enabled, u.must_change_password, u.created_at, u.updated_at
+		FROM users u
+		ORDER BY COALESCE(role_level, 1000000) ASC, u.username ASC
 	`)
 	if err != nil {
 		return nil, errx.Internal("list users", err)
@@ -97,13 +114,18 @@ func (r *Repository) ListUsers(ctx context.Context) ([]user.User, error) {
 	var out []user.User
 	for rows.Next() {
 		var u user.User
+		var roleLevel sql.NullInt64
 		if err := rows.Scan(
 			&u.ID, &u.Username, &u.FirstName, &u.LastName, &u.Email, &u.Phone, &u.Department, &u.Bio,
 			&u.HasAvatar, &u.AvatarETag, &u.TOTPEnabled,
-			&u.Role, &u.Enabled, &u.MustChangePassword, db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt),
+			&u.Role, &roleLevel, &u.Enabled, &u.MustChangePassword, db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt),
 		); err != nil {
 			_ = rows.Close()
 			return nil, errx.Internal("scan user", err)
+		}
+		if roleLevel.Valid {
+			v := int(roleLevel.Int64)
+			u.RoleLevel = &v
 		}
 		out = append(out, u)
 	}
@@ -173,6 +195,12 @@ func (r *Repository) UpdateUser(ctx context.Context, id string, role *string, en
 			`, id, curRole)
 		}
 	}
+	if curRole != "" {
+		var lvl int
+		if err := tx.QueryRow(ctx, `SELECT level FROM roles WHERE name = ?`, curRole).Scan(&lvl); err == nil {
+			u.RoleLevel = &lvl
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, errx.Internal("commit update user", err)
 	}
@@ -239,9 +267,9 @@ func (r *Repository) rolesForUser(ctx context.Context, userID, primaryRole strin
 func (r *Repository) GetRole(ctx context.Context, id string) (*user.Role, error) {
 	var ro user.Role
 	err := r.store.QueryRow(ctx, `
-		SELECT id, name, description, is_system, created_at, updated_at
+		SELECT id, name, description, level, is_system, created_at, updated_at
 		FROM roles WHERE id = ?
-	`, id).Scan(&ro.ID, &ro.Name, &ro.Description, &ro.IsSystem, db.ScanTime(&ro.CreatedAt), db.ScanTime(&ro.UpdatedAt))
+	`, id).Scan(&ro.ID, &ro.Name, &ro.Description, &ro.Level, &ro.IsSystem, db.ScanTime(&ro.CreatedAt), db.ScanTime(&ro.UpdatedAt))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errx.NotFound("role_not_found", fmt.Sprintf("role %q not found", id))
 	}
@@ -254,8 +282,8 @@ func (r *Repository) GetRole(ctx context.Context, id string) (*user.Role, error)
 
 func (r *Repository) ListRoles(ctx context.Context) ([]user.Role, error) {
 	rows, err := r.store.Query(ctx, `
-		SELECT id, name, description, is_system, created_at, updated_at
-		FROM roles ORDER BY is_system DESC, name ASC
+		SELECT id, name, description, level, is_system, created_at, updated_at
+		FROM roles ORDER BY level ASC, name ASC
 	`)
 	if err != nil {
 		return nil, errx.Internal("list roles", err)
@@ -263,7 +291,7 @@ func (r *Repository) ListRoles(ctx context.Context) ([]user.Role, error) {
 	var out []user.Role
 	for rows.Next() {
 		var ro user.Role
-		if err := rows.Scan(&ro.ID, &ro.Name, &ro.Description, &ro.IsSystem, db.ScanTime(&ro.CreatedAt), db.ScanTime(&ro.UpdatedAt)); err != nil {
+		if err := rows.Scan(&ro.ID, &ro.Name, &ro.Description, &ro.Level, &ro.IsSystem, db.ScanTime(&ro.CreatedAt), db.ScanTime(&ro.UpdatedAt)); err != nil {
 			_ = rows.Close()
 			return nil, errx.Internal("scan role", err)
 		}
@@ -280,16 +308,20 @@ func (r *Repository) ListRoles(ctx context.Context) ([]user.Role, error) {
 	return out, nil
 }
 
-func (r *Repository) RolePermissionsByName(ctx context.Context, roleName string) ([]string, error) {
-	var roleID string
-	err := r.store.QueryRow(ctx, `SELECT id FROM roles WHERE name = ?`, roleName).Scan(&roleID)
+func (r *Repository) GetRoleByName(ctx context.Context, roleName string) (*user.Role, error) {
+	var ro user.Role
+	err := r.store.QueryRow(ctx, `
+		SELECT id, name, description, level, is_system, created_at, updated_at
+		FROM roles WHERE name = ?
+	`, roleName).Scan(&ro.ID, &ro.Name, &ro.Description, &ro.Level, &ro.IsSystem, db.ScanTime(&ro.CreatedAt), db.ScanTime(&ro.UpdatedAt))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errx.Validation("unknown_role", fmt.Sprintf("role %q does not exist", roleName))
 	}
 	if err != nil {
 		return nil, errx.Internal("lookup role", err)
 	}
-	return r.rolePermissions(ctx, roleID)
+	ro.Permissions, _ = r.rolePermissions(ctx, ro.ID)
+	return &ro, nil
 }
 
 func (r *Repository) rolePermissions(ctx context.Context, roleID string) ([]string, error) {
@@ -311,38 +343,71 @@ func (r *Repository) rolePermissions(ctx context.Context, roleID string) ([]stri
 	return perms, nil
 }
 
-func (r *Repository) UpsertRole(ctx context.Context, id, name, desc string, perms []string) (*user.Role, error) {
-	if id == "role_admin" || strings.EqualFold(strings.TrimSpace(name), "admin") {
-		return nil, errx.Forbidden("protected_admin_role", "the system admin role cannot be modified")
-	}
-
-	var existingSystem bool
-	if err := r.store.QueryRow(ctx, `SELECT is_system FROM roles WHERE id = ?`, id).Scan(&existingSystem); err == nil && existingSystem {
-		return nil, errx.Forbidden("protected_admin_role", "system roles cannot be modified")
-	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, errx.Internal("check role before upsert", err)
-	}
-
+func (r *Repository) CreateRole(ctx context.Context, id, name, desc string, level int, perms []string) (*user.Role, error) {
 	tx, err := r.store.Begin(ctx)
 	if err != nil {
-		return nil, errx.Internal("begin upsert role", err)
+		return nil, errx.Internal("begin create role", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	var ro user.Role
 	err = tx.QueryRow(ctx, `
-		INSERT INTO roles (id, name, description, is_system)
-		VALUES (?, ?, ?, FALSE)
-		ON CONFLICT (id) DO UPDATE SET
-			name = EXCLUDED.name,
-			description = EXCLUDED.description,
-			updated_at = ?
-		RETURNING id, name, description, is_system, created_at, updated_at
-	`, id, name, desc, r.store.NowArg()).Scan(&ro.ID, &ro.Name, &ro.Description, &ro.IsSystem, db.ScanTime(&ro.CreatedAt), db.ScanTime(&ro.UpdatedAt))
+		INSERT INTO roles (id, name, description, level, is_system)
+		VALUES (?, ?, ?, ?, FALSE)
+		RETURNING id, name, description, level, is_system, created_at, updated_at
+	`, id, name, desc, level).Scan(&ro.ID, &ro.Name, &ro.Description, &ro.Level, &ro.IsSystem, db.ScanTime(&ro.CreatedAt), db.ScanTime(&ro.UpdatedAt))
 	if err != nil {
-		return nil, errx.Internal("upsert role", err)
+		if db.IsUniqueViolation(err) {
+			return nil, errx.Conflict("duplicate_role", fmt.Sprintf("role %q already exists", name), nil)
+		}
+		return nil, errx.Internal("create role", err)
+	}
+	for _, p := range perms {
+		if _, err := tx.Exec(ctx, `INSERT INTO role_permissions (role_id, permission) VALUES (?, ?) ON CONFLICT DO NOTHING`, id, p); err != nil {
+			return nil, errx.Internal("insert role perm", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, errx.Internal("commit create role", err)
+	}
+	ro.Permissions = perms
+	return &ro, nil
+}
+
+func (r *Repository) UpdateRole(ctx context.Context, id, name, desc string, level int, perms []string) (*user.Role, error) {
+	tx, err := r.store.Begin(ctx)
+	if err != nil {
+		return nil, errx.Internal("begin update role", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var oldName string
+	err = tx.QueryRow(ctx, `SELECT name FROM roles WHERE id = ?`, id).Scan(&oldName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errx.NotFound("role_not_found", fmt.Sprintf("role %q not found", id))
+	}
+	if err != nil {
+		return nil, errx.Internal("load role for update", err)
 	}
 
+	var ro user.Role
+	err = tx.QueryRow(ctx, `
+		UPDATE roles
+		SET name = ?, description = ?, level = ?, updated_at = ?
+		WHERE id = ?
+		RETURNING id, name, description, level, is_system, created_at, updated_at
+	`, name, desc, level, r.store.NowArg(), id).Scan(&ro.ID, &ro.Name, &ro.Description, &ro.Level, &ro.IsSystem, db.ScanTime(&ro.CreatedAt), db.ScanTime(&ro.UpdatedAt))
+	if err != nil {
+		if db.IsUniqueViolation(err) {
+			return nil, errx.Conflict("duplicate_role", fmt.Sprintf("role %q already exists", name), nil)
+		}
+		return nil, errx.Internal("update role", err)
+	}
+	if oldName != name {
+		if _, err := tx.Exec(ctx, `UPDATE users SET role = ? WHERE role = ?`, name, oldName); err != nil {
+			return nil, errx.Internal("sync renamed role on users", err)
+		}
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM role_permissions WHERE role_id = ?`, id); err != nil {
 		return nil, errx.Internal("clear role perms", err)
 	}
@@ -352,26 +417,34 @@ func (r *Repository) UpsertRole(ctx context.Context, id, name, desc string, perm
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, errx.Internal("commit upsert role", err)
+		return nil, errx.Internal("commit update role", err)
 	}
 	ro.Permissions = perms
 	return &ro, nil
 }
 
 func (r *Repository) DeleteRole(ctx context.Context, id string) error {
-	var isSystem bool
-	err := r.store.QueryRow(ctx, `SELECT is_system FROM roles WHERE id = ?`, id).Scan(&isSystem)
+	tx, err := r.store.Begin(ctx)
+	if err != nil {
+		return errx.Internal("begin delete role", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var name string
+	err = tx.QueryRow(ctx, `SELECT name FROM roles WHERE id = ?`, id).Scan(&name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errx.NotFound("role_not_found", fmt.Sprintf("role %q not found", id))
 	}
 	if err != nil {
 		return errx.Internal("check role", err)
 	}
-	if isSystem || id == "role_admin" {
-		return errx.Forbidden("protected_admin_role", "the system admin role cannot be deleted")
+	if _, err := tx.Exec(ctx, `UPDATE users SET role = '' WHERE role = ?`, name); err != nil {
+		return errx.Internal("clear deleted role from users", err)
 	}
-	_, err = r.store.Exec(ctx, `DELETE FROM roles WHERE id = ?`, id)
-	return err
+	if _, err := tx.Exec(ctx, `DELETE FROM roles WHERE id = ?`, id); err != nil {
+		return errx.Internal("delete role", err)
+	}
+	return tx.Commit()
 }
 
 func (r *Repository) ListOIDCProviders(ctx context.Context) ([]user.OIDCProvider, error) {

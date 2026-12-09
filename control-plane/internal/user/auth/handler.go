@@ -361,12 +361,20 @@ func (h *Handler) ListTokens(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
+	actor := user.ActorFromContext(c)
+	visible := make([]user.APIToken, 0, len(items))
+	for _, tok := range items {
+		if actor.CanViewLevel(tok.Level) {
+			visible = append(visible, tok)
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"items": visible, "total": len(visible)})
 }
 
 func (h *Handler) CreateToken(c *gin.Context) {
 	var req struct {
 		Name          string   `json:"name"`
+		Level         *int     `json:"level"`
 		Permissions   []string `json:"permissions"`
 		ExpiresInDays int      `json:"expires_in_days"`
 	}
@@ -381,6 +389,19 @@ func (h *Handler) CreateToken(c *gin.Context) {
 	}
 
 	actor := user.ActorFromContext(c)
+	actorLevel := actor.EffectiveLevel()
+	tokLevel := actorLevel + 1
+	if req.Level != nil {
+		tokLevel = *req.Level
+	}
+	if tokLevel < 1 || !actor.CanManageLevel(tokLevel) {
+		errx.Write(c, errx.Forbidden("insufficient_role_level", fmt.Sprintf("token level must be strictly lower rank (> %d)", actorLevel)))
+		return
+	}
+	if tokLevel > user.MaxRoleLevel {
+		errx.Write(c, errx.Validation("invalid_level", fmt.Sprintf("level must be between 1 and %d", user.MaxRoleLevel)))
+		return
+	}
 	seen := make(map[string]struct{}, len(req.Permissions))
 	perms := make([]string, 0, len(req.Permissions))
 	for _, raw := range req.Permissions {
@@ -422,7 +443,7 @@ func (h *Handler) CreateToken(c *gin.Context) {
 		t := time.Now().UTC().Add(time.Duration(req.ExpiresInDays) * 24 * time.Hour)
 		exp = &t
 	}
-	tok, err := h.svc.repo.CreateAPIToken(c.Request.Context(), errx.NewID("tok"), req.Name, apiKey, secretHash, perms, actor.Username, exp)
+	tok, err := h.svc.repo.CreateAPIToken(c.Request.Context(), errx.NewID("tok"), req.Name, apiKey, secretHash, tokLevel, perms, actor.Username, exp)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -435,7 +456,17 @@ func (h *Handler) CreateToken(c *gin.Context) {
 }
 
 func (h *Handler) DeleteToken(c *gin.Context) {
-	apiKey, err := h.svc.repo.DeleteAPIToken(c.Request.Context(), c.Param("id"))
+	actor := user.ActorFromContext(c)
+	tok, err := h.svc.repo.GetAPITokenByID(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
+	if !actor.CanManageLevel(tok.Level) {
+		errx.Write(c, errx.Forbidden("insufficient_role_level", "cannot revoke an API token of equal or higher rank"))
+		return
+	}
+	apiKey, err := h.svc.repo.DeleteAPIToken(c.Request.Context(), tok.ID)
 	if err != nil {
 		errx.Write(c, err)
 		return

@@ -146,25 +146,29 @@ func (s *Service) authenticateAPIToken(c *gin.Context, apiKey, apiSecret string,
 	}
 	secretHash := user.HashToken(apiSecret)
 	if cached, ok := s.cache.getToken(apiKey, now); ok {
-		if subtle.ConstantTimeCompare([]byte(cached.secretHash), []byte(secretHash)) != 1 {
+		if subtle.ConstantTimeCompare([]byte(cached.secretHash), []byte(secretHash)) != 1 || cached.level < 1 {
 			return nil, errx.Unauthorized("invalid_api_credentials", "invalid API key or secret")
 		}
+		lvl := cached.level
 		return &user.Actor{
 			ID:          cached.id,
 			Username:    "apikey:" + cached.name,
+			RoleLevel:   &lvl,
 			Permissions: cached.permissions,
 			AuthType:    "api_token",
 		}, nil
 	}
 	apiTok, storedHash, err := s.repo.FindValidAPITokenByKey(c.Request.Context(), apiKey)
-	if err != nil || apiTok == nil || subtle.ConstantTimeCompare([]byte(storedHash), []byte(secretHash)) != 1 {
+	if err != nil || apiTok == nil || apiTok.Level < 1 || subtle.ConstantTimeCompare([]byte(storedHash), []byte(secretHash)) != 1 {
 		return nil, errx.Unauthorized("invalid_api_credentials", "invalid API key or secret")
 	}
 	s.cache.putToken(apiTok, storedHash, now)
 	s.repo.TouchAPITokenUsage(c.Request.Context(), apiTok.ID)
+	lvl := apiTok.Level
 	return &user.Actor{
 		ID:          apiTok.ID,
 		Username:    "apikey:" + apiTok.Name,
+		RoleLevel:   &lvl,
 		Permissions: apiTok.Permissions,
 		AuthType:    "api_token",
 	}, nil

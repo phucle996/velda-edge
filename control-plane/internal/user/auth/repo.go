@@ -31,9 +31,10 @@ func (r *Repository) EnsureAdminRole(ctx context.Context) error {
 
 	now := r.store.NowArg()
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO roles (id, name, description, is_system)
-		VALUES ('role_admin', 'admin', 'Full administrative access to all control plane resources', TRUE)
+		INSERT INTO roles (id, name, description, level, is_system)
+		VALUES ('role_admin', 'admin', 'Full administrative access to all control plane resources', 0, TRUE)
 		ON CONFLICT (id) DO UPDATE SET
+			level = 0,
 			is_system = TRUE,
 			updated_at = ?
 	`, now); err != nil {
@@ -86,15 +87,20 @@ func (r *Repository) CreateBootstrapUser(ctx context.Context, id, username, pass
 func (r *Repository) FindUserByUsername(ctx context.Context, username string) (*user.User, string, error) {
 	var u user.User
 	var passHash string
+	var roleLevel sql.NullInt64
 	err := r.store.QueryRow(ctx, `
-		SELECT id, username, first_name, last_name, email, phone, department, bio,
-		       (avatar_etag <> ''), avatar_etag, totp_enabled,
-		       password_hash, role, enabled, must_change_password, created_at, updated_at
-		FROM users WHERE username = ?
+		SELECT u.id, u.username, u.first_name, u.last_name, u.email, u.phone, u.department, u.bio,
+		       (u.avatar_etag <> ''), u.avatar_etag, u.totp_enabled,
+		       u.password_hash, u.role,
+		       (SELECT MIN(ro.level) FROM roles ro
+		        LEFT JOIN user_roles ur ON ur.role_id = ro.id AND ur.user_id = u.id
+		        WHERE ur.user_id IS NOT NULL OR ro.name = u.role),
+		       u.enabled, u.must_change_password, u.created_at, u.updated_at
+		FROM users u WHERE u.username = ?
 	`, username).Scan(
 		&u.ID, &u.Username, &u.FirstName, &u.LastName, &u.Email, &u.Phone, &u.Department, &u.Bio,
 		&u.HasAvatar, &u.AvatarETag, &u.TOTPEnabled,
-		&passHash, &u.Role, &u.Enabled, &u.MustChangePassword, db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt),
+		&passHash, &u.Role, &roleLevel, &u.Enabled, &u.MustChangePassword, db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt),
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, "", nil
@@ -102,27 +108,40 @@ func (r *Repository) FindUserByUsername(ctx context.Context, username string) (*
 	if err != nil {
 		return nil, "", errx.Internal("query user", err)
 	}
+	if roleLevel.Valid {
+		v := int(roleLevel.Int64)
+		u.RoleLevel = &v
+	}
 	u.Permissions, _ = r.permissionsForUser(ctx, u.ID, u.Role)
 	return &u, passHash, nil
 }
 
 func (r *Repository) GetUserByID(ctx context.Context, id string) (*user.User, error) {
 	var u user.User
+	var roleLevel sql.NullInt64
 	err := r.store.QueryRow(ctx, `
-		SELECT id, username, first_name, last_name, email, phone, department, bio,
-		       (avatar_etag <> ''), avatar_etag, totp_enabled,
-		       role, enabled, must_change_password, created_at, updated_at
-		FROM users WHERE id = ?
+		SELECT u.id, u.username, u.first_name, u.last_name, u.email, u.phone, u.department, u.bio,
+		       (u.avatar_etag <> ''), u.avatar_etag, u.totp_enabled,
+		       u.role,
+		       (SELECT MIN(ro.level) FROM roles ro
+		        LEFT JOIN user_roles ur ON ur.role_id = ro.id AND ur.user_id = u.id
+		        WHERE ur.user_id IS NOT NULL OR ro.name = u.role),
+		       u.enabled, u.must_change_password, u.created_at, u.updated_at
+		FROM users u WHERE u.id = ?
 	`, id).Scan(
 		&u.ID, &u.Username, &u.FirstName, &u.LastName, &u.Email, &u.Phone, &u.Department, &u.Bio,
 		&u.HasAvatar, &u.AvatarETag, &u.TOTPEnabled,
-		&u.Role, &u.Enabled, &u.MustChangePassword, db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt),
+		&u.Role, &roleLevel, &u.Enabled, &u.MustChangePassword, db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt),
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", id))
 	}
 	if err != nil {
 		return nil, errx.Internal("query user", err)
+	}
+	if roleLevel.Valid {
+		v := int(roleLevel.Int64)
+		u.RoleLevel = &v
 	}
 	u.Permissions, _ = r.permissionsForUser(ctx, u.ID, u.Role)
 	return &u, nil
@@ -172,17 +191,22 @@ func (r *Repository) CreateSession(ctx context.Context, tokenHash, userID, remot
 func (r *Repository) GetSessionUser(ctx context.Context, tokenHash string) (*user.User, time.Time, error) {
 	var u user.User
 	var expiresAt time.Time
+	var roleLevel sql.NullInt64
 	err := r.store.QueryRow(ctx, `
 		SELECT u.id, u.username, u.first_name, u.last_name, u.email, u.phone, u.department, u.bio,
 		       (u.avatar_etag <> ''), u.avatar_etag, u.totp_enabled,
-		       u.role, u.enabled, u.must_change_password, u.created_at, u.updated_at, s.expires_at
+		       u.role,
+		       (SELECT MIN(ro.level) FROM roles ro
+		        LEFT JOIN user_roles ur ON ur.role_id = ro.id AND ur.user_id = u.id
+		        WHERE ur.user_id IS NOT NULL OR ro.name = u.role),
+		       u.enabled, u.must_change_password, u.created_at, u.updated_at, s.expires_at
 		FROM sessions s
 		JOIN users u ON u.id = s.user_id
 		WHERE s.token_hash = ? AND s.expires_at > ? AND u.enabled = TRUE
 	`, tokenHash, r.store.NowArg()).Scan(
 		&u.ID, &u.Username, &u.FirstName, &u.LastName, &u.Email, &u.Phone, &u.Department, &u.Bio,
 		&u.HasAvatar, &u.AvatarETag, &u.TOTPEnabled,
-		&u.Role, &u.Enabled, &u.MustChangePassword,
+		&u.Role, &roleLevel, &u.Enabled, &u.MustChangePassword,
 		db.ScanTime(&u.CreatedAt), db.ScanTime(&u.UpdatedAt), db.ScanTime(&expiresAt),
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -190,6 +214,10 @@ func (r *Repository) GetSessionUser(ctx context.Context, tokenHash string) (*use
 	}
 	if err != nil {
 		return nil, time.Time{}, errx.Internal("lookup session", err)
+	}
+	if roleLevel.Valid {
+		v := int(roleLevel.Int64)
+		u.RoleLevel = &v
 	}
 	u.Permissions, _ = r.permissionsForUser(ctx, u.ID, u.Role)
 	return &u, expiresAt, nil
@@ -370,7 +398,7 @@ func (r *Repository) TouchIdentityLogin(ctx context.Context, identityID string) 
 	_, _ = r.store.Exec(ctx, `UPDATE user_identities SET last_login_at = ? WHERE id = ?`, r.store.NowArg(), identityID)
 }
 
-func (r *Repository) CreateAPIToken(ctx context.Context, id, name, apiKey, secretHash string, permissions []string, createdBy string, expiresAt *time.Time) (*user.APIToken, error) {
+func (r *Repository) CreateAPIToken(ctx context.Context, id, name, apiKey, secretHash string, level int, permissions []string, createdBy string, expiresAt *time.Time) (*user.APIToken, error) {
 	var expArg any
 	if expiresAt != nil {
 		expArg = r.store.TimeArg(*expiresAt)
@@ -382,11 +410,11 @@ func (r *Repository) CreateAPIToken(ctx context.Context, id, name, apiKey, secre
 	var tok user.APIToken
 	var rawPerms string
 	err = r.store.QueryRow(ctx, `
-		INSERT INTO api_tokens (id, name, api_key, secret_hash, permissions_json, created_by, expires_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-		RETURNING id, name, api_key, permissions_json, created_by, expires_at, last_used_at, created_at
-	`, id, name, apiKey, secretHash, string(permsJSON), createdBy, expArg).Scan(
-		&tok.ID, &tok.Name, &tok.APIKey, &rawPerms, &tok.CreatedBy,
+		INSERT INTO api_tokens (id, name, api_key, secret_hash, level, permissions_json, created_by, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id, name, api_key, level, permissions_json, created_by, expires_at, last_used_at, created_at
+	`, id, name, apiKey, secretHash, level, string(permsJSON), createdBy, expArg).Scan(
+		&tok.ID, &tok.Name, &tok.APIKey, &tok.Level, &rawPerms, &tok.CreatedBy,
 		db.ScanNullTime(&tok.ExpiresAt), db.ScanNullTime(&tok.LastUsedAt), db.ScanTime(&tok.CreatedAt),
 	)
 	if err != nil {
@@ -401,8 +429,8 @@ func (r *Repository) CreateAPIToken(ctx context.Context, id, name, apiKey, secre
 
 func (r *Repository) ListAPITokens(ctx context.Context) ([]user.APIToken, error) {
 	rows, err := r.store.Query(ctx, `
-		SELECT id, name, api_key, created_by, expires_at, last_used_at, created_at
-		FROM api_tokens ORDER BY created_at DESC
+		SELECT id, name, api_key, level, created_by, expires_at, last_used_at, created_at
+		FROM api_tokens ORDER BY level ASC, created_at DESC
 	`)
 	if err != nil {
 		return nil, errx.Internal("list api tokens", err)
@@ -412,7 +440,7 @@ func (r *Repository) ListAPITokens(ctx context.Context) ([]user.APIToken, error)
 	for rows.Next() {
 		var tok user.APIToken
 		if err := rows.Scan(
-			&tok.ID, &tok.Name, &tok.APIKey, &tok.CreatedBy,
+			&tok.ID, &tok.Name, &tok.APIKey, &tok.Level, &tok.CreatedBy,
 			db.ScanNullTime(&tok.ExpiresAt), db.ScanNullTime(&tok.LastUsedAt), db.ScanTime(&tok.CreatedAt),
 		); err != nil {
 			return nil, errx.Internal("scan api token", err)
@@ -422,15 +450,33 @@ func (r *Repository) ListAPITokens(ctx context.Context) ([]user.APIToken, error)
 	return out, nil
 }
 
+func (r *Repository) GetAPITokenByID(ctx context.Context, id string) (*user.APIToken, error) {
+	var tok user.APIToken
+	err := r.store.QueryRow(ctx, `
+		SELECT id, name, api_key, level, created_by, expires_at, last_used_at, created_at
+		FROM api_tokens WHERE id = ?
+	`, id).Scan(
+		&tok.ID, &tok.Name, &tok.APIKey, &tok.Level, &tok.CreatedBy,
+		db.ScanNullTime(&tok.ExpiresAt), db.ScanNullTime(&tok.LastUsedAt), db.ScanTime(&tok.CreatedAt),
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errx.NotFound("token_not_found", fmt.Sprintf("api token %q not found", id))
+	}
+	if err != nil {
+		return nil, errx.Internal("get api token", err)
+	}
+	return &tok, nil
+}
+
 func (r *Repository) FindValidAPITokenByKey(ctx context.Context, apiKey string) (*user.APIToken, string, error) {
 	var tok user.APIToken
 	var secretHash, rawPerms string
 	err := r.store.QueryRow(ctx, `
-		SELECT id, name, api_key, secret_hash, permissions_json, created_by, expires_at, last_used_at, created_at
+		SELECT id, name, api_key, secret_hash, level, permissions_json, created_by, expires_at, last_used_at, created_at
 		FROM api_tokens
 		WHERE api_key = ? AND (expires_at IS NULL OR expires_at > ?)
 	`, apiKey, r.store.NowArg()).Scan(
-		&tok.ID, &tok.Name, &tok.APIKey, &secretHash, &rawPerms, &tok.CreatedBy,
+		&tok.ID, &tok.Name, &tok.APIKey, &secretHash, &tok.Level, &rawPerms, &tok.CreatedBy,
 		db.ScanNullTime(&tok.ExpiresAt), db.ScanNullTime(&tok.LastUsedAt), db.ScanTime(&tok.CreatedAt),
 	)
 	if errors.Is(err, sql.ErrNoRows) {
