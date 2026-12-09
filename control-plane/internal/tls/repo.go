@@ -24,31 +24,27 @@ func (r *Repository) List(ctx context.Context, limit, offset int, enabled *bool)
 		args = append(args, *enabled)
 	}
 
-	var total int64
-	if err := r.store.QueryRow(ctx, "SELECT COUNT(*) FROM tls_profiles"+where, args...).Scan(&total); err != nil {
-		return nil, 0, errx.Internal("count tls_profiles", err)
-	}
-
-	listArgs := append(append([]any{}, args...), limit, offset)
+	args = append(args, limit, offset)
 	rows, err := r.store.Query(ctx, `
 		SELECT id, sni_json, cert_pem, key_pem, client_ca_pem, versions_json, alpn_json,
-		       enabled, version, created_at, updated_at
+		       enabled, version, created_at, updated_at, COUNT(*) OVER() AS total_count
 		FROM tls_profiles`+where+`
 		ORDER BY id ASC
 		LIMIT ? OFFSET ?
-	`, listArgs...)
+	`, args...)
 	if err != nil {
 		return nil, 0, errx.Internal("list tls_profiles", err)
 	}
 	defer func() { _ = rows.Close() }()
 
-	var out []Profile
+	var total int64
+	out := []Profile{}
 	for rows.Next() {
 		var p Profile
 		var sniRaw, verRaw, alpnRaw json.RawMessage
 		if err := rows.Scan(
 			&p.ID, db.ScanJSON(&sniRaw), &p.CertPEM, &p.KeyPEM, &p.ClientCAPEM, db.ScanJSON(&verRaw), db.ScanJSON(&alpnRaw),
-			&p.Enabled, &p.Version, db.ScanTime(&p.CreatedAt), db.ScanTime(&p.UpdatedAt),
+			&p.Enabled, &p.Version, db.ScanTime(&p.CreatedAt), db.ScanTime(&p.UpdatedAt), &total,
 		); err != nil {
 			return nil, 0, errx.Internal("scan tls_profile", err)
 		}
@@ -65,9 +61,6 @@ func (r *Repository) List(ctx context.Context, limit, offset int, enabled *bool)
 			p.ALPN = []string{}
 		}
 		out = append(out, p)
-	}
-	if out == nil {
-		out = []Profile{}
 	}
 	return out, total, nil
 }

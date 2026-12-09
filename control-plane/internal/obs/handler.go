@@ -20,7 +20,7 @@ func NewHandler(svc *Service) *Handler {
 }
 
 func (h *Handler) ListConnections(c *gin.Context) {
-	items, err := h.svc.ListConnections(c.Request.Context(), c.Query("signal"))
+	items, err := h.svc.ListConnections(c.Request.Context(), strings.ToLower(strings.TrimSpace(c.Query("signal"))))
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -57,7 +57,9 @@ func (h *Handler) CreateConnection(c *gin.Context) {
 		errx.Write(c, errx.Validation("invalid_signal", "signal must be metrics, logs, or traces"))
 		return
 	}
-	if !isValidProvider(req.Provider) {
+	switch req.Provider {
+	case "prometheus", "victoriametrics", "mimir", "loki", "tempo", "jaeger", "clickhouse", "elasticsearch":
+	default:
 		errx.Write(c, errx.Validation("invalid_provider", "unsupported provider: "+req.Provider))
 		return
 	}
@@ -119,7 +121,9 @@ func (h *Handler) UpdateConnection(c *gin.Context) {
 		errx.Write(c, errx.Validation("invalid_signal", "signal must be metrics, logs, or traces"))
 		return
 	}
-	if !isValidProvider(req.Provider) {
+	switch req.Provider {
+	case "prometheus", "victoriametrics", "mimir", "loki", "tempo", "jaeger", "clickhouse", "elasticsearch":
+	default:
 		errx.Write(c, errx.Validation("invalid_provider", "unsupported provider: "+req.Provider))
 		return
 	}

@@ -17,7 +17,6 @@ import (
 
 type Service struct {
 	repo      *Repository
-	secrets   *secretbox.Box
 	env       EnvDefaults
 	syncSvc   *syncbranch.Service
 	configOps *configops.Service
@@ -31,12 +30,8 @@ func NewService(
 	syncSvc *syncbranch.Service,
 	configOps *configops.Service,
 ) *Service {
-	if secrets == nil {
-		secrets = secretbox.New("")
-	}
 	return &Service{
-		repo:      NewRepository(store),
-		secrets:   secrets,
+		repo:      NewRepository(store, secrets),
 		env:       env,
 		syncSvc:   syncSvc,
 		configOps: configOps,
@@ -50,15 +45,11 @@ func (s *Service) resolveRuntime(ctx context.Context) (Settings, string, error) 
 		return Settings{}, "", errx.Internal("load copilot settings", err)
 	}
 	if stored != nil {
-		plainKey, err := s.secrets.Open(stored.APIKey)
-		if err != nil {
-			return Settings{}, "", errx.Internal("decrypt copilot api_key", err)
-		}
 		out := Settings{
 			Provider:    stored.Provider,
 			Endpoint:    stored.Endpoint,
 			Model:       stored.Model,
-			HasAPIKey:   plainKey != "",
+			HasAPIKey:   stored.APIKey != "",
 			Temperature: stored.Temperature,
 			MaxTokens:   stored.MaxTokens,
 			Enabled:     stored.Enabled,
@@ -68,7 +59,7 @@ func (s *Service) resolveRuntime(ctx context.Context) (Settings, string, error) 
 		if out.HasAPIKey {
 			out.APIKey = secretbox.Mask
 		}
-		return out, plainKey, nil
+		return out, stored.APIKey, nil
 	}
 
 	provider := strings.ToLower(strings.TrimSpace(s.env.Provider))
@@ -113,20 +104,11 @@ func (s *Service) GetSettings(ctx context.Context) (*Settings, error) {
 }
 
 func (s *Service) UpdateSettings(ctx context.Context, provider, endpoint, model, apiKey string, temp float64, maxTokens int, enabled bool) (*Settings, error) {
-	var existingSealed string
-	if prev, err := s.repo.Get(ctx); err == nil && prev != nil {
-		existingSealed = prev.APIKey
-	}
-	sealedKey, err := s.secrets.SealString(apiKey, existingSealed)
-	if err != nil {
-		return nil, errx.Internal("seal copilot api_key", err)
-	}
-
 	if err := s.repo.Upsert(ctx, storedSettings{
 		Provider:    provider,
 		Endpoint:    endpoint,
 		Model:       model,
-		APIKey:      sealedKey,
+		APIKey:      apiKey,
 		Temperature: temp,
 		MaxTokens:   maxTokens,
 		Enabled:     enabled,

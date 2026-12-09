@@ -1,29 +1,14 @@
 package sync
 
 import (
-	"bytes"
-	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 	"github.com/phucle/velda-edge/control-plane/internal/user"
 )
-
-func canonicalJSON(raw []byte) []byte {
-	var v any
-	if json.Unmarshal(raw, &v) != nil {
-		return raw
-	}
-	b, err := json.Marshal(v)
-	if err != nil {
-		return raw
-	}
-	return b
-}
 
 type Handler struct {
 	svc *Service
@@ -36,7 +21,10 @@ func NewHandler(svc *Service) *Handler {
 func (h *Handler) Snapshot(c *gin.Context) {
 	reqHash := strings.TrimSpace(c.GetHeader(HeaderConfigHash))
 	if reqHash == "" {
-		reqHash = parseIfNoneMatch(c.GetHeader("If-None-Match"))
+		raw := strings.TrimSpace(c.GetHeader("If-None-Match"))
+		raw = strings.TrimPrefix(raw, "W/")
+		raw = strings.TrimPrefix(raw, "w/")
+		reqHash = strings.Trim(strings.TrimSpace(raw), `"`)
 	}
 
 	snap := h.svc.cached.Load()
@@ -82,35 +70,12 @@ func (h *Handler) Snapshot(c *gin.Context) {
 }
 
 func (h *Handler) Status(c *gin.Context) {
-	active, err := h.svc.GetActiveRelease(c.Request.Context())
+	report, err := h.svc.GetStatus(c.Request.Context())
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	hasUnpublished := false
-	var validationErr string
-	draft, derr := h.svc.ReadWorkingDraft(c.Request.Context())
-	if derr == nil {
-		rev := uint64(1)
-		if active != nil {
-			rev = active.Revision
-		}
-		compiled, cerr := Compile(draft, rev)
-		if cerr != nil {
-			validationErr = cerr.Error()
-			hasUnpublished = true
-		} else if active == nil {
-			hasUnpublished = len(draft.Listeners)+len(draft.Upstreams)+len(draft.Routes)+len(draft.Plugins)+len(draft.TLS)+len(draft.ETPs) > 0
-		} else {
-			compiledRedacted := secretbox.RedactJSON(compiled.DomainsJSON, secretbox.AllConfigSecretKeys())
-			hasUnpublished = !bytes.Equal(canonicalJSON(compiledRedacted), canonicalJSON(active.DomainsJSON))
-		}
-	}
-	c.JSON(http.StatusOK, gin.H{
-		"active_release":          active,
-		"has_unpublished_changes": hasUnpublished,
-		"draft_validation_error":  validationErr,
-	})
+	c.JSON(http.StatusOK, report)
 }
 
 func (h *Handler) Metrics(c *gin.Context) {
@@ -134,7 +99,7 @@ func (h *Handler) Validate(c *gin.Context) {
 func (h *Handler) ListReleases(c *gin.Context) {
 	limit := 50
 	if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 200 {
 			limit = n
 		}
 	}
@@ -173,14 +138,4 @@ func (h *Handler) RollbackRelease(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusCreated, rel)
-}
-
-func parseIfNoneMatch(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return ""
-	}
-	raw = strings.TrimPrefix(raw, "W/")
-	raw = strings.TrimPrefix(raw, "w/")
-	return strings.Trim(strings.TrimSpace(raw), `"`)
 }

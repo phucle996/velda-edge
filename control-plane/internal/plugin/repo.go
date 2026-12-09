@@ -23,33 +23,27 @@ func (r *Repository) List(ctx context.Context, limit, offset int, enabled *bool)
 		args = append(args, *enabled)
 	}
 
-	var total int64
-	if err := r.store.QueryRow(ctx, "SELECT COUNT(*) FROM plugins"+where, args...).Scan(&total); err != nil {
-		return nil, 0, errx.Internal("count plugins", err)
-	}
-
-	listArgs := append(append([]any{}, args...), limit, offset)
+	args = append(args, limit, offset)
 	rows, err := r.store.Query(ctx, `
-		SELECT id, kind, phase, config_json, enabled, version, created_at, updated_at
+		SELECT id, kind, phase, config_json, enabled, version, created_at, updated_at,
+		       COUNT(*) OVER() AS total_count
 		FROM plugins`+where+`
 		ORDER BY id ASC
 		LIMIT ? OFFSET ?
-	`, listArgs...)
+	`, args...)
 	if err != nil {
 		return nil, 0, errx.Internal("list plugins", err)
 	}
 	defer func() { _ = rows.Close() }()
 
-	var out []Plugin
+	var total int64
+	out := []Plugin{}
 	for rows.Next() {
 		var p Plugin
-		if err := rows.Scan(&p.ID, &p.Kind, &p.Phase, db.ScanJSON(&p.Config), &p.Enabled, &p.Version, db.ScanTime(&p.CreatedAt), db.ScanTime(&p.UpdatedAt)); err != nil {
+		if err := rows.Scan(&p.ID, &p.Kind, &p.Phase, db.ScanJSON(&p.Config), &p.Enabled, &p.Version, db.ScanTime(&p.CreatedAt), db.ScanTime(&p.UpdatedAt), &total); err != nil {
 			return nil, 0, errx.Internal("scan plugin", err)
 		}
 		out = append(out, p)
-	}
-	if out == nil {
-		out = []Plugin{}
 	}
 	return out, total, nil
 }

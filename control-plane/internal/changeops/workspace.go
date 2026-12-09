@@ -13,10 +13,8 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/configops"
 	"github.com/phucle/velda-edge/control-plane/internal/etp"
 	"github.com/phucle/velda-edge/control-plane/internal/listener"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 	"github.com/phucle/velda-edge/control-plane/internal/plugin"
 	"github.com/phucle/velda-edge/control-plane/internal/route"
 	syncbranch "github.com/phucle/velda-edge/control-plane/internal/sync"
@@ -84,29 +82,14 @@ func (s *Service) loadActorWorkspace(ctx context.Context, actorID string) (syncb
 	if strings.TrimSpace(actorID) == "" {
 		return base, nil
 	}
-	rows, err := s.store.Query(ctx, `
-		SELECT mode, payload_json
-		FROM change_commits
-		WHERE author_id = ? AND merged_pr_id IS NULL
-		ORDER BY created_at ASC, id ASC
-	`, actorID)
+	parts, err := s.repo.LoadActorCommitParts(ctx, actorID)
 	if err != nil {
-		return syncbranch.WorkingDraft{}, errx.Internal("load actor commits", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var parts []commitPayloadPart
-	for rows.Next() {
-		var p commitPayloadPart
-		if err := rows.Scan(&p.Mode, db.ScanJSON(&p.Payload)); err != nil {
-			return syncbranch.WorkingDraft{}, errx.Internal("scan actor commit", err)
-		}
-		parts = append(parts, p)
+		return syncbranch.WorkingDraft{}, err
 	}
 	if len(parts) == 0 {
 		return base, nil
 	}
-	return applyImportToWorkingDraft(base, mergeCommitPayloads(parts), s.secrets)
+	return s.repo.ApplyImportToWorkingDraft(base, mergeCommitPayloads(parts))
 }
 
 func (s *Service) stageResourceCommit(ctx context.Context, actor user.Actor, message string, req configops.ImportRequest) (*Commit, error) {
@@ -321,21 +304,13 @@ func (s *Service) saveUpstream(isCreate bool) gin.HandlerFunc {
 			errx.Write(c, err)
 			return
 		}
-		var existingTLS json.RawMessage
-		for _, it := range wsPrev.Upstreams {
-			if it.ID == id {
-				existingTLS = it.TLS
-				break
-			}
-		}
-		if req.TLS, err = s.secrets.SealJSON(req.TLS, existingTLS, secretbox.TLSSecretKeys); err != nil {
-			errx.Write(c, errx.Internal("seal upstream tls", err))
+		imp := configops.ImportRequest{Upstreams: []upstream.UpsertRequest{req}}
+		if err := s.repo.SealResourceImport(wsPrev, &imp); err != nil {
+			errx.Write(c, err)
 			return
 		}
 		action, code := saveMeta(isCreate)
-		cmt, err := s.stageResourceCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("%s upstream %s", action, id)), configops.ImportRequest{
-			Upstreams: []upstream.UpsertRequest{req},
-		})
+		cmt, err := s.stageResourceCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("%s upstream %s", action, id)), imp)
 		if err != nil {
 			errx.Write(c, err)
 			return
@@ -395,21 +370,13 @@ func (s *Service) savePlugin(isCreate bool) gin.HandlerFunc {
 			errx.Write(c, err)
 			return
 		}
-		var existingCfg json.RawMessage
-		for _, it := range wsPrev.Plugins {
-			if it.ID == id {
-				existingCfg = it.Config
-				break
-			}
-		}
-		if req.Config, err = s.secrets.SealJSON(req.Config, existingCfg, secretbox.PluginSecretKeys(req.Kind)); err != nil {
-			errx.Write(c, errx.Internal("seal plugin config", err))
+		imp := configops.ImportRequest{Plugins: []plugin.UpsertRequest{req}}
+		if err := s.repo.SealResourceImport(wsPrev, &imp); err != nil {
+			errx.Write(c, err)
 			return
 		}
 		action, code := saveMeta(isCreate)
-		cmt, err := s.stageResourceCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("%s plugin %s", action, id)), configops.ImportRequest{
-			Plugins: []plugin.UpsertRequest{req},
-		})
+		cmt, err := s.stageResourceCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("%s plugin %s", action, id)), imp)
 		if err != nil {
 			errx.Write(c, err)
 			return
@@ -440,21 +407,13 @@ func (s *Service) saveTLS(isCreate bool) gin.HandlerFunc {
 			errx.Write(c, err)
 			return
 		}
-		var existingKey string
-		for _, it := range wsPrev.TLS {
-			if it.ID == id {
-				existingKey = it.KeyPEM
-				break
-			}
-		}
-		if req.KeyPEM, err = s.secrets.SealString(req.KeyPEM, existingKey); err != nil {
-			errx.Write(c, errx.Internal("seal tls key", err))
+		imp := configops.ImportRequest{TLS: []tlspkg.UpsertRequest{req}}
+		if err := s.repo.SealResourceImport(wsPrev, &imp); err != nil {
+			errx.Write(c, err)
 			return
 		}
 		action, code := saveMeta(isCreate)
-		cmt, err := s.stageResourceCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("%s tls %s", action, id)), configops.ImportRequest{
-			TLS: []tlspkg.UpsertRequest{req},
-		})
+		cmt, err := s.stageResourceCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("%s tls %s", action, id)), imp)
 		if err != nil {
 			errx.Write(c, err)
 			return
@@ -485,26 +444,13 @@ func (s *Service) saveETP(isCreate bool) gin.HandlerFunc {
 			errx.Write(c, err)
 			return
 		}
-		var existingTLS, existingSettings json.RawMessage
-		for _, it := range wsPrev.ETPs {
-			if it.ID == id {
-				existingTLS = it.TLS
-				existingSettings = it.Settings
-				break
-			}
-		}
-		if req.TLS, err = s.secrets.SealJSON(req.TLS, existingTLS, secretbox.TLSSecretKeys); err != nil {
-			errx.Write(c, errx.Internal("seal etp tls", err))
-			return
-		}
-		if req.Settings, err = s.secrets.SealJSON(req.Settings, existingSettings, secretbox.ETPSecretKeys); err != nil {
-			errx.Write(c, errx.Internal("seal etp settings", err))
+		imp := configops.ImportRequest{ETPs: []etp.UpsertRequest{req}}
+		if err := s.repo.SealResourceImport(wsPrev, &imp); err != nil {
+			errx.Write(c, err)
 			return
 		}
 		action, code := saveMeta(isCreate)
-		cmt, err := s.stageResourceCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("%s etp %s", action, id)), configops.ImportRequest{
-			ETPs: []etp.UpsertRequest{req},
-		})
+		cmt, err := s.stageResourceCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("%s etp %s", action, id)), imp)
 		if err != nil {
 			errx.Write(c, err)
 			return

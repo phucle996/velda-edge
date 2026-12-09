@@ -24,10 +24,38 @@ func NewHandler(svc *Service) *Handler {
 }
 
 func (h *Handler) Export(c *gin.Context) {
-	include, err := ParseExportInclude(c.Query("include"))
-	if err != nil {
-		errx.Write(c, err)
-		return
+	raw := strings.TrimSpace(c.Query("include"))
+	var include map[string]bool
+	if raw == "" {
+		include = map[string]bool{
+			"active_release": true,
+			"listeners":      true,
+			"upstreams":      true,
+			"tls":            true,
+			"etp":            true,
+			"plugins":        true,
+			"routes":         true,
+		}
+	} else {
+		include = map[string]bool{}
+		for _, part := range strings.Split(raw, ",") {
+			k := strings.ToLower(strings.TrimSpace(part))
+			if k == "" {
+				continue
+			}
+			switch k {
+			case "listeners", "upstreams", "tls", "etp", "plugins", "routes",
+				"active_release", "releases", "commits", "prs", "discussions", "roles", "obs_connections":
+				include[k] = true
+			default:
+				errx.Write(c, errx.Validation("invalid_include", fmt.Sprintf("unknown export section %q", k)))
+				return
+			}
+		}
+		if len(include) == 0 {
+			errx.Write(c, errx.Validation("invalid_include", "include must specify at least one valid section"))
+			return
+		}
 	}
 	bundle, err := h.svc.Export(c.Request.Context(), include)
 	if err != nil {
@@ -35,9 +63,9 @@ func (h *Handler) Export(c *gin.Context) {
 		return
 	}
 	if strings.EqualFold(c.Query("download"), "true") || c.Query("download") == "1" {
-		raw, _ := json.MarshalIndent(bundle, "", "  ")
+		out, _ := json.MarshalIndent(bundle, "", "  ")
 		c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="velda-config-%s.json"`, time.Now().UTC().Format("20060102-150405")))
-		c.Data(http.StatusOK, "application/json", raw)
+		c.Data(http.StatusOK, "application/json", out)
 		return
 	}
 	c.JSON(http.StatusOK, bundle)
@@ -64,23 +92,7 @@ func (h *Handler) Import(c *gin.Context) {
 		return
 	}
 	dryRun := strings.EqualFold(c.Query("dry_run"), "true") || c.Query("dry_run") == "1"
-	var res *ImportResult
-	if dryRun {
-		res, err = h.svc.DryRunApply(c.Request.Context(), req)
-	} else if h.svc.importStager != nil {
-		if res, err = h.svc.DryRunApply(c.Request.Context(), req); err == nil {
-			cid, stageErr := h.svc.importStager(c.Request.Context(), user.ActorFromContext(c), req)
-			if stageErr != nil {
-				err = stageErr
-			} else {
-				res.DryRun = false
-				res.CommitID = cid
-				res.Note = fmt.Sprintf("Staged as personal commit %s. Open a Pull Request to validate and publish.", cid)
-			}
-		}
-	} else {
-		res, err = h.svc.ApplyToDraft(c.Request.Context(), req)
-	}
+	res, err := h.svc.Import(c.Request.Context(), user.ActorFromContext(c), req, dryRun)
 	if err != nil {
 		errx.Write(c, err)
 		return

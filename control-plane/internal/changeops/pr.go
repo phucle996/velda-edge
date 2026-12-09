@@ -3,90 +3,26 @@ package changeops
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/phucle/velda-edge/control-plane/internal/configops"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 	syncbranch "github.com/phucle/velda-edge/control-plane/internal/sync"
 	"github.com/phucle/velda-edge/control-plane/internal/user"
 )
 
-func (s *Service) getPRRaw(ctx context.Context, id string) (*ChangeRequest, error) {
-	var pr ChangeRequest
-	var cidsRaw json.RawMessage
-	err := s.store.QueryRow(ctx, `
-		SELECT cr.id, cr.kind, cr.title, cr.description, cr.status, cr.mode, cr.base_revision,
-		       cr.commit_ids_json, cr.payload_json, cr.payload_hash, cr.diff_json, cr.summary,
-		       cr.author_id, cr.author_name, cr.reviewer_id, cr.reviewer_name, cr.review_comment,
-		       cr.applied_revision,
-		       (SELECT COUNT(*) FROM pr_comments pc WHERE pc.pr_id = cr.id) AS comment_count,
-		       cr.created_at, cr.updated_at, cr.reviewed_at, cr.merged_at
-		FROM change_requests cr WHERE cr.id = ?
-	`, id).Scan(
-		&pr.ID, &pr.Kind, &pr.Title, &pr.Description, &pr.Status, &pr.Mode, &pr.BaseRevision,
-		db.ScanJSON(&cidsRaw), db.ScanJSON(&pr.Payload), &pr.PayloadHash, db.ScanJSON(&pr.Diff), &pr.Summary,
-		&pr.AuthorID, &pr.AuthorName, &pr.ReviewerID, &pr.ReviewerName, &pr.ReviewComment,
-		&pr.AppliedRevision, &pr.CommentCount,
-		db.ScanTime(&pr.CreatedAt), db.ScanTime(&pr.UpdatedAt), db.ScanNullTime(&pr.ReviewedAt), db.ScanNullTime(&pr.MergedAt),
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, errx.NotFound("pr_not_found", fmt.Sprintf("change request %q not found", id))
-	}
-	if err != nil {
-		return nil, errx.Internal("get change request", err)
-	}
-	_ = json.Unmarshal(cidsRaw, &pr.CommitIDs)
-	return &pr, nil
-}
-
-func (s *Service) getPR(ctx context.Context, id string) (*ChangeRequest, error) {
-	pr, err := s.getPRRaw(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	pr.Payload = secretbox.RedactJSON(pr.Payload, secretbox.AllConfigSecretKeys())
-	pr.Diff = secretbox.RedactJSON(pr.Diff, secretbox.AllConfigSecretKeys())
-	return pr, nil
-}
-
-func (s *Service) listPRComments(ctx context.Context, prID string) ([]PRComment, error) {
-	rows, err := s.store.Query(ctx, `
-		SELECT id, pr_id, author_id, author_name, body, created_at
-		FROM pr_comments WHERE pr_id = ? ORDER BY id ASC
-	`, prID)
-	if err != nil {
-		return nil, errx.Internal("list pr comments", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var out []PRComment
-	for rows.Next() {
-		var cm PRComment
-		if err := rows.Scan(&cm.ID, &cm.PRID, &cm.AuthorID, &cm.AuthorName, &cm.Body, db.ScanTime(&cm.CreatedAt)); err != nil {
-			return nil, errx.Internal("scan pr comment", err)
-		}
-		out = append(out, cm)
-	}
-	if out == nil {
-		out = []PRComment{}
-	}
-	return out, nil
-}
-
 func (s *Service) getPRDetail(ctx context.Context, id string) (*ChangeRequestDetail, error) {
-	rawPR, err := s.getPRRaw(ctx, id)
+	rawPR, err := s.repo.GetPRRaw(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	comments, err := s.listPRComments(ctx, id)
+	comments, err := s.repo.ListPRComments(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +34,7 @@ func (s *Service) getPRDetail(ctx context.Context, id string) (*ChangeRequestDet
 
 	commits := []Commit{}
 	if len(rawPR.CommitIDs) > 0 {
-		if loaded, _, err := s.loadCommitsRaw(ctx, rawPR.CommitIDs); err == nil {
+		if loaded, _, err := s.repo.LoadCommitsRaw(ctx, rawPR.CommitIDs); err == nil {
 			commits = loaded
 		}
 	}
@@ -125,7 +61,7 @@ func (s *Service) getPRDetail(ctx context.Context, id string) (*ChangeRequestDet
 			var importReq configops.ImportRequest
 			if json.Unmarshal(rawPR.Payload, &importReq) == nil {
 				if baseDraft, err := s.syncSvc.ReadWorkingDraft(ctx); err == nil {
-					if targetDraft, err := applyImportToWorkingDraft(baseDraft, importReq, s.secrets); err != nil {
+					if targetDraft, err := s.repo.ApplyImportToWorkingDraft(baseDraft, importReq); err != nil {
 						checks = append(checks, PRCheck{ID: "compiler", Name: "Schema & reference compiler", Status: "fail", Detail: err.Error()})
 					} else if compiled, err := s.syncSvc.CompilePreview(ctx, targetDraft, liveRev+1); err != nil {
 						checks = append(checks, PRCheck{ID: "compiler", Name: "Schema & reference compiler", Status: "fail", Detail: err.Error()})
@@ -173,43 +109,10 @@ func (s *Service) getPRDetail(ctx context.Context, id string) (*ChangeRequestDet
 
 func (s *Service) handleListPRs(c *gin.Context) {
 	status := strings.TrimSpace(c.Query("status"))
-	rows, err := s.store.Query(c.Request.Context(), `
-		SELECT cr.id, cr.kind, cr.title, cr.description, cr.status, cr.mode, cr.base_revision,
-		       cr.commit_ids_json, cr.payload_json, cr.payload_hash, cr.diff_json, cr.summary,
-		       cr.author_id, cr.author_name, cr.reviewer_id, cr.reviewer_name, cr.review_comment,
-		       cr.applied_revision,
-		       (SELECT COUNT(*) FROM pr_comments pc WHERE pc.pr_id = cr.id) AS comment_count,
-		       cr.created_at, cr.updated_at, cr.reviewed_at, cr.merged_at
-		FROM change_requests cr
-		WHERE (? = '' OR cr.status = ?)
-		ORDER BY cr.created_at DESC LIMIT 100
-	`, status, status)
+	out, err := s.repo.ListPRs(c.Request.Context(), status)
 	if err != nil {
-		errx.Write(c, errx.Internal("list change requests", err))
+		errx.Write(c, err)
 		return
-	}
-	defer func() { _ = rows.Close() }()
-	var out []ChangeRequest
-	for rows.Next() {
-		var pr ChangeRequest
-		var cidsRaw json.RawMessage
-		if err := rows.Scan(
-			&pr.ID, &pr.Kind, &pr.Title, &pr.Description, &pr.Status, &pr.Mode, &pr.BaseRevision,
-			db.ScanJSON(&cidsRaw), db.ScanJSON(&pr.Payload), &pr.PayloadHash, db.ScanJSON(&pr.Diff), &pr.Summary,
-			&pr.AuthorID, &pr.AuthorName, &pr.ReviewerID, &pr.ReviewerName, &pr.ReviewComment,
-			&pr.AppliedRevision, &pr.CommentCount,
-			db.ScanTime(&pr.CreatedAt), db.ScanTime(&pr.UpdatedAt), db.ScanNullTime(&pr.ReviewedAt), db.ScanNullTime(&pr.MergedAt),
-		); err != nil {
-			errx.Write(c, errx.Internal("scan change request", err))
-			return
-		}
-		_ = json.Unmarshal(cidsRaw, &pr.CommitIDs)
-		pr.Payload = secretbox.RedactJSON(pr.Payload, secretbox.AllConfigSecretKeys())
-		pr.Diff = secretbox.RedactJSON(pr.Diff, secretbox.AllConfigSecretKeys())
-		out = append(out, pr)
-	}
-	if out == nil {
-		out = []ChangeRequest{}
 	}
 	c.JSON(http.StatusOK, gin.H{"items": out, "total": len(out)})
 }
@@ -227,7 +130,7 @@ func (s *Service) handlePreviewPR(c *gin.Context) {
 	if active, err := s.syncSvc.GetActiveRelease(ctx); err == nil && active != nil {
 		liveRev = active.Revision
 	}
-	commits, parts, err := s.loadCommitsRaw(ctx, req.CommitIDs)
+	commits, parts, err := s.repo.LoadCommitsRaw(ctx, req.CommitIDs)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -307,7 +210,7 @@ func (s *Service) handlePreviewPR(c *gin.Context) {
 		len(commits), len(merged.Listeners), len(merged.Upstreams), len(merged.Routes), len(merged.Plugins))
 	contentHash := ""
 
-	targetDraft, applyErr := applyImportToWorkingDraft(baseDraft, merged, s.secrets)
+	targetDraft, applyErr := s.repo.ApplyImportToWorkingDraft(baseDraft, merged)
 	if applyErr != nil {
 		canCreate = false
 		checks = append(checks, PRCheck{ID: "compiler", Name: "Schema & reference compiler", Status: "fail", Detail: applyErr.Error()})
@@ -417,7 +320,7 @@ func (s *Service) handleCreatePR(c *gin.Context) {
 			errx.Write(c, errx.Validation("missing_commits", "commit_bundle PR requires at least one commit_id"))
 			return
 		}
-		commits, parts, err := s.loadCommitsRaw(ctx, commitIDs)
+		commits, parts, err := s.repo.LoadCommitsRaw(ctx, commitIDs)
 		if err != nil {
 			errx.Write(c, err)
 			return
@@ -453,7 +356,7 @@ func (s *Service) handleCreatePR(c *gin.Context) {
 			errx.Write(c, err)
 			return
 		}
-		targetDraft, err := applyImportToWorkingDraft(baseDraft, merged, s.secrets)
+		targetDraft, err := s.repo.ApplyImportToWorkingDraft(baseDraft, merged)
 		if err != nil {
 			errx.Write(c, err)
 			return
@@ -472,36 +375,12 @@ func (s *Service) handleCreatePR(c *gin.Context) {
 		return
 	}
 
-	cidBytes, _ := json.Marshal(commitIDs)
-	var pr ChangeRequest
-	var cidsRaw json.RawMessage
-	err := s.store.QueryRow(ctx, `
-		INSERT INTO change_requests (
-			id, kind, title, description, status, mode, base_revision,
-			commit_ids_json, payload_json, payload_hash, diff_json, summary,
-			author_id, author_name
-		) VALUES (?,?,?,?,'open',?,?,?,?,?,?,?,?,?)
-		RETURNING id, kind, title, description, status, mode, base_revision,
-		          commit_ids_json, payload_json, payload_hash, diff_json, summary,
-		          author_id, author_name, reviewer_id, reviewer_name, review_comment,
-		          applied_revision, created_at, updated_at, reviewed_at, merged_at
-	`, errx.NewUUIDv7(), kind, title, strings.TrimSpace(req.Description), mode, baseRev,
-		string(cidBytes), string(payloadBytes), payloadHash, string(diffBytes), summary,
-		actor.ID, actor.Username,
-	).Scan(
-		&pr.ID, &pr.Kind, &pr.Title, &pr.Description, &pr.Status, &pr.Mode, &pr.BaseRevision,
-		db.ScanJSON(&cidsRaw), db.ScanJSON(&pr.Payload), &pr.PayloadHash, db.ScanJSON(&pr.Diff), &pr.Summary,
-		&pr.AuthorID, &pr.AuthorName, &pr.ReviewerID, &pr.ReviewerName, &pr.ReviewComment,
-		&pr.AppliedRevision, db.ScanTime(&pr.CreatedAt), db.ScanTime(&pr.UpdatedAt), db.ScanNullTime(&pr.ReviewedAt), db.ScanNullTime(&pr.MergedAt),
-	)
+	pr, err := s.repo.InsertPR(ctx, errx.NewUUIDv7(), kind, title, strings.TrimSpace(req.Description), mode, baseRev, commitIDs, payloadBytes, payloadHash, diffBytes, summary, actor.ID, actor.Username)
 	if err != nil {
-		errx.Write(c, errx.Internal("create change request", err))
+		errx.Write(c, err)
 		return
 	}
-	_ = json.Unmarshal(cidsRaw, &pr.CommitIDs)
-	pr.Payload = secretbox.RedactJSON(pr.Payload, secretbox.AllConfigSecretKeys())
-	pr.Diff = secretbox.RedactJSON(pr.Diff, secretbox.AllConfigSecretKeys())
-	c.JSON(http.StatusCreated, &pr)
+	c.JSON(http.StatusCreated, pr)
 }
 
 func (s *Service) handleAddPRComment(c *gin.Context) {
@@ -517,31 +396,16 @@ func (s *Service) handleAddPRComment(c *gin.Context) {
 		errx.Write(c, errx.Validation("invalid_comment", "comment body must be 1..4000 characters"))
 		return
 	}
-	prID := c.Param("id")
-	if _, err := s.getPR(c.Request.Context(), prID); err != nil {
+	actor := user.ActorFromContext(c)
+	cm, err := s.repo.AddPRComment(c.Request.Context(), c.Param("id"), actor.ID, actor.Username, body)
+	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	actor := user.ActorFromContext(c)
-	var cm PRComment
-	err := s.store.QueryRow(c.Request.Context(), `
-		INSERT INTO pr_comments (pr_id, author_id, author_name, body)
-		VALUES (?, ?, ?, ?)
-		RETURNING id, pr_id, author_id, author_name, body, created_at
-	`, prID, actor.ID, actor.Username, body).Scan(
-		&cm.ID, &cm.PRID, &cm.AuthorID, &cm.AuthorName, &cm.Body, db.ScanTime(&cm.CreatedAt),
-	)
-	if err != nil {
-		errx.Write(c, errx.Internal("add pr comment", err))
-		return
-	}
-	c.JSON(http.StatusCreated, &cm)
+	c.JSON(http.StatusCreated, cm)
 }
 
-func (s *Service) handleApprovePR(c *gin.Context) { s.reviewPR(c, true) }
-func (s *Service) handleRejectPR(c *gin.Context)  { s.reviewPR(c, false) }
-
-func (s *Service) reviewPR(c *gin.Context, approve bool) {
+func (s *Service) handleApprovePR(c *gin.Context) {
 	var req struct {
 		Comment string `json:"comment"`
 	}
@@ -550,7 +414,7 @@ func (s *Service) reviewPR(c *gin.Context, approve bool) {
 	id := c.Param("id")
 	actor := user.ActorFromContext(c)
 
-	pr, err := s.getPR(ctx, id)
+	pr, err := s.repo.GetPRRaw(ctx, id)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -559,13 +423,13 @@ func (s *Service) reviewPR(c *gin.Context, approve bool) {
 		errx.Write(c, errx.Conflict("pr_not_open", fmt.Sprintf("change request is already %q", pr.Status), nil))
 		return
 	}
-	if approve && !actor.IsAdmin() {
+	if !actor.IsAdmin() {
 		if pr.AuthorID == actor.ID {
 			errx.Write(c, errx.Forbidden("self_approval_forbidden", "non-admin authors cannot approve their own change request"))
 			return
 		}
 		if len(pr.CommitIDs) > 0 {
-			if commits, _, lerr := s.loadCommitsRaw(ctx, pr.CommitIDs); lerr == nil {
+			if commits, _, lerr := s.repo.LoadCommitsRaw(ctx, pr.CommitIDs); lerr == nil {
 				for _, cm := range commits {
 					if cm.AuthorID == actor.ID {
 						errx.Write(c, errx.Forbidden("self_approval_forbidden", "non-admin authors cannot approve a change request containing their own commits"))
@@ -575,27 +439,33 @@ func (s *Service) reviewPR(c *gin.Context, approve bool) {
 			}
 		}
 	}
-
-	nextStatus := "rejected"
-	if approve {
-		nextStatus = "approved"
-	}
-	now := s.store.NowArg()
-	res, err := s.store.Exec(ctx, `
-		UPDATE change_requests
-		SET status = ?, reviewer_id = ?, reviewer_name = ?, review_comment = ?,
-		    reviewed_at = ?, updated_at = ?
-		WHERE id = ? AND status = 'open'
-	`, nextStatus, actor.ID, actor.Username, strings.TrimSpace(req.Comment), now, now, id)
+	updated, err := s.repo.ReviewPR(ctx, id, "approved", actor.ID, actor.Username, strings.TrimSpace(req.Comment))
 	if err != nil {
-		errx.Write(c, errx.Internal("update PR review", err))
+		errx.Write(c, err)
 		return
 	}
-	if affected, _ := res.RowsAffected(); affected == 0 {
-		errx.Write(c, errx.Conflict("pr_state_changed", "change request was already reviewed, rebased, or updated concurrently", nil))
+	c.JSON(http.StatusOK, updated)
+}
+
+func (s *Service) handleRejectPR(c *gin.Context) {
+	var req struct {
+		Comment string `json:"comment"`
+	}
+	_ = errx.DecodeJSON(c, &req)
+	ctx := c.Request.Context()
+	id := c.Param("id")
+	actor := user.ActorFromContext(c)
+
+	pr, err := s.repo.GetPRRaw(ctx, id)
+	if err != nil {
+		errx.Write(c, err)
 		return
 	}
-	updated, err := s.getPR(ctx, id)
+	if pr.Status != "open" {
+		errx.Write(c, errx.Conflict("pr_not_open", fmt.Sprintf("change request is already %q", pr.Status), nil))
+		return
+	}
+	updated, err := s.repo.ReviewPR(ctx, id, "rejected", actor.ID, actor.Username, strings.TrimSpace(req.Comment))
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -607,7 +477,7 @@ func (s *Service) handleRebasePR(c *gin.Context) {
 	ctx := c.Request.Context()
 	id := c.Param("id")
 	actor := user.ActorFromContext(c)
-	pr, err := s.getPRRaw(ctx, id)
+	pr, err := s.repo.GetPRRaw(ctx, id)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -654,28 +524,8 @@ func (s *Service) handleRebasePR(c *gin.Context) {
 		summary = pr.Summary
 	}
 
-	now := s.store.NowArg()
-	res, err := s.store.Exec(ctx, `
-		UPDATE change_requests
-		SET status = 'open',
-		    base_revision = ?,
-		    payload_json = ?,
-		    payload_hash = ?,
-		    diff_json = ?,
-		    summary = ?,
-		    reviewer_id = NULL,
-		    reviewer_name = NULL,
-		    review_comment = '',
-		    reviewed_at = NULL,
-		    updated_at = ?
-		WHERE id = ? AND status = ? AND base_revision = ?
-	`, baseRev, string(payloadBytes), payloadHash, string(diffBytes), summary, now, id, pr.Status, pr.BaseRevision)
-	if err != nil {
-		errx.Write(c, errx.Internal("rebase change request", err))
-		return
-	}
-	if affected, _ := res.RowsAffected(); affected == 0 {
-		errx.Write(c, errx.Conflict("pr_state_changed", "change request was updated concurrently by another user; refresh and try again", nil))
+	if err := s.repo.RebasePR(ctx, id, pr.Status, pr.BaseRevision, baseRev, payloadBytes, payloadHash, diffBytes, summary); err != nil {
+		errx.Write(c, err)
 		return
 	}
 	detail, err := s.getPRDetail(ctx, id)
@@ -691,7 +541,7 @@ func (s *Service) handleMergePR(c *gin.Context) {
 	id := c.Param("id")
 	actor := user.ActorFromContext(c)
 
-	pr, err := s.getPRRaw(ctx, id)
+	pr, err := s.repo.GetPRRaw(ctx, id)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -700,45 +550,9 @@ func (s *Service) handleMergePR(c *gin.Context) {
 		errx.Write(c, errx.Conflict("pr_not_approved", fmt.Sprintf("change request must be 'approved' before merge (current: %q)", pr.Status), nil))
 		return
 	}
-
-	if err := s.store.WithReleaseLock(ctx, func(tx *db.Tx) error {
-		var maxRev uint64
-		if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(revision), 0) FROM releases`).Scan(&maxRev); err != nil {
-			return errx.Internal("read live revision", err)
-		}
-		if maxRev > pr.BaseRevision {
-			return errx.Conflict(
-				"stale_pr_base",
-				fmt.Sprintf("change request base revision (%d) is behind live revision (%d); rebase and re-approve before merging", pr.BaseRevision, maxRev),
-				nil,
-			)
-		}
-		var mergingCount int
-		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM change_requests WHERE status = 'merging'`).Scan(&mergingCount); err != nil {
-			return errx.Internal("check active merge", err)
-		}
-		if mergingCount > 0 {
-			return errx.Conflict("merge_in_progress", "another change request is currently merging; refresh and retry", nil)
-		}
-		now := s.store.NowArg()
-		claimRes, err := tx.Exec(ctx, `
-			UPDATE change_requests SET status = 'merging', updated_at = ?
-			WHERE id = ? AND status = 'approved'
-		`, now, id)
-		if err != nil {
-			return errx.Internal("claim PR merge", err)
-		}
-		if affected, _ := claimRes.RowsAffected(); affected == 0 {
-			return errx.Conflict("pr_not_approved", "change request is no longer in 'approved' state (already merging or merged)", nil)
-		}
-		return nil
-	}); err != nil {
+	if err := s.repo.ClaimPRMerge(ctx, id, pr.BaseRevision); err != nil {
 		errx.Write(c, err)
 		return
-	}
-
-	revertClaim := func() {
-		_, _ = s.store.Exec(ctx, `UPDATE change_requests SET status = 'approved', updated_at = ? WHERE id = ? AND status = 'merging'`, s.store.NowArg(), id)
 	}
 
 	var rel *syncbranch.Release
@@ -747,49 +561,37 @@ func (s *Service) handleMergePR(c *gin.Context) {
 	if pr.Kind == "commit_bundle" {
 		var importReq configops.ImportRequest
 		if err := json.Unmarshal(pr.Payload, &importReq); err != nil {
-			revertClaim()
+			s.repo.RevertPRMergeClaim(ctx, id)
 			errx.Write(c, errx.Internal("decode PR commit payload", err))
 			return
 		}
 		if _, err := s.cfgSvc.ApplyToDraft(ctx, importReq); err != nil {
-			revertClaim()
+			s.repo.RevertPRMergeClaim(ctx, id)
 			errx.Write(c, err)
 			return
 		}
 		rel, err = s.syncSvc.PublishWorkingDraftAtBase(ctx, &expectedBase, pr.Title, &prID, actor.Username)
 		if err != nil {
-			revertClaim()
+			s.repo.RevertPRMergeClaim(ctx, id)
 			errx.Write(c, err)
 			return
 		}
 	} else {
 		var draft syncbranch.WorkingDraft
 		if err := json.Unmarshal(pr.Payload, &draft); err != nil {
-			revertClaim()
+			s.repo.RevertPRMergeClaim(ctx, id)
 			errx.Write(c, errx.Internal("decode PR draft snapshot", err))
 			return
 		}
 		rel, err = s.syncSvc.PublishDraftAtBase(ctx, draft, &expectedBase, pr.Title, &prID, actor.Username)
 		if err != nil {
-			revertClaim()
+			s.repo.RevertPRMergeClaim(ctx, id)
 			errx.Write(c, err)
 			return
 		}
 	}
 
-	mergedAt := s.store.NowArg()
-	if _, err := s.store.Exec(ctx, `
-		UPDATE change_requests
-		SET status = 'merged', applied_revision = ?, merged_at = ?, updated_at = ?
-		WHERE id = ?
-	`, rel.Revision, mergedAt, mergedAt, id); err != nil {
-		errx.Write(c, errx.Internal("mark PR merged", err))
-		return
-	}
-	for _, cid := range pr.CommitIDs {
-		_, _ = s.store.Exec(ctx, `UPDATE change_commits SET merged_pr_id = ? WHERE id = ? AND merged_pr_id IS NULL`, id, cid)
-	}
-	updated, err := s.getPR(ctx, id)
+	updated, err := s.repo.CompletePRMerge(ctx, id, rel.Revision, pr.CommitIDs)
 	if err != nil {
 		errx.Write(c, err)
 		return

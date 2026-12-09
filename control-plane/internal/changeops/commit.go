@@ -3,13 +3,10 @@ package changeops
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
-	"sort"
 	"strings"
 	"time"
 
@@ -24,18 +21,23 @@ import (
 )
 
 type Service struct {
-	store   *db.Store
+	repo    *Repository
 	syncSvc *syncbranch.Service
 	cfgSvc  *configops.Service
-	secrets *secretbox.Box
 }
 
 func NewService(store *db.Store, syncSvc *syncbranch.Service, cfgSvc *configops.Service) *Service {
-	return &Service{store: store, syncSvc: syncSvc, cfgSvc: cfgSvc}
+	return &Service{
+		repo:    NewRepository(store, nil),
+		syncSvc: syncSvc,
+		cfgSvc:  cfgSvc,
+	}
 }
 
 func (s *Service) SetSecrets(box *secretbox.Box) {
-	s.secrets = box
+	if s.repo != nil {
+		s.repo.SetSecrets(box)
+	}
 }
 
 func RegisterRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
@@ -81,74 +83,40 @@ func (s *Service) StageImportCommit(ctx context.Context, actor user.Actor, req c
 	return cmt.ID, nil
 }
 
-func checkPayloadWritePerms(actor user.Actor, parsed configops.ImportRequest) error {
-	check := func(perm string) error {
-		if !actor.HasPermission(perm) {
-			return errx.Forbidden("forbidden", "missing required permission: "+perm)
-		}
-		return nil
-	}
-	if parsed.Mode == "replace" {
-		for _, p := range []string{"listeners:write", "upstreams:write", "routes:write", "plugins:write", "tls:write", "etp:write"} {
-			if err := check(p); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	if len(parsed.Listeners) > 0 || (parsed.Deletes != nil && len(parsed.Deletes.Listeners) > 0) {
-		if err := check("listeners:write"); err != nil {
-			return err
-		}
-	}
-	if len(parsed.Upstreams) > 0 || (parsed.Deletes != nil && len(parsed.Deletes.Upstreams) > 0) {
-		if err := check("upstreams:write"); err != nil {
-			return err
-		}
-	}
-	if len(parsed.Routes) > 0 || (parsed.Deletes != nil && len(parsed.Deletes.Routes) > 0) {
-		if err := check("routes:write"); err != nil {
-			return err
-		}
-	}
-	if len(parsed.Plugins) > 0 || (parsed.Deletes != nil && len(parsed.Deletes.Plugins) > 0) {
-		if err := check("plugins:write"); err != nil {
-			return err
-		}
-	}
-	if len(parsed.TLS) > 0 || (parsed.Deletes != nil && len(parsed.Deletes.TLS) > 0) {
-		if err := check("tls:write"); err != nil {
-			return err
-		}
-	}
-	if len(parsed.ETPs) > 0 || (parsed.Deletes != nil && len(parsed.Deletes.ETPs) > 0) {
-		if err := check("etp:write"); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (s *Service) createCommit(ctx context.Context, actor user.Actor, message, mode string, payload json.RawMessage) (*Commit, error) {
-	message = strings.TrimSpace(message)
-	if len(message) < 2 || len(message) > 200 {
-		return nil, errx.Validation("invalid_message", "commit message must be 2..200 characters")
-	}
-	mode = strings.ToLower(strings.TrimSpace(mode))
-	if mode == "" {
-		mode = "merge"
-	}
-	if mode != "merge" && mode != "replace" {
-		return nil, errx.Validation("invalid_mode", "mode must be 'merge' or 'replace'")
-	}
 	var parsed configops.ImportRequest
 	if err := json.Unmarshal(payload, &parsed); err != nil {
 		return nil, errx.Validation("invalid_payload", fmt.Sprintf("invalid declarative payload: %v", err))
 	}
 	parsed.Mode = mode
-	if err := checkPayloadWritePerms(actor, parsed); err != nil {
-		return nil, err
+
+	if parsed.Mode == "replace" {
+		for _, p := range []string{"listeners:write", "upstreams:write", "routes:write", "plugins:write", "tls:write", "etp:write"} {
+			if !actor.HasPermission(p) {
+				return nil, errx.Forbidden("forbidden", "missing required permission: "+p)
+			}
+		}
+	} else {
+		if (len(parsed.Listeners) > 0 || (parsed.Deletes != nil && len(parsed.Deletes.Listeners) > 0)) && !actor.HasPermission("listeners:write") {
+			return nil, errx.Forbidden("forbidden", "missing required permission: listeners:write")
+		}
+		if (len(parsed.Upstreams) > 0 || (parsed.Deletes != nil && len(parsed.Deletes.Upstreams) > 0)) && !actor.HasPermission("upstreams:write") {
+			return nil, errx.Forbidden("forbidden", "missing required permission: upstreams:write")
+		}
+		if (len(parsed.Routes) > 0 || (parsed.Deletes != nil && len(parsed.Deletes.Routes) > 0)) && !actor.HasPermission("routes:write") {
+			return nil, errx.Forbidden("forbidden", "missing required permission: routes:write")
+		}
+		if (len(parsed.Plugins) > 0 || (parsed.Deletes != nil && len(parsed.Deletes.Plugins) > 0)) && !actor.HasPermission("plugins:write") {
+			return nil, errx.Forbidden("forbidden", "missing required permission: plugins:write")
+		}
+		if (len(parsed.TLS) > 0 || (parsed.Deletes != nil && len(parsed.Deletes.TLS) > 0)) && !actor.HasPermission("tls:write") {
+			return nil, errx.Forbidden("forbidden", "missing required permission: tls:write")
+		}
+		if (len(parsed.ETPs) > 0 || (parsed.Deletes != nil && len(parsed.Deletes.ETPs) > 0)) && !actor.HasPermission("etp:write") {
+			return nil, errx.Forbidden("forbidden", "missing required permission: etp:write")
+		}
 	}
+
 	canonical, _ := json.Marshal(parsed)
 	sum := sha256.Sum256(canonical)
 	delCount := 0
@@ -168,117 +136,7 @@ func (s *Service) createCommit(ctx context.Context, actor user.Actor, message, m
 		baseRev = active.Revision
 	}
 
-	var c Commit
-	err := s.store.QueryRow(ctx, `
-		INSERT INTO change_commits (id, author_id, author_name, base_revision, mode, message, payload_json, payload_hash, summary)
-		VALUES (?,?,?,?,?,?,?,?,?)
-		RETURNING id, author_id, author_name, base_revision, mode, message, payload_json, payload_hash, summary, merged_pr_id, created_at
-	`, errx.NewUUIDv7(), actor.ID, actor.Username, baseRev, mode, message, string(canonical), hex.EncodeToString(sum[:]), summary).Scan(
-		&c.ID, &c.AuthorID, &c.AuthorName, &c.BaseRevision, &c.Mode, &c.Message,
-		db.ScanJSON(&c.Payload), &c.PayloadHash, &c.Summary, &c.MergedPRID, db.ScanTime(&c.CreatedAt),
-	)
-	if err != nil {
-		return nil, errx.Internal("create commit", err)
-	}
-	c.Payload = secretbox.RedactJSON(c.Payload, secretbox.AllConfigSecretKeys())
-	return &c, nil
-}
-
-func (s *Service) listCommits(ctx context.Context, authorID string, unmergedOnly bool) ([]Commit, error) {
-	unmergedFlag := 0
-	if unmergedOnly {
-		unmergedFlag = 1
-	}
-	rows, err := s.store.Query(ctx, `
-		SELECT id, author_id, author_name, base_revision, mode, message, payload_json, payload_hash, summary, merged_pr_id, created_at
-		FROM change_commits
-		WHERE (? = '' OR author_id = ?)
-		  AND (? = 0 OR merged_pr_id IS NULL)
-		ORDER BY created_at DESC LIMIT 200
-	`, authorID, authorID, unmergedFlag)
-	if err != nil {
-		return nil, errx.Internal("list commits", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var out []Commit
-	for rows.Next() {
-		var c Commit
-		if err := rows.Scan(
-			&c.ID, &c.AuthorID, &c.AuthorName, &c.BaseRevision, &c.Mode, &c.Message,
-			db.ScanJSON(&c.Payload), &c.PayloadHash, &c.Summary, &c.MergedPRID, db.ScanTime(&c.CreatedAt),
-		); err != nil {
-			return nil, errx.Internal("scan commit", err)
-		}
-		c.Payload = secretbox.RedactJSON(c.Payload, secretbox.AllConfigSecretKeys())
-		out = append(out, c)
-	}
-	if out == nil {
-		out = []Commit{}
-	}
-	return out, nil
-}
-
-func (s *Service) getCommit(ctx context.Context, id string) (*Commit, error) {
-	var c Commit
-	err := s.store.QueryRow(ctx, `
-		SELECT id, author_id, author_name, base_revision, mode, message, payload_json, payload_hash, summary, merged_pr_id, created_at
-		FROM change_commits WHERE id = ?
-	`, id).Scan(
-		&c.ID, &c.AuthorID, &c.AuthorName, &c.BaseRevision, &c.Mode, &c.Message,
-		db.ScanJSON(&c.Payload), &c.PayloadHash, &c.Summary, &c.MergedPRID, db.ScanTime(&c.CreatedAt),
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, errx.NotFound("commit_not_found", fmt.Sprintf("commit %q not found", id))
-	}
-	if err != nil {
-		return nil, errx.Internal("get commit", err)
-	}
-	c.Payload = secretbox.RedactJSON(c.Payload, secretbox.AllConfigSecretKeys())
-	return &c, nil
-}
-
-func (s *Service) loadCommitsRaw(ctx context.Context, commitIDs []string) ([]Commit, []commitPayloadPart, error) {
-	type loaded struct {
-		commit Commit
-		part   commitPayloadPart
-	}
-	seen := make(map[string]bool, len(commitIDs))
-	items := make([]loaded, 0, len(commitIDs))
-	for _, cid := range commitIDs {
-		cid = strings.TrimSpace(cid)
-		if cid == "" || seen[cid] {
-			continue
-		}
-		seen[cid] = true
-		var c Commit
-		var raw json.RawMessage
-		err := s.store.QueryRow(ctx, `
-			SELECT id, author_id, author_name, base_revision, mode, message, payload_json, payload_hash, summary, merged_pr_id, created_at
-			FROM change_commits WHERE id = ?
-		`, cid).Scan(
-			&c.ID, &c.AuthorID, &c.AuthorName, &c.BaseRevision, &c.Mode, &c.Message,
-			db.ScanJSON(&raw), &c.PayloadHash, &c.Summary, &c.MergedPRID, db.ScanTime(&c.CreatedAt),
-		)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil, errx.NotFound("commit_not_found", fmt.Sprintf("commit %q not found", cid))
-		}
-		if err != nil {
-			return nil, nil, errx.Internal("load commit", err)
-		}
-		part := commitPayloadPart{Mode: c.Mode, Payload: raw}
-		c.Payload = secretbox.RedactJSON(raw, secretbox.AllConfigSecretKeys())
-		items = append(items, loaded{commit: c, part: part})
-	}
-	sort.SliceStable(items, func(i, j int) bool {
-		return items[i].commit.CreatedAt.Before(items[j].commit.CreatedAt)
-	})
-	commits := make([]Commit, len(items))
-	parts := make([]commitPayloadPart, len(items))
-	for i, it := range items {
-		commits[i] = it.commit
-		parts[i] = it.part
-	}
-	return commits, parts, nil
+	return s.repo.InsertCommit(ctx, errx.NewUUIDv7(), actor.ID, actor.Username, baseRev, mode, message, canonical, hex.EncodeToString(sum[:]), summary)
 }
 
 func (s *Service) handleDraftDiff(c *gin.Context) {
@@ -317,7 +175,7 @@ func (s *Service) handleListCommits(c *gin.Context) {
 		author = user.ActorFromContext(c).ID
 	}
 	unmergedOnly := c.Query("unmerged") == "true" || c.Query("unmerged") == "1"
-	items, err := s.listCommits(c.Request.Context(), author, unmergedOnly)
+	items, err := s.repo.ListCommits(c.Request.Context(), author, unmergedOnly)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -335,7 +193,20 @@ func (s *Service) handleCreateCommit(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	item, err := s.createCommit(c.Request.Context(), user.ActorFromContext(c), req.Message, req.Mode, req.Payload)
+	message := strings.TrimSpace(req.Message)
+	if len(message) < 2 || len(message) > 200 {
+		errx.Write(c, errx.Validation("invalid_message", "commit message must be 2..200 characters"))
+		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		mode = "merge"
+	}
+	if mode != "merge" && mode != "replace" {
+		errx.Write(c, errx.Validation("invalid_mode", "mode must be 'merge' or 'replace'"))
+		return
+	}
+	item, err := s.createCommit(c.Request.Context(), user.ActorFromContext(c), message, mode, req.Payload)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -344,7 +215,7 @@ func (s *Service) handleCreateCommit(c *gin.Context) {
 }
 
 func (s *Service) handleCommitDiff(c *gin.Context) {
-	cmt, err := s.getCommit(c.Request.Context(), c.Param("id"))
+	cmt, err := s.repo.GetCommit(c.Request.Context(), c.Param("id"))
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -360,7 +231,7 @@ func (s *Service) handleCommitDiff(c *gin.Context) {
 func (s *Service) handleDeleteCommit(c *gin.Context) {
 	ctx := c.Request.Context()
 	actor := user.ActorFromContext(c)
-	cmt, err := s.getCommit(ctx, c.Param("id"))
+	cmt, err := s.repo.GetCommit(ctx, c.Param("id"))
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -373,13 +244,8 @@ func (s *Service) handleDeleteCommit(c *gin.Context) {
 		errx.Write(c, errx.Forbidden("commit_owner_required", "only the commit author or an admin can delete an unmerged commit"))
 		return
 	}
-	res, err := s.store.Exec(ctx, `DELETE FROM change_commits WHERE id = ? AND merged_pr_id IS NULL`, cmt.ID)
-	if err != nil {
-		errx.Write(c, errx.Internal("delete commit", err))
-		return
-	}
-	if affected, _ := res.RowsAffected(); affected == 0 {
-		errx.Write(c, errx.Conflict("commit_already_merged", "commit was merged concurrently and can no longer be deleted", nil))
+	if err := s.repo.DeleteUnmergedCommit(ctx, cmt.ID); err != nil {
+		errx.Write(c, err)
 		return
 	}
 	c.Status(http.StatusNoContent)

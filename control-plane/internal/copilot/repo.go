@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 )
 
 const maxMessagesPerUser = 100
@@ -25,11 +26,15 @@ type storedSettings struct {
 }
 
 type Repository struct {
-	store *db.Store
+	store   *db.Store
+	secrets *secretbox.Box
 }
 
-func NewRepository(store *db.Store) *Repository {
-	return &Repository{store: store}
+func NewRepository(store *db.Store, secrets *secretbox.Box) *Repository {
+	if secrets == nil {
+		secrets = secretbox.New("")
+	}
+	return &Repository{store: store, secrets: secrets}
 }
 
 func (r *Repository) Get(ctx context.Context) (*storedSettings, error) {
@@ -51,12 +56,29 @@ func (r *Repository) Get(ctx context.Context) (*storedSettings, error) {
 	if err != nil {
 		return nil, err
 	}
+	plainKey, err := r.secrets.Open(s.APIKey)
+	if err != nil {
+		return nil, err
+	}
+	s.APIKey = plainKey
 	return &s, nil
 }
 
 func (r *Repository) Upsert(ctx context.Context, s storedSettings) error {
+	tx, err := r.store.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var existingSealed string
+	_ = tx.QueryRow(ctx, `SELECT api_key FROM copilot_settings WHERE id = ?`, defaultSettingsID).Scan(&existingSealed)
+	sealedKey, err := r.secrets.SealString(s.APIKey, existingSealed)
+	if err != nil {
+		return err
+	}
 	now := r.store.NowArg()
-	_, err := r.store.Exec(ctx, `
+	if _, err := tx.Exec(ctx, `
 		INSERT INTO copilot_settings (id, provider, endpoint, model, api_key, temperature, max_tokens, enabled, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
@@ -68,8 +90,10 @@ func (r *Repository) Upsert(ctx context.Context, s storedSettings) error {
 			max_tokens = excluded.max_tokens,
 			enabled = excluded.enabled,
 			updated_at = excluded.updated_at
-	`, defaultSettingsID, s.Provider, s.Endpoint, s.Model, s.APIKey, s.Temperature, s.MaxTokens, s.Enabled, now)
-	return err
+	`, defaultSettingsID, s.Provider, s.Endpoint, s.Model, sealedKey, s.Temperature, s.MaxTokens, s.Enabled, now); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (r *Repository) ListMessages(ctx context.Context, userID string) ([]StoredMessage, error) {

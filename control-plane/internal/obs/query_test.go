@@ -143,24 +143,24 @@ func TestJaegerSearchAndWaterfall(t *testing.T) {
 }
 
 func TestSecretSealOpenAndMask(t *testing.T) {
-	svc := &Service{secrets: secretbox.New("velda-obs-test-secret-key")}
-	sealed, err := svc.sealJSONFields(json.RawMessage(`{"type":"bearer","token":"super-secret-tok"}`), nil, "token")
+	box := secretbox.New("velda-obs-test-secret-key")
+	sealed, err := box.SealJSON(json.RawMessage(`{"type":"bearer","token":"super-secret-tok"}`), nil, secretbox.ObsSecretKeys)
 	if err != nil {
 		t.Fatalf("seal failed: %v", err)
 	}
 	if strings.Contains(string(sealed), "super-secret-tok") || !strings.Contains(string(sealed), "enc:v1:") {
 		t.Fatalf("expected encrypted token, got %s", string(sealed))
 	}
-	preserved, err := svc.sealJSONFields(json.RawMessage(`{"type":"bearer","token":"••••••••"}`), sealed, "token")
+	preserved, err := box.SealJSON(json.RawMessage(`{"type":"bearer","token":"••••••••"}`), sealed, secretbox.ObsSecretKeys)
 	if err != nil {
 		t.Fatalf("preserve failed: %v", err)
 	}
-	opened, err := svc.openJSONFields(preserved, "token")
+	opened, err := box.OpenJSON(preserved)
 	if err != nil || !strings.Contains(string(opened), "super-secret-tok") {
 		t.Fatalf("expected decrypted token, got %s err=%v", string(opened), err)
 	}
-	masked := redactConnection(Connection{Auth: sealed})
-	if !strings.Contains(string(masked.Auth), secretMask) || strings.Contains(string(masked.Auth), "enc:v1:") {
-		t.Fatalf("expected masked token, got %s", string(masked.Auth))
+	masked := secretbox.RedactJSON(sealed, secretbox.ObsSecretKeys)
+	if !strings.Contains(string(masked), secretbox.Mask) || strings.Contains(string(masked), "enc:v1:") {
+		t.Fatalf("expected masked token, got %s", string(masked))
 	}
 }
