@@ -23,6 +23,8 @@ var ETPSecretKeys = map[string]bool{
 	"authorization":       true,
 	"x-api-key":           true,
 	"client_key_pem":      true,
+	"hmac_secret":         true,
+	"session_token":       true,
 }
 
 var TLSSecretKeys = map[string]bool{

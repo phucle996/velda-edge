@@ -11,6 +11,7 @@ import {
   Layers,
   Shield,
   Shuffle,
+  Zap,
 } from 'lucide-react';
 import type { ETP, Plugin, Upstream } from '../../../api/types';
 
@@ -25,7 +26,8 @@ export type PluginCategory =
   | 'Caching'
   | 'Observability'
   | 'AI'
-  | 'Chaos';
+  | 'Chaos'
+  | 'Serverless';
 
 export const PLUGIN_PHASES: PluginPhase[] = [
   'pre_route',
@@ -44,6 +46,7 @@ export const PLUGIN_CATEGORIES: PluginCategory[] = [
   'Observability',
   'AI',
   'Chaos',
+  'Serverless',
 ];
 
 export interface PluginFormProps {
@@ -107,6 +110,8 @@ export function categoryIcon(category: string): ComponentType<{ className?: stri
       return Cpu;
     case 'Chaos':
       return Flame;
+    case 'Serverless':
+      return Zap;
     case 'Protection':
       return Bot;
     default:

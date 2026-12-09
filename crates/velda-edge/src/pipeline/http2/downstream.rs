@@ -706,6 +706,36 @@ async fn serve_http2_stream(
             }
 
             if short_circuit_resp.is_none()
+                && !plan.is_request_payload_passthrough()
+                && !receiver.is_end_stream()
+            {
+                match receiver
+                    .consume_all_into_slab(Some((&meta.memory_arena, meta.io_owner)))
+                    .await
+                {
+                    Ok(body) => {
+                        l7_req.body = body;
+                    }
+                    Err(err) => {
+                        let reason = match err {
+                            velda_http2::outcome::Http2Outcome::PayloadTooLarge(_) => {
+                                velda_core::Reason::PayloadTooLarge
+                            }
+                            _ => velda_core::Reason::BadRequest,
+                        };
+                        let mut resp = velda_http2::server::early_response::status_response(
+                            reason,
+                            l7_req.headers,
+                        );
+                        meta.inject_response_headers(&mut resp.headers);
+                        let mut responder = responder;
+                        let _ = responder.send_response_and_cancel_upload(&resp);
+                        return;
+                    }
+                }
+            }
+
+            if short_circuit_resp.is_none()
                 && let Some(hooks) = &plan.pre_upstream_hooks
             {
                 let mut action = velda_plugin::run_pre_upstream_plugins_async(
@@ -845,6 +875,9 @@ async fn serve_http2_stream(
                 return;
             }
 
+            if !l7_req.body.is_empty() {
+                receiver.set_prebuffered_body(l7_req.body);
+            }
             req_state = l7_req.state;
             req_head.headers = l7_req.headers;
             req_head.uri = l7_req.uri;

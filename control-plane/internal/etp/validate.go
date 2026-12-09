@@ -170,6 +170,10 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 				return errx.Validation("invalid_settings", "vault 'auth' must be a structured object or omitted in favor of flat 'token' / 'role_id'+'secret_id'")
 			}
 		}
+	case "knative":
+		if sh, _ := settingsObj["service_host"].(string); strings.TrimSpace(sh) == "" {
+			return errx.Validation("invalid_settings", "knative requires non-empty 'service_host' (e.g. my-fn.default.example.com)")
+		}
 	}
 
 	return nil

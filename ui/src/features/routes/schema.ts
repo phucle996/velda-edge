@@ -17,6 +17,7 @@ export const HTTP_ONLY_PLUGIN_KINDS = new Set([
   'url_rewrite',
   'http_cache_lookup',
   'request_termination',
+  'serverless_invoke',
   'security_headers',
   'cors',
   'http_cache_store',

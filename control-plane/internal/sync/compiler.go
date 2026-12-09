@@ -308,6 +308,25 @@ func allowedEtpKindsForPlugin(pluginKind string) []string {
 		return []string{"vault", "keycloak", "hydra", "authelia", "okta", "auth0", "entra_id", "cognito", "oidc"}
 	case "api_key_auth":
 		return []string{"redis", "valkey", "dragonfly", "aws_elasticache", "gcp_memorystore", "upstash", "dynamodb", "postgres", "mysql", "vault", "aws_secrets_manager", "s3"}
+	case "serverless_invoke":
+		return []string{
+			"aws_lambda",
+			"gcp_cloud_functions",
+			"gcp_cloud_run",
+			"azure_functions",
+			"cloudflare_workers",
+			"vercel_functions",
+			"supabase_edge",
+			"deno_deploy",
+			"fastly_compute",
+			"netlify_functions",
+			"openwhisk",
+			"openfaas",
+			"knative",
+			"alibaba_fc",
+			"tencent_scf",
+			"http_faas",
+		}
 	default:
 		return nil
 	}
@@ -373,6 +392,7 @@ func isHTTPOnlyPlugin(kind string) bool {
 		"url_rewrite",
 		"http_cache_lookup",
 		"request_termination",
+		"serverless_invoke",
 		"security_headers",
 		"cors",
 		"http_cache_store",

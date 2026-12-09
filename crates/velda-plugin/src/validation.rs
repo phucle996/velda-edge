@@ -21,6 +21,7 @@ pub fn canonical_protocol_family_for_kind(kind: &str) -> Option<&'static str> {
         | "url_rewrite"
         | "http_cache_lookup"
         | "request_termination"
+        | "serverless_invoke"
         | "security_headers"
         | "cors"
         | "http_cache_store"
@@ -286,6 +287,12 @@ pub fn validate_plugin_config(plugin: &mut PluginConfig) -> Result<(), PluginErr
                 )?;
             plugin.config =
                 serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
+        }
+        "serverless_invoke" => {
+            crate::pre_upstream::serverless_invoke::validation::validate_serverless_invoke_config(
+                &plugin.id,
+                &mut plugin.config,
+            )?;
         }
         "log_exporter" => {
             let normalized =

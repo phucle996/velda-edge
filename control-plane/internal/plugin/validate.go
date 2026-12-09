@@ -383,6 +383,38 @@ func validatePluginConfig(kind string, cfg map[string]any) error {
 				return errx.Validation("invalid_config", fmt.Sprintf("security_headers frame_options must be 'DENY', 'SAMEORIGIN', or 'none', got %q", fo))
 			}
 		}
+	case "serverless_invoke":
+		etpID, _ := cfg["etp_id"].(string)
+		if strings.TrimSpace(etpID) == "" {
+			return errx.Validation("invalid_config", "serverless_invoke requires non-empty 'etp_id'")
+		}
+		if mode, ok := cfg["invocation_mode"].(string); ok && strings.TrimSpace(mode) != "" {
+			switch strings.ToLower(strings.TrimSpace(mode)) {
+			case "sync", "async":
+			default:
+				return errx.Validation("invalid_config", fmt.Sprintf("serverless_invoke invocation_mode must be 'sync' or 'async', got %q", mode))
+			}
+		}
+		if fmtVal, ok := cfg["payload_format"].(string); ok && strings.TrimSpace(fmtVal) != "" {
+			switch strings.ToLower(strings.TrimSpace(fmtVal)) {
+			case "raw_http", "api_gateway_v2", "json_envelope":
+			default:
+				return errx.Validation("invalid_config", fmt.Sprintf("serverless_invoke payload_format must be 'raw_http', 'api_gateway_v2', or 'json_envelope', got %q", fmtVal))
+			}
+		}
+		if fb, ok := cfg["fallback_behavior"].(string); ok && strings.TrimSpace(fb) != "" {
+			switch strings.ToLower(strings.TrimSpace(fb)) {
+			case "fail_closed", "fail_open":
+			default:
+				return errx.Validation("invalid_config", fmt.Sprintf("serverless_invoke fallback_behavior must be 'fail_closed' or 'fail_open', got %q", fb))
+			}
+		}
+		if t, ok := cfg["timeout_ms"].(float64); ok && (t < 50 || t > 120000) {
+			return errx.Validation("invalid_config", "serverless_invoke timeout_ms must be between 50 and 120000")
+		}
+		if p, ok := cfg["path_override"].(string); ok && strings.TrimSpace(p) != "" && !strings.HasPrefix(strings.TrimSpace(p), "/") {
+			return errx.Validation("invalid_config", "serverless_invoke path_override must start with '/'")
+		}
 	}
 	return nil
 }

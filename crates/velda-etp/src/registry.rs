@@ -1,36 +1,54 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::alibaba_fc::AlibabaFcEtp;
 use crate::auth0::Auth0Etp;
 use crate::authelia::AutheliaEtp;
 use crate::aws_elasticache::AwsElastiCacheEtp;
+use crate::aws_lambda::AwsLambdaEtp;
 use crate::aws_secrets_manager::AwsSecretsManagerEtp;
+use crate::azure_functions::AzureFunctionsEtp;
 use crate::clickhouse::ClickHouseEtp;
+use crate::cloudflare_workers::CloudflareWorkersEtp;
 use crate::cognito::CognitoEtp;
 use crate::config::{EtpEntryConfig, EtpKind};
+use crate::deno_deploy::DenoDeployEtp;
 use crate::dragonfly::DragonflyEtp;
 use crate::dynamodb::DynamoDbEtp;
 use crate::elasticsearch::ElasticsearchEtp;
 use crate::entra_id::EntraIdEtp;
 use crate::error::EtpError;
+use crate::faas::FaasEtpConfig;
+use crate::fastly_compute::FastlyComputeEtp;
+use crate::gcp_cloud_functions::GcpCloudFunctionsEtp;
+use crate::gcp_cloud_run::GcpCloudRunEtp;
 use crate::gcp_memorystore::GcpMemorystoreEtp;
+use crate::http_faas::HttpFaasEtp;
 use crate::hydra::HydraEtp;
 use crate::kafka::KafkaEtp;
 use crate::keycloak::KeycloakEtp;
+use crate::knative::KnativeEtp;
 use crate::loki::LokiEtp;
 use crate::memcached::MemcachedEtp;
 use crate::mysql::MysqlEtp;
 use crate::nats::NatsEtp;
+use crate::netlify_functions::NetlifyFunctionsEtp;
 use crate::oidc::OidcEtp;
 use crate::okta::OktaEtp;
+use crate::openfaas::OpenFaaSEtp;
+use crate::openwhisk::OpenWhiskEtp;
 use crate::otlp::OtlpEtp;
 use crate::postgres::PostgresEtp;
 use crate::redis::RedisEtp;
 use crate::s3::S3Etp;
 use crate::statsd::StatsdEtp;
+use crate::stream_pool::StreamPool;
+use crate::supabase_edge::SupabaseEdgeEtp;
+use crate::tencent_scf::TencentScfEtp;
 use crate::upstash::UpstashEtp;
 use crate::valkey::ValkeyEtp;
 use crate::vault::VaultEtp;
+use crate::vercel_functions::VercelFunctionsEtp;
 
 #[derive(Debug, Clone)]
 pub enum EtpBackend {
@@ -62,6 +80,46 @@ pub enum EtpBackend {
     Postgres(Arc<PostgresEtp>),
     MySql(Arc<MysqlEtp>),
     Nats(Arc<NatsEtp>),
+    AwsLambda(Arc<AwsLambdaEtp>),
+    GcpCloudFunctions(Arc<GcpCloudFunctionsEtp>),
+    GcpCloudRun(Arc<GcpCloudRunEtp>),
+    AzureFunctions(Arc<AzureFunctionsEtp>),
+    CloudflareWorkers(Arc<CloudflareWorkersEtp>),
+    VercelFunctions(Arc<VercelFunctionsEtp>),
+    SupabaseEdge(Arc<SupabaseEdgeEtp>),
+    DenoDeploy(Arc<DenoDeployEtp>),
+    FastlyCompute(Arc<FastlyComputeEtp>),
+    NetlifyFunctions(Arc<NetlifyFunctionsEtp>),
+    OpenWhisk(Arc<OpenWhiskEtp>),
+    OpenFaaS(Arc<OpenFaaSEtp>),
+    Knative(Arc<KnativeEtp>),
+    AlibabaFc(Arc<AlibabaFcEtp>),
+    TencentScf(Arc<TencentScfEtp>),
+    HttpFaas(Arc<HttpFaasEtp>),
+}
+
+impl EtpBackend {
+    pub fn as_faas(&self) -> Option<(&FaasEtpConfig, &Arc<StreamPool>)> {
+        match self {
+            Self::AwsLambda(e) => Some((&e.config, &e.pool)),
+            Self::GcpCloudFunctions(e) => Some((&e.config, &e.pool)),
+            Self::GcpCloudRun(e) => Some((&e.config, &e.pool)),
+            Self::AzureFunctions(e) => Some((&e.config, &e.pool)),
+            Self::CloudflareWorkers(e) => Some((&e.config, &e.pool)),
+            Self::VercelFunctions(e) => Some((&e.config, &e.pool)),
+            Self::SupabaseEdge(e) => Some((&e.config, &e.pool)),
+            Self::DenoDeploy(e) => Some((&e.config, &e.pool)),
+            Self::FastlyCompute(e) => Some((&e.config, &e.pool)),
+            Self::NetlifyFunctions(e) => Some((&e.config, &e.pool)),
+            Self::OpenWhisk(e) => Some((&e.config, &e.pool)),
+            Self::OpenFaaS(e) => Some((&e.config, &e.pool)),
+            Self::Knative(e) => Some((&e.config, &e.pool)),
+            Self::AlibabaFc(e) => Some((&e.config, &e.pool)),
+            Self::TencentScf(e) => Some((&e.config, &e.pool)),
+            Self::HttpFaas(e) => Some((&e.config, &e.pool)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -117,6 +175,38 @@ pub fn build_instance(config: &EtpEntryConfig) -> Result<EtpInstance, EtpError> 
             EtpBackend::GcpMemorystore(Arc::new(GcpMemorystoreEtp::from_entry(config)?))
         }
         EtpKind::Upstash => EtpBackend::Upstash(Arc::new(UpstashEtp::from_entry(config)?)),
+        EtpKind::AwsLambda => EtpBackend::AwsLambda(Arc::new(AwsLambdaEtp::from_entry(config)?)),
+        EtpKind::GcpCloudFunctions => {
+            EtpBackend::GcpCloudFunctions(Arc::new(GcpCloudFunctionsEtp::from_entry(config)?))
+        }
+        EtpKind::GcpCloudRun => {
+            EtpBackend::GcpCloudRun(Arc::new(GcpCloudRunEtp::from_entry(config)?))
+        }
+        EtpKind::AzureFunctions => {
+            EtpBackend::AzureFunctions(Arc::new(AzureFunctionsEtp::from_entry(config)?))
+        }
+        EtpKind::CloudflareWorkers => {
+            EtpBackend::CloudflareWorkers(Arc::new(CloudflareWorkersEtp::from_entry(config)?))
+        }
+        EtpKind::VercelFunctions => {
+            EtpBackend::VercelFunctions(Arc::new(VercelFunctionsEtp::from_entry(config)?))
+        }
+        EtpKind::SupabaseEdge => {
+            EtpBackend::SupabaseEdge(Arc::new(SupabaseEdgeEtp::from_entry(config)?))
+        }
+        EtpKind::DenoDeploy => EtpBackend::DenoDeploy(Arc::new(DenoDeployEtp::from_entry(config)?)),
+        EtpKind::FastlyCompute => {
+            EtpBackend::FastlyCompute(Arc::new(FastlyComputeEtp::from_entry(config)?))
+        }
+        EtpKind::NetlifyFunctions => {
+            EtpBackend::NetlifyFunctions(Arc::new(NetlifyFunctionsEtp::from_entry(config)?))
+        }
+        EtpKind::OpenWhisk => EtpBackend::OpenWhisk(Arc::new(OpenWhiskEtp::from_entry(config)?)),
+        EtpKind::OpenFaaS => EtpBackend::OpenFaaS(Arc::new(OpenFaaSEtp::from_entry(config)?)),
+        EtpKind::Knative => EtpBackend::Knative(Arc::new(KnativeEtp::from_entry(config)?)),
+        EtpKind::AlibabaFc => EtpBackend::AlibabaFc(Arc::new(AlibabaFcEtp::from_entry(config)?)),
+        EtpKind::TencentScf => EtpBackend::TencentScf(Arc::new(TencentScfEtp::from_entry(config)?)),
+        EtpKind::HttpFaas => EtpBackend::HttpFaas(Arc::new(HttpFaasEtp::from_entry(config)?)),
     };
 
     Ok(EtpInstance {
@@ -175,6 +265,22 @@ pub async fn warm_instance(inst: &EtpInstance) -> Result<(), EtpError> {
         EtpBackend::AwsElastiCache(pool) => pool.warm().await,
         EtpBackend::GcpMemorystore(pool) => pool.warm().await,
         EtpBackend::Upstash(pool) => pool.warm().await,
+        EtpBackend::AwsLambda(pool) => pool.warm().await,
+        EtpBackend::GcpCloudFunctions(pool) => pool.warm().await,
+        EtpBackend::GcpCloudRun(pool) => pool.warm().await,
+        EtpBackend::AzureFunctions(pool) => pool.warm().await,
+        EtpBackend::CloudflareWorkers(pool) => pool.warm().await,
+        EtpBackend::VercelFunctions(pool) => pool.warm().await,
+        EtpBackend::SupabaseEdge(pool) => pool.warm().await,
+        EtpBackend::DenoDeploy(pool) => pool.warm().await,
+        EtpBackend::FastlyCompute(pool) => pool.warm().await,
+        EtpBackend::NetlifyFunctions(pool) => pool.warm().await,
+        EtpBackend::OpenWhisk(pool) => pool.warm().await,
+        EtpBackend::OpenFaaS(pool) => pool.warm().await,
+        EtpBackend::Knative(pool) => pool.warm().await,
+        EtpBackend::AlibabaFc(pool) => pool.warm().await,
+        EtpBackend::TencentScf(pool) => pool.warm().await,
+        EtpBackend::HttpFaas(pool) => pool.warm().await,
     }
 }
 

@@ -103,6 +103,7 @@ pub struct Http1ServerConnection<IO> {
     pub last_upstream_ip: u128,
     pub last_upstream_port_be: u16,
     pub body_tee: Option<mpsc::Sender<Http1BodyTeeEvent>>,
+    pub prebuffered_body: Option<Body>,
     config: Http1Config,
     idle_sleep: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
     idle_deadline_sec: u64,
@@ -149,6 +150,7 @@ where
             last_upstream_ip: 0,
             last_upstream_port_be: 0,
             body_tee: None,
+            prebuffered_body: None,
             config,
             idle_sleep: None,
             idle_deadline_sec: 0,
@@ -315,6 +317,10 @@ where
             velda_core::memory::OwnerId,
         )>,
     ) -> Result<Body, Http1Outcome> {
+        if let Some(body) = self.prebuffered_body.take() {
+            tee_end(&mut self.body_tee);
+            return Ok(body);
+        }
         if framing == Http1BodyFraming::Empty {
             tee_end(&mut self.body_tee);
             return Ok(Body::Empty);

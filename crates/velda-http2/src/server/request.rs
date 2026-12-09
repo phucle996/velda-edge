@@ -180,9 +180,15 @@ pub struct Http2StreamReceiver {
     pub(crate) eof: bool,
     pub(crate) trailers: Option<HeaderWorkspace>,
     pub(crate) tee_tx: Option<mpsc::Sender<StreamTeeEvent>>,
+    pub(crate) prebuffered_body: Option<Body>,
 }
 
 impl Http2StreamReceiver {
+    #[inline]
+    pub fn set_prebuffered_body(&mut self, body: Body) {
+        self.prebuffered_body = Some(body);
+    }
+
     #[inline]
     pub fn attach_tee(&mut self, tx: mpsc::Sender<StreamTeeEvent>) {
         self.tee_tx = Some(tx);
@@ -225,6 +231,13 @@ impl Http2StreamReceiver {
     }
 
     pub async fn recv_chunk(&mut self) -> Result<Option<Bytes>, Http2Outcome> {
+        if let Some(body) = self.prebuffered_body.take() {
+            let bytes = body.to_bytes();
+            if !bytes.is_empty() {
+                self.push_tee_data(&bytes);
+                return Ok(Some(bytes));
+            }
+        }
         if self.eof {
             self.push_tee_end();
             return Ok(None);
@@ -355,6 +368,9 @@ impl Http2StreamReceiver {
             velda_core::memory::OwnerId,
         )>,
     ) -> Result<Body, Http2Outcome> {
+        if let Some(body) = self.prebuffered_body.take() {
+            return Ok(body);
+        }
         let Some(first_chunk) = self.recv_chunk().await? else {
             return Ok(Body::Empty);
         };

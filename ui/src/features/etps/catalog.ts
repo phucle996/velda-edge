@@ -26,6 +26,22 @@ import auth0Icon from '../../assets/providers/auth0.svg';
 import entraIdIcon from '../../assets/providers/entra_id.svg';
 import cognitoIcon from '../../assets/providers/cognito.svg';
 import oidcIcon from '../../assets/providers/oidc.svg';
+import awsLambdaIcon from '../../assets/providers/aws_lambda.svg';
+import gcpCloudFunctionsIcon from '../../assets/providers/gcp_cloud_functions.svg';
+import gcpCloudRunIcon from '../../assets/providers/gcp_cloud_run.svg';
+import azureFunctionsIcon from '../../assets/providers/azure_functions.svg';
+import cloudflareWorkersIcon from '../../assets/providers/cloudflare_workers.svg';
+import vercelFunctionsIcon from '../../assets/providers/vercel_functions.svg';
+import supabaseEdgeIcon from '../../assets/providers/supabase_edge.svg';
+import denoDeployIcon from '../../assets/providers/deno_deploy.svg';
+import fastlyComputeIcon from '../../assets/providers/fastly_compute.svg';
+import netlifyFunctionsIcon from '../../assets/providers/netlify_functions.svg';
+import openwhiskIcon from '../../assets/providers/openwhisk.svg';
+import openfaasIcon from '../../assets/providers/openfaas.svg';
+import knativeIcon from '../../assets/providers/knative.svg';
+import alibabaFcIcon from '../../assets/providers/alibaba_fc.svg';
+import tencentScfIcon from '../../assets/providers/tencent_scf.svg';
+import httpFaasIcon from '../../assets/providers/http_faas.svg';
 
 export type EtpCategory =
   | 'Cache / State'
@@ -33,7 +49,8 @@ export type EtpCategory =
   | 'Streaming'
   | 'Storage'
   | 'Database'
-  | 'Secrets / Identity';
+  | 'Secrets / Identity'
+  | 'Serverless / FaaS';
 
 import type { EtpSecurityMode } from '../../api/types';
 
@@ -81,6 +98,7 @@ export const ETP_CATEGORIES: EtpCategory[] = [
   'Storage',
   'Database',
   'Secrets / Identity',
+  'Serverless / FaaS',
 ];
 
 export const DEFAULT_ETP_POOL = {
@@ -796,6 +814,334 @@ export const ETP_CATALOG: EtpProviderSpec[] = [
       { key: 'headers', label: 'Custom Headers', type: 'headers_map', section: 'options' },
     ],
   },
+
+  // ── Serverless / FaaS ──────────────────────────────────────────────────────
+  {
+    kind: 'aws_lambda',
+    name: 'AWS Lambda',
+    category: 'Serverless / FaaS',
+    iconUrl: awsLambdaIcon,
+    tagline: 'AWS Lambda SigV4 invocation (sync & async)',
+    description: 'Invoke AWS Lambda functions directly with native AWS SigV4 signing, alias qualifiers, API Gateway v2 event mapping, and LocalStack override support.',
+    tags: ['AWS', 'SigV4', 'FaaS'],
+    defaultSecurity: 'tls',
+    defaultSettings: { region: 'us-east-1', default_function: 'my-function' },
+    fields: [
+      { key: 'region', label: 'AWS Region', type: 'text', section: 'endpoint', required: true, placeholder: 'us-east-1' },
+      { key: 'host', label: 'Custom Host Override', type: 'text', section: 'endpoint', placeholder: 'optional (default lambda.<region>.amazonaws.com)' },
+      { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '443' },
+      { key: 'default_function', label: 'Default Function Name / ARN', type: 'text', section: 'endpoint', placeholder: 'order-processor' },
+      { key: 'qualifier', label: 'Default Qualifier (Alias / Version)', type: 'text', section: 'endpoint', placeholder: 'prod or $LATEST' },
+      { key: 'access_key_id', label: 'AWS Access Key ID', type: 'text', section: 'auth', placeholder: 'AKIA...' },
+      { key: 'secret_access_key', label: 'AWS Secret Access Key', type: 'password', section: 'auth', placeholder: '••••••••' },
+      { key: 'session_token', label: 'STS Session Token', type: 'password', section: 'auth', placeholder: 'optional temporary token' },
+      { key: 'headers', label: 'Custom Headers', type: 'headers_map', section: 'options' },
+    ],
+  },
+  {
+    kind: 'gcp_cloud_functions',
+    name: 'GCP Cloud Functions',
+    category: 'Serverless / FaaS',
+    iconUrl: gcpCloudFunctionsIcon,
+    tagline: 'Google Cloud Functions (Gen1 / Gen2)',
+    description: 'Pooled HTTPS transport for Google Cloud Functions HTTP triggers with region + project auto-addressing and Bearer/OIDC auth.',
+    tags: ['GCP', 'Cloud Functions', 'FaaS'],
+    defaultSecurity: 'tls',
+    defaultSettings: { region: 'us-central1', project_id: 'my-gcp-project' },
+    fields: [
+      { key: 'region', label: 'GCP Region', type: 'text', section: 'endpoint', placeholder: 'us-central1' },
+      { key: 'project_id', label: 'GCP Project ID', type: 'text', section: 'endpoint', placeholder: 'my-gcp-project' },
+      { key: 'host', label: 'Custom Host Override', type: 'text', section: 'endpoint', placeholder: 'optional (Gen2 *.a.run.app or custom domain)' },
+      { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '443' },
+      { key: 'default_function', label: 'Default Function Name', type: 'text', section: 'endpoint', placeholder: 'process-webhook' },
+      { key: 'bearer_token', label: 'OIDC / Bearer Token', type: 'password', section: 'auth', placeholder: 'optional' },
+      { key: 'api_key', label: 'API Key', type: 'password', section: 'auth', placeholder: 'optional' },
+      { key: 'headers', label: 'Custom Headers', type: 'headers_map', section: 'options' },
+    ],
+  },
+  {
+    kind: 'gcp_cloud_run',
+    name: 'GCP Cloud Run',
+    category: 'Serverless / FaaS',
+    iconUrl: gcpCloudRunIcon,
+    tagline: 'Google Cloud Run serverless containers',
+    description: 'Invoke Google Cloud Run serverless HTTP services over pooled keep-alive HTTPS connections.',
+    tags: ['GCP', 'Cloud Run', 'Containers'],
+    defaultSecurity: 'tls',
+    defaultSettings: { host: 'my-service-xyz.a.run.app', port: 443 },
+    fields: [
+      { key: 'host', label: 'Cloud Run Host', type: 'text', section: 'endpoint', required: true, placeholder: 'my-service-xyz.a.run.app' },
+      { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '443' },
+      { key: 'base_path', label: 'Base Path', type: 'text', section: 'endpoint', placeholder: 'optional, e.g. /v1' },
+      { key: 'bearer_token', label: 'OIDC / Bearer Token', type: 'password', section: 'auth', placeholder: 'optional' },
+      { key: 'headers', label: 'Custom Headers', type: 'headers_map', section: 'options' },
+    ],
+  },
+  {
+    kind: 'azure_functions',
+    name: 'Azure Functions',
+    category: 'Serverless / FaaS',
+    iconUrl: azureFunctionsIcon,
+    tagline: 'Microsoft Azure Functions HTTP triggers',
+    description: 'Invoke Microsoft Azure Functions with automatic /api routing, x-functions-key host/function auth, or Entra ID Bearer tokens.',
+    tags: ['Azure', 'Functions', 'FaaS'],
+    defaultSecurity: 'tls',
+    defaultSettings: { host: 'my-app.azurewebsites.net', port: 443, base_path: '/api' },
+    fields: [
+      { key: 'host', label: 'Function App Host', type: 'text', section: 'endpoint', required: true, placeholder: 'my-app.azurewebsites.net' },
+      { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '443' },
+      { key: 'base_path', label: 'Route Prefix', type: 'text', section: 'endpoint', placeholder: '/api' },
+      { key: 'default_function', label: 'Default Function Name', type: 'text', section: 'endpoint', placeholder: 'HttpTrigger1' },
+      { key: 'api_key', label: 'Function / Host Key (x-functions-key)', type: 'password', section: 'auth', placeholder: '••••••••' },
+      { key: 'bearer_token', label: 'Entra ID Bearer Token', type: 'password', section: 'auth', placeholder: 'optional' },
+      { key: 'headers', label: 'Custom Headers', type: 'headers_map', section: 'options' },
+    ],
+  },
+  {
+    kind: 'cloudflare_workers',
+    name: 'Cloudflare Workers',
+    category: 'Serverless / FaaS',
+    iconUrl: cloudflareWorkersIcon,
+    tagline: 'Cloudflare Workers edge isolates',
+    description: 'Invoke Cloudflare Workers with optional Cloudflare Access service tokens (CF-Access-Client-Id/Secret), Bearer, or HMAC headers.',
+    tags: ['Cloudflare', 'Workers', 'Edge'],
+    defaultSecurity: 'tls',
+    defaultSettings: { host: 'my-worker.example.workers.dev', port: 443 },
+    fields: [
+      { key: 'host', label: 'Workers Host', type: 'text', section: 'endpoint', required: true, placeholder: 'my-worker.example.workers.dev' },
+      { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '443' },
+      { key: 'base_path', label: 'Base Path', type: 'text', section: 'endpoint', placeholder: 'optional' },
+      { key: 'client_id', label: 'CF-Access-Client-Id', type: 'text', section: 'auth', placeholder: 'optional Zero Trust service token ID' },
+      { key: 'client_secret', label: 'CF-Access-Client-Secret', type: 'password', section: 'auth', placeholder: '••••••••' },
+      { key: 'bearer_token', label: 'Bearer Token', type: 'password', section: 'auth', placeholder: 'optional' },
+      { key: 'headers', label: 'Custom Headers', type: 'headers_map', section: 'options' },
+    ],
+  },
+  {
+    kind: 'vercel_functions',
+    name: 'Vercel Functions',
+    category: 'Serverless / FaaS',
+    iconUrl: vercelFunctionsIcon,
+    tagline: 'Vercel Serverless & Edge Functions',
+    description: 'Invoke Vercel Functions with optional Deployment Protection Bypass header (x-vercel-protection-bypass) and Bearer auth.',
+    tags: ['Vercel', 'Edge', 'FaaS'],
+    defaultSecurity: 'tls',
+    defaultSettings: { host: 'my-app.vercel.app', port: 443, base_path: '/api' },
+    fields: [
+      { key: 'host', label: 'Vercel Deployment Host', type: 'text', section: 'endpoint', required: true, placeholder: 'my-app.vercel.app' },
+      { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '443' },
+      { key: 'base_path', label: 'API Base Path', type: 'text', section: 'endpoint', placeholder: '/api' },
+      { key: 'api_key', label: 'Protection Bypass Secret', type: 'password', section: 'auth', placeholder: 'optional x-vercel-protection-bypass' },
+      { key: 'bearer_token', label: 'Bearer Token', type: 'password', section: 'auth', placeholder: 'optional' },
+      { key: 'headers', label: 'Custom Headers', type: 'headers_map', section: 'options' },
+    ],
+  },
+  {
+    kind: 'supabase_edge',
+    name: 'Supabase Edge Functions',
+    category: 'Serverless / FaaS',
+    iconUrl: supabaseEdgeIcon,
+    tagline: 'Supabase globally distributed Deno functions',
+    description: 'Invoke Supabase Edge Functions under /functions/v1 with native apikey and service_role/anon Bearer authorization.',
+    tags: ['Supabase', 'Deno', 'Edge'],
+    defaultSecurity: 'tls',
+    defaultSettings: { host: 'project-ref.supabase.co', port: 443, base_path: '/functions/v1' },
+    fields: [
+      { key: 'host', label: 'Supabase Project Host', type: 'text', section: 'endpoint', required: true, placeholder: 'abcdefghijklmno.supabase.co' },
+      { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '443' },
+      { key: 'base_path', label: 'Functions Base Path', type: 'text', section: 'endpoint', placeholder: '/functions/v1' },
+      { key: 'default_function', label: 'Default Function Slug', type: 'text', section: 'endpoint', placeholder: 'hello-world' },
+      { key: 'api_key', label: 'Supabase API Key (apikey)', type: 'password', section: 'auth', placeholder: 'anon or service_role key' },
+      { key: 'bearer_token', label: 'Authorization Bearer JWT', type: 'password', section: 'auth', placeholder: 'optional JWT' },
+      { key: 'headers', label: 'Custom Headers', type: 'headers_map', section: 'options' },
+    ],
+  },
+  {
+    kind: 'deno_deploy',
+    name: 'Deno Deploy',
+    category: 'Serverless / FaaS',
+    iconUrl: denoDeployIcon,
+    tagline: 'Deno Deploy global V8 isolate runtime',
+    description: 'Invoke Deno Deploy serverless endpoints with persistent TLS pooling and Bearer or API Key auth.',
+    tags: ['Deno', 'V8', 'Edge'],
+    defaultSecurity: 'tls',
+    defaultSettings: { host: 'my-app.deno.dev', port: 443 },
+    fields: [
+      { key: 'host', label: 'Deno Deploy Host', type: 'text', section: 'endpoint', required: true, placeholder: 'my-app.deno.dev' },
+      { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '443' },
+      { key: 'base_path', label: 'Base Path', type: 'text', section: 'endpoint', placeholder: 'optional' },
+      { key: 'bearer_token', label: 'Bearer Token', type: 'password', section: 'auth', placeholder: 'optional' },
+      { key: 'api_key', label: 'API Key', type: 'password', section: 'auth', placeholder: 'optional' },
+      { key: 'headers', label: 'Custom Headers', type: 'headers_map', section: 'options' },
+    ],
+  },
+  {
+    kind: 'fastly_compute',
+    name: 'Fastly Compute',
+    category: 'Serverless / FaaS',
+    iconUrl: fastlyComputeIcon,
+    tagline: 'Fastly Compute WebAssembly edge services',
+    description: 'Invoke Fastly Compute edge services with native Fastly-Key or Bearer authentication.',
+    tags: ['Fastly', 'Wasm', 'Edge'],
+    defaultSecurity: 'tls',
+    defaultSettings: { host: 'my-service.edgecompute.app', port: 443 },
+    fields: [
+      { key: 'host', label: 'Compute Service Host', type: 'text', section: 'endpoint', required: true, placeholder: 'my-service.edgecompute.app' },
+      { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '443' },
+      { key: 'base_path', label: 'Base Path', type: 'text', section: 'endpoint', placeholder: 'optional' },
+      { key: 'api_key', label: 'Fastly-Key', type: 'password', section: 'auth', placeholder: 'optional' },
+      { key: 'bearer_token', label: 'Bearer Token', type: 'password', section: 'auth', placeholder: 'optional' },
+      { key: 'headers', label: 'Custom Headers', type: 'headers_map', section: 'options' },
+    ],
+  },
+  {
+    kind: 'netlify_functions',
+    name: 'Netlify Functions',
+    category: 'Serverless / FaaS',
+    iconUrl: netlifyFunctionsIcon,
+    tagline: 'Netlify Serverless & Edge Functions',
+    description: 'Invoke Netlify Functions under /.netlify/functions with keep-alive TLS pooling and Bearer/API key auth.',
+    tags: ['Netlify', 'Functions', 'Edge'],
+    defaultSecurity: 'tls',
+    defaultSettings: { host: 'my-site.netlify.app', port: 443, base_path: '/.netlify/functions' },
+    fields: [
+      { key: 'host', label: 'Netlify Site Host', type: 'text', section: 'endpoint', required: true, placeholder: 'my-site.netlify.app' },
+      { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '443' },
+      { key: 'base_path', label: 'Functions Base Path', type: 'text', section: 'endpoint', placeholder: '/.netlify/functions' },
+      { key: 'default_function', label: 'Default Function Name', type: 'text', section: 'endpoint', placeholder: 'hello' },
+      { key: 'bearer_token', label: 'Bearer Token', type: 'password', section: 'auth', placeholder: 'optional' },
+      { key: 'api_key', label: 'API Key', type: 'password', section: 'auth', placeholder: 'optional' },
+      { key: 'headers', label: 'Custom Headers', type: 'headers_map', section: 'options' },
+    ],
+  },
+  {
+    kind: 'openwhisk',
+    name: 'Apache OpenWhisk',
+    category: 'Serverless / FaaS',
+    iconUrl: openwhiskIcon,
+    tagline: 'Self-hosted Apache OpenWhisk actions & web actions',
+    description: 'Invoke Apache OpenWhisk actions (blocking sync or non-blocking async) or Web Actions with Basic API key authentication.',
+    tags: ['OpenWhisk', 'Self-hosted', 'FaaS'],
+    defaultSecurity: 'tls',
+    defaultSettings: { host: 'openwhisk.internal', port: 443, namespace: '_', web_action: false },
+    fields: [
+      { key: 'host', label: 'OpenWhisk API Host', type: 'text', section: 'endpoint', required: true, placeholder: 'openwhisk.internal' },
+      { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '443' },
+      { key: 'namespace', label: 'Namespace', type: 'text', section: 'endpoint', placeholder: '_' },
+      { key: 'default_function', label: 'Default Action Name', type: 'text', section: 'endpoint', placeholder: 'pkg/my-action' },
+      { key: 'web_action', label: 'Use Web Action (/api/v1/web)', type: 'boolean', section: 'options' },
+      { key: 'api_key', label: 'OpenWhisk API Key (user:pass)', type: 'password', section: 'auth', placeholder: 'uuid:secret' },
+      { key: 'headers', label: 'Custom Headers', type: 'headers_map', section: 'options' },
+    ],
+  },
+  {
+    kind: 'openfaas',
+    name: 'OpenFaaS',
+    category: 'Serverless / FaaS',
+    iconUrl: openfaasIcon,
+    tagline: 'OpenFaaS Kubernetes serverless gateway',
+    description: 'Invoke OpenFaaS functions over /function/{fn} (sync) or /async-function/{fn} (async) with Basic Auth and X-Hub-Signature HMAC.',
+    tags: ['OpenFaaS', 'Kubernetes', 'FaaS'],
+    defaultSecurity: 'plain',
+    defaultSettings: { host: 'gateway.openfaas.svc.cluster.local', port: 8080 },
+    fields: [
+      { key: 'host', label: 'OpenFaaS Gateway Host', type: 'text', section: 'endpoint', required: true, placeholder: 'gateway.openfaas.svc.cluster.local' },
+      { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '8080' },
+      { key: 'default_function', label: 'Default Function Name', type: 'text', section: 'endpoint', placeholder: 'figlet' },
+      { key: 'username', label: 'Basic Auth Username', type: 'text', section: 'auth', placeholder: 'admin' },
+      { key: 'password', label: 'Basic Auth Password', type: 'password', section: 'auth', placeholder: '••••••••' },
+      { key: 'hmac_secret', label: 'HMAC Secret (X-Hub-Signature)', type: 'password', section: 'auth', placeholder: 'optional payload HMAC' },
+      { key: 'headers', label: 'Custom Headers', type: 'headers_map', section: 'options' },
+    ],
+  },
+  {
+    kind: 'knative',
+    name: 'Knative Serving',
+    category: 'Serverless / FaaS',
+    iconUrl: knativeIcon,
+    tagline: 'Kubernetes Knative Serving activator / ingress',
+    description: 'Route traffic into Knative Serving services via activator/ingress with automatic Knative virtual Host header injection.',
+    tags: ['Knative', 'Kubernetes', 'Serverless'],
+    defaultSecurity: 'plain',
+    defaultSettings: { host: 'activator-service.knative-serving.svc.cluster.local', port: 80, service_host: 'my-fn.default.example.com' },
+    fields: [
+      { key: 'host', label: 'Knative Ingress / Activator Host', type: 'text', section: 'endpoint', required: true, placeholder: 'activator-service.knative-serving.svc.cluster.local' },
+      { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '80' },
+      { key: 'service_host', label: 'Knative Service Host Header', type: 'text', section: 'endpoint', required: true, placeholder: 'my-fn.default.example.com' },
+      { key: 'base_path', label: 'Base Path', type: 'text', section: 'endpoint', placeholder: 'optional' },
+      { key: 'bearer_token', label: 'Bearer Token', type: 'password', section: 'auth', placeholder: 'optional' },
+      { key: 'headers', label: 'Custom Headers', type: 'headers_map', section: 'options' },
+    ],
+  },
+  {
+    kind: 'alibaba_fc',
+    name: 'Alibaba Cloud FC',
+    category: 'Serverless / FaaS',
+    iconUrl: alibabaFcIcon,
+    tagline: 'Alibaba Cloud Function Compute (FC 3.0)',
+    description: 'Invoke Alibaba Cloud Function Compute with ACS3-HMAC-SHA256 signing or HTTP trigger Bearer/API-Key auth.',
+    tags: ['Alibaba Cloud', 'FC 3.0', 'ACS3'],
+    defaultSecurity: 'tls',
+    defaultSettings: { region: 'cn-hangzhou', account_id: '1234567890' },
+    fields: [
+      { key: 'region', label: 'Alibaba Region', type: 'text', section: 'endpoint', placeholder: 'cn-hangzhou' },
+      { key: 'account_id', label: 'Account ID', type: 'text', section: 'endpoint', placeholder: '1234567890' },
+      { key: 'host', label: 'Custom Trigger Host Override', type: 'text', section: 'endpoint', placeholder: 'optional FC HTTP trigger domain' },
+      { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '443' },
+      { key: 'default_function', label: 'Default Function Name', type: 'text', section: 'endpoint', placeholder: 'my-fc-fn' },
+      { key: 'access_key_id', label: 'AccessKey ID (ACS3)', type: 'text', section: 'auth', placeholder: 'optional for ACS3 signing' },
+      { key: 'secret_access_key', label: 'AccessKey Secret', type: 'password', section: 'auth', placeholder: '••••••••' },
+      { key: 'bearer_token', label: 'Bearer Token (HTTP Trigger)', type: 'password', section: 'auth', placeholder: 'optional' },
+      { key: 'headers', label: 'Custom Headers', type: 'headers_map', section: 'options' },
+    ],
+  },
+  {
+    kind: 'tencent_scf',
+    name: 'Tencent Cloud SCF',
+    category: 'Serverless / FaaS',
+    iconUrl: tencentScfIcon,
+    tagline: 'Tencent Cloud Serverless Cloud Function',
+    description: 'Invoke Tencent Cloud SCF via native TC3-HMAC-SHA256 Invoke API or HTTP Function URL triggers.',
+    tags: ['Tencent Cloud', 'SCF', 'TC3'],
+    defaultSecurity: 'tls',
+    defaultSettings: { region: 'ap-guangzhou', namespace: 'default' },
+    fields: [
+      { key: 'region', label: 'Tencent Region', type: 'text', section: 'endpoint', placeholder: 'ap-guangzhou' },
+      { key: 'namespace', label: 'SCF Namespace', type: 'text', section: 'endpoint', placeholder: 'default' },
+      { key: 'host', label: 'Custom Function URL Host Override', type: 'text', section: 'endpoint', placeholder: 'optional HTTP function URL host' },
+      { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '443' },
+      { key: 'default_function', label: 'Default Function Name', type: 'text', section: 'endpoint', placeholder: 'my-scf-fn' },
+      { key: 'access_key_id', label: 'SecretId (TC3)', type: 'text', section: 'auth', placeholder: 'optional for TC3 Invoke API' },
+      { key: 'secret_access_key', label: 'SecretKey', type: 'password', section: 'auth', placeholder: '••••••••' },
+      { key: 'bearer_token', label: 'Bearer Token', type: 'password', section: 'auth', placeholder: 'optional' },
+      { key: 'headers', label: 'Custom Headers', type: 'headers_map', section: 'options' },
+    ],
+  },
+  {
+    kind: 'http_faas',
+    name: 'Generic HTTP FaaS',
+    category: 'Serverless / FaaS',
+    iconUrl: httpFaasIcon,
+    tagline: 'Universal HTTP serverless (Modal, RunPod, Fly, Fn, Webhook)',
+    description: 'Connect any HTTP-triggered serverless runtime or webhook endpoint with pooled keep-alive transport and flexible Bearer, API Key, Basic, or HMAC-SHA256 auth.',
+    tags: ['HTTP', 'Universal', 'Webhook', 'FaaS'],
+    defaultSecurity: 'tls',
+    defaultSettings: { host: 'faas.internal', port: 443, api_key_header: 'X-Api-Key', hmac_header: 'X-Signature-256' },
+    fields: [
+      { key: 'host', label: 'Target Host', type: 'text', section: 'endpoint', required: true, placeholder: 'my-fn.modal.run or faas.internal' },
+      { key: 'port', label: 'Port', type: 'number', section: 'endpoint', placeholder: '443' },
+      { key: 'base_path', label: 'Base Path', type: 'text', section: 'endpoint', placeholder: 'optional, e.g. /invoke' },
+      { key: 'default_function', label: 'Default Function Path Segment', type: 'text', section: 'endpoint', placeholder: 'optional' },
+      { key: 'bearer_token', label: 'Bearer Token', type: 'password', section: 'auth', placeholder: 'optional' },
+      { key: 'api_key_header', label: 'API Key Header Name', type: 'text', section: 'auth', placeholder: 'X-Api-Key' },
+      { key: 'api_key', label: 'API Key Value', type: 'password', section: 'auth', placeholder: 'optional' },
+      { key: 'username', label: 'Basic Auth Username', type: 'text', section: 'auth', placeholder: 'optional' },
+      { key: 'password', label: 'Basic Auth Password', type: 'password', section: 'auth', placeholder: 'optional' },
+      { key: 'hmac_header', label: 'HMAC Signature Header', type: 'text', section: 'auth', placeholder: 'X-Signature-256' },
+      { key: 'hmac_secret', label: 'HMAC-SHA256 Secret', type: 'password', section: 'auth', placeholder: 'optional' },
+      { key: 'headers', label: 'Custom Headers', type: 'headers_map', section: 'options' },
+    ],
+  },
 ];
 
 export function findEtpProvider(kind: string): EtpProviderSpec | undefined {
@@ -822,5 +1168,12 @@ export function summarizeEtpEndpoint(kind: string, settings?: Record<string, unk
   if (Array.isArray(settings.seed_nodes) && settings.seed_nodes.length > 0) {
     return settings.seed_nodes.map(String).join(', ');
   }
+  const region = typeof settings.region === 'string' ? settings.region : '';
+  const project = typeof settings.project_id === 'string' ? settings.project_id : '';
+  const account = typeof settings.account_id === 'string' ? settings.account_id : '';
+  if (kind === 'aws_lambda' && region) return `lambda.${region}.amazonaws.com`;
+  if (kind === 'gcp_cloud_functions' && region && project) return `${region}-${project}.cloudfunctions.net`;
+  if (kind === 'alibaba_fc' && account && region) return `${account}.${region}.fc.aliyuncs.com`;
+  if (kind === 'tencent_scf' && region) return `scf.${region}.tencentcloudapi.com`;
   return '—';
 }

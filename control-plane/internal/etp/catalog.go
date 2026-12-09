@@ -38,6 +38,22 @@ var Catalog = []CatalogEntry{
 	{Kind: "entra_id", Category: "Secrets / Identity", Description: "Microsoft Entra ID", Default: json.RawMessage(`{"host":"login.microsoftonline.com","port":443}`)},
 	{Kind: "cognito", Category: "Secrets / Identity", Description: "AWS Cognito User Pool", Default: json.RawMessage(`{"host":"cognito-idp.us-east-1.amazonaws.com","port":443}`)},
 	{Kind: "oidc", Category: "Secrets / Identity", Description: "Generic OpenID Connect provider", Default: json.RawMessage(`{"host":"idp.example.com","port":443}`)},
+	{Kind: "aws_lambda", Category: "Serverless / FaaS", Description: "AWS Lambda invocation endpoint (SigV4)", Default: json.RawMessage(`{"region":"us-east-1","default_function":"my-function"}`)},
+	{Kind: "gcp_cloud_functions", Category: "Serverless / FaaS", Description: "Google Cloud Functions (Gen1/Gen2) HTTP trigger", Default: json.RawMessage(`{"region":"us-central1","project_id":"my-gcp-project"}`)},
+	{Kind: "gcp_cloud_run", Category: "Serverless / FaaS", Description: "Google Cloud Run serverless HTTP service", Default: json.RawMessage(`{"host":"my-service-xyz.a.run.app","port":443}`)},
+	{Kind: "azure_functions", Category: "Serverless / FaaS", Description: "Microsoft Azure Functions HTTP trigger", Default: json.RawMessage(`{"host":"my-app.azurewebsites.net","port":443,"base_path":"/api"}`)},
+	{Kind: "cloudflare_workers", Category: "Serverless / FaaS", Description: "Cloudflare Workers edge compute", Default: json.RawMessage(`{"host":"my-worker.example.workers.dev","port":443}`)},
+	{Kind: "vercel_functions", Category: "Serverless / FaaS", Description: "Vercel Serverless & Edge Functions", Default: json.RawMessage(`{"host":"my-app.vercel.app","port":443,"base_path":"/api"}`)},
+	{Kind: "supabase_edge", Category: "Serverless / FaaS", Description: "Supabase Edge Functions (Deno)", Default: json.RawMessage(`{"host":"project-ref.supabase.co","port":443,"base_path":"/functions/v1"}`)},
+	{Kind: "deno_deploy", Category: "Serverless / FaaS", Description: "Deno Deploy global isolate runtime", Default: json.RawMessage(`{"host":"my-app.deno.dev","port":443}`)},
+	{Kind: "fastly_compute", Category: "Serverless / FaaS", Description: "Fastly Compute edge Wasm service", Default: json.RawMessage(`{"host":"my-service.edgecompute.app","port":443}`)},
+	{Kind: "netlify_functions", Category: "Serverless / FaaS", Description: "Netlify Serverless & Edge Functions", Default: json.RawMessage(`{"host":"my-site.netlify.app","port":443,"base_path":"/.netlify/functions"}`)},
+	{Kind: "openwhisk", Category: "Serverless / FaaS", Description: "Apache OpenWhisk actions & web actions", Default: json.RawMessage(`{"host":"openwhisk.internal","port":443,"namespace":"_","web_action":false}`)},
+	{Kind: "openfaas", Category: "Serverless / FaaS", Description: "OpenFaaS Kubernetes serverless gateway", Default: json.RawMessage(`{"host":"gateway.openfaas.svc.cluster.local","port":8080}`)},
+	{Kind: "knative", Category: "Serverless / FaaS", Description: "Knative Serving activator / ingress", Default: json.RawMessage(`{"host":"activator-service.knative-serving.svc.cluster.local","port":80,"service_host":"my-fn.default.example.com"}`)},
+	{Kind: "alibaba_fc", Category: "Serverless / FaaS", Description: "Alibaba Cloud Function Compute (FC 3.0)", Default: json.RawMessage(`{"region":"cn-hangzhou","account_id":"1234567890"}`)},
+	{Kind: "tencent_scf", Category: "Serverless / FaaS", Description: "Tencent Cloud Serverless Cloud Function (SCF)", Default: json.RawMessage(`{"region":"ap-guangzhou","namespace":"default"}`)},
+	{Kind: "http_faas", Category: "Serverless / FaaS", Description: "Generic HTTP FaaS (Modal, RunPod, Fly, Fn, Webhook)", Default: json.RawMessage(`{"host":"faas.internal","port":443,"api_key_header":"X-Api-Key"}`)},
 }
 
 var validKinds = func() map[string]bool {

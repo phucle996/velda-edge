@@ -228,7 +228,7 @@ export function PluginsPage() {
               <EmptyState
                 icon={<Puzzle className="w-5 h-5" />}
                 title={items.length === 0 ? 'No plugins configured yet' : 'No matching plugins'}
-                description="Browse the 32 built-in Velda Edge plugins in the Plugin Catalog to configure one."
+                description={`Browse the ${PLUGIN_CATALOG.length} built-in Velda Edge plugins in the Plugin Catalog to configure one.`}
                 action={
                   canWrite && (
                     <Button variant="primary" size="sm" onClick={() => setTab('catalog')}>
@@ -368,7 +368,7 @@ export function PluginsPage() {
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <Input
                   className="w-60 pl-8"
-                  placeholder="Search 32 plugins…"
+                  placeholder={`Search ${PLUGIN_CATALOG.length} plugins…`}
                   value={catalogSearch}
                   onChange={(e) => setCatalogSearch(e.target.value)}
                 />

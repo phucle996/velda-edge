@@ -241,7 +241,7 @@ export function ETPsPage() {
             <EmptyState
               icon={<Plug className="w-5 h-5" />}
               title="No ETP transports configured"
-              description="Add a transport from the 28-provider catalog or paste a raw ETP JSON definition."
+              description={`Add a transport from the ${ETP_CATALOG.length}-provider catalog or paste a raw ETP JSON definition.`}
               action={
                 canWrite && (
                   <Button variant="primary" onClick={() => setTab('catalog')}>
@@ -399,7 +399,7 @@ export function ETPsPage() {
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <Input
                 className="w-60 pl-8"
-                placeholder="Search 28 providers…"
+                placeholder={`Search ${ETP_CATALOG.length} providers…`}
                 value={catalogSearch}
                 onChange={(e) => setCatalogSearch(e.target.value)}
               />

@@ -20,6 +20,7 @@ pub mod oauth2_introspection;
 pub mod rate_limit;
 pub mod request_mirror;
 pub mod request_termination;
+pub mod serverless_invoke;
 pub mod targets;
 pub mod url_rewrite;
 
@@ -51,6 +52,10 @@ pub use rate_limit::{
 };
 pub use request_mirror::{RequestMirrorConfig, RequestMirrorPlugin};
 pub use request_termination::{RequestTerminationConfig, RequestTerminationPlugin};
+pub use serverless_invoke::{
+    InvocationMode, PayloadFormat, ServerlessFallback, ServerlessInvokeConfig,
+    ServerlessInvokePlugin,
+};
 pub use targets::{
     TARGET_UNASSIGNED, TARGETS_CANCELLED, target_cancel_all, target_init, target_mirror,
     target_pair, target_primary, target_set_mirror, target_set_primary,
@@ -188,6 +193,7 @@ pub fn owns_kind(kind: &str) -> bool {
             | "api_metering"
             | "ja4_filter"
             | "bot_detection"
+            | "serverless_invoke"
     )
 }
 
@@ -215,6 +221,7 @@ pub fn instantiate(
         "api_metering" => Ok(Arc::new(ApiMeteringPlugin::from_config(config)?)),
         "ja4_filter" => Ok(Arc::new(Ja4FilterPlugin::from_config(config)?)),
         "bot_detection" => Ok(Arc::new(BotDetectionPlugin::from_config(config)?)),
+        "serverless_invoke" => Ok(Arc::new(ServerlessInvokePlugin::from_config(config)?)),
         other => Err(crate::error::PluginError::Config(format!(
             "Unsupported pre_upstream plugin kind '{other}' for plugin '{}'",
             config.id

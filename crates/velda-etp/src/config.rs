@@ -63,6 +63,38 @@ pub enum EtpKind {
     GcpMemorystore,
     #[serde(rename = "upstash")]
     Upstash,
+    #[serde(rename = "aws_lambda")]
+    AwsLambda,
+    #[serde(rename = "gcp_cloud_functions")]
+    GcpCloudFunctions,
+    #[serde(rename = "gcp_cloud_run")]
+    GcpCloudRun,
+    #[serde(rename = "azure_functions")]
+    AzureFunctions,
+    #[serde(rename = "cloudflare_workers")]
+    CloudflareWorkers,
+    #[serde(rename = "vercel_functions")]
+    VercelFunctions,
+    #[serde(rename = "supabase_edge")]
+    SupabaseEdge,
+    #[serde(rename = "deno_deploy")]
+    DenoDeploy,
+    #[serde(rename = "fastly_compute")]
+    FastlyCompute,
+    #[serde(rename = "netlify_functions")]
+    NetlifyFunctions,
+    #[serde(rename = "openwhisk")]
+    OpenWhisk,
+    #[serde(rename = "openfaas")]
+    OpenFaaS,
+    #[serde(rename = "knative")]
+    Knative,
+    #[serde(rename = "alibaba_fc")]
+    AlibabaFc,
+    #[serde(rename = "tencent_scf")]
+    TencentScf,
+    #[serde(rename = "http_faas")]
+    HttpFaas,
 }
 
 impl EtpKind {
@@ -96,6 +128,22 @@ impl EtpKind {
             Self::AwsElastiCache => "aws_elasticache",
             Self::GcpMemorystore => "gcp_memorystore",
             Self::Upstash => "upstash",
+            Self::AwsLambda => "aws_lambda",
+            Self::GcpCloudFunctions => "gcp_cloud_functions",
+            Self::GcpCloudRun => "gcp_cloud_run",
+            Self::AzureFunctions => "azure_functions",
+            Self::CloudflareWorkers => "cloudflare_workers",
+            Self::VercelFunctions => "vercel_functions",
+            Self::SupabaseEdge => "supabase_edge",
+            Self::DenoDeploy => "deno_deploy",
+            Self::FastlyCompute => "fastly_compute",
+            Self::NetlifyFunctions => "netlify_functions",
+            Self::OpenWhisk => "openwhisk",
+            Self::OpenFaaS => "openfaas",
+            Self::Knative => "knative",
+            Self::AlibabaFc => "alibaba_fc",
+            Self::TencentScf => "tencent_scf",
+            Self::HttpFaas => "http_faas",
         }
     }
 
@@ -131,6 +179,24 @@ impl EtpKind {
             "aws_elasticache" | "elasticache" => Some(Self::AwsElastiCache),
             "gcp_memorystore" | "memorystore" => Some(Self::GcpMemorystore),
             "upstash" => Some(Self::Upstash),
+            "aws_lambda" | "lambda" => Some(Self::AwsLambda),
+            "gcp_cloud_functions" | "google_cloud_functions" | "gcf" => {
+                Some(Self::GcpCloudFunctions)
+            }
+            "gcp_cloud_run" | "cloud_run" => Some(Self::GcpCloudRun),
+            "azure_functions" | "azure_func" => Some(Self::AzureFunctions),
+            "cloudflare_workers" | "cf_workers" => Some(Self::CloudflareWorkers),
+            "vercel_functions" | "vercel" => Some(Self::VercelFunctions),
+            "supabase_edge" | "supabase_functions" => Some(Self::SupabaseEdge),
+            "deno_deploy" | "deno" => Some(Self::DenoDeploy),
+            "fastly_compute" | "fastly" => Some(Self::FastlyCompute),
+            "netlify_functions" | "netlify" => Some(Self::NetlifyFunctions),
+            "openwhisk" | "apache_openwhisk" => Some(Self::OpenWhisk),
+            "openfaas" | "open_faas" => Some(Self::OpenFaaS),
+            "knative" | "knative_serving" => Some(Self::Knative),
+            "alibaba_fc" | "aliyun_fc" => Some(Self::AlibabaFc),
+            "tencent_scf" | "scf" => Some(Self::TencentScf),
+            "http_faas" | "generic_faas" | "serverless" => Some(Self::HttpFaas),
             _ => None,
         }
     }
@@ -155,11 +221,35 @@ impl EtpKind {
                     8123
                 }
             }
-            Self::S3 | Self::Oidc | Self::Upstash => {
+            Self::S3
+            | Self::Oidc
+            | Self::Upstash
+            | Self::AwsLambda
+            | Self::GcpCloudFunctions
+            | Self::GcpCloudRun
+            | Self::AzureFunctions
+            | Self::CloudflareWorkers
+            | Self::VercelFunctions
+            | Self::SupabaseEdge
+            | Self::DenoDeploy
+            | Self::FastlyCompute
+            | Self::NetlifyFunctions
+            | Self::OpenWhisk
+            | Self::Knative
+            | Self::AlibabaFc
+            | Self::TencentScf
+            | Self::HttpFaas => {
                 if tls_enabled {
                     443
                 } else {
                     80
+                }
+            }
+            Self::OpenFaaS => {
+                if tls_enabled {
+                    443
+                } else {
+                    8080
                 }
             }
             Self::Loki => {
@@ -570,6 +660,68 @@ impl EtpEntryConfig {
                 {
                     return Ok((
                         format!("dynamodb.{region}.amazonaws.com"),
+                        self.kind.default_port(is_tls),
+                    ));
+                }
+            }
+            EtpKind::AwsLambda => {
+                if let Some(region) = obj
+                    .get("region")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    return Ok((
+                        format!("lambda.{region}.amazonaws.com"),
+                        self.kind.default_port(is_tls),
+                    ));
+                }
+            }
+            EtpKind::GcpCloudFunctions => {
+                let region = obj
+                    .get("region")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let project = obj
+                    .get("project_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let (Some(r), Some(p)) = (region, project) {
+                    return Ok((
+                        format!("{r}-{p}.cloudfunctions.net"),
+                        self.kind.default_port(is_tls),
+                    ));
+                }
+            }
+            EtpKind::AlibabaFc => {
+                let region = obj
+                    .get("region")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let account_id = obj
+                    .get("account_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let (Some(a), Some(r)) = (account_id, region) {
+                    return Ok((
+                        format!("{a}.{r}.fc.aliyuncs.com"),
+                        self.kind.default_port(is_tls),
+                    ));
+                }
+            }
+            EtpKind::TencentScf => {
+                if let Some(region) = obj
+                    .get("region")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    return Ok((
+                        format!("scf.{region}.tencentcloudapi.com"),
                         self.kind.default_port(is_tls),
                     ));
                 }

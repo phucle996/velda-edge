@@ -21,6 +21,7 @@ import { requestMirrorPlugin } from './pre_upstream/request_mirror';
 import { httpCacheLookupPlugin } from './pre_upstream/http_cache_lookup';
 import { faultInjectionPlugin } from './pre_upstream/fault_injection';
 import { requestTerminationPlugin } from './pre_upstream/request_termination';
+import { serverlessInvokePlugin } from './pre_upstream/serverless_invoke';
 
 import { securityHeadersPlugin } from './post_response/security_headers';
 import { corsPlugin } from './post_response/cors';
@@ -62,6 +63,7 @@ export const PLUGIN_CATALOG: PluginDefinition[] = [
   httpCacheLookupPlugin,
   faultInjectionPlugin,
   requestTerminationPlugin,
+  serverlessInvokePlugin,
 
   securityHeadersPlugin,
   corsPlugin,

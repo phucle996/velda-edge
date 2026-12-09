@@ -340,6 +340,7 @@ fn dispatch_server_events(
                     eof: end_stream,
                     trailers: None,
                     tee_tx: None,
+                    prebuffered_body: None,
                 };
                 let responder = Http2Responder {
                     cmd_tx: cmd_tx.clone(),
