@@ -847,7 +847,7 @@ func (s *Service) RekeySecrets(ctx context.Context) (*RekeyResult, error) {
 		}
 	}
 
-	iamStats, err := user.RekeyIAM(ctx, tx, s.secrets)
+	iamStats, err := rekeyIAM(ctx, tx, s.secrets, now)
 	if err != nil {
 		return nil, errx.Internal("rekey iam vault", err)
 	}

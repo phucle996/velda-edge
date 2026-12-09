@@ -1,18 +1,13 @@
 package user
 
 import (
-	"context"
 	"crypto/rand"
-	"database/sql"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
-	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 )
 
@@ -140,6 +135,23 @@ func MatchIndexSQL(col string, indexes []string) (string, []any) {
 	return col + " IN (" + strings.Join(qs, ",") + ")", args
 }
 
+func RoleFromRecord(id string, rec RoleRecord, createdAt, updatedAt time.Time) Role {
+	perms := rec.Permissions
+	if perms == nil {
+		perms = []string{}
+	}
+	return Role{
+		ID:          id,
+		Name:        rec.Name,
+		Description: rec.Description,
+		Level:       rec.Level,
+		IsSystem:    rec.IsSystem,
+		Permissions: perms,
+		CreatedAt:   createdAt,
+		UpdatedAt:   updatedAt,
+	}
+}
+
 func BuildUserFromRecord(id string, rec UserRecord, createdAt, updatedAt time.Time, ro *Role) User {
 	u := User{
 		ID:                 id,
@@ -172,79 +184,7 @@ func BuildUserFromRecord(id string, rec UserRecord, createdAt, updatedAt time.Ti
 	return u
 }
 
-func LoadRoleByID(ctx context.Context, store *db.Store, box *secretbox.Box, roleID string) (*Role, error) {
-	if roleID == "" {
-		return nil, nil
-	}
-	var payload []byte
-	var createdAt, updatedAt time.Time
-	err := store.QueryRow(ctx, `
-		SELECT payload, created_at, updated_at FROM iam_roles WHERE id = ?
-	`, roleID).Scan(&payload, db.ScanTime(&createdAt), db.ScanTime(&updatedAt))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, errx.Internal("load role", err)
-	}
-	rec, err := OpenRecord[RoleRecord](box, TableRoles, roleID, payload)
-	if err != nil {
-		return nil, errx.Internal("decrypt role", err)
-	}
-	perms := rec.Permissions
-	if perms == nil {
-		perms = []string{}
-	}
-	return &Role{
-		ID:          roleID,
-		Name:        rec.Name,
-		Description: rec.Description,
-		Level:       rec.Level,
-		IsSystem:    rec.IsSystem,
-		Permissions: perms,
-		CreatedAt:   createdAt,
-		UpdatedAt:   updatedAt,
-	}, nil
-}
-
-func LoadAllRoles(ctx context.Context, store *db.Store, box *secretbox.Box) (map[string]*Role, error) {
-	rows, err := store.Query(ctx, `SELECT id, payload, created_at, updated_at FROM iam_roles`)
-	if err != nil {
-		return nil, errx.Internal("list roles", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	out := make(map[string]*Role)
-	for rows.Next() {
-		var id string
-		var payload []byte
-		var createdAt, updatedAt time.Time
-		if err := rows.Scan(&id, &payload, db.ScanTime(&createdAt), db.ScanTime(&updatedAt)); err != nil {
-			return nil, errx.Internal("scan role", err)
-		}
-		rec, err := OpenRecord[RoleRecord](box, TableRoles, id, payload)
-		if err != nil {
-			return nil, errx.Internal("decrypt role", err)
-		}
-		perms := rec.Permissions
-		if perms == nil {
-			perms = []string{}
-		}
-		out[id] = &Role{
-			ID:          id,
-			Name:        rec.Name,
-			Description: rec.Description,
-			Level:       rec.Level,
-			IsSystem:    rec.IsSystem,
-			Permissions: perms,
-			CreatedAt:   createdAt,
-			UpdatedAt:   updatedAt,
-		}
-	}
-	return out, nil
-}
-
-func cryptoShuffle[T any](items []T) {
+func Shuffle[T any](items []T) {
 	var buf [8]byte
 	for i := len(items) - 1; i > 0; i-- {
 		_, _ = rand.Read(buf[:])
@@ -253,19 +193,8 @@ func cryptoShuffle[T any](items []T) {
 	}
 }
 
-func SeedDefaultRoles(ctx context.Context, store *db.Store, box *secretbox.Box) error {
-	if box == nil || !box.Enabled() {
-		return errors.New("VELDA_CP_SECRET_KEY is required")
-	}
-	var count int64
-	if err := store.QueryRow(ctx, `SELECT COUNT(*) FROM iam_roles`).Scan(&count); err != nil {
-		return fmt.Errorf("count iam_roles: %w", err)
-	}
-	if count > 0 {
-		return nil
-	}
-
-	defaults := []RoleRecord{
+func DefaultRoleRecords() []RoleRecord {
+	return []RoleRecord{
 		{
 			Name:        "admin",
 			Description: "Full administrative access to all control plane resources",
@@ -343,249 +272,4 @@ func SeedDefaultRoles(ctx context.Context, store *db.Store, box *secretbox.Box) 
 			Permissions: []string{"releases:sync"},
 		},
 	}
-
-	cryptoShuffle(defaults)
-	tx, err := store.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin seed iam_roles: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	for _, rec := range defaults {
-		id := errx.NewUUIDv7()
-		blob, err := SealRecord(box, TableRoles, id, rec)
-		if err != nil {
-			return fmt.Errorf("seal default role %q: %w", rec.Name, err)
-		}
-		nameIdx := box.BlindIndex(IdxDomainRole, rec.Name)
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO iam_roles (id, name_idx, payload)
-			VALUES (?, ?, ?)
-			ON CONFLICT (name_idx) DO NOTHING
-		`, id, nameIdx, blob); err != nil {
-			return fmt.Errorf("insert default role %q: %w", rec.Name, err)
-		}
-	}
-	return tx.Commit()
-}
-
-type RekeyIAMStats struct {
-	Roles          int
-	Users          int
-	APITokens      int
-	OIDCProviders  int
-	Sessions       int
-	UserIdentities int
-}
-
-func RekeyIAM(ctx context.Context, tx *db.Tx, box *secretbox.Box) (RekeyIAMStats, error) {
-	var stats RekeyIAMStats
-	if box == nil || !box.Enabled() {
-		return stats, errors.New("VELDA_CP_SECRET_KEY is required")
-	}
-
-	type idBlob struct {
-		id         string
-		idx        string
-		extraID    string
-		payload    []byte
-		avatarBlob []byte
-	}
-
-	var roleRows []idBlob
-	if rows, err := tx.Query(ctx, `SELECT id, name_idx, payload FROM iam_roles`); err != nil {
-		return stats, err
-	} else {
-		for rows.Next() {
-			var r idBlob
-			if err := rows.Scan(&r.id, &r.idx, &r.payload); err != nil {
-				_ = rows.Close()
-				return stats, err
-			}
-			roleRows = append(roleRows, r)
-		}
-		_ = rows.Close()
-	}
-	for _, r := range roleRows {
-		rec, err := OpenRecord[RoleRecord](box, TableRoles, r.id, r.payload)
-		if err != nil {
-			return stats, fmt.Errorf("open iam_roles %s: %w", r.id, err)
-		}
-		nextBlob, blobChanged, err := box.ReSealBlob(r.payload, AAD(TableRoles, r.id))
-		if err != nil {
-			return stats, fmt.Errorf("reseal iam_roles %s: %w", r.id, err)
-		}
-		nextIdx := box.BlindIndex(IdxDomainRole, rec.Name)
-		if blobChanged || nextIdx != r.idx {
-			if _, err := tx.Exec(ctx, `UPDATE iam_roles SET name_idx = ?, payload = ? WHERE id = ?`, nextIdx, nextBlob, r.id); err != nil {
-				return stats, err
-			}
-			stats.Roles++
-		}
-	}
-
-	var userRows []idBlob
-	if rows, err := tx.Query(ctx, `SELECT id, username_idx, payload, avatar_payload FROM iam_users`); err != nil {
-		return stats, err
-	} else {
-		for rows.Next() {
-			var r idBlob
-			if err := rows.Scan(&r.id, &r.idx, &r.payload, &r.avatarBlob); err != nil {
-				_ = rows.Close()
-				return stats, err
-			}
-			userRows = append(userRows, r)
-		}
-		_ = rows.Close()
-	}
-	for _, r := range userRows {
-		rec, err := OpenRecord[UserRecord](box, TableUsers, r.id, r.payload)
-		if err != nil {
-			return stats, fmt.Errorf("open iam_users %s: %w", r.id, err)
-		}
-		nextBlob, blobChanged, err := box.ReSealBlob(r.payload, AAD(TableUsers, r.id))
-		if err != nil {
-			return stats, fmt.Errorf("reseal iam_users %s: %w", r.id, err)
-		}
-		nextAvatar := r.avatarBlob
-		avatarChanged := false
-		if len(r.avatarBlob) > 0 {
-			nextAvatar, avatarChanged, err = box.ReSealBlob(r.avatarBlob, AAD(TableUsersAvatar, r.id))
-			if err != nil {
-				return stats, fmt.Errorf("reseal iam_users avatar %s: %w", r.id, err)
-			}
-		}
-		nextIdx := box.BlindIndex(IdxDomainUser, rec.Username)
-		if blobChanged || avatarChanged || nextIdx != r.idx {
-			if _, err := tx.Exec(ctx, `UPDATE iam_users SET username_idx = ?, payload = ?, avatar_payload = ? WHERE id = ?`, nextIdx, nextBlob, nextAvatar, r.id); err != nil {
-				return stats, err
-			}
-			stats.Users++
-		}
-	}
-
-	var tokenRows []idBlob
-	if rows, err := tx.Query(ctx, `SELECT id, key_idx, payload FROM iam_api_tokens`); err != nil {
-		return stats, err
-	} else {
-		for rows.Next() {
-			var r idBlob
-			if err := rows.Scan(&r.id, &r.idx, &r.payload); err != nil {
-				_ = rows.Close()
-				return stats, err
-			}
-			tokenRows = append(tokenRows, r)
-		}
-		_ = rows.Close()
-	}
-	for _, r := range tokenRows {
-		rec, err := OpenRecord[APITokenRecord](box, TableAPITokens, r.id, r.payload)
-		if err != nil {
-			return stats, fmt.Errorf("open iam_api_tokens %s: %w", r.id, err)
-		}
-		nextBlob, blobChanged, err := box.ReSealBlob(r.payload, AAD(TableAPITokens, r.id))
-		if err != nil {
-			return stats, fmt.Errorf("reseal iam_api_tokens %s: %w", r.id, err)
-		}
-		nextIdx := box.BlindIndex(IdxDomainAPIKey, rec.APIKey)
-		if blobChanged || nextIdx != r.idx {
-			if _, err := tx.Exec(ctx, `UPDATE iam_api_tokens SET key_idx = ?, payload = ? WHERE id = ?`, nextIdx, nextBlob, r.id); err != nil {
-				return stats, err
-			}
-			stats.APITokens++
-		}
-	}
-
-	var oidcRows []idBlob
-	if rows, err := tx.Query(ctx, `SELECT id, slug_idx, payload FROM iam_oidc_providers`); err != nil {
-		return stats, err
-	} else {
-		for rows.Next() {
-			var r idBlob
-			if err := rows.Scan(&r.id, &r.idx, &r.payload); err != nil {
-				_ = rows.Close()
-				return stats, err
-			}
-			oidcRows = append(oidcRows, r)
-		}
-		_ = rows.Close()
-	}
-	for _, r := range oidcRows {
-		rec, err := OpenRecord[OIDCProviderRecord](box, TableOIDCProviders, r.id, r.payload)
-		if err != nil {
-			return stats, fmt.Errorf("open iam_oidc_providers %s: %w", r.id, err)
-		}
-		nextBlob, blobChanged, err := box.ReSealBlob(r.payload, AAD(TableOIDCProviders, r.id))
-		if err != nil {
-			return stats, fmt.Errorf("reseal iam_oidc_providers %s: %w", r.id, err)
-		}
-		nextIdx := box.BlindIndex(IdxDomainOIDCSlug, rec.Slug)
-		if blobChanged || nextIdx != r.idx {
-			if _, err := tx.Exec(ctx, `UPDATE iam_oidc_providers SET slug_idx = ?, payload = ? WHERE id = ?`, nextIdx, nextBlob, r.id); err != nil {
-				return stats, err
-			}
-			stats.OIDCProviders++
-		}
-	}
-
-	var sessRows []idBlob
-	if rows, err := tx.Query(ctx, `SELECT id, token_hash, payload FROM iam_sessions`); err != nil {
-		return stats, err
-	} else {
-		for rows.Next() {
-			var r idBlob
-			if err := rows.Scan(&r.id, &r.idx, &r.payload); err != nil {
-				_ = rows.Close()
-				return stats, err
-			}
-			sessRows = append(sessRows, r)
-		}
-		_ = rows.Close()
-	}
-	for _, r := range sessRows {
-		nextBlob, blobChanged, err := box.ReSealBlob(r.payload, AAD(TableSessions, r.id))
-		if err != nil {
-			return stats, fmt.Errorf("reseal iam_sessions %s: %w", r.id, err)
-		}
-		if blobChanged {
-			if _, err := tx.Exec(ctx, `UPDATE iam_sessions SET payload = ? WHERE token_hash = ?`, nextBlob, r.idx); err != nil {
-				return stats, err
-			}
-			stats.Sessions++
-		}
-	}
-
-	var identRows []idBlob
-	if rows, err := tx.Query(ctx, `SELECT id, provider_id, subject_idx, payload FROM iam_user_identities`); err != nil {
-		return stats, err
-	} else {
-		for rows.Next() {
-			var r idBlob
-			if err := rows.Scan(&r.id, &r.extraID, &r.idx, &r.payload); err != nil {
-				_ = rows.Close()
-				return stats, err
-			}
-			identRows = append(identRows, r)
-		}
-		_ = rows.Close()
-	}
-	for _, r := range identRows {
-		rec, err := OpenRecord[UserIdentityRecord](box, TableUserIdentities, r.id, r.payload)
-		if err != nil {
-			return stats, fmt.Errorf("open iam_user_identities %s: %w", r.id, err)
-		}
-		nextBlob, blobChanged, err := box.ReSealBlob(r.payload, AAD(TableUserIdentities, r.id))
-		if err != nil {
-			return stats, fmt.Errorf("reseal iam_user_identities %s: %w", r.id, err)
-		}
-		nextIdx := box.BlindIndex(IdxDomainOIDCSub, r.extraID+":"+rec.Subject)
-		if blobChanged || nextIdx != r.idx {
-			if _, err := tx.Exec(ctx, `UPDATE iam_user_identities SET subject_idx = ?, payload = ? WHERE id = ?`, nextIdx, nextBlob, r.id); err != nil {
-				return stats, err
-			}
-			stats.UserIdentities++
-		}
-	}
-
-	return stats, nil
 }

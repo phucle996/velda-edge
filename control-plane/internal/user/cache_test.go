@@ -12,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/phucle/velda-edge/control-plane/internal/audit"
+	"github.com/phucle/velda-edge/control-plane/internal/configops"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
@@ -36,7 +37,6 @@ func setupAuthTest(t *testing.T) (*gin.Engine, *gin.Engine, *audit.Repository) {
 	authRepo := auth.NewRepository(store, secrets)
 	authSvc := auth.NewService(authRepo, auth.Options{
 		SessionTTL:            time.Hour,
-		Secrets:               secrets,
 		DisableLoginRateLimit: true,
 	})
 	if err := authSvc.Bootstrap(ctx, "admin", "admin-pass-123"); err != nil {
@@ -67,8 +67,8 @@ func setupAuthTest(t *testing.T) (*gin.Engine, *gin.Engine, *audit.Repository) {
 	}))
 	v1 := adminR.Group("/api/v1")
 	auth.RegisterRoutes(v1, authSvc, mw)
-	rbac.RegisterRoutes(v1, rbac.NewService(rbac.NewRepository(store, secrets), secrets, authSvc), mw, authSvc.RequireAnyPermission)
-	account.RegisterRoutes(v1, account.NewService(account.NewRepository(store, secrets), secrets, authSvc), mw)
+	rbac.RegisterRoutes(v1, rbac.NewService(rbac.NewRepository(store, secrets), authSvc), mw, authSvc.RequireAnyPermission)
+	account.RegisterRoutes(v1, account.NewService(account.NewRepository(store, secrets), authSvc), mw)
 	audit.RegisterRoutes(v1, auditRepo, mw)
 
 	syncR := gin.New()
@@ -745,7 +745,7 @@ func TestZeroTrustDBSealedEnvelopes(t *testing.T) {
 	t.Cleanup(store.Close)
 
 	// Missing secret key must fail fast (no insecure fallback).
-	if err := auth.NewRepository(store, secretbox.New("")).EnsureAdminRole(ctx); err == nil {
+	if _, err := auth.NewRepository(store, secretbox.New("")).EnsureAdminRole(ctx); err == nil {
 		t.Fatalf("expected EnsureAdminRole to fail when secret key is empty")
 	}
 
@@ -753,7 +753,6 @@ func TestZeroTrustDBSealedEnvelopes(t *testing.T) {
 	authRepo := auth.NewRepository(store, keyV1)
 	authSvc := auth.NewService(authRepo, auth.Options{
 		SessionTTL:            time.Hour,
-		Secrets:               keyV1,
 		DisableLoginRateLimit: true,
 	})
 	if err := authSvc.Bootstrap(ctx, "admin", "admin-pass-123"); err != nil {
@@ -804,20 +803,14 @@ func TestZeroTrustDBSealedEnvelopes(t *testing.T) {
 
 	// Rotate master key and verify login + lookup work with new-key-only box.
 	rotBox := secretbox.NewWithFallbacks("zero-trust-master-key-v2", []string{"zero-trust-master-key-v1"})
-	tx, err := store.Begin(ctx)
+	cfgSvc := configops.NewService(store, nil)
+	cfgSvc.SetSecrets(rotBox)
+	rekeyRes, err := cfgSvc.RekeySecrets(ctx)
 	if err != nil {
-		t.Fatalf("begin rekey: %v", err)
+		t.Fatalf("RekeySecrets: %v", err)
 	}
-	stats, err := user.RekeyIAM(ctx, tx, rotBox)
-	if err != nil {
-		_ = tx.Rollback()
-		t.Fatalf("RekeyIAM: %v", err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatalf("commit rekey: %v", err)
-	}
-	if stats.Roles < 6 || stats.Users < 1 {
-		t.Fatalf("expected rekeyed IAM rows, got %+v", stats)
+	if rekeyRes.IAMRoles < 6 || rekeyRes.IAMUsers < 1 {
+		t.Fatalf("expected rekeyed IAM rows, got %+v", rekeyRes)
 	}
 
 	keyV2Only := secretbox.New("zero-trust-master-key-v2")

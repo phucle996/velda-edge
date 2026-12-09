@@ -24,20 +24,86 @@ func NewRepository(store *db.Store, secrets *secretbox.Box) *Repository {
 	return &Repository{store: store, secrets: secrets}
 }
 
-func (r *Repository) EnsureAdminRole(ctx context.Context) error {
-	if r.secrets == nil || !r.secrets.Enabled() {
-		return errors.New("VELDA_CP_SECRET_KEY is required")
+func (r *Repository) IsPostgres() bool {
+	return r != nil && r.store != nil && r.store.IsPostgres()
+}
+
+func (r *Repository) ListenInvalidations(ctx context.Context, onReady func(), onEvent func(string)) error {
+	if r.store.Pool == nil {
+		return nil
 	}
-	if err := user.SeedDefaultRoles(ctx, r.store, r.secrets); err != nil {
+	conn, err := r.store.Pool.Acquire(ctx)
+	if err != nil {
 		return err
+	}
+	defer conn.Release()
+
+	if _, err := conn.Exec(ctx, "LISTEN "+db.AuthNotifyChannel); err != nil {
+		return err
+	}
+	if onReady != nil {
+		onReady()
+	}
+	for {
+		n, err := conn.Conn().WaitForNotification(ctx)
+		if err != nil {
+			return err
+		}
+		onEvent(n.Payload)
+	}
+}
+
+func (r *Repository) NotifyInvalidation(ctx context.Context, event string) {
+	if r.IsPostgres() {
+		_, _ = r.store.Exec(ctx, "SELECT pg_notify(?, ?)", db.AuthNotifyChannel, event)
+	}
+}
+
+func (r *Repository) EnsureAdminRole(ctx context.Context) (string, error) {
+	if r.secrets == nil || !r.secrets.Enabled() {
+		return "", errors.New("VELDA_CP_SECRET_KEY is required")
+	}
+
+	var count int64
+	if err := r.store.QueryRow(ctx, `SELECT COUNT(*) FROM iam_roles`).Scan(&count); err != nil {
+		return "", fmt.Errorf("count iam_roles: %w", err)
+	}
+	if count == 0 {
+		defaults := user.DefaultRoleRecords()
+		user.Shuffle(defaults)
+		tx, err := r.store.Begin(ctx)
+		if err != nil {
+			return "", fmt.Errorf("begin seed iam_roles: %w", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		var adminID string
+		for _, rec := range defaults {
+			id := errx.NewUUIDv7()
+			if rec.Name == "admin" {
+				adminID = id
+			}
+			blob, err := user.SealRecord(r.secrets, user.TableRoles, id, rec)
+			if err != nil {
+				return "", fmt.Errorf("seal default role %q: %w", rec.Name, err)
+			}
+			nameIdx := r.secrets.BlindIndex(user.IdxDomainRole, rec.Name)
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO iam_roles (id, name_idx, payload) VALUES (?, ?, ?) ON CONFLICT (name_idx) DO NOTHING
+			`, id, nameIdx, blob); err != nil {
+				return "", fmt.Errorf("insert default role %q: %w", rec.Name, err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return "", err
+		}
+		return adminID, nil
 	}
 
 	cond, args := user.MatchIndexSQL("name_idx", r.secrets.BlindIndexes(user.IdxDomainRole, "admin"))
 	var existingID string
-	var existingPayload []byte
-	err := r.store.QueryRow(ctx, `SELECT id, payload FROM iam_roles WHERE `+cond, args...).Scan(&existingID, &existingPayload)
+	err := r.store.QueryRow(ctx, `SELECT id FROM iam_roles WHERE `+cond, args...).Scan(&existingID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("lookup admin role: %w", err)
+		return "", fmt.Errorf("lookup admin role: %w", err)
 	}
 
 	rec := user.RoleRecord{
@@ -51,27 +117,27 @@ func (r *Repository) EnsureAdminRole(ctx context.Context) error {
 	if existingID != "" {
 		blob, err := user.SealRecord(r.secrets, user.TableRoles, existingID, rec)
 		if err != nil {
-			return fmt.Errorf("seal admin role: %w", err)
+			return "", fmt.Errorf("seal admin role: %w", err)
 		}
 		if _, err := r.store.Exec(ctx, `
 			UPDATE iam_roles SET name_idx = ?, payload = ?, updated_at = ? WHERE id = ?
 		`, nameIdx, blob, r.store.NowArg(), existingID); err != nil {
-			return fmt.Errorf("update admin role: %w", err)
+			return "", fmt.Errorf("update admin role: %w", err)
 		}
-		return nil
+		return existingID, nil
 	}
 
 	newID := errx.NewUUIDv7()
 	blob, err := user.SealRecord(r.secrets, user.TableRoles, newID, rec)
 	if err != nil {
-		return fmt.Errorf("seal new admin role: %w", err)
+		return "", fmt.Errorf("seal new admin role: %w", err)
 	}
 	if _, err := r.store.Exec(ctx, `
 		INSERT INTO iam_roles (id, name_idx, payload) VALUES (?, ?, ?)
 	`, newID, nameIdx, blob); err != nil {
-		return fmt.Errorf("insert admin role: %w", err)
+		return "", fmt.Errorf("insert admin role: %w", err)
 	}
-	return nil
+	return newID, nil
 }
 
 func (r *Repository) CountUsers(ctx context.Context) (int64, error) {
@@ -82,12 +148,7 @@ func (r *Repository) CountUsers(ctx context.Context) (int64, error) {
 	return n, nil
 }
 
-func (r *Repository) CreateBootstrapUser(ctx context.Context, id, username, passHash, roleName string, mustChange bool) error {
-	var roleID string
-	if roleName != "" {
-		cond, args := user.MatchIndexSQL("name_idx", r.secrets.BlindIndexes(user.IdxDomainRole, roleName))
-		_ = r.store.QueryRow(ctx, `SELECT id FROM iam_roles WHERE `+cond, args...).Scan(&roleID)
-	}
+func (r *Repository) CreateBootstrapUser(ctx context.Context, id, username, passHash, roleID string, mustChange bool) error {
 	rec := user.UserRecord{
 		Username:           username,
 		PasswordHash:       passHash,
@@ -110,58 +171,106 @@ func (r *Repository) CreateBootstrapUser(ctx context.Context, id, username, pass
 
 func (r *Repository) FindUserByUsername(ctx context.Context, username string) (*user.User, string, error) {
 	cond, args := user.MatchIndexSQL("username_idx", r.secrets.BlindIndexes(user.IdxDomainUser, username))
-	var id string
-	var payload []byte
-	var createdAt, updatedAt time.Time
-	err := r.store.QueryRow(ctx, `
-		SELECT id, payload, created_at, updated_at FROM iam_users WHERE `+cond, args...,
-	).Scan(&id, &payload, db.ScanTime(&createdAt), db.ScanTime(&updatedAt))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, "", nil
-	}
+	rows, err := r.store.Query(ctx, `
+		WITH target AS (
+			SELECT id, payload, created_at, updated_at
+			FROM iam_users WHERE `+cond+`
+		)
+		SELECT 'u' AS kind, id, payload, created_at, updated_at FROM target
+		UNION ALL
+		SELECT 'r' AS kind, id, payload, created_at, updated_at FROM iam_roles
+		WHERE EXISTS (SELECT 1 FROM target)
+	`, args...)
 	if err != nil {
 		return nil, "", errx.Internal("query user", err)
 	}
-	rec, err := user.OpenRecord[user.UserRecord](r.secrets, user.TableUsers, id, payload)
-	if err != nil {
-		return nil, "", errx.Internal("decrypt user", err)
+	defer func() { _ = rows.Close() }()
+
+	var foundUser bool
+	var uID string
+	var uRec user.UserRecord
+	var uCreated, uUpdated time.Time
+	roles := make(map[string]*user.Role)
+	for rows.Next() {
+		var kind, id string
+		var payload []byte
+		var cAt, uAt time.Time
+		if err := rows.Scan(&kind, &id, &payload, db.ScanTime(&cAt), db.ScanTime(&uAt)); err != nil {
+			return nil, "", errx.Internal("scan user", err)
+		}
+		if kind == "u" {
+			rec, err := user.OpenRecord[user.UserRecord](r.secrets, user.TableUsers, id, payload)
+			if err != nil {
+				return nil, "", errx.Internal("decrypt user", err)
+			}
+			foundUser, uID, uRec, uCreated, uUpdated = true, id, rec, cAt, uAt
+		} else {
+			rec, err := user.OpenRecord[user.RoleRecord](r.secrets, user.TableRoles, id, payload)
+			if err != nil {
+				return nil, "", errx.Internal("decrypt role", err)
+			}
+			ro := user.RoleFromRecord(id, rec, cAt, uAt)
+			roles[id] = &ro
+		}
 	}
-	ro, err := user.LoadRoleByID(ctx, r.store, r.secrets, rec.RoleID)
-	if err != nil {
-		return nil, "", err
+	if !foundUser {
+		return nil, "", nil
 	}
-	u := user.BuildUserFromRecord(id, rec, createdAt, updatedAt, ro)
-	return &u, rec.PasswordHash, nil
+	u := user.BuildUserFromRecord(uID, uRec, uCreated, uUpdated, roles[uRec.RoleID])
+	return &u, uRec.PasswordHash, nil
 }
 
 func (r *Repository) GetUserByID(ctx context.Context, id string) (*user.User, error) {
-	var payload []byte
-	var createdAt, updatedAt time.Time
-	err := r.store.QueryRow(ctx, `
-		SELECT payload, created_at, updated_at FROM iam_users WHERE id = ?
-	`, id).Scan(&payload, db.ScanTime(&createdAt), db.ScanTime(&updatedAt))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", id))
-	}
+	rows, err := r.store.Query(ctx, `
+		WITH target AS (
+			SELECT id, payload, created_at, updated_at
+			FROM iam_users WHERE id = ?
+		)
+		SELECT 'u' AS kind, id, payload, created_at, updated_at FROM target
+		UNION ALL
+		SELECT 'r' AS kind, id, payload, created_at, updated_at FROM iam_roles
+		WHERE EXISTS (SELECT 1 FROM target)
+	`, id)
 	if err != nil {
 		return nil, errx.Internal("query user", err)
 	}
-	rec, err := user.OpenRecord[user.UserRecord](r.secrets, user.TableUsers, id, payload)
-	if err != nil {
-		return nil, errx.Internal("decrypt user", err)
+	defer func() { _ = rows.Close() }()
+
+	var foundUser bool
+	var uID string
+	var uRec user.UserRecord
+	var uCreated, uUpdated time.Time
+	roles := make(map[string]*user.Role)
+	for rows.Next() {
+		var kind, rowID string
+		var payload []byte
+		var cAt, uAt time.Time
+		if err := rows.Scan(&kind, &rowID, &payload, db.ScanTime(&cAt), db.ScanTime(&uAt)); err != nil {
+			return nil, errx.Internal("scan user", err)
+		}
+		if kind == "u" {
+			rec, err := user.OpenRecord[user.UserRecord](r.secrets, user.TableUsers, rowID, payload)
+			if err != nil {
+				return nil, errx.Internal("decrypt user", err)
+			}
+			foundUser, uID, uRec, uCreated, uUpdated = true, rowID, rec, cAt, uAt
+		} else {
+			rec, err := user.OpenRecord[user.RoleRecord](r.secrets, user.TableRoles, rowID, payload)
+			if err != nil {
+				return nil, errx.Internal("decrypt role", err)
+			}
+			ro := user.RoleFromRecord(rowID, rec, cAt, uAt)
+			roles[rowID] = &ro
+		}
 	}
-	ro, err := user.LoadRoleByID(ctx, r.store, r.secrets, rec.RoleID)
-	if err != nil {
-		return nil, err
+	if !foundUser {
+		return nil, errx.NotFound("user_not_found", fmt.Sprintf("user %q not found", id))
 	}
-	u := user.BuildUserFromRecord(id, rec, createdAt, updatedAt, ro)
+	u := user.BuildUserFromRecord(uID, uRec, uCreated, uUpdated, roles[uRec.RoleID])
 	return &u, nil
 }
 
 func (r *Repository) CreateSession(ctx context.Context, tokenHash, userID, remoteIP, userAgent string, expiresAt time.Time) error {
-	if len(userAgent) > 256 {
-		userAgent = userAgent[:256]
-	}
 	sid := errx.NewUUIDv7()
 	blob, err := user.SealRecord(r.secrets, user.TableSessions, sid, user.SessionRecord{
 		RemoteIP:  remoteIP,
@@ -182,35 +291,58 @@ func (r *Repository) CreateSession(ctx context.Context, tokenHash, userID, remot
 }
 
 func (r *Repository) GetSessionUser(ctx context.Context, tokenHash string) (*user.User, time.Time, error) {
-	var userID string
-	var payload []byte
-	var createdAt, updatedAt, expiresAt time.Time
-	err := r.store.QueryRow(ctx, `
-		SELECT u.id, u.payload, u.created_at, u.updated_at, s.expires_at
-		FROM iam_sessions s
-		JOIN iam_users u ON u.id = s.user_id
-		WHERE s.token_hash = ? AND s.expires_at > ?
-	`, tokenHash, r.store.NowArg()).Scan(
-		&userID, &payload, db.ScanTime(&createdAt), db.ScanTime(&updatedAt), db.ScanTime(&expiresAt),
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, time.Time{}, nil
-	}
+	rows, err := r.store.Query(ctx, `
+		WITH target AS (
+			SELECT u.id, u.payload, u.created_at, u.updated_at, s.expires_at
+			FROM iam_sessions s
+			JOIN iam_users u ON u.id = s.user_id
+			WHERE s.token_hash = ? AND s.expires_at > ?
+		)
+		SELECT 'u' AS kind, id, payload, created_at, updated_at, expires_at FROM target
+		UNION ALL
+		SELECT 'r' AS kind, id, payload, created_at, updated_at, NULL AS expires_at FROM iam_roles
+		WHERE EXISTS (SELECT 1 FROM target)
+	`, tokenHash, r.store.NowArg())
 	if err != nil {
 		return nil, time.Time{}, errx.Internal("lookup session", err)
 	}
-	rec, err := user.OpenRecord[user.UserRecord](r.secrets, user.TableUsers, userID, payload)
-	if err != nil {
-		return nil, time.Time{}, errx.Internal("decrypt session user", err)
+	defer func() { _ = rows.Close() }()
+
+	var foundUser bool
+	var uID string
+	var uRec user.UserRecord
+	var uCreated, uUpdated, expiresAt time.Time
+	roles := make(map[string]*user.Role)
+	for rows.Next() {
+		var kind, rowID string
+		var payload []byte
+		var cAt, uAt time.Time
+		var expPtr *time.Time
+		if err := rows.Scan(&kind, &rowID, &payload, db.ScanTime(&cAt), db.ScanTime(&uAt), db.ScanNullTime(&expPtr)); err != nil {
+			return nil, time.Time{}, errx.Internal("scan session user", err)
+		}
+		if kind == "u" {
+			rec, err := user.OpenRecord[user.UserRecord](r.secrets, user.TableUsers, rowID, payload)
+			if err != nil {
+				return nil, time.Time{}, errx.Internal("decrypt session user", err)
+			}
+			if expPtr != nil {
+				expiresAt = *expPtr
+			}
+			foundUser, uID, uRec, uCreated, uUpdated = true, rowID, rec, cAt, uAt
+		} else {
+			rec, err := user.OpenRecord[user.RoleRecord](r.secrets, user.TableRoles, rowID, payload)
+			if err != nil {
+				return nil, time.Time{}, errx.Internal("decrypt role", err)
+			}
+			ro := user.RoleFromRecord(rowID, rec, cAt, uAt)
+			roles[rowID] = &ro
+		}
 	}
-	if !rec.Enabled {
+	if !foundUser || !uRec.Enabled {
 		return nil, time.Time{}, nil
 	}
-	ro, err := user.LoadRoleByID(ctx, r.store, r.secrets, rec.RoleID)
-	if err != nil {
-		return nil, time.Time{}, err
-	}
-	u := user.BuildUserFromRecord(userID, rec, createdAt, updatedAt, ro)
+	u := user.BuildUserFromRecord(uID, uRec, uCreated, uUpdated, roles[uRec.RoleID])
 	return &u, expiresAt, nil
 }
 
@@ -244,11 +376,17 @@ func (r *Repository) GetTOTPState(ctx context.Context, userID string) (secret st
 	if err != nil {
 		return "", false, nil, errx.Internal("decrypt totp state", err)
 	}
+	if rec.TOTPSecret != "" {
+		secret, err = r.secrets.Open(rec.TOTPSecret)
+		if err != nil {
+			return "", false, nil, errx.Internal("decrypt totp secret", err)
+		}
+	}
 	hashes := rec.TOTPRecoveryHashes
 	if hashes == nil {
 		hashes = []string{}
 	}
-	return rec.TOTPSecret, rec.TOTPEnabled, hashes, nil
+	return secret, rec.TOTPEnabled, hashes, nil
 }
 
 func (r *Repository) UpdateTOTPRecoveryHashes(ctx context.Context, userID string, recoveryHashes []string) error {
@@ -292,13 +430,22 @@ func (r *Repository) CreateAuthFlow(ctx context.Context, f user.AuthFlow) error 
 	return nil
 }
 
-func (r *Repository) ConsumeAuthFlow(ctx context.Context, tokenHash, kind string) (*user.AuthFlow, error) {
+func (r *Repository) ConsumeAuthFlow(ctx context.Context, tokenHash string, kinds ...string) (*user.AuthFlow, error) {
+	ph := make([]string, len(kinds))
+	args := make([]any, 0, len(kinds)+2)
+	args = append(args, tokenHash)
+	for i, k := range kinds {
+		ph[i] = "?"
+		args = append(args, k)
+	}
+	args = append(args, r.store.NowArg())
+
 	var f user.AuthFlow
 	err := r.store.QueryRow(ctx, `
-		SELECT token_hash, kind, user_id, provider_id, code_verifier, expires_at
-		FROM auth_flows
-		WHERE token_hash = ? AND kind = ? AND expires_at > ?
-	`, tokenHash, kind, r.store.NowArg()).Scan(
+		DELETE FROM auth_flows
+		WHERE token_hash = ? AND kind IN (`+strings.Join(ph, ",")+`) AND expires_at > ?
+		RETURNING token_hash, kind, user_id, provider_id, code_verifier, expires_at
+	`, args...).Scan(
 		&f.TokenHash, &f.Kind, &f.UserID, &f.ProviderID, &f.CodeVerifier, db.ScanTime(&f.ExpiresAt),
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -307,7 +454,6 @@ func (r *Repository) ConsumeAuthFlow(ctx context.Context, tokenHash, kind string
 	if err != nil {
 		return nil, errx.Internal("consume auth flow", err)
 	}
-	_, _ = r.store.Exec(ctx, `DELETE FROM auth_flows WHERE token_hash = ?`, tokenHash)
 	return &f, nil
 }
 
@@ -361,6 +507,13 @@ func (r *Repository) GetOIDCProviderBySlug(ctx context.Context, slug string) (*u
 	if err != nil {
 		return nil, "", errx.Internal("decrypt oidc provider", err)
 	}
+	var clientSecret string
+	if rec.ClientSecret != "" {
+		clientSecret, err = r.secrets.Open(rec.ClientSecret)
+		if err != nil {
+			return nil, "", errx.Internal("decrypt oidc provider secret", err)
+		}
+	}
 	p := &user.OIDCProvider{
 		ID:              id,
 		Slug:            rec.Slug,
@@ -371,44 +524,48 @@ func (r *Repository) GetOIDCProviderBySlug(ctx context.Context, slug string) (*u
 		TokenURL:        rec.TokenURL,
 		UserInfoURL:     rec.UserInfoURL,
 		ClientID:        rec.ClientID,
-		HasClientSecret: rec.ClientSecret != "",
+		HasClientSecret: clientSecret != "",
 		Scopes:          rec.Scopes,
 		Enabled:         rec.Enabled,
 		CreatedAt:       createdAt,
 		UpdatedAt:       updatedAt,
 	}
-	return p, rec.ClientSecret, nil
+	return p, clientSecret, nil
 }
 
 func (r *Repository) LinkUserIdentity(ctx context.Context, userID, providerID, subject, email, name string) error {
 	subIndexes := r.secrets.BlindIndexes(user.IdxDomainOIDCSub, providerID+":"+subject)
 	cond, args := user.MatchIndexSQL("subject_idx", subIndexes)
-	qArgs := append([]any{providerID}, args...)
-	var existingUserID string
-	err := r.store.QueryRow(ctx, `
-		SELECT user_id FROM iam_user_identities WHERE provider_id = ? AND `+cond, qArgs...,
-	).Scan(&existingUserID)
-	if err == nil && existingUserID != userID {
-		return errx.Conflict("identity_already_linked", "this external account is already linked to another user", nil)
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	qArgs := append([]any{providerID, userID}, args...)
+	rows, err := r.store.Query(ctx, `
+		SELECT id, user_id FROM iam_user_identities
+		WHERE provider_id = ? AND (user_id = ? OR `+cond+`)
+	`, qArgs...)
+	if err != nil {
 		return errx.Internal("check identity link", err)
 	}
-
 	var id string
-	err = r.store.QueryRow(ctx, `
-		SELECT id FROM iam_user_identities WHERE user_id = ? AND provider_id = ?
-	`, userID, providerID).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
+	for rows.Next() {
+		var rowID, rowUserID string
+		if err := rows.Scan(&rowID, &rowUserID); err != nil {
+			_ = rows.Close()
+			return errx.Internal("scan identity link", err)
+		}
+		if rowUserID != userID {
+			_ = rows.Close()
+			return errx.Conflict("identity_already_linked", "this external account is already linked to another user", nil)
+		}
+		id = rowID
+	}
+	_ = rows.Close()
+	if id == "" {
 		id = errx.NewUUIDv7()
-	} else if err != nil {
-		return errx.Internal("lookup existing identity", err)
 	}
 
 	rec := user.UserIdentityRecord{
 		Subject:       subject,
-		ExternalEmail: strings.TrimSpace(email),
-		ExternalName:  strings.TrimSpace(name),
+		ExternalEmail: email,
+		ExternalName:  name,
 	}
 	blob, err := user.SealRecord(r.secrets, user.TableUserIdentities, id, rec)
 	if err != nil {
@@ -435,23 +592,57 @@ func (r *Repository) LinkUserIdentity(ctx context.Context, userID, providerID, s
 
 func (r *Repository) FindUserByIdentity(ctx context.Context, providerID, subject string) (*user.User, string, error) {
 	subIndexes := r.secrets.BlindIndexes(user.IdxDomainOIDCSub, providerID+":"+subject)
-	cond, args := user.MatchIndexSQL("subject_idx", subIndexes)
+	cond, args := user.MatchIndexSQL("ui.subject_idx", subIndexes)
 	qArgs := append([]any{providerID}, args...)
-	var identityID, userID string
-	err := r.store.QueryRow(ctx, `
-		SELECT id, user_id FROM iam_user_identities WHERE provider_id = ? AND `+cond, qArgs...,
-	).Scan(&identityID, &userID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, "", nil
-	}
+	rows, err := r.store.Query(ctx, `
+		WITH target AS (
+			SELECT ui.id AS ident_id, u.id, u.payload, u.created_at, u.updated_at
+			FROM iam_user_identities ui
+			JOIN iam_users u ON u.id = ui.user_id
+			WHERE ui.provider_id = ? AND `+cond+`
+		)
+		SELECT 'u' AS kind, ident_id, id, payload, created_at, updated_at FROM target
+		UNION ALL
+		SELECT 'r' AS kind, '' AS ident_id, id, payload, created_at, updated_at FROM iam_roles
+		WHERE EXISTS (SELECT 1 FROM target)
+	`, qArgs...)
 	if err != nil {
 		return nil, "", errx.Internal("lookup identity", err)
 	}
-	u, err := r.GetUserByID(ctx, userID)
-	if err != nil {
-		return nil, "", err
+	defer func() { _ = rows.Close() }()
+
+	var foundUser bool
+	var identityID, uID string
+	var uRec user.UserRecord
+	var uCreated, uUpdated time.Time
+	roles := make(map[string]*user.Role)
+	for rows.Next() {
+		var kind, iID, rowID string
+		var payload []byte
+		var cAt, uAt time.Time
+		if err := rows.Scan(&kind, &iID, &rowID, &payload, db.ScanTime(&cAt), db.ScanTime(&uAt)); err != nil {
+			return nil, "", errx.Internal("scan identity user", err)
+		}
+		if kind == "u" {
+			rec, err := user.OpenRecord[user.UserRecord](r.secrets, user.TableUsers, rowID, payload)
+			if err != nil {
+				return nil, "", errx.Internal("decrypt identity user", err)
+			}
+			foundUser, identityID, uID, uRec, uCreated, uUpdated = true, iID, rowID, rec, cAt, uAt
+		} else {
+			rec, err := user.OpenRecord[user.RoleRecord](r.secrets, user.TableRoles, rowID, payload)
+			if err != nil {
+				return nil, "", errx.Internal("decrypt role", err)
+			}
+			ro := user.RoleFromRecord(rowID, rec, cAt, uAt)
+			roles[rowID] = &ro
+		}
 	}
-	return u, identityID, nil
+	if !foundUser {
+		return nil, "", nil
+	}
+	u := user.BuildUserFromRecord(uID, uRec, uCreated, uUpdated, roles[uRec.RoleID])
+	return &u, identityID, nil
 }
 
 func (r *Repository) TouchIdentityLogin(ctx context.Context, identityID string) {
@@ -459,9 +650,6 @@ func (r *Repository) TouchIdentityLogin(ctx context.Context, identityID string) 
 }
 
 func (r *Repository) CreateAPIToken(ctx context.Context, id, name, apiKey, secretHash string, level int, permissions []string, createdBy string, expiresAt *time.Time) (*user.APIToken, error) {
-	if permissions == nil {
-		permissions = []string{}
-	}
 	rec := user.APITokenRecord{
 		Name:        name,
 		APIKey:      apiKey,
@@ -498,9 +686,7 @@ func (r *Repository) CreateAPIToken(ctx context.Context, id, name, apiKey, secre
 }
 
 func (r *Repository) ListAPITokens(ctx context.Context) ([]user.APIToken, error) {
-	rows, err := r.store.Query(ctx, `
-		SELECT id, payload, last_used_at, created_at FROM iam_api_tokens
-	`)
+	rows, err := r.store.Query(ctx, `SELECT id, payload, last_used_at, created_at FROM iam_api_tokens`)
 	if err != nil {
 		return nil, errx.Internal("list api tokens", err)
 	}

@@ -68,7 +68,6 @@ func main() {
 	authRepo := auth.NewRepository(store, secrets)
 	authSvc := auth.NewService(authRepo, auth.Options{
 		CookieSecure: cfg.CookieSecure,
-		Secrets:      secrets,
 	})
 	defer authSvc.Close()
 	if err := authSvc.Bootstrap(ctx, cfg.BootstrapUser, cfg.BootstrapPassword); err != nil {
@@ -76,8 +75,8 @@ func main() {
 	}
 	authSvc.StartInvalidationListener(ctx)
 
-	rbacSvc := rbac.NewService(rbac.NewRepository(store, secrets), secrets, authSvc)
-	accountSvc := account.NewService(account.NewRepository(store, secrets), secrets, authSvc)
+	rbacSvc := rbac.NewService(rbac.NewRepository(store, secrets), authSvc)
+	accountSvc := account.NewService(account.NewRepository(store, secrets), authSvc)
 
 	auditRepo := audit.NewRepository(store, audit.Options{
 		RetentionDays: cfg.AuditRetentionDays,

@@ -4,7 +4,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
@@ -52,12 +51,11 @@ func (h *Handler) UpdateMyProfile(c *gin.Context) {
 		return
 	}
 
-	u, err := h.svc.repo.UpdateProfile(c.Request.Context(), actor.ID, req)
+	u, err := h.svc.UpdateProfile(c.Request.Context(), actor.ID, req)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	h.svc.invalidate(c.Request.Context(), "user:"+actor.ID)
 	c.JSON(http.StatusOK, gin.H{"user": user.ActorFromUser(u)})
 }
 
@@ -83,12 +81,11 @@ func (h *Handler) UploadMyAvatar(c *gin.Context) {
 		errx.Write(c, errx.Validation("unsupported_avatar_type", "avatar must be PNG, JPEG, or WebP"))
 		return
 	}
-	etag, err := h.svc.repo.SetAvatar(c.Request.Context(), actor.ID, data, mime)
+	etag, err := h.svc.UploadAvatar(c.Request.Context(), actor.ID, data, mime)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	h.svc.invalidate(c.Request.Context(), "user:"+actor.ID)
 	c.JSON(http.StatusOK, gin.H{"has_avatar": true, "avatar_etag": etag})
 }
 
@@ -98,17 +95,16 @@ func (h *Handler) DeleteMyAvatar(c *gin.Context) {
 		errx.Write(c, errx.Validation("session_required", "avatar removal requires a user session"))
 		return
 	}
-	if err := h.svc.repo.ClearAvatar(c.Request.Context(), actor.ID); err != nil {
+	if err := h.svc.ClearAvatar(c.Request.Context(), actor.ID); err != nil {
 		errx.Write(c, err)
 		return
 	}
-	h.svc.invalidate(c.Request.Context(), "user:"+actor.ID)
 	c.Status(http.StatusNoContent)
 }
 
 func (h *Handler) GetMyAvatar(c *gin.Context) {
 	actor := user.ActorFromContext(c)
-	data, mime, etag, err := h.svc.repo.GetAvatar(c.Request.Context(), actor.ID)
+	data, mime, etag, err := h.svc.GetAvatar(c.Request.Context(), actor.ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -141,33 +137,11 @@ func (h *Handler) ChangePassword(c *gin.Context) {
 		errx.Write(c, errx.Validation("weak_password", "new password must be at least 8 characters"))
 		return
 	}
-	userID, passHash, err := h.svc.repo.FindPasswordByUsername(c.Request.Context(), actor.Username)
-	if err != nil || userID == "" {
-		errx.Write(c, errx.Unauthorized("unauthorized", "user not found"))
-		return
-	}
-	if !user.VerifyPassword(passHash, req.CurrentPassword) {
-		errx.Write(c, errx.Unauthorized("invalid_password", "current password is incorrect"))
-		return
-	}
-	newHash, err := user.HashPassword(req.NewPassword)
-	if err != nil {
-		errx.Write(c, errx.Internal("hash password", err))
-		return
-	}
-	if err := h.svc.repo.UpdatePassword(c.Request.Context(), userID, newHash); err != nil {
+	cookie, _ := c.Cookie(user.SessionCookieName)
+	if err := h.svc.ChangePassword(c.Request.Context(), actor.ID, req.CurrentPassword, req.NewPassword, cookie); err != nil {
 		errx.Write(c, err)
 		return
 	}
-	if cookie, err := c.Cookie(user.SessionCookieName); err == nil && cookie != "" {
-		keepHash := user.HashToken(cookie)
-		if revoked, err := h.svc.repo.DeleteOtherSessions(c.Request.Context(), userID, keepHash); err == nil {
-			for _, rh := range revoked {
-				h.svc.invalidate(c.Request.Context(), "session:"+rh)
-			}
-		}
-	}
-	h.svc.invalidate(c.Request.Context(), "user:"+userID)
 	c.Status(http.StatusNoContent)
 }
 
@@ -177,11 +151,8 @@ func (h *Handler) ListMySessions(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"items": []user.SessionInfo{}, "total": 0})
 		return
 	}
-	var currentHash string
-	if cookie, err := c.Cookie(user.SessionCookieName); err == nil && cookie != "" {
-		currentHash = user.HashToken(cookie)
-	}
-	items, err := h.svc.repo.ListUserSessions(c.Request.Context(), actor.ID, currentHash)
+	cookie, _ := c.Cookie(user.SessionCookieName)
+	items, err := h.svc.ListSessions(c.Request.Context(), actor.ID, cookie)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -195,12 +166,10 @@ func (h *Handler) RevokeMySession(c *gin.Context) {
 		errx.Write(c, errx.Validation("session_required", "session management requires a user session"))
 		return
 	}
-	tokHash, err := h.svc.repo.DeleteUserSessionByID(c.Request.Context(), actor.ID, c.Param("id"))
-	if err != nil {
+	if err := h.svc.RevokeSession(c.Request.Context(), actor.ID, c.Param("id")); err != nil {
 		errx.Write(c, err)
 		return
 	}
-	h.svc.invalidate(c.Request.Context(), "session:"+tokHash)
 	c.Status(http.StatusNoContent)
 }
 
@@ -215,15 +184,12 @@ func (h *Handler) RevokeOtherSessions(c *gin.Context) {
 		errx.Write(c, errx.Unauthorized("unauthorized", "missing session cookie"))
 		return
 	}
-	revoked, err := h.svc.repo.DeleteOtherSessions(c.Request.Context(), actor.ID, user.HashToken(cookie))
+	revoked, err := h.svc.RevokeOtherSessions(c.Request.Context(), actor.ID, cookie)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	for _, rh := range revoked {
-		h.svc.invalidate(c.Request.Context(), "session:"+rh)
-	}
-	c.JSON(http.StatusOK, gin.H{"revoked": len(revoked)})
+	c.JSON(http.StatusOK, gin.H{"revoked": revoked})
 }
 
 func (h *Handler) Get2FAStatus(c *gin.Context) {
@@ -232,14 +198,14 @@ func (h *Handler) Get2FAStatus(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"enabled": false, "recovery_codes_remaining": 0})
 		return
 	}
-	_, enabled, hashes, err := h.svc.repo.GetTOTPState(c.Request.Context(), actor.ID)
+	enabled, remaining, err := h.svc.Get2FAStatus(c.Request.Context(), actor.ID)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"enabled":                  enabled,
-		"recovery_codes_remaining": len(hashes),
+		"recovery_codes_remaining": remaining,
 	})
 }
 
@@ -249,32 +215,14 @@ func (h *Handler) Start2FASetup(c *gin.Context) {
 		errx.Write(c, errx.Validation("session_required", "2FA setup requires a user session"))
 		return
 	}
-	_, enabled, _, err := h.svc.repo.GetTOTPState(c.Request.Context(), actor.ID)
+	secret, uri, err := h.svc.Start2FASetup(c.Request.Context(), actor.ID, actor.Username)
 	if err != nil {
-		errx.Write(c, err)
-		return
-	}
-	if enabled {
-		errx.Write(c, errx.Conflict("totp_already_enabled", "2FA is already enabled on this account", nil))
-		return
-	}
-	secret, err := user.GenerateTOTPSecret()
-	if err != nil {
-		errx.Write(c, errx.Internal("generate totp secret", err))
-		return
-	}
-	sealed, err := h.svc.secrets.Seal(secret)
-	if err != nil {
-		errx.Write(c, errx.Internal("encrypt totp secret", err))
-		return
-	}
-	if err := h.svc.repo.SetPendingTOTPSecret(c.Request.Context(), actor.ID, sealed); err != nil {
 		errx.Write(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"secret":      secret,
-		"otpauth_uri": user.BuildOTPAuthURI("Velda Edge", actor.Username, secret),
+		"otpauth_uri": uri,
 	})
 }
 
@@ -291,38 +239,11 @@ func (h *Handler) Confirm2FA(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	sealed, enabled, _, err := h.svc.repo.GetTOTPState(c.Request.Context(), actor.ID)
+	plainCodes, err := h.svc.Confirm2FA(c.Request.Context(), actor.ID, req.Code)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	if enabled {
-		errx.Write(c, errx.Conflict("totp_already_enabled", "2FA is already enabled", nil))
-		return
-	}
-	if sealed == "" {
-		errx.Write(c, errx.Validation("totp_setup_required", "start 2FA setup first"))
-		return
-	}
-	secret, err := h.svc.secrets.Open(sealed)
-	if err != nil {
-		errx.Write(c, errx.Internal("decrypt pending totp secret", err))
-		return
-	}
-	if !user.VerifyTOTPCode(secret, req.Code, time.Now()) {
-		errx.Write(c, errx.Validation("invalid_totp", "verification code is invalid"))
-		return
-	}
-	plainCodes, hashes, err := user.GenerateRecoveryCodes(8)
-	if err != nil {
-		errx.Write(c, errx.Internal("generate recovery codes", err))
-		return
-	}
-	if err := h.svc.repo.EnableTOTP(c.Request.Context(), actor.ID, sealed, hashes); err != nil {
-		errx.Write(c, err)
-		return
-	}
-	h.svc.invalidate(c.Request.Context(), "user:"+actor.ID)
 	c.JSON(http.StatusOK, gin.H{
 		"enabled":        true,
 		"recovery_codes": plainCodes,
@@ -343,20 +264,10 @@ func (h *Handler) Disable2FA(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	userID, passHash, err := h.svc.repo.FindPasswordByUsername(c.Request.Context(), actor.Username)
-	if err != nil || userID == "" || !user.VerifyPassword(passHash, req.CurrentPassword) {
-		errx.Write(c, errx.Unauthorized("invalid_password", "current password is incorrect"))
-		return
-	}
-	if err := h.svc.verifySecondFactor(c.Request.Context(), userID, req.Code); err != nil {
+	if err := h.svc.Disable2FA(c.Request.Context(), actor.ID, req.CurrentPassword, req.Code); err != nil {
 		errx.Write(c, err)
 		return
 	}
-	if err := h.svc.repo.DisableTOTP(c.Request.Context(), userID); err != nil {
-		errx.Write(c, err)
-		return
-	}
-	h.svc.invalidate(c.Request.Context(), "user:"+userID)
 	c.Status(http.StatusNoContent)
 }
 
@@ -374,21 +285,8 @@ func (h *Handler) RegenerateRecoveryCodes(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	userID, passHash, err := h.svc.repo.FindPasswordByUsername(c.Request.Context(), actor.Username)
-	if err != nil || userID == "" || !user.VerifyPassword(passHash, req.CurrentPassword) {
-		errx.Write(c, errx.Unauthorized("invalid_password", "current password is incorrect"))
-		return
-	}
-	if err := h.svc.verifySecondFactor(c.Request.Context(), userID, req.Code); err != nil {
-		errx.Write(c, err)
-		return
-	}
-	plainCodes, hashes, err := user.GenerateRecoveryCodes(8)
+	plainCodes, err := h.svc.RegenerateRecoveryCodes(c.Request.Context(), actor.ID, req.CurrentPassword, req.Code)
 	if err != nil {
-		errx.Write(c, errx.Internal("generate recovery codes", err))
-		return
-	}
-	if err := h.svc.repo.UpdateTOTPRecoveryHashes(c.Request.Context(), userID, hashes); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -397,20 +295,14 @@ func (h *Handler) RegenerateRecoveryCodes(c *gin.Context) {
 
 func (h *Handler) ListMyIdentities(c *gin.Context) {
 	actor := user.ActorFromContext(c)
-	providers, err := h.svc.repo.ListPublicOIDCProviders(c.Request.Context())
+	var userID string
+	if actor.AuthType == "session" {
+		userID = actor.ID
+	}
+	providers, identities, err := h.svc.ListIdentities(c.Request.Context(), userID)
 	if err != nil {
 		errx.Write(c, err)
 		return
-	}
-	var identities []user.UserIdentity
-	if actor.AuthType == "session" {
-		identities, err = h.svc.repo.ListUserIdentities(c.Request.Context(), actor.ID)
-		if err != nil {
-			errx.Write(c, err)
-			return
-		}
-	} else {
-		identities = []user.UserIdentity{}
 	}
 	c.JSON(http.StatusOK, gin.H{"providers": providers, "identities": identities})
 }
@@ -421,7 +313,7 @@ func (h *Handler) UnlinkMyIdentity(c *gin.Context) {
 		errx.Write(c, errx.Validation("session_required", "identity unlinking requires a user session"))
 		return
 	}
-	if err := h.svc.repo.UnlinkUserIdentity(c.Request.Context(), actor.ID, c.Param("id")); err != nil {
+	if err := h.svc.UnlinkIdentity(c.Request.Context(), actor.ID, c.Param("id")); err != nil {
 		errx.Write(c, err)
 		return
 	}

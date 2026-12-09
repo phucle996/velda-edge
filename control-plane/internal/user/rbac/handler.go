@@ -19,19 +19,31 @@ func NewHandler(svc *Service) *Handler {
 	return &Handler{svc: svc}
 }
 
+func normalizePermissions(raw []string) ([]string, error) {
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, p := range raw {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if !user.IsKnownPermission(p) {
+			return nil, errx.Validation("unknown_permission", fmt.Sprintf("unknown permission %q", p))
+		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
 func (h *Handler) ListUsers(c *gin.Context) {
-	items, err := h.svc.repo.ListUsers(c.Request.Context())
+	visible, err := h.svc.ListUsers(c.Request.Context(), user.ActorFromContext(c))
 	if err != nil {
 		errx.Write(c, err)
 		return
-	}
-	actor := user.ActorFromContext(c)
-	visible := make([]user.User, 0, len(items))
-	for _, u := range items {
-		if actor.CanViewLevel(u.EffectiveLevel()) {
-			u.Manageable = actor.ID != u.ID && actor.CanManageLevel(u.EffectiveLevel())
-			visible = append(visible, u)
-		}
 	}
 	c.JSON(http.StatusOK, gin.H{"items": visible, "total": len(visible)})
 }
@@ -57,32 +69,7 @@ func (h *Handler) CreateUser(c *gin.Context) {
 		return
 	}
 	req.Role = strings.TrimSpace(req.Role)
-	if req.Role != "" {
-		actor := user.ActorFromContext(c)
-		if !actor.HasPermission("roles:assign") {
-			errx.Write(c, errx.Forbidden("forbidden", "missing required permission: roles:assign"))
-			return
-		}
-		ro, err := h.svc.repo.GetRoleByName(c.Request.Context(), req.Role)
-		if err != nil {
-			errx.Write(c, err)
-			return
-		}
-		if !actor.CanManageLevel(ro.Level) {
-			errx.Write(c, errx.Forbidden("forbidden", "insufficient permissions"))
-			return
-		}
-		if err := checkRolePermSubset(actor, ro.Permissions); err != nil {
-			errx.Write(c, err)
-			return
-		}
-	}
-	hash, err := user.HashPassword(req.Password)
-	if err != nil {
-		errx.Write(c, errx.Internal("hash password", err))
-		return
-	}
-	u, err := h.svc.repo.CreateUser(c.Request.Context(), errx.NewUUIDv7(), req.Username, hash, req.Role, req.MustChangePassword)
+	u, err := h.svc.CreateUser(c.Request.Context(), user.ActorFromContext(c), req.Username, req.Password, req.Role, req.MustChangePassword)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -101,99 +88,28 @@ func (h *Handler) UpdateUser(c *gin.Context) {
 		errx.Write(c, err)
 		return
 	}
-	actor := user.ActorFromContext(c)
-	targetID := c.Param("id")
-	if actor.ID == targetID {
-		errx.Write(c, errx.Forbidden("forbidden", "insufficient permissions"))
-		return
-	}
-	target, err := h.svc.repo.GetUser(c.Request.Context(), targetID)
-	if err != nil {
-		errx.Write(c, err)
-		return
-	}
-	if !actor.CanManageLevel(target.EffectiveLevel()) {
-		errx.Write(c, errx.Forbidden("forbidden", "insufficient permissions"))
-		return
-	}
-	wantsAccountUpdate := req.Enabled != nil || (req.Password != nil && *req.Password != "") || req.MustChangePassword != nil
-	if wantsAccountUpdate && !actor.HasPermission("users:update") {
-		errx.Write(c, errx.Forbidden("forbidden", "missing required permission: users:update"))
-		return
-	}
-	var normalizedRole *string
+	var roleName *string
 	if req.Role != nil {
 		trimmed := strings.TrimSpace(*req.Role)
-		if trimmed != target.Role {
-			if !actor.HasPermission("roles:assign") {
-				errx.Write(c, errx.Forbidden("forbidden", "missing required permission: roles:assign"))
-				return
-			}
-			if trimmed != "" {
-				ro, err := h.svc.repo.GetRoleByName(c.Request.Context(), trimmed)
-				if err != nil {
-					errx.Write(c, err)
-					return
-				}
-				if !actor.CanManageLevel(ro.Level) {
-					errx.Write(c, errx.Forbidden("forbidden", "insufficient permissions"))
-					return
-				}
-				if err := checkRolePermSubset(actor, ro.Permissions); err != nil {
-					errx.Write(c, err)
-					return
-				}
-			}
-			normalizedRole = &trimmed
-		}
+		roleName = &trimmed
 	}
-	var passHash *string
-	if req.Password != nil && *req.Password != "" {
-		if len(*req.Password) < 8 {
-			errx.Write(c, errx.Validation("weak_password", "password must be at least 8 characters"))
-			return
-		}
-		hashed, err := user.HashPassword(*req.Password)
-		if err != nil {
-			errx.Write(c, errx.Internal("hash password", err))
-			return
-		}
-		passHash = &hashed
+	if req.Password != nil && *req.Password != "" && len(*req.Password) < 8 {
+		errx.Write(c, errx.Validation("weak_password", "password must be at least 8 characters"))
+		return
 	}
-	u, err := h.svc.repo.UpdateUser(c.Request.Context(), targetID, normalizedRole, req.Enabled, passHash, req.MustChangePassword)
+	u, err := h.svc.UpdateUser(c.Request.Context(), user.ActorFromContext(c), c.Param("id"), roleName, req.Enabled, req.Password, req.MustChangePassword)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	if (req.Enabled != nil && !*req.Enabled) || passHash != nil {
-		_ = h.svc.repo.DeleteSessionsByUser(c.Request.Context(), targetID)
-	}
-	h.svc.invalidate(c.Request.Context(), "user:"+targetID)
 	c.JSON(http.StatusOK, u)
 }
 
 func (h *Handler) DeleteUser(c *gin.Context) {
-	actor := user.ActorFromContext(c)
-	targetID := c.Param("id")
-	if actor.ID == targetID {
-		errx.Write(c, errx.Forbidden("forbidden", "insufficient permissions"))
-		return
-	}
-	target, err := h.svc.repo.GetUser(c.Request.Context(), targetID)
-	if err != nil {
+	if err := h.svc.DeleteUser(c.Request.Context(), user.ActorFromContext(c), c.Param("id")); err != nil {
 		errx.Write(c, err)
 		return
 	}
-	if !actor.CanManageLevel(target.EffectiveLevel()) {
-		errx.Write(c, errx.Forbidden("forbidden", "insufficient permissions"))
-		return
-	}
-	_ = h.svc.repo.DeleteSessionsByUser(c.Request.Context(), targetID)
-	if err := h.svc.repo.DeleteUser(c.Request.Context(), targetID); err != nil {
-		errx.Write(c, err)
-		return
-	}
-	h.svc.invalidate(c.Request.Context(), "user:"+targetID)
 	c.Status(http.StatusNoContent)
 }
 
@@ -210,83 +126,34 @@ func (h *Handler) ResetUserPassword(c *gin.Context) {
 		errx.Write(c, errx.Validation("weak_password", "password must be at least 8 characters"))
 		return
 	}
-	actor := user.ActorFromContext(c)
-	targetID := c.Param("id")
-	target, err := h.svc.repo.GetUser(c.Request.Context(), targetID)
+	u, err := h.svc.ResetUserPassword(c.Request.Context(), user.ActorFromContext(c), c.Param("id"), req.Password, req.MustChangePassword)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	if !actor.CanManageLevel(target.EffectiveLevel()) {
-		errx.Write(c, errx.Forbidden("forbidden", "insufficient permissions"))
-		return
-	}
-	hash, err := user.HashPassword(req.Password)
-	if err != nil {
-		errx.Write(c, errx.Internal("hash password", err))
-		return
-	}
-	u, err := h.svc.repo.UpdateUser(c.Request.Context(), targetID, nil, nil, &hash, &req.MustChangePassword)
-	if err != nil {
-		errx.Write(c, err)
-		return
-	}
-	_ = h.svc.repo.DeleteSessionsByUser(c.Request.Context(), targetID)
-	h.svc.invalidate(c.Request.Context(), "user:"+targetID)
 	c.JSON(http.StatusOK, u)
 }
 
 func (h *Handler) ResetUser2FA(c *gin.Context) {
-	actor := user.ActorFromContext(c)
-	targetID := c.Param("id")
-	target, err := h.svc.repo.GetUser(c.Request.Context(), targetID)
-	if err != nil {
+	if err := h.svc.ResetUser2FA(c.Request.Context(), user.ActorFromContext(c), c.Param("id")); err != nil {
 		errx.Write(c, err)
 		return
 	}
-	if !actor.CanManageLevel(target.EffectiveLevel()) {
-		errx.Write(c, errx.Forbidden("forbidden", "insufficient permissions"))
-		return
-	}
-	if err := h.svc.repo.DisableUserTOTP(c.Request.Context(), targetID); err != nil {
-		errx.Write(c, err)
-		return
-	}
-	h.svc.invalidate(c.Request.Context(), "user:"+targetID)
 	c.Status(http.StatusNoContent)
 }
 
 func (h *Handler) ListRoles(c *gin.Context) {
-	items, err := h.svc.repo.ListRoles(c.Request.Context())
+	visible, err := h.svc.ListRoles(c.Request.Context(), user.ActorFromContext(c))
 	if err != nil {
 		errx.Write(c, err)
 		return
-	}
-	actor := user.ActorFromContext(c)
-	visible := make([]user.Role, 0, len(items))
-	for _, r := range items {
-		if !actor.CanViewLevel(r.Level) {
-			continue
-		}
-		r.Assignable = actor.CanManageLevel(r.Level) && checkRolePermSubset(actor, r.Permissions) == nil
-		r.Permissions = nil
-		visible = append(visible, r)
 	}
 	c.JSON(http.StatusOK, gin.H{"items": visible, "total": len(visible)})
 }
 
 func (h *Handler) GetRole(c *gin.Context) {
-	actor := user.ActorFromContext(c)
-	ro, err := h.svc.repo.GetRole(c.Request.Context(), c.Param("id"))
+	ro, err := h.svc.GetRole(c.Request.Context(), user.ActorFromContext(c), c.Param("id"))
 	if err != nil {
-		errx.Write(c, err)
-		return
-	}
-	if !actor.CanManageLevel(ro.Level) {
-		errx.Write(c, errx.Forbidden("forbidden", "insufficient permissions"))
-		return
-	}
-	if err := checkRolePermSubset(actor, ro.Permissions); err != nil {
 		errx.Write(c, err)
 		return
 	}
@@ -294,30 +161,7 @@ func (h *Handler) GetRole(c *gin.Context) {
 }
 
 func (h *Handler) ListPermissions(c *gin.Context) {
-	actor := user.ActorFromContext(c)
-	allowed := make([]string, 0, len(actor.Permissions))
-	for _, p := range user.AllPermissions {
-		if actor.HasPermission(p) {
-			allowed = append(allowed, p)
-		}
-	}
-	c.JSON(http.StatusOK, gin.H{"items": allowed})
-}
-
-func checkRolePermSubset(actor user.Actor, perms []string) error {
-	for _, p := range perms {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
-		}
-		if !user.IsKnownPermission(p) {
-			return errx.Validation("unknown_permission", fmt.Sprintf("unknown permission %q", p))
-		}
-		if !actor.HasPermission(p) {
-			return errx.Forbidden("privilege_escalation", fmt.Sprintf("cannot assign permission %q that you do not hold", p))
-		}
-	}
-	return nil
+	c.JSON(http.StatusOK, gin.H{"items": h.svc.ListPermissions(user.ActorFromContext(c))})
 }
 
 func (h *Handler) CreateRole(c *gin.Context) {
@@ -340,23 +184,16 @@ func (h *Handler) CreateRole(c *gin.Context) {
 		errx.Write(c, errx.Validation("description_too_long", "description must be at most 256 characters"))
 		return
 	}
-	actor := user.ActorFromContext(c)
-	level := actor.EffectiveLevel() + 1
-	if level < 1 || level > user.MaxRoleLevel {
-		errx.Write(c, errx.Forbidden("forbidden", "insufficient permissions"))
-		return
-	}
-	if err := checkRolePermSubset(actor, req.Permissions); err != nil {
-		errx.Write(c, err)
-		return
-	}
-	ro, err := h.svc.repo.CreateRole(c.Request.Context(), errx.NewUUIDv7(), req.Name, req.Description, level, req.Permissions)
+	perms, err := normalizePermissions(req.Permissions)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	h.svc.invalidate(c.Request.Context(), "role:*")
-	ro.Permissions = nil
+	ro, err := h.svc.CreateRole(c.Request.Context(), user.ActorFromContext(c), req.Name, req.Description, perms)
+	if err != nil {
+		errx.Write(c, err)
+		return
+	}
 	c.JSON(http.StatusCreated, ro)
 }
 
@@ -380,59 +217,29 @@ func (h *Handler) UpdateRole(c *gin.Context) {
 		errx.Write(c, errx.Validation("description_too_long", "description must be at most 256 characters"))
 		return
 	}
-	actor := user.ActorFromContext(c)
-	existing, err := h.svc.repo.GetRole(c.Request.Context(), c.Param("id"))
+	perms, err := normalizePermissions(req.Permissions)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	if !actor.CanManageLevel(existing.Level) {
-		errx.Write(c, errx.Forbidden("forbidden", "insufficient permissions"))
-		return
-	}
-	if err := checkRolePermSubset(actor, existing.Permissions); err != nil {
-		errx.Write(c, err)
-		return
-	}
-	if err := checkRolePermSubset(actor, req.Permissions); err != nil {
-		errx.Write(c, err)
-		return
-	}
-	ro, err := h.svc.repo.UpdateRole(c.Request.Context(), existing.ID, req.Name, req.Description, existing.Level, req.Permissions)
+	ro, err := h.svc.UpdateRole(c.Request.Context(), user.ActorFromContext(c), c.Param("id"), req.Name, req.Description, perms)
 	if err != nil {
 		errx.Write(c, err)
 		return
 	}
-	h.svc.invalidate(c.Request.Context(), "role:*")
-	ro.Permissions = nil
 	c.JSON(http.StatusOK, ro)
 }
 
 func (h *Handler) DeleteRole(c *gin.Context) {
-	actor := user.ActorFromContext(c)
-	existing, err := h.svc.repo.GetRole(c.Request.Context(), c.Param("id"))
-	if err != nil {
+	if err := h.svc.DeleteRole(c.Request.Context(), user.ActorFromContext(c), c.Param("id")); err != nil {
 		errx.Write(c, err)
 		return
 	}
-	if !actor.CanManageLevel(existing.Level) {
-		errx.Write(c, errx.Forbidden("forbidden", "insufficient permissions"))
-		return
-	}
-	if err := checkRolePermSubset(actor, existing.Permissions); err != nil {
-		errx.Write(c, err)
-		return
-	}
-	if err := h.svc.repo.DeleteRole(c.Request.Context(), existing.ID); err != nil {
-		errx.Write(c, err)
-		return
-	}
-	h.svc.invalidate(c.Request.Context(), "role:*")
 	c.Status(http.StatusNoContent)
 }
 
 func (h *Handler) ListOIDCProviders(c *gin.Context) {
-	items, err := h.svc.repo.ListOIDCProviders(c.Request.Context())
+	items, err := h.svc.ListOIDCProviders(c.Request.Context())
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -495,7 +302,7 @@ func (h *Handler) CreateOIDCProvider(c *gin.Context) {
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
-	out, err := h.svc.repo.CreateOIDCProvider(c.Request.Context(), user.OIDCProvider{
+	out, err := h.svc.CreateOIDCProvider(c.Request.Context(), user.OIDCProvider{
 		Slug:         req.Slug,
 		Name:         req.Name,
 		ProviderType: pType,
@@ -550,7 +357,7 @@ func (h *Handler) UpdateOIDCProvider(c *gin.Context) {
 		trimmed := strings.TrimSpace(*req.ClientSecret)
 		secretPtr = &trimmed
 	}
-	out, err := h.svc.repo.UpdateOIDCProvider(c.Request.Context(), c.Param("id"), user.OIDCProvider{
+	out, err := h.svc.UpdateOIDCProvider(c.Request.Context(), c.Param("id"), user.OIDCProvider{
 		Name:         req.Name,
 		ProviderType: pType,
 		IssuerURL:    strings.TrimSpace(req.IssuerURL),
@@ -569,7 +376,7 @@ func (h *Handler) UpdateOIDCProvider(c *gin.Context) {
 }
 
 func (h *Handler) DeleteOIDCProvider(c *gin.Context) {
-	if err := h.svc.repo.DeleteOIDCProvider(c.Request.Context(), c.Param("id")); err != nil {
+	if err := h.svc.DeleteOIDCProvider(c.Request.Context(), c.Param("id")); err != nil {
 		errx.Write(c, err)
 		return
 	}

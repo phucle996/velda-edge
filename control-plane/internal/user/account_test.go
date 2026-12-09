@@ -40,7 +40,6 @@ func setupAccountTest(t *testing.T) *gin.Engine {
 	authRepo := auth.NewRepository(store, secrets)
 	authSvc := auth.NewService(authRepo, auth.Options{
 		SessionTTL:            time.Hour,
-		Secrets:               secrets,
 		DisableLoginRateLimit: true,
 	})
 	if err := authSvc.Bootstrap(ctx, "admin", "admin-pass-123"); err != nil {
@@ -54,8 +53,8 @@ func setupAccountTest(t *testing.T) *gin.Engine {
 	r := gin.New()
 	v1 := r.Group("/api/v1")
 	auth.RegisterRoutes(v1, authSvc, mw)
-	rbac.RegisterRoutes(v1, rbac.NewService(rbac.NewRepository(store, secrets), secrets, authSvc), mw, authSvc.RequireAnyPermission)
-	account.RegisterRoutes(v1, account.NewService(account.NewRepository(store, secrets), secrets, authSvc), mw)
+	rbac.RegisterRoutes(v1, rbac.NewService(rbac.NewRepository(store, secrets), authSvc), mw, authSvc.RequireAnyPermission)
+	account.RegisterRoutes(v1, account.NewService(account.NewRepository(store, secrets), authSvc), mw)
 	return r
 }
 

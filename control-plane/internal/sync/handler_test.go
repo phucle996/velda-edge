@@ -77,7 +77,7 @@ func TestSyncSnapshotHandlerContract(t *testing.T) {
 	t.Cleanup(store.Close)
 	secrets := secretbox.New("test-sync-handler-secret-key")
 	authRepo := auth.NewRepository(store, secrets)
-	authSvc := auth.NewService(authRepo, auth.Options{Secrets: secrets, DisableLoginRateLimit: true})
+	authSvc := auth.NewService(authRepo, auth.Options{DisableLoginRateLimit: true})
 	if err := authSvc.Bootstrap(context.Background(), "admin", "admin-pass-123"); err != nil {
 		t.Fatalf("auth bootstrap: %v", err)
 	}
