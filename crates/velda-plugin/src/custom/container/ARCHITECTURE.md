@@ -19,14 +19,8 @@ Offset  Size  Field
 12      4     body_max_bytes   (u32 LE; 0 unless Clone/CloneMut, max 10_485_760)
 ```
 
-### 1.2 Precompiled Native `.cwasm` Envelope (`VLDC`, 20-Byte Header)
-Produced by `velda-sync` via Wasmtime Cranelift (`OptLevel::Speed`, `consume_fuel(true)`, `wasm_gc(false)`, `wasm_multi_memory(false)`, `wasm_memory64(false)`) and persisted to `<storage>/artifacts/<sha256>.<arch>.cwasm` ([engine.rs](engine.rs)):
-
-```text
-[0..4]   b"VLDC"
-[4..20]  16-byte VLDM VeldaMeta
-[20..]   Wasmtime native Cranelift AOT machine code (deserialized zero-compile via Module::deserialize)
-```
+### 1.2 Native Code Compilation (`velda-container`)
+`velda-sync` fetches immutable zstd-compressed `.wasm` artifacts from Control Plane into `<storage>/artifacts/<sha256>.wasm`. On cold-load, `velda-edge` validates and compiles each module directly into executable native x86-64 machine code (with portable VM fallback on other architectures) inside `velda-container`, with zero third-party Wasm runtime dependencies.
 
 ---
 
@@ -82,6 +76,7 @@ To prevent request `R_n` from ever reading residual tail bytes left by a larger 
 
 ---
 
-## 4. Static Source Guard (`velda-plugin-sim`)
+## 4. End-to-End Sealed `env` & `fuel-slice` Cooperative Preemption
 
-Before invoking `rustc` / C / Go compilers inside a stripped `env -i` environment, `velda-plugin-sim` scans submitted source code and rejects compile-time host-file or environment exfiltration primitives (`include_bytes!`, `include_str!`, `env!`, `option_env!`, `#include "/..."`, `#embed`, `//go:embed`).
+- **Unified sealed `env`**: All `env` entries are stored encrypted at rest via `secretbox`, re-sealed to `edge:v1:...` over Sync, unsealed in RAM on `velda-edge` cold load, baked into the read-only `env_buf` tail of `ContainerArena` (`>= writable_len`, `< linear_len`, zero hostcalls via `ctx.env("KEY")`), and zeroized with `wipe_bytes` on drop.
+- **Cooperative `fuel-slice`**: Lightweight containers (`max_fuel <= slice_fuel`) execute inline synchronously with 0 fiber-stack overhead; heavy containers (`max_fuel > slice_fuel`) run on a per-core `u64` bitmask slot pool (1..=64 slots, HTTP `429` backpressure, LRU idle page reclaim) yielding via a 64-byte x86-64 fiber stack-swap trampoline.

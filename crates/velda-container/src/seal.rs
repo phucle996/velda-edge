@@ -5,7 +5,6 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use ring::hmac;
-use ring::rand::{SecureRandom, SystemRandom};
 
 use crate::error::ContainerError;
 
@@ -36,23 +35,6 @@ fn derive_edge_key(raw_key: &str) -> Result<LessSafeKey, ContainerError> {
         .map_err(|_| ContainerError::Config("invalid AES-256-GCM key material".into()));
     wipe_bytes(&mut subkey);
     Ok(LessSafeKey::new(unbound?))
-}
-
-pub fn seal_edge_secret(raw_key: &str, name: &str, plain: &[u8]) -> Result<String, ContainerError> {
-    let key = derive_edge_key(raw_key)?;
-    let mut nonce_bytes = [0u8; NONCE_LEN];
-    SystemRandom::new()
-        .fill(&mut nonce_bytes)
-        .map_err(|_| ContainerError::Config("CSPRNG failure sealing edge secret".into()))?;
-    let nonce = Nonce::assume_unique_for_key(nonce_bytes);
-    let aad_str = format!("{EDGE_AAD_PREFIX}{name}");
-    let mut in_out = plain.to_vec();
-    key.seal_in_place_append_tag(nonce, Aad::from(aad_str.as_bytes()), &mut in_out)
-        .map_err(|_| ContainerError::Config("AES-256-GCM seal failed".into()))?;
-    let mut wire = Vec::with_capacity(NONCE_LEN + in_out.len());
-    wire.extend_from_slice(&nonce_bytes);
-    wire.extend_from_slice(&in_out);
-    Ok(format!("{EDGE_ENC_PREFIX}{}", URL_SAFE_NO_PAD.encode(wire)))
 }
 
 pub fn unseal_edge_secret(
@@ -164,7 +146,26 @@ impl Drop for BakedEnvTable {
 
 #[cfg(test)]
 mod tests {
+    use ring::rand::{SecureRandom, SystemRandom};
+
     use super::*;
+
+    fn seal_edge_secret(raw_key: &str, name: &str, plain: &[u8]) -> Result<String, ContainerError> {
+        let key = derive_edge_key(raw_key)?;
+        let mut nonce_bytes = [0u8; NONCE_LEN];
+        SystemRandom::new()
+            .fill(&mut nonce_bytes)
+            .map_err(|_| ContainerError::Config("CSPRNG failure sealing edge secret".into()))?;
+        let nonce = Nonce::assume_unique_for_key(nonce_bytes);
+        let aad_str = format!("{EDGE_AAD_PREFIX}{name}");
+        let mut in_out = plain.to_vec();
+        key.seal_in_place_append_tag(nonce, Aad::from(aad_str.as_bytes()), &mut in_out)
+            .map_err(|_| ContainerError::Config("AES-256-GCM seal failed".into()))?;
+        let mut wire = Vec::with_capacity(NONCE_LEN + in_out.len());
+        wire.extend_from_slice(&nonce_bytes);
+        wire.extend_from_slice(&in_out);
+        Ok(format!("{EDGE_ENC_PREFIX}{}", URL_SAFE_NO_PAD.encode(wire)))
+    }
 
     #[test]
     fn seal_roundtrip_and_aad() {

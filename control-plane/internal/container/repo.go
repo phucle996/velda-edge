@@ -20,9 +20,9 @@ func NewRepository(store *db.Store) *Repository {
 func (r *Repository) Put(ctx context.Context, rec ArtifactRecord) error {
 	_, err := r.store.Exec(ctx, `
 		INSERT INTO plugin_artifacts (
-			sha256, wasm_zstd, source_zstd, language, meta_json,
+			sha256, wasm_zstd, language, meta_json,
 			raw_size_bytes, compressed_size_bytes, created_by
-		) VALUES (?, ?, NULL, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (sha256) DO NOTHING
 	`, rec.SHA256, rec.WasmZstd, rec.Language, string(rec.Meta),
 		rec.RawSizeBytes, rec.CompressedSizeBytes, rec.CreatedBy)
@@ -50,18 +50,6 @@ func (r *Repository) GetBlob(ctx context.Context, sha256 string) (ArtifactRecord
 		return ArtifactRecord{}, errx.Internal("get plugin artifact", err)
 	}
 	return rec, nil
-}
-
-func (r *Repository) Exists(ctx context.Context, sha256 string) (bool, error) {
-	var found int
-	err := r.store.QueryRow(ctx, `SELECT 1 FROM plugin_artifacts WHERE sha256 = ?`, sha256).Scan(&found)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, errx.Internal("check plugin artifact", err)
-	}
-	return true, nil
 }
 
 func (r *Repository) List(ctx context.Context, limit int) ([]ArtifactMeta, error) {

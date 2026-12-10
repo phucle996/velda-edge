@@ -22,9 +22,9 @@
 
 ---
 
-## 3. Mandatory Source Directives (`velda-plugin-sim`)
+## 3. Mandatory `velda_meta` Contract (`velda.toml` or Upload Selector)
 
-Every source file compiled through Studio or `velda-plugin-sim` MUST declare both directives in top-of-file comments (`//` or `;;`). There are **no silent defaults**, and `#velda.phase(...)` is explicitly forbidden (phase placement is strictly controlled by Route / Background config):
+Every `.wasm` artifact MUST declare both `header` and `body` contract modes (either pre-embedded in `velda_meta` by CI or declared via `velda.toml` / UI contract selector on upload). Phase placement is strictly controlled by Route / Background config:
 
 | Directive | Allowed Values | Effect on `PluginCapability` & Linear Memory |
 | :--- | :--- | :--- |
@@ -61,12 +61,12 @@ Use when inspecting or transforming bounded bodies:
 
 ## 6. Incident Triage Playbook
 
-1. **Symptom**: Sync fails with `Failed to load .cwasm artifact` or `Invalid .cwasm artifact header`.
-   - **Cause**: Missing artifact on disk or CPU architecture mismatch (`x86_64` vs `aarch64`).
-   - **Resolution**: Verify `velda-sync` has access to `/api/v1/sync/artifacts/:sha256` and `VELDA_STORAGE_DIR/artifacts` is writable. Delete corrupt `.cwasm` and trigger a sync reconcile to re-AOT compile for the local host arch.
-2. **Symptom**: Requests fail with `500` and logs show `OutOfFuel`.
-   - **Cause**: Guest loop exceeded `fuel_limit` on large input.
-   - **Resolution**: Test the payload in **Custom Wasm AOT Studio** simulator to inspect `fuel_used`, then tighten guest logic or raise `fuel_limit` (no Wasm recompilation required).
+1. **Symptom**: Sync fails with `Missing local custom_container artifact`.
+   - **Cause**: Missing `.wasm` artifact on disk or sync token lacks `releases:sync`.
+   - **Resolution**: Verify `velda-sync` can reach `/api/v1/sync/artifacts/:sha256` and `VELDA_STORAGE_DIR/artifacts` is writable.
+2. **Symptom**: Requests fail with `500` and logs show `OutOfFuel`, or `429` under heavy concurrency.
+   - **Cause**: Guest loop exceeded `max_fuel`, or heavy container exceeded `max_concurrency_per_core`.
+   - **Resolution**: Test the `.wasm` artifact in **Containers → Simulator** to inspect `fuel_used`, then adjust `max_fuel` / `slice_fuel` / `max_concurrency_per_core` (no recompilation required).
 3. **Symptom**: Save rejected with `Background phase requires effective task_weight in 1..=100`.
    - **Cause**: `run_in_background: true` with `task_weight: 0` (since `custom_container` has `w_code = 0`).
    - **Resolution**: Set `task_weight` in `1..=100` or disable `run_in_background`.

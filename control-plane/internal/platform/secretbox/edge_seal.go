@@ -63,29 +63,6 @@ func (e *EdgeSealer) SealSecret(name, plain string) (string, error) {
 	return EdgeEncPrefix + base64.RawURLEncoding.EncodeToString(ct), nil
 }
 
-func (e *EdgeSealer) OpenSecret(name, sealed string) (string, error) {
-	if !IsEdgeSealed(sealed) {
-		return sealed, nil
-	}
-	if !e.Enabled() {
-		return "", errors.New("VELDA_EDGE_SEAL_KEY is required to open edge-sealed secrets")
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(sealed, EdgeEncPrefix))
-	if err != nil {
-		return "", err
-	}
-	ns := e.aead.NonceSize()
-	if len(raw) < ns+e.aead.Overhead() {
-		return "", errors.New("corrupted edge-sealed secret")
-	}
-	aad := []byte(edgeAADPrefix + name)
-	plain, err := e.aead.Open(nil, raw[:ns], raw[ns:], aad)
-	if err != nil {
-		return "", err
-	}
-	return string(plain), nil
-}
-
 func (e *EdgeSealer) SealContainerEnvJSON(raw json.RawMessage) (json.RawMessage, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {

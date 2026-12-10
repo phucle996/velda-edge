@@ -5,31 +5,34 @@
 ## 1. Commands
 
 ```bash
+cargo test -p velda-container
 cargo test -p velda-plugin -- custom
-cargo test -p velda-plugin-sim
-cargo clippy -p velda-plugin -p velda-plugin-sim --all-targets -- -D warnings
+cargo clippy -p velda-container -p velda-plugin --all-targets -- -D warnings
+(cd control-plane && go test ./internal/container/... ./internal/platform/secretbox/...)
 ```
 
 ---
 
 ## 2. Verified Unit Test Cases
 
+### `velda-container`
+| Test | Verifies | Result |
+| :--- | :--- | :---: |
+| `seal::tests::seal_roundtrip_and_aad` | `edge:v1:` AES-256-GCM unseal + AAD binding to variable name. | **PASS** |
+| `seal::tests::baked_env_table_layout` | Contiguous read-only `BakedEnvTable` layout + wipe-on-drop. | **PASS** |
+| `runtime::tests::fuel_slice_native_and_vm` | Native x86-64 64B fiber stack-swap & Portable VM parity across cooperative yields and `OutOfFuel`. | **PASS** |
+| `runtime::tests::zero_hostcall_log_buf_and_trap_preserve` | Zero-hostcall log buffer flushed even after guest trap. | **PASS** |
+
 ### `velda-plugin` (`custom::tests`)
 | Test | Verifies | Result |
 | :--- | :--- | :---: |
-| `custom::tests::reject_forbidden_wasi_import` | Rejects Wasm module importing `wasi_snapshot_preview1::fd_open` via default-deny import allowlist. | **PASS** |
-| `custom::tests::reject_incomplete_custom_container_config` | Rejects `CustomContainerConfig` missing mandatory fields (zero silent fallback). | **PASS** |
-| `custom::tests::ref_mut_header_and_differential_overwrite` | Pre-warms slot on current core, executes `ref_mut` header set + `body.clone(65536)` across both `pre_route` and `post_response`. | **PASS** |
+| `custom::tests::reject_forbidden_wasi_import` | Rejects `.wasm` importing `wasi_snapshot_preview1::fd_open`. | **PASS** |
+| `custom::tests::reject_incomplete_custom_container_config` | Rejects `CustomContainerConfig` missing mandatory fields. | **PASS** |
+| `custom::tests::ref_mut_header_and_differential_overwrite` | Per-core prewarm, `ref_mut` header set + `body.clone(65536)` across `pre_route` and `post_response`. | **PASS** |
+| `custom::tests::heavy_sliced_pool_429_and_lru` | Heavy `fuel-slice` concurrency pool (`u64` bitmask), HTTP `429` backpressure, and LRU idle page reclaim. | **PASS** |
 
-### `velda-plugin-sim` (`directives::tests`)
+### `control-plane/internal/container`
 | Test | Verifies | Result |
 | :--- | :--- | :---: |
-| `directives::tests::parse_directives_strict` | Parses mandatory `#velda.header.*` / `#velda.body.*` directives in bytes, rejects missing directives and forbidden `#velda.phase(...)`. | **PASS** |
-| `directives::tests::source_guard_blocks_host_reads` | Blocks `include_bytes!`, `include_str!`, `env!`, `#include "/..."`, `#embed`, and `//go:embed`. | **PASS** |
-
----
-
-## 3. Verified Live E2E & Chrome QA Scenarios
-
-- Live `CP → PR Merge → velda-sync pull-on-miss AOT .cwasm → velda-edge`: WebDAV `PROPFIND+XML`, `413` oversize body guard, Differential Overwrite (`60 KiB → 1 KiB`), 1 plugin attached across all 3 traffic phases + WAT FIFO, `PURGE` `403`/`200`.
-- Chrome Console QA (`http://127.0.0.1:8080`): Custom Wasm AOT Studio compile/simulate/save + generic `Custom Phase Task Scheduling` panel (`task_weight = 0`, background phase `1..=100` validation) — 0 console errors, 0 failed 4xx/5xx responses.
+| `TestManifestAndContractEmbed` | `velda.toml` parsing and pure-Go `velda_meta` custom section embedding. | **PASS** |
+| `TestUploadGitHubReleaseAndSimulate` | Multipart CI push, GitHub Release HTTPS import + SHA-256 verification, and `edge:v1:` sealed `env` simulation via `velda-container`. | **PASS** |

@@ -1,26 +1,24 @@
 # `custom_container` (`custom/container`)
 
-In-process, polyglot **WebAssembly AOT** plugin compiled to native machine code (`.cwasm`) per edge architecture and executed inside pre-warmed per-core LIFO hot slots.
+In-process, isolated **Velda Container** plugin compiled from `.wasm` to native CPU machine code on `velda-edge` (`velda-container`) and executed inside per-core `ArenaRegion` slots with cooperative `fuel-slice` preemption.
 
 ```text
-  Control Plane Studio / CLI (velda-plugin-sim)
+  Git CI / Local Build  ──►  Control Plane (velda-cp, zero compiler / zero bwrap)
   ─────────────────────────────────────────────────────────────────────────────
-  Source (Rust / WAT / C / Go / Zig) ──► Mandatory #velda.* Directives Check
-        ──► Static Source Guard (blocks include_bytes!/env!/#embed)
-        ──► Clean env -i Compile ──► Embed 16B `velda_meta` (VLDM) ──► Zstd DB
+  POST /api/v1/containers/artifacts (Upload / CI Push) or /import-release (HTTPS)
+        ──► Embed 16B `velda_meta` (if needed) ──► velda-container validate ──► Zstd DB
 
   Data Plane Cold Sync (velda-sync)
   ─────────────────────────────────────────────────────────────────────────────
   Pull-on-Miss /api/v1/sync/artifacts/:sha256 ──► SHA-256 Verify
-        ──► Default-Deny Import Allowlist ──► Wasmtime Cranelift AOT
-        ──► Persist `<storage>/artifacts/<sha256>.<arch>.cwasm` (20B VLDC header)
+        ──► Persist `<storage>/artifacts/<sha256>.wasm`
 
   Data Plane Hot Path (velda-worker-{i}, 0 lock, 0 alloc per slot hit)
   ─────────────────────────────────────────────────────────────────────────────
-  RoutePluginPlan (u8 index) ──► thread_local! LIFO Hot Slot Pop
-        ──► Differential Overwrite (Header Table + Body)
-        ──► Direct Native AOT `velda_handle(ctx_ptr)` (fuel-metered)
-        ──► Apply MutLog / Action ──► Return Slot (or discard on trap)
+  RoutePluginPlan (u8 index) ──► Per-Core Slot (inline fast-path or u64 heavy pool)
+        ──► Differential Overwrite (Header Table + Body) + Read-Only Sealed `env`
+        ──► Native x86-64 / VM `velda_handle(ctx_ptr)` (fuel-metered / fuel-sliced)
+        ──► Apply MutLog / Action ──► Return Slot (or reset on trap)
 ```
 
 ---
@@ -30,7 +28,7 @@ In-process, polyglot **WebAssembly AOT** plugin compiled to native machine code 
 `custom_container` executes user-authored HTTP logic natively inside `velda-edge` worker cores without out-of-process RPC hops, GC pauses, or dynamic scripting interpreters:
 
 - **Polyglot compilation**: Any language targeting `wasm32-unknown-unknown` (Rust, WAT, C/C++, Zig, TinyGo) compiles down to a single deterministic `.wasm` artifact stored Zstd-compressed in Control Plane `plugin_artifacts` by SHA-256.
-- **Explicit data-access contract**: Every source file MUST declare `#velda.header.*` and `#velda.body.*` directives at the top of the file; `velda-plugin-sim` embeds them into a 16-byte `velda_meta` (`VLDM`) custom section.
+- **Explicit data-access contract**: Every `.wasm` artifact carries a 16-byte `velda_meta` (`VLDM`) custom section declaring `header` and `body` modes (embedded in CI or via `velda.toml` / contract selector on upload).
 - **Zero-syscall sandbox**: Default-deny import allowlist permits ONLY 3 host functions in the `"velda"` namespace (`header_get`, `header_set`, `header_del`). Logs and sealed `env` variables live directly in `ContainerArena` (zero hostcalls). All WASI `fd_*`, `sock_*`, threads, GC, and multi-memory features are rejected at compile/load time.
 - **Deterministic bounds**: Fuel metering (`fuel_limit`) bounds CPU instructions; `FixedMemoryLimiter` forbids runtime `memory.grow`; oversized headers (`431`) or bodies (`413`) fail fast before invoking Wasm.
 
@@ -49,8 +47,8 @@ In-process, polyglot **WebAssembly AOT** plugin compiled to native machine code 
 
 ## 3. Requirements & Prerequisites
 
-- A compiled `.wasm` artifact containing a valid `velda_meta` (`VLDM`) custom section uploaded to Control Plane `plugin_artifacts` (via **Containers Workspace** or `POST /api/v1/containers/compile`), producing a 64-character lowercase hex `artifact_sha256`.
-- `velda-sync` configured to pull missing artifacts from `GET /api/v1/sync/artifacts/:sha256` and write `<storage>/artifacts/<sha256>.<arch>.cwasm`.
+- A pre-compiled `.wasm` artifact containing a valid `velda_meta` (`VLDM`) custom section uploaded via `POST /api/v1/containers/artifacts` (UI upload or Git CI push) or pulled via `POST /api/v1/containers/import-release`, producing a 64-character lowercase hex `artifact_sha256`.
+- `velda-sync` configured to pull missing artifacts from `GET /api/v1/sync/artifacts/:sha256` and write `<storage>/artifacts/<sha256>.wasm`.
 - **100% Explicit Config**: Every field in `CustomContainerConfig` is mandatory (`#[serde(deny_unknown_fields)]`, zero `#[serde(default)]`).
 
 ---
@@ -82,4 +80,4 @@ In-process, polyglot **WebAssembly AOT** plugin compiled to native machine code 
 - [RUNBOOK.md](RUNBOOK.md) — Complete parameter reference, mandatory `#velda.*` directives, operational recipes, and incident triage.
 - [ARCHITECTURE.md](ARCHITECTURE.md) — Binary wire formats (`VLDM`, `VLDC`), linear memory arena layout, Flat 32-bit Header Table, differential overwrite, and sandbox proofs.
 - [BENCHMARK.md](BENCHMARK.md) — Pinned-core `oha` throughput & p99 latency measurements across baseline, `ref_mut`, 4× chained Wasm calls, and WebDAV `PROPFIND+XML`.
-- [TEST.md](TEST.md) — Verified `cargo test` commands and observed passing cases across `velda-plugin` and `velda-plugin-sim`.
+- [TEST.md](TEST.md) — Verified `cargo test` & `go test` commands across `velda-container`, `velda-plugin`, and `control-plane/internal/container`.

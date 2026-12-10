@@ -33,6 +33,6 @@ pub use runtime::{
     OP_RESPOND, OP_SET_STATUS, PHASE_POST_RESPONSE, PHASE_PRE_ROUTE, PHASE_PRE_UPSTREAM,
     RequestInput, SliceStep,
 };
-pub use seal::{BakedEnvTable, EDGE_ENC_PREFIX, seal_edge_secret, unseal_edge_secret, wipe_bytes};
+pub use seal::{BakedEnvTable, EDGE_ENC_PREFIX, unseal_edge_secret, wipe_bytes};
 pub use validator::{BranchTarget, Op, ValidatedFunc, ValidatedModule, decode_and_validate};
 pub use wasm::{DecodedWasm, HostFuncId, ValType, decode_wasm};
