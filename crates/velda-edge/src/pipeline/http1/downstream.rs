@@ -1241,7 +1241,7 @@ pub(crate) async fn run_http1_loop<IO>(
                     pipe: pipe_kind,
                     reason: completion_reason,
                     method: log_method,
-                    _reserved: 0,
+                    record_kind: 0,
                     ua_family,
                     ua_os,
                     url_len: log_url_len,

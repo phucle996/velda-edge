@@ -1,6 +1,7 @@
 use velda_core::Reason;
 use velda_core::lut::PipeKind;
 
+use super::container::ContainerMetricsSnapshot;
 use super::counter::{PIPELINE_COUNTERS_LEN, PipelineMetricsTotals, add_status_counts};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,6 +173,7 @@ pub struct MetricsSnapshot {
     pub pipelines: Vec<PipelineSnapshot>,
     pub global: GlobalSnapshot,
     pub pool: PoolSnapshot,
+    pub container: ContainerMetricsSnapshot,
 }
 
 impl MetricsSnapshot {
@@ -273,6 +275,7 @@ impl MetricsSnapshot {
             pipelines,
             global: GlobalSnapshot::default(),
             pool: PoolSnapshot::default(),
+            container: ContainerMetricsSnapshot::default(),
         }
     }
 
@@ -438,6 +441,7 @@ impl MetricsSnapshot {
                     .lifespan_gt_1h
                     .saturating_sub(prev.pool.lifespan_gt_1h),
             },
+            container: self.container.delta_since(&prev.container),
         }
     }
 }

@@ -3,9 +3,14 @@ use std::sync::atomic::Ordering;
 use velda_core::Reason;
 use velda_core::lut::PipeKind;
 use velda_core::memory::{ArenaRegion, FLAG_LOCAL, PAGE_SIZE, register_global_owner};
+pub use velda_core::worker::{
+    current_core_lane as current_worker_lane, set_current_core_lane as set_current_worker_lane,
+};
 
-use crate::worker_tls::{WORKER_TLS, init_auto_lane};
-
+use super::container::{
+    CONTAINER_ACTION_BUCKETS, CONTAINER_DUR_BUCKETS, CONTAINER_TRAP_BUCKETS, ContainerCompletion,
+    ContainerMetricsSlot, ContainerMetricsSnapshot,
+};
 use super::counter::{PIPELINE_COUNTERS_LEN, add_pipeline_counters};
 use super::global::GlobalMetrics;
 use super::pool::PoolMetrics;
@@ -19,34 +24,18 @@ use super::types::StreamCompletion;
 
 pub const MAX_METRIC_WORKERS: usize = 128;
 
-#[inline]
-pub fn set_current_worker_lane(lane: usize) {
-    WORKER_TLS.with(|tls| {
-        tls.lane.set(lane);
-        tls.lane_set.set(true);
-    });
-}
-
-#[inline(always)]
-pub fn current_worker_lane() -> usize {
-    WORKER_TLS.with(|tls| {
-        if tls.lane_set.get() {
-            tls.lane.get()
-        } else {
-            init_auto_lane(tls)
-        }
-    })
-}
-
 pub const TOTAL_PIPELINE_SLOTS: usize = PipeKind::COUNT;
 
 const _: () = assert!(!std::mem::needs_drop::<PipelineSlot>());
+const _: () = assert!(!std::mem::needs_drop::<ContainerMetricsSlot>());
 const _: () = assert!(PAGE_SIZE.is_multiple_of(std::mem::align_of::<PipelineSlot>()));
+const _: () = assert!(PAGE_SIZE.is_multiple_of(std::mem::align_of::<ContainerMetricsSlot>()));
 
 type CoreSlotRow = [PipelineSlot; TOTAL_PIPELINE_SLOTS];
 
 pub struct MetricsStore {
     slots: ArenaRegion<CoreSlotRow>,
+    container_slots: ArenaRegion<ContainerMetricsSlot>,
     global: GlobalMetrics,
     pool: PoolMetrics,
 }
@@ -69,9 +58,13 @@ impl MetricsStore {
         let cores = active_cores.clamp(1, MAX_METRIC_WORKERS);
         let owner = register_global_owner("metrics_store");
         let slots = ArenaRegion::<CoreSlotRow>::zeroed(owner, cores, FLAG_LOCAL);
+        let container_owner = register_global_owner("container_metrics");
+        let container_slots =
+            ArenaRegion::<ContainerMetricsSlot>::zeroed(container_owner, cores, FLAG_LOCAL);
 
         Self {
             slots,
+            container_slots,
             global: GlobalMetrics::new(),
             pool: PoolMetrics::new(),
         }
@@ -97,11 +90,22 @@ impl MetricsStore {
         PipeKind::from_u8(index as u8)
     }
 
+    #[cold]
+    #[inline(never)]
+    fn wrap_core_idx(core_id: usize, len: usize) -> usize {
+        core_id % len
+    }
+
     #[inline(always)]
     pub fn slot_on_core(&self, core_id: usize, pipe: PipeKind) -> &PipelineSlot {
-        let core_idx = core_id % self.slots.len();
+        let len = self.slots.len();
+        let core_idx = if core_id < len {
+            core_id
+        } else {
+            Self::wrap_core_idx(core_id, len)
+        };
         let idx = pipe as usize;
-        // SAFETY: `self.cores >= 1` so `core_idx < self.cores`, and `idx < PipeKind::COUNT == TOTAL_PIPELINE_SLOTS`.
+        // SAFETY: `self.slots.len() >= 1` so `core_idx < self.slots.len()`, and `idx < PipeKind::COUNT == TOTAL_PIPELINE_SLOTS`.
         unsafe { self.core_slots().get_unchecked(core_idx).get_unchecked(idx) }
     }
 
@@ -118,6 +122,33 @@ impl MetricsStore {
     #[inline(always)]
     pub fn pool(&self) -> &PoolMetrics {
         &self.pool
+    }
+
+    #[inline(always)]
+    pub fn container_slot_on_core(&self, core_id: usize) -> &ContainerMetricsSlot {
+        let len = self.container_slots.len();
+        let core_idx = if core_id < len {
+            core_id
+        } else {
+            Self::wrap_core_idx(core_id, len)
+        };
+        // SAFETY: `container_slots.len() >= 1`, so `core_idx < container_slots.len()`.
+        unsafe { self.container_slots.as_slice().get_unchecked(core_idx) }
+    }
+
+    #[inline(always)]
+    pub fn record_container_completion(&self, completion: &ContainerCompletion) {
+        self.container_slot_on_core(current_worker_lane())
+            .record(completion);
+    }
+
+    #[inline(always)]
+    pub fn record_container_completion_on_core(
+        &self,
+        core_id: usize,
+        completion: &ContainerCompletion,
+    ) {
+        self.container_slot_on_core(core_id).record(completion);
     }
 
     #[inline(always)]
@@ -248,11 +279,75 @@ impl MetricsStore {
             config_reload_errors: self.global.config_reload_errors.load(Ordering::Relaxed),
         };
 
+        let mut c_invocations = 0u64;
+        let mut c_actions = [0u64; CONTAINER_ACTION_BUCKETS];
+        let mut c_traps = [0u64; CONTAINER_TRAP_BUCKETS];
+        let mut c_fuel = 0u64;
+        let mut c_host_calls = 0u64;
+        let mut c_dirty_pages = 0u64;
+        let mut c_log_bytes = 0u64;
+        let mut c_log_truncated = 0u64;
+        let mut c_dur = [0u64; CONTAINER_DUR_BUCKETS];
+
+        for c_slot in self.container_slots.as_slice() {
+            let inv = c_slot.invocations.load(Ordering::Relaxed);
+            if inv == 0 {
+                continue;
+            }
+            c_invocations = c_invocations.saturating_add(inv);
+            for (i, dst) in c_actions.iter_mut().enumerate() {
+                *dst = dst.saturating_add(c_slot.actions[i].load(Ordering::Relaxed));
+            }
+            for (i, dst) in c_traps.iter_mut().enumerate() {
+                *dst = dst.saturating_add(c_slot.traps[i].load(Ordering::Relaxed));
+            }
+            c_fuel = c_fuel.saturating_add(c_slot.fuel_used_total.load(Ordering::Relaxed));
+            c_host_calls =
+                c_host_calls.saturating_add(c_slot.host_calls_total.load(Ordering::Relaxed));
+            c_dirty_pages =
+                c_dirty_pages.saturating_add(c_slot.dirty_pages_total.load(Ordering::Relaxed));
+            c_log_bytes =
+                c_log_bytes.saturating_add(c_slot.log_bytes_total.load(Ordering::Relaxed));
+            c_log_truncated =
+                c_log_truncated.saturating_add(c_slot.log_truncated_total.load(Ordering::Relaxed));
+            for (i, dst) in c_dur.iter_mut().enumerate() {
+                *dst = dst.saturating_add(c_slot.dur_buckets[i].load(Ordering::Relaxed));
+            }
+        }
+
+        let cd0 = c_dur[0];
+        let cd1 = cd0.saturating_add(c_dur[1]);
+        let cd2 = cd1.saturating_add(c_dur[2]);
+        let cd3 = cd2.saturating_add(c_dur[3]);
+        let cd4 = cd3.saturating_add(c_dur[4]);
+        let cd5 = cd4.saturating_add(c_dur[5]);
+        let cd6 = cd5.saturating_add(c_dur[6]);
+
+        let container = ContainerMetricsSnapshot {
+            invocations: c_invocations,
+            actions: c_actions,
+            traps: c_traps,
+            fuel_used_total: c_fuel,
+            host_calls_total: c_host_calls,
+            dirty_pages_total: c_dirty_pages,
+            log_bytes_total: c_log_bytes,
+            log_truncated_total: c_log_truncated,
+            duration_le_1us: cd0,
+            duration_le_5us: cd1,
+            duration_le_20us: cd2,
+            duration_le_100us: cd3,
+            duration_le_500us: cd4,
+            duration_le_2ms: cd5,
+            duration_le_10ms: cd6,
+            duration_gt_10ms: c_dur[7],
+        };
+
         MetricsSnapshot {
             captured_at_nanos: velda_core::clock::now_unix_nanos(),
             pipelines,
             global,
             pool: self.pool.snapshot(),
+            container,
         }
     }
 }

@@ -1,5 +1,8 @@
 use velda_core::lut::{HttpMethod, PipeKind, Reason, UaFamily, UaOs, WireProtocol};
 
+pub const RECORD_KIND_REQUEST: u8 = 0;
+pub const RECORD_KIND_CONTAINER_SPAN: u8 = 1;
+
 #[repr(C, align(64))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TelemetryRecord {
@@ -17,7 +20,7 @@ pub struct TelemetryRecord {
     pub method: HttpMethod,
     pub pipe: PipeKind,
     pub reason: Reason,
-    pub _reserved: u8,
+    pub record_kind: u8,
     pub ua_major_version: u16,
     pub rpc_msgs_or_flags: u16,
     pub ua_family: UaFamily,
@@ -41,7 +44,7 @@ const _: () = assert!(std::mem::offset_of!(TelemetryRecord, upstream_id) == 58);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, method) == 60);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, pipe) == 61);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, reason) == 62);
-const _: () = assert!(std::mem::offset_of!(TelemetryRecord, _reserved) == 63);
+const _: () = assert!(std::mem::offset_of!(TelemetryRecord, record_kind) == 63);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, ua_major_version) == 64);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, rpc_msgs_or_flags) == 66);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, ua_family) == 68);
@@ -118,7 +121,7 @@ impl TelemetryRecord {
             method: HttpMethod::Unknown,
             pipe: PipeKind::BufferedH1H1,
             reason: Reason::Ok,
-            _reserved: 0,
+            record_kind: RECORD_KIND_REQUEST,
             ua_major_version: 0,
             rpc_msgs_or_flags: 0,
             ua_family: UaFamily::None,
@@ -136,6 +139,118 @@ impl TelemetryRecord {
     #[inline(always)]
     pub const fn span_id_bytes(&self) -> [u8; 8] {
         self.request_id.to_be_bytes()
+    }
+
+    #[inline(always)]
+    pub const fn is_container_span(&self) -> bool {
+        self.record_kind == RECORD_KIND_CONTAINER_SPAN
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    pub fn container_span(
+        request_id: u64,
+        ingress_time_nanos: u64,
+        route_id: u16,
+        start_ns: u64,
+        duration_ns: u64,
+        fuel_used: u64,
+        host_calls: u32,
+        dirty_pages: u32,
+        plugin_uid: u32,
+        phase: u16,
+        action_code: u16,
+        trap_code: u16,
+        plugin_name: &str,
+    ) -> Self {
+        let (url_len, url_bytes) = Self::from_url_bytes(plugin_name.as_bytes());
+        Self {
+            request_id,
+            duration_ns,
+            peer_ip: ((start_ns as u128) << 64) | (fuel_used as u128),
+            ingress_time_nanos,
+            bytes_rx: host_calls,
+            bytes_tx: dirty_pages,
+            upstream_ip: plugin_uid,
+            upstream_port: phase,
+            status_code: action_code,
+            route_id,
+            upstream_id: trap_code,
+            method: HttpMethod::Unknown,
+            pipe: PipeKind::BufferedH1H1,
+            reason: if trap_code != 0 {
+                Reason::InternalError
+            } else {
+                Reason::Ok
+            },
+            record_kind: RECORD_KIND_CONTAINER_SPAN,
+            ua_major_version: 0,
+            rpc_msgs_or_flags: 0,
+            ua_family: UaFamily::None,
+            ua_os: UaOs::Unknown,
+            url_len,
+            url_bytes,
+        }
+    }
+
+    #[inline(always)]
+    pub const fn container_start_ns(&self) -> u64 {
+        (self.peer_ip >> 64) as u64
+    }
+
+    #[inline(always)]
+    pub const fn container_fuel_used(&self) -> u64 {
+        self.peer_ip as u64
+    }
+
+    #[inline(always)]
+    pub const fn container_host_calls(&self) -> u32 {
+        self.bytes_rx
+    }
+
+    #[inline(always)]
+    pub const fn container_dirty_pages(&self) -> u32 {
+        self.bytes_tx
+    }
+
+    #[inline(always)]
+    pub const fn container_plugin_uid(&self) -> u32 {
+        self.upstream_ip
+    }
+
+    #[inline(always)]
+    pub const fn container_phase(&self) -> u16 {
+        self.upstream_port
+    }
+
+    #[inline(always)]
+    pub const fn container_action_code(&self) -> u16 {
+        self.status_code
+    }
+
+    #[inline(always)]
+    pub const fn container_trap_code(&self) -> u16 {
+        self.upstream_id
+    }
+
+    #[inline(always)]
+    pub const fn parent_span_id_bytes(&self) -> [u8; 8] {
+        self.request_id.to_be_bytes()
+    }
+
+    #[inline(always)]
+    pub const fn container_span_id_bytes(&self) -> [u8; 8] {
+        let mut x = self.request_id
+            ^ self.container_start_ns().rotate_left(17)
+            ^ ((self.upstream_ip as u64) << 32)
+            ^ ((self.upstream_port as u64) << 48);
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^= x >> 31;
+        if x == 0 || x == self.request_id {
+            x = x.wrapping_add(1);
+        }
+        x.to_be_bytes()
     }
 
     #[inline(always)]

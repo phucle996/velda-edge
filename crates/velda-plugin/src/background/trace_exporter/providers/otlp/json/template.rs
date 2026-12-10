@@ -53,6 +53,10 @@ impl OtlpTraceJsonEnvelope {
         buf: &mut String,
         itoa_buf: &mut itoa::Buffer,
     ) {
+        if record.is_container_span() {
+            Self::format_container_span_json(record, buf, itoa_buf);
+            return;
+        }
         const HEX_CHARS: &[u8; 16] = b"0123456789abcdef";
 
         let trace_id = record.trace_id_bytes();
@@ -138,6 +142,91 @@ impl OtlpTraceJsonEnvelope {
             buf.push_str("\"}}");
         }
 
+        buf.push_str("]}");
+    }
+
+    fn format_container_span_json(
+        record: &TelemetryRecord,
+        buf: &mut String,
+        itoa_buf: &mut itoa::Buffer,
+    ) {
+        const HEX_CHARS: &[u8; 16] = b"0123456789abcdef";
+        let encode_hex8 = |src: [u8; 8]| -> [u8; 16] {
+            let mut dst = [0u8; 16];
+            for (i, &b) in src.iter().enumerate() {
+                dst[i * 2] = HEX_CHARS[(b >> 4) as usize];
+                dst[i * 2 + 1] = HEX_CHARS[(b & 0x0f) as usize];
+            }
+            dst
+        };
+
+        let trace_id = record.trace_id_bytes();
+        let mut trace_hex = [0u8; 32];
+        for (i, &b) in trace_id.iter().enumerate() {
+            trace_hex[i * 2] = HEX_CHARS[(b >> 4) as usize];
+            trace_hex[i * 2 + 1] = HEX_CHARS[(b & 0x0f) as usize];
+        }
+        let span_hex = encode_hex8(record.container_span_id_bytes());
+        let parent_hex = encode_hex8(record.parent_span_id_bytes());
+
+        // SAFETY: HEX_CHARS contains only ASCII hex digits.
+        let (trace_str, span_str, parent_str) = unsafe {
+            (
+                std::str::from_utf8_unchecked(&trace_hex),
+                std::str::from_utf8_unchecked(&span_hex),
+                std::str::from_utf8_unchecked(&parent_hex),
+            )
+        };
+
+        let plugin_name = record.url();
+        let start_ns = record.container_start_ns();
+        let end_ns = start_ns.saturating_add(record.duration_ns);
+        let phase_str = match record.container_phase() {
+            0 => "pre_route",
+            1 => "pre_upstream",
+            _ => "post_response",
+        };
+        let action_str = match record.container_action_code() {
+            0 => "continue",
+            1 => "respond",
+            _ => "reject",
+        };
+        let trap_code = record.container_trap_code();
+
+        buf.push_str("{\"traceId\":\"");
+        buf.push_str(trace_str);
+        buf.push_str("\",\"spanId\":\"");
+        buf.push_str(span_str);
+        buf.push_str("\",\"parentSpanId\":\"");
+        buf.push_str(parent_str);
+        buf.push_str("\",\"name\":\"container ");
+        buf.push_str(plugin_name);
+        buf.push_str("\",\"kind\":1,\"startTimeUnixNano\":");
+        buf.push_str(itoa_buf.format(start_ns));
+        buf.push_str(",\"endTimeUnixNano\":");
+        buf.push_str(itoa_buf.format(end_ns));
+        buf.push_str(",\"status\":{\"code\":");
+        buf.push_str(if trap_code != 0 { "2" } else { "1" });
+        buf.push_str(
+            "},\"attributes\":[{\"key\":\"velda.container.plugin\",\"value\":{\"stringValue\":\"",
+        );
+        buf.push_str(plugin_name);
+        buf.push_str("\"}},{\"key\":\"velda.container.phase\",\"value\":{\"stringValue\":\"");
+        buf.push_str(phase_str);
+        buf.push_str("\"}},{\"key\":\"velda.container.action\",\"value\":{\"stringValue\":\"");
+        buf.push_str(action_str);
+        buf.push_str("\"}},{\"key\":\"velda.container.fuel_used\",\"value\":{\"intValue\":");
+        buf.push_str(itoa_buf.format(record.container_fuel_used()));
+        buf.push_str("}},{\"key\":\"velda.container.host_calls\",\"value\":{\"intValue\":");
+        buf.push_str(itoa_buf.format(record.container_host_calls()));
+        buf.push_str("}},{\"key\":\"velda.container.dirty_pages\",\"value\":{\"intValue\":");
+        buf.push_str(itoa_buf.format(record.container_dirty_pages()));
+        buf.push_str("}}");
+        if trap_code != 0 {
+            buf.push_str(",{\"key\":\"velda.container.trap_code\",\"value\":{\"intValue\":");
+            buf.push_str(itoa_buf.format(trap_code));
+            buf.push_str("}}");
+        }
         buf.push_str("]}");
     }
 }

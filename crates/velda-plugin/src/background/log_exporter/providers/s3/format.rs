@@ -68,6 +68,9 @@ pub(super) fn format_ndjson(batches: &[TelemetryBatch], out: &mut Vec<u8>) -> us
     for batch in batches {
         let recs = batch.as_ref();
         for (idx, rec) in recs.iter().enumerate() {
+            if rec.is_container_span() {
+                continue;
+            }
             #[cfg(target_arch = "x86_64")]
             if idx + 4 < recs.len() {
                 // SAFETY: idx + 4 < recs.len() guarantees the element exists; _mm_prefetch is hint-only.

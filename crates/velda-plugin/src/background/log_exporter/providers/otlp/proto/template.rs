@@ -314,9 +314,13 @@ impl OtlpProtoWireEnvelope {
 
         records_buf.reserve(total_recs * 480);
 
+        let mut encoded = 0usize;
         for batch in batches {
             let recs = batch.as_ref();
             for (idx, rec) in recs.iter().enumerate() {
+                if rec.is_container_span() {
+                    continue;
+                }
                 #[cfg(target_arch = "x86_64")]
                 if idx + 4 < recs.len() {
                     // SAFETY: idx + 4 < recs.len() guarantees the element exists; _mm_prefetch is hint-only.
@@ -331,7 +335,11 @@ impl OtlpProtoWireEnvelope {
                     }
                 }
                 self.encode_log_record_wire(rec, records_buf);
+                encoded += 1;
             }
+        }
+        if encoded == 0 {
+            return 0;
         }
 
         let scope_payload_len = self.scope_wire.len() + records_buf.len();
@@ -348,7 +356,7 @@ impl OtlpProtoWireEnvelope {
         out.extend_from_slice(&self.scope_wire);
         out.extend_from_slice(records_buf);
 
-        total_recs
+        encoded
     }
 }
 

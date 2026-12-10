@@ -176,6 +176,10 @@ impl OtlpTraceProtoEnvelope {
 
     #[inline]
     fn encode_single_span_wire(record: &TelemetryRecord, buf: &mut Vec<u8>) {
+        if record.is_container_span() {
+            Self::encode_container_span_wire(record, buf);
+            return;
+        }
         buf.push(0x0A);
         buf.push(16);
         buf.extend_from_slice(&record.trace_id_bytes());
@@ -228,6 +232,79 @@ impl OtlpTraceProtoEnvelope {
         }
 
         let status_code = if record.is_error_status() { 2 } else { 1 };
+        let status_len = 1 + varint_len(status_code);
+        buf.push(0x7A);
+        write_varint(buf, status_len as u64);
+        buf.push(0x18);
+        write_varint(buf, status_code);
+    }
+
+    #[inline]
+    fn encode_container_span_wire(record: &TelemetryRecord, buf: &mut Vec<u8>) {
+        buf.push(0x0A);
+        buf.push(16);
+        buf.extend_from_slice(&record.trace_id_bytes());
+
+        buf.push(0x12);
+        buf.push(8);
+        buf.extend_from_slice(&record.container_span_id_bytes());
+
+        buf.push(0x22);
+        buf.push(8);
+        buf.extend_from_slice(&record.parent_span_id_bytes());
+
+        let plugin_name = record.url().as_bytes();
+        let prefix = b"container ";
+        buf.push(0x2A);
+        write_varint(buf, (prefix.len() + plugin_name.len()) as u64);
+        buf.extend_from_slice(prefix);
+        buf.extend_from_slice(plugin_name);
+
+        buf.push(0x30);
+        write_varint(buf, 1);
+
+        let start_ns = record.container_start_ns();
+        let end_ns = start_ns.saturating_add(record.duration_ns);
+        buf.push(0x39);
+        buf.extend_from_slice(&start_ns.to_le_bytes());
+        buf.push(0x41);
+        buf.extend_from_slice(&end_ns.to_le_bytes());
+
+        let phase_bytes: &[u8] = match record.container_phase() {
+            0 => b"pre_route",
+            1 => b"pre_upstream",
+            _ => b"post_response",
+        };
+        let action_bytes: &[u8] = match record.container_action_code() {
+            0 => b"continue",
+            1 => b"respond",
+            _ => b"reject",
+        };
+        write_str_attribute(buf, b"velda.container.plugin", plugin_name);
+        write_str_attribute(buf, b"velda.container.phase", phase_bytes);
+        write_str_attribute(buf, b"velda.container.action", action_bytes);
+        write_int_attribute(
+            buf,
+            b"velda.container.fuel_used",
+            record.container_fuel_used() as i64,
+        );
+        write_int_attribute(
+            buf,
+            b"velda.container.host_calls",
+            record.container_host_calls() as i64,
+        );
+        write_int_attribute(
+            buf,
+            b"velda.container.dirty_pages",
+            record.container_dirty_pages() as i64,
+        );
+
+        let trap_code = record.container_trap_code();
+        if trap_code != 0 {
+            write_int_attribute(buf, b"velda.container.trap_code", trap_code as i64);
+        }
+
+        let status_code = if trap_code != 0 { 2 } else { 1 };
         let status_len = 1 + varint_len(status_code);
         buf.push(0x7A);
         write_varint(buf, status_len as u64);
@@ -299,5 +376,33 @@ mod tests {
         assert!(keys.contains(&"velda.route_id"));
         assert!(keys.contains(&"net.peer.name"));
         assert!(keys.contains(&"net.peer.ip"));
+
+        let child = TelemetryRecord::container_span(
+            rec.request_id,
+            rec.ingress_time_nanos,
+            rec.route_id,
+            rec.ingress_time_nanos + 5_000,
+            12_000,
+            420,
+            2,
+            1,
+            7,
+            1,
+            0,
+            0,
+            "waf-edge",
+        );
+        let child_batch = TelemetryBatch::from_arc(Arc::from([rec, child]));
+        let total2 = envelope.format_spans_wire(&[child_batch], &mut out_buf);
+        assert_eq!(total2, 2);
+        let dec2 = <opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest as prost_otlp::Message>::decode(&out_buf[..])
+            .expect("Decode parent+child spans");
+        let spans2 = &dec2.resource_spans[0].scope_spans[0].spans;
+        assert_eq!(spans2.len(), 2);
+        assert_eq!(spans2[1].trace_id, spans2[0].trace_id);
+        assert_eq!(spans2[1].parent_span_id, spans2[0].span_id);
+        assert_ne!(spans2[1].span_id, spans2[0].span_id);
+        assert_eq!(spans2[1].name, "container waf-edge");
+        assert_eq!(spans2[1].kind, 1);
     }
 }

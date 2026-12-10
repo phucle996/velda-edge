@@ -113,6 +113,8 @@ pub(super) fn spawn_shadow_worker(
                                 velda_observability::DEFAULT_BATCH_CAPACITY,
                                 32,
                             );
+                            velda_observability::global_container_log_store()
+                                .flush_lane_budget(worker_id, 16);
                         }
 
                         _ = prewarm_interval.tick() => {
@@ -167,6 +169,8 @@ pub(super) fn spawn_shadow_worker(
                     velda_observability::DEFAULT_BATCH_CAPACITY,
                     16,
                 );
+                velda_observability::global_container_log_store()
+                    .flush_lane_budget(worker_id, 16);
 
                 if let Some(t) = disc_task {
                     let _ = tokio::time::timeout(std::time::Duration::from_millis(200), t).await;

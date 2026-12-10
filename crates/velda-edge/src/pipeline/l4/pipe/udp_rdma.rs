@@ -138,7 +138,7 @@ pub(crate) async fn serve(
                     pipe: velda_core::PipeKind::UdpRdma,
                     reason: completion,
                     method: velda_core::HttpMethod::Unknown,
-                    _reserved: 0,
+                    record_kind: 0,
                     ua_family: velda_core::UaFamily::None,
                     ua_os: velda_core::UaOs::Unknown,
                     url_len: 0,
