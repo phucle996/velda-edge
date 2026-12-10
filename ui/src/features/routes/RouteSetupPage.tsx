@@ -6,6 +6,7 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  Box,
   Code2,
   Copy,
   ExternalLink,
@@ -18,7 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
-import type { Listener, ListResponse, Plugin, Route, Upstream } from '../../api/types';
+import type { Container, Listener, ListResponse, Plugin, Route, Upstream } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import {
   Badge,
@@ -111,6 +112,7 @@ export function RouteSetupPage() {
   const [allRoutes, setAllRoutes] = useState<Route[]>([]);
   const [listeners, setListeners] = useState<Listener[]>([]);
   const [upstreams, setUpstreams] = useState<Upstream[]>([]);
+  const [containers, setContainers] = useState<Container[]>([]);
   const [plugins, setPlugins] = useState<Plugin[]>([]);
   const [form, setForm] = useState<RouteFormState>(() => createDefaultRouteForm([], []));
 
@@ -119,10 +121,14 @@ export function RouteSetupPage() {
     const init = async () => {
       setLoading(true);
       try {
-        const [rRes, lRes, uRes, pRes] = await Promise.all([
+        const [rRes, lRes, uRes, cRes, pRes] = await Promise.all([
           apiRequest<ListResponse<Route>>('/api/v1/routes?limit=500'),
           apiRequest<ListResponse<Listener>>('/api/v1/listeners?limit=500'),
           apiRequest<ListResponse<Upstream>>('/api/v1/upstreams?limit=500'),
+          apiRequest<ListResponse<Container>>('/api/v1/containers?limit=500').catch(() => ({
+            items: [] as Container[],
+            total: 0,
+          })),
           apiRequest<ListResponse<Plugin>>('/api/v1/plugins?limit=500'),
         ]);
         if (!active) return;
@@ -130,11 +136,13 @@ export function RouteSetupPage() {
         const rList = rRes.items ?? [];
         const lList = lRes.items ?? [];
         const uList = uRes.items ?? [];
+        const cList = cRes.items ?? [];
         const pList = pRes.items ?? [];
 
         setAllRoutes(rList);
         setListeners(lList);
         setUpstreams(uList);
+        setContainers(cList);
         setPlugins(pList);
 
         if (editId) {
@@ -200,6 +208,10 @@ export function RouteSetupPage() {
     () => upstreams.find((u) => u.id === form.upstreamId),
     [upstreams, form.upstreamId],
   );
+  const selectedContainer = useMemo(
+    () => containers.find((c) => c.id === form.containerId),
+    [containers, form.containerId],
+  );
   const upstreamOptions = useMemo(() => {
     if (selectedUpstream && !isUpstreamCompatible(selectedUpstream, proto)) {
       return [selectedUpstream, ...compatibleUpstreams];
@@ -247,6 +259,7 @@ export function RouteSetupPage() {
       listenerId: nextListenerId,
       upstreamId: nextUpstreamId,
       fallbackProtocol: nextProto,
+      ...(nextProto !== 'http' ? { targetType: 'upstream', containerId: '' } : {}),
     };
 
     if (nextProto === 'grpc') {
@@ -495,27 +508,89 @@ export function RouteSetupPage() {
                       })}
                     </Select>
                   </Field>
-                  <Field label="Upstream" hint={`${protocolLabel(proto)} compatible`} required>
-                    <Select
-                      value={form.upstreamId}
-                      disabled={!canWrite}
-                      onChange={(e) => updateForm({ upstreamId: e.target.value })}
-                    >
-                      <option value="">
-                        {upstreamOptions.length === 0
-                          ? `No ${protocolLabel(proto)} upstreams`
-                          : 'Select upstream…'}
-                      </option>
-                      {upstreamOptions.map((u) => {
-                        const ok = isUpstreamCompatible(u, proto);
-                        return (
-                          <option key={u.id} value={u.id}>
-                            {u.id} ({u.transport_protocol}/{u.application_protocol})
-                            {!ok ? ' — incompatible' : ''}
+                  <Field
+                    label={proto === 'http' ? 'Target' : 'Upstream'}
+                    hint={
+                      proto === 'http'
+                        ? form.targetType === 'container'
+                          ? 'Serverless .wasm target'
+                          : 'HTTP upstream'
+                        : `${protocolLabel(proto)} compatible`
+                    }
+                    required
+                  >
+                    <div className="space-y-1.5">
+                      {proto === 'http' && (
+                        <div className="inline-flex w-full rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] p-0.5 text-[11px]">
+                          <button
+                            type="button"
+                            disabled={!canWrite}
+                            onClick={() => updateForm({ targetType: 'upstream' })}
+                            className={`flex-1 inline-flex items-center justify-center gap-1 py-1 rounded font-medium transition-colors ${
+                              form.targetType === 'upstream'
+                                ? 'bg-white dark:bg-[#22252B] text-[#24292E] dark:text-[#F0F2F5] shadow-xs'
+                                : 'text-slate-500 dark:text-[#8E95A5]'
+                            }`}
+                          >
+                            <Server className="w-3 h-3" /> Upstream
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!canWrite}
+                            onClick={() =>
+                              updateForm({
+                                targetType: 'container',
+                                containerId: form.containerId || containers[0]?.id || '',
+                              })
+                            }
+                            className={`flex-1 inline-flex items-center justify-center gap-1 py-1 rounded font-medium transition-colors ${
+                              form.targetType === 'container'
+                                ? 'bg-white dark:bg-[#22252B] text-[#24292E] dark:text-[#F0F2F5] shadow-xs'
+                                : 'text-slate-500 dark:text-[#8E95A5]'
+                            }`}
+                          >
+                            <Box className="w-3 h-3" /> Container
+                          </button>
+                        </div>
+                      )}
+                      {proto === 'http' && form.targetType === 'container' ? (
+                        <Select
+                          value={form.containerId}
+                          disabled={!canWrite}
+                          onChange={(e) => updateForm({ containerId: e.target.value })}
+                        >
+                          <option value="">
+                            {containers.length === 0 ? 'No containers configured' : 'Select container…'}
                           </option>
-                        );
-                      })}
-                    </Select>
+                          {containers.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.id} ({c.artifact_sha256.slice(0, 10)}…)
+                            </option>
+                          ))}
+                        </Select>
+                      ) : (
+                        <Select
+                          value={form.upstreamId}
+                          disabled={!canWrite}
+                          onChange={(e) => updateForm({ upstreamId: e.target.value })}
+                        >
+                          <option value="">
+                            {upstreamOptions.length === 0
+                              ? `No ${protocolLabel(proto)} upstreams`
+                              : 'Select upstream…'}
+                          </option>
+                          {upstreamOptions.map((u) => {
+                            const ok = isUpstreamCompatible(u, proto);
+                            return (
+                              <option key={u.id} value={u.id}>
+                                {u.id} ({u.transport_protocol}/{u.application_protocol})
+                                {!ok ? ' — incompatible' : ''}
+                              </option>
+                            );
+                          })}
+                        </Select>
+                      )}
+                    </div>
                   </Field>
                 </div>
               </Panel>
@@ -927,21 +1002,43 @@ export function RouteSetupPage() {
               <div className="rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#141619] px-3 py-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[10px] uppercase tracking-wider text-slate-400 dark:text-[#7D8596]">
-                    Backend Upstream
+                    {proto === 'http' && form.targetType === 'container'
+                      ? 'Serverless Container'
+                      : 'Backend Upstream'}
                   </span>
-                  {selectedUpstream?.tls && <Badge tone="green">TLS</Badge>}
+                  {proto === 'http' && form.targetType === 'container' ? (
+                    <Badge tone="purple">Wasm</Badge>
+                  ) : (
+                    selectedUpstream?.tls && <Badge tone="green">TLS</Badge>
+                  )}
                 </div>
-                <div className="flex items-center gap-1.5 mt-1 mono font-medium text-[#24292E] dark:text-[#F0F2F5]">
-                  <Server className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                  <span className="truncate">{selectedUpstream?.id ?? 'Unbound'}</span>
-                </div>
-                {selectedUpstream && (
-                  <div className="text-[11px] mono text-slate-500 dark:text-[#8E95A5] mt-0.5">
-                    {selectedUpstream.application_protocol} ·{' '}
-                    {selectedUpstream.mode === 'endpoints'
-                      ? `${selectedUpstream.endpoints?.length ?? 0} endpoint(s)`
-                      : String((selectedUpstream.target as { host?: string })?.host ?? 'dns')}
-                  </div>
+                {proto === 'http' && form.targetType === 'container' ? (
+                  <>
+                    <div className="flex items-center gap-1.5 mt-1 mono font-medium text-[#24292E] dark:text-[#F0F2F5]">
+                      <Box className="w-3.5 h-3.5 text-purple-500 shrink-0" />
+                      <span className="truncate">{selectedContainer?.id ?? 'Unbound'}</span>
+                    </div>
+                    {selectedContainer && (
+                      <div className="text-[11px] mono text-slate-500 dark:text-[#8E95A5] mt-0.5">
+                        sha:{selectedContainer.artifact_sha256.slice(0, 12)}…
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <div className="flex items-center gap-1.5 mt-1 mono font-medium text-[#24292E] dark:text-[#F0F2F5]">
+                      <Server className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      <span className="truncate">{selectedUpstream?.id ?? 'Unbound'}</span>
+                    </div>
+                    {selectedUpstream && (
+                      <div className="text-[11px] mono text-slate-500 dark:text-[#8E95A5] mt-0.5">
+                        {selectedUpstream.application_protocol} ·{' '}
+                        {selectedUpstream.mode === 'endpoints'
+                          ? `${selectedUpstream.endpoints?.length ?? 0} endpoint(s)`
+                          : String((selectedUpstream.target as { host?: string })?.host ?? 'dns')}
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             </div>

@@ -13,45 +13,33 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
 import { Badge, Button, Field, Input, Panel, Select } from '../../components/ui';
-import {
-  BODY_CONTRACTS,
-  HEADER_CONTRACTS,
-  formatBytes,
-  type UploadArtifactResult,
-} from './types';
+import { formatBytes, type UploadArtifactResult } from './types';
 
 interface DeployTabProps {
   canWrite: boolean;
   onArtifactStored: (sha: string) => void;
   onSimulateArtifact: (sha: string) => void;
-  onBindPlugin: (sha: string) => void;
+  onCreateContainer: (sha: string) => void;
 }
 
 export function DeployTab({
   canWrite,
   onArtifactStored,
   onSimulateArtifact,
-  onBindPlugin,
+  onCreateContainer,
 }: DeployTabProps) {
-  // Upload .wasm state
   const [wasmFile, setWasmFile] = useState<File | null>(null);
   const [wasmBase64, setWasmBase64] = useState('');
-  const [headerContract, setHeaderContract] = useState('');
-  const [bodyContract, setBodyContract] = useState('');
   const [language, setLanguage] = useState('wasm');
   const [uploading, setUploading] = useState(false);
 
-  // Import from GitHub Release state
   const [ghRepo, setGhRepo] = useState('');
   const [ghTag, setGhTag] = useState('latest');
   const [ghAsset, setGhAsset] = useState('');
   const [ghSha, setGhSha] = useState('');
   const [ghToken, setGhToken] = useState('');
-  const [ghHeaderContract, setGhHeaderContract] = useState('');
-  const [ghBodyContract, setGhBodyContract] = useState('');
   const [importing, setImporting] = useState(false);
 
-  // Result & feedback
   const [result, setResult] = useState<UploadArtifactResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -87,16 +75,11 @@ export function DeployTab({
     setErrorMsg(null);
     setResult(null);
     try {
-      const contract =
-        headerContract || bodyContract
-          ? { header: headerContract || 'none', body: bodyContract || 'none' }
-          : undefined;
       const res = await apiRequest<UploadArtifactResult>('/api/v1/containers/artifacts', {
         method: 'POST',
         body: {
           wasm_base64: wasmBase64,
           filename: wasmFile.name,
-          contract,
           language,
           source: 'upload',
         },
@@ -120,10 +103,6 @@ export function DeployTab({
     setErrorMsg(null);
     setResult(null);
     try {
-      const contract =
-        ghHeaderContract || ghBodyContract
-          ? { header: ghHeaderContract || 'none', body: ghBodyContract || 'none' }
-          : undefined;
       const res = await apiRequest<UploadArtifactResult>('/api/v1/containers/import-release', {
         method: 'POST',
         body: {
@@ -132,7 +111,6 @@ export function DeployTab({
           asset_name: ghAsset.trim() || undefined,
           expected_sha256: ghSha.trim().toLowerCase() || undefined,
           github_token: ghToken.trim() || undefined,
-          contract,
         },
       });
       setResult(res);
@@ -167,8 +145,6 @@ jobs:
             -H "X-Velda-Api-Key: \${{ secrets.VELDA_API_KEY }}" \\
             -H "X-Velda-Api-Secret: \${{ secrets.VELDA_API_SECRET }}" \\
             -F "file=@target/wasm32-unknown-unknown/release/worker.wasm" \\
-            -F "header=ref_mut" \\
-            -F "body=none" \\
             -F "language=rust" \\
             -F "git_repo=\${{ github.repository }}" \\
             -F "git_ref=\${{ github.ref_name }}" \\
@@ -193,11 +169,6 @@ jobs:
               <Badge tone="neutral" className="mono">
                 {formatBytes(result.raw_size_bytes)} → {formatBytes(result.compressed_size_bytes)} zstd
               </Badge>
-              {result.meta?.header_mode && (
-                <Badge tone="blue" className="mono">
-                  hdr:{result.meta.header_mode} / body:{result.meta.body_mode}
-                </Badge>
-              )}
             </div>
             <div className="mono text-[11px] text-slate-700 dark:text-[#C7CDD6] break-all">
               SHA-256: {result.sha256}
@@ -207,8 +178,8 @@ jobs:
             <Button size="sm" variant="secondary" onClick={() => onSimulateArtifact(result.sha256!)}>
               <Play className="w-3.5 h-3.5" /> Simulate
             </Button>
-            <Button size="sm" variant="primary" onClick={() => onBindPlugin(result.sha256!)}>
-              <Plus className="w-3.5 h-3.5" /> Bind to Plugin
+            <Button size="sm" variant="primary" onClick={() => onCreateContainer(result.sha256!)}>
+              <Plus className="w-3.5 h-3.5" /> Create Container
             </Button>
           </div>
         </div>
@@ -232,36 +203,16 @@ jobs:
               )}
             </Field>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <Field label="Header Contract" hint="If not embedded">
-                <Select value={headerContract} onChange={(e) => setHeaderContract(e.target.value)}>
-                  {HEADER_CONTRACTS.map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field label="Body Contract" hint="If not embedded">
-                <Select value={bodyContract} onChange={(e) => setBodyContract(e.target.value)}>
-                  {BODY_CONTRACTS.map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field label="Source Language Label">
-                <Select value={language} onChange={(e) => setLanguage(e.target.value)}>
-                  <option value="wasm">wasm</option>
-                  <option value="rust">rust</option>
-                  <option value="go">go (tinygo)</option>
-                  <option value="zig">zig</option>
-                  <option value="c">c</option>
-                  <option value="assemblyscript">assemblyscript</option>
-                </Select>
-              </Field>
-            </div>
+            <Field label="Source Language Label">
+              <Select value={language} onChange={(e) => setLanguage(e.target.value)}>
+                <option value="wasm">wasm</option>
+                <option value="rust">rust</option>
+                <option value="go">go (tinygo)</option>
+                <option value="zig">zig</option>
+                <option value="c">c</option>
+                <option value="assemblyscript">assemblyscript</option>
+              </Select>
+            </Field>
 
             <div className="flex justify-end">
               <Button
@@ -318,27 +269,6 @@ jobs:
                   placeholder="64-char hex checksum"
                   className="mono text-xs"
                 />
-              </Field>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <Field label="Header Contract" hint="If not embedded">
-                <Select value={ghHeaderContract} onChange={(e) => setGhHeaderContract(e.target.value)}>
-                  {HEADER_CONTRACTS.map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field label="Body Contract" hint="If not embedded">
-                <Select value={ghBodyContract} onChange={(e) => setGhBodyContract(e.target.value)}>
-                  {BODY_CONTRACTS.map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
-                    </option>
-                  ))}
-                </Select>
               </Field>
             </div>
 

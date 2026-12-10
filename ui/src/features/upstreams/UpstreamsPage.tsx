@@ -80,6 +80,7 @@ export function UpstreamsPage() {
   const routesByUpstream = useMemo(() => {
     const map = new Map<string, string[]>();
     for (const r of routes) {
+      if (!r.upstream_id) continue;
       const list = map.get(r.upstream_id);
       if (list) list.push(r.id);
       else map.set(r.upstream_id, [r.id]);

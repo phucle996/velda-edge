@@ -197,11 +197,22 @@ export interface PhasedPlugins {
   post_response?: string[];
 }
 
+export interface Container {
+  id: string;
+  artifact_sha256: string;
+  config: Record<string, unknown>;
+  enabled: boolean;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface Route {
   id: string;
   kind: 'l7' | 'l4';
   listener_id: string;
-  upstream_id: string;
+  upstream_id?: string;
+  container_id?: string;
   match: MatchRule;
   timeouts: Record<string, unknown>;
   session_affinity?: Record<string, unknown> | null;

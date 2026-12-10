@@ -24,13 +24,17 @@ export const HTTP_ONLY_PLUGIN_KINDS = new Set([
   'response_header_mutation',
   'response_compression',
   'openai_token_quota',
-  'custom_container',
+  'custom_script',
 ]);
+
+export type RouteTargetType = 'upstream' | 'container';
 
 export interface RouteFormState {
   id: string;
   listenerId: string;
+  targetType: RouteTargetType;
   upstreamId: string;
+  containerId: string;
   host: string;
   pathMode: PathMatchMode;
   pathValue: string;
@@ -167,7 +171,9 @@ export function createDefaultRouteForm(
   return {
     id: '',
     listenerId: listener?.id ?? '',
+    targetType: 'upstream',
     upstreamId: compatibleUpstream?.id ?? '',
+    containerId: '',
     host: '',
     pathMode: 'prefix',
     pathValue: proto === 'http' ? '/' : '',
@@ -188,10 +194,14 @@ export function hydrateRouteForm(item: Route, listener?: Listener): RouteFormSta
   const aff = (item.session_affinity ?? {}) as Record<string, unknown>;
   const hasExact = Boolean(item.match?.path?.trim());
 
+  const isContainer = Boolean(item.container_id?.trim());
+
   return {
     id: item.id,
     listenerId: item.listener_id,
-    upstreamId: item.upstream_id,
+    targetType: isContainer ? 'container' : 'upstream',
+    upstreamId: item.upstream_id ?? '',
+    containerId: item.container_id ?? '',
     host: item.match?.host ?? '',
     pathMode: hasExact ? 'exact' : 'prefix',
     pathValue: hasExact ? (item.match?.path ?? '') : (item.match?.path_prefix ?? ''),
@@ -239,11 +249,15 @@ export function buildRoutePayload(form: RouteFormState, listener?: Listener) {
         }
       : { protocol: proto };
 
+  const useContainer = proto === 'http' && form.targetType === 'container';
+
   return {
     id: form.id.trim(),
     kind,
     listener_id: form.listenerId,
-    upstream_id: form.upstreamId,
+    ...(useContainer
+      ? { container_id: form.containerId }
+      : { upstream_id: form.upstreamId }),
     match,
     timeouts: {
       downstream_idle_ms: form.downstreamIdleMs,
@@ -279,7 +293,13 @@ export function getRouteValidationWarnings(
   const upstream = upstreams.find((u) => u.id === form.upstreamId);
   const proto = resolveListenerProtocol(listener) ?? form.fallbackProtocol;
 
-  if (upstream && !isUpstreamCompatible(upstream, proto)) {
+  if (form.targetType === 'container') {
+    if (proto !== 'http') {
+      warnings.push(`Containers can only be targeted by HTTP listeners, not ${protocolLabel(proto)}.`);
+    } else if (!form.containerId) {
+      warnings.push('Select a Serverless Container target.');
+    }
+  } else if (upstream && !isUpstreamCompatible(upstream, proto)) {
     warnings.push(
       `Upstream "${upstream.id}" (${upstream.transport_protocol}/${upstream.application_protocol}) is incompatible with ${protocolLabel(proto)} listener "${form.listenerId}".`,
     );

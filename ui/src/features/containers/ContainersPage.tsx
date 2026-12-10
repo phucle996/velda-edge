@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import {
   Activity,
   Box,
@@ -18,14 +18,14 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
+import type { Container, ListResponse, Route } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { Badge, Button, ConfirmDialog, Field, Input, Panel, Select } from '../../components/ui';
 import { KvMapEditor, NumberInput } from '../plugins/editors';
+import { ContainersTab } from './ContainersTab';
 import { DeployTab } from './DeployTab';
 import {
-  BODY_CONTRACTS,
   DEFAULT_CONTAINER_LIMITS,
-  HEADER_CONTRACTS,
   HTTP_METHODS,
   formatBytes,
   formatLatencyUs,
@@ -34,13 +34,7 @@ import {
   type SimulateResult,
 } from './types';
 
-interface PluginSummary {
-  id: string;
-  kind: string;
-  config?: { artifact_sha256?: string };
-}
-
-type ActiveTab = 'deploy' | 'artifacts' | 'simulator';
+type ActiveTab = 'containers' | 'deploy' | 'artifacts' | 'simulator';
 
 function sourceBadge(src?: string) {
   switch (src) {
@@ -56,43 +50,38 @@ function sourceBadge(src?: string) {
 export function ContainersPage() {
   const { can } = useAuth();
   const canWrite = can('containers:write');
-  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const initialTab = (() => {
     const t = searchParams.get('tab');
-    if (t === 'artifacts' || t === 'simulator') return t;
-    return 'deploy';
+    if (t === 'deploy' || t === 'artifacts' || t === 'simulator' || t === 'containers') return t;
+    return 'containers';
   })();
   const [activeTab, setActiveTab] = useState<ActiveTab>(initialTab);
 
+  const [containers, setContainers] = useState<Container[]>([]);
   const [artifacts, setArtifacts] = useState<ArtifactMetaItem[]>([]);
-  const [plugins, setPlugins] = useState<PluginSummary[]>([]);
+  const [routes, setRoutes] = useState<Route[]>([]);
   const [loading, setLoading] = useState(true);
   const [copiedSha, setCopiedSha] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ArtifactMetaItem | null>(null);
+  const [prefillArtifactSha, setPrefillArtifactSha] = useState<string | undefined>(undefined);
 
   // Simulator state
   const [simSha, setSimSha] = useState<string>(searchParams.get('artifact') ?? '');
   const [localWasmName, setLocalWasmName] = useState('');
   const [localWasmBase64, setLocalWasmBase64] = useState('');
-  const [simHeaderContract, setSimHeaderContract] = useState('');
-  const [simBodyContract, setSimBodyContract] = useState('');
   const [limitsOpen, setLimitsOpen] = useState(false);
   const [limits, setLimits] = useState<ContainerLimits>({ ...DEFAULT_CONTAINER_LIMITS });
   const [failMode, setFailMode] = useState('fail_closed');
   const [envVars, setEnvVars] = useState<Record<string, string>>({});
 
-  const [simPhase, setSimPhase] = useState('pre_upstream');
   const [simMethod, setSimMethod] = useState('GET');
   const [simPath, setSimPath] = useState('/api/v1/demo');
   const [simQuery, setSimQuery] = useState('');
   const [simClientIp, setSimClientIp] = useState('10.0.0.42');
   const [simHeadersJson, setSimHeadersJson] = useState('{"Host": "api.velda.io"}');
   const [simBody, setSimBody] = useState('');
-  const [simRespStatus, setSimRespStatus] = useState(200);
-  const [simRespHeadersJson, setSimRespHeadersJson] = useState('{"Content-Type": "application/json"}');
-  const [simRespBody, setSimRespBody] = useState('{"ok":true}');
   const [simulating, setSimulating] = useState(false);
   const [simResult, setSimResult] = useState<SimulateResult | null>(null);
   const [simError, setSimError] = useState<string | null>(null);
@@ -107,17 +96,23 @@ export function ContainersPage() {
   const fetchAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [artRes, plgRes] = await Promise.all([
+      const [ctrRes, artRes, rtRes] = await Promise.all([
+        apiRequest<ListResponse<Container>>('/api/v1/containers').catch(() => ({
+          items: [] as Container[],
+          total: 0,
+        })),
         apiRequest<{ items: ArtifactMetaItem[] }>('/api/v1/containers/artifacts').catch(() => ({
           items: [] as ArtifactMetaItem[],
         })),
-        apiRequest<{ items: PluginSummary[] }>('/api/v1/plugins').catch(() => ({
-          items: [] as PluginSummary[],
+        apiRequest<ListResponse<Route>>('/api/v1/routes?limit=500').catch(() => ({
+          items: [] as Route[],
+          total: 0,
         })),
       ]);
       const items = artRes.items ?? [];
+      setContainers(ctrRes.items ?? []);
       setArtifacts(items);
-      setPlugins(plgRes.items ?? []);
+      setRoutes(rtRes.items ?? []);
       setSimSha((cur) => cur || items[0]?.sha256 || '');
     } finally {
       setLoading(false);
@@ -128,18 +123,16 @@ export function ContainersPage() {
     void fetchAll();
   }, [fetchAll]);
 
-  const pluginsByArtifact = useMemo(() => {
+  const containersByArtifact = useMemo(() => {
     const map = new Map<string, string[]>();
-    for (const p of plugins) {
-      if (p.kind !== 'custom_container') continue;
-      const sha = p.config?.artifact_sha256?.toLowerCase();
-      if (!sha) continue;
+    for (const c of containers) {
+      const sha = c.artifact_sha256.toLowerCase();
       const list = map.get(sha) ?? [];
-      list.push(p.id);
+      list.push(c.id);
       map.set(sha, list);
     }
     return map;
-  }, [plugins]);
+  }, [containers]);
 
   const handleCopy = (sha: string) => {
     void navigator.clipboard.writeText(sha);
@@ -156,8 +149,9 @@ export function ContainersPage() {
     switchTab('simulator', sha);
   };
 
-  const bindToPlugin = (sha: string) => {
-    navigate(`/plugins/new/custom_container?artifact=${encodeURIComponent(sha)}`);
+  const openCreateContainerWithSha = (sha: string) => {
+    setPrefillArtifactSha(sha);
+    switchTab('containers');
   };
 
   const handleLocalWasmPick = (e: ChangeEvent<HTMLInputElement>) => {
@@ -183,24 +177,15 @@ export function ContainersPage() {
     try {
       let hdrs: Record<string, string> = {};
       if (simHeadersJson.trim()) hdrs = JSON.parse(simHeadersJson) as Record<string, string>;
-      let respHdrs: Record<string, string> = {};
-      if (simPhase === 'post_response' && simRespHeadersJson.trim()) {
-        respHdrs = JSON.parse(simRespHeadersJson) as Record<string, string>;
-      }
-      const contract =
-        localWasmBase64 && (simHeaderContract || simBodyContract)
-          ? { header: simHeaderContract || 'none', body: simBodyContract || 'none' }
-          : undefined;
       const res = await apiRequest<SimulateResult>('/api/v1/containers/simulate', {
         method: 'POST',
         body: {
           artifact_sha256: localWasmBase64 ? '' : simSha,
           wasm_base64: localWasmBase64 || undefined,
-          contract,
           limits,
           fail_mode: failMode,
           env: envVars,
-          phase: simPhase,
+          phase: 'pre_upstream',
           bench_iterations: 200,
           request: {
             method: simMethod,
@@ -210,10 +195,6 @@ export function ContainersPage() {
             headers: hdrs,
             body: simBody,
           },
-          response:
-            simPhase === 'post_response'
-              ? { status: simRespStatus, headers: respHdrs, body: simRespBody }
-              : undefined,
         },
       });
       setSimResult(res);
@@ -246,9 +227,8 @@ export function ContainersPage() {
             Containers
           </h1>
           <p className="text-xs text-slate-500 dark:text-[#8E95A5] mt-0.5">
-            Upload CI-built <code className="mono">.wasm</code> artifacts, pull from GitHub Releases, simulate with
-            sandboxed <code className="mono">ctx.env</code>, and bind to <code className="mono">custom_container</code>{' '}
-            plugins.
+            Run isolated serverless <code className="mono">.wasm</code> workers as direct HTTP Route targets with sealed{' '}
+            <code className="mono">ctx.env</code> and per-core Arena memory isolation.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -260,6 +240,21 @@ export function ContainersPage() {
       </div>
 
       <div className="flex items-center gap-1 border-b border-[#DCE1E7] dark:border-[#2C3235]">
+        <button
+          type="button"
+          onClick={() => switchTab('containers')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border-b-2 -mb-px transition-colors ${
+            activeTab === 'containers'
+              ? 'border-[var(--velda-accent)] text-[#24292E] dark:text-[#F0F2F5]'
+              : 'border-transparent text-slate-500 dark:text-[#8E95A5] hover:text-[#24292E] dark:hover:text-[#F0F2F5]'
+          }`}
+        >
+          <Box className="w-3.5 h-3.5" />
+          Containers
+          <Badge tone="neutral" className="ml-0.5">
+            {containers.length}
+          </Badge>
+        </button>
         <button
           type="button"
           onClick={() => switchTab('deploy')}
@@ -301,6 +296,20 @@ export function ContainersPage() {
         </button>
       </div>
 
+      {activeTab === 'containers' && (
+        <ContainersTab
+          canWrite={canWrite}
+          containers={containers}
+          artifacts={artifacts}
+          routes={routes}
+          prefillArtifactSha={prefillArtifactSha}
+          onClearPrefill={() => setPrefillArtifactSha(undefined)}
+          onChanged={() => void fetchAll()}
+          onSimulateArtifact={openSimulator}
+          onGoToDeploy={() => switchTab('deploy')}
+        />
+      )}
+
       {activeTab === 'deploy' && (
         <DeployTab
           canWrite={canWrite}
@@ -309,13 +318,13 @@ export function ContainersPage() {
             void fetchAll();
           }}
           onSimulateArtifact={openSimulator}
-          onBindPlugin={bindToPlugin}
+          onCreateContainer={openCreateContainerWithSha}
         />
       )}
 
       {activeTab === 'artifacts' && (
         <Panel
-          title="Immutable Container Artifact Registry"
+          title="Immutable Artifact Registry"
           subtitle="Artifacts are content-addressed by SHA-256, stored zstd-compressed, and compiled to native CPU machine code on velda-edge."
           actions={
             <Button size="sm" variant="primary" onClick={() => switchTab('deploy')}>
@@ -339,16 +348,15 @@ export function ContainersPage() {
                   <tr className="border-b border-[#DCE1E7] dark:border-[#2C3235] text-left text-[11px] uppercase tracking-wider text-slate-500 dark:text-[#8E95A5]">
                     <th className="py-2 pr-3">Artifact SHA-256</th>
                     <th className="py-2 pr-3">Origin / CI</th>
-                    <th className="py-2 pr-3">Contract</th>
                     <th className="py-2 pr-3">Size</th>
-                    <th className="py-2 pr-3">Bound Plugins</th>
+                    <th className="py-2 pr-3">Bound Containers</th>
                     <th className="py-2 pr-3">Created</th>
                     <th className="py-2 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#DCE1E7] dark:divide-[#2C3235]">
                   {artifacts.map((a) => {
-                    const bound = pluginsByArtifact.get(a.sha256.toLowerCase()) ?? [];
+                    const bound = containersByArtifact.get(a.sha256.toLowerCase()) ?? [];
                     const prov = a.meta?.provenance;
                     return (
                       <tr key={a.sha256} className="hover:bg-slate-50/70 dark:hover:bg-[#1C1F23]/60">
@@ -365,9 +373,7 @@ export function ContainersPage() {
                             >
                               <Copy className="w-3 h-3" />
                             </button>
-                            {copiedSha === a.sha256 && (
-                              <span className="text-[10px] text-emerald-500">copied</span>
-                            )}
+                            {copiedSha === a.sha256 && <span className="text-[10px] text-emerald-500">copied</span>}
                           </div>
                           {prov?.filename && (
                             <div className="text-[11px] mono text-slate-500 dark:text-[#8E95A5] mt-0.5">
@@ -402,18 +408,6 @@ export function ContainersPage() {
                             </div>
                           )}
                         </td>
-                        <td className="py-2.5 pr-3">
-                          <div className="flex flex-wrap gap-1">
-                            <Badge tone="neutral" className="mono">
-                              hdr:{a.meta?.header_mode ?? 'none'}
-                              {a.meta?.header_max_bytes ? `(${a.meta.header_max_bytes}B)` : ''}
-                            </Badge>
-                            <Badge tone="purple" className="mono">
-                              body:{a.meta?.body_mode ?? 'none'}
-                              {a.meta?.body_max_bytes ? `(${a.meta.body_max_bytes}B)` : ''}
-                            </Badge>
-                          </div>
-                        </td>
                         <td className="py-2.5 pr-3 mono text-[11px] text-slate-600 dark:text-[#C7CDD6]">
                           <div>{formatBytes(a.compressed_size_bytes)} zstd</div>
                           <div className="text-slate-400">{formatBytes(a.raw_size_bytes)} raw</div>
@@ -423,14 +417,10 @@ export function ContainersPage() {
                             <span className="text-slate-400">—</span>
                           ) : (
                             <div className="flex flex-wrap gap-1">
-                              {bound.map((pid) => (
-                                <Link
-                                  key={pid}
-                                  to={`/plugins/${encodeURIComponent(pid)}`}
-                                  className="mono text-[11px] text-[var(--velda-accent)] hover:underline"
-                                >
-                                  {pid}
-                                </Link>
+                              {bound.map((cid) => (
+                                <Badge key={cid} tone="purple" className="mono">
+                                  {cid}
+                                </Badge>
                               ))}
                             </div>
                           )}
@@ -444,22 +434,22 @@ export function ContainersPage() {
                             <Button size="sm" variant="ghost" onClick={() => openSimulator(a.sha256)} title="Simulate">
                               <Play className="w-3.5 h-3.5" />
                             </Button>
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              onClick={() => bindToPlugin(a.sha256)}
-                              title="Create a custom_container plugin bound to this artifact"
-                            >
-                              <Plus className="w-3.5 h-3.5" /> Bind
-                            </Button>
+                            {canWrite && (
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => openCreateContainerWithSha(a.sha256)}
+                                title="Create a serverless Container from this artifact"
+                              >
+                                <Plus className="w-3.5 h-3.5" /> Deploy
+                              </Button>
+                            )}
                             {canWrite && (
                               <Button
                                 size="sm"
                                 variant="ghost"
                                 disabled={bound.length > 0}
-                                title={
-                                  bound.length > 0 ? 'Unbind from plugins before deleting' : 'Delete artifact'
-                                }
+                                title={bound.length > 0 ? 'Remove bound containers first' : 'Delete artifact'}
                                 onClick={() => setDeleteTarget(a)}
                               >
                                 <Trash2 className="w-3.5 h-3.5 text-rose-500" />
@@ -497,8 +487,8 @@ export function ContainersPage() {
                     <option value="">Select a stored artifact…</option>
                     {artifacts.map((a) => (
                       <option key={a.sha256} value={a.sha256}>
-                        {a.sha256.slice(0, 12)}… · {a.meta?.provenance?.filename || a.language} · hdr:
-                        {a.meta?.header_mode}/body:{a.meta?.body_mode}
+                        {a.sha256.slice(0, 12)}… · {a.meta?.provenance?.filename || a.language} (
+                        {formatBytes(a.compressed_size_bytes)})
                       </option>
                     ))}
                   </Select>
@@ -517,29 +507,6 @@ export function ContainersPage() {
                     </p>
                   )}
                 </Field>
-
-                {localWasmBase64 && (
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <Field label="Header Contract (if not embedded)">
-                      <Select value={simHeaderContract} onChange={(e) => setSimHeaderContract(e.target.value)}>
-                        {HEADER_CONTRACTS.map((o) => (
-                          <option key={o.value} value={o.value}>
-                            {o.label}
-                          </option>
-                        ))}
-                      </Select>
-                    </Field>
-                    <Field label="Body Contract (if not embedded)">
-                      <Select value={simBodyContract} onChange={(e) => setSimBodyContract(e.target.value)}>
-                        {BODY_CONTRACTS.map((o) => (
-                          <option key={o.value} value={o.value}>
-                            {o.label}
-                          </option>
-                        ))}
-                      </Select>
-                    </Field>
-                  </div>
-                )}
 
                 <Field label="Environment Variables (ctx.env)">
                   <KvMapEditor
@@ -679,36 +646,12 @@ export function ContainersPage() {
 
                   {simResult.response_status && (
                     <div className="rounded border border-[#DCE1E7] dark:border-[#2C3235] p-2.5 space-y-1">
-                      <div className="font-medium">Short-Circuit Response (HTTP {simResult.response_status})</div>
+                      <div className="font-medium">HTTP Response (Status {simResult.response_status})</div>
                       <pre className="mono text-[11px] whitespace-pre-wrap text-slate-600 dark:text-[#C7CDD6]">
                         {simResult.response_body || '(empty body)'}
                       </pre>
                     </div>
                   )}
-
-                  {simResult.header_diff &&
-                    (Object.keys(simResult.header_diff.added).length > 0 ||
-                      Object.keys(simResult.header_diff.modified).length > 0 ||
-                      simResult.header_diff.removed.length > 0) && (
-                      <div className="rounded border border-[#DCE1E7] dark:border-[#2C3235] p-2.5 space-y-1 mono text-[11px]">
-                        <div className="font-sans font-medium text-xs mb-1">Header Mutations</div>
-                        {Object.entries(simResult.header_diff.added).map(([k, v]) => (
-                          <div key={`+${k}`} className="text-emerald-600 dark:text-emerald-400">
-                            + {k}: {v}
-                          </div>
-                        ))}
-                        {Object.entries(simResult.header_diff.modified).map(([k, [oldV, newV]]) => (
-                          <div key={`~${k}`} className="text-amber-600 dark:text-amber-400">
-                            ~ {k}: {oldV} → {newV}
-                          </div>
-                        ))}
-                        {simResult.header_diff.removed.map((k) => (
-                          <div key={`-${k}`} className="text-rose-600 dark:text-rose-400">
-                            - {k}
-                          </div>
-                        ))}
-                      </div>
-                    )}
 
                   {simResult.logs && simResult.logs.length > 0 && (
                     <div className="rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-950 text-slate-100 p-2.5 mono text-[11px] space-y-0.5">
@@ -728,14 +671,7 @@ export function ContainersPage() {
           <div className="xl:col-span-5">
             <Panel title="Simulated HTTP Request">
               <div className="space-y-3">
-                <div className="grid grid-cols-2 gap-2.5">
-                  <Field label="Phase">
-                    <Select value={simPhase} onChange={(e) => setSimPhase(e.target.value)}>
-                      <option value="pre_route">pre_route</option>
-                      <option value="pre_upstream">pre_upstream</option>
-                      <option value="post_response">post_response</option>
-                    </Select>
-                  </Field>
+                <div className="grid grid-cols-3 gap-2.5">
                   <Field label="HTTP Method">
                     <Select value={simMethod} onChange={(e) => setSimMethod(e.target.value)}>
                       {HTTP_METHODS.map((m) => (
@@ -745,14 +681,14 @@ export function ContainersPage() {
                       ))}
                     </Select>
                   </Field>
-                </div>
-
-                <div className="grid grid-cols-3 gap-2.5">
                   <div className="col-span-2">
                     <Field label="Path">
                       <Input value={simPath} onChange={(e) => setSimPath(e.target.value)} className="mono text-xs" />
                     </Field>
                   </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
                   <Field label="Query">
                     <Input
                       value={simQuery}
@@ -761,15 +697,14 @@ export function ContainersPage() {
                       className="mono text-xs"
                     />
                   </Field>
+                  <Field label="Client IP">
+                    <Input
+                      value={simClientIp}
+                      onChange={(e) => setSimClientIp(e.target.value)}
+                      className="mono text-xs"
+                    />
+                  </Field>
                 </div>
-
-                <Field label="Client IP">
-                  <Input
-                    value={simClientIp}
-                    onChange={(e) => setSimClientIp(e.target.value)}
-                    className="mono text-xs"
-                  />
-                </Field>
 
                 <Field label="Request Headers (JSON)">
                   <textarea
@@ -789,43 +724,14 @@ export function ContainersPage() {
                   />
                 </Field>
 
-                {simPhase === 'post_response' && (
-                  <div className="pt-2 border-t border-[#DCE1E7] dark:border-[#2C3235] space-y-2.5">
-                    <Field label="Upstream Response Status">
-                      <NumberInput
-                        value={simRespStatus}
-                        onChange={(v) => setSimRespStatus(v ?? 200)}
-                        min={100}
-                        max={599}
-                      />
-                    </Field>
-                    <Field label="Upstream Response Headers (JSON)">
-                      <textarea
-                        rows={2}
-                        value={simRespHeadersJson}
-                        onChange={(e) => setSimRespHeadersJson(e.target.value)}
-                        className="w-full rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#141619] px-2.5 py-1.5 mono text-xs"
-                      />
-                    </Field>
-                    <Field label="Upstream Response Body">
-                      <textarea
-                        rows={2}
-                        value={simRespBody}
-                        onChange={(e) => setSimRespBody(e.target.value)}
-                        className="w-full rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#141619] px-2.5 py-1.5 mono text-xs"
-                      />
-                    </Field>
-                  </div>
-                )}
-
                 <Button
                   variant="primary"
                   className="w-full"
-                  disabled={(!simSha && !localWasmBase64) || simulating}
+                  disabled={simulating || (!simSha && !localWasmBase64)}
                   onClick={() => void handleSimulate()}
                 >
                   <Activity className="w-3.5 h-3.5" />
-                  {simulating ? 'Simulating (200 iterations)…' : 'Run Simulation'}
+                  {simulating ? 'Simulating…' : 'Run Simulation (200 iterations)'}
                 </Button>
               </div>
             </Panel>
@@ -835,16 +741,11 @@ export function ContainersPage() {
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        title="Delete Container Artifact"
-        message={
-          deleteTarget
-            ? `Permanently delete immutable artifact ${deleteTarget.sha256.slice(0, 16)}…?`
-            : ''
-        }
-        confirmLabel="Delete"
-        danger
-        onConfirm={() => void handleDeleteArtifact()}
+        title="Delete Artifact?"
+        message={`Delete artifact ${deleteTarget?.sha256.slice(0, 16)}… from the registry?`}
+        confirmLabel="Delete Artifact"
         onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void handleDeleteArtifact()}
       />
     </div>
   );

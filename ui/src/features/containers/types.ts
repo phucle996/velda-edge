@@ -18,6 +18,38 @@ export const DEFAULT_CONTAINER_LIMITS: ContainerLimits = {
   max_code_bytes: 1048576,
 };
 
+export interface ContainerConfig {
+  fail_mode: 'fail_closed' | 'fail_open';
+  env: Record<string, string>;
+  max_request_body_bytes: number;
+  max_rodata_bytes: number;
+  max_stack_bytes: number;
+  max_heap_bytes: number;
+  max_log_bytes: number;
+  max_call_depth: number;
+  max_fuel: number;
+  slice_fuel: number;
+  max_concurrency_per_core: number;
+  idle_ttl_ms: number;
+  max_code_bytes: number;
+}
+
+export const DEFAULT_CONTAINER_CONFIG: ContainerConfig = {
+  fail_mode: 'fail_closed',
+  env: {},
+  max_request_body_bytes: 0,
+  max_rodata_bytes: 262144,
+  max_stack_bytes: 65536,
+  max_heap_bytes: 1048576,
+  max_log_bytes: 4096,
+  max_call_depth: 64,
+  max_fuel: 100000,
+  slice_fuel: 50000,
+  max_concurrency_per_core: 8,
+  idle_ttl_ms: 60000,
+  max_code_bytes: 1048576,
+};
+
 export interface ArtifactProvenance {
   source?: string;
   filename?: string;
@@ -121,24 +153,6 @@ export const HTTP_METHODS = [
   'UNLOCK',
   'REPORT',
   'PURGE',
-] as const;
-
-export const HEADER_CONTRACTS = [
-  { value: '', label: 'Use embedded velda_meta (auto)' },
-  { value: 'none', label: 'none (no header access)' },
-  { value: 'ref', label: 'ref (read-only headers)' },
-  { value: 'ref_mut', label: 'ref_mut (read & mutate headers)' },
-  { value: 'clone(16384)', label: 'clone(16384) — 16 KiB snapshot' },
-  { value: 'clone_mut(16384)', label: 'clone_mut(16384) — 16 KiB mutable' },
-] as const;
-
-export const BODY_CONTRACTS = [
-  { value: '', label: 'Use embedded velda_meta (auto)' },
-  { value: 'none', label: 'none (no body access)' },
-  { value: 'clone(65536)', label: 'clone(65536) — 64 KiB read-only' },
-  { value: 'clone_mut(65536)', label: 'clone_mut(65536) — 64 KiB mutable' },
-  { value: 'clone(262144)', label: 'clone(262144) — 256 KiB read-only' },
-  { value: 'clone_mut(262144)', label: 'clone_mut(262144) — 256 KiB mutable' },
 ] as const;
 
 export function formatBytes(n?: number): string {

@@ -117,7 +117,7 @@ export function PluginSetupPage() {
             if (typeof def.run_in_background !== 'boolean') def.run_in_background = false;
           }
           const prefillArtifact = searchParams.get('artifact')?.trim().toLowerCase() ?? '';
-          if (kindParam === 'custom_container' && /^[0-9a-f]{64}$/.test(prefillArtifact)) {
+          if (kindParam === 'custom_script' && /^[0-9a-f]{64}$/.test(prefillArtifact)) {
             def.artifact_sha256 = prefillArtifact;
           }
           setConfig(def);

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import {
   ArrowRight,
+  Box,
   Clock,
   Copy,
   CornerDownRight,
@@ -261,7 +262,7 @@ export function RoutesPage() {
         return false;
       }
       if (listenerFilter !== 'all' && i.listener_id !== listenerFilter) return false;
-      if (upstreamFilter !== 'all' && i.upstream_id !== upstreamFilter) return false;
+      if (upstreamFilter !== 'all' && (i.upstream_id ?? '') !== upstreamFilter) return false;
       if (!q) return true;
 
       const attached = getAttachedPlugins(i).all;
@@ -269,7 +270,8 @@ export function RoutesPage() {
         i.id.toLowerCase().includes(q) ||
         proto.includes(q) ||
         i.listener_id.toLowerCase().includes(q) ||
-        i.upstream_id.toLowerCase().includes(q) ||
+        (i.upstream_id ?? '').toLowerCase().includes(q) ||
+        (i.container_id ?? '').toLowerCase().includes(q) ||
         (i.match?.host?.toLowerCase().includes(q) ?? false) ||
         (i.match?.path?.toLowerCase().includes(q) ?? false) ||
         (i.match?.path_prefix?.toLowerCase().includes(q) ?? false) ||
@@ -284,7 +286,7 @@ export function RoutesPage() {
         i.kind === 'l4'
           ? (i.match?.protocol ?? '')
           : [i.match?.host, i.match?.path, i.match?.path_prefix].filter(Boolean).join(' '),
-      binding: (i) => `${i.listener_id}->${i.upstream_id}`,
+      binding: (i) => `${i.listener_id}->${i.container_id || i.upstream_id || ''}`,
       plugins: (i) => getAttachedPlugins(i).all.length,
     });
   }, [items, listenerMap, protocolFilter, listenerFilter, upstreamFilter, search, sort]);
@@ -481,7 +483,7 @@ export function RoutesPage() {
           >
             {filtered.map((item) => {
               const listener = listenerMap.get(item.listener_id);
-              const upstream = upstreamMap.get(item.upstream_id);
+              const upstream = item.upstream_id ? upstreamMap.get(item.upstream_id) : undefined;
               const proto = resolveRouteProtocol(item, listener);
               const idleMs = getIdleTimeoutMs(item);
               return (
@@ -535,12 +537,24 @@ export function RoutesPage() {
                         )}
                       </div>
                       <div className="flex items-center gap-1.5 text-[12px] mono text-[#24292E] dark:text-[#F0F2F5] pl-1">
-                        <CornerDownRight className="w-3 h-3 text-emerald-500 shrink-0" />
-                        <span>{item.upstream_id}</span>
-                        {upstream && (
-                          <span className="text-[10.5px] text-slate-400 dark:text-[#6E7687]">
-                            {upstream.application_protocol}
-                          </span>
+                        {item.container_id ? (
+                          <>
+                            <Box className="w-3 h-3 text-purple-500 shrink-0" />
+                            <span>{item.container_id}</span>
+                            <Badge tone="purple" className="text-[9.5px]">
+                              container
+                            </Badge>
+                          </>
+                        ) : (
+                          <>
+                            <CornerDownRight className="w-3 h-3 text-emerald-500 shrink-0" />
+                            <span>{item.upstream_id}</span>
+                            {upstream && (
+                              <span className="text-[10.5px] text-slate-400 dark:text-[#6E7687]">
+                                {upstream.application_protocol}
+                              </span>
+                            )}
+                          </>
                         )}
                       </div>
                     </div>
@@ -626,7 +640,7 @@ export function RoutesPage() {
 
               <div className="divide-y divide-slate-100 dark:divide-[#23272e]">
                 {routes.map((item) => {
-                  const upstream = upstreamMap.get(item.upstream_id);
+                  const upstream = item.upstream_id ? upstreamMap.get(item.upstream_id) : undefined;
                   const proto = resolveRouteProtocol(item, listener);
                   const idleMs = getIdleTimeoutMs(item);
                   return (
@@ -654,12 +668,22 @@ export function RoutesPage() {
                         <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
 
                         <span className="inline-flex items-center gap-1.5 rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#14171D] px-2 py-0.5 mono text-[12px] text-[#24292E] dark:text-[#F0F2F5] whitespace-nowrap">
-                          <Server className="w-3 h-3 text-emerald-500" />
-                          {item.upstream_id}
-                          {upstream && (
-                            <span className="text-[10.5px] text-slate-400 dark:text-[#6E7687]">
-                              · {upstream.application_protocol}
-                            </span>
+                          {item.container_id ? (
+                            <>
+                              <Box className="w-3 h-3 text-purple-500" />
+                              {item.container_id}
+                              <span className="text-[10.5px] text-purple-500">· container</span>
+                            </>
+                          ) : (
+                            <>
+                              <Server className="w-3 h-3 text-emerald-500" />
+                              {item.upstream_id}
+                              {upstream && (
+                                <span className="text-[10.5px] text-slate-400 dark:text-[#6E7687]">
+                                  · {upstream.application_protocol}
+                                </span>
+                              )}
+                            </>
                           )}
                         </span>
                       </div>
@@ -707,7 +731,7 @@ export function RoutesPage() {
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         title="Delete Draft Route?"
-        message={`Delete route "${deleteTarget?.id}" (${deleteTarget?.listener_id} → ${deleteTarget?.upstream_id}) from the Working Draft?`}
+        message={`Delete route "${deleteTarget?.id}" (${deleteTarget?.listener_id} → ${deleteTarget?.container_id || deleteTarget?.upstream_id}) from the Working Draft?`}
         confirmLabel="Delete Route"
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => void confirmRemove()}
