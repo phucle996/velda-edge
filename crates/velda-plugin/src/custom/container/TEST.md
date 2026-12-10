@@ -34,5 +34,5 @@ cargo clippy -p velda-container -p velda-plugin --all-targets -- -D warnings
 ### `control-plane/internal/container`
 | Test | Verifies | Result |
 | :--- | :--- | :---: |
-| `TestManifestAndContractEmbed` | `velda.toml` parsing and pure-Go `velda_meta` custom section embedding. | **PASS** |
+| `TestContractEmbed` | Pure-Go `velda_meta` custom section embedding into raw `.wasm`. | **PASS** |
 | `TestUploadGitHubReleaseAndSimulate` | Multipart CI push, GitHub Release HTTPS import + SHA-256 verification, and `edge:v1:` sealed `env` simulation via `velda-container`. | **PASS** |

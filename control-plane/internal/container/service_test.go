@@ -67,30 +67,12 @@ func buildMinimalTestWasm() []byte {
 	return w.Bytes()
 }
 
-func TestManifestAndContractEmbed(t *testing.T) {
-	m, err := parseVeldaToml(`
-[container]
-language = "rust"
-
-[contract]
-header = "ref_mut"
-body = "clone(65536)"
-
-[limits]
-max_fuel = 250000
-`)
-	if err != nil {
-		t.Fatalf("parseVeldaToml: %v", err)
-	}
-	if m.Language != "rust" || m.Header != "ref_mut" || m.Body != "clone(65536)" || m.Limits.MaxFuel != 250000 {
-		t.Fatalf("unexpected manifest: %+v", m)
-	}
-
+func TestContractEmbed(t *testing.T) {
 	raw := buildMinimalTestWasm()
 	if hasVeldaMetaSection(raw) {
 		t.Fatal("raw wasm unexpectedly had velda_meta")
 	}
-	patched, err := ensureVeldaMeta(raw, &ContractInput{Header: m.Header, Body: m.Body})
+	patched, err := ensureVeldaMeta(raw, &ContractInput{Header: "ref_mut", Body: "clone(65536)"})
 	if err != nil {
 		t.Fatalf("ensureVeldaMeta: %v", err)
 	}
@@ -151,12 +133,13 @@ func TestUploadGitHubReleaseAndSimulate(t *testing.T) {
 	}
 	RegisterRoutes(router.Group("/api/v1"), svc, mw)
 
-	// 1. Multipart CI push (curl -F style) with velda_toml
+	// 1. Multipart CI push (curl -F style) with header/body contract
 	var mp bytes.Buffer
 	mwForm := multipart.NewWriter(&mp)
 	fw, _ := mwForm.CreateFormFile("file", "worker.wasm")
 	_, _ = fw.Write(rawWasm)
-	_ = mwForm.WriteField("velda_toml", "[contract]\nheader = \"none\"\nbody = \"none\"\n")
+	_ = mwForm.WriteField("header", "none")
+	_ = mwForm.WriteField("body", "none")
 	_ = mwForm.WriteField("git_repo", "acme/edge-fn")
 	_ = mwForm.WriteField("git_ref", "refs/heads/main")
 	_ = mwForm.WriteField("git_commit", "abcdef123456")

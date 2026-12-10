@@ -7,7 +7,6 @@ import {
   KeyRound,
   Play,
   Plus,
-  ShieldCheck,
   Terminal,
   Upload,
   XCircle,
@@ -37,7 +36,6 @@ export function DeployTab({
   // Upload .wasm state
   const [wasmFile, setWasmFile] = useState<File | null>(null);
   const [wasmBase64, setWasmBase64] = useState('');
-  const [veldaToml, setVeldaToml] = useState('');
   const [headerContract, setHeaderContract] = useState('');
   const [bodyContract, setBodyContract] = useState('');
   const [language, setLanguage] = useState('wasm');
@@ -98,7 +96,6 @@ export function DeployTab({
         body: {
           wasm_base64: wasmBase64,
           filename: wasmFile.name,
-          velda_toml: veldaToml.trim() || undefined,
           contract,
           language,
           source: 'upload',
@@ -170,7 +167,8 @@ jobs:
             -H "X-Velda-Api-Key: \${{ secrets.VELDA_API_KEY }}" \\
             -H "X-Velda-Api-Secret: \${{ secrets.VELDA_API_SECRET }}" \\
             -F "file=@target/wasm32-unknown-unknown/release/worker.wasm" \\
-            -F "velda_toml=<velda.toml" \\
+            -F "header=ref_mut" \\
+            -F "body=none" \\
             -F "language=rust" \\
             -F "git_repo=\${{ github.repository }}" \\
             -F "git_ref=\${{ github.ref_name }}" \\
@@ -179,20 +177,6 @@ jobs:
 
   return (
     <div className="space-y-4">
-      <div className="rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50/80 dark:bg-[#141619] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-2 text-slate-700 dark:text-[#C7CDD6]">
-          <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-          <span>
-            Build your <code className="mono">.wasm</code> artifact in Git CI or locally, then upload or pull it here.
-            Control Plane validates statically without running build scripts or requiring compiler toolchains.
-          </span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <Badge tone="emerald">Zero Build Surface</Badge>
-          <Badge tone="blue">Immutable SHA-256</Badge>
-        </div>
-      </div>
-
       {errorMsg && (
         <div className="rounded-md border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
           <XCircle className="w-4 h-4 shrink-0" />
@@ -278,16 +262,6 @@ jobs:
                 </Select>
               </Field>
             </div>
-
-            <Field label="Optional velda.toml" hint="Overrides contract & default limits if pasted">
-              <textarea
-                rows={3}
-                value={veldaToml}
-                onChange={(e) => setVeldaToml(e.target.value)}
-                placeholder={'[contract]\nheader = "ref_mut"\nbody = "none"'}
-                className="w-full rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#141619] px-2.5 py-1.5 mono text-xs text-[#24292E] dark:text-[#F0F2F5] focus:outline-none focus:border-[var(--velda-accent)]"
-              />
-            </Field>
 
             <div className="flex justify-end">
               <Button

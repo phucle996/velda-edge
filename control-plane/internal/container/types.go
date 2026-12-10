@@ -20,13 +20,6 @@ type ContractInput struct {
 	Body   string `json:"body"`
 }
 
-type VeldaManifest struct {
-	Language string
-	Header   string
-	Body     string
-	Limits   *ContainerLimits
-}
-
 type ArtifactProvenance struct {
 	Source    string `json:"source,omitempty"`
 	Filename  string `json:"filename,omitempty"`
@@ -53,7 +46,6 @@ type ArtifactRecord struct {
 
 type UploadRequest struct {
 	RawWasm    []byte
-	VeldaToml  string
 	Contract   *ContractInput
 	Limits     *ContainerLimits
 	Language   string
@@ -81,7 +73,6 @@ type ImportReleaseRequest struct {
 	AssetName      string           `json:"asset_name"`
 	ExpectedSHA256 string           `json:"expected_sha256"`
 	GitHubToken    string           `json:"github_token"`
-	VeldaToml      string           `json:"velda_toml"`
 	Contract       *ContractInput   `json:"contract"`
 	Limits         *ContainerLimits `json:"limits"`
 	Language       string           `json:"language"`

@@ -22,9 +22,9 @@
 
 ---
 
-## 3. Mandatory `velda_meta` Contract (`velda.toml` or Upload Selector)
+## 3. Mandatory `velda_meta` Contract
 
-Every `.wasm` artifact MUST declare both `header` and `body` contract modes (either pre-embedded in `velda_meta` by CI or declared via `velda.toml` / UI contract selector on upload). Phase placement is strictly controlled by Route / Background config:
+Every `.wasm` artifact MUST declare both `header` and `body` contract modes (either pre-embedded in `velda_meta` by CI or passed via `header`/`body` contract fields on upload). Phase placement is strictly controlled by Route / Background config:
 
 | Directive | Allowed Values | Effect on `PluginCapability` & Linear Memory |
 | :--- | :--- | :--- |

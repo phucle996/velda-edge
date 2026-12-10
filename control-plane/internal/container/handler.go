@@ -63,10 +63,9 @@ func (h *Handler) UploadArtifact(c *gin.Context) {
 			}
 		}
 		req = UploadRequest{
-			RawWasm:   rawWasm,
-			VeldaToml: c.PostForm("velda_toml"),
-			Contract:  contract,
-			Language:  c.PostForm("language"),
+			RawWasm:  rawWasm,
+			Contract: contract,
+			Language: c.PostForm("language"),
 			Provenance: ArtifactProvenance{
 				Source:    src,
 				Filename:  filepath.Base(fh.Filename),
@@ -80,7 +79,6 @@ func (h *Handler) UploadArtifact(c *gin.Context) {
 		var in struct {
 			WasmBase64 string           `json:"wasm_base64"`
 			Filename   string           `json:"filename"`
-			VeldaToml  string           `json:"velda_toml"`
 			Contract   *ContractInput   `json:"contract"`
 			Limits     *ContainerLimits `json:"limits"`
 			Language   string           `json:"language"`
@@ -112,11 +110,10 @@ func (h *Handler) UploadArtifact(c *gin.Context) {
 			fname = ""
 		}
 		req = UploadRequest{
-			RawWasm:   rawWasm,
-			VeldaToml: in.VeldaToml,
-			Contract:  in.Contract,
-			Limits:    in.Limits,
-			Language:  in.Language,
+			RawWasm:  rawWasm,
+			Contract: in.Contract,
+			Limits:   in.Limits,
+			Language: in.Language,
 			Provenance: ArtifactProvenance{
 				Source:    src,
 				Filename:  fname,

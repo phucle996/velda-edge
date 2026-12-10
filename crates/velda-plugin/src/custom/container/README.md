@@ -28,7 +28,7 @@ In-process, isolated **Velda Container** plugin compiled from `.wasm` to native 
 `custom_container` executes user-authored HTTP logic natively inside `velda-edge` worker cores without out-of-process RPC hops, GC pauses, or dynamic scripting interpreters:
 
 - **Polyglot compilation**: Any language targeting `wasm32-unknown-unknown` (Rust, WAT, C/C++, Zig, TinyGo) compiles down to a single deterministic `.wasm` artifact stored Zstd-compressed in Control Plane `plugin_artifacts` by SHA-256.
-- **Explicit data-access contract**: Every `.wasm` artifact carries a 16-byte `velda_meta` (`VLDM`) custom section declaring `header` and `body` modes (embedded in CI or via `velda.toml` / contract selector on upload).
+- **Explicit data-access contract**: Every `.wasm` artifact carries a 16-byte `velda_meta` (`VLDM`) custom section declaring `header` and `body` modes (embedded in CI or selected via `header`/`body` fields on upload).
 - **Zero-syscall sandbox**: Default-deny import allowlist permits ONLY 3 host functions in the `"velda"` namespace (`header_get`, `header_set`, `header_del`). Logs and sealed `env` variables live directly in `ContainerArena` (zero hostcalls). All WASI `fd_*`, `sock_*`, threads, GC, and multi-memory features are rejected at compile/load time.
 - **Deterministic bounds**: Fuel metering (`fuel_limit`) bounds CPU instructions; `FixedMemoryLimiter` forbids runtime `memory.grow`; oversized headers (`431`) or bodies (`413`) fail fast before invoking Wasm.
 

@@ -154,26 +154,9 @@ func (s *Service) Upload(ctx context.Context, actor string, req UploadRequest) (
 	}
 
 	limits := normalizeContainerLimits(req.Limits)
-	contract := req.Contract
 	lang := strings.ToLower(strings.TrimSpace(req.Language))
 
-	if strings.TrimSpace(req.VeldaToml) != "" {
-		manifest, err := parseVeldaToml(req.VeldaToml)
-		if err != nil {
-			return UploadResult{}, errx.Validation("invalid_velda_toml", err.Error())
-		}
-		if manifest.Limits != nil && req.Limits == nil {
-			limits = normalizeContainerLimits(manifest.Limits)
-		}
-		if manifest.Language != "" && lang == "" {
-			lang = manifest.Language
-		}
-		if (contract == nil || (contract.Header == "" && contract.Body == "")) && (manifest.Header != "" || manifest.Body != "") {
-			contract = &ContractInput{Header: manifest.Header, Body: manifest.Body}
-		}
-	}
-
-	patched, err := ensureVeldaMeta(req.RawWasm, contract)
+	patched, err := ensureVeldaMeta(req.RawWasm, req.Contract)
 	if err != nil {
 		return UploadResult{}, errx.Validation("invalid_contract", err.Error())
 	}
@@ -340,11 +323,10 @@ func (s *Service) ImportGitHubRelease(ctx context.Context, actor string, in Impo
 	}
 
 	return s.Upload(ctx, actor, UploadRequest{
-		RawWasm:   rawWasm,
-		VeldaToml: in.VeldaToml,
-		Contract:  in.Contract,
-		Limits:    in.Limits,
-		Language:  in.Language,
+		RawWasm:  rawWasm,
+		Contract: in.Contract,
+		Limits:   in.Limits,
+		Language: in.Language,
 		Provenance: ArtifactProvenance{
 			Source:    "github_release",
 			Filename:  chosenName,
