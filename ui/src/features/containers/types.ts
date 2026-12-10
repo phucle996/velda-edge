@@ -30,6 +30,51 @@ export interface ArtifactDetail extends ArtifactMetaItem {
   source?: string;
 }
 
+export interface BuildRecord {
+  id: string;
+  source_type: string;
+  language: string;
+  git_repo?: string;
+  git_ref?: string;
+  git_commit_sha?: string;
+  root_dir?: string;
+  build_cmd?: string;
+  status: 'queued' | 'building' | 'succeeded' | 'failed' | string;
+  artifact_sha256?: string;
+  build_log?: string;
+  error?: string;
+  created_by: string;
+  created_at: string;
+  finished_at?: string;
+}
+
+export const DEPLOY_LANGUAGES = [
+  { id: 'rust', label: 'Rust' },
+  { id: 'tinygo', label: 'Go (TinyGo)' },
+  { id: 'zig', label: 'Zig' },
+  { id: 'c', label: 'C (Clang)' },
+  { id: 'assemblyscript', label: 'TypeScript (AssemblyScript)' },
+  { id: 'wasm_binary', label: 'Pre-built Binary' },
+];
+
+export const HEADER_CONTRACTS = [
+  { value: '', label: 'From velda.toml / embedded' },
+  { value: 'none', label: 'none (no header access)' },
+  { value: 'ref', label: 'ref (zero-copy read)' },
+  { value: 'ref_mut', label: 'ref_mut (zero-copy read/write)' },
+  { value: 'clone(16384)', label: 'clone(16384) — 16 KiB isolated read' },
+  { value: 'clone_mut(16384)', label: 'clone_mut(16384) — 16 KiB isolated read/write' },
+  { value: 'clone_mut(65536)', label: 'clone_mut(65536) — 64 KiB isolated read/write' },
+];
+
+export const BODY_CONTRACTS = [
+  { value: '', label: 'From velda.toml / embedded' },
+  { value: 'none', label: 'none (no body access)' },
+  { value: 'clone(65536)', label: 'clone(65536) — 64 KiB read' },
+  { value: 'clone_mut(65536)', label: 'clone_mut(65536) — 64 KiB read/write' },
+  { value: 'clone_mut(524288)', label: 'clone_mut(524288) — 512 KiB read/write' },
+];
+
 export interface ContainerLimits {
   max_rodata_bytes: number;
   max_stack_bytes: number;

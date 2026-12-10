@@ -18,6 +18,7 @@ import {
   Play,
   Puzzle,
   RefreshCw,
+  Rocket,
   Search,
   SlidersHorizontal,
   Trash2,
@@ -44,6 +45,7 @@ import {
   type SortState,
 } from '../../components/ui';
 import { KvMapEditor, NumberInput } from '../plugins/editors';
+import { BuildsTab } from './BuildsTab';
 import {
   CONTAINER_TEMPLATES,
   DEFAULT_CONTAINER_LIMITS,
@@ -51,12 +53,13 @@ import {
   formatBytes,
   type ArtifactDetail,
   type ArtifactMetaItem,
+  type BuildRecord,
   type ContainerLimits,
   type SimulateResult,
   type ToolchainInfo,
 } from './types';
 
-type ContainerTab = 'workspace' | 'artifacts';
+type ContainerTab = 'workspace' | 'builds' | 'artifacts';
 
 export function ContainersPage() {
   const { can } = useAuth();
@@ -67,11 +70,14 @@ export function ContainersPage() {
   const canCreatePlugin = can('plugins:write');
   const canReadPlugins = can('plugins:read');
 
-  const initialTab: ContainerTab = searchParams.get('tab') === 'artifacts' ? 'artifacts' : 'workspace';
+  const rawTab = searchParams.get('tab');
+  const initialTab: ContainerTab =
+    rawTab === 'artifacts' ? 'artifacts' : rawTab === 'builds' ? 'builds' : 'workspace';
   const [tab, setTab] = useState<ContainerTab>(initialTab);
 
   const [toolchains, setToolchains] = useState<ToolchainInfo[]>([]);
   const [artifacts, setArtifacts] = useState<ArtifactMetaItem[]>([]);
+  const [builds, setBuilds] = useState<BuildRecord[]>([]);
   const [plugins, setPlugins] = useState<Plugin[]>([]);
   const [loadingList, setLoadingList] = useState(false);
 
@@ -85,6 +91,8 @@ export function ContainersPage() {
   const [limits, setLimits] = useState<ContainerLimits>({ ...DEFAULT_CONTAINER_LIMITS });
   const [failMode, setFailMode] = useState<string>('fail_closed');
   const [params, setParams] = useState<Record<string, string>>({});
+  const [envVars, setEnvVars] = useState<Record<string, string>>({});
+  const [testSecrets, setTestSecrets] = useState<Record<string, string>>({});
 
   const [simPhase, setSimPhase] = useState<string>('pre_upstream');
   const [simMethod, setSimMethod] = useState<string>(CONTAINER_TEMPLATES.webdav_propfind.method);
@@ -108,10 +116,13 @@ export function ContainersPage() {
   const loadData = useCallback(async () => {
     setLoadingList(true);
     try {
-      const [tcRes, artRes, plgRes] = await Promise.all([
+      const [tcRes, artRes, buildRes, plgRes] = await Promise.all([
         apiRequest<ToolchainInfo[]>('/api/v1/containers/toolchains').catch(() => [] as ToolchainInfo[]),
         apiRequest<{ items: ArtifactMetaItem[] }>('/api/v1/containers/artifacts').catch(() => ({
           items: [] as ArtifactMetaItem[],
+        })),
+        apiRequest<{ items: BuildRecord[] }>('/api/v1/containers/builds').catch(() => ({
+          items: [] as BuildRecord[],
         })),
         canReadPlugins
           ? apiRequest<ListResponse<Plugin>>('/api/v1/plugins?limit=500').catch(() => ({
@@ -121,6 +132,7 @@ export function ContainersPage() {
       ]);
       setToolchains(Array.isArray(tcRes) ? tcRes : []);
       setArtifacts(artRes.items ?? []);
+      setBuilds(buildRes.items ?? []);
       setPlugins(plgRes.items ?? []);
     } finally {
       setLoadingList(false);
@@ -340,6 +352,8 @@ export function ContainersPage() {
           limits,
           fail_mode: failMode,
           params,
+          env: envVars,
+          secrets: testSecrets,
           phase: simPhase,
           bench_iterations: 200,
           store: storeArtifact && canWrite,
@@ -433,7 +447,7 @@ export function ContainersPage() {
     <div className="space-y-4">
       <PageHeader
         title="Containers"
-        subtitle="Isolated Velda Container runtime workspace & content-addressed artifact registry. Compile polyglot code to Wasm32, benchmark native x86-64 AOT execution, then bind artifacts to plugins."
+        subtitle="Zero-GC isolated Velda Container runtime workspace, 6-layer sandboxed builds (Upload / GitHub), and content-addressed artifact registry compiled to native machine code per edge CPU."
         actions={
           <div className="flex items-center gap-2">
             {activeSha.length === 64 && canCreatePlugin && (
@@ -454,11 +468,21 @@ export function ContainersPage() {
         onChange={switchTab}
         tabs={[
           { key: 'workspace', label: 'Workspace', icon: Code2 },
+          { key: 'builds', label: 'Deploy & Builds', icon: Rocket, count: builds.length },
           { key: 'artifacts', label: 'Artifacts', icon: Package, count: artifacts.length },
         ]}
       />
 
-      {tab === 'workspace' ? (
+      {tab === 'builds' ? (
+        <BuildsTab
+          builds={builds}
+          canWrite={canWrite}
+          canCreatePlugin={canCreatePlugin}
+          onRefresh={() => void loadData()}
+          onOpenWorkspace={(sha) => void loadArtifactIntoWorkspace(sha, true)}
+          onDeployPlugin={deployToPlugin}
+        />
+      ) : tab === 'workspace' ? (
         <div className="space-y-4">
           <Panel
             title="Compiler Toolchain & Actions"
@@ -704,6 +728,24 @@ export function ContainersPage() {
                         valPlaceholder="value (e.g. prod)"
                       />
                     </Field>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <Field label="Test Env Vars (baked into rodata: ctx.env)">
+                        <KvMapEditor
+                          value={envVars}
+                          onChange={setEnvVars}
+                          keyPlaceholder="APP_ENV"
+                          valPlaceholder="production"
+                        />
+                      </Field>
+                      <Field label="Test Secrets (baked into rodata: ctx.secret)">
+                        <KvMapEditor
+                          value={testSecrets}
+                          onChange={setTestSecrets}
+                          keyPlaceholder="STRIPE_KEY"
+                          valPlaceholder="sk_test_…"
+                        />
+                      </Field>
+                    </div>
                   </div>
                 ) : (
                   <div className="text-xs text-slate-500 dark:text-[#8E95A5]">
