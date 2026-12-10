@@ -34,9 +34,7 @@ fn derive_edge_key(raw_key: &str) -> Result<LessSafeKey, ContainerError> {
         ));
     }
     let signing_key = hmac::Key::new(hmac::HMAC_SHA256, trimmed.as_bytes());
-    let mut subkey = hmac::sign(&signing_key, EDGE_SEAL_LABEL)
-        .as_ref()
-        .to_vec();
+    let mut subkey = hmac::sign(&signing_key, EDGE_SEAL_LABEL).as_ref().to_vec();
     let unbound = UnboundKey::new(&AES_256_GCM, &subkey)
         .map_err(|_| ContainerError::Config("invalid AES-256-GCM key material".into()));
     wipe_bytes(&mut subkey);

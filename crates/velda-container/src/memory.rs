@@ -20,6 +20,7 @@ pub struct ContainerArena {
     pub rodata_end: u32,
     pub value_stack_off: usize,
     pub value_stack_slots: usize,
+    fiber_stack: Option<ArenaRegion>,
     dirty_bitmap: Box<[u64]>,
     pub globals: Box<[u64]>,
     initial_globals: Box<[u64]>,
@@ -118,6 +119,7 @@ impl ContainerArena {
             rodata_end,
             value_stack_off: linear_len,
             value_stack_slots,
+            fiber_stack: None,
             dirty_bitmap: vec![0u64; bitmap_words].into_boxed_slice(),
             globals: live_globals,
             initial_globals,
@@ -154,6 +156,17 @@ impl ContainerArena {
             let ptr = self.region.as_mut_ptr().add(self.value_stack_off) as *mut u64;
             std::slice::from_raw_parts_mut(ptr, self.value_stack_slots)
         }
+    }
+
+    /// Lazily allocates a 64 KiB 16-byte-aligned native call stack on `ArenaRegion` for cooperative fuel-slice fibers.
+    pub fn ensure_fiber_stack_top(&mut self) -> usize {
+        const FIBER_STACK_BYTES: usize = 64 * 1024;
+        let region = self.fiber_stack.get_or_insert_with(|| {
+            let owner: OwnerId = register_global_owner("velda_container_fiber");
+            acquire_or_dedicated(owner, FIBER_STACK_BYTES / PAGE_SIZE, FLAG_LOCAL)
+        });
+        let base = region.as_mut_ptr() as usize;
+        (base + FIBER_STACK_BYTES) & !15
     }
 
     #[inline(always)]

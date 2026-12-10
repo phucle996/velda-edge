@@ -24,8 +24,9 @@ const TRAP_INDIRECT_TYPE: u32 = 11;
 const TRAP_HOST: u32 = 12;
 
 #[repr(C)]
-struct NativeExecCtx {
+pub(crate) struct NativeExecCtx {
     trampoline_rsp: usize,
+    guest_rsp: usize,
     mem_base: *mut u8,
     mem_len: u64,
     writable_len: u64,
@@ -34,6 +35,7 @@ struct NativeExecCtx {
     lbase: *mut u64,
     stack_limit: *mut u64,
     fuel: u64,
+    total_fuel_rem: u64,
     globals_ptr: *mut u64,
     dirty_bitmap_ptr: *mut u64,
     table_ptrs: *const usize,
@@ -52,6 +54,7 @@ struct NativeExecCtx {
 }
 
 const OFF_TRAMPOLINE_RSP: i32 = offset_of!(NativeExecCtx, trampoline_rsp) as i32;
+const OFF_GUEST_RSP: i32 = offset_of!(NativeExecCtx, guest_rsp) as i32;
 const OFF_MEM_BASE: i32 = offset_of!(NativeExecCtx, mem_base) as i32;
 const OFF_MEM_LEN: i32 = offset_of!(NativeExecCtx, mem_len) as i32;
 const OFF_WRITABLE_LEN: i32 = offset_of!(NativeExecCtx, writable_len) as i32;
@@ -60,6 +63,7 @@ const OFF_VSP: i32 = offset_of!(NativeExecCtx, vsp) as i32;
 const OFF_LBASE: i32 = offset_of!(NativeExecCtx, lbase) as i32;
 const OFF_STACK_LIMIT: i32 = offset_of!(NativeExecCtx, stack_limit) as i32;
 const OFF_FUEL: i32 = offset_of!(NativeExecCtx, fuel) as i32;
+const OFF_TOTAL_FUEL_REM: i32 = offset_of!(NativeExecCtx, total_fuel_rem) as i32;
 const OFF_GLOBALS_PTR: i32 = offset_of!(NativeExecCtx, globals_ptr) as i32;
 const OFF_DIRTY_BITMAP: i32 = offset_of!(NativeExecCtx, dirty_bitmap_ptr) as i32;
 const OFF_TABLE_PTRS: i32 = offset_of!(NativeExecCtx, table_ptrs) as i32;
@@ -780,10 +784,30 @@ impl CodeBuf {
     }
 }
 
+pub enum SliceExecResult {
+    Done(Option<u64>),
+    Yielded,
+}
+
+pub(crate) struct NativeSliceState {
+    ctx: NativeExecCtx,
+    nres: usize,
+    slice_fuel: u64,
+}
+
+impl NativeSliceState {
+    #[inline]
+    pub fn remaining_fuel(&self) -> u64 {
+        self.ctx.fuel.saturating_add(self.ctx.total_fuel_rem)
+    }
+}
+
 pub struct NativeModule {
     code_ptr: *mut u8,
     code_len: usize,
     entry_trampoline_off: usize,
+    fiber_entry_trampoline_off: usize,
+    fiber_resume_trampoline_off: usize,
     func_offsets: Box<[usize]>,
     table_ptrs: Box<[usize]>,
     table_canon_types: Box<[u32]>,
@@ -855,6 +879,7 @@ impl NativeModule {
 
         let mut ctx = NativeExecCtx {
             trampoline_rsp: 0,
+            guest_rsp: 0,
             mem_base,
             mem_len,
             writable_len,
@@ -863,6 +888,7 @@ impl NativeModule {
             lbase: stack_base,
             stack_limit,
             fuel: *fuel,
+            total_fuel_rem: 0,
             globals_ptr,
             dirty_bitmap_ptr,
             table_ptrs: self.table_ptrs.as_ptr(),
@@ -898,6 +924,146 @@ impl NativeModule {
             }
         } else {
             Err(decode_trap(&ctx))
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_slice(
+        &self,
+        module: &ValidatedModule,
+        arena: &mut ContainerArena,
+        host: &mut ContainerHostCtx,
+        entry_func: u32,
+        args: &[u64],
+        total_fuel: u64,
+        slice_fuel: u64,
+    ) -> Result<(NativeSliceState, SliceExecResult), ContainerTrap> {
+        let entry_tidx = module
+            .func_type_index(entry_func)
+            .ok_or(ContainerTrap::Unreachable {
+                func_idx: entry_func,
+                pc: 0,
+            })?;
+        let nres = module.types[entry_tidx as usize].results.len();
+        let max_slots = arena.value_stack_slots;
+        let rodata_end = module.rodata_end as u64;
+        let mem_len = arena.linear_len as u64;
+        let writable_len = arena.writable_len as u64;
+        let mem_base = arena.linear_ptr_mut();
+        let guest_rsp = arena.ensure_fiber_stack_top();
+        let stack_base = arena.value_stack_mut().as_mut_ptr();
+        // SAFETY: `stack_base` spans `max_slots` u64 elements.
+        let stack_limit = unsafe { stack_base.add(max_slots) };
+
+        if args.len() > max_slots {
+            return Err(ContainerTrap::StackOverflow {
+                func_idx: entry_func,
+            });
+        }
+        // SAFETY: `args.len() <= max_slots`.
+        unsafe {
+            for (i, &a) in args.iter().enumerate() {
+                *stack_base.add(i) = a;
+            }
+        }
+        let vsp_init = unsafe { stack_base.add(args.len()) };
+
+        let globals_ptr = arena.globals.as_mut_ptr();
+        let dirty_bitmap_ptr = arena.dirty_bitmap_mut_ptr();
+        let arena_raw = arena as *mut ContainerArena;
+
+        let slice = slice_fuel.max(1);
+        let initial_grant = total_fuel.min(slice);
+        let rem_after = total_fuel.saturating_sub(initial_grant);
+
+        let mut state = NativeSliceState {
+            ctx: NativeExecCtx {
+                trampoline_rsp: 0,
+                guest_rsp,
+                mem_base,
+                mem_len,
+                writable_len,
+                rodata_end,
+                vsp: vsp_init,
+                lbase: stack_base,
+                stack_limit,
+                fuel: initial_grant,
+                total_fuel_rem: rem_after,
+                globals_ptr,
+                dirty_bitmap_ptr,
+                table_ptrs: self.table_ptrs.as_ptr(),
+                table_types: self.table_canon_types.as_ptr(),
+                table_len: self.table_ptrs.len() as u64,
+                call_depth: 0,
+                max_call_depth: module.limits.max_call_depth as u32,
+                host_trampoline: native_host_trampoline as *const () as usize,
+                slow_trampoline: native_slow_trampoline as *const () as usize,
+                host_ctx: host as *mut ContainerHostCtx,
+                arena_ptr: arena_raw,
+                trap_kind: 0,
+                trap_func: 0,
+                trap_arg0: 0,
+                trap_arg1: 0,
+            },
+            nres,
+            slice_fuel: slice,
+        };
+
+        // SAFETY: `fiber_entry_trampoline_off` switches onto `guest_rsp` (64 KiB ArenaRegion fiber stack)
+        // and invokes `target_fn` under System V AMD64 ABI.
+        let trampoline: extern "C" fn(*mut NativeExecCtx, *const u8) -> u32 =
+            unsafe { std::mem::transmute(self.code_ptr.add(self.fiber_entry_trampoline_off)) };
+        let target_fn = unsafe { self.code_ptr.add(self.func_offsets[entry_func as usize]) };
+
+        let status = trampoline(&mut state.ctx as *mut NativeExecCtx, target_fn);
+        // Clear host pointer immediately before returning so no borrow escapes across yield points.
+        state.ctx.host_ctx = std::ptr::null_mut();
+
+        match status {
+            0 => {
+                let rv = if nres == 0 {
+                    None
+                } else {
+                    // SAFETY: Validated function returned `nres >= 1` results onto `state.ctx.vsp`.
+                    Some(unsafe { *state.ctx.vsp.sub(1) })
+                };
+                Ok((state, SliceExecResult::Done(rv)))
+            }
+            2 => Ok((state, SliceExecResult::Yielded)),
+            _ => Err(decode_trap(&state.ctx)),
+        }
+    }
+
+    pub(crate) fn resume_slice(
+        &self,
+        arena: &mut ContainerArena,
+        host: &mut ContainerHostCtx,
+        state: &mut NativeSliceState,
+    ) -> Result<SliceExecResult, ContainerTrap> {
+        let grant = state.ctx.total_fuel_rem.min(state.slice_fuel);
+        state.ctx.total_fuel_rem -= grant;
+        state.ctx.fuel = state.ctx.fuel.saturating_add(grant);
+        state.ctx.host_ctx = host as *mut ContainerHostCtx;
+        state.ctx.arena_ptr = arena as *mut ContainerArena;
+
+        // SAFETY: `state.ctx.guest_rsp` points to the live suspended frame on `arena.fiber_stack`.
+        let resume: extern "C" fn(*mut NativeExecCtx) -> u32 =
+            unsafe { std::mem::transmute(self.code_ptr.add(self.fiber_resume_trampoline_off)) };
+        let status = resume(&mut state.ctx as *mut NativeExecCtx);
+        state.ctx.host_ctx = std::ptr::null_mut();
+
+        match status {
+            0 => {
+                let rv = if state.nres == 0 {
+                    None
+                } else {
+                    // SAFETY: Validated function returned `nres >= 1` results onto `state.ctx.vsp`.
+                    Some(unsafe { *state.ctx.vsp.sub(1) })
+                };
+                Ok(SliceExecResult::Done(rv))
+            }
+            2 => Ok(SliceExecResult::Yielded),
+            _ => Err(decode_trap(&state.ctx)),
         }
     }
 }
@@ -1022,6 +1188,88 @@ pub fn compile_x86_64(module: &ValidatedModule) -> Result<NativeModule, Containe
     cb.emit(&[
         0x48, 0x83, 0xC4, 0x08, 0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5B, 0x5D, 0xC3,
     ]);
+
+    // 2b. Fiber entry trampoline: extern "C" fn(ctx: rdi, target: rsi) -> u32
+    let fiber_entry_trampoline_off = cb.pos();
+    cb.emit(&[
+        0x55, 0x53, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x08,
+    ]);
+    cb.emit(&[0x48, 0x89, 0xFB]); // mov rbx, rdi
+    cb.emit(&[0x48, 0x89, 0xA3]); // mov [rbx + OFF_TRAMPOLINE_RSP], rsp
+    cb.emit_i32(OFF_TRAMPOLINE_RSP);
+    cb.emit(&[0x4C, 0x8B, 0xA3]); // mov r12, [rbx + OFF_MEM_BASE]
+    cb.emit_i32(OFF_MEM_BASE);
+    cb.emit(&[0x4C, 0x8B, 0xAB]); // mov r13, [rbx + OFF_VSP]
+    cb.emit_i32(OFF_VSP);
+    cb.emit(&[0x4C, 0x8B, 0xB3]); // mov r14, [rbx + OFF_LBASE]
+    cb.emit_i32(OFF_LBASE);
+    cb.emit(&[0x4C, 0x8B, 0xBB]); // mov r15, [rbx + OFF_FUEL]
+    cb.emit_i32(OFF_FUEL);
+    cb.emit(&[0x48, 0x8B, 0xA3]); // mov rsp, [rbx + OFF_GUEST_RSP]
+    cb.emit_i32(OFF_GUEST_RSP);
+    cb.emit(&[0xFF, 0xD6]); // call rsi
+    // Normal completion falls straight through from guest fiber stack back to host stack:
+    cb.emit(&[0x4C, 0x89, 0xAB]); // mov [rbx + OFF_VSP], r13
+    cb.emit_i32(OFF_VSP);
+    cb.emit(&[0x4C, 0x89, 0xBB]); // mov [rbx + OFF_FUEL], r15
+    cb.emit_i32(OFF_FUEL);
+    cb.emit(&[0x48, 0x8B, 0xA3]); // mov rsp, [rbx + OFF_TRAMPOLINE_RSP]
+    cb.emit_i32(OFF_TRAMPOLINE_RSP);
+    cb.emit(&[0x31, 0xC0]); // xor eax, eax
+    cb.emit(&[
+        0x48, 0x83, 0xC4, 0x08, 0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5B, 0x5D, 0xC3,
+    ]);
+
+    // 2c. Fiber resume trampoline: extern "C" fn(ctx: rdi) -> u32
+    let fiber_resume_trampoline_off = cb.pos();
+    cb.emit(&[
+        0x55, 0x53, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x08,
+    ]);
+    cb.emit(&[0x48, 0x89, 0xFB]); // mov rbx, rdi
+    cb.emit(&[0x48, 0x89, 0xA3]); // mov [rbx + OFF_TRAMPOLINE_RSP], rsp
+    cb.emit_i32(OFF_TRAMPOLINE_RSP);
+    cb.emit(&[0x4C, 0x8B, 0xA3]); // mov r12, [rbx + OFF_MEM_BASE]
+    cb.emit_i32(OFF_MEM_BASE);
+    cb.emit(&[0x4C, 0x8B, 0xAB]); // mov r13, [rbx + OFF_VSP]
+    cb.emit_i32(OFF_VSP);
+    cb.emit(&[0x4C, 0x8B, 0xB3]); // mov r14, [rbx + OFF_LBASE]
+    cb.emit_i32(OFF_LBASE);
+    cb.emit(&[0x4C, 0x8B, 0xBB]); // mov r15, [rbx + OFF_FUEL]
+    cb.emit_i32(OFF_FUEL);
+    cb.emit(&[0x48, 0x8B, 0xA3]); // mov rsp, [rbx + OFF_GUEST_RSP]
+    cb.emit_i32(OFF_GUEST_RSP);
+    cb.emit(&[0xC3]); // ret (pops saved resume RIP from guest Arena stack)
+
+    // 2d. Shared fuel-slice yield or OutOfFuel trap stub
+    let yield_or_trap_stub = cb.pos();
+    // cmp qword ptr [rbx + OFF_TOTAL_FUEL_REM], 0; je out_of_fuel
+    cb.emit(&[0x48, 0x83, 0xBB]);
+    cb.emit_i32(OFF_TOTAL_FUEL_REM);
+    cb.emit(&[0x00]);
+    let j_oof = cb.jcc_rel32(0x84);
+    // Cooperative yield: save guest stack + live Wasm registers (32B + RSP = 1 cache line)
+    cb.emit(&[0x48, 0x89, 0xA3]); // mov [rbx + OFF_GUEST_RSP], rsp
+    cb.emit_i32(OFF_GUEST_RSP);
+    cb.emit(&[0x4C, 0x89, 0xAB]); // mov [rbx + OFF_VSP], r13
+    cb.emit_i32(OFF_VSP);
+    cb.emit(&[0x4C, 0x89, 0xB3]); // mov [rbx + OFF_LBASE], r14
+    cb.emit_i32(OFF_LBASE);
+    cb.emit(&[0x4C, 0x89, 0xBB]); // mov [rbx + OFF_FUEL], r15
+    cb.emit_i32(OFF_FUEL);
+    cb.emit(&[0x48, 0x8B, 0xA3]); // mov rsp, [rbx + OFF_TRAMPOLINE_RSP]
+    cb.emit_i32(OFF_TRAMPOLINE_RSP);
+    cb.emit(&[0xB8, 0x02, 0x00, 0x00, 0x00]); // mov eax, 2 (STATUS_YIELDED)
+    cb.emit(&[
+        0x48, 0x83, 0xC4, 0x08, 0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5B, 0x5D, 0xC3,
+    ]);
+    let oof_pos = cb.pos();
+    cb.patch_rel32(j_oof, oof_pos);
+    cb.emit(&[0x45, 0x31, 0xFF]); // xor r15d, r15d
+    cb.emit(&[0xC7, 0x83]); // mov dword ptr [rbx + OFF_TRAP_KIND], TRAP_OUT_OF_FUEL
+    cb.emit_i32(OFF_TRAP_KIND);
+    cb.emit_u32(TRAP_OUT_OF_FUEL);
+    let j_trap = cb.jmp_rel32();
+    cb.patch_rel32(j_trap, trap_exit);
 
     let mut func_offsets = vec![0usize; total_funcs];
     let mut pending_calls: Vec<(usize, u32)> = Vec::new();
@@ -1161,13 +1409,26 @@ pub fn compile_x86_64(module: &ValidatedModule) -> Result<NativeModule, Containe
                     cb.emit_trap_jump(trap_exit, TRAP_UNREACHABLE, func_idx, Some(pc as u32));
                 }
                 Op::ConsumeFuel(cost) => {
+                    let retry_fuel = cb.pos();
                     // sub r15, imm32; jae ok
                     cb.emit(&[0x49, 0x81, 0xEF]);
                     cb.emit_u32(cost);
                     let j_ok = cb.jcc_rel32(0x83); // jae (CF == 0)
-                    // xor r15d, r15d
-                    cb.emit(&[0x45, 0x31, 0xFF]);
-                    cb.emit_trap_jump(trap_exit, TRAP_OUT_OF_FUEL, func_idx, Some(pc as u32));
+                    // Cold branch: restore r15, record pc/func, call yield_or_trap_stub, then retry
+                    cb.emit(&[0x49, 0x81, 0xC7]); // add r15, cost
+                    cb.emit_u32(cost);
+                    cb.emit(&[0xC7, 0x83]); // mov dword ptr [rbx + OFF_TRAP_FUNC], func_idx
+                    cb.emit_i32(OFF_TRAP_FUNC);
+                    cb.emit_u32(func_idx);
+                    cb.emit(&[0x48, 0xC7, 0x83]); // mov qword ptr [rbx + OFF_TRAP_ARG0], pc
+                    cb.emit_i32(OFF_TRAP_ARG0);
+                    cb.emit_i32(pc as i32);
+                    cb.emit(&[0xE8]); // call yield_or_trap_stub
+                    let call_disp_pos = cb.pos();
+                    cb.emit_i32(0);
+                    cb.patch_rel32(call_disp_pos, yield_or_trap_stub);
+                    let j_retry = cb.jmp_rel32();
+                    cb.patch_rel32(j_retry, retry_fuel);
                     let ok = cb.pos();
                     cb.patch_rel32(j_ok, ok);
                 }
@@ -2110,6 +2371,8 @@ pub fn compile_x86_64(module: &ValidatedModule) -> Result<NativeModule, Containe
         code_ptr,
         code_len: map_len,
         entry_trampoline_off,
+        fiber_entry_trampoline_off,
+        fiber_resume_trampoline_off,
         func_offsets: func_offsets.into_boxed_slice(),
         table_ptrs: table_ptrs.into_boxed_slice(),
         table_canon_types: table_canon_types.into_boxed_slice(),

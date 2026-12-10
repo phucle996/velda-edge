@@ -28,9 +28,10 @@ pub use meta::{
 };
 pub use runtime::{
     ACTION_CONTINUE, ACTION_REJECT, ACTION_RESPOND, CTX_HEADER_LEN, ContainerFailMode,
-    ContainerImage, ContainerInstance, ContainerOutcome, ExecBackend, META_SCRATCH_LEN,
-    MIN_MUT_LOG_LEN, OP_BODY_SET, OP_HEADER_DEL, OP_HEADER_SET, OP_REJECT, OP_RESPOND,
-    OP_SET_STATUS, PHASE_POST_RESPONSE, PHASE_PRE_ROUTE, PHASE_PRE_UPSTREAM, RequestInput,
+    ContainerImage, ContainerInstance, ContainerOutcome, ContainerSliceRun, ExecBackend,
+    META_SCRATCH_LEN, MIN_MUT_LOG_LEN, OP_BODY_SET, OP_HEADER_DEL, OP_HEADER_SET, OP_REJECT,
+    OP_RESPOND, OP_SET_STATUS, PHASE_POST_RESPONSE, PHASE_PRE_ROUTE, PHASE_PRE_UPSTREAM,
+    RequestInput, SliceStep,
 };
 pub use seal::{
     BakedEnvTable, EDGE_ENC_PREFIX, ENV_FLAG_PLAIN, ENV_FLAG_SECRET, seal_edge_secret,

@@ -12,6 +12,31 @@ struct VmFrame {
     base: usize,
 }
 
+pub enum VmSliceResult {
+    Done(Option<u64>),
+    Yielded,
+}
+
+pub(crate) struct VmSliceState {
+    frames: [VmFrame; MAX_CALL_DEPTH as usize],
+    depth: usize,
+    cur_func_idx: u32,
+    cur_local_idx: u32,
+    base: usize,
+    sp: usize,
+    pc: usize,
+    fuel: u64,
+    total_fuel_rem: u64,
+    slice_fuel: u64,
+}
+
+impl VmSliceState {
+    #[inline]
+    pub fn remaining_fuel(&self) -> u64 {
+        self.fuel.saturating_add(self.total_fuel_rem)
+    }
+}
+
 #[inline(always)]
 fn check_load(
     mem: &[u8],
@@ -249,11 +274,37 @@ pub fn execute_vm(
     args: &[u64],
     fuel: &mut u64,
 ) -> Result<Option<u64>, ContainerTrap> {
+    let (state, step) = match start_vm_slice(module, arena, host, entry_func, args, *fuel, *fuel) {
+        Ok(v) => v,
+        Err(trap) => {
+            if matches!(trap, ContainerTrap::OutOfFuel { .. }) {
+                *fuel = 0;
+            }
+            return Err(trap);
+        }
+    };
+    *fuel = state.remaining_fuel();
+    match step {
+        VmSliceResult::Done(rv) => Ok(rv),
+        VmSliceResult::Yielded => Err(ContainerTrap::OutOfFuel {
+            func_idx: state.cur_func_idx,
+            pc: state.pc as u32,
+        }),
+    }
+}
+
+pub(crate) fn start_vm_slice(
+    module: &ValidatedModule,
+    arena: &mut ContainerArena,
+    host: &mut ContainerHostCtx,
+    entry_func: u32,
+    args: &[u64],
+    total_fuel: u64,
+    slice_fuel: u64,
+) -> Result<(VmSliceState, VmSliceResult), ContainerTrap> {
     let num_imports = module.host_imports.len() as u32;
-    let max_depth = module.limits.max_call_depth.min(MAX_CALL_DEPTH) as usize;
     let max_slots = arena.value_stack_slots;
     let rodata_end = module.rodata_end;
-    let linear_len = arena.linear_len;
     let writable_len = arena.writable_len;
 
     if entry_func < num_imports {
@@ -268,10 +319,21 @@ pub fn execute_vm(
             writable_len,
             hargs,
         )?;
-        return Ok(res.map(|v| (v as u32) as u64));
+        let st = VmSliceState {
+            frames: [VmFrame::default(); MAX_CALL_DEPTH as usize],
+            depth: 0,
+            cur_func_idx: entry_func,
+            cur_local_idx: 0,
+            base: 0,
+            sp: 0,
+            pc: 0,
+            fuel: total_fuel,
+            total_fuel_rem: 0,
+            slice_fuel: slice_fuel.max(1),
+        };
+        return Ok((st, VmSliceResult::Done(res.map(|v| (v as u32) as u64))));
     }
 
-    let mut frames = [VmFrame::default(); MAX_CALL_DEPTH as usize];
     let entry_local = entry_func - num_imports;
     let entry_vf = &module.funcs[entry_local as usize];
     let entry_locals = entry_vf.num_locals as usize;
@@ -289,12 +351,59 @@ pub fn execute_vm(
         stack[args.len()..entry_locals].fill(0);
     }
 
-    let mut depth: usize = 1;
-    let mut cur_func_idx = entry_func;
-    let mut cur_local_idx = entry_local;
-    let mut base: usize = 0;
-    let mut sp: usize = entry_locals;
-    let mut pc: usize = 0;
+    let slice = slice_fuel.max(1);
+    let initial_grant = total_fuel.min(slice);
+    let mut state = VmSliceState {
+        frames: [VmFrame::default(); MAX_CALL_DEPTH as usize],
+        depth: 1,
+        cur_func_idx: entry_func,
+        cur_local_idx: entry_local,
+        base: 0,
+        sp: entry_locals,
+        pc: 0,
+        fuel: initial_grant,
+        total_fuel_rem: total_fuel.saturating_sub(initial_grant),
+        slice_fuel: slice,
+    };
+
+    let res = run_vm_loop(module, arena, host, &mut state)?;
+    Ok((state, res))
+}
+
+pub(crate) fn resume_vm_slice(
+    module: &ValidatedModule,
+    arena: &mut ContainerArena,
+    host: &mut ContainerHostCtx,
+    state: &mut VmSliceState,
+) -> Result<VmSliceResult, ContainerTrap> {
+    let grant = state.total_fuel_rem.min(state.slice_fuel);
+    state.total_fuel_rem -= grant;
+    state.fuel = state.fuel.saturating_add(grant);
+    run_vm_loop(module, arena, host, state)
+}
+
+fn run_vm_loop(
+    module: &ValidatedModule,
+    arena: &mut ContainerArena,
+    host: &mut ContainerHostCtx,
+    state: &mut VmSliceState,
+) -> Result<VmSliceResult, ContainerTrap> {
+    let num_imports = module.host_imports.len() as u32;
+    let max_depth = module.limits.max_call_depth.min(MAX_CALL_DEPTH) as usize;
+    let max_slots = arena.value_stack_slots;
+    let rodata_end = module.rodata_end;
+    let linear_len = arena.linear_len;
+    let writable_len = arena.writable_len;
+
+    let frames = &mut state.frames;
+    let mut depth = state.depth;
+    let mut cur_func_idx = state.cur_func_idx;
+    let mut cur_local_idx = state.cur_local_idx;
+    let mut base = state.base;
+    let mut sp = state.sp;
+    let mut pc = state.pc;
+    let mut slice_fuel = state.fuel;
+    let total_fuel_rem = state.total_fuel_rem;
 
     let mut ops = module.funcs[cur_local_idx as usize].ops.as_ref();
     let mut br_tables = module.funcs[cur_local_idx as usize].br_tables.as_ref();
@@ -334,14 +443,24 @@ pub fn execute_vm(
             }
             Op::ConsumeFuel(cost) => {
                 let c = cost as u64;
-                if *fuel < c {
-                    *fuel = 0;
-                    return Err(ContainerTrap::OutOfFuel {
-                        func_idx: cur_func_idx,
-                        pc: (pc - 1) as u32,
-                    });
+                if slice_fuel < c {
+                    if total_fuel_rem == 0 {
+                        state.fuel = 0;
+                        return Err(ContainerTrap::OutOfFuel {
+                            func_idx: cur_func_idx,
+                            pc: (pc - 1) as u32,
+                        });
+                    }
+                    state.depth = depth;
+                    state.cur_func_idx = cur_func_idx;
+                    state.cur_local_idx = cur_local_idx;
+                    state.base = base;
+                    state.sp = sp;
+                    state.pc = pc - 1;
+                    state.fuel = slice_fuel;
+                    return Ok(VmSliceResult::Yielded);
                 }
-                *fuel -= c;
+                slice_fuel -= c;
             }
             Op::Br(bt) => {
                 // SAFETY: `stack_ptr` spans `max_slots` elements disjoint from `linear_ptr`.
@@ -375,11 +494,12 @@ pub fn execute_vm(
                 let fty_idx = module.funcs[cur_local_idx as usize].type_idx as usize;
                 let nres = module.types[fty_idx].results.len();
                 if depth == 1 {
-                    return Ok(if nres == 0 {
+                    state.fuel = slice_fuel;
+                    return Ok(VmSliceResult::Done(if nres == 0 {
                         None
                     } else {
                         Some(unsafe { *stack_ptr.add(sp - 1) })
-                    });
+                    }));
                 }
                 let res_src = sp - nres;
                 for i in 0..nres {

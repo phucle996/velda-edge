@@ -429,4 +429,103 @@ mod tests {
             Some("yes")
         );
     }
+
+    #[test]
+    fn heavy_sliced_pool_429_and_lru() {
+        let meta = VeldaMeta {
+            abi_version: 1,
+            header_mode: HeaderMode::None,
+            body_mode: BodyMode::None,
+            header_max_bytes: 0,
+            body_max_bytes: 0,
+        };
+        let arena_len = meta.min_arena_bytes();
+        let body_wat = r#"
+            (func (export "velda_handle") (param $ctx i32) (result i32)
+                (local $i i32)
+                (local.set $i (i32.const 400))
+                (loop $l
+                    (local.set $i (i32.sub (local.get $i) (i32.const 1)))
+                    (br_if $l (local.get $i))
+                )
+                (i32.const 0)
+            )
+        "#;
+        let wasm = make_wat_plugin(body_wat, arena_len, meta);
+        let cfg = CustomContainerConfig {
+            artifact_sha256: "b".repeat(64),
+            task_weight: 0,
+            run_in_background: false,
+            fail_mode: CustomFailMode::FailClosed,
+            params: Default::default(),
+            env: Default::default(),
+            secrets: Default::default(),
+            max_rodata_bytes: DEFAULT_RODATA_BYTES,
+            max_stack_bytes: DEFAULT_STACK_BYTES,
+            max_heap_bytes: DEFAULT_HEAP_BYTES,
+            max_log_bytes: DEFAULT_LOG_BYTES,
+            max_call_depth: DEFAULT_CALL_DEPTH,
+            max_fuel: 50_000,
+            slice_fuel: 1_000,
+            max_concurrency_per_core: 2,
+            idle_ttl_ms: 100,
+            max_code_bytes: DEFAULT_CODE_BYTES,
+        };
+        let plugin = std::sync::Arc::new(
+            CustomContainerPlugin::from_wasm_bytes("heavy-fn", cfg, &wasm).unwrap(),
+        );
+        assert!(plugin.is_heavy_sliced());
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let mut r1 = L7Request::new(
+                HttpMethod::Get,
+                Uri::from_static("/h1"),
+                Version::HTTP_11,
+                HeaderWorkspace::default(),
+                Body::Empty,
+            );
+            let mut r2 = L7Request::new(
+                HttpMethod::Get,
+                Uri::from_static("/h2"),
+                Version::HTTP_11,
+                HeaderWorkspace::default(),
+                Body::Empty,
+            );
+            let mut r3 = L7Request::new(
+                HttpMethod::Get,
+                Uri::from_static("/h3"),
+                Version::HTTP_11,
+                HeaderWorkspace::default(),
+                Body::Empty,
+            );
+            let (mut t1, mut t2, mut t3) = (0u32, 0u32, 0u32);
+
+            assert!(plugin.try_on_upstream_request(&mut r1, &mut t1).is_none());
+
+            let (a1, a2, a3) = tokio::join!(
+                plugin.on_upstream_request_async(&mut r1, &mut t1),
+                plugin.on_upstream_request_async(&mut r2, &mut t2),
+                plugin.on_upstream_request_async(&mut r3, &mut t3),
+            );
+            let mut continues = 0;
+            let mut too_many = 0;
+            for a in [a1, a2, a3] {
+                match a {
+                    Action::Continue => continues += 1,
+                    Action::Respond(resp) if resp.status == StatusCode::TOO_MANY_REQUESTS => {
+                        too_many += 1
+                    }
+                    other => panic!("unexpected action: {other:?}"),
+                }
+            }
+            assert_eq!(continues, 2);
+            assert_eq!(too_many, 1);
+
+            let far_future = velda_core::clock::coarse_millis() + 10_000;
+            assert_eq!(plugin.reclaim_idle_current_core(far_future), 2);
+        });
+    }
 }

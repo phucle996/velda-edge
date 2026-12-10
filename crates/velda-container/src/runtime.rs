@@ -9,12 +9,12 @@ use velda_core::{Action, Body, HeaderWorkspace, HttpMethod, L7Response, RequestS
 use crate::error::{ContainerError, ContainerTrap};
 use crate::host::{ContainerHostCtx, ContainerTelemetry};
 #[cfg(target_arch = "x86_64")]
-use crate::jit_x86_64::{NativeModule, compile_x86_64};
+use crate::jit_x86_64::{NativeModule, NativeSliceState, SliceExecResult, compile_x86_64};
 use crate::limits::ContainerLimits;
 use crate::memory::ContainerArena;
 use crate::meta::VeldaMeta;
 use crate::validator::{ValidatedModule, decode_and_validate};
-use crate::vm::execute_vm;
+use crate::vm::{VmSliceResult, VmSliceState, execute_vm, resume_vm_slice, start_vm_slice};
 
 pub const CTX_HEADER_LEN: usize = 88;
 pub const META_SCRATCH_LEN: usize = 4096;
@@ -237,6 +237,32 @@ pub struct ContainerOutcome {
     pub telemetry: ContainerTelemetry,
     pub logs: Vec<String>,
 }
+
+#[derive(Debug)]
+pub enum SliceStep {
+    Yielded { yields: u32 },
+    Done(Box<ContainerOutcome>),
+}
+
+enum SliceEngineState {
+    #[cfg(target_arch = "x86_64")]
+    Native(Box<NativeSliceState>),
+    Vm(Box<VmSliceState>),
+}
+
+pub struct ContainerSliceRun {
+    engine: SliceEngineState,
+    t0: velda_core::clock::FastTimestamp,
+    fuel_limit: u64,
+    yields: u32,
+    host_calls: u32,
+    header_reads: u32,
+    header_writes: u32,
+}
+
+// SAFETY: `ContainerSliceRun` is uniquely owned alongside its `ContainerInstance`, and `host_ctx`
+// is cleared to null before returning `Yielded`, so no transient stack borrow crosses await points.
+unsafe impl Send for ContainerSliceRun {}
 
 pub struct RequestInput<'a> {
     pub state: &'a RequestState,
@@ -807,6 +833,502 @@ impl ContainerInstance {
             logs,
         }
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_http_slice(
+        &mut self,
+        image: &ContainerImage,
+        params: &Arc<BTreeMap<String, String>>,
+        input: &RequestInput<'_>,
+        slice_fuel: u64,
+        headers: &mut HeaderWorkspace,
+        body: &mut Body,
+        out_status: Option<&mut StatusCode>,
+    ) -> Result<ContainerSliceRun, Box<ContainerOutcome>> {
+        let meta = image.module.meta;
+        let fuel_limit = input.fuel_limit.min(image.module.limits.max_fuel);
+        let rodata_bytes = image.module.total_rodata_bytes;
+        let linear_bytes = self.arena.linear_len;
+
+        if meta.body_mode.is_clone() && body.len() > meta.body_max_bytes as usize {
+            return Err(Box::new(ContainerOutcome {
+                action: if input.phase == PHASE_POST_RESPONSE {
+                    Action::Continue
+                } else {
+                    Action::Respond(L7Response::from_bytes(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        Bytes::from_static(b"Payload Too Large"),
+                    ))
+                },
+                telemetry: ContainerTelemetry {
+                    fuel_limit,
+                    linear_memory_bytes: linear_bytes,
+                    rodata_bytes,
+                    trap: Some(ContainerTrap::HostTrap { code: 413 }),
+                    ..Default::default()
+                },
+                logs: Vec::new(),
+            }));
+        }
+
+        let arena_ptr = self.arena_ptr;
+        let arena_len = self.arena_len;
+        let header_off = self.header_off;
+        let body_off = self.body_off;
+        let mut_log_off = self.mut_log_off;
+        let mut_log_cap = self.mut_log_cap;
+        let log_buf_off = self.arena.log_buf_off;
+        let log_buf_cap = self.arena.log_buf_cap;
+        let env_buf_off = self.arena.env_buf_off;
+        let env_buf_len = self.arena.env_buf_len;
+
+        let mut hdr_overflow = false;
+        {
+            let mem = self.arena.linear_mem_mut();
+            if self.prev_log_len > 0 && log_buf_cap > 0 {
+                let clear_len = self.prev_log_len.min(log_buf_cap);
+                mem[log_buf_off..log_buf_off + clear_len].fill(0);
+                self.prev_log_len = 0;
+            }
+            let arena_slice = &mut mem[arena_ptr..arena_ptr + arena_len];
+
+            let mut m_cur = CTX_HEADER_LEN;
+            let m_limit = CTX_HEADER_LEN + META_SCRATCH_LEN;
+            let path_off = m_cur;
+            let path_len = input.path.len().min(m_limit - m_cur);
+            arena_slice[m_cur..m_cur + path_len].copy_from_slice(&input.path[..path_len]);
+            m_cur += path_len;
+            let query_off = m_cur;
+            let query_len = input.query.len().min(m_limit - m_cur);
+            arena_slice[m_cur..m_cur + query_len].copy_from_slice(&input.query[..query_len]);
+            m_cur += query_len;
+            let ip_off = m_cur;
+            let ip_len = input.client_ip.len().min(m_limit - m_cur);
+            arena_slice[m_cur..m_cur + ip_len].copy_from_slice(&input.client_ip[..ip_len]);
+            m_cur += ip_len;
+
+            let curr_meta_len = m_cur - CTX_HEADER_LEN;
+            if curr_meta_len < self.prev_meta_len {
+                arena_slice[CTX_HEADER_LEN + curr_meta_len..CTX_HEADER_LEN + self.prev_meta_len]
+                    .fill(0);
+            }
+            self.prev_meta_len = curr_meta_len;
+
+            let curr_header_len = if meta.header_mode.is_clone() {
+                let hdr_slice =
+                    &mut arena_slice[header_off..header_off + meta.header_max_bytes as usize];
+                match encode_flat_header_table(headers, hdr_slice) {
+                    Some(written) => {
+                        if written < self.prev_header_len {
+                            hdr_slice[written..self.prev_header_len].fill(0);
+                        }
+                        self.prev_header_len = written;
+                        written
+                    }
+                    None => {
+                        hdr_overflow = true;
+                        0
+                    }
+                }
+            } else {
+                0
+            };
+
+            let curr_body_len = if !hdr_overflow && meta.body_mode.is_clone() {
+                let b_slice = body.as_slice();
+                let dst = &mut arena_slice[body_off..body_off + meta.body_max_bytes as usize];
+                dst[..b_slice.len()].copy_from_slice(b_slice);
+                if b_slice.len() < self.prev_body_len {
+                    dst[b_slice.len()..self.prev_body_len].fill(0);
+                }
+                self.prev_body_len = b_slice.len();
+                b_slice.len()
+            } else {
+                0
+            };
+
+            if self.prev_mut_len > 0 {
+                let clear_len = self.prev_mut_len.min(mut_log_cap);
+                arena_slice[mut_log_off..mut_log_off + clear_len].fill(0);
+                self.prev_mut_len = 0;
+            }
+
+            put_u32(arena_slice, 0, input.phase);
+            put_u32(arena_slice, 4, input.method as u32);
+            put_u32(arena_slice, 8, input.status as u32);
+            put_u32(arena_slice, 12, (arena_ptr + path_off) as u32);
+            put_u32(arena_slice, 16, path_len as u32);
+            put_u32(arena_slice, 20, (arena_ptr + query_off) as u32);
+            put_u32(arena_slice, 24, query_len as u32);
+            put_u32(arena_slice, 28, (arena_ptr + ip_off) as u32);
+            put_u32(arena_slice, 32, ip_len as u32);
+            put_u32(
+                arena_slice,
+                36,
+                if meta.header_mode.is_clone() {
+                    (arena_ptr + header_off) as u32
+                } else {
+                    0
+                },
+            );
+            put_u32(arena_slice, 40, curr_header_len as u32);
+            put_u32(
+                arena_slice,
+                44,
+                if meta.body_mode.is_clone() {
+                    (arena_ptr + body_off) as u32
+                } else {
+                    0
+                },
+            );
+            put_u32(arena_slice, 48, curr_body_len as u32);
+            put_u32(arena_slice, 52, (arena_ptr + mut_log_off) as u32);
+            put_u32(arena_slice, 56, mut_log_cap as u32);
+            put_u32(arena_slice, 60, 0);
+            put_u32(
+                arena_slice,
+                64,
+                if log_buf_cap > 0 {
+                    log_buf_off as u32
+                } else {
+                    0
+                },
+            );
+            put_u32(arena_slice, 68, log_buf_cap as u32);
+            put_u32(arena_slice, 72, 0);
+            put_u32(arena_slice, 76, 0);
+            put_u32(
+                arena_slice,
+                80,
+                if env_buf_len > 0 {
+                    env_buf_off as u32
+                } else {
+                    0
+                },
+            );
+            put_u32(arena_slice, 84, env_buf_len as u32);
+        }
+
+        if hdr_overflow {
+            return Err(Box::new(ContainerOutcome {
+                action: if input.phase == PHASE_POST_RESPONSE {
+                    Action::Continue
+                } else {
+                    Action::Respond(L7Response::from_bytes(
+                        StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+                        Bytes::from_static(b"Request Header Fields Too Large"),
+                    ))
+                },
+                telemetry: ContainerTelemetry {
+                    fuel_limit,
+                    linear_memory_bytes: linear_bytes,
+                    rodata_bytes,
+                    trap: Some(ContainerTrap::HostTrap { code: 431 }),
+                    ..Default::default()
+                },
+                logs: Vec::new(),
+            }));
+        }
+
+        let t0 = velda_core::clock::fast_now();
+        let mut host = ContainerHostCtx::new(meta, headers as *mut HeaderWorkspace, params);
+
+        #[cfg(target_arch = "x86_64")]
+        if let Some(ref nm) = image.native {
+            return match nm.start_slice(
+                &image.module,
+                &mut self.arena,
+                &mut host,
+                image.module.export_handle,
+                &[arena_ptr as u64],
+                fuel_limit,
+                slice_fuel,
+            ) {
+                Ok((st, SliceExecResult::Yielded)) => Ok(ContainerSliceRun {
+                    engine: SliceEngineState::Native(Box::new(st)),
+                    t0,
+                    fuel_limit,
+                    yields: 1,
+                    host_calls: host.host_calls,
+                    header_reads: host.header_reads,
+                    header_writes: host.header_writes,
+                }),
+                Ok((st, SliceExecResult::Done(val))) => Err(Box::new(self.finish_http_slice(
+                    image,
+                    input,
+                    t0,
+                    fuel_limit,
+                    st.remaining_fuel(),
+                    host.host_calls,
+                    host.header_reads,
+                    host.header_writes,
+                    Ok(val),
+                    headers,
+                    body,
+                    out_status,
+                ))),
+                Err(trap) => Err(Box::new(self.finish_http_slice(
+                    image,
+                    input,
+                    t0,
+                    fuel_limit,
+                    0,
+                    host.host_calls,
+                    host.header_reads,
+                    host.header_writes,
+                    Err(trap),
+                    headers,
+                    body,
+                    out_status,
+                ))),
+            };
+        }
+
+        match start_vm_slice(
+            &image.module,
+            &mut self.arena,
+            &mut host,
+            image.module.export_handle,
+            &[arena_ptr as u64],
+            fuel_limit,
+            slice_fuel,
+        ) {
+            Ok((st, VmSliceResult::Yielded)) => Ok(ContainerSliceRun {
+                engine: SliceEngineState::Vm(Box::new(st)),
+                t0,
+                fuel_limit,
+                yields: 1,
+                host_calls: host.host_calls,
+                header_reads: host.header_reads,
+                header_writes: host.header_writes,
+            }),
+            Ok((st, VmSliceResult::Done(val))) => Err(Box::new(self.finish_http_slice(
+                image,
+                input,
+                t0,
+                fuel_limit,
+                st.remaining_fuel(),
+                host.host_calls,
+                host.header_reads,
+                host.header_writes,
+                Ok(val),
+                headers,
+                body,
+                out_status,
+            ))),
+            Err(trap) => Err(Box::new(self.finish_http_slice(
+                image,
+                input,
+                t0,
+                fuel_limit,
+                0,
+                host.host_calls,
+                host.header_reads,
+                host.header_writes,
+                Err(trap),
+                headers,
+                body,
+                out_status,
+            ))),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn resume_http_slice(
+        &mut self,
+        image: &ContainerImage,
+        params: &Arc<BTreeMap<String, String>>,
+        input: &RequestInput<'_>,
+        run: &mut ContainerSliceRun,
+        headers: &mut HeaderWorkspace,
+        body: &mut Body,
+        out_status: Option<&mut StatusCode>,
+    ) -> SliceStep {
+        let mut host =
+            ContainerHostCtx::new(image.module.meta, headers as *mut HeaderWorkspace, params);
+
+        let step_res: Result<Option<Option<u64>>, ContainerTrap> = match &mut run.engine {
+            #[cfg(target_arch = "x86_64")]
+            SliceEngineState::Native(st) => {
+                let nm = image.native.as_ref().expect("native module present");
+                nm.resume_slice(&mut self.arena, &mut host, st)
+                    .map(|r| match r {
+                        SliceExecResult::Yielded => None,
+                        SliceExecResult::Done(v) => Some(v),
+                    })
+            }
+            SliceEngineState::Vm(st) => {
+                resume_vm_slice(&image.module, &mut self.arena, &mut host, st).map(|r| match r {
+                    VmSliceResult::Yielded => None,
+                    VmSliceResult::Done(v) => Some(v),
+                })
+            }
+        };
+
+        run.host_calls = run.host_calls.saturating_add(host.host_calls);
+        run.header_reads = run.header_reads.saturating_add(host.header_reads);
+        run.header_writes = run.header_writes.saturating_add(host.header_writes);
+
+        match step_res {
+            Ok(None) => {
+                run.yields = run.yields.saturating_add(1);
+                SliceStep::Yielded { yields: run.yields }
+            }
+            Ok(Some(val)) => {
+                let rem = match &run.engine {
+                    #[cfg(target_arch = "x86_64")]
+                    SliceEngineState::Native(st) => st.remaining_fuel(),
+                    SliceEngineState::Vm(st) => st.remaining_fuel(),
+                };
+                SliceStep::Done(Box::new(self.finish_http_slice(
+                    image,
+                    input,
+                    run.t0,
+                    run.fuel_limit,
+                    rem,
+                    run.host_calls,
+                    run.header_reads,
+                    run.header_writes,
+                    Ok(val),
+                    headers,
+                    body,
+                    out_status,
+                )))
+            }
+            Err(trap) => SliceStep::Done(Box::new(self.finish_http_slice(
+                image,
+                input,
+                run.t0,
+                run.fuel_limit,
+                0,
+                run.host_calls,
+                run.header_reads,
+                run.header_writes,
+                Err(trap),
+                headers,
+                body,
+                out_status,
+            ))),
+        }
+    }
+
+    pub fn abort_http_slice(&mut self) {
+        self.arena.reset_after_trap();
+        self.prev_meta_len = 0;
+        self.prev_header_len = 0;
+        self.prev_body_len = 0;
+        self.prev_mut_len = 0;
+        self.prev_log_len = 0;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_http_slice(
+        &mut self,
+        image: &ContainerImage,
+        input: &RequestInput<'_>,
+        t0: velda_core::clock::FastTimestamp,
+        fuel_limit: u64,
+        fuel_rem: u64,
+        host_calls: u32,
+        header_reads: u32,
+        header_writes: u32,
+        call_res: Result<Option<u64>, ContainerTrap>,
+        headers: &mut HeaderWorkspace,
+        body: &mut Body,
+        out_status: Option<&mut StatusCode>,
+    ) -> ContainerOutcome {
+        let duration_ns = velda_core::clock::fast_elapsed_ns(t0);
+        let fuel_used = fuel_limit.saturating_sub(fuel_rem);
+        let dirty_pages = self.arena.dirty_page_count();
+        let arena_ptr = self.arena_ptr;
+        let arena_len = self.arena_len;
+        let log_buf_off = self.arena.log_buf_off;
+        let log_buf_cap = self.arena.log_buf_cap;
+
+        let (written_log, log_truncated) = if log_buf_cap > 0 {
+            let mem = self.arena.linear_mem();
+            let arena_slice = &mem[arena_ptr..arena_ptr + arena_len];
+            let written = (get_u32(arena_slice, 72) as usize).min(log_buf_cap);
+            let truncated = (get_u32(arena_slice, 76) & 1) != 0;
+            self.prev_log_len = written;
+            (written, truncated)
+        } else {
+            (0, false)
+        };
+
+        let start_ns = if written_log > 0 || input.need_start_ns {
+            velda_core::clock::fast_to_unix_nanos(t0)
+        } else {
+            0
+        };
+
+        let logs = if written_log > 0 {
+            let raw_log = &self.arena.linear_mem()[log_buf_off..log_buf_off + written_log];
+            flush_container_logs(
+                raw_log,
+                start_ns,
+                input.state.request_id,
+                log_truncated,
+                input.emit_log_store,
+                input.capture_logs,
+            )
+        } else {
+            Vec::new()
+        };
+
+        let mut telemetry = ContainerTelemetry {
+            start_ns,
+            duration_ns,
+            fuel_used,
+            fuel_limit,
+            host_calls,
+            header_reads,
+            header_writes,
+            dirty_pages,
+            linear_memory_bytes: self.arena.linear_len,
+            rodata_bytes: image.module.total_rodata_bytes,
+            log_bytes: written_log as u32,
+            log_truncated,
+            trap: None,
+        };
+
+        let action_code = match call_res {
+            Ok(val) => val.unwrap_or(0) as u32 as i32,
+            Err(trap) => {
+                telemetry.trap = Some(trap);
+                self.abort_http_slice();
+                return ContainerOutcome {
+                    action: fail_action(input.fail_mode, input.phase),
+                    telemetry,
+                    logs,
+                };
+            }
+        };
+
+        let arena_slice = &self.arena.linear_mem()[arena_ptr..arena_ptr + arena_len];
+        let mut_len = (get_u32(arena_slice, 60) as usize).min(self.mut_log_cap);
+        self.prev_mut_len = mut_len;
+
+        let action = if mut_len == 0 && action_code == ACTION_CONTINUE {
+            Action::Continue
+        } else {
+            apply_mutation_log(
+                &arena_slice[self.mut_log_off..self.mut_log_off + mut_len],
+                image.module.meta,
+                input.phase,
+                action_code,
+                headers,
+                body,
+                out_status,
+            )
+        };
+
+        ContainerOutcome {
+            action,
+            telemetry,
+            logs,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1231,5 +1753,143 @@ mod tests {
         assert_eq!(out.telemetry.host_calls, 0);
         assert_eq!(out.logs.len(), 1);
         assert!(out.logs[0].ends_with(" 0102030405060708090a0b0c0d0e0f10 ok"));
+    }
+
+    #[test]
+    fn fuel_slice_native_and_vm() {
+        // Loop 400 times accumulating sum in local 1, then return ACTION_CONTINUE (0).
+        // Each iteration burns ~12 fuel -> ~4800 total fuel; with slice_fuel=500 -> >=8 yields.
+        let body: &[u8] = &[
+            0x01, 0x02, 0x7F, // 2 extra i32 locals: local 1 = counter, local 2 = acc
+            0x41, 0x90, 0x03, 0x21, 1, // local.set 1 = 400 (sleb128: 0x90 0x03)
+            0x03, 0x40, // loop
+            0x20, 2, 0x20, 1, 0x6A, 0x21, 2, // acc += counter
+            0x20, 1, 0x41, 0x01, 0x6B, 0x22, 1, // counter -= 1 (tee)
+            0x0D, 0x00, // br_if 0
+            0x0B, // end loop
+            0x41, 0x00, // return ACTION_CONTINUE (0)
+            0x0B,
+        ];
+        let wasm = build_minimal_module(body, Some(4096), None);
+        let limits = ContainerLimits {
+            max_fuel: 50_000,
+            ..ContainerLimits::default()
+        };
+        let img = ContainerImage::from_wasm(&wasm, limits).unwrap();
+        let mut inst = img.instantiate().unwrap();
+        let params = Arc::new(BTreeMap::new());
+        let state = RequestState::new(42);
+        let mut headers = HeaderWorkspace::default();
+        let mut req_body = Body::Empty;
+        let input = RequestInput {
+            state: &state,
+            phase: PHASE_PRE_UPSTREAM,
+            method: HttpMethod::Get,
+            status: 0,
+            path: b"/slice",
+            query: b"",
+            client_ip: b"127.0.0.1",
+            fail_mode: ContainerFailMode::FailClosed,
+            fuel_limit: 50_000,
+            need_start_ns: false,
+            emit_log_store: false,
+            capture_logs: false,
+        };
+
+        // 1. Reference single-shot execution
+        let ref_out = inst.execute_http(&img, &params, &input, &mut headers, &mut req_body, None);
+        assert!(ref_out.telemetry.trap.is_none());
+        assert!(ref_out.telemetry.fuel_used > 2_000);
+
+        // 2. Sliced execution on Native x86-64 (slice_fuel=500 -> multiple cooperative yields)
+        let mut run = inst
+            .start_http_slice(
+                &img,
+                &params,
+                &input,
+                500,
+                &mut headers,
+                &mut req_body,
+                None,
+            )
+            .expect("expected first slice to yield");
+        let mut total_yields = 1u32;
+        let sliced_out = loop {
+            match inst.resume_http_slice(
+                &img,
+                &params,
+                &input,
+                &mut run,
+                &mut headers,
+                &mut req_body,
+                None,
+            ) {
+                SliceStep::Yielded { yields } => total_yields = yields,
+                SliceStep::Done(out) => break out,
+            }
+        };
+        assert!(total_yields >= 4, "expected >=4 yields, got {total_yields}");
+        assert!(sliced_out.telemetry.trap.is_none());
+        assert_eq!(sliced_out.telemetry.fuel_used, ref_out.telemetry.fuel_used);
+
+        // 3. Sliced OutOfFuel trap when total budget < required fuel
+        let tight_input = RequestInput {
+            fuel_limit: 1_200,
+            ..input
+        };
+        let tight_out = match inst.start_http_slice(
+            &img,
+            &params,
+            &tight_input,
+            500,
+            &mut headers,
+            &mut req_body,
+            None,
+        ) {
+            Err(out) => out,
+            Ok(mut tight_run) => loop {
+                if let SliceStep::Done(out) = inst.resume_http_slice(
+                    &img,
+                    &params,
+                    &tight_input,
+                    &mut tight_run,
+                    &mut headers,
+                    &mut req_body,
+                    None,
+                ) {
+                    break out;
+                }
+            },
+        };
+        assert!(matches!(
+            tight_out.telemetry.trap,
+            Some(ContainerTrap::OutOfFuel { .. })
+        ));
+
+        // 4. Portable VM sliced execution parity
+        let mut vm_host = ContainerHostCtx::new(img.meta(), std::ptr::null_mut(), &params);
+        let (mut vm_st, first_step) = start_vm_slice(
+            &img.module,
+            &mut inst.arena,
+            &mut vm_host,
+            img.module.export_handle,
+            &[inst.arena_ptr as u64],
+            50_000,
+            500,
+        )
+        .unwrap();
+        assert!(matches!(first_step, VmSliceResult::Yielded));
+        let mut vm_yields = 1u32;
+        loop {
+            match resume_vm_slice(&img.module, &mut inst.arena, &mut vm_host, &mut vm_st).unwrap() {
+                VmSliceResult::Yielded => vm_yields += 1,
+                VmSliceResult::Done(rv) => {
+                    assert_eq!(rv, Some(0));
+                    break;
+                }
+            }
+        }
+        assert!(vm_yields >= 4);
+        assert_eq!(50_000 - vm_st.remaining_fuel(), ref_out.telemetry.fuel_used);
     }
 }
