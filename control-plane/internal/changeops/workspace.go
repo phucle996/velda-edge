@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/phucle/velda-edge/control-plane/internal/configops"
+	"github.com/phucle/velda-edge/control-plane/internal/container"
 	"github.com/phucle/velda-edge/control-plane/internal/etp"
 	"github.com/phucle/velda-edge/control-plane/internal/listener"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
@@ -38,6 +39,13 @@ func RegisterResourceRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set
 	ups.POST("", mw.Perm("upstreams:write"), svc.saveUpstream(true))
 	ups.PUT("/:id", mw.Perm("upstreams:write"), svc.saveUpstream(false))
 	ups.DELETE("/:id", mw.Perm("upstreams:write"), deleteHandler(svc, "upstream", func(ws syncbranch.WorkingDraft) []upstream.Upstream { return ws.Upstreams }, func(v upstream.Upstream) string { return v.ID }, func(id string) *configops.ResourceDeletes { return &configops.ResourceDeletes{Upstreams: []string{id}} }))
+
+	ctr := v1.Group("/containers", resTimeout, mw.Admin)
+	ctr.GET("", mw.Perm("containers:read"), listHandler(svc, func(ws syncbranch.WorkingDraft) []container.Container { return ws.Containers }, func(v container.Container) bool { return v.Enabled }, container.Redact))
+	ctr.GET("/items/:id", mw.Perm("containers:read"), getHandler(svc, "container", func(ws syncbranch.WorkingDraft) []container.Container { return ws.Containers }, func(v container.Container) (string, int64) { return v.ID, v.Version }, container.Redact))
+	ctr.POST("", mw.Perm("containers:write"), svc.saveContainer(true))
+	ctr.PUT("/items/:id", mw.Perm("containers:write"), svc.saveContainer(false))
+	ctr.DELETE("/items/:id", mw.Perm("containers:write"), deleteHandler(svc, "container", func(ws syncbranch.WorkingDraft) []container.Container { return ws.Containers }, func(v container.Container) string { return v.ID }, func(id string) *configops.ResourceDeletes { return &configops.ResourceDeletes{Containers: []string{id}} }))
 
 	rt := v1.Group("/routes", resTimeout, mw.Admin)
 	rt.GET("", mw.Perm("routes:read"), listHandler(svc, func(ws syncbranch.WorkingDraft) []route.Route { return ws.Routes }, func(v route.Route) bool { return v.Enabled }, nil))
@@ -456,5 +464,42 @@ func (s *Service) saveETP(isCreate bool) gin.HandlerFunc {
 			return
 		}
 		writeSaved(c, s, actor.ID, id, cmt.ID, code, func(ws syncbranch.WorkingDraft) []etp.ETP { return ws.ETPs }, func(v etp.ETP) (string, int64) { return v.ID, v.Version }, etp.Redact, req)
+	}
+}
+
+func (s *Service) saveContainer(isCreate bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var req container.UpsertRequest
+		if err := errx.DecodeJSON(c, &req); err != nil {
+			errx.Write(c, err)
+			return
+		}
+		id := strings.TrimSpace(req.ID)
+		if !isCreate {
+			id = strings.TrimSpace(c.Param("id"))
+		}
+		if err := container.ValidateAndNormalize(id, &req); err != nil {
+			errx.Write(c, err)
+			return
+		}
+		req.ID = id
+		actor := user.ActorFromContext(c)
+		wsPrev, err := s.loadActorWorkspace(c.Request.Context(), actor.ID)
+		if err != nil {
+			errx.Write(c, err)
+			return
+		}
+		imp := configops.ImportRequest{Containers: []container.UpsertRequest{req}}
+		if err := s.repo.SealResourceImport(wsPrev, &imp); err != nil {
+			errx.Write(c, err)
+			return
+		}
+		action, code := saveMeta(isCreate)
+		cmt, err := s.stageResourceCommit(c.Request.Context(), actor, commitMessageHeader(c, fmt.Sprintf("%s container %s", action, id)), imp)
+		if err != nil {
+			errx.Write(c, err)
+			return
+		}
+		writeSaved(c, s, actor.ID, id, cmt.ID, code, func(ws syncbranch.WorkingDraft) []container.Container { return ws.Containers }, func(v container.Container) (string, int64) { return v.ID, v.Version }, container.Redact, req)
 	}
 }

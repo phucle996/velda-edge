@@ -17,8 +17,17 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 	}
 	req.ListenerID = strings.TrimSpace(req.ListenerID)
 	req.UpstreamID = strings.TrimSpace(req.UpstreamID)
-	if req.ListenerID == "" || req.UpstreamID == "" {
-		return errx.Validation("missing_target", "listener_id and upstream_id are required")
+	req.ContainerID = strings.TrimSpace(req.ContainerID)
+	if req.ListenerID == "" {
+		return errx.Validation("missing_target", "listener_id is required")
+	}
+	hasUps := req.UpstreamID != ""
+	hasCtr := req.ContainerID != ""
+	if hasUps == hasCtr {
+		return errx.Validation("missing_target", "route must specify exactly one target: either upstream_id or container_id")
+	}
+	if hasCtr && req.Kind == "l4" {
+		return errx.Validation("invalid_target", "l4 routes cannot target a container; containers are strictly L7 HTTP targets")
 	}
 
 	if req.Kind == "l7" {

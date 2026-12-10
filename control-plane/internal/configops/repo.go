@@ -203,7 +203,7 @@ func (r *Repository) ApplyDraft(ctx context.Context, mode string, req ImportRequ
 	defer func() { _ = tx.Rollback() }()
 
 	if mode == "replace" {
-		for _, tbl := range []string{"routes", "plugins", "etps", "tls_profiles", "upstreams", "listeners"} {
+		for _, tbl := range []string{"routes", "plugins", "containers", "etps", "tls_profiles", "upstreams", "listeners"} {
 			if _, err := tx.Exec(ctx, "DELETE FROM "+tbl); err != nil {
 				return errx.Internal("clear "+tbl, err)
 			}
@@ -215,6 +215,7 @@ func (r *Repository) ApplyDraft(ctx context.Context, mode string, req ImportRequ
 		}{
 			{"routes", req.Deletes.Routes},
 			{"plugins", req.Deletes.Plugins},
+			{"containers", req.Deletes.Containers},
 			{"etps", req.Deletes.ETPs},
 			{"tls_profiles", req.Deletes.TLS},
 			{"upstreams", req.Deletes.Upstreams},
@@ -419,6 +420,31 @@ func (r *Repository) ApplyDraft(ctx context.Context, mode string, req ImportRequ
 		}
 	}
 
+	for _, item := range req.Containers {
+		id := strings.TrimSpace(item.ID)
+		enabled := item.Enabled == nil || *item.Enabled
+		var existingCfg json.RawMessage
+		if mode == "merge" {
+			_ = tx.QueryRow(ctx, `SELECT config_json FROM containers WHERE id = ?`, id).Scan(db.ScanJSON(&existingCfg))
+		}
+		cfg, err := r.secrets.SealJSON(item.Config, existingCfg, secretbox.ContainerSecretKeys)
+		if err != nil {
+			return errx.Internal("seal container config "+id, err)
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO containers (id, artifact_sha256, config_json, enabled, version, updated_at)
+			VALUES (?,?,?,?,1,?)
+			ON CONFLICT(id) DO UPDATE SET
+				artifact_sha256 = excluded.artifact_sha256,
+				config_json = excluded.config_json,
+				enabled = excluded.enabled,
+				version = containers.version + 1,
+				updated_at = excluded.updated_at
+		`, id, item.ArtifactSHA256, string(cfg), enabled, now); err != nil {
+			return errx.Internal("upsert container "+id, err)
+		}
+	}
+
 	for _, item := range req.Routes {
 		id := strings.TrimSpace(item.ID)
 		enabled := item.Enabled == nil || *item.Enabled
@@ -429,12 +455,13 @@ func (r *Repository) ApplyDraft(ctx context.Context, mode string, req ImportRequ
 			affArg = string(item.SessionAffinity)
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO routes (id, kind, listener_id, upstream_id, match_json, timeouts_json, session_affinity_json, plugins_json, enabled, version, updated_at)
-			VALUES (?,?,?,?,?,?,?,?,?,1,?)
+			INSERT INTO routes (id, kind, listener_id, upstream_id, container_id, match_json, timeouts_json, session_affinity_json, plugins_json, enabled, version, updated_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,1,?)
 			ON CONFLICT(id) DO UPDATE SET
 				kind = excluded.kind,
 				listener_id = excluded.listener_id,
 				upstream_id = excluded.upstream_id,
+				container_id = excluded.container_id,
 				match_json = excluded.match_json,
 				timeouts_json = excluded.timeouts_json,
 				session_affinity_json = excluded.session_affinity_json,
@@ -442,7 +469,7 @@ func (r *Repository) ApplyDraft(ctx context.Context, mode string, req ImportRequ
 				enabled = excluded.enabled,
 				version = routes.version + 1,
 				updated_at = excluded.updated_at
-		`, id, item.Kind, item.ListenerID, item.UpstreamID, string(matchBytes), string(item.Timeouts), affArg, string(pluginsBytes), enabled, now); err != nil {
+		`, id, item.Kind, item.ListenerID, item.UpstreamID, item.ContainerID, string(matchBytes), string(item.Timeouts), affArg, string(pluginsBytes), enabled, now); err != nil {
 			return errx.Internal("upsert route "+id, err)
 		}
 	}
@@ -553,6 +580,29 @@ func (r *Repository) RekeySecrets(ctx context.Context) (*RekeyResult, error) {
 				return nil, errx.Internal("update rekeyed plugin "+row.id, err)
 			}
 			res.Plugins++
+		}
+	}
+
+	var ctrRows []row2
+	if rows, err := tx.Query(ctx, `SELECT id, config_json FROM containers`); err == nil {
+		for rows.Next() {
+			var row row2
+			if rows.Scan(&row.id, &row.a) == nil {
+				ctrRows = append(ctrRows, row)
+			}
+		}
+		_ = rows.Close()
+	}
+	for _, row := range ctrRows {
+		cNext, changed, err := r.secrets.ReSealJSON(json.RawMessage(row.a), secretbox.ContainerSecretKeys)
+		if err != nil {
+			return nil, errx.Internal("rekey container "+row.id, err)
+		}
+		if changed {
+			if _, err := tx.Exec(ctx, `UPDATE containers SET config_json = ?, updated_at = ? WHERE id = ?`, string(cNext), now, row.id); err != nil {
+				return nil, errx.Internal("update rekeyed container "+row.id, err)
+			}
+			res.Containers++
 		}
 	}
 

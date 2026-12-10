@@ -19,27 +19,35 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 )
 
+func testAppendULEB128(buf *bytes.Buffer, val uint64) {
+	for {
+		b := byte(val & 0x7F)
+		val >>= 7
+		if val != 0 {
+			b |= 0x80
+		}
+		buf.WriteByte(b)
+		if val == 0 {
+			return
+		}
+	}
+}
+
 func buildMinimalTestWasm() []byte {
-	// Minimal valid WebAssembly module exporting memory (2 pages), velda_arena_ptr() -> 65536,
-	// velda_arena_len() -> 32768, velda_handle(i32) -> 0 (ACTION_CONTINUE).
 	var w bytes.Buffer
 	w.Write([]byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00})
 	writeSec := func(id byte, payload []byte) {
 		w.WriteByte(id)
-		appendULEB128(&w, uint64(len(payload)))
+		testAppendULEB128(&w, uint64(len(payload)))
 		w.Write(payload)
 	}
-	// Type section: type 0 = () -> i32, type 1 = (i32) -> i32
 	writeSec(1, []byte{2, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7f})
-	// Function section: 3 functions [0, 0, 1]
 	writeSec(3, []byte{3, 0, 0, 1})
-	// Memory section: 1 memory, min=2 max=2
 	writeSec(5, []byte{1, 1, 2, 2})
-	// Export section: memory, velda_arena_ptr, velda_arena_len, velda_handle
 	var exp bytes.Buffer
 	exp.WriteByte(4)
 	addExp := func(name string, kind byte, idx byte) {
-		appendULEB128(&exp, uint64(len(name)))
+		testAppendULEB128(&exp, uint64(len(name)))
 		exp.WriteString(name)
 		exp.WriteByte(kind)
 		exp.WriteByte(idx)
@@ -49,10 +57,6 @@ func buildMinimalTestWasm() []byte {
 	addExp("velda_arena_len", 0, 1)
 	addExp("velda_handle", 0, 2)
 	writeSec(7, exp.Bytes())
-	// Code section:
-	// f0: i32.const 65536 (sleb128: 0x80 0x80 0x04), end
-	// f1: i32.const 32768 (sleb128: 0x80 0x80 0x02), end
-	// f2: i32.const 0, end
 	var code bytes.Buffer
 	code.WriteByte(3)
 	for _, body := range [][]byte{
@@ -60,24 +64,20 @@ func buildMinimalTestWasm() []byte {
 		{0, 0x41, 0x80, 0x80, 0x02, 0x0b},
 		{0, 0x41, 0x00, 0x0b},
 	} {
-		appendULEB128(&code, uint64(len(body)))
+		testAppendULEB128(&code, uint64(len(body)))
 		code.Write(body)
 	}
 	writeSec(10, code.Bytes())
 	return w.Bytes()
 }
 
-func TestContractEmbed(t *testing.T) {
-	raw := buildMinimalTestWasm()
-	if hasVeldaMetaSection(raw) {
-		t.Fatal("raw wasm unexpectedly had velda_meta")
+func TestValidateContainerConfig(t *testing.T) {
+	req := UpsertRequest{
+		ArtifactSHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		Config:         json.RawMessage(`{"env":{"API_MODE":"prod"},"max_request_body_bytes":16384}`),
 	}
-	patched, err := ensureVeldaMeta(raw, &ContractInput{Header: "ref_mut", Body: "clone(65536)"})
-	if err != nil {
-		t.Fatalf("ensureVeldaMeta: %v", err)
-	}
-	if !hasVeldaMetaSection(patched) {
-		t.Fatal("expected velda_meta after embed")
+	if err := ValidateAndNormalize("hello-worker", &req); err != nil {
+		t.Fatalf("ValidateAndNormalize: %v", err)
 	}
 }
 
@@ -99,7 +99,6 @@ func TestUploadGitHubReleaseAndSimulate(t *testing.T) {
 	rawSum := sha256.Sum256(rawWasm)
 	rawHex := hex.EncodeToString(rawSum[:])
 
-	// Mock GitHub Releases API server
 	var ghSrv *httptest.Server
 	ghSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -133,13 +132,11 @@ func TestUploadGitHubReleaseAndSimulate(t *testing.T) {
 	}
 	RegisterRoutes(router.Group("/api/v1"), svc, mw)
 
-	// 1. Multipart CI push (curl -F style) with header/body contract
+	// 1. Serverless container multipart push WITHOUT velda_meta or contract fields
 	var mp bytes.Buffer
 	mwForm := multipart.NewWriter(&mp)
 	fw, _ := mwForm.CreateFormFile("file", "worker.wasm")
 	_, _ = fw.Write(rawWasm)
-	_ = mwForm.WriteField("header", "none")
-	_ = mwForm.WriteField("body", "none")
 	_ = mwForm.WriteField("git_repo", "acme/edge-fn")
 	_ = mwForm.WriteField("git_ref", "refs/heads/main")
 	_ = mwForm.WriteField("git_commit", "abcdef123456")
@@ -156,16 +153,33 @@ func TestUploadGitHubReleaseAndSimulate(t *testing.T) {
 		OK     bool   `json:"ok"`
 		SHA256 string `json:"sha256"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &upResp); err != nil || !upResp.OK || len(upResp.SHA256) != 64 {
+	if err := json.Unmarshal(w.Body.Bytes(), &upResp); err != nil || !upResp.OK || upResp.SHA256 != rawHex {
 		t.Fatalf("unexpected upload response: %s", w.Body.String())
 	}
 
-	// 2. GitHub Release import with SHA-256 verification
+	// 2. Strict custom_script upload MUST reject rawWasm lacking velda_meta directive
+	var mpScript bytes.Buffer
+	mwScript := multipart.NewWriter(&mpScript)
+	fwS, _ := mwScript.CreateFormFile("file", "worker.wasm")
+	_, _ = fwS.Write(rawWasm)
+	_ = mwScript.Close()
+	reqScript := httptest.NewRequest(http.MethodPost, "/api/v1/plugins/scripts/upload", &mpScript)
+	reqScript.Header.Set("Content-Type", mwScript.FormDataContentType())
+	wScript := httptest.NewRecorder()
+	router.ServeHTTP(wScript, reqScript)
+	var scriptResp struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(wScript.Body.Bytes(), &scriptResp); err != nil || scriptResp.OK {
+		t.Fatalf("expected custom_script upload without velda_meta to fail, got: %d %s", wScript.Code, wScript.Body.String())
+	}
+
+	// 3. GitHub Release import WITHOUT contract
 	impBody, _ := json.Marshal(map[string]any{
 		"repo":            "acme/edge-fn",
 		"tag":             "v1.0.0",
 		"expected_sha256": rawHex,
-		"contract":        map[string]string{"header": "none", "body": "none"},
 	})
 	reqImp := httptest.NewRequest(http.MethodPost, "/api/v1/containers/import-release", bytes.NewReader(impBody))
 	reqImp.Header.Set("Content-Type", "application/json")
@@ -175,7 +189,7 @@ func TestUploadGitHubReleaseAndSimulate(t *testing.T) {
 		t.Fatalf("import-release failed: %d %s", wImp.Code, wImp.Body.String())
 	}
 
-	// 3. Simulate stored artifact with edge:v1 sealed env
+	// 4. Simulate stored serverless artifact with edge:v1 sealed env
 	const sealKey = "test-ci-seal-key"
 	t.Setenv("VELDA_EDGE_SEAL_KEY", sealKey)
 	sealedVal, err := secretbox.NewEdgeSealer(sealKey).SealSecret("API_KEY", "s3cr3t")

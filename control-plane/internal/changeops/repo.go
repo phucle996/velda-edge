@@ -48,6 +48,20 @@ func (r *Repository) SealResourceImport(wsPrev syncbranch.WorkingDraft, req *con
 			return errx.Internal("seal upstream tls", err)
 		}
 	}
+	for i := range req.Containers {
+		var existingCfg json.RawMessage
+		for _, it := range wsPrev.Containers {
+			if it.ID == req.Containers[i].ID {
+				existingCfg = it.Config
+				break
+			}
+		}
+		var err error
+		req.Containers[i].Config, err = r.secrets.SealJSON(req.Containers[i].Config, existingCfg, secretbox.ContainerSecretKeys)
+		if err != nil {
+			return errx.Internal("seal container config", err)
+		}
+	}
 	for i := range req.Plugins {
 		var existingCfg json.RawMessage
 		for _, it := range wsPrev.Plugins {

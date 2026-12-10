@@ -16,6 +16,8 @@ func RegisterRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
 	g.DELETE("/artifacts/:sha256", middleware.WithTimeout(10*time.Second), mw.Perm("containers:write"), h.DeleteArtifact)
 	g.POST("/import-release", middleware.WithTimeout(45*time.Second), mw.Perm("containers:write"), h.ImportGitHubRelease)
 	g.POST("/simulate", middleware.WithTimeout(30*time.Second), mw.Perm("containers:read"), h.Simulate)
+
+	v1.POST("/plugins/scripts/upload", mw.Admin, middleware.WithTimeout(30*time.Second), mw.Perm("plugins:write"), h.UploadScriptArtifact)
 }
 
 func ServeSyncArtifact(svc *Service) gin.HandlerFunc {

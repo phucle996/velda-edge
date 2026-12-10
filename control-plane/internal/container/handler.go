@@ -22,6 +22,14 @@ func NewHandler(svc *Service) *Handler {
 }
 
 func (h *Handler) UploadArtifact(c *gin.Context) {
+	h.uploadArtifact(c, true)
+}
+
+func (h *Handler) UploadScriptArtifact(c *gin.Context) {
+	h.uploadArtifact(c, false)
+}
+
+func (h *Handler) uploadArtifact(c *gin.Context, serverless bool) {
 	var req UploadRequest
 
 	ct := strings.ToLower(c.ContentType())
@@ -50,10 +58,6 @@ func (h *Handler) UploadArtifact(c *gin.Context) {
 			errx.Write(c, errx.Validation("read_file", err.Error()))
 			return
 		}
-		var contract *ContractInput
-		if hdr, body := strings.TrimSpace(c.PostForm("header")), strings.TrimSpace(c.PostForm("body")); hdr != "" || body != "" {
-			contract = &ContractInput{Header: hdr, Body: body}
-		}
 		src := strings.TrimSpace(c.PostForm("source"))
 		if src == "" {
 			if strings.TrimSpace(c.PostForm("git_repo")) != "" || strings.TrimSpace(c.PostForm("ci_run_url")) != "" {
@@ -63,9 +67,9 @@ func (h *Handler) UploadArtifact(c *gin.Context) {
 			}
 		}
 		req = UploadRequest{
-			RawWasm:  rawWasm,
-			Contract: contract,
-			Language: c.PostForm("language"),
+			RawWasm:    rawWasm,
+			Language:   c.PostForm("language"),
+			Serverless: serverless,
 			Provenance: ArtifactProvenance{
 				Source:    src,
 				Filename:  filepath.Base(fh.Filename),
@@ -79,7 +83,6 @@ func (h *Handler) UploadArtifact(c *gin.Context) {
 		var in struct {
 			WasmBase64 string           `json:"wasm_base64"`
 			Filename   string           `json:"filename"`
-			Contract   *ContractInput   `json:"contract"`
 			Limits     *ContainerLimits `json:"limits"`
 			Language   string           `json:"language"`
 			Source     string           `json:"source"`
@@ -110,10 +113,10 @@ func (h *Handler) UploadArtifact(c *gin.Context) {
 			fname = ""
 		}
 		req = UploadRequest{
-			RawWasm:  rawWasm,
-			Contract: in.Contract,
-			Limits:   in.Limits,
-			Language: in.Language,
+			RawWasm:    rawWasm,
+			Limits:     in.Limits,
+			Language:   in.Language,
+			Serverless: serverless,
 			Provenance: ArtifactProvenance{
 				Source:    src,
 				Filename:  fname,

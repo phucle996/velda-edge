@@ -26,7 +26,7 @@ func (r *Repository) List(ctx context.Context, limit, offset int, enabled *bool)
 
 	args = append(args, limit, offset)
 	rows, err := r.store.Query(ctx, `
-		SELECT id, kind, listener_id, upstream_id, match_json, timeouts_json,
+		SELECT id, kind, listener_id, upstream_id, container_id, match_json, timeouts_json,
 		       session_affinity_json, plugins_json, enabled, version, created_at, updated_at,
 		       COUNT(*) OVER() AS total_count
 		FROM routes`+where+`
@@ -44,7 +44,7 @@ func (r *Repository) List(ctx context.Context, limit, offset int, enabled *bool)
 		var rt Route
 		var matchRaw, toRaw, affRaw, pluginsRaw json.RawMessage
 		if err := rows.Scan(
-			&rt.ID, &rt.Kind, &rt.ListenerID, &rt.UpstreamID, db.ScanJSON(&matchRaw), db.ScanJSON(&toRaw),
+			&rt.ID, &rt.Kind, &rt.ListenerID, &rt.UpstreamID, &rt.ContainerID, db.ScanJSON(&matchRaw), db.ScanJSON(&toRaw),
 			db.ScanJSON(&affRaw), db.ScanJSON(&pluginsRaw), &rt.Enabled, &rt.Version, db.ScanTime(&rt.CreatedAt), db.ScanTime(&rt.UpdatedAt), &total,
 		); err != nil {
 			return nil, 0, errx.Internal("scan route", err)

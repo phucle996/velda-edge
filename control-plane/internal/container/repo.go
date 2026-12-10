@@ -93,3 +93,38 @@ func (r *Repository) Delete(ctx context.Context, sha256 string) error {
 	}
 	return nil
 }
+
+func (r *Repository) ListContainers(ctx context.Context, limit, offset int, enabled *bool) ([]Container, int64, error) {
+	where := ""
+	var args []any
+	if enabled != nil {
+		where = " WHERE enabled = ?"
+		args = append(args, *enabled)
+	}
+	args = append(args, limit, offset)
+	rows, err := r.store.Query(ctx, `
+		SELECT id, artifact_sha256, config_json, enabled, version, created_at, updated_at,
+		       COUNT(*) OVER() AS total_count
+		FROM containers`+where+`
+		ORDER BY id ASC
+		LIMIT ? OFFSET ?
+	`, args...)
+	if err != nil {
+		return nil, 0, errx.Internal("list containers", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var total int64
+	out := []Container{}
+	for rows.Next() {
+		var c Container
+		if err := rows.Scan(
+			&c.ID, &c.ArtifactSHA256, db.ScanJSON(&c.Config),
+			&c.Enabled, &c.Version, db.ScanTime(&c.CreatedAt), db.ScanTime(&c.UpdatedAt), &total,
+		); err != nil {
+			return nil, 0, errx.Internal("scan container", err)
+		}
+		out = append(out, c)
+	}
+	return out, total, nil
+}

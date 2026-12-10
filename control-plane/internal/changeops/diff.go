@@ -111,10 +111,11 @@ func computePayloadDiff(ctx context.Context, syncSvc *syncbranch.Service, mode s
 		proposedDomains[domain], _ = json.Marshal(map[string]any{key: merged})
 	}
 
-	var delLsn, delUps, delTLS, delETP, delPlg, delRt []string
+	var delLsn, delUps, delCtr, delTLS, delETP, delPlg, delRt []string
 	if parsed.Deletes != nil {
 		delLsn = parsed.Deletes.Listeners
 		delUps = parsed.Deletes.Upstreams
+		delCtr = parsed.Deletes.Containers
 		delTLS = parsed.Deletes.TLS
 		delETP = parsed.Deletes.ETPs
 		delPlg = parsed.Deletes.Plugins
@@ -122,6 +123,7 @@ func computePayloadDiff(ctx context.Context, syncSvc *syncbranch.Service, mode s
 	}
 	mergeRaw("listeners", "listeners", parsed.Listeners, delLsn)
 	mergeRaw("upstreams", "upstreams", parsed.Upstreams, delUps)
+	mergeRaw("containers", "containers", parsed.Containers, delCtr)
 	mergeRaw("tls", "tls", parsed.TLS, delTLS)
 	mergeRaw("etp", "etps", parsed.ETPs, delETP)
 	mergeRaw("plugins", "plugins", parsed.Plugins, delPlg)
@@ -143,6 +145,7 @@ func diffDomainMaps(baseRev uint64, cur, prop map[string]json.RawMessage) DiffSu
 	}{
 		{"listeners", "listeners"},
 		{"upstreams", "upstreams"},
+		{"containers", "containers"},
 		{"routes", "routes"},
 		{"plugins", "plugins"},
 		{"etp", "etps"},

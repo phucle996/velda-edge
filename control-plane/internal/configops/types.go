@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/phucle/velda-edge/control-plane/internal/container"
 	"github.com/phucle/velda-edge/control-plane/internal/etp"
 	"github.com/phucle/velda-edge/control-plane/internal/listener"
 	"github.com/phucle/velda-edge/control-plane/internal/plugin"
@@ -104,6 +105,7 @@ type ExportBundle struct {
 	ActiveRelease  *syncbranch.Release    `json:"active_release,omitempty"`
 	Listeners      *[]listener.Listener   `json:"listeners,omitempty"`
 	Upstreams      *[]upstream.Upstream   `json:"upstreams,omitempty"`
+	Containers     *[]container.Container `json:"containers,omitempty"`
 	TLS            *[]tlspkg.Profile      `json:"tls,omitempty"`
 	ETPs           *[]etp.ETP             `json:"etp,omitempty"`
 	Plugins        *[]plugin.Plugin       `json:"plugins,omitempty"`
@@ -117,42 +119,46 @@ type ExportBundle struct {
 }
 
 type ResourceDeletes struct {
-	Listeners []string `json:"listeners,omitempty"`
-	Upstreams []string `json:"upstreams,omitempty"`
-	TLS       []string `json:"tls,omitempty"`
-	ETPs      []string `json:"etp,omitempty"`
-	Plugins   []string `json:"plugins,omitempty"`
-	Routes    []string `json:"routes,omitempty"`
+	Listeners  []string `json:"listeners,omitempty"`
+	Upstreams  []string `json:"upstreams,omitempty"`
+	Containers []string `json:"containers,omitempty"`
+	TLS        []string `json:"tls,omitempty"`
+	ETPs       []string `json:"etp,omitempty"`
+	Plugins    []string `json:"plugins,omitempty"`
+	Routes     []string `json:"routes,omitempty"`
 }
 
 type ImportRequest struct {
-	Mode      string                   `json:"mode"`
-	Listeners []listener.UpsertRequest `json:"listeners,omitempty"`
-	Upstreams []upstream.UpsertRequest `json:"upstreams,omitempty"`
-	TLS       []tlspkg.UpsertRequest   `json:"tls,omitempty"`
-	ETPs      []etp.UpsertRequest      `json:"etp,omitempty"`
-	Plugins   []plugin.UpsertRequest   `json:"plugins,omitempty"`
-	Routes    []route.UpsertRequest    `json:"routes,omitempty"`
-	Deletes   *ResourceDeletes         `json:"deletes,omitempty"`
+	Mode       string                    `json:"mode"`
+	Listeners  []listener.UpsertRequest  `json:"listeners,omitempty"`
+	Upstreams  []upstream.UpsertRequest  `json:"upstreams,omitempty"`
+	Containers []container.UpsertRequest `json:"containers,omitempty"`
+	TLS        []tlspkg.UpsertRequest    `json:"tls,omitempty"`
+	ETPs       []etp.UpsertRequest       `json:"etp,omitempty"`
+	Plugins    []plugin.UpsertRequest    `json:"plugins,omitempty"`
+	Routes     []route.UpsertRequest     `json:"routes,omitempty"`
+	Deletes    *ResourceDeletes          `json:"deletes,omitempty"`
 }
 
 type ImportResult struct {
-	Mode      string `json:"mode"`
-	DryRun    bool   `json:"dry_run,omitempty"`
-	CommitID  string `json:"commit_id,omitempty"`
-	Listeners int    `json:"listeners"`
-	Upstreams int    `json:"upstreams"`
-	TLS       int    `json:"tls"`
-	ETPs      int    `json:"etp"`
-	Plugins   int    `json:"plugins"`
-	Routes    int    `json:"routes"`
-	Note      string `json:"note"`
+	Mode       string `json:"mode"`
+	DryRun     bool   `json:"dry_run,omitempty"`
+	CommitID   string `json:"commit_id,omitempty"`
+	Listeners  int    `json:"listeners"`
+	Upstreams  int    `json:"upstreams"`
+	Containers int    `json:"containers"`
+	TLS        int    `json:"tls"`
+	ETPs       int    `json:"etp"`
+	Plugins    int    `json:"plugins"`
+	Routes     int    `json:"routes"`
+	Note       string `json:"note"`
 }
 
 type RekeyResult struct {
 	TLS            int    `json:"tls"`
 	ETPs           int    `json:"etp"`
 	Plugins        int    `json:"plugins"`
+	Containers     int    `json:"containers"`
 	Upstreams      int    `json:"upstreams"`
 	ObsConnections int    `json:"obs_connections"`
 	IAMRoles       int    `json:"iam_roles"`

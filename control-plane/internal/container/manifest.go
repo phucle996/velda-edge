@@ -2,26 +2,29 @@ package container
 
 import (
 	"bytes"
-	"encoding/binary"
+	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
+
+	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 )
 
 const (
-	veldaMetaSection    = "velda_meta"
-	veldaABIVersion     = 1
-	maxHeaderCloneBytes = 65536
-	maxBodyCloneBytes   = 10485760
-	maxWasmUploadBytes  = 16 * 1024 * 1024
+	maxWasmUploadBytes = 16 * 1024 * 1024
 
-	defaultRodataBytes = 256 * 1024
-	defaultStackBytes  = 64 * 1024
-	defaultHeapBytes   = 1024 * 1024
-	defaultLogBytes    = 4 * 1024
-	defaultCallDepth   = 64
-	defaultFuelLimit   = 100000
-	defaultCodeBytes   = 1024 * 1024
+	defaultMaxRequestBodyBytes = 64 * 1024
+	maxRequestBodyBytesLimit   = 1024 * 1024
+	defaultRodataBytes         = 256 * 1024
+	defaultStackBytes          = 64 * 1024
+	defaultHeapBytes           = 1024 * 1024
+	defaultLogBytes            = 4 * 1024
+	defaultCallDepth           = 64
+	defaultFuelLimit           = 100000
+	defaultSliceFuel           = 50000
+	defaultMaxConcurrency      = 8
+	defaultIdleTTLMs           = 60000
+	defaultCodeBytes           = 1024 * 1024
 )
 
 func defaultContainerLimits() ContainerLimits {
@@ -63,180 +66,122 @@ func normalizeContainerLimits(in *ContainerLimits) ContainerLimits {
 	return d
 }
 
-type parsedVeldaMeta struct {
-	headerMode     uint8
-	bodyMode       uint8
-	headerMaxBytes uint32
-	bodyMaxBytes   uint32
-}
-
-func parseStrictBytes(raw, label string, max uint32) (uint32, error) {
-	clean := strings.ReplaceAll(strings.TrimSpace(raw), "_", "")
-	if clean == "" {
-		return 0, fmt.Errorf("%s(...) requires a positive integer in bytes, got %q", label, raw)
-	}
-	for i := 0; i < len(clean); i++ {
-		if clean[i] < '0' || clean[i] > '9' {
-			return 0, fmt.Errorf("%s(...) requires a positive integer in bytes, got %q", label, raw)
-		}
-	}
-	v, err := strconv.ParseUint(clean, 10, 32)
-	if err != nil || v == 0 || uint32(v) > max {
-		return 0, fmt.Errorf("%s(%s) out of bounds (1..=%d bytes)", label, raw, max)
-	}
-	return uint32(v), nil
-}
-
-func parseContractMeta(c ContractInput) (parsedVeldaMeta, error) {
-	hdrSpec := strings.TrimSpace(c.Header)
-	bodySpec := strings.TrimSpace(c.Body)
-	if hdrSpec == "" || bodySpec == "" {
-		return parsedVeldaMeta{}, fmt.Errorf("both header and body contract specs are required (e.g. header='ref_mut', body='none')")
-	}
-	if !strings.Contains(hdrSpec, "(") {
-		hdrSpec += "()"
-	}
-	if !strings.Contains(bodySpec, "(") {
-		bodySpec += "()"
-	}
-	var out parsedVeldaMeta
-	switch {
-	case hdrSpec == "none()":
-		out.headerMode = 0
-	case hdrSpec == "ref()":
-		out.headerMode = 1
-	case hdrSpec == "ref_mut()":
-		out.headerMode = 2
-	case strings.HasPrefix(hdrSpec, "clone(") && strings.HasSuffix(hdrSpec, ")"):
-		n, err := parseStrictBytes(hdrSpec[6:len(hdrSpec)-1], "header.clone", maxHeaderCloneBytes)
-		if err != nil {
-			return out, err
-		}
-		out.headerMode, out.headerMaxBytes = 3, n
-	case strings.HasPrefix(hdrSpec, "clone_mut(") && strings.HasSuffix(hdrSpec, ")"):
-		n, err := parseStrictBytes(hdrSpec[10:len(hdrSpec)-1], "header.clone_mut", maxHeaderCloneBytes)
-		if err != nil {
-			return out, err
-		}
-		out.headerMode, out.headerMaxBytes = 4, n
-	default:
-		return out, fmt.Errorf("invalid header contract %q", c.Header)
-	}
-
-	switch {
-	case bodySpec == "none()":
-		out.bodyMode = 0
-	case strings.HasPrefix(bodySpec, "clone(") && strings.HasSuffix(bodySpec, ")"):
-		n, err := parseStrictBytes(bodySpec[6:len(bodySpec)-1], "body.clone", maxBodyCloneBytes)
-		if err != nil {
-			return out, err
-		}
-		out.bodyMode, out.bodyMaxBytes = 1, n
-	case strings.HasPrefix(bodySpec, "clone_mut(") && strings.HasSuffix(bodySpec, ")"):
-		n, err := parseStrictBytes(bodySpec[10:len(bodySpec)-1], "body.clone_mut", maxBodyCloneBytes)
-		if err != nil {
-			return out, err
-		}
-		out.bodyMode, out.bodyMaxBytes = 2, n
-	default:
-		return out, fmt.Errorf("invalid body contract %q", c.Body)
-	}
-	return out, nil
-}
-
-func appendULEB128(buf *bytes.Buffer, val uint64) {
-	for {
-		b := byte(val & 0x7F)
-		val >>= 7
-		if val != 0 {
-			b |= 0x80
-		}
-		buf.WriteByte(b)
-		if val == 0 {
-			return
-		}
-	}
-}
-
-func readUleb128(b []byte) (int, int) {
-	var val uint64
-	var shift uint
-	for i := 0; i < len(b) && i < 5; i++ {
-		byteVal := b[i]
-		val |= uint64(byteVal&0x7f) << shift
-		if byteVal&0x80 == 0 {
-			return int(val), i + 1
-		}
-		shift += 7
-	}
-	return 0, 0
-}
-
 func isWasmMagic(raw []byte) bool {
 	return len(raw) >= 8 && bytes.Equal(raw[:4], []byte{0x00, 0x61, 0x73, 0x6d})
 }
 
-func hasVeldaMetaSection(wasm []byte) bool {
-	if !isWasmMagic(wasm) {
-		return false
+func ValidateAndNormalize(id string, req *UpsertRequest) error {
+	if err := errx.ValidateSlugID(id); err != nil {
+		return err
 	}
-	i := 8
-	for i < len(wasm) {
-		secID := wasm[i]
-		i++
-		secLen, n := readUleb128(wasm[i:])
-		if n == 0 || i+n+secLen > len(wasm) {
-			return false
-		}
-		secBody := wasm[i+n : i+n+secLen]
-		i += n + secLen
-		if secID == 0 {
-			nameLen, nn := readUleb128(secBody)
-			if nn > 0 && nn+nameLen <= len(secBody) && string(secBody[nn:nn+nameLen]) == veldaMetaSection {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func embedVeldaMetaSection(wasm []byte, meta parsedVeldaMeta) []byte {
-	var encoded [16]byte
-	copy(encoded[0:4], "VLDM")
-	encoded[4] = veldaABIVersion
-	encoded[5] = meta.headerMode
-	encoded[6] = meta.bodyMode
-	encoded[7] = 0
-	binary.LittleEndian.PutUint32(encoded[8:12], meta.headerMaxBytes)
-	binary.LittleEndian.PutUint32(encoded[12:16], meta.bodyMaxBytes)
-
-	var body bytes.Buffer
-	appendULEB128(&body, uint64(len(veldaMetaSection)))
-	body.WriteString(veldaMetaSection)
-	body.Write(encoded[:])
-
-	var out bytes.Buffer
-	out.Grow(len(wasm) + 6 + body.Len())
-	out.Write(wasm)
-	out.WriteByte(0x00)
-	appendULEB128(&out, uint64(body.Len()))
-	out.Write(body.Bytes())
-	return out.Bytes()
-}
-
-func ensureVeldaMeta(wasm []byte, contract *ContractInput) ([]byte, error) {
-	if !isWasmMagic(wasm) {
-		return nil, fmt.Errorf("invalid WebAssembly binary: missing \\0asm header")
-	}
-	if hasVeldaMetaSection(wasm) {
-		return wasm, nil
-	}
-	if contract == nil || (strings.TrimSpace(contract.Header) == "" && strings.TrimSpace(contract.Body) == "") {
-		return nil, fmt.Errorf("artifact lacks velda_meta contract section; select header/body contract")
-	}
-	meta, err := parseContractMeta(*contract)
+	sha, err := validateSHA256Hex(req.ArtifactSHA256)
 	if err != nil {
-		return nil, err
+		return errx.Validation("invalid_artifact_sha256", "container requires a 64-char lowercase hex artifact_sha256")
 	}
-	return embedVeldaMetaSection(wasm, meta), nil
+	req.ArtifactSHA256 = sha
+
+	cfg := map[string]any{}
+	if len(bytes.TrimSpace(req.Config)) > 0 && string(bytes.TrimSpace(req.Config)) != "null" {
+		if err := json.Unmarshal(req.Config, &cfg); err != nil {
+			return errx.Validation("invalid_config", "container config must be a JSON object")
+		}
+	}
+
+	setDefault := func(k string, v any) {
+		if cur, ok := cfg[k]; !ok || cur == nil {
+			cfg[k] = v
+		}
+	}
+	setDefault("fail_mode", "fail_closed")
+	setDefault("env", map[string]any{})
+	setDefault("max_request_body_bytes", float64(defaultMaxRequestBodyBytes))
+	setDefault("max_rodata_bytes", float64(defaultRodataBytes))
+	setDefault("max_stack_bytes", float64(defaultStackBytes))
+	setDefault("max_heap_bytes", float64(defaultHeapBytes))
+	setDefault("max_log_bytes", float64(defaultLogBytes))
+	setDefault("max_call_depth", float64(defaultCallDepth))
+	setDefault("max_fuel", float64(defaultFuelLimit))
+	setDefault("slice_fuel", float64(defaultSliceFuel))
+	setDefault("max_concurrency_per_core", float64(defaultMaxConcurrency))
+	setDefault("idle_ttl_ms", float64(defaultIdleTTLMs))
+	setDefault("max_code_bytes", float64(defaultCodeBytes))
+
+	fm, okFM := cfg["fail_mode"].(string)
+	fm = strings.ToLower(strings.TrimSpace(fm))
+	if !okFM || (fm != "fail_closed" && fm != "fail_open") {
+		return errx.Validation("invalid_config", fmt.Sprintf("container fail_mode must be 'fail_closed' or 'fail_open', got %q", fm))
+	}
+	cfg["fail_mode"] = fm
+
+	envMap, okEnv := cfg["env"].(map[string]any)
+	if !okEnv {
+		return errx.Validation("invalid_config", "container env must be a JSON object")
+	}
+	if len(envMap) > 64 {
+		return errx.Validation("invalid_config", "container env exceeds maximum of 64 entries")
+	}
+	for k, v := range envMap {
+		if strings.TrimSpace(k) == "" || len(k) > 128 {
+			return errx.Validation("invalid_config", fmt.Sprintf("container env key %q must be 1..=128 chars", k))
+		}
+		if _, ok := v.(string); !ok {
+			return errx.Validation("invalid_config", fmt.Sprintf("container env[%q] must be a string", k))
+		}
+	}
+
+	if bodyF, ok := cfg["max_request_body_bytes"].(float64); !ok || float64(int64(bodyF)) != bodyF || bodyF < 0 || bodyF > maxRequestBodyBytesLimit {
+		return errx.Validation("invalid_config", fmt.Sprintf("container max_request_body_bytes must be between 0 and %d", maxRequestBodyBytesLimit))
+	}
+
+	checkPageBound := func(field string, minV, maxV int64) error {
+		f, ok := cfg[field].(float64)
+		v := int64(f)
+		if !ok || float64(v) != f || v < minV || v > maxV || v%4096 != 0 {
+			return errx.Validation("invalid_config", fmt.Sprintf("container %s must be a 4096-byte multiple between %d and %d", field, minV, maxV))
+		}
+		return nil
+	}
+	if err := checkPageBound("max_rodata_bytes", 4096, 4*1024*1024); err != nil {
+		return err
+	}
+	if err := checkPageBound("max_stack_bytes", 4096, 1024*1024); err != nil {
+		return err
+	}
+	if err := checkPageBound("max_heap_bytes", 4096, 16*1024*1024); err != nil {
+		return err
+	}
+	if err := checkPageBound("max_log_bytes", 0, 64*1024); err != nil {
+		return err
+	}
+	if err := checkPageBound("max_code_bytes", 4096, 4*1024*1024); err != nil {
+		return err
+	}
+
+	if cd, ok := cfg["max_call_depth"].(float64); !ok || cd < 4 || cd > 256 {
+		return errx.Validation("invalid_config", "container max_call_depth must be between 4 and 256")
+	}
+	if mf, ok := cfg["max_fuel"].(float64); !ok || mf < 1000 || mf > 50000000 {
+		return errx.Validation("invalid_config", "container max_fuel must be between 1000 and 50000000")
+	}
+	if sf, ok := cfg["slice_fuel"].(float64); !ok || sf < 1000 || sf > 50000000 {
+		return errx.Validation("invalid_config", "container slice_fuel must be between 1000 and 50000000")
+	}
+	if mc, ok := cfg["max_concurrency_per_core"].(float64); !ok || mc < 1 || mc > 64 {
+		return errx.Validation("invalid_config", "container max_concurrency_per_core must be between 1 and 64")
+	}
+	if ttl, ok := cfg["idle_ttl_ms"].(float64); !ok || ttl < 0 || ttl > 86400000 {
+		return errx.Validation("invalid_config", "container idle_ttl_ms must be between 0 and 86400000")
+	}
+
+	normalized, err := json.Marshal(cfg)
+	if err != nil {
+		return errx.Internal("marshal container config", err)
+	}
+	req.Config = normalized
+	return nil
+}
+
+func Redact(c Container) Container {
+	c.Config = secretbox.RedactJSON(c.Config, secretbox.ContainerSecretKeys)
+	return c
 }

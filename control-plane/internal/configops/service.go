@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/phucle/velda-edge/control-plane/internal/container"
 	"github.com/phucle/velda-edge/control-plane/internal/etp"
 	"github.com/phucle/velda-edge/control-plane/internal/listener"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
@@ -50,6 +51,7 @@ func (s *Service) Export(ctx context.Context, include map[string]bool) (*ExportB
 			"active_release": true,
 			"listeners":      true,
 			"upstreams":      true,
+			"containers":     true,
 			"tls":            true,
 			"etp":            true,
 			"plugins":        true,
@@ -61,7 +63,7 @@ func (s *Service) Export(ctx context.Context, include map[string]bool) (*ExportB
 		ExportedAt:    time.Now().UTC(),
 	}
 
-	if include["listeners"] || include["upstreams"] || include["tls"] || include["etp"] || include["plugins"] || include["routes"] {
+	if include["listeners"] || include["upstreams"] || include["containers"] || include["tls"] || include["etp"] || include["plugins"] || include["routes"] {
 		draft, err := s.syncSvc.ReadWorkingDraft(ctx)
 		if err != nil {
 			return nil, err
@@ -79,6 +81,13 @@ func (s *Service) Export(ctx context.Context, include map[string]bool) (*ExportB
 				v[i] = upstream.Redact(u)
 			}
 			bundle.Upstreams = &v
+		}
+		if include["containers"] {
+			v := make([]container.Container, len(draft.Containers))
+			for i, c := range draft.Containers {
+				v[i] = container.Redact(c)
+			}
+			bundle.Containers = &v
 		}
 		if include["tls"] {
 			v := make([]tlspkg.Profile, len(draft.TLS))
@@ -200,14 +209,15 @@ func (s *Service) ApplyToDraft(ctx context.Context, req ImportRequest) (*ImportR
 		return nil, err
 	}
 	return &ImportResult{
-		Mode:      mode,
-		Listeners: len(req.Listeners),
-		Upstreams: len(req.Upstreams),
-		TLS:       len(req.TLS),
-		ETPs:      len(req.ETPs),
-		Plugins:   len(req.Plugins),
-		Routes:    len(req.Routes),
-		Note:      "Imported into working draft. Open and approve a Change Request (PR) to publish to velda-sync.",
+		Mode:       mode,
+		Listeners:  len(req.Listeners),
+		Upstreams:  len(req.Upstreams),
+		Containers: len(req.Containers),
+		TLS:        len(req.TLS),
+		ETPs:       len(req.ETPs),
+		Plugins:    len(req.Plugins),
+		Routes:     len(req.Routes),
+		Note:       "Imported into working draft. Open and approve a Change Request (PR) to publish to velda-sync.",
 	}, nil
 }
 
@@ -227,15 +237,16 @@ func (s *Service) DryRunApply(ctx context.Context, req ImportRequest) (*ImportRe
 		return nil, err
 	}
 	return &ImportResult{
-		Mode:      mode,
-		DryRun:    true,
-		Listeners: len(req.Listeners),
-		Upstreams: len(req.Upstreams),
-		TLS:       len(req.TLS),
-		ETPs:      len(req.ETPs),
-		Plugins:   len(req.Plugins),
-		Routes:    len(req.Routes),
-		Note:      "Dry-run validation passed (no changes written to working draft).",
+		Mode:       mode,
+		DryRun:     true,
+		Listeners:  len(req.Listeners),
+		Upstreams:  len(req.Upstreams),
+		Containers: len(req.Containers),
+		TLS:        len(req.TLS),
+		ETPs:       len(req.ETPs),
+		Plugins:    len(req.Plugins),
+		Routes:     len(req.Routes),
+		Note:       "Dry-run validation passed (no changes written to working draft).",
 	}, nil
 }
 
@@ -247,6 +258,11 @@ func validateImportItems(req *ImportRequest) ([]string, error) {
 	}
 	for i := range req.Upstreams {
 		if err := upstream.ValidateAndNormalize(strings.TrimSpace(req.Upstreams[i].ID), &req.Upstreams[i]); err != nil {
+			return nil, err
+		}
+	}
+	for i := range req.Containers {
+		if err := container.ValidateAndNormalize(strings.TrimSpace(req.Containers[i].ID), &req.Containers[i]); err != nil {
 			return nil, err
 		}
 	}

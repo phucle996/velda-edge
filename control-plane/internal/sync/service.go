@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/phucle/velda-edge/control-plane/internal/container"
 	"github.com/phucle/velda-edge/control-plane/internal/etp"
 	"github.com/phucle/velda-edge/control-plane/internal/listener"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
@@ -53,6 +54,7 @@ type Service struct {
 	repo                 *Repository
 	listeners            *listener.Repository
 	upstreams            *upstream.Repository
+	containers           *container.Repository
 	tlsRepo              *tlspkg.Repository
 	etps                 *etp.Repository
 	plugins              *plugin.Repository
@@ -73,13 +75,14 @@ func NewService(
 	routes *route.Repository,
 ) *Service {
 	return &Service{
-		repo:      NewRepository(store, nil),
-		listeners: listeners,
-		upstreams: upstreams,
-		tlsRepo:   tlsRepo,
-		etps:      etps,
-		plugins:   plugins,
-		routes:    routes,
+		repo:       NewRepository(store, nil),
+		listeners:  listeners,
+		upstreams:  upstreams,
+		containers: container.NewRepository(store),
+		tlsRepo:    tlsRepo,
+		etps:       etps,
+		plugins:    plugins,
+		routes:     routes,
 	}
 }
 
@@ -156,6 +159,10 @@ func (s *Service) ReadWorkingDraft(ctx context.Context) (WorkingDraft, error) {
 	if err != nil {
 		return WorkingDraft{}, err
 	}
+	ctrs, _, err := s.containers.ListContainers(ctx, 10_000, 0, nil)
+	if err != nil {
+		return WorkingDraft{}, err
+	}
 	tlsItems, _, err := s.tlsRepo.List(ctx, 10_000, 0, nil)
 	if err != nil {
 		return WorkingDraft{}, err
@@ -173,12 +180,13 @@ func (s *Service) ReadWorkingDraft(ctx context.Context) (WorkingDraft, error) {
 		return WorkingDraft{}, err
 	}
 	return WorkingDraft{
-		Listeners: lsns,
-		Upstreams: ups,
-		TLS:       tlsItems,
-		ETPs:      etpItems,
-		Plugins:   plgs,
-		Routes:    rts,
+		Listeners:  lsns,
+		Upstreams:  ups,
+		Containers: ctrs,
+		TLS:        tlsItems,
+		ETPs:       etpItems,
+		Plugins:    plgs,
+		Routes:     rts,
 	}, nil
 }
 
@@ -280,7 +288,7 @@ func (s *Service) GetStatus(ctx context.Context) (*StatusReport, error) {
 			validationErr = cerr.Error()
 			hasUnpublished = true
 		} else if active == nil {
-			hasUnpublished = len(draft.Listeners)+len(draft.Upstreams)+len(draft.Routes)+len(draft.Plugins)+len(draft.TLS)+len(draft.ETPs) > 0
+			hasUnpublished = len(draft.Listeners)+len(draft.Upstreams)+len(draft.Containers)+len(draft.Routes)+len(draft.Plugins)+len(draft.TLS)+len(draft.ETPs) > 0
 		} else {
 			compiledRedacted := secretbox.RedactJSON(compiled.DomainsJSON, secretbox.AllConfigSecretKeys())
 			var v1, v2 any

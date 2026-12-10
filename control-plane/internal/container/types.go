@@ -5,6 +5,23 @@ import (
 	"time"
 )
 
+type Container struct {
+	ID             string          `json:"id"`
+	ArtifactSHA256 string          `json:"artifact_sha256"`
+	Config         json.RawMessage `json:"config"`
+	Enabled        bool            `json:"enabled"`
+	Version        int64           `json:"version"`
+	CreatedAt      time.Time       `json:"created_at"`
+	UpdatedAt      time.Time       `json:"updated_at"`
+}
+
+type UpsertRequest struct {
+	ID             string          `json:"id,omitempty"`
+	ArtifactSHA256 string          `json:"artifact_sha256"`
+	Config         json.RawMessage `json:"config"`
+	Enabled        *bool           `json:"enabled,omitempty"`
+}
+
 type ContainerLimits struct {
 	MaxRodataBytes uint32 `json:"max_rodata_bytes"`
 	MaxStackBytes  uint32 `json:"max_stack_bytes"`
@@ -13,11 +30,6 @@ type ContainerLimits struct {
 	MaxCallDepth   uint16 `json:"max_call_depth"`
 	MaxFuel        uint64 `json:"max_fuel"`
 	MaxCodeBytes   uint32 `json:"max_code_bytes"`
-}
-
-type ContractInput struct {
-	Header string `json:"header"`
-	Body   string `json:"body"`
 }
 
 type ArtifactProvenance struct {
@@ -46,9 +58,9 @@ type ArtifactRecord struct {
 
 type UploadRequest struct {
 	RawWasm    []byte
-	Contract   *ContractInput
 	Limits     *ContainerLimits
 	Language   string
+	Serverless bool
 	Provenance ArtifactProvenance
 }
 
@@ -73,21 +85,20 @@ type ImportReleaseRequest struct {
 	AssetName      string           `json:"asset_name"`
 	ExpectedSHA256 string           `json:"expected_sha256"`
 	GitHubToken    string           `json:"github_token"`
-	Contract       *ContractInput   `json:"contract"`
 	Limits         *ContainerLimits `json:"limits"`
 	Language       string           `json:"language"`
 }
 
 type SimulateRequest struct {
-	ArtifactSHA256  string            `json:"artifact_sha256"`
-	WasmBase64      string            `json:"wasm_base64"`
-	Contract        *ContractInput    `json:"contract"`
-	Limits          *ContainerLimits  `json:"limits"`
-	MaxFuel         uint64            `json:"max_fuel"`
-	FailMode        string            `json:"fail_mode"`
-	Env             map[string]string `json:"env"`
-	Phase           string            `json:"phase"`
-	BenchIterations int               `json:"bench_iterations"`
-	Request         json.RawMessage   `json:"request"`
-	Response        json.RawMessage   `json:"response"`
+	ArtifactSHA256      string            `json:"artifact_sha256"`
+	WasmBase64          string            `json:"wasm_base64"`
+	Limits              *ContainerLimits  `json:"limits"`
+	MaxFuel             uint64            `json:"max_fuel"`
+	MaxRequestBodyBytes uint32            `json:"max_request_body_bytes"`
+	FailMode            string            `json:"fail_mode"`
+	Env                 map[string]string `json:"env"`
+	Phase               string            `json:"phase"`
+	BenchIterations     int               `json:"bench_iterations"`
+	Request             json.RawMessage   `json:"request"`
+	Response            json.RawMessage   `json:"response"`
 }

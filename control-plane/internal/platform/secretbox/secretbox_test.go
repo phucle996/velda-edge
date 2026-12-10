@@ -123,7 +123,7 @@ func TestEdgeSealerAndMapSecrets(t *testing.T) {
 
 	box := New("cp-master-key")
 	cfg := json.RawMessage(`{"env":{"APP_ENV":"prod","STRIPE_KEY":"sk_live_12345"}}`)
-	dbSealed, err := box.SealJSON(cfg, nil, PluginSecretKeys("custom_container"))
+	dbSealed, err := box.SealJSON(cfg, nil, PluginSecretKeys("custom_script"))
 	if err != nil || strings.Contains(string(dbSealed), "sk_live_12345") || strings.Contains(string(dbSealed), `"prod"`) {
 		t.Fatalf("SealJSON map env leaked plaintext: %s err=%v", dbSealed, err)
 	}

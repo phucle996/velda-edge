@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/klauspost/compress/zstd"
+	"github.com/phucle/velda-edge/control-plane/internal/container"
 	"github.com/phucle/velda-edge/control-plane/internal/etp"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
@@ -125,7 +126,7 @@ func (r *Repository) DecryptDraft(draft WorkingDraft) (WorkingDraft, error) {
 			if err != nil {
 				return WorkingDraft{}, errx.Internal("decrypt plugin config", err)
 			}
-			if strings.EqualFold(strings.TrimSpace(out.Plugins[i].Kind), "custom_container") {
+			if strings.EqualFold(strings.TrimSpace(out.Plugins[i].Kind), "custom_script") {
 				sealed, err := r.edgeSealer.SealContainerEnvJSON(opened)
 				if err != nil {
 					return WorkingDraft{}, errx.Validation("edge_seal_required", err.Error())
@@ -133,6 +134,21 @@ func (r *Repository) DecryptDraft(draft WorkingDraft) (WorkingDraft, error) {
 				opened = sealed
 			}
 			out.Plugins[i].Config = opened
+		}
+	}
+	if len(draft.Containers) > 0 {
+		out.Containers = make([]container.Container, len(draft.Containers))
+		copy(out.Containers, draft.Containers)
+		for i := range out.Containers {
+			opened, err := r.secrets.OpenJSON(out.Containers[i].Config)
+			if err != nil {
+				return WorkingDraft{}, errx.Internal("decrypt container config", err)
+			}
+			sealed, err := r.edgeSealer.SealContainerEnvJSON(opened)
+			if err != nil {
+				return WorkingDraft{}, errx.Validation("edge_seal_required", err.Error())
+			}
+			out.Containers[i].Config = sealed
 		}
 	}
 	return out, nil
@@ -334,7 +350,7 @@ func (r *Repository) RollbackToRevision(ctx context.Context, targetRev uint64, c
 			return errx.Internal("insert rollback release", err)
 		}
 
-		for _, tbl := range []string{"routes", "plugins", "etps", "tls_profiles", "upstreams", "listeners"} {
+		for _, tbl := range []string{"routes", "plugins", "containers", "etps", "tls_profiles", "upstreams", "listeners"} {
 			if _, err := tx.Exec(ctx, "DELETE FROM "+tbl); err != nil {
 				return errx.Internal("clear "+tbl+" during rollback", err)
 			}
@@ -560,6 +576,37 @@ func (r *Repository) RollbackToRevision(ctx context.Context, targetRev uint64, c
 			}
 		}
 
+		if raw, ok := domains["containers"]; ok && len(raw) > 0 {
+			var doc struct {
+				Containers []map[string]any `json:"containers"`
+			}
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				return errx.Internal("decode rollback containers", err)
+			}
+			for _, item := range doc.Containers {
+				id, _ := item["id"].(string)
+				sha, _ := item["artifact_sha256"].(string)
+				cfgMap := make(map[string]any, len(item))
+				for k, v := range item {
+					if k == "id" || k == "artifact_sha256" {
+						continue
+					}
+					cfgMap[k] = v
+				}
+				cfgBytes, _ := json.Marshal(cfgMap)
+				sealed, err := r.secrets.SealJSON(cfgBytes, nil, secretbox.ContainerSecretKeys)
+				if err != nil {
+					return errx.Internal("seal rollback container config", err)
+				}
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO containers (id, artifact_sha256, config_json, enabled, version)
+					VALUES (?,?,?,TRUE,1)
+				`, id, sha, string(sealed)); err != nil {
+					return errx.Internal("restore container "+id, err)
+				}
+			}
+		}
+
 		if raw, ok := domains["routes"]; ok && len(raw) > 0 {
 			var doc struct {
 				Routes []struct {
@@ -567,6 +614,7 @@ func (r *Repository) RollbackToRevision(ctx context.Context, targetRev uint64, c
 					Kind            string          `json:"kind"`
 					Listener        string          `json:"listener"`
 					Upstream        string          `json:"upstream"`
+					Container       string          `json:"container"`
 					Match           json.RawMessage `json:"match"`
 					Timeouts        json.RawMessage `json:"timeouts"`
 					SessionAffinity json.RawMessage `json:"session_affinity"`
@@ -590,9 +638,9 @@ func (r *Repository) RollbackToRevision(ctx context.Context, targetRev uint64, c
 					plgStr = `{}`
 				}
 				if _, err := tx.Exec(ctx, `
-					INSERT INTO routes (id, kind, listener_id, upstream_id, match_json, timeouts_json, session_affinity_json, plugins_json, enabled, version)
-					VALUES (?,?,?,?,?,?,?,?,TRUE,1)
-				`, item.ID, item.Kind, item.Listener, item.Upstream, string(item.Match), toStr, affArg, plgStr); err != nil {
+					INSERT INTO routes (id, kind, listener_id, upstream_id, container_id, match_json, timeouts_json, session_affinity_json, plugins_json, enabled, version)
+					VALUES (?,?,?,?,?,?,?,?,?,TRUE,1)
+				`, item.ID, item.Kind, item.Listener, item.Upstream, item.Container, string(item.Match), toStr, affArg, plgStr); err != nil {
 					return errx.Internal("restore route "+item.ID, err)
 				}
 			}

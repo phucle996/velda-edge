@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/phucle/velda-edge/control-plane/internal/configops"
+	"github.com/phucle/velda-edge/control-plane/internal/container"
 	"github.com/phucle/velda-edge/control-plane/internal/etp"
 	"github.com/phucle/velda-edge/control-plane/internal/listener"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
@@ -26,6 +27,7 @@ func mergeCommitPayloads(parts []commitPayloadPart) configops.ImportRequest {
 	mode := "merge"
 	lsns := map[string]listener.UpsertRequest{}
 	ups := map[string]upstream.UpsertRequest{}
+	ctrs := map[string]container.UpsertRequest{}
 	tlsMap := map[string]tlspkg.UpsertRequest{}
 	etpMap := map[string]etp.UpsertRequest{}
 	plgMap := map[string]plugin.UpsertRequest{}
@@ -33,6 +35,7 @@ func mergeCommitPayloads(parts []commitPayloadPart) configops.ImportRequest {
 
 	delLsn := map[string]bool{}
 	delUps := map[string]bool{}
+	delCtr := map[string]bool{}
 	delTLS := map[string]bool{}
 	delETP := map[string]bool{}
 	delPlg := map[string]bool{}
@@ -47,12 +50,14 @@ func mergeCommitPayloads(parts []commitPayloadPart) configops.ImportRequest {
 			mode = "replace"
 			clear(lsns)
 			clear(ups)
+			clear(ctrs)
 			clear(tlsMap)
 			clear(etpMap)
 			clear(plgMap)
 			clear(rtMap)
 			clear(delLsn)
 			clear(delUps)
+			clear(delCtr)
 			clear(delTLS)
 			clear(delETP)
 			clear(delPlg)
@@ -69,6 +74,12 @@ func mergeCommitPayloads(parts []commitPayloadPart) configops.ImportRequest {
 				if id = strings.TrimSpace(id); id != "" {
 					delete(ups, id)
 					delUps[id] = true
+				}
+			}
+			for _, id := range req.Deletes.Containers {
+				if id = strings.TrimSpace(id); id != "" {
+					delete(ctrs, id)
+					delCtr[id] = true
 				}
 			}
 			for _, id := range req.Deletes.TLS {
@@ -110,6 +121,13 @@ func mergeCommitPayloads(parts []commitPayloadPart) configops.ImportRequest {
 				delete(delUps, id)
 			}
 		}
+		for _, item := range req.Containers {
+			if id := strings.TrimSpace(item.ID); id != "" {
+				item.ID = id
+				ctrs[id] = item
+				delete(delCtr, id)
+			}
+		}
 		for _, item := range req.TLS {
 			if id := strings.TrimSpace(item.ID); id != "" {
 				item.ID = id
@@ -147,6 +165,9 @@ func mergeCommitPayloads(parts []commitPayloadPart) configops.ImportRequest {
 	for _, id := range sortedKeys(ups) {
 		out.Upstreams = append(out.Upstreams, ups[id])
 	}
+	for _, id := range sortedKeys(ctrs) {
+		out.Containers = append(out.Containers, ctrs[id])
+	}
 	for _, id := range sortedKeys(tlsMap) {
 		out.TLS = append(out.TLS, tlsMap[id])
 	}
@@ -160,14 +181,15 @@ func mergeCommitPayloads(parts []commitPayloadPart) configops.ImportRequest {
 		out.Routes = append(out.Routes, rtMap[id])
 	}
 	dels := &configops.ResourceDeletes{
-		Listeners: sortedBoolKeys(delLsn),
-		Upstreams: sortedBoolKeys(delUps),
-		TLS:       sortedBoolKeys(delTLS),
-		ETPs:      sortedBoolKeys(delETP),
-		Plugins:   sortedBoolKeys(delPlg),
-		Routes:    sortedBoolKeys(delRt),
+		Listeners:  sortedBoolKeys(delLsn),
+		Upstreams:  sortedBoolKeys(delUps),
+		Containers: sortedBoolKeys(delCtr),
+		TLS:        sortedBoolKeys(delTLS),
+		ETPs:       sortedBoolKeys(delETP),
+		Plugins:    sortedBoolKeys(delPlg),
+		Routes:     sortedBoolKeys(delRt),
 	}
-	if len(dels.Listeners)+len(dels.Upstreams)+len(dels.TLS)+len(dels.ETPs)+len(dels.Plugins)+len(dels.Routes) > 0 {
+	if len(dels.Listeners)+len(dels.Upstreams)+len(dels.Containers)+len(dels.TLS)+len(dels.ETPs)+len(dels.Plugins)+len(dels.Routes) > 0 {
 		out.Deletes = dels
 	}
 	return out
@@ -179,6 +201,7 @@ func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.Impor
 
 	lsns := map[string]listener.Listener{}
 	ups := map[string]upstream.Upstream{}
+	ctrs := map[string]container.Container{}
 	tlsMap := map[string]tlspkg.Profile{}
 	etpMap := map[string]etp.ETP{}
 	plgMap := map[string]plugin.Plugin{}
@@ -190,6 +213,9 @@ func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.Impor
 		}
 		for _, v := range base.Upstreams {
 			ups[v.ID] = v
+		}
+		for _, v := range base.Containers {
+			ctrs[v.ID] = v
 		}
 		for _, v := range base.TLS {
 			tlsMap[v.ID] = v
@@ -209,6 +235,9 @@ func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.Impor
 			}
 			for _, id := range req.Deletes.Upstreams {
 				delete(ups, strings.TrimSpace(id))
+			}
+			for _, id := range req.Deletes.Containers {
+				delete(ctrs, strings.TrimSpace(id))
 			}
 			for _, id := range req.Deletes.TLS {
 				delete(tlsMap, strings.TrimSpace(id))
@@ -400,6 +429,36 @@ func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.Impor
 		}
 	}
 
+	for _, item := range req.Containers {
+		id := strings.TrimSpace(item.ID)
+		if err := container.ValidateAndNormalize(id, &item); err != nil {
+			return syncbranch.WorkingDraft{}, err
+		}
+		prev, existed := ctrs[id]
+		ver := int64(1)
+		createdAt := now
+		var existingCfg json.RawMessage
+		if existed {
+			ver = prev.Version + 1
+			createdAt = prev.CreatedAt
+			existingCfg = prev.Config
+		}
+		cfgRaw, err := secrets.SealJSON(item.Config, existingCfg, secretbox.ContainerSecretKeys)
+		if err != nil {
+			return syncbranch.WorkingDraft{}, err
+		}
+		enabled := item.Enabled == nil || *item.Enabled
+		ctrs[id] = container.Container{
+			ID:             id,
+			ArtifactSHA256: item.ArtifactSHA256,
+			Config:         cfgRaw,
+			Enabled:        enabled,
+			Version:        ver,
+			CreatedAt:      createdAt,
+			UpdatedAt:      now,
+		}
+	}
+
 	for _, item := range req.Routes {
 		id := strings.TrimSpace(item.ID)
 		if err := route.ValidateAndNormalize(id, &item); err != nil {
@@ -418,6 +477,7 @@ func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.Impor
 			Kind:            item.Kind,
 			ListenerID:      item.ListenerID,
 			UpstreamID:      item.UpstreamID,
+			ContainerID:     item.ContainerID,
 			Match:           item.Match,
 			Timeouts:        item.Timeouts,
 			SessionAffinity: item.SessionAffinity,
@@ -430,18 +490,22 @@ func applyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.Impor
 	}
 
 	out := syncbranch.WorkingDraft{
-		Listeners: make([]listener.Listener, 0, len(lsns)),
-		Upstreams: make([]upstream.Upstream, 0, len(ups)),
-		TLS:       make([]tlspkg.Profile, 0, len(tlsMap)),
-		ETPs:      make([]etp.ETP, 0, len(etpMap)),
-		Plugins:   make([]plugin.Plugin, 0, len(plgMap)),
-		Routes:    make([]route.Route, 0, len(rtMap)),
+		Listeners:  make([]listener.Listener, 0, len(lsns)),
+		Upstreams:  make([]upstream.Upstream, 0, len(ups)),
+		Containers: make([]container.Container, 0, len(ctrs)),
+		TLS:        make([]tlspkg.Profile, 0, len(tlsMap)),
+		ETPs:       make([]etp.ETP, 0, len(etpMap)),
+		Plugins:    make([]plugin.Plugin, 0, len(plgMap)),
+		Routes:     make([]route.Route, 0, len(rtMap)),
 	}
 	for _, id := range sortedKeys(lsns) {
 		out.Listeners = append(out.Listeners, lsns[id])
 	}
 	for _, id := range sortedKeys(ups) {
 		out.Upstreams = append(out.Upstreams, ups[id])
+	}
+	for _, id := range sortedKeys(ctrs) {
+		out.Containers = append(out.Containers, ctrs[id])
 	}
 	for _, id := range sortedKeys(tlsMap) {
 		out.TLS = append(out.TLS, tlsMap[id])

@@ -39,6 +39,10 @@ var ObsSecretKeys = map[string]bool{
 	"client_key_pem": true,
 }
 
+var ContainerSecretKeys = map[string]bool{
+	"env": true,
+}
+
 func PluginSecretKeys(kind string) map[string]bool {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "jwt_auth", "hmac_auth":
@@ -49,7 +53,7 @@ func PluginSecretKeys(kind string) map[string]bool {
 		return map[string]bool{"key": true}
 	case "metrics_exporter":
 		return map[string]bool{"token": true, "password": true}
-	case "custom_container":
+	case "custom_script":
 		return map[string]bool{"env": true}
 	default:
 		return nil
@@ -57,7 +61,7 @@ func PluginSecretKeys(kind string) map[string]bool {
 }
 
 func AllConfigSecretKeys() map[string]bool {
-	out := make(map[string]bool, len(ETPSecretKeys)+len(TLSSecretKeys)+5)
+	out := make(map[string]bool, len(ETPSecretKeys)+len(TLSSecretKeys)+6)
 	for k := range ETPSecretKeys {
 		out[k] = true
 	}
@@ -65,6 +69,7 @@ func AllConfigSecretKeys() map[string]bool {
 		out[k] = true
 	}
 	out["secret_key"] = true
+	out["env"] = true
 	return out
 }
 

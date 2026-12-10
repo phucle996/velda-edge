@@ -153,17 +153,18 @@ func (s *Service) Upload(ctx context.Context, actor string, req UploadRequest) (
 		return UploadResult{}, errx.Validation("wasm_too_large", "WebAssembly binary exceeds 16 MiB limit")
 	}
 
+	if !isWasmMagic(req.RawWasm) {
+		return UploadResult{}, errx.Validation("invalid_wasm", "invalid WebAssembly binary: missing \\0asm header")
+	}
+
 	limits := normalizeContainerLimits(req.Limits)
 	lang := strings.ToLower(strings.TrimSpace(req.Language))
 
-	patched, err := ensureVeldaMeta(req.RawWasm, req.Contract)
-	if err != nil {
-		return UploadResult{}, errx.Validation("invalid_contract", err.Error())
-	}
-
 	valPayload, _ := json.Marshal(map[string]any{
-		"wasm_base64": base64.StdEncoding.EncodeToString(patched),
-		"limits":      limits,
+		"wasm_base64":    base64.StdEncoding.EncodeToString(req.RawWasm),
+		"limits":         limits,
+		"serverless":     req.Serverless,
+		"max_body_bytes": 0,
 	})
 	out, err := s.runContainer(ctx, "validate", valPayload)
 	if err != nil {
@@ -323,10 +324,10 @@ func (s *Service) ImportGitHubRelease(ctx context.Context, actor string, in Impo
 	}
 
 	return s.Upload(ctx, actor, UploadRequest{
-		RawWasm:  rawWasm,
-		Contract: in.Contract,
-		Limits:   in.Limits,
-		Language: in.Language,
+		RawWasm:    rawWasm,
+		Limits:     in.Limits,
+		Language:   in.Language,
+		Serverless: true,
 		Provenance: ArtifactProvenance{
 			Source:    "github_release",
 			Filename:  chosenName,
@@ -356,8 +357,19 @@ func (s *Service) Simulate(ctx context.Context, in SimulateRequest) (map[string]
 		in.Env = map[string]string{}
 	}
 
+	maxBody := in.MaxRequestBodyBytes
+	if maxBody == 0 && len(in.Request) > 0 {
+		var reqPreview struct {
+			Body string `json:"body"`
+		}
+		if json.Unmarshal(in.Request, &reqPreview) == nil && len(reqPreview.Body) > 0 {
+			maxBody = uint32(len(reqPreview.Body))
+		}
+	}
 	simIn := map[string]any{
 		"limits":           limits,
+		"serverless":       true,
+		"max_body_bytes":   maxBody,
 		"fail_mode":        in.FailMode,
 		"env":              in.Env,
 		"phase":            in.Phase,
@@ -379,11 +391,10 @@ func (s *Service) Simulate(ctx context.Context, in SimulateRequest) (map[string]
 		if err != nil {
 			return nil, errx.Validation("invalid_base64", err.Error())
 		}
-		patched, err := ensureVeldaMeta(raw, in.Contract)
-		if err != nil {
-			return nil, errx.Validation("invalid_contract", err.Error())
+		if !isWasmMagic(raw) {
+			return nil, errx.Validation("invalid_wasm", "invalid WebAssembly binary: missing \\0asm header")
 		}
-		simIn["wasm_base64"] = base64.StdEncoding.EncodeToString(patched)
+		simIn["wasm_base64"] = base64.StdEncoding.EncodeToString(raw)
 	} else {
 		return nil, errx.Validation("missing_input", "provide artifact_sha256 or wasm_base64")
 	}

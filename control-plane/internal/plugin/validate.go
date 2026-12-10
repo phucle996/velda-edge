@@ -496,7 +496,7 @@ func validatePluginConfig(kind string, cfg map[string]any) error {
 		if p, ok := cfg["path_override"].(string); ok && strings.TrimSpace(p) != "" && !strings.HasPrefix(strings.TrimSpace(p), "/") {
 			return errx.Validation("invalid_config", "serverless_invoke path_override must start with '/'")
 		}
-	case "custom_container":
+	case "custom_script":
 		for _, k := range []string{
 			"artifact_sha256", "task_weight", "run_in_background",
 			"fail_mode", "env",
@@ -504,62 +504,62 @@ func validatePluginConfig(kind string, cfg map[string]any) error {
 			"max_call_depth", "max_fuel", "max_code_bytes",
 		} {
 			if _, ok := cfg[k]; !ok {
-				return errx.Validation("invalid_config", fmt.Sprintf("custom_container is missing required field %q", k))
+				return errx.Validation("invalid_config", fmt.Sprintf("custom_script is missing required field %q", k))
 			}
 		}
 		sha, _ := cfg["artifact_sha256"].(string)
 		sha = strings.ToLower(strings.TrimSpace(sha))
 		if len(sha) != 64 {
-			return errx.Validation("invalid_config", "custom_container requires a 64-char hex 'artifact_sha256'")
+			return errx.Validation("invalid_config", "custom_script requires a 64-char hex 'artifact_sha256'")
 		}
 		for i := 0; i < len(sha); i++ {
 			c := sha[i]
 			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-				return errx.Validation("invalid_config", "custom_container 'artifact_sha256' must be lowercase hex")
+				return errx.Validation("invalid_config", "custom_script 'artifact_sha256' must be lowercase hex")
 			}
 		}
 		fm, okFM := cfg["fail_mode"].(string)
 		if !okFM || (strings.ToLower(strings.TrimSpace(fm)) != "fail_closed" && strings.ToLower(strings.TrimSpace(fm)) != "fail_open") {
-			return errx.Validation("invalid_config", fmt.Sprintf("custom_container fail_mode must be 'fail_closed' or 'fail_open', got %q", fm))
+			return errx.Validation("invalid_config", fmt.Sprintf("custom_script fail_mode must be 'fail_closed' or 'fail_open', got %q", fm))
 		}
 		envMap, ok := cfg["env"].(map[string]any)
 		if !ok {
-			return errx.Validation("invalid_config", "custom_container env must be a JSON object")
+			return errx.Validation("invalid_config", "custom_script env must be a JSON object")
 		}
 		if len(envMap) > 64 {
-			return errx.Validation("invalid_config", "custom_container env exceeds maximum of 64 entries")
+			return errx.Validation("invalid_config", "custom_script env exceeds maximum of 64 entries")
 		}
 		for k, v := range envMap {
 			if strings.TrimSpace(k) == "" || len(k) > 128 {
-				return errx.Validation("invalid_config", fmt.Sprintf("custom_container env key %q must be 1..=128 chars", k))
+				return errx.Validation("invalid_config", fmt.Sprintf("custom_script env key %q must be 1..=128 chars", k))
 			}
 			if _, ok := v.(string); !ok {
-				return errx.Validation("invalid_config", fmt.Sprintf("custom_container env[%q] must be a string", k))
+				return errx.Validation("invalid_config", fmt.Sprintf("custom_script env[%q] must be a string", k))
 			}
 		}
 		if rawSlice, exists := cfg["slice_fuel"]; exists && rawSlice != nil {
 			sf, ok := rawSlice.(float64)
 			if !ok || sf < 1000 || sf > 50000000 {
-				return errx.Validation("invalid_config", "custom_container slice_fuel must be between 1000 and 50000000")
+				return errx.Validation("invalid_config", "custom_script slice_fuel must be between 1000 and 50000000")
 			}
 		}
 		if rawConc, exists := cfg["max_concurrency_per_core"]; exists && rawConc != nil {
 			mc, ok := rawConc.(float64)
 			if !ok || mc < 1 || mc > 64 {
-				return errx.Validation("invalid_config", "custom_container max_concurrency_per_core must be between 1 and 64")
+				return errx.Validation("invalid_config", "custom_script max_concurrency_per_core must be between 1 and 64")
 			}
 		}
 		if rawTTL, exists := cfg["idle_ttl_ms"]; exists && rawTTL != nil {
 			ttl, ok := rawTTL.(float64)
 			if !ok || ttl < 0 || ttl > 86400000 {
-				return errx.Validation("invalid_config", "custom_container idle_ttl_ms must be between 0 and 86400000")
+				return errx.Validation("invalid_config", "custom_script idle_ttl_ms must be between 0 and 86400000")
 			}
 		}
 		checkPageBound := func(field string, minV, maxV int64) error {
 			f, ok := cfg[field].(float64)
 			v := int64(f)
 			if !ok || float64(v) != f || v < minV || v > maxV || v%4096 != 0 {
-				return errx.Validation("invalid_config", fmt.Sprintf("custom_container %s must be a 4096-byte multiple between %d and %d", field, minV, maxV))
+				return errx.Validation("invalid_config", fmt.Sprintf("custom_script %s must be a 4096-byte multiple between %d and %d", field, minV, maxV))
 			}
 			return nil
 		}
@@ -580,11 +580,11 @@ func validatePluginConfig(kind string, cfg map[string]any) error {
 		}
 		cd, okCD := cfg["max_call_depth"].(float64)
 		if !okCD || cd < 4 || cd > 256 {
-			return errx.Validation("invalid_config", "custom_container max_call_depth must be between 4 and 256")
+			return errx.Validation("invalid_config", "custom_script max_call_depth must be between 4 and 256")
 		}
 		mf, okMF := cfg["max_fuel"].(float64)
 		if !okMF || mf < 1000 || mf > 50000000 {
-			return errx.Validation("invalid_config", "custom_container max_fuel must be between 1000 and 50000000")
+			return errx.Validation("invalid_config", "custom_script max_fuel must be between 1000 and 50000000")
 		}
 	}
 	return nil

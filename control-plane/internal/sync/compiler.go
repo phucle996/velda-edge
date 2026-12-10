@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/klauspost/compress/zstd"
+	"github.com/phucle/velda-edge/control-plane/internal/container"
 	"github.com/phucle/velda-edge/control-plane/internal/etp"
 	"github.com/phucle/velda-edge/control-plane/internal/listener"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
@@ -22,12 +23,13 @@ import (
 )
 
 type WorkingDraft struct {
-	Listeners []listener.Listener `json:"listeners"`
-	Upstreams []upstream.Upstream `json:"upstreams"`
-	TLS       []tlspkg.Profile    `json:"tls"`
-	ETPs      []etp.ETP           `json:"etp"`
-	Plugins   []plugin.Plugin     `json:"plugins"`
-	Routes    []route.Route       `json:"routes"`
+	Listeners  []listener.Listener   `json:"listeners"`
+	Upstreams  []upstream.Upstream   `json:"upstreams"`
+	Containers []container.Container `json:"containers"`
+	TLS        []tlspkg.Profile      `json:"tls"`
+	ETPs       []etp.ETP             `json:"etp"`
+	Plugins    []plugin.Plugin       `json:"plugins"`
+	Routes     []route.Route         `json:"routes"`
 }
 
 type CompiledBundle struct {
@@ -110,11 +112,28 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 		return errx.Validation("missing_tls_profile", "at least one enabled TLS profile is required when a listener has tls.enabled = true")
 	}
 
+	const (
+		maxUpstreamTargets  = 32768
+		maxContainerTargets = 32767
+	)
 	upstreamMap := make(map[string]upstream.Upstream, len(draft.Upstreams))
 	for _, u := range draft.Upstreams {
 		if u.Enabled {
 			upstreamMap[u.ID] = u
 		}
+	}
+	if len(upstreamMap) > maxUpstreamTargets {
+		return errx.Validation("upstream_limit_exceeded", fmt.Sprintf("gateway declares more than %d enabled upstreams", maxUpstreamTargets))
+	}
+
+	containerMap := make(map[string]container.Container, len(draft.Containers))
+	for _, c := range draft.Containers {
+		if c.Enabled {
+			containerMap[c.ID] = c
+		}
+	}
+	if len(containerMap) > maxContainerTargets {
+		return errx.Validation("container_limit_exceeded", fmt.Sprintf("gateway declares more than %d enabled containers", maxContainerTargets))
 	}
 
 	etpMap := make(map[string]etp.ETP, len(draft.ETPs))
@@ -235,51 +254,64 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 		if !ok {
 			return errx.Validation("unknown_route_listener", fmt.Sprintf("route %q references unknown or disabled listener %q", rt.ID, rt.ListenerID))
 		}
-		ups, ok := upstreamMap[rt.UpstreamID]
-		if !ok {
-			return errx.Validation("unknown_route_upstream", fmt.Sprintf("route %q references unknown or disabled upstream %q", rt.ID, rt.UpstreamID))
-		}
-
 		lsnProto := strings.ToLower(strings.TrimSpace(lsn.ApplicationProtocol))
-		upsProto := strings.ToLower(strings.TrimSpace(ups.ApplicationProtocol))
 		lsnTrans := strings.ToLower(strings.TrimSpace(lsn.TransportProtocol))
-		upsTrans := strings.ToLower(strings.TrimSpace(ups.TransportProtocol))
 
-		switch lsnProto {
-		case "http", "http1", "http2", "http3":
-			if rt.Kind != "l7" {
-				return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: HTTP listener %q requires route kind 'l7', got %q", rt.ID, lsn.ID, rt.Kind))
+		if rt.ContainerID != "" {
+			if rt.UpstreamID != "" {
+				return errx.Validation("invalid_target", fmt.Sprintf("route %q cannot specify both upstream_id and container_id", rt.ID))
 			}
-			if upsProto != "http1" && upsProto != "http2" && upsProto != "http3" {
-				return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: HTTP listener %q cannot route to %q upstream %q (must be http1, http2, or http3)", rt.ID, lsn.ID, upsProto, ups.ID))
+			if _, ok := containerMap[rt.ContainerID]; !ok {
+				return errx.Validation("unknown_route_container", fmt.Sprintf("route %q references unknown or disabled container %q", rt.ID, rt.ContainerID))
 			}
-		case "grpc":
-			if rt.Kind != "l7" {
-				return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: gRPC listener %q requires route kind 'l7', got %q", rt.ID, lsn.ID, rt.Kind))
+			if rt.Kind != "l7" || (lsnProto != "http" && lsnProto != "http1" && lsnProto != "http2" && lsnProto != "http3") {
+				return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: container %q requires an L7 HTTP listener, got %s/%s", rt.ID, rt.ContainerID, rt.Kind, lsnProto))
 			}
-			if upsProto != "grpc" {
-				return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: gRPC listener %q cannot route to %q upstream %q (must be grpc)", rt.ID, lsn.ID, upsProto, ups.ID))
+		} else {
+			ups, ok := upstreamMap[rt.UpstreamID]
+			if !ok {
+				return errx.Validation("unknown_route_upstream", fmt.Sprintf("route %q references unknown or disabled upstream %q", rt.ID, rt.UpstreamID))
 			}
-		case "raw":
-			if rt.Kind != "l4" {
-				return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: raw L4 listener %q requires route kind 'l4', got %q", rt.ID, lsn.ID, rt.Kind))
-			}
-			if upsProto != "raw" {
-				return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: raw L4 listener %q cannot route to %q upstream %q (must be raw)", rt.ID, lsn.ID, upsProto, ups.ID))
-			}
-			if lsnTrans != upsTrans {
-				return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: raw listener %q transport %q does not match upstream %q transport %q", rt.ID, lsn.ID, lsnTrans, ups.ID, upsTrans))
-			}
-		}
 
-		// Streaming policy subset invariant: upstream streaming must be allowed by listener streaming.
-		lClient, lServer := hasStreaming(lsn.Streaming)
-		uClient, uServer := hasStreaming(ups.Streaming)
-		if uClient && !lClient {
-			return errx.Validation("streaming_policy_violation", fmt.Sprintf("route %q: upstream %q requires client streaming, but listener %q disables it", rt.ID, ups.ID, lsn.ID))
-		}
-		if uServer && !lServer {
-			return errx.Validation("streaming_policy_violation", fmt.Sprintf("route %q: upstream %q requires server streaming, but listener %q disables it", rt.ID, ups.ID, lsn.ID))
+			upsProto := strings.ToLower(strings.TrimSpace(ups.ApplicationProtocol))
+			upsTrans := strings.ToLower(strings.TrimSpace(ups.TransportProtocol))
+
+			switch lsnProto {
+			case "http", "http1", "http2", "http3":
+				if rt.Kind != "l7" {
+					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: HTTP listener %q requires route kind 'l7', got %q", rt.ID, lsn.ID, rt.Kind))
+				}
+				if upsProto != "http1" && upsProto != "http2" && upsProto != "http3" {
+					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: HTTP listener %q cannot route to %q upstream %q (must be http1, http2, or http3)", rt.ID, lsn.ID, upsProto, ups.ID))
+				}
+			case "grpc":
+				if rt.Kind != "l7" {
+					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: gRPC listener %q requires route kind 'l7', got %q", rt.ID, lsn.ID, rt.Kind))
+				}
+				if upsProto != "grpc" {
+					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: gRPC listener %q cannot route to %q upstream %q (must be grpc)", rt.ID, lsn.ID, upsProto, ups.ID))
+				}
+			case "raw":
+				if rt.Kind != "l4" {
+					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: raw L4 listener %q requires route kind 'l4', got %q", rt.ID, lsn.ID, rt.Kind))
+				}
+				if upsProto != "raw" {
+					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: raw L4 listener %q cannot route to %q upstream %q (must be raw)", rt.ID, lsn.ID, upsProto, ups.ID))
+				}
+				if lsnTrans != upsTrans {
+					return errx.Validation("protocol_mismatch", fmt.Sprintf("route %q: raw listener %q transport %q does not match upstream %q transport %q", rt.ID, lsn.ID, lsnTrans, ups.ID, upsTrans))
+				}
+			}
+
+			// Streaming policy subset invariant: upstream streaming must be allowed by listener streaming.
+			lClient, lServer := hasStreaming(lsn.Streaming)
+			uClient, uServer := hasStreaming(ups.Streaming)
+			if uClient && !lClient {
+				return errx.Validation("streaming_policy_violation", fmt.Sprintf("route %q: upstream %q requires client streaming, but listener %q disables it", rt.ID, ups.ID, lsn.ID))
+			}
+			if uServer && !lServer {
+				return errx.Validation("streaming_policy_violation", fmt.Sprintf("route %q: upstream %q requires server streaming, but listener %q disables it", rt.ID, ups.ID, lsn.ID))
+			}
 		}
 
 		if len(rt.Plugins.PreRoute) > maxPhasePlugins || len(rt.Plugins.PreUpstream) > maxPhasePlugins || len(rt.Plugins.PostResponse) > maxPhasePlugins {
@@ -433,7 +465,7 @@ func isHTTPOnlyPlugin(kind string) bool {
 		"response_header_mutation",
 		"response_compression",
 		"openai_token_quota",
-		"custom_container":
+		"custom_script":
 		return true
 	default:
 		return false
@@ -465,6 +497,10 @@ func Compile(draft WorkingDraft, revision uint64) (*CompiledBundle, error) {
 	if err != nil {
 		return nil, errx.Internal("marshal upstreams domain", err)
 	}
+	containersDoc, err := buildContainersDomain(draft.Containers)
+	if err != nil {
+		return nil, errx.Internal("marshal containers domain", err)
+	}
 	tlsDoc, err := buildTLSDomain(draft.TLS)
 	if err != nil {
 		return nil, errx.Internal("marshal tls domain", err)
@@ -483,12 +519,13 @@ func Compile(draft WorkingDraft, revision uint64) (*CompiledBundle, error) {
 	}
 
 	domains := map[string]json.RawMessage{
-		"listeners": listenersDoc,
-		"upstreams": upstreamsDoc,
-		"tls":       tlsDoc,
-		"etp":       etpDoc,
-		"plugins":   pluginsDoc,
-		"routes":    routesDoc,
+		"listeners":  listenersDoc,
+		"upstreams":  upstreamsDoc,
+		"containers": containersDoc,
+		"tls":        tlsDoc,
+		"etp":        etpDoc,
+		"plugins":    pluginsDoc,
+		"routes":     routesDoc,
 	}
 	domainsBytes, err := json.Marshal(domains)
 	if err != nil {
@@ -503,6 +540,7 @@ func Compile(draft WorkingDraft, revision uint64) (*CompiledBundle, error) {
 			Files: []ManifestFileEntry{
 				{Name: "listeners", Path: "listeners.json", Required: true},
 				{Name: "upstreams", Path: "upstreams.json", Required: true},
+				{Name: "containers", Path: "containers.json", Required: false},
 				{Name: "tls", Path: "tls.json", Required: false},
 				{Name: "etp", Path: "etp.json", Required: false},
 				{Name: "routes", Path: "routes.json", Required: true},
@@ -547,9 +585,10 @@ func Compile(draft WorkingDraft, revision uint64) (*CompiledBundle, error) {
 	}
 
 	summary := fmt.Sprintf(
-		"listeners=%d upstreams=%d routes=%d plugins=%d tls=%d etp=%d",
+		"listeners=%d upstreams=%d containers=%d routes=%d plugins=%d tls=%d etp=%d",
 		countEnabledListeners(draft.Listeners),
 		countEnabledUpstreams(draft.Upstreams),
+		countEnabledContainers(draft.Containers),
 		countEnabledRoutes(draft.Routes),
 		countEnabledPlugins(draft.Plugins),
 		countEnabledTLS(draft.TLS),
@@ -702,6 +741,27 @@ func buildPluginsDomain(items []plugin.Plugin) (json.RawMessage, error) {
 	return json.Marshal(map[string]any{"schema_version": 1, "plugins": out})
 }
 
+func buildContainersDomain(items []container.Container) (json.RawMessage, error) {
+	out := make([]map[string]any, 0, len(items))
+	for _, c := range items {
+		if !c.Enabled {
+			continue
+		}
+		entry := map[string]any{
+			"id":              c.ID,
+			"artifact_sha256": c.ArtifactSHA256,
+		}
+		var cfg map[string]any
+		if len(c.Config) > 0 && json.Unmarshal(c.Config, &cfg) == nil {
+			for k, v := range cfg {
+				entry[k] = v
+			}
+		}
+		out = append(out, entry)
+	}
+	return json.Marshal(map[string]any{"schema_version": 1, "containers": out})
+}
+
 func buildRoutesDomain(items []route.Route) (json.RawMessage, error) {
 	out := make([]map[string]any, 0, len(items))
 	for _, rt := range items {
@@ -713,8 +773,12 @@ func buildRoutesDomain(items []route.Route) (json.RawMessage, error) {
 			"kind":     rt.Kind,
 			"listener": rt.ListenerID,
 			"match":    rt.Match,
-			"upstream": rt.UpstreamID,
 			"plugins":  rt.Plugins,
+		}
+		if rt.ContainerID != "" {
+			entry["container"] = rt.ContainerID
+		} else {
+			entry["upstream"] = rt.UpstreamID
 		}
 		if len(rt.Timeouts) > 0 && string(rt.Timeouts) != "{}" && string(rt.Timeouts) != "null" {
 			entry["timeouts"] = rt.Timeouts
@@ -773,6 +837,15 @@ func countEnabledTLS(items []tlspkg.Profile) int {
 	return n
 }
 func countEnabledETPs(items []etp.ETP) int {
+	n := 0
+	for _, x := range items {
+		if x.Enabled {
+			n++
+		}
+	}
+	return n
+}
+func countEnabledContainers(items []container.Container) int {
 	n := 0
 	for _, x := range items {
 		if x.Enabled {

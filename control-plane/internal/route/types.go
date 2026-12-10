@@ -32,7 +32,8 @@ type Route struct {
 	ID              string          `json:"id"`
 	Kind            string          `json:"kind"`
 	ListenerID      string          `json:"listener_id"`
-	UpstreamID      string          `json:"upstream_id"`
+	UpstreamID      string          `json:"upstream_id,omitempty"`
+	ContainerID     string          `json:"container_id,omitempty"`
 	Match           MatchRule       `json:"match"`
 	Timeouts        json.RawMessage `json:"timeouts"`
 	SessionAffinity json.RawMessage `json:"session_affinity,omitempty"`
@@ -47,7 +48,8 @@ type UpsertRequest struct {
 	ID              string          `json:"id,omitempty"`
 	Kind            string          `json:"kind"`
 	ListenerID      string          `json:"listener_id"`
-	UpstreamID      string          `json:"upstream_id"`
+	UpstreamID      string          `json:"upstream_id,omitempty"`
+	ContainerID     string          `json:"container_id,omitempty"`
 	Match           MatchRule       `json:"match"`
 	Timeouts        json.RawMessage `json:"timeouts"`
 	SessionAffinity json.RawMessage `json:"session_affinity,omitempty"`
