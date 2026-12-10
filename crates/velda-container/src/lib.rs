@@ -6,6 +6,7 @@ pub mod limits;
 pub mod memory;
 pub mod meta;
 pub mod runtime;
+pub mod seal;
 pub mod validator;
 pub mod vm;
 pub mod wasm;
@@ -30,6 +31,10 @@ pub use runtime::{
     ContainerImage, ContainerInstance, ContainerOutcome, ExecBackend, META_SCRATCH_LEN,
     MIN_MUT_LOG_LEN, OP_BODY_SET, OP_HEADER_DEL, OP_HEADER_SET, OP_REJECT, OP_RESPOND,
     OP_SET_STATUS, PHASE_POST_RESPONSE, PHASE_PRE_ROUTE, PHASE_PRE_UPSTREAM, RequestInput,
+};
+pub use seal::{
+    BakedEnvTable, EDGE_ENC_PREFIX, ENV_FLAG_PLAIN, ENV_FLAG_SECRET, seal_edge_secret,
+    unseal_edge_secret, wipe_bytes,
 };
 pub use validator::{BranchTarget, Op, ValidatedFunc, ValidatedModule, decode_and_validate};
 pub use wasm::{DecodedWasm, HostFuncId, ValType, decode_wasm};

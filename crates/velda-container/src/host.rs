@@ -58,6 +58,7 @@ impl ContainerHostCtx {
         id: HostFuncId,
         mem: &mut [u8],
         rodata_end: u32,
+        writable_len: usize,
         args: [u32; 4],
     ) -> Result<Option<i32>, ContainerTrap> {
         self.host_calls = self.host_calls.saturating_add(1);
@@ -65,7 +66,13 @@ impl ContainerHostCtx {
             HostFuncId::HeaderGet => {
                 self.header_reads = self.header_reads.saturating_add(1);
                 Ok(Some(self.header_get(
-                    mem, rodata_end, args[0], args[1], args[2], args[3],
+                    mem,
+                    rodata_end,
+                    writable_len,
+                    args[0],
+                    args[1],
+                    args[2],
+                    args[3],
                 )?))
             }
             HostFuncId::HeaderSet => {
@@ -78,16 +85,24 @@ impl ContainerHostCtx {
                 self.header_writes = self.header_writes.saturating_add(1);
                 Ok(Some(self.header_del(mem, args[0], args[1])))
             }
-            HostFuncId::ParamGet => Ok(Some(
-                self.param_get(mem, rodata_end, args[0], args[1], args[2], args[3])?,
-            )),
+            HostFuncId::ParamGet => Ok(Some(self.param_get(
+                mem,
+                rodata_end,
+                writable_len,
+                args[0],
+                args[1],
+                args[2],
+                args[3],
+            )?)),
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn header_get(
         &self,
         mem: &mut [u8],
         rodata_end: u32,
+        writable_len: usize,
         name_ptr: u32,
         name_len: u32,
         out_ptr: u32,
@@ -135,6 +150,9 @@ impl ContainerHostCtx {
         let Some(o_end) = o_start.checked_add(copy_len) else {
             return Ok(-3);
         };
+        if o_end > writable_len {
+            return Ok(-3);
+        }
         let Some(dst) = mem.get_mut(o_start..o_end) else {
             return Ok(-3);
         };
@@ -191,10 +209,12 @@ impl ContainerHostCtx {
         0
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn param_get(
         &self,
         mem: &mut [u8],
         rodata_end: u32,
+        writable_len: usize,
         key_ptr: u32,
         key_len: u32,
         out_ptr: u32,
@@ -228,6 +248,9 @@ impl ContainerHostCtx {
         let Some(o_end) = o_start.checked_add(copy_len) else {
             return Ok(-3);
         };
+        if o_end > writable_len {
+            return Ok(-3);
+        }
         let Some(dst) = mem.get_mut(o_start..o_end) else {
             return Ok(-3);
         };

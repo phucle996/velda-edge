@@ -254,6 +254,7 @@ pub fn execute_vm(
     let max_slots = arena.value_stack_slots;
     let rodata_end = module.rodata_end;
     let linear_len = arena.linear_len;
+    let writable_len = arena.writable_len;
 
     if entry_func < num_imports {
         let mut hargs = [0u32; 4];
@@ -264,6 +265,7 @@ pub fn execute_vm(
             module.host_imports[entry_func as usize],
             arena.linear_mem_mut(),
             rodata_end,
+            writable_len,
             hargs,
         )?;
         return Ok(res.map(|v| (v as u32) as u64));
@@ -409,7 +411,7 @@ pub fn execute_vm(
                     }
                     // SAFETY: `linear_ptr` is disjoint from `stack_ptr`.
                     let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, linear_len) };
-                    if let Some(rv) = host.dispatch(hid, mem, rodata_end, hargs)? {
+                    if let Some(rv) = host.dispatch(hid, mem, rodata_end, writable_len, hargs)? {
                         push!((rv as u32) as u64);
                     }
                 } else {
@@ -472,7 +474,7 @@ pub fn execute_vm(
                         *slot = unsafe { *stack_ptr.add(sp + i) } as u32;
                     }
                     let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, linear_len) };
-                    if let Some(rv) = host.dispatch(hid, mem, rodata_end, hargs)? {
+                    if let Some(rv) = host.dispatch(hid, mem, rodata_end, writable_len, hargs)? {
                         push!((rv as u32) as u64);
                     }
                 } else {
@@ -636,40 +638,40 @@ pub fn execute_vm(
             Op::I32Store(off) | Op::F32Store(off) => {
                 let val = pop!() as u32;
                 let base_addr = pop!() as u32;
-                let a = check_store(linear_len, rodata_end, base_addr, off, 4, cur_func_idx)?;
-                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, linear_len) };
+                let a = check_store(writable_len, rodata_end, base_addr, off, 4, cur_func_idx)?;
+                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, writable_len) };
                 mem[a..a + 4].copy_from_slice(&val.to_le_bytes());
                 arena.mark_dirty_range(a, 4);
             }
             Op::I64Store(off) | Op::F64Store(off) => {
                 let val = pop!();
                 let base_addr = pop!() as u32;
-                let a = check_store(linear_len, rodata_end, base_addr, off, 8, cur_func_idx)?;
-                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, linear_len) };
+                let a = check_store(writable_len, rodata_end, base_addr, off, 8, cur_func_idx)?;
+                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, writable_len) };
                 mem[a..a + 8].copy_from_slice(&val.to_le_bytes());
                 arena.mark_dirty_range(a, 8);
             }
             Op::I32Store8(off) | Op::I64Store8(off) => {
                 let val = pop!() as u8;
                 let base_addr = pop!() as u32;
-                let a = check_store(linear_len, rodata_end, base_addr, off, 1, cur_func_idx)?;
-                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, linear_len) };
+                let a = check_store(writable_len, rodata_end, base_addr, off, 1, cur_func_idx)?;
+                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, writable_len) };
                 mem[a] = val;
                 arena.mark_dirty_range(a, 1);
             }
             Op::I32Store16(off) | Op::I64Store16(off) => {
                 let val = pop!() as u16;
                 let base_addr = pop!() as u32;
-                let a = check_store(linear_len, rodata_end, base_addr, off, 2, cur_func_idx)?;
-                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, linear_len) };
+                let a = check_store(writable_len, rodata_end, base_addr, off, 2, cur_func_idx)?;
+                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, writable_len) };
                 mem[a..a + 2].copy_from_slice(&val.to_le_bytes());
                 arena.mark_dirty_range(a, 2);
             }
             Op::I64Store32(off) => {
                 let val = pop!() as u32;
                 let base_addr = pop!() as u32;
-                let a = check_store(linear_len, rodata_end, base_addr, off, 4, cur_func_idx)?;
-                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, linear_len) };
+                let a = check_store(writable_len, rodata_end, base_addr, off, 4, cur_func_idx)?;
+                let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, writable_len) };
                 mem[a..a + 4].copy_from_slice(&val.to_le_bytes());
                 arena.mark_dirty_range(a, 4);
             }
@@ -685,7 +687,7 @@ pub fn execute_vm(
                 let dst = pop!() as u32;
                 let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, linear_len) };
                 let s = check_load(mem, src, 0, len, cur_func_idx)?;
-                let d = check_store(linear_len, rodata_end, dst, 0, len, cur_func_idx)?;
+                let d = check_store(writable_len, rodata_end, dst, 0, len, cur_func_idx)?;
                 if len > 0 {
                     mem.copy_within(s..s + len, d);
                     arena.mark_dirty_range(d, len);
@@ -695,9 +697,9 @@ pub fn execute_vm(
                 let len = pop!() as u32 as usize;
                 let val = pop!() as u8;
                 let dst = pop!() as u32;
-                let d = check_store(linear_len, rodata_end, dst, 0, len, cur_func_idx)?;
+                let d = check_store(writable_len, rodata_end, dst, 0, len, cur_func_idx)?;
                 if len > 0 {
-                    let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, linear_len) };
+                    let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, writable_len) };
                     mem[d..d + len].fill(val);
                     arena.mark_dirty_range(d, len);
                 }
@@ -727,9 +729,9 @@ pub fn execute_vm(
                         func_idx: cur_func_idx,
                     });
                 }
-                let d = check_store(linear_len, rodata_end, dst, 0, len, cur_func_idx)?;
+                let d = check_store(writable_len, rodata_end, dst, 0, len, cur_func_idx)?;
                 if len > 0 {
-                    let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, linear_len) };
+                    let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, writable_len) };
                     mem[d..d + len].copy_from_slice(&seg_bytes[src..src_end]);
                     arena.mark_dirty_range(d, len);
                 }

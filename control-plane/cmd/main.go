@@ -95,6 +95,7 @@ func main() {
 
 	syncSvc := syncbranch.NewService(store, listenerRepo, upstreamRepo, tlsRepo, etpRepo, pluginRepo, routeRepo)
 	syncSvc.SetSecrets(secrets)
+	syncSvc.SetEdgeSealer(secretbox.NewEdgeSealer(cfg.EdgeSealKey))
 	if err := syncSvc.LoadActiveCache(ctx); err != nil {
 		log.Fatalf("[ControlPlane] load active release cache failed: %v", err)
 	}

@@ -85,6 +85,10 @@ struct SimulateInput {
     fail_mode: ContainerFailMode,
     #[serde(default)]
     params: BTreeMap<String, String>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+    #[serde(default)]
+    secrets: BTreeMap<String, String>,
     #[serde(default = "default_phase")]
     phase: String,
     #[serde(default = "default_bench_iters")]
@@ -431,7 +435,16 @@ fn run_simulate(input: SimulateInput) -> SimulateOutput {
         Ok(i) => i,
         Err(e) => return sim_error(&e.to_string(), input.limits.max_fuel),
     };
-    let mut inst = match image.instantiate() {
+    let seal_key = std::env::var("VELDA_EDGE_SEAL_KEY").ok();
+    let baked_env = match velda_container::BakedEnvTable::build(
+        &input.env,
+        &input.secrets,
+        seal_key.as_deref(),
+    ) {
+        Ok(t) => t,
+        Err(e) => return sim_error(&e.to_string(), input.limits.max_fuel),
+    };
+    let mut inst = match image.instantiate_with_env(baked_env.as_bytes()) {
         Ok(i) => i,
         Err(e) => return sim_error(&e.to_string(), input.limits.max_fuel),
     };

@@ -49,13 +49,15 @@ func PluginSecretKeys(kind string) map[string]bool {
 		return map[string]bool{"key": true}
 	case "metrics_exporter":
 		return map[string]bool{"token": true, "password": true}
+	case "custom_container":
+		return map[string]bool{"secrets": true}
 	default:
 		return nil
 	}
 }
 
 func AllConfigSecretKeys() map[string]bool {
-	out := make(map[string]bool, len(ETPSecretKeys)+len(TLSSecretKeys)+4)
+	out := make(map[string]bool, len(ETPSecretKeys)+len(TLSSecretKeys)+5)
 	for k := range ETPSecretKeys {
 		out[k] = true
 	}
@@ -63,6 +65,7 @@ func AllConfigSecretKeys() map[string]bool {
 		out[k] = true
 	}
 	out["secret_key"] = true
+	out["secrets"] = true
 	return out
 }
 
@@ -118,6 +121,35 @@ func (b *Box) sealNode(cur, prev any, keys map[string]bool) (any, bool, error) {
 				pv = prevMap[k]
 			}
 			if keys[lk] {
+				if m, ok := v.(map[string]any); ok {
+					prevChild, _ := pv.(map[string]any)
+					for sk, sv := range m {
+						s, ok := sv.(string)
+						if !ok || s == "" {
+							continue
+						}
+						if s == Mask {
+							if prevChild != nil {
+								if ps, ok := prevChild[sk].(string); ok && ps != "" {
+									m[sk] = ps
+									changed = true
+								}
+							}
+							continue
+						}
+						if b != nil {
+							enc, err := b.Seal(s)
+							if err != nil {
+								return nil, false, err
+							}
+							if enc != s {
+								m[sk] = enc
+								changed = true
+							}
+						}
+					}
+					continue
+				}
 				s, ok := v.(string)
 				if !ok || s == "" {
 					continue
@@ -261,7 +293,7 @@ func RedactJSON(raw json.RawMessage, keys map[string]bool) json.RawMessage {
 func redactNode(cur any, keys map[string]bool) (any, bool) {
 	switch node := cur.(type) {
 	case string:
-		if strings.HasPrefix(node, encPrefix) {
+		if strings.HasPrefix(node, encPrefix) || strings.HasPrefix(node, EdgeEncPrefix) {
 			return Mask, true
 		}
 		return node, false
@@ -282,6 +314,15 @@ func redactNode(cur any, keys map[string]bool) (any, bool) {
 		for k, v := range node {
 			lk := strings.ToLower(strings.TrimSpace(k))
 			if keys[lk] {
+				if m, ok := v.(map[string]any); ok {
+					for sk, sv := range m {
+						if s, ok := sv.(string); ok && s != "" && s != Mask {
+							m[sk] = Mask
+							changed = true
+						}
+					}
+					continue
+				}
 				if s, ok := v.(string); ok && s != "" {
 					if s != Mask {
 						node[k] = Mask
@@ -343,6 +384,15 @@ func (b *Box) reSealNode(cur any, keys map[string]bool) (any, bool, error) {
 		for k, v := range node {
 			lk := strings.ToLower(strings.TrimSpace(k))
 			if keys[lk] {
+				if m, ok := v.(map[string]any); ok {
+					for sk, sv := range m {
+						if s, ok := sv.(string); ok && s != "" && s != Mask {
+							m[sk] = Mask
+							changed = true
+						}
+					}
+					continue
+				}
 				if s, ok := v.(string); ok && s != "" {
 					next, c, err := b.ReSeal(s)
 					if err != nil {

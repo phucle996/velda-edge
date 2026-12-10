@@ -23,8 +23,9 @@ import (
 )
 
 type Repository struct {
-	store   *db.Store
-	secrets *secretbox.Box
+	store      *db.Store
+	secrets    *secretbox.Box
+	edgeSealer *secretbox.EdgeSealer
 }
 
 func NewRepository(store *db.Store, secrets *secretbox.Box) *Repository {
@@ -33,6 +34,10 @@ func NewRepository(store *db.Store, secrets *secretbox.Box) *Repository {
 
 func (r *Repository) SetSecrets(box *secretbox.Box) {
 	r.secrets = box
+}
+
+func (r *Repository) SetEdgeSealer(sealer *secretbox.EdgeSealer) {
+	r.edgeSealer = sealer
 }
 
 func (r *Repository) Ping(ctx context.Context) bool {
@@ -119,6 +124,13 @@ func (r *Repository) DecryptDraft(draft WorkingDraft) (WorkingDraft, error) {
 			opened, err := r.secrets.OpenJSON(out.Plugins[i].Config)
 			if err != nil {
 				return WorkingDraft{}, errx.Internal("decrypt plugin config", err)
+			}
+			if strings.EqualFold(strings.TrimSpace(out.Plugins[i].Kind), "custom_container") {
+				sealed, err := r.edgeSealer.SealContainerSecretsJSON(opened)
+				if err != nil {
+					return WorkingDraft{}, errx.Validation("edge_seal_required", err.Error())
+				}
+				opened = sealed
 			}
 			out.Plugins[i].Config = opened
 		}

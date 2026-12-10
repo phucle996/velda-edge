@@ -4,6 +4,7 @@ use velda_core::memory::{
 
 use crate::error::ContainerError;
 use crate::limits::{ContainerLimits, WASM_PAGE_SIZE};
+use crate::seal::wipe_bytes;
 use crate::wasm::{DataSegment, GlobalDef};
 
 pub struct ContainerArena {
@@ -11,6 +12,10 @@ pub struct ContainerArena {
     pub module_linear_len: usize,
     pub log_buf_off: usize,
     pub log_buf_cap: usize,
+    pub writable_len: usize,
+    pub env_buf_off: usize,
+    pub env_buf_len: usize,
+    pub env_buf_cap: usize,
     pub linear_len: usize,
     pub rodata_end: u32,
     pub value_stack_off: usize,
@@ -33,15 +38,26 @@ impl ContainerArena {
         limits: &ContainerLimits,
         globals: &[GlobalDef],
         data_segments: &[DataSegment],
+        baked_env: &[u8],
     ) -> Result<Self, ContainerError> {
         let module_linear_len = (initial_pages as usize)
             .checked_mul(WASM_PAGE_SIZE)
             .ok_or_else(|| ContainerError::Memory("linear memory byte size overflow".into()))?;
         let log_buf_cap = limits.max_log_bytes as usize;
         let log_buf_off = module_linear_len;
-        let linear_len = module_linear_len
+        let writable_len = module_linear_len
             .checked_add(log_buf_cap)
             .ok_or_else(|| ContainerError::Memory("log buffer byte size overflow".into()))?;
+        let env_buf_off = writable_len;
+        let env_buf_len = baked_env.len();
+        let env_buf_cap = if env_buf_len > 0 {
+            env_buf_len.next_multiple_of(PAGE_SIZE)
+        } else {
+            0
+        };
+        let linear_len = writable_len
+            .checked_add(env_buf_cap)
+            .ok_or_else(|| ContainerError::Memory("env buffer byte size overflow".into()))?;
         let value_stack_slots = limits.max_value_stack_slots().max(64);
         let value_stack_bytes = (value_stack_slots * 8).next_multiple_of(PAGE_SIZE);
         let total_bytes = linear_len
@@ -52,6 +68,10 @@ impl ContainerArena {
         let owner: OwnerId = register_global_owner("velda_container");
         let mut region = acquire_or_dedicated(owner, total_pages, FLAG_LOCAL);
         region.as_mut_slice()[..total_bytes].fill(0);
+        if env_buf_len > 0 {
+            region.as_mut_slice()[env_buf_off..env_buf_off + env_buf_len]
+                .copy_from_slice(baked_env);
+        }
 
         let mut mutable_segments = Vec::new();
         let mut passive_data = Vec::with_capacity(data_segments.len());
@@ -82,14 +102,18 @@ impl ContainerArena {
 
         let initial_globals: Box<[u64]> = globals.iter().map(|g| g.init.to_u64()).collect();
         let live_globals = initial_globals.clone();
-        let linear_os_pages = linear_len.div_ceil(PAGE_SIZE);
-        let bitmap_words = linear_os_pages.div_ceil(64).max(1);
+        let writable_os_pages = writable_len.div_ceil(PAGE_SIZE);
+        let bitmap_words = writable_os_pages.div_ceil(64).max(1);
 
         Ok(Self {
             region,
             module_linear_len,
             log_buf_off,
             log_buf_cap,
+            writable_len,
+            env_buf_off,
+            env_buf_len,
+            env_buf_cap,
             linear_len,
             rodata_end,
             value_stack_off: linear_len,
@@ -134,10 +158,10 @@ impl ContainerArena {
 
     #[inline(always)]
     pub fn mark_dirty_range(&mut self, addr: usize, len: usize) {
-        if len == 0 || addr >= self.linear_len {
+        if len == 0 || addr >= self.writable_len {
             return;
         }
-        let end = addr.saturating_add(len).min(self.linear_len);
+        let end = addr.saturating_add(len).min(self.writable_len);
         let first_page = addr / PAGE_SIZE;
         let last_page = (end - 1) / PAGE_SIZE;
         for page in first_page..=last_page {
@@ -163,8 +187,8 @@ impl ContainerArena {
         }
 
         let ro_end = self.rodata_end as usize;
-        let linear_len = self.linear_len;
-        let mem = &mut self.region.as_mut_slice()[..linear_len];
+        let writable_len = self.writable_len;
+        let mem = &mut self.region.as_mut_slice()[..writable_len];
         for (word_idx, word) in self.dirty_bitmap.iter_mut().enumerate() {
             let mut bits = *word;
             *word = 0;
@@ -173,7 +197,7 @@ impl ContainerArena {
                 bits &= bits - 1;
                 let page = (word_idx << 6) + tz;
                 let start = (page * PAGE_SIZE).max(ro_end);
-                let end = ((page + 1) * PAGE_SIZE).min(linear_len);
+                let end = ((page + 1) * PAGE_SIZE).min(writable_len);
                 if start < end {
                     mem[start..end].fill(0);
                 }
@@ -182,7 +206,7 @@ impl ContainerArena {
         for (off, bytes) in &self.mutable_segments {
             let start = *off as usize;
             let end = start + bytes.len();
-            if end <= linear_len {
+            if end <= writable_len {
                 mem[start..end].copy_from_slice(bytes);
             }
         }
@@ -191,5 +215,14 @@ impl ContainerArena {
     #[inline]
     pub fn clear_dirty_tracking(&mut self) {
         self.dirty_bitmap.fill(0);
+    }
+}
+
+impl Drop for ContainerArena {
+    fn drop(&mut self) {
+        if self.env_buf_cap > 0 {
+            let end = self.env_buf_off + self.env_buf_cap;
+            wipe_bytes(&mut self.region.as_mut_slice()[self.env_buf_off..end]);
+        }
     }
 }

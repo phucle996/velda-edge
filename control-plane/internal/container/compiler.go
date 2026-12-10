@@ -1059,6 +1059,7 @@ pub struct Context<'a> {
     pub client_ip: &'a str,
     pub headers: %s,
     pub body: %s,
+    env_raw: &'a [u8],
     writer: MutLogWriter,
 }
 
@@ -1070,6 +1071,39 @@ impl<'a> Context<'a> {
         };
         if n >= 0 { core::str::from_utf8(&buf[..n as usize]).ok() } else { None }
     }
+
+    #[inline]
+    fn lookup_baked(&self, key: &str, want_flag: u8) -> Option<&'a [u8]> {
+        if self.env_raw.len() < 4 { return None; }
+        let count = u32::from_le_bytes([self.env_raw[0], self.env_raw[1], self.env_raw[2], self.env_raw[3]]) as usize;
+        let kb = key.as_bytes();
+        let mut i = 0;
+        while i < count {
+            let e = 4 + i * 16;
+            if e + 16 > self.env_raw.len() { break; }
+            if self.env_raw[e] == want_flag {
+                let n_len = u16::from_le_bytes([self.env_raw[e + 2], self.env_raw[e + 3]]) as usize;
+                if n_len == kb.len() {
+                    let v_len = u32::from_le_bytes([self.env_raw[e + 4], self.env_raw[e + 5], self.env_raw[e + 6], self.env_raw[e + 7]]) as usize;
+                    let n_off = u32::from_le_bytes([self.env_raw[e + 8], self.env_raw[e + 9], self.env_raw[e + 10], self.env_raw[e + 11]]) as usize;
+                    let v_off = u32::from_le_bytes([self.env_raw[e + 12], self.env_raw[e + 13], self.env_raw[e + 14], self.env_raw[e + 15]]) as usize;
+                    if n_off + n_len <= self.env_raw.len()
+                        && v_off + v_len <= self.env_raw.len()
+                        && &self.env_raw[n_off..n_off + n_len] == kb
+                    {
+                        return Some(&self.env_raw[v_off..v_off + v_len]);
+                    }
+                }
+            }
+            i += 1;
+        }
+        None
+    }
+
+    #[inline] pub fn env_bytes(&self, name: &str) -> Option<&'a [u8]> { self.lookup_baked(name, 0) }
+    #[inline] pub fn env(&self, name: &str) -> Option<&'a str> { self.env_bytes(name).and_then(|b| core::str::from_utf8(b).ok()) }
+    #[inline] pub fn secret_bytes(&self, name: &str) -> Option<&'a [u8]> { self.lookup_baked(name, 1) }
+    #[inline] pub fn secret(&self, name: &str) -> Option<&'a str> { self.secret_bytes(name).and_then(|b| core::str::from_utf8(b).ok()) }
     #[inline] pub fn set_status(&mut self, status: u16) -> bool { self.writer.push_set_status(status) }
     #[inline] pub fn respond_header(&mut self, name: &str, value: &str) -> bool { self.writer.push_header_set(name, value) }
 }
@@ -1113,6 +1147,13 @@ pub extern "C" fn velda_handle(ctx_ptr: u32) -> i32 {
     let log_cap = read_u32(base, 68) as usize;
     let log_len_ptr = unsafe { base.add(72) as *mut u32 };
     let log_flags_ptr = unsafe { base.add(76) as *mut u32 };
+    let env_ptr = read_u32(base, 80);
+    let env_len = read_u32(base, 84);
+    let env_raw: &[u8] = if env_ptr != 0 && env_len > 0 {
+        unsafe { core::slice::from_raw_parts(env_ptr as *const u8, env_len as usize) }
+    } else {
+        &[]
+    };
     unsafe {
         let sink = &mut *core::ptr::addr_of_mut!(_VELDA_STDIO);
         sink.base = log_ptr;
@@ -1126,6 +1167,7 @@ pub extern "C" fn velda_handle(ctx_ptr: u32) -> i32 {
         phase, method, status, path, query, client_ip,
         headers: %s,
         body: %s,
+        env_raw,
         writer: mut_writer,
     };
 

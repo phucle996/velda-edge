@@ -388,12 +388,17 @@ mod tests {
             run_in_background: false,
             fail_mode: CustomFailMode::FailClosed,
             params: Default::default(),
+            env: Default::default(),
+            secrets: Default::default(),
             max_rodata_bytes: DEFAULT_RODATA_BYTES,
             max_stack_bytes: DEFAULT_STACK_BYTES,
             max_heap_bytes: DEFAULT_HEAP_BYTES,
             max_log_bytes: DEFAULT_LOG_BYTES,
             max_call_depth: DEFAULT_CALL_DEPTH,
             max_fuel: DEFAULT_FUEL_LIMIT,
+            slice_fuel: 50_000,
+            max_concurrency_per_core: 8,
+            idle_ttl_ms: 60_000,
             max_code_bytes: DEFAULT_CODE_BYTES,
         };
         let plugin = CustomContainerPlugin::from_wasm_bytes("test-container", cfg, &wasm).unwrap();

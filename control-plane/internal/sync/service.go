@@ -89,6 +89,12 @@ func (s *Service) SetSecrets(box *secretbox.Box) {
 	}
 }
 
+func (s *Service) SetEdgeSealer(sealer *secretbox.EdgeSealer) {
+	if s.repo != nil {
+		s.repo.SetEdgeSealer(sealer)
+	}
+}
+
 func (s *Service) Healthy(ctx context.Context) bool {
 	if s == nil {
 		return false

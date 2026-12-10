@@ -28,6 +28,7 @@ struct NativeExecCtx {
     trampoline_rsp: usize,
     mem_base: *mut u8,
     mem_len: u64,
+    writable_len: u64,
     rodata_end: u64,
     vsp: *mut u64,
     lbase: *mut u64,
@@ -53,6 +54,7 @@ struct NativeExecCtx {
 const OFF_TRAMPOLINE_RSP: i32 = offset_of!(NativeExecCtx, trampoline_rsp) as i32;
 const OFF_MEM_BASE: i32 = offset_of!(NativeExecCtx, mem_base) as i32;
 const OFF_MEM_LEN: i32 = offset_of!(NativeExecCtx, mem_len) as i32;
+const OFF_WRITABLE_LEN: i32 = offset_of!(NativeExecCtx, writable_len) as i32;
 const OFF_RODATA_END: i32 = offset_of!(NativeExecCtx, rodata_end) as i32;
 const OFF_VSP: i32 = offset_of!(NativeExecCtx, vsp) as i32;
 const OFF_LBASE: i32 = offset_of!(NativeExecCtx, lbase) as i32;
@@ -245,7 +247,8 @@ extern "C" fn native_host_trampoline(
     let host = unsafe { &mut *ctx.host_ctx };
     let mem = unsafe { std::slice::from_raw_parts_mut(ctx.mem_base, ctx.mem_len as usize) };
     let ro_end = ctx.rodata_end as u32;
-    match host.dispatch(host_id, mem, ro_end, args) {
+    let writable_len = ctx.writable_len as usize;
+    match host.dispatch(host_id, mem, ro_end, writable_len, args) {
         Ok(Some(rv)) => {
             // SAFETY: Caller has space for 1 return value on the value stack.
             unsafe {
@@ -466,11 +469,11 @@ extern "C" fn native_slow_trampoline(
                         func_idx,
                     });
                 }
-                if dst + (len as u64) > mem_len {
+                if dst + (len as u64) > ctx.writable_len {
                     return Err(ContainerTrap::OutOfBoundsMemory {
                         addr: dst,
                         width: len as u32,
-                        mem_len: mem_len as u32,
+                        mem_len: ctx.writable_len as u32,
                         func_idx,
                     });
                 }
@@ -487,7 +490,6 @@ extern "C" fn native_slow_trampoline(
                 let len = pop(&mut vsp) as u32 as usize;
                 let val = pop(&mut vsp) as u8;
                 let dst = pop(&mut vsp) as u32 as u64;
-                let mem_len = ctx.mem_len;
                 let ro_end = ctx.rodata_end;
                 if dst < ro_end {
                     return Err(ContainerTrap::ReadOnlyMemoryWrite {
@@ -496,11 +498,11 @@ extern "C" fn native_slow_trampoline(
                         func_idx,
                     });
                 }
-                if dst + (len as u64) > mem_len {
+                if dst + (len as u64) > ctx.writable_len {
                     return Err(ContainerTrap::OutOfBoundsMemory {
                         addr: dst,
                         width: len as u32,
-                        mem_len: mem_len as u32,
+                        mem_len: ctx.writable_len as u32,
                         func_idx,
                     });
                 }
@@ -514,7 +516,6 @@ extern "C" fn native_slow_trampoline(
                 let len = pop(&mut vsp) as u32 as usize;
                 let src = pop(&mut vsp) as u32 as usize;
                 let dst = pop(&mut vsp) as u32 as u64;
-                let mem_len = ctx.mem_len;
                 let ro_end = ctx.rodata_end;
                 let arena = unsafe { &mut *ctx.arena_ptr };
                 let seg_len = arena
@@ -545,11 +546,11 @@ extern "C" fn native_slow_trampoline(
                         func_idx,
                     });
                 }
-                if dst + (len as u64) > mem_len {
+                if dst + (len as u64) > ctx.writable_len {
                     return Err(ContainerTrap::OutOfBoundsMemory {
                         addr: dst,
                         width: len as u32,
-                        mem_len: mem_len as u32,
+                        mem_len: ctx.writable_len as u32,
                         func_idx,
                     });
                 }
@@ -829,6 +830,7 @@ impl NativeModule {
         let max_slots = arena.value_stack_slots;
         let rodata_end = module.rodata_end as u64;
         let mem_len = arena.linear_len as u64;
+        let writable_len = arena.writable_len as u64;
         let mem_base = arena.linear_ptr_mut();
         let stack_base = arena.value_stack_mut().as_mut_ptr();
         // SAFETY: `stack_base` spans `max_slots` u64 elements.
@@ -855,6 +857,7 @@ impl NativeModule {
             trampoline_rsp: 0,
             mem_base,
             mem_len,
+            writable_len,
             rodata_end,
             vsp: vsp_init,
             lbase: stack_base,
@@ -1406,9 +1409,9 @@ pub fn compile_x86_64(module: &ValidatedModule) -> Result<NativeModule, Containe
                         let ro_ok = cb.pos();
                         cb.patch_rel32(j_ro, ro_ok);
                     }
-                    // lea rdx, [rax + width]; cmp rdx, [rbx + OFF_MEM_LEN]; jbe ok
+                    // lea rdx, [rax + width]; cmp rdx, [rbx + OFF_WRITABLE_LEN]; jbe ok
                     cb.emit(&[0x48, 0x8D, 0x50, width as u8, 0x48, 0x3B, 0x93]);
-                    cb.emit_i32(OFF_MEM_LEN);
+                    cb.emit_i32(OFF_WRITABLE_LEN);
                     let j_ok = cb.jcc_rel32(0x86);
                     cb.mov_rbx_disp32_rax(OFF_TRAP_ARG0);
                     cb.emit(&[0x48, 0xC7, 0x83]);

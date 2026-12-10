@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"os"
 	"os/exec"
 	"testing"
+
+	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 )
 
 func TestDirectivesAndSourceGuard(t *testing.T) {
@@ -108,5 +111,78 @@ fn handle(ctx: &mut Context) -> Action<'static> {
 	}
 	if res.LogBytes == 0 || len(res.Logs) != 1 || !bytes.HasSuffix([]byte(res.Logs[0]), []byte(" propfind path=/dav/docs")) {
 		t.Fatalf("unexpected container logs: bytes=%d logs=%v", res.LogBytes, res.Logs)
+	}
+}
+
+func TestEdgeSealedSecretCrossLangBake(t *testing.T) {
+	if ready, _ := probeRustWasm32(); !ready {
+		t.Skip("rustc wasm32-unknown-unknown not installed")
+	}
+	bin := resolveContainerBinary()
+	if _, err := exec.LookPath(bin); err != nil {
+		t.Skipf("velda-container binary not built at %s", bin)
+	}
+
+	src := `// #velda.header.ref_mut()
+// #velda.body.none()
+
+fn handle(ctx: &mut Context) -> Action<'static> {
+    if let Some(env) = ctx.env("APP_ENV") {
+        ctx.headers.set("x-env", env);
+    }
+    if let Some(sec) = ctx.secret("STRIPE_KEY") {
+        ctx.headers.set("x-sec-ok", if sec == "sk_live_cross_lang" { "yes" } else { "no" });
+    }
+    Action::Continue
+}
+`
+	limits := defaultContainerLimits()
+	wasmBytes, err := compileSourceToWasm("rust", src, limits)
+	if err != nil {
+		t.Fatalf("compileSourceToWasm: %v", err)
+	}
+	const sealKey = "cross-lang-test-seal-key"
+	sealed, err := secretbox.NewEdgeSealer(sealKey).SealSecret("STRIPE_KEY", "sk_live_cross_lang")
+	if err != nil {
+		t.Fatalf("SealSecret: %v", err)
+	}
+
+	payload, _ := json.Marshal(map[string]any{
+		"wasm_base64":      base64.StdEncoding.EncodeToString(wasmBytes),
+		"limits":           limits,
+		"fail_mode":        "fail_closed",
+		"params":           map[string]string{},
+		"env":              map[string]string{"APP_ENV": "production"},
+		"secrets":          map[string]string{"STRIPE_KEY": sealed},
+		"phase":            "pre_upstream",
+		"bench_iterations": 10,
+		"request": map[string]any{
+			"method":    "GET",
+			"path":      "/checkout",
+			"client_ip": "10.0.0.1",
+			"headers":   map[string]string{},
+		},
+	})
+	cmd := exec.Command(bin, "simulate")
+	cmd.Env = append(os.Environ(), "VELDA_EDGE_SEAL_KEY="+sealKey)
+	cmd.Stdin = bytes.NewReader(payload)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("simulate failed: %v\n%s", err, string(out))
+	}
+	var res struct {
+		OK           bool              `json:"ok"`
+		Error        string            `json:"error"`
+		FinalHeaders map[string]string `json:"final_headers"`
+		HostCalls    uint32            `json:"host_calls"`
+	}
+	if err := json.Unmarshal(out, &res); err != nil || !res.OK {
+		t.Fatalf("expected ok=true, got err=%q raw=%s", res.Error, string(out))
+	}
+	if res.FinalHeaders["x-env"] != "production" || res.FinalHeaders["x-sec-ok"] != "yes" {
+		t.Fatalf("unexpected baked env/secret headers: %+v", res.FinalHeaders)
+	}
+	if res.HostCalls != 2 {
+		t.Fatalf("expected 2 hostcalls (2x header_set, 0 for env/secret), got %d", res.HostCalls)
 	}
 }

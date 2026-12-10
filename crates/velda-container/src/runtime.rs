@@ -16,7 +16,7 @@ use crate::meta::VeldaMeta;
 use crate::validator::{ValidatedModule, decode_and_validate};
 use crate::vm::execute_vm;
 
-pub const CTX_HEADER_LEN: usize = 80;
+pub const CTX_HEADER_LEN: usize = 88;
 pub const META_SCRATCH_LEN: usize = 4096;
 pub const MIN_MUT_LOG_LEN: usize = 4096;
 
@@ -94,12 +94,20 @@ impl ContainerImage {
     }
 
     pub fn instantiate(&self) -> Result<ContainerInstance, ContainerError> {
+        self.instantiate_with_env(&[])
+    }
+
+    pub fn instantiate_with_env(
+        &self,
+        baked_env: &[u8],
+    ) -> Result<ContainerInstance, ContainerError> {
         let mut arena = ContainerArena::new(
             self.module.initial_memory_pages,
             self.module.rodata_end,
             &self.module.limits,
             &self.module.globals,
             &self.module.data,
+            baked_env,
         )?;
 
         let empty_params = Arc::new(BTreeMap::new());
@@ -539,6 +547,8 @@ impl ContainerInstance {
         let mut_log_cap = self.mut_log_cap;
         let log_buf_off = self.arena.log_buf_off;
         let log_buf_cap = self.arena.log_buf_cap;
+        let env_buf_off = self.arena.env_buf_off;
+        let env_buf_len = self.arena.env_buf_len;
 
         let mut hdr_overflow = false;
         {
@@ -658,6 +668,16 @@ impl ContainerInstance {
             put_u32(arena_slice, 68, log_buf_cap as u32);
             put_u32(arena_slice, 72, 0);
             put_u32(arena_slice, 76, 0);
+            put_u32(
+                arena_slice,
+                80,
+                if env_buf_len > 0 {
+                    env_buf_off as u32
+                } else {
+                    0
+                },
+            );
+            put_u32(arena_slice, 84, env_buf_len as u32);
         }
 
         if hdr_overflow {

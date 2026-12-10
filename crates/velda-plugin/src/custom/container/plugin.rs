@@ -4,8 +4,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use velda_container::{
-    BodyMode, ContainerImage, ContainerInstance, ContainerLimits, ContainerOutcome, HeaderMode,
-    PHASE_POST_RESPONSE, PHASE_PRE_ROUTE, PHASE_PRE_UPSTREAM, RequestInput, VeldaMeta,
+    BakedEnvTable, BodyMode, ContainerImage, ContainerInstance, ContainerLimits, ContainerOutcome,
+    HeaderMode, PHASE_POST_RESPONSE, PHASE_PRE_ROUTE, PHASE_PRE_UPSTREAM, RequestInput, VeldaMeta,
 };
 use velda_core::{Action, HeaderWorkspace, L7Request, L7Response, RequestState};
 use velda_observability::{
@@ -72,6 +72,7 @@ pub struct CustomContainerPlugin {
     image: ContainerImage,
     fail_mode: CustomFailMode,
     params: Arc<BTreeMap<String, String>>,
+    baked_env: BakedEnvTable,
     input_task_weight: u8,
     run_in_background: bool,
 }
@@ -106,6 +107,9 @@ impl CustomContainerPlugin {
         let limits = cfg.container_limits();
         let image = ContainerImage::from_wasm(wasm, limits)
             .map_err(|e| PluginError::Config(e.to_string()))?;
+        let seal_key = std::env::var("VELDA_EDGE_SEAL_KEY").ok();
+        let baked_env = BakedEnvTable::build(&cfg.env, &cfg.secrets, seal_key.as_deref())
+            .map_err(|e| PluginError::Config(e.to_string()))?;
         let (slot_idx, generation) = alloc_slot()?;
         Ok(Self {
             id: id.into(),
@@ -115,6 +119,7 @@ impl CustomContainerPlugin {
             image,
             fail_mode: cfg.fail_mode,
             params: Arc::new(cfg.params),
+            baked_env,
             input_task_weight: cfg.task_weight,
             run_in_background: cfg.run_in_background,
         })
@@ -169,7 +174,7 @@ impl CustomContainerPlugin {
             }
             let inst = self
                 .image
-                .instantiate()
+                .instantiate_with_env(self.baked_env.as_bytes())
                 .map_err(|e| PluginError::Config(e.to_string()))?;
             slots[idx] = Some(LocalSlot {
                 generation: self.generation,
@@ -235,7 +240,7 @@ impl CustomContainerPlugin {
         if idx >= slots.len() {
             slots.resize_with(idx + 1, || None);
         }
-        match self.image.instantiate() {
+        match self.image.instantiate_with_env(self.baked_env.as_bytes()) {
             Ok(inst) => {
                 slots[idx] = Some(LocalSlot {
                     generation: self.generation,

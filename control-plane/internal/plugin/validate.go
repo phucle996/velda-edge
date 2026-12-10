@@ -525,6 +525,52 @@ func validatePluginConfig(kind string, cfg map[string]any) error {
 		if _, ok := cfg["params"].(map[string]any); !ok {
 			return errx.Validation("invalid_config", "custom_container params must be a JSON object")
 		}
+		if rawEnv, exists := cfg["env"]; exists && rawEnv != nil {
+			envMap, ok := rawEnv.(map[string]any)
+			if !ok {
+				return errx.Validation("invalid_config", "custom_container env must be a JSON object")
+			}
+			for k, v := range envMap {
+				if strings.TrimSpace(k) == "" || len(k) > 128 {
+					return errx.Validation("invalid_config", fmt.Sprintf("custom_container env key %q must be 1..=128 chars", k))
+				}
+				if _, ok := v.(string); !ok {
+					return errx.Validation("invalid_config", fmt.Sprintf("custom_container env[%q] must be a string", k))
+				}
+			}
+		}
+		if rawSec, exists := cfg["secrets"]; exists && rawSec != nil {
+			secMap, ok := rawSec.(map[string]any)
+			if !ok {
+				return errx.Validation("invalid_config", "custom_container secrets must be a JSON object")
+			}
+			for k, v := range secMap {
+				if strings.TrimSpace(k) == "" || len(k) > 128 {
+					return errx.Validation("invalid_config", fmt.Sprintf("custom_container secret key %q must be 1..=128 chars", k))
+				}
+				if _, ok := v.(string); !ok {
+					return errx.Validation("invalid_config", fmt.Sprintf("custom_container secrets[%q] must be a string", k))
+				}
+			}
+		}
+		if rawSlice, exists := cfg["slice_fuel"]; exists && rawSlice != nil {
+			sf, ok := rawSlice.(float64)
+			if !ok || sf < 1000 || sf > 50000000 {
+				return errx.Validation("invalid_config", "custom_container slice_fuel must be between 1000 and 50000000")
+			}
+		}
+		if rawConc, exists := cfg["max_concurrency_per_core"]; exists && rawConc != nil {
+			mc, ok := rawConc.(float64)
+			if !ok || mc < 1 || mc > 64 {
+				return errx.Validation("invalid_config", "custom_container max_concurrency_per_core must be between 1 and 64")
+			}
+		}
+		if rawTTL, exists := cfg["idle_ttl_ms"]; exists && rawTTL != nil {
+			ttl, ok := rawTTL.(float64)
+			if !ok || ttl < 0 || ttl > 86400000 {
+				return errx.Validation("invalid_config", "custom_container idle_ttl_ms must be between 0 and 86400000")
+			}
+		}
 		checkPageBound := func(field string, minV, maxV int64) error {
 			f, ok := cfg[field].(float64)
 			v := int64(f)
