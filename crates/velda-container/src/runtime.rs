@@ -260,7 +260,8 @@ fn get_u16(buf: &[u8], off: usize) -> u16 {
     u16::from_le_bytes([buf[off], buf[off + 1]])
 }
 
-#[inline]
+#[cold]
+#[inline(never)]
 fn fail_action(fail_mode: ContainerFailMode, phase: u32) -> Action {
     if phase == PHASE_POST_RESPONSE || fail_mode == ContainerFailMode::FailOpen {
         Action::Continue
@@ -272,6 +273,7 @@ fn fail_action(fail_mode: ContainerFailMode, phase: u32) -> Action {
     }
 }
 
+#[inline(never)]
 fn encode_flat_header_table(headers: &HeaderWorkspace, dst: &mut [u8]) -> Option<usize> {
     let count = headers.len();
     let tags = headers.tags_raw();
@@ -316,6 +318,181 @@ fn encode_flat_header_table(headers: &HeaderWorkspace, dst: &mut [u8]) -> Option
     Some(cursor)
 }
 
+#[cold]
+#[inline(never)]
+fn flush_container_logs(
+    raw_log: &[u8],
+    start_ns: u64,
+    request_id: u128,
+    truncated: bool,
+    emit_log_store: bool,
+    capture_logs: bool,
+) -> Vec<String> {
+    let ts_ms = start_ns / 1_000_000;
+    if emit_log_store {
+        let store = velda_observability::global_container_log_store();
+        if store.has_subscribers() {
+            store.emit(ts_ms, request_id, raw_log, truncated);
+        }
+    }
+    if capture_logs {
+        velda_observability::format_container_log_lines(ts_ms, request_id, raw_log)
+    } else {
+        Vec::new()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn apply_mutation_log(
+    log: &[u8],
+    meta: VeldaMeta,
+    phase: u32,
+    action_code: i32,
+    headers: &mut HeaderWorkspace,
+    body: &mut Body,
+    mut out_status: Option<&mut StatusCode>,
+) -> Action {
+    let mut respond_status: Option<StatusCode> = None;
+    let mut respond_body: Option<Bytes> = None;
+    let mut respond_json = false;
+    let mut reject_status: Option<StatusCode> = None;
+    let mut reject_msg: Option<Bytes> = None;
+
+    let mut cur = 0usize;
+    while cur < log.len() {
+        let op = log[cur];
+        cur += 1;
+        match op {
+            OP_HEADER_SET => {
+                if cur + 4 > log.len() {
+                    break;
+                }
+                let klen = get_u16(log, cur) as usize;
+                let vlen = get_u16(log, cur + 2) as usize;
+                cur += 4;
+                if cur + klen + vlen > log.len() {
+                    break;
+                }
+                let k_bytes = &log[cur..cur + klen];
+                let v_bytes = &log[cur + klen..cur + klen + vlen];
+                cur += klen + vlen;
+                if meta.header_mode.is_mut()
+                    && let (Ok(name), Ok(val)) = (
+                        HeaderName::from_bytes(k_bytes),
+                        HeaderValue::from_bytes(v_bytes),
+                    )
+                {
+                    headers.insert(name, val);
+                }
+            }
+            OP_HEADER_DEL => {
+                if cur + 2 > log.len() {
+                    break;
+                }
+                let klen = get_u16(log, cur) as usize;
+                cur += 2;
+                if cur + klen > log.len() {
+                    break;
+                }
+                let k_bytes = &log[cur..cur + klen];
+                cur += klen;
+                if meta.header_mode.is_mut()
+                    && let Ok(name) = HeaderName::from_bytes(k_bytes)
+                {
+                    headers.remove(&name);
+                }
+            }
+            OP_BODY_SET => {
+                if cur + 4 > log.len() {
+                    break;
+                }
+                let blen = get_u32(log, cur) as usize;
+                cur += 4;
+                if cur + blen > log.len() {
+                    break;
+                }
+                let b_bytes = &log[cur..cur + blen];
+                cur += blen;
+                if meta.body_mode.is_mut() {
+                    *body = Body::from_bytes(Bytes::copy_from_slice(b_bytes));
+                }
+            }
+            OP_RESPOND => {
+                if cur + 6 > log.len() {
+                    break;
+                }
+                let code = get_u16(log, cur);
+                let blen = get_u32(log, cur + 2) as usize;
+                cur += 6;
+                if cur + blen > log.len() {
+                    break;
+                }
+                let b_bytes = &log[cur..cur + blen];
+                cur += blen;
+                if let Ok(st) = StatusCode::from_u16(code) {
+                    respond_status = Some(st);
+                    respond_body = Some(Bytes::copy_from_slice(b_bytes));
+                    respond_json = true;
+                }
+            }
+            OP_REJECT => {
+                if cur + 6 > log.len() {
+                    break;
+                }
+                let code = get_u16(log, cur);
+                let mlen = get_u32(log, cur + 2) as usize;
+                cur += 6;
+                if cur + mlen > log.len() {
+                    break;
+                }
+                let m_bytes = &log[cur..cur + mlen];
+                cur += mlen;
+                if let Ok(st) = StatusCode::from_u16(code) {
+                    reject_status = Some(st);
+                    reject_msg = Some(Bytes::copy_from_slice(m_bytes));
+                }
+            }
+            OP_SET_STATUS => {
+                if cur + 2 > log.len() {
+                    break;
+                }
+                let code = get_u16(log, cur);
+                cur += 2;
+                if phase == PHASE_POST_RESPONSE
+                    && let Some(st_ref) = out_status.as_deref_mut()
+                    && let Ok(st) = StatusCode::from_u16(code)
+                {
+                    *st_ref = st;
+                }
+            }
+            _ => break,
+        }
+    }
+
+    match action_code {
+        ACTION_CONTINUE => Action::Continue,
+        ACTION_RESPOND if phase != PHASE_POST_RESPONSE => {
+            let st = respond_status.unwrap_or(StatusCode::OK);
+            let b = respond_body.unwrap_or_default();
+            let mut resp = L7Response::from_bytes(st, b);
+            if respond_json {
+                resp.headers.insert(
+                    HeaderName::from_static("content-type"),
+                    HeaderValue::from_static("application/json"),
+                );
+            }
+            Action::Respond(resp)
+        }
+        ACTION_REJECT if phase != PHASE_POST_RESPONSE => {
+            let st = reject_status.unwrap_or(StatusCode::FORBIDDEN);
+            let b = reject_msg.unwrap_or_else(|| Bytes::from_static(b"Forbidden"));
+            Action::Respond(L7Response::from_bytes(st, b))
+        }
+        _ => Action::Continue,
+    }
+}
+
 impl ContainerInstance {
     #[allow(clippy::too_many_arguments)]
     pub fn execute_http(
@@ -325,7 +502,7 @@ impl ContainerInstance {
         input: &RequestInput<'_>,
         headers: &mut HeaderWorkspace,
         body: &mut Body,
-        mut out_status: Option<&mut StatusCode>,
+        out_status: Option<&mut StatusCode>,
     ) -> ContainerOutcome {
         let meta = image.module.meta;
         let linear_bytes = self.arena.linear_len;
@@ -539,22 +716,14 @@ impl ContainerInstance {
 
         let logs = if written_log > 0 {
             let raw_log = &self.arena.linear_mem()[log_buf_off..log_buf_off + written_log];
-            let ts_ms = start_ns / 1_000_000;
-            if input.emit_log_store {
-                let store = velda_observability::global_container_log_store();
-                if store.has_subscribers() {
-                    store.emit(ts_ms, input.state.request_id, raw_log, log_truncated);
-                }
-            }
-            if input.capture_logs {
-                velda_observability::format_container_log_lines(
-                    ts_ms,
-                    input.state.request_id,
-                    raw_log,
-                )
-            } else {
-                Vec::new()
-            }
+            flush_container_logs(
+                raw_log,
+                start_ns,
+                input.state.request_id,
+                log_truncated,
+                input.emit_log_store,
+                input.capture_logs,
+            )
         } else {
             Vec::new()
         };
@@ -594,151 +763,22 @@ impl ContainerInstance {
             }
         };
 
-        let mut respond_status: Option<StatusCode> = None;
-        let mut respond_body: Option<Bytes> = None;
-        let mut respond_json = false;
-        let mut reject_status: Option<StatusCode> = None;
-        let mut reject_msg: Option<Bytes> = None;
+        let arena_slice = &self.arena.linear_mem()[arena_ptr..arena_ptr + arena_len];
+        let mut_len = (get_u32(arena_slice, 60) as usize).min(mut_log_cap);
+        self.prev_mut_len = mut_len;
 
-        {
-            let arena_slice = &self.arena.linear_mem()[arena_ptr..arena_ptr + arena_len];
-            let mut_len = (get_u32(arena_slice, 60) as usize).min(mut_log_cap);
-            self.prev_mut_len = mut_len;
-            if mut_len > 0 {
-                let log = &arena_slice[mut_log_off..mut_log_off + mut_len];
-                let mut cur = 0usize;
-                while cur < log.len() {
-                    let op = log[cur];
-                    cur += 1;
-                    match op {
-                        OP_HEADER_SET => {
-                            if cur + 4 > log.len() {
-                                break;
-                            }
-                            let klen = get_u16(log, cur) as usize;
-                            let vlen = get_u16(log, cur + 2) as usize;
-                            cur += 4;
-                            if cur + klen + vlen > log.len() {
-                                break;
-                            }
-                            let k_bytes = &log[cur..cur + klen];
-                            let v_bytes = &log[cur + klen..cur + klen + vlen];
-                            cur += klen + vlen;
-                            if meta.header_mode.is_mut()
-                                && let (Ok(name), Ok(val)) = (
-                                    HeaderName::from_bytes(k_bytes),
-                                    HeaderValue::from_bytes(v_bytes),
-                                )
-                            {
-                                headers.insert(name, val);
-                            }
-                        }
-                        OP_HEADER_DEL => {
-                            if cur + 2 > log.len() {
-                                break;
-                            }
-                            let klen = get_u16(log, cur) as usize;
-                            cur += 2;
-                            if cur + klen > log.len() {
-                                break;
-                            }
-                            let k_bytes = &log[cur..cur + klen];
-                            cur += klen;
-                            if meta.header_mode.is_mut()
-                                && let Ok(name) = HeaderName::from_bytes(k_bytes)
-                            {
-                                headers.remove(&name);
-                            }
-                        }
-                        OP_BODY_SET => {
-                            if cur + 4 > log.len() {
-                                break;
-                            }
-                            let blen = get_u32(log, cur) as usize;
-                            cur += 4;
-                            if cur + blen > log.len() {
-                                break;
-                            }
-                            let b_bytes = &log[cur..cur + blen];
-                            cur += blen;
-                            if meta.body_mode.is_mut() {
-                                *body = Body::from_bytes(Bytes::copy_from_slice(b_bytes));
-                            }
-                        }
-                        OP_RESPOND => {
-                            if cur + 6 > log.len() {
-                                break;
-                            }
-                            let code = get_u16(log, cur);
-                            let blen = get_u32(log, cur + 2) as usize;
-                            cur += 6;
-                            if cur + blen > log.len() {
-                                break;
-                            }
-                            let b_bytes = &log[cur..cur + blen];
-                            cur += blen;
-                            if let Ok(st) = StatusCode::from_u16(code) {
-                                respond_status = Some(st);
-                                respond_body = Some(Bytes::copy_from_slice(b_bytes));
-                                respond_json = true;
-                            }
-                        }
-                        OP_REJECT => {
-                            if cur + 6 > log.len() {
-                                break;
-                            }
-                            let code = get_u16(log, cur);
-                            let mlen = get_u32(log, cur + 2) as usize;
-                            cur += 6;
-                            if cur + mlen > log.len() {
-                                break;
-                            }
-                            let m_bytes = &log[cur..cur + mlen];
-                            cur += mlen;
-                            if let Ok(st) = StatusCode::from_u16(code) {
-                                reject_status = Some(st);
-                                reject_msg = Some(Bytes::copy_from_slice(m_bytes));
-                            }
-                        }
-                        OP_SET_STATUS => {
-                            if cur + 2 > log.len() {
-                                break;
-                            }
-                            let code = get_u16(log, cur);
-                            cur += 2;
-                            if input.phase == PHASE_POST_RESPONSE
-                                && let Some(st_ref) = out_status.as_deref_mut()
-                                && let Ok(st) = StatusCode::from_u16(code)
-                            {
-                                *st_ref = st;
-                            }
-                        }
-                        _ => break,
-                    }
-                }
-            }
-        }
-
-        let action = match action_code {
-            ACTION_CONTINUE => Action::Continue,
-            ACTION_RESPOND if input.phase != PHASE_POST_RESPONSE => {
-                let st = respond_status.unwrap_or(StatusCode::OK);
-                let b = respond_body.unwrap_or_default();
-                let mut resp = L7Response::from_bytes(st, b);
-                if respond_json {
-                    resp.headers.insert(
-                        HeaderName::from_static("content-type"),
-                        HeaderValue::from_static("application/json"),
-                    );
-                }
-                Action::Respond(resp)
-            }
-            ACTION_REJECT if input.phase != PHASE_POST_RESPONSE => {
-                let st = reject_status.unwrap_or(StatusCode::FORBIDDEN);
-                let b = reject_msg.unwrap_or_else(|| Bytes::from_static(b"Forbidden"));
-                Action::Respond(L7Response::from_bytes(st, b))
-            }
-            _ => Action::Continue,
+        let action = if mut_len == 0 && action_code == ACTION_CONTINUE {
+            Action::Continue
+        } else {
+            apply_mutation_log(
+                &arena_slice[mut_log_off..mut_log_off + mut_len],
+                meta,
+                input.phase,
+                action_code,
+                headers,
+                body,
+                out_status,
+            )
         };
 
         ContainerOutcome {
