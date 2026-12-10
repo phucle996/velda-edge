@@ -17,7 +17,7 @@
 | `run_in_background` | `bool` | Yes | `true` / `false` | Attaches the plugin to the gateway's node-level `background` phase (`Dynamic` task on `Shadow`). |
 | `fuel_limit` | `u64` | Yes | `1_000..=50_000_000` | Maximum Wasmtime fuel units per invocation. Exhaustion traps immediately and permanently discards the dirty hot slot. |
 | `fail_mode` | `enum` | Yes | `"fail_closed"` \| `"fail_open"` | Trap / fuel-exhaustion policy: `fail_closed` returns `500 Internal Server Error`; `fail_open` logs warning and returns `Action::Continue`. |
-| `params` | `map<string, string>` | Yes | `<= 64` entries; key `1..=128` B; val `<= 4096` B | Static key-value runtime parameters readable inside Wasm via `velda.param_get`. Changing `params` never requires Wasm recompilation. |
+| `env` | `map<string, string>` | Yes | `<= 64` entries; key `1..=128` B; val `<= 8192` B | Unified end-to-end sealed environment variables baked into read-only `ContainerArena` RAM on cold load and readable via `ctx.env("KEY")` (0 hostcalls). |
 | `warm_slots_per_core` | `u8` | Yes | `1..=8` | Number of pre-instantiated, pre-touched Wasm linear-memory slots pinned per Frontline core at startup. |
 
 ---

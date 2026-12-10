@@ -103,15 +103,15 @@ func TestEdgeSealerAndMapSecrets(t *testing.T) {
 	if _, err := sealer.OpenSecret("OTHER_KEY", sealed); err == nil {
 		t.Fatal("expected AAD mismatch for swapped secret name")
 	}
-	if _, err := NewEdgeSealer("").SealContainerSecretsJSON(json.RawMessage(`{"secrets":{"A":"v"}}`)); err == nil {
+	if _, err := NewEdgeSealer("").SealContainerEnvJSON(json.RawMessage(`{"env":{"A":"v"}}`)); err == nil {
 		t.Fatal("expected fail-closed error when edge seal key missing")
 	}
 
 	box := New("cp-master-key")
-	cfg := json.RawMessage(`{"secrets":{"STRIPE_KEY":"sk_live_12345"},"env":{"ENV":"prod"}}`)
+	cfg := json.RawMessage(`{"env":{"APP_ENV":"prod","STRIPE_KEY":"sk_live_12345"}}`)
 	dbSealed, err := box.SealJSON(cfg, nil, PluginSecretKeys("custom_container"))
-	if err != nil || strings.Contains(string(dbSealed), "sk_live_12345") {
-		t.Fatalf("SealJSON map secrets leaked plaintext: %s err=%v", dbSealed, err)
+	if err != nil || strings.Contains(string(dbSealed), "sk_live_12345") || strings.Contains(string(dbSealed), `"prod"`) {
+		t.Fatalf("SealJSON map env leaked plaintext: %s err=%v", dbSealed, err)
 	}
 	redacted := RedactJSON(dbSealed, AllConfigSecretKeys())
 	if !strings.Contains(string(redacted), Mask) || strings.Contains(string(redacted), encPrefix) {

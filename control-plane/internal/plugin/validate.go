@@ -499,7 +499,7 @@ func validatePluginConfig(kind string, cfg map[string]any) error {
 	case "custom_container":
 		for _, k := range []string{
 			"artifact_sha256", "task_weight", "run_in_background",
-			"fail_mode", "params",
+			"fail_mode", "env",
 			"max_rodata_bytes", "max_stack_bytes", "max_heap_bytes", "max_log_bytes",
 			"max_call_depth", "max_fuel", "max_code_bytes",
 		} {
@@ -522,35 +522,19 @@ func validatePluginConfig(kind string, cfg map[string]any) error {
 		if !okFM || (strings.ToLower(strings.TrimSpace(fm)) != "fail_closed" && strings.ToLower(strings.TrimSpace(fm)) != "fail_open") {
 			return errx.Validation("invalid_config", fmt.Sprintf("custom_container fail_mode must be 'fail_closed' or 'fail_open', got %q", fm))
 		}
-		if _, ok := cfg["params"].(map[string]any); !ok {
-			return errx.Validation("invalid_config", "custom_container params must be a JSON object")
+		envMap, ok := cfg["env"].(map[string]any)
+		if !ok {
+			return errx.Validation("invalid_config", "custom_container env must be a JSON object")
 		}
-		if rawEnv, exists := cfg["env"]; exists && rawEnv != nil {
-			envMap, ok := rawEnv.(map[string]any)
-			if !ok {
-				return errx.Validation("invalid_config", "custom_container env must be a JSON object")
-			}
-			for k, v := range envMap {
-				if strings.TrimSpace(k) == "" || len(k) > 128 {
-					return errx.Validation("invalid_config", fmt.Sprintf("custom_container env key %q must be 1..=128 chars", k))
-				}
-				if _, ok := v.(string); !ok {
-					return errx.Validation("invalid_config", fmt.Sprintf("custom_container env[%q] must be a string", k))
-				}
-			}
+		if len(envMap) > 64 {
+			return errx.Validation("invalid_config", "custom_container env exceeds maximum of 64 entries")
 		}
-		if rawSec, exists := cfg["secrets"]; exists && rawSec != nil {
-			secMap, ok := rawSec.(map[string]any)
-			if !ok {
-				return errx.Validation("invalid_config", "custom_container secrets must be a JSON object")
+		for k, v := range envMap {
+			if strings.TrimSpace(k) == "" || len(k) > 128 {
+				return errx.Validation("invalid_config", fmt.Sprintf("custom_container env key %q must be 1..=128 chars", k))
 			}
-			for k, v := range secMap {
-				if strings.TrimSpace(k) == "" || len(k) > 128 {
-					return errx.Validation("invalid_config", fmt.Sprintf("custom_container secret key %q must be 1..=128 chars", k))
-				}
-				if _, ok := v.(string); !ok {
-					return errx.Validation("invalid_config", fmt.Sprintf("custom_container secrets[%q] must be a string", k))
-				}
+			if _, ok := v.(string); !ok {
+				return errx.Validation("invalid_config", fmt.Sprintf("custom_container env[%q] must be a string", k))
 			}
 		}
 		if rawSlice, exists := cfg["slice_fuel"]; exists && rawSlice != nil {

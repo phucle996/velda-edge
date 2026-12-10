@@ -240,9 +240,7 @@ func (s *Service) Simulate(c *gin.Context) {
 		Limits          *ContainerLimits  `json:"limits"`
 		MaxFuel         uint64            `json:"max_fuel"`
 		FailMode        string            `json:"fail_mode"`
-		Params          map[string]string `json:"params"`
 		Env             map[string]string `json:"env"`
-		Secrets         map[string]string `json:"secrets"`
 		Phase           string            `json:"phase"`
 		BenchIterations int               `json:"bench_iterations"`
 		Request         json.RawMessage   `json:"request"`
@@ -266,22 +264,14 @@ func (s *Service) Simulate(c *gin.Context) {
 	if in.BenchIterations <= 0 || in.BenchIterations > 500 {
 		in.BenchIterations = 200
 	}
-	if in.Params == nil {
-		in.Params = map[string]string{}
-	}
 	if in.Env == nil {
 		in.Env = map[string]string{}
-	}
-	if in.Secrets == nil {
-		in.Secrets = map[string]string{}
 	}
 
 	simIn := map[string]any{
 		"limits":           limits,
 		"fail_mode":        in.FailMode,
-		"params":           in.Params,
 		"env":              in.Env,
-		"secrets":          in.Secrets,
 		"phase":            in.Phase,
 		"bench_iterations": in.BenchIterations,
 		"request":          in.Request,

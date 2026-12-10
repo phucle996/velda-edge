@@ -182,8 +182,7 @@ fn handle(ctx: &mut Context) -> Action<'static> {
 // #velda.body.none()
 
 fn handle(ctx: &mut Context) -> Action<'static> {
-    let mut env_buf = [0u8; 64];
-    let env_val = ctx.param("env", &mut env_buf).unwrap_or("edge");
+    let env_val = ctx.env("APP_ENV").unwrap_or("edge");
     ctx.headers.set("x-velda-custom", env_val);
     Action::Continue
 }

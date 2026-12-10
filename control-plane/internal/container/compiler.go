@@ -647,7 +647,6 @@ extern "C" {
     fn header_get(name_ptr: u32, name_len: u32, out_ptr: u32, out_cap: u32) -> i32;
     fn header_set(name_ptr: u32, name_len: u32, val_ptr: u32, val_len: u32) -> i32;
     fn header_del(name_ptr: u32, name_len: u32) -> i32;
-    fn param_get(key_ptr: u32, key_len: u32, out_ptr: u32, out_cap: u32) -> i32;
 }
 
 struct _VeldaStdioSink {
@@ -1065,34 +1064,24 @@ pub struct Context<'a> {
 
 impl<'a> Context<'a> {
     #[inline]
-    pub fn param<'b>(&self, key: &str, buf: &'b mut [u8]) -> Option<&'b str> {
-        let n = unsafe {
-            param_get(key.as_ptr() as u32, key.len() as u32, buf.as_mut_ptr() as u32, buf.len() as u32)
-        };
-        if n >= 0 { core::str::from_utf8(&buf[..n as usize]).ok() } else { None }
-    }
-
-    #[inline]
-    fn lookup_baked(&self, key: &str, want_flag: u8) -> Option<&'a [u8]> {
+    pub fn env_bytes(&self, name: &str) -> Option<&'a [u8]> {
         if self.env_raw.len() < 4 { return None; }
         let count = u32::from_le_bytes([self.env_raw[0], self.env_raw[1], self.env_raw[2], self.env_raw[3]]) as usize;
-        let kb = key.as_bytes();
+        let kb = name.as_bytes();
         let mut i = 0;
         while i < count {
             let e = 4 + i * 16;
             if e + 16 > self.env_raw.len() { break; }
-            if self.env_raw[e] == want_flag {
-                let n_len = u16::from_le_bytes([self.env_raw[e + 2], self.env_raw[e + 3]]) as usize;
-                if n_len == kb.len() {
-                    let v_len = u32::from_le_bytes([self.env_raw[e + 4], self.env_raw[e + 5], self.env_raw[e + 6], self.env_raw[e + 7]]) as usize;
-                    let n_off = u32::from_le_bytes([self.env_raw[e + 8], self.env_raw[e + 9], self.env_raw[e + 10], self.env_raw[e + 11]]) as usize;
-                    let v_off = u32::from_le_bytes([self.env_raw[e + 12], self.env_raw[e + 13], self.env_raw[e + 14], self.env_raw[e + 15]]) as usize;
-                    if n_off + n_len <= self.env_raw.len()
-                        && v_off + v_len <= self.env_raw.len()
-                        && &self.env_raw[n_off..n_off + n_len] == kb
-                    {
-                        return Some(&self.env_raw[v_off..v_off + v_len]);
-                    }
+            let n_len = u32::from_le_bytes([self.env_raw[e], self.env_raw[e + 1], self.env_raw[e + 2], self.env_raw[e + 3]]) as usize;
+            if n_len == kb.len() {
+                let v_len = u32::from_le_bytes([self.env_raw[e + 4], self.env_raw[e + 5], self.env_raw[e + 6], self.env_raw[e + 7]]) as usize;
+                let n_off = u32::from_le_bytes([self.env_raw[e + 8], self.env_raw[e + 9], self.env_raw[e + 10], self.env_raw[e + 11]]) as usize;
+                let v_off = u32::from_le_bytes([self.env_raw[e + 12], self.env_raw[e + 13], self.env_raw[e + 14], self.env_raw[e + 15]]) as usize;
+                if n_off + n_len <= self.env_raw.len()
+                    && v_off + v_len <= self.env_raw.len()
+                    && &self.env_raw[n_off..n_off + n_len] == kb
+                {
+                    return Some(&self.env_raw[v_off..v_off + v_len]);
                 }
             }
             i += 1;
@@ -1100,10 +1089,7 @@ impl<'a> Context<'a> {
         None
     }
 
-    #[inline] pub fn env_bytes(&self, name: &str) -> Option<&'a [u8]> { self.lookup_baked(name, 0) }
     #[inline] pub fn env(&self, name: &str) -> Option<&'a str> { self.env_bytes(name).and_then(|b| core::str::from_utf8(b).ok()) }
-    #[inline] pub fn secret_bytes(&self, name: &str) -> Option<&'a [u8]> { self.lookup_baked(name, 1) }
-    #[inline] pub fn secret(&self, name: &str) -> Option<&'a str> { self.secret_bytes(name).and_then(|b| core::str::from_utf8(b).ok()) }
     #[inline] pub fn set_status(&mut self, status: u16) -> bool { self.writer.push_set_status(status) }
     #[inline] pub fn respond_header(&mut self, name: &str, value: &str) -> bool { self.writer.push_header_set(name, value) }
 }

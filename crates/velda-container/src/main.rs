@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::sync::Arc;
 use std::time::Instant;
 
 use base64::Engine as _;
@@ -84,11 +83,7 @@ struct SimulateInput {
     #[serde(default = "default_fail_mode")]
     fail_mode: ContainerFailMode,
     #[serde(default)]
-    params: BTreeMap<String, String>,
-    #[serde(default)]
     env: BTreeMap<String, String>,
-    #[serde(default)]
-    secrets: BTreeMap<String, String>,
     #[serde(default = "default_phase")]
     phase: String,
     #[serde(default = "default_bench_iters")]
@@ -436,11 +431,7 @@ fn run_simulate(input: SimulateInput) -> SimulateOutput {
         Err(e) => return sim_error(&e.to_string(), input.limits.max_fuel),
     };
     let seal_key = std::env::var("VELDA_EDGE_SEAL_KEY").ok();
-    let baked_env = match velda_container::BakedEnvTable::build(
-        &input.env,
-        &input.secrets,
-        seal_key.as_deref(),
-    ) {
+    let baked_env = match velda_container::BakedEnvTable::build(&input.env, seal_key.as_deref()) {
         Ok(t) => t,
         Err(e) => return sim_error(&e.to_string(), input.limits.max_fuel),
     };
@@ -463,7 +454,6 @@ fn run_simulate(input: SimulateInput) -> SimulateOutput {
         "post_response" => PHASE_POST_RESPONSE,
         _ => PHASE_PRE_UPSTREAM,
     };
-    let params = Arc::new(input.params);
     let bench_iters = input.bench_iterations.clamp(1, 2000);
     let _ = Version::HTTP_11;
     let sim_state = RequestState::new(
@@ -493,14 +483,8 @@ fn run_simulate(input: SimulateInput) -> SimulateOutput {
             emit_log_store: false,
             capture_logs: true,
         };
-        let outcome = inst.execute_http(
-            &image,
-            &params,
-            &req_in,
-            &mut headers,
-            &mut body,
-            Some(&mut status),
-        );
+        let outcome =
+            inst.execute_http(&image, &req_in, &mut headers, &mut body, Some(&mut status));
         let final_headers = headers_to_map(&headers);
         let diff = compute_header_diff(&resp_in.headers, &final_headers);
         let final_body = String::from_utf8_lossy(body.as_slice()).into_owned();
@@ -517,8 +501,7 @@ fn run_simulate(input: SimulateInput) -> SimulateOutput {
                 let mut h = build_headers(&resp_in.headers);
                 let mut b = Body::from_bytes(resp_in.body.as_bytes().to_vec());
                 let b0 = Instant::now();
-                let _ =
-                    inst.execute_http(&image, &params, &bench_in, &mut h, &mut b, Some(&mut st));
+                let _ = inst.execute_http(&image, &bench_in, &mut h, &mut b, Some(&mut st));
                 let us = b0.elapsed().as_secs_f64() * 1_000_000.0;
                 if i >= 20 {
                     samples.push(us);
@@ -586,7 +569,7 @@ fn run_simulate(input: SimulateInput) -> SimulateOutput {
         capture_logs: true,
     };
 
-    let outcome = inst.execute_http(&image, &params, &req_in, &mut headers, &mut body, None);
+    let outcome = inst.execute_http(&image, &req_in, &mut headers, &mut body, None);
     let final_headers = headers_to_map(&headers);
     let diff = compute_header_diff(&before_headers, &final_headers);
     let final_body = String::from_utf8_lossy(body.as_slice()).into_owned();
@@ -616,7 +599,7 @@ fn run_simulate(input: SimulateInput) -> SimulateOutput {
                 Body::from_bytes(input.request.body.as_bytes().to_vec())
             };
             let b0 = Instant::now();
-            let _ = inst.execute_http(&image, &params, &bench_in, &mut h, &mut b, None);
+            let _ = inst.execute_http(&image, &bench_in, &mut h, &mut b, None);
             let us = b0.elapsed().as_secs_f64() * 1_000_000.0;
             if i >= 20 {
                 samples.push(us);

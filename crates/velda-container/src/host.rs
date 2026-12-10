@@ -1,6 +1,3 @@
-use std::collections::BTreeMap;
-use std::sync::Arc;
-
 use http::header::{HeaderName, HeaderValue};
 use velda_core::HeaderWorkspace;
 
@@ -29,7 +26,6 @@ pub struct ContainerTelemetry {
 pub struct ContainerHostCtx {
     pub meta: VeldaMeta,
     pub headers_ptr: *mut HeaderWorkspace,
-    pub params_ptr: *const BTreeMap<String, String>,
     pub host_calls: u32,
     pub header_reads: u32,
     pub header_writes: u32,
@@ -37,15 +33,10 @@ pub struct ContainerHostCtx {
 
 impl ContainerHostCtx {
     #[inline]
-    pub fn new(
-        meta: VeldaMeta,
-        headers: *mut HeaderWorkspace,
-        params: &Arc<BTreeMap<String, String>>,
-    ) -> Self {
+    pub fn new(meta: VeldaMeta, headers: *mut HeaderWorkspace) -> Self {
         Self {
             meta,
             headers_ptr: headers,
-            params_ptr: Arc::as_ptr(params),
             host_calls: 0,
             header_reads: 0,
             header_writes: 0,
@@ -85,15 +76,6 @@ impl ContainerHostCtx {
                 self.header_writes = self.header_writes.saturating_add(1);
                 Ok(Some(self.header_del(mem, args[0], args[1])))
             }
-            HostFuncId::ParamGet => Ok(Some(self.param_get(
-                mem,
-                rodata_end,
-                writable_len,
-                args[0],
-                args[1],
-                args[2],
-                args[3],
-            )?)),
         }
     }
 
@@ -207,54 +189,5 @@ impl ContainerHostCtx {
         // SAFETY: `headers_ptr` uniquely borrows the active `HeaderWorkspace` during this synchronous call.
         unsafe { &mut *self.headers_ptr }.remove(&name);
         0
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn param_get(
-        &self,
-        mem: &mut [u8],
-        rodata_end: u32,
-        writable_len: usize,
-        key_ptr: u32,
-        key_len: u32,
-        out_ptr: u32,
-        out_cap: u32,
-    ) -> Result<i32, ContainerTrap> {
-        if self.params_ptr.is_null() {
-            return Ok(-1);
-        }
-        let Some(k_slice) =
-            mem.get(key_ptr as usize..(key_ptr as usize).saturating_add(key_len as usize))
-        else {
-            return Ok(-3);
-        };
-        let Ok(k_str) = std::str::from_utf8(k_slice) else {
-            return Ok(-1);
-        };
-        // SAFETY: `params_ptr` points to the live `Arc<BTreeMap<String, String>>` held by the caller.
-        let Some(val) = unsafe { &*self.params_ptr }.get(k_str) else {
-            return Ok(-1);
-        };
-        let bytes = val.as_bytes();
-        let copy_len = bytes.len().min(out_cap as usize);
-        if copy_len > 0 && out_ptr < rodata_end {
-            return Err(ContainerTrap::ReadOnlyMemoryWrite {
-                addr: out_ptr,
-                rodata_end,
-                func_idx: u32::MAX,
-            });
-        }
-        let o_start = out_ptr as usize;
-        let Some(o_end) = o_start.checked_add(copy_len) else {
-            return Ok(-3);
-        };
-        if o_end > writable_len {
-            return Ok(-3);
-        }
-        let Some(dst) = mem.get_mut(o_start..o_end) else {
-            return Ok(-3);
-        };
-        dst.copy_from_slice(&bytes[..copy_len]);
-        Ok(copy_len as i32)
     }
 }

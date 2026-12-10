@@ -58,7 +58,6 @@ fn handle(ctx: &mut Context) -> Action<'static> {
 		"wasm_base64":      base64.StdEncoding.EncodeToString(wasmBytes),
 		"limits":           limits,
 		"fail_mode":        "fail_closed",
-		"params":           map[string]string{},
 		"phase":            "pre_upstream",
 		"bench_iterations": 20,
 		"request": map[string]any{
@@ -130,7 +129,7 @@ fn handle(ctx: &mut Context) -> Action<'static> {
     if let Some(env) = ctx.env("APP_ENV") {
         ctx.headers.set("x-env", env);
     }
-    if let Some(sec) = ctx.secret("STRIPE_KEY") {
+    if let Some(sec) = ctx.env("STRIPE_KEY") {
         ctx.headers.set("x-sec-ok", if sec == "sk_live_cross_lang" { "yes" } else { "no" });
     }
     Action::Continue
@@ -142,18 +141,21 @@ fn handle(ctx: &mut Context) -> Action<'static> {
 		t.Fatalf("compileSourceToWasm: %v", err)
 	}
 	const sealKey = "cross-lang-test-seal-key"
-	sealed, err := secretbox.NewEdgeSealer(sealKey).SealSecret("STRIPE_KEY", "sk_live_cross_lang")
+	sealer := secretbox.NewEdgeSealer(sealKey)
+	sealedEnv, err := sealer.SealSecret("APP_ENV", "production")
 	if err != nil {
-		t.Fatalf("SealSecret: %v", err)
+		t.Fatalf("SealSecret APP_ENV: %v", err)
+	}
+	sealedKey, err := sealer.SealSecret("STRIPE_KEY", "sk_live_cross_lang")
+	if err != nil {
+		t.Fatalf("SealSecret STRIPE_KEY: %v", err)
 	}
 
 	payload, _ := json.Marshal(map[string]any{
 		"wasm_base64":      base64.StdEncoding.EncodeToString(wasmBytes),
 		"limits":           limits,
 		"fail_mode":        "fail_closed",
-		"params":           map[string]string{},
-		"env":              map[string]string{"APP_ENV": "production"},
-		"secrets":          map[string]string{"STRIPE_KEY": sealed},
+		"env":              map[string]string{"APP_ENV": sealedEnv, "STRIPE_KEY": sealedKey},
 		"phase":            "pre_upstream",
 		"bench_iterations": 10,
 		"request": map[string]any{

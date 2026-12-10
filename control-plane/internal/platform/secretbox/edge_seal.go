@@ -86,7 +86,7 @@ func (e *EdgeSealer) OpenSecret(name, sealed string) (string, error) {
 	return string(plain), nil
 }
 
-func (e *EdgeSealer) SealContainerSecretsJSON(raw json.RawMessage) (json.RawMessage, error) {
+func (e *EdgeSealer) SealContainerEnvJSON(raw json.RawMessage) (json.RawMessage, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return raw, nil
@@ -95,27 +95,27 @@ func (e *EdgeSealer) SealContainerSecretsJSON(raw json.RawMessage) (json.RawMess
 	if err := json.Unmarshal(trimmed, &cfg); err != nil {
 		return raw, nil
 	}
-	secRaw, ok := cfg["secrets"].(map[string]any)
-	if !ok || len(secRaw) == 0 {
+	envRaw, ok := cfg["env"].(map[string]any)
+	if !ok || len(envRaw) == 0 {
 		return raw, nil
 	}
 	changed := false
-	for k, v := range secRaw {
+	for k, v := range envRaw {
 		s, ok := v.(string)
 		if !ok || s == "" || IsEdgeSealed(s) {
 			continue
 		}
 		enc, err := e.SealSecret(k, s)
 		if err != nil {
-			return nil, fmt.Errorf("seal container secret %q: %w", k, err)
+			return nil, fmt.Errorf("seal container env %q: %w", k, err)
 		}
-		secRaw[k] = enc
+		envRaw[k] = enc
 		changed = true
 	}
 	if !changed {
 		return raw, nil
 	}
-	cfg["secrets"] = secRaw
+	cfg["env"] = envRaw
 	out, err := json.Marshal(cfg)
 	if err != nil {
 		return nil, err

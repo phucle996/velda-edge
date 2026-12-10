@@ -14,9 +14,6 @@ const EDGE_SEAL_LABEL: &[u8] = b"velda:edge-seal:v1";
 const EDGE_AAD_PREFIX: &str = "velda:edge-secret:v1:";
 const NONCE_LEN: usize = 12;
 
-pub const ENV_FLAG_PLAIN: u8 = 0;
-pub const ENV_FLAG_SECRET: u8 = 1;
-
 #[inline(never)]
 pub fn wipe_bytes(buf: &mut [u8]) {
     for b in buf.iter_mut() {
@@ -107,32 +104,23 @@ impl BakedEnvTable {
 
     pub fn build(
         env: &BTreeMap<String, String>,
-        secrets: &BTreeMap<String, String>,
         edge_seal_key: Option<&str>,
     ) -> Result<Self, ContainerError> {
-        let total_entries = env.len() + secrets.len();
+        let total_entries = env.len();
         if total_entries == 0 {
             return Ok(Self::empty());
         }
 
-        let mut resolved: Vec<(&str, Vec<u8>, u8)> = Vec::with_capacity(total_entries);
+        let mut resolved: Vec<(&str, Vec<u8>)> = Vec::with_capacity(total_entries);
         let mut pool_bytes = 0usize;
 
         for (k, v) in env {
             if k.is_empty() || k.len() > u16::MAX as usize {
                 return Err(ContainerError::Config(format!("invalid env key '{k}'")));
             }
-            pool_bytes += k.len() + v.len();
-            resolved.push((k.as_str(), v.as_bytes().to_vec(), ENV_FLAG_PLAIN));
-        }
-
-        for (k, v) in secrets {
-            if k.is_empty() || k.len() > u16::MAX as usize {
-                return Err(ContainerError::Config(format!("invalid secret key '{k}'")));
-            }
             let plain = unseal_edge_secret(edge_seal_key, k, v)?;
             pool_bytes += k.len() + plain.len();
-            resolved.push((k.as_str(), plain, ENV_FLAG_SECRET));
+            resolved.push((k.as_str(), plain));
         }
 
         let header_bytes = 4 + total_entries * 16;
@@ -140,7 +128,7 @@ impl BakedEnvTable {
         bytes[0..4].copy_from_slice(&(total_entries as u32).to_le_bytes());
 
         let mut cursor = header_bytes;
-        for (idx, (k, mut val, flag)) in resolved.into_iter().enumerate() {
+        for (idx, (k, mut val)) in resolved.into_iter().enumerate() {
             let kb = k.as_bytes();
             let name_off = cursor as u32;
             bytes[cursor..cursor + kb.len()].copy_from_slice(kb);
@@ -151,9 +139,7 @@ impl BakedEnvTable {
             cursor += val.len();
 
             let entry_off = 4 + idx * 16;
-            bytes[entry_off] = flag;
-            bytes[entry_off + 1] = 0;
-            bytes[entry_off + 2..entry_off + 4].copy_from_slice(&(kb.len() as u16).to_le_bytes());
+            bytes[entry_off..entry_off + 4].copy_from_slice(&(kb.len() as u32).to_le_bytes());
             bytes[entry_off + 4..entry_off + 8].copy_from_slice(&(val.len() as u32).to_le_bytes());
             bytes[entry_off + 8..entry_off + 12].copy_from_slice(&name_off.to_le_bytes());
             bytes[entry_off + 12..entry_off + 16].copy_from_slice(&val_off.to_le_bytes());
@@ -197,11 +183,10 @@ mod tests {
     fn baked_env_table_layout() {
         let mut env = BTreeMap::new();
         env.insert("APP_ENV".to_string(), "prod".to_string());
-        let mut secrets = BTreeMap::new();
         let sealed = seal_edge_secret("k", "API_KEY", b"s3cr3t").unwrap();
-        secrets.insert("API_KEY".to_string(), sealed);
+        env.insert("API_KEY".to_string(), sealed);
 
-        let table = BakedEnvTable::build(&env, &secrets, Some("k")).unwrap();
+        let table = BakedEnvTable::build(&env, Some("k")).unwrap();
         let raw = table.as_bytes();
         assert_eq!(u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]), 2);
         assert!(raw.windows(4).any(|w| w == b"prod"));

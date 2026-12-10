@@ -35,7 +35,7 @@ Produced by `velda-sync` via Wasmtime Cranelift (`OptLevel::Speed`, `consume_fue
 1. **Default-Deny Import Allowlist (`meta.rs`)**:
    - `validate_wasm_binary` parses the entire Wasm module with `wasmparser` before AOT compilation:
      - Enforces `wasm.len() <= 4 MiB` (`MAX_WASM_BINARY_BYTES`).
-     - Rejects every import outside module `"velda"` and outside the 5 allowed hostcalls: `header_get`, `header_set`, `header_del`, `param_get`, `log`.
+     - Rejects every import outside module `"velda"` and outside the 3 allowed hostcalls: `header_get`, `header_set`, `header_del`. Logs and sealed `env` variables are read/written directly through `ContainerArena` with zero hostcalls.
      - Forbids all WASI (`wasi_snapshot_preview1` / `wasi:*`), sockets, filesystems, and clocks.
      - Enforces single linear memory (`<= 256` pages = 16 MiB cap, `MAX_WASM_MEMORY_PAGES = 256`) and requires exports `memory`, `velda_arena_ptr`, `velda_arena_len`, `velda_handle`.
 2. **Fixed Pre-Committed Linear Memory (`FixedMemoryLimiter`)**:

@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
@@ -166,7 +165,6 @@ pub struct CustomContainerPlugin {
     artifact_sha256: String,
     image: ContainerImage,
     fail_mode: CustomFailMode,
-    params: Arc<BTreeMap<String, String>>,
     baked_env: BakedEnvTable,
     slice_fuel: u64,
     max_concurrency_per_core: u16,
@@ -206,7 +204,7 @@ impl CustomContainerPlugin {
         let image = ContainerImage::from_wasm(wasm, limits)
             .map_err(|e| PluginError::Config(e.to_string()))?;
         let seal_key = std::env::var("VELDA_EDGE_SEAL_KEY").ok();
-        let baked_env = BakedEnvTable::build(&cfg.env, &cfg.secrets, seal_key.as_deref())
+        let baked_env = BakedEnvTable::build(&cfg.env, seal_key.as_deref())
             .map_err(|e| PluginError::Config(e.to_string()))?;
         let (slot_idx, generation) = alloc_slot()?;
         Ok(Self {
@@ -216,7 +214,6 @@ impl CustomContainerPlugin {
             artifact_sha256: cfg.artifact_sha256,
             image,
             fail_mode: cfg.fail_mode,
-            params: Arc::new(cfg.params),
             baked_env,
             slice_fuel: cfg.slice_fuel,
             max_concurrency_per_core: cfg.max_concurrency_per_core,
@@ -342,7 +339,6 @@ impl CustomContainerPlugin {
         let inst = lease.instance.as_mut().unwrap();
         let outcome = match inst.start_http_slice(
             &self.image,
-            &self.params,
             &input,
             self.slice_fuel,
             &mut req.headers,
@@ -354,7 +350,6 @@ impl CustomContainerPlugin {
                 tokio::task::yield_now().await;
                 match inst.resume_http_slice(
                     &self.image,
-                    &self.params,
                     &input,
                     &mut run,
                     &mut req.headers,
@@ -534,7 +529,6 @@ impl CustomContainerPlugin {
                 });
                 slots[idx].as_mut().unwrap().instance.execute_http(
                     &self.image,
-                    &self.params,
                     input,
                     headers,
                     body,
@@ -572,14 +566,9 @@ impl CustomContainerPlugin {
             if let Some(Some(entry)) = slots.get_mut(idx)
                 && entry.generation == self.generation
             {
-                return entry.instance.execute_http(
-                    &self.image,
-                    &self.params,
-                    input,
-                    headers,
-                    body,
-                    out_status,
-                );
+                return entry
+                    .instance
+                    .execute_http(&self.image, input, headers, body, out_status);
             }
             self.execute_cold_instantiate(&mut slots, input, headers, body, out_status)
         });

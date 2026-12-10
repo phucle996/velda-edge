@@ -318,7 +318,6 @@ mod tests {
                 (import "velda" "header_get" (func $hdr_get (param i32 i32 i32 i32) (result i32)))
                 (import "velda" "header_set" (func $hdr_set (param i32 i32 i32 i32) (result i32)))
                 (import "velda" "header_del" (func $hdr_del (param i32 i32) (result i32)))
-                (import "velda" "param_get"  (func $param_get (param i32 i32 i32 i32) (result i32)))
                 (memory (export "memory") {total_pages} {total_pages})
                 (func (export "velda_arena_ptr") (result i32) (i32.const 65536))
                 (func (export "velda_arena_len") (result i32) (i32.const {arena_len}))
@@ -387,9 +386,7 @@ mod tests {
             task_weight: 0,
             run_in_background: false,
             fail_mode: CustomFailMode::FailClosed,
-            params: Default::default(),
             env: Default::default(),
-            secrets: Default::default(),
             max_rodata_bytes: DEFAULT_RODATA_BYTES,
             max_stack_bytes: DEFAULT_STACK_BYTES,
             max_heap_bytes: DEFAULT_HEAP_BYTES,
@@ -457,9 +454,7 @@ mod tests {
             task_weight: 0,
             run_in_background: false,
             fail_mode: CustomFailMode::FailClosed,
-            params: Default::default(),
             env: Default::default(),
-            secrets: Default::default(),
             max_rodata_bytes: DEFAULT_RODATA_BYTES,
             max_stack_bytes: DEFAULT_STACK_BYTES,
             max_heap_bytes: DEFAULT_HEAP_BYTES,

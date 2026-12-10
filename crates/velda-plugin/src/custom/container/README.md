@@ -31,7 +31,7 @@ In-process, polyglot **WebAssembly AOT** plugin compiled to native machine code 
 
 - **Polyglot compilation**: Any language targeting `wasm32-unknown-unknown` (Rust, WAT, C/C++, Zig, TinyGo) compiles down to a single deterministic `.wasm` artifact stored Zstd-compressed in Control Plane `plugin_artifacts` by SHA-256.
 - **Explicit data-access contract**: Every source file MUST declare `#velda.header.*` and `#velda.body.*` directives at the top of the file; `velda-plugin-sim` embeds them into a 16-byte `velda_meta` (`VLDM`) custom section.
-- **Zero-syscall sandbox**: Default-deny Wasm import allowlist permits ONLY 5 host functions in the `"velda"` namespace (`header_get`, `header_set`, `header_del`, `param_get`, `log`). All WASI `fd_*`, `sock_*`, threads, GC, and multi-memory features are rejected at compile/load time.
+- **Zero-syscall sandbox**: Default-deny import allowlist permits ONLY 3 host functions in the `"velda"` namespace (`header_get`, `header_set`, `header_del`). Logs and sealed `env` variables live directly in `ContainerArena` (zero hostcalls). All WASI `fd_*`, `sock_*`, threads, GC, and multi-memory features are rejected at compile/load time.
 - **Deterministic bounds**: Fuel metering (`fuel_limit`) bounds CPU instructions; `FixedMemoryLimiter` forbids runtime `memory.grow`; oversized headers (`431`) or bodies (`413`) fail fast before invoking Wasm.
 
 ---
@@ -67,8 +67,8 @@ In-process, polyglot **WebAssembly AOT** plugin compiled to native machine code 
     "run_in_background": false,
     "fuel_limit": 100000,
     "fail_mode": "fail_closed",
-    "params": {
-      "env": "prod"
+    "env": {
+      "APP_ENV": "prod"
     },
     "warm_slots_per_core": 2
   }

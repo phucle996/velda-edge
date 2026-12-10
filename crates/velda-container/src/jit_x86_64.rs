@@ -231,7 +231,6 @@ extern "C" fn native_host_trampoline(
         0 => crate::wasm::HostFuncId::HeaderGet,
         1 => crate::wasm::HostFuncId::HeaderSet,
         2 => crate::wasm::HostFuncId::HeaderDel,
-        3 => crate::wasm::HostFuncId::ParamGet,
         _ => {
             ctx.trap_kind = TRAP_HOST;
             ctx.trap_arg0 = -99i32 as u64;
@@ -1283,7 +1282,6 @@ pub fn compile_x86_64(module: &ValidatedModule) -> Result<NativeModule, Containe
             crate::wasm::HostFuncId::HeaderGet => 0u32,
             crate::wasm::HostFuncId::HeaderSet => 1u32,
             crate::wasm::HostFuncId::HeaderDel => 2u32,
-            crate::wasm::HostFuncId::ParamGet => 3u32,
         };
         // push r14 (aligns rsp % 16 == 0)
         cb.emit(&[0x41, 0x56]);

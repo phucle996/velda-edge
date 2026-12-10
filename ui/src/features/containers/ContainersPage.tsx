@@ -90,9 +90,7 @@ export function ContainersPage() {
   const [limitsOpen, setLimitsOpen] = useState(false);
   const [limits, setLimits] = useState<ContainerLimits>({ ...DEFAULT_CONTAINER_LIMITS });
   const [failMode, setFailMode] = useState<string>('fail_closed');
-  const [params, setParams] = useState<Record<string, string>>({});
   const [envVars, setEnvVars] = useState<Record<string, string>>({});
-  const [testSecrets, setTestSecrets] = useState<Record<string, string>>({});
 
   const [simPhase, setSimPhase] = useState<string>('pre_upstream');
   const [simMethod, setSimMethod] = useState<string>(CONTAINER_TEMPLATES.webdav_propfind.method);
@@ -351,9 +349,7 @@ export function ContainersPage() {
           artifact_sha256: activeSha,
           limits,
           fail_mode: failMode,
-          params,
           env: envVars,
-          secrets: testSecrets,
           phase: simPhase,
           bench_iterations: 200,
           store: storeArtifact && canWrite,
@@ -720,37 +716,19 @@ export function ContainersPage() {
                         </Select>
                       </Field>
                     </div>
-                    <Field label="Simulated Static Params (ctx.param)">
+                    <Field label="Environment Variables (ctx.env)">
                       <KvMapEditor
-                        value={params}
-                        onChange={setParams}
-                        keyPlaceholder="param key (e.g. env)"
-                        valPlaceholder="value (e.g. prod)"
+                        value={envVars}
+                        onChange={setEnvVars}
+                        keyPlaceholder="APP_ENV"
+                        valPlaceholder="production"
                       />
                     </Field>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      <Field label="Test Env Vars (baked into rodata: ctx.env)">
-                        <KvMapEditor
-                          value={envVars}
-                          onChange={setEnvVars}
-                          keyPlaceholder="APP_ENV"
-                          valPlaceholder="production"
-                        />
-                      </Field>
-                      <Field label="Test Secrets (baked into rodata: ctx.secret)">
-                        <KvMapEditor
-                          value={testSecrets}
-                          onChange={setTestSecrets}
-                          keyPlaceholder="STRIPE_KEY"
-                          valPlaceholder="sk_test_…"
-                        />
-                      </Field>
-                    </div>
                   </div>
                 ) : (
                   <div className="text-xs text-slate-500 dark:text-[#8E95A5]">
                     Expand to customize ArenaRegion page budgets (4 KiB steps), fuel ceiling, trap policy, and test{' '}
-                    <code className="mono">ctx.param</code> values during simulation.
+                    <code className="mono">ctx.env</code> values during simulation.
                   </div>
                 )}
               </Panel>

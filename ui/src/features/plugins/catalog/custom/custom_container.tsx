@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowUpRight, Box, Code2, Lock, Package, Plus, Trash2 } from 'lucide-react';
+import { ArrowUpRight, Box, Code2, Eye, EyeOff, Lock, Package, Plus, Trash2 } from 'lucide-react';
 import { apiRequest } from '../../../../api/client';
 import { Badge, Button, Field, Input, Select } from '../../../../components/ui';
 import { formatBytes, type ArtifactMetaItem } from '../../../containers/types';
-import { KvMapEditor, NumberInput, SubSection } from '../../editors';
+import { NumberInput, SubSection } from '../../editors';
 import {
   asNumber,
   asString,
@@ -15,7 +15,7 @@ import {
 
 const SECRET_MASK = '••••••••';
 
-function WriteOnlySecretsEditor({
+function SealedEnvEditor({
   value,
   onChange,
 }: {
@@ -24,17 +24,19 @@ function WriteOnlySecretsEditor({
 }) {
   const [newKey, setNewKey] = useState('');
   const [newVal, setNewVal] = useState('');
+  const [showVal, setShowVal] = useState(false);
   const entries = Object.entries(value);
 
-  const addSecret = () => {
+  const addVar = () => {
     const k = newKey.trim();
     if (!k || !newVal) return;
     onChange({ ...value, [k]: newVal });
     setNewKey('');
     setNewVal('');
+    setShowVal(false);
   };
 
-  const removeSecret = (k: string) => {
+  const removeVar = (k: string) => {
     const next = { ...value };
     delete next[k];
     onChange(next);
@@ -50,10 +52,10 @@ function WriteOnlySecretsEditor({
                 <Lock className="w-3 h-3 text-amber-500 shrink-0" />
                 <code className="mono font-medium truncate">{k}</code>
                 <Badge tone={v === SECRET_MASK ? 'neutral' : 'emerald'} className="mono">
-                  {v === SECRET_MASK ? 'stored (sealed)' : 'new / updated'}
+                  {v === SECRET_MASK ? 'sealed' : 'pending save'}
                 </Badge>
               </div>
-              <Button size="sm" variant="ghost" type="button" onClick={() => removeSecret(k)}>
+              <Button size="sm" variant="ghost" type="button" onClick={() => removeVar(k)}>
                 <Trash2 className="w-3.5 h-3.5 text-rose-500" />
               </Button>
             </div>
@@ -65,18 +67,33 @@ function WriteOnlySecretsEditor({
           <Input
             value={newKey}
             onChange={(e) => setNewKey(e.target.value)}
-            placeholder="SECRET_NAME (e.g. STRIPE_KEY)"
+            placeholder="KEY (e.g. API_KEY)"
             className="mono text-xs"
           />
         </div>
-        <div className="md:col-span-6">
+        <div className="md:col-span-6 relative">
           <Input
-            type="password"
+            type={showVal ? 'text' : 'password'}
             value={newVal}
             onChange={(e) => setNewVal(e.target.value)}
-            placeholder="Write-only secret value (encrypted end-to-end)"
-            className="mono text-xs"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                addVar();
+              }
+            }}
+            placeholder="Value (write-only, always sealed)"
+            className="mono text-xs pr-8"
           />
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={() => setShowVal((v) => !v)}
+            className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+            aria-label={showVal ? 'Hide value' : 'Show value'}
+          >
+            {showVal ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+          </button>
         </div>
         <div className="md:col-span-2">
           <Button
@@ -85,7 +102,7 @@ function WriteOnlySecretsEditor({
             variant="secondary"
             className="w-full"
             disabled={!newKey.trim() || !newVal}
-            onClick={addSecret}
+            onClick={addVar}
           >
             <Plus className="w-3.5 h-3.5" /> Add
           </Button>
@@ -108,9 +125,7 @@ function CustomContainerForm({ config, onChange }: PluginFormProps) {
   const maxCallDepth = asNumber(config.max_call_depth, 64);
   const maxCodeBytes = asNumber(config.max_code_bytes, 1048576);
   const failMode = asString(config.fail_mode, 'fail_closed');
-  const params = asStringMap(config.params);
   const env = asStringMap(config.env);
-  const secrets = asStringMap(config.secrets);
 
   const patch = (next: Partial<Record<string, unknown>>) => onChange({ ...config, ...next });
 
@@ -211,28 +226,15 @@ function CustomContainerForm({ config, onChange }: PluginFormProps) {
       </SubSection>
 
       <SubSection
-        title="2. Environment Variables & End-to-End Sealed Secrets"
-        description="Baked directly into each container's read-only RAM rodata on velda-edge (~1 ns, 0 hostcall). Secrets are write-only, stored encrypted via secretbox, and travel as edge:v1 ciphertext over Sync (zero plaintext on disk)."
+        title="2. Environment Variables"
+        description='All variables are write-only and end-to-end sealed. Readable inside container code via ctx.env("KEY").'
       >
-        <Field label="Environment Variables (ctx.env)">
-          <KvMapEditor
-            value={env}
-            onChange={(next) => patch({ env: next })}
-            keyPlaceholder="APP_ENV"
-            valPlaceholder="production"
-          />
-        </Field>
-        <Field
-          label="Encrypted Secrets (ctx.secret — write-only)"
-          hint="Requires VELDA_EDGE_SEAL_KEY configured on Control Plane & velda-edge nodes"
-        >
-          <WriteOnlySecretsEditor value={secrets} onChange={(next) => patch({ secrets: next })} />
-        </Field>
+        <SealedEnvEditor value={env} onChange={(next) => patch({ env: next })} />
       </SubSection>
 
       <SubSection
-        title="3. Arena Limits, Fuel-Slice Preemption & Static Params"
-        description="Lightweight containers (max_fuel <= slice_fuel) run inline synchronously; heavy containers yield cooperatively per fuel-slice on a per-core u64 slot pool (returns 429 on exhaustion, LRU reclaims idle pages)."
+        title="3. Arena Limits & Execution Policy"
+        description="Lightweight containers (max_fuel <= slice_fuel) run inline synchronously; heavy containers yield cooperatively per fuel-slice on a per-core slot pool (returns 429 on exhaustion, LRU reclaims idle pages)."
       >
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           <Field label="Max RODATA (bytes)" hint="4 KiB step">
@@ -327,15 +329,6 @@ function CustomContainerForm({ config, onChange }: PluginFormProps) {
             </Select>
           </Field>
         </div>
-
-        <Field label="Static Runtime Params (readable via ctx.param)">
-          <KvMapEditor
-            value={params}
-            onChange={(next) => patch({ params: next })}
-            keyPlaceholder="param key (e.g. env)"
-            valPlaceholder="value (e.g. prod)"
-          />
-        </Field>
       </SubSection>
     </div>
   );
@@ -354,9 +347,7 @@ export const customContainerPlugin: PluginDefinition = {
     task_weight: 0,
     run_in_background: false,
     fail_mode: 'fail_closed',
-    params: {},
     env: {},
-    secrets: {},
     max_rodata_bytes: 262144,
     max_stack_bytes: 65536,
     max_heap_bytes: 1048576,
@@ -375,10 +366,10 @@ export const customContainerPlugin: PluginDefinition = {
     const stackKb = Math.round(asNumber(cfg.max_stack_bytes, 65536) / 1024);
     const heapKb = Math.round(asNumber(cfg.max_heap_bytes, 1048576) / 1024);
     const mode = asString(cfg.fail_mode, 'fail_closed');
-    const secCount = Object.keys(asStringMap(cfg.secrets)).length;
+    const envCount = Object.keys(asStringMap(cfg.env)).length;
     const slicedTag = fuel > slice ? ` · slice ${slice.toLocaleString()}` : '';
-    const secTag = secCount > 0 ? ` · ${secCount} secrets` : '';
-    return `${sha ? `${sha.slice(0, 10)}…` : 'no artifact'} · ${stackKb}K/${heapKb}K · fuel ${fuel.toLocaleString()}${slicedTag}${secTag} · ${mode}`;
+    const envTag = envCount > 0 ? ` · ${envCount} env` : '';
+    return `${sha ? `${sha.slice(0, 10)}…` : 'no artifact'} · ${stackKb}K/${heapKb}K · fuel ${fuel.toLocaleString()}${slicedTag}${envTag} · ${mode}`;
   },
   Form: CustomContainerForm,
 };

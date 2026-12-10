@@ -126,7 +126,7 @@ func (r *Repository) DecryptDraft(draft WorkingDraft) (WorkingDraft, error) {
 				return WorkingDraft{}, errx.Internal("decrypt plugin config", err)
 			}
 			if strings.EqualFold(strings.TrimSpace(out.Plugins[i].Kind), "custom_container") {
-				sealed, err := r.edgeSealer.SealContainerSecretsJSON(opened)
+				sealed, err := r.edgeSealer.SealContainerEnvJSON(opened)
 				if err != nil {
 					return WorkingDraft{}, errx.Validation("edge_seal_required", err.Error())
 				}

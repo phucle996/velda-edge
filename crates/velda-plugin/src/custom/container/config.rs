@@ -12,9 +12,9 @@ pub use velda_container::{
 
 use crate::error::PluginError;
 
-pub const MAX_PARAMS_COUNT: usize = 64;
-pub const MAX_PARAM_KEY_BYTES: usize = 128;
-pub const MAX_PARAM_VAL_BYTES: usize = 4096;
+pub const MAX_ENV_COUNT: usize = 64;
+pub const MAX_ENV_KEY_BYTES: usize = 128;
+pub const MAX_ENV_VAL_BYTES: usize = 8192;
 pub const DEFAULT_SLICE_FUEL: u64 = 50_000;
 pub const DEFAULT_MAX_CONCURRENCY_PER_CORE: u16 = 8;
 pub const MAX_CONCURRENCY_PER_CORE: u16 = 64;
@@ -42,11 +42,8 @@ pub struct CustomContainerConfig {
     pub task_weight: u8,
     pub run_in_background: bool,
     pub fail_mode: CustomFailMode,
-    pub params: BTreeMap<String, String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    #[serde(default)]
-    pub secrets: BTreeMap<String, String>,
     pub max_rodata_bytes: u32,
     pub max_stack_bytes: u32,
     pub max_heap_bytes: u32,
@@ -107,27 +104,15 @@ pub fn validate_custom_container_config(
         .validate()
         .map_err(|e| PluginError::Config(format!("Plugin '{plugin_id}' {e}")))?;
 
-    if cfg.params.len() > MAX_PARAMS_COUNT {
+    if cfg.env.len() > MAX_ENV_COUNT {
         return Err(PluginError::Config(format!(
-            "Plugin '{plugin_id}' exceeds max params count ({MAX_PARAMS_COUNT})"
+            "Plugin '{plugin_id}' exceeds max env count ({MAX_ENV_COUNT})"
         )));
     }
-    for (k, v) in &cfg.params {
-        if k.is_empty() || k.len() > MAX_PARAM_KEY_BYTES || v.len() > MAX_PARAM_VAL_BYTES {
+    for (k, v) in &cfg.env {
+        if k.is_empty() || k.len() > MAX_ENV_KEY_BYTES || v.len() > MAX_ENV_VAL_BYTES {
             return Err(PluginError::Config(format!(
-                "Plugin '{plugin_id}' param '{k}' exceeds size limits"
-            )));
-        }
-    }
-    if cfg.env.len() + cfg.secrets.len() > MAX_PARAMS_COUNT * 2 {
-        return Err(PluginError::Config(format!(
-            "Plugin '{plugin_id}' exceeds max env+secrets count"
-        )));
-    }
-    for (k, v) in cfg.env.iter().chain(cfg.secrets.iter()) {
-        if k.is_empty() || k.len() > MAX_PARAM_KEY_BYTES || v.len() > MAX_PARAM_VAL_BYTES * 2 {
-            return Err(PluginError::Config(format!(
-                "Plugin '{plugin_id}' env/secret '{k}' exceeds size limits"
+                "Plugin '{plugin_id}' env '{k}' exceeds size limits"
             )));
         }
     }

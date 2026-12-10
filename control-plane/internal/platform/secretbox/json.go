@@ -50,7 +50,7 @@ func PluginSecretKeys(kind string) map[string]bool {
 	case "metrics_exporter":
 		return map[string]bool{"token": true, "password": true}
 	case "custom_container":
-		return map[string]bool{"secrets": true}
+		return map[string]bool{"env": true}
 	default:
 		return nil
 	}
@@ -65,7 +65,6 @@ func AllConfigSecretKeys() map[string]bool {
 		out[k] = true
 	}
 	out["secret_key"] = true
-	out["secrets"] = true
 	return out
 }
 
@@ -386,9 +385,15 @@ func (b *Box) reSealNode(cur any, keys map[string]bool) (any, bool, error) {
 			if keys[lk] {
 				if m, ok := v.(map[string]any); ok {
 					for sk, sv := range m {
-						if s, ok := sv.(string); ok && s != "" && s != Mask {
-							m[sk] = Mask
-							changed = true
+						if s, ok := sv.(string); ok && s != "" {
+							next, c, err := b.ReSeal(s)
+							if err != nil {
+								return nil, false, err
+							}
+							if c {
+								m[sk] = next
+								changed = true
+							}
 						}
 					}
 					continue

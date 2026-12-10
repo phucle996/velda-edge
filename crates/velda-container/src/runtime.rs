@@ -1,6 +1,3 @@
-use std::collections::BTreeMap;
-use std::sync::Arc;
-
 use bytes::Bytes;
 use http::StatusCode;
 use http::header::{HeaderName, HeaderValue};
@@ -110,8 +107,7 @@ impl ContainerImage {
             baked_env,
         )?;
 
-        let empty_params = Arc::new(BTreeMap::new());
-        let mut host = ContainerHostCtx::new(self.module.meta, std::ptr::null_mut(), &empty_params);
+        let mut host = ContainerHostCtx::new(self.module.meta, std::ptr::null_mut());
 
         if let Some(start_fn) = self.module.start_func {
             let mut fuel = self.module.limits.max_fuel;
@@ -532,7 +528,6 @@ impl ContainerInstance {
     pub fn execute_http(
         &mut self,
         image: &ContainerImage,
-        params: &Arc<BTreeMap<String, String>>,
         input: &RequestInput<'_>,
         headers: &mut HeaderWorkspace,
         body: &mut Body,
@@ -728,7 +723,7 @@ impl ContainerInstance {
         }
 
         let mut fuel_rem = fuel_limit;
-        let mut host = ContainerHostCtx::new(meta, headers as *mut HeaderWorkspace, params);
+        let mut host = ContainerHostCtx::new(meta, headers as *mut HeaderWorkspace);
 
         let t0 = velda_core::clock::fast_now();
         let call_res = image.exec_raw(
@@ -838,7 +833,6 @@ impl ContainerInstance {
     pub fn start_http_slice(
         &mut self,
         image: &ContainerImage,
-        params: &Arc<BTreeMap<String, String>>,
         input: &RequestInput<'_>,
         slice_fuel: u64,
         headers: &mut HeaderWorkspace,
@@ -1031,7 +1025,7 @@ impl ContainerInstance {
         }
 
         let t0 = velda_core::clock::fast_now();
-        let mut host = ContainerHostCtx::new(meta, headers as *mut HeaderWorkspace, params);
+        let mut host = ContainerHostCtx::new(meta, headers as *mut HeaderWorkspace);
 
         #[cfg(target_arch = "x86_64")]
         if let Some(ref nm) = image.native {
@@ -1137,15 +1131,13 @@ impl ContainerInstance {
     pub fn resume_http_slice(
         &mut self,
         image: &ContainerImage,
-        params: &Arc<BTreeMap<String, String>>,
         input: &RequestInput<'_>,
         run: &mut ContainerSliceRun,
         headers: &mut HeaderWorkspace,
         body: &mut Body,
         out_status: Option<&mut StatusCode>,
     ) -> SliceStep {
-        let mut host =
-            ContainerHostCtx::new(image.module.meta, headers as *mut HeaderWorkspace, params);
+        let mut host = ContainerHostCtx::new(image.module.meta, headers as *mut HeaderWorkspace);
 
         let step_res: Result<Option<Option<u64>>, ContainerTrap> = match &mut run.engine {
             #[cfg(target_arch = "x86_64")]
@@ -1481,9 +1473,8 @@ mod tests {
 
         let mut inst_native = img.instantiate().unwrap();
         let mut inst_vm = img.instantiate().unwrap();
-        let params = Arc::new(BTreeMap::new());
-        let mut host_n = ContainerHostCtx::new(img.meta(), std::ptr::null_mut(), &params);
-        let mut host_v = ContainerHostCtx::new(img.meta(), std::ptr::null_mut(), &params);
+        let mut host_n = ContainerHostCtx::new(img.meta(), std::ptr::null_mut());
+        let mut host_v = ContainerHostCtx::new(img.meta(), std::ptr::null_mut());
 
         let mut fuel_n = 100_000u64;
         let mut fuel_v = 100_000u64;
@@ -1525,8 +1516,7 @@ mod tests {
         let wasm_ro = build_minimal_module(ro_body, Some(4096), None);
         let img_ro = ContainerImage::from_wasm(&wasm_ro, ContainerLimits::default()).unwrap();
         let mut inst = img_ro.instantiate().unwrap();
-        let params = Arc::new(BTreeMap::new());
-        let mut host = ContainerHostCtx::new(img_ro.meta(), std::ptr::null_mut(), &params);
+        let mut host = ContainerHostCtx::new(img_ro.meta(), std::ptr::null_mut());
         let mut fuel = 10_000;
         let err_n = img_ro
             .exec_raw(
@@ -1617,8 +1607,7 @@ mod tests {
             HeaderName::from_static("x-test"),
             HeaderValue::from_static("hello-velda"),
         );
-        let params = Arc::new(BTreeMap::new());
-        let mut host = ContainerHostCtx::new(img.meta(), &mut headers, &params);
+        let mut host = ContainerHostCtx::new(img.meta(), &mut headers);
         let mut fuel = 10_000;
         let rv = img
             .exec_raw(
@@ -1642,8 +1631,7 @@ mod tests {
         let wasm_div = build_minimal_module(div_body, Some(4096), None);
         let img = ContainerImage::from_wasm(&wasm_div, ContainerLimits::default()).unwrap();
         let mut inst = img.instantiate().unwrap();
-        let params = Arc::new(BTreeMap::new());
-        let mut host = ContainerHostCtx::new(img.meta(), std::ptr::null_mut(), &params);
+        let mut host = ContainerHostCtx::new(img.meta(), std::ptr::null_mut());
         let mut f_n = 10_000;
         let mut f_v = 10_000;
         let en = img
@@ -1726,7 +1714,6 @@ mod tests {
         };
         let img = ContainerImage::from_wasm(&wasm, limits).unwrap();
         let mut inst = img.instantiate().unwrap();
-        let params = Arc::new(BTreeMap::new());
         let state = RequestState::new(0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10);
         let mut headers = HeaderWorkspace::default();
         let mut req_body = Body::Empty;
@@ -1744,7 +1731,7 @@ mod tests {
             emit_log_store: false,
             capture_logs: true,
         };
-        let out = inst.execute_http(&img, &params, &input, &mut headers, &mut req_body, None);
+        let out = inst.execute_http(&img, &input, &mut headers, &mut req_body, None);
         assert!(matches!(
             out.telemetry.trap,
             Some(ContainerTrap::Unreachable { .. })
@@ -1777,7 +1764,6 @@ mod tests {
         };
         let img = ContainerImage::from_wasm(&wasm, limits).unwrap();
         let mut inst = img.instantiate().unwrap();
-        let params = Arc::new(BTreeMap::new());
         let state = RequestState::new(42);
         let mut headers = HeaderWorkspace::default();
         let mut req_body = Body::Empty;
@@ -1797,33 +1783,18 @@ mod tests {
         };
 
         // 1. Reference single-shot execution
-        let ref_out = inst.execute_http(&img, &params, &input, &mut headers, &mut req_body, None);
+        let ref_out = inst.execute_http(&img, &input, &mut headers, &mut req_body, None);
         assert!(ref_out.telemetry.trap.is_none());
         assert!(ref_out.telemetry.fuel_used > 2_000);
 
         // 2. Sliced execution on Native x86-64 (slice_fuel=500 -> multiple cooperative yields)
         let mut run = inst
-            .start_http_slice(
-                &img,
-                &params,
-                &input,
-                500,
-                &mut headers,
-                &mut req_body,
-                None,
-            )
+            .start_http_slice(&img, &input, 500, &mut headers, &mut req_body, None)
             .expect("expected first slice to yield");
         let mut total_yields = 1u32;
         let sliced_out = loop {
-            match inst.resume_http_slice(
-                &img,
-                &params,
-                &input,
-                &mut run,
-                &mut headers,
-                &mut req_body,
-                None,
-            ) {
+            match inst.resume_http_slice(&img, &input, &mut run, &mut headers, &mut req_body, None)
+            {
                 SliceStep::Yielded { yields } => total_yields = yields,
                 SliceStep::Done(out) => break out,
             }
@@ -1837,37 +1808,30 @@ mod tests {
             fuel_limit: 1_200,
             ..input
         };
-        let tight_out = match inst.start_http_slice(
-            &img,
-            &params,
-            &tight_input,
-            500,
-            &mut headers,
-            &mut req_body,
-            None,
-        ) {
-            Err(out) => out,
-            Ok(mut tight_run) => loop {
-                if let SliceStep::Done(out) = inst.resume_http_slice(
-                    &img,
-                    &params,
-                    &tight_input,
-                    &mut tight_run,
-                    &mut headers,
-                    &mut req_body,
-                    None,
-                ) {
-                    break out;
-                }
-            },
-        };
+        let tight_out =
+            match inst.start_http_slice(&img, &tight_input, 500, &mut headers, &mut req_body, None)
+            {
+                Err(out) => out,
+                Ok(mut tight_run) => loop {
+                    if let SliceStep::Done(out) = inst.resume_http_slice(
+                        &img,
+                        &tight_input,
+                        &mut tight_run,
+                        &mut headers,
+                        &mut req_body,
+                        None,
+                    ) {
+                        break out;
+                    }
+                },
+            };
         assert!(matches!(
             tight_out.telemetry.trap,
             Some(ContainerTrap::OutOfFuel { .. })
         ));
 
         // 4. Portable VM sliced execution parity
-        let mut vm_host = ContainerHostCtx::new(img.meta(), std::ptr::null_mut(), &params);
+        let mut vm_host = ContainerHostCtx::new(img.meta(), std::ptr::null_mut());
         let (mut vm_st, first_step) = start_vm_slice(
             &img.module,
             &mut inst.arena,
