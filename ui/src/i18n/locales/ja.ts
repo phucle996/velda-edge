@@ -13,6 +13,7 @@ const ja = {
     upstreams: 'アップストリーム',
     routes: 'ルート',
     plugins: 'プラグイン',
+    containers: 'コンテナ',
     etps: 'ETP トランスポート',
     tls: 'TLS / mTLS',
     metrics: 'メトリクス',

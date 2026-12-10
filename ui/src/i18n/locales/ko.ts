@@ -13,6 +13,7 @@ const ko = {
     upstreams: '업스트림',
     routes: '라우트',
     plugins: '플러그인',
+    containers: '컨테이너',
     etps: 'ETP 전송',
     tls: 'TLS / mTLS',
     metrics: '메트릭',

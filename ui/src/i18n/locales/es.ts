@@ -13,6 +13,7 @@ const es = {
     upstreams: 'Upstreams',
     routes: 'Rutas',
     plugins: 'Plugins',
+    containers: 'Contenedores',
     etps: 'Transportes ETP',
     tls: 'TLS / mTLS',
     metrics: 'Métricas',

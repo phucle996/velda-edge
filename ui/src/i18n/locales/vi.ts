@@ -13,6 +13,7 @@ const vi = {
     upstreams: 'Upstreams',
     routes: 'Routes',
     plugins: 'Plugins',
+    containers: 'Containers',
     etps: 'ETP Transports',
     tls: 'TLS / mTLS',
     metrics: 'Chỉ số (Metrics)',

@@ -13,6 +13,7 @@ const de = {
     upstreams: 'Upstreams',
     routes: 'Routen',
     plugins: 'Plugins',
+    containers: 'Container',
     etps: 'ETP-Transporte',
     tls: 'TLS / mTLS',
     metrics: 'Metriken',

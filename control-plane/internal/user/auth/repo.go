@@ -110,6 +110,7 @@ func (r *Repository) EnsureAdminRole(ctx context.Context) (string, error) {
 					"upstreams:read", "upstreams:write",
 					"routes:read", "routes:write",
 					"plugins:read", "plugins:write",
+					"containers:read", "containers:write",
 					"etp:read", "etp:write",
 					"tls:read", "tls:write",
 					"config:export", "config:import", "config:validate",
@@ -130,6 +131,7 @@ func (r *Repository) EnsureAdminRole(ctx context.Context) (string, error) {
 					"upstreams:read", "upstreams:write",
 					"routes:read", "routes:write",
 					"plugins:read", "plugins:write",
+					"containers:read", "containers:write",
 					"etp:read", "etp:write",
 					"tls:read", "tls:write",
 					"config:export", "config:import", "config:validate",
@@ -144,7 +146,7 @@ func (r *Repository) EnsureAdminRole(ctx context.Context) (string, error) {
 				Description: "Review PRs, inspect gateway config, audit logs, and observability signals",
 				Level:       3,
 				Permissions: []string{
-					"listeners:read", "upstreams:read", "routes:read", "plugins:read", "etp:read", "tls:read",
+					"listeners:read", "upstreams:read", "routes:read", "plugins:read", "containers:read", "etp:read", "tls:read",
 					"config:export", "config:validate",
 					"changes:read", "changes:pr:comment", "changes:pr:review",
 					"releases:sync",
@@ -158,7 +160,7 @@ func (r *Repository) EnsureAdminRole(ctx context.Context) (string, error) {
 				Description: "Read-only access to gateway config, releases, and observability signals",
 				Level:       4,
 				Permissions: []string{
-					"listeners:read", "upstreams:read", "routes:read", "plugins:read", "etp:read", "tls:read",
+					"listeners:read", "upstreams:read", "routes:read", "plugins:read", "containers:read", "etp:read", "tls:read",
 					"config:export", "changes:read", "releases:sync",
 					"observability:metrics:read", "observability:logs:read",
 					"observability:traces:read", "observability:connections:read",

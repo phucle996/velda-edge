@@ -13,6 +13,7 @@ const zh = {
     upstreams: '上游集群',
     routes: '路由规则',
     plugins: '插件',
+    containers: '容器',
     etps: 'ETP 传输',
     tls: 'TLS / mTLS',
     metrics: '指标',

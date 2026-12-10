@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import {
   Activity,
   BookOpen,
+  Box,
   Cable,
   CornerDownLeft,
   FileJson,
@@ -65,6 +66,7 @@ export function TopbarSearch() {
       { id: 'p-upstreams', label: t('nav.upstreams'), group: 'pages', keywords: 'upstreams backends endpoints load balancer pool', path: '/upstreams', icon: Server, perm: 'upstreams:read', action: go('/upstreams') },
       { id: 'p-routes', label: t('nav.routes'), group: 'pages', keywords: 'routes path host match proxy rules', path: '/routes', icon: RouteIcon, perm: 'routes:read', action: go('/routes') },
       { id: 'p-plugins', label: t('nav.plugins'), group: 'pages', keywords: 'plugins middleware rate limit auth jwt cors cache waf', path: '/plugins', icon: Puzzle, perm: 'plugins:read', action: go('/plugins') },
+      { id: 'p-containers', label: t('nav.containers'), group: 'pages', keywords: 'containers workspace artifacts wasm aot compile simulate sandbox native', path: '/containers', icon: Box, perm: 'containers:read', action: go('/containers') },
       { id: 'p-etps', label: t('nav.etps'), group: 'pages', keywords: 'etp transports redis valkey postgres kafka clickhouse hydra vault', path: '/etps', icon: Cable, perm: 'etp:read', action: go('/etps') },
       { id: 'p-tls', label: t('nav.tls'), group: 'pages', keywords: 'tls mtls ssl certificates x509 pem sni', path: '/tls', icon: ShieldCheck, perm: 'tls:read', action: go('/tls') },
       { id: 'p-metrics', label: t('nav.metrics'), group: 'pages', keywords: 'metrics promql prometheus charts graphs telemetry', path: '/obs/metrics', icon: Activity, perm: 'observability:metrics:read', action: go('/obs/metrics') },

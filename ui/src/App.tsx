@@ -32,6 +32,9 @@ const PluginsPage = lazy(() => import('./features/plugins/PluginsPage').then((m)
 const PluginSetupPage = lazy(() =>
   import('./features/plugins/PluginSetupPage').then((m) => ({ default: m.PluginSetupPage })),
 );
+const ContainersPage = lazy(() =>
+  import('./features/containers/ContainersPage').then((m) => ({ default: m.ContainersPage })),
+);
 const ETPsPage = lazy(() => import('./features/etps/ETPsPage').then((m) => ({ default: m.ETPsPage })));
 const ETPSetupPage = lazy(() => import('./features/etps/ETPSetupPage').then((m) => ({ default: m.ETPSetupPage })));
 const TLSPage = lazy(() => import('./features/tls/TLSPage').then((m) => ({ default: m.TLSPage })));
@@ -162,6 +165,7 @@ function AppRoutes() {
         <Route path="plugins/new" element={<Navigate to="/plugins" replace />} />
         <Route path="plugins/new/:kind" element={<PluginSetupPage />} />
         <Route path="plugins/:id" element={<PluginSetupPage />} />
+        <Route path="containers" element={<ContainersPage />} />
         <Route path="etps" element={<ETPsPage />} />
         <Route path="etps/new" element={<Navigate to="/etps" replace />} />
         <Route path="etps/new/:kind" element={<ETPSetupPage />} />

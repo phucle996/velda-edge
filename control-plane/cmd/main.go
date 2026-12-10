@@ -15,6 +15,7 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/changeops"
 	"github.com/phucle/velda-edge/control-plane/internal/configops"
 	"github.com/phucle/velda-edge/control-plane/internal/console"
+	"github.com/phucle/velda-edge/control-plane/internal/container"
 	"github.com/phucle/velda-edge/control-plane/internal/copilot"
 	"github.com/phucle/velda-edge/control-plane/internal/etp"
 	"github.com/phucle/velda-edge/control-plane/internal/listener"
@@ -88,8 +89,8 @@ func main() {
 	tlsRepo := tlspkg.NewRepository(store)
 	etpRepo := etp.NewRepository(store)
 	pluginRepo := plugin.NewRepository(store)
-	artifactRepo := plugin.NewArtifactRepository(store)
-	customStudioSvc := plugin.NewCustomStudioService(artifactRepo)
+	containerArtifacts := container.NewArtifactRepository(store)
+	containerSvc := container.NewService(containerArtifacts)
 	routeRepo := route.NewRepository(store)
 
 	syncSvc := syncbranch.NewService(store, listenerRepo, upstreamRepo, tlsRepo, etpRepo, pluginRepo, routeRepo)
@@ -159,7 +160,7 @@ func main() {
 	account.RegisterRoutes(v1, accountSvc, mw)
 	audit.RegisterRoutes(v1, auditRepo, mw)
 	changeops.RegisterResourceRoutes(v1, changeSvc, mw)
-	plugin.RegisterCustomRoutes(v1, customStudioSvc, mw)
+	container.RegisterRoutes(v1, containerSvc, mw)
 	syncbranch.RegisterAdminRoutes(v1, syncSvc, mw)
 	configops.RegisterRoutes(v1, configSvc, mw)
 	changeops.RegisterRoutes(v1, changeSvc, mw)
@@ -170,7 +171,7 @@ func main() {
 	syncRouter := gin.New()
 	syncRouter.Use(gin.Recovery(), middleware.AccessLog(middleware.PlaneSync, nil))
 	syncbranch.RegisterSyncRoutes(syncRouter, syncSvc, mw.Sync)
-	syncbranch.RegisterSyncArtifactRoute(syncRouter, mw.Sync, plugin.ServeSyncArtifact(artifactRepo))
+	syncbranch.RegisterSyncArtifactRoute(syncRouter, mw.Sync, container.ServeSyncArtifact(containerArtifacts))
 
 	adminSrv := &http.Server{
 		Addr:              cfg.AdminAddr,

@@ -49,7 +49,7 @@ In-process, polyglot **WebAssembly AOT** plugin compiled to native machine code 
 
 ## 3. Requirements & Prerequisites
 
-- A compiled `.wasm` artifact containing a valid `velda_meta` (`VLDM`) custom section uploaded to Control Plane `plugin_artifacts` (via **Custom Wasm AOT Studio** or `POST /api/v1/plugins/custom/compile`), producing a 64-character lowercase hex `artifact_sha256`.
+- A compiled `.wasm` artifact containing a valid `velda_meta` (`VLDM`) custom section uploaded to Control Plane `plugin_artifacts` (via **Containers Workspace** or `POST /api/v1/containers/compile`), producing a 64-character lowercase hex `artifact_sha256`.
 - `velda-sync` configured to pull missing artifacts from `GET /api/v1/sync/artifacts/:sha256` and write `<storage>/artifacts/<sha256>.<arch>.cwasm`.
 - **100% Explicit Config**: Every field in `CustomContainerConfig` is mandatory (`#[serde(deny_unknown_fields)]`, zero `#[serde(default)]`).
 

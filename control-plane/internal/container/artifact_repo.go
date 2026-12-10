@@ -1,4 +1,4 @@
-package plugin
+package container
 
 import (
 	"context"
@@ -115,4 +115,15 @@ func (r *ArtifactRepository) List(ctx context.Context, limit int) ([]ArtifactMet
 		out = append(out, m)
 	}
 	return out, nil
+}
+
+func (r *ArtifactRepository) Delete(ctx context.Context, sha256 string) error {
+	res, err := r.store.Exec(ctx, `DELETE FROM plugin_artifacts WHERE sha256 = ?`, sha256)
+	if err != nil {
+		return errx.Internal("delete plugin artifact", err)
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return errx.NotFound("plugin_artifact", sha256)
+	}
+	return nil
 }

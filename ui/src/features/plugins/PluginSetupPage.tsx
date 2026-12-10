@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
   ArrowLeft,
@@ -35,6 +35,7 @@ type SetupTab = 'form' | 'json';
 
 export function PluginSetupPage() {
   const { kind: kindParam, id: editId } = useParams<{ kind?: string; id?: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { can } = useAuth();
   const canWrite = can('plugins:write');
@@ -115,6 +116,10 @@ export function PluginSetupPage() {
             if (typeof def.task_weight !== 'number') def.task_weight = 0;
             if (typeof def.run_in_background !== 'boolean') def.run_in_background = false;
           }
+          const prefillArtifact = searchParams.get('artifact')?.trim().toLowerCase() ?? '';
+          if (kindParam === 'custom_container' && /^[0-9a-f]{64}$/.test(prefillArtifact)) {
+            def.artifact_sha256 = prefillArtifact;
+          }
           setConfig(def);
           setRawJson(JSON.stringify(def, null, 2));
         }
@@ -128,7 +133,7 @@ export function PluginSetupPage() {
     return () => {
       active = false;
     };
-  }, [editId, kindParam, can, navigate]);
+  }, [editId, kindParam, can, navigate, searchParams]);
 
   const spec = useMemo(() => findPluginSpec(kind), [kind]);
   const Icon = categoryIcon(spec?.category ?? '');

@@ -269,6 +269,8 @@ var AllPermissions = []string{
 	"routes:write",
 	"plugins:read",
 	"plugins:write",
+	"containers:read",
+	"containers:write",
 	"etp:read",
 	"etp:write",
 	"tls:read",

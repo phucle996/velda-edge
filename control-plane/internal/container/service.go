@@ -1,4 +1,4 @@
-package plugin
+package container
 
 import (
 	"bytes"
@@ -19,13 +19,13 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
 )
 
-type CustomStudioService struct {
+type Service struct {
 	artifacts    *ArtifactRepository
 	containerBin string
 }
 
-func NewCustomStudioService(artifacts *ArtifactRepository) *CustomStudioService {
-	return &CustomStudioService{
+func NewService(artifacts *ArtifactRepository) *Service {
+	return &Service{
 		artifacts:    artifacts,
 		containerBin: resolveContainerBinary(),
 	}
@@ -58,7 +58,7 @@ func resolveContainerBinary() string {
 	return "velda-container"
 }
 
-func (s *CustomStudioService) runContainer(ctx context.Context, subcmd string, stdinPayload []byte) ([]byte, error) {
+func (s *Service) runContainer(ctx context.Context, subcmd string, stdinPayload []byte) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, s.containerBin, subcmd)
 	if stdinPayload != nil {
 		cmd.Stdin = bytes.NewReader(stdinPayload)
@@ -79,20 +79,21 @@ func (s *CustomStudioService) runContainer(ctx context.Context, subcmd string, s
 	return stdout.Bytes(), nil
 }
 
-func RegisterCustomRoutes(v1 *gin.RouterGroup, svc *CustomStudioService, mw middleware.Set) {
-	g := v1.Group("/plugins/custom", mw.Admin)
-	g.GET("/toolchains", middleware.WithTimeout(5*time.Second), mw.Perm("plugins:read"), svc.Toolchains)
-	g.POST("/compile", middleware.WithTimeout(30*time.Second), mw.Perm("plugins:write"), svc.Compile)
-	g.POST("/simulate", middleware.WithTimeout(30*time.Second), mw.Perm("plugins:read"), svc.Simulate)
-	g.GET("/artifacts", middleware.WithTimeout(10*time.Second), mw.Perm("plugins:read"), svc.ListArtifacts)
-	g.GET("/artifacts/:sha256", middleware.WithTimeout(10*time.Second), mw.Perm("plugins:read"), svc.GetArtifact)
+func RegisterRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
+	g := v1.Group("/containers", mw.Admin)
+	g.GET("/toolchains", middleware.WithTimeout(5*time.Second), mw.Perm("containers:read"), svc.Toolchains)
+	g.POST("/compile", middleware.WithTimeout(30*time.Second), mw.Perm("containers:write"), svc.Compile)
+	g.POST("/simulate", middleware.WithTimeout(30*time.Second), mw.Perm("containers:read"), svc.Simulate)
+	g.GET("/artifacts", middleware.WithTimeout(10*time.Second), mw.Perm("containers:read"), svc.ListArtifacts)
+	g.GET("/artifacts/:sha256", middleware.WithTimeout(10*time.Second), mw.Perm("containers:read"), svc.GetArtifact)
+	g.DELETE("/artifacts/:sha256", middleware.WithTimeout(10*time.Second), mw.Perm("containers:write"), svc.DeleteArtifact)
 }
 
-func (s *CustomStudioService) Toolchains(c *gin.Context) {
+func (s *Service) Toolchains(c *gin.Context) {
 	c.JSON(http.StatusOK, probeToolchains())
 }
 
-func (s *CustomStudioService) Compile(c *gin.Context) {
+func (s *Service) Compile(c *gin.Context) {
 	var in struct {
 		Language   string           `json:"language"`
 		Source     string           `json:"source"`
@@ -222,7 +223,7 @@ func (s *CustomStudioService) Compile(c *gin.Context) {
 	})
 }
 
-func (s *CustomStudioService) Simulate(c *gin.Context) {
+func (s *Service) Simulate(c *gin.Context) {
 	var in struct {
 		ArtifactSHA256  string            `json:"artifact_sha256"`
 		Language        string            `json:"language"`
@@ -353,7 +354,7 @@ func (s *CustomStudioService) Simulate(c *gin.Context) {
 	c.JSON(http.StatusOK, parsed)
 }
 
-func (s *CustomStudioService) ListArtifacts(c *gin.Context) {
+func (s *Service) ListArtifacts(c *gin.Context) {
 	items, err := s.artifacts.List(c.Request.Context(), 100)
 	if err != nil {
 		errx.Write(c, err)
@@ -362,7 +363,7 @@ func (s *CustomStudioService) ListArtifacts(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
 }
 
-func (s *CustomStudioService) GetArtifact(c *gin.Context) {
+func (s *Service) GetArtifact(c *gin.Context) {
 	sha := strings.ToLower(strings.TrimSpace(c.Param("sha256")))
 	if len(sha) != 64 {
 		errx.Write(c, errx.Validation("invalid_sha256", "sha256 must be 64 lowercase hex characters"))
@@ -393,6 +394,19 @@ func (s *CustomStudioService) GetArtifact(c *gin.Context) {
 		"source":                source,
 		"has_source":            rec.HasSource,
 	})
+}
+
+func (s *Service) DeleteArtifact(c *gin.Context) {
+	sha := strings.ToLower(strings.TrimSpace(c.Param("sha256")))
+	if len(sha) != 64 {
+		errx.Write(c, errx.Validation("invalid_sha256", "sha256 must be 64 lowercase hex characters"))
+		return
+	}
+	if err := s.artifacts.Delete(c.Request.Context(), sha); err != nil {
+		errx.Write(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"deleted": true, "sha256": sha})
 }
 
 func ServeSyncArtifact(repo *ArtifactRepository) gin.HandlerFunc {
