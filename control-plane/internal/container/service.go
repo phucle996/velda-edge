@@ -18,23 +18,21 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gin-gonic/gin"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
 )
 
 var validGitHubRepoRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
 type Service struct {
-	artifacts     *ArtifactRepository
+	repo          *Repository
 	containerBin  string
 	githubAPIBase string
 	httpClient    *http.Client
 }
 
-func NewService(artifacts *ArtifactRepository) *Service {
+func NewService(repo *Repository) *Service {
 	return &Service{
-		artifacts:     artifacts,
+		repo:          repo,
 		containerBin:  resolveContainerBinary(),
 		githubAPIBase: "https://api.github.com",
 		httpClient:    &http.Client{Timeout: 30 * time.Second},
@@ -89,17 +87,7 @@ func (s *Service) runContainer(ctx context.Context, subcmd string, stdinPayload 
 	return stdout.Bytes(), nil
 }
 
-func RegisterRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
-	g := v1.Group("/containers", mw.Admin)
-	g.GET("/artifacts", middleware.WithTimeout(10*time.Second), mw.Perm("containers:read"), svc.ListArtifacts)
-	g.POST("/artifacts", middleware.WithTimeout(30*time.Second), mw.Perm("containers:write"), svc.UploadArtifact)
-	g.GET("/artifacts/:sha256", middleware.WithTimeout(10*time.Second), mw.Perm("containers:read"), svc.GetArtifact)
-	g.DELETE("/artifacts/:sha256", middleware.WithTimeout(10*time.Second), mw.Perm("containers:write"), svc.DeleteArtifact)
-	g.POST("/import-release", middleware.WithTimeout(45*time.Second), mw.Perm("containers:write"), svc.ImportGitHubRelease)
-	g.POST("/simulate", middleware.WithTimeout(30*time.Second), mw.Perm("containers:read"), svc.Simulate)
-}
-
-type validateResult struct {
+type validateOutput struct {
 	OK                  bool            `json:"ok"`
 	Error               string          `json:"error"`
 	SHA256              string          `json:"sha256"`
@@ -130,225 +118,6 @@ func mergeProvenanceMeta(metaRaw json.RawMessage, prov ArtifactProvenance) json.
 	return json.RawMessage(out)
 }
 
-func (s *Service) validateAndStoreWasm(
-	ctx context.Context,
-	rawWasm []byte,
-	veldaToml string,
-	contract *ContractInput,
-	limitsIn *ContainerLimits,
-	lang string,
-	prov ArtifactProvenance,
-	actor string,
-) (validateResult, json.RawMessage, error) {
-	if len(rawWasm) == 0 {
-		return validateResult{}, nil, errx.Validation("empty_wasm", "WebAssembly binary is required")
-	}
-	if len(rawWasm) > maxWasmUploadBytes {
-		return validateResult{}, nil, errx.Validation("wasm_too_large", "WebAssembly binary exceeds 16 MiB limit")
-	}
-
-	limits := normalizeContainerLimits(limitsIn)
-	if strings.TrimSpace(veldaToml) != "" {
-		manifest, err := parseVeldaToml(veldaToml)
-		if err != nil {
-			return validateResult{}, nil, errx.Validation("invalid_velda_toml", err.Error())
-		}
-		if manifest.Limits != nil && limitsIn == nil {
-			limits = normalizeContainerLimits(manifest.Limits)
-		}
-		if manifest.Language != "" && strings.TrimSpace(lang) == "" {
-			lang = manifest.Language
-		}
-		if (contract == nil || (contract.Header == "" && contract.Body == "")) && (manifest.Header != "" || manifest.Body != "") {
-			contract = &ContractInput{Header: manifest.Header, Body: manifest.Body}
-		}
-	}
-
-	patched, err := ensureVeldaMeta(rawWasm, contract)
-	if err != nil {
-		return validateResult{}, nil, errx.Validation("invalid_contract", err.Error())
-	}
-
-	valPayload, _ := json.Marshal(map[string]any{
-		"wasm_base64": base64.StdEncoding.EncodeToString(patched),
-		"limits":      limits,
-	})
-	out, err := s.runContainer(ctx, "validate", valPayload)
-	if err != nil {
-		return validateResult{}, nil, err
-	}
-
-	var parsed validateResult
-	if err := json.Unmarshal(out, &parsed); err != nil {
-		return validateResult{}, nil, errx.Internal("parse velda-container validate output", err)
-	}
-	if !parsed.OK {
-		return parsed, parsed.Meta, nil
-	}
-	if parsed.SHA256 == "" || parsed.WasmZstdBase64 == "" {
-		return parsed, parsed.Meta, errx.Internal("velda-container returned empty artifact", nil)
-	}
-
-	wasmZstd, err := base64.StdEncoding.DecodeString(parsed.WasmZstdBase64)
-	if err != nil {
-		return parsed, parsed.Meta, errx.Internal("decode zstd artifact", err)
-	}
-
-	lang = strings.ToLower(strings.TrimSpace(lang))
-	if lang == "" {
-		lang = "wasm"
-	}
-	mergedMeta := mergeProvenanceMeta(parsed.Meta, prov)
-	if err := s.artifacts.Put(ctx, ArtifactRecord{
-		ArtifactMeta: ArtifactMeta{
-			SHA256:              parsed.SHA256,
-			Language:            lang,
-			Meta:                mergedMeta,
-			RawSizeBytes:        parsed.RawSizeBytes,
-			CompressedSizeBytes: parsed.CompressedSizeBytes,
-			CreatedBy:           actor,
-		},
-		WasmZstd: wasmZstd,
-	}); err != nil {
-		return parsed, mergedMeta, err
-	}
-	return parsed, mergedMeta, nil
-}
-
-// UploadArtifact accepts a pre-built .wasm binary from UI upload or CI push
-// (supports both application/json and multipart/form-data for curl -F CI steps).
-func (s *Service) UploadArtifact(c *gin.Context) {
-	var (
-		rawWasm   []byte
-		veldaToml string
-		contract  *ContractInput
-		limits    *ContainerLimits
-		lang      string
-		prov      ArtifactProvenance
-	)
-
-	ct := strings.ToLower(c.ContentType())
-	if strings.HasPrefix(ct, "multipart/form-data") {
-		if err := c.Request.ParseMultipartForm(maxWasmUploadBytes + 1024*1024); err != nil {
-			errx.Write(c, errx.Validation("invalid_multipart", err.Error()))
-			return
-		}
-		fh, err := c.FormFile("file")
-		if err != nil {
-			errx.Write(c, errx.Validation("missing_file", "multipart field 'file' (.wasm binary) is required"))
-			return
-		}
-		if fh.Size > maxWasmUploadBytes {
-			errx.Write(c, errx.Validation("wasm_too_large", "WebAssembly binary exceeds 16 MiB limit"))
-			return
-		}
-		f, err := fh.Open()
-		if err != nil {
-			errx.Write(c, errx.Validation("read_file", err.Error()))
-			return
-		}
-		rawWasm, err = io.ReadAll(io.LimitReader(f, maxWasmUploadBytes+1))
-		_ = f.Close()
-		if err != nil {
-			errx.Write(c, errx.Validation("read_file", err.Error()))
-			return
-		}
-		veldaToml = c.PostForm("velda_toml")
-		if hdr, body := strings.TrimSpace(c.PostForm("header")), strings.TrimSpace(c.PostForm("body")); hdr != "" || body != "" {
-			contract = &ContractInput{Header: hdr, Body: body}
-		}
-		lang = c.PostForm("language")
-		src := strings.TrimSpace(c.PostForm("source"))
-		if src == "" {
-			if strings.TrimSpace(c.PostForm("git_repo")) != "" || strings.TrimSpace(c.PostForm("ci_run_url")) != "" {
-				src = "ci_push"
-			} else {
-				src = "upload"
-			}
-		}
-		prov = ArtifactProvenance{
-			Source:    src,
-			Filename:  filepath.Base(fh.Filename),
-			GitRepo:   strings.TrimSpace(c.PostForm("git_repo")),
-			GitRef:    strings.TrimSpace(c.PostForm("git_ref")),
-			GitCommit: strings.TrimSpace(c.PostForm("git_commit")),
-			CIRunURL:  strings.TrimSpace(c.PostForm("ci_run_url")),
-		}
-	} else {
-		var in struct {
-			WasmBase64 string           `json:"wasm_base64"`
-			Filename   string           `json:"filename"`
-			VeldaToml  string           `json:"velda_toml"`
-			Contract   *ContractInput   `json:"contract"`
-			Limits     *ContainerLimits `json:"limits"`
-			Language   string           `json:"language"`
-			Source     string           `json:"source"`
-			GitRepo    string           `json:"git_repo"`
-			GitRef     string           `json:"git_ref"`
-			GitCommit  string           `json:"git_commit"`
-			CIRunURL   string           `json:"ci_run_url"`
-		}
-		if err := c.ShouldBindJSON(&in); err != nil {
-			errx.Write(c, errx.Validation("invalid_json", err.Error()))
-			return
-		}
-		dec, err := base64.StdEncoding.DecodeString(strings.TrimSpace(in.WasmBase64))
-		if err != nil {
-			errx.Write(c, errx.Validation("invalid_base64", "invalid base64 wasm_base64: "+err.Error()))
-			return
-		}
-		rawWasm = dec
-		veldaToml = in.VeldaToml
-		contract = in.Contract
-		limits = in.Limits
-		lang = in.Language
-		src := strings.TrimSpace(in.Source)
-		if src == "" {
-			if strings.TrimSpace(in.GitRepo) != "" || strings.TrimSpace(in.CIRunURL) != "" {
-				src = "ci_push"
-			} else {
-				src = "upload"
-			}
-		}
-		prov = ArtifactProvenance{
-			Source:    src,
-			Filename:  filepath.Base(strings.TrimSpace(in.Filename)),
-			GitRepo:   strings.TrimSpace(in.GitRepo),
-			GitRef:    strings.TrimSpace(in.GitRef),
-			GitCommit: strings.TrimSpace(in.GitCommit),
-			CIRunURL:  strings.TrimSpace(in.CIRunURL),
-		}
-		if prov.Filename == "." || prov.Filename == "/" {
-			prov.Filename = ""
-		}
-	}
-
-	actor := c.GetString(middleware.ActorNameContextKey)
-	parsed, mergedMeta, err := s.validateAndStoreWasm(c.Request.Context(), rawWasm, veldaToml, contract, limits, lang, prov, actor)
-	if err != nil {
-		errx.Write(c, err)
-		return
-	}
-	if !parsed.OK {
-		c.JSON(http.StatusOK, gin.H{"ok": false, "error": parsed.Error})
-		return
-	}
-
-	c.JSON(http.StatusCreated, gin.H{
-		"ok":                    true,
-		"sha256":                parsed.SHA256,
-		"meta":                  mergedMeta,
-		"backend":               parsed.Backend,
-		"raw_size_bytes":        parsed.RawSizeBytes,
-		"compressed_size_bytes": parsed.CompressedSizeBytes,
-		"native_code_bytes":     parsed.NativeCodeBytes,
-		"rodata_bytes":          parsed.RodataBytes,
-		"linear_memory_bytes":   parsed.LinearMemoryBytes,
-		"aot_compile_ms":        parsed.AotCompileMs,
-		"stored":                true,
-	})
-}
-
 func normalizeGitHubRepo(raw string) (string, error) {
 	r := strings.TrimSpace(raw)
 	r = strings.TrimPrefix(r, "https://github.com/")
@@ -362,28 +131,114 @@ func normalizeGitHubRepo(raw string) (string, error) {
 	return r, nil
 }
 
-// ImportGitHubRelease downloads a pre-built .wasm asset directly from a GitHub Release
-// over HTTPS (zero git clone, zero build toolchain, zero sandbox on Control Plane).
-func (s *Service) ImportGitHubRelease(c *gin.Context) {
-	var in struct {
-		Repo           string           `json:"repo"`
-		Tag            string           `json:"tag"`
-		AssetName      string           `json:"asset_name"`
-		ExpectedSHA256 string           `json:"expected_sha256"`
-		GitHubToken    string           `json:"github_token"`
-		VeldaToml      string           `json:"velda_toml"`
-		Contract       *ContractInput   `json:"contract"`
-		Limits         *ContainerLimits `json:"limits"`
-		Language       string           `json:"language"`
+func validateSHA256Hex(raw string) (string, error) {
+	sha := strings.ToLower(strings.TrimSpace(raw))
+	if len(sha) != 64 {
+		return "", errx.Validation("invalid_sha256", "sha256 must be 64 lowercase hex characters")
 	}
-	if err := c.ShouldBindJSON(&in); err != nil {
-		errx.Write(c, errx.Validation("invalid_json", err.Error()))
-		return
+	for i := 0; i < len(sha); i++ {
+		c := sha[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return "", errx.Validation("invalid_sha256", "sha256 must be 64 lowercase hex characters")
+		}
 	}
+	return sha, nil
+}
+
+func (s *Service) Upload(ctx context.Context, actor string, req UploadRequest) (UploadResult, error) {
+	if len(req.RawWasm) == 0 {
+		return UploadResult{}, errx.Validation("empty_wasm", "WebAssembly binary is required")
+	}
+	if len(req.RawWasm) > maxWasmUploadBytes {
+		return UploadResult{}, errx.Validation("wasm_too_large", "WebAssembly binary exceeds 16 MiB limit")
+	}
+
+	limits := normalizeContainerLimits(req.Limits)
+	contract := req.Contract
+	lang := strings.ToLower(strings.TrimSpace(req.Language))
+
+	if strings.TrimSpace(req.VeldaToml) != "" {
+		manifest, err := parseVeldaToml(req.VeldaToml)
+		if err != nil {
+			return UploadResult{}, errx.Validation("invalid_velda_toml", err.Error())
+		}
+		if manifest.Limits != nil && req.Limits == nil {
+			limits = normalizeContainerLimits(manifest.Limits)
+		}
+		if manifest.Language != "" && lang == "" {
+			lang = manifest.Language
+		}
+		if (contract == nil || (contract.Header == "" && contract.Body == "")) && (manifest.Header != "" || manifest.Body != "") {
+			contract = &ContractInput{Header: manifest.Header, Body: manifest.Body}
+		}
+	}
+
+	patched, err := ensureVeldaMeta(req.RawWasm, contract)
+	if err != nil {
+		return UploadResult{}, errx.Validation("invalid_contract", err.Error())
+	}
+
+	valPayload, _ := json.Marshal(map[string]any{
+		"wasm_base64": base64.StdEncoding.EncodeToString(patched),
+		"limits":      limits,
+	})
+	out, err := s.runContainer(ctx, "validate", valPayload)
+	if err != nil {
+		return UploadResult{}, err
+	}
+
+	var parsed validateOutput
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		return UploadResult{}, errx.Internal("parse velda-container validate output", err)
+	}
+	if !parsed.OK {
+		return UploadResult{OK: false, Error: parsed.Error}, nil
+	}
+	if parsed.SHA256 == "" || parsed.WasmZstdBase64 == "" {
+		return UploadResult{}, errx.Internal("velda-container returned empty artifact", nil)
+	}
+
+	wasmZstd, err := base64.StdEncoding.DecodeString(parsed.WasmZstdBase64)
+	if err != nil {
+		return UploadResult{}, errx.Internal("decode zstd artifact", err)
+	}
+	if lang == "" {
+		lang = "wasm"
+	}
+	mergedMeta := mergeProvenanceMeta(parsed.Meta, req.Provenance)
+	if err := s.repo.Put(ctx, ArtifactRecord{
+		ArtifactMeta: ArtifactMeta{
+			SHA256:              parsed.SHA256,
+			Language:            lang,
+			Meta:                mergedMeta,
+			RawSizeBytes:        parsed.RawSizeBytes,
+			CompressedSizeBytes: parsed.CompressedSizeBytes,
+			CreatedBy:           actor,
+		},
+		WasmZstd: wasmZstd,
+	}); err != nil {
+		return UploadResult{}, err
+	}
+
+	return UploadResult{
+		OK:                  true,
+		SHA256:              parsed.SHA256,
+		Meta:                mergedMeta,
+		Backend:             parsed.Backend,
+		RawSizeBytes:        parsed.RawSizeBytes,
+		CompressedSizeBytes: parsed.CompressedSizeBytes,
+		NativeCodeBytes:     parsed.NativeCodeBytes,
+		RodataBytes:         parsed.RodataBytes,
+		LinearMemoryBytes:   parsed.LinearMemoryBytes,
+		AotCompileMs:        parsed.AotCompileMs,
+		Stored:              true,
+	}, nil
+}
+
+func (s *Service) ImportGitHubRelease(ctx context.Context, actor string, in ImportReleaseRequest) (UploadResult, error) {
 	repo, err := normalizeGitHubRepo(in.Repo)
 	if err != nil {
-		errx.Write(c, errx.Validation("invalid_repo", err.Error()))
-		return
+		return UploadResult{}, errx.Validation("invalid_repo", err.Error())
 	}
 	tag := strings.TrimSpace(in.Tag)
 	apiBase := strings.TrimRight(s.githubAPIBase, "/")
@@ -394,10 +249,9 @@ func (s *Service) ImportGitHubRelease(c *gin.Context) {
 		releaseURL = fmt.Sprintf("%s/repos/%s/releases/tags/%s", apiBase, repo, url.PathEscape(tag))
 	}
 
-	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, releaseURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, releaseURL, nil)
 	if err != nil {
-		errx.Write(c, errx.Validation("invalid_request", err.Error()))
-		return
+		return UploadResult{}, errx.Validation("invalid_request", err.Error())
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "velda-control-plane")
@@ -406,14 +260,12 @@ func (s *Service) ImportGitHubRelease(c *gin.Context) {
 	}
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		errx.Write(c, errx.Validation("github_fetch_failed", "failed to query GitHub Release API: "+err.Error()))
-		return
+		return UploadResult{}, errx.Validation("github_fetch_failed", "failed to query GitHub Release API: "+err.Error())
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		errx.Write(c, errx.Validation("github_release_error", fmt.Sprintf("GitHub API returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))))
-		return
+		return UploadResult{}, errx.Validation("github_release_error", fmt.Sprintf("GitHub API returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body))))
 	}
 
 	var rel struct {
@@ -428,47 +280,35 @@ func (s *Service) ImportGitHubRelease(c *gin.Context) {
 		} `json:"assets"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 2*1024*1024)).Decode(&rel); err != nil {
-		errx.Write(c, errx.Validation("github_parse_error", err.Error()))
-		return
+		return UploadResult{}, errx.Validation("github_parse_error", err.Error())
 	}
 
 	wantName := strings.TrimSpace(in.AssetName)
 	var chosenName, downloadURL string
 	var chosenSize int64
 	for _, a := range rel.Assets {
-		if wantName != "" {
-			if a.Name == wantName {
-				chosenName, chosenSize = a.Name, a.Size
-				if strings.TrimSpace(in.GitHubToken) != "" && a.URL != "" {
-					downloadURL = a.URL
-				} else {
-					downloadURL = a.BrowserDownloadURL
-				}
-				break
-			}
-		} else if strings.HasSuffix(strings.ToLower(a.Name), ".wasm") {
-			chosenName, chosenSize = a.Name, a.Size
-			if strings.TrimSpace(in.GitHubToken) != "" && a.URL != "" {
-				downloadURL = a.URL
-			} else {
-				downloadURL = a.BrowserDownloadURL
-			}
-			break
+		match := (wantName != "" && a.Name == wantName) || (wantName == "" && strings.HasSuffix(strings.ToLower(a.Name), ".wasm"))
+		if !match {
+			continue
 		}
+		chosenName, chosenSize = a.Name, a.Size
+		if strings.TrimSpace(in.GitHubToken) != "" && a.URL != "" {
+			downloadURL = a.URL
+		} else {
+			downloadURL = a.BrowserDownloadURL
+		}
+		break
 	}
 	if downloadURL == "" {
-		errx.Write(c, errx.Validation("asset_not_found", fmt.Sprintf("no matching .wasm asset found in release %s@%s", repo, rel.TagName)))
-		return
+		return UploadResult{}, errx.Validation("asset_not_found", fmt.Sprintf("no matching .wasm asset found in release %s@%s", repo, rel.TagName))
 	}
 	if chosenSize > maxWasmUploadBytes {
-		errx.Write(c, errx.Validation("wasm_too_large", fmt.Sprintf("asset %q exceeds 16 MiB limit", chosenName)))
-		return
+		return UploadResult{}, errx.Validation("wasm_too_large", fmt.Sprintf("asset %q exceeds 16 MiB limit", chosenName))
 	}
 
-	dlReq, err := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, downloadURL, nil)
+	dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
 	if err != nil {
-		errx.Write(c, errx.Validation("invalid_download_url", err.Error()))
-		return
+		return UploadResult{}, errx.Validation("invalid_download_url", err.Error())
 	}
 	dlReq.Header.Set("User-Agent", "velda-control-plane")
 	if tok := strings.TrimSpace(in.GitHubToken); tok != "" {
@@ -477,85 +317,46 @@ func (s *Service) ImportGitHubRelease(c *gin.Context) {
 	}
 	dlResp, err := s.httpClient.Do(dlReq)
 	if err != nil {
-		errx.Write(c, errx.Validation("asset_download_failed", "failed to download release asset: "+err.Error()))
-		return
+		return UploadResult{}, errx.Validation("asset_download_failed", "failed to download release asset: "+err.Error())
 	}
 	defer func() { _ = dlResp.Body.Close() }()
 	if dlResp.StatusCode != http.StatusOK {
-		errx.Write(c, errx.Validation("asset_download_failed", fmt.Sprintf("release asset download returned HTTP %d", dlResp.StatusCode)))
-		return
+		return UploadResult{}, errx.Validation("asset_download_failed", fmt.Sprintf("release asset download returned HTTP %d", dlResp.StatusCode))
 	}
 	rawWasm, err := io.ReadAll(io.LimitReader(dlResp.Body, maxWasmUploadBytes+1))
 	if err != nil {
-		errx.Write(c, errx.Validation("asset_download_failed", err.Error()))
-		return
+		return UploadResult{}, errx.Validation("asset_download_failed", err.Error())
 	}
 	if len(rawWasm) > maxWasmUploadBytes {
-		errx.Write(c, errx.Validation("wasm_too_large", "downloaded .wasm exceeds 16 MiB limit"))
-		return
+		return UploadResult{}, errx.Validation("wasm_too_large", "downloaded .wasm exceeds 16 MiB limit")
 	}
 
 	if wantSHA := strings.ToLower(strings.TrimSpace(in.ExpectedSHA256)); wantSHA != "" {
 		sum := sha256.Sum256(rawWasm)
 		gotSHA := hex.EncodeToString(sum[:])
 		if gotSHA != wantSHA {
-			errx.Write(c, errx.Validation("sha256_mismatch", fmt.Sprintf("downloaded asset sha256 %s does not match expected %s", gotSHA, wantSHA)))
-			return
+			return UploadResult{}, errx.Validation("sha256_mismatch", fmt.Sprintf("downloaded asset sha256 %s does not match expected %s", gotSHA, wantSHA))
 		}
 	}
 
-	prov := ArtifactProvenance{
-		Source:    "github_release",
-		Filename:  chosenName,
-		GitRepo:   repo,
-		GitRef:    rel.TagName,
-		GitCommit: rel.Target,
-		CIRunURL:  rel.HTMLURL,
-	}
-	actor := c.GetString(middleware.ActorNameContextKey)
-	parsed, mergedMeta, err := s.validateAndStoreWasm(c.Request.Context(), rawWasm, in.VeldaToml, in.Contract, in.Limits, in.Language, prov, actor)
-	if err != nil {
-		errx.Write(c, err)
-		return
-	}
-	if !parsed.OK {
-		c.JSON(http.StatusOK, gin.H{"ok": false, "error": parsed.Error})
-		return
-	}
-
-	c.JSON(http.StatusCreated, gin.H{
-		"ok":                    true,
-		"sha256":                parsed.SHA256,
-		"meta":                  mergedMeta,
-		"backend":               parsed.Backend,
-		"raw_size_bytes":        parsed.RawSizeBytes,
-		"compressed_size_bytes": parsed.CompressedSizeBytes,
-		"native_code_bytes":     parsed.NativeCodeBytes,
-		"rodata_bytes":          parsed.RodataBytes,
-		"linear_memory_bytes":   parsed.LinearMemoryBytes,
-		"aot_compile_ms":        parsed.AotCompileMs,
-		"stored":                true,
+	return s.Upload(ctx, actor, UploadRequest{
+		RawWasm:   rawWasm,
+		VeldaToml: in.VeldaToml,
+		Contract:  in.Contract,
+		Limits:    in.Limits,
+		Language:  in.Language,
+		Provenance: ArtifactProvenance{
+			Source:    "github_release",
+			Filename:  chosenName,
+			GitRepo:   repo,
+			GitRef:    rel.TagName,
+			GitCommit: rel.Target,
+			CIRunURL:  rel.HTMLURL,
+		},
 	})
 }
 
-func (s *Service) Simulate(c *gin.Context) {
-	var in struct {
-		ArtifactSHA256  string            `json:"artifact_sha256"`
-		WasmBase64      string            `json:"wasm_base64"`
-		Contract        *ContractInput    `json:"contract"`
-		Limits          *ContainerLimits  `json:"limits"`
-		MaxFuel         uint64            `json:"max_fuel"`
-		FailMode        string            `json:"fail_mode"`
-		Env             map[string]string `json:"env"`
-		Phase           string            `json:"phase"`
-		BenchIterations int               `json:"bench_iterations"`
-		Request         json.RawMessage   `json:"request"`
-		Response        json.RawMessage   `json:"response"`
-	}
-	if err := c.ShouldBindJSON(&in); err != nil {
-		errx.Write(c, errx.Validation("invalid_json", err.Error()))
-		return
-	}
+func (s *Service) Simulate(ctx context.Context, in SimulateRequest) (map[string]any, error) {
 	limits := normalizeContainerLimits(in.Limits)
 	if in.MaxFuel > 0 {
 		limits.MaxFuel = in.MaxFuel
@@ -586,104 +387,58 @@ func (s *Service) Simulate(c *gin.Context) {
 	}
 
 	if sha := strings.ToLower(strings.TrimSpace(in.ArtifactSHA256)); sha != "" && strings.TrimSpace(in.WasmBase64) == "" {
-		rec, err := s.artifacts.GetBlob(c.Request.Context(), sha)
+		rec, err := s.repo.GetBlob(ctx, sha)
 		if err != nil {
-			errx.Write(c, err)
-			return
+			return nil, err
 		}
 		simIn["wasm_zstd_base64"] = base64.StdEncoding.EncodeToString(rec.WasmZstd)
 	} else if b64 := strings.TrimSpace(in.WasmBase64); b64 != "" {
 		raw, err := base64.StdEncoding.DecodeString(b64)
 		if err != nil {
-			errx.Write(c, errx.Validation("invalid_base64", err.Error()))
-			return
+			return nil, errx.Validation("invalid_base64", err.Error())
 		}
 		patched, err := ensureVeldaMeta(raw, in.Contract)
 		if err != nil {
-			errx.Write(c, errx.Validation("invalid_contract", err.Error()))
-			return
+			return nil, errx.Validation("invalid_contract", err.Error())
 		}
 		simIn["wasm_base64"] = base64.StdEncoding.EncodeToString(patched)
 	} else {
-		errx.Write(c, errx.Validation("missing_input", "provide artifact_sha256 or wasm_base64"))
-		return
+		return nil, errx.Validation("missing_input", "provide artifact_sha256 or wasm_base64")
 	}
 
 	payload, _ := json.Marshal(simIn)
-	out, err := s.runContainer(c.Request.Context(), "simulate", payload)
+	out, err := s.runContainer(ctx, "simulate", payload)
 	if err != nil {
-		errx.Write(c, err)
-		return
+		return nil, err
 	}
 
 	var parsed map[string]any
 	if err := json.Unmarshal(out, &parsed); err != nil {
-		errx.Write(c, errx.Internal("parse simulate output", err))
-		return
+		return nil, errx.Internal("parse simulate output", err)
 	}
 	delete(parsed, "wasm_zstd_base64")
-	c.JSON(http.StatusOK, parsed)
+	return parsed, nil
 }
 
-func (s *Service) ListArtifacts(c *gin.Context) {
-	items, err := s.artifacts.List(c.Request.Context(), 100)
+func (s *Service) List(ctx context.Context, limit int) ([]ArtifactMeta, error) {
+	return s.repo.List(ctx, limit)
+}
+
+func (s *Service) Get(ctx context.Context, rawSHA string) (ArtifactRecord, error) {
+	sha, err := validateSHA256Hex(rawSHA)
 	if err != nil {
-		errx.Write(c, err)
-		return
+		return ArtifactRecord{}, err
 	}
-	c.JSON(http.StatusOK, gin.H{"items": items, "total": len(items)})
+	return s.repo.GetBlob(ctx, sha)
 }
 
-func (s *Service) GetArtifact(c *gin.Context) {
-	sha := strings.ToLower(strings.TrimSpace(c.Param("sha256")))
-	if len(sha) != 64 {
-		errx.Write(c, errx.Validation("invalid_sha256", "sha256 must be 64 lowercase hex characters"))
-		return
-	}
-	rec, err := s.artifacts.GetBlob(c.Request.Context(), sha)
+func (s *Service) Delete(ctx context.Context, rawSHA string) (string, error) {
+	sha, err := validateSHA256Hex(rawSHA)
 	if err != nil {
-		errx.Write(c, err)
-		return
+		return "", err
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"sha256":                rec.SHA256,
-		"language":              rec.Language,
-		"meta":                  rec.Meta,
-		"raw_size_bytes":        rec.RawSizeBytes,
-		"compressed_size_bytes": rec.CompressedSizeBytes,
-		"created_by":            rec.CreatedBy,
-		"created_at":            rec.CreatedAt,
-	})
-}
-
-func (s *Service) DeleteArtifact(c *gin.Context) {
-	sha := strings.ToLower(strings.TrimSpace(c.Param("sha256")))
-	if len(sha) != 64 {
-		errx.Write(c, errx.Validation("invalid_sha256", "sha256 must be 64 lowercase hex characters"))
-		return
+	if err := s.repo.Delete(ctx, sha); err != nil {
+		return "", err
 	}
-	if err := s.artifacts.Delete(c.Request.Context(), sha); err != nil {
-		errx.Write(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"deleted": true, "sha256": sha})
-}
-
-func ServeSyncArtifact(repo *ArtifactRepository) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		sha := strings.ToLower(strings.TrimSpace(c.Param("sha256")))
-		if len(sha) != 64 {
-			errx.Write(c, errx.Validation("invalid_sha256", "sha256 must be 64 hex chars"))
-			return
-		}
-		rec, err := repo.GetBlob(c.Request.Context(), sha)
-		if err != nil {
-			errx.Write(c, err)
-			return
-		}
-		c.Header("X-Velda-Artifact-Sha256", rec.SHA256)
-		c.Header("X-Velda-Raw-Size", fmt.Sprintf("%d", rec.RawSizeBytes))
-		c.Header("Cache-Control", "public, max-age=31536000, immutable")
-		c.Data(http.StatusOK, "application/zstd", rec.WasmZstd)
-	}
+	return sha, nil
 }

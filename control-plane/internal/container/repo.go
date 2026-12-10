@@ -3,47 +3,21 @@ package container
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
-	"time"
 
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
 
-type ArtifactProvenance struct {
-	Source    string `json:"source,omitempty"`
-	Filename  string `json:"filename,omitempty"`
-	GitRepo   string `json:"git_repo,omitempty"`
-	GitRef    string `json:"git_ref,omitempty"`
-	GitCommit string `json:"git_commit,omitempty"`
-	CIRunURL  string `json:"ci_run_url,omitempty"`
-}
-
-type ArtifactMeta struct {
-	SHA256              string          `json:"sha256"`
-	Language            string          `json:"language"`
-	Meta                json.RawMessage `json:"meta"`
-	RawSizeBytes        int64           `json:"raw_size_bytes"`
-	CompressedSizeBytes int64           `json:"compressed_size_bytes"`
-	CreatedBy           string          `json:"created_by"`
-	CreatedAt           time.Time       `json:"created_at"`
-}
-
-type ArtifactRecord struct {
-	ArtifactMeta
-	WasmZstd []byte
-}
-
-type ArtifactRepository struct {
+type Repository struct {
 	store *db.Store
 }
 
-func NewArtifactRepository(store *db.Store) *ArtifactRepository {
-	return &ArtifactRepository{store: store}
+func NewRepository(store *db.Store) *Repository {
+	return &Repository{store: store}
 }
 
-func (r *ArtifactRepository) Put(ctx context.Context, rec ArtifactRecord) error {
+func (r *Repository) Put(ctx context.Context, rec ArtifactRecord) error {
 	_, err := r.store.Exec(ctx, `
 		INSERT INTO plugin_artifacts (
 			sha256, wasm_zstd, source_zstd, language, meta_json,
@@ -58,7 +32,7 @@ func (r *ArtifactRepository) Put(ctx context.Context, rec ArtifactRecord) error 
 	return nil
 }
 
-func (r *ArtifactRepository) GetBlob(ctx context.Context, sha256 string) (ArtifactRecord, error) {
+func (r *Repository) GetBlob(ctx context.Context, sha256 string) (ArtifactRecord, error) {
 	var rec ArtifactRecord
 	err := r.store.QueryRow(ctx, `
 		SELECT sha256, wasm_zstd, language, meta_json,
@@ -78,7 +52,7 @@ func (r *ArtifactRepository) GetBlob(ctx context.Context, sha256 string) (Artifa
 	return rec, nil
 }
 
-func (r *ArtifactRepository) Exists(ctx context.Context, sha256 string) (bool, error) {
+func (r *Repository) Exists(ctx context.Context, sha256 string) (bool, error) {
 	var found int
 	err := r.store.QueryRow(ctx, `SELECT 1 FROM plugin_artifacts WHERE sha256 = ?`, sha256).Scan(&found)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -90,7 +64,7 @@ func (r *ArtifactRepository) Exists(ctx context.Context, sha256 string) (bool, e
 	return true, nil
 }
 
-func (r *ArtifactRepository) List(ctx context.Context, limit int) ([]ArtifactMeta, error) {
+func (r *Repository) List(ctx context.Context, limit int) ([]ArtifactMeta, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
@@ -121,7 +95,7 @@ func (r *ArtifactRepository) List(ctx context.Context, limit int) ([]ArtifactMet
 	return out, nil
 }
 
-func (r *ArtifactRepository) Delete(ctx context.Context, sha256 string) error {
+func (r *Repository) Delete(ctx context.Context, sha256 string) error {
 	res, err := r.store.Exec(ctx, `DELETE FROM plugin_artifacts WHERE sha256 = ?`, sha256)
 	if err != nil {
 		return errx.Internal("delete plugin artifact", err)

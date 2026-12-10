@@ -112,7 +112,7 @@ func TestUploadGitHubReleaseAndSimulate(t *testing.T) {
 	}
 	defer store.Close()
 
-	svc := NewService(NewArtifactRepository(store))
+	svc := NewService(NewRepository(store))
 	rawWasm := buildMinimalTestWasm()
 	rawSum := sha256.Sum256(rawWasm)
 	rawHex := hex.EncodeToString(rawSum[:])

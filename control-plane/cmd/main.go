@@ -89,8 +89,8 @@ func main() {
 	tlsRepo := tlspkg.NewRepository(store)
 	etpRepo := etp.NewRepository(store)
 	pluginRepo := plugin.NewRepository(store)
-	containerArtifacts := container.NewArtifactRepository(store)
-	containerSvc := container.NewService(containerArtifacts)
+	containerRepo := container.NewRepository(store)
+	containerSvc := container.NewService(containerRepo)
 	routeRepo := route.NewRepository(store)
 
 	syncSvc := syncbranch.NewService(store, listenerRepo, upstreamRepo, tlsRepo, etpRepo, pluginRepo, routeRepo)
@@ -172,7 +172,7 @@ func main() {
 	syncRouter := gin.New()
 	syncRouter.Use(gin.Recovery(), middleware.AccessLog(middleware.PlaneSync, nil))
 	syncbranch.RegisterSyncRoutes(syncRouter, syncSvc, mw.Sync)
-	syncbranch.RegisterSyncArtifactRoute(syncRouter, mw.Sync, container.ServeSyncArtifact(containerArtifacts))
+	syncbranch.RegisterSyncArtifactRoute(syncRouter, mw.Sync, container.ServeSyncArtifact(containerSvc))
 
 	adminSrv := &http.Server{
 		Addr:              cfg.AdminAddr,
