@@ -2,26 +2,25 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 pub mod config;
-pub mod engine;
-pub mod meta;
 pub mod plugin;
 
 pub use config::{
-    CustomFailMode, CustomWasmConfig, DEFAULT_FUEL_LIMIT, MAX_FUEL_LIMIT, MIN_FUEL_LIMIT,
-    is_valid_sha256_hex, validate_custom_wasm_config,
-};
-pub use engine::{
-    ACTION_CONTINUE, ACTION_REJECT, ACTION_RESPOND, CTX_HEADER_LEN, CWASM_HEADER_LEN, CWASM_MAGIC,
-    ExecutionOutcome, META_SCRATCH_LEN, MIN_MUT_LOG_LEN, OP_BODY_SET, OP_HEADER_DEL, OP_HEADER_SET,
-    OP_REJECT, OP_RESPOND, OP_SET_STATUS, PHASE_POST_RESPONSE, PHASE_PRE_ROUTE, PHASE_PRE_UPSTREAM,
-    aot_engine, current_arch_tag, load_vldc_bytes, load_vldc_file, precompile_wasm_to_vldc,
-};
-pub use meta::{
-    BodyMode, HeaderMode, MAX_BODY_CLONE_BYTES, MAX_HEADER_CLONE_BYTES, MAX_WASM_BINARY_BYTES,
-    VELDA_ABI_VERSION, VELDA_META_MAGIC, VELDA_META_SECTION, ValidatedWasm, VeldaMeta,
-    embed_velda_meta_section, validate_wasm_binary,
+    CustomFailMode, CustomWasmConfig, DEFAULT_CALL_DEPTH, DEFAULT_CODE_BYTES, DEFAULT_FUEL_LIMIT,
+    DEFAULT_HEAP_BYTES, DEFAULT_LOG_BYTES, DEFAULT_RODATA_BYTES, DEFAULT_STACK_BYTES,
+    MAX_CALL_DEPTH, MAX_CODE_BYTES, MAX_FUEL_LIMIT, MAX_HEAP_BYTES, MAX_LOG_BYTES,
+    MAX_RODATA_BYTES, MAX_STACK_BYTES, MIN_CALL_DEPTH, MIN_CODE_BYTES, MIN_FUEL_LIMIT,
+    MIN_HEAP_BYTES, MIN_RODATA_BYTES, MIN_STACK_BYTES, is_valid_sha256_hex,
+    validate_custom_wasm_config,
 };
 pub use plugin::CustomWasmPlugin;
+pub use velda_container::{
+    ACTION_CONTINUE, ACTION_REJECT, ACTION_RESPOND, BodyMode, CTX_HEADER_LEN, ContainerLimits,
+    ContainerOutcome, HeaderMode, MAX_BODY_CLONE_BYTES, MAX_HEADER_CLONE_BYTES,
+    MAX_WASM_BINARY_BYTES, META_SCRATCH_LEN, MIN_MUT_LOG_LEN, OP_BODY_SET, OP_HEADER_DEL,
+    OP_HEADER_SET, OP_REJECT, OP_RESPOND, OP_SET_STATUS, PHASE_POST_RESPONSE, PHASE_PRE_ROUTE,
+    PHASE_PRE_UPSTREAM, VELDA_ABI_VERSION, VELDA_META_MAGIC, VELDA_META_SECTION, ValidatedModule,
+    VeldaMeta, decode_and_validate, embed_velda_meta_section,
+};
 
 static ARTIFACTS_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
 

@@ -19,15 +19,16 @@ pub use serverless_invoke::{
     ServerlessInvokePlugin,
 };
 pub use wasm_aot::{
-    ACTION_CONTINUE, ACTION_REJECT, ACTION_RESPOND, BodyMode, CTX_HEADER_LEN, CWASM_HEADER_LEN,
-    CWASM_MAGIC, CustomFailMode, CustomWasmConfig, CustomWasmPlugin, DEFAULT_FUEL_LIMIT,
-    ExecutionOutcome, HeaderMode, MAX_BODY_CLONE_BYTES, MAX_FUEL_LIMIT, MAX_HEADER_CLONE_BYTES,
-    MAX_WASM_BINARY_BYTES, META_SCRATCH_LEN, MIN_FUEL_LIMIT, MIN_MUT_LOG_LEN, OP_BODY_SET,
-    OP_HEADER_DEL, OP_HEADER_SET, OP_REJECT, OP_RESPOND, OP_SET_STATUS, PHASE_POST_RESPONSE,
-    PHASE_PRE_ROUTE, PHASE_PRE_UPSTREAM, VELDA_ABI_VERSION, VELDA_META_MAGIC, VELDA_META_SECTION,
-    ValidatedWasm, VeldaMeta, aot_engine, artifacts_dir, current_arch_tag,
-    embed_velda_meta_section, is_valid_sha256_hex, load_vldc_bytes, load_vldc_file,
-    precompile_wasm_to_vldc, set_artifacts_dir, validate_custom_wasm_config, validate_wasm_binary,
+    ACTION_CONTINUE, ACTION_REJECT, ACTION_RESPOND, BodyMode, CTX_HEADER_LEN, ContainerLimits,
+    ContainerOutcome, CustomFailMode, CustomWasmConfig, CustomWasmPlugin, DEFAULT_CALL_DEPTH,
+    DEFAULT_CODE_BYTES, DEFAULT_FUEL_LIMIT, DEFAULT_HEAP_BYTES, DEFAULT_LOG_BYTES,
+    DEFAULT_RODATA_BYTES, DEFAULT_STACK_BYTES, HeaderMode, MAX_BODY_CLONE_BYTES, MAX_FUEL_LIMIT,
+    MAX_HEADER_CLONE_BYTES, MAX_LOG_BYTES, MAX_WASM_BINARY_BYTES, META_SCRATCH_LEN, MIN_FUEL_LIMIT,
+    MIN_MUT_LOG_LEN, OP_BODY_SET, OP_HEADER_DEL, OP_HEADER_SET, OP_REJECT, OP_RESPOND,
+    OP_SET_STATUS, PHASE_POST_RESPONSE, PHASE_PRE_ROUTE, PHASE_PRE_UPSTREAM, VELDA_ABI_VERSION,
+    VELDA_META_MAGIC, VELDA_META_SECTION, ValidatedModule, VeldaMeta, artifacts_dir,
+    decode_and_validate, embed_velda_meta_section, is_valid_sha256_hex, set_artifacts_dir,
+    validate_custom_wasm_config,
 };
 
 #[derive(Clone)]
@@ -318,7 +319,6 @@ mod tests {
                 (import "velda" "header_set" (func $hdr_set (param i32 i32 i32 i32) (result i32)))
                 (import "velda" "header_del" (func $hdr_del (param i32 i32) (result i32)))
                 (import "velda" "param_get"  (func $param_get (param i32 i32 i32 i32) (result i32)))
-                (import "velda" "log"        (func $log (param i32 i32 i32)))
                 (memory (export "memory") {total_pages} {total_pages})
                 (func (export "velda_arena_ptr") (result i32) (i32.const 65536))
                 (func (export "velda_arena_len") (result i32) (i32.const {arena_len}))
@@ -346,11 +346,10 @@ mod tests {
             body_max_bytes: 0,
         };
         let wasm = embed_velda_meta_section(&wat::parse_str(wat_src).unwrap(), &meta).unwrap();
-        let err = validate_wasm_binary(&wasm).unwrap_err().to_string();
-        assert!(
-            err.contains("Forbidden Wasm import"),
-            "unexpected err: {err}"
-        );
+        let err = decode_and_validate(&wasm, ContainerLimits::default())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("forbidden import"), "unexpected err: {err}");
     }
 
     #[test]
@@ -387,10 +386,15 @@ mod tests {
             artifact_sha256: "a".repeat(64),
             task_weight: 0,
             run_in_background: false,
-            fuel_limit: DEFAULT_FUEL_LIMIT,
             fail_mode: CustomFailMode::FailClosed,
             params: Default::default(),
-            warm_slots_per_core: 2,
+            max_rodata_bytes: DEFAULT_RODATA_BYTES,
+            max_stack_bytes: DEFAULT_STACK_BYTES,
+            max_heap_bytes: DEFAULT_HEAP_BYTES,
+            max_log_bytes: DEFAULT_LOG_BYTES,
+            max_call_depth: DEFAULT_CALL_DEPTH,
+            max_fuel: DEFAULT_FUEL_LIMIT,
+            max_code_bytes: DEFAULT_CODE_BYTES,
         };
         let plugin = CustomWasmPlugin::from_wasm_bytes("test-wasm", cfg, &wasm).unwrap();
         plugin.prewarm_current_core().unwrap();

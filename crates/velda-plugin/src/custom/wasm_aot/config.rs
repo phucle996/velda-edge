@@ -1,22 +1,20 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use velda_container::ContainerLimits;
+pub use velda_container::{
+    ContainerFailMode as CustomFailMode, DEFAULT_CALL_DEPTH, DEFAULT_CODE_BYTES,
+    DEFAULT_FUEL_LIMIT, DEFAULT_HEAP_BYTES, DEFAULT_LOG_BYTES, DEFAULT_RODATA_BYTES,
+    DEFAULT_STACK_BYTES, MAX_CALL_DEPTH, MAX_CODE_BYTES, MAX_FUEL_LIMIT, MAX_HEAP_BYTES,
+    MAX_LOG_BYTES, MAX_RODATA_BYTES, MAX_STACK_BYTES, MIN_CALL_DEPTH, MIN_CODE_BYTES,
+    MIN_FUEL_LIMIT, MIN_HEAP_BYTES, MIN_RODATA_BYTES, MIN_STACK_BYTES,
+};
 
 use crate::error::PluginError;
 
-pub const DEFAULT_FUEL_LIMIT: u64 = 100_000;
-pub const MIN_FUEL_LIMIT: u64 = 1_000;
-pub const MAX_FUEL_LIMIT: u64 = 50_000_000;
 pub const MAX_PARAMS_COUNT: usize = 64;
 pub const MAX_PARAM_KEY_BYTES: usize = 128;
 pub const MAX_PARAM_VAL_BYTES: usize = 4096;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CustomFailMode {
-    FailClosed,
-    FailOpen,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,10 +22,30 @@ pub struct CustomWasmConfig {
     pub artifact_sha256: String,
     pub task_weight: u8,
     pub run_in_background: bool,
-    pub fuel_limit: u64,
     pub fail_mode: CustomFailMode,
     pub params: BTreeMap<String, String>,
-    pub warm_slots_per_core: u8,
+    pub max_rodata_bytes: u32,
+    pub max_stack_bytes: u32,
+    pub max_heap_bytes: u32,
+    pub max_log_bytes: u32,
+    pub max_call_depth: u16,
+    pub max_fuel: u64,
+    pub max_code_bytes: u32,
+}
+
+impl CustomWasmConfig {
+    #[inline]
+    pub const fn container_limits(&self) -> ContainerLimits {
+        ContainerLimits {
+            max_rodata_bytes: self.max_rodata_bytes,
+            max_stack_bytes: self.max_stack_bytes,
+            max_heap_bytes: self.max_heap_bytes,
+            max_log_bytes: self.max_log_bytes,
+            max_call_depth: self.max_call_depth,
+            max_fuel: self.max_fuel,
+            max_code_bytes: self.max_code_bytes,
+        }
+    }
 }
 
 pub fn is_valid_sha256_hex(s: &str) -> bool {
@@ -56,18 +74,10 @@ pub fn validate_custom_wasm_config(
             "Plugin '{plugin_id}' artifact_sha256 must be 64 lowercase hex characters"
         )));
     }
-    if cfg.fuel_limit < MIN_FUEL_LIMIT || cfg.fuel_limit > MAX_FUEL_LIMIT {
-        return Err(PluginError::Config(format!(
-            "Plugin '{plugin_id}' fuel_limit {} out of bounds ({MIN_FUEL_LIMIT}..={MAX_FUEL_LIMIT})",
-            cfg.fuel_limit
-        )));
-    }
-    if !(1..=8).contains(&cfg.warm_slots_per_core) {
-        return Err(PluginError::Config(format!(
-            "Plugin '{plugin_id}' warm_slots_per_core {} out of bounds (1..=8)",
-            cfg.warm_slots_per_core
-        )));
-    }
+    cfg.container_limits()
+        .validate()
+        .map_err(|e| PluginError::Config(format!("Plugin '{plugin_id}' {e}")))?;
+
     if cfg.params.len() > MAX_PARAMS_COUNT {
         return Err(PluginError::Config(format!(
             "Plugin '{plugin_id}' exceeds max params count ({MAX_PARAMS_COUNT})"

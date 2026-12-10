@@ -1,0 +1,195 @@
+use velda_core::memory::{
+    ArenaRegion, FLAG_LOCAL, OwnerId, PAGE_SIZE, acquire_or_dedicated, register_global_owner,
+};
+
+use crate::error::ContainerError;
+use crate::limits::{ContainerLimits, WASM_PAGE_SIZE};
+use crate::wasm::{DataSegment, GlobalDef};
+
+pub struct ContainerArena {
+    region: ArenaRegion,
+    pub module_linear_len: usize,
+    pub log_buf_off: usize,
+    pub log_buf_cap: usize,
+    pub linear_len: usize,
+    pub rodata_end: u32,
+    pub value_stack_off: usize,
+    pub value_stack_slots: usize,
+    dirty_bitmap: Box<[u64]>,
+    pub globals: Box<[u64]>,
+    initial_globals: Box<[u64]>,
+    mutable_segments: Box<[(u32, Box<[u8]>)]>,
+    pub passive_data: Box<[Option<Box<[u8]>>]>,
+    initial_passive_data: Box<[Option<Box<[u8]>>]>,
+}
+
+// SAFETY: `ContainerArena` owns its backing `ArenaRegion` uniquely.
+unsafe impl Send for ContainerArena {}
+
+impl ContainerArena {
+    pub fn new(
+        initial_pages: u32,
+        rodata_end: u32,
+        limits: &ContainerLimits,
+        globals: &[GlobalDef],
+        data_segments: &[DataSegment],
+    ) -> Result<Self, ContainerError> {
+        let module_linear_len = (initial_pages as usize)
+            .checked_mul(WASM_PAGE_SIZE)
+            .ok_or_else(|| ContainerError::Memory("linear memory byte size overflow".into()))?;
+        let log_buf_cap = limits.max_log_bytes as usize;
+        let log_buf_off = module_linear_len;
+        let linear_len = module_linear_len
+            .checked_add(log_buf_cap)
+            .ok_or_else(|| ContainerError::Memory("log buffer byte size overflow".into()))?;
+        let value_stack_slots = limits.max_value_stack_slots().max(64);
+        let value_stack_bytes = (value_stack_slots * 8).next_multiple_of(PAGE_SIZE);
+        let total_bytes = linear_len
+            .checked_add(value_stack_bytes)
+            .ok_or_else(|| ContainerError::Memory("container arena byte size overflow".into()))?;
+        let total_pages = total_bytes.div_ceil(PAGE_SIZE).max(1);
+
+        let owner: OwnerId = register_global_owner("velda_container");
+        let mut region = acquire_or_dedicated(owner, total_pages, FLAG_LOCAL);
+        region.as_mut_slice()[..total_bytes].fill(0);
+
+        let mut mutable_segments = Vec::new();
+        let mut passive_data = Vec::with_capacity(data_segments.len());
+
+        {
+            let mem = &mut region.as_mut_slice()[..module_linear_len];
+            for seg in data_segments {
+                if let Some(off) = seg.active_offset {
+                    let start = off as usize;
+                    let end = start.checked_add(seg.bytes.len()).ok_or_else(|| {
+                        ContainerError::Validation("active data segment offset overflow".into())
+                    })?;
+                    if end > module_linear_len {
+                        return Err(ContainerError::Validation(format!(
+                            "active data segment [{start}..{end}) exceeds linear memory {module_linear_len}"
+                        )));
+                    }
+                    mem[start..end].copy_from_slice(&seg.bytes);
+                    if end > rodata_end as usize {
+                        mutable_segments.push((off, seg.bytes.clone()));
+                    }
+                    passive_data.push(None);
+                } else {
+                    passive_data.push(Some(seg.bytes.clone()));
+                }
+            }
+        }
+
+        let initial_globals: Box<[u64]> = globals.iter().map(|g| g.init.to_u64()).collect();
+        let live_globals = initial_globals.clone();
+        let linear_os_pages = linear_len.div_ceil(PAGE_SIZE);
+        let bitmap_words = linear_os_pages.div_ceil(64).max(1);
+
+        Ok(Self {
+            region,
+            module_linear_len,
+            log_buf_off,
+            log_buf_cap,
+            linear_len,
+            rodata_end,
+            value_stack_off: linear_len,
+            value_stack_slots,
+            dirty_bitmap: vec![0u64; bitmap_words].into_boxed_slice(),
+            globals: live_globals,
+            initial_globals,
+            mutable_segments: mutable_segments.into_boxed_slice(),
+            initial_passive_data: passive_data.clone().into_boxed_slice(),
+            passive_data: passive_data.into_boxed_slice(),
+        })
+    }
+
+    #[inline(always)]
+    pub fn linear_mem(&self) -> &[u8] {
+        &self.region.as_slice()[..self.linear_len]
+    }
+
+    #[inline(always)]
+    pub fn linear_mem_mut(&mut self) -> &mut [u8] {
+        &mut self.region.as_mut_slice()[..self.linear_len]
+    }
+
+    #[inline(always)]
+    pub fn linear_ptr_mut(&mut self) -> *mut u8 {
+        self.region.as_mut_ptr()
+    }
+
+    #[inline(always)]
+    pub fn dirty_bitmap_mut_ptr(&mut self) -> *mut u64 {
+        self.dirty_bitmap.as_mut_ptr()
+    }
+
+    #[inline(always)]
+    pub fn value_stack_mut(&mut self) -> &mut [u64] {
+        // SAFETY: `value_stack_off` is 4096-byte aligned (multiple of 8) and spans `value_stack_slots * 8` bytes.
+        unsafe {
+            let ptr = self.region.as_mut_ptr().add(self.value_stack_off) as *mut u64;
+            std::slice::from_raw_parts_mut(ptr, self.value_stack_slots)
+        }
+    }
+
+    #[inline(always)]
+    pub fn mark_dirty_range(&mut self, addr: usize, len: usize) {
+        if len == 0 || addr >= self.linear_len {
+            return;
+        }
+        let end = addr.saturating_add(len).min(self.linear_len);
+        let first_page = addr / PAGE_SIZE;
+        let last_page = (end - 1) / PAGE_SIZE;
+        for page in first_page..=last_page {
+            self.dirty_bitmap[page >> 6] |= 1u64 << (page & 63);
+        }
+    }
+
+    #[inline]
+    pub fn dirty_page_count(&self) -> u32 {
+        self.dirty_bitmap.iter().map(|w| w.count_ones()).sum()
+    }
+
+    pub fn reset_after_trap(&mut self) {
+        self.globals.copy_from_slice(&self.initial_globals);
+        for (dst, src) in self
+            .passive_data
+            .iter_mut()
+            .zip(self.initial_passive_data.iter())
+        {
+            if dst.is_none() && src.is_some() {
+                *dst = src.clone();
+            }
+        }
+
+        let ro_end = self.rodata_end as usize;
+        let linear_len = self.linear_len;
+        let mem = &mut self.region.as_mut_slice()[..linear_len];
+        for (word_idx, word) in self.dirty_bitmap.iter_mut().enumerate() {
+            let mut bits = *word;
+            *word = 0;
+            while bits != 0 {
+                let tz = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let page = (word_idx << 6) + tz;
+                let start = (page * PAGE_SIZE).max(ro_end);
+                let end = ((page + 1) * PAGE_SIZE).min(linear_len);
+                if start < end {
+                    mem[start..end].fill(0);
+                }
+            }
+        }
+        for (off, bytes) in &self.mutable_segments {
+            let start = *off as usize;
+            let end = start + bytes.len();
+            if end <= linear_len {
+                mem[start..end].copy_from_slice(bytes);
+            }
+        }
+    }
+
+    #[inline]
+    pub fn clear_dirty_tracking(&mut self) {
+        self.dirty_bitmap.fill(0);
+    }
+}

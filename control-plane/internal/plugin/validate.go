@@ -499,7 +499,9 @@ func validatePluginConfig(kind string, cfg map[string]any) error {
 	case "custom_wasm":
 		for _, k := range []string{
 			"artifact_sha256", "task_weight", "run_in_background",
-			"fuel_limit", "fail_mode", "params", "warm_slots_per_core",
+			"fail_mode", "params",
+			"max_rodata_bytes", "max_stack_bytes", "max_heap_bytes", "max_log_bytes",
+			"max_call_depth", "max_fuel", "max_code_bytes",
 		} {
 			if _, ok := cfg[k]; !ok {
 				return errx.Validation("invalid_config", fmt.Sprintf("custom_wasm is missing required field %q", k))
@@ -516,10 +518,6 @@ func validatePluginConfig(kind string, cfg map[string]any) error {
 				return errx.Validation("invalid_config", "custom_wasm 'artifact_sha256' must be lowercase hex")
 			}
 		}
-		fl, okFL := cfg["fuel_limit"].(float64)
-		if !okFL || fl < 1000 || fl > 50000000 {
-			return errx.Validation("invalid_config", "custom_wasm fuel_limit must be between 1000 and 50000000")
-		}
 		fm, okFM := cfg["fail_mode"].(string)
 		if !okFM || (strings.ToLower(strings.TrimSpace(fm)) != "fail_closed" && strings.ToLower(strings.TrimSpace(fm)) != "fail_open") {
 			return errx.Validation("invalid_config", fmt.Sprintf("custom_wasm fail_mode must be 'fail_closed' or 'fail_open', got %q", fm))
@@ -527,9 +525,36 @@ func validatePluginConfig(kind string, cfg map[string]any) error {
 		if _, ok := cfg["params"].(map[string]any); !ok {
 			return errx.Validation("invalid_config", "custom_wasm params must be a JSON object")
 		}
-		ws, okWS := cfg["warm_slots_per_core"].(float64)
-		if !okWS || ws < 1 || ws > 8 {
-			return errx.Validation("invalid_config", "custom_wasm warm_slots_per_core must be between 1 and 8")
+		checkPageBound := func(field string, minV, maxV int64) error {
+			f, ok := cfg[field].(float64)
+			v := int64(f)
+			if !ok || float64(v) != f || v < minV || v > maxV || v%4096 != 0 {
+				return errx.Validation("invalid_config", fmt.Sprintf("custom_wasm %s must be a 4096-byte multiple between %d and %d", field, minV, maxV))
+			}
+			return nil
+		}
+		if err := checkPageBound("max_rodata_bytes", 4096, 4*1024*1024); err != nil {
+			return err
+		}
+		if err := checkPageBound("max_stack_bytes", 4096, 1024*1024); err != nil {
+			return err
+		}
+		if err := checkPageBound("max_heap_bytes", 4096, 16*1024*1024); err != nil {
+			return err
+		}
+		if err := checkPageBound("max_log_bytes", 0, 64*1024); err != nil {
+			return err
+		}
+		if err := checkPageBound("max_code_bytes", 4096, 4*1024*1024); err != nil {
+			return err
+		}
+		cd, okCD := cfg["max_call_depth"].(float64)
+		if !okCD || cd < 4 || cd > 256 {
+			return errx.Validation("invalid_config", "custom_wasm max_call_depth must be between 4 and 256")
+		}
+		mf, okMF := cfg["max_fuel"].(float64)
+		if !okMF || mf < 1000 || mf > 50000000 {
+			return errx.Validation("invalid_config", "custom_wasm max_fuel must be between 1000 and 50000000")
 		}
 	}
 	return nil

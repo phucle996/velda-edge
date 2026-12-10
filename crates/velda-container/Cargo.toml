@@ -1,22 +1,26 @@
 [package]
-name = "velda-plugin-sim"
+name = "velda-container"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+name = "velda_container"
+path = "src/lib.rs"
+
 [[bin]]
-name = "velda-plugin-sim"
+name = "velda-container"
 path = "src/main.rs"
 
 [dependencies]
 velda-core = { path = "../velda-core" }
-velda-plugin = { path = "../velda-plugin" }
+velda-observability = { path = "../velda-observability" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-sha2 = "0.11"
-zstd = "0.14"
-base64 = "0.23"
+thiserror = "2.0"
+libc = "0.2"
 http = "1.2"
 bytes = "1.10"
-wat = "1.264"
-tempfile = "3"
+base64 = "0.23"
+zstd = "0.14"
+sha2 = "0.11"

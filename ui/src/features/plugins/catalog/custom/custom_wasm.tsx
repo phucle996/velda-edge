@@ -62,6 +62,8 @@ interface SimulateResult {
   aot_compile_ms: number;
   raw_size_bytes: number;
   compressed_size_bytes: number;
+  native_code_bytes?: number;
+  backend?: string;
   stored?: boolean;
   action: string;
   response_status?: number;
@@ -76,7 +78,14 @@ interface SimulateResult {
   };
   fuel_used: number;
   fuel_limit: number;
+  host_calls?: number;
+  header_reads?: number;
+  header_writes?: number;
+  dirty_pages?: number;
   memory_bytes: number;
+  rodata_bytes?: number;
+  log_bytes?: number;
+  log_truncated?: boolean;
   trapped?: string;
   logs: string[];
   latency?: {
@@ -100,7 +109,7 @@ const TEMPLATES: Record<
 // #velda.body.clone(65536)
 
 fn handle(ctx: &mut Context) -> Action<'static> {
-    ctx.log("inspecting webdav request");
+    println!("inspecting webdav request path={}", ctx.path);
     if ctx.method == Method::PROPFIND && ctx.body.contains(b"<d:allprop/>") {
         if let Some(depth) = ctx.headers.get_str("depth") {
             if depth == "1" {
@@ -212,10 +221,24 @@ const HTTP_METHODS = [
 
 function CustomWasmForm({ config, onChange }: PluginFormProps) {
   const artifactSha = asString(config.artifact_sha256);
-  const fuelLimit = asNumber(config.fuel_limit, 100000);
+  const maxFuel = asNumber(config.max_fuel, 100000);
+  const maxRodataBytes = asNumber(config.max_rodata_bytes, 262144);
+  const maxStackBytes = asNumber(config.max_stack_bytes, 65536);
+  const maxHeapBytes = asNumber(config.max_heap_bytes, 1048576);
+  const maxLogBytes = asNumber(config.max_log_bytes, 4096);
+  const maxCallDepth = asNumber(config.max_call_depth, 64);
+  const maxCodeBytes = asNumber(config.max_code_bytes, 1048576);
   const failMode = asString(config.fail_mode, 'fail_closed');
-  const warmSlots = asNumber(config.warm_slots_per_core, 2);
   const params = asStringMap(config.params);
+  const containerLimits = {
+    max_rodata_bytes: maxRodataBytes,
+    max_stack_bytes: maxStackBytes,
+    max_heap_bytes: maxHeapBytes,
+    max_log_bytes: maxLogBytes,
+    max_call_depth: maxCallDepth,
+    max_fuel: maxFuel,
+    max_code_bytes: maxCodeBytes,
+  };
 
   const patch = (next: Partial<Record<string, unknown>>) => onChange({ ...config, ...next });
 
@@ -324,6 +347,7 @@ function CustomWasmForm({ config, onChange }: PluginFormProps) {
           language,
           source: language === 'wasm_binary' ? '' : source,
           wasm_base64: language === 'wasm_binary' ? wasmBase64 : '',
+          limits: containerLimits,
           store: true,
         },
       });
@@ -339,7 +363,7 @@ function CustomWasmForm({ config, onChange }: PluginFormProps) {
           final_headers: {},
           final_body: '',
           fuel_used: 0,
-          fuel_limit: fuelLimit,
+          fuel_limit: maxFuel,
           memory_bytes: 0,
           logs: [],
         });
@@ -370,7 +394,7 @@ function CustomWasmForm({ config, onChange }: PluginFormProps) {
           source: language === 'wasm_binary' ? '' : source,
           wasm_base64: language === 'wasm_binary' ? wasmBase64 : '',
           artifact_sha256: artifactSha,
-          fuel_limit: fuelLimit,
+          limits: containerLimits,
           fail_mode: failMode,
           params,
           phase: simPhase,
@@ -663,9 +687,10 @@ function CustomWasmForm({ config, onChange }: PluginFormProps) {
                     </div>
                   </div>
                   <div className="rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#181B1F] p-2">
-                    <div className="text-[10px] text-slate-400 uppercase">Compile / AOT / Mem</div>
+                    <div className="text-[10px] text-slate-400 uppercase">Container Engine / Mem</div>
                     <div className="mono font-semibold mt-0.5">
-                      {result.compile_ms}ms / {result.aot_compile_ms}ms / {Math.round(result.memory_bytes / 1024)} KiB
+                      {result.backend ?? 'velda-container'} · {Math.round(result.memory_bytes / 1024)} KiB
+                      {typeof result.dirty_pages === 'number' ? ` · ${result.dirty_pages}p dirty` : ''}
                     </div>
                   </div>
                 </div>
@@ -709,7 +734,9 @@ function CustomWasmForm({ config, onChange }: PluginFormProps) {
 
                 {result.logs.length > 0 && (
                   <div className="text-xs">
-                    <div className="text-[11px] font-medium text-slate-500">Plugin Logs</div>
+                    <div className="text-[11px] font-medium text-slate-500">
+                      Container Logs ({result.log_bytes ?? 0} B{result.log_truncated ? ' · truncated' : ''})
+                    </div>
                     <pre className="mt-1 rounded bg-slate-950 text-slate-200 p-2 mono text-[11px]">
                       {result.logs.join('\n')}
                     </pre>
@@ -722,16 +749,69 @@ function CustomWasmForm({ config, onChange }: PluginFormProps) {
       </SubSection>
 
       <SubSection
-        title="3. Runtime Execution Bounds & Static Params"
-        description="Changing fuel_limit, fail_mode, or params never triggers Wasm recompilation."
+        title="3. Velda Container Limits & Static Params"
+        description="Explicit per-container ArenaRegion bounds (4 KiB page multiples). Single ContainerInstance per worker thread (zero slot pool)."
       >
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <Field label="Fuel Limit (CPU Instructions)">
+          <Field label="Max RODATA (bytes, 4KiB step)">
             <NumberInput
-              value={fuelLimit}
-              onChange={(v) => patch({ fuel_limit: v ?? 100000 })}
+              value={maxRodataBytes}
+              onChange={(v) => patch({ max_rodata_bytes: v ?? 262144 })}
+              min={4096}
+              max={4194304}
+              step={4096}
+            />
+          </Field>
+          <Field label="Max Stack (bytes, 4KiB step)">
+            <NumberInput
+              value={maxStackBytes}
+              onChange={(v) => patch({ max_stack_bytes: v ?? 65536 })}
+              min={4096}
+              max={1048576}
+              step={4096}
+            />
+          </Field>
+          <Field label="Max Heap (bytes, 4KiB step)">
+            <NumberInput
+              value={maxHeapBytes}
+              onChange={(v) => patch({ max_heap_bytes: v ?? 1048576 })}
+              min={4096}
+              max={16777216}
+              step={4096}
+            />
+          </Field>
+          <Field label="Max Log Buffer (bytes, 0 = off, 4KiB step)">
+            <NumberInput
+              value={maxLogBytes}
+              onChange={(v) => patch({ max_log_bytes: v ?? 4096 })}
+              min={0}
+              max={65536}
+              step={4096}
+            />
+          </Field>
+          <Field label="Max Call Depth">
+            <NumberInput
+              value={maxCallDepth}
+              onChange={(v) => patch({ max_call_depth: v ?? 64 })}
+              min={4}
+              max={256}
+            />
+          </Field>
+          <Field label="Max Fuel (CPU Budget)">
+            <NumberInput
+              value={maxFuel}
+              onChange={(v) => patch({ max_fuel: v ?? 100000 })}
               min={1000}
               max={50000000}
+            />
+          </Field>
+          <Field label="Max Code Size (bytes, 4KiB step)">
+            <NumberInput
+              value={maxCodeBytes}
+              onChange={(v) => patch({ max_code_bytes: v ?? 1048576 })}
+              min={4096}
+              max={4194304}
+              step={4096}
             />
           </Field>
           <Field label="Trap Fail Mode">
@@ -739,14 +819,6 @@ function CustomWasmForm({ config, onChange }: PluginFormProps) {
               <option value="fail_closed">fail_closed (return 500 on trap)</option>
               <option value="fail_open">fail_open (continue on trap)</option>
             </Select>
-          </Field>
-          <Field label="Pre-warmed Slots per Core">
-            <NumberInput
-              value={warmSlots}
-              onChange={(v) => patch({ warm_slots_per_core: v ?? 2 })}
-              min={1}
-              max={8}
-            />
           </Field>
         </div>
 
@@ -765,26 +837,33 @@ function CustomWasmForm({ config, onChange }: PluginFormProps) {
 
 export const customWasmPlugin: PluginDefinition = {
   kind: 'custom_wasm',
-  name: 'Custom Wasm AOT Plugin',
+  name: 'Velda Container Plugin',
   phase: 'custom',
   category: 'Custom',
   description:
-    'In-process polyglot Wasm AOT plugin compiled to native machine code per edge core. Attachable to any traffic phase (pre_route, pre_upstream, post_response) in FIFO order.',
+    'In-process isolated Velda Container compiled locally to native machine code per edge CPU on ArenaRegion (0 WASI, 0 FD/socket). Attachable to any phase in FIFO order.',
   defaultId: 'custom-wasm-filter',
   defaultConfig: {
     artifact_sha256: '',
     task_weight: 0,
     run_in_background: false,
-    fuel_limit: 100000,
     fail_mode: 'fail_closed',
     params: {},
-    warm_slots_per_core: 2,
+    max_rodata_bytes: 262144,
+    max_stack_bytes: 65536,
+    max_heap_bytes: 1048576,
+    max_log_bytes: 4096,
+    max_call_depth: 64,
+    max_fuel: 100000,
+    max_code_bytes: 1048576,
   },
   summarize: (cfg) => {
     const sha = asString(cfg.artifact_sha256);
-    const fuel = asNumber(cfg.fuel_limit, 100000);
+    const fuel = asNumber(cfg.max_fuel, 100000);
+    const stackKb = Math.round(asNumber(cfg.max_stack_bytes, 65536) / 1024);
+    const heapKb = Math.round(asNumber(cfg.max_heap_bytes, 1048576) / 1024);
     const mode = asString(cfg.fail_mode, 'fail_closed');
-    return `${sha ? `${sha.slice(0, 10)}…` : 'no artifact'} · fuel ${fuel.toLocaleString()} · ${mode}`;
+    return `${sha ? `${sha.slice(0, 10)}…` : 'no artifact'} · ${stackKb}K/${heapKb}K · fuel ${fuel.toLocaleString()} · ${mode}`;
   },
   Form: CustomWasmForm,
 };

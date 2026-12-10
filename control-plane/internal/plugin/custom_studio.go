@@ -20,27 +20,29 @@ import (
 )
 
 type CustomStudioService struct {
-	artifacts *ArtifactRepository
-	simBin    string
+	artifacts    *ArtifactRepository
+	containerBin string
 }
 
 func NewCustomStudioService(artifacts *ArtifactRepository) *CustomStudioService {
 	return &CustomStudioService{
-		artifacts: artifacts,
-		simBin:    resolveSimBinary(),
+		artifacts:    artifacts,
+		containerBin: resolveContainerBinary(),
 	}
 }
 
-func resolveSimBinary() string {
-	if env := strings.TrimSpace(os.Getenv("VELDA_PLUGIN_SIM_BIN")); env != "" {
+func resolveContainerBinary() string {
+	if env := strings.TrimSpace(os.Getenv("VELDA_CONTAINER_BIN")); env != "" {
 		return env
 	}
 	candidates := []string{
-		"./target/release/velda-plugin-sim",
-		"../target/release/velda-plugin-sim",
-		"./target/debug/velda-plugin-sim",
-		"../target/debug/velda-plugin-sim",
-		"/usr/local/bin/velda-plugin-sim",
+		"./target/release/velda-container",
+		"../target/release/velda-container",
+		"../../../target/release/velda-container",
+		"./target/debug/velda-container",
+		"../target/debug/velda-container",
+		"../../../target/debug/velda-container",
+		"/usr/local/bin/velda-container",
 	}
 	for _, p := range candidates {
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
@@ -50,14 +52,14 @@ func resolveSimBinary() string {
 			return p
 		}
 	}
-	if p, err := exec.LookPath("velda-plugin-sim"); err == nil {
+	if p, err := exec.LookPath("velda-container"); err == nil {
 		return p
 	}
-	return "velda-plugin-sim"
+	return "velda-container"
 }
 
-func (s *CustomStudioService) runSim(ctx context.Context, subcmd string, stdinPayload []byte) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, s.simBin, subcmd)
+func (s *CustomStudioService) runContainer(ctx context.Context, subcmd string, stdinPayload []byte) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, s.containerBin, subcmd)
 	if stdinPayload != nil {
 		cmd.Stdin = bytes.NewReader(stdinPayload)
 	}
@@ -66,13 +68,13 @@ func (s *CustomStudioService) runSim(ctx context.Context, subcmd string, stdinPa
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
-			return nil, errx.Validation("sim_timeout", "custom plugin compile/simulate timed out")
+			return nil, errx.Validation("container_timeout", "velda-container validate/simulate timed out")
 		}
 		detail := strings.TrimSpace(stderr.String())
 		if detail == "" {
 			detail = err.Error()
 		}
-		return nil, errx.Internal("velda-plugin-sim execution failed: "+detail, err)
+		return nil, errx.Internal("velda-container execution failed: "+detail, err)
 	}
 	return stdout.Bytes(), nil
 }
@@ -87,39 +89,65 @@ func RegisterCustomRoutes(v1 *gin.RouterGroup, svc *CustomStudioService, mw midd
 }
 
 func (s *CustomStudioService) Toolchains(c *gin.Context) {
-	out, err := s.runSim(c.Request.Context(), "toolchains", nil)
-	if err != nil {
-		errx.Write(c, err)
-		return
-	}
-	c.Data(http.StatusOK, "application/json", out)
+	c.JSON(http.StatusOK, probeToolchains())
 }
 
 func (s *CustomStudioService) Compile(c *gin.Context) {
 	var in struct {
-		Language   string `json:"language"`
-		Source     string `json:"source"`
-		WasmBase64 string `json:"wasm_base64"`
-		Store      *bool  `json:"store"`
+		Language   string           `json:"language"`
+		Source     string           `json:"source"`
+		WasmBase64 string           `json:"wasm_base64"`
+		Limits     *ContainerLimits `json:"limits"`
+		Store      *bool            `json:"store"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		errx.Write(c, errx.Validation("invalid_json", err.Error()))
 		return
 	}
-	in.Language = strings.ToLower(strings.TrimSpace(in.Language))
-	if in.Language == "" {
+	lang := strings.ToLower(strings.TrimSpace(in.Language))
+	if lang == "" {
 		errx.Write(c, errx.Validation("missing_language", "language is required"))
 		return
 	}
+	limits := normalizeContainerLimits(in.Limits)
 
-	simIn := map[string]any{"language": in.Language}
-	if in.Language == "wasm_binary" {
-		simIn["wasm_base64"] = in.WasmBase64
+	compStart := time.Now()
+	var rawWasm []byte
+	if lang == "wasm_binary" {
+		if strings.TrimSpace(in.WasmBase64) == "" {
+			c.JSON(http.StatusOK, gin.H{"ok": false, "language": lang, "error": "missing wasm_base64 for wasm_binary mode"})
+			return
+		}
+		dec, err := base64.StdEncoding.DecodeString(strings.TrimSpace(in.WasmBase64))
+		if err != nil {
+			c.JSON(http.StatusOK, gin.H{"ok": false, "language": lang, "error": "invalid base64 wasm_binary: " + err.Error()})
+			return
+		}
+		rawWasm = dec
 	} else {
-		simIn["source"] = in.Source
+		if strings.TrimSpace(in.Source) == "" {
+			c.JSON(http.StatusOK, gin.H{"ok": false, "language": lang, "error": "missing source code"})
+			return
+		}
+		compiled, err := compileSourceToWasm(lang, in.Source, limits)
+		if err != nil {
+			c.JSON(http.StatusOK, gin.H{
+				"ok":         false,
+				"language":   lang,
+				"compile_ms": time.Since(compStart).Milliseconds(),
+				"error":      err.Error(),
+			})
+			return
+		}
+		rawWasm = compiled
 	}
-	payload, _ := json.Marshal(simIn)
-	out, err := s.runSim(c.Request.Context(), "compile", payload)
+	compileMs := time.Since(compStart).Milliseconds()
+
+	valPayload, _ := json.Marshal(map[string]any{
+		"wasm_base64": base64.StdEncoding.EncodeToString(rawWasm),
+		"limits":      limits,
+	})
+	out, err := s.runContainer(c.Request.Context(), "validate", valPayload)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -127,19 +155,20 @@ func (s *CustomStudioService) Compile(c *gin.Context) {
 
 	var parsed struct {
 		OK                  bool            `json:"ok"`
-		Language            string          `json:"language"`
+		Error               string          `json:"error"`
 		SHA256              string          `json:"sha256"`
 		Meta                json.RawMessage `json:"meta"`
+		Backend             string          `json:"backend"`
 		RawSizeBytes        int64           `json:"raw_size_bytes"`
 		CompressedSizeBytes int64           `json:"compressed_size_bytes"`
-		CWasmSizeBytes      int64           `json:"cwasm_size_bytes"`
-		CompileMs           int64           `json:"compile_ms"`
+		NativeCodeBytes     int64           `json:"native_code_bytes"`
+		RodataBytes         int64           `json:"rodata_bytes"`
+		LinearMemoryBytes   int64           `json:"linear_memory_bytes"`
 		AotCompileMs        int64           `json:"aot_compile_ms"`
 		WasmZstdBase64      string          `json:"wasm_zstd_base64"`
-		Error               string          `json:"error"`
 	}
 	if err := json.Unmarshal(out, &parsed); err != nil {
-		errx.Write(c, errx.Internal("parse simulator output", err))
+		errx.Write(c, errx.Internal("parse velda-container validate output", err))
 		return
 	}
 
@@ -152,8 +181,7 @@ func (s *CustomStudioService) Compile(c *gin.Context) {
 		}
 		var sourceZstd []byte
 		if in.Source != "" {
-			enc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedDefault))
-			if err == nil {
+			if enc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedDefault)); err == nil {
 				sourceZstd = enc.EncodeAll([]byte(in.Source), nil)
 				_ = enc.Close()
 			}
@@ -162,7 +190,7 @@ func (s *CustomStudioService) Compile(c *gin.Context) {
 		if err := s.artifacts.Put(c.Request.Context(), ArtifactRecord{
 			ArtifactMeta: ArtifactMeta{
 				SHA256:              parsed.SHA256,
-				Language:            parsed.Language,
+				Language:            lang,
 				Meta:                parsed.Meta,
 				RawSizeBytes:        parsed.RawSizeBytes,
 				CompressedSizeBytes: parsed.CompressedSizeBytes,
@@ -178,13 +206,16 @@ func (s *CustomStudioService) Compile(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{
 		"ok":                    parsed.OK,
-		"language":              parsed.Language,
+		"language":              lang,
 		"sha256":                parsed.SHA256,
 		"meta":                  parsed.Meta,
+		"backend":               parsed.Backend,
 		"raw_size_bytes":        parsed.RawSizeBytes,
 		"compressed_size_bytes": parsed.CompressedSizeBytes,
-		"cwasm_size_bytes":      parsed.CWasmSizeBytes,
-		"compile_ms":            parsed.CompileMs,
+		"native_code_bytes":     parsed.NativeCodeBytes,
+		"rodata_bytes":          parsed.RodataBytes,
+		"linear_memory_bytes":   parsed.LinearMemoryBytes,
+		"compile_ms":            compileMs,
 		"aot_compile_ms":        parsed.AotCompileMs,
 		"stored":                parsed.OK && shouldStore,
 		"error":                 parsed.Error,
@@ -197,7 +228,8 @@ func (s *CustomStudioService) Simulate(c *gin.Context) {
 		Language        string            `json:"language"`
 		Source          string            `json:"source"`
 		WasmBase64      string            `json:"wasm_base64"`
-		FuelLimit       uint64            `json:"fuel_limit"`
+		Limits          *ContainerLimits  `json:"limits"`
+		MaxFuel         uint64            `json:"max_fuel"`
 		FailMode        string            `json:"fail_mode"`
 		Params          map[string]string `json:"params"`
 		Phase           string            `json:"phase"`
@@ -210,8 +242,9 @@ func (s *CustomStudioService) Simulate(c *gin.Context) {
 		errx.Write(c, errx.Validation("invalid_json", err.Error()))
 		return
 	}
-	if in.FuelLimit == 0 {
-		in.FuelLimit = 100000
+	limits := normalizeContainerLimits(in.Limits)
+	if in.MaxFuel > 0 {
+		limits.MaxFuel = in.MaxFuel
 	}
 	if in.FailMode == "" {
 		in.FailMode = "fail_closed"
@@ -227,7 +260,7 @@ func (s *CustomStudioService) Simulate(c *gin.Context) {
 	}
 
 	simIn := map[string]any{
-		"fuel_limit":       in.FuelLimit,
+		"limits":           limits,
 		"fail_mode":        in.FailMode,
 		"params":           in.Params,
 		"phase":            in.Phase,
@@ -238,6 +271,8 @@ func (s *CustomStudioService) Simulate(c *gin.Context) {
 		simIn["response"] = in.Response
 	}
 
+	var compileMs int64
+	lang := strings.ToLower(strings.TrimSpace(in.Language))
 	if sha := strings.ToLower(strings.TrimSpace(in.ArtifactSHA256)); sha != "" && strings.TrimSpace(in.Source) == "" && strings.TrimSpace(in.WasmBase64) == "" {
 		rec, err := s.artifacts.GetBlob(c.Request.Context(), sha)
 		if err != nil {
@@ -245,20 +280,30 @@ func (s *CustomStudioService) Simulate(c *gin.Context) {
 			return
 		}
 		simIn["wasm_zstd_base64"] = base64.StdEncoding.EncodeToString(rec.WasmZstd)
-	} else if in.Language != "" {
-		simIn["language"] = strings.ToLower(strings.TrimSpace(in.Language))
-		if in.Language == "wasm_binary" {
-			simIn["wasm_base64"] = in.WasmBase64
-		} else {
-			simIn["source"] = in.Source
+	} else if lang == "wasm_binary" || (lang == "" && strings.TrimSpace(in.WasmBase64) != "") {
+		simIn["wasm_base64"] = strings.TrimSpace(in.WasmBase64)
+	} else if lang != "" {
+		t0 := time.Now()
+		rawWasm, err := compileSourceToWasm(lang, in.Source, limits)
+		compileMs = time.Since(t0).Milliseconds()
+		if err != nil {
+			c.JSON(http.StatusOK, gin.H{
+				"ok":         false,
+				"action":     "compile_error",
+				"compile_ms": compileMs,
+				"error":      err.Error(),
+				"fuel_limit": limits.MaxFuel,
+			})
+			return
 		}
+		simIn["wasm_base64"] = base64.StdEncoding.EncodeToString(rawWasm)
 	} else {
 		errx.Write(c, errx.Validation("missing_input", "provide language+source, wasm_base64, or artifact_sha256"))
 		return
 	}
 
 	payload, _ := json.Marshal(simIn)
-	out, err := s.runSim(c.Request.Context(), "simulate", payload)
+	out, err := s.runContainer(c.Request.Context(), "simulate", payload)
 	if err != nil {
 		errx.Write(c, err)
 		return
@@ -269,6 +314,7 @@ func (s *CustomStudioService) Simulate(c *gin.Context) {
 		errx.Write(c, errx.Internal("parse simulate output", err))
 		return
 	}
+	parsed["compile_ms"] = compileMs
 
 	if in.Store && parsed["ok"] == true {
 		if sha, _ := parsed["sha256"].(string); len(sha) == 64 {
@@ -288,7 +334,7 @@ func (s *CustomStudioService) Simulate(c *gin.Context) {
 					_ = s.artifacts.Put(c.Request.Context(), ArtifactRecord{
 						ArtifactMeta: ArtifactMeta{
 							SHA256:              sha,
-							Language:            strings.ToLower(strings.TrimSpace(in.Language)),
+							Language:            lang,
 							Meta:                metaBytes,
 							RawSizeBytes:        int64(rawSize),
 							CompressedSizeBytes: int64(compSize),

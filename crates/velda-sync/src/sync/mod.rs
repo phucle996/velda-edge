@@ -402,13 +402,18 @@ impl SyncComposition {
         &self,
         plugins: &[domain::plugin::PluginConfig],
     ) -> Result<(), SyncError> {
-        let mut required: Vec<String> = Vec::new();
+        let mut required: Vec<(String, velda_plugin::custom::ContainerLimits)> = Vec::new();
         for p in plugins {
-            if p.kind == "custom_wasm"
-                && let Some(sha) = p.config.get("artifact_sha256").and_then(|v| v.as_str())
-                && !required.iter().any(|s| s == sha)
-            {
-                required.push(sha.to_string());
+            if p.kind == "custom_wasm" {
+                let cfg = velda_plugin::custom::validate_custom_wasm_config(&p.id, &p.config)
+                    .map_err(|e| SyncError::Validation {
+                        domain: "plugins".into(),
+                        reason: e.to_string(),
+                    })?;
+                let limits = cfg.container_limits();
+                if !required.iter().any(|(s, _)| s == &cfg.artifact_sha256) {
+                    required.push((cfg.artifact_sha256, limits));
+                }
             }
         }
         if required.is_empty() {
@@ -417,11 +422,10 @@ impl SyncComposition {
 
         let artifacts_dir = self.storage_dir.join("artifacts");
         fs::create_dir_all(&artifacts_dir)?;
-        let arch = velda_plugin::custom::current_arch_tag();
 
-        for sha256 in required {
-            let cwasm_path = artifacts_dir.join(format!("{sha256}.{arch}.cwasm"));
-            if cwasm_path.exists() {
+        for (sha256, limits) in required {
+            let wasm_path = artifacts_dir.join(format!("{sha256}.wasm"));
+            if wasm_path.exists() {
                 continue;
             }
             let raw_wasm = self.stage.fetch_artifact_bytes(&sha256).await?;
@@ -435,14 +439,13 @@ impl SyncComposition {
                     ),
                 });
             }
-            let (_meta, vldc) =
-                velda_plugin::custom::precompile_wasm_to_vldc(&raw_wasm).map_err(|e| {
-                    SyncError::Compile {
-                        domain: "plugins".into(),
-                        reason: format!("AOT precompile failed for artifact '{sha256}': {e}"),
-                    }
-                })?;
-            post_sync::write_atomic(&cwasm_path, &vldc)?;
+            velda_plugin::custom::decode_and_validate(&raw_wasm, limits).map_err(|e| {
+                SyncError::Compile {
+                    domain: "plugins".into(),
+                    reason: format!("Container validation failed for artifact '{sha256}': {e}"),
+                }
+            })?;
+            post_sync::write_atomic(&wasm_path, &raw_wasm)?;
         }
 
         Ok(())
