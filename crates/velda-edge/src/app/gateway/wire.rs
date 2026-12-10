@@ -1,7 +1,9 @@
 use std::sync::{Arc, OnceLock};
 use tokio::sync::watch;
-use velda_core::hardware::CorePartition;
-use velda_core::worker::{WorkerId, WorkerRole, WorkerState, global_worker_registry};
+use velda_core::hardware::{CorePartition, L3LanePlan};
+use velda_core::worker::{
+    WorkerId, WorkerLaneContext, WorkerRole, WorkerState, global_worker_registry,
+};
 use velda_ingress::{IngressBinding, IngressEngine, IngressHandle, ShardContext};
 use velda_plugin::TrafficHandleSlot;
 
@@ -52,12 +54,11 @@ pub fn start_gateway(
     shared_runtime: SharedRuntime,
     worker_count: usize,
     cpu_pinning: bool,
+    partition: &CorePartition,
+    etp_lane_plan: &L3LanePlan,
     shutdown: watch::Receiver<bool>,
 ) -> Result<RunningGateway, EdgeError> {
     let worker_count = worker_count.max(1);
-    let allowed_cores = velda_core::worker::get_allowed_cores();
-
-    let partition = CorePartition::plan(&allowed_cores);
     tracing::info!(
         traffic_cores = ?partition.traffic_cores,
         total_cores = partition.traffic_cores.len(),
@@ -80,6 +81,12 @@ pub fn start_gateway(
     let (supervisor, supervisor_driver) = spawn_supervisor(shutdown.clone());
 
     let pair_count = shard_contexts.len();
+    tracing::info!(
+        l3_domains = etp_lane_plan.l3_domains,
+        etp_lanes = etp_lane_plan.total_lanes,
+        workers = pair_count,
+        "Planned L3-aligned linear ETP lanes (ceil(cores_in_l3 / 8))"
+    );
     let mut worker_threads = Vec::with_capacity(pair_count * 2);
     let mut traffic_handles = Vec::with_capacity(pair_count);
     let mut shadow = Vec::with_capacity(pair_count);
@@ -106,11 +113,17 @@ pub fn start_gateway(
             format!("velda-shadow-{worker_id}"),
         );
 
+        let lane_ctx = WorkerLaneContext {
+            core_lane: worker_id,
+            core_id,
+            l3_domain: etp_lane_plan.worker_l3_domain[worker_id],
+            l3_lane: etp_lane_plan.worker_lane[worker_id],
+            is_l3_lane_leader: etp_lane_plan.worker_is_lane_leader[worker_id],
+        };
         let (traffic_handle_tx, traffic_handle_rx) = tokio::sync::oneshot::channel();
         let traffic_slot = Arc::new(OnceLock::new());
         let (shadow_handle, shadow_join) = spawn_shadow_worker(
-            worker_id,
-            core_id,
+            lane_ctx,
             cpu_pinning,
             shared_runtime.clone(),
             shutdown.clone(),
@@ -120,8 +133,7 @@ pub fn start_gateway(
         worker_threads.push(shadow_join);
 
         let frontline_join = spawn_frontline_worker(
-            worker_id,
-            core_id,
+            lane_ctx,
             cpu_pinning,
             shard_ctx,
             initial_bindings.clone(),
@@ -159,8 +171,19 @@ mod tests {
         let (traffic_tx, traffic_rx) = tokio::sync::oneshot::channel();
         let _ = traffic_tx.send(tokio::runtime::Handle::current());
 
-        let (shadow_handle, join_handle) =
-            spawn_shadow_worker(0, 0, false, shared.clone(), shutdown_rx, traffic_rx);
+        let (shadow_handle, join_handle) = spawn_shadow_worker(
+            WorkerLaneContext {
+                core_lane: 0,
+                core_id: 0,
+                l3_domain: 0,
+                l3_lane: 0,
+                is_l3_lane_leader: true,
+            },
+            false,
+            shared.clone(),
+            shutdown_rx,
+            traffic_rx,
+        );
         assert_eq!(
             shadow_handle
                 .load

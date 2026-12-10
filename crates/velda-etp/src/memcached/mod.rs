@@ -88,8 +88,13 @@ impl MemcachedEtp {
     }
 
     #[inline]
-    pub async fn warm(&self) -> Result<(), EtpError> {
-        self.pool.warm().await
+    pub async fn warm_lane(&self, lane: usize) -> Result<(), EtpError> {
+        self.pool.warm_lane(lane).await
+    }
+
+    #[inline]
+    pub fn reclaim_lane(&self, lane: usize) -> usize {
+        self.pool.reclaim_lane(lane)
     }
 
     #[inline]

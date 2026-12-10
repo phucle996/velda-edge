@@ -1,5 +1,5 @@
 use ring::hmac;
-use velda_etp::FaasEtpConfig;
+use velda_etp::aws_lambda::AwsLambdaEtpConfig;
 
 use crate::custom::serverless_invoke::config::{
     InvocationMode, PayloadFormat, ServerlessInvokeConfig,
@@ -33,8 +33,8 @@ pub struct AwsLambdaProvider {
 }
 
 impl AwsLambdaProvider {
-    pub fn bake(plugin_cfg: &ServerlessInvokeConfig, etp_cfg: &FaasEtpConfig) -> Self {
-        let fn_name = resolve_function_name(plugin_cfg, etp_cfg);
+    pub fn bake(plugin_cfg: &ServerlessInvokeConfig, etp_cfg: &AwsLambdaEtpConfig) -> Self {
+        let fn_name = resolve_function_name(plugin_cfg, etp_cfg.default_function.as_deref());
         let force_post_json = fn_name.is_some();
 
         let (path, fixed_query) = if let Some(ov) = resolve_path_override(plugin_cfg) {
@@ -93,14 +93,14 @@ impl AwsLambdaProvider {
         let static_headers = bake_static_headers_wire(
             &etp_cfg.host_header,
             forced_ct,
-            etp_cfg,
+            &etp_cfg.custom_headers,
             plugin_cfg,
             &extra_static,
-            false,
+            None,
         );
 
         let sigv4 = if has_sigv4 {
-            let region = etp_cfg.region.as_deref().unwrap_or("us-east-1");
+            let region = etp_cfg.region.as_str();
             let access_key = etp_cfg.access_key_id.as_deref().unwrap_or("");
             let secret_key = etp_cfg.secret_access_key.as_deref().unwrap_or("");
             let mut prefixed = Vec::with_capacity(4 + secret_key.len());

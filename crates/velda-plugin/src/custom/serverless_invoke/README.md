@@ -5,7 +5,7 @@ Single multi-phase **Serverless / FaaS Invocation** plugin connecting Velda Edge
 ```text
   Cold Attach (attach_etp)
   ─────────────────────────────────────────────────────────────────────────────
-  EtpInstance (FaasEtpConfig + StreamPool) ──► BakedProvider::bake(...)
+  EtpInstance (Typed <Provider>EtpConfig + StreamPool) ──► BakedProvider::bake_from_backend(...)
         ├── Pre-bakes Host, Connection, Content-Type, Auth (Bearer / Basic Base64 /
         │   X-Api-Key / CF-Access-* / X-Amz-* / X-TC-*), custom & extra headers
         │   into ONE contiguous Box<[u8]> wire slab

@@ -178,7 +178,7 @@ Rules:
 
 	"domain:etp": `### Spec & Examples: domain:etp
 Rules:
-- Shape: { "id": "redis-main", "kind": "<kind>", "security": "plain"|"tls"|"mtls"|"start_tls", "pool": { "pool_size": 16, "connect_timeout_ms": 2000, "idle_timeout_ms": 60000 }, "tls": null, "settings": { ... }, "enabled": true }.
+- Shape: { "id": "redis-main", "kind": "<kind>", "security": "plain"|"tls"|"mtls"|"start_tls", "pool": { "prewarm": 0, "connect_timeout_ms": 2000, "idle_timeout_ms": 60000 }, "tls": null, "settings": { ... }, "enabled": true }.
 - NEVER put raw URLs (url/uri/dsn/endpoint) inside settings; always use structured host + port.
 - When security is tls/mtls/start_tls, tls.tls_version must be "auto", "1.2", or "1.3".
 - statsd uses settings.flavor: "standard" | "dogstatsd" (NOT dialect); clickhouse uses username + password; upstash uses token.
@@ -189,7 +189,7 @@ Example (Redis ETP with TLS):
   "id": "redis-state",
   "kind": "redis",
   "security": "tls",
-  "pool": { "pool_size": 16, "connect_timeout_ms": 2000, "idle_timeout_ms": 60000 },
+  "pool": { "prewarm": 0, "connect_timeout_ms": 2000, "idle_timeout_ms": 60000 },
   "tls": { "tls_version": "1.3", "sni": "redis.internal" },
   "settings": { "host": "redis.internal", "port": 6379, "db": 0 },
   "enabled": true
@@ -408,7 +408,7 @@ func lookupETPDoc(kind string) (string, bool) {
 			"kind":     e.Kind,
 			"security": "plain",
 			"pool": map[string]any{
-				"pool_size":          16,
+				"prewarm":            0,
 				"connect_timeout_ms": 2000,
 				"idle_timeout_ms":    60000,
 			},

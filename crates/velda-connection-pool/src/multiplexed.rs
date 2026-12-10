@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::Duration;
 
 use velda_core::clock::coarse_millis;
+use velda_core::hardware::{prefetch_l1_line, prefetch_l2_range, prefetch_l3_range};
 use velda_core::memory::{
     ArenaRegion, FLAG_LOCAL, OwnerId, PAGE_SIZE, acquire_or_dedicated, register_global_owner,
 };
@@ -161,6 +162,10 @@ impl<R: PoolableResource> MuxGroup<R> {
             data.slots[conn_idx]
                 .last_activity_ms
                 .store(coarse_millis(), Ordering::Release);
+            prefetch_l3_range(
+                &data.slots[conn_idx] as *const MuxConnSlot<R> as *const u8,
+                size_of::<MuxConnSlot<R>>(),
+            );
         }
         if prev == 0 {
             let conn_bit = 1u64 << conn_idx;
@@ -203,6 +208,7 @@ impl<R: PoolableResource> MuxGroup<R> {
     ) -> Option<StreamLease<R>> {
         let data = self.data();
         let bm = &data.bitmap;
+        prefetch_l1_line(bm as *const MuxBitmap as *const u8);
         let mut avail = bm.conn_avail_mask.load(Ordering::Acquire);
 
         while avail != 0 {
@@ -215,6 +221,11 @@ impl<R: PoolableResource> MuxGroup<R> {
                 continue;
             }
 
+            prefetch_l1_line(&bm.stream_free_masks[c] as *const AtomicU64 as *const u8);
+            prefetch_l2_range(
+                &data.slots[c] as *const MuxConnSlot<R> as *const u8,
+                size_of::<MuxConnSlot<R>>(),
+            );
             let init = data.slots[c].initial_stream_mask.load(Ordering::Acquire);
             let mut free = bm.stream_free_masks[c].load(Ordering::Acquire);
             loop {
@@ -295,6 +306,17 @@ impl<R: PoolableResource> MuxGroup<R> {
         data.slots[c]
             .initial_stream_mask
             .store(init_mask, Ordering::Release);
+        if take_lease {
+            prefetch_l2_range(
+                &data.slots[c] as *const MuxConnSlot<R> as *const u8,
+                size_of::<MuxConnSlot<R>>(),
+            );
+        } else {
+            prefetch_l3_range(
+                &data.slots[c] as *const MuxConnSlot<R> as *const u8,
+                size_of::<MuxConnSlot<R>>(),
+            );
+        }
         bm.conn_goaway_mask.fetch_and(!c_bit, Ordering::Release);
         bm.stream_free_masks[c].store(initial_free, Ordering::Release);
         bm.conn_present_mask.fetch_or(c_bit, Ordering::Release);

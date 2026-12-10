@@ -8,7 +8,11 @@ pub mod rdma;
 use std::sync::OnceLock;
 
 pub use crate::worker::CorePartition;
-pub use cpu::{CpuProfile, copy_bulk_payload, probe_cpu};
+pub use cpu::{
+    CpuProfile, ETP_CORES_PER_LANE, L3LanePlan, copy_bulk_payload, plan_etp_l3_lanes,
+    plan_l3_lanes_with_domains, prefetch_l1_line, prefetch_l2_range, prefetch_l3_range, probe_cpu,
+    probe_cpu_l3_domain,
+};
 pub use kernel::{KernelProfile, KernelVersion, probe_kernel};
 pub use memory::{MemoryProfile, probe_memory};
 pub use nic::{IngressHashAuthority, NicProfile, ingress_steering_cpu, probe_nic};

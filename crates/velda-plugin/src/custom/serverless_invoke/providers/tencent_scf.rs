@@ -1,13 +1,13 @@
 use ring::hmac;
-use velda_etp::FaasEtpConfig;
+use velda_etp::tencent_scf::TencentScfEtpConfig;
 
 use crate::custom::serverless_invoke::config::{
     InvocationMode, PayloadFormat, ServerlessInvokeConfig,
 };
 use crate::custom::serverless_invoke::providers::{
-    FaasInvocationInput, StandardHttpBaked, append_content_length, bake_static_headers_wire,
-    encode_api_gateway_v2_event, encode_json_envelope, hmac_sha256_raw, hmac_sha256_with_key,
-    resolve_function_name, sha256_hex_buf, write_hex32,
+    FaasInvocationInput, HttpTargetSpec, StandardHttpBaked, append_content_length,
+    bake_static_headers_wire, encode_api_gateway_v2_event, encode_json_envelope, hmac_sha256_raw,
+    hmac_sha256_with_key, resolve_function_name, sha256_hex_buf, write_hex32,
 };
 use crate::wire_baked::format_amz_timestamps_bytes;
 
@@ -32,23 +32,32 @@ pub struct TencentScfProvider {
 }
 
 impl TencentScfProvider {
-    pub fn bake(plugin_cfg: &ServerlessInvokeConfig, etp_cfg: &FaasEtpConfig) -> Self {
+    pub fn bake(plugin_cfg: &ServerlessInvokeConfig, etp_cfg: &TencentScfEtpConfig) -> Self {
         let use_rpc = etp_cfg.access_key_id.is_some() && etp_cfg.secret_access_key.is_some();
         if !use_rpc {
+            let target = HttpTargetSpec {
+                host_header: &etp_cfg.host_header,
+                base_path: &etp_cfg.base_path,
+                default_function: etp_cfg.default_function.as_deref(),
+                custom_headers: &etp_cfg.custom_headers,
+                bearer_token: etp_cfg.bearer_token.as_deref(),
+                username: None,
+                password: None,
+                api_key: etp_cfg.api_key.as_deref(),
+                api_key_header: "X-Api-Key",
+                hmac_secret: None,
+                hmac_header: "",
+            };
             return Self {
-                mode: TencentScfMode::Http(StandardHttpBaked::bake(
-                    plugin_cfg,
-                    etp_cfg,
-                    &etp_cfg.host_header,
-                    &[],
-                )),
+                mode: TencentScfMode::Http(StandardHttpBaked::bake(plugin_cfg, &target, &[])),
             };
         }
-        let region = etp_cfg.region.as_deref().unwrap_or("ap-guangzhou");
+        let region = etp_cfg.region.as_str();
         let secret_id = etp_cfg.access_key_id.as_deref().unwrap_or("");
         let secret_key = etp_cfg.secret_access_key.as_deref().unwrap_or("");
-        let fn_name = resolve_function_name(plugin_cfg, etp_cfg).unwrap_or("default");
-        let namespace = etp_cfg.namespace.as_deref().unwrap_or("default");
+        let fn_name = resolve_function_name(plugin_cfg, etp_cfg.default_function.as_deref())
+            .unwrap_or("default");
+        let namespace = etp_cfg.namespace.as_str();
         let invocation_type = match plugin_cfg.invocation_mode {
             InvocationMode::Sync => "RequestResponse",
             InvocationMode::Async => "Event",
@@ -57,14 +66,14 @@ impl TencentScfProvider {
         let headers_wire = bake_static_headers_wire(
             &etp_cfg.host_header,
             Some("application/json"),
-            etp_cfg,
+            &etp_cfg.custom_headers,
             plugin_cfg,
             &[
                 ("X-TC-Action", "Invoke"),
                 ("X-TC-Version", "2018-04-16"),
                 ("X-TC-Region", region),
             ],
-            false,
+            None,
         );
         let mut static_prefix = Vec::with_capacity(20 + headers_wire.len());
         static_prefix.extend_from_slice(b"POST / HTTP/1.1\r\n");

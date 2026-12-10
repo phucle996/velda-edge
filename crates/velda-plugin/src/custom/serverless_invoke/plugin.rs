@@ -7,7 +7,7 @@ use http::StatusCode;
 use http::header::HeaderValue;
 use tokio::sync::{mpsc, watch};
 use velda_core::{Action, L7Request, L7Response};
-use velda_etp::{EtpBackend, EtpInstance, StreamPool};
+use velda_etp::{EtpInstance, StreamPool};
 
 use crate::capability::{AccessLevel, PluginCapability, SupportedProtocols};
 use crate::config::PluginConfig;
@@ -458,7 +458,9 @@ impl PreUpstreamPlugin for ServerlessInvokePlugin {
     }
 
     fn attach_etp(&self, instance: &EtpInstance) -> Result<(), PluginError> {
-        let Some((cfg, pool)) = instance.backend.as_faas() else {
+        let Some((provider, pool)) =
+            BakedProvider::bake_from_backend(&self.config, &instance.backend)
+        else {
             return Err(PluginError::Config(format!(
                 "serverless_invoke plugin '{}' cannot attach non-serverless ETP '{}' (kind '{}')",
                 self.id,
@@ -466,11 +468,7 @@ impl PreUpstreamPlugin for ServerlessInvokePlugin {
                 instance.kind.as_str()
             )));
         };
-        let provider = BakedProvider::bake(&self.config, cfg)?;
-        let _ = self.attached.set(AttachedFaas {
-            provider,
-            pool: Arc::clone(pool),
-        });
+        let _ = self.attached.set(AttachedFaas { provider, pool });
         Ok(())
     }
 
@@ -482,11 +480,6 @@ impl PreUpstreamPlugin for ServerlessInvokePlugin {
         let w = self.code_task_weight();
         self.spawn_task_with_weight(handle, shutdown, w)
     }
-}
-
-#[allow(dead_code)]
-fn _assert_backend_exhaustiveness(b: &EtpBackend) -> bool {
-    b.as_faas().is_some()
 }
 
 #[cfg(test)]

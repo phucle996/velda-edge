@@ -7,7 +7,7 @@
       "kind": "clickhouse",
       "security": "plain",
       "pool": {
-        "pool_size": 2,
+        "prewarm": 0,
         "connect_timeout_ms": 2000,
         "idle_timeout_ms": 60000
       },
@@ -24,7 +24,7 @@
       "kind": "loki",
       "security": "plain",
       "pool": {
-        "pool_size": 2,
+        "prewarm": 0,
         "connect_timeout_ms": 2000,
         "idle_timeout_ms": 60000
       },
@@ -40,7 +40,7 @@
       "kind": "statsd",
       "security": "plain",
       "pool": {
-        "pool_size": 2,
+        "prewarm": 0,
         "connect_timeout_ms": 2000,
         "idle_timeout_ms": 60000
       },
@@ -56,7 +56,7 @@
       "kind": "kafka",
       "security": "plain",
       "pool": {
-        "pool_size": 2,
+        "prewarm": 0,
         "connect_timeout_ms": 2000,
         "idle_timeout_ms": 60000
       },
@@ -71,7 +71,7 @@
       "kind": "otlp",
       "security": "plain",
       "pool": {
-        "pool_size": 2,
+        "prewarm": 0,
         "connect_timeout_ms": 2000,
         "idle_timeout_ms": 60000
       },
@@ -87,7 +87,7 @@
       "kind": "keycloak",
       "security": "plain",
       "pool": {
-        "pool_size": 2,
+        "prewarm": 0,
         "connect_timeout_ms": 2000,
         "idle_timeout_ms": 60000
       },

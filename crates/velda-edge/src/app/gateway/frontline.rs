@@ -1,6 +1,7 @@
 use tokio::sync::watch;
 use velda_core::worker::{
-    WorkerId, WorkerRole, WorkerState, global_worker_registry, pin_current_thread_to_core,
+    WorkerId, WorkerLaneContext, WorkerRole, WorkerState, global_worker_registry,
+    pin_current_thread_to_core, set_worker_lane_context,
 };
 use velda_ingress::{IngressBinding, ShardContext, run_ingress_shard};
 use velda_plugin::{TaskHandle, TrafficHandleSlot};
@@ -11,8 +12,7 @@ use crate::runtime::SharedRuntime;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_frontline_worker(
-    worker_id: usize,
-    core_id: usize,
+    lane_ctx: WorkerLaneContext,
     cpu_pinning: bool,
     shard_ctx: ShardContext,
     initial_bindings: Vec<IngressBinding>,
@@ -22,16 +22,16 @@ pub(super) fn spawn_frontline_worker(
     traffic_slot: TrafficHandleSlot,
     shutdown: watch::Receiver<bool>,
 ) -> Result<std::thread::JoinHandle<()>, EdgeError> {
+    let worker_id = lane_ctx.core_lane;
+    let core_id = lane_ctx.core_id;
     let w_id = WorkerId(worker_id as u32);
     let thread_name = format!("velda-worker-{worker_id}");
 
     std::thread::Builder::new()
         .name(thread_name)
         .spawn(move || {
+            set_worker_lane_context(lane_ctx);
             velda_plugin::set_core_shadow_handle(shadow_handle);
-            velda_plugin::set_current_worker_lane(worker_id);
-            velda_connection_pool::set_current_thread_lane(worker_id);
-            velda_observability::set_current_worker_lane(worker_id);
             velda_observability::sampling::state::seed_worker(worker_id);
             let reg = global_worker_registry();
 

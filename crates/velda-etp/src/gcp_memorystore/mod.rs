@@ -74,10 +74,18 @@ impl GcpMemorystoreEtp {
         }
     }
 
-    pub async fn warm(&self) -> Result<(), EtpError> {
+    pub async fn warm_lane(&self, lane_idx: usize) -> Result<(), EtpError> {
         match &self.branch {
-            GcpMemorystoreBranch::Standalone(p) => p.warm().await,
-            GcpMemorystoreBranch::Cluster(p) => p.warm().await,
+            GcpMemorystoreBranch::Standalone(p) => p.warm_lane(lane_idx).await,
+            GcpMemorystoreBranch::Cluster(p) => p.warm_lane(lane_idx).await,
+        }
+    }
+
+    #[inline]
+    pub fn reclaim_lane(&self, lane_idx: usize) -> usize {
+        match &self.branch {
+            GcpMemorystoreBranch::Standalone(p) => p.reclaim_lane(lane_idx),
+            GcpMemorystoreBranch::Cluster(p) => p.reclaim_lane(lane_idx),
         }
     }
 

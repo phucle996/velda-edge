@@ -267,7 +267,7 @@ export function ETPsPage() {
             >
               {filteredConfigured.map((item) => {
                 const spec = findEtpProvider(item.kind);
-                const poolSize = item.pool?.pool_size ?? DEFAULT_ETP_POOL.pool_size;
+                const prewarm = item.pool?.prewarm ?? DEFAULT_ETP_POOL.prewarm;
                 return (
                   <tr
                     key={item.id}
@@ -317,8 +317,11 @@ export function ETPsPage() {
                         {item.security}
                       </Badge>
                     </td>
-                    <td className="py-2.5 px-2.5 align-middle mono text-[12px] text-slate-500 dark:text-[#8E95A5] whitespace-nowrap">
-                      {String(poolSize)} slots
+                    <td
+                      className="py-2.5 px-2.5 align-middle mono text-[12px] text-slate-500 dark:text-[#8E95A5] whitespace-nowrap"
+                      title={`64 keep-alive slots per L3 lane (⌈cores/8⌉/L3) · ${prewarm} prewarmed/lane`}
+                    >
+                      64/L · w{String(prewarm)}
                     </td>
                     <td className="py-2.5 px-2.5 align-middle whitespace-nowrap">
                       <Badge tone={item.enabled ? 'green' : 'red'}>

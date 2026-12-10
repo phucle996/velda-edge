@@ -511,7 +511,7 @@ mod tests {
                     "kind": "redis",
                     "security": "plain",
                     "pool": {
-                        "pool_size": 8,
+                        "prewarm": 2,
                         "connect_timeout_ms": 2000,
                         "idle_timeout_ms": 30000
                     },

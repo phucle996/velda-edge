@@ -301,10 +301,6 @@ impl std::str::FromStr for EtpKind {
     }
 }
 
-const fn default_pool_size() -> usize {
-    4
-}
-
 const fn default_connect_timeout_ms() -> u64 {
     3000
 }
@@ -319,8 +315,8 @@ fn default_settings() -> serde_json::Value {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EtpPoolSettings {
-    #[serde(default = "default_pool_size")]
-    pub pool_size: usize,
+    #[serde(default)]
+    pub prewarm: usize,
     #[serde(default = "default_connect_timeout_ms")]
     pub connect_timeout_ms: u64,
     #[serde(default = "default_idle_timeout_ms")]
@@ -330,7 +326,7 @@ pub struct EtpPoolSettings {
 impl Default for EtpPoolSettings {
     fn default() -> Self {
         Self {
-            pool_size: default_pool_size(),
+            prewarm: 0,
             connect_timeout_ms: default_connect_timeout_ms(),
             idle_timeout_ms: default_idle_timeout_ms(),
         }
@@ -470,12 +466,12 @@ impl EtpEntryConfig {
         if self.id.trim().is_empty() {
             return Err(EtpError::Config("ETP entry 'id' cannot be empty".into()));
         }
-        if self.pool.pool_size == 0 || self.pool.pool_size > crate::arena::MAX_BASELINE_SLOTS {
+        if self.pool.prewarm > crate::arena::SLOTS_PER_CORE {
             return Err(EtpError::Config(format!(
-                "ETP '{}' pool_size ({}) must be in 1..={}",
+                "ETP '{}' prewarm ({}) must be in 0..={}",
                 self.id,
-                self.pool.pool_size,
-                crate::arena::MAX_BASELINE_SLOTS
+                self.pool.prewarm,
+                crate::arena::SLOTS_PER_CORE
             )));
         }
         if self.pool.connect_timeout_ms == 0 {
@@ -746,7 +742,7 @@ impl EtpEntryConfig {
             EtpTransportSecurity::StartTls => 3u8,
         };
         fnv1a_write_u8(&mut hash, sec_byte);
-        fnv1a_write_u64(&mut hash, self.pool.pool_size as u64);
+        fnv1a_write_u64(&mut hash, self.pool.prewarm as u64);
         fnv1a_write_u64(&mut hash, self.pool.connect_timeout_ms);
         fnv1a_write_u64(&mut hash, self.pool.idle_timeout_ms);
 

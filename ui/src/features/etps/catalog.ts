@@ -102,7 +102,7 @@ export const ETP_CATEGORIES: EtpCategory[] = [
 ];
 
 export const DEFAULT_ETP_POOL = {
-  pool_size: 8,
+  prewarm: 0,
   connect_timeout_ms: 3000,
   idle_timeout_ms: 60000,
 };

@@ -1,5 +1,71 @@
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{OnceLock, RwLock};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkerLaneContext {
+    pub core_lane: usize,
+    pub core_id: usize,
+    pub l3_domain: usize,
+    pub l3_lane: usize,
+    pub is_l3_lane_leader: bool,
+}
+
+static NEXT_AUTO_CORE_LANE: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    static WORKER_LANE_CTX: Cell<Option<WorkerLaneContext>> = const { Cell::new(None) };
+}
+
+#[cold]
+#[inline(never)]
+fn init_auto_lane_context() -> WorkerLaneContext {
+    let core_lane = NEXT_AUTO_CORE_LANE.fetch_add(1, Ordering::Relaxed);
+    let ctx = WorkerLaneContext {
+        core_lane,
+        core_id: core_lane,
+        l3_domain: 0,
+        l3_lane: 0,
+        is_l3_lane_leader: true,
+    };
+    WORKER_LANE_CTX.with(|cell| cell.set(Some(ctx)));
+    ctx
+}
+
+#[inline]
+pub fn set_worker_lane_context(ctx: WorkerLaneContext) {
+    WORKER_LANE_CTX.with(|cell| cell.set(Some(ctx)));
+}
+
+#[inline]
+pub fn set_current_core_lane(core_lane: usize) {
+    WORKER_LANE_CTX.with(|cell| {
+        let mut ctx = cell.get().unwrap_or(WorkerLaneContext {
+            core_lane,
+            core_id: core_lane,
+            l3_domain: 0,
+            l3_lane: 0,
+            is_l3_lane_leader: true,
+        });
+        ctx.core_lane = core_lane;
+        cell.set(Some(ctx));
+    });
+}
+
+#[inline(always)]
+pub fn current_lane_context() -> WorkerLaneContext {
+    WORKER_LANE_CTX.with(|cell| cell.get().unwrap_or_else(init_auto_lane_context))
+}
+
+#[inline(always)]
+pub fn current_core_lane() -> usize {
+    current_lane_context().core_lane
+}
+
+#[inline(always)]
+pub fn current_l3_lane() -> usize {
+    current_lane_context().l3_lane
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WorkerId(pub u32);
@@ -387,5 +453,24 @@ mod tests {
 
         hb.touch(2, 1_900_000);
         assert!(hb.all_alive(2_000_000, 500_000));
+    }
+
+    #[test]
+    fn worker_lane_context() {
+        let ctx = WorkerLaneContext {
+            core_lane: 9,
+            core_id: 17,
+            l3_domain: 2,
+            l3_lane: 3,
+            is_l3_lane_leader: false,
+        };
+        set_worker_lane_context(ctx);
+        assert_eq!(current_lane_context(), ctx);
+        assert_eq!(current_core_lane(), 9);
+        assert_eq!(current_l3_lane(), 3);
+
+        set_current_core_lane(11);
+        assert_eq!(current_core_lane(), 11);
+        assert_eq!(current_l3_lane(), 3);
     }
 }

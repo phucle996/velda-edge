@@ -17,7 +17,7 @@ impl fmt::Debug for AwsSecretsManagerEtp {
             .field("id", &self.config.id)
             .field("endpoint", &self.config.endpoint)
             .field("region", &self.config.region)
-            .field("baseline_slots", &self.pool.arena.baseline_slots)
+            .field("prewarm_slots", &self.pool.arena.prewarm_slots)
             .finish()
     }
 }
@@ -35,8 +35,13 @@ impl AwsSecretsManagerEtp {
         Ok(Self { config: cfg, pool })
     }
 
-    pub async fn warm(&self) -> Result<(), EtpError> {
-        self.pool.warm().await
+    pub async fn warm_lane(&self, lane: usize) -> Result<(), EtpError> {
+        self.pool.warm_lane(lane).await
+    }
+
+    #[inline]
+    pub fn reclaim_lane(&self, lane: usize) -> usize {
+        self.pool.reclaim_lane(lane)
     }
 
     #[inline]

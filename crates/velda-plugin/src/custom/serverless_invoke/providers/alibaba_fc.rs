@@ -1,9 +1,9 @@
 use ring::hmac;
-use velda_etp::FaasEtpConfig;
+use velda_etp::alibaba_fc::AlibabaFcEtpConfig;
 
 use crate::custom::serverless_invoke::config::{PayloadFormat, ServerlessInvokeConfig};
 use crate::custom::serverless_invoke::providers::{
-    BakedHmac, BakedPath, FaasInvocationInput, append_content_length,
+    BakedHmac, BakedPath, FaasInvocationInput, HttpTargetSpec, append_content_length,
     append_forwarded_request_headers, append_hmac_header, bake_generic_hmac,
     bake_static_headers_wire, encode_api_gateway_v2_event, encode_json_envelope,
     hmac_sha256_with_key, join_base_and_suffix, resolve_standard_baked_path, sha256_hex_buf,
@@ -26,20 +26,33 @@ pub struct AlibabaFcProvider {
 }
 
 impl AlibabaFcProvider {
-    pub fn bake(plugin_cfg: &ServerlessInvokeConfig, etp_cfg: &FaasEtpConfig) -> Self {
+    pub fn bake(plugin_cfg: &ServerlessInvokeConfig, etp_cfg: &AlibabaFcEtpConfig) -> Self {
         let has_acs3 = etp_cfg.access_key_id.is_some() && etp_cfg.secret_access_key.is_some();
         let forced_ct = if plugin_cfg.payload_format != PayloadFormat::RawHttp {
             Some("application/json")
         } else {
             None
         };
+        let target = HttpTargetSpec {
+            host_header: &etp_cfg.host_header,
+            base_path: &etp_cfg.base_path,
+            default_function: etp_cfg.default_function.as_deref(),
+            custom_headers: &etp_cfg.custom_headers,
+            bearer_token: etp_cfg.bearer_token.as_deref(),
+            username: None,
+            password: None,
+            api_key: etp_cfg.api_key.as_deref(),
+            api_key_header: "X-Api-Key",
+            hmac_secret: etp_cfg.hmac_secret.as_deref(),
+            hmac_header: etp_cfg.hmac_header.as_deref().unwrap_or("X-Signature-256"),
+        };
         let static_headers = bake_static_headers_wire(
             &etp_cfg.host_header,
             forced_ct,
-            etp_cfg,
+            &etp_cfg.custom_headers,
             plugin_cfg,
             &[],
-            !has_acs3,
+            if has_acs3 { None } else { Some(&target) },
         );
         let acs3 = if has_acs3 {
             let ak = etp_cfg.access_key_id.as_deref().unwrap_or("");
@@ -55,11 +68,15 @@ impl AlibabaFcProvider {
         let generic_hmac = if has_acs3 {
             None
         } else {
-            bake_generic_hmac(etp_cfg)
+            bake_generic_hmac(target.hmac_secret, target.hmac_header)
         };
         Self {
             payload_format: plugin_cfg.payload_format,
-            path: resolve_standard_baked_path(plugin_cfg, etp_cfg),
+            path: resolve_standard_baked_path(
+                plugin_cfg,
+                &etp_cfg.base_path,
+                etp_cfg.default_function.as_deref(),
+            ),
             static_headers,
             acs3,
             generic_hmac,

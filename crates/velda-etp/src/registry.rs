@@ -18,7 +18,6 @@ use crate::dynamodb::DynamoDbEtp;
 use crate::elasticsearch::ElasticsearchEtp;
 use crate::entra_id::EntraIdEtp;
 use crate::error::EtpError;
-use crate::faas::FaasEtpConfig;
 use crate::fastly_compute::FastlyComputeEtp;
 use crate::gcp_cloud_functions::GcpCloudFunctionsEtp;
 use crate::gcp_cloud_run::GcpCloudRunEtp;
@@ -42,7 +41,6 @@ use crate::postgres::PostgresEtp;
 use crate::redis::RedisEtp;
 use crate::s3::S3Etp;
 use crate::statsd::StatsdEtp;
-use crate::stream_pool::StreamPool;
 use crate::supabase_edge::SupabaseEdgeEtp;
 use crate::tencent_scf::TencentScfEtp;
 use crate::upstash::UpstashEtp;
@@ -96,30 +94,6 @@ pub enum EtpBackend {
     AlibabaFc(Arc<AlibabaFcEtp>),
     TencentScf(Arc<TencentScfEtp>),
     HttpFaas(Arc<HttpFaasEtp>),
-}
-
-impl EtpBackend {
-    pub fn as_faas(&self) -> Option<(&FaasEtpConfig, &Arc<StreamPool>)> {
-        match self {
-            Self::AwsLambda(e) => Some((&e.config, &e.pool)),
-            Self::GcpCloudFunctions(e) => Some((&e.config, &e.pool)),
-            Self::GcpCloudRun(e) => Some((&e.config, &e.pool)),
-            Self::AzureFunctions(e) => Some((&e.config, &e.pool)),
-            Self::CloudflareWorkers(e) => Some((&e.config, &e.pool)),
-            Self::VercelFunctions(e) => Some((&e.config, &e.pool)),
-            Self::SupabaseEdge(e) => Some((&e.config, &e.pool)),
-            Self::DenoDeploy(e) => Some((&e.config, &e.pool)),
-            Self::FastlyCompute(e) => Some((&e.config, &e.pool)),
-            Self::NetlifyFunctions(e) => Some((&e.config, &e.pool)),
-            Self::OpenWhisk(e) => Some((&e.config, &e.pool)),
-            Self::OpenFaaS(e) => Some((&e.config, &e.pool)),
-            Self::Knative(e) => Some((&e.config, &e.pool)),
-            Self::AlibabaFc(e) => Some((&e.config, &e.pool)),
-            Self::TencentScf(e) => Some((&e.config, &e.pool)),
-            Self::HttpFaas(e) => Some((&e.config, &e.pool)),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -235,68 +209,132 @@ pub fn build_registry(configs: &[EtpEntryConfig]) -> Result<EtpRegistry, EtpErro
     Ok(EtpRegistry { entries })
 }
 
-pub async fn warm_instance(inst: &EtpInstance) -> Result<(), EtpError> {
+pub async fn warm_instance_lane(inst: &EtpInstance, lane: usize) -> Result<(), EtpError> {
     match &inst.backend {
-        EtpBackend::Redis(pool) => pool.warm().await,
-        EtpBackend::ClickHouse(pool) => pool.warm().await,
-        EtpBackend::S3(pool) => pool.warm().await,
-        EtpBackend::Loki(pool) => pool.warm().await,
-        EtpBackend::Elasticsearch(pool) => pool.warm().await,
-        EtpBackend::Otlp(pool) => pool.warm().await,
-        EtpBackend::Kafka(pool) => pool.warm().await,
-        EtpBackend::Statsd(pool) => pool.warm().await,
-        EtpBackend::Vault(pool) => pool.warm().await,
-        EtpBackend::AwsSecretsManager(pool) => pool.warm().await,
-        EtpBackend::Keycloak(pool) => pool.warm().await,
-        EtpBackend::Hydra(pool) => pool.warm().await,
-        EtpBackend::Authelia(pool) => pool.warm().await,
-        EtpBackend::Okta(pool) => pool.warm().await,
-        EtpBackend::Auth0(pool) => pool.warm().await,
-        EtpBackend::EntraId(pool) => pool.warm().await,
-        EtpBackend::Cognito(pool) => pool.warm().await,
-        EtpBackend::Oidc(pool) => pool.warm().await,
-        EtpBackend::DynamoDb(pool) => pool.warm().await,
-        EtpBackend::Memcached(pool) => pool.warm().await,
-        EtpBackend::Postgres(pool) => pool.warm().await,
-        EtpBackend::MySql(pool) => pool.warm().await,
-        EtpBackend::Nats(pool) => pool.warm().await,
-        EtpBackend::Valkey(pool) => pool.warm().await,
-        EtpBackend::Dragonfly(pool) => pool.warm().await,
-        EtpBackend::AwsElastiCache(pool) => pool.warm().await,
-        EtpBackend::GcpMemorystore(pool) => pool.warm().await,
-        EtpBackend::Upstash(pool) => pool.warm().await,
-        EtpBackend::AwsLambda(pool) => pool.warm().await,
-        EtpBackend::GcpCloudFunctions(pool) => pool.warm().await,
-        EtpBackend::GcpCloudRun(pool) => pool.warm().await,
-        EtpBackend::AzureFunctions(pool) => pool.warm().await,
-        EtpBackend::CloudflareWorkers(pool) => pool.warm().await,
-        EtpBackend::VercelFunctions(pool) => pool.warm().await,
-        EtpBackend::SupabaseEdge(pool) => pool.warm().await,
-        EtpBackend::DenoDeploy(pool) => pool.warm().await,
-        EtpBackend::FastlyCompute(pool) => pool.warm().await,
-        EtpBackend::NetlifyFunctions(pool) => pool.warm().await,
-        EtpBackend::OpenWhisk(pool) => pool.warm().await,
-        EtpBackend::OpenFaaS(pool) => pool.warm().await,
-        EtpBackend::Knative(pool) => pool.warm().await,
-        EtpBackend::AlibabaFc(pool) => pool.warm().await,
-        EtpBackend::TencentScf(pool) => pool.warm().await,
-        EtpBackend::HttpFaas(pool) => pool.warm().await,
+        EtpBackend::Redis(pool) => pool.warm_lane(lane).await,
+        EtpBackend::ClickHouse(pool) => pool.warm_lane(lane).await,
+        EtpBackend::S3(pool) => pool.warm_lane(lane).await,
+        EtpBackend::Loki(pool) => pool.warm_lane(lane).await,
+        EtpBackend::Elasticsearch(pool) => pool.warm_lane(lane).await,
+        EtpBackend::Otlp(pool) => pool.warm_lane(lane).await,
+        EtpBackend::Kafka(pool) => pool.warm_lane(lane).await,
+        EtpBackend::Statsd(pool) => pool.warm_lane(lane).await,
+        EtpBackend::Vault(pool) => pool.warm_lane(lane).await,
+        EtpBackend::AwsSecretsManager(pool) => pool.warm_lane(lane).await,
+        EtpBackend::Keycloak(pool) => pool.warm_lane(lane).await,
+        EtpBackend::Hydra(pool) => pool.warm_lane(lane).await,
+        EtpBackend::Authelia(pool) => pool.warm_lane(lane).await,
+        EtpBackend::Okta(pool) => pool.warm_lane(lane).await,
+        EtpBackend::Auth0(pool) => pool.warm_lane(lane).await,
+        EtpBackend::EntraId(pool) => pool.warm_lane(lane).await,
+        EtpBackend::Cognito(pool) => pool.warm_lane(lane).await,
+        EtpBackend::Oidc(pool) => pool.warm_lane(lane).await,
+        EtpBackend::DynamoDb(pool) => pool.warm_lane(lane).await,
+        EtpBackend::Memcached(pool) => pool.warm_lane(lane).await,
+        EtpBackend::Postgres(pool) => pool.warm_lane(lane).await,
+        EtpBackend::MySql(pool) => pool.warm_lane(lane).await,
+        EtpBackend::Nats(pool) => pool.warm_lane(lane).await,
+        EtpBackend::Valkey(pool) => pool.warm_lane(lane).await,
+        EtpBackend::Dragonfly(pool) => pool.warm_lane(lane).await,
+        EtpBackend::AwsElastiCache(pool) => pool.warm_lane(lane).await,
+        EtpBackend::GcpMemorystore(pool) => pool.warm_lane(lane).await,
+        EtpBackend::Upstash(pool) => pool.warm_lane(lane).await,
+        EtpBackend::AwsLambda(pool) => pool.warm_lane(lane).await,
+        EtpBackend::GcpCloudFunctions(pool) => pool.warm_lane(lane).await,
+        EtpBackend::GcpCloudRun(pool) => pool.warm_lane(lane).await,
+        EtpBackend::AzureFunctions(pool) => pool.warm_lane(lane).await,
+        EtpBackend::CloudflareWorkers(pool) => pool.warm_lane(lane).await,
+        EtpBackend::VercelFunctions(pool) => pool.warm_lane(lane).await,
+        EtpBackend::SupabaseEdge(pool) => pool.warm_lane(lane).await,
+        EtpBackend::DenoDeploy(pool) => pool.warm_lane(lane).await,
+        EtpBackend::FastlyCompute(pool) => pool.warm_lane(lane).await,
+        EtpBackend::NetlifyFunctions(pool) => pool.warm_lane(lane).await,
+        EtpBackend::OpenWhisk(pool) => pool.warm_lane(lane).await,
+        EtpBackend::OpenFaaS(pool) => pool.warm_lane(lane).await,
+        EtpBackend::Knative(pool) => pool.warm_lane(lane).await,
+        EtpBackend::AlibabaFc(pool) => pool.warm_lane(lane).await,
+        EtpBackend::TencentScf(pool) => pool.warm_lane(lane).await,
+        EtpBackend::HttpFaas(pool) => pool.warm_lane(lane).await,
     }
 }
 
-pub async fn warm_all(registry: &EtpRegistry) -> Result<(), EtpError> {
-    for inst in registry.entries.values() {
-        warm_instance(inst).await?;
+pub fn reclaim_instance_lane(inst: &EtpInstance, lane: usize) -> usize {
+    match &inst.backend {
+        EtpBackend::Redis(pool) => pool.reclaim_lane(lane),
+        EtpBackend::ClickHouse(pool) => pool.reclaim_lane(lane),
+        EtpBackend::S3(pool) => pool.reclaim_lane(lane),
+        EtpBackend::Loki(pool) => pool.reclaim_lane(lane),
+        EtpBackend::Elasticsearch(pool) => pool.reclaim_lane(lane),
+        EtpBackend::Otlp(pool) => pool.reclaim_lane(lane),
+        EtpBackend::Kafka(pool) => pool.reclaim_lane(lane),
+        EtpBackend::Statsd(pool) => pool.reclaim_lane(lane),
+        EtpBackend::Vault(pool) => pool.reclaim_lane(lane),
+        EtpBackend::AwsSecretsManager(pool) => pool.reclaim_lane(lane),
+        EtpBackend::Keycloak(pool) => pool.reclaim_lane(lane),
+        EtpBackend::Hydra(pool) => pool.reclaim_lane(lane),
+        EtpBackend::Authelia(pool) => pool.reclaim_lane(lane),
+        EtpBackend::Okta(pool) => pool.reclaim_lane(lane),
+        EtpBackend::Auth0(pool) => pool.reclaim_lane(lane),
+        EtpBackend::EntraId(pool) => pool.reclaim_lane(lane),
+        EtpBackend::Cognito(pool) => pool.reclaim_lane(lane),
+        EtpBackend::Oidc(pool) => pool.reclaim_lane(lane),
+        EtpBackend::DynamoDb(pool) => pool.reclaim_lane(lane),
+        EtpBackend::Memcached(pool) => pool.reclaim_lane(lane),
+        EtpBackend::Postgres(pool) => pool.reclaim_lane(lane),
+        EtpBackend::MySql(pool) => pool.reclaim_lane(lane),
+        EtpBackend::Nats(pool) => pool.reclaim_lane(lane),
+        EtpBackend::Valkey(pool) => pool.reclaim_lane(lane),
+        EtpBackend::Dragonfly(pool) => pool.reclaim_lane(lane),
+        EtpBackend::AwsElastiCache(pool) => pool.reclaim_lane(lane),
+        EtpBackend::GcpMemorystore(pool) => pool.reclaim_lane(lane),
+        EtpBackend::Upstash(pool) => pool.reclaim_lane(lane),
+        EtpBackend::AwsLambda(pool) => pool.reclaim_lane(lane),
+        EtpBackend::GcpCloudFunctions(pool) => pool.reclaim_lane(lane),
+        EtpBackend::GcpCloudRun(pool) => pool.reclaim_lane(lane),
+        EtpBackend::AzureFunctions(pool) => pool.reclaim_lane(lane),
+        EtpBackend::CloudflareWorkers(pool) => pool.reclaim_lane(lane),
+        EtpBackend::VercelFunctions(pool) => pool.reclaim_lane(lane),
+        EtpBackend::SupabaseEdge(pool) => pool.reclaim_lane(lane),
+        EtpBackend::DenoDeploy(pool) => pool.reclaim_lane(lane),
+        EtpBackend::FastlyCompute(pool) => pool.reclaim_lane(lane),
+        EtpBackend::NetlifyFunctions(pool) => pool.reclaim_lane(lane),
+        EtpBackend::OpenWhisk(pool) => pool.reclaim_lane(lane),
+        EtpBackend::OpenFaaS(pool) => pool.reclaim_lane(lane),
+        EtpBackend::Knative(pool) => pool.reclaim_lane(lane),
+        EtpBackend::AlibabaFc(pool) => pool.reclaim_lane(lane),
+        EtpBackend::TencentScf(pool) => pool.reclaim_lane(lane),
+        EtpBackend::HttpFaas(pool) => pool.reclaim_lane(lane),
     }
-    Ok(())
 }
 
-pub fn reconcile_with_new(
+impl EtpRegistry {
+    pub async fn prewarm_lane(&self, lane: usize) {
+        for inst in self.entries.values() {
+            if let Err(err) = warm_instance_lane(inst, lane).await {
+                tracing::warn!(
+                    id = %inst.id,
+                    kind = inst.kind.as_str(),
+                    lane,
+                    error = %err,
+                    "ETP shadow prewarm failed"
+                );
+            }
+        }
+    }
+
+    pub fn reclaim_lane(&self, lane: usize) -> usize {
+        self.entries
+            .values()
+            .map(|inst| reclaim_instance_lane(inst, lane))
+            .sum()
+    }
+}
+
+pub fn reconcile(
     current: &EtpRegistry,
     new_configs: &[EtpEntryConfig],
-) -> Result<(EtpRegistry, Vec<Arc<EtpInstance>>), EtpError> {
+) -> Result<EtpRegistry, EtpError> {
     let mut new_entries = HashMap::with_capacity(new_configs.len());
-    let mut newly_built = Vec::new();
 
     for cfg in new_configs {
         if new_entries.contains_key(&cfg.id) {
@@ -315,28 +353,10 @@ pub fn reconcile_with_new(
         }
 
         let instance = Arc::new(build_instance(cfg)?);
-        newly_built.push(Arc::clone(&instance));
         new_entries.insert(cfg.id.clone(), instance);
     }
 
-    Ok((
-        EtpRegistry {
-            entries: new_entries,
-        },
-        newly_built,
-    ))
-}
-
-pub async fn reconcile(
-    current: &EtpRegistry,
-    new_configs: &[EtpEntryConfig],
-    prewarm: bool,
-) -> Result<EtpRegistry, EtpError> {
-    let (registry, newly_built) = reconcile_with_new(current, new_configs)?;
-    if prewarm {
-        for instance in &newly_built {
-            warm_instance(instance).await?;
-        }
-    }
-    Ok(registry)
+    Ok(EtpRegistry {
+        entries: new_entries,
+    })
 }

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use ring::{digest, hmac};
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::Mutex;
 
 use crate::arena::{EtpPageArena, ReadyAcquire};
 use crate::aws_elasticache::config::AwsElastiCacheEtpConfig;
@@ -75,7 +75,6 @@ pub struct AwsElastiCacheNodePool {
     blueprint: ColdConnectBlueprint,
     signer: AwsIamSigner,
     pub(crate) arena: EtpPageArena<EtpStream>,
-    pub(crate) semaphore: Semaphore,
     connect_timeout: Duration,
     idle_timeout_secs: u64,
 }
@@ -124,8 +123,7 @@ impl AwsElastiCacheNodePool {
         let connect_timeout = Duration::from_millis(pool_settings.connect_timeout_ms.max(1));
         let idle_timeout_secs = pool_settings.idle_timeout_ms.div_ceil(1000);
         let blueprint = ColdConnectBlueprint::new(id, host, port, tls_target, connect_timeout);
-        let arena = EtpPageArena::new(pool_settings.pool_size);
-        let semaphore = Semaphore::new(arena.total_slots);
+        let arena = EtpPageArena::new(pool_settings.prewarm);
 
         Ok(Self {
             id: id.to_string(),
@@ -135,7 +133,6 @@ impl AwsElastiCacheNodePool {
             blueprint,
             signer,
             arena,
-            semaphore,
             connect_timeout,
             idle_timeout_secs,
         })
@@ -176,27 +173,19 @@ impl AwsElastiCacheNodePool {
             })?
     }
 
-    pub async fn warm(&self) -> Result<(), EtpError> {
-        let needed = self
-            .arena
-            .baseline_slots
-            .saturating_sub(self.arena.baseline_active_count());
+    pub async fn warm_lane(&self, lane_idx: usize) -> Result<(), EtpError> {
+        let needed = self.arena.prewarm_deficit_lane(lane_idx);
         if needed == 0 {
             return Ok(());
         }
-        let mut permits = Vec::with_capacity(needed);
-        for _ in 0..needed {
-            match self.semaphore.try_acquire() {
-                Ok(p) => permits.push(p),
-                Err(_) => break,
-            }
-        }
-        if permits.is_empty() {
-            return Ok(());
-        }
+        let lane = self.arena.lane(lane_idx);
         let mut first_err: Option<EtpError> = None;
-        for _ in 0..permits.len() {
-            let Some(guard) = self.arena.claim_empty_slot(false) else {
+        for _ in 0..needed {
+            let Ok(permit) = lane.semaphore.try_acquire() else {
+                break;
+            };
+            let Some(guard) = lane.claim_empty_slot() else {
+                drop(permit);
                 break;
             };
             match self.connect_authenticated().await {
@@ -208,34 +197,38 @@ impl AwsElastiCacheNodePool {
                     }
                 }
             }
+            drop(permit);
         }
-        drop(permits);
         if let Some(err) = first_err {
             return Err(err);
         }
         Ok(())
     }
 
+    #[inline]
+    pub fn reclaim_lane(&self, lane_idx: usize) -> usize {
+        self.arena.reclaim_lane(lane_idx, self.idle_timeout_secs)
+    }
+
     pub fn try_acquire(self: &Arc<Self>) -> Option<AwsElastiCacheLease> {
-        let permit = self.semaphore.try_acquire().ok()?;
-        match self.arena.try_acquire_ready_slot(self.idle_timeout_secs) {
+        let (lane_idx, lane) = self.arena.current_lane();
+        let permit = lane.semaphore.try_acquire().ok()?;
+        match lane.try_acquire_ready_slot(self.idle_timeout_secs) {
             ReadyAcquire::Hit(idx) => {
                 permit.forget();
-                Some(AwsElastiCacheLease::new(Arc::clone(self), idx))
+                Some(AwsElastiCacheLease::new(Arc::clone(self), lane_idx, idx))
             }
-            ReadyAcquire::Empty { discarded } => {
+            ReadyAcquire::Empty => {
                 drop(permit);
-                if discarded {
-                    self.trigger_replenish();
-                }
                 None
             }
         }
     }
 
     pub async fn acquire(self: &Arc<Self>) -> Result<AwsElastiCacheLease, EtpError> {
+        let (lane_idx, lane) = self.arena.current_lane();
         let permit =
-            match tokio::time::timeout(self.connect_timeout, self.semaphore.acquire()).await {
+            match tokio::time::timeout(self.connect_timeout, lane.semaphore.acquire()).await {
                 Ok(Ok(p)) => p,
                 _ => {
                     return Err(EtpError::PoolExhausted {
@@ -243,11 +236,11 @@ impl AwsElastiCacheNodePool {
                     });
                 }
             };
-        if let ReadyAcquire::Hit(idx) = self.arena.try_acquire_ready_slot(self.idle_timeout_secs) {
+        if let ReadyAcquire::Hit(idx) = lane.try_acquire_ready_slot(self.idle_timeout_secs) {
             permit.forget();
-            return Ok(AwsElastiCacheLease::new(Arc::clone(self), idx));
+            return Ok(AwsElastiCacheLease::new(Arc::clone(self), lane_idx, idx));
         }
-        let Some(guard) = self.arena.claim_empty_slot(true) else {
+        let Some(guard) = lane.claim_empty_slot() else {
             return Err(EtpError::PoolExhausted {
                 id: self.id.clone(),
             });
@@ -255,51 +248,7 @@ impl AwsElastiCacheNodePool {
         let s = self.connect_authenticated().await?;
         let idx = guard.commit_leased(s);
         permit.forget();
-        Ok(AwsElastiCacheLease::new(Arc::clone(self), idx))
-    }
-
-    pub(crate) fn trigger_replenish(self: &Arc<Self>) {
-        if !self.arena.try_begin_replenish() {
-            return;
-        }
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            self.arena.abort_replenish();
-            return;
-        };
-        let weak = Arc::downgrade(self);
-        handle.spawn(async move {
-            loop {
-                let Some(pool) = weak.upgrade() else { break };
-                pool.arena.clear_replenish_pending();
-                let deficit = pool
-                    .arena
-                    .baseline_slots
-                    .saturating_sub(pool.arena.baseline_active_count());
-                for _ in 0..deficit {
-                    let Ok(permit) = pool.semaphore.try_acquire() else { break };
-                    let Some(guard) = pool.arena.claim_empty_slot(false) else {
-                        drop(permit);
-                        break;
-                    };
-                    match pool.connect_authenticated().await {
-                        Ok(s) => {
-                            guard.commit_warm(s);
-                            drop(permit);
-                        }
-                        Err(e) => {
-                            drop(guard);
-                            drop(permit);
-                            tracing::warn!(id = %pool.id, error = %e, "AwsElastiCache replenish failed");
-                            pool.arena.abort_replenish();
-                            return;
-                        }
-                    }
-                }
-                if pool.arena.try_finish_replenish() {
-                    break;
-                }
-            }
-        });
+        Ok(AwsElastiCacheLease::new(Arc::clone(self), lane_idx, idx))
     }
 }
 
@@ -341,12 +290,25 @@ impl AwsElastiCacheClusterPool {
         }
     }
 
-    pub async fn warm(&self) -> Result<(), EtpError> {
-        self.refresh_slots().await?;
+    pub async fn warm_lane(&self, lane_idx: usize) -> Result<(), EtpError> {
+        if self.config.pool.prewarm == 0 {
+            return Ok(());
+        }
+        self.ensure_initialized().await?;
         for n in &self.topology.load().nodes {
-            n.pool.warm().await?;
+            n.pool.warm_lane(lane_idx).await?;
         }
         Ok(())
+    }
+
+    #[inline]
+    pub fn reclaim_lane(&self, lane_idx: usize) -> usize {
+        self.topology
+            .load()
+            .nodes
+            .iter()
+            .map(|n| n.pool.reclaim_lane(lane_idx))
+            .sum()
     }
 
     #[inline]

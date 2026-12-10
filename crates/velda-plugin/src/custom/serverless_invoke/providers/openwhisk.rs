@@ -1,6 +1,6 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
-use velda_etp::FaasEtpConfig;
+use velda_etp::openwhisk::OpenWhiskEtpConfig;
 
 use crate::custom::serverless_invoke::config::{
     InvocationMode, PayloadFormat, ServerlessInvokeConfig,
@@ -20,8 +20,8 @@ pub struct OpenWhiskProvider {
 }
 
 impl OpenWhiskProvider {
-    pub fn bake(plugin_cfg: &ServerlessInvokeConfig, etp_cfg: &FaasEtpConfig) -> Self {
-        let ns = etp_cfg.namespace.as_deref().unwrap_or("_");
+    pub fn bake(plugin_cfg: &ServerlessInvokeConfig, etp_cfg: &OpenWhiskEtpConfig) -> Self {
+        let ns = etp_cfg.namespace.as_str();
         let web_action = etp_cfg.web_action;
 
         let (path, fixed_query) = if let Some(ov) = resolve_path_override(plugin_cfg) {
@@ -43,7 +43,9 @@ impl OpenWhiskProvider {
                     InvocationMode::Async => b"blocking=false&result=true".as_slice(),
                 })
             };
-            let p = if let Some(action) = resolve_function_name(plugin_cfg, etp_cfg) {
+            let p = if let Some(action) =
+                resolve_function_name(plugin_cfg, etp_cfg.default_function.as_deref())
+            {
                 BakedPath::Fixed(format!("{prefix}/{action}").into_bytes().into_boxed_slice())
             } else {
                 BakedPath::BasePrefix(prefix.into_boxed_str())
@@ -73,10 +75,10 @@ impl OpenWhiskProvider {
         let static_headers = bake_static_headers_wire(
             &etp_cfg.host_header,
             forced_ct,
-            etp_cfg,
+            &etp_cfg.custom_headers,
             plugin_cfg,
             &extra,
-            false,
+            None,
         );
 
         Self {

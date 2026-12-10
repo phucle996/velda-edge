@@ -115,7 +115,7 @@ async fn etp_mismatch_rejected() {
             "id": "redis-wrong",
             "kind": "redis",
             "security": "plain",
-            "pool": { "pool_size": 2, "connect_timeout_ms": 2000, "idle_timeout_ms": 60000 },
+            "pool": { "prewarm": 0, "connect_timeout_ms": 2000, "idle_timeout_ms": 60000 },
             "settings": { "host": "127.0.0.1", "port": 6379 }
         }));
     fs::write(

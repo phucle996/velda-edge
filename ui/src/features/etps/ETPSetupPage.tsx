@@ -37,7 +37,7 @@ import {
 type SetupTab = 'settings' | 'pool' | 'security' | 'json';
 
 interface PoolFormState {
-  pool_size: number;
+  prewarm: number;
   connect_timeout_ms: number;
   idle_timeout_ms: number;
 }
@@ -119,7 +119,7 @@ function numOr(raw: unknown, fallback: number): number {
 function hydratePool(raw?: Record<string, unknown>): PoolFormState {
   if (!raw) return { ...DEFAULT_ETP_POOL };
   return {
-    pool_size: numOr(raw.pool_size, DEFAULT_ETP_POOL.pool_size),
+    prewarm: numOr(raw.prewarm, DEFAULT_ETP_POOL.prewarm),
     connect_timeout_ms: numOr(raw.connect_timeout_ms, DEFAULT_ETP_POOL.connect_timeout_ms),
     idle_timeout_ms: numOr(raw.idle_timeout_ms, DEFAULT_ETP_POOL.idle_timeout_ms),
   };
@@ -339,7 +339,7 @@ export function ETPSetupPage() {
 
   const compiledPayload = useMemo(() => {
     const cleanedSettings = spec ? cleanSettingsForPayload(spec, settings) : settings;
-    const poolSize = Number(pool.pool_size);
+    const prewarm = Number(pool.prewarm);
     const connTimeout = Number(pool.connect_timeout_ms);
     const idleTimeout = Number(pool.idle_timeout_ms);
     return {
@@ -347,7 +347,7 @@ export function ETPSetupPage() {
       kind,
       security,
       pool: {
-        pool_size: Number.isFinite(poolSize) && poolSize > 0 ? poolSize : DEFAULT_ETP_POOL.pool_size,
+        prewarm: Number.isFinite(prewarm) && prewarm >= 0 ? Math.trunc(prewarm) : DEFAULT_ETP_POOL.prewarm,
         connect_timeout_ms: Number.isFinite(connTimeout) && connTimeout > 0 ? connTimeout : DEFAULT_ETP_POOL.connect_timeout_ms,
         idle_timeout_ms: Number.isFinite(idleTimeout) && idleTimeout >= 0 ? idleTimeout : DEFAULT_ETP_POOL.idle_timeout_ms,
       },
@@ -425,8 +425,8 @@ export function ETPSetupPage() {
           return;
         }
       }
-      if (body.pool.pool_size < 1 || body.pool.pool_size > 127) {
-        toast.error('Pool Size must be between 1 and 127');
+      if (body.pool.prewarm < 0 || body.pool.prewarm > 64) {
+        toast.error(`Prewarm (${body.pool.prewarm}) must be between 0 and 64 (per L3 lane 64-slot arena)`);
         return;
       }
       if (body.security === 'mtls' && (!tls.client_cert_pem.trim() || !tls.client_key_pem.trim())) {
@@ -714,17 +714,17 @@ export function ETPSetupPage() {
       {tab === 'pool' && (
         <Panel
           title="EtpPoolSettings"
-          subtitle="Arena-backed connection pool limits compiled into velda-etp"
+          subtitle="L3-aligned 64-slot u64 arena pool (⌈cores/8⌉ lanes per L3; healthy sockets stay pooled until idle timeout)"
         >
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-            <Field label="Pool Size" hint="1 – 127 slots per pool">
+            <Field label="Prewarm (per L3 lane)" hint="0 = on-demand · max 64/lane">
               <Input
                 type="number"
                 className="mono"
-                min={1}
-                max={127}
-                value={pool.pool_size}
-                onChange={(e) => setPool((p) => ({ ...p, pool_size: Number(e.target.value) }))}
+                min={0}
+                max={64}
+                value={pool.prewarm}
+                onChange={(e) => setPool((p) => ({ ...p, prewarm: Number(e.target.value) }))}
                 disabled={!canWrite}
               />
             </Field>

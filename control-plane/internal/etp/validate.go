@@ -53,7 +53,7 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 	}
 
 	if len(bytes.TrimSpace(req.Pool)) == 0 || string(bytes.TrimSpace(req.Pool)) == "null" {
-		req.Pool = json.RawMessage(`{"pool_size":4,"connect_timeout_ms":2000,"idle_timeout_ms":60000}`)
+		req.Pool = json.RawMessage(`{"prewarm":0,"connect_timeout_ms":2000,"idle_timeout_ms":60000}`)
 	} else {
 		var rawPool map[string]any
 		if err := json.Unmarshal(req.Pool, &rawPool); err != nil || rawPool == nil {
@@ -61,21 +61,21 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 		}
 		for k := range rawPool {
 			switch k {
-			case "pool_size", "connect_timeout_ms", "idle_timeout_ms":
+			case "prewarm", "connect_timeout_ms", "idle_timeout_ms":
 			default:
-				return errx.Validation("invalid_pool", fmt.Sprintf("unsupported pool field %q (allowed: pool_size, connect_timeout_ms, idle_timeout_ms)", k))
+				return errx.Validation("invalid_pool", fmt.Sprintf("unsupported pool field %q (allowed: prewarm, connect_timeout_ms, idle_timeout_ms)", k))
 			}
 		}
 		var pool struct {
-			PoolSize         *int `json:"pool_size"`
+			Prewarm          *int `json:"prewarm"`
 			ConnectTimeoutMs *int `json:"connect_timeout_ms"`
 			IdleTimeoutMs    *int `json:"idle_timeout_ms"`
 		}
 		if err := json.Unmarshal(req.Pool, &pool); err != nil {
 			return errx.Validation("invalid_pool", "pool must be a valid JSON object with integer fields")
 		}
-		if pool.PoolSize != nil && (*pool.PoolSize < 1 || *pool.PoolSize > 127) {
-			return errx.Validation("invalid_pool", "pool.pool_size must be between 1 and 127")
+		if pool.Prewarm != nil && (*pool.Prewarm < 0 || *pool.Prewarm > 64) {
+			return errx.Validation("invalid_pool", "pool.prewarm must be between 0 and 64 (per L3 lane 64-slot u64 arena)")
 		}
 		if pool.ConnectTimeoutMs != nil && *pool.ConnectTimeoutMs <= 0 {
 			return errx.Validation("invalid_pool", "pool.connect_timeout_ms must be greater than 0")

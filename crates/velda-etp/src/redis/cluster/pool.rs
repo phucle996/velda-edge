@@ -53,13 +53,26 @@ impl RedisClusterPool {
         })
     }
 
-    pub async fn warm(&self) -> Result<(), EtpError> {
-        self.refresh_slots().await?;
+    pub async fn warm_lane(&self, lane_idx: usize) -> Result<(), EtpError> {
+        if self.config.pool.prewarm == 0 {
+            return Ok(());
+        }
+        self.ensure_initialized().await?;
         let topo = self.topology.load();
         for node in &topo.nodes {
-            node.pool.warm().await?;
+            node.pool.warm_lane(lane_idx).await?;
         }
         Ok(())
+    }
+
+    #[inline]
+    pub fn reclaim_lane(&self, lane_idx: usize) -> usize {
+        self.topology
+            .load()
+            .nodes
+            .iter()
+            .map(|n| n.pool.reclaim_lane(lane_idx))
+            .sum()
     }
 
     #[inline]

@@ -1,10 +1,10 @@
-use velda_etp::FaasEtpConfig;
+use velda_etp::openfaas::OpenFaaSEtpConfig;
 
 use crate::custom::serverless_invoke::config::{
     InvocationMode, PayloadFormat, ServerlessInvokeConfig,
 };
 use crate::custom::serverless_invoke::providers::{
-    BakedHmac, BakedPath, FaasInvocationInput, append_content_length,
+    BakedHmac, BakedPath, FaasInvocationInput, HttpTargetSpec, append_content_length,
     append_forwarded_request_headers, append_hmac_header, bake_generic_hmac,
     bake_static_headers_wire, encode_api_gateway_v2_event, encode_json_envelope,
     resolve_function_name, resolve_path_override,
@@ -18,14 +18,16 @@ pub struct OpenFaaSProvider {
 }
 
 impl OpenFaaSProvider {
-    pub fn bake(plugin_cfg: &ServerlessInvokeConfig, etp_cfg: &FaasEtpConfig) -> Self {
+    pub fn bake(plugin_cfg: &ServerlessInvokeConfig, etp_cfg: &OpenFaaSEtpConfig) -> Self {
         let prefix = match plugin_cfg.invocation_mode {
             InvocationMode::Sync => "/function",
             InvocationMode::Async => "/async-function",
         };
         let path = if let Some(ov) = resolve_path_override(plugin_cfg) {
             BakedPath::Fixed(ov.as_bytes().to_vec().into_boxed_slice())
-        } else if let Some(fn_seg) = resolve_function_name(plugin_cfg, etp_cfg) {
+        } else if let Some(fn_seg) =
+            resolve_function_name(plugin_cfg, etp_cfg.default_function.as_deref())
+        {
             BakedPath::Fixed(format!("{prefix}/{fn_seg}").into_bytes().into_boxed_slice())
         } else {
             BakedPath::BasePrefix(prefix.into())
@@ -35,19 +37,32 @@ impl OpenFaaSProvider {
         } else {
             None
         };
+        let target = HttpTargetSpec {
+            host_header: &etp_cfg.host_header,
+            base_path: "",
+            default_function: etp_cfg.default_function.as_deref(),
+            custom_headers: &etp_cfg.custom_headers,
+            bearer_token: etp_cfg.bearer_token.as_deref(),
+            username: etp_cfg.username.as_deref(),
+            password: etp_cfg.password.as_deref(),
+            api_key: None,
+            api_key_header: "",
+            hmac_secret: etp_cfg.hmac_secret.as_deref(),
+            hmac_header: etp_cfg.hmac_header.as_str(),
+        };
         let static_headers = bake_static_headers_wire(
             &etp_cfg.host_header,
             forced_ct,
-            etp_cfg,
+            &etp_cfg.custom_headers,
             plugin_cfg,
             &[],
-            true,
+            Some(&target),
         );
         Self {
             payload_format: plugin_cfg.payload_format,
             path,
             static_headers,
-            hmac: bake_generic_hmac(etp_cfg),
+            hmac: bake_generic_hmac(target.hmac_secret, target.hmac_header),
         }
     }
 

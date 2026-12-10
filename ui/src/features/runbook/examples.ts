@@ -592,7 +592,7 @@ export function buildEtpExample(item: EtpProviderSpec): string {
       kind: item.kind,
       security,
       pool: {
-        pool_size: 16,
+        prewarm: 0,
         connect_timeout_ms: 2000,
         idle_timeout_ms: 60000,
       },

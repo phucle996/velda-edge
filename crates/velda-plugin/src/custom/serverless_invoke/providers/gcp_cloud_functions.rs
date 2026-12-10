@@ -1,16 +1,31 @@
-use velda_etp::FaasEtpConfig;
+use velda_etp::gcp_cloud_functions::GcpCloudFunctionsEtpConfig;
 
 use crate::custom::serverless_invoke::config::ServerlessInvokeConfig;
-use crate::custom::serverless_invoke::providers::{FaasInvocationInput, StandardHttpBaked};
+use crate::custom::serverless_invoke::providers::{
+    FaasInvocationInput, HttpTargetSpec, StandardHttpBaked,
+};
 
 pub struct GcpCloudFunctionsProvider {
     inner: StandardHttpBaked,
 }
 
 impl GcpCloudFunctionsProvider {
-    pub fn bake(plugin_cfg: &ServerlessInvokeConfig, etp_cfg: &FaasEtpConfig) -> Self {
+    pub fn bake(plugin_cfg: &ServerlessInvokeConfig, etp_cfg: &GcpCloudFunctionsEtpConfig) -> Self {
+        let target = HttpTargetSpec {
+            host_header: &etp_cfg.host_header,
+            base_path: &etp_cfg.base_path,
+            default_function: etp_cfg.default_function.as_deref(),
+            custom_headers: &etp_cfg.custom_headers,
+            bearer_token: etp_cfg.bearer_token.as_deref(),
+            username: None,
+            password: None,
+            api_key: etp_cfg.api_key.as_deref(),
+            api_key_header: "X-Api-Key",
+            hmac_secret: None,
+            hmac_header: "",
+        };
         Self {
-            inner: StandardHttpBaked::bake(plugin_cfg, etp_cfg, &etp_cfg.host_header, &[]),
+            inner: StandardHttpBaked::bake(plugin_cfg, &target, &[]),
         }
     }
 

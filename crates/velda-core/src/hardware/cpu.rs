@@ -57,6 +57,203 @@ pub fn probe_cpu() -> CpuProfile {
     CpuProfile::new(host_cores, "host_sysinfo")
 }
 
+#[inline(always)]
+pub fn prefetch_l1_line(ptr: *const u8) {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: x86 prefetch is an architectural hint that never faults or dereferences memory.
+    unsafe {
+        core::arch::x86_64::_mm_prefetch(ptr as *const i8, core::arch::x86_64::_MM_HINT_T0);
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: AArch64 prfm is an architectural hint that never faults or writes memory.
+    unsafe {
+        core::arch::asm!(
+            "prfm pldl1keep, [{0}]",
+            in(reg) ptr,
+            options(nostack, preserves_flags, readonly)
+        );
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        let _ = ptr;
+    }
+}
+
+#[inline(always)]
+pub fn prefetch_l2_range(ptr: *const u8, size: usize) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mut offset = 0usize;
+        while offset < size {
+            // SAFETY: x86 prefetch is a non-faulting architectural cache hint.
+            unsafe {
+                core::arch::x86_64::_mm_prefetch(
+                    ptr.wrapping_add(offset) as *const i8,
+                    core::arch::x86_64::_MM_HINT_T1,
+                );
+            }
+            offset += 64;
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        let mut offset = 0usize;
+        while offset < size {
+            // SAFETY: AArch64 prfm is a non-faulting architectural cache hint.
+            unsafe {
+                let target = ptr.wrapping_add(offset);
+                core::arch::asm!(
+                    "prfm pldl2keep, [{0}]",
+                    in(reg) target,
+                    options(nostack, preserves_flags, readonly)
+                );
+            }
+            offset += 64;
+        }
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        let _ = (ptr, size);
+    }
+}
+
+#[inline(always)]
+pub fn prefetch_l3_range(ptr: *const u8, size: usize) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mut offset = 0usize;
+        while offset < size {
+            // SAFETY: x86 prefetch is a non-faulting architectural cache hint.
+            unsafe {
+                core::arch::x86_64::_mm_prefetch(
+                    ptr.wrapping_add(offset) as *const i8,
+                    core::arch::x86_64::_MM_HINT_T2,
+                );
+            }
+            offset += 64;
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        let mut offset = 0usize;
+        while offset < size {
+            // SAFETY: AArch64 prfm is a non-faulting architectural cache hint.
+            unsafe {
+                let target = ptr.wrapping_add(offset);
+                core::arch::asm!(
+                    "prfm pldl3keep, [{0}]",
+                    in(reg) target,
+                    options(nostack, preserves_flags, readonly)
+                );
+            }
+            offset += 64;
+        }
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        let _ = (ptr, size);
+    }
+}
+
+pub const ETP_CORES_PER_LANE: usize = 8;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct L3LanePlan {
+    pub l3_domains: usize,
+    pub total_lanes: usize,
+    pub worker_l3_domain: Box<[usize]>,
+    pub worker_lane: Box<[usize]>,
+    pub worker_is_lane_leader: Box<[bool]>,
+}
+
+fn first_cpu_in_list(list: &str) -> Option<usize> {
+    let first = list.trim().split(',').next()?.trim();
+    let start = first.split('-').next()?.trim();
+    start.parse::<usize>().ok()
+}
+
+pub fn probe_cpu_l3_domain(core_id: usize) -> usize {
+    let cache_dir = format!("/sys/devices/system/cpu/cpu{core_id}/cache");
+    let Ok(entries) = std::fs::read_dir(&cache_dir) else {
+        return 0;
+    };
+    let mut best_level: u8 = 0;
+    let mut best_domain: Option<usize> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(level_str) = std::fs::read_to_string(path.join("level")) else {
+            continue;
+        };
+        let Ok(level) = level_str.trim().parse::<u8>() else {
+            continue;
+        };
+        if level < best_level {
+            continue;
+        }
+        let Ok(shared) = std::fs::read_to_string(path.join("shared_cpu_list")) else {
+            continue;
+        };
+        if let Some(domain_id) = first_cpu_in_list(&shared) {
+            best_level = level;
+            best_domain = Some(domain_id);
+        }
+    }
+    best_domain.unwrap_or(0)
+}
+
+pub fn plan_l3_lanes_with_domains(
+    worker_cores: &[usize],
+    mut domain_of: impl FnMut(usize) -> usize,
+) -> L3LanePlan {
+    if worker_cores.is_empty() {
+        return L3LanePlan {
+            l3_domains: 1,
+            total_lanes: 1,
+            worker_l3_domain: Box::new([]),
+            worker_lane: Box::new([]),
+            worker_is_lane_leader: Box::new([]),
+        };
+    }
+
+    let mut worker_l3_domain = vec![0usize; worker_cores.len()];
+    let mut domains: Vec<(usize, Vec<usize>)> = Vec::new();
+    for (wid, &core_id) in worker_cores.iter().enumerate() {
+        let dom = domain_of(core_id);
+        worker_l3_domain[wid] = dom;
+        if let Some((_, members)) = domains.iter_mut().find(|(d, _)| *d == dom) {
+            members.push(wid);
+        } else {
+            domains.push((dom, vec![wid]));
+        }
+    }
+    domains.sort_unstable_by_key(|(d, _)| *d);
+
+    let mut worker_lane = vec![0usize; worker_cores.len()];
+    let mut worker_is_lane_leader = vec![false; worker_cores.len()];
+    let mut lane_offset = 0usize;
+
+    for (_, members) in &domains {
+        let k_d = members.len().div_ceil(ETP_CORES_PER_LANE).max(1);
+        for (rank, &wid) in members.iter().enumerate() {
+            worker_lane[wid] = lane_offset + (rank >> 3);
+            worker_is_lane_leader[wid] = (rank & 7) == 0;
+        }
+        lane_offset += k_d;
+    }
+
+    L3LanePlan {
+        l3_domains: domains.len().max(1),
+        total_lanes: lane_offset.max(1),
+        worker_l3_domain: worker_l3_domain.into_boxed_slice(),
+        worker_lane: worker_lane.into_boxed_slice(),
+        worker_is_lane_leader: worker_is_lane_leader.into_boxed_slice(),
+    }
+}
+
+pub fn plan_etp_l3_lanes(worker_cores: &[usize]) -> L3LanePlan {
+    plan_l3_lanes_with_domains(worker_cores, probe_cpu_l3_domain)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,5 +280,35 @@ mod tests {
             (*COPY_BULK_FN)(&src, &mut dst_static);
             assert_eq!(src, dst_static);
         }
+    }
+
+    #[test]
+    fn l3_linear_lane_plan() {
+        let cores_8: Vec<usize> = (0..8).collect();
+        let p8 = plan_l3_lanes_with_domains(&cores_8, |_| 0);
+        assert_eq!((p8.l3_domains, p8.total_lanes), (1, 1));
+        assert_eq!(p8.worker_is_lane_leader.iter().filter(|&&b| b).count(), 1);
+
+        let cores_12: Vec<usize> = (0..12).collect();
+        let p12 = plan_l3_lanes_with_domains(&cores_12, |c| c / 6);
+        assert_eq!((p12.l3_domains, p12.total_lanes), (2, 2));
+        assert!(p12.worker_lane[0..6].iter().all(|&l| l == 0));
+        assert!(p12.worker_lane[6..12].iter().all(|&l| l == 1));
+        assert_eq!(p12.worker_is_lane_leader.iter().filter(|&&b| b).count(), 2);
+
+        let cores_128: Vec<usize> = (0..128).collect();
+        let xeon = plan_l3_lanes_with_domains(&cores_128, |c| c / 64);
+        assert_eq!((xeon.l3_domains, xeon.total_lanes), (2, 16));
+        assert_eq!(
+            xeon.worker_is_lane_leader.iter().filter(|&&b| b).count(),
+            16
+        );
+
+        let epyc = plan_l3_lanes_with_domains(&cores_128, |c| c / 8);
+        assert_eq!((epyc.l3_domains, epyc.total_lanes), (16, 16));
+        assert_eq!(
+            epyc.worker_is_lane_leader.iter().filter(|&&b| b).count(),
+            16
+        );
     }
 }

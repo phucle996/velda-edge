@@ -4,9 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::UdpSocket;
-use tokio::sync::Semaphore;
 
-use crate::arena::{EtpPageArena, ReadyAcquire};
+use crate::arena::{EtpPageArena, ReadyAcquire, SLOTS_PER_CORE};
 use crate::config::EtpEntryConfig;
 use crate::connect::{ColdTargetAddr, ip_u128_to_socket_addr};
 use crate::error::EtpError;
@@ -17,7 +16,6 @@ pub struct StatsdEtp {
     pub config: StatsdEtpConfig,
     target: ColdTargetAddr,
     pub(crate) arena: EtpPageArena<UdpSocket>,
-    pub(crate) semaphore: Semaphore,
     connect_timeout: Duration,
     idle_timeout_secs: u64,
 }
@@ -28,9 +26,9 @@ impl fmt::Debug for StatsdEtp {
             .field("id", &self.config.id)
             .field("endpoint", &self.config.endpoint)
             .field("flavor", &self.config.flavor)
-            .field("baseline_slots", &self.arena.baseline_slots)
-            .field("total_slots", &self.arena.total_slots)
-            .field("page_count", &self.arena.page_count)
+            .field("lanes", &self.arena.lane_count())
+            .field("slots_per_core", &SLOTS_PER_CORE)
+            .field("prewarm_slots", &self.arena.prewarm_slots)
             .field("idle_len", &self.arena.ready_count())
             .finish()
     }
@@ -43,8 +41,7 @@ impl StatsdEtp {
 
     pub fn new(config: StatsdEtpConfig) -> Result<Self, EtpError> {
         let target = ColdTargetAddr::parse(&config.host, config.port);
-        let arena = EtpPageArena::new(config.pool.pool_size);
-        let semaphore = Semaphore::new(arena.total_slots);
+        let arena = EtpPageArena::new(config.pool.prewarm);
         let connect_timeout = Duration::from_millis(config.pool.connect_timeout_ms.max(1));
         let idle_timeout_secs = config.pool.idle_timeout_ms.div_ceil(1000);
 
@@ -52,7 +49,6 @@ impl StatsdEtp {
             config,
             target,
             arena,
-            semaphore,
             connect_timeout,
             idle_timeout_secs,
         })
@@ -95,33 +91,23 @@ impl StatsdEtp {
         Ok(socket)
     }
 
-    pub async fn warm(&self) -> Result<(), EtpError> {
-        let needed = self
-            .arena
-            .baseline_slots
-            .saturating_sub(self.arena.baseline_active_count());
+    pub async fn warm_lane(&self, lane_idx: usize) -> Result<(), EtpError> {
+        let needed = self.arena.prewarm_deficit_lane(lane_idx);
         if needed == 0 {
             return Ok(());
         }
-        let mut permits = Vec::with_capacity(needed);
-        for _ in 0..needed {
-            match self.semaphore.try_acquire() {
-                Ok(p) => permits.push(p),
-                Err(_) => break,
-            }
-        }
-        if permits.is_empty() {
-            return Ok(());
-        }
+        let lane = self.arena.lane(lane_idx);
         let mut first_err: Option<EtpError> = None;
-        for _ in 0..permits.len() {
-            let Some(guard) = self.arena.claim_empty_slot(false) else {
+        for _ in 0..needed {
+            let Ok(permit) = lane.semaphore.try_acquire() else {
+                break;
+            };
+            let Some(guard) = lane.claim_empty_slot() else {
+                drop(permit);
                 break;
             };
             match self.connect_fresh().await {
-                Ok(socket) => {
-                    guard.commit_warm(socket);
-                }
+                Ok(socket) => guard.commit_warm(socket),
                 Err(err) => {
                     drop(guard);
                     if first_err.is_none() {
@@ -129,34 +115,38 @@ impl StatsdEtp {
                     }
                 }
             }
+            drop(permit);
         }
-        drop(permits);
         if let Some(err) = first_err {
             return Err(err);
         }
         Ok(())
     }
 
+    #[inline]
+    pub fn reclaim_lane(&self, lane_idx: usize) -> usize {
+        self.arena.reclaim_lane(lane_idx, self.idle_timeout_secs)
+    }
+
     pub fn try_acquire(self: &Arc<Self>) -> Option<StatsdLease> {
-        let permit = self.semaphore.try_acquire().ok()?;
-        match self.arena.try_acquire_ready_slot(self.idle_timeout_secs) {
+        let (lane_idx, lane) = self.arena.current_lane();
+        let permit = lane.semaphore.try_acquire().ok()?;
+        match lane.try_acquire_ready_slot(self.idle_timeout_secs) {
             ReadyAcquire::Hit(slot_idx) => {
                 permit.forget();
-                Some(StatsdLease::new(Arc::clone(self), slot_idx))
+                Some(StatsdLease::new(Arc::clone(self), lane_idx, slot_idx))
             }
-            ReadyAcquire::Empty { discarded } => {
+            ReadyAcquire::Empty => {
                 drop(permit);
-                if discarded {
-                    self.trigger_replenish();
-                }
                 None
             }
         }
     }
 
     pub async fn acquire(self: &Arc<Self>) -> Result<StatsdLease, EtpError> {
+        let (lane_idx, lane) = self.arena.current_lane();
         let permit =
-            match tokio::time::timeout(self.connect_timeout, self.semaphore.acquire()).await {
+            match tokio::time::timeout(self.connect_timeout, lane.semaphore.acquire()).await {
                 Ok(Ok(permit)) => permit,
                 _ => {
                     return Err(EtpError::PoolExhausted {
@@ -165,14 +155,12 @@ impl StatsdEtp {
                 }
             };
 
-        if let ReadyAcquire::Hit(slot_idx) =
-            self.arena.try_acquire_ready_slot(self.idle_timeout_secs)
-        {
+        if let ReadyAcquire::Hit(slot_idx) = lane.try_acquire_ready_slot(self.idle_timeout_secs) {
             permit.forget();
-            return Ok(StatsdLease::new(Arc::clone(self), slot_idx));
+            return Ok(StatsdLease::new(Arc::clone(self), lane_idx, slot_idx));
         }
 
-        let Some(guard) = self.arena.claim_empty_slot(true) else {
+        let Some(guard) = lane.claim_empty_slot() else {
             return Err(EtpError::PoolExhausted {
                 id: self.config.id.clone(),
             });
@@ -181,54 +169,6 @@ impl StatsdEtp {
         let socket = self.connect_fresh().await?;
         let slot_idx = guard.commit_leased(socket);
         permit.forget();
-        Ok(StatsdLease::new(Arc::clone(self), slot_idx))
-    }
-
-    pub(crate) fn trigger_replenish(self: &Arc<Self>) {
-        if !self.arena.try_begin_replenish() {
-            return;
-        }
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            self.arena.abort_replenish();
-            return;
-        };
-        let weak = Arc::downgrade(self);
-        handle.spawn(async move {
-            loop {
-                let Some(pool) = weak.upgrade() else {
-                    break;
-                };
-                pool.arena.clear_replenish_pending();
-                let deficit = pool
-                    .arena
-                    .baseline_slots
-                    .saturating_sub(pool.arena.baseline_active_count());
-                for _ in 0..deficit {
-                    let Ok(permit) = pool.semaphore.try_acquire() else {
-                        break;
-                    };
-                    let Some(guard) = pool.arena.claim_empty_slot(false) else {
-                        drop(permit);
-                        break;
-                    };
-                    match pool.connect_fresh().await {
-                        Ok(socket) => {
-                            guard.commit_warm(socket);
-                            drop(permit);
-                        }
-                        Err(err) => {
-                            drop(guard);
-                            drop(permit);
-                            tracing::warn!(id = %pool.config.id, error = %err, "StatsD ETP background replenishment failed");
-                            pool.arena.abort_replenish();
-                            return;
-                        }
-                    }
-                }
-                if pool.arena.try_finish_replenish() {
-                    break;
-                }
-            }
-        });
+        Ok(StatsdLease::new(Arc::clone(self), lane_idx, slot_idx))
     }
 }

@@ -744,7 +744,7 @@ mod tests {
             kind: EtpKind::Vault,
             security: EtpTransportSecurity::Plain,
             pool: EtpPoolSettings {
-                pool_size: 1,
+                prewarm: 0,
                 connect_timeout_ms: 2000,
                 idle_timeout_ms: 30_000,
             },

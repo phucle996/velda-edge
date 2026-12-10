@@ -573,7 +573,7 @@ mod tests {
             security: EtpTransportSecurity::Plain,
             tls: None,
             pool: EtpPoolSettings {
-                pool_size: 4,
+                prewarm: 0,
                 connect_timeout_ms: 1000,
                 idle_timeout_ms: 30_000,
             },

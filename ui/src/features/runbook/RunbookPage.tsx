@@ -745,7 +745,7 @@ export function RunbookPage() {
               <div className="rounded border border-[#DCE1E7] dark:border-[#2C3235] p-2.5 bg-slate-50/60 dark:bg-[#111217]">
                 <div className="font-semibold text-slate-900 dark:text-[#F0F2F5]">Connection Pool</div>
                 <div className="mono text-[11px] text-slate-600 dark:text-[#8E95A5] mt-0.5">
-                  pool_size · connect_timeout_ms · idle_timeout_ms
+                  prewarm (0–64/L3 lane) · connect_timeout_ms · idle_timeout_ms
                 </div>
               </div>
             </div>

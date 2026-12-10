@@ -2,7 +2,6 @@ pub(crate) mod arena;
 pub mod config;
 pub mod connect;
 pub mod error;
-pub mod faas;
 pub mod registry;
 pub mod stream_pool;
 
@@ -51,9 +50,9 @@ pub mod valkey;
 pub mod vault;
 pub mod vercel_functions;
 
+pub use arena::{SLOTS_PER_CORE, set_worker_lane_count, worker_lane_count};
 pub use config::{EtpEntryConfig, EtpKind, EtpPoolSettings};
 pub use connect::{EtpTlsConfig, EtpTlsVersion, EtpTransportSecurity};
 pub use error::EtpError;
-pub use faas::FaasEtpConfig;
 pub use registry::{EtpBackend, EtpInstance, EtpRegistry};
 pub use stream_pool::{StreamLease, StreamPool};

@@ -1,4 +1,5 @@
 use std::io::{Error, ErrorKind};
+use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
@@ -9,7 +10,7 @@ use ring::digest::{SHA256, digest};
 use ring::hmac;
 use velda_core::L7Response;
 use velda_etp::connect::EtpStream;
-use velda_etp::{EtpError, EtpKind, FaasEtpConfig, StreamPool};
+use velda_etp::{EtpBackend, EtpError, StreamPool};
 
 use crate::custom::serverless_invoke::config::{PayloadFormat, ServerlessInvokeConfig};
 use crate::wire_baked::format_hex64;
@@ -61,6 +62,20 @@ pub(crate) enum BakedPath {
     BasePrefix(Box<str>),
 }
 
+pub(crate) struct HttpTargetSpec<'a> {
+    pub host_header: &'a str,
+    pub base_path: &'a str,
+    pub default_function: Option<&'a str>,
+    pub custom_headers: &'a [(String, String)],
+    pub bearer_token: Option<&'a str>,
+    pub username: Option<&'a str>,
+    pub password: Option<&'a str>,
+    pub api_key: Option<&'a str>,
+    pub api_key_header: &'a str,
+    pub hmac_secret: Option<&'a str>,
+    pub hmac_header: &'a str,
+}
+
 pub(crate) struct StandardHttpBaked {
     pub payload_format: PayloadFormat,
     pub path: BakedPath,
@@ -71,25 +86,25 @@ pub(crate) struct StandardHttpBaked {
 impl StandardHttpBaked {
     pub fn bake(
         plugin_cfg: &ServerlessInvokeConfig,
-        etp_cfg: &FaasEtpConfig,
-        host_header: &str,
+        target: &HttpTargetSpec<'_>,
         extra_static: &[(&str, &str)],
     ) -> Self {
-        let path = resolve_standard_baked_path(plugin_cfg, etp_cfg);
+        let path =
+            resolve_standard_baked_path(plugin_cfg, target.base_path, target.default_function);
         let forced_json = plugin_cfg.payload_format != PayloadFormat::RawHttp;
         let static_headers = bake_static_headers_wire(
-            host_header,
+            target.host_header,
             if forced_json {
                 Some("application/json")
             } else {
                 None
             },
-            etp_cfg,
+            target.custom_headers,
             plugin_cfg,
             extra_static,
-            true,
+            Some(target),
         );
-        let hmac = bake_generic_hmac(etp_cfg);
+        let hmac = bake_generic_hmac(target.hmac_secret, target.hmac_header);
         Self {
             payload_format: plugin_cfg.payload_format,
             path,
@@ -154,63 +169,106 @@ pub enum BakedProvider {
 }
 
 impl BakedProvider {
-    pub fn bake(
+    pub fn bake_from_backend(
         plugin_cfg: &ServerlessInvokeConfig,
-        etp_cfg: &FaasEtpConfig,
-    ) -> Result<Self, crate::error::PluginError> {
-        match etp_cfg.kind {
-            EtpKind::AwsLambda => Ok(Self::AwsLambda(aws_lambda::AwsLambdaProvider::bake(
-                plugin_cfg, etp_cfg,
-            ))),
-            EtpKind::GcpCloudFunctions => Ok(Self::GcpCloudFunctions(
-                gcp_cloud_functions::GcpCloudFunctionsProvider::bake(plugin_cfg, etp_cfg),
+        backend: &EtpBackend,
+    ) -> Option<(Self, Arc<StreamPool>)> {
+        match backend {
+            EtpBackend::AwsLambda(etp) => Some((
+                Self::AwsLambda(aws_lambda::AwsLambdaProvider::bake(plugin_cfg, &etp.config)),
+                Arc::clone(&etp.pool),
             )),
-            EtpKind::GcpCloudRun => Ok(Self::GcpCloudRun(
-                gcp_cloud_run::GcpCloudRunProvider::bake(plugin_cfg, etp_cfg),
+            EtpBackend::GcpCloudFunctions(etp) => Some((
+                Self::GcpCloudFunctions(gcp_cloud_functions::GcpCloudFunctionsProvider::bake(
+                    plugin_cfg,
+                    &etp.config,
+                )),
+                Arc::clone(&etp.pool),
             )),
-            EtpKind::AzureFunctions => Ok(Self::AzureFunctions(
-                azure_functions::AzureFunctionsProvider::bake(plugin_cfg, etp_cfg),
+            EtpBackend::GcpCloudRun(etp) => Some((
+                Self::GcpCloudRun(gcp_cloud_run::GcpCloudRunProvider::bake(
+                    plugin_cfg,
+                    &etp.config,
+                )),
+                Arc::clone(&etp.pool),
             )),
-            EtpKind::CloudflareWorkers => Ok(Self::CloudflareWorkers(
-                cloudflare_workers::CloudflareWorkersProvider::bake(plugin_cfg, etp_cfg),
+            EtpBackend::AzureFunctions(etp) => Some((
+                Self::AzureFunctions(azure_functions::AzureFunctionsProvider::bake(
+                    plugin_cfg,
+                    &etp.config,
+                )),
+                Arc::clone(&etp.pool),
             )),
-            EtpKind::VercelFunctions => Ok(Self::VercelFunctions(
-                vercel_functions::VercelFunctionsProvider::bake(plugin_cfg, etp_cfg),
+            EtpBackend::CloudflareWorkers(etp) => Some((
+                Self::CloudflareWorkers(cloudflare_workers::CloudflareWorkersProvider::bake(
+                    plugin_cfg,
+                    &etp.config,
+                )),
+                Arc::clone(&etp.pool),
             )),
-            EtpKind::SupabaseEdge => Ok(Self::SupabaseEdge(
-                supabase_edge::SupabaseEdgeProvider::bake(plugin_cfg, etp_cfg),
+            EtpBackend::VercelFunctions(etp) => Some((
+                Self::VercelFunctions(vercel_functions::VercelFunctionsProvider::bake(
+                    plugin_cfg,
+                    &etp.config,
+                )),
+                Arc::clone(&etp.pool),
             )),
-            EtpKind::DenoDeploy => Ok(Self::DenoDeploy(deno_deploy::DenoDeployProvider::bake(
-                plugin_cfg, etp_cfg,
-            ))),
-            EtpKind::FastlyCompute => Ok(Self::FastlyCompute(
-                fastly_compute::FastlyComputeProvider::bake(plugin_cfg, etp_cfg),
+            EtpBackend::SupabaseEdge(etp) => Some((
+                Self::SupabaseEdge(supabase_edge::SupabaseEdgeProvider::bake(
+                    plugin_cfg,
+                    &etp.config,
+                )),
+                Arc::clone(&etp.pool),
             )),
-            EtpKind::NetlifyFunctions => Ok(Self::NetlifyFunctions(
-                netlify_functions::NetlifyFunctionsProvider::bake(plugin_cfg, etp_cfg),
+            EtpBackend::DenoDeploy(etp) => Some((
+                Self::DenoDeploy(deno_deploy::DenoDeployProvider::bake(
+                    plugin_cfg,
+                    &etp.config,
+                )),
+                Arc::clone(&etp.pool),
             )),
-            EtpKind::OpenWhisk => Ok(Self::OpenWhisk(openwhisk::OpenWhiskProvider::bake(
-                plugin_cfg, etp_cfg,
-            ))),
-            EtpKind::OpenFaaS => Ok(Self::OpenFaaS(openfaas::OpenFaaSProvider::bake(
-                plugin_cfg, etp_cfg,
-            ))),
-            EtpKind::Knative => Ok(Self::Knative(knative::KnativeProvider::bake(
-                plugin_cfg, etp_cfg,
-            ))),
-            EtpKind::AlibabaFc => Ok(Self::AlibabaFc(alibaba_fc::AlibabaFcProvider::bake(
-                plugin_cfg, etp_cfg,
-            ))),
-            EtpKind::TencentScf => Ok(Self::TencentScf(tencent_scf::TencentScfProvider::bake(
-                plugin_cfg, etp_cfg,
-            ))),
-            EtpKind::HttpFaas => Ok(Self::HttpFaas(http_faas::HttpFaasProvider::bake(
-                plugin_cfg, etp_cfg,
-            ))),
-            other => Err(crate::error::PluginError::Config(format!(
-                "Unsupported serverless ETP kind '{}'",
-                other.as_str()
-            ))),
+            EtpBackend::FastlyCompute(etp) => Some((
+                Self::FastlyCompute(fastly_compute::FastlyComputeProvider::bake(
+                    plugin_cfg,
+                    &etp.config,
+                )),
+                Arc::clone(&etp.pool),
+            )),
+            EtpBackend::NetlifyFunctions(etp) => Some((
+                Self::NetlifyFunctions(netlify_functions::NetlifyFunctionsProvider::bake(
+                    plugin_cfg,
+                    &etp.config,
+                )),
+                Arc::clone(&etp.pool),
+            )),
+            EtpBackend::OpenWhisk(etp) => Some((
+                Self::OpenWhisk(openwhisk::OpenWhiskProvider::bake(plugin_cfg, &etp.config)),
+                Arc::clone(&etp.pool),
+            )),
+            EtpBackend::OpenFaaS(etp) => Some((
+                Self::OpenFaaS(openfaas::OpenFaaSProvider::bake(plugin_cfg, &etp.config)),
+                Arc::clone(&etp.pool),
+            )),
+            EtpBackend::Knative(etp) => Some((
+                Self::Knative(knative::KnativeProvider::bake(plugin_cfg, &etp.config)),
+                Arc::clone(&etp.pool),
+            )),
+            EtpBackend::AlibabaFc(etp) => Some((
+                Self::AlibabaFc(alibaba_fc::AlibabaFcProvider::bake(plugin_cfg, &etp.config)),
+                Arc::clone(&etp.pool),
+            )),
+            EtpBackend::TencentScf(etp) => Some((
+                Self::TencentScf(tencent_scf::TencentScfProvider::bake(
+                    plugin_cfg,
+                    &etp.config,
+                )),
+                Arc::clone(&etp.pool),
+            )),
+            EtpBackend::HttpFaas(etp) => Some((
+                Self::HttpFaas(http_faas::HttpFaasProvider::bake(plugin_cfg, &etp.config)),
+                Arc::clone(&etp.pool),
+            )),
+            _ => None,
         }
     }
 
@@ -244,20 +302,14 @@ impl BakedProvider {
 
 pub(crate) fn resolve_function_name<'a>(
     plugin_cfg: &'a ServerlessInvokeConfig,
-    etp_cfg: &'a FaasEtpConfig,
+    default_function: Option<&'a str>,
 ) -> Option<&'a str> {
     plugin_cfg
         .function_name
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .or_else(|| {
-            etp_cfg
-                .default_function
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        })
+        .or_else(|| default_function.map(str::trim).filter(|s| !s.is_empty()))
 }
 
 pub(crate) fn resolve_path_override(plugin_cfg: &ServerlessInvokeConfig) -> Option<&str> {
@@ -270,16 +322,17 @@ pub(crate) fn resolve_path_override(plugin_cfg: &ServerlessInvokeConfig) -> Opti
 
 pub(crate) fn resolve_standard_baked_path(
     plugin_cfg: &ServerlessInvokeConfig,
-    etp_cfg: &FaasEtpConfig,
+    base_path: &str,
+    default_function: Option<&str>,
 ) -> BakedPath {
     if let Some(ov) = resolve_path_override(plugin_cfg) {
         return BakedPath::Fixed(ov.as_bytes().to_vec().into_boxed_slice());
     }
-    if let Some(fn_seg) = resolve_function_name(plugin_cfg, etp_cfg) {
-        let joined = join_base_and_suffix(&etp_cfg.base_path, fn_seg);
+    if let Some(fn_seg) = resolve_function_name(plugin_cfg, default_function) {
+        let joined = join_base_and_suffix(base_path, fn_seg);
         return BakedPath::Fixed(joined.into_bytes().into_boxed_slice());
     }
-    BakedPath::BasePrefix(etp_cfg.base_path.clone().into_boxed_str())
+    BakedPath::BasePrefix(base_path.into())
 }
 
 pub(crate) fn join_base_and_suffix(base: &str, suffix: &str) -> String {
@@ -301,10 +354,10 @@ pub(crate) fn join_base_and_suffix(base: &str, suffix: &str) -> String {
 pub(crate) fn bake_static_headers_wire(
     host_header: &str,
     forced_content_type: Option<&str>,
-    etp_cfg: &FaasEtpConfig,
+    etp_custom_headers: &[(String, String)],
     plugin_cfg: &ServerlessInvokeConfig,
     provider_headers: &[(&str, &str)],
-    include_generic_auth: bool,
+    generic_auth: Option<&HttpTargetSpec<'_>>,
 ) -> Box<[u8]> {
     let mut out = Vec::with_capacity(256);
     append_wire_header(&mut out, "Host", host_header);
@@ -312,7 +365,7 @@ pub(crate) fn bake_static_headers_wire(
     if let Some(ct) = forced_content_type {
         append_wire_header(&mut out, "Content-Type", ct);
     }
-    for (k, v) in &etp_cfg.custom_headers {
+    for (k, v) in etp_custom_headers {
         append_wire_header_sanitized(&mut out, k, v);
     }
     for (k, v) in &plugin_cfg.extra_headers {
@@ -321,32 +374,28 @@ pub(crate) fn bake_static_headers_wire(
     for &(k, v) in provider_headers {
         append_wire_header_sanitized(&mut out, k, v);
     }
-    if include_generic_auth {
-        if let Some(tok) = etp_cfg.bearer_token.as_deref() {
+    if let Some(auth) = generic_auth {
+        if let Some(tok) = auth.bearer_token {
             out.extend_from_slice(b"Authorization: Bearer ");
             out.extend_from_slice(tok.as_bytes());
             out.extend_from_slice(b"\r\n");
-        } else if let (Some(user), Some(pass)) =
-            (etp_cfg.username.as_deref(), etp_cfg.password.as_deref())
-        {
+        } else if let (Some(user), Some(pass)) = (auth.username, auth.password) {
             let b64 = BASE64_STD.encode(format!("{user}:{pass}").as_bytes());
             out.extend_from_slice(b"Authorization: Basic ");
             out.extend_from_slice(b64.as_bytes());
             out.extend_from_slice(b"\r\n");
         }
-        if let Some(api_key) = etp_cfg.api_key.as_deref() {
-            let header_name = etp_cfg.api_key_header.as_deref().unwrap_or("X-Api-Key");
-            append_wire_header(&mut out, header_name, api_key);
+        if let Some(api_key) = auth.api_key {
+            append_wire_header(&mut out, auth.api_key_header, api_key);
         }
     }
     out.into_boxed_slice()
 }
 
-pub(crate) fn bake_generic_hmac(etp_cfg: &FaasEtpConfig) -> Option<BakedHmac> {
-    let secret = etp_cfg.hmac_secret.as_deref()?;
-    let header_name = etp_cfg.hmac_header.as_deref().unwrap_or("X-Signature-256");
-    let mut prefix = Vec::with_capacity(header_name.len() + 9);
-    prefix.extend_from_slice(header_name.as_bytes());
+pub(crate) fn bake_generic_hmac(hmac_secret: Option<&str>, hmac_header: &str) -> Option<BakedHmac> {
+    let secret = hmac_secret?;
+    let mut prefix = Vec::with_capacity(hmac_header.len() + 9);
+    prefix.extend_from_slice(hmac_header.as_bytes());
     prefix.extend_from_slice(b": sha256=");
     Some(BakedHmac {
         key: hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes()),

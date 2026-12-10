@@ -504,7 +504,7 @@ func (r *Repository) RollbackToRevision(ctx context.Context, targetRev uint64, c
 				}
 				poolStr := string(item.Pool)
 				if strings.TrimSpace(poolStr) == "" || strings.TrimSpace(poolStr) == "null" {
-					poolStr = `{"pool_size":4,"connect_timeout_ms":2000,"idle_timeout_ms":60000}`
+					poolStr = `{"prewarm":0,"connect_timeout_ms":2000,"idle_timeout_ms":60000}`
 				}
 				if _, err := tx.Exec(ctx, `
 					INSERT INTO etps (id, kind, security, pool_json, tls_json, settings_json, enabled, version)
