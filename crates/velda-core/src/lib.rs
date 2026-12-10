@@ -31,7 +31,9 @@ pub use l7::request::L7Request;
 pub use l7::response::L7Response;
 
 pub use context::{
-    RequestContext, RequestState, UNASSIGNED_UPSTREAM_ID, UNMATCHED_ROUTE_ID, fnv1a_hash_32,
+    MAX_CONTAINER_TARGETS, MAX_UPSTREAM_TARGETS, RequestContext, RequestState,
+    TARGET_CONTAINER_BIT, TARGET_INDEX_MASK, UNASSIGNED_UPSTREAM_ID, UNMATCHED_ROUTE_ID,
+    container_target_id, container_target_index, fnv1a_hash_32, is_container_target,
     ja4_fingerprint_id, ja4_fingerprint_id_bytes,
 };
 

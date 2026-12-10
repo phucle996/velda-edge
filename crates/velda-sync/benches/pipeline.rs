@@ -33,6 +33,7 @@ fn sample_routes_json(count: usize) -> Vec<u8> {
                 downstream_idle_ms: Some(30_000),
             },
             upstream: format!("up-{:03}", i % 64),
+            container: String::new(),
             session_affinity: None,
             plugins: vec![],
             phase_plugins: Default::default(),

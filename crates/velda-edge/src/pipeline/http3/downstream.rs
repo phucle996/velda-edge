@@ -649,6 +649,95 @@ async fn process_http3_request(
         log_url_bytes = re_bytes;
     }
 
+    if velda_core::is_container_target(target_upstream) {
+        let overload_lvl = rt.overload.level();
+        if overload_lvl.is_shedding() {
+            let _ = responder
+                .send_response(
+                    velda_http3::server::early_response::precompiled_early_response(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        Some(req.headers.request_id()),
+                    ),
+                )
+                .await;
+            return;
+        }
+        let Some(worker) = rt.containers.get(target_upstream) else {
+            let _ = responder
+                .send_response(
+                    velda_http3::server::early_response::precompiled_early_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Some(req.headers.request_id()),
+                    ),
+                )
+                .await;
+            return;
+        };
+        let max_body = worker.max_request_body_bytes() as usize;
+        if max_body > 0 && req.body.len() > max_body {
+            let _ = responder
+                .send_response(
+                    velda_http3::server::early_response::precompiled_early_response(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        Some(req.headers.request_id()),
+                    ),
+                )
+                .await;
+            return;
+        }
+        let bytes_rx = req.body.len() as u64;
+        let mut resp = worker.handle_http(&mut req).await;
+        resp.headers
+            .set_request_id(req.headers.request_id().clone());
+        if let Some(post_hooks) = &plan.post_response_hooks {
+            velda_plugin::run_post_response_plan(
+                &plan.arena,
+                post_hooks,
+                &req.state,
+                &req.headers,
+                &mut resp,
+            )
+            .await;
+        }
+        let reason = crate::pipeline::reason_from_http(resp.status);
+        let status_code = resp.status.as_u16();
+        let bytes_tx = resp.body.len() as u64;
+        let _ = responder.send_response(resp).await;
+        let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
+        global_metrics().record_early_completion(
+            PipeKind::BufferedH3H1,
+            StreamCompletion::new(reason, bytes_rx, bytes_tx, duration_ns, 0),
+        );
+        if emit_telemetry {
+            velda_observability::global_telemetry_store().emit(
+                &velda_observability::TelemetryRecord {
+                    request_id: velda_core::request_id::entropy(req.state.request_id),
+                    ingress_time_nanos: ingress_nanos,
+                    duration_ns,
+                    peer_ip: req.state.client_ip,
+                    bytes_rx: bytes_rx.min(u32::MAX as u64) as u32,
+                    bytes_tx: bytes_tx.min(u32::MAX as u64) as u32,
+                    upstream_ip: 0,
+                    upstream_port: 0,
+                    status_code,
+                    route_id: route.id,
+                    upstream_id: target_upstream,
+                    ua_major_version,
+                    rpc_msgs_or_flags: 0,
+                    pipe: velda_core::PipeKind::BufferedH3H1,
+                    reason,
+                    method: log_method,
+                    record_kind: 0,
+                    ua_family,
+                    ua_os,
+                    url_len: log_url_len,
+                    url_bytes: log_url_bytes,
+                },
+            );
+        }
+        return;
+    }
+
     let Some(upstream_target) = rt.upstreams.http.get(target_upstream) else {
         tracing::error!(
             listener = %listener_id,

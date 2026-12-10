@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use velda_sync::domain::container::{self, ContainerSyncConfig};
 use velda_sync::domain::etp::{self, EtpSyncConfig};
 use velda_sync::domain::listener::{self, ListenerConfig};
 use velda_sync::domain::plugin::{self, PluginConfig};
@@ -127,4 +128,14 @@ pub(crate) fn load_etps(runtime_dir: &Path) -> Result<Vec<EtpSyncConfig>, EdgeEr
     let bytes = std::fs::read(&path)?;
     let file = etp::unpack_etps(&bytes)?;
     Ok(file.etps)
+}
+
+pub(crate) fn load_containers(runtime_dir: &Path) -> Result<Vec<ContainerSyncConfig>, EdgeError> {
+    let path = runtime_dir.join("containers.bin");
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let bytes = std::fs::read(&path)?;
+    let (_header, containers) = container::unpack_containers_from_binary(&bytes)?;
+    Ok(containers)
 }

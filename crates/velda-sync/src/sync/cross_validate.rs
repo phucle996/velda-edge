@@ -7,6 +7,9 @@ pub fn validate_streaming_policy(
     upstreams: &[upstream::UpstreamConfig],
 ) -> Result<(), SyncError> {
     for route in routes {
+        if !route.container.is_empty() {
+            continue;
+        }
         let Some(listener) = listeners.iter().find(|l| l.id == route.listener) else {
             continue;
         };
@@ -140,6 +143,7 @@ mod tests {
             match_rule: RouteMatch::default(),
             timeouts: RouteTimeouts::default(),
             upstream: upstream.into(),
+            container: String::new(),
             session_affinity: None,
             plugins: vec![],
             phase_plugins: Default::default(),

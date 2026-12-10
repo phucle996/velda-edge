@@ -186,6 +186,16 @@ fn validate_upstreams_internal<F>(
 where
     F: Fn() -> velda_core::hardware::RdmaProfile,
 {
+    if upstreams.len() > velda_core::MAX_UPSTREAM_TARGETS {
+        return Err(SyncError::Validation {
+            domain: "upstreams".into(),
+            reason: format!(
+                "Upstream count {} exceeds maximum {}",
+                upstreams.len(),
+                velda_core::MAX_UPSTREAM_TARGETS
+            ),
+        });
+    }
     let mut seen_ids = HashSet::with_capacity(upstreams.len());
     let mut host_rdma_profile: Option<velda_core::hardware::RdmaProfile> = None;
 

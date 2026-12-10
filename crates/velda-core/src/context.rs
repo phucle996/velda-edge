@@ -4,6 +4,25 @@ use crate::lut::HttpMethod;
 
 pub const UNMATCHED_ROUTE_ID: u16 = u16::MAX;
 pub const UNASSIGNED_UPSTREAM_ID: u16 = u16::MAX;
+pub const TARGET_CONTAINER_BIT: u16 = 0x8000;
+pub const TARGET_INDEX_MASK: u16 = 0x7FFF;
+pub const MAX_UPSTREAM_TARGETS: usize = 32_768;
+pub const MAX_CONTAINER_TARGETS: usize = 32_767;
+
+#[inline(always)]
+pub const fn is_container_target(id: u16) -> bool {
+    id != UNASSIGNED_UPSTREAM_ID && (id & TARGET_CONTAINER_BIT) != 0
+}
+
+#[inline(always)]
+pub const fn container_target_id(index: u16) -> u16 {
+    TARGET_CONTAINER_BIT | (index & TARGET_INDEX_MASK)
+}
+
+#[inline(always)]
+pub const fn container_target_index(id: u16) -> usize {
+    (id & TARGET_INDEX_MASK) as usize
+}
 
 #[inline]
 pub const fn fnv1a_hash_32(name: &str) -> u32 {

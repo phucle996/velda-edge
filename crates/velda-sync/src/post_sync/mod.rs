@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::Path;
 
 use crate::SyncError;
-use crate::domain::{etp, listener, plugin, route, upstream};
+use crate::domain::{container, etp, listener, plugin, route, upstream};
 
 pub use ipc::{IpcNotifier, SyncNotification, notify_cycle_completed, send_notification};
 
@@ -93,6 +93,15 @@ pub(crate) fn load_lkg_etps(storage_dir: &Path) -> Vec<etp::EtpSyncConfig> {
         .ok()
         .and_then(|bytes| etp::unpack_etps(&bytes).ok())
         .map(|f| f.etps)
+        .unwrap_or_default()
+}
+
+pub(crate) fn load_lkg_containers(storage_dir: &Path) -> Vec<container::ContainerSyncConfig> {
+    let lkg = storage_dir.join("runtime/containers.bin");
+    fs::read(&lkg)
+        .ok()
+        .and_then(|bytes| container::unpack_containers_from_binary(&bytes).ok())
+        .map(|(_, list)| list)
         .unwrap_or_default()
 }
 

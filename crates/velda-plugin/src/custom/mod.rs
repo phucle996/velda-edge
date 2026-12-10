@@ -11,20 +11,20 @@ use crate::pre_route::PreRoutePlugin;
 use crate::pre_upstream::PreUpstreamPlugin;
 use crate::task::TaskHandle;
 
-pub mod container;
+pub mod script;
 pub mod serverless_invoke;
 
-pub use container::{
+pub use script::{
     ACTION_CONTINUE, ACTION_REJECT, ACTION_RESPOND, BodyMode, CTX_HEADER_LEN, ContainerLimits,
-    ContainerOutcome, CustomContainerConfig, CustomContainerPlugin, CustomFailMode,
-    DEFAULT_CALL_DEPTH, DEFAULT_CODE_BYTES, DEFAULT_FUEL_LIMIT, DEFAULT_HEAP_BYTES,
-    DEFAULT_LOG_BYTES, DEFAULT_RODATA_BYTES, DEFAULT_STACK_BYTES, HeaderMode, MAX_BODY_CLONE_BYTES,
-    MAX_FUEL_LIMIT, MAX_HEADER_CLONE_BYTES, MAX_LOG_BYTES, MAX_WASM_BINARY_BYTES, META_SCRATCH_LEN,
-    MIN_FUEL_LIMIT, MIN_MUT_LOG_LEN, OP_BODY_SET, OP_HEADER_DEL, OP_HEADER_SET, OP_REJECT,
-    OP_RESPOND, OP_SET_STATUS, PHASE_POST_RESPONSE, PHASE_PRE_ROUTE, PHASE_PRE_UPSTREAM,
-    VELDA_ABI_VERSION, VELDA_META_MAGIC, VELDA_META_SECTION, ValidatedModule, VeldaMeta,
-    artifacts_dir, decode_and_validate, embed_velda_meta_section, is_valid_sha256_hex,
-    set_artifacts_dir, validate_custom_container_config,
+    ContainerOutcome, CustomFailMode, CustomScriptConfig, CustomScriptPlugin, DEFAULT_CALL_DEPTH,
+    DEFAULT_CODE_BYTES, DEFAULT_FUEL_LIMIT, DEFAULT_HEAP_BYTES, DEFAULT_LOG_BYTES,
+    DEFAULT_RODATA_BYTES, DEFAULT_STACK_BYTES, HeaderMode, MAX_BODY_CLONE_BYTES, MAX_FUEL_LIMIT,
+    MAX_HEADER_CLONE_BYTES, MAX_LOG_BYTES, MAX_WASM_BINARY_BYTES, META_SCRATCH_LEN, MIN_FUEL_LIMIT,
+    MIN_MUT_LOG_LEN, OP_BODY_SET, OP_HEADER_DEL, OP_HEADER_SET, OP_REJECT, OP_RESPOND,
+    OP_SET_STATUS, PHASE_POST_RESPONSE, PHASE_PRE_ROUTE, PHASE_PRE_UPSTREAM, VELDA_ABI_VERSION,
+    VELDA_META_MAGIC, VELDA_META_SECTION, ValidatedModule, VeldaMeta, artifacts_dir,
+    decode_and_validate, embed_velda_meta_section, is_valid_sha256_hex, set_artifacts_dir,
+    validate_custom_script_config,
 };
 pub use serverless_invoke::{
     InvocationMode, PayloadFormat, ServerlessFallback, ServerlessInvokeConfig,
@@ -33,7 +33,7 @@ pub use serverless_invoke::{
 
 #[derive(Clone)]
 pub enum CustomPlugin {
-    Container(Arc<CustomContainerPlugin>),
+    Script(Arc<CustomScriptPlugin>),
     ServerlessInvoke(Arc<ServerlessInvokePlugin>),
 }
 
@@ -41,7 +41,7 @@ impl CustomPlugin {
     #[inline]
     pub fn id(&self) -> &str {
         match self {
-            Self::Container(p) => p.id(),
+            Self::Script(p) => p.id(),
             Self::ServerlessInvoke(p) => p.id(),
         }
     }
@@ -49,7 +49,7 @@ impl CustomPlugin {
     #[inline]
     pub fn code_task_weight(&self) -> u8 {
         match self {
-            Self::Container(p) => p.code_task_weight(),
+            Self::Script(p) => p.code_task_weight(),
             Self::ServerlessInvoke(p) => p.code_task_weight(),
         }
     }
@@ -57,7 +57,7 @@ impl CustomPlugin {
     #[inline]
     pub fn input_task_weight(&self) -> u8 {
         match self {
-            Self::Container(p) => p.input_task_weight(),
+            Self::Script(p) => p.input_task_weight(),
             Self::ServerlessInvoke(p) => p.input_task_weight(),
         }
     }
@@ -65,7 +65,7 @@ impl CustomPlugin {
     #[inline]
     pub fn run_in_background(&self) -> bool {
         match self {
-            Self::Container(p) => p.run_in_background(),
+            Self::Script(p) => p.run_in_background(),
             Self::ServerlessInvoke(p) => p.run_in_background(),
         }
     }
@@ -73,7 +73,7 @@ impl CustomPlugin {
     #[inline]
     pub fn capability(&self) -> PluginCapability {
         match self {
-            Self::Container(p) => p.compute_capability(),
+            Self::Script(p) => p.compute_capability(),
             Self::ServerlessInvoke(p) => p.compute_capability(),
         }
     }
@@ -81,14 +81,14 @@ impl CustomPlugin {
     #[inline]
     pub fn supported_protocols(&self) -> SupportedProtocols {
         match self {
-            Self::Container(_) | Self::ServerlessInvoke(_) => SupportedProtocols::ALL_HTTP,
+            Self::Script(_) | Self::ServerlessInvoke(_) => SupportedProtocols::ALL_HTTP,
         }
     }
 
     #[inline]
     pub fn etp_id(&self) -> Option<&str> {
         match self {
-            Self::Container(_) => None,
+            Self::Script(_) => None,
             Self::ServerlessInvoke(p) => p.etp_id_str(),
         }
     }
@@ -96,15 +96,15 @@ impl CustomPlugin {
     #[inline]
     pub fn attach_etp(&self, instance: &velda_etp::EtpInstance) -> Result<(), PluginError> {
         match self {
-            Self::Container(_) => Ok(()),
+            Self::Script(_) => Ok(()),
             Self::ServerlessInvoke(p) => PreUpstreamPlugin::attach_etp(p.as_ref(), instance),
         }
     }
 
     #[inline]
-    pub fn as_container(&self) -> Option<&Arc<CustomContainerPlugin>> {
+    pub fn as_script(&self) -> Option<&Arc<CustomScriptPlugin>> {
         match self {
-            Self::Container(p) => Some(p),
+            Self::Script(p) => Some(p),
             Self::ServerlessInvoke(_) => None,
         }
     }
@@ -112,7 +112,7 @@ impl CustomPlugin {
     #[inline]
     pub fn ptr_id(&self) -> usize {
         match self {
-            Self::Container(p) => Arc::as_ptr(p) as usize,
+            Self::Script(p) => Arc::as_ptr(p) as usize,
             Self::ServerlessInvoke(p) => Arc::as_ptr(p) as usize,
         }
     }
@@ -120,7 +120,7 @@ impl CustomPlugin {
     #[inline]
     pub fn try_on_pre_route(&self, req: &mut L7Request) -> Option<Action> {
         match self {
-            Self::Container(p) => Some(PreRoutePlugin::on_request(p.as_ref(), req)),
+            Self::Script(p) => Some(PreRoutePlugin::on_request(p.as_ref(), req)),
             Self::ServerlessInvoke(p) => {
                 let mut unused = 0u32;
                 PreUpstreamPlugin::try_on_upstream_request(p.as_ref(), req, &mut unused)
@@ -130,7 +130,7 @@ impl CustomPlugin {
 
     pub async fn on_pre_route_async(&self, req: &mut L7Request) -> Action {
         match self {
-            Self::Container(p) => PreRoutePlugin::on_request(p.as_ref(), req),
+            Self::Script(p) => PreRoutePlugin::on_request(p.as_ref(), req),
             Self::ServerlessInvoke(p) => {
                 let mut unused = 0u32;
                 PreUpstreamPlugin::on_upstream_request_async(p.as_ref(), req, &mut unused).await
@@ -141,11 +141,7 @@ impl CustomPlugin {
     #[inline]
     pub fn try_on_pre_upstream(&self, req: &mut L7Request, targets: &mut u32) -> Option<Action> {
         match self {
-            Self::Container(p) => Some(PreUpstreamPlugin::on_upstream_request(
-                p.as_ref(),
-                req,
-                targets,
-            )),
+            Self::Script(p) => PreUpstreamPlugin::try_on_upstream_request(p.as_ref(), req, targets),
             Self::ServerlessInvoke(p) => {
                 PreUpstreamPlugin::try_on_upstream_request(p.as_ref(), req, targets)
             }
@@ -154,7 +150,9 @@ impl CustomPlugin {
 
     pub async fn on_pre_upstream_async(&self, req: &mut L7Request, targets: &mut u32) -> Action {
         match self {
-            Self::Container(p) => PreUpstreamPlugin::on_upstream_request(p.as_ref(), req, targets),
+            Self::Script(p) => {
+                PreUpstreamPlugin::on_upstream_request_async(p.as_ref(), req, targets).await
+            }
             Self::ServerlessInvoke(p) => {
                 PreUpstreamPlugin::on_upstream_request_async(p.as_ref(), req, targets).await
             }
@@ -169,7 +167,7 @@ impl CustomPlugin {
         resp: &mut L7Response,
     ) -> Option<()> {
         match self {
-            Self::Container(p) => {
+            Self::Script(p) => {
                 PostResponsePlugin::on_response(p.as_ref(), req_state, req_headers, resp);
                 Some(())
             }
@@ -184,7 +182,7 @@ impl CustomPlugin {
         resp: &mut L7Response,
     ) {
         match self {
-            Self::Container(p) => {
+            Self::Script(p) => {
                 PostResponsePlugin::on_response(p.as_ref(), req_state, req_headers, resp);
             }
             Self::ServerlessInvoke(p) => {
@@ -200,7 +198,7 @@ impl CustomPlugin {
         weight: u8,
     ) -> Option<tokio::task::JoinHandle<()>> {
         match self {
-            Self::Container(p) => p.spawn_task_with_weight(handle, shutdown, weight),
+            Self::Script(p) => p.spawn_task_with_weight(handle, shutdown, weight),
             Self::ServerlessInvoke(p) => p.spawn_task_with_weight(handle, shutdown, weight),
         }
     }
@@ -208,7 +206,7 @@ impl CustomPlugin {
 
 #[inline]
 pub fn owns_kind(kind: &str) -> bool {
-    matches!(kind, "custom_container" | "serverless_invoke")
+    matches!(kind, "custom_script" | "serverless_invoke")
 }
 
 pub fn parse_custom_task_weight(
@@ -264,7 +262,7 @@ pub fn task_descriptor(
     let input_weight = parse_custom_task_weight(&config.id, &config.config)?;
     let is_background_phase = parse_custom_run_in_background(&config.id, &config.config)?;
     let code_weight = match config.kind.as_str() {
-        "custom_container" => 0,
+        "custom_script" => 0,
         "serverless_invoke" => {
             let is_async = config
                 .config
@@ -292,7 +290,7 @@ pub fn task_descriptor(
 
 pub fn instantiate(config: &PluginConfig) -> Result<CustomPlugin, PluginError> {
     match config.kind.as_str() {
-        "custom_container" => Ok(CustomPlugin::Container(container::instantiate(config)?)),
+        "custom_script" => Ok(CustomPlugin::Script(script::instantiate(config)?)),
         "serverless_invoke" => Ok(CustomPlugin::ServerlessInvoke(Arc::new(
             ServerlessInvokePlugin::from_config(config)?,
         ))),
@@ -352,11 +350,11 @@ mod tests {
     }
 
     #[test]
-    fn reject_incomplete_custom_container_config() {
+    fn reject_incomplete_custom_script_config() {
         let missing_w = serde_json::json!({
             "artifact_sha256": "a".repeat(64)
         });
-        let err = validate_custom_container_config("missing-w", &missing_w)
+        let err = validate_custom_script_config("missing-w", &missing_w)
             .unwrap_err()
             .to_string();
         assert!(err.contains("missing field"), "unexpected err: {err}");
@@ -381,7 +379,7 @@ mod tests {
             )
         "#;
         let wasm = make_wat_plugin(body_wat, arena_len, meta);
-        let cfg = CustomContainerConfig {
+        let cfg = CustomScriptConfig {
             artifact_sha256: "a".repeat(64),
             task_weight: 0,
             run_in_background: false,
@@ -398,7 +396,7 @@ mod tests {
             idle_ttl_ms: 60_000,
             max_code_bytes: DEFAULT_CODE_BYTES,
         };
-        let plugin = CustomContainerPlugin::from_wasm_bytes("test-container", cfg, &wasm).unwrap();
+        let plugin = CustomScriptPlugin::from_wasm_bytes("test-script", cfg, &wasm).unwrap();
         plugin.prewarm_current_core().unwrap();
 
         let mut req = L7Request::new(
@@ -449,7 +447,7 @@ mod tests {
             )
         "#;
         let wasm = make_wat_plugin(body_wat, arena_len, meta);
-        let cfg = CustomContainerConfig {
+        let cfg = CustomScriptConfig {
             artifact_sha256: "b".repeat(64),
             task_weight: 0,
             run_in_background: false,
@@ -467,7 +465,7 @@ mod tests {
             max_code_bytes: DEFAULT_CODE_BYTES,
         };
         let plugin = std::sync::Arc::new(
-            CustomContainerPlugin::from_wasm_bytes("heavy-fn", cfg, &wasm).unwrap(),
+            CustomScriptPlugin::from_wasm_bytes("heavy-fn", cfg, &wasm).unwrap(),
         );
         assert!(plugin.is_heavy_sliced());
 

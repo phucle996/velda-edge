@@ -3,6 +3,7 @@ use sha2::{Digest, Sha256};
 
 use crate::SyncError;
 
+pub mod container;
 pub mod etp;
 pub mod listener;
 pub mod plugin;
@@ -10,7 +11,15 @@ pub mod route;
 pub mod tls;
 pub mod upstream;
 
-pub const VALID_DOMAINS: &[&str] = &["listeners", "upstreams", "tls", "etp", "routes", "plugins"];
+pub const VALID_DOMAINS: &[&str] = &[
+    "listeners",
+    "upstreams",
+    "containers",
+    "tls",
+    "etp",
+    "routes",
+    "plugins",
+];
 
 pub fn is_valid_domain(name: &str) -> bool {
     VALID_DOMAINS.contains(&name)

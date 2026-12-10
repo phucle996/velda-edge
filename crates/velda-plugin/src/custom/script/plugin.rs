@@ -15,7 +15,7 @@ use velda_observability::{
     ContainerCompletion, TelemetryRecord, global_metrics, global_telemetry_store,
 };
 
-use super::config::{CustomContainerConfig, CustomFailMode, validate_custom_container_config};
+use super::config::{CustomFailMode, CustomScriptConfig, validate_custom_script_config};
 use crate::capability::{AccessLevel, PluginCapability, SupportedProtocols};
 use crate::config::PluginConfig;
 use crate::error::PluginError;
@@ -158,7 +158,7 @@ thread_local! {
     static HEAVY_POOLS: RefCell<Vec<Option<HeavyCorePool>>> = const { RefCell::new(Vec::new()) };
 }
 
-pub struct CustomContainerPlugin {
+pub struct CustomScriptPlugin {
     id: String,
     slot_idx: u16,
     generation: u64,
@@ -173,18 +173,18 @@ pub struct CustomContainerPlugin {
     run_in_background: bool,
 }
 
-impl Drop for CustomContainerPlugin {
+impl Drop for CustomScriptPlugin {
     fn drop(&mut self) {
         free_slot(self.slot_idx);
     }
 }
 
-impl CustomContainerPlugin {
+impl CustomScriptPlugin {
     pub fn from_config_with_dir(
         config: &PluginConfig,
         artifacts_dir: &Path,
     ) -> Result<Self, PluginError> {
-        let cfg = validate_custom_container_config(&config.id, &config.config)?;
+        let cfg = validate_custom_script_config(&config.id, &config.config)?;
         let wasm_path = artifacts_dir.join(format!("{}.wasm", cfg.artifact_sha256));
         let wasm_bytes = std::fs::read(&wasm_path).map_err(|e| {
             PluginError::Config(format!(
@@ -197,7 +197,7 @@ impl CustomContainerPlugin {
 
     pub fn from_wasm_bytes(
         id: impl Into<String>,
-        cfg: CustomContainerConfig,
+        cfg: CustomScriptConfig,
         wasm: &[u8],
     ) -> Result<Self, PluginError> {
         let limits = cfg.container_limits();
@@ -478,7 +478,7 @@ impl CustomContainerPlugin {
         Some(crate::task::spawn_task(
             handle,
             crate::task::Task {
-                name: "custom_container_bg",
+                name: "custom_script_bg",
                 task_weight: weight,
                 fut: async move {
                     let _ = plugin.prewarm_current_core();
@@ -682,7 +682,7 @@ impl CustomContainerPlugin {
     }
 }
 
-impl PreRoutePlugin for CustomContainerPlugin {
+impl PreRoutePlugin for CustomScriptPlugin {
     fn id(&self) -> &str {
         &self.id
     }
@@ -704,7 +704,7 @@ impl PreRoutePlugin for CustomContainerPlugin {
     }
 }
 
-impl PreUpstreamPlugin for CustomContainerPlugin {
+impl PreUpstreamPlugin for CustomScriptPlugin {
     fn id(&self) -> &str {
         &self.id
     }
@@ -749,7 +749,7 @@ impl PreUpstreamPlugin for CustomContainerPlugin {
     }
 }
 
-impl PostResponsePlugin for CustomContainerPlugin {
+impl PostResponsePlugin for CustomScriptPlugin {
     fn id(&self) -> &str {
         &self.id
     }

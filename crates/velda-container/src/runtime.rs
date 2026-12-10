@@ -10,7 +10,7 @@ use crate::jit_x86_64::{NativeModule, NativeSliceState, SliceExecResult, compile
 use crate::limits::ContainerLimits;
 use crate::memory::ContainerArena;
 use crate::meta::VeldaMeta;
-use crate::validator::{ValidatedModule, decode_and_validate};
+use crate::validator::{ValidatedModule, decode_and_validate, decode_and_validate_serverless};
 use crate::vm::{VmSliceResult, VmSliceState, execute_vm, resume_vm_slice, start_vm_slice};
 
 pub const CTX_HEADER_LEN: usize = 88;
@@ -53,8 +53,7 @@ pub struct ContainerImage {
 }
 
 impl ContainerImage {
-    pub fn from_wasm(wasm: &[u8], limits: ContainerLimits) -> Result<Self, ContainerError> {
-        let module = decode_and_validate(wasm, limits)?;
+    fn from_validated(module: ValidatedModule) -> Self {
         #[cfg(target_arch = "x86_64")]
         let (native, backend) = match compile_x86_64(&module) {
             Ok(nm) => (Some(nm), ExecBackend::NativeX86_64),
@@ -63,12 +62,28 @@ impl ContainerImage {
         #[cfg(not(target_arch = "x86_64"))]
         let backend = ExecBackend::PortableVm;
 
-        Ok(Self {
+        Self {
             module,
             #[cfg(target_arch = "x86_64")]
             native,
             backend,
-        })
+        }
+    }
+
+    pub fn from_wasm(wasm: &[u8], limits: ContainerLimits) -> Result<Self, ContainerError> {
+        Ok(Self::from_validated(decode_and_validate(wasm, limits)?))
+    }
+
+    pub fn from_wasm_serverless(
+        wasm: &[u8],
+        limits: ContainerLimits,
+        max_body_bytes: u32,
+    ) -> Result<Self, ContainerError> {
+        Ok(Self::from_validated(decode_and_validate_serverless(
+            wasm,
+            limits,
+            max_body_bytes,
+        )?))
     }
 
     #[inline]

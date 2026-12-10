@@ -22,7 +22,7 @@ pub struct PluginTable {
     pub background: BackgroundPhasePlan,
     pub task_plan: TaskPlan,
     pub background_fingerprints: Vec<(String, u64)>,
-    pub custom_plugins: Vec<Arc<velda_plugin::CustomContainerPlugin>>,
+    pub custom_plugins: Vec<Arc<velda_plugin::CustomScriptPlugin>>,
     pub empty_plan: Arc<RoutePluginPlan>,
 }
 
@@ -101,9 +101,9 @@ pub fn build_plugin_table(
             bg_indices.push(i as u8);
         }
         if let LoadedPlugin::Custom(ref c) = loaded
-            && let Some(container) = c.as_container()
+            && let Some(script) = c.as_script()
         {
-            custom_plugins.push(Arc::clone(container));
+            custom_plugins.push(Arc::clone(script));
         }
         loaded_list.push(loaded);
     }
@@ -380,6 +380,7 @@ mod tests {
                 },
                 timeouts: RouteTimeouts::default(),
                 upstream: "orders-v1".into(),
+                container: String::new(),
                 session_affinity: None,
                 plugins: vec![
                     "ip-orders".into(),
@@ -398,6 +399,7 @@ mod tests {
                 },
                 timeouts: RouteTimeouts::default(),
                 upstream: "payments-v1".into(),
+                container: String::new(),
                 session_affinity: None,
                 plugins: vec!["ip-payments".into(), "canary-payments".into()],
                 phase_plugins: Default::default(),

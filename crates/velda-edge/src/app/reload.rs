@@ -5,7 +5,7 @@ use velda_ingress::IngressHandle;
 use velda_sync::post_sync::ipc::SyncNotification;
 
 use crate::app::config::{
-    load_etps, load_listeners, load_plugins, load_routes, load_tls, load_upstreams,
+    load_containers, load_etps, load_listeners, load_plugins, load_routes, load_tls, load_upstreams,
 };
 use crate::app::profile::RuntimeProfile;
 use crate::error::EdgeError;
@@ -45,6 +45,7 @@ pub fn load_initial_runtime(
     let has_lkg = runtime_dir.join("listeners.bin").exists()
         || runtime_dir.join("routes.bin").exists()
         || runtime_dir.join("upstreams.bin").exists()
+        || runtime_dir.join("containers.bin").exists()
         || runtime_dir.join("plugins.bin").exists()
         || runtime_dir.join("tls.bin").exists()
         || runtime_dir.join("etp.bin").exists();
@@ -60,6 +61,15 @@ pub fn load_initial_runtime(
     let listeners = load_listeners(runtime_dir)?;
     let routes = load_routes(runtime_dir)?;
     let upstreams = load_upstreams(runtime_dir)?;
+    let containers = load_containers(runtime_dir)?;
+    let artifacts_dir = runtime_dir
+        .parent()
+        .map(|p| p.join("artifacts"))
+        .unwrap_or_else(velda_plugin::custom::artifacts_dir);
+    let containers_table = Arc::new(crate::runtime::build_container_table(
+        &containers,
+        &artifacts_dir,
+    )?);
 
     velda_sync::sync::validate_streaming_policy(&listeners, &routes, &upstreams).map_err(|e| {
         EdgeError::InvalidConfig {
@@ -110,6 +120,7 @@ pub fn load_initial_runtime(
         listeners,
         routes,
         upstreams,
+        containers,
         plugins: load_plugins(runtime_dir)?,
         tls,
         etps,
@@ -133,8 +144,11 @@ pub fn load_initial_runtime(
         &etp_table,
     )?);
 
-    let route_to_upstream =
-        crate::runtime::build_runtime_luts(&runtime_config.routes, &runtime_config.upstreams);
+    let route_to_upstream = crate::runtime::build_runtime_luts(
+        &runtime_config.routes,
+        &runtime_config.upstreams,
+        &runtime_config.containers,
+    );
 
     Ok(Runtime {
         revision: 1,
@@ -142,6 +156,7 @@ pub fn load_initial_runtime(
         router,
         pipelines,
         upstreams: upstreams_table,
+        containers: containers_table,
         route_to_upstream,
         plugins,
         tls_server,
@@ -174,6 +189,7 @@ pub async fn apply_reload(
         tls_server,
         tls_client,
         upstreams,
+        containers,
         listeners_changed,
         routes_changed,
         upstreams_changed,
@@ -187,6 +203,7 @@ pub async fn apply_reload(
         let mut listeners_changed = false;
         let mut routes_changed = false;
         let mut upstreams_changed = false;
+        let mut containers_changed = false;
         let mut plugins_changed = false;
         let mut etps_changed = false;
 
@@ -206,6 +223,10 @@ pub async fn apply_reload(
                 "upstreams" => {
                     config.upstreams = load_upstreams(&rdir_stage1)?;
                     upstreams_changed = true;
+                }
+                "containers" => {
+                    config.containers = load_containers(&rdir_stage1)?;
+                    containers_changed = true;
                 }
                 "plugins" => {
                     config.plugins = load_plugins(&rdir_stage1)?;
@@ -267,6 +288,19 @@ pub async fn apply_reload(
             cur_stage1.upstreams.clone()
         };
 
+        let containers = if containers_changed {
+            let artifacts_dir = rdir_stage1
+                .parent()
+                .map(|p| p.join("artifacts"))
+                .unwrap_or_else(velda_plugin::custom::artifacts_dir);
+            Arc::new(crate::runtime::build_container_table(
+                &config.containers,
+                &artifacts_dir,
+            )?)
+        } else {
+            cur_stage1.containers.clone()
+        };
+
         Ok::<_, EdgeError>((
             config,
             router,
@@ -274,6 +308,7 @@ pub async fn apply_reload(
             tls_server,
             tls_client,
             upstreams,
+            containers,
             listeners_changed,
             routes_changed,
             upstreams_changed,
@@ -339,14 +374,18 @@ pub async fn apply_reload(
         let overload = cur_stage3.overload.clone();
         let memory_arena = cur_stage3.memory_arena.clone();
         let io_owner = cur_stage3.io_owner;
-        let route_to_upstream =
-            crate::runtime::build_runtime_luts(&config.routes, &config.upstreams);
+        let route_to_upstream = crate::runtime::build_runtime_luts(
+            &config.routes,
+            &config.upstreams,
+            &config.containers,
+        );
         let candidate = Runtime {
             revision: new_revision,
             config,
             router,
             pipelines,
             upstreams,
+            containers,
             route_to_upstream,
             tls_server,
             tls_client,

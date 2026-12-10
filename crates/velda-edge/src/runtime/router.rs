@@ -145,7 +145,16 @@ pub fn build_router(
                 }
             };
 
-            if let Some(up) = upstreams.iter().find(|u| u.id == route.upstream) {
+            if !route.container.is_empty() {
+                if protocol_str == "grpc" {
+                    return Err(EdgeError::InvalidConfig {
+                        detail: format!(
+                            "Cross-protocol violation: gRPC route '{}' cannot target HTTP container '{}'",
+                            route.id, route.container
+                        ),
+                    });
+                }
+            } else if let Some(up) = upstreams.iter().find(|u| u.id == route.upstream) {
                 let route_family = velda_core::ProtocolFamily::parse(protocol_str);
                 let up_family = velda_core::ProtocolFamily::parse(&up.protocol.application);
                 if route_family != up_family {
@@ -343,6 +352,7 @@ mod tests {
                 },
                 timeouts: RouteTimeouts::default(),
                 upstream: "postgres-backend".into(),
+                container: String::new(),
                 session_affinity: None,
                 plugins: vec![],
                 phase_plugins: Default::default(),
@@ -357,6 +367,7 @@ mod tests {
                 },
                 timeouts: RouteTimeouts::default(),
                 upstream: "dns-backend".into(),
+                container: String::new(),
                 session_affinity: None,
                 plugins: vec![],
                 phase_plugins: Default::default(),
@@ -371,6 +382,7 @@ mod tests {
                 },
                 timeouts: RouteTimeouts::default(),
                 upstream: "dns-backend".into(),
+                container: String::new(),
                 session_affinity: Some(velda_sync::domain::route::SessionAffinityConfig::token(
                     0, 8,
                 )),
@@ -387,6 +399,7 @@ mod tests {
                 },
                 timeouts: RouteTimeouts::default(),
                 upstream: "http-backend".into(),
+                container: String::new(),
                 session_affinity: None,
                 plugins: vec![],
                 phase_plugins: Default::default(),
@@ -401,6 +414,7 @@ mod tests {
                 },
                 timeouts: RouteTimeouts::default(),
                 upstream: "http-backend".into(),
+                container: String::new(),
                 session_affinity: None,
                 plugins: vec![],
                 phase_plugins: Default::default(),

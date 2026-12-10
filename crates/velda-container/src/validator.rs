@@ -275,18 +275,39 @@ pub fn decode_and_validate(
 ) -> Result<ValidatedModule, ContainerError> {
     limits.validate()?;
     let decoded = decode_wasm(wasm)?;
-    validate_decoded(decoded, limits)
+    validate_decoded_with_default(decoded, limits, None)
+}
+
+pub fn decode_and_validate_serverless(
+    wasm: &[u8],
+    limits: ContainerLimits,
+    max_body_bytes: u32,
+) -> Result<ValidatedModule, ContainerError> {
+    limits.validate()?;
+    let decoded = decode_wasm(wasm)?;
+    validate_decoded_with_default(decoded, limits, Some(VeldaMeta::serverless(max_body_bytes)))
 }
 
 pub fn validate_decoded(
     decoded: DecodedWasm,
     limits: ContainerLimits,
 ) -> Result<ValidatedModule, ContainerError> {
-    let meta = decoded.velda_meta.ok_or_else(|| {
-        ContainerError::Validation(
-            "missing mandatory 'velda_meta' custom section (no silent fallback)".into(),
-        )
-    })?;
+    validate_decoded_with_default(decoded, limits, None)
+}
+
+fn validate_decoded_with_default(
+    decoded: DecodedWasm,
+    limits: ContainerLimits,
+    default_meta: Option<VeldaMeta>,
+) -> Result<ValidatedModule, ContainerError> {
+    let meta = match decoded.velda_meta.or(default_meta) {
+        Some(m) => m,
+        None => {
+            return Err(ContainerError::Validation(
+                "missing mandatory 'velda_meta' custom section (no silent fallback)".into(),
+            ));
+        }
+    };
     meta.validate()?;
 
     let mem = decoded.memory.ok_or_else(|| {

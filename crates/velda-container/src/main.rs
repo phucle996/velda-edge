@@ -21,6 +21,10 @@ struct ValidateInput {
     wasm_zstd_base64: Option<String>,
     #[serde(default)]
     limits: ContainerLimits,
+    #[serde(default)]
+    serverless: bool,
+    #[serde(default)]
+    max_body_bytes: u32,
 }
 
 #[derive(Debug, Serialize)]
@@ -80,6 +84,10 @@ struct SimulateInput {
     wasm_zstd_base64: Option<String>,
     #[serde(default)]
     limits: ContainerLimits,
+    #[serde(default)]
+    serverless: bool,
+    #[serde(default)]
+    max_body_bytes: u32,
     #[serde(default = "default_fail_mode")]
     fail_mode: ContainerFailMode,
     #[serde(default)]
@@ -321,7 +329,12 @@ fn run_validate(input: ValidateInput) -> ValidateOutput {
         }
     };
     let t0 = Instant::now();
-    let image = match ContainerImage::from_wasm(&raw, input.limits) {
+    let load_res = if input.serverless {
+        ContainerImage::from_wasm_serverless(&raw, input.limits, input.max_body_bytes)
+    } else {
+        ContainerImage::from_wasm(&raw, input.limits)
+    };
+    let image = match load_res {
         Ok(i) => i,
         Err(e) => {
             return ValidateOutput {
@@ -426,7 +439,12 @@ fn run_simulate(input: SimulateInput) -> SimulateOutput {
     let z_b64 = base64::engine::general_purpose::STANDARD.encode(&compressed);
 
     let t0 = Instant::now();
-    let image = match ContainerImage::from_wasm(&raw, input.limits) {
+    let load_res = if input.serverless {
+        ContainerImage::from_wasm_serverless(&raw, input.limits, input.max_body_bytes)
+    } else {
+        ContainerImage::from_wasm(&raw, input.limits)
+    };
+    let image = match load_res {
         Ok(i) => i,
         Err(e) => return sim_error(&e.to_string(), input.limits.max_fuel),
     };

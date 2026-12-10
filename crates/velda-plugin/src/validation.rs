@@ -29,7 +29,7 @@ pub fn canonical_protocol_family_for_kind(kind: &str) -> Option<&'static str> {
         | "response_header_mutation"
         | "response_compression"
         | "openai_token_quota"
-        | "custom_container" => Some("http"),
+        | "custom_script" => Some("http"),
         "ip_filter"
         | "api_key_auth"
         | "jwt_auth"
@@ -317,11 +317,9 @@ pub fn validate_plugin_config(plugin: &mut PluginConfig) -> Result<(), PluginErr
             plugin.config =
                 serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
         }
-        "custom_container" => {
-            let normalized = crate::custom::container::validate_custom_container_config(
-                &plugin.id,
-                &plugin.config,
-            )?;
+        "custom_script" => {
+            let normalized =
+                crate::custom::script::validate_custom_script_config(&plugin.id, &plugin.config)?;
             plugin.config =
                 serde_json::to_value(normalized).map_err(|e| PluginError::Config(e.to_string()))?;
         }

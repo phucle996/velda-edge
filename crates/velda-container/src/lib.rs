@@ -34,5 +34,8 @@ pub use runtime::{
     RequestInput, SliceStep,
 };
 pub use seal::{BakedEnvTable, EDGE_ENC_PREFIX, unseal_edge_secret, wipe_bytes};
-pub use validator::{BranchTarget, Op, ValidatedFunc, ValidatedModule, decode_and_validate};
+pub use validator::{
+    BranchTarget, Op, ValidatedFunc, ValidatedModule, decode_and_validate,
+    decode_and_validate_serverless,
+};
 pub use wasm::{DecodedWasm, HostFuncId, ValType, decode_wasm};

@@ -5,14 +5,14 @@ pub mod config;
 pub mod plugin;
 
 pub use config::{
-    CustomContainerConfig, CustomFailMode, DEFAULT_CALL_DEPTH, DEFAULT_CODE_BYTES,
-    DEFAULT_FUEL_LIMIT, DEFAULT_HEAP_BYTES, DEFAULT_LOG_BYTES, DEFAULT_RODATA_BYTES,
-    DEFAULT_STACK_BYTES, MAX_CALL_DEPTH, MAX_CODE_BYTES, MAX_FUEL_LIMIT, MAX_HEAP_BYTES,
-    MAX_LOG_BYTES, MAX_RODATA_BYTES, MAX_STACK_BYTES, MIN_CALL_DEPTH, MIN_CODE_BYTES,
-    MIN_FUEL_LIMIT, MIN_HEAP_BYTES, MIN_RODATA_BYTES, MIN_STACK_BYTES, is_valid_sha256_hex,
-    validate_custom_container_config,
+    CustomFailMode, CustomScriptConfig, DEFAULT_CALL_DEPTH, DEFAULT_CODE_BYTES, DEFAULT_FUEL_LIMIT,
+    DEFAULT_HEAP_BYTES, DEFAULT_LOG_BYTES, DEFAULT_RODATA_BYTES, DEFAULT_STACK_BYTES,
+    MAX_CALL_DEPTH, MAX_CODE_BYTES, MAX_FUEL_LIMIT, MAX_HEAP_BYTES, MAX_LOG_BYTES,
+    MAX_RODATA_BYTES, MAX_STACK_BYTES, MIN_CALL_DEPTH, MIN_CODE_BYTES, MIN_FUEL_LIMIT,
+    MIN_HEAP_BYTES, MIN_RODATA_BYTES, MIN_STACK_BYTES, is_valid_sha256_hex,
+    validate_custom_script_config,
 };
-pub use plugin::CustomContainerPlugin;
+pub use plugin::CustomScriptPlugin;
 pub use velda_container::{
     ACTION_CONTINUE, ACTION_REJECT, ACTION_RESPOND, BodyMode, CTX_HEADER_LEN, ContainerLimits,
     ContainerOutcome, HeaderMode, MAX_BODY_CLONE_BYTES, MAX_HEADER_CLONE_BYTES,
@@ -44,9 +44,9 @@ pub fn artifacts_dir() -> PathBuf {
 
 pub fn instantiate(
     config: &crate::config::PluginConfig,
-) -> Result<Arc<CustomContainerPlugin>, crate::error::PluginError> {
+) -> Result<Arc<CustomScriptPlugin>, crate::error::PluginError> {
     let dir = artifacts_dir();
-    Ok(Arc::new(CustomContainerPlugin::from_config_with_dir(
+    Ok(Arc::new(CustomScriptPlugin::from_config_with_dir(
         config, &dir,
     )?))
 }

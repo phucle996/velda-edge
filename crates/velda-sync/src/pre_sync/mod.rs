@@ -135,7 +135,7 @@ impl PreSyncStage {
                 let raw_rel = format!("artifacts/{sha256}.wasm");
                 local.read_file(&raw_rel).await.map_err(|e| {
                     SyncError::Manifest(format!(
-                        "Missing local custom_container artifact '{raw_rel}' (or '{zst_rel}'): {e}"
+                        "Missing local wasm artifact '{raw_rel}' (or '{zst_rel}'): {e}"
                     ))
                 })
             }

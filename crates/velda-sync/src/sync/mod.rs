@@ -90,7 +90,14 @@ impl SyncComposition {
         }
 
         let runtime_dir = self.storage_dir.join("runtime");
-        for name in ["listeners", "routes", "upstreams", "plugins", "tls"] {
+        for name in [
+            "listeners",
+            "routes",
+            "upstreams",
+            "containers",
+            "plugins",
+            "tls",
+        ] {
             let bin_path = runtime_dir.join(format!("{name}.bin"));
             if let Ok(bytes) = fs::read(&bin_path)
                 && bytes.len() >= domain::DOMAIN_HEADER_SIZE
@@ -245,6 +252,14 @@ impl SyncComposition {
             post_sync::load_lkg_upstreams(&self.storage_dir)
         };
 
+        let eff_containers = if let Some((_, _, bytes)) = changed_raw.get("containers") {
+            let mut parsed = domain::container::parse_containers(bytes)?;
+            domain::container::validate_containers(&mut parsed)?;
+            parsed
+        } else {
+            post_sync::load_lkg_containers(&self.storage_dir)
+        };
+
         let eff_tls = if let Some((_, _, bytes)) = changed_raw.get("tls") {
             let mut parsed = domain::tls::parse_tls(bytes)?;
             domain::tls::validate_tls(&mut parsed)?;
@@ -287,18 +302,20 @@ impl SyncComposition {
         if !eff_routes.is_empty()
             && (changed_raw.contains_key("routes")
                 || changed_raw.contains_key("plugins")
-                || changed_raw.contains_key("listeners"))
+                || changed_raw.contains_key("listeners")
+                || changed_raw.contains_key("containers"))
         {
             if !eff_listeners.is_empty() {
                 domain::route::validate_routes_with_listeners(&eff_routes, &eff_listeners)?;
             }
+            domain::route::validate_routes_with_containers(&eff_routes, &eff_containers)?;
             domain::route::validate_routes_with_plugins(&eff_routes, &eff_plugins, &eff_listeners)?;
         }
         if !eff_listeners.is_empty() && !eff_routes.is_empty() && !eff_upstreams.is_empty() {
             validate_streaming_policy(&eff_listeners, &eff_routes, &eff_upstreams)?;
         }
 
-        self.reconcile_custom_container_artifacts(&eff_plugins)
+        self.reconcile_wasm_artifacts(&eff_plugins, &eff_containers)
             .await?;
 
         let mut pending = Vec::with_capacity(ordered_changed.len());
@@ -312,6 +329,11 @@ impl SyncComposition {
                 )?,
                 "upstreams" => domain::upstream::compile_upstreams_to_binary(
                     &eff_upstreams,
+                    domain_rev,
+                    checksum,
+                )?,
+                "containers" => domain::container::compile_containers_to_binary(
+                    &eff_containers,
                     domain_rev,
                     checksum,
                 )?,
@@ -399,23 +421,42 @@ impl SyncComposition {
         })
     }
 
-    async fn reconcile_custom_container_artifacts(
+    async fn reconcile_wasm_artifacts(
         &self,
         plugins: &[domain::plugin::PluginConfig],
+        containers: &[domain::container::ContainerSyncConfig],
     ) -> Result<(), SyncError> {
-        let mut required: Vec<(String, velda_plugin::custom::ContainerLimits)> = Vec::new();
+        struct RequiredArtifact {
+            sha256: String,
+            limits: velda_container::ContainerLimits,
+            serverless_body_bytes: Option<u32>,
+            domain: &'static str,
+        }
+
+        let mut required: Vec<RequiredArtifact> = Vec::new();
         for p in plugins {
-            if p.kind == "custom_container" {
-                let cfg = velda_plugin::custom::validate_custom_container_config(&p.id, &p.config)
+            if p.kind == "custom_script" {
+                let cfg = velda_plugin::custom::validate_custom_script_config(&p.id, &p.config)
                     .map_err(|e| SyncError::Validation {
                         domain: "plugins".into(),
                         reason: e.to_string(),
                     })?;
                 let limits = cfg.container_limits();
-                if !required.iter().any(|(s, _)| s == &cfg.artifact_sha256) {
-                    required.push((cfg.artifact_sha256, limits));
-                }
+                required.push(RequiredArtifact {
+                    sha256: cfg.artifact_sha256,
+                    limits,
+                    serverless_body_bytes: None,
+                    domain: "plugins",
+                });
             }
+        }
+        for c in containers {
+            required.push(RequiredArtifact {
+                sha256: c.artifact_sha256.clone(),
+                limits: c.container_limits(),
+                serverless_body_bytes: Some(c.max_request_body_bytes),
+                domain: "containers",
+            });
         }
         if required.is_empty() {
             return Ok(());
@@ -424,29 +465,57 @@ impl SyncComposition {
         let artifacts_dir = self.storage_dir.join("artifacts");
         fs::create_dir_all(&artifacts_dir)?;
 
-        for (sha256, limits) in required {
-            let wasm_path = artifacts_dir.join(format!("{sha256}.wasm"));
-            if wasm_path.exists() {
-                continue;
-            }
-            let raw_wasm = self.stage.fetch_artifact_bytes(&sha256).await?;
-            let actual_hash: [u8; 32] = Sha256::digest(&raw_wasm).into();
-            let actual_hex = crate::pre_sync::control_plane::encode_hex_sha256(&actual_hash);
-            if actual_hex != sha256 {
-                return Err(SyncError::Validation {
-                    domain: "plugins".into(),
-                    reason: format!(
-                        "Artifact SHA-256 mismatch: expected {sha256}, got {actual_hex}"
-                    ),
-                });
-            }
-            velda_plugin::custom::decode_and_validate(&raw_wasm, limits).map_err(|e| {
-                SyncError::Compile {
-                    domain: "plugins".into(),
-                    reason: format!("Container validation failed for artifact '{sha256}': {e}"),
+        for item in required {
+            let wasm_path = artifacts_dir.join(format!("{}.wasm", item.sha256));
+            let raw_wasm = if wasm_path.exists() {
+                fs::read(&wasm_path)?
+            } else {
+                let fetched = self.stage.fetch_artifact_bytes(&item.sha256).await?;
+                let actual_hash: [u8; 32] = Sha256::digest(&fetched).into();
+                let actual_hex = crate::pre_sync::control_plane::encode_hex_sha256(&actual_hash);
+                if actual_hex != item.sha256 {
+                    return Err(SyncError::Validation {
+                        domain: item.domain.into(),
+                        reason: format!(
+                            "Artifact SHA-256 mismatch: expected {}, got {actual_hex}",
+                            item.sha256
+                        ),
+                    });
                 }
-            })?;
-            post_sync::write_atomic(&wasm_path, &raw_wasm)?;
+                fetched
+            };
+
+            match item.serverless_body_bytes {
+                Some(body_bytes) => {
+                    velda_container::decode_and_validate_serverless(
+                        &raw_wasm,
+                        item.limits,
+                        body_bytes,
+                    )
+                    .map_err(|e| SyncError::Compile {
+                        domain: item.domain.into(),
+                        reason: format!(
+                            "Container validation failed for artifact '{}': {e}",
+                            item.sha256
+                        ),
+                    })?;
+                }
+                None => {
+                    velda_container::decode_and_validate(&raw_wasm, item.limits).map_err(|e| {
+                        SyncError::Compile {
+                            domain: item.domain.into(),
+                            reason: format!(
+                                "Custom script validation failed for artifact '{}': {e}",
+                                item.sha256
+                            ),
+                        }
+                    })?;
+                }
+            }
+
+            if !wasm_path.exists() {
+                post_sync::write_atomic(&wasm_path, &raw_wasm)?;
+            }
         }
 
         Ok(())
@@ -457,7 +526,7 @@ impl SyncComposition {
 fn domain_load_rank(name: &str) -> u8 {
     match name {
         "listeners" => 0,
-        "upstreams" => 1,
+        "upstreams" | "containers" => 1,
         "tls" => 2,
         "etp" => 3,
         "routes" => 4,

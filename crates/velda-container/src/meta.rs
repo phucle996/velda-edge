@@ -84,6 +84,21 @@ pub struct VeldaMeta {
 impl VeldaMeta {
     pub const ENCODED_LEN: usize = 16;
 
+    #[inline]
+    pub const fn serverless(max_body_bytes: u32) -> Self {
+        Self {
+            abi_version: VELDA_ABI_VERSION,
+            header_mode: HeaderMode::RefMut,
+            body_mode: if max_body_bytes > 0 {
+                BodyMode::Clone
+            } else {
+                BodyMode::None
+            },
+            header_max_bytes: 0,
+            body_max_bytes: max_body_bytes,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), ContainerError> {
         if self.abi_version != VELDA_ABI_VERSION {
             return Err(ContainerError::Validation(format!(

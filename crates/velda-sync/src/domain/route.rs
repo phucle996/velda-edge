@@ -6,7 +6,7 @@ pub use super::DomainHeader;
 use super::{compile_vlda_artifact, trim_in_place, unpack_vlda_artifact};
 use crate::SyncError;
 
-const CURRENT_COMPILER_VERSION: u32 = 2;
+const CURRENT_COMPILER_VERSION: u32 = 3;
 const TAG_ROUTES: [u8; 8] = *b"ROUTES\0\0";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,7 +75,10 @@ pub struct RouteConfig {
     pub match_rule: RouteMatch,
     #[serde(default)]
     pub timeouts: RouteTimeouts,
+    #[serde(default)]
     pub upstream: String,
+    #[serde(default)]
+    pub container: String,
     #[serde(default)]
     pub session_affinity: Option<SessionAffinityConfig>,
     #[serde(default)]
@@ -106,7 +109,10 @@ struct IngestRouteConfig {
     match_rule: RouteMatch,
     #[serde(default)]
     timeouts: RouteTimeouts,
+    #[serde(default)]
     upstream: String,
+    #[serde(default)]
+    container: String,
     #[serde(default)]
     session_affinity: Option<SessionAffinityConfig>,
     #[serde(default, deserialize_with = "deserialize_route_plugins")]
@@ -225,6 +231,7 @@ pub fn parse_routes(payload: &[u8]) -> Result<Vec<RouteConfig>, SyncError> {
             match_rule: r.match_rule,
             timeouts: r.timeouts,
             upstream: r.upstream,
+            container: r.container,
             session_affinity: r.session_affinity,
             plugins: r.plugins.0,
             phase_plugins: r.plugins.1,
@@ -241,6 +248,7 @@ pub fn validate_routes(routes: &mut [RouteConfig]) -> Result<(), SyncError> {
         route.kind.make_ascii_lowercase();
         trim_in_place(&mut route.listener);
         trim_in_place(&mut route.upstream);
+        trim_in_place(&mut route.container);
 
         if route.id.is_empty() {
             return Err(SyncError::Validation {
@@ -275,12 +283,23 @@ pub fn validate_routes(routes: &mut [RouteConfig]) -> Result<(), SyncError> {
             });
         }
 
-        if route.upstream.is_empty() {
+        let has_upstream = !route.upstream.is_empty();
+        let has_container = !route.container.is_empty();
+        if has_upstream == has_container {
             return Err(SyncError::Validation {
                 domain: "routes".into(),
                 reason: format!(
-                    "Route '{}' must specify a non-empty upstream target",
+                    "Route '{}' must specify exactly one target: either 'upstream' or 'container'",
                     route.id
+                ),
+            });
+        }
+        if has_container && is_l4 {
+            return Err(SyncError::Validation {
+                domain: "routes".into(),
+                reason: format!(
+                    "Route '{}' is L4 and cannot target container '{}'; containers are strictly L7 HTTP targets",
+                    route.id, route.container
                 ),
             });
         }
@@ -454,6 +473,36 @@ pub fn validate_routes_with_listeners(
                 ),
             });
         }
+        if !route.container.is_empty()
+            && !matches!(listener_proto, "http" | "http1" | "http2" | "http3")
+        {
+            return Err(SyncError::Validation {
+                domain: "routes".into(),
+                reason: format!(
+                    "Route '{}' targets container '{}' on listener '{}' (protocol '{}'); containers require an HTTP listener",
+                    route.id, route.container, route.listener, listener_proto
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_routes_with_containers(
+    routes: &[RouteConfig],
+    containers: &[super::container::ContainerSyncConfig],
+) -> Result<(), SyncError> {
+    let ids: HashSet<&str> = containers.iter().map(|c| c.id.as_str()).collect();
+    for route in routes {
+        if !route.container.is_empty() && !ids.contains(route.container.as_str()) {
+            return Err(SyncError::Validation {
+                domain: "routes".into(),
+                reason: format!(
+                    "Route '{}' references unknown container ID '{}'",
+                    route.id, route.container
+                ),
+            });
+        }
     }
     Ok(())
 }
@@ -602,6 +651,7 @@ mod tests {
             match_rule,
             timeouts: Default::default(),
             upstream: "users".into(),
+            container: String::new(),
             session_affinity: None,
             plugins: vec![],
             phase_plugins: RoutePhasePlugins::default(),
@@ -675,6 +725,7 @@ mod tests {
                 downstream_idle_ms: Some(30000),
             },
             upstream: "backend".into(),
+            container: String::new(),
             session_affinity: None,
             plugins: vec!["rate-limit".into()],
             phase_plugins: RoutePhasePlugins::default(),
