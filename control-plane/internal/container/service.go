@@ -21,12 +21,16 @@ import (
 
 type Service struct {
 	artifacts    *ArtifactRepository
+	builds       *BuildRepository
+	buildSem     chan struct{}
 	containerBin string
 }
 
-func NewService(artifacts *ArtifactRepository) *Service {
+func NewService(artifacts *ArtifactRepository, builds *BuildRepository) *Service {
 	return &Service{
 		artifacts:    artifacts,
+		builds:       builds,
+		buildSem:     make(chan struct{}, 2),
 		containerBin: resolveContainerBinary(),
 	}
 }
@@ -87,6 +91,10 @@ func RegisterRoutes(v1 *gin.RouterGroup, svc *Service, mw middleware.Set) {
 	g.GET("/artifacts", middleware.WithTimeout(10*time.Second), mw.Perm("containers:read"), svc.ListArtifacts)
 	g.GET("/artifacts/:sha256", middleware.WithTimeout(10*time.Second), mw.Perm("containers:read"), svc.GetArtifact)
 	g.DELETE("/artifacts/:sha256", middleware.WithTimeout(10*time.Second), mw.Perm("containers:write"), svc.DeleteArtifact)
+	g.GET("/builds", middleware.WithTimeout(10*time.Second), mw.Perm("containers:read"), svc.ListBuilds)
+	g.GET("/builds/:id", middleware.WithTimeout(10*time.Second), mw.Perm("containers:read"), svc.GetBuild)
+	g.POST("/builds/upload", middleware.WithTimeout(30*time.Second), mw.Perm("containers:write"), svc.SubmitUploadBuild)
+	g.POST("/builds/github", middleware.WithTimeout(30*time.Second), mw.Perm("containers:write"), svc.SubmitGitHubBuild)
 }
 
 func (s *Service) Toolchains(c *gin.Context) {
