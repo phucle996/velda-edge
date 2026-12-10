@@ -684,7 +684,7 @@ impl ContainerInstance {
         let mut fuel_rem = fuel_limit;
         let mut host = ContainerHostCtx::new(meta, headers as *mut HeaderWorkspace, params);
 
-        let t0 = std::time::Instant::now();
+        let t0 = velda_core::clock::fast_now();
         let call_res = image.exec_raw(
             &mut self.arena,
             &mut host,
@@ -692,7 +692,7 @@ impl ContainerInstance {
             &[arena_ptr as u64],
             &mut fuel_rem,
         );
-        let duration_ns = t0.elapsed().as_nanos() as u64;
+        let duration_ns = velda_core::clock::fast_elapsed_ns(t0);
 
         let fuel_used = fuel_limit.saturating_sub(fuel_rem);
         let dirty_pages = self.arena.dirty_page_count();
@@ -709,7 +709,7 @@ impl ContainerInstance {
         };
 
         let start_ns = if written_log > 0 || input.need_start_ns {
-            velda_core::clock::instant_to_unix_nanos(t0)
+            velda_core::clock::fast_to_unix_nanos(t0)
         } else {
             0
         };

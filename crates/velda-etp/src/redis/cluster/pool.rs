@@ -23,6 +23,7 @@ pub struct ClusterNode {
 pub struct ClusterTopology {
     pub slot_map: SlotMap,
     pub nodes: Vec<ClusterNode>,
+    pub(crate) nodes_recip: u64,
 }
 
 pub struct RedisClusterPool {
@@ -157,10 +158,15 @@ impl RedisClusterPool {
         if len == 0 {
             return None;
         }
-        let start = self.rr_cursor.fetch_add(1, Ordering::Relaxed) % len;
-        for off in 0..len {
-            if let Some(lease) = topo.nodes[(start + off) % len].pool.try_acquire() {
+        let rr = self.rr_cursor.fetch_add(1, Ordering::Relaxed) as u32;
+        let mut idx = crate::arena::fastmod_u32(rr, topo.nodes_recip, len);
+        for _ in 0..len {
+            if let Some(lease) = topo.nodes[idx].pool.try_acquire() {
                 return Some(lease);
+            }
+            idx += 1;
+            if idx == len {
+                idx = 0;
             }
         }
         None
@@ -215,9 +221,11 @@ impl RedisClusterPool {
         let next_slot_map = current
             .slot_map
             .with_moved_slot(slot, target_u16, next_nodes.len());
+        let nodes_recip = crate::arena::fastmod_u32_recip(next_nodes.len());
         let swapped = ClusterTopology {
             slot_map: next_slot_map,
             nodes: next_nodes,
+            nodes_recip,
         };
         self.topology.store(Arc::new(swapped));
 
@@ -325,8 +333,12 @@ impl RedisClusterPool {
         }
 
         let slot_map = SlotMap::from_ranges(raw_slots, nodes.len());
-        self.topology
-            .store(Arc::new(ClusterTopology { slot_map, nodes }));
+        let nodes_recip = crate::arena::fastmod_u32_recip(nodes.len());
+        self.topology.store(Arc::new(ClusterTopology {
+            slot_map,
+            nodes,
+            nodes_recip,
+        }));
         Ok(())
     }
 

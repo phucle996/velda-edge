@@ -27,6 +27,21 @@ pub fn worker_lane_count() -> usize {
     CONFIGURED_LANE_COUNT.load(Ordering::Acquire).max(1)
 }
 
+#[inline]
+pub(crate) const fn fastmod_u32_recip(len: usize) -> u64 {
+    if len <= 1 {
+        0
+    } else {
+        (u64::MAX / (len as u64)).wrapping_add(1)
+    }
+}
+
+#[inline(always)]
+pub(crate) const fn fastmod_u32(n: u32, recip: u64, len: usize) -> usize {
+    let lowbits = recip.wrapping_mul(n as u64);
+    (((lowbits as u128) * (len as u128)) >> 64) as usize
+}
+
 #[repr(C, align(64))]
 pub(crate) struct ArenaControlLine {
     pub(crate) ready_bitmap: AtomicU64,

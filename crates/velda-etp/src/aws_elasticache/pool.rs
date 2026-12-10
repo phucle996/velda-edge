@@ -262,6 +262,7 @@ pub struct AwsClusterNode {
 pub struct AwsClusterTopology {
     pub slot_map: SlotMap,
     pub nodes: Vec<AwsClusterNode>,
+    pub(crate) nodes_recip: u64,
 }
 
 pub struct AwsElastiCacheClusterPool {
@@ -390,16 +391,19 @@ impl AwsElastiCacheClusterPool {
 
     pub fn try_acquire_any(&self) -> Option<AwsElastiCacheLease> {
         let topo = self.topology.load();
-        if topo.nodes.is_empty() {
+        let len = topo.nodes.len();
+        if len == 0 {
             return None;
         }
-        let start = self.rr_cursor.fetch_add(1, Ordering::Relaxed) % topo.nodes.len();
-        for off in 0..topo.nodes.len() {
-            if let Some(l) = topo.nodes[(start + off) % topo.nodes.len()]
-                .pool
-                .try_acquire()
-            {
+        let rr = self.rr_cursor.fetch_add(1, Ordering::Relaxed) as u32;
+        let mut idx = crate::arena::fastmod_u32(rr, topo.nodes_recip, len);
+        for _ in 0..len {
+            if let Some(l) = topo.nodes[idx].pool.try_acquire() {
                 return Some(l);
+            }
+            idx += 1;
+            if idx == len {
+                idx = 0;
             }
         }
         None
@@ -451,9 +455,11 @@ impl AwsElastiCacheClusterPool {
         let next_slot_map = current
             .slot_map
             .with_moved_slot(slot, target_u16, next_nodes.len());
+        let nodes_recip = crate::arena::fastmod_u32_recip(next_nodes.len());
         self.topology.store(Arc::new(AwsClusterTopology {
             slot_map: next_slot_map,
             nodes: next_nodes,
+            nodes_recip,
         }));
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let weak = Arc::downgrade(self);
@@ -549,8 +555,12 @@ impl AwsElastiCacheClusterPool {
         }
 
         let slot_map = SlotMap::from_ranges(raw_slots, nodes.len());
-        self.topology
-            .store(Arc::new(AwsClusterTopology { slot_map, nodes }));
+        let nodes_recip = crate::arena::fastmod_u32_recip(nodes.len());
+        self.topology.store(Arc::new(AwsClusterTopology {
+            slot_map,
+            nodes,
+            nodes_recip,
+        }));
         Ok(())
     }
 
