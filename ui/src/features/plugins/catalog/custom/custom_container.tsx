@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowUpRight, Box, Code2, Eye, EyeOff, Lock, Package, Plus, Trash2 } from 'lucide-react';
+import { ArrowUpRight, Box, Eye, EyeOff, Lock, Package, Plus, Trash2, Upload } from 'lucide-react';
 import { apiRequest } from '../../../../api/client';
 import { Badge, Button, Field, Input, Select } from '../../../../components/ui';
 import { formatBytes, type ArtifactMetaItem } from '../../../containers/types';
@@ -142,24 +142,24 @@ function CustomContainerForm({ config, onChange }: PluginFormProps) {
     [artifactSha, artifacts],
   );
 
-  const workspaceHref =
+  const deployHref =
     artifactSha.length === 64
-      ? `/containers?tab=workspace&artifact=${encodeURIComponent(artifactSha)}`
-      : '/containers?tab=workspace';
+      ? `/containers?tab=simulator&artifact=${encodeURIComponent(artifactSha)}`
+      : '/containers?tab=deploy';
 
   return (
     <div className="space-y-4">
       <SubSection
         title="1. Container Artifact Binding"
-        description="Plugins execute compiled Velda Container artifacts. Author, upload, or import from GitHub in the dedicated Containers workspace, then bind an immutable SHA-256 artifact here."
+        description="Plugins execute immutable .wasm artifacts uploaded directly or pushed from Git CI, then bind an artifact SHA-256 here."
       >
         <div className="flex flex-wrap items-center gap-2">
           <Link
-            to={workspaceHref}
+            to={deployHref}
             className="inline-flex items-center gap-1.5 rounded border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#141619] px-2.5 py-1.5 text-xs font-medium text-[#24292E] dark:text-[#F0F2F5] hover:border-[var(--velda-accent)]"
           >
-            <Code2 className="w-3.5 h-3.5 text-[var(--velda-accent)]" />
-            Open Container Workspace
+            <Upload className="w-3.5 h-3.5 text-[var(--velda-accent)]" />
+            {artifactSha.length === 64 ? 'Simulate Artifact' : 'Upload / Import .wasm'}
             <ArrowUpRight className="w-3 h-3" />
           </Link>
           <Link

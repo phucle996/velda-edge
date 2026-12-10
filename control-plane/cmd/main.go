@@ -90,8 +90,7 @@ func main() {
 	etpRepo := etp.NewRepository(store)
 	pluginRepo := plugin.NewRepository(store)
 	containerArtifacts := container.NewArtifactRepository(store)
-	containerBuilds := container.NewBuildRepository(store)
-	containerSvc := container.NewService(containerArtifacts, containerBuilds)
+	containerSvc := container.NewService(containerArtifacts)
 	routeRepo := route.NewRepository(store)
 
 	syncSvc := syncbranch.NewService(store, listenerRepo, upstreamRepo, tlsRepo, etpRepo, pluginRepo, routeRepo)

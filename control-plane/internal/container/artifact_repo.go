@@ -11,6 +11,15 @@ import (
 	"github.com/phucle/velda-edge/control-plane/internal/platform/errx"
 )
 
+type ArtifactProvenance struct {
+	Source    string `json:"source,omitempty"`
+	Filename  string `json:"filename,omitempty"`
+	GitRepo   string `json:"git_repo,omitempty"`
+	GitRef    string `json:"git_ref,omitempty"`
+	GitCommit string `json:"git_commit,omitempty"`
+	CIRunURL  string `json:"ci_run_url,omitempty"`
+}
+
 type ArtifactMeta struct {
 	SHA256              string          `json:"sha256"`
 	Language            string          `json:"language"`
@@ -19,13 +28,11 @@ type ArtifactMeta struct {
 	CompressedSizeBytes int64           `json:"compressed_size_bytes"`
 	CreatedBy           string          `json:"created_by"`
 	CreatedAt           time.Time       `json:"created_at"`
-	HasSource           bool            `json:"has_source"`
 }
 
 type ArtifactRecord struct {
 	ArtifactMeta
-	WasmZstd   []byte
-	SourceZstd []byte
+	WasmZstd []byte
 }
 
 type ArtifactRepository struct {
@@ -41,9 +48,9 @@ func (r *ArtifactRepository) Put(ctx context.Context, rec ArtifactRecord) error 
 		INSERT INTO plugin_artifacts (
 			sha256, wasm_zstd, source_zstd, language, meta_json,
 			raw_size_bytes, compressed_size_bytes, created_by
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, NULL, ?, ?, ?, ?, ?)
 		ON CONFLICT (sha256) DO NOTHING
-	`, rec.SHA256, rec.WasmZstd, rec.SourceZstd, rec.Language, string(rec.Meta),
+	`, rec.SHA256, rec.WasmZstd, rec.Language, string(rec.Meta),
 		rec.RawSizeBytes, rec.CompressedSizeBytes, rec.CreatedBy)
 	if err != nil {
 		return errx.Internal("store plugin artifact", err)
@@ -53,14 +60,13 @@ func (r *ArtifactRepository) Put(ctx context.Context, rec ArtifactRecord) error 
 
 func (r *ArtifactRepository) GetBlob(ctx context.Context, sha256 string) (ArtifactRecord, error) {
 	var rec ArtifactRecord
-	var srcBytes []byte
 	err := r.store.QueryRow(ctx, `
-		SELECT sha256, wasm_zstd, source_zstd, language, meta_json,
+		SELECT sha256, wasm_zstd, language, meta_json,
 		       raw_size_bytes, compressed_size_bytes, created_by, created_at
 		FROM plugin_artifacts
 		WHERE sha256 = ?
 	`, sha256).Scan(
-		&rec.SHA256, &rec.WasmZstd, &srcBytes, &rec.Language, db.ScanJSON(&rec.Meta),
+		&rec.SHA256, &rec.WasmZstd, &rec.Language, db.ScanJSON(&rec.Meta),
 		&rec.RawSizeBytes, &rec.CompressedSizeBytes, &rec.CreatedBy, db.ScanTime(&rec.CreatedAt),
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -69,8 +75,6 @@ func (r *ArtifactRepository) GetBlob(ctx context.Context, sha256 string) (Artifa
 	if err != nil {
 		return ArtifactRecord{}, errx.Internal("get plugin artifact", err)
 	}
-	rec.SourceZstd = srcBytes
-	rec.HasSource = len(srcBytes) > 0
 	return rec, nil
 }
 
@@ -92,7 +96,7 @@ func (r *ArtifactRepository) List(ctx context.Context, limit int) ([]ArtifactMet
 	}
 	rows, err := r.store.Query(ctx, `
 		SELECT sha256, language, meta_json, raw_size_bytes, compressed_size_bytes,
-		       created_by, created_at, (source_zstd IS NOT NULL AND length(source_zstd) > 0) AS has_source
+		       created_by, created_at
 		FROM plugin_artifacts
 		ORDER BY created_at DESC
 		LIMIT ?
@@ -108,7 +112,7 @@ func (r *ArtifactRepository) List(ctx context.Context, limit int) ([]ArtifactMet
 		if err := rows.Scan(
 			&m.SHA256, &m.Language, db.ScanJSON(&m.Meta),
 			&m.RawSizeBytes, &m.CompressedSizeBytes,
-			&m.CreatedBy, db.ScanTime(&m.CreatedAt), &m.HasSource,
+			&m.CreatedBy, db.ScanTime(&m.CreatedAt),
 		); err != nil {
 			return nil, errx.Internal("scan plugin artifact", err)
 		}
