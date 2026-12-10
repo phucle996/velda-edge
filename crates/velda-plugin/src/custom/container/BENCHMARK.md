@@ -1,4 +1,4 @@
-# `custom_wasm` — Benchmark Report
+# `custom_container` — Benchmark Report
 
 ---
 

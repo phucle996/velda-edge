@@ -18,7 +18,7 @@ pub const MAX_PARAM_VAL_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CustomWasmConfig {
+pub struct CustomContainerConfig {
     pub artifact_sha256: String,
     pub task_weight: u8,
     pub run_in_background: bool,
@@ -33,7 +33,7 @@ pub struct CustomWasmConfig {
     pub max_code_bytes: u32,
 }
 
-impl CustomWasmConfig {
+impl CustomContainerConfig {
     #[inline]
     pub const fn container_limits(&self) -> ContainerLimits {
         ContainerLimits {
@@ -52,13 +52,13 @@ pub fn is_valid_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-pub fn validate_custom_wasm_config(
+pub fn validate_custom_container_config(
     plugin_id: &str,
     raw: &serde_json::Value,
-) -> Result<CustomWasmConfig, PluginError> {
-    let cfg: CustomWasmConfig = serde_json::from_value(raw.clone()).map_err(|e| {
+) -> Result<CustomContainerConfig, PluginError> {
+    let cfg: CustomContainerConfig = serde_json::from_value(raw.clone()).map_err(|e| {
         PluginError::Config(format!(
-            "Plugin '{plugin_id}' has malformed or incomplete custom_wasm config: {e}"
+            "Plugin '{plugin_id}' has malformed or incomplete custom_container config: {e}"
         ))
     })?;
 

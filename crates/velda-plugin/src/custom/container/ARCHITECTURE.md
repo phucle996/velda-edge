@@ -1,4 +1,4 @@
-# `custom_wasm` — Deep Architecture
+# `custom_container` — Deep Architecture
 
 ---
 

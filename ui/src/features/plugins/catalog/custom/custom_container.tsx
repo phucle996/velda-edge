@@ -219,7 +219,7 @@ const HTTP_METHODS = [
   'PURGE',
 ];
 
-function CustomWasmForm({ config, onChange }: PluginFormProps) {
+function CustomContainerForm({ config, onChange }: PluginFormProps) {
   const artifactSha = asString(config.artifact_sha256);
   const maxFuel = asNumber(config.max_fuel, 100000);
   const maxRodataBytes = asNumber(config.max_rodata_bytes, 262144);
@@ -835,14 +835,14 @@ function CustomWasmForm({ config, onChange }: PluginFormProps) {
   );
 }
 
-export const customWasmPlugin: PluginDefinition = {
-  kind: 'custom_wasm',
+export const customContainerPlugin: PluginDefinition = {
+  kind: 'custom_container',
   name: 'Velda Container Plugin',
   phase: 'custom',
   category: 'Custom',
   description:
     'In-process isolated Velda Container compiled locally to native machine code per edge CPU on ArenaRegion (0 WASI, 0 FD/socket). Attachable to any phase in FIFO order.',
-  defaultId: 'custom-wasm-filter',
+  defaultId: 'custom-container-filter',
   defaultConfig: {
     artifact_sha256: '',
     task_weight: 0,
@@ -865,5 +865,5 @@ export const customWasmPlugin: PluginDefinition = {
     const mode = asString(cfg.fail_mode, 'fail_closed');
     return `${sha ? `${sha.slice(0, 10)}…` : 'no artifact'} · ${stackKb}K/${heapKb}K · fuel ${fuel.toLocaleString()} · ${mode}`;
   },
-  Form: CustomWasmForm,
+  Form: CustomContainerForm,
 };

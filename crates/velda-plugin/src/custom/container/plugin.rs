@@ -1,10 +1,8 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
-use rustc_hash::FxHashMap;
 use velda_container::{
     BodyMode, ContainerImage, ContainerInstance, ContainerLimits, ContainerOutcome, HeaderMode,
     PHASE_POST_RESPONSE, PHASE_PRE_ROUTE, PHASE_PRE_UPSTREAM, RequestInput, VeldaMeta,
@@ -15,7 +13,7 @@ use velda_observability::{
     ContainerCompletion, TelemetryRecord, global_metrics, global_telemetry_store,
 };
 
-use super::config::{CustomFailMode, CustomWasmConfig, validate_custom_wasm_config};
+use super::config::{CustomContainerConfig, CustomFailMode, validate_custom_container_config};
 use crate::capability::{AccessLevel, PluginCapability, SupportedProtocols};
 use crate::config::PluginConfig;
 use crate::error::PluginError;
@@ -23,16 +21,53 @@ use crate::post_response::PostResponsePlugin;
 use crate::pre_route::PreRoutePlugin;
 use crate::pre_upstream::PreUpstreamPlugin;
 
-static NEXT_PLUGIN_UID: AtomicU64 = AtomicU64::new(1);
-
-thread_local! {
-    static LOCAL_INSTANCES: RefCell<FxHashMap<u64, ContainerInstance>> =
-        RefCell::new(FxHashMap::default());
+struct SlotAllocator {
+    next_slot: u16,
+    next_gen: u64,
+    free: Vec<u16>,
 }
 
-pub struct CustomWasmPlugin {
+static SLOT_ALLOC: Mutex<SlotAllocator> = Mutex::new(SlotAllocator {
+    next_slot: 0,
+    next_gen: 1,
+    free: Vec::new(),
+});
+
+fn alloc_slot() -> Result<(u16, u64), PluginError> {
+    let mut guard = SLOT_ALLOC.lock().unwrap();
+    let slot = if let Some(reused) = guard.free.pop() {
+        reused
+    } else {
+        let s = guard.next_slot;
+        guard.next_slot = s
+            .checked_add(1)
+            .ok_or_else(|| PluginError::Config("Exceeded u16 container slot limit".into()))?;
+        s
+    };
+    let generation = guard.next_gen;
+    guard.next_gen = generation.wrapping_add(1).max(1);
+    Ok((slot, generation))
+}
+
+fn free_slot(slot: u16) {
+    if let Ok(mut guard) = SLOT_ALLOC.lock() {
+        guard.free.push(slot);
+    }
+}
+
+struct LocalSlot {
+    generation: u64,
+    instance: ContainerInstance,
+}
+
+thread_local! {
+    static LOCAL_SLOTS: RefCell<Vec<Option<LocalSlot>>> = const { RefCell::new(Vec::new()) };
+}
+
+pub struct CustomContainerPlugin {
     id: String,
-    uid: u64,
+    slot_idx: u16,
+    generation: u64,
     artifact_sha256: String,
     image: ContainerImage,
     fail_mode: CustomFailMode,
@@ -41,12 +76,18 @@ pub struct CustomWasmPlugin {
     run_in_background: bool,
 }
 
-impl CustomWasmPlugin {
+impl Drop for CustomContainerPlugin {
+    fn drop(&mut self) {
+        free_slot(self.slot_idx);
+    }
+}
+
+impl CustomContainerPlugin {
     pub fn from_config_with_dir(
         config: &PluginConfig,
         artifacts_dir: &Path,
     ) -> Result<Self, PluginError> {
-        let cfg = validate_custom_wasm_config(&config.id, &config.config)?;
+        let cfg = validate_custom_container_config(&config.id, &config.config)?;
         let wasm_path = artifacts_dir.join(format!("{}.wasm", cfg.artifact_sha256));
         let wasm_bytes = std::fs::read(&wasm_path).map_err(|e| {
             PluginError::Config(format!(
@@ -59,15 +100,17 @@ impl CustomWasmPlugin {
 
     pub fn from_wasm_bytes(
         id: impl Into<String>,
-        cfg: CustomWasmConfig,
+        cfg: CustomContainerConfig,
         wasm: &[u8],
     ) -> Result<Self, PluginError> {
         let limits = cfg.container_limits();
         let image = ContainerImage::from_wasm(wasm, limits)
             .map_err(|e| PluginError::Config(e.to_string()))?;
+        let (slot_idx, generation) = alloc_slot()?;
         Ok(Self {
             id: id.into(),
-            uid: NEXT_PLUGIN_UID.fetch_add(1, Ordering::Relaxed),
+            slot_idx,
+            generation,
             artifact_sha256: cfg.artifact_sha256,
             image,
             fail_mode: cfg.fail_mode,
@@ -113,16 +156,25 @@ impl CustomWasmPlugin {
     }
 
     pub fn prewarm_current_core(&self) -> Result<(), PluginError> {
-        LOCAL_INSTANCES.with(|cell| {
-            let mut map = cell.borrow_mut();
-            if map.contains_key(&self.uid) {
+        let idx = self.slot_idx as usize;
+        LOCAL_SLOTS.with(|cell| {
+            let mut slots = cell.borrow_mut();
+            if idx >= slots.len() {
+                slots.resize_with(idx + 1, || None);
+            }
+            if let Some(ref existing) = slots[idx]
+                && existing.generation == self.generation
+            {
                 return Ok(());
             }
             let inst = self
                 .image
                 .instantiate()
                 .map_err(|e| PluginError::Config(e.to_string()))?;
-            map.insert(self.uid, inst);
+            slots[idx] = Some(LocalSlot {
+                generation: self.generation,
+                instance: inst,
+            });
             Ok(())
         })
     }
@@ -140,7 +192,7 @@ impl CustomWasmPlugin {
         Some(crate::task::spawn_task(
             handle,
             crate::task::Task {
-                name: "custom_wasm_bg",
+                name: "custom_container_bg",
                 task_weight: weight,
                 fut: async move {
                     let _ = plugin.prewarm_current_core();
@@ -169,6 +221,52 @@ impl CustomWasmPlugin {
         PluginCapability { header, payload }
     }
 
+    #[cold]
+    #[inline(never)]
+    fn execute_cold_instantiate(
+        &self,
+        slots: &mut Vec<Option<LocalSlot>>,
+        input: &RequestInput<'_>,
+        headers: &mut HeaderWorkspace,
+        body: &mut velda_core::Body,
+        out_status: Option<&mut http::StatusCode>,
+    ) -> ContainerOutcome {
+        let idx = self.slot_idx as usize;
+        if idx >= slots.len() {
+            slots.resize_with(idx + 1, || None);
+        }
+        match self.image.instantiate() {
+            Ok(inst) => {
+                slots[idx] = Some(LocalSlot {
+                    generation: self.generation,
+                    instance: inst,
+                });
+                slots[idx].as_mut().unwrap().instance.execute_http(
+                    &self.image,
+                    &self.params,
+                    input,
+                    headers,
+                    body,
+                    out_status,
+                )
+            }
+            Err(_) => ContainerOutcome {
+                action: if input.phase == PHASE_POST_RESPONSE
+                    || self.fail_mode == CustomFailMode::FailOpen
+                {
+                    Action::Continue
+                } else {
+                    Action::Respond(L7Response::from_bytes(
+                        http::StatusCode::INTERNAL_SERVER_ERROR,
+                        bytes::Bytes::from_static(b"Container Instantiation Error"),
+                    ))
+                },
+                telemetry: Default::default(),
+                logs: Vec::new(),
+            },
+        }
+    }
+
     fn execute_with_local(
         &self,
         input: &RequestInput<'_>,
@@ -177,33 +275,22 @@ impl CustomWasmPlugin {
         out_status: Option<&mut http::StatusCode>,
         emit_observability: bool,
     ) -> ContainerOutcome {
-        let outcome = LOCAL_INSTANCES.with(|cell| {
-            let mut map = cell.borrow_mut();
-            if let std::collections::hash_map::Entry::Vacant(slot) = map.entry(self.uid) {
-                match self.image.instantiate() {
-                    Ok(inst) => {
-                        slot.insert(inst);
-                    }
-                    Err(_) => {
-                        return ContainerOutcome {
-                            action: if input.phase == PHASE_POST_RESPONSE
-                                || self.fail_mode == CustomFailMode::FailOpen
-                            {
-                                Action::Continue
-                            } else {
-                                Action::Respond(L7Response::from_bytes(
-                                    http::StatusCode::INTERNAL_SERVER_ERROR,
-                                    bytes::Bytes::from_static(b"Container Instantiation Error"),
-                                ))
-                            },
-                            telemetry: Default::default(),
-                            logs: Vec::new(),
-                        };
-                    }
-                }
+        let idx = self.slot_idx as usize;
+        let outcome = LOCAL_SLOTS.with(|cell| {
+            let mut slots = cell.borrow_mut();
+            if let Some(Some(entry)) = slots.get_mut(idx)
+                && entry.generation == self.generation
+            {
+                return entry.instance.execute_http(
+                    &self.image,
+                    &self.params,
+                    input,
+                    headers,
+                    body,
+                    out_status,
+                );
             }
-            let inst = map.get_mut(&self.uid).unwrap();
-            inst.execute_http(&self.image, &self.params, input, headers, body, out_status)
+            self.execute_cold_instantiate(&mut slots, input, headers, body, out_status)
         });
 
         if emit_observability {
@@ -235,7 +322,7 @@ impl CustomWasmPlugin {
                     outcome.telemetry.fuel_used,
                     outcome.telemetry.host_calls,
                     outcome.telemetry.dirty_pages,
-                    self.uid as u32,
+                    self.slot_idx as u32,
                     input.phase as u16,
                     action_code as u16,
                     trap_code as u16,
@@ -315,7 +402,7 @@ impl CustomWasmPlugin {
     }
 }
 
-impl PreRoutePlugin for CustomWasmPlugin {
+impl PreRoutePlugin for CustomContainerPlugin {
     fn id(&self) -> &str {
         &self.id
     }
@@ -337,7 +424,7 @@ impl PreRoutePlugin for CustomWasmPlugin {
     }
 }
 
-impl PreUpstreamPlugin for CustomWasmPlugin {
+impl PreUpstreamPlugin for CustomContainerPlugin {
     fn id(&self) -> &str {
         &self.id
     }
@@ -360,7 +447,7 @@ impl PreUpstreamPlugin for CustomWasmPlugin {
     }
 }
 
-impl PostResponsePlugin for CustomWasmPlugin {
+impl PostResponsePlugin for CustomContainerPlugin {
     fn id(&self) -> &str {
         &self.id
     }

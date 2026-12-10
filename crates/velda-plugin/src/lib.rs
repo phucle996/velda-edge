@@ -23,7 +23,7 @@ pub use coordinator::{
     shutdown_plugin_tasks,
 };
 pub use custom::{
-    CustomPlugin, CustomWasmConfig, CustomWasmPlugin, ServerlessInvokeConfig,
+    CustomContainerConfig, CustomContainerPlugin, CustomPlugin, ServerlessInvokeConfig,
     ServerlessInvokePlugin, VeldaMeta,
 };
 pub use error::PluginError;

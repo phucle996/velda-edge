@@ -127,7 +127,7 @@ Traditional API gateways rely on untyped property bags (`HashMap<String, Box<dyn
 ### `custom` (Multi-Phase + Mandatory Generic `task_weight`)
 | Plugin | Protocols | `w_code` | Description |
 | :--- | :---: | :---: | :--- |
-| [`wasm_aot`](src/custom/wasm_aot/) (`custom_wasm`) | HTTP | `0` | In-process polyglot Wasm AOT plugin compiled to native machine code (`.cwasm`) per edge core, with fixed-memory pooling, per-core LIFO hot slots, and host differential overwrite. |
+| [`container`](src/custom/container/) (`custom_container`) | HTTP | `0` | In-process isolated Velda Container plugin (`velda-container`, native x86-64 JIT / portable VM on `ArenaRegion`), with per-core `u16`-indexed instances, `max_log_bytes` zero-hostcall byte log ring, and host differential overwrite. |
 | [`serverless_invoke`](src/custom/serverless_invoke/) (`serverless_invoke`) | HTTP | `0` (`sync`) / `10` (`async`) | Single multi-phase FaaS invocation plugin backed by 16 pre-baked provider modules (`providers/*`), pre-baking HTTP/1.1 wire slabs, Base64 auth, and HMAC keys at `attach_etp()`. |
 
 ---

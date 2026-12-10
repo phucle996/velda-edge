@@ -1,4 +1,4 @@
-# `custom_wasm` (`custom/wasm_aot`)
+# `custom_container` (`custom/container`)
 
 In-process, polyglot **WebAssembly AOT** plugin compiled to native machine code (`.cwasm`) per edge architecture and executed inside pre-warmed per-core LIFO hot slots.
 
@@ -27,7 +27,7 @@ In-process, polyglot **WebAssembly AOT** plugin compiled to native machine code 
 
 ## 1. What This Plugin Does
 
-`custom_wasm` executes user-authored HTTP logic natively inside `velda-edge` worker cores without out-of-process RPC hops, GC pauses, or dynamic scripting interpreters:
+`custom_container` executes user-authored HTTP logic natively inside `velda-edge` worker cores without out-of-process RPC hops, GC pauses, or dynamic scripting interpreters:
 
 - **Polyglot compilation**: Any language targeting `wasm32-unknown-unknown` (Rust, WAT, C/C++, Zig, TinyGo) compiles down to a single deterministic `.wasm` artifact stored Zstd-compressed in Control Plane `plugin_artifacts` by SHA-256.
 - **Explicit data-access contract**: Every source file MUST declare `#velda.header.*` and `#velda.body.*` directives at the top of the file; `velda-plugin-sim` embeds them into a 16-byte `velda_meta` (`VLDM`) custom section.
@@ -51,7 +51,7 @@ In-process, polyglot **WebAssembly AOT** plugin compiled to native machine code 
 
 - A compiled `.wasm` artifact containing a valid `velda_meta` (`VLDM`) custom section uploaded to Control Plane `plugin_artifacts` (via **Custom Wasm AOT Studio** or `POST /api/v1/plugins/custom/compile`), producing a 64-character lowercase hex `artifact_sha256`.
 - `velda-sync` configured to pull missing artifacts from `GET /api/v1/sync/artifacts/:sha256` and write `<storage>/artifacts/<sha256>.<arch>.cwasm`.
-- **100% Explicit Config**: Every field in `CustomWasmConfig` is mandatory (`#[serde(deny_unknown_fields)]`, zero `#[serde(default)]`).
+- **100% Explicit Config**: Every field in `CustomContainerConfig` is mandatory (`#[serde(deny_unknown_fields)]`, zero `#[serde(default)]`).
 
 ---
 
@@ -60,7 +60,7 @@ In-process, polyglot **WebAssembly AOT** plugin compiled to native machine code 
 ```json
 {
   "id": "webdav-propfind-guard",
-  "kind": "custom_wasm",
+  "kind": "custom_container",
   "config": {
     "artifact_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "task_weight": 0,

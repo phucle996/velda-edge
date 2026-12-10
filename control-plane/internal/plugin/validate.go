@@ -496,7 +496,7 @@ func validatePluginConfig(kind string, cfg map[string]any) error {
 		if p, ok := cfg["path_override"].(string); ok && strings.TrimSpace(p) != "" && !strings.HasPrefix(strings.TrimSpace(p), "/") {
 			return errx.Validation("invalid_config", "serverless_invoke path_override must start with '/'")
 		}
-	case "custom_wasm":
+	case "custom_container":
 		for _, k := range []string{
 			"artifact_sha256", "task_weight", "run_in_background",
 			"fail_mode", "params",
@@ -504,32 +504,32 @@ func validatePluginConfig(kind string, cfg map[string]any) error {
 			"max_call_depth", "max_fuel", "max_code_bytes",
 		} {
 			if _, ok := cfg[k]; !ok {
-				return errx.Validation("invalid_config", fmt.Sprintf("custom_wasm is missing required field %q", k))
+				return errx.Validation("invalid_config", fmt.Sprintf("custom_container is missing required field %q", k))
 			}
 		}
 		sha, _ := cfg["artifact_sha256"].(string)
 		sha = strings.ToLower(strings.TrimSpace(sha))
 		if len(sha) != 64 {
-			return errx.Validation("invalid_config", "custom_wasm requires a 64-char hex 'artifact_sha256'")
+			return errx.Validation("invalid_config", "custom_container requires a 64-char hex 'artifact_sha256'")
 		}
 		for i := 0; i < len(sha); i++ {
 			c := sha[i]
 			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-				return errx.Validation("invalid_config", "custom_wasm 'artifact_sha256' must be lowercase hex")
+				return errx.Validation("invalid_config", "custom_container 'artifact_sha256' must be lowercase hex")
 			}
 		}
 		fm, okFM := cfg["fail_mode"].(string)
 		if !okFM || (strings.ToLower(strings.TrimSpace(fm)) != "fail_closed" && strings.ToLower(strings.TrimSpace(fm)) != "fail_open") {
-			return errx.Validation("invalid_config", fmt.Sprintf("custom_wasm fail_mode must be 'fail_closed' or 'fail_open', got %q", fm))
+			return errx.Validation("invalid_config", fmt.Sprintf("custom_container fail_mode must be 'fail_closed' or 'fail_open', got %q", fm))
 		}
 		if _, ok := cfg["params"].(map[string]any); !ok {
-			return errx.Validation("invalid_config", "custom_wasm params must be a JSON object")
+			return errx.Validation("invalid_config", "custom_container params must be a JSON object")
 		}
 		checkPageBound := func(field string, minV, maxV int64) error {
 			f, ok := cfg[field].(float64)
 			v := int64(f)
 			if !ok || float64(v) != f || v < minV || v > maxV || v%4096 != 0 {
-				return errx.Validation("invalid_config", fmt.Sprintf("custom_wasm %s must be a 4096-byte multiple between %d and %d", field, minV, maxV))
+				return errx.Validation("invalid_config", fmt.Sprintf("custom_container %s must be a 4096-byte multiple between %d and %d", field, minV, maxV))
 			}
 			return nil
 		}
@@ -550,11 +550,11 @@ func validatePluginConfig(kind string, cfg map[string]any) error {
 		}
 		cd, okCD := cfg["max_call_depth"].(float64)
 		if !okCD || cd < 4 || cd > 256 {
-			return errx.Validation("invalid_config", "custom_wasm max_call_depth must be between 4 and 256")
+			return errx.Validation("invalid_config", "custom_container max_call_depth must be between 4 and 256")
 		}
 		mf, okMF := cfg["max_fuel"].(float64)
 		if !okMF || mf < 1000 || mf > 50000000 {
-			return errx.Validation("invalid_config", "custom_wasm max_fuel must be between 1000 and 50000000")
+			return errx.Validation("invalid_config", "custom_container max_fuel must be between 1000 and 50000000")
 		}
 	}
 	return nil

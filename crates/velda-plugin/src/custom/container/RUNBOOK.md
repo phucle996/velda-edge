@@ -1,10 +1,10 @@
-# `custom_wasm` — Operations & Configuration Runbook
+# `custom_container` — Operations & Configuration Runbook
 
 ---
 
 ## 1. Configuration Philosophy (100% Explicit, Zero Fallback)
 
-`CustomWasmConfig` enforces `#[serde(deny_unknown_fields)]` with **zero `#[serde(default)]`** attributes. Missing any field or passing unknown keys fails validation immediately at Control Plane save and `velda-sync` compilation.
+`CustomContainerConfig` enforces `#[serde(deny_unknown_fields)]` with **zero `#[serde(default)]`** attributes. Missing any field or passing unknown keys fails validation immediately at Control Plane save and `velda-sync` compilation.
 
 ---
 
@@ -68,5 +68,5 @@ Use when inspecting or transforming bounded bodies:
    - **Cause**: Guest loop exceeded `fuel_limit` on large input.
    - **Resolution**: Test the payload in **Custom Wasm AOT Studio** simulator to inspect `fuel_used`, then tighten guest logic or raise `fuel_limit` (no Wasm recompilation required).
 3. **Symptom**: Save rejected with `Background phase requires effective task_weight in 1..=100`.
-   - **Cause**: `run_in_background: true` with `task_weight: 0` (since `custom_wasm` has `w_code = 0`).
+   - **Cause**: `run_in_background: true` with `task_weight: 0` (since `custom_container` has `w_code = 0`).
    - **Resolution**: Set `task_weight` in `1..=100` or disable `run_in_background`.

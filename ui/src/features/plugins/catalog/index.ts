@@ -34,7 +34,7 @@ import { logExporterPlugin } from './background/log_exporter';
 import { metricsExporterPlugin } from './background/metrics_exporter';
 import { traceExporterPlugin } from './background/trace_exporter';
 
-import { customWasmPlugin } from './custom/custom_wasm';
+import { customContainerPlugin } from './custom/custom_container';
 import { serverlessInvokePlugin } from './custom/serverless_invoke';
 
 import type { PluginDefinition } from './types';
@@ -78,7 +78,7 @@ export const PLUGIN_CATALOG: PluginDefinition[] = [
   metricsExporterPlugin,
   traceExporterPlugin,
 
-  customWasmPlugin,
+  customContainerPlugin,
   serverlessInvokePlugin,
 ];
 

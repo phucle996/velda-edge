@@ -24,7 +24,7 @@ export const HTTP_ONLY_PLUGIN_KINDS = new Set([
   'response_header_mutation',
   'response_compression',
   'openai_token_quota',
-  'custom_wasm',
+  'custom_container',
 ]);
 
 export interface RouteFormState {

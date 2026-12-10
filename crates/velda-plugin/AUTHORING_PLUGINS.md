@@ -35,7 +35,7 @@ Before writing code, review `AGENTS.md` and `.agent/rules/coding-style.md`:
 | **`pre_upstream`** | [`src/pre_upstream/mod.rs`](src/pre_upstream/mod.rs) | `src/pre_upstream/` | Auth, rate limiting, metering, header/URL rewrite, canary/mirror target selection. |
 | **`post_response`** | [`src/post_response/mod.rs`](src/post_response/mod.rs) | `src/post_response/` | Response headers, CORS, cache store, compression, LLM token quota. |
 | **`background`** | [`src/background/mod.rs`](src/background/mod.rs) | `src/background/` | Node-global standalone daemons (`health_probe`, telemetry/log exporters). |
-| **`custom`** | [`src/custom/mod.rs`](src/custom/mod.rs) | `src/custom/` | Multi-phase extensible plugins (`wasm_aot`, `serverless_invoke`) attachable to any traffic phase and/or `background`, with mandatory generic `task_weight` (`0..=100`). |
+| **`custom`** | [`src/custom/mod.rs`](src/custom/mod.rs) | `src/custom/` | Multi-phase extensible plugins (`container`, `serverless_invoke`) attachable to any traffic phase and/or `background`, with mandatory generic `task_weight` (`0..=100`). |
 
 ### Axis 2 — Declare Your `PluginTaskDescriptor` (`task.rs`)
 

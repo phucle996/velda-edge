@@ -298,7 +298,8 @@ impl SyncComposition {
             validate_streaming_policy(&eff_listeners, &eff_routes, &eff_upstreams)?;
         }
 
-        self.reconcile_custom_wasm_artifacts(&eff_plugins).await?;
+        self.reconcile_custom_container_artifacts(&eff_plugins)
+            .await?;
 
         let mut pending = Vec::with_capacity(ordered_changed.len());
         for name in &ordered_changed {
@@ -398,14 +399,14 @@ impl SyncComposition {
         })
     }
 
-    async fn reconcile_custom_wasm_artifacts(
+    async fn reconcile_custom_container_artifacts(
         &self,
         plugins: &[domain::plugin::PluginConfig],
     ) -> Result<(), SyncError> {
         let mut required: Vec<(String, velda_plugin::custom::ContainerLimits)> = Vec::new();
         for p in plugins {
-            if p.kind == "custom_wasm" {
-                let cfg = velda_plugin::custom::validate_custom_wasm_config(&p.id, &p.config)
+            if p.kind == "custom_container" {
+                let cfg = velda_plugin::custom::validate_custom_container_config(&p.id, &p.config)
                     .map_err(|e| SyncError::Validation {
                         domain: "plugins".into(),
                         reason: e.to_string(),
