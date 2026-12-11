@@ -114,6 +114,14 @@ impl ContainerImage {
             let mut fuel = self.module.limits.max_fuel;
             self.exec_raw(&mut arena, &mut host, start_fn, &[], &mut fuel)?;
         }
+        if let Some(init_fn) = self.module.export_initialize {
+            let mut fuel = self
+                .module
+                .limits
+                .max_fuel
+                .max(crate::limits::MAX_FUEL_LIMIT);
+            self.exec_raw(&mut arena, &mut host, init_fn, &[], &mut fuel)?;
+        }
 
         let mut fuel = 100_000;
         let arena_ptr = self

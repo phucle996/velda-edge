@@ -250,6 +250,7 @@ pub struct ValidatedModule {
     pub total_rodata_bytes: u32,
     pub total_wasm_code_bytes: u32,
     pub start_func: Option<u32>,
+    pub export_initialize: Option<u32>,
     pub export_handle: u32,
     pub export_arena_ptr: u32,
     pub export_arena_len: u32,
@@ -422,6 +423,7 @@ fn validate_decoded_with_default(
 
     let mut has_memory_export = false;
     let mut export_handle: Option<u32> = None;
+    let mut export_initialize: Option<u32> = None;
     let mut export_arena_ptr: Option<u32> = None;
     let mut export_arena_len: Option<u32> = None;
     let mut rodata_end: u32 = 0;
@@ -462,6 +464,10 @@ fn validate_decoded_with_default(
                     ));
                 }
                 has_memory_export = true;
+            }
+            ("_initialize", ExportKind::Func) => {
+                check_func_sig(exp.index, "_initialize", &[], &[])?;
+                export_initialize = Some(exp.index);
             }
             ("velda_handle", ExportKind::Func) => {
                 check_func_sig(exp.index, "velda_handle", &[ValType::I32], &[ValType::I32])?;
@@ -586,6 +592,7 @@ fn validate_decoded_with_default(
         total_rodata_bytes: total_data_bytes as u32,
         total_wasm_code_bytes: total_code_bytes as u32,
         start_func: decoded.start_func,
+        export_initialize,
         export_handle,
         export_arena_ptr,
         export_arena_len,
