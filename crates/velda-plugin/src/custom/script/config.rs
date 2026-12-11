@@ -4,10 +4,9 @@ use serde::{Deserialize, Serialize};
 use velda_container::ContainerLimits;
 pub use velda_container::{
     ContainerFailMode as CustomFailMode, DEFAULT_CALL_DEPTH, DEFAULT_CODE_BYTES,
-    DEFAULT_FUEL_LIMIT, DEFAULT_HEAP_BYTES, DEFAULT_LOG_BYTES, DEFAULT_RODATA_BYTES,
-    DEFAULT_STACK_BYTES, MAX_CALL_DEPTH, MAX_CODE_BYTES, MAX_FUEL_LIMIT, MAX_HEAP_BYTES,
-    MAX_LOG_BYTES, MAX_RODATA_BYTES, MAX_STACK_BYTES, MIN_CALL_DEPTH, MIN_CODE_BYTES,
-    MIN_FUEL_LIMIT, MIN_HEAP_BYTES, MIN_RODATA_BYTES, MIN_STACK_BYTES,
+    DEFAULT_FUEL_LIMIT, DEFAULT_LOG_BYTES, DEFAULT_MEMORY_BYTES, MAX_CALL_DEPTH, MAX_CODE_BYTES,
+    MAX_FUEL_LIMIT, MAX_LOG_BYTES, MAX_MEMORY_BYTES, MIN_CALL_DEPTH, MIN_CODE_BYTES,
+    MIN_FUEL_LIMIT, MIN_MEMORY_BYTES,
 };
 
 use crate::error::PluginError;
@@ -44,9 +43,7 @@ pub struct CustomScriptConfig {
     pub fail_mode: CustomFailMode,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    pub max_rodata_bytes: u32,
-    pub max_stack_bytes: u32,
-    pub max_heap_bytes: u32,
+    pub max_memory_bytes: u32,
     pub max_log_bytes: u32,
     pub max_call_depth: u16,
     pub max_fuel: u64,
@@ -63,9 +60,7 @@ impl CustomScriptConfig {
     #[inline]
     pub const fn container_limits(&self) -> ContainerLimits {
         ContainerLimits {
-            max_rodata_bytes: self.max_rodata_bytes,
-            max_stack_bytes: self.max_stack_bytes,
-            max_heap_bytes: self.max_heap_bytes,
+            max_memory_bytes: self.max_memory_bytes,
             max_log_bytes: self.max_log_bytes,
             max_call_depth: self.max_call_depth,
             max_fuel: self.max_fuel,

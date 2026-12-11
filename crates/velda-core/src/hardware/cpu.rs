@@ -156,6 +156,8 @@ pub fn prefetch_l3_range(ptr: *const u8, size: usize) {
 }
 
 pub const ETP_CORES_PER_LANE: usize = 8;
+pub const COMPUTE_SPLIT_MIN_CORES_PER_L3: usize = 6;
+pub const COMPUTE_CORES_DIVISOR: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct L3LanePlan {
@@ -164,6 +166,8 @@ pub struct L3LanePlan {
     pub worker_l3_domain: Box<[usize]>,
     pub worker_lane: Box<[usize]>,
     pub worker_is_lane_leader: Box<[bool]>,
+    pub worker_role: Box<[u8]>,
+    pub compute_core_count: usize,
 }
 
 fn first_cpu_in_list(list: &str) -> Option<usize> {
@@ -203,8 +207,11 @@ pub fn probe_cpu_l3_domain(core_id: usize) -> usize {
 
 pub fn plan_l3_lanes_with_domains(
     worker_cores: &[usize],
+    enable_compute_split: bool,
     mut domain_of: impl FnMut(usize) -> usize,
 ) -> L3LanePlan {
+    use crate::worker::{CORE_ROLE_COMPUTE, CORE_ROLE_HYBRID, CORE_ROLE_INGRESS};
+
     if worker_cores.is_empty() {
         return L3LanePlan {
             l3_domains: 1,
@@ -212,6 +219,8 @@ pub fn plan_l3_lanes_with_domains(
             worker_l3_domain: Box::new([]),
             worker_lane: Box::new([]),
             worker_is_lane_leader: Box::new([]),
+            worker_role: Box::new([]),
+            compute_core_count: 0,
         };
     }
 
@@ -230,13 +239,32 @@ pub fn plan_l3_lanes_with_domains(
 
     let mut worker_lane = vec![0usize; worker_cores.len()];
     let mut worker_is_lane_leader = vec![false; worker_cores.len()];
+    let mut worker_role = vec![CORE_ROLE_HYBRID; worker_cores.len()];
+    let mut compute_core_count = 0usize;
     let mut lane_offset = 0usize;
 
     for (_, members) in &domains {
-        let k_d = members.len().div_ceil(ETP_CORES_PER_LANE).max(1);
+        let count = members.len();
+        let k_d = count.div_ceil(ETP_CORES_PER_LANE).max(1);
+        let split = enable_compute_split && count >= COMPUTE_SPLIT_MIN_CORES_PER_L3;
+        let compute_n = if split {
+            (count / COMPUTE_CORES_DIVISOR).max(1)
+        } else {
+            0
+        };
+        let ingress_n = count - compute_n;
+        compute_core_count += compute_n;
+
         for (rank, &wid) in members.iter().enumerate() {
             worker_lane[wid] = lane_offset + (rank >> 3);
             worker_is_lane_leader[wid] = (rank & 7) == 0;
+            worker_role[wid] = if !split {
+                CORE_ROLE_HYBRID
+            } else if rank < ingress_n {
+                CORE_ROLE_INGRESS
+            } else {
+                CORE_ROLE_COMPUTE
+            };
         }
         lane_offset += k_d;
     }
@@ -247,11 +275,17 @@ pub fn plan_l3_lanes_with_domains(
         worker_l3_domain: worker_l3_domain.into_boxed_slice(),
         worker_lane: worker_lane.into_boxed_slice(),
         worker_is_lane_leader: worker_is_lane_leader.into_boxed_slice(),
+        worker_role: worker_role.into_boxed_slice(),
+        compute_core_count,
     }
 }
 
+pub fn plan_l3_lanes(worker_cores: &[usize], enable_compute_split: bool) -> L3LanePlan {
+    plan_l3_lanes_with_domains(worker_cores, enable_compute_split, probe_cpu_l3_domain)
+}
+
 pub fn plan_etp_l3_lanes(worker_cores: &[usize]) -> L3LanePlan {
-    plan_l3_lanes_with_domains(worker_cores, probe_cpu_l3_domain)
+    plan_l3_lanes(worker_cores, false)
 }
 
 #[cfg(test)]
@@ -284,31 +318,57 @@ mod tests {
 
     #[test]
     fn l3_linear_lane_plan() {
+        use crate::worker::{CORE_ROLE_COMPUTE, CORE_ROLE_HYBRID, CORE_ROLE_INGRESS};
+
+        let cores_4: Vec<usize> = (0..4).collect();
+        let p4 = plan_l3_lanes_with_domains(&cores_4, true, |_| 0);
+        assert_eq!(p4.compute_core_count, 0);
+        assert!(p4.worker_role.iter().all(|&r| r == CORE_ROLE_HYBRID));
+
         let cores_8: Vec<usize> = (0..8).collect();
-        let p8 = plan_l3_lanes_with_domains(&cores_8, |_| 0);
+        let p8 = plan_l3_lanes_with_domains(&cores_8, false, |_| 0);
         assert_eq!((p8.l3_domains, p8.total_lanes), (1, 1));
         assert_eq!(p8.worker_is_lane_leader.iter().filter(|&&b| b).count(), 1);
+        assert_eq!(p8.compute_core_count, 0);
+        assert!(p8.worker_role.iter().all(|&r| r == CORE_ROLE_HYBRID));
+
+        let p8_split = plan_l3_lanes_with_domains(&cores_8, true, |_| 0);
+        assert_eq!(p8_split.compute_core_count, 2);
+        assert!(
+            p8_split.worker_role[0..6]
+                .iter()
+                .all(|&r| r == CORE_ROLE_INGRESS)
+        );
+        assert!(
+            p8_split.worker_role[6..8]
+                .iter()
+                .all(|&r| r == CORE_ROLE_COMPUTE)
+        );
 
         let cores_12: Vec<usize> = (0..12).collect();
-        let p12 = plan_l3_lanes_with_domains(&cores_12, |c| c / 6);
+        let p12 = plan_l3_lanes_with_domains(&cores_12, true, |c| c / 6);
         assert_eq!((p12.l3_domains, p12.total_lanes), (2, 2));
         assert!(p12.worker_lane[0..6].iter().all(|&l| l == 0));
         assert!(p12.worker_lane[6..12].iter().all(|&l| l == 1));
         assert_eq!(p12.worker_is_lane_leader.iter().filter(|&&b| b).count(), 2);
+        assert_eq!(p12.compute_core_count, 2);
+        assert_eq!(p12.worker_role[5], CORE_ROLE_COMPUTE);
+        assert_eq!(p12.worker_role[11], CORE_ROLE_COMPUTE);
 
         let cores_128: Vec<usize> = (0..128).collect();
-        let xeon = plan_l3_lanes_with_domains(&cores_128, |c| c / 64);
+        let xeon = plan_l3_lanes_with_domains(&cores_128, false, |c| c / 64);
         assert_eq!((xeon.l3_domains, xeon.total_lanes), (2, 16));
         assert_eq!(
             xeon.worker_is_lane_leader.iter().filter(|&&b| b).count(),
             16
         );
 
-        let epyc = plan_l3_lanes_with_domains(&cores_128, |c| c / 8);
+        let epyc = plan_l3_lanes_with_domains(&cores_128, true, |c| c / 8);
         assert_eq!((epyc.l3_domains, epyc.total_lanes), (16, 16));
         assert_eq!(
             epyc.worker_is_lane_leader.iter().filter(|&&b| b).count(),
             16
         );
+        assert_eq!(epyc.compute_core_count, 32);
     }
 }

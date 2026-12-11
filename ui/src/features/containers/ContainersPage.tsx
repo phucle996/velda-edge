@@ -535,31 +535,13 @@ export function ContainersPage() {
                   </button>
                   {limitsOpen && (
                     <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5 mt-3">
-                      <Field label="Max RODATA (B)">
+                      <Field label="Max Memory (B)">
                         <NumberInput
-                          value={limits.max_rodata_bytes}
-                          onChange={(v) => setLimits((l) => ({ ...l, max_rodata_bytes: v ?? 262144 }))}
-                          min={4096}
-                          max={4194304}
-                          step={4096}
-                        />
-                      </Field>
-                      <Field label="Max Stack (B)">
-                        <NumberInput
-                          value={limits.max_stack_bytes}
-                          onChange={(v) => setLimits((l) => ({ ...l, max_stack_bytes: v ?? 65536 }))}
-                          min={4096}
-                          max={1048576}
-                          step={4096}
-                        />
-                      </Field>
-                      <Field label="Max Heap (B)">
-                        <NumberInput
-                          value={limits.max_heap_bytes}
-                          onChange={(v) => setLimits((l) => ({ ...l, max_heap_bytes: v ?? 1048576 }))}
-                          min={4096}
-                          max={16777216}
-                          step={4096}
+                          value={limits.max_memory_bytes}
+                          onChange={(v) => setLimits((l) => ({ ...l, max_memory_bytes: v ?? 4194304 }))}
+                          min={65536}
+                          max={67108864}
+                          step={65536}
                         />
                       </Field>
                       <Field label="Max Log (B)">

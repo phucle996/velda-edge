@@ -3,15 +3,15 @@ use std::collections::{BTreeMap, HashSet};
 use serde::{Deserialize, Serialize};
 use velda_container::{
     ContainerFailMode, ContainerLimits, DEFAULT_CALL_DEPTH, DEFAULT_CODE_BYTES, DEFAULT_FUEL_LIMIT,
-    DEFAULT_HEAP_BYTES, DEFAULT_LOG_BYTES, DEFAULT_RODATA_BYTES, DEFAULT_STACK_BYTES,
-    MAX_BODY_CLONE_BYTES, MAX_ETP_BINDINGS, MAX_FUEL_LIMIT, MIN_FUEL_LIMIT,
+    DEFAULT_LOG_BYTES, DEFAULT_MEMORY_BYTES, MAX_BODY_CLONE_BYTES, MAX_ETP_BINDINGS,
+    MAX_FUEL_LIMIT, MIN_FUEL_LIMIT,
 };
 
 pub use super::DomainHeader;
 use super::{compile_vlda_artifact, trim_in_place, unpack_vlda_artifact};
 use crate::SyncError;
 
-pub const CURRENT_COMPILER_VERSION: u32 = 3;
+pub const CURRENT_COMPILER_VERSION: u32 = 4;
 const TAG_CONTAINERS: [u8; 8] = *b"CONTAIN\0";
 
 pub const DEFAULT_MAX_REQUEST_BODY_BYTES: u32 = 64 * 1024;
@@ -29,14 +29,8 @@ const fn default_fail_mode() -> ContainerFailMode {
 const fn default_max_request_body_bytes() -> u32 {
     DEFAULT_MAX_REQUEST_BODY_BYTES
 }
-const fn default_rodata_bytes() -> u32 {
-    DEFAULT_RODATA_BYTES
-}
-const fn default_stack_bytes() -> u32 {
-    DEFAULT_STACK_BYTES
-}
-const fn default_heap_bytes() -> u32 {
-    DEFAULT_HEAP_BYTES
+const fn default_memory_bytes() -> u32 {
+    DEFAULT_MEMORY_BYTES
 }
 const fn default_log_bytes() -> u32 {
     DEFAULT_LOG_BYTES
@@ -79,12 +73,8 @@ pub struct ContainerSyncConfig {
     pub fail_mode: ContainerFailMode,
     #[serde(default = "default_max_request_body_bytes")]
     pub max_request_body_bytes: u32,
-    #[serde(default = "default_rodata_bytes")]
-    pub max_rodata_bytes: u32,
-    #[serde(default = "default_stack_bytes")]
-    pub max_stack_bytes: u32,
-    #[serde(default = "default_heap_bytes")]
-    pub max_heap_bytes: u32,
+    #[serde(default = "default_memory_bytes")]
+    pub max_memory_bytes: u32,
     #[serde(default = "default_log_bytes")]
     pub max_log_bytes: u32,
     #[serde(default = "default_call_depth")]
@@ -105,9 +95,7 @@ impl ContainerSyncConfig {
     #[inline]
     pub const fn container_limits(&self) -> ContainerLimits {
         ContainerLimits {
-            max_rodata_bytes: self.max_rodata_bytes,
-            max_stack_bytes: self.max_stack_bytes,
-            max_heap_bytes: self.max_heap_bytes,
+            max_memory_bytes: self.max_memory_bytes,
             max_log_bytes: self.max_log_bytes,
             max_call_depth: self.max_call_depth,
             max_fuel: self.max_fuel,

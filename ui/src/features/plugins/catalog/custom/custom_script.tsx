@@ -19,9 +19,7 @@ function CustomScriptForm({ config, onChange }: PluginFormProps) {
   const sliceFuel = asNumber(config.slice_fuel, 50000);
   const maxConcurrencyPerCore = asNumber(config.max_concurrency_per_core, 8);
   const idleTtlMs = asNumber(config.idle_ttl_ms, 60000);
-  const maxRodataBytes = asNumber(config.max_rodata_bytes, 262144);
-  const maxStackBytes = asNumber(config.max_stack_bytes, 65536);
-  const maxHeapBytes = asNumber(config.max_heap_bytes, 1048576);
+  const maxMemoryBytes = asNumber(config.max_memory_bytes, 4194304);
   const maxLogBytes = asNumber(config.max_log_bytes, 4096);
   const maxCallDepth = asNumber(config.max_call_depth, 64);
   const maxCodeBytes = asNumber(config.max_code_bytes, 1048576);
@@ -157,31 +155,13 @@ function CustomScriptForm({ config, onChange }: PluginFormProps) {
         description="Lightweight scripts (max_fuel <= slice_fuel) run inline synchronously; heavy scripts yield cooperatively per fuel-slice on a per-core slot pool."
       >
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <Field label="Max RODATA (bytes)" hint="4 KiB step">
+          <Field label="Max Memory (bytes)" hint="64 KiB step, up to 64 MiB">
             <NumberInput
-              value={maxRodataBytes}
-              onChange={(v) => patch({ max_rodata_bytes: v ?? 262144 })}
-              min={4096}
-              max={4194304}
-              step={4096}
-            />
-          </Field>
-          <Field label="Max Stack (bytes)" hint="4 KiB step">
-            <NumberInput
-              value={maxStackBytes}
-              onChange={(v) => patch({ max_stack_bytes: v ?? 65536 })}
-              min={4096}
-              max={1048576}
-              step={4096}
-            />
-          </Field>
-          <Field label="Max Heap (bytes)" hint="4 KiB step">
-            <NumberInput
-              value={maxHeapBytes}
-              onChange={(v) => patch({ max_heap_bytes: v ?? 1048576 })}
-              min={4096}
-              max={16777216}
-              step={4096}
+              value={maxMemoryBytes}
+              onChange={(v) => patch({ max_memory_bytes: v ?? 4194304 })}
+              min={65536}
+              max={67108864}
+              step={65536}
             />
           </Field>
           <Field label="Max Log Buffer (bytes)" hint="0 = off, 4 KiB step">
@@ -268,9 +248,7 @@ export const customScriptPlugin: PluginDefinition = {
     run_in_background: false,
     fail_mode: 'fail_closed',
     env: {},
-    max_rodata_bytes: 262144,
-    max_stack_bytes: 65536,
-    max_heap_bytes: 1048576,
+    max_memory_bytes: 4194304,
     max_log_bytes: 4096,
     max_call_depth: 64,
     max_fuel: 100000,
@@ -283,13 +261,12 @@ export const customScriptPlugin: PluginDefinition = {
     const sha = asString(cfg.artifact_sha256);
     const fuel = asNumber(cfg.max_fuel, 100000);
     const slice = asNumber(cfg.slice_fuel, 50000);
-    const stackKb = Math.round(asNumber(cfg.max_stack_bytes, 65536) / 1024);
-    const heapKb = Math.round(asNumber(cfg.max_heap_bytes, 1048576) / 1024);
+    const memMb = (asNumber(cfg.max_memory_bytes, 4194304) / (1024 * 1024)).toFixed(1).replace(/\.0$/, '');
     const mode = asString(cfg.fail_mode, 'fail_closed');
     const envCount = Object.keys(asStringMap(cfg.env)).length;
     const slicedTag = fuel > slice ? ` · slice ${slice.toLocaleString()}` : '';
     const envTag = envCount > 0 ? ` · ${envCount} env` : '';
-    return `${sha ? `${sha.slice(0, 10)}…` : 'no script'} · ${stackKb}K/${heapKb}K · fuel ${fuel.toLocaleString()}${slicedTag}${envTag} · ${mode}`;
+    return `${sha ? `${sha.slice(0, 10)}…` : 'no script'} · ${memMb} MiB · fuel ${fuel.toLocaleString()}${slicedTag}${envTag} · ${mode}`;
   },
   Form: CustomScriptForm,
 };

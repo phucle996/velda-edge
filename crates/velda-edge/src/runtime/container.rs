@@ -1,13 +1,13 @@
-use std::cell::RefCell;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use bytes::Bytes;
 use http::StatusCode;
 use velda_container::{
-    BakedEnvTable, BakedEtpTable, ContainerFailMode, ContainerImage, ContainerInstance,
-    ContainerOutcome, ETP_ERR_INVALID_BINDING, ETP_ERR_MALFORMED_REQUEST, PHASE_PRE_UPSTREAM,
-    PendingEtpCall, RequestInput, SliceStart, SliceStep, decode_etp_request, encode_etp_response,
+    BakedEnvTable, BakedEtpTable, ContainerFailMode, ContainerImage, ContainerLease,
+    ContainerOutcome, ContainerPool, ETP_ERR_INVALID_BINDING, ETP_ERR_MALFORMED_REQUEST,
+    PHASE_PRE_UPSTREAM, PendingEtpCall, PoolAcquireError, RequestInput, SliceStart, SliceStep,
+    decode_etp_request, encode_etp_response,
 };
 use velda_core::{Action, L7Request, L7Response};
 use velda_etp::{EtpInstance, EtpInvokeReq, EtpRegistry};
@@ -19,136 +19,9 @@ use velda_sync::domain::container::ContainerSyncConfig;
 
 use crate::error::EdgeError;
 
-struct SlotAllocator {
-    next_slot: u16,
-    next_gen: u64,
-    free: Vec<u16>,
-}
-
-static CONTAINER_SLOT_ALLOC: Mutex<SlotAllocator> = Mutex::new(SlotAllocator {
-    next_slot: 0,
-    next_gen: 1,
-    free: Vec::new(),
-});
-
-fn alloc_slot() -> Result<(u16, u64), EdgeError> {
-    let mut guard = CONTAINER_SLOT_ALLOC.lock().unwrap();
-    let slot = if let Some(reused) = guard.free.pop() {
-        reused
-    } else {
-        let s = guard.next_slot;
-        guard.next_slot = s.checked_add(1).ok_or_else(|| EdgeError::InvalidConfig {
-            detail: "Exceeded u16 container worker slot limit".into(),
-        })?;
-        s
-    };
-    let generation = guard.next_gen;
-    guard.next_gen = generation.wrapping_add(1).max(1);
-    Ok((slot, generation))
-}
-
-fn free_slot(slot: u16) {
-    if let Ok(mut guard) = CONTAINER_SLOT_ALLOC.lock() {
-        guard.free.push(slot);
-    }
-}
-
-struct PooledSlot {
-    instance: ContainerInstance,
-    last_used_ms: u64,
-}
-
-struct CorePool {
-    generation: u64,
-    in_use_mask: u64,
-    valid_mask: u64,
-    slots: Vec<Option<PooledSlot>>,
-    releases_since_sweep: u16,
-}
-
-impl CorePool {
-    fn new(generation: u64, max_concurrency: u16) -> Self {
-        let cap = (max_concurrency as usize).clamp(1, 64);
-        let valid_mask = if cap >= 64 {
-            u64::MAX
-        } else {
-            (1u64 << cap) - 1
-        };
-        let mut slots = Vec::with_capacity(cap);
-        slots.resize_with(cap, || None);
-        Self {
-            generation,
-            in_use_mask: 0,
-            valid_mask,
-            slots,
-            releases_since_sweep: 0,
-        }
-    }
-
-    fn reclaim_idle(&mut self, now_ms: u64, idle_ttl_ms: u64) {
-        if idle_ttl_ms == 0 {
-            return;
-        }
-        for (bit, slot) in self.slots.iter_mut().enumerate() {
-            if (self.in_use_mask & (1u64 << bit)) != 0 {
-                continue;
-            }
-            if let Some(s) = slot
-                && now_ms.saturating_sub(s.last_used_ms) >= idle_ttl_ms
-            {
-                *slot = None;
-            }
-        }
-    }
-}
-
-struct SlotLease {
-    slot_idx: usize,
-    generation: u64,
-    bit: usize,
-    idle_ttl_ms: u64,
-    instance: Option<ContainerInstance>,
-    completed: bool,
-}
-
-impl Drop for SlotLease {
-    fn drop(&mut self) {
-        let mut inst = self.instance.take();
-        if !self.completed
-            && let Some(ref mut i) = inst
-        {
-            i.abort_http_slice();
-        }
-        let now_ms = velda_core::clock::coarse_millis();
-        CONTAINER_POOLS.with(|cell| {
-            let mut pools = cell.borrow_mut();
-            if let Some(Some(pool)) = pools.get_mut(self.slot_idx)
-                && pool.generation == self.generation
-            {
-                pool.in_use_mask &= !(1u64 << self.bit);
-                if let Some(i) = inst {
-                    pool.slots[self.bit] = Some(PooledSlot {
-                        instance: i,
-                        last_used_ms: now_ms,
-                    });
-                }
-                pool.releases_since_sweep = pool.releases_since_sweep.wrapping_add(1);
-                if pool.releases_since_sweep.is_multiple_of(32) {
-                    pool.reclaim_idle(now_ms, self.idle_ttl_ms);
-                }
-            }
-        });
-    }
-}
-
-thread_local! {
-    static CONTAINER_POOLS: RefCell<Vec<Option<CorePool>>> = const { RefCell::new(Vec::new()) };
-}
-
 pub struct ContainerWorker {
     pub id: String,
-    slot_idx: u16,
-    generation: u64,
+    pool: ContainerPool,
     image: ContainerImage,
     fail_mode: ContainerFailMode,
     baked_env: BakedEnvTable,
@@ -156,23 +29,15 @@ pub struct ContainerWorker {
     etp_bindings: Box<[Arc<EtpInstance>]>,
     max_request_body_bytes: u32,
     slice_fuel: u64,
-    max_concurrency_per_core: u16,
-    idle_ttl_ms: u64,
 }
 
 impl std::fmt::Debug for ContainerWorker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ContainerWorker")
             .field("id", &self.id)
-            .field("slot_idx", &self.slot_idx)
+            .field("pool_id", &self.pool.pool_id())
             .field("max_request_body_bytes", &self.max_request_body_bytes)
             .finish()
-    }
-}
-
-impl Drop for ContainerWorker {
-    fn drop(&mut self) {
-        free_slot(self.slot_idx);
     }
 }
 
@@ -234,11 +99,15 @@ impl ContainerWorker {
                 detail: format!("Container '{}': {e}", cfg.id),
             })?;
 
-        let (slot_idx, generation) = alloc_slot()?;
+        let pool =
+            ContainerPool::new(cfg.max_concurrency_per_core, cfg.idle_ttl_ms).map_err(|e| {
+                EdgeError::InvalidConfig {
+                    detail: format!("Container '{}': {e}", cfg.id),
+                }
+            })?;
         Ok(Self {
             id: cfg.id.clone(),
-            slot_idx,
-            generation,
+            pool,
             image,
             fail_mode: cfg.fail_mode,
             baked_env,
@@ -246,8 +115,6 @@ impl ContainerWorker {
             etp_bindings: etp_bindings.into_boxed_slice(),
             max_request_body_bytes: cfg.max_request_body_bytes,
             slice_fuel: cfg.slice_fuel,
-            max_concurrency_per_core: cfg.max_concurrency_per_core,
-            idle_ttl_ms: cfg.idle_ttl_ms,
         })
     }
 
@@ -256,73 +123,26 @@ impl ContainerWorker {
         self.max_request_body_bytes
     }
 
-    fn acquire_slot(&self) -> Result<SlotLease, L7Response> {
-        let idx = self.slot_idx as usize;
-        let acquired = CONTAINER_POOLS.with(|cell| {
-            let mut pools = cell.borrow_mut();
-            if idx >= pools.len() {
-                pools.resize_with(idx + 1, || None);
-            }
-            let needs_init = match pools[idx] {
-                Some(ref p) => p.generation != self.generation,
-                None => true,
-            };
-            if needs_init {
-                pools[idx] = Some(CorePool::new(
-                    self.generation,
-                    self.max_concurrency_per_core,
-                ));
-            }
-            let pool = pools[idx].as_mut().unwrap();
-            let free = pool.valid_mask & !pool.in_use_mask;
-            if free == 0 {
-                return None;
-            }
-            let bit = free.trailing_zeros() as usize;
-            pool.in_use_mask |= 1u64 << bit;
-            let existing = pool.slots[bit].take().map(|s| s.instance);
-            Some((bit, existing))
-        });
+    pub fn reclaim_idle_current_core(&self, now_ms: u64) -> usize {
+        self.pool.reclaim_idle_current_core(now_ms)
+    }
 
-        let Some((bit, existing)) = acquired else {
-            return Err(L7Response::from_bytes(
-                StatusCode::TOO_MANY_REQUESTS,
-                Bytes::from_static(b"Container Concurrency Limit Exceeded"),
-            ));
-        };
-
-        let instance = match existing {
-            Some(i) => i,
-            None => match self
-                .image
-                .instantiate_with_env_and_etp(self.baked_env.as_bytes(), &self.baked_etp)
-            {
-                Ok(i) => i,
-                Err(_) => {
-                    CONTAINER_POOLS.with(|cell| {
-                        let mut pools = cell.borrow_mut();
-                        if let Some(Some(pool)) = pools.get_mut(idx)
-                            && pool.generation == self.generation
-                        {
-                            pool.in_use_mask &= !(1u64 << bit);
-                        }
-                    });
-                    return Err(L7Response::from_bytes(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Bytes::from_static(b"Container Instantiation Error"),
-                    ));
-                }
-            },
-        };
-
-        Ok(SlotLease {
-            slot_idx: idx,
-            generation: self.generation,
-            bit,
-            idle_ttl_ms: self.idle_ttl_ms,
-            instance: Some(instance),
-            completed: false,
-        })
+    fn acquire_slot(&self) -> Result<ContainerLease, L7Response> {
+        self.pool
+            .acquire(|| {
+                self.image
+                    .instantiate_with_env_and_etp(self.baked_env.as_bytes(), &self.baked_etp)
+            })
+            .map_err(|err| match err {
+                PoolAcquireError::ConcurrencyLimit => L7Response::from_bytes(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Bytes::from_static(b"Container Concurrency Limit Exceeded"),
+                ),
+                PoolAcquireError::Instantiate(_) => L7Response::from_bytes(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Bytes::from_static(b"Container Instantiation Error"),
+                ),
+            })
     }
 
     pub async fn handle_http(&self, req: &mut L7Request) -> L7Response {
@@ -350,7 +170,7 @@ impl ContainerWorker {
             capture_logs: false,
         };
 
-        let inst = lease.instance.as_mut().unwrap();
+        let inst = lease.instance_mut();
         let use_fiber =
             !self.etp_bindings.is_empty() || self.image.limits().max_fuel > self.slice_fuel;
         let outcome = if use_fiber {
@@ -414,7 +234,7 @@ impl ContainerWorker {
         } else {
             inst.execute_http(&self.image, &input, &mut req.headers, &mut req.body, None)
         };
-        lease.completed = true;
+        lease.mark_completed();
 
         self.record_observability(&input, &outcome);
 
@@ -498,7 +318,7 @@ impl ContainerWorker {
                 outcome.telemetry.fuel_used,
                 outcome.telemetry.host_calls,
                 outcome.telemetry.dirty_pages,
-                self.slot_idx as u32,
+                self.pool.pool_id() as u32,
                 input.phase as u16,
                 action_code as u16,
                 trap_code as u16,

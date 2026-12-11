@@ -84,6 +84,7 @@ pub fn start_gateway(
     tracing::info!(
         l3_domains = etp_lane_plan.l3_domains,
         etp_lanes = etp_lane_plan.total_lanes,
+        compute_cores = etp_lane_plan.compute_core_count,
         workers = pair_count,
         "Planned L3-aligned linear ETP lanes (ceil(cores_in_l3 / 8))"
     );
@@ -119,6 +120,7 @@ pub fn start_gateway(
             l3_domain: etp_lane_plan.worker_l3_domain[worker_id],
             l3_lane: etp_lane_plan.worker_lane[worker_id],
             is_l3_lane_leader: etp_lane_plan.worker_is_lane_leader[worker_id],
+            core_role: etp_lane_plan.worker_role[worker_id],
         };
         let (traffic_handle_tx, traffic_handle_rx) = tokio::sync::oneshot::channel();
         let traffic_slot = Arc::new(OnceLock::new());
@@ -178,6 +180,7 @@ mod tests {
                 l3_domain: 0,
                 l3_lane: 0,
                 is_l3_lane_leader: true,
+                core_role: velda_core::worker::CORE_ROLE_HYBRID,
             },
             false,
             shared.clone(),

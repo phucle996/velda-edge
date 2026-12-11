@@ -1,13 +1,12 @@
-use std::cell::RefCell;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use velda_container::{
-    BakedEnvTable, BodyMode, ContainerImage, ContainerInstance, ContainerLimits, ContainerOutcome,
-    ETP_ERR_DISABLED, HeaderMode, PHASE_POST_RESPONSE, PHASE_PRE_ROUTE, PHASE_PRE_UPSTREAM,
-    RequestInput, SliceStart, SliceStep, VeldaMeta,
+    BakedEnvTable, BodyMode, ContainerImage, ContainerLease, ContainerLimits, ContainerOutcome,
+    ContainerPool, ETP_ERR_DISABLED, HeaderMode, PHASE_POST_RESPONSE, PHASE_PRE_ROUTE,
+    PHASE_PRE_UPSTREAM, PoolAcquireError, RequestInput, SliceStart, SliceStep, VeldaMeta,
 };
 use velda_core::{Action, HeaderWorkspace, L7Request, L7Response, RequestState};
 use velda_observability::{
@@ -23,160 +22,16 @@ use crate::post_response::PostResponsePlugin;
 use crate::pre_route::PreRoutePlugin;
 use crate::pre_upstream::PreUpstreamPlugin;
 
-struct SlotAllocator {
-    next_slot: u16,
-    next_gen: u64,
-    free: Vec<u16>,
-}
-
-static SLOT_ALLOC: Mutex<SlotAllocator> = Mutex::new(SlotAllocator {
-    next_slot: 0,
-    next_gen: 1,
-    free: Vec::new(),
-});
-
-fn alloc_slot() -> Result<(u16, u64), PluginError> {
-    let mut guard = SLOT_ALLOC.lock().unwrap();
-    let slot = if let Some(reused) = guard.free.pop() {
-        reused
-    } else {
-        let s = guard.next_slot;
-        guard.next_slot = s
-            .checked_add(1)
-            .ok_or_else(|| PluginError::Config("Exceeded u16 container slot limit".into()))?;
-        s
-    };
-    let generation = guard.next_gen;
-    guard.next_gen = generation.wrapping_add(1).max(1);
-    Ok((slot, generation))
-}
-
-fn free_slot(slot: u16) {
-    if let Ok(mut guard) = SLOT_ALLOC.lock() {
-        guard.free.push(slot);
-    }
-}
-
-struct LocalSlot {
-    generation: u64,
-    instance: ContainerInstance,
-}
-
-struct HeavySlot {
-    instance: ContainerInstance,
-    last_used_ms: u64,
-}
-
-struct HeavyCorePool {
-    generation: u64,
-    in_use_mask: u64,
-    valid_mask: u64,
-    slots: Vec<Option<HeavySlot>>,
-    releases_since_sweep: u16,
-}
-
-impl HeavyCorePool {
-    fn new(generation: u64, max_concurrency: u16) -> Self {
-        let cap = (max_concurrency as usize).clamp(1, 64);
-        let valid_mask = if cap >= 64 {
-            u64::MAX
-        } else {
-            (1u64 << cap) - 1
-        };
-        let mut slots = Vec::with_capacity(cap);
-        slots.resize_with(cap, || None);
-        Self {
-            generation,
-            in_use_mask: 0,
-            valid_mask,
-            slots,
-            releases_since_sweep: 0,
-        }
-    }
-
-    fn reclaim_idle(&mut self, now_ms: u64, idle_ttl_ms: u64) -> usize {
-        if idle_ttl_ms == 0 {
-            return 0;
-        }
-        let mut reclaimed = 0usize;
-        for (bit, slot) in self.slots.iter_mut().enumerate() {
-            if (self.in_use_mask & (1u64 << bit)) != 0 {
-                continue;
-            }
-            if let Some(s) = slot
-                && now_ms.saturating_sub(s.last_used_ms) >= idle_ttl_ms
-            {
-                *slot = None;
-                reclaimed += 1;
-            }
-        }
-        reclaimed
-    }
-}
-
-struct HeavySlotLease {
-    plugin_slot: usize,
-    generation: u64,
-    bit: usize,
-    idle_ttl_ms: u64,
-    instance: Option<ContainerInstance>,
-    completed: bool,
-}
-
-impl Drop for HeavySlotLease {
-    fn drop(&mut self) {
-        let mut inst = self.instance.take();
-        if !self.completed
-            && let Some(ref mut i) = inst
-        {
-            i.abort_http_slice();
-        }
-        let now_ms = velda_core::clock::coarse_millis();
-        HEAVY_POOLS.with(|cell| {
-            let mut pools = cell.borrow_mut();
-            if let Some(Some(pool)) = pools.get_mut(self.plugin_slot)
-                && pool.generation == self.generation
-            {
-                pool.in_use_mask &= !(1u64 << self.bit);
-                if let Some(i) = inst {
-                    pool.slots[self.bit] = Some(HeavySlot {
-                        instance: i,
-                        last_used_ms: now_ms,
-                    });
-                }
-                pool.releases_since_sweep = pool.releases_since_sweep.wrapping_add(1);
-                if pool.releases_since_sweep.is_multiple_of(32) {
-                    pool.reclaim_idle(now_ms, self.idle_ttl_ms);
-                }
-            }
-        });
-    }
-}
-
-thread_local! {
-    static LOCAL_SLOTS: RefCell<Vec<Option<LocalSlot>>> = const { RefCell::new(Vec::new()) };
-    static HEAVY_POOLS: RefCell<Vec<Option<HeavyCorePool>>> = const { RefCell::new(Vec::new()) };
-}
-
 pub struct CustomScriptPlugin {
     id: String,
-    slot_idx: u16,
-    generation: u64,
+    pool: ContainerPool,
     artifact_sha256: String,
     image: ContainerImage,
     fail_mode: CustomFailMode,
     baked_env: BakedEnvTable,
     slice_fuel: u64,
-    max_concurrency_per_core: u16,
-    idle_ttl_ms: u64,
     input_task_weight: u8,
     run_in_background: bool,
-}
-
-impl Drop for CustomScriptPlugin {
-    fn drop(&mut self) {
-        free_slot(self.slot_idx);
-    }
 }
 
 impl CustomScriptPlugin {
@@ -206,18 +61,16 @@ impl CustomScriptPlugin {
         let seal_key = std::env::var("VELDA_EDGE_SEAL_KEY").ok();
         let baked_env = BakedEnvTable::build(&cfg.env, seal_key.as_deref())
             .map_err(|e| PluginError::Config(e.to_string()))?;
-        let (slot_idx, generation) = alloc_slot()?;
+        let pool = ContainerPool::new(cfg.max_concurrency_per_core, cfg.idle_ttl_ms)
+            .map_err(|e| PluginError::Config(e.to_string()))?;
         Ok(Self {
             id: id.into(),
-            slot_idx,
-            generation,
+            pool,
             artifact_sha256: cfg.artifact_sha256,
             image,
             fail_mode: cfg.fail_mode,
             baked_env,
             slice_fuel: cfg.slice_fuel,
-            max_concurrency_per_core: cfg.max_concurrency_per_core,
-            idle_ttl_ms: cfg.idle_ttl_ms,
             input_task_weight: cfg.task_weight,
             run_in_background: cfg.run_in_background,
         })
@@ -229,86 +82,28 @@ impl CustomScriptPlugin {
     }
 
     pub fn reclaim_idle_current_core(&self, now_ms: u64) -> usize {
-        let idx = self.slot_idx as usize;
-        HEAVY_POOLS.with(|cell| {
-            let mut pools = cell.borrow_mut();
-            if let Some(Some(pool)) = pools.get_mut(idx)
-                && pool.generation == self.generation
-            {
-                return pool.reclaim_idle(now_ms, self.idle_ttl_ms);
-            }
-            0
-        })
+        self.pool.reclaim_idle_current_core(now_ms)
     }
 
-    fn acquire_heavy_slot(&self) -> Result<HeavySlotLease, Action> {
-        let idx = self.slot_idx as usize;
-        let acquired = HEAVY_POOLS.with(|cell| {
-            let mut pools = cell.borrow_mut();
-            if idx >= pools.len() {
-                pools.resize_with(idx + 1, || None);
-            }
-            let needs_init = match pools[idx] {
-                Some(ref p) => p.generation != self.generation,
-                None => true,
-            };
-            if needs_init {
-                pools[idx] = Some(HeavyCorePool::new(
-                    self.generation,
-                    self.max_concurrency_per_core,
-                ));
-            }
-            let pool = pools[idx].as_mut().unwrap();
-            let free = pool.valid_mask & !pool.in_use_mask;
-            if free == 0 {
-                return None;
-            }
-            let bit = free.trailing_zeros() as usize;
-            pool.in_use_mask |= 1u64 << bit;
-            let existing = pool.slots[bit].take().map(|s| s.instance);
-            Some((bit, existing))
-        });
-
-        let Some((bit, existing)) = acquired else {
-            return Err(Action::Respond(L7Response::from_bytes(
-                http::StatusCode::TOO_MANY_REQUESTS,
-                bytes::Bytes::from_static(b"Container Concurrency Limit Exceeded"),
-            )));
-        };
-
-        let instance = match existing {
-            Some(i) => i,
-            None => match self.image.instantiate_with_env(self.baked_env.as_bytes()) {
-                Ok(i) => i,
-                Err(_) => {
-                    HEAVY_POOLS.with(|cell| {
-                        let mut pools = cell.borrow_mut();
-                        if let Some(Some(pool)) = pools.get_mut(idx)
-                            && pool.generation == self.generation
-                        {
-                            pool.in_use_mask &= !(1u64 << bit);
-                        }
-                    });
-                    return Err(if self.fail_mode == CustomFailMode::FailOpen {
+    fn acquire_heavy_slot(&self) -> Result<ContainerLease, Action> {
+        self.pool
+            .acquire(|| self.image.instantiate_with_env(self.baked_env.as_bytes()))
+            .map_err(|err| match err {
+                PoolAcquireError::ConcurrencyLimit => Action::Respond(L7Response::from_bytes(
+                    http::StatusCode::TOO_MANY_REQUESTS,
+                    bytes::Bytes::from_static(b"Container Concurrency Limit Exceeded"),
+                )),
+                PoolAcquireError::Instantiate(_) => {
+                    if self.fail_mode == CustomFailMode::FailOpen {
                         Action::Continue
                     } else {
                         Action::Respond(L7Response::from_bytes(
                             http::StatusCode::INTERNAL_SERVER_ERROR,
                             bytes::Bytes::from_static(b"Container Instantiation Error"),
                         ))
-                    });
+                    }
                 }
-            },
-        };
-
-        Ok(HeavySlotLease {
-            plugin_slot: idx,
-            generation: self.generation,
-            bit,
-            idle_ttl_ms: self.idle_ttl_ms,
-            instance: Some(instance),
-            completed: false,
-        })
+            })
     }
 
     async fn run_request_sliced_async(&self, phase: u32, req: &mut L7Request) -> Action {
@@ -336,7 +131,7 @@ impl CustomScriptPlugin {
             capture_logs: false,
         };
 
-        let inst = lease.instance.as_mut().unwrap();
+        let inst = lease.instance_mut();
         let outcome = match inst.start_http_slice(
             &self.image,
             &input,
@@ -402,7 +197,7 @@ impl CustomScriptPlugin {
                 }
             },
         };
-        lease.completed = true;
+        lease.mark_completed();
 
         self.record_outcome_observability(&input, &outcome);
         outcome.action
@@ -437,7 +232,7 @@ impl CustomScriptPlugin {
                 outcome.telemetry.fuel_used,
                 outcome.telemetry.host_calls,
                 outcome.telemetry.dirty_pages,
-                self.slot_idx as u32,
+                self.pool.pool_id() as u32,
                 input.phase as u16,
                 action_code as u16,
                 trap_code as u16,
@@ -483,27 +278,9 @@ impl CustomScriptPlugin {
     }
 
     pub fn prewarm_current_core(&self) -> Result<(), PluginError> {
-        let idx = self.slot_idx as usize;
-        LOCAL_SLOTS.with(|cell| {
-            let mut slots = cell.borrow_mut();
-            if idx >= slots.len() {
-                slots.resize_with(idx + 1, || None);
-            }
-            if let Some(ref existing) = slots[idx]
-                && existing.generation == self.generation
-            {
-                return Ok(());
-            }
-            let inst = self
-                .image
-                .instantiate_with_env(self.baked_env.as_bytes())
-                .map_err(|e| PluginError::Config(e.to_string()))?;
-            slots[idx] = Some(LocalSlot {
-                generation: self.generation,
-                instance: inst,
-            });
-            Ok(())
-        })
+        self.pool
+            .prewarm_current_core(|| self.image.instantiate_with_env(self.baked_env.as_bytes()))
+            .map_err(|e| PluginError::Config(e.to_string()))
     }
 
     pub fn spawn_task_with_weight(
@@ -548,34 +325,19 @@ impl CustomScriptPlugin {
         PluginCapability { header, payload }
     }
 
-    #[cold]
-    #[inline(never)]
-    fn execute_cold_instantiate(
+    fn execute_with_local(
         &self,
-        slots: &mut Vec<Option<LocalSlot>>,
         input: &RequestInput<'_>,
         headers: &mut HeaderWorkspace,
         body: &mut velda_core::Body,
         out_status: Option<&mut http::StatusCode>,
+        emit_observability: bool,
     ) -> ContainerOutcome {
-        let idx = self.slot_idx as usize;
-        if idx >= slots.len() {
-            slots.resize_with(idx + 1, || None);
-        }
-        match self.image.instantiate_with_env(self.baked_env.as_bytes()) {
-            Ok(inst) => {
-                slots[idx] = Some(LocalSlot {
-                    generation: self.generation,
-                    instance: inst,
-                });
-                slots[idx].as_mut().unwrap().instance.execute_http(
-                    &self.image,
-                    input,
-                    headers,
-                    body,
-                    out_status,
-                )
-            }
+        let outcome = match self.pool.with_hot_slot(
+            || self.image.instantiate_with_env(self.baked_env.as_bytes()),
+            |inst| inst.execute_http(&self.image, input, headers, body, out_status),
+        ) {
+            Ok(outcome) => outcome,
             Err(_) => ContainerOutcome {
                 action: if input.phase == PHASE_POST_RESPONSE
                     || self.fail_mode == CustomFailMode::FailOpen
@@ -590,67 +352,10 @@ impl CustomScriptPlugin {
                 telemetry: Default::default(),
                 logs: Vec::new(),
             },
-        }
-    }
-
-    fn execute_with_local(
-        &self,
-        input: &RequestInput<'_>,
-        headers: &mut HeaderWorkspace,
-        body: &mut velda_core::Body,
-        out_status: Option<&mut http::StatusCode>,
-        emit_observability: bool,
-    ) -> ContainerOutcome {
-        let idx = self.slot_idx as usize;
-        let outcome = LOCAL_SLOTS.with(|cell| {
-            let mut slots = cell.borrow_mut();
-            if let Some(Some(entry)) = slots.get_mut(idx)
-                && entry.generation == self.generation
-            {
-                return entry
-                    .instance
-                    .execute_http(&self.image, input, headers, body, out_status);
-            }
-            self.execute_cold_instantiate(&mut slots, input, headers, body, out_status)
-        });
+        };
 
         if emit_observability {
-            let action_code = match &outcome.action {
-                Action::Continue => CONTAINER_ACTION_CONTINUE,
-                Action::Respond(_) => CONTAINER_ACTION_RESPOND,
-                Action::Status(_) | Action::Delay { .. } => CONTAINER_ACTION_REJECT,
-            };
-            let trap_code = outcome.telemetry.trap.map_or(0, |t| t.kind_id());
-            global_metrics().record_container_completion(&ContainerCompletion {
-                duration_ns: outcome.telemetry.duration_ns,
-                fuel_used: outcome.telemetry.fuel_used,
-                host_calls: outcome.telemetry.host_calls,
-                dirty_pages: outcome.telemetry.dirty_pages,
-                log_bytes: outcome.telemetry.log_bytes,
-                log_truncated: outcome.telemetry.log_truncated,
-                action_code,
-                trap_code,
-            });
-
-            let telemetry_store = global_telemetry_store();
-            if telemetry_store.has_trace_subscribers() {
-                let span = TelemetryRecord::container_span(
-                    velda_core::request_id::entropy(input.state.request_id),
-                    input.state.ingress_time_nanos,
-                    input.state.route_id,
-                    outcome.telemetry.start_ns,
-                    outcome.telemetry.duration_ns,
-                    outcome.telemetry.fuel_used,
-                    outcome.telemetry.host_calls,
-                    outcome.telemetry.dirty_pages,
-                    self.slot_idx as u32,
-                    input.phase as u16,
-                    action_code as u16,
-                    trap_code as u16,
-                    &self.id,
-                );
-                telemetry_store.emit(&span);
-            }
+            self.record_outcome_observability(input, &outcome);
         }
 
         outcome

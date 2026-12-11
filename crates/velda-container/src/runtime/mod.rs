@@ -1,6 +1,7 @@
 pub mod arena;
 pub mod exchange;
 pub mod http;
+pub mod pool;
 
 use crate::abi::etp::{BakedEtpTable, PendingEtpCall};
 use crate::abi::host::{ContainerHostCtx, ContainerTelemetry};

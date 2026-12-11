@@ -53,9 +53,7 @@ function hydrateConfig(raw?: Record<string, unknown>): ContainerConfig {
     env,
     etps,
     max_request_body_bytes: num(raw?.max_request_body_bytes, DEFAULT_CONTAINER_CONFIG.max_request_body_bytes),
-    max_rodata_bytes: num(raw?.max_rodata_bytes, DEFAULT_CONTAINER_CONFIG.max_rodata_bytes),
-    max_stack_bytes: num(raw?.max_stack_bytes, DEFAULT_CONTAINER_CONFIG.max_stack_bytes),
-    max_heap_bytes: num(raw?.max_heap_bytes, DEFAULT_CONTAINER_CONFIG.max_heap_bytes),
+    max_memory_bytes: num(raw?.max_memory_bytes, DEFAULT_CONTAINER_CONFIG.max_memory_bytes),
     max_log_bytes: num(raw?.max_log_bytes, DEFAULT_CONTAINER_CONFIG.max_log_bytes),
     max_call_depth: num(raw?.max_call_depth, DEFAULT_CONTAINER_CONFIG.max_call_depth),
     max_fuel: num(raw?.max_fuel, DEFAULT_CONTAINER_CONFIG.max_fuel),
@@ -346,31 +344,13 @@ export function ContainersTab({
               </button>
               {limitsOpen && (
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-3">
-                  <Field label="Max RODATA (B)" hint="4 KiB step">
+                  <Field label="Max Memory (B)" hint="64 KiB step, up to 64 MiB">
                     <NumberInput
-                      value={cfg.max_rodata_bytes}
-                      onChange={(v) => setCfg((p) => ({ ...p, max_rodata_bytes: v ?? 262144 }))}
-                      min={4096}
-                      max={4194304}
-                      step={4096}
-                    />
-                  </Field>
-                  <Field label="Max Stack (B)" hint="4 KiB step">
-                    <NumberInput
-                      value={cfg.max_stack_bytes}
-                      onChange={(v) => setCfg((p) => ({ ...p, max_stack_bytes: v ?? 65536 }))}
-                      min={4096}
-                      max={1048576}
-                      step={4096}
-                    />
-                  </Field>
-                  <Field label="Max Heap (B)" hint="4 KiB step">
-                    <NumberInput
-                      value={cfg.max_heap_bytes}
-                      onChange={(v) => setCfg((p) => ({ ...p, max_heap_bytes: v ?? 1048576 }))}
-                      min={4096}
-                      max={16777216}
-                      step={4096}
+                      value={cfg.max_memory_bytes}
+                      onChange={(v) => setCfg((p) => ({ ...p, max_memory_bytes: v ?? 4194304 }))}
+                      min={65536}
+                      max={67108864}
+                      step={65536}
                     />
                   </Field>
                   <Field label="Max Log Buffer (B)" hint="0 = off">

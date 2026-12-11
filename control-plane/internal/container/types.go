@@ -23,9 +23,7 @@ type UpsertRequest struct {
 }
 
 type ContainerLimits struct {
-	MaxRodataBytes uint32 `json:"max_rodata_bytes"`
-	MaxStackBytes  uint32 `json:"max_stack_bytes"`
-	MaxHeapBytes   uint32 `json:"max_heap_bytes"`
+	MaxMemoryBytes uint32 `json:"max_memory_bytes"`
 	MaxLogBytes    uint32 `json:"max_log_bytes"`
 	MaxCallDepth   uint16 `json:"max_call_depth"`
 	MaxFuel        uint64 `json:"max_fuel"`

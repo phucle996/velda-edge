@@ -1,7 +1,5 @@
 export interface ContainerLimits {
-  max_rodata_bytes: number;
-  max_stack_bytes: number;
-  max_heap_bytes: number;
+  max_memory_bytes: number;
   max_log_bytes: number;
   max_call_depth: number;
   max_fuel: number;
@@ -9,9 +7,7 @@ export interface ContainerLimits {
 }
 
 export const DEFAULT_CONTAINER_LIMITS: ContainerLimits = {
-  max_rodata_bytes: 262144,
-  max_stack_bytes: 65536,
-  max_heap_bytes: 1048576,
+  max_memory_bytes: 4194304,
   max_log_bytes: 4096,
   max_call_depth: 64,
   max_fuel: 100000,
@@ -23,9 +19,7 @@ export interface ContainerConfig {
   env: Record<string, string>;
   etps: string[];
   max_request_body_bytes: number;
-  max_rodata_bytes: number;
-  max_stack_bytes: number;
-  max_heap_bytes: number;
+  max_memory_bytes: number;
   max_log_bytes: number;
   max_call_depth: number;
   max_fuel: number;
@@ -40,9 +34,7 @@ export const DEFAULT_CONTAINER_CONFIG: ContainerConfig = {
   env: {},
   etps: [],
   max_request_body_bytes: 0,
-  max_rodata_bytes: 262144,
-  max_stack_bytes: 65536,
-  max_heap_bytes: 1048576,
+  max_memory_bytes: 4194304,
   max_log_bytes: 4096,
   max_call_depth: 64,
   max_fuel: 100000,

@@ -307,17 +307,13 @@ fn validate_decoded_with_default(
     let mem = decoded.memory.ok_or_else(|| {
         ContainerError::Validation("wasm module must define exactly 1 linear memory".into())
     })?;
-    let max_allowed_pages = limits.max_linear_pages(meta.min_arena_bytes());
+    let max_allowed_pages = limits.max_linear_pages();
     if mem.initial_pages == 0 || mem.initial_pages > max_allowed_pages {
         return Err(ContainerError::Validation(format!(
-            "initial memory {} pages ({} bytes) exceeds container limit {} pages (rodata={} stack={} heap={} io={})",
+            "initial memory {} pages ({} bytes) exceeds container max_memory_bytes {} ({max_allowed_pages} pages)",
             mem.initial_pages,
             mem.initial_pages as usize * WASM_PAGE_SIZE,
-            max_allowed_pages,
-            limits.max_rodata_bytes,
-            limits.max_stack_bytes,
-            limits.max_heap_bytes,
-            meta.min_arena_bytes()
+            limits.max_memory_bytes,
         )));
     }
     let linear_bytes = (mem.initial_pages as usize) * WASM_PAGE_SIZE;
@@ -336,10 +332,10 @@ fn validate_decoded_with_default(
             }
         }
     }
-    if total_data_bytes > limits.max_rodata_bytes as usize {
+    if total_data_bytes > limits.max_memory_bytes as usize {
         return Err(ContainerError::Validation(format!(
-            "data segments total {total_data_bytes} bytes exceeds container max_rodata_bytes {}",
-            limits.max_rodata_bytes
+            "data segments total {total_data_bytes} bytes exceeds container max_memory_bytes {}",
+            limits.max_memory_bytes
         )));
     }
 
@@ -491,10 +487,9 @@ fn validate_decoded_with_default(
                     ));
                 }
                 let val = g.init.to_u64() as u32;
-                if val > limits.max_rodata_bytes || val as usize > linear_bytes {
+                if val as usize > linear_bytes {
                     return Err(ContainerError::Validation(format!(
-                        "__velda_rodata_end ({val}) exceeds max_rodata_bytes ({}) or linear memory ({linear_bytes})",
-                        limits.max_rodata_bytes
+                        "__velda_rodata_end ({val}) exceeds linear memory ({linear_bytes})"
                     )));
                 }
                 rodata_end = val;
@@ -572,7 +567,6 @@ fn validate_decoded_with_default(
             &decoded.globals,
             decoded.table.is_some(),
             decoded.data.len(),
-            &limits,
         )?;
         funcs.push(vf);
     }
@@ -822,7 +816,6 @@ fn validate_function(
     globals: &[GlobalDef],
     has_table: bool,
     data_count: usize,
-    limits: &ContainerLimits,
 ) -> Result<ValidatedFunc, ContainerError> {
     let fty = &types[type_idx as usize];
     let num_params = fty.params.len();
@@ -1708,11 +1701,11 @@ fn validate_function(
     }
 
     let frame_slots = num_locals + v.max_stack;
-    if frame_slots > limits.max_value_stack_slots() {
+    if frame_slots > crate::limits::VALUE_STACK_SLOTS {
         return Err(ContainerError::Validation(format!(
-            "func {func_idx} static frame ({} bytes) exceeds container max_stack_bytes ({})",
+            "func {func_idx} static frame ({} bytes) exceeds value stack limit ({} bytes)",
             frame_slots * 8,
-            limits.max_stack_bytes
+            crate::limits::VALUE_STACK_BYTES
         )));
     }
 

@@ -141,6 +141,7 @@ pub fn bootstrap(config: EdgeConfig) -> Result<EdgeSupervisor, EdgeError> {
         .map(|w| core_partition.traffic_cores[w % core_partition.traffic_cores.len()])
         .collect();
     let etp_lane_plan = velda_core::hardware::plan_etp_l3_lanes(&worker_cores);
+    velda_core::worker::set_l3_lane_count(etp_lane_plan.total_lanes);
     velda_etp::set_worker_lane_count(etp_lane_plan.total_lanes);
 
     let arena_budget = (runtime_profile.hardware.detected_ram_bytes / 2)

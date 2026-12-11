@@ -500,7 +500,7 @@ func validatePluginConfig(kind string, cfg map[string]any) error {
 		for _, k := range []string{
 			"artifact_sha256", "task_weight", "run_in_background",
 			"fail_mode", "env",
-			"max_rodata_bytes", "max_stack_bytes", "max_heap_bytes", "max_log_bytes",
+			"max_memory_bytes", "max_log_bytes",
 			"max_call_depth", "max_fuel", "max_code_bytes",
 		} {
 			if _, ok := cfg[k]; !ok {
@@ -555,27 +555,21 @@ func validatePluginConfig(kind string, cfg map[string]any) error {
 				return errx.Validation("invalid_config", "custom_script idle_ttl_ms must be between 0 and 86400000")
 			}
 		}
-		checkPageBound := func(field string, minV, maxV int64) error {
+		checkAlignedBound := func(field string, minV, maxV, align int64) error {
 			f, ok := cfg[field].(float64)
 			v := int64(f)
-			if !ok || float64(v) != f || v < minV || v > maxV || v%4096 != 0 {
-				return errx.Validation("invalid_config", fmt.Sprintf("custom_script %s must be a 4096-byte multiple between %d and %d", field, minV, maxV))
+			if !ok || float64(v) != f || v < minV || v > maxV || v%align != 0 {
+				return errx.Validation("invalid_config", fmt.Sprintf("custom_script %s must be a %d-byte multiple between %d and %d", field, align, minV, maxV))
 			}
 			return nil
 		}
-		if err := checkPageBound("max_rodata_bytes", 4096, 4*1024*1024); err != nil {
+		if err := checkAlignedBound("max_memory_bytes", 65536, 64*1024*1024, 65536); err != nil {
 			return err
 		}
-		if err := checkPageBound("max_stack_bytes", 4096, 1024*1024); err != nil {
+		if err := checkAlignedBound("max_log_bytes", 0, 64*1024, 4096); err != nil {
 			return err
 		}
-		if err := checkPageBound("max_heap_bytes", 4096, 16*1024*1024); err != nil {
-			return err
-		}
-		if err := checkPageBound("max_log_bytes", 0, 64*1024); err != nil {
-			return err
-		}
-		if err := checkPageBound("max_code_bytes", 4096, 4*1024*1024); err != nil {
+		if err := checkAlignedBound("max_code_bytes", 4096, 4*1024*1024, 4096); err != nil {
 			return err
 		}
 		cd, okCD := cfg["max_call_depth"].(float64)

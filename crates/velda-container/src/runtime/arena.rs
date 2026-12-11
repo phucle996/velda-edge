@@ -1,10 +1,23 @@
+use std::sync::OnceLock;
+
 use velda_core::memory::{
-    ArenaRegion, FLAG_LOCAL, OwnerId, PAGE_SIZE, acquire_or_dedicated, register_global_owner,
+    ArenaRegion, FLAG_DEMAND_ZERO, FLAG_LOCAL, OwnerId, PAGE_SIZE, acquire_or_dedicated,
+    register_global_owner,
 };
+
+fn container_owner_id() -> OwnerId {
+    static OWNER: OnceLock<OwnerId> = OnceLock::new();
+    *OWNER.get_or_init(|| register_global_owner("velda_container"))
+}
+
+fn fiber_owner_id() -> OwnerId {
+    static OWNER: OnceLock<OwnerId> = OnceLock::new();
+    *OWNER.get_or_init(|| register_global_owner("velda_container_fiber"))
+}
 
 use crate::abi::env::wipe_bytes;
 use crate::error::ContainerError;
-use crate::limits::{ContainerLimits, WASM_PAGE_SIZE};
+use crate::limits::{ContainerLimits, VALUE_STACK_SLOTS, WASM_PAGE_SIZE};
 use crate::wasm::decode::{DataSegment, GlobalDef};
 
 pub struct ContainerArena {
@@ -69,16 +82,18 @@ impl ContainerArena {
         let linear_len = writable_len
             .checked_add(ro_tail_cap)
             .ok_or_else(|| ContainerError::Memory("ro tail byte size overflow".into()))?;
-        let value_stack_slots = limits.max_value_stack_slots().max(64);
+        let value_stack_slots = VALUE_STACK_SLOTS;
         let value_stack_bytes = (value_stack_slots * 8).next_multiple_of(PAGE_SIZE);
         let total_bytes = linear_len
             .checked_add(value_stack_bytes)
             .ok_or_else(|| ContainerError::Memory("container arena byte size overflow".into()))?;
         let total_pages = total_bytes.div_ceil(PAGE_SIZE).max(1);
 
-        let owner: OwnerId = register_global_owner("velda_container");
-        let mut region = acquire_or_dedicated(owner, total_pages, FLAG_LOCAL);
-        region.as_mut_slice()[..total_bytes].fill(0);
+        let mut region = acquire_or_dedicated(
+            container_owner_id(),
+            total_pages,
+            FLAG_LOCAL | FLAG_DEMAND_ZERO,
+        );
         if env_buf_len > 0 {
             region.as_mut_slice()[env_buf_off..env_buf_off + env_buf_len]
                 .copy_from_slice(baked_env);
@@ -178,8 +193,11 @@ impl ContainerArena {
     pub fn ensure_fiber_stack_top(&mut self) -> usize {
         const FIBER_STACK_BYTES: usize = 64 * 1024;
         let region = self.fiber_stack.get_or_insert_with(|| {
-            let owner: OwnerId = register_global_owner("velda_container_fiber");
-            acquire_or_dedicated(owner, FIBER_STACK_BYTES / PAGE_SIZE, FLAG_LOCAL)
+            acquire_or_dedicated(
+                fiber_owner_id(),
+                FIBER_STACK_BYTES / PAGE_SIZE,
+                FLAG_LOCAL | FLAG_DEMAND_ZERO,
+            )
         });
         let base = region.as_mut_ptr() as usize;
         (base + FIBER_STACK_BYTES) & !15

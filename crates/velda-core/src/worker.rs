@@ -2,6 +2,20 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{OnceLock, RwLock};
 
+pub const CORE_ROLE_INGRESS: u8 = 1 << 0;
+pub const CORE_ROLE_COMPUTE: u8 = 1 << 1;
+pub const CORE_ROLE_HYBRID: u8 = CORE_ROLE_INGRESS | CORE_ROLE_COMPUTE;
+
+#[inline(always)]
+pub const fn core_can_ingress(role: u8) -> bool {
+    (role & CORE_ROLE_INGRESS) != 0
+}
+
+#[inline(always)]
+pub const fn core_can_compute(role: u8) -> bool {
+    (role & CORE_ROLE_COMPUTE) != 0
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkerLaneContext {
     pub core_lane: usize,
@@ -9,9 +23,21 @@ pub struct WorkerLaneContext {
     pub l3_domain: usize,
     pub l3_lane: usize,
     pub is_l3_lane_leader: bool,
+    pub core_role: u8,
 }
 
 static NEXT_AUTO_CORE_LANE: AtomicUsize = AtomicUsize::new(0);
+static L3_LANE_COUNT: AtomicUsize = AtomicUsize::new(1);
+
+#[inline]
+pub fn set_l3_lane_count(count: usize) {
+    L3_LANE_COUNT.store(count.max(1), Ordering::Release);
+}
+
+#[inline(always)]
+pub fn l3_lane_count() -> usize {
+    L3_LANE_COUNT.load(Ordering::Acquire)
+}
 
 thread_local! {
     static WORKER_LANE_CTX: Cell<Option<WorkerLaneContext>> = const { Cell::new(None) };
@@ -27,6 +53,7 @@ fn init_auto_lane_context() -> WorkerLaneContext {
         l3_domain: 0,
         l3_lane: 0,
         is_l3_lane_leader: true,
+        core_role: CORE_ROLE_HYBRID,
     };
     WORKER_LANE_CTX.with(|cell| cell.set(Some(ctx)));
     ctx
@@ -46,6 +73,7 @@ pub fn set_current_core_lane(core_lane: usize) {
             l3_domain: 0,
             l3_lane: 0,
             is_l3_lane_leader: true,
+            core_role: CORE_ROLE_HYBRID,
         });
         ctx.core_lane = core_lane;
         cell.set(Some(ctx));
@@ -65,6 +93,21 @@ pub fn current_core_lane() -> usize {
 #[inline(always)]
 pub fn current_l3_lane() -> usize {
     current_lane_context().l3_lane
+}
+
+#[inline(always)]
+pub fn current_core_role() -> u8 {
+    current_lane_context().core_role
+}
+
+#[inline(always)]
+pub fn current_core_can_ingress() -> bool {
+    core_can_ingress(current_core_role())
+}
+
+#[inline(always)]
+pub fn current_core_can_compute() -> bool {
+    core_can_compute(current_core_role())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -463,11 +506,15 @@ mod tests {
             l3_domain: 2,
             l3_lane: 3,
             is_l3_lane_leader: false,
+            core_role: CORE_ROLE_INGRESS,
         };
         set_worker_lane_context(ctx);
         assert_eq!(current_lane_context(), ctx);
         assert_eq!(current_core_lane(), 9);
         assert_eq!(current_l3_lane(), 3);
+        assert_eq!(current_core_role(), CORE_ROLE_INGRESS);
+        assert!(current_core_can_ingress());
+        assert!(!current_core_can_compute());
 
         set_current_core_lane(11);
         assert_eq!(current_core_lane(), 11);
