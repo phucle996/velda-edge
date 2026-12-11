@@ -143,6 +143,24 @@ func ValidateCrossDomain(draft WorkingDraft) error {
 		}
 	}
 
+	for _, c := range containerMap {
+		var cfg map[string]any
+		if len(c.Config) > 0 && json.Unmarshal(c.Config, &cfg) == nil {
+			if rawETPs, ok := cfg["etps"].([]any); ok {
+				for _, item := range rawETPs {
+					etpID, _ := item.(string)
+					etpID = strings.TrimSpace(etpID)
+					if etpID == "" {
+						continue
+					}
+					if _, exists := etpMap[etpID]; !exists {
+						return errx.Validation("unknown_container_etp", fmt.Sprintf("container %q references ETP %q which does not exist or is disabled", c.ID, etpID))
+					}
+				}
+			}
+		}
+	}
+
 	const (
 		maxGatewayPlugins = 256
 		maxPhasePlugins   = 64

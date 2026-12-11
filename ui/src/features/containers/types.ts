@@ -21,6 +21,7 @@ export const DEFAULT_CONTAINER_LIMITS: ContainerLimits = {
 export interface ContainerConfig {
   fail_mode: 'fail_closed' | 'fail_open';
   env: Record<string, string>;
+  etps: string[];
   max_request_body_bytes: number;
   max_rodata_bytes: number;
   max_stack_bytes: number;
@@ -32,11 +33,13 @@ export interface ContainerConfig {
   max_concurrency_per_core: number;
   idle_ttl_ms: number;
   max_code_bytes: number;
+  max_etp_calls: number;
 }
 
 export const DEFAULT_CONTAINER_CONFIG: ContainerConfig = {
   fail_mode: 'fail_closed',
   env: {},
+  etps: [],
   max_request_body_bytes: 0,
   max_rodata_bytes: 262144,
   max_stack_bytes: 65536,
@@ -48,6 +51,7 @@ export const DEFAULT_CONTAINER_CONFIG: ContainerConfig = {
   max_concurrency_per_core: 8,
   idle_ttl_ms: 60000,
   max_code_bytes: 1048576,
+  max_etp_calls: 16,
 };
 
 export interface ArtifactProvenance {

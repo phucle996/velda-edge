@@ -18,7 +18,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
-import type { Container, ListResponse, Route } from '../../api/types';
+import type { Container, ETP, ListResponse, Route } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { Badge, Button, ConfirmDialog, Field, Input, Panel, Select } from '../../components/ui';
 import { KvMapEditor, NumberInput } from '../plugins/editors';
@@ -62,6 +62,7 @@ export function ContainersPage() {
   const [containers, setContainers] = useState<Container[]>([]);
   const [artifacts, setArtifacts] = useState<ArtifactMetaItem[]>([]);
   const [routes, setRoutes] = useState<Route[]>([]);
+  const [etps, setEtps] = useState<ETP[]>([]);
   const [loading, setLoading] = useState(true);
   const [copiedSha, setCopiedSha] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ArtifactMetaItem | null>(null);
@@ -96,7 +97,7 @@ export function ContainersPage() {
   const fetchAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [ctrRes, artRes, rtRes] = await Promise.all([
+      const [ctrRes, artRes, rtRes, etpRes] = await Promise.all([
         apiRequest<ListResponse<Container>>('/api/v1/containers').catch(() => ({
           items: [] as Container[],
           total: 0,
@@ -108,11 +109,16 @@ export function ContainersPage() {
           items: [] as Route[],
           total: 0,
         })),
+        apiRequest<ListResponse<ETP>>('/api/v1/etps?limit=200').catch(() => ({
+          items: [] as ETP[],
+          total: 0,
+        })),
       ]);
       const items = artRes.items ?? [];
       setContainers(ctrRes.items ?? []);
       setArtifacts(items);
       setRoutes(rtRes.items ?? []);
+      setEtps(etpRes.items ?? []);
       setSimSha((cur) => cur || items[0]?.sha256 || '');
     } finally {
       setLoading(false);
@@ -302,6 +308,7 @@ export function ContainersPage() {
           containers={containers}
           artifacts={artifacts}
           routes={routes}
+          etps={etps}
           prefillArtifactSha={prefillArtifactSha}
           onClearPrefill={() => setPrefillArtifactSha(undefined)}
           onChanged={() => void fetchAll()}

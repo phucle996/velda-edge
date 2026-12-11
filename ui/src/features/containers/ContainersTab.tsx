@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
-import type { Container, Route } from '../../api/types';
+import type { Container, ETP, Route } from '../../api/types';
 import { Badge, Button, ConfirmDialog, Field, Input, Panel, Select, Switch } from '../../components/ui';
 import { NumberInput } from '../plugins/editors';
 import { SealedEnvEditor } from './SealedEnvEditor';
@@ -30,6 +30,7 @@ interface ContainersTabProps {
   containers: Container[];
   artifacts: ArtifactMetaItem[];
   routes: Route[];
+  etps: ETP[];
   prefillArtifactSha?: string;
   onClearPrefill: () => void;
   onChanged: () => void;
@@ -44,9 +45,13 @@ function hydrateConfig(raw?: Record<string, unknown>): ContainerConfig {
   for (const [k, v] of Object.entries(envRaw)) {
     if (typeof v === 'string') env[k] = v;
   }
+  const etps = Array.isArray(raw?.etps)
+    ? raw.etps.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    : [];
   return {
     fail_mode: raw?.fail_mode === 'fail_open' ? 'fail_open' : 'fail_closed',
     env,
+    etps,
     max_request_body_bytes: num(raw?.max_request_body_bytes, DEFAULT_CONTAINER_CONFIG.max_request_body_bytes),
     max_rodata_bytes: num(raw?.max_rodata_bytes, DEFAULT_CONTAINER_CONFIG.max_rodata_bytes),
     max_stack_bytes: num(raw?.max_stack_bytes, DEFAULT_CONTAINER_CONFIG.max_stack_bytes),
@@ -58,6 +63,7 @@ function hydrateConfig(raw?: Record<string, unknown>): ContainerConfig {
     max_concurrency_per_core: num(raw?.max_concurrency_per_core, DEFAULT_CONTAINER_CONFIG.max_concurrency_per_core),
     idle_ttl_ms: num(raw?.idle_ttl_ms, DEFAULT_CONTAINER_CONFIG.idle_ttl_ms),
     max_code_bytes: num(raw?.max_code_bytes, DEFAULT_CONTAINER_CONFIG.max_code_bytes),
+    max_etp_calls: num(raw?.max_etp_calls, DEFAULT_CONTAINER_CONFIG.max_etp_calls),
   };
 }
 
@@ -66,6 +72,7 @@ export function ContainersTab({
   containers,
   artifacts,
   routes,
+  etps,
   prefillArtifactSha,
   onClearPrefill,
   onChanged,
@@ -231,6 +238,69 @@ export function ContainersTab({
               />
             </Field>
 
+            <Field
+              label="Allowed ETP Connections"
+              hint='Explicit allowlist of ETP IDs this container can connect to via velda::connect(etp_id).'
+            >
+              <div className="space-y-2">
+                {cfg.etps.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {cfg.etps.map((etpId) => {
+                      const info = etps.find((e) => e.id === etpId);
+                      return (
+                        <span
+                          key={etpId}
+                          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-[#DCE1E7] dark:border-[#2C3235] bg-slate-50 dark:bg-[#1C1F23] text-xs"
+                        >
+                          <span className="mono font-medium text-[#24292E] dark:text-[#F0F2F5]">{etpId}</span>
+                          {info && (
+                            <span className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-[#8E95A5]">
+                              {info.kind}
+                            </span>
+                          )}
+                          {canWrite && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCfg((prev) => ({ ...prev, etps: prev.etps.filter((x) => x !== etpId) }))
+                              }
+                              className="text-slate-400 hover:text-rose-500"
+                              title="Remove ETP binding"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+                <Select
+                  value=""
+                  disabled={!canWrite || etps.filter((e) => e.enabled && !cfg.etps.includes(e.id)).length === 0}
+                  onChange={(e) => {
+                    const picked = e.target.value;
+                    if (picked && !cfg.etps.includes(picked)) {
+                      setCfg((prev) => ({ ...prev, etps: [...prev.etps, picked] }));
+                    }
+                  }}
+                >
+                  <option value="">
+                    {etps.filter((e) => e.enabled).length === 0
+                      ? 'No enabled ETPs available — create one under ETP Pools'
+                      : 'Attach an ETP…'}
+                  </option>
+                  {etps
+                    .filter((e) => e.enabled && !cfg.etps.includes(e.id))
+                    .map((e) => (
+                      <option key={e.id} value={e.id}>
+                        {e.id} ({e.kind})
+                      </option>
+                    ))}
+                </Select>
+              </div>
+            </Field>
+
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <Field label="Max Request Body (bytes)" hint="0 = no body buffering · up to 1 MiB">
                 <NumberInput
@@ -354,6 +424,14 @@ export function ContainersTab({
                       step={4096}
                     />
                   </Field>
+                  <Field label="Max ETP Calls / Req" hint="0..256">
+                    <NumberInput
+                      value={cfg.max_etp_calls}
+                      onChange={(v) => setCfg((p) => ({ ...p, max_etp_calls: v ?? 16 }))}
+                      min={0}
+                      max={256}
+                    />
+                  </Field>
                 </div>
               )}
             </div>
@@ -445,6 +523,11 @@ export function ContainersTab({
                           {envCount > 0 && (
                             <Badge tone="emerald" className="mono">
                               {envCount} env
+                            </Badge>
+                          )}
+                          {hc.etps.length > 0 && (
+                            <Badge tone="purple" className="mono">
+                              {hc.etps.length} etp{hc.etps.length > 1 ? 's' : ''}
                             </Badge>
                           )}
                         </div>

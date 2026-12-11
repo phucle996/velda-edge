@@ -25,6 +25,9 @@ const (
 	defaultMaxConcurrency      = 8
 	defaultIdleTTLMs           = 60000
 	defaultCodeBytes           = 1024 * 1024
+	defaultMaxETPCalls         = 16
+	maxETPCallsLimit           = 256
+	maxETPBindings             = 64
 )
 
 func defaultContainerLimits() ContainerLimits {
@@ -94,6 +97,7 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 	}
 	setDefault("fail_mode", "fail_closed")
 	setDefault("env", map[string]any{})
+	setDefault("etps", []any{})
 	setDefault("max_request_body_bytes", float64(defaultMaxRequestBodyBytes))
 	setDefault("max_rodata_bytes", float64(defaultRodataBytes))
 	setDefault("max_stack_bytes", float64(defaultStackBytes))
@@ -105,6 +109,7 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 	setDefault("max_concurrency_per_core", float64(defaultMaxConcurrency))
 	setDefault("idle_ttl_ms", float64(defaultIdleTTLMs))
 	setDefault("max_code_bytes", float64(defaultCodeBytes))
+	setDefault("max_etp_calls", float64(defaultMaxETPCalls))
 
 	fm, okFM := cfg["fail_mode"].(string)
 	fm = strings.ToLower(strings.TrimSpace(fm))
@@ -128,6 +133,29 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 			return errx.Validation("invalid_config", fmt.Sprintf("container env[%q] must be a string", k))
 		}
 	}
+
+	rawETPs, okETPs := cfg["etps"].([]any)
+	if !okETPs {
+		return errx.Validation("invalid_config", "container etps must be an array of ETP IDs")
+	}
+	if len(rawETPs) > maxETPBindings {
+		return errx.Validation("invalid_config", fmt.Sprintf("container etps exceeds maximum of %d bindings", maxETPBindings))
+	}
+	cleanETPs := make([]string, 0, len(rawETPs))
+	seenETPs := make(map[string]struct{}, len(rawETPs))
+	for _, item := range rawETPs {
+		etpID, ok := item.(string)
+		etpID = strings.TrimSpace(etpID)
+		if !ok || etpID == "" {
+			return errx.Validation("invalid_config", "container etps must contain non-empty string ETP IDs")
+		}
+		if _, dup := seenETPs[etpID]; dup {
+			return errx.Validation("invalid_config", fmt.Sprintf("container etps contains duplicate ETP ID %q", etpID))
+		}
+		seenETPs[etpID] = struct{}{}
+		cleanETPs = append(cleanETPs, etpID)
+	}
+	cfg["etps"] = cleanETPs
 
 	if bodyF, ok := cfg["max_request_body_bytes"].(float64); !ok || float64(int64(bodyF)) != bodyF || bodyF < 0 || bodyF > maxRequestBodyBytesLimit {
 		return errx.Validation("invalid_config", fmt.Sprintf("container max_request_body_bytes must be between 0 and %d", maxRequestBodyBytesLimit))
@@ -171,6 +199,9 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 	}
 	if ttl, ok := cfg["idle_ttl_ms"].(float64); !ok || ttl < 0 || ttl > 86400000 {
 		return errx.Validation("invalid_config", "container idle_ttl_ms must be between 0 and 86400000")
+	}
+	if ec, ok := cfg["max_etp_calls"].(float64); !ok || float64(int64(ec)) != ec || ec < 0 || ec > maxETPCallsLimit {
+		return errx.Validation("invalid_config", fmt.Sprintf("container max_etp_calls must be an integer between 0 and %d", maxETPCallsLimit))
 	}
 
 	normalized, err := json.Marshal(cfg)
