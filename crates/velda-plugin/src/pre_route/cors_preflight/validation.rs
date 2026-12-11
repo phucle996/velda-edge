@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::PluginError;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CorsPreflightConfig {
     pub allowed_origins: Vec<String>,
     pub allowed_methods: Vec<String>,

@@ -15,8 +15,7 @@ use std::sync::Arc;
 use velda_sock::{Connection, Datagram, UdpSocket};
 
 pub(crate) use outcome::{
-    ConnMetricGuard, DownstreamMeta, PipeOutcome, internal_status_from_grpc,
-    internal_status_from_http,
+    ConnMetricGuard, DownstreamMeta, PipeOutcome, reason_from_grpc, reason_from_http,
 };
 pub(crate) use velda_core::memory::header::X_REQUEST_ID;
 
@@ -52,9 +51,11 @@ pub(crate) fn build_tcp_pipeline_runner(
             sampling,
         }) => {
             let lid = Arc::clone(&lid);
+            let config = Arc::new(config);
             Arc::new(move |connection: Connection| {
                 let rt = runtime.clone();
                 let lid = Arc::clone(&lid);
+                let config = Arc::clone(&config);
                 let alt_svc = alt_svc.clone();
                 Box::pin(async move {
                     http1::downstream::handle_http1_stream(
@@ -81,9 +82,11 @@ pub(crate) fn build_tcp_pipeline_runner(
             sampling,
         }) => {
             let lid = Arc::clone(&lid);
+            let config = Arc::new(config);
             Arc::new(move |connection: Connection| {
                 let rt = runtime.clone();
                 let lid = Arc::clone(&lid);
+                let config = Arc::clone(&config);
                 let alt_svc = alt_svc.clone();
                 Box::pin(async move {
                     http2::handle_http2_stream(
@@ -109,8 +112,8 @@ pub(crate) fn build_tcp_pipeline_runner(
         }) => {
             let lid = Arc::clone(&lid);
             let auto_config = HttpAutoConfig {
-                http1_config,
-                http2_config,
+                http1_config: Arc::new(http1_config),
+                http2_config: Arc::new(http2_config),
                 tls_enabled,
                 streaming,
                 alt_svc,
@@ -249,8 +252,8 @@ pub(crate) fn build_udp_pipeline_runner(
 
 #[derive(Clone)]
 struct HttpAutoConfig {
-    http1_config: velda_http1::config::Http1Config,
-    http2_config: velda_http2::config::Http2Config,
+    http1_config: Arc<velda_http1::config::Http1Config>,
+    http2_config: Arc<velda_http2::config::Http2Config>,
     tls_enabled: bool,
     streaming: velda_core::StreamingMode,
     alt_svc: Option<http::HeaderValue>,

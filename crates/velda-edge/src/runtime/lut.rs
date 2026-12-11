@@ -1,7 +1,15 @@
-use velda_sync::post_sync::route::RouteConfig;
-use velda_sync::post_sync::upstream::UpstreamConfig;
+use velda_sync::domain::container::ContainerSyncConfig;
+use velda_sync::domain::route::RouteConfig;
+use velda_sync::domain::upstream::UpstreamConfig;
 
-pub fn build_runtime_luts(routes: &[RouteConfig], upstreams: &[UpstreamConfig]) -> Box<[u16]> {
+pub fn build_runtime_luts(
+    routes: &[RouteConfig],
+    upstreams: &[UpstreamConfig],
+    containers: &[ContainerSyncConfig],
+) -> Box<[u16]> {
+    debug_assert!(upstreams.len() <= velda_core::MAX_UPSTREAM_TARGETS);
+    debug_assert!(containers.len() <= velda_core::MAX_CONTAINER_TARGETS);
+
     let route_catalog = velda_router::RouteCatalog::build(routes.iter().map(|r| r.id.as_str()));
     let upstream_catalog =
         velda_upstream::UpstreamCatalog::build(upstreams.iter().map(|u| u.id.as_str()));
@@ -12,11 +20,19 @@ pub fn build_runtime_luts(routes: &[RouteConfig], upstreams: &[UpstreamConfig]) 
     routes
         .iter()
         .map(|r| {
-            upstreams
-                .iter()
-                .position(|u| u.id == r.upstream)
-                .map(|i| i as u16)
-                .unwrap_or(velda_core::UNASSIGNED_UPSTREAM_ID)
+            if !r.container.is_empty() {
+                containers
+                    .iter()
+                    .position(|c| c.id == r.container)
+                    .map(|i| velda_core::container_target_id(i as u16))
+                    .unwrap_or(velda_core::UNASSIGNED_UPSTREAM_ID)
+            } else {
+                upstreams
+                    .iter()
+                    .position(|u| u.id == r.upstream)
+                    .map(|i| i as u16)
+                    .unwrap_or(velda_core::UNASSIGNED_UPSTREAM_ID)
+            }
         })
         .collect::<Vec<_>>()
         .into_boxed_slice()
@@ -25,8 +41,8 @@ pub fn build_runtime_luts(routes: &[RouteConfig], upstreams: &[UpstreamConfig]) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use velda_sync::post_sync::route::{RouteConfig, RouteMatch, RouteTimeouts};
-    use velda_sync::post_sync::upstream::{
+    use velda_sync::domain::route::{RouteConfig, RouteMatch, RouteTimeouts};
+    use velda_sync::domain::upstream::{
         EndpointConfig, LoadBalancerConfig, UpstreamConfig, UpstreamProtocolConfig,
         UpstreamTimeouts as SyncTimeouts,
     };
@@ -77,8 +93,10 @@ mod tests {
                 },
                 timeouts: RouteTimeouts::default(),
                 upstream: "srv-orders".into(),
+                container: String::new(),
                 session_affinity: None,
                 plugins: vec![],
+                phase_plugins: Default::default(),
             },
             RouteConfig {
                 id: "route-payments".into(),
@@ -90,12 +108,14 @@ mod tests {
                 },
                 timeouts: RouteTimeouts::default(),
                 upstream: "srv-payments".into(),
+                container: String::new(),
                 session_affinity: None,
                 plugins: vec![],
+                phase_plugins: Default::default(),
             },
         ];
 
-        let route_to_upstream = build_runtime_luts(&routes, &upstreams);
+        let route_to_upstream = build_runtime_luts(&routes, &upstreams, &[]);
 
         assert_eq!(route_to_upstream.len(), 2);
         assert_eq!(route_to_upstream[0], 0);

@@ -9,6 +9,7 @@ use crate::error::PluginError;
 pub(super) const VELDA_ACCESS_LOGS_TABLE: &str = "velda_access_logs";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LogExporterConfig {
     pub targets: Vec<LogTargetConfig>,
 }
@@ -38,6 +39,7 @@ impl TargetStream {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LocalLogTargetConfig {
     pub target: String,
     pub format: String,
@@ -46,6 +48,7 @@ pub struct LocalLogTargetConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct EtpLogTargetConfig {
     pub etp_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

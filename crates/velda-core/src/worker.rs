@@ -1,5 +1,114 @@
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{OnceLock, RwLock};
+
+pub const CORE_ROLE_INGRESS: u8 = 1 << 0;
+pub const CORE_ROLE_COMPUTE: u8 = 1 << 1;
+pub const CORE_ROLE_HYBRID: u8 = CORE_ROLE_INGRESS | CORE_ROLE_COMPUTE;
+
+#[inline(always)]
+pub const fn core_can_ingress(role: u8) -> bool {
+    (role & CORE_ROLE_INGRESS) != 0
+}
+
+#[inline(always)]
+pub const fn core_can_compute(role: u8) -> bool {
+    (role & CORE_ROLE_COMPUTE) != 0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkerLaneContext {
+    pub core_lane: usize,
+    pub core_id: usize,
+    pub l3_domain: usize,
+    pub l3_lane: usize,
+    pub is_l3_lane_leader: bool,
+    pub core_role: u8,
+}
+
+static NEXT_AUTO_CORE_LANE: AtomicUsize = AtomicUsize::new(0);
+static L3_LANE_COUNT: AtomicUsize = AtomicUsize::new(1);
+
+#[inline]
+pub fn set_l3_lane_count(count: usize) {
+    L3_LANE_COUNT.store(count.max(1), Ordering::Release);
+}
+
+#[inline(always)]
+pub fn l3_lane_count() -> usize {
+    L3_LANE_COUNT.load(Ordering::Acquire)
+}
+
+thread_local! {
+    static WORKER_LANE_CTX: Cell<Option<WorkerLaneContext>> = const { Cell::new(None) };
+}
+
+#[cold]
+#[inline(never)]
+fn init_auto_lane_context() -> WorkerLaneContext {
+    let core_lane = NEXT_AUTO_CORE_LANE.fetch_add(1, Ordering::Relaxed);
+    let ctx = WorkerLaneContext {
+        core_lane,
+        core_id: core_lane,
+        l3_domain: 0,
+        l3_lane: 0,
+        is_l3_lane_leader: true,
+        core_role: CORE_ROLE_HYBRID,
+    };
+    WORKER_LANE_CTX.with(|cell| cell.set(Some(ctx)));
+    ctx
+}
+
+#[inline]
+pub fn set_worker_lane_context(ctx: WorkerLaneContext) {
+    WORKER_LANE_CTX.with(|cell| cell.set(Some(ctx)));
+}
+
+#[inline]
+pub fn set_current_core_lane(core_lane: usize) {
+    WORKER_LANE_CTX.with(|cell| {
+        let mut ctx = cell.get().unwrap_or(WorkerLaneContext {
+            core_lane,
+            core_id: core_lane,
+            l3_domain: 0,
+            l3_lane: 0,
+            is_l3_lane_leader: true,
+            core_role: CORE_ROLE_HYBRID,
+        });
+        ctx.core_lane = core_lane;
+        cell.set(Some(ctx));
+    });
+}
+
+#[inline(always)]
+pub fn current_lane_context() -> WorkerLaneContext {
+    WORKER_LANE_CTX.with(|cell| cell.get().unwrap_or_else(init_auto_lane_context))
+}
+
+#[inline(always)]
+pub fn current_core_lane() -> usize {
+    current_lane_context().core_lane
+}
+
+#[inline(always)]
+pub fn current_l3_lane() -> usize {
+    current_lane_context().l3_lane
+}
+
+#[inline(always)]
+pub fn current_core_role() -> u8 {
+    current_lane_context().core_role
+}
+
+#[inline(always)]
+pub fn current_core_can_ingress() -> bool {
+    core_can_ingress(current_core_role())
+}
+
+#[inline(always)]
+pub fn current_core_can_compute() -> bool {
+    core_can_compute(current_core_role())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WorkerId(pub u32);
@@ -387,5 +496,28 @@ mod tests {
 
         hb.touch(2, 1_900_000);
         assert!(hb.all_alive(2_000_000, 500_000));
+    }
+
+    #[test]
+    fn worker_lane_context() {
+        let ctx = WorkerLaneContext {
+            core_lane: 9,
+            core_id: 17,
+            l3_domain: 2,
+            l3_lane: 3,
+            is_l3_lane_leader: false,
+            core_role: CORE_ROLE_INGRESS,
+        };
+        set_worker_lane_context(ctx);
+        assert_eq!(current_lane_context(), ctx);
+        assert_eq!(current_core_lane(), 9);
+        assert_eq!(current_l3_lane(), 3);
+        assert_eq!(current_core_role(), CORE_ROLE_INGRESS);
+        assert!(current_core_can_ingress());
+        assert!(!current_core_can_compute());
+
+        set_current_core_lane(11);
+        assert_eq!(current_core_lane(), 11);
+        assert_eq!(current_l3_lane(), 3);
     }
 }

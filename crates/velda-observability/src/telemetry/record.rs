@@ -1,4 +1,7 @@
-use velda_core::lut::{HttpMethod, InternalStatus, PipeKind, UaFamily, UaOs, WireProtocol};
+use velda_core::lut::{HttpMethod, PipeKind, Reason, UaFamily, UaOs, WireProtocol};
+
+pub const RECORD_KIND_REQUEST: u8 = 0;
+pub const RECORD_KIND_CONTAINER_SPAN: u8 = 1;
 
 #[repr(C, align(64))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,13 +14,13 @@ pub struct TelemetryRecord {
     pub bytes_tx: u32,
     pub upstream_ip: u32,
     pub upstream_port: u16,
-    pub _cl0_pad: u16,
+    pub status_code: u16,
     pub route_id: u16,
     pub upstream_id: u16,
     pub method: HttpMethod,
     pub pipe: PipeKind,
-    pub internal_status: InternalStatus,
-    pub _reserved: u8,
+    pub reason: Reason,
+    pub record_kind: u8,
     pub ua_major_version: u16,
     pub rpc_msgs_or_flags: u16,
     pub ua_family: UaFamily,
@@ -35,13 +38,13 @@ const _: () = assert!(std::mem::offset_of!(TelemetryRecord, bytes_rx) == 40);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, bytes_tx) == 44);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, upstream_ip) == 48);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, upstream_port) == 52);
-const _: () = assert!(std::mem::offset_of!(TelemetryRecord, _cl0_pad) == 54);
+const _: () = assert!(std::mem::offset_of!(TelemetryRecord, status_code) == 54);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, route_id) == 56);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, upstream_id) == 58);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, method) == 60);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, pipe) == 61);
-const _: () = assert!(std::mem::offset_of!(TelemetryRecord, internal_status) == 62);
-const _: () = assert!(std::mem::offset_of!(TelemetryRecord, _reserved) == 63);
+const _: () = assert!(std::mem::offset_of!(TelemetryRecord, reason) == 62);
+const _: () = assert!(std::mem::offset_of!(TelemetryRecord, record_kind) == 63);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, ua_major_version) == 64);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, rpc_msgs_or_flags) == 66);
 const _: () = assert!(std::mem::offset_of!(TelemetryRecord, ua_family) == 68);
@@ -70,7 +73,7 @@ impl TelemetryBatchSummary {
         let mut payload_bytes: u32 = 0;
         let mut url_bytes_sum: u32 = 0;
         for rec in records {
-            if rec.internal_status != velda_core::lut::InternalStatus::Completed {
+            if rec.reason != velda_core::lut::Reason::Ok {
                 error_count += 1;
             }
             payload_bytes = payload_bytes.saturating_add(rec.bytes_rx.saturating_add(rec.bytes_tx));
@@ -112,13 +115,13 @@ impl TelemetryRecord {
             bytes_tx: 0,
             upstream_ip: 0,
             upstream_port: 0,
-            _cl0_pad: 0,
+            status_code: 0,
             route_id: velda_core::UNMATCHED_ROUTE_ID,
             upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
             method: HttpMethod::Unknown,
             pipe: PipeKind::BufferedH1H1,
-            internal_status: InternalStatus::Completed,
-            _reserved: 0,
+            reason: Reason::Ok,
+            record_kind: RECORD_KIND_REQUEST,
             ua_major_version: 0,
             rpc_msgs_or_flags: 0,
             ua_family: UaFamily::None,
@@ -136,6 +139,118 @@ impl TelemetryRecord {
     #[inline(always)]
     pub const fn span_id_bytes(&self) -> [u8; 8] {
         self.request_id.to_be_bytes()
+    }
+
+    #[inline(always)]
+    pub const fn is_container_span(&self) -> bool {
+        self.record_kind == RECORD_KIND_CONTAINER_SPAN
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    pub fn container_span(
+        request_id: u64,
+        ingress_time_nanos: u64,
+        route_id: u16,
+        start_ns: u64,
+        duration_ns: u64,
+        fuel_used: u64,
+        host_calls: u32,
+        dirty_pages: u32,
+        plugin_uid: u32,
+        phase: u16,
+        action_code: u16,
+        trap_code: u16,
+        plugin_name: &str,
+    ) -> Self {
+        let (url_len, url_bytes) = Self::from_url_bytes(plugin_name.as_bytes());
+        Self {
+            request_id,
+            duration_ns,
+            peer_ip: ((start_ns as u128) << 64) | (fuel_used as u128),
+            ingress_time_nanos,
+            bytes_rx: host_calls,
+            bytes_tx: dirty_pages,
+            upstream_ip: plugin_uid,
+            upstream_port: phase,
+            status_code: action_code,
+            route_id,
+            upstream_id: trap_code,
+            method: HttpMethod::Unknown,
+            pipe: PipeKind::BufferedH1H1,
+            reason: if trap_code != 0 {
+                Reason::InternalError
+            } else {
+                Reason::Ok
+            },
+            record_kind: RECORD_KIND_CONTAINER_SPAN,
+            ua_major_version: 0,
+            rpc_msgs_or_flags: 0,
+            ua_family: UaFamily::None,
+            ua_os: UaOs::Unknown,
+            url_len,
+            url_bytes,
+        }
+    }
+
+    #[inline(always)]
+    pub const fn container_start_ns(&self) -> u64 {
+        (self.peer_ip >> 64) as u64
+    }
+
+    #[inline(always)]
+    pub const fn container_fuel_used(&self) -> u64 {
+        self.peer_ip as u64
+    }
+
+    #[inline(always)]
+    pub const fn container_host_calls(&self) -> u32 {
+        self.bytes_rx
+    }
+
+    #[inline(always)]
+    pub const fn container_dirty_pages(&self) -> u32 {
+        self.bytes_tx
+    }
+
+    #[inline(always)]
+    pub const fn container_plugin_uid(&self) -> u32 {
+        self.upstream_ip
+    }
+
+    #[inline(always)]
+    pub const fn container_phase(&self) -> u16 {
+        self.upstream_port
+    }
+
+    #[inline(always)]
+    pub const fn container_action_code(&self) -> u16 {
+        self.status_code
+    }
+
+    #[inline(always)]
+    pub const fn container_trap_code(&self) -> u16 {
+        self.upstream_id
+    }
+
+    #[inline(always)]
+    pub const fn parent_span_id_bytes(&self) -> [u8; 8] {
+        self.request_id.to_be_bytes()
+    }
+
+    #[inline(always)]
+    pub const fn container_span_id_bytes(&self) -> [u8; 8] {
+        let mut x = self.request_id
+            ^ self.container_start_ns().rotate_left(17)
+            ^ ((self.upstream_ip as u64) << 32)
+            ^ ((self.upstream_port as u64) << 48);
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^= x >> 31;
+        if x == 0 || x == self.request_id {
+            x = x.wrapping_add(1);
+        }
+        x.to_be_bytes()
     }
 
     #[inline(always)]
@@ -212,6 +327,78 @@ impl TelemetryRecord {
     #[inline(always)]
     pub const fn upstream_protocol(&self) -> WireProtocol {
         self.pipe.upstream_protocol()
+    }
+
+    #[inline(always)]
+    pub const fn is_error_status(&self) -> bool {
+        if !matches!(self.reason, Reason::Ok) {
+            return true;
+        }
+        match self.downstream_protocol() {
+            WireProtocol::H1 | WireProtocol::H2 | WireProtocol::H3 => self.status_code >= 500,
+            WireProtocol::GrpcTcp | WireProtocol::GrpcUdp => self.status_code != 0,
+            WireProtocol::RawTcp | WireProtocol::RawUdp => false,
+        }
+    }
+
+    #[inline(always)]
+    pub const fn log_level_str(&self) -> &'static str {
+        if matches!(
+            self.reason,
+            Reason::UpstreamError
+                | Reason::UpstreamTimeout
+                | Reason::InternalError
+                | Reason::ServiceUnavailable
+        ) {
+            return "error";
+        }
+        match self.downstream_protocol() {
+            WireProtocol::H1 | WireProtocol::H2 | WireProtocol::H3 => {
+                if self.status_code >= 500 {
+                    return "error";
+                }
+                if self.status_code >= 400 || !matches!(self.reason, Reason::Ok) {
+                    return "warn";
+                }
+                "info"
+            }
+            WireProtocol::GrpcTcp | WireProtocol::GrpcUdp => match self.status_code {
+                0 => {
+                    if matches!(self.reason, Reason::Ok) {
+                        "info"
+                    } else {
+                        "warn"
+                    }
+                }
+                2 | 4 | 13 | 14 | 15 => "error",
+                _ => "warn",
+            },
+            WireProtocol::RawTcp | WireProtocol::RawUdp => {
+                if matches!(self.reason, Reason::Ok) {
+                    "info"
+                } else {
+                    "warn"
+                }
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub fn write_status_code_text(&self, out: &mut Vec<u8>) {
+        match self.downstream_protocol() {
+            WireProtocol::GrpcTcp | WireProtocol::GrpcUdp => {
+                let code = self.status_code;
+                if code < 100 {
+                    out.push(b'0' + (code / 10) as u8);
+                    out.push(b'0' + (code % 10) as u8);
+                } else {
+                    velda_core::lut::decimal::fast_write_u64(out, code as u64);
+                }
+            }
+            _ => {
+                velda_core::lut::decimal::fast_write_u64(out, self.status_code as u64);
+            }
+        }
     }
 }
 

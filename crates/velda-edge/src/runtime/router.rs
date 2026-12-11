@@ -1,9 +1,9 @@
 use velda_router::{
     GrpcRoute, Http1Route, Http2Route, Http3Route, Router, RouterBuilder, TcpRoute, UdpRoute,
 };
-use velda_sync::post_sync::listener::ListenerConfig;
-use velda_sync::post_sync::route::RouteConfig;
-use velda_sync::post_sync::upstream::UpstreamConfig;
+use velda_sync::domain::listener::ListenerConfig;
+use velda_sync::domain::route::RouteConfig;
+use velda_sync::domain::upstream::UpstreamConfig;
 
 use crate::error::EdgeError;
 
@@ -145,7 +145,16 @@ pub fn build_router(
                 }
             };
 
-            if let Some(up) = upstreams.iter().find(|u| u.id == route.upstream) {
+            if !route.container.is_empty() {
+                if protocol_str == "grpc" {
+                    return Err(EdgeError::InvalidConfig {
+                        detail: format!(
+                            "Cross-protocol violation: gRPC route '{}' cannot target HTTP container '{}'",
+                            route.id, route.container
+                        ),
+                    });
+                }
+            } else if let Some(up) = upstreams.iter().find(|u| u.id == route.upstream) {
                 let route_family = velda_core::ProtocolFamily::parse(protocol_str);
                 let up_family = velda_core::ProtocolFamily::parse(&up.protocol.application);
                 if route_family != up_family {
@@ -263,11 +272,11 @@ pub fn build_router(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use velda_sync::post_sync::listener::{
+    use velda_sync::domain::listener::{
         ListenerApplicationConfig, ListenerConfig, ListenerTlsConfig, ListenerTransportConfig,
     };
-    use velda_sync::post_sync::route::{RouteMatch, RouteTimeouts};
-    use velda_sync::post_sync::upstream::{
+    use velda_sync::domain::route::{RouteMatch, RouteTimeouts};
+    use velda_sync::domain::upstream::{
         EndpointConfig, LoadBalancerConfig, UpstreamProtocolConfig, UpstreamTimeouts,
     };
 
@@ -343,8 +352,10 @@ mod tests {
                 },
                 timeouts: RouteTimeouts::default(),
                 upstream: "postgres-backend".into(),
+                container: String::new(),
                 session_affinity: None,
                 plugins: vec![],
+                phase_plugins: Default::default(),
             },
             RouteConfig {
                 id: "dns-route".into(),
@@ -356,8 +367,10 @@ mod tests {
                 },
                 timeouts: RouteTimeouts::default(),
                 upstream: "dns-backend".into(),
+                container: String::new(),
                 session_affinity: None,
                 plugins: vec![],
+                phase_plugins: Default::default(),
             },
             RouteConfig {
                 id: "game-route".into(),
@@ -369,10 +382,12 @@ mod tests {
                 },
                 timeouts: RouteTimeouts::default(),
                 upstream: "dns-backend".into(),
-                session_affinity: Some(velda_sync::post_sync::route::SessionAffinityConfig::token(
+                container: String::new(),
+                session_affinity: Some(velda_sync::domain::route::SessionAffinityConfig::token(
                     0, 8,
                 )),
                 plugins: vec![],
+                phase_plugins: Default::default(),
             },
             RouteConfig {
                 id: "http-route".into(),
@@ -384,8 +399,10 @@ mod tests {
                 },
                 timeouts: RouteTimeouts::default(),
                 upstream: "http-backend".into(),
+                container: String::new(),
                 session_affinity: None,
                 plugins: vec![],
+                phase_plugins: Default::default(),
             },
             RouteConfig {
                 id: "h3-route".into(),
@@ -397,8 +414,10 @@ mod tests {
                 },
                 timeouts: RouteTimeouts::default(),
                 upstream: "http-backend".into(),
+                container: String::new(),
                 session_affinity: None,
                 plugins: vec![],
+                phase_plugins: Default::default(),
             },
         ];
 

@@ -1,0 +1,101 @@
+package secretbox
+
+import (
+	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+)
+
+const (
+	EdgeEncPrefix = "edge:v1:"
+	edgeSealLabel = "velda:edge-seal:v1"
+	edgeAADPrefix = "velda:edge-secret:v1:"
+)
+
+type EdgeSealer struct {
+	aead cipher.AEAD
+}
+
+func NewEdgeSealer(rawKey string) *EdgeSealer {
+	rawKey = strings.TrimSpace(rawKey)
+	if rawKey == "" {
+		return &EdgeSealer{}
+	}
+	subkey := deriveSubkey(rawKey, edgeSealLabel)
+	block, err := aes.NewCipher(subkey)
+	if err != nil {
+		return &EdgeSealer{}
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return &EdgeSealer{}
+	}
+	return &EdgeSealer{aead: aead}
+}
+
+func (e *EdgeSealer) Enabled() bool {
+	return e != nil && e.aead != nil
+}
+
+func IsEdgeSealed(stored string) bool {
+	return strings.HasPrefix(stored, EdgeEncPrefix)
+}
+
+func (e *EdgeSealer) SealSecret(name, plain string) (string, error) {
+	if plain == "" || IsEdgeSealed(plain) {
+		return plain, nil
+	}
+	if !e.Enabled() {
+		return "", errors.New("VELDA_EDGE_SEAL_KEY is required to seal container secrets for edge sync")
+	}
+	nonce := make([]byte, e.aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	aad := []byte(edgeAADPrefix + name)
+	ct := e.aead.Seal(nonce, nonce, []byte(plain), aad)
+	return EdgeEncPrefix + base64.RawURLEncoding.EncodeToString(ct), nil
+}
+
+func (e *EdgeSealer) SealContainerEnvJSON(raw json.RawMessage) (json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return raw, nil
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(trimmed, &cfg); err != nil {
+		return raw, nil
+	}
+	envRaw, ok := cfg["env"].(map[string]any)
+	if !ok || len(envRaw) == 0 {
+		return raw, nil
+	}
+	changed := false
+	for k, v := range envRaw {
+		s, ok := v.(string)
+		if !ok || s == "" || IsEdgeSealed(s) {
+			continue
+		}
+		enc, err := e.SealSecret(k, s)
+		if err != nil {
+			return nil, fmt.Errorf("seal container env %q: %w", k, err)
+		}
+		envRaw[k] = enc
+		changed = true
+	}
+	if !changed {
+		return raw, nil
+	}
+	cfg["env"] = envRaw
+	out, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(out), nil
+}

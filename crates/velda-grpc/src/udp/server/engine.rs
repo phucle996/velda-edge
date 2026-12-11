@@ -357,7 +357,7 @@ impl GrpcUdpEngine {
                         ) {
                             Ok(decoded) => {
                                 let mut req = L7Request::new(
-                                    decoded.method.unwrap_or(http::Method::POST),
+                                    decoded.method.unwrap_or(velda_core::HttpMethod::Post),
                                     decoded.uri.unwrap_or_else(|| http::Uri::from_static("/")),
                                     http::Version::HTTP_3,
                                     decoded.headers,

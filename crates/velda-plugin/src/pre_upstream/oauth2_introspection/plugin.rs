@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use http::header::{HeaderName, HeaderValue};
-use velda_core::{Action, HeaderKey, InternalStatus, L7Request};
+use velda_core::{Action, HeaderKey, L7Request, Reason};
 use velda_etp::{EtpBackend, EtpInstance};
 
 use super::cache::{CacheLookupKind, ColdOutcome, IntrospectionCache, MAX_OAUTH2_TOKEN_BYTES};
@@ -142,7 +142,7 @@ impl Oauth2IntrospectionPlugin {
     fn reject_missing_token(req: &mut L7Request) -> Action {
         req.headers
             .insert_bypass(http::header::WWW_AUTHENTICATE, WWW_AUTH_MISSING);
-        Action::Status(InternalStatus::Unauthorized)
+        Action::Status(Reason::Unauthorized)
     }
 
     #[cold]
@@ -150,7 +150,7 @@ impl Oauth2IntrospectionPlugin {
     fn reject_invalid_token(req: &mut L7Request) -> Action {
         req.headers
             .insert_bypass(http::header::WWW_AUTHENTICATE, WWW_AUTH_INVALID);
-        Action::Status(InternalStatus::Unauthorized)
+        Action::Status(Reason::Unauthorized)
     }
 
     #[cold]
@@ -158,7 +158,7 @@ impl Oauth2IntrospectionPlugin {
     fn reject_insufficient_scope(req: &mut L7Request) -> Action {
         req.headers
             .insert_bypass(http::header::WWW_AUTHENTICATE, WWW_AUTH_SCOPE);
-        Action::Status(InternalStatus::Forbidden)
+        Action::Status(Reason::Forbidden)
     }
 
     #[inline]
@@ -317,7 +317,7 @@ impl PreUpstreamPlugin for Oauth2IntrospectionPlugin {
         if self.fail_open {
             Action::Continue
         } else {
-            Action::Status(InternalStatus::UpstreamError)
+            Action::Status(Reason::UpstreamError)
         }
     }
 
@@ -397,7 +397,7 @@ impl PreUpstreamPlugin for Oauth2IntrospectionPlugin {
                 return if self.fail_open {
                     Action::Continue
                 } else {
-                    Action::Status(InternalStatus::UpstreamError)
+                    Action::Status(Reason::UpstreamError)
                 };
             };
 
@@ -424,7 +424,7 @@ impl PreUpstreamPlugin for Oauth2IntrospectionPlugin {
                     if self.fail_open {
                         Action::Continue
                     } else {
-                        Action::Status(InternalStatus::UpstreamError)
+                        Action::Status(Reason::UpstreamError)
                     }
                 }
             }
@@ -512,7 +512,7 @@ mod tests {
             kind,
             security: EtpTransportSecurity::Plain,
             pool: EtpPoolSettings {
-                pool_size: 2,
+                prewarm: 0,
                 connect_timeout_ms: 2000,
                 idle_timeout_ms: 30_000,
             },
@@ -704,7 +704,7 @@ mod tests {
         let mut req = bearer_req("low_scope_tok");
         assert!(matches!(
             plugin.on_upstream_request_async(&mut req, &mut up).await,
-            Action::Status(InternalStatus::Forbidden)
+            Action::Status(Reason::Forbidden)
         ));
         assert_eq!(
             req.headers.get("www-authenticate").unwrap(),
@@ -712,7 +712,7 @@ mod tests {
         );
         assert!(matches!(
             plugin.try_on_upstream_request(&mut bearer_req("low_scope_tok"), &mut up),
-            Some(Action::Status(InternalStatus::Forbidden))
+            Some(Action::Status(Reason::Forbidden))
         ));
         assert_eq!(calls.load(AtomicOrdering::SeqCst), 1);
 
@@ -726,7 +726,7 @@ mod tests {
             fail_closed
                 .on_upstream_request_async(&mut bearer_req("tok"), &mut up)
                 .await,
-            Action::Status(InternalStatus::UpstreamError)
+            Action::Status(Reason::UpstreamError)
         ));
 
         let mut open_cfg = dead_cfg;

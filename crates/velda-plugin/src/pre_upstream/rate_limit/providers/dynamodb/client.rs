@@ -28,7 +28,7 @@ pub(super) async fn push_and_read_totals(
     let escaped_prefix = Arc::new(json_escape_bytes(key_prefix));
     let now_unix = velda_core::clock::coarse_sec();
     let ttl_epoch = now_unix + 300;
-    let concurrency = etp.config.pool.pool_size.clamp(1, 8).min(deltas.len());
+    let concurrency = deltas.len().min(8);
     let chunk_size = deltas.len().div_ceil(concurrency);
 
     let mut set = JoinSet::new();

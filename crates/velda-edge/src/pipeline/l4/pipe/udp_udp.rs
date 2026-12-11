@@ -197,7 +197,7 @@ pub(crate) async fn serve(
             .send_to(&initial_bytes, target_ip, target_port_be)
             .await
         {
-            Ok(_) => velda_core::InternalStatus::Completed,
+            Ok(_) => velda_core::Reason::Ok,
             Err(e) => {
                 tracing::trace!(
                     error = %e,
@@ -206,7 +206,7 @@ pub(crate) async fn serve(
                     peer = %client_addr,
                     "Failed to forward UDP datagram (unidirectional)"
                 );
-                velda_core::InternalStatus::UpstreamError
+                velda_core::Reason::UpstreamError
             }
         };
         velda_observability::global_telemetry_store().emit(&velda_observability::TelemetryRecord {
@@ -222,15 +222,15 @@ pub(crate) async fn serve(
                 0
             },
             upstream_port: u16::from_be(target_addr.1),
-            _cl0_pad: 0,
+            status_code: 0,
             route_id,
             upstream_id,
             ua_major_version: 0,
             rpc_msgs_or_flags: 0,
             pipe: velda_core::PipeKind::UdpUdp,
-            internal_status: completion,
+            reason: completion,
             method: velda_core::HttpMethod::Unknown,
-            _reserved: 0,
+            record_kind: 0,
             ua_family: velda_core::UaFamily::None,
             ua_os: velda_core::UaOs::Unknown,
             url_len: 0,
@@ -277,39 +277,37 @@ pub(crate) async fn serve(
     tokio::spawn(async move {
         let ingress_nanos = velda_core::clock::now_unix_nanos();
         let (request_id, _) = velda_core::request_id::next_request_id(ingress_nanos);
-        let emit_telemetry =
-            |peer_ip: u128, rx: u64, tx: u64, completion: velda_core::InternalStatus| {
-                velda_observability::global_telemetry_store().emit(
-                    &velda_observability::TelemetryRecord {
-                        request_id: velda_core::request_id::entropy(request_id),
-                        ingress_time_nanos: ingress_nanos,
-                        duration_ns: velda_core::clock::now_unix_nanos()
-                            .saturating_sub(ingress_nanos),
-                        peer_ip,
-                        bytes_rx: rx.min(u32::MAX as u64) as u32,
-                        bytes_tx: tx.min(u32::MAX as u64) as u32,
-                        upstream_ip: if velda_core::lut::ip::is_v4_u128(target_addr.0) {
-                            (target_addr.0 & 0xFFFF_FFFF) as u32
-                        } else {
-                            0
-                        },
-                        upstream_port: u16::from_be(target_addr.1),
-                        _cl0_pad: 0,
-                        route_id,
-                        upstream_id,
-                        ua_major_version: 0,
-                        rpc_msgs_or_flags: 0,
-                        pipe: velda_core::PipeKind::UdpUdp,
-                        internal_status: completion,
-                        method: velda_core::HttpMethod::Unknown,
-                        _reserved: 0,
-                        ua_family: velda_core::UaFamily::None,
-                        ua_os: velda_core::UaOs::Unknown,
-                        url_len: 0,
-                        url_bytes: [0; 184],
+        let emit_telemetry = |peer_ip: u128, rx: u64, tx: u64, completion: velda_core::Reason| {
+            velda_observability::global_telemetry_store().emit(
+                &velda_observability::TelemetryRecord {
+                    request_id: velda_core::request_id::entropy(request_id),
+                    ingress_time_nanos: ingress_nanos,
+                    duration_ns: velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos),
+                    peer_ip,
+                    bytes_rx: rx.min(u32::MAX as u64) as u32,
+                    bytes_tx: tx.min(u32::MAX as u64) as u32,
+                    upstream_ip: if velda_core::lut::ip::is_v4_u128(target_addr.0) {
+                        (target_addr.0 & 0xFFFF_FFFF) as u32
+                    } else {
+                        0
                     },
-                );
-            };
+                    upstream_port: u16::from_be(target_addr.1),
+                    status_code: 0,
+                    route_id,
+                    upstream_id,
+                    ua_major_version: 0,
+                    rpc_msgs_or_flags: 0,
+                    pipe: velda_core::PipeKind::UdpUdp,
+                    reason: completion,
+                    method: velda_core::HttpMethod::Unknown,
+                    record_kind: 0,
+                    ua_family: velda_core::UaFamily::None,
+                    ua_os: velda_core::UaOs::Unknown,
+                    url_len: 0,
+                    url_bytes: [0; 184],
+                },
+            );
+        };
         let upstream_socket = match up_clone.connect_socket(target_addr.0, target_addr.1) {
             Ok(s) => s,
             Err(e) => {
@@ -320,7 +318,7 @@ pub(crate) async fn serve(
                     "Failed to connect accelerated upstream UDP socket for L4 session"
                 );
                 get_udp_session_table().remove(&session_key);
-                emit_telemetry(client_ip, 0, 0, velda_core::InternalStatus::UpstreamError);
+                emit_telemetry(client_ip, 0, 0, velda_core::Reason::UpstreamError);
                 return;
             }
         };
@@ -335,7 +333,7 @@ pub(crate) async fn serve(
                 "Failed to send initial UDP datagram to upstream"
             );
             get_udp_session_table().remove(&session_key);
-            emit_telemetry(client_ip, 0, 0, velda_core::InternalStatus::UpstreamError);
+            emit_telemetry(client_ip, 0, 0, velda_core::Reason::UpstreamError);
             return;
         }
 
@@ -471,11 +469,6 @@ pub(crate) async fn serve(
 
         let (final_peer_ip, _) = *session_peer.read();
         get_udp_session_table().remove(&session_key);
-        emit_telemetry(
-            final_peer_ip,
-            bytes_rx,
-            bytes_tx,
-            velda_core::InternalStatus::Completed,
-        );
+        emit_telemetry(final_peer_ip, bytes_rx, bytes_tx, velda_core::Reason::Ok);
     });
 }

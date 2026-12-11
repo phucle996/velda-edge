@@ -15,27 +15,12 @@ sha2 = "0.11"
 tokio = { version = "1.43", features = ["io-util", "time"] }
 
 [dev-dependencies]
+velda-core = { path = "../velda-core", features = ["bench-harness"] }
 bytes = "1.10"
 rcgen = "0.14.10"
 tokio = { version = "1.43", features = ["full", "test-util"] }
 
 [[bench]]
-name = "single_thread_bench"
-harness = false
-
-[[bench]]
-name = "multi_thread_bench"
-harness = false
-
-[[bench]]
-name = "adversarial_bench"
-harness = false
-
-[[bench]]
-name = "memory_leak_bench"
-harness = false
-
-[[bench]]
-name = "crypto_bench"
+name = "hotpath"
 harness = false
 

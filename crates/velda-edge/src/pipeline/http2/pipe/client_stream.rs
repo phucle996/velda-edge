@@ -62,10 +62,11 @@ pub(crate) async fn serve_h1(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
-                velda_core::InternalStatus::BadRequest,
+                velda_core::Reason::BadRequest,
             );
         }
     };
@@ -127,10 +128,11 @@ pub(crate) async fn serve_h1(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -278,19 +280,21 @@ pub(crate) async fn serve_h1(
     let completion = match resp_res {
         Ok(mut l7_resp) => {
             if let Some(post_hooks) = &plan.post_response_hooks {
-                velda_plugin::run_post_response_plugins(
+                velda_plugin::run_post_response_plan(
+                    &plan.arena,
                     post_hooks,
                     req_state,
                     h1_req_headers,
                     &mut l7_resp,
-                );
+                )
+                .await;
             }
             meta.inject_response_headers(&mut l7_resp.headers);
             let _ = responder.send_response(&l7_resp);
             if !receiver.is_end_stream() {
                 tokio::spawn(async move { while let Ok(Some(_)) = receiver.recv_chunk().await {} });
             }
-            velda_core::InternalStatus::Completed
+            velda_core::Reason::Ok
         }
         Err(e) => {
             tracing::warn!(error = %e, "Failed to read upstream HTTP/1.1 response");
@@ -303,15 +307,21 @@ pub(crate) async fn serve_h1(
             if !receiver.is_end_stream() {
                 tokio::spawn(async move { while let Ok(Some(_)) = receiver.recv_chunk().await {} });
             }
-            velda_core::InternalStatus::UpstreamError
+            velda_core::Reason::UpstreamError
         }
     };
-    PipeOutcome::http(bytes_rx, responder.last_bytes_tx, upstream_addr, completion)
+    PipeOutcome::http(
+        responder.last_status,
+        bytes_rx,
+        responder.last_bytes_tx,
+        upstream_addr,
+        completion,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve_h2(
-    req_head: Http2ServerRequestHead,
+    mut req_head: Http2ServerRequestHead,
     mut receiver: Http2StreamReceiver,
     mut responder: Http2Responder,
     meta: Arc<DownstreamMeta>,
@@ -342,22 +352,23 @@ pub(crate) async fn serve_h2(
                 let _ = responder.send_response(&err_resp);
             }
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
     let upstream_addr = Some(lease.endpoint);
 
     let pipe_res = async {
-        let is_head = req_head.method == http::Method::HEAD;
+        let is_head = req_head.method == velda_core::HttpMethod::Head;
         let (response_fut, mut send_stream) = client
-            .send_request(
-                req_head.method.clone(),
-                req_head.uri.clone(),
-                req_head.headers.clone(),
+            .send_request_reusable(
+                req_head.method,
+                &mut req_head.uri,
+                &mut req_head.headers,
                 false,
             )
             .await?;
@@ -485,12 +496,14 @@ pub(crate) async fn serve_h2(
             resp_body,
         );
         if let Some(post_hooks) = &plan.post_response_hooks {
-            velda_plugin::run_post_response_plugins(
+            velda_plugin::run_post_response_plan(
+                &plan.arena,
                 post_hooks,
                 req_state,
                 &req_head.headers,
                 &mut resp,
-            );
+            )
+            .await;
         }
         meta.inject_response_headers(&mut resp.headers);
         responder.send_response(&resp)?;
@@ -503,7 +516,7 @@ pub(crate) async fn serve_h2(
     .await;
 
     let (bytes_rx, completion) = match pipe_res {
-        Ok(rx) => (rx, velda_core::InternalStatus::Completed),
+        Ok(rx) => (rx, velda_core::Reason::Ok),
         Err(e) => {
             tracing::warn!(
                 error = %e,
@@ -522,10 +535,16 @@ pub(crate) async fn serve_h2(
                 meta.inject_response_headers(&mut err_resp.headers);
                 let _ = responder.send_response(&err_resp);
             }
-            (0, velda_core::InternalStatus::UpstreamError)
+            (0, velda_core::Reason::UpstreamError)
         }
     };
-    PipeOutcome::http(bytes_rx, responder.last_bytes_tx, upstream_addr, completion)
+    PipeOutcome::http(
+        responder.last_status,
+        bytes_rx,
+        responder.last_bytes_tx,
+        upstream_addr,
+        completion,
+    )
 }
 
 pub(crate) async fn serve_h3(
@@ -557,10 +576,11 @@ pub(crate) async fn serve_h3(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -582,25 +602,21 @@ pub(crate) async fn serve_h3(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 upstream_addr,
-                velda_core::InternalStatus::BadRequest,
+                velda_core::Reason::BadRequest,
             );
         }
     };
 
-    let h3_req_headers = if plan.post_response_hooks.is_some() {
-        req_head.headers.clone()
-    } else {
-        std::mem::take(&mut req_head.headers)
-    };
     let (sender, response_rx) = match client
         .open_stream(
             req_head.method,
-            req_head.uri,
-            h3_req_headers,
-            first_chunk,
+            &req_head.uri,
+            &req_head.headers,
+            first_chunk.as_deref(),
             is_fin,
         )
         .await
@@ -618,10 +634,11 @@ pub(crate) async fn serve_h3(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 upstream_addr,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -648,10 +665,12 @@ pub(crate) async fn serve_h3(
                                     b"502 Bad Gateway: upstream stream disconnected\n".to_vec(),
                                 );
                                 let _ = responder.send_response(&err_resp);
-                                return PipeOutcome::http(receiver.bytes_received as u64,
+                                return PipeOutcome::http(
+                                    responder.last_status,
+                                    receiver.bytes_received as u64,
                                     responder.last_bytes_tx,
                                     upstream_addr,
-                                    velda_core::InternalStatus::UpstreamError,
+                                    velda_core::Reason::UpstreamError,
                                 );
                             }
                             if chunk_fin {
@@ -661,10 +680,12 @@ pub(crate) async fn serve_h3(
                         }
                         Ok(None) => break 'upload,
                         Err(_) => {
-                            return PipeOutcome::http(receiver.bytes_received as u64,
+                            return PipeOutcome::http(
+                                responder.last_status,
+                                receiver.bytes_received as u64,
                                 responder.last_bytes_tx,
                                 upstream_addr,
-                                velda_core::InternalStatus::ClientCanceled,
+                                velda_core::Reason::ClientCanceled,
                             );
                         }
                     }
@@ -687,10 +708,11 @@ pub(crate) async fn serve_h3(
                 );
                 let _ = responder.send_response(&err_resp);
                 return PipeOutcome::http(
+                    responder.last_status,
                     receiver.bytes_received as u64,
                     responder.last_bytes_tx,
                     upstream_addr,
-                    velda_core::InternalStatus::UpstreamError,
+                    velda_core::Reason::UpstreamError,
                 );
             }
             Err(_) => {
@@ -700,10 +722,11 @@ pub(crate) async fn serve_h3(
                 );
                 let _ = responder.send_response(&err_resp);
                 return PipeOutcome::http(
+                    responder.last_status,
                     receiver.bytes_received as u64,
                     responder.last_bytes_tx,
                     upstream_addr,
-                    velda_core::InternalStatus::UpstreamError,
+                    velda_core::Reason::UpstreamError,
                 );
             }
         },
@@ -717,10 +740,11 @@ pub(crate) async fn serve_h3(
                 );
                 let _ = responder.send_response(&err_resp);
                 return PipeOutcome::http(
+                    responder.last_status,
                     receiver.bytes_received as u64,
                     responder.last_bytes_tx,
                     upstream_addr,
-                    velda_core::InternalStatus::UpstreamError,
+                    velda_core::Reason::UpstreamError,
                 );
             }
             Err(_) => {
@@ -730,10 +754,11 @@ pub(crate) async fn serve_h3(
                 );
                 let _ = responder.send_response(&err_resp);
                 return PipeOutcome::http(
+                    responder.last_status,
                     receiver.bytes_received as u64,
                     responder.last_bytes_tx,
                     upstream_addr,
-                    velda_core::InternalStatus::UpstreamError,
+                    velda_core::Reason::UpstreamError,
                 );
             }
         },
@@ -752,10 +777,11 @@ pub(crate) async fn serve_h3(
                     );
                     let _ = responder.send_response(&err_resp);
                     return PipeOutcome::http(
+                        responder.last_status,
                         receiver.bytes_received as u64,
                         responder.last_bytes_tx,
                         upstream_addr,
-                        velda_core::InternalStatus::UpstreamError,
+                        velda_core::Reason::UpstreamError,
                     );
                 }
                 resp_body.extend_from_slice(&chunk);
@@ -768,10 +794,11 @@ pub(crate) async fn serve_h3(
                 );
                 let _ = responder.send_response(&err_resp);
                 return PipeOutcome::http(
+                    responder.last_status,
                     receiver.bytes_received as u64,
                     responder.last_bytes_tx,
                     upstream_addr,
-                    velda_core::InternalStatus::UpstreamError,
+                    velda_core::Reason::UpstreamError,
                 );
             }
         }
@@ -790,12 +817,14 @@ pub(crate) async fn serve_h3(
         body,
     );
     if let Some(post_hooks) = &plan.post_response_hooks {
-        velda_plugin::run_post_response_plugins(
+        velda_plugin::run_post_response_plan(
+            &plan.arena,
             post_hooks,
             req_state,
             &req_head.headers,
             &mut resp,
-        );
+        )
+        .await;
     }
     meta.inject_response_headers(&mut resp.headers);
     let _ = responder.send_response(&resp);
@@ -804,9 +833,10 @@ pub(crate) async fn serve_h3(
         tokio::spawn(async move { while let Ok(Some(_)) = receiver.recv_chunk().await {} });
     }
     PipeOutcome::http(
+        responder.last_status,
         bytes_rx,
         responder.last_bytes_tx,
         upstream_addr,
-        velda_core::InternalStatus::Completed,
+        velda_core::Reason::Ok,
     )
 }

@@ -18,5 +18,10 @@ default = []
 test-utils = []
 
 [dev-dependencies]
+velda-core = { path = "../velda-core", features = ["bench-harness"] }
 tokio = { version = "1.43", features = ["full", "test-util"] }
 velda-upstream = { path = ".", features = ["test-utils"] }
+
+[[bench]]
+name = "hotpath"
+harness = false

@@ -32,7 +32,6 @@ pub const H2_KEY_CONTENT_TYPE: HeaderKey = HeaderKey::from_static("content-type"
 pub const H2_KEY_USER_AGENT: HeaderKey = HeaderKey::from_static("user-agent");
 pub const H2_KEY_ACCEPT: HeaderKey = HeaderKey::from_static("accept");
 pub const H2_KEY_X_REQUEST_ID: HeaderKey = HeaderKey::from_static("x-request-id");
-pub(crate) const H2_KEY_ALT_SVC: HeaderKey = HeaderKey::from_static("alt-svc");
 
 #[inline(always)]
 pub const fn h2_is_indexed(mask: u32) -> bool {

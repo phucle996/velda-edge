@@ -1,7 +1,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use crate::{context::RequestContext, l7::response::L7Response, lut::InternalStatus};
+use crate::{context::RequestContext, l7::response::L7Response, lut::Reason};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Phase {
@@ -19,7 +19,7 @@ pub enum Phase {
 pub enum Action {
     Continue,
     Respond(L7Response),
-    Status(InternalStatus),
+    Status(Reason),
     Delay {
         duration: Duration,
         and_then: Box<Action>,
@@ -62,7 +62,7 @@ mod tests {
     fn action_variants() {
         assert!(Action::Continue.is_continue());
         assert!(!Action::Respond(L7Response::empty(StatusCode::OK)).is_continue());
-        assert!(!Action::Status(InternalStatus::Forbidden).is_continue());
+        assert!(!Action::Status(Reason::Forbidden).is_continue());
         let d = Action::delay(Duration::from_millis(100), Action::Continue);
         assert!(!d.is_continue());
     }

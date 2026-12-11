@@ -107,7 +107,7 @@ pub(crate) async fn serve(
                               upstream_addr: Option<(u128, u16)>,
                               rx: u64,
                               tx: u64,
-                              completion: velda_core::InternalStatus| {
+                              completion: velda_core::Reason| {
             let (upstream_ip, upstream_port) = upstream_addr
                 .map(|a| {
                     (
@@ -130,15 +130,15 @@ pub(crate) async fn serve(
                     bytes_tx: tx.min(u32::MAX as u64) as u32,
                     upstream_ip,
                     upstream_port,
-                    _cl0_pad: 0,
+                    status_code: 0,
                     route_id,
                     upstream_id,
                     ua_major_version: 0,
                     rpc_msgs_or_flags: 0,
                     pipe: velda_core::PipeKind::UdpRdma,
-                    internal_status: completion,
+                    reason: completion,
                     method: velda_core::HttpMethod::Unknown,
-                    _reserved: 0,
+                    record_kind: 0,
                     ua_family: velda_core::UaFamily::None,
                     ua_os: velda_core::UaOs::Unknown,
                     url_len: 0,
@@ -156,13 +156,7 @@ pub(crate) async fn serve(
                     "Failed to acquire RDMA lease for bidirectional L4 UDP session"
                 );
                 get_udp_session_table().remove(&session_key);
-                emit_telemetry(
-                    client_ip,
-                    None,
-                    0,
-                    0,
-                    velda_core::InternalStatus::UpstreamError,
-                );
+                emit_telemetry(client_ip, None, 0, 0, velda_core::Reason::UpstreamError);
                 return;
             }
         };
@@ -190,14 +184,14 @@ pub(crate) async fn serve(
                 Some(upstream_addr),
                 0,
                 0,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
             return;
         }
 
         let mut bytes_rx = initial_bytes.len() as u64;
         let mut bytes_tx = 0u64;
-        let mut completion = velda_core::InternalStatus::Completed;
+        let mut completion = velda_core::Reason::Ok;
         let mut has_activity = false;
         let mut assured = false;
         let mut unassured_elapsed = Duration::ZERO;
@@ -224,7 +218,7 @@ pub(crate) async fn serve(
                                     upstream = %upstream_id,
                                     "Failed posting RDMA Send Work Request for client datagram"
                                 );
-                                completion = velda_core::InternalStatus::UpstreamError;
+                                completion = velda_core::Reason::UpstreamError;
                                 lease.mark_broken();
                                 break;
                             }
@@ -247,7 +241,7 @@ pub(crate) async fn serve(
                                                 upstream = %upstream_id,
                                                 "Failed posting batched RDMA Send Work Request"
                                             );
-                                            completion = velda_core::InternalStatus::UpstreamError;
+                                            completion = velda_core::Reason::UpstreamError;
                                             lease.mark_broken();
                                             break;
                                         }
@@ -292,7 +286,7 @@ pub(crate) async fn serve(
                                 upstream = %upstream_id,
                                 "RDMA channel receive failure during L4 UDP session"
                             );
-                            completion = velda_core::InternalStatus::UpstreamError;
+                            completion = velda_core::Reason::UpstreamError;
                             lease.mark_broken();
                             break;
                         }

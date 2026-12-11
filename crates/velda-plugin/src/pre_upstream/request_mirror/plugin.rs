@@ -96,7 +96,7 @@ impl RequestMirrorPlugin {
 
     #[inline(always)]
     fn should_mirror(&self, req: &L7Request) -> bool {
-        if self.threshold_u64 == 0 || self.ignore_mask.matches(&req.method) {
+        if self.threshold_u64 == 0 || self.ignore_mask.matches(req.method) {
             return false;
         }
         if self.threshold_u64 == u64::MAX {

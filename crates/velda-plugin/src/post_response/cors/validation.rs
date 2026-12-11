@@ -4,6 +4,7 @@ use crate::error::PluginError;
 use crate::post_response::cors::origin::{is_valid_header_name, validate_origin_pattern};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CorsResponseConfig {
     pub allow_origins: Vec<String>,
     pub expose_headers: Vec<String>,

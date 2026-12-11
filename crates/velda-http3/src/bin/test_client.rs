@@ -36,7 +36,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert("host", http::HeaderValue::from_static("backend.local"));
 
     let resp = client
-        .send_request(req)
+        .send_request(&req)
         .await
         .map_err(|o| std::io::Error::other(o.to_string()))?;
     println!("Status: {}", resp.status);

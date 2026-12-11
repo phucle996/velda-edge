@@ -35,7 +35,7 @@ pub(crate) async fn serve_tcp(
                 0,
                 0,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -162,26 +162,22 @@ pub(crate) async fn serve_tcp(
     };
 
     match tokio::time::timeout(timeout, workflow).await {
-        Ok(Ok((rx, tx, status))) => PipeOutcome::grpc(
-            status,
-            rx,
-            tx,
-            upstream_addr,
-            velda_core::InternalStatus::Completed,
-        ),
+        Ok(Ok((rx, tx, status))) => {
+            PipeOutcome::grpc(status, rx, tx, upstream_addr, velda_core::Reason::Ok)
+        }
         Ok(Err(_)) => PipeOutcome::grpc(
             velda_grpc::GrpcStatus::Unavailable,
             0,
             0,
             upstream_addr,
-            velda_core::InternalStatus::UpstreamError,
+            velda_core::Reason::UpstreamError,
         ),
         Err(_) => PipeOutcome::grpc(
             velda_grpc::GrpcStatus::DeadlineExceeded,
             0,
             0,
             upstream_addr,
-            velda_core::InternalStatus::UpstreamTimeout,
+            velda_core::Reason::UpstreamTimeout,
         ),
     }
 }
@@ -194,7 +190,7 @@ async fn pipe_duplex_udp(
     let timeout = Duration::from_millis(config.max_call_duration_ms);
 
     let workflow = async {
-        let resp = client.send_request(req.clone()).await?;
+        let resp = client.send_request(req).await?;
 
         let b = resp.body.as_slice();
         if !b.is_empty() && b.len() >= 5 {
@@ -232,17 +228,17 @@ pub(crate) async fn serve_udp(
                 0,
                 0,
                 None,
-                velda_core::InternalStatus::BadRequest,
+                velda_core::Reason::BadRequest,
             );
         }
     };
     let bytes_rx = req_data.len() as u64;
 
     let l7_req = L7Request::new(
-        server_stream.head.method.clone(),
-        server_stream.head.uri.clone(),
+        server_stream.head.method,
+        server_stream.head.uri,
         http::Version::HTTP_3,
-        server_stream.head.headers.clone(),
+        server_stream.head.headers,
         Body::Bytes(req_data),
     );
 
@@ -262,7 +258,7 @@ pub(crate) async fn serve_udp(
                 bytes_rx,
                 0,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -310,7 +306,7 @@ pub(crate) async fn serve_udp(
                 bytes_rx,
                 bytes_tx,
                 upstream_addr,
-                velda_core::InternalStatus::Completed,
+                velda_core::Reason::Ok,
             )
         }
         Err(_) => {
@@ -322,7 +318,7 @@ pub(crate) async fn serve_udp(
                 bytes_rx,
                 0,
                 upstream_addr,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             )
         }
     }
@@ -354,7 +350,7 @@ pub(crate) async fn serve_rdma(
                 0,
                 0,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -472,19 +468,15 @@ pub(crate) async fn serve_rdma(
     };
 
     match tokio::time::timeout(timeout, workflow).await {
-        Ok(Ok((rx, tx, status))) => PipeOutcome::grpc(
-            status,
-            rx,
-            tx,
-            upstream_addr,
-            velda_core::InternalStatus::Completed,
-        ),
+        Ok(Ok((rx, tx, status))) => {
+            PipeOutcome::grpc(status, rx, tx, upstream_addr, velda_core::Reason::Ok)
+        }
         Ok(Err(_)) => PipeOutcome::grpc(
             velda_grpc::GrpcStatus::Unavailable,
             0,
             0,
             upstream_addr,
-            velda_core::InternalStatus::UpstreamError,
+            velda_core::Reason::UpstreamError,
         ),
         Err(_) => {
             let _ = respond.send_trailers_only(
@@ -496,7 +488,7 @@ pub(crate) async fn serve_rdma(
                 0,
                 0,
                 upstream_addr,
-                velda_core::InternalStatus::UpstreamTimeout,
+                velda_core::Reason::UpstreamTimeout,
             )
         }
     }

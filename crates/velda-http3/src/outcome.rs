@@ -1,6 +1,6 @@
 use std::fmt;
 
-use velda_core::InternalStatus;
+use velda_core::Reason;
 
 #[derive(Debug)]
 pub enum Http3Outcome {
@@ -39,16 +39,14 @@ impl Http3Outcome {
     }
 
     #[inline]
-    pub fn internal_status(&self) -> InternalStatus {
+    pub fn reason(&self) -> Reason {
         match self {
-            Self::PayloadTooLarge(_) => InternalStatus::PayloadTooLarge,
-            Self::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => {
-                InternalStatus::UpstreamTimeout
-            }
+            Self::PayloadTooLarge(_) => Reason::PayloadTooLarge,
+            Self::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => Reason::UpstreamTimeout,
             Self::Frame(_) | Self::Http(_) | Self::InvalidPath(_) | Self::StreamingViolation(_) => {
-                InternalStatus::BadRequest
+                Reason::BadRequest
             }
-            Self::H3(_) | Self::ConnectionClosed | Self::Io(_) => InternalStatus::UpstreamError,
+            Self::H3(_) | Self::ConnectionClosed | Self::Io(_) => Reason::UpstreamError,
         }
     }
 }

@@ -78,37 +78,40 @@ struct ActiveServerStream {
 pub struct Http2ServerConnection {
     accept_rx: mpsc::UnboundedReceiver<Result<Http2StreamingParts, Http2Outcome>>,
     cmd_tx: mpsc::UnboundedSender<ServerCmd>,
-    pub config: Http2Config,
+    pub config: Arc<Http2Config>,
 }
 
 impl Http2ServerConnection {
-    pub async fn handshake<IO>(stream: IO, config: Http2Config) -> Result<Self, Http2Outcome>
+    pub async fn handshake<IO>(
+        stream: IO,
+        config: impl Into<Arc<Http2Config>>,
+    ) -> Result<Self, Http2Outcome>
     where
         IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        Self::handshake_internal(stream, config, None).await
+        Self::handshake_internal(stream, config.into(), None).await
     }
 
     pub async fn handshake_with_forwarding<IO>(
         stream: IO,
-        config: Http2Config,
+        config: impl Into<Arc<Http2Config>>,
         forwarding: H2ForwardingAddrs,
     ) -> Result<Self, Http2Outcome>
     where
         IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        Self::handshake_internal(stream, config, Some(forwarding)).await
+        Self::handshake_internal(stream, config.into(), Some(forwarding)).await
     }
 
     async fn handshake_internal<IO>(
         stream: IO,
-        config: Http2Config,
+        config: Arc<Http2Config>,
         forwarding: Option<H2ForwardingAddrs>,
     ) -> Result<Self, Http2Outcome>
     where
         IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        let mut conn = H2Connection::new(H2Role::Server, config);
+        let mut conn = H2Connection::new(H2Role::Server, *config);
         let (rd, mut wr) = tokio::io::split(stream);
 
         let initial_out = conn.take_outbound();
@@ -120,6 +123,7 @@ impl Http2ServerConnection {
         let (accept_tx, accept_rx) = mpsc::unbounded_channel();
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let driver_cmd_tx = cmd_tx.clone();
+        let driver_cfg = *config;
 
         tokio::spawn(async move {
             run_server_driver(
@@ -129,7 +133,7 @@ impl Http2ServerConnection {
                 accept_tx,
                 cmd_rx,
                 driver_cmd_tx,
-                config,
+                driver_cfg,
                 forwarding,
             )
             .await;
@@ -305,7 +309,7 @@ fn dispatch_server_events(
                 decoded,
                 end_stream,
             } => {
-                let method = decoded.method.unwrap_or(http::Method::GET);
+                let method = decoded.method.unwrap_or(velda_core::HttpMethod::Get);
                 let uri = decoded.uri.unwrap_or_else(|| http::Uri::from_static("/"));
                 let mut head =
                     Http2ServerRequestHead::new(method, uri, decoded.headers, Some(stream_id));
@@ -340,13 +344,13 @@ fn dispatch_server_events(
                     eof: end_stream,
                     trailers: None,
                     tee_tx: None,
+                    prebuffered_body: None,
                 };
                 let responder = Http2Responder {
                     cmd_tx: cmd_tx.clone(),
                     max_send_buffer_size: max_send_buf,
                     stream_id,
                     request_id: req_id_hdr,
-                    alt_svc: None,
                     last_status: 0,
                     last_bytes_tx: 0,
                 };

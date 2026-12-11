@@ -14,7 +14,8 @@ const JSON_ENDPOINT: &[u8] = b"\",\"endpoint\":\"";
 const JSON_METHOD: &[u8] = b"\",\"method\":\"";
 const JSON_URL: &[u8] = b"\",\"url\":\"";
 const JSON_ROUTE: &[u8] = b"\",\"route\":\"";
-const JSON_INTERNAL_STATUS: &[u8] = b"\",\"internal_status\":\"";
+const JSON_STATUS_CODE: &[u8] = b"\",\"status_code\":";
+const JSON_REASON: &[u8] = b",\"reason\":\"";
 const JSON_DURATION_NS: &[u8] = b"\",\"duration_ns\":";
 const JSON_BYTES_RX: &[u8] = b",\"bytes_rx\":";
 const JSON_BYTES_TX: &[u8] = b",\"bytes_tx\":";
@@ -61,6 +62,9 @@ pub(super) fn format_ndjson_records(
     for batch in batches {
         let recs = batch.as_ref();
         for (idx, rec) in recs.iter().enumerate() {
+            if rec.is_container_span() {
+                continue;
+            }
             #[cfg(target_arch = "x86_64")]
             if idx + 4 < recs.len() {
                 // SAFETY: idx + 4 < recs.len() guarantees the element exists; _mm_prefetch is hint-only.
@@ -74,7 +78,7 @@ pub(super) fn format_ndjson_records(
                     _mm_prefetch(next_rec.add(192), _MM_HINT_T1);
                 }
             }
-            let internal_status = rec.internal_status;
+            let reason = rec.reason;
             let ua_fam = rec.ua_family;
             let ua_os = rec.ua_os;
             let method = rec.method;
@@ -105,8 +109,10 @@ pub(super) fn format_ndjson_records(
             velda_router::with_route_bytes(rec.route_id, |bytes| {
                 out.extend_from_slice(bytes);
             });
-            out.extend_from_slice(JSON_INTERNAL_STATUS);
-            out.extend_from_slice(internal_status.as_str().as_bytes());
+            out.extend_from_slice(JSON_STATUS_CODE);
+            fast_write_u64(out, rec.status_code as u64);
+            out.extend_from_slice(JSON_REASON);
+            out.extend_from_slice(reason.as_str().as_bytes());
             out.extend_from_slice(JSON_DURATION_NS);
             fast_write_u64(out, rec.duration_ns);
             out.extend_from_slice(JSON_BYTES_RX);

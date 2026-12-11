@@ -20,19 +20,18 @@ const MIN_STREAMING_CHUNK_SIZE: usize = 32 * 1024;
 const MAX_STREAMING_CHUNK_SIZE: usize = 128 * 1024;
 
 pub(in crate::pipeline::http3) async fn serve_h1(
-    req: &L7Request,
+    req: &mut L7Request,
     responder: Http3Responder,
     upstream: &Arc<Http1Upstream>,
     plan: &Arc<RoutePluginPlan>,
 ) -> PipeOutcome {
-    let mut headers = req.headers.clone();
-
-    if !headers.contains_key(http::header::HOST)
-        && let Some(host) = velda_http3::server::header::extract_host(&headers, &req.uri)
-        && let Ok(hv) = HeaderValue::from_str(host)
+    if !req.headers.contains_key(http::header::HOST)
+        && let Some(hv) = velda_http3::server::header::extract_host(&req.headers, &req.uri)
+            .and_then(|host| HeaderValue::from_str(host).ok())
     {
-        headers.insert(http::header::HOST, hv);
+        req.headers.insert(http::header::HOST, hv);
     }
+    let headers = &req.headers;
 
     let mut lease = match upstream.acquire().await {
         Ok(l) => l,
@@ -52,10 +51,11 @@ pub(in crate::pipeline::http3) async fn serve_h1(
             );
             let _ = responder.send_response(err_resp).await;
             return PipeOutcome::http(
+                StatusCode::BAD_GATEWAY.as_u16(),
                 req.body.len() as u64,
                 0,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -66,7 +66,7 @@ pub(in crate::pipeline::http3) async fn serve_h1(
     let send_res = velda_http1::client::request::send_request_parts(
         &req.method,
         &req.uri,
-        &headers,
+        headers,
         &req.body,
         stream,
         write_buf,
@@ -90,10 +90,11 @@ pub(in crate::pipeline::http3) async fn serve_h1(
         );
         let _ = responder.send_response(err_resp).await;
         return PipeOutcome::http(
+            StatusCode::BAD_GATEWAY.as_u16(),
             req.body.len() as u64,
             0,
             upstream_addr,
-            velda_core::InternalStatus::UpstreamError,
+            velda_core::Reason::UpstreamError,
         );
     }
 
@@ -121,10 +122,11 @@ pub(in crate::pipeline::http3) async fn serve_h1(
                 );
                 let _ = responder.send_response(err_resp).await;
                 return PipeOutcome::http(
+                    StatusCode::BAD_GATEWAY.as_u16(),
                     req.body.len() as u64,
                     0,
                     upstream_addr,
-                    velda_core::InternalStatus::UpstreamError,
+                    velda_core::Reason::UpstreamError,
                 );
             }
         }
@@ -143,12 +145,19 @@ pub(in crate::pipeline::http3) async fn serve_h1(
             clean_headers,
             velda_core::Body::Empty,
         );
-        velda_plugin::run_post_response_plugins(post_hooks, &req.state, &req.headers, &mut l7_resp);
+        velda_plugin::run_post_response_plan(
+            &plan.arena,
+            post_hooks,
+            &req.state,
+            &req.headers,
+            &mut l7_resp,
+        )
+        .await;
         status = l7_resp.status;
         clean_headers = l7_resp.headers;
     }
 
-    let mut stream_sender = match responder.send_stream_response(status, &clean_headers).await {
+    let mut stream_sender = match responder.send_stream_response(status, clean_headers).await {
         Ok(s) => s,
         Err(e) => {
             lease.mark_closed();
@@ -158,10 +167,11 @@ pub(in crate::pipeline::http3) async fn serve_h1(
                 "Failed to initiate downstream HTTP/3 streaming response"
             );
             return PipeOutcome::http(
+                0,
                 req.body.len() as u64,
                 0,
                 upstream_addr,
-                velda_core::InternalStatus::ClientCanceled,
+                velda_core::Reason::ClientCanceled,
             );
         }
     };
@@ -230,21 +240,22 @@ pub(in crate::pipeline::http3) async fn serve_h1(
     let bytes_tx = stream_sender.bytes_sent;
     let _ = stream_sender.finish().await;
     PipeOutcome::http(
+        status.as_u16(),
         req.body.len() as u64,
         bytes_tx,
         upstream_addr,
         if stream_res.is_err() {
-            velda_core::InternalStatus::ClientCanceled
+            velda_core::Reason::ClientCanceled
         } else if lease_closed {
-            velda_core::InternalStatus::UpstreamError
+            velda_core::Reason::UpstreamError
         } else {
-            velda_core::InternalStatus::Completed
+            velda_core::Reason::Ok
         },
     )
 }
 
 pub(in crate::pipeline::http3) async fn serve_h2(
-    req: &L7Request,
+    req: &mut L7Request,
     responder: Http3Responder,
     upstream: &Arc<Http2Upstream>,
     plan: &Arc<RoutePluginPlan>,
@@ -267,10 +278,11 @@ pub(in crate::pipeline::http3) async fn serve_h2(
             );
             let _ = responder.send_response(err_resp).await;
             return PipeOutcome::http(
+                StatusCode::BAD_GATEWAY.as_u16(),
                 req.body.len() as u64,
                 0,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -278,12 +290,7 @@ pub(in crate::pipeline::http3) async fn serve_h2(
 
     let has_body = !req.body.is_empty();
     let (response_fut, mut send_stream) = match client
-        .send_request(
-            req.method.clone(),
-            req.uri.clone(),
-            req.headers.clone(),
-            !has_body,
-        )
+        .send_request_reusable(req.method, &mut req.uri, &mut req.headers, !has_body)
         .await
     {
         Ok(res) => res,
@@ -304,10 +311,11 @@ pub(in crate::pipeline::http3) async fn serve_h2(
             );
             let _ = responder.send_response(err_resp).await;
             return PipeOutcome::http(
+                StatusCode::BAD_GATEWAY.as_u16(),
                 req.body.len() as u64,
                 0,
                 upstream_addr,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -335,10 +343,11 @@ pub(in crate::pipeline::http3) async fn serve_h2(
             );
             let _ = responder.send_response(err_resp).await;
             return PipeOutcome::http(
+                StatusCode::BAD_GATEWAY.as_u16(),
                 req.body.len() as u64,
                 0,
                 upstream_addr,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -346,7 +355,14 @@ pub(in crate::pipeline::http3) async fn serve_h2(
     let mut resp_ws = response.headers;
     if let Some(post_hooks) = &plan.post_response_hooks {
         let mut l7_resp = L7Response::new(response.status, Version::HTTP_3, resp_ws, Body::Empty);
-        velda_plugin::run_post_response_plugins(post_hooks, &req.state, &req.headers, &mut l7_resp);
+        velda_plugin::run_post_response_plan(
+            &plan.arena,
+            post_hooks,
+            &req.state,
+            &req.headers,
+            &mut l7_resp,
+        )
+        .await;
         response.status = l7_resp.status;
         resp_ws = l7_resp.headers;
     }
@@ -360,15 +376,16 @@ pub(in crate::pipeline::http3) async fn serve_h2(
         let resp = L7Response::new(response.status, Version::HTTP_3, resp_ws, Body::Empty);
         let _ = responder.send_response(resp).await;
         return PipeOutcome::http(
+            response.status.as_u16(),
             req.body.len() as u64,
             0,
             upstream_addr,
-            velda_core::InternalStatus::Completed,
+            velda_core::Reason::Ok,
         );
     }
 
     let mut stream_sender = match responder
-        .send_stream_response(response.status, &resp_ws)
+        .send_stream_response(response.status, resp_ws)
         .await
     {
         Ok(s) => s,
@@ -379,10 +396,11 @@ pub(in crate::pipeline::http3) async fn serve_h2(
                 "Failed to initiate downstream HTTP/3 streaming response"
             );
             return PipeOutcome::http(
+                0,
                 req.body.len() as u64,
                 0,
                 upstream_addr,
-                velda_core::InternalStatus::ClientCanceled,
+                velda_core::Reason::ClientCanceled,
             );
         }
     };
@@ -408,13 +426,14 @@ pub(in crate::pipeline::http3) async fn serve_h2(
     let bytes_tx = stream_sender.bytes_sent;
     let _ = stream_sender.finish().await;
     PipeOutcome::http(
+        response.status.as_u16(),
         req.body.len() as u64,
         bytes_tx,
         upstream_addr,
         if failed {
-            velda_core::InternalStatus::UpstreamError
+            velda_core::Reason::UpstreamError
         } else {
-            velda_core::InternalStatus::Completed
+            velda_core::Reason::Ok
         },
     )
 }
@@ -443,16 +462,17 @@ pub(in crate::pipeline::http3) async fn serve_h3(
             );
             let _ = responder.send_response(err_resp).await;
             return PipeOutcome::http(
+                StatusCode::BAD_GATEWAY.as_u16(),
                 req.body.len() as u64,
                 0,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
     let upstream_addr = Some(client.target());
 
-    let mut stream_resp = match client.send_stream_request(req.clone()).await {
+    let mut stream_resp = match client.send_stream_request(req).await {
         Ok(r) => r,
         Err(e) => {
             drop(lease);
@@ -471,10 +491,11 @@ pub(in crate::pipeline::http3) async fn serve_h3(
             );
             let _ = responder.send_response(err_resp).await;
             return PipeOutcome::http(
+                StatusCode::BAD_GATEWAY.as_u16(),
                 req.body.len() as u64,
                 0,
                 upstream_addr,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -491,7 +512,14 @@ pub(in crate::pipeline::http3) async fn serve_h3(
             stream_resp.headers,
             Body::Empty,
         );
-        velda_plugin::run_post_response_plugins(post_hooks, &req.state, &req.headers, &mut l7_resp);
+        velda_plugin::run_post_response_plan(
+            &plan.arena,
+            post_hooks,
+            &req.state,
+            &req.headers,
+            &mut l7_resp,
+        )
+        .await;
         stream_resp.status = l7_resp.status;
         stream_resp.headers = l7_resp.headers;
     }
@@ -505,15 +533,22 @@ pub(in crate::pipeline::http3) async fn serve_h3(
         );
         let _ = responder.send_response(resp).await;
         return PipeOutcome::http(
+            stream_resp.status.as_u16(),
             req.body.len() as u64,
             0,
             upstream_addr,
-            velda_core::InternalStatus::Completed,
+            velda_core::Reason::Ok,
         );
     }
 
     let mut stream_sender = match responder
-        .send_stream_response(stream_resp.status, &stream_resp.headers)
+        .send_stream_response(
+            stream_resp.status,
+            std::mem::replace(
+                &mut stream_resp.headers,
+                velda_core::HeaderWorkspace::detached(),
+            ),
+        )
         .await
     {
         Ok(s) => s,
@@ -524,10 +559,11 @@ pub(in crate::pipeline::http3) async fn serve_h3(
                 "Failed to initiate downstream HTTP/3 streaming response"
             );
             return PipeOutcome::http(
+                0,
                 req.body.len() as u64,
                 0,
                 upstream_addr,
-                velda_core::InternalStatus::ClientCanceled,
+                velda_core::Reason::ClientCanceled,
             );
         }
     };
@@ -553,13 +589,14 @@ pub(in crate::pipeline::http3) async fn serve_h3(
     let bytes_tx = stream_sender.bytes_sent;
     let _ = stream_sender.finish().await;
     PipeOutcome::http(
+        stream_resp.status.as_u16(),
         req.body.len() as u64,
         bytes_tx,
         upstream_addr,
         if failed {
-            velda_core::InternalStatus::UpstreamError
+            velda_core::Reason::UpstreamError
         } else {
-            velda_core::InternalStatus::Completed
+            velda_core::Reason::Ok
         },
     )
 }

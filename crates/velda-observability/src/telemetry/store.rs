@@ -20,6 +20,7 @@ struct SubscriberQueueState {
 
 struct SubscriberInner {
     id: u64,
+    is_trace: bool,
     max_batches: usize,
     trigger_batches: usize,
     state: Mutex<SubscriberQueueState>,
@@ -107,6 +108,12 @@ impl Drop for TelemetrySubscriber {
         self.store
             .active_subscriber_count
             .store(subs.len(), Ordering::Release);
+        if self.inner.is_trace {
+            let traces = subs.iter().filter(|s| s.is_trace).count();
+            self.store
+                .active_trace_subscriber_count
+                .store(traces, Ordering::Release);
+        }
     }
 }
 
@@ -115,6 +122,7 @@ pub struct TelemetryStore {
     shard_mask: usize,
     subscribers: Mutex<Vec<Arc<SubscriberInner>>>,
     pub active_subscriber_count: AtomicUsize,
+    pub active_trace_subscriber_count: AtomicUsize,
     next_subscriber_id: AtomicU64,
     pool_memory_bytes: usize,
     batch_pool: OnceLock<Arc<TelemetryBatchPool>>,
@@ -153,6 +161,7 @@ impl TelemetryStore {
             shard_mask,
             subscribers: Mutex::new(Vec::new()),
             active_subscriber_count: AtomicUsize::new(0),
+            active_trace_subscriber_count: AtomicUsize::new(0),
             next_subscriber_id: AtomicU64::new(1),
             pool_memory_bytes: memory_bytes,
             batch_pool: OnceLock::new(),
@@ -191,7 +200,24 @@ impl TelemetryStore {
         unsafe { self.shards.get_unchecked(idx).push(record) }
     }
 
+    #[inline(always)]
+    pub fn has_trace_subscribers(&self) -> bool {
+        self.active_trace_subscriber_count.load(Ordering::Relaxed) > 0
+    }
+
     pub fn subscribe(self: &Arc<Self>, max_batches: usize) -> TelemetrySubscriber {
+        self.subscribe_with_kind(max_batches, false)
+    }
+
+    pub fn subscribe_traces(self: &Arc<Self>, max_batches: usize) -> TelemetrySubscriber {
+        self.subscribe_with_kind(max_batches, true)
+    }
+
+    fn subscribe_with_kind(
+        self: &Arc<Self>,
+        max_batches: usize,
+        is_trace: bool,
+    ) -> TelemetrySubscriber {
         let pool = self.batch_pool_or_init();
         let id = self.next_subscriber_id.fetch_add(1, Ordering::Relaxed);
         let pool_cap = (pool.total_slots() / 2).clamp(SUBPOOL_BATCHES / 2, 512);
@@ -199,6 +225,7 @@ impl TelemetryStore {
         let trigger_batches = DEFAULT_BATCH_TRIGGER_THRESHOLD.min(capped);
         let inner = Arc::new(SubscriberInner {
             id,
+            is_trace,
             max_batches: capped,
             trigger_batches,
             state: Mutex::new(SubscriberQueueState {
@@ -212,6 +239,11 @@ impl TelemetryStore {
         subs.push(Arc::clone(&inner));
         self.active_subscriber_count
             .store(subs.len(), Ordering::Release);
+        if is_trace {
+            let traces = subs.iter().filter(|s| s.is_trace).count();
+            self.active_trace_subscriber_count
+                .store(traces, Ordering::Release);
+        }
         drop(subs);
 
         TelemetrySubscriber {

@@ -11,8 +11,7 @@
           "192.168.1.0/24",
           "2001:db8::/32"
         ],
-        "deny_cidrs": [],
-        "client_ip_source": "x_forwarded_for"
+        "deny_cidrs": []
       }
     },
     {

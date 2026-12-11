@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use http::header::{HeaderName, HeaderValue};
-use velda_core::{Action, HeaderKey, InternalStatus, L7Request};
+use velda_core::{Action, HeaderKey, L7Request, Reason};
 use velda_etp::{EtpBackend, EtpInstance};
 
 use super::arena::{ContiguousKeyStore, SharedInjectedHeaders, encode_sha256_hex, sha256_words};
@@ -190,7 +190,7 @@ impl ApiKeyAuthPlugin {
         now: u64,
     ) -> Action {
         let Some((raw_key, from_header)) = self.extract_raw_key(req) else {
-            return Action::Status(InternalStatus::Unauthorized);
+            return Action::Status(Reason::Unauthorized);
         };
         let digest = sha256_words(raw_key);
         if let Some(matched) = self.local_store.lookup(&digest, now) {
@@ -212,7 +212,7 @@ impl ApiKeyAuthPlugin {
                 &ColdOutcome::Unauthorized,
                 now,
             );
-            Action::Status(InternalStatus::Unauthorized)
+            Action::Status(Reason::Unauthorized)
         }
     }
 
@@ -285,7 +285,7 @@ impl PreUpstreamPlugin for ApiKeyAuthPlugin {
         if self.fail_open {
             Action::Continue
         } else {
-            Action::Status(InternalStatus::UpstreamError)
+            Action::Status(Reason::UpstreamError)
         }
     }
 
@@ -294,10 +294,10 @@ impl PreUpstreamPlugin for ApiKeyAuthPlugin {
 
         let (from_header, fp, tag7, lane_idx) = {
             let Some((raw_key, from_header)) = self.extract_raw_key(req) else {
-                return Some(Action::Status(InternalStatus::Unauthorized));
+                return Some(Action::Status(Reason::Unauthorized));
             };
             if raw_key.len() > MAX_API_KEY_LEN {
-                return Some(Action::Status(InternalStatus::Unauthorized));
+                return Some(Action::Status(Reason::Unauthorized));
             }
             let (fp, tag7) = self.cache.hash_key(raw_key);
             let lane_idx = self.cache.current_lane_idx();
@@ -328,7 +328,7 @@ impl PreUpstreamPlugin for ApiKeyAuthPlugin {
                 }
                 Some(Action::Continue)
             }
-            CacheLookupKind::Unauthorized => Some(Action::Status(InternalStatus::Unauthorized)),
+            CacheLookupKind::Unauthorized => Some(Action::Status(Reason::Unauthorized)),
             CacheLookupKind::Miss => {
                 if self.mode == ApiKeyMode::External {
                     return None;
@@ -350,7 +350,7 @@ impl PreUpstreamPlugin for ApiKeyAuthPlugin {
 
             let (raw_key, from_header) = match self.extract_raw_key(req) {
                 Some((k, fh)) if k.len() <= MAX_API_KEY_LEN => (k, fh),
-                _ => return Action::Status(InternalStatus::Unauthorized),
+                _ => return Action::Status(Reason::Unauthorized),
             };
             let (fp, tag7) = self.cache.hash_key(raw_key);
             let key_hex = encode_sha256_hex(raw_key);
@@ -359,7 +359,7 @@ impl PreUpstreamPlugin for ApiKeyAuthPlugin {
                 return if self.fail_open {
                     Action::Continue
                 } else {
-                    Action::Status(InternalStatus::UpstreamError)
+                    Action::Status(Reason::UpstreamError)
                 };
             };
 
@@ -373,12 +373,12 @@ impl PreUpstreamPlugin for ApiKeyAuthPlugin {
                     self.apply_headers_and_hide(req, from_header, hdrs.as_ref());
                     Action::Continue
                 }
-                ColdOutcome::Unauthorized => Action::Status(InternalStatus::Unauthorized),
+                ColdOutcome::Unauthorized => Action::Status(Reason::Unauthorized),
                 ColdOutcome::Unavailable => {
                     if self.fail_open {
                         Action::Continue
                     } else {
-                        Action::Status(InternalStatus::UpstreamError)
+                        Action::Status(Reason::UpstreamError)
                     }
                 }
             }
@@ -503,7 +503,7 @@ mod tests {
         );
         assert!(matches!(
             plugin.on_upstream_request(&mut r_exp, &mut targets),
-            Action::Status(InternalStatus::Unauthorized)
+            Action::Status(Reason::Unauthorized)
         ));
 
         let mut r_big = make_req(
@@ -513,7 +513,7 @@ mod tests {
         );
         assert!(matches!(
             plugin.on_upstream_request(&mut r_big, &mut targets),
-            Action::Status(InternalStatus::Unauthorized)
+            Action::Status(Reason::Unauthorized)
         ));
     }
 
@@ -573,7 +573,7 @@ mod tests {
             security: EtpTransportSecurity::Plain,
             tls: None,
             pool: EtpPoolSettings {
-                pool_size: 4,
+                prewarm: 0,
                 connect_timeout_ms: 1000,
                 idle_timeout_ms: 30_000,
             },
@@ -647,7 +647,7 @@ mod tests {
         );
         assert!(matches!(
             run_pre_upstream_plugins_async(&plugins, &mut req_bad, &mut targets).await,
-            Action::Status(InternalStatus::Unauthorized)
+            Action::Status(Reason::Unauthorized)
         ));
         assert_eq!(calls.load(AtomicOrdering::SeqCst), 2);
 

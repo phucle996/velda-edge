@@ -37,7 +37,7 @@ pub struct Http3RequestEvent {
 struct StreamSlot {
     wire_buf: BytesMut,
     body_buf: Option<BytesMut>,
-    request: Option<L7Request>,
+    request: Option<Box<L7Request>>,
 }
 
 struct PendingStreamWrite {
@@ -461,8 +461,19 @@ impl Http3Engine {
                             },
                         ) {
                             Ok(decoded) => {
+                                let Some(method) = decoded.method else {
+                                    tracing::warn!(
+                                        "Rejecting HTTP/3 request missing required :method pseudo-header"
+                                    );
+                                    let _ =
+                                        conn.recv_stream(id).stop(quinn_proto::VarInt::from_u32(
+                                            error_code::H3_MESSAGE_ERROR as u32,
+                                        ));
+                                    streams.remove(&(handle, id));
+                                    return;
+                                };
                                 let mut req = L7Request::new(
-                                    decoded.method.unwrap_or(http::Method::GET),
+                                    method,
                                     decoded.uri.unwrap_or_else(|| http::Uri::from_static("/")),
                                     http::Version::HTTP_3,
                                     decoded.headers,
@@ -471,7 +482,7 @@ impl Http3Engine {
                                 req.ingress_time_nanos = ingress_nanos;
                                 req.state.ingress_time_nanos = ingress_nanos;
                                 req.state.set_wire_traits(decoded.pseudo_order as u64);
-                                slot.request = Some(req);
+                                slot.request = Some(Box::new(req));
                             }
                             Err(e) => {
                                 tracing::warn!(error = %e, "Failed to decode QPACK headers");
@@ -532,7 +543,7 @@ impl Http3Engine {
                     ready_requests.push(Http3RequestEvent {
                         handle,
                         stream_id: id,
-                        request: req,
+                        request: *req,
                         is_early_data,
                     });
                 } else {

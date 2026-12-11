@@ -2,88 +2,239 @@ package main
 
 import (
 	"context"
-	"fmt"
+	"crypto/tls"
+	"errors"
 	"log"
 	"net/http"
-	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/phucle/velda-edge/control-plane/infra"
+	"github.com/phucle/velda-edge/control-plane/internal/audit"
+	"github.com/phucle/velda-edge/control-plane/internal/changeops"
+	"github.com/phucle/velda-edge/control-plane/internal/configops"
+	"github.com/phucle/velda-edge/control-plane/internal/console"
+	"github.com/phucle/velda-edge/control-plane/internal/container"
+	"github.com/phucle/velda-edge/control-plane/internal/copilot"
+	"github.com/phucle/velda-edge/control-plane/internal/etp"
+	"github.com/phucle/velda-edge/control-plane/internal/listener"
+	"github.com/phucle/velda-edge/control-plane/internal/obs"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/config"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
+	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
+	"github.com/phucle/velda-edge/control-plane/internal/plugin"
+	"github.com/phucle/velda-edge/control-plane/internal/route"
+	syncbranch "github.com/phucle/velda-edge/control-plane/internal/sync"
+	tlspkg "github.com/phucle/velda-edge/control-plane/internal/tls"
+	"github.com/phucle/velda-edge/control-plane/internal/upstream"
+	"github.com/phucle/velda-edge/control-plane/internal/user/account"
+	"github.com/phucle/velda-edge/control-plane/internal/user/auth"
+	"github.com/phucle/velda-edge/control-plane/internal/user/rbac"
 )
 
 func main() {
-	log.Println("Starting Velda Edge Control Plane...")
+	cfg := config.Load()
+	gin.SetMode(cfg.GinMode)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 
-	// 1. Init Database Connection
-	dbCfg := infra.PostgresConfig{
-		Host:     getEnv("DB_HOST", "127.0.0.1"),
-		Port:     5432,
-		User:     getEnv("DB_USER", "postgres"),
-		Password: getEnv("DB_PASSWORD", "postgres"),
-		Database: getEnv("DB_NAME", "velda_edge"),
-		SSLMode:  getEnv("DB_SSLMODE", "disable"),
+	adminTLS, err := buildServerTLSConfig(middleware.PlaneConsole, cfg.AdminTLSCertFile, cfg.AdminTLSKeyFile, "")
+	if err != nil {
+		log.Fatalf("[ControlPlane] invalid %s TLS config: %v", middleware.PlaneConsole, err)
+	}
+	syncTLS, err := buildServerTLSConfig(middleware.PlaneSync, cfg.SyncTLSCertFile, cfg.SyncTLSKeyFile, cfg.SyncTLSClientCA)
+	if err != nil {
+		log.Fatalf("[ControlPlane] invalid %s TLS config: %v", middleware.PlaneSync, err)
 	}
 
-	_ = dbCfg
-	// pool, err := infra.NewPostgresPool(ctx, dbCfg)
-	// if err != nil {
-	// 	log.Printf("PostgreSQL not connected (starting in standalone dev mode): %v", err)
-	// } else {
-	// 	defer pool.Close()
-	// }
+	secrets := secretbox.NewWithFallbacks(cfg.SecretKey, cfg.SecretKeyPrev)
+	if !secrets.Enabled() {
+		log.Fatalf("[ControlPlane] VELDA_CP_SECRET_KEY is required")
+	}
 
-	// 2. Setup Gin Router
-	r := gin.Default()
-	r.GET("/healthz", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{
-			"status": "healthy",
-			"time":   time.Now().UTC(),
+	store, err := db.Open(ctx, cfg.DatabaseURL, cfg.SQLitePath)
+	if err != nil {
+		log.Fatalf("[ControlPlane] storage initialization failed: %v", err)
+	}
+	defer store.Close()
+	if store.IsPostgres() {
+		log.Printf("[ControlPlane] storage=postgres (external HA mode with LISTEN/NOTIFY)")
+	} else {
+		log.Printf("[ControlPlane] storage=sqlite path=%q (single-node embedded mode; set VELDA_CP_DATABASE_URL=postgres://... for multi-replica HA)", store.DSN)
+	}
+
+	authRepo := auth.NewRepository(store, secrets)
+	authSvc := auth.NewService(authRepo, auth.Options{
+		CookieSecure: cfg.CookieSecure,
+	})
+	defer authSvc.Close()
+	if err := authSvc.Bootstrap(ctx, cfg.BootstrapUser, cfg.BootstrapPassword); err != nil {
+		log.Fatalf("[ControlPlane] auth bootstrap failed: %v", err)
+	}
+	authSvc.StartInvalidationListener(ctx)
+
+	rbacSvc := rbac.NewService(rbac.NewRepository(store, secrets), authSvc)
+	accountSvc := account.NewService(account.NewRepository(store, secrets), authSvc)
+
+	auditRepo := audit.NewRepository(store, audit.Options{
+		RetentionDays: cfg.AuditRetentionDays,
+	})
+	auditRepo.Start(ctx)
+	defer auditRepo.Close()
+	listenerRepo := listener.NewRepository(store)
+	upstreamRepo := upstream.NewRepository(store)
+	tlsRepo := tlspkg.NewRepository(store)
+	etpRepo := etp.NewRepository(store)
+	pluginRepo := plugin.NewRepository(store)
+	containerRepo := container.NewRepository(store)
+	containerSvc := container.NewService(containerRepo)
+	routeRepo := route.NewRepository(store)
+
+	syncSvc := syncbranch.NewService(store, listenerRepo, upstreamRepo, tlsRepo, etpRepo, pluginRepo, routeRepo)
+	syncSvc.SetSecrets(secrets)
+	syncSvc.SetEdgeSealer(secretbox.NewEdgeSealer(cfg.EdgeSealKey))
+	if err := syncSvc.LoadActiveCache(ctx); err != nil {
+		log.Fatalf("[ControlPlane] load active release cache failed: %v", err)
+	}
+	syncSvc.StartReplicaListener(ctx)
+
+	configSvc := configops.NewService(store, syncSvc)
+	configSvc.SetSecrets(secrets)
+
+	changeSvc := changeops.NewService(store, syncSvc, configSvc)
+	changeSvc.SetSecrets(secrets)
+	configSvc.SetImportStager(changeSvc.StageImportCommit)
+
+	obsSvc := obs.NewService(store, secrets)
+	copilotSvc := copilot.NewService(store, secrets, copilot.EnvDefaults{
+		Provider: cfg.AIProvider,
+		Endpoint: cfg.AIEndpoint,
+		Model:    cfg.AIModel,
+		APIKey:   cfg.AIAPIKey,
+	}, syncSvc, configSvc)
+
+	mw := middleware.Set{
+		Admin: authSvc.AdminMiddleware(),
+		Sync:  authSvc.SyncMiddleware(),
+		Perm:  authSvc.RequirePermissions,
+	}
+
+	recordAudit := func(_ context.Context, e middleware.AuditEvent) {
+		auditRepo.Enqueue(audit.Entry{
+			RequestID:  e.RequestID,
+			ActorID:    e.ActorID,
+			ActorName:  e.ActorName,
+			Method:     e.Method,
+			Path:       e.Path,
+			StatusCode: e.StatusCode,
+			RemoteIP:   e.RemoteIP,
+			DurationUs: e.DurationUs,
+			DurationMs: e.DurationMs,
 		})
+	}
+
+	adminRouter := gin.New()
+	adminRouter.Use(gin.Recovery(), middleware.AccessLog(middleware.PlaneConsole, recordAudit))
+	adminRouter.GET("/healthz", func(c *gin.Context) {
+		if ctx.Err() != nil {
+			c.Status(http.StatusServiceUnavailable)
+			return
+		}
+		pingCtx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+		defer cancel()
+		if err := store.Ping(pingCtx); err != nil {
+			c.Status(http.StatusServiceUnavailable)
+			return
+		}
+		c.Status(http.StatusOK)
+	})
+	adminRouter.GET("/metrics", middleware.WithTimeout(5*time.Second), func(c *gin.Context) {
+		c.Data(http.StatusOK, "text/plain; version=0.0.4; charset=utf-8", []byte(syncSvc.RenderMetrics(c.Request.Context())))
 	})
 
-	api := r.Group("/api/v1")
-	{
-		api.GET("/ping", func(c *gin.Context) {
-			c.JSON(http.StatusOK, gin.H{"message": "velda control-plane ready"})
-		})
+	v1 := adminRouter.Group("/api/v1")
+	auth.RegisterRoutes(v1, authSvc, mw)
+	rbac.RegisterRoutes(v1, rbacSvc, mw, authSvc.RequireAnyPermission)
+	account.RegisterRoutes(v1, accountSvc, mw)
+	audit.RegisterRoutes(v1, auditRepo, mw)
+	changeops.RegisterResourceRoutes(v1, changeSvc, mw)
+	container.RegisterRoutes(v1, containerSvc, mw)
+	syncbranch.RegisterAdminRoutes(v1, syncSvc, mw)
+	configops.RegisterRoutes(v1, configSvc, mw)
+	changeops.RegisterRoutes(v1, changeSvc, mw)
+	obs.RegisterRoutes(v1, obsSvc, mw)
+	copilot.RegisterRoutes(v1, copilotSvc, mw)
+	console.RegisterRoutes(adminRouter)
+
+	syncRouter := gin.New()
+	syncRouter.Use(gin.Recovery(), middleware.AccessLog(middleware.PlaneSync, nil))
+	syncbranch.RegisterSyncRoutes(syncRouter, syncSvc, mw.Sync)
+	syncbranch.RegisterSyncArtifactRoute(syncRouter, mw.Sync, container.ServeSyncArtifact(containerSvc))
+
+	adminSrv := &http.Server{
+		Addr:              cfg.AdminAddr,
+		Handler:           adminRouter,
+		TLSConfig:         adminTLS,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      75 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	syncSrv := &http.Server{
+		Addr:              cfg.SyncAddr,
+		Handler:           syncRouter,
+		TLSConfig:         syncTLS,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
-	port := getEnv("PORT", "8080")
-	srv := &http.Server{
-		Addr:    fmt.Sprintf(":%s", port),
-		Handler: r,
+	errCh := make(chan error, 2)
+	go servePlane(middleware.PlaneConsole, adminSrv, adminTLS, errCh)
+	go servePlane(middleware.PlaneSync, syncSrv, syncTLS, errCh)
+
+	if syncTLS == nil {
+		log.Printf("[ControlPlane] WARNING: Sync port %s running without TLS (enable mTLS in production)", cfg.SyncAddr)
 	}
 
-	go func() {
-		log.Printf("HTTP Server listening on :%s\n", port)
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("listen error: %s\n", err)
-		}
-	}()
-
-	// Graceful shutdown
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	<-quit
-	log.Println("Shutting down Control Plane gracefully...")
-
-	shutdownCtx, shutdownCancel := context.WithTimeout(ctx, 5*time.Second)
-	defer shutdownCancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		log.Fatalf("Server forced to shutdown: %v", err)
+	select {
+	case <-ctx.Done():
+		log.Printf("[ControlPlane] shutdown signal received")
+	case err := <-errCh:
+		log.Printf("[ControlPlane] server error: %v", err)
+		stop()
 	}
-	log.Println("Control Plane exited")
+
+	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = adminSrv.Shutdown(shutCtx)
+	_ = syncSrv.Shutdown(shutCtx)
+	auditRepo.Close()
+	log.Printf("[ControlPlane] stopped cleanly")
 }
 
-func getEnv(key, defaultVal string) string {
-	if val, ok := os.LookupEnv(key); ok {
-		return val
+func servePlane(name string, srv *http.Server, tlsCfg *tls.Config, errCh chan<- error) {
+	mode := "http"
+	if tlsCfg != nil {
+		if tlsCfg.ClientAuth == tls.RequireAndVerifyClientCert {
+			mode = "mtls"
+		} else {
+			mode = "https"
+		}
 	}
-	return defaultVal
+	log.Printf("[ControlPlane] listening %s plane on %s (%s)", name, srv.Addr, mode)
+
+	var err error
+	if tlsCfg != nil {
+		err = srv.ListenAndServeTLS("", "")
+	} else {
+		err = srv.ListenAndServe()
+	}
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		errCh <- err
+	}
 }

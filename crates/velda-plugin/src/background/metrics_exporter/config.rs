@@ -4,6 +4,7 @@ use crate::background::metrics_exporter::providers::statsd::dialect::StatsdDiale
 use crate::error::PluginError;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MetricsExporterConfig {
     pub targets: Vec<MetricsTargetConfig>,
 }
@@ -16,6 +17,7 @@ pub enum MetricsTargetConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ScrapeExporterConfig {
     pub timeout_ms: u64,
     pub max_concurrency: usize,
@@ -23,6 +25,7 @@ pub struct ScrapeExporterConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TlsExporterConfig {
     pub mode: String,
     pub cert_file: Option<String>,
@@ -31,6 +34,7 @@ pub struct TlsExporterConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CorsExporterConfig {
     pub enabled: bool,
     pub allow_origins: Vec<String>,
@@ -39,6 +43,7 @@ pub struct CorsExporterConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AuthExporterConfig {
     pub mode: String,
     pub token: Option<String>,
@@ -47,6 +52,7 @@ pub struct AuthExporterConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PrometheusPullConfig {
     pub listen: String,
     pub path: String,
@@ -76,6 +82,7 @@ impl OtlpTemporality {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct MetricsPushTargetConfig {
     pub etp_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

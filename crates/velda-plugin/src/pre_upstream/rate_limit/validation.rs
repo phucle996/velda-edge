@@ -38,10 +38,10 @@ pub struct RateLimitConfig {
     #[serde(default)]
     pub algorithm: RateLimitAlgorithm,
 
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub etp_id: Option<String>,
 
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub etp_kind: Option<String>,
 
     #[serde(default = "default_rate_per_second")]

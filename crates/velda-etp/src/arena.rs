@@ -1,25 +1,53 @@
 use std::cell::UnsafeCell;
 use std::fmt;
+use std::marker::PhantomData;
 use std::mem::{MaybeUninit, align_of, size_of};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
+use tokio::sync::Semaphore;
+use velda_core::hardware::{prefetch_l1_line, prefetch_l2_range, prefetch_l3_range};
 use velda_core::memory::{
     ArenaRegion, FLAG_LOCAL, PAGE_SIZE as ARENA_PAGE_SIZE, acquire_or_dedicated,
     register_global_owner,
 };
+use velda_core::worker::current_l3_lane;
 
 pub(crate) const PAGE_SIZE: usize = ARENA_PAGE_SIZE;
-pub(crate) const MAX_ARENA_SLOTS: usize = 128;
-pub(crate) const MAX_BASELINE_SLOTS: usize = MAX_ARENA_SLOTS - 1;
-const CONTROL_LINE_BYTES: usize = 64;
+pub const SLOTS_PER_CORE: usize = 64;
+
+static CONFIGURED_LANE_COUNT: AtomicUsize = AtomicUsize::new(1);
+
+#[inline]
+pub fn set_worker_lane_count(lanes: usize) {
+    CONFIGURED_LANE_COUNT.store(lanes.max(1), Ordering::Release);
+}
+
+#[inline]
+pub fn worker_lane_count() -> usize {
+    CONFIGURED_LANE_COUNT.load(Ordering::Acquire).max(1)
+}
+
+#[inline]
+pub(crate) const fn fastmod_u32_recip(len: usize) -> u64 {
+    if len <= 1 {
+        0
+    } else {
+        (u64::MAX / (len as u64)).wrapping_add(1)
+    }
+}
+
+#[inline(always)]
+pub(crate) const fn fastmod_u32(n: u32, recip: u64, len: usize) -> usize {
+    let lowbits = recip.wrapping_mul(n as u64);
+    (((lowbits as u128) * (len as u128)) >> 64) as usize
+}
 
 #[repr(C, align(64))]
 pub(crate) struct ArenaControlLine {
-    pub(crate) ready_bitmap: [AtomicU64; 2],
-    pub(crate) busy_bitmap: [AtomicU64; 2],
-    pub(crate) init_bitmap: [AtomicU64; 2],
-    pub(crate) replenishing: AtomicBool,
-    _pad: [u8; 15],
+    pub(crate) ready_bitmap: AtomicU64,
+    pub(crate) busy_bitmap: AtomicU64,
+    pub(crate) init_bitmap: AtomicU64,
+    _pad: [u8; 40],
 }
 
 const _: () = assert!(size_of::<ArenaControlLine>() == 64);
@@ -28,7 +56,7 @@ const _: () = assert!(align_of::<ArenaControlLine>() == 64);
 #[repr(C, align(64))]
 pub(crate) struct ArenaSlot<C> {
     conn: UnsafeCell<MaybeUninit<C>>,
-    last_used_sec: UnsafeCell<u64>,
+    last_used_sec: AtomicU64,
 }
 
 const _: () = assert!(size_of::<ArenaSlot<crate::connect::EtpStream>>() == 64);
@@ -36,459 +64,284 @@ const _: () = assert!(size_of::<ArenaSlot<tokio::net::UdpSocket>>() == 64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReadyAcquire {
-    Hit(usize),
-    Empty { discarded: bool },
+    Hit(u8),
+    Empty,
 }
 
-#[inline(always)]
-fn prefetch_l1_control(ptr: *const u8) {
-    #[cfg(target_arch = "x86_64")]
-    // SAFETY: x86 prefetch is an architectural hint that never faults or dereferences memory.
-    unsafe {
-        core::arch::x86_64::_mm_prefetch(ptr as *const i8, core::arch::x86_64::_MM_HINT_T0);
-    }
-    #[cfg(target_arch = "aarch64")]
-    // SAFETY: AArch64 prfm is an architectural hint that never faults or writes memory.
-    unsafe {
-        core::arch::asm!(
-            "prfm pldl1keep, [{0}]",
-            in(reg) ptr,
-            options(nostack, preserves_flags, readonly)
-        );
-    }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    {
-        let _ = ptr;
-    }
-}
-
-#[inline(always)]
-fn prefetch_l2_slot(ptr: *const u8, size: usize) {
-    #[cfg(target_arch = "x86_64")]
-    {
-        let mut offset = 0usize;
-        while offset < size {
-            // SAFETY: x86 prefetch is a non-faulting architectural cache hint.
-            unsafe {
-                core::arch::x86_64::_mm_prefetch(
-                    ptr.wrapping_add(offset) as *const i8,
-                    core::arch::x86_64::_MM_HINT_T1,
-                );
-            }
-            offset += 64;
-        }
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        let mut offset = 0usize;
-        while offset < size {
-            // SAFETY: AArch64 prfm is a non-faulting architectural cache hint.
-            unsafe {
-                let target = ptr.wrapping_add(offset);
-                core::arch::asm!(
-                    "prfm pldl2keep, [{0}]",
-                    in(reg) target,
-                    options(nostack, preserves_flags, readonly)
-                );
-            }
-            offset += 64;
-        }
-    }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    {
-        let _ = (ptr, size);
-    }
-}
-
-#[inline(always)]
-fn prefetch_l1_slot(ptr: *const u8, size: usize) {
-    #[cfg(target_arch = "x86_64")]
-    {
-        let mut offset = 0usize;
-        while offset < size {
-            // SAFETY: x86 prefetch is a non-faulting architectural cache hint.
-            unsafe {
-                core::arch::x86_64::_mm_prefetch(
-                    ptr.wrapping_add(offset) as *const i8,
-                    core::arch::x86_64::_MM_HINT_T0,
-                );
-            }
-            offset += 64;
-        }
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        let mut offset = 0usize;
-        while offset < size {
-            // SAFETY: AArch64 prfm is a non-faulting architectural cache hint.
-            unsafe {
-                let target = ptr.wrapping_add(offset);
-                core::arch::asm!(
-                    "prfm pldl1keep, [{0}]",
-                    in(reg) target,
-                    options(nostack, preserves_flags, readonly)
-                );
-            }
-            offset += 64;
-        }
-    }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    {
-        let _ = (ptr, size);
-    }
-}
-
-pub(crate) struct EtpPageArena<C> {
+#[repr(align(64))]
+pub(crate) struct LaneArena<C> {
+    ctrl: ArenaControlLine,
     region: ArenaRegion,
-    pub(crate) baseline_slots: usize,
-    pub(crate) total_slots: usize,
-    pub(crate) page_count: usize,
-    replenish_pending: AtomicBool,
-    _marker: std::marker::PhantomData<ArenaSlot<C>>,
+    pub(crate) semaphore: Semaphore,
+    _marker: PhantomData<ArenaSlot<C>>,
 }
 
 // SAFETY: Slots are transferred exclusively via Acquire/Release atomic bitmaps and C: Send.
-unsafe impl<C: Send> Send for EtpPageArena<C> {}
+unsafe impl<C: Send> Send for LaneArena<C> {}
 // SAFETY: Concurrent access to slots is serialized by atomic ready/busy/init bitmap ownership.
-unsafe impl<C: Send> Sync for EtpPageArena<C> {}
+unsafe impl<C: Send> Sync for LaneArena<C> {}
 
-impl<C> fmt::Debug for EtpPageArena<C> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("EtpPageArena")
-            .field(
-                "arena_ptr",
-                &format_args!("0x{:x}", self.region.as_ptr() as usize),
-            )
-            .field("page_count", &self.page_count)
-            .field("byte_len", &self.region.len_bytes())
-            .field("baseline_slots", &self.baseline_slots)
-            .field("total_slots", &self.total_slots)
-            .finish()
-    }
-}
-
-impl<C> EtpPageArena<C> {
-    const SLOTS_OFFSET: usize = if align_of::<ArenaSlot<C>>() > CONTROL_LINE_BYTES {
-        align_of::<ArenaSlot<C>>()
-    } else {
-        CONTROL_LINE_BYTES
-    };
-
-    pub(crate) fn new(pool_size: usize) -> Self {
-        velda_core::clock::init_clock();
-        let baseline_slots = pool_size.clamp(1, MAX_BASELINE_SLOTS);
+impl<C> LaneArena<C> {
+    fn new() -> Self {
         let slot_size = size_of::<ArenaSlot<C>>();
-
-        let min_bytes = Self::SLOTS_OFFSET + baseline_slots * slot_size;
-        let required_pages = min_bytes.div_ceil(PAGE_SIZE).max(1);
-        let total_pages = required_pages + 1;
+        let required_bytes = SLOTS_PER_CORE * slot_size;
+        let total_pages = required_bytes.div_ceil(PAGE_SIZE).max(1);
         let byte_len = total_pages * PAGE_SIZE;
-
-        let raw_slots = (byte_len - Self::SLOTS_OFFSET) / slot_size;
-        let total_slots = raw_slots.clamp(baseline_slots + 1, MAX_ARENA_SLOTS);
-        debug_assert!(total_slots > baseline_slots);
 
         let owner = register_global_owner("etp_arena");
         let mut region = acquire_or_dedicated(owner, total_pages, FLAG_LOCAL);
         region.as_mut_slice()[..byte_len].fill(0);
 
-        let ctrl_ptr = region.as_mut_ptr() as *mut ArenaControlLine;
-        // SAFETY: `region` is PAGE_SIZE-aligned (>= 64), non-null, and byte_len >= 2 * PAGE_SIZE >= 64.
-        unsafe {
-            ctrl_ptr.write(ArenaControlLine {
-                ready_bitmap: [AtomicU64::new(0), AtomicU64::new(0)],
-                busy_bitmap: [AtomicU64::new(0), AtomicU64::new(0)],
-                init_bitmap: [AtomicU64::new(0), AtomicU64::new(0)],
-                replenishing: AtomicBool::new(false),
-                _pad: [0u8; 15],
-            });
-        }
-
         Self {
+            ctrl: ArenaControlLine {
+                ready_bitmap: AtomicU64::new(0),
+                busy_bitmap: AtomicU64::new(0),
+                init_bitmap: AtomicU64::new(0),
+                _pad: [0u8; 40],
+            },
             region,
-            baseline_slots,
-            total_slots,
-            page_count: total_pages,
-            replenish_pending: AtomicBool::new(false),
-            _marker: std::marker::PhantomData,
+            semaphore: Semaphore::new(SLOTS_PER_CORE),
+            _marker: PhantomData,
         }
     }
 
     #[inline(always)]
-    pub(crate) fn control(&self) -> &ArenaControlLine {
-        // SAFETY: ArenaControlLine was initialized at base in new() and lives until Drop.
-        unsafe { &*(self.region.as_ptr() as *const ArenaControlLine) }
-    }
-
-    #[inline(always)]
-    unsafe fn slot_ptr(&self, idx: usize) -> *mut ArenaSlot<C> {
-        debug_assert!(idx < self.total_slots);
-        // SAFETY: Caller guarantees idx < total_slots, and region covers SLOTS_OFFSET + total_slots * size_of::<ArenaSlot<C>>().
+    unsafe fn slot_ptr(&self, idx: u8) -> *mut ArenaSlot<C> {
+        let idx = idx as usize;
+        debug_assert!(idx < SLOTS_PER_CORE);
+        // SAFETY: Caller guarantees idx < SLOTS_PER_CORE and region spans SLOTS_PER_CORE * size_of::<ArenaSlot<C>>().
         unsafe {
             let base = self.region.as_ptr().cast_mut();
-            if size_of::<ArenaSlot<C>>() == 64 && Self::SLOTS_OFFSET == 64 {
-                base.add(idx << 6).add(64) as *mut ArenaSlot<C>
+            if size_of::<ArenaSlot<C>>() == 64 {
+                base.add(idx << 6) as *mut ArenaSlot<C>
             } else {
-                let slots_base = base.add(Self::SLOTS_OFFSET) as *mut ArenaSlot<C>;
-                slots_base.add(idx)
+                (base as *mut ArenaSlot<C>).add(idx)
             }
-        }
-    }
-
-    #[inline(always)]
-    fn word_mask(limit: usize, word: usize) -> u64 {
-        let start = word * 64;
-        if limit <= start {
-            return 0;
-        }
-        let bits = (limit - start).min(64);
-        if bits == 64 {
-            u64::MAX
-        } else {
-            (1u64 << bits) - 1
         }
     }
 
     #[inline]
     pub(crate) fn ready_count(&self) -> usize {
-        let ctrl = self.control();
-        let w0 = ctrl.ready_bitmap[0].load(Ordering::Relaxed).count_ones() as usize;
-        let w1 = ctrl.ready_bitmap[1].load(Ordering::Relaxed).count_ones() as usize;
-        w0 + w1
+        self.ctrl.ready_bitmap.load(Ordering::Relaxed).count_ones() as usize
     }
 
     #[inline]
-    pub(crate) fn baseline_active_count(&self) -> usize {
-        let ctrl = self.control();
-        let mut total = 0usize;
-        for w in 0..2 {
-            let mask = Self::word_mask(self.baseline_slots, w);
-            if mask == 0 {
-                continue;
-            }
-            let active = (ctrl.ready_bitmap[w].load(Ordering::Acquire)
-                | ctrl.busy_bitmap[w].load(Ordering::Acquire)
-                | ctrl.init_bitmap[w].load(Ordering::Acquire))
-                & mask;
-            total += active.count_ones() as usize;
-        }
-        total
+    pub(crate) fn active_count(&self) -> usize {
+        let active = self.ctrl.ready_bitmap.load(Ordering::Acquire)
+            | self.ctrl.busy_bitmap.load(Ordering::Acquire)
+            | self.ctrl.init_bitmap.load(Ordering::Acquire);
+        active.count_ones() as usize
     }
 
     pub(crate) fn try_acquire_ready_slot(&self, idle_timeout_secs: u64) -> ReadyAcquire {
-        prefetch_l1_control(self.region.as_ptr());
-        let ctrl = self.control();
-        let mut discarded = false;
+        prefetch_l1_line(&self.ctrl as *const ArenaControlLine as *const u8);
 
-        'scan: loop {
-            let mut saw_any = false;
-            for w in 0..2 {
-                let valid_mask = Self::word_mask(self.total_slots, w);
-                if valid_mask == 0 {
+        loop {
+            let mut bits = self.ctrl.ready_bitmap.load(Ordering::Acquire);
+            if bits == 0 {
+                return ReadyAcquire::Empty;
+            }
+            while bits != 0 {
+                let tz = bits.trailing_zeros() as u8;
+                let bit = 1u64 << tz;
+                bits &= !bit;
+
+                let prev = self.ctrl.ready_bitmap.fetch_and(!bit, Ordering::Acquire);
+                if (prev & bit) == 0 {
                     continue;
                 }
-                let mut bits = ctrl.ready_bitmap[w].load(Ordering::Acquire) & valid_mask;
-                while bits != 0 {
-                    saw_any = true;
-                    let tz = bits.trailing_zeros() as usize;
-                    let bit = 1u64 << tz;
-                    bits &= !bit;
 
-                    let prev = ctrl.ready_bitmap[w].fetch_and(!bit, Ordering::Acquire);
-                    if (prev & bit) == 0 {
-                        continue;
+                self.ctrl.busy_bitmap.fetch_or(bit, Ordering::Relaxed);
+                // SAFETY: tz < 64 == SLOTS_PER_CORE.
+                let slot = unsafe { &*self.slot_ptr(tz) };
+                prefetch_l2_range(
+                    slot as *const ArenaSlot<C> as *const u8,
+                    size_of::<ArenaSlot<C>>(),
+                );
+
+                let last_used = slot.last_used_sec.load(Ordering::Relaxed);
+                let now = velda_core::clock::coarse_sec();
+                if now.saturating_sub(last_used) > idle_timeout_secs {
+                    // SAFETY: Slot was ready (hence initialized) and exclusively owned by us.
+                    unsafe {
+                        (*slot.conn.get()).assume_init_drop();
                     }
-
-                    ctrl.busy_bitmap[w].fetch_or(bit, Ordering::Relaxed);
-                    let idx = w * 64 + tz;
-                    // SAFETY: idx < total_slots because bit came from valid_mask.
-                    let slot = unsafe { &*self.slot_ptr(idx) };
-                    prefetch_l1_slot(
-                        slot as *const ArenaSlot<C> as *const u8,
-                        size_of::<ArenaSlot<C>>(),
-                    );
-
-                    // SAFETY: Clearing ready_bitmap with Acquire grants exclusive access to slot.
-                    let last_used = unsafe { *slot.last_used_sec.get() };
-                    let now = velda_core::clock::coarse_sec();
-                    if now.saturating_sub(last_used) > idle_timeout_secs {
-                        // SAFETY: Slot was ready (hence initialized) and exclusively owned by us.
-                        unsafe {
-                            (*slot.conn.get()).assume_init_drop();
-                        }
-                        ctrl.init_bitmap[w].fetch_and(!bit, Ordering::Release);
-                        ctrl.busy_bitmap[w].fetch_and(!bit, Ordering::Release);
-                        discarded = true;
-                        continue 'scan;
-                    }
-
-                    return ReadyAcquire::Hit(idx);
+                    self.ctrl.init_bitmap.fetch_and(!bit, Ordering::Release);
+                    self.ctrl.busy_bitmap.fetch_and(!bit, Ordering::Release);
+                    continue;
                 }
-            }
-            if !saw_any {
-                break;
+
+                return ReadyAcquire::Hit(tz);
             }
         }
-
-        ReadyAcquire::Empty { discarded }
     }
 
-    pub(crate) fn claim_empty_slot(&self, allow_spare: bool) -> Option<ClaimedSlotGuard<'_, C>> {
-        prefetch_l1_control(self.region.as_ptr());
-        let ctrl = self.control();
-        let limit = if allow_spare {
-            self.total_slots
-        } else {
-            self.baseline_slots
-        };
+    pub(crate) fn reclaim_idle_slots(&self, idle_timeout_secs: u64) -> usize {
+        let now = velda_core::clock::coarse_sec();
+        let mut bits = self.ctrl.ready_bitmap.load(Ordering::Acquire);
+        let mut reclaimed = 0usize;
 
-        for w in 0..2 {
-            let limit_mask = Self::word_mask(limit, w);
-            if limit_mask == 0 {
+        while bits != 0 {
+            let tz = bits.trailing_zeros() as u8;
+            let bit = 1u64 << tz;
+            bits &= !bit;
+
+            // SAFETY: tz < 64 == SLOTS_PER_CORE; last_used_sec is AtomicU64.
+            let slot = unsafe { &*self.slot_ptr(tz) };
+            let approx_last = slot.last_used_sec.load(Ordering::Relaxed);
+            if now.saturating_sub(approx_last) <= idle_timeout_secs {
                 continue;
             }
-            loop {
-                let occupied = ctrl.init_bitmap[w].load(Ordering::Acquire)
-                    | ctrl.busy_bitmap[w].load(Ordering::Acquire)
-                    | ctrl.ready_bitmap[w].load(Ordering::Acquire);
-                let mut free = (!occupied) & limit_mask;
-                if free == 0 {
-                    break;
+
+            let prev = self.ctrl.ready_bitmap.fetch_and(!bit, Ordering::Acquire);
+            if (prev & bit) == 0 {
+                continue;
+            }
+
+            self.ctrl.busy_bitmap.fetch_or(bit, Ordering::Relaxed);
+            let exact_last = slot.last_used_sec.load(Ordering::Relaxed);
+            if now.saturating_sub(exact_last) > idle_timeout_secs {
+                // SAFETY: Slot was ready (hence initialized) and exclusively owned by us.
+                unsafe {
+                    (*slot.conn.get()).assume_init_drop();
                 }
-                while free != 0 {
-                    let tz = free.trailing_zeros() as usize;
-                    let bit = 1u64 << tz;
-                    free &= !bit;
-
-                    let prev_busy = ctrl.busy_bitmap[w].fetch_or(bit, Ordering::Acquire);
-                    if (prev_busy & bit) != 0 {
-                        continue;
-                    }
-
-                    let still_occupied = (ctrl.init_bitmap[w].load(Ordering::Acquire)
-                        | ctrl.ready_bitmap[w].load(Ordering::Acquire))
-                        & bit;
-                    if still_occupied != 0 {
-                        ctrl.busy_bitmap[w].fetch_and(!bit, Ordering::Release);
-                        continue;
-                    }
-
-                    return Some(ClaimedSlotGuard {
-                        arena: self,
-                        slot_idx: w * 64 + tz,
-                    });
-                }
+                self.ctrl.init_bitmap.fetch_and(!bit, Ordering::Release);
+                self.ctrl.busy_bitmap.fetch_and(!bit, Ordering::Release);
+                reclaimed += 1;
+            } else {
+                self.ctrl.busy_bitmap.fetch_and(!bit, Ordering::Release);
+                self.ctrl.ready_bitmap.fetch_or(bit, Ordering::Release);
             }
         }
 
-        None
+        reclaimed
     }
 
-    pub(crate) fn write_leased_slot(&self, idx: usize, conn: C) {
-        let w = (idx >> 6) & 1;
-        let bit = 1u64 << (idx & 63);
-        let ctrl = self.control();
-        // SAFETY: idx was claimed via claim_empty_slot, so idx < total_slots and slot is exclusively ours.
+    pub(crate) fn claim_empty_slot(&self) -> Option<ClaimedSlotGuard<'_, C>> {
+        prefetch_l1_line(&self.ctrl as *const ArenaControlLine as *const u8);
+
+        loop {
+            let occupied = self.ctrl.init_bitmap.load(Ordering::Acquire)
+                | self.ctrl.busy_bitmap.load(Ordering::Acquire)
+                | self.ctrl.ready_bitmap.load(Ordering::Acquire);
+            let mut free = !occupied;
+            if free == 0 {
+                return None;
+            }
+            while free != 0 {
+                let tz = free.trailing_zeros() as u8;
+                let bit = 1u64 << tz;
+                free &= !bit;
+
+                let prev_busy = self.ctrl.busy_bitmap.fetch_or(bit, Ordering::Acquire);
+                if (prev_busy & bit) != 0 {
+                    continue;
+                }
+
+                let still_occupied = (self.ctrl.init_bitmap.load(Ordering::Acquire)
+                    | self.ctrl.ready_bitmap.load(Ordering::Acquire))
+                    & bit;
+                if still_occupied != 0 {
+                    self.ctrl.busy_bitmap.fetch_and(!bit, Ordering::Release);
+                    continue;
+                }
+
+                return Some(ClaimedSlotGuard {
+                    lane: self,
+                    slot_idx: tz,
+                });
+            }
+        }
+    }
+
+    pub(crate) fn write_leased_slot(&self, idx: u8, conn: C) {
+        let bit = 1u64 << idx;
+        // SAFETY: idx was claimed via claim_empty_slot, so idx < SLOTS_PER_CORE and slot is exclusively ours.
         let slot = unsafe { &*self.slot_ptr(idx) };
         // SAFETY: Exclusive busy ownership of uninitialized slot.
         unsafe {
             (*slot.conn.get()).write(conn);
-            *slot.last_used_sec.get() = velda_core::clock::coarse_sec();
         }
-        ctrl.init_bitmap[w].fetch_or(bit, Ordering::Release);
-        prefetch_l1_slot(
+        slot.last_used_sec
+            .store(velda_core::clock::coarse_sec(), Ordering::Relaxed);
+        self.ctrl.init_bitmap.fetch_or(bit, Ordering::Release);
+        prefetch_l2_range(
             slot as *const ArenaSlot<C> as *const u8,
             size_of::<ArenaSlot<C>>(),
         );
     }
 
-    pub(crate) fn finish_warm_slot(&self, idx: usize, conn: C) {
-        let w = (idx >> 6) & 1;
-        let bit = 1u64 << (idx & 63);
-        let ctrl = self.control();
-        // SAFETY: idx was claimed via claim_empty_slot, so idx < total_slots and slot is exclusively ours.
+    pub(crate) fn finish_warm_slot(&self, idx: u8, conn: C) {
+        let bit = 1u64 << idx;
+        // SAFETY: idx was claimed via claim_empty_slot, so idx < SLOTS_PER_CORE and slot is exclusively ours.
         let slot = unsafe { &*self.slot_ptr(idx) };
         // SAFETY: Exclusive busy ownership of uninitialized slot.
         unsafe {
             (*slot.conn.get()).write(conn);
-            *slot.last_used_sec.get() = velda_core::clock::coarse_sec();
         }
-        ctrl.init_bitmap[w].fetch_or(bit, Ordering::Release);
-        prefetch_l2_slot(
+        slot.last_used_sec
+            .store(velda_core::clock::coarse_sec(), Ordering::Relaxed);
+        self.ctrl.init_bitmap.fetch_or(bit, Ordering::Release);
+        prefetch_l3_range(
             slot as *const ArenaSlot<C> as *const u8,
             size_of::<ArenaSlot<C>>(),
         );
-        ctrl.busy_bitmap[w].fetch_and(!bit, Ordering::Release);
-        ctrl.ready_bitmap[w].fetch_or(bit, Ordering::Release);
+        self.ctrl.busy_bitmap.fetch_and(!bit, Ordering::Release);
+        self.ctrl.ready_bitmap.fetch_or(bit, Ordering::Release);
     }
 
     #[inline]
-    pub(crate) fn release_empty_slot(&self, idx: usize) {
-        let w = (idx >> 6) & 1;
-        let bit = 1u64 << (idx & 63);
-        self.control().busy_bitmap[w].fetch_and(!bit, Ordering::Release);
+    pub(crate) fn release_empty_slot(&self, idx: u8) {
+        self.ctrl
+            .busy_bitmap
+            .fetch_and(!(1u64 << idx), Ordering::Release);
     }
 
-    pub(crate) fn release_healthy_slot(&self, idx: usize) {
-        let w = (idx >> 6) & 1;
-        let bit = 1u64 << (idx & 63);
-        let ctrl = self.control();
-        // SAFETY: Caller holds exclusive leased ownership of initialized idx < total_slots.
+    pub(crate) fn release_healthy_slot(&self, idx: u8) {
+        let bit = 1u64 << idx;
+        // SAFETY: Caller holds exclusive leased ownership of initialized idx < SLOTS_PER_CORE.
         let slot = unsafe { &*self.slot_ptr(idx) };
-
-        if idx < self.baseline_slots {
-            // SAFETY: Exclusive leased ownership before releasing to ready_bitmap.
-            unsafe {
-                *slot.last_used_sec.get() = velda_core::clock::coarse_sec();
-            }
-            prefetch_l2_slot(
-                slot as *const ArenaSlot<C> as *const u8,
-                size_of::<ArenaSlot<C>>(),
-            );
-            ctrl.busy_bitmap[w].fetch_and(!bit, Ordering::Release);
-            ctrl.ready_bitmap[w].fetch_or(bit, Ordering::Release);
-        } else {
-            // SAFETY: Spare-page slot is initialized and exclusively owned; drop before clearing bitmaps.
-            unsafe {
-                (*slot.conn.get()).assume_init_drop();
-            }
-            ctrl.init_bitmap[w].fetch_and(!bit, Ordering::Release);
-            ctrl.busy_bitmap[w].fetch_and(!bit, Ordering::Release);
-        }
+        slot.last_used_sec
+            .store(velda_core::clock::coarse_sec(), Ordering::Relaxed);
+        prefetch_l3_range(
+            slot as *const ArenaSlot<C> as *const u8,
+            size_of::<ArenaSlot<C>>(),
+        );
+        self.ctrl.busy_bitmap.fetch_and(!bit, Ordering::Release);
+        self.ctrl.ready_bitmap.fetch_or(bit, Ordering::Release);
     }
 
-    pub(crate) fn discard_broken_slot(&self, idx: usize) {
-        let w = (idx >> 6) & 1;
-        let bit = 1u64 << (idx & 63);
-        let ctrl = self.control();
-        // SAFETY: Caller holds exclusive leased ownership of initialized idx < total_slots.
+    pub(crate) fn discard_broken_slot(&self, idx: u8) {
+        let bit = 1u64 << idx;
+        // SAFETY: Caller holds exclusive leased ownership of initialized idx < SLOTS_PER_CORE.
         let slot = unsafe { &*self.slot_ptr(idx) };
         // SAFETY: Slot is initialized and exclusively owned; drop before clearing bitmaps.
         unsafe {
             (*slot.conn.get()).assume_init_drop();
         }
-        ctrl.init_bitmap[w].fetch_and(!bit, Ordering::Release);
-        ctrl.busy_bitmap[w].fetch_and(!bit, Ordering::Release);
+        self.ctrl.init_bitmap.fetch_and(!bit, Ordering::Release);
+        self.ctrl.busy_bitmap.fetch_and(!bit, Ordering::Release);
     }
 
     #[inline]
-    pub(crate) fn replace_leased_slot(&self, idx: usize, fresh: C) {
-        // SAFETY: Caller holds exclusive leased ownership of initialized idx < total_slots.
+    pub(crate) fn replace_leased_slot(&self, idx: u8, fresh: C) {
+        // SAFETY: Caller holds exclusive leased ownership of initialized idx < SLOTS_PER_CORE.
         let slot = unsafe { &*self.slot_ptr(idx) };
         // SAFETY: Slot is initialized and exclusively owned for in-place replacement.
         unsafe {
             *(*slot.conn.get()).assume_init_mut() = fresh;
-            *slot.last_used_sec.get() = velda_core::clock::coarse_sec();
         }
-        prefetch_l1_slot(
+        slot.last_used_sec
+            .store(velda_core::clock::coarse_sec(), Ordering::Relaxed);
+        prefetch_l2_range(
             slot as *const ArenaSlot<C> as *const u8,
             size_of::<ArenaSlot<C>>(),
         );
     }
 
     #[inline(always)]
-    pub(crate) unsafe fn slot_ref(&self, idx: usize) -> &C {
-        // SAFETY: Caller proves exclusive busy ownership of initialized idx < total_slots.
+    pub(crate) unsafe fn slot_ref(&self, idx: u8) -> &C {
+        // SAFETY: Caller proves exclusive busy ownership of initialized idx < SLOTS_PER_CORE.
         let slot = unsafe { &*self.slot_ptr(idx) };
         // SAFETY: Slot is initialized and exclusively leased for the duration of the borrow.
         unsafe { (*slot.conn.get()).assume_init_ref() }
@@ -496,98 +349,147 @@ impl<C> EtpPageArena<C> {
 
     #[inline(always)]
     #[allow(clippy::mut_from_ref)]
-    pub(crate) unsafe fn slot_mut(&self, idx: usize) -> &mut C {
-        // SAFETY: Caller proves exclusive mutable busy ownership of initialized idx < total_slots.
+    pub(crate) unsafe fn slot_mut(&self, idx: u8) -> &mut C {
+        // SAFETY: Caller proves exclusive mutable busy ownership of initialized idx < SLOTS_PER_CORE.
         let slot = unsafe { &*self.slot_ptr(idx) };
         // SAFETY: Slot is initialized and exclusively leased with no aliasing borrows.
         unsafe { (*slot.conn.get()).assume_init_mut() }
     }
+}
 
-    #[inline]
-    pub(crate) fn try_begin_replenish(&self) -> bool {
-        self.replenish_pending.store(true, Ordering::Release);
-        self.control()
-            .replenishing
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    }
-
-    #[inline]
-    pub(crate) fn clear_replenish_pending(&self) {
-        self.replenish_pending.store(false, Ordering::Release);
-    }
-
-    #[inline]
-    pub(crate) fn try_finish_replenish(&self) -> bool {
-        if self.replenish_pending.load(Ordering::Acquire) {
-            return false;
+impl<C> Drop for LaneArena<C> {
+    fn drop(&mut self) {
+        let mut init = self.ctrl.init_bitmap.load(Ordering::Acquire);
+        while init != 0 {
+            let tz = init.trailing_zeros() as u8;
+            let bit = 1u64 << tz;
+            init &= !bit;
+            // SAFETY: tz < SLOTS_PER_CORE and &mut self guarantees no live leases remain.
+            let slot = unsafe { &*self.slot_ptr(tz) };
+            // SAFETY: init_bitmap bit is set and exclusive ownership is held in Drop.
+            unsafe {
+                (*slot.conn.get()).assume_init_drop();
+            }
+            self.ctrl.init_bitmap.fetch_and(!bit, Ordering::Release);
         }
-        self.control().replenishing.store(false, Ordering::Release);
-        if self.replenish_pending.swap(false, Ordering::AcqRel)
-            && self
-                .control()
-                .replenishing
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-        {
-            return false;
-        }
-        true
-    }
-
-    #[inline]
-    pub(crate) fn abort_replenish(&self) {
-        self.control().replenishing.store(false, Ordering::Release);
     }
 }
 
-impl<C> Drop for EtpPageArena<C> {
-    fn drop(&mut self) {
-        let ctrl = self.control();
-        for idx in 0..self.total_slots {
-            let w = (idx >> 6) & 1;
-            let bit = 1u64 << (idx & 63);
-            if (ctrl.init_bitmap[w].load(Ordering::Acquire) & bit) != 0 {
-                // SAFETY: idx < total_slots and &mut self guarantees no live leases remain.
-                let slot = unsafe { &*self.slot_ptr(idx) };
-                // SAFETY: init_bitmap bit is set and exclusive ownership is held in Drop.
-                unsafe {
-                    (*slot.conn.get()).assume_init_drop();
-                }
-                ctrl.init_bitmap[w].fetch_and(!bit, Ordering::Release);
-            }
+pub(crate) struct EtpPageArena<C> {
+    lanes: Box<[LaneArena<C>]>,
+    pub(crate) prewarm_slots: usize,
+}
+
+impl<C> fmt::Debug for EtpPageArena<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EtpPageArena")
+            .field("lanes", &self.lanes.len())
+            .field("slots_per_core", &SLOTS_PER_CORE)
+            .field("prewarm_slots", &self.prewarm_slots)
+            .field("ready_total", &self.ready_count())
+            .finish()
+    }
+}
+
+impl<C> EtpPageArena<C> {
+    pub(crate) fn new(prewarm: usize) -> Self {
+        Self::with_lanes(prewarm, worker_lane_count())
+    }
+
+    pub(crate) fn with_lanes(prewarm: usize, lane_count: usize) -> Self {
+        velda_core::clock::init_clock();
+        let lane_count = lane_count.max(1);
+        let prewarm_slots = prewarm.min(SLOTS_PER_CORE);
+        let lanes: Vec<LaneArena<C>> = (0..lane_count).map(|_| LaneArena::new()).collect();
+        Self {
+            lanes: lanes.into_boxed_slice(),
+            prewarm_slots,
         }
+    }
+
+    #[inline(always)]
+    pub(crate) fn lane_count(&self) -> usize {
+        self.lanes.len()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn lane_wrapped(&self, lane: usize) -> (usize, &LaneArena<C>) {
+        let idx = lane % self.lanes.len();
+        // SAFETY: `self.lanes.len() >= 1`, so `idx < self.lanes.len()`.
+        (idx, unsafe { self.lanes.get_unchecked(idx) })
+    }
+
+    #[inline(always)]
+    pub(crate) fn lane(&self, lane: usize) -> &LaneArena<C> {
+        if lane < self.lanes.len() {
+            // SAFETY: Bounds checked above.
+            unsafe { self.lanes.get_unchecked(lane) }
+        } else {
+            self.lane_wrapped(lane).1
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn current_lane(&self) -> (u16, &LaneArena<C>) {
+        let lane = current_l3_lane();
+        if lane < self.lanes.len() {
+            // SAFETY: Bounds checked above.
+            (lane as u16, unsafe { self.lanes.get_unchecked(lane) })
+        } else {
+            let (idx, arena) = self.lane_wrapped(lane);
+            (idx as u16, arena)
+        }
+    }
+
+    #[inline]
+    pub(crate) fn ready_count(&self) -> usize {
+        self.lanes.iter().map(LaneArena::ready_count).sum()
+    }
+
+    #[inline]
+    pub(crate) fn prewarm_deficit_lane(&self, lane: usize) -> usize {
+        if self.prewarm_slots == 0 {
+            return 0;
+        }
+        self.prewarm_slots
+            .saturating_sub(self.lane(lane).active_count())
+    }
+
+    #[inline]
+    pub(crate) fn reclaim_lane(&self, lane: usize, idle_timeout_secs: u64) -> usize {
+        self.lane(lane).reclaim_idle_slots(idle_timeout_secs)
     }
 }
 
 pub(crate) struct ClaimedSlotGuard<'a, C> {
-    arena: &'a EtpPageArena<C>,
-    slot_idx: usize,
+    lane: &'a LaneArena<C>,
+    slot_idx: u8,
 }
 
 impl<C> ClaimedSlotGuard<'_, C> {
     #[inline]
-    pub(crate) fn commit_leased(self, conn: C) -> usize {
+    pub(crate) fn commit_leased(self, conn: C) -> u8 {
         let idx = self.slot_idx;
-        let arena = self.arena;
+        let lane = self.lane;
         std::mem::forget(self);
-        arena.write_leased_slot(idx, conn);
+        lane.write_leased_slot(idx, conn);
         idx
     }
 
     #[inline]
     pub(crate) fn commit_warm(self, conn: C) {
         let idx = self.slot_idx;
-        let arena = self.arena;
+        let lane = self.lane;
         std::mem::forget(self);
-        arena.finish_warm_slot(idx, conn);
+        lane.finish_warm_slot(idx, conn);
     }
 }
 
 impl<C> Drop for ClaimedSlotGuard<'_, C> {
     #[inline]
     fn drop(&mut self) {
-        self.arena.release_empty_slot(self.slot_idx);
+        self.lane.release_empty_slot(self.slot_idx);
     }
 }
 
@@ -595,17 +497,19 @@ macro_rules! define_arena_lease {
     ($lease:ident, $pool:ty, $conn:ty, $connect:ident, |$self_dbg:ident| $id_expr:expr) => {
         pub struct $lease {
             pub pool: std::sync::Arc<$pool>,
-            pub(crate) slot_idx: usize,
+            pub(crate) lane: u16,
+            pub(crate) slot_idx: u8,
             broken: bool,
         }
 
-        const _: () = assert!(std::mem::size_of::<$lease>() == 24);
+        const _: () = assert!(std::mem::size_of::<$lease>() == 16);
 
         impl std::fmt::Debug for $lease {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 let $self_dbg = self;
                 f.debug_struct(stringify!($lease))
                     .field("id", &$id_expr)
+                    .field("lane", &self.lane)
                     .field("slot_idx", &self.slot_idx)
                     .field("broken", &self.broken)
                     .finish()
@@ -617,24 +521,35 @@ macro_rules! define_arena_lease {
 
             #[inline(always)]
             fn deref(&self) -> &Self::Target {
-                // SAFETY: Live lease holds exclusive busy-bitmap ownership of initialized slot_idx.
-                unsafe { self.pool.arena.slot_ref(self.slot_idx) }
+                // SAFETY: Live lease holds exclusive busy-bitmap ownership of initialized slot_idx on lane.
+                unsafe {
+                    self.pool
+                        .arena
+                        .lane(self.lane as usize)
+                        .slot_ref(self.slot_idx)
+                }
             }
         }
 
         impl std::ops::DerefMut for $lease {
             #[inline(always)]
             fn deref_mut(&mut self) -> &mut Self::Target {
-                // SAFETY: Live &mut lease holds exclusive busy-bitmap ownership of initialized slot_idx.
-                unsafe { self.pool.arena.slot_mut(self.slot_idx) }
+                // SAFETY: Live &mut lease holds exclusive busy-bitmap ownership of initialized slot_idx on lane.
+                unsafe {
+                    self.pool
+                        .arena
+                        .lane(self.lane as usize)
+                        .slot_mut(self.slot_idx)
+                }
             }
         }
 
         impl $lease {
             #[inline]
-            pub(crate) fn new(pool: std::sync::Arc<$pool>, slot_idx: usize) -> Self {
+            pub(crate) fn new(pool: std::sync::Arc<$pool>, lane: u16, slot_idx: u8) -> Self {
                 Self {
                     pool,
+                    lane,
                     slot_idx,
                     broken: false,
                 }
@@ -643,7 +558,10 @@ macro_rules! define_arena_lease {
             pub async fn reconnect(&mut self) -> Result<(), crate::error::EtpError> {
                 self.broken = true;
                 let fresh = self.pool.$connect().await?;
-                self.pool.arena.replace_leased_slot(self.slot_idx, fresh);
+                self.pool
+                    .arena
+                    .lane(self.lane as usize)
+                    .replace_leased_slot(self.slot_idx, fresh);
                 self.broken = false;
                 Ok(())
             }
@@ -656,15 +574,13 @@ macro_rules! define_arena_lease {
 
         impl Drop for $lease {
             fn drop(&mut self) {
+                let lane = self.pool.arena.lane(self.lane as usize);
                 if !self.broken {
-                    self.pool.arena.release_healthy_slot(self.slot_idx);
+                    lane.release_healthy_slot(self.slot_idx);
                 } else {
-                    self.pool.arena.discard_broken_slot(self.slot_idx);
-                    if self.slot_idx < self.pool.arena.baseline_slots {
-                        self.pool.trigger_replenish();
-                    }
+                    lane.discard_broken_slot(self.slot_idx);
                 }
-                self.pool.semaphore.add_permits(1);
+                lane.semaphore.add_permits(1);
             }
         }
     };
@@ -677,58 +593,61 @@ mod tests {
     use super::*;
 
     #[test]
-    fn arena_layout_and_burst() {
-        let a1 = EtpPageArena::<u64>::new(2);
-        let a2 = EtpPageArena::<u64>::new(2);
-        let p1 = a1.region.as_ptr() as usize;
-        let p2 = a2.region.as_ptr() as usize;
+    fn arena_per_core_u64_layout() {
+        let arena = EtpPageArena::<u64>::with_lanes(2, 2);
+        assert_eq!(arena.lane_count(), 2);
+        let l0 = arena.lane(0);
+        let l1 = arena.lane(1);
+        let p0 = l0.region.as_ptr() as usize;
+        let p1 = l1.region.as_ptr() as usize;
+        assert_eq!(p0 % PAGE_SIZE, 0);
         assert_eq!(p1 % PAGE_SIZE, 0);
-        assert_eq!(p2 % PAGE_SIZE, 0);
-        assert!(p1 + a1.region.len_bytes() <= p2 || p2 + a2.region.len_bytes() <= p1);
-        assert!(a1.total_slots > a1.baseline_slots);
+        assert_eq!(l0.region.len_bytes(), PAGE_SIZE);
+        assert!(p0 + PAGE_SIZE <= p1 || p1 + PAGE_SIZE <= p0);
 
-        let g_drop = a1.claim_empty_slot(false).unwrap();
+        let g_drop = l0.claim_empty_slot().unwrap();
         drop(g_drop);
-        assert_eq!(a1.baseline_active_count(), 0);
+        assert_eq!(l0.active_count(), 0);
 
-        a1.claim_empty_slot(false).unwrap().commit_warm(10);
-        a1.claim_empty_slot(false).unwrap().commit_warm(20);
-        assert_eq!(a1.ready_count(), 2);
+        l0.claim_empty_slot().unwrap().commit_warm(10);
+        l0.claim_empty_slot().unwrap().commit_warm(20);
+        assert_eq!(l0.ready_count(), 2);
+        assert_eq!(l1.ready_count(), 0);
+        assert_eq!(arena.prewarm_deficit_lane(0), 0);
+        assert_eq!(arena.prewarm_deficit_lane(1), 2);
 
-        let ReadyAcquire::Hit(i0) = a1.try_acquire_ready_slot(60) else {
+        let ReadyAcquire::Hit(i0) = l0.try_acquire_ready_slot(60) else {
             panic!("expected slot 0");
         };
         assert_eq!(i0, 0);
         // SAFETY: slot 0 is exclusively acquired above.
-        let addr_first = unsafe { a1.slot_ref(i0) as *const u64 as usize };
-        a1.release_healthy_slot(i0);
+        let addr_first = unsafe { l0.slot_ref(i0) as *const u64 as usize };
+        l0.release_healthy_slot(i0);
 
-        let ReadyAcquire::Hit(i0_again) = a1.try_acquire_ready_slot(60) else {
+        let ReadyAcquire::Hit(i0_again) = l0.try_acquire_ready_slot(60) else {
             panic!("expected slot 0 reuse");
         };
         // SAFETY: slot 0 is exclusively acquired above.
         assert_eq!(
-            unsafe { a1.slot_ref(i0_again) as *const u64 as usize },
+            unsafe { l0.slot_ref(i0_again) as *const u64 as usize },
             addr_first
         );
+        l0.release_healthy_slot(i0_again);
+        assert_eq!(l0.ready_count(), 2);
 
-        let ReadyAcquire::Hit(i1) = a1.try_acquire_ready_slot(60) else {
-            panic!("expected slot 1");
-        };
-        let burst = a1.claim_empty_slot(true).unwrap().commit_leased(99);
-        assert!(burst >= a1.baseline_slots);
-        a1.release_healthy_slot(burst);
-        let w = (burst >> 6) & 1;
-        assert_eq!(
-            a1.control().init_bitmap[w].load(Ordering::Acquire) & (1u64 << (burst & 63)),
-            0
-        );
-        a1.release_healthy_slot(i0_again);
-        a1.release_healthy_slot(i1);
-        assert_eq!(a1.ready_count(), 2);
-
-        let max_arena = EtpPageArena::<u64>::new(MAX_BASELINE_SLOTS);
-        assert_eq!(max_arena.baseline_slots, MAX_BASELINE_SLOTS);
-        assert!(max_arena.total_slots > max_arena.baseline_slots);
+        let mut claimed = Vec::new();
+        for _ in 0..SLOTS_PER_CORE {
+            if let ReadyAcquire::Hit(idx) = l1.try_acquire_ready_slot(60) {
+                claimed.push(idx);
+            } else {
+                let g = l1.claim_empty_slot().expect("slot within 64");
+                claimed.push(g.commit_leased(42));
+            }
+        }
+        assert!(l1.claim_empty_slot().is_none());
+        for idx in claimed {
+            l1.release_healthy_slot(idx);
+        }
+        assert_eq!(l1.ready_count(), SLOTS_PER_CORE);
     }
 }

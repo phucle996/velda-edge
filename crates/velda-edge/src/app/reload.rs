@@ -2,10 +2,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use velda_ingress::IngressHandle;
-use velda_sync::ipc::SyncNotification;
+use velda_sync::post_sync::ipc::SyncNotification;
 
 use crate::app::config::{
-    load_etps, load_listeners, load_plugins, load_routes, load_tls, load_upstreams,
+    load_containers, load_etps, load_listeners, load_plugins, load_routes, load_tls, load_upstreams,
 };
 use crate::app::profile::RuntimeProfile;
 use crate::error::EdgeError;
@@ -31,7 +31,7 @@ pub(crate) fn notify_reload(revision: u64) {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct ReloadOutcome {
     pub revision: u64,
     pub changed_domains: Vec<String>,
@@ -45,6 +45,7 @@ pub fn load_initial_runtime(
     let has_lkg = runtime_dir.join("listeners.bin").exists()
         || runtime_dir.join("routes.bin").exists()
         || runtime_dir.join("upstreams.bin").exists()
+        || runtime_dir.join("containers.bin").exists()
         || runtime_dir.join("plugins.bin").exists()
         || runtime_dir.join("tls.bin").exists()
         || runtime_dir.join("etp.bin").exists();
@@ -52,7 +53,7 @@ pub fn load_initial_runtime(
     if !has_lkg {
         tracing::info!(
             path = %runtime_dir.display(),
-            "Runtime directory does not exist yet; initializing with empty state"
+            "No compiled LKG artifacts found yet; initializing with empty state"
         );
         return Ok(Runtime::empty());
     }
@@ -60,12 +61,13 @@ pub fn load_initial_runtime(
     let listeners = load_listeners(runtime_dir)?;
     let routes = load_routes(runtime_dir)?;
     let upstreams = load_upstreams(runtime_dir)?;
+    let containers = load_containers(runtime_dir)?;
 
-    velda_sync::post_sync::validate_streaming_policy(&listeners, &routes, &upstreams).map_err(
-        |e| EdgeError::InvalidConfig {
+    velda_sync::sync::validate_streaming_policy(&listeners, &routes, &upstreams).map_err(|e| {
+        EdgeError::InvalidConfig {
             detail: e.to_string(),
-        },
-    )?;
+        }
+    })?;
 
     let tls = load_tls(runtime_dir)?;
     let tls_server = compile_tls_server(&tls, &profile.to_tls_server_params())?;
@@ -78,7 +80,9 @@ pub fn load_initial_runtime(
     if let Some(tls) = tls_server.as_ref() {
         for listener in &listeners {
             if listener.transport.protocol.eq_ignore_ascii_case("udp") {
-                if listener.application.protocol.eq_ignore_ascii_case("http3") {
+                if listener.application.protocol.eq_ignore_ascii_case("http3")
+                    || listener.application.protocol.eq_ignore_ascii_case("http")
+                {
                     let _ = crate::pipeline::http3::init_h3_engine(&listener.id, tls);
                 } else if listener.application.protocol.eq_ignore_ascii_case("grpc") {
                     let _ = crate::pipeline::grpc::udp::init_grpc_udp_engine(&listener.id, tls);
@@ -103,11 +107,21 @@ pub fn load_initial_runtime(
             }
         })?,
     );
+    let artifacts_dir = runtime_dir
+        .parent()
+        .map(|p| p.join("artifacts"))
+        .unwrap_or_else(velda_plugin::custom::artifacts_dir);
+    let containers_table = Arc::new(crate::runtime::build_container_table(
+        &containers,
+        &artifacts_dir,
+        &etp_table,
+    )?);
 
     let runtime_config = RuntimeConfig {
         listeners,
         routes,
         upstreams,
+        containers,
         plugins: load_plugins(runtime_dir)?,
         tls,
         etps,
@@ -131,8 +145,11 @@ pub fn load_initial_runtime(
         &etp_table,
     )?);
 
-    let route_to_upstream =
-        crate::runtime::build_runtime_luts(&runtime_config.routes, &runtime_config.upstreams);
+    let route_to_upstream = crate::runtime::build_runtime_luts(
+        &runtime_config.routes,
+        &runtime_config.upstreams,
+        &runtime_config.containers,
+    );
 
     Ok(Runtime {
         revision: 1,
@@ -140,6 +157,7 @@ pub fn load_initial_runtime(
         router,
         pipelines,
         upstreams: upstreams_table,
+        containers: containers_table,
         route_to_upstream,
         plugins,
         tls_server,
@@ -175,6 +193,7 @@ pub async fn apply_reload(
         listeners_changed,
         routes_changed,
         upstreams_changed,
+        containers_changed,
         plugins_changed,
         etps_changed,
         profile,
@@ -185,6 +204,7 @@ pub async fn apply_reload(
         let mut listeners_changed = false;
         let mut routes_changed = false;
         let mut upstreams_changed = false;
+        let mut containers_changed = false;
         let mut plugins_changed = false;
         let mut etps_changed = false;
 
@@ -204,6 +224,10 @@ pub async fn apply_reload(
                 "upstreams" => {
                     config.upstreams = load_upstreams(&rdir_stage1)?;
                     upstreams_changed = true;
+                }
+                "containers" => {
+                    config.containers = load_containers(&rdir_stage1)?;
+                    containers_changed = true;
                 }
                 "plugins" => {
                     config.plugins = load_plugins(&rdir_stage1)?;
@@ -225,7 +249,7 @@ pub async fn apply_reload(
         }
 
         if routes_changed || upstreams_changed || listeners_changed {
-            velda_sync::post_sync::validate_streaming_policy(
+            velda_sync::sync::validate_streaming_policy(
                 &config.listeners,
                 &config.routes,
                 &config.upstreams,
@@ -275,6 +299,7 @@ pub async fn apply_reload(
             listeners_changed,
             routes_changed,
             upstreams_changed,
+            containers_changed,
             plugins_changed,
             etps_changed,
             profile,
@@ -293,20 +318,36 @@ pub async fn apply_reload(
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let reconciled = velda_etp::registry::reconcile(&current.etp_table, &etp_entries, true)
-            .await
-            .map_err(|err| EdgeError::InvalidConfig {
-                detail: err.to_string(),
-            })?;
-        Arc::new(reconciled)
+        Arc::new(
+            velda_etp::registry::reconcile(&current.etp_table, &etp_entries).map_err(|err| {
+                EdgeError::InvalidConfig {
+                    detail: err.to_string(),
+                }
+            })?,
+        )
     } else {
         current.etp_table.clone()
     };
 
     let cur_stage3 = shared_runtime.load();
+    let rdir_stage3 = runtime_dir.to_path_buf();
     let rebuild_plugins =
         plugins_changed || routes_changed || upstreams_changed || listeners_changed || etps_changed;
+    let rebuild_containers = containers_changed || etps_changed;
     let (candidate, bindings) = tokio::task::spawn_blocking(move || {
+        let containers = if rebuild_containers {
+            let artifacts_dir = rdir_stage3
+                .parent()
+                .map(|p| p.join("artifacts"))
+                .unwrap_or_else(velda_plugin::custom::artifacts_dir);
+            Arc::new(crate::runtime::build_container_table(
+                &config.containers,
+                &artifacts_dir,
+                &etp_table,
+            )?)
+        } else {
+            cur_stage3.containers.clone()
+        };
         let plugins = if rebuild_plugins {
             Arc::new(crate::runtime::build_plugin_table(
                 &config.plugins,
@@ -322,7 +363,9 @@ pub async fn apply_reload(
         if let Some(tls) = tls_server.as_ref() {
             for listener in &config.listeners {
                 if listener.transport.protocol.eq_ignore_ascii_case("udp") {
-                    if listener.application.protocol.eq_ignore_ascii_case("http3") {
+                    if listener.application.protocol.eq_ignore_ascii_case("http3")
+                        || listener.application.protocol.eq_ignore_ascii_case("http")
+                    {
                         let _ = crate::pipeline::http3::init_h3_engine(&listener.id, tls);
                     } else if listener.application.protocol.eq_ignore_ascii_case("grpc") {
                         let _ = crate::pipeline::grpc::udp::init_grpc_udp_engine(&listener.id, tls);
@@ -334,14 +377,18 @@ pub async fn apply_reload(
         let overload = cur_stage3.overload.clone();
         let memory_arena = cur_stage3.memory_arena.clone();
         let io_owner = cur_stage3.io_owner;
-        let route_to_upstream =
-            crate::runtime::build_runtime_luts(&config.routes, &config.upstreams);
+        let route_to_upstream = crate::runtime::build_runtime_luts(
+            &config.routes,
+            &config.upstreams,
+            &config.containers,
+        );
         let candidate = Runtime {
             revision: new_revision,
             config,
             router,
             pipelines,
             upstreams,
+            containers,
             route_to_upstream,
             tls_server,
             tls_client,
@@ -393,7 +440,7 @@ mod tests {
     use crate::runtime::new_shared_runtime;
     use std::collections::HashMap;
     use tempfile::tempdir;
-    use velda_sync::post_sync::listener::{
+    use velda_sync::domain::listener::{
         ListenerApplicationConfig, ListenerConfig, ListenerTransportConfig,
         compile_listeners_to_binary,
     };
@@ -401,7 +448,7 @@ mod tests {
     #[tokio::test]
     async fn reload_atomic_swap() {
         use rcgen::generate_simple_self_signed;
-        use velda_sync::post_sync::tls::{TlsConfig, compile_tls_to_binary};
+        use velda_sync::domain::tls::{TlsConfig, compile_tls_to_binary};
 
         let tmp = tempdir().unwrap();
         let runtime_dir = tmp.path();
@@ -424,7 +471,7 @@ mod tests {
             http3: None,
             raw: None,
             telemetry_sampling: Some(
-                velda_sync::post_sync::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
+                velda_sync::domain::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
             ),
         }];
         let l_bin = compile_listeners_to_binary(&listeners, 10, [0u8; 32]).unwrap();
@@ -469,7 +516,7 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
         use velda_etp::EtpPoolSettings;
-        use velda_sync::post_sync::etp::{EtpFile, EtpSyncConfig, compile_etps};
+        use velda_sync::domain::etp::{EtpFile, EtpSyncConfig, compile_etps};
 
         async fn spawn_echo() -> (u16, tokio::task::JoinHandle<()>) {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -510,7 +557,7 @@ mod tests {
                     kind: "redis".into(),
                     security: velda_etp::EtpTransportSecurity::Plain,
                     pool: EtpPoolSettings {
-                        pool_size: 2,
+                        prewarm: 0,
                         connect_timeout_ms: 2000,
                         idle_timeout_ms: 60_000,
                     },
@@ -522,7 +569,7 @@ mod tests {
                     kind: "loki".into(),
                     security: velda_etp::EtpTransportSecurity::Plain,
                     pool: EtpPoolSettings {
-                        pool_size: 2,
+                        prewarm: 0,
                         connect_timeout_ms: 2000,
                         idle_timeout_ms: 60_000,
                     },
@@ -566,7 +613,7 @@ mod tests {
                     kind: "loki".into(),
                     security: velda_etp::EtpTransportSecurity::Plain,
                     pool: EtpPoolSettings {
-                        pool_size: 2,
+                        prewarm: 0,
                         connect_timeout_ms: 2000,
                         idle_timeout_ms: 60_000,
                     },

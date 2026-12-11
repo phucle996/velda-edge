@@ -24,7 +24,8 @@ const JSON_METHOD: &[u8] = b"\",\"method\":\"";
 const JSON_URL: &[u8] = b"\",\"url\":\"";
 const JSON_BYTES_RX: &[u8] = b"\",\"bytes_rx\":";
 const JSON_BYTES_TX: &[u8] = b",\"bytes_tx\":";
-const JSON_INTERNAL_STATUS: &[u8] = b",\"internal_status\":\"";
+const JSON_STATUS_CODE: &[u8] = b",\"status_code\":";
+const JSON_REASON: &[u8] = b",\"reason\":\"";
 const JSON_UA_FAMILY: &[u8] = b"\",\"user_agent_family\":\"";
 const JSON_UA_OS: &[u8] = b"\",\"user_agent_os\":\"";
 const JSON_SUFFIX: &[u8] = b"\"}\n";
@@ -67,6 +68,9 @@ pub(super) fn format_ndjson(batches: &[TelemetryBatch], out: &mut Vec<u8>) -> us
     for batch in batches {
         let recs = batch.as_ref();
         for (idx, rec) in recs.iter().enumerate() {
+            if rec.is_container_span() {
+                continue;
+            }
             #[cfg(target_arch = "x86_64")]
             if idx + 4 < recs.len() {
                 // SAFETY: idx + 4 < recs.len() guarantees the element exists; _mm_prefetch is hint-only.
@@ -153,12 +157,16 @@ pub(super) fn format_ndjson(batches: &[TelemetryBatch], out: &mut Vec<u8>) -> us
                 ptr = ptr.add(fast_write_u64_ptr(ptr, rec.bytes_tx as u64));
 
                 core::ptr::copy_nonoverlapping(
-                    JSON_INTERNAL_STATUS.as_ptr(),
+                    JSON_STATUS_CODE.as_ptr(),
                     ptr,
-                    JSON_INTERNAL_STATUS.len(),
+                    JSON_STATUS_CODE.len(),
                 );
-                ptr = ptr.add(JSON_INTERNAL_STATUS.len());
-                let comp = rec.internal_status.as_bytes();
+                ptr = ptr.add(JSON_STATUS_CODE.len());
+                ptr = ptr.add(fast_write_u16_ptr(ptr, rec.status_code));
+
+                core::ptr::copy_nonoverlapping(JSON_REASON.as_ptr(), ptr, JSON_REASON.len());
+                ptr = ptr.add(JSON_REASON.len());
+                let comp = rec.reason.as_bytes();
                 core::ptr::copy_nonoverlapping(comp.as_ptr(), ptr, comp.len());
                 ptr = ptr.add(comp.len());
 

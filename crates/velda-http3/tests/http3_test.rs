@@ -193,7 +193,7 @@ async fn roundtrip_requests() {
         velda_core::HeaderWorkspace::default(),
         Body::Empty,
     );
-    let get_resp = client.send_request(get_req).await.unwrap();
+    let get_resp = client.send_request(&get_req).await.unwrap();
     assert_eq!(get_resp.status, StatusCode::OK);
     assert_eq!(get_resp.body, Body::Bytes(Bytes::from_static(b"ok")));
 
@@ -212,7 +212,7 @@ async fn roundtrip_requests() {
         },
         Body::Bytes(Bytes::from(payload.clone())),
     );
-    let post_resp = client.send_request(post_req).await.unwrap();
+    let post_resp = client.send_request(&post_req).await.unwrap();
     assert_eq!(post_resp.status, StatusCode::OK);
     if let Body::Bytes(b) = post_resp.body {
         assert_eq!(&b[..], &payload[..]);
@@ -227,7 +227,7 @@ async fn roundtrip_requests() {
         velda_core::HeaderWorkspace::default(),
         Body::Empty,
     );
-    let head_resp = client.send_request(head_req).await.unwrap();
+    let head_resp = client.send_request(&head_req).await.unwrap();
     assert_eq!(head_resp.status, StatusCode::OK);
     assert_eq!(head_resp.headers.get("content-length").unwrap(), "1024");
     assert_eq!(head_resp.body, Body::Empty);
@@ -239,7 +239,7 @@ async fn roundtrip_requests() {
         velda_core::HeaderWorkspace::default(),
         Body::Empty,
     );
-    let no_content_resp = client.send_request(no_content_req).await.unwrap();
+    let no_content_resp = client.send_request(&no_content_req).await.unwrap();
     assert_eq!(no_content_resp.status, StatusCode::NO_CONTENT);
     assert_eq!(no_content_resp.body, Body::Empty);
 
@@ -254,7 +254,7 @@ async fn roundtrip_requests() {
                 velda_core::HeaderWorkspace::default(),
                 Body::Bytes(Bytes::from(format!("payload-{}", i))),
             );
-            let resp = client_clone.send_request(req).await.unwrap();
+            let resp = client_clone.send_request(&req).await.unwrap();
             assert_eq!(resp.status, StatusCode::OK);
             if let Body::Bytes(b) = resp.body {
                 assert_eq!(&b[..], format!("payload-{}", i).as_bytes());
@@ -307,7 +307,7 @@ async fn payload_limit() {
         velda_core::HeaderWorkspace::default(),
         Body::Bytes(Bytes::from(bomb_payload)),
     );
-    let bomb_res = client.send_request(bomb_req).await;
+    let bomb_res = client.send_request(&bomb_req).await;
     assert!(bomb_res.is_err(), "Oversized body must be rejected");
 
     let valid_req = velda_core::L7Request::new(
@@ -317,7 +317,7 @@ async fn payload_limit() {
         velda_core::HeaderWorkspace::default(),
         Body::Empty,
     );
-    let valid_resp = client.send_request(valid_req).await.unwrap();
+    let valid_resp = client.send_request(&valid_req).await.unwrap();
     assert_eq!(valid_resp.status, StatusCode::OK);
 
     client.close().await;

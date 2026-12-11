@@ -11,7 +11,10 @@ use super::driver::{ClientCommand, run_client_driver};
 use super::response::Http3StreamResponse;
 use crate::config::Http3Config;
 use crate::outcome::Http3Outcome;
-use crate::proto::frame::{Http3Frame, encode_frame, encode_varint, settings_id, stream_type};
+use crate::proto::frame::{
+    Http3Frame, encode_frame, encode_varint, frame_id, settings_id, stream_type,
+};
+use crate::proto::qpack::encode_qpack_request;
 
 #[derive(Clone)]
 pub struct Http3StreamSender {
@@ -60,12 +63,33 @@ pub struct Http3Client {
     target_port_be: u16,
 }
 
+#[inline]
+fn encode_h3_request_wire(req: &L7Request) -> BytesMut {
+    let mut header_buf = BytesMut::new();
+    encode_qpack_request(&req.method, &req.uri, &req.headers, &mut header_buf);
+    let header_len = header_buf.len();
+    let header_frame = Http3Frame::Headers(header_buf.freeze());
+
+    let b = req.body.as_slice();
+    let mut wire_buf =
+        BytesMut::with_capacity(header_len.saturating_add(b.len()).saturating_add(24));
+    encode_frame(&header_frame, &mut wire_buf);
+    if !b.is_empty() {
+        encode_varint(frame_id::DATA, &mut wire_buf);
+        encode_varint(b.len() as u64, &mut wire_buf);
+        wire_buf.extend_from_slice(b);
+    }
+    wire_buf
+}
+
 impl Http3Client {
-    pub async fn send_request(&self, req: L7Request) -> Result<L7Response, Http3Outcome> {
+    pub async fn send_request(&self, req: &L7Request) -> Result<L7Response, Http3Outcome> {
+        let wire_buf = encode_h3_request_wire(req);
         let (reply_tx, reply_rx) = oneshot::channel();
         self.command_tx
             .send(ClientCommand::SendRequest {
-                request: req,
+                method: req.method,
+                wire_buf,
                 reply_tx,
             })
             .await
@@ -76,12 +100,14 @@ impl Http3Client {
 
     pub async fn send_stream_request(
         &self,
-        req: L7Request,
+        req: &L7Request,
     ) -> Result<Http3StreamResponse, Http3Outcome> {
+        let wire_buf = encode_h3_request_wire(req);
         let (reply_tx, reply_rx) = oneshot::channel();
         self.command_tx
             .send(ClientCommand::SendStreamRequest {
-                request: req,
+                method: req.method,
+                wire_buf,
                 reply_tx,
             })
             .await
@@ -92,10 +118,10 @@ impl Http3Client {
 
     pub async fn open_stream(
         &self,
-        method: http::Method,
-        uri: http::Uri,
-        headers: velda_core::HeaderWorkspace,
-        initial_chunk: Option<bytes::Bytes>,
+        method: impl Into<velda_core::HttpMethod>,
+        uri: &http::Uri,
+        headers: &velda_core::HeaderWorkspace,
+        initial_chunk: Option<&[u8]>,
         is_fin: bool,
     ) -> Result<
         (
@@ -104,13 +130,29 @@ impl Http3Client {
         ),
         Http3Outcome,
     > {
+        let method = method.into();
+        let mut header_buf = BytesMut::new();
+        encode_qpack_request(&method, uri, headers, &mut header_buf);
+        let header_len = header_buf.len();
+        let header_frame = Http3Frame::Headers(header_buf.freeze());
+
+        let chunk_len = initial_chunk.map_or(0, <[u8]>::len);
+        let mut wire_buf =
+            BytesMut::with_capacity(header_len.saturating_add(chunk_len).saturating_add(24));
+        encode_frame(&header_frame, &mut wire_buf);
+        if let Some(chunk) = initial_chunk
+            && !chunk.is_empty()
+        {
+            encode_varint(frame_id::DATA, &mut wire_buf);
+            encode_varint(chunk.len() as u64, &mut wire_buf);
+            wire_buf.extend_from_slice(chunk);
+        }
+
         let (reply_tx, reply_rx) = oneshot::channel();
         self.command_tx
             .send(ClientCommand::OpenStream {
                 method,
-                uri,
-                headers,
-                initial_chunk,
+                wire_buf,
                 is_fin,
                 reply_tx,
             })

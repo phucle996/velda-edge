@@ -92,18 +92,17 @@ impl Http3Responder {
     pub(super) async fn send_stream_response(
         self,
         status: http::StatusCode,
-        headers: &velda_core::HeaderWorkspace,
+        mut headers: velda_core::HeaderWorkspace,
     ) -> Result<Http3StreamSender, EdgeError> {
-        let mut final_headers = headers.clone();
-        if let Some(ref req_id) = self.request_id {
-            final_headers.insert(crate::pipeline::X_REQUEST_ID, req_id.clone());
+        if let Some(req_id) = self.request_id {
+            headers.insert(crate::pipeline::X_REQUEST_ID, req_id);
         }
         self.response_tx
             .send(Http3ResponseMsg::Head {
                 handle: self.handle,
                 stream_id: self.stream_id,
                 status,
-                headers: final_headers,
+                headers,
             })
             .await
             .map_err(|_| EdgeError::Internal("HTTP/3 worker response channel closed".into()))?;

@@ -161,7 +161,7 @@ async fn run_trace_loop(
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<(), PluginError> {
     let target_name = provider.name();
-    let subscriber = telemetry_store.subscribe(256);
+    let subscriber = telemetry_store.subscribe_traces(256);
     let mut interval = tokio::time::interval(Duration::from_millis(provider.flush_interval_ms()));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 

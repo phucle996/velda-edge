@@ -1,6 +1,6 @@
 use std::fmt;
 
-use velda_core::InternalStatus;
+use velda_core::Reason;
 
 #[derive(Debug)]
 pub enum Http1Outcome {
@@ -37,25 +37,21 @@ impl Http1Outcome {
     }
 
     #[inline]
-    pub fn internal_status(&self) -> InternalStatus {
+    pub fn reason(&self) -> Reason {
         match self {
-            Self::PayloadTooLarge(_) => InternalStatus::PayloadTooLarge,
-            Self::HeaderTooLarge(_) | Self::TooManyHeaders(_) => {
-                InternalStatus::HeaderFieldsTooLarge
-            }
-            Self::Timeout => InternalStatus::UpstreamTimeout,
-            Self::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => {
-                InternalStatus::UpstreamTimeout
-            }
+            Self::PayloadTooLarge(_) => Reason::PayloadTooLarge,
+            Self::HeaderTooLarge(_) | Self::TooManyHeaders(_) => Reason::HeaderFieldsTooLarge,
+            Self::Timeout => Reason::UpstreamTimeout,
+            Self::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => Reason::UpstreamTimeout,
             Self::Parse(_)
             | Self::InvalidHeader(_)
             | Self::InvalidMethod(_)
             | Self::InvalidUri(_)
             | Self::SmugglingDetected(_)
             | Self::InvalidChunkedEncoding(_)
-            | Self::StreamingViolation(_) => InternalStatus::BadRequest,
-            Self::InvalidConfig(_) => InternalStatus::InternalError,
-            Self::Io(_) | Self::ConnectionClosed => InternalStatus::UpstreamError,
+            | Self::StreamingViolation(_) => Reason::BadRequest,
+            Self::InvalidConfig(_) => Reason::InternalError,
+            Self::Io(_) | Self::ConnectionClosed => Reason::UpstreamError,
         }
     }
 }

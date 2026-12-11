@@ -111,10 +111,10 @@ impl GrpcWire {
     #[cold]
     pub fn prepare_status_headers(
         headers: &mut velda_core::HeaderWorkspace,
-        internal: velda_core::InternalStatus,
+        internal: velda_core::Reason,
     ) -> crate::GrpcStatus {
-        let grpc_status = crate::GrpcStatus::from_internal_status(internal);
-        let msg = crate::GrpcStatus::internal_status_message(internal);
+        let grpc_status = crate::GrpcStatus::from_reason(internal);
+        let msg = crate::GrpcStatus::reason_message(internal);
         Self::prepare_rejection_headers(headers, grpc_status, Some(msg));
         grpc_status
     }

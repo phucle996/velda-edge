@@ -97,6 +97,7 @@ pub fn resolve_runtime_profile(runtime_dir: &Path, hardware: &HardwareTopology) 
     let Ok(json_str) = serde_json::to_string_pretty(&profile) else {
         return profile;
     };
+    let dir_existed = runtime_dir.exists();
     if let Err(e) = fs::create_dir_all(runtime_dir) {
         tracing::warn!(
             path = %runtime_dir.display(),
@@ -104,6 +105,16 @@ pub fn resolve_runtime_profile(runtime_dir: &Path, hardware: &HardwareTopology) 
             "Failed to create runtime dir to persist runtime.json (read-only filesystem?)"
         );
         return profile;
+    }
+    #[cfg(unix)]
+    if !dir_existed {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
+        if let Some(parent) = runtime_dir.parent()
+            && let Ok(meta) = fs::metadata(parent)
+        {
+            let _ = chown(runtime_dir, Some(meta.uid()), Some(meta.gid()));
+        }
+        let _ = fs::set_permissions(runtime_dir, fs::Permissions::from_mode(0o775));
     }
 
     let tmp_path = runtime_dir.join(format!("runtime.json.tmp.{}", std::process::id()));
@@ -124,6 +135,13 @@ pub fn resolve_runtime_profile(runtime_dir: &Path, hardware: &HardwareTopology) 
         );
         let _ = fs::remove_file(&tmp_path);
         return profile;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, chown};
+        if let Ok(meta) = fs::metadata(runtime_dir) {
+            let _ = chown(&profile_path, Some(meta.uid()), Some(meta.gid()));
+        }
     }
     if !loaded_from_file {
         tracing::info!(

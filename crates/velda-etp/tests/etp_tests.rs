@@ -13,7 +13,7 @@ use velda_etp::nats::NatsEtp;
 use velda_etp::otlp::{OtlpConn, OtlpEtp};
 use velda_etp::postgres::PostgresEtp;
 use velda_etp::redis::{RedisEtp, RedisMode};
-use velda_etp::registry::{build_instance, build_registry, reconcile, warm_all, warm_instance};
+use velda_etp::registry::{build_instance, build_registry, reconcile, warm_instance_lane};
 use velda_etp::{
     EtpBackend, EtpEntryConfig, EtpError, EtpKind, EtpPoolSettings, EtpRegistry, EtpTlsConfig,
     EtpTlsVersion, EtpTransportSecurity,
@@ -23,7 +23,7 @@ fn make_entry(
     id: &str,
     kind: EtpKind,
     port: u16,
-    pool_size: usize,
+    prewarm: usize,
     extra: serde_json::Value,
 ) -> EtpEntryConfig {
     let mut settings = serde_json::json!({ "host": "127.0.0.1", "port": port });
@@ -37,7 +37,7 @@ fn make_entry(
         kind,
         security: EtpTransportSecurity::Plain,
         pool: EtpPoolSettings {
-            pool_size,
+            prewarm,
             connect_timeout_ms: 2000,
             idle_timeout_ms: 60_000,
         },
@@ -121,16 +121,21 @@ fn config_validation_and_fingerprint() {
     assert_eq!(a.fingerprint(), b.fingerprint());
 
     let mut diff_pool = a.clone();
-    diff_pool.pool.pool_size = 8;
+    diff_pool.pool.prewarm = 8;
     assert_ne!(a.fingerprint(), diff_pool.fingerprint());
 
     assert!(
-        make_entry("ok-127", EtpKind::Otlp, 4317, 127, serde_json::json!({}))
+        make_entry("ok-0", EtpKind::Otlp, 4317, 0, serde_json::json!({}))
             .validate()
             .is_ok()
     );
     assert!(
-        make_entry("bad-128", EtpKind::Otlp, 4317, 128, serde_json::json!({}))
+        make_entry("ok-64", EtpKind::Otlp, 4317, 64, serde_json::json!({}))
+            .validate()
+            .is_ok()
+    );
+    assert!(
+        make_entry("bad-65", EtpKind::Otlp, 4317, 65, serde_json::json!({}))
             .validate()
             .is_err()
     );
@@ -262,7 +267,7 @@ async fn redis_pool_lifecycle() {
     );
     let reg = build_registry(&[entry]).unwrap();
     let inst = &reg.entries["redis-auth"];
-    warm_instance(inst).await.unwrap();
+    warm_instance_lane(inst, 0).await.unwrap();
     assert_eq!(accepted.load(Ordering::SeqCst), 2);
 
     let EtpBackend::Redis(redis) = &inst.backend else {
@@ -284,10 +289,8 @@ async fn redis_pool_lifecycle() {
         let mut lease = redis.try_acquire().expect("warm slot");
         lease.recreate_in_background();
     }
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    while accepted.load(Ordering::SeqCst) < 4 && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    assert_eq!(accepted.load(Ordering::SeqCst), 3);
+    reg.prewarm_lane(0).await;
     assert_eq!(accepted.load(Ordering::SeqCst), 4);
     srv.abort();
 }
@@ -348,7 +351,7 @@ async fn redis_cluster_routing() {
     );
     let redis = Arc::new(RedisEtp::from_entry(&entry).unwrap());
     assert_eq!(redis.config.mode, RedisMode::Cluster);
-    redis.warm().await.unwrap();
+    redis.warm_lane(0).await.unwrap();
 
     for (slot, expected) in [(100u16, b"$5\r\nnode0\r\n"), (12000u16, b"$5\r\nnode1\r\n")] {
         let mut lease = redis.acquire_for_slot(slot).await.unwrap();
@@ -462,7 +465,7 @@ async fn kv_iam_auth_flows() {
     let _a = aws.acquire().await.unwrap();
     let g = gcp.acquire().await.unwrap();
     drop(g);
-    gcp.warm().await.unwrap();
+    gcp.warm_lane(0).await.unwrap();
     assert_eq!(meta_calls.load(Ordering::SeqCst), 1);
 
     let logs = auth_log.lock().await;
@@ -491,7 +494,7 @@ async fn statsd_udp_pool() {
         serde_json::json!({ "flavor": "dogstatsd" }),
     );
     let reg = build_registry(&[entry]).unwrap();
-    warm_all(&reg).await.unwrap();
+    reg.prewarm_lane(0).await;
 
     let EtpBackend::Statsd(statsd) = &reg.entries["sd"].backend else {
         panic!()
@@ -539,10 +542,9 @@ async fn reconcile_pools() {
             make_entry("s3", EtpKind::S3, pa, 1, serde_json::json!({})),
             make_entry("loki", EtpKind::Loki, pb1, 1, serde_json::json!({})),
         ],
-        true,
     )
-    .await
     .unwrap();
+    reg1.prewarm_lane(0).await;
     let s3_ptr = Arc::as_ptr(&reg1.entries["s3"]);
     let loki_ptr = Arc::as_ptr(&reg1.entries["loki"]);
 
@@ -557,10 +559,9 @@ async fn reconcile_pools() {
             make_entry("s3", EtpKind::S3, pa, 1, serde_json::json!({})),
             make_entry("loki", EtpKind::Loki, pb2, 1, serde_json::json!({})),
         ],
-        true,
     )
-    .await
     .unwrap();
+    reg2.prewarm_lane(0).await;
 
     assert_eq!(s3_ptr, Arc::as_ptr(&reg2.entries["s3"]));
     assert_ne!(loki_ptr, Arc::as_ptr(&reg2.entries["loki"]));
@@ -972,4 +973,70 @@ async fn db_starttls_and_auth() {
     pg_srv.abort();
     my_srv.abort();
     nats_srv.abort();
+}
+
+#[tokio::test]
+async fn prewarm_and_pool_reuse() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let accepts_srv = Arc::clone(&accepts);
+    let srv = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            accepts_srv.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let _hold = stream;
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            });
+        }
+    });
+
+    let zero_prewarm = EtpPoolSettings {
+        prewarm: 0,
+        connect_timeout_ms: 2000,
+        idle_timeout_ms: 60_000,
+    };
+    let pool0 = Arc::new(
+        velda_etp::StreamPool::new("faas-zero", "127.0.0.1", port, None, &zero_prewarm).unwrap(),
+    );
+    pool0.warm_lane(0).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(accepts.load(Ordering::SeqCst), 0);
+
+    let l1 = pool0.acquire().await.unwrap();
+    drop(l1);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(accepts.load(Ordering::SeqCst), 1);
+
+    let l2 = pool0.acquire().await.unwrap();
+    drop(l2);
+    assert_eq!(accepts.load(Ordering::SeqCst), 1);
+
+    let partial_prewarm = EtpPoolSettings {
+        prewarm: 2,
+        connect_timeout_ms: 2000,
+        idle_timeout_ms: 60_000,
+    };
+    let pool2 = Arc::new(
+        velda_etp::StreamPool::new("faas-two", "127.0.0.1", port, None, &partial_prewarm).unwrap(),
+    );
+    pool2.warm_lane(0).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(accepts.load(Ordering::SeqCst), 3);
+
+    let bad_entry = EtpEntryConfig {
+        id: "bad-prewarm".into(),
+        kind: EtpKind::HttpFaas,
+        security: EtpTransportSecurity::Plain,
+        pool: EtpPoolSettings {
+            prewarm: 65,
+            connect_timeout_ms: 2000,
+            idle_timeout_ms: 60_000,
+        },
+        tls: None,
+        settings: serde_json::json!({ "host": "127.0.0.1", "port": port }),
+    };
+    assert!(bad_entry.validate().is_err());
+
+    srv.abort();
 }

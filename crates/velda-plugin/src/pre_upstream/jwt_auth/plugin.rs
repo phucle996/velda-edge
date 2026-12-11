@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use http::header::{HeaderName, HeaderValue};
 use tokio::sync::{Notify, watch};
-use velda_core::{Action, HeaderKey, InternalStatus, L7Request};
+use velda_core::{Action, HeaderKey, L7Request, Reason};
 use velda_etp::{EtpBackend, EtpInstance};
 
 use super::cache::{CacheHitKind, JwtCache, is_plausible_jwt_shape};
@@ -334,14 +334,14 @@ impl JwtAuthPlugin {
     fn reject_missing_token(req: &mut L7Request) -> Action {
         req.headers
             .insert_bypass(http::header::WWW_AUTHENTICATE, WWW_AUTH_MISSING);
-        Action::Status(InternalStatus::Unauthorized)
+        Action::Status(Reason::Unauthorized)
     }
 
     #[inline(always)]
     fn reject_invalid_token(req: &mut L7Request) -> Action {
         req.headers
             .insert_bypass(http::header::WWW_AUTHENTICATE, WWW_AUTH_INVALID);
-        Action::Status(InternalStatus::Unauthorized)
+        Action::Status(Reason::Unauthorized)
     }
 }
 
@@ -495,7 +495,7 @@ impl PreUpstreamPlugin for JwtAuthPlugin {
                 }) {
                 CacheHitKind::Positive => return Action::Continue,
                 CacheHitKind::Unauthorized => return Self::reject_invalid_token(req),
-                CacheHitKind::Forbidden => return Action::Status(InternalStatus::Forbidden),
+                CacheHitKind::Forbidden => return Action::Status(Reason::Forbidden),
                 CacheHitKind::Miss => {}
             }
             fp
@@ -551,7 +551,7 @@ impl PreUpstreamPlugin for JwtAuthPlugin {
                         &table_guard,
                     );
                 }
-                Action::Status(InternalStatus::Forbidden)
+                Action::Status(Reason::Forbidden)
             }
             Err(JwtVerifyError::NoActiveKeys) => {
                 tracing::debug!(plugin_id = %self.id, "JWT rejected: JwksStore empty");
@@ -679,7 +679,7 @@ mod tests {
         let mut missing = make_req(None, 1_700_000_000);
         assert!(matches!(
             plugin.on_upstream_request(&mut missing, &mut up),
-            Action::Status(InternalStatus::Unauthorized)
+            Action::Status(Reason::Unauthorized)
         ));
 
         let tok = create_hs_token(
@@ -744,7 +744,7 @@ mod tests {
             kind: EtpKind::Vault,
             security: EtpTransportSecurity::Plain,
             pool: EtpPoolSettings {
-                pool_size: 1,
+                prewarm: 0,
                 connect_timeout_ms: 2000,
                 idle_timeout_ms: 30_000,
             },
@@ -822,7 +822,7 @@ mod tests {
         let mut req_unk = make_req(Some(&tok_v2), 1_700_000_000);
         assert!(matches!(
             plugin.on_upstream_request(&mut req_unk, &mut up),
-            Action::Status(InternalStatus::Unauthorized)
+            Action::Status(Reason::Unauthorized)
         ));
 
         for _ in 0..40 {

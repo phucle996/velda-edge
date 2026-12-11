@@ -50,8 +50,6 @@ impl UpstashEtpConfig {
 
         let token = obj
             .get("token")
-            .or_else(|| obj.get("bearer_token"))
-            .or_else(|| obj.get("password"))
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -113,8 +111,13 @@ impl UpstashEtp {
     }
 
     #[inline]
-    pub async fn warm(&self) -> Result<(), EtpError> {
-        self.pool.warm().await
+    pub async fn warm_lane(&self, lane: usize) -> Result<(), EtpError> {
+        self.pool.warm_lane(lane).await
+    }
+
+    #[inline]
+    pub fn reclaim_lane(&self, lane: usize) -> usize {
+        self.pool.reclaim_lane(lane)
     }
 
     #[inline]

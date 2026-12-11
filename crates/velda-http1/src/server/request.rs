@@ -1,6 +1,6 @@
 use bytes::{Buf, BytesMut};
-use http::{Method, Uri, Version};
-use velda_core::{Body, HeaderWorkspace};
+use http::{Uri, Version};
+use velda_core::{Body, HeaderWorkspace, HttpMethod};
 
 use crate::config::Http1Config;
 use crate::outcome::Http1Outcome;
@@ -15,20 +15,27 @@ pub enum Http1BodyFraming {
 
 #[derive(Debug, Clone)]
 pub struct Http1ServerRequestHead {
-    pub method: Method,
     pub uri: Uri,
-    pub version: Version,
     pub headers: HeaderWorkspace,
+    pub method: HttpMethod,
+    pub version: Version,
 }
+
+const _: () = assert!(std::mem::size_of::<Http1ServerRequestHead>() == 144);
 
 impl Http1ServerRequestHead {
     #[inline]
-    pub fn new(method: Method, uri: Uri, version: Version, headers: HeaderWorkspace) -> Self {
+    pub fn new(
+        method: impl Into<HttpMethod>,
+        uri: Uri,
+        version: Version,
+        headers: HeaderWorkspace,
+    ) -> Self {
         Self {
-            method,
             uri,
-            version,
             headers,
+            method: method.into(),
+            version,
         }
     }
 
@@ -46,28 +53,28 @@ impl Http1ServerRequestHead {
 
 #[derive(Debug, Clone)]
 pub struct Http1ServerRequest {
-    pub method: Method,
     pub uri: Uri,
-    pub version: Version,
     pub headers: HeaderWorkspace,
     pub body: Body,
+    pub method: HttpMethod,
+    pub version: Version,
 }
 
 impl Http1ServerRequest {
     #[inline]
     pub fn new(
-        method: Method,
+        method: impl Into<HttpMethod>,
         uri: Uri,
         version: Version,
         headers: HeaderWorkspace,
         body: Body,
     ) -> Self {
         Self {
-            method,
             uri,
-            version,
             headers,
             body,
+            method: method.into(),
+            version,
         }
     }
 }
@@ -108,19 +115,9 @@ fn parse_request_head(
     let target_bytes = &rest[..sp2_rel];
     let version_bytes = &rest[sp2_rel + 1..];
 
-    let method = match method_bytes {
-        b"GET" => Method::GET,
-        b"POST" => Method::POST,
-        b"PUT" => Method::PUT,
-        b"DELETE" => Method::DELETE,
-        b"HEAD" => Method::HEAD,
-        b"OPTIONS" => Method::OPTIONS,
-        b"PATCH" => Method::PATCH,
-        b"CONNECT" => Method::CONNECT,
-        b"TRACE" => Method::TRACE,
-        _ => Method::from_bytes(method_bytes)
-            .map_err(|e| Http1Outcome::InvalidMethod(e.to_string()))?,
-    };
+    let method = HttpMethod::from_bytes_strict(method_bytes).ok_or_else(|| {
+        Http1Outcome::InvalidMethod(String::from_utf8_lossy(method_bytes).into_owned())
+    })?;
 
     let path_str = crate::simd::validate_request_target_bytes(target_bytes)?;
     let uri = match path_str {

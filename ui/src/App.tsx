@@ -1,75 +1,220 @@
-import React from 'react';
-import { Activity, Server, Shuffle, ShieldCheck } from 'lucide-react';
+import { Suspense, lazy } from 'react';
+import { BrowserRouter, Link, Navigate, Route, Routes } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
+import { ShieldOff, UserCog } from 'lucide-react';
+import { Toaster } from 'sonner';
+import { AuthProvider, useAuth } from './auth/AuthContext';
+import { SettingsProvider, useSettings } from './settings/SettingsContext';
+import { AppShell } from './components/AppShell';
+
+const LoginPage = lazy(() => import('./features/login/LoginPage').then((m) => ({ default: m.LoginPage })));
+const ForcePasswordChangePage = lazy(() =>
+  import('./features/login/ForcePasswordChangePage').then((m) => ({ default: m.ForcePasswordChangePage })),
+);
+const OverviewPage = lazy(() => import('./features/overview/OverviewPage').then((m) => ({ default: m.OverviewPage })));
+const ListenersPage = lazy(() =>
+  import('./features/listeners/ListenersPage').then((m) => ({ default: m.ListenersPage })),
+);
+const ListenerSetupPage = lazy(() =>
+  import('./features/listeners/ListenerSetupPage').then((m) => ({ default: m.ListenerSetupPage })),
+);
+const UpstreamsPage = lazy(() =>
+  import('./features/upstreams/UpstreamsPage').then((m) => ({ default: m.UpstreamsPage })),
+);
+const UpstreamSetupPage = lazy(() =>
+  import('./features/upstreams/UpstreamSetupPage').then((m) => ({ default: m.UpstreamSetupPage })),
+);
+const RoutesPage = lazy(() => import('./features/routes/RoutesPage').then((m) => ({ default: m.RoutesPage })));
+const RouteSetupPage = lazy(() =>
+  import('./features/routes/RouteSetupPage').then((m) => ({ default: m.RouteSetupPage })),
+);
+const PluginsPage = lazy(() => import('./features/plugins/PluginsPage').then((m) => ({ default: m.PluginsPage })));
+const PluginSetupPage = lazy(() =>
+  import('./features/plugins/PluginSetupPage').then((m) => ({ default: m.PluginSetupPage })),
+);
+const ContainersPage = lazy(() =>
+  import('./features/containers/ContainersPage').then((m) => ({ default: m.ContainersPage })),
+);
+const ETPsPage = lazy(() => import('./features/etps/ETPsPage').then((m) => ({ default: m.ETPsPage })));
+const ETPSetupPage = lazy(() => import('./features/etps/ETPSetupPage').then((m) => ({ default: m.ETPSetupPage })));
+const TLSPage = lazy(() => import('./features/tls/TLSPage').then((m) => ({ default: m.TLSPage })));
+const ChangesPage = lazy(() => import('./features/changes/ChangesPage').then((m) => ({ default: m.ChangesPage })));
+const NewPRPage = lazy(() => import('./features/changes/NewPRPage').then((m) => ({ default: m.NewPRPage })));
+const PRDetailPage = lazy(() => import('./features/changes/PRDetailPage').then((m) => ({ default: m.PRDetailPage })));
+const DiscussionDetailPage = lazy(() =>
+  import('./features/changes/DiscussionDetailPage').then((m) => ({ default: m.DiscussionDetailPage })),
+);
+const ReleasesPage = lazy(() => import('./features/releases/ReleasesPage').then((m) => ({ default: m.ReleasesPage })));
+const ConfigOpsPage = lazy(() =>
+  import('./features/config-ops/ConfigOpsPage').then((m) => ({ default: m.ConfigOpsPage })),
+);
+const AuditLogsPage = lazy(() => import('./features/audit/AuditLogsPage').then((m) => ({ default: m.AuditLogsPage })));
+const AccessPage = lazy(() => import('./features/access/AccessPage').then((m) => ({ default: m.AccessPage })));
+const AccountPage = lazy(() => import('./features/me/AccountPage').then((m) => ({ default: m.AccountPage })));
+const ConnectionsPage = lazy(() =>
+  import('./features/observability/connections/ConnectionsPage').then((m) => ({ default: m.ConnectionsPage })),
+);
+const ConnectionSetupPage = lazy(() =>
+  import('./features/observability/connections/ConnectionSetupPage').then((m) => ({
+    default: m.ConnectionSetupPage,
+  })),
+);
+const MetricsPage = lazy(() =>
+  import('./features/observability/metrics/MetricsPage').then((m) => ({ default: m.MetricsPage })),
+);
+const LogsPage = lazy(() => import('./features/observability/logs/LogsPage').then((m) => ({ default: m.LogsPage })));
+const TracingPage = lazy(() =>
+  import('./features/observability/tracing/TracingPage').then((m) => ({ default: m.TracingPage })),
+);
+const RunbookPage = lazy(() =>
+  import('./features/runbook/RunbookPage').then((m) => ({ default: m.RunbookPage })),
+);
+const NotFoundPage = lazy(() =>
+  import('./features/not-found/NotFoundPage').then((m) => ({ default: m.NotFoundPage })),
+);
+
+function RouteFallback() {
+  const { t } = useTranslation();
+  return (
+    <div className="py-20 flex items-center justify-center text-slate-500 dark:text-[#8e95a5] text-sm">
+      {t('common.loadingConsole')}
+    </div>
+  );
+}
+
+function NoAccessPage() {
+  return (
+    <div className="py-16 flex items-center justify-center">
+      <div className="max-w-md w-full rounded-lg border border-[#DCE1E7] dark:border-[#2C3235] bg-white dark:bg-[#141619] p-6 text-center space-y-3">
+        <div className="mx-auto w-10 h-10 rounded-full bg-amber-500/10 text-amber-600 dark:text-[#FF9830] flex items-center justify-center">
+          <ShieldOff className="w-5 h-5" />
+        </div>
+        <h2 className="text-base font-semibold text-[#24292E] dark:text-[#F0F2F5]">No role assigned yet</h2>
+        <p className="text-xs text-slate-600 dark:text-[#8E95A5] leading-relaxed">
+          Your account currently has no role or permissions. Contact an administrator with{' '}
+          <code className="mono">roles:assign</code> to grant access. You can still manage your password, 2FA, and OAuth2
+          links under My Account.
+        </p>
+        <div className="pt-1">
+          <Link
+            to="/account"
+            className="inline-flex items-center gap-1.5 rounded bg-[var(--velda-accent)] dark:bg-[var(--velda-accent-dark)] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-95"
+          >
+            <UserCog className="w-3.5 h-3.5" /> Open My Account
+          </Link>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AppRoutes() {
+  const { user, loading } = useAuth();
+  const { t } = useTranslation();
+
+  if (loading) {
+    return (
+      <div className="h-full flex items-center justify-center bg-[#F3F5F9] dark:bg-[#0B0D12] text-slate-500 dark:text-[#8e95a5] text-sm">
+        {t('common.loadingConsole')}
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <Suspense fallback={<RouteFallback />}>
+        <LoginPage />
+      </Suspense>
+    );
+  }
+
+  if (user.must_change_password) {
+    return (
+      <Suspense fallback={<RouteFallback />}>
+        <ForcePasswordChangePage />
+      </Suspense>
+    );
+  }
+
+  const hasAnyAccess = (user.permissions?.length ?? 0) > 0;
+  if (!hasAnyAccess) {
+    return (
+      <Routes>
+        <Route element={<AppShell />}>
+          <Route path="account" element={<AccountPage />} />
+          <Route path="*" element={<NoAccessPage />} />
+        </Route>
+      </Routes>
+    );
+  }
+
+  return (
+    <Routes>
+      <Route element={<AppShell />}>
+        <Route index element={<OverviewPage />} />
+        <Route path="listeners" element={<ListenersPage />} />
+        <Route path="listeners/new" element={<ListenerSetupPage />} />
+        <Route path="listeners/:id" element={<ListenerSetupPage />} />
+        <Route path="upstreams" element={<UpstreamsPage />} />
+        <Route path="upstreams/new" element={<UpstreamSetupPage />} />
+        <Route path="upstreams/:id" element={<UpstreamSetupPage />} />
+        <Route path="routes" element={<RoutesPage />} />
+        <Route path="routes/new" element={<RouteSetupPage />} />
+        <Route path="routes/:id" element={<RouteSetupPage />} />
+        <Route path="plugins" element={<PluginsPage />} />
+        <Route path="plugins/new" element={<Navigate to="/plugins" replace />} />
+        <Route path="plugins/new/:kind" element={<PluginSetupPage />} />
+        <Route path="plugins/:id" element={<PluginSetupPage />} />
+        <Route path="containers" element={<ContainersPage />} />
+        <Route path="etps" element={<ETPsPage />} />
+        <Route path="etps/new" element={<Navigate to="/etps" replace />} />
+        <Route path="etps/new/:kind" element={<ETPSetupPage />} />
+        <Route path="etps/:id" element={<ETPSetupPage />} />
+        <Route path="tls" element={<TLSPage />} />
+        <Route path="changes" element={<ChangesPage />} />
+        <Route path="changes/prs/new" element={<NewPRPage />} />
+        <Route path="changes/prs/:id" element={<PRDetailPage />} />
+        <Route path="changes/discussions/:id" element={<DiscussionDetailPage />} />
+        <Route path="releases" element={<ReleasesPage />} />
+        <Route path="config-ops" element={<ConfigOpsPage />} />
+        <Route path="audit" element={<AuditLogsPage />} />
+        <Route path="access" element={<AccessPage />} />
+        <Route path="account" element={<AccountPage />} />
+        <Route path="obs/connections" element={<ConnectionsPage />} />
+        <Route path="obs/connections/new" element={<Navigate to="/obs/connections" replace />} />
+        <Route path="obs/connections/new/:provider" element={<ConnectionSetupPage />} />
+        <Route path="obs/connections/:id" element={<ConnectionSetupPage />} />
+        <Route path="obs/metrics" element={<MetricsPage />} />
+        <Route path="obs/logs" element={<LogsPage />} />
+        <Route path="obs/tracing" element={<TracingPage />} />
+        <Route path="runbook" element={<RunbookPage />} />
+        <Route path="*" element={<NotFoundPage />} />
+      </Route>
+    </Routes>
+  );
+}
+
+function ThemedToaster() {
+  const { resolvedTheme } = useSettings();
+  return (
+    <Toaster
+      theme={resolvedTheme}
+      position="top-right"
+      richColors
+      toastOptions={{ className: 'velda-toast' }}
+    />
+  );
+}
 
 export default function App() {
   return (
-    <div className="flex h-screen bg-slate-950 text-slate-100">
-      {/* Sidebar */}
-      <aside className="w-64 border-r border-slate-800 p-6 flex flex-col justify-between">
-        <div>
-          <div className="flex items-center gap-3 mb-8">
-            <div className="h-8 w-8 rounded-lg bg-indigo-600 flex items-center justify-center font-bold text-white shadow-lg shadow-indigo-500/30">
-              V
-            </div>
-            <span className="font-semibold text-lg tracking-tight">Velda Edge</span>
-          </div>
-
-          <nav className="space-y-1">
-            <a href="#overview" className="flex items-center gap-3 px-3 py-2 rounded-md bg-slate-900 text-indigo-400 font-medium text-sm">
-              <Activity className="h-4 w-4" /> Overview
-            </a>
-            <a href="#routes" className="flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-900/60 text-slate-400 hover:text-slate-200 font-medium text-sm transition-colors">
-              <Shuffle className="h-4 w-4" /> Routes
-            </a>
-            <a href="#upstreams" className="flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-900/60 text-slate-400 hover:text-slate-200 font-medium text-sm transition-colors">
-              <Server className="h-4 w-4" /> Upstreams
-            </a>
-            <a href="#certificates" className="flex items-center gap-3 px-3 py-2 rounded-md hover:bg-slate-900/60 text-slate-400 hover:text-slate-200 font-medium text-sm transition-colors">
-              <ShieldCheck className="h-4 w-4" /> Certificates
-            </a>
-          </nav>
-        </div>
-
-        <div className="text-xs text-slate-500">
-          Velda Edge Control Plane v0.1.0
-        </div>
-      </aside>
-
-      {/* Main Content */}
-      <main className="flex-1 p-8 overflow-y-auto">
-        <header className="flex justify-between items-center mb-8">
-          <div>
-            <h1 className="text-2xl font-bold text-slate-100">Cluster Overview</h1>
-            <p className="text-sm text-slate-400">High-performance edge routing and data plane telemetry.</p>
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-              Data Plane Active
-            </span>
-          </div>
-        </header>
-
-        {/* Metric Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">
-          <div className="p-6 rounded-xl bg-slate-900/50 border border-slate-800">
-            <span className="text-xs font-medium text-slate-400">Total Routes</span>
-            <div className="text-2xl font-bold mt-2 text-slate-100">12</div>
-          </div>
-          <div className="p-6 rounded-xl bg-slate-900/50 border border-slate-800">
-            <span className="text-xs font-medium text-slate-400">Upstream Clusters</span>
-            <div className="text-2xl font-bold mt-2 text-slate-100">4</div>
-          </div>
-          <div className="p-6 rounded-xl bg-slate-900/50 border border-slate-800">
-            <span className="text-xs font-medium text-slate-400">P99 Latency</span>
-            <div className="text-2xl font-bold mt-2 text-indigo-400">0.42 ms</div>
-          </div>
-          <div className="p-6 rounded-xl bg-slate-900/50 border border-slate-800">
-            <span className="text-xs font-medium text-slate-400">Throughput</span>
-            <div className="text-2xl font-bold mt-2 text-emerald-400">14.2k req/s</div>
-          </div>
-        </div>
-      </main>
-    </div>
+    <BrowserRouter>
+      <SettingsProvider>
+        <AuthProvider>
+          <AppRoutes />
+          <ThemedToaster />
+        </AuthProvider>
+      </SettingsProvider>
+    </BrowserRouter>
   );
 }

@@ -13,7 +13,8 @@ const TEXT_PATH: &[u8] = b" path=";
 const TEXT_ROUTE: &[u8] = b" route=";
 const TEXT_UPSTREAM: &[u8] = b" endpoint=";
 const TEXT_UA: &[u8] = b" user_agent=\"";
-const TEXT_INTERNAL_STATUS: &[u8] = b"\" internal_status=";
+const TEXT_STATUS_CODE: &[u8] = b"\" status_code=";
+const TEXT_REASON: &[u8] = b" reason=";
 const TEXT_BYTES_RX: &[u8] = b" bytes_rx=";
 const CLF_PREFIX: &[u8] = b" - - [";
 
@@ -27,6 +28,9 @@ pub(super) fn format_text_records(
     for batch in batches {
         let recs = batch.as_ref();
         for (idx, rec) in recs.iter().enumerate() {
+            if rec.is_container_span() {
+                continue;
+            }
             #[cfg(target_arch = "x86_64")]
             if idx + 4 < recs.len() {
                 // SAFETY: idx + 4 < recs.len() guarantees the element exists; _mm_prefetch is hint-only.
@@ -41,7 +45,7 @@ pub(super) fn format_text_records(
                 }
             }
             let downstream_protocol = rec.downstream_protocol();
-            let internal_status = rec.internal_status;
+            let reason = rec.reason;
             let method = rec.method;
             let ua_fam = rec.ua_family;
 
@@ -82,8 +86,10 @@ pub(super) fn format_text_records(
             out.extend_from_slice(ua_fam.as_str().as_bytes());
             out.push(b'/');
             fast_write_u64(out, rec.ua_major_version as u64);
-            out.extend_from_slice(TEXT_INTERNAL_STATUS);
-            out.extend_from_slice(internal_status.as_str().as_bytes());
+            out.extend_from_slice(TEXT_STATUS_CODE);
+            rec.write_status_code_text(out);
+            out.extend_from_slice(TEXT_REASON);
+            out.extend_from_slice(reason.as_str().as_bytes());
             out.push(b'\n');
         }
     }
@@ -95,6 +101,9 @@ pub(super) fn format_clf_records(batches: &[TelemetryBatch], total_recs: usize, 
     for batch in batches {
         let recs = batch.as_ref();
         for (idx, rec) in recs.iter().enumerate() {
+            if rec.is_container_span() {
+                continue;
+            }
             #[cfg(target_arch = "x86_64")]
             if idx + 4 < recs.len() {
                 // SAFETY: idx + 4 < recs.len() guarantees the element exists; _mm_prefetch is hint-only.
@@ -127,7 +136,7 @@ pub(super) fn format_clf_records(batches: &[TelemetryBatch], total_recs: usize, 
             }
             out.extend_from_slice(downstream_protocol.as_str().as_bytes());
             out.extend_from_slice(TEXT_QUOTE_SPACE);
-            out.extend_from_slice(rec.internal_status.as_bytes());
+            rec.write_status_code_text(out);
             out.push(b' ');
             fast_write_u64(out, rec.bytes_tx as u64);
             out.push(b'\n');

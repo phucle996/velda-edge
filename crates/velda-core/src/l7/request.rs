@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
-use http::{Method, Uri, Version};
+use http::{Uri, Version};
 
 use crate::context::RequestState;
+use crate::lut::HttpMethod;
 use crate::memory::ArenaRegion;
 use crate::memory::header::HeaderWorkspace;
 
@@ -141,35 +142,37 @@ impl From<&'static str> for Body {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct L7Request {
-    pub method: Method,
     pub uri: Uri,
-    pub version: Version,
+    pub state: RequestState,
     pub headers: HeaderWorkspace,
     pub body: Body,
     pub ingress_time_nanos: u64,
-    pub state: RequestState,
+    pub method: HttpMethod,
+    pub version: Version,
 }
+
+const _: () = assert!(std::mem::size_of::<L7Request>() == 256);
 
 impl L7Request {
     #[inline]
     pub fn new(
-        method: Method,
+        method: impl Into<HttpMethod>,
         uri: Uri,
         version: Version,
         headers: impl Into<HeaderWorkspace>,
         body: Body,
     ) -> Self {
+        let method = method.into();
         let headers = headers.into();
         let ingress_time_nanos = headers.ingress_time_nanos;
-        let state_method = crate::lut::HttpMethod::from_http_method(&method);
         Self {
-            method,
             uri,
-            version,
+            state: RequestState::default().with_method(method),
             headers,
             body,
             ingress_time_nanos,
-            state: RequestState::default().with_method(state_method),
+            method,
+            version,
         }
     }
 

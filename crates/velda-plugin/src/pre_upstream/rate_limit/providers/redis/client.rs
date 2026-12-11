@@ -74,7 +74,7 @@ mod tests {
             kind: EtpKind::Redis,
             security: EtpTransportSecurity::Plain,
             pool: EtpPoolSettings {
-                pool_size: 2,
+                prewarm: 0,
                 connect_timeout_ms: 500,
                 idle_timeout_ms: 5000,
             },
@@ -183,7 +183,7 @@ mod tests {
             kind: EtpKind::Redis,
             security: EtpTransportSecurity::Plain,
             pool: EtpPoolSettings {
-                pool_size: 2,
+                prewarm: 0,
                 connect_timeout_ms: 500,
                 idle_timeout_ms: 5000,
             },

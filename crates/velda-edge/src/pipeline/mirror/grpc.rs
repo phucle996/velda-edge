@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use bytes::{Bytes, BytesMut};
-use http::{Method, Uri, Version};
+use http::{Uri, Version};
 use tokio::sync::mpsc;
-use velda_core::{Body, HeaderWorkspace, L7Request};
+use velda_core::{Body, HeaderWorkspace, HttpMethod, L7Request};
 use velda_grpc::config::GrpcConfig;
 use velda_http2::server::request::{Http2ServerRequestHead, Http2StreamReceiver};
 
@@ -20,7 +20,7 @@ pub(in crate::pipeline) fn attach_grpc_tcp_mirror(
     if receiver.is_end_stream() {
         dispatch_grpc_mirror(
             Arc::clone(upstream),
-            req_head.method.clone(),
+            req_head.method,
             req_head.uri.clone(),
             req_head.headers.clone(),
             Body::Empty,
@@ -35,7 +35,7 @@ pub(in crate::pipeline) fn attach_grpc_tcp_mirror(
             task_weight: 1,
             fut: stream_grpc_tcp_mirror(
                 Arc::clone(u),
-                req_head.method.clone(),
+                req_head.method,
                 req_head.uri.clone(),
                 req_head.headers.clone(),
                 TeeRx::Http2(rx),
@@ -47,7 +47,7 @@ pub(in crate::pipeline) fn attach_grpc_tcp_mirror(
             task_weight: 1,
             fut: stream_grpc_udp_mirror(
                 Arc::clone(u),
-                req_head.method.clone(),
+                req_head.method,
                 req_head.uri.clone(),
                 req_head.headers.clone(),
                 TeeRx::Http2(rx),
@@ -65,7 +65,7 @@ pub(in crate::pipeline) fn attach_grpc_tcp_mirror(
 #[inline(never)]
 pub(in crate::pipeline) fn dispatch_grpc_mirror(
     upstream: Arc<GrpcUpstream>,
-    method: Method,
+    method: HttpMethod,
     uri: Uri,
     headers: HeaderWorkspace,
     body: Body,
@@ -105,7 +105,7 @@ pub(in crate::pipeline) fn dispatch_grpc_mirror(
 
 async fn send_grpc_tcp_mirror(
     u: Arc<GrpcTcpUpstream>,
-    method: Method,
+    method: HttpMethod,
     uri: Uri,
     headers: HeaderWorkspace,
     body: Body,
@@ -130,7 +130,7 @@ async fn send_grpc_tcp_mirror(
 
 async fn send_grpc_udp_mirror(
     u: Arc<GrpcUdpUpstream>,
-    method: Method,
+    method: HttpMethod,
     uri: Uri,
     headers: HeaderWorkspace,
     body: Body,
@@ -140,12 +140,12 @@ async fn send_grpc_udp_mirror(
         return;
     };
     let l7_req = L7Request::new(method, uri, Version::HTTP_3, headers, body);
-    let _ = client.send_request(l7_req).await;
+    let _ = client.send_request(&l7_req).await;
 }
 
 async fn stream_grpc_tcp_mirror(
     u: Arc<GrpcTcpUpstream>,
-    method: Method,
+    method: HttpMethod,
     uri: Uri,
     headers: HeaderWorkspace,
     mut rx: TeeRx,
@@ -210,7 +210,7 @@ async fn stream_grpc_tcp_mirror(
 
 async fn stream_grpc_udp_mirror(
     u: Arc<GrpcUdpUpstream>,
-    method: Method,
+    method: HttpMethod,
     uri: Uri,
     headers: HeaderWorkspace,
     mut rx: TeeRx,
@@ -240,5 +240,5 @@ async fn stream_grpc_udp_mirror(
         headers,
         Body::Bytes(acc.freeze()),
     );
-    let _ = tokio::time::timeout(MIRROR_TIMEOUT, client.send_request(l7_req)).await;
+    let _ = tokio::time::timeout(MIRROR_TIMEOUT, client.send_request(&l7_req)).await;
 }

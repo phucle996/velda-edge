@@ -1,6 +1,6 @@
 use http::StatusCode;
 use http::header::{CONTENT_TYPE, HeaderName, HeaderValue};
-use velda_core::{HeaderWorkspace, InternalStatus, L7Response};
+use velda_core::{HeaderWorkspace, L7Response, Reason};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -64,7 +64,7 @@ static GRPC_STATUS_HEADER_VALUES: [HeaderValue; 17] = {
     unsafe { std::mem::transmute::<[MaybeUninit<HeaderValue>; 17], [HeaderValue; 17]>(arr) }
 };
 
-static INTERNAL_STATUS_GRPC_MESSAGES: [&str; InternalStatus::COUNT] = [
+static REASON_GRPC_MESSAGES: [&str; Reason::COUNT] = [
     "OK",
     "Client Closed Request",
     "Bad Gateway",
@@ -171,53 +171,52 @@ impl GrpcStatus {
     }
 
     #[inline]
-    pub const fn from_internal_status(status: InternalStatus) -> Self {
+    pub const fn from_reason(status: Reason) -> Self {
         match status {
-            InternalStatus::Completed | InternalStatus::PoolKeep => Self::Ok,
-            InternalStatus::ClientCanceled
-            | InternalStatus::DownstreamIo
-            | InternalStatus::DownstreamTls
-            | InternalStatus::PoolStreamCanceled => Self::Cancelled,
-            InternalStatus::UpstreamError
-            | InternalStatus::ServiceUnavailable
-            | InternalStatus::NoEndpointsAvailable
-            | InternalStatus::PoolExhausted
-            | InternalStatus::PoolAcquisitionTimeout
-            | InternalStatus::UpstreamDnsFailed
-            | InternalStatus::UpstreamConnectFailed
-            | InternalStatus::UpstreamTlsFailed
-            | InternalStatus::UpstreamStale
-            | InternalStatus::UpstreamRefused
-            | InternalStatus::UpstreamIo
-            | InternalStatus::UpstreamProtocolError
-            | InternalStatus::PoolEvict => Self::Unavailable,
-            InternalStatus::UpstreamTimeout
-            | InternalStatus::UpstreamConnectTimeout
-            | InternalStatus::RequestTimeout => Self::DeadlineExceeded,
-            InternalStatus::RouteNotFound => Self::NotFound,
-            InternalStatus::InternalError | InternalStatus::InvalidRuntimeConfig => Self::Internal,
-            InternalStatus::BadRequest
-            | InternalStatus::Conflict
-            | InternalStatus::UriTooLong
-            | InternalStatus::UnsupportedMediaType
-            | InternalStatus::HeaderFieldsTooLarge
-            | InternalStatus::SmugglingDetected
-            | InternalStatus::StreamingViolation => Self::InvalidArgument,
-            InternalStatus::Unauthorized => Self::Unauthenticated,
-            InternalStatus::Forbidden
-            | InternalStatus::WafBlocked
-            | InternalStatus::IpBlocked
-            | InternalStatus::BotBlocked => Self::PermissionDenied,
-            InternalStatus::MethodNotAllowed => Self::Unimplemented,
-            InternalStatus::PayloadTooLarge
-            | InternalStatus::RateLimited
-            | InternalStatus::FloodDetected => Self::ResourceExhausted,
+            Reason::Ok | Reason::PoolKeep => Self::Ok,
+            Reason::ClientCanceled
+            | Reason::DownstreamIo
+            | Reason::DownstreamTls
+            | Reason::PoolStreamCanceled => Self::Cancelled,
+            Reason::UpstreamError
+            | Reason::ServiceUnavailable
+            | Reason::NoEndpointsAvailable
+            | Reason::PoolExhausted
+            | Reason::PoolAcquisitionTimeout
+            | Reason::UpstreamDnsFailed
+            | Reason::UpstreamConnectFailed
+            | Reason::UpstreamTlsFailed
+            | Reason::UpstreamStale
+            | Reason::UpstreamRefused
+            | Reason::UpstreamIo
+            | Reason::UpstreamProtocolError
+            | Reason::PoolEvict => Self::Unavailable,
+            Reason::UpstreamTimeout | Reason::UpstreamConnectTimeout | Reason::RequestTimeout => {
+                Self::DeadlineExceeded
+            }
+            Reason::RouteNotFound => Self::NotFound,
+            Reason::InternalError | Reason::InvalidRuntimeConfig => Self::Internal,
+            Reason::BadRequest
+            | Reason::Conflict
+            | Reason::UriTooLong
+            | Reason::UnsupportedMediaType
+            | Reason::HeaderFieldsTooLarge
+            | Reason::SmugglingDetected
+            | Reason::StreamingViolation => Self::InvalidArgument,
+            Reason::Unauthorized => Self::Unauthenticated,
+            Reason::Forbidden | Reason::WafBlocked | Reason::IpBlocked | Reason::BotBlocked => {
+                Self::PermissionDenied
+            }
+            Reason::MethodNotAllowed => Self::Unimplemented,
+            Reason::PayloadTooLarge | Reason::RateLimited | Reason::FloodDetected => {
+                Self::ResourceExhausted
+            }
         }
     }
 
     #[inline(always)]
-    pub const fn internal_status_message(status: InternalStatus) -> &'static str {
-        INTERNAL_STATUS_GRPC_MESSAGES[status as usize]
+    pub const fn reason_message(status: Reason) -> &'static str {
+        REASON_GRPC_MESSAGES[status as usize]
     }
 
     #[inline]

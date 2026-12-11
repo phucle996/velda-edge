@@ -12,7 +12,7 @@
 `velda-sync` acquires configurations via two pure capability providers:
 
 - **Standalone Mode (`LocalFileProvider`)**: Reads raw configuration files from local disk (default: `/etc/velda/config/`, configurable via `VELDA_CONFIG_DIR`). Ideal for bare-metal, edge devices, or GitOps pipelines.
-- **Control Plane Mode (`ControlPlaneProvider`)**: Fetches desired delta configurations over gRPC with TLS / mTLS (configurable via `VELDA_CONTROL_PLANE_ENDPOINT`, `VELDA_CONTROL_PLANE_TIMEOUT_MS`).
+- **Control Plane Mode (`ControlPlaneProvider`)**: Polls desired configuration snapshots over stateless **HTTP/HTTPS with optional mTLS** (`GET /api/v1/sync/snapshot` sending `X-Velda-Config-Hash` / `If-None-Match` / `X-Velda-Revision`, receiving either `200 OK` empty / `304 Not Modified` when up-to-date, or `200 OK` with `X-Velda-Config-Hash` and a `zstd`/`gzip` compressed JSON bundle).
 - **Autonomous Invariant**: The Control Plane is strictly a provider of *desired state*, never a runtime dependency. If network connectivity fails, `velda-sync` automatically falls back to the local staged LKG, ensuring `velda-edge` continues serving traffic uninterrupted.
 
 ### Environment Variables
@@ -24,11 +24,12 @@
 | `VELDA_STORAGE_DIR` | `/var/lib/velda` | Durable LKG storage root (`config/` and `runtime/`) |
 | `VELDA_SOCKET_PATH` | `/run/velda/edge.sock`| Unix Domain Socket path for reload signaling |
 | `VELDA_POLL_INTERVAL_MS` | `1000` | Polling interval in milliseconds between reconciliation cycles |
-| `VELDA_CONTROL_PLANE_ENDPOINT` | `https://localhost:8443` | Control Plane gRPC endpoint (Control Plane Mode) |
+| `VELDA_CONTROL_PLANE_ENDPOINT` | `https://localhost:8443/api/v1/sync/snapshot` | Control Plane HTTP/HTTPS snapshot endpoint (Control Plane Mode) |
 | `VELDA_CONTROL_PLANE_TIMEOUT_MS` | `10000` | Network timeout for Control Plane operations (ms) |
 | `VELDA_CA_CERT` | _(none)_ | Path to custom CA certificate for TLS verification |
 | `VELDA_CLIENT_CERT` | _(none)_ | Path to client certificate for mTLS authentication |
 | `VELDA_CLIENT_KEY` | _(none)_ | Path to client private key for mTLS authentication |
+| `VELDA_CONTROL_PLANE_INSECURE_SKIP_VERIFY` | `false` | Skip TLS server verification (development only) |
 | `VELDA_SYNC_LOG_LEVEL` | `info` | Logging verbosity (`trace`, `debug`, `info`, `warn`, `error`) |
 | `VELDA_SYNC_LOG_FORMAT` | `compact` | Logging format: `compact` (console) or `json` (production) |
 
@@ -42,29 +43,24 @@ The daemon executes a linear, 3-stage pipeline on every reconciliation cycle:
  ┌────────────────────────────────────────────────────────────────────────┐
  │                              velda-sync                                │
  │                                                                        │
- │  [STAGE 1: PRE-SYNC]  (src/pre_sync.rs)                                │
- │  • Phase 1: Raw Acquisition (Local FS / gRPC fetch_delta)              │
- │  • Phase 2: Verify & Decompress (Gzip decompress + SHA-256 check)      │
- │  • Phase 3: Disk Staging & Autonomous LKG Fallback (staging/ buffer)   │
- │  • Phase 4: Manifest Decode & Schema Version Validation                │
+ │  [STAGE 1: PRE-SYNC]  (src/pre_sync/)                                  │
+ │  • control_plane.rs: Stateless HTTP(S) + mTLS GET, zstd/gzip, SHA-256  │
+ │  • local_file.rs:    Local filesystem configuration reader             │
+ │  • mod.rs:           PreSyncStage, staging commit & offline fallback   │
  │                                    │                                   │
  │                                    ▼                                   │
- │  [STAGE 2: SYNC]      (src/sync.rs)                                    │
- │  • Phase 1: Acquire Candidate Manifest from Pre-Sync Stage             │
- │  • Phase 2: Delta & Revision Detection (Filter changed_domains only)   │
- │  • Phase 3: Dispatch Changed Domains to Post-Sync Subsystems           │
- │  • Phase 4: Durable LKG Manifest Finalization (Atomic swap)            │
- │  • Phase 5: Hot-Reload Notification over UDS Socket                    │
+ │  [STAGE 2: SYNC]      (src/sync/ + src/domain/)                        │
+ │  • sync/mod.rs:            LKG hydration, delta detection & 3-phase    │
+ │                            atomic reconcile()                          │
+ │  • domain/{listener,upstream,route,tls,etp,plugin}:                    │
+ │                            Pure parse, per-domain validate, VLDA .bin  │
+ │  • sync/cross_validate.rs: Cross-domain invariants (streaming policy,  │
+ │                            route↔listener, plugin↔upstream/ETP)        │
  │                                    │                                   │
  │                                    ▼                                   │
  │  [STAGE 3: POST-SYNC] (src/post_sync/)                                 │
- │  Executes 5 isolated domain branches (routes, listeners, upstreams,     │
- │  plugins, tls) across 5 standard phases:                               │
- │  • Phase 1: Entity & Schema Definitions                                │
- │  • Phase 2: Ingest & Parse (JSON -> Typed Structs)                     │
- │  • Phase 3: Semantic Validation & Normalization                        │
- │  • Phase 4: Binary Compilation & Packing (DomainHeader + Bincode)      │
- │  • Phase 5: Atomic Persistence (Durable LKG: *.json + *.bin)           │
+ │  • mod.rs: Atomic LKG persistence (.tmp -> fsync -> rename) & loaders  │
+ │  • ipc.rs: Unix Domain Socket reload notification to velda-edge        │
  └──────────────────────────────────┬─────────────────────────────────────┘
                                     │
                   IPC Notification  │ (Unix Domain Socket: /run/velda/edge.sock)
@@ -77,47 +73,30 @@ The daemon executes a linear, 3-stage pipeline on every reconciliation cycle:
  │                              velda-edge                                │
  │                                                                        │
  │  • Receive IPC ──► Inspect changed_domains                             │
- │  • Load only changed binary artifact (Zero JSON parse, Zero disk I/O)  │
- │  • Verify DomainHeader Magic (0x56454C44) & Checksum                   │
+ │  • Load only changed binary artifact via velda_sync::domain::*         │
+ │  • Verify DomainHeader Magic (VLDA) & SHA-256 Checksum                 │
  │  • Atomic Swap ArcSwap<Snapshot> (Zero traffic interruption)           │
  └────────────────────────────────────────────────────────────────────────┘
 ```
 
-### Stage 1: Pre-Sync (`src/pre_sync.rs`)
+### Stage 1: Pre-Sync (`src/pre_sync/`)
 Prepares candidate configurations before reconciliation:
-1. **Phase 1: Raw Data Acquisition**: Reads bytes from `LocalFileProvider` or queries gRPC delta from `ControlPlaneProvider`.
-2. **Phase 2: Decompression & Integrity Check**: Decompresses Gzip payloads and verifies 32-byte SHA-256 checksums.
-3. **Phase 3: Candidate Staging & LKG Fallback**: Buffers candidate files into `staging/`. If the remote Control Plane is unreachable, triggers the **Autonomous Fallback** to retain existing staged LKG.
-4. **Phase 4: Manifest Decode**: Deserializes candidate `manifest.json` and enforces `schema_version == 1`.
+1. **Raw Data Acquisition**: Reads bytes from `LocalFileProvider` (`local_file.rs`) or polls the stateless Control Plane HTTP/HTTPS (+ mTLS) snapshot API via `ControlPlaneProvider` (`control_plane.rs`).
+2. **Decompression & Integrity Check**: Decompresses `zstd` or `gzip` payloads (capped at `64 MiB`) and strictly verifies the 32-byte `X-Velda-Config-Hash` SHA-256 checksum.
+3. **Candidate Buffering & LKG Fallback**: Keeps fetched domains in memory until validation passes, committing to `staging/` only after all domains succeed. If the remote Control Plane is unreachable on cold boot, falls back to existing staged LKG.
+4. **Manifest Decode**: Deserializes candidate `manifest.json` and enforces `schema_version == 1`.
 
-### Stage 2: Sync (`src/sync.rs`)
-Central reconciliation and orchestration engine (`SyncComposition`):
-1. **Phase 1: Ingest Candidate Manifest & Fast Short-Circuit**: Receives decoded manifest. If manifest revision and SHA-256 match current state, short-circuits immediately in **~3.7 µs** ($O(1)$) without touching domain files.
-2. **Phase 2: Delta & Revision Detection**: Compares SHA-256 content hashes and revision numbers against in-memory state. Unchanged domains are skipped with **zero allocations and zero compute**.
-3. **Phase 3: Domain Dispatch**: Delegates modified domains to Stage 3 compilers.
-4. **Phase 4: Durable LKG Finalization**: Writes updated `config/manifest.json` atomically (`.tmp` ──► `fsync` ──► `rename`).
-5. **Phase 5: Hot-Reload IPC Notification**: Notifies `velda-edge` over Unix Domain Socket with changed domain paths.
+### Stage 2: Sync (`src/sync/` + `src/domain/`)
+Central reconciliation engine (`SyncComposition`) backed by pure, I/O-free domain schemas (`src/domain/`):
+1. **Hydrate & Delta Detection**: Hydrates revision/checksum state from existing LKG on boot; compares manifest and per-domain revision/SHA-256 hashes so unchanged domains are skipped.
+2. **Single-Pass Parse & Per-Domain Validation (`src/domain/`)**: Decodes and normalizes each changed domain (`listener`, `upstream`, `route`, `tls`, `etp`, `plugin`).
+3. **Cross-Domain Validation (`src/sync/cross_validate.rs`)**: Enforces cross-domain invariants (streaming policy, route-to-listener and route-to-plugin compatibility, plugin upstream/ETP references) before any disk writes occur.
+4. **In-Memory Binary Compilation (`src/domain/`)**: Packs every changed domain into a `VLDA` binary artifact (`DomainHeader` + bincode) entirely in RAM.
 
 ### Stage 3: Post-Sync (`src/post_sync/`)
-Compiles and persists domain subsystems independently:
-- **`routes`**: L7 matching rules (hosts, path prefixes, headers), timeouts, upstream targets.
-- **`listeners`**: Socket binds, protocols (HTTP, HTTPS, TCP), TLS profile mappings.
-- **`upstreams`**: Backend topology (DNS / static endpoints), load-balancing algorithms, health checks, timeouts, and connection pool tuning (`pool`).
-  - **Connection Pool Tuning (`pool`)**: Configured per upstream with operator override capability:
-    - `concurrency_shards`: Concurrency striping for lock distribution (falls back to continuous hardware CPU sizing if omitted).
-    - `max_idle_per_key`: Maximum idle connections retained per backend endpoint (falls back to continuous hardware memory sizing if omitted).
-    - `max_concurrent_streams`: Multiplexing stream capacity for HTTP/2, HTTP/3, and gRPC (falls back to continuous hardware memory sizing if omitted).
-    - `idle_timeout_ms`: Idle keepalive expiration before eviction (falls back to `timeouts.idle_ms` if omitted).
-    - `max_lifetime_ms`: Forced connection retirement to prevent keepalive RST races (defaults to 1 hour if omitted).
-- **`plugins`**: Request/response policy hooks (rate limiting, auth, WAF).
-- **`tls`**: TLS certificates, private keys, and SNI profile catalogs.
-
-Each domain branch implements an identical 5-phase lifecycle:
-1. **Phase 1: Entity Definitions**: Strongly-typed Rust data structures.
-2. **Phase 2: Parse**: Decodes JSON bytes into domain structures.
-3. **Phase 3: Validate**: Enforces semantic rules and in-place string normalizations.
-4. **Phase 4: Binary Compilation**: Serializes into binary payload with 128-byte `DomainHeader` (Magic `0x56454C44`, Tag, Revision, SHA-256).
-5. **Phase 5: Atomic Persistence**: Persists `.json` (for audit) and `.bin` (for Data Plane boot) with POSIX atomic rename.
+Publishes verified artifacts atomically:
+1. **Atomic LKG Persistence (`src/post_sync/mod.rs`)**: Writes `.json` (audit), `.bin` (Data Plane runtime), `manifest.json`, and staged snapshot via `.tmp` → `fsync` → `rename`.
+2. **Hot-Reload IPC Notification (`src/post_sync/ipc.rs`)**: Signals `velda-edge` over Unix Domain Socket with the changed domain paths and revisions.
 
 ---
 
@@ -149,7 +128,7 @@ All disk writes adhere to the atomic sequence: **Write Hidden Temp (`.{file}.tmp
 ## 4. Performance & Benchmark Registry
 
 For complete multi-stage benchmarks, latency percentiles, throughput measurements, and Big-O linearity analysis, see:
-👉 **[benchmark.md](./benchmark.md)**
+👉 **[benchmark.md](./BENCHMARK.md)**
 
 | Subsystem | Latency / Metric | Complexity |
 |---|---|:---:|

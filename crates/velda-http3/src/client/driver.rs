@@ -7,14 +7,12 @@ use http::{StatusCode, Version};
 use quinn_proto::{Dir, Endpoint, Event, StreamEvent, StreamId};
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot};
-use velda_core::{Body, HeaderWorkspace, L7Request, L7Response};
+use velda_core::{Body, HeaderWorkspace, L7Response};
 
 use super::response::Http3StreamResponse;
 use crate::outcome::Http3Outcome;
-use crate::proto::frame::{
-    Http3Frame, decode_frame, encode_frame, encode_varint, error_code, frame_id,
-};
-use crate::proto::qpack::{decode_qpack, encode_qpack_request};
+use crate::proto::frame::{Http3Frame, decode_frame, encode_frame, error_code};
+use crate::proto::qpack::decode_qpack;
 
 pub(crate) type OpenStreamReply = Result<
     (
@@ -24,21 +22,20 @@ pub(crate) type OpenStreamReply = Result<
     Http3Outcome,
 >;
 
-#[allow(clippy::large_enum_variant)]
 pub(crate) enum ClientCommand {
     SendRequest {
-        request: L7Request,
+        method: velda_core::HttpMethod,
+        wire_buf: BytesMut,
         reply_tx: oneshot::Sender<Result<L7Response, Http3Outcome>>,
     },
     SendStreamRequest {
-        request: L7Request,
+        method: velda_core::HttpMethod,
+        wire_buf: BytesMut,
         reply_tx: oneshot::Sender<Result<Http3StreamResponse, Http3Outcome>>,
     },
     OpenStream {
-        method: http::Method,
-        uri: http::Uri,
-        headers: HeaderWorkspace,
-        initial_chunk: Option<bytes::Bytes>,
+        method: velda_core::HttpMethod,
+        wire_buf: BytesMut,
         is_fin: bool,
         reply_tx: oneshot::Sender<OpenStreamReply>,
     },
@@ -67,7 +64,7 @@ enum StreamReply {
 }
 
 struct ActiveStreamSlot {
-    method: http::Method,
+    method: velda_core::HttpMethod,
     reply: StreamReply,
     headers: Option<(Option<StatusCode>, HeaderWorkspace)>,
     raw_buf: BytesMut,
@@ -156,74 +153,40 @@ fn dispatch_open_command(
     sender_command_tx: &mpsc::Sender<ClientCommand>,
 ) {
     match cmd {
-        ClientCommand::SendRequest { request, reply_tx } => {
-            let req_method = request.method.clone();
-
-            let mut header_buf = BytesMut::new();
-            encode_qpack_request(
-                &request.method,
-                &request.uri,
-                &request.headers,
-                &mut header_buf,
-            );
-            let header_frame = Http3Frame::Headers(header_buf.freeze());
-
-            let mut send_buf = BytesMut::new();
-            encode_frame(&header_frame, &mut send_buf);
-
-            let b = request.body.as_slice();
-            if !b.is_empty() {
-                encode_varint(frame_id::DATA, &mut send_buf);
-                encode_varint(b.len() as u64, &mut send_buf);
-                send_buf.extend_from_slice(b);
-            }
-
+        ClientCommand::SendRequest {
+            method,
+            wire_buf,
+            reply_tx,
+        } => {
             let mut slot = ActiveStreamSlot {
-                method: req_method,
+                method,
                 reply: StreamReply::Buffered {
                     reply_tx,
                     data_payload: BytesMut::new(),
                 },
                 headers: None,
                 raw_buf: BytesMut::new(),
-                outbound_buf: send_buf,
+                outbound_buf: wire_buf,
                 outbound_finished: true,
             };
             flush_stream_outbound(conn, stream_id, &mut slot);
             streams.insert(stream_id, slot);
         }
-        ClientCommand::SendStreamRequest { request, reply_tx } => {
-            let req_method = request.method.clone();
-
-            let mut header_buf = BytesMut::new();
-            encode_qpack_request(
-                &request.method,
-                &request.uri,
-                &request.headers,
-                &mut header_buf,
-            );
-            let header_frame = Http3Frame::Headers(header_buf.freeze());
-
-            let mut send_buf = BytesMut::new();
-            encode_frame(&header_frame, &mut send_buf);
-
-            let b = request.body.as_slice();
-            if !b.is_empty() {
-                encode_varint(frame_id::DATA, &mut send_buf);
-                encode_varint(b.len() as u64, &mut send_buf);
-                send_buf.extend_from_slice(b);
-            }
-
+        ClientCommand::SendStreamRequest {
+            method,
+            wire_buf,
+            reply_tx,
+        } => {
             let (chunk_tx, chunk_rx) = mpsc::channel(32);
             let mut slot = ActiveStreamSlot {
-                method: req_method,
+                method,
                 reply: StreamReply::Streaming {
                     head_tx: Some((reply_tx, chunk_rx)),
                     chunk_tx,
                 },
                 headers: None,
                 raw_buf: BytesMut::new(),
-                outbound_buf: send_buf,
+                outbound_buf: wire_buf,
                 outbound_finished: true,
             };
             flush_stream_outbound(conn, stream_id, &mut slot);
@@ -231,28 +194,10 @@ fn dispatch_open_command(
         }
         ClientCommand::OpenStream {
             method,
-            uri,
-            headers,
-            initial_chunk,
+            wire_buf,
             is_fin,
             reply_tx,
         } => {
-            let req_method = method.clone();
-
-            let mut header_buf = BytesMut::new();
-            encode_qpack_request(&method, &uri, &headers, &mut header_buf);
-            let header_frame = Http3Frame::Headers(header_buf.freeze());
-
-            let mut send_buf = BytesMut::new();
-            encode_frame(&header_frame, &mut send_buf);
-
-            if let Some(chunk) = initial_chunk
-                && !chunk.is_empty()
-            {
-                let data_frame = Http3Frame::Data(chunk);
-                encode_frame(&data_frame, &mut send_buf);
-            }
-
             let (resp_tx, resp_rx) = oneshot::channel();
             let (chunk_tx, chunk_rx) = mpsc::channel(32);
             let stream_sender = super::connector::Http3StreamSender {
@@ -261,14 +206,14 @@ fn dispatch_open_command(
             };
 
             let mut slot = ActiveStreamSlot {
-                method: req_method,
+                method,
                 reply: StreamReply::Streaming {
                     head_tx: Some((resp_tx, chunk_rx)),
                     chunk_tx,
                 },
                 headers: None,
                 raw_buf: BytesMut::new(),
-                outbound_buf: send_buf,
+                outbound_buf: wire_buf,
                 outbound_finished: is_fin,
             };
             flush_stream_outbound(conn, stream_id, &mut slot);
@@ -645,7 +590,7 @@ pub(crate) async fn run_client_driver(
                                 reply_tx,
                                 data_payload,
                             } => {
-                                let is_no_body = slot.method == http::Method::HEAD
+                                let is_no_body = slot.method == velda_core::HttpMethod::Head
                                     || status_code.is_informational()
                                     || status_code == StatusCode::NO_CONTENT
                                     || status_code == StatusCode::NOT_MODIFIED;

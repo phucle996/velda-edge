@@ -74,10 +74,18 @@ impl RedisEtp {
         }
     }
 
-    pub async fn warm(&self) -> Result<(), EtpError> {
+    pub async fn warm_lane(&self, lane_idx: usize) -> Result<(), EtpError> {
         match &self.branch {
-            RedisBranch::Standalone(pool) => pool.warm().await,
-            RedisBranch::Cluster(pool) => pool.warm().await,
+            RedisBranch::Standalone(pool) => pool.warm_lane(lane_idx).await,
+            RedisBranch::Cluster(pool) => pool.warm_lane(lane_idx).await,
+        }
+    }
+
+    #[inline]
+    pub fn reclaim_lane(&self, lane_idx: usize) -> usize {
+        match &self.branch {
+            RedisBranch::Standalone(pool) => pool.reclaim_lane(lane_idx),
+            RedisBranch::Cluster(pool) => pool.reclaim_lane(lane_idx),
         }
     }
 

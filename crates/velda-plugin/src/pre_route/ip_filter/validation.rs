@@ -5,11 +5,11 @@ use serde::{Deserialize, Serialize};
 use crate::error::PluginError;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IpFilterConfig {
     pub mode: String,
     pub allow_cidrs: Vec<String>,
     pub deny_cidrs: Vec<String>,
-    pub client_ip_source: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,7 +204,7 @@ pub fn validate_ip_filter_config(
     let mode_lower = cfg.mode.trim().to_ascii_lowercase();
     match mode_lower.as_str() {
         "allow" | "deny" => {
-            cfg.mode = mode_lower.clone();
+            cfg.mode = mode_lower;
         }
         other => {
             return Err(PluginError::Config(format!(
@@ -212,18 +212,6 @@ pub fn validate_ip_filter_config(
             )));
         }
     }
-
-    let source_lower = cfg.client_ip_source.trim().to_ascii_lowercase();
-    let canonical_source = match source_lower.as_str() {
-        "x_forwarded_for" | "x-forwarded-for" => "x_forwarded_for",
-        "x_real_ip" | "x-real-ip" | "real_ip" => "x_real_ip",
-        other => {
-            return Err(PluginError::Config(format!(
-                "Plugin '{plugin_id}': invalid client_ip_source '{other}' (expected 'x_forwarded_for' or 'x_real_ip')"
-            )));
-        }
-    };
-    cfg.client_ip_source = canonical_source.to_string();
 
     let mut raw_allow: Vec<(String, ParsedCidr)> = Vec::with_capacity(cfg.allow_cidrs.len());
     for cidr in &cfg.allow_cidrs {
@@ -321,8 +309,7 @@ mod tests {
             &json!({
                 "mode": "allow",
                 "allow_cidrs": ["10.0.0.0/8", "10.1.2.0/24", "10.0.0.5", "::1/128"],
-                "deny_cidrs": ["64:ff9b::10.99.0.0/112", "::ffff:0:10.99.1.5"],
-                "client_ip_source": "x_forwarded_for"
+                "deny_cidrs": ["64:ff9b::10.99.0.0/112", "::ffff:0:10.99.1.5"]
             }),
         )
         .unwrap();
@@ -335,8 +322,7 @@ mod tests {
                 &json!({
                     "mode": "deny",
                     "allow_cidrs": [],
-                    "deny_cidrs": ["198.51.100.0/24"],
-                    "client_ip_source": "x_real_ip"
+                    "deny_cidrs": ["198.51.100.0/24"]
                 })
             )
             .is_ok()
@@ -346,13 +332,13 @@ mod tests {
     #[test]
     fn reject_invalid_config() {
         let bad_cases = [
-            json!({ "mode": "bypass", "allow_cidrs": ["10.0.0.0/8"], "deny_cidrs": [], "client_ip_source": "x_forwarded_for" }),
-            json!({ "mode": "deny", "allow_cidrs": [], "deny_cidrs": ["10.0.0.1/33"], "client_ip_source": "x_real_ip" }),
-            json!({ "mode": "allow", "allow_cidrs": [], "deny_cidrs": [], "client_ip_source": "x_forwarded_for" }),
+            json!({ "mode": "bypass", "allow_cidrs": ["10.0.0.0/8"], "deny_cidrs": [] }),
+            json!({ "mode": "deny", "allow_cidrs": [], "deny_cidrs": ["10.0.0.1/33"] }),
+            json!({ "mode": "allow", "allow_cidrs": [], "deny_cidrs": [] }),
             json!({ "mode": "allow", "allow_cidrs": ["10.0.0.0/8"] }),
-            json!({ "mode": "allow", "allow_cidrs": ["192.168.1.1"], "deny_cidrs": ["192.168.1.1/32"], "client_ip_source": "x_forwarded_for" }),
-            json!({ "mode": "allow", "allow_cidrs": ["10.99.0.0/16"], "deny_cidrs": ["10.0.0.0/8"], "client_ip_source": "x_forwarded_for" }),
-            json!({ "mode": "deny", "allow_cidrs": ["203.0.113.0/24"], "deny_cidrs": ["203.0.113.5/32"], "client_ip_source": "x_real_ip" }),
+            json!({ "mode": "allow", "allow_cidrs": ["192.168.1.1"], "deny_cidrs": ["192.168.1.1/32"] }),
+            json!({ "mode": "allow", "allow_cidrs": ["10.99.0.0/16"], "deny_cidrs": ["10.0.0.0/8"] }),
+            json!({ "mode": "deny", "allow_cidrs": ["203.0.113.0/24"], "deny_cidrs": ["203.0.113.5/32"] }),
         ];
 
         for case in &bad_cases {

@@ -3,100 +3,98 @@ use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PipeOutcome {
+    pub(crate) status_code: u16,
     pub(crate) bytes_rx: u64,
     pub(crate) bytes_tx: u64,
     pub(crate) upstream_addr: Option<(u128, u16)>,
-    pub(crate) internal_status: velda_core::InternalStatus,
+    pub(crate) reason: velda_core::Reason,
 }
 
 impl PipeOutcome {
     #[inline(always)]
     pub(crate) const fn http(
+        status_code: u16,
         bytes_rx: u64,
         bytes_tx: u64,
         upstream_addr: Option<(u128, u16)>,
-        internal_status: velda_core::InternalStatus,
+        reason: velda_core::Reason,
     ) -> Self {
         Self {
+            status_code,
             bytes_rx,
             bytes_tx,
             upstream_addr,
-            internal_status,
+            reason,
         }
     }
 
     #[inline(always)]
     pub(crate) const fn grpc(
-        _grpc_status: velda_grpc::GrpcStatus,
+        grpc_status: velda_grpc::GrpcStatus,
         bytes_rx: u64,
         bytes_tx: u64,
         upstream_addr: Option<(u128, u16)>,
-        internal_status: velda_core::InternalStatus,
+        reason: velda_core::Reason,
     ) -> Self {
         Self {
+            status_code: grpc_status as u16,
             bytes_rx,
             bytes_tx,
             upstream_addr,
-            internal_status,
+            reason,
         }
     }
 }
 
 #[inline(always)]
-pub(crate) const fn internal_status_from_http(
-    status: http::StatusCode,
-) -> velda_core::InternalStatus {
+pub(crate) const fn reason_from_http(status: http::StatusCode) -> velda_core::Reason {
     use http::StatusCode;
-    use velda_core::InternalStatus;
+    use velda_core::Reason;
 
     if status.as_u16() < 400 {
-        return InternalStatus::Completed;
+        return Reason::Ok;
     }
     match status {
-        StatusCode::BAD_REQUEST => InternalStatus::BadRequest,
-        StatusCode::UNAUTHORIZED => InternalStatus::Unauthorized,
-        StatusCode::FORBIDDEN => InternalStatus::Forbidden,
-        StatusCode::NOT_FOUND => InternalStatus::RouteNotFound,
-        StatusCode::METHOD_NOT_ALLOWED => InternalStatus::MethodNotAllowed,
-        StatusCode::REQUEST_TIMEOUT => InternalStatus::RequestTimeout,
-        StatusCode::CONFLICT => InternalStatus::Conflict,
-        StatusCode::PAYLOAD_TOO_LARGE => InternalStatus::PayloadTooLarge,
-        StatusCode::URI_TOO_LONG => InternalStatus::UriTooLong,
-        StatusCode::UNSUPPORTED_MEDIA_TYPE => InternalStatus::UnsupportedMediaType,
-        StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE => InternalStatus::HeaderFieldsTooLarge,
-        StatusCode::TOO_MANY_REQUESTS => InternalStatus::RateLimited,
-        StatusCode::BAD_GATEWAY => InternalStatus::UpstreamError,
-        StatusCode::SERVICE_UNAVAILABLE => InternalStatus::ServiceUnavailable,
-        StatusCode::GATEWAY_TIMEOUT => InternalStatus::UpstreamTimeout,
-        _ if status.as_u16() < 500 => InternalStatus::BadRequest,
-        _ => InternalStatus::InternalError,
+        StatusCode::BAD_REQUEST => Reason::BadRequest,
+        StatusCode::UNAUTHORIZED => Reason::Unauthorized,
+        StatusCode::FORBIDDEN => Reason::Forbidden,
+        StatusCode::NOT_FOUND => Reason::RouteNotFound,
+        StatusCode::METHOD_NOT_ALLOWED => Reason::MethodNotAllowed,
+        StatusCode::REQUEST_TIMEOUT => Reason::RequestTimeout,
+        StatusCode::CONFLICT => Reason::Conflict,
+        StatusCode::PAYLOAD_TOO_LARGE => Reason::PayloadTooLarge,
+        StatusCode::URI_TOO_LONG => Reason::UriTooLong,
+        StatusCode::UNSUPPORTED_MEDIA_TYPE => Reason::UnsupportedMediaType,
+        StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE => Reason::HeaderFieldsTooLarge,
+        StatusCode::TOO_MANY_REQUESTS => Reason::RateLimited,
+        StatusCode::BAD_GATEWAY => Reason::UpstreamError,
+        StatusCode::SERVICE_UNAVAILABLE => Reason::ServiceUnavailable,
+        StatusCode::GATEWAY_TIMEOUT => Reason::UpstreamTimeout,
+        _ if status.as_u16() < 500 => Reason::BadRequest,
+        _ => Reason::InternalError,
     }
 }
 
 #[inline(always)]
-pub(crate) const fn internal_status_from_grpc(
-    status: velda_grpc::GrpcStatus,
-) -> velda_core::InternalStatus {
-    use velda_core::InternalStatus;
+pub(crate) const fn reason_from_grpc(status: velda_grpc::GrpcStatus) -> velda_core::Reason {
+    use velda_core::Reason;
     use velda_grpc::GrpcStatus;
 
     match status {
-        GrpcStatus::Ok => InternalStatus::Completed,
-        GrpcStatus::Cancelled => InternalStatus::ClientCanceled,
-        GrpcStatus::InvalidArgument | GrpcStatus::OutOfRange => InternalStatus::BadRequest,
-        GrpcStatus::DeadlineExceeded => InternalStatus::RequestTimeout,
-        GrpcStatus::NotFound => InternalStatus::RouteNotFound,
+        GrpcStatus::Ok => Reason::Ok,
+        GrpcStatus::Cancelled => Reason::ClientCanceled,
+        GrpcStatus::InvalidArgument | GrpcStatus::OutOfRange => Reason::BadRequest,
+        GrpcStatus::DeadlineExceeded => Reason::RequestTimeout,
+        GrpcStatus::NotFound => Reason::RouteNotFound,
         GrpcStatus::AlreadyExists | GrpcStatus::FailedPrecondition | GrpcStatus::Aborted => {
-            InternalStatus::Conflict
+            Reason::Conflict
         }
-        GrpcStatus::PermissionDenied => InternalStatus::Forbidden,
-        GrpcStatus::ResourceExhausted => InternalStatus::RateLimited,
-        GrpcStatus::Unimplemented => InternalStatus::MethodNotAllowed,
-        GrpcStatus::Unavailable => InternalStatus::ServiceUnavailable,
-        GrpcStatus::Unauthenticated => InternalStatus::Unauthorized,
-        GrpcStatus::Unknown | GrpcStatus::Internal | GrpcStatus::DataLoss => {
-            InternalStatus::InternalError
-        }
+        GrpcStatus::PermissionDenied => Reason::Forbidden,
+        GrpcStatus::ResourceExhausted => Reason::RateLimited,
+        GrpcStatus::Unimplemented => Reason::MethodNotAllowed,
+        GrpcStatus::Unavailable => Reason::ServiceUnavailable,
+        GrpcStatus::Unauthenticated => Reason::Unauthorized,
+        GrpcStatus::Unknown | GrpcStatus::Internal | GrpcStatus::DataLoss => Reason::InternalError,
     }
 }
 

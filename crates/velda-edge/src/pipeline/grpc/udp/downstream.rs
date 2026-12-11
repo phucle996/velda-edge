@@ -144,7 +144,7 @@ async fn process_grpc_udp_request(
         global_metrics().record_early_completion(
             PipeKind::BufferedGrpcUdpUdp,
             StreamCompletion::new(
-                velda_core::InternalStatus::HeaderFieldsTooLarge,
+                velda_core::Reason::HeaderFieldsTooLarge,
                 0,
                 0,
                 duration_ns,
@@ -161,15 +161,15 @@ async fn process_grpc_udp_request(
                 bytes_tx: 0,
                 upstream_ip: 0,
                 upstream_port: 0,
-                _cl0_pad: 0,
+                status_code: GrpcStatus::ResourceExhausted as u16,
                 route_id: velda_core::UNMATCHED_ROUTE_ID,
                 upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                 ua_major_version,
                 rpc_msgs_or_flags: 1,
                 pipe: PipeKind::BufferedGrpcUdpUdp,
-                internal_status: velda_core::InternalStatus::HeaderFieldsTooLarge,
+                reason: velda_core::Reason::HeaderFieldsTooLarge,
                 method: velda_core::HttpMethod::Post,
-                _reserved: 0,
+                record_kind: 0,
                 ua_family,
                 ua_os,
                 url_len: log_url_len,
@@ -189,13 +189,7 @@ async fn process_grpc_udp_request(
         let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
         global_metrics().record_early_completion(
             PipeKind::BufferedGrpcUdpUdp,
-            StreamCompletion::new(
-                velda_core::InternalStatus::RouteNotFound,
-                0,
-                0,
-                duration_ns,
-                0,
-            ),
+            StreamCompletion::new(velda_core::Reason::RouteNotFound, 0, 0, duration_ns, 0),
         );
         if emit_telemetry {
             global_telemetry_store().emit(&velda_observability::TelemetryRecord {
@@ -207,15 +201,15 @@ async fn process_grpc_udp_request(
                 bytes_tx: 0,
                 upstream_ip: 0,
                 upstream_port: 0,
-                _cl0_pad: 0,
+                status_code: GrpcStatus::Unimplemented as u16,
                 route_id: velda_core::UNMATCHED_ROUTE_ID,
                 upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                 ua_major_version,
                 rpc_msgs_or_flags: 1,
                 pipe: PipeKind::BufferedGrpcUdpUdp,
-                internal_status: velda_core::InternalStatus::RouteNotFound,
+                reason: velda_core::Reason::RouteNotFound,
                 method: velda_core::HttpMethod::Post,
-                _reserved: 0,
+                record_kind: 0,
                 ua_family,
                 ua_os,
                 url_len: log_url_len,
@@ -233,13 +227,7 @@ async fn process_grpc_udp_request(
         let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
         global_metrics().record_early_completion(
             PipeKind::BufferedGrpcUdpUdp,
-            StreamCompletion::new(
-                velda_core::InternalStatus::RouteNotFound,
-                0,
-                0,
-                duration_ns,
-                0,
-            ),
+            StreamCompletion::new(velda_core::Reason::RouteNotFound, 0, 0, duration_ns, 0),
         );
         if emit_telemetry {
             global_telemetry_store().emit(&velda_observability::TelemetryRecord {
@@ -251,15 +239,15 @@ async fn process_grpc_udp_request(
                 bytes_tx: 0,
                 upstream_ip: 0,
                 upstream_port: 0,
-                _cl0_pad: 0,
+                status_code: GrpcStatus::Unimplemented as u16,
                 route_id: velda_core::UNMATCHED_ROUTE_ID,
                 upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                 ua_major_version,
                 rpc_msgs_or_flags: 1,
                 pipe: PipeKind::BufferedGrpcUdpUdp,
-                internal_status: velda_core::InternalStatus::RouteNotFound,
+                reason: velda_core::Reason::RouteNotFound,
                 method: velda_core::HttpMethod::Post,
-                _reserved: 0,
+                record_kind: 0,
                 ua_family,
                 ua_os,
                 url_len: log_url_len,
@@ -281,7 +269,7 @@ async fn process_grpc_udp_request(
         let mut short_circuit_resp = None;
 
         if let Some(hooks) = &plan.pre_route_hooks {
-            let mut action = velda_plugin::run_pre_route_plugins(hooks, &mut req);
+            let mut action = velda_plugin::run_pre_route_plan(&plan.arena, hooks, &mut req).await;
             while let Action::Delay { duration, and_then } = action {
                 tokio::time::sleep(duration).await;
                 action = *and_then;
@@ -292,11 +280,9 @@ async fn process_grpc_udp_request(
                 Action::Respond(resp) => {
                     short_circuit_resp = Some(resp);
                 }
-                Action::Status(internal_status) => {
-                    let _ = velda_grpc::GrpcWire::prepare_status_headers(
-                        &mut req.headers,
-                        internal_status,
-                    );
+                Action::Status(reason) => {
+                    let grpc_status =
+                        velda_grpc::GrpcWire::prepare_status_headers(&mut req.headers, reason);
                     let resp = velda_core::L7Response {
                         status: http::StatusCode::OK,
                         version: http::Version::HTTP_3,
@@ -307,7 +293,7 @@ async fn process_grpc_udp_request(
                         velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
                     global_metrics().record_early_completion(
                         PipeKind::BufferedGrpcUdpUdp,
-                        StreamCompletion::new(internal_status, 0, 0, duration_ns, 0),
+                        StreamCompletion::new(reason, 0, 0, duration_ns, 0),
                     );
                     if emit_telemetry {
                         global_telemetry_store().emit(&velda_observability::TelemetryRecord {
@@ -319,15 +305,15 @@ async fn process_grpc_udp_request(
                             bytes_tx: 0,
                             upstream_ip: 0,
                             upstream_port: 0,
-                            _cl0_pad: 0,
+                            status_code: grpc_status as u16,
                             route_id: route.id,
                             upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                             ua_major_version,
                             rpc_msgs_or_flags: 1,
                             pipe: PipeKind::BufferedGrpcUdpUdp,
-                            internal_status,
+                            reason,
                             method: velda_core::HttpMethod::Post,
-                            _reserved: 0,
+                            record_kind: 0,
                             ua_family,
                             ua_os,
                             url_len: log_url_len,
@@ -344,7 +330,7 @@ async fn process_grpc_udp_request(
             && let Some(hooks) = &plan.pre_upstream_hooks
         {
             let mut action =
-                velda_plugin::run_pre_upstream_plugins_async(hooks, &mut req, &mut target_mask)
+                velda_plugin::run_pre_upstream_plan(&plan.arena, hooks, &mut req, &mut target_mask)
                     .await;
             target_upstream = velda_plugin::target_primary(target_mask)
                 .unwrap_or(velda_core::UNASSIGNED_UPSTREAM_ID);
@@ -359,11 +345,9 @@ async fn process_grpc_udp_request(
                 Action::Respond(resp) => {
                     short_circuit_resp = Some(resp);
                 }
-                Action::Status(internal_status) => {
-                    let _ = velda_grpc::GrpcWire::prepare_status_headers(
-                        &mut req.headers,
-                        internal_status,
-                    );
+                Action::Status(reason) => {
+                    let grpc_status =
+                        velda_grpc::GrpcWire::prepare_status_headers(&mut req.headers, reason);
                     let resp = velda_core::L7Response {
                         status: http::StatusCode::OK,
                         version: http::Version::HTTP_3,
@@ -374,7 +358,7 @@ async fn process_grpc_udp_request(
                         velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
                     global_metrics().record_early_completion(
                         PipeKind::BufferedGrpcUdpUdp,
-                        StreamCompletion::new(internal_status, 0, 0, duration_ns, 0),
+                        StreamCompletion::new(reason, 0, 0, duration_ns, 0),
                     );
                     if emit_telemetry {
                         global_telemetry_store().emit(&velda_observability::TelemetryRecord {
@@ -386,15 +370,15 @@ async fn process_grpc_udp_request(
                             bytes_tx: 0,
                             upstream_ip: 0,
                             upstream_port: 0,
-                            _cl0_pad: 0,
+                            status_code: grpc_status as u16,
                             route_id: route.id,
                             upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                             ua_major_version,
                             rpc_msgs_or_flags: 1,
                             pipe: PipeKind::BufferedGrpcUdpUdp,
-                            internal_status,
+                            reason,
                             method: velda_core::HttpMethod::Post,
-                            _reserved: 0,
+                            record_kind: 0,
                             ua_family,
                             ua_os,
                             url_len: log_url_len,
@@ -411,12 +395,14 @@ async fn process_grpc_udp_request(
             resp.headers
                 .set_request_id(req.headers.request_id().clone());
             if let Some(post_hooks) = &plan.post_response_hooks {
-                velda_plugin::run_post_response_plugins(
+                velda_plugin::run_post_response_plan(
+                    &plan.arena,
                     post_hooks,
                     &req.state,
                     &req.headers,
                     &mut resp,
-                );
+                )
+                .await;
             }
             let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
             let bytes_rx = req.body.len() as u64;
@@ -428,10 +414,10 @@ async fn process_grpc_udp_request(
                 .and_then(|s| s.parse::<u8>().ok())
                 .map(GrpcStatus::from_u8)
                 .unwrap_or(GrpcStatus::Ok);
-            let internal_status = crate::pipeline::internal_status_from_grpc(grpc_status);
+            let reason = crate::pipeline::reason_from_grpc(grpc_status);
             global_metrics().record_early_completion(
                 PipeKind::BufferedGrpcUdpUdp,
-                StreamCompletion::new(internal_status, bytes_rx, bytes_tx, duration_ns, 0),
+                StreamCompletion::new(reason, bytes_rx, bytes_tx, duration_ns, 0),
             );
             if emit_telemetry {
                 global_telemetry_store().emit(&velda_observability::TelemetryRecord {
@@ -443,15 +429,15 @@ async fn process_grpc_udp_request(
                     bytes_tx: bytes_tx.min(u32::MAX as u64) as u32,
                     upstream_ip: 0,
                     upstream_port: 0,
-                    _cl0_pad: 0,
+                    status_code: grpc_status as u16,
                     route_id: route.id,
                     upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                     ua_major_version,
                     rpc_msgs_or_flags: 1,
                     pipe: PipeKind::BufferedGrpcUdpUdp,
-                    internal_status,
+                    reason,
                     method: velda_core::HttpMethod::Post,
-                    _reserved: 0,
+                    record_kind: 0,
                     ua_family,
                     ua_os,
                     url_len: log_url_len,
@@ -466,13 +452,7 @@ async fn process_grpc_udp_request(
         let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
         global_metrics().record_early_completion(
             PipeKind::BufferedGrpcUdpUdp,
-            StreamCompletion::new(
-                velda_core::InternalStatus::ServiceUnavailable,
-                0,
-                0,
-                duration_ns,
-                0,
-            ),
+            StreamCompletion::new(velda_core::Reason::ServiceUnavailable, 0, 0, duration_ns, 0),
         );
         if emit_telemetry {
             global_telemetry_store().emit(&velda_observability::TelemetryRecord {
@@ -484,15 +464,15 @@ async fn process_grpc_udp_request(
                 bytes_tx: 0,
                 upstream_ip: 0,
                 upstream_port: 0,
-                _cl0_pad: 0,
+                status_code: GrpcStatus::Unavailable as u16,
                 route_id: route.id,
                 upstream_id: target_upstream,
                 ua_major_version,
                 rpc_msgs_or_flags: 1,
                 pipe: PipeKind::BufferedGrpcUdpUdp,
-                internal_status: velda_core::InternalStatus::ServiceUnavailable,
+                reason: velda_core::Reason::ServiceUnavailable,
                 method: velda_core::HttpMethod::Post,
-                _reserved: 0,
+                record_kind: 0,
                 ua_family,
                 ua_os,
                 url_len: log_url_len,
@@ -513,13 +493,7 @@ async fn process_grpc_udp_request(
         let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
         global_metrics().record_early_completion(
             PipeKind::BufferedGrpcUdpUdp,
-            StreamCompletion::new(
-                velda_core::InternalStatus::RateLimited,
-                0,
-                0,
-                duration_ns,
-                0,
-            ),
+            StreamCompletion::new(velda_core::Reason::RateLimited, 0, 0, duration_ns, 0),
         );
         if emit_telemetry {
             global_telemetry_store().emit(&velda_observability::TelemetryRecord {
@@ -531,15 +505,15 @@ async fn process_grpc_udp_request(
                 bytes_tx: 0,
                 upstream_ip: 0,
                 upstream_port: 0,
-                _cl0_pad: 0,
+                status_code: GrpcStatus::ResourceExhausted as u16,
                 route_id: route.id,
                 upstream_id: target_upstream,
                 ua_major_version,
                 rpc_msgs_or_flags: 1,
                 pipe: PipeKind::BufferedGrpcUdpUdp,
-                internal_status: velda_core::InternalStatus::RateLimited,
+                reason: velda_core::Reason::RateLimited,
                 method: velda_core::HttpMethod::Post,
-                _reserved: 0,
+                record_kind: 0,
                 ua_family,
                 ua_os,
                 url_len: log_url_len,
@@ -555,7 +529,7 @@ async fn process_grpc_udp_request(
     {
         crate::pipeline::mirror::dispatch_grpc_mirror(
             Arc::clone(mirror_up),
-            req.method.clone(),
+            req.method,
             req.uri.clone(),
             req.headers.clone(),
             req.body.clone(),
@@ -653,7 +627,7 @@ async fn process_grpc_udp_request(
     };
 
     let (mut resp, upstream_addr, completion_reason) = match pipe_res {
-        Ok((resp, addr)) => (resp, addr, velda_core::InternalStatus::Completed),
+        Ok((resp, addr)) => (resp, addr, velda_core::Reason::Ok),
         Err(e) => {
             tracing::warn!(
                 error = %e,
@@ -663,13 +637,20 @@ async fn process_grpc_udp_request(
             (
                 GrpcStatus::Unavailable.to_l7_response(Some("upstream unavailable")),
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             )
         }
     };
 
     if let Some(post_hooks) = &plan.post_response_hooks {
-        velda_plugin::run_post_response_plugins(post_hooks, &req.state, &req.headers, &mut resp);
+        velda_plugin::run_post_response_plan(
+            &plan.arena,
+            post_hooks,
+            &req.state,
+            &req.headers,
+            &mut resp,
+        )
+        .await;
     }
 
     let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
@@ -693,6 +674,13 @@ async fn process_grpc_udp_request(
             ),
             None => (0, 0),
         };
+        let grpc_status = resp
+            .headers
+            .get("grpc-status")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u8>().ok())
+            .map(GrpcStatus::from_u8)
+            .unwrap_or(GrpcStatus::Ok);
         global_telemetry_store().emit(&velda_observability::TelemetryRecord {
             request_id: velda_core::request_id::entropy(req.state.request_id),
             ingress_time_nanos: ingress_nanos,
@@ -702,15 +690,15 @@ async fn process_grpc_udp_request(
             bytes_tx: bytes_tx.min(u32::MAX as u64) as u32,
             upstream_ip,
             upstream_port,
-            _cl0_pad: 0,
+            status_code: grpc_status as u16,
             route_id: route.id,
             upstream_id: target_upstream,
             ua_major_version,
             rpc_msgs_or_flags: 1,
             pipe: pipe_kind,
-            internal_status: completion_reason,
+            reason: completion_reason,
             method: velda_core::HttpMethod::Post,
-            _reserved: 0,
+            record_kind: 0,
             ua_family,
             ua_os,
             url_len: log_url_len,

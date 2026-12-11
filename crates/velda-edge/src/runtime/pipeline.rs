@@ -6,7 +6,7 @@ use velda_http1::config::Http1Config;
 use velda_http2::config::Http2Config;
 use velda_http3::config::Http3Config;
 use velda_observability::sampling::TelemetrySampling;
-use velda_sync::post_sync::listener::ListenerConfig;
+use velda_sync::domain::listener::ListenerConfig;
 
 use crate::error::EdgeError;
 
@@ -575,7 +575,7 @@ fn resolve_telemetry_sampling(listener: &ListenerConfig) -> Result<TelemetrySamp
 #[cfg(test)]
 mod tests {
     use super::*;
-    use velda_sync::post_sync::listener::{
+    use velda_sync::domain::listener::{
         ListenerApplicationConfig, ListenerTlsConfig, ListenerTransportConfig,
     };
 
@@ -604,7 +604,7 @@ mod tests {
             http3: None,
             raw: None,
             telemetry_sampling: (app != "raw").then_some(
-                velda_sync::post_sync::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
+                velda_sync::domain::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
             ),
         }
     }
@@ -681,7 +681,7 @@ mod tests {
 
     #[test]
     fn telemetry_sampling() {
-        use velda_sync::post_sync::listener::ListenerTelemetrySamplingConfig;
+        use velda_sync::domain::listener::ListenerTelemetrySamplingConfig;
 
         let mut web = cfg("web-sampled", "tcp", "http", None, true);
         web.telemetry_sampling = Some(ListenerTelemetrySamplingConfig { rate: 0.0 });

@@ -48,6 +48,16 @@ pub(super) const BOOL_WIRE_ODD_SETTINGS: u64 = 1 << 5;
 pub(super) const BOOL_WIRE_NO_RFC7540: u64 = 1 << 6;
 
 #[inline(always)]
+pub(super) fn method_to_slot(m: HttpMethod) -> u32 {
+    let raw = m as u32;
+    if raw <= HttpMethod::Trace as u32 {
+        raw
+    } else {
+        0
+    }
+}
+
+#[inline(always)]
 pub(super) fn pseudo_code_to_slot(code: u8) -> u32 {
     if code == PSEUDO_ORDER_MASP {
         0
@@ -285,13 +295,20 @@ fn compile_single_rule(
     if let Some(list) = &w.method_in {
         let mut allowed = 0u64;
         for s in list {
-            let m = HttpMethod::from_bytes(s.trim().as_bytes());
-            if m == HttpMethod::Unknown && !s.trim().eq_ignore_ascii_case("unknown") {
-                return Err(PluginError::Config(format!(
-                    "Plugin '{plugin_id}' rule '{rid}': invalid HTTP method '{s}'"
-                )));
-            }
-            allowed |= 1u64 << (GRP_METHOD_SHIFT + (m as u32));
+            let trimmed = s.trim();
+            let slot = if trimmed.eq_ignore_ascii_case("unknown") {
+                0u32
+            } else {
+                let m = HttpMethod::from_str_ascii_case(trimmed);
+                if m != HttpMethod::Unknown && (m as u32) <= HttpMethod::Trace as u32 {
+                    m as u32
+                } else {
+                    return Err(PluginError::Config(format!(
+                        "Plugin '{plugin_id}' rule '{rid}': invalid HTTP method '{s}'"
+                    )));
+                }
+            };
+            allowed |= 1u64 << (GRP_METHOD_SHIFT + slot);
         }
         group_allow = (group_allow & !ALL_METHOD_BITS) | (group_allow & allowed);
     }

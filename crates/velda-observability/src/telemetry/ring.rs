@@ -2,7 +2,7 @@ use std::cell::UnsafeCell;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use velda_core::lut::InternalStatus;
+use velda_core::lut::Reason;
 use velda_core::memory::{
     ArenaRegion, FLAG_LOCAL, PAGE_SIZE, acquire_or_dedicated, register_global_owner,
 };
@@ -271,7 +271,7 @@ impl SpscTelemetryRing {
                     rec.ingress_time_nanos,
                     rec.bytes_rx.saturating_add(rec.bytes_tx),
                     rec.url_len as u32,
-                    rec.internal_status as u8,
+                    rec.reason as u8,
                 );
                 let s = src as *const __m128i;
                 let d = dst as *mut __m128i;
@@ -290,7 +290,7 @@ impl SpscTelemetryRing {
                     rec.ingress_time_nanos,
                     rec.bytes_rx.saturating_add(rec.bytes_tx),
                     rec.url_len as u32,
-                    rec.internal_status as u8,
+                    rec.reason as u8,
                 );
                 std::ptr::copy_nonoverlapping(src, dst, 1);
                 summary_tuple
@@ -300,7 +300,7 @@ impl SpscTelemetryRing {
                 first_ts_ns = ts_ns;
             }
             last_ts_ns = ts_ns;
-            if status_raw != InternalStatus::Completed as u8 {
+            if status_raw != Reason::Ok as u8 {
                 error_count += 1;
             }
             payload_bytes = payload_bytes.saturating_add(rx_tx);

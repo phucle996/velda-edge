@@ -1,5 +1,5 @@
 use velda_core::lut::decimal::{fast_format_ts_19digits_simd, fast_write_i64, fast_write_u64};
-use velda_core::lut::{InternalStatus, PipeKind};
+use velda_core::lut::{PipeKind, Reason};
 use velda_observability::MetricsSnapshot;
 
 use crate::background::metrics_exporter::config::OtlpTemporality;
@@ -33,12 +33,12 @@ impl OtlpJsonTemplate {
         root_header.extend_from_slice(agg.as_bytes());
         root_header.extend_from_slice(b",\"isMonotonic\":true,\"dataPoints\":[");
 
-        let mut req_tails = Vec::with_capacity(PipeKind::COUNT * InternalStatus::COUNT);
+        let mut req_tails = Vec::with_capacity(PipeKind::COUNT * Reason::COUNT);
         for &pipe in &PipeKind::ALL {
             let down = pipe.downstream_protocol().as_str();
             let up = pipe.upstream_protocol().as_str();
             let strat = pipe.strategy_str();
-            for &status in &InternalStatus::ALL {
+            for &status in &Reason::ALL {
                 let mut tail = Vec::with_capacity(256);
                 tail.extend_from_slice(
                     b"\",\"attributes\":[{\"key\":\"downstream\",\"value\":{\"stringValue\":\"",
@@ -48,9 +48,7 @@ impl OtlpJsonTemplate {
                 tail.extend_from_slice(up.as_bytes());
                 tail.extend_from_slice(b"\"}},{\"key\":\"pipe\",\"value\":{\"stringValue\":\"");
                 tail.extend_from_slice(strat.as_bytes());
-                tail.extend_from_slice(
-                    b"\"}},{\"key\":\"internal_status\",\"value\":{\"stringValue\":\"",
-                );
+                tail.extend_from_slice(b"\"}},{\"key\":\"reason\",\"value\":{\"stringValue\":\"");
                 tail.extend_from_slice(status.as_bytes());
                 tail.extend_from_slice(b"\"}}]}");
                 req_tails.push(tail);
@@ -111,7 +109,7 @@ impl OtlpJsonTemplate {
 
         let mut first = true;
         for p in &snapshot.pipelines {
-            let base = (p.pipe as usize) * InternalStatus::COUNT;
+            let base = (p.pipe as usize) * Reason::COUNT;
             let mut mask = p.status_mask;
             while mask != 0 {
                 let status_idx = mask.trailing_zeros() as usize;
@@ -190,7 +188,7 @@ mod tests {
         store.record_stream_completion_on_core(
             0,
             PipeKind::BufferedH1H1,
-            StreamCompletion::new(InternalStatus::Completed, 42, 84, 1_000_000, 200_000),
+            StreamCompletion::new(Reason::Ok, 42, 84, 1_000_000, 200_000),
         );
         let snapshot = store.snapshot();
         let template = OtlpJsonTemplate::new("test-service", OtlpTemporality::Delta);
@@ -210,7 +208,7 @@ mod tests {
         };
         assert_eq!(sum.aggregation_temporality, 1);
         assert_eq!(sum.data_points.len(), 1);
-        assert_eq!(sum.data_points[0].attributes[3].key, "internal_status");
+        assert_eq!(sum.data_points[0].attributes[3].key, "reason");
 
         let len1 = buf.len();
         template.format_into(&snapshot, &mut buf);

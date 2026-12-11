@@ -52,7 +52,7 @@ pub(crate) async fn serve(
                 stats.server_to_client_bytes,
                 up_ip,
                 up_port,
-                velda_core::InternalStatus::Completed,
+                velda_core::Reason::Ok,
                 None,
             )
         }
@@ -70,7 +70,7 @@ pub(crate) async fn serve(
                 0,
                 up_ip,
                 up_port,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
                 Some(e.to_string()),
             )
         }
@@ -79,7 +79,7 @@ pub(crate) async fn serve(
             0,
             0,
             0,
-            velda_core::InternalStatus::UpstreamError,
+            velda_core::Reason::UpstreamError,
             Some(e.to_string()),
         ),
     };
@@ -92,15 +92,15 @@ pub(crate) async fn serve(
         bytes_tx: tx.min(u32::MAX as u64) as u32,
         upstream_ip,
         upstream_port,
-        _cl0_pad: 0,
+        status_code: 0,
         route_id,
         upstream_id,
         ua_major_version: 0,
         rpc_msgs_or_flags: 0,
         pipe: velda_core::PipeKind::TcpTcp,
-        internal_status: completion,
+        reason: completion,
         method: velda_core::HttpMethod::Unknown,
-        _reserved: 0,
+        record_kind: 0,
         ua_family: velda_core::UaFamily::None,
         ua_os: velda_core::UaOs::Unknown,
         url_len: 0,

@@ -26,22 +26,21 @@ fn status_bitmask_isolation() {
     store.record_stream_completion_on_core(
         0,
         PipeKind::BufferedH1H1,
-        StreamCompletion::new(InternalStatus::Completed, 10, 20, 1_000_000, 0),
+        StreamCompletion::new(Reason::Ok, 10, 20, 1_000_000, 0),
     );
     store.record_stream_completion_on_core(
         1,
         PipeKind::BufferedH1H1,
-        StreamCompletion::new(InternalStatus::UpstreamStale, 0, 0, 500_000, 0),
+        StreamCompletion::new(Reason::UpstreamStale, 0, 0, 500_000, 0),
     );
 
     let snap = store.snapshot();
     let p = snap.find_pipeline(PipeKind::BufferedH1H1).unwrap();
-    let expected_mask =
-        (1u64 << InternalStatus::Completed as u64) | (1u64 << InternalStatus::UpstreamStale as u64);
+    let expected_mask = (1u64 << Reason::Ok as u64) | (1u64 << Reason::UpstreamStale as u64);
     assert_eq!(p.status_mask, expected_mask);
-    assert_eq!(p.count(InternalStatus::Completed), 1);
-    assert_eq!(p.count(InternalStatus::UpstreamStale), 1);
-    assert_eq!(p.count(InternalStatus::RouteNotFound), 0);
+    assert_eq!(p.count(Reason::Ok), 1);
+    assert_eq!(p.count(Reason::UpstreamStale), 1);
+    assert_eq!(p.count(Reason::RouteNotFound), 0);
 
     let idle = snap.find_pipeline(PipeKind::DuplexH3H3).unwrap();
     assert_eq!(idle.status_mask, 0);
@@ -63,16 +62,16 @@ fn record_completion() {
 
     store.record_stream_completion(
         PipeKind::ServerStreamH2H1,
-        StreamCompletion::new(InternalStatus::Completed, 128, 1024, 3_000_000, 1_000_000),
+        StreamCompletion::new(Reason::Ok, 128, 1024, 3_000_000, 1_000_000),
     );
 
     let snap = store.snapshot();
     let pipe = snap.find_pipeline(PipeKind::ServerStreamH2H1).unwrap();
 
     assert_eq!(pipe.active_streams, 0);
-    assert_eq!(pipe.count(InternalStatus::Completed), 1);
-    assert_eq!(pipe.count(InternalStatus::UpstreamError), 0);
-    assert_eq!(pipe.status_mask, 1u64 << InternalStatus::Completed as u64);
+    assert_eq!(pipe.count(Reason::Ok), 1);
+    assert_eq!(pipe.count(Reason::UpstreamError), 0);
+    assert_eq!(pipe.status_mask, 1u64 << Reason::Ok as u64);
     assert_eq!(pipe.total_requests(), 1);
     assert_eq!(pipe.bytes_rx, 128);
     assert_eq!(pipe.bytes_tx, 1024);
@@ -94,9 +93,9 @@ fn concurrent_recording() {
         handles.push(std::thread::spawn(move || {
             for i in 0..requests_per_thread {
                 let status = if i % 10 == 0 {
-                    InternalStatus::InternalError
+                    Reason::InternalError
                 } else {
-                    InternalStatus::Completed
+                    Reason::Ok
                 };
                 store_clone.record_stream_start(PipeKind::BufferedH1H1);
                 store_clone.record_stream_completion(
@@ -118,11 +117,11 @@ fn concurrent_recording() {
     assert_eq!(pipe.total_requests(), expected_total as u64);
     assert_eq!(pipe.active_streams, 0);
     assert_eq!(
-        pipe.count(InternalStatus::InternalError),
+        pipe.count(Reason::InternalError),
         (expected_total / 10) as u64
     );
     assert_eq!(
-        pipe.count(InternalStatus::Completed),
+        pipe.count(Reason::Ok),
         (expected_total - (expected_total / 10)) as u64
     );
     assert_eq!(pipe.bytes_rx, expected_total as u64 * 64);
@@ -280,7 +279,7 @@ fn pipeline_aggregation_bps() {
         store.record_stream_completion(
             PipeKind::BufferedH1H1,
             StreamCompletion {
-                internal_status: InternalStatus::Completed,
+                reason: Reason::Ok,
                 bytes_rx: 100,
                 bytes_tx: 500,
                 duration_ns: 2_000_000,
@@ -292,7 +291,7 @@ fn pipeline_aggregation_bps() {
         store.record_stream_completion(
             PipeKind::BufferedH1H1,
             StreamCompletion {
-                internal_status: InternalStatus::InternalError,
+                reason: Reason::InternalError,
                 bytes_rx: 50,
                 bytes_tx: 200,
                 duration_ns: 50_000_000,
@@ -305,7 +304,7 @@ fn pipeline_aggregation_bps() {
         store.record_stream_completion(
             PipeKind::DuplexH2H2,
             StreamCompletion {
-                internal_status: InternalStatus::Completed,
+                reason: Reason::Ok,
                 bytes_rx: 200,
                 bytes_tx: 1000,
                 duration_ns: 8_000_000,
@@ -323,8 +322,8 @@ fn pipeline_aggregation_bps() {
 
     let totals = snap.aggregate_pipelines();
     assert_eq!(totals.total_requests(), 150);
-    assert_eq!(totals.count(InternalStatus::Completed), 140);
-    assert_eq!(totals.count(InternalStatus::InternalError), 10);
+    assert_eq!(totals.count(Reason::Ok), 140);
+    assert_eq!(totals.count(Reason::InternalError), 10);
     assert_eq!(totals.bytes_rx, 90 * 100 + 10 * 50 + 50 * 200);
     assert_eq!(totals.bytes_tx, 90 * 500 + 10 * 200 + 50 * 1000);
     assert_eq!(totals.success_rate_basis_points(), 9_333);
@@ -342,7 +341,7 @@ fn per_core_sharded_aggregation() {
             core_id,
             PipeKind::BufferedH1H1,
             StreamCompletion {
-                internal_status: InternalStatus::Completed,
+                reason: Reason::Ok,
                 bytes_rx: 100,
                 bytes_tx: 500,
                 duration_ns: (core_id as u64 + 1) * 1_000_000,
@@ -355,7 +354,7 @@ fn per_core_sharded_aggregation() {
     let p = snap.find_pipeline(PipeKind::BufferedH1H1).unwrap();
 
     assert_eq!(p.total_requests(), 4);
-    assert_eq!(p.count(InternalStatus::Completed), 4);
+    assert_eq!(p.count(Reason::Ok), 4);
     assert_eq!(p.bytes_rx, 400);
     assert_eq!(p.bytes_tx, 2000);
     assert_eq!(p.success_rate_basis_points(), 10_000);
@@ -369,7 +368,7 @@ fn sharded_snapshot_aggregation() {
         (
             0,
             PipeKind::BufferedH1H1,
-            InternalStatus::Completed,
+            Reason::Ok,
             100,
             500,
             1_000_000,
@@ -378,7 +377,7 @@ fn sharded_snapshot_aggregation() {
         (
             1,
             PipeKind::BufferedH1H1,
-            InternalStatus::ClientCanceled,
+            Reason::ClientCanceled,
             50,
             150,
             4_000_000,
@@ -387,7 +386,7 @@ fn sharded_snapshot_aggregation() {
         (
             2,
             PipeKind::BufferedH1H1,
-            InternalStatus::RouteNotFound,
+            Reason::RouteNotFound,
             80,
             200,
             8_000_000,
@@ -396,7 +395,7 @@ fn sharded_snapshot_aggregation() {
         (
             3,
             PipeKind::BufferedH1H1,
-            InternalStatus::InternalError,
+            Reason::InternalError,
             20,
             100,
             45_000_000,
@@ -405,7 +404,7 @@ fn sharded_snapshot_aggregation() {
         (
             0,
             PipeKind::DuplexH2H2,
-            InternalStatus::Completed,
+            Reason::Ok,
             1024,
             4096,
             150_000_000,
@@ -414,7 +413,7 @@ fn sharded_snapshot_aggregation() {
         (
             1,
             PipeKind::DuplexH2H2,
-            InternalStatus::UpstreamError,
+            Reason::UpstreamError,
             30,
             80,
             800_000_000,
@@ -423,7 +422,7 @@ fn sharded_snapshot_aggregation() {
         (
             2,
             PipeKind::DuplexH2H2,
-            InternalStatus::Completed,
+            Reason::Ok,
             5000,
             12000,
             1_500_000_000,
@@ -432,7 +431,7 @@ fn sharded_snapshot_aggregation() {
         (
             3,
             PipeKind::ServerStreamH3H2,
-            InternalStatus::Completed,
+            Reason::Ok,
             256,
             1024,
             3_000_000,
@@ -445,7 +444,7 @@ fn sharded_snapshot_aggregation() {
             core_id,
             pipe,
             StreamCompletion {
-                internal_status: status,
+                reason: status,
                 bytes_rx: rx,
                 bytes_tx: tx,
                 duration_ns: dur_ns,
@@ -460,11 +459,11 @@ fn sharded_snapshot_aggregation() {
 
     let tot = snap.aggregate_pipelines();
     assert_eq!(tot.total_requests(), 8);
-    assert_eq!(tot.count(InternalStatus::Completed), 4);
-    assert_eq!(tot.count(InternalStatus::ClientCanceled), 1);
-    assert_eq!(tot.count(InternalStatus::RouteNotFound), 1);
-    assert_eq!(tot.count(InternalStatus::UpstreamError), 1);
-    assert_eq!(tot.count(InternalStatus::InternalError), 1);
+    assert_eq!(tot.count(Reason::Ok), 4);
+    assert_eq!(tot.count(Reason::ClientCanceled), 1);
+    assert_eq!(tot.count(Reason::RouteNotFound), 1);
+    assert_eq!(tot.count(Reason::UpstreamError), 1);
+    assert_eq!(tot.count(Reason::InternalError), 1);
 }
 
 #[test]

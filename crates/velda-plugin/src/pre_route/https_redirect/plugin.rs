@@ -1,6 +1,6 @@
 use http::header::{CONTENT_LENGTH, HOST, LOCATION};
 use http::{HeaderName, HeaderValue, StatusCode};
-use velda_core::{Action, Body, HeaderWorkspace, InternalStatus, L7Request, L7Response};
+use velda_core::{Action, Body, HeaderWorkspace, L7Request, L7Response, Reason};
 
 use crate::capability::{AccessLevel, PluginCapability, SupportedProtocols};
 use crate::config::PluginConfig;
@@ -99,20 +99,20 @@ impl HttpsRedirectPlugin {
             Some(auth) => auth.as_str(),
             None => match req.headers.get(&HOST).and_then(|v| v.to_str().ok()) {
                 Some(h) => h,
-                None => return Action::Status(InternalStatus::BadRequest),
+                None => return Action::Status(Reason::BadRequest),
             },
         };
 
         let Some(hostname) = strip_port(raw_host) else {
-            return Action::Status(InternalStatus::BadRequest);
+            return Action::Status(Reason::BadRequest);
         };
         if has_unsafe_header_bytes(hostname) {
-            return Action::Status(InternalStatus::BadRequest);
+            return Action::Status(Reason::BadRequest);
         }
 
         let pq = req.uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
         if has_unsafe_header_bytes(pq) {
-            return Action::Status(InternalStatus::BadRequest);
+            return Action::Status(Reason::BadRequest);
         }
 
         let port_str = self.port_suffix.as_deref().unwrap_or("");
@@ -134,7 +134,7 @@ impl HttpsRedirectPlugin {
 
             match HeaderValue::from_bytes(&buf[..pos]) {
                 Ok(v) => v,
-                Err(_) => return Action::Status(InternalStatus::BadRequest),
+                Err(_) => return Action::Status(Reason::BadRequest),
             }
         } else {
             let mut loc = String::with_capacity(total_len);
@@ -144,7 +144,7 @@ impl HttpsRedirectPlugin {
             loc.push_str(pq);
             match HeaderValue::from_str(&loc) {
                 Ok(v) => v,
-                Err(_) => return Action::Status(InternalStatus::BadRequest),
+                Err(_) => return Action::Status(Reason::BadRequest),
             }
         };
 
@@ -276,7 +276,7 @@ mod tests {
         let mut no_host = make_req("/health", None, Some("http"));
         assert!(matches!(
             plugin_308.on_request(&mut no_host),
-            Action::Status(InternalStatus::BadRequest)
+            Action::Status(Reason::BadRequest)
         ));
     }
 

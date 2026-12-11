@@ -17,7 +17,7 @@ pub(crate) struct HttpCacheLookupConfig {
 }
 
 fn is_valid_http_method(m: &str) -> bool {
-    velda_core::lut::HttpMethod::from_bytes(m.trim().as_bytes())
+    velda_core::lut::HttpMethod::from_str_ascii_case(m.trim())
         != velda_core::lut::HttpMethod::Unknown
 }
 

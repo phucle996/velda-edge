@@ -120,10 +120,16 @@ impl BackgroundPlugin for MetricsExporterPlugin {
 impl MetricsExporterPlugin {
     async fn execute(self: Arc<Self>, shutdown: watch::Receiver<bool>) -> Result<(), PluginError> {
         let mut providers = Vec::with_capacity(self.slots.len());
-        for slot in &self.slots {
+        for (idx, slot) in self.slots.iter().enumerate() {
             let provider = match slot {
                 TargetSlot::Pull(cfg) => {
-                    MetricsProvider::from_pull(cfg.clone(), Arc::clone(&self.metrics_store))?
+                    let socket_key =
+                        format!("metrics_exporter_pull_{}_{}_{}", self.id, idx, cfg.listen);
+                    MetricsProvider::from_pull(
+                        socket_key,
+                        cfg.clone(),
+                        Arc::clone(&self.metrics_store),
+                    )?
                 }
                 TargetSlot::Push { config, attachment } => {
                     let attached = attachment.get().ok_or_else(|| {

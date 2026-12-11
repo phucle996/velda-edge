@@ -119,7 +119,7 @@ RFC 9113 §8.2.2 strictly forbids hop-by-hop headers in HTTP/2 requests and resp
 | **Multiplexed Concurrency (64 Streams)** | **5.31 µs / op** | 188.40 K ops/s |
 | **Memory Leak (20,000 Ops)** | **0 B Net Heap Growth** | Verified Zero-Leak |
 
-*For complete benchmarks and reproducible test methodologies, see [`benchmark.md`](benchmark.md).*
+*For complete benchmarks and reproducible test methodologies, see [`benchmark.md`](BENCHMARK.md).*
 
 ---
 

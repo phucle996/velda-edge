@@ -126,6 +126,67 @@ impl SocketManager {
         })
     }
 
+    pub fn replace_traffic_sockets(
+        &self,
+        desired: &[(u128, u16, SocketProtocol, String)],
+    ) -> Result<(), SocketError> {
+        let mut claims = self.claims.write().unwrap();
+
+        for (idx, (ip, port_be, protocol, owner_id)) in desired.iter().enumerate() {
+            for existing in claims.iter() {
+                if existing.role == SocketRole::Traffic {
+                    continue;
+                }
+                if existing.protocol == *protocol
+                    && existing.addr == Some((*ip, *port_be))
+                    && existing.owner_id != *owner_id
+                {
+                    return Err(SocketError::Conflict {
+                        existing_owner: existing.owner_id.clone(),
+                        existing_role: existing.role,
+                        conflicting_owner: owner_id.clone(),
+                        conflicting_role: SocketRole::Traffic,
+                        binding: format_raw_addr(*ip, *port_be),
+                    });
+                }
+            }
+            for (prev_ip, prev_port_be, prev_proto, prev_owner) in &desired[..idx] {
+                if prev_proto == protocol
+                    && (*prev_ip, *prev_port_be) == (*ip, *port_be)
+                    && prev_owner != owner_id
+                {
+                    return Err(SocketError::Conflict {
+                        existing_owner: prev_owner.clone(),
+                        existing_role: SocketRole::Traffic,
+                        conflicting_owner: owner_id.clone(),
+                        conflicting_role: SocketRole::Traffic,
+                        binding: format_raw_addr(*ip, *port_be),
+                    });
+                }
+            }
+        }
+
+        claims.retain(|c| c.role != SocketRole::Traffic);
+        for (ip, port_be, protocol, owner_id) in desired {
+            let duplicate = claims.iter().any(|c| {
+                c.role == SocketRole::Traffic
+                    && c.protocol == *protocol
+                    && c.addr == Some((*ip, *port_be))
+                    && c.owner_id == *owner_id
+            });
+            if !duplicate {
+                claims.push(SocketClaim {
+                    protocol: *protocol,
+                    addr: Some((*ip, *port_be)),
+                    path: None,
+                    role: SocketRole::Traffic,
+                    owner_id: owner_id.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     pub fn register_management_uds(
         &self,
         path: impl Into<String>,
@@ -355,6 +416,16 @@ impl SocketManager {
                 conflicting_role: claim.role,
                 binding,
             });
+        }
+
+        if let Some(existing) = claims.iter_mut().find(|e| {
+            e.protocol == claim.protocol
+                && e.addr == claim.addr
+                && e.path == claim.path
+                && e.owner_id == claim.owner_id
+        }) {
+            existing.role = claim.role;
+            return Ok(());
         }
 
         claims.push(claim);

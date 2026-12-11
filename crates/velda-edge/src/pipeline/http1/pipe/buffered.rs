@@ -3,6 +3,7 @@ use crate::upstream::Http1Upstream;
 use crate::upstream::Http2Upstream;
 use crate::upstream::Http3Upstream;
 use crate::upstream::LeaseGuard;
+use bytes::Buf;
 use bytes::BytesMut;
 use http::StatusCode;
 use http::header::CONTENT_TYPE;
@@ -133,6 +134,7 @@ fn retry_stale_exchange<'a, 'g>(
         match upstream.acquire_fresh().await {
             Ok(mut fresh_lease) => {
                 *fresh_endpoint = Some(fresh_lease.endpoint);
+                upstream_read_buf.clear();
                 let retry_res = async {
                     send_request_parts(
                         &req.method,
@@ -202,7 +204,8 @@ fn read_remaining_response_body<'a>(
             }
             Http1BodyFraming::Chunked => loop {
                 match velda_http1::wire::parse_chunked_body(upstream_read_buf, max_body_size)? {
-                    Some((_consumed, body)) => {
+                    Some((consumed, body)) => {
+                        upstream_read_buf.advance(consumed);
                         let bytes = body.to_bytes();
                         return Ok((bytes.len(), Some(bytes)));
                     }
@@ -279,9 +282,10 @@ where
     let mut fresh_endpoint = None;
     let upstream_write_buf = &mut conn.upstream_write_buf;
     let upstream_read_buf = &mut conn.upstream_read_buf;
-    let req_sleep = &mut conn.req_sleep;
-    let req_deadline_sec = &mut conn.req_deadline_sec;
+    let req_sleep = &mut conn.timer_sleep;
+    let req_deadline_sec = &mut conn.timer_deadline_sec;
     let upstream_exchange = async {
+        upstream_read_buf.clear();
         let first_res = {
             send_request_parts(
                 &req.method,
@@ -312,6 +316,8 @@ where
             Err(e) => return Err(e),
         };
 
+        let upstream_wants_close =
+            resp_head.version == http::Version::HTTP_10 || is_connection_close(&resp_head.headers);
         sanitize_headers(&mut resp_head.headers);
         if let Some(req_id) = req
             .headers
@@ -395,7 +401,12 @@ where
             }
         };
 
-        Ok((resp_head, body_len, decoded_chunk_bytes))
+        Ok((
+            resp_head,
+            body_len,
+            decoded_chunk_bytes,
+            upstream_wants_close,
+        ))
     };
 
     let exchange_res = velda_http1::server::connection::run_with_conn_timeout(
@@ -409,7 +420,7 @@ where
         conn.last_upstream_ip = ep.0;
         conn.last_upstream_port_be = ep.1;
     }
-    let (mut resp_head, body_len, decoded_chunk_bytes) = match exchange_res {
+    let (mut resp_head, body_len, decoded_chunk_bytes, upstream_wants_close) = match exchange_res {
         Some(Ok(res)) => res,
         Some(Err(e)) => return Err(e),
         None => {
@@ -428,12 +439,22 @@ where
         }
     };
 
-    let upstream_lease = lease_guard.commit();
-
     let is_head = req.method == http::Method::HEAD;
     let is_no_body_status = resp_head.status.is_informational()
         || resp_head.status == http::StatusCode::NO_CONTENT
         || resp_head.status == http::StatusCode::NOT_MODIFIED;
+
+    let can_reuse_upstream = !upstream_wants_close
+        && if is_head || is_no_body_status || decoded_chunk_bytes.is_some() {
+            conn.upstream_read_buf.is_empty()
+        } else {
+            conn.upstream_read_buf.len() == body_len
+        };
+    if can_reuse_upstream {
+        drop(lease_guard.commit());
+    } else {
+        drop(lease_guard);
+    }
 
     if req.version == http::Version::HTTP_10 {
         resp_head.version = http::Version::HTTP_10;
@@ -461,7 +482,14 @@ where
             std::mem::take(&mut resp_head.headers),
             initial_body,
         );
-        velda_plugin::run_post_response_plugins(post_hooks, req_state, &req.headers, &mut l7_resp);
+        velda_plugin::run_post_response_plan(
+            &plan.arena,
+            post_hooks,
+            req_state,
+            &req.headers,
+            &mut l7_resp,
+        )
+        .await;
         resp_head.status = l7_resp.status;
         resp_head.headers = l7_resp.headers;
         if l7_resp.body.is_empty() {
@@ -497,8 +525,6 @@ where
         },
         force_close,
     );
-
-    drop(upstream_lease);
 
     if !is_no_body && actual_body_len > 0 {
         let (mut b1, mut b2) = if let Some(b) = &transformed_body {
@@ -632,7 +658,7 @@ where
     let max_body_size = h2_config.max_body_size.min(conn.config().max_body_size);
     let mut pipe_res = send_h2_buffered(
         &client,
-        &req_head,
+        &mut req_head,
         &body_bytes,
         is_tls,
         upstream_host,
@@ -651,7 +677,7 @@ where
             conn.last_upstream_port_be = fresh_lease.endpoint.1;
             pipe_res = send_h2_buffered(
                 &fresh_client,
-                &req_head,
+                &mut req_head,
                 &body_bytes,
                 is_tls,
                 upstream_host,
@@ -679,12 +705,14 @@ where
                     std::mem::take(&mut resp.headers),
                     initial_body,
                 );
-                velda_plugin::run_post_response_plugins(
+                velda_plugin::run_post_response_plan(
+                    &plan.arena,
                     post_hooks,
                     req_state,
                     &req_head.headers,
                     &mut l7_resp,
-                );
+                )
+                .await;
                 resp.status = l7_resp.status;
                 resp.headers = l7_resp.headers;
                 if !matches!(l7_resp.body, velda_core::Body::Empty) {
@@ -719,7 +747,7 @@ where
 
 async fn send_h2_buffered(
     client: &velda_http2::client::connection::Http2Client,
-    req_head: &Http1ServerRequestHead,
+    req_head: &mut Http1ServerRequestHead,
     body: &bytes::Bytes,
     is_tls: bool,
     upstream_host: &str,
@@ -737,7 +765,7 @@ async fn send_h2_buffered(
         .path_and_query()
         .map(|pq| pq.as_str())
         .unwrap_or("/");
-    let uri = http::Uri::builder()
+    let mut uri = http::Uri::builder()
         .scheme(scheme)
         .authority(authority)
         .path_and_query(path_and_query)
@@ -746,12 +774,7 @@ async fn send_h2_buffered(
 
     let has_body = !body.is_empty();
     let (response_future, mut send_stream) = client
-        .send_request(
-            req_head.method.clone(),
-            uri,
-            req_head.headers.clone(),
-            !has_body,
-        )
+        .send_request_reusable(req_head.method, &mut uri, &mut req_head.headers, !has_body)
         .await?;
     if has_body {
         send_stream.send_data(body.clone(), true)?;
@@ -883,7 +906,7 @@ where
     conn.last_upstream_ip = __u_ip;
     conn.last_upstream_port_be = __u_port;
 
-    let mut pipe_res = client.send_request(l7_req.clone()).await;
+    let mut pipe_res = client.send_request(&l7_req).await;
     let mut _fresh_lease_guard = None;
     if pipe_res
         .as_ref()
@@ -900,7 +923,7 @@ where
             let (__u_ip, __u_port) = fresh_client.target();
             conn.last_upstream_ip = __u_ip;
             conn.last_upstream_port_be = __u_port;
-            pipe_res = fresh_client.send_request(l7_req.clone()).await;
+            pipe_res = fresh_client.send_request(&l7_req).await;
             _fresh_lease_guard = Some(fresh_lease);
         }
     } else {
@@ -915,12 +938,14 @@ where
                     .insert(crate::pipeline::X_REQUEST_ID, req_id.clone());
             }
             if let Some(post_hooks) = &plan.post_response_hooks {
-                velda_plugin::run_post_response_plugins(
+                velda_plugin::run_post_response_plan(
+                    &plan.arena,
                     post_hooks,
                     req_state,
                     &l7_req.headers,
                     &mut l7_resp,
-                );
+                )
+                .await;
             }
             meta.inject_response_headers(&mut l7_resp.headers);
             let server_resp = Http1ServerResponse::new(

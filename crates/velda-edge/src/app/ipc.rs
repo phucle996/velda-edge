@@ -7,7 +7,7 @@ use tokio::sync::{Mutex, watch};
 
 use velda_ingress::IngressHandle;
 use velda_plugin::{PluginTaskState, Task, TaskHandle, reconcile_plugin_tasks, spawn_task};
-use velda_sync::ipc::SyncNotification;
+use velda_sync::post_sync::ipc::SyncNotification;
 
 use crate::app::reload::apply_reload;
 use crate::error::EdgeError;
@@ -38,6 +38,16 @@ pub(crate) async fn run_ipc_server(
     }
 
     let listener = UnixListener::bind(&socket_path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
+        if let Some(parent) = socket_path.parent()
+            && let Ok(meta) = fs::metadata(parent)
+        {
+            let _ = chown(&socket_path, Some(meta.uid()), Some(meta.gid()));
+        }
+        let _ = fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o660));
+    }
     tracing::info!(socket = %socket_path.display(), "IPC UDS server listening for sync notifications");
 
     loop {
@@ -103,7 +113,7 @@ async fn handle_ipc_client(
                 task_weight: 1,
                 fut: async move {
                     let _guard = job.reload_lock.lock().await;
-                    if let Err(e) = apply_reload(
+                    let _outcome = match apply_reload(
                         &job.shared_runtime,
                         &job.runtime_dir,
                         &notif,
@@ -111,14 +121,24 @@ async fn handle_ipc_client(
                     )
                     .await
                     {
-                        tracing::error!(error = %e, "Failed to apply runtime reload from IPC notification");
-                        return;
-                    }
+                        Ok(o) => o,
+                        Err(e) => {
+                            tracing::error!(error = %e, "Failed to apply runtime reload from IPC notification");
+                            return;
+                        }
+                    };
                     if let Some(ref coord) = job.coordinator {
-                        let plugins = job.shared_runtime.load().plugins.background_plugins.clone();
+                        let plugin_table = job.shared_runtime.load().plugins.clone();
                         let mut guard = coord.lock().await;
-                        reconcile_plugin_tasks(&mut guard, &plugins, &job.supervisor, &job.shadow)
-                            .await;
+                        reconcile_plugin_tasks(
+                            &mut guard,
+                            &plugin_table.arena,
+                            &plugin_table.task_plan,
+                            &plugin_table.background_fingerprints,
+                            &job.supervisor,
+                            &job.shadow,
+                        )
+                        .await;
                     }
                 },
             },
@@ -136,11 +156,11 @@ mod tests {
     use std::collections::HashMap;
     use std::time::Duration;
     use tempfile::tempdir;
-    use velda_sync::ipc::send_notification;
-    use velda_sync::post_sync::listener::{
+    use velda_sync::domain::listener::{
         ListenerApplicationConfig, ListenerConfig, ListenerTransportConfig,
         compile_listeners_to_binary,
     };
+    use velda_sync::post_sync::ipc::send_notification;
 
     #[tokio::test]
     async fn ipc_reload() {

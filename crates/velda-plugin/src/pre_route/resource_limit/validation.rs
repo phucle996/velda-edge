@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::PluginError;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ResourceLimitConfig {
     pub max_uri_length: usize,
     pub max_headers_count: usize,

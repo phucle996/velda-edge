@@ -92,63 +92,53 @@ const STATUS_499: StatusCode = match StatusCode::from_u16(499) {
 };
 
 #[inline]
-const fn internal_status_to_http(internal: velda_core::InternalStatus) -> StatusCode {
-    use velda_core::InternalStatus;
+const fn reason_to_http(internal: velda_core::Reason) -> StatusCode {
+    use velda_core::Reason;
     match internal {
-        InternalStatus::Completed | InternalStatus::PoolKeep => StatusCode::OK,
-        InternalStatus::ClientCanceled | InternalStatus::PoolStreamCanceled => STATUS_499,
-        InternalStatus::UpstreamError
-        | InternalStatus::UpstreamDnsFailed
-        | InternalStatus::UpstreamConnectFailed
-        | InternalStatus::UpstreamTlsFailed
-        | InternalStatus::UpstreamStale
-        | InternalStatus::UpstreamRefused
-        | InternalStatus::UpstreamIo
-        | InternalStatus::UpstreamProtocolError => StatusCode::BAD_GATEWAY,
-        InternalStatus::UpstreamTimeout | InternalStatus::UpstreamConnectTimeout => {
-            StatusCode::GATEWAY_TIMEOUT
+        Reason::Ok | Reason::PoolKeep => StatusCode::OK,
+        Reason::ClientCanceled | Reason::PoolStreamCanceled => STATUS_499,
+        Reason::UpstreamError
+        | Reason::UpstreamDnsFailed
+        | Reason::UpstreamConnectFailed
+        | Reason::UpstreamTlsFailed
+        | Reason::UpstreamStale
+        | Reason::UpstreamRefused
+        | Reason::UpstreamIo
+        | Reason::UpstreamProtocolError => StatusCode::BAD_GATEWAY,
+        Reason::UpstreamTimeout | Reason::UpstreamConnectTimeout => StatusCode::GATEWAY_TIMEOUT,
+        Reason::RequestTimeout => StatusCode::REQUEST_TIMEOUT,
+        Reason::RouteNotFound => StatusCode::NOT_FOUND,
+        Reason::InternalError | Reason::InvalidRuntimeConfig => StatusCode::INTERNAL_SERVER_ERROR,
+        Reason::ServiceUnavailable
+        | Reason::NoEndpointsAvailable
+        | Reason::PoolExhausted
+        | Reason::PoolAcquisitionTimeout
+        | Reason::PoolEvict => StatusCode::SERVICE_UNAVAILABLE,
+        Reason::BadRequest
+        | Reason::DownstreamIo
+        | Reason::DownstreamTls
+        | Reason::SmugglingDetected
+        | Reason::StreamingViolation => StatusCode::BAD_REQUEST,
+        Reason::Unauthorized => StatusCode::UNAUTHORIZED,
+        Reason::Forbidden | Reason::WafBlocked | Reason::IpBlocked | Reason::BotBlocked => {
+            StatusCode::FORBIDDEN
         }
-        InternalStatus::RequestTimeout => StatusCode::REQUEST_TIMEOUT,
-        InternalStatus::RouteNotFound => StatusCode::NOT_FOUND,
-        InternalStatus::InternalError | InternalStatus::InvalidRuntimeConfig => {
-            StatusCode::INTERNAL_SERVER_ERROR
-        }
-        InternalStatus::ServiceUnavailable
-        | InternalStatus::NoEndpointsAvailable
-        | InternalStatus::PoolExhausted
-        | InternalStatus::PoolAcquisitionTimeout
-        | InternalStatus::PoolEvict => StatusCode::SERVICE_UNAVAILABLE,
-        InternalStatus::BadRequest
-        | InternalStatus::DownstreamIo
-        | InternalStatus::DownstreamTls
-        | InternalStatus::SmugglingDetected
-        | InternalStatus::StreamingViolation => StatusCode::BAD_REQUEST,
-        InternalStatus::Unauthorized => StatusCode::UNAUTHORIZED,
-        InternalStatus::Forbidden
-        | InternalStatus::WafBlocked
-        | InternalStatus::IpBlocked
-        | InternalStatus::BotBlocked => StatusCode::FORBIDDEN,
-        InternalStatus::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
-        InternalStatus::Conflict => StatusCode::CONFLICT,
-        InternalStatus::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
-        InternalStatus::UriTooLong => StatusCode::URI_TOO_LONG,
-        InternalStatus::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        InternalStatus::HeaderFieldsTooLarge => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
-        InternalStatus::RateLimited | InternalStatus::FloodDetected => {
-            StatusCode::TOO_MANY_REQUESTS
-        }
+        Reason::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
+        Reason::Conflict => StatusCode::CONFLICT,
+        Reason::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+        Reason::UriTooLong => StatusCode::URI_TOO_LONG,
+        Reason::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        Reason::HeaderFieldsTooLarge => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+        Reason::RateLimited | Reason::FloodDetected => StatusCode::TOO_MANY_REQUESTS,
     }
 }
 
 #[cold]
-pub fn status_response(
-    internal: velda_core::InternalStatus,
-    mut headers: HeaderWorkspace,
-) -> L7Response {
+pub fn status_response(internal: velda_core::Reason, mut headers: HeaderWorkspace) -> L7Response {
     const KEY_CACHE_CTRL: HeaderKey = HeaderKey::from_static("cache-control");
     const KEY_RETRY_AFTER: HeaderKey = HeaderKey::from_static("retry-after");
 
-    let status = internal_status_to_http(internal);
+    let status = reason_to_http(internal);
     headers.retain_bypass_only();
     headers.insert_prehashed(&KEY_CACHE_CTRL, HeaderValue::from_static("no-store"));
     if status == StatusCode::TOO_MANY_REQUESTS && !headers.contains_prehashed(&KEY_RETRY_AFTER) {
@@ -199,7 +189,7 @@ mod tests {
         ws.insert(http::header::HOST, HeaderValue::from_static("example.com"));
         ws.insert_bypass_u64(http::header::RETRY_AFTER, 42);
 
-        let resp = status_response(velda_core::InternalStatus::RateLimited, ws);
+        let resp = status_response(velda_core::Reason::RateLimited, ws);
         assert_eq!(resp.status, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(resp.version, Version::HTTP_2);
         assert!(resp.body.is_empty());

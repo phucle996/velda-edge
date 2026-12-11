@@ -10,6 +10,7 @@ use velda_core::{L7Request, L7Response};
 use super::driver::{ClientCommand, run_client_driver};
 use crate::config::GrpcConfig;
 use crate::outcome::GrpcOutcome;
+use crate::udp::wire::{UdpFrame, encode_qpack_request, encode_udp_frame, encode_varint};
 
 #[derive(Clone)]
 pub struct GrpcUdpClient {
@@ -19,13 +20,24 @@ pub struct GrpcUdpClient {
 }
 
 impl GrpcUdpClient {
-    pub async fn send_request(&self, req: L7Request) -> Result<L7Response, GrpcOutcome> {
+    pub async fn send_request(&self, req: &L7Request) -> Result<L7Response, GrpcOutcome> {
+        let mut header_buf = BytesMut::new();
+        encode_qpack_request(&req.method, &req.uri, &req.headers, &mut header_buf);
+        let header_len = header_buf.len();
+
+        let b = req.body.as_slice();
+        let mut wire_buf =
+            BytesMut::with_capacity(header_len.saturating_add(b.len()).saturating_add(24));
+        encode_udp_frame(&UdpFrame::Headers(header_buf.freeze()), &mut wire_buf);
+        if !b.is_empty() {
+            encode_varint(0x00, &mut wire_buf);
+            encode_varint(b.len() as u64, &mut wire_buf);
+            wire_buf.extend_from_slice(b);
+        }
+
         let (reply_tx, reply_rx) = oneshot::channel();
         self.command_tx
-            .send(ClientCommand::SendRequest {
-                request: req,
-                reply_tx,
-            })
+            .send(ClientCommand::SendRequest { wire_buf, reply_tx })
             .await
             .map_err(|_| GrpcOutcome::Protocol("connection closed".into()))?;
 

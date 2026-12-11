@@ -19,7 +19,7 @@ use velda_grpc::udp::client::connector::GrpcUdpClient;
 use velda_http2::server::request::Http2ServerRequestHead;
 
 async fn pipe_buffered_tcp(
-    head: &Http2ServerRequestHead,
+    head: &mut Http2ServerRequestHead,
     req_data: &Bytes,
     respond: &mut GrpcResponder,
     connector: &mut GrpcUpstreamConnector,
@@ -31,12 +31,7 @@ async fn pipe_buffered_tcp(
         let has_body = !req_data.is_empty();
 
         let (upstream_resp_fut, mut upstream_send_stream) = connector
-            .open_stream(
-                head.method.clone(),
-                head.uri.clone(),
-                head.headers.clone(),
-                !has_body,
-            )
+            .open_stream_reusable(head.method, &mut head.uri, &mut head.headers, !has_body)
             .await?;
 
         if has_body {
@@ -168,7 +163,7 @@ pub(crate) async fn serve_tcp(
                 0,
                 0,
                 None,
-                velda_core::InternalStatus::BadRequest,
+                velda_core::Reason::BadRequest,
             );
         }
     };
@@ -190,14 +185,14 @@ pub(crate) async fn serve_tcp(
                 bytes_rx,
                 0,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
     let mut upstream_addr = client.target();
 
     let mut res = pipe_buffered_tcp(
-        &server_stream.head,
+        &mut server_stream.head,
         &req_data,
         &mut server_stream.respond,
         &mut client,
@@ -216,7 +211,7 @@ pub(crate) async fn serve_tcp(
         if let Ok(mut fresh_client) = upstream.acquire_fresh(config).await {
             upstream_addr = fresh_client.target();
             res = pipe_buffered_tcp(
-                &server_stream.head,
+                &mut server_stream.head,
                 &req_data,
                 &mut server_stream.respond,
                 &mut fresh_client,
@@ -232,14 +227,14 @@ pub(crate) async fn serve_tcp(
             bytes_rx,
             bytes_tx,
             upstream_addr,
-            velda_core::InternalStatus::Completed,
+            velda_core::Reason::Ok,
         ),
         Err(_) => PipeOutcome::grpc(
             velda_grpc::GrpcStatus::Unavailable,
             bytes_rx,
             0,
             upstream_addr,
-            velda_core::InternalStatus::UpstreamError,
+            velda_core::Reason::UpstreamError,
         ),
     }
 }
@@ -265,7 +260,7 @@ async fn pipe_buffered_udp(
             }
         }
 
-        let resp = client.send_request(req.clone()).await?;
+        let resp = client.send_request(req).await?;
 
         let b = resp.body.as_slice();
         if !b.is_empty() {
@@ -308,17 +303,17 @@ pub(crate) async fn serve_udp(
                 0,
                 0,
                 None,
-                velda_core::InternalStatus::BadRequest,
+                velda_core::Reason::BadRequest,
             );
         }
     };
     let bytes_rx = req_data.len() as u64;
 
     let l7_req = L7Request::new(
-        server_stream.head.method.clone(),
-        server_stream.head.uri.clone(),
+        server_stream.head.method,
+        server_stream.head.uri,
         http::Version::HTTP_3,
-        server_stream.head.headers.clone(),
+        server_stream.head.headers,
         Body::Bytes(req_data),
     );
 
@@ -338,7 +333,7 @@ pub(crate) async fn serve_udp(
                 bytes_rx,
                 0,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -386,7 +381,7 @@ pub(crate) async fn serve_udp(
                 bytes_rx,
                 bytes_tx,
                 upstream_addr,
-                velda_core::InternalStatus::Completed,
+                velda_core::Reason::Ok,
             )
         }
         Err(_) => {
@@ -398,14 +393,14 @@ pub(crate) async fn serve_udp(
                 bytes_rx,
                 0,
                 upstream_addr,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             )
         }
     }
 }
 
 async fn pipe_buffered_rdma(
-    head: &Http2ServerRequestHead,
+    head: &mut Http2ServerRequestHead,
     req_data: &Bytes,
     respond: &mut GrpcResponder,
     connector: &mut GrpcUpstreamConnector,
@@ -416,12 +411,7 @@ async fn pipe_buffered_rdma(
     let workflow = async {
         let has_body = !req_data.is_empty();
         let (upstream_resp_fut, mut upstream_send_stream) = connector
-            .open_stream(
-                head.method.clone(),
-                head.uri.clone(),
-                head.headers.clone(),
-                !has_body,
-            )
+            .open_stream_reusable(head.method, &mut head.uri, &mut head.headers, !has_body)
             .await?;
 
         if has_body {
@@ -553,7 +543,7 @@ pub(crate) async fn serve_rdma(
                 0,
                 0,
                 None,
-                velda_core::InternalStatus::BadRequest,
+                velda_core::Reason::BadRequest,
             );
         }
     };
@@ -575,14 +565,14 @@ pub(crate) async fn serve_rdma(
                 bytes_rx,
                 0,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
     let mut upstream_addr = client.target();
 
     let mut res = pipe_buffered_rdma(
-        &server_stream.head,
+        &mut server_stream.head,
         &req_data,
         &mut server_stream.respond,
         &mut client,
@@ -601,7 +591,7 @@ pub(crate) async fn serve_rdma(
         if let Ok(mut fresh_client) = upstream.acquire_fresh(config).await {
             upstream_addr = fresh_client.target();
             res = pipe_buffered_rdma(
-                &server_stream.head,
+                &mut server_stream.head,
                 &req_data,
                 &mut server_stream.respond,
                 &mut fresh_client,
@@ -617,14 +607,14 @@ pub(crate) async fn serve_rdma(
             bytes_rx,
             bytes_tx,
             upstream_addr,
-            velda_core::InternalStatus::Completed,
+            velda_core::Reason::Ok,
         ),
         Err(_) => PipeOutcome::grpc(
             velda_grpc::GrpcStatus::Unavailable,
             bytes_rx,
             0,
             upstream_addr,
-            velda_core::InternalStatus::UpstreamError,
+            velda_core::Reason::UpstreamError,
         ),
     }
 }

@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 velda-core = { path = "../velda-core" }
+velda-container = { path = "../velda-container" }
 velda-etp = { path = "../velda-etp" }
 velda-ingress = { path = "../velda-ingress" }
 velda-sock = { path = "../velda-sock" }
@@ -53,6 +54,7 @@ default = ["jemalloc"]
 jemalloc = ["dep:tikv-jemallocator"]
 
 [dev-dependencies]
+velda-core = { path = "../velda-core", features = ["bench-harness"] }
 h2 = "0.4"
 tempfile = "3"
 rcgen = "0.14.10"
@@ -61,22 +63,6 @@ rustls-pki-types = "1"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "logging", "tls12"] }
 
 [[bench]]
-name = "single_thread_bench"
-harness = false
-
-[[bench]]
-name = "multi_thread_bench"
-harness = false
-
-[[bench]]
-name = "adversarial_bench"
-harness = false
-
-[[bench]]
-name = "memory_leak_bench"
-harness = false
-
-[[bench]]
-name = "l4_bench"
+name = "hotpath"
 harness = false
 

@@ -66,10 +66,18 @@ impl ValkeyEtp {
         }
     }
 
-    pub async fn warm(&self) -> Result<(), EtpError> {
+    pub async fn warm_lane(&self, lane_idx: usize) -> Result<(), EtpError> {
         match &self.branch {
-            ValkeyBranch::Standalone(p) => p.warm().await,
-            ValkeyBranch::Cluster(p) => p.warm().await,
+            ValkeyBranch::Standalone(p) => p.warm_lane(lane_idx).await,
+            ValkeyBranch::Cluster(p) => p.warm_lane(lane_idx).await,
+        }
+    }
+
+    #[inline]
+    pub fn reclaim_lane(&self, lane_idx: usize) -> usize {
+        match &self.branch {
+            ValkeyBranch::Standalone(p) => p.reclaim_lane(lane_idx),
+            ValkeyBranch::Cluster(p) => p.reclaim_lane(lane_idx),
         }
     }
 

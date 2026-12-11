@@ -191,6 +191,67 @@ pub fn owns_kind(kind: &str) -> bool {
     )
 }
 
+pub fn task_descriptor(config: &crate::config::PluginConfig) -> crate::task::PluginTaskDescriptor {
+    use crate::task::{MAX_TASK_WEIGHT, PluginTaskDescriptor, TaskPlane};
+    let obj = config.config.as_object();
+    let code_weight = match config.kind.as_str() {
+        "rate_limit" => {
+            let has_etp = obj
+                .and_then(|m| m.get("etp_id"))
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty());
+            if has_etp {
+                obj.and_then(|m| m.get("task_weight"))
+                    .and_then(|v| v.as_u64())
+                    .map(|w| w.min(MAX_TASK_WEIGHT as u64) as u8)
+                    .unwrap_or(20)
+            } else {
+                0
+            }
+        }
+        "api_metering" => {
+            let has_etp = obj
+                .and_then(|m| m.get("etp_id"))
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty());
+            if has_etp {
+                obj.and_then(|m| m.get("task_weight"))
+                    .and_then(|v| v.as_u64())
+                    .map(|w| w.clamp(1, MAX_TASK_WEIGHT as u64) as u8)
+                    .unwrap_or(15)
+            } else {
+                0
+            }
+        }
+        "jwt_auth" => {
+            let is_external = obj
+                .and_then(|m| m.get("mode"))
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case("external"));
+            if is_external {
+                obj.and_then(|m| m.get("task_weight"))
+                    .and_then(|v| v.as_u64())
+                    .map(|w| w.clamp(1, MAX_TASK_WEIGHT as u64) as u8)
+                    .unwrap_or(15)
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    };
+    PluginTaskDescriptor {
+        is_custom: false,
+        is_background_phase: false,
+        plane: if code_weight > 0 {
+            TaskPlane::Shadow
+        } else {
+            TaskPlane::Frontline
+        },
+        code_weight,
+        input_weight: 0,
+    }
+}
+
 pub fn instantiate(
     config: &crate::config::PluginConfig,
     upstream_ids: &[&str],

@@ -448,6 +448,9 @@ impl Drop for HeaderWorkspace {
 impl Clone for HeaderWorkspace {
     fn clone(&self) -> Self {
         let len = self.len as usize;
+        if len == 0 && self.cap == 0 {
+            return Self::detached();
+        }
         let mut block = PooledHeaderBlock::acquire_pooled(len.max(DEFAULT_HEADER_CAPACITY));
         // SAFETY: `block.cap >= len`, `block.ptr` and `self.ptr` are disjoint allocations,
         // and `block.slots_offset` is aligned for `HeaderSlot` with room for `block.cap` slots.
@@ -504,6 +507,19 @@ impl HeaderWorkspace {
     pub const DEFAULT_CAPACITY: usize = DEFAULT_HEADER_CAPACITY;
 
     #[inline(always)]
+    pub const fn detached() -> Self {
+        Self {
+            ptr: NonNull::<HeaderSlot>::dangling().cast::<u8>(),
+            layout: Layout::new::<HeaderSlot>(),
+            slots_offset: 0,
+            len: 0,
+            cap: 0,
+            proto_mask: 0,
+            ingress_time_nanos: 0,
+        }
+    }
+
+    #[inline(always)]
     fn from_block(mut block: PooledHeaderBlock, ingress_time_nanos: u64) -> Self {
         let ws = Self {
             ptr: block.ptr,
@@ -522,6 +538,11 @@ impl HeaderWorkspace {
     fn tags(&self) -> &[u8] {
         // SAFETY: `self.ptr` owns `self.cap >= self.len` initialized tag bytes at offset 0.
         unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len as usize) }
+    }
+
+    #[inline(always)]
+    pub fn tags_raw(&self) -> &[u8] {
+        self.tags()
     }
 
     #[inline(always)]
@@ -580,19 +601,25 @@ impl HeaderWorkspace {
         if cur_cap >= MAX_WIRE_HEADERS {
             return false;
         }
-        let next_cap = (cur_cap * 2).min(MAX_WIRE_HEADERS);
-        let mut new_block = PooledHeaderBlock::alloc_raw(next_cap);
+        let mut new_block = if cur_cap == 0 {
+            PooledHeaderBlock::acquire_pooled(DEFAULT_HEADER_CAPACITY)
+        } else {
+            let next_cap = (cur_cap * 2).min(MAX_WIRE_HEADERS);
+            PooledHeaderBlock::alloc_raw(next_cap)
+        };
         let n = self.len as usize;
 
-        // SAFETY: `new_block` is a disjoint allocation with capacity `next_cap >= n`;
-        // moving `n` initialized `HeaderSlot`s transfers ownership without running `Drop` on `old_block`.
-        unsafe {
-            std::ptr::copy_nonoverlapping(self.ptr.as_ptr(), new_block.ptr.as_ptr(), n);
-            std::ptr::copy_nonoverlapping(
-                self.ptr.as_ptr().add(self.slots_offset) as *const HeaderSlot,
-                new_block.ptr.as_ptr().add(new_block.slots_offset) as *mut HeaderSlot,
-                n,
-            );
+        if n > 0 {
+            // SAFETY: `new_block` is a disjoint allocation with capacity `>= n`;
+            // moving `n` initialized `HeaderSlot`s transfers ownership without running `Drop` on `old_block`.
+            unsafe {
+                std::ptr::copy_nonoverlapping(self.ptr.as_ptr(), new_block.ptr.as_ptr(), n);
+                std::ptr::copy_nonoverlapping(
+                    self.ptr.as_ptr().add(self.slots_offset) as *const HeaderSlot,
+                    new_block.ptr.as_ptr().add(new_block.slots_offset) as *mut HeaderSlot,
+                    n,
+                );
+            }
         }
 
         let old_block = PooledHeaderBlock {
@@ -606,7 +633,9 @@ impl HeaderWorkspace {
         self.slots_offset = new_block.slots_offset;
         self.cap = new_block.cap;
         new_block.cap = 0;
-        old_block.recycle_or_free();
+        if cur_cap > 0 {
+            old_block.recycle_or_free();
+        }
         true
     }
 

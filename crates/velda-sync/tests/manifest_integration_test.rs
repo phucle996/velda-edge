@@ -2,8 +2,8 @@ mod common;
 
 use std::fs;
 use tempfile::tempdir;
-use velda_sync::post_sync::{listener, plugin, route, tls, upstream};
-use velda_sync::provider::{LocalFileProvider, Provider};
+use velda_sync::domain::{listener, plugin, route, tls, upstream};
+use velda_sync::pre_sync::{LocalFileProvider, Provider};
 use velda_sync::{SyncComposition, SyncOutcome};
 
 #[tokio::test]
@@ -115,7 +115,7 @@ async fn etp_mismatch_rejected() {
             "id": "redis-wrong",
             "kind": "redis",
             "security": "plain",
-            "pool": { "pool_size": 2, "connect_timeout_ms": 2000, "idle_timeout_ms": 60000 },
+            "pool": { "prewarm": 0, "connect_timeout_ms": 2000, "idle_timeout_ms": 60000 },
             "settings": { "host": "127.0.0.1", "port": 6379 }
         }));
     fs::write(
@@ -177,8 +177,7 @@ async fn plugin_instance_and_canary_upstream() {
                 "config": {
                     "mode": "allow",
                     "allow_cidrs": ["10.0.0.0/8"],
-                    "deny_cidrs": [],
-                    "client_ip_source": "x_forwarded_for"
+                    "deny_cidrs": []
                 }
             },
             {

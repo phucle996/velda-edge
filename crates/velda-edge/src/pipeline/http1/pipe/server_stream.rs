@@ -2,6 +2,7 @@ use crate::pipeline::DownstreamMeta;
 use crate::upstream::Http1Upstream;
 use crate::upstream::Http2Upstream;
 use crate::upstream::Http3Upstream;
+use crate::upstream::LeaseGuard;
 use bytes::Buf;
 use http::StatusCode;
 use http::header::CONTENT_TYPE;
@@ -26,6 +27,7 @@ use velda_http1::server::request::Http1ServerRequestHead;
 use velda_http1::server::response::HeadEncodeOptions;
 use velda_http1::server::response::Http1ServerResponse;
 use velda_http1::server::response::Http1ServerResponseHead;
+use velda_http1::server::response::is_connection_close;
 use velda_http1::wire::send_chunk;
 use velda_http1::wire::send_chunked_end;
 use velda_http1::wire::send_coalesced_chunks;
@@ -84,7 +86,7 @@ where
         }
     };
 
-    let mut upstream_lease = match upstream.acquire().await {
+    let upstream_lease = match upstream.acquire().await {
         Ok(lease) => lease,
         Err(e) => {
             tracing::warn!(
@@ -107,6 +109,7 @@ where
     };
     conn.last_upstream_ip = upstream_lease.endpoint.0;
     conn.last_upstream_port_be = upstream_lease.endpoint.1;
+    let mut lease_guard = LeaseGuard::new(upstream_lease);
 
     let cfg = *conn.config();
     let mut req = Http1ServerRequest {
@@ -119,12 +122,8 @@ where
     sanitize_headers(&mut req.headers);
 
     let (mut resp_head, resp_framing) = {
-        if conn
-            .upstream_read_buf
-            .capacity()
-            .saturating_sub(conn.upstream_read_buf.len())
-            < 4096
-        {
+        conn.upstream_read_buf.clear();
+        if conn.upstream_read_buf.capacity() < 4096 {
             conn.upstream_read_buf.reserve(65536);
         }
 
@@ -134,19 +133,16 @@ where
                 &req.uri,
                 &req.headers,
                 &req.body,
-                &mut *upstream_lease,
+                &mut *lease_guard,
                 &mut conn.upstream_write_buf,
             )
             .await?;
-            read_response_head(&mut *upstream_lease, &mut conn.upstream_read_buf, &cfg).await
+            read_response_head(&mut *lease_guard, &mut conn.upstream_read_buf, &cfg).await
         };
 
         match exchange_attempt.await {
             Ok(head_and_framing) => head_and_framing,
-            Err(e) if upstream_lease.is_reused && e.is_stale_connection() => {
-                upstream_lease.mark_closed();
-                drop(upstream_lease);
-
+            Err(e) if lease_guard.is_reused() && e.is_stale_connection() => {
                 tracing::debug!(
                     upstream = %upstream.id(),
                     "Stale pooled HTTP/1.1 connection detected; self-healing with fresh connection"
@@ -156,6 +152,7 @@ where
                     Ok(mut fresh_lease) => {
                         conn.last_upstream_ip = fresh_lease.endpoint.0;
                         conn.last_upstream_port_be = fresh_lease.endpoint.1;
+                        conn.upstream_read_buf.clear();
                         let retry_res = async {
                             send_request_parts(
                                 &req.method,
@@ -173,7 +170,7 @@ where
 
                         match retry_res {
                             Ok(head_and_framing) => {
-                                upstream_lease = fresh_lease;
+                                lease_guard.replace(fresh_lease);
                                 head_and_framing
                             }
                             Err(retry_err) => {
@@ -192,13 +189,12 @@ where
                     }
                 }
             }
-            Err(e) => {
-                upstream_lease.mark_closed();
-                return Err(e);
-            }
+            Err(e) => return Err(e),
         }
     };
 
+    let upstream_wants_close =
+        resp_head.version == http::Version::HTTP_10 || is_connection_close(&resp_head.headers);
     sanitize_headers(&mut resp_head.headers);
     if let Some(req_id) = req.headers.get(&crate::pipeline::X_REQUEST_ID) {
         resp_head
@@ -213,7 +209,14 @@ where
             std::mem::take(&mut resp_head.headers),
             velda_core::Body::Empty,
         );
-        velda_plugin::run_post_response_plugins(post_hooks, req_state, &req.headers, &mut l7_resp);
+        velda_plugin::run_post_response_plan(
+            &plan.arena,
+            post_hooks,
+            req_state,
+            &req.headers,
+            &mut l7_resp,
+        )
+        .await;
         resp_head.status = l7_resp.status;
         resp_head.headers = l7_resp.headers;
     }
@@ -225,6 +228,12 @@ where
         || resp_head.status == StatusCode::NOT_MODIFIED;
 
     if is_head || is_no_body_status {
+        if !upstream_wants_close && conn.upstream_read_buf.is_empty() {
+            drop(lease_guard.commit());
+        } else {
+            drop(lease_guard);
+        }
+        conn.upstream_read_buf.clear();
         let resp = Http1ServerResponse::new(
             resp_head.status,
             resp_head.version,
@@ -248,7 +257,7 @@ where
         match resp_framing {
             Http1BodyFraming::Chunked => {
                 while let Some(chunk) =
-                    read_next_chunk(&mut *upstream_lease, &mut conn.upstream_read_buf).await?
+                    read_next_chunk(&mut *lease_guard, &mut conn.upstream_read_buf).await?
                 {
                     if let Err(e) = conn.send_raw_bytes(&chunk).await {
                         tracing::debug!(
@@ -264,12 +273,8 @@ where
                 let mut remaining = total_len;
                 while remaining > 0 {
                     let to_read = remaining.min(65536);
-                    match read_chunk_sized(
-                        &mut *upstream_lease,
-                        &mut conn.upstream_read_buf,
-                        to_read,
-                    )
-                    .await?
+                    match read_chunk_sized(&mut *lease_guard, &mut conn.upstream_read_buf, to_read)
+                        .await?
                     {
                         Some(chunk) => {
                             remaining = remaining.saturating_sub(chunk.len());
@@ -283,7 +288,6 @@ where
                             }
                         }
                         None => {
-                            upstream_lease.mark_closed();
                             return Err(Http1Outcome::Parse(
                                 "Unexpected EOF while reading upstream response body: premature connection close".into(),
                             ));
@@ -295,9 +299,14 @@ where
         }
 
         if client_disconnected {
-            upstream_lease.mark_closed();
             return Err(Http1Outcome::ConnectionClosed);
         }
+        if !upstream_wants_close && conn.upstream_read_buf.is_empty() {
+            drop(lease_guard.commit());
+        } else {
+            drop(lease_guard);
+        }
+        conn.upstream_read_buf.clear();
         return Ok(());
     }
 
@@ -311,12 +320,11 @@ where
                 let needed = total_len - conn.upstream_read_buf.len();
                 conn.upstream_read_buf.reserve(needed);
                 while conn.upstream_read_buf.len() < total_len {
-                    let n = (*upstream_lease)
+                    let n = (*lease_guard)
                         .read_buf(&mut conn.upstream_read_buf)
                         .await
                         .map_err(velda_http1::Http1Outcome::Io)?;
                     if n == 0 {
-                        upstream_lease.mark_closed();
                         return Err(Http1Outcome::Parse(
                             "Unexpected EOF while reading upstream response body: premature connection close".into(),
                         ));
@@ -326,7 +334,11 @@ where
 
             let available = conn.upstream_read_buf.len().min(total_len);
             if available == total_len {
-                drop(upstream_lease);
+                if !upstream_wants_close && conn.upstream_read_buf.len() == total_len {
+                    drop(lease_guard.commit());
+                } else {
+                    drop(lease_guard);
+                }
 
                 conn.write_buf.clear();
                 let force_close = conn.close_requested;
@@ -360,12 +372,10 @@ where
                             b2 = &b2[rem..];
                         }
                     }
-                    conn.upstream_read_buf.advance(total_len);
-                    if conn.upstream_read_buf.is_empty() {
-                        conn.upstream_read_buf.clear();
-                    }
+                    conn.upstream_read_buf.clear();
                     conn.last_bytes_tx += total_len as u64;
                 } else {
+                    conn.upstream_read_buf.clear();
                     conn.stream
                         .write_all(&conn.write_buf)
                         .await
@@ -399,12 +409,8 @@ where
                 let mut remaining = total_len - available;
                 while remaining > 0 {
                     let to_read = remaining.min(65536);
-                    match read_chunk_sized(
-                        &mut *upstream_lease,
-                        &mut conn.upstream_read_buf,
-                        to_read,
-                    )
-                    .await?
+                    match read_chunk_sized(&mut *lease_guard, &mut conn.upstream_read_buf, to_read)
+                        .await?
                     {
                         Some(chunk) => {
                             remaining = remaining.saturating_sub(chunk.len());
@@ -419,7 +425,6 @@ where
                             conn.last_bytes_tx += chunk.len() as u64;
                         }
                         None => {
-                            upstream_lease.mark_closed();
                             return Err(Http1Outcome::Parse(
                                 "Unexpected EOF while reading upstream response body: premature connection close".into(),
                             ));
@@ -436,6 +441,12 @@ where
                 sent_via_coalesced = true;
                 if is_term1 {
                     conn.upstream_read_buf.advance(wire1);
+                    if !upstream_wants_close && conn.upstream_read_buf.is_empty() {
+                        drop(lease_guard.commit());
+                    } else {
+                        drop(lease_guard);
+                    }
+                    conn.upstream_read_buf.clear();
                     let _close = conn.send_head_coalesced(&server_head, None, true).await?;
                     return Ok(());
                 }
@@ -468,15 +479,17 @@ where
                 conn.upstream_read_buf.advance(total_wire);
 
                 if is_terminated {
-                    drop(upstream_lease);
-                    if conn.upstream_read_buf.is_empty() {
-                        conn.upstream_read_buf.clear();
+                    if !upstream_wants_close && conn.upstream_read_buf.is_empty() {
+                        drop(lease_guard.commit());
+                    } else {
+                        drop(lease_guard);
                     }
+                    conn.upstream_read_buf.clear();
                     return Ok(());
                 }
 
                 while let Some(chunk) =
-                    read_next_chunk(&mut *upstream_lease, &mut conn.upstream_read_buf).await?
+                    read_next_chunk(&mut *lease_guard, &mut conn.upstream_read_buf).await?
                 {
                     if let Err(e) = send_chunk(&mut conn.stream, &chunk).await {
                         tracing::debug!(
@@ -494,7 +507,7 @@ where
                 conn.send_chunked_head(&server_head).await?;
 
                 while let Some(chunk) =
-                    read_next_chunk(&mut *upstream_lease, &mut conn.upstream_read_buf).await?
+                    read_next_chunk(&mut *lease_guard, &mut conn.upstream_read_buf).await?
                 {
                     if let Err(e) = send_chunk(&mut conn.stream, &chunk).await {
                         tracing::debug!(
@@ -514,14 +527,15 @@ where
     }
 
     if client_disconnected {
-        upstream_lease.mark_closed();
         return Err(Http1Outcome::ConnectionClosed);
     }
 
-    drop(upstream_lease);
-    if conn.upstream_read_buf.is_empty() {
-        conn.upstream_read_buf.clear();
+    if !upstream_wants_close && conn.upstream_read_buf.is_empty() {
+        drop(lease_guard.commit());
+    } else {
+        drop(lease_guard);
     }
+    conn.upstream_read_buf.clear();
 
     send_chunked_end(&mut conn.stream).await?;
     Ok(())
@@ -617,7 +631,7 @@ where
         .path_and_query()
         .map(|pq| pq.as_str())
         .unwrap_or("/");
-    let uri = http::Uri::builder()
+    let mut uri = http::Uri::builder()
         .scheme(scheme)
         .authority(authority)
         .path_and_query(path_and_query)
@@ -626,12 +640,7 @@ where
 
     let has_body = !body_bytes.is_empty();
     let (response_future, mut send_stream) = match client
-        .send_request(
-            req_head.method.clone(),
-            uri,
-            req_head.headers.clone(),
-            !has_body,
-        )
+        .send_request_reusable(req_head.method, &mut uri, &mut req_head.headers, !has_body)
         .await
     {
         Ok(parts) => parts,
@@ -692,12 +701,14 @@ where
             headers,
             velda_core::Body::Empty,
         );
-        velda_plugin::run_post_response_plugins(
+        velda_plugin::run_post_response_plan(
+            &plan.arena,
             post_hooks,
             req_state,
             &req_head.headers,
             &mut l7_resp,
-        );
+        )
+        .await;
         status = l7_resp.status;
         headers = l7_resp.headers;
     }
@@ -838,7 +849,7 @@ where
         }
     };
 
-    let req_method = req_head.method.clone();
+    let req_method = req_head.method;
 
     sanitize_h3_headers(&mut req_head.headers);
     let req_id = req_head
@@ -881,7 +892,7 @@ where
     conn.last_upstream_ip = __u_ip;
     conn.last_upstream_port_be = __u_port;
 
-    let mut stream_res = client.send_stream_request(l7_req.clone()).await;
+    let mut stream_res = client.send_stream_request(&l7_req).await;
     if let Err(Http3Outcome::ConnectionClosed) = stream_res {
         tracing::debug!(
             upstream = %upstream.id(),
@@ -891,7 +902,7 @@ where
             let (__u_ip, __u_port) = fresh_client.target();
             conn.last_upstream_ip = __u_ip;
             conn.last_upstream_port_be = __u_port;
-            stream_res = fresh_client.send_stream_request(l7_req.clone()).await;
+            stream_res = fresh_client.send_stream_request(&l7_req).await;
         }
     }
 
@@ -930,12 +941,14 @@ where
             resp_headers,
             velda_core::Body::Empty,
         );
-        velda_plugin::run_post_response_plugins(
+        velda_plugin::run_post_response_plan(
+            &plan.arena,
             post_hooks,
             req_state,
             &l7_req.headers,
             &mut l7_resp,
-        );
+        )
+        .await;
         resp_status = l7_resp.status;
         resp_headers = l7_resp.headers;
     }

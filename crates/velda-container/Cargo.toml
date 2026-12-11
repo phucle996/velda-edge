@@ -1,0 +1,27 @@
+[package]
+name = "velda-container"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "velda_container"
+path = "src/lib.rs"
+
+[[bin]]
+name = "velda-container"
+path = "src/main.rs"
+
+[dependencies]
+velda-core = { path = "../velda-core" }
+velda-observability = { path = "../velda-observability" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+libc = "0.2"
+http = "1.2"
+bytes = "1.10"
+base64 = "0.23"
+ring = "0.17"
+zstd = "0.14"
+sha2 = "0.11"

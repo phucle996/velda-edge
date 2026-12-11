@@ -1,0 +1,453 @@
+import type { Listener } from '../../api/types';
+
+export type AppProto = Listener['application_protocol'];
+
+export interface AltSvcForm {
+  enabled: boolean;
+  port: number;
+  max_age: number;
+  persist: boolean;
+}
+
+export interface Http1Form {
+  max_body_size: number;
+  max_header_size: number;
+  idle_timeout_ms: number;
+  max_keepalive_requests: number;
+  header_read_timeout_ms: number;
+  client_body_buffer_size: number;
+  initial_buffer_capacity: number;
+  shrink_threshold: number;
+  alt_svc: AltSvcForm;
+}
+
+export interface Http2Form {
+  max_body_size: number;
+  max_header_size: number;
+  idle_timeout_ms: number;
+  max_concurrent_streams: number;
+  initial_connection_window_size: number;
+  initial_stream_window_size: number;
+  max_frame_size: number;
+  enable_push: boolean;
+  max_consecutive_resets: number;
+  max_pending_control_frames: number;
+  max_continuation_frames: number;
+  max_send_buffer_size: number;
+  max_requests_per_connection: number;
+  max_connection_duration_secs: number;
+  alt_svc: AltSvcForm;
+}
+
+export interface Http3Form {
+  max_body_size: number;
+  max_header_size: number;
+  idle_timeout_ms: number;
+  max_concurrent_streams: number;
+  max_concurrent_uni_streams: number;
+  max_qpack_table_capacity: number;
+}
+
+export interface GrpcForm {
+  max_message_size: number;
+  max_header_size: number;
+  idle_timeout_ms: number;
+  max_concurrent_streams: number;
+  keepalive_ping_interval_ms: number;
+  keepalive_ping_timeout_ms: number;
+  max_call_duration_ms: number;
+}
+
+export interface RawForm {
+  copy_buffer_size: number;
+  idle_timeout_ms: number;
+}
+
+export interface ListenerFormState {
+  id: string;
+  address: string;
+  transport: 'tcp' | 'udp';
+  appProto: AppProto;
+  streamClient: boolean;
+  streamServer: boolean;
+  tlsEnabled: boolean;
+  enabled: boolean;
+  samplingRate: number;
+  http1: Http1Form;
+  http2: Http2Form;
+  http3: Http3Form;
+  grpc: GrpcForm;
+  raw: RawForm;
+}
+
+const DEFAULT_ALT_SVC: AltSvcForm = {
+  enabled: false,
+  port: 443,
+  max_age: 86400,
+  persist: false,
+};
+
+const DEFAULT_HTTP1: Http1Form = {
+  max_body_size: 10 * 1024 * 1024,
+  max_header_size: 64 * 1024,
+  idle_timeout_ms: 60_000,
+  max_keepalive_requests: 1000,
+  header_read_timeout_ms: 10_000,
+  client_body_buffer_size: 64 * 1024,
+  initial_buffer_capacity: 8 * 1024,
+  shrink_threshold: 64 * 1024,
+  alt_svc: { ...DEFAULT_ALT_SVC },
+};
+
+const DEFAULT_HTTP2: Http2Form = {
+  max_body_size: 10 * 1024 * 1024,
+  max_header_size: 64 * 1024,
+  idle_timeout_ms: 60_000,
+  max_concurrent_streams: 256,
+  initial_connection_window_size: 1024 * 1024,
+  initial_stream_window_size: 256 * 1024,
+  max_frame_size: 16_384,
+  enable_push: false,
+  max_consecutive_resets: 100,
+  max_pending_control_frames: 1000,
+  max_continuation_frames: 16,
+  max_send_buffer_size: 512 * 1024,
+  max_requests_per_connection: 10_000,
+  max_connection_duration_secs: 3600,
+  alt_svc: { ...DEFAULT_ALT_SVC },
+};
+
+const DEFAULT_HTTP3: Http3Form = {
+  max_body_size: 10 * 1024 * 1024,
+  max_header_size: 64 * 1024,
+  idle_timeout_ms: 30_000,
+  max_concurrent_streams: 256,
+  max_concurrent_uni_streams: 16,
+  max_qpack_table_capacity: 4096,
+};
+
+const DEFAULT_GRPC: GrpcForm = {
+  max_message_size: 4 * 1024 * 1024,
+  max_header_size: 64 * 1024,
+  idle_timeout_ms: 60_000,
+  max_concurrent_streams: 256,
+  keepalive_ping_interval_ms: 30_000,
+  keepalive_ping_timeout_ms: 10_000,
+  max_call_duration_ms: 300_000,
+};
+
+const DEFAULT_RAW: RawForm = {
+  copy_buffer_size: 64 * 1024,
+  idle_timeout_ms: 60_000,
+};
+
+function posNum(raw: unknown, fallback: number): number {
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+function hydrateAltSvc(raw: unknown): AltSvcForm {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_ALT_SVC };
+  const r = raw as Record<string, unknown>;
+  return {
+    enabled: true,
+    port: posNum(r.port, DEFAULT_ALT_SVC.port),
+    max_age: posNum(r.max_age, DEFAULT_ALT_SVC.max_age),
+    persist: Boolean(r.persist),
+  };
+}
+
+function hydrateHttp1(raw: unknown): Http1Form {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_HTTP1, alt_svc: { ...DEFAULT_ALT_SVC } };
+  const r = raw as Record<string, unknown>;
+  return {
+    max_body_size: posNum(r.max_body_size, DEFAULT_HTTP1.max_body_size),
+    max_header_size: posNum(r.max_header_size, DEFAULT_HTTP1.max_header_size),
+    idle_timeout_ms: posNum(r.idle_timeout_ms, DEFAULT_HTTP1.idle_timeout_ms),
+    max_keepalive_requests: posNum(r.max_keepalive_requests, DEFAULT_HTTP1.max_keepalive_requests),
+    header_read_timeout_ms: posNum(r.header_read_timeout_ms, DEFAULT_HTTP1.header_read_timeout_ms),
+    client_body_buffer_size: posNum(r.client_body_buffer_size, DEFAULT_HTTP1.client_body_buffer_size),
+    initial_buffer_capacity: posNum(r.initial_buffer_capacity, DEFAULT_HTTP1.initial_buffer_capacity),
+    shrink_threshold: posNum(r.shrink_threshold, DEFAULT_HTTP1.shrink_threshold),
+    alt_svc: hydrateAltSvc(r.alt_svc),
+  };
+}
+
+function hydrateHttp2(raw: unknown): Http2Form {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_HTTP2, alt_svc: { ...DEFAULT_ALT_SVC } };
+  const r = raw as Record<string, unknown>;
+  return {
+    max_body_size: posNum(r.max_body_size, DEFAULT_HTTP2.max_body_size),
+    max_header_size: posNum(r.max_header_size, DEFAULT_HTTP2.max_header_size),
+    idle_timeout_ms: posNum(r.idle_timeout_ms, DEFAULT_HTTP2.idle_timeout_ms),
+    max_concurrent_streams: posNum(r.max_concurrent_streams, DEFAULT_HTTP2.max_concurrent_streams),
+    initial_connection_window_size: posNum(
+      r.initial_connection_window_size,
+      DEFAULT_HTTP2.initial_connection_window_size,
+    ),
+    initial_stream_window_size: posNum(
+      r.initial_stream_window_size,
+      DEFAULT_HTTP2.initial_stream_window_size,
+    ),
+    max_frame_size: posNum(r.max_frame_size, DEFAULT_HTTP2.max_frame_size),
+    enable_push: Boolean(r.enable_push),
+    max_consecutive_resets: posNum(r.max_consecutive_resets, DEFAULT_HTTP2.max_consecutive_resets),
+    max_pending_control_frames: posNum(
+      r.max_pending_control_frames,
+      DEFAULT_HTTP2.max_pending_control_frames,
+    ),
+    max_continuation_frames: posNum(r.max_continuation_frames, DEFAULT_HTTP2.max_continuation_frames),
+    max_send_buffer_size: posNum(r.max_send_buffer_size, DEFAULT_HTTP2.max_send_buffer_size),
+    max_requests_per_connection: posNum(
+      r.max_requests_per_connection,
+      DEFAULT_HTTP2.max_requests_per_connection,
+    ),
+    max_connection_duration_secs: posNum(
+      r.max_connection_duration_secs,
+      DEFAULT_HTTP2.max_connection_duration_secs,
+    ),
+    alt_svc: hydrateAltSvc(r.alt_svc),
+  };
+}
+
+function hydrateHttp3(raw: unknown): Http3Form {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_HTTP3 };
+  const r = raw as Record<string, unknown>;
+  return {
+    max_body_size: posNum(r.max_body_size, DEFAULT_HTTP3.max_body_size),
+    max_header_size: posNum(r.max_header_size, DEFAULT_HTTP3.max_header_size),
+    idle_timeout_ms: posNum(r.idle_timeout_ms, DEFAULT_HTTP3.idle_timeout_ms),
+    max_concurrent_streams: posNum(r.max_concurrent_streams, DEFAULT_HTTP3.max_concurrent_streams),
+    max_concurrent_uni_streams: posNum(
+      r.max_concurrent_uni_streams,
+      DEFAULT_HTTP3.max_concurrent_uni_streams,
+    ),
+    max_qpack_table_capacity: posNum(r.max_qpack_table_capacity, DEFAULT_HTTP3.max_qpack_table_capacity),
+  };
+}
+
+function hydrateGrpc(raw: unknown): GrpcForm {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_GRPC };
+  const r = raw as Record<string, unknown>;
+  return {
+    max_message_size: posNum(r.max_message_size, DEFAULT_GRPC.max_message_size),
+    max_header_size: posNum(r.max_header_size, DEFAULT_GRPC.max_header_size),
+    idle_timeout_ms: posNum(r.idle_timeout_ms, DEFAULT_GRPC.idle_timeout_ms),
+    max_concurrent_streams: posNum(r.max_concurrent_streams, DEFAULT_GRPC.max_concurrent_streams),
+    keepalive_ping_interval_ms: posNum(
+      r.keepalive_ping_interval_ms,
+      DEFAULT_GRPC.keepalive_ping_interval_ms,
+    ),
+    keepalive_ping_timeout_ms: posNum(
+      r.keepalive_ping_timeout_ms,
+      DEFAULT_GRPC.keepalive_ping_timeout_ms,
+    ),
+    max_call_duration_ms: posNum(r.max_call_duration_ms, DEFAULT_GRPC.max_call_duration_ms),
+  };
+}
+
+function hydrateRaw(raw: unknown): RawForm {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_RAW };
+  const r = raw as Record<string, unknown>;
+  return {
+    copy_buffer_size: posNum(r.copy_buffer_size, DEFAULT_RAW.copy_buffer_size),
+    idle_timeout_ms: posNum(r.idle_timeout_ms, DEFAULT_RAW.idle_timeout_ms),
+  };
+}
+
+export function createDefaultListenerForm(): ListenerFormState {
+  return {
+    id: '',
+    address: '0.0.0.0:8080',
+    transport: 'tcp',
+    appProto: 'http',
+    streamClient: false,
+    streamServer: false,
+    tlsEnabled: false,
+    enabled: true,
+    samplingRate: 1.0,
+    http1: { ...DEFAULT_HTTP1, alt_svc: { ...DEFAULT_ALT_SVC } },
+    http2: { ...DEFAULT_HTTP2, alt_svc: { ...DEFAULT_ALT_SVC } },
+    http3: { ...DEFAULT_HTTP3 },
+    grpc: { ...DEFAULT_GRPC },
+    raw: { ...DEFAULT_RAW },
+  };
+}
+
+export function hydrateListenerForm(item: Listener): ListenerFormState {
+  const rate = item.telemetry_sampling?.rate;
+  const pc = (item.protocol_config ?? {}) as Record<string, unknown>;
+  const rawProto = item.application_protocol as string;
+  const appProto: AppProto =
+    rawProto === 'grpc' || rawProto === 'raw' ? rawProto : 'http';
+  return {
+    id: item.id,
+    address: item.address,
+    transport: item.transport_protocol,
+    appProto,
+    streamClient: item.streaming?.includes('client') ?? false,
+    streamServer: item.streaming?.includes('server') ?? false,
+    tlsEnabled: item.tls_enabled,
+    enabled: item.enabled,
+    samplingRate: typeof rate === 'number' && Number.isFinite(rate) ? rate : 1.0,
+    http1: hydrateHttp1(pc.http1),
+    http2: hydrateHttp2(pc.http2),
+    http3: hydrateHttp3(pc.http3),
+    grpc: hydrateGrpc(pc.grpc),
+    raw: hydrateRaw(pc.raw),
+  };
+}
+
+function serializeHttp1(h: Http1Form) {
+  const out: Record<string, unknown> = {
+    max_body_size: h.max_body_size,
+    max_header_size: h.max_header_size,
+    idle_timeout_ms: h.idle_timeout_ms,
+    max_keepalive_requests: h.max_keepalive_requests,
+    header_read_timeout_ms: h.header_read_timeout_ms,
+    client_body_buffer_size: h.client_body_buffer_size,
+    initial_buffer_capacity: h.initial_buffer_capacity,
+    shrink_threshold: h.shrink_threshold,
+  };
+  if (h.alt_svc.enabled) {
+    out.alt_svc = { port: h.alt_svc.port, max_age: h.alt_svc.max_age, persist: h.alt_svc.persist };
+  }
+  return out;
+}
+
+function serializeHttp2(h: Http2Form) {
+  const out: Record<string, unknown> = {
+    max_body_size: h.max_body_size,
+    max_header_size: h.max_header_size,
+    idle_timeout_ms: h.idle_timeout_ms,
+    max_concurrent_streams: h.max_concurrent_streams,
+    initial_connection_window_size: h.initial_connection_window_size,
+    initial_stream_window_size: h.initial_stream_window_size,
+    max_frame_size: h.max_frame_size,
+    enable_push: h.enable_push,
+    max_consecutive_resets: h.max_consecutive_resets,
+    max_pending_control_frames: h.max_pending_control_frames,
+    max_continuation_frames: h.max_continuation_frames,
+    max_send_buffer_size: h.max_send_buffer_size,
+    max_requests_per_connection: h.max_requests_per_connection,
+    max_connection_duration_secs: h.max_connection_duration_secs,
+  };
+  if (h.alt_svc.enabled) {
+    out.alt_svc = { port: h.alt_svc.port, max_age: h.alt_svc.max_age, persist: h.alt_svc.persist };
+  }
+  return out;
+}
+
+export function formatDurationMs(ms?: number | null): string {
+  if (!ms || !Number.isFinite(ms) || ms <= 0) return 'unset';
+  if (ms < 1000) return `${ms}ms`;
+  if (ms % 60_000 === 0) return `${ms / 60_000}m`;
+  if (ms % 1000 === 0) return `${ms / 1000}s`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+export function formatDurationSecs(secs?: number | null): string {
+  if (!secs || !Number.isFinite(secs) || secs <= 0) return 'unset';
+  if (secs % 86400 === 0) return `${secs / 86400}d`;
+  if (secs % 3600 === 0) return `${secs / 3600}h`;
+  if (secs % 60 === 0) return `${secs / 60}m`;
+  return `${secs}s`;
+}
+
+export function formatBytes(bytes?: number | null): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes >= 1024 * 1024 && bytes % (1024 * 1024) === 0) return `${bytes / (1024 * 1024)} MiB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  if (bytes >= 1024 && bytes % 1024 === 0) return `${bytes / 1024} KiB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${bytes} B`;
+}
+
+export function listenerProtoLabel(transport: 'tcp' | 'udp', appProto: AppProto): string {
+  if (appProto === 'http') return transport === 'udp' ? 'HTTP/3' : 'HTTP';
+  if (appProto === 'grpc') return transport === 'udp' ? 'gRPC/H3' : 'gRPC';
+  return transport === 'udp' ? 'RAW UDP' : 'RAW TCP';
+}
+
+export function listenerProtoTone(
+  transport: 'tcp' | 'udp',
+  appProto: AppProto,
+): 'blue' | 'emerald' | 'purple' | 'amber' {
+  if (appProto === 'http') return 'blue';
+  if (appProto === 'grpc') return 'emerald';
+  return transport === 'udp' ? 'amber' : 'purple';
+}
+
+export function duplicateListenerForm(
+  item: Listener,
+  existingIds: Set<string>,
+): ListenerFormState {
+  const base = hydrateListenerForm(item);
+  let candidate = `${item.id}-copy`;
+  let idx = 2;
+  while (existingIds.has(candidate)) {
+    candidate = `${item.id}-copy-${idx}`;
+    idx += 1;
+  }
+  return { ...base, id: candidate };
+}
+
+export function getListenerValidationWarnings(form: ListenerFormState): string[] {
+  const warnings: string[] = [];
+  const addr = form.address.trim();
+  const lastColon = addr.lastIndexOf(':');
+  const portNum = lastColon >= 0 ? Number(addr.slice(lastColon + 1)) : NaN;
+  if (!addr || lastColon <= 0 || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+    warnings.push('Bind address must be a valid host:port with port 1–65535 (e.g. 0.0.0.0:8080).');
+  }
+  if (form.transport === 'udp' && (form.appProto === 'http' || form.appProto === 'grpc') && !form.tlsEnabled) {
+    warnings.push(
+      `${listenerProtoLabel(form.transport, form.appProto)} runs over QUIC and requires TLS Termination enabled.`,
+    );
+  }
+  if (form.appProto !== 'raw' && (!Number.isFinite(form.samplingRate) || form.samplingRate < 0 || form.samplingRate > 1)) {
+    warnings.push('Telemetry sampling rate must be between 0.0 and 1.0.');
+  }
+  if (form.appProto === 'http' && form.transport === 'tcp') {
+    if (form.http2.initial_connection_window_size < 65535 || form.http2.initial_stream_window_size < 65535) {
+      warnings.push('HTTP/2 initial connection and stream window sizes must be >= 65535 bytes.');
+    }
+    if (form.http2.max_frame_size < 16384 || form.http2.max_frame_size > 16777215) {
+      warnings.push('HTTP/2 max_frame_size must be between 16384 and 16777215 bytes.');
+    }
+  }
+  return warnings;
+}
+
+export function buildListenerPayload(form: ListenerFormState) {
+  const streaming: string[] = [];
+  if (form.appProto !== 'raw') {
+    if (form.streamClient) streaming.push('client');
+    if (form.streamServer) streaming.push('server');
+  }
+  const protocol_config: Record<string, unknown> = {};
+  if (form.appProto === 'http') {
+    if (form.transport === 'udp') {
+      protocol_config.http3 = { ...form.http3 };
+    } else {
+      protocol_config.http1 = serializeHttp1(form.http1);
+      protocol_config.http2 = serializeHttp2(form.http2);
+    }
+  } else if (form.appProto === 'grpc') {
+    protocol_config.grpc = { ...form.grpc };
+  } else if (form.appProto === 'raw') {
+    protocol_config.raw = { ...form.raw };
+  }
+
+  return {
+    id: form.id.trim(),
+    address: form.address.trim(),
+    transport_protocol: form.transport,
+    application_protocol: form.appProto,
+    streaming,
+    tls_enabled: form.tlsEnabled,
+    telemetry_sampling: form.appProto === 'raw' ? null : { rate: form.samplingRate },
+    protocol_config,
+    enabled: form.enabled,
+  };
+}

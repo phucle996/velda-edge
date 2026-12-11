@@ -16,21 +16,10 @@ memchr = "2.7"
 libc = "0.2"
 
 [dev-dependencies]
+velda-core = { path = "../velda-core", features = ["bench-harness"] }
 h2 = "0.4"
 tokio = { version = "1.43", features = ["full"] }
 
 [[bench]]
-name = "single_thread_bench"
-harness = false
-
-[[bench]]
-name = "multi_thread_bench"
-harness = false
-
-[[bench]]
-name = "adversarial_bench"
-harness = false
-
-[[bench]]
-name = "memory_leak_bench"
+name = "hotpath"
 harness = false

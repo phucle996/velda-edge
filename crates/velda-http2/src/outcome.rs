@@ -1,6 +1,6 @@
 use std::fmt;
 
-use velda_core::InternalStatus;
+use velda_core::Reason;
 
 use crate::proto::H2ProtocolError;
 use crate::proto::frame::H2ErrorCode;
@@ -42,21 +42,19 @@ impl Http2Outcome {
     }
 
     #[inline]
-    pub fn internal_status(&self) -> InternalStatus {
+    pub fn reason(&self) -> Reason {
         match self {
-            Self::PayloadTooLarge(_) => InternalStatus::PayloadTooLarge,
-            Self::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => {
-                InternalStatus::UpstreamTimeout
-            }
+            Self::PayloadTooLarge(_) => Reason::PayloadTooLarge,
+            Self::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => Reason::UpstreamTimeout,
             Self::Parse(_) | Self::Http(_) | Self::StreamingViolation(_) | Self::FloodDetected => {
-                InternalStatus::BadRequest
+                Reason::BadRequest
             }
             Self::Protocol(_)
             | Self::StreamReset(_)
             | Self::GoAway { .. }
             | Self::ConnectionClosed
             | Self::Tls(_)
-            | Self::Io(_) => InternalStatus::UpstreamError,
+            | Self::Io(_) => Reason::UpstreamError,
         }
     }
 }

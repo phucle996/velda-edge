@@ -1,4 +1,4 @@
-use velda_sync::post_sync::tls::TlsConfig;
+use velda_sync::domain::tls::TlsConfig;
 use velda_tls::{
     ClientTlsConfig, ServerTlsConfig, TlsClientEngine, TlsServerEngine, TlsServerParams,
 };
@@ -31,7 +31,7 @@ pub fn compile_tls_server(
 }
 
 pub fn compile_tls_client(
-    upstreams: &[velda_sync::post_sync::upstream::UpstreamConfig],
+    upstreams: &[velda_sync::domain::upstream::UpstreamConfig],
 ) -> Result<Option<TlsClientEngine>, EdgeError> {
     let client_configs: Vec<ClientTlsConfig> = upstreams
         .iter()
@@ -80,7 +80,7 @@ mod tests {
 
     #[test]
     fn compile_client() {
-        use velda_sync::post_sync::upstream::{
+        use velda_sync::domain::upstream::{
             EndpointConfig, LoadBalancerConfig, UpstreamConfig, UpstreamProtocolConfig,
             UpstreamTimeouts, UpstreamTlsConfig,
         };

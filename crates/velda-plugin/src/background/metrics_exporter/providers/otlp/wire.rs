@@ -29,6 +29,8 @@ pub(super) fn bake_wire_template(
         OtlpProtocol::HttpJson | OtlpProtocol::HttpProtobuf => {
             let path = if etp_cfg.base_path.ends_with("/v1/metrics") {
                 etp_cfg.base_path.clone()
+            } else if etp_cfg.base_path.ends_with("/v1") {
+                format!("{}/metrics", etp_cfg.base_path)
             } else {
                 format!("{}/v1/metrics", etp_cfg.base_path)
             };

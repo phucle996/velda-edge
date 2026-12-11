@@ -7,7 +7,7 @@ use velda_discovery::{
     Discovery, DnsResolverConfig, DnsResolverProvider, HostsFileSource, ResolvConfServerProvider,
     StaticServerProvider, UdpDnsTransport,
 };
-use velda_sync::post_sync::upstream::UpstreamConfig;
+use velda_sync::domain::upstream::UpstreamConfig;
 use velda_tls::TlsClientEngine;
 use velda_upstream::{
     ActiveHealthConfig, HealthConfig, PassiveHealthConfig, Upstream, UpstreamTimeouts,
@@ -228,7 +228,8 @@ pub fn build_upstreams(
         let transport = config.protocol.transport.to_ascii_lowercase();
         let app = config.protocol.application.to_ascii_lowercase();
 
-        let is_quic = app == "http3" || (app == "grpc" && transport == "udp");
+        let is_quic =
+            app == "http3" || (app == "grpc" && matches!(transport.as_str(), "quic" | "udp"));
         let expected_alpn = match app.as_str() {
             "http1" => Some("http/1.1"),
             "http2" => Some("h2"),
@@ -316,7 +317,7 @@ pub fn build_upstreams(
                             max_streams,
                         )))),
                     );
-                } else if transport == "udp" {
+                } else if matches!(transport.as_str(), "quic" | "udp") {
                     let Some(sni) = target_sni else { continue };
                     let quic_client_config = match compile_quic_config(
                         config,
@@ -493,7 +494,7 @@ fn compile_quic_config(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use velda_sync::post_sync::upstream::{
+    use velda_sync::domain::upstream::{
         DnsTarget, EndpointConfig, LoadBalancerConfig, ResolverConfig, UpstreamProtocolConfig,
         UpstreamTimeouts as SyncTimeouts,
     };
@@ -528,8 +529,8 @@ mod tests {
         }
     }
 
-    fn test_tls(sni: &[&str]) -> Option<velda_sync::post_sync::upstream::UpstreamTlsConfig> {
-        Some(velda_sync::post_sync::upstream::UpstreamTlsConfig {
+    fn test_tls(sni: &[&str]) -> Option<velda_sync::domain::upstream::UpstreamTlsConfig> {
+        Some(velda_sync::domain::upstream::UpstreamTlsConfig {
             ca_pem: None,
             client_cert_pem: None,
             client_key_pem: None,

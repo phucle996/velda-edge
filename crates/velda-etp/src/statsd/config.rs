@@ -15,8 +15,8 @@ pub enum StatsdFlavor {
 impl StatsdFlavor {
     pub fn parse(raw: &str) -> Result<Self, EtpError> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "standard" | "statsd" => Ok(Self::Standard),
-            "dogstatsd" | "dog_statsd" | "datadog" => Ok(Self::DogStatsd),
+            "standard" => Ok(Self::Standard),
+            "dogstatsd" => Ok(Self::DogStatsd),
             other => Err(EtpError::Config(format!(
                 "Unsupported StatsD flavor '{other}'; expected standard or dogstatsd"
             ))),
@@ -56,11 +56,7 @@ impl StatsdEtpConfig {
 
         let endpoint = format!("{host}:{port}");
 
-        let flavor = match obj
-            .get("flavor")
-            .or_else(|| obj.get("dialect"))
-            .and_then(|v| v.as_str())
-        {
+        let flavor = match obj.get("flavor").and_then(|v| v.as_str()) {
             Some(raw) => StatsdFlavor::parse(raw)?,
             None => StatsdFlavor::Standard,
         };
@@ -92,7 +88,7 @@ mod tests {
     #[test]
     fn statsd_config() {
         let cfg = StatsdEtpConfig::from_entry(&EtpEntryConfig {
-            id: "sd-dialect".into(),
+            id: "sd-flavor".into(),
             kind: EtpKind::Statsd,
             security: EtpTransportSecurity::Plain,
             pool: EtpPoolSettings::default(),
@@ -100,7 +96,7 @@ mod tests {
             settings: serde_json::json!({
                 "host": "127.0.0.1",
                 "port": 9125,
-                "dialect": "dogstatsd",
+                "flavor": "dogstatsd",
                 "prefix": "velda"
             }),
         })

@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use http::Version;
 use velda_core::bitfield::*;
-use velda_core::lut::{HttpMethod, classify_user_agent};
-use velda_core::{Action, InternalStatus, L7Request};
+use velda_core::lut::classify_user_agent;
+use velda_core::{Action, L7Request, Reason};
 
 use crate::capability::{AccessLevel, PluginCapability, SupportedProtocols};
 use crate::config::PluginConfig;
@@ -16,7 +16,7 @@ use crate::pre_upstream::bot_detection::compiler::{
     BOOL_TLS_HAS_SNI, BOOL_WIRE_NO_RFC7540, BOOL_WIRE_ODD_SETTINGS, CompiledRuleSet,
     GRP_CIPHER_BKT_SHIFT, GRP_CONN_WIN_SHIFT, GRP_EXT_BKT_SHIFT, GRP_HTTP_VER_SHIFT,
     GRP_INIT_WIN_SHIFT, GRP_METHOD_SHIFT, GRP_PSEUDO_SHIFT, GRP_TLS_ALPN_SHIFT, GRP_TLS_VER_SHIFT,
-    Ja4SetMatcher, compile_ruleset, pseudo_code_to_slot,
+    Ja4SetMatcher, compile_ruleset, method_to_slot, pseudo_code_to_slot,
 };
 use crate::pre_upstream::bot_detection::config::{
     BotDetectionConfig, BotDetectionMode, parse_strict_bot_detection_config,
@@ -112,7 +112,7 @@ impl BotDetectionPlugin {
         let pseudo_slot = pseudo_code_to_slot((wire & WIRE_PSEUDO_ORDER_MASK) as u8);
         let init_win_slot = ((wire & WIRE_INIT_WIN_MASK) >> WIRE_INIT_WIN_SHIFT) as u32;
         let conn_win_slot = ((wire & WIRE_CONN_WIN_MASK) >> WIRE_CONN_WIN_SHIFT) as u32;
-        let method_slot = HttpMethod::from_http_method(&req.method) as u32;
+        let method_slot = method_to_slot(req.method);
 
         let group_bit = (1u64 << (GRP_HTTP_VER_SHIFT + http_slot))
             | (1u64 << (GRP_TLS_VER_SHIFT + tls_ver_slot))
@@ -203,7 +203,7 @@ impl BotDetectionPlugin {
         if let Some(block) = self.block_score
             && score >= block
         {
-            return Action::Status(InternalStatus::BotBlocked);
+            return Action::Status(Reason::BotBlocked);
         }
 
         let suspicious = self.delay_score.is_some_and(|ds| score >= ds);
@@ -222,7 +222,7 @@ impl BotDetectionPlugin {
             if let Some(sb) = self.strike_block_threshold
                 && strike >= sb
             {
-                return Action::Status(InternalStatus::BotBlocked);
+                return Action::Status(Reason::BotBlocked);
             }
             let effective_ms = if suspicious {
                 base_delay
@@ -492,7 +492,7 @@ mod tests {
         ));
         assert!(matches!(
             plugin.evaluate_at_tick(&bot_req, 1009),
-            Action::Status(InternalStatus::BotBlocked)
+            Action::Status(Reason::BotBlocked)
         ));
         assert!(matches!(
             plugin.evaluate_at_tick(&bot_req, 1400),

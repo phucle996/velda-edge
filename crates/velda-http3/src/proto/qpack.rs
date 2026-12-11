@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use bytes::{BufMut, Bytes, BytesMut};
 use http::header::{HeaderName, HeaderValue};
-use http::{Method, StatusCode, Uri};
+use http::{StatusCode, Uri};
 use velda_core::memory::header::{
     DEFAULT_HEADER_CAPACITY, HeaderWorkspace, MAX_WIRE_HEADERS, X_REQUEST_ID, header_key,
 };
@@ -207,7 +207,7 @@ fn static_header_name(idx: usize) -> Option<HeaderName> {
 
 #[derive(Debug, Clone)]
 pub struct DecodedHeaders {
-    pub method: Option<Method>,
+    pub method: Option<velda_core::HttpMethod>,
     pub uri: Option<Uri>,
     pub status: Option<StatusCode>,
     pub headers: HeaderWorkspace,
@@ -682,8 +682,12 @@ fn apply_header_bytes(
                     pseudo_seq[*pseudo_seq_len] = velda_core::bitfield::PSEUDO_METHOD;
                     *pseudo_seq_len += 1;
                 }
-                if let Ok(m) = Method::from_bytes(&val) {
+                if let Some(m) = velda_core::HttpMethod::from_bytes_strict(&val) {
                     decoded.method = Some(m);
+                } else {
+                    return Err(Http3Outcome::H3(
+                        "Invalid or unsupported :method pseudo-header".into(),
+                    ));
                 }
             }
             b":path" => {
@@ -857,7 +861,7 @@ pub fn encode_qpack_response(status: StatusCode, headers: &HeaderWorkspace, dst:
 }
 
 pub fn encode_qpack_request(
-    method: &Method,
+    method: &velda_core::HttpMethod,
     uri: &Uri,
     headers: &HeaderWorkspace,
     dst: &mut BytesMut,
@@ -866,13 +870,13 @@ pub fn encode_qpack_request(
     dst.put_u8(0x00);
 
     let method_idx = match *method {
-        Method::GET => Some(17),
-        Method::POST => Some(20),
-        Method::PUT => Some(21),
-        Method::DELETE => Some(16),
-        Method::HEAD => Some(18),
-        Method::OPTIONS => Some(19),
-        Method::CONNECT => Some(15),
+        velda_core::HttpMethod::Get => Some(17),
+        velda_core::HttpMethod::Post => Some(20),
+        velda_core::HttpMethod::Put => Some(21),
+        velda_core::HttpMethod::Delete => Some(16),
+        velda_core::HttpMethod::Head => Some(18),
+        velda_core::HttpMethod::Options => Some(19),
+        velda_core::HttpMethod::Connect => Some(15),
         _ => None,
     };
     if let Some(idx) = method_idx {
@@ -1012,10 +1016,10 @@ mod tests {
         headers.insert(http::header::TE, HeaderValue::from_static("gzip"));
 
         let uri: Uri = "https://example.com/api/v1/status".parse().unwrap();
-        encode_qpack_request(&Method::POST, &uri, &headers, &mut buf);
+        encode_qpack_request(&velda_core::HttpMethod::Post, &uri, &headers, &mut buf);
 
         let decoded = decode_qpack(&buf).unwrap();
-        assert_eq!(decoded.method, Some(Method::POST));
+        assert_eq!(decoded.method, Some(velda_core::HttpMethod::Post));
         assert_eq!(decoded.uri.unwrap().path(), "/api/v1/status");
         assert_eq!(decoded.headers.get("user-agent").unwrap(), "curl/8.5.0");
         assert!(

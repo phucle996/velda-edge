@@ -6,10 +6,10 @@ use tempfile::tempdir;
 use tokio::sync::watch;
 
 use velda_edge::{EdgeConfig, EdgeSupervisor};
-use velda_sync::ipc::{SyncNotification, send_notification};
-use velda_sync::post_sync::listener::{
+use velda_sync::domain::listener::{
     ListenerApplicationConfig, ListenerConfig, ListenerTransportConfig, compile_listeners_to_binary,
 };
+use velda_sync::post_sync::ipc::{SyncNotification, send_notification};
 
 #[tokio::test]
 async fn uds_hot_reload() {
@@ -38,7 +38,7 @@ async fn uds_hot_reload() {
         http3: None,
         raw: None,
         telemetry_sampling: Some(
-            velda_sync::post_sync::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
+            velda_sync::domain::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
         ),
     }];
 
@@ -86,7 +86,7 @@ async fn uds_hot_reload() {
             http3: None,
             raw: None,
             telemetry_sampling: Some(
-                velda_sync::post_sync::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
+                velda_sync::domain::listener::ListenerTelemetrySamplingConfig { rate: 1.0 },
             ),
         },
         ListenerConfig {

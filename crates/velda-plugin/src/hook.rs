@@ -1,19 +1,19 @@
-use std::cell::Cell;
 use std::future::Future;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
+
+pub use velda_core::worker::{
+    current_core_lane as current_worker_lane, set_current_core_lane as set_current_worker_lane,
+};
 
 use crate::task::{Task, TaskHandle, try_spawn_task};
 
 pub type TrafficHandleSlot = Arc<OnceLock<tokio::runtime::Handle>>;
 
 static TRAFFIC_RUNTIME_HANDLES: OnceLock<RwLock<Vec<TrafficHandleSlot>>> = OnceLock::new();
-static NEXT_WORKER_LANE: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     static LOCAL_SHADOW_HANDLE: std::cell::RefCell<Option<TaskHandle>> = const { std::cell::RefCell::new(None) };
     static LOCAL_SUPERVISOR_HANDLE: std::cell::RefCell<Option<TaskHandle>> = const { std::cell::RefCell::new(None) };
-    static LOCAL_WORKER_LANE: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 pub fn register_traffic_runtime_handles(handles: Vec<TrafficHandleSlot>) {
@@ -28,23 +28,6 @@ pub fn traffic_runtime_handles() -> Vec<TrafficHandleSlot> {
         .get()
         .and_then(|lock| lock.read().ok().map(|g| g.clone()))
         .unwrap_or_default()
-}
-
-#[inline]
-pub fn set_current_worker_lane(lane: usize) {
-    LOCAL_WORKER_LANE.with(|cell| cell.set(Some(lane)));
-}
-
-#[inline(always)]
-pub fn current_worker_lane() -> usize {
-    LOCAL_WORKER_LANE.with(|cell| match cell.get() {
-        Some(lane) => lane,
-        None => {
-            let lane = NEXT_WORKER_LANE.fetch_add(1, Ordering::Relaxed);
-            cell.set(Some(lane));
-            lane
-        }
-    })
 }
 
 pub fn set_core_shadow_handle(handle: TaskHandle) {
@@ -89,6 +72,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+
     use super::*;
     use crate::task::create_task_handle;
 

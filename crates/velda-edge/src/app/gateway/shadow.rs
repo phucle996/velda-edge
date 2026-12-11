@@ -1,6 +1,6 @@
 use tokio::sync::watch;
 use velda_core::hardware::set_current_thread_idle_priority;
-use velda_core::worker::pin_current_thread_to_core;
+use velda_core::worker::{WorkerLaneContext, pin_current_thread_to_core, set_worker_lane_context};
 use velda_plugin::TaskHandle;
 
 use crate::runtime::SharedRuntime;
@@ -10,21 +10,23 @@ pub type ShadowHandle = TaskHandle;
 const SHADOW_MAX_HOTPATH_TASKS: u32 = 1024;
 
 pub(super) fn spawn_shadow_worker(
-    worker_id: usize,
-    core_id: usize,
+    lane_ctx: WorkerLaneContext,
     cpu_pinning: bool,
     shared_runtime: SharedRuntime,
     mut shutdown: watch::Receiver<bool>,
     traffic_handle_rx: tokio::sync::oneshot::Receiver<tokio::runtime::Handle>,
 ) -> (ShadowHandle, std::thread::JoinHandle<()>) {
+    let worker_id = lane_ctx.core_lane;
+    let core_id = lane_ctx.core_id;
+    let etp_lane = lane_ctx.l3_lane;
+    let is_etp_lane_leader = lane_ctx.is_l3_lane_leader;
     let (init_tx, init_rx) = std::sync::mpsc::sync_channel(1);
     let (handle_slot_tx, handle_slot_rx) = std::sync::mpsc::sync_channel::<ShadowHandle>(1);
 
     let join_handle = std::thread::Builder::new()
         .name(format!("velda-shadow-{worker_id}"))
         .spawn(move || {
-            velda_connection_pool::set_current_thread_lane(worker_id);
-            velda_observability::set_current_worker_lane(worker_id);
+            set_worker_lane_context(lane_ctx);
             if cpu_pinning {
                 let _ = pin_current_thread_to_core(core_id);
             }
@@ -87,6 +89,9 @@ pub(super) fn spawn_shadow_worker(
                         .await;
                     if !*shutdown.borrow() {
                         upstreams.prewarm_lane(worker_id, traffic_handle.as_ref()).await;
+                        if is_etp_lane_leader {
+                            rt_snap.etp_table.prewarm_lane(etp_lane).await;
+                        }
                     }
                 }
 
@@ -108,6 +113,8 @@ pub(super) fn spawn_shadow_worker(
                                 velda_observability::DEFAULT_BATCH_CAPACITY,
                                 32,
                             );
+                            velda_observability::global_container_log_store()
+                                .flush_lane_budget(worker_id, 16);
                         }
 
                         _ = prewarm_interval.tick() => {
@@ -118,12 +125,18 @@ pub(super) fn spawn_shadow_worker(
 
                             let upstreams = rt_snap.upstreams.clone();
                             upstreams.reclaim_lane(worker_id);
+                            if is_etp_lane_leader {
+                                rt_snap.etp_table.reclaim_lane(etp_lane);
+                            }
                             let seed = (velda_core::clock::coarse_sec() as u32)
                                 .wrapping_mul(2654435761)
                                 .wrapping_add(worker_id as u32);
                             upstreams.check_active_health(worker_id, seed, heal_sock.as_ref()).await;
                             if !*shutdown.borrow() {
                                 upstreams.prewarm_lane(worker_id, traffic_handle.as_ref()).await;
+                                if is_etp_lane_leader {
+                                    rt_snap.etp_table.prewarm_lane(etp_lane).await;
+                                }
                             }
                         }
 
@@ -140,6 +153,9 @@ pub(super) fn spawn_shadow_worker(
                                 upstreams.check_active_health(worker_id, seed, heal_sock.as_ref()).await;
                                 if !*shutdown.borrow() {
                                     upstreams.prewarm_lane(worker_id, traffic_handle.as_ref()).await;
+                                    if is_etp_lane_leader {
+                                        current_rt.etp_table.prewarm_lane(etp_lane).await;
+                                    }
                                 }
                             }
                         }
@@ -153,6 +169,8 @@ pub(super) fn spawn_shadow_worker(
                     velda_observability::DEFAULT_BATCH_CAPACITY,
                     16,
                 );
+                velda_observability::global_container_log_store()
+                    .flush_lane_budget(worker_id, 16);
 
                 if let Some(t) = disc_task {
                     let _ = tokio::time::timeout(std::time::Duration::from_millis(200), t).await;

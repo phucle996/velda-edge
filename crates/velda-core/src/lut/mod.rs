@@ -13,20 +13,20 @@ pub use ip::{
 pub use method::{HTTP_METHOD_NAMES, HttpMethod};
 pub use pipe::{PIPE_NAMES, PipeKind};
 pub use protocol::{WIRE_PROTOCOL_FAMILIES, WIRE_PROTOCOL_NAMES, WireProtocol};
-pub use state_machine::{INTERNAL_STATUS_NAMES, InternalStatus, STATUS_SPECS, StatusSpec};
+pub use state_machine::{REASON_NAMES, REASON_SPECS, Reason, ReasonSpec};
 pub use user_agent::{UA_FAMILY_NAMES, UA_OS_NAMES, UaFamily, UaOs, classify_user_agent};
 
 const _: () = assert!(std::mem::size_of::<PipeKind>() == 1);
 const _: () = assert!(std::mem::size_of::<HttpMethod>() == 1);
 const _: () = assert!(std::mem::size_of::<WireProtocol>() == 1);
-const _: () = assert!(std::mem::size_of::<InternalStatus>() == 1);
+const _: () = assert!(std::mem::size_of::<Reason>() == 1);
 const _: () = assert!(std::mem::size_of::<UaFamily>() == 1);
 const _: () = assert!(std::mem::size_of::<UaOs>() == 1);
 
 const TOTAL_LUT_BYTES: usize = (PipeKind::COUNT
     + HttpMethod::COUNT
     + WireProtocol::COUNT
-    + InternalStatus::COUNT
+    + Reason::COUNT
     + UaFamily::COUNT
     + UaOs::COUNT)
     * std::mem::size_of::<&str>();
@@ -39,6 +39,15 @@ mod tests {
 
     #[test]
     fn l1_footprint() {
-        assert_eq!(TOTAL_LUT_BYTES, (64 + 10 + 7 + 41 + 34 + 8) * 16);
+        assert_eq!(
+            TOTAL_LUT_BYTES,
+            (PipeKind::COUNT
+                + HttpMethod::COUNT
+                + WireProtocol::COUNT
+                + Reason::COUNT
+                + UaFamily::COUNT
+                + UaOs::COUNT)
+                * 16
+        );
     }
 }

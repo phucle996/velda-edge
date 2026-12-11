@@ -41,6 +41,7 @@ const SKELETON_INFO: &[u8] = b"\x10\x09\x1a\x04INFO\x2a\x11\x0a\x0fHTTP access l
 const SKELETON_WARN: &[u8] = b"\x10\x0d\x1a\x04WARN\x2a\x11\x0a\x0fHTTP access log\x32\x30\x0a\x0arequest_id\x12\x22\x0a\x20";
 const SKELETON_ERROR: &[u8] = b"\x10\x11\x1a\x05ERROR\x2a\x11\x0a\x0fHTTP access log\x32\x30\x0a\x0arequest_id\x12\x22\x0a\x20";
 
+const PRE_STATUS_CODE: &[u8] = b"\x32\x00\x0a\x0bstatus_code\x12\x00\x18";
 const PRE_DURATION_NS: &[u8] = b"\x32\x00\x0a\x0bduration_ns\x12\x00\x18";
 const PRE_RESP_BODY_SIZE: &[u8] = b"\x32\x00\x0a\x17http.response.body.size\x12\x00\x18";
 const PRE_REQ_BODY_SIZE: &[u8] = b"\x32\x00\x0a\x16http.request.body.size\x12\x00\x18";
@@ -206,7 +207,7 @@ impl OtlpProtoWireEnvelope {
     fn encode_log_record_wire(&self, rec: &TelemetryRecord, out: &mut Vec<u8>) {
         out.reserve(MAX_LOG_RECORD_BYTES);
 
-        let internal_status = rec.internal_status;
+        let reason = rec.reason;
         let ts_nano = rec.ingress_time_nanos;
         let req_hi = rec.ingress_time_nanos;
         let req_lo = rec.request_id;
@@ -240,12 +241,10 @@ impl OtlpProtoWireEnvelope {
                 p = p.add(18);
             }
 
-            let skeleton = if internal_status.is_server_error() {
-                SKELETON_ERROR
-            } else if internal_status.is_aborted() {
-                SKELETON_WARN
-            } else {
-                SKELETON_INFO
+            let skeleton = match rec.log_level_str() {
+                "error" => SKELETON_ERROR,
+                "warn" => SKELETON_WARN,
+                _ => SKELETON_INFO,
             };
             core::ptr::copy_nonoverlapping(skeleton.as_ptr(), p, skeleton.len());
             p = p.add(skeleton.len());
@@ -269,11 +268,9 @@ impl OtlpProtoWireEnvelope {
 
             p = stamp_str_attribute(p, b"\x0a\x03url", rec.url().as_bytes());
 
-            p = stamp_str_attribute(
-                p,
-                b"\x0a\x15velda.internal_status",
-                internal_status.as_bytes(),
-            );
+            p = stamp_int_attribute(p, PRE_STATUS_CODE, rec.status_code as u64);
+
+            p = stamp_str_attribute(p, b"\x0a\x0cvelda.reason", reason.as_bytes());
 
             p = stamp_int_attribute(p, PRE_DURATION_NS, rec.duration_ns);
 
@@ -317,9 +314,13 @@ impl OtlpProtoWireEnvelope {
 
         records_buf.reserve(total_recs * 480);
 
+        let mut encoded = 0usize;
         for batch in batches {
             let recs = batch.as_ref();
             for (idx, rec) in recs.iter().enumerate() {
+                if rec.is_container_span() {
+                    continue;
+                }
                 #[cfg(target_arch = "x86_64")]
                 if idx + 4 < recs.len() {
                     // SAFETY: idx + 4 < recs.len() guarantees the element exists; _mm_prefetch is hint-only.
@@ -334,7 +335,11 @@ impl OtlpProtoWireEnvelope {
                     }
                 }
                 self.encode_log_record_wire(rec, records_buf);
+                encoded += 1;
             }
+        }
+        if encoded == 0 {
+            return 0;
         }
 
         let scope_payload_len = self.scope_wire.len() + records_buf.len();
@@ -351,7 +356,7 @@ impl OtlpProtoWireEnvelope {
         out.extend_from_slice(&self.scope_wire);
         out.extend_from_slice(records_buf);
 
-        total_recs
+        encoded
     }
 }
 
@@ -359,7 +364,7 @@ impl OtlpProtoWireEnvelope {
 mod tests {
     use super::*;
     use std::sync::Arc;
-    use velda_core::{HttpMethod, InternalStatus, PipeKind};
+    use velda_core::{HttpMethod, PipeKind, Reason};
 
     #[test]
     fn encode_proto() {
@@ -375,14 +380,15 @@ mod tests {
         info.bytes_tx = 200;
         info.route_id = 1;
         info.pipe = PipeKind::BufferedH1H1;
-        info.internal_status = InternalStatus::Completed;
+        info.status_code = 200;
+        info.reason = Reason::Ok;
         info.method = HttpMethod::Get;
         info.ua_family = fam;
         info.ua_os = os;
         info.ua_major_version = ver;
 
         let mut warn = info;
-        warn.internal_status = InternalStatus::RouteNotFound;
+        warn.reason = Reason::RouteNotFound;
 
         let mut err = info;
         err.request_id = u64::MAX;
@@ -394,7 +400,7 @@ mod tests {
         err.route_id = u16::MAX;
         err.ua_major_version = u16::MAX;
         err.pipe = PipeKind::ServerStreamGrpcUdpUdp;
-        err.internal_status = InternalStatus::UpstreamError;
+        err.reason = Reason::UpstreamError;
         err.method = HttpMethod::Options;
         err.set_url("/a/long/url/path?query=1");
 
@@ -428,7 +434,7 @@ mod tests {
             (recs[2].severity_number, recs[2].severity_text.as_str()),
             (17, "ERROR")
         );
-        assert_eq!(recs[0].attributes.len(), 14);
+        assert_eq!(recs[0].attributes.len(), 15);
         assert_eq!(recs[0].time_unix_nano, 1_710_000_000_000_000_000);
     }
 }

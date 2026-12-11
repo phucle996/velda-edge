@@ -2,7 +2,7 @@ use aho_corasick::{AhoCorasick, AhoCorasickKind, Anchored, Input, MatchKind, Sta
 use bytes::{BufMut, BytesMut};
 use http::Uri;
 use http::uri::PathAndQuery;
-use velda_core::{Action, InternalStatus, L7Request};
+use velda_core::{Action, L7Request, Reason};
 
 use super::config::{QueryRewriteMode, UrlRewriteConfig};
 use super::validation::{validate_config_fields, validate_url_rewrite_config};
@@ -445,10 +445,10 @@ impl PreUpstreamPlugin for UrlRewritePlugin {
         }
 
         let Ok(pq) = PathAndQuery::from_maybe_shared(buf.freeze()) else {
-            return Action::Status(InternalStatus::BadRequest);
+            return Action::Status(Reason::BadRequest);
         };
         if !pq.path().starts_with('/') {
-            return Action::Status(InternalStatus::BadRequest);
+            return Action::Status(Reason::BadRequest);
         }
 
         let mut parts = req.uri.clone().into_parts();
@@ -458,7 +458,7 @@ impl PreUpstreamPlugin for UrlRewritePlugin {
                 req.uri = updated_uri;
                 Action::Continue
             }
-            Err(_) => Action::Status(InternalStatus::BadRequest),
+            Err(_) => Action::Status(Reason::BadRequest),
         }
     }
 
@@ -548,7 +548,7 @@ mod tests {
         let mut r_empty = req_with("/api/v1");
         assert!(matches!(
             strip.on_upstream_request(&mut r_empty, &mut t),
-            Action::Status(InternalStatus::BadRequest)
+            Action::Status(Reason::BadRequest)
         ));
 
         let replace_q = UrlRewritePlugin::from_config(&PluginConfig {

@@ -1,4 +1,4 @@
-use velda_core::{Action, InternalStatus, L7Request};
+use velda_core::{Action, L7Request, Reason};
 
 use crate::capability::{AccessLevel, PluginCapability, SupportedProtocols};
 use crate::config::PluginConfig;
@@ -74,7 +74,7 @@ impl PreUpstreamPlugin for Ja4FilterPlugin {
         }
         let ja4 = req.state.ja4;
         if ja4 == 0 || self.is_denied(ja4) {
-            return Action::Status(InternalStatus::IpBlocked);
+            return Action::Status(Reason::IpBlocked);
         }
         Action::Continue
     }
@@ -138,7 +138,7 @@ mod tests {
             let mut req = make_req(is_tls, ja4);
             let act = plugin.on_upstream_request(&mut req, &mut target);
             assert_eq!(
-                matches!(act, Action::Status(InternalStatus::IpBlocked)),
+                matches!(act, Action::Status(Reason::IpBlocked)),
                 expect_block
             );
         }
@@ -147,7 +147,7 @@ mod tests {
         let mut req_hit = make_req(true, 32_007);
         assert!(matches!(
             large.on_upstream_request(&mut req_hit, &mut target),
-            Action::Status(InternalStatus::IpBlocked)
+            Action::Status(Reason::IpBlocked)
         ));
         let mut req_miss = make_req(true, 32_008);
         assert!(matches!(

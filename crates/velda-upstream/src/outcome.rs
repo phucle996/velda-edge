@@ -2,7 +2,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use velda_core::InternalStatus;
+use velda_core::Reason;
 
 #[derive(Debug)]
 pub enum UpstreamOutcome {
@@ -28,19 +28,17 @@ pub enum UpstreamOutcome {
 
 impl UpstreamOutcome {
     #[inline]
-    pub fn internal_status(&self) -> InternalStatus {
+    pub fn reason(&self) -> Reason {
         match self {
-            Self::NoEndpointsAvailable(_) => InternalStatus::ServiceUnavailable,
-            Self::AcquisitionTimeout(_) => InternalStatus::UpstreamTimeout,
-            Self::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => {
-                InternalStatus::UpstreamTimeout
-            }
-            Self::InvalidConfig(_) => InternalStatus::InternalError,
+            Self::NoEndpointsAvailable(_) => Reason::ServiceUnavailable,
+            Self::AcquisitionTimeout(_) => Reason::UpstreamTimeout,
+            Self::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => Reason::UpstreamTimeout,
+            Self::InvalidConfig(_) => Reason::InternalError,
             Self::ConnectionFailed { .. }
             | Self::DnsResolutionFailed { .. }
             | Self::Tls { .. }
             | Self::Protocol(_)
-            | Self::Io(_) => InternalStatus::UpstreamError,
+            | Self::Io(_) => Reason::UpstreamError,
         }
     }
 }

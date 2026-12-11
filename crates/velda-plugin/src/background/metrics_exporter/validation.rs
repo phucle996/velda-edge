@@ -142,12 +142,16 @@ fn validate_prometheus_pull(
 fn validate_push_target(
     plugin_id: &str,
     idx: usize,
-    cfg: &MetricsPushTargetConfig,
+    cfg: &mut MetricsPushTargetConfig,
 ) -> Result<(), PluginError> {
-    if cfg.etp_id.trim().is_empty() {
+    let trimmed_etp_id = cfg.etp_id.trim();
+    if trimmed_etp_id.is_empty() {
         return Err(PluginError::Config(format!(
             "Plugin '{plugin_id}' target[{idx}]: 'etp_id' cannot be empty when mode is 'push'"
         )));
+    }
+    if trimmed_etp_id.len() != cfg.etp_id.len() {
+        cfg.etp_id = trimmed_etp_id.to_string();
     }
     if let Some(secs) = cfg.interval_secs
         && !(1..=3600).contains(&secs)
@@ -190,11 +194,12 @@ pub(crate) fn validate_metrics_exporter_config(
     plugin_id: &str,
     config_val: &Value,
 ) -> Result<MetricsExporterConfig, PluginError> {
-    let cfg: MetricsExporterConfig = serde_json::from_value(config_val.clone()).map_err(|e| {
-        PluginError::Config(format!(
-            "Plugin '{plugin_id}' has malformed metrics_exporter config: {e}"
-        ))
-    })?;
+    let mut cfg: MetricsExporterConfig =
+        serde_json::from_value(config_val.clone()).map_err(|e| {
+            PluginError::Config(format!(
+                "Plugin '{plugin_id}' has malformed metrics_exporter config: {e}"
+            ))
+        })?;
 
     if cfg.targets.is_empty() {
         return Err(PluginError::Config(format!(
@@ -202,7 +207,7 @@ pub(crate) fn validate_metrics_exporter_config(
         )));
     }
 
-    for (idx, target) in cfg.targets.iter().enumerate() {
+    for (idx, target) in cfg.targets.iter_mut().enumerate() {
         match target {
             MetricsTargetConfig::Pull(pull) => validate_prometheus_pull(plugin_id, idx, pull)?,
             MetricsTargetConfig::Push(push) => validate_push_target(plugin_id, idx, push)?,

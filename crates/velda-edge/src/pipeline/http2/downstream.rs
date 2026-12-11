@@ -27,7 +27,7 @@ use crate::upstream::HttpUpstream;
 pub(crate) async fn handle_http2_stream(
     connection: Connection,
     listener_id: Arc<str>,
-    config: Http2Config,
+    config: Arc<Http2Config>,
     tls_enabled: bool,
     alt_svc: Option<http::HeaderValue>,
     sampling: TelemetrySampling,
@@ -116,7 +116,7 @@ pub(crate) async fn handle_http2_stream(
 pub(crate) async fn run_http2_loop<IO>(
     stream: IO,
     meta: DownstreamMeta,
-    config: Http2Config,
+    config: Arc<Http2Config>,
     sampling: TelemetrySampling,
     runtime: SharedRuntime,
 ) where
@@ -139,7 +139,9 @@ pub(crate) async fn run_http2_loop<IO>(
         is_tls: meta.is_tls,
     };
 
-    match Http2ServerConnection::handshake_with_forwarding(stream, config, forwarding).await {
+    match Http2ServerConnection::handshake_with_forwarding(stream, Arc::clone(&config), forwarding)
+        .await
+    {
         Ok(mut conn) => loop {
             let accept_result = if let Some(res) = conn.try_accept_streaming_request() {
                 Ok(res)
@@ -192,8 +194,19 @@ pub(crate) async fn run_http2_loop<IO>(
                     {
                         responder.request_id = Some(hdr);
                     }
-                    responder.alt_svc = meta.alt_svc_header.clone();
                     let emit_telemetry = sampling.should_sample();
+
+                    let raw_uri_before_norm = if req_head
+                        .uri
+                        .path()
+                        .as_bytes()
+                        .windows(2)
+                        .any(|w| w == b"..")
+                    {
+                        Some(req_head.uri.clone())
+                    } else {
+                        None
+                    };
 
                     if let Err(e) = velda_http2::server::path::normalize_path(&mut req_head.uri) {
                         tracing::warn!(
@@ -202,14 +215,17 @@ pub(crate) async fn run_http2_loop<IO>(
                             path = %req_head.uri.path(),
                             "Rejecting HTTP/2 request with unsafe URI path"
                         );
-                        let _ = responder
-                            .send_early_error(StatusCode::BAD_REQUEST, !receiver.is_end_stream());
+                        let _ = responder.send_early_error(
+                            StatusCode::BAD_REQUEST,
+                            meta.alt_svc_header.as_ref(),
+                            !receiver.is_end_stream(),
+                        );
                         let duration_ns =
                             velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
                         global_metrics().record_early_completion(
                             PipeKind::BufferedH2H1,
                             StreamCompletion::new(
-                                velda_core::InternalStatus::BadRequest,
+                                velda_core::Reason::BadRequest,
                                 0,
                                 responder.last_bytes_tx,
                                 duration_ns,
@@ -232,9 +248,7 @@ pub(crate) async fn run_http2_loop<IO>(
                                     host,
                                     pq,
                                 );
-                            let log_method = velda_core::HttpMethod::from_bytes(
-                                req_head.method.as_str().as_bytes(),
-                            );
+                            let log_method = req_head.method;
                             velda_observability::global_telemetry_store().emit(
                                 &velda_observability::TelemetryRecord {
                                     request_id: velda_core::request_id::entropy(request_id),
@@ -245,15 +259,15 @@ pub(crate) async fn run_http2_loop<IO>(
                                     bytes_tx: responder.last_bytes_tx.min(u32::MAX as u64) as u32,
                                     upstream_ip: 0,
                                     upstream_port: 0,
-                                    _cl0_pad: 0,
+                                    status_code: responder.last_status,
                                     route_id: velda_core::UNMATCHED_ROUTE_ID,
                                     upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                                     ua_major_version: 0,
                                     rpc_msgs_or_flags: 0,
                                     pipe: velda_core::PipeKind::BufferedH2H1,
-                                    internal_status: velda_core::InternalStatus::BadRequest,
+                                    reason: velda_core::Reason::BadRequest,
                                     method: log_method,
-                                    _reserved: 0,
+                                    record_kind: 0,
                                     ua_family: velda_core::UaFamily::None,
                                     ua_os: velda_core::UaOs::Unknown,
                                     url_len: log_url_len,
@@ -303,14 +317,17 @@ pub(crate) async fn run_http2_loop<IO>(
                             break;
                         }
 
-                        let _ = responder
-                            .send_early_error(StatusCode::NOT_FOUND, !receiver.is_end_stream());
+                        let _ = responder.send_early_error(
+                            StatusCode::NOT_FOUND,
+                            meta.alt_svc_header.as_ref(),
+                            !receiver.is_end_stream(),
+                        );
                         let duration_ns =
                             velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
                         global_metrics().record_early_completion(
                             PipeKind::BufferedH2H1,
                             StreamCompletion::new(
-                                velda_core::InternalStatus::RouteNotFound,
+                                velda_core::Reason::RouteNotFound,
                                 0,
                                 responder.last_bytes_tx,
                                 duration_ns,
@@ -318,9 +335,7 @@ pub(crate) async fn run_http2_loop<IO>(
                             ),
                         );
                         if emit_telemetry {
-                            let log_method = velda_core::HttpMethod::from_bytes(
-                                req_head.method.as_str().as_bytes(),
-                            );
+                            let log_method = req_head.method;
                             velda_observability::global_telemetry_store().emit(
                                 &velda_observability::TelemetryRecord {
                                     request_id: velda_core::request_id::entropy(request_id),
@@ -331,15 +346,15 @@ pub(crate) async fn run_http2_loop<IO>(
                                     bytes_tx: responder.last_bytes_tx.min(u32::MAX as u64) as u32,
                                     upstream_ip: 0,
                                     upstream_port: 0,
-                                    _cl0_pad: 0,
+                                    status_code: responder.last_status,
                                     route_id: velda_core::UNMATCHED_ROUTE_ID,
                                     upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                                     ua_major_version: 0,
                                     rpc_msgs_or_flags: 0,
                                     pipe: velda_core::PipeKind::BufferedH2H1,
-                                    internal_status: velda_core::InternalStatus::RouteNotFound,
+                                    reason: velda_core::Reason::RouteNotFound,
                                     method: log_method,
-                                    _reserved: 0,
+                                    record_kind: 0,
                                     ua_family: velda_core::UaFamily::None,
                                     ua_os: velda_core::UaOs::Unknown,
                                     url_len: log_url_len,
@@ -356,61 +371,93 @@ pub(crate) async fn run_http2_loop<IO>(
                     let target_upstream_id =
                         rt.route_to_upstream.get(route_idx).copied().unwrap_or(0);
 
-                    let Some(upstream_target) = rt.upstreams.http.get(target_upstream_id).cloned()
-                    else {
-                        tracing::error!(
-                            listener = %meta.listener_id,
-                            route = %route.id,
-                            upstream = %target_upstream_id,
-                            "No healthy backend endpoints available for HTTP upstream"
-                        );
-                        let _ = responder.send_early_error(
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            !receiver.is_end_stream(),
-                        );
-                        let duration_ns =
-                            velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
-                        global_metrics().record_early_completion(
-                            PipeKind::BufferedH2H1,
-                            StreamCompletion::new(
-                                velda_core::InternalStatus::ServiceUnavailable,
-                                0,
-                                responder.last_bytes_tx,
-                                duration_ns,
-                                0,
-                            ),
-                        );
-                        if emit_telemetry {
-                            let log_method = velda_core::HttpMethod::from_bytes(
-                                req_head.method.as_str().as_bytes(),
+                    let default_upstream = if velda_core::is_container_target(target_upstream_id) {
+                        if rt.containers.get(target_upstream_id).is_none() {
+                            tracing::error!(
+                                listener = %meta.listener_id,
+                                route = %route.id,
+                                container = %target_upstream_id,
+                                "No container configured for route target"
                             );
-                            velda_observability::global_telemetry_store().emit(
-                                &velda_observability::TelemetryRecord {
-                                    request_id: velda_core::request_id::entropy(request_id),
-                                    ingress_time_nanos: ingress_nanos,
+                            let _ = responder.send_early_error(
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                meta.alt_svc_header.as_ref(),
+                                !receiver.is_end_stream(),
+                            );
+                            let duration_ns =
+                                velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
+                            global_metrics().record_early_completion(
+                                PipeKind::BufferedH2H1,
+                                StreamCompletion::new(
+                                    velda_core::Reason::ServiceUnavailable,
+                                    0,
+                                    responder.last_bytes_tx,
                                     duration_ns,
-                                    peer_ip: meta.peer_ip,
-                                    bytes_rx: 0,
-                                    bytes_tx: responder.last_bytes_tx.min(u32::MAX as u64) as u32,
-                                    upstream_ip: 0,
-                                    upstream_port: 0,
-                                    _cl0_pad: 0,
-                                    route_id: route.id,
-                                    upstream_id: target_upstream_id,
-                                    ua_major_version: 0,
-                                    rpc_msgs_or_flags: 0,
-                                    pipe: velda_core::PipeKind::BufferedH2H1,
-                                    internal_status: velda_core::InternalStatus::ServiceUnavailable,
-                                    method: log_method,
-                                    _reserved: 0,
-                                    ua_family: velda_core::UaFamily::None,
-                                    ua_os: velda_core::UaOs::Unknown,
-                                    url_len: log_url_len,
-                                    url_bytes: log_url_bytes,
-                                },
+                                    0,
+                                ),
                             );
+                            continue;
                         }
-                        continue;
+                        None
+                    } else {
+                        let Some(upstream_target) =
+                            rt.upstreams.http.get(target_upstream_id).cloned()
+                        else {
+                            tracing::error!(
+                                listener = %meta.listener_id,
+                                route = %route.id,
+                                upstream = %target_upstream_id,
+                                "No healthy backend endpoints available for HTTP upstream"
+                            );
+                            let _ = responder.send_early_error(
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                meta.alt_svc_header.as_ref(),
+                                !receiver.is_end_stream(),
+                            );
+                            let duration_ns =
+                                velda_core::clock::now_unix_nanos().saturating_sub(ingress_nanos);
+                            global_metrics().record_early_completion(
+                                PipeKind::BufferedH2H1,
+                                StreamCompletion::new(
+                                    velda_core::Reason::ServiceUnavailable,
+                                    0,
+                                    responder.last_bytes_tx,
+                                    duration_ns,
+                                    0,
+                                ),
+                            );
+                            if emit_telemetry {
+                                let log_method = req_head.method;
+                                velda_observability::global_telemetry_store().emit(
+                                    &velda_observability::TelemetryRecord {
+                                        request_id: velda_core::request_id::entropy(request_id),
+                                        ingress_time_nanos: ingress_nanos,
+                                        duration_ns,
+                                        peer_ip: meta.peer_ip,
+                                        bytes_rx: 0,
+                                        bytes_tx: responder.last_bytes_tx.min(u32::MAX as u64)
+                                            as u32,
+                                        upstream_ip: 0,
+                                        upstream_port: 0,
+                                        status_code: responder.last_status,
+                                        route_id: route.id,
+                                        upstream_id: target_upstream_id,
+                                        ua_major_version: 0,
+                                        rpc_msgs_or_flags: 0,
+                                        pipe: velda_core::PipeKind::BufferedH2H1,
+                                        reason: velda_core::Reason::ServiceUnavailable,
+                                        method: log_method,
+                                        record_kind: 0,
+                                        ua_family: velda_core::UaFamily::None,
+                                        ua_os: velda_core::UaOs::Unknown,
+                                        url_len: log_url_len,
+                                        url_bytes: log_url_bytes,
+                                    },
+                                );
+                            }
+                            continue;
+                        };
+                        Some(upstream_target)
                     };
 
                     let overload_lvl = rt.overload.level();
@@ -423,6 +470,7 @@ pub(crate) async fn run_http2_loop<IO>(
                         );
                         let _ = responder.send_early_error(
                             StatusCode::TOO_MANY_REQUESTS,
+                            meta.alt_svc_header.as_ref(),
                             !receiver.is_end_stream(),
                         );
                         let duration_ns =
@@ -430,7 +478,7 @@ pub(crate) async fn run_http2_loop<IO>(
                         global_metrics().record_early_completion(
                             PipeKind::BufferedH2H1,
                             StreamCompletion::new(
-                                velda_core::InternalStatus::RateLimited,
+                                velda_core::Reason::RateLimited,
                                 0,
                                 responder.last_bytes_tx,
                                 duration_ns,
@@ -438,9 +486,7 @@ pub(crate) async fn run_http2_loop<IO>(
                             ),
                         );
                         if emit_telemetry {
-                            let log_method = velda_core::HttpMethod::from_bytes(
-                                req_head.method.as_str().as_bytes(),
-                            );
+                            let log_method = req_head.method;
                             velda_observability::global_telemetry_store().emit(
                                 &velda_observability::TelemetryRecord {
                                     request_id: velda_core::request_id::entropy(request_id),
@@ -451,15 +497,15 @@ pub(crate) async fn run_http2_loop<IO>(
                                     bytes_tx: responder.last_bytes_tx.min(u32::MAX as u64) as u32,
                                     upstream_ip: 0,
                                     upstream_port: 0,
-                                    _cl0_pad: 0,
+                                    status_code: responder.last_status,
                                     route_id: route.id,
                                     upstream_id: target_upstream_id,
                                     ua_major_version: 0,
                                     rpc_msgs_or_flags: 0,
                                     pipe: velda_core::PipeKind::BufferedH2H1,
-                                    internal_status: velda_core::InternalStatus::RateLimited,
+                                    reason: velda_core::Reason::RateLimited,
                                     method: log_method,
-                                    _reserved: 0,
+                                    record_kind: 0,
                                     ua_family: velda_core::UaFamily::None,
                                     ua_os: velda_core::UaOs::Unknown,
                                     url_len: log_url_len,
@@ -476,15 +522,17 @@ pub(crate) async fn run_http2_loop<IO>(
 
                     let ctx = Http2StreamContext {
                         meta: Arc::clone(&meta),
-                        config,
-                        default_upstream: upstream_target,
+                        config: Arc::clone(&config),
+                        default_upstream,
                         default_upstream_id: target_upstream_id,
                         http_upstreams: Arc::clone(&rt.upstreams.http),
+                        containers: Arc::clone(&rt.containers),
                         plan: rt.plugins.get_plan(route.id).clone(),
                         request_id,
                         route_id: route.id,
                         ingress_time_nanos: ingress_nanos,
                         emit_telemetry,
+                        raw_uri_before_norm,
                     };
                     tokio::spawn(async move {
                         serve_http2_stream(req_head, receiver, responder, ctx).await;
@@ -528,15 +576,17 @@ pub(crate) async fn run_http2_loop<IO>(
 
 struct Http2StreamContext {
     meta: Arc<DownstreamMeta>,
-    config: Http2Config,
-    default_upstream: Arc<HttpUpstream>,
+    config: Arc<Http2Config>,
+    default_upstream: Option<Arc<HttpUpstream>>,
     default_upstream_id: u16,
     http_upstreams: Arc<crate::upstream::SubUpstreamTable<HttpUpstream>>,
+    containers: Arc<crate::runtime::ContainerTable>,
     plan: Arc<RoutePluginPlan>,
     request_id: u128,
     route_id: u16,
     ingress_time_nanos: u64,
     emit_telemetry: bool,
+    raw_uri_before_norm: Option<http::Uri>,
 }
 
 async fn serve_http2_stream(
@@ -551,16 +601,18 @@ async fn serve_http2_stream(
         default_upstream,
         default_upstream_id,
         http_upstreams,
+        containers,
         plan,
         request_id,
         route_id,
         ingress_time_nanos,
         emit_telemetry,
+        raw_uri_before_norm,
     } = ctx;
     let mut target_mask: u32 = velda_plugin::target_init(default_upstream_id);
     let mut target_upstream = default_upstream_id;
     let peer_ip = meta.peer_ip;
-    let log_method = velda_core::HttpMethod::from_bytes(req_head.method.as_str().as_bytes());
+    let log_method = req_head.method;
     let mut req_state = velda_core::RequestState::new(request_id)
         .with_ingress_time(ingress_time_nanos)
         .with_method(log_method);
@@ -600,11 +652,11 @@ async fn serve_http2_stream(
         let mut short_circuit_resp = None;
 
         if plan.pre_route_hooks.is_some() || plan.pre_upstream_hooks.is_some() {
-            let method = std::mem::replace(&mut req_head.method, http::Method::GET);
+            let method = req_head.method;
             let uri = std::mem::take(&mut req_head.uri);
             let headers = std::mem::replace(
                 &mut req_head.headers,
-                velda_core::memory::header::HeaderWorkspace::empty(0),
+                velda_core::memory::header::HeaderWorkspace::detached(),
             );
             let mut l7_req = L7Request::new(
                 method,
@@ -614,13 +666,19 @@ async fn serve_http2_stream(
                 velda_core::Body::Empty,
             );
             l7_req.ingress_time_nanos = ingress_time_nanos;
-            l7_req.state = req_state.clone();
+            l7_req.state = req_state;
 
             if let Some(hooks) = &plan.pre_route_hooks {
-                let mut action = velda_plugin::run_pre_route_plugins(hooks, &mut l7_req);
+                let saved_norm_uri =
+                    raw_uri_before_norm.map(|raw_uri| std::mem::replace(&mut l7_req.uri, raw_uri));
+                let mut action =
+                    velda_plugin::run_pre_route_plan(&plan.arena, hooks, &mut l7_req).await;
                 while let Action::Delay { duration, and_then } = action {
                     tokio::time::sleep(duration).await;
                     action = *and_then;
+                }
+                if let Some(norm_uri) = saved_norm_uri {
+                    l7_req.uri = norm_uri;
                 }
 
                 match action {
@@ -628,9 +686,9 @@ async fn serve_http2_stream(
                     Action::Respond(resp) => {
                         short_circuit_resp = Some(resp);
                     }
-                    Action::Status(internal_status) => {
+                    Action::Status(reason) => {
                         let mut resp = velda_http2::server::early_response::status_response(
-                            internal_status,
+                            reason,
                             l7_req.headers,
                         );
                         meta.inject_response_headers(&mut resp.headers);
@@ -645,7 +703,7 @@ async fn serve_http2_stream(
                         global_metrics().record_early_completion(
                             PipeKind::BufferedH2H1,
                             StreamCompletion::new(
-                                internal_status,
+                                reason,
                                 0,
                                 responder.last_bytes_tx,
                                 duration_ns,
@@ -663,15 +721,15 @@ async fn serve_http2_stream(
                                     bytes_tx: responder.last_bytes_tx.min(u32::MAX as u64) as u32,
                                     upstream_ip: 0,
                                     upstream_port: 0,
-                                    _cl0_pad: 0,
+                                    status_code: responder.last_status,
                                     route_id,
                                     upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                                     ua_major_version,
                                     rpc_msgs_or_flags: 0,
                                     pipe: velda_core::PipeKind::BufferedH2H1,
-                                    internal_status,
+                                    reason,
                                     method: log_method,
-                                    _reserved: 0,
+                                    record_kind: 0,
                                     ua_family,
                                     ua_os,
                                     url_len: log_url_len,
@@ -686,9 +744,40 @@ async fn serve_http2_stream(
             }
 
             if short_circuit_resp.is_none()
+                && !plan.is_request_payload_passthrough()
+                && !receiver.is_end_stream()
+            {
+                match receiver
+                    .consume_all_into_slab(Some((&meta.memory_arena, meta.io_owner)))
+                    .await
+                {
+                    Ok(body) => {
+                        l7_req.body = body;
+                    }
+                    Err(err) => {
+                        let reason = match err {
+                            velda_http2::outcome::Http2Outcome::PayloadTooLarge(_) => {
+                                velda_core::Reason::PayloadTooLarge
+                            }
+                            _ => velda_core::Reason::BadRequest,
+                        };
+                        let mut resp = velda_http2::server::early_response::status_response(
+                            reason,
+                            l7_req.headers,
+                        );
+                        meta.inject_response_headers(&mut resp.headers);
+                        let mut responder = responder;
+                        let _ = responder.send_response_and_cancel_upload(&resp);
+                        return;
+                    }
+                }
+            }
+
+            if short_circuit_resp.is_none()
                 && let Some(hooks) = &plan.pre_upstream_hooks
             {
-                let mut action = velda_plugin::run_pre_upstream_plugins_async(
+                let mut action = velda_plugin::run_pre_upstream_plan(
+                    &plan.arena,
                     hooks,
                     &mut l7_req,
                     &mut target_mask,
@@ -707,9 +796,9 @@ async fn serve_http2_stream(
                     Action::Respond(resp) => {
                         short_circuit_resp = Some(resp);
                     }
-                    Action::Status(internal_status) => {
+                    Action::Status(reason) => {
                         let mut resp = velda_http2::server::early_response::status_response(
-                            internal_status,
+                            reason,
                             l7_req.headers,
                         );
                         meta.inject_response_headers(&mut resp.headers);
@@ -724,7 +813,7 @@ async fn serve_http2_stream(
                         global_metrics().record_early_completion(
                             PipeKind::BufferedH2H1,
                             StreamCompletion::new(
-                                internal_status,
+                                reason,
                                 0,
                                 responder.last_bytes_tx,
                                 duration_ns,
@@ -742,15 +831,15 @@ async fn serve_http2_stream(
                                     bytes_tx: responder.last_bytes_tx.min(u32::MAX as u64) as u32,
                                     upstream_ip: 0,
                                     upstream_port: 0,
-                                    _cl0_pad: 0,
+                                    status_code: responder.last_status,
                                     route_id,
                                     upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                                     ua_major_version,
                                     rpc_msgs_or_flags: 0,
                                     pipe: velda_core::PipeKind::BufferedH2H1,
-                                    internal_status,
+                                    reason,
                                     method: log_method,
-                                    _reserved: 0,
+                                    record_kind: 0,
                                     ua_family,
                                     ua_os,
                                     url_len: log_url_len,
@@ -774,15 +863,17 @@ async fn serve_http2_stream(
                     );
                 }
                 if let Some(post_hooks) = &plan.post_response_hooks {
-                    velda_plugin::run_post_response_plugins(
+                    velda_plugin::run_post_response_plan(
+                        &plan.arena,
                         post_hooks,
                         &l7_req.state,
                         &l7_req.headers,
                         &mut resp,
-                    );
+                    )
+                    .await;
                 }
                 meta.inject_response_headers(&mut resp.headers);
-                let internal_status = crate::pipeline::internal_status_from_http(resp.status);
+                let reason = crate::pipeline::reason_from_http(resp.status);
                 let mut responder = responder;
                 if !receiver.is_end_stream() {
                     let _ = responder.send_response_and_cancel_upload(&resp);
@@ -793,13 +884,7 @@ async fn serve_http2_stream(
                     velda_core::clock::now_unix_nanos().saturating_sub(ingress_time_nanos);
                 global_metrics().record_early_completion(
                     PipeKind::BufferedH2H1,
-                    StreamCompletion::new(
-                        internal_status,
-                        0,
-                        responder.last_bytes_tx,
-                        duration_ns,
-                        0,
-                    ),
+                    StreamCompletion::new(reason, 0, responder.last_bytes_tx, duration_ns, 0),
                 );
                 if emit_telemetry {
                     velda_observability::global_telemetry_store().emit(
@@ -812,15 +897,15 @@ async fn serve_http2_stream(
                             bytes_tx: responder.last_bytes_tx.min(u32::MAX as u64) as u32,
                             upstream_ip: 0,
                             upstream_port: 0,
-                            _cl0_pad: 0,
+                            status_code: responder.last_status,
                             route_id,
                             upstream_id: velda_core::UNASSIGNED_UPSTREAM_ID,
                             ua_major_version,
                             rpc_msgs_or_flags: 0,
                             pipe: velda_core::PipeKind::BufferedH2H1,
-                            internal_status,
+                            reason,
                             method: log_method,
-                            _reserved: 0,
+                            record_kind: 0,
                             ua_family,
                             ua_os,
                             url_len: log_url_len,
@@ -831,6 +916,9 @@ async fn serve_http2_stream(
                 return;
             }
 
+            if !l7_req.body.is_empty() {
+                receiver.set_prebuffered_body(l7_req.body);
+            }
             req_state = l7_req.state;
             req_head.headers = l7_req.headers;
             req_head.uri = l7_req.uri;
@@ -854,8 +942,122 @@ async fn serve_http2_stream(
         }
     }
 
-    let upstream_target = if target_upstream == default_upstream_id {
-        default_upstream
+    if velda_core::is_container_target(target_upstream) {
+        let mut responder = responder;
+        let Some(worker) = containers.get(target_upstream) else {
+            let _ = responder.send_early_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                meta.alt_svc_header.as_ref(),
+                !receiver.is_end_stream(),
+            );
+            return;
+        };
+        let mut l7_req = L7Request::new(
+            req_head.method,
+            req_head.uri,
+            http::Version::HTTP_2,
+            req_head.headers,
+            velda_core::Body::Empty,
+        );
+        l7_req.ingress_time_nanos = ingress_time_nanos;
+        l7_req.state = req_state;
+
+        let max_body = worker.max_request_body_bytes() as usize;
+        if !receiver.is_end_stream() && max_body > 0 {
+            match receiver
+                .consume_all_into_slab(Some((&meta.memory_arena, meta.io_owner)))
+                .await
+            {
+                Ok(body) => {
+                    if body.len() > max_body {
+                        let mut resp = velda_http2::server::early_response::status_response(
+                            velda_core::Reason::PayloadTooLarge,
+                            l7_req.headers,
+                        );
+                        meta.inject_response_headers(&mut resp.headers);
+                        let _ = responder.send_response_and_cancel_upload(&resp);
+                        return;
+                    }
+                    l7_req.body = body;
+                }
+                Err(err) => {
+                    let reason = match err {
+                        velda_http2::outcome::Http2Outcome::PayloadTooLarge(_) => {
+                            velda_core::Reason::PayloadTooLarge
+                        }
+                        _ => velda_core::Reason::BadRequest,
+                    };
+                    let mut resp = velda_http2::server::early_response::status_response(
+                        reason,
+                        l7_req.headers,
+                    );
+                    meta.inject_response_headers(&mut resp.headers);
+                    let _ = responder.send_response_and_cancel_upload(&resp);
+                    return;
+                }
+            }
+        }
+
+        let bytes_rx = l7_req.body.len() as u64;
+        let mut resp = worker.handle_http(&mut l7_req).await;
+        resp.headers
+            .set_request_id(l7_req.headers.request_id().clone());
+        if let Some(post_hooks) = &plan.post_response_hooks {
+            velda_plugin::run_post_response_plan(
+                &plan.arena,
+                post_hooks,
+                &l7_req.state,
+                &l7_req.headers,
+                &mut resp,
+            )
+            .await;
+        }
+        meta.inject_response_headers(&mut resp.headers);
+        let reason = crate::pipeline::reason_from_http(resp.status);
+        if !receiver.is_end_stream() {
+            let _ = responder.send_response_and_cancel_upload(&resp);
+        } else {
+            let _ = responder.send_response(&resp);
+        }
+        let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_time_nanos);
+        global_metrics().record_early_completion(
+            PipeKind::BufferedH2H1,
+            StreamCompletion::new(reason, bytes_rx, responder.last_bytes_tx, duration_ns, 0),
+        );
+        if emit_telemetry {
+            velda_observability::global_telemetry_store().emit(
+                &velda_observability::TelemetryRecord {
+                    request_id: velda_core::request_id::entropy(request_id),
+                    ingress_time_nanos,
+                    duration_ns,
+                    peer_ip: l7_req.state.client_ip,
+                    bytes_rx: bytes_rx.min(u32::MAX as u64) as u32,
+                    bytes_tx: responder.last_bytes_tx.min(u32::MAX as u64) as u32,
+                    upstream_ip: 0,
+                    upstream_port: 0,
+                    status_code: responder.last_status,
+                    route_id,
+                    upstream_id: target_upstream,
+                    ua_major_version,
+                    rpc_msgs_or_flags: 0,
+                    pipe: velda_core::PipeKind::BufferedH2H1,
+                    reason,
+                    method: log_method,
+                    record_kind: 0,
+                    ua_family,
+                    ua_os,
+                    url_len: log_url_len,
+                    url_bytes: log_url_bytes,
+                },
+            );
+        }
+        return;
+    }
+
+    let upstream_target = if let (true, Some(target)) =
+        (target_upstream == default_upstream_id, default_upstream)
+    {
+        target
     } else if let Some(target) = http_upstreams.get(target_upstream) {
         target.clone()
     } else {
@@ -865,13 +1067,16 @@ async fn serve_http2_stream(
             "No HTTP upstream configured"
         );
         let mut responder = responder;
-        let _ =
-            responder.send_early_error(StatusCode::SERVICE_UNAVAILABLE, !receiver.is_end_stream());
+        let _ = responder.send_early_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            meta.alt_svc_header.as_ref(),
+            !receiver.is_end_stream(),
+        );
         let duration_ns = velda_core::clock::now_unix_nanos().saturating_sub(ingress_time_nanos);
         global_metrics().record_early_completion(
             PipeKind::BufferedH2H1,
             StreamCompletion::new(
-                velda_core::InternalStatus::ServiceUnavailable,
+                velda_core::Reason::ServiceUnavailable,
                 0,
                 responder.last_bytes_tx,
                 duration_ns,
@@ -889,15 +1094,15 @@ async fn serve_http2_stream(
                     bytes_tx: responder.last_bytes_tx.min(u32::MAX as u64) as u32,
                     upstream_ip: 0,
                     upstream_port: 0,
-                    _cl0_pad: 0,
+                    status_code: responder.last_status,
                     route_id,
                     upstream_id: target_upstream,
                     ua_major_version,
                     rpc_msgs_or_flags: 0,
                     pipe: velda_core::PipeKind::BufferedH2H1,
-                    internal_status: velda_core::InternalStatus::ServiceUnavailable,
+                    reason: velda_core::Reason::ServiceUnavailable,
                     method: log_method,
-                    _reserved: 0,
+                    record_kind: 0,
                     ua_family,
                     ua_os,
                     url_len: log_url_len,
@@ -935,7 +1140,7 @@ async fn serve_http2_stream(
                 global_metrics().record_stream_start(PIPE);
                 (
                     pipe::buffered::serve_h2(
-                        req_head, receiver, responder, meta, config, upstream, &req_state, &plan,
+                        req_head, receiver, responder, meta, *config, upstream, &req_state, &plan,
                     )
                     .await,
                     PIPE,
@@ -946,7 +1151,7 @@ async fn serve_http2_stream(
                 global_metrics().record_stream_start(PIPE);
                 (
                     pipe::server_stream::serve_h2(
-                        req_head, receiver, responder, meta, config, upstream, &req_state, &plan,
+                        req_head, receiver, responder, meta, *config, upstream, &req_state, &plan,
                     )
                     .await,
                     PIPE,
@@ -957,7 +1162,7 @@ async fn serve_http2_stream(
                 global_metrics().record_stream_start(PIPE);
                 (
                     pipe::client_stream::serve_h2(
-                        req_head, receiver, responder, meta, config, upstream, &req_state, &plan,
+                        req_head, receiver, responder, meta, *config, upstream, &req_state, &plan,
                     )
                     .await,
                     PIPE,
@@ -968,7 +1173,7 @@ async fn serve_http2_stream(
                 global_metrics().record_stream_start(PIPE);
                 (
                     pipe::duplex::serve_h2(
-                        req_head, receiver, responder, meta, config, upstream, &req_state, &plan,
+                        req_head, receiver, responder, meta, *config, upstream, &req_state, &plan,
                     )
                     .await,
                     PIPE,
@@ -1075,7 +1280,7 @@ async fn serve_http2_stream(
     global_metrics().record_stream_completion(
         pipe_kind,
         StreamCompletion::new(
-            outcome.internal_status,
+            outcome.reason,
             outcome.bytes_rx,
             outcome.bytes_tx,
             duration_ns,
@@ -1105,15 +1310,15 @@ async fn serve_http2_stream(
             bytes_tx: outcome.bytes_tx.min(u32::MAX as u64) as u32,
             upstream_ip,
             upstream_port,
-            _cl0_pad: 0,
+            status_code: outcome.status_code,
             route_id,
             upstream_id: target_upstream,
             ua_major_version,
             rpc_msgs_or_flags: 0,
             pipe: pipe_kind,
-            internal_status: outcome.internal_status,
+            reason: outcome.reason,
             method: log_method,
-            _reserved: 0,
+            record_kind: 0,
             ua_family,
             ua_os,
             url_len: log_url_len,

@@ -1,7 +1,7 @@
 use std::sync::{Arc, OnceLock};
 
 use http::header::HeaderValue;
-use velda_core::{Action, HeaderKey, InternalStatus, L7Request};
+use velda_core::{Action, HeaderKey, L7Request, Reason};
 use velda_etp::EtpInstance;
 
 use crate::capability::{AccessLevel, Direction, PluginCapability, SupportedProtocols};
@@ -99,7 +99,7 @@ impl PreUpstreamPlugin for RateLimitPlugin {
                     .insert_bypass(HDR_REMAINING.name, HeaderValue::from_static("0"));
                 req.headers
                     .insert_bypass(HDR_LIMIT.name, self.limit_header_val.clone());
-                return Action::Status(InternalStatus::RateLimited);
+                return Action::Status(Reason::RateLimited);
             }
             _ => {}
         }
@@ -117,7 +117,7 @@ impl PreUpstreamPlugin for RateLimitPlugin {
                     .insert_bypass(HDR_REMAINING.name, HeaderValue::from_static("0"));
                 req.headers
                     .insert_bypass(HDR_LIMIT.name, self.limit_header_val.clone());
-                return Action::Status(InternalStatus::RateLimited);
+                return Action::Status(Reason::RateLimited);
             }
             if dec.remaining < min_remaining {
                 min_remaining = dec.remaining;
@@ -249,14 +249,14 @@ mod tests {
         blocked.ingress_time_nanos = t0_ns;
         assert!(matches!(
             plugin.on_upstream_request(&mut blocked, &mut upstream),
-            Action::Status(InternalStatus::RateLimited)
+            Action::Status(Reason::RateLimited)
         ));
 
         let mut skewed = make_req(&[("x-tenant-id", "t1"), ("x-api-key", "k1")], "/");
         skewed.ingress_time_nanos = t0_ns - 5_000_000_000;
         assert!(matches!(
             plugin.on_upstream_request(&mut skewed, &mut upstream),
-            Action::Status(InternalStatus::RateLimited)
+            Action::Status(Reason::RateLimited)
         ));
 
         let mut next_epoch = make_req(&[("x-tenant-id", "t1"), ("x-api-key", "k1")], "/");
@@ -299,7 +299,7 @@ mod tests {
             kind: EtpKind::Redis,
             security: velda_etp::EtpTransportSecurity::Plain,
             pool: EtpPoolSettings {
-                pool_size: 2,
+                prewarm: 0,
                 connect_timeout_ms: 500,
                 idle_timeout_ms: 5000,
             },
@@ -355,7 +355,7 @@ mod tests {
             let mut probe = make_req(&[("x-forwarded-for", "198.51.100.7")], "/");
             if matches!(
                 plugin.on_upstream_request(&mut probe, &mut upstream),
-                Action::Status(InternalStatus::RateLimited)
+                Action::Status(Reason::RateLimited)
             ) {
                 blocked = true;
                 break;

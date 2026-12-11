@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 
 use bytes::{BufMut, Bytes, BytesMut};
 use http::header::{HeaderName, HeaderValue};
-use http::{Method, StatusCode, Uri};
+use http::{StatusCode, Uri};
 use velda_core::memory::header::{
     DEFAULT_HEADER_CAPACITY, HeaderWorkspace, MAX_WIRE_HEADERS, X_REQUEST_ID, header_key,
 };
@@ -150,7 +150,7 @@ pub struct H2IngressEnrich {
 
 #[derive(Debug, Clone)]
 pub struct DecodedH2Headers {
-    pub method: Option<Method>,
+    pub method: Option<velda_core::HttpMethod>,
     pub uri: Option<Uri>,
     pub status: Option<StatusCode>,
     pub headers: HeaderWorkspace,
@@ -779,13 +779,14 @@ fn apply_resolved_header(
                     pseudo_seq[*pseudo_seq_len] = velda_core::bitfield::PSEUDO_METHOD;
                     *pseudo_seq_len += 1;
                 }
-                decoded.method =
-                    Some(
-                        Method::from_bytes(&resolved.val_bytes).map_err(|_| HpackError {
+                decoded.method = Some(
+                    velda_core::HttpMethod::from_bytes_strict(&resolved.val_bytes).ok_or(
+                        HpackError {
                             code: H2ErrorCode::PROTOCOL_ERROR,
-                            msg: "invalid :method pseudo-header",
-                        })?,
-                    );
+                            msg: "invalid or unsupported :method pseudo-header",
+                        },
+                    )?,
+                );
             }
             b":path" => {
                 if (*pseudo_mask & 0x02) != 0 || resolved.val_bytes.is_empty() {
@@ -980,15 +981,15 @@ impl HpackEncoder {
 
     pub fn encode_request(
         &mut self,
-        method: &Method,
+        method: &velda_core::HttpMethod,
         uri: &Uri,
         headers: &HeaderWorkspace,
         dst: &mut BytesMut,
     ) {
         match *method {
-            Method::GET => encode_prefixed_int(2, 7, 0x80, dst),
-            Method::POST => encode_prefixed_int(3, 7, 0x80, dst),
-            _ => self.encode_pair(b":method", method.as_str().as_bytes(), dst),
+            velda_core::HttpMethod::Get => encode_prefixed_int(2, 7, 0x80, dst),
+            velda_core::HttpMethod::Post => encode_prefixed_int(3, 7, 0x80, dst),
+            _ => self.encode_pair(b":method", method.as_bytes(), dst),
         }
 
         let scheme = uri.scheme_str().unwrap_or("https");
@@ -998,7 +999,7 @@ impl HpackEncoder {
             _ => self.encode_pair(b":scheme", scheme.as_bytes(), dst),
         }
 
-        if *method != Method::CONNECT {
+        if *method != velda_core::HttpMethod::Connect {
             let path = uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/");
             match path {
                 "/" => encode_prefixed_int(4, 7, 0x80, dst),
@@ -1278,7 +1279,7 @@ mod tests {
             0x90, 0xf4, 0xff,
         ];
         let out1 = dec.decode(&req1).unwrap();
-        assert_eq!(out1.method, Some(Method::GET));
+        assert_eq!(out1.method, Some(velda_core::HttpMethod::Get));
         assert_eq!(out1.uri.unwrap().to_string(), "http://www.example.com/");
         assert_eq!(dec.table.size, 57);
 
@@ -1306,16 +1307,16 @@ mod tests {
         let uri: Uri = "https://api.velda.dev/v1/users?active=true"
             .parse()
             .unwrap();
-        enc.encode_request(&Method::POST, &uri, &ws, &mut buf);
+        enc.encode_request(&velda_core::HttpMethod::Post, &uri, &ws, &mut buf);
         let first_len = buf.len();
         let out = dec2.decode(&buf).unwrap();
-        assert_eq!(out.method, Some(Method::POST));
+        assert_eq!(out.method, Some(velda_core::HttpMethod::Post));
         assert_eq!(out.headers.get("x-custom-trace").unwrap(), "trace-abc-123");
         assert!(out.headers.get("connection").is_none());
         assert_eq!(out.headers.get("te").unwrap(), "trailers");
 
         buf.clear();
-        enc.encode_request(&Method::POST, &uri, &ws, &mut buf);
+        enc.encode_request(&velda_core::HttpMethod::Post, &uri, &ws, &mut buf);
         assert!(buf.len() < first_len);
         assert_eq!(
             dec2.decode(&buf)
@@ -1387,7 +1388,7 @@ mod tests {
 
         let mut wire = BytesMut::new();
         let uri: Uri = "https://edge.velda.internal/orders".parse().unwrap();
-        enc.encode_request(&Method::POST, &uri, &client_ws, &mut wire);
+        enc.encode_request(&velda_core::HttpMethod::Post, &uri, &client_ws, &mut wire);
 
         let decoded = dec
             .decode_ingress(

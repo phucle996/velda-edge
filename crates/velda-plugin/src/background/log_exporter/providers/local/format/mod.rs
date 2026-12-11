@@ -72,7 +72,7 @@ pub(super) fn format_std_log_payload(
 mod tests {
     use super::*;
     use std::sync::Arc;
-    use velda_core::{HttpMethod, InternalStatus, PipeKind};
+    use velda_core::{HttpMethod, PipeKind, Reason};
     use velda_observability::TelemetryRecord;
 
     #[test]
@@ -89,7 +89,8 @@ mod tests {
         http_rec.bytes_tx = 512;
         http_rec.route_id = 1;
         http_rec.pipe = PipeKind::BufferedH1H1;
-        http_rec.internal_status = InternalStatus::Completed;
+        http_rec.status_code = 200;
+        http_rec.reason = Reason::Ok;
         http_rec.method = HttpMethod::Get;
         let (fam, os, ver) = velda_core::lut::classify_user_agent(b"curl/8.6.0");
         http_rec.ua_family = fam;
@@ -105,7 +106,7 @@ mod tests {
         let text_str = String::from_utf8(text_out).unwrap();
         assert!(text_str.contains("192.168.1.100"));
         assert!(text_str.contains("duration_ns=250 pipe=buffered_h1_h1"));
-        assert!(text_str.contains("internal_status=completed"));
+        assert!(text_str.contains("status_code=200 reason=ok"));
 
         let mut json_out = Vec::new();
         let count = format_std_log_payload(&batches, "json", &mut json_out);
@@ -116,15 +117,17 @@ mod tests {
         assert!(!json_str.contains("\"downstream_protocol\""));
         assert!(!json_str.contains("\"upstream_protocol\""));
         assert!(!json_str.contains("\"internal_code\""));
-        assert!(json_str.contains("\"internal_status\":\"completed\""));
+        assert!(json_str.contains("\"status_code\":200"));
+        assert!(json_str.contains("\"reason\":\"ok\""));
         assert!(json_str.contains("\"request_id\":\"17bb23f0a5eb00000000000012345678\""));
 
         let mut clf_out = Vec::new();
         let count = format_std_log_payload(&batches, "clf", &mut clf_out);
         assert_eq!(count, 1);
         let clf_str = String::from_utf8(clf_out).unwrap();
-        assert!(clf_str.contains(
-            "192.168.1.100 - - [2024-03-09T16:00:00Z] \"GET - http/1.1\" completed 512\n"
-        ));
+        assert!(
+            clf_str
+                .contains("192.168.1.100 - - [2024-03-09T16:00:00Z] \"GET - http/1.1\" 200 512\n")
+        );
     }
 }

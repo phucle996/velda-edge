@@ -1,11 +1,13 @@
 use std::time::Duration;
 use tokio::sync::watch;
 
-use crate::background::BackgroundPlane;
 use crate::factory::LoadedPlugin;
-use crate::task::{TaskHandle, select_lightest_handle};
+use crate::plan::PluginArena;
+use crate::task::{TaskHandle, TaskKind, TaskPlan, TaskPlane, select_lightest_handle};
 
 pub struct RunningPluginTask {
+    id: String,
+    fingerprint: u64,
     stop_tx: watch::Sender<bool>,
     join: tokio::task::JoinHandle<()>,
 }
@@ -27,54 +29,109 @@ pub fn create_plugin_task_state() -> PluginTaskState {
 
 pub async fn reconcile_plugin_tasks(
     state: &mut PluginTaskState,
-    plugins: &[LoadedPlugin],
+    arena: &PluginArena,
+    task_plan: &TaskPlan,
+    fingerprints: &[(String, u64)],
     supervisor: &TaskHandle,
     shadow: &[TaskHandle],
 ) {
-    let mut desired_mgmt: Vec<&LoadedPlugin> = Vec::new();
-    let mut desired_shadow: Vec<&LoadedPlugin> = Vec::new();
+    let mut desired_mgmt: Vec<(&LoadedPlugin, u8)> = Vec::new();
+    let mut desired_shadow: Vec<(&LoadedPlugin, u64, u8)> = Vec::new();
 
-    for plugin in plugins {
-        if plugin.task_weight() == 0 {
+    for spec in &task_plan.specs {
+        if spec.weight == 0 || spec.kind == TaskKind::None {
             continue;
         }
-        match plugin.background_plane() {
-            BackgroundPlane::Management => desired_mgmt.push(plugin),
-            BackgroundPlane::Shadow => desired_shadow.push(plugin),
+        let Some(plugin) = arena.get(spec.plugin_idx) else {
+            continue;
+        };
+        match spec.plane {
+            TaskPlane::Supervisor => desired_mgmt.push((plugin, spec.weight)),
+            TaskPlane::Shadow => {
+                let fp = fingerprints
+                    .iter()
+                    .find(|(id, _)| id == plugin.id())
+                    .map(|(_, fp)| *fp)
+                    .unwrap_or(0);
+                desired_shadow.push((plugin, fp, spec.weight));
+            }
+            TaskPlane::Frontline => {}
         }
     }
 
     let next_mgmt_fp: Vec<(String, u64)> = desired_mgmt
         .iter()
-        .map(|p| (p.id().to_string(), p.mgmt_config_fingerprint()))
+        .map(|(p, _)| (p.id().to_string(), p.mgmt_config_fingerprint()))
         .collect();
 
     if next_mgmt_fp != state.supervisor_fp {
         stop_and_drain(&mut state.supervisor_tasks, Duration::from_secs(2)).await;
-        for plugin in desired_mgmt {
+        for (plugin, weight) in desired_mgmt {
             let (stop_tx, stop_rx) = watch::channel(false);
-            if let Some(join) = plugin.clone().spawn_task(supervisor, stop_rx) {
-                state
-                    .supervisor_tasks
-                    .push(RunningPluginTask { stop_tx, join });
+            if let Some(join) = plugin
+                .clone()
+                .spawn_task_with_weight(supervisor, stop_rx, weight)
+            {
+                state.supervisor_tasks.push(RunningPluginTask {
+                    id: plugin.id().to_string(),
+                    fingerprint: plugin.mgmt_config_fingerprint(),
+                    stop_tx,
+                    join,
+                });
             }
         }
         state.supervisor_fp = next_mgmt_fp;
     }
 
-    stop_and_drain(&mut state.shadow_tasks, Duration::from_millis(650)).await;
     if shadow.is_empty() {
+        stop_and_drain(&mut state.shadow_tasks, Duration::from_millis(650)).await;
         return;
     }
 
-    desired_shadow.sort_by_key(|p| std::cmp::Reverse(p.task_weight()));
-    for plugin in desired_shadow {
+    let mut kept: Vec<RunningPluginTask> = Vec::with_capacity(state.shadow_tasks.len());
+    let mut to_stop: Vec<RunningPluginTask> = Vec::new();
+    for task in std::mem::take(&mut state.shadow_tasks) {
+        let unchanged = desired_shadow
+            .iter()
+            .any(|(p, fp, _)| p.id() == task.id && *fp == task.fingerprint);
+        if unchanged {
+            kept.push(task);
+        } else {
+            to_stop.push(task);
+        }
+    }
+    state.shadow_tasks = kept;
+
+    if !to_stop.is_empty() {
+        stop_and_drain(&mut to_stop, Duration::from_millis(650)).await;
+    }
+
+    let mut to_spawn: Vec<(&LoadedPlugin, u64, u8)> = desired_shadow
+        .into_iter()
+        .filter(|(p, fp, _)| {
+            !state
+                .shadow_tasks
+                .iter()
+                .any(|t| t.id == p.id() && t.fingerprint == *fp)
+        })
+        .collect();
+
+    to_spawn.sort_by_key(|(_, _, w)| std::cmp::Reverse(*w));
+    for (plugin, fp, weight) in to_spawn {
         let Some(target) = select_lightest_handle(shadow) else {
             continue;
         };
         let (stop_tx, stop_rx) = watch::channel(false);
-        if let Some(join) = plugin.clone().spawn_task(target, stop_rx) {
-            state.shadow_tasks.push(RunningPluginTask { stop_tx, join });
+        if let Some(join) = plugin
+            .clone()
+            .spawn_task_with_weight(target, stop_rx, weight)
+        {
+            state.shadow_tasks.push(RunningPluginTask {
+                id: plugin.id().to_string(),
+                fingerprint: fp,
+                stop_tx,
+                join,
+            });
         }
     }
 }
@@ -90,13 +147,25 @@ async fn stop_and_drain(tasks: &mut Vec<RunningPluginTask>, timeout: Duration) {
         return;
     }
     let drained = std::mem::take(tasks);
+    let abort_handles: Vec<tokio::task::AbortHandle> =
+        drained.iter().map(|e| e.join.abort_handle()).collect();
     for entry in &drained {
         let _ = entry.stop_tx.send(true);
     }
-    let _ = tokio::time::timeout(timeout, async move {
+    let drained_ok = tokio::time::timeout(timeout, async move {
+        let mut set = tokio::task::JoinSet::new();
         for entry in drained {
-            let _ = entry.join.await;
+            set.spawn(async move {
+                let _ = entry.join.await;
+            });
         }
+        while set.join_next().await.is_some() {}
     })
-    .await;
+    .await
+    .is_ok();
+    if !drained_ok {
+        for ah in abort_handles {
+            ah.abort();
+        }
+    }
 }

@@ -69,10 +69,11 @@ pub(crate) async fn serve_h1(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -102,10 +103,11 @@ pub(crate) async fn serve_h1(
         );
         let _ = responder.send_response(&err_resp);
         return PipeOutcome::http(
+            responder.last_status,
             receiver.bytes_received as u64,
             responder.last_bytes_tx,
             upstream_addr,
-            velda_core::InternalStatus::UpstreamError,
+            velda_core::Reason::UpstreamError,
         );
     }
 
@@ -166,12 +168,14 @@ pub(crate) async fn serve_h1(
                 clean_headers,
                 velda_core::Body::Empty,
             );
-            velda_plugin::run_post_response_plugins(
+            velda_plugin::run_post_response_plan(
+                &plan.arena,
                 post_hooks,
                 req_state,
                 h1_req_headers,
                 &mut l7_resp,
-            );
+            )
+            .await;
             resp_head.status = l7_resp.status;
             clean_headers = l7_resp.headers;
         }
@@ -254,20 +258,21 @@ pub(crate) async fn serve_h1(
         tracing::warn!(upstream = %upstream.id(), "Duplex H2 to H1 bridge encountered error");
     }
     PipeOutcome::http(
+        responder.last_status,
         receiver.bytes_received as u64,
         responder.last_bytes_tx,
         upstream_addr,
         if failed {
-            velda_core::InternalStatus::UpstreamError
+            velda_core::Reason::UpstreamError
         } else {
-            velda_core::InternalStatus::Completed
+            velda_core::Reason::Ok
         },
     )
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve_h2(
-    req_head: Http2ServerRequestHead,
+    mut req_head: Http2ServerRequestHead,
     mut receiver: Http2StreamReceiver,
     responder: Http2Responder,
     meta: Arc<DownstreamMeta>,
@@ -299,23 +304,24 @@ pub(crate) async fn serve_h2(
                 let _ = responder.send_response(&err_resp);
             }
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
     let upstream_addr = Some(lease.endpoint);
 
     let duplex_res = async {
-        let is_head = req_head.method == http::Method::HEAD;
+        let is_head = req_head.method == velda_core::HttpMethod::Head;
         let is_empty_upload = receiver.is_end_stream();
         let (response_fut, mut send_stream) = client
-            .send_request(
-                req_head.method.clone(),
-                req_head.uri.clone(),
-                req_head.headers.clone(),
+            .send_request_reusable(
+                req_head.method,
+                &mut req_head.uri,
+                &mut req_head.headers,
                 is_empty_upload,
             )
             .await?;
@@ -360,12 +366,14 @@ pub(crate) async fn serve_h2(
             if let Some(post_hooks) = &plan.post_response_hooks {
                 let mut l7_resp =
                     L7Response::new(response.status, Version::HTTP_2, resp_ws, Body::Empty);
-                velda_plugin::run_post_response_plugins(
+                velda_plugin::run_post_response_plan(
+                    &plan.arena,
                     post_hooks,
                     req_state,
                     &req_head.headers,
                     &mut l7_resp,
-                );
+                )
+                .await;
                 response.status = l7_resp.status;
                 resp_ws = l7_resp.headers;
             }
@@ -408,8 +416,8 @@ pub(crate) async fn serve_h2(
     .await;
 
     match duplex_res {
-        Ok((_status, rx, tx)) => {
-            PipeOutcome::http(rx, tx, upstream_addr, velda_core::InternalStatus::Completed)
+        Ok((status, rx, tx)) => {
+            PipeOutcome::http(status, rx, tx, upstream_addr, velda_core::Reason::Ok)
         }
         Err(e) => {
             tracing::warn!(
@@ -417,12 +425,7 @@ pub(crate) async fn serve_h2(
                 upstream = %upstream.id(),
                 "HTTP/2 upstream duplex pipe failed"
             );
-            PipeOutcome::http(
-                0,
-                0,
-                upstream_addr,
-                velda_core::InternalStatus::UpstreamError,
-            )
+            PipeOutcome::http(0, 0, 0, upstream_addr, velda_core::Reason::UpstreamError)
         }
     }
 }
@@ -456,10 +459,11 @@ pub(crate) async fn serve_h3(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -478,25 +482,21 @@ pub(crate) async fn serve_h3(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 upstream_addr,
-                velda_core::InternalStatus::BadRequest,
+                velda_core::Reason::BadRequest,
             );
         }
     };
 
-    let h3_req_headers = if plan.post_response_hooks.is_some() {
-        req_head.headers.clone()
-    } else {
-        std::mem::take(&mut req_head.headers)
-    };
     let (sender, response_rx) = match client
         .open_stream(
             req_head.method,
-            req_head.uri,
-            h3_req_headers,
-            first_chunk,
+            &req_head.uri,
+            &req_head.headers,
+            first_chunk.as_deref(),
             is_fin,
         )
         .await
@@ -514,10 +514,11 @@ pub(crate) async fn serve_h3(
             );
             let _ = responder.send_response(&err_resp);
             return PipeOutcome::http(
+                responder.last_status,
                 receiver.bytes_received as u64,
                 responder.last_bytes_tx,
                 upstream_addr,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -557,12 +558,14 @@ pub(crate) async fn serve_h3(
                     resp_ws,
                     velda_core::Body::Empty,
                 );
-                velda_plugin::run_post_response_plugins(
+                velda_plugin::run_post_response_plan(
+                    &plan.arena,
                     post_hooks,
                     req_state,
                     &req_head.headers,
                     &mut l7_resp,
-                );
+                )
+                .await;
                 resp_stream.status = l7_resp.status;
                 resp_ws = l7_resp.headers;
             }
@@ -608,13 +611,14 @@ pub(crate) async fn serve_h3(
         }
     };
     PipeOutcome::http(
+        responder.last_status,
         receiver.bytes_received as u64,
         responder.last_bytes_tx,
         upstream_addr,
         if failed {
-            velda_core::InternalStatus::UpstreamError
+            velda_core::Reason::UpstreamError
         } else {
-            velda_core::InternalStatus::Completed
+            velda_core::Reason::Ok
         },
     )
 }

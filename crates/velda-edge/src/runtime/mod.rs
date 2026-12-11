@@ -1,3 +1,4 @@
+pub mod container;
 mod ingress;
 pub mod lut;
 pub mod pipeline;
@@ -5,6 +6,7 @@ pub mod plugin;
 pub mod router;
 pub mod tls;
 
+pub use container::{ContainerTable, ContainerWorker, build_container_table};
 pub use lut::build_runtime_luts;
 pub use pipeline::{PipelineTable, TcpPipeline, TcpProtocol, UdpPipeline, UdpProtocol};
 pub use plugin::{PluginTable, build_plugin_table};
@@ -20,12 +22,13 @@ use velda_core::hardware::OverloadTracker;
 use velda_ingress::IngressBinding;
 use velda_router::Router;
 use velda_sock::{TcpListenerConfig, UdpSocketConfig};
-use velda_sync::post_sync::etp::EtpSyncConfig;
-use velda_sync::post_sync::listener::ListenerConfig;
-use velda_sync::post_sync::plugin::PluginConfig;
-use velda_sync::post_sync::route::RouteConfig;
-use velda_sync::post_sync::tls::TlsConfig;
-use velda_sync::post_sync::upstream::UpstreamConfig;
+use velda_sync::domain::container::ContainerSyncConfig;
+use velda_sync::domain::etp::EtpSyncConfig;
+use velda_sync::domain::listener::ListenerConfig;
+use velda_sync::domain::plugin::PluginConfig;
+use velda_sync::domain::route::RouteConfig;
+use velda_sync::domain::tls::TlsConfig;
+use velda_sync::domain::upstream::UpstreamConfig;
 use velda_tls::{TlsClientEngine, TlsServerEngine};
 
 use crate::error::EdgeError;
@@ -35,6 +38,7 @@ pub struct RuntimeConfig {
     pub listeners: Vec<ListenerConfig>,
     pub routes: Vec<RouteConfig>,
     pub upstreams: Vec<UpstreamConfig>,
+    pub containers: Vec<ContainerSyncConfig>,
     pub plugins: Vec<PluginConfig>,
     pub tls: Vec<TlsConfig>,
     pub etps: Vec<EtpSyncConfig>,
@@ -61,6 +65,7 @@ pub struct Runtime {
     pub router: Router,
     pub pipelines: PipelineTable,
     pub upstreams: UpstreamTable,
+    pub containers: Arc<ContainerTable>,
     pub route_to_upstream: Box<[u16]>,
     pub tls_server: Option<TlsServerEngine>,
     pub tls_client: Option<TlsClientEngine>,
@@ -81,6 +86,7 @@ impl Default for Runtime {
             router: Router::default(),
             pipelines: PipelineTable::default(),
             upstreams: UpstreamTable::default(),
+            containers: Arc::default(),
             route_to_upstream: Box::default(),
             tls_server: None,
             tls_client: None,

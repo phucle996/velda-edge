@@ -98,8 +98,7 @@ mod tests {
             config: serde_json::json!({
                 "mode": "deny",
                 "allow_cidrs": [],
-                "deny_cidrs": ["192.168.1.100/32"],
-                "client_ip_source": "x_forwarded_for"
+                "deny_cidrs": ["192.168.1.100/32"]
             }),
         };
 
@@ -107,21 +106,19 @@ mod tests {
         assert_eq!(plugin.id(), "ip-filter-edge");
         let chain: Vec<Arc<dyn PreRoutePlugin>> = vec![plugin];
 
-        let mut headers = velda_core::HeaderWorkspace::empty(2);
-        headers.insert("x-forwarded-for", "192.168.1.100".parse().unwrap());
-
         let mut req = L7Request::new(
             Method::GET,
             Uri::from_static("/api/v1/resource"),
             Version::HTTP_11,
-            headers,
+            velda_core::HeaderWorkspace::empty(0),
             Body::Empty,
         );
+        req.state.client_ip = velda_core::lut::ip::parse_ip_u128(b"192.168.1.100").unwrap();
 
         let action = run_pre_route_plugins(&chain, &mut req);
         match action {
             Action::Status(reason) => {
-                assert_eq!(reason, velda_core::InternalStatus::IpBlocked);
+                assert_eq!(reason, velda_core::Reason::IpBlocked);
             }
             _ => panic!("Expected Action::Status(IpBlocked)"),
         }

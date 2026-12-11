@@ -1,0 +1,22 @@
+[Unit]
+Description=Velda Sync Configuration Agent
+After=network-online.target velda-edge.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=velda
+Group=velda
+EnvironmentFile=/etc/velda/velda-sync.env
+ExecStart=/usr/local/bin/velda-sync
+Restart=on-failure
+RestartSec=3s
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/run/velda /var/lib/velda
+
+[Install]
+WantedBy=multi-user.target

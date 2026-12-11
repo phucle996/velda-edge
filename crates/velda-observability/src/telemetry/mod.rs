@@ -8,7 +8,10 @@ pub use pool::{
     SINGLE_CORE_FLOOR_BATCH_CAPACITY, SUBPOOL_BATCHES, TelemetryBatch, TelemetryBatchPool,
     compute_telemetry_pool_geometry,
 };
-pub use record::{BATCH_FLAG_HAS_ERRORS, TelemetryBatchSummary, TelemetryRecord};
+pub use record::{
+    BATCH_FLAG_HAS_ERRORS, RECORD_KIND_CONTAINER_SPAN, RECORD_KIND_REQUEST, TelemetryBatchSummary,
+    TelemetryRecord,
+};
 pub use ring::DEFAULT_CORE_RING_CAPACITY;
 pub use store::{
     BatchThresholdFuture, DEFAULT_BATCH_TRIGGER_THRESHOLD, TelemetryStore, TelemetrySubscriber,

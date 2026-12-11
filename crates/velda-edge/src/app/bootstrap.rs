@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use tokio::sync::watch;
-use velda_core::hardware::{HardwareTopology, init_hardware_topology};
+use velda_core::hardware::{CorePartition, HardwareTopology, L3LanePlan, init_hardware_topology};
 use velda_ingress::IngressEngine;
 
 use crate::app::config::EdgeConfig;
@@ -13,6 +13,8 @@ pub struct EdgeSupervisor {
     pub config: EdgeConfig,
     pub hardware: HardwareTopology,
     pub runtime_profile: RuntimeProfile,
+    pub core_partition: CorePartition,
+    pub etp_lane_plan: L3LanePlan,
     pub shared_runtime: SharedRuntime,
     pub engine: IngressEngine,
     pub metrics: Arc<velda_observability::MetricsStore>,
@@ -33,6 +35,8 @@ impl EdgeSupervisor {
             self.shared_runtime.clone(),
             worker_count,
             cpu_pinning,
+            &self.core_partition,
+            &self.etp_lane_plan,
             shutdown.clone(),
         )?;
 
@@ -42,15 +46,17 @@ impl EdgeSupervisor {
             velda_plugin::create_plugin_task_state(),
         ));
         {
-            let plugins = self
-                .shared_runtime
-                .load()
-                .plugins
-                .background_plugins
-                .clone();
+            let rt = self.shared_runtime.load();
             let mut guard = coordinator.lock().await;
-            velda_plugin::reconcile_plugin_tasks(&mut guard, &plugins, &gw.supervisor, &gw.shadow)
-                .await;
+            velda_plugin::reconcile_plugin_tasks(
+                &mut guard,
+                &rt.plugins.arena,
+                &rt.plugins.task_plan,
+                &rt.plugins.background_fingerprints,
+                &gw.supervisor,
+                &gw.shadow,
+            )
+            .await;
         }
 
         let socket_path = self.config.socket_path.clone();
@@ -125,8 +131,18 @@ pub fn bootstrap(config: EdgeConfig) -> Result<EdgeSupervisor, EdgeError> {
     velda_core::clock::init_clock();
 
     let runtime_dir = config.runtime_dir();
+    velda_plugin::custom::set_artifacts_dir(config.storage_dir.join("artifacts"));
 
     let runtime_profile = resolve_runtime_profile(&runtime_dir, &hardware);
+    let worker_count = runtime_profile.transport.io_workers.max(1);
+    let allowed_cores = velda_core::worker::get_allowed_cores();
+    let core_partition = velda_core::hardware::CorePartition::plan(&allowed_cores);
+    let worker_cores: Vec<usize> = (0..worker_count)
+        .map(|w| core_partition.traffic_cores[w % core_partition.traffic_cores.len()])
+        .collect();
+    let etp_lane_plan = velda_core::hardware::plan_etp_l3_lanes(&worker_cores);
+    velda_core::worker::set_l3_lane_count(etp_lane_plan.total_lanes);
+    velda_etp::set_worker_lane_count(etp_lane_plan.total_lanes);
 
     let arena_budget = (runtime_profile.hardware.detected_ram_bytes / 2)
         .clamp(64 * 1024 * 1024, velda_core::memory::MAX_ARENA_BYTES);
@@ -174,6 +190,8 @@ pub fn bootstrap(config: EdgeConfig) -> Result<EdgeSupervisor, EdgeError> {
         config,
         hardware,
         runtime_profile,
+        core_partition,
+        etp_lane_plan,
         shared_runtime,
         engine,
         metrics,

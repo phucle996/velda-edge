@@ -19,7 +19,6 @@ pub struct Http2Responder {
     pub(crate) max_send_buffer_size: usize,
     pub stream_id: u32,
     pub request_id: Option<HeaderValue>,
-    pub alt_svc: Option<HeaderValue>,
     pub last_status: u16,
     pub last_bytes_tx: u64,
 }
@@ -42,12 +41,6 @@ impl Http2Responder {
                 headers.insert_bypass(X_REQUEST_ID, req_id.clone());
             }
         }
-        if let Some(ref alt_svc) = self.alt_svc
-            && (!crate::headers::h2_has_bit(headers.proto_mask(), crate::headers::H2_BIT_ALT_SVC)
-                || !headers.contains_prehashed(&crate::headers::H2_KEY_ALT_SVC))
-        {
-            headers.insert_prehashed(&crate::headers::H2_KEY_ALT_SVC, alt_svc.clone());
-        }
     }
 
     pub fn send_response(&mut self, response: &L7Response) -> Result<(), Http2Outcome> {
@@ -58,6 +51,7 @@ impl Http2Responder {
     pub fn send_early_error(
         &mut self,
         status: StatusCode,
+        alt_svc: Option<&HeaderValue>,
         cancel_upload: bool,
     ) -> Result<(), Http2Outcome> {
         self.last_status = status.as_u16();
@@ -66,7 +60,7 @@ impl Http2Responder {
                 stream_id: self.stream_id,
                 status,
                 request_id: self.request_id.clone(),
-                alt_svc: self.alt_svc.clone(),
+                alt_svc: alt_svc.cloned(),
                 cancel_upload,
             })
             .map_err(|_| Http2Outcome::ConnectionClosed)

@@ -1,4 +1,4 @@
-use velda_core::lut::InternalStatus;
+use velda_core::lut::Reason;
 use velda_observability::{MetricsSnapshot, TOTAL_PIPELINE_SLOTS};
 
 use crate::error::PluginError;
@@ -158,11 +158,11 @@ impl PipelineSlotPrefixes {
         let u = pipe.upstream_protocol().as_str();
         let p = pipe.strategy_str();
 
-        let status_requests: Box<[Box<[u8]>]> = InternalStatus::ALL
+        let status_requests: Box<[Box<[u8]>]> = Reason::ALL
             .iter()
             .map(|status| {
                 let name = status.as_str();
-                format!("velda_requests_total{{downstream=\"{d}\",upstream=\"{u}\",pipe=\"{p}\",internal_status=\"{name}\"}} ")
+                format!("velda_requests_total{{downstream=\"{d}\",upstream=\"{u}\",pipe=\"{p}\",reason=\"{name}\"}} ")
                     .into_bytes()
                     .into_boxed_slice()
             })
@@ -513,12 +513,12 @@ mod tests {
         store.record_stream_completion_on_core(
             0,
             PipeKind::BufferedH1H1,
-            StreamCompletion::new(InternalStatus::Completed, 10, 20, 1_000_000, 500_000),
+            StreamCompletion::new(Reason::Ok, 10, 20, 1_000_000, 500_000),
         );
         store.record_stream_completion_on_core(
             0,
             PipeKind::BufferedH1H1,
-            StreamCompletion::new(InternalStatus::UpstreamTimeout, 0, 0, 2_000_000, 0),
+            StreamCompletion::new(Reason::UpstreamTimeout, 0, 0, 2_000_000, 0),
         );
         let snapshot = store.snapshot();
         let template = PrometheusTemplate::new();
@@ -529,9 +529,9 @@ mod tests {
             .expect("formatting succeeds");
         let text = std::str::from_utf8(&buf).expect("valid ASCII");
 
-        assert!(text.contains(r#"velda_requests_total{downstream="http/1.1",upstream="http/1.1",pipe="buffered",internal_status="completed"} 1"#));
-        assert!(text.contains(r#"velda_requests_total{downstream="http/1.1",upstream="http/1.1",pipe="buffered",internal_status="upstream_timeout"} 1"#));
-        assert!(!text.contains("internal_status=\"pool_exhausted\""));
+        assert!(text.contains(r#"velda_requests_total{downstream="http/1.1",upstream="http/1.1",pipe="buffered",reason="ok"} 1"#));
+        assert!(text.contains(r#"velda_requests_total{downstream="http/1.1",upstream="http/1.1",pipe="buffered",reason="upstream_timeout"} 1"#));
+        assert!(!text.contains("reason=\"pool_exhausted\""));
         assert!(text.contains("velda_active_streams{"));
         assert!(text.contains("velda_request_duration_seconds_bucket{"));
         assert!(text.contains("velda_connections_total 0"));

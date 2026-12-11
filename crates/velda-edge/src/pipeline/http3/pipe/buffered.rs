@@ -18,17 +18,22 @@ use velda_http3::config::Http3Config;
 use velda_http3::outcome::Http3Outcome;
 
 pub(crate) async fn serve_h1(
-    req: &L7Request,
+    req: &mut L7Request,
     upstream: &Arc<Http1Upstream>,
-) -> (L7Response, Option<(u128, u16)>, velda_core::InternalStatus) {
-    let mut headers = req.headers.clone();
-    if (!velda_http3::headers::h3_has_bit(headers.proto_mask(), velda_http3::headers::H3_BIT_HOST)
-        || !headers.contains_prehashed(&velda_http3::headers::H3_KEY_HOST))
-        && let Some(host) = velda_http3::server::header::extract_host(&headers, &req.uri)
-        && let Ok(hv) = HeaderValue::from_str(host)
+) -> (L7Response, Option<(u128, u16)>, velda_core::Reason) {
+    if (!velda_http3::headers::h3_has_bit(
+        req.headers.proto_mask(),
+        velda_http3::headers::H3_BIT_HOST,
+    ) || !req
+        .headers
+        .contains_prehashed(&velda_http3::headers::H3_KEY_HOST))
+        && let Some(hv) = velda_http3::server::header::extract_host(&req.headers, &req.uri)
+            .and_then(|host| HeaderValue::from_str(host).ok())
     {
-        headers.insert_prehashed(&velda_http3::headers::H3_KEY_HOST, hv);
+        req.headers
+            .insert_prehashed(&velda_http3::headers::H3_KEY_HOST, hv);
     }
+    let headers = &req.headers;
 
     let mut lease = match upstream.acquire().await {
         Ok(l) => l,
@@ -48,7 +53,7 @@ pub(crate) async fn serve_h1(
                     HeaderValue::from_static("text/plain; charset=utf-8"),
                 ),
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -62,7 +67,7 @@ pub(crate) async fn serve_h1(
             velda_http1::client::request::send_request_parts(
                 &req.method,
                 &req.uri,
-                &headers,
+                headers,
                 &req.body,
                 stream,
                 write_buf,
@@ -89,7 +94,7 @@ pub(crate) async fn serve_h1(
                             velda_http1::client::request::send_request_parts(
                                 &req.method,
                                 &req.uri,
-                                &headers,
+                                headers,
                                 &req.body,
                                 f_stream,
                                 f_write_buf,
@@ -126,7 +131,7 @@ pub(crate) async fn serve_h1(
                                         HeaderValue::from_static("text/plain; charset=utf-8"),
                                     ),
                                     upstream_addr,
-                                    velda_core::InternalStatus::UpstreamError,
+                                    velda_core::Reason::UpstreamError,
                                 );
                             }
                         }
@@ -147,7 +152,7 @@ pub(crate) async fn serve_h1(
                                 HeaderValue::from_static("text/plain; charset=utf-8"),
                             ),
                             upstream_addr,
-                            velda_core::InternalStatus::UpstreamError,
+                            velda_core::Reason::UpstreamError,
                         );
                     }
                 }
@@ -169,7 +174,7 @@ pub(crate) async fn serve_h1(
                         HeaderValue::from_static("text/plain; charset=utf-8"),
                     ),
                     upstream_addr,
-                    velda_core::InternalStatus::UpstreamError,
+                    velda_core::Reason::UpstreamError,
                 );
             }
         }
@@ -199,7 +204,7 @@ pub(crate) async fn serve_h1(
                             b"413 Payload Too Large\n".to_vec(),
                         ),
                         upstream_addr,
-                        velda_core::InternalStatus::UpstreamError,
+                        velda_core::Reason::UpstreamError,
                     );
                 }
                 if body_len > 0 {
@@ -216,7 +221,7 @@ pub(crate) async fn serve_h1(
                                             b"502 Bad Gateway: Premature connection EOF while reading body\n".to_vec(),
                                         ),
                                         upstream_addr,
-                                        velda_core::InternalStatus::UpstreamError,
+                                        velda_core::Reason::UpstreamError,
                                     );
                                 }
                                 Ok(_) => {}
@@ -228,7 +233,7 @@ pub(crate) async fn serve_h1(
                                             format!("502 Bad Gateway: {e}\n").into_bytes(),
                                         ),
                                         upstream_addr,
-                                        velda_core::InternalStatus::UpstreamError,
+                                        velda_core::Reason::UpstreamError,
                                     );
                                 }
                             }
@@ -259,7 +264,7 @@ pub(crate) async fn serve_h1(
                                         b"413 Payload Too Large\n".to_vec(),
                                     ),
                                     upstream_addr,
-                                    velda_core::InternalStatus::UpstreamError,
+                                    velda_core::Reason::UpstreamError,
                                 );
                             }
                             chunked_body.extend_from_slice(&chunk);
@@ -273,7 +278,7 @@ pub(crate) async fn serve_h1(
                                     format!("502 Bad Gateway: {e}\n").into_bytes(),
                                 ),
                                 upstream_addr,
-                                velda_core::InternalStatus::UpstreamError,
+                                velda_core::Reason::UpstreamError,
                             );
                         }
                     }
@@ -293,14 +298,14 @@ pub(crate) async fn serve_h1(
     (
         L7Response::new(head.status, head.version, head.headers, body),
         upstream_addr,
-        velda_core::InternalStatus::Completed,
+        velda_core::Reason::Ok,
     )
 }
 
 pub(crate) async fn serve_h2(
-    req: &L7Request,
+    req: &mut L7Request,
     upstream: &Arc<Http2Upstream>,
-) -> (L7Response, Option<(u128, u16)>, velda_core::InternalStatus) {
+) -> (L7Response, Option<(u128, u16)>, velda_core::Reason) {
     let body_bytes = req.body.to_bytes();
 
     let (client, lease) = match upstream.acquire(&upstream.config).await {
@@ -321,7 +326,7 @@ pub(crate) async fn serve_h2(
                     HeaderValue::from_static("text/plain; charset=utf-8"),
                 ),
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -349,7 +354,7 @@ pub(crate) async fn serve_h2(
     }
 
     match pipe_res {
-        Ok(resp) => (resp, upstream_addr, velda_core::InternalStatus::Completed),
+        Ok(resp) => (resp, upstream_addr, velda_core::Reason::Ok),
         Err(e) => {
             tracing::warn!(
                 error = %e,
@@ -366,7 +371,7 @@ pub(crate) async fn serve_h2(
                     HeaderValue::from_static("text/plain; charset=utf-8"),
                 ),
                 upstream_addr,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             )
         }
     }
@@ -374,17 +379,12 @@ pub(crate) async fn serve_h2(
 
 async fn send_h2_buffered(
     client: &velda_http2::client::connection::Http2Client,
-    req: &L7Request,
+    req: &mut L7Request,
     body: &bytes::Bytes,
 ) -> Result<L7Response, velda_http2::outcome::Http2Outcome> {
     let has_body = !body.is_empty();
     let (response_future, mut send_stream) = client
-        .send_request(
-            req.method.clone(),
-            req.uri.clone(),
-            req.headers.clone(),
-            !has_body,
-        )
+        .send_request_reusable(req.method, &mut req.uri, &mut req.headers, !has_body)
         .await?;
     if has_body {
         send_stream.send_data(body.clone(), true)?;
@@ -421,8 +421,8 @@ async fn forward_buffered(
         return Err(Http3Outcome::PayloadTooLarge(b.len()));
     }
 
-    let is_head = req.method == http::Method::HEAD;
-    let resp = client.send_request(req.clone()).await?;
+    let is_head = req.method == velda_core::HttpMethod::Head;
+    let resp = client.send_request(req).await?;
 
     if velda_http3::headers::h3_has_bit(
         resp.headers.proto_mask(),
@@ -464,7 +464,7 @@ async fn forward_buffered(
 pub(crate) async fn serve_h3(
     req: &L7Request,
     upstream: &Arc<Http3Upstream>,
-) -> (L7Response, Option<(u128, u16)>, velda_core::InternalStatus) {
+) -> (L7Response, Option<(u128, u16)>, velda_core::Reason) {
     let (client, lease) = match upstream.acquire(&upstream.config).await {
         Ok(res) => res,
         Err(e) => {
@@ -483,7 +483,7 @@ pub(crate) async fn serve_h3(
                     HeaderValue::from_static("text/plain; charset=utf-8"),
                 ),
                 None,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             );
         }
     };
@@ -512,7 +512,7 @@ pub(crate) async fn serve_h3(
     }
 
     match pipe_res {
-        Ok(resp) => (resp, upstream_addr, velda_core::InternalStatus::Completed),
+        Ok(resp) => (resp, upstream_addr, velda_core::Reason::Ok),
         Err(e) => {
             tracing::warn!(
                 error = %e,
@@ -529,7 +529,7 @@ pub(crate) async fn serve_h3(
                     HeaderValue::from_static("text/plain; charset=utf-8"),
                 ),
                 upstream_addr,
-                velda_core::InternalStatus::UpstreamError,
+                velda_core::Reason::UpstreamError,
             )
         }
     }

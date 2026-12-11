@@ -150,6 +150,9 @@ impl KafkaWireState {
             .collect();
 
         for rec in records {
+            if rec.is_container_span() {
+                continue;
+            }
             let idx = match self.partition_strategy {
                 PartitionStrategy::RoundRobin => {
                     let c = self.round_robin_counter;

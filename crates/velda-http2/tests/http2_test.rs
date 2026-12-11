@@ -391,9 +391,9 @@ async fn stateless_early_error() {
         .unwrap()
         .unwrap();
     responder1.request_id = Some(http::HeaderValue::from_static("rid-429"));
-    responder1.alt_svc = Some(http::HeaderValue::from_static("h3=\":443\"; ma=60"));
+    let alt_svc = http::HeaderValue::from_static("h3=\":443\"; ma=60");
     responder1
-        .send_early_error(StatusCode::TOO_MANY_REQUESTS, true)
+        .send_early_error(StatusCode::TOO_MANY_REQUESTS, Some(&alt_svc), true)
         .unwrap();
 
     let (_head2, mut responder2) = server_conn.accept_request().await.unwrap().unwrap();

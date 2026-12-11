@@ -66,7 +66,7 @@ pub struct HttpCacheStorePlugin {
     pub id: String,
     pub config: HttpCacheStoreConfig,
     pub storage: Arc<HttpCacheStorage>,
-    method_mask: u16,
+    method_mask: u32,
     compiled_key_headers: Box<[CompiledKeyHeader]>,
     auth_in_key: bool,
 }
@@ -95,11 +95,11 @@ impl HttpCacheStorePlugin {
         config: HttpCacheStoreConfig,
         storage: Arc<HttpCacheStorage>,
     ) -> Self {
-        let mut method_mask = 0u16;
+        let mut method_mask = 0u32;
         for m in &config.cacheable_methods {
             let hm = HttpMethod::from_http_method(m);
             if hm != HttpMethod::Unknown {
-                method_mask |= 1u16 << (hm as u8);
+                method_mask |= 1u32 << (hm as u8);
             }
         }
         let compiled_key_headers = compile_key_headers(&config.key_headers)
@@ -227,7 +227,7 @@ impl PostResponsePlugin for HttpCacheStorePlugin {
             return;
         }
 
-        if (self.method_mask & (1u16 << (req_state.method as u8))) == 0 {
+        if (self.method_mask & (1u32 << (req_state.method as u8))) == 0 {
             return;
         }
 

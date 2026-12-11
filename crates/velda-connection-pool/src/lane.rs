@@ -2,40 +2,21 @@ use std::cell::UnsafeCell;
 use std::marker::PhantomData;
 use std::mem::{align_of, size_of};
 use std::ops::{Deref, DerefMut};
-use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::Duration;
 
 use velda_core::clock::coarse_millis;
+use velda_core::hardware::{prefetch_l1_line, prefetch_l2_range, prefetch_l3_range};
 use velda_core::memory::{
     ArenaRegion, FLAG_LOCAL, OwnerId, PAGE_SIZE, acquire_or_dedicated, register_global_owner,
+};
+pub use velda_core::worker::{
+    current_core_lane as current_thread_lane, set_current_core_lane as set_current_thread_lane,
 };
 
 use crate::config::{MAX_CONNS_PER_BUCKET, optimal_shard_count};
 use crate::resource::PoolableResource;
 use crate::slab::PageAlignedSlab;
-
-thread_local! {
-    static THREAD_LANE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-}
-
-static LANE_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-#[inline]
-pub fn set_current_thread_lane(lane: usize) {
-    THREAD_LANE.with(|cell| cell.set(Some(lane)));
-}
-
-#[inline]
-pub fn current_thread_lane() -> usize {
-    THREAD_LANE.with(|cell| match cell.get() {
-        Some(lane) => lane,
-        None => {
-            let lane = LANE_COUNTER.fetch_add(1, Ordering::Relaxed);
-            cell.set(Some(lane));
-            lane
-        }
-    })
-}
 
 #[repr(align(64))]
 struct LaneMetrics {
@@ -235,6 +216,10 @@ impl<K: Eq, R: PoolableResource> CoreTable<K, R> {
         debug_assert!(free_mask != 0);
         let slot_idx = free_mask.trailing_zeros() as usize;
         slots[slot_idx] = Some(resource);
+        prefetch_l3_range(
+            &slots[slot_idx] as *const Option<R> as *const u8,
+            size_of::<Option<R>>(),
+        );
         bucket.ready_mask |= 1u64 << slot_idx;
         bucket.empty_since_ms = 0;
         self.total_idle += 1;
@@ -252,10 +237,15 @@ impl<K: Eq, R: PoolableResource> CoreTable<K, R> {
         let bucket_idx = self.find_index(key)?;
 
         let bucket = &mut self.buckets.as_mut_slice()[bucket_idx];
+        prefetch_l1_line(&bucket.ready_mask as *const u64 as *const u8);
         let slots = bucket.page.as_mut()?.slots_mut();
 
         while bucket.ready_mask != 0 {
             let idx = bucket.ready_mask.trailing_zeros() as usize;
+            prefetch_l2_range(
+                &slots[idx] as *const Option<R> as *const u8,
+                size_of::<Option<R>>(),
+            );
             bucket.ready_mask &= !(1u64 << idx);
             self.total_idle -= 1;
             if bucket.ready_mask == 0 {
@@ -293,6 +283,7 @@ impl<K: Eq, R: PoolableResource> CoreTable<K, R> {
         let bucket_idx = self.find_index(key)?;
 
         let bucket = &mut self.buckets.as_mut_slice()[bucket_idx];
+        prefetch_l1_line(&bucket.ready_mask as *const u64 as *const u8);
         let slots = bucket.page.as_mut()?.slots_mut();
 
         while bucket.ready_mask != 0 {
@@ -307,6 +298,10 @@ impl<K: Eq, R: PoolableResource> CoreTable<K, R> {
                 m &= m - 1;
             }
             let idx = m.trailing_zeros() as usize;
+            prefetch_l2_range(
+                &slots[idx] as *const Option<R> as *const u8,
+                size_of::<Option<R>>(),
+            );
             bucket.ready_mask &= !(1u64 << idx);
             self.total_idle -= 1;
             if bucket.ready_mask == 0 {

@@ -1,8 +1,8 @@
 use bytes::{Bytes, BytesMut};
-use http::{Method, Uri, Version};
+use http::{Uri, Version};
 use tokio::sync::mpsc;
 use velda_core::memory::header::HeaderWorkspace;
-use velda_core::{Body, L7Request};
+use velda_core::{Body, HttpMethod, L7Request};
 
 use super::connection::{ServerBodyEvent, ServerCmd};
 use crate::outcome::Http2Outcome;
@@ -108,34 +108,41 @@ impl Http2Priority {
 
 #[derive(Debug, Clone)]
 pub struct Http2ServerRequestHead {
-    pub method: Method,
     pub uri: Uri,
-    pub version: Version,
     pub headers: HeaderWorkspace,
-    pub stream_id: Option<u32>,
-    pub priority: Http2Priority,
     pub request_id: u128,
     pub ingress_time_nanos: u64,
     pub wire_traits: u64,
+    pub stream_id: Option<u32>,
+    pub priority: Http2Priority,
+    pub method: HttpMethod,
+    pub version: Version,
 }
 
+const _: () = assert!(std::mem::size_of::<Http2ServerRequestHead>() == 192);
+
 impl Http2ServerRequestHead {
-    pub fn new(method: Method, uri: Uri, headers: HeaderWorkspace, stream_id: Option<u32>) -> Self {
+    pub fn new(
+        method: impl Into<HttpMethod>,
+        uri: Uri,
+        headers: HeaderWorkspace,
+        stream_id: Option<u32>,
+    ) -> Self {
         let priority = headers
             .get("priority")
             .map(|val| Http2Priority::from_header_bytes(val.as_bytes()))
             .unwrap_or(Http2Priority::DEFAULT);
 
         Self {
-            method,
             uri,
-            version: Version::HTTP_2,
             headers,
-            stream_id,
-            priority,
             request_id: 0,
             ingress_time_nanos: 0,
             wire_traits: 0,
+            stream_id,
+            priority,
+            method: method.into(),
+            version: Version::HTTP_2,
         }
     }
 }
@@ -178,11 +185,17 @@ pub struct Http2StreamReceiver {
     pub(crate) max_body_size: usize,
     pub bytes_received: usize,
     pub(crate) eof: bool,
-    pub(crate) trailers: Option<HeaderWorkspace>,
+    pub(crate) trailers: Option<Box<HeaderWorkspace>>,
     pub(crate) tee_tx: Option<mpsc::Sender<StreamTeeEvent>>,
+    pub(crate) prebuffered_body: Option<Box<Body>>,
 }
 
 impl Http2StreamReceiver {
+    #[inline]
+    pub fn set_prebuffered_body(&mut self, body: Body) {
+        self.prebuffered_body = Some(Box::new(body));
+    }
+
     #[inline]
     pub fn attach_tee(&mut self, tx: mpsc::Sender<StreamTeeEvent>) {
         self.tee_tx = Some(tx);
@@ -225,6 +238,13 @@ impl Http2StreamReceiver {
     }
 
     pub async fn recv_chunk(&mut self) -> Result<Option<Bytes>, Http2Outcome> {
+        if let Some(body) = self.prebuffered_body.take() {
+            let bytes = body.to_bytes();
+            if !bytes.is_empty() {
+                self.push_tee_data(&bytes);
+                return Ok(Some(bytes));
+            }
+        }
         if self.eof {
             self.push_tee_end();
             return Ok(None);
@@ -253,7 +273,7 @@ impl Http2StreamReceiver {
                 }
                 Some(Ok(ServerBodyEvent::Trailers(tr))) => {
                     self.push_tee_trailers(&tr);
-                    self.trailers = Some(tr);
+                    self.trailers = Some(Box::new(tr));
                     self.eof = true;
                     return Ok(None);
                 }
@@ -310,7 +330,7 @@ impl Http2StreamReceiver {
                 }
                 Ok(Ok(ServerBodyEvent::Trailers(tr))) => {
                     self.push_tee_trailers(&tr);
-                    self.trailers = Some(tr);
+                    self.trailers = Some(Box::new(tr));
                     self.eof = true;
                     break;
                 }
@@ -341,7 +361,7 @@ impl Http2StreamReceiver {
 
     #[inline]
     pub fn take_trailers(&mut self) -> Option<HeaderWorkspace> {
-        self.trailers.take()
+        self.trailers.take().map(|b| *b)
     }
 
     pub async fn consume_all(&mut self) -> Result<Body, Http2Outcome> {
@@ -355,6 +375,9 @@ impl Http2StreamReceiver {
             velda_core::memory::OwnerId,
         )>,
     ) -> Result<Body, Http2Outcome> {
+        if let Some(body) = self.prebuffered_body.take() {
+            return Ok(*body);
+        }
         let Some(first_chunk) = self.recv_chunk().await? else {
             return Ok(Body::Empty);
         };
