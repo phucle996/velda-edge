@@ -30,6 +30,7 @@ type ContainerLimits struct {
 	MaxCallDepth   uint16 `json:"max_call_depth"`
 	MaxFuel        uint64 `json:"max_fuel"`
 	MaxCodeBytes   uint32 `json:"max_code_bytes"`
+	MaxETPCalls    uint32 `json:"max_etp_calls"`
 }
 
 type ArtifactProvenance struct {

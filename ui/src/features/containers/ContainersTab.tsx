@@ -128,6 +128,10 @@ export function ContainersTab({
       toast.error('Container ID and a valid 64-char artifact SHA-256 are required');
       return;
     }
+    if (cfg.etps.length > 0 && (!Number.isInteger(cfg.max_etp_calls) || cfg.max_etp_calls < 1 || cfg.max_etp_calls > 256)) {
+      toast.error('Containers with ETP connections must set an explicit Max ETP Calls ceiling (1–256)');
+      return;
+    }
     setSaving(true);
     try {
       const url = editingId
@@ -298,6 +302,20 @@ export function ContainersTab({
                       </option>
                     ))}
                 </Select>
+                {cfg.etps.length > 0 && (
+                  <Field
+                    label="Max ETP Calls / Req (Ceiling)"
+                    hint="Hard cap (1–256); no automatic host retries — retries are controlled in container code."
+                    required
+                  >
+                    <NumberInput
+                      value={cfg.max_etp_calls > 0 ? cfg.max_etp_calls : undefined}
+                      onChange={(v) => setCfg((p) => ({ ...p, max_etp_calls: v ?? 0 }))}
+                      min={1}
+                      max={256}
+                    />
+                  </Field>
+                )}
               </div>
             </Field>
 
@@ -422,14 +440,6 @@ export function ContainersTab({
                       min={4096}
                       max={4194304}
                       step={4096}
-                    />
-                  </Field>
-                  <Field label="Max ETP Calls / Req" hint="0..256">
-                    <NumberInput
-                      value={cfg.max_etp_calls}
-                      onChange={(v) => setCfg((p) => ({ ...p, max_etp_calls: v ?? 16 }))}
-                      min={0}
-                      max={256}
                     />
                   </Field>
                 </div>

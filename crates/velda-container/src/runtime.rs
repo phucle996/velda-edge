@@ -2147,8 +2147,11 @@ mod tests {
         data.extend_from_slice(b"ping");
         wasm.extend_from_slice(&wasm_section(11, &data));
 
-        let img =
-            ContainerImage::from_wasm_serverless(&wasm, ContainerLimits::default(), 0).unwrap();
+        let limits = ContainerLimits {
+            max_etp_calls: 16,
+            ..ContainerLimits::default()
+        };
+        let img = ContainerImage::from_wasm_serverless(&wasm, limits, 0).unwrap();
         let etp_table = BakedEtpTable::build(&[("redis-edge", 1)]).unwrap();
         let mut inst = img.instantiate_with_env_and_etp(&[], &etp_table).unwrap();
 

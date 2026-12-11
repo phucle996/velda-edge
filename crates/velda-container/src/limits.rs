@@ -35,7 +35,6 @@ pub const MIN_CODE_BYTES: u32 = 4 * 1024;
 pub const DEFAULT_CODE_BYTES: u32 = 1024 * 1024;
 pub const MAX_CODE_BYTES: u32 = 4 * 1024 * 1024;
 
-pub const DEFAULT_ETP_CALLS: u32 = 16;
 pub const MAX_ETP_CALLS: u32 = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -49,18 +48,12 @@ pub struct ContainerLimits {
     pub max_call_depth: u16,
     pub max_fuel: u64,
     pub max_code_bytes: u32,
-    #[serde(default = "default_etp_calls")]
     pub max_etp_calls: u32,
 }
 
 #[inline]
 const fn default_log_bytes() -> u32 {
     DEFAULT_LOG_BYTES
-}
-
-#[inline]
-const fn default_etp_calls() -> u32 {
-    DEFAULT_ETP_CALLS
 }
 
 impl Default for ContainerLimits {
@@ -74,7 +67,7 @@ impl Default for ContainerLimits {
             max_call_depth: DEFAULT_CALL_DEPTH,
             max_fuel: DEFAULT_FUEL_LIMIT,
             max_code_bytes: DEFAULT_CODE_BYTES,
-            max_etp_calls: DEFAULT_ETP_CALLS,
+            max_etp_calls: 0,
         }
     }
 }

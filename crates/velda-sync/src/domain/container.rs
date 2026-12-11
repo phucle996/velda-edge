@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use velda_container::{
-    ContainerFailMode, ContainerLimits, DEFAULT_CALL_DEPTH, DEFAULT_CODE_BYTES, DEFAULT_ETP_CALLS,
-    DEFAULT_FUEL_LIMIT, DEFAULT_HEAP_BYTES, DEFAULT_LOG_BYTES, DEFAULT_RODATA_BYTES,
-    DEFAULT_STACK_BYTES, MAX_BODY_CLONE_BYTES, MAX_ETP_BINDINGS, MAX_FUEL_LIMIT, MIN_FUEL_LIMIT,
+    ContainerFailMode, ContainerLimits, DEFAULT_CALL_DEPTH, DEFAULT_CODE_BYTES, DEFAULT_FUEL_LIMIT,
+    DEFAULT_HEAP_BYTES, DEFAULT_LOG_BYTES, DEFAULT_RODATA_BYTES, DEFAULT_STACK_BYTES,
+    MAX_BODY_CLONE_BYTES, MAX_ETP_BINDINGS, MAX_ETP_CALLS, MAX_FUEL_LIMIT, MIN_FUEL_LIMIT,
 };
 
 pub use super::DomainHeader;
@@ -59,9 +59,6 @@ const fn default_idle_ttl_ms() -> u64 {
 const fn default_code_bytes() -> u32 {
     DEFAULT_CODE_BYTES
 }
-const fn default_etp_calls() -> u32 {
-    DEFAULT_ETP_CALLS
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContainersFile {
@@ -102,7 +99,7 @@ pub struct ContainerSyncConfig {
     pub idle_ttl_ms: u64,
     #[serde(default = "default_code_bytes")]
     pub max_code_bytes: u32,
-    #[serde(default = "default_etp_calls")]
+    #[serde(default)]
     pub max_etp_calls: u32,
 }
 
@@ -239,6 +236,15 @@ pub fn validate_containers(containers: &mut [ContainerSyncConfig]) -> Result<(),
                     reason: format!("Container '{}' has duplicate ETP id '{etp_id}'", c.id),
                 });
             }
+        }
+        if !c.etps.is_empty() && c.max_etp_calls == 0 {
+            return Err(SyncError::Validation {
+                domain: "containers".into(),
+                reason: format!(
+                    "Container '{}' binds ETPs and must explicitly set max_etp_calls (1..={MAX_ETP_CALLS})",
+                    c.id
+                ),
+            });
         }
         if c.slice_fuel < MIN_FUEL_LIMIT || c.slice_fuel > MAX_FUEL_LIMIT {
             return Err(SyncError::Validation {
