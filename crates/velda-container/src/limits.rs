@@ -35,7 +35,7 @@ pub const MIN_CODE_BYTES: u32 = 4 * 1024;
 pub const DEFAULT_CODE_BYTES: u32 = 1024 * 1024;
 pub const MAX_CODE_BYTES: u32 = 4 * 1024 * 1024;
 
-pub const MAX_ETP_CALLS: u32 = 256;
+pub const MAX_ETP_CALLS: u32 = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -48,7 +48,6 @@ pub struct ContainerLimits {
     pub max_call_depth: u16,
     pub max_fuel: u64,
     pub max_code_bytes: u32,
-    pub max_etp_calls: u32,
 }
 
 #[inline]
@@ -67,7 +66,6 @@ impl Default for ContainerLimits {
             max_call_depth: DEFAULT_CALL_DEPTH,
             max_fuel: DEFAULT_FUEL_LIMIT,
             max_code_bytes: DEFAULT_CODE_BYTES,
-            max_etp_calls: 0,
         }
     }
 }
@@ -127,12 +125,6 @@ impl ContainerLimits {
             return Err(ContainerError::Config(format!(
                 "max_code_bytes {} must be a 4096-byte multiple in {}..={}",
                 self.max_code_bytes, MIN_CODE_BYTES, MAX_CODE_BYTES
-            )));
-        }
-        if self.max_etp_calls > MAX_ETP_CALLS {
-            return Err(ContainerError::Config(format!(
-                "max_etp_calls {} out of bounds (0..={MAX_ETP_CALLS})",
-                self.max_etp_calls
             )));
         }
         Ok(())

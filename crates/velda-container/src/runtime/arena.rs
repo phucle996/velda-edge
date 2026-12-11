@@ -2,10 +2,10 @@ use velda_core::memory::{
     ArenaRegion, FLAG_LOCAL, OwnerId, PAGE_SIZE, acquire_or_dedicated, register_global_owner,
 };
 
+use crate::abi::env::wipe_bytes;
 use crate::error::ContainerError;
 use crate::limits::{ContainerLimits, WASM_PAGE_SIZE};
-use crate::seal::wipe_bytes;
-use crate::wasm::{DataSegment, GlobalDef};
+use crate::wasm::decode::{DataSegment, GlobalDef};
 
 pub struct ContainerArena {
     region: ArenaRegion,

@@ -214,7 +214,7 @@ impl ContainerWorker {
         })?;
 
         let mut etp_bindings = Vec::with_capacity(cfg.etps.len());
-        let mut etp_entries: Vec<(&str, u16)> = Vec::with_capacity(cfg.etps.len());
+        let mut etp_entries: Vec<(&str, &str)> = Vec::with_capacity(cfg.etps.len());
         for etp_id in &cfg.etps {
             let inst =
                 etp_registry
@@ -226,7 +226,7 @@ impl ContainerWorker {
                             cfg.id, etp_id
                         ),
                     })?;
-            etp_entries.push((etp_id.as_str(), inst.kind.abi_code()));
+            etp_entries.push((etp_id.as_str(), inst.kind.as_str()));
             etp_bindings.push(Arc::clone(inst));
         }
         let baked_etp =

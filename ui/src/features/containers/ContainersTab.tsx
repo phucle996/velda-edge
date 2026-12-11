@@ -63,7 +63,6 @@ function hydrateConfig(raw?: Record<string, unknown>): ContainerConfig {
     max_concurrency_per_core: num(raw?.max_concurrency_per_core, DEFAULT_CONTAINER_CONFIG.max_concurrency_per_core),
     idle_ttl_ms: num(raw?.idle_ttl_ms, DEFAULT_CONTAINER_CONFIG.idle_ttl_ms),
     max_code_bytes: num(raw?.max_code_bytes, DEFAULT_CONTAINER_CONFIG.max_code_bytes),
-    max_etp_calls: num(raw?.max_etp_calls, DEFAULT_CONTAINER_CONFIG.max_etp_calls),
   };
 }
 
@@ -126,10 +125,6 @@ export function ContainersTab({
     const cleanSha = artifactSha.trim().toLowerCase();
     if (!cleanId || !/^[0-9a-f]{64}$/.test(cleanSha)) {
       toast.error('Container ID and a valid 64-char artifact SHA-256 are required');
-      return;
-    }
-    if (cfg.etps.length > 0 && (!Number.isInteger(cfg.max_etp_calls) || cfg.max_etp_calls < 1 || cfg.max_etp_calls > 256)) {
-      toast.error('Containers with ETP connections must set an explicit Max ETP Calls ceiling (1–256)');
       return;
     }
     setSaving(true);
@@ -302,20 +297,6 @@ export function ContainersTab({
                       </option>
                     ))}
                 </Select>
-                {cfg.etps.length > 0 && (
-                  <Field
-                    label="Max ETP Calls / Req (Ceiling)"
-                    hint="Hard cap (1–256); no automatic host retries — retries are controlled in container code."
-                    required
-                  >
-                    <NumberInput
-                      value={cfg.max_etp_calls > 0 ? cfg.max_etp_calls : undefined}
-                      onChange={(v) => setCfg((p) => ({ ...p, max_etp_calls: v ?? 0 }))}
-                      min={1}
-                      max={256}
-                    />
-                  </Field>
-                )}
               </div>
             </Field>
 

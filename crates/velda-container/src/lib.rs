@@ -1,19 +1,12 @@
+mod abi;
+mod engine;
 pub mod error;
-pub mod etp;
-pub mod host;
-#[cfg(target_arch = "x86_64")]
-pub mod jit_x86_64;
 pub mod limits;
-pub mod memory;
-pub mod meta;
-pub mod runtime;
-pub mod seal;
-pub mod validator;
-pub mod vm;
-pub mod wasm;
+mod runtime;
+mod wasm;
 
-pub use error::{ContainerError, ContainerTrap};
-pub use etp::{
+pub use abi::env::{BakedEnvTable, EDGE_ENC_PREFIX, unseal_edge_secret, wipe_bytes};
+pub use abi::etp::{
     BakedEtpTable, ETP_ERR_BUDGET_EXCEEDED, ETP_ERR_DISABLED, ETP_ERR_INTERNAL,
     ETP_ERR_INVALID_BINDING, ETP_ERR_INVALID_MEMORY, ETP_ERR_MALFORMED_REQUEST,
     ETP_ERR_OUTPUT_TOO_SMALL, ETP_STATUS_BACKEND_ERROR, ETP_STATUS_INVALID_REQUEST,
@@ -27,7 +20,13 @@ pub use etp::{
     MAX_ETP_BINDINGS, MAX_ETP_REQUEST_BYTES, MAX_ETP_RESPONSE_BYTES, PendingEtpCall,
     decode_etp_request, decode_etp_response, encode_etp_request, encode_etp_response,
 };
-pub use host::{ContainerHostCtx, ContainerTelemetry, HostDispatch};
+pub use abi::host::{ContainerHostCtx, ContainerTelemetry, HostDispatch};
+pub use abi::meta::{
+    BodyMode, HeaderMode, MAX_BODY_CLONE_BYTES, MAX_HEADER_CLONE_BYTES, VELDA_ABI_VERSION,
+    VELDA_META_MAGIC, VELDA_META_SECTION, VeldaMeta, embed_velda_meta_section, push_uleb128,
+};
+pub use engine::ExecBackend;
+pub use error::{ContainerError, ContainerTrap};
 pub use limits::{
     ContainerLimits, DEFAULT_CALL_DEPTH, DEFAULT_CODE_BYTES, DEFAULT_FUEL_LIMIT,
     DEFAULT_HEAP_BYTES, DEFAULT_LOG_BYTES, DEFAULT_RODATA_BYTES, DEFAULT_STACK_BYTES,
@@ -36,21 +35,18 @@ pub use limits::{
     MIN_CALL_DEPTH, MIN_CODE_BYTES, MIN_FUEL_LIMIT, MIN_HEAP_BYTES, MIN_RODATA_BYTES,
     MIN_STACK_BYTES, WASM_PAGE_SIZE,
 };
-pub use memory::ContainerArena;
-pub use meta::{
-    BodyMode, HeaderMode, MAX_BODY_CLONE_BYTES, MAX_HEADER_CLONE_BYTES, VELDA_ABI_VERSION,
-    VELDA_META_MAGIC, VELDA_META_SECTION, VeldaMeta, embed_velda_meta_section, push_uleb128,
+pub use runtime::arena::ContainerArena;
+pub use runtime::exchange::{
+    ACTION_CONTINUE, ACTION_REJECT, ACTION_RESPOND, CTX_HEADER_LEN, META_SCRATCH_LEN,
+    MIN_MUT_LOG_LEN, OP_BODY_SET, OP_HEADER_DEL, OP_HEADER_SET, OP_REJECT, OP_RESPOND,
+    OP_SET_STATUS, PHASE_POST_RESPONSE, PHASE_PRE_ROUTE, PHASE_PRE_UPSTREAM,
 };
 pub use runtime::{
-    ACTION_CONTINUE, ACTION_REJECT, ACTION_RESPOND, CTX_HEADER_LEN, ContainerFailMode,
-    ContainerImage, ContainerInstance, ContainerOutcome, ContainerSliceRun, ExecBackend,
-    META_SCRATCH_LEN, MIN_MUT_LOG_LEN, OP_BODY_SET, OP_HEADER_DEL, OP_HEADER_SET, OP_REJECT,
-    OP_RESPOND, OP_SET_STATUS, PHASE_POST_RESPONSE, PHASE_PRE_ROUTE, PHASE_PRE_UPSTREAM,
+    ContainerFailMode, ContainerImage, ContainerInstance, ContainerOutcome, ContainerSliceRun,
     RequestInput, SliceStart, SliceStep,
 };
-pub use seal::{BakedEnvTable, EDGE_ENC_PREFIX, unseal_edge_secret, wipe_bytes};
-pub use validator::{
+pub use wasm::decode::{DecodedWasm, HostFuncId, ValType, decode_wasm};
+pub use wasm::validate::{
     BranchTarget, Op, ValidatedFunc, ValidatedModule, decode_and_validate,
     decode_and_validate_serverless,
 };
-pub use wasm::{DecodedWasm, HostFuncId, ValType, decode_wasm};

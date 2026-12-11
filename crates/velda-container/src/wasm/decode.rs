@@ -1,6 +1,6 @@
+use crate::abi::meta::{VELDA_META_SECTION, VeldaMeta};
 use crate::error::ContainerError;
 use crate::limits::{MAX_TABLE_ELEMENTS, MAX_WASM_BINARY_BYTES, MAX_WASM_MEMORY_PAGES};
-use crate::meta::{VELDA_META_SECTION, VeldaMeta};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]

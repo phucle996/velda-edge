@@ -70,7 +70,6 @@ impl CustomScriptConfig {
             max_call_depth: self.max_call_depth,
             max_fuel: self.max_fuel,
             max_code_bytes: self.max_code_bytes,
-            max_etp_calls: 0,
         }
     }
 }

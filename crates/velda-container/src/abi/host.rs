@@ -1,13 +1,14 @@
 use http::header::{HeaderName, HeaderValue};
 use velda_core::HeaderWorkspace;
 
-use crate::error::ContainerTrap;
-use crate::etp::{
+use crate::abi::etp::{
     ETP_ERR_BUDGET_EXCEEDED, ETP_ERR_DISABLED, ETP_ERR_INVALID_BINDING, ETP_ERR_INVALID_MEMORY,
     ETP_ERR_MALFORMED_REQUEST, MAX_ETP_REQUEST_BYTES, PendingEtpCall,
 };
-use crate::meta::{HeaderMode, VeldaMeta};
-use crate::wasm::HostFuncId;
+use crate::abi::meta::{HeaderMode, VeldaMeta};
+use crate::error::ContainerTrap;
+use crate::limits::MAX_ETP_CALLS;
+use crate::wasm::decode::HostFuncId;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ContainerTelemetry {
@@ -40,7 +41,6 @@ pub struct ContainerHostCtx {
     pub header_reads: u32,
     pub header_writes: u32,
     pub etp_calls: u32,
-    pub max_etp_calls: u32,
     pub etp_binding_count: u16,
     pub allow_etp_yield: bool,
     pub pending_etp: Option<PendingEtpCall>,
@@ -56,7 +56,6 @@ impl ContainerHostCtx {
             header_reads: 0,
             header_writes: 0,
             etp_calls: 0,
-            max_etp_calls: 0,
             etp_binding_count: 0,
             allow_etp_yield: false,
             pending_etp: None,
@@ -68,7 +67,6 @@ impl ContainerHostCtx {
         meta: VeldaMeta,
         headers: *mut HeaderWorkspace,
         etp_calls_used: u32,
-        max_etp_calls: u32,
         etp_binding_count: u16,
     ) -> Self {
         Self {
@@ -78,7 +76,6 @@ impl ContainerHostCtx {
             header_reads: 0,
             header_writes: 0,
             etp_calls: etp_calls_used,
-            max_etp_calls,
             etp_binding_count,
             allow_etp_yield: true,
             pending_etp: None,
@@ -195,14 +192,14 @@ impl ContainerHostCtx {
                 Ok(HostDispatch::Return(Some(0)))
             }
             HostFuncId::EtpCall => {
-                if !self.allow_etp_yield || self.max_etp_calls == 0 {
+                if !self.allow_etp_yield || self.etp_binding_count == 0 {
                     return Ok(HostDispatch::Return(Some(ETP_ERR_DISABLED)));
                 }
                 let [binding_idx_raw, req_ptr, req_len, out_ptr, out_cap] = args;
                 if binding_idx_raw >= self.etp_binding_count as u32 {
                     return Ok(HostDispatch::Return(Some(ETP_ERR_INVALID_BINDING)));
                 }
-                if self.etp_calls >= self.max_etp_calls {
+                if self.etp_calls >= MAX_ETP_CALLS {
                     return Ok(HostDispatch::Return(Some(ETP_ERR_BUDGET_EXCEEDED)));
                 }
                 if req_len as usize > MAX_ETP_REQUEST_BYTES {

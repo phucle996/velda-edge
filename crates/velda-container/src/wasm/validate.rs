@@ -1,7 +1,7 @@
+use crate::abi::meta::VeldaMeta;
 use crate::error::ContainerError;
 use crate::limits::{ContainerLimits, WASM_PAGE_SIZE};
-use crate::meta::VeldaMeta;
-use crate::wasm::{
+use crate::wasm::decode::{
     DataSegment, DecodedWasm, ExportKind, FuncType, GlobalDef, HostFuncId, Reader, ValType,
     decode_wasm,
 };
@@ -286,13 +286,6 @@ pub fn decode_and_validate_serverless(
     limits.validate()?;
     let decoded = decode_wasm(wasm)?;
     validate_decoded_with_default(decoded, limits, Some(VeldaMeta::serverless(max_body_bytes)))
-}
-
-pub fn validate_decoded(
-    decoded: DecodedWasm,
-    limits: ContainerLimits,
-) -> Result<ValidatedModule, ContainerError> {
-    validate_decoded_with_default(decoded, limits, None)
 }
 
 fn validate_decoded_with_default(
@@ -816,7 +809,7 @@ impl<'a> FuncValidator<'a> {
 fn validate_function(
     func_idx: u32,
     type_idx: u32,
-    body: &crate::wasm::FuncBodyRaw,
+    body: &crate::wasm::decode::FuncBodyRaw,
     types: &[FuncType],
     all_func_types: &[u32],
     globals: &[GlobalDef],

@@ -33,7 +33,6 @@ export interface ContainerConfig {
   max_concurrency_per_core: number;
   idle_ttl_ms: number;
   max_code_bytes: number;
-  max_etp_calls: number;
 }
 
 export const DEFAULT_CONTAINER_CONFIG: ContainerConfig = {
@@ -51,7 +50,6 @@ export const DEFAULT_CONTAINER_CONFIG: ContainerConfig = {
   max_concurrency_per_core: 8,
   idle_ttl_ms: 60000,
   max_code_bytes: 1048576,
-  max_etp_calls: 0,
 };
 
 export interface ArtifactProvenance {

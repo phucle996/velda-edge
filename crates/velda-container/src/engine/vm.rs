@@ -1,8 +1,8 @@
+use crate::abi::host::{ContainerHostCtx, HostDispatch};
 use crate::error::ContainerTrap;
-use crate::host::{ContainerHostCtx, HostDispatch};
 use crate::limits::MAX_CALL_DEPTH;
-use crate::memory::ContainerArena;
-use crate::validator::{BranchTarget, Op, ValidatedModule};
+use crate::runtime::arena::ContainerArena;
+use crate::wasm::validate::{BranchTarget, Op, ValidatedModule};
 
 #[derive(Clone, Copy, Default)]
 struct VmFrame {
@@ -327,7 +327,7 @@ pub(crate) fn start_vm_slice(
             hargs,
         )? {
             HostDispatch::Return(v) => v,
-            HostDispatch::PendingEtp(_) => Some(crate::etp::ETP_ERR_DISABLED),
+            HostDispatch::PendingEtp(_) => Some(crate::abi::etp::ETP_ERR_DISABLED),
         };
         let st = VmSliceState {
             frames: [VmFrame::default(); MAX_CALL_DEPTH as usize],

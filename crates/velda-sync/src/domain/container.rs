@@ -4,14 +4,14 @@ use serde::{Deserialize, Serialize};
 use velda_container::{
     ContainerFailMode, ContainerLimits, DEFAULT_CALL_DEPTH, DEFAULT_CODE_BYTES, DEFAULT_FUEL_LIMIT,
     DEFAULT_HEAP_BYTES, DEFAULT_LOG_BYTES, DEFAULT_RODATA_BYTES, DEFAULT_STACK_BYTES,
-    MAX_BODY_CLONE_BYTES, MAX_ETP_BINDINGS, MAX_ETP_CALLS, MAX_FUEL_LIMIT, MIN_FUEL_LIMIT,
+    MAX_BODY_CLONE_BYTES, MAX_ETP_BINDINGS, MAX_FUEL_LIMIT, MIN_FUEL_LIMIT,
 };
 
 pub use super::DomainHeader;
 use super::{compile_vlda_artifact, trim_in_place, unpack_vlda_artifact};
 use crate::SyncError;
 
-pub const CURRENT_COMPILER_VERSION: u32 = 2;
+pub const CURRENT_COMPILER_VERSION: u32 = 3;
 const TAG_CONTAINERS: [u8; 8] = *b"CONTAIN\0";
 
 pub const DEFAULT_MAX_REQUEST_BODY_BYTES: u32 = 64 * 1024;
@@ -99,8 +99,6 @@ pub struct ContainerSyncConfig {
     pub idle_ttl_ms: u64,
     #[serde(default = "default_code_bytes")]
     pub max_code_bytes: u32,
-    #[serde(default)]
-    pub max_etp_calls: u32,
 }
 
 impl ContainerSyncConfig {
@@ -114,7 +112,6 @@ impl ContainerSyncConfig {
             max_call_depth: self.max_call_depth,
             max_fuel: self.max_fuel,
             max_code_bytes: self.max_code_bytes,
-            max_etp_calls: self.max_etp_calls,
         }
     }
 }
@@ -236,15 +233,6 @@ pub fn validate_containers(containers: &mut [ContainerSyncConfig]) -> Result<(),
                     reason: format!("Container '{}' has duplicate ETP id '{etp_id}'", c.id),
                 });
             }
-        }
-        if !c.etps.is_empty() && c.max_etp_calls == 0 {
-            return Err(SyncError::Validation {
-                domain: "containers".into(),
-                reason: format!(
-                    "Container '{}' binds ETPs and must explicitly set max_etp_calls (1..={MAX_ETP_CALLS})",
-                    c.id
-                ),
-            });
         }
         if c.slice_fuel < MIN_FUEL_LIMIT || c.slice_fuel > MAX_FUEL_LIMIT {
             return Err(SyncError::Validation {

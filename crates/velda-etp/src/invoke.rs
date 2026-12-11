@@ -1071,18 +1071,8 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::config::{EtpEntryConfig, EtpKind};
+    use crate::config::EtpEntryConfig;
     use crate::registry::build_instance;
-
-    #[test]
-    fn etp_kind_abi_bijection() {
-        for code in 1..=44u16 {
-            let k = EtpKind::from_abi_code(code).expect("valid abi code");
-            assert_eq!(k.abi_code(), code);
-        }
-        assert!(EtpKind::from_abi_code(0).is_none());
-        assert!(EtpKind::from_abi_code(45).is_none());
-    }
 
     #[tokio::test]
     async fn invoke_redis_and_http_faas() {

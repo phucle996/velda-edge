@@ -55,6 +55,7 @@ pub const ETP_STATUS_UNAVAILABLE: u16 = 6;
 const REQ_HEADER_LEN: usize = 16;
 const RESP_HEADER_LEN: usize = 12;
 const MAX_META_ENTRIES: usize = 256;
+const ETP_ENTRY_LEN: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingEtpCall {
@@ -64,6 +65,8 @@ pub struct PendingEtpCall {
     pub out_cap: u32,
 }
 
+/// Contiguous read-only table baked into container memory:
+/// `[count: u32] [entries: count * 16B (id_off:u32, id_len:u16, kind_len:u16, kind_off:u32, binding_idx:u16, reserved:u16)] [utf8 string pool]`
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BakedEtpTable {
     bytes: Vec<u8>,
@@ -79,7 +82,7 @@ impl BakedEtpTable {
         }
     }
 
-    pub fn build(entries: &[(&str, u16)]) -> Result<Self, ContainerError> {
+    pub fn build(entries: &[(&str, &str)]) -> Result<Self, ContainerError> {
         if entries.is_empty() {
             return Ok(Self::empty());
         }
@@ -92,13 +95,13 @@ impl BakedEtpTable {
         }
 
         let mut pool_bytes = 0usize;
-        for (i, &(id, kind_code)) in entries.iter().enumerate() {
+        for (i, &(id, kind)) in entries.iter().enumerate() {
             if id.is_empty() || id.len() > u16::MAX as usize {
                 return Err(ContainerError::Config(format!("invalid etp_id '{id}'")));
             }
-            if kind_code == 0 {
+            if kind.is_empty() || kind.len() > u16::MAX as usize {
                 return Err(ContainerError::Config(format!(
-                    "etp '{id}' has invalid kind code 0"
+                    "etp '{id}' has invalid kind '{kind}'"
                 )));
             }
             if entries[..i].iter().any(|&(prev, _)| prev == id) {
@@ -108,26 +111,32 @@ impl BakedEtpTable {
             }
             pool_bytes = pool_bytes
                 .checked_add(id.len())
+                .and_then(|n| n.checked_add(kind.len()))
                 .ok_or_else(|| ContainerError::Config("etp table size overflow".into()))?;
         }
 
-        let header_bytes = 4 + entries.len() * 12;
+        let header_bytes = 4 + entries.len() * ETP_ENTRY_LEN;
         let mut bytes = vec![0u8; header_bytes + pool_bytes];
         bytes[0..4].copy_from_slice(&(entries.len() as u32).to_le_bytes());
 
         let mut cursor = header_bytes;
-        for (idx, &(id, kind_code)) in entries.iter().enumerate() {
+        for (idx, &(id, kind)) in entries.iter().enumerate() {
             let ib = id.as_bytes();
+            let kb = kind.as_bytes();
             let id_off = cursor as u32;
             bytes[cursor..cursor + ib.len()].copy_from_slice(ib);
             cursor += ib.len();
+            let kind_off = cursor as u32;
+            bytes[cursor..cursor + kb.len()].copy_from_slice(kb);
+            cursor += kb.len();
 
-            let entry_off = 4 + idx * 12;
-            bytes[entry_off..entry_off + 4].copy_from_slice(&id_off.to_le_bytes());
-            bytes[entry_off + 4..entry_off + 6].copy_from_slice(&(ib.len() as u16).to_le_bytes());
-            bytes[entry_off + 6..entry_off + 8].copy_from_slice(&kind_code.to_le_bytes());
-            bytes[entry_off + 8..entry_off + 10].copy_from_slice(&(idx as u16).to_le_bytes());
-            bytes[entry_off + 10..entry_off + 12].copy_from_slice(&0u16.to_le_bytes());
+            let off = 4 + idx * ETP_ENTRY_LEN;
+            bytes[off..off + 4].copy_from_slice(&id_off.to_le_bytes());
+            bytes[off + 4..off + 6].copy_from_slice(&(ib.len() as u16).to_le_bytes());
+            bytes[off + 6..off + 8].copy_from_slice(&(kb.len() as u16).to_le_bytes());
+            bytes[off + 8..off + 12].copy_from_slice(&kind_off.to_le_bytes());
+            bytes[off + 12..off + 14].copy_from_slice(&(idx as u16).to_le_bytes());
+            bytes[off + 14..off + 16].copy_from_slice(&0u16.to_le_bytes());
         }
 
         Ok(Self {
@@ -146,7 +155,7 @@ impl BakedEtpTable {
         self.count
     }
 
-    pub fn lookup(&self, etp_id: &str) -> Option<(u16, u16)> {
+    pub fn lookup(&self, etp_id: &str) -> Option<(u16, &str)> {
         if self.bytes.len() < 4 {
             return None;
         }
@@ -154,8 +163,8 @@ impl BakedEtpTable {
             as usize;
         let target = etp_id.as_bytes();
         for idx in 0..count {
-            let off = 4 + idx * 12;
-            if off + 12 > self.bytes.len() {
+            let off = 4 + idx * ETP_ENTRY_LEN;
+            if off + ETP_ENTRY_LEN > self.bytes.len() {
                 return None;
             }
             let id_off = u32::from_le_bytes([
@@ -165,10 +174,20 @@ impl BakedEtpTable {
                 self.bytes[off + 3],
             ]) as usize;
             let id_len = u16::from_le_bytes([self.bytes[off + 4], self.bytes[off + 5]]) as usize;
-            let kind_code = u16::from_le_bytes([self.bytes[off + 6], self.bytes[off + 7]]);
-            let binding_idx = u16::from_le_bytes([self.bytes[off + 8], self.bytes[off + 9]]);
+            let kind_len = u16::from_le_bytes([self.bytes[off + 6], self.bytes[off + 7]]) as usize;
+            let kind_off = u32::from_le_bytes([
+                self.bytes[off + 8],
+                self.bytes[off + 9],
+                self.bytes[off + 10],
+                self.bytes[off + 11],
+            ]) as usize;
+            let binding_idx = u16::from_le_bytes([self.bytes[off + 12], self.bytes[off + 13]]);
             if id_len == target.len() && self.bytes.get(id_off..id_off + id_len) == Some(target) {
-                return Some((binding_idx, kind_code));
+                let kind = self
+                    .bytes
+                    .get(kind_off..kind_off + kind_len)
+                    .and_then(|s| std::str::from_utf8(s).ok())?;
+                return Some((binding_idx, kind));
             }
         }
         None
@@ -341,12 +360,13 @@ mod tests {
 
     #[test]
     fn baked_etp_table_lookup() {
-        let tbl = BakedEtpTable::build(&[("pg-orders", 21), ("redis-edge", 1)]).unwrap();
+        let tbl =
+            BakedEtpTable::build(&[("pg-orders", "postgres"), ("redis-edge", "redis")]).unwrap();
         assert_eq!(tbl.count(), 2);
-        assert_eq!(tbl.lookup("pg-orders"), Some((0, 21)));
-        assert_eq!(tbl.lookup("redis-edge"), Some((1, 1)));
+        assert_eq!(tbl.lookup("pg-orders"), Some((0, "postgres")));
+        assert_eq!(tbl.lookup("redis-edge"), Some((1, "redis")));
         assert_eq!(tbl.lookup("unknown"), None);
-        assert!(BakedEtpTable::build(&[("dup", 1), ("dup", 2)]).is_err());
+        assert!(BakedEtpTable::build(&[("dup", "redis"), ("dup", "valkey")]).is_err());
     }
 
     #[test]

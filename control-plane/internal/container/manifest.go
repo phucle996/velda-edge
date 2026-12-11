@@ -25,7 +25,6 @@ const (
 	defaultMaxConcurrency      = 8
 	defaultIdleTTLMs           = 60000
 	defaultCodeBytes           = 1024 * 1024
-	maxETPCallsLimit           = 256
 	maxETPBindings             = 64
 )
 
@@ -65,7 +64,6 @@ func normalizeContainerLimits(in *ContainerLimits) ContainerLimits {
 	if in.MaxCodeBytes != 0 {
 		d.MaxCodeBytes = in.MaxCodeBytes
 	}
-	d.MaxETPCalls = in.MaxETPCalls
 	return d
 }
 
@@ -199,21 +197,7 @@ func ValidateAndNormalize(id string, req *UpsertRequest) error {
 	if ttl, ok := cfg["idle_ttl_ms"].(float64); !ok || ttl < 0 || ttl > 86400000 {
 		return errx.Validation("invalid_config", "container idle_ttl_ms must be between 0 and 86400000")
 	}
-	rawMaxETP, hasMaxETP := cfg["max_etp_calls"]
-	if !hasMaxETP || rawMaxETP == nil {
-		if len(cleanETPs) > 0 {
-			return errx.Validation("invalid_config", fmt.Sprintf("container with ETP bindings must explicitly set max_etp_calls (1..=%d)", maxETPCallsLimit))
-		}
-		cfg["max_etp_calls"] = float64(0)
-	} else {
-		ec, ok := rawMaxETP.(float64)
-		if !ok || float64(int64(ec)) != ec || ec < 0 || ec > maxETPCallsLimit {
-			return errx.Validation("invalid_config", fmt.Sprintf("container max_etp_calls must be an integer between 0 and %d", maxETPCallsLimit))
-		}
-		if len(cleanETPs) > 0 && ec == 0 {
-			return errx.Validation("invalid_config", fmt.Sprintf("container with ETP bindings requires max_etp_calls >= 1 (ceiling %d)", maxETPCallsLimit))
-		}
-	}
+	delete(cfg, "max_etp_calls")
 
 	normalized, err := json.Marshal(cfg)
 	if err != nil {
