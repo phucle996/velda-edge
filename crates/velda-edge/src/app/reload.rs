@@ -62,14 +62,6 @@ pub fn load_initial_runtime(
     let routes = load_routes(runtime_dir)?;
     let upstreams = load_upstreams(runtime_dir)?;
     let containers = load_containers(runtime_dir)?;
-    let artifacts_dir = runtime_dir
-        .parent()
-        .map(|p| p.join("artifacts"))
-        .unwrap_or_else(velda_plugin::custom::artifacts_dir);
-    let containers_table = Arc::new(crate::runtime::build_container_table(
-        &containers,
-        &artifacts_dir,
-    )?);
 
     velda_sync::sync::validate_streaming_policy(&listeners, &routes, &upstreams).map_err(|e| {
         EdgeError::InvalidConfig {
@@ -115,6 +107,15 @@ pub fn load_initial_runtime(
             }
         })?,
     );
+    let artifacts_dir = runtime_dir
+        .parent()
+        .map(|p| p.join("artifacts"))
+        .unwrap_or_else(velda_plugin::custom::artifacts_dir);
+    let containers_table = Arc::new(crate::runtime::build_container_table(
+        &containers,
+        &artifacts_dir,
+        &etp_table,
+    )?);
 
     let runtime_config = RuntimeConfig {
         listeners,
@@ -189,10 +190,10 @@ pub async fn apply_reload(
         tls_server,
         tls_client,
         upstreams,
-        containers,
         listeners_changed,
         routes_changed,
         upstreams_changed,
+        containers_changed,
         plugins_changed,
         etps_changed,
         profile,
@@ -288,19 +289,6 @@ pub async fn apply_reload(
             cur_stage1.upstreams.clone()
         };
 
-        let containers = if containers_changed {
-            let artifacts_dir = rdir_stage1
-                .parent()
-                .map(|p| p.join("artifacts"))
-                .unwrap_or_else(velda_plugin::custom::artifacts_dir);
-            Arc::new(crate::runtime::build_container_table(
-                &config.containers,
-                &artifacts_dir,
-            )?)
-        } else {
-            cur_stage1.containers.clone()
-        };
-
         Ok::<_, EdgeError>((
             config,
             router,
@@ -308,10 +296,10 @@ pub async fn apply_reload(
             tls_server,
             tls_client,
             upstreams,
-            containers,
             listeners_changed,
             routes_changed,
             upstreams_changed,
+            containers_changed,
             plugins_changed,
             etps_changed,
             profile,
@@ -342,9 +330,24 @@ pub async fn apply_reload(
     };
 
     let cur_stage3 = shared_runtime.load();
+    let rdir_stage3 = runtime_dir.to_path_buf();
     let rebuild_plugins =
         plugins_changed || routes_changed || upstreams_changed || listeners_changed || etps_changed;
+    let rebuild_containers = containers_changed || etps_changed;
     let (candidate, bindings) = tokio::task::spawn_blocking(move || {
+        let containers = if rebuild_containers {
+            let artifacts_dir = rdir_stage3
+                .parent()
+                .map(|p| p.join("artifacts"))
+                .unwrap_or_else(velda_plugin::custom::artifacts_dir);
+            Arc::new(crate::runtime::build_container_table(
+                &config.containers,
+                &artifacts_dir,
+                &etp_table,
+            )?)
+        } else {
+            cur_stage3.containers.clone()
+        };
         let plugins = if rebuild_plugins {
             Arc::new(crate::runtime::build_plugin_table(
                 &config.plugins,

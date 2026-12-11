@@ -2,6 +2,7 @@ pub(crate) mod arena;
 pub mod config;
 pub mod connect;
 pub mod error;
+pub mod invoke;
 pub mod registry;
 pub mod stream_pool;
 
@@ -54,5 +55,9 @@ pub use arena::{SLOTS_PER_CORE, set_worker_lane_count, worker_lane_count};
 pub use config::{EtpEntryConfig, EtpKind, EtpPoolSettings};
 pub use connect::{EtpTlsConfig, EtpTlsVersion, EtpTransportSecurity};
 pub use error::EtpError;
+pub use invoke::{
+    EtpInvokeReq, EtpInvokeResp, INVOKE_STATUS_BACKEND_ERROR, INVOKE_STATUS_INVALID_REQUEST,
+    INVOKE_STATUS_NOT_FOUND, INVOKE_STATUS_OK, INVOKE_STATUS_TIMEOUT, INVOKE_STATUS_UNAVAILABLE,
+};
 pub use registry::{EtpBackend, EtpInstance, EtpRegistry};
 pub use stream_pool::{StreamLease, StreamPool};

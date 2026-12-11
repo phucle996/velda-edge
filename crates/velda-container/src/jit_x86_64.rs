@@ -1,7 +1,7 @@
 use std::mem::offset_of;
 
 use crate::error::{ContainerError, ContainerTrap};
-use crate::host::ContainerHostCtx;
+use crate::host::{ContainerHostCtx, HostDispatch};
 use crate::memory::ContainerArena;
 use crate::validator::{BranchTarget, Op, ValidatedModule};
 use crate::vm::{
@@ -231,13 +231,14 @@ extern "C" fn native_host_trampoline(
         0 => crate::wasm::HostFuncId::HeaderGet,
         1 => crate::wasm::HostFuncId::HeaderSet,
         2 => crate::wasm::HostFuncId::HeaderDel,
+        3 => crate::wasm::HostFuncId::EtpCall,
         _ => {
             ctx.trap_kind = TRAP_HOST;
             ctx.trap_arg0 = -99i32 as u64;
             return 1;
         }
     };
-    let mut args = [0u32; 4];
+    let mut args = [0u32; 5];
     // SAFETY: `ctx.vsp` points past `nparams` live u64 slots inside `ContainerArena`.
     unsafe {
         let base = ctx.vsp.sub(nparams as usize);
@@ -252,7 +253,7 @@ extern "C" fn native_host_trampoline(
     let ro_end = ctx.rodata_end as u32;
     let writable_len = ctx.writable_len as usize;
     match host.dispatch(host_id, mem, ro_end, writable_len, args) {
-        Ok(Some(rv)) => {
+        Ok(HostDispatch::Return(Some(rv))) => {
             // SAFETY: Caller has space for 1 return value on the value stack.
             unsafe {
                 *ctx.vsp = (rv as u32) as u64;
@@ -260,7 +261,11 @@ extern "C" fn native_host_trampoline(
             }
             0
         }
-        Ok(None) => 0,
+        Ok(HostDispatch::Return(None)) => 0,
+        Ok(HostDispatch::PendingEtp(call)) => {
+            host.pending_etp = Some(call);
+            3
+        }
         Err(trap) => {
             record_trap_in_ctx(ctx, trap);
             1
@@ -786,6 +791,7 @@ impl CodeBuf {
 pub enum SliceExecResult {
     Done(Option<u64>),
     Yielded,
+    PendingEtp,
 }
 
 pub(crate) struct NativeSliceState {
@@ -798,6 +804,15 @@ impl NativeSliceState {
     #[inline]
     pub fn remaining_fuel(&self) -> u64 {
         self.ctx.fuel.saturating_add(self.ctx.total_fuel_rem)
+    }
+
+    #[inline]
+    pub fn push_etp_return(&mut self, rv: i32) {
+        // SAFETY: `etp_call` popped 5 args before yielding, leaving >= 5 free value-stack slots.
+        unsafe {
+            *self.ctx.vsp = (rv as u32) as u64;
+            self.ctx.vsp = self.ctx.vsp.add(1);
+        }
     }
 }
 
@@ -1029,6 +1044,7 @@ impl NativeModule {
                 Ok((state, SliceExecResult::Done(rv)))
             }
             2 => Ok((state, SliceExecResult::Yielded)),
+            3 => Ok((state, SliceExecResult::PendingEtp)),
             _ => Err(decode_trap(&state.ctx)),
         }
     }
@@ -1039,7 +1055,10 @@ impl NativeModule {
         host: &mut ContainerHostCtx,
         state: &mut NativeSliceState,
     ) -> Result<SliceExecResult, ContainerTrap> {
-        let grant = state.ctx.total_fuel_rem.min(state.slice_fuel);
+        let grant = state
+            .ctx
+            .total_fuel_rem
+            .min(state.slice_fuel.saturating_sub(state.ctx.fuel));
         state.ctx.total_fuel_rem -= grant;
         state.ctx.fuel = state.ctx.fuel.saturating_add(grant);
         state.ctx.host_ctx = host as *mut ContainerHostCtx;
@@ -1062,6 +1081,7 @@ impl NativeModule {
                 Ok(SliceExecResult::Done(rv))
             }
             2 => Ok(SliceExecResult::Yielded),
+            3 => Ok(SliceExecResult::PendingEtp),
             _ => Err(decode_trap(&state.ctx)),
         }
     }
@@ -1270,6 +1290,22 @@ pub fn compile_x86_64(module: &ValidatedModule) -> Result<NativeModule, Containe
     let j_trap = cb.jmp_rel32();
     cb.patch_rel32(j_trap, trap_exit);
 
+    let etp_yield_stub = cb.pos();
+    cb.emit(&[0x48, 0x89, 0xA3]);
+    cb.emit_i32(OFF_GUEST_RSP);
+    cb.emit(&[0x4C, 0x89, 0xAB]);
+    cb.emit_i32(OFF_VSP);
+    cb.emit(&[0x4C, 0x89, 0xB3]);
+    cb.emit_i32(OFF_LBASE);
+    cb.emit(&[0x4C, 0x89, 0xBB]);
+    cb.emit_i32(OFF_FUEL);
+    cb.emit(&[0x48, 0x8B, 0xA3]);
+    cb.emit_i32(OFF_TRAMPOLINE_RSP);
+    cb.emit(&[0xB8, 0x03, 0x00, 0x00, 0x00]);
+    cb.emit(&[
+        0x48, 0x83, 0xC4, 0x08, 0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5B, 0x5D, 0xC3,
+    ]);
+
     let mut func_offsets = vec![0usize; total_funcs];
     let mut pending_calls: Vec<(usize, u32)> = Vec::new();
 
@@ -1282,6 +1318,7 @@ pub fn compile_x86_64(module: &ValidatedModule) -> Result<NativeModule, Containe
             crate::wasm::HostFuncId::HeaderGet => 0u32,
             crate::wasm::HostFuncId::HeaderSet => 1u32,
             crate::wasm::HostFuncId::HeaderDel => 2u32,
+            crate::wasm::HostFuncId::EtpCall => 3u32,
         };
         // push r14 (aligns rsp % 16 == 0)
         cb.emit(&[0x41, 0x56]);
@@ -1300,6 +1337,17 @@ pub fn compile_x86_64(module: &ValidatedModule) -> Result<NativeModule, Containe
         // mov r13, [rbx + OFF_VSP]
         cb.emit(&[0x4C, 0x8B, 0xAB]);
         cb.emit_i32(OFF_VSP);
+        if hid == crate::wasm::HostFuncId::EtpCall {
+            cb.emit(&[0x83, 0xF8, 0x03]);
+            let j_not_etp = cb.jcc_rel32(0x85);
+            cb.emit(&[0xE8]);
+            let call_disp = cb.pos();
+            cb.emit_i32(0);
+            cb.patch_rel32(call_disp, etp_yield_stub);
+            cb.emit(&[0x41, 0x5E, 0xC3]);
+            let normal_check = cb.pos();
+            cb.patch_rel32(j_not_etp, normal_check);
+        }
         // test eax, eax; jnz trap_exit
         cb.emit(&[0x85, 0xC0]);
         let j = cb.jcc_rel32(0x85);

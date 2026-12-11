@@ -1,5 +1,5 @@
 use crate::error::ContainerTrap;
-use crate::host::ContainerHostCtx;
+use crate::host::{ContainerHostCtx, HostDispatch};
 use crate::limits::MAX_CALL_DEPTH;
 use crate::memory::ContainerArena;
 use crate::validator::{BranchTarget, Op, ValidatedModule};
@@ -15,6 +15,7 @@ struct VmFrame {
 pub enum VmSliceResult {
     Done(Option<u64>),
     Yielded,
+    PendingEtp,
 }
 
 pub(crate) struct VmSliceState {
@@ -34,6 +35,12 @@ impl VmSliceState {
     #[inline]
     pub fn remaining_fuel(&self) -> u64 {
         self.fuel.saturating_add(self.total_fuel_rem)
+    }
+
+    #[inline]
+    pub fn push_etp_return(&mut self, arena: &mut ContainerArena, rv: i32) {
+        arena.value_stack_mut()[self.sp] = (rv as u32) as u64;
+        self.sp += 1;
     }
 }
 
@@ -286,7 +293,7 @@ pub fn execute_vm(
     *fuel = state.remaining_fuel();
     match step {
         VmSliceResult::Done(rv) => Ok(rv),
-        VmSliceResult::Yielded => Err(ContainerTrap::OutOfFuel {
+        VmSliceResult::Yielded | VmSliceResult::PendingEtp => Err(ContainerTrap::OutOfFuel {
             func_idx: state.cur_func_idx,
             pc: state.pc as u32,
         }),
@@ -308,17 +315,20 @@ pub(crate) fn start_vm_slice(
     let writable_len = arena.writable_len;
 
     if entry_func < num_imports {
-        let mut hargs = [0u32; 4];
-        for (i, &a) in args.iter().take(4).enumerate() {
+        let mut hargs = [0u32; 5];
+        for (i, &a) in args.iter().take(5).enumerate() {
             hargs[i] = a as u32;
         }
-        let res = host.dispatch(
+        let res = match host.dispatch(
             module.host_imports[entry_func as usize],
             arena.linear_mem_mut(),
             rodata_end,
             writable_len,
             hargs,
-        )?;
+        )? {
+            HostDispatch::Return(v) => v,
+            HostDispatch::PendingEtp(_) => Some(crate::etp::ETP_ERR_DISABLED),
+        };
         let st = VmSliceState {
             frames: [VmFrame::default(); MAX_CALL_DEPTH as usize],
             depth: 0,
@@ -376,7 +386,9 @@ pub(crate) fn resume_vm_slice(
     host: &mut ContainerHostCtx,
     state: &mut VmSliceState,
 ) -> Result<VmSliceResult, ContainerTrap> {
-    let grant = state.total_fuel_rem.min(state.slice_fuel);
+    let grant = state
+        .total_fuel_rem
+        .min(state.slice_fuel.saturating_sub(state.fuel));
     state.total_fuel_rem -= grant;
     state.fuel = state.fuel.saturating_add(grant);
     run_vm_loop(module, arena, host, state)
@@ -523,7 +535,7 @@ fn run_vm_loop(
                     let hid = module.host_imports[callee as usize];
                     let tidx = module.import_type_indices[callee as usize] as usize;
                     let nparams = module.types[tidx].params.len();
-                    let mut hargs = [0u32; 4];
+                    let mut hargs = [0u32; 5];
                     sp -= nparams;
                     for (i, slot) in hargs.iter_mut().take(nparams).enumerate() {
                         // SAFETY: `sp + i < max_slots`.
@@ -531,8 +543,22 @@ fn run_vm_loop(
                     }
                     // SAFETY: `linear_ptr` is disjoint from `stack_ptr`.
                     let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, linear_len) };
-                    if let Some(rv) = host.dispatch(hid, mem, rodata_end, writable_len, hargs)? {
-                        push!((rv as u32) as u64);
+                    match host.dispatch(hid, mem, rodata_end, writable_len, hargs)? {
+                        HostDispatch::Return(Some(rv)) => {
+                            push!((rv as u32) as u64);
+                        }
+                        HostDispatch::Return(None) => {}
+                        HostDispatch::PendingEtp(call) => {
+                            host.pending_etp = Some(call);
+                            state.depth = depth;
+                            state.cur_func_idx = cur_func_idx;
+                            state.cur_local_idx = cur_local_idx;
+                            state.base = base;
+                            state.sp = sp;
+                            state.pc = pc;
+                            state.fuel = slice_fuel;
+                            return Ok(VmSliceResult::PendingEtp);
+                        }
                     }
                 } else {
                     if depth >= max_depth {
@@ -588,14 +614,28 @@ fn run_vm_loop(
                 if callee < num_imports {
                     let hid = module.host_imports[callee as usize];
                     let nparams = module.types[actual_tidx as usize].params.len();
-                    let mut hargs = [0u32; 4];
+                    let mut hargs = [0u32; 5];
                     sp -= nparams;
                     for (i, slot) in hargs.iter_mut().take(nparams).enumerate() {
                         *slot = unsafe { *stack_ptr.add(sp + i) } as u32;
                     }
                     let mem = unsafe { std::slice::from_raw_parts_mut(linear_ptr, linear_len) };
-                    if let Some(rv) = host.dispatch(hid, mem, rodata_end, writable_len, hargs)? {
-                        push!((rv as u32) as u64);
+                    match host.dispatch(hid, mem, rodata_end, writable_len, hargs)? {
+                        HostDispatch::Return(Some(rv)) => {
+                            push!((rv as u32) as u64);
+                        }
+                        HostDispatch::Return(None) => {}
+                        HostDispatch::PendingEtp(call) => {
+                            host.pending_etp = Some(call);
+                            state.depth = depth;
+                            state.cur_func_idx = cur_func_idx;
+                            state.cur_local_idx = cur_local_idx;
+                            state.base = base;
+                            state.sp = sp;
+                            state.pc = pc;
+                            state.fuel = slice_fuel;
+                            return Ok(VmSliceResult::PendingEtp);
+                        }
                     }
                 } else {
                     if depth >= max_depth {

@@ -15,7 +15,9 @@ pub struct ContainerArena {
     pub writable_len: usize,
     pub env_buf_off: usize,
     pub env_buf_len: usize,
-    pub env_buf_cap: usize,
+    pub etp_buf_off: usize,
+    pub etp_buf_len: usize,
+    pub ro_tail_cap: usize,
     pub linear_len: usize,
     pub rodata_end: u32,
     pub value_stack_off: usize,
@@ -40,6 +42,7 @@ impl ContainerArena {
         globals: &[GlobalDef],
         data_segments: &[DataSegment],
         baked_env: &[u8],
+        baked_etp: &[u8],
     ) -> Result<Self, ContainerError> {
         let module_linear_len = (initial_pages as usize)
             .checked_mul(WASM_PAGE_SIZE)
@@ -51,14 +54,21 @@ impl ContainerArena {
             .ok_or_else(|| ContainerError::Memory("log buffer byte size overflow".into()))?;
         let env_buf_off = writable_len;
         let env_buf_len = baked_env.len();
-        let env_buf_cap = if env_buf_len > 0 {
-            env_buf_len.next_multiple_of(PAGE_SIZE)
+        let etp_buf_off = env_buf_off
+            .checked_add(env_buf_len.next_multiple_of(4))
+            .ok_or_else(|| ContainerError::Memory("etp buffer offset overflow".into()))?;
+        let etp_buf_len = baked_etp.len();
+        let ro_tail_used = (etp_buf_off - writable_len)
+            .checked_add(etp_buf_len)
+            .ok_or_else(|| ContainerError::Memory("ro tail size overflow".into()))?;
+        let ro_tail_cap = if ro_tail_used > 0 {
+            ro_tail_used.next_multiple_of(PAGE_SIZE)
         } else {
             0
         };
         let linear_len = writable_len
-            .checked_add(env_buf_cap)
-            .ok_or_else(|| ContainerError::Memory("env buffer byte size overflow".into()))?;
+            .checked_add(ro_tail_cap)
+            .ok_or_else(|| ContainerError::Memory("ro tail byte size overflow".into()))?;
         let value_stack_slots = limits.max_value_stack_slots().max(64);
         let value_stack_bytes = (value_stack_slots * 8).next_multiple_of(PAGE_SIZE);
         let total_bytes = linear_len
@@ -72,6 +82,10 @@ impl ContainerArena {
         if env_buf_len > 0 {
             region.as_mut_slice()[env_buf_off..env_buf_off + env_buf_len]
                 .copy_from_slice(baked_env);
+        }
+        if etp_buf_len > 0 {
+            region.as_mut_slice()[etp_buf_off..etp_buf_off + etp_buf_len]
+                .copy_from_slice(baked_etp);
         }
 
         let mut mutable_segments = Vec::new();
@@ -114,7 +128,9 @@ impl ContainerArena {
             writable_len,
             env_buf_off,
             env_buf_len,
-            env_buf_cap,
+            etp_buf_off,
+            etp_buf_len,
+            ro_tail_cap,
             linear_len,
             rodata_end,
             value_stack_off: linear_len,
@@ -233,8 +249,8 @@ impl ContainerArena {
 
 impl Drop for ContainerArena {
     fn drop(&mut self) {
-        if self.env_buf_cap > 0 {
-            let end = self.env_buf_off + self.env_buf_cap;
+        if self.env_buf_len > 0 {
+            let end = self.env_buf_off + self.env_buf_len;
             wipe_bytes(&mut self.region.as_mut_slice()[self.env_buf_off..end]);
         }
     }

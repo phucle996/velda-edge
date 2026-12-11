@@ -4,6 +4,7 @@ use http::header::{HeaderName, HeaderValue};
 use velda_core::{Action, Body, HeaderWorkspace, HttpMethod, L7Response, RequestState};
 
 use crate::error::{ContainerError, ContainerTrap};
+use crate::etp::{BakedEtpTable, ETP_ERR_INTERNAL, ETP_ERR_OUTPUT_TOO_SMALL, PendingEtpCall};
 use crate::host::{ContainerHostCtx, ContainerTelemetry};
 #[cfg(target_arch = "x86_64")]
 use crate::jit_x86_64::{NativeModule, NativeSliceState, SliceExecResult, compile_x86_64};
@@ -13,7 +14,7 @@ use crate::meta::VeldaMeta;
 use crate::validator::{ValidatedModule, decode_and_validate, decode_and_validate_serverless};
 use crate::vm::{VmSliceResult, VmSliceState, execute_vm, resume_vm_slice, start_vm_slice};
 
-pub const CTX_HEADER_LEN: usize = 88;
+pub const CTX_HEADER_LEN: usize = 96;
 pub const META_SCRATCH_LEN: usize = 4096;
 pub const MIN_MUT_LOG_LEN: usize = 4096;
 
@@ -113,6 +114,14 @@ impl ContainerImage {
         &self,
         baked_env: &[u8],
     ) -> Result<ContainerInstance, ContainerError> {
+        self.instantiate_with_env_and_etp(baked_env, &BakedEtpTable::empty())
+    }
+
+    pub fn instantiate_with_env_and_etp(
+        &self,
+        baked_env: &[u8],
+        baked_etp: &BakedEtpTable,
+    ) -> Result<ContainerInstance, ContainerError> {
         let mut arena = ContainerArena::new(
             self.module.initial_memory_pages,
             self.module.rodata_end,
@@ -120,6 +129,7 @@ impl ContainerImage {
             &self.module.globals,
             &self.module.data,
             baked_env,
+            baked_etp.as_bytes(),
         )?;
 
         let mut host = ContainerHostCtx::new(self.module.meta, std::ptr::null_mut());
@@ -192,6 +202,7 @@ impl ContainerImage {
             body_off,
             mut_log_off,
             mut_log_cap,
+            etp_binding_count: baked_etp.count(),
             prev_meta_len: 0,
             prev_header_len: 0,
             prev_body_len: 0,
@@ -235,6 +246,7 @@ pub struct ContainerInstance {
     body_off: usize,
     mut_log_off: usize,
     mut_log_cap: usize,
+    etp_binding_count: u16,
     prev_meta_len: usize,
     prev_header_len: usize,
     prev_body_len: usize,
@@ -249,9 +261,16 @@ pub struct ContainerOutcome {
     pub logs: Vec<String>,
 }
 
+pub enum SliceStart {
+    Yielded(ContainerSliceRun),
+    PendingEtp(ContainerSliceRun, PendingEtpCall),
+    Done(Box<ContainerOutcome>),
+}
+
 #[derive(Debug)]
 pub enum SliceStep {
     Yielded { yields: u32 },
+    PendingEtp(PendingEtpCall),
     Done(Box<ContainerOutcome>),
 }
 
@@ -269,6 +288,9 @@ pub struct ContainerSliceRun {
     host_calls: u32,
     header_reads: u32,
     header_writes: u32,
+    etp_calls: u32,
+    max_etp_calls: u32,
+    pending_out: Option<(u32, u32)>,
 }
 
 // SAFETY: `ContainerSliceRun` is uniquely owned alongside its `ContainerInstance`, and `host_ctx`
@@ -585,6 +607,8 @@ impl ContainerInstance {
         let log_buf_cap = self.arena.log_buf_cap;
         let env_buf_off = self.arena.env_buf_off;
         let env_buf_len = self.arena.env_buf_len;
+        let etp_buf_off = self.arena.etp_buf_off;
+        let etp_buf_len = self.arena.etp_buf_len;
 
         let mut hdr_overflow = false;
         {
@@ -714,6 +738,16 @@ impl ContainerInstance {
                 },
             );
             put_u32(arena_slice, 84, env_buf_len as u32);
+            put_u32(
+                arena_slice,
+                88,
+                if etp_buf_len > 0 {
+                    etp_buf_off as u32
+                } else {
+                    0
+                },
+            );
+            put_u32(arena_slice, 92, etp_buf_len as u32);
         }
 
         if hdr_overflow {
@@ -793,6 +827,7 @@ impl ContainerInstance {
             host_calls: host.host_calls,
             header_reads: host.header_reads,
             header_writes: host.header_writes,
+            etp_calls: host.etp_calls,
             dirty_pages,
             linear_memory_bytes: linear_bytes,
             rodata_bytes,
@@ -853,14 +888,14 @@ impl ContainerInstance {
         headers: &mut HeaderWorkspace,
         body: &mut Body,
         out_status: Option<&mut StatusCode>,
-    ) -> Result<ContainerSliceRun, Box<ContainerOutcome>> {
+    ) -> SliceStart {
         let meta = image.module.meta;
         let fuel_limit = input.fuel_limit.min(image.module.limits.max_fuel);
         let rodata_bytes = image.module.total_rodata_bytes;
         let linear_bytes = self.arena.linear_len;
 
         if meta.body_mode.is_clone() && body.len() > meta.body_max_bytes as usize {
-            return Err(Box::new(ContainerOutcome {
+            return SliceStart::Done(Box::new(ContainerOutcome {
                 action: if input.phase == PHASE_POST_RESPONSE {
                     Action::Continue
                 } else {
@@ -880,6 +915,7 @@ impl ContainerInstance {
             }));
         }
 
+        self.arena.clear_dirty_tracking();
         let arena_ptr = self.arena_ptr;
         let arena_len = self.arena_len;
         let header_off = self.header_off;
@@ -890,6 +926,8 @@ impl ContainerInstance {
         let log_buf_cap = self.arena.log_buf_cap;
         let env_buf_off = self.arena.env_buf_off;
         let env_buf_len = self.arena.env_buf_len;
+        let etp_buf_off = self.arena.etp_buf_off;
+        let etp_buf_len = self.arena.etp_buf_len;
 
         let mut hdr_overflow = false;
         {
@@ -1016,10 +1054,20 @@ impl ContainerInstance {
                 },
             );
             put_u32(arena_slice, 84, env_buf_len as u32);
+            put_u32(
+                arena_slice,
+                88,
+                if etp_buf_len > 0 {
+                    etp_buf_off as u32
+                } else {
+                    0
+                },
+            );
+            put_u32(arena_slice, 92, etp_buf_len as u32);
         }
 
         if hdr_overflow {
-            return Err(Box::new(ContainerOutcome {
+            return SliceStart::Done(Box::new(ContainerOutcome {
                 action: if input.phase == PHASE_POST_RESPONSE {
                     Action::Continue
                 } else {
@@ -1040,7 +1088,14 @@ impl ContainerInstance {
         }
 
         let t0 = velda_core::clock::fast_now();
-        let mut host = ContainerHostCtx::new(meta, headers as *mut HeaderWorkspace);
+        let max_etp_calls = image.module.limits.max_etp_calls;
+        let mut host = ContainerHostCtx::with_etp(
+            meta,
+            headers as *mut HeaderWorkspace,
+            0,
+            max_etp_calls,
+            self.etp_binding_count,
+        );
 
         #[cfg(target_arch = "x86_64")]
         if let Some(ref nm) = image.native {
@@ -1053,7 +1108,7 @@ impl ContainerInstance {
                 fuel_limit,
                 slice_fuel,
             ) {
-                Ok((st, SliceExecResult::Yielded)) => Ok(ContainerSliceRun {
+                Ok((st, SliceExecResult::Yielded)) => SliceStart::Yielded(ContainerSliceRun {
                     engine: SliceEngineState::Native(Box::new(st)),
                     t0,
                     fuel_limit,
@@ -1061,22 +1116,47 @@ impl ContainerInstance {
                     host_calls: host.host_calls,
                     header_reads: host.header_reads,
                     header_writes: host.header_writes,
+                    etp_calls: host.etp_calls,
+                    max_etp_calls,
+                    pending_out: None,
                 }),
-                Ok((st, SliceExecResult::Done(val))) => Err(Box::new(self.finish_http_slice(
-                    image,
-                    input,
-                    t0,
-                    fuel_limit,
-                    st.remaining_fuel(),
-                    host.host_calls,
-                    host.header_reads,
-                    host.header_writes,
-                    Ok(val),
-                    headers,
-                    body,
-                    out_status,
-                ))),
-                Err(trap) => Err(Box::new(self.finish_http_slice(
+                Ok((st, SliceExecResult::PendingEtp)) => {
+                    let call = host.pending_etp.take().expect("pending_etp populated");
+                    let pending_out = Some((call.out_ptr, call.out_cap));
+                    SliceStart::PendingEtp(
+                        ContainerSliceRun {
+                            engine: SliceEngineState::Native(Box::new(st)),
+                            t0,
+                            fuel_limit,
+                            yields: 1,
+                            host_calls: host.host_calls,
+                            header_reads: host.header_reads,
+                            header_writes: host.header_writes,
+                            etp_calls: host.etp_calls,
+                            max_etp_calls,
+                            pending_out,
+                        },
+                        call,
+                    )
+                }
+                Ok((st, SliceExecResult::Done(val))) => {
+                    SliceStart::Done(Box::new(self.finish_http_slice(
+                        image,
+                        input,
+                        t0,
+                        fuel_limit,
+                        st.remaining_fuel(),
+                        host.host_calls,
+                        host.header_reads,
+                        host.header_writes,
+                        host.etp_calls,
+                        Ok(val),
+                        headers,
+                        body,
+                        out_status,
+                    )))
+                }
+                Err(trap) => SliceStart::Done(Box::new(self.finish_http_slice(
                     image,
                     input,
                     t0,
@@ -1085,6 +1165,7 @@ impl ContainerInstance {
                     host.host_calls,
                     host.header_reads,
                     host.header_writes,
+                    host.etp_calls,
                     Err(trap),
                     headers,
                     body,
@@ -1102,7 +1183,7 @@ impl ContainerInstance {
             fuel_limit,
             slice_fuel,
         ) {
-            Ok((st, VmSliceResult::Yielded)) => Ok(ContainerSliceRun {
+            Ok((st, VmSliceResult::Yielded)) => SliceStart::Yielded(ContainerSliceRun {
                 engine: SliceEngineState::Vm(Box::new(st)),
                 t0,
                 fuel_limit,
@@ -1110,22 +1191,47 @@ impl ContainerInstance {
                 host_calls: host.host_calls,
                 header_reads: host.header_reads,
                 header_writes: host.header_writes,
+                etp_calls: host.etp_calls,
+                max_etp_calls,
+                pending_out: None,
             }),
-            Ok((st, VmSliceResult::Done(val))) => Err(Box::new(self.finish_http_slice(
-                image,
-                input,
-                t0,
-                fuel_limit,
-                st.remaining_fuel(),
-                host.host_calls,
-                host.header_reads,
-                host.header_writes,
-                Ok(val),
-                headers,
-                body,
-                out_status,
-            ))),
-            Err(trap) => Err(Box::new(self.finish_http_slice(
+            Ok((st, VmSliceResult::PendingEtp)) => {
+                let call = host.pending_etp.take().expect("pending_etp populated");
+                let pending_out = Some((call.out_ptr, call.out_cap));
+                SliceStart::PendingEtp(
+                    ContainerSliceRun {
+                        engine: SliceEngineState::Vm(Box::new(st)),
+                        t0,
+                        fuel_limit,
+                        yields: 1,
+                        host_calls: host.host_calls,
+                        header_reads: host.header_reads,
+                        header_writes: host.header_writes,
+                        etp_calls: host.etp_calls,
+                        max_etp_calls,
+                        pending_out,
+                    },
+                    call,
+                )
+            }
+            Ok((st, VmSliceResult::Done(val))) => {
+                SliceStart::Done(Box::new(self.finish_http_slice(
+                    image,
+                    input,
+                    t0,
+                    fuel_limit,
+                    st.remaining_fuel(),
+                    host.host_calls,
+                    host.header_reads,
+                    host.header_writes,
+                    host.etp_calls,
+                    Ok(val),
+                    headers,
+                    body,
+                    out_status,
+                )))
+            }
+            Err(trap) => SliceStart::Done(Box::new(self.finish_http_slice(
                 image,
                 input,
                 t0,
@@ -1134,6 +1240,7 @@ impl ContainerInstance {
                 host.host_calls,
                 host.header_reads,
                 host.header_writes,
+                host.etp_calls,
                 Err(trap),
                 headers,
                 body,
@@ -1152,22 +1259,36 @@ impl ContainerInstance {
         body: &mut Body,
         out_status: Option<&mut StatusCode>,
     ) -> SliceStep {
-        let mut host = ContainerHostCtx::new(image.module.meta, headers as *mut HeaderWorkspace);
+        let mut host = ContainerHostCtx::with_etp(
+            image.module.meta,
+            headers as *mut HeaderWorkspace,
+            run.etp_calls,
+            run.max_etp_calls,
+            self.etp_binding_count,
+        );
 
-        let step_res: Result<Option<Option<u64>>, ContainerTrap> = match &mut run.engine {
+        enum Res {
+            Yielded,
+            PendingEtp,
+            Done(Option<u64>),
+        }
+
+        let step_res: Result<Res, ContainerTrap> = match &mut run.engine {
             #[cfg(target_arch = "x86_64")]
             SliceEngineState::Native(st) => {
                 let nm = image.native.as_ref().expect("native module present");
                 nm.resume_slice(&mut self.arena, &mut host, st)
                     .map(|r| match r {
-                        SliceExecResult::Yielded => None,
-                        SliceExecResult::Done(v) => Some(v),
+                        SliceExecResult::Yielded => Res::Yielded,
+                        SliceExecResult::PendingEtp => Res::PendingEtp,
+                        SliceExecResult::Done(v) => Res::Done(v),
                     })
             }
             SliceEngineState::Vm(st) => {
                 resume_vm_slice(&image.module, &mut self.arena, &mut host, st).map(|r| match r {
-                    VmSliceResult::Yielded => None,
-                    VmSliceResult::Done(v) => Some(v),
+                    VmSliceResult::Yielded => Res::Yielded,
+                    VmSliceResult::PendingEtp => Res::PendingEtp,
+                    VmSliceResult::Done(v) => Res::Done(v),
                 })
             }
         };
@@ -1175,13 +1296,20 @@ impl ContainerInstance {
         run.host_calls = run.host_calls.saturating_add(host.host_calls);
         run.header_reads = run.header_reads.saturating_add(host.header_reads);
         run.header_writes = run.header_writes.saturating_add(host.header_writes);
+        run.etp_calls = host.etp_calls;
 
         match step_res {
-            Ok(None) => {
+            Ok(Res::Yielded) => {
                 run.yields = run.yields.saturating_add(1);
                 SliceStep::Yielded { yields: run.yields }
             }
-            Ok(Some(val)) => {
+            Ok(Res::PendingEtp) => {
+                let call = host.pending_etp.take().expect("pending_etp populated");
+                run.pending_out = Some((call.out_ptr, call.out_cap));
+                run.yields = run.yields.saturating_add(1);
+                SliceStep::PendingEtp(call)
+            }
+            Ok(Res::Done(val)) => {
                 let rem = match &run.engine {
                     #[cfg(target_arch = "x86_64")]
                     SliceEngineState::Native(st) => st.remaining_fuel(),
@@ -1196,6 +1324,7 @@ impl ContainerInstance {
                     run.host_calls,
                     run.header_reads,
                     run.header_writes,
+                    run.etp_calls,
                     Ok(val),
                     headers,
                     body,
@@ -1211,12 +1340,78 @@ impl ContainerInstance {
                 run.host_calls,
                 run.header_reads,
                 run.header_writes,
+                run.etp_calls,
                 Err(trap),
                 headers,
                 body,
                 out_status,
             ))),
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn resume_http_slice_etp(
+        &mut self,
+        image: &ContainerImage,
+        input: &RequestInput<'_>,
+        run: &mut ContainerSliceRun,
+        reply: Result<&[u8], i32>,
+        headers: &mut HeaderWorkspace,
+        body: &mut Body,
+        out_status: Option<&mut StatusCode>,
+    ) -> SliceStep {
+        let Some((out_ptr, out_cap)) = run.pending_out.take() else {
+            return SliceStep::Done(Box::new(self.finish_http_slice(
+                image,
+                input,
+                run.t0,
+                run.fuel_limit,
+                0,
+                run.host_calls,
+                run.header_reads,
+                run.header_writes,
+                run.etp_calls,
+                Err(ContainerTrap::HostTrap {
+                    code: ETP_ERR_INTERNAL,
+                }),
+                headers,
+                body,
+                out_status,
+            )));
+        };
+
+        let rv: i32 = match reply {
+            Ok(bytes) => {
+                if bytes.len() > out_cap as usize {
+                    ETP_ERR_OUTPUT_TOO_SMALL
+                } else {
+                    let start = out_ptr as usize;
+                    let end = start + bytes.len();
+                    if end <= self.arena.writable_len {
+                        self.arena.linear_mem_mut()[start..end].copy_from_slice(bytes);
+                        self.arena.mark_dirty_range(start, bytes.len());
+                        bytes.len() as i32
+                    } else {
+                        ETP_ERR_INTERNAL
+                    }
+                }
+            }
+            Err(code) => {
+                if code < 0 {
+                    code
+                } else {
+                    ETP_ERR_INTERNAL
+                }
+            }
+        };
+
+        match &mut run.engine {
+            #[cfg(target_arch = "x86_64")]
+            SliceEngineState::Native(st) => st.push_etp_return(rv),
+            SliceEngineState::Vm(st) => st.push_etp_return(&mut self.arena, rv),
+        }
+
+        self.resume_http_slice(image, input, run, headers, body, out_status)
     }
 
     pub fn abort_http_slice(&mut self) {
@@ -1239,6 +1434,7 @@ impl ContainerInstance {
         host_calls: u32,
         header_reads: u32,
         header_writes: u32,
+        etp_calls: u32,
         call_res: Result<Option<u64>, ContainerTrap>,
         headers: &mut HeaderWorkspace,
         body: &mut Body,
@@ -1291,6 +1487,7 @@ impl ContainerInstance {
             host_calls,
             header_reads,
             header_writes,
+            etp_calls,
             dirty_pages,
             linear_memory_bytes: self.arena.linear_len,
             rodata_bytes: image.module.total_rodata_bytes,
@@ -1803,14 +2000,17 @@ mod tests {
         assert!(ref_out.telemetry.fuel_used > 2_000);
 
         // 2. Sliced execution on Native x86-64 (slice_fuel=500 -> multiple cooperative yields)
-        let mut run = inst
-            .start_http_slice(&img, &input, 500, &mut headers, &mut req_body, None)
-            .expect("expected first slice to yield");
+        let mut run =
+            match inst.start_http_slice(&img, &input, 500, &mut headers, &mut req_body, None) {
+                SliceStart::Yielded(r) => r,
+                _ => panic!("expected first slice to yield"),
+            };
         let mut total_yields = 1u32;
         let sliced_out = loop {
             match inst.resume_http_slice(&img, &input, &mut run, &mut headers, &mut req_body, None)
             {
                 SliceStep::Yielded { yields } => total_yields = yields,
+                SliceStep::PendingEtp(_) => panic!("unexpected etp yield"),
                 SliceStep::Done(out) => break out,
             }
         };
@@ -1826,8 +2026,8 @@ mod tests {
         let tight_out =
             match inst.start_http_slice(&img, &tight_input, 500, &mut headers, &mut req_body, None)
             {
-                Err(out) => out,
-                Ok(mut tight_run) => loop {
+                SliceStart::Done(out) => out,
+                SliceStart::Yielded(mut tight_run) => loop {
                     if let SliceStep::Done(out) = inst.resume_http_slice(
                         &img,
                         &tight_input,
@@ -1839,6 +2039,7 @@ mod tests {
                         break out;
                     }
                 },
+                SliceStart::PendingEtp(_, _) => panic!("unexpected etp yield"),
             };
         assert!(matches!(
             tight_out.telemetry.trap,
@@ -1862,6 +2063,7 @@ mod tests {
         loop {
             match resume_vm_slice(&img.module, &mut inst.arena, &mut vm_host, &mut vm_st).unwrap() {
                 VmSliceResult::Yielded => vm_yields += 1,
+                VmSliceResult::PendingEtp => panic!("unexpected etp yield"),
                 VmSliceResult::Done(rv) => {
                     assert_eq!(rv, Some(0));
                     break;
@@ -1870,5 +2072,183 @@ mod tests {
         }
         assert!(vm_yields >= 4);
         assert_eq!(50_000 - vm_st.remaining_fuel(), ref_out.telemetry.fuel_used);
+    }
+
+    #[test]
+    fn etp_call_fiber_yield() {
+        let mut wasm = b"\0asm\x01\0\0\0".to_vec();
+        // Types: 0: ()->(i32), 1: (i32)->(i32), 2: (i32,i32,i32,i32,i32)->(i32)
+        let mut types = vec![3u8];
+        types.extend_from_slice(&[0x60, 0, 1, 0x7F]);
+        types.extend_from_slice(&[0x60, 1, 0x7F, 1, 0x7F]);
+        types.extend_from_slice(&[0x60, 5, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 1, 0x7F]);
+        wasm.extend_from_slice(&wasm_section(1, &types));
+
+        let mut imp = vec![1u8];
+        for s in ["velda", "etp_call"] {
+            push_uleb128(&mut imp, s.len());
+            imp.extend_from_slice(s.as_bytes());
+        }
+        imp.extend_from_slice(&[0x00, 0x02]);
+        wasm.extend_from_slice(&wasm_section(2, &imp));
+        wasm.extend_from_slice(&wasm_section(3, &[3, 0, 0, 1]));
+        wasm.extend_from_slice(&wasm_section(5, &[1, 0, 1]));
+
+        let mut exp = vec![4u8];
+        for (name, kind, idx) in [
+            ("memory", 0x02u8, 0u32),
+            ("velda_arena_ptr", 0x00, 1),
+            ("velda_arena_len", 0x00, 2),
+            ("velda_handle", 0x00, 3),
+        ] {
+            push_uleb128(&mut exp, name.len());
+            exp.extend_from_slice(name.as_bytes());
+            exp.push(kind);
+            push_uleb128(&mut exp, idx as usize);
+        }
+        wasm.extend_from_slice(&wasm_section(7, &exp));
+
+        // handle(ctx=local 0):
+        // 1) Read etp_buf_off = i32.load(ctx + 88), verify count = i32.load(etp_buf_off) == 1
+        // 2) rv1 = etp_call(0, 16, 4, 24576, 64)
+        // 3) rv2 = etp_call(0, 24576, rv1, 24704, 64)
+        // 4) write OP_RESPOND(200, len=rv2, bytes=mem[24704..]) -> return ACTION_RESPOND (1)
+        let mut handle_body: Vec<u8> = vec![
+            0x01, 0x03, 0x7F, // local 1 = rv1, local 2 = rv2, local 3 = mut_ptr
+            // Load etp_buf_off = mem[ctx + 88]; count = mem[etp_buf_off]; if count != 1 trap
+            0x20, 0, 0x28, 0x02, 88, 0x28, 0x02, 0, 0x41, 1, 0x47, 0x04, 0x40, 0x00, 0x0B,
+            // rv1 = etp_call(0, 16, 4, 24576, 64)
+            0x41, 0, 0x41, 16, 0x41, 4, 0x41, 0x80, 0xC0, 0x01, 0x41, 0xC0, 0x00, 0x10, 0, 0x21, 1,
+            // rv2 = etp_call(0, 24576, rv1, 24704, 64)
+            0x41, 0, 0x41, 0x80, 0xC0, 0x01, 0x20, 1, 0x41, 0x80, 0xC1, 0x01, 0x41, 0xC0, 0x00,
+            0x10, 0, 0x21, 2, // mut_ptr = i32.load(ctx + 52)
+            0x20, 0, 0x28, 0x02, 52, 0x21, 3, // mem[mut_ptr] = OP_RESPOND (4)
+            0x20, 3, 0x41, OP_RESPOND, 0x3A, 0x00, 0, // mem16[mut_ptr + 1] = 200
+            0x20, 3, 0x41, 0xC8, 0x01, 0x3B, 0x00, 1, // mem32[mut_ptr + 3] = rv2
+            0x20, 3, 0x20, 2, 0x36, 0x00, 3, // memory.copy(mut_ptr + 7, 24704, rv2)
+            0x20, 3, 0x41, 7, 0x6A, 0x41, 0x80, 0xC1, 0x01, 0x20, 2, 0xFC, 0x0A, 0x00, 0x00,
+            // ctx.mut_len (ctx + 60) = 7 + rv2
+            0x20, 0, 0x20, 2, 0x41, 7, 0x6A, 0x36, 0x02, 60, // return ACTION_RESPOND (1)
+            0x41, 1, 0x0B,
+        ];
+        // arena_ptr = 4096, arena_len = 16384
+        let f_ptr = [0u8, 0x41, 0x80, 0x20, 0x0B];
+        let f_len = [0u8, 0x41, 0x80, 0x80, 0x01, 0x0B];
+        let mut code = vec![3u8];
+        for f in [f_ptr.as_slice(), f_len.as_slice(), handle_body.as_slice()] {
+            push_uleb128(&mut code, f.len());
+            code.extend_from_slice(f);
+        }
+        let _ = &mut handle_body;
+        wasm.extend_from_slice(&wasm_section(10, &code));
+
+        // Active data at 16: b"ping"
+        let mut data = vec![1u8, 0, 0x41, 16, 0x0B, 4];
+        data.extend_from_slice(b"ping");
+        wasm.extend_from_slice(&wasm_section(11, &data));
+
+        let img =
+            ContainerImage::from_wasm_serverless(&wasm, ContainerLimits::default(), 0).unwrap();
+        let etp_table = BakedEtpTable::build(&[("redis-edge", 1)]).unwrap();
+        let mut inst = img.instantiate_with_env_and_etp(&[], &etp_table).unwrap();
+
+        let state = RequestState::new(99);
+        let mut headers = HeaderWorkspace::default();
+        let mut req_body = Body::Empty;
+        let input = RequestInput {
+            state: &state,
+            phase: PHASE_PRE_UPSTREAM,
+            method: HttpMethod::Get,
+            status: 0,
+            path: b"/etp",
+            query: b"",
+            client_ip: b"127.0.0.1",
+            fail_mode: ContainerFailMode::FailClosed,
+            fuel_limit: 50_000,
+            need_start_ns: false,
+            emit_log_store: false,
+            capture_logs: false,
+        };
+
+        // 1. Native x86-64 fiber yield/resume
+        let (mut run, mut step) =
+            match inst.start_http_slice(&img, &input, 50_000, &mut headers, &mut req_body, None) {
+                SliceStart::PendingEtp(r, call) => (r, SliceStep::PendingEtp(call)),
+                _ => panic!("expected first ETP yield"),
+            };
+        let mut seen = Vec::new();
+        let out = loop {
+            match step {
+                SliceStep::Done(o) => break o,
+                SliceStep::Yielded { .. } => {
+                    step = inst.resume_http_slice(
+                        &img,
+                        &input,
+                        &mut run,
+                        &mut headers,
+                        &mut req_body,
+                        None,
+                    );
+                }
+                SliceStep::PendingEtp(call) => {
+                    assert_eq!(call.binding_idx, 0);
+                    let reply = if call.request == b"ping" {
+                        b"pong1".as_slice()
+                    } else {
+                        b"pong2".as_slice()
+                    };
+                    seen.push(call.request);
+                    step = inst.resume_http_slice_etp(
+                        &img,
+                        &input,
+                        &mut run,
+                        Ok(reply),
+                        &mut headers,
+                        &mut req_body,
+                        None,
+                    );
+                }
+            }
+        };
+        assert_eq!(seen, vec![b"ping".to_vec(), b"pong1".to_vec()]);
+        assert_eq!(out.telemetry.etp_calls, 2);
+        assert!(out.telemetry.trap.is_none());
+        match out.action {
+            Action::Respond(resp) => {
+                assert_eq!(resp.status, StatusCode::OK);
+                assert_eq!(resp.body.as_slice(), b"pong2");
+            }
+            other => panic!("expected Respond, got {other:?}"),
+        }
+
+        // 2. Portable VM parity
+        let mut vm_host = ContainerHostCtx::with_etp(img.meta(), std::ptr::null_mut(), 0, 16, 1);
+        let (mut vm_st, first) = start_vm_slice(
+            &img.module,
+            &mut inst.arena,
+            &mut vm_host,
+            img.module.export_handle,
+            &[inst.arena_ptr as u64],
+            50_000,
+            50_000,
+        )
+        .unwrap();
+        assert!(matches!(first, VmSliceResult::PendingEtp));
+        let c1 = vm_host.pending_etp.take().unwrap();
+        assert_eq!(c1.request, b"ping");
+        inst.arena.linear_mem_mut()[c1.out_ptr as usize..c1.out_ptr as usize + 5]
+            .copy_from_slice(b"pong1");
+        vm_st.push_etp_return(&mut inst.arena, 5);
+        let second =
+            resume_vm_slice(&img.module, &mut inst.arena, &mut vm_host, &mut vm_st).unwrap();
+        assert!(matches!(second, VmSliceResult::PendingEtp));
+        let c2 = vm_host.pending_etp.take().unwrap();
+        assert_eq!(c2.request, b"pong1");
+        inst.arena.linear_mem_mut()[c2.out_ptr as usize..c2.out_ptr as usize + 5]
+            .copy_from_slice(b"pong2");
+        vm_st.push_etp_return(&mut inst.arena, 5);
+        let third =
+            resume_vm_slice(&img.module, &mut inst.arena, &mut vm_host, &mut vm_st).unwrap();
+        assert!(matches!(third, VmSliceResult::Done(Some(1))));
     }
 }

@@ -35,6 +35,7 @@ pub enum HostFuncId {
     HeaderGet,
     HeaderSet,
     HeaderDel,
+    EtpCall,
 }
 
 impl HostFuncId {
@@ -46,6 +47,7 @@ impl HostFuncId {
             "header_get" => Some(Self::HeaderGet),
             "header_set" => Some(Self::HeaderSet),
             "header_del" => Some(Self::HeaderDel),
+            "etp_call" => Some(Self::EtpCall),
             _ => None,
         }
     }
@@ -56,6 +58,7 @@ impl HostFuncId {
             Self::HeaderGet => (&[I32, I32, I32, I32], &[I32]),
             Self::HeaderSet => (&[I32, I32, I32, I32], &[I32]),
             Self::HeaderDel => (&[I32, I32], &[I32]),
+            Self::EtpCall => (&[I32, I32, I32, I32, I32], &[I32]),
         }
     }
 }

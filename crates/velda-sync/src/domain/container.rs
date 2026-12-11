@@ -2,16 +2,16 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use velda_container::{
-    ContainerFailMode, ContainerLimits, DEFAULT_CALL_DEPTH, DEFAULT_CODE_BYTES, DEFAULT_FUEL_LIMIT,
-    DEFAULT_HEAP_BYTES, DEFAULT_LOG_BYTES, DEFAULT_RODATA_BYTES, DEFAULT_STACK_BYTES,
-    MAX_BODY_CLONE_BYTES, MAX_FUEL_LIMIT, MIN_FUEL_LIMIT,
+    ContainerFailMode, ContainerLimits, DEFAULT_CALL_DEPTH, DEFAULT_CODE_BYTES, DEFAULT_ETP_CALLS,
+    DEFAULT_FUEL_LIMIT, DEFAULT_HEAP_BYTES, DEFAULT_LOG_BYTES, DEFAULT_RODATA_BYTES,
+    DEFAULT_STACK_BYTES, MAX_BODY_CLONE_BYTES, MAX_ETP_BINDINGS, MAX_FUEL_LIMIT, MIN_FUEL_LIMIT,
 };
 
 pub use super::DomainHeader;
 use super::{compile_vlda_artifact, trim_in_place, unpack_vlda_artifact};
 use crate::SyncError;
 
-const CURRENT_COMPILER_VERSION: u32 = 1;
+pub const CURRENT_COMPILER_VERSION: u32 = 2;
 const TAG_CONTAINERS: [u8; 8] = *b"CONTAIN\0";
 
 pub const DEFAULT_MAX_REQUEST_BODY_BYTES: u32 = 64 * 1024;
@@ -59,6 +59,9 @@ const fn default_idle_ttl_ms() -> u64 {
 const fn default_code_bytes() -> u32 {
     DEFAULT_CODE_BYTES
 }
+const fn default_etp_calls() -> u32 {
+    DEFAULT_ETP_CALLS
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContainersFile {
@@ -73,6 +76,8 @@ pub struct ContainerSyncConfig {
     pub artifact_sha256: String,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub etps: Vec<String>,
     #[serde(default = "default_fail_mode")]
     pub fail_mode: ContainerFailMode,
     #[serde(default = "default_max_request_body_bytes")]
@@ -97,6 +102,8 @@ pub struct ContainerSyncConfig {
     pub idle_ttl_ms: u64,
     #[serde(default = "default_code_bytes")]
     pub max_code_bytes: u32,
+    #[serde(default = "default_etp_calls")]
+    pub max_etp_calls: u32,
 }
 
 impl ContainerSyncConfig {
@@ -110,6 +117,7 @@ impl ContainerSyncConfig {
             max_call_depth: self.max_call_depth,
             max_fuel: self.max_fuel,
             max_code_bytes: self.max_code_bytes,
+            max_etp_calls: self.max_etp_calls,
         }
     }
 }
@@ -205,6 +213,33 @@ pub fn validate_containers(containers: &mut [ContainerSyncConfig]) -> Result<(),
                 });
             }
         }
+        if c.etps.len() > MAX_ETP_BINDINGS {
+            return Err(SyncError::Validation {
+                domain: "containers".into(),
+                reason: format!(
+                    "Container '{}' declares {} ETPs, exceeding maximum {}",
+                    c.id,
+                    c.etps.len(),
+                    MAX_ETP_BINDINGS
+                ),
+            });
+        }
+        let mut seen_etps = HashSet::with_capacity(c.etps.len());
+        for etp_id in &mut c.etps {
+            trim_in_place(etp_id);
+            if etp_id.is_empty() {
+                return Err(SyncError::Validation {
+                    domain: "containers".into(),
+                    reason: format!("Container '{}' contains empty ETP id", c.id),
+                });
+            }
+            if !seen_etps.insert(etp_id.clone()) {
+                return Err(SyncError::Validation {
+                    domain: "containers".into(),
+                    reason: format!("Container '{}' has duplicate ETP id '{etp_id}'", c.id),
+                });
+            }
+        }
         if c.slice_fuel < MIN_FUEL_LIMIT || c.slice_fuel > MAX_FUEL_LIMIT {
             return Err(SyncError::Validation {
                 domain: "containers".into(),
@@ -229,6 +264,24 @@ pub fn validate_containers(containers: &mut [ContainerSyncConfig]) -> Result<(),
     Ok(())
 }
 
+pub fn validate_containers_with_etps(
+    containers: &[ContainerSyncConfig],
+    etps: &[super::etp::EtpSyncConfig],
+) -> Result<(), SyncError> {
+    let known: HashSet<&str> = etps.iter().map(|e| e.id.as_str()).collect();
+    for c in containers {
+        for etp_id in &c.etps {
+            if !known.contains(etp_id.as_str()) {
+                return Err(SyncError::Validation {
+                    domain: "containers".into(),
+                    reason: format!("Container '{}' references unknown ETP '{}'", c.id, etp_id),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn compile_containers_to_binary(
     containers: &[ContainerSyncConfig],
     revision: u64,
@@ -248,7 +301,12 @@ pub fn compile_containers_to_binary(
 pub fn unpack_containers_from_binary(
     bytes: &[u8],
 ) -> Result<(DomainHeader, Vec<ContainerSyncConfig>), SyncError> {
-    unpack_vlda_artifact("containers", TAG_CONTAINERS, None, bytes)
+    unpack_vlda_artifact(
+        "containers",
+        TAG_CONTAINERS,
+        Some(CURRENT_COMPILER_VERSION),
+        bytes,
+    )
 }
 
 #[cfg(test)]

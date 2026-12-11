@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 
 use velda_container::{
     BakedEnvTable, BodyMode, ContainerImage, ContainerInstance, ContainerLimits, ContainerOutcome,
-    HeaderMode, PHASE_POST_RESPONSE, PHASE_PRE_ROUTE, PHASE_PRE_UPSTREAM, RequestInput, SliceStep,
-    VeldaMeta,
+    ETP_ERR_DISABLED, HeaderMode, PHASE_POST_RESPONSE, PHASE_PRE_ROUTE, PHASE_PRE_UPSTREAM,
+    RequestInput, SliceStart, SliceStep, VeldaMeta,
 };
 use velda_core::{Action, HeaderWorkspace, L7Request, L7Response, RequestState};
 use velda_observability::{
@@ -345,8 +345,8 @@ impl CustomScriptPlugin {
             &mut req.body,
             None,
         ) {
-            Err(done) => done,
-            Ok(mut run) => loop {
+            SliceStart::Done(done) => done,
+            SliceStart::Yielded(mut run) => loop {
                 tokio::task::yield_now().await;
                 match inst.resume_http_slice(
                     &self.image,
@@ -357,6 +357,47 @@ impl CustomScriptPlugin {
                     None,
                 ) {
                     SliceStep::Yielded { .. } => continue,
+                    SliceStep::PendingEtp(_) => {
+                        match inst.resume_http_slice_etp(
+                            &self.image,
+                            &input,
+                            &mut run,
+                            Err(ETP_ERR_DISABLED),
+                            &mut req.headers,
+                            &mut req.body,
+                            None,
+                        ) {
+                            SliceStep::Yielded { .. } | SliceStep::PendingEtp(_) => continue,
+                            SliceStep::Done(done) => break done,
+                        }
+                    }
+                    SliceStep::Done(done) => break done,
+                }
+            },
+            SliceStart::PendingEtp(mut run, _) => loop {
+                match inst.resume_http_slice_etp(
+                    &self.image,
+                    &input,
+                    &mut run,
+                    Err(ETP_ERR_DISABLED),
+                    &mut req.headers,
+                    &mut req.body,
+                    None,
+                ) {
+                    SliceStep::Yielded { .. } => {
+                        tokio::task::yield_now().await;
+                        if let SliceStep::Done(done) = inst.resume_http_slice(
+                            &self.image,
+                            &input,
+                            &mut run,
+                            &mut req.headers,
+                            &mut req.body,
+                            None,
+                        ) {
+                            break done;
+                        }
+                    }
+                    SliceStep::PendingEtp(_) => continue,
                     SliceStep::Done(done) => break done,
                 }
             },

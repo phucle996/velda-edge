@@ -176,7 +176,7 @@ impl VeldaMeta {
 
     #[inline]
     pub const fn min_arena_bytes(&self) -> usize {
-        let ctx_and_scratch = 88 + 4096;
+        let ctx_and_scratch = crate::runtime::CTX_HEADER_LEN + crate::runtime::META_SCRATCH_LEN;
         let hdr = self.header_max_bytes as usize;
         let body = self.body_max_bytes as usize;
         let mut_log =

@@ -106,6 +106,12 @@ impl SyncComposition {
                 )
                 && header.magic == domain::MAGIC_BYTES
             {
+                if name == "containers"
+                    && header.compiler_version != domain::container::CURRENT_COMPILER_VERSION
+                {
+                    self.active_snapshot_hash = None;
+                    continue;
+                }
                 self.domain_state
                     .insert(name.to_string(), (header.revision, header.source_checksum));
             }
@@ -276,6 +282,10 @@ impl SyncComposition {
         } else {
             (None, post_sync::load_lkg_etps(&self.storage_dir))
         };
+
+        if changed_raw.contains_key("containers") || changed_raw.contains_key("etp") {
+            domain::container::validate_containers_with_etps(&eff_containers, &eff_etps)?;
+        }
 
         let eff_plugins = if let Some((_, _, bytes)) = changed_raw.get("plugins") {
             let mut parsed = domain::plugin::parse_plugins(bytes)?;

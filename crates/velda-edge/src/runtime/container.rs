@@ -5,10 +5,12 @@ use std::sync::{Arc, Mutex};
 use bytes::Bytes;
 use http::StatusCode;
 use velda_container::{
-    BakedEnvTable, ContainerFailMode, ContainerImage, ContainerInstance, ContainerOutcome,
-    PHASE_PRE_UPSTREAM, RequestInput, SliceStep,
+    BakedEnvTable, BakedEtpTable, ContainerFailMode, ContainerImage, ContainerInstance,
+    ContainerOutcome, ETP_ERR_INVALID_BINDING, ETP_ERR_MALFORMED_REQUEST, PHASE_PRE_UPSTREAM,
+    PendingEtpCall, RequestInput, SliceStart, SliceStep, decode_etp_request, encode_etp_response,
 };
 use velda_core::{Action, L7Request, L7Response};
+use velda_etp::{EtpInstance, EtpInvokeReq, EtpRegistry};
 use velda_observability::{
     CONTAINER_ACTION_CONTINUE, CONTAINER_ACTION_REJECT, CONTAINER_ACTION_RESPOND,
     ContainerCompletion, TelemetryRecord, global_metrics, global_telemetry_store,
@@ -150,6 +152,8 @@ pub struct ContainerWorker {
     image: ContainerImage,
     fail_mode: ContainerFailMode,
     baked_env: BakedEnvTable,
+    baked_etp: BakedEtpTable,
+    etp_bindings: Box<[Arc<EtpInstance>]>,
     max_request_body_bytes: u32,
     slice_fuel: u64,
     max_concurrency_per_core: u16,
@@ -173,7 +177,11 @@ impl Drop for ContainerWorker {
 }
 
 impl ContainerWorker {
-    pub fn from_config(cfg: &ContainerSyncConfig, artifacts_dir: &Path) -> Result<Self, EdgeError> {
+    pub fn from_config(
+        cfg: &ContainerSyncConfig,
+        artifacts_dir: &Path,
+        etp_registry: &EtpRegistry,
+    ) -> Result<Self, EdgeError> {
         let wasm_path = artifacts_dir.join(format!("{}.wasm", cfg.artifact_sha256));
         let wasm_bytes = std::fs::read(&wasm_path).map_err(|e| EdgeError::InvalidConfig {
             detail: format!(
@@ -182,10 +190,14 @@ impl ContainerWorker {
                 wasm_path.display()
             ),
         })?;
-        Self::from_wasm_bytes(cfg, &wasm_bytes)
+        Self::from_wasm_bytes(cfg, &wasm_bytes, etp_registry)
     }
 
-    pub fn from_wasm_bytes(cfg: &ContainerSyncConfig, wasm: &[u8]) -> Result<Self, EdgeError> {
+    pub fn from_wasm_bytes(
+        cfg: &ContainerSyncConfig,
+        wasm: &[u8],
+        etp_registry: &EtpRegistry,
+    ) -> Result<Self, EdgeError> {
         let image = ContainerImage::from_wasm_serverless(
             wasm,
             cfg.container_limits(),
@@ -200,6 +212,28 @@ impl ContainerWorker {
                 detail: format!("Container '{}': {e}", cfg.id),
             }
         })?;
+
+        let mut etp_bindings = Vec::with_capacity(cfg.etps.len());
+        let mut etp_entries: Vec<(&str, u16)> = Vec::with_capacity(cfg.etps.len());
+        for etp_id in &cfg.etps {
+            let inst =
+                etp_registry
+                    .entries
+                    .get(etp_id)
+                    .ok_or_else(|| EdgeError::InvalidConfig {
+                        detail: format!(
+                            "Container '{}' references unknown ETP '{}'",
+                            cfg.id, etp_id
+                        ),
+                    })?;
+            etp_entries.push((etp_id.as_str(), inst.kind.abi_code()));
+            etp_bindings.push(Arc::clone(inst));
+        }
+        let baked_etp =
+            BakedEtpTable::build(&etp_entries).map_err(|e| EdgeError::InvalidConfig {
+                detail: format!("Container '{}': {e}", cfg.id),
+            })?;
+
         let (slot_idx, generation) = alloc_slot()?;
         Ok(Self {
             id: cfg.id.clone(),
@@ -208,6 +242,8 @@ impl ContainerWorker {
             image,
             fail_mode: cfg.fail_mode,
             baked_env,
+            baked_etp,
+            etp_bindings: etp_bindings.into_boxed_slice(),
             max_request_body_bytes: cfg.max_request_body_bytes,
             slice_fuel: cfg.slice_fuel,
             max_concurrency_per_core: cfg.max_concurrency_per_core,
@@ -257,7 +293,10 @@ impl ContainerWorker {
 
         let instance = match existing {
             Some(i) => i,
-            None => match self.image.instantiate_with_env(self.baked_env.as_bytes()) {
+            None => match self
+                .image
+                .instantiate_with_env_and_etp(self.baked_env.as_bytes(), &self.baked_etp)
+            {
                 Ok(i) => i,
                 Err(_) => {
                     CONTAINER_POOLS.with(|cell| {
@@ -312,8 +351,10 @@ impl ContainerWorker {
         };
 
         let inst = lease.instance.as_mut().unwrap();
-        let outcome = if self.image.limits().max_fuel > self.slice_fuel {
-            match inst.start_http_slice(
+        let use_fiber =
+            !self.etp_bindings.is_empty() || self.image.limits().max_fuel > self.slice_fuel;
+        let outcome = if use_fiber {
+            let (mut run, mut step) = match inst.start_http_slice(
                 &self.image,
                 &input,
                 self.slice_fuel,
@@ -321,22 +362,55 @@ impl ContainerWorker {
                 &mut req.body,
                 None,
             ) {
-                Err(done) => *done,
-                Ok(mut run) => loop {
-                    tokio::task::yield_now().await;
-                    match inst.resume_http_slice(
-                        &self.image,
-                        &input,
-                        &mut run,
-                        &mut req.headers,
-                        &mut req.body,
-                        None,
-                    ) {
-                        SliceStep::Yielded { .. } => continue,
+                SliceStart::Done(done) => (*done, None),
+                SliceStart::Yielded(run) => (
+                    ContainerOutcome {
+                        action: Action::Continue,
+                        telemetry: Default::default(),
+                        logs: Vec::new(),
+                    },
+                    Some((run, SliceStep::Yielded { yields: 1 })),
+                ),
+                SliceStart::PendingEtp(run, call) => (
+                    ContainerOutcome {
+                        action: Action::Continue,
+                        telemetry: Default::default(),
+                        logs: Vec::new(),
+                    },
+                    Some((run, SliceStep::PendingEtp(call))),
+                ),
+            };
+            if let Some((mut run_state, mut cur_step)) = step.take() {
+                run = loop {
+                    match cur_step {
                         SliceStep::Done(done) => break *done,
+                        SliceStep::Yielded { .. } => {
+                            tokio::task::yield_now().await;
+                            cur_step = inst.resume_http_slice(
+                                &self.image,
+                                &input,
+                                &mut run_state,
+                                &mut req.headers,
+                                &mut req.body,
+                                None,
+                            );
+                        }
+                        SliceStep::PendingEtp(call) => {
+                            let reply = self.dispatch_etp_call(&call).await;
+                            cur_step = inst.resume_http_slice_etp(
+                                &self.image,
+                                &input,
+                                &mut run_state,
+                                reply.as_deref().map_err(|&c| c),
+                                &mut req.headers,
+                                &mut req.body,
+                                None,
+                            );
+                        }
                     }
-                },
+                };
             }
+            run
         } else {
             inst.execute_http(&self.image, &input, &mut req.headers, &mut req.body, None)
         };
@@ -364,6 +438,35 @@ impl ContainerWorker {
                 L7Response::from_bytes(StatusCode::OK, Bytes::new())
             }
         }
+    }
+
+    async fn dispatch_etp_call(&self, call: &PendingEtpCall) -> Result<Vec<u8>, i32> {
+        let Some(etp) = self.etp_bindings.get(call.binding_idx as usize) else {
+            return Err(ETP_ERR_INVALID_BINDING);
+        };
+        let Ok(view) = decode_etp_request(&call.request) else {
+            return Err(ETP_ERR_MALFORMED_REQUEST);
+        };
+        let resp = etp
+            .invoke(&EtpInvokeReq {
+                verb: view.verb,
+                flags: view.flags,
+                target: view.target,
+                meta: &view.meta,
+                body: view.body,
+            })
+            .await;
+        let meta_slices: Vec<(&[u8], &[u8])> = resp
+            .meta
+            .iter()
+            .map(|(k, v)| (k.as_slice(), v.as_slice()))
+            .collect();
+        Ok(encode_etp_response(
+            resp.status,
+            resp.flags,
+            &meta_slices,
+            &resp.body,
+        ))
     }
 
     fn record_observability(&self, input: &RequestInput<'_>, outcome: &ContainerOutcome) {
@@ -435,6 +538,7 @@ impl ContainerTable {
 pub fn build_container_table(
     configs: &[ContainerSyncConfig],
     artifacts_dir: &Path,
+    etp_registry: &EtpRegistry,
 ) -> Result<ContainerTable, EdgeError> {
     if configs.len() > velda_core::MAX_CONTAINER_TARGETS {
         return Err(EdgeError::InvalidConfig {
@@ -447,7 +551,11 @@ pub fn build_container_table(
     }
     let mut entries = Vec::with_capacity(configs.len());
     for cfg in configs {
-        entries.push(Arc::new(ContainerWorker::from_config(cfg, artifacts_dir)?));
+        entries.push(Arc::new(ContainerWorker::from_config(
+            cfg,
+            artifacts_dir,
+            etp_registry,
+        )?));
     }
     Ok(ContainerTable {
         entries: entries.into_boxed_slice(),
