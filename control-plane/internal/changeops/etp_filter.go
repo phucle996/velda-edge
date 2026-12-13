@@ -34,26 +34,13 @@ func canAccessETPOwner(actor user.Actor, id, ownerID string, ownerLevel *int, ow
 	if actor.EffectiveLevel() == user.RootLevel {
 		return true
 	}
-	oid := strings.TrimSpace(ownerID)
-	olvl := 0
-	hasLvl := false
-	if ownerLevel != nil {
-		olvl = *ownerLevel
-		hasLvl = true
-	}
 	if info, ok := owners[strings.TrimSpace(id)]; ok {
-		if oid == "" {
-			oid = info.ownerID
-		}
-		if !hasLvl {
-			olvl = info.ownerLevel
-			hasLvl = true
-		}
+		return etp.CanAccess(actor, info.ownerID, info.ownerLevel)
 	}
-	if !hasLvl {
+	if ownerLevel == nil {
 		return false
 	}
-	return etp.CanAccess(actor, oid, olvl)
+	return etp.CanAccess(actor, strings.TrimSpace(ownerID), *ownerLevel)
 }
 
 func canAccessETPMap(actor user.Actor, m map[string]any, fallbackID string, owners map[string]etpOwnerInfo) bool {
