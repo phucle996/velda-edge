@@ -267,7 +267,17 @@ impl ContainerWorker {
         } else {
             inst.execute_http(&self.image, &input, &mut req.headers, &mut req.body, None)
         };
-        lease.mark_completed();
+        if let Some(trap) = outcome.telemetry.trap {
+            tracing::warn!(
+                container = %self.id,
+                trap = ?trap,
+                fuel_used = outcome.telemetry.fuel_used,
+                etp_calls = outcome.telemetry.etp_calls,
+                "container execution trapped; evicting instance from pool"
+            );
+        } else {
+            lease.mark_completed();
+        }
 
         self.record_observability(&input, &outcome);
 
