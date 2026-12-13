@@ -233,25 +233,19 @@ export function UpstreamSetupPage() {
     }
     setSaving(true);
     try {
+      const msg = message.trim() || `upstreams: ${editingUpstream ? 'update' : 'add'} ${targetId}`;
+      const headers = { 'X-Commit-Message': msg };
       if (editingUpstream) {
         await apiRequest(`/api/v1/upstreams/${encodeURIComponent(editingUpstream.id)}`, {
           method: 'PUT',
           body: payload,
           etag: `"${editingUpstream.version}"`,
+          headers,
         });
       } else {
-        await apiRequest('/api/v1/upstreams', { method: 'POST', body: payload });
+        await apiRequest('/api/v1/upstreams', { method: 'POST', body: payload, headers });
       }
-      if (canCommit) {
-        const msg = message.trim() || `upstreams: ${editingUpstream ? 'update' : 'add'} ${targetId}`;
-        await apiRequest('/api/v1/changes/commits', {
-          method: 'POST',
-          body: { message: msg, mode: 'merge', payload: { upstreams: [payload] } },
-        });
-        toast.success(`Committed upstream ${targetId} ("${msg}")`);
-      } else {
-        toast.success(`${editingUpstream ? 'Updated' : 'Created'} draft upstream ${targetId}`);
-      }
+      toast.success(`Committed upstream ${targetId} ("${msg}")`);
       window.dispatchEvent(new Event('velda:draft-changed'));
       navigate('/upstreams');
     } catch (err) {

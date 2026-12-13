@@ -4,7 +4,6 @@ pub mod connect;
 pub mod error;
 pub mod invoke;
 pub mod registry;
-pub mod seal;
 pub mod stream_pool;
 
 pub mod alibaba_fc;
@@ -61,8 +60,4 @@ pub use invoke::{
     INVOKE_STATUS_NOT_FOUND, INVOKE_STATUS_OK, INVOKE_STATUS_TIMEOUT, INVOKE_STATUS_UNAVAILABLE,
 };
 pub use registry::{EtpBackend, EtpInstance, EtpRegistry};
-pub use seal::{
-    EDGE_ENC_PREFIX, ETP_ENC_PREFIX, UnsealedEtpPayload, seal_etp_blob, unseal_etp_blob,
-    unwrap_etp_secret, wipe_bytes, wrap_etp_secret,
-};
 pub use stream_pool::{StreamLease, StreamPool};

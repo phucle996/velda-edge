@@ -58,8 +58,7 @@ impl CustomScriptPlugin {
         let limits = cfg.container_limits();
         let image = ContainerImage::from_wasm(wasm, limits)
             .map_err(|e| PluginError::Config(e.to_string()))?;
-        let seal_key = std::env::var("VELDA_EDGE_SEAL_KEY").ok();
-        let baked_env = BakedEnvTable::build(&cfg.env, seal_key.as_deref())
+        let baked_env = BakedEnvTable::build(&cfg.env, None, b"")
             .map_err(|e| PluginError::Config(e.to_string()))?;
         let pool = ContainerPool::new(cfg.max_concurrency_per_core, cfg.idle_ttl_ms)
             .map_err(|e| PluginError::Config(e.to_string()))?;

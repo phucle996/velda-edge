@@ -1828,7 +1828,6 @@ dependencies = [
  "bytes",
  "http",
  "libc",
- "ring",
  "serde",
  "serde_json",
  "sha2",
@@ -1932,7 +1931,6 @@ dependencies = [
  "velda-core",
  "velda-seal",
  "webpki-roots",
- "zstd",
 ]
 
 [[package]]

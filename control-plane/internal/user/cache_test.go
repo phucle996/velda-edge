@@ -808,8 +808,7 @@ func TestZeroTrustDBSealedEnvelopes(t *testing.T) {
 
 	// Rotate master key and verify login + lookup work with new-key-only box.
 	rotBox := secretbox.NewWithFallbacks("zero-trust-master-key-v2", []string{"zero-trust-master-key-v1"})
-	cfgSvc := configops.NewService(store, nil)
-	cfgSvc.SetSecrets(rotBox)
+	cfgSvc := configops.NewService(store, rotBox, nil, nil)
 	rekeyRes, err := cfgSvc.RekeySecrets(ctx)
 	if err != nil {
 		t.Fatalf("RekeySecrets: %v", err)

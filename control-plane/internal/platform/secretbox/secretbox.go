@@ -14,10 +14,26 @@ import (
 
 const (
 	encPrefix            = "enc:v1:"
+	ETPKeyPrefix         = "vek_"
+	ETPSecretPrefix      = "ves_"
 	blobVersionV1   byte = 1
 	blobDomainLabel      = "velda:blob-aead:v1"
 	idxDomainLabel       = "velda:blind-index:v1"
 )
+
+func GenerateETPCredentials() (string, string, error) {
+	var keyBytes [16]byte
+	if _, err := rand.Read(keyBytes[:]); err != nil {
+		return "", "", err
+	}
+	var secretBytes [32]byte
+	if _, err := rand.Read(secretBytes[:]); err != nil {
+		return "", "", err
+	}
+	return ETPKeyPrefix + hex.EncodeToString(keyBytes[:]),
+		ETPSecretPrefix + base64.RawURLEncoding.EncodeToString(secretBytes[:]),
+		nil
+}
 
 type keyMaterial struct {
 	aead     cipher.AEAD

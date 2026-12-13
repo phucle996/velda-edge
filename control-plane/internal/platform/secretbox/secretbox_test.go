@@ -1,7 +1,6 @@
 package secretbox
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -91,36 +90,7 @@ func TestSealedBlobAADAndBlindIndex(t *testing.T) {
 	}
 }
 
-func openEdgeSecretForTest(e *EdgeSealer, name, sealed string) (string, error) {
-	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(sealed, EdgeEncPrefix))
-	if err != nil {
-		return "", err
-	}
-	ns := e.aead.NonceSize()
-	plain, err := e.aead.Open(nil, raw[:ns], raw[ns:], []byte(edgeAADPrefix+name))
-	if err != nil {
-		return "", err
-	}
-	return string(plain), nil
-}
-
-func TestEdgeSealerAndMapSecrets(t *testing.T) {
-	sealer := NewEdgeSealer("edge-seal-master-key")
-	sealed, err := sealer.SealSecret("STRIPE_KEY", "sk_live_12345")
-	if err != nil || !IsEdgeSealed(sealed) {
-		t.Fatalf("SealSecret: sealed=%q err=%v", sealed, err)
-	}
-	plain, err := openEdgeSecretForTest(sealer, "STRIPE_KEY", sealed)
-	if err != nil || plain != "sk_live_12345" {
-		t.Fatalf("openEdgeSecretForTest: plain=%q err=%v", plain, err)
-	}
-	if _, err := openEdgeSecretForTest(sealer, "OTHER_KEY", sealed); err == nil {
-		t.Fatal("expected AAD mismatch for swapped secret name")
-	}
-	if _, err := NewEdgeSealer("").SealContainerEnvJSON(json.RawMessage(`{"env":{"A":"v"}}`)); err == nil {
-		t.Fatal("expected fail-closed error when edge seal key missing")
-	}
-
+func TestMapSecretsRedaction(t *testing.T) {
 	box := New("cp-master-key")
 	cfg := json.RawMessage(`{"env":{"APP_ENV":"prod","STRIPE_KEY":"sk_live_12345"}}`)
 	dbSealed, err := box.SealJSON(cfg, nil, PluginSecretKeys("custom_script"))

@@ -24,26 +24,13 @@ import (
 )
 
 type Repository struct {
-	store      *db.Store
-	secrets    *secretbox.Box
-	dpSealer   *secretbox.DPSealer
-	edgeSealer *secretbox.EdgeSealer
+	store    *db.Store
+	secrets  *secretbox.Box
+	dpSealer *secretbox.DPSealer
 }
 
-func NewRepository(store *db.Store, secrets *secretbox.Box) *Repository {
-	return &Repository{store: store, secrets: secrets}
-}
-
-func (r *Repository) SetSecrets(box *secretbox.Box) {
-	r.secrets = box
-}
-
-func (r *Repository) SetDPSealer(dp *secretbox.DPSealer) {
-	r.dpSealer = dp
-}
-
-func (r *Repository) SetEdgeSealer(sealer *secretbox.EdgeSealer) {
-	r.edgeSealer = sealer
+func NewRepository(store *db.Store, secrets *secretbox.Box, dpSealer *secretbox.DPSealer) *Repository {
+	return &Repository{store: store, secrets: secrets, dpSealer: dpSealer}
 }
 
 func (r *Repository) Ping(ctx context.Context) bool {
@@ -150,30 +137,6 @@ func (r *Repository) DecryptDraft(draft WorkingDraft) (WorkingDraft, error) {
 			}
 			out.ETPs[i].ConnectionKey = connKey
 			out.ETPs[i].ConnectionSecret = connSecret
-
-			if r.edgeSealer.Enabled() {
-				inner := map[string]any{
-					"pool":     out.ETPs[i].Pool,
-					"settings": out.ETPs[i].Settings,
-				}
-				if len(bytes.TrimSpace(out.ETPs[i].TLS)) > 0 && string(bytes.TrimSpace(out.ETPs[i].TLS)) != "null" {
-					inner["tls"] = out.ETPs[i].TLS
-				}
-				innerJSON, err := json.Marshal(inner)
-				if err != nil {
-					return WorkingDraft{}, errx.Internal("marshal etp inner payload", err)
-				}
-				blob, err := secretbox.SealETPBlob(out.ETPs[i].ID, connKey, connSecret, innerJSON)
-				if err != nil {
-					return WorkingDraft{}, errx.Internal("seal etp payload", err)
-				}
-				wrapped, err := r.edgeSealer.WrapETPSecret(out.ETPs[i].ID, connKey, connSecret)
-				if err != nil {
-					return WorkingDraft{}, errx.Validation("edge_seal_required", err.Error())
-				}
-				out.ETPs[i].SealedPayload = blob
-				out.ETPs[i].EdgeWrappedSecret = wrapped
-			}
 		}
 	}
 	if len(draft.Plugins) > 0 {
@@ -183,13 +146,6 @@ func (r *Repository) DecryptDraft(draft WorkingDraft) (WorkingDraft, error) {
 			opened, err := r.secrets.OpenJSON(out.Plugins[i].Config)
 			if err != nil {
 				return WorkingDraft{}, errx.Internal("decrypt plugin config", err)
-			}
-			if strings.EqualFold(strings.TrimSpace(out.Plugins[i].Kind), "custom_script") {
-				sealed, err := r.edgeSealer.SealContainerEnvJSON(opened)
-				if err != nil {
-					return WorkingDraft{}, errx.Validation("edge_seal_required", err.Error())
-				}
-				opened = sealed
 			}
 			out.Plugins[i].Config = opened
 		}
@@ -202,11 +158,7 @@ func (r *Repository) DecryptDraft(draft WorkingDraft) (WorkingDraft, error) {
 			if err != nil {
 				return WorkingDraft{}, errx.Internal("decrypt container config", err)
 			}
-			sealed, err := r.edgeSealer.SealContainerEnvJSON(opened)
-			if err != nil {
-				return WorkingDraft{}, errx.Validation("edge_seal_required", err.Error())
-			}
-			out.Containers[i].Config = sealed
+			out.Containers[i].Config = opened
 		}
 	}
 	return out, nil
@@ -269,8 +221,6 @@ func (r *Repository) prepareDraftVSeal(draft WorkingDraft) (WorkingDraft, error)
 			}
 			out.ETPs[i].ConnectionKey = connKey
 			out.ETPs[i].ConnectionSecret = sealedSecret
-			out.ETPs[i].SealedPayload = ""
-			out.ETPs[i].EdgeWrappedSecret = ""
 		}
 	}
 	if len(draft.Plugins) > 0 {
@@ -665,16 +615,14 @@ func (r *Repository) RollbackToRevision(ctx context.Context, targetRev uint64, c
 		if raw, ok := domains["etp"]; ok && len(raw) > 0 {
 			var doc struct {
 				ETPs []struct {
-					ID                string          `json:"id"`
-					Kind              string          `json:"kind"`
-					Security          string          `json:"security"`
-					Pool              json.RawMessage `json:"pool"`
-					TLS               json.RawMessage `json:"tls"`
-					Settings          json.RawMessage `json:"settings"`
-					ConnectionKey     string          `json:"connection_key"`
-					ConnectionSecret  string          `json:"connection_secret"`
-					EdgeWrappedSecret string          `json:"edge_wrapped_secret"`
-					SealedPayload     string          `json:"sealed_payload"`
+					ID               string          `json:"id"`
+					Kind             string          `json:"kind"`
+					Security         string          `json:"security"`
+					Pool             json.RawMessage `json:"pool"`
+					TLS              json.RawMessage `json:"tls"`
+					Settings         json.RawMessage `json:"settings"`
+					ConnectionKey    string          `json:"connection_key"`
+					ConnectionSecret string          `json:"connection_secret"`
 				} `json:"etps"`
 			}
 			if err := json.Unmarshal(raw, &doc); err != nil {
@@ -683,28 +631,6 @@ func (r *Repository) RollbackToRevision(ctx context.Context, targetRev uint64, c
 			for _, item := range doc.ETPs {
 				connKey := strings.TrimSpace(item.ConnectionKey)
 				connSecret := strings.TrimSpace(item.ConnectionSecret)
-				if item.SealedPayload != "" && item.EdgeWrappedSecret != "" {
-					unwrapped, err := r.edgeSealer.UnwrapETPSecret(item.ID, connKey, item.EdgeWrappedSecret)
-					if err != nil {
-						return errx.Internal("unwrap rollback etp secret", err)
-					}
-					connSecret = unwrapped
-					plainJSON, err := secretbox.UnsealETPBlob(item.ID, connKey, connSecret, item.SealedPayload)
-					if err != nil {
-						return errx.Internal("unseal rollback etp payload", err)
-					}
-					var inner struct {
-						Pool     json.RawMessage `json:"pool"`
-						TLS      json.RawMessage `json:"tls"`
-						Settings json.RawMessage `json:"settings"`
-					}
-					if err := json.Unmarshal(plainJSON, &inner); err != nil {
-						return errx.Internal("decode rollback etp inner payload", err)
-					}
-					item.Pool = inner.Pool
-					item.TLS = inner.TLS
-					item.Settings = inner.Settings
-				}
 				if connKey == "" || connSecret == "" {
 					genKey, genSecret, err := secretbox.GenerateETPCredentials()
 					if err != nil {

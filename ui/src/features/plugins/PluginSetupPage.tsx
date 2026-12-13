@@ -199,6 +199,7 @@ export function PluginSetupPage() {
 
     setSaving(true);
     try {
+      const msg = commitMessage.trim() || `plugins: ${isEdit ? 'update' : 'add'} ${cleanId}`;
       await apiRequest(`/api/v1/plugins/${encodeURIComponent(cleanId)}`, {
         method: 'PUT',
         body: {
@@ -206,17 +207,8 @@ export function PluginSetupPage() {
           config: finalConfig,
           enabled: true,
         },
+        headers: { 'X-Commit-Message': msg },
       });
-      if (canCommit) {
-        await apiRequest('/api/v1/changes/commits', {
-          method: 'POST',
-          body: {
-            message: commitMessage.trim() || `plugins: ${isEdit ? 'update' : 'add'} ${cleanId}`,
-            mode: 'merge',
-            payload: { plugins: [{ id: cleanId, kind, config: finalConfig, enabled: true }] },
-          },
-        });
-      }
       toast.success(isEdit ? `Updated plugin ${cleanId}` : `Created plugin ${cleanId}`);
       window.dispatchEvent(new Event('velda:draft-changed'));
       navigate('/plugins');

@@ -8,13 +8,6 @@ use crate::error::EdgeError;
 pub fn compile_tls_server(
     tls_configs: &[TlsConfig],
     params: &TlsServerParams,
-) -> Result<Option<TlsServerEngine>, EdgeError> {
-    compile_tls_server_with_keyring(tls_configs, params, &velda_seal::SealKeyring::empty())
-}
-
-pub fn compile_tls_server_with_keyring(
-    tls_configs: &[TlsConfig],
-    params: &TlsServerParams,
     keyring: &velda_seal::SealKeyring,
 ) -> Result<Option<TlsServerEngine>, EdgeError> {
     if tls_configs.is_empty() {
@@ -52,12 +45,6 @@ pub fn compile_tls_server_with_keyring(
 }
 
 pub fn compile_tls_client(
-    upstreams: &[velda_sync::domain::upstream::UpstreamConfig],
-) -> Result<Option<TlsClientEngine>, EdgeError> {
-    compile_tls_client_with_keyring(upstreams, &velda_seal::SealKeyring::empty())
-}
-
-pub fn compile_tls_client_with_keyring(
     upstreams: &[velda_sync::domain::upstream::UpstreamConfig],
     keyring: &velda_seal::SealKeyring,
 ) -> Result<Option<TlsClientEngine>, EdgeError> {
@@ -110,8 +97,13 @@ mod tests {
 
     #[test]
     fn compile_server() {
+        let keyring = velda_seal::SealKeyring::empty();
         let params = TlsServerParams::from_hardware();
-        assert!(compile_tls_server(&[], &params).unwrap().is_none());
+        assert!(
+            compile_tls_server(&[], &params, &keyring)
+                .unwrap()
+                .is_none()
+        );
 
         let cert = generate_simple_self_signed(vec!["example.com".into()]).unwrap();
         let configs = vec![TlsConfig {
@@ -123,7 +115,11 @@ mod tests {
             versions: vec!["tls1.3".into()],
             alpn: vec!["h2".into(), "http/1.1".into()],
         }];
-        assert!(compile_tls_server(&configs, &params).unwrap().is_some());
+        assert!(
+            compile_tls_server(&configs, &params, &keyring)
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]
@@ -133,7 +129,8 @@ mod tests {
             UpstreamTimeouts, UpstreamTlsConfig,
         };
 
-        assert!(compile_tls_client(&[]).unwrap().is_none());
+        let keyring = velda_seal::SealKeyring::empty();
+        assert!(compile_tls_client(&[], &keyring).unwrap().is_none());
 
         let cert = generate_simple_self_signed(vec!["backend.internal".into()]).unwrap();
         let upstreams = vec![UpstreamConfig {
@@ -172,7 +169,7 @@ mod tests {
             buffer: None,
         }];
 
-        let engine = compile_tls_client(&upstreams).unwrap().unwrap();
+        let engine = compile_tls_client(&upstreams, &keyring).unwrap().unwrap();
         assert!(engine.contains_sni("backend.internal"));
         assert!(!engine.contains_sni("unknown.internal"));
         assert!(engine.get_connector("backend.internal").is_some());

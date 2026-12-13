@@ -451,8 +451,7 @@ fn run_simulate(input: SimulateInput) -> SimulateOutput {
         Ok(i) => i,
         Err(e) => return sim_error(&e.to_string(), input.limits.max_fuel),
     };
-    let seal_key = std::env::var("VELDA_EDGE_SEAL_KEY").ok();
-    let baked_env = match velda_container::BakedEnvTable::build(&input.env, seal_key.as_deref()) {
+    let baked_env = match velda_container::BakedEnvTable::build(&input.env, None, b"") {
         Ok(t) => t,
         Err(e) => return sim_error(&e.to_string(), input.limits.max_fuel),
     };

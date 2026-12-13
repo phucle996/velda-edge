@@ -343,8 +343,6 @@ mod tests {
                 settings: serde_json::json!({ "host": "127.0.0.1", "port": 6379 }),
                 connection_key: String::new(),
                 connection_secret: String::new(),
-                edge_wrapped_secret: String::new(),
-                sealed_payload: String::new(),
             },
             crate::domain::etp::EtpSyncConfig {
                 id: "kc-main".into(),
@@ -355,8 +353,6 @@ mod tests {
                 settings: serde_json::json!({ "host": "kc.local", "port": 8443 }),
                 connection_key: String::new(),
                 connection_secret: String::new(),
-                edge_wrapped_secret: String::new(),
-                sealed_payload: String::new(),
             },
         ];
 

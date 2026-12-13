@@ -45,19 +45,6 @@ impl ContainerWorker {
         cfg: &ContainerSyncConfig,
         artifacts_dir: &Path,
         etp_registry: &EtpRegistry,
-    ) -> Result<Self, EdgeError> {
-        Self::from_config_with_keyring(
-            cfg,
-            artifacts_dir,
-            etp_registry,
-            &velda_seal::SealKeyring::empty(),
-        )
-    }
-
-    pub fn from_config_with_keyring(
-        cfg: &ContainerSyncConfig,
-        artifacts_dir: &Path,
-        etp_registry: &EtpRegistry,
         keyring: &velda_seal::SealKeyring,
     ) -> Result<Self, EdgeError> {
         let wasm_path = artifacts_dir.join(format!("{}.wasm", cfg.artifact_sha256));
@@ -68,23 +55,10 @@ impl ContainerWorker {
                 wasm_path.display()
             ),
         })?;
-        Self::from_wasm_bytes_with_keyring(cfg, &wasm_bytes, etp_registry, keyring)
+        Self::from_wasm_bytes(cfg, &wasm_bytes, etp_registry, keyring)
     }
 
     pub fn from_wasm_bytes(
-        cfg: &ContainerSyncConfig,
-        wasm: &[u8],
-        etp_registry: &EtpRegistry,
-    ) -> Result<Self, EdgeError> {
-        Self::from_wasm_bytes_with_keyring(
-            cfg,
-            wasm,
-            etp_registry,
-            &velda_seal::SealKeyring::empty(),
-        )
-    }
-
-    pub fn from_wasm_bytes_with_keyring(
         cfg: &ContainerSyncConfig,
         wasm: &[u8],
         etp_registry: &EtpRegistry,
@@ -102,17 +76,13 @@ impl ContainerWorker {
                 detail: format!("Container '{}': {e}", cfg.id),
             }
         })?;
-        let seal_key = std::env::var("VELDA_EDGE_SEAL_KEY").ok();
         let aad = velda_seal::aad_container(&cfg.id);
-        let baked_env = BakedEnvTable::build_with_keyring(
-            &cfg.env,
-            Some(keyring),
-            aad.as_bytes(),
-            seal_key.as_deref(),
-        )
-        .map_err(|e| EdgeError::InvalidConfig {
-            detail: format!("Container '{}': {e}", cfg.id),
-        })?;
+        let baked_env =
+            BakedEnvTable::build(&cfg.env, Some(keyring), aad.as_bytes()).map_err(|e| {
+                EdgeError::InvalidConfig {
+                    detail: format!("Container '{}': {e}", cfg.id),
+                }
+            })?;
 
         let mut etp_bindings = Vec::with_capacity(cfg.etps.len());
         let mut etp_entries: Vec<(&str, &str)> = Vec::with_capacity(cfg.etps.len());
@@ -428,19 +398,6 @@ pub fn build_container_table(
     configs: &[ContainerSyncConfig],
     artifacts_dir: &Path,
     etp_registry: &EtpRegistry,
-) -> Result<ContainerTable, EdgeError> {
-    build_container_table_with_keyring(
-        configs,
-        artifacts_dir,
-        etp_registry,
-        &velda_seal::SealKeyring::empty(),
-    )
-}
-
-pub fn build_container_table_with_keyring(
-    configs: &[ContainerSyncConfig],
-    artifacts_dir: &Path,
-    etp_registry: &EtpRegistry,
     keyring: &velda_seal::SealKeyring,
 ) -> Result<ContainerTable, EdgeError> {
     if configs.len() > velda_core::MAX_CONTAINER_TARGETS {
@@ -454,7 +411,7 @@ pub fn build_container_table_with_keyring(
     }
     let mut entries = Vec::with_capacity(configs.len());
     for cfg in configs {
-        entries.push(Arc::new(ContainerWorker::from_config_with_keyring(
+        entries.push(Arc::new(ContainerWorker::from_config(
             cfg,
             artifacts_dir,
             etp_registry,

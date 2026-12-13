@@ -540,7 +540,7 @@ fn memory_region_containment() {
     };
     let mut env = BTreeMap::new();
     env.insert("JWT_SECRET".to_string(), "s3cr3t-only-here".to_string());
-    let baked_env = BakedEnvTable::build(&env, None).unwrap();
+    let baked_env = BakedEnvTable::build(&env, None, b"").unwrap();
 
     let img_load =
         ContainerImage::from_wasm(&build_minimal_module(load_body, Some(4096), None), limits)

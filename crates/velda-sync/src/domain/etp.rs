@@ -9,8 +9,8 @@ use velda_plugin::PluginConfig;
 use crate::SyncError;
 
 const DOMAIN_MAGIC: [u8; 4] = *b"VETP";
-const CURRENT_FORMAT_VERSION: u32 = 3;
-const CURRENT_COMPILER_VERSION: u32 = 3;
+const CURRENT_FORMAT_VERSION: u32 = 4;
+const CURRENT_COMPILER_VERSION: u32 = 4;
 const TAG_ETP: [u8; 8] = *b"ETP\0\0\0\0\0";
 
 #[repr(C)]
@@ -47,10 +47,6 @@ pub struct EtpSyncConfig {
     pub connection_key: String,
     #[serde(default)]
     pub connection_secret: String,
-    #[serde(default)]
-    pub edge_wrapped_secret: String,
-    #[serde(default)]
-    pub sealed_payload: String,
 }
 
 fn validate_vseal_json(val: &serde_json::Value, has_sealed: &mut bool) -> Result<(), SyncError> {
@@ -80,11 +76,6 @@ fn validate_vseal_json(val: &serde_json::Value, has_sealed: &mut bool) -> Result
 }
 
 impl EtpSyncConfig {
-    #[inline]
-    pub fn is_sealed(&self) -> bool {
-        !self.sealed_payload.is_empty()
-    }
-
     pub fn to_entry_config(&self) -> Result<EtpEntryConfig, SyncError> {
         let trimmed_id = self.id.trim().to_string();
         let kind = EtpKind::from_str(&self.kind).ok_or_else(|| SyncError::Validation {
@@ -101,14 +92,10 @@ impl EtpSyncConfig {
         })
     }
 
-    pub fn to_entry_config_unsealed_with_keyring(
+    pub fn to_entry_config_unsealed(
         &self,
         keyring: &velda_seal::SealKeyring,
-        edge_seal_key: Option<&str>,
     ) -> Result<EtpEntryConfig, SyncError> {
-        if self.is_sealed() {
-            return self.to_entry_config_unsealed(edge_seal_key);
-        }
         let mut entry = self.to_entry_config()?;
         let aad = velda_seal::aad_etp(&entry.id);
         keyring
@@ -151,54 +138,6 @@ impl EtpSyncConfig {
                 domain: "etp".into(),
                 reason: format!("Failed to unseal ETP '{}' connection_secret: {e}", self.id),
             })
-    }
-
-    pub fn to_entry_config_unsealed(
-        &self,
-        edge_seal_key: Option<&str>,
-    ) -> Result<EtpEntryConfig, SyncError> {
-        if !self.is_sealed() {
-            return self.to_entry_config();
-        }
-        let trimmed_id = self.id.trim().to_string();
-        let kind = EtpKind::from_str(&self.kind).ok_or_else(|| SyncError::Validation {
-            domain: "etp".into(),
-            reason: format!("ETP '{}' has unsupported kind '{}'", self.id, self.kind),
-        })?;
-        let mut conn_secret = velda_etp::unwrap_etp_secret(
-            edge_seal_key,
-            &trimmed_id,
-            &self.connection_key,
-            &self.edge_wrapped_secret,
-        )
-        .map_err(|e| SyncError::Validation {
-            domain: "etp".into(),
-            reason: e.to_string(),
-        })?;
-        let payload_res = velda_etp::unseal_etp_blob(
-            &trimmed_id,
-            &self.connection_key,
-            &conn_secret,
-            &self.sealed_payload,
-        );
-        velda_etp::wipe_bytes(&mut conn_secret);
-        let payload = payload_res.map_err(|e| SyncError::Validation {
-            domain: "etp".into(),
-            reason: e.to_string(),
-        })?;
-        let entry = EtpEntryConfig {
-            id: trimmed_id,
-            kind,
-            security: self.security,
-            pool: payload.pool,
-            tls: payload.tls,
-            settings: payload.settings,
-        };
-        entry.validate().map_err(|e| SyncError::Validation {
-            domain: "etp".into(),
-            reason: e.to_string(),
-        })?;
-        Ok(entry)
     }
 }
 
@@ -269,74 +208,40 @@ pub fn validate_etps(file: &EtpFile) -> Result<(), SyncError> {
             });
         }
 
-        if entry.is_sealed() {
-            if EtpKind::from_str(&entry.kind).is_none() {
-                return Err(SyncError::Validation {
+        let mut has_vseal = false;
+        validate_vseal_json(&entry.settings, &mut has_vseal)?;
+        if !entry.connection_secret.is_empty() && velda_seal::is_sealed(&entry.connection_secret) {
+            velda_seal::validate_envelope_format(&entry.connection_secret).map_err(|e| {
+                SyncError::Validation {
                     domain: "etp".into(),
-                    reason: format!("ETP '{id}' has unsupported kind '{}'", entry.kind),
-                });
-            }
-            if entry.connection_key.trim().is_empty() {
-                return Err(SyncError::Validation {
-                    domain: "etp".into(),
-                    reason: format!("Sealed ETP '{id}' is missing connection_key"),
-                });
-            }
-            if !entry
-                .edge_wrapped_secret
-                .starts_with(velda_etp::EDGE_ENC_PREFIX)
-            {
-                return Err(SyncError::Validation {
-                    domain: "etp".into(),
-                    reason: format!("Sealed ETP '{id}' has invalid edge_wrapped_secret prefix"),
-                });
-            }
-            if !entry.sealed_payload.starts_with(velda_etp::ETP_ENC_PREFIX) {
-                return Err(SyncError::Validation {
-                    domain: "etp".into(),
-                    reason: format!("Sealed ETP '{id}' has invalid sealed_payload prefix"),
-                });
-            }
-        } else {
-            let mut has_vseal = false;
-            validate_vseal_json(&entry.settings, &mut has_vseal)?;
-            if !entry.connection_secret.is_empty()
-                && velda_seal::is_sealed(&entry.connection_secret)
-            {
-                velda_seal::validate_envelope_format(&entry.connection_secret).map_err(|e| {
-                    SyncError::Validation {
-                        domain: "etp".into(),
-                        reason: format!("ETP '{id}' has invalid sealed connection_secret: {e}"),
-                    }
-                })?;
-            }
-            if let Some(ref tls) = entry.tls
-                && let Some(ref key_pem) = tls.client_key_pem
-                && velda_seal::is_sealed(key_pem)
-            {
-                has_vseal = true;
-                velda_seal::validate_envelope_format(key_pem).map_err(|e| {
-                    SyncError::Validation {
-                        domain: "etp".into(),
-                        reason: format!("ETP '{id}' has invalid sealed client_key_pem: {e}"),
-                    }
-                })?;
-            }
-            let runtime_entry = entry.to_entry_config()?;
-            runtime_entry
-                .validate()
-                .map_err(|e| SyncError::Validation {
+                    reason: format!("ETP '{id}' has invalid sealed connection_secret: {e}"),
+                }
+            })?;
+        }
+        if let Some(ref tls) = entry.tls
+            && let Some(ref key_pem) = tls.client_key_pem
+            && velda_seal::is_sealed(key_pem)
+        {
+            has_vseal = true;
+            velda_seal::validate_envelope_format(key_pem).map_err(|e| SyncError::Validation {
+                domain: "etp".into(),
+                reason: format!("ETP '{id}' has invalid sealed client_key_pem: {e}"),
+            })?;
+        }
+        let runtime_entry = entry.to_entry_config()?;
+        runtime_entry
+            .validate()
+            .map_err(|e| SyncError::Validation {
+                domain: "etp".into(),
+                reason: e.to_string(),
+            })?;
+        if !has_vseal {
+            let _ = velda_etp::registry::build_instance(&runtime_entry).map_err(|e| {
+                SyncError::Validation {
                     domain: "etp".into(),
                     reason: e.to_string(),
-                })?;
-            if !has_vseal {
-                let _ = velda_etp::registry::build_instance(&runtime_entry).map_err(|e| {
-                    SyncError::Validation {
-                        domain: "etp".into(),
-                        reason: e.to_string(),
-                    }
-                })?;
-            }
+                }
+            })?;
         }
     }
 
@@ -698,8 +603,6 @@ mod tests {
             settings,
             connection_key: String::new(),
             connection_secret: String::new(),
-            edge_wrapped_secret: String::new(),
-            sealed_payload: String::new(),
         }
     }
 

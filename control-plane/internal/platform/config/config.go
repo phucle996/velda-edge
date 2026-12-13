@@ -25,7 +25,6 @@ type Config struct {
 	SecretKeyPrev      []string
 	CPLocalKeyFile     string
 	DPSealPubFile      string
-	EdgeSealKey        string
 	AIProvider         string
 	AIEndpoint         string
 	AIModel            string
@@ -83,7 +82,6 @@ func Load() Config {
 		SecretKeyPrev:      prevKeys,
 		CPLocalKeyFile:     strings.TrimSpace(os.Getenv("VELDA_CP_LOCAL_KEY_FILE")),
 		DPSealPubFile:      strings.TrimSpace(os.Getenv("VELDA_DP_SEAL_PUB_FILE")),
-		EdgeSealKey:        strings.TrimSpace(os.Getenv("VELDA_EDGE_SEAL_KEY")),
 		AIProvider:         strings.TrimSpace(os.Getenv("VELDA_CP_AI_PROVIDER")),
 		AIEndpoint:         strings.TrimSpace(os.Getenv("VELDA_CP_AI_ENDPOINT")),
 		AIModel:            strings.TrimSpace(os.Getenv("VELDA_CP_AI_MODEL")),

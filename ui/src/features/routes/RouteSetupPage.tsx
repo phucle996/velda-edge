@@ -324,25 +324,19 @@ export function RouteSetupPage() {
     }
     setSaving(true);
     try {
+      const msg = message.trim() || `routes: ${editingRoute ? 'update' : 'add'} ${targetId}`;
+      const headers = { 'X-Commit-Message': msg };
       if (editingRoute) {
         await apiRequest(`/api/v1/routes/${encodeURIComponent(editingRoute.id)}`, {
           method: 'PUT',
           body: payload,
           etag: `"${editingRoute.version}"`,
+          headers,
         });
       } else {
-        await apiRequest('/api/v1/routes', { method: 'POST', body: payload });
+        await apiRequest('/api/v1/routes', { method: 'POST', body: payload, headers });
       }
-      if (canCommit) {
-        const msg = message.trim() || `routes: ${editingRoute ? 'update' : 'add'} ${targetId}`;
-        await apiRequest('/api/v1/changes/commits', {
-          method: 'POST',
-          body: { message: msg, mode: 'merge', payload: { routes: [payload] } },
-        });
-        toast.success(`Committed route ${targetId} ("${msg}")`);
-      } else {
-        toast.success(`${editingRoute ? 'Updated' : 'Created'} draft route ${targetId}`);
-      }
+      toast.success(`Committed route ${targetId} ("${msg}")`);
       window.dispatchEvent(new Event('velda:draft-changed'));
       navigate('/routes');
     } catch (err) {

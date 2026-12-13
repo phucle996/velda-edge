@@ -32,27 +32,12 @@ type Service struct {
 	userResolver UserResolver
 }
 
-func NewService(store *db.Store, syncSvc *syncbranch.Service, cfgSvc *configops.Service) *Service {
+func NewService(store *db.Store, secrets *secretbox.Box, dpSealer *secretbox.DPSealer, syncSvc *syncbranch.Service, cfgSvc *configops.Service, userResolver UserResolver) *Service {
 	return &Service{
-		repo:    NewRepository(store, nil),
-		syncSvc: syncSvc,
-		cfgSvc:  cfgSvc,
-	}
-}
-
-func (s *Service) SetUserResolver(r UserResolver) {
-	s.userResolver = r
-}
-
-func (s *Service) SetSecrets(box *secretbox.Box) {
-	if s.repo != nil {
-		s.repo.SetSecrets(box)
-	}
-}
-
-func (s *Service) SetDPSealer(dp *secretbox.DPSealer) {
-	if s.repo != nil {
-		s.repo.SetDPSealer(dp)
+		repo:         NewRepository(store, secrets, dpSealer),
+		syncSvc:      syncSvc,
+		cfgSvc:       cfgSvc,
+		userResolver: userResolver,
 	}
 }
 

@@ -27,8 +27,6 @@ func Redact(item ETP) ETP {
 		item.Settings = secretbox.RedactJSON(item.Settings, secretbox.ETPSecretKeys)
 	}
 	item.ConnectionSecret = ""
-	item.EdgeWrappedSecret = ""
-	item.SealedPayload = ""
 	return item
 }
 
@@ -41,11 +39,9 @@ type ETP struct {
 	Settings          json.RawMessage `json:"settings"`
 	ConnectionKey     string          `json:"connection_key,omitempty"`
 	ConnectionSecret  string          `json:"connection_secret,omitempty"`
-	OwnerID           string          `json:"owner_id,omitempty"`
-	OwnerLevel        int             `json:"-"`
-	EdgeWrappedSecret string          `json:"-"`
-	SealedPayload     string          `json:"-"`
-	Enabled           bool            `json:"enabled"`
+	OwnerID          string          `json:"owner_id,omitempty"`
+	OwnerLevel       int             `json:"-"`
+	Enabled          bool            `json:"enabled"`
 	Version           int64           `json:"version"`
 	CreatedAt         time.Time       `json:"created_at"`
 	UpdatedAt         time.Time       `json:"updated_at"`

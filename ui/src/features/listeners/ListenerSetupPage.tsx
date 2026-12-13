@@ -154,25 +154,19 @@ export function ListenerSetupPage() {
     }
     setSaving(true);
     try {
+      const msg = message.trim() || `listeners: ${editingListener ? 'update' : 'add'} ${targetId}`;
+      const headers = { 'X-Commit-Message': msg };
       if (editingListener) {
         await apiRequest(`/api/v1/listeners/${encodeURIComponent(editingListener.id)}`, {
           method: 'PUT',
           body: payload,
           etag: `"${editingListener.version}"`,
+          headers,
         });
       } else {
-        await apiRequest('/api/v1/listeners', { method: 'POST', body: payload });
+        await apiRequest('/api/v1/listeners', { method: 'POST', body: payload, headers });
       }
-      if (canCommit) {
-        const msg = message.trim() || `listeners: ${editingListener ? 'update' : 'add'} ${targetId}`;
-        await apiRequest('/api/v1/changes/commits', {
-          method: 'POST',
-          body: { message: msg, mode: 'merge', payload: { listeners: [payload] } },
-        });
-        toast.success(`Committed listener ${targetId} ("${msg}")`);
-      } else {
-        toast.success(`${editingListener ? 'Updated' : 'Created'} draft listener ${targetId}`);
-      }
+      toast.success(`Committed listener ${targetId} ("${msg}")`);
       window.dispatchEvent(new Event('velda:draft-changed'));
       navigate('/listeners');
     } catch (err) {

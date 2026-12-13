@@ -5,7 +5,7 @@ pub mod limits;
 mod runtime;
 mod wasm;
 
-pub use abi::env::{BakedEnvTable, EDGE_ENC_PREFIX, unseal_edge_secret, wipe_bytes};
+pub use abi::env::{BakedEnvTable, wipe_bytes};
 pub use abi::etp::{
     BakedEtpTable, ETP_ERR_BUDGET_EXCEEDED, ETP_ERR_DISABLED, ETP_ERR_INTERNAL,
     ETP_ERR_INVALID_BINDING, ETP_ERR_INVALID_MEMORY, ETP_ERR_MALFORMED_REQUEST,

@@ -67,6 +67,8 @@ type Service struct {
 
 func NewService(
 	store *db.Store,
+	secrets *secretbox.Box,
+	dpSealer *secretbox.DPSealer,
 	listeners *listener.Repository,
 	upstreams *upstream.Repository,
 	tlsRepo *tlspkg.Repository,
@@ -75,7 +77,7 @@ func NewService(
 	routes *route.Repository,
 ) *Service {
 	return &Service{
-		repo:       NewRepository(store, nil),
+		repo:       NewRepository(store, secrets, dpSealer),
 		listeners:  listeners,
 		upstreams:  upstreams,
 		containers: container.NewRepository(store),
@@ -83,24 +85,6 @@ func NewService(
 		etps:       etps,
 		plugins:    plugins,
 		routes:     routes,
-	}
-}
-
-func (s *Service) SetSecrets(box *secretbox.Box) {
-	if s.repo != nil {
-		s.repo.SetSecrets(box)
-	}
-}
-
-func (s *Service) SetDPSealer(dp *secretbox.DPSealer) {
-	if s.repo != nil {
-		s.repo.SetDPSealer(dp)
-	}
-}
-
-func (s *Service) SetEdgeSealer(sealer *secretbox.EdgeSealer) {
-	if s.repo != nil {
-		s.repo.SetEdgeSealer(sealer)
 	}
 }
 

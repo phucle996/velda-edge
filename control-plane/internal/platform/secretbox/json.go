@@ -297,7 +297,7 @@ func RedactJSON(raw json.RawMessage, keys map[string]bool) json.RawMessage {
 func redactNode(cur any, keys map[string]bool) (any, bool) {
 	switch node := cur.(type) {
 	case string:
-		if strings.HasPrefix(node, encPrefix) || strings.HasPrefix(node, EdgeEncPrefix) || strings.HasPrefix(node, VSealPrefix) {
+		if IsSealed(node) {
 			return Mask, true
 		}
 		return node, false

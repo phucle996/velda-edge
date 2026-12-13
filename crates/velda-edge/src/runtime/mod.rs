@@ -7,17 +7,12 @@ pub mod plugin;
 pub mod router;
 pub mod tls;
 
-pub use container::{
-    ContainerTable, ContainerWorker, build_container_table, build_container_table_with_keyring,
-};
+pub use container::{ContainerTable, ContainerWorker, build_container_table};
 pub use lut::build_runtime_luts;
 pub use pipeline::{PipelineTable, TcpPipeline, TcpProtocol, UdpPipeline, UdpProtocol};
-pub use plugin::{PluginTable, build_plugin_table, build_plugin_table_with_keyring};
+pub use plugin::{PluginTable, build_plugin_table};
 pub use router::build_router;
-pub use tls::{
-    compile_tls_client, compile_tls_client_with_keyring, compile_tls_server,
-    compile_tls_server_with_keyring,
-};
+pub use tls::{compile_tls_client, compile_tls_server};
 
 use crate::upstream::UpstreamTable;
 

@@ -16,7 +16,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/db"
 	"github.com/phucle/velda-edge/control-plane/internal/platform/middleware"
-	"github.com/phucle/velda-edge/control-plane/internal/platform/secretbox"
 )
 
 func testAppendULEB128(buf *bytes.Buffer, val uint64) {
@@ -189,16 +188,10 @@ func TestUploadGitHubReleaseAndSimulate(t *testing.T) {
 		t.Fatalf("import-release failed: %d %s", wImp.Code, wImp.Body.String())
 	}
 
-	// 4. Simulate stored serverless artifact with edge:v1 sealed env
-	const sealKey = "test-ci-seal-key"
-	t.Setenv("VELDA_EDGE_SEAL_KEY", sealKey)
-	sealedVal, err := secretbox.NewEdgeSealer(sealKey).SealSecret("API_KEY", "s3cr3t")
-	if err != nil {
-		t.Fatalf("SealSecret: %v", err)
-	}
+	// 4. Simulate stored serverless artifact with env
 	simBody, _ := json.Marshal(map[string]any{
 		"artifact_sha256":  upResp.SHA256,
-		"env":              map[string]string{"API_KEY": sealedVal},
+		"env":              map[string]string{"API_KEY": "s3cr3t"},
 		"phase":            "pre_upstream",
 		"bench_iterations": 10,
 		"request": map[string]any{

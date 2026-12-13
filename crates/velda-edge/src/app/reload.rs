@@ -10,7 +10,7 @@ use crate::app::config::{
 use crate::app::profile::RuntimeProfile;
 use crate::error::EdgeError;
 use crate::runtime::router::build_router;
-use crate::runtime::tls::{compile_tls_client_with_keyring, compile_tls_server_with_keyring};
+use crate::runtime::tls::{compile_tls_client, compile_tls_server};
 use crate::runtime::{Runtime, RuntimeConfig, SharedRuntime};
 
 static RELOAD_NOTIFIER: std::sync::OnceLock<tokio::sync::watch::Sender<u64>> =
@@ -76,9 +76,8 @@ pub fn load_initial_runtime(
             })?,
         );
     let tls = load_tls(runtime_dir)?;
-    let tls_server =
-        compile_tls_server_with_keyring(&tls, &profile.to_tls_server_params(), &keyring)?;
-    let tls_client = compile_tls_client_with_keyring(&upstreams, &keyring)?;
+    let tls_server = compile_tls_server(&tls, &profile.to_tls_server_params(), &keyring)?;
+    let tls_client = compile_tls_client(&upstreams, &keyring)?;
     let router = build_router(&routes, &upstreams, &listeners)?;
     let dns_config = profile.to_dns_resolver_config();
     let upstreams_table =
@@ -99,11 +98,10 @@ pub fn load_initial_runtime(
     }
 
     let etps = load_etps(runtime_dir)?;
-    let seal_key = std::env::var("VELDA_EDGE_SEAL_KEY").ok();
     let etp_entries: Vec<velda_etp::EtpEntryConfig> = etps
         .iter()
         .map(|e| {
-            e.to_entry_config_unsealed_with_keyring(&keyring, seal_key.as_deref())
+            e.to_entry_config_unsealed(&keyring)
                 .map_err(|err| EdgeError::InvalidConfig {
                     detail: err.to_string(),
                 })
@@ -123,7 +121,7 @@ pub fn load_initial_runtime(
         .parent()
         .map(|p| p.join("artifacts"))
         .unwrap_or_else(velda_plugin::custom::artifacts_dir);
-    let containers_table = Arc::new(crate::runtime::build_container_table_with_keyring(
+    let containers_table = Arc::new(crate::runtime::build_container_table(
         &containers,
         &artifacts_dir,
         &etp_table,
@@ -150,7 +148,7 @@ pub fn load_initial_runtime(
         topo.memory_bytes,
     )?;
 
-    let plugins = Arc::new(crate::runtime::build_plugin_table_with_keyring(
+    let plugins = Arc::new(crate::runtime::build_plugin_table(
         &runtime_config.plugins,
         &runtime_config.routes,
         &runtime_config.upstreams,
@@ -258,7 +256,7 @@ pub async fn apply_reload(
                 }
                 "tls" => {
                     config.tls = load_tls(&rdir_stage1)?;
-                    tls_server = compile_tls_server_with_keyring(
+                    tls_server = compile_tls_server(
                         &config.tls,
                         &profile.to_tls_server_params(),
                         &keyring_stage1,
@@ -303,7 +301,7 @@ pub async fn apply_reload(
         };
 
         let tls_client = if upstreams_changed {
-            compile_tls_client_with_keyring(&config.upstreams, &keyring_stage1)?
+            compile_tls_client(&config.upstreams, &keyring_stage1)?
         } else {
             cur_stage1.tls_client.clone()
         };
@@ -335,12 +333,11 @@ pub async fn apply_reload(
     .map_err(|e| EdgeError::Internal(format!("Reload stage-1 task panicked: {e}")))??;
 
     let etp_table = if etps_changed {
-        let seal_key = std::env::var("VELDA_EDGE_SEAL_KEY").ok();
         let etp_entries: Vec<velda_etp::EtpEntryConfig> = config
             .etps
             .iter()
             .map(|e| {
-                e.to_entry_config_unsealed_with_keyring(&keyring, seal_key.as_deref())
+                e.to_entry_config_unsealed(&keyring)
                     .map_err(|err| EdgeError::InvalidConfig {
                         detail: err.to_string(),
                     })
@@ -379,7 +376,7 @@ pub async fn apply_reload(
                 .parent()
                 .map(|p| p.join("artifacts"))
                 .unwrap_or_else(velda_plugin::custom::artifacts_dir);
-            Arc::new(crate::runtime::build_container_table_with_keyring(
+            Arc::new(crate::runtime::build_container_table(
                 &config.containers,
                 &artifacts_dir,
                 &etp_table,
@@ -389,7 +386,7 @@ pub async fn apply_reload(
             cur_stage3.containers.clone()
         };
         let plugins = if rebuild_plugins {
-            Arc::new(crate::runtime::build_plugin_table_with_keyring(
+            Arc::new(crate::runtime::build_plugin_table(
                 &config.plugins,
                 &config.routes,
                 &config.upstreams,
@@ -609,8 +606,6 @@ mod tests {
                     settings: serde_json::json!({ "host": "127.0.0.1", "port": port_unchanged }),
                     connection_key: String::new(),
                     connection_secret: String::new(),
-                    edge_wrapped_secret: String::new(),
-                    sealed_payload: String::new(),
                 },
                 EtpSyncConfig {
                     id: "loki-mutated".into(),
@@ -625,8 +620,6 @@ mod tests {
                     settings: serde_json::json!({ "host": "127.0.0.1", "port": port_v1 }),
                     connection_key: String::new(),
                     connection_secret: String::new(),
-                    edge_wrapped_secret: String::new(),
-                    sealed_payload: String::new(),
                 },
             ],
         };
@@ -673,8 +666,6 @@ mod tests {
                     settings: serde_json::json!({ "host": "127.0.0.1", "port": port_v2 }),
                     connection_key: String::new(),
                     connection_secret: String::new(),
-                    edge_wrapped_secret: String::new(),
-                    sealed_payload: String::new(),
                 },
             ],
         };

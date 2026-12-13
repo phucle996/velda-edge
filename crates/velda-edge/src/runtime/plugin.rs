@@ -71,23 +71,6 @@ pub fn build_plugin_table(
     upstreams: &[UpstreamConfig],
     listeners: &[ListenerConfig],
     etp_registry: &velda_etp::EtpRegistry,
-) -> Result<PluginTable, EdgeError> {
-    build_plugin_table_with_keyring(
-        plugins,
-        routes,
-        upstreams,
-        listeners,
-        etp_registry,
-        &velda_seal::SealKeyring::empty(),
-    )
-}
-
-pub fn build_plugin_table_with_keyring(
-    plugins: &[PluginConfig],
-    routes: &[RouteConfig],
-    upstreams: &[UpstreamConfig],
-    listeners: &[ListenerConfig],
-    etp_registry: &velda_etp::EtpRegistry,
     keyring: &velda_seal::SealKeyring,
 ) -> Result<PluginTable, EdgeError> {
     if plugins.len() > MAX_GATEWAY_PLUGINS {
@@ -286,8 +269,15 @@ mod tests {
                 "timeout_ms": 500
             }),
         }];
-        let table = build_plugin_table(&plugins, &[], &[], &[], &velda_etp::EtpRegistry::default())
-            .expect("build_plugin_table");
+        let table = build_plugin_table(
+            &plugins,
+            &[],
+            &[],
+            &[],
+            &velda_etp::EtpRegistry::default(),
+            &velda_seal::SealKeyring::empty(),
+        )
+        .expect("build_plugin_table");
 
         assert_eq!(table.background.plugins.len(), 1);
         let idx = table.background.plugins[0];
@@ -442,6 +432,7 @@ mod tests {
             &upstreams,
             &listeners,
             &velda_etp::EtpRegistry::default(),
+            &velda_seal::SealKeyring::empty(),
         )
         .expect("multi-instance plugin table must build");
 
@@ -481,7 +472,8 @@ mod tests {
                 &[],
                 &upstreams,
                 &listeners,
-                &velda_etp::EtpRegistry::default()
+                &velda_etp::EtpRegistry::default(),
+                &velda_seal::SealKeyring::empty(),
             )
             .is_err()
         );

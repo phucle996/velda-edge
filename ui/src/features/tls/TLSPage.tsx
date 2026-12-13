@@ -124,41 +124,18 @@ export function TLSPage() {
         alpn,
         enabled: true,
       };
+      const msg = message.trim() || `tls: ${editing ? 'update' : 'add'} ${profileId}`;
+      const headers = { 'X-Commit-Message': msg };
       const saved = editing
         ? await apiRequest<TLSProfile>(`/api/v1/tls/${encodeURIComponent(editing.id)}`, {
             method: 'PUT',
             body,
             etag: `"${editing.version}"`,
+            headers,
           })
-        : await apiRequest<TLSProfile>('/api/v1/tls', { method: 'POST', body });
+        : await apiRequest<TLSProfile>('/api/v1/tls', { method: 'POST', body, headers });
 
-      if (canCommit) {
-        const msg = message.trim() || `tls: ${editing ? 'update' : 'add'} ${saved.id}`;
-        await apiRequest('/api/v1/changes/commits', {
-          method: 'POST',
-          body: {
-            message: msg,
-            mode: 'merge',
-            payload: {
-              tls: [
-                {
-                  id: saved.id,
-                  sni: saved.sni,
-                  cert_pem: saved.cert_pem,
-                  key_pem: saved.key_pem,
-                  client_ca_pem: saved.client_ca_pem ?? null,
-                  versions: saved.versions,
-                  alpn: saved.alpn,
-                  enabled: true,
-                },
-              ],
-            },
-          },
-        });
-        toast.success(`Committed TLS profile ${saved.id} ("${msg}")`);
-      } else {
-        toast.success(`${editing ? 'Updated' : 'Created'} draft TLS profile ${saved.id}`);
-      }
+      toast.success(`Committed TLS profile ${saved.id} ("${msg}")`);
       setModalOpen(false);
       window.dispatchEvent(new Event('velda:draft-changed'));
       await load();

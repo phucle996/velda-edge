@@ -28,22 +28,10 @@ type Service struct {
 	importStager ImportStager
 }
 
-func NewService(store *db.Store, syncSvc *syncbranch.Service) *Service {
+func NewService(store *db.Store, secrets *secretbox.Box, dpSealer *secretbox.DPSealer, syncSvc *syncbranch.Service) *Service {
 	return &Service{
-		repo:    NewRepository(store, nil),
+		repo:    NewRepository(store, secrets, dpSealer),
 		syncSvc: syncSvc,
-	}
-}
-
-func (s *Service) SetSecrets(box *secretbox.Box) {
-	if s.repo != nil {
-		s.repo.SetSecrets(box)
-	}
-}
-
-func (s *Service) SetDPSealer(dp *secretbox.DPSealer) {
-	if s.repo != nil {
-		s.repo.SetDPSealer(dp)
 	}
 }
 

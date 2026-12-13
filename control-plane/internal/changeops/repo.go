@@ -22,16 +22,8 @@ type Repository struct {
 	dpSealer *secretbox.DPSealer
 }
 
-func NewRepository(store *db.Store, secrets *secretbox.Box) *Repository {
-	return &Repository{store: store, secrets: secrets}
-}
-
-func (r *Repository) SetSecrets(box *secretbox.Box) {
-	r.secrets = box
-}
-
-func (r *Repository) SetDPSealer(dp *secretbox.DPSealer) {
-	r.dpSealer = dp
+func NewRepository(store *db.Store, secrets *secretbox.Box, dpSealer *secretbox.DPSealer) *Repository {
+	return &Repository{store: store, secrets: secrets, dpSealer: dpSealer}
 }
 
 func (r *Repository) ApplyImportToWorkingDraft(base syncbranch.WorkingDraft, req configops.ImportRequest) (syncbranch.WorkingDraft, error) {

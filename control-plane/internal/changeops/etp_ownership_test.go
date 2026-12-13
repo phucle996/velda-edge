@@ -50,6 +50,8 @@ func TestETPOwnershipAndHierarchy(t *testing.T) {
 
 	syncSvc := syncbranch.NewService(
 		store,
+		secrets,
+		nil,
 		listener.NewRepository(store),
 		upstream.NewRepository(store),
 		tlspkg.NewRepository(store),
@@ -57,12 +59,8 @@ func TestETPOwnershipAndHierarchy(t *testing.T) {
 		plugin.NewRepository(store),
 		route.NewRepository(store),
 	)
-	syncSvc.SetSecrets(secrets)
-	cfgSvc := configops.NewService(store, syncSvc)
-	cfgSvc.SetSecrets(secrets)
-	chgSvc := changeops.NewService(store, syncSvc, cfgSvc)
-	chgSvc.SetSecrets(secrets)
-	chgSvc.SetUserResolver(rbacSvc)
+	cfgSvc := configops.NewService(store, secrets, nil, syncSvc)
+	chgSvc := changeops.NewService(store, secrets, nil, syncSvc, cfgSvc, rbacSvc)
 	cfgSvc.SetImportStager(chgSvc.StageImportCommit)
 
 	mw := middleware.Set{

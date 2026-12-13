@@ -747,17 +747,6 @@ func buildETPDomain(items []etp.ETP) (json.RawMessage, error) {
 		if !e.Enabled {
 			continue
 		}
-		if e.SealedPayload != "" && e.EdgeWrappedSecret != "" {
-			out = append(out, map[string]any{
-				"id":                  e.ID,
-				"kind":                e.Kind,
-				"security":            e.Security,
-				"connection_key":      e.ConnectionKey,
-				"edge_wrapped_secret": e.EdgeWrappedSecret,
-				"sealed_payload":      e.SealedPayload,
-			})
-			continue
-		}
 		entry := map[string]any{
 			"id":       e.ID,
 			"kind":     e.Kind,

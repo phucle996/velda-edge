@@ -114,25 +114,14 @@ func main() {
 	containerSvc := container.NewService(containerRepo)
 	routeRepo := route.NewRepository(store)
 
-	syncSvc := syncbranch.NewService(store, listenerRepo, upstreamRepo, tlsRepo, etpRepo, pluginRepo, routeRepo)
-	syncSvc.SetSecrets(secrets)
-	syncSvc.SetDPSealer(dpSealer)
-	if cfg.EdgeSealKey != "" {
-		syncSvc.SetEdgeSealer(secretbox.NewEdgeSealer(cfg.EdgeSealKey))
-	}
+	syncSvc := syncbranch.NewService(store, secrets, dpSealer, listenerRepo, upstreamRepo, tlsRepo, etpRepo, pluginRepo, routeRepo)
 	if err := syncSvc.LoadActiveCache(ctx); err != nil {
 		log.Fatalf("[ControlPlane] load active release cache failed: %v", err)
 	}
 	syncSvc.StartReplicaListener(ctx)
 
-	configSvc := configops.NewService(store, syncSvc)
-	configSvc.SetSecrets(secrets)
-	configSvc.SetDPSealer(dpSealer)
-
-	changeSvc := changeops.NewService(store, syncSvc, configSvc)
-	changeSvc.SetSecrets(secrets)
-	changeSvc.SetDPSealer(dpSealer)
-	changeSvc.SetUserResolver(rbacSvc)
+	configSvc := configops.NewService(store, secrets, dpSealer, syncSvc)
+	changeSvc := changeops.NewService(store, secrets, dpSealer, syncSvc, configSvc, rbacSvc)
 	configSvc.SetImportStager(changeSvc.StageImportCommit)
 
 	obsSvc := obs.NewService(store, secrets)
