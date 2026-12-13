@@ -504,14 +504,13 @@ impl ContainerInstance {
             (0, false)
         };
 
-        let is_oom = matches!(call_res, Err(ContainerTrap::OutOfMemory { .. }));
-        let start_ns = if written_log > 0 || is_oom || input.need_start_ns {
+        let start_ns = if written_log > 0 || input.need_start_ns {
             velda_core::clock::fast_to_unix_nanos(t0)
         } else {
             0
         };
 
-        let mut logs = if written_log > 0 {
+        let logs = if written_log > 0 {
             let raw_log = &self.arena.linear_mem()[log_buf_off..log_buf_off + written_log];
             flush_container_logs(
                 raw_log,
@@ -546,26 +545,6 @@ impl ContainerInstance {
             Ok(val) => val.unwrap_or(0) as u32 as i32,
             Err(trap) => {
                 telemetry.trap = Some(trap);
-                if let ContainerTrap::OutOfMemory {
-                    current_bytes,
-                    requested_bytes,
-                    limit_bytes,
-                    func_idx,
-                } = trap
-                {
-                    let oom_msg = format!(
-                        "[velda-oom] OOMKilled: requested {requested_bytes} bytes (current={current_bytes}, limit={limit_bytes}, func={func_idx})\n"
-                    );
-                    let oom_lines = flush_container_logs(
-                        oom_msg.as_bytes(),
-                        start_ns,
-                        input.state.request_id,
-                        false,
-                        input.emit_log_store,
-                        input.capture_logs,
-                    );
-                    logs.extend(oom_lines);
-                }
                 self.abort_http_slice();
                 return ContainerOutcome {
                     action: fail_action(input.fail_mode, input.phase),
